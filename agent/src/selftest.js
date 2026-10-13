@@ -28,6 +28,7 @@ import { Vec3 } from "vec3";
 import {
   intersectRays, perpendicularPoint, sweepTarget,
   phaseFromItems, capitalGap, assessRisk, deathHeat, deathClusters, siteSpent, strategyRecord, pickMethod, readiness, armorPoints, ledgerTotals, siteKey,
+  fortressKind, netherBiomeSteer, frameHasEye, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, bedCraftFromWool,
 } from "./insurance.js";
 import fs from "fs";
 import path from "path";
@@ -944,6 +945,29 @@ const mkCtx = (world, over = {}) => ({
   }
   check("nether gate needs armor", !readiness("nether", full, 2).ready);
   check("nether gate ready", readiness("nether", full, armorPoints([{ name: "iron_chestplate" }, { name: "iron_leggings" }])).ready);
+
+  // Legitimate dragon route: no cheats, and an unloaded dragon is not a win.
+  check("end without dragon stays the fight", phaseFromItems({}, "minecraft:the_end", false) === "dragon");
+  check("end exit portal is the clear", phaseFromItems({}, "minecraft:the_end", false, { exitPortal: true }) === "clear");
+  check("end with dragon stays the fight", phaseFromItems({}, "minecraft:the_end", true, { exitPortal: true }) === "dragon");
+  check("fortress spawner", fortressKind("blaze_spawner") === "spawner");
+  check("fortress bricks", fortressKind("nether_brick_fence") === "fortress" && fortressKind("blackstone") === null);
+  check("warped steers to endermen", netherBiomeSteer("warped_nylium") === "enderman");
+  check("crimson steers to piglins", netherBiomeSteer("crimson_stem") === "piglin");
+  check("wart block is not the fortress crop", fortressKind("nether_wart_block") === null && netherBiomeSteer("nether_wart_block") === "piglin");
+  check("empty frame wants an eye", frameNeedsEye({ name: "end_portal_frame", stateProperties: { eye: "false" } }));
+  check("filled frame keeps its eye", frameHasEye({ name: "end_portal_frame", stateProperties: { eye: true } }) && !frameNeedsEye({ name: "end_portal_frame", metadata: 4 }));
+  check("eye state beats stale metadata", frameNeedsEye({ name: "end_portal_frame", stateProperties: { eye: false }, metadata: 7 }));
+  check("blaze intent fights then camps", blazeIntent({ rods: 1, blazeNear: true }) === "fight" && blazeIntent({ rods: 1, spawnerNear: true }) === "camp_spawner");
+  check("blaze intent done at 6 rods", blazeIntent({ rods: 6 }) === "enough");
+  check("pearl hunt when an enderman is close", pearlIntent({ pearls: 2, endermanNear: true, armor: 8, dim: "overworld" }) === "hunt");
+  check("pearl barter beats wandering", pearlIntent({ pearls: 0, gold: 4, helmet: true, piglinNear: true, dim: "minecraft:the_nether" }) === "barter");
+  check("nuggets craft before another mine", pearlIntent({ pearls: 0, nuggets: 18, gold: 0, dim: "the_nether" }) === "craft_ingot");
+  check("naked night does not hunt", pearlIntent({ pearls: 0, night: true, armor: 2, dim: "overworld" }) === "shelter");
+  const kit = endKitCrafts({ string: 3, stick: 7, flint: 4, feather: 4, white_wool: 6, oak_planks: 6 });
+  check("end kit crafts bow then arrows then a bed", kit.map((c) => c.item).join(",") === "bow,arrow,white_bed", JSON.stringify(kit));
+  check("bow reserves sticks from arrows", kit.find((c) => c.item === "arrow").count === 16);
+  check("four beds is enough", bedCraftFromWool({ white_wool: 12, oak_planks: 12, white_bed: 4 }) === null);
 }
 
 console.log(

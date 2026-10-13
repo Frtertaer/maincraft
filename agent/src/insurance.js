@@ -91,13 +91,20 @@ export function mergeMaps(...maps) {
 
 // Exactly the detectPhase ladder, over a name→count map so the same rules
 // can run on pocket, on chests, or on both (capital).
-export function phaseFromItems(m, dim = "", dragonPresent = false) {
+export function phaseFromItems(m, dim = "", dragonPresent = false, extra = null) {
   const c = (n) => (typeof n === "function"
     ? Object.entries(m).filter(([k]) => n(k)).reduce((s, [, v]) => s + v, 0)
     : m[n] || 0);
   const has = (names) => names.some((n) => (m[n] || 0) > 0);
   const d = String(dim || "");
-  if (/end/i.test(d)) return dragonPresent ? "dragon" : "clear";
+  // The exit fountain's portal blocks are the only proof the dragon is dead.
+  // An unloaded dragon is still the fight — calling that "clear" walks the
+  // bot off the island looking for a portal that does not exist yet.
+  const exitPortal = !!(extra && extra.exitPortal);
+  if (/end/i.test(d)) {
+    if (dragonPresent) return "dragon";
+    return exitPortal ? "clear" : "dragon";
+  }
   const rods = c("blaze_rod") + c("blaze_powder");
   if (/nether/i.test(d)) {
     if (c("blaze_rod") >= 6 || c("blaze_powder") >= 6) return c("ender_pearl") >= 12 ? "eyes" : "pearls";
@@ -355,4 +362,111 @@ export function sweepTarget(origin, k, leg = 48, spokes = 8) {
   const ring = Math.floor(k / spokes) + 1;
   const ang = ((k % spokes) / spokes) * Math.PI * 2 + (ring % 2 ? 0 : Math.PI / spokes);
   return { x: Math.round(origin.x + Math.cos(ang) * ring * leg * 1.5), z: Math.round(origin.z + Math.sin(ang) * ring * leg * 1.5) };
+}
+
+// ---------- legitimate endgame routing ----------
+// Fortress brickwork, the blaze-spawner room, and the wart farm. Bastions
+// are blackstone, so this set does not pull the bot into a piglin base.
+export function fortressKind(name) {
+  const n = String(name || "");
+  if (n === "blaze_spawner") return "spawner";
+  if (n === "nether_wart" || /^nether_brick/.test(n) || n === "nether_bricks") return "fortress";
+  return null;
+}
+
+// Warped forest = endermen (pearls, any time). Crimson forest = piglins
+// (gold barter). Nether wart BLOCK is the crimson tree crown, not the
+// fortress crop (that one is nether_wart).
+export function netherBiomeSteer(name) {
+  const n = String(name || "");
+  if (n === "warped_nylium" || /^warped_/.test(n)) return "enderman";
+  if (n === "nether_wart_block" || n === "crimson_nylium" || /^crimson_/.test(n)) return "piglin";
+  return null;
+}
+
+// 1.13+ eye is a boolean block state. Pre-flattening metadata stored the
+// eye in bit 0x4. A filled frame must not eat another eye.
+export function frameHasEye(block) {
+  if (!block || block.name !== "end_portal_frame") return false;
+  const props = block.stateProperties || block.getProperties?.() || {};
+  // 1.13+ state wins over legacy metadata. A live 1.21 frame can still
+  // carry a numeric metadata that would look "filled" on its own.
+  if ("eye" in props) return props.eye === true || props.eye === "true" || props.eye === 1 || props.eye === "1";
+  const meta = block.metadata;
+  if (typeof meta === "number" && meta >= 4) return true;
+  return false;
+}
+export function frameNeedsEye(block) {
+  return !!block && block.name === "end_portal_frame" && !frameHasEye(block);
+}
+
+// Same cutoff as phaseFromItems: 6 rods or 6 powder leaves the blaze node.
+// (6 powder is only 3 rods of crafting, but that is the phase ladder.)
+export function blazeIntent(ctx) {
+  const rods = ctx.rods || 0;
+  const powder = ctx.powder || 0;
+  if (rods >= 6 || powder >= 6) return "enough";
+  if (ctx.blazeNear) return "fight";
+  if (ctx.spawnerNear) return "camp_spawner";
+  if (ctx.fortressNear) return "enter_fortress";
+  return "sweep";
+}
+
+// Pearls are bought (piglin barter) or hunted (enderman). No commands.
+// Nuggets from nether gold ore craft 9:1 into the ingot barter wants.
+export function pearlIntent(ctx) {
+  const pearls = (ctx.pearls || 0) + (ctx.eyes || 0);
+  if (pearls >= 12) return "enough";
+  if (ctx.endermanNear && ((ctx.armor || 0) >= 7 || (ctx.health || 0) >= 16)) return "hunt";
+  const nether = /nether/i.test(ctx.dim || "");
+  const ingots = (ctx.gold || 0) + Math.floor((ctx.nuggets || 0) / 9);
+  if (nether && (ctx.nuggets || 0) >= 9 && (ctx.gold || 0) < 1) return "craft_ingot";
+  if (nether && ingots >= 1 && (ctx.helmet || ingots >= 5)) {
+    return ctx.piglinNear ? "barter" : "find_piglin";
+  }
+  if (nether && ctx.warpedNear) return "seek_enderman";
+  if (nether && ctx.crimsonNear && ingots >= 1) return "find_piglin";
+  if (nether && ingots < 1) return "mine_gold";
+  if (!nether && ctx.night && (ctx.armor || 0) < 7) return "shelter";
+  if (!nether && ctx.night) return "scout_night";
+  return "scout";
+}
+
+// What the dragon kit can be crafted from the pocket right now.
+// Sticks are reserved for the bow before arrows are planned.
+// Beds need 3 wool of ONE colour plus 3 planks.
+export function bedCraftFromWool(m) {
+  let best = null;
+  for (const [k, v] of Object.entries(m || {})) {
+    if (!/_wool$/.test(k)) continue;
+    if (!best || v > best.count) best = { wool: k, count: v, bed: k.replace(/_wool$/, "_bed") };
+  }
+  if (!best || best.count < 3) return null;
+  const planks = Object.entries(m).filter(([k]) => /_planks$/.test(k)).reduce((s, [, v]) => s + v, 0);
+  const haveBeds = Object.entries(m).filter(([k]) => /_bed$/.test(k)).reduce((s, [, v]) => s + v, 0);
+  const can = Math.min(Math.floor(best.count / 3), Math.floor(planks / 3));
+  const need = Math.max(0, 4 - haveBeds);
+  if (can < 1 || need < 1) return null;
+  return { item: best.bed, count: Math.min(can, need) };
+}
+
+export function endKitCrafts(m) {
+  const out = [];
+  const bow = (m.bow || 0) > 0;
+  const arrows = m.arrow || 0;
+  let sticks = m.stick || 0;
+  const string = m.string || 0;
+  const flint = m.flint || 0;
+  const feather = m.feather || 0;
+  if (!bow && string >= 3 && sticks >= 3) {
+    out.push({ item: "bow", count: 1 });
+    sticks -= 3;
+  }
+  const batches = Math.min(flint, sticks, feather);
+  if ((bow || out.some((x) => x.item === "bow")) && arrows < 32 && batches >= 1) {
+    out.push({ item: "arrow", count: Math.min(batches * 4, 32 - arrows) });
+  }
+  const bed = bedCraftFromWool(m);
+  if (bed) out.push({ item: bed.item, count: bed.count });
+  return out;
 }

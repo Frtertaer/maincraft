@@ -9,7 +9,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { executeAction, equipBestWeapon } from "./actions.js";
 import { bossCombatTick, isBossMobName, mobName } from "./boss-combat.js";
-import { phaseFromItems, itemsToMap, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters } from "./insurance.js";
+import { phaseFromItems, itemsToMap, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts } from "./insurance.js";
 
 const { goals } = pkgPathfinder;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -64,8 +64,12 @@ export function hasAny(bot, names) {
 
 export function detectPhase(bot) {
   const dim = String(bot.game?.dimension || "");
-  const dragon = /end/i.test(dim) && Object.values(bot.entities || {}).some((e) => /dragon/i.test(mobName(e)));
-  return phaseFromItems(itemsToMap(bot.inventory.items()), dim, dragon);
+  const inEnd = /end/i.test(dim);
+  const dragon = inEnd && Object.values(bot.entities || {}).some((e) => /dragon/i.test(mobName(e)));
+  // Exit fountain only. The stronghold portal is a different dimension, so a
+  // loaded end_portal block while we are in the_end means the dragon is dead.
+  const exitPortal = inEnd && !!bot.findBlock?.({ matching: (b) => b?.name === "end_portal", maxDistance: 128 });
+  return phaseFromItems(itemsToMap(bot.inventory.items()), dim, dragon, { exitPortal });
 }
 
 // Wear every armor piece carried — crafted plates used to sit in the pocket
@@ -642,7 +646,16 @@ const STASH_KEEP_COUNT = [
   [/_axe$/, 1],
   [/_shovel$/, 1],
   [/^(crafting_table|furnace|chest|shield|torch|bucket|water_bucket|compass)$/, 1],
-  [/^(stick|bone|arrow|string|feather|flint)$/, 4],
+  // Dragon kit stays in the pocket. Unlisted names are fully stashed, which
+  // used to bank every eye, the bow, and the flint-and-steel before the
+  // stronghold and the fight.
+  [/^ender_eye$/, 16],
+  [/^(bow|crossbow|flint_and_steel)$/, 1],
+  [/_bed$/, 6],
+  [/^arrow$/, 64],
+  [/^(gold_ingot|raw_gold)$/, 16],
+  [/^gold_nugget$/, 64],
+  [/^(stick|bone|string|feather|flint)$/, 16],
   [WOOD_SRC, 8],
   [/_planks$/, 8],
   [/^(cobblestone|cobbled_deepslate|dirt|sand|gravel|netherrack|blackstone)$/, 24],
@@ -9755,6 +9768,23 @@ async function netherGate(bot, mcData, state, log) {
   return { ok: true, phase: state.phase, message: `gate: prep (${miss})` };
 }
 
+// Bow, arrows, and beds from what is already in the pocket. Beds explode in
+// the End (legitimate damage). A bow reaches caged crystals. Nothing here
+// is a command or a potion.
+async function ensureEndKit(bot, mcData, log) {
+  const crafts = endKitCrafts(itemsToMap(inventoryItems(bot)));
+  let made = null;
+  for (const c of crafts) {
+    const r = await ensureCraft(bot, mcData, c.item, c.count).catch(() => ({ ok: false }));
+    if (r?.ok) {
+      made = c;
+      log?.(`[gate] crafted ${c.item} x${c.count}`);
+      break;
+    }
+  }
+  return made;
+}
+
 // End gate: there is no retreat from the End without killing the dragon, and
 // a death there loses the kit in the void. Prep armor/food/blocks at the
 // stronghold; bounded at 20 min so a missing bow can't freeze the run.
@@ -9770,6 +9800,28 @@ async function endGate(bot, mcData, state, log) {
     return null;
   }
   log?.(`[gate] end not ready: ${rd.missing.join(",")}`);
+  const kit = await ensureEndKit(bot, mcData, log).catch(() => null);
+  if (kit) return { ok: true, phase: "stronghold", message: `end gate: crafted ${kit.item}` };
+  if (rd.missing.some((m) => m.includes("bow") || m.includes("bed"))) {
+    // string from a lone spider, flint from gravel, feathers from a chicken.
+    // One target per step so the gate cannot stand in a mob pack.
+    if (countItem(bot, "string") < 3 || countItem(bot, "feather") < 8) {
+      const prey = Object.values(bot.entities || {}).find((e) => {
+        const n = mobName(e);
+        if (n !== "spider" && n !== "chicken") return false;
+        return e.position && e.position.distanceTo(bot.entity.position) < 24;
+      });
+      if (prey) {
+        await executeAction(bot, { type: "attack", name: prey.name, maxDurationMs: 12000, maxDistance: 20 }, mcData).catch(() => ({}));
+        await pickupDrops(bot, mcData, /^(string|feather)$/, 16);
+        return { ok: true, phase: "stronghold", message: `end gate: hunted ${mobName(prey)}` };
+      }
+    }
+    if (countItem(bot, "flint") < 8) {
+      const g = await executeAction(bot, { type: "collect", block: "gravel", count: 8, maxDistance: 16 }, mcData).catch(() => ({ ok: false }));
+      if (g?.ok) return { ok: true, phase: "stronghold", message: "end gate: gravel for flint" };
+    }
+  }
   if (rd.missing.some((m) => m.startsWith("armor"))) {
     await equipAllArmor(bot);
     if ((await craftSpareArmor(bot, mcData, 0)) > 0) return { ok: true, phase: "stronghold", message: "end gate: armor crafted" };
@@ -10092,15 +10144,45 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     }
     return { ok: true, phase: "nether", message: back.ok ? "re-entering portal" : `nether re-entry: ${back.message}` };
   }
-  // Explore nether: fight blazes if fortress nearby
+  // Rods on the ground are the whole phase. A kill that never walks onto
+  // the drop looks like "no blaze progress" forever.
+  const intent = blazeIntent({
+    rods: countItem(bot, "blaze_rod"),
+    powder: countItem(bot, "blaze_powder"),
+    blazeNear: Object.values(bot.entities).some((e) => mobName(e) === "blaze"),
+    spawnerNear: !!bot.findBlock?.({ matching: (b) => b?.name === "blaze_spawner", maxDistance: 48 }),
+    fortressNear: !!bot.findBlock?.({ matching: (b) => fortressKind(b?.name) === "fortress", maxDistance: 64 }),
+  });
+  if (intent === "enough") {
+    await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
+    return { ok: true, phase: "blaze", message: `blaze rods banked (${countItem(bot, "blaze_rod")})`, milestone: "BLAZE_RODS" };
+  }
+  // A bow lets the bot shoot a blaze off its pillar instead of standing in
+  // the fireball. Craft only when the string and sticks are already carried.
+  if (intent === "fight" && !hasAny(bot, ["bow"]) && countItem(bot, "string") >= 3 && countItem(bot, "stick") >= 3) {
+    await ensureEndKit(bot, mcData, log).catch(() => null);
+  }
   const blaze = Object.values(bot.entities).find((e) => mobName(e) === "blaze");
   if (blaze) {
-    await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 24 }, mcData);
-    return { ok: true, phase: "blaze", message: "fight blaze", milestone: "BLAZE_FIGHT" };
+    await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32 }, mcData);
+    await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
+    return { ok: true, phase: "blaze", message: `fight blaze rods=${countItem(bot, "blaze_rod")}`, milestone: "BLAZE_FIGHT" };
   }
-  // find nether bricks = fortress
+  // The spawner room is the farm. Camp it instead of wandering the bridge.
+  const spawner = bot.findBlock({ matching: (b) => b?.name === "blaze_spawner", maxDistance: 64 });
+  if (spawner) {
+    sitesAdd(bot, "fortress", spawner.position);
+    await executeAction(
+      bot,
+      { type: "goto", x: spawner.position.x, y: spawner.position.y, z: spawner.position.z, range: 4, timeoutMs: 60000 },
+      mcData
+    ).catch(() => ({}));
+    await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
+    return { ok: true, phase: "blaze", message: "camp blaze spawner", milestone: "FORTRESS" };
+  }
+  // nether bricks, fences, stairs, and the wart farm — not just the two names
   const brick = bot.findBlock({
-    matching: (b) => b && (b.name === "nether_bricks" || b.name === "nether_brick_fence"),
+    matching: (b) => fortressKind(b?.name) === "fortress",
     maxDistance: 64,
   });
   if (brick) {
@@ -10160,8 +10242,58 @@ async function phasePearls(bot, mcData, state, log) {
   const enderman = Object.values(bot.entities)
     .filter((e) => mobName(e) === "enderman" && e.position.distanceTo(me) < 40)
     .sort((x, y) => x.position.distanceTo(me) - y.position.distanceTo(me))[0];
+  const piglin = Object.values(bot.entities).find((e) => mobName(e) === "piglin" && e.position.distanceTo(me) < 32);
   const worn = [5, 6, 7, 8].map((s) => bot.inventory.slots[s]).filter(Boolean);
   const armor = armorPoints(worn);
+  const tod = bot.time?.timeOfDay ?? 0;
+  const night = tod > 13000 && tod < 23000;
+  const intent = pearlIntent({
+    pearls: countItem(bot, "ender_pearl"),
+    eyes: countItem(bot, "ender_eye"),
+    gold: countItem(bot, "gold_ingot"),
+    nuggets: countItem(bot, "gold_nugget"),
+    helmet: bot.inventory.slots[5]?.name === "golden_helmet" || countItem(bot, "golden_helmet") > 0,
+    endermanNear: !!enderman,
+    piglinNear: !!piglin,
+    dim,
+    armor,
+    health: bot.health ?? 0,
+    night,
+    warpedNear: !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "enderman", maxDistance: 48 }),
+    crimsonNear: !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "piglin", maxDistance: 48 }),
+  });
+  if (intent === "enough") {
+    return { ok: true, phase: "pearls", message: `pearls banked (${countItem(bot, "ender_pearl")})`, milestone: "PEARL" };
+  }
+  if (intent === "craft_ingot") {
+    const batch = Math.floor(countItem(bot, "gold_nugget") / 9);
+    await ensureCraft(bot, mcData, "gold_ingot", Math.max(1, batch)).catch(() => null);
+    return { ok: true, phase: "pearls", message: `nuggets → gold x${batch}`, milestone: "GOLD" };
+  }
+  if (intent === "mine_gold") {
+    const ore = bot.findBlock({
+      matching: (b) => b && /^(nether_gold_ore|gold_ore|deepslate_gold_ore)$/.test(b.name),
+      maxDistance: 32,
+    });
+    if (ore) {
+      await executeAction(bot, { type: "goto", x: ore.position.x, y: ore.position.y, z: ore.position.z, range: 3, timeoutMs: 20000 }, mcData).catch(() => ({}));
+      await executeAction(bot, { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 15000 }, mcData).catch(() => ({}));
+      await pickupDrops(bot, mcData, /^gold_nugget$/, 8);
+      return { ok: true, phase: "pearls", message: "mined nether gold", milestone: "GOLD" };
+    }
+  }
+  if (intent === "seek_enderman" || intent === "find_piglin") {
+    const want = intent === "seek_enderman" ? "enderman" : "piglin";
+    const marker = bot.findBlock({ matching: (b) => netherBiomeSteer(b?.name) === want, maxDistance: 72 });
+    if (marker) {
+      await executeAction(
+        bot,
+        { type: "goto", x: marker.position.x, y: marker.position.y + 1, z: marker.position.z, range: 3, timeoutMs: 45000 },
+        mcData
+      ).catch(() => ({}));
+      return { ok: true, phase: "pearls", message: `toward ${want} ground` };
+    }
+  }
   if (enderman && (armor >= 7 || bot.health >= 16)) {
     const before = countItem(bot, "ender_pearl");
     await executeAction(bot, { type: "attack", name: "enderman", maxDurationMs: 30000, maxDistance: 32 }, mcData).catch(() => ({}));
@@ -10171,10 +10303,9 @@ async function phasePearls(bot, mcData, state, log) {
   }
   if (/nether/i.test(dim)) {
     const gold = countItem(bot, "gold_ingot");
-    const piglin = Object.values(bot.entities).find((e) => mobName(e) === "piglin" && e.position.distanceTo(me) < 24);
     if (gold >= 1 && piglin) {
       if (!bot.inventory.slots[5] || bot.inventory.slots[5].name !== "golden_helmet") {
-        if (countItem(bot, "golden_helmet") < 1 && gold >= 6) await ensureCraft(bot, mcData, "golden_helmet", 1).catch(() => null);
+        if (countItem(bot, "golden_helmet") < 1 && gold >= 5) await ensureCraft(bot, mcData, "golden_helmet", 1).catch(() => null);
         const gh = bot.inventory.items().find((i) => i.name === "golden_helmet");
         if (gh) await pt(bot.equip(gh, "head"), 8000, "equip golden helmet").catch(() => null);
       }
@@ -10188,18 +10319,18 @@ async function phasePearls(bot, mcData, state, log) {
         return { ok: true, phase: "pearls", message: `barter gold (left ${countItem(bot, "gold_ingot")}, pearls=${countItem(bot, "ender_pearl")})`, milestone: "BARTER" };
       }
     }
-    // no barter possible here: go home through the portal
-    const portal = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 64 });
-    if (portal) {
-      await executeAction(bot, { type: "goto", x: portal.position.x, y: portal.position.y, z: portal.position.z, range: 1 }, mcData);
-      await sleep(4000);
-    }
-    return { ok: true, phase: "pearls", message: "return overworld for pearls" };
+    // Stay in the nether and sweep. Leaving at the first empty scan is how
+    // a barter run never finds a crimson forest.
+    const swN = (state.pearlSweep = state.pearlSweep || { o: { x: Math.round(me.x), z: Math.round(me.z) }, k: 0 });
+    swN.k += 1;
+    const tn = sweepTarget(swN.o, swN.k, 36, 8);
+    const dn = Math.hypot(tn.x - me.x, tn.z - me.z) || 1;
+    const kn = Math.min(1, 40 / dn);
+    await executeAction(bot, { type: "goto", x: me.x + (tn.x - me.x) * kn, y: me.y, z: me.z + (tn.z - me.z) * kn, range: 3, timeoutMs: 50000 }, mcData).catch(() => ({}));
+    return { ok: true, phase: "pearls", message: `nether pearl sweep k=${swN.k}` };
   }
   // overworld: endermen spawn in darkness on the surface — scout at night
   // only when armored, otherwise let the clear loop's shelter handle night
-  const tod = bot.time?.timeOfDay ?? 0;
-  const night = tod > 13000 && tod < 23000;
   if (night && armor < 7) return { ok: false, phase: "pearls", message: "night, armor<7: not hunting" };
   const sw = (state.pearlSweep = state.pearlSweep || { o: { x: Math.round(me.x), z: Math.round(me.z) }, k: 0 });
   sw.k += 1;
@@ -10317,9 +10448,10 @@ async function phaseStronghold(bot, mcData, state, log) {
       }
       return { ok: true, phase: "stronghold", message: `to stronghold ~${sh.est.x},${sh.est.z} d=${d | 0}` };
     }
-    // on top of it: strongholds sit y≈-40..40 — stair down while scanning
-    if (me.y > 20) {
-      const sd = await digStaircaseDown(bot, mcData, 10, 10).catch(() => null);
+    // 1.18+ portal rooms sit well below the old y=20 stop, often under 0.
+    // Keep stairing until the frames are in scan range or the shaft hits ~-28.
+    if (me.y > -12) {
+      const sd = await digStaircaseDown(bot, mcData, -28, 12).catch(() => null);
       const bricks = bot.findBlock({ matching: (b) => b && /stone_bricks$/.test(b.name), maxDistance: 24 });
       if (bricks) {
         await executeAction(bot, { type: "goto", x: bricks.position.x, y: bricks.position.y, z: bricks.position.z, range: 2, timeoutMs: 40000 }, mcData).catch(() => ({}));
@@ -10333,14 +10465,16 @@ async function phaseStronghold(bot, mcData, state, log) {
     maxDistance: 48,
   });
   if (portal?.name === "end_portal_frame" || portal?.name === "end_portal") {
+    sitesAdd(bot, "stronghold", portal.position);
     await executeAction(
       bot,
       { type: "goto", x: portal.position.x, y: portal.position.y, z: portal.position.z, range: 2 },
       mcData
     );
-    // fill eyes
+    // Only EMPTY frames. A filled frame already holds its eye; clicking it
+    // again spends a spare or places the eye into the wrong cell.
     const frames = bot.findBlocks({
-      matching: (b) => b?.name === "end_portal_frame",
+      matching: (b) => frameNeedsEye(b),
       maxDistance: 16,
       count: 12,
     });
@@ -10378,7 +10512,21 @@ async function phaseStronghold(bot, mcData, state, log) {
 async function phaseDragon(bot, mcData, state, log) {
   const dragon = Object.values(bot.entities).find((e) => /dragon/i.test(mobName(e)));
   if (!dragon) {
-    return { ok: true, phase: "clear", message: "no dragon — clear?", milestone: "CLEAR" };
+    // Dragon outside tracking range is not a kill. Hold the fountain (the
+    // perch and the exit portal are both at 0,0) and break any crystal that
+    // is already loaded. The phase flips to clear only once end_portal
+    // blocks exist — see detectPhase.
+    const crystal = Object.values(bot.entities).find((e) => mobName(e) === "end_crystal");
+    if (crystal) {
+      await executeAction(bot, { type: "attack", name: "end_crystal", maxDurationMs: 10000, maxDistance: 64 }, mcData).catch(() => ({}));
+      return { ok: true, phase: "dragon", message: "crystal while the dragon is unloaded" };
+    }
+    const p = bot.entity.position;
+    if (Math.hypot(p.x, p.z) > 24) {
+      const y = p.y < 40 ? 70 : p.y;
+      await executeAction(bot, { type: "goto", x: 0, y, z: 0, range: 8, timeoutMs: 60000 }, mcData).catch(() => ({}));
+    }
+    return { ok: true, phase: "dragon", message: "holding the fountain for the dragon" };
   }
   state.boss = state.boss || { allowStickTp: false };
   state.boss.allowStickTp = false;
