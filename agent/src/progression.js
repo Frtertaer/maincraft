@@ -1349,20 +1349,24 @@ async function farmTend(bot, mcData, log, state) {
           Math.max(above?.light ?? 0, above?.skyLight ?? 0) >= 9
         );
       };
+      const byDist = (a, b) =>
+        a.position.distanceSquared(bot.entity.position) - b.position.distanceSquared(bot.entity.position);
       const site =
         (water
-          ? soils.find(
-              (b) =>
-                plantable(b) &&
-                Math.abs(b.position.x - water.x) <= 4 &&
-                Math.abs(b.position.z - water.z) <= 4 &&
-                b.position.y >= water.y - 1 &&
-                b.position.y <= water.y + 1
-            )
-          : null) || soils.find(plantable); // dry farmland grows too — slower, but a starving bot takes it
+          ? soils
+              .filter(
+                (b) =>
+                  plantable(b) &&
+                  Math.abs(b.position.x - water.x) <= 4 &&
+                  Math.abs(b.position.z - water.z) <= 4 &&
+                  b.position.y >= water.y - 1 &&
+                  b.position.y <= water.y + 1
+              )
+              .sort(byDist)[0]
+          : null) || soils.filter(plantable).sort(byDist)[0]; // dry farmland grows too — slower, but a starving bot takes it
+      let planted = false;
       {
         if (site) {
-          state.farmPlantAt = Date.now();
           const g = await executeAction(
             bot,
             { type: "goto", x: site.position.x, y: site.position.y, z: site.position.z, range: 3, timeoutMs: 12000 },
@@ -1388,17 +1392,40 @@ async function farmTend(bot, mcData, log, state) {
                   await bot.equip(s, "hand");
                   await pt(bot.activateBlock(tilled), 5000);
                   state.farm = { x: site.position.x, y: site.position.y, z: site.position.z };
+                  state.farmPlantAt = Date.now();
+                  planted = true;
                   log?.(`[food] farm plot tilled @${site.position.x},${site.position.z}`);
                 }
               } catch { /* plant best-effort */ }
             }
           }
-        } else if (countItem(bot, (i) => i.name === "dirt") > 0 && bot.food != null && bot.food <= 6) {
-          // pocket farm: no tillable soil in reach (underground stone room) —
-          // place an inventory dirt block on the floor as a raised bed. Torch
-          // light ≥9 grows wheat here, and the sealed pocket is the one
-          // permanently spawn-proofed cell on the map: free bread forever.
-          const f = bot.entity.position.floored();
+        }
+        // pocket farm: no reachable tillable soil (sealed stone room) — put an
+        // inventory dirt block on the floor as a raised bed. Torch light ≥9
+        // grows wheat here, and the sealed pocket is the one permanently
+        // spawn-proofed cell on the map: free bread forever.
+        if (!planted && bot.food != null && bot.food <= 6) {
+          if (countItem(bot, (i) => i.name === "dirt") === 0) {
+            // no dirt carried — dig one block of dirt/grass within reach; every
+            // soil variant digs to a dirt item and is soft enough for fists
+            const src = soils
+              .filter((b) => b && b.name !== "farmland")
+              .sort(byDist)
+              .slice(0, 4);
+            for (const d of src) {
+              const dg = await executeAction(
+                bot,
+                { type: "goto", x: d.position.x, y: d.position.y, z: d.position.z, range: 3, timeoutMs: 8000 },
+                mcData
+              ).catch(() => ({ ok: false }));
+              if (!dg.ok) continue;
+              await executeAction(bot, { type: "dig", x: d.position.x, y: d.position.y, z: d.position.z, forceDig: true, timeoutMs: 8000 }, mcData).catch(() => null);
+              await pt(new Promise((r) => setTimeout(r, 900)), 2000);
+              if (countItem(bot, (i) => i.name === "dirt") > 0) break;
+            }
+          }
+          if (countItem(bot, (i) => i.name === "dirt") > 0) {
+            const f = bot.entity.position.floored();
           const spots = [
             [1, 0], [-1, 0], [0, 1], [0, -1],
             [1, 1], [-1, -1], [1, -1], [-1, 1],
@@ -1436,12 +1463,14 @@ async function farmTend(bot, mcData, log, state) {
                     await bot.equip(s2, "hand");
                     await pt(bot.activateBlock(tilled2), 5000);
                     state.farm = { x: cell.position.x, y: cell.position.y, z: cell.position.z };
+                    state.farmPlantAt = Date.now();
                     log?.(`[food] pocket farm plot @${cell.position.x},${cell.position.z}`);
                   }
                 } catch { /* plant best-effort */ }
               }
             }
             break;
+          }
           }
         }
       }
@@ -3253,7 +3282,16 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       const dy = Math.abs(e.position.y - me.y);
       const dh = Math.hypot(e.position.x - me.x, e.position.z - me.z);
       if (dy > 10 && dh > 8) return false;
-      return e.position.distanceTo(me) < 40;
+      const d = e.position.distanceTo(me);
+      if (d < 16) return true;
+      if (d >= 40) return false;
+      // 16-40m: only an exit-blocker when it can see the exit line — a
+      // drowned in the basin lake or a zombie sealed behind cave walls
+      // holds the pocket for the whole day otherwise; releasing at dawn
+      // out-runs it anyway. canSeeBlock on the head cell is the LOS proxy
+      // (mineflayer has no canSeeEntity)
+      const head = bot.blockAt(e.position.floored().offset(0, 1, 0)) || bot.blockAt(e.position.floored());
+      return head ? (bot.canSeeBlock?.(head) ?? true) : true;
     });
   };
   // Standing on jungle canopy: every candidate column below is leaves —
@@ -4502,6 +4540,21 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       });
       if (close) {
         log?.(`[burrow] ${close.name} too close to shaft mouth — aborting dig`);
+        // hop ~9m away from the camper so the caller's next attempt mouths
+        // a fresh shaft instead of digging under the same mob forever —
+        // "waiting out the night" retries the same cell each step
+        try {
+          const ax = feet.x + 0.5 - close.position.x;
+          const az = feet.z + 0.5 - close.position.z;
+          const an = Math.max(Math.abs(ax), Math.abs(az)) || 1;
+          const hx = Math.round(feet.x + (ax / an) * 9);
+          const hz = Math.round(feet.z + (az / an) * 9);
+          await executeAction(
+            bot,
+            { type: "goto", x: hx, y: feet.y, z: hz, range: 1, timeoutMs: 6000 },
+            mcData
+          ).catch(() => ({ ok: false }));
+        } catch { /* hop is best-effort */ }
         return false;
       }
     }
