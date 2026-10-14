@@ -555,10 +555,11 @@ export class CombatReflex {
       setTimeout(() => {
         try {
           bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
         } catch {
           /* ignore */
         }
-      }, 450);
+      }, 1100);
     } catch {
       /* ignore */
     }
@@ -830,28 +831,24 @@ export class CombatReflex {
     }
     if (EXPLODER.has(name)) {
       this._stopBlock();
-      // never chase a bomb: GoalFollow walks us into the blast radius before
-      // the kite band kicks in. Kite under 5.5, hold range outside — the
-      // hit window exists only while armed and slightly outside the hiss
-      if (dist < this.cfg.kiteCreeperDistance) this._kiteAway(target);
-      else {
+      // A farm or dig sets _phaseMove and used to keep walking into the hiss.
+      // Cancel that and leave. Hitting inside 5m is how the iron run exploded
+      // on the seed farm.
+      if (dist < 7) {
+        try {
+          bot.pathfinder?.setGoal(null);
+          bot._phaseMove = null;
+        } catch {
+          /* ignore */
+        }
+        this._kiteAway(target);
+      } else {
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
         } catch {
           /* ignore */
         }
-      }
-      // the hit-window gamble only pays at healthy hp — a whiffed swing at
-      // low hp is how most marathon creeper deaths happened
-      if (
-        this._isArmed() &&
-        dist > 3.0 &&
-        dist < 4.8 &&
-        (bot.health == null || bot.health > 14) &&
-        now - this._lastHitAt >= this.cfg.cooldownMs
-      ) {
-        void this._meleeHit(target);
       }
       return;
     }

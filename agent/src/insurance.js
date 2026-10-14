@@ -120,7 +120,12 @@ export function phaseFromItems(m, dim = "", dragonPresent = false, extra = null)
   if (rods >= 6 || powder + eyes >= 12 || eyes > 0) return "pearls";
   if (c((k) => k.includes("obsidian")) >= 10 && has(["flint_and_steel", "fire_charge"])) return "nether";
   if (has(["diamond_pickaxe"]) || (c("diamond") >= 3 && has(["iron_pickaxe", "diamond_pickaxe"]))) return "portal";
-  if (has(["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"])) return "diamond";
+  // The only recorded clear-run died in the diamond shaft (y≈-37, food 6, no
+  // sword). A lava-lake portal needs a bucket, not a diamond pick, so an iron
+  // pick plus a bucket — or the three ingots to make one — never enters it.
+  const buckets = c("bucket") + c("water_bucket") + c("lava_bucket");
+  if (has(["iron_pickaxe", "netherite_pickaxe"]) && (buckets > 0 || c("obsidian") > 0 || c("iron_ingot") >= 3)) return "portal";
+  if (has(["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"])) return "iron";
   const picks = Object.keys(m).filter((k) => k.includes("pickaxe") && m[k] > 0);
   if (picks.some((k) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(k)) || c("iron_ingot") > 0 || c("raw_iron") > 0) return "iron";
   if (picks.length) return "stone";
@@ -189,7 +194,19 @@ export function assessRisk(ctx) {
     else if (ctx.hp <= 12) { danger += 0.15; reasons.push("hp-low"); }
   }
   if (ctx.food != null && ctx.food <= 6) { danger += 0.12; reasons.push("hungry"); }
-  if (!ctx.weapon) { danger += 0.08; reasons.push("unarmed"); }
+  if (!ctx.weapon) {
+    danger += 0.08;
+    reasons.push("unarmed");
+    const close = (ctx.hostiles || []).some((h) => {
+      const n = String(h.name || "");
+      if (NEUTRAL_BY_DAY.test(n) && !night) return false;
+      return (h.d || 99) < 12;
+    });
+    if (close) {
+      danger += 0.35;
+      reasons.push("unarmed-close");
+    }
+  }
   if (ctx.heat) {
     danger += Math.min(0.35, ctx.heat * 0.1);
     reasons.push(`heat${ctx.heat}`);

@@ -195,10 +195,20 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
             // relocations stop probing columns into it
             const fz = bot.entity.position.floored();
             state.floodZone = { x: fz.x, z: fz.z, r: 60 };
-            const landed = await swimToLand(bot, mcData, log, 45000, state).catch(() => false);
-            if (landed) {
+            const landed = await swimToLand(bot, mcData, log, 20000, state).catch(() => false);
+            if (landed && bot.entity.position.y > 48) {
               state.submergedFails = 0;
               return { ok: true, phase, message: "flood basin — swam to land" };
+            }
+            // "Land" at y=31 was still the flooded cave. A zombie finished
+            // the bot there. Dig up toward daylight instead of another lap.
+            if (bot.entity.position.y < 50) {
+              await stairwayUp(bot, mcData, 12, log).catch(() => {});
+              return {
+                ok: true,
+                phase,
+                message: `leaving cave water y=${Math.floor(bot.entity.position.y)}`,
+              };
             }
           }
         } else {
@@ -207,14 +217,74 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
         return { ok: true, phase, message: sw.ok ? "surfaced for air" : "still submerged" };
       }
     }
+    if ((bot.health ?? 20) < 12 && (bot.food ?? 20) < 18) {
+      const hasFood = bot.inventory.items().some((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name));
+      if (hasFood) {
+        await ensureFed(bot, mcData, log, state).catch(() => {});
+        return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}` };
+      }
+    }
+    // A stone stair at food 3 is the starve-while-mining death. Eat or hunt
+    // before the next dig; the iron descent already banks food, stone did not.
+    // A miss must not lock the step: with no chicken in range this returned
+    // "eat first food=6" every 2s and the iron roam never started.
+    if ((bot.food ?? 20) <= 6) {
+      const missAge = Date.now() - (state?._eatMissAt || 0);
+      const desperate = (bot.food ?? 20) <= 4;
+      const yNow = bot.entity?.position.y ?? 0;
+      // On the surface, two steps hunt and the third chops. Both in one
+      // step blew the time budget and the pillar never found a chicken.
+      const surfaceStarve = desperate && yNow >= 60;
+      if (surfaceStarve && state) state._starveSteps = (state._starveSteps || 0) + 1;
+      const gatherTurn = surfaceStarve && !!state && state._starveSteps % 3 === 0;
+      if (gatherTurn) {
+        if (state) state._eatMissAt = Date.now();
+        log?.(`[food] surface starve (food=${bot.food}) — gathering wood`);
+      } else if (desperate || missAge > 20000) {
+        const before = bot.food ?? 0;
+        await ensureFed(bot, mcData, log, state).catch(() => {});
+        const after = bot.food ?? 0;
+        if (after > before || after > 6) {
+          if (state) state._eatMissAt = 0;
+          return { ok: true, phase, message: `eat first food=${after}` };
+        }
+        if (state) state._eatMissAt = Date.now();
+        // Food can fall from 6 to 2 during the hunt. The flag was sampled
+        // before that, so iron started a second hunt and the step hit 100s.
+        if (desperate || after <= 4) {
+          const yAfter = bot.entity?.position.y ?? 0;
+          if (after <= 4 && yAfter >= 60 && state) {
+            state._starveSteps = (state._starveSteps || 0) + 1;
+            if (state._starveSteps % 3 === 0) {
+              log?.(`[food] surface starve (food=${after}) — gathering wood`);
+            } else {
+              return { ok: true, phase, message: `eat first food=${after}` };
+            }
+          } else {
+            return { ok: true, phase, message: `eat first food=${after}` };
+          }
+        } else {
+          log?.(`[food] nothing in reach (food=${after}) — phase continues`);
+        }
+      }
+    }
     // Wood is the universal prerequisite for the surface toolchain — a
     // leftover pick can push detectPhase past wood with zero logs in
     // inventory, and then nothing craftable is ever reachable.
     if (["stone", "iron", "diamond", "food_armor"].includes(phase)) {
       const logs = countItem(bot, CRAFTABLE_LOG);
       const planks = countItem(bot, (i) => i.name.includes("planks"));
-      if (logs + planks < 4) {
+      const sticks = countItem(bot, "stick");
+      // A pick already mines cobble. Holding the phase for 4 logs sent this
+      // run into a cave (shot by a skeleton at y=45) instead of the surface stone.
+      const woodOk = hasPickaxe(bot) && (sticks >= 2 || logs + planks >= 1);
+      if (!woodOk && logs + planks < 4) {
+        const y0 = bot.entity.position.y;
         const rr = await punchNearbyLogs(bot, mcData, 4, state);
+        if (bot.entity && y0 - bot.entity.position.y > 8) {
+          await stairwayUp(bot, mcData, 16, log).catch(() => {});
+          return { ok: true, phase, message: "wood prereq: climbed out of cave" };
+        }
         if (!rr.ok) {
           // tree visible but unreachable (cliff/lava spawn) — walk toward the
           // nearest log so the next attempt searches a different space.
@@ -224,7 +294,7 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
           const t = bot.findBlock({
             matching: (b) => {
               const bp = b?.position ?? b;
-              return b && WOOD_SRC.test(b.name) && bp && !posInCamp(bp, cz);
+              return b && WOOD_SRC.test(b.name) && bp && bp.y > bot.entity.position.y - 6 && !posInCamp(bp, cz);
             },
             maxDistance: 48,
           });
@@ -1030,7 +1100,13 @@ export function deathZonesSaveFile(bot, pts, camp) {
     const tag = sp ? { sx: Math.round(sp.x), sz: Math.round(sp.z) } : {};
     fs.mkdirSync(path.dirname(DEATH_ZONE_FILE), { recursive: true });
     fs.writeFileSync(DEATH_ZONE_FILE, JSON.stringify({
-      pts: (pts || []).slice(-24).map((p) => ({ x: Math.round(p.x), z: Math.round(p.z), t: p.t, ...tag })),
+      pts: (pts || []).slice(-24).map((p) => ({
+        x: Math.round(p.x),
+        y: Number.isFinite(p.y) ? Math.round(p.y) : undefined,
+        z: Math.round(p.z),
+        t: p.t,
+        ...tag,
+      })),
       ...(camp ? { camp: { x: Math.round(camp.x), z: Math.round(camp.z), t: camp.t || Date.now(), ...tag } } : {}),
     }));
   } catch {
@@ -1852,7 +1928,15 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
   let dug = 0;
   let supersededRetries = 0;
   let fluidStuck = false;
+  const stairT0 = Date.now();
   for (let k = 0; k < levels; k++) {
+    // One staircase used to hold the whole clear-run step for hours, so a
+    // broken pick was never recrafted. Return within 75s and let the loop
+    // eat, fight, and make a new pick.
+    if (Date.now() - stairT0 > 75000) {
+      log?.(`[stairDown] time budget dug=${dug}`);
+      break;
+    }
     const p = bot.entity.position.floored();
     let stepped = false;
     let superseded = false;
@@ -2338,7 +2422,14 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
   // holding one cell in a drowned cave is slower death than retreating up the
   // staircase it came down
   let waterHits = 0;
+  const stripT0 = Date.now();
   for (let i = 0; i < steps; i++) {
+    // A camper tunnel held the whole clear-run for 8 hours (18 blocks, the
+    // 4h budget never got checked because this step never returned).
+    if (Date.now() - stripT0 > 90000) {
+      log?.(`[stripMine] time budget mined=${mined}`);
+      break;
+    }
     const p = bot.entity.position.floored();
     // submerged head = drowning — a flooded aquifer returns mined=0 on every
     // direction and the caller loop spins while the air bar empties. Bail so
@@ -2953,15 +3044,74 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
   // sprint buys ~4s, then the bot stands still punching logs for 60s while
   // it re-approaches. Abort prep so the loop sprints again instead of
   // building into the blast — two spawn-camp deaths came from exactly this.
-  const creeperClose = () =>
-    Object.values(bot.entities || {}).some((e) => {
-      if (!e?.position || e === bot.entity) return false;
-      return /creeper/.test(String(e.name || "").toLowerCase()) &&
-        e.position.distanceTo(bot.entity.position) < 16;
-    });
-  if (creeperClose()) {
-    log?.("[burrow] creeper closing — aborting prep");
-    return false;
+  const nearestCreeper = () => {
+    let bomb = null;
+    let dist = Infinity;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity) continue;
+      if (!/creeper/.test(String(e.name || "").toLowerCase())) continue;
+      const d = e.position.distanceTo(bot.entity.position);
+      if (d < dist) {
+        dist = d;
+        bomb = e;
+      }
+    }
+    return { bomb, dist };
+  };
+  // 16m is the slow-prep abort (punching logs, pillaring). Fuse range is ~3m.
+  const creeperClose = () => nearestCreeper().dist < 16;
+  // Food at 0 cannot sprint, and a creeper matches walk speed. Aborting every
+  // burrow inside 16m just orbits the same creeper all night. Inside fuse
+  // range, bail. Between 6 and 16, drop a 2-high wall on the cell toward it
+  // and keep digging behind that wall.
+  {
+    const { bomb, dist } = nearestCreeper();
+    if (bomb && dist < 6) {
+      log?.("[burrow] creeper closing — aborting prep");
+      return false;
+    }
+    if (bomb && dist < 16) {
+      const me = bot.entity.position;
+      const adx = bomb.position.x - me.x;
+      const adz = bomb.position.z - me.z;
+      const wx = Math.abs(adx) >= Math.abs(adz) ? Math.sign(adx) || 1 : 0;
+      const wz = wx === 0 ? Math.sign(adz) || 1 : 0;
+      const feetW = bot.entity.position.floored();
+      const cubeName = () => {
+        const hit = bot.inventory.items().find((i) => {
+          if (mcData.blocksByName[i.name]?.boundingBox !== "block") return false;
+          return /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mud|cobblestone|cobbled_deepslate|stone|deepslate|andesite|diorite|granite|tuff|netherrack|sand|gravel)$/.test(i.name) ||
+            /_planks$/.test(i.name);
+        });
+        return hit?.name || null;
+      };
+      if (!cubeName()) {
+        const side = bot.blockAt(feetW.offset(-wx || 1, 0, wx ? 0 : -wz || 1));
+        if (side && /dirt|grass_block|sand|gravel|podzol|coarse_dirt|mud/.test(side.name)) {
+          await executeAction(
+            bot,
+            { type: "dig", x: side.position.x, y: side.position.y, z: side.position.z, timeoutMs: 4000, forceDig: true },
+            mcData
+          ).catch(() => {});
+          await sleep(350);
+        }
+      }
+      const item = cubeName();
+      let placed = 0;
+      if (item) {
+        for (const dy of [0, 1]) {
+          const cell = bot.blockAt(feetW.offset(wx, dy, wz));
+          if (!cell || !/^(air|cave_air|void_air)$/.test(cell.name)) continue;
+          const r = await executeAction(
+            bot,
+            { type: "place", item, x: cell.position.x, y: cell.position.y, z: cell.position.z, face: "top", timeoutMs: 4000 },
+            mcData
+          ).catch(() => ({ ok: false }));
+          if (r.ok) placed++;
+        }
+      }
+      if (placed) log?.(`[burrow] walled creeper @${dist.toFixed(0)}m (${placed})`);
+    }
   }
   // a failed dig leaves the bot standing exposed — relocate to a different
   // patch of ground and try the whole burrow again instead of giving up
@@ -3281,6 +3431,9 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
     // seconds of light then throws the bot into the dusk mob wave — hold
     // the shelter through the night and release at the real dawn instead
     if (t == null || t >= 9500) return false;
+    // tod 0-600 is the first 30s of dawn. The night pack is still standing
+    // and an unarmed exit walks into it (zombie at tod=14).
+    if (t < 600) return false;
     return !Object.values(bot.entities || {}).some((e) => {
       if (!e?.position || e === bot.entity) return false;
       const n = String(e.name || e.displayName || "").toLowerCase();
@@ -3295,6 +3448,10 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       const dy = Math.abs(e.position.y - me.y);
       const dh = Math.hypot(e.position.x - me.x, e.position.z - me.z);
       if (dy > 10 && dh > 8) return false;
+      // A cave skeleton does not burn. "No line of sight" was the seal wall,
+      // and opening it at 1 hp is the shot at y=42. Hold while one is near.
+      const ranged = /skeleton|stray|pillager|witch/.test(n);
+      if (me.y < 60 && ranged && dh < 24 && dy < 12) return true;
       const d = e.position.distanceTo(me);
       if (d < 16) return true;
       if (d >= 40) return false;
@@ -3606,32 +3763,47 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       }
       log?.(
         walled
-          ? "[burrow] LOS wall up vs ranged camper — pillaring behind it"
-          : "[burrow] no wall vs ranged camper — pillaring anyway, open-plain flight is a death sentence"
+          ? "[burrow] LOS wall up vs ranged camper — holding behind it"
+          : "[burrow] no wall vs ranged camper — not pillaring into the shot"
       );
+      if (walled && state) state._shooterFlees = 0;
+      if (walled) {
+        // The pillar climb is a clean crossbow shot. Stay at ground level
+        // behind the wall until the shooter leaves or a short hold ends.
+        const holdT = Date.now();
+        while (Date.now() - holdT < 20000) {
+          const still = Object.values(bot.entities || {}).some(
+            (e) =>
+              e?.position &&
+              /skeleton|stray|witch|pillager|drowned|phantom|blaze|ghast|shulker/.test(String(e.name || "")) &&
+              e.position.distanceTo(bot.entity.position) < 36
+          );
+          if (!still) break;
+          await sleep(400);
+        }
+        return true;
+      }
       if (!walled) {
-        // naked vs a shooter with no wall material — a pillar is a clean
-        // shot at the climb and the dirt walk is a clean shot at the walk
-        // (the drowned-trident deaths on speedrun6). The only working move
-        // is to keep sprinting until the shots whiff (~25m past): break the
-        // shooter's line of sight, then the loop can seal on the next call.
+        // The pathfinder goto here blocked the event loop for hours: the
+        // 22s timeout never ran. Walk on controls for five seconds instead.
         const ex = bot.entity.position;
         const sx = ex.x - (shooter?.position.x ?? ex.x);
         const sz = ex.z - (shooter?.position.z ?? ex.z);
         const n = Math.hypot(sx, sz) || 1;
-        log?.("[burrow] no wall vs shooter — sprinting to break LOS");
-        await executeAction(
-          bot,
-          {
-            type: "goto",
-            x: ex.x + Math.round((sx / n) * 32),
-            y: ex.y,
-            z: ex.z + Math.round((sz / n) * 32),
-            range: 6,
-            timeoutMs: 22000,
-          },
-          mcData
-        ).catch(() => {});
+        if (state) state._shooterFlees = (state._shooterFlees || 0) + 1;
+        log?.(`[burrow] no wall vs shooter — stepping away (${state?._shooterFlees || 1})`);
+        const yaw = Math.atan2(-(sx / n), -(sz / n));
+        try { bot.pathfinder?.setGoal(null); } catch { /* already clear */ }
+        bot.look(yaw, 0, true);
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", (bot.food ?? 0) > 6);
+        bot.setControlState("jump", true);
+        const fleeT = Date.now();
+        while (Date.now() - fleeT < 5000) {
+          bot.look(yaw, 0, true);
+          await sleep(200);
+        }
+        bot.clearControlStates();
         return false;
       }
     }
@@ -3655,8 +3827,19 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         return false;
       }
     }
-    // last resort: pillar up where we stand — mobs can't climb 6+ blocks
-    // (skeletons can still shoot; still better than standing on the ground)
+    // last resort: pillar up where we stand — mobs can't climb 6+ blocks.
+    // A pillager just shot the bot off this exact pillar. Refuse it while
+    // any ranged mob can still see the climb.
+    const shooterStill = Object.values(bot.entities || {}).some(
+      (e) =>
+        e?.position &&
+        /skeleton|stray|witch|pillager|drowned|phantom|blaze|ghast|shulker/.test(String(e.name || "")) &&
+        e.position.distanceTo(bot.entity.position) < 36
+    );
+    if (shooterStill) {
+      log?.("[burrow] ranged camper — refusing the pillar");
+      return false;
+    }
     log?.("[burrow] no safe column — pillaring up");
     // refuge takes ~12 solids; raw logs are 1 block each. Crafting them to
     // planks (2x2, no table) quadruples the build budget on the spot
@@ -4827,10 +5010,9 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         }
         let carved = true;
         for (const c of cells) {
-          if (creeperClose()) {
-            // a bomb walked up mid-carve — bail before the next dig so the
-            // reflex can kite it; carving into the blast is the spawn-camp
-            // death loop
+          // Fuse range only. A creeper at 10m used to cancel every cell of
+          // the pocket, so the wall in front of it never got a hole behind.
+          if (nearestCreeper().dist < 6) {
             log?.("[burrow] creeper closing — abandoning the carve");
             return false;
           }
@@ -5401,6 +5583,7 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       !sideDigDone &&
       !deepMining &&
       hasPickaxe(bot) &&
+      (bot.food ?? 20) > 6 &&
       (bot.time?.timeOfDay ?? 0) < 12541 &&
       Date.now() - sideDigAt > 20000
     ) {
@@ -5569,6 +5752,7 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       lockdownTries < 3 &&
       Date.now() - lockdownAt > 90000 &&
       lockdownMob &&
+      ((bot.food ?? 20) > 6 || bot.entity.position.y < 63) &&
       todNow > 1000 &&
       todNow < 11000 &&
       Date.now() - t0 > 200000
@@ -5589,7 +5773,8 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       // 10 cells surfaced back into the pack: the camper tracks the tunnel
       // through the ceiling, so a shallow escape lands under it. 18 cells
       // puts real horizontal distance between the exit and the kill ring
-      const mined = (await stripMine(bot, mcData, 18, log, awayDir).catch(() => null))?.mined || 0;
+      const tunnelLen = (bot.food ?? 20) > 6 ? 18 : 8;
+      const mined = (await stripMine(bot, mcData, tunnelLen, log, awayDir).catch(() => null))?.mined || 0;
       const up = mined > 2 && (await stairwayUp(bot, mcData, 10, log).catch(() => false));
       if (up) {
         log?.("[burrow] tunneled out clear of the camper");
@@ -5623,21 +5808,27 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
   // wait-loop lockdown digs; the plug stays sealed behind us
   if (!tunnelEscape) {
     const foe = findHostile(bot, 10);
-    if (foe) {
+    // Surface and hungry: unseal and look for animals. Underground the
+    // skeleton does not burn, and opening the seal at 1 hp is the shot.
+    const caveCamp = foe && bot.entity.position.y < 63;
+    if (foe && ((bot.food ?? 20) > 6 || caveCamp)) {
       const fp = bot.entity.position;
       const cp = foe.position;
       const awayDir =
         Math.abs(cp.x - fp.x) > Math.abs(cp.z - fp.z)
           ? [-Math.sign(cp.x - fp.x), 0]
           : [0, -Math.sign(cp.z - fp.z)];
+      const tunnelLen = (bot.food ?? 20) > 6 ? 18 : 8;
       log?.(`[burrow] still camped at exit — tunneling out (${foe.name})`);
-      const mined = (await stripMine(bot, mcData, 18, log, awayDir).catch(() => null))?.mined || 0;
+      const mined = (await stripMine(bot, mcData, tunnelLen, log, awayDir).catch(() => null))?.mined || 0;
       const up = mined > 2 && (await stairwayUp(bot, mcData, 10, log).catch(() => false));
       if (up) {
         log?.("[burrow] tunneled out clear of the camper");
         tunnelEscape = true;
+      } else if (caveCamp) {
+        log?.("[burrow] underground camper — keeping the seal");
+        return true;
       }
-      // tunnel failed — fall through to the normal unseal+exit sprint
     }
   }
   // dig out the sealed doorway, step back into the open shaft, then pillar
@@ -5783,10 +5974,10 @@ async function stockFood(bot, mcData, state, log, want = 12) {
   // chase. Sweep EVERY visible bale (villages stack them by the dozen —
   // a full field bakes several stacks of bread), then craft the lot.
   let swept = 0;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 4; i++) {
     let hay = null;
     try {
-      hay = bot.findBlock?.({ matching: (b) => b && b.name === "hay_block", maxDistance: 72 });
+      hay = bot.findBlock?.({ matching: (b) => b && b.name === "hay_block", maxDistance: 32 });
     } catch {
       /* none visible */
     }
@@ -5817,7 +6008,6 @@ async function stockFood(bot, mcData, state, log, want = 12) {
     { re: /^melon(_block)?$/ },
     { re: /^(carrots|potatoes|wheat)$/, age: 7 },
     { re: /^beetroots$/, age: 3 },
-    { re: /^kelp(_plant)?$/ },
   ];
   for (let i = 0; i < 24 && carried() < want; i++) {
     let hit = null;
@@ -5831,7 +6021,7 @@ async function stockFood(bot, mcData, state, log, want = 12) {
             if (f.needProp) return blk._properties?.[f.needProp] === true;
             return true;
           },
-          maxDistance: 64,
+          maxDistance: 24,
         });
       } catch {
         /* scan failed */
@@ -5865,11 +6055,13 @@ async function stockFood(bot, mcData, state, log, want = 12) {
   // Same walk-chase ceiling as the hunt: food<=6 can't sprint, and fleeing
   // livestock outruns a walk — only the chicken is catchable on foot.
   const stockPrey = bot.food > 6 ? ["cow", "pig", "sheep", "rabbit"] : ["chicken"];
+  const huntMs = (bot.food ?? 20) <= 6 ? 8000 : 14000;
+  const huntTries = (bot.food ?? 20) <= 6 ? 1 : 3;
   for (const prey of stockPrey) {
-    for (let i = 0; i < 3 && carried() < want; i++) {
+    for (let i = 0; i < huntTries && carried() < want; i++) {
       const r = await executeAction(
         bot,
-        { type: "attack", name: prey, maxDurationMs: 14000, maxDistance: 48 },
+        { type: "attack", name: prey, maxDurationMs: huntMs, maxDistance: 32 },
         mcData
       ).catch(() => ({ ok: false }));
       if (!r.ok) break;
@@ -6077,6 +6269,9 @@ export async function ensureFed(bot, mcData, log, state = null) {
   const canSeeSky = (() => {
     try {
       const feet = bot.entity.position.floored();
+      // Local ground here is y≈70. A grave cap or a leaf roof was reading as
+      // a cave, so the starve path pillared from y=74 to y=79 and never hunted.
+      if (feet.y >= 68) return true;
       let sawBlock = false;
       for (let dy = 0; dy < 3; dy++) {
         const b = bot.blockAt(feet.offset(0, dy, 0));
@@ -6807,7 +7002,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
   // ETA that lands in daylight
   const estClimbTicks = Math.max(0, 95 - bot.entity.position.y) * 300 + 600;
   const climbWindow = todNow < 2000 || todNow + estClimbTicks < 11500;
-  if (bot.food <= 4 && !canSeeSky && state && climbWindow && Date.now() - (state.foodClimbFailAt || 0) > 120000) {
+  if (bot.food <= 4 && !canSeeSky && (bot.entity.position.y < 68) && state && climbWindow && Date.now() - (state.foodClimbFailAt || 0) > 120000) {
     const p0 = bot.entity.position.floored();
     log?.(`[food] starving underground — staircasing for surface (y=${Math.floor(bot.entity.position.y)})`);
     // breadcrumbs first: the corridor the bot came down through is already
@@ -6935,15 +7130,25 @@ export async function ensureFed(bot, mcData, log, state = null) {
     // own burrow wall — diggable by fist. Crack the face cells (feet+head,
     // 4 sides), skipping walls that face fluid, and let pathfinder find
     // the way it came in. Stone walls fail the dig and cost nothing.
-    if (state?.foodHoldStreak >= 3 && headSky <= 4) {
+    // y>=58 is a surface hole or a tree, not a grave. Eight fist-digs of
+    // 25s each blew the 100s step three times and never reached food.
+    if (
+      state?.foodHoldStreak >= 3 &&
+      headSky <= 4 &&
+      feetF.y < 58 &&
+      Date.now() - (state._graveCrackAt || 0) > 45000
+    ) {
+      state._graveCrackAt = Date.now();
+      const crackT = Date.now();
       let cracked = 0;
-      for (const [ddx, ddz] of [
+      outerCrack: for (const [ddx, ddz] of [
         [1, 0],
         [-1, 0],
         [0, 1],
         [0, -1],
       ]) {
         for (const dy of [0, 1]) {
+          if (cracked >= 2 || Date.now() - crackT > 12000) break outerCrack;
           const wb = bot.blockAt(feetF.offset(ddx, dy, ddz));
           if (!wb || /air|cave_air|void_air|bedrock/.test(wb.name)) continue;
           const behind = bot.blockAt(feetF.offset(ddx * 2, dy, ddz * 2));
@@ -6952,7 +7157,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
           // still breaks stone bare-handed, the harvest gate was refusing
           const dg = await executeAction(
             bot,
-            { type: "dig", x: wb.position.x, y: wb.position.y, z: wb.position.z, timeoutMs: 25000, forceDig: true },
+            { type: "dig", x: wb.position.x, y: wb.position.y, z: wb.position.z, timeoutMs: 8000, forceDig: true },
             mcData
           ).catch(() => null);
           if (dg?.ok || bot.blockAt(wb.position)?.name === "air") cracked++;
@@ -6974,7 +7179,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
         if (exits) {
           await executeAction(
             bot,
-            { type: "goto", x: exits.x, y: exits.y, z: exits.z, range: 6, timeoutMs: 20000 },
+            { type: "goto", x: exits.x, y: exits.y, z: exits.z, range: 6, timeoutMs: 8000 },
             mcData
           ).catch(() => {});
         }
@@ -6984,7 +7189,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
     // stash are all topside, so hold-position just waits for the stuck
     // counter to /kill the run. Climb the dug staircase toward the surface
     // first — on reaching daylight the anchor march below takes over.
-    if (state?.foodHoldStreak >= 5 && roofedF) {
+    if (state?.foodHoldStreak >= 5 && roofedF && bot.entity.position.y < 68) {
       let up = await shaftUp(bot, mcData, 56, log).catch(() => null);
       if (!up?.ok) {
         const sw = await stairwayUp(bot, mcData, 14, log).catch(() => null);
@@ -7699,7 +7904,7 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
         matching: (b) => {
           const blk = b && b.position ? b : b && bot.blockAt(b);
           if (!blk || !WOOD_SRC.test(blk.name)) return false;
-          if (blk.position.y <= feet.y - 12) return false;
+          if (blk.position.y <= feet.y - 6) return false;
           if (!campFree(blk)) return false;
           return (state?.badDig?.get?.(`${blk.position.x},${blk.position.y},${blk.position.z}`) || 0) < 3;
         },
@@ -8077,15 +8282,15 @@ async function phaseWood(bot, mcData, state, log) {
             // unreachable trunk (cliff, water, canopy): ban its 32m cell, or
             // the next step picks the same tree — 12 loops then a false trap
             const d = bot.entity.position.distanceTo(tp);
-            // reached but the next gather still yields 0 (camp-filtered, fenced,
-            // village beam): a second visit to the same cell bans it as well
-            const tk = `${Math.round(tp.x / 32)},${Math.round(tp.z / 32)}`;
-            const visits = state ? ((state.trunkVisits = state.trunkVisits || {})[tk] = (state.trunkVisits[tk] || 0) + 1) : 0;
-            if ((d > 8 || visits >= 3) && state) {
-              (state.deadLogCells = state.deadLogCells || {})[`${Math.round(tp.x / 32)},${Math.round(tp.z / 32)}`] = Date.now();
-              return { ok: false, phase: "wood", message: `visible trunk unreachable (${Math.round(d)}m) — banned` };
+            if (countItem(bot, CRAFTABLE_LOG) > logs) {
+              return { ok: true, phase: "wood", message: "zero-gain — to visible trunk" };
             }
-            return { ok: true, phase: "wood", message: "zero-gain — to visible trunk" };
+            // Still empty. A trunk 5m away with no path was revisited for
+            // dozens of "gather logs (0)" steps. Ban the cell and trek.
+            if (state) {
+              (state.deadLogCells = state.deadLogCells || {})[`${Math.round(tp.x / 32)},${Math.round(tp.z / 32)}`] = Date.now();
+            }
+            log?.(`[wood] trunk at ${Math.round(d)}m yielded nothing — leaving`);
           }
         }
         let trek = null;
@@ -8173,9 +8378,9 @@ async function phaseWood(bot, mcData, state, log) {
     }
     if (now > logs && state) logSiteRecord(bot.entity.position.floored(), bot, state);
     return {
-      ok: rr.ok || now > logs,
+      ok: now > logs,
       phase: "wood",
-      message: rr.ok || now > logs ? `gather logs (${now})` : rr.message || "no logs nearby",
+      message: now > logs ? `gather logs (${now})` : rr.message || "no logs nearby",
       milestone: now >= 3 || planks >= 4 ? "WOOD_GATHER" : undefined,
     };
   }
@@ -8388,6 +8593,14 @@ async function phaseIron(bot, mcData, state, log) {
     if (!cr.ok) return { ok: false, phase: "iron", message: `pick remake: ${cr.message}` };
     await pullTable(bot, mcData);
   }
+  {
+    const picks = bot.inventory.items().filter((i) => i.name === "stone_pickaxe" || i.name === "iron_pickaxe");
+    const worn = picks.length > 0 && picks.every((i) => (i.durabilityUsed ?? 0) > 90);
+    if (worn && countItem(bot, "cobblestone") >= 3 && countItem(bot, "stick") >= 2) {
+      const spare = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch(() => null);
+      if (spare?.ok) log?.("[iron] spare stone pick before the worn one breaks");
+    }
+  }
 
   const ingots = countItem(bot, "iron_ingot");
   const raw = countItem(bot, "raw_iron") + countItem(bot, "iron_ore") + countItem(bot, "deepslate_iron_ore");
@@ -8463,7 +8676,42 @@ async function phaseIron(bot, mcData, state, log) {
       // starving-staircase loop at 0.5hp. Cooked meat stretches each unit
       // ~2.5x — stockFood fires the furnace once the hunt has a batch.
       const foodStock = stockFoodCount(bot);
-      if (foodStock < 32) {
+      const sky = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.skyLight ?? 0;
+      // y>16 is not the surface: a flooded cave at y=26 was treated as one.
+      // y>=63 under leaves still reports a dark head block, and the climb
+      // then no-ops forever ("climb for sky y=79" x30).
+      if (sky < 8 && y < 63 && (state._skyFails || 0) < 2) {
+        const y0 = bot.entity.position.y;
+        await stairwayUp(bot, mcData, 12, log).catch(() => {});
+        const y1 = bot.entity?.position.y ?? y0;
+        if (y1 > y0 + 1) {
+          state._skyFails = 0;
+          return { ok: true, phase: "iron", message: `climb for sky y=${Math.floor(y1)}` };
+        }
+        // A no-op climb at y=58 repeated forever. Two misses and we mine here.
+        state._skyFails = (state._skyFails || 0) + 1;
+        log?.(`[iron] sky climb stalled at y=${Math.floor(y1)} (${state._skyFails})`);
+      }
+      // Half a heart plus a 32-meal hunt is the 100s crash: ensureFed already
+      // chased a chicken, then stockFood chased another, and findBlock(72)
+      // blocked the watchdog. While starving, only walk. The bank waits.
+      const starvingNow = (bot.food ?? 20) <= 4 || (bot.health ?? 20) <= 6;
+      if (starvingNow && foodStock < 8) {
+        // Do not open the staircase at half a heart. Walk one bearing so the
+        // next eat-first can see a chicken that wasn't loaded yet.
+        const stalls = state ? (state.stockStall = (state.stockStall || 0) + 1) : 1;
+        if (stalls <= 4) {
+          const pp = bot.entity.position.floored();
+          const brg = [[24, 0], [-24, 0], [0, 24], [0, -24]][(stalls - 1) % 4];
+          await executeAction(
+            bot,
+            { type: "goto", x: pp.x + brg[0], y: pp.y, z: pp.z + brg[1], range: 6, timeoutMs: 12000 },
+            mcData
+          ).catch(() => {});
+        }
+        return { ok: true, phase: "iron", message: `pre-descend roam food=${bot.food}` };
+      }
+      if (foodStock < 32 && !starvingNow) {
         const sf = await stockFood(bot, mcData, state, log, 32);
         if (sf.stocked > foodStock) {
           if (state) state.stockStall = 0;
@@ -8476,7 +8724,7 @@ async function phaseIron(bot, mcData, state, log) {
         // dead rounds the biome is genuinely empty and it goes down with
         // what it has rather than freeze here forever.
         const stalls = state ? (state.stockStall = (state.stockStall || 0) + 1) : 1;
-        if (stalls < 5) {
+        if (stalls < 3) {
           const pp = bot.entity.position.floored();
           const brg = [
             [40, 0],
@@ -8660,8 +8908,36 @@ async function phaseIron(bot, mcData, state, log) {
         if (doorBlock) {
           // a camper in melee reach — kill it instead of waiting on the
           // ~6m combat reflex; mobs inside the breached cave never wander
-          // off the dig site on their own
+          // off the dig site on their own. A creeper in that swing is the
+          // blast that ended the geared iron run at 10hp. Back off instead.
           const near = findHostile(bot, 4);
+          const bomb = near && /creeper/.test(String(near.name || ""));
+          if (bomb || (bot.health ?? 20) < 14) {
+            const foe = near || doorBlock;
+            const p = bot.entity.position;
+            const vx = p.x - foe.position.x;
+            const vz = p.z - foe.position.z;
+            const n = Math.hypot(vx, vz) || 1;
+            await executeAction(
+              bot,
+              {
+                type: "goto",
+                x: p.x + (vx / n) * 14,
+                y: p.y,
+                z: p.z + (vz / n) * 14,
+                range: 3,
+                timeoutMs: 8000,
+              },
+              mcData
+            ).catch(() => {});
+            return {
+              ok: true,
+              phase: "iron",
+              message: bomb
+                ? "creeper on the stair — backed off"
+                : `hurt (${Math.round(bot.health)}hp) — left the mobs`,
+            };
+          }
           if (near) {
             try {
               const wpn = bot.inventory.items().find((i) => /sword|_axe/.test(i.name));
@@ -9149,7 +9425,12 @@ async function shaftUp(bot, mcData, maxRise = 56, log = null) {
     return r.ok;
   };
   let rise = 0;
+  const upT0 = Date.now();
   while (rise < maxRise) {
+    if (Date.now() - upT0 > 30000) {
+      log?.(`[shaftUp] time budget at y=${Math.floor(bot.entity.position.y)}`);
+      return { ok: false, rise, message: "time budget" };
+    }
     const feet = bot.entity.position.floored();
     try {
       if ((bot.blockAt(feet.offset(0, 2, 0))?.skyLight ?? 0) >= 15) return { ok: true, rise };
@@ -9377,7 +9658,14 @@ async function stairwayUp(bot, mcData, maxSteps = 14, log) {
           mcData.blocksByName[i.name]?.boundingBox === "block" &&
           !/pickaxe|sword|_axe|shovel|_hoe|bucket|torch|sign|bed|chest|crafting|furnace|boat|ladder|door|slab|stairs|fence|wall|glass|pane|leaf|leaves|wool|carpet/.test(i.name)
       );
+  const upT0 = Date.now();
   for (let step = 0; step < maxSteps; step++) {
+    // The outer 100s step budget was killing this climb before it could
+    // report failure, so iron retried the same stair forever.
+    if (Date.now() - upT0 > 35000) {
+      log?.(`[stairwayUp] time budget at y=${Math.floor(bot.entity.position.y)}`);
+      return { ok: false, steps: step, message: "time budget" };
+    }
     const feet = bot.entity.position.floored();
     try {
       if ((bot.blockAt(feet.offset(0, 2, 0))?.skyLight ?? 0) >= 15) return { ok: true, steps: step };
@@ -9885,6 +10173,14 @@ async function phasePortal(bot, mcData, state, log) {
       const me2 = bot.entity.position;
       const y2 = Math.floor(me2.y);
       if (y2 > -20) {
+        if ((bot.food ?? 20) < 8) {
+          if (y2 > 48) {
+            await ensureFed(bot, mcData, log, state).catch(() => {});
+            return { ok: true, phase: "portal", message: `eat before lava shaft food=${bot.food}` };
+          }
+          await shaftUp(bot, mcData, 48, log).catch(() => {});
+          return { ok: true, phase: "portal", message: `hungry, leaving lava shaft y=${Math.floor(bot.entity.position.y)}` };
+        }
         const shaft = await digStaircaseDown(bot, mcData, -20, 10).catch(() => null);
         if (shaft?.digs > 0) {
           return { ok: true, phase: "portal", message: `shaft for lava y=${shaft.y} digs=${shaft.digs}` };
@@ -10002,7 +10298,16 @@ async function phasePortal(bot, mcData, state, log) {
     // wander only finds more flowing lava that can't be converted
     if (countItem(bot, "obsidian") < 10) {
       const hasSource = !!bot.findBlock({ matching: isPourableSource, maxDistance: 32 });
-      if (!hasSource && Math.floor(bot.entity.position.y) > -52) {
+      const yLake = Math.floor(bot.entity.position.y);
+      if (!hasSource && yLake > -52) {
+        if ((bot.food ?? 20) < 8) {
+          if (yLake > 48) {
+            await ensureFed(bot, mcData, log, state).catch(() => {});
+            return { ok: true, phase: "portal", message: `eat before lake shaft food=${bot.food}` };
+          }
+          await shaftUp(bot, mcData, 48, log).catch(() => {});
+          return { ok: true, phase: "portal", message: `hungry, leaving lake shaft y=${Math.floor(bot.entity.position.y)}` };
+        }
         const shaft = await digStaircaseDown(bot, mcData, -55, 10).catch(() => null);
         if (shaft?.digs > 0) {
           return { ok: true, phase: "portal", message: `obsidian: shaft to lakes y=${shaft.y}` };

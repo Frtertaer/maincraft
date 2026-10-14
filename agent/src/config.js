@@ -622,11 +622,18 @@ export function resolveConfigPath(explicitPath) {
   return path.join(ROOT, "config.json");
 }
 
-export function loadConfig(configPath = resolveConfigPath()) {
+export function loadConfig(configPath = resolveConfigPath(), opts = {}) {
   loadDotenv();
   const cfg = validateConfig(loadJson(configPath));
   cfg._configPath = configPath;
-  const key = loadApiKey(cfg.api);
+  let key;
+  try {
+    key = loadApiKey(cfg.api);
+  } catch (err) {
+    // clear-run keeps going on progression alone when no key is configured
+    if (opts.requireApiKey !== false) throw err;
+    key = { value: "", source: "unavailable" };
+  }
   Object.defineProperty(cfg.api, "apiKey", {
     value: key.value,
     enumerable: false,

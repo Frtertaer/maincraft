@@ -67,7 +67,12 @@ export function installStepGuards(bot) {
     const orig = bot[k];
     if (typeof orig !== "function") continue;
     bot[k] = function (...a) {
-      if (stepStale(bot)) throw cancelled();
+      if (stepStale(bot)) {
+        // Releasing a key is how setGoal(null) stops. Throwing here escapes
+        // the pathfinder timer and kills the process on death.
+        if (k === "setControlState" && a[1] === false) return orig.apply(this, a);
+        throw cancelled();
+      }
       return orig.apply(this, a);
     };
   }

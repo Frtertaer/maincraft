@@ -284,6 +284,7 @@ export async function executeAction(bot, action, mcData) {
       /* ignore */
     }
   }
+  tuneFragile(bot);
 
   // a leaked container/craft window remaps slot numbering — equip/moveSlotItem
   // then silently hit the WRONG slots (e.g. place keeps the pickaxe held and
@@ -1518,15 +1519,28 @@ async function equipBestTool(bot, block) {
   }
 }
 
+// At half a heart a 4-block drop is fatal, and parkour onto a tree is how
+// the wood gather died at y=73. Full health keeps the normal drop and jump.
+function tuneFragile(bot) {
+  const m = bot.pathfinder?.movements;
+  if (!m) return;
+  const fragile = (bot.health ?? 20) <= 6;
+  m.maxDropDown = fragile ? 1 : 4;
+  m.allowParkour = !fragile;
+  m.allow1by1towers = !fragile;
+}
+
 function setupMovements(bot, mcData) {
   const movements = new Movements(bot, mcData);
   movements.canDig = true;
   movements.allowSprinting = true;
   // default liquidCost=1 makes a lake a free shortcut: 3 drownings + a
   // drowned kill in one hour all came from paths routed through water
-  movements.liquidCost = 8;
+  // 8 still routed the iron food-hunt across a lake (drowned at y=58).
+  movements.liquidCost = 40;
   movements._ours = true;
   bot.pathfinder.setMovements(movements);
+  tuneFragile(bot);
   // mineflayer-tool bug: equipForBlock recurses forever when the bot owns no
   // item that can harvest the target and getFromChest is set — retrieveTools
   // resolves instantly on an empty chest list, so each recursion level leaves a
@@ -1589,6 +1603,84 @@ async function goto(bot, goal, timeoutMs) {
     poll = setInterval(() => {
       // Our goal was cleared or replaced (combat reflex, stop, another goto)
       if (bot.pathfinder.goal !== goal) finish(() => reject(new Error("goal superseded")));
+      try {
+        const oxy = bot.oxygenLevel;
+        const feet = bot.entity ? bot.blockAt(bot.entity.position.floored()) : null;
+        const head = bot.entity ? bot.blockAt(bot.entity.position.floored().offset(0, 1, 0)) : null;
+        if (feet && /lava/.test(feet.name || "") || head && /lava/.test(head.name || "")) {
+          bot.pathfinder.setGoal(null);
+          finish(() => reject(new Error("lava")));
+        } else if (typeof oxy === "number" && oxy < 6 && head && /water|bubble|kelp/.test(head.name || "")) {
+          bot.pathfinder.setGoal(null);
+          finish(() => reject(new Error("low air")));
+        } else if ((bot.health ?? 20) <= 6 && bot.entity) {
+          // Velocity, not look direction. A yaw check cancelled every stair
+          // the moment the eyes pointed at a drop.
+          const vx = bot.entity.velocity?.x ?? 0;
+          const vz = bot.entity.velocity?.z ?? 0;
+          const sx = Math.abs(vx) >= Math.abs(vz) && Math.abs(vx) > 0.06 ? Math.sign(vx) : 0;
+          const sz = sx === 0 && Math.abs(vz) > 0.06 ? Math.sign(vz) : 0;
+          if (sx || sz) {
+            const f = bot.entity.position.floored();
+            let air = 0;
+            for (let dy = 1; dy <= 4; dy++) {
+              const b = bot.blockAt(f.offset(sx, -dy, sz));
+              if (!b || /^(air|cave_air|void_air)$/.test(b.name)) air++;
+              else break;
+            }
+            if (air >= 4) {
+              bot.pathfinder.setGoal(null);
+              bot.clearControlStates();
+              finish(() => reject(new Error("ledge")));
+            }
+          }
+        }
+        const armedNow = bot.inventory?.items().some((i) => /_sword|_axe/.test(i.name));
+        if (!armedNow && bot.entity) {
+          const me = bot.entity.position;
+          const threat = Object.values(bot.entities || {}).some((e) => {
+            if (!e?.position || e === bot.entity) return false;
+            const n = String(e.name || "");
+            if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(n)) return false;
+            if (Math.abs(e.position.y - me.y) > 8) return false;
+            const d = e.position.distanceTo(me);
+            const ranged = /skeleton|stray|pillager|witch/.test(n);
+            return d < (ranged ? 16 : 8);
+          });
+          if (threat) {
+            // A flee goal is farther from the shooter than we are. Cancelling
+            // that goto pinned the bot in crossbow range (the pillager shot).
+            const goal = bot.pathfinder.goal;
+            const gx = goal?.x;
+            const gz = goal?.z;
+            let fleeing = false;
+            if (Number.isFinite(gx) && Number.isFinite(gz)) {
+              let near = null;
+              let best = 1e9;
+              for (const e of Object.values(bot.entities || {})) {
+                if (!e?.position || e === bot.entity) continue;
+                if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(String(e.name || ""))) continue;
+                const d = e.position.distanceTo(me);
+                if (d < best) {
+                  best = d;
+                  near = e;
+                }
+              }
+              if (near) {
+                const goalD = Math.hypot(gx - near.position.x, gz - near.position.z);
+                if (goalD > best + 4) fleeing = true;
+              }
+            }
+            if (!fleeing) {
+              bot.pathfinder.setGoal(null);
+              bot.clearControlStates();
+              finish(() => reject(new Error("hostile close")));
+            }
+          }
+        }
+      } catch {
+        /* air check is best-effort */
+      }
     }, 250);
   });
 }

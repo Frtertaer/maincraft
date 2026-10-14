@@ -877,12 +877,14 @@ const mkCtx = (world, over = {}) => ({
 // --- Insurance architecture: capital phase, risk governor, strategy ledger ---
 {
   check("phase wood empty", phaseFromItems({}) === "wood");
-  check("phase iron pick", phaseFromItems({ iron_pickaxe: 1 }) === "diamond");
+  check("phase iron pick stays iron", phaseFromItems({ iron_pickaxe: 1 }) === "iron");
+  check("phase bucket skips diamond shaft", phaseFromItems({ iron_pickaxe: 1, bucket: 1 }) === "portal");
+  check("phase three ingots skip diamond shaft", phaseFromItems({ iron_pickaxe: 1, iron_ingot: 3 }) === "portal");
   check("phase portal", phaseFromItems({ iron_pickaxe: 1, diamond: 3 }) === "portal");
   check("phase nether dim", phaseFromItems({ blaze_rod: 7 }, "minecraft:the_nether") === "pearls");
   check("phase end dragon", phaseFromItems({}, "minecraft:the_end", true) === "dragon");
   const g = capitalGap({ wooden_pickaxe: 1 }, { iron_pickaxe: 1, diamond: 2 });
-  check("capital gap after death", g.pocket === "stone" && g.capital === "diamond" && g.gap === 3, JSON.stringify(g));
+  check("capital gap after death", g.pocket === "stone" && g.capital === "iron" && g.gap === 1, JSON.stringify(g));
   const tot = ledgerTotals([{ x: 0, z: 0, items: { diamond: 2 } }, { x: 900, z: 0, items: { diamond: 9 } }], { x: 10, z: 0 }, 300);
   check("ledger totals radius", tot.diamond === 2);
   const calm = assessRisk({ tod: 1000, hostiles: [], hp: 20, food: 20, armor: 0, weapon: true });
