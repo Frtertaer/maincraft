@@ -3,12 +3,16 @@
  * PvE focus: kite creepers, shield vs projectiles, equip weapon, crit/sprint-hit, eat, multi-threat priority.
  */
 import pkgPathfinder from "mineflayer-pathfinder";
+import { Vec3 } from "vec3";
 import { isHostileMobName } from "./world.js";
+import { columnScan, hasLosTo, hotBlockName } from "./insurance.js";
 import {
   selectNearestCombatTarget,
   equipBestWeapon,
   equipBestShield,
   pickBestFood,
+  dropLosWall,
+  consumeFood,
 } from "./actions.js";
 import { bossCombatTick, isBossMobName, mobName as bossMobName } from "./boss-combat.js";
 
@@ -77,6 +81,9 @@ const NEVER_ATTACK = new Set([
   "block_display",
   "item_display",
   "interaction",
+  // Nether neutrals. A first swing pulls the pack; piglin_brute stays hostile.
+  "strider",
+  "zombified_piglin",
 ]);
 
 /** Mobs that kill an undergeared bot — never auto-engage without iron+
@@ -140,6 +147,20 @@ const RANGED = new Set([
 
 const EXPLODER = new Set(["creeper"]);
 
+/** Nether ledge rule (run 100458: 22.9s swinging at a magma_cube >3.2m out
+ * over a rim): on an edge these are shield work only past melee reach — a
+ * chase walks the rim and the swing can't land. */
+const EDGE_HOLD_REACH = 3.2;
+const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
+
+// Basalt-delta magma-cube cover (the -4,72,-8 death — the "escape" swam
+// a lava seep): at/above bridge height the fight is a plugged doorway or
+// a held rim, never a chase across the edge. Wall spend order — the
+// blast-firm trio (nether-fortress's BLAST_FIRM isn't exported, so the
+// list is duplicated here).
+const MAGMA_TACTIC_Y = 48;
+const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
+
 export class CombatReflex {
   constructor({ bot, cfg = {}, log = console.log }) {
     this.bot = bot;
@@ -155,6 +176,12 @@ export class CombatReflex {
     this._blocking = false;
     this._strafeDir = 1;
     this._strafeFlipAt = 0;
+    this._edgeAt = 0;
+    this._edge = false;
+    this._wallAt = 0;
+    this._cubeBusy = false;
+    this._cubeCoverUntil = 0;
+    this._magmaSneakOff = null;
     this._stats = {
       ticks: 0,
       hits: 0,
@@ -248,7 +275,9 @@ export class CombatReflex {
     this._onHurt = (entity) => {
       if (!this.running || this.mode === "off") return;
       if (entity === this.bot.entity) {
-        this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
+        // fire ticks hurt every second — engaging on them turns a burn
+        // into a blind chase across the lava that lit it
+        if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
         void this._tryEat(true);
       }
     };
@@ -310,6 +339,11 @@ export class CombatReflex {
     }
     const name = this._mobName(entity);
     if (NEVER_ATTACK.has(name)) return false;
+    if (/^(cod|salmon|squid|glow_squid|tropical_fish|pufferfish)$/.test(name)) return false;
+    if (name === "drowned") {
+      const feet = this.bot.blockAt(entity.position.floored());
+      if (/water|kelp|seagrass|bubble/.test(String(feet?.name || ""))) return false;
+    }
     if (isBossMobName(name)) return true;
     // piglin neutral until provoked — treat brute as hostile always.
     // Must run BEFORE the kind check: minecraft-data files zombified_piglin
@@ -360,25 +394,46 @@ export class CombatReflex {
     const hostiles = Object.values(bot.entities || {}).filter(
       (e) => e && e.position && e !== bot.entity && (this._isHostile(e) || isBossMobName(this._mobName(e)))
     );
+    // Nether ledge rule: on a rim, magma cubes and zombified piglins past
+    // melee reach are never picked — the chase walks the edge. _tick holds
+    // the same line for a lock taken before the footing went bad.
+    const edgeHold = this._inNether() && this._edgeNear();
     let best = null;
     let bestScore = -Infinity;
     for (const e of hostiles) {
       if (options.name && this._mobName(e) !== String(options.name).toLowerCase()) continue;
+      const banUntil = bot._attackBan?.get(e.id) || 0;
+      if (banUntil > Date.now()) continue;
       const d = e.position.distanceTo(bot.entity.position);
       if (!Number.isFinite(d) || d > maxD) continue;
-      // Ignore hostiles hidden underground/behind walls — chasing an unreachable
-      // mob resets the pathfinder and starves every dig/collect in flight.
-      // Very close threats still count (a creeper can blow through a wall).
-      if (d >= 5 && !isBossMobName(this._mobName(e))) {
+      const eName = this._mobName(e);
+      if (edgeHold && EDGE_HOLD_MOBS.has(eName) && d > EDGE_HOLD_REACH) continue;
+      // Melee-aggro LOS gate (runs 073723/074734): entities load through
+      // walls, so "spider 23" sealed behind stone kept winning the threat
+      // scan and GoalFollow ground out four 10s hit-watches against the
+      // wall between, interrupting the climb and smelt. Offense only —
+      // the seal/partition/backstop reads elsewhere stay unchanged; a
+      // hostile with no eye-line, or >3.5m off our level, joins the ignore
+      // list ~30s (the same _attackBan convention as the 0-hits ban in
+      // _tick) instead of initiating an approach. A thrown LOS check keeps
+      // the target, like the old canSeeBlock fallback; berserk-mode prey
+      // stays ungated (foliage is a full cube — a cow under leaves is
+      // still dinner).
+      const bossMob = isBossMobName(eName);
+      const trueHostile = bossMob || e.kind === "Hostile mobs" || isHostileMobName(eName);
+      if (!bossMob && trueHostile) {
+        let los = true;
         try {
-          const feet = bot.blockAt(e.position);
-          const head = bot.blockAt(e.position.offset(0, Math.min(e.height || 1.8, 1.7), 0));
-          if (!bot.canSeeBlock(feet) && !bot.canSeeBlock(head)) continue;
+          los = hasLosTo(bot, e.position);
         } catch {
           /* if LOS check unsupported, keep the target */
         }
+        if (!los || Math.abs(e.position.y - bot.entity.position.y) > 3.5) {
+          bot._attackBan = bot._attackBan || new Map();
+          bot._attackBan.set(e.id, Date.now() + 30000);
+          continue;
+        }
       }
-      const eName = this._mobName(e);
       // Enderman: never engage even armed — looking at it is the aggro
       // trigger itself, and teleports+40hp beat any non-iron kit anyway.
       // It still counts hostile for safe()/burrow, which pockets beat.
@@ -434,10 +489,13 @@ export class CombatReflex {
   async _ensureGear(force = false, target = null) {
     const now = Date.now();
     if (this.bot._placingTower) return; // tower hop+place owns the hand
+    if (this.bot._eating || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
+      if (this.bot._eating) return;
       await equipBestWeapon(this.bot);
+      if (this.bot._eating) return;
       const name = target ? this._mobName(target) : "";
       // Enderman: do NOT wear pumpkin — it makes them ignore us and never close for melee.
       // Look-at-feet + water + aggressive chase instead.
@@ -450,16 +508,16 @@ export class CombatReflex {
         name === "piglin_brute" ||
         EXPLODER.has(name);
       if (needShield) {
-        await equipBestShield(this.bot);
+        if (!this.bot._eating) await equipBestShield(this.bot);
       } else {
         const totem = this.bot.inventory.items().find((i) => i.name === "totem_of_undying");
         if (totem) {
           try {
-            await this.bot.equip(totem, "off-hand");
+            if (!this.bot._eating) await this.bot.equip(totem, "off-hand");
           } catch {
-            await equipBestShield(this.bot);
+            if (!this.bot._eating) await equipBestShield(this.bot);
           }
-        } else {
+        } else if (!this.bot._eating) {
           await equipBestShield(this.bot);
         }
       }
@@ -468,52 +526,82 @@ export class CombatReflex {
     }
   }
 
-  async _tryEat(force = false) {
+  async _tryEat(force = false, want = null) {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
+    if (bot._eating) return false; // a second consume cancels the one in flight
+    if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
     const hp = Number(bot.health);
     const food = Number(bot.food);
     if (!force && hp > this.cfg.eatBelowHealth && food > this.cfg.eatBelowFood) return false;
-    const item = pickBestFood(bot);
+    // `want` pins the bite (the edge-hold's cooked_porkchop) instead of
+    // letting the pick order burn a golden apple meant for a boss
+    const item = want || pickBestFood(bot);
     if (!item) return false;
+    // the eat action lane (ensureFed) holds the same hand — concurrent
+    // consume() calls hard-cancel each other and nothing ever lands
+    // (20:33: seven "ate" logs, food pinned at 13). Defer a tick instead.
+    if (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil) return false;
     this._lastEatAt = now;
     this._stopBlock();
     this._clearMotion();
+    // flag the equip window too; consumeFood owns the flag through the bite
+    bot._eating = true;
+    bot._eatBusyUntil = Date.now() + 4000;
+    let ate = false;
     try {
       if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
       await bot.equip(item, "hand");
-      await bot.consume();
-      this._stats.eats += 1;
-      // Don't restore the weapon while a boss owns the hotbar — it
-      // re-equips whatever its current step needs anyway.
+      const res = await consumeFood(bot, item);
+      ate = res?.ok === true;
+      if (ate) this._stats.eats += 1;
+    } catch {
+      ate = false;
+    } finally {
+      bot._eating = false;
+      bot._eatBusyUntil = 0;
+    }
+    if (!ate) return false;
+    // weapon goes back only after _eating is cleared — equipping mid-bite
+    // cancels the animation. Boss steps own the hotbar themselves.
+    if (!bot._eating) {
       const locked = this._lockedId != null ? bot.entities[this._lockedId] : null;
       if (!locked || !isBossMobName(this._mobName(locked))) {
-        await equipBestWeapon(bot);
+        try {
+          await equipBestWeapon(bot);
+        } catch {
+          /* restore is best-effort; the bite already landed */
+        }
       }
-      return true;
-    } catch {
-      return false;
     }
+    return true;
   }
 
   async _startBlock() {
     if (this._blocking) return;
     const bot = this.bot;
+    if (bot._eating) return; // off-hand shield raise cancels the eat
     const shield =
       bot.inventory.slots[45] || // offhand slot index often 45
       bot.inventory.items().find((i) => i.name === "shield");
     if (!shield && !bot.inventory.items().some((i) => i.name === "shield")) return;
+    const held = bot.heldItem?.name || "";
     try {
-      if (!bot.inventory.slots[45] || bot.inventory.slots[45].name !== "shield") {
+      if (!bot._eating && (!bot.inventory.slots[45] || bot.inventory.slots[45].name !== "shield")) {
         await equipBestShield(bot);
       }
+      if (bot._eating) return;
+      // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
+      if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
       bot.activateItem(true); // off-hand
       this._blocking = true;
       this._stats.blocks += 1;
     } catch {
       try {
+        if (bot._eating) return;
+        if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
         bot.activateItem(false);
         this._blocking = true;
       } catch {
@@ -540,8 +628,18 @@ export class CombatReflex {
 
   _kiteAway(fromEntity) {
     const bot = this.bot;
+    // The obsidian pillar is one block wide. A kite walks it straight off.
+    if (bot._phaseMove === "obsidian") return;
     try {
       if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
+      if (this._inNether()) {
+        // Nether rims drop into the y~29 lava sea — never press a key
+        // into an unscanned column. Step only toward a standable one;
+        // ringed by drops/heat means hold ground behind sneak+wall.
+        if (!this._netherStepAway(fromEntity?.position)) void this._netherHoldGround(fromEntity?.position);
+        this._stats.kites += 1;
+        return;
+      }
       const dx = bot.entity.position.x - fromEntity.position.x;
       const dz = bot.entity.position.z - fromEntity.position.z;
       const yaw = Math.atan2(-dx, -dz);
@@ -565,6 +663,538 @@ export class CombatReflex {
     }
   }
 
+  _inNether() {
+    return /nether/i.test(String(this.bot?.game?.dimension || ""));
+  }
+
+  // Nether edge radar for direct-key walking: true when any cell within a
+  // 2-block horizontal square has air over air ≥2 deep under it (y-1,y-2
+  // both open — a rim drop) or burns (lava/fire/magma at feet or below).
+  // Cached ~500ms — a 40ms reflex rescanning 25 columns a tick turns the
+  // safety check into the lag it exists to prevent.
+  _edgeNear() {
+    const now = Date.now();
+    if (now - this._edgeAt < 500) return this._edge;
+    const bot = this.bot;
+    let near = false;
+    try {
+      const p = bot.entity.position.floored();
+      const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+      for (let dx = -2; dx <= 2 && !near; dx++) {
+        for (let dz = -2; dz <= 2 && !near; dz++) {
+          if (hotBlockName(at(p.x + dx, p.y, p.z + dz)?.name)) {
+            near = true;
+            break;
+          }
+          const s = columnScan(at, p.x + dx, p.y - 1, p.z + dz, 1);
+          if (s === "void" || s === "hot") near = true;
+        }
+      }
+    } catch {
+      /* unread cells count as air — no conviction */
+    }
+    this._edgeAt = now;
+    this._edge = near;
+    return near;
+  }
+
+  // Nether sneak shield for direct setControlState walking (flee, retreat,
+  // approach, strafe): sneak physically refuses a rim slide, but only
+  // while held — apply it whenever an edge is near, release it when the
+  // floor is trusted again. Returns true while sneak is held so callers
+  // can drop the contradictory sprint flag.
+  _sneakGuard() {
+    if (!this._inNether()) return false;
+    const edge = this._edgeNear();
+    try {
+      this.bot.setControlState("sneak", edge);
+    } catch {
+      /* ignore */
+    }
+    return edge;
+  }
+
+  // Lava veto every nether step pick shares (the -4,72,-8 death — a
+  // "safe" retreat beside a seep is how the magma cube won): lava or
+  // flowing_lava anywhere in the candidate's 3x3 neighborhood at
+  // y-1..y+1, or in the own-column cells a landing could reach — a
+  // flowing_lava floor reads "drop" to columnScan but still burns.
+  _lavaNear(at, x, y, z) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const n = at(x + dx, y + dy, z + dz)?.name;
+          if (n === "lava" || n === "flowing_lava") return true;
+        }
+      }
+    }
+    for (let dy = 2; dy <= 3; dy++) {
+      const n = at(x, y - dy, z)?.name;
+      if (n === "lava" || n === "flowing_lava") return true;
+    }
+    return false;
+  }
+
+  // A retreat/flee cell the nether allows: no lava in its 3x3, and a
+  // standable column whose floor is no more than a 2-block drop (deeper
+  // scans "void" — a rim). All-candidates-refused means hold position;
+  // never flee into a seep or off the edge.
+  _retreatSafe(at, x, y, z) {
+    if (this._lavaNear(at, x, y, z)) return false;
+    return columnScan(at, x, y, z, 3) === "drop";
+  }
+
+  // The away/flank fan every nether retreat shares — straight back from
+  // the threat, then the two perpendiculars, snapped to whole cells.
+  _retreatDirs(fromPos) {
+    const bot = this.bot;
+    if (!fromPos || !bot?.entity) return [];
+    const ax = bot.entity.position.x - fromPos.x;
+    const az = bot.entity.position.z - fromPos.z;
+    const L = Math.hypot(ax, az) || 1;
+    const out = [];
+    for (const [ux, uz] of [
+      [ax / L, az / L],
+      [-az / L, ax / L],
+      [az / L, -ax / L],
+    ]) {
+      const dx = Math.abs(ux) > 0.35 ? Math.sign(ux) : 0;
+      const dz = Math.abs(uz) > 0.35 ? Math.sign(uz) : 0;
+      if (dx || dz) out.push([dx, dz]);
+    }
+    return out;
+  }
+
+  // True when any fan direction is a safe retreat — the pinned-rim hold
+  // only exists because every candidate failed the lava/drop veto.
+  _anyRetreat(fromPos) {
+    const bot = this.bot;
+    if (!bot?.entity) return false;
+    const p = bot.entity.position.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    for (const [dx, dz] of this._retreatDirs(fromPos)) {
+      if (this._retreatSafe(at, p.x + dx, p.y, p.z + dz)) return true;
+    }
+    return false;
+  }
+
+  // Nether kite/flee step — same candidate fan as _burnTick (straight
+  // back, then the flanks). A step is pressed only when the cell passes
+  // the lava-safe veto: standable inside a <=2 floor drop, nothing hot
+  // in its 3x3. Every candidate refused means a rim — refuse the move.
+  _netherStepAway(fromPos) {
+    const bot = this.bot;
+    if (!fromPos || !bot?.entity) return false;
+    const p = bot.entity.position.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    for (const [dx, dz] of this._retreatDirs(fromPos)) {
+      if (!this._retreatSafe(at, p.x + dx, p.y, p.z + dz)) continue;
+      try {
+        const edge = this._sneakGuard();
+        bot.entity.yaw = Math.atan2(-dx, -dz);
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", !edge);
+        bot.setControlState("jump", false);
+        setTimeout(() => {
+          try {
+            bot.setControlState("forward", false);
+            bot.setControlState("sprint", false);
+            bot.setControlState("sneak", false);
+          } catch {
+            /* ignore */
+          }
+        }, 350);
+        return true;
+      } catch {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+
+  // Nether boxed-in fallback: never step into an unscanned column — freeze
+  // on sneak (edge-slide protection), raise a shield if one is already in
+  // a hand, and wall the line to the threat with up to two
+  // cobbled_deepslate. Sneak releases one tick later; the wall attempt is
+  // throttled so a long pin can't drain the stack.
+  async _netherHoldGround(threatPos) {
+    const bot = this.bot;
+    try {
+      bot.clearControlStates();
+      bot.setControlState("sneak", true);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (bot.inventory?.slots?.[45]?.name === "shield") {
+        bot.activateItem(true); // off-hand
+        this._blocking = true;
+      } else if (bot.heldItem?.name === "shield") {
+        bot.activateItem(false);
+        this._blocking = true;
+      }
+    } catch {
+      /* no shield */
+    }
+    try {
+      const blockItem = (bot.inventory?.items?.() || []).find((i) => i.name === "cobbled_deepslate");
+      const now = Date.now();
+      if (blockItem && threatPos && bot.entity && now - (this._wallAt || 0) >= 1500) {
+        this._wallAt = now;
+        await this._threatWall(threatPos, blockItem);
+      }
+    } catch {
+      /* wall is best-effort */
+    }
+    setTimeout(() => {
+      try {
+        bot.setControlState("sneak", false);
+      } catch {
+        /* ignore */
+      }
+    }, 120);
+  }
+
+  // 1x2 wall on the threat line — feet cell then head cell one step
+  // toward the mob, each hung off the first solid face found. The item
+  // is the caller's pick: cobbled_deepslate for the ledge hold, the
+  // MAGMA_WALL order for the corridor plug.
+  async _threatWall(threatPos, blockItem) {
+    const bot = this.bot;
+    if (!blockItem || !threatPos || !bot.entity) return 0;
+    const p = bot.entity.position.floored();
+    const tx = threatPos.x - bot.entity.position.x;
+    const tz = threatPos.z - bot.entity.position.z;
+    const L = Math.hypot(tx, tz) || 1;
+    const dx = Math.abs(tx / L) > 0.35 ? Math.sign(tx / L) : 0;
+    const dz = Math.abs(tz / L) > 0.35 ? Math.sign(tz / L) : 0;
+    if (!dx && !dz) return 0;
+    await bot.equip(blockItem, "hand");
+    let placed = 0;
+    for (const dy of [0, 1]) {
+      if (placed >= 2) break;
+      const cell = new Vec3(p.x + dx, p.y + dy, p.z + dz);
+      const cellBlock = bot.blockAt(cell);
+      if (cellBlock && cellBlock.boundingBox === "block") continue;
+      for (const [fx, fy, fz] of [
+        [0, -1, 0],
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+        [0, 1, 0],
+      ]) {
+        const ref = bot.blockAt(cell.offset(fx, fy, fz));
+        if (!ref || ref.boundingBox !== "block") continue;
+        try {
+          await bot.placeBlock(ref, new Vec3(-fx, -fy, -fz));
+          placed += 1;
+        } catch {
+          /* face refused */
+        }
+        break;
+      }
+    }
+    return placed;
+  }
+
+  // 1x2 corridor cover within 2m for the magma-cube fight: an open cell
+  // over rock enclosed on >=2 sides (the basalt-column doorway), or the
+  // same pocket one diggable face deep — a pick opens netherrack/basalt
+  // faster than the cube hops, but only while it's still ~4m out. Cells
+  // beside lava or toward the cube are skipped.
+  _corridorCell(threatPos) {
+    const bot = this.bot;
+    const p = bot.entity.position.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const hot = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(b?.name || "");
+    const rock = (b) => !!b && b.boundingBox === "block" && !hot(b);
+    const diggable = (b) => rock(b) && !/bedrock|barrier|obsidian|reinforced_deepslate|spawner/.test(b.name || "");
+    const hasPick = (bot.inventory?.items?.() || []).some((i) => /_pickaxe$/.test(i.name));
+    const tDist = threatPos ? Math.hypot(threatPos.x - bot.entity.position.x, threatPos.z - bot.entity.position.z) : Infinity;
+    let best = null;
+    let bestD = Infinity;
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (!dx && !dz) continue;
+        const d = Math.hypot(dx, dz);
+        if (d > 2 || d >= bestD) continue;
+        const x = p.x + dx;
+        const z = p.z + dz;
+        if (threatPos && Math.hypot(x + 0.5 - threatPos.x, z + 0.5 - threatPos.z) < tDist - 0.5) continue;
+        if (!rock(at(x, p.y - 1, z))) continue; // needs a floor to stand on
+        if (this._lavaNear(at, x, p.y, z)) continue;
+        let walls = 0;
+        for (const [wx, wz] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          if (rock(at(x + wx, p.y, z + wz))) walls += 1;
+        }
+        if (walls < 2) continue; // open ground isn't cover
+        const feet = at(x, p.y, z);
+        const head = at(x, p.y + 1, z);
+        if (feet && feet.boundingBox !== "block" && !hot(feet) && head && head.boundingBox !== "block" && !hot(head)) {
+          best = { x, y: p.y, z, dig: false };
+          bestD = d;
+        } else if (hasPick && tDist > 4 && diggable(feet) && diggable(head)) {
+          best = { x, y: p.y, z, dig: true };
+          bestD = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  // Duck into the corridor cell and plug its mouth toward the cube with
+  // a 2-block MAGMA_WALL wall — then the tick hands back to normal
+  // pathing behind the plug (_cubeCoverUntil keeps the tactic from
+  // re-stepping every 40ms while it wears).
+  async _takeCorridor(cell, threatPos) {
+    const bot = this.bot;
+    this._chaseGoal(null);
+    try {
+      if (cell.dig) {
+        const pick = (bot.inventory?.items?.() || []).find((i) => /_pickaxe$/.test(i.name));
+        if (pick && bot.heldItem?.name !== pick.name) {
+          await Promise.resolve(bot.equip(pick, "hand")).catch(() => {});
+        }
+        for (const dy of [0, 1]) {
+          const b = bot.blockAt(new Vec3(cell.x, cell.y + dy, cell.z));
+          if (!b || b.boundingBox !== "block") continue;
+          let timer;
+          await Promise.race([
+            Promise.resolve(bot.dig(b)).catch(() => {}),
+            new Promise((r) => {
+              timer = setTimeout(r, 2600);
+            }),
+          ]).finally(() => clearTimeout(timer));
+          try {
+            bot.stopDigging?.();
+          } catch {
+            /* not mid-swing */
+          }
+        }
+        const feet = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+        if (feet && feet.boundingBox === "block") return; // face never opened
+      }
+      this._sneakGuard();
+      bot.entity.yaw = Math.atan2(-(cell.x + 0.5 - bot.entity.position.x), -(cell.z + 0.5 - bot.entity.position.z));
+      bot.setControlState("forward", true);
+      bot.setControlState("sprint", false);
+      setTimeout(() => {
+        try {
+          bot.setControlState("forward", false);
+          bot.setControlState("sneak", false);
+        } catch {
+          /* ignore */
+        }
+      }, 460);
+      await new Promise((r) => setTimeout(r, 460));
+      let plugItem = null;
+      for (const n of MAGMA_WALL) {
+        const it = (bot.inventory?.items?.() || []).find((i) => i.name === n && (i.count || 0) > 0);
+        if (it) {
+          plugItem = it;
+          break;
+        }
+      }
+      const placed = plugItem ? await this._threatWall(threatPos, plugItem).catch(() => 0) : 0;
+      this._cubeCoverUntil = Date.now() + (placed > 0 ? 6000 : 3000);
+    } catch {
+      /* cover is best-effort */
+    }
+  }
+
+  // The swing window is the landing pause — a cube only hurts on contact
+  // and the hop is when it can't turn. Rising/falling or air under its
+  // feet means mid-hop: hold the swing (a hit then is knockback risk for
+  // a trade that can't combo). Unread physics defaults to the swing.
+  _cubeHopGap(target) {
+    try {
+      if (target.onGround === true) return true;
+      const vy = target.velocity?.y ?? 0;
+      if (Math.abs(vy) > 0.08) return false;
+      const under = this.bot.blockAt(target.position.offset(0, -0.45, 0).floored());
+      return !!under && under.boundingBox === "block";
+    } catch {
+      return true;
+    }
+  }
+
+  // Pinned-rim trade: sneak refuses the slide, the off-hand shield eats
+  // the landing body-check, iron_sword swings only in the gap after the
+  // hop lands, cooked_porkchop at <=15hp. No retreat exists here — the
+  // lava/drop veto already proved it — so holding IS the escape.
+  async _magmaEdgeHold(target, dist, hp, now) {
+    const bot = this.bot;
+    this._chaseGoal(null);
+    try {
+      bot.clearControlStates();
+      bot.setControlState("sneak", true);
+      clearTimeout(this._magmaSneakOff);
+      this._magmaSneakOff = setTimeout(() => {
+        try {
+          bot.setControlState("sneak", false);
+        } catch {
+          /* ignore */
+        }
+      }, 900);
+    } catch {
+      /* ignore */
+    }
+    try {
+      await bot.lookAt(target.position.offset(0, Math.max(0.3, (target.height || 0.5) * 0.5), 0), true);
+    } catch {
+      /* facing is best-effort */
+    }
+    if (hp <= 15) {
+      const pork = (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null;
+      void this._tryEat(true, pork);
+    }
+    void this._startBlock(); // raises the off-hand shield (activateItem(true))
+    if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs) return;
+    if (bot._eating || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
+    try {
+      const sword = (bot.inventory?.items?.() || []).find((i) => i.name === "iron_sword");
+      if (sword && bot.heldItem?.name !== "iron_sword" && !bot._eating) {
+        await Promise.resolve(bot.equip(sword, "hand")).catch(() => {});
+      }
+      if (this._blocking) {
+        try {
+          bot.deactivateItem();
+        } catch {
+          /* ignore */
+        }
+        this._blocking = false;
+      }
+      await Promise.resolve(bot.attack(target));
+      this._lastHitAt = now;
+      this._stats.hits += 1;
+      void this._startBlock(); // shield right back up for the next hop
+    } catch {
+      /* swing failed */
+    }
+  }
+
+  // Magma-cube tactic picker at nether y>=MAGMA_TACTIC_Y: corridor cover
+  // first, then the pinned-rim hold. Anything else returns false so the
+  // normal ledge/melee rules take the tick.
+  async _magmaCubeTactic(target, dist, hp, now) {
+    const bot = this.bot;
+    if (!bot?.entity || bot._phaseMove) return false;
+    if (this._cubeBusy) return true; // a corridor move is in flight — ticks overlap (void'd _tick)
+    if (now < (this._cubeCoverUntil || 0)) return false; // plug bought cover — normal pathing owns it
+    const cell = this._corridorCell(target.position);
+    if (cell) {
+      this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
+      this._cubeBusy = true;
+      try {
+        await this._takeCorridor(cell, target.position);
+      } finally {
+        this._cubeBusy = false;
+      }
+      return true;
+    }
+    if (!this._edgeNear() || this._anyRetreat(target.position)) return false;
+    this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
+    await this._magmaEdgeHold(target, dist, hp, now);
+    return true;
+  }
+
+  // Shared entity-flags bit 0 = on fire. metadata[0] can lag a tick behind
+  // the actual ignite — standing inside fire/lava is the fallback read.
+  _burning() {
+    const bot = this.bot;
+    const e = bot?.entity;
+    if (!e) return false;
+    const m = e.metadata?.[0];
+    const v = typeof m === "number" ? m : Number(m?.value ?? 0);
+    if ((v & 1) !== 0) return true;
+    try {
+      const feet = bot.blockAt(e.position.floored());
+      return !!feet && /^(fire|soul_fire|lava)$/.test(feet.name || "");
+    } catch {
+      return false;
+    }
+  }
+
+  // Burning outranks fighting: a graze ticks ~1hp/s for seconds and every
+  // combat branch below moves blind (flee back-step, strafe, chase) —
+  // sprinting on through the lava that lit it is how a survivable burn
+  // ends the run. Step off the nearest hot block once, then hold in safe
+  // air and let the flag drop. Consumes the tick while fire persists.
+  async _burnTick(now) {
+    const bot = this.bot;
+    if (!this._burning()) {
+      this._burnHoldUntil = 0;
+      return false;
+    }
+    if (now < (this._burnHoldUntil || 0)) return true;
+    this._burnHoldUntil = now + 400;
+    void this._tryEat(false); // fire drains hp — top up if food allows
+    this._stopBlock(); // a raised shield only slows the retreat
+    let hot = null;
+    try {
+      hot = bot.findBlock({ matching: (b) => b && hotBlockName(b.name), maxDistance: 3 });
+    } catch {
+      /* findBlock unsupported */
+    }
+    if (!hot) {
+      // leftover blaze/magma burn on safe ground — stand it out. A phase
+      // move in flight keeps its own (already hazard-priced) walk.
+      if (!bot._phaseMove) bot.clearControlStates();
+      return true;
+    }
+    // a goal that walks the fire line re-ignites every step — phase move
+    // or not, it loses this argument
+    try {
+      bot.pathfinder?.setGoal(null);
+    } catch {
+      /* ignore */
+    }
+    const p = bot.entity.position.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const ax = bot.entity.position.x - (hot.position.x + 0.5);
+    const az = bot.entity.position.z - (hot.position.z + 0.5);
+    const L = Math.hypot(ax, az) || 1;
+    // straight back first, then the flanks — each candidate must be a
+    // standable column (open cell, floor within 2, nothing hot) or the
+    // step is refused: retreating into a second hazard is exactly the
+    // failure this branch exists to prevent
+    for (const [ux, uz] of [
+      [ax / L, az / L],
+      [-az / L, ax / L],
+      [az / L, -ax / L],
+    ]) {
+      const dx = Math.abs(ux) > 0.35 ? Math.sign(ux) : 0;
+      const dz = Math.abs(uz) > 0.35 ? Math.sign(uz) : 0;
+      if (!dx && !dz) continue;
+      // nether cells get the full lava-safe veto (3x3 seep check, >2
+      // drop ban); elsewhere the old column scan still picks the step
+      const ok = this._inNether()
+        ? this._retreatSafe(at, p.x + dx, p.y, p.z + dz)
+        : columnScan(at, p.x + dx, p.y, p.z + dz, 2) === "drop";
+      if (!ok) continue;
+      this._sneakGuard();
+      bot.entity.yaw = Math.atan2(-dx, -dz);
+      bot.setControlState("forward", true);
+      setTimeout(() => {
+        try {
+          bot.setControlState("forward", false);
+          bot.setControlState("sneak", false);
+        } catch {
+          /* ignore */
+        }
+      }, 350);
+      return true;
+    }
+    bot.clearControlStates(); // ringed by heat — burning still beats a dive
+    return true;
+  }
+
   _strafeAround(target) {
     if (!this.cfg.strafe) return;
     const bot = this.bot;
@@ -574,10 +1204,11 @@ export class CombatReflex {
       this._strafeFlipAt = now + 400 + Math.floor(Math.random() * 300);
     }
     try {
+      const edge = this._sneakGuard();
       bot.setControlState("left", this._strafeDir < 0);
       bot.setControlState("right", this._strafeDir > 0);
       bot.setControlState("forward", true);
-      if (this.cfg.sprintHit) bot.setControlState("sprint", true);
+      if (this.cfg.sprintHit) bot.setControlState("sprint", !edge);
     } catch {
       /* ignore */
     }
@@ -597,10 +1228,10 @@ export class CombatReflex {
         bot.activateItem();
         this._stats.kites += 1;
       }
-      await equipBestWeapon(bot);
+      if (!bot._eating) await equipBestWeapon(bot);
     } catch {
       try {
-        await equipBestWeapon(bot);
+        if (!bot._eating) await equipBestWeapon(bot);
       } catch {
         /* ignore */
       }
@@ -683,27 +1314,40 @@ export class CombatReflex {
     const now = Date.now();
     const hp = Number(bot.health);
 
+    // On fire beats every combat branch: they all move blind (flee
+    // back-step, strafe, chase), and fire ticks keep inviting them via
+    // entityHurt — retreat from the heat, then stand it out.
+    if (await this._burnTick(now)) return;
+
     // Emergency flee only at very low HP after eat attempt
     if (hp <= this.cfg.fleeAtHealth) {
       await this._tryEat(true);
       if (Number(bot.health) <= this.cfg.fleeAtHealth) {
         if (this._lockedId != null) this._stats.flees += 1;
+        const lockedFlee = this._lockedId != null ? bot.entities[this._lockedId] : null;
         this._lockedId = null;
         this._engagedUntil = 0;
         this._stopBlock();
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
-          bot.setControlState("back", true);
-          bot.setControlState("sprint", true);
-          setTimeout(() => {
-            try {
-              bot.setControlState("back", false);
-              bot.setControlState("sprint", false);
-            } catch {
-              /* ignore */
-            }
-          }, 500);
+          if (this._inNether()) {
+            // a blind back-step walks off a rim — scan the columns first,
+            // and if the rim is ringed hold ground behind sneak+wall
+            const from = lockedFlee?.position || this._pickBestThreat({ maxDistance: 24 })?.position || null;
+            if (!this._netherStepAway(from)) void this._netherHoldGround(from);
+          } else {
+            bot.setControlState("back", true);
+            bot.setControlState("sprint", true);
+            setTimeout(() => {
+              try {
+                bot.setControlState("back", false);
+                bot.setControlState("sprint", false);
+              } catch {
+                /* ignore */
+              }
+            }, 500);
+          }
         } catch {
           /* ignore */
         }
@@ -723,7 +1367,7 @@ export class CombatReflex {
     // While a boss is engaged the boss tick owns the hotbar — a
     // void-launched gear swap from this gap window lands mid-place
     // and stomps the held block (the "diamond_sword place" fails).
-    if (!isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
+    if (!bot._eating && !isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
 
     let target = this._lockedId != null ? bot.entities[this._lockedId] : null;
     if (!target || target.isValid === false) {
@@ -768,8 +1412,76 @@ export class CombatReflex {
       return;
     }
 
+    // Basalt-delta magma-cube tactics (the -4,72,-8 death — the "escape"
+    // swam a lava seep): at/above bridge height a corridor cell within 2m
+    // gets stepped into and plugged; a pinned rim with no safe retreat is
+    // held behind sneak+shield with swings only in the hop gap. Open
+    // ground or a real way out falls through to the normal rules.
+    if (
+      tName === "magma_cube" &&
+      this._inNether() &&
+      bot.entity.position.y >= MAGMA_TACTIC_Y &&
+      (await this._magmaCubeTactic(target, dist, hp, now))
+    ) {
+      return;
+    }
+
+    // Nether ledge rule (run 100458 — 22.9s of swings at a magma_cube
+    // >3.2m out over the rim): on edge footing a magma cube or zombified
+    // piglin past melee reach is shield work, not chase work — no goal, no
+    // swing. Hold the rim behind sneak+shield; a hop into EDGE_HOLD_REACH
+    // falls through to the normal melee path as plain self-defense, and
+    // the 10s hit-watch still bans one that never closes. A phase move in
+    // flight keeps its own controls — the walk off the rim IS the fix.
+    if (EDGE_HOLD_MOBS.has(tName) && dist > EDGE_HOLD_REACH && this._inNether() && this._edgeNear()) {
+      this._chaseGoal(null);
+      if (!bot._phaseMove) {
+        try {
+          bot.clearControlStates();
+        } catch {
+          /* ignore */
+        }
+        this._sneakGuard();
+      }
+      void this._startBlock();
+      return;
+    }
+
     if (dist <= this.cfg.engageDistance || isBossMobName(tName)) {
       this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
+    }
+    // Cave-spider poison with no armor kills before a swing lands. Leave
+    // before the 10s hit-watch spends the fight in the web (split4b, y=-10).
+    if (tName === "cave_spider") {
+      const armored =
+        (bot.inventory?.items?.() || []).filter((i) =>
+          /^(iron|diamond|netherite|golden)_(helmet|chestplate|leggings|boots)$/.test(i.name)
+        ).length >= 2;
+      if (!armored) {
+        this._lockedId = null;
+        if (dist < 16) {
+          this._engagedUntil = Math.max(this._engagedUntil, now + 1200);
+          this._kiteAway(target);
+        } else {
+          this._engagedUntil = 0;
+        }
+        return;
+      }
+    }
+    if (this._hitWatchId !== target.id) {
+      this._hitWatchId = target.id;
+      this._hitWatchAt = now;
+      this._hitWatchHits = this._stats.hits;
+    }
+    if (!isBossMobName(tName) && now - this._hitWatchAt > 10000 && this._stats.hits === this._hitWatchHits) {
+      bot._attackBan = bot._attackBan || new Map();
+      bot._attackBan.set(target.id, now + 60000);
+      this._lockedId = null;
+      this._engagedUntil = 0;
+      this.log(`[combat] 0 hits in 10s — ignore ${target.id} ${tName}`);
+      await dropLosWall(bot, target.position).catch(() => false);
+      this._kiteAway(target);
+      return;
     }
 
     // Boss skills take over entirely
@@ -821,6 +1533,29 @@ export class CombatReflex {
       return;
     }
 
+    // A silverfish/endermite PACK is a spawner feed, not a fight: the portal
+    // room cage keeps hatching replacements, and every swing that fails to
+    // one-shot calls more out of the infested stone. Even an iron kit loses
+    // the attrition trade — retreat the corridor instead of meleeing a swarm.
+    if ((name === "silverfish" || name === "endermite") && !isBossMobName(name)) {
+      let pack = 0;
+      for (const e of Object.values(bot.entities || {})) {
+        if (!e?.position || e === bot.entity) continue;
+        const en = this._mobName(e);
+        if ((en === "silverfish" || en === "endermite") && e.position.distanceTo(bot.entity.position) < 12) pack += 1;
+      }
+      if (pack >= 4) {
+        this._lockedId = null;
+        if (dist < 16) {
+          this._engagedUntil = Math.max(this._engagedUntil, now + 1200);
+          this._kiteAway(target);
+        } else {
+          this._engagedUntil = 0;
+        }
+        return;
+      }
+    }
+
     // Creeper kite — and bare hands never close on a bomb: no swing at
     // all, just keep >4m until it de-aggros
     if (EXPLODER.has(name) && !this._isArmed()) {
@@ -837,7 +1572,7 @@ export class CombatReflex {
       if (dist < 7) {
         try {
           bot.pathfinder?.setGoal(null);
-          bot._phaseMove = null;
+          if (bot._phaseMove !== "obsidian") bot._phaseMove = null;
         } catch {
           /* ignore */
         }
@@ -853,15 +1588,43 @@ export class CombatReflex {
       return;
     }
 
-    // Shield vs ranged / heavy melee
+    // Shield vs ranged / heavy melee. Ghast and skeleton within 12 raise the
+    // off-hand shield and, under 10hp, are not pathed into.
     const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute";
-    if (this._shouldBlock(target, dist) || (heavyMelee && dist < 4.5 && now - this._lastHitAt < 200)) {
-      void this._startBlock();
-      if (dist > this.cfg.meleeDistance) {
+    const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
+    if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
+      try {
+        bot.activateItem(true);
+        this._blocking = true;
+        this._stats.blocks += 1;
+      } catch {
+        /* off-hand shield */
+      }
+    }
+    if (ghastOrSkel && (bot.health ?? 20) < 10 && dist > this.cfg.meleeDistance) {
+      try {
+        if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (this._shouldBlock(target, dist) || ghastOrSkel || (heavyMelee && dist < 4.5 && now - this._lastHitAt < 200)) {
+      if (!this._blocking) void this._startBlock();
+      if (dist > this.cfg.meleeDistance && name !== "ghast") {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
     } else if (!(heavyMelee && dist <= this.cfg.meleeDistance)) {
       this._stopBlock();
+    }
+
+    // A ghast floats over the lava it baits you onto — a follow-goal
+    // bridge-walks the lake it shoots from. Never chase: hold ground
+    // (the shield check above already covers inbound fireballs) and
+    // swing only if one swoops into reach.
+    if (name === "ghast") {
+      if (dist <= this.cfg.meleeDistance) void this._meleeHit(target);
+      return;
     }
 
     // Enderman: always hard-chase (teleports), water when in range, look only at feet
@@ -871,9 +1634,10 @@ export class CombatReflex {
       if (dist > this.cfg.meleeDistance) {
         this._chaseGoal(new goals.GoalNear(target.position.x, target.position.y, target.position.z, 1));
         if (!bot._phaseMove) {
-          bot.setControlState("sprint", true);
+          const edge = this._sneakGuard();
+          bot.setControlState("sprint", !edge);
           bot.setControlState("forward", true);
-          bot.setControlState("jump", true);
+          bot.setControlState("jump", !edge);
         }
         // swing if slightly out of range but line of sight
         if (dist < 4.2 && now - this._lastHitAt >= this.cfg.cooldownMs) {
@@ -898,7 +1662,7 @@ export class CombatReflex {
       // ranged: close gap aggressively
       const range = RANGED.has(name) ? 1.8 : 2.2;
       this._chaseGoal(new goals.GoalFollow(target, range));
-      if (!bot._phaseMove) bot.setControlState("sprint", true);
+      if (!bot._phaseMove) bot.setControlState("sprint", !this._sneakGuard());
       return;
     }
 

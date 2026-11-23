@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { installStepGuards, runStep, cancelSteps } from "./stepctl.js";
-import { progressionStep, detectPhase, countItem, PHASES, bossObjectiveStep, BOSS_OBJECTIVES, burrowForNight, pickDryDir, fertileDir, punchNearbyLogs, ensureBedAndSleep, ensureFed, stashDeposit, stashRecover, stashLoadFile, logSitesLoadFile, deathZonesLoadFile, deathZonesSaveFile, homeLoadFile, swimToLand, panicPillar, panicBurrow, protectBed, corpseLoadFile, corpseSaveFile } from "./progression.js";
+import { progressionStep, detectPhase, resetPhaseFloor, countItem, PHASES, bossObjectiveStep, BOSS_OBJECTIVES, burrowForNight, pickDryDir, fertileDir, punchNearbyLogs, ensureBedAndSleep, ensureFed, stashDeposit, stashRecover, stashLoadFile, logSitesLoadFile, deathZonesLoadFile, deathZonesSaveFile, homeLoadFile, swimToLand, panicPillar, panicBurrow, protectBed, corpseLoadFile, corpseSaveFile } from "./progression.js";
 import { executeAction } from "./actions.js";
 import { equipAllArmor, craftSpareArmor } from "./progression.js";
 import {
@@ -92,6 +92,7 @@ export class ClearRunner {
     if (!this.objectives.length) this.objectives = ["dragon"];
     this.running = true;
     this.deaths = 0;
+    resetPhaseFloor(); // run-scoped ratchet — a restart re-earns every tier
     this.state = {
       phase: "wood",
       milestones: [],
@@ -123,6 +124,10 @@ export class ClearRunner {
     this._deathHandler = () => {
       this.deaths += 1;
       this.state._diedAt = Date.now();
+      // the ratchet is per-life — the empty respawn bag re-earns every
+      // split (same reset clear-run.js runs on its death handler); a junk
+      // item vacuumed before the next step otherwise keeps the floor
+      resetPhaseFloor();
       // lastTarget is the last mob fought, not the killer: a bot that drowned
       // in a flooded hole 8min after a creeper fight was logged [creeper],
       // so the drowned-corpse skip never fired and it swam back in
@@ -746,6 +751,19 @@ export class ClearRunner {
           const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0).floored());
           const wet = /water|bubble_column|kelp|seagrass/.test(String(head?.name || ""));
           const now = Date.now();
+          // a deliberate in-water scoop (fillWaterBucket) holds the reflex
+          // for its ~2s aim+click — the jump+forward swim would drag the
+          // crosshair off the source and the cancelSteps kills the fill
+          // outright. The hold is seconds against a 15s air budget.
+          if (now < (bot._airHoldUntil || 0)) {
+            bot._wetSince = 0;
+            if (bot._airSwim) {
+              bot._airSwim = false;
+              bot.setControlState("jump", false);
+              bot.setControlState("forward", false);
+            }
+            return;
+          }
           if (!wet) {
             bot._wetSince = 0;
             if (bot._airSwim) {
@@ -825,7 +843,13 @@ export class ClearRunner {
         new Promise((res) => (timer = setTimeout(() => res(null), STEP_MS))),
       ]);
       clearTimeout(timer);
-      if (r === null) cancelSteps(bot);
+      if (r === null) {
+        try {
+          const p = bot?.entity?.position;
+          this.log?.(`[clear] step timeout after ${Math.round(STEP_MS / 1000)}s @${p ? `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}` : "?"}`);
+        } catch { /* no-op */ }
+        cancelSteps(bot);
+      }
       return r;
     };
 

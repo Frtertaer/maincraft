@@ -7,6 +7,7 @@
 import pkgPathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { equipBestWeapon, equipBestShield, pickBestFood } from "./actions.js";
+import { act } from "./runstate.js";
 
 const { goals } = pkgPathfinder;
 const BOSS_NAMES = new Set(["ender_dragon", "wither", "warden"]);
@@ -49,6 +50,7 @@ export function hasBow(bot) {
 }
 
 export async function bossCombatTick(bot, target, state, log = () => {}) {
+  act("bossCombat");
   if (!bot?.entity || !target) return false;
   const name = mobName(target);
   if (!isBossMobName(name)) return false;
@@ -111,13 +113,15 @@ async function tryEat(bot, state) {
   }
 }
 
-async function swing(bot, target, state, yOff = 1) {
+async function swing(bot, target, state, yOff = 1, aim = null) {
   const now = Date.now();
   if (now - (state.lastSwing || 0) < 480) return false;
   try {
     bot.pathfinder?.setGoal(null);
     await equipBestWeapon(bot);
-    await bot.lookAt(target.position.offset(0, yOff, 0), true);
+    // `aim` overrides the point above the entity root — the perched dragon's
+    // head sits toward the fountain, not over its body center.
+    await bot.lookAt(aim || target.position.offset(0, yOff, 0), true);
     await bot.attack(target);
     state.lastSwing = now;
     state.hits = (state.hits || 0) + 1;
@@ -1968,43 +1972,23 @@ function hardKite(bot, threat) {
 // Crystals first (caged ones need a pillar + break one bar), then the
 // dragon itself: melee on the perch, bow in the air, beds if we have them.
 async function dragonTick(bot, dragon, state, log) {
+  const now = Date.now();
   await tryEat(bot, state);
 
-  const crystal = findNearest(bot, (e) => mobName(e) === "end_crystal", 130);
-  if (crystal) {
+  // Stall guard: a fight this long means some sub-state wedged (pillar aim,
+  // shot counter, lingering goal). Dump the transients and re-pick the plan.
+  state.dragonSeenAt = state.dragonSeenAt || now;
+  if (now - state.dragonSeenAt > 6 * 60000 && now - (state.lastUnstick || 0) > 60000) {
+    state.lastUnstick = now;
+    state.pillar = null;
+    state.crystalShots = 0;
+    log(`[boss] dragon fight ${Math.round((now - state.dragonSeenAt) / 60000)}min — clearing wedged state`);
+  }
+
+  if (await crystalClearTick(bot, state, log)) {
     state.phase = "crystal";
-    const d = crystal.position.distanceTo(bot.entity.position);
-
-    // Active pillar climb toward this crystal
-    if (state.pillar) {
-      const climbing = await pillarStep(bot, state, crystal, log);
-      if (climbing) return true;
-      state.pillar = null;
-    }
-
-    if (d <= 4.5) {
-      await swing(bot, crystal, state, 0.5);
-      return true;
-    }
-    if (hasBow(bot) && hasArrows(bot) && d < 55) {
-      // caged crystals eat arrows — after ~8 fruitless shots, pillar up
-      state.crystalShots = (state.crystalShots || 0) + 1;
-      if (state.crystalShots > 8 && d > 8) {
-        state.pillar = { targetId: crystal.id };
-        return true;
-      }
-      await shootAt(bot, crystal.position.offset(0, 0.5, 0), state, 700);
-      return true;
-    }
-    // No bow: walk up and pillar next to the spike
-    if (d > 8) {
-      state.pillar = { targetId: crystal.id };
-      return true;
-    }
     return true;
   }
-  state.pillar = null;
-  state.crystalShots = 0;
 
   const dist = dragon.position.distanceTo(bot.entity.position);
   const dy = dragon.position.y - bot.entity.position.y;
@@ -2017,7 +2001,27 @@ async function dragonTick(bot, dragon, state, log) {
     } catch {
       /* ignore */
     }
-    await swing(bot, dragon, state, 1.0);
+    // A bed under the head is ~50 a pop — THE speedrun kill, way ahead of
+    // the blade. It returns false once beds are spent or out of range.
+    if (await bedBomb(bot, dragon, state, log)) return true;
+    await swing(bot, dragon, state, 1.0, dragonHeadAim(dragon.position));
+    return true;
+  }
+
+  // Perched but out of arm's reach: the ~20s fountain window is THE kill
+  // window — sprint into melee/bed range instead of plinking it from the
+  // circle route (the old bow branch never converged on a landing).
+  if (dragonPerched(dragon.position) && dist > 6) {
+    state.phase = "perch-close";
+    if (await bedBomb(bot, dragon, state, log)) return true;
+    refreshGoal(
+      bot,
+      state,
+      "perchRush",
+      new goals.GoalNear(dragon.position.x, bot.entity.position.y, dragon.position.z, 2.5),
+      1600
+    );
+    bot.setControlState("sprint", true);
     return true;
   }
 
@@ -2031,10 +2035,11 @@ async function dragonTick(bot, dragon, state, log) {
       return true;
     }
     if (hasBow(bot) && hasArrows(bot)) {
-      await shootAt(bot, dragon.position.offset(0, 1.5, 0), state, 600);
+      await shootAt(bot, leadAim(bot, dragon, 1.5), state, 600);
       return true;
     }
-    // wait under it / drift toward fountain center
+    // wait under it / drift toward fountain center — off the breath pool
+    if (breathDodge(bot, state)) return true;
     try {
       bot.pathfinder?.setGoal(new goals.GoalNear(0, bot.entity.position.y, 0, 4), true);
     } catch {
@@ -2045,15 +2050,220 @@ async function dragonTick(bot, dragon, state, log) {
 
   if (hasBow(bot) && hasArrows(bot) && dist < 80) {
     state.phase = "bow";
-    await shootAt(bot, dragon.position.offset(0, 2, 0), state, 600);
+    await shootAt(bot, leadAim(bot, dragon, 2), state, 600);
     return true;
   }
+
+  if (breathDodge(bot, state)) return true;
 
   state.phase = "approach";
   try {
     bot.pathfinder?.setGoal(new goals.GoalNear(0, bot.entity.position.y, 0, 6), true);
   } catch {
     /* ignore */
+  }
+  return true;
+}
+
+// arrows fly ~3 blocks/tick at full draw — lead a moving target or every
+// shot lands where the dragon was a second ago (velocity is blocks/tick).
+function leadAim(bot, e, up = 1.5) {
+  const v = e.velocity;
+  const d = e.position.distanceTo(bot.entity.position);
+  const t = Math.min(24, d / 3);
+  const cap = (x) => Math.max(-15, Math.min(15, x));
+  return e.position.offset(
+    v ? cap(v.x * t) : 0,
+    up + (v ? Math.max(-4, Math.min(4, v.y * t * 0.3)) : 0),
+    v ? cap(v.z * t) : 0
+  );
+}
+
+// The fountain seat is a low bedrock structure at the island origin: a
+// perched dragon sits ~61-75y within ~15m of 0,0. A circling dragon flies
+// 75-95y on a much wider ring — never both low AND centered.
+export function dragonPerched(pos) {
+  return !!pos && pos.y < 76 && Math.hypot(pos.x, pos.z) < 16;
+}
+
+// Perched, the head hangs over the fountain mouth — pulling the aim from the
+// body root toward the origin lands the look on the head half, and walking
+// the same line keeps the bot near center instead of the takeoff wing arcs
+// (the wing clip on launch is the huge knockback).
+export function dragonHeadAim(pos, up = 1.0) {
+  const r = Math.hypot(pos.x, pos.z);
+  if (r < 1.6) return pos.offset(0, up, 0);
+  const k = 2.4 / r;
+  return pos.offset(-pos.x * k, up, -pos.z * k);
+}
+
+// A caged crystal sits in a sealed iron_bars box (side ring + lids) — 1.21
+// has no open face to thread an arrow through, so >=8 bars in the ±2/-1..3
+// box means "pillar up" rather than "shoot more". A stray bar or two on the
+// pedestal is not a cage — only a mostly-intact enclosure reaches 8.
+export function crystalCaged(blockAt, crystalPos) {
+  const c = crystalPos.floored();
+  let bars = 0;
+  for (let dx = -2; dx <= 2; dx++)
+    for (let dz = -2; dz <= 2; dz++)
+      for (let dy = -1; dy <= 3; dy++) {
+        const b = blockAt(c.offset(dx, dy, dz));
+        if (b && b.name === "iron_bars") bars += 1;
+      }
+  return bars >= 8;
+}
+
+// Bed-bomb ammo check — every colored bed item ends in _bed (bedrock does
+// not, and `bed` alone never matches the item names either).
+export function bedInKit(items) {
+  return (items || []).some((i) => i && String(i.name).endsWith("_bed"));
+}
+
+// Bed placement geometry: the floor under feet+dir must be solid, and both
+// cells the two-block bed will occupy (feet+dir plus the next cell along)
+// must be air — the server refuses a bed clipped into blocks or our feet.
+export function bedCellOk(blockAt, feet, dir) {
+  const base = blockAt(feet.offset(dir.x, -1, dir.z));
+  const head = blockAt(feet.offset(dir.x, 0, dir.z));
+  const foot = blockAt(feet.offset(dir.x * 2, 0, dir.z * 2));
+  if (!base || /air|lava|water/.test(base.name)) return false;
+  if (!head || !/air/.test(head.name)) return false;
+  if (foot && !/air/.test(foot.name)) return false;
+  return true;
+}
+
+// The breath pool (area_effect_cloud) lingers at the fountain where the wait
+// happens — trading hits inside it is fine, standing in it is not (~3hp/s).
+function breathDodge(bot, state) {
+  const cloud = findNearest(bot, (e) => mobName(e) === "area_effect_cloud", 8);
+  if (!cloud || cloud.position.distanceTo(bot.entity.position) > 4) return false;
+  state.phase = "breath-dodge";
+  refreshGoal(bot, state, "breath", new goals.GoalInvert(new goals.GoalFollow(cloud, 5)), 1500);
+  bot.setControlState("sprint", true);
+  return true;
+}
+
+// Charge knockback is the run-killer here: a wing/charge launch over the rim
+// is a void death with nothing to land on. Below the shelf (island surface
+// ~60, obsidian spawn shelf ~49 — only mid-air counts, standing on a ledge
+// is a walk problem) the last save is a pearl up into the island face before
+// the y0 kill-plane. Near the rim while still inside a recent hit's slide,
+// retreat toward center: the next launch finishes the throw otherwise. An
+// active pillar climb outranks this — off the ground IS the recovery.
+async function islandRecovery(bot, state, log) {
+  const now = Date.now();
+  // Self-hurt timestamps drive the rim-retreat (charges, wing hits, breath
+  // and our own bed blasts all count — only the recent window matters). A
+  // dedicated flag: the warden owns `state.hurtHooked` for postBoom timing
+  // on this same state object — claiming it here would starve its listener.
+  if (!state._endHurtHooked) {
+    state._endHurtHooked = true;
+    try {
+      bot.on("entityHurt", (e) => {
+        if (e === bot.entity) state.hurtAt = Date.now();
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  const p = bot.entity.position;
+  const r = Math.hypot(p.x, p.z);
+  const underFeet = bot.blockAt?.(p.offset(0, -0.4, 0));
+  const falling = !bot.entity.onGround && (!underFeet || underFeet.name === "air");
+  if (p.y < 50 && falling) {
+    const pearl = bot.inventory.items().find((i) => i.name === "ender_pearl");
+    if (pearl && now - (state.lastPearlAt || 0) > 1500) {
+      try {
+        await bot.equip(pearl, "hand");
+        // steep arc at the island center — splatting the rim face drops us
+        // back on the shelf instead of the kill-plane
+        await bot.lookAt(new Vec3(p.x * 0.5, p.y + 24, p.z * 0.5), true);
+        bot.activateItem();
+        state.lastPearlAt = now;
+        log("[boss] off-island pearl save");
+      } catch {
+        /* ignore */
+      }
+    } else if (!pearl) {
+      if (now - (state._voidLogAt || 0) > 15000) {
+        state._voidLogAt = now;
+        log("[boss] falling off the island, no pearls — void death");
+      }
+    }
+    return true;
+  }
+  if (r > 46 && state.hurtAt && now - state.hurtAt < 1500 && !state.pillar) {
+    state.phase = "rim-retreat";
+    refreshGoal(bot, state, "rim", new goals.GoalNear(0, p.y, 0, 8), 1200);
+    bot.setControlState("sprint", true);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Crystal clearing for the dragon fight: shoot spikes from the ground while
+ * a bow exists, pillar up beside the spike otherwise — instantly for a
+ * sealed iron_bars cage, or after ~8 shots that went nowhere. Returns true
+ * while a crystal is still being worked.
+ */
+export async function crystalClearTick(bot, state, log) {
+  // Being flung over the rim outranks every crystal on the island.
+  if (await islandRecovery(bot, state, log)) return true;
+  const crystal = findNearest(bot, (e) => mobName(e) === "end_crystal", 130);
+  if (!crystal) {
+    // crystals done but we are still on a tower: the melee/bed phases need
+    // the ground — mine back down before anything else owns a tick
+    if ((state.pillarBlocks || 0) > 0 && state.pillarBaseY != null) {
+      if (await pillarDown(bot, state, log)) return true;
+    }
+    state.pillar = null;
+    state.crystalShots = 0;
+    state.crystalTarget = null;
+    return false;
+  }
+  const d = crystal.position.distanceTo(bot.entity.position);
+
+  // Active pillar climb toward this crystal — pinned by id: the "nearest"
+  // crystal can flip between two loaded spikes and whipsaw the climb.
+  if (state.pillar) {
+    const pinned = state.pillar.targetId != null
+      ? Object.values(bot.entities || {}).find((e) => e.id === state.pillar.targetId)
+      : null;
+    const climbing = await pillarStep(bot, state, pinned || crystal, log);
+    if (climbing) return true;
+    state.pillar = null;
+  }
+
+  if (d <= 4.5) {
+    await swing(bot, crystal, state, 0.5);
+    return true;
+  }
+  // A 1.21 cage is a sealed iron_bars box — no arrow face exists. Detect it
+  // and skip the bow line outright: pillaring there is the only route
+  // (without this the bot spent its whole quiver on cage bars).
+  const caged = crystalCaged((q) => bot.blockAt(q), crystal.position);
+  if (!caged && hasBow(bot) && hasArrows(bot) && d < 55) {
+    // caged crystals eat arrows — after ~8 fruitless shots, pillar up.
+    // Counted per crystal so a fresh target isn't pre-exhausted.
+    if (state.crystalTarget !== crystal.id) {
+      state.crystalTarget = crystal.id;
+      state.crystalShots = 0;
+    }
+    state.crystalShots = (state.crystalShots || 0) + 1;
+    // at ANY range: 8 misses means bad aim or a partial cage is eating them
+    if (state.crystalShots > 8) {
+      state.pillar = { targetId: crystal.id };
+      return true;
+    }
+    await shootAt(bot, crystal.position.offset(0, 0.5, 0), state, 700);
+    return true;
+  }
+  // No bow/arrows, out of shot range, or a sealed cage: walk up and pillar
+  // next to the spike. Any range past melee re-arms the climb.
+  if (d > 4.5) {
+    state.pillar = { targetId: crystal.id };
+    return true;
   }
   return true;
 }
@@ -2066,8 +2276,13 @@ async function dragonTick(bot, dragon, state, log) {
 async function pillarStep(bot, state, crystal, log) {
   const t = crystal.position;
   const feet = bot.entity.position.floored();
+  const dxz = Math.hypot(t.x - bot.entity.position.x, t.z - bot.entity.position.z);
+  // aloft = standing above the ground our own tower was built on
+  const aloft = (state.pillarBlocks || 0) > 0 && state.pillarBaseY != null && feet.y > state.pillarBaseY;
 
-  // At crystal height: break a bar if caged, then strike
+  // At crystal height: break ONE bar if caged, then strike — attack packets
+  // don't need LOS, so mining the whole ~32-bar cage just stalls the pillar
+  // top. barsDug lives on state.pillar and resets with the next climb.
   if (feet.y >= t.y - 1) {
     try {
       bot.setControlState("jump", false);
@@ -2078,10 +2293,16 @@ async function pillarStep(bot, state, crystal, log) {
       matching: (b) => b && b.name === "iron_bars",
       maxDistance: 5,
     });
-    if (bar && bar.position.distanceTo(bot.entity.position) <= 5.0) {
+    if (bar && bar.position.distanceTo(bot.entity.position) <= 5.0 && !(state.pillar?.barsDug > 0)) {
       try {
+        // iron_bars dig ~7.5s by hand vs ~1s with a pick — equip first
+        const pick = bot.inventory.items().find((i) => /_pickaxe$/.test(i.name));
+        if (pick && bot.heldItem?.name !== pick.name) {
+          await Promise.race([bot.equip(pick, "hand"), sleep(700)]);
+        }
         await bot.lookAt(bar.position.offset(0.5, 0.5, 0.5), true);
         await bot.dig(bar);
+        if (state.pillar) state.pillar.barsDug = 1;
         log("[boss] broke iron bar on cage");
       } catch {
         /* ignore */
@@ -2090,6 +2311,14 @@ async function pillarStep(bot, state, crystal, log) {
     }
     const d = crystal.position.distanceTo(bot.entity.position);
     if (d <= 5) {
+      // Whiffed swings with the crystal still alive mean the reach check
+      // rejected the hit — open another bar instead of looping forever.
+      if ((state.pillar?.swings || 0) >= 6) {
+        state.pillar.barsDug = 0;
+        state.pillar.swings = 0;
+        return true;
+      }
+      if (state.pillar) state.pillar.swings = (state.pillar.swings || 0) + 1;
       await swing(bot, crystal, state, 0.5);
       return true;
     }
@@ -2097,21 +2326,31 @@ async function pillarStep(bot, state, crystal, log) {
       await shootAt(bot, t.offset(0, 0.5, 0), state, 600);
       return true;
     }
-    return false;
+    // No swing and no shot: the only forward is back down — a tower top was
+    // a hard stall before, the pathfinder cannot climb down a stack.
+    return await pillarDown(bot, state, log);
+  }
+
+  // Off-target while still aloft (previous tower, or a crystal that died
+  // mid-climb): same reason — descend our own stack before walking anywhere
+  if (aloft && dxz > 2.6) {
+    return await pillarDown(bot, state, log);
   }
 
   // Need a placeable block
   const mat = towerMaterial(bot);
   if (!mat) {
+    // out of blocks half-way up — descend what exists instead of freezing
+    if (aloft) return await pillarDown(bot, state, log);
     log("[boss] pillar aborted: no building material");
     return false;
   }
 
-  // Get horizontally adjacent to the spike first
-  const dxz = Math.hypot(t.x - bot.entity.position.x, t.z - bot.entity.position.z);
-  if (dxz > 4.5) {
+  // Get horizontally adjacent to the spike first — tight: a 4.5m stand-off
+  // leaves the crystal beyond swing reach (5m) once the climb tops out
+  if (dxz > 2.6) {
     try {
-      bot.pathfinder?.setGoal(new goals.GoalNear(t.x, bot.entity.position.y, t.z, 3.5), true);
+      bot.pathfinder?.setGoal(new goals.GoalNear(t.x, bot.entity.position.y, t.z, 2), true);
       bot.setControlState("sprint", true);
     } catch {
       /* ignore */
@@ -2139,6 +2378,7 @@ async function pillarStep(bot, state, crystal, log) {
       if (bot.entity.position.y - y0 >= 1.02) break;
     }
     await bot.placeBlock(under, new Vec3(0, 1, 0));
+    if (!(state.pillarBlocks > 0)) state.pillarBaseY = Math.floor(y0);
     state.pillarBlocks = (state.pillarBlocks || 0) + 1;
     bot.setControlState("jump", false);
   } catch (err) {
@@ -2149,35 +2389,93 @@ async function pillarStep(bot, state, crystal, log) {
   return true;
 }
 
+// Dig the tower out from under our own feet, one cell per call — the only
+// safe way down off a 30+ block stack is through the blocks we placed.
+// pillarBaseY (recorded on the first placement) is the ground cell the
+// tower stands on; reaching it means the descent is done. Terrain checks
+// are by HEIGHT, not block name — towers may be built from end_stone.
+async function pillarDown(bot, state, log) {
+  const feet = bot.entity.position.floored();
+  const done = () => {
+    state.pillarBaseY = null;
+    state.pillarBlocks = 0;
+    return false;
+  };
+  if (state.pillarBaseY == null || feet.y <= state.pillarBaseY) return done();
+  const under = bot.blockAt(feet.offset(0, -1, 0));
+  // obsidian digs in ~9s with a diamond pick but ~4min without — descending
+  // is still better than a permanent tower-top stall when the pick exists
+  const underOk =
+    under &&
+    under.name !== "air" &&
+    !/bedrock|iron_bars|end_portal/.test(under.name) &&
+    (under.name !== "obsidian" ||
+      bot.inventory.items().some((i) => i.name === "diamond_pickaxe" || i.name === "netherite_pickaxe"));
+  if (!underOk) {
+    return done(); // off the stack already (or on something unmineable)
+  }
+  try {
+    bot.pathfinder?.setGoal(null);
+    bot.clearControlStates();
+    const pick = bot.inventory.items().find((i) => /_pickaxe$/.test(i.name));
+    if (pick) await bot.equip(pick, "hand").catch(() => {});
+    await bot.lookAt(under.position.offset(0.5, 0.3, 0.5), true);
+    await bot.dig(under);
+    state.pillarBlocks = Math.max(0, (state.pillarBlocks || 0) - 1);
+    return true;
+  } catch (err) {
+    log(`[boss] pillar descent fail: ${err?.message || err}`);
+    return done();
+  }
+}
+
 async function bedBomb(bot, dragon, state, log) {
   const now = Date.now();
   if (now - (state.lastBedAt || 0) < 650) return true;
-  const bedItem = bot.inventory.items().find((i) => String(i.name).endsWith("_bed"));
-  if (!bedItem) return false;
+  const items = bot.inventory.items();
+  if (!bedInKit(items)) return false;
+  const bedItem = items.find((i) => String(i.name).endsWith("_bed"));
+  // The blast only reaches ~7m and always bites the placer — detonating
+  // under a fly-by spends the bed and ~10 self-health for zero damage. Hold
+  // beds for the perch / low-dive window where the head is in the bubble.
+  const dd = dragon.position.distanceTo(bot.entity.position);
+  const dy = dragon.position.y - bot.entity.position.y;
+  if (dd > 10 || dy > 9) return false;
 
   try {
     bot.pathfinder?.setGoal(null);
     await bot.equip(bedItem, "hand");
     const feet = bot.entity.position.floored();
-    let base = bot.blockAt(feet.offset(0, -1, 0));
-    if (!base || base.name === "air") {
-      base = bot.findBlock({
-        matching: (b) => b && !["air", "cave_air", "void_air"].includes(b.name),
-        maxDistance: 3,
-      });
-    }
-    if (!base) return false;
 
-    const above = bot.blockAt(base.position.offset(0, 1, 0));
-    if (above && String(above.name).endsWith("_bed")) {
-      await bot.activateBlock(above);
+    // a bed already down in reach just needs the click — it detonates on use
+    const existing = bot.findBlock({
+      matching: (b) => b && String(b.name).endsWith("_bed"),
+      maxDistance: 4,
+    });
+    if (existing) {
+      await bot.activateBlock(existing);
       state.lastBedAt = now;
       state.bedBombs = (state.bedBombs || 0) + 1;
       log(`[boss] bed-explode #${state.bedBombs}`);
       return true;
     }
-    if (!above || ["air", "cave_air", "void_air"].includes(above.name)) {
-      await bot.placeBlock(base, new Vec3(0, 1, 0));
+
+    // Placing into our own feet cell collides with the body — the server
+    // refuses it every time. Put the bed on the floor cell one step toward
+    // the dragon so the blast lands under the perch.
+    const p = bot.entity.position;
+    const dx = dragon.position.x - p.x;
+    const dz = dragon.position.z - p.z;
+    const toward = Math.abs(dx) > Math.abs(dz) ? new Vec3(Math.sign(dx), 0, 0) : new Vec3(0, 0, Math.sign(dz || 1));
+    for (const d of [toward, new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]) {
+      if (!bedCellOk((q) => bot.blockAt(q), feet, d)) continue;
+      const base = bot.blockAt(feet.offset(d.x, -1, d.z));
+      try {
+        await bot.lookAt(base.position.offset(0.5, 1, 0.5), true);
+        await bot.placeBlock(base, new Vec3(0, 1, 0));
+      } catch {
+        continue;
+      }
       await sleep(60);
       const bedBlock = bot.findBlock({
         matching: (b) => b && String(b.name).endsWith("_bed"),

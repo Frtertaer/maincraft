@@ -1,0 +1,3148 @@
+// Safe nether travel and blaze camp. Fortresses sit around y=50..62; the
+// lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
+// (ghast fireballs do not explode it), cobblestone if that is all we have,
+// then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
+import { executeAction } from "./actions.js";
+import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
+import { Vec3 } from "vec3";
+
+const AIR = /^(air|cave_air|void_air)$/;
+const HOT = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
+const PREFERRED = /^(netherrack|basalt|blackstone)$/;
+const SPAWNER = /^(spawner|blaze_spawner|mob_spawner)$/;
+const NEVER_ATTACK = /^(zombified_piglin|strider|piglin)$/;
+const STEP_MS = 22000;
+// Fortress bridges/corridors live in the 64..74 band; y=42 stays the hard
+// bridging floor and BAND_HI+2 the stair ceiling. A ledge pinned under the
+// band (run 044623 sat dy=0 at y=48 for 4.2min) escapes UP, not along it.
+const BAND_LO = 64;
+const BAND_HI = 74;
+
+// Bridge/cover stock, in spend order — the blast-proof pair leads so covers
+// stay ghast-safe, then whatever solid the nether hands us. Gravel and
+// soul_sand are banned on purpose: gravel drops off a 1-wide deck and
+// soul_sand crawls the walk. Run 0451 stalled at -13,48,36 in basalt deltas
+// holding ONLY basalt x6 + gravel x8 — coverItem saw cobble-or-nothing and
+// sneakBridge had literally nothing to place.
+export const NETHER_BRIDGE_BLOCKS = [
+  "cobbled_deepslate",
+  "cobblestone",
+  "netherrack",
+  "basalt",
+  "polished_basalt",
+  "blackstone",
+  "soul_soil",
+  "nether_bricks",
+  "deepslate",
+];
+
+// Blast-firm order for exposed decks: a ghast fireball pops netherrack and
+// soul_soil but not these — run 061 bridge (23 blocks at y=61 over the lava
+// sea) was netherrack and one knock was nearly the death. On an open bridge
+// they lead; netherrack/soul_soil are spent only when the firm list is dry.
+const BLAST_FIRM = [
+  "cobbled_deepslate",
+  "cobblestone",
+  "blackstone",
+  "basalt",
+  "polished_basalt",
+  "nether_bricks",
+];
+
+// Bridge material pick. open=false (a deck with mass beside the axis, or
+// anything inside rock) takes the NETHER_BRIDGE_BLOCKS order — any solid
+// does. open=true walks BLAST_FIRM first and falls back to the full list
+// only when every blast-firm stack counts zero.
+function pickBridgeItem(bot, open) {
+  const items = invItems(bot);
+  const from = (names) => {
+    for (const n of names || []) {
+      const it = items.find((i) => i && i.name === n && (i.count || 0) > 0);
+      if (it) return it;
+    }
+    return null;
+  };
+  if (open) {
+    const firm = from(BLAST_FIRM);
+    if (firm) return firm;
+  }
+  return from(Array.isArray(NETHER_BRIDGE_BLOCKS) ? NETHER_BRIDGE_BLOCKS : ["cobbled_deepslate", "cobblestone", "netherrack"]);
+}
+
+const FORTRESS_LIST = new Set([
+  "nether_bricks",
+  "nether_brick_fence",
+  "nether_brick_stairs",
+  "nether_brick_wall",
+  "nether_brick_slab",
+]);
+
+export function fortressBlockName(name) {
+  const n = String(name || "");
+  if (FORTRESS_LIST.has(n)) return true;
+  return fortressKind(n) === "fortress";
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function memOf(state) {
+  return state && typeof state === "object" ? state : {};
+}
+
+// Natural diggable rock within r (horizontal) of a cell, |dy|<=dyMax — the
+// bot's own recorded deck cells (passed via `skip`) are not "rock". pref
+// narrows the match to PREFERRED rock (netherrack/basalt/blackstone).
+function diggableNear(bot, x, y, z, r, dyMax, skip, pref) {
+  const r2 = r * r;
+  const rr = Math.ceil(r);
+  for (let dy = -dyMax; dy <= dyMax; dy++) {
+    for (let dx = -rr; dx <= rr; dx++) {
+      for (let dz = -rr; dz <= rr; dz++) {
+        if (dx * dx + dz * dz > r2) continue;
+        if (skip && skip.has(`${x + dx},${y + dy},${z + dz}`)) continue;
+        const b = blockAt(bot, x + dx, y + dy, z + dz);
+        if (b && diggable(b) && (!pref || PREFERRED.test(b.name || ""))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function dist3(a, b) {
+  if (!a || !b) return Infinity;
+  const dx = (a.x || 0) - (b.x || 0);
+  const dy = (a.y || 0) - (b.y || 0);
+  const dz = (a.z || 0) - (b.z || 0);
+  return Math.hypot(dx, dy, dz);
+}
+
+function distH(a, b) {
+  if (!a || !b) return Infinity;
+  return Math.hypot((a.x || 0) - (b.x || 0), (a.z || 0) - (b.z || 0));
+}
+
+// findBlocks is a SYNC full-sphere walk — a 64m scan is ~2M cells and a
+// 112m scan ~11M, so a per-step cadence pins the core for minutes (run
+// 1218: 96% CPU, GC thrash, steps looked frozen). movedScan gates a wide
+// scan on real travel: first call, or >= `move` meters since the last
+// scan point for `key`.
+function movedScan(bot, mem, key, move = 24) {
+  const p = bot?.entity?.position;
+  if (!p) return true;
+  mem._scanAt = mem._scanAt || {};
+  const at = mem._scanAt[key];
+  if (!at || Math.hypot(p.x - at.x, p.z - at.z) >= move) {
+    mem._scanAt[key] = { x: p.x, z: p.z };
+    return true;
+  }
+  return false;
+}
+
+function blockAt(bot, x, y, z) {
+  if (typeof bot?.blockAt !== "function") return null;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  try {
+    return bot.blockAt(new Vec3(ix, iy, iz));
+  } catch {
+    return null;
+  }
+}
+
+function isAir(block) {
+  return !block || AIR.test(block.name || "");
+}
+
+function hotKind(block) {
+  const n = block?.name || "";
+  if (n === "water" || n === "flowing_water") return "water";
+  if (HOT.test(n)) return "lava";
+  return null;
+}
+
+// Floor a step may occupy: full cube, not lava/fire/magma/air.
+function standableFloor(block) {
+  if (!block) return false;
+  if (block.boundingBox !== "block") return false;
+  const n = block.name || "";
+  if (!n || AIR.test(n) || HOT.test(n) || n === "water" || n === "flowing_water") return false;
+  return true;
+}
+
+// True when standing at this feet-cell means a lava lake or a fall into one.
+function lavaGoal(bot, x, y, z) {
+  const feet = blockAt(bot, x, y, z);
+  const below = blockAt(bot, x, y - 1, z);
+  if (feet?.name === "lava" || feet?.name === "flowing_lava") return true;
+  if (below?.name === "lava" || below?.name === "flowing_lava") return true;
+  if (standableFloor(below)) return false;
+  for (let dy = 2; dy <= 4; dy++) {
+    const b = blockAt(bot, x, y - dy, z);
+    if (b?.name === "lava" || b?.name === "flowing_lava") return true;
+    if (standableFloor(b)) return false;
+  }
+  return false;
+}
+
+// "lava" / "water" / "void" when the next cell must not be entered.
+// A solid netherrack crust over lava is lava — digging it opens the sea.
+function cellHazard(bot, x, y, z) {
+  const feet = blockAt(bot, x, y, z);
+  const head = blockAt(bot, x, y + 1, z);
+  const below = blockAt(bot, x, y - 1, z);
+  const tagged = hotKind(feet) || hotKind(head) || hotKind(below);
+  if (tagged) return tagged;
+  if (standableFloor(below)) return null;
+  for (let dy = 2; dy <= 4; dy++) {
+    const b = blockAt(bot, x, y - dy, z);
+    const k = hotKind(b);
+    if (k) return k;
+    if (standableFloor(b)) return dy - 1 > 3 ? "void" : null;
+  }
+  return "void";
+}
+
+// Click a solid neighbor's face so a bridge cube lands inside (px,py,pz) —
+// executeAction's place refuses occupied cells, and a lava pocket is never
+// air. plugSeep and the pocket guard both spend through this. Returns true
+// once the target cell holds a non-hot solid.
+async function placeIntoCell(bot, item, px, py, pz) {
+  if (!item || typeof bot.placeBlock !== "function") return false;
+  try {
+    await bot.equip(item, "hand");
+  } catch {
+    return false;
+  }
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    const ref = blockAt(bot, px + dx, py + dy, pz + dz);
+    if (!ref || isAir(ref) || hotKind(ref) || ref.boundingBox !== "block") continue;
+    try {
+      await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz));
+    } catch {
+      continue; // face refused or out of reach — try the next neighbor
+    }
+    const now = blockAt(bot, px, py, pz);
+    if (now && !isAir(now) && !hotKind(now)) return true;
+  }
+  return false;
+}
+
+function bridgeStock(bot) {
+  let n = 0;
+  for (const it of invItems(bot)) {
+    if (it && NETHER_BRIDGE_BLOCKS.includes(it.name)) n += it.count || 0;
+  }
+  return n;
+}
+
+// Basalt-delta floor pockets (the -4,72,-8 burn): a 1x1 lava cell sat right
+// on the walk line and the boot found it first. Before a step lands on
+// (tx,ty,tz), scan the walk band — the feet level and the floor level, 2.5m
+// out — for open lava (a lava cell touching air, or one on the step column
+// itself) and cap each with one bridge cube through placeIntoCell. Only
+// pockets are spent on: more than three hot cells is a field, and under
+// `minStock` of bridge material the cell is a hazard not a project — false
+// sends the caller to the same skip/turn every other veto takes.
+async function plugLavaNear(bot, tx, ty, tz, minStock, deadline) {
+  const hot = [];
+  for (const lvl of [ty, ty - 1]) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (dx * dx + dz * dz > 6.25) continue;
+        const px = tx + dx;
+        const pz = tz + dz;
+        const b = blockAt(bot, px, lvl, pz);
+        if (!b || !/^(lava|flowing_lava)$/.test(b.name || "")) continue;
+        if (dx !== 0 || dz !== 0) {
+          let open = false;
+          for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+            if (isAir(blockAt(bot, px + ox, lvl + oy, pz + oz))) {
+              open = true;
+              break;
+            }
+          }
+          if (!open) continue; // encased — it cannot seep onto the walk line
+        }
+        hot.push([px, lvl, pz]);
+      }
+    }
+  }
+  if (!hot.length) return true;
+  if (hot.length > 3 || bridgeStock(bot) < (minStock || 16) || Date.now() > deadline - 1500) return false;
+  for (const [px, py, pz] of hot) {
+    if (Date.now() > deadline - 1200) return false;
+    const cur = blockAt(bot, px, py, pz);
+    if (cur && !isAir(cur) && !hotKind(cur)) continue; // capped already
+    if (!(await placeIntoCell(bot, coverItem(bot), px, py, pz))) return false;
+  }
+  return true;
+}
+
+function diggable(block) {
+  if (!block || isAir(block)) return false;
+  if (hotKind(block)) return false;
+  if (block.boundingBox !== "block") return false;
+  const n = block.name || "";
+  if (fortressBlockName(n) || SPAWNER.test(n)) return false;
+  if (/^(bedrock|barrier|obsidian|crying_obsidian|reinforced_deepslate|end_portal|end_portal_frame)$/.test(n)) return false;
+  return true;
+}
+
+function invItems(bot) {
+  try {
+    return bot.inventory?.items?.() || [];
+  } catch {
+    return [];
+  }
+}
+
+function countNamed(bot, name) {
+  let n = 0;
+  for (const it of invItems(bot)) if (it?.name === name) n += it.count || 0;
+  return n;
+}
+
+function entName(e) {
+  return String(e?.name || e?.username || "")
+    .toLowerCase()
+    .replace(/^minecraft:/, "");
+}
+
+async function equipPick(bot) {
+  const items = invItems(bot);
+  const pick = items.find((i) => i?.name === "diamond_pickaxe") || items.find((i) => /_pickaxe$/.test(i?.name || ""));
+  if (!pick || typeof bot.equip !== "function") return false;
+  try {
+    await bot.equip(pick, "hand");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findPositions(bot, pred, maxDistance, count) {
+  if (typeof bot?.findBlocks !== "function") return [];
+  try {
+    const hits = bot.findBlocks({
+      matching: (b) => !!(b && pred(b)),
+      maxDistance,
+      count,
+    });
+    return Array.isArray(hits) ? hits : [];
+  } catch {
+    return [];
+  }
+}
+
+function nearestPos(bot, positions) {
+  const me = bot.entity?.position;
+  let best = null;
+  let bestD = Infinity;
+  for (const p of positions || []) {
+    if (!p) continue;
+    const d = dist3(me, p);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+function spawnerMobId(block) {
+  if (!block) return "";
+  let be = null;
+  try {
+    be = block.blockEntity;
+  } catch {
+    be = null;
+  }
+  return spawnerEntityId(be);
+}
+
+function fortressNearBlock(bot, pos, r = 5) {
+  if (!pos) return false;
+  const x = Math.floor(pos.x);
+  const y = Math.floor(pos.y);
+  const z = Math.floor(pos.z);
+  for (let dy = -3; dy <= 4; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        const b = blockAt(bot, x + dx, y + dy, z + dz);
+        if (b && fortressKind(b.name) === "fortress") return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Blaze cage: spawner name, and the mob id says blaze. Another mob id is
+// ignored even inside brickwork. An empty id falls back to nearby fortress.
+function isBlazeSpawner(bot, block) {
+  if (!block || !SPAWNER.test(block.name || "")) return false;
+  const id = spawnerMobId(block);
+  if (id) return /blaze/i.test(id);
+  const pos = block.position || block;
+  return fortressNearBlock(bot, pos, 5);
+}
+
+function nearestFortress(bot, maxDistance) {
+  return nearestPos(bot, findPositions(bot, (b) => fortressBlockName(b.name), maxDistance, 12));
+}
+
+function nearestBlazeSpawner(bot, maxDistance) {
+  const positions = findPositions(bot, (b) => SPAWNER.test(b.name || ""), maxDistance, 8);
+  const me = bot.entity?.position;
+  let best = null;
+  let bestD = Infinity;
+  for (const p of positions) {
+    if (!p || dist3(me, p) > maxDistance) continue;
+    const block = blockAt(bot, p.x, p.y, p.z);
+    if (!block || !isBlazeSpawner(bot, block)) continue;
+    const d = dist3(me, p);
+    if (d < bestD) {
+      bestD = d;
+      best = block.position || p;
+    }
+  }
+  return best;
+}
+
+function blazeEntities(bot, maxDistance) {
+  const me = bot.entity?.position;
+  if (!me) return [];
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    if (entName(e) !== "blaze") continue;
+    if (dist3(me, e.position) <= maxDistance) out.push(e);
+  }
+  out.sort((a, b) => dist3(me, a.position) - dist3(me, b.position));
+  return out;
+}
+
+function fightNear(bot, maxDistance) {
+  if (nearestFortress(bot, maxDistance)) return true;
+  if (blazeEntities(bot, maxDistance).length) return true;
+  if (nearestBlazeSpawner(bot, maxDistance)) return true;
+  return false;
+}
+
+function axisOf(state) {
+  return state._fortressAxis === "z" ? "z" : state._fortressAxis === "x" ? "x" : null;
+}
+
+function signOf(state) {
+  return state._fortressSign === -1 ? -1 : 1;
+}
+
+function ensureAxis(state) {
+  if (state._fortressAxis !== "x" && state._fortressAxis !== "z") state._fortressAxis = "x";
+  if (state._fortressSign !== 1 && state._fortressSign !== -1) state._fortressSign = 1;
+}
+
+function turn90(state) {
+  const sign = signOf(state);
+  if (state._fortressAxis === "z") {
+    state._fortressAxis = "x";
+    state._fortressSign = -sign;
+  } else {
+    state._fortressAxis = "z";
+    state._fortressSign = sign;
+  }
+}
+
+// ── the beam ───────────────────────────────────────────────────────────
+// MC 1.21.1 fortresses generate on a quadrant grid — one long straight
+// cardinal run inside the 54..68 band finds them fastest. The beam is that
+// commitment: {axis, sign, since}. _fortressAxis/_fortressSign stay the
+// live per-step heading (a wall bore may still deflect them mid-step); the
+// beam re-imposes itself at every step boundary and every steerAway, and
+// only rotates after _beamBlock counts four straight steps with <6m of
+// forward ground — the 0441/044623 basalt pockets spun turn90 inside a
+// ~20m patch until the stall watchdog killed the run.
+function commitBeam(state, axis, sign) {
+  state._fortressBeam = { axis, sign, since: Date.now() };
+  state._fortressAxis = axis;
+  state._fortressSign = sign;
+  state._beamBlock = 0;
+  state._fortressTurns = 0;
+}
+
+// First pick: +X leads (quadrant runs are cardinal). Inside a basalt delta
+// — basalt/polished_basalt mass instead of netherrack — the pick is the
+// cardinal whose 24m ray is least basalt: the way out of the pocket.
+function beamExit(bot, state) {
+  const me = bot?.entity?.position;
+  if (!me) return { axis: "x", sign: 1 };
+  const x0 = Math.floor(me.x);
+  const y0 = Math.floor(me.y);
+  const z0 = Math.floor(me.z);
+  const scans = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => {
+    let basalt = 0;
+    let rack = 0;
+    for (let i = 4; i <= 24; i += 4) {
+      for (let dy = -2; dy <= 4; dy += 2) {
+        const n = blockAt(bot, x0 + dx * i, y0 + dy, z0 + dz * i)?.name || "";
+        if (/^(basalt|polished_basalt)$/.test(n)) basalt += 1;
+        else if (n === "netherrack") rack += 1;
+      }
+    }
+    return { dx, dz, basalt, score: basalt - rack * 0.5 };
+  });
+  if (scans.reduce((a, s) => a + s.basalt, 0) < 4) return { axis: "x", sign: 1 };
+  scans.sort((a, b) => a.score - b.score);
+  // Dead-beam filter (run 1116: beam +x kept ending at the same lava-rim
+  // cliff x≈152 — 2 runs stranded/killed there). A beam that stranded the
+  // bot with stock:0 within 24m of here is skipped on the re-pick.
+  const dead = memOf(state || {})._beamDead;
+  if (dead) {
+    for (const s of scans) {
+      const ax = s.dx !== 0 ? "x" : "z";
+      const sg = s.dx !== 0 ? s.dx : s.dz;
+      const dm = dead[`${ax},${sg}`];
+      if (dm && Math.hypot(dm.x - me.x, dm.z - me.z) < 24) s.score += 100;
+    }
+  }
+  const best = scans[0];
+  return best.dx !== 0 ? { axis: "x", sign: best.dx } : { axis: "z", sign: best.dz };
+}
+
+// Dead beam's next heading: the cardinal whose 24m ray has the most unseen
+// 8m cells (+X wins ties), else the classic 90° off the beam. Fresh picks
+// that still moved nowhere four times drop to the spin — the -13,48,36
+// trap's only exit was re-walking already-seen cells.
+function rotateBeam(bot, state) {
+  const me = bot?.entity?.position;
+  if (me && state._fortSeen instanceof Set && (state._freshFails || 0) < 4) {
+    const pref = (dx, dz) => (dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
+    const cand = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dz]) => {
+        let fresh = 0;
+        for (let i = 1; i <= 6; i++) {
+          const k = `${Math.floor(me.x + dx * i * 4) >> 3},${Math.floor(me.z + dz * i * 4) >> 3}`;
+          if (!state._fortSeen.has(k)) fresh += 1;
+        }
+        return { dx, dz, fresh };
+      })
+      .sort((a, b) => b.fresh - a.fresh || pref(a.dx, a.dz) - pref(b.dx, b.dz));
+    if (cand[0] && cand[0].fresh > 0) {
+      commitBeam(state, cand[0].dx !== 0 ? "x" : "z", cand[0].dx !== 0 ? cand[0].dx : cand[0].dz);
+      state._steerWasFresh = true;
+      return;
+    }
+  }
+  // Nothing fresher anywhere — the plain 90° off the beam itself.
+  const b = state._fortressBeam;
+  state._fortressAxis = b && (b.axis === "x" || b.axis === "z") ? b.axis : "x";
+  state._fortressSign = b && (b.sign === 1 || b.sign === -1) ? b.sign : 1;
+  turn90(state);
+  commitBeam(state, state._fortressAxis, state._fortressSign);
+}
+
+// A known fortress position outranks quadrant statistics: sitesAdd stamps
+// sites.json on every brick/spawner sighting (a caller may also pin
+// state._fortressSite), so inside ~112m the beam commits straight at the
+// site — x-leg first while |dx|>|dz|, one cardinal plus the closing jog.
+// The 24m dead-beam veto still applies: a heading that stranded the bot
+// here is left to the normal picks until the mark is out of reach.
+function siteBeam(bot, state) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  let site = state?._fortressSite;
+  if (!site || !Number.isFinite(site.x) || !Number.isFinite(site.z)) {
+    site = sitesLoad(bot, "fortress").sort((a, b) => distH(me, a) - distH(me, b))[0] || null;
+  }
+  if (!site || !Number.isFinite(site.x) || !Number.isFinite(site.z)) return null;
+  const dx = site.x - me.x;
+  const dz = site.z - me.z;
+  if (Math.hypot(dx, dz) > 112) return null;
+  const pick = Math.abs(dx) > Math.abs(dz) ? { axis: "x", sign: dx >= 0 ? 1 : -1 } : { axis: "z", sign: dz >= 0 ? 1 : -1 };
+  const dm = memOf(state || {})._beamDead?.[`${pick.axis},${pick.sign}`];
+  if (dm && Math.hypot(dm.x - me.x, dm.z - me.z) < 24) return null;
+  return pick;
+}
+
+// Re-impose the committed beam on the live heading. Never rotates — a
+// still-dead beam gets one more honest run; steerAway is the rotation gate.
+function ensureBeam(bot, state) {
+  const b = state._fortressBeam;
+  const valid = b && (b.axis === "x" || b.axis === "z") && (b.sign === 1 || b.sign === -1);
+  // Ground truth beats the pocket math: a site inside ~112m re-aims even a
+  // live beam; only the heading already matching it is left alone.
+  const site = siteBeam(bot, state);
+  if (site && (!valid || b.axis !== site.axis || b.sign !== site.sign)) {
+    commitBeam(state, site.axis, site.sign);
+    return state._fortressBeam;
+  }
+  if (!valid) {
+    const pick = beamExit(bot, state);
+    commitBeam(state, pick.axis, pick.sign);
+    return state._fortressBeam;
+  }
+  state._fortressAxis = b.axis;
+  state._fortressSign = b.sign;
+  return b;
+}
+
+// End-of-step accounting: >=6m net along the beam clears the dead count;
+// anything less stacks toward the four-step rotation steerAway performs.
+function noteBeamProgress(bot, state, from) {
+  const b = state._fortressBeam;
+  const p = bot?.entity?.position;
+  if (!b || !p || !from) return;
+  const d = b.axis === "x" ? (p.x - from.x) * b.sign : (p.z - from.z) * b.sign;
+  state._beamBlock = d >= 6 ? 0 : Math.min(12, (state._beamBlock || 0) + 1);
+}
+
+// Walked-cell memory: an 8m cell stays "seen" for the whole nether leg.
+// steerAway prefers the cardinal whose 24m ray has the most unseen cells —
+// without it the turn90 cycle spins inside a ~20m patch until the stall
+// watchdog kills the run (042830 circled x -28..-12, z 32..49).
+function noteFortCell(bot, state) {
+  const p = bot?.entity?.position;
+  if (!p || !state || typeof state !== "object") return;
+  if (!(state._fortSeen instanceof Set)) state._fortSeen = new Set();
+  state._fortSeen.add(`${Math.floor(p.x) >> 3},${Math.floor(p.z) >> 3}`);
+  if (state._fortSeen.size > 600) {
+    state._fortSeen = new Set([...state._fortSeen].slice(-300));
+  }
+}
+
+// Lava / water / void at the face is handled INSIDE the run — lane shift,
+// bore, deck, stair, dive — not by re-aiming it. The committed beam holds
+// axis+sign until _beamBlock counts four straight steps that moved <6m
+// along it; only then does the steer rotate the beam once (freshest
+// cardinal, +X on ties) and hand the new heading another four steps.
+function steerAway(bot, state) {
+  state._fortressTurns = (state._fortressTurns || 0) + 1;
+  ensureBeam(bot, state);
+  // a site-pinned beam never rotates off the known heading — the fresh-cell
+  // pick below is for steering with no recorded fortress position
+  if (siteBeam(bot, state)) return;
+  if ((state._beamBlock || 0) >= 4) rotateBeam(bot, state);
+}
+
+function dirOrder(state) {
+  const axis = state._fortressAxis === "z" ? "z" : "x";
+  const sign = signOf(state);
+  const primary = axis === "z" ? [0, sign] : [sign, 0];
+  const all = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  return [primary, ...all.filter(([dx, dz]) => dx !== primary[0] || dz !== primary[1])];
+}
+
+function halt(bot) {
+  try {
+    bot.pathfinder?.setGoal?.(null);
+  } catch {
+    /* no pathfinder */
+  }
+  for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+    try {
+      bot.setControlState?.(k, false);
+    } catch {
+      /* already clear */
+    }
+  }
+}
+
+async function digSolid(bot, mcData, x, y, z, deadline) {
+  const block = blockAt(bot, x, y, z);
+  // Missing chunk stays put. Air is already clear.
+  if (!block) return false;
+  if (isAir(block)) return true;
+  if (!diggable(block)) return false;
+  if (Date.now() > deadline - 1200) return false;
+  await equipPick(bot);
+  const left = Math.max(1500, Math.min(5000, deadline - Date.now()));
+  const r = await executeAction(
+    bot,
+    { type: "dig", x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), timeoutMs: left },
+    mcData
+  ).catch(() => ({ ok: false }));
+  bot._lastDigMsg = r?.message || (r?.ok === false ? "ok:false" : "threw");
+  const after = blockAt(bot, x, y, z);
+  return r?.ok !== false && (!after || isAir(after) || !diggable(after));
+}
+
+async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fromY = bot.entity?.position?.y ?? iy;
+  if (fromY - iy > 3) return false;
+  if (lavaGoal(bot, ix, iy, iz)) return false;
+  const below = blockAt(bot, ix, iy - 1, iz);
+  const feet = blockAt(bot, ix, iy, iz);
+  const head = blockAt(bot, ix, iy + 1, iz);
+  if (below?.name === "lava" || below?.name === "flowing_lava" || feet?.name === "lava") return false;
+  if (open) {
+    if (!standableFloor(below)) return false;
+    if (hotKind(feet) || hotKind(head) || hotKind(below)) return false;
+    if (feet && feet.boundingBox === "block" && !isAir(feet)) return false;
+    if (head && head.boundingBox === "block" && !isAir(head)) return false;
+  }
+  const left = deadline - Date.now();
+  if (left < 700) return false;
+  // run_20261121_0115: the tunnel leg stepped onto a crust edge and the goto
+  // kept walking a 19-block fall into the lava sea. Abort the path the
+  // moment the bot drops below the planned level or touches lava — a 3m
+  // slip is recoverable, the sea is not.
+  let aborted = false;
+  const watch = setInterval(() => {
+    const p = bot.entity?.position;
+    if (!p) return;
+    if (p.y < fromY - 3.2 || bot.entity?.isInLava) {
+      aborted = true;
+      halt(bot);
+    }
+  }, 90);
+  let r;
+  try {
+    r = await executeAction(
+      bot,
+      {
+        type: "goto",
+        x: ix,
+        y: iy,
+        z: iz,
+        range,
+        timeoutMs: Math.max(1000, Math.min(12000, left)),
+      },
+      mcData
+    ).catch(() => ({ ok: false }));
+  } finally {
+    clearInterval(watch);
+  }
+  if (aborted) return false;
+  return r?.ok !== false;
+}
+
+function pathStandable(bot, x0, y0, z0, x1, y1, z1) {
+  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0)));
+  let prevY = y0;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const x = Math.round(x0 + (x1 - x0) * t);
+    const z = Math.round(z0 + (z1 - z0) * t);
+    const y = Math.round(y0 + (y1 - y0) * t);
+    if (prevY - y > 3) return false;
+    if (lavaGoal(bot, x, y, z)) return false;
+    const floor = blockAt(bot, x, y - 1, z);
+    const feet = blockAt(bot, x, y, z);
+    if (hotKind(feet) || hotKind(floor)) return false;
+    // The fortress cell itself may be the solid brick — earlier samples
+    // are the walk, and those need a real floor.
+    if (i < steps && !standableFloor(floor)) return false;
+    prevY = y;
+  }
+  return true;
+}
+
+function travelDone(log, message) {
+  log?.(`[nether] ${message}`);
+  return { ok: true, phase: "blaze", message };
+}
+
+async function horizonClimb(bot, mcData, state, log, deadline) {
+  const pos = bot.entity.position;
+  const x = Math.floor(pos.x);
+  const y = Math.floor(pos.y);
+  const z = Math.floor(pos.z);
+  const yMsg = pos.y | 0;
+  // The traversal band is 54..68 with a 58..66 cruise — anything under
+  // BAND_LO climbs, anything over descends toward it.
+  const up = pos.y < BAND_LO;
+  let best = null;
+  let bestScore = 99;
+  let bestI = 99;
+  const dirs = dirOrder(state);
+  for (let i = 0; i < dirs.length; i++) {
+    const [dx, dz] = dirs[i];
+    const destY = up ? y + 1 : y - 1;
+    if (y - destY > 3) continue;
+    if (cellHazard(bot, x + dx, destY, z + dz)) continue;
+    if (lavaGoal(bot, x + dx, destY, z + dz)) continue;
+    const floor = blockAt(bot, x + dx, destY - 1, z + dz);
+    const feet = blockAt(bot, x + dx, destY, z + dz);
+    const head = blockAt(bot, x + dx, destY + 1, z + dz);
+    if (!standableFloor(floor)) continue;
+    if (hotKind(feet) || hotKind(head)) continue;
+    const solids = [feet, head].filter((b) => b && !isAir(b));
+    if (solids.some((b) => !diggable(b))) continue;
+    const names = [feet?.name, head?.name, floor?.name];
+    const prefer = names.some((n) => PREFERRED.test(n || ""));
+    const score = prefer ? 0 : solids.length ? 1 : 2;
+    if (score < bestScore || (score === bestScore && i < bestI)) {
+      best = { dx, dz, destY };
+      bestScore = score;
+      bestI = i;
+    }
+  }
+  if (!best) {
+    // Pinned on a rim: every neighbor is lava/void/undiggable. Nerd-pole one
+    // block of cover material so a direction can open next tick; when the
+    // headroom is rock, dig it out first. If even the pole cannot go up
+    // (bedrock cap), turn the heading so the next pass scans another face.
+    // run 0906: 40+ pinned misses at (19,46,10) — a sealed rim still lets a
+    // horizontal tunnel chew through the rim mass at this y. After six
+    // misses the bore beats another refused pole.
+    state._climbMiss = (state._climbMiss || 0) + 1;
+    if (state._climbMiss >= 6) {
+      return fortressTunnel(bot, mcData, state, log, deadline);
+    }
+    const mat = coverItem(bot);
+    if (mat && up) {
+      let over = blockAt(bot, x, y + 2, z);
+      if (over && diggable(over)) {
+        await digSolid(bot, mcData, x, y + 2, z, deadline);
+        over = blockAt(bot, x, y + 2, z);
+      }
+      const headClear = !over || isAir(over) || over.boundingBox !== "block";
+      const feet = blockAt(bot, x, y, z);
+      if (headClear && (!feet || isAir(feet))) {
+        // run 0906: placing 280ms into the jump left the feet still inside
+        // the target cell — the server silently refused ("block is still
+        // air") 40 ticks running. Wait for real clearance before the place.
+        try {
+          bot.setControlState("jump", true);
+        } catch {
+          /* grounded already */
+        }
+        const jt0 = Date.now();
+        while (Date.now() - jt0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+          await sleep(40);
+        }
+        try {
+          bot.setControlState("jump", false);
+        } catch {
+          /* air */
+        }
+        // 1.0 still grazes the hitbox — the server only takes the block once
+        // the feet are cleanly above the target cell's top face.
+        if ((bot.entity?.position?.y ?? y) - y >= 1.1) {
+          await executeAction(
+            bot,
+            { type: "place", item: mat.name, x, y, z, face: "top" },
+            mcData
+          ).catch(() => ({ ok: false }));
+        }
+      } else if (!headClear) {
+        steerAway(bot, state);
+      }
+    } else {
+      steerAway(bot, state);
+    }
+    halt(bot);
+    return travelDone(log, `fortress rise pinned y=${yMsg}`);
+  }
+  state._climbMiss = 0;
+  const { dx, dz, destY } = best;
+  await digSolid(bot, mcData, x + dx, destY, z + dz, deadline);
+  if (Date.now() < deadline - 1200) {
+    await digSolid(bot, mcData, x + dx, destY + 1, z + dz, deadline);
+  }
+  await safeGoto(bot, mcData, x + dx, destY, z + dz, 1, deadline);
+  halt(bot);
+  return travelDone(log, `fortress rise y=${yMsg}`);
+}
+
+async function sightFortress(bot, mcData, state, log, deadline) {
+  const hit = nearestFortress(bot, 32);
+  if (!hit) return null;
+  const me = bot.entity.position;
+  const gx = Math.floor(hit.x);
+  const gy = Math.floor(hit.y);
+  const gz = Math.floor(hit.z);
+  const below = blockAt(bot, gx, gy - 1, gz);
+  // Goal cell sitting on lava — do not walk the bridge into the sea.
+  if (below?.name === "lava" || below?.name === "flowing_lava") return null;
+  const standY = Math.floor(me.y);
+  if (standY - Math.floor(hit.y) > 3) return null;
+  if (!pathStandable(bot, Math.floor(me.x), standY, Math.floor(me.z), gx, Math.floor(hit.y), gz)) return null;
+  ensureAxis(state);
+  // Range 4 stops short of the brick, so the goal cell may itself be solid.
+  await safeGoto(bot, mcData, gx, Math.floor(hit.y), gz, 4, deadline, false);
+  halt(bot);
+  return travelDone(log, "fortress sighted");
+}
+
+// Void under the tunnel mouth: sky is not a direction. Scan the two side
+// headings for a rock mass to turn into (a gap to it is what the bridge is
+// for) and the cells overhead for a ceiling or floating ridge a 1x2 stair
+// can climb — inside rock there are no ghasts and no falls. Returns
+// {dx,dz,dist} for a side wall, {up:true} for overhead, or null when the
+// cave stays open.
+function scanSolidWall(bot, state) {
+  const pos = bot.entity?.position;
+  if (!pos) return null;
+  const ox = Math.floor(pos.x);
+  const oy = Math.floor(pos.y);
+  const oz = Math.floor(pos.z);
+  const axis = axisOf(state) || "x";
+  const solid = (b) => b && !isAir(b) && b.boundingBox === "block";
+  const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+  const sign = signOf(state);
+  const fx = axis === "x" ? ox + sign : ox;
+  const fz = axis === "z" ? oz + sign : oz;
+  // A floating tread ahead is the first step of a stair; so is real mass
+  // hanging in the ~12 cells over the ledge lip or the void mouth.
+  const scanUp = () => {
+    if (standableFloor(blockAt(bot, fx, oy, fz))) return { up: true, dist: 1 };
+    for (const [cx, cz] of [[fx, fz], [ox, oz]]) {
+      for (let dy = 2; dy <= 12; dy++) {
+        const b = blockAt(bot, cx, oy + dy, cz);
+        if (!b || hotKind(b)) break;
+        if (isAir(b)) continue;
+        if (diggable(b) || named(b)) return { up: true, dist: dy };
+        break;
+      }
+    }
+    return null;
+  };
+  // Below the 54..68 band overhead mass beats a side wall — a wall only
+  // re-aims the axis on the same pinned level (run 044623 circled y=48).
+  const wantUp = pos.y < BAND_LO;
+  if (wantUp) {
+    const up = scanUp();
+    if (up) return up;
+  }
+  const sides = axis === "x" ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]];
+  let best = null;
+  for (const [dx, dz] of sides) {
+    for (let i = 1; i <= 10; i++) {
+      const x = ox + dx * i;
+      const z = oz + dz * i;
+      const feet = blockAt(bot, x, oy, z);
+      const head = blockAt(bot, x, oy + 1, z);
+      if (hotKind(feet) || hotKind(head)) break;
+      if (!solid(feet) && !solid(head)) continue;
+      if (!diggable(feet) && !diggable(head) && !named(feet) && !named(head)) break;
+      // a lone floating cube is not a wall — it needs a solid neighbour
+      const mass =
+        solid(blockAt(bot, x + dx, oy, z + dz)) ||
+        solid(blockAt(bot, x + dx, oy + 1, z + dz)) ||
+        solid(blockAt(bot, x, oy - 1, z)) ||
+        solid(blockAt(bot, x, oy + 2, z));
+      if (!mass) break;
+      if (!best || i < best.dist) best = { dx, dz, dist: i };
+      break;
+    }
+  }
+  if (best) return best;
+  return wantUp ? null : scanUp();
+}
+
+// The "up" option from scanSolidWall: carve a 1x2 stair into the slope or
+// floating ridge ahead, at most ~12 cells. Each tread must already be
+// solid — placing steps over open sky is the bridge's job, not the stair's.
+async function stairUp(bot, mcData, state, deadline) {
+  const axis = axisOf(state) || "x";
+  const sign = signOf(state);
+  let made = 0;
+  for (let i = 0; i < 12; i++) {
+    if (Date.now() > deadline - 1500) break;
+    const pos = bot.entity?.position;
+    if (!pos) break;
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const nx = axis === "x" ? x + sign : x;
+    const nz = axis === "z" ? z + sign : z;
+    const ny = y + 1;
+    if (ny > BAND_HI + 2) break; // sane ceiling ~y<=70, never the roof
+    const tread = blockAt(bot, nx, ny - 1, nz);
+    const feet = blockAt(bot, nx, ny, nz);
+    const head = blockAt(bot, nx, ny + 1, nz);
+    const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+    if (named(tread) || named(feet) || named(head)) break;
+    if (!standableFloor(tread)) break;
+    if (hotKind(feet) || hotKind(head)) break;
+    if (feet && !isAir(feet) && !diggable(feet)) break;
+    if (head && !isAir(head) && !diggable(head)) break;
+    if (diggable(feet)) {
+      const dug = await digSolid(bot, mcData, nx, ny, nz, deadline);
+      if (!dug && diggable(blockAt(bot, nx, ny, nz))) break;
+    }
+    if (Date.now() < deadline - 1500 && diggable(head)) {
+      await digSolid(bot, mcData, nx, ny + 1, nz, deadline);
+    }
+    if (cellHazard(bot, nx, ny, nz) || lavaGoal(bot, nx, ny, nz)) break;
+    // Same pocket guard as the deck — a basalt tread can hide the 1x1 burn.
+    if (!(await plugLavaNear(bot, nx, ny, nz, 16, deadline))) break;
+    const stepped = await safeGoto(bot, mcData, nx, ny, nz, 1, deadline);
+    const sp = bot.entity?.position;
+    if (!stepped || !sp || Math.floor(sp.x) !== nx || Math.floor(sp.z) !== nz || Math.floor(sp.y) !== ny) break;
+    made += 1;
+  }
+  return made;
+}
+
+// One cell onto the deck: face it and hold forward under sneak — the sneak
+// key, not the floor check, is what keeps a 1-wide edge from being a fall.
+async function sneakStep(bot, nx, y, nz, deadline) {
+  try {
+    if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(nx + 0.5, y + 0.5, nz + 0.5), true);
+  } catch {
+    /* facing is best-effort */
+  }
+  try {
+    bot.setControlState("forward", true);
+  } catch {
+    /* controls gone */
+  }
+  let ok = false;
+  const until = Math.min(deadline - 600, Date.now() + 2200);
+  while (Date.now() < until) {
+    await sleep(70);
+    const p = bot.entity?.position;
+    if (!p || p.y < y - 1.2) break;
+    if (Math.floor(p.x) === nx && Math.floor(p.y) === y && Math.floor(p.z) === nz) {
+      ok = true;
+      break;
+    }
+  }
+  try {
+    bot.setControlState("forward", false);
+  } catch {
+    /* controls gone */
+  }
+  return ok;
+}
+
+// No rock in reach: a guarded 1-wide deck at the same y along the tunnel
+// axis — never below y=42. The deck block hangs on the end face of the
+// floor under the bot; every fourth cell gets a side parapet against ghast
+// sightlines. run 044623/0441 basalt pocket (-13,48,36..49): air or lava
+// AT/BELOW deck level is exactly what this bridge exists for — only
+// body-level lava/fire or a ghast with a sight ray vetoes. Runs ~20 cells.
+// Open deck (void beside the axis) spends BLAST_FIRM first — a fireball
+// pops netherrack — and a live ghast/fireball or an hp drop raises the
+// shield and walls the threat side, ONE block per event. A >=3-deep
+// diggable mass face ahead or beside hands the leg back to the tunnel.
+async function sneakBridge(bot, mcData, state, deadline) {
+  const axis = axisOf(state) || "x";
+  const sign = signOf(state);
+  const face = axis === "x" ? (sign > 0 ? "east" : "west") : sign > 0 ? "south" : "north";
+  const [px, pz] = axis === "x" ? [0, 1] : [1, 0];
+  const sface = axis === "x" ? "south" : "east";
+  const oppFace = axis === "x" ? "north" : "west";
+  const fx = axis === "x" ? sign : 0;
+  const fz = axis === "z" ? sign : 0;
+  // Boring beats decking: a 1x2 face of diggable nether mass (netherrack,
+  // basalt, blackstone) at least 3 deep — ahead on the axis, or a full
+  // column on either side — is fortressTunnel's leg, not a deck shadowing
+  // a cliff. The caller's contract is `moved > 0` or re-route, so any
+  // non-number return sends the leg back the way a 0 does; the flag on it
+  // just names the reason for whoever logs next.
+  const mem = memOf(state);
+  const pos0 = bot.entity?.position;
+  if (pos0) {
+    const bx = Math.floor(pos0.x);
+    const by = Math.floor(pos0.y);
+    const bz = Math.floor(pos0.z);
+    const massAt = (mx, my, mz) => {
+      const b = blockAt(bot, mx, my, mz);
+      return !!(b && PREFERRED.test(b.name || "") && diggable(b));
+    };
+    // The column the bore would stand on: a 1x2 cut into a fin of rock
+    // hanging over void is a drop, not a tunnel — counted depths need a
+    // real floor cell under them.
+    const boreFloor = (mx, mz) => {
+      const b = blockAt(bot, mx, by - 1, mz);
+      return !!(b && !isAir(b) && !hotKind(b) && b.boundingBox === "block");
+    };
+    // The first solid column must fill the 1x2 bore (it is the mouth the dig
+    // opens); deeper columns count on either level — mixed strata still
+    // dig. ~4m of corridor ends the deck leg in favor of the tunnel:
+    // inside rock no ghast or magma_cube knock reaches the walk. In the
+    // 64..74 band a WALKABLE air mouth (floor under, no hazard) is skipped
+    // for up to two cells — fortressTunnel digs the mouth itself — while
+    // the solid face still starts inside arm's reach. A void mouth is the
+    // open-bridge case and stays depth 0.
+    const inBand = by >= BAND_LO && by <= BAND_HI;
+    const depth = (dx, dz) => {
+      let d = 0;
+      for (let k = 1; k <= 5; k++) {
+        const mx = bx + dx * k;
+        const mz = bz + dz * k;
+        const mf = massAt(mx, by, mz);
+        const mh = massAt(mx, by + 1, mz);
+        if ((d === 0 ? mf && mh : mf || mh) && boreFloor(mx, mz)) {
+          d += 1;
+          continue;
+        }
+        if (d === 0 && inBand && k <= 2) {
+          const ff = blockAt(bot, mx, by, mz);
+          const hh = blockAt(bot, mx, by + 1, mz);
+          if (isAir(ff) && isAir(hh) && boreFloor(mx, mz) && !cellHazard(bot, mx, by, mz)) continue;
+        }
+        break;
+      }
+      return d;
+    };
+    if (depth(fx, fz) >= 3 || depth(fz, fx) >= 3 || depth(-fz, -fx) >= 3) {
+      mem._openRun = 0; // mass on the beam — the open-void run is over
+      return { tunnellable: true, ok: true, phase: "blaze", message: "prefer tunnel" };
+    }
+  }
+  // Deck stock: NETHER_BRIDGE_BLOCKS when the shared contract is present,
+  // else the cover/netherrack trio. Under ~8 the run dies mid-deck (run
+  // 044623 churned a cell per step) — top up first, bail when still dry.
+  const blist = typeof NETHER_BRIDGE_BLOCKS !== "undefined" ? NETHER_BRIDGE_BLOCKS : null;
+  const isMat = (nm) => {
+    if (!nm) return false;
+    try {
+      if (typeof blist === "function") return !!blist(nm);
+      if (blist instanceof RegExp) return blist.test(nm);
+      if (blist && typeof blist.has === "function") return !!blist.has(nm);
+      if (blist && typeof blist.includes === "function") return !!blist.includes(nm);
+    } catch {
+      /* odd list shape — fall back */
+    }
+    return nm === "netherrack" || nm === "cobbled_deepslate" || nm === "cobblestone";
+  };
+  const stock = () => {
+    let n = 0;
+    for (const it of invItems(bot)) if (it && isMat(it.name)) n += it.count || 0;
+    return n;
+  };
+  if (stock() < 8 && typeof refillNetherBlocks === "function") {
+    try {
+      await refillNetherBlocks(bot, mcData, state, null, deadline);
+    } catch {
+      /* refill is best-effort */
+    }
+  }
+  if (stock() < 8) {
+    state._bridgeWhy = `stock:${stock()}`;
+    return 0;
+  }
+  // run 1004 (154,52,10): starting an open leg under ~48 stock is what
+  // burned 153 blocks over 135m and stranded dry. Refuse BEFORE the first
+  // cell — the caller routes this to a restock (~112). A real floor under
+  // the next step means ledge walking, not void decking — that leg is fine.
+  {
+    const pGate = bot.entity?.position;
+    const heldGate = stock();
+    if (pGate && heldGate < 48) {
+      const tx = Math.floor(pGate.x) + fx;
+      const ty = Math.floor(pGate.y);
+      const tz = Math.floor(pGate.z) + fz;
+      if (!standableFloor(blockAt(bot, tx, ty - 1, tz))) {
+        state._bridgeWhy = `needStock:${heldGate}`;
+        return { needStock: true, ok: true, phase: "blaze", message: "need stock" };
+      }
+    }
+  }
+  // A ghast inside ~12m whose sight ray reaches the bot vetoes the run —
+  // the parapet helps once built, not while the bot hangs over the void.
+  const ghastLoS = (maxD = 12) => {
+    const me = bot.entity?.position;
+    if (!me) return false;
+    for (const e of Object.values(bot.entities || {})) {
+      const ep = e?.position;
+      if (!ep || e === bot.entity || e.isValid === false) continue;
+      if (entName(e) !== "ghast") continue;
+      const d = dist3(me, ep);
+      if (d > maxD || d < 0.5) continue;
+      let seen = true;
+      const n = Math.ceil(d * 2);
+      for (let s = 1; s < n; s++) {
+        const t = s / n;
+        const b = blockAt(bot, me.x + (ep.x - me.x) * t, me.y + 1.5 + (ep.y - me.y) * t, me.z + (ep.z - me.z) * t);
+        if (b && !isAir(b) && b.boundingBox === "block") {
+          seen = false;
+          break;
+        }
+      }
+      if (seen) return true;
+    }
+    return false;
+  };
+  // The wider watch: a ghast inside 64m or an inbound fireball inside 48m
+  // earns the guard (sneak + shield + one wall block); the close LoS veto
+  // above still owns the abort. A fireball outranges the ghast that threw
+  // it, so the ball wins the side pick when both are up.
+  const ghastThreat = () => {
+    const me = bot.entity?.position;
+    if (!me) return null;
+    let ball = null;
+    let ghast = null;
+    let bd = Infinity;
+    let gd = Infinity;
+    for (const e of Object.values(bot.entities || {})) {
+      const ep = e?.position;
+      if (!ep || e === bot.entity || e.isValid === false) continue;
+      const n = entName(e);
+      const d = dist3(me, ep);
+      if ((n === "fireball" || n === "small_fireball") && d <= 48 && d < bd) {
+        ball = e;
+        bd = d;
+      } else if (n === "ghast" && d <= 64 && d < gd) {
+        ghast = e;
+        gd = d;
+      }
+    }
+    return ball || ghast;
+  };
+  const solidCube = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && !hotKind(b));
+  // Threat side: the lateral sign of the entity if it has one, else the
+  // void side — an open edge is where the knockback lands.
+  const sideSign = (tp, x, y, z) => {
+    const me = bot.entity?.position;
+    if (tp && me) {
+      const lat = (tp.x - me.x) * px + (tp.z - me.z) * pz;
+      if (Math.abs(lat) > 0.75) return lat > 0 ? 1 : -1;
+    }
+    const openA = !solidCube(blockAt(bot, x + px, y - 1, z + pz));
+    const openB = !solidCube(blockAt(bot, x - px, y - 1, z - pz));
+    if (openA !== openB) return openA ? 1 : -1;
+    return 1;
+  };
+  // Briefly raise a shield: parked in the off-hand it goes up with
+  // activateItem(true); in the main hand, activateItem(false). All of it
+  // best-effort — nothing here may throw the run off the deck.
+  const raiseShield = async () => {
+    try {
+      let off = null;
+      try {
+        off = bot.inventory?.slots?.[45];
+      } catch {
+        off = null;
+      }
+      if (off?.name !== "shield") {
+        const s = invItems(bot).find((i) => i?.name === "shield");
+        if (s && typeof bot.equip === "function") await bot.equip(s, "off-hand").catch(() => {});
+      }
+      const offReady = bot.inventory?.slots?.[45]?.name === "shield";
+      const heldReady = bot.heldItem?.name === "shield";
+      if ((offReady || heldReady) && typeof bot.activateItem === "function") {
+        bot.activateItem(offReady);
+        await sleep(450);
+        try {
+          bot.deactivateItem?.();
+        } catch {
+          /* lowered already */
+        }
+      }
+    } catch {
+      /* shield work is best-effort */
+    }
+  };
+  // ONE blast-firm block on the threat side, capped per event by wallSpent:
+  // torso height when a base exists, else the deck-level curb hung on the
+  // block under the bot, else a second course topping a wall that already
+  // stands — cheap 2-high without burning the event's one block twice.
+  const placeWall = async (x, y, z, s) => {
+    const item = pickBridgeItem(bot, true);
+    if (!item) return false;
+    const wx = x + px * s;
+    const wz = z + pz * s;
+    const torso = blockAt(bot, wx, y, wz);
+    const under = blockAt(bot, wx, y - 1, wz);
+    if (solidCube(torso)) {
+      const cap = blockAt(bot, wx, y + 1, wz);
+      if (!cap || isAir(cap)) {
+        const r = await executeAction(
+          bot,
+          { type: "place", item: item.name, x: wx, y: y + 1, z: wz, face: "top" },
+          mcData
+        ).catch(() => ({ ok: false }));
+        return r?.ok !== false;
+      }
+      return false;
+    }
+    if (torso && !isAir(torso)) return false; // a non-cube — leave it be
+    if (solidCube(under)) {
+      const r = await executeAction(
+        bot,
+        { type: "place", item: item.name, x: wx, y, z: wz, face: "top" },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (r?.ok !== false) return true;
+    }
+    if (isAir(under) && standableFloor(blockAt(bot, x, y - 1, z))) {
+      const r = await executeAction(
+        bot,
+        { type: "place", item: item.name, x: wx, y: y - 1, z: wz, face: s > 0 ? sface : oppFace },
+        mcData
+      ).catch(() => ({ ok: false }));
+      return r?.ok !== false;
+    }
+    return false;
+  };
+  let hpSeen = Number(bot.health);
+  let wallSpent = false;
+  let noFoodBacks = 0;
+  let moved = 0;
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  try {
+    for (let i = 0; i < 20; i++) {
+      if (Date.now() > deadline - 1500) break;
+      const pos = bot.entity?.position;
+      if (!pos) break;
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      if (y < 42) break;
+      const nx = axis === "x" ? x + sign : x;
+      const nz = axis === "z" ? z + sign : z;
+      const feet = blockAt(bot, nx, y, nz);
+      const head = blockAt(bot, nx, y + 1, nz);
+      let floor = blockAt(bot, nx, y - 1, nz);
+      const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+      if (named(feet) || named(head) || named(floor)) {
+        mem._openRun = 0; // brickwork ahead — the deck reached the fortress
+        state._bridgeWhy = `named:${(named(feet) || named(head) || named(floor)).name}`;
+        break;
+      }
+      // The only thermal veto: lava/fire in the cells the body occupies.
+      // Void or lava at deck level and below takes a deck block, not a break.
+      if (hotKind(feet) || hotKind(head)) {
+        state._bridgeWhy = `hot:${(hotKind(feet) ? feet : head).name}`;
+        break;
+      }
+      if (ghastLoS()) {
+        state._bridgeWhy = "ghastLoS";
+        break;
+      }
+      // Diggable but thin (<3 deep) mass on the beam. A skin only rejects
+      // the bore when void is behind it — a 1-2 cell fin fronting a walkable
+      // cell is a shortcut, not a ledge: signal the tunnel so the bore opens
+      // onto ground. (45,72,-16 pinned ~200 ledge cycles on a basalt fin.)
+      if (diggable(feet) || diggable(head)) {
+        const fx = axis === "x" ? sign : 0;
+        const fz = axis === "z" ? sign : 0;
+        const landableBeyond = (() => {
+          for (let k = 1; k <= 2; k++) {
+            const wx = nx + fx * k;
+            const wz = nz + fz * k;
+            const wf = blockAt(bot, wx, y, wz);
+            const wh = blockAt(bot, wx, y + 1, wz);
+            const wg = blockAt(bot, wx, y - 1, wz);
+            if (diggable(wf) || diggable(wh)) continue; // fin continues — keep looking
+            return (
+              isAir(wf) && isAir(wh) &&
+              wg && !isAir(wg) && !hotKind(wg) && wg.boundingBox === "block" &&
+              !cellHazard(bot, wx, y, wz)
+            );
+          }
+          return false;
+        })();
+        if (landableBeyond) {
+          mem._openRun = 0;
+          return { tunnellable: true, ok: true, phase: "blaze", message: "bore thin fin" };
+        }
+        mem._openRun = 0; // thin rock on the beam — the void run ended at mass
+        state._bridgeWhy = `thin:${feet?.name || head?.name}`;
+        break;
+      }
+      if (feet && !isAir(feet)) {
+        state._bridgeWhy = `feet:${feet.name}`;
+        break;
+      }
+      if (head && !isAir(head) && head.boundingBox === "block") {
+        state._bridgeWhy = `head:${head.name}`;
+        break;
+      }
+      // An hp drop since the last step is a threat event too — the hit
+      // that took it is also the knock that clears the lip. A fresh drop
+      // re-arms the one-block wall budget; <=15 eats one cell back.
+      const hpNow = Number(bot.health);
+      const hpDrop = Number.isFinite(hpNow) && Number.isFinite(hpSeen) && hpNow < hpSeen;
+      hpSeen = hpNow;
+      if (hpDrop) wallSpent = false;
+      if (Number.isFinite(hpNow) && hpNow <= 15) {
+        const bx = x - fx;
+        const bz = z - fz;
+        if (standableFloor(blockAt(bot, bx, y - 1, bz)) && !cellHazard(bot, bx, y, bz)) {
+          await sneakStep(bot, bx, y, bz, deadline);
+        }
+        const ate = await eatCookedPorkchop(bot);
+        if (!ate) {
+          noFoodBacks += 1;
+          if (noFoodBacks >= 2) break; // nothing to heal on — stop feeding cycles
+        }
+        continue;
+      }
+      const threat = ghastThreat();
+      if (threat || hpDrop) {
+        try {
+          bot.setControlState("sneak", true);
+        } catch {
+          /* controls gone */
+        }
+        await raiseShield();
+        if (!wallSpent) {
+          if (await placeWall(x, y, z, sideSign(threat ? threat.position : null, x, y, z))) wallSpent = true;
+        }
+      } else {
+        wallSpent = false; // event over — the next one earns its own block
+      }
+      // Basalt-delta pocket guard (the -4,72,-8 burn): cap open lava in the
+      // step's 2.5m band at feet and floor level before the deck cell is
+      // priced — a plugged pocket IS the floor then. Under 16 bridge blocks
+      // the cell is a hazard like any other veto, not a spend.
+      if (!(await plugLavaNear(bot, nx, y, nz, 16, deadline))) {
+        state._bridgeWhy = "pocket";
+        break;
+      }
+      floor = blockAt(bot, nx, y - 1, nz); // a plugged pocket IS the floor now
+      let placedCell = false;
+      if (!standableFloor(floor)) {
+        // A solid cube ends the deck; air, lava and fire get a deck block.
+        if (floor && !isAir(floor) && floor.boundingBox === "block") {
+          state._bridgeWhy = `floorcube:${floor.name}`;
+          break;
+        }
+        // run 1004 (154,52,10): a run past 36 straight over-void cells with
+        // no fortress brick in scan is a deck to nowhere — bend the beam at
+        // the nearest diggable mass and hand the leg to the tunnel. Brick
+        // within 64 (or a pinned site) exempts: decking TOWARD it is right.
+        if ((mem._openRun || 0) > 36 && !(state._fortressSite || nearestFortress(bot, 64))) {
+          const tgt = nearestPos(
+            bot,
+            findPositions(bot, (b) => PREFERRED.test(b?.name || "") && diggable(b), 32, 12)
+          );
+          if (tgt) {
+            const dxT = tgt.x - pos.x;
+            const dzT = tgt.z - pos.z;
+            commitBeam(state, Math.abs(dxT) >= Math.abs(dzT) ? "x" : "z", Math.abs(dxT) >= Math.abs(dzT) ? (dxT >= 0 ? 1 : -1) : dzT >= 0 ? 1 : -1);
+          }
+          state._bridgeWhy = `openrun:${mem._openRun}`;
+          mem._openRun = 0; // a preference, not a veto — a failed bend re-earns 36
+          return { tunnellable: true, ok: true, phase: "blaze", message: "open run cap" };
+        }
+        // Void at either side of the deck axis = open bridge: blast-firm
+        // stock first, fragile fillers only when the firm stacks are dry.
+        const open =
+          !solidCube(blockAt(bot, nx + px, y - 1, nz + pz)) ||
+          !solidCube(blockAt(bot, nx - px, y - 1, nz - pz));
+        const item = pickBridgeItem(bot, open);
+        // run 1004 (154,52,10): spending the LAST blocks crossing a gap
+        // strands the bot on a one-cell island — nothing reachable to
+        // refill from, no deck to reclaim. Keep a 6-block reserve once
+        // the stock is thin; the refill/escape legs need it more than
+        // one more deck cell does.
+        if (!item || stock() < 6) break;
+        const placed = await executeAction(
+          bot,
+          { type: "place", item: item.name, x: nx, y: y - 1, z: nz, face },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (placed?.ok === false || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
+          state._bridgeWhy = placed?.ok === false ? `placefail:${item?.name}` : `nofloor:${blockAt(bot, nx, y - 1, nz)?.name}`;
+          break;
+        }
+        placedCell = true;
+        // run 1004 ledger: every deck cell laid is the walk-back road when
+        // a bare rim strands the run at stock:0. Cap keeps it bounded.
+        const bt = Array.isArray(mem._bridgeBacktrack) ? mem._bridgeBacktrack : (mem._bridgeBacktrack = []);
+        bt.push({ x: nx, y: y - 1, z: nz });
+        if (bt.length > 512) bt.splice(0, bt.length - 512);
+      }
+      const stepped = await sneakStep(bot, nx, y, nz, deadline);
+      if (!stepped) {
+        state._bridgeWhy = "sneakstep";
+        break;
+      }
+      moved += 1;
+      // Open-void run tally: the cell just stepped onto counts when its
+      // deck block was laid over nothing — no diggable mass beside it and
+      // no solid within 2 under it. Real floor or rock ends the streak.
+      if (
+        placedCell &&
+        !diggable(blockAt(bot, nx + px, y - 1, nz + pz)) &&
+        !diggable(blockAt(bot, nx - px, y - 1, nz - pz)) &&
+        !diggable(blockAt(bot, nx, y - 2, nz)) &&
+        !solidCube(blockAt(bot, nx, y - 2, nz)) &&
+        !solidCube(blockAt(bot, nx, y - 3, nz))
+      ) {
+        mem._openRun = (mem._openRun || 0) + 1;
+      } else {
+        mem._openRun = 0;
+      }
+      // run 041653: sill+rail every 4 cells is what burned 153 deepslate in
+      // ~40m. A side shield exists for ghast fire ONLY — no ghast in sight,
+      // the deck stays bare one-block.
+      if (moved % 4 === 0 && ghastLoS(40)) {
+        const item = pickBridgeItem(bot, true);
+        const sill = blockAt(bot, nx + px, y - 1, nz + pz);
+        const rail = blockAt(bot, nx + px, y, nz + pz);
+        if (item && isAir(sill)) {
+          await executeAction(
+            bot,
+            { type: "place", item: item.name, x: nx + px, y: y - 1, z: nz + pz, face: sface },
+            mcData
+          ).catch(() => ({ ok: false }));
+        }
+        if (item && isAir(rail) && standableFloor(blockAt(bot, nx + px, y - 1, nz + pz))) {
+          await executeAction(
+            bot,
+            { type: "place", item: item.name, x: nx + px, y, z: nz + pz, face: "top" },
+            mcData
+          ).catch(() => ({ ok: false }));
+        }
+      }
+    }
+  } finally {
+    try {
+      bot.setControlState("sneak", false);
+    } catch {
+      /* controls gone */
+    }
+  }
+  return moved;
+}
+
+// The tunnel mouth is open sky and the pass spun in place: prefer rock,
+// then a deck — never the sea. Messages carry the spot so the stall
+// watchdog never sees the same line twice.
+async function tunnelVoidExit(bot, mcData, state, log, deadline) {
+  const mem = memOf(state); // _tunReent/_openRun/_beamDead live here
+  noteFortCell(bot, state);
+  if (Date.now() > deadline - 2500) {
+    state._voidMiss = (state._voidMiss || 0) + 1;
+    return travelDone(log, `fortress ledge ${(() => { const p = bot.entity?.position; return p ? `${Math.floor(p.x)},${Math.floor(p.z)} y=${Math.floor(p.y)}` : "?"; })()} #${state._voidMiss} spent`);
+  }
+  const here = () => {
+    const p = bot.entity?.position;
+    return `${axisOf(state) || "x"} ${p ? Math.floor(p.x) : "?"},${p ? Math.floor(p.z) : "?"} y=${p ? Math.floor(p.y) : "?"}`;
+  };
+  // Same-column tally (8m cell + level): two calls starting out of one
+  // column never displaced — every exit on this level is vetoed and the
+  // escape is vertical. The key carries y so a dive or a rise restarts
+  // the count on the new level instead of fighting it.
+  const p0 = bot.entity?.position;
+  if (p0) {
+    const hk = `${Math.floor(p0.x) >> 3},${Math.floor(p0.y)},${Math.floor(p0.z) >> 3}`;
+    state._hemmed = state._hemKey === hk ? (state._hemmed || 0) + 1 : 1;
+    state._hemKey = hk;
+  }
+  // Sneak-guarded pole toward the 58..66 cruise: dig the two shaft cells
+  // overhead, jump, place the tread under our feet while airborne. Stops
+  // on undiggable mass — that IS the fortress shell or a spawner — on a
+  // missing chunk, on ~+12, or at y=66. Treads only ever go on covers.
+  const poleUp = async () => {
+    if (!coverItem(bot)) return 0;
+    const q0 = bot.entity?.position;
+    if (!q0) return 0;
+    const cap = Math.min(Math.floor(q0.y) + 12, BAND_HI - 2);
+    let rose = 0;
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    try {
+      while (Date.now() < deadline - 1500 && rose < 16) {
+        const p = bot.entity?.position;
+        if (!p) break;
+        const x = Math.floor(p.x);
+        const y = Math.floor(p.y);
+        const z = Math.floor(p.z);
+        if (y >= cap) break;
+        // The block under our feet is the place ref — no face, no tread.
+        const floor = blockAt(bot, x, y - 1, z);
+        if (!floor || isAir(floor) || floor.boundingBox !== "block" || hotKind(floor)) break;
+        for (const dy of [1, 2]) {
+          const b = blockAt(bot, x, y + dy, z);
+          if (!b || hotKind(b)) return rose;
+          if (isAir(b)) continue;
+          if (!diggable(b)) return rose; // touching solid mass overhead
+          if (!(await digSolid(bot, mcData, x, y + dy, z, deadline))) return rose;
+        }
+        const item = coverItem(bot);
+        if (!item) break;
+        try {
+          bot.setControlState("jump", true);
+        } catch {
+          /* grounded */
+        }
+        // run 0914: same "block is still air" refuse as the rise pole —
+        // the feet must clear the target cell before the server takes it.
+        const jt0 = Date.now();
+        while (Date.now() - jt0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+          await sleep(40);
+        }
+        try {
+          bot.setControlState("jump", false);
+        } catch {
+          /* grounded */
+        }
+        if ((bot.entity?.position?.y ?? y) - y >= 1.1) {
+          await executeAction(
+            bot,
+            { type: "place", item: item.name, x, y, z, face: "top" },
+            mcData
+          ).catch(() => ({ ok: false }));
+        }
+        await sleep(220);
+        const np = bot.entity?.position;
+        if (!np || np.y < y + 0.6) break; // only a verified level counts
+        rose += 1;
+      }
+    } finally {
+      try {
+        bot.setControlState("jump", false);
+        bot.setControlState("sneak", false);
+      } catch {
+        /* controls gone */
+      }
+    }
+    return rose;
+  };
+  const wall = scanSolidWall(bot, state);
+  if (wall && wall.up) {
+    const climbed = await stairUp(bot, mcData, state, deadline);
+    if (climbed > 0) {
+      state._voidMiss = 0;
+      return travelDone(log, `fortress stair ${here()}`);
+    }
+  }
+  // -13,48,36 (run 041653): a side wall re-pinned the axis every call —
+  // sneakBridge can't step INTO a wall cell, steerAway was overridden
+  // before it could probe, and the spot logged "fortress wall" x19 until
+  // STALL. A wall one cell out is bored INTO (that IS entering the rock);
+  // a wall the bridge missed three times is vetoed so steerAway's pick
+  // survives to the next call. The committed beam holds the heading now —
+  // a side wall re-aims the run only once the beam itself is dead (four
+  // straight <6m steps), and the redirect becomes the new commitment.
+  let redirect = null;
+  if (wall && !wall.up) {
+    const wk = `${wall.dx || 0},${wall.dz || 0}`;
+    state._wallMisses = state._wallMisses || {};
+    if ((state._beamBlock || 0) >= 4 && (state._wallMisses[wk] || 0) < 3) redirect = wall;
+  }
+  if (redirect) {
+    if (redirect.dx) {
+      state._fortressAxis = "x";
+      state._fortressSign = redirect.dx > 0 ? 1 : -1;
+    } else {
+      state._fortressAxis = "z";
+      state._fortressSign = redirect.dz > 0 ? 1 : -1;
+    }
+    commitBeam(state, state._fortressAxis, state._fortressSign);
+    if (redirect.dist === 1) {
+      const pos = bot.entity?.position;
+      if (pos) {
+        const wx = Math.floor(pos.x) + (redirect.dx || 0);
+        const wz = Math.floor(pos.z) + (redirect.dz || 0);
+        const wy = Math.floor(pos.y);
+        const feet = blockAt(bot, wx, wy, wz);
+        const head = blockAt(bot, wx, wy + 1, wz);
+        // Bore AND step — a dug cell never entered keeps the watchdog at
+        // the same coordinates. Only step when the cell has a real floor.
+        if (!hotKind(feet) && !hotKind(head) && (diggable(feet) || diggable(head)) && standableFloor(blockAt(bot, wx, wy - 1, wz))) {
+          if (diggable(feet)) await digSolid(bot, mcData, wx, wy, wz, deadline).catch(() => null);
+          if (Date.now() < deadline - 1500 && diggable(blockAt(bot, wx, wy + 1, wz))) {
+            await digSolid(bot, mcData, wx, wy + 1, wz, deadline).catch(() => null);
+          }
+          if (
+            Date.now() < deadline - 1500 &&
+            !cellHazard(bot, wx, wy, wz) &&
+            (await plugLavaNear(bot, wx, wy, wz, 16, deadline))
+          ) {
+            await safeGoto(bot, mcData, wx, wy, wz, 1, deadline).catch(() => null);
+          }
+          state._voidMiss = 0;
+          return travelDone(log, `fortress bore ${here()}`);
+        }
+      }
+    }
+  }
+  const moved = await sneakBridge(bot, mcData, state, deadline);
+  // run 0914: sneakBridge's "prefer tunnel" verdict meant solid mass on the
+  // beam — that IS the exit. An object isn't >0, the signal died, and the
+  // ledge counter just spun at 154,52,10. Bore straight into the mass.
+  if (moved?.tunnellable) {
+    // run 1403/1410 ping-pong: the re-entered tunnel voided and came back
+    // to a bridge that still sees mass — the whole 22s step spun in this
+    // recursion (dbg flood at ~400ms/cycle). Re-enter AT MOST ONCE per
+    // step and only with real budget: a nested voidExit falls through to
+    // the ledge/beam-dead exits instead of recursing again.
+    if (Date.now() < deadline - 6000 && !mem._tunReent) {
+      mem._tunReent = true;
+      try {
+        return await fortressTunnel(bot, mcData, state, log, deadline);
+      } finally {
+        mem._tunReent = false;
+      }
+    }
+    if (!mem._tunReent) {
+      // No budget OR a second bounce — the mass the bridge sees is ahead
+      // past open sky; the tunnel can't start from here. Count the miss
+      // so the ledge exits/beam rotation still fire.
+      state._voidMiss = (state._voidMiss || 0) + 1;
+      return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} tunnellable-pingpong`);
+    }
+  }
+  // run 1004's twin failure: the 48-stock gate refusing an open-bridge leg
+  // is a restock order, not a stalled leg — fill toward ~112 and let the
+  // next step re-try the mouth. A dry refill falls through so the miss
+  // counters (and their escapes) still turn the run.
+  if (moved?.needStock) {
+    const banked = await refillNetherBlocks(bot, mcData, state, log, deadline, 112).catch(() => 0);
+    if (banked > 0) {
+      return travelDone(log, `fortress restock ${here()} +${banked}${state._refillWhy ? ` ${state._refillWhy}` : ""}`);
+    }
+  }
+  if (moved > 0) {
+    state._freshFails = 0;
+    state._steerWasFresh = false;
+    state._voidMiss = 0;
+    return travelDone(log, `fortress bridge ${here()}`);
+  }
+  if (state._steerWasFresh) state._freshFails = (state._freshFails || 0) + 1;
+  state._voidMiss = (state._voidMiss || 0) + 1;
+  // Hemmed: two dead cycles in a row, or a second call out of the same 8m
+  // column — every exit on this level is vetoed, so go up not sideways.
+  // Stair into the scanned overhead mass first; bare sky gets the pole
+  // (run 044623 sat dy=0 on a y=48 basalt ledge for 4.2min until STALL).
+  if (((state._voidMiss || 0) >= 2 || (state._hemmed || 0) >= 2) && (bot.entity?.position?.y ?? 0) < BAND_HI - 2) {
+    let rose = 0;
+    let msg = "";
+    if (wall && wall.up) {
+      rose = await stairUp(bot, mcData, state, deadline);
+      msg = "stair";
+    }
+    if (!rose) {
+      rose = await poleUp();
+      msg = "rise";
+    }
+    if (rose > 0) {
+      state._voidMiss = 0;
+      return travelDone(log, `fortress ${msg} ${here()}`);
+    }
+  }
+  steerAway(bot, state);
+  // -13,48,36 trap (run 0435): every cardinal failed the bridge 40+ times —
+  // a ledge hemmed by lava/void where no step survives. Bore through the
+  // ledge floor itself and tunnel inside the mass one level down: the
+  // y>=42 band still holds, and fresh side walls appear below. A floor
+  // over air is left alone — digging through a thin ledge is a void drop.
+  // The dive chains: _hemKey carries y, so the next call scans the new
+  // level's side walls instead of poling straight back out of the shaft.
+  if ((state._voidMiss || 0) >= 6) {
+    const p = bot.entity?.position;
+    if (p && p.y > 42) {
+      const x = Math.floor(p.x);
+      const y = Math.floor(p.y);
+      const z = Math.floor(p.z);
+      const floor = blockAt(bot, x, y - 1, z);
+      const under = blockAt(bot, x, y - 2, z);
+      const deep = blockAt(bot, x, y - 3, z);
+      // deep must be a standable landing — digging `under` drops onto it;
+      // a y-3 air cell means the shaft keeps falling into the void.
+      if (diggable(floor) && diggable(under) && !hotKind(floor) && !hotKind(under) && !hotKind(deep) && standableFloor(deep)) {
+        // two thick cells of mass below: sink a 1x1 shaft inside the rock
+        const dug1 = await digSolid(bot, mcData, x, y - 1, z, deadline).catch(() => null);
+        if (dug1 && Date.now() < deadline - 2000) await digSolid(bot, mcData, x, y - 2, z, deadline).catch(() => null);
+        state._voidMiss = 0;
+        return travelDone(log, `fortress dive ${here()}`);
+      }
+    }
+    // Dive vetoed (thin ledge over air, or no landing): keep the count so a
+    // pinned ledge still escalates — 12 dead misses marks the beam dead and
+    // rotates, where stock is fine but no legal move exists (45,72,-16 ran
+    // ~200 ledge cycles on a basalt fin until STALL_DETECTED).
+    if ((state._voidMiss || 0) >= 12 && bot.entity?.position) {
+      mem._beamDead = mem._beamDead || {};
+      mem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = {
+        x: bot.entity.position.x,
+        z: bot.entity.position.z,
+      };
+      rotateBeam(bot, mem);
+      state._voidMiss = 0;
+      return travelDone(log, `fortress beamdead ${here()}`);
+    }
+  }
+  if (wall && redirect) {
+    const wk = `${wall.dx || 0},${wall.dz || 0}`;
+    state._wallMisses[wk] = (state._wallMisses[wk] || 0) + 1;
+    return travelDone(log, `fortress wall ${here()} #${state._voidMiss}`);
+  }
+  // Graveyard: a ledge the bot can't leave because stock ran dry (no mass
+  // to mine, no deck to reclaim) marks the beam dead — the next beamExit
+  // re-pick steers off this heading inside ~24m instead of replaying it.
+  // run 1004 (154,52,10): a bare rim still owns the deck it arrived on —
+  // walk it back to the last cell with diggable mass in reach and restock
+  // there before the beam is marked.
+  if (state._bridgeWhy === "stock:0" && bot.entity?.position) {
+    const mem = memOf(state);
+    mem._beamDead = mem._beamDead || {};
+    const ax = axisOf(state) || "x";
+    const sg = signOf(state);
+    const strand = { x: bot.entity.position.x, z: bot.entity.position.z };
+    const bt = Array.isArray(mem._bridgeBacktrack) ? mem._bridgeBacktrack : [];
+    const btSet = new Set(bt.map((c) => `${c.x},${c.y},${c.z}`));
+    const bp = bot.entity.position;
+    const bx = Math.floor(bp.x);
+    const by = Math.floor(bp.y);
+    const bz = Math.floor(bp.z);
+    // Only a rim with NO natural diggable rock within 8m |dy|<=2 earns the
+    // walk-back — anything else, the refill already mined or honestly vetted.
+    if (!diggableNear(bot, bx, by, bz, 8, 2, btSet, false)) {
+      // Newest recorded deck cells first: hop the deck one cell at a time
+      // (real-arrival floor(pos)===cell like every other leg) until a cell
+      // stands beside netherrack/basalt/blackstone inside 4.2m of a stand.
+      for (let i = bt.length - 1; i >= 0 && Date.now() < deadline - 1500; i--) {
+        const c = bt[i];
+        if (!c) continue;
+        const me = bot.entity?.position;
+        if (!me) break;
+        if (distH(me, { x: c.x + 0.5, z: c.z + 0.5 }) > 48) break;
+        if (!standableFloor(blockAt(bot, c.x, c.y, c.z))) break; // deck reclaimed or fallen
+        const stand = (sx, sz) => {
+          const fe = blockAt(bot, sx, c.y + 1, sz);
+          const hd = blockAt(bot, sx, c.y + 2, sz);
+          return (
+            standableFloor(blockAt(bot, sx, c.y, sz)) &&
+            !(fe && !isAir(fe) && fe.boundingBox === "block") &&
+            !(hd && !isAir(hd) && hd.boundingBox === "block")
+          );
+        };
+        let massHere = false;
+        for (const [ox2, oz2] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          if (stand(c.x + ox2, c.z + oz2) && diggableNear(bot, c.x + ox2, c.y + 1, c.z + oz2, 4.2, 2, btSet, true)) {
+            massHere = true;
+            break;
+          }
+        }
+        if (!(Math.floor(me.x) === c.x && Math.floor(me.y) === c.y + 1 && Math.floor(me.z) === c.z)) {
+          // A pocket on the deck walk-back is refused like a hazard cell.
+          if (!(await plugLavaNear(bot, c.x, c.y + 1, c.z, 16, deadline))) break;
+          const okG = await safeGoto(bot, mcData, c.x, c.y + 1, c.z, 1, deadline).catch(() => false);
+          const np = bot.entity?.position;
+          if (!okG || !np || Math.floor(np.x) !== c.x || Math.floor(np.z) !== c.z || Math.floor(np.y) !== c.y + 1) break;
+        }
+        if (massHere) {
+          await refillNetherBlocks(bot, mcData, state, log, deadline, 112).catch(() => 0);
+          mem._beamDead[`${ax},${sg}`] = strand;
+          return travelDone(log, `fortress backrefill ${here()}${state._refillWhy ? ` ${state._refillWhy}` : ""}`);
+        }
+      }
+    }
+    mem._beamDead[`${ax},${sg}`] = strand;
+    rotateBeam(bot, mem);
+  }
+  return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}`);
+}
+
+async function fortressTunnel(bot, mcData, state, log, deadline) {
+  ensureAxis(state);
+  noteFortCell(bot, state);
+  // equipPick already prefers diamond then any held pick — never force a
+  // fresh stone pickaxe while a better one is in the bag.
+  await equipPick(bot);
+  // Pocket-deck stock for the 044623/0441 basalt seep: same matcher as the
+  // bridge so a refill-fed bag can lay the one block over a lava pocket.
+  const blist = typeof NETHER_BRIDGE_BLOCKS !== "undefined" ? NETHER_BRIDGE_BLOCKS : null;
+  const isMat = (nm) => {
+    if (!nm) return false;
+    try {
+      if (typeof blist === "function") return !!blist(nm);
+      if (blist instanceof RegExp) return blist.test(nm);
+      if (blist && typeof blist.has === "function") return !!blist.has(nm);
+      if (blist && typeof blist.includes === "function") return !!blist.includes(nm);
+    } catch {
+      /* odd list shape — fall back */
+    }
+    return nm === "netherrack" || nm === "cobbled_deepslate" || nm === "cobblestone";
+  };
+  const mat = () => coverItem(bot) || invItems(bot).find((i) => i && isMat(i.name) && (i.count || 0) > 0) || null;
+  const isLava = (b) => /^(lava|flowing_lava)$/.test(b?.name || "");
+  // Put a deck-stock cube into (px,py,pz) even when lava already holds the
+  // cell: click the solid face of any neighbor — the new cube lands in the
+  // target cell and deletes a seep. Works on the still-standing wall BEFORE
+  // the dig (nether lava flows every 10 ticks; an open face is too late) and
+  // on a cell that went hot AFTER it. executeAction's place refuses occupied
+  // targets, so this clicks the ref face directly through bot.placeBlock.
+  const plugSeep = async (px, py, pz) => {
+    const cur = blockAt(bot, px, py, pz);
+    if (cur && !isAir(cur) && !hotKind(cur)) return true; // already solid
+    const item = mat();
+    if (!item || Date.now() > deadline - 1200) return false;
+    return placeIntoCell(bot, item, px, py, pz);
+  };
+  // Deck-helper first for air cells (equip/retry machinery), face-click
+  // fallback once lava holds the target — the place action requires air.
+  const sealCell = async (px, py, pz) => {
+    const cur = blockAt(bot, px, py, pz);
+    if (cur && !isAir(cur) && !hotKind(cur)) return true;
+    const item = mat();
+    if (!item || Date.now() > deadline - 1200) return false;
+    if (isAir(cur)) {
+      const below = blockAt(bot, px, py - 1, pz);
+      if (below && !isAir(below) && !hotKind(below)) {
+        const r = await executeAction(
+          bot,
+          { type: "place", item: item.name, x: px, y: py, z: pz, face: "top" },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (r?.ok !== false && !isAir(blockAt(bot, px, py, pz))) return true;
+      }
+    }
+    return plugSeep(px, py, pz);
+  };
+  let steered = false;
+  let voided = false;
+  let advanced = false;
+  for (let pass = 0; pass < 2; pass++) {
+    voided = false;
+    const axis = axisOf(state) || "x";
+    const sign = signOf(state);
+    // fx/fz bores ahead, lx/lz is the sideways dodge for lava pockets —
+    // the 1x2 slides a cell or two over instead of stopping the run.
+    const fx = axis === "x" ? sign : 0;
+    const fz = axis === "z" ? sign : 0;
+    const lx = axis === "x" ? 0 : 1;
+    const lz = axis === "x" ? 1 : 0;
+    const face = axis === "x" ? (sign > 0 ? "east" : "west") : sign > 0 ? "south" : "north";
+    const origin = bot.entity.position;
+    const ox = Math.floor(origin.x);
+    const oy = Math.floor(origin.y);
+    const oz = Math.floor(origin.z);
+    let blocked = false;
+    let lane = 0;
+    let sideUsed = 0;
+    for (let i = 1; i <= 20; i++) {
+      if (Date.now() > deadline - 1500) break;
+      if ((bot.entity?.position?.y ?? oy) < 42) {
+        blocked = true;
+        break;
+      }
+      const x = ox + fx * i + lx * lane;
+      const z = oz + fz * i + lz * lane;
+      const hazard = cellHazard(bot, x, oy, z);
+      if (hazard === "water" || hazard === "void") {
+        if (hazard === "void") voided = true;
+        blocked = true;
+        break;
+      }
+      if (hazard === "lava") {
+        // A 1-2 block seep in the bore (run 044623/0441 basalt pocket):
+        // deck its floor cell over, or slip the lane sideways — the pick
+        // never swings into the source block itself.
+        const f0 = blockAt(bot, x, oy, z);
+        const h0 = blockAt(bot, x, oy + 1, z);
+        let decked = false;
+        if (!hotKind(f0) && !hotKind(h0)) {
+          const item = mat();
+          if (item && Date.now() < deadline - 1200) {
+            const placed = await executeAction(
+              bot,
+              { type: "place", item: item.name, x, y: oy - 1, z, face },
+              mcData
+            ).catch(() => ({ ok: false }));
+            decked = placed?.ok !== false && !!standableFloor(blockAt(bot, x, oy - 1, z));
+          }
+        }
+        // The pocket already holds lava — the place action refuses an
+        // occupied cell, so cap it through a solid neighbor face instead.
+        if (!decked && !hotKind(f0) && !hotKind(h0)) decked = await plugSeep(x, oy - 1, z);
+        if (!decked) {
+          let shifted = false;
+          if (sideUsed < 2 && Date.now() < deadline - 2000) {
+            for (const d of lane > 0 ? [1, -1] : lane < 0 ? [-1, 1] : [1, -1]) {
+              const bp = bot.entity?.position;
+              const cx = bp ? Math.floor(bp.x) : ox + fx * (i - 1) + lx * lane;
+              const cz = bp ? Math.floor(bp.z) : oz + fz * (i - 1) + lz * lane;
+              const bx = cx + lx * d;
+              const bz = cz + lz * d;
+              const sf = blockAt(bot, bx, oy, bz);
+              const sh = blockAt(bot, bx, oy + 1, bz);
+              const sb = blockAt(bot, bx, oy - 1, bz);
+              const snamed = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+              if (snamed(sf) || snamed(sh) || snamed(sb)) continue;
+              if (hotKind(sf) || hotKind(sh) || hotKind(sb)) continue;
+              if (cellHazard(bot, bx, oy, bz)) continue;
+              if (!standableFloor(sb)) continue;
+              if ([sf, sh].some((b) => b && !isAir(b) && !diggable(b))) continue;
+              if (diggable(sf) && !(await digSolid(bot, mcData, bx, oy, bz, deadline))) continue;
+              if (Date.now() < deadline - 1200 && diggable(sh)) await digSolid(bot, mcData, bx, oy + 1, bz, deadline);
+              if ((await safeGoto(bot, mcData, bx, oy, bz, 1, deadline)) && bot.entity?.position && Math.floor(bot.entity.position.x) === bx && Math.floor(bot.entity.position.z) === bz) {
+                const np = bot.entity?.position;
+                if (np) {
+                  // Re-derive drift/depth from where the bot actually is.
+                  lane = axis === "x" ? Math.floor(np.z) - oz : Math.floor(np.x) - ox;
+                  i = Math.max(0, axis === "x" ? (Math.floor(np.x) - ox) * fx : (Math.floor(np.z) - oz) * fz);
+                } else {
+                  lane += d;
+                  i -= 1;
+                }
+                sideUsed += 1;
+                advanced = true;
+                shifted = true;
+                break;
+              }
+            }
+          }
+          if (!shifted) {
+            blocked = true;
+            break;
+          }
+          continue;
+        }
+        // Floor sealed — the cell still has to pass the body-level check.
+        if (hotKind(blockAt(bot, x, oy, z)) || hotKind(blockAt(bot, x, oy + 1, z))) {
+          blocked = true;
+          break;
+        }
+      }
+      const feet = blockAt(bot, x, oy, z);
+      const head = blockAt(bot, x, oy + 1, z);
+      if ((feet && (fortressBlockName(feet.name) || SPAWNER.test(feet.name))) ||
+          (head && (fortressBlockName(head.name) || SPAWNER.test(head.name)))) {
+        break;
+      }
+      // Bedrock and other full cubes we must not break — turn, don't grind.
+      const undiggable = (b) => b && b.boundingBox === "block" && !isAir(b) && !diggable(b);
+      if (undiggable(feet) || undiggable(head)) {
+        blocked = true;
+        break;
+      }
+      // run_20261121_052355 (-25,61,-1): lava beside or above the bore is
+      // blind to cellHazard until the dig opens the shared face — and the
+      // 10-tick nether flow then fills the cell before the step. Scan every
+      // face of the 1x2 column while the wall still stands (both levels
+      // open, so lateral seeps at feet AND head plus the block above the
+      // head cell all count): plug each seep through a solid neighbor face,
+      // or skip the cell.
+      for (const [nx, ny, nz] of [
+        [x + 1, oy, z], [x - 1, oy, z], [x, oy, z + 1], [x, oy, z - 1],
+        [x + 1, oy + 1, z], [x - 1, oy + 1, z], [x, oy + 1, z + 1], [x, oy + 1, z - 1],
+        [x, oy + 2, z],
+      ]) {
+        if (!isLava(blockAt(bot, nx, ny, nz))) continue;
+        if (!(await plugSeep(nx, ny, nz))) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) break;
+      if (diggable(feet)) {
+        const ok = await digSolid(bot, mcData, x, oy, z, deadline);
+        if (!ok && diggable(blockAt(bot, x, oy, z))) break;
+      }
+      if (Date.now() > deadline - 1500) break;
+      if (diggable(head)) await digSolid(bot, mcData, x, oy + 1, z, deadline);
+      const after = cellHazard(bot, x, oy, z);
+      if (lavaGoal(bot, x, oy, z) || after) {
+        if (after === "void") voided = true;
+        blocked = true;
+        break;
+      }
+      // A seep the dig opened keeps flowing in after `after` — nether lava
+      // ticks every 0.5s, so 6 ticks shows what arrived. If the cell went
+      // hot, seal the bore mouth and stop; stepping was the 052355 burn.
+      await (bot.waitForTicks?.(6)?.catch(() => {}) || new Promise((r) => setTimeout(r, 300)));
+      if (hotKind(blockAt(bot, x, oy, z)) || hotKind(blockAt(bot, x, oy + 1, z))) {
+        await sealCell(x, oy, z);
+        await sealCell(x, oy + 1, z);
+        blocked = true;
+        break;
+      }
+      // run 0524: range=1 was satisfied while standing NEXT to the cell —
+      // 126 steps of "fortress tunnel" at one spot, each pass "advanced".
+      // A real step lands inside the cell, not beside it.
+      const stepped = await safeGoto(bot, mcData, x, oy, z, 1, deadline);
+      const pNow = bot.entity?.position;
+      if (!stepped || !pNow || Math.floor(pNow.x) !== x || Math.floor(pNow.z) !== z) break;
+      advanced = true;
+    }
+    if (blocked && !steered && !advanced) {
+      // Aim the turn at scanned rock when a wall is near — a blind 90°
+      // just spins the pillar top for another pass.
+      const wall = scanSolidWall(bot, state);
+      if (wall && !wall.up) {
+        if (wall.dx) {
+          state._fortressAxis = "x";
+          state._fortressSign = wall.dx > 0 ? 1 : -1;
+        } else {
+          state._fortressAxis = "z";
+          state._fortressSign = wall.dz > 0 ? 1 : -1;
+        }
+        state._fortressTurns = 0;
+      } else {
+        steerAway(bot, state);
+      }
+      steered = true;
+      continue;
+    }
+    if (blocked && !steered) {
+      steerAway(bot, state);
+      steered = true;
+    }
+    break;
+  }
+  if (voided || !advanced) {
+    // The mouth is open sky, or the pass never dug nor moved — spinning
+    // here is how run_20261121 burned 9 steps on one pillar top.
+    const out = await tunnelVoidExit(bot, mcData, state, log, deadline);
+    halt(bot);
+    return out;
+  }
+  halt(bot);
+  const axis = axisOf(state) || "x";
+  const yNow = bot.entity?.position?.y ?? 0;
+  return travelDone(log, `fortress tunnel ${axis} y=${yNow | 0}`);
+}
+
+// Wall-vein gold while still unarmored: ore the tunnel face exposes inside
+// the 4.2m arm reach, on a solid deck, never a lava-adjacent face (the
+// deltas hide sources one crust deep), never under a piglin's nose — an
+// ore break aggros ~16m even in gold. Capped at 8 a step; the beam's walk
+// never reroutes for it, so drops land in the tunnel the leg keeps walking.
+async function mineTunnelGold(bot, mcData, state, deadline, log) {
+  const GOLD_ARMOR = /^golden_(helmet|chestplate|leggings|boots)$/;
+  const slots = bot.inventory?.slots;
+  const armored =
+    invItems(bot).some((i) => GOLD_ARMOR.test(i?.name || "")) ||
+    [5, 6, 7, 8].some((s) => GOLD_ARMOR.test(slots?.[s]?.name || ""));
+  if (armored) return 0;
+  if (!invItems(bot).some((i) => /_pickaxe$/.test(i?.name || ""))) return 0;
+  const me = bot.entity?.position;
+  if (!me) return 0;
+  const mx = Math.floor(me.x);
+  const my = Math.floor(me.y);
+  const mz = Math.floor(me.z);
+  if (!standableFloor(blockAt(bot, mx, my - 1, mz))) return 0;
+  const guarded = (x, y, z) => {
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (!/^(piglin|piglin_brute)$/.test(entName(e))) continue;
+      if (dist3({ x, y, z }, e.position) < 16) return true;
+    }
+    return false;
+  };
+  const hotNeighbor = (x, y, z) => {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      if (hotKind(blockAt(bot, x + dx, y + dy, z + dz))) return true;
+    }
+    return false;
+  };
+  const hits = findPositions(bot, (b) => b?.name === "nether_gold_ore", 8, 16);
+  let dug = 0;
+  for (const p of hits) {
+    if (dug >= 8 || Date.now() > deadline - 700) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (y < my) continue; // never the deck cell the walk stands on
+    if (dist3(me, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > 4.2) continue;
+    const ore = blockAt(bot, x, y, z);
+    if (!ore || ore.name !== "nether_gold_ore" || !diggable(ore)) continue;
+    if (hotNeighbor(x, y, z) || guarded(x, y, z)) continue;
+    if (await digSolid(bot, mcData, x, y, z, deadline)) dug += 1;
+  }
+  if (dug) log?.(`[nether] tunnel gold x${dug}`);
+  return dug;
+}
+
+// The pearl leg needs a warped forest: the first warped_nylium block or
+// enderman inside 48m pins its position once — never overwritten, so a
+// later revisit routes to where the biome actually was, not a stray mob.
+function noteWarpedForest(bot, state, log) {
+  if (state.warpedForestPos) return;
+  const me = bot?.entity?.position;
+  if (!me) return;
+  let hit = null;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    if (entName(e) !== "enderman" || dist3(me, e.position) > 48) continue;
+    hit = e.position;
+    break;
+  }
+  if (!hit && movedScan(bot, memOf(state), "nylium", 24)) {
+    hit = findPositions(bot, (b) => b?.name === "warped_nylium", 48, 1)[0] || null;
+  }
+  if (!hit) return;
+  state.warpedForestPos = { x: Math.floor(hit.x), y: Math.floor(hit.y), z: Math.floor(hit.z) };
+  log?.(`[nether] warped forest noted ${state.warpedForestPos.x},${state.warpedForestPos.z}`);
+}
+
+export async function netherHorizonStep(bot, mcData, state, log) {
+  if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
+  if (!bot?.entity?.position) return null;
+  const mem = memOf(state);
+  const beamFrom = { x: bot.entity.position.x, z: bot.entity.position.z };
+  const y = bot.entity.position.y;
+  const axisSet = mem._fortressAxis === "x" || mem._fortressAxis === "z";
+  let near = null;
+  const near48 = () => {
+    if (near === null) near = fightNear(bot, 48);
+    return near;
+  };
+  // Already on the BAND_LO..BAND_HI fortress band with a heading — the
+  // fight code owns it.
+  if (y >= BAND_LO && y <= BAND_HI && axisSet && near48()) return null;
+  // Detector cadence is EVERY step, not only in-band ones: fortress
+  // brickwork, a blaze, or the cage inside the 48m fight window means
+  // first contact — the phase's verified approach (fortressApproach) or
+  // the farm owns the leg from here. Scanning only on the band let a
+  // below-band rise/tunnel leg walk a brick bridge over the moat blind.
+  if (near48()) return null;
+  const deadline = Date.now() + STEP_MS;
+  // The committed cardinal run is re-imposed before anything steers this
+  // step — quadrant-grid fortresses reward one long straight beam, not
+  // the basalt-pocket circle the old turn90 cadence walked.
+  ensureBeam(bot, mem);
+  try {
+    // Opportunistic wall gold, bounded to ~6s so the leg keeps its budget.
+    await mineTunnelGold(bot, mcData, mem, Math.min(deadline, Date.now() + 6000), log).catch(() => 0);
+    // A walkable fortress cell beats the rise — brick in reach is the goal
+    // itself, checked before the band sends us up to meet it.
+    const sight = await sightFortress(bot, mcData, mem, log, deadline);
+    if (sight) return sight;
+    // Below BAND_LO the way is UP, not more horizontal wandering —
+    // stair/pillar first (fortress rise), tunnel legs only inside it.
+    if (y < BAND_LO || y > BAND_HI) return await horizonClimb(bot, mcData, mem, log, deadline);
+    // Axis was not set, or nothing is in the 48-block fight window: one
+    // tunnel leg along the committed beam.
+    return await fortressTunnel(bot, mcData, mem, log, deadline);
+  } catch (err) {
+    halt(bot);
+    log?.(`[nether] horizon ${err?.message || err}`);
+    const axis = axisOf(mem);
+    if (y < BAND_LO || y > BAND_HI) return travelDone(log, `fortress rise y=${y | 0}`);
+    if (axis) return travelDone(log, `fortress tunnel ${axis} y=${y | 0}`);
+    return travelDone(log, `fortress rise y=${y | 0}`);
+  } finally {
+    noteBeamProgress(bot, mem, beamFrom);
+    noteWarpedForest(bot, mem, log);
+  }
+}
+
+function blazeUnsafe(bot, blaze) {
+  const p = blaze?.position;
+  if (!p) return true;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const feet = blockAt(bot, x, y, z);
+  const below = blockAt(bot, x, y - 1, z);
+  if (feet?.name === "lava" || feet?.name === "flowing_lava") return true;
+  if (below?.name === "lava" || below?.name === "flowing_lava") return true;
+  if (bot.entity.position.y - p.y > 4) return true;
+  return false;
+}
+
+function inFront(bot, ent) {
+  const me = bot.entity?.position;
+  const p = ent?.position;
+  if (!me || !p) return false;
+  const yaw = bot.entity.yaw || 0;
+  const fx = -Math.sin(yaw);
+  const fz = -Math.cos(yaw);
+  const dx = p.x - me.x;
+  const dz = p.z - me.z;
+  return dx * fx + dz * fz > 0;
+}
+
+// Spend order is the list's: blast-proof deepslate/cobble first, then any
+// solid the nether yields. Run 0451 (basalt deltas) died with six basalt in
+// the bag while this helper insisted on cobble-or-nothing.
+function coverItem(bot) {
+  const items = invItems(bot);
+  for (const name of NETHER_BRIDGE_BLOCKS) {
+    const it = items.find((i) => i?.name === name);
+    if (it) return it;
+  }
+  return null;
+}
+
+// Basalt-deltas restock for the 0451 stall: 0 deepslate, 0 cobble, 0
+// netherrack — nothing mat() could spend. Mine PREFERRED rock (netherrack/
+// basalt/blackstone) out of the walls and ceiling at feet..feet+2 until the
+// bag holds ~half a stack. Never the floor under the bot — that ledge is
+// the whole runway — and never a cell touching lava/fire, the deltas hide
+// pockets one crust deep. Stays on a ~4m leash; returns blocks banked.
+// wantIn raises the mark — the stock-gate restock asks ~112, default 56.
+export async function refillNetherBlocks(bot, mcData, state, log, deadline, wantIn) {
+  if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return 0;
+  const start = bot?.entity?.position;
+  if (!start) return 0;
+  const held = () =>
+    invItems(bot).reduce((n, i) => n + (NETHER_BRIDGE_BLOCKS.includes(i?.name) ? i.count || 0 : 0), 0);
+  const before = held();
+  const want = Math.max(56, Math.floor(wantIn) || 56);
+  // Stand down only when the bag already holds half the target (and at
+  // least the old 32) — the 112 restock keeps digging where 56 would stop.
+  if (before >= 32 && before * 2 >= want) return 0;
+  const end = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + (want > 56 ? 26000 : 18000));
+  const oy = Math.floor(start.y);
+  // Only face-neighbors: the dig opens one face, and a layer deeper is
+  // re-vetted when it becomes a candidate itself.
+  const hotNeighbor = (x, y, z) => {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      if (hotKind(blockAt(bot, x + dx, y + dy, z + dz))) return true;
+    }
+    return false;
+  };
+  // One flat step beside the candidate, still inside the leash — the only
+  // move this refiller is allowed. safeGoto re-vets floor and lava itself.
+  const standNear = (x, z) => {
+    let best = null;
+    let bd = Infinity;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const sx = x + dx;
+      const sz = z + dz;
+      if (distH({ x: sx + 0.5, z: sz + 0.5 }, start) > 3.8) continue;
+      const feet = blockAt(bot, sx, oy, sz);
+      const head = blockAt(bot, sx, oy + 1, sz);
+      if (feet && !isAir(feet) && feet.boundingBox === "block") continue;
+      if (head && !isAir(head) && head.boundingBox === "block") continue;
+      if (!standableFloor(blockAt(bot, sx, oy - 1, sz))) continue;
+      const d = distH(start, { x: sx + 0.5, z: sz + 0.5 });
+      if (d < bd) {
+        bd = d;
+        best = { x: sx, y: oy, z: sz };
+      }
+    }
+    return best;
+  };
+  let moved = false;
+  while (Date.now() < end - 900 && held() < want) {
+    const pos = bot.entity?.position;
+    if (!pos || pos.y < start.y - 1.5 || pos.y > start.y + 1.5 || distH(pos, start) > 4.2) break;
+    if (bot.entity?.isInLava) break;
+    const bx = Math.floor(pos.x);
+    const by = Math.floor(pos.y);
+    const bz = Math.floor(pos.z);
+    const cands = [];
+    for (let dy = 0; dy <= 2; dy++) {
+      for (let dx = -6; dx <= 6; dx++) {
+        for (let dz = -6; dz <= 6; dz++) {
+          if (dx === 0 && dz === 0 && dy < 2) continue; // own feet/head cells
+          const x = bx + dx;
+          const y = by + dy;
+          const z = bz + dz;
+          const b = blockAt(bot, x, y, z);
+          if (!b || !PREFERRED.test(b.name || "") || !diggable(b)) continue;
+          if (hotNeighbor(x, y, z)) continue;
+          cands.push({ x, y, z, d: dist3(pos, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) });
+        }
+      }
+    }
+    cands.sort((a, b) => a.d - b.d);
+    state._refillWhy = `cands:${cands.length}`;
+    if (!cands.length) break;
+    let dug = 0;
+    for (const c of cands) {
+      if (Date.now() > end - 700 || held() >= want) break;
+      const me = bot.entity?.position;
+      if (!me || me.y < start.y - 1.5 || distH(me, start) > 4.2 || bot.entity?.isInLava) break;
+      const live = blockAt(bot, c.x, c.y, c.z);
+      if (!live || !PREFERRED.test(live.name || "") || !diggable(live) || hotNeighbor(c.x, c.y, c.z)) continue;
+      // Past arm's length the dig action runs its own unguarded goto — take
+      // the step ourselves on the leash instead.
+      if (dist3(me, { x: c.x + 0.5, y: c.y + 0.5, z: c.z + 0.5 }) > 3.9) {
+        const s = standNear(c.x, c.z);
+        if (!s) continue;
+        const near = await safeGoto(bot, mcData, s.x, s.y, s.z, 1, end).catch(() => false);
+        if (!near) continue;
+        moved = true;
+        if (distH(bot.entity?.position, start) > 4.2) break;
+      }
+      if (await digSolid(bot, mcData, c.x, c.y, c.z, end)) dug += 1;
+    }
+    if (!dug) break;
+  }
+  // run 0914 (154,52,10): a rim with zero diggable rock inside the safe box
+  // starves the deck forever — yet the bot only got here ACROSS a deck it
+  // laid itself. Reclaiming those bridge blocks is the refill: scan the
+  // floor band behind for placed NETHER_BRIDGE_BLOCKS, never the cell
+  // under the bot, and dig them back. Hot neighbors are fine — the void
+  // below the deck is not the bot's problem while it stands beside.
+  if (held() - before < 8 && Date.now() < end - 1500) {
+    const me = bot.entity?.position;
+    if (me) {
+      const bx = Math.floor(me.x);
+      const by = Math.floor(me.y);
+      const bz = Math.floor(me.z);
+      const deck = [];
+      for (let dx = -7; dx <= 7; dx++) {
+        for (let dz = -7; dz <= 7; dz++) {
+          if (dx === 0 && dz === 0) continue; // own floor — never pull it
+          const x = bx + dx;
+          const z = bz + dz;
+          const b = blockAt(bot, x, by - 1, z);
+          if (!b || !NETHER_BRIDGE_BLOCKS.includes(b.name || "") || !diggable(b)) continue;
+          deck.push({ x, y: by - 1, z, d: dist3(me, { x: x + 0.5, y: by - 0.5, z: z + 0.5 }) });
+        }
+      }
+      deck.sort((a, b2) => a.d - b2.d);
+      let dugDeck = 0;
+      state._refillWhy = `${state._refillWhy || "cands:0"} deck:${deck.length}`;
+      for (const c of deck) {
+        if (Date.now() > end - 700 || held() >= want) break;
+        const p2 = bot.entity?.position;
+        // Backtracking down your own deck is the safe road — the leash
+        // stretches to 8.5m along it (run 1004: cells sat at 5-6m, and a
+        // 4.2m anchor kept every dig at "path to dig: no path").
+        if (!p2 || p2.y < start.y - 1.5 || distH(p2, start) > 8.5 || bot.entity?.isInLava) break;
+        const live = blockAt(bot, c.x, c.y, c.z);
+        if (!live || !NETHER_BRIDGE_BLOCKS.includes(live.name || "") || !diggable(live)) continue;
+        // run 1116: reclaiming the cell NEXT to the bot left a hole it
+        // stepped into — 23-block fall to the sea. Only pull deck cells a
+        // body can't reach in one step: >=2.5m out or the block itself.
+        if (Math.floor(p2.x) === c.x && Math.floor(p2.z) === c.z) continue;
+        if (dist3(p2, { x: c.x + 0.5, y: c.y + 0.5, z: c.z + 0.5 }) < 2.5) continue;
+        if (dist3(p2, { x: c.x + 0.5, y: c.y + 0.5, z: c.z + 0.5 }) > 3.9) {
+          const s = standNear(c.x, c.z);
+          if (!s) continue;
+          const near = await safeGoto(bot, mcData, s.x, s.y, s.z, 1, end).catch(() => false);
+          if (!near) continue;
+          moved = true;
+        }
+        const okD = await digSolid(bot, mcData, c.x, c.y, c.z, end);
+        if (okD) dugDeck += 1;
+        else if (!state._digWhy) state._digWhy = `${c.x},${c.y},${c.z}:${live.name} held:${bot.heldItem?.name || "?"} msg:${bot._lastDigMsg || "?"}`;
+      }
+      state._refillWhy = `${state._refillWhy || ""} dug:${dugDeck}${state._digWhy ? ` fail@${state._digWhy}` : ""}`;
+      if (dugDeck > 0) log?.(`[nether] reclaimed ${dugDeck} deck blocks`);
+    }
+  }
+  if (moved) halt(bot);
+  await sleep(350); // let the last drops land before counting
+  const gained = Math.max(0, held() - before);
+  const mem = memOf(state);
+  mem._refillGained = (mem._refillGained || 0) + gained;
+  if (gained > 0) log?.(`[nether] refilled ${gained} bridge blocks`);
+  return gained;
+}
+
+function swordItem(bot) {
+  const items = invItems(bot);
+  return (
+    items.find((i) => i?.name === "iron_sword") ||
+    items.find((i) => i?.name === "diamond_sword") ||
+    items.find((i) => /_sword$/.test(i?.name || "")) ||
+    null
+  );
+}
+
+async function eatCookedPorkchop(bot) {
+  const food = invItems(bot).find((i) => i?.name === "cooked_porkchop");
+  if (!food || typeof bot.consume !== "function") return false;
+  try {
+    bot._eating = true;
+    try {
+      bot.deactivateItem?.();
+    } catch {
+      /* not using */
+    }
+    if (typeof bot.equip === "function") await bot.equip(food, "hand");
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), 2800);
+    });
+    const consumeP = Promise.resolve()
+      .then(() => bot.consume())
+      .then(() => "done")
+      .catch(() => "error");
+    const outcome = await Promise.race([consumeP, timeout]).finally(() => clearTimeout(timer));
+    if (outcome === "timeout") {
+      try {
+        bot.deactivateItem?.();
+      } catch {
+        /* already idle */
+      }
+    }
+    return outcome === "done";
+  } catch {
+    return false;
+  } finally {
+    bot._eating = false;
+  }
+}
+
+function rodDrop(e) {
+  if (!e?.position) return false;
+  const n = entName(e);
+  if (n !== "item" && n !== "item_entity") return false;
+  try {
+    const item = e.getDroppedItem?.() || e.item || null;
+    return item?.name === "blaze_rod";
+  } catch {
+    return false;
+  }
+}
+
+function farmDone(log, message, rods) {
+  log?.(`[blaze] ${message}`);
+  return {
+    ok: true,
+    phase: "blaze",
+    message,
+    milestone: rods >= 7 ? "BLAZE_RODS" : "BLAZE_FIGHT",
+  };
+}
+
+async function pickupRod(bot, mcData, deadline) {
+  const me = bot.entity.position;
+  let best = null;
+  let bestD = 8;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!rodDrop(e)) continue;
+    const d = dist3(me, e.position);
+    if (d <= bestD) {
+      bestD = d;
+      best = e;
+    }
+  }
+  if (!best) return false;
+  const x = Math.floor(best.position.x);
+  const y = Math.floor(best.position.y);
+  const z = Math.floor(best.position.z);
+  if (lavaGoal(bot, x, y, z)) return false;
+  const floor = blockAt(bot, x, y - 1, z);
+  if (!standableFloor(floor)) return false;
+  if ((me.y | 0) - y > 3) return false;
+  return safeGoto(bot, mcData, x, y, z, 0.8, deadline);
+}
+
+function standSpot(bot, spawnerPos) {
+  const me = bot.entity.position;
+  let dx = me.x - spawnerPos.x;
+  let dz = me.z - spawnerPos.z;
+  let h = Math.hypot(dx, dz);
+  if (h < 0.75) {
+    dx = 1;
+    dz = 0;
+    h = 1;
+  }
+  const sx = spawnerPos.x;
+  const sz = spawnerPos.z;
+  const sy = Math.floor(me.y);
+  const angles = [0, 25, -25, 50, -50, 80, -80, 180];
+  for (const dist of [5, 4, 6]) {
+    for (const deg of angles) {
+      const a = Math.atan2(dz, dx) + (deg * Math.PI) / 180;
+      const x = Math.round(sx + Math.cos(a) * dist);
+      const z = Math.round(sz + Math.sin(a) * dist);
+      if (x === Math.floor(sx) && z === Math.floor(sz)) continue;
+      if (lavaGoal(bot, x, sy, z)) continue;
+      if (cellHazard(bot, x, sy, z)) continue;
+      const floor = blockAt(bot, x, sy - 1, z);
+      const feet = blockAt(bot, x, sy, z);
+      const head = blockAt(bot, x, sy + 1, z);
+      if (!standableFloor(floor)) continue;
+      if (feet && feet.boundingBox === "block") continue;
+      if (head && head.boundingBox === "block") continue;
+      if (!pathStandable(bot, Math.floor(me.x), sy, Math.floor(me.z), x, sy, z)) continue;
+      return { x, y: sy, z };
+    }
+  }
+  return null;
+}
+
+async function placePillar(bot, mcData, spawnerPos, deadline) {
+  // blast-firm first — the camp takes blaze fireballs, netherrack pops
+  const mat = pickBridgeItem(bot, true);
+  if (!mat) return 0;
+  const me = bot.entity.position;
+  const sx = Math.floor(spawnerPos.x);
+  const sz = Math.floor(spawnerPos.z);
+  const mx = Math.floor(me.x);
+  const my = Math.floor(me.y);
+  const mz = Math.floor(me.z);
+  const dx = sx - mx;
+  const dz = sz - mz;
+  const h = Math.hypot(dx, dz) || 1;
+  const step = Math.min(2, Math.max(1, Math.floor(h) - 2));
+  let px = Math.round(mx + (dx / h) * step);
+  let pz = Math.round(mz + (dz / h) * step);
+  if (px === mx && pz === mz) {
+    px = mx + Math.sign(dx || 1);
+    pz = mz + (dx ? 0 : Math.sign(dz || 1));
+  }
+  if (px === sx && pz === sz) return 0;
+  const columns = [
+    [px, pz],
+    [px + (dz !== 0 ? Math.sign(dz) : 0), pz + (dx !== 0 ? Math.sign(dx) : 0)],
+  ];
+  let calls = 0;
+  for (const [cx, cz] of columns) {
+    if (calls >= 4) break;
+    if (cx === mx && cz === mz) continue;
+    if (cx === sx && cz === sz) continue;
+    for (const dy of [0, 1]) {
+      if (calls >= 4) break;
+      if (Date.now() > deadline - 800) return calls;
+      const ty = my + dy;
+      const at = blockAt(bot, cx, ty, cz);
+      if (at && !isAir(at)) continue;
+      const under = blockAt(bot, cx, ty - 1, cz);
+      if (!under || isAir(under) || hotKind(under) || under.boundingBox === "empty") continue;
+      calls += 1;
+      await executeAction(
+        bot,
+        { type: "place", item: mat.name, x: cx, y: ty, z: cz, face: "top" },
+        mcData
+      ).catch(() => ({ ok: false }));
+    }
+  }
+  return calls;
+}
+
+// One guarded place call: the reference cell must be a solid neighbor of
+// the target inside arm's reach — the place action walks to far refs on an
+// unguarded path, so the reach is enforced here. Returns true when the
+// cell ends up filled (by us or already).
+async function placeCellOn(bot, mcData, matName, tx, ty, tz, rx, ry, rz, deadline) {
+  if (Date.now() > deadline - 600) return false;
+  const me = bot.entity?.position;
+  if (!me) return false;
+  if (Math.hypot(rx + 0.5 - me.x, ry + 0.5 - me.y, rz + 0.5 - me.z) > 4.0) return false;
+  const t = blockAt(bot, tx, ty, tz);
+  if (t && !isAir(t)) return true;
+  const r = blockAt(bot, rx, ry, rz);
+  if (!r || isAir(r) || r.boundingBox !== "block" || hotKind(r)) return false;
+  const dx = tx - rx;
+  const dy = ty - ry;
+  const dz = tz - rz;
+  const face =
+    dy === 1 ? "top" : dy === -1 ? "bottom" :
+    dx === 1 ? "east" : dx === -1 ? "west" :
+    dz === 1 ? "south" : "north";
+  const res = await executeAction(
+    bot,
+    { type: "place", item: matName, x: tx, y: ty, z: tz, face },
+    mcData
+  ).catch(() => ({ ok: false }));
+  const now = blockAt(bot, tx, ty, tz);
+  return res?.ok !== false && !!(now && !isAir(now));
+}
+
+// The camp cover is a column AND a canopy: the column eats the flat
+// fireball lane, the roof at head+2 kills the high arc. Canopy cells only
+// hang off a solid side face or the column's own top — a lone floating
+// cube has no place reference — so the roof grows out from the pillar cap
+// back over the bot's head. Never spends on a cell already covered.
+async function placeCanopy(bot, mcData, spawnerPos, deadline) {
+  const mat = pickBridgeItem(bot, true);
+  if (!mat || !spawnerPos) return 0;
+  const me = bot.entity?.position;
+  if (!me) return 0;
+  const mx = Math.floor(me.x);
+  const my = Math.floor(me.y);
+  const mz = Math.floor(me.z);
+  const dx = Math.floor(spawnerPos.x) - mx;
+  const dz = Math.floor(spawnerPos.z) - mz;
+  const ux = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) : 0;
+  const uz = ux === 0 ? Math.sign(dz) : 0;
+  if (!ux && !uz) return 0;
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && !hotKind(b));
+  // The pillar the camp just laid sits 1-2 cells toward the spawner with
+  // a solid feet/head block; absent that, start the roof one cell out.
+  let col = null;
+  for (let i = 1; i <= 2; i++) {
+    if (solid(blockAt(bot, mx + ux * i, my, mz + uz * i)) || solid(blockAt(bot, mx + ux * i, my + 1, mz + uz * i))) {
+      col = [mx + ux * i, mz + uz * i];
+      break;
+    }
+  }
+  if (!col) col = [mx + ux, mz + uz];
+  // Roof lane at y+2: from the pillar cell back to over the bot's head.
+  // Each cell's reference is the block under it (pillar top) or the solid
+  // lane cell just laid toward the pillar.
+  const lane = [];
+  let lx = col[0];
+  let lz = col[1];
+  lane.push([lx, lz]);
+  while ((lx !== mx || lz !== mz) && lane.length < 4) {
+    if (lx !== mx) lx -= ux;
+    else lz -= uz;
+    lane.push([lx, lz]);
+  }
+  let placed = 0;
+  for (const [tx, tz] of lane) {
+    if (placed >= 3 || Date.now() > deadline - 800) break;
+    const t = blockAt(bot, tx, my + 2, tz);
+    if (t && !isAir(t)) continue; // roof cell already exists — never spend
+    let done = false;
+    if (solid(blockAt(bot, tx, my + 1, tz))) {
+      done = await placeCellOn(bot, mcData, mat.name, tx, my + 2, tz, tx, my + 1, tz, deadline);
+    }
+    if (!done) {
+      for (const [fx, fz] of [[ux, uz], [uz, -ux], [-uz, ux], [-ux, -uz]]) {
+        if (!fx && !fz) continue;
+        const ref = blockAt(bot, tx + fx, my + 2, tz + fz);
+        if (!solid(ref)) continue;
+        done = await placeCellOn(bot, mcData, mat.name, tx, my + 2, tz, tx + fx, my + 2, tz + fz, deadline);
+        if (done) break;
+      }
+    }
+    if (done) placed += 1;
+  }
+  return placed;
+}
+
+// Volley cover: face the threat and raise the off-hand shield — the block
+// stays up through the fireball flight. Best-effort; no shield, no hold.
+async function holdShield(bot, ent) {
+  if (bot.inventory?.slots?.[45]?.name !== "shield" || !ent?.position) return false;
+  try {
+    if (typeof bot.lookAt === "function") {
+      const p = ent.position;
+      const aim = typeof p.offset === "function" ? p.offset(0, 1.2, 0) : new Vec3(p.x, p.y + 1.2, p.z);
+      await bot.lookAt(aim, true);
+    }
+    bot.activateItem(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Highest tier first — the wither trade wants the biggest blade in the
+// bag; farmBlazeStep's "iron or best" list reads the same bag backward.
+function bestSword(bot) {
+  const items = invItems(bot);
+  for (const n of ["netherite_sword", "diamond_sword", "iron_sword", "stone_sword", "golden_sword", "wooden_sword"]) {
+    const it = items.find((i) => i?.name === n);
+    if (it) return it;
+  }
+  return items.find((i) => /_sword$/.test(i?.name || "")) || null;
+}
+
+// Contact approach — ONE verified hop toward a scanned fortress target
+// (brickwork, the blaze cage, a recorded site, or a hovering blaze to
+// chase). The old code issued a raw 60-90s goto on first brick contact
+// and walked lava lips: here every leg must pass pathStandable (lava or
+// a void>3 refuse the move outright), stay within a ≤3 drop of the
+// walker's level, and run under safeGoto's fall/lava abort. Far hops hold
+// the walker's own deck level — battlement brick often sits below the
+// approach deck; the last ≤20m leg takes the target's y.
+//   "near"    — already inside ~2.5m of the target cell
+//   "went"    — a verified hop was walked
+//   "refused" — scanned, but no safe leg exists right now
+//   null      — no position / no target
+export async function fortressApproach(bot, mcData, target, deadline) {
+  const me = bot.entity?.position;
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const dx = target.x - me.x;
+  const dz = target.z - me.z;
+  const dh = Math.hypot(dx, dz);
+  if (dh < 2.5) return "near";
+  const end = Number.isFinite(deadline) ? deadline : Date.now() + STEP_MS;
+  const hop = Math.min(20, dh);
+  const finalLeg = hop >= dh - 0.5;
+  const hx = Math.floor(me.x + (dx / dh) * hop);
+  const hz = Math.floor(me.z + (dz / dh) * hop);
+  const ty = Number.isFinite(target.y) ? Math.floor(target.y) : Math.floor(me.y);
+  const hy = finalLeg ? ty : Math.floor(me.y);
+  const mx = Math.floor(me.x);
+  const my = Math.floor(me.y);
+  const mz = Math.floor(me.z);
+  // A drop the sea keeps: the goal sits >3 under the deck — refuse it now
+  // instead of letting the pathfinder discover the fall mid-walk.
+  if (my - hy > 3) return "refused";
+  // A basalt pocket at the landing gets capped first — under 16 stock it is
+  // a hazard like every other veto. Then the walk check re-vets the line.
+  if (!(await plugLavaNear(bot, hx, hy, hz, 16, end))) return "refused";
+  if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return "refused";
+  const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
+  return went ? "went" : "refused";
+}
+
+// Wither skeletons stand 2.4 blocks — a corridor choked to 2 high is a
+// wall to them while the bot still swings under the lintel. When one is
+// inside ~10m: cap the choke cell(s) on the bot→skeleton line at head
+// height (y+2), or raise a 2-tall wall of NETHER_BRIDGE_BLOCKS where no
+// lintel face exists; back two cells off the screen; then hit it with the
+// best sword, shield raised. The whole defense stays inside ~8s of the
+// step budget. Returns true when a wither owned the tick.
+async function witherScreen(bot, mcData, state, deadline) {
+  const me0 = bot.entity?.position;
+  if (!me0) return false;
+  const nearest = () =>
+    Object.values(bot.entities || {})
+      .filter((e) => e?.position && e !== bot.entity && e.isValid !== false && entName(e) === "wither_skeleton")
+      .sort((a, b) => dist3(bot.entity.position, a.position) - dist3(bot.entity.position, b.position))[0] || null;
+  const ws = nearest();
+  if (!ws || dist3(me0, ws.position) > 10) return false;
+  const end = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + 8000);
+  const mem = memOf(state);
+  mem._witherScreens = (mem._witherScreens || 0) + 1;
+  const me = bot.entity.position;
+  const bx = Math.floor(me.x);
+  const by = Math.floor(me.y);
+  const bz = Math.floor(me.z);
+  const dx = ws.position.x - me.x;
+  const dz = ws.position.z - me.z;
+  const h = Math.hypot(dx, dz) || 1;
+  const ux = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) : 0;
+  const uz = ux === 0 ? Math.sign(dz) : 0;
+  const wcx = Math.floor(ws.position.x);
+  const wcz = Math.floor(ws.position.z);
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block");
+  const open = (b) => !b || !solid(b);
+  // Choke cells on the bot→skeleton line: the next column it must cross,
+  // the one after (only while it is still a couple cells out), and the
+  // lateral cell covering the corridor lane it actually walks.
+  const choke = [];
+  if (ux || uz) {
+    choke.push([bx + ux, bz + uz]);
+    if (h > 2.5) choke.push([bx + ux * 2, bz + uz * 2]);
+    const latS = Math.sign(dx * -uz + dz * ux) || 1;
+    choke.push([bx + ux - uz * latS, bz + uz + ux * latS]);
+  }
+  // A column is screened when its cap at y+2 is solid (a 2-high choke the
+  // 2.4m skeleton cannot enter) or feet+head are both filled (the wall).
+  const screenedCell = ([cx, cz]) =>
+    solid(blockAt(bot, cx, by + 2, cz)) ||
+    (solid(blockAt(bot, cx, by, cz)) && solid(blockAt(bot, cx, by + 1, cz)));
+  const front = choke.find(screenedCell);
+  // Already screened on the line and beyond sword reach — the wall holds;
+  // the farm tick keeps working instead of re-screening a loaded wither
+  // every step.
+  if (front && dist3(me0, ws.position) > 4.5) return false;
+  // the screen still eats stray fireballs — firm material first, any
+  // bridge stack as fallback
+  const mat = pickBridgeItem(bot, true);
+  let calls = 0;
+  let screenCell = front ? { x: front[0], z: front[1] } : null;
+  for (const [cx, cz] of choke) {
+    if (calls >= 4 || Date.now() > end - 2600) break;
+    if (cx === bx && cz === bz) continue;
+    if (cx === wcx && cz === wcz) continue;
+    if (hotKind(blockAt(bot, cx, by, cz)) || hotKind(blockAt(bot, cx, by + 1, cz))) continue;
+    if (!open(blockAt(bot, cx, by, cz)) && !open(blockAt(bot, cx, by + 1, cz))) continue;
+    if (screenedCell([cx, cz])) {
+      screenCell = { x: cx, z: cz };
+      continue;
+    }
+    if (!mat) continue;
+    // Lintel first: cap the passage at head height (y+2) — the 2-high gap
+    // under it is too low for a 2.4m skeleton, not for the bot's blade.
+    const cap = blockAt(bot, cx, by + 2, cz);
+    if (open(cap)) {
+      let done = false;
+      for (const [fx, fz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ref = blockAt(bot, cx + fx, by + 2, cz + fz);
+        if (!solid(ref) || hotKind(ref)) continue;
+        calls += 1;
+        done = await placeCellOn(bot, mcData, mat.name, cx, by + 2, cz, cx + fx, by + 2, cz + fz, end);
+        break;
+      }
+      if (done) {
+        screenCell = { x: cx, z: cz };
+        continue;
+      }
+    }
+    // No lintel face — the 2-tall wall: feet cell on the floor, head on it.
+    if (!standableFloor(blockAt(bot, cx, by - 1, cz))) continue;
+    if (!open(blockAt(bot, cx, by, cz))) continue;
+    calls += 1;
+    const feetDone = await placeCellOn(bot, mcData, mat.name, cx, by, cz, cx, by - 1, cz, end);
+    if (!feetDone) continue;
+    calls += 1;
+    const headDone = await placeCellOn(bot, mcData, mat.name, cx, by + 1, cz, cx, by, cz, end);
+    if (headDone) screenCell = { x: cx, z: cz };
+  }
+  // Two cells behind the screen — every retreat cell re-vets floor,
+  // head-room, lava and the >3 void before it is stepped on.
+  const anchor = screenCell || { x: bx, z: bz };
+  let retreat = null;
+  for (const [rx, rz] of [
+    [anchor.x - ux * 2, anchor.z - uz * 2],
+    [anchor.x - ux, anchor.z - uz],
+    [bx - ux * 2, bz - uz * 2],
+  ]) {
+    if (rx === bx && rz === bz) continue;
+    const feet = blockAt(bot, rx, by, rz);
+    const head = blockAt(bot, rx, by + 1, rz);
+    if (hotKind(feet) || hotKind(head)) continue;
+    if (!open(feet) || !open(head)) continue;
+    if (!standableFloor(blockAt(bot, rx, by - 1, rz))) continue;
+    if (cellHazard(bot, rx, by, rz) || lavaGoal(bot, rx, by, rz)) continue;
+    retreat = { x: rx, y: by, z: rz };
+    break;
+  }
+  if (retreat && Date.now() < end - 1600) {
+    await safeGoto(bot, mcData, retreat.x, retreat.y, retreat.z, 1, end);
+  }
+  // Best blade + off-hand shield: swing while it presses the screen — the
+  // wither cannot reach through the 2-high opening the lintel leaves.
+  const sword = bestSword(bot);
+  if (sword && typeof bot.equip === "function") {
+    try {
+      await bot.equip(sword, "hand");
+    } catch {
+      /* swing anyway */
+    }
+  }
+  let swings = 0;
+  while (Date.now() < end && swings < 4) {
+    const live = nearest();
+    if (!live?.position || live.isValid === false) break;
+    if (dist3(bot.entity?.position, live.position) > 5.5) break;
+    if (!(Number(bot.health) >= 11)) break;
+    try {
+      if (typeof bot.lookAt === "function") {
+        const p = live.position;
+        const aim = typeof p.offset === "function" ? p.offset(0, 1.2, 0) : new Vec3(p.x, p.y + 1.2, p.z);
+        await bot.lookAt(aim, true);
+      }
+    } catch {
+      /* facing is best-effort */
+    }
+    if (bot.inventory?.slots?.[45]?.name === "shield") {
+      try {
+        bot.activateItem(true);
+      } catch {
+        /* no off-hand */
+      }
+    }
+    try {
+      bot.attack(live);
+    } catch {
+      break;
+    }
+    swings += 1;
+    await sleep(400);
+  }
+  return true;
+}
+
+async function attackBlaze(bot, blaze, deadline) {
+  if (!blaze || NEVER_ATTACK.test(entName(blaze))) return;
+  if (entName(blaze) !== "blaze") return;
+  const shield = bot.inventory?.slots?.[45];
+  let faced = false;
+  try {
+    if (typeof bot.lookAt === "function") {
+      const p = blaze.position;
+      const aim = typeof p.offset === "function" ? p.offset(0, 1.2, 0) : new Vec3(p.x, p.y + 1.2, p.z);
+      await bot.lookAt(aim, true);
+      faced = true;
+    }
+  } catch {
+    faced = false;
+  }
+  if (shield?.name === "shield" && (faced || inFront(bot, blaze))) {
+    try {
+      bot.activateItem(true);
+    } catch {
+      /* no use */
+    }
+  }
+  const sword = swordItem(bot);
+  if (sword && typeof bot.equip === "function") {
+    try {
+      await bot.equip(sword, "hand");
+    } catch {
+      /* swing anyway */
+    }
+  }
+  if (typeof bot.attack !== "function") return;
+  for (let i = 0; i < 6; i++) {
+    if (Date.now() > deadline) break;
+    if (!(Number(bot.health) >= 15)) break;
+    if (countNamed(bot, "blaze_rod") >= 7) break;
+    const live = bot.entities?.[blaze.id] || blaze;
+    if (!live?.position || live.isValid === false) break;
+    const name = entName(live);
+    if (name !== "blaze" || NEVER_ATTACK.test(name)) break;
+    if (blazeUnsafe(bot, live)) break;
+    try {
+      bot.attack(live);
+    } catch {
+      break;
+    }
+    await sleep(400);
+  }
+}
+
+export async function farmBlazeStep(bot, mcData, state, log) {
+  if (!bot?.entity?.position) return null;
+  const blazes = blazeEntities(bot, 32); // the open blaze cluster
+  // 64m spawner scan on travel cadence — a cached cage survives until it
+  // is broken; the rescan follows the beam instead of the step clock.
+  const fmem = memOf(state);
+  let spawner = fmem._scSpawner || null;
+  if (movedScan(bot, fmem, "spawner", 16)) {
+    const hit = nearestBlazeSpawner(bot, 64);
+    spawner = hit;
+    fmem._scSpawner = hit ? { x: hit.x, y: hit.y, z: hit.z } : null;
+  }
+  if (spawner && !Number.isFinite(spawner.x)) spawner = null;
+  if (!blazes.length && !spawner) return null;
+  const deadline = Date.now() + STEP_MS;
+  try {
+    await pickupRod(bot, mcData, Math.min(deadline, Date.now() + 6000));
+    const rods = () => countNamed(bot, "blaze_rod");
+    if (rods() >= 7) {
+      try {
+        bot.deactivateItem?.();
+      } catch {
+        /* idle */
+      }
+      halt(bot);
+      return farmDone(log, `blaze rods banked (${rods()})`, rods());
+    }
+    const nearBlaze = blazes.find((b) => dist3(bot.entity.position, b.position) <= 16) || null;
+    const hp = Number(bot.health);
+    // Threat branch — a wither_skeleton inside 10m owns the corridor:
+    // 2.4m tall, it cannot pass a 2-high opening. Screen it (lintel/wall +
+    // two-cell retreat + sword under shield), then eat behind the screen
+    // while the effect drains. ~8s cap inside the step budget.
+    const screened = await witherScreen(bot, mcData, state, Math.min(deadline, Date.now() + 8000)).catch(() => false);
+    if (screened) {
+      if (Number.isFinite(hp) && hp < 15) await eatCookedPorkchop(bot);
+      halt(bot);
+      const n = rods();
+      return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "wither screen", n);
+    }
+    if (nearBlaze && Number.isFinite(hp) && hp < 15) {
+      await eatCookedPorkchop(bot);
+      halt(bot);
+      const n = rods();
+      return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "blaze heal", n);
+    }
+    const me = bot.entity.position;
+    let camping = false;
+    if (spawner) {
+      const dh = distH(me, spawner);
+      if (dh > 14) {
+        // Cage seen across the moat: ONE verified hop toward it — never
+        // the raw goto that used to walk the lava lip after contact. A
+        // refused leg hands the step back to the phase's guarded approach
+        // and sweep instead of traversing blind.
+        const stepped = await fortressApproach(bot, mcData, spawner, deadline).catch(() => null);
+        if (stepped === "went" || stepped === "near") {
+          halt(bot);
+          return farmDone(log, "blaze spawner approach", rods());
+        }
+        return null;
+      }
+      if (dh < 4 || dh > 5.5) {
+        // camp ring is 4-5 cells off the cage — close enough to swing in
+        // the reload window, far enough that spawn bursts stay outside
+        const spot = standSpot(bot, spawner);
+        if (spot && (me.y | 0) - spot.y <= 3) {
+          await safeGoto(bot, mcData, spot.x, spot.y, spot.z, 1, deadline);
+        }
+      }
+      const dh2 = distH(bot.entity.position, spawner);
+      const d3 = dist3(bot.entity.position, spawner);
+      if (dh2 >= 4 && dh2 <= 8 && d3 <= 8) {
+        camping = true;
+        if (pickBridgeItem(bot, true)) {
+          await placePillar(bot, mcData, spawner, deadline);
+          await placeCanopy(bot, mcData, spawner, deadline);
+        }
+      }
+    }
+    if (rods() >= 7) {
+      halt(bot);
+      return farmDone(log, `blaze rods banked (${rods()})`, rods());
+    }
+    const safe = blazes.filter((b) => !blazeUnsafe(bot, b));
+    const unsafe = blazes.filter((b) => blazeUnsafe(bot, b));
+    const target = safe[0] || null;
+    // Lava / void blaze: never close the gap. A spawner camp already in
+    // range can still stand; otherwise the step is the hold — shield up,
+    // the out-of-reach blaze still throws its volley.
+    if (!target && unsafe.length && !camping) {
+      await holdShield(bot, unsafe[0]);
+      halt(bot);
+      return farmDone(log, "blaze held — lava", rods());
+    }
+    if (target && Number(bot.health) >= 15) {
+      const d = dist3(bot.entity.position, target.position);
+      if (d > 3.5 && d <= 32) {
+        const p = target.position;
+        if (!blazeUnsafe(bot, target) && !lavaGoal(bot, p.x, p.y, p.z)) {
+          const sy = Math.floor(p.y);
+          if ((bot.entity.position.y | 0) - sy <= 3 && Math.abs((bot.entity.position.y | 0) - sy) <= 4) {
+            if (pathStandable(bot, Math.floor(me.x), Math.floor(me.y), Math.floor(me.z), Math.floor(p.x), sy, Math.floor(p.z))) {
+              await safeGoto(bot, mcData, Math.floor(p.x), sy, Math.floor(p.z), 2, deadline);
+            }
+          }
+        }
+      }
+      const live = bot.entities?.[target.id] || target;
+      if (live && !blazeUnsafe(bot, live) && dist3(bot.entity.position, live.position) <= 16 && Number(bot.health) >= 15) {
+        await attackBlaze(bot, live, Math.min(deadline, Date.now() + 4500));
+      }
+    } else if (!target && camping) {
+      // reload window on the camp: a volley blaze inside 16m meets the
+      // shield, not the sword — attackBlaze owns the next spawn burst
+      const volley = blazes.find((b) => dist3(bot.entity.position, b.position) <= 16);
+      if (volley) await holdShield(bot, volley);
+    }
+    // A dead blaze with uncollected drops is NOT a banked rod — run the
+    // pickup again after the swings before the count decides the return.
+    await pickupRod(bot, mcData, Math.min(deadline, Date.now() + 4000));
+    halt(bot);
+    const n = rods();
+    if (n >= 7) return farmDone(log, `blaze rods banked (${n})`, n);
+    return farmDone(log, `blaze fight rods=${n}`, n);
+  } catch (err) {
+    halt(bot);
+    log?.(`[blaze] ${err?.message || err}`);
+    const n = countNamed(bot, "blaze_rod");
+    if (n >= 7) return farmDone(log, `blaze rods banked (${n})`, n);
+    return farmDone(log, "blaze fight rods=" + n, n);
+  }
+}
+
+// ── fortress belt scanner ────────────────────────────────────────────
+// The phase detector used to be a SYNC bot.findBlock full-sphere walk —
+// 72m is ~1.5M cells and the tick drifted 6-9s under it (Paper keepalive
+// drops). scanFortressBand replaces it with a belt sweep: x/z step 3 over
+// +-radius around the bot, y 46..84 step 3 — ~53k blockAt reads, with a
+// setImmediate yield every 6000 checks so the event loop never starves.
+// Budget is ~9 sweeps; the first nether_bricks/fence/stairs or *spawner*
+// cell ends the scan early — a hit never pays for the rest of the belt.
+// The first warped_nylium cell in the y∈[32..95] window is recorded too:
+// the pearl leg steers off state.warpedForestPos. Returns
+// {found, x, y, z, name, warped:{x,y,z}|null}.
+export async function scanFortressBand(bot, radius = 96) {
+  const out = { found: false, x: 0, y: 0, z: 0, name: null, warped: null };
+  const me = bot?.entity?.position;
+  if (!me || typeof bot?.blockAt !== "function") return out;
+  const bx = Math.floor(me.x);
+  const bz = Math.floor(me.z);
+  let checks = 0;
+  let sweeps = 0;
+  outer:
+  for (let x = bx - radius; x <= bx + radius; x += 3) {
+    for (let z = bz - radius; z <= bz + radius; z += 3) {
+      for (let y = 46; y <= 84; y += 3) {
+        checks += 1;
+        const b = blockAt(bot, x, y, z);
+        const n = b?.name || "";
+        if (n === "nether_bricks" || n === "nether_brick_fence" || n === "nether_brick_stairs" || /spawner/.test(n)) {
+          out.found = true;
+          out.x = x;
+          out.y = y;
+          out.z = z;
+          out.name = n;
+          return out;
+        }
+        if (!out.warped && n === "warped_nylium" && y >= 32 && y <= 95) {
+          out.warped = { x, y, z };
+        }
+        if (checks % 6000 === 0) {
+          sweeps += 1;
+          if (sweeps >= 9) break outer; // ~9 sweeps is the budget — never the whole belt
+          await new Promise((r) => setImmediate(r));
+        }
+      }
+    }
+  }
+  return out;
+}

@@ -1,0 +1,11 @@
+import fs from "fs";
+import zlib from "zlib";
+import nbt from "prismarine-nbt";
+const file = process.argv[2] || "/workspace/maincraft/server/speedrun1/playerdata/53f927d4-9c5d-3cf4-a8de-133fd1b7468e.dat";
+const [x, y, z] = (process.argv[3] || "124,-54,115").split(",").map(Number);
+const raw = fs.readFileSync(file);
+const { parsed } = await nbt.parse(raw);
+console.log("Pos before:", parsed.value.Pos.value.value);
+parsed.value.Pos.value.value = [x, y, z];
+fs.writeFileSync(file, zlib.gzipSync(nbt.writeUncompressed(parsed)));
+console.log("Pos ->", x, y, z);

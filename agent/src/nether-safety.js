@@ -1,0 +1,496 @@
+import { Vec3 } from "vec3";
+
+// Floors the pathfinder may stand on. Liquids and hot blocks are full cubes
+// in some registries and empty in others — the name check is the real ban.
+const NOT_STANDABLE = new Set([
+  "air",
+  "cave_air",
+  "void_air",
+  "lava",
+  "water",
+  "flowing_lava",
+  "flowing_water",
+  "fire",
+  "soul_fire",
+  "magma_block",
+]);
+
+const HOT_FEET = new Set(["lava", "flowing_lava", "fire", "soul_fire", "magma_block", "water", "flowing_water"]);
+
+// Step-up block spend order for the shallow-seep hop — blast-firm so a
+// ghast fireball can't pop the footing. cobbled_deepslate > basalt >
+// blackstone (the witherScreen order; nether-fortress's BLAST_FIRM isn't
+// exported, so the list is duplicated here).
+const BLAST_FIRM = ["cobbled_deepslate", "basalt", "blackstone"];
+
+export function floorIsStandable(blockBelow) {
+  if (!blockBelow || blockBelow.boundingBox !== "block") return false;
+  return !NOT_STANDABLE.has(blockBelow.name);
+}
+
+function isNetherDimension(bot) {
+  return /the_nether/i.test(String(bot?.game?.dimension || ""));
+}
+
+// Bridge stock order: blast-proof deepslate first, cobblestone next,
+// netherrack last — unshifted weakest-first so the final list reads
+// deepslate > cobble > netherrack. A nether scaffold that prefers dirt
+// melts under the first ghast fireball; running dry mid-lake is fatal.
+function preferDeepslate(movements, bot) {
+  const list = movements?.scafoldingBlocks;
+  if (!Array.isArray(list)) return;
+  for (const name of ["netherrack", "cobblestone", "cobbled_deepslate"]) {
+    const id = bot?.registry?.itemsByName?.[name]?.id;
+    if (id == null) continue;
+    const at = list.indexOf(id);
+    if (at > 0) list.splice(at, 1);
+    if (at !== 0) list.unshift(id);
+  }
+}
+
+function applyNetherCosts(movements) {
+  if (!movements) return;
+  movements.lavaCost = 10000;
+  movements.liquidCost = 10000;
+  movements.canDig = true;
+  // 2, not 3: a legal 3-block drop is a rim hop the pathfinder takes over
+  // the lava sea, and parkour/sprint legs skip the floor scan entirely.
+  movements.allowParkour = false;
+  movements.allowSprinting = false;
+  if ("maxDropDown" in movements) movements.maxDropDown = 2;
+}
+
+export function tuneNetherMovements(bot) {
+  if (!isNetherDimension(bot)) return false;
+  const movements = bot?.pathfinder?.movements;
+  if (movements) {
+    applyNetherCosts(movements);
+    const avoid = movements.blocksToAvoid;
+    const byName = bot.registry?.blocksByName;
+    if (avoid && typeof avoid.add === "function" && byName) {
+      for (const name of ["lava", "magma_block"]) {
+        const id = byName[name]?.id;
+        if (id != null) avoid.add(id);
+      }
+    }
+    preferDeepslate(movements, bot);
+  }
+  applyNetherCosts(bot?.collectBlock?.movements);
+  return true;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+function jsonIncludes(value, needle) {
+  if (value == null) return false;
+  try {
+    if (typeof value[Symbol.iterator] === "function" && typeof value.entries === "function" && !Array.isArray(value)) {
+      for (const entry of value.entries()) {
+        if (jsonIncludes(entry[0], needle) || jsonIncludes(entry[1], needle)) return true;
+      }
+      return false;
+    }
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return typeof text === "string" && text.includes(needle);
+  } catch {
+    return false;
+  }
+}
+
+function carriedItems(bot) {
+  const seen = new Set();
+  const out = [];
+  const push = (item) => {
+    if (!item || seen.has(item)) return;
+    seen.add(item);
+    out.push(item);
+  };
+  try {
+    for (const item of bot?.inventory?.items?.() || []) push(item);
+  } catch {
+    /* inventory mid-swap */
+  }
+  const slots = bot?.inventory?.slots;
+  if (Array.isArray(slots)) {
+    for (const item of slots) push(item);
+  }
+  return out;
+}
+
+function findFireResPotion(bot) {
+  for (const item of carriedItems(bot)) {
+    if (item?.name !== "potion") continue;
+    if (jsonIncludes(item.nbt, "fire_resistance") || jsonIncludes(item.components, "fire_resistance") || jsonIncludes(item.componentMap, "fire_resistance")) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function findCooked(bot) {
+  const items = carriedItems(bot);
+  return items.find((item) => item?.name === "cooked_porkchop") || items.find((item) => typeof item?.name === "string" && item.name.startsWith("cooked_")) || null;
+}
+
+function holdingWater(bot) {
+  return /water/i.test(String(bot?.heldItem?.name || ""));
+}
+
+async function consumeOnce(bot, item, deadline) {
+  const left = () => deadline - Date.now();
+  if (!item || left() < 40) return;
+  bot._eating = true;
+  try {
+    if (typeof bot.equip === "function") {
+      await Promise.race([
+        Promise.resolve(bot.equip(item, "hand")).catch(() => {}),
+        sleep(Math.min(700, left())),
+      ]);
+    }
+    if (holdingWater(bot) || typeof bot.consume !== "function" || left() < 40) return;
+    let timer;
+    let timedOut = false;
+    const cap = Math.min(2800, left());
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, cap);
+    });
+    try {
+      await Promise.race([Promise.resolve(bot.consume()).catch(() => {}), timeout]);
+    } finally {
+      clearTimeout(timer);
+      if (timedOut && !holdingWater(bot)) {
+        try {
+          bot.deactivateItem?.();
+        } catch {
+          /* already idle */
+        }
+      }
+    }
+  } finally {
+    bot._eating = false;
+  }
+}
+
+function isAirName(name) {
+  return name === "air" || name === "cave_air" || name === "void_air";
+}
+
+function solidPlaceAgainst(block) {
+  if (!block || block.boundingBox !== "block") return false;
+  return !NOT_STANDABLE.has(block.name);
+}
+
+function stillInLava(bot) {
+  try {
+    if (!bot?.entity) return false;
+    if (bot.entity.isInLava) return true;
+    const pos = bot.entity.position;
+    if (!pos || typeof bot.blockAt !== "function") return false;
+    const feet = typeof pos.floored === "function" ? pos.floored() : pos;
+    const name = bot.blockAt(feet)?.name;
+    return name === "lava" || name === "flowing_lava";
+  } catch {
+    return false;
+  }
+}
+
+async function bridgeOut(bot, deadline) {
+  if (typeof bot?.placeBlock !== "function" || typeof bot.blockAt !== "function") return;
+  const blockItem = carriedItems(bot).find((item) => item?.name === "cobbled_deepslate") || carriedItems(bot).find((item) => item?.name === "cobblestone");
+  if (!blockItem) return;
+  const pos = bot.entity?.position;
+  const feet = typeof pos?.floored === "function" ? pos.floored() : null;
+  if (!feet) return;
+  if (typeof bot.equip === "function" && Date.now() < deadline) {
+    await Promise.race([
+      Promise.resolve(bot.equip(blockItem, "hand")).catch(() => {}),
+      sleep(Math.min(500, Math.max(40, deadline - Date.now()))),
+    ]);
+  }
+  const held = bot.heldItem?.name || "";
+  if (held && held !== blockItem.name) return;
+  if (holdingWater(bot)) return;
+  // Face-adjacent gaps: four horizontal cells and the one under the feet.
+  const dirs = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+    [0, -1, 0],
+  ];
+  const faces = [
+    [0, -1, 0],
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+    [0, 1, 0],
+  ];
+  let placed = 0;
+  for (const [dx, dy, dz] of dirs) {
+    if (placed >= 4 || Date.now() >= deadline) break;
+    const airPos = feet.offset(dx, dy, dz);
+    const air = bot.blockAt(airPos);
+    if (!air || !isAirName(air.name)) continue;
+    // The new block is the step-up. A solid ceiling here would seal the cell.
+    const above = bot.blockAt(airPos.offset(0, 1, 0));
+    if (above && above.boundingBox === "block") continue;
+    let ref = null;
+    let face = null;
+    for (const [fx, fy, fz] of faces) {
+      const neighbor = bot.blockAt(airPos.offset(fx, fy, fz));
+      if (!solidPlaceAgainst(neighbor)) continue;
+      ref = neighbor;
+      face = new Vec3(-fx, -fy, -fz);
+      break;
+    }
+    if (!ref || !face) continue;
+    placed += 1;
+    try {
+      await Promise.race([
+        Promise.resolve(bot.placeBlock(ref, face)).catch(() => {}),
+        sleep(Math.min(450, Math.max(40, deadline - Date.now()))),
+      ]);
+    } catch {
+      /* next face */
+    }
+  }
+}
+
+function dryCell(bot) {
+  const pos = bot?.entity?.position;
+  const feet = typeof pos?.floored === "function" ? pos.floored() : null;
+  if (!feet || typeof bot.blockAt !== "function") return null;
+  let best = null;
+  let bestD = Infinity;
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dy = -3; dy <= 4; dy++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 > 16 || dist2 >= bestD) continue;
+        const cell = feet.offset(dx, dy, dz);
+        const here = bot.blockAt(cell);
+        const below = bot.blockAt(cell.offset(0, -1, 0));
+        if (!here || !floorIsStandable(below)) continue;
+        if (HOT_FEET.has(here.name) || here.boundingBox === "block") continue;
+        const head = bot.blockAt(cell.offset(0, 1, 0));
+        if (head && head.boundingBox === "block") continue;
+        best = cell;
+        bestD = dist2;
+      }
+    }
+  }
+  return best;
+}
+
+function releaseControls(bot) {
+  try {
+    if (typeof bot?.clearControlStates === "function") {
+      bot.clearControlStates();
+      return;
+    }
+  } catch {
+    /* fall through */
+  }
+  for (const key of ["forward", "back", "left", "right", "jump", "sprint", "sneak"]) {
+    try {
+      bot?.setControlState?.(key, false);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function stepTowardDry(bot, deadline) {
+  if (!stillInLava(bot) || typeof bot.setControlState !== "function") return;
+  let cell = dryCell(bot);
+  if (!cell) return;
+  const aim = () => {
+    const p = bot.entity?.position;
+    if (!p || !cell) return;
+    const dx = cell.x + 0.5 - p.x;
+    const dy = cell.y + 0.1 - (p.y || 0);
+    const dz = cell.z + 0.5 - p.z;
+    const horiz = Math.hypot(dx, dz) || 1;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, horiz);
+    try {
+      if (typeof bot.look === "function") bot.look(yaw, pitch, true);
+      else if (bot.entity) bot.entity.yaw = yaw;
+    } catch {
+      /* aim is best-effort */
+    }
+  };
+  aim();
+  try {
+    bot.setControlState("jump", true);
+    bot.setControlState("forward", true);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < 6; i++) {
+    if (Date.now() >= deadline || !stillInLava(bot)) break;
+    const fresh = dryCell(bot);
+    if (!fresh) break;
+    cell = fresh;
+    aim();
+    await sleep(Math.min(100, Math.max(20, deadline - Date.now())));
+  }
+  releaseControls(bot);
+}
+
+// Shallow-seep hop target (y>=40 — basalt ledges and bridge seeps, not
+// the deep sea): the closest cell within a 2-block radius whose feet sit
+// at botY or botY+1 over a standable floor. A seep on a ledge always has
+// its rim this close; the 4m/16-cell dryCell scan is overkill and slower.
+function nearStandableCell(bot) {
+  const pos = bot?.entity?.position;
+  const feet = typeof pos?.floored === "function" ? pos.floored() : null;
+  if (!feet || typeof bot.blockAt !== "function") return null;
+  let best = null;
+  let bestD = Infinity;
+  for (let dy = 0; dy <= 1; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 > 5 || dist2 >= bestD) continue; // radius 2, plus the +1 hop
+        const cell = feet.offset(dx, dy, dz);
+        const here = bot.blockAt(cell);
+        if (!here || HOT_FEET.has(here.name) || here.boundingBox === "block") continue;
+        const head = bot.blockAt(cell.offset(0, 1, 0));
+        if (head && head.boundingBox === "block") continue;
+        const below = bot.blockAt(cell.offset(0, -1, 0));
+        if (!floorIsStandable(below)) continue;
+        best = cell;
+        bestD = dist2;
+      }
+    }
+  }
+  return best;
+}
+
+// y>=40 shallow-seep escape: the rim is a hop away — jump+forward at the
+// nearest standable cell at this level or one up, put a BLAST_FIRM block
+// under the feet as the step-up while moving, and eat a cooked_porkchop
+// on the way. No rim inside 2m means fall through to the potion+bridge
+// order the deep sea (y<40) still uses unchanged.
+async function shallowLavaHop(bot, deadline) {
+  if (!stillInLava(bot) || typeof bot.setControlState !== "function") return;
+  const cell = nearStandableCell(bot);
+  if (!cell) return;
+  const aim = () => {
+    const p = bot.entity?.position;
+    if (!p) return;
+    const dx = cell.x + 0.5 - p.x;
+    const dy = cell.y + 0.1 - (p.y || 0);
+    const dz = cell.z + 0.5 - p.z;
+    const horiz = Math.hypot(dx, dz) || 1;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(dy, horiz);
+    try {
+      if (typeof bot.look === "function") bot.look(yaw, pitch, true);
+      else if (bot.entity) bot.entity.yaw = yaw;
+    } catch {
+      /* aim is best-effort */
+    }
+  };
+  aim();
+  try {
+    bot.setControlState("jump", true);
+    bot.setControlState("forward", true);
+  } catch {
+    releaseControls(bot);
+    return;
+  }
+  // the step-up: a blast-firm cube under (or at) the feet turns a
+  // waist-deep seep into footing — placed while the hop is already moving
+  try {
+    const item = BLAST_FIRM.map((n) => carriedItems(bot).find((i) => i?.name === n)).find(Boolean);
+    const feet = bot.entity?.position?.floored?.();
+    if (item && feet && Date.now() < deadline - 700) {
+      await Promise.race([
+        Promise.resolve(bot.equip(item, "hand")).catch(() => {}),
+        sleep(Math.min(450, Math.max(40, deadline - Date.now()))),
+      ]);
+      const faces = [
+        [0, -1, 0],
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+        [0, 1, 0],
+      ];
+      for (const dy of [-1, 0]) {
+        if (Date.now() >= deadline - 200) break;
+        const gapPos = feet.offset(0, dy, 0);
+        const gap = bot.blockAt(gapPos);
+        if (gap && gap.boundingBox === "block" && !HOT_FEET.has(gap.name)) continue; // already solid
+        let ref = null;
+        let face = null;
+        for (const [fx, fy, fz] of faces) {
+          const neighbor = bot.blockAt(gapPos.offset(fx, fy, fz));
+          if (!solidPlaceAgainst(neighbor)) continue;
+          ref = neighbor;
+          face = new Vec3(-fx, -fy, -fz);
+          break;
+        }
+        if (!ref || !face) continue;
+        await Promise.race([
+          Promise.resolve(bot.placeBlock(ref, face)).catch(() => {}),
+          sleep(Math.min(400, Math.max(40, deadline - Date.now()))),
+        ]);
+        break;
+      }
+    }
+  } catch {
+    /* footing is best-effort */
+  }
+  const food = findCooked(bot); // cooked_porkchop first
+  if (food) await consumeOnce(bot, food, Math.min(deadline - 500, Date.now() + 1700));
+  for (let i = 0; i < 8; i++) {
+    if (Date.now() >= deadline || !stillInLava(bot)) break;
+    aim();
+    await sleep(Math.min(100, Math.max(20, deadline - Date.now())));
+  }
+  releaseControls(bot);
+}
+
+export async function netherLavaEscape(bot, mcData, log) {
+  void mcData;
+  const deadline = Date.now() + 7800;
+  try {
+    log?.("[lava] nether escape no water");
+  } catch {
+    /* logger is optional */
+  }
+  try {
+    // shallow seep on a ledge/bridge: hop for the rim FIRST — the
+    // potion+bridge order below is still the fallback, and the only
+    // order the deep sea (y<40) gets
+    if (stillInLava(bot) && (bot.entity?.position?.y ?? 0) >= 40) {
+      await shallowLavaHop(bot, Math.min(deadline, Date.now() + 3800));
+    }
+    const potion = findFireResPotion(bot);
+    if (potion) await consumeOnce(bot, potion, Math.min(deadline - 2200, Date.now() + 3200));
+    if ((bot?.health ?? 20) < 16) {
+      const food = findCooked(bot);
+      if (food) await consumeOnce(bot, food, Math.min(deadline - 1400, Date.now() + 3000));
+    }
+    if (stillInLava(bot) && Date.now() < deadline - 800) await bridgeOut(bot, deadline - 700);
+    if (Date.now() < deadline) await stepTowardDry(bot, deadline);
+  } catch {
+    /* escape must return even if a place or bite throws */
+  } finally {
+    releaseControls(bot);
+    if (bot) bot._eating = false;
+  }
+  const stuck = stillInLava(bot);
+  return { ok: !stuck, message: stuck ? "still in lava" : "nether lava escape" };
+}

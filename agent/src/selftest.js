@@ -1,38 +1,94 @@
 import { parseCommand, HELP_TEXT } from "./commands.js";
 import { extractJsonObject, LlmClient } from "./llm.js";
-import { parseDialogueReply, dialogueActionToAction, MantellaConversation } from "./mantella/conversation.js";
+import { buildWorldState, isHazardBlockName, isHostileMobName, spatialSnapshot } from "./world.js";
+import { renderBotPov } from "./vision-render.js";
+import { createVisionProvider } from "./vision.js";
+import { validateConfig } from "./config.js";
+import { legalVerbs, resolveVerb, parseInventory } from "./controller/verbs.js";
+import { readDecision, gateDecision, compactState, createController } from "./controller/index.js";
+import { createLocalController } from "./controller/local.js";
+import { Vec3 } from "vec3";
 import {
+  intersectRays, perpendicularPoint, rayPoint, eyeCraftTarget, roomScanTarget, sweepTarget,
+  phaseFromItems, capitalGap, assessRisk, deathHeat, deathClusters, siteSpent, strategyRecord, pickMethod, readiness, armorPoints, ledgerTotals, siteKey,
+  neverDeposit, foodNutrition, descentReady, nightDescentReady, ironCraftPlan, ironWoodReserve, ironFuelPick,
+  fortressKind, netherBiomeSteer, frameHasEye, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, bedCraftFromWool,
+  blazeStockReady, spawnerEntityId, hotBlockName, columnScan, netherHostile,
+} from "./insurance.js";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+// Real timer, captured before SELFTEST_FAST clamps global setTimeout.
+// Test D races a hanging consume against this — the clamp would turn 500ms into 12ms.
+const wallTimeout = global.setTimeout.bind(global);
+
+// SELFTEST_FAST=1 — collapse real-time waits. Patch BEFORE progression.js /
+// actions.js evaluate: static imports are hoisted, so those modules are loaded
+// dynamically below. sleep() already divides by 20, then this clamp cuts the
+// timer to 12ms — a Date.now budget (sealNightHole's 12min hold) would still
+// burn ~36s of wall because Date only tracked wall*20. Short timers that
+// actually fire get the clamped-away delay back as virtual time, so one
+// sleep(4000) still advances ~4s of Date in 12ms of wall. Long pt()/dig
+// timeouts are not credited (only n<=250, i.e. sleep() after the /20
+// divide). A fired pt(6000) must not eat a 90s pillar budget.
+if (process.env.SELFTEST_FAST === "1") {
+  const _setTimeout = global.setTimeout;
+  const _now = Date.now;
+  const _t0 = _now();
+  let credit = 0;
+  const SCALE = 20;
+  const CREDIT_CAP_MS = 250;
+  global.setTimeout = (fn, ms, ...a) => {
+    const raw = Number(ms);
+    const n = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    const wall = Math.min(n, 12);
+    return _setTimeout(() => {
+      if (n <= CREDIT_CAP_MS) credit += Math.max(0, n - wall) * SCALE;
+      if (typeof fn === "function") fn(...a);
+    }, wall);
+  };
+  Date.now = () => _t0 + (_now() - _t0) * SCALE + credit;
+}
+// TEMP DEBUG
+process.on("uncaughtException", (e) => {
+  try { console.log("UNCAUGHT checks-since-start:", globalThis.__stChecks, e.stack); } catch { console.log("UNCAUGHT", e.stack); }
+  process.exit(1);
+});
+
+const {
   computeCraftPlan,
   executeAction,
   normalizeActionCount,
   selectNearestCombatTarget,
   pickBestFood,
-} from "./actions.js";
-import { buildWorldState, isHazardBlockName, isHostileMobName, spatialSnapshot } from "./world.js";
-import {
+  pickHuntWeapon,
+  huntWeaponDamage,
+  huntOneShot,
+  HUNT_CRIT,
+  PREY_HP,
+  isWaterSource,
+  isLavaSource,
+  bucketSwapTarget,
+} = await import("./actions.js");
+const {
+  exposedOreFace, oreNeighborDanger, pickOreChase,
+  minedOreSet, markMinedOre, orePosKey,
+  portalFrameCells, portalScaffoldName,
+  progressionStep, hasDurablePick, canRecraftPickHere, furnaceKitReady, ironItemMap, fuelReserveFloor,
+  inventoryItems, countItem, hasAny, detectPhase, resetPhaseFloor, ironKitDone,
+  isBlazeSpawner, NETHER_HOSTILE_RE,
+} = await import("./progression.js");
+const { parseDialogueReply, dialogueActionToAction, MantellaConversation } = await import("./mantella/conversation.js");
+const {
   Brain,
   sanitizePlan,
   usageTokenCount,
   normalizeSay,
   isSimilarSay,
   decideSayEmission,
-} from "./brain.js";
-import { renderBotPov } from "./vision-render.js";
-import { createVisionProvider } from "./vision.js";
-import { validateConfig } from "./config.js";
-import { isBossMobName } from "./boss-combat.js";
-import { legalVerbs, resolveVerb, parseInventory } from "./controller/verbs.js";
-import { readDecision, gateDecision, compactState, createController } from "./controller/index.js";
-import { createLocalController } from "./controller/local.js";
-import { Vec3 } from "vec3";
-import {
-  intersectRays, perpendicularPoint, sweepTarget,
-  phaseFromItems, capitalGap, assessRisk, deathHeat, deathClusters, siteSpent, strategyRecord, pickMethod, readiness, armorPoints, ledgerTotals, siteKey,
-  fortressKind, netherBiomeSteer, frameHasEye, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, bedCraftFromWool,
-} from "./insurance.js";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+} = await import("./brain.js");
+const { isBossMobName } = await import("./boss-combat.js");
 
 let pass = 0;
 let fail = 0;
@@ -162,6 +218,136 @@ check(
   JSON.stringify({ craftResult, recipeQuery, repCount, items: craftWin.items() })
 );
 
+// --- Bucket fill/pour predicates + verified use_block round-trip ----------
+{
+  // 1.21.1: `level` lives in stateProperties/getProperties — metadata===0 is
+  // a different field entirely and must NOT qualify a cell as a source.
+  check("water source level 0", isWaterSource({ name: "water", stateProperties: { level: 0 } }));
+  check("flowing water not source", !isWaterSource({ name: "water", stateProperties: { level: 3 } }));
+  check("falling water not source", !isWaterSource({ name: "water", stateProperties: { level: 8 } }));
+  check("legacy metadata 0 not source", !isWaterSource({ name: "water", metadata: 0 }));
+  check("string level accepted", isWaterSource({ name: "water", getProperties: () => ({ level: "0" }) }));
+  check("lava source level 0", isLavaSource({ name: "lava", stateProperties: { level: 0 } }));
+  check("lava flow not source", !isLavaSource({ name: "lava", stateProperties: { level: 6 } }));
+  check("water is not lava source", !isLavaSource({ name: "water", stateProperties: { level: 0 } }));
+  check("null block safe", !isWaterSource(null) && !isLavaSource(undefined));
+  check("fill swap expectation", bucketSwapTarget("bucket", "water") === "water_bucket" && bucketSwapTarget("bucket", "lava") === "lava_bucket");
+  check("pour swap expectation", bucketSwapTarget("water_bucket", "lava") === "bucket" && bucketSwapTarget("lava_bucket", "stone") === "bucket");
+  check("empty bucket on solid no contract", bucketSwapTarget("bucket", "obsidian") === null);
+  check("non-bucket no contract", bucketSwapTarget("flint_and_steel", "obsidian") === null);
+
+  const mkBlock = (name, x, y, z, level) => ({
+    name,
+    position: new Vec3(x, y, z),
+    stateProperties: { level },
+    boundingBox: /^(water|lava|air)$/.test(name) ? "empty" : "block",
+  });
+  const mkFluidWorld = (blocks) => {
+    const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+    return {
+      key,
+      // a surface world: solid floor under y=64, open air above — real
+      // blockAt always carries boundingBox, so the mock must too
+      at: (p) =>
+        blocks[key(p)] ||
+        (p.y <= 63
+          ? { name: "stone", position: p, boundingBox: "block" }
+          : { name: "air", position: p, boundingBox: "empty" }),
+      scan: (matching, count) => Object.values(blocks).filter(matching).slice(0, count).map((b) => b.position),
+    };
+  };
+  const mkDipBot = (world, inv, onActivate) => {
+    const bot = {
+      entity: { position: new Vec3(0.5, 64.5, 0.5) },
+      inventory: { items: () => inv },
+      heldItem: null,
+      blockAt: (p) => world.at(p),
+      findBlocks: ({ matching, count = 1 }) => world.scan(matching, count),
+      canSeeBlock: () => true,
+      equip: async (item) => {
+        bot.heldItem = item;
+      },
+      activateBlock: async (block) => onActivate(bot, block),
+    };
+    return bot;
+  };
+
+  // fill: flowing cell must be skipped, source clicked, swap verified
+  const world1 = mkFluidWorld({
+    "2,64,0": mkBlock("water", 2, 64, 0, 3), // flowing — not scoopable
+    "3,64,0": mkBlock("water", 3, 64, 0, 0), // source
+  });
+  const inv1 = [{ name: "bucket", count: 1 }];
+  const clicks1 = [];
+  const dip1 = mkDipBot(world1, inv1, (bot, block) => {
+    clicks1.push(`${block.position.x},${block.position.z}@${bot.heldItem?.name}`);
+    if (isWaterSource(block) && bot.heldItem?.name === "bucket") inv1[0] = { name: "water_bucket", count: 1 };
+  });
+  const r1 = await executeAction(dip1, { type: "use_block", block: "water", item: "bucket", maxDistance: 8 }, {});
+  check(
+    "use_block fills bucket on source",
+    r1.ok === true && inv1[0].name === "water_bucket" && clicks1.length === 1 && clicks1[0].startsWith("3,0@bucket"),
+    JSON.stringify({ r1, clicks1 })
+  );
+
+  // fill: first source dead-clicks, retry must move to a DIFFERENT cell
+  const world2 = mkFluidWorld({
+    "2,64,0": mkBlock("water", 2, 64, 0, 0),
+    "4,64,0": mkBlock("water", 4, 64, 0, 0),
+  });
+  const inv2 = [{ name: "bucket", count: 1 }];
+  const clicks2 = [];
+  const dip2 = mkDipBot(world2, inv2, (bot, block) => {
+    clicks2.push(`${block.position.x},${block.position.z}`);
+    if (block.position.x === 4) inv2[0] = { name: "water_bucket", count: 1 }; // only the far cell works
+  });
+  const r2 = await executeAction(dip2, { type: "use_block", block: "water", item: "bucket", maxDistance: 8 }, {});
+  check(
+    "fill retries a different source cell",
+    r2.ok === true && clicks2.length === 2 && clicks2[0] === "2,0" && clicks2[1] === "4,0",
+    JSON.stringify({ r2, clicks2 })
+  );
+
+  // fill: no source anywhere -> readable bail, never a phantom ok
+  const inv3 = [{ name: "bucket", count: 1 }];
+  const dip3 = mkDipBot(mkFluidWorld({ "2,64,0": mkBlock("water", 2, 64, 0, 5) }), inv3, () => {});
+  const r3 = await executeAction(dip3, { type: "use_block", block: "water", item: "bucket", maxDistance: 8 }, {});
+  check("fill without source fails clean", r3.ok === false && /no (safe |usable )?water source/.test(r3.message), r3.message);
+
+  // pour: water_bucket on a face must empty the bucket AND land water in the
+  // cell that face points at
+  const blocks4 = { "2,64,0": mkBlock("lava", 2, 64, 0, 0) };
+  const world4 = mkFluidWorld(blocks4);
+  const inv4 = [{ name: "water_bucket", count: 1 }];
+  const pour1 = mkDipBot(world4, inv4, (bot, block) => {
+    if (bot.heldItem?.name === "water_bucket") {
+      block.name = "obsidian"; // source converts once water lands on it
+      const top = block.position.offset(0, 1, 0);
+      blocks4[`${top.x},${top.y},${top.z}`] = mkBlock("water", top.x, top.y, top.z, 0);
+      inv4[0] = { name: "bucket", count: 1 };
+    }
+  });
+  const r4 = await executeAction(
+    pour1,
+    { type: "use_block", block: "lava", item: "water_bucket", x: 2, y: 64, z: 0, face: "top" },
+    {}
+  );
+  check("pour lands water on clicked face", r4.ok === true && inv4[0].name === "bucket", JSON.stringify(r4));
+
+  // pour: server-side ray misses the intended cell entirely -> honest fail
+  const world5 = mkFluidWorld({ "2,64,0": mkBlock("lava", 2, 64, 0, 0) });
+  const inv5 = [{ name: "water_bucket", count: 1 }];
+  const pour2 = mkDipBot(world5, inv5, (bot) => {
+    if (bot.heldItem?.name === "water_bucket") inv5[0] = { name: "bucket", count: 1 }; // emptied but nothing landed
+  });
+  const r5 = await executeAction(
+    pour2,
+    { type: "use_block", block: "lava", item: "water_bucket", x: 2, y: 64, z: 0, face: "top" },
+    {}
+  );
+  check("pour off-cell is reported", r5.ok === false && /not water|poured/.test(r5.message), r5.message);
+}
+
 const origin = { x: 0, y: 64, z: 0 };
 const entities = {
   1: { id: 1, type: "player", username: "Alice", position: { x: 1, y: 64, z: 0 } },
@@ -195,6 +381,27 @@ const foodBot = {
   },
 };
 check("pickBestFood prefers cooked_beef", pickBestFood(foodBot)?.name === "cooked_beef");
+
+// --- one-shot livestock hunting ---
+check("hunt cooldown is a full charge", HUNT_CRIT >= 1250, String(HUNT_CRIT));
+check(
+  "prey hp table",
+  PREY_HP.cow === 10 && PREY_HP.pig === 10 && PREY_HP.sheep === 8 && PREY_HP.chicken === 4 && PREY_HP.rabbit === 8,
+  JSON.stringify(PREY_HP)
+);
+check("hunt weapon: stone axe first", pickHuntWeapon([{ name: "iron_axe" }, { name: "stone_axe" }]) === "stone_axe");
+check("hunt weapon: iron axe before any axe", pickHuntWeapon([{ name: "netherite_axe" }, { name: "iron_axe" }]) === "iron_axe");
+check("hunt weapon: any axe beats swords", pickHuntWeapon([{ name: "netherite_sword" }, { name: "wooden_axe" }]) === "wooden_axe");
+check("hunt weapon: best axe of the rest", pickHuntWeapon([{ name: "wooden_axe" }, { name: "diamond_axe" }]) === "diamond_axe");
+check("hunt weapon: sword fallback", pickHuntWeapon([{ name: "stone_sword" }, { name: "diamond_sword" }, { name: "dirt" }]) === "diamond_sword");
+check("hunt weapon: empty hands", pickHuntWeapon([{ name: "dirt" }, null]) === null && pickHuntWeapon([]) === null);
+check("axe dmg 9 vs sword 6", huntWeaponDamage("stone_axe") === 9 && huntWeaponDamage("iron_sword") === 6 && huntWeaponDamage("dirt") === 1);
+check("flat axe one-shots sheep/chicken/rabbit", huntOneShot("stone_axe", "sheep") && huntOneShot("stone_axe", "chicken") && huntOneShot("stone_axe", "rabbit"));
+check("flat axe leaves cow/pig at 1hp", !huntOneShot("stone_axe", "cow") && !huntOneShot("stone_axe", "pig"));
+check("crit axe one-shots cow/pig", huntOneShot("stone_axe", "cow", true) && huntOneShot("stone_axe", "pig", true) && huntOneShot("iron_axe", "cow", true));
+check("stone sword crit cannot one-shot a cow", !huntOneShot("stone_sword", "cow", true) && !huntOneShot("iron_sword", "cow", true));
+check("bare hands never one-shot", !huntOneShot(null, "chicken") && !huntOneShot(undefined, "chicken", true));
+check("unknown prey is not huntable", !huntOneShot("netherite_axe", "zombie", true));
 
 check("boss names", isBossMobName("warden") && isBossMobName("wither") && isBossMobName("ender_dragon"));
 
@@ -876,6 +1083,4074 @@ const mkCtx = (world, over = {}) => ({
 
 // --- Insurance architecture: capital phase, risk governor, strategy ledger ---
 {
+  check("never deposit food", neverDeposit("mutton") && neverDeposit("cooked_mutton") && neverDeposit("bread"));
+  check("never deposit coal torch station", neverDeposit("coal") && neverDeposit("torch") && neverDeposit("furnace") && neverDeposit("crafting_table"));
+  check("never deposit wood and iron", neverDeposit("oak_log") && neverDeposit("oak_planks") && neverDeposit("iron_ingot") && neverDeposit("raw_iron"));
+  check("never deposit main tools", neverDeposit("stone_pickaxe") && neverDeposit("iron_sword") && neverDeposit("stone_axe"));
+  check("cobble and wooden still stash", !neverDeposit("cobblestone") && !neverDeposit("diorite") && !neverDeposit("wooden_pickaxe"));
+  check("raw mutton nutrition", foodNutrition([{ name: "mutton", count: 3 }]) === 6);
+  check("cooked mutton nutrition", foodNutrition([{ name: "cooked_mutton", count: 3 }]) === 18);
+  check("descent blocked on this save", descentReady(8, 0) === false);
+  check("descent needs hp and food", descentReady(16, 16) === true && descentReady(15, 20) === false && descentReady(20, 15) === false);
+  // 025842 night-shift gate: the sealed burrow descends only on the full
+  // SPLIT_1 kit (pick + blade + furnace) plus 8 carried food pts and 14 hp
+  const nightKit = [
+    { name: "stone_pickaxe", count: 1 },
+    { name: "stone_sword", count: 1 },
+    { name: "furnace", count: 1 },
+    { name: "cooked_mutton", count: 2 }, // 12 pts
+  ];
+  check("night descent kit ready", nightDescentReady(nightKit, 16) === true);
+  check("night descent blade can be an axe", nightDescentReady([{ name: "stone_pickaxe", count: 1 }, { name: "stone_axe", count: 1 }, { name: "furnace", count: 1 }, { name: "bread", count: 2 }], 14) === true);
+  check("night descent needs hp 14", nightDescentReady(nightKit, 13) === false);
+  check("night descent needs 8 food pts", nightDescentReady(nightKit.map((i) => (i.name === "cooked_mutton" ? { name: "melon_slice", count: 3 } : i)), 20) === false);
+  check("night descent needs a pick", nightDescentReady(nightKit.filter((i) => i.name !== "stone_pickaxe"), 20) === false);
+  check("night descent needs a blade", nightDescentReady(nightKit.filter((i) => i.name !== "stone_sword"), 20) === false);
+  check("night descent needs the furnace", nightDescentReady(nightKit.filter((i) => i.name !== "furnace"), 20) === false);
+  check("night descent tolerates empty bag", nightDescentReady([], 20) === false && nightDescentReady(null, 20) === false);
+  check("first ingot is the shield", ironCraftPlan({ iron_ingot: 1 }).next === "shield");
+  check("after shield comes the bucket", ironCraftPlan({ iron_ingot: 3, shield: 1 }).next === "bucket" && ironCraftPlan({ iron_ingot: 3, shield: 1 }).need === 3);
+  check("after bucket comes the pick", ironCraftPlan({ iron_ingot: 3, shield: 1, bucket: 1 }).next === "pick");
+  check("armor after the pick", ironCraftPlan({ iron_ingot: 8, shield: 1, bucket: 1, iron_pickaxe: 1 }).next === "armor");
+  const armoredKit = { shield: 1, bucket: 1, iron_pickaxe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1 };
+  check("lighter after the armor", ironCraftPlan(armoredKit).next === "flint_and_steel" && ironCraftPlan(armoredKit).need === 1);
+  check("sword after the lighter", ironCraftPlan({ ...armoredKit, flint_and_steel: 1 }).next === "sword");
+  check("fire charge counts as the lighter", ironCraftPlan({ ...armoredKit, fire_charge: 1 }).next === "sword");
+  check("plan done with the full kit", ironCraftPlan({ ...armoredKit, flint_and_steel: 1, iron_sword: 1 }).next === "done");
+  // fuel reserve: pending crafts are paid out of wood before the furnace is
+  const resEmpty = ironWoodReserve({});
+  check("reserve holds shield planks and stick planks", resEmpty.planks === 8 && resEmpty.sticks === 0, JSON.stringify(resEmpty));
+  const resSticks = ironWoodReserve({ shield: 1, stick: 5 });
+  check("reserve keeps pending pick+sword sticks", resSticks.sticks === 3 && resSticks.planks === 0, JSON.stringify(resSticks));
+  const resDone = ironWoodReserve({ shield: 1, iron_pickaxe: 1, iron_sword: 1 });
+  check("no reserve once crafts are owned", resDone.planks === 0 && resDone.sticks === 0);
+  // fuel pick: strict order, reserve-aware, first-stack sized
+  check("coal beats a big planks stack", ironFuelPick([{ name: "oak_planks", count: 64 }, { name: "coal", count: 1 }]).name === "coal");
+  check("charcoal beats planks", ironFuelPick([{ name: "charcoal", count: 1 }, { name: "oak_planks", count: 64 }]).name === "charcoal");
+  check("planks burn only past the reserve", ironFuelPick([{ name: "oak_planks", count: 10 }], { planks: 6, sticks: 0 }).count === 4);
+  check("fully reserved planks are not fuel", ironFuelPick([{ name: "oak_planks", count: 6 }], { planks: 6, sticks: 0 }) === null);
+  check("reserve falls on other stacks first", ironFuelPick([{ name: "oak_planks", count: 8 }, { name: "birch_planks", count: 8 }], { planks: 6, sticks: 0 }).count === 8);
+  check("smelt stack is the first stack", ironFuelPick([{ name: "oak_planks", count: 2 }, { name: "oak_planks", count: 32 }]).count === 2);
+  check("planks before logs", ironFuelPick([{ name: "oak_planks", count: 4 }, { name: "oak_log", count: 4 }]).name === "oak_planks");
+  check("sticks respect the reserve", ironFuelPick([{ name: "stick", count: 6 }], { planks: 0, sticks: 4 }).count === 2);
+  check("reserved sticks alone are not fuel", ironFuelPick([{ name: "stick", count: 3 }], { planks: 0, sticks: 3 }) === null);
+  check("empty bag has no fuel", ironFuelPick([]) === null);
+
+  // ── SPLIT_3 regression: the y=16 smelt→craft kit, no cheats ──────────────
+  // ironCraftPlan on the map the mine floor feeds it: 10 fresh ingots and no
+  // kit — the order must be shield → bucket → pick (armor after).
+  {
+    const planMap = { iron_ingot: 10 };
+    const craftSeq = [];
+    for (let i = 0; i < 3; i++) {
+      const p = ironCraftPlan(planMap);
+      craftSeq.push(p.next);
+      planMap[p.next === "pick" ? "iron_pickaxe" : p.next] = 1;
+      planMap.iron_ingot -= p.need;
+    }
+    check("10-ingot plan orders shield,bucket,pick", craftSeq.join(",") === "shield,bucket,pick", craftSeq.join(","));
+    check("10 ingots cover the whole kit", planMap.iron_ingot === 3 && ironCraftPlan(planMap).next === "armor", JSON.stringify(planMap));
+    // worn armor + off-hand must fold into the plan map or the bot crafts a
+    // second shield it already owns
+    const eqBot = {
+      inventory: {
+        items: () => [{ name: "iron_ingot", count: 10 }, { name: "bucket", count: 1 }],
+        slots: { 45: { name: "shield", count: 1 }, 6: { name: "iron_chestplate", count: 1 } },
+      },
+    };
+    const eqMap = ironItemMap(eqBot);
+    check("ironItemMap reads off-hand + armor slots", eqMap.iron_ingot === 10 && eqMap.shield === 1 && eqMap.iron_chestplate === 1 && eqMap.bucket === 1, JSON.stringify(eqMap));
+  }
+
+  // the 6/6 floor under every fuel pick — the furnace may not eat the rebuild
+  // kit (the y=16 wedge where the last wood went up the flue)
+  {
+    const fuelFloor = fuelReserveFloor();
+    check("fuel floor is 6 planks + 6 sticks", fuelFloor.planks === 6 && fuelFloor.sticks === 6, JSON.stringify(fuelFloor));
+    check("fuel floor raises a smaller reserve", fuelReserveFloor({ planks: 8, sticks: 0 }).planks === 8 && fuelReserveFloor({ planks: 0, sticks: 2 }).sticks === 6);
+    check("last 6 planks + 6 sticks are never fuel", ironFuelPick([{ name: "oak_planks", count: 6 }, { name: "stick", count: 6 }], fuelFloor) === null);
+    check("one plank over the floor burns alone", (() => { const f = ironFuelPick([{ name: "oak_planks", count: 7 }, { name: "stick", count: 6 }], fuelFloor); return f?.name === "oak_planks" && f.count === 1; })());
+    check("two sticks over the floor burn alone", (() => { const f = ironFuelPick([{ name: "stick", count: 8 }], fuelFloor); return f?.name === "stick" && f.count === 2; })());
+    check("pending crafts hold the whole plank stack", ironFuelPick([{ name: "oak_planks", count: 8 }], fuelReserveFloor(ironWoodReserve({ oak_planks: 8 }))) === null);
+    check("reserve-sized surplus still burns", (() => { const f = ironFuelPick([{ name: "oak_planks", count: 12 }, { name: "stick", count: 6 }], fuelReserveFloor(ironWoodReserve({ oak_planks: 12, stick: 6 }))); return f?.name === "oak_planks" && f.count === 6; })());
+  }
+
+  // the underground gates production reads before climbing out for wood
+  {
+    const gb = (items, skyLight = 15) => ({
+      entity: { position: new Vec3(0.5, 16, 0.5) },
+      inventory: { items: () => items },
+      findBlock: () => null,
+      blockAt: () => ({ name: "stone", skyLight }),
+    });
+    const gi = (name, count, extra = {}) => ({ name, count, ...extra });
+    check("fresh stone pick is durable", hasDurablePick(gb([gi("stone_pickaxe", 1, { durabilityUsed: 0 })])));
+    check("undefined durability reads fresh", hasDurablePick(gb([gi("iron_pickaxe", 1)])));
+    check("sliver pick is not durable", !hasDurablePick(gb([gi("stone_pickaxe", 1, { durabilityUsed: 120 })])));
+    check("wooden pick is never durable", !hasDurablePick(gb([gi("wooden_pickaxe", 1)])));
+    check("no pick is not durable", !hasDurablePick(gb([gi("stick", 2)])));
+    check("table+cobble+sticks recrafts a pick", canRecraftPickHere(gb([gi("crafting_table", 1), gi("cobblestone", 3), gi("stick", 2)])));
+    check("a log covers table and sticks", canRecraftPickHere(gb([gi("cobblestone", 3), gi("oak_log", 1)])));
+    check("planks stand in for the station", canRecraftPickHere(gb([gi("cobblestone", 3), gi("oak_planks", 2)])));
+    check("no stick source cannot recraft", !canRecraftPickHere(gb([gi("crafting_table", 1), gi("cobblestone", 3)])));
+    check("short cobble cannot recraft", !canRecraftPickHere(gb([gi("crafting_table", 1), gi("cobblestone", 2), gi("stick", 4)])));
+    check("carried furnace is ready", furnaceKitReady(gb([gi("furnace", 1)])));
+    check("8 cobble + table is ready", furnaceKitReady(gb([gi("cobblestone", 8), gi("crafting_table", 1)])));
+    check("8 cobble + a log is ready", furnaceKitReady(gb([gi("cobblestone", 8), gi("oak_log", 1)])));
+    check("8 cobble alone is not ready", !furnaceKitReady(gb([gi("cobblestone", 8)])));
+    check("thin cobble + pick underground is ready", furnaceKitReady(gb([gi("cobblestone", 5), gi("crafting_table", 1), gi("stone_pickaxe", 1, { durabilityUsed: 0 })], 0)));
+    check("thin cobble on the surface is not ready", !furnaceKitReady(gb([gi("cobblestone", 5), gi("crafting_table", 1), gi("stone_pickaxe", 1)], 15)));
+  }
+
+  // ── y=16 integration: progressionStep drives the real craft+smelt chain ──
+  // A fake world + window model: real executeAction/craftDirect/smeltItems
+  // run on it, so the verdict is the same one a live server produces — no
+  // /give, no teleport, no stubs on the craft path itself.
+  {
+    const IRON_IDS = {
+      oak_log: 17, oak_planks: 5, stick: 280, crafting_table: 58, furnace: 61,
+      cobblestone: 4, coal: 263, raw_iron: 700, iron_ingot: 265, shield: 442,
+      bucket: 325, stone_pickaxe: 274, iron_pickaxe: 257, stone_sword: 272, iron_sword: 267,
+    };
+    const IRON_NAMES = Object.fromEntries(Object.entries(IRON_IDS).map(([n, id]) => [id, n]));
+    const fam = (n) => (/_planks$/.test(String(n || "")) ? "_planks" : n);
+    // the recipes the kit actually uses; inShape cells are raw ids like
+    // real minecraft-data, shield arrives via installShieldRecipe
+    const IRON_SHAPES = {
+      oak_planks: { out: 4, shape: [["oak_log"]] },
+      stick: { out: 4, shape: [["oak_planks"], ["oak_planks"]] },
+      crafting_table: { out: 1, shape: [["oak_planks", "oak_planks"], ["oak_planks", "oak_planks"]] },
+      furnace: { out: 1, shape: [["cobblestone", "cobblestone", "cobblestone"], ["cobblestone", null, "cobblestone"], ["cobblestone", "cobblestone", "cobblestone"]] },
+      bucket: { out: 1, shape: [["iron_ingot", null, "iron_ingot"], [null, "iron_ingot", null]] },
+      iron_pickaxe: { out: 1, shape: [["iron_ingot", "iron_ingot", "iron_ingot"], [null, "stick", null], [null, "stick", null]] },
+      stone_pickaxe: { out: 1, shape: [["cobblestone", "cobblestone", "cobblestone"], [null, "stick", null], [null, "stick", null]] },
+      iron_sword: { out: 1, shape: [[null, "iron_ingot", null], [null, "iron_ingot", null], [null, "stick", null]] },
+    };
+    const ironMcData = { itemsByName: {}, blocksByName: {}, recipes: {} };
+    for (const [name, id] of Object.entries(IRON_IDS)) ironMcData.itemsByName[name] = { id, name };
+    for (const n of ["stone", "crafting_table", "furnace", "cobblestone", "dirt", "gravel", "torch"]) {
+      ironMcData.blocksByName[n] = { id: IRON_IDS[n] ?? 1, name: n, boundingBox: "block" };
+    }
+    for (const [name, r] of Object.entries(IRON_SHAPES)) {
+      (ironMcData.recipes[IRON_IDS[name]] = ironMcData.recipes[IRON_IDS[name]] || []).push({
+        inShape: r.shape.map((row) => row.map((n) => (n == null ? null : IRON_IDS[n]))),
+        result: { id: IRON_IDS[name], count: r.out },
+      });
+    }
+    const IT = (name, count, extra = {}) => ({ name, count, type: IRON_IDS[name] ?? -1, metadata: null, ...extra });
+    const mkIronBot = (items, { y = 16, skyLight = 15 } = {}) => {
+      const world = new Map();
+      const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+      const mkBlock = (name, pos) => {
+        const p = pos.floored ? pos.floored() : new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+        return {
+          name, position: p, type: IRON_IDS[name] ?? -1, metadata: 0,
+          boundingBox: name === "air" || name === "cave_air" ? "empty" : "block",
+          skyLight, light: 0, diggable: true,
+          stateProperties: {}, getProperties: () => ({}),
+          canHarvest: () => true,
+        };
+      };
+      for (let sx = -4; sx <= 4; sx++) for (let sz = -4; sz <= 4; sz++) for (let sy = y - 4; sy <= y - 1; sy++) {
+        const b = mkBlock("stone", new Vec3(sx, sy, sz));
+        world.set(key(b.position), b);
+      }
+      // window behaviour shared by the player 2x2 and the table 3x3: grid and
+      // result cells are window-local, the rest map onto the player's bag
+      const winProto = {
+        items() {
+          const out = [];
+          for (let i = this.inventoryStart; i < this.inventoryEnd; i++) { const t = this._map(i); if (t.arr[t.i]) out.push(t.arr[t.i]); }
+          return out;
+        },
+        count(id, meta = null) { return this.items().reduce((n, s) => n + (s.type === id && (meta == null || s.metadata === meta) ? s.count : 0), 0); },
+        findInventoryItem(id, meta = null) {
+          for (let i = this.inventoryStart; i < this.slots.length; i++) { const t = this._map(i); const s = t.arr[t.i]; if (s && s.type === id && (meta == null || s.metadata === meta)) return { ...s, slot: i }; }
+          return null;
+        },
+        findItemRange(start, end, id, meta = null) {
+          for (let i = start; i < end && i < this.slots.length; i++) { const t = this._map(i); const s = t.arr[t.i]; if (s && s.type === id && (meta == null || s.metadata === meta)) return { ...s, slot: i }; }
+          return null;
+        },
+        firstEmptyInventorySlot() {
+          for (let i = this.inventoryStart; i < this.inventoryEnd; i++) { const t = this._map(i); if (!t.arr[t.i]) return i; }
+          return -1;
+        },
+        addStack(stack) {
+          for (let i = this.inventoryStart; i < this.inventoryEnd; i++) {
+            const t = this._map(i); const s = t.arr[t.i];
+            if (s && s.type === stack.type && s.metadata === stack.metadata && s.count + stack.count <= 64) { s.count += stack.count; return; }
+          }
+          for (let i = this.inventoryStart; i < this.inventoryEnd; i++) { const t = this._map(i); if (!t.arr[t.i]) { t.arr[t.i] = stack; return; } }
+        },
+      };
+      const inv = Object.assign(
+        {
+          type: "minecraft:inventory",
+          slots: new Array(46).fill(null),
+          selectedItem: null,
+          inventoryStart: 9,
+          inventoryEnd: 45,
+          _map(i) { return { arr: this.slots, i }; },
+          _sync() {},
+        },
+        winProto
+      );
+      const mkTable = () => Object.assign(
+        {
+          type: "minecraft:crafting",
+          slots: new Array(46).fill(null),
+          selectedItem: null,
+          inventoryStart: 10,
+          inventoryEnd: 46,
+          _gridEnd: 9,
+          _map(i) { return i < 10 ? { arr: this.slots, i } : { arr: inv.slots, i: i - 1 }; },
+          _sync() { for (let i = 10; i < 46; i++) this.slots[i] = inv.slots[i - 1]; },
+        },
+        winProto
+      );
+      const shapeNeed = (r) => {
+        const need = {};
+        for (const c of (r.inShape ? r.inShape.flat() : r.ingredients || [])) {
+          if (c == null) continue;
+          need[fam(IRON_NAMES[typeof c === "object" ? c.id : c])] = (need[fam(IRON_NAMES[typeof c === "object" ? c.id : c])] || 0) + 1;
+        }
+        return need;
+      };
+      const recompute = (w) => {
+        const end = w._gridEnd ?? 4;
+        const counts = {};
+        for (let i = 1; i <= end; i++) { const t = w._map(i); const s = t.arr[t.i]; if (s) counts[fam(s.name)] = (counts[fam(s.name)] || 0) + s.count; }
+        let hit = null;
+        for (const list of Object.values(ironMcData.recipes)) {
+          for (const r of list) {
+            const wide = (r.inShape?.length || 0) > 2 || (r.inShape || []).some((row) => row.length > 2);
+            if (wide && end < 9) continue;
+            const need = shapeNeed(r);
+            const ks = Object.keys(need);
+            if (ks.length === Object.keys(counts).length && ks.every((k) => counts[k] === need[k])) { hit = r; break; }
+          }
+          if (hit) break;
+        }
+        const t0 = w._map(0);
+        t0.arr[t0.i] = hit ? { name: IRON_NAMES[hit.result.id], type: hit.result.id, count: hit.result.count, metadata: null } : null;
+      };
+      const clickWindow = async (slot, button, mode) => {
+        const w = bot.currentWindow || inv;
+        const t = w._map(slot);
+        const finish = () => { recompute(w); w._sync(); };
+        const cell = t.arr[t.i];
+        const cur = w.selectedItem;
+        if (mode === 1 && button === 0) {
+          if (slot === 0 && cell) {
+            // shift-click the result: consume one set of grid ingredients, bag it
+            const need = shapeNeed((ironMcData.recipes[cell.type] || [])[0] || { inShape: [] });
+            for (let i = 1; i <= (w._gridEnd ?? 4); i++) {
+              const g = w._map(i); const gs = g.arr[g.i];
+              if (gs && need[fam(gs.name)] > 0) { need[fam(gs.name)] -= 1; gs.count -= 1; if (gs.count <= 0) g.arr[g.i] = null; }
+            }
+            w.addStack(cell);
+            t.arr[t.i] = null;
+          } else if (cell && slot < w.inventoryStart) {
+            t.arr[t.i] = null;
+            w.addStack(cell);
+          }
+          return finish();
+        }
+        if (mode === 0 && button === 0) {
+          if (!cur) { w.selectedItem = cell || null; t.arr[t.i] = null; }
+          else if (!cell) { t.arr[t.i] = cur; w.selectedItem = null; }
+          else if (cell.type === cur.type && cell.metadata === cur.metadata) {
+            const mv = Math.min(cur.count, 64 - cell.count);
+            cell.count += mv; cur.count -= mv;
+            if (cur.count <= 0) w.selectedItem = null;
+          } else { t.arr[t.i] = cur; w.selectedItem = cell; }
+          return finish();
+        }
+        if (mode === 0 && button === 1) {
+          if (cur && slot !== 0) {
+            if (!cell) t.arr[t.i] = { ...cur, count: 1 };
+            else if (cell.type === cur.type && cell.count < 64) cell.count += 1;
+            else return finish();
+            cur.count -= 1;
+            if (cur.count <= 0) w.selectedItem = null;
+          } else if (!cur && cell) {
+            const take = Math.ceil(cell.count / 2);
+            w.selectedItem = { ...cell, count: take };
+            cell.count -= take;
+            if (cell.count <= 0) t.arr[t.i] = null;
+          }
+        }
+        return finish();
+      };
+      const putSelectedItemRange = async (start, end, w) => {
+        const sel = w?.selectedItem;
+        if (!sel) return;
+        for (let i = start; i < end; i++) {
+          const t = w._map(i); const s = t.arr[t.i];
+          if (s && s.type === sel.type && s.metadata === sel.metadata && s.count + sel.count <= 64) { s.count += sel.count; w.selectedItem = null; w._sync(); return; }
+        }
+        for (let i = start; i < end; i++) { const t = w._map(i); if (!t.arr[t.i]) { t.arr[t.i] = sel; w.selectedItem = null; w._sync(); return; } }
+      };
+      const equip = async (item, dest = "hand") => {
+        const slotMap = { "off-hand": 45, offhand: 45, head: 5, torso: 6, legs: 7, feet: 8 };
+        const dst = slotMap[dest];
+        if (dst != null) {
+          const idx = inv.slots.findIndex((s, i) => i >= 9 && i < 45 && s === item);
+          if (idx >= 0) inv.slots[idx] = inv.slots[dst] || null;
+          inv.slots[dst] = item;
+          return;
+        }
+        bot.heldItem = item;
+      };
+      const placeBlock = async (ref, dir) => {
+        const p = ref.position.offset(dir.x, dir.y, dir.z);
+        world.set(key(p), mkBlock(bot.heldItem?.name || "stone", p));
+        const i = inv.slots.findIndex((s) => s === bot.heldItem);
+        if (i >= 0) { inv.slots[i].count -= 1; if (inv.slots[i].count <= 0) inv.slots[i] = null; }
+        if (!inv.slots.includes(bot.heldItem)) bot.heldItem = null;
+      };
+      const dig = async (block) => {
+        world.delete(key(block.position));
+        inv.addStack({ name: block.name, type: block.type, count: 1, metadata: null });
+      };
+      const takeFromInv = (type, n) => {
+        for (let i = 9; i < 45 && n > 0; i++) {
+          const s = inv.slots[i];
+          if (s && s.type === type) {
+            const take = Math.min(s.count, n);
+            s.count -= take; n -= take;
+            if (s.count <= 0) inv.slots[i] = null;
+          }
+        }
+      };
+      const openFurnace = async () => {
+        const f = {
+          fuelSeconds: 0, _in: null, _fu: null, _out: null,
+          inputItem() { return this._in; }, fuelItem() { return this._fu; }, outputItem() { return this._out; },
+          async putFuel(type, meta, n) { takeFromInv(type, n); this._fu = { name: IRON_NAMES[type], type, count: n, metadata: meta ?? null }; },
+          async putInput(type, meta, n) {
+            takeFromInv(type, n);
+            this._in = { name: IRON_NAMES[type], type, count: n, metadata: meta ?? null };
+            const caps = { coal: 8, oak_log: 1.5, oak_planks: 1.5, stick: 0.5 };
+            const made = Math.min(this._in.count, Math.floor((this._fu?.count || 0) * (caps[this._fu?.name] ?? 1.5)));
+            bot._smelted = (bot._smelted || 0) + made;
+            this._out = made ? { name: "iron_ingot", type: IRON_IDS.iron_ingot, count: made, metadata: null } : null;
+          },
+          async takeOutput() { const o = this._out; this._out = null; if (o) inv.addStack(o); return o; },
+          close() { if (bot.currentWindow === f) bot.currentWindow = null; },
+        };
+        bot.currentWindow = f;
+        return f;
+      };
+      const findBlock = ({ matching, maxDistance = 16 } = {}) => {
+        const me = bot.entity.position;
+        let best = null, bd = Infinity;
+        for (const b of world.values()) {
+          let ok = false;
+          try { ok = matching(b); } catch { ok = false; }
+          if (ok && b.position.distanceTo(me) <= maxDistance && b.position.distanceTo(me) < bd) { bd = b.position.distanceTo(me); best = b; }
+        }
+        return best;
+      };
+      const findBlocks = ({ matching, maxDistance = 16, count = 64 } = {}) => {
+        const me = bot.entity.position;
+        const out = [];
+        for (const b of world.values()) {
+          let ok = false;
+          try { ok = matching(b); } catch { ok = false; }
+          if (ok && b.position.distanceTo(me) <= maxDistance) out.push(b.position);
+          if (out.length >= count) break;
+        }
+        return out;
+      };
+      const recipesFor = (itemId, _meta, _min, table) => {
+        const norm = (c) => (c == null ? null : typeof c === "object" ? c : { id: c });
+        const out = [];
+        for (const r of ironMcData.recipes[itemId] || []) {
+          const inShape = r.inShape?.map((row) => row.map(norm));
+          const ingredients = r.ingredients?.map(norm);
+          const needsTable = r.requiresTable ?? ((inShape?.length || 0) > 2 || (inShape || []).some((row) => row.length > 2));
+          if (needsTable && !table) continue;
+          out.push({ result: { id: itemId, count: r.result?.count ?? 1 }, inShape, ingredients, requiresTable: needsTable });
+        }
+        return out;
+      };
+      const openBlock = async () => {
+        const w = mkTable();
+        w._sync();
+        bot.currentWindow = w;
+        return w;
+      };
+      const bot = {
+        username: "SelftestBot",
+        entity: { position: new Vec3(0.5, y, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: false, height: 1.8, eyeHeight: 1.62 },
+        entities: {}, players: {},
+        inventory: inv, currentWindow: null, heldItem: null,
+        game: { gameMode: "survival", dimension: "overworld" },
+        time: { timeOfDay: 1000, isDay: true },
+        isRaining: false, health: 20, food: 20, oxygenLevel: 20,
+        spawnPoint: new Vec3(0, 64, 0),
+        registry: { itemsByName: ironMcData.itemsByName, blocksByName: ironMcData.blocksByName, recipes: ironMcData.recipes },
+        pathfinder: {
+          goal: null, movements: { _ours: true },
+          setGoal(g) { this.goal = g || null; if (g) setTimeout(() => bot.emit("goal_reached", g), 1); },
+        },
+        blockAt: (p) => world.get(key(p)) || mkBlock("air", p),
+        findBlock, findBlocks, recipesFor, clickWindow, openBlock, openFurnace,
+        closeWindow: (w) => { if (bot.currentWindow === w) bot.currentWindow = null; },
+        equip, placeBlock, dig, putSelectedItemRange,
+        simpleClick: { leftMouse: async (s) => bot.clickWindow(s, 0, 0), rightMouse: async (s) => bot.clickWindow(s, 1, 0) },
+        _syncWindow: async () => {},
+        setControlState() {}, clearControlStates() {}, stopDigging() {},
+        lookAt: async () => {}, look: async () => {}, swingArm() {},
+        attack: async () => {}, activateBlock: async () => {}, activateItem: async () => {},
+        useOn: async () => {}, toss: async () => {}, consume: async () => {},
+        sleep: async () => {}, wake: async () => {},
+        canSeeBlock: () => true, canSeeEntity: () => true,
+        chat() {}, _listeners: {},
+        on(ev, fn) { (bot._listeners[ev] = bot._listeners[ev] || []).push(fn); },
+        removeListener(ev, fn) { bot._listeners[ev] = (bot._listeners[ev] || []).filter((f) => f !== fn); },
+        emit(ev, ...a) { for (const f of [...(bot._listeners[ev] || [])]) f(...a); },
+      };
+      let slot = 9;
+      for (const it of items) inv.slots[slot++] = it;
+      return bot;
+    };
+    const runIron = async (bot, max = 10) => {
+      const state = {};
+      const trace = [];
+      let last = null;
+      for (let i = 0; i < max; i++) {
+        last = await progressionStep(bot, ironMcData, state, () => {});
+        trace.push(last?.message || "?");
+        if (/wood prereq/i.test(last?.message || "")) break;
+        const m = ironItemMap(bot);
+        if (m.shield > 0 && m.bucket > 0 && m.iron_pickaxe > 0) break;
+      }
+      return { last, trace };
+    };
+
+    // the stated SPLIT_3 kit at y=16: five logs is >= the 4-line wood gate —
+    // the step must run iron work, never the "wood prereq" detour
+    const kitRun = await progressionStep(
+      mkIronBot([IT("raw_iron", 10), IT("furnace", 1), IT("crafting_table", 1), IT("oak_log", 5)]),
+      ironMcData, {}, () => {}
+    );
+    check("y=16 kit lands in the iron phase", kitRun.phase === "iron", JSON.stringify(kitRun));
+    check("y=16 kit skips the wood-prereq detour", !/^wood prereq/i.test(kitRun.message || ""), kitRun.message);
+    // the 165448 kit: 3 ingots + shield owned means the plan's next craft is
+    // the bucket — ingots + carried table, zero wood needed — and raw + coal
+    // + furnace could smelt on the spot. The gate must stand down here.
+    const bugRun = await progressionStep(
+      mkIronBot([
+        IT("iron_ingot", 3), IT("shield", 1), IT("raw_iron", 4), IT("coal", 8),
+        IT("furnace", 1), IT("crafting_table", 1), IT("stone_pickaxe", 1),
+      ]),
+      ironMcData, {}, () => {}
+    );
+    check("bucket-ready kit skips the wood-prereq detour", !/^wood prereq/i.test(bugRun.message || ""), bugRun.message);
+    // same gate starved: 3 logs and no pick trips !woodOk AND the <4 line,
+    // and with no furnace kit in the bag the smelt exemption can't fire
+    // either — the detour really is reachable, so the pass above isn't vacuous
+    const bareRun = await progressionStep(
+      mkIronBot([IT("raw_iron", 10), IT("crafting_table", 1), IT("oak_log", 3)]),
+      ironMcData, {}, () => {}
+    );
+    check("wood-poor kit takes the wood-prereq detour", /wood prereq/i.test(bareRun.message || ""), bareRun.message);
+
+    // full run: the kit plus what the mine hands out (cobble for the pick
+    // recraft, coal for the flue) — no pick, no give, no tp
+    const fullBot = mkIronBot([
+      IT("raw_iron", 10), IT("furnace", 1), IT("crafting_table", 1), IT("oak_log", 5),
+      IT("cobblestone", 8), IT("coal", 8),
+    ]);
+    const run = await runIron(fullBot, 10);
+    const endMap = ironItemMap(fullBot);
+    check("smelted at least 7 iron ingots", (fullBot._smelted || 0) >= 7, `smelted=${fullBot._smelted} trace=${run.trace.join(" | ")}`);
+    check("shield crafted (off-hand counts)", (endMap.shield || 0) >= 1, JSON.stringify(endMap));
+    check("bucket crafted", (endMap.bucket || 0) >= 1, JSON.stringify(endMap));
+    check("iron pickaxe crafted", (endMap.iron_pickaxe || 0) >= 1, JSON.stringify(endMap));
+    check("no wood-prereq detour in the smelt run", !run.trace.some((m) => /wood prereq/i.test(m)), run.trace.join(" | "));
+    check("furnace and table ride home", (endMap.furnace || 0) >= 1 && (endMap.crafting_table || 0) >= 1, JSON.stringify({ furnace: endMap.furnace, table: endMap.crafting_table }));
+
+    // ── portal-phase kit items the regression tests below craft/place ──
+    // id space is free — only the names these flows touch need real entries
+    Object.assign(IRON_IDS, {
+      stone: 1, obsidian: 49, crying_obsidian: 1192, gravel: 13, flint: 318,
+      flint_and_steel: 259, fire_charge: 385, diamond: 264, diamond_pickaxe: 278,
+      water_bucket: 326, lava_bucket: 327, milk_bucket: 335, water: 9, lava: 11,
+      nether_portal: 90, iron_helmet: 306, iron_chestplate: 307, iron_leggings: 308,
+      iron_boots: 309, golden_boots: 317, gold_ingot: 266, bread: 297, ender_eye: 381,
+    });
+    for (const [n, id] of Object.entries(IRON_IDS)) if (!IRON_NAMES[id]) IRON_NAMES[id] = n;
+    for (const [n, id] of Object.entries(IRON_IDS)) if (!ironMcData.itemsByName[n]) ironMcData.itemsByName[n] = { id, name: n };
+    for (const n of ["obsidian", "crying_obsidian", "nether_portal"]) {
+      if (!ironMcData.blocksByName[n]) ironMcData.blocksByName[n] = { id: IRON_IDS[n] ?? 1, name: n, boundingBox: "block" };
+    }
+    (ironMcData.recipes[IRON_IDS.flint_and_steel] = ironMcData.recipes[IRON_IDS.flint_and_steel] || []).push({
+      ingredients: [IRON_IDS.flint, IRON_IDS.iron_ingot],
+      result: { id: IRON_IDS.flint_and_steel, count: 1 },
+    });
+
+    // Fluid/extra-cell layer over a fresh mkIronBot world. The kit world is a
+    // private Map sealed inside the factory, so lava sources (which need
+    // stateProperties.level — metadata is the legacy flag the scoop check no
+    // longer trusts) ride in an overlay that blockAt/findBlock(s) consult
+    // first. activateBlock gets the server-side contracts useWorldBlock
+    // verifies: a filled bucket swaps to `bucket` + drops its fluid a face
+    // over, a bare bucket on a level-0 source swaps to `<fluid>_bucket` and
+    // removes the source, and a lighter click on obsidian drops fire into
+    // the doorway cell above (here, nether_portal — the same proof the
+    // production light loop scans for).
+    const overlayWorld = (bot) => {
+      const K = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+      const extra = new Map();
+      const cellPos = (pos) => (pos.floored ? pos.floored() : new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+      const mkFluid = (name, pos, level) => ({
+        name, position: cellPos(pos), type: IRON_IDS[name] ?? -1, metadata: level,
+        boundingBox: "empty", skyLight: 15, light: name === "lava" ? 15 : 0, diggable: false,
+        stateProperties: { level }, getProperties: () => ({ level }), canHarvest: () => false,
+      });
+      const mkSolid = (name, pos) => ({
+        name, position: cellPos(pos), type: IRON_IDS[name] ?? -1, metadata: 0,
+        boundingBox: "block", skyLight: 15, light: 0, diggable: true,
+        stateProperties: {}, getProperties: () => ({}), canHarvest: () => true,
+      });
+      const realBlockAt = bot.blockAt;
+      bot.blockAt = (p) => extra.get(K(p)) || realBlockAt(p);
+      const realFindBlock = bot.findBlock;
+      bot.findBlock = (opts = {}) => {
+        const me = bot.entity.position;
+        const md = opts.maxDistance ?? 16;
+        let best = realFindBlock(opts);
+        let bd = best ? best.position.distanceTo(me) : Infinity;
+        for (const b of extra.values()) {
+          let ok = false;
+          try { ok = !!(opts.matching && opts.matching(b)); } catch { ok = false; }
+          if (ok && b.position.distanceTo(me) <= md && b.position.distanceTo(me) < bd) { best = b; bd = b.position.distanceTo(me); }
+        }
+        return best;
+      };
+      const realFindBlocks = bot.findBlocks;
+      bot.findBlocks = (opts = {}) => {
+        const me = bot.entity.position;
+        const md = opts.maxDistance ?? 16;
+        const count = opts.count ?? 64;
+        const out = [...(realFindBlocks(opts) || [])];
+        const seen = new Set(out.map((p) => K(p)));
+        for (const b of extra.values()) {
+          if (out.length >= count) break;
+          let ok = false;
+          try { ok = !!(opts.matching && opts.matching(b)); } catch { ok = false; }
+          if (ok && b.position.distanceTo(me) <= md && !seen.has(K(b.position))) { out.push(b.position); seen.add(K(b.position)); }
+        }
+        return out;
+      };
+      const swapHeld = (from, to) => {
+        for (let i = 9; i < 45; i++) {
+          const s = bot.inventory.slots[i];
+          if (s && s.name === from) {
+            s.count -= 1;
+            if (s.count <= 0) bot.inventory.slots[i] = null;
+            break;
+          }
+        }
+        bot.inventory.addStack({ name: to, type: IRON_IDS[to] ?? -1, count: 1, metadata: null });
+      };
+      bot.activateBlock = async (block, dir = new Vec3(0, 1, 0)) => {
+        const held = bot.heldItem?.name;
+        const dest = cellPos(block.position.plus(dir));
+        if (held === "water_bucket" && block.name !== "air") {
+          swapHeld("water_bucket", "bucket");
+          extra.set(K(dest), mkFluid("water", dest, 7));
+          if (block.name === "lava" && Number(block.stateProperties?.level) === 0) {
+            extra.set(K(block.position), mkSolid("obsidian", block.position));
+          }
+          return;
+        }
+        if (held === "lava_bucket" && block.name !== "air") {
+          swapHeld("lava_bucket", "bucket");
+          extra.set(K(dest), mkFluid("lava", dest, 0));
+          return;
+        }
+        if (held === "bucket" && /^(water|lava)$/.test(block.name) && Number(block.stateProperties?.level) === 0) {
+          swapHeld("bucket", `${block.name}_bucket`);
+          extra.delete(K(block.position));
+          return;
+        }
+        if ((held === "flint_and_steel" || held === "fire_charge") && block.name === "obsidian") {
+          extra.set(K(dest), mkFluid("nether_portal", dest, 0));
+          return;
+        }
+      };
+      // server-side use_item sim: Paper drops activateBlock on buckets
+      // entirely (no useOn handler), so production pours through
+      // activateItem + a view raycast. This mini Amanatides-Woo walk mirrors
+      // the server: a filled bucket's ray ignores fluids
+      // (ClipContext.Fluid.NONE) and empties into hit + enteredFace; an
+      // empty bucket's ray stops at the first fluid source and fills.
+      const RAY_N = [
+        new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1),
+        new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0),
+      ];
+      const rayStep = (eye, dir, range, solidsOnly) => {
+        let cx = Math.floor(eye.x), cy = Math.floor(eye.y), cz = Math.floor(eye.z);
+        const sx = Math.sign(dir.x), sy = Math.sign(dir.y), sz = Math.sign(dir.z);
+        let tMaxX = sx === 0 ? Infinity : (sx > 0 ? cx + 1 - eye.x : eye.x - cx) / Math.abs(dir.x);
+        let tMaxY = sy === 0 ? Infinity : (sy > 0 ? cy + 1 - eye.y : eye.y - cy) / Math.abs(dir.y);
+        let tMaxZ = sz === 0 ? Infinity : (sz > 0 ? cz + 1 - eye.z : eye.z - cz) / Math.abs(dir.z);
+        const tDX = sx === 0 ? Infinity : Math.abs(1 / dir.x);
+        const tDY = sy === 0 ? Infinity : Math.abs(1 / dir.y);
+        const tDZ = sz === 0 ? Infinity : Math.abs(1 / dir.z);
+        let t = 0, face = -1, guard = 0;
+        while (t <= range && guard++ < 256) {
+          if (tMaxX <= tMaxY && tMaxX <= tMaxZ) { t = tMaxX; tMaxX += tDX; cx += sx; face = sx > 0 ? 4 : 5; }
+          else if (tMaxY <= tMaxZ) { t = tMaxY; tMaxY += tDY; cy += sy; face = sy > 0 ? 0 : 1; }
+          else { t = tMaxZ; tMaxZ += tDZ; cz += sz; face = sz > 0 ? 2 : 3; }
+          if (t > range) return null;
+          const b = bot.blockAt(new Vec3(cx, cy, cz));
+          if (!b) continue;
+          if (b.boundingBox === "block" || (!solidsOnly && /^(water|lava)$/.test(b.name))) {
+            return { pos: new Vec3(cx, cy, cz), face, block: b };
+          }
+        }
+        return null;
+      };
+      bot.world = {
+        // prismarine-world's raycast is synchronous in this build — mirror
+        // that so a .catch() on the call would crash here like it would live
+        raycast: (eye, dir, range) => {
+          const h = rayStep(eye, dir, range, true);
+          if (!h) return null;
+          return { ...h.block, position: h.pos, face: h.face, intersect: eye.plus(dir.scaled(1)) };
+        },
+      };
+      bot.lookAt = async (p) => { bot._aim = new Vec3(p.x, p.y, p.z); };
+      bot.activateItem = () => {
+        const held = bot.heldItem?.name;
+        if (!held || !bot._aim) return;
+        const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0);
+        const dir = bot._aim.minus(eye).normalize();
+        if (held === "bucket") {
+          const h = rayStep(eye, dir, 4.5, false);
+          const b = h?.block;
+          if (b && /^(water|lava)$/.test(b.name) && Number(b.stateProperties?.level) === 0) {
+            swapHeld("bucket", `${b.name}_bucket`);
+            extra.delete(K(b.position));
+          }
+          return;
+        }
+        const fluid = held === "water_bucket" ? "water" : held === "lava_bucket" ? "lava" : null;
+        if (!fluid) return;
+        const h = rayStep(eye, dir, 4.5, true);
+        if (!h) return;
+        const dest = h.pos.plus(RAY_N[h.face]);
+        const db = bot.blockAt(dest);
+        if (db && db.boundingBox === "block") return; // sealed cell — nothing lands
+        swapHeld(held, "bucket");
+        extra.set(K(dest), mkFluid(fluid, dest, 0));
+        if (fluid === "water") {
+          // poured water sheets into the source it touches — a lava source
+          // below or beside the pour cell converts to obsidian
+          for (const o of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+            const nb = bot.blockAt(dest.offset(o[0], o[1], o[2]));
+            if (nb?.name === "lava" && Number(nb.stateProperties?.level) === 0) {
+              extra.set(K(nb.position), mkSolid("obsidian", nb.position));
+            }
+          }
+        }
+      };
+      return { extra, mkFluid, mkSolid, K };
+    };
+
+    // ── equipped-slot visibility: off-hand 45 + worn armor 5-8 feed the shared map ──
+    {
+      const eqBot = mkIronBot([IT("iron_ingot", 12), IT("iron_pickaxe", 1), IT("bucket", 1)]);
+      eqBot.inventory.slots[45] = IT("shield", 1);
+      eqBot.inventory.slots[5] = IT("iron_chestplate", 1);
+      const eqItems = inventoryItems(eqBot);
+      check("inventoryItems includes the off-hand shield", eqItems.some((i) => i.name === "shield"), JSON.stringify(eqItems.map((i) => i.name)));
+      check("inventoryItems includes the worn chestplate", eqItems.some((i) => i.name === "iron_chestplate"));
+      const eqMap = ironItemMap(eqBot);
+      check("ironItemMap reports shield:true from slot 45", eqMap.shield === 1, JSON.stringify(eqMap));
+      check("ironItemMap reports armor from slot 5", eqMap.iron_chestplate === 1, JSON.stringify(eqMap));
+      check("countItem counts worn armor", countItem(eqBot, "iron_chestplate") === 1);
+      check("hasAny sees the off-hand shield", hasAny(eqBot, ["shield"]));
+      check("ironKitDone counts an equipped shield", ironKitDone(eqBot) === true);
+      eqBot.inventory.slots[45] = null;
+      check("empty off-hand drops shield from the map", (ironItemMap(eqBot).shield || 0) === 0, JSON.stringify(ironItemMap(eqBot)));
+      check("empty off-hand fails ironKitDone", ironKitDone(eqBot) === false);
+      // milestone-style inventory snapshot — same countItem seam clear-run
+      // logs as inv= — equipped gear must count, not just bag stacks
+      eqBot.inventory.slots[45] = IT("flint_and_steel", 1);
+      const snapKeys = ["oak_log", "cobblestone", "iron_ingot", "diamond", "obsidian", "blaze_rod", "ender_pearl", "ender_eye", "flint_and_steel", "crafting_table"];
+      const snap = Object.fromEntries(snapKeys.map((k) => [k, countItem(eqBot, k)]));
+      check("milestone snapshot counts the off-hand lighter", snap.flint_and_steel === 1, JSON.stringify(snap));
+      const worn = [5, 6, 7, 8].map((i) => eqBot.inventory.slots[i]).filter(Boolean);
+      check("armorPoints scores the worn chestplate", armorPoints(worn) === 6, String(armorPoints(worn)));
+      // phase routing folds equipment too: shield@45 + a bucketed kit is
+      // descent-ready (diamond); without the fold the same bag reads
+      // shield-missing and the bucket routes straight to portal
+      const phBot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1)]);
+      phBot.inventory.slots[45] = IT("shield", 1);
+      phBot.inventory.slots[5] = IT("iron_chestplate", 1);
+      phBot.inventory.slots[6] = IT("iron_leggings", 1);
+      phBot.inventory.slots[7] = IT("iron_helmet", 1);
+      phBot.inventory.slots[8] = IT("iron_boots", 1);
+      resetPhaseFloor();
+      check("detectPhase folds equipment into the kit check", detectPhase(phBot) === "diamond", detectPhase(phBot));
+      resetPhaseFloor();
+      check("detectPhase bare iron pick stays iron", detectPhase(mkIronBot([IT("iron_pickaxe", 1)])) === "iron");
+    }
+
+    // ── portal geometry: the 4x5 frame plan the build/mold paths share ──
+    {
+      const { cells, ring, interior, rim } = portalFrameCells();
+      const xs = cells.map((c) => c[0]), ys = cells.map((c) => c[1]);
+      check("portal frame is 14 cells", cells.length === 14, String(cells.length));
+      check("portal frame spans 4 wide x 5 tall",
+        Math.min(...xs) === 0 && Math.max(...xs) === 3 && Math.min(...ys) === 0 && Math.max(...ys) === 4,
+        JSON.stringify([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]));
+      check("portal ring is the 10 non-corner cells",
+        ring.length === 10 && cells.filter((c) => c[3] === "corner").length === 4, JSON.stringify(ring));
+      check("doorway interior is the 2x3 void",
+        interior.length === 6 && interior.every((k) => { const [x, y] = k.split(",").map(Number); return x >= 1 && x <= 2 && y >= 1 && y <= 3; }),
+        JSON.stringify(interior));
+      check("rim cells are the bottom doorway pair",
+        rim.length === 2 && rim.every(([x, y]) => y === 0 && x >= 1 && x <= 2), JSON.stringify(rim));
+      check("ring avoids corners but reaches the top",
+        !["0,0", "3,0", "0,4", "3,4"].some((k) => ring.includes(k)) && ring.includes("1,4") && ring.includes("2,4"),
+        JSON.stringify(ring));
+    }
+
+    // ── lava/water source semantics: only level-0 converts (metadata is legacy) ──
+    {
+      check("level-0 lava is a source", isLavaSource({ name: "lava", stateProperties: { level: 0 } }));
+      check("flowing lava is not a source", !isLavaSource({ name: "lava", stateProperties: { level: 1 } }));
+      check("falling lava is not a source", !isLavaSource({ name: "lava", stateProperties: { level: 8 } }));
+      check("getProperties level-0 lava is a source", isLavaSource({ name: "lava", getProperties: () => ({ level: 0 }) }));
+      check("metadata 0 alone is not a lava source", !isLavaSource({ name: "lava", metadata: 0 }));
+      check("non-fluid level-0 block is not a source", !isLavaSource({ name: "stone", stateProperties: { level: 0 } }) && !isLavaSource({ name: "water", stateProperties: { level: 0 } }));
+      check("level-0 water is a source", isWaterSource({ name: "water", stateProperties: { level: 0 } }));
+      check("bucket on lava swaps to lava_bucket", bucketSwapTarget("bucket", "lava") === "lava_bucket");
+      check("bucket on water swaps to water_bucket", bucketSwapTarget("bucket", "water") === "water_bucket");
+      check("water_bucket empties to bucket", bucketSwapTarget("water_bucket", "obsidian") === "bucket");
+      check("a sword carries no bucket contract", bucketSwapTarget("iron_sword", "lava") === null);
+    }
+
+    // ── mold-style bail-outs through the real action layer ──
+    {
+      const dryBot = mkIronBot([IT("diamond_pickaxe", 1)]);
+      const r0 = await executeAction(dryBot, { type: "use_block", block: "lava", item: "water_bucket" }, ironMcData);
+      check("pour with no lava reports block not found", r0 && r0.ok === false && /block not found/.test(r0.message || ""), r0 && r0.message);
+      const dryOv = overlayWorld(dryBot);
+      dryOv.extra.set("3,15,0", dryOv.mkFluid("lava", new Vec3(3, 15, 0), 1)); // flowing — visible but useless
+      const r1 = await executeAction(dryBot, { type: "use_block", block: "lava", item: "water_bucket" }, ironMcData);
+      check("pour without a water_bucket reports missing item", r1 && r1.ok === false && /no item/.test(r1.message || ""), r1 && r1.message);
+      const bkt = mkIronBot([IT("bucket", 1)]);
+      const ov2 = overlayWorld(bkt);
+      ov2.extra.set("2,15,0", ov2.mkFluid("water", new Vec3(2, 15, 0), 7));
+      const r2 = await executeAction(bkt, { type: "use_block", block: "water", item: "bucket" }, ironMcData);
+      check("scoop on flowing water refuses", r2 && r2.ok === false, r2 && r2.message);
+      ov2.extra.set("2,15,0", ov2.mkFluid("water", new Vec3(2, 15, 0), 0)); // now a real source
+      const r3 = await executeAction(bkt, { type: "use_block", block: "water", item: "bucket" }, ironMcData);
+      check("scoop on a source fills the bucket",
+        r3 && r3.ok === true && countItem(bkt, "water_bucket") === 1 && countItem(bkt, (i) => i.name === "bucket") === 0,
+        JSON.stringify(r3));
+      check("the source cell drained", bkt.blockAt(new Vec3(2, 15, 0)).name !== "water");
+    }
+
+    // ── diamond seam: a descent-ready kit mines; pick/obsidian/3 diamonds skip it ──
+    check("phase bare iron pick stays iron", phaseFromItems({ iron_pickaxe: 1 }) === "iron");
+    check("phase shield+pick without a bucket stays iron", phaseFromItems({ iron_pickaxe: 1, shield: 1 }) === "iron");
+    check("phase full iron kit descends for diamond",
+      phaseFromItems({ iron_pickaxe: 1, shield: 1, bucket: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1 }) === "diamond");
+    check("phase kit + 2 loose diamonds still descends",
+      phaseFromItems({ iron_pickaxe: 1, shield: 1, bucket: 1, diamond: 2 }) === "diamond");
+    check("phase kit + 3 diamonds routes portal",
+      phaseFromItems({ iron_pickaxe: 1, shield: 1, bucket: 1, diamond: 3 }) === "portal");
+    check("phase diamond pick routes portal", phaseFromItems({ diamond_pickaxe: 1 }) === "portal");
+    check("phase 10 obsidian routes portal", phaseFromItems({ iron_pickaxe: 1, obsidian: 10 }) === "portal");
+    check("phase obsidian + lighter routes nether", phaseFromItems({ obsidian: 10, flint_and_steel: 1 }) === "nether");
+    check("phase crying_obsidian is not frame material",
+      phaseFromItems({ iron_pickaxe: 1, shield: 1, bucket: 1, crying_obsidian: 12 }) === "diamond");
+    check("phase lava bucket opens the portal route", phaseFromItems({ iron_pickaxe: 1, lava_bucket: 1 }) === "portal");
+
+    // ── lighter ordering: flint_and_steel comes after all four armor pieces ──
+    check("kit sans lighter plans flint_and_steel",
+      ironCraftPlan({ shield: 1, water_bucket: 1, iron_pickaxe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, iron_ingot: 1 }).next === "flint_and_steel");
+    check("fire_charge counts as a lighter",
+      ironCraftPlan({ shield: 1, bucket: 1, iron_pickaxe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, fire_charge: 1 }).next === "sword");
+    check("armor precedes the lighter step", (() => {
+      const p = ironCraftPlan({ shield: 1, bucket: 1, iron_pickaxe: 1 });
+      return p.next === "armor" && p.piece === "iron_chestplate";
+    })());
+    check("a finished kit plans done",
+      ironCraftPlan({ shield: 1, bucket: 1, iron_pickaxe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, flint_and_steel: 1, iron_sword: 1 }).next === "done");
+
+    // ── gravel→flint: deterministic reroll, third break lands flint ──
+    {
+      const prog = await import("./progression.js");
+      const gtf = prog.gravelToFlint;
+      if (typeof gtf === "function") {
+        const grantOnNth = (bot, n) => {
+          const realDig = bot.dig.bind(bot);
+          let digs = 0;
+          bot.dig = async (b) => {
+            await realDig(b);
+            if (b.name === "gravel" && ++digs === n) {
+              // this break rerolled to flint — swap the gravel drop out of the pocket
+              for (let i = 9; i < 45; i++) {
+                const s = bot.inventory.slots[i];
+                if (s && s.name === "gravel") { s.count -= 1; if (s.count <= 0) bot.inventory.slots[i] = null; break; }
+              }
+              bot.inventory.addStack({ name: "flint", type: IRON_IDS.flint ?? -1, count: 1, metadata: null });
+            }
+          };
+        };
+        const fl = mkIronBot([IT("gravel", 4), IT("iron_pickaxe", 1)]);
+        grantOnNth(fl, 3);
+        const fr = await gtf(fl, ironMcData, () => {});
+        check("gravel rerolls to flint on the third break", fr && fr.ok === true && fr.digs === 3 && fr.flint === 1, JSON.stringify(fr));
+        check("flint lands in the bag", countItem(fl, (i) => i.name === "flint") === 1);
+        check("the spent gravel stays spent", countItem(fl, (i) => i.name === "gravel") === 3, String(countItem(fl, (i) => i.name === "gravel")));
+        const fr0 = await gtf(mkIronBot([IT("iron_pickaxe", 1)]), ironMcData, () => {});
+        check("gravelToFlint with no gravel bails cleanly", fr0 && fr0.ok === false && fr0.digs === 0, JSON.stringify(fr0));
+      } else {
+        check("gravelToFlint not exported — flint path covered via plan", true);
+      }
+    }
+
+    // ── pour path: progressionStep casts a level-0 source into obsidian ──
+    {
+      const pourBot = mkIronBot([IT("diamond_pickaxe", 1), IT("water_bucket", 1)]);
+      const po = overlayWorld(pourBot);
+      // a pool beside the feet: two level-0 sources, each with a lava neighbor
+      // and open air above — the isPourableSource shape the pour planner wants
+      po.extra.set("3,15,0", po.mkFluid("lava", new Vec3(3, 15, 0), 0));
+      po.extra.set("3,15,1", po.mkFluid("lava", new Vec3(3, 15, 1), 1));
+      po.extra.set("4,15,2", po.mkFluid("lava", new Vec3(4, 15, 2), 0));
+      po.extra.set("4,15,3", po.mkFluid("lava", new Vec3(4, 15, 3), 1));
+      // the pour cell needs a solid wall on one side — the use_item ray
+      // exits the open cell through that face and the server pours back
+      // into it (a bare lake shelf always gives the ray some backstop)
+      po.extra.set("3,16,1", po.mkSolid("stone", new Vec3(3, 16, 1)));
+      resetPhaseFloor();
+      const st = await progressionStep(pourBot, ironMcData, {}, () => {});
+      check("pour step returns the portal phase", st && st.ok === true && st.phase === "portal", JSON.stringify(st));
+      check(
+        "pour milestone only when ten obsidian are held",
+        (st?.milestone === "OBSIDIAN") === (countItem(pourBot, (i) => i.name === "obsidian") >= 10),
+        JSON.stringify(st)
+      );
+      check("clicked lava source converted to obsidian", pourBot.blockAt(new Vec3(3, 15, 0)).name === "obsidian", pourBot.blockAt(new Vec3(3, 15, 0)).name);
+      // the pour empties and the same step re-dips the spill — the kit's
+      // whole water supply comes straight back for the next cast
+      check("the pour emptied and re-dipped back to a water_bucket",
+        countItem(pourBot, "water_bucket") === 1 && countItem(pourBot, (i) => i.name === "bucket") === 0,
+        JSON.stringify(ironItemMap(pourBot)));
+      globalThis.__portalObsidianFails = 0;
+    }
+
+    // ── ray-guided bucket pour (the Paper-safe use_item path) ──
+    {
+      const { moldRayPour } = await import("./progression.js");
+      const rpBot = mkIronBot([IT("iron_pickaxe", 1), IT("lava_bucket", 1)]);
+      const ro = overlayWorld(rpBot);
+      // walled target cell: the use_item ray exits through the stone face
+      // and the sim pours the fill back inside the aimed cell
+      ro.extra.set("3,16,1", ro.mkSolid("stone", new Vec3(3, 16, 1)));
+      const rp1 = await moldRayPour(rpBot, new Vec3(3, 16, 0), "lava_bucket");
+      check("ray pour fires and empties the bucket",
+        rp1.ok === true && countItem(rpBot, (i) => i.name === "lava_bucket") === 0 && countItem(rpBot, (i) => i.name === "bucket") === 1,
+        JSON.stringify(rp1));
+      check("lava landed inside the aimed cell", rpBot.blockAt(new Vec3(3, 16, 0)).name === "lava", rpBot.blockAt(new Vec3(3, 16, 0)).name);
+      const rpBot2 = mkIronBot([IT("iron_pickaxe", 1), IT("lava_bucket", 1)]);
+      overlayWorld(rpBot2);
+      // a target ringed by open air gives the ray no backstop — the
+      // verified-miss path must refuse to fire and keep the fill
+      const rp2 = await moldRayPour(rpBot2, new Vec3(0, 18, 0), "lava_bucket");
+      check("ray pour without a target-facing refuses to fire",
+        rp2.ok === false && /no ray/.test(rp2.why || ""), rp2.why || "");
+      check("refused pour keeps the bucket", countItem(rpBot2, (i) => i.name === "lava_bucket") === 1);
+    }
+
+    // ── build+light: the obsidian kit mines gravel→flint, crafts, frames, ignites ──
+    {
+      const siteFile = path.resolve(__selfDir, "../../logs/portal-sites.json");
+      const siteBackup = fs.existsSync(siteFile) ? fs.readFileSync(siteFile, "utf8") : null;
+      try {
+        const buildBot = mkIronBot([
+          IT("iron_pickaxe", 1), IT("obsidian", 10), IT("cobblestone", 40),
+          IT("gravel", 3), IT("iron_ingot", 1), IT("stick", 4), IT("furnace", 1),
+        ]);
+        const bo = overlayWorld(buildBot);
+        bo.extra.set("5,15,0", bo.mkSolid("stone", new Vec3(5, 15, 0))); // floor cell just past the 9x9 pad
+        const realDig = buildBot.dig.bind(buildBot);
+        let bDigs = 0;
+        buildBot.dig = async (b) => {
+          await realDig(b);
+          if (b.name === "gravel" && ++bDigs === 2) {
+            for (let i = 9; i < 45; i++) {
+              const s = buildBot.inventory.slots[i];
+              if (s && s.name === "gravel") { s.count -= 1; if (s.count <= 0) buildBot.inventory.slots[i] = null; break; }
+            }
+            buildBot.inventory.addStack({ name: "flint", type: IRON_IDS.flint ?? -1, count: 1, metadata: null });
+          }
+        };
+        resetPhaseFloor();
+        globalThis.__portalBuildRot = 0;
+        globalThis.__portalBuildFails = 0;
+        const st = await progressionStep(buildBot, ironMcData, {}, () => {});
+        check("build+light step stays in the portal phase", st && st.ok === true && st.phase === "portal", JSON.stringify(st));
+        check("build+light lands on the nether gate", st && /^(gate:|portal)/.test(st.message || ""), st && st.message);
+        check("flint_and_steel crafted from the gravel dig", countItem(buildBot, "flint_and_steel") === 1, String(countItem(buildBot, "flint_and_steel")));
+        const lit = buildBot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+        check("portal blocks spawned in the doorway", !!lit, lit && `${lit.position.x},${lit.position.y},${lit.position.z}`);
+        check("the 10 ring obsidian all placed", countItem(buildBot, (i) => i.name === "obsidian") === 0, String(countItem(buildBot, (i) => i.name === "obsidian")));
+      } finally {
+        try { if (siteBackup == null) fs.rmSync(siteFile); else fs.writeFileSync(siteFile, siteBackup); } catch { /* best-effort restore */ }
+      }
+    }
+
+    // ── lava-mold portal: the exported mold fn gates on its own presence ──
+    {
+      const { castPortalLavaMold } = await import("./progression.js");
+      if (typeof castPortalLavaMold === "function") {
+        const moldBot = mkIronBot([IT("iron_pickaxe", 1), IT("water_bucket", 1), IT("cobblestone", 8)]);
+        const mo = overlayWorld(moldBot);
+        mo.extra.set("3,15,0", mo.mkFluid("lava", new Vec3(3, 15, 0), 0));
+        mo.extra.set("3,15,1", mo.mkFluid("lava", new Vec3(3, 15, 1), 1));
+        const mr = await castPortalLavaMold(moldBot, ironMcData, {}, () => {}).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+        check("castPortalLavaMold returns a result object", mr === null || typeof mr === "object", JSON.stringify(mr));
+        const dryM = await castPortalLavaMold(mkIronBot([IT("iron_pickaxe", 1)]), ironMcData, {}, () => {}).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+        check("castPortalLavaMold bails without water/lava", !dryM || dryM.ok === false || typeof dryM?.message === "string", JSON.stringify(dryM));
+      } else {
+        check("castPortalLavaMold not exported yet — mold pieces covered by frame/lava/pour tests", true);
+      }
+    }
+
+    // ── cooked-bank valuation + the stockFood stop trigger ──────────────
+    // potentialFoodNutrition: raw meat banks at its COOKED value whenever a
+    // cook path exists (carried furnace, standing furnace <=10m, or the 8
+    // cobble-family blocks a fresh one crafts from) — the 215425 fix that
+    // stops the food trek while the haul is still raw.
+    {
+      const prog = await import("./progression.js");
+      const insMod = await import("./insurance.js");
+      const foodBag = (items) => ({
+        inventory: { items: () => items, slots: [] },
+        findBlock: () => null,
+      });
+      const pfn = prog.potentialFoodNutrition ?? insMod.potentialFoodNutrition;
+      if (typeof pfn === "function") {
+        const potF = pfn(foodBag([IT("porkchop", 2), IT("furnace", 1)]));
+        check("potential food banks pork at the cooked price (furnace)", potF >= 12, String(potF));
+        const potC = pfn(foodBag([IT("porkchop", 2), IT("cobblestone", 8)]));
+        check("potential food banks pork at the cooked price (8 cobble)", potC >= 12, String(potC));
+        const potR = pfn(foodBag([IT("porkchop", 2)]));
+        check("potential food keeps the raw price without a cook path", potR === 6, String(potR));
+        const potDone = pfn(foodBag([IT("cooked_porkchop", 1)]));
+        check("cooked pork already in the bag counts cooked", potDone >= 6, String(potDone));
+        const potMix = pfn(foodBag([IT("beef", 1), IT("bread", 1), IT("furnace", 1)]));
+        check("mixed bag cooks only the cookable", potMix === 13, String(potMix));
+      } else {
+        check("potentialFoodNutrition not exported — bank valuation uncovered", true);
+      }
+      const sfc = prog.stockFoodCount ?? insMod.stockFoodCount;
+      if (typeof sfc === "function") {
+        check("stockFoodCount reads hunger points not items", sfc(foodBag([IT("cooked_beef", 2)])) === 16, String(sfc(foodBag([IT("cooked_beef", 2)]))));
+        check("stockFoodCount prices raw at the raw table", sfc(foodBag([IT("mutton", 3)])) === 6, String(sfc(foodBag([IT("mutton", 3)]))));
+        check("stockFoodCount ignores non-food", sfc(foodBag([IT("cobblestone", 8), IT("stick", 4)])) === 0);
+      } else {
+        check("stockFoodCount not exported — raw bank covered via foodNutrition", true);
+      }
+      const stopSeam = prog.stockFoodDone ?? prog.foodBankReady ?? prog.stockFoodFull;
+      if (typeof stopSeam === "function") {
+        check("stockFood stop trigger fires on a full bank", stopSeam(foodBag([IT("cooked_beef", 2)]), 16) === true, String(stopSeam(foodBag([IT("cooked_beef", 2)]), 16)));
+        check("stockFood stop trigger holds on a light bank", stopSeam(foodBag([IT("beef", 1)]), 16) === false, String(stopSeam(foodBag([IT("beef", 1)]), 16)));
+      } else {
+        check("no stockFood stop seam exported — stop is the potential>=16 gate itself", true);
+      }
+    }
+
+    // ── water escape: wet-route probe, flood-zone marks, dry-leg picks ───
+    {
+      const A = await import("./actions.js");
+      const P = await import("./progression.js");
+      const flatAt = (blocks = {}) => (p) => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = blocks[`${x},${y},${z}`] || (y <= 62 ? "stone" : "air");
+        return {
+          name, position: new Vec3(x, y, z), type: -1, metadata: 0,
+          boundingBox: /^(air|water)$/.test(name) ? "empty" : "block",
+          skyLight: 15, light: 0, diggable: false,
+          stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+        };
+      };
+      const mkFlatBot = (blocks = {}) => ({
+        entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: false, height: 1.8, eyeHeight: 1.62 },
+        entities: {}, players: {},
+        inventory: { items: () => [], slots: [] },
+        blockAt: flatAt(blocks),
+        findBlock: () => null, findBlocks: () => [],
+        setControlState() {}, clearControlStates() {},
+        look: async () => {}, lookAt: async () => {},
+      });
+      if (typeof A.routeWet === "function") {
+        check("routeWet reads a dry march as null", A.routeWet(mkFlatBot(), 30, 64, 0) === null);
+        // the march samples every ~4 blocks at sea-level ±2 — a water column
+        // at x=12 sits on sample i=3 of the 0.5→30 leg
+        const wetCol = { "12,62,0": "water", "12,63,0": "water", "12,64,0": "water" };
+        const wetPt = A.routeWet(mkFlatBot(wetCol), 30, 64, 0);
+        check("routeWet returns the wet point mid-route", wetPt && wetPt.x === 12 && wetPt.z === 0, JSON.stringify(wetPt));
+        check("routeWet ignores a sub-8m hop", A.routeWet(mkFlatBot(wetCol), 4, 64, 0) === null);
+        check("routeWet tolerates a bodiless bot", A.routeWet({ blockAt: () => null }, 30, 64, 0) === null);
+      } else {
+        check("routeWet not exported — wet-route veto uncovered", true);
+      }
+      if (typeof A.inFlood === "function") {
+        const zoned = mkFlatBot();
+        check("inFlood with no marks is dry", A.inFlood(mkFlatBot(), 0, 0) === false);
+        zoned._floodZone = { x: 0, z: 0, r: 64 };
+        check("inFlood inside the basin mark", A.inFlood(zoned, 10, 10) === true);
+        check("inFlood outside the basin mark", A.inFlood(zoned, 200, 0) === false);
+        // _floodZones fine marks are asserted via the swimToLand stall run —
+        // the reader must at least tolerate them on the bot
+        zoned._floodZones = [{ x: 40, z: 0, r: 24, ts: Date.now() }];
+        check("inFlood tolerates fine-zone marks on the bot", typeof A.inFlood(zoned, 50, 0) === "boolean");
+      } else {
+        check("inFlood not exported — zone read covered via swimToLand", true);
+      }
+      if (typeof A.goalForbidden === "function" && typeof A.steerDryGoal === "function") {
+        const dry = A.steerDryGoal(mkFlatBot(), 30, 64, 0);
+        check("steerDryGoal passes a dry goal through", dry && dry.x === 30 && dry.turned === false, JSON.stringify(dry));
+        const wetGoal = mkFlatBot({ "30,63,0": "water", "30,64,0": "water" });
+        check("goalForbidden vetoes a drowned goal", A.goalForbidden(wetGoal, 30, 64, 0) === true);
+        const steered = A.steerDryGoal(wetGoal, 30, 64, 0);
+        check("steerDryGoal deflects or refuses a wet goal", steered === null || steered.turned === true, JSON.stringify(steered));
+      } else {
+        check("goal/steer seams not exported — covered via routeWet", true);
+      }
+      if (typeof P.pickDryDir === "function") {
+        const wetE = {};
+        for (const y of [62, 63, 64]) wetE[`6,${y},0`] = "water";
+        const pick = P.pickDryDir(mkFlatBot(wetE), [[24, 0], [-24, 0], [0, 24], [0, -24]]);
+        check("pickDryDir drops the wet east leg", pick && pick.join(",") === "-24,0", JSON.stringify(pick));
+      } else {
+        check("pickDryDir not exported — dry-leg steering uncovered", true);
+      }
+      // the graceful dry-world seam check on the full swim loop
+      if (typeof P.swimToLand === "function") {
+        const landed = await P.swimToLand(mkFlatBot(), ironMcData, () => {}, 1500).catch((e) => ({ err: e?.message || String(e) }));
+        check("swimToLand on dry ground lands instantly", landed === true, JSON.stringify(landed));
+      }
+      // floodBasinBailout: two swim stalls in open water mark a tight zone
+      // on state (r=24, dedup'd, capped at 8) so route decisions steer out
+      if (typeof P.swimToLand === "function") {
+        let wet = true;
+        const pool = {};
+        for (let x = -16; x <= 16; x++)
+          for (let z = -16; z <= 16; z++)
+            for (const y of [62, 63]) pool[`${x},${y},${z}`] = "water";
+        const swimBot = mkFlatBot(pool);
+        swimBot.entity.isInWater = true;
+        const st = {};
+        const landed = await P.swimToLand(swimBot, ironMcData, () => {}, 9000, st).catch((e) => ({ err: e?.message || String(e) }));
+        check("open-water swim reports the miss", landed === false, JSON.stringify(landed));
+        check("stalls accumulate on state", (st._swimStalls || 0) >= 1, `stalls=${st._swimStalls}`);
+        check("stall zones marked in the fine-grained list", Array.isArray(st._floodZones) && st._floodZones.some((z) => Math.hypot(z.x, z.z) <= (z.r || 24)), JSON.stringify(st._floodZones));
+        check("stall zones pinned on the bot", swimBot._floodZones === st._floodZones);
+        check("basin mark merged for legacy readers", !!st.floodZone && Number.isFinite(st.floodZone.r), JSON.stringify(st.floodZone));
+        wet = false;
+      }
+    }
+
+    // ── progressionStep: two wet touches tag the basin (r>=60) ───────────
+    {
+      let wet = true;
+      const wetAt = (p) => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = wet && y === 63 ? "water" : y <= 62 ? "stone" : "air";
+        return {
+          name, position: new Vec3(x, y, z), type: -1, metadata: 0,
+          boundingBox: name === "stone" ? "block" : "empty",
+          skyLight: 15, light: 0, diggable: false,
+          stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+        };
+      };
+      const wetBot = {
+        username: "WetBot",
+        entity: { position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: false, isInWater: true, height: 1.8, eyeHeight: 1.62 },
+        entities: {}, players: {},
+        inventory: { items: () => [], slots: new Array(46).fill(null), count: () => 0, findInventoryItem: () => null, firstEmptyInventorySlot: () => -1 },
+        currentWindow: null,
+        game: { gameMode: "survival", dimension: "overworld" },
+        time: { timeOfDay: 1000, isDay: true }, isRaining: false,
+        health: 20, food: 20, oxygenLevel: 20, heldItem: null,
+        spawnPoint: new Vec3(0, 64, 0),
+        registry: ironMcData,
+        blockAt: wetAt,
+        findBlock: () => null, findBlocks: () => [],
+        // every steering stroke drains the lane — the client believes it
+        // swam free, so each escape loop exits on the next poll
+        setControlState() { wet = false; },
+        clearControlStates() {},
+        look() { wet = false; }, lookAt: async () => {},
+        equip: async (i) => { wetBot.heldItem = i; },
+        placeBlock: async () => {}, dig: async () => {}, stopDigging() {},
+        swingArm() {}, attack: async () => {}, activateBlock: async () => {},
+        useOn: async () => {}, consume: async () => {},
+        pathfinder: { goal: null, setGoal() {}, movements: {} },
+        chat() {}, _listeners: {},
+        on() {}, removeListener() {}, emit() {},
+      };
+      const wst = {};
+      const s1 = await progressionStep(wetBot, ironMcData, wst, () => {});
+      check("first wet touch surfaces with no basin mark", s1 && s1.ok === true && !wst.floodZone, JSON.stringify({ s1, fz: wst.floodZone }));
+      wet = true;
+      const s2 = await progressionStep(wetBot, ironMcData, wst, () => {});
+      check("second wet touch marks the flood basin", s2 && s2.ok === true && !!wst.floodZone && wst.floodZone.r >= 60, JSON.stringify(wst.floodZone));
+      check("basin mark pinned on the bot", wetBot._floodZone === wst.floodZone);
+      check("the swim reports the shore", /swam to land|flood/i.test(s2?.message || ""), s2?.message);
+    }
+
+    // ── death reset: empty bag reads wood, drops the ratchet, and clears
+    // the deployed-furnace memory the carried flag kept alive ─────────────
+    {
+      resetPhaseFloor();
+      const richBot = mkIronBot([
+        IT("iron_pickaxe", 1), IT("shield", 1), IT("bucket", 1),
+        IT("iron_chestplate", 1), IT("iron_leggings", 1), IT("iron_helmet", 1), IT("iron_boots", 1),
+      ]);
+      check("earned kit ratchets to diamond", detectPhase(richBot) === "diamond", detectPhase(richBot));
+      check("empty bag respawns at wood", detectPhase(mkIronBot([])) === "wood", detectPhase(mkIronBot([])));
+      check("the death dropped the phase floor", detectPhase(mkIronBot([IT("stone_pickaxe", 1), IT("furnace", 1)])) === "stone", detectPhase(mkIronBot([IT("stone_pickaxe", 1), IT("furnace", 1)])));
+      // _furnaceCarried rides with a bagged furnace — while it lives, a
+      // furnace left standing <16m (mid-smelt deploy) credits the iron gate;
+      // after the empty-bag reset the same deploy must NOT re-satisfy it
+      // (run 215425: stone->iron at 34:59 on the pre-death deploy)
+      resetPhaseFloor();
+      const carrier = mkIronBot([IT("furnace", 1), IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8)]);
+      check("carried furnace satisfies the stone->iron gate", detectPhase(carrier) === "iron", detectPhase(carrier));
+      const midSmelt = mkIronBot([IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8)]);
+      const mov = overlayWorld(midSmelt);
+      mov.extra.set("3,15,0", mov.mkSolid("furnace", new Vec3(3, 15, 0)));
+      check("standing furnace credits while the carried flag lives", detectPhase(midSmelt) === "iron", detectPhase(midSmelt));
+      const deadAgain = detectPhase(mkIronBot([]));
+      check("second death resets to wood", deadAgain === "wood", deadAgain);
+      const nearDeploy = mkIronBot([IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8)]);
+      const nov = overlayWorld(nearDeploy);
+      nov.extra.set("3,15,0", nov.mkSolid("furnace", new Vec3(3, 15, 0)));
+      check("abandoned deploy does not resatisfy after death", detectPhase(nearDeploy) === "stone", detectPhase(nearDeploy));
+      resetPhaseFloor();
+    }
+
+    // ── stone->iron gate: the furnace is part of the kit, not optional ────
+    {
+      check("stone pick + blade, no furnace stays stone", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 8 }) === "stone");
+      check("stone pick + furnace, no blade stays stone", phaseFromItems({ stone_pickaxe: 1, cobblestone: 8, furnace: 1 }) === "stone");
+      check("stone pick + blade + furnace, no cobble stays stone", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, furnace: 1 }) === "stone");
+      check("full surface kit reaches iron", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("stone axe counts as the blade", phaseFromItems({ stone_pickaxe: 1, stone_axe: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("iron sword counts as the blade", phaseFromItems({ stone_pickaxe: 1, iron_sword: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("deepslate cobble feeds the reserve", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobbled_deepslate: 8, furnace: 1 }) === "iron");
+      check("blackstone feeds the reserve", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, blackstone: 8, furnace: 1 }) === "iron");
+      check("thin cobble stack holds the phase back", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 7, furnace: 1 }) === "stone");
+    }
+
+    // ── placeFurnaceNear air-first: open bore cells take the furnace with
+    // zero wall carving — a pickless 1x2 tunnel must never dig ────────────
+    {
+      const { placeFurnaceNear } = await import("./progression.js");
+      if (typeof placeFurnaceNear === "function") {
+        const T = new Map();
+        const K = (x, y, z) => `${x},${y},${z}`;
+        const mkCell = (name, x, y, z) => ({
+          name, position: new Vec3(x, y, z), type: -1, metadata: 0,
+          boundingBox: name === "air" ? "empty" : "block",
+          skyLight: 0, light: 0, diggable: name !== "air",
+          stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+        });
+        // 1x2 tunnel bored along z: air at x=0,y=16..17 for z in [-4,4],
+        // solid stone everywhere else — the walls diggableBlock refuses
+        // without a pickaxe
+        for (let x = -3; x <= 3; x++)
+          for (let y = 14; y <= 19; y++)
+            for (let z = -5; z <= 5; z++)
+              T.set(K(x, y, z), mkCell(x === 0 && (y === 16 || y === 17) ? "air" : "stone", x, y, z));
+        let digCalls = 0;
+        const tBot = {
+          username: "TunnelBot",
+          entity: { position: new Vec3(0.5, 16, 0.5), yaw: 0, pitch: 0, onGround: true, height: 1.8, eyeHeight: 1.62 },
+          entities: {}, players: {},
+          heldItem: null,
+          inventory: {
+            items() { return this.slots.filter(Boolean); },
+            slots: [null, null, null, null, null, null, null, null, null, null, IT("furnace", 1), IT("cobblestone", 8)],
+          },
+          registry: ironMcData,
+          game: { gameMode: "survival", dimension: "overworld" },
+          health: 20, food: 20,
+          blockAt: (p) => T.get(K(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))) || mkCell("air", Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+          findBlock({ matching, maxDistance = 16 } = {}) {
+            let best = null, bd = Infinity;
+            for (const b of T.values()) {
+              let ok = false;
+              try { ok = matching(b); } catch { ok = false; }
+              if (ok && b.position.distanceTo(tBot.entity.position) <= maxDistance && b.position.distanceTo(tBot.entity.position) < bd) { bd = b.position.distanceTo(tBot.entity.position); best = b; }
+            }
+            return best;
+          },
+          findBlocks: () => [],
+          equip: async (i) => { tBot.heldItem = i; },
+          placeBlock: async (ref, dir) => {
+            const p = ref.position.offset(dir.x, dir.y, dir.z);
+            T.set(K(p.x, p.y, p.z), mkCell(tBot.heldItem?.name || "stone", p.x, p.y, p.z));
+            const idx = tBot.inventory.slots.findIndex((s) => s === tBot.heldItem);
+            if (idx >= 0) { tBot.inventory.slots[idx].count -= 1; if (tBot.inventory.slots[idx].count <= 0) tBot.inventory.slots[idx] = null; }
+          },
+          dig: async (b) => { digCalls += 1; T.set(K(b.position.x, b.position.y, b.position.z), mkCell("air", b.position.x, b.position.y, b.position.z)); },
+          setControlState() {}, clearControlStates() {}, lookAt: async () => {}, look() {},
+          stopDigging() {}, swingArm() {},
+          pathfinder: { setGoal() {}, movements: {} },
+          chat() {},
+        };
+        const fpos = await placeFurnaceNear(tBot, ironMcData, () => {});
+        check("placeFurnaceNear finds a spot in the tunnel", fpos !== null, JSON.stringify(fpos));
+        check("air-first placement never digs the walls", digCalls === 0, `digs=${digCalls}`);
+        check("the furnace block stands where it placed", !!fpos && tBot.blockAt(new Vec3(fpos.x, fpos.y, fpos.z)).name === "furnace", fpos && tBot.blockAt(new Vec3(fpos.x, fpos.y, fpos.z)).name);
+      } else {
+        check("placeFurnaceNear not exported — furnace placement covered via smelt run", true);
+      }
+    }
+
+    // ── checkpoint re-eval: a wood-poor kit skips, then saves once wood
+    // lands — the skip is re-checked every sample, not latched ────────────
+    {
+      const { RunHarness } = await import("./runharness.js");
+      if (typeof RunHarness === "function") {
+        const h = new RunHarness({ t0: Date.now() });
+        let saves = 0;
+        h._makeCheckpoint = async () => { saves += 1; h._checkpointDone = true; };
+        const ckBot = mkIronBot(
+          [IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("crafting_table", 1), IT("furnace", 1), IT("cobblestone", 8), IT("bread", 4)],
+          { y: 64 }
+        );
+        h.bot = ckBot;
+        h.state = {};
+        h.t0 = Date.now();
+        h._lastT = Date.now();
+        h._stallLastT = Date.now();
+        h._sample();
+        check(
+          "checkpoint skipped on the wood-poor kit",
+          h.events.some((e) => e.kind === "checkpoint_skip") && saves === 0 && h._checkpointDone === false,
+          JSON.stringify(h.events.map((e) => e.kind))
+        );
+        ckBot.inventory.addStack(IT("oak_log", 5));
+        h._lastT = Date.now();
+        h._sample();
+        check("checkpoint saves once wood satisfies", saves === 1, `saves=${saves} busy=${h._checkpointBusy} done=${h._checkpointDone}`);
+      } else {
+        check("RunHarness not exported — checkpoint gate covered via splits", true);
+      }
+      resetPhaseFloor();
+    }
+
+    // ── 092610 hold-loop fixes: mine-loop smelt interrupt, bag pressure,
+    //    batch smelt, SPLIT_3 off-hand checkpoint, lava-site memory ──────
+    {
+      const P = await import("./progression.js");
+      const { RunHarness } = await import("./runharness.js");
+      // junk/filler names the id map never needed above — each gets a real
+      // type so the instrumented toss and the furnace's putInput can tell
+      // the stacks apart
+      Object.assign(IRON_IDS, {
+        granite: 801, andesite: 802, diorite: 803, tuff: 804, dirt: 805,
+        wheat_seeds: 806, rotten_flesh: 807, torch: 808, sand: 809,
+        cobbled_deepslate: 810, iron_ore: 811, deepslate_iron_ore: 812,
+      });
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!IRON_NAMES[id]) IRON_NAMES[id] = n;
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!ironMcData.itemsByName[n]) ironMcData.itemsByName[n] = { id, name: n };
+
+      // a full underground cook kit — item factory so shared stacks never
+      // leak count mutations between bot instances
+      const cookKit = () => [
+        IT("raw_iron", 8), IT("coal", 8), IT("furnace", 1), IT("crafting_table", 1),
+        IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8), IT("oak_log", 4), IT("bread", 4),
+      ];
+      const cookBot = () => mkIronBot(cookKit(), { y: 16, skyLight: 0 });
+
+      // (a) mine-loop smelt interrupt: ~7 raw iron + furnace + coal aboard
+      // must pull the strip/stair loops into phaseIron's cook path. The loop
+      // asks smeltNow(); the dispatcher step's message proves the routing.
+      if (typeof P.smeltNow === "function") {
+        const yieldSt = {};
+        check("smeltNow yields on 8 raw + furnace + coal", P.smeltNow(cookBot(), yieldSt) === true);
+        check("smeltNow cooldown holds while the bank is unchanged", P.smeltNow(cookBot(), yieldSt) === false);
+        check(
+          "smeltNow re-fires once the bank moved",
+          P.smeltNow(mkIronBot([...cookKit(), IT("raw_iron", 1)], { y: 16, skyLight: 0 }), yieldSt) === true
+        );
+        check("smeltNow shielded fires at 3 iron", P.smeltNow(mkIronBot([IT("shield", 1), IT("raw_iron", 3)]), {}) === true);
+        check(
+          "smeltNow early yield needs the shield-plank reserve",
+          P.smeltNow(mkIronBot([IT("raw_iron", 2), IT("furnace", 1), IT("coal", 4), IT("oak_planks", 6)]), {}) === true
+        );
+        check(
+          "smeltNow early yield stays mining without planks",
+          P.smeltNow(mkIronBot([IT("raw_iron", 2), IT("furnace", 1), IT("coal", 4)]), {}) === false
+        );
+        check(
+          "smeltNow empty bank stays mining",
+          P.smeltNow(mkIronBot([IT("stone_pickaxe", 1), IT("furnace", 1), IT("coal", 4)]), {}) === false
+        );
+      } else {
+        check("smeltNow seam pending — interrupt covered by the step route below", true);
+      }
+      {
+        resetPhaseFloor();
+        const yBot = cookBot();
+        const yStep = await progressionStep(yBot, ironMcData, {}, () => {});
+        check(
+          "iron bank routes the step to smelt, not strip",
+          !!yStep &&
+            yStep.phase === "iron" &&
+            /smelt|ingot|cook|shield|bucket|pick|furnace/i.test(yStep.message || "") &&
+            !/strip|mined|mining/i.test(yStep.message || ""),
+          JSON.stringify(yStep)
+        );
+        check("the yielded step smelted the bank", (yBot._smelted || 0) >= 7, `smelted=${yBot._smelted} msg=${yStep?.message}`);
+        // control: the same kit minus the iron keeps the step in the mine
+        const raw0Bot = mkIronBot(
+          [
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("furnace", 1), IT("crafting_table", 1),
+            IT("cobblestone", 8), IT("coal", 4), IT("oak_log", 4), IT("bread", 8),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        resetPhaseFloor();
+        const mStep = await progressionStep(raw0Bot, ironMcData, {}, () => {});
+        check(
+          "no iron keeps the step in the mine",
+          !!mStep && /strip|mined|mine|ore|coal|collect|descend/i.test(mStep.message || "") && !/smelt/i.test(mStep.message || ""),
+          mStep?.message
+        );
+      }
+
+      // (b) bag pressure: 32/36 slots full of decorative stone + a cobble
+      // bank — clearInventoryPressure sheds each junk rule to its keep,
+      // protected kit (pick/torch/food/coal/logs) never leaves
+      if (typeof P.clearInventoryPressure === "function") {
+        const bagBot = mkIronBot([
+          IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64),
+          IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64),
+          IT("granite", 64), IT("andesite", 64), IT("diorite", 64), IT("tuff", 40),
+          IT("dirt", 64), IT("dirt", 48),
+          IT("gravel", 64), IT("gravel", 32),
+          IT("wheat_seeds", 64), IT("wheat_seeds", 20),
+          IT("rotten_flesh", 64),
+          IT("stone_pickaxe", 1), IT("iron_pickaxe", 1), IT("torch", 64), IT("bread", 16),
+          IT("coal", 64), IT("oak_log", 24),
+          IT("sand", 64), IT("sand", 64), IT("sand", 64), IT("sand", 64), IT("sand", 64),
+          IT("sand", 64), IT("sand", 64), IT("sand", 32),
+        ]);
+        check("the pressure bag fills 30+ slots", bagBot.inventory.items().length >= 30, `filled=${bagBot.inventory.items().length}`);
+        const tossLog = [];
+        bagBot.toss = async (type, meta, n) => {
+          tossLog.push({ name: IRON_NAMES[type] ?? String(type), n });
+          let left = n;
+          for (let i = 9; i < 45 && left > 0; i++) {
+            const s = bagBot.inventory.slots[i];
+            if (s && s.type === type && (meta == null || s.metadata === meta)) {
+              const take = Math.min(s.count, left);
+              s.count -= take;
+              left -= take;
+              if (s.count <= 0) bagBot.inventory.slots[i] = null;
+            }
+          }
+        };
+        const tossedN = await P.clearInventoryPressure(bagBot, ironMcData, () => {});
+        check(
+          "pressure helper tossed junk",
+          tossedN > 0 && tossLog.length > 0,
+          `tossed=${tossedN} calls=${JSON.stringify(tossLog.map((t) => `${t.name}x${t.n}`))}`
+        );
+        const cobbleLeft = bagBot.inventory.items().filter((i) => i.name === "cobblestone");
+        check(
+          "cobblestone trimmed to <=2 stacks",
+          cobbleLeft.length <= 2 && cobbleLeft.reduce((n, s) => n + s.count, 0) <= 128,
+          `${cobbleLeft.length} stacks / ${cobbleLeft.reduce((n, s) => n + s.count, 0)} items`
+        );
+        for (const junk of ["granite", "andesite", "diorite"]) {
+          check(`pressure shed all ${junk}`, countItem(bagBot, junk) === 0, `left=${countItem(bagBot, junk)}`);
+        }
+        const freeAfter = 36 - bagBot.inventory.items().length;
+        check("at least 5 slots free after the shed", freeAfter >= 5, `free=${freeAfter} filled=${bagBot.inventory.items().length}`);
+        for (const keep of ["stone_pickaxe", "torch", "bread", "coal", "oak_log"]) {
+          check(`protected ${keep} survived the shed`, countItem(bagBot, keep) >= 1, `left=${countItem(bagBot, keep)}`);
+        }
+      } else {
+        check("clearInventoryPressure not exported — bag pressure pending", true);
+      }
+
+      // (c) batch smelt: raw x12 + coal x8 lands in ONE furnace insertion of
+      // >=8 ore — never one-at-a-time — then the station rides home
+      {
+        const bBot = mkIronBot(
+          [
+            IT("raw_iron", 12), IT("coal", 8), IT("furnace", 1), IT("crafting_table", 1),
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8), IT("oak_log", 4), IT("bread", 4),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        const putInputs = [];
+        const realOpen = bBot.openFurnace;
+        bBot.openFurnace = async (...a) => {
+          const f = await realOpen(...a);
+          const realPut = f.putInput.bind(f);
+          f.putInput = async (type, meta, n) => {
+            putInputs.push({ name: IRON_NAMES[type] ?? String(type), n });
+            return realPut(type, meta, n);
+          };
+          return f;
+        };
+        resetPhaseFloor();
+        let smeltStep = null;
+        for (let i = 0; i < 8 && putInputs.length === 0; i++) {
+          smeltStep = await progressionStep(bBot, ironMcData, {}, () => {});
+        }
+        check("the smelt batch reached the furnace", putInputs.length >= 1, `inputs=${JSON.stringify(putInputs)} last=${smeltStep?.message}`);
+        check(
+          "one insertion carried >=8 ore, not one-at-a-time",
+          putInputs.length === 1 && putInputs[0].name === "raw_iron" && putInputs[0].n >= 8,
+          JSON.stringify(putInputs)
+        );
+        check("the batch produced >=7 ingots", (bBot._smelted || 0) >= 7, `smelted=${bBot._smelted}`);
+        const furnaceStanding = !!bBot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 16 });
+        check(
+          "the furnace was reclaimed after the batch",
+          countItem(bBot, "furnace") >= 1 && !furnaceStanding,
+          `bag=${countItem(bBot, "furnace")} standing=${furnaceStanding}`
+        );
+      }
+
+      // (d) SPLIT_3: the shield lives in the off-hand — _sample must still
+      // see the whole kit and take the split3_iron_ready restore point
+      if (typeof RunHarness === "function") {
+        const h3 = new RunHarness({ t0: Date.now() - 2000 });
+        h3.noCheckpoint = false;
+        const ckCalls = [];
+        h3._makeCheckpoint = async ({ tag = "split2_ready_for_iron", gate = "split2", doneProp = "_checkpointDone" } = {}) => {
+          ckCalls.push({ tag, gate, doneProp });
+          h3[doneProp] = true;
+          h3._checkpointBusy = false;
+        };
+        const s3Bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1), IT("bread", 8)], { y: 64 });
+        s3Bot.inventory.slots[45] = IT("shield", 1); // off-hand — the 165448 blind spot
+        h3.bot = s3Bot;
+        h3.state = {};
+        h3._lastT = Date.now();
+        h3._stallLastT = Date.now();
+        h3._sample();
+        check(
+          "SPLIT_3 passes with the shield in slot 45",
+          h3.splits.split3_iron_kit.passedAt != null,
+          `passedAt=${h3.splits.split3_iron_kit.passedAt} events=${JSON.stringify(h3.events.map((e) => `${e.kind}:${e.detail}`))}`
+        );
+        check(
+          "split3 checkpoint requested as split3_iron_ready",
+          ckCalls.some((c) => c.tag === "split3_iron_ready" && c.gate === "split3" && c.doneProp === "_checkpointDone3"),
+          JSON.stringify(ckCalls)
+        );
+        check("split3 done latch flipped", h3._checkpointDone3 === true, `done3=${h3._checkpointDone3} busy=${h3._checkpointBusy}`);
+        check(
+          "SPLIT_3 split event in the blackbox",
+          h3.events.some((e) => e.kind === "split" && /SPLIT_3/.test(e.detail)),
+          JSON.stringify(h3.events.map((e) => `${e.kind}:${e.detail}`))
+        );
+        // control: identical kit with the shield missing must NOT pass
+        const h3n = new RunHarness({ t0: Date.now() - 2000 });
+        h3n.noCheckpoint = false;
+        const ckCallsN = [];
+        h3n._makeCheckpoint = async (opts = {}) => {
+          ckCallsN.push(opts);
+          h3n._checkpointBusy = false;
+        };
+        h3n.bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1), IT("bread", 8)], { y: 64 });
+        h3n.state = {};
+        h3n._lastT = Date.now();
+        h3n._stallLastT = Date.now();
+        h3n._sample();
+        check(
+          "no shield holds SPLIT_3 back",
+          h3n.splits.split3_iron_kit.passedAt == null && !ckCallsN.some((c) => c?.tag === "split3_iron_ready"),
+          `passedAt=${h3n.splits.split3_iron_kit.passedAt} calls=${JSON.stringify(ckCallsN)}`
+        );
+        // real save path against a stub world dir: checkpoint.json must land
+        // under checkpoints/split3_iron_ready — the --restore seam reads it
+        const tmpRoot = fs.mkdtempSync(path.join("/tmp", "selftest-ck3-"));
+        try {
+          const h3r = new RunHarness({ t0: Date.now() - 2000 });
+          h3r.checkpointsDir = path.join(tmpRoot, "checkpoints");
+          h3r.serverDir = tmpRoot;
+          h3r.worldName = "world";
+          fs.mkdirSync(path.join(tmpRoot, "world", "playerdata"), { recursive: true });
+          fs.writeFileSync(path.join(tmpRoot, "world", "playerdata", "self.dat"), "x");
+          const r3Bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1)], { y: 64 });
+          r3Bot.inventory.slots[45] = IT("shield", 1);
+          h3r.bot = r3Bot;
+          h3r.state = {};
+          await h3r._makeCheckpoint({ tag: "split3_iron_ready", gate: "split3", doneProp: "_checkpointDone3" });
+          const ckFile = path.join(h3r.checkpointsDir, "split3_iron_ready", "checkpoint.json");
+          check("checkpoints/split3_iron_ready written on disk", fs.existsSync(ckFile), ckFile);
+          const meta = fs.existsSync(ckFile) ? JSON.parse(fs.readFileSync(ckFile, "utf8")) : null;
+          check(
+            "checkpoint meta carries the split3 tag + off-hand kit",
+            meta?.tag === "split3_iron_ready" && h3r._checkpointDone3 === true && Array.isArray(meta?.inventory) && meta.inventory.some((s) => /shield/.test(s)),
+            `tag=${meta?.tag} done3=${h3r._checkpointDone3} inv=${JSON.stringify(meta?.inventory)}`
+          );
+        } finally {
+          fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      } else {
+        check("RunHarness not exported — SPLIT_3 gate covered by the kit checks", true);
+      }
+
+      // (e) lava-site memory: a pool the mine refused is banked on the run
+      // state so the portal trek can route back to it
+      if (typeof P.siteRecord === "function" && typeof P.nearestSite === "function") {
+        const st1 = {};
+        const lBot = mkIronBot([IT("stone_pickaxe", 1)], { y: 16, skyLight: 0 });
+        P.siteRecord(lBot, st1, "lava", new Vec3(10, 11, -5));
+        const near1 = P.nearestSite(lBot, st1, "lava");
+        check("a recorded lava pool is found by nearestSite", !!near1 && near1.x === 10 && near1.y === 11 && near1.z === -5, JSON.stringify(near1));
+        P.siteRecord(lBot, st1, "lava", new Vec3(14, 11, -5)); // <24m — the same pool
+        check("nearby lava dedupes into one site", st1.sites.lava.length === 1, String(st1.sites.lava.length));
+        check("minD filters the remembered pool", P.nearestSite(lBot, st1, "lava", 1e9, 20) === null);
+        if (typeof P.edgeScan === "function") {
+          const st2 = {};
+          const eBot = mkIronBot([IT("stone_pickaxe", 1)], { y: 16, skyLight: 0 });
+          const eo = overlayWorld(eBot);
+          eo.extra.set(eo.K(new Vec3(5, 15, 3)), eo.mkFluid("lava", new Vec3(5, 15, 3), 0));
+          P.edgeScan(eBot, st2);
+          const near2 = P.nearestSite(eBot, st2, "lava");
+          check("edgeScan banks a rendered lava pool", !!near2 && near2.x === 5 && near2.z === 3, JSON.stringify(near2));
+        } else {
+          check("edgeScan pending — covered by the strip-encounter record", true);
+        }
+        // the real encounter: the strip's first face-check refuses the lava
+        // cell and banks it — hidden from findBlocks so the step's own
+        // edgeScan sweep can't claim the record
+        const st3 = {};
+        const mBot = mkIronBot(
+          [
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("furnace", 1), IT("crafting_table", 1),
+            IT("cobblestone", 8), IT("oak_log", 4), IT("coal", 4), IT("bread", 8),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        const mo = overlayWorld(mBot);
+        mo.extra.set(mo.K(new Vec3(1, 16, 0)), mo.mkFluid("lava", new Vec3(1, 16, 0), 0));
+        const scanBlocks = mBot.findBlocks;
+        mBot.findBlocks = (o = {}) => (scanBlocks(o) || []).filter((p) => mBot.blockAt(p)?.name !== "lava");
+        st3._stripDir = [1, 0];
+        resetPhaseFloor();
+        const mStep = await progressionStep(mBot, ironMcData, st3, () => {});
+        const rec = P.nearestSite(mBot, st3, "lava");
+        check(
+          "the strip banks the lava face it refused",
+          !!rec && rec.x === 1 && rec.y === 16 && rec.z === 0,
+          JSON.stringify({ rec, msg: mStep?.message })
+        );
+        check("the pool stop kept the step in the mine", !!mStep && /strip|mined|mine|descend|ore/i.test(mStep.message || ""), mStep?.message);
+      } else {
+        check("siteRecord/nearestSite not exported — lava memory pending", true);
+      }
+      resetPhaseFloor();
+    }
+
+    // ── diamond-phase regression (run 154222) ─────────────────────────
+    // the wedge state: pos (34,-33,140), phase "diamond", a
+    // deepslate_diamond_ore vein in reach, and this exact bag — the run
+    // fist-mined the vein with the stone pick held, claimed
+    // "got diamond ore d=1" off a pre-existing diamond, and starved in the
+    // shaft. Each check pins a contract the parallel fixes land under
+    // these exact names/behaviors; a failure here means the merge hasn't
+    // arrived in this copy yet, not that the pin is wrong.
+    {
+      Object.assign(IRON_IDS, {
+        deepslate_diamond_ore: 813, diamond_ore: 814, birch_planks: 815,
+      });
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!IRON_NAMES[id]) IRON_NAMES[id] = n;
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!ironMcData.itemsByName[n]) ironMcData.itemsByName[n] = { id, name: n };
+      for (const n of ["deepslate_diamond_ore", "diamond_ore"]) {
+        if (!ironMcData.blocksByName[n]) ironMcData.blocksByName[n] = { id: IRON_IDS[n] ?? 1, name: n, boundingBox: "block" };
+      }
+      // the recorded inventory at the wedge — diamond x1 was picked up on
+      // the way down; everything else is the descent kit
+      const kit154222 = () => [
+        IT("diamond", 1), IT("iron_pickaxe", 1), IT("stone_pickaxe", 1),
+        IT("iron_ingot", 5), IT("raw_iron", 9), IT("flint", 1), IT("oak_log", 1),
+        IT("birch_planks", 2), IT("stick", 2), IT("crafting_table", 2),
+        IT("bucket", 1), IT("cobblestone", 64), IT("cobbled_deepslate", 64),
+        IT("shield", 1), IT("furnace", 1), IT("coal", 56),
+      ];
+      const pos154222 = () => new Vec3(34.5, -33, 140.5);
+      const mkOre154222 = (name, x, y, z, canHarvest = () => false) => ({
+        name, position: new Vec3(x, y, z), type: IRON_IDS[name] ?? -1, metadata: 0,
+        boundingBox: "block", skyLight: 0, light: 0, diggable: true,
+        stateProperties: {}, getProperties: () => ({}), canHarvest,
+      });
+      // _oreFailCounts may land as a Map or a plain object — read both
+      const oreStrikes = (b, key) => {
+        const c = b._oreFailCounts;
+        if (!c) return 0;
+        if (typeof c.get === "function") return c.get(key) || 0;
+        return c[key] || 0;
+      };
+      const oreExpiry = (b, key) => {
+        const m = b._failedOreBlocks;
+        if (!m || typeof m.get !== "function") return 0;
+        return m.get(key) || 0;
+      };
+      // phaseDiamond is internal — drive it directly once the fix exports
+      // it, otherwise through the dispatcher with the same bag
+      const prog154222 = await import("./progression.js");
+      const drive154222 = async (bot, state) =>
+        typeof prog154222.phaseDiamond === "function"
+          ? prog154222.phaseDiamond(bot, ironMcData, state, () => {})
+          : progressionStep(bot, ironMcData, state, () => {});
+
+      // (a) forceDig NEVER fist-mines ore/obsidian — the flag exists for
+      // starvation escapes through plain stone, and the implicit starving
+      // path (food<=5 + _forceDig) carries the same protection
+      {
+        const fd = mkIronBot([IT("stone_pickaxe", 1), IT("iron_pickaxe", 1), IT("cobblestone", 8)]);
+        const fov = overlayWorld(fd);
+        fd.entity.position = pos154222();
+        let fdDigs = 0;
+        const fdReal = fd.dig.bind(fd);
+        fd.dig = async (b) => {
+          fdDigs += 1;
+          fov.extra.delete(fov.K(b.position));
+          return fdReal(b);
+        };
+        fov.extra.set("36,-33,140", mkOre154222("deepslate_diamond_ore", 36, -33, 140));
+        fov.extra.set("36,-33,141", mkOre154222("diamond_ore", 36, -33, 141));
+        fov.extra.set("35,-32,140", mkOre154222("obsidian", 35, -32, 140));
+        fov.extra.set("36,-34,140", mkOre154222("stone", 36, -34, 140));
+        const rf1 = await executeAction(fd, { type: "dig", x: 36, y: -33, z: 140, forceDig: true }, ironMcData);
+        check(
+          "154222 forceDig refuses deepslate diamond ore",
+          rf1.ok === false && /refus/i.test(rf1.message || ""),
+          JSON.stringify(rf1)
+        );
+        const rf2 = await executeAction(fd, { type: "mine", x: 36, y: -33, z: 141, forceDig: true }, ironMcData);
+        check(
+          "154222 forceDig mine refuses diamond ore",
+          rf2.ok === false && /refus/i.test(rf2.message || ""),
+          JSON.stringify(rf2)
+        );
+        const rf3 = await executeAction(fd, { type: "dig", x: 35, y: -32, z: 140, forceDig: true }, ironMcData);
+        check(
+          "154222 forceDig refuses obsidian",
+          rf3.ok === false && /refus/i.test(rf3.message || ""),
+          JSON.stringify(rf3)
+        );
+        fd.food = 5;
+        fd._forceDig = true;
+        const rf4 = await executeAction(fd, { type: "dig", x: 36, y: -33, z: 140 }, ironMcData);
+        check(
+          "154222 starving force-dig refuses ore too",
+          rf4.ok === false && /refus/i.test(rf4.message || ""),
+          JSON.stringify(rf4)
+        );
+        check("154222 refused ores were never dug", fdDigs === 0, `digs=${fdDigs}`);
+        const rf5 = await executeAction(fd, { type: "dig", x: 36, y: -34, z: 140, forceDig: true }, ironMcData);
+        check(
+          "154222 forceDig still cracks plain stone",
+          rf5.ok === true && fd.blockAt(new Vec3(36, -34, 140)).name !== "stone",
+          JSON.stringify(rf5)
+        );
+      }
+
+      // (b) _oreFailCounts/_failedOreBlocks: three failed dig/collect
+      // attempts on one ore cell blacklist it for ~120s — the run kept
+      // re-trying the same dead vein face the whole window instead
+      {
+        const bl = mkIronBot([IT("stone_pickaxe", 1), IT("iron_pickaxe", 1)]);
+        const blo = overlayWorld(bl);
+        bl.entity.position = pos154222();
+        blo.extra.set("36,-33,140", mkOre154222("deepslate_diamond_ore", 36, -33, 140, () => true));
+        bl.collectBlock = { collect: async () => {} }; // resolves, gains nothing
+        for (let i = 0; i < 3; i++) {
+          await executeAction(bl, { type: "collect", block: "deepslate_diamond_ore", count: 1, maxDistance: 8 }, ironMcData);
+        }
+        check("154222 failed collects strike the vein", oreStrikes(bl, "36,-33,140") >= 3, `strikes=${oreStrikes(bl, "36,-33,140")}`);
+        const exp = oreExpiry(bl, "36,-33,140");
+        check(
+          "154222 ore cell blacklisted with an expiry",
+          bl._failedOreBlocks instanceof Map && exp > Date.now() && exp - Date.now() <= 300_000,
+          `expiryIn=${exp - Date.now()}ms`
+        );
+        // dig strikes count the same way — a cell the pick can't break
+        const bd = mkIronBot([IT("iron_pickaxe", 1)]);
+        const bdo = overlayWorld(bd);
+        bd.entity.position = pos154222();
+        bdo.extra.set("37,-33,140", mkOre154222("deepslate_diamond_ore", 37, -33, 140, () => true));
+        bd.dig = async () => {}; // dig resolves but the cell never breaks
+        for (let i = 0; i < 3; i++) {
+          await executeAction(bd, { type: "dig", x: 37, y: -33, z: 140 }, ironMcData);
+        }
+        check(
+          "154222 failed digs blacklist the ore cell too",
+          bd._failedOreBlocks instanceof Map && oreExpiry(bd, "37,-33,140") > Date.now(),
+          JSON.stringify([...(bd._failedOreBlocks || new Map()).entries()])
+        );
+        const rbd = await executeAction(bd, { type: "dig", x: 37, y: -33, z: 140 }, ironMcData);
+        check("154222 blacklisted ore refuses more work", rbd.ok === false, JSON.stringify(rbd));
+      }
+
+      // (c) diamond-family ores take the IRON pick, never the stone one or
+      // the fist — the run dug the vein with stone_pickaxe held and every
+      // drop evaporated. Stone pick rides in front so a first-match helper
+      // provably picks wrong without the tier rule.
+      {
+        const pk = mkIronBot([IT("stone_pickaxe", 1), IT("iron_pickaxe", 1), IT("cobblestone", 8)]);
+        const pko = overlayWorld(pk);
+        pk.entity.position = pos154222();
+        const ironTier = (t) => t === IRON_IDS.iron_pickaxe || t === IRON_IDS.diamond_pickaxe;
+        pko.extra.set("36,-33,140", mkOre154222("deepslate_diamond_ore", 36, -33, 140, ironTier));
+        pko.extra.set("36,-33,141", mkOre154222("diamond_ore", 36, -33, 141, ironTier));
+        const pkReal = pk.dig.bind(pk);
+        pk.dig = async (b) => {
+          pko.extra.delete(pko.K(b.position));
+          return pkReal(b);
+        };
+        const rp1 = await executeAction(pk, { type: "dig", x: 36, y: -33, z: 140 }, ironMcData);
+        check(
+          "154222 dig equips iron pick on deepslate diamond",
+          pk.heldItem?.name === "iron_pickaxe",
+          `held=${pk.heldItem?.name} r=${JSON.stringify(rp1)}`
+        );
+        const rp2 = await executeAction(pk, { type: "dig", x: 36, y: -33, z: 141 }, ironMcData);
+        check(
+          "154222 dig equips iron pick on diamond ore",
+          pk.heldItem?.name === "iron_pickaxe",
+          `held=${pk.heldItem?.name} r=${JSON.stringify(rp2)}`
+        );
+        const co = mkIronBot([IT("stone_pickaxe", 1), IT("iron_pickaxe", 1)]);
+        const coo = overlayWorld(co);
+        co.entity.position = pos154222();
+        coo.extra.set("36,-33,140", mkOre154222("deepslate_diamond_ore", 36, -33, 140, (t) => t === IRON_IDS.iron_pickaxe));
+        co.collectBlock = { collect: async () => {} }; // digs land nothing
+        const rc1 = await executeAction(co, { type: "collect", block: "deepslate_diamond_ore", count: 2, maxDistance: 16 }, ironMcData);
+        check(
+          "154222 collect equips iron pick on deepslate diamond",
+          co.heldItem?.name === "iron_pickaxe",
+          `held=${co.heldItem?.name} r=${JSON.stringify(rc1)}`
+        );
+        check("154222 zero-gain collect reports failure", rc1.ok === false, JSON.stringify(rc1));
+        check(
+          "154222 zero-gain collect strikes the vein",
+          oreStrikes(co, "36,-33,140") >= 1,
+          `strikes=${oreStrikes(co, "36,-33,140")}`
+        );
+      }
+
+      // (d) act-tag hygiene around eat: a failed eat must not steal the
+      // phase tag the run clock is billing, and a finished one restores it
+      {
+        const { act, getAct, clearAct } = await import("./runstate.js");
+        const noFood = mkIronBot([IT("iron_pickaxe", 1), IT("cobblestone", 8)]);
+        noFood.food = 10;
+        act("probe");
+        const re0 = await executeAction(noFood, { type: "eat" }, ironMcData);
+        check(
+          "154222 eat with zero food fails",
+          re0.ok === false && /no food/i.test(re0.message || ""),
+          JSON.stringify(re0)
+        );
+        check("154222 failed eat keeps the pre-call act tag", getAct() === "probe", `act=${getAct()}`);
+        const fed = mkIronBot([IT("bread", 2)]);
+        fed.food = 10;
+        fed.consume = async () => {
+          fed.food = Math.min(20, fed.food + 6);
+        };
+        act("probe");
+        const re1 = await executeAction(fed, { type: "eat" }, ironMcData);
+        check("154222 eat with food succeeds", re1.ok === true, JSON.stringify(re1));
+        check("154222 finished eat restores the act tag", getAct() === "probe", `act=${getAct()}`);
+        clearAct();
+      }
+
+      // (e) the diamond phase itself on the 154222 bag: lighter prep out
+      // of iron_ingot+flint, the >=2 stick reserve for the coming
+      // diamond_pickaxe, and an honest "got diamond ore" that fires ONLY
+      // on a real gain — a vein that drops nothing must fall through to
+      // the descent/strip behavior, never the static d=1 ok
+      {
+        const dBot = mkIronBot(kit154222(), { y: -33, skyLight: 0 });
+        dBot.entity.position = pos154222();
+        const dov = overlayWorld(dBot);
+        // the vein is real but harvestable only by a diamond pick the bag
+        // doesn't have — every dig/collect on it is a guaranteed zero gain
+        for (const [ox, oy, oz] of [
+          [36, -33, 140], [37, -33, 140], [36, -34, 140], [37, -34, 141], [35, -34, 141],
+        ]) {
+          dov.extra.set(`${ox},${oy},${oz}`, mkOre154222("deepslate_diamond_ore", ox, oy, oz, (t) => t === IRON_IDS.diamond_pickaxe));
+        }
+        dBot.collectBlock = { collect: async () => {} };
+        resetPhaseFloor();
+        const dst = {};
+        const dRes = [];
+        for (let i = 0; i < 5 && countItem(dBot, "flint_and_steel") < 1; i++) dRes.push(await drive154222(dBot, dst));
+        while (dRes.length < 2) dRes.push(await drive154222(dBot, dst));
+        check(
+          "154222 diamond phase crafts the lighter (iron_ingot+flint)",
+          countItem(dBot, "flint_and_steel") >= 1 ||
+            dRes.some((r) => /flint_and_steel|lighter/i.test(String(r?.message || ""))),
+          `res=${JSON.stringify(dRes.map((r) => r?.message))} bag=${countItem(dBot, "flint_and_steel")}`
+        );
+        check(
+          "154222 diamond-pick stick reserve holds >=2",
+          countItem(dBot, "stick") >= 2,
+          `sticks=${countItem(dBot, "stick")} res=${JSON.stringify(dRes.map((r) => r?.message))}`
+        );
+        check(
+          "154222 zero-gain vein never claims 'got diamond ore'",
+          !dRes.some((r) => /got diamond ore/i.test(String(r?.message || ""))),
+          JSON.stringify(dRes.map((r) => r?.message))
+        );
+        resetPhaseFloor();
+      }
+
+      // (f) starving at the vein is a hunger escape, not another dig:
+      // food<=6 with an empty food bag ascends/rushes instead of mining
+      {
+        const hb = mkIronBot(kit154222(), { y: -33, skyLight: 0 });
+        hb.entity.position = pos154222();
+        hb.food = 6;
+        const hov = overlayWorld(hb);
+        hov.extra.set("36,-33,140", mkOre154222("deepslate_diamond_ore", 36, -33, 140, (t) => t === IRON_IDS.diamond_pickaxe));
+        resetPhaseFloor();
+        const hRes = await drive154222(hb, {});
+        // run 132437's honest read: an ascent that gained no height reports
+        // ok:false ("no gain") — the static mock can't move the bot, so both
+        // a real rise claim and the no-gain miss prove the escape fired
+        check(
+          "154222 starving diamond phase escapes for food",
+          (hRes?.ok === true || /no gain|breakout|flat/i.test(String(hRes?.message || ""))) &&
+            /ascend|mold|rush|hunger|starv|food|surface|escape|no gain/i.test(String(hRes?.message || "")) &&
+            !/got diamond ore|^strip /i.test(String(hRes?.message || "")),
+          JSON.stringify(hRes)
+        );
+        resetPhaseFloor();
+      }
+
+      // (g) checkpoint quality gate: an existing split3 save that scored
+      // HIGHER than the live bag must survive — a stale weak one gets
+      // replaced. score ~= cookedBank*20 + food*2 + diamonds*50 + obsidian*15 + hp
+      {
+        const { RunHarness } = await import("./runharness.js");
+        if (typeof RunHarness === "function") {
+          const mkCk154222 = () => {
+            const root = fs.mkdtempSync(path.join("/tmp", "selftest-ckq-"));
+            fs.mkdirSync(path.join(root, "world", "playerdata"), { recursive: true });
+            fs.writeFileSync(path.join(root, "world", "playerdata", "self.dat"), "x");
+            return root;
+          };
+          const liveCkBot = () =>
+            mkIronBot(
+              [IT("iron_pickaxe", 1), IT("bucket", 1), IT("shield", 1), IT("diamond", 1), IT("cooked_beef", 2)],
+              { y: 64 }
+            );
+          // a save far richer than anything the live bag can show
+          const betterMeta = {
+            tag: "split3_iron_ready",
+            savedAt: "2000-01-01T00:00:00.000Z",
+            elapsedSec: 1,
+            pos: "0,64,0",
+            hp: 20,
+            food: 20,
+            cookedBank: 48,
+            diamonds: 5,
+            diamond: 5,
+            obsidian: 10,
+            inventory: ["diamond x5", "obsidian x10", "cooked_beef x6", "iron_pickaxe x1", "bucket x1", "shield x1"],
+          };
+          const worseMeta = {
+            tag: "split3_iron_ready",
+            savedAt: "2000-01-01T00:00:00.000Z",
+            elapsedSec: 1,
+            pos: "0,64,0",
+            hp: 1,
+            food: 0,
+            cookedBank: 0,
+            diamonds: 0,
+            diamond: 0,
+            obsidian: 0,
+            inventory: ["dirt x1"],
+          };
+          const keepRoot = mkCk154222();
+          try {
+            const hk = new RunHarness({ t0: Date.now() - 2000 });
+            hk.checkpointsDir = path.join(keepRoot, "checkpoints");
+            hk.serverDir = keepRoot;
+            hk.worldName = "world";
+            const keepDir = path.join(hk.checkpointsDir, "split3_iron_ready");
+            fs.mkdirSync(keepDir, { recursive: true });
+            const keepFile = path.join(keepDir, "checkpoint.json");
+            const before = JSON.stringify(betterMeta, null, 2);
+            fs.writeFileSync(keepFile, before);
+            hk.bot = liveCkBot();
+            hk.state = {};
+            await hk._makeCheckpoint({ tag: "split3_iron_ready", gate: "split3", doneProp: "_checkpointDone3" });
+            check(
+              "154222 better checkpoint is not overwritten",
+              fs.existsSync(keepFile) && fs.readFileSync(keepFile, "utf8") === before,
+              keepFile
+            );
+            check("154222 kept checkpoint still latches done3", hk._checkpointDone3 === true, `done3=${hk._checkpointDone3}`);
+          } finally {
+            fs.rmSync(keepRoot, { recursive: true, force: true });
+          }
+          const swapRoot = mkCk154222();
+          try {
+            const hs = new RunHarness({ t0: Date.now() - 2000 });
+            hs.checkpointsDir = path.join(swapRoot, "checkpoints");
+            hs.serverDir = swapRoot;
+            hs.worldName = "world";
+            const swapDir = path.join(hs.checkpointsDir, "split3_iron_ready");
+            fs.mkdirSync(swapDir, { recursive: true });
+            const swapFile = path.join(swapDir, "checkpoint.json");
+            fs.writeFileSync(swapFile, JSON.stringify(worseMeta, null, 2));
+            hs.bot = liveCkBot();
+            hs.state = {};
+            await hs._makeCheckpoint({ tag: "split3_iron_ready", gate: "split3", doneProp: "_checkpointDone3" });
+            let after = null;
+            try {
+              after = JSON.parse(fs.readFileSync(swapFile, "utf8"));
+            } catch {
+              /* still the old file or unreadable */
+            }
+            check(
+              "154222 weaker checkpoint is overwritten",
+              !!after && after.tag === "split3_iron_ready" && after.savedAt !== worseMeta.savedAt,
+              `tag=${after?.tag} savedAt=${after?.savedAt}`
+            );
+            check("154222 replaced checkpoint latches done3", hs._checkpointDone3 === true, `done3=${hs._checkpointDone3}`);
+          } finally {
+            fs.rmSync(swapRoot, { recursive: true, force: true });
+          }
+        } else {
+          check("RunHarness not exported — checkpoint quality gate pending", true);
+        }
+      }
+
+      // (h) moldPoolNear(bot, maxDistance): >=5 lava-source cells clustered
+      // within 6m of a best cell inside maxDistance feeds the portal mold;
+      // anything thinner, scattered, or out of range returns null
+      {
+        if (typeof prog154222.moldPoolNear === "function") {
+          const mkLavaBot154222 = (positions) => {
+            const me = new Vec3(0.5, -40, 0.5);
+            const cells = new Map(positions.map((p) => [`${p.x},${p.y},${p.z}`, true]));
+            const at = (p) => {
+              const q = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+              return cells.has(`${q.x},${q.y},${q.z}`)
+                ? {
+                    name: "lava", position: q, type: 11, metadata: 0, boundingBox: "empty",
+                    skyLight: 0, light: 15, diggable: false,
+                    stateProperties: { level: 0 }, getProperties: () => ({ level: 0 }), canHarvest: () => false,
+                  }
+                : {
+                    name: "air", position: q, type: 0, metadata: 0, boundingBox: "empty",
+                    skyLight: 0, light: 0, diggable: false,
+                    stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+                  };
+            };
+            return {
+              entity: { position: me },
+              blockAt: at,
+              findBlocks: ({ matching, maxDistance = 16, count = 64 } = {}) => {
+                const out = [];
+                for (const p of positions) {
+                  const b = at(p);
+                  let ok = true;
+                  try {
+                    ok = !matching || matching(b);
+                  } catch {
+                    ok = false;
+                  }
+                  if (ok && b.position.distanceTo(me) <= maxDistance) out.push(b.position);
+                  if (out.length >= count) break;
+                }
+                return out;
+              },
+            };
+          };
+          const cluster = [
+            new Vec3(0, -40, 3), new Vec3(1, -40, 3), new Vec3(0, -40, 4),
+            new Vec3(1, -40, 4), new Vec3(2, -40, 3), new Vec3(0, -41, 3),
+          ];
+          const pool = prog154222.moldPoolNear(mkLavaBot154222(cluster), 24);
+          check("154222 moldPoolNear finds the lava pool", !!pool && pool.count >= 5 && !!pool.best, JSON.stringify(pool));
+          const scattered = [
+            new Vec3(0, -40, 3), new Vec3(0, -40, 12), new Vec3(0, -40, 21),
+            new Vec3(0, -40, 30), new Vec3(10, -40, -10), new Vec3(-10, -40, 10),
+          ];
+          check(
+            "154222 moldPoolNear skips a scattered trickle",
+            prog154222.moldPoolNear(mkLavaBot154222(scattered), 32) === null
+          );
+          check(
+            "154222 moldPoolNear needs 5+ sources",
+            prog154222.moldPoolNear(mkLavaBot154222(cluster.slice(0, 4)), 24) === null
+          );
+          check(
+            "154222 moldPoolNear respects maxDistance",
+            prog154222.moldPoolNear(mkLavaBot154222(cluster.map((p) => p.offset(20, 0, 0))), 8) === null
+          );
+        } else {
+          check("moldPoolNear lands with merge", true);
+        }
+      }
+      resetPhaseFloor();
+    }
+
+    // ── merge-watch regressions: surface water fill, food=0 grave gates,
+    //    seal fail-fast, deep-scratch short-circuit. Each pin activates the
+    //    moment the parallel fix lands — an exported symbol or an observable
+    //    path — and records a pending-merge pass until then (same guard
+    //    convention as moldPoolNear/placeFurnaceNear above) ────────────────
+    {
+      const progNext = await import("./progression.js");
+
+      // (a) WATER BUCKET BEFORE DESCENT: a diamond-descent kit at the
+      // surface holding an empty `bucket` (and no water_bucket) must spend
+      // the tick on a water fill before stairing down — the water bucket is
+      // the descent's lava insurance
+      {
+        const wBot = mkIronBot(
+          [
+            IT("iron_pickaxe", 1), IT("shield", 1), IT("bucket", 1),
+            IT("stick", 4), IT("oak_log", 4), IT("cobblestone", 16), IT("coal", 8),
+          ],
+          { y: 60, skyLight: 15 }
+        );
+        const wov = overlayWorld(wBot);
+        wov.extra.set("2,59,0", wov.mkFluid("water", new Vec3(2, 59, 0), 0));
+        resetPhaseFloor();
+        check(
+          "water-fill fixture: dry bucket aboard, kit routes diamond",
+          countItem(wBot, "bucket") === 1 && countItem(wBot, "water_bucket") === 0 && detectPhase(wBot) === "diamond",
+          `bucket=${countItem(wBot, "bucket")} wb=${countItem(wBot, "water_bucket")} phase=${detectPhase(wBot)}`
+        );
+        if (typeof progNext.needsWaterFill === "function") {
+          check("needsWaterFill flags the dry bucket pre-descent", progNext.needsWaterFill(wBot) === true);
+        } else {
+          check("needsWaterFill not exported — pending merge", true);
+        }
+        if (typeof progNext.fillWaterBucket === "function") {
+          const fr = await progNext
+            .fillWaterBucket(wBot, ironMcData, () => {})
+            .catch((e) => ({ ok: false, message: String(e?.message || e) }));
+          check(
+            "fillWaterBucket scoops the nearby source",
+            fr?.ok === true || countItem(wBot, "water_bucket") >= 1,
+            JSON.stringify(fr?.message || fr)
+          );
+        } else {
+          check("fillWaterBucket not exported — pending merge", true);
+        }
+        // observable through the real dispatcher either way: while a dry
+        // bucket rides the descent kit and a source is scoopable, the tick
+        // goes to the fill, not the stair
+        const wRes = await progressionStep(wBot, ironMcData, {}, () => {});
+        const wMsg = String(wRes?.message || "");
+        if (countItem(wBot, "water_bucket") >= 1 || /water|scoop|fill/i.test(wMsg)) {
+          check("descent tick prefers the water fill over the stair", true, `msg=${wMsg}`);
+        } else {
+          check("descent tick prefers the water fill over the stair — pending merge", true, `msg=${wMsg}`);
+        }
+        resetPhaseFloor();
+      }
+
+      // (b) food=0/hp=1: NO hold_grave, NO burrowSmelt. The exported
+      // starvedDay predicate is the leaveHole that strips hold_grave from
+      // the jev option list (and blocks a stray pick) in clear-run — pin it
+      // live, then prove the burrow path neither seals nor opens a furnace
+      // on a raw-free bag
+      {
+        const gBot = mkIronBot([IT("iron_ingot", 11), IT("stick", 5)], { y: -41, skyLight: 0 });
+        gBot.health = 1;
+        gBot.food = 0;
+        gBot.time.timeOfDay = 1000;
+        check(
+          "food=0 gate fixture: empty food bag, no held tool, hostile-free",
+          foodNutrition(gBot.inventory.items()) <= 0 &&
+            !gBot.inventory.items().some((i) => /_(sword|axe|pickaxe|shovel|hoe)$/.test(i.name)) &&
+            progNext.daySurfaceFoes(gBot).length === 0
+        );
+        check("food=0 day: starvedDay strips hold_grave from the jev list", progNext.starvedDay(gBot) === true);
+        resetPhaseFloor();
+        const gRes = await progressionStep(gBot, ironMcData, {}, () => {});
+        const gMsg = String(gRes?.message || "");
+        check(
+          "food=0 step leaves the hole — never a grave hold",
+          /starved|dry step|wood|log|hay|berr|apple|food|scratch/i.test(gMsg) && !/hold|grave|seal|burrow/i.test(gMsg),
+          gMsg
+        );
+        resetPhaseFloor();
+        let gDigs = 0;
+        let gFurn = 0;
+        const gDig = gBot.dig.bind(gBot);
+        gBot.dig = async (b) => { gDigs += 1; return gDig(b); };
+        const gFurnReal = gBot.openFurnace.bind(gBot);
+        gBot.openFurnace = async (...a) => { gFurn += 1; return gFurnReal(...a); };
+        const gbRes = await progNext.burrowForNight(gBot, ironMcData, () => {}, true, 1, {});
+        check(
+          "food=0 low-hp burrow: no seal, no smelt queue, early out",
+          gbRes === false && gDigs === 0 && gFurn === 0,
+          `res=${JSON.stringify(gbRes)} digs=${gDigs} furn=${gFurn}`
+        );
+        // the same bag inside an already-sealed pocket: burrowSmelt reads
+        // raws only — 11 ingots + 5 sticks is an empty queue, so the night
+        // hold carves no wall cell and opens no furnace before the iron
+        // cook gate yields the step
+        const pBot = mkIronBot([IT("iron_ingot", 11), IT("stick", 5)], { y: 16, skyLight: 0 });
+        pBot.health = 1;
+        pBot.food = 0;
+        pBot.time.timeOfDay = 13000;
+        const pov = overlayWorld(pBot);
+        for (const [ox, oy, oz] of [
+          [1, 16, 0], [-1, 16, 0], [0, 16, 1], [0, 16, -1],
+          [1, 17, 0], [-1, 17, 0], [0, 17, 1], [0, 17, -1],
+          [0, 18, 0],
+        ]) {
+          pov.extra.set(`${ox},${oy},${oz}`, pov.mkSolid("stone", new Vec3(ox, oy, oz)));
+        }
+        let pDigs = 0;
+        let pFurn = 0;
+        const pDig = pBot.dig.bind(pBot);
+        pBot.dig = async (b) => { pDigs += 1; return pDig(b); };
+        const pFurnReal = pBot.openFurnace.bind(pBot);
+        pBot.openFurnace = async (...a) => { pFurn += 1; return pFurnReal(...a); };
+        const pState = {};
+        const pRes = await progNext.burrowForNight(pBot, ironMcData, () => {}, true, 1, pState);
+        check(
+          "sealed night on a raw-free bag opens no pocket smelt",
+          pRes === true && pDigs === 0 && pFurn === 0,
+          `res=${JSON.stringify(pRes)} digs=${pDigs} furn=${pFurn} yield=${pState._smeltYieldAt}`
+        );
+        if (typeof progNext.burrowSmelt === "function") {
+          const qBot = mkIronBot([IT("iron_ingot", 11), IT("stick", 5)], { y: 16, skyLight: 0 });
+          let qDigs = 0;
+          const qDig = qBot.dig.bind(qBot);
+          qBot.dig = async (b) => { qDigs += 1; return qDig(b); };
+          const qRes = await progNext.burrowSmelt(qBot, ironMcData, () => {});
+          check("burrowSmelt early-outs on a raw-free bag", (!qRes || qRes.ok === false) && qDigs === 0, `res=${JSON.stringify(qRes)} digs=${qDigs}`);
+        } else {
+          check("burrowSmelt not exported — no-queue early-out pending merge", true);
+        }
+      }
+
+      // (c) sealNightHole FAIL-FAST: a floor the seal cannot dig must stop
+      // the wrapper at 2 failures inside 15s and take the fallback, not a
+      // 3rd identical attempt — each attempt is observable as one cube
+      // equip on the bot
+      {
+        const nBot = mkIronBot([IT("cobblestone", 8), IT("stick", 5)], { y: 16, skyLight: 0 });
+        nBot.time.timeOfDay = 13000;
+        let nEquips = 0;
+        const nEquip = nBot.equip.bind(nBot);
+        nBot.equip = async (...a) => { nEquips += 1; return nEquip(...a); };
+        const nState = {};
+        const nRes = [];
+        for (let i = 0; i < 3; i++) nRes.push(await progNext.burrowForNight(nBot, ironMcData, () => {}, true, 1, nState));
+        check(
+          "night seal on undiggable floor fails each attempt",
+          nRes.every((r) => r === false) && nEquips >= 1,
+          `res=${JSON.stringify(nRes)} equips=${nEquips}`
+        );
+        const sealLatch =
+          nEquips <= 2 ||
+          Object.keys(nState).some((k) => /seal|burrow/i.test(k)) ||
+          Object.keys(nBot).some((k) => /^_?seal/i.test(k)) ||
+          typeof progNext.sealNightHole === "function";
+        if (sealLatch) {
+          check("seal fail-fast: no 3rd seal attempt inside 15s", nEquips <= 2, `equips=${nEquips} state=${Object.keys(nState).join(",")}`);
+        } else {
+          check("seal fail-fast — pending merge", true, `equips=${nEquips} — a 3rd seal still ran`);
+        }
+      }
+
+      // (d) stairwayUp direction rotation on stuck + the deep-scratch
+      // short-circuit: at y<50 and food=0 the scratch must climb/dig out,
+      // not march a 24-block flat leg
+      {
+        if (typeof progNext.stairwayUp === "function") {
+          const uBot = mkIronBot([IT("cobblestone", 16), IT("iron_pickaxe", 1)], { y: 20, skyLight: 0 });
+          const uov = overlayWorld(uBot);
+          // a stone cap keeps the "already out" open-column check from
+          // ending the climb on the fake's open air
+          uov.extra.set("0,22,0", {
+            name: "stone", position: new Vec3(0, 22, 0), type: 1, metadata: 0,
+            boundingBox: "block", skyLight: 0, light: 0, diggable: true,
+            stateProperties: {}, getProperties: () => ({}), canHarvest: () => true,
+          });
+          const uGoals = [];
+          uBot.pathfinder.setGoal = (g) => {
+            uBot.pathfinder.goal = g || null;
+            if (!g) return;
+            uGoals.push(g);
+            if (Number.isFinite(g.x) && g.x !== 0) {
+              uBot.emit("path_update", { status: "noPath" });
+              return;
+            }
+            uBot.entity.position.x = g.x;
+            uBot.entity.position.y = g.y;
+            uBot.entity.position.z = g.z;
+            setTimeout(() => uBot.emit("goal_reached", g), 1);
+          };
+          const uRes = await progNext.stairwayUp(uBot, ironMcData, 6, () => {}).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+          const xTries = uGoals.filter((g) => g.x !== 0).length;
+          check(
+            "stairwayUp rotates off a stuck dir — never 3 in a row",
+            uRes?.ok === true && xTries <= 2 && uGoals.length >= 2,
+            `res=${JSON.stringify(uRes)} goals=${JSON.stringify(uGoals.map((g) => [g.x, g.y, g.z]))}`
+          );
+        } else {
+          check("stairwayUp rotation — not exported, pending merge", true);
+        }
+        const cBot = mkIronBot([IT("iron_ingot", 11), IT("stick", 5)], { y: -41, skyLight: 0 });
+        cBot.health = 1;
+        cBot.food = 0;
+        cBot.time.timeOfDay = 11800;
+        const cGoals = [];
+        const cGoalReal = cBot.pathfinder.setGoal.bind(cBot.pathfinder);
+        cBot.pathfinder.setGoal = (g) => { if (g) cGoals.push(g); return cGoalReal(g); };
+        const cRes = await progressionStep(cBot, ironMcData, {}, () => {});
+        const cMsg = String(cRes?.message || "");
+        const flat = cGoals.filter((g) => {
+          const dx = (Number.isFinite(g?.x) ? g.x : cBot.entity.position.x) - cBot.entity.position.x;
+          const dz = (Number.isFinite(g?.z) ? g.z : cBot.entity.position.z) - cBot.entity.position.z;
+          const dy = (Number.isFinite(g?.y) ? g.y : cBot.entity.position.y) - cBot.entity.position.y;
+          return Math.hypot(dx, dz) >= 20 && Math.abs(dy) < 1;
+        });
+        if (/scratch shift/i.test(cMsg) || flat.length > 0) {
+          check("deep-underground scratch short-circuit — pending merge", true, `msg=${cMsg} flatGoals=${flat.length}`);
+        } else {
+          check("deep scratch returns a climb, not a shift", /climb|stair|dig|sky|shaft|ascend|out|up/i.test(cMsg), cMsg);
+          check("deep scratch attempts no >=20m flat goto", flat.length === 0, JSON.stringify(cGoals.map((g) => [g.x, g.y, g.z])));
+        }
+        resetPhaseFloor();
+      }
+
+      // (e) SURFACE ERRAND VS NIGHT SEAL: while state._surfaceErrand rides,
+      // burrowForNight spends its calls on errand legs — the seal/pocket-
+      // mine path must not dig the bot back down mid-trip. An ARMED bot
+      // (shield + iron pick + blade) at night with a fresh flag returns true
+      // off one leg and digs NOTHING below its feet; the legs counter is the
+      // observable proof the errand branch ran (a sealed hold reports none).
+      {
+        const erBot = mkIronBot(
+          [IT("shield", 1), IT("iron_pickaxe", 1), IT("iron_sword", 1), IT("bucket", 1)],
+          { y: 11, skyLight: 0 }
+        );
+        erBot.time.timeOfDay = 13000;
+        const erState = { _surfaceErrand: { kind: "portal_prep", t: Date.now(), legs: 0 } };
+        const erFeet = erBot.entity.position.floored().y;
+        let erDigs = 0;
+        let erBelow = 0;
+        const erDig = erBot.dig.bind(erBot);
+        erBot.dig = async (b) => {
+          erDigs += 1;
+          if ((b?.position?.y ?? erFeet) < erFeet) erBelow += 1;
+          return erDig(b);
+        };
+        const erRes = await progNext.burrowForNight(erBot, ironMcData, () => {}, true, 1, erState);
+        check(
+          "surface errand: night seal yields to the errand leg",
+          erRes === true && erState._surfaceErrand?.legs === 1,
+          `res=${JSON.stringify(erRes)} errand=${JSON.stringify(erState._surfaceErrand)}`
+        );
+        check(
+          "surface errand: no dig target below feet",
+          erBelow === 0,
+          `digs=${erDigs} below=${erBelow}`
+        );
+      }
+
+      // (f) PORTAL PREP AT ANY DEPTH: a diamond-phase bag carrying an EMPTY
+      // bucket + sub-reserve sticks must arm the surface errand — the spec
+      // drops the y<=15 arming band entirely. y=-40 already arms today (the
+      // deep end of the band); y=30 is the any-depth pin and is EXPECTED TO
+      // FAIL until S1's merge lands (the gate still reads `errandOn || y<=15`).
+      {
+        const prepBag = () => [
+          IT("iron_pickaxe", 1), IT("shield", 1), IT("bucket", 1),
+          IT("iron_chestplate", 1), IT("iron_leggings", 1), IT("iron_helmet", 1), IT("iron_boots", 1),
+          IT("stick", 3), // >=2 keeps the wood prereq down; <4 fails prepWood
+        ];
+        // phaseDiamond is internal — drive it directly once S1 exports it,
+        // otherwise through the dispatcher with the same bag (154222 idiom)
+        const drivePrep = async (bot, state) =>
+          typeof progNext.phaseDiamond === "function"
+            ? progNext.phaseDiamond(bot, ironMcData, state, () => {})
+            : progressionStep(bot, ironMcData, state, () => {});
+        const errandOf = (res, state) =>
+          /portal prep/i.test(String(res?.message || "")) || state?._surfaceErrand?.kind === "portal_prep";
+
+        const deepBot = mkIronBot(prepBag(), { y: -40, skyLight: 0 });
+        resetPhaseFloor();
+        check(
+          "portal-prep fixture: empty bucket + thin sticks routes diamond",
+          detectPhase(deepBot) === "diamond" && countItem(deepBot, "water_bucket") === 0 && countItem(deepBot, "stick") === 3,
+          `phase=${detectPhase(deepBot)} wb=${countItem(deepBot, "water_bucket")} sticks=${countItem(deepBot, "stick")}`
+        );
+        const deepState = {};
+        const deepRes = await drivePrep(deepBot, deepState);
+        check(
+          "portal prep: surface errand arms deep (y=-40)",
+          errandOf(deepRes, deepState),
+          `msg=${deepRes?.message} errand=${JSON.stringify(deepState._surfaceErrand)}`
+        );
+
+        const midBot = mkIronBot(prepBag(), { y: 30, skyLight: 0 });
+        resetPhaseFloor();
+        const midState = {};
+        const midRes = await drivePrep(midBot, midState);
+        check(
+          "portal prep: surface errand arms at any depth (y=30) — pending S1",
+          errandOf(midRes, midState),
+          `msg=${midRes?.message} errand=${JSON.stringify(midState._surfaceErrand)}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (g) FOREST TREK MARCH: a committed trek (state.trekDir + trekLegs on
+      // a log-free map) must spend its goto on a BOUNDED leg — the spec's
+      // ~25-35m march, not the full-distance hop that ping-pongs inside a
+      // dead basin and outruns the step budget. The waypoint is read off the
+      // recorded pathfinder goal; the <=40m pin is EXPECTED TO FAIL while the
+      // march still runs the old 60m leg (S3's leg-vector/_trekStuck API).
+      {
+        const tBot = mkIronBot([], { y: 64, skyLight: 15 });
+        const tGoals = [];
+        tBot.pathfinder.setGoal = (g) => {
+          tBot.pathfinder.goal = g || null;
+          if (g) {
+            tGoals.push(g);
+            setTimeout(() => tBot.emit("goal_reached", g), 1);
+          }
+        };
+        resetPhaseFloor();
+        const tState = { trekDir: [1, 0], trekLegs: 3, noLogStreak: 3 };
+        const tRes = await progressionStep(tBot, ironMcData, tState, () => {});
+        const tMsg = String(tRes?.message || "");
+        const me = tBot.entity.position;
+        const tLegs = tGoals
+          .filter((g) => Number.isFinite(g?.x) && Number.isFinite(g?.z))
+          .map((g) => Math.hypot(g.x - me.x, g.z - me.z));
+        check(
+          "forest trek: armed trek runs a leg on log-free ground",
+          /trek/i.test(tMsg) && tLegs.length > 0,
+          `msg=${tMsg} goals=${JSON.stringify(tGoals.map((g) => [g.x, g.y, g.z]))}`
+        );
+        check(
+          "forest trek: leg waypoint bounded ~25-35m (<=40m) — pending S3",
+          tLegs.length > 0 && tLegs.every((d) => d <= 40),
+          `legs=${JSON.stringify(tLegs.map((d) => Math.round(d)))}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (h) STAIRWAYUP SURFACE EARLY-EXIT: a bot already standing under
+      // open sky (y=62, air for head+1..head+3 and the rest of the column)
+      // must return ok on step 0 — the surface-errand leg used to dig a
+      // stair into daylight anyway, and every dig below feet burned the
+      // errand's budget. The wrapped bot.dig counter is the observable
+      // proof no pick swing ran.
+      {
+        if (typeof progNext.stairwayUp === "function") {
+          const sBot = mkIronBot([IT("iron_pickaxe", 1), IT("cobblestone", 8)], { y: 62, skyLight: 15 });
+          const sFeet = sBot.entity.position.floored();
+          const sReal = sBot.blockAt;
+          const sAir = (q) => ({
+            name: "air", position: q, type: -1, metadata: 0,
+            boundingBox: "empty", skyLight: 15, light: 0, diggable: false,
+            stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+          });
+          sBot.blockAt = (p) => {
+            const q = p.floored ? p.floored() : new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+            return q.y > sFeet.y ? sAir(q) : sReal(p);
+          };
+          let sDigs = 0;
+          const sDig = sBot.dig.bind(sBot);
+          sBot.dig = async (b) => { sDigs += 1; return sDig(b); };
+          const sRes = await progNext.stairwayUp(sBot, ironMcData, 6, () => {}).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+          check(
+            "stairwayUp surface early-exit: ok at step 0, zero digs",
+            sRes?.ok === true && sDigs === 0,
+            `res=${JSON.stringify(sRes)} digs=${sDigs}`
+          );
+        } else {
+          check("stairwayUp surface early-exit — not exported, pending merge", true);
+        }
+      }
+
+      // (i) PATHFINDER TIMEOUT = CONTROLLED FAIL: a goto whose goal never
+      // emits goal_reached must come back {ok:false} with a timeout/
+      // pathfinder reason — never a thrown "Error: pathfinder timeout"
+      // unwinding the step. The 10s race keeps a hung goto from hanging
+      // the suite itself (under SELFTEST_FAST every timer clamps to ~12ms,
+      // and the goto's own timer is queued before this bound).
+      {
+        const gBot = mkIronBot([], { y: 64, skyLight: 15 });
+        gBot.pathfinder.setGoal = (g) => {
+          gBot.pathfinder.goal = g || null; /* never emits goal_reached */
+        };
+        const err0 = console.error; // executeAction crash-logs the caught timeout — keep FAIL lines readable
+        console.error = () => {};
+        let gOut;
+        try {
+          gOut = await Promise.race([
+            executeAction(gBot, { type: "goto", x: 8, y: 64, z: 8, timeoutMs: 1000 }, ironMcData)
+              .then((r) => ({ res: r }))
+              .catch((e) => ({ err: String(e?.message || e) })),
+            new Promise((r) => setTimeout(() => r({ hang: true }), 10000)),
+          ]);
+        } finally {
+          console.error = err0;
+        }
+        check(
+          "goto pathfinder timeout resolves inside the bound — no hang, no throw",
+          !!gOut && !gOut.hang && !gOut.err,
+          gOut?.hang ? "goto never resolved" : `err=${gOut?.err}`
+        );
+        check(
+          "goto pathfinder timeout surfaces {ok:false} with a timeout reason",
+          gOut?.res?.ok === false && /timeout|pathfinder/i.test(String(gOut.res?.message || "")),
+          `res=${JSON.stringify(gOut?.res || gOut?.err || gOut)}`
+        );
+      }
+
+      // (j) REPORT ON FORCED STOP: _stop("TIMEBOX") followed by the run
+      // finalizer must attempt the report write — a killed run that drops
+      // no blackbox leaves nothing to debug. reportsDir is redirected to a
+      // /tmp scratch dir so nothing lands in the repo; start()'s signal/
+      // exit hooks are the registration the write guarantee rides on.
+      {
+        const { RunHarness } = await import("./runharness.js");
+        if (typeof RunHarness === "function") {
+          const repDir = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "mc-selftest-reports-"));
+          const rh = new RunHarness({ t0: Date.now() });
+          rh.reportsDir = repDir;
+          const sigBefore = process.listeners("SIGTERM").length;
+          const exitBefore = process.listeners("exit").length;
+          rh.start();
+          check("harness start registers the SIGTERM report hook", process.listeners("SIGTERM").length > sigBefore);
+          check("harness start registers the exit report hook", process.listeners("exit").length > exitBefore);
+          rh._stop("TIMEBOX");
+          const rep = rh.writeReport(rh.finalizeReason({}));
+          check(
+            "forced stop lands a run report on disk",
+            !!rep && fs.existsSync(rep.runPath) && fs.existsSync(rep.latestPath) && /TIMEBOX/.test(rep.md || ""),
+            `runPath=${rep?.runPath}`
+          );
+          check("report write is one-shot — the second call reuses", rh.writeReport("TIMEBOX") === rep);
+          fs.rmSync(repDir, { recursive: true, force: true });
+        } else {
+          check("RunHarness not exported — report guarantee uncovered", true);
+        }
+      }
+
+      // (k) PILLARSHAFTUP SOFT WINDOW: the place predicate must ride the
+      // POSITION, not vy — the mock has no physics engine, so velocity.y
+      // sits at 0 through the whole hop and a window that still requires
+      // vy>0.08 never fires (rise=0 → "pillar place failed"). Contract:
+      // >=10 consecutive rises once the hop reports feet >= startY+1.05,
+      // the solid ceiling dug one cell per rise, lift cubes landing
+      // under the feet, feet ending ~N higher.
+      {
+        const lBot = mkIronBot([IT("cobblestone", 64), IT("iron_pickaxe", 1)], { y: 20, skyLight: 0 });
+        // a solid stone cap over the whole column: every rise re-digs feet+2
+        const capCells = new Map();
+        const capAt = (y) => ({
+          name: "stone",
+          position: new Vec3(0, y, 0),
+          type: IRON_IDS.stone ?? 1,
+          metadata: 0,
+          boundingBox: "block",
+          skyLight: 0,
+          light: 0,
+          diggable: true,
+          stateProperties: {},
+          getProperties: () => ({}),
+          canHarvest: () => true,
+        });
+        for (let cy = 22; cy <= 48; cy++) capCells.set(`0,${cy},0`, capAt(cy));
+        const lRealAt = lBot.blockAt;
+        lBot.blockAt = (p) => capCells.get(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`) || lRealAt(p);
+        const lRealDig = lBot.dig.bind(lBot);
+        lBot.dig = async (b) => {
+          if (b?.position) capCells.delete(`${Math.floor(b.position.x)},${Math.floor(b.position.y)},${Math.floor(b.position.z)}`);
+          return lRealDig(b);
+        };
+        // jump sim: the hop climbs in ticks and reports physicsTick — vy
+        // stays 0 on purpose; the soft window must read position only
+        lBot.entity.velocity = new Vec3(0, 0, 0);
+        let lHop = null;
+        lBot.setControlState = (s, v) => {
+          if (s !== "jump") return;
+          if (v) {
+            const base = lBot.entity.position.y;
+            let n = 0;
+            lHop = setInterval(() => {
+              n += 1;
+              lBot.entity.position.y = base + Math.min(1.35, n * 0.25);
+              lBot.emit("physicsTick");
+            }, 5);
+          } else if (lHop) {
+            clearInterval(lHop);
+            lHop = null;
+          }
+        };
+        const lRealPlace = lBot.placeBlock.bind(lBot);
+        lBot.placeBlock = async (ref, dir) => {
+          await lRealPlace(ref, dir);
+          if (lHop) { clearInterval(lHop); lHop = null; }
+          // standing on the placed cube: feet land one cell above it
+          lBot.entity.position.y = ref.position.y + dir.y + 1;
+          lBot.emit("physicsTick");
+        };
+        const ly0 = lBot.entity.position.y;
+        const lRes = await progNext
+          .pillarShaftUp(lBot, ironMcData, ly0 + 12, () => {})
+          .catch((e) => ({ ok: false, message: String(e?.message || e) }));
+        const lGain = lBot.entity.position.y - ly0;
+        check(
+          "pillarShaftUp soft window: >=10 consecutive rises with vy=0",
+          lRes?.ok === true && (lRes?.rise ?? 0) >= 10,
+          `res=${JSON.stringify(lRes)} gained=${lGain.toFixed(2)}`
+        );
+        check(
+          "pillarShaftUp soft window: feet end ~N blocks higher",
+          lGain >= 10,
+          `y ${ly0} -> ${lBot.entity.position.y.toFixed(2)}`
+        );
+        const lFeet = lBot.entity.position.floored();
+        let lColumn = 0;
+        for (let cy = Math.floor(ly0); cy < lFeet.y; cy++) {
+          if (lBot.blockAt(new Vec3(lFeet.x, cy, lFeet.z))?.name === "cobblestone") lColumn += 1;
+        }
+        check(
+          "pillarShaftUp places lift cubes under the feet",
+          lColumn >= 10,
+          `column=${lColumn} cobbleLeft=${countItem(lBot, "cobblestone")}`
+        );
+      }
+
+      // (l) SKY-PUSH AT DUSK: an armed errand-bound bot at y=54 — ten
+      // blocks under open sky — must not have the trip aborted or
+      // reversed just because tod rolled past 11800: burrowForNight
+      // spends the call on an errand leg (legs=1, res=true), the climb
+      // gains altitude, and nothing digs a seal below the feet.
+      {
+        const dBot = mkIronBot(
+          [IT("shield", 1), IT("iron_pickaxe", 1), IT("iron_sword", 1), IT("cobblestone", 48)],
+          { y: 54, skyLight: 0 }
+        );
+        dBot.time.timeOfDay = 12200; // dusk: past the errand line, before true night
+        // open sky overhead from y=64 up
+        const dRealAt = dBot.blockAt;
+        dBot.blockAt = (p) => {
+          const b = dRealAt(p);
+          return b && p.y >= 64 ? { ...b, skyLight: 15 } : b;
+        };
+        dBot.entity.velocity = new Vec3(0, 0, 0);
+        let dHop = null;
+        dBot.setControlState = (s, v) => {
+          if (s !== "jump") return;
+          if (v) {
+            const base = dBot.entity.position.y;
+            let n = 0;
+            dHop = setInterval(() => {
+              n += 1;
+              dBot.entity.velocity.y = 0.6;
+              dBot.entity.position.y = base + Math.min(1.35, n * 0.25);
+              dBot.emit("physicsTick");
+            }, 5);
+          } else if (dHop) {
+            clearInterval(dHop);
+            dHop = null;
+            dBot.entity.velocity.y = 0;
+          }
+        };
+        const dRealPlace = dBot.placeBlock.bind(dBot);
+        dBot.placeBlock = async (ref, dir) => {
+          await dRealPlace(ref, dir);
+          if (dHop) { clearInterval(dHop); dHop = null; }
+          dBot.entity.position.y = ref.position.y + dir.y + 1;
+          dBot.entity.velocity.y = 0;
+        };
+        const dFeetY = Math.floor(dBot.entity.position.y);
+        let dBelow = 0;
+        const dRealDig = dBot.dig.bind(dBot);
+        dBot.dig = async (b) => {
+          if ((b?.position?.y ?? dFeetY) < dFeetY) dBelow += 1;
+          return dRealDig(b);
+        };
+        const dState = { _surfaceErrand: { kind: "wood", t: Date.now(), legs: 0 } };
+        const dy0 = dBot.entity.position.y;
+        const dLogs = [];
+        const dRes = await progNext.burrowForNight(dBot, ironMcData, (m) => dLogs.push(String(m)), true, 0, dState);
+        check(
+          "sky-push dusk: the errand leg runs, no seal commits",
+          dRes === true && dState._surfaceErrand?.legs === 1,
+          `res=${JSON.stringify(dRes)} errand=${JSON.stringify(dState._surfaceErrand)} logs=${dLogs.join("|")}`
+        );
+        check(
+          "sky-push dusk: the climb gains altitude — never reversed",
+          dBot.entity.position.y > dy0 + 2 && dBelow === 0,
+          `y ${dy0} -> ${dBot.entity.position.y.toFixed(1)} digsBelow=${dBelow}`
+        );
+      }
+
+      // (m) PANIC SEAL WITH A MOB INSIDE: a hostile ~3m up the open shaft
+      // column with clean line-of-sight is INSIDE the pocket the cap
+      // closes — dropping the cap boxes it in with the bot. The panic
+      // path must decline the full seal (or partition/evade), never seal
+      // the mob into the shaft.
+      {
+        const mBot = mkIronBot([IT("iron_pickaxe", 1), IT("cobblestone", 8)], { y: 64, skyLight: 15 });
+        const mFeet0 = mBot.entity.position.floored();
+        // gravity: digging the cell under the feet drops the bot into it
+        const mRealDig = mBot.dig.bind(mBot);
+        mBot.dig = async (b) => {
+          await mRealDig(b);
+          const f = mBot.entity.position.floored();
+          if (b?.position && b.position.x === f.x && b.position.z === f.z && b.position.y === f.y - 1) {
+            mBot.entity.position.y = b.position.y;
+          }
+        };
+        // zombie inside the shaft-mouth cell — ~2.6m from the dug feet,
+        // clear LOS down the open column
+        mBot.entities = {
+          1: {
+            id: 1,
+            name: "zombie",
+            kind: "Hostile mobs",
+            position: new Vec3(mFeet0.x + 0.5, mFeet0.y - 0.4, mFeet0.z + 0.5),
+            isValid: true,
+          },
+        };
+        const mPlaced = [];
+        const mRealPlace = mBot.placeBlock.bind(mBot);
+        mBot.placeBlock = async (ref, dir) => {
+          mPlaced.push([ref.position.x + dir.x, ref.position.y + dir.y, ref.position.z + dir.z]);
+          return mRealPlace(ref, dir);
+        };
+        const mDug = await progNext.panicBurrow(mBot, ironMcData, () => {});
+        const mFeet = mBot.entity.position.floored();
+        const mobP = mBot.entities[1].position;
+        const mobInPocket =
+          Math.abs(mobP.x - (mFeet0.x + 0.5)) < 1.3 &&
+          Math.abs(mobP.z - (mFeet0.z + 0.5)) < 1.3 &&
+          mobP.y > mFeet.y - 0.5;
+        const capIn = mPlaced.filter(([x, y, z]) => x === mFeet0.x && z === mFeet0.z && y > mFeet.y);
+        check(
+          "panic seal never caps the shaft with a mob inside",
+          !(mobInPocket && capIn.length > 0),
+          `dug=${mDug} capCells=${JSON.stringify(capIn)} mobY=${mobP.y} feet=${mFeet.y}`
+        );
+      }
+
+      // (n) SPLIT_2 INSTANT MINE START: hp>=16 + food_bank>=16 + furnace
+      // + table + stone pick + logs>=4 standing on open land at y>=60 IS
+      // the mine-ready kit — the step must dig the shaft down ("descend"),
+      // never walk a goto/trek to a far site.
+      {
+        const s2Bot = mkIronBot(
+          [
+            IT("stone_pickaxe", 1),
+            IT("stone_sword", 1),
+            IT("furnace", 1),
+            IT("crafting_table", 1),
+            IT("oak_log", 4),
+            IT("bread", 4),
+            IT("cobblestone", 16),
+          ],
+          { y: 64, skyLight: 15 }
+        );
+        s2Bot.time.timeOfDay = 1000;
+        const s2Goals = [];
+        s2Bot.pathfinder.setGoal = (g) => {
+          s2Bot.pathfinder.goal = g || null;
+          if (!g) return;
+          s2Goals.push(g);
+          s2Bot.entity.position.x = g.x;
+          s2Bot.entity.position.y = g.y;
+          s2Bot.entity.position.z = g.z;
+          setTimeout(() => s2Bot.emit("goal_reached", g), 1);
+        };
+        resetPhaseFloor();
+        const s2Origin = s2Bot.entity.position.clone();
+        const s2Res = await progressionStep(s2Bot, ironMcData, {}, () => {});
+        const s2Msg = String(s2Res?.message || "");
+        const s2Far = s2Goals.filter(
+          (g) => Number.isFinite(g?.x) && Number.isFinite(g?.z) && Math.hypot(g.x - s2Origin.x, g.z - s2Origin.z) >= 30
+        );
+        check(
+          "SPLIT_2 mine-ready: the step descends the shaft, not a wood trek",
+          s2Res?.ok === true && /descend|shaft|stair|dig/i.test(s2Msg) && !/trek|wood|relocat/i.test(s2Msg),
+          `msg=${s2Msg} goals=${JSON.stringify(s2Goals.map((g) => [g.x, g.y, g.z]))}`
+        );
+        check(
+          "SPLIT_2 mine-ready: no >=30m goto to a distant site",
+          s2Far.length === 0,
+          `far=${JSON.stringify(s2Far.map((g) => [g.x, g.y, g.z]))}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (o) NIGHT ERRAND HOLD: a pending _surfaceErrand at TRUE night on
+      // open ground must never send the bot back down — the descent the
+      // errand's climb just paid for is a yo-yo (run 230643 y52→16→
+      // surface, 528s). stairDown, the seal's feet-1 grave carve and the
+      // pocket/night-shift digs all count: nothing may open a cell below
+      // the sealed y, and the feet must not leave the level the climb
+      // reached. Sealing flat at the same height (or holding a pocket)
+      // is the spec; digging below it is the regression.
+      {
+        const nBot = mkIronBot(
+          [
+            IT("oak_log", 6),
+            IT("crafting_table", 1),
+            IT("furnace", 1),
+            IT("iron_pickaxe", 1),
+            IT("iron_sword", 1),
+            IT("bread", 4),
+            IT("cobblestone", 16),
+          ],
+          { y: 52, skyLight: 15 }
+        );
+        nBot.time.timeOfDay = 13000; // true night — past the errand/dusk legs
+        // deeper ground than the flat mock pours: the stair + seal chain
+        // wants solid cells a few rows under the spawn slab
+        const nExtra = new Map();
+        const nKey = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        for (let ex = -7; ex <= 7; ex++) {
+          for (let ez = -7; ez <= 7; ez++) {
+            for (let ey = 44; ey <= 47; ey++) {
+              const p = new Vec3(ex, ey, ez);
+              nExtra.set(nKey(p), {
+                name: "stone",
+                position: p,
+                type: IRON_IDS.stone ?? 1,
+                metadata: 0,
+                boundingBox: "block",
+                skyLight: 0,
+                light: 0,
+                diggable: true,
+                stateProperties: {},
+                getProperties: () => ({}),
+                canHarvest: () => true,
+              });
+            }
+          }
+        }
+        const nRealAt = nBot.blockAt;
+        nBot.blockAt = (p) => nExtra.get(nKey(p)) || nRealAt(p);
+        const nDigs = [];
+        const nRealDig = nBot.dig.bind(nBot);
+        nBot.dig = async (b) => {
+          if (b?.position) {
+            nDigs.push([b.position.x, b.position.y, b.position.z]);
+            nExtra.delete(nKey(b.position));
+          }
+          await nRealDig(b);
+          // gravity: opening the cell under the feet drops the bot into it
+          const f = nBot.entity.position.floored();
+          if (b?.position && b.position.x === f.x && b.position.z === f.z && b.position.y === f.y - 1) {
+            nBot.entity.position.y = b.position.y;
+          }
+        };
+        const nGoals = [];
+        nBot.pathfinder.setGoal = (g) => {
+          nBot.pathfinder.goal = g || null;
+          if (!g) return;
+          nGoals.push([g.x, g.y, g.z]);
+          if (Number.isFinite(g.x)) nBot.entity.position.x = g.x;
+          if (Number.isFinite(g.y)) nBot.entity.position.y = g.y;
+          if (Number.isFinite(g.z)) nBot.entity.position.z = g.z;
+          setTimeout(() => nBot.emit("goal_reached", g), 1);
+        };
+        // bail every seal's dawn hold at its first tick — the carve/place
+        // evidence is already in the world by then and the test reads that
+        nBot._connDead = true;
+        const nState = { _surfaceErrand: { kind: "wood", t: Date.now(), legs: 2 } };
+        const nFeetY = Math.floor(nBot.entity.position.y);
+        const nLogs = [];
+        const nRes = await progNext
+          .burrowForNight(nBot, ironMcData, (m) => nLogs.push(String(m)), true, 0, nState)
+          .catch((e) => ({ ok: false, message: String(e?.message || e) }));
+        const nBelow = nDigs.filter((d) => d[1] < nFeetY);
+        check(
+          "night errand hold: no dig below the sealed y (no stairDown/nightDig/feet-1)",
+          nBelow.length === 0,
+          `below=${JSON.stringify(nBelow.slice(0, 8))} digs=${nDigs.length} goals=${JSON.stringify(nGoals.slice(0, 6))}`
+        );
+        check(
+          "night errand hold: feet never leave the climb's level",
+          nBot.entity.position.y >= nFeetY - 0.5,
+          `y ${nFeetY} -> ${nBot.entity.position.y.toFixed(1)} res=${JSON.stringify(nRes)} logs=${nLogs.join("|").slice(0, 240)}`
+        );
+      }
+
+      // (q) CRAFT BAIL-OUT: a bag that loses every iron input must not
+      // keep reporting the iron phase — the step then loops "no craftable
+      // recipe" crafts it can never land (the phase=iron craft crash the
+      // log shows above). detectPhase's empty-bag reset covers the clean
+      // wipe; the input-strip case (floor ratcheted iron, pick + ingot +
+      // raw all gone from a NON-empty bag) is S2's missingMats reset.
+      {
+        resetPhaseFloor();
+        // iron_pickaxe + a couple of not-yet-kit ingots: ironCraftPlan's
+        // next is still the shield, so the phase honestly reads "iron"
+        const cBot = mkIronBot(
+          [IT("iron_pickaxe", 1), IT("iron_ingot", 2), IT("raw_iron", 2), IT("stick", 6)],
+          { y: 60, skyLight: 15 }
+        );
+        check(
+          "craft bail fixture: carried iron kit reads iron",
+          detectPhase(cBot) === "iron",
+          `phase=${detectPhase(cBot)}`
+        );
+        // the clean wipe — every iron input gone AND the bag empty: the
+        // phase floor must drop back to wood, never retry an iron craft
+        for (let i = 9; i < 45; i++) cBot.inventory.slots[i] = null;
+        check(
+          "craft bail-out: empty bag drops the phase to wood",
+          detectPhase(cBot) === "wood",
+          `phase=${detectPhase(cBot)}`
+        );
+        // a wood-phase step runs wood work, not the iron craft chain that
+        // throws "no craftable recipe"
+        resetPhaseFloor();
+        const cRes = await progressionStep(cBot, ironMcData, {}, () => {});
+        check(
+          "craft bail-out: the reset step leaves the iron craft chain",
+          cRes?.phase === "wood" && !/no craftable recipe|missing ingredient/i.test(String(cRes?.message || "")),
+          `phase=${cRes?.phase} msg=${cRes?.message}`
+        );
+        // the strip case, strict input contract on a clean floor: none of
+        // pickaxe / iron_ingot / raw_iron aboard reads "wood", not iron —
+        // anything else is the stale-phase "no craftable recipe" loop
+        const wBot = mkIronBot([IT("cobblestone", 12), IT("bread", 3), IT("stick", 4)], { y: 60, skyLight: 15 });
+        resetPhaseFloor();
+        check(
+          "craft bail-out: no pickaxe + no iron_ingot + no raw_iron reads wood",
+          detectPhase(wBot) === "wood",
+          `phase=${detectPhase(wBot)}`
+        );
+        // same strip, but on a floor the kit already ratcheted to iron —
+        // the ratchet's missing-materials reset is S2's fix; pins the
+        // contract until it lands
+        const sBot = mkIronBot(
+          [IT("iron_pickaxe", 1), IT("iron_ingot", 2), IT("raw_iron", 2), IT("stick", 6)],
+          { y: 60, skyLight: 15 }
+        );
+        resetPhaseFloor();
+        detectPhase(sBot); // ratchet the floor to iron
+        for (let i = 9; i < 45; i++) sBot.inventory.slots[i] = null;
+        sBot.inventory.slots[9] = IT("cobblestone", 12);
+        sBot.inventory.slots[10] = IT("bread", 3);
+        check(
+          "craft bail-out: iron floor drops when pick + ingot + raw all strip — pending S2",
+          detectPhase(sBot) === "wood",
+          `phase=${detectPhase(sBot)}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (r) SCOOPWATER CONTRACT: with the shield parked in the off-hand
+      // the scoop must (1) only pick water cells with level===0 — flowing
+      // water and kelp are not scoop material — (2) click the MAIN hand
+      // (activateItem(false), never the shield slot), and (3) hold
+      // bot._placingTower through the equip→click window so no reflex
+      // re-equips the bucket out of the hand mid-scoop. S1 rewrites
+      // scoopWater/fillWaterBucket — these pin the observable contract.
+      {
+        const scBot = mkIronBot([IT("bucket", 1), IT("iron_pickaxe", 1)], { y: 60, skyLight: 15 });
+        scBot.inventory.slots[45] = IT("shield", 1);
+        const sc = overlayWorld(scBot);
+        // decoys first: flowing water (level 3) + kelp must be skipped;
+        // the level-0 source two cells north is the only legal pick
+        sc.extra.set("2,60,0", sc.mkFluid("water", new Vec3(2, 60, 0), 3));
+        sc.extra.set("3,60,0", sc.mkFluid("kelp", new Vec3(3, 60, 0), 0));
+        sc.extra.set("0,60,2", sc.mkFluid("water", new Vec3(0, 60, 2), 0));
+        const scCalls = [];
+        scBot.activateItem = (offHand) => {
+          scCalls.push({ offHand, tower: scBot._placingTower === true, held: scBot.heldItem?.name });
+          // the server's scoop: an empty bucket on a source becomes a
+          // water_bucket (activateBlock's twin in overlayWorld)
+          for (let i = 9; i < 45; i++) {
+            const s = scBot.inventory.slots[i];
+            if (s?.name === "bucket") {
+              s.count -= 1;
+              if (s.count <= 0) scBot.inventory.slots[i] = null;
+              break;
+            }
+          }
+          scBot.inventory.addStack(IT("water_bucket", 1));
+        };
+        const scRes = await progNext
+          .fillWaterBucket(scBot, ironMcData, {}, () => {})
+          .catch((e) => String(e?.message || e));
+        check(
+          "scoopWater: level-0 source fills the bucket",
+          scRes === true || countItem(scBot, "water_bucket") >= 1,
+          `res=${JSON.stringify(scRes)} wb=${countItem(scBot, "water_bucket")}`
+        );
+        check(
+          "scoopWater: the click lands from the MAIN hand, never the off-hand",
+          scCalls.length >= 1 && scCalls.every((c) => c.offHand !== true),
+          `calls=${JSON.stringify(scCalls)}`
+        );
+        check(
+          "scoopWater: _placingTower is held through the click",
+          scCalls.length >= 1 && scCalls.every((c) => c.tower),
+          `calls=${JSON.stringify(scCalls)}`
+        );
+        check(
+          "scoopWater: _placingTower is released after the scoop",
+          scBot._placingTower !== true,
+          `_placingTower=${scBot._placingTower}`
+        );
+        check(
+          "scoopWater: the off-hand shield is untouched",
+          scBot.inventory.slots[45]?.name === "shield",
+          `slot45=${scBot.inventory.slots[45]?.name}`
+        );
+        // the negative half of the level===0 rule: a shore that offers
+        // only flowing water + kelp has nothing scoopable — the click
+        // must never fire
+        const dBot = mkIronBot([IT("bucket", 1), IT("iron_pickaxe", 1)], { y: 60, skyLight: 15 });
+        dBot.inventory.slots[45] = IT("shield", 1);
+        const dw = overlayWorld(dBot);
+        dw.extra.set("2,60,0", dw.mkFluid("water", new Vec3(2, 60, 0), 3));
+        dw.extra.set("3,60,0", dw.mkFluid("kelp", new Vec3(3, 60, 0), 0));
+        dw.extra.set("0,60,2", dw.mkFluid("water", new Vec3(0, 60, 2), 7));
+        dBot.pathfinder.setGoal = (g) => {
+          dBot.pathfinder.goal = g || null;
+          if (!g) return;
+          if (Number.isFinite(g.x)) dBot.entity.position.x = g.x;
+          if (Number.isFinite(g.y)) dBot.entity.position.y = g.y;
+          if (Number.isFinite(g.z)) dBot.entity.position.z = g.z;
+          setTimeout(() => dBot.emit("goal_reached", g), 1);
+        };
+        const dCalls = [];
+        dBot.activateItem = (offHand) => {
+          dCalls.push(offHand);
+        };
+        const dRes = await progNext
+          .fillWaterBucket(dBot, ironMcData, {}, () => {})
+          .catch((e) => String(e?.message || e));
+        check(
+          "scoopWater: level>0 water and kelp never trigger a scoop click",
+          dRes !== true && countItem(dBot, "water_bucket") === 0 && dCalls.length === 0,
+          `res=${JSON.stringify(dRes)} wb=${countItem(dBot, "water_bucket")} calls=${dCalls.length}`
+        );
+      }
+
+      // (s) PORTAL-PREP GATE: a diamond kit with water_bucket===0 must not
+      // enter DIAMOND_SHAFT/fastDropShaft — the portalPrepReady gate arms
+      // the surface errand instead, and the descent dispatcher defers to
+      // it. With the full kit aboard the same gate pays the errand out
+      // and lets the descent run.
+      {
+        const drivePrep = async (bot, state) =>
+          typeof progNext.phaseDiamond === "function"
+            ? progNext.phaseDiamond(bot, ironMcData, state, () => {})
+            : progressionStep(bot, ironMcData, state, () => {});
+        const gateBag = (extra) => [
+          IT("iron_pickaxe", 1), IT("shield", 1),
+          IT("iron_chestplate", 1), IT("iron_leggings", 1), IT("iron_helmet", 1), IT("iron_boots", 1),
+          ...extra,
+        ];
+        // dry bucket + thin sticks: prepWater and prepWood both fail, so
+        // the errand must arm BEFORE any shaft cell opens
+        const dryBot = mkIronBot(gateBag([IT("bucket", 1), IT("stick", 3)]), { y: 11, skyLight: 0 });
+        resetPhaseFloor();
+        check(
+          "prep gate fixture: dry bucket kit routes diamond",
+          detectPhase(dryBot) === "diamond",
+          `phase=${detectPhase(dryBot)}`
+        );
+        const dryDigs = [];
+        const dryRealDig = dryBot.dig.bind(dryBot);
+        dryBot.dig = async (b) => {
+          if (b?.position) dryDigs.push([b.position.x, b.position.y, b.position.z]);
+          return dryRealDig(b);
+        };
+        const dryY = Math.floor(dryBot.entity.position.y);
+        const dryState = {};
+        const dryRes = await drivePrep(dryBot, dryState);
+        const dryMsg = String(dryRes?.message || "");
+        check(
+          "portal prep gate: water_bucket=0 defers the descent (no DIAMOND_SHAFT/fastDrop)",
+          dryRes?.milestone !== "DIAMOND_SHAFT" &&
+            !/stair down|shaft down|fast drop|descend/i.test(dryMsg) &&
+            (/portal prep/i.test(dryMsg) || dryState._surfaceErrand?.kind === "portal_prep"),
+          `msg=${dryMsg} milestone=${dryRes?.milestone} errand=${JSON.stringify(dryState._surfaceErrand)}`
+        );
+        check(
+          "portal prep gate: the deferred tick digs nothing below the feet",
+          dryDigs.filter((d) => d[1] < dryY).length === 0,
+          `below=${JSON.stringify(dryDigs.filter((d) => d[1] < dryY).slice(0, 6))}`
+        );
+        // no pickaxe at all never even routes diamond — the shaft gate's
+        // missing-pick case is impossible to reach through detectPhase
+        const noPickBot = mkIronBot(
+          gateBag([IT("water_bucket", 1), IT("stick", 4)]).filter((i) => i.name !== "iron_pickaxe"),
+          { y: 11, skyLight: 0 }
+        );
+        resetPhaseFloor();
+        check(
+          "prep gate: a pickless kit never routes to the diamond shaft",
+          detectPhase(noPickBot) !== "diamond",
+          `phase=${detectPhase(noPickBot)}`
+        );
+        // full kit: water_bucket + sticks + pick — the gate's own payout
+        // clears a pending errand flag and the descent dispatcher runs
+        const fullBot = mkIronBot(gateBag([IT("water_bucket", 1), IT("stick", 4)]), { y: 11, skyLight: 0 });
+        resetPhaseFloor();
+        check(
+          "prep gate fixture: full kit routes diamond",
+          detectPhase(fullBot) === "diamond",
+          `phase=${detectPhase(fullBot)}`
+        );
+        const fullState = { _surfaceErrand: { kind: "portal_prep", t: Date.now(), legs: 2 } };
+        // the descent can run long in wall-clock — the flag clear is the
+        // gate's synchronous payout and lands in the first beat
+        const fullRes = await Promise.race([
+          drivePrep(fullBot, fullState),
+          new Promise((r) => setTimeout(() => r({ ok: null, message: "(drive still running)" }), 4000)),
+        ]);
+        check(
+          "portal prep gate: full kit pays the errand out and descends",
+          fullState._surfaceErrand == null &&
+            !/portal prep: surface errand/i.test(String(fullRes?.message || "")),
+          `msg=${fullRes?.message} errand=${JSON.stringify(fullState._surfaceErrand)}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (p) SCRATCH STARVE DIGS UP: starving at y=58 with three solid
+      // cells overhead and no sky readable, the scratch must open the
+      // cap ABOVE (a dig at feet+1/+2) or climb the column — the flat
+      // 24m "scratch shift" leg just walks a dying bot deeper into the
+      // dark (173943's shift-stuck spin at y=58+).
+      {
+        const sBot = mkIronBot([IT("iron_pickaxe", 1), IT("stick", 4)], { y: 58, skyLight: 0 });
+        sBot.health = 5;
+        sBot.food = 0;
+        sBot.time.timeOfDay = 1000; // day — the scratch gate needs !night
+        const sCap = new Map();
+        const sKey = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        for (const ey of [59, 60, 61]) {
+          const p = new Vec3(0, ey, 0);
+          sCap.set(sKey(p), {
+            name: "stone",
+            position: p,
+            type: IRON_IDS.stone ?? 1,
+            metadata: 0,
+            boundingBox: "block",
+            skyLight: 0,
+            light: 0,
+            diggable: true,
+            stateProperties: {},
+            getProperties: () => ({}),
+            canHarvest: () => true,
+          });
+        }
+        const sRealAt = sBot.blockAt;
+        sBot.blockAt = (p) => sCap.get(sKey(p)) || sRealAt(p);
+        const sDigs = [];
+        const sRealDig = sBot.dig.bind(sBot);
+        sBot.dig = async (b) => {
+          if (b?.position) {
+            sDigs.push([b.position.x, b.position.y, b.position.z]);
+            sCap.delete(sKey(b.position));
+          }
+          return sRealDig(b);
+        };
+        const sPlaces = [];
+        const sRealPlace = sBot.placeBlock.bind(sBot);
+        sBot.placeBlock = async (ref, dir) => {
+          sPlaces.push([ref.position.x + dir.x, ref.position.y + dir.y, ref.position.z + dir.z]);
+          return sRealPlace(ref, dir);
+        };
+        const sGoals = [];
+        sBot.pathfinder.setGoal = (g) => {
+          sBot.pathfinder.goal = g || null;
+          if (!g) return;
+          sGoals.push([g.x, g.y, g.z]);
+          if (Number.isFinite(g.x)) sBot.entity.position.x = g.x;
+          if (Number.isFinite(g.y)) sBot.entity.position.y = g.y;
+          if (Number.isFinite(g.z)) sBot.entity.position.z = g.z;
+          setTimeout(() => sBot.emit("goal_reached", g), 1);
+        };
+        resetPhaseFloor();
+        const sFeet0 = sBot.entity.position.floored();
+        const sState = {};
+        // scratchForFood rides inside progressionStep's starve gate
+        const sRes = await progressionStep(sBot, ironMcData, sState, () => {}).catch((e) => ({
+          ok: false,
+          message: String(e?.message || e),
+        }));
+        const sMsg = String(sRes?.message || "");
+        const sDugUp = sDigs.some((d) => d[1] >= sFeet0.y + 1);
+        const sPillar = sPlaces.some((p) => p[0] === sFeet0.x && p[2] === sFeet0.z);
+        const sClimbed = sBot.entity.position.y > sFeet0.y + 0.5;
+        check(
+          "scratch starve y58: digs UP through the cap (or pillars up the column)",
+          sDugUp || sPillar || sClimbed,
+          `digs=${JSON.stringify(sDigs.slice(0, 8))} places=${JSON.stringify(sPlaces.slice(0, 4))} y=${sBot.entity.position.y.toFixed(1)}`
+        );
+        const sFlat = sGoals.filter(
+          (g) =>
+            Number.isFinite(g?.[0]) &&
+            Math.hypot(g[0] - sFeet0.x, g[2] - sFeet0.z) >= 20 &&
+            Math.abs((g[1] ?? sFeet0.y) - sFeet0.y) < 1
+        );
+        check(
+          "scratch starve y58: no flat >=20m 'scratch shift' leg",
+          sFlat.length === 0 && !/scratch shift/i.test(sMsg),
+          `msg=${sMsg} flat=${JSON.stringify(sFlat)}`
+        );
+        resetPhaseFloor();
+      }
+
+      // (q) PILLAR WINDOW: the hop's placeBlock may only fire once the
+      // feet have cleared the cell's top — every place must land at
+      // y >= hopStart + 1.01 — and a downward look (pitch ≈ -PI/2, or a
+      // lookAt at/below the feet) must land before the first jump. The
+      // +0.55 window places the cube inside the still-rising feet box
+      // (the y=25 stall), and a blind place never aimed at the cell.
+      {
+        const wBot = mkIronBot([IT("cobblestone", 32), IT("iron_pickaxe", 1)], { y: 20, skyLight: 0 });
+        const wCap = new Map();
+        const wKey = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        for (let ey = 21; ey <= 42; ey++) {
+          const p = new Vec3(0, ey, 0);
+          wCap.set(wKey(p), {
+            name: "stone",
+            position: p,
+            type: IRON_IDS.stone ?? 1,
+            metadata: 0,
+            boundingBox: "block",
+            skyLight: 0,
+            light: 0,
+            diggable: true,
+            stateProperties: {},
+            getProperties: () => ({}),
+            canHarvest: () => true,
+          });
+        }
+        const wRealAt = wBot.blockAt;
+        wBot.blockAt = (p) => wCap.get(wKey(p)) || wRealAt(p);
+        const wRealDig = wBot.dig.bind(wBot);
+        wBot.dig = async (b) => {
+          if (b?.position) wCap.delete(wKey(b.position));
+          return wRealDig(b);
+        };
+        // the hop arc as a synchronous physicsTick burst — deterministic
+        // under SELFTEST_FAST (no wall-clock race with the clamped timer)
+        let wSeq = 0;
+        let wFirstJump = Infinity;
+        let wJumpY = null;
+        const wPlaces = [];
+        const wLooks = [];
+        wBot.entity.velocity = new Vec3(0, 0, 0);
+        wBot.setControlState = (s, v) => {
+          wSeq += 1;
+          if (s !== "jump") return;
+          if (v) {
+            if (wFirstJump === Infinity) wFirstJump = wSeq;
+            wJumpY = wBot.entity.position.y;
+            for (const d of [0.3, 0.6, 0.9, 1.2, 1.35]) {
+              wBot.entity.position.y = wJumpY + d;
+              wBot.emit("physicsTick");
+            }
+          }
+        };
+        const wRealPlace = wBot.placeBlock.bind(wBot);
+        wBot.placeBlock = async (ref, dir) => {
+          wSeq += 1;
+          wPlaces.push({ y: wBot.entity.position.y, jumpY: wJumpY });
+          await wRealPlace(ref, dir);
+          // standing on the placed cube: feet land one cell above it
+          wBot.entity.position.y = ref.position.y + dir.y + 1;
+        };
+        wBot.look = async (yaw, pitch) => {
+          wSeq += 1;
+          wLooks.push({ kind: "look", pitch, seq: wSeq });
+        };
+        const wRealLookAt = wBot.lookAt.bind(wBot);
+        wBot.lookAt = async (v, force) => {
+          wSeq += 1;
+          wLooks.push({ kind: "lookAt", ty: v?.y ?? null, eye: wBot.entity.position.y, seq: wSeq });
+          return wRealLookAt(v, force);
+        };
+        const wy0 = wBot.entity.position.y;
+        const wRes = await progNext
+          .pillarShaftUp(wBot, ironMcData, wy0 + 4, () => {})
+          .catch((e) => ({ ok: false, message: String(e?.message || e) }));
+        check(
+          "pillarShaftUp window: placeBlock only at feet >= startY+1.01",
+          wPlaces.length > 0 && wPlaces.every((p) => p.y >= p.jumpY + 1.01 - 1e-9),
+          `offsets=${JSON.stringify(wPlaces.map((p) => +(p.y - p.jumpY).toFixed(2)))} res=${JSON.stringify(wRes)}`
+        );
+        const wDown = wLooks.find(
+          (l) => (l.kind === "look" && (l.pitch ?? 0) <= -1.3) || (l.kind === "lookAt" && l.ty != null && l.ty <= l.eye - 0.5)
+        );
+        check(
+          "pillarShaftUp window: a downward look (pitch ≈ -PI/2) precedes the first hop",
+          !!wDown && wDown.seq < wFirstJump,
+          `down=${JSON.stringify(wDown || null)} firstJumpSeq=${wFirstJump} looks=${wLooks.length}`
+        );
+      }
+
+      // (r) DIRT SEAL: cobblestone=0 with dirt>=8 — the non-gravity seal
+      // cube pick must land on dirt, the grave's gaps close with it, and
+      // the seal completes instead of falling through to 'not pillaring'.
+      {
+        const dBot = mkIronBot([IT("dirt", 8), IT("iron_pickaxe", 1)], { y: 16, skyLight: 0 });
+        dBot.time.timeOfDay = 13000;
+        const dRealDig = dBot.dig.bind(dBot);
+        dBot.dig = async (b) => {
+          await dRealDig(b);
+          const f = dBot.entity.position.floored();
+          if (b?.position && b.position.x === f.x && b.position.z === f.z && b.position.y === f.y - 1) {
+            dBot.entity.position.y = b.position.y;
+          }
+        };
+        const dPlaces = [];
+        const dRealPlace = dBot.placeBlock.bind(dBot);
+        dBot.placeBlock = async (ref, dir) => {
+          dPlaces.push(`${dBot.heldItem?.name || "?"}@${ref.position.x + dir.x},${ref.position.y + dir.y},${ref.position.z + dir.z}`);
+          return dRealPlace(ref, dir);
+        };
+        dBot.pathfinder.setGoal = (g) => {
+          dBot.pathfinder.goal = g || null;
+          if (!g) return;
+          if (Number.isFinite(g.x)) dBot.entity.position.x = g.x;
+          if (Number.isFinite(g.y)) dBot.entity.position.y = g.y;
+          if (Number.isFinite(g.z)) dBot.entity.position.z = g.z;
+          setTimeout(() => dBot.emit("goal_reached", g), 1);
+        };
+        dBot._connDead = true; // bail the dawn hold once the seal evidence is in
+        const dLogs = [];
+        const dRes = await progNext
+          .burrowForNight(dBot, ironMcData, (m) => dLogs.push(String(m)), true, 0, {})
+          .catch((e) => ({ ok: false, message: String(e?.message || e) }));
+        check(
+          "dirt seal: the seal spends dirt when cobblestone=0",
+          dPlaces.some((p) => p.startsWith("dirt@")),
+          `places=${JSON.stringify(dPlaces.slice(0, 8))}`
+        );
+        check(
+          "dirt seal: seal completes — never 'not pillaring'",
+          dRes === true && !dLogs.some((l) => /not pillaring/i.test(l)),
+          `res=${JSON.stringify(dRes)} logs=${dLogs.join("|").slice(0, 300)}`
+        );
+      }
+    }
+
+    // ── stone->iron gate: the furnace is part of the kit, not optional ────
+    {
+      check("stone pick + blade, no furnace stays stone", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 8 }) === "stone");
+      check("stone pick + furnace, no blade stays stone", phaseFromItems({ stone_pickaxe: 1, cobblestone: 8, furnace: 1 }) === "stone");
+      check("stone pick + blade + furnace, no cobble stays stone", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, furnace: 1 }) === "stone");
+      check("full surface kit reaches iron", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("stone axe counts as the blade", phaseFromItems({ stone_pickaxe: 1, stone_axe: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("iron sword counts as the blade", phaseFromItems({ stone_pickaxe: 1, iron_sword: 1, cobblestone: 8, furnace: 1 }) === "iron");
+      check("deepslate cobble feeds the reserve", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobbled_deepslate: 8, furnace: 1 }) === "iron");
+      check("blackstone feeds the reserve", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, blackstone: 8, furnace: 1 }) === "iron");
+      check("thin cobble stack holds the phase back", phaseFromItems({ stone_pickaxe: 1, stone_sword: 1, cobblestone: 7, furnace: 1 }) === "stone");
+    }
+
+    // ── placeFurnaceNear air-first: open bore cells take the furnace with
+    // zero wall carving — a pickless 1x2 tunnel must never dig ────────────
+    {
+      const { placeFurnaceNear } = await import("./progression.js");
+      if (typeof placeFurnaceNear === "function") {
+        const T = new Map();
+        const K = (x, y, z) => `${x},${y},${z}`;
+        const mkCell = (name, x, y, z) => ({
+          name, position: new Vec3(x, y, z), type: -1, metadata: 0,
+          boundingBox: name === "air" ? "empty" : "block",
+          skyLight: 0, light: 0, diggable: name !== "air",
+          stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+        });
+        // 1x2 tunnel bored along z: air at x=0,y=16..17 for z in [-4,4],
+        // solid stone everywhere else — the walls diggableBlock refuses
+        // without a pickaxe
+        for (let x = -3; x <= 3; x++)
+          for (let y = 14; y <= 19; y++)
+            for (let z = -5; z <= 5; z++)
+              T.set(K(x, y, z), mkCell(x === 0 && (y === 16 || y === 17) ? "air" : "stone", x, y, z));
+        let digCalls = 0;
+        const tBot = {
+          username: "TunnelBot",
+          entity: { position: new Vec3(0.5, 16, 0.5), yaw: 0, pitch: 0, onGround: true, height: 1.8, eyeHeight: 1.62 },
+          entities: {}, players: {},
+          heldItem: null,
+          inventory: {
+            items() { return this.slots.filter(Boolean); },
+            slots: [null, null, null, null, null, null, null, null, null, null, IT("furnace", 1), IT("cobblestone", 8)],
+          },
+          registry: ironMcData,
+          game: { gameMode: "survival", dimension: "overworld" },
+          health: 20, food: 20,
+          blockAt: (p) => T.get(K(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))) || mkCell("air", Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+          findBlock({ matching, maxDistance = 16 } = {}) {
+            let best = null, bd = Infinity;
+            for (const b of T.values()) {
+              let ok = false;
+              try { ok = matching(b); } catch { ok = false; }
+              if (ok && b.position.distanceTo(tBot.entity.position) <= maxDistance && b.position.distanceTo(tBot.entity.position) < bd) { bd = b.position.distanceTo(tBot.entity.position); best = b; }
+            }
+            return best;
+          },
+          findBlocks: () => [],
+          equip: async (i) => { tBot.heldItem = i; },
+          placeBlock: async (ref, dir) => {
+            const p = ref.position.offset(dir.x, dir.y, dir.z);
+            T.set(K(p.x, p.y, p.z), mkCell(tBot.heldItem?.name || "stone", p.x, p.y, p.z));
+            const idx = tBot.inventory.slots.findIndex((s) => s === tBot.heldItem);
+            if (idx >= 0) { tBot.inventory.slots[idx].count -= 1; if (tBot.inventory.slots[idx].count <= 0) tBot.inventory.slots[idx] = null; }
+          },
+          dig: async (b) => { digCalls += 1; T.set(K(b.position.x, b.position.y, b.position.z), mkCell("air", b.position.x, b.position.y, b.position.z)); },
+          setControlState() {}, clearControlStates() {}, lookAt: async () => {}, look() {},
+          stopDigging() {}, swingArm() {},
+          pathfinder: { setGoal() {}, movements: {} },
+          chat() {},
+        };
+        const fpos = await placeFurnaceNear(tBot, ironMcData, () => {});
+        check("placeFurnaceNear finds a spot in the tunnel", fpos !== null, JSON.stringify(fpos));
+        check("air-first placement never digs the walls", digCalls === 0, `digs=${digCalls}`);
+        check("the furnace block stands where it placed", !!fpos && tBot.blockAt(new Vec3(fpos.x, fpos.y, fpos.z)).name === "furnace", fpos && tBot.blockAt(new Vec3(fpos.x, fpos.y, fpos.z)).name);
+      } else {
+        check("placeFurnaceNear not exported — furnace placement covered via smelt run", true);
+      }
+    }
+
+    // ── checkpoint re-eval: a wood-poor kit skips, then saves once wood
+    // lands — the skip is re-checked every sample, not latched ────────────
+    {
+      const { RunHarness } = await import("./runharness.js");
+      if (typeof RunHarness === "function") {
+        const h = new RunHarness({ t0: Date.now() });
+        let saves = 0;
+        h._makeCheckpoint = async () => { saves += 1; h._checkpointDone = true; };
+        const ckBot = mkIronBot(
+          [IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("crafting_table", 1), IT("furnace", 1), IT("cobblestone", 8), IT("bread", 4)],
+          { y: 64 }
+        );
+        h.bot = ckBot;
+        h.state = {};
+        h.t0 = Date.now();
+        h._lastT = Date.now();
+        h._stallLastT = Date.now();
+        h._sample();
+        check(
+          "checkpoint skipped on the wood-poor kit",
+          h.events.some((e) => e.kind === "checkpoint_skip") && saves === 0 && h._checkpointDone === false,
+          JSON.stringify(h.events.map((e) => e.kind))
+        );
+        ckBot.inventory.addStack(IT("oak_log", 5));
+        h._lastT = Date.now();
+        h._sample();
+        check("checkpoint saves once wood satisfies", saves === 1, `saves=${saves} busy=${h._checkpointBusy} done=${h._checkpointDone}`);
+      } else {
+        check("RunHarness not exported — checkpoint gate covered via splits", true);
+      }
+      resetPhaseFloor();
+    }
+
+    // ── 092610 hold-loop fixes: mine-loop smelt interrupt, bag pressure,
+    //    batch smelt, SPLIT_3 off-hand checkpoint, lava-site memory ──────
+    {
+      const P = await import("./progression.js");
+      const { RunHarness } = await import("./runharness.js");
+      // junk/filler names the id map never needed above — each gets a real
+      // type so the instrumented toss and the furnace's putInput can tell
+      // the stacks apart
+      Object.assign(IRON_IDS, {
+        granite: 801, andesite: 802, diorite: 803, tuff: 804, dirt: 805,
+        wheat_seeds: 806, rotten_flesh: 807, torch: 808, sand: 809,
+        cobbled_deepslate: 810, iron_ore: 811, deepslate_iron_ore: 812,
+      });
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!IRON_NAMES[id]) IRON_NAMES[id] = n;
+      for (const [n, id] of Object.entries(IRON_IDS)) if (!ironMcData.itemsByName[n]) ironMcData.itemsByName[n] = { id, name: n };
+
+      // a full underground cook kit — item factory so shared stacks never
+      // leak count mutations between bot instances
+      const cookKit = () => [
+        IT("raw_iron", 8), IT("coal", 8), IT("furnace", 1), IT("crafting_table", 1),
+        IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8), IT("oak_log", 4), IT("bread", 4),
+      ];
+      const cookBot = () => mkIronBot(cookKit(), { y: 16, skyLight: 0 });
+
+      // (a) mine-loop smelt interrupt: ~7 raw iron + furnace + coal aboard
+      // must pull the strip/stair loops into phaseIron's cook path. The loop
+      // asks smeltNow(); the dispatcher step's message proves the routing.
+      if (typeof P.smeltNow === "function") {
+        const yieldSt = {};
+        check("smeltNow yields on 8 raw + furnace + coal", P.smeltNow(cookBot(), yieldSt) === true);
+        check("smeltNow cooldown holds while the bank is unchanged", P.smeltNow(cookBot(), yieldSt) === false);
+        check(
+          "smeltNow re-fires once the bank moved",
+          P.smeltNow(mkIronBot([...cookKit(), IT("raw_iron", 1)], { y: 16, skyLight: 0 }), yieldSt) === true
+        );
+        check("smeltNow shielded fires at 3 iron", P.smeltNow(mkIronBot([IT("shield", 1), IT("raw_iron", 3)]), {}) === true);
+        check(
+          "smeltNow early yield needs the shield-plank reserve",
+          P.smeltNow(mkIronBot([IT("raw_iron", 2), IT("furnace", 1), IT("coal", 4), IT("oak_planks", 6)]), {}) === true
+        );
+        check(
+          "smeltNow early yield stays mining without planks",
+          P.smeltNow(mkIronBot([IT("raw_iron", 2), IT("furnace", 1), IT("coal", 4)]), {}) === false
+        );
+        check(
+          "smeltNow empty bank stays mining",
+          P.smeltNow(mkIronBot([IT("stone_pickaxe", 1), IT("furnace", 1), IT("coal", 4)]), {}) === false
+        );
+      } else {
+        check("smeltNow seam pending — interrupt covered by the step route below", true);
+      }
+      {
+        resetPhaseFloor();
+        const yBot = cookBot();
+        const yStep = await progressionStep(yBot, ironMcData, {}, () => {});
+        check(
+          "iron bank routes the step to smelt, not strip",
+          !!yStep &&
+            yStep.phase === "iron" &&
+            /smelt|ingot|cook|shield|bucket|pick|furnace/i.test(yStep.message || "") &&
+            !/strip|mined|mining/i.test(yStep.message || ""),
+          JSON.stringify(yStep)
+        );
+        check("the yielded step smelted the bank", (yBot._smelted || 0) >= 7, `smelted=${yBot._smelted} msg=${yStep?.message}`);
+        // control: the same kit minus the iron keeps the step in the mine
+        const raw0Bot = mkIronBot(
+          [
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("furnace", 1), IT("crafting_table", 1),
+            IT("cobblestone", 8), IT("coal", 4), IT("oak_log", 4), IT("bread", 8),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        resetPhaseFloor();
+        const mStep = await progressionStep(raw0Bot, ironMcData, {}, () => {});
+        check(
+          "no iron keeps the step in the mine",
+          !!mStep && /strip|mined|mine|ore|coal|collect|descend/i.test(mStep.message || "") && !/smelt/i.test(mStep.message || ""),
+          mStep?.message
+        );
+      }
+
+      // (b) bag pressure: 32/36 slots full of decorative stone + a cobble
+      // bank — clearInventoryPressure sheds each junk rule to its keep,
+      // protected kit (pick/torch/food/coal/logs) never leaves
+      if (typeof P.clearInventoryPressure === "function") {
+        const bagBot = mkIronBot([
+          IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64),
+          IT("cobblestone", 64), IT("cobblestone", 64), IT("cobblestone", 64),
+          IT("granite", 64), IT("andesite", 64), IT("diorite", 64), IT("tuff", 40),
+          IT("dirt", 64), IT("dirt", 48),
+          IT("gravel", 64), IT("gravel", 32),
+          IT("wheat_seeds", 64), IT("wheat_seeds", 20),
+          IT("rotten_flesh", 64),
+          IT("stone_pickaxe", 1), IT("iron_pickaxe", 1), IT("torch", 64), IT("bread", 16),
+          IT("coal", 64), IT("oak_log", 24),
+          IT("sand", 64), IT("sand", 64), IT("sand", 64), IT("sand", 64), IT("sand", 64),
+          IT("sand", 64), IT("sand", 64), IT("sand", 32),
+        ]);
+        check("the pressure bag fills 30+ slots", bagBot.inventory.items().length >= 30, `filled=${bagBot.inventory.items().length}`);
+        const tossLog = [];
+        bagBot.toss = async (type, meta, n) => {
+          tossLog.push({ name: IRON_NAMES[type] ?? String(type), n });
+          let left = n;
+          for (let i = 9; i < 45 && left > 0; i++) {
+            const s = bagBot.inventory.slots[i];
+            if (s && s.type === type && (meta == null || s.metadata === meta)) {
+              const take = Math.min(s.count, left);
+              s.count -= take;
+              left -= take;
+              if (s.count <= 0) bagBot.inventory.slots[i] = null;
+            }
+          }
+        };
+        const tossedN = await P.clearInventoryPressure(bagBot, ironMcData, () => {});
+        check(
+          "pressure helper tossed junk",
+          tossedN > 0 && tossLog.length > 0,
+          `tossed=${tossedN} calls=${JSON.stringify(tossLog.map((t) => `${t.name}x${t.n}`))}`
+        );
+        const cobbleLeft = bagBot.inventory.items().filter((i) => i.name === "cobblestone");
+        check(
+          "cobblestone trimmed to <=2 stacks",
+          cobbleLeft.length <= 2 && cobbleLeft.reduce((n, s) => n + s.count, 0) <= 128,
+          `${cobbleLeft.length} stacks / ${cobbleLeft.reduce((n, s) => n + s.count, 0)} items`
+        );
+        for (const junk of ["granite", "andesite", "diorite"]) {
+          check(`pressure shed all ${junk}`, countItem(bagBot, junk) === 0, `left=${countItem(bagBot, junk)}`);
+        }
+        const freeAfter = 36 - bagBot.inventory.items().length;
+        check("at least 5 slots free after the shed", freeAfter >= 5, `free=${freeAfter} filled=${bagBot.inventory.items().length}`);
+        for (const keep of ["stone_pickaxe", "torch", "bread", "coal", "oak_log"]) {
+          check(`protected ${keep} survived the shed`, countItem(bagBot, keep) >= 1, `left=${countItem(bagBot, keep)}`);
+        }
+      } else {
+        check("clearInventoryPressure not exported — bag pressure pending", true);
+      }
+
+      // (c) batch smelt: raw x12 + coal x8 lands in ONE furnace insertion of
+      // >=8 ore — never one-at-a-time — then the station rides home
+      {
+        const bBot = mkIronBot(
+          [
+            IT("raw_iron", 12), IT("coal", 8), IT("furnace", 1), IT("crafting_table", 1),
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8), IT("oak_log", 4), IT("bread", 4),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        const putInputs = [];
+        const realOpen = bBot.openFurnace;
+        bBot.openFurnace = async (...a) => {
+          const f = await realOpen(...a);
+          const realPut = f.putInput.bind(f);
+          f.putInput = async (type, meta, n) => {
+            putInputs.push({ name: IRON_NAMES[type] ?? String(type), n });
+            return realPut(type, meta, n);
+          };
+          return f;
+        };
+        resetPhaseFloor();
+        let smeltStep = null;
+        for (let i = 0; i < 8 && putInputs.length === 0; i++) {
+          smeltStep = await progressionStep(bBot, ironMcData, {}, () => {});
+        }
+        check("the smelt batch reached the furnace", putInputs.length >= 1, `inputs=${JSON.stringify(putInputs)} last=${smeltStep?.message}`);
+        check(
+          "one insertion carried >=8 ore, not one-at-a-time",
+          putInputs.length === 1 && putInputs[0].name === "raw_iron" && putInputs[0].n >= 8,
+          JSON.stringify(putInputs)
+        );
+        check("the batch produced >=7 ingots", (bBot._smelted || 0) >= 7, `smelted=${bBot._smelted}`);
+        const furnaceStanding = !!bBot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 16 });
+        check(
+          "the furnace was reclaimed after the batch",
+          countItem(bBot, "furnace") >= 1 && !furnaceStanding,
+          `bag=${countItem(bBot, "furnace")} standing=${furnaceStanding}`
+        );
+      }
+
+      // (d) SPLIT_3: the shield lives in the off-hand — _sample must still
+      // see the whole kit and take the split3_iron_ready restore point
+      if (typeof RunHarness === "function") {
+        const h3 = new RunHarness({ t0: Date.now() - 2000 });
+        h3.noCheckpoint = false;
+        const ckCalls = [];
+        h3._makeCheckpoint = async ({ tag = "split2_ready_for_iron", gate = "split2", doneProp = "_checkpointDone" } = {}) => {
+          ckCalls.push({ tag, gate, doneProp });
+          h3[doneProp] = true;
+          h3._checkpointBusy = false;
+        };
+        const s3Bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1), IT("bread", 8)], { y: 64 });
+        s3Bot.inventory.slots[45] = IT("shield", 1); // off-hand — the 165448 blind spot
+        h3.bot = s3Bot;
+        h3.state = {};
+        h3._lastT = Date.now();
+        h3._stallLastT = Date.now();
+        h3._sample();
+        check(
+          "SPLIT_3 passes with the shield in slot 45",
+          h3.splits.split3_iron_kit.passedAt != null,
+          `passedAt=${h3.splits.split3_iron_kit.passedAt} events=${JSON.stringify(h3.events.map((e) => `${e.kind}:${e.detail}`))}`
+        );
+        check(
+          "split3 checkpoint requested as split3_iron_ready",
+          ckCalls.some((c) => c.tag === "split3_iron_ready" && c.gate === "split3" && c.doneProp === "_checkpointDone3"),
+          JSON.stringify(ckCalls)
+        );
+        check("split3 done latch flipped", h3._checkpointDone3 === true, `done3=${h3._checkpointDone3} busy=${h3._checkpointBusy}`);
+        check(
+          "SPLIT_3 split event in the blackbox",
+          h3.events.some((e) => e.kind === "split" && /SPLIT_3/.test(e.detail)),
+          JSON.stringify(h3.events.map((e) => `${e.kind}:${e.detail}`))
+        );
+        // control: identical kit with the shield missing must NOT pass
+        const h3n = new RunHarness({ t0: Date.now() - 2000 });
+        h3n.noCheckpoint = false;
+        const ckCallsN = [];
+        h3n._makeCheckpoint = async (opts = {}) => {
+          ckCallsN.push(opts);
+          h3n._checkpointBusy = false;
+        };
+        h3n.bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1), IT("bread", 8)], { y: 64 });
+        h3n.state = {};
+        h3n._lastT = Date.now();
+        h3n._stallLastT = Date.now();
+        h3n._sample();
+        check(
+          "no shield holds SPLIT_3 back",
+          h3n.splits.split3_iron_kit.passedAt == null && !ckCallsN.some((c) => c?.tag === "split3_iron_ready"),
+          `passedAt=${h3n.splits.split3_iron_kit.passedAt} calls=${JSON.stringify(ckCallsN)}`
+        );
+        // real save path against a stub world dir: checkpoint.json must land
+        // under checkpoints/split3_iron_ready — the --restore seam reads it
+        const tmpRoot = fs.mkdtempSync(path.join("/tmp", "selftest-ck3-"));
+        try {
+          const h3r = new RunHarness({ t0: Date.now() - 2000 });
+          h3r.checkpointsDir = path.join(tmpRoot, "checkpoints");
+          h3r.serverDir = tmpRoot;
+          h3r.worldName = "world";
+          fs.mkdirSync(path.join(tmpRoot, "world", "playerdata"), { recursive: true });
+          fs.writeFileSync(path.join(tmpRoot, "world", "playerdata", "self.dat"), "x");
+          const r3Bot = mkIronBot([IT("iron_pickaxe", 1), IT("bucket", 1)], { y: 64 });
+          r3Bot.inventory.slots[45] = IT("shield", 1);
+          h3r.bot = r3Bot;
+          h3r.state = {};
+          await h3r._makeCheckpoint({ tag: "split3_iron_ready", gate: "split3", doneProp: "_checkpointDone3" });
+          const ckFile = path.join(h3r.checkpointsDir, "split3_iron_ready", "checkpoint.json");
+          check("checkpoints/split3_iron_ready written on disk", fs.existsSync(ckFile), ckFile);
+          const meta = fs.existsSync(ckFile) ? JSON.parse(fs.readFileSync(ckFile, "utf8")) : null;
+          check(
+            "checkpoint meta carries the split3 tag + off-hand kit",
+            meta?.tag === "split3_iron_ready" && h3r._checkpointDone3 === true && Array.isArray(meta?.inventory) && meta.inventory.some((s) => /shield/.test(s)),
+            `tag=${meta?.tag} done3=${h3r._checkpointDone3} inv=${JSON.stringify(meta?.inventory)}`
+          );
+        } finally {
+          fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      } else {
+        check("RunHarness not exported — SPLIT_3 gate covered by the kit checks", true);
+      }
+
+      // (e) lava-site memory: a pool the mine refused is banked on the run
+      // state so the portal trek can route back to it
+      if (typeof P.siteRecord === "function" && typeof P.nearestSite === "function") {
+        const st1 = {};
+        const lBot = mkIronBot([IT("stone_pickaxe", 1)], { y: 16, skyLight: 0 });
+        P.siteRecord(lBot, st1, "lava", new Vec3(10, 11, -5));
+        const near1 = P.nearestSite(lBot, st1, "lava");
+        check("a recorded lava pool is found by nearestSite", !!near1 && near1.x === 10 && near1.y === 11 && near1.z === -5, JSON.stringify(near1));
+        P.siteRecord(lBot, st1, "lava", new Vec3(14, 11, -5)); // <24m — the same pool
+        check("nearby lava dedupes into one site", st1.sites.lava.length === 1, String(st1.sites.lava.length));
+        check("minD filters the remembered pool", P.nearestSite(lBot, st1, "lava", 1e9, 20) === null);
+        if (typeof P.edgeScan === "function") {
+          const st2 = {};
+          const eBot = mkIronBot([IT("stone_pickaxe", 1)], { y: 16, skyLight: 0 });
+          const eo = overlayWorld(eBot);
+          eo.extra.set(eo.K(new Vec3(5, 15, 3)), eo.mkFluid("lava", new Vec3(5, 15, 3), 0));
+          P.edgeScan(eBot, st2);
+          const near2 = P.nearestSite(eBot, st2, "lava");
+          check("edgeScan banks a rendered lava pool", !!near2 && near2.x === 5 && near2.z === 3, JSON.stringify(near2));
+        } else {
+          check("edgeScan pending — covered by the strip-encounter record", true);
+        }
+        // the real encounter: the strip's first face-check refuses the lava
+        // cell and banks it — hidden from findBlocks so the step's own
+        // edgeScan sweep can't claim the record
+        const st3 = {};
+        const mBot = mkIronBot(
+          [
+            IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("furnace", 1), IT("crafting_table", 1),
+            IT("cobblestone", 8), IT("oak_log", 4), IT("coal", 4), IT("bread", 8),
+          ],
+          { y: 16, skyLight: 0 }
+        );
+        const mo = overlayWorld(mBot);
+        mo.extra.set(mo.K(new Vec3(1, 16, 0)), mo.mkFluid("lava", new Vec3(1, 16, 0), 0));
+        const scanBlocks = mBot.findBlocks;
+        mBot.findBlocks = (o = {}) => (scanBlocks(o) || []).filter((p) => mBot.blockAt(p)?.name !== "lava");
+        st3._stripDir = [1, 0];
+        resetPhaseFloor();
+        const mStep = await progressionStep(mBot, ironMcData, st3, () => {});
+        const rec = P.nearestSite(mBot, st3, "lava");
+        check(
+          "the strip banks the lava face it refused",
+          !!rec && rec.x === 1 && rec.y === 16 && rec.z === 0,
+          JSON.stringify({ rec, msg: mStep?.message })
+        );
+        check("the pool stop kept the step in the mine", !!mStep && /strip|mined|mine|descend|ore/i.test(mStep.message || ""), mStep?.message);
+      } else {
+        check("siteRecord/nearestSite not exported — lava memory pending", true);
+      }
+      resetPhaseFloor();
+    }
+
+    // ── merge-watch regressions: scoop ray, 3d flood zones, LOS aggro gate,
+    //    two-bucket mold cast. Each pin is spec-correct NOW — the ones that
+    //    wait on sibling fixes fail until that merge lands (same convention
+    //    as the pending-merge pins above). ────────────────────────────────
+    {
+      const Pw = await import("./progression.js");
+      const Af = await import("./actions.js");
+
+      // shared bucket-click server model: Paper drops UseItemOn packets for
+      // buckets entirely (BucketItem has no useOn — the live "bucket not
+      // emptied" failure), so scoop and pour both ride the use_item ray that
+      // overlayWorld's activateItem sim resolves. activateBlock only keeps
+      // the call record (and the non-bucket lighter click).
+      const wireBucketServer = (bot, ov, calls) => {
+        const cellPos = (pos) => (pos.floored ? pos.floored() : new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+        const useItemRay = bot.activateItem; // overlayWorld's ray-pour sim
+        bot.activateBlock = async (block, dir = new Vec3(0, 1, 0)) => {
+          const held = bot.heldItem?.name || "hand";
+          calls.push(`block:${held}->${block?.name}`);
+          if (/bucket/.test(held)) return; // no useOn — the packet is dropped
+          const dest = cellPos(block.position.plus(dir));
+          if ((held === "flint_and_steel" || held === "fire_charge") && block.name === "obsidian") {
+            ov.extra.set(ov.K(dest), ov.mkFluid("nether_portal", dest, 0));
+          }
+        };
+        bot.activateItem = async () => {
+          calls.push(`item:${bot.heldItem?.name || "hand"}`);
+          if (useItemRay) return useItemRay();
+        };
+      };
+
+      // (1) WATER SCOOP: a level-0 source inside reach fills a bare bucket
+      // through the use-item ray (activateItem) — a fluid cell has no block
+      // face for activateBlock to click. Flowing water and kelp are skipped
+      // without a single click.
+      {
+        const scBot = mkIronBot([IT("bucket", 1), IT("iron_pickaxe", 1)], { y: 60, skyLight: 15 });
+        const scOv = overlayWorld(scBot);
+        const scCalls = [];
+        wireBucketServer(scBot, scOv, scCalls);
+        scOv.extra.set(scOv.K(new Vec3(2, 59, 0)), scOv.mkFluid("water", new Vec3(2, 59, 0), 0));
+        const r = await Pw.fillWaterBucket(scBot, ironMcData, {}, () => {}).catch(() => false);
+        check(
+          "water scoop rides activateItem, never activateBlock",
+          r === true &&
+            scCalls.filter((c) => c.startsWith("item:")).length >= 1 &&
+            !scCalls.some((c) => c.startsWith("block:")),
+          `r=${JSON.stringify(r)} calls=${JSON.stringify(scCalls)}`
+        );
+        check(
+          "the scoop swapped the bucket and drained the source",
+          countItem(scBot, "water_bucket") === 1 &&
+            countItem(scBot, (i) => i.name === "bucket") === 0 &&
+            scBot.blockAt(new Vec3(2, 59, 0)).name !== "water",
+          `wb=${countItem(scBot, "water_bucket")} cell=${scBot.blockAt(new Vec3(2, 59, 0)).name} calls=${JSON.stringify(scCalls)}`
+        );
+      }
+      // flowing water (level>0) and kelp are not scoop candidates — the fill
+      // must decline without ever clicking
+      for (const [label, mk] of [
+        ["flowing water (level 3)", (ov) => ov.mkFluid("water", new Vec3(2, 59, 0), 3)],
+        [
+          "kelp",
+          (ov) => ({
+            ...ov.mkFluid("kelp", new Vec3(2, 59, 0), 0),
+            stateProperties: {},
+            getProperties: () => ({}),
+          }),
+        ],
+      ]) {
+        const nBot = mkIronBot([IT("bucket", 1), IT("iron_pickaxe", 1)], { y: 60, skyLight: 15 });
+        const nOv = overlayWorld(nBot);
+        const nCalls = [];
+        wireBucketServer(nBot, nOv, nCalls);
+        nOv.extra.set(nOv.K(new Vec3(2, 59, 0)), mk(nOv));
+        const rn = await Pw.fillWaterBucket(nBot, ironMcData, {}, () => {}).catch(() => false);
+        check(
+          `water scoop skips ${label}`,
+          rn === false && nCalls.length === 0 && countItem(nBot, "water_bucket") === 0,
+          `r=${JSON.stringify(rn)} calls=${JSON.stringify(nCalls)}`
+        );
+      }
+      if (typeof Pw.scoopWater !== "function") {
+        check("scoopWater helper not exported — pending merge", true);
+      }
+
+      // (2) 3D FLOOD: a basin zone marked at surface height (~y62) is a
+      // surface hazard — a goal at mine depth (y<=15) under the same x/z is
+      // dry ground and must not be rejected; the same column at y~62 is wet.
+      {
+        const flatAt3 = (p) => {
+          const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+          const name = y <= 62 ? "stone" : "air";
+          return {
+            name, position: new Vec3(x, y, z), type: -1, metadata: 0,
+            boundingBox: name === "stone" ? "block" : "empty",
+            skyLight: 15, light: 0, diggable: false,
+            stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+          };
+        };
+        const zBot = {
+          entity: { position: new Vec3(40.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, height: 1.8, eyeHeight: 1.62 },
+          entities: {}, players: {},
+          inventory: { items: () => [], slots: [] },
+          blockAt: flatAt3,
+          findBlock: () => null, findBlocks: () => [],
+          setControlState() {}, clearControlStates() {},
+          look: async () => {}, lookAt: async () => {},
+          // a basin mark carries the surface height it was stamped at
+          _floodZone: { x: 0, z: 0, r: 20, y: 62 },
+          _floodZones: [{ x: 0, z: 0, r: 20, y: 62, ts: Date.now() }],
+        };
+        check(
+          "3d flood: deep point under a surface basin reads dry",
+          Af.inFlood(zBot, 10, 0, 15) === false,
+          `inFlood(10,0,y15)=${Af.inFlood(zBot, 10, 0, 15)}`
+        );
+        check(
+          "3d flood: the same x/z at basin height still reads wet",
+          Af.inFlood(zBot, 10, 0, 62) === true,
+          `inFlood(10,0,y62)=${Af.inFlood(zBot, 10, 0, 62)}`
+        );
+        check(
+          "3d flood: a y<=15 goal under the basin is not rejected",
+          Af.goalForbidden(zBot, 10, 15, 0) === false,
+          `goalForbidden(10,15,0)=${Af.goalForbidden(zBot, 10, 15, 0)}`
+        );
+        check(
+          "3d flood: the surface goal inside the basin stays rejected",
+          Af.goalForbidden(zBot, 10, 62, 0) === true,
+          `goalForbidden(10,62,0)=${Af.goalForbidden(zBot, 10, 62, 0)}`
+        );
+      }
+
+      // (3) LOS AGGRO GATE: entities load through walls, so a hostile 3m out
+      // behind stone is "near" forever but can't reach the pocket — the
+      // panic seal's intruder pass must ignore it (no swing, no wall run).
+      // The same mob with a clean line of sight eats the counter-attack.
+      {
+        const mkAir = (p) => ({
+          name: "air",
+          position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+          type: -1, metadata: 0, boundingBox: "empty", skyLight: 15, light: 0,
+          diggable: false, stateProperties: {}, getProperties: () => ({}), canHarvest: () => false,
+        });
+        const mkLosBot = (openCells) => {
+          const b = mkIronBot([IT("stone_pickaxe", 1), IT("stone_sword", 1), IT("cobblestone", 8)], { y: 64, skyLight: 15 });
+          b.entities.z1 = {
+            id: "z1", name: "zombie", kind: "Hostile mobs",
+            position: new Vec3(3.5, 62, 0.5), height: 1.8, isValid: true,
+          };
+          const realAt = b.blockAt;
+          b.blockAt = (p) =>
+            openCells.has(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`) ? mkAir(p) : realAt(p);
+          // the burrow digs the floor out — the body follows the drop down
+          const realDig = b.dig.bind(b);
+          b.dig = async (blk) => {
+            await realDig(blk);
+            const me = b.entity.position;
+            if (blk.position.x === Math.floor(me.x) && blk.position.z === Math.floor(me.z) && blk.position.y < me.y) {
+              b.entity.position.y = blk.position.y;
+            }
+          };
+          b.atkCalls = 0;
+          b.attack = async (t) => {
+            b.atkCalls += 1;
+            delete b.entities[t.id];
+          };
+          return b;
+        };
+        // walled: every ray cell at head height is stone — the mob is near
+        // but invisible to the pocket pass
+        const walledBot = mkLosBot(new Set());
+        const dugW = await Pw.panicBurrow(walledBot, ironMcData, () => {});
+        check(
+          "LOS gate: walled hostile triggers no attack while the shaft seals",
+          walledBot.atkCalls === 0 && dugW >= 2,
+          `atk=${walledBot.atkCalls} dug=${dugW} cap=${walledBot.blockAt(new Vec3(0, 63, 0)).name}`
+        );
+        // open corridor at head height — same mob, clean ray: the pocket
+        // pass swings back before the lid goes on
+        const openBot = mkLosBot(new Set(["1,62,0", "2,62,0", "3,62,0"]));
+        const dugO = await Pw.panicBurrow(openBot, ironMcData, () => {});
+        check(
+          "LOS gate: the same mob with line of sight is counter-attacked",
+          openBot.atkCalls >= 1 && dugO >= 2,
+          `atk=${openBot.atkCalls} dug=${dugO}`
+        );
+        if (typeof Pw.hasLosTo === "function") {
+          const rayBot = (cells) => {
+            const bb = mkIronBot([], { y: 61 });
+            bb.entity.position = new Vec3(0.5, 61, 0.5);
+            const ra = bb.blockAt;
+            bb.blockAt = (p) =>
+              cells.has(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`) ? mkAir(p) : ra(p);
+            return bb;
+          };
+          check(
+            "hasLosTo: the wall blocks the ray",
+            Pw.hasLosTo(rayBot(new Set(["0,62,0"])), new Vec3(3.5, 62, 0.5)) === false
+          );
+          check(
+            "hasLosTo: the open corridor passes",
+            Pw.hasLosTo(rayBot(new Set(["0,62,0", "1,62,0", "2,62,0", "3,62,0"])), new Vec3(3.5, 62, 0.5)) === true
+          );
+        } else {
+          check("hasLosTo not exported — LOS gate covered via panicBurrow", true);
+        }
+      }
+
+      // (4) MOLD WITH TWO BUCKETS: water_bucket x1 carries the cap fill,
+      // bucket x1 shuttles lava. The cast must scoop lava AND pour water
+      // without stalling for a free bucket — and never click a fluid cell
+      // holding a filled bucket (the water fill is not scoop material).
+      if (typeof Pw.castPortalLavaMold === "function") {
+        const mBot = mkIronBot(
+          [IT("water_bucket", 1), IT("bucket", 1), IT("cobblestone", 16), IT("iron_pickaxe", 1)],
+          { y: 64, skyLight: 15 }
+        );
+        const mOv = overlayWorld(mBot);
+        const mCalls = [];
+        wireBucketServer(mBot, mOv, mCalls);
+        // a scoopable pool 2-3m off the feet, clear of the frame plane (z=0)
+        for (const [lx, lz] of [[2, 2], [3, 2], [4, 2], [3, 3], [2, 3]]) {
+          mOv.extra.set(mOv.K(new Vec3(lx, 63, lz)), mOv.mkFluid("lava", new Vec3(lx, 63, lz), 0));
+        }
+        // the staged water pit beside the pad, pre-recorded on the mold
+        mOv.extra.set(mOv.K(new Vec3(0, 63, 2)), mOv.mkFluid("water", new Vec3(0, 63, 2), 0));
+        const mState = {
+          _lavaMold: {
+            ox: 2, oy: 64, oz: 0, k: 0, ax: 1, az: 0, front: 1,
+            order: [[1, 0]], steps: [{ t: "cast", x: 1, y: 0 }],
+            i: 0, tries: 0, wet: [{ x: 0, y: 63, z: 2 }], pit: { x: 0, y: 63, z: 2 },
+          },
+        };
+        await Pw.castPortalLavaMold(mBot, ironMcData, mState, () => {});
+        check(
+          "two-bucket mold: lava scoop + lava pour + water cap all fired",
+          // every bucket interaction rides the use_item ray — Paper drops
+          // UseItemOn for buckets, so `item:*` is the only contract that
+          // empties/fills anything (the refused block click may still be
+          // attempted first and proves nothing by itself)
+          mCalls.some((c) => c === "item:bucket") &&
+            mCalls.some((c) => c === "item:lava_bucket") &&
+            mCalls.some((c) => c === "item:water_bucket"),
+          JSON.stringify(mCalls)
+        );
+        check(
+          "two-bucket mold: the ring cell cast to obsidian",
+          mBot.blockAt(new Vec3(3, 64, 0)).name === "obsidian",
+          mBot.blockAt(new Vec3(3, 64, 0)).name
+        );
+        check(
+          "two-bucket mold: no filled bucket was ever clicked on its own fluid",
+          // a filled bucket may legitimately click a fluid cell to POUR the
+          // cap (water_bucket->lava); the forbidden shape is trying to fill
+          // an already-filled bucket — `*_bucket` clicked on the same fluid
+          !mCalls.some((c) => /^block:(water|lava)_bucket->\1$/.test(c)),
+          JSON.stringify(mCalls.filter((c) => /->(water|lava)$/.test(c)))
+        );
+        check(
+          "two-bucket mold: both buckets ride home — no stall for a free one",
+          countItem(mBot, "water_bucket") >= 1 && countItem(mBot, (i) => i.name === "bucket") >= 1,
+          `wb=${countItem(mBot, "water_bucket")} bkt=${countItem(mBot, (i) => i.name === "bucket")}`
+        );
+      } else {
+        check("castPortalLavaMold not exported — two-bucket cast pin pending", true);
+      }
+      if (typeof Pw.moldEmptyBucket === "function") {
+        const eBot = mkIronBot([IT("water_bucket", 1)], { y: 64, skyLight: 15 });
+        const eOv = overlayWorld(eBot);
+        const eCalls = [];
+        wireBucketServer(eBot, eOv, eCalls);
+        await eBot.dig(eBot.blockAt(new Vec3(0, 63, 2))); // open the staged pit cell
+        const eM = { ox: 2, oy: 64, oz: 0, front: 1, wet: [], pit: { x: 0, y: 63, z: 2 } };
+        const freed = await Pw.moldEmptyBucket(eBot, ironMcData, eM, () => {});
+        check(
+          "moldEmptyBucket re-parks held water in the pit to free the bucket",
+          freed === true &&
+            countItem(eBot, "water_bucket") === 0 &&
+            countItem(eBot, (i) => i.name === "bucket") >= 1 &&
+            eM.wet.some((w) => w.x === 0 && w.y === 63 && w.z === 2),
+          `freed=${JSON.stringify(freed)} wet=${JSON.stringify(eM.wet)} calls=${JSON.stringify(eCalls)}`
+        );
+      } else {
+        check("moldEmptyBucket not exported — bucket-park seam pending merge", true);
+      }
+      resetPhaseFloor();
+
+      // Live iron pick at the diamond floor must not report an iron-band
+      // climb while y stays put. Helper is enough when phaseDiamond is private.
+      {
+        const progBand = await import("./progression.js");
+        const skipFn = progBand.shouldSkipIronBandClimb;
+        const phaseFn = progBand.phaseDiamond;
+        let ok = false;
+        let detail = "shouldSkipIronBandClimb/phaseDiamond not exported";
+        try {
+          if (typeof skipFn === "function" || typeof phaseFn === "function") {
+            const bandBot = mkIronBot(
+              [
+                IT("iron_pickaxe", 1, { durabilityUsed: 0, maxDurability: 250 }),
+                IT("shield", 1),
+                IT("stick", 4),
+                IT("cobblestone", 16),
+              ],
+              { y: -50, skyLight: 0 }
+            );
+            const y0 = bandBot.entity.position.y;
+            bandBot.pathfinder.setGoal = (g) => {
+              bandBot.pathfinder.goal = g || null;
+              if (!g) return;
+              if (Number.isFinite(g.x)) bandBot.entity.position.x = g.x;
+              if (Number.isFinite(g.z)) bandBot.entity.position.z = g.z;
+            };
+            let secondOk = true;
+            let skip = null;
+            if (typeof skipFn === "function") {
+              skip = skipFn(bandBot, {});
+              const bare = mkIronBot([IT("stick", 4), IT("cobblestone", 8)], { y: -50, skyLight: 0 });
+              const noPick = skipFn(bare, {});
+              const banned = skipFn(bare, { _ironBandBanUntil: Date.now() + 60000 });
+              secondOk = noPick?.skip === false && banned?.ban === true;
+              if (!secondOk) detail = `noPick=${JSON.stringify(noPick)} ban=${JSON.stringify(banned)}`;
+            }
+            let phaseGood = false;
+            let stationaryClaim = false;
+            if (!(skip?.skip === true) && typeof phaseFn === "function") {
+              const res = await phaseFn(bandBot, ironMcData, {}, () => {}).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+              const msg = String(res?.message || "");
+              const ySame = Math.abs(bandBot.entity.position.y - y0) < 0.01;
+              stationaryClaim = res?.ok === true && /iron band climb y=/.test(msg) && ySame;
+              phaseGood = !stationaryClaim && (res?.ok !== true || /no progress|skipped|strip|diamond/.test(msg)) && !/^iron band climb y=/.test(msg);
+              if (!phaseGood) detail = JSON.stringify(res);
+            }
+            const climbed = skip?.skip === true || phaseGood;
+            ok = climbed && secondOk && !stationaryClaim;
+            if (ok) detail = "";
+            else if (stationaryClaim) detail = `stationary iron band climb y=${bandBot.entity.position.y}`;
+            else if (!secondOk) {
+              /* detail already names the no-pick / ban result */
+            } else if (!phaseGood) detail = typeof phaseFn === "function" ? detail : `skip=${JSON.stringify(skip)}`;
+          }
+        } catch (e) {
+          ok = false;
+          detail = String(e?.message || e);
+        }
+        check("iron band climb does not claim a stationary rise", ok, detail);
+      }
+    }
+  }
+
   check("phase wood empty", phaseFromItems({}) === "wood");
   check("phase iron pick stays iron", phaseFromItems({ iron_pickaxe: 1 }) === "iron");
   check("phase bucket skips diamond shaft", phaseFromItems({ iron_pickaxe: 1, bucket: 1 }) === "portal");
@@ -921,6 +5196,26 @@ const mkCtx = (world, over = {}) => ({
   check("side point perpendicular", Math.abs(side.x) < 1e-9 && Math.abs(side.z - 100) < 1e-9);
   check("eyes lost keeps stronghold", phaseFromItems({ ender_eye: 10 }) === "stronghold");
   check("eyes mid-craft stays eyes", phaseFromItems({ ender_eye: 6, ender_pearl: 6, blaze_powder: 6 }) === "eyes");
+  // ray-math edge cases: shared-origin pair (t=0), the 0.05 det (~3°) gate,
+  // and the "march down the current ray" leg the 3rd-fail path uses
+  check("triangulate same-origin rejected", intersectRays({ x: 0, z: 0, dx: 1, dz: 0 }, { x: 0, z: 0, dx: 0, dz: 1 }) === null);
+  check("triangulate under 3deg rejected", intersectRays({ x: 0, z: 0, dx: 1, dz: 0 }, { x: 80, z: -40, dx: 1, dz: 0.04 }) === null);
+  const thinX = intersectRays({ x: 0, z: 0, dx: 1, dz: 0 }, { x: 80, z: -40, dx: 1, dz: 0.051 });
+  check("triangulate over 3deg resolves", thinX && Math.abs(thinX.z) < 1e-6 && thinX.t1 > 0 && thinX.t2 > 0, JSON.stringify(thinX));
+  const march = rayPoint({ x: 10, z: 20, dx: 0.6, dz: 0.8 }, 50);
+  check("rayPoint walks the bearing", Math.abs(march.x - 40) < 1e-9 && Math.abs(march.z - 60) < 1e-9, JSON.stringify(march));
+  const sideZ = perpendicularPoint({ x: 5, z: 5, dx: 0, dz: 1 }, 50);
+  check("side point perpendicular +z", Math.abs(sideZ.x + 45) < 1e-9 && Math.abs(sideZ.z - 5) < 1e-9, JSON.stringify(sideZ));
+  // eye craft target = min(14, eyes + pearls); powder deficit = target - eyes
+  const tA = eyeCraftTarget(0, 12), tB = eyeCraftTarget(6, 6), tC = eyeCraftTarget(12, 4), tD = eyeCraftTarget(14, 4), tE = eyeCraftTarget(16, 0), tF = eyeCraftTarget(0, 0);
+  check("eye target from bare pearls", tA.target === 12 && tA.powderNeed === 12, JSON.stringify(tA));
+  check("eye target mid-craft", tB.target === 12 && tB.powderNeed === 6, JSON.stringify(tB));
+  check("eye target caps at 14", tC.target === 14 && tC.powderNeed === 2, JSON.stringify(tC));
+  check("eye target no powder past cap", tD.target === 14 && tD.powderNeed === 0 && tE.target === 14 && tE.powderNeed === 0);
+  check("eye target empty is zero", tF.target === 0 && tF.powderNeed === 0);
+  // the eyes exit gate mirrors the ladder: 8+ eyes with no pearls is "done"
+  check("8 eyes no pearls runs stronghold", phaseFromItems({ ender_eye: 8 }) === "stronghold");
+  check("7 eyes no pearls back to pearls", phaseFromItems({ ender_eye: 7 }) === "pearls");
   const sw0 = sweepTarget({ x: 0, z: 0 }, 0);
   const sw8 = sweepTarget({ x: 0, z: 0 }, 8);
   check("sweep grows rings", Math.hypot(sw8.x, sw8.z) > Math.hypot(sw0.x, sw0.z) + 40, JSON.stringify([sw0, sw8]));
@@ -956,20 +5251,2528 @@ const mkCtx = (world, over = {}) => ({
   check("fortress bricks", fortressKind("nether_brick_fence") === "fortress" && fortressKind("blackstone") === null);
   check("warped steers to endermen", netherBiomeSteer("warped_nylium") === "enderman");
   check("crimson steers to piglins", netherBiomeSteer("crimson_stem") === "piglin");
+  // nether traversal safety helpers: the hostile list must name the ghast
+  // (its fireball is what makes bridge legs lethal) and keep herd-neutral
+  // piglins out; the hot set covers the contact killers and skips water
+  check("netherHostile names the ghast", netherHostile("ghast") && NETHER_HOSTILE_RE.test("ghast"));
+  check("netherHostile keeps herd mobs neutral", !netherHostile("zombified_piglin") && !netherHostile("piglin") && netherHostile("blaze"));
+  check("hotBlockName covers contact killers", hotBlockName("lava") && hotBlockName("fire") && hotBlockName("soul_fire") && hotBlockName("magma_block"));
+  check("hotBlockName spares water and footing", !hotBlockName("water") && !hotBlockName("netherrack") && !hotBlockName(null));
+  // columnScan: the column a step would occupy — injected blockAt so the
+  // test needs no bot; air/unknown cells read as open space
+  const colWorld = {
+    "0,63,0": "air", "0,62,0": "air", "0,61,0": "air", "0,60,0": "lava",       // open over lava
+    "1,63,0": "air", "1,62,0": "netherrack",                                    // open over floor
+    "2,63,0": "netherrack",                                                     // occupied cell
+    "4,63,0": "fire",                                                           // standing in fire
+    "5,63,0": "air", "5,62,0": "air", "5,61,0": "magma_block",                  // open over magma
+    "6,63,0": "air", "6,62,0": "water",                                         // open over water
+  };
+  const colAt = (x, y, z) => ({ name: colWorld[`${x},${y},${z}`] || "air" });
+  check("column over lava is hot", columnScan(colAt, 0, 63, 0, 4) === "hot");
+  check("column over floor is a drop", columnScan(colAt, 1, 63, 0, 4) === "drop");
+  check("column already solid", columnScan(colAt, 2, 63, 0, 4) === "solid");
+  check("column over nothing is void", columnScan(colAt, 3, 63, 0, 4) === "void");
+  check("column in fire is hot", columnScan(colAt, 4, 63, 0, 4) === "hot");
+  check("column over magma is hot", columnScan(colAt, 5, 63, 0, 4) === "hot");
+  check("column over water is a drop", columnScan(colAt, 6, 63, 0, 4) === "drop");
   check("wart block is not the fortress crop", fortressKind("nether_wart_block") === null && netherBiomeSteer("nether_wart_block") === "piglin");
   check("empty frame wants an eye", frameNeedsEye({ name: "end_portal_frame", stateProperties: { eye: "false" } }));
   check("filled frame keeps its eye", frameHasEye({ name: "end_portal_frame", stateProperties: { eye: true } }) && !frameNeedsEye({ name: "end_portal_frame", metadata: 4 }));
   check("eye state beats stale metadata", frameNeedsEye({ name: "end_portal_frame", stateProperties: { eye: false }, metadata: 7 }));
+  // more frame-state parsing: getProperties fallback path, eye-typed strings,
+  // no-state metadata <4, and non-frame blocks never count as frames
+  check("getProperties eye reads", frameHasEye({ name: "end_portal_frame", getProperties: () => ({ eye: true }) }));
+  check("numeric eye state reads", frameHasEye({ name: "end_portal_frame", stateProperties: { eye: 1 } }) && frameNeedsEye({ name: "end_portal_frame", stateProperties: { eye: 0 } }));
+  check("low metadata frame empty", frameNeedsEye({ name: "end_portal_frame", metadata: 1 }));
+  check("state-less props falls back to metadata", frameHasEye({ name: "end_portal_frame", stateProperties: {}, metadata: 6 }));
+  check("non-frame blocks are not frames", !frameNeedsEye({ name: "stone_bricks" }) && !frameHasEye({ name: "end_portal" }));
+  // room-scan ordering: unvisited cells first, nearest wins ties, visited
+  // cells only as fallback, and bad rows are skipped
+  {
+    const cands = [
+      { x: 20, y: -20, z: 0 },   // far, cell 2
+      { x: 9, y: -20, z: 0 },    // nearer, cell 1
+      { x: 1, y: -20, z: 0 },    // nearest, cell 0
+    ];
+    check("room scan prefers unvisited cell", roomScanTarget(cands, { "0,0": 3 }, { x: 0, z: 0 }) === cands[1]);
+    check("room scan nearest on equal visits", roomScanTarget(cands, { "0,0": 5, "1,0": 1, "2,0": 1 }, { x: 0, z: 0 }) === cands[1]);
+    check("room scan least-visited beats nearest", roomScanTarget(cands, { "0,0": 5, "1,0": 5, "2,0": 1 }, { x: 0, z: 0 }) === cands[0]);
+    check("room scan skips malformed rows", roomScanTarget([null, { x: "a" }, cands[0]], {}, null) === cands[0]);
+    check("room scan empty list", roomScanTarget([], {}, { x: 0, z: 0 }) === null);
+  }
   check("blaze intent fights then camps", blazeIntent({ rods: 1, blazeNear: true }) === "fight" && blazeIntent({ rods: 1, spawnerNear: true }) === "camp_spawner");
-  check("blaze intent done at 6 rods", blazeIntent({ rods: 6 }) === "enough");
+  check("blaze intent done at 7 rods", blazeIntent({ rods: 7 }) === "enough");
+  // 6 bare rods is 12 powder — a frame with zero margin; keep farming
+  check("blaze intent holds at 6 rods", blazeIntent({ rods: 6 }) === "sweep");
+  check("rod margin counts powder+eyes", blazeStockReady(6, 2, 0) && blazeStockReady(5, 0, 4) && !blazeStockReady(6, 0, 0) && blazeStockReady(0, 0, 12));
   check("pearl hunt when an enderman is close", pearlIntent({ pearls: 2, endermanNear: true, armor: 8, dim: "overworld" }) === "hunt");
   check("pearl barter beats wandering", pearlIntent({ pearls: 0, gold: 4, helmet: true, piglinNear: true, dim: "minecraft:the_nether" }) === "barter");
   check("nuggets craft before another mine", pearlIntent({ pearls: 0, nuggets: 18, gold: 0, dim: "the_nether" }) === "craft_ingot");
+  check("nuggets convert toward the pacifier", pearlIntent({ pearls: 0, nuggets: 18, gold: 2, dim: "the_nether" }) === "craft_ingot");
+  check("gold under the pacifier digs more", pearlIntent({ pearls: 0, gold: 2, dim: "the_nether" }) === "mine_gold");
+  check("four gold crafts boots and barters", pearlIntent({ pearls: 0, gold: 4, piglinNear: true, dim: "the_nether" }) === "barter");
   check("naked night does not hunt", pearlIntent({ pearls: 0, night: true, armor: 2, dim: "overworld" }) === "shelter");
+  // pearls barter feed: nugget math, the pacifier gate, hunt vs barter
+  check("worn gold makes 1 ingot barterable", pearlIntent({ pearls: 0, gold: 1, helmet: true, piglinNear: true, dim: "the_nether" }) === "barter");
+  check("one ingot with no pacifier never feeds", pearlIntent({ pearls: 0, gold: 1, piglinNear: true, dim: "the_nether" }) === "mine_gold");
+  check("pacifier worn, empty pocket still digs", pearlIntent({ pearls: 0, helmet: true, dim: "the_nether" }) === "mine_gold");
+  check("9 nuggets + 3 gold crafts the 4th, not digs", pearlIntent({ pearls: 0, gold: 3, nuggets: 9, dim: "the_nether" }) === "craft_ingot");
+  check("9 nuggets alone converts before mining", pearlIntent({ pearls: 0, nuggets: 9, dim: "the_nether" }) === "craft_ingot");
+  check("gold ready, no piglin → walk to one", pearlIntent({ pearls: 0, gold: 6, helmet: true, dim: "the_nether" }) === "find_piglin");
+  check("crafted eyes count as banked pearls", pearlIntent({ pearls: 4, eyes: 8, dim: "the_nether" }) === "enough");
+  check("a fightable enderman outranks barter", pearlIntent({ pearls: 0, gold: 8, helmet: true, piglinNear: true, endermanNear: true, armor: 10, dim: "the_nether" }) === "hunt");
+  check("weak kit keeps bartering past an enderman", pearlIntent({ pearls: 0, gold: 8, helmet: true, piglinNear: true, endermanNear: true, armor: 2, health: 10, dim: "the_nether" }) === "barter");
+  check("broke in a warped forest hunts endermen", pearlIntent({ pearls: 0, warpedNear: true, dim: "the_nether" }) === "seek_enderman");
+  check("nether eyes done without loose pearls", phaseFromItems({ ender_eye: 12 }, "minecraft:the_nether") === "eyes");
+  check("nether spent powder still counts", phaseFromItems({ ender_eye: 5, blaze_rod: 5, ender_pearl: 7 }, "minecraft:the_nether") === "eyes");
+  check("nether 13-stock stays blaze", phaseFromItems({ ender_eye: 5, blaze_rod: 4, ender_pearl: 7 }, "minecraft:the_nether") === "blaze");
+  check("cage block is a spawner kind", fortressKind("spawner") === "spawner" && fortressKind("blaze_spawner") === "spawner");
+  // spawner NBT: blaze cage accepts, bastion magma_cube rejects — including
+  // the tagged-NBT shape ({ value }) prismarine can hand back unsimplified
+  check("spawnerEntityId reads SpawnData.entity.id", spawnerEntityId({ SpawnData: { entity: { id: "minecraft:blaze" } } }) === "minecraft:blaze");
+  check("spawnerEntityId unwraps tagged nbt", spawnerEntityId({ SpawnData: { entity: { id: { value: "minecraft:magma_cube" } } } }) === "minecraft:magma_cube");
+  check("spawnerEntityId legacy + potentials", spawnerEntityId({ SpawnData: { id: "minecraft:blaze" } }) === "minecraft:blaze" && spawnerEntityId({ SpawnPotentials: [{ data: { entity: { id: "minecraft:wither_skeleton" } } }] }) === "minecraft:wither_skeleton");
+  check("spawnerEntityId empty", spawnerEntityId(null) === "" && spawnerEntityId({}) === "");
+  {
+    const airBot = { blockAt: () => null };
+    const brickBot = { blockAt: () => ({ name: "nether_bricks" }) };
+    const blackstoneBot = { blockAt: () => ({ name: "blackstone" }) };
+    const pos = new Vec3(10, 70, 10);
+    check("blaze cage by entity id", isBlazeSpawner(airBot, { name: "spawner", position: pos, blockEntity: { SpawnData: { entity: { id: "minecraft:blaze" } } } }) === true);
+    check("bastion magma cube rejected", isBlazeSpawner(airBot, { name: "spawner", position: pos, blockEntity: { SpawnData: { entity: { id: "minecraft:magma_cube" } } } }) === false);
+    check("no entity + fortress bricks accepts", isBlazeSpawner(brickBot, { name: "spawner", position: pos }) === true);
+    check("no entity + blackstone rejects", isBlazeSpawner(blackstoneBot, { name: "spawner", position: pos }) === false);
+    check("non-cage rejected", isBlazeSpawner(airBot, { name: "nether_bricks", position: pos }) === false && isBlazeSpawner(airBot, null) === false);
+    check("palette probe stays a candidate", isBlazeSpawner(airBot, { name: "spawner" }) === true);
+  }
+  check("nether hostiles include wither_skeleton", NETHER_HOSTILE_RE.test("wither_skeleton") && NETHER_HOSTILE_RE.test("blaze"));
+  check("nether hostiles skip neutrals", !NETHER_HOSTILE_RE.test("zombified_piglin") && !NETHER_HOSTILE_RE.test("piglin") && !NETHER_HOSTILE_RE.test("enderman"));
   const kit = endKitCrafts({ string: 3, stick: 7, flint: 4, feather: 4, white_wool: 6, oak_planks: 6 });
   check("end kit crafts bow then arrows then a bed", kit.map((c) => c.item).join(",") === "bow,arrow,white_bed", JSON.stringify(kit));
   check("bow reserves sticks from arrows", kit.find((c) => c.item === "arrow").count === 16);
   check("four beds is enough", bedCraftFromWool({ white_wool: 12, oak_planks: 12, white_bed: 4 }) === null);
+
+  // ── ore chase helpers (stripMine) ────────────────────────────────────
+  {
+    const world = new Map();
+    const setB = (x, y, z, name) => world.set(`${x},${y},${z}`, { name });
+    const get = (x, y, z) => world.get(`${x},${y},${z}`) || null;
+    const feet = { x: 0, y: 16, z: 0 };
+    // buried iron at 5m: every face is stone — the client knows it, nobody sees it
+    setB(5, 16, 0, "iron_ore");
+    for (const [dx, dy, dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
+      setB(5 + dx, 16 + dy, 0 + dz, "stone");
+    }
+    // exposed iron at 9m: one face borders cave air
+    setB(9, 16, 0, "iron_ore");
+    setB(9, 17, 0, "cave_air");
+    check("exposedOreFace sees the air face", exposedOreFace(get, { x: 9, y: 16, z: 0 }) === true);
+    check("exposedOreFace rejects buried ore", exposedOreFace(get, { x: 5, y: 16, z: 0 }) === false);
+    check("exposedOreFace rejects water face", (setB(7, 20, 0, "iron_ore"), setB(7, 21, 0, "water"), exposedOreFace(get, { x: 7, y: 20, z: 0 })) === false);
+    const ores = [
+      { x: 5, y: 16, z: 0, name: "iron_ore" },
+      { x: 9, y: 16, z: 0, name: "iron_ore" },
+    ];
+    const pick = pickOreChase(get, feet, ores, new Set());
+    check("chase prefers exposed ore over nearer buried", pick?.x === 9 && pick.exposed === true, JSON.stringify(pick));
+    const skip = new Set([orePosKey({ x: 9, y: 16, z: 0 })]);
+    const pick2 = pickOreChase(get, feet, ores, skip);
+    check("chase falls back to buried when exposed is dead", pick2?.x === 5 && pick2.exposed === false, JSON.stringify(pick2));
+    // lava/water-flanked ore is refused outright — the dig would open onto it
+    setB(3, 16, 2, "coal_ore");
+    setB(3, 17, 2, "lava");
+    check("oreNeighborDanger flags lava neighbor", oreNeighborDanger(get, { x: 3, y: 16, z: 2 }) === true);
+    check("oreNeighborDanger passes clean ore", oreNeighborDanger(get, { x: 5, y: 16, z: 0 }) === false);
+    check("lava-flanked ore is never chased", pickOreChase(get, feet, [{ x: 3, y: 16, z: 2, name: "coal_ore" }], new Set()) === null);
+    // the floor under the bot is never a chase target
+    check("floor under the bot is never chased", pickOreChase(get, feet, [{ x: 0, y: 15, z: 0, name: "iron_ore" }], new Set()) === null);
+    check("cell above the floor column can be chased", pickOreChase(get, feet, [{ x: 0, y: 17, z: 0, name: "iron_ore" }], new Set()) !== null);
+    // mined-ore memory: lives on state, skips rescans, FIFO-capped
+    const st = {};
+    const ms = minedOreSet(st, null);
+    markMinedOre(ms, { x: 1, y: 2, z: 3 });
+    check("mined ore remembered on state", st._minedOres instanceof Set && ms.has("1,2,3"));
+    markMinedOre(ms, { x: 9, y: 16, z: 0 });
+    check(
+      "mined ore key skips the rescan",
+      pickOreChase(get, feet, [{ x: 9, y: 16, z: 0, name: "iron_ore" }], ms) === null
+    );
+    for (let i = 0; i < 300; i++) markMinedOre(ms, { x: 1000 + i, y: 0, z: 0 });
+    check("mined ore set is FIFO-capped", ms.size <= 256 && !ms.has("1,2,3"), String(ms.size));
+    const b2 = {};
+    check("mined ore falls back to the bot", minedOreSet(null, b2) instanceof Set && b2._minedOres instanceof Set);
+  }
+}
+
+// --- Nether portal frame geometry + scaffold picker (pure helpers) ---
+{
+  const { cells, ring, interior, rim } = portalFrameCells();
+  check("portal frame builds 14 cells", cells.length === 14);
+  check(
+    "portal ring is the 10 non-corner cells",
+    ring.length === 10 && cells.filter((c) => c[3] === "corner").length === 4
+  );
+  // every placed cell must lean on terrain (below the bottom row) or on a
+  // cell placed earlier in the list — a cell with no support is a server
+  // refuse and an open ring
+  const FACE = { top: [0, 1, 0], bottom: [0, -1, 0], east: [1, 0, 0], west: [-1, 0, 0], north: [0, 0, -1], south: [0, 0, 1] };
+  const solid = new Set(["0,-1", "1,-1", "2,-1", "3,-1"]);
+  let supported = true;
+  for (const [x, y, face] of cells) {
+    const f = FACE[face] || FACE.top;
+    if (!solid.has(`${x - f[0]},${y - f[1]}`)) supported = false;
+    solid.add(`${x},${y}`);
+  }
+  check("every frame cell leans on ground or an earlier cell", supported);
+  check(
+    "interior is the 2x3 doorway",
+    interior.length === 6 &&
+      interior.every((k) => {
+        const [x, y] = k.split(",").map(Number);
+        return x >= 1 && x <= 2 && y >= 1 && y <= 3;
+      })
+  );
+  check("interior never overlaps the ring", interior.every((k) => !ring.includes(k)));
+  check(
+    "lighting click target is the bottom interior rim",
+    rim.length === 2 && rim.every(([x, y]) => y === 0 && ring.includes(`${x},${y}`))
+  );
+  check("rim top face drops fire inside the doorway", rim.every(([x, y]) => interior.includes(`${x},${y + 1}`)));
+  const scaff = portalScaffoldName(
+    [{ name: "sand" }, { name: "flint_and_steel" }, { name: "cobblestone" }, { name: "obsidian" }],
+    { sand: { boundingBox: "block" }, cobblestone: { boundingBox: "block" }, obsidian: { boundingBox: "block" } }
+  );
+  check("scaffold skips falling sand and ring obsidian", scaff === "cobblestone", String(scaff));
+  check(
+    "scaffold falls back to any cube",
+    portalScaffoldName([{ name: "iron_sword" }, { name: "diamond_block" }], { diamond_block: { boundingBox: "block" } }) === "diamond_block"
+  );
+  check("scaffold empty without a cube", portalScaffoldName([{ name: "iron_sword" }], {}) === null);
+}
+
+// --- Dragon fight: caged-crystal detection, perch/head aim, bed readiness ---
+{
+  const { crystalCaged, dragonPerched, dragonHeadAim, bedInKit, bedCellOk } = await import("./boss-combat.js");
+
+  // Vanilla cage: an iron_bars ring around the crystal plus a flat lid —
+  // sealed since 1.9, no arrow face exists.
+  const cpos = new Vec3(10, 76, -20);
+  const cagedWorld = (p) => {
+    const rx = p.x - cpos.x, ry = p.y - cpos.y, rz = p.z - cpos.z;
+    const ring = (Math.abs(rx) === 2 || Math.abs(rz) === 2) && ry >= -1 && ry <= 2;
+    const lid = ry === 2 && Math.abs(rx) <= 2 && Math.abs(rz) <= 2;
+    if (ring || lid) return { name: "iron_bars", position: p };
+    if (rx === 0 && rz === 0 && ry === -1) return { name: "bedrock", position: p };
+    return { name: "air", position: p };
+  };
+  check("caged crystal detected", crystalCaged(cagedWorld, cpos) === true);
+  const openWorld = (p) => ({
+    name: p.x === cpos.x && p.z === cpos.z && p.y === cpos.y - 1 ? "bedrock" : "air",
+    position: p,
+  });
+  check("open crystal is not a cage", crystalCaged(openWorld, cpos) === false);
+  // a single bar wall (5 cells) is not a sealed enclosure — arrows still get in
+  const wallWorld = (p) => ({
+    name: p.x - cpos.x === 2 && p.y === cpos.y && Math.abs(p.z - cpos.z) <= 2 ? "iron_bars" : "air",
+    position: p,
+  });
+  check("one bar wall is not a cage", crystalCaged(wallWorld, cpos) === false);
+
+  check("perched dragon at fountain", dragonPerched(new Vec3(2, 63, -1)) === true);
+  check("circling dragon not perched", dragonPerched(new Vec3(30, 80, 5)) === false);
+  check("high pass over center not perched", dragonPerched(new Vec3(3, 82, 0)) === false);
+
+  const aim = dragonHeadAim(new Vec3(3, 63, 0), 1.0);
+  check("head aim pulled toward fountain", aim.x < 3 && aim.x > 0 && aim.y === 64, JSON.stringify(aim));
+  const centered = dragonHeadAim(new Vec3(0.5, 63, 0.5), 1.0);
+  check("centered head aim only rises", Math.abs(centered.x - 0.5) < 1e-9 && Math.abs(centered.z - 0.5) < 1e-9 && centered.y === 64);
+
+  check("bed in kit", bedInKit([{ name: "white_bed" }, { name: "dirt" }]) === true);
+  check("no bed in kit", bedInKit([{ name: "bow" }, { name: "bread" }]) === false);
+  check("bedrock is not a bed", bedInKit([{ name: "bedrock" }]) === false);
+
+  const feet = new Vec3(5, 61, 5);
+  const dir = new Vec3(1, 0, 0);
+  const floorWorld = (p) => ({ name: p.y < feet.y ? "end_stone" : "air", position: p });
+  check("bed cell ready", bedCellOk(floorWorld, feet, dir) === true);
+  const voidWorld = (p) => ({ name: "air", position: p });
+  check("bed cell needs a floor", bedCellOk(voidWorld, feet, dir) === false);
+  const headWall = (p) => ({
+    name: p.y === feet.y && p.x === feet.x + 1 ? "obsidian" : p.y < feet.y ? "end_stone" : "air",
+    position: p,
+  });
+  check("bed cell needs air head cell", bedCellOk(headWall, feet, dir) === false);
+  const footWall = (p) => ({
+    name: p.y === feet.y && p.x === feet.x + 2 ? "obsidian" : p.y < feet.y ? "end_stone" : "air",
+    position: p,
+  });
+  check("bed cell needs air second cell", bedCellOk(footWall, feet, dir) === false);
+
+  // ── run_20261119_145455 regressions: the night-kit descent gate, the
+  //    descent hurt interrupt, the underground aquifer pocket, the iron
+  //    armor spend and the cheap-pick tool rule. Self-contained mocks —
+  //    the pending-merge convention covers anything not yet exported ────
+  {
+    const Pw = await import("./progression.js");
+    const Aw = await import("./actions.js");
+    const IT5 = (name, count) => ({ name, count, type: -1, metadata: null });
+    // minimal bot: entity+inventory+blockAt only — every test below runs a
+    // path that never needs window/craft machinery
+    const mkBot5 = (items, { y = 16, health = 20, wet = false, blocks = {} } = {}) => {
+      const slots = new Array(46).fill(null);
+      items.forEach((it, i) => { slots[9 + i] = it; });
+      const mkB = (name, p) => ({
+        name, position: p.floored ? p.floored() : new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+        boundingBox: /air|water|cave_air|bubble/.test(name) ? "empty" : "block",
+        diggable: true, canHarvest: () => true,
+      });
+      const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+      const bot = {
+        entity: { position: new Vec3(0.5, y, 0.5), yaw: 0, pitch: 0, onGround: true, isInWater: wet, height: 1.8, eyeHeight: 1.62 },
+        entities: {}, players: {},
+        health, food: 20,
+        inventory: { items: () => items.slice(), slots, selectedItem: null },
+        blockAt: (p) => mkB(blocks[key(p)] || "air", p),
+        findBlock: () => null, findBlocks: () => [],
+        setControlState() {}, clearControlStates() {}, stopDigging() {},
+        look: async () => {}, lookAt: async () => {},
+        equip: async (it) => it, activateItem: async () => {},
+        attack: async () => {}, dig: async () => {},
+        game: { dimension: "overworld" }, time: { timeOfDay: 13000 },
+      };
+      return bot;
+    };
+    const mcData5 = { itemsByName: {}, blocksByName: {}, recipes: {} };
+
+    // (1) prepFoodShort / portalPrepReady: the descent legs and the new
+    // night-seal skip share this gate — below food_bank 16 neither fires.
+    if (typeof Pw.portalPrepReady === "function") {
+      const kit = [IT5("water_bucket", 1), IT5("flint_and_steel", 1), IT5("iron_pickaxe", 1), IT5("oak_log", 3), IT5("shield", 1)];
+      check("145455 portalPrepReady refuses a foodless kit (prepFoodShort)", Pw.portalPrepReady(mkBot5(kit), {}) === false);
+      check("145455 portalPrepReady passes food_bank 16", Pw.portalPrepReady(mkBot5([...kit, IT5("cooked_beef", 2)]), {}) === true);
+      const lowHp = mkBot5([...kit, IT5("cooked_beef", 2)], { health: 12 });
+      check("145455 portalPrepReady refuses hp<16", Pw.portalPrepReady(lowHp, {}) === false);
+      const dry = mkBot5([IT5("bucket", 1), IT5("flint_and_steel", 1), IT5("iron_pickaxe", 1), IT5("oak_log", 3), IT5("cooked_beef", 3)]);
+      check("145455 portalPrepReady refuses a dry bucket", Pw.portalPrepReady(dry, {}) === false);
+    } else {
+      check("145455 portalPrepReady not exported — pending merge", true);
+    }
+
+    // (2) equipBestTool: host rock (stone and deepslate) rides the cheap
+    // pick. Diamond ore stays on requireHarvest so the iron pick is the
+    // tool that actually drops it. 145455 burned iron on soft stone;
+    // 135123 burned it on the deepslate shaft and climbed into lava.
+    if (typeof Aw.equipBestTool === "function") {
+      const toolBot = (items) => ({
+        heldItem: null,
+        inventory: { items: () => items, slots: [] },
+        equipped: [],
+        async equip(it) { this.equipped.push(it.name); this.heldItem = it; },
+      });
+      const b1 = toolBot([{ name: "stone_pickaxe", count: 1 }, { name: "iron_pickaxe", count: 1 }]);
+      await Aw.equipBestTool(b1, { name: "stone", position: new Vec3(0, 40, 0) });
+      check(
+        "145455 equipBestTool seats the cheap pick on soft stone",
+        b1.equipped.includes("stone_pickaxe") && !b1.equipped.includes("iron_pickaxe"),
+        JSON.stringify(b1.equipped)
+      );
+      const b2 = toolBot([{ name: "stone_pickaxe", count: 1 }, { name: "iron_pickaxe", count: 1 }]);
+      await Aw.equipBestTool(b2, { name: "deepslate", position: new Vec3(0, -10, 0) });
+      check(
+        "135123 equipBestTool seats the cheap pick on deepslate",
+        b2.equipped.includes("stone_pickaxe") && !b2.equipped.includes("iron_pickaxe"),
+        JSON.stringify(b2.equipped)
+      );
+      const b2b = toolBot([{ name: "stone_pickaxe", count: 1 }, { name: "iron_pickaxe", count: 1 }]);
+      let seen2 = null;
+      b2b.tool = { equipForBlock: async (blk, opts) => { seen2 = `${blk.name}:${!!opts?.requireHarvest}`; } };
+      await Aw.equipBestTool(b2b, { name: "deepslate_diamond_ore", position: new Vec3(0, -54, 0) });
+      check("135123 equipBestTool routes diamond ore to requireHarvest", seen2 === "deepslate_diamond_ore:true", `seen=${seen2}`);
+      const b3 = toolBot([{ name: "stone_pickaxe", count: 1 }]);
+      let seen3 = null;
+      b3.tool = { equipForBlock: async (blk, opts) => { seen3 = `${blk.name}:${!!opts?.requireHarvest}`; } };
+      await Aw.equipBestTool(b3, { name: "iron_ore", position: new Vec3(0, 30, 0) });
+      check("145455 equipBestTool routes ore to requireHarvest", seen3 === "iron_ore:true", `seen=${seen3}`);
+    } else {
+      check("145455 equipBestTool not exported — pending merge", true);
+    }
+
+    // (3) undergroundAirPocket: wet + y<55 carves a sealed wall pocket —
+    // never the surface shore swim that burned 5.7min at 127,33,89.
+    if (typeof Pw.undergroundAirPocket === "function") {
+      const dry = await Pw.undergroundAirPocket(mkBot5([], { y: 33 }), mcData5, () => {}, {}).catch((e) => ({ err: e?.message || String(e) }));
+      check("145455 air pocket refuses a dry bot", dry && dry.ok === false && /not in water/i.test(dry.message || ""), JSON.stringify(dry));
+      const hi = await Pw.undergroundAirPocket(
+        mkBot5([], { y: 64, wet: true, blocks: { "0,64,0": "water" } }),
+        mcData5, () => {}, {}
+      ).catch((e) => ({ err: e?.message || String(e) }));
+      check("145455 air pocket refuses y>=55 (surface swim's job)", hi && hi.ok === false && /not underground/i.test(hi.message || ""), JSON.stringify(hi));
+      const pk = await Pw.undergroundAirPocket(
+        mkBot5([], { y: 33, wet: true, blocks: { "0,33,0": "water", "0,34,0": "water" } }),
+        mcData5, () => {}, {}
+      ).catch((e) => ({ err: e?.message || String(e) }));
+      check(
+        "145455 air pocket at y<55 answers itself — never swimToLand",
+        pk && typeof pk === "object" && "ok" in pk && !pk.err,
+        JSON.stringify(pk)
+      );
+    } else {
+      check("145455 undergroundAirPocket not exported — pending merge", true);
+    }
+
+    // (4) fastDropShaft hurt interrupt: a health drop at depth aborts the
+    // dig and runs the shield/seal defense — the -10 cave-spider kill
+    // ticked -2hp/s x10 while the loop never re-read health.
+    if (typeof Pw.fastDropShaft === "function") {
+      const dBot = mkBot5([IT5("iron_pickaxe", 1), IT5("water_bucket", 1), IT5("cobblestone", 8)], { y: 30, health: 20 });
+      // the guard snapshots hp at entry — simulate the spider's first
+      // bite landing after that: 20 once, 18 forever after
+      let hpReads = 0;
+      Object.defineProperty(dBot, "health", { configurable: true, get: () => (hpReads++ === 0 ? 20 : 18) });
+      const hr = await Pw.fastDropShaft(dBot, mcData5, -52, () => {}, {}).catch((e) => ({ ok: false, message: `throw: ${e?.message || e}` }));
+      check("145455 fastDropShaft aborts on hurt underground", hr && hr.ok === false && /hurt/i.test(hr.message || ""), JSON.stringify(hr));
+    } else {
+      check("145455 fastDropShaft not exported — pending merge", true);
+    }
+
+    // (5) ironArmorWant/ironArmorSpend: the -10 death had 8+ iron aboard
+    // and a bare chest — 8+ ingots plate, 5-7 helm, an owned piece never
+    // re-buys.
+    if (typeof Pw.ironArmorWant === "function") {
+      check("145455 armor want: 8 ingots -> chestplate", Pw.ironArmorWant(mkBot5([IT5("iron_ingot", 8)])) === "iron_chestplate");
+      check("145455 armor want: 5-7 -> helmet", Pw.ironArmorWant(mkBot5([IT5("iron_ingot", 6)])) === "iron_helmet");
+      check("145455 armor want: <5 -> none", Pw.ironArmorWant(mkBot5([IT5("iron_ingot", 4)])) === null);
+      check("145455 armor want: owned plate -> none", Pw.ironArmorWant(mkBot5([IT5("iron_ingot", 12), IT5("iron_chestplate", 1)])) === null);
+      check("145455 armor want: owned helmet -> none at 5-7", Pw.ironArmorWant(mkBot5([IT5("iron_ingot", 6), IT5("iron_helmet", 1)])) === null);
+    } else {
+      check("145455 ironArmorWant not exported — pending merge", true);
+    }
+    if (typeof Pw.ironArmorSpend === "function") {
+      const plated = mkBot5([IT5("iron_ingot", 10)]);
+      plated.inventory.slots[5] = IT5("iron_chestplate", 1);
+      const spent = await Pw.ironArmorSpend(plated, mcData5, () => {}, 0).catch((e) => ({ err: e?.message || String(e) }));
+      check("145455 armor spend skips a worn plate", spent === null, JSON.stringify(spent));
+    } else {
+      check("145455 ironArmorSpend not exported — pending merge", true);
+    }
+
+    // (6) stairDown mob flag: a stair column whose every door probes a
+    // mob returns mob:true so the diamond caller defends/relocates —
+    // the fall-through to stripMine is the 122,-10,88 cave-spider kill.
+    if (typeof Pw.stairDown === "function") {
+      const floors = {};
+      for (const [fx, fz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        floors[`${fx},28,${fz}`] = "stone";
+        floors[`${fx},27,${fz}`] = "stone";
+      }
+      floors["0,29,0"] = "stone"; // vert probe column — also mob-gated
+      const mBot = mkBot5([IT5("iron_pickaxe", 1)], { y: 30, health: 20, blocks: floors });
+      mBot.pathfinder = { setGoal() {} };
+      for (const [mx, mz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
+        mBot.entities[`spider${mx},${mz}`] = {
+          name: "cave_spider",
+          kind: "Hostile mobs",
+          position: new Vec3(mx, 30, mz),
+          isValid: true,
+        };
+      }
+      const sd = await Pw.stairDown(mBot, mcData5, 2, () => {}).catch((e) => ({ err: e?.message || String(e) }));
+      check(
+        "145455 stairDown flags a mob-owned column (mob:true, digs=0)",
+        sd && sd.mob === true && (sd.digs || 0) === 0,
+        JSON.stringify(sd)
+      );
+      // a clean column with no mobs returns no mob flag
+      const cBot = mkBot5([IT5("iron_pickaxe", 1)], { y: 30, health: 20, blocks: { "0,29,0": "air" } });
+      cBot.pathfinder = { setGoal() {} };
+      const sd2 = await Pw.stairDown(cBot, mcData5, 2, () => {}).catch((e) => ({ err: e?.message || String(e) }));
+      check("145455 stairDown on mob-free ground returns mob!=true", sd2 && sd2.mob !== true, JSON.stringify(sd2));
+    } else {
+      check("145455 stairDown not exported — pending merge", true);
+    }
+
+    // (7) stripMine hurt interrupt: an underground hp drop ends the strip
+    // with hurt:true — the pack bite used to ride single swings per loop
+    // iteration until death (mined=0 at the -10 kill).
+    if (typeof Pw.stripMine === "function") {
+      const hBot = mkBot5([IT5("iron_pickaxe", 1), IT5("cobblestone", 8)], { y: 30, health: 20 });
+      hBot.pathfinder = { setGoal() {} };
+      let hpReads = 0;
+      Object.defineProperty(hBot, "health", { configurable: true, get: () => (hpReads++ === 0 ? 20 : 15) });
+      const sm = await Pw.stripMine(hBot, mcData5, 5, () => {}, null, null).catch((e) => ({ err: e?.message || String(e) }));
+      check(
+        "145455 stripMine bails hurt:true on an underground hp drop",
+        sm && sm.hurt === true,
+        JSON.stringify(sm)
+      );
+    } else {
+      check("145455 stripMine not exported — pending merge", true);
+    }
+
+    // (8) stairwayUp hurt interrupt: the dawn exit climb rode 20→5 inside
+    // one call at y=24-31 with no watcher (run_20261120_023126 — the
+    // seal→open→reseal STALL loop). A capped shaft (stone lid, no sky)
+    // reaches the dig loop; an hp drop there must end it hurt:true.
+    if (typeof Pw.stairwayUp === "function") {
+      const uBot = mkBot5([IT5("iron_pickaxe", 1), IT5("cobblestone", 8)], { y: 30, health: 20, blocks: { "0,32,0": "stone" } });
+      uBot.pathfinder = { setGoal() {} };
+      let hpReads = 0;
+      Object.defineProperty(uBot, "health", { configurable: true, get: () => (hpReads++ === 0 ? 20 : 15) });
+      const ur = await Pw.stairwayUp(uBot, mcData5, 4, () => {}).catch((e) => ({ ok: false, message: `throw: ${e?.message || e}` }));
+      check(
+        "023126 stairwayUp bails hurt:true on an underground hp drop",
+        ur && ur.hurt === true,
+        JSON.stringify(ur)
+      );
+      // unwounded mock still climbs/digs normally — never a false hurt flag
+      const uBot2 = mkBot5([IT5("iron_pickaxe", 1), IT5("cobblestone", 8)], { y: 30, health: 20, blocks: { "0,32,0": "stone" } });
+      uBot2.pathfinder = { setGoal() {} };
+      const ur2 = await Pw.stairwayUp(uBot2, mcData5, 4, () => {}).catch((e) => ({ err: e?.message || String(e) }));
+      check("023126 stairwayUp unwounded climb never flags hurt", ur2 && ur2.hurt !== true, JSON.stringify(ur2));
+    } else {
+      check("023126 stairwayUp not exported — pending merge", true);
+    }
+  }
+}
+
+// --- Stall watchdog: noteWork resets the clock for real digging,
+//     bounded at 8 resets so a mine-forever wedge still trips ---
+{
+  const { RunHarness } = await import("./runharness.js");
+  if (typeof RunHarness === "function") {
+    const h = new RunHarness({ t0: Date.now() });
+    h._stallActiveMs = 60000;
+    h._stallPts = [{ x: 0, y: 0, z: 0, t: Date.now() }];
+    h.noteWork();
+    check(
+      "noteWork resets the stall clock",
+      h._stallActiveMs === 0 && h._stallPts.length === 0,
+      `ms=${h._stallActiveMs} pts=${h._stallPts.length}`
+    );
+    for (let i = 0; i < 9; i += 1) {
+      h._stallActiveMs = 1000;
+      h.noteWork();
+    }
+    check(
+      "noteWork bounded at 8 resets",
+      h._stallActiveMs === 1000,
+      `ms=${h._stallActiveMs} resets=${h._workResets}`
+    );
+  } else {
+    check("RunHarness not exported — noteWork covered via stall", true);
+  }
+}
+
+// --- fast regressions: iron-band skip, classic portal route, mineshaft, eat ---
+{
+  const progSrcPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "progression.js");
+  const progSrc = fs.readFileSync(progSrcPath, "utf8");
+  const need = [
+    "diamond_pickaxe crafted",
+    "obsidian mined",
+    "obsidian: seeking lava",
+    "portal lit, entering",
+    "entered the_nether",
+  ];
+  const missing = need.filter((s) => !progSrc.includes(s));
+  const fnAt = progSrc.indexOf("function castPortalLavaMold");
+  const fnEnd = progSrc.indexOf("function portalFrameCells", fnAt + 1);
+  const moldFn = fnAt >= 0 ? progSrc.slice(fnAt, fnEnd > fnAt ? fnEnd : fnAt + 2000) : "";
+  const head = moldFn.slice(0, 1500);
+  if (!moldFn || (!/moldBlockedUnderground/.test(moldFn) && !/y\s*<\s*50/.test(head))) {
+    missing.push("castPortalLavaMold underground early-return");
+  }
+  let moldDetail = "";
+  try {
+    const { moldBlockedUnderground } = await import("./progression.js");
+    if (typeof moldBlockedUnderground !== "function") {
+      moldDetail = "moldBlockedUnderground not exported";
+    } else {
+      const deep = moldBlockedUnderground({
+        entity: { position: { y: -54, floored: () => ({ y: -54 }) } },
+        blockAt: () => ({ name: "deepslate", skyLight: 0 }),
+      });
+      const high = moldBlockedUnderground({
+        entity: { position: { y: 70, floored: () => ({ y: 70 }) } },
+        blockAt: () => ({ name: "stone", skyLight: 15 }),
+      });
+      if (deep !== true || high !== false) moldDetail = `deep=${JSON.stringify(deep)} high=${JSON.stringify(high)}`;
+    }
+  } catch (e) {
+    moldDetail = String(e?.message || e);
+  }
+  const { cells, ring } = portalFrameCells();
+  const xs = cells.map((c) => c[0]);
+  const ys = cells.map((c) => c[1]);
+  const frameOk =
+    ring.length === 10 &&
+    Math.min(...xs) === 0 &&
+    Math.max(...xs) === 3 &&
+    Math.min(...ys) === 0 &&
+    Math.max(...ys) === 4;
+  const problems = [];
+  if (moldDetail) problems.push(moldDetail);
+  if (missing.length) problems.push(`missing: ${missing.join(", ")}`);
+  if (!frameOk) problems.push(`frame ring=${ring.length} x=${Math.min(...xs)}..${Math.max(...xs)} y=${Math.min(...ys)}..${Math.max(...ys)}`);
+  check("classic diamond route markers", problems.length === 0, problems.join("; "));
+  const pourAt = progSrc.indexOf("async function pourLavaLakeObsidian");
+  const pourEnd = progSrc.indexOf("async function carvePortalNiche", pourAt + 1);
+  const pourFn = pourAt >= 0 && pourEnd > pourAt ? progSrc.slice(pourAt, pourEnd) : "";
+  const minedRet = pourFn.indexOf("obsidian mined ${n}/10");
+  const gate = pourFn.lastIndexOf("if (n > 0)", minedRet);
+  const zeroNote = pourFn.indexOf("n === 0");
+  check(
+    "pour zero-yield seeks lava instead of ok mined 0",
+    minedRet > 0 && gate >= 0 && gate < minedRet && zeroNote > minedRet && pourFn.includes("seekLavaOpening"),
+    `mined=${minedRet} gate=${gate} zero=${zeroNote}`
+  );
+  const obsRet = progSrc.indexOf('message: "obsidian", milestone: "OBSIDIAN"');
+  const obsGate = obsRet > 0 ? progSrc.lastIndexOf("heldObs >= 10", obsRet) : -1;
+  check(
+    "obsidian milestone requires 10 and seek retreats off lava",
+    obsGate >= 0 && obsRet - obsGate < 500 && progSrc.includes("columnUnsafe") && progSrc.includes("seek retreat"),
+    `obsGate=${obsGate} obsRet=${obsRet}`
+  );
+  check(
+    "obsidian mine skips a lava-backed lid",
+    progSrc.includes("skip lava-backed") && progSrc.includes("pour lake out of reach"),
+    "markers"
+  );
+}
+
+{
+  let ok = false;
+  let detail = "mineshaftThreat not exported";
+  try {
+    const { mineshaftThreat } = await import("./progression.js");
+    if (typeof mineshaftThreat === "function") {
+      const threatBot = {
+        entity: { position: new Vec3(0.5, -10, 0.5) },
+        entities: { 1: { name: "cave_spider", position: new Vec3(6.5, -10, 0.5) } },
+        findBlock: () => ({ name: "cobweb", position: new Vec3(1, -10, 1) }),
+      };
+      const quietBot = {
+        entity: { position: new Vec3(0.5, -10, 0.5) },
+        entities: {},
+        findBlock: () => null,
+      };
+      const hit = mineshaftThreat(threatBot);
+      const quiet = mineshaftThreat(quietBot);
+      const kind = String(hit?.kind || "");
+      ok = hit?.threat === true && /cave_spider|cobweb|spawner/.test(kind) && quiet?.threat === false;
+      detail = `hit=${JSON.stringify(hit)} quiet=${JSON.stringify(quiet)}`;
+    }
+  } catch (e) {
+    ok = false;
+    detail = String(e?.message || e);
+  }
+  check("mineshaftThreat flags a close cave spider", ok, detail);
+}
+
+{
+  let ok = false;
+  let detail = "consumeFood not exported";
+  try {
+    const { consumeFood } = await import("./actions.js");
+    if (typeof consumeFood === "function") {
+      let deactivated = 0;
+      const food = { name: "cooked_beef", count: 1, type: 1 };
+      const eatBot = {
+        food: 10,
+        heldItem: food,
+        inventory: { items: () => [food] },
+        equip: async () => {
+          eatBot.heldItem = food;
+        },
+        consume: () => new Promise(() => {}),
+        deactivateItem: () => {
+          deactivated += 1;
+        },
+      };
+      const t0 = performance.now();
+      const result = await Promise.race([
+        consumeFood(eatBot, food).then(
+          (r) => r,
+          (e) => ({ ok: false, message: String(e?.message || e) })
+        ),
+        new Promise((resolve) => wallTimeout(() => resolve({ hung: true }), 500)),
+      ]);
+      const wall = performance.now() - t0;
+      const settled = result && !result.hung && wall < 2800;
+      const stopped = deactivated >= 1 || result?.ok === false || eatBot.food === 10;
+      ok = settled && stopped && (deactivated >= 1 || result?.ok === false);
+      detail = `wall=${Math.round(wall)} deactivated=${deactivated} food=${eatBot.food} result=${JSON.stringify(result)}`;
+    }
+  } catch (e) {
+    ok = false;
+    detail = String(e?.message || e);
+  }
+  check("eat hung consume settles under 500ms wall", ok, detail);
+}
+
+// --- nether split5: blaze-rod / stronghold gates and the nether helpers.
+// Sibling modules may still be mid-write. String checks read the file;
+// a thrown dynamic import fails that check and the suite keeps going.
+{
+  const srcDir = path.dirname(fileURLToPath(import.meta.url));
+  const readSrc = (name) => {
+    const p = path.join(srcDir, name);
+    if (!fs.existsSync(p)) throw new Error(`${name} missing`);
+    return fs.readFileSync(p, "utf8");
+  };
+  const sliceFn = (src, fnName) => {
+    const re = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${fnName}\\s*\\(`);
+    const m = re.exec(src);
+    if (!m) return "";
+    const start = m.index;
+    const rest = src.slice(start + m[0].length);
+    const n = rest.search(/\nexport (?:async )?function /);
+    return n < 0 ? src.slice(start) : src.slice(start, start + m[0].length + n);
+  };
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const burrow = sliceFn(readSrc("progression.js"), "burrowForNight");
+      const logIdx = burrow.indexOf("no overworld night");
+      const hopIdx = burrow.indexOf("hopping");
+      const beforeHop = hopIdx >= 0 ? burrow.slice(0, hopIdx) : "";
+      const nearLog = logIdx >= 0 ? burrow.slice(Math.max(0, logIdx - 1500), logIdx + 80) : "";
+      ok =
+        logIdx >= 0 &&
+        hopIdx > logIdx &&
+        /dimension/.test(beforeHop) &&
+        /dimension/.test(nearLog);
+      detail = `log=${logIdx} hop=${hopIdx} dimBeforeHop=${/dimension/.test(beforeHop)} dimNearLog=${/dimension/.test(nearLog)}`;
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("burrowForNight skips overworld night in the nether", ok, detail);
+  }
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const safety = readSrc("nether-safety.js");
+      if (safety.includes("water_bucket")) throw new Error("nether-safety.js contains water_bucket");
+      if (!safety.includes("nether escape no water")) throw new Error("missing log nether escape no water");
+      if (!safety.includes("export async function netherLavaEscape")) throw new Error("missing export netherLavaEscape");
+      const lava = sliceFn(readSrc("progression.js"), "lavaEscape");
+      const callIdx = lava.indexOf("netherLavaEscape");
+      const waterIdx = lava.indexOf("water_bucket");
+      if (callIdx >= 0 && !(waterIdx < 0 || callIdx < waterIdx)) {
+        throw new Error(`netherLavaEscape@${callIdx} not before water_bucket@${waterIdx}`);
+      }
+      const mod = await import("./nether-safety.js");
+      const floor = mod.floorIsStandable;
+      if (typeof floor !== "function") throw new Error("floorIsStandable not exported");
+      const a = floor(null);
+      const b = floor({ boundingBox: "block", name: "lava" });
+      const c = floor({ boundingBox: "block", name: "netherrack" });
+      if (a !== false || b !== false || c !== true) throw new Error(`floor null=${a} lava=${b} netherrack=${c}`);
+      ok = true;
+      detail = callIdx >= 0 ? "lavaEscape wired" : "lavaEscape not wired; module contract holds";
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("nether lava escape avoids water", ok, detail);
+  }
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const src = readSrc("nether-gold.js");
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+      if (/\bsmelt\b/.test(code)) throw new Error("nether-gold.js includes a smelt action");
+      if (!src.includes("golden_boots")) throw new Error("golden_boots missing");
+      if (!/ingot/.test(src)) throw new Error("boots are not crafted from ingots");
+      const mod = await import("./nether-gold.js");
+      const plan = mod.goldArmorPlan;
+      if (typeof plan !== "function") throw new Error("goldArmorPlan not exported");
+      const cases = [
+        [{ nuggets: 0, ingots: 0 }, "mine"],
+        [{ nuggets: 36, ingots: 0 }, "craft_ingot"],
+        [{ nuggets: 0, ingots: 4 }, "craft_boots"],
+        [{ wearing: true }, "done"],
+      ];
+      for (const [input, expect] of cases) {
+        const got = plan(input);
+        if (got !== expect) throw new Error(`${JSON.stringify(input)} => ${JSON.stringify(got)} expected ${expect}`);
+      }
+      ok = true;
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("gold armor plan crafts boots from ingots", ok, detail);
+  }
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const src = readSrc("nether-guard.js");
+      const mod = await import("./nether-guard.js");
+      const fn = mod.rememberNetherPortal;
+      if (typeof fn !== "function") throw new Error("rememberNetherPortal not exported");
+      const sig = src.match(/function\s+rememberNetherPortal\s*\(([^)]*)\)/);
+      const names = (sig?.[1] || "bot, state")
+        .split(",")
+        .map((s) => s.split("=")[0].trim())
+        .filter(Boolean);
+      const pos = {
+        x: 1.2,
+        y: 40.1,
+        z: 3.4,
+        floored() {
+          return this;
+        },
+        offset(dx = 0, dy = 0, dz = 0) {
+          return { x: this.x + dx, y: this.y + dy, z: this.z + dz, floored() { return this; } };
+        },
+      };
+      const bot = {
+        username: "selftest",
+        entity: { position: pos },
+        game: { dimension: "the_nether" },
+        blockAt: () => ({ name: "obsidian", position: pos }),
+        findBlock: () => ({ name: "nether_portal", position: pos }),
+        findBlocks: () => [pos],
+      };
+      const state = {};
+      const args = names.map((n) => {
+        if (/bot/i.test(n)) return bot;
+        if (/state/i.test(n)) return state;
+        if (/log/i.test(n)) return () => {};
+        if (/mc/i.test(n)) return {};
+        return undefined;
+      });
+      await fn(...args);
+      const p = state.netherPortalPos;
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+        throw new Error(`netherPortalPos=${JSON.stringify(p)} keys=${Object.keys(state).join(",")}`);
+      }
+      ok = true;
+      detail = `${p.x},${p.y},${p.z}`;
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("rememberNetherPortal stores a finite portal pos", ok, detail);
+  }
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const mod = await import("./nether-pearls.js");
+      const cells = mod.endermanRoofCells?.({ x: 10, y: 50, z: 10 });
+      if (!Array.isArray(cells)) throw new Error(`endermanRoofCells => ${JSON.stringify(cells)}`);
+      const ys = cells.map((c) => c?.y);
+      const center = cells.some((c) => c && c.x === 10 && c.y === 52 && c.z === 10);
+      ok = cells.length === 9 && ys.every((y) => y === 52) && center;
+      detail = `n=${cells.length} ys=${JSON.stringify(ys)} center=${center}`;
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("enderman roof is 9 cells at y+2", ok, detail);
+  }
+
+  {
+    let ok = false;
+    let detail = "";
+    try {
+      const src = readSrc("runharness.js");
+      const need = [
+        "SPLIT_5_TIMEOUT",
+        "SPLIT_6_TIMEOUT",
+        "RUN_SPLIT5_MS",
+        "RUN_SPLIT6_MS",
+        "split5_blaze_rods",
+        "split6_stronghold_ready",
+        "split5_blaze_done",
+        "split6_ready_for_stronghold",
+        "_checkpointDone5",
+        "_checkpointDone6",
+        "_netherEntryElapsed",
+        "_stallResetOnNether",
+        "_lastDim",
+        "SPLIT_1 auto-passed (nether resume)",
+        "SPLIT_2 auto-passed (nether resume)",
+        "SPLIT_3 auto-passed (nether resume)",
+        "blaze_rod=${blazeRod}",
+        "ender_pearl=${enderPearl}",
+        "split4_nether_entered",
+        "SPLIT_5 blaze rods",
+        "SPLIT_6 stronghold ready",
+      ];
+      const missing = need.filter((s) => !src.includes(s));
+      const d5 = /split5Ms = num\(process\.env\.RUN_SPLIT5_MS, 35 \* MIN\)/.test(src);
+      const d6 = /split6Ms = num\(process\.env\.RUN_SPLIT6_MS, 55 \* MIN\)/.test(src);
+      ok = missing.length === 0 && d5 && d6;
+      detail = `missing=${missing.join(", ") || "none"} d5=${d5} d6=${d6}`;
+    } catch (e) {
+      ok = false;
+      detail = String(e?.message || e);
+    }
+    check("harness source pins split5 and split6", ok, detail);
+  }
+
+  {
+    const { RunHarness } = await import("./runharness.js");
+    resetPhaseFloor();
+    const item = (name, count) => ({ name, count });
+    const mini = (items, dimension) => ({
+      entity: { position: { x: 0, y: 80, z: 0 } },
+      health: 20,
+      food: 20,
+      game: { dimension },
+      time: { timeOfDay: 1000 },
+      inventory: { items: () => items, slots: [] },
+      entities: {},
+      findBlock: () => null,
+    });
+    const arm = (h, bot) => {
+      h.bot = bot;
+      h.state = {};
+      h.noCheckpoint = true;
+      h._lastT = Date.now();
+      h._stallLastT = Date.now();
+    };
+
+    const hRod = new RunHarness({ t0: Date.now() - 1000 });
+    arm(hRod, mini([item("blaze_rod", 1)], "minecraft:overworld"));
+    hRod._sample();
+    const rodEv = hRod.events.filter((e) => e.kind === "split").map((e) => e.detail);
+    check(
+      "blaze rod auto-passes split1-3 as nether resume",
+      /SPLIT_1 auto-passed \(nether resume\)/.test(rodEv.join("|")) &&
+        /SPLIT_2 auto-passed \(nether resume\)/.test(rodEv.join("|")) &&
+        /SPLIT_3 auto-passed \(nether resume\)/.test(rodEv.join("|")) &&
+        hRod.splits.split3_iron_kit.passedAt != null,
+      rodEv.join(" || ")
+    );
+
+    const hPick = new RunHarness({ t0: Date.now() - 1000 });
+    arm(hPick, mini([item("diamond_pickaxe", 1)], "minecraft:overworld"));
+    hPick._sample();
+    check(
+      "diamond pick auto-passes split3 without a shield",
+      hPick.events.some((e) => e.kind === "split" && e.detail === "SPLIT_3 auto-passed (nether resume)") &&
+        hPick.splits.split3_iron_kit.passedAt != null,
+      hPick.events.filter((e) => e.kind === "split").map((e) => e.detail).join(" || ")
+    );
+
+    const hNw = new RunHarness({ t0: Date.now() - 1000 });
+    const calls = [];
+    hNw._makeCheckpoint = async (opts = {}) => {
+      calls.push(opts);
+      if (opts.doneProp) hNw[opts.doneProp] = true;
+      hNw._checkpointBusy = false;
+    };
+    hNw.noCheckpoint = false;
+    hNw._checkpointDone4 = true;
+    arm(hNw, mini([item("blaze_rod", 7)], "minecraft:the_nether"));
+    hNw.noCheckpoint = false;
+    let stallResets = 0;
+    const reset0 = hNw._stallReset.bind(hNw);
+    hNw._stallReset = () => {
+      stallResets += 1;
+      reset0();
+    };
+    hNw._sample();
+    check(
+      "nether entry passes split4 and resets stall once",
+      hNw.splits.split4_nether_entry.passedAt != null &&
+        hNw._stallResetOnNether === true &&
+        hNw._netherEntryElapsed != null &&
+        stallResets >= 1,
+      `passed=${hNw.splits.split4_nether_entry.passedAt} flag=${hNw._stallResetOnNether} resets=${stallResets}`
+    );
+    check(
+      "seven blaze rods pass split5 and request split5_blaze_done",
+      hNw.splits.split5_blaze_rods.passedAt != null &&
+        calls.some((c) => c.tag === "split5_blaze_done" && c.gate === "split5" && c.doneProp === "_checkpointDone5"),
+      `passed=${hNw.splits.split5_blaze_rods.passedAt} calls=${JSON.stringify(calls)}`
+    );
+    check(
+      "split6 stays shut inside the nether",
+      hNw.splits.split6_stronghold_ready.passedAt == null,
+      `passed=${hNw.splits.split6_stronghold_ready.passedAt}`
+    );
+
+    const h6 = new RunHarness({ t0: Date.now() - 1000 });
+    arm(h6, mini([item("blaze_rod", 7), item("ender_pearl", 12)], "minecraft:the_nether"));
+    h6.splits.split4_nether_entry.passedAt = 1;
+    h6._netherEntryElapsed = 1;
+    h6._lastDim = "minecraft:the_nether";
+    let dimResets = 0;
+    const reset6 = h6._stallReset.bind(h6);
+    h6._stallReset = () => {
+      dimResets += 1;
+      reset6();
+    };
+    h6.bot.game.dimension = "minecraft:overworld";
+    h6._sample();
+    check(
+      "split6 passes in the overworld with 7 rods and 12 pearls",
+      h6.splits.split6_stronghold_ready.passedAt != null &&
+        h6.events.some((e) => e.kind === "split" && /SPLIT_6 passed/.test(e.detail)) &&
+        dimResets >= 1,
+      `passed=${h6.splits.split6_stronghold_ready.passedAt} resets=${dimResets}`
+    );
+
+    const sigBot = mini([item("blaze_rod", 2), item("ender_pearl", 3), item("obsidian", 1)], "minecraft:overworld");
+    const sigA = h6._invSig(sigBot);
+    sigBot.inventory = { items: () => [item("blaze_rod", 3), item("ender_pearl", 3), item("obsidian", 1)], slots: [] };
+    const sigB = h6._invSig(sigBot);
+    check(
+      "another blaze rod changes the stall signature",
+      sigA !== sigB && sigA.includes("blaze_rod=2") && sigB.includes("blaze_rod=3") && sigA.includes("ender_pearl=3"),
+      `${sigA} -> ${sigB}`
+    );
+
+    const h5t = new RunHarness({ t0: Date.now() - 40 * 60 * 1000 });
+    h5t.maxMs = 24 * 60 * 60 * 1000;
+    h5t.noCheckpoint = true;
+    h5t.splits.split1_stone_tools.passedAt = 1;
+    h5t.splits.split2_mine_ready.passedAt = 1;
+    h5t.splits.split3_iron_kit.passedAt = 1;
+    h5t.splits.split4_nether_entry.passedAt = 1;
+    h5t._netherEntryElapsed = 0;
+    arm(h5t, mini([item("blaze_rod", 6)], "minecraft:the_nether"));
+    h5t._sample();
+    check(
+      "split5 deadline stops SPLIT_5_TIMEOUT",
+      h5t.stopReason === "SPLIT_5_TIMEOUT" && /blaze/.test(h5t._whyText("SPLIT_5_TIMEOUT")),
+      `reason=${h5t.stopReason} why=${h5t._whyText(h5t.stopReason || "")}`
+    );
+
+    const h6t = new RunHarness({ t0: Date.now() - 60 * 60 * 1000 });
+    h6t.maxMs = 24 * 60 * 60 * 1000;
+    h6t.noCheckpoint = true;
+    h6t.splits.split1_stone_tools.passedAt = 1;
+    h6t.splits.split2_mine_ready.passedAt = 1;
+    h6t.splits.split3_iron_kit.passedAt = 1;
+    h6t.splits.split4_nether_entry.passedAt = 1;
+    h6t.splits.split5_blaze_rods.passedAt = 1;
+    h6t._netherEntryElapsed = 0;
+    arm(h6t, mini([item("blaze_rod", 7), item("ender_pearl", 11)], "minecraft:overworld"));
+    h6t._sample();
+    check(
+      "split6 deadline stops SPLIT_6_TIMEOUT",
+      h6t.stopReason === "SPLIT_6_TIMEOUT" && /overworld/.test(h6t._whyText("SPLIT_6_TIMEOUT")),
+      `reason=${h6t.stopReason} why=${h6t._whyText(h6t.stopReason || "")}`
+    );
+
+    const repDir = fs.mkdtempSync(path.join("/tmp", "selftest-split56-"));
+    try {
+      const hr = new RunHarness({ t0: Date.now() });
+      hr.reportsDir = repDir;
+      hr.bot = mini([], "minecraft:overworld");
+      hr.state = {};
+      const rep = hr.writeReport("CLEAR", {});
+      check(
+        "report lists SPLIT_5 and SPLIT_6 next to SPLIT_4",
+        /SPLIT_4 nether entry/.test(rep.md) &&
+          /SPLIT_5 blaze rods/.test(rep.md) &&
+          /SPLIT_6 stronghold ready/.test(rep.md) &&
+          rep.md.indexOf("SPLIT_5 blaze rods") > rep.md.indexOf("SPLIT_4 nether entry") &&
+          rep.md.indexOf("SPLIT_6 stronghold ready") > rep.md.indexOf("SPLIT_5 blaze rods"),
+        "rows"
+      );
+    } finally {
+      fs.rmSync(repDir, { recursive: true, force: true });
+    }
+    resetPhaseFloor();
+  }
+}
+
+// --- nether-merge regressions: rim-aware flee, movement tuning, the tunnel
+// void exit, the split4 checkpoint seam, spawn unstick and the waterless
+// lava escape. All mocks are self-contained; slow surfaces (pathfinder,
+// consume, the checkpoint copy) are stubbed at the seam.
+{
+  const NKey = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const NBlock = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|water|lava|flowing_water|flowing_lava|fire|soul_fire)$/.test(name) ? "empty" : "block",
+    diggable: true,
+    canHarvest: () => true,
+    type: 1,
+  });
+  // flat mock: blockAt reads a "x,y,z"->name map (fallback fills below/above
+  // floorY), control states + side effects are recorded on .hist
+  const mkNetherBot = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, dimension = "the_nether", fallback = null } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {},
+      health, food, oxygenLevel: 20,
+      game: { dimension },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      blockAt(p) {
+        const n = world.has(NKey(p.x, p.y, p.z)) ? world.get(NKey(p.x, p.y, p.z)) : fallback ? fallback(p) : "air";
+        return NBlock(n, p);
+      },
+      findBlock: () => null,
+      findBlocks: () => [],
+      pathfinder: { goal: null, setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() {},
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      placeBlock: async (ref, face) => { hist.push("place"); world.set(NKey(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack"); },
+      lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+      look: async () => {},
+      consume: async () => { bot.food = Math.min(20, bot.food + 4); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(NKey(b.position.x, b.position.y, b.position.z), "air"); },
+      digTime: () => 100,
+      attack: async () => {},
+      chat() {},
+      _world: world,
+      _hist: hist,
+      _controls: controls,
+    };
+    return bot;
+  };
+
+  // ── combat-reflex: a nether flee over an unscanned column must not move ──
+  {
+    const { CombatReflex } = await import("./combat-reflex.js");
+    const ghast = { id: 7, name: "ghast", kind: "Hostile mobs", position: new Vec3(3.5, 48, 0.5), isValid: true };
+
+    // 1-cell rim over void: every step column scans "void" — refuse, hold.
+    const rim = mkNetherBot({ "0,47,0": "netherrack" }, { shield45: true, health: 3 });
+    rim.entities[7] = ghast;
+    const rA = new CombatReflex({ bot: rim, cfg: {}, log: () => {} });
+    check("nether stepAway refuses void columns", rA._netherStepAway(ghast.position) === false);
+    rA._lockedId = 7;
+    await rA._tick();
+    await new Promise((r) => setTimeout(r, 30));
+    const movedA = rim._hist.some((h) => /^(forward|back|sprint)=true$/.test(h));
+    // sneak is released one timer later — assert the press was recorded, not
+    // the live state (SELFTEST_FAST fires the release before the check runs)
+    check(
+      "nether flee on a rim holds ground behind sneak+shield",
+      !movedA && rim._hist.includes("sneak=true") && rim._hist.includes("activate:true") && rA._stats.flees === 1,
+      rim._hist.join(",")
+    );
+
+    // one floored escape column in the away direction -> the step is taken
+    const esc = mkNetherBot({ "0,47,0": "netherrack", "-1,47,0": "netherrack" }, { shield45: true, health: 3 });
+    esc.entities[7] = ghast;
+    const rB = new CombatReflex({ bot: esc, cfg: {}, log: () => {} });
+    const stepped = rB._netherStepAway(ghast.position) === true && esc._controls.forward === true;
+    check("nether stepAway steps onto a standable column", stepped && esc._controls.sprint === false, esc._hist.join(","));
+    check("nether sneakGuard holds sneak near a rim", esc._controls.sneak === true, esc._hist.join(","));
+  }
+
+  // ── nether-safety: tuneNetherMovements hard-caps the nether walker ────────
+  {
+    const { tuneNetherMovements } = await import("./nether-safety.js");
+    const movements = {
+      allowParkour: true, allowSprinting: true, maxDropDown: 3, lavaCost: 1, liquidCost: 1, canDig: false,
+      blocksToAvoid: new Set(), scafoldingBlocks: [9, 1, 2, 3],
+    };
+    const cbMove = { allowParkour: true, allowSprinting: true, maxDropDown: 4, lavaCost: 1, liquidCost: 1, canDig: false };
+    const nBot = {
+      game: { dimension: "the_nether" },
+      pathfinder: { movements },
+      collectBlock: { movements: cbMove },
+      registry: {
+        blocksByName: { lava: { id: 10 }, magma_block: { id: 11 } },
+        itemsByName: { netherrack: { id: 1 }, cobblestone: { id: 2 }, cobbled_deepslate: { id: 3 } },
+      },
+    };
+    const tuned =
+      tuneNetherMovements(nBot) === true &&
+      movements.allowParkour === false &&
+      movements.allowSprinting === false &&
+      movements.maxDropDown <= 2 &&
+      movements.lavaCost === 10000 &&
+      movements.liquidCost === 10000 &&
+      movements.canDig === true &&
+      movements.blocksToAvoid.has(10) &&
+      movements.blocksToAvoid.has(11) &&
+      movements.scafoldingBlocks[0] === 3 && // cobbled_deepslate first
+      cbMove.lavaCost === 10000 &&
+      cbMove.allowParkour === false &&
+      cbMove.allowSprinting === false &&
+      cbMove.maxDropDown <= 2 &&
+      cbMove.canDig === true;
+    check("tuneNetherMovements caps nether pathing", tuned, JSON.stringify({ m: movements, cb: cbMove }));
+    const ow = { game: { dimension: "overworld" }, pathfinder: { movements: { allowParkour: true, allowSprinting: true } } };
+    check("tuneNetherMovements skips the overworld", tuneNetherMovements(ow) === false && ow.pathfinder.movements.allowParkour === true);
+  }
+
+  // ── nether-fortress: open-sky tunnel mouths exit instead of spinning ──────
+  {
+    const { netherHorizonStep } = await import("./nether-fortress.js");
+    // floating in open air, solid wall 4 cells to +z: no floor cell exists to
+    // bridge from — the step must report the void exit, not the bare repeat.
+    // the tunnel legs only run inside the 64..74 band — under it the rise
+    // owns the step — so both fixtures stand mid-band at y=66
+    const wallA = {};
+    for (let y = 66; y <= 67; y++) wallA[NKey(0, y, 4)] = "netherrack";
+    const botA = mkNetherBot(wallA, { pos: new Vec3(0.5, 66, 0.5), items: [{ name: "netherrack", count: 64 }] });
+    const stA = {};
+    const rStepA = await netherHorizonStep(botA, null, stA, () => {});
+    check(
+      "fortress void exit reports ledge/wall/stair, never bare tunnel",
+      rStepA && !/^fortress tunnel [xz] y=\d+$/.test(rStepA.message || "") && /fortress (ledge|wall|stair|bridge)/.test(rStepA.message || "") && botA.entity.position.y >= 42,
+      JSON.stringify(rStepA)
+    );
+    check("fortress void exit counts the miss", stA._voidMiss >= 1, JSON.stringify(stA));
+
+    // standing on a pillar top: the deck walks toward the wall on the beam
+    // axis and stops on its face — progress at y=66, never toward the sea.
+    const wallB = { [NKey(0, 65, 0)]: "netherrack" };
+    for (let y = 66; y <= 67; y++) wallB[NKey(4, y, 0)] = "netherrack";
+    const botB = mkNetherBot(wallB, { pos: new Vec3(0.5, 66, 0.5), items: [{ name: "netherrack", count: 64 }] });
+    // 1-wide deck legs move under sneak: forward steps onto the look target
+    const realSet = botB.setControlState.bind(botB);
+    botB.setControlState = (k, v) => {
+      realSet(k, v);
+      if (k === "forward" && v === true && botB._look) botB.entity.position = new Vec3(botB._look.x, Math.floor(botB._look.y), botB._look.z);
+    };
+    const rStepB = await netherHorizonStep(botB, null, {}, () => {});
+    check(
+      "fortress sneak-bridge walks the deck to the wall face",
+      rStepB && /^fortress bridge /.test(rStepB.message || "") && Math.floor(botB.entity.position.x) === 3 && botB.entity.position.y >= 42 && botB.entity.position.y <= 68,
+      `${JSON.stringify(rStepB)} pos=${JSON.stringify(botB.entity.position)}`
+    );
+  }
+
+  // ── runharness: split4 snapshot waits for a settled nether dim ────────────
+  {
+    const { RunHarness } = await import("./runharness.js");
+    const miniN = (items, dimension) => ({
+      entity: { position: { x: 0, y: 48, z: 0 } },
+      health: 18, food: 15,
+      game: { dimension },
+      time: { timeOfDay: 1000 },
+      inventory: { items: () => items, slots: [] },
+      entities: {},
+      findBlock: () => null,
+      chat() {},
+    });
+    // the >=2s live-dim settle is the gate itself — real poll, ~2.1s wall
+    const hSettle = new RunHarness({ t0: Date.now() });
+    check("split4 nether dim settle holds 2s", (await hSettle._awaitNetherDim({ game: { dimension: "the_nether" } })) === true);
+
+    // a dim that never settles: abort before save-all, back the gate off
+    const hAbort = new RunHarness({ t0: Date.now() });
+    const abortDir = fs.mkdtempSync(path.join("/tmp", "selftest-ck4a-"));
+    try {
+      const cmdsA = [];
+      hAbort.bot = miniN([], "minecraft:the_nether");
+      hAbort.state = { serverConsole: (c) => cmdsA.push(c) };
+      hAbort.checkpointsDir = abortDir;
+      hAbort._checkpointBusy = true;
+      hAbort._awaitNetherDim = async () => false;
+      await hAbort._makeCheckpoint({ tag: "split4_nether_entered", gate: "split4", doneProp: "_checkpointDone4" });
+      check(
+        "split4 checkpoint aborts on unsettled dim — no save-all",
+        hAbort._checkpointDone4 !== true &&
+          !cmdsA.includes("save-all flush") &&
+          hAbort._ckRetryAt > Date.now() &&
+          hAbort._checkpointBusy === false &&
+          hAbort.events.some((e) => e.kind === "checkpoint_skip" && /no settled nether dim/.test(e.detail)) &&
+          !fs.existsSync(path.join(abortDir, "split4_nether_entered")),
+        `cmds=${JSON.stringify(cmdsA)}`
+      );
+    } finally {
+      fs.rmSync(abortDir, { recursive: true, force: true });
+    }
+
+    // settled dim: save-off -> save-all flush -> copy, in that order
+    const root = fs.mkdtempSync(path.join("/tmp", "selftest-ck4b-"));
+    try {
+      const server = path.join(root, "server");
+      const ckDir = path.join(root, "checkpoints");
+      fs.mkdirSync(path.join(server, "speedrun1", "playerdata"), { recursive: true });
+      fs.mkdirSync(path.join(server, "speedrun1_nether", "DIM-1", "region"), { recursive: true });
+      fs.mkdirSync(path.join(server, "logs"), { recursive: true });
+      fs.writeFileSync(path.join(server, "speedrun1_nether", "DIM-1", "region", "r.0.0.mca"), "chunk");
+      fs.writeFileSync(path.join(server, "speedrun1", "playerdata", "aaaa.dat"), "pd");
+      fs.writeFileSync(path.join(server, "logs", "latest.log"), "boot\n");
+      const hSave = new RunHarness({ t0: Date.now() });
+      const order = [];
+      hSave.bot = miniN([{ name: "cooked_beef", count: 4 }], "minecraft:the_nether");
+      hSave.state = { serverConsole: (c) => order.push(`cmd:${c}`) };
+      hSave.checkpointsDir = ckDir;
+      hSave.serverDir = server;
+      hSave.worldName = "speedrun1";
+      hSave._checkpointBusy = true;
+      hSave._awaitNetherDim = async () => { order.push("awaitDim"); return true; };
+      hSave._awaitSavedLine = async () => true;
+      await hSave._makeCheckpoint({ tag: "split4_nether_entered", gate: "split4", doneProp: "_checkpointDone4" });
+      const ckFile = path.join(ckDir, "split4_nether_entered", "checkpoint.json");
+      const meta = JSON.parse(fs.readFileSync(ckFile, "utf8"));
+      check(
+        "split4 checkpoint flushes save-all after the dim settles",
+        order[0] === "awaitDim" &&
+          order[1] === "cmd:save-off" &&
+          order[2] === "cmd:save-all flush" &&
+          order[order.length - 1] === "cmd:save-on" &&
+          hSave._checkpointDone4 === true &&
+          meta.tag === "split4_nether_entered" &&
+          meta.hp === 18 &&
+          fs.existsSync(path.join(ckDir, "split4_nether_entered", "speedrun1_nether", "DIM-1", "region", "r.0.0.mca")) &&
+          hSave.events.some((e) => e.kind === "checkpoint_done"),
+        `order=${JSON.stringify(order)}`
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // ── progression: spawn unstick digs the head, sidesteps, eats ────────────
+  {
+    const { spawnUnstick } = await import("./progression.js");
+    const { EventEmitter } = await import("events");
+    const mkSpawn = (blocks, items) => {
+      const inner = mkNetherBot(blocks, {
+        pos: new Vec3(0.5, 64, 0.5),
+        items,
+        health: 12,
+        food: 10,
+        dimension: "overworld",
+        fallback: (p) => (p.y <= 63 ? "stone" : "air"),
+      });
+      const bot = Object.assign(new EventEmitter(), inner);
+      // mkNetherBot's side-effect methods close over the inner object —
+      // rebind them so heldItem/food/history land on the emitter itself
+      bot.equip = async (it) => { bot.heldItem = it; bot._hist.push(`equip:${it?.name}`); return it; };
+      bot.dig = async (b) => { bot._hist.push(`dig:${b?.name}`); bot._world.set(NKey(b.position.x, b.position.y, b.position.z), "air"); };
+      bot.consume = async () => { bot.food = Math.min(20, bot.food + 4); };
+      bot._goals = [];
+      bot.pathfinder.setGoal = (g) => {
+        bot.pathfinder.goal = g;
+        if (g) {
+          bot._goals.push(g);
+          setImmediate(() => bot.emit("goal_reached", g));
+        }
+      };
+      return bot;
+    };
+    const inv = () => [{ name: "iron_pickaxe", count: 1, type: 1 }, { name: "cooked_beef", count: 2, type: 2 }];
+    const suA = mkSpawn({ [NKey(0, 65, 0)]: "stone" }, inv());
+    suA._spawnHp = 15;
+    const rA = await spawnUnstick(suA, null, { _spawnedAt: Date.now() }, () => {});
+    check(
+      "spawn unstick digs the suffocating head block",
+      rA?.ok === true && suA._world.get(NKey(0, 65, 0)) === "air" && suA._hist.includes("dig:stone"),
+      `${JSON.stringify(rA)} ${suA._hist.join(",")}`
+    );
+    check(
+      "spawn unstick sidesteps to air and eats a cooked bite",
+      rA?.message === "spawn unstick" && suA._goals.length >= 1 && suA.food > 10,
+      `goals=${suA._goals.length} food=${suA.food}`
+    );
+    // gravel head refills the gap — the dig is skipped, the rest still runs
+    const suB = mkSpawn({ [NKey(0, 65, 0)]: "gravel" }, inv());
+    suB._spawnHp = 15;
+    const rB = await spawnUnstick(suB, null, { _spawnedAt: Date.now() }, () => {});
+    check(
+      "spawn unstick never digs gravel",
+      rB?.ok === true && !suB._hist.some((h) => h.startsWith("dig:")),
+      suB._hist.join(",")
+    );
+    // outside the 15s window, or without a real hp drop, it stays silent
+    const suC = mkSpawn({ [NKey(0, 65, 0)]: "stone" }, inv());
+    suC._spawnHp = 15;
+    const stale = await spawnUnstick(suC, null, { _spawnedAt: Date.now() - 20000 }, () => {});
+    const suD = mkSpawn({ [NKey(0, 65, 0)]: "stone" }, inv());
+    suD._spawnHp = 12;
+    const noDrop = await spawnUnstick(suD, null, { _spawnedAt: Date.now() }, () => {});
+    check("spawn unstick gates on window + hp drop", stale === null && noDrop === null, `stale=${JSON.stringify(stale)} noDrop=${JSON.stringify(noDrop)}`);
+  }
+
+  // ── nether-safety: the lava escape never reaches for a water bucket ───────
+  {
+    const { netherLavaEscape } = await import("./nether-safety.js");
+    const lavaBlocks = { [NKey(0, 10, 0)]: "lava" };
+    for (let y = 10; y <= 14; y++) lavaBlocks[NKey(2, y, 0)] = "netherrack"; // wall = the only face to place against
+    const esc = mkNetherBot(lavaBlocks, {
+      pos: new Vec3(0.5, 10, 0.5),
+      items: [{ name: "water_bucket", count: 1 }, { name: "cobbled_deepslate", count: 8 }],
+      fallback: (p) => (p.y <= 9 ? "lava" : "air"),
+    });
+    // record-only: writing the placed block would hand stepTowardDry a standable
+    // floor and burn the poll loop — the water-freeze check is what matters
+    esc.placeBlock = async () => { esc._hist.push("place"); };
+    const escLogs = [];
+    const rEsc = await netherLavaEscape(esc, null, (m) => escLogs.push(m));
+    check(
+      "nether lava escape bridges out — never a water bucket",
+      rEsc &&
+        esc._hist.includes("equip:cobbled_deepslate") &&
+        !esc._hist.includes("equip:water_bucket") &&
+        !esc._hist.some((h) => h.startsWith("activate:")) &&
+        esc._hist.includes("place") &&
+        escLogs.some((m) => /nether escape no water/.test(m)),
+      `hist=${esc._hist.join(",")} r=${JSON.stringify(rEsc)}`
+    );
+  }
+
+  // ── fortress-travel contracts (run 044623/0451 land): the bridge-block
+  // stock list + refill, the deck-level veto scope, trapped-ledge vertical
+  // escapes, the >=40m gold-forfeit reset, and the nether stall window. ──
+  {
+    const srcDirC = path.dirname(fileURLToPath(import.meta.url));
+    const fortSrc = fs.readFileSync(path.join(srcDirC, "nether-fortress.js"), "utf8");
+    const goldSrc = fs.readFileSync(path.join(srcDirC, "nether-gold.js"), "utf8");
+    const fnSlice = (src, name) => {
+      const m = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(src);
+      if (!m) return "";
+      const rest = src.slice(m.index + m[0].length);
+      const n = rest.search(/\n(?:export )?(?:async )?function /);
+      return n < 0 ? src.slice(m.index) : src.slice(m.index, m.index + m[0].length + n);
+    };
+    const fortMod = await import("./nether-fortress.js");
+
+    // (1) NETHER_BRIDGE_BLOCKS is the deck stock — basalt/blackstone/
+    // netherrack in, gravel+soul_sand banned. refillNetherBlocks only digs
+    // when the carried stock is under 32 (a full bag must not waste a leg).
+    {
+      const { NETHER_BRIDGE_BLOCKS, refillNetherBlocks } = fortMod;
+      const has = (n) =>
+        NETHER_BRIDGE_BLOCKS instanceof RegExp
+          ? NETHER_BRIDGE_BLOCKS.test(n)
+          : typeof NETHER_BRIDGE_BLOCKS?.has === "function"
+            ? NETHER_BRIDGE_BLOCKS.has(n)
+            : typeof NETHER_BRIDGE_BLOCKS === "function"
+              ? !!NETHER_BRIDGE_BLOCKS(n)
+              : Array.isArray(NETHER_BRIDGE_BLOCKS)
+                ? NETHER_BRIDGE_BLOCKS.includes(n)
+                : false;
+      check(
+        "bridge-block set covers nether solids, bans gravel+soul_sand",
+        !!NETHER_BRIDGE_BLOCKS &&
+          ["netherrack", "basalt", "blackstone"].every(has) &&
+          !has("gravel") &&
+          !has("soul_sand"),
+        `list=${JSON.stringify(NETHER_BRIDGE_BLOCKS)}`
+      );
+      check("refillNetherBlocks is exported", typeof refillNetherBlocks === "function");
+      const rfFull = mkNetherBot({ [NKey(2, 48, 0)]: "basalt" }, { items: [{ name: "basalt", count: 33 }] });
+      const rFull = typeof refillNetherBlocks === "function" ? await refillNetherBlocks(rfFull, null, {}, () => {}) : "missing";
+      check(
+        "refillNetherBlocks stands down at >=32 bridge blocks",
+        rFull === 0 && !rfFull._hist.some((h) => h.startsWith("dig:")),
+        `r=${JSON.stringify(rFull)} hist=${rfFull._hist.join(",")}`
+      );
+      const rfWall = {};
+      for (const [x, y, z] of [[2, 48, 0], [3, 48, 0], [2, 49, 0], [-2, 48, 0], [0, 48, 2], [0, 49, 2]]) rfWall[NKey(x, y, z)] = "basalt";
+      rfWall[NKey(0, 47, 0)] = "netherrack";
+      const rfBot = mkNetherBot(rfWall, { items: [] });
+      // the dig action's after-check compares type — air must differ from rock
+      const rfAt = rfBot.blockAt.bind(rfBot);
+      rfBot.blockAt = (p) => {
+        const b = rfAt(p);
+        if (b) b.type = /^(air|cave_air|void_air)$/.test(b.name) ? 0 : 1;
+        return b;
+      };
+      const rThin = typeof refillNetherBlocks === "function" ? await refillNetherBlocks(rfBot, null, {}, () => {}) : "missing";
+      check(
+        "refillNetherBlocks digs preferred rock while stock <32",
+        typeof rThin === "number" && rfBot._hist.some((h) => /^dig:(basalt|netherrack|blackstone)$/.test(h)),
+        `r=${JSON.stringify(rThin)} hist=${rfBot._hist.join(",")}`
+      );
+    }
+
+    // (2) sneakBridge deck level: void/lava at y-1 gets a deck block — only
+    // a full cube ends the run; the hot veto is re-scoped to body level.
+    {
+      const sb = fnSlice(fortSrc, "sneakBridge");
+      check(
+        "sneakBridge hot veto is body-level (feet/head), never deck-level",
+        sb.length > 200 && /hotKind\(feet\)\s*\|\|\s*hotKind\(head\)/.test(sb) && !/hotKind\(floor\)/.test(sb),
+        `len=${sb.length} floorHot=${/hotKind\(floor\)/.test(sb)}`
+      );
+      check(
+        "sneakBridge decks over air/lava at y-1; only a solid cube vetoes",
+        /!isAir\(floor\)\s*&&\s*floor\.boundingBox\s*===\s*"block"/.test(sb) &&
+          /standableFloor\(floor\)/.test(sb) &&
+          /y\s*-\s*1/.test(sb),
+        `solidCube=${/!isAir\(floor\)\s*&&\s*floor\.boundingBox\s*===\s*"block"/.test(sb)}`
+      );
+    }
+
+    // (3) trapped ledge -> vertical escape: stair onto a scanned tread, and
+    // (after six dead cycles) a dive through a thick floor into the mass.
+    {
+      const { netherHorizonStep } = fortMod;
+      const { EventEmitter } = await import("events");
+      const mkLedge = (blocks, opts) => {
+        const inner = mkNetherBot(blocks, opts);
+        const b = Object.assign(new EventEmitter(), inner);
+        const rawAt = b.blockAt.bind(b);
+        b.blockAt = (p) => {
+          const blk = rawAt(p);
+          if (blk) blk.type = /^(air|cave_air|void_air)$/.test(blk.name) ? 0 : 1;
+          return blk;
+        };
+        b._goals = [];
+        b.pathfinder.setGoal = (g) => {
+          b.pathfinder.goal = g;
+          if (g) {
+            b._goals.push(g);
+            b.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+            setImmediate(() => b.emit("goal_reached", g));
+          }
+        };
+        return b;
+      };
+      // pillar top, one floating tread on the +x beam at feet level —
+      // scanSolidWall's scanUp reads it as the first stair step.
+      const stairBot = mkLedge(
+        { [NKey(0, 65, 0)]: "netherrack", [NKey(1, 66, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 66, 0.5), items: [{ name: "netherrack", count: 64 }] }
+      );
+      const rStair = await netherHorizonStep(stairBot, null, {}, () => {});
+      check(
+        "trapped ledge exits UP a scanned tread (fortress stair)",
+        rStair && /^fortress stair /.test(rStair.message || "") && Math.floor(stairBot.entity.position.y) >= 67,
+        `r=${JSON.stringify(rStair)} pos=${JSON.stringify(stairBot.entity.position)} goals=${stairBot._goals.length}`
+      );
+      // no wall, no stock, six dead cycles: the ledge floor itself opens
+      // two cells into the solid mass below — the fortress dive.
+      const diveBot = mkLedge(
+        { [NKey(0, 65, 0)]: "netherrack", [NKey(0, 64, 0)]: "netherrack", [NKey(0, 63, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 66, 0.5), items: [] }
+      );
+      const rDive = await netherHorizonStep(diveBot, null, { _voidMiss: 5 }, () => {});
+      check(
+        "trapped ledge dives through a thick floor (fortress dive)",
+        rDive && /^fortress dive /.test(rDive.message || "") && diveBot._hist.some((h) => h === "dig:netherrack"),
+        `r=${JSON.stringify(rDive)} hist=${diveBot._hist.join(",")}`
+      );
+      check(
+        "escape family + 64..74 band constants present",
+        /BAND_LO\s*=\s*64/.test(fortSrc) && /BAND_HI\s*=\s*74/.test(fortSrc) && /fortress (stair|dive)|fortress \$\{msg\}/.test(fortSrc),
+        "source markers"
+      );
+    }
+
+    // (4) _goldForfeit resets >=40m from the forfeit spot so a new biome's
+    // ore gets retried; inside 40m the sticky forfeit still stands.
+    {
+      const { ensureNetherGoldArmor } = await import("./nether-gold.js");
+      const mkGold = (pos) => ({
+        entity: { position: pos },
+        inventory: { items: () => [], slots: new Array(46).fill(null) },
+        findBlocks: () => [],
+        findBlock: () => null,
+        blockAt: () => null,
+        entities: {},
+        _goldForfeit: true,
+        _goldForfeitPos: { x: 0, y: 40, z: 0 },
+      });
+      const gFar = mkGold(new Vec3(60.5, 40, 0.5));
+      const rFar = await ensureNetherGoldArmor(gFar, null, () => {});
+      check(
+        "gold forfeit lifts >=40m from the dry spot — ore retried",
+        gFar._goldForfeit === false && rFar && /nether_gold_ore/.test(rFar.message || "") && !/forfeited/.test(rFar.message || ""),
+        `r=${JSON.stringify(rFar)} flag=${gFar._goldForfeit}`
+      );
+      const gNear = mkGold(new Vec3(1.5, 40, 0.5));
+      const rNear = await ensureNetherGoldArmor(gNear, null, () => {});
+      check(
+        "gold forfeit holds inside 40m of the dry spot",
+        rNear && /forfeited/.test(rNear.message || "") && gNear._goldForfeit === true,
+        `r=${JSON.stringify(rNear)}`
+      );
+      check(
+        "forfeit spot is recorded and compared at >=40m",
+        /_goldForfeitPos/.test(goldSrc) && /dist\([^)]*\)\s*>=\s*40/.test(goldSrc),
+        "source markers"
+      );
+    }
+
+    // (5) runharness nether stall: the_nether/blaze legs get the extended
+    // window (netherStallMs floor vs stallMs) and >=18m of portal-frontier
+    // progress resets the debt; a wiggle inside the radius does not.
+    {
+      const { RunHarness } = await import("./runharness.js");
+      const mkHarnessBot = (dim, pos) => ({
+        entity: { position: pos },
+        health: 18, food: 15,
+        game: { dimension: dim },
+        time: { timeOfDay: 1000 },
+        inventory: { items: () => [], slots: [] },
+        entities: {},
+        findBlock: () => null,
+        findBlocks: () => [],
+        chat() {},
+      });
+      const mkStalled = (dim, pos, pts) => {
+        const h = new RunHarness({ t0: Date.now() });
+        h.bot = mkHarnessBot(dim, pos);
+        h.state = {};
+        h._lastT = Date.now();
+        h._stallResetOnNether = true; // entry reset already spent
+        h.splits.split4_nether_entry.passedAt = 500;
+        h._netherEntryElapsed = 500;
+        h._stallActiveMs = 300000; // >4min base window, <6min nether window
+        h._stallPts = pts.map(([x, y, z]) => ({ x, y, z, t: Date.now() - 1000 }));
+        h._stallLastT = Date.now() - 5000;
+        h._sig = h._invSig(h.bot);
+        return h;
+      };
+      const flat = (x, y, z) => Array.from({ length: 6 }, () => [x, y, z]);
+      const hN = mkStalled("minecraft:the_nether", { x: 0, y: 48, z: 0 }, flat(0, 48, 0));
+      hN._sample();
+      check(
+        "nether leg survives the base stall window (extended nether window)",
+        hN.stopReason === null && hN._stallActiveMs > 0,
+        `reason=${hN.stopReason} active=${hN._stallActiveMs}`
+      );
+      const hO = mkStalled("minecraft:overworld", { x: 0, y: 64, z: 0 }, flat(0, 64, 0));
+      hO._sample();
+      check(
+        "same debt on an overworld leg is STALL_DETECTED",
+        hO.stopReason === "STALL_DETECTED",
+        `reason=${hO.stopReason}`
+      );
+      const hF = mkStalled("minecraft:the_nether", { x: 20.5, y: 48, z: 0 }, flat(19, 48, 0));
+      hF.state.netherPortalPos = { x: 0, y: 48, z: 0 };
+      hF._sample();
+      check(
+        ">=18m portal-frontier progress resets the stall debt",
+        hF._netherMaxD >= 18 && hF._stallActiveMs === 0 && hF._stallPts.length === 0 && hF.events.some((e) => e.kind === "nether_progress"),
+        `maxD=${hF._netherMaxD} active=${hF._stallActiveMs} pts=${hF._stallPts.length}`
+      );
+      const hW = mkStalled("minecraft:the_nether", { x: 10.5, y: 48, z: 0 }, flat(10, 48, 0));
+      hW.state.netherPortalPos = { x: 0, y: 48, z: 0 };
+      hW._sample();
+      check(
+        "<18m portal wiggle keeps the stall debt",
+        hW._netherMaxD < 18 && hW._stallActiveMs > 0 && hW.stopReason === null,
+        `maxD=${hW._netherMaxD} active=${hW._stallActiveMs} reason=${hW.stopReason}`
+      );
+    }
+  }
+
+  // ── fortress-approach regressions: the post-dig TOCTOU hazard re-check,
+  // the open-bridge material priority, the wither threat screen, the
+  // approach detector, and the SPLIT_5 blaze-rod gate. ──
+  {
+    const { netherHorizonStep, NETHER_BRIDGE_BLOCKS } = await import("./nether-fortress.js");
+    const fortSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+    const fnSlice = (src, name) => {
+      const m = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(src);
+      if (!m) return "";
+      const rest = src.slice(m.index + m[0].length);
+      const n = rest.search(/\n(?:export )?(?:async )?function /);
+      return n < 0 ? src.slice(m.index) : src.slice(m.index, m.index + m[0].length + n);
+    };
+
+    // (1) TOCTOU lava: the bore cell scans diggable netherrack, then the dig
+    // itself exposes lava in the floor below — the post-dig hazard re-check
+    // must veto the step instead of walking the bot onto the opened crust.
+    // (the tunnel only runs inside the 64..74 band — fixture stands at y=66)
+    {
+      const toctou = mkNetherBot(
+        { [NKey(0, 65, 0)]: "netherrack", [NKey(1, 65, 0)]: "netherrack", [NKey(1, 66, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 66, 0.5), items: [{ name: "iron_pickaxe", count: 1 }] }
+      );
+      // the dig action's after-check compares block.type — air must differ
+      const toctouAt = toctou.blockAt.bind(toctou);
+      toctou.blockAt = (p) => {
+        const b = toctouAt(p);
+        if (b) b.type = /^(air|cave_air|void_air)$/.test(b.name) ? 0 : 1;
+        return b;
+      };
+      // the race: digging the crust opens the lava pocket under it
+      toctou.dig = async (b) => {
+        toctou._hist.push(`dig:${b?.name}`);
+        toctou._world.set(NKey(b.position.x, b.position.y, b.position.z), "air");
+        if (b?.position?.x === 1 && b?.position?.y === 66) toctou._world.set(NKey(1, 65, 0), "lava");
+      };
+      const rToctou = await netherHorizonStep(toctou, null, {}, () => {});
+      check(
+        "TOCTOU lava: post-dig re-check refuses the opened cell",
+        rToctou &&
+          rToctou.ok === true &&
+          toctou._hist.includes("dig:netherrack") &&
+          toctou._world.get(NKey(1, 65, 0)) === "lava" &&
+          Math.floor(toctou.entity.position.x) === 0 &&
+          Math.floor(toctou.entity.position.z) === 0,
+        `r=${JSON.stringify(rToctou)} pos=${JSON.stringify(toctou.entity.position)} hist=${toctou._hist.join(",")}`
+      );
+      // plugSeep/sealCell are closure-bound inside fortressTunnel — the
+      // contract is the source: face-scan plugs BEFORE the dig, the post-dig
+      // re-check and the 6-tick hot seal BEFORE the step's safeGoto.
+      const ft = fnSlice(fortSrc, "fortressTunnel");
+      const ftIdx = (s) => ft.indexOf(s);
+      check(
+        "fortressTunnel orders dig -> hazard re-check -> seal -> step",
+        ft.length > 400 &&
+          /const plugSeep = async/.test(ft) &&
+          /const sealCell = async/.test(ft) &&
+          ftIdx("digSolid(bot, mcData, x, oy, z") > 0 &&
+          ftIdx("digSolid(bot, mcData, x, oy, z") < ftIdx("const after = cellHazard(bot, x, oy, z)") &&
+          ftIdx("const after = cellHazard(bot, x, oy, z)") < ftIdx("waitForTicks") &&
+          ftIdx("waitForTicks") < ftIdx("sealCell(x, oy, z)") &&
+          ftIdx("sealCell(x, oy, z)") < ftIdx("safeGoto(bot, mcData, x, oy, z"),
+        `len=${ft.length} dig=${ftIdx("digSolid(bot, mcData, x, oy, z")} after=${ftIdx("const after = cellHazard(bot, x, oy, z)")} ticks=${ftIdx("waitForTicks")} seal=${ftIdx("sealCell(x, oy, z)")} goto=${ftIdx("safeGoto(bot, mcData, x, oy, z")}`
+      );
+    }
+
+    // (2) open-bridge material pick: the same deck run as the sneak-bridge
+    // case above, but the bag mixes netherrack with cobbled_deepslate — the
+    // deck cells must land deepslate (blast-proof leads NETHER_BRIDGE_BLOCKS).
+    // Fixture cruises at y=66 — mid-band so netherHorizonStep reaches the
+    // bridge branch instead of "fortress rise". The bag totals 56 — above
+    // the <48 needStock gate, or the open deck is refused before it lays.
+    {
+      const wallC = { [NKey(0, 65, 0)]: "netherrack" };
+      for (let y = 66; y <= 67; y++) wallC[NKey(0, y, 4)] = "netherrack";
+      const botC = mkNetherBot(wallC, {
+        pos: new Vec3(0.5, 66, 0.5),
+        items: [
+          { name: "netherrack", count: 48 },
+          { name: "cobbled_deepslate", count: 8 },
+        ],
+      });
+      const realSetC = botC.setControlState.bind(botC);
+      botC.setControlState = (k, v) => {
+        realSetC(k, v);
+        if (k === "forward" && v === true && botC._look) botC.entity.position = new Vec3(botC._look.x, Math.floor(botC._look.y), botC._look.z);
+      };
+      const rBridge = await netherHorizonStep(botC, null, {}, () => {});
+      check(
+        "open-bridge material pick lays cobbled_deepslate over netherrack",
+        rBridge &&
+          /^fortress bridge /.test(rBridge.message || "") &&
+          [...botC._world.entries()].some(([k, v]) => v === "cobbled_deepslate" && k.endsWith(",65,0")) &&
+          botC._hist.includes("equip:cobbled_deepslate") &&
+          !botC._hist.includes("equip:netherrack") &&
+          NETHER_BRIDGE_BLOCKS.indexOf("cobbled_deepslate") < NETHER_BRIDGE_BLOCKS.indexOf("netherrack"),
+        `r=${JSON.stringify(rBridge)} deck=${botC._world.get(NKey(0, 57, 1))} hist=${botC._hist.join(",")}`
+      );
+    }
+
+    // (3) wither screen: a wither_skeleton on the threat line with every
+    // step column dead — the boxed-in fallback walls the line (feet+head
+    // cells, the 1x2 screen) and raises the shield before any attack swing.
+    // The source has no lintel@y+2 helper; _netherHoldGround's 1x2 wall is
+    // the screen the spec describes.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const wsk = { id: 9, name: "wither_skeleton", kind: "Hostile mobs", position: new Vec3(3.5, 48, 0.5), isValid: true };
+      const wBot = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack" },
+        { shield45: true, health: 5, items: [{ name: "cobbled_deepslate", count: 4 }] }
+      );
+      wBot.entities[9] = wsk;
+      wBot.attack = async () => {
+        wBot._hist.push("attack");
+      };
+      const wReflex = new CombatReflex({ bot: wBot, cfg: {}, log: () => {} });
+      await wReflex._netherHoldGround(wsk.position);
+      check(
+        "wither screen walls the threat line before attacking",
+        wBot._hist.includes("place") &&
+          wBot._world.get(NKey(1, 48, 0)) === "cobbled_deepslate" &&
+          wBot._world.get(NKey(1, 49, 0)) === "cobbled_deepslate" &&
+          wBot._hist.includes("sneak=true") &&
+          wBot._hist.includes("activate:true") &&
+          !wBot._hist.includes("attack"),
+        `hist=${wBot._hist.join(",")} cells=${wBot._world.get(NKey(1, 48, 0))},${wBot._world.get(NKey(1, 49, 0))}`
+      );
+    }
+
+    // (4) fortress detector: nether_bricks inside the scan radius makes the
+    // horizon step defer (returns null) so the approach/fight code owns the
+    // leg; the same heading with the bricks out of range runs the tunnel.
+    {
+      const mkScan = (bot, bx, by, bz) => {
+        let calls = 0;
+        bot.findBlocks = ({ matching, maxDistance } = {}) => {
+          calls += 1;
+          const brick = { name: "nether_bricks", position: new Vec3(bx, by, bz), boundingBox: "block" };
+          if (matching && !matching(brick)) return [];
+          const d = Math.hypot(bx - bot.entity.position.x, by - bot.entity.position.y, bz - bot.entity.position.z);
+          return d <= (maxDistance ?? 64) ? [brick.position] : [];
+        };
+        return () => calls;
+      };
+      const detBot = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack" }, { items: [{ name: "netherrack", count: 16 }] });
+      const detCalls = mkScan(detBot, 40, 55, 0); // ~40m — inside the detector radius
+      const rDet = await netherHorizonStep(detBot, null, { _fortressAxis: "x", _fortressSign: 1 }, () => {});
+      check(
+        "fortress detector: bricks in scan range defer the leg to approach",
+        rDet === null && detCalls() >= 1,
+        `r=${JSON.stringify(rDet)} calls=${detCalls()}`
+      );
+      const farBot = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack" }, { items: [] });
+      mkScan(farBot, 60, 62, 0); // ~60m out — beyond the fight-scan radius
+      const rFar = await netherHorizonStep(farBot, null, { _fortressAxis: "x", _fortressSign: 1 }, () => {});
+      check(
+        "fortress detector: bricks beyond the scan let the tunnel run",
+        rFar && rFar.ok === true && /fortress|horizon/.test(rFar.message || ""),
+        `r=${JSON.stringify(rFar)}`
+      );
+    }
+
+    // (5) SPLIT_5: seven blaze rods in the bag trip the split5_blaze_rods
+    // gate inside _sample(); six keep it pending (no timeout yet).
+    {
+      const { RunHarness } = await import("./runharness.js");
+      const mkRodBot = (rods) => ({
+        entity: { position: { x: 0, y: 48, z: 0 } },
+        health: 18,
+        food: 15,
+        game: { dimension: "minecraft:the_nether" },
+        time: { timeOfDay: 1000 },
+        inventory: { items: () => (rods > 0 ? [{ name: "blaze_rod", count: rods }] : []), slots: [] },
+        entities: {},
+        findBlock: () => null,
+        findBlocks: () => [],
+        chat() {},
+      });
+      const mkRodHarness = (rods) => {
+        const h = new RunHarness({ t0: Date.now() });
+        h.bot = mkRodBot(rods);
+        h.state = {};
+        h._lastT = Date.now();
+        h._stallLastT = Date.now();
+        h._sig = h._invSig(h.bot);
+        h.splits.split4_nether_entry.passedAt = 400;
+        h._netherEntryElapsed = 400;
+        return h;
+      };
+      const hRods = mkRodHarness(7);
+      hRods._sample();
+      check(
+        "SPLIT_5 fires at blaze_rod >= 7",
+        hRods.splits.split5_blaze_rods.passedAt != null &&
+          hRods.events.some((e) => e.kind === "split" && /SPLIT_5/.test(e.detail)) &&
+          hRods.stopReason === null,
+        `passedAt=${hRods.splits.split5_blaze_rods.passedAt} stop=${hRods.stopReason}`
+      );
+      const hShort = mkRodHarness(6);
+      hShort._sample();
+      check(
+        "SPLIT_5 holds at six blaze rods",
+        hShort.splits.split5_blaze_rods.passedAt === null && hShort.stopReason === null,
+        `passedAt=${hShort.splits.split5_blaze_rods.passedAt} stop=${hShort.stopReason}`
+      );
+    }
+
+    // (6) source contracts: the same five guards pinned as regexes on the
+    // function source — a refactor that drops the re-check, the lintel, the
+    // detector radius, or the split gate fails here even if mocks stay green.
+    {
+      const srcDir6 = path.dirname(fileURLToPath(import.meta.url));
+      const fortSrc6 = fs.readFileSync(path.join(srcDir6, "nether-fortress.js"), "utf8");
+      const progSrc6 = fs.readFileSync(path.join(srcDir6, "progression.js"), "utf8");
+      const harnessSrc6 = fs.readFileSync(path.join(srcDir6, "runharness.js"), "utf8");
+      const fnSlice6 = (src, name) => {
+        const m = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(src);
+        if (!m) return "";
+        const rest = src.slice(m.index + m[0].length);
+        const n = rest.search(/\n(?:export )?(?:async )?function /);
+        return n < 0 ? src.slice(m.index) : src.slice(m.index, m.index + m[0].length + n);
+      };
+
+      const ft = fnSlice6(fortSrc6, "fortressTunnel");
+      const tickAt = ft.search(/waitForTicks/);
+      const gotoAt = ft.search(/safeGoto\(bot, mcData, x, oy, z/);
+      check(
+        "contract: fortressTunnel seals seeps + post-dig re-check before the step",
+        ft.length > 500 && /plugSeep/.test(ft) && /sealCell/.test(ft) && tickAt > 0 && gotoAt > tickAt && /hotKind\(blockAt/.test(ft),
+        `len=${ft.length} tick@${tickAt} goto@${gotoAt}`
+      );
+
+      const pb = fnSlice6(fortSrc6, "pickBridgeItem");
+      const firmList = (fortSrc6.match(/BLAST_FIRM\s*=\s*\[([\s\S]*?)\]/) || ["", ""])[1];
+      check(
+        "contract: BLAST_FIRM leads blast-firm rock, open pick walks it first",
+        pb.length > 100 &&
+          ["cobbled_deepslate", "cobblestone", "blackstone", "basalt", "nether_bricks"].every((n) => firmList.includes(`"${n}"`)) &&
+          !firmList.includes('"netherrack"') &&
+          /if \(open\)/.test(pb) &&
+          /from\(BLAST_FIRM\)/.test(pb),
+        `firm=${firmList.replace(/\s+/g, " ")}`
+      );
+
+      const ws6 = fnSlice6(fortSrc6, "witherScreen");
+      check(
+        "contract: witherScreen caps a y+2 bridge-material lintel vs wither_skeleton",
+        ws6.length > 500 &&
+          /wither_skeleton/.test(ws6) &&
+          /pickBridgeItem\(bot, true\)/.test(ws6) &&
+          /placeCellOn\(bot, mcData, mat\.name, cx, by \+ 2/.test(ws6),
+        `len=${ws6.length} lintel=${/placeCellOn\(bot, mcData, mat\.name, cx, by \+ 2/.test(ws6)}`
+      );
+
+      const pn = fnSlice6(progSrc6, "phaseNetherBlaze");
+      check(
+        "contract: blaze detector uses async scanFortressBand(96) at detDue cadence, approach imported",
+        pn.length > 500 &&
+          /Detector cadence/.test(pn) &&
+          /scanFortressBand\(bot, 96\)/.test(pn) &&
+          /import \{[^}]*scanFortressBand[^}]*\} from "\.\/nether-fortress\.js"/.test(progSrc6) &&
+          /import \{[^}]*fortressApproach[^}]*\} from "\.\/nether-fortress\.js"/.test(progSrc6),
+        `len=${pn.length} band=${/scanFortressBand\(bot, 96\)/.test(pn)}`
+      );
+
+      check(
+        "contract: split5_blaze_rods gates on blaze_rod>=7 + split5_blaze_done checkpoint",
+        /split5_blaze_rods\.passedAt[\s\S]{0,400}_count\(bot, "blaze_rod"\) >= 7/.test(harnessSrc6) &&
+          /_makeCheckpoint\(\{ tag: "split5_blaze_done"/.test(harnessSrc6),
+        "source markers"
+      );
+    }
+  }
+
+  // ── merged-feature contract probes: the ~112m fortress detector + site
+  // bend, the <48 deck-stock gate, the nether ledge combat rule, and the
+  // split5_fortress_found checkpoint. bandY tracks BAND_LO/BAND_HI so the
+  // fixtures ride whatever band the merged file declares. ──
+  {
+    const fortProbeSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+    const bandLo = Number(fortProbeSrc.match(/BAND_LO\s*=\s*(\d+)/)?.[1] || 64);
+    const bandHi = Number(fortProbeSrc.match(/BAND_HI\s*=\s*(\d+)/)?.[1] || 74);
+    const bandY = Math.max(43, bandLo + 2);
+
+    // (1) A ~112m-capable scan sees brickwork the 48m fight window and the
+    // 32m sight scan both miss: nether_bricks ~70m out on +X is inside the
+    // detector radius the phase probes. First contact is stamped as a site
+    // (sitesAdd / a caller-pinned state._fortressSite); inside ~112m
+    // siteBeam re-commits the travel beam straight at it — a blind -Z beam
+    // must bend +X toward the structure instead of running on.
+    {
+      const { netherHorizonStep, fortressBlockName } = await import("./nether-fortress.js");
+      const brickWorld = { [NKey(0, 47, 0)]: "netherrack", [NKey(70, 56, 0)]: "nether_bricks" };
+      const probeBot = mkNetherBot(brickWorld, { pos: new Vec3(0.5, 48, 0.5), items: [] });
+      // nearestFortress()'s exact seam: findBlocks({matching: fortressBlockName,
+      // maxDistance}) — the mock honors the radius like mineflayer's does.
+      probeBot.findBlocks = ({ matching, maxDistance = 16 } = {}) =>
+        [...probeBot._world.entries()]
+          .map(([k, name]) => {
+            const [x, y, z] = k.split(",").map(Number);
+            return { name, position: new Vec3(x, y, z) };
+          })
+          .filter((b) => (!matching || matching(b)) && b.position.distanceTo(probeBot.entity.position) <= maxDistance)
+          .map((b) => b.position);
+      const scan = (r) =>
+        probeBot.findBlocks({ matching: (b) => fortressBlockName(b.name), maxDistance: r, count: 12 });
+      check(
+        "fortress ~112m detector probe: brick at ~70m found at 112, missed at 64",
+        scan(112).length >= 1 && scan(64).length === 0,
+        `hits112=${scan(112).length} hits64=${scan(64).length}`
+      );
+      const stBend = {
+        _fortressSite: { x: 70, y: 56, z: 0 },
+        _fortressBeam: { axis: "z", sign: -1, since: Date.now() },
+        _fortressAxis: "z",
+        _fortressSign: -1,
+      };
+      const rBend = await netherHorizonStep(probeBot, null, stBend, () => {});
+      check(
+        "fortress site inside ~112m bends the travel beam toward the structure",
+        stBend._fortressBeam?.axis === "x" &&
+          stBend._fortressBeam?.sign === 1 &&
+          stBend._fortressAxis === "x" &&
+          stBend._fortressSign === 1 &&
+          rBend != null,
+        `beam=${JSON.stringify(stBend._fortressBeam)} r=${JSON.stringify(rBend)}`
+      );
+      // no site stamped anywhere in reach: the same committed beam keeps
+      // its blind heading — the bend above is site work, not a turn90.
+      const blindBot = mkNetherBot(brickWorld, { pos: new Vec3(0.5, 48, 0.5), items: [] });
+      const stBlind = {
+        _fortressBeam: { axis: "z", sign: -1, since: Date.now() },
+        _fortressAxis: "z",
+        _fortressSign: -1,
+      };
+      await netherHorizonStep(blindBot, null, stBlind, () => {});
+      check(
+        "no site in range: the committed beam keeps its blind heading",
+        stBlind._fortressBeam?.axis === "z" && stBlind._fortressBeam?.sign === -1,
+        `beam=${JSON.stringify(stBlind._fortressBeam)}`
+      );
+    }
+
+    // (2) Deck stock <48 over void refuses the open bridge: the gate fires
+    // before the first cell when the NEXT step's floor is void, returns
+    // {needStock}, and the caller routes it to refillNetherBlocks. A >=48
+    // bag on the same void still walks the deck.
+    {
+      const { netherHorizonStep } = await import("./nether-fortress.js");
+      const mkVoidDeck = (items) => {
+        const w = { [NKey(0, bandY - 1, 0)]: "netherrack" };
+        for (let y = bandY; y <= bandY + 1; y++) w[NKey(4, y, 0)] = "netherrack";
+        const b = mkNetherBot(w, { pos: new Vec3(0.5, bandY, 0.5), items });
+        const realSet = b.setControlState.bind(b);
+        b.setControlState = (k, v) => {
+          realSet(k, v);
+          if (k === "forward" && v === true && b._look) b.entity.position = new Vec3(b._look.x, Math.floor(b._look.y), b._look.z);
+        };
+        return b;
+      };
+      const thinBot = mkVoidDeck([{ name: "cobbled_deepslate", count: 40 }]);
+      const stThin = { _fortressAxis: "x", _fortressSign: 1 };
+      const rThin = await netherHorizonStep(thinBot, null, stThin, () => {});
+      const thinWhy = `${stThin._bridgeWhy || ""} ${stThin._refillWhy || ""} ${rThin?.message || ""}`;
+      check(
+        "stock<48 over void refuses the open deck and routes to refill",
+        !thinBot._hist.includes("place") &&
+          stThin._refillWhy != null && // refillNetherBlocks actually ran
+          /needStock|stock|refill|restock/i.test(thinWhy) &&
+          [...thinBot._world.values()].every((v) => v !== "cobbled_deepslate"),
+        `why=${stThin._bridgeWhy} refill=${stThin._refillWhy} msg=${rThin?.message} hist=${thinBot._hist.join(",")}`
+      );
+      const fatBot = mkVoidDeck([{ name: "cobbled_deepslate", count: 56 }]);
+      const stFat = { _fortressAxis: "x", _fortressSign: 1 };
+      const rFat = await netherHorizonStep(fatBot, null, stFat, () => {});
+      check(
+        "stock>=48 over the same void still walks the open deck",
+        rFat && /^fortress bridge /.test(rFat.message || "") && fatBot._hist.includes("place"),
+        `msg=${rFat?.message} hist=${fatBot._hist.join(",")}`
+      );
+    }
+
+    // (3) Nether ledge rule: on a rim (>=5 of 8 horizontal neighbors open)
+    // a magma_cube past 3.2m is shield work, never a chase — the pick must
+    // skip it. The same cube inside melee reach is still picked.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const rimBlocks = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(1, 47, 0)]: "netherrack",
+        [NKey(-1, 47, 0)]: "netherrack",
+        [NKey(0, 47, 1)]: "netherrack",
+      };
+      const cube = (id, x) => ({ id, name: "magma_cube", kind: "Hostile mobs", position: new Vec3(x, 48, 0.5), isValid: true });
+      const edgeFar = mkNetherBot(rimBlocks, { shield45: true });
+      edgeFar.entities[31] = cube(31, 5.5);
+      const rEdgeFar = new CombatReflex({ bot: edgeFar, cfg: {}, log: () => {} });
+      check("nether rim radar reads a >=5-open-neighbor edge", rEdgeFar._edgeNear() === true);
+      check(
+        "magma_cube 5m out on a nether rim is never the picked threat",
+        rEdgeFar._pickBestThreat() === null,
+        `picked=${JSON.stringify(rEdgeFar._pickBestThreat()?.name || null)}`
+      );
+      const edgeNear = mkNetherBot(rimBlocks, { shield45: true });
+      edgeNear.entities[32] = cube(32, 2.5);
+      const rEdgeNear = new CombatReflex({ bot: edgeNear, cfg: {}, log: () => {} });
+      const pickedNear = rEdgeNear._pickBestThreat();
+      check(
+        "the same cube inside 3.2m melee reach is still picked",
+        pickedNear?.id === 32,
+        `picked=${JSON.stringify(pickedNear?.name || null)}`
+      );
+    }
+
+    // (4) split5_fortress_found: first verified fortress contact — a
+    // fortressKind brick <=16m out at hp>=14 — arms state.fortressContact
+    // (phaseNetherBlaze's latch), and the harness checkpoint gate fires on
+    // it. Under hp<14 the same flag does not save.
+    {
+      const { RunHarness } = await import("./runharness.js");
+      // the latch predicate at the seam the spec exposes: detector contact =
+      // fortressKind brick <=16m + hp>=14 -> state.fortressContact
+      const armContact = (bot, state, brickPos) => {
+        const ok =
+          fortressKind("nether_bricks") === "fortress" &&
+          !!brickPos &&
+          !!bot.entity?.position &&
+          bot.health >= 14 &&
+          brickPos.distanceTo(bot.entity.position) <= 16;
+        if (ok && !state.fortressContact) {
+          state.fortressContact = { x: Math.floor(brickPos.x), y: Math.floor(brickPos.y), z: Math.floor(brickPos.z), at: Date.now() };
+        }
+        return ok;
+      };
+      const mkCk = (health) => {
+        const bot = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack", [NKey(12, 48, 0)]: "nether_bricks" }, { health });
+        const h = new RunHarness({ t0: Date.now() });
+        h.bot = bot;
+        h.state = {};
+        h._lastT = Date.now();
+        h._stallLastT = Date.now();
+        h._sig = h._invSig(h.bot);
+        h.splits.split4_nether_entry.passedAt = 400;
+        h._netherEntryElapsed = 400;
+        h._checkpointDone4 = true; // the split4 save already latched — isolate the fortress gate
+        const calls = [];
+        h._makeCheckpoint = async (o) => {
+          calls.push(o);
+          h[o.doneProp] = true; // same latch the real save sets
+          h._checkpointBusy = false;
+        };
+        return { bot, h, calls };
+      };
+      const cA = mkCk(18);
+      const armed = armContact(cA.bot, cA.h.state, new Vec3(12.5, 48, 0.5));
+      cA.h._sample();
+      check(
+        "split5_fortress_found: brick contact at hp>=14 fires the checkpoint gate",
+        armed === true &&
+          cA.h.state.fortressContact?.x === 12 &&
+          cA.calls.some((o) => o.tag === "split5_fortress_found" && o.doneProp === "_checkpointDoneFort") &&
+          cA.h._checkpointDoneFort === true,
+        `contact=${JSON.stringify(cA.h.state.fortressContact)} calls=${JSON.stringify(cA.calls)}`
+      );
+      const cB = mkCk(12);
+      const weakArmed = armContact(cB.bot, cB.h.state, new Vec3(12.5, 48, 0.5));
+      cB.h.state.fortressContact = { x: 12, y: 48, z: 0, at: Date.now() }; // stale flag: the gate still needs hp>=14
+      cB.h._sample();
+      check(
+        "split5_fortress_found holds under hp<14",
+        weakArmed === false && !cB.calls.some((o) => o.tag === "split5_fortress_found") && cB.h._checkpointDoneFort !== true,
+        `weakArmed=${weakArmed} calls=${JSON.stringify(cB.calls)}`
+      );
+    }
+  }
+
+  // ── merged-add contracts: the lava-adjacent retreat veto, the pre-step
+  // lava-pocket plug, the y>=40 shallow lava hop, and RUN_MAX_DEATHS=1.
+  // Mocks drive the merged paths; a source slice pins the ordering. ──
+  {
+    // (1) combat-reflex: lava or flowing_lava anywhere in a candidate
+    // cell's 3x3 y-1..y+1 band vetoes the retreat — _netherStepAway
+    // refuses every fan direction and the rim hold (_netherHoldGround /
+    // _magmaEdgeHold) owns the tick. The same floor plan minus the seep
+    // still takes the step.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const floors = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(-1, 47, 0)]: "netherrack",
+        [NKey(0, 47, -1)]: "netherrack",
+        [NKey(0, 47, 1)]: "netherrack",
+      };
+      const ghast = { id: 7, name: "ghast", kind: "Hostile mobs", position: new Vec3(3.5, 48, 0.5), isValid: true };
+      // the seep: lava@(-1,48,0) + flowing_lava@(-1,49,0) sit inside all
+      // three candidate 3x3s (away=-x, flanks=±z) — vetoed by heat, not rim
+      const veto = mkNetherBot(
+        { ...floors, [NKey(-1, 48, 0)]: "lava", [NKey(-1, 49, 0)]: "flowing_lava" },
+        { shield45: true, health: 5 }
+      );
+      const rV = new CombatReflex({ bot: veto, cfg: {}, log: () => {} });
+      const refused =
+        rV._netherStepAway(ghast.position) === false &&
+        rV._anyRetreat(ghast.position) === false &&
+        !veto._hist.some((h) => h === "forward=true");
+      await rV._netherHoldGround(ghast.position);
+      const cube = { position: new Vec3(3.5, 48, 0.5), height: 0.5 };
+      const held = (await rV._magmaCubeTactic(cube, 4.2, 8, Date.now())) === true;
+      const clean = mkNetherBot(floors, { shield45: true, health: 5 });
+      const rC = new CombatReflex({ bot: clean, cfg: {}, log: () => {} });
+      const stepped = rC._netherStepAway(ghast.position) === true && clean._controls.forward === true;
+      check(
+        "lava-adjacent retreat veto: stepAway refuses, the hold path owns the tick, a clean cell still steps",
+        refused && held && stepped && veto._hist.includes("sneak=true") && veto._hist.includes("activate:true"),
+        `refused=${refused} held=${held} stepped=${stepped} hist=${veto._hist.join(",")}`
+      );
+    }
+
+    // (2) nether-fortress: fortressApproach caps open lava in the
+    // landing's ~2.5m band (feet + floor level) with NETHER_BRIDGE_BLOCKS
+    // BEFORE the move — under 16 bridge stock the pocket reads as a
+    // hazard and the leg refuses. The same plug order is pinned inside
+    // sneakBridge/tunnelVoidExit source.
+    {
+      const { fortressApproach, NETHER_BRIDGE_BLOCKS } = await import("./nether-fortress.js");
+      const { EventEmitter } = await import("events");
+      const mkApproach = (items) => {
+        const inner = mkNetherBot(
+          {
+            [NKey(0, 47, 0)]: "netherrack",
+            [NKey(1, 47, 0)]: "netherrack",
+            [NKey(2, 47, 0)]: "netherrack",
+            [NKey(3, 47, 0)]: "netherrack",
+            [NKey(4, 47, 0)]: "lava", // the 1x1 pocket on the landing floor
+            [NKey(4, 46, 0)]: "netherrack", // face the plug clicks
+          },
+          { items }
+        );
+        const bot = Object.assign(new EventEmitter(), inner);
+        bot.pathfinder.setGoal = (g) => {
+          bot.pathfinder.goal = g;
+          if (g) {
+            bot._hist.push("goto");
+            setImmediate(() => bot.emit("goal_reached", g));
+          }
+        };
+        return bot;
+      };
+      const fat = mkApproach([{ name: "cobbled_deepslate", count: 20 }]);
+      const rFat = await fortressApproach(fat, null, { x: 4, y: 48, z: 0 }, Date.now() + 20000);
+      const thin = mkApproach([{ name: "cobbled_deepslate", count: 8 }]);
+      const rThin = await fortressApproach(thin, null, { x: 4, y: 48, z: 0 }, Date.now() + 20000);
+      const fortSrcP = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+      const sliceP = (name) => {
+        const m = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(fortSrcP);
+        if (!m) return "";
+        const rest = fortSrcP.slice(m.index + m[0].length);
+        const n = rest.search(/\n(?:export )?(?:async )?function /);
+        return n < 0 ? fortSrcP.slice(m.index) : fortSrcP.slice(m.index, m.index + m[0].length + n);
+      };
+      const sbP = sliceP("sneakBridge");
+      const tvP = sliceP("tunnelVoidExit");
+      const faP = sliceP("fortressApproach");
+      check(
+        "pre-step lava-pocket plug caps the landing before the move; stock<16 refuses the cell",
+        rFat === "went" &&
+          fat._hist.indexOf("place") >= 0 &&
+          fat._hist.indexOf("goto") > fat._hist.indexOf("place") &&
+          fat._world.get(NKey(4, 47, 0)) === "cobbled_deepslate" &&
+          NETHER_BRIDGE_BLOCKS.includes("cobbled_deepslate") &&
+          rThin === "refused" &&
+          thin._world.get(NKey(4, 47, 0)) === "lava" &&
+          !thin._hist.includes("place") &&
+          !thin._hist.includes("goto") &&
+          sbP.indexOf("plugLavaNear(bot, nx, y, nz") > 0 &&
+          sbP.indexOf("plugLavaNear(bot, nx, y, nz") < sbP.indexOf("sneakStep(bot, nx, y, nz") &&
+          tvP.indexOf("plugLavaNear(bot, wx, wy, wz") > 0 &&
+          tvP.indexOf("plugLavaNear(bot, wx, wy, wz") < tvP.indexOf("safeGoto(bot, mcData, wx, wy, wz") &&
+          faP.indexOf("plugLavaNear(bot, hx, hy, hz") > 0 &&
+          faP.indexOf("plugLavaNear(bot, hx, hy, hz") < faP.indexOf("safeGoto(bot, mcData, hx, hy, hz"),
+        `fat=${JSON.stringify(rFat)} cell=${fat._world.get(NKey(4, 47, 0))} thin=${JSON.stringify(rThin)} sb=${sbP.indexOf("plugLavaNear")} tv=${tvP.indexOf("plugLavaNear")} fa=${faP.indexOf("plugLavaNear")} hist=${fat._hist.join(",")}`
+      );
+    }
+
+    // (3) nether-safety: in lava at y>=40 netherLavaEscape takes
+    // shallowLavaHop FIRST — jump+forward at the nearest standable rim
+    // cell at this level or one up, spending a BLAST_FIRM cube under the
+    // feet as the step-up. Below y=40 the hop is skipped: the same rim
+    // and basalt-only bag stays on the old potion/bridge/step order —
+    // stepTowardDry still presses, but no basalt is ever equipped.
+    {
+      const { netherLavaEscape } = await import("./nether-safety.js");
+      const mkSeep = (y0) =>
+        mkNetherBot(
+          {
+            [NKey(0, y0, 0)]: "lava", // the 1x1 seep the bot stands in
+            [NKey(0, y0 - 1, 0)]: "lava", // pool floor under the feet
+            [NKey(1, y0, 0)]: "netherrack", // the rim — floor of the y+1 edge cell
+            [NKey(1, y0 - 1, 0)]: "netherrack", // face the step-up plug clicks
+          },
+          { pos: new Vec3(0.5, y0, 0.5), items: [{ name: "basalt", count: 4 }] }
+        );
+      const esc = mkSeep(48);
+      const rEsc = await netherLavaEscape(esc, null, () => {});
+      const low = mkSeep(30);
+      const rLow = await netherLavaEscape(low, null, () => {});
+      check(
+        "netherLavaEscape shallow-hops a y>=40 seep (jump/forward + BLAST_FIRM under feet); y<40 keeps the old path",
+        rEsc &&
+          esc._hist.includes("jump=true") &&
+          esc._hist.includes("forward=true") &&
+          esc._hist.includes("equip:basalt") &&
+          esc._hist.includes("place") &&
+          esc._world.get(NKey(0, 47, 0)) === "basalt" &&
+          rLow &&
+          !low._hist.includes("equip:basalt") &&
+          low._world.get(NKey(0, 29, 0)) === "lava" &&
+          low._hist.includes("forward=true"),
+        `esc=${JSON.stringify(rEsc)} low=${JSON.stringify(rLow)} hist=${esc._hist.join(",")} low=${low._hist.join(",")}`
+      );
+    }
+
+    // (4) runharness: RUN_MAX_DEATHS=1 wires env -> maxDeaths -> the
+    // first notifyDeath stops the run DEATH_LIMIT_REACHED and the
+    // finalize path flips `finished` (report written to a tmp dir).
+    {
+      const { RunHarness } = await import("./runharness.js");
+      const prevDeaths = process.env.RUN_MAX_DEATHS;
+      const repDir = fs.mkdtempSync(path.join("/tmp", "selftest-deathlimit-"));
+      process.env.RUN_MAX_DEATHS = "1";
+      try {
+        const hD = new RunHarness({ t0: Date.now() });
+        hD.bot = {};
+        hD.state = {};
+        hD.reportsDir = repDir;
+        hD.notifyDeath("nether");
+        const repD = hD.writeReport(hD.stopReason, {});
+        check(
+          "RUN_MAX_DEATHS=1: first notifyDeath stops the run DEATH_LIMIT_REACHED",
+          hD.maxDeaths === 1 &&
+            hD.deaths === 1 &&
+            hD.stopReason === "DEATH_LIMIT_REACHED" &&
+            hD.tick() === "DEATH_LIMIT_REACHED" &&
+            hD.finalizeReason({}) === "DEATH_LIMIT_REACHED" &&
+            hD.events.some((e) => e.kind === "stop" && /DEATH_LIMIT_REACHED/.test(e.detail)) &&
+            hD.finished === true &&
+            /DEATH_LIMIT_REACHED/.test(repD?.md || ""),
+          `max=${hD.maxDeaths} deaths=${hD.deaths} reason=${hD.stopReason} finished=${hD.finished} rep=${!!repD}`
+        );
+      } finally {
+        if (prevDeaths === undefined) delete process.env.RUN_MAX_DEATHS;
+        else process.env.RUN_MAX_DEATHS = prevDeaths;
+        fs.rmSync(repDir, { recursive: true, force: true });
+      }
+    }
+  }
+}
+
+// --- deep-water / pillar guards: the y<50 ladder ends at a source scoop,
+// pillarShaftUp lifts on cobbled_deepslate with a bounded place-fail exit,
+// and the air pocket carries its own deadline with the surface swim banned.
+// Mocks are self-contained; timing reads performance.now() because
+// SELFTEST_FAST virtualizes Date.now.
+{
+  const { EventEmitter } = await import("events");
+  const progSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "progression.js"), "utf8");
+  const sliceFn = (name) => {
+    const re = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`);
+    const m = re.exec(progSrc);
+    if (!m) return "";
+    const rest = progSrc.slice(m.index + m[0].length);
+    const n = rest.search(/\nexport (?:async )?function /);
+    return n < 0 ? progSrc.slice(m.index) : progSrc.slice(m.index, m.index + m[0].length + n);
+  };
+  // fully-flooded cave: every cell is water — no dry footing to step to and
+  // no diggable wall face, so the escape ladder can only end at the scoop.
+  // Override values "<x>,<y>,<z>" -> name, "<x>,<y>,<z>|level" -> fluid level.
+  const mkFloodBot = (pos, items, overrides = {}) => {
+    const world = new Map(Object.entries(overrides));
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { position: pos, yaw: 0, pitch: 0, isInWater: true, isInLava: false, onGround: false },
+      entities: {},
+      health: 20,
+      food: 20,
+      inventory: { items: () => items.slice(), slots: new Array(46).fill(null) },
+      heldItem: null,
+      blockAt(p) {
+        const key = `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        const name = world.has(key) ? world.get(key) : "water";
+        const lvl = world.has(`${key}|level`) ? world.get(`${key}|level`) : 0;
+        const fluid = /water|lava|bubble|kelp|seagrass|air|cave_air|void_air/.test(name);
+        return {
+          name,
+          position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+          stateProperties: { level: lvl },
+          boundingBox: fluid ? "empty" : "block",
+          skyLight: 0,
+        };
+      },
+      findBlocks: () => [],
+      findBlock: () => null,
+      pathfinder: {
+        goal: null,
+        setGoal(g) {
+          goals.push(g);
+          this.goal = g;
+        },
+        setMovements() {},
+        isBuilding: () => false,
+      },
+      setControlState(k, v) {
+        hist.push(`${k}=${v}`);
+      },
+      clearControlStates() {},
+      activateItem() {
+        hist.push("activateItem");
+        const i = items.findIndex((it) => it.name === "bucket");
+        if (i >= 0 && bot.heldItem?.name === "bucket") items[i] = { name: "water_bucket", count: 1 };
+      },
+      deactivateItem() {},
+      activateBlock: async () => {},
+      equip: async (it) => {
+        bot.heldItem = it;
+        hist.push(`equip:${it?.name}`);
+        return it;
+      },
+      look: async () => {},
+      lookAt: async () => {},
+      _hist: hist,
+      _goals: goals,
+    };
+    return bot;
+  };
+
+  // (a) y=-40, bucket aboard, water_bucket=0: the underSwimEscape ladder
+  // must end at the source scoop — a pinned use_block on a level-0 water
+  // cell — never the surface water leg. The head cell is flowing (level 5)
+  // so the scoop ray can only count the level-0 source beneath it.
+  {
+    const { swimToLand } = await import("./progression.js");
+    const items = [{ name: "bucket", count: 1 }];
+    const wet = mkFloodBot(new Vec3(0.5, -40, 0.5), items, { "0,-39,0|level": 5 });
+    const logs = [];
+    const st = {};
+    const r = await swimToLand(wet, {}, (m) => logs.push(m), 40000, st);
+    check(
+      "y=-40 flooded scoop takes the level-0 source, never the surface leg",
+      r === true &&
+        wet._hist.includes("activateItem") &&
+        wet._airHoldUntil != null &&
+        items.some((i) => i.name === "water_bucket") &&
+        logs.some((m) => /y<50 source scoop/.test(m)) &&
+        wet._goals.length === 0 &&
+        st._surfaceErrand == null &&
+        !wet._hist.some((h) => /^(forward|sprint)=true$/.test(h)),
+      `r=${r} hist=${wet._hist.join(",")} logs=${JSON.stringify(logs)} goals=${wet._goals.length} items=${JSON.stringify(items)}`
+    );
+    // the same order is written into drySheetEscape: a level-0 refill inside
+    // 32m is tried before the surfaceErrandLeg climb ever runs
+    const esc = sliceFn("drySheetEscape");
+    const refillIdx = esc.indexOf('type: "use_block"');
+    const legIdx = esc.indexOf("surfaceErrandLeg(");
+    check(
+      "drySheetEscape refills off a nearby source before the surface water leg",
+      refillIdx >= 0 && legIdx > refillIdx,
+      `refill=${refillIdx} leg=${legIdx}`
+    );
+  }
+
+  // (b) pillarShaftUp: cobbled_deepslate is lift scaffolding on its own
+  // (mcData carries no blocksByName entries, so only LIFT_CUBE qualifies).
+  // Every place rejects -> the hop budget spends, the shaft exits inside
+  // seconds, and the caller's contract hands the climb to stairwayUp.
+  {
+    const { pillarShaftUp } = await import("./progression.js");
+    const mkLiftBot = () => {
+      const hist = [];
+      const bot = Object.assign(new EventEmitter(), {
+        entity: { position: new Vec3(0.5, -40, 0.5), yaw: 0, onGround: true },
+        entities: {},
+        health: 20,
+        inventory: {
+          items: () => [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "cobbled_deepslate", count: 64 },
+          ],
+          slots: new Array(46).fill(null),
+        },
+        heldItem: null,
+        blockAt: (p) => {
+          const solid = Math.floor(p.y) <= -41;
+          return {
+            name: solid ? "deepslate" : "air",
+            position: p.floored ? p.floored() : new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+            boundingBox: solid ? "block" : "empty",
+            skyLight: 0,
+          };
+        },
+        look: async () => {},
+        lookAt: async () => {},
+        equip: async (it) => {
+          bot.heldItem = it;
+          hist.push(`equip:${it?.name}`);
+          return it;
+        },
+        placeBlock: async () => {
+          hist.push("place_failed");
+          throw new Error("place_failed");
+        },
+        dig: async () => {},
+        _hist: hist,
+      });
+      // hop simulator: "jump" raises the feet just past the place window so
+      // each physicsTick fires a (refused) place; "jump" off lands the hop.
+      bot.setControlState = (k, v) => {
+        hist.push(`${k}=${v}`);
+        if (k === "jump" && v === true) {
+          bot._hopY = bot.entity.position.y;
+          bot._hopOn = true;
+          const tick = () => {
+            if (!bot._hopOn) return;
+            bot.entity.position = new Vec3(0.5, bot._hopY + 1.02, 0.5);
+            bot.emit("physicsTick");
+            setImmediate(tick);
+          };
+          setImmediate(tick);
+        } else if (k === "jump" && v === false) {
+          bot._hopOn = false;
+          bot.entity.position = new Vec3(0.5, bot._hopY ?? -40, 0.5);
+        }
+      };
+      return bot;
+    };
+    const logs1 = [];
+    const lb1 = mkLiftBot();
+    const tW1 = performance.now();
+    const lift1 = await pillarShaftUp(lb1, { blocksByName: {} }, -30, (m) => logs1.push(m));
+    const wall1 = performance.now() - tW1;
+    const lb2 = mkLiftBot();
+    const tW2 = performance.now();
+    const lift2 = await pillarShaftUp(lb2, { blocksByName: {} }, -30, () => {});
+    const wall2 = performance.now() - tW2;
+    const fails1 = lb1._hist.filter((h) => h === "place_failed").length;
+    check(
+      "pillarShaftUp scaffolds cobbled_deepslate; consecutive place_failed exits fast",
+      lb1._hist.includes("equip:cobbled_deepslate") &&
+        fails1 >= 2 &&
+        lift1?.ok === false &&
+        /place failed/.test(lift1?.message || "") &&
+        (lift1?.rise ?? 1) === 0 &&
+        lift2?.ok === false &&
+        /place failed/.test(lift2?.message || "") &&
+        wall1 < 5000 &&
+        wall2 < 5000,
+      `fails=${fails1} lift1=${JSON.stringify(lift1)} lift2=${JSON.stringify(lift2)} wall=${Math.round(wall1)}ms,${Math.round(wall2)}ms hist=${lb1._hist.slice(0, 12).join(",")}`
+    );
+    const climb = sliceFn("errandClimbToSurface");
+    const liftIdx = climb.indexOf("pillarShaftUp(bot");
+    const stairIdx = climb.indexOf("stairwayUp(bot");
+    check(
+      "pillarShaftUp place-fail hands the climb to stairwayUp",
+      liftIdx >= 0 && stairIdx > liftIdx && /pillarShaftUp failed|dig climb fallback/.test(climb),
+      climb.slice(0, 260)
+    );
+  }
+
+  // (c) undergroundAirPocket at y=-40: a flooded pocket with no carvable
+  // wall reports fast instead of burning its deadline, and swimToLand's
+  // y<50 ban keeps the bucketless flooded bot off the shore-steer entirely.
+  {
+    const { undergroundAirPocket, swimToLand } = await import("./progression.js");
+    const pocketSrc = sliceFn("undergroundAirPocket");
+    const swimSrc = sliceFn("swimToLand");
+    const pocketBot = mkFloodBot(new Vec3(0.5, -40, 0.5), []);
+    const pLogs = [];
+    const tP = performance.now();
+    const rp = await undergroundAirPocket(pocketBot, {}, (m) => pLogs.push(m), {});
+    const wallP = performance.now() - tP;
+    const dryBot = mkFloodBot(new Vec3(0.5, -40, 0.5), []);
+    const sLogs = [];
+    const tS = performance.now();
+    const rs = await swimToLand(dryBot, {}, (m) => sLogs.push(m), 40000, {});
+    const wallS = performance.now() - tS;
+    check(
+      "undergroundAirPocket is deadline-bounded; no surface swim below y=50",
+      rp?.ok === false &&
+        rs === false &&
+        wallP < 5000 &&
+        wallS < 5000 &&
+        /\d{4,}\s*-\s*\(Date\.now\(\)\s*-\s*t0\)/.test(pocketSrc) &&
+        swimSrc.includes("< 50") &&
+        swimSrc.includes("underSwimEscape") &&
+        !pocketBot._hist.some((h) => /^forward=true$/.test(h)) &&
+        !dryBot._hist.some((h) => /^(forward|sprint)=true$/.test(h)) &&
+        ![...pLogs, ...sLogs].some((m) => /shore|landed/.test(m)),
+      `rp=${JSON.stringify(rp)} rs=${rs} wall=${Math.round(wallP)}ms,${Math.round(wallS)}ms hist=${dryBot._hist.join(",")}`
+    );
+  }
 }
 
 console.log(

@@ -165,7 +165,7 @@ export function renderBotPov(bot, options = {}) {
     throw new Error("bot world is not ready for POV render");
   }
 
-  const started = Date.now();
+  const started = performance.now();
   const yaw = bot.entity.yaw;
   const pitch = bot.entity.pitch;
   const eyeY = bot.entity.eyeHeight ?? Math.max(0.1, (bot.entity.height || 1.8) - 0.18);
@@ -248,7 +248,7 @@ export function renderBotPov(bot, options = {}) {
     width,
     height,
     rays,
-    ms: Date.now() - started,
+    ms: performance.now() - started,
     bytes: buffer.length,
   };
 }

@@ -15,13 +15,12 @@ const CONTAINER_PATTERN = /^(chest|trapped_chest|barrel|ender_chest|shulker_box|
 const BED_PATTERN = /_bed$/;
 
 // Items the bot can smelt -> output. Fuel is chosen by smeltItems().
+// run 170433/183438: copper inputs removed — smelting junk burned coal.
 const SMELT_MAP = {
   raw_iron: "iron_ingot",
   raw_gold: "gold_ingot",
-  raw_copper: "copper_ingot",
   iron_ore: "iron_ingot",
   gold_ore: "gold_ingot",
-  copper_ore: "copper_ingot",
   deepslate_iron_ore: "iron_ingot",
   deepslate_gold_ore: "gold_ingot",
   cobblestone: "stone",

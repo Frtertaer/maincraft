@@ -7,9 +7,16 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon } from "./actions.js";
-import { bossCombatTick, isBossMobName, mobName } from "./boss-combat.js";
-import { phaseFromItems, itemsToMap, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts } from "./insurance.js";
+import { executeAction, equipBestWeapon, huntPassive, isLavaSource, routeWet, floodZoneHit } from "./actions.js";
+import { act, bump, getAct, getCounters } from "./runstate.js";
+import { stepStale } from "./stepctl.js";
+import { bossCombatTick, crystalClearTick, isBossMobName, mobName } from "./boss-combat.js";
+import { phaseFromItems, itemsToMap, phaseRank, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, rayPoint, eyeCraftTarget, roomScanTarget, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, neverDeposit, foodNutrition, descentReady, nightDescentReady, ironCraftPlan, ironWoodReserve, ironFuelPick, spawnerEntityId, columnScan } from "./insurance.js";
+import { rememberNetherPortal, armorNetherPortal, portalLandingSafe } from "./nether-guard.js";
+import { tuneNetherMovements, netherLavaEscape } from "./nether-safety.js";
+import { ensureNetherGoldArmor } from "./nether-gold.js";
+import { netherHorizonStep, farmBlazeStep, fortressApproach, scanFortressBand } from "./nether-fortress.js";
+import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
 
 const { goals } = pkgPathfinder;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,15 +44,32 @@ export const PHASES = [
 // range is the fresh view; prefer it for counting.
 export function inventoryItems(bot) {
   const win = bot.currentWindow;
+  let items;
   if (
     win &&
     win !== bot.inventory &&
     typeof win.inventoryStart === "number" &&
     win.inventoryStart < (win.slots?.length || 0)
   ) {
-    return win.slots.slice(win.inventoryStart).filter(Boolean);
+    items = win.slots.slice(win.inventoryStart).filter(Boolean);
+  } else {
+    items = bot.inventory.items();
   }
-  return bot.inventory.items();
+  // items() covers only slots 9-44 — worn armor (5-8: head/torso/legs/feet)
+  // and the off-hand (45) are equipped but invisible to every has/count
+  // check fed by this list: the crafted shield read as shield:0 and the
+  // SPLIT_3 kit went dark (run 165448). Fold the equipment slots in so
+  // countItem/hasAny/maps see the whole carried kit.
+  try {
+    const eq = bot.inventory?.slots;
+    for (const s of [5, 6, 7, 8, 45]) {
+      const it = eq?.[s];
+      if (it?.name) items.push(it);
+    }
+  } catch {
+    /* equipment slots are best-effort */
+  }
+  return items;
 }
 
 export function countItem(bot, pred) {
@@ -62,6 +86,138 @@ export function hasAny(bot, names) {
   return names.some((n) => countItem(bot, n) > 0);
 }
 
+// ── bag pressure ──────────────────────────────────────────────────────────
+// Mining backfills the pocket with junk until no open slot remains for the
+// smelt's ingots or a craft's output — run 092610 ended 30/36 slots with
+// cobble x449 in 7 stacks, granite x106, andesite x62, diorite x9; run
+// 212701 ended 34/36 with nine cobble stacks, four granite and THREE spare
+// swords because the sweep only ran before table/furnace work. Below
+// `minFree` open slots each junk name sheds down to its keep. neverDeposit
+// kit (tools/food/ore/fuel/wood) never leaves except the named trims; the
+// keeps are the working reserve — dirt for pillars, gravel for
+// gravelToFlint's rerolls, a 2-stack cobble bank for building and the
+// furnace craft, a 4-piece flesh ration for the emergency eat.
+// Wooden kit counts as kit only until the phase floor ratchets past wood —
+// _phaseFloorShared is declared below and detectPhase refreshes it every
+// step, so this reads the ratchet, never a raw item scan.
+const pastWoodFloor = () => phaseRank(_phaseFloorShared) > phaseRank("wood");
+const BAG_JUNK_KEEP = [
+  // pure fill — EVERY stack leaves, whatever the count
+  [/^(granite|diorite|andesite|tuff)$/, 0],
+  // smelt-dead copper and lapis never craft into kit the run needs
+  [/^(raw_copper|copper_ore|deepslate_copper_ore|copper_ingot|lapis_lazuli|lapis_ore|deepslate_lapis_ore)$/, 0],
+  [/^(dirt|coarse_dirt|rooted_dirt|grass_block|mud|packed_mud|moss_block|clay)$/, 16],
+  [/^gravel$/, 8],
+  [/^wheat_seeds$/, 8],
+  // a NEVER_DEPOSIT name trimmed on purpose — emergency ration only
+  [/^rotten_flesh$/, 4],
+  // poison drops are never a ration — a spider_eye eat is pure damage and
+  // the poisonous potato only rides in off zombie kills, so every stack
+  // leaves (the potato is NEVER_DEPOSIT, hence named in the sweep guard)
+  [/^(spider_eye|poisonous_potato)$/, 0],
+  // the cobble bank is a FAMILY cap — deepslate and blackstone substitute
+  // for cobblestone in the furnace craft, so separate keeps let the family
+  // overflow the bag (run 212701 carried them split across 9 stacks)
+  [/^(cobblestone|cobbled_deepslate|blackstone)$/, 128],
+  // the wood blade is junk from the start — stone tools land before the
+  // first real fight. Other wooden tools stay kit until the floor passes
+  // wood, then every wooden_* stack leaves too
+  [/^wooden_sword$/, 0],
+  [/^wooden_(pickaxe|axe|shovel|hoe)$/, () => (pastWoodFloor() ? 0 : 64)],
+  // one sword is kit; the extras rode in from duplicate crafts. The third
+  // tuple slot is the hard-sweep keep — even a desperation purge leaves
+  // one blade aboard so the bot is never left weaponless
+  [/^stone_sword$/, 1, 1],
+];
+
+export function freeSlots(bot) {
+  try {
+    const n = bot.inventory?.emptySlotCount?.();
+    if (Number.isFinite(n)) return n;
+  } catch {
+    /* fall back to counting filled slots */
+  }
+  try {
+    return Math.max(0, 36 - (bot.inventory?.items?.().length || 0));
+  } catch {
+    return 36;
+  }
+}
+
+export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
+  try {
+    // an open container owns the slot view (window 0 drifts while one is
+    // open) — never toss mid-window; the sweep only runs at step/craft
+    // boundaries where no container should be open anyway
+    if (bot.currentWindow) return 0;
+    if (freeSlots(bot) >= minFree) return 0;
+    let tossed = 0;
+    // run 041144/044108: the nether leg lives or dies by bridge stock —
+    // cobble-family blocks are ghast-proof decking, never "junk" in
+    // the_nether while the family total is under ~3 stacks.
+    const inNether = /the_nether/i.test(String(bot.game?.dimension || ""));
+    const NETHER_KEEP = /^(cobbled_deepslate|cobblestone|netherrack|basalt|polished_basalt|blackstone|soul_soil|nether_bricks|deepslate)$/;
+    let netherStock = 0;
+    if (inNether) {
+      for (const it of bot.inventory.items()) {
+        if (NETHER_KEEP.test(it.name)) netherStock += it.count || 0;
+      }
+    }
+    // Two sweeps: the first trims each junk name down to its keep; if the
+    // pocket is STILL below minFree the reserve loses too — an open slot
+    // outranks a cobble bank (run 170433: a 100%-junk bag left the pulled
+    // table's drop on the ground and SPLIT_3 starved). The hard pass still
+    // honors a rule's third-slot keep so it can't strip the last blade.
+    for (const hard of [false, true]) {
+      const kept = new Map(); // per-rule count of items allowed to stay aboard
+      for (const it of bot.inventory.items()) {
+        const rule = BAG_JUNK_KEEP.find(([re]) => re.test(it.name));
+        // protected kit never leaves — the flesh ration and the spare-sword
+        // trim are the named exceptions the list prunes anyway. Nether
+        // bridge stock joins them under the 3-stack line.
+        if (!rule || (neverDeposit(it.name) && it.name !== "rotten_flesh" && it.name !== "stone_sword" && it.name !== "poisonous_potato")) continue;
+        if (inNether && netherStock < 192 && NETHER_KEEP.test(it.name)) continue;
+        const keepVal = hard ? (rule[2] ?? 0) : rule[1];
+        const cap = typeof keepVal === "function" ? keepVal(bot) : keepVal;
+        const room = Math.max(0, cap - (kept.get(rule) || 0));
+        const n = it.count - room;
+        if (n <= 0) {
+          kept.set(rule, (kept.get(rule) || 0) + it.count);
+          continue;
+        }
+        kept.set(rule, cap);
+        try {
+          await bot.toss(it.type, null, n);
+          tossed += n;
+        } catch {
+          /* a failed toss must not abort the step */
+        }
+      }
+      if (freeSlots(bot) >= minFree) break;
+    }
+    if (tossed) log?.(`[bag] slot pressure: tossed ${tossed} junk (free=${freeSlots(bot)})`);
+    return tossed;
+  } catch {
+    return 0;
+  }
+}
+
+// Phase floor in module scope: bot._phaseFloor died with the socket at every
+// reconnect (run 011159 regressed iron→stone post-reconnect). One process runs
+// one bot at a time, so a shared floor is safe — main() resets it per run.
+let _phaseFloorShared = "wood";
+// The standing-furnace credit in detectPhase exists for the mid-smelt deploy:
+// a furnace that RODE the bag and got placed. After a floor reset (death —
+// the respawn bag is empty) a furnace still standing near spawn — our own
+// pre-death deploy or a village's — must not re-satisfy the iron gate before
+// one rides the bag again (run 215425: stone->iron at 34:59, furnace=0 in
+// the final inventory, the old deploy inside the 16m scan).
+let _furnaceCarried = false;
+export function resetPhaseFloor() {
+  _phaseFloorShared = "wood";
+  _furnaceCarried = false;
+}
+
 export function detectPhase(bot) {
   const dim = String(bot.game?.dimension || "");
   const inEnd = /end/i.test(dim);
@@ -69,7 +225,84 @@ export function detectPhase(bot) {
   // Exit fountain only. The stronghold portal is a different dimension, so a
   // loaded end_portal block while we are in the_end means the dragon is dead.
   const exitPortal = inEnd && !!bot.findBlock?.({ matching: (b) => b?.name === "end_portal", maxDistance: 128 });
-  return phaseFromItems(itemsToMap(bot.inventory.items()), dim, dragon, { exitPortal });
+  const m = itemsToMap(inventoryItems(bot));
+  // a deployed furnace still counts — cookFoodStock places it for the batch
+  // and the phase would regress to stone mid-smelt, crafting a second one —
+  // but only once a furnace has ridden the bag since the last floor reset
+  if (m.furnace > 0) _furnaceCarried = true;
+  try {
+    if (_furnaceCarried && !(m.furnace > 0) && bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 16 })) m.furnace = 1;
+  } catch {
+    /* scan failed */
+  }
+  // a lit portal already standing in render distance outranks the diamond
+  // descent — phaseFromItems reads items only, so pass it in `extra` like
+  // the End's exit fountain. The chunk sweep stays gated to the pocket band
+  // where the answer changes anything (iron pick aboard, no obsidian pick,
+  // <10 obsidian, <3 diamonds) so every other phase never pays for it.
+  let standingPortal = false;
+  try {
+    const descentBand =
+      (m.iron_pickaxe || 0) > 0 &&
+      !(m.diamond_pickaxe > 0 || m.netherite_pickaxe > 0) &&
+      (m.obsidian || 0) < 10 &&
+      (m.diamond || 0) < 3;
+    if (!inEnd && !/nether/i.test(dim) && descentBand) {
+      standingPortal = !!bot.findBlock?.({ matching: (b) => b?.name === "nether_portal", maxDistance: 48 });
+    }
+  } catch {
+    /* portal scan is best-effort */
+  }
+  let phase = phaseFromItems(m, dim, dragon, { exitPortal, standingPortal });
+  // Phase is a RATCHET for the whole run (survives reconnects): reaching a
+  // tier means the kit was earned — a furnace deployed and left 200m behind
+  // must not drop the bot to "stone" and re-run the whole stone checklist
+  // (the 4.5-min "need sticks" spin of run 175035). Empty pockets = a
+  // respawn; the floor resets.
+  try {
+    const itemN = (bot.inventory ? inventoryItems(bot) : []).reduce((a, i) => a + (i?.count || 0), 0);
+    if (itemN === 0) {
+      _phaseFloorShared = "wood";
+      _furnaceCarried = false;
+    }
+    // itemN===0 alone misses the respawn that vacuumed one stick/dirt off
+    // the ground before this ran — the floor kept "iron" and phaseIron
+    // retried a pick craft for 130+ steps on materials the bag never had.
+    // No stone+ pick and no iron material (ingot or raw) is the honest
+    // "kit is gone" read: the floor AND this step's phase reset to wood.
+    const kitGone =
+      !(m.stone_pickaxe || m.iron_pickaxe || m.diamond_pickaxe || m.netherite_pickaxe) &&
+      (m.iron_ingot || 0) === 0 &&
+      (m.raw_iron || 0) === 0;
+    if (kitGone) {
+      _phaseFloorShared = "wood";
+      _furnaceCarried = false;
+      return "wood";
+    }
+    if (phaseRank(phase) > phaseRank(_phaseFloorShared)) _phaseFloorShared = phase;
+    if (phaseRank(_phaseFloorShared) > phaseRank(phase)) phase = _phaseFloorShared;
+  } catch {
+    /* ratchet is best-effort */
+  }
+  // run 183438: depth floor — below y55 with mining assets aboard (any
+  // pickaxe, or iron already won as ingot/ore) a wood/stone read is a
+  // flap, not a regression: the descent flapped iron→wood→stone→iron at
+  // y=26-28 and MILESTONE STONE_TOOLS re-crafted duplicate picks/swords on
+  // the last sticks. Clamp the underground read to iron; diamond gear
+  // still lifts the phase through the normal path above.
+  try {
+    const y = bot.entity?.position?.y;
+    // iron LOOT only — a bare stone_pick respawned at depth still reads
+    // "stone" (the death-reset tests); the clamp exists to stop the
+    // mid-descent iron→wood→stone flap while ingots/ore are aboard
+    const miningKit = (m.iron_ingot || 0) > 0 || (m.raw_iron || 0) > 0;
+    if (typeof y === "number" && y < 55 && miningKit && phaseRank(phase) < phaseRank("iron")) {
+      phase = "iron";
+    }
+  } catch {
+    /* depth floor is best-effort */
+  }
+  return phase;
 }
 
 // Wear every armor piece carried — crafted plates used to sit in the pocket
@@ -103,18 +336,76 @@ export async function craftSpareArmor(bot, mcData, reserve = 3) {
     const r = await ensureCraft(bot, mcData, name, 1).catch(() => ({ ok: false }));
     if (r?.ok) made += 1;
   }
+  // the station rides back in the bag — an armor table left standing is how
+  // the mine later runs out of carried tables (111652's topside table)
+  // run 170433: shed junk so the reclaim's drop lands in a free slot
+  await clearInventoryPressure(bot, mcData, null);
+  await pullTable(bot, mcData).catch(() => {});
   if (made) await equipAllArmor(bot);
   return made;
+}
+
+/**
+ * First ~15s after a spawn/reconnect (state._spawnedAt): a checkpoint
+ * respawn can land inside a solid block — the spawn at 122,-53,114
+ * suffocated twice before any step ran. A health drop inside the window
+ * digs the head cell, sidesteps to air over ground, and eats at hp<14.
+ * Samples health on every call; returns a step result only on real damage.
+ */
+export async function spawnUnstick(bot, mcData, state, log = () => {}) {
+  const hp = bot?.health ?? 20;
+  const last = bot?._spawnHp;
+  if (bot && typeof bot === "object") bot._spawnHp = hp;
+  const t = state?._spawnedAt || 0;
+  if (!t || Date.now() - t > 15000 || !bot?.entity?.position) return null;
+  if (last == null || hp >= last) return null; // seed, heal — no tick damage
+  act("spawnUnstick");
+  const feet = bot.entity.position.floored();
+  log?.(`[spawn] tick damage ${Math.round(last * 10) / 10}->${Math.round(hp * 10) / 10} @${feet.x},${feet.y},${feet.z} — unsticking`);
+  const NO_DIG = /gravel|sand|water|lava|fire|air|cave_air|void_air|bedrock/;
+  // the head cell is the suffocator — dig it only when it's a real block
+  // (gravel just refills the gap, fluids don't suffocate the same way)
+  const head = bot.blockAt(feet.offset(0, 1, 0));
+  if (head && head.boundingBox === "block" && !NO_DIG.test(head.name || "")) {
+    await digInReach(bot, head, 6000, state?.combat || null, 1).catch(() => null);
+  }
+  // sidestep to the nearest cell with air at y and y+1 over solid ground
+  const open = (b) => b && /^(air|cave_air|void_air)$/.test(b.name || "");
+  const safeFloor = (b) => b && b.boundingBox === "block" && !/lava|water|fire|magma/.test(b.name || "");
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const c = feet.offset(dx, 0, dz);
+    if (open(bot.blockAt(c)) && open(bot.blockAt(c.offset(0, 1, 0))) && safeFloor(bot.blockAt(c.offset(0, -1, 0)))) {
+      await executeAction(
+        bot,
+        { type: "goto", x: c.x + 0.5, y: c.y, z: c.z + 0.5, range: 0.5, timeoutMs: 5000 },
+        mcData
+      ).catch(() => ({}));
+      break;
+    }
+  }
+  // the suffocation graze under 14hp — a cooked bite before the next step
+  if ((bot.health ?? 20) < 14) {
+    const bite = bot.inventory?.items?.().find((i) =>
+      /^(cooked_|bread|baked_potato|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)
+    );
+    if (bite) {
+      await executeAction(bot, { type: "eat", item: bite.name, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
+    }
+  }
+  return { ok: true, phase: state?.phase, message: "spawn unstick" };
 }
 
 /**
  * Run one progression step. Returns { ok, phase, message, milestone? }
  */
 export async function progressionStep(bot, mcData, state, log = () => {}) {
+  act("progressionStep");
   if (!bot?.entity) return { ok: false, phase: "?", message: "no entity" };
   const phase = detectPhase(bot);
   state.phase = phase;
   state.steps = (state.steps || 0) + 1;
+  if (state.floodZone) bot._floodZone = state.floodZone;
+  if (state._floodZones) bot._floodZones = state._floodZones;
 
   // passive edge-scan: record whatever the scout can already see (surface
   // lava, ravines, exposed ore, village blocks, ruined-portal obsidian) so
@@ -130,6 +421,21 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
   }
 
   try {
+    // lava first — contact burns ~4hp/s, so the whole survival window is a
+    // few seconds. The tick reflex in clear-run holds swim controls between
+    // steps, but a step dispatching normal work (run_20261119_234527: mold
+    // defense kept executing while the bot burned at 140,-56,118) overrides
+    // those controls instantly. While in lava the only allowed work is the
+    // escape itself.
+    if (bot.entity.isInLava || bot.blockAt(bot.entity.position.floored())?.name === "lava") {
+      const esc = await lavaEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+      return { ok: esc.ok, phase, message: esc.ok ? "lava escape — out" : "still in lava" };
+    }
+    // checkpoint spawns can land inside a block — 122,-53,114 suffocated
+    // twice. First ~15s after spawn/reconnect: a hp drop digs the head
+    // cell, sidesteps to air over ground, eats a cooked bite under 14hp.
+    const spawnFix = await spawnUnstick(bot, mcData, state, log).catch(() => null);
+    if (spawnFix?.ok) return spawnFix;
     // drowning first — nothing else matters while the air bar empties:
     // progression steps keep running (strip spins, flee paths) as the bot
     // stands underwater. Swim for air before any phase logic. Deep water
@@ -143,29 +449,51 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
       const wetCell = (b) => /water|bubble_column|kelp|seagrass/.test(String(b?.name || ""));
       if (!bot.entity.vehicle && (wetCell(headW) || wetCell(underW))) {
         const wasDeep = bot.entity.position.y < 48;
-        const sw = await surfaceForAir(bot, mcData, log, state);
+        // run_20261119_145455: under a ceiling (y<55) the surface swim
+        // treads the flooded cave for minutes — carve a sealed wall pocket
+        // for air instead; open-sky water keeps surfaceForAir. Below y=50
+        // the surface swim is banned outright (104,-56,126): the dry-step /
+        // pocket / source-scoop ladder runs.
+        const sw =
+          bot.entity.position.y < 50
+            ? await underSwimEscape(bot, mcData, log, state).catch(() => ({ ok: false }))
+            : bot.entity.position.y < 55
+              ? await undergroundAirPocket(bot, mcData, log, state).catch(() => ({ ok: false }))
+              : await surfaceForAir(bot, mcData, log, state);
         // head above water but still treading an open lake = the next wander
         // step just steers around the water until a drowned arrives. Route to
         // a dry shore cell while the air is full — the drowned@(-18,62,31)
         // kill came from exactly this resurface-then-wander cycle
-        if (sw.ok) {
-          // every next goal step (wood prereq, food hunt) re-entered the same
-          // lake: "surfaced for air" alternated 8x in 30s and the old cycle
-          // ended in a drowning. Third surfacing inside 2min = a water region —
-          // spend a real swim budget for shore and mark the basin
-          const nowW = Date.now();
-          state.wetSurf = (state.wetSurf || []).filter((t) => nowW - t < 120000);
-          state.wetSurf.push(nowW);
-          const f2 = bot.entity.position.floored();
-          if (state.wetSurf.length >= 3) {
-            state.wetSurf = [];
-            state.floodZone = { x: f2.x, z: f2.z, r: 60 };
-            log?.("[water] repeated surfacing — swimming for real shore, basin marked");
-            const landed = await swimToLand(bot, mcData, log, 45000, state).catch(() => false);
-            if (landed) return { ok: true, phase, message: "water region — swam to land" };
-          } else if (wetCell(bot.blockAt(f2.offset(0, -1, 0)))) {
-            await swimToLand(bot, mcData, log, 10000, state).catch(() => {});
-          }
+        const nowW = Date.now();
+        state.wetSurf = (state.wetSurf || []).filter((t) => nowW - t < 120000);
+        state.wetSurf.push(nowW);
+        const f2 = bot.entity.position.floored();
+        // A flooded stair used to spend the whole 100s step rising in place,
+        // throw on the watchdog, and never mark the basin — so the next step
+        // dug the same lake again. Two touches, or a failed rise, is enough.
+        if (state.wetSurf.length >= 2 || !sw.ok) {
+          state.wetSurf = [];
+          state.floodZone = { x: f2.x, y: f2.y, z: f2.z, r: 64 };
+          bot._floodZone = state.floodZone;
+          // below y=50 shoreOrPocket runs the underground ladder (dry step /
+          // wall pocket / source scoop) — the surface shore swim never runs
+          // down there and the log must say which path actually went
+          const deepSwim = (bot.entity?.position?.y ?? 99) < 50;
+          log?.(
+            deepSwim
+              ? "[water] flooded column — underground escape, basin marked"
+              : "[water] flooded column — swimming for shore, basin marked"
+          );
+          // 145455: underground the only "shore" is a sealed wall pocket
+          const landed = await shoreOrPocket(bot, mcData, log, 20000, state);
+          if (landed)
+            return {
+              ok: true,
+              phase,
+              message: deepSwim ? "water region — dry footing underground" : "water region — swam to land",
+            };
+        } else if (sw.ok && wetCell(bot.blockAt(f2.offset(0, -1, 0)))) {
+          await shoreOrPocket(bot, mcData, log, 10000, state);
         }
         if (sw.ok && wasDeep) {
           // a flooded aquifer just refills the same column — hop laterally so
@@ -194,11 +522,18 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
             // swim hard for land and mark the basin so descends and
             // relocations stop probing columns into it
             const fz = bot.entity.position.floored();
-            state.floodZone = { x: fz.x, z: fz.z, r: 60 };
-            const landed = await swimToLand(bot, mcData, log, 20000, state).catch(() => false);
+            state.floodZone = { x: fz.x, y: fz.y, z: fz.z, r: 60 };
+            bot._floodZone = state.floodZone;
+            const landed = await shoreOrPocket(bot, mcData, log, 20000, state);
             if (landed && bot.entity.position.y > 48) {
               state.submergedFails = 0;
-              return { ok: true, phase, message: "flood basin — swam to land" };
+              // the 48-50 band still ran the underground ladder, not the shore
+              // swim — keep the report honest about which escape landed
+              return {
+                ok: true,
+                phase,
+                message: (bot.entity?.position?.y ?? 99) < 50 ? "flood basin — underground dry out" : "flood basin — swam to land",
+              };
             }
             // "Land" at y=31 was still the flooded cave. A zombie finished
             // the bot there. Dig up toward daylight instead of another lap.
@@ -216,19 +551,74 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
         }
         return { ok: true, phase, message: sw.ok ? "surfaced for air" : "still submerged" };
       }
+      // dry footing — the consecutive swim-stall count is per-episode, so a
+      // bot that walked out (or never fell in) starts the next dip at zero
+      else state._swimStalls = 0;
     }
-    if ((bot.health ?? 20) < 12 && (bot.food ?? 20) < 18) {
+    // Per-step bag sweep at the shared entry — every phase dispatch below
+    // passes this point. Junk fills the pocket between table calls (run
+    // 212701 ended 34/36: nine cobble stacks, four granite, three swords);
+    // under 8 open slots the smelt's ingots and craft outputs have nowhere
+    // to land. Cheap no-op while slots are healthy, and sitting at the step
+    // boundary it can never fire inside a container/craft loop.
+    if (freeSlots(bot) < 8) await clearInventoryPressure(bot, mcData, log, 8);
+    // Empty bar and no tool in daylight: punch a tree or take hay, berries,
+    // an apple. Staying in the hole does not heal, and a death respawns full.
+    if (starvedDay(bot)) {
+      return starvedDayWork(bot, mcData, log);
+    }
+    // 0.23 HP and an empty bar cannot trek for logs. One passive in 40 m,
+    // or one short dry step. A hostile inside 10 m aborts so the grave
+    // can close again. Night never reaches this: the governor is still holding.
+    if (!state?._skipScratch && (bot.health ?? 20) <= 6 && (bot.food ?? 20) <= 0 && foodNutrition(bot.inventory.items()) <= 0) {
+      const todNow = bot.time?.timeOfDay ?? 0;
+      const nightNow = todNow >= 12541 && todNow <= 23458;
+      if (!nightNow) {
+        const scratch = await scratchForFood(bot, mcData, log, state).catch((err) => ({
+          ok: false,
+          message: err?.message || String(err),
+        }));
+        // already_surface falls through — the day-cycle food paths below
+        // (eat / hunt / portalPrep errand / the phase's own escape) are the
+        // surface gather; returning here re-entered the same stuck scratch
+        // every tick (173943's shift-stuck spin)
+        if (scratch?.reason !== "already_surface") {
+          return { ok: !!scratch?.ok, phase, message: scratch?.message || "scratch" };
+        }
+      }
+    }
+    // A meal in the bag is worth eating. An empty bag must not start the
+    // 34s cow/pig chase: that stand, at 8 HP with the pack already close,
+    // is the death at -78,67,-227. The iron gate hunts briefly, then leaves.
+    const carriedMeal = foodNutrition(bot.inventory.items()) > 0;
+    if ((bot.health ?? 20) < 18 && (bot.food ?? 20) < 20 && carriedMeal) {
       const hasFood = bot.inventory.items().some((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name));
-      if (hasFood) {
+      // ensureFed no-ops at food>14 even wounded — returning "healing"
+      // every step then pinned the bot in place until STALL (run
+      // 103620: 50+ healing steps, nothing eaten, at -55 with a meal
+      // it refused). Two misses mean the eater declines: fall through
+      // and let real work run; a bite resets the counter.
+      if (hasFood && (state?._healMissN || 0) < 2) {
+        const before = bot.food ?? 0;
         await ensureFed(bot, mcData, log, state).catch(() => {});
-        return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}` };
+        const ate = (bot.food ?? 0) > before;
+        if (state) state._healMissN = ate ? 0 : (state._healMissN || 0) + 1;
+        return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${ate ? "" : " nothing eaten"}` };
       }
     }
     // A stone stair at food 3 is the starve-while-mining death. Eat or hunt
     // before the next dig; the iron descent already banks food, stone did not.
     // A miss must not lock the step: with no chicken in range this returned
     // "eat first food=6" every 2s and the iron roam never started.
-    if ((bot.food ?? 20) <= 6) {
+    // diamond joins the iron exemption: phaseDiamond runs its own depth-
+    // aware hunger escape (climb while food remains) — letting the generic
+    // gate hold the step until hp<=10 starved two restored runs mid-climb
+    // because each 40s ensureFed miss burned the starvation buffer first.
+    // food<=14 is the eat line — waiting for ~3 meant mining to the edge of
+    // the starvation buffer before the first bite (run 212701 ate at food=3
+    // twice and rode back down with food_bank=0). ensureFed's own early-out
+    // (>14 unwounded) keeps a quick no-op cheap when the bag is empty.
+    if ((bot.food ?? 20) <= 14 && !((phase === "iron" || phase === "diamond") && foodNutrition(bot.inventory.items()) <= 0) && (bot.health ?? 20) > 10) {
       const missAge = Date.now() - (state?._eatMissAt || 0);
       const desperate = (bot.food ?? 20) <= 4;
       const yNow = bot.entity?.position.y ?? 0;
@@ -244,7 +634,10 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
         const before = bot.food ?? 0;
         await ensureFed(bot, mcData, log, state).catch(() => {});
         const after = bot.food ?? 0;
-        if (after > before || after > 6) {
+        // "eat first" only when the bar actually moved or is back above the
+        // gate line — a miss at food 7-14 must fall through to "nothing in
+        // reach" and let the phase continue, not return early every step
+        if (after > before || after > 14) {
           if (state) state._eatMissAt = 0;
           return { ok: true, phase, message: `eat first food=${after}` };
         }
@@ -278,7 +671,81 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
       // A pick already mines cobble. Holding the phase for 4 logs sent this
       // run into a cave (shot by a skeleton at y=45) instead of the surface stone.
       const woodOk = hasPickaxe(bot) && (sticks >= 2 || logs + planks >= 1);
-      if (!woodOk && logs + planks < 4) {
+      // …but never let the wood run preempt a kit that finishes without
+      // wood. Run 192720: pick+sword+17 cobble+table sat UNDERGROUND while
+      // this check sent it stairwayUp-hunting logs for 213s — SPLIT_1 died
+      // holding everything but the furnace it could have crafted in 5s.
+      // Furnace = 8 cobble at a held table; cobble top-ups are pick work.
+      const blade = hasAny(bot, [
+        "stone_sword", "stone_axe", "iron_sword", "iron_axe",
+        "diamond_sword", "diamond_axe", "netherite_sword", "netherite_axe",
+      ]);
+      const cobbleHeld = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
+      const stoneKitFinishable =
+        phase === "stone" &&
+        hasPickaxe(bot) &&
+        blade &&
+        hasAny(bot, ["crafting_table"]) &&
+        (countItem(bot, "furnace") >= 1 || cobbleHeld >= 8);
+      // …and the same for an iron kit that still progresses without wood:
+      // the bucket is 3 ingots at a held table and the smelt is ore +
+      // furnace + fuel — neither cuts sticks. Run 165448 @40:24 sat
+      // underground on ingot x3, raw x4, coal x34, furnace, table x2 with
+      // zero logs/planks/sticks and this gate sent it climbing for wood
+      // one craft short of SPLIT_3.
+      const ironKitFinishable = phase === "iron" && ironWoodFreeProgress(bot, state);
+      // run 212701 (S3 cross-dep): the in-phase flint/casting gates sit
+      // ABOVE their own wood checks but BELOW this dispatcher one — the
+      // lighter is a 2x2 craft needing no sticks and the lava-mold kit
+      // casts wood-free, so never preempt them for logs (their own gates
+      // inside pace retries, this just lets the phase run)
+      const flintReady =
+        countItem(bot, "iron_ingot") >= 1 &&
+        countItem(bot, "flint") >= 1 &&
+        countItem(bot, "flint_and_steel") < 1;
+      const castablePortal =
+        ["iron", "diamond"].includes(phase) &&
+        hasAny(bot, ["bucket", "water_bucket", "lava_bucket"]) &&
+        (countItem(bot, "flint_and_steel") >= 1 || countItem(bot, "fire_charge") >= 1) &&
+        hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+      if (!woodOk && logs + planks < 4 && !stoneKitFinishable && !ironKitFinishable && !flintReady && !castablePortal) {
+        // run 212701: phase=diamond log:0 climbed 11→48 for ~7min, then the
+        // night governor sealed it and the hold's own descent dragged it
+        // back to y=14 — the yo-yo spent the whole trip for zero logs. The
+        // flag marks the surface errand so burrowForNight runs its legs for
+        // an ARMED bot (shield+iron pick+blade) instead of sealing mid-shaft;
+        // cleared below when the gate passes, and by the seal path itself.
+        if (state) state._surfaceErrand = { kind: "wood", t: Date.now() };
+        // underground first: punchNearbyLogs only sidesteps ("seeking
+        // diggable column") inside a sealed mine and burns the whole step
+        // budget without rising — climb the shaft before anything else
+        try {
+          const feetU = bot.entity.position.floored();
+          // push to sky (191542): at y>=48 "underground" is a cap still
+          // over the column, not the feet's light — a leaky skylight read
+          // here skipped the climb and handed the shaft to the walk below
+          if ((bot.blockAt(feetU)?.skyLight ?? 15) < 4 || (bot.entity.position.y >= 48 && !errandSkyOpen(bot))) {
+            const yb = bot.entity.position.y;
+            await errandClimbToSurface(bot, mcData, 40, log);
+            const gained = bot.entity.position.y > yb;
+            // already above the lift's ceiling: a false "underground" read
+            // here (hill/canopy within the 15-block scan) looped the climb
+            // forever — fall through to the punch path instead
+            if (!gained && yb >= 56) {
+              /* fall through */
+            } else {
+              return {
+                ok: gained,
+                phase,
+                message: gained
+                  ? `wood prereq: climbing for logs @y=${Math.floor(bot.entity.position.y)}`
+                  : "wood prereq: climb blocked underground",
+              };
+            }
+          }
+        } catch {
+          /* skyLight read failed — run the normal punch path */
+        }
         const y0 = bot.entity.position.y;
         const rr = await punchNearbyLogs(bot, mcData, 4, state);
         if (bot.entity && y0 - bot.entity.position.y > 8) {
@@ -286,6 +753,38 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
           return { ok: true, phase, message: "wood prereq: climbed out of cave" };
         }
         if (!rr.ok) {
+          // underground: a log up on the surface sits inside the 48m scan,
+          // and the doomed goto then runs pathfinder-timeout forever (the
+          // y=17 wood-prereq loop). Climb the shaft we dug until real sky
+          // before walking any log target.
+          const feet0 = bot.entity.position.floored();
+          try {
+            if ((bot.blockAt(feet0)?.skyLight ?? 15) < 4 || (bot.entity.position.y >= 48 && !errandSkyOpen(bot))) {
+              const yb = bot.entity.position.y;
+              // a 1x1 shaft rises ~4x faster than a staircase — try it first,
+              // stairwayUp handles hazard columns the shaft sidesteps forever;
+              // pillarShaftUp (inside errandClimbToSurface) outruns both when
+              // the bag can pay for the column
+              await errandClimbToSurface(bot, mcData, 40, log);
+              const gained = bot.entity.position.y > yb;
+              // same ceiling loop as the gate above — at surface height a
+              // zero-gain climb means the "underground" read was a cap a
+              // few blocks up, so walk the log targets from here
+              if (!gained && yb >= 56) {
+                /* fall through */
+              } else {
+                return {
+                  ok: gained,
+                  phase,
+                  message: gained
+                    ? `wood prereq: climbing for logs @y=${Math.floor(bot.entity.position.y)}`
+                    : "wood prereq: climb blocked underground",
+                };
+              }
+            }
+          } catch {
+            /* skyLight read failed — fall through to the walk */
+          }
           // tree visible but unreachable (cliff/lava spawn) — walk toward the
           // nearest log so the next attempt searches a different space.
           // Never toward one inside the death ring — that pull is how the
@@ -311,15 +810,15 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
             const p0 = bot.entity.position.floored();
             const underground = (() => {
               try {
-                return (bot.blockAt(p0)?.skyLight ?? 15) < 4;
+                return (bot.blockAt(p0)?.skyLight ?? 15) < 4 || (bot.entity.position.y >= 48 && !errandSkyOpen(bot));
               } catch {
                 return false;
               }
             })();
             if (underground) {
-              // the pathfinder can't leave a sealed cave — staircase up
+              // the pathfinder can't leave a sealed cave — shaft/stair up
               // through rock until sky, then walk the log sites
-              await stairwayUp(bot, mcData, 14, log);
+              await errandClimbToSurface(bot, mcData, 14, log);
             }
             // every remembered site filtered out (flood basin, death ring) =
             // the bot stood in a treeless field forever; walk to new ground
@@ -327,12 +826,122 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
             if (!went) await wander(bot, mcData, 56).catch(() => {});
           }
         }
+        // Surfaced for wood with an empty food bank — bank some meat before
+        // the descent instead of riding back down hungry (run 212701 climbed
+        // past surface animals for these logs and ended food_bank=0). Strictly
+        // bounded: ~2 kills on prey within 20m, 8s chases, daylight only, and
+        // a 60s cooldown so a herd-less field never holds the step. A failed
+        // hunt must not block the return — the wood result below still stands.
+        try {
+          const feetS = bot.entity.position.floored();
+          const onSurface = (bot.blockAt(feetS)?.skyLight ?? 15) >= 4 || (bot.entity.position.y ?? 0) >= 60;
+          const daylight = (bot.time?.timeOfDay ?? 0) < 12541;
+          const huntDue = Date.now() - (state?._woodHuntAt || 0) > 60000;
+          if (onSurface && daylight && huntDue && foodNutrition(bot.inventory.items()) <= 0) {
+            if (state) state._woodHuntAt = Date.now();
+            log?.("[food] wood run — empty food bank, hunting the herd before descent");
+            for (let k = 0; k < 2; k++) {
+              const meS = bot.entity.position;
+              const preyNow = Object.values(bot.entities || {})
+                .filter((e) => e && e !== bot.entity && e.position && e.isValid !== false)
+                .filter((e) => /^(cow|pig|sheep|chicken)$/.test(String(e.name || "")))
+                .map((e) => ({ e, d: e.position.distanceTo(meS) }))
+                .filter((c) => Number.isFinite(c.d) && c.d <= 20)
+                .sort((a, b) => a.d - b.d)[0]?.e;
+              if (!preyNow) break;
+              // huntPassive equips the best carried weapon itself, chases,
+              // swings charged hits, and sweeps the drops
+              const hr = await huntPassive(
+                bot,
+                { name: preyNow.name, maxDurationMs: 8000, maxDistance: 16 },
+                mcData,
+                log
+              ).catch(() => ({ ok: false }));
+              if (!hr?.ok) break;
+            }
+            // Cook the raw drop while a furnace is already to hand — a carried
+            // one is deployed and reclaimed, a standing one is used in place.
+            // No furnace/fuel keeps the raw meat — it still banks later.
+            const rawMeat = bot.inventory
+              .items()
+              .find((i) => /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i.name));
+            const huntFuel = rawMeat ? ironFuelPick(bot.inventory.items(), fuelReserveFloor()) : null;
+            const furnaceNear = rawMeat
+              ? bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 24 })
+              : null;
+            if (rawMeat && huntFuel && (furnaceNear || bot.inventory.items().some((i) => i.name === "furnace"))) {
+              let placedPos = null;
+              try {
+                if (!furnaceNear) placedPos = await placeFurnaceNear(bot, mcData, log);
+                const sm = await executeAction(
+                  bot,
+                  { type: "smelt", item: rawMeat.name, fuel: huntFuel.name, count: Math.min(rawMeat.count, 2), timeoutMs: 28000 },
+                  mcData
+                ).catch(() => ({ ok: false }));
+                if (sm?.ok) log?.(`[food] cooked ${rawMeat.name} (wood-run hunt)`);
+              } finally {
+                if (placedPos) await reclaimFurnace(bot, mcData, log, placedPos);
+              }
+            }
+          }
+        } catch {
+          /* hunt is best-effort — the wood result below still stands */
+        }
         return {
           ok: rr.ok,
           phase,
-          message: rr.ok ? "wood prereq" : `wood prereq: ${rr.message || "no logs"}`,
+          message: `wood prereq: ${rr.message || (rr.ok ? "done" : "no logs")}`,
         };
+      } else if (state?._surfaceErrand?.kind === "wood") {
+        // the gate passing means the errand paid out — logs aboard, or a
+        // wood-free kit took over. The seal exemption ends here; the next
+        // burrow call is allowed to do its night job again.
+        state._surfaceErrand = null;
       }
+    }
+    // Wet-goal flood: inside a drowned basin every goto steers dry and gets
+    // vetoed, and the bot orbits the same cell until STALL_DETECTED (run
+    // 052920: 184 rejects, 466s burned, maxD 10.4m). >15 in 30s means the
+    // veto IS the wall — march for high dry ground, then let normal logic
+    // resume next tick. The window is sampled every step so a phase change
+    // can't burst-fire on stale rejects. Mine-phase + near-surface only,
+    // and never while a water job legitimately has the bot wet (mold cast,
+    // swim-to-shore).
+    const wetN = wetRejects30s(state);
+    if (wetN > 15 && ["iron", "diamond", "food_armor"].includes(phase) && bot.entity.position.y > 45) {
+      const waterWork = state._lavaMold || /swim|surfaceForAir|mold|Scoop|bucket/i.test(String(getAct() || ""));
+      if (!waterWork) {
+        log?.(`[relocate] dry ground march — ${wetN} wet goals rejected`);
+        const dry = await relocateDryHighGround(bot, mcData, state, log);
+        return { ok: true, phase, message: `relocate dry ground (${wetN} wet rejects${dry ? ", dry" : ", still wet"})` };
+      }
+    }
+    // Ingot-reserve top-up: phases past "iron" have no smelt flow of their
+    // own, so raw ore could ride the bag unsmelted for the rest of the run
+    // (060849 carried raw_iron x8 + coal + furnace all day and ended
+    // iron_ingot x1 — a broken pick would have stayed broken). When the
+    // reserve is due and nothing else queued the step, pay one bounded
+    // batch at the current spot; phaseIron's own smelt stays the primary
+    // cook, so "iron" skips this gate entirely.
+    if (phase !== "iron" && ironReserveDue(bot) && Date.now() - (state?._ironReserveAt || 0) > 60000) {
+      if (state) state._ironReserveAt = Date.now();
+      const cooked = await ironReserveSmelt(bot, mcData, log).catch(() => null);
+      if (cooked != null) {
+        return { ok: cooked > 0, phase, message: `iron reserve top-up +${cooked} ingot` };
+      }
+    }
+    // run 173943's spare-iron pass — an ingot float the phase plans never
+    // claimed (x4 ingots + x4 raw rode the whole run: stone blade, armor
+    // 0, one lone bucket). The second bucket pairs water+empty for the
+    // cast's lava leg, then surface-side gear spends what's left. Geared
+    // overworld phases only; inside "iron" the primary kit (shield ->
+    // bucket -> pick) still holds the ingots until ironKitDone.
+    if (
+      ["diamond", "food_armor", "portal"].includes(phase) ||
+      (phase === "iron" && ironKitDone(bot))
+    ) {
+      const spare = await ironSpareCrafts(bot, mcData, state, log).catch(() => null);
+      if (spare) return { ok: spare.ok, phase, message: spare.message, milestone: spare.milestone };
     }
     switch (phase) {
       case "wood":
@@ -398,7 +1007,20 @@ function plankNameFromLog(logName) {
 }
 
 function hasPickaxe(bot) {
-  return bot.inventory.items().some((i) => /_pickaxe$/.test(i.name) || i.name.includes("pickaxe"));
+  return inventoryItems(bot).some((i) => /_pickaxe$/.test(i.name) || i.name.includes("pickaxe"));
+}
+
+// "Underground" for stock-reserve purposes: no sky over the feet block.
+// The last 4 sticks there are the iron kit's (pick 2 + sword/spare) —
+// torch and spare-pick crafts may only burn the surplus above them
+// (165448's stick-0 wedge: one bucket craft short, nothing left to cut).
+function underground(bot) {
+  try {
+    const feet = bot.entity?.position?.floored();
+    return !!feet && (bot.blockAt(feet)?.skyLight ?? 15) < 4;
+  } catch {
+    return false;
+  }
 }
 
 // a wooden pickaxe (59 uses) dies a few levels into a real descent and
@@ -407,18 +1029,447 @@ function hasPickaxe(bot) {
 // stone-tier+ pick (132+ uses) survives a staircase to iron, OR a carried
 // recraft kit (crafting_table + cobble + stick-source) that can lay a table
 // and rebuild one on the spot when the held pick breaks.
-function hasDurablePick(bot) {
-  return bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name));
+export function hasDurablePick(bot) {
+  // a 1-durability sliver is NOT durable: the y=15 hold mined with a
+  // 130/131 stone pick that snapped mid-shaft, and with zero wood aboard
+  // there was nothing left to dig with — hold=pick softlock (111101 STALL).
+  // ~24 uses is the honest floor for "survives a real descent leg".
+  return inventoryItems(bot).some(
+    (i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name) && (i.durabilityUsed == null || i.durabilityUsed < 108)
+  );
 }
-function canRecraftPickHere(bot) {
-  const items = bot.inventory.items();
-  const table = items.some((i) => i.name === "crafting_table");
+export function canRecraftPickHere(bot) {
+  const items = inventoryItems(bot);
+  // table counts when carried, standing within reach, OR craftable from a
+  // log (ensureTable lays one on the spot) — the 111101 loop had the cobble
+  // and nothing else because the table check demanded the item in the bag
+  const table =
+    items.some((i) => i.name === "crafting_table") ||
+    !!bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 10 }) ||
+    items.some((i) => WOOD_SRC.test(i.name) || /_planks$/.test(i.name));
   const cobble = items.some((i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name) && i.count >= 3);
   const stickSource =
     items.some((i) => i.name === "stick" && i.count >= 2) ||
     items.some((i) => /_planks$/.test(i.name) && i.count >= 2) ||
     items.some((i) => WOOD_SRC.test(i.name));
-  return table && cobble && stickSource;
+  // the iron pick counts too — smelted ingots + handles are a pick path
+  // (the x8-ingot pickless night-hold parked on hold=kit needlessly)
+  const iron = items.some((i) => i.name === "iron_ingot" && i.count >= 3);
+  return table && stickSource && (cobble || iron);
+}
+
+// Plain stone eats picks — and the STONE pick is the cheap tool for it.
+// run_20261119_132437: fastDropShaft dug y=70→38 on the only iron_pickaxe
+// until the durable-pick gate benched it mid-descent. Called per iteration
+// of the dig loops (stairDown/stripMine/stairwayUp/fastDropShaft): a worn
+// stone pick (used>105 of 131) with cobble+sticks aboard buys a spare
+// BEFORE it snaps; when none is aboard at all the same materials make the
+// first one so host-rock digs stay off the iron pick. The iron pick is the
+// diamond/obsidian tool — recraft a spare only when it is genuinely worn
+// (used>210 of 250) and 3 ingots ride the bag.
+async function sparePickCheck(bot, mcData, log, tag) {
+  try {
+    const items = inventoryItems(bot);
+    // With logs aboard, two sticks rebuild. The floor of 6 only applies
+    // when the bag has no wood: those sticks are the diamond-pick handles.
+    // run 135123 carried 3 sticks + 8 logs and never made a third stone
+    // pick, so the iron one dug the deepslate shaft and snapped.
+    const woodHeld = countItem(bot, (i) => WOOD_SRC.test(i.name) || /_planks$/.test(i.name));
+    const stickFloor = underground(bot) && woodHeld < 1 ? 6 : 2;
+    const cobble = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
+    const stones = items.filter((i) => i.name === "stone_pickaxe");
+    const wornStone = stones.length > 0 && stones.every((i) => (i.durabilityUsed ?? 0) > 105);
+    // A dead pair underground must be replaced too. The old y>0 gate left
+    // the iron pick as the only deepslate tool once both stone ones snapped.
+    const needStone = (wornStone || stones.length === 0) && stones.length < 2 && cobble >= 3;
+    if (needStone && countItem(bot, "stick") < stickFloor && woodHeld >= 1) {
+      await ensureSticks(bot, mcData, Math.max(4, stickFloor)).catch(() => {});
+    }
+    if (needStone && countItem(bot, "stick") >= stickFloor) {
+      const r = await ensureToolCraft(bot, mcData, "stone_pickaxe", 2).catch(() => null);
+      if (r?.ok) log?.(`[${tag}] spare stone_pickaxe — soft stone stays off the iron pick`);
+    }
+    const irons = inventoryItems(bot).filter((i) => i.name === "iron_pickaxe");
+    const wornIron = irons.length > 0 && irons.every((i) => (i.durabilityUsed ?? 0) > 210);
+    if (wornIron && irons.length < 2 && countItem(bot, "iron_ingot") >= 3) {
+      if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+      if (countItem(bot, "stick") >= 2) {
+        const r = await ensureToolCraft(bot, mcData, "iron_pickaxe", 2).catch(() => null);
+        if (r?.ok) log?.(`[${tag}] spare iron_pickaxe — the working one is worn`);
+      }
+    }
+  } catch {
+    /* spare-pick checks are best-effort */
+  }
+}
+
+// SPLIT_3 exit permit: shield + iron-tier pick + a carried bucket. While
+// this is false a committed underground hold keeps mining through dawn —
+// surfacing empty-handed is the 170641/173047/175639 stairwayUp bug.
+export function ironKitDone(bot) {
+  const items = inventoryItems(bot);
+  return (
+    items.some((i) => i.name === "shield") &&
+    items.some((i) => /^(iron|diamond|netherite)_pickaxe$/.test(i.name)) &&
+    items.some((i) => /^(bucket|water_bucket|lava_bucket|milk_bucket)$/.test(i.name))
+  );
+}
+
+// The descent gate wants a smelting kit, not necessarily the furnace item
+// already in the bag: a checkpoint saved while the furnace stood deployed at
+// the smelt site restores a bot holding everything but it (175639's bag had
+// cobble x107, furnace 0). A bot that can lay a table and craft one on the
+// spot — 8 cobble-family blocks plus a table, a nearby table, or a log's
+// worth of planks to build one — satisfies the gate just as well.
+function hasFurnaceItem(bot) {
+  return inventoryItems(bot).some((i) => i.name === "furnace");
+}
+export function furnaceKitReady(bot) {
+  if (hasFurnaceItem(bot)) return true;
+  if (bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 10 })) return true;
+  const cobble = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
+  // sealed inside solid rock with a working pick, the 8 cobble is one dig
+  // away — gating on the counted stack parked a full-kit night (hold=kit
+  // at 10:13 with pick+sword+table and 5 cobble in the bag)
+  if (cobble < 8) {
+    try {
+      const feet = bot.entity?.position?.floored();
+      const underground = feet && (bot.blockAt(feet)?.skyLight ?? 15) < 4;
+      if (!(underground && hasDurablePick(bot))) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (hasAny(bot, ["crafting_table"])) return true;
+  if (bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 10 })) return true;
+  return countItem(bot, CRAFTABLE_LOG) >= 1 || countItem(bot, (i) => i.name.includes("planks")) >= 4;
+}
+
+// "Real queue" for every hold-side fire — raw food is always worth a
+// cook; raw ore only while the bot can still eat. At bar 0 with an empty
+// food bank, iron it cannot eat is churn the stall watchdog reads as
+// progress (run_20261117_062111: 412s of burrowSmelt+smelt sealed at
+// y=-41, hp=1, food=0). Furnace and fuel checks stay with the callers.
+function smeltQueueReal(bot, items = null) {
+  const inv = items || bot.inventory.items();
+  if (inv.some((i) => SAFE_RAW.test(i.name) || /^(chicken|potato)$/.test(i.name))) return true;
+  // run 170433/183438: copper burns coal + furnace time for a junk ingot —
+  // raw_copper and every copper_ore variant are out of the real queue
+  if (!inv.some((i) => /^(raw_iron|raw_gold|.*_ore)$/.test(i.name) && !/copper/.test(i.name))) return false;
+  return (bot.food ?? 20) > 0 || foodNutrition(inv) > 0;
+}
+
+// Smelt interrupt for the underground mining loops — asked every iteration
+// of the seal hold, the corridor hold, stairDown and stripMine. Run 092610
+// held the night strip 37min on raw_iron x26 + coal x57: nothing inside the
+// loop ever yielded to the cook, and the first ingot only smelted 35s after
+// SPLIT_3_TIMEOUT killed the hold. true = break out NOW so the dispatcher's
+// next step runs phaseIron's smelt→craft; mining resumes after the cook.
+// Two triggers:
+//   early — iron aboard (ore/raw/ingot), no shield yet, and the whole cook
+//     path riding in the bag: a carried furnace, one standing in reach, or
+//     8 cobble to craft one; fuel past the rebuild reserve (ironFuelPick);
+//     and the shield's 6 same-kind planks held or waiting inside carried
+//     logs. The first vein then lands the shield within the minute.
+//   batch — 7+ total iron (SPLIT_3's smelt queue: shield 1 + bucket 3 +
+//     pick 3), or 3+ once the shield is already owned — cook immediately,
+//     no matter how good the strip is.
+// ironKitDone stays the mine's exit gate — this is a yield, not a release.
+export function smeltNow(bot, state = null) {
+  const items = inventoryItems(bot);
+  // starved-broke (bar + food bank both empty): an ore cook the bot cannot
+  // eat is churn the holds read as progress, not survival — no yield
+  if (!smeltQueueReal(bot, items)) return false;
+  const c = (n) => items.reduce((s, i) => s + (i.name === n ? i.count || 0 : 0), 0);
+  const raw = c("raw_iron") + c("iron_ore") + c("deepslate_iron_ore");
+  const total = raw + c("iron_ingot");
+  if (total < 1) return false;
+  const shielded = items.some((i) => i.name === "shield");
+  let fire = total >= (shielded ? 3 : 7);
+  if (!fire && !shielded) {
+    let standing = false;
+    try {
+      standing = !!bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 10 });
+    } catch {
+      /* furnace scan is best-effort */
+    }
+    const cookPath =
+      items.some((i) => i.name === "furnace") ||
+      standing ||
+      c("cobblestone") + c("cobbled_deepslate") + c("blackstone") >= 8;
+    if (cookPath && ironFuelPick(items, fuelReserveFloor(ironWoodReserve(itemsToMap(items))))) {
+      // the shield shape wants 6 of ONE plank kind — same-name stacks only;
+      // a carried log stands in for the 4 planks it splits into
+      const byPlank = {};
+      for (const i of items) {
+        if (/_planks$/.test(i.name)) byPlank[i.name] = (byPlank[i.name] || 0) + i.count;
+        else if (CRAFTABLE_LOG(i)) {
+          const pn = plankNameFromLog(i.name);
+          byPlank[pn] = (byPlank[pn] || 0) + i.count * 4;
+        }
+      }
+      fire = Object.values(byPlank).some((n) => n >= 6);
+    }
+  }
+  if (!fire) return false;
+  // a yield whose cook bounced (furnace never placed, fuel run failed) must
+  // not refire every step and starve the mine — hold off ~5min unless the
+  // raw count moved (the batch cooked, or another vein came in)
+  const host = state || bot;
+  if (host) {
+    if (host._smeltYieldAt && raw === host._smeltYieldRaw && Date.now() - host._smeltYieldAt < 300000) return false;
+    host._smeltYieldAt = Date.now();
+    host._smeltYieldRaw = raw;
+  }
+  return true;
+}
+
+// Ingot-reserve top-up: the phase smelts only exist while their own craft
+// is queued, so a kit-complete bag can ride raw ore forever (run 060849
+// held raw_iron x8 + coal x6 + furnace x1 through the whole hold and ended
+// iron_ingot x1 — a broken pick would have stayed broken). The reserve
+// reads due while 3+ raw iron sits in the bag, the ingot float is under 4,
+// and fuel exists past the wood rebuild reserve — the same
+// ironFuelPick/fuelReserveFloor floor every other smelt honors.
+function ironReserveDue(bot) {
+  if (countItem(bot, "raw_iron") < 3) return false;
+  if (countItem(bot, "iron_ingot") >= 4) return false;
+  return !!ironFuelPick(bot.inventory.items(), fuelReserveFloor(ironWoodReserve(ironItemMap(bot))));
+}
+
+// One bounded top-up at the current spot: a standing furnace in reach, or
+// the carried one into placeFurnaceNear's wall niche, then the furnace
+// always comes home (reseal when the caller is a sealed pocket — the
+// burrowSmelt lifecycle). At most 2 batches inside ~60s so a hold's idle
+// beat can never swallow the wait or trip the stall watchdog. Returns
+// ingots cooked, or null when no session ran — callers pace retries so a
+// dead placement can't refire every beat.
+async function ironReserveSmelt(bot, mcData, log, { reseal = false } = {}) {
+  if (!ironReserveDue(bot)) return null;
+  let standing = null;
+  try {
+    standing = bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 12 }) || null;
+  } catch {
+    /* furnace scan is best-effort */
+  }
+  let fpos = null;
+  if (!standing && countItem(bot, "furnace") > 0) {
+    fpos = await placeFurnaceNear(bot, mcData, log).catch(() => null);
+  }
+  const at = fpos || standing?.position;
+  if (!at) return null;
+  const i0 = countItem(bot, "iron_ingot");
+  const t0 = Date.now();
+  try {
+    for (let b = 0; b < 2; b += 1) {
+      const left = 60000 - (Date.now() - t0);
+      if (left < 20000) break; // a batch wants ~11s/item + overhead
+      const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor(ironWoodReserve(ironItemMap(bot))));
+      const want = Math.min(4 - countItem(bot, "iron_ingot"), countItem(bot, "raw_iron"));
+      if (!fuel || want < 1) break;
+      const n = Math.min(want, Math.max(1, Math.floor(fuel.cap * fuel.count)));
+      // pin the batch to the block we manage — a nearer standing furnace
+      // would win the 32m name-search and the reclaim digs the wrong cell
+      const r = await executeAction(
+        bot,
+        {
+          type: "smelt",
+          input: "raw_iron",
+          output: "iron_ingot",
+          fuel: fuel.name,
+          count: n,
+          x: at.x,
+          y: at.y,
+          z: at.z,
+          timeoutMs: Math.min(n * 11000 + 20000, left),
+        },
+        mcData
+      ).catch(() => null);
+      if (!r?.ok) break;
+    }
+  } finally {
+    // same lifecycle rule as every smelt site — the reclaim runs on a
+    // cancelled batch too (a furnace left in the wall is gone for the run)
+    // run 170433: shed junk so the reclaim's drop lands in a free slot
+    await clearInventoryPressure(bot, mcData, log);
+    if (fpos) await reclaimFurnace(bot, mcData, log, fpos, { reseal });
+  }
+  const cooked = Math.max(0, countItem(bot, "iron_ingot") - i0);
+  log?.(`[iron] reserve top-up smelt +${cooked} (ingots=${countItem(bot, "iron_ingot")})`);
+  return cooked;
+}
+
+// Run 173943's spare-iron spends — an ingot float the phase plans never
+// claimed rode the whole run (iron_ingot x4 + raw_iron x4 all day, spider
+// fights on a stone blade at armor=0, one lone bucket). Two opportunistic
+// rules behind the primary kit (the dispatcher only calls this for the
+// geared overworld phases, or "iron" once ironKitDone holds):
+//   bucket — one bucket ferries water OR lava, never both. An asymmetric
+//     hold (1 dry + no water, or water aboard + no dry) buys the missing
+//     twin for 3 ingots so the bag ends carrying a water_bucket AND an
+//     empty bucket for the lava leg. water+lava is already a finished
+//     pair; two dry buckets already cover both dips.
+//   gear — on/near surface with stick-wood (2 sticks, or plank/log stock
+//     to cut them): iron_sword (2i+1s) -> iron_helmet (5i) ->
+//     iron_chestplate (8i), cheap piece first so a small float still
+//     lands something. Owned pieces never recraft — any real blade
+//     (iron_axe included) fills the sword slot and diamond/netherite
+//     armor outranks the iron copy — and the bucket rule runs first
+//     every call, so no gear spend can starve its 3 ingots.
+// Returns a step result when a craft ran, null when nothing was due; a
+// failed craft paces ~20s so a dead spot can't refire every step.
+async function ironSpareCrafts(bot, mcData, state, log) {
+  if (state && Date.now() < (state._spareCraftUntil || 0)) return null;
+  if ((bot.food ?? 20) <= 6) return null; // a starving bot's food gate wins
+  const ingots = () => countItem(bot, "iron_ingot");
+  // "bucket" substring-matches the filled variants too — the bare item
+  // dips water/lava and is the only one this rule counts (16361's note)
+  const eb = () => countItem(bot, (i) => i.name === "bucket");
+  const wb = () => countItem(bot, "water_bucket");
+  const lb = () => countItem(bot, "lava_bucket");
+  const bucketDue =
+    ingots() >= 3 &&
+    ((eb() === 1 && wb() === 0) || (wb() >= 1 && eb() === 0 && lb() === 0));
+  if (bucketDue) {
+    const r = await ensureCraft(bot, mcData, "bucket", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    if (r?.ok) {
+      log?.("[iron] craft spare bucket");
+      return { ok: true, message: "craft spare bucket", milestone: "IRON_BUCKET" };
+    }
+    if (state) state._spareCraftUntil = Date.now() + 20000;
+    return { ok: false, message: `spare bucket: ${r?.message || "craft failed"}` };
+  }
+  // gear pass — surface-side only: underground the last sticks are the
+  // pick's reserve and no logs grow down there. y>=55 is a short climb
+  // from daylight, so near-surface tunnels count too.
+  const surfaceish = !underground(bot) || (bot.entity?.position?.y ?? 0) >= 55;
+  if (!surfaceish) return null;
+  const woodAboard = countItem(bot, (i) => CRAFTABLE_LOG(i) || i.name.endsWith("_planks")) > 0;
+  if (countItem(bot, "stick") < 2 && !woodAboard) return null;
+  if (ingots() < 2) return null;
+  // a carried or worn piece never recrafts — inventoryItems folds the
+  // armor slots, and better-tier gear already aboard outranks the iron
+  // copy (an iron_axe or better blade counts as the sword — the stone
+  // blade is the thing being replaced, not duplicated)
+  const blade = hasAny(bot, [
+    "iron_sword", "iron_axe",
+    "diamond_sword", "diamond_axe",
+    "netherite_sword", "netherite_axe",
+  ]);
+  const want = [];
+  if (!blade && ingots() >= 2) want.push("iron_sword");
+  if (!hasAny(bot, ["iron_helmet", "diamond_helmet", "netherite_helmet"]) && ingots() >= 5) want.push("iron_helmet");
+  if (!hasAny(bot, ["iron_chestplate", "diamond_chestplate", "netherite_chestplate"]) && ingots() >= 8) want.push("iron_chestplate");
+  if (!want.length) return null;
+  const made = [];
+  try {
+    for (const piece of want) {
+      if (piece === "iron_sword") {
+        // the blade's only wood cost is 1 stick — top up when a log or
+        // planks can rebuy it, then spend. A stickless bag skips the
+        // sword but armor needs no sticks — the pass continues.
+        if (countItem(bot, "stick") < 1 && woodAboard) await ensureSticks(bot, mcData, 2).catch(() => {});
+        if (ingots() < 2 || countItem(bot, "stick") < 1) continue;
+      } else if (ingots() < (piece === "iron_helmet" ? 5 : 8)) {
+        break; // costs rise down the list — a shortfall ends the pass
+      }
+      const r = await ensureCraft(bot, mcData, piece, 1).catch(() => ({ ok: false }));
+      if (!r?.ok) break; // a failed craft ends the session — same table/spot
+      made.push(piece);
+      if (piece === "iron_sword") await equipBestWeapon(bot).catch(() => {});
+    }
+  } finally {
+    // same bench lifecycle as every table session — junk sheds so the
+    // reclaim's drop lands in a free slot, then the station rides home
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+  }
+  if (!made.length) {
+    if (state) state._spareCraftUntil = Date.now() + 20000;
+    return { ok: false, message: `spare gear: ${want.join("+")} craft failed` };
+  }
+  await equipAllArmor(bot).catch(() => {});
+  log?.(`[iron] spare gear: ${made.join(" -> ")}`);
+  return {
+    ok: true,
+    message: `spare gear ${made.join("+")}`,
+    milestone: made.includes("iron_sword") ? "IRON_GEAR" : "IRON_ARMOR",
+  };
+}
+
+// The night-descent wood kit — same floor as phaseIron's surface gate: at
+// y<=16 there are no trees, so every torch, stick and pick/table recraft a
+// mine cycle burns must ride down in the bag. Run 165448 seal-descended
+// with logs=2 and the whole night mine starved. 6 carried logs, or the
+// pre-split 16 planks + 8 sticks, counts as stocked.
+function nightWoodReady(bot) {
+  // Run 212701's post-kit floor: once the iron kit is DONE the descent only
+  // owes the diamond pick its sticks — 2 logs-equivalent (log=8, plank=2,
+  // stick=1 → 16 units = 8 planks / 16 sticks) is the floor, so deep work
+  // keeps a reserve instead of burning the last log the surface fetched.
+  // The full 6-log (or 16p+8s) rebuild kit still applies while the kit is
+  // unfinished — underground has no trees to rebuy it with.
+  if (ironKitDone(bot)) {
+    return (
+      countItem(bot, CRAFTABLE_LOG) * 8 +
+        countItem(bot, (i) => i.name.endsWith("_planks")) * 2 +
+        countItem(bot, "stick") >=
+      16
+    );
+  }
+  return (
+    countItem(bot, CRAFTABLE_LOG) >= 6 ||
+    (countItem(bot, (i) => i.name.endsWith("_planks")) >= 16 && countItem(bot, "stick") >= 8)
+  );
+}
+
+// The SPLIT_2 "mine-ready" surface kit — same contents the runharness
+// checkpoint gates on (a stocked food bank, stone-tier pick, furnace +
+// table, the descent wood reserve) but at the descent's own floor: >=4
+// logs or the planks/sticks equivalent (4 logs = 16 crafting value — one
+// log short of the strict 6-log gate is no reason to trek). Once this is
+// aboard, phaseIron digs where the bot stands instead of routing to a
+// "better" site — run 27:35 walked ~250 blocks north for log #6, met the
+// second night on an open hillside, and stalled when the slope seal
+// failed — and the night seal closes the new shaft's top rather than
+// carving a burrow that can't close on a hillside.
+function mineKitReady(bot) {
+  const woodKit =
+    countItem(bot, CRAFTABLE_LOG) >= 4 ||
+    countItem(bot, CRAFTABLE_LOG) * 4 +
+        countItem(bot, (i) => i.name.endsWith("_planks")) * 2 +
+        countItem(bot, "stick") >=
+      16;
+  return (
+    woodKit &&
+    countItem(bot, "crafting_table") >= 1 &&
+    furnaceKitReady(bot) &&
+    hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]) &&
+    foodNutrition(bot.inventory.items()) >= 16
+  );
+}
+
+// Shared bag-check: lay a table and rebuild the furnace whenever none is
+// carried and none stands in reach. Runs from phaseIron's entry and the
+// sealed night hold's descent branch alike.
+async function ensureFurnaceItem(bot, mcData, log, tag = "craft") {
+  if (hasFurnaceItem(bot)) return { ok: true, message: "have furnace" };
+  const standing = bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 24 });
+  if (standing) return { ok: true, message: "standing furnace nearby", block: standing };
+  if (countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) < 8) {
+    return { ok: false, message: "need 8 cobble for furnace" };
+  }
+  const t = await ensureTable(bot, mcData).catch(() => ({ ok: false, message: "table fail" }));
+  if (!t.ok) return { ok: false, message: t.message || "no table" };
+  const fc = await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+  // the table comes home on BOTH outcomes — a failed craft still leaves it
+  // standing, and a speedrun carries its station
+  // run 170433: shed junk so the reclaim's drop lands in a free slot
+  await clearInventoryPressure(bot, mcData, log);
+  await pullTable(bot, mcData).catch(() => {});
+  if (!fc?.ok) return { ok: false, message: fc?.message || "furnace craft failed" };
+  log?.(`[${tag}] furnace missing from the bag — recrafted on the spot`);
+  return { ok: true };
 }
 
 // best pickaxe the inventory supports: stone when the cobble-family is
@@ -472,8 +1523,18 @@ async function ensurePickaxe(bot, mcData) {
     await sleep(1500);
     await ensureCraft(bot, mcData, "stick", 4).catch(() => null);
   }
+  // iron first when the ingots are already aboard: it's a kit part AND the
+  // stronger tool — a strip that recrafts iron resumes with diamond reach
+  // instead of another stone pick (062111/170433 held x8 ingots pickless)
+  if (countItem(bot, "stick") >= 2 && countItem(bot, "iron_ingot") >= 3) {
+    const ri = await ensureCraft(bot, mcData, "iron_pickaxe", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    if (ri?.ok) {
+      bot._pickFailAt = 0;
+      return ri;
+    }
+  }
   if (hasStone) {
-    const r = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    const r = await ensureToolCraft(bot, mcData, "stone_pickaxe").catch((e) => ({ ok: false, message: String(e?.message || e) }));
     if (r.ok) {
       bot._pickFailAt = 0;
       return r;
@@ -481,7 +1542,7 @@ async function ensurePickaxe(bot, mcData) {
     bot._pickFailAt = Date.now();
   }
   if (held) return { ok: true, message: "pickaxe held" };
-  const r = await ensureCraft(bot, mcData, "wooden_pickaxe", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+  const r = await ensureToolCraft(bot, mcData, "wooden_pickaxe").catch((e) => ({ ok: false, message: String(e?.message || e) }));
   if (!r?.ok) bot._pickFailAt = Date.now();
   else bot._pickFailAt = 0;
   return r;
@@ -507,13 +1568,15 @@ function pt(promise, timeoutMs, what, onTimeout = null) {
 }
 
 function findHostile(bot, range) {
+  const self = bot.entity?.position;
+  if (!self) return null;
   return Object.values(bot.entities || {}).find((e) => {
     if (!e?.position || e === bot.entity) return false;
     const n = String(e.name || e.displayName || "").toLowerCase();
     const hostile =
       e.kind === "Hostile mobs" && e.name !== "enderman" ||
       /zombie|skeleton|creeper|spider|witch|husk|drowned|stray|slime|phantom|pillager|vex/.test(n);
-    return hostile && e.position.distanceTo(bot.entity.position) < range;
+    return hostile && e.position.distanceTo(self) < range;
   });
 }
 
@@ -558,6 +1621,9 @@ function diggableBlock(bot, b) {
 }
 
 async function ensureCraft(bot, mcData, item, count = 1) {
+  // a crammed bag drops the craft's output on the floor — shed junk first.
+  // 10 (not the 5 of the step preamble) buys real headroom for the result
+  await clearInventoryPressure(bot, mcData, null, 10);
   const r = await executeAction(bot, { type: "craft", item, count }, mcData);
   // a 3x3 craft only fails on "no table in world" — the caller usually
   // carries a crafting_table in the bag. Place one through ensureTable
@@ -565,10 +1631,29 @@ async function ensureCraft(bot, mcData, item, count = 1) {
   // pockets included) and retry the craft once
   if (!r.ok && /need crafting_table in world/i.test(String(r.message || "")) && item !== "crafting_table") {
     const t = await ensureTable(bot, mcData).catch(() => ({ ok: false }));
-    if (t.ok) return executeAction(bot, { type: "craft", item, count }, mcData);
+    if (t.ok) {
+      try {
+        return await executeAction(bot, { type: "craft", item, count }, mcData);
+      } finally {
+        // the retry table is ours — take it back on success AND failure so
+        // the station always rides in the bag
+        // run 170433: shed junk so the reclaim's drop lands in a free slot
+        await clearInventoryPressure(bot, mcData, null);
+        await pullTable(bot, mcData).catch(() => {});
+      }
+    }
     return { ok: false, message: `${r.message} (place table: ${t.message || "failed"})` };
   }
   return r;
+}
+
+// A tool already in the pocket must never be crafted again — runs burned
+// 3–5 min at the table making 2nd/3rd copies of stone_pickaxe/stone_sword
+// (175035, 190058, 200410, 204138). cap=1 is the hard rule; the deliberate
+// stash spare-kit and a worn-pick replacement pass cap=2 for ONE extra.
+async function ensureToolCraft(bot, mcData, name, cap = 1) {
+  if (countItem(bot, name) >= cap) return { ok: true, message: `${name} already held` };
+  return ensureCraft(bot, mcData, name, 1);
 }
 
 // Torch supply: coal|charcoal + sticks → 4 torches per coal. Crafts only the
@@ -581,13 +1666,34 @@ async function ensureTorches(bot, mcData, want = 8) {
   if (countItem(bot, (i) => i.name === "coal" || i.name === "charcoal") < 1) {
     return { ok: false, have, message: "no coal" };
   }
+  // run 183438: underground the torch chain is log→plank→stick→torch and
+  // the last 6 planks-worth of wood + 4 sticks are the untouchable reserve
+  // for shield + iron_pickaxe + diamond_pickaxe handles — a descent burned
+  // all 5 oak_logs through this door. Refuse the batch up front when it
+  // would cut into the reserve (or the pocket is under 6 sticks), before
+  // ensureSticks can turn the logs into fuel.
+  if (underground(bot)) {
+    const sticks0 = countItem(bot, (i) => i.name === "stick");
+    const wood0 = countItem(bot, CRAFTABLE_LOG) * 4 + countItem(bot, (i) => i.name.includes("planks"));
+    // 1 stick → 4 torches; only sticks0-4 are spendable, the deficit is cut
+    // from planks at 2→4. needed planks = what that cut would cost the bag
+    const wantSticks = Math.ceil(Math.max(4, want - have + 4) / 4);
+    const planksNeeded = Math.ceil(Math.max(0, wantSticks - Math.max(0, sticks0 - 4)) / 4) * 2;
+    if (wood0 - 6 < planksNeeded || sticks0 < 6) {
+      return { ok: false, have, message: "wood held for the iron kit" };
+    }
+  }
   if (countItem(bot, (i) => i.name === "stick") < 1) {
     await ensureSticks(bot, mcData, 4).catch(() => {});
   }
   const sticks = countItem(bot, (i) => i.name === "stick");
   if (sticks < 1) return { ok: false, have, message: "no sticks" };
+  // underground the last 4 sticks stay reserved for the iron kit — torches
+  // burn only the surplus above them, so the batch needs 6+ in the bag
+  const stickKeep = underground(bot) ? 4 : 0;
+  if (stickKeep && sticks < stickKeep + 2) return { ok: false, have, message: "sticks held for the iron kit" };
   const fuel = countItem(bot, (i) => i.name === "coal" || i.name === "charcoal");
-  const target = Math.min(Math.max(4, want - have + 4), fuel * 4, sticks * 4, 16);
+  const target = Math.min(Math.max(4, want - have + 4), fuel * 4, (sticks - stickKeep) * 4, 16);
   const cr = await ensureCraft(bot, mcData, "torch", target).catch(() => ({ ok: false }));
   return { ok: cr.ok !== false, have: countItem(bot, (i) => i.name === "torch"), message: cr.message };
 }
@@ -604,6 +1710,9 @@ async function snagCoal(bot, mcData, n = 2, maxDist = 14) {
       maxDistance: maxDist,
     });
     if (!ore) break;
+    // a vein flanked by lava/flood is left alone — digging toward it opens
+    // the tunnel onto exactly that (the y29 lava-face deaths)
+    if (oreNeighborDanger((x, y, z) => bot.blockAt(new Vec3(x, y, z)), ore.position)) break;
     const dg = await executeAction(
       bot,
       { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 15000 },
@@ -677,35 +1786,151 @@ async function ensurePlanks(bot, mcData, min = 8) {
   if (countItem(bot, (i) => i.name.includes("planks")) >= min) return { ok: true };
   const logItem = bot.inventory.items().find((i) => CRAFTABLE_LOG(i));
   if (!logItem) return { ok: false, message: "no logs for planks" };
+  const logs = countItem(bot, (i) => CRAFTABLE_LOG(i));
+  const have = countItem(bot, (i) => i.name.includes("planks"));
+  // One log is 4 planks. Asking for 8 when only one log is in the bag
+  // fails the whole craft and leaves the shield with zero planks.
+  const sets = Math.min(Math.max(1, Math.ceil((min - have) / 4)), logs);
+  if (sets < 1) return { ok: false, message: "no logs for planks" };
   const plank = plankNameFromLog(logItem.name);
-  // 1 log → 4 planks; craft enough
-  const need = Math.max(1, Math.ceil((min - countItem(bot, (i) => i.name.includes("planks"))) / 4));
-  return ensureCraft(bot, mcData, plank, Math.min(need * 4, 32));
+  return ensureCraft(bot, mcData, plank, sets * 4);
+}
+
+// minecraft-data 1.21.1 ships no shield recipe, so recipesFor is always
+// empty and the first ingot never leaves the bag. Same shape Java uses:
+// planks around an iron ingot on the top row, one plank under the middle.
+function installShieldRecipe(mcData, bot) {
+  const regs = [mcData, bot?.registry].filter((r) => r?.recipes && r?.itemsByName);
+  for (const reg of regs) {
+    const shield = reg.itemsByName.shield;
+    const iron = reg.itemsByName.iron_ingot;
+    if (!shield || !iron || reg.recipes[shield.id]?.length) continue;
+    const planks = Object.values(reg.itemsByName).filter((i) => /_planks$/.test(i.name));
+    reg.recipes[shield.id] = planks.map((p) => ({
+      inShape: [
+        [p.id, iron.id, p.id],
+        [p.id, p.id, p.id],
+        [null, p.id, null],
+      ],
+      result: { id: shield.id, count: 1 },
+    }));
+  }
 }
 
 // pick the table back up — a speedrun carries its station; leaving it
 // behind means every later 3x3 craft hunts a stale unreachable table
 async function pullTable(bot, mcData) {
-  const t = bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 6 });
+  // sheltered callers dig the cell they placed on themselves — a blind
+  // 10m scan can pick a table OUTSIDE the seal and the approach tunnels
+  if (bot._inShelter) return;
+  // a table a few steps back still reclaims — the dig action walks to it
+  const t = bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 10 });
   if (!t) return;
+  // The drop does not stay on the dig cell — on a slope or ledge it slides
+  // downhill and a goto to the old cell never reaches it (run 080540:
+  // crafting_table 1→0 mid descent, the drop left behind). Track the LIVE
+  // item entity nearest the dig cell, falling back to the cell center.
+  const cellCenter = new Vec3(t.position.x + 0.5, t.position.y + 0.5, t.position.z + 0.5);
+  const dropNear = () => {
+    let best = null;
+    let bd = 8;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.name !== "item") continue;
+      const metas = Array.isArray(e.metadata) ? e.metadata : Object.values(e.metadata || {});
+      let named = false;
+      for (const m of metas) {
+        const id = m?.itemId ?? m?.item_id;
+        if (id == null) continue;
+        if ((mcData.itemsById?.[id]?.name || mcData.items?.[id]?.name) === "crafting_table") {
+          named = true;
+          break;
+        }
+      }
+      if (!named) continue;
+      const d = e.position.distanceTo(cellCenter);
+      if (d < bd) {
+        bd = d;
+        best = e;
+      }
+    }
+    return best;
+  };
   try {
+    // run 170433: the pocket was 100% junk stacks — the dug table's drop had
+    // no free slot and stayed on the ground; shed pressure BEFORE the dig
+    await clearInventoryPressure(bot, mcData, null);
+    const had = countItem(bot, "crafting_table");
     await executeAction(
       bot,
       { type: "dig", x: t.position.x, y: t.position.y, z: t.position.z, timeoutMs: 8000 },
       mcData
     );
-    // dig leaves the table as a drop — walk onto the cell to vacuum it, or it
-    // despawns and the next stop re-crafts a new table (the litter the
-    // stream showed: dig without collect is exactly how tables multiply)
-    await executeAction(
-      bot,
-      { type: "goto", x: t.position.x, y: t.position.y, z: t.position.z, range: 1.5, timeoutMs: 5000 },
-      mcData
-    ).catch(() => {});
+    // dig leaves the table as a drop — walk onto the drop's live position
+    // (or the cell while it spawns) until the count actually moves — ~3s
+    // bound. Dig without collect is exactly how tables multiply/litter.
+    const dl = Date.now();
+    while (countItem(bot, "crafting_table") <= had && Date.now() - dl < 3000) {
+      const drop = dropNear();
+      const at = drop ? drop.position : cellCenter;
+      await executeAction(
+        bot,
+        {
+          type: "goto",
+          x: Math.floor(at.x) + 0.5,
+          y: Math.floor(at.y),
+          z: Math.floor(at.z) + 0.5,
+          range: 1,
+          timeoutMs: 1200,
+        },
+        mcData
+      ).catch(() => {});
+      await sleep(200);
+    }
+    // still not aboard — a full pocket or a drop just out of pickup reach:
+    // make room once more and step onto the drop's live position itself
+    if (countItem(bot, "crafting_table") <= had) {
+      await clearInventoryPressure(bot, mcData, null);
+      const drop = dropNear();
+      const at = drop ? drop.position : cellCenter;
+      await executeAction(
+        bot,
+        {
+          type: "goto",
+          x: Math.floor(at.x) + 0.5,
+          y: Math.floor(at.y),
+          z: Math.floor(at.z) + 0.5,
+          range: 0.8,
+          timeoutMs: 4000,
+        },
+        mcData
+      ).catch(() => {});
+      const dl2 = Date.now();
+      while (countItem(bot, "crafting_table") <= had && Date.now() - dl2 < 1200) await sleep(150);
+    }
+    // the drop won the chase — with wood aboard the station is still a 2x2
+    // recraft away (inventory grid, no world table). Keeps the reclaim
+    // path honest when a drop slides somewhere unreachable
+    if (
+      countItem(bot, "crafting_table") < 1 &&
+      (countItem(bot, CRAFTABLE_LOG) >= 1 || countItem(bot, (i) => i.name.includes("planks")) >= 4)
+    ) {
+      await ensurePlanks(bot, mcData, 4).catch(() => {});
+      await ensureCraft(bot, mcData, "crafting_table", 1).catch(() => {});
+    }
   } catch {
     /* keep it for the next craft */
   }
 }
+
+// The furnace never eats the rebuild kit: 6 planks (a table, the shield's
+// 6-of-a-kind) and 6 sticks (picks, torches) stay unburned on top of
+// whatever the pending-craft reserve already held back — burning through
+// this line is the 111652/113658 wedge (y=16, raw iron in the bag, all the
+// wood up the flue, and no table carried down to rebuild from).
+export const fuelReserveFloor = (r = null) => ({
+  planks: Math.max(6, r?.planks || 0),
+  sticks: Math.max(6, r?.sticks || 0),
+});
 
 // ── stash: a chest with spare progression gear ────────────────────────────
 // Deaths wipe inventory but not the world — surplus beyond a survival keep-
@@ -743,6 +1968,9 @@ const STASH_KEEP_COUNT = [
 ];
 
 function stashKeepCount(name) {
+  // Food, fuel, the station, wood, iron and the stone/iron tool set stay
+  // in the pocket. Infinity keep means the surplus math deposits nothing.
+  if (neverDeposit(name)) return Number.POSITIVE_INFINITY;
   for (const [re, n] of STASH_KEEP_COUNT) if (re.test(name)) return n;
   return 0; // unlisted junk → fully storable
 }
@@ -1033,7 +2261,11 @@ export function siteRecord(bot, state, kind, pos, meta = null) {
   if (list.length > 16) list.shift();
 }
 export function nearestSite(bot, state, kind, maxD = 1e9, minD = 0) {
-  const p = bot.entity.position;
+  const p = bot.entity?.position;
+  // position is briefly null after reconnect/respawn and right after the
+  // split-2 world save — "Cannot read properties of null (reading 'x')"
+  // crashed the step at 133,66,92 (170641) and 87,72,85 (175639)
+  if (!p) return null;
   return (state?.sites?.[kind] || [])
     .map((s) => ({ s, d: Math.hypot(s.x - p.x, s.z - p.z) }))
     .filter((e) => e.d >= minD && e.d <= maxD)
@@ -1236,6 +2468,7 @@ async function stashFindOrPlaceChest(bot, mcData, state) {
 const STASH_FOOD = /^(bread|cooked_beef|cooked_porkchop|cooked_chicken|cooked_mutton|cooked_cod|cooked_salmon|baked_potato|golden_carrot)$/;
 
 export async function stashDeposit(bot, mcData, log, state) {
+  act("stashDeposit");
   try {
     // bed materials are not surplus while no bed is claimed anywhere — a
     // stashed bed item never reaches the pocket. But on a kill field the
@@ -1291,31 +2524,10 @@ export async function stashDeposit(bot, mcData, log, state) {
         moved += give;
       }
       if (kitDue) {
-        // the kit needs real planks — convert logs first if the stack is thin
-        if (countOf(/_planks$/) < 8) await ensurePlanks(bot, mcData, 16).catch(() => {});
-        let kitMoved = 0;
-        // food is the point of the starvation raid — bank up to 4 portions
-        // whenever ≥2 are held (keep the rest to eat). Requiring ≥6 before
-        // depositing meant most chests held tools but zero food
-        const foodWant = Math.min(4, Math.max(0, countOf(STASH_FOOD) - 2));
-        for (const [re, want] of [
-          [/_planks$/, 8],
-          [/^stick$/, 4],
-          [/^crafting_table$/, 1],
-          [STASH_FOOD, foodWant],
-        ]) {
-          let left = want;
-          for (const it of bot.inventory.items().filter((i) => re.test(i.name))) {
-            if (left <= 0) break;
-            const g = Math.min(left, it.count);
-            if (g <= 0) continue;
-            await pt(chest.deposit(it.type, it.metadata, g), 8000, "kit deposit");
-            left -= g;
-            kitMoved += g;
-            moved += g;
-          }
-        }
-        if (kitMoved >= 12) state.stashKitDone = `${chestBlock.position.x},${chestBlock.position.z}`;
+        // The old restart kit deposited the table, the planks and the food.
+        // Those are NEVER_DEPOSIT now: a death walks back for spare cobble,
+        // and the meal stays in the pocket that has to eat it.
+        state.stashKitDone = state.stashKitDone || "kept";
       }
       try { ledgerRecord(bot, chestBlock.position, chest.containerItems()); } catch { /* ledger best-effort */ }
     } finally {
@@ -1381,7 +2593,9 @@ async function farmTend(bot, mcData, log, state) {
   try {
     const hayHeld = countItem(bot, (i) => i.name === "hay_block");
     if (hayHeld > 0) {
-      await ensureCraft(bot, mcData, "wheat", hayHeld).catch(() => ({ ok: false }));
+      // craft count is OUTPUT units — one rep uncrafts a bale into 9 wheat,
+      // so requesting hayHeld*9 converts the whole stack (3 wheat = 1 bread)
+      await ensureCraft(bot, mcData, "wheat", hayHeld * 9).catch(() => ({ ok: false }));
     }
     const wheat = countItem(bot, (i) => i.name === "wheat");
     if (wheat >= 3 && bot.food < 18) {
@@ -1569,6 +2783,7 @@ async function farmTend(bot, mcData, log, state) {
 }
 
 export async function stashRecover(bot, mcData, log, state, opts = {}) {
+  act("stashRecover");
   try {
     // candidates: the live state's stash, plus every disk-recorded chest —
     // restarts drop state.stash but the chests are still in the world
@@ -1580,7 +2795,7 @@ export async function stashRecover(bot, mcData, log, state, opts = {}) {
     }
     const near = cands
       .map((p) => ({ p, d: Math.hypot(p.x - me.x, p.z - me.z) }))
-      .filter((e) => e.d <= 300)
+      .filter((e) => e.d <= (opts.maxDist || 300))
       .sort((a, b) => a.d - b.d);
     // starving: the ledger knows which chest holds the meat — the nearest
     // one (cobble/andesite) fed nothing while 6 porkchops sat 60m further
@@ -1677,15 +2892,27 @@ export async function stashRecover(bot, mcData, log, state, opts = {}) {
         const chest = await pt(bot.openChest(b), 8000, "open chest");
         try {
           const items = chest.containerItems();
+          const useful = (name) =>
+            !opts.usefulOnly ||
+            neverDeposit(name) ||
+            /^(stick|arrow|flint|diamond|obsidian|bucket|water_bucket|lava_bucket|shield)$/.test(name) ||
+            /_(pickaxe|sword|axe|shovel|hoe|helmet|chestplate|leggings|boots)$/.test(name);
+          const rank = (name) => (foodNutrition([{ name, count: 1 }]) > 0 || /^(mutton|beef|porkchop|chicken|bread|cod|salmon)$/.test(name) ? 0 : /^(coal|charcoal)$/.test(name) ? 1 : 2);
+          items.sort((a, b) => rank(a.name) - rank(b.name));
           for (const item of items) {
-            await pt(chest.withdraw(item.type, item.metadata, item.count), 8000, "withdraw");
-            took += item.count;
+            if (!useful(item.name)) continue;
+            try {
+              await pt(chest.withdraw(item.type, item.metadata, item.count), 8000, "withdraw");
+              took += item.count;
+            } catch {
+              break; // inventory full — leave the rest in the chest
+            }
           }
-          // empty or drained — retire the point. Without this the next
-          // starvation raid re-walks 50m+ to the same proven-empty chest
-          // (the @-54,-94 stash was raided twice in 6min, both empty)
-          stashRemove(p, bot);
-          try { ledgerRecord(bot, b.position, chest.containerItems()); } catch { /* ledger best-effort */ }
+          // empty or drained — retire the point. A partial take (food out,
+          // cobble left) keeps the coordinate so the next pass can finish.
+          const left = chest.containerItems();
+          if (!left.length) stashRemove(p, bot);
+          try { ledgerRecord(bot, b.position, left); } catch { /* ledger best-effort */ }
         } finally {
           chest.close();
         }
@@ -1710,9 +2937,11 @@ async function ensureTable(bot, mcData) {
   const near = bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 4 });
   if (near) return { ok: true, message: "table nearby", block: near };
 
-  // Try walking to a farther table; if path fails, place a new one at feet
+  // Try walking to a farther table; if path fails, place a new one at feet.
+  // Never when sheltered: the goto digs (canDig), and a table past the seal
+  // turns the walk into a wall-tunnel. A sealed pocket places locally below.
   const mid = bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 24 });
-  if (mid) {
+  if (mid && !bot._inShelter) {
     const walk = await executeAction(
       bot,
       {
@@ -1771,8 +3000,9 @@ async function ensureTable(bot, mcData) {
   }
 
   // standing on a lone pillar/log/edge with no neighbor support — step off
-  // to a random nearby cell and rescan once
-  if (supportCandidates.length === 0) {
+  // to a random nearby cell and rescan once. Sheltered skips the hop too:
+  // a sealed pocket's only answer is the air-cell/niche placement below
+  if (supportCandidates.length === 0 && !bot._inShelter) {
     for (const [dx, dz] of [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, -2]]) {
       const spot = feet.offset(dx, -1, dz);
       await executeAction(
@@ -1797,8 +3027,9 @@ async function ensureTable(bot, mcData) {
     }
   }
   // still nothing — a ±3m hop never leaves water or a cliff face; jump to
-  // real ground ~12m out and rescan once more
-  if (supportCandidates.length === 0) {
+  // real ground ~12m out and rescan once more (sheltered: never — that hop
+  // is exactly the wall-tunnel a sealed pocket cannot afford)
+  if (supportCandidates.length === 0 && !bot._inShelter) {
     const f0 = bot.entity.position.floored();
     const [hx, hz] = pickDryDir(bot, [[12, 0], [-12, 0], [0, 12], [0, -12]]);
     await executeAction(
@@ -1891,6 +3122,39 @@ async function ensureTable(bot, mcData) {
     bot.findBlock({ matching: (bl) => bl?.name === "crafting_table", maxDistance: 4 }) ||
     null;
   if (auto.ok || b) return { ok: true, message: auto.message, block: b };
+
+  // deeper last resort: zero open neighbor cells (sealed 1x1x2 pocket) —
+  // carve a head-level wall niche the way burrowSmelt does and hang the
+  // table in it (run 211011: bag table unusable → no furnace craft → the
+  // "could not place one" smelt deadlock). Farthest wall first: a niche
+  // hugging the body's hitbox edge gets refused for ANY block.
+  {
+    await executeAction(
+      bot,
+      { type: "goto", x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5, range: 0.35, timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+    const me = bot.entity.position;
+    const farDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dz]) => ({ dx, dz, d: Math.hypot(me.x - (feet.x + dx + 0.5), me.z - (feet.z + dz + 0.5)) }))
+      .sort((a, b) => b.d - a.d);
+    for (const { dx, dz } of farDirs) {
+    const wall = feet.offset(dx, 1, dz);
+    const wb = bot.blockAt(wall);
+    if (!wb || wb.boundingBox !== "block") continue;
+    if (!(await digSealCell(bot, mcData, wall).catch(() => false))) continue;
+    const r = await executeAction(
+      bot,
+      { type: "place", item: "crafting_table", x: wall.x, y: wall.y, z: wall.z, face: "top" },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (r.ok || /placed crafting_table/i.test(String(r?.message || ""))) {
+      await sleep(200);
+      const nb = bot.findBlock({ matching: (bl) => bl?.name === "crafting_table", maxDistance: 5 });
+      if (nb) return { ok: true, message: r.message, block: nb };
+    }
+    }
+  }
   return { ok: false, message: `place table failed: ${lastMsg || auto.message}` };
 }
 
@@ -1911,10 +3175,614 @@ function isExposedFace(bot, pos) {
   });
 }
 
+// ── ore chase helpers (stripMine) ────────────────────────────────────────
+// Only iron+coal justify leaving the tunnel line: iron is the phase target,
+// coal is the fuel+torch stock the mine burns. Rarer ore still gets taken
+// by the tight per-step collect whenever a wall face exposes it. Diamond ore
+// joined the chase set with the -59 run: a strip at diamond depth lives on
+// seeing the vein a step early instead of drilling past it.
+export const CHASE_ORE_RE = /^(iron_ore|deepslate_iron_ore|coal_ore|deepslate_coal_ore|diamond_ore|deepslate_diamond_ore)$/;
+// every ore the in-wall collect stops for — superset of the chase set.
+// run 170433/183438: copper/redstone/lapis dropped — junk drops that cost
+// dig time, furnace time and coal; gold stays (barter/food) with the rest
+export const STRIP_ORE_RE =
+  /^(iron_ore|deepslate_iron_ore|coal_ore|deepslate_coal_ore|gold_ore|deepslate_gold_ore|diamond_ore|deepslate_diamond_ore)$/;
+
+// "x,y,z" key for a block cell — the mined-ore and dead-target sets both key
+// on it so a rescan never re-picks a cell that was dug out or already failed.
+export function orePosKey(p) {
+  if (!p) return "nil";
+  return `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+}
+
+// Bounded mined/exhausted-ore memory. stripMine rescans the same walls all
+// night; without it a dead vein keeps winning the scan and the tunnel spins
+// on it forever. Lives on `state` when the caller has one, else on the bot —
+// either way it outlives a single strip call.
+export function minedOreSet(state, bot) {
+  const host = state || bot;
+  if (!host) return new Set();
+  if (!(host._minedOres instanceof Set)) host._minedOres = new Set();
+  return host._minedOres;
+}
+// FIFO-capped: a long mining run can't grow the set without bound, and the
+// oldest (stalest) keys getting evicted just re-allows a rescan eventually.
+export function markMinedOre(set, p, cap = 256) {
+  const k = orePosKey(p);
+  set.delete(k); // re-add as newest so eviction hits the truly oldest
+  set.add(k);
+  while (set.size > cap) set.delete(set.values().next().value);
+  return k;
+}
+
+// air-face test for the chase scan: only a genuinely open neighbor cell —
+// a cave wall, a fissure, the tunnel just dug — means the vein is VISIBLE.
+// Water/grass neighbors don't, so this is stricter than isExposedFace.
+// `get(x,y,z)` returns a block-ish ({name}) or null; pure for selftest.
+export function exposedOreFace(get, pos) {
+  return FACES.some(([dx, dy, dz]) => {
+    const n = get(pos.x + dx, pos.y + dy, pos.z + dz);
+    return !!n && /^(air|cave_air|void_air)$/.test(n.name || "");
+  });
+}
+
+// Digging `pos` connects the bot to whatever sits on its six faces — refuse
+// the same danger set the staircase routes around (lava, flood water, magma,
+// monster eggs, unbreakable). The ore is never the danger; its neighbors are.
+export function oreNeighborDanger(get, pos) {
+  return FACES.some(([dx, dy, dz]) => {
+    const n = get(pos.x + dx, pos.y + dy, pos.z + dz);
+    return !!n && /lava|water|magma_block|bedrock|^infested_/.test(n.name || "");
+  });
+}
+
+// Pick the ore worth leaving the tunnel line for. An air-exposed vein
+// outranks a buried one at ANY distance — a visible cave-wall face is a sure
+// dig while a buried hit is only the client's guess. Nearer wins inside each
+// class. Skipped: mined/dead cells, the floor under the bot (digging it drops
+// us into whatever the scan couldn't see below), and lava/flood-flanked
+// cells. Returns {x,y,z,name,exposed,d} or null.
+export function pickOreChase(get, feet, candidates, skip) {
+  let best = null;
+  for (const c of candidates || []) {
+    if (!c) continue;
+    if (skip?.has?.(orePosKey(c))) continue;
+    if (c.x === feet.x && c.z === feet.z && c.y <= feet.y) continue;
+    if (oreNeighborDanger(get, c)) continue;
+    const exposed = exposedOreFace(get, c);
+    const d = Math.hypot(c.x - feet.x, c.y - feet.y, c.z - feet.z);
+    const score = (exposed ? 0 : 1000000) + d;
+    if (!best || score < best.score) best = { x: c.x, y: c.y, z: c.z, name: c.name, exposed, d, score };
+  }
+  return best;
+}
+
+// ── aquifer leak helpers (run_20261119_145455) ───────────────────────────
+// The y=33 descent dug a column whose SIDE faces were water: opening the
+// doorway let the aquifer pour in, and the bot then burned 5.7min treading
+// under a stone ceiling on surface swim calls. Every dig that opens a
+// column checks the cells it will expose BEFORE the first swing.
+
+// SIDE-neighbor water scan of the column (x,z) about to be opened between
+// yTop..yBottom — the entry face (skip: the cell we stand in) never counts;
+// the other three walls flood the column the moment it opens. True = pick
+// another direction, false = the faces are dry.
+function aquiferSideLeak(bot, x, z, yTop, yBottom, skip = null) {
+  for (const [ox, oz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    if (skip && x + ox === skip[0] && z + oz === skip[1]) continue;
+    for (let y = yTop; y >= yBottom; y -= 1) {
+      const b = bot.blockAt(new Vec3(x + ox, y, z + oz));
+      if (b && /^(water|bubble_column)$/.test(b.name)) return true;
+    }
+  }
+  return false;
+}
+
+// Every candidate column leaks — slide the work site 6-8m sideways into dry
+// stone with the same dig-ahead + step-in corridor the stairDown doorway
+// uses, so the next probe reads fresh walls. preferDir keeps a pocket
+// corridor straight. Returns cells moved (0 = still boxed in).
+async function dryShaftShift(bot, mcData, log, preferDir = null, maxSteps = 8, deadline = Infinity) {
+  const WETN = /water|bubble_column|lava/;
+  const dirs = preferDir
+    ? [preferDir, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].filter((d) => d[0] !== preferDir[0] || d[1] !== preferDir[1])]
+    : [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+  const p0 = bot.entity?.position?.floored();
+  if (!p0) return 0;
+  // score each dir by how many water faces the next 3 corridor cells touch
+  let dir = null;
+  let bestWet = Infinity;
+  for (const [dx, dz] of dirs) {
+    let wet = 0;
+    for (let r = 1; r <= 3; r += 1) {
+      for (const dy of [0, 1]) {
+        for (const [ox, oz] of [
+          [0, 0],
+          [dz, dx],
+          [-dz, -dx],
+        ]) {
+          const b = bot.blockAt(new Vec3(p0.x + dx * r + ox, p0.y + dy, p0.z + dz * r + oz));
+          if (b && WETN.test(b.name)) wet += 1;
+        }
+      }
+    }
+    if (wet < bestWet) {
+      bestWet = wet;
+      dir = [dx, dz];
+    }
+    if (!wet) break; // first fully dry corridor wins (preferDir order)
+  }
+  if (!dir) return 0;
+  const [dx, dz] = dir;
+  let moved = 0;
+  for (let i = 0; i < maxSteps; i += 1) {
+    // a caller deadline (the air pocket's 20s cap) bounds the whole shift —
+    // a step whose dig+walk pair can't fit inside it must not ride it over
+    // (the 95,-40,119 pocket→shaft pair ate two 100s step budgets)
+    if (deadline - Date.now() < 1800) break;
+    const p = bot.entity?.position?.floored();
+    if (!p) break;
+    // clear the 2-cell doorway ahead — a wet or undiggable face ends it
+    let blocked = false;
+    for (const dy of [0, 1]) {
+      const b = bot.blockAt(p.offset(dx, dy, dz));
+      if (!b) {
+        blocked = true;
+        break;
+      }
+      if (airName(b.name)) continue;
+      if (WETN.test(b.name) || /^infested_|bedrock|obsidian/.test(b.name) || !diggableBlock(bot, b)) {
+        blocked = true;
+        break;
+      }
+      // the dig action floors its timeout at 3s — starting one that can't
+      // finish inside the window trades the whole shift tail for a timeout
+      if (deadline - Date.now() < 4200) {
+        blocked = true;
+        break;
+      }
+      const d = await executeAction(
+        bot,
+        { type: "dig", x: b.position.x, y: b.position.y, z: b.position.z, timeoutMs: Math.min(8000, deadline - Date.now() - 800) },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!d.ok) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) break;
+    // no blind steps into air — a ≥2 gap ahead of the feet is a cave mouth
+    const f1 = bot.blockAt(p.offset(dx, -1, dz));
+    const f2 = bot.blockAt(p.offset(dx, -2, dz));
+    if (airName(f1?.name) && airName(f2?.name)) break;
+    const g = await executeAction(
+      bot,
+      {
+        type: "goto",
+        x: p.x + dx + 0.5,
+        y: p.y,
+        z: p.z + dz + 0.5,
+        range: 0.7,
+        timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now() - 500)),
+        allowWet: true,
+      },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!g.ok) break;
+    moved += 1;
+  }
+  if (moved) log?.(`[water] work site shifted ${moved}m dir ${dx},${dz} into dry stone`);
+  return moved;
+}
+
+// Cave spider, cobweb, or a spawner inside 12 blocks — an abandoned mineshaft.
+// The y≈-10 death walked into the spawner and fought it. Report only; no dig.
+function dist3(a, b) {
+  if (!a || !b || !Number.isFinite(a.x) || !Number.isFinite(b.x) || !Number.isFinite(a.z) || !Number.isFinite(b.z)) return Infinity;
+  return Math.hypot(a.x - b.x, (a.y || 0) - (b.y || 0), a.z - b.z);
+}
+
+function mineKindOf(name) {
+  const n = name || "";
+  if (n === "cobweb" || n === "cave_vines") return "cobweb";
+  if (n === "spawner" || /spawner/.test(n)) return "spawner";
+  return "";
+}
+
+function scanMineshaft(bot) {
+  const none = { threat: false, kind: "", pos: null };
+  if (!bot) return none;
+  const origin = bot.entity?.position;
+  if (origin) {
+    let list = [];
+    try {
+      list = Object.values(bot.entities || {});
+    } catch {
+      list = [];
+    }
+    for (const e of list) {
+      if (!e || e === bot.entity || e.isValid === false || !e.position) continue;
+      const n = String(e.name || e.displayName || "").replace(/\s+/g, "_");
+      if (!/cave_spider/i.test(n)) continue;
+      if (dist3(origin, e.position) <= 12) return { threat: true, kind: "cave_spider", pos: e.position };
+    }
+  }
+  if (!origin || (typeof bot.findBlocks !== "function" && typeof bot.findBlock !== "function")) return none;
+  const matching = (b) => !!mineKindOf(typeof b === "string" ? b : b?.name);
+  let found = [];
+  try {
+    if (typeof bot.findBlocks === "function") found = bot.findBlocks({ matching, maxDistance: 12, count: 32 }) || [];
+    else {
+      const b = bot.findBlock({ matching, maxDistance: 12 });
+      found = b ? [b] : [];
+    }
+  } catch {
+    return none;
+  }
+  if (!Array.isArray(found)) return none;
+  let best = null;
+  let bestD = Infinity;
+  let bestKind = "";
+  for (const entry of found) {
+    const pos = entry?.position || entry;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) continue;
+    let name = typeof entry?.name === "string" ? entry.name : "";
+    if (!name && typeof bot.blockAt === "function") {
+      try {
+        name = bot.blockAt(pos)?.name || "";
+      } catch {
+        name = "";
+      }
+    }
+    const kind = mineKindOf(name);
+    if (!kind) continue;
+    const center = { x: pos.x + 0.5, y: (pos.y ?? origin.y) + 0.5, z: pos.z + 0.5 };
+    const d = dist3(origin, center);
+    if (d <= 12 && d < bestD) {
+      bestD = d;
+      best = center;
+      bestKind = kind;
+    }
+  }
+  if (!best) return none;
+  return { threat: true, kind: bestKind, pos: best };
+}
+
+export function mineshaftThreat(bot) {
+  try {
+    const s = scanMineshaft(bot);
+    return { threat: !!s.threat, kind: s.threat ? s.kind || "" : "" };
+  } catch {
+    return { threat: false, kind: "" };
+  }
+}
+
+function feetOf(bot) {
+  const p = bot?.entity?.position;
+  if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
+  if (typeof p.floored === "function") return p.floored();
+  return new Vec3(Math.floor(p.x), Math.floor(p.y || 0), Math.floor(p.z));
+}
+
+function haltWalk(bot) {
+  for (const k of ["forward", "sprint", "jump"]) {
+    try {
+      bot?.setControlState?.(k, false);
+    } catch {
+      /* already stopped */
+    }
+  }
+}
+
+// A fluid, web, or spawner is not a dig face. Neither is a floorless drop.
+function shaftFace(feet, head, floor) {
+  const cells = [feet, head, floor];
+  if (cells.some((b) => b && /lava|water|bubble_column/.test(b.name || ""))) return "fluid";
+  if (cells.some((b) => b && mineKindOf(b.name))) return "mine";
+  if (!floor || airName(floor.name) || floor.boundingBox === "empty") return "open";
+  for (const b of [feet, head]) {
+    if (!b || airName(b.name)) continue;
+    if (!isDiggableStone(b.name)) return "hard";
+  }
+  return "go";
+}
+
+function sealItem(bot) {
+  let items = [];
+  try {
+    items = bot?.inventory?.items?.() || [];
+  } catch {
+    return null;
+  }
+  return items.find((i) => i?.name === "cobblestone") || items.find((i) => i?.name === "cobbled_deepslate") || null;
+}
+
+// One attempt: a 2-high cobble wall on the adjacent cell toward the threat.
+async function sealMineshaftWall(bot, pos) {
+  if (!pos || typeof bot?.placeBlock !== "function" || typeof bot.blockAt !== "function") return;
+  const cube = sealItem(bot);
+  if (!cube || typeof bot.equip !== "function") return;
+  const f = feetOf(bot);
+  if (!f) return;
+  const vx = pos.x - (f.x + 0.5);
+  const vz = pos.z - (f.z + 0.5);
+  const ax = Math.abs(vx) >= Math.abs(vz) ? Math.sign(vx) || 1 : 0;
+  const az = Math.abs(vx) >= Math.abs(vz) ? 0 : Math.sign(vz) || 1;
+  const below = bot.blockAt(new Vec3(f.x + ax, f.y - 1, f.z + az));
+  const cell = bot.blockAt(new Vec3(f.x + ax, f.y, f.z + az));
+  if (!cell || !airName(cell.name)) return;
+  const badRef = (b) => !b || airName(b.name) || b.boundingBox === "empty" || mineKindOf(b.name) || /lava|water/.test(b.name || "");
+  let ref = badRef(below) ? null : below;
+  let face = new Vec3(0, 1, 0);
+  if (!ref) {
+    const stand = bot.blockAt(new Vec3(f.x, f.y - 1, f.z));
+    if (badRef(stand)) return;
+    ref = stand;
+    face = new Vec3(ax, 1, az);
+  }
+  await pt(Promise.resolve().then(() => bot.equip(cube, "hand")), 4000, "equip seal");
+  await pt(Promise.resolve().then(() => bot.placeBlock(ref, face)), 4000, "seal");
+  const base = bot.blockAt(new Vec3(f.x + ax, f.y, f.z + az));
+  const head = bot.blockAt(new Vec3(f.x + ax, f.y + 1, f.z + az));
+  const cube2 = sealItem(bot);
+  if (cube2 && base && !airName(base.name) && head && airName(head.name)) {
+    await pt(Promise.resolve().then(() => bot.equip(cube2, "hand")), 4000, "equip seal2");
+    await pt(Promise.resolve().then(() => bot.placeBlock(base, new Vec3(0, 1, 0))), 4000, "seal2");
+  }
+}
+
+// Blocks a stone pick cannot drop. Host rock (deepslate included) stays
+// on the cheap pick so the iron one survives to the diamond vein.
+const IRON_HARVEST_BLOCK = /(diamond_ore|emerald_ore|gold_ore|redstone_ore|ancient_debris|obsidian)/;
+
+async function crackShaft(bot, block, opts = null) {
+  if (!block || airName(block.name)) return true;
+  const kind = mineKindOf(block.name);
+  // A spawner is never a dig face. One cobweb layer is the wall between
+  // the corridor and solid stone — cut it on the way out, never path to it.
+  if (kind === "spawner") return false;
+  if (kind === "cobweb") {
+    if (!opts?.webs) return false;
+  } else if (/lava|water|bubble_column/.test(block.name || "")) return false;
+  else if (!isDiggableStone(block.name)) return false;
+  if (typeof bot.dig !== "function") return false;
+  try {
+    const items = bot.inventory?.items?.() || [];
+    const picks = items.filter((i) => /pickaxe/.test(i?.name || ""));
+    const ironOnly = IRON_HARVEST_BLOCK.test(block.name || "");
+    // iron cannot harvest obsidian. items() lists the iron pick first, so a
+    // plain iron|diamond find equips iron and the lid dig never lands.
+    const needsDiamond = /obsidian|ancient_debris|respawn_anchor/.test(block.name || "");
+    const diamond = picks.find((i) => /^(diamond|netherite)_pickaxe$/.test(i.name));
+    if (needsDiamond && !diamond) return false;
+    const cheap = picks.find((i) => /^(stone|wooden|golden)_pickaxe$/.test(i.name));
+    const pick = (needsDiamond && diamond) || (!ironOnly && cheap) || picks.find((i) => /^(iron|diamond|netherite)_pickaxe$/.test(i.name)) || picks[0];
+    if (pick && typeof bot.equip === "function" && bot.heldItem?.name !== pick.name) {
+      await pt(Promise.resolve().then(() => bot.equip(pick, "hand")), 4000, "equip pick");
+    }
+    // obsidian is 9.4s with a diamond pick. The 8s shaft cap cancels the swing
+    // and the lid stays put (split4i, lid dig failed obsidian).
+    const digMs = needsDiamond ? 14000 : 8000;
+    await pt(Promise.resolve().then(() => bot.dig(block)), digMs, "mineshaft dig");
+  } catch {
+    return false;
+  }
+  let now = null;
+  try {
+    now = bot.blockAt?.(block.position);
+  } catch {
+    now = null;
+  }
+  // a noop dig (mock, or the swing never landed) must not step into solid rock
+  if (now && now.name === block.name && !airName(now.name)) return false;
+  return true;
+}
+
+async function nudgeCell(bot, tx, tz) {
+  const here = () => {
+    const f = feetOf(bot);
+    return !!f && f.x === tx && f.z === tz;
+  };
+  if (here()) return true;
+  try {
+    const p = bot.entity?.position;
+    if (p && typeof bot.look === "function") await bot.look(Math.atan2(-(tx + 0.5 - p.x), -(tz + 0.5 - p.z)), 0, true);
+  } catch {
+    /* look is best-effort */
+  }
+  // local walk only — pathfinder would route back through the spawner
+  for (let i = 0; i < 6 && !here(); i++) {
+    try {
+      bot.setControlState?.("forward", true);
+    } catch {
+      /* no physics */
+    }
+    await sleep(160);
+    try {
+      bot.setControlState?.("forward", false);
+    } catch {
+      /* no physics */
+    }
+    await sleep(40);
+  }
+  return here();
+}
+
+// Perpendicular first; the other cardinal is the 90° turn away from the threat.
+function shaftHeadings(vx, vz) {
+  if (Math.abs(vx) >= Math.abs(vz)) {
+    const away = vx >= 0 ? -1 : 1;
+    return [[0, 1], [away, 0]];
+  }
+  const away = vz >= 0 ? -1 : 1;
+  return [[1, 0], [0, away]];
+}
+
+function headingRank(bot, p, dx, dz) {
+  try {
+    const feet = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz));
+    const head = bot.blockAt(new Vec3(p.x + dx, p.y + 1, p.z + dz));
+    const floor = bot.blockAt(new Vec3(p.x + dx, p.y - 1, p.z + dz));
+    const face = shaftFace(feet, head, floor);
+    if (face === "fluid" || face === "mine") return -1;
+    if (face !== "go") return 0;
+    const solid = [feet, head].filter((b) => b && !airName(b.name)).length;
+    return 2 + solid;
+  } catch {
+    return -1;
+  }
+}
+
+// How soon this heading hits diggable stone, and whether it walks at the threat.
+// A mineshaft corridor is air — standing in it used to abort the sidestep on
+// the first non-"go" face (shifted 0) and then keep mining next to the spiders.
+function rankEscapeHeading(bot, dx, dz, threat) {
+  const p = feetOf(bot);
+  if (!p || typeof bot.blockAt !== "function") return -100;
+  let stoneAt = -1;
+  for (let i = 1; i <= 6; i++) {
+    let feet, head, floor;
+    try {
+      feet = bot.blockAt(new Vec3(p.x + dx * i, p.y, p.z + dz * i));
+      head = bot.blockAt(new Vec3(p.x + dx * i, p.y + 1, p.z + dz * i));
+      floor = bot.blockAt(new Vec3(p.x + dx * i, p.y - 1, p.z + dz * i));
+    } catch {
+      return -50;
+    }
+    if (!feet || !head || !floor) return -50;
+    const names = [feet.name, head.name, floor.name];
+    if (names.some((n) => /lava|water|bubble_column/.test(n || ""))) return -40;
+    if (names.some((n) => mineKindOf(n) === "spawner")) return -40;
+    const solid = [feet, head].some((b) => b && !airName(b.name) && !mineKindOf(b.name) && isDiggableStone(b.name));
+    if (solid && stoneAt < 0) stoneAt = i;
+  }
+  let score = stoneAt > 0 ? 24 - stoneAt * 2 : -6;
+  if (threat) {
+    const toward = (threat.x - (p.x + 0.5)) * dx + (threat.z - (p.z + 0.5)) * dz;
+    score += toward > 0.4 ? -15 : 5;
+  }
+  return score;
+}
+
+// One cell away from the threat: dig stone or a single cobweb, never a spawner,
+// and never step onto a floorless drop. Returns "stone", "air", or false.
+async function stepMineshaftEscape(bot, dx, dz) {
+  const p = feetOf(bot);
+  if (!p || typeof bot.blockAt !== "function") return false;
+  const feet = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz));
+  const head = bot.blockAt(new Vec3(p.x + dx, p.y + 1, p.z + dz));
+  const floor = bot.blockAt(new Vec3(p.x + dx, p.y - 1, p.z + dz));
+  if (!feet || !head || !floor) return false;
+  if ([feet, head, floor].some((b) => /lava|water|bubble_column/.test(b.name || ""))) return false;
+  if ([feet, head, floor].some((b) => mineKindOf(b.name) === "spawner")) return false;
+  if (airName(floor.name) || floor.boundingBox === "empty") return false;
+  let dugStone = false;
+  for (const b of [feet, head]) {
+    if (!b || airName(b.name)) continue;
+    const web = mineKindOf(b.name) === "cobweb";
+    if (!web && !isDiggableStone(b.name)) return false;
+    if (!(await crackShaft(bot, b, web ? { webs: true } : null))) return false;
+    if (!web) dugStone = true;
+  }
+  if (!(await nudgeCell(bot, p.x + dx, p.z + dz))) return false;
+  return dugStone ? "stone" : "air";
+}
+
+export async function avoidMineshaft(bot, mcData, log = null) {
+  if (bot?._mineshaftAvoidUntil > Date.now()) {
+    return { ok: true, avoided: false, message: "mineshaft cool" };
+  }
+  let scan;
+  try {
+    scan = scanMineshaft(bot);
+  } catch {
+    return { ok: true, avoided: false };
+  }
+  if (!scan?.threat) return { ok: true, avoided: false };
+  let shifted = 0;
+  try {
+    try {
+      await sealMineshaftWall(bot, scan.pos);
+    } catch {
+      /* one try — a missed wall still sidesteps */
+    }
+    const order = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]
+      .map((d) => ({ d, s: rankEscapeHeading(bot, d[0], d[1], scan.pos) }))
+      .filter((h) => h.s > -30)
+      .sort((a, b) => b.s - a.s);
+    const t0 = Date.now();
+    let hi = 0;
+    let airStreak = 0;
+    while (shifted < 16 && hi < order.length && Date.now() - t0 < 70000) {
+      const [dx, dz] = order[hi].d;
+      const stepped = await stepMineshaftEscape(bot, dx, dz);
+      if (!stepped) {
+        hi += 1;
+        airStreak = 0;
+        continue;
+      }
+      shifted += 1;
+      if (stepped === "air") {
+        airStreak += 1;
+        // a long air run is the corridor. Stone within the 6-block
+        // lookahead is still this heading; past that, rotate.
+        if (airStreak >= 6) {
+          hi += 1;
+          airStreak = 0;
+        }
+      } else {
+        airStreak = 0;
+        if (shifted === 2) {
+          try {
+            const f = feetOf(bot);
+            if (f) await sealMineshaftWall(bot, { x: f.x - dx + 0.5, y: f.y + 0.5, z: f.z - dz + 0.5 });
+          } catch {
+            /* the wall behind is best-effort */
+          }
+        }
+      }
+    }
+  } catch {
+    /* shift is best-effort */
+  } finally {
+    haltWalk(bot);
+  }
+  log?.(`[mineshaft] sealed, shifted ${shifted}`);
+  // 14 blocks of stone puts the spawner outside follow range. A short or
+  // zero shift must not cool down: run split4b set the 20s ban on shifted 0
+  // and then stairDown dug the next minute inside the spider room.
+  // Callers treat flee as "do not dig forward; try the sidestep again".
+  if (shifted >= 14) {
+    try {
+      bot._mineshaftAvoidUntil = Date.now() + 20000;
+    } catch {
+      /* cooldown is best-effort */
+    }
+    return { ok: true, avoided: true, message: `mineshaft sealed, shifted ${shifted}` };
+  }
+  return { ok: false, avoided: false, flee: true, message: `mineshaft blocked, shifted ${shifted}` };
+}
+
 // Mines a walkable staircase down `levels` — each step clears the 2-cell doorway
 // of the cell one block ahead-and-below (in any of 4 horizontal dirs, skipping
 // lava/water and ≥4-block drops) then steps down into it.
-async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
+export async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
   const dirs = [
     [0, 1],
     [1, 0],
@@ -1928,8 +3796,47 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
   let dug = 0;
   let supersededRetries = 0;
   let fluidStuck = false;
+  let mobStuck = false;
   const stairT0 = Date.now();
+  // run_20261119_145455 hurt watch: the -10 cave-spider kill ran a full
+  // descent while poison ticked and no iteration ever re-read health —
+  // combat time 0.0s. Poll hp at every level/sweep/dig checkpoint; a
+  // drop underground runs the shared seal/swing defense, then returns
+  // with hurt:true so the caller yields instead of chaining a new dig.
+  let lastHp = bot.health ?? 20;
+  const hurtAtDepth = () => {
+    const h = bot.health ?? lastHp;
+    const drop = h < lastHp;
+    lastHp = h;
+    return drop && (bot.entity?.position?.y ?? 999) < 55;
+  };
   for (let k = 0; k < levels; k++) {
+    const shaft = await avoidMineshaft(bot, mcData, log).catch(() => null);
+    if (shaft?.flee) return { digs: 0, mob: true, hurt: false, flee: true, message: shaft.message };
+    if (shaft?.avoided) return { digs: 0, mob: true, hurt: false, message: shaft.message };
+    // hurt interrupt — above the time budget and smelt yield: the shield
+    // and the corridor seal answer the poison the dig never could
+    if (hurtAtDepth()) {
+      await descentHurtDefense(bot, mcData, log);
+      return { ok: false, digs: dug, fluid: fluidStuck, hurt: true, message: "hurt interrupt" };
+    }
+    // A zombie in the shaft with line of sight, or hp already in the red,
+    // is not a doorway to open. split4c dug y=-37→-45 beside a zombie,
+    // finished at hp=6, and the caller counted the digs as progress.
+    {
+      const hpNow = bot.health ?? 20;
+      let melee = null;
+      try {
+        const near = findHostile(bot, 3.2);
+        if (near?.position && hasLosTo(bot, near.position)) melee = near;
+      } catch {
+        melee = null;
+      }
+      if ((melee || hpNow <= 12) && (bot.entity?.position?.y ?? 99) < 50) {
+        await descentHurtDefense(bot, mcData, log);
+        return { ok: false, digs: dug, fluid: fluidStuck, hurt: true, message: "hurt interrupt" };
+      }
+    }
     // One staircase used to hold the whole clear-run step for hours, so a
     // broken pick was never recrafted. Return within 75s and let the loop
     // eat, fight, and make a new pick.
@@ -1937,11 +3844,35 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
       log?.(`[stairDown] time budget dug=${dug}`);
       break;
     }
+    // smelt interrupt: iron already aboard + a cook path beats one more
+    // level — the next dispatcher step runs phaseIron's smelt→craft
+    if (smeltNow(bot)) {
+      log?.(`[stairDown] smelt interrupt dug=${dug} — yielding to the cook`);
+      return { digs: dug, fluid: fluidStuck };
+    }
+    // soft stone rides the cheap pick — top up a spare before the working
+    // one snaps (the iron pick is for deepslate/ore, not shaft dressing)
+    await sparePickCheck(bot, mcData, log, "stairDown");
+    // run 170433: shed junk every ~8 levels (≈16–24 dug cells) so the pocket
+    // never clogs mid-descent and a reclaim's drop always finds a slot
+    if (dug > 0 && dug % 8 === 0) await clearInventoryPressure(bot, mcData, log);
     const p = bot.entity.position.floored();
     let stepped = false;
     let superseded = false;
     const why = [];
     for (const [dx, dz] of dirs) {
+      // the budget is only honored between levels otherwise: a full 4-dir
+      // sweep of dig timeouts (~3×10s each) can outrun 75s inside ONE level
+      if (Date.now() - stairT0 > 75000) {
+        log?.(`[stairDown] time budget mid-sweep dug=${dug}`);
+        return { digs: dug, fluid: fluidStuck };
+      }
+      // the hurt watch runs between directions too — a mid-level hit
+      // can't ride a whole doorway of dig timeouts before the level top
+      if (hurtAtDepth()) {
+        await descentHurtDefense(bot, mcData, log);
+        return { ok: false, digs: dug, fluid: fluidStuck, hurt: true, message: "hurt interrupt" };
+      }
       // reject if the landing floor is dangerous or a ≥4-block drop
       const floor1 = bot.blockAt(p.offset(dx, -2, dz));
       const floor2 = bot.blockAt(p.offset(dx, -3, dz));
@@ -1951,8 +3882,27 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
         why.push(`${tag}:lava@${floor1?.name === "air" ? "f2" : "f1"}`);
         continue;
       }
-      if (floor1?.name === "air" && floor2?.name === "air" && floor3?.name === "air") {
+      // run_20261119_145455: the strict ==="air" read took cave_air /
+      // void_air for SOLID, so a floor over an open cave passed every
+      // guard — that read is how the -10 stair stepped into the spider's
+      // cave. Open is open, whatever the air variant is named.
+      const openCell = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name);
+      if (openCell(floor1) && openCell(floor2) && openCell(floor3)) {
         why.push(`${tag}:drop`);
+        continue;
+      }
+      // blind-fall guard at depth: cells 2–3 below the floor BOTH open
+      // (fluids never reach here — dangerous() ate them above) means the
+      // column ends in cave airspace, not a step. At y<20 never open
+      // that drop: plug the hole cell if seal junk is aboard so a swept
+      // retry can't trip into it either, then sidestep the direction.
+      if (p.y < 20 && openCell(floor2) && openCell(floor3)) {
+        why.push(`${tag}:cave-below`);
+        const hc = p.offset(dx, -1, dz);
+        const hb = bot.blockAt(hc);
+        if (hb && openCell(hb) && sealCubeItem(bot, mcData)) {
+          await placeSealBlock(bot, mcData, hc).catch(() => false);
+        }
         continue;
       }
       // don't dig into a mob's lap. Entities load through walls, so a naive
@@ -1991,11 +3941,28 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
         why.push(`${tag}:open`);
         continue;
       }
+      // run_20261119_145455: the doorway's SIDE faces are the wall between
+      // the stair and an aquifer — a water face there pours the moment the
+      // door opens (the y=33 flooded-column burn). Prefer a dry direction.
+      if (aquiferSideLeak(bot, p.x + dx, p.z + dz, p.y + 1, p.y - 1, [p.x, p.z])) {
+        why.push(`${tag}:water wall`);
+        continue;
+      }
       // clear the doorway column: headroom (+1), feet (0), floor (-1) —
       // without +1 a solid ceiling leaves a 1-high slot the pathfinder
       // can never enter (the goto-timeout loop seen on mountain slopes)
       let blocked = false;
       for (const dy of [1, 0, -1]) {
+        if (Date.now() - stairT0 > 75000) {
+          blocked = true;
+          break;
+        }
+        // hurt mid-doorway — stop the dig; the seal/swing answers the
+        // poison instead of the next cell (145455)
+        if (hurtAtDepth()) {
+          await descentHurtDefense(bot, mcData, log);
+          return { ok: false, digs: dug, fluid: fluidStuck, hurt: true, message: "hurt interrupt" };
+        }
         const blk = bot.blockAt(p.offset(dx, dy, dz));
         if (!blk || blk.name === "air") continue;
         if (dangerous(blk)) {
@@ -2015,6 +3982,20 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
         }
       }
       if (blocked) continue;
+      // run_20261119_145455: the dig just opened a pour — a cell that read
+      // solid a second ago now stands water. Plug the breach back with junk
+      // (the mold's plug helper: cobblestone first, dirt/any cube after)
+      // and take a different direction instead of stepping into the flood.
+      const breach = [];
+      for (const dy of [1, 0, -1]) {
+        const b = bot.blockAt(p.offset(dx, dy, dz));
+        if (b && /^(water|bubble_column)$/.test(b.name)) breach.push(b.position);
+      }
+      if (breach.length) {
+        for (const bp of breach) await moldSolidAt(bot, mcData, bp, log).catch(() => false);
+        why.push(`${tag}:breach plugged`);
+        continue;
+      }
       // target the actual landing cell: first solid floor below the doorway
       // (a GoalNear at the doorway mid-air cell is unreachable when the floor
       // drops 2+, which is exactly what "pathfinder timeout" was)
@@ -2043,6 +4024,7 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
         // combat reflex fights before we dig the next level down
         if (findHostile(bot, 7)) {
           log?.(`[stairDown] ambush at landing ${p.x + dx},${landY},${p.z + dz} — breaking`);
+          mobStuck = true;
           break;
         }
         // seal the stair behind us — a 1-high doorway slot is a walkable
@@ -2135,15 +4117,25 @@ async function stairDown(bot, mcData, levels = 9, log = null, path = null) {
       } else {
         why.push(`vert:${under?.name ?? "air"}`);
       }
+      // run_20261119_145455: the sweep hit aquifer walls (or plugged a fresh
+      // breach) — slide the working column 6-8m into dry stone so the next
+      // stairDown call probes fresh faces instead of the same flooded ring
+      if (why.some((w) => /water wall|breach/.test(w))) {
+        await dryShaftShift(bot, mcData, log).catch(() => 0);
+      }
       // water/lava named in any direction's failure means the staircase sits
       // in a flooded region — the caller escalates relocation distance for
       // this, digs>0 or not (digging 'progress' in a swamp still drowns)
       fluidStuck = why.some((w) => /water|lava/.test(w));
+      // 3+ directions walled by mobs (or a mob down the standing column) =
+      // the stair opened into a pack — the diamond caller defends/relocates
+      // instead of chaining the strip that walked into the -10 spider kill
+      if (why.filter((w) => /:mob/.test(w)).length >= 3) mobStuck = true;
       log?.(`[stairDown] stuck at ${p.x},${p.y},${p.z} k=${k} dug=${dug} :: ${why.join(" | ")}`);
       break;
     }
   }
-  return { digs: dug, fluid: fluidStuck };
+  return { digs: dug, fluid: fluidStuck, mob: mobStuck };
 }
 
 // Place a shore step into the water beside a wall face so a treading bot
@@ -2201,6 +4193,14 @@ async function placeShoreStep(bot, mcData) {
 // or deep pool — place a shore step against a wall face, or drift toward
 // the next probe direction until a shore scan finds land.
 async function surfaceForAir(bot, mcData, log, state = null) {
+  act("surfaceForAir");
+  // the surface swim is banned below y=50 — a flooded cave's "surface" is
+  // dozens of blocks up; 104,-56,126 drowned twice under skeleton fire.
+  // Dry step / sealed wall pocket / source scoop instead.
+  if ((bot.entity?.position?.y ?? 999) < 50) {
+    const r = await underSwimEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+    return r || { ok: false, message: "under swim failed" };
+  }
   const t0 = Date.now();
   let dirIdx = 0;
   const dirs = [
@@ -2247,17 +4247,20 @@ async function surfaceForAir(bot, mcData, log, state = null) {
   };
   const stalled = stallWatch(bot);
   try {
-    while (Date.now() - t0 < 30000) {
+    while (Date.now() - t0 < 12000) {
       if (stalled()) {
         if (lastShore) banned.add(`${lastShore.x},${lastShore.y},${lastShore.z}`);
-        await swimUnstick(bot, mcData, log);
+        await swimStallEscape(bot, mcData, log, state);
       }
       const feet = bot.entity.position.floored();
       const head = bot.blockAt(feet.offset(0, 1, 0));
       const under = bot.blockAt(feet.offset(0, -1, 0));
       const headWet = WET.test(String(head?.name || ""));
       const swimming = WET.test(String(under?.name || ""));
-      if (!headWet && !swimming) return { ok: true };
+      if (!headWet && !swimming) {
+        if (state) state._swimStalls = 0;
+        return { ok: true };
+      }
       const shore = findShore();
       lastShore = shore;
       if (shore) {
@@ -2284,8 +4287,14 @@ async function surfaceForAir(bot, mcData, log, state = null) {
         // Treading + blind direction probes is the drowning-pool death
         // (three "still submerged" timeouts on speedrun6): steer for the
         // wide-ring dry-column scan instead, same target swimToLand uses
-        const landed = await swimToLand(bot, mcData, log, 8000, state).catch(() => false);
+        const left = 12000 - (Date.now() - t0);
+        // 145455: below the ceiling line the wide-ring "dry column" is the
+        // sealed wall pocket, not a shore that doesn't exist down there
+        const landed = left > 1500 && (await shoreOrPocket(bot, mcData, log, Math.min(4000, left), state));
         if (landed) continue;
+        // one failed shore lap already proved no mountable lip is in reach —
+        // notch a step into the face or pole out before blind probes resume
+        if (left > 1500) await swimStallEscape(bot, mcData, log, state).catch(() => {});
         const [dx, dz] = dirs[dirIdx % 4];
         dirIdx += 1;
         bot.look(Math.atan2(-dx, -dz), 0, true);
@@ -2330,7 +4339,22 @@ async function surfaceForAir(bot, mcData, log, state = null) {
 // Strip-mine a 1x2 tunnel `steps` long: dig head+feet cells ahead, step in,
 // collect any ore vein now visible in the tunnel walls. Never opens into
 // caves — a bad cell ahead rotates the tunnel 90° instead.
-async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) {
+// dudCap>0 is the night-shift opt-in (run 145455): when the forward face
+// turns up dudCap consecutive SOFT cells (NIGHT_DUD_RE — gravel/dirt/sand/
+// clay), the drift is inside a soft vein that pays drops but no stone.
+// The strip turns 90° like a refused face and bails on the second soft
+// face so the caller can rotate its persisted axis — a lockdown escape or
+// a day-hide dig through a dirt bank keeps dudCap=0 and digs soft ground
+// on purpose, exactly as before.
+export async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null, state = null, dudCap = 0) {
+  act("stripMine");
+  const shaft = await avoidMineshaft(bot, mcData, log).catch(() => null);
+  if (shaft?.flee) return { mined: 0, oreHits: 0, flooded: false, flee: true, message: shaft.message };
+  if (shaft?.avoided) return { mined: 0, oreHits: 0, flooded: false, message: shaft.message };
+  // Each pass starts with the sweep, not 16 cells in — whatever the climb
+  // or smelt between passes left aboard (granite/diorite/lapis/raw_copper
+  // fill) sheds to the keep-lists before the first dig adds more
+  await clearInventoryPressure(bot, mcData, log);
   let dirs = [
     [1, 0],
     [0, 1],
@@ -2344,6 +4368,13 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
   let mined = 0;
   let oreHits = 0;
   let spins = 0;
+  // soft-vein accounting for dudCap callers — duds counts every soft
+  // forward cell dug (the drops still land), dudStreak the current run,
+  // dudTurns the 90° turns this strip already spent dodging the vein
+  let duds = 0;
+  let dudStreak = 0;
+  let dudTurns = 0;
+  let veinBail = false;
   const mobNear = (cell) =>
     Object.values(bot.entities || {}).some((e) => {
       if (!e?.position || e === bot.entity) return false;
@@ -2355,6 +4386,8 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
       );
     });
   const nearestHostile = (maxD) => {
+    const self = bot.entity?.position;
+    if (!self) return null;
     let best = null;
     let bd = maxD;
     for (const e of Object.values(bot.entities || {})) {
@@ -2365,7 +4398,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
           /zombie|skeleton|creeper|spider|witch|husk|drowned|stray|slime|phantom|pillager|vex/.test(n))
       )
         continue;
-      const d = e.position.distanceTo(bot.entity.position);
+      const d = e.position.distanceTo(self);
       if (d < bd) {
         bd = d;
         best = e;
@@ -2377,7 +4410,8 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
   // in the adjacent open cell on the mob's side. The strip then digs away
   // from it instead of spinning on the ambush forever
   const sealToward = async (mobPos) => {
-    const f = bot.entity.position.floored();
+    const f = bot.entity?.position?.floored();
+    if (!f) return false;
     const vx = mobPos.x - (f.x + 0.5);
     const vz = mobPos.z - (f.z + 0.5);
     const order = [
@@ -2394,7 +4428,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
       const below = bot.blockAt(f.offset(sx, -1, sz));
       if (!cell || !below || below.name === "air") continue;
       if (cell.name !== "air") continue; // already walled
-      const solid = (bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
+      const solid = (bot.inventory.items().find((i) => i.name === "cobblestone" && isSolidItem(i)) || bot.inventory.items().find((i) => i.name === "cobbled_deepslate" && isSolidItem(i)) || bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
       if (!solid) return false;
       try {
         await pt(bot.equip(solid, "hand"), 6000, "equip-seal");
@@ -2402,7 +4436,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
         const above = bot.blockAt(f.offset(sx, 1, sz));
         const base = bot.blockAt(f.offset(sx, 0, sz));
         if (above?.name === "air" && base && base.name !== "air") {
-          const solid2 = (bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
+          const solid2 = (bot.inventory.items().find((i) => i.name === "cobblestone" && isSolidItem(i)) || bot.inventory.items().find((i) => i.name === "cobbled_deepslate" && isSolidItem(i)) || bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
           if (solid2) {
             await pt(bot.equip(solid2, "hand"), 6000, "equip-seal2").catch(() => {});
             await pt(bot.placeBlock(base, new Vec3(0, 1, 0)), 8000, "seal2").catch(() => {});
@@ -2423,6 +4457,27 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
   // staircase it came down
   let waterHits = 0;
   const stripT0 = Date.now();
+  // mined/exhausted cells persist on the run state (bot when the caller has
+  // none) so the wall rescan never re-picks a dug-out or lava-flanked vein;
+  // deadOres is strip-local — a chase that failed once isn't retried every
+  // step of THIS strip, but may be tried again on the next one
+  const minedSet = minedOreSet(state, bot);
+  const deadOres = new Set();
+  const skipOre = { has: (k) => minedSet.has(k) || deadOres.has(k) };
+  const getB = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+  let chases = 0;
+  // hurt watch (145455/this run): one swing per loop iteration trades a
+  // 6s window per bite the pack lands — the -10 cave-spider kill was hp
+  // bleeding inside this loop while mined stayed 0. Same contract as
+  // stairDown: any underground drop runs the shared seal/swing defense
+  // and ends the strip so the caller reassesses with the wall up.
+  let lastHp = bot.health ?? 20;
+  const hurtHere = () => {
+    const h = bot.health ?? lastHp;
+    const drop = h < lastHp;
+    lastHp = h;
+    return drop && (bot.entity?.position?.y ?? 999) < 55;
+  };
   for (let i = 0; i < steps; i++) {
     // A camper tunnel held the whole clear-run for 8 hours (18 blocks, the
     // 4h budget never got checked because this step never returned).
@@ -2430,7 +4485,19 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
       log?.(`[stripMine] time budget mined=${mined}`);
       break;
     }
-    const p = bot.entity.position.floored();
+    // smelt interrupt: the strip's own loop sat on a full iron bank for
+    // 37min once (092610) — iron aboard + a cook path yields so the next
+    // dispatcher step runs phaseIron's smelt→craft, then the strip resumes
+    if (smeltNow(bot, state)) {
+      log?.(`[stripMine] smelt interrupt mined=${mined} — yielding to the cook`);
+      break;
+    }
+    // keep a cheap stone pick fed for plain rock — the iron pick is spent
+    // on deepslate/ore only; a worn one gets a bag-made spare before it snaps
+    await sparePickCheck(bot, mcData, log, "stripMine");
+    const pos = bot.entity?.position;
+    if (!pos) break; // entity gone (reconnect/save) — bail to the caller
+    const p = pos.floored();
     // submerged head = drowning — a flooded aquifer returns mined=0 on every
     // direction and the caller loop spins while the air bar empties. Bail so
     // the iron phase can swim for air and relocate the mine
@@ -2439,14 +4506,20 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
       log?.("[stripMine] submerged — bailing for air");
       break;
     }
+    // hurt mid-strip — stop the dig; the seal/swing answers the poison
+    // instead of the next cell, and the caller gets hurt:true to yield
+    if (hurtHere()) {
+      await descentHurtDefense(bot, mcData, log).catch(() => {});
+      return { mined, oreHits, chases, hurt: true, flooded: waterHits >= 6, duds, vein: veinBail };
+    }
     // the strip killer is a mob walking up the 1x2 shaft from behind while
     // the digger faces a wall — check the tunnel, not just the next cell:
     // wall it off at distance, swing when it's already in melee
     const close = nearestHostile(7);
     if (close) {
-      if (close.position.distanceTo(bot.entity.position) > 2.6) {
+      if (close.position.distanceTo(pos) > 2.6) {
         if (await sealToward(close.position)) {
-          log?.(`[stripMine] walled ${close.name} mid-tunnel @${Math.round(close.position.distanceTo(bot.entity.position))}m`);
+          log?.(`[stripMine] walled ${close.name} mid-tunnel @${Math.round(close.position.distanceTo(pos))}m`);
           continue;
         }
       } else {
@@ -2492,6 +4565,13 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
     // bad() treats air/liquid as bad — an open cell ahead is a cave mouth,
     // and a mob standing near the step cell is an ambush; both rotate
     if (bad(f1) || bad(h1) || !floor || /lava|water|air/.test(floor.name) || mobNear(p.offset(dx, 0, dz))) {
+      // a lava face the strip refused is a remembered site — the portal
+      // mold/obsidian trek later routes to it instead of blind shafting.
+      // edgeScan only sweeps at step boundaries and misses pools the strip
+      // passed mid-call (a 90s drift can leave them outside the 48m re-scan)
+      for (const lb of [f1, h1, floor]) {
+        if (lb && /lava/.test(lb.name || "")) siteRecord(bot, state, "lava", lb.position);
+      }
       // water-blocked: a flooded face or a drowned guarding the cell counts
       // toward a flood bail — dry bad cells (air mouths, undiggable) don't
       if (
@@ -2543,6 +4623,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
       }
       dirIdx = (dirIdx + 1) % 4;
       [dx, dz] = dirs[dirIdx];
+      dudStreak = 0; // a refused face turned the drift — the soft streak is per-dir
       i -= 1;
       spins += 1;
       if (spins > 12) {
@@ -2551,7 +4632,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
         const mob = nearestHostile(12);
         if (mob && sealTried < 2 && (await sealToward(mob.position))) {
           sealTried += 1;
-          log?.(`[stripMine] walled off ${mob.name} @${Math.round(mob.position.distanceTo(bot.entity.position))}m — digging away`);
+          log?.(`[stripMine] walled off ${mob.name} @${Math.round(mob.position.distanceTo(pos))}m — digging away`);
           spins = 6;
           continue;
         }
@@ -2564,6 +4645,7 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
     for (const dy of [0, 1]) {
       const c = bot.blockAt(p.offset(dx, dy, dz));
       if (c && c.name !== "air") {
+        const dudCell = dudCap > 0 && NIGHT_DUD_RE.test(c.name);
         const d = await executeAction(
           bot,
           { type: "dig", x: c.position.x, y: c.position.y, z: c.position.z, timeoutMs: 10000 },
@@ -2573,14 +4655,40 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
           dug = false;
           break;
         }
+        // soft cells bank their drop AND the dud streak — only real rock
+        // clears it (gravel/sand count even though they pay out, 145455)
+        if (dudCell) {
+          duds += 1;
+          dudStreak += 1;
+        } else {
+          dudStreak = 0;
+        }
       }
     }
     if (!dug) {
       dirIdx = (dirIdx + 1) % 4;
       [dx, dz] = dirs[dirIdx];
+      dudStreak = 0; // a failed dig turned the drift — the soft streak is per-dir
       i -= 1;
       spins += 1;
       if (spins > 12) break;
+      continue;
+    }
+    // soft-vein turn: the face paid dudCap soft cells in a row and no
+    // stone — take the same 90° a refused face gets instead of drifting
+    // the vein to the time budget. Two soft faces in one strip means the
+    // whole drift sits in the vein: bail so the caller can rotate
+    // _nightStripDir and count the sweep (145455)
+    if (dudCap > 0 && dudStreak >= dudCap) {
+      dirIdx = (dirIdx + 1) % 4;
+      [dx, dz] = dirs[dirIdx];
+      dudStreak = 0;
+      i -= 1;
+      dudTurns += 1;
+      if (dudTurns >= 2) {
+        veinBail = true;
+        break;
+      }
       continue;
     }
     const step = await executeAction(
@@ -2590,14 +4698,52 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
     );
     if (!step.ok) break;
     mined += 1;
+    // run 170433: junk filled the pocket mid-strip and the reclaim's drop had
+    // no slot — shed pressure every ~16 mined cells so the bag never clogs
+    if (mined % 16 === 0) await clearInventoryPressure(bot, mcData, log);
+    // poke holes: every 4th step peek 2 cells into alternating side walls —
+    // a bare 1x2 drift sees ~30% of adjacent blocks; pokes expose veins and
+    // cave mouths the straight tunnel sails past. Fluid/gravel/bedrock and
+    // an open cell stop the poke — the reveal is the point, not a 2nd shaft
+    if (mined % 4 === 0) {
+      const side = mined % 8 === 4 ? [-dz, dx] : [dz, -dx];
+      for (let k = 1; k <= 2; k++) {
+        if (Date.now() - stripT0 > 85000) break;
+        let stop = false;
+        for (const dy of [0, 1]) {
+          const c = bot.blockAt(p.offset(dx + side[0] * k, dy, dz + side[1] * k));
+          if (!c || c.name === "air" || /lava|water|magma_block|bedrock|gravel/.test(c.name)) {
+            // same site memory as the forward refusal — a poke that opened
+            // onto lava marks the pool for the later mold/obsidian trek
+            if (c && /lava/.test(c.name)) siteRecord(bot, state, "lava", c.position);
+            stop = true;
+            break;
+          }
+          const ore = STRIP_ORE_RE.test(c.name);
+          const d = await executeAction(
+            bot,
+            { type: "dig", x: c.position.x, y: c.position.y, z: c.position.z, timeoutMs: 8000 },
+            mcData
+          ).catch(() => ({ ok: false }));
+          if (!d.ok) {
+            stop = true;
+            break;
+          }
+          if (ore) oreHits += 1;
+        }
+        if (stop) break;
+      }
+    }
     // light the tunnel behind: a dark 1x2 shaft is the spawn cell the
-    // "mob up the shaft" killer uses — torch every ~6 steps keeps the whole
-    // strip unspawnable and the torches also mark the way back to the stair
-    if (mined % 6 === 0) {
+    // "mob up the shaft" killer uses — a torch every ~11 steps still keeps
+    // the strip unspawnable and marks the way back to the stair. run
+    // 183438: was %6 and drained the stock mid-descent — the last 2 torches
+    // are the spare kit, never tunnel dressing
+    if (mined % 11 === 0) {
       await ensureTorches(bot, mcData, 6).catch(() => {});
-      const f2 = bot.entity.position.floored();
+      const f2 = pos.floored();
       const head2 = bot.blockAt(f2.offset(0, 1, 0));
-      if (head2 && (head2.light ?? 0) < 8 && (head2.skyLight ?? 0) < 8) {
+      if (countItem(bot, (i) => i.name === "torch") > 2 && head2 && (head2.light ?? 0) < 8 && (head2.skyLight ?? 0) < 8) {
         // wall torch on either side of the 1x2 (floor-top would get
         // trampled out on the return walk); fall back to floor-top
         let lit2 = false;
@@ -2628,36 +4774,92 @@ async function stripMine(bot, mcData, steps = 20, log = null, preferDir = null) 
         }
       }
     }
-    // collect ore veins visible in the freshly dug tunnel walls — tight
-    // radius so it only mines into stone, never walks into open caves
-    for (const ore of [
-      "iron_ore",
-      "deepslate_iron_ore",
-      "coal_ore",
-      "deepslate_coal_ore",
-      "copper_ore",
-      "gold_ore",
-      "deepslate_gold_ore",
-      "redstone_ore",
-      "deepslate_redstone_ore",
-      "lapis_ore",
-      "deepslate_lapis_ore",
-      "diamond_ore",
-      "deepslate_diamond_ore",
-    ]) {
-      const vein = bot.findBlock({ matching: (b) => b?.name === ore, maxDistance: 4 });
-      if (vein) {
-        const r = await executeAction(
+    // collect ore veins visible in the freshly dug tunnel walls — ONE scan
+    // per step instead of twelve name searches; tight radius so it only
+    // mines into stone, never walks into open caves. Cells already mined or
+    // dead this strip are skipped so the same wall stops winning the scan.
+    const wallOres =
+      bot.findBlocks?.({
+        matching: (b) => b && STRIP_ORE_RE.test(b.name || "") && !skipOre.has(orePosKey(b.position)),
+        maxDistance: 4,
+        count: 8,
+      }) || [];
+    const wallNames = [...new Set(wallOres.map((w) => getB(w.x, w.y, w.z)?.name).filter(Boolean))];
+    for (const ore of wallNames) {
+      // each collect has its own 15s timeout — a vein-rich wall can stack
+      // several and overrun the strip's 90s budget mid-step
+      if (Date.now() - stripT0 > 90000) break;
+      const r = await executeAction(
+        bot,
+        { type: "collect", block: ore, count: 4, maxDistance: 5, timeoutMs: 15000, filter: (b) => !skipOre.has(orePosKey(b.position)) },
+        mcData
+      );
+      if (r.ok) oreHits += 1;
+      for (const w of wallOres) {
+        const wb = getB(w.x, w.y, w.z);
+        if (!wb || !STRIP_ORE_RE.test(wb.name || "")) {
+          minedSet.add(orePosKey(w)); // dug out — rescan skips the empty cell
+        } else if (wb.name === ore && !r.ok && isExposedFace(bot, w)) {
+          // only a cell collect could see but couldn't reach is dead for the
+          // strip: buried ones fail cheap ("no reachable") and must stay
+          // steerable below. isExposedFace mirrors collect's own filter —
+          // air OR water-adjacent — so a drowned-wall ore also stops retrying
+          deadOres.add(orePosKey(w));
+        }
+      }
+    }
+    // the hunt beyond the wall: every other step scan ~11 out for iron/coal.
+    // An air-EXPOSED hit is worth a walk-dig — the dig action paths through
+    // the open cave and mines it, which beats drilling barren stone. A
+    // buried hit only steers the tunnel's next direction toward the vein.
+    if (chases < 4 && Date.now() - stripT0 < 70000 && i % 2 === 1) {
+      const f3 = pos.floored();
+      const cands =
+        bot.findBlocks?.({
+          matching: (b) => b && CHASE_ORE_RE.test(b.name || "") && !skipOre.has(orePosKey(b.position)),
+          maxDistance: 11,
+          count: 24,
+        }) || [];
+      const chase = pickOreChase(
+        getB,
+        f3,
+        cands.map((c) => ({ x: c.x, y: c.y, z: c.z, name: getB(c.x, c.y, c.z)?.name })),
+        skipOre
+      );
+      if (chase?.exposed && chase.d > 4.5 && !mobNear(new Vec3(chase.x + 0.5, chase.y + 0.5, chase.z + 0.5))) {
+        // beyond collect's 5m reach — walk-dig to it. One failure kills the
+        // cell for this strip so an unreachable cave can't eat the budget.
+        chases += 1;
+        const dg = await executeAction(
           bot,
-          { type: "collect", block: ore, count: 4, maxDistance: 5, timeoutMs: 15000 },
+          { type: "dig", x: chase.x, y: chase.y, z: chase.z, timeoutMs: 14000 },
           mcData
-        );
-        if (r.ok) oreHits += 1;
+        ).catch(() => ({ ok: false }));
+        if (dg.ok) {
+          oreHits += 1;
+          markMinedOre(minedSet, chase);
+          log?.(`[stripMine] chased exposed ${chase.name} @${chase.x},${chase.y},${chase.z}`);
+        } else {
+          deadOres.add(orePosKey(chase));
+        }
+      } else if (chase && !chase.exposed) {
+        // a buried vein the client knows but can't see: bend the tunnel to
+        // the axis that shaves the most distance — the wall exposes it as
+        // the strip arrives instead of drilling past it forever
+        const want =
+          Math.abs(chase.x - f3.x) >= Math.abs(chase.z - f3.z)
+            ? [Math.sign(chase.x - f3.x), 0]
+            : [0, Math.sign(chase.z - f3.z)];
+        const wi = dirs.findIndex(([a, b]) => a === want[0] && b === want[1]);
+        if (wi >= 0 && (want[0] !== dx || want[1] !== dz)) {
+          dirIdx = wi;
+          [dx, dz] = dirs[dirIdx];
+        }
       }
     }
   }
-  log?.(`[stripMine] mined=${mined} oreHits=${oreHits} y=${Math.floor(bot.entity.position.y)}`);
-  return { mined, oreHits, flooded: waterHits >= 6 };
+  log?.(`[stripMine] mined=${mined} oreHits=${oreHits} chases=${chases}${duds ? ` duds=${duds}` : ""} y=${Math.floor(bot.entity?.position?.y ?? NaN)}`);
+  return { mined, oreHits, flooded: waterHits >= 6, duds, vein: veinBail };
 }
 
 // Night survival: dig a straight 1x1 shaft down (~8s, no walkable path for
@@ -2688,14 +4890,16 @@ export function pickDryDir(bot, dirs, bias = null) {
     for (let step = 6; step <= scanCap; step += 6) {
       let wet = false;
       let cliff = false;
+      let floorSeen = false;
       for (let dy = 0; dy >= -20; dy--) {
         const b = bot.blockAt(feet.offset(sx * step, dy, sz * step));
         if (!b) continue;
-        if (/water|kelp|seagrass|ice|bubble/.test(b.name)) {
+        if (/water|kelp|seagrass|ice|bubble|lava/.test(b.name)) {
           wet = true;
           break;
         }
         if (dy < 0 && b.boundingBox === "block") {
+          floorSeen = true;
           // a >7-block fall mid-flee is a ravine ticket: the landing survives
           // physically but whatever waits down there finishes the job (the
           // creeper at the 709,43 cave floor was death #2 of that chain)
@@ -2703,6 +4907,11 @@ export function pickDryDir(bot, dirs, bias = null) {
           break; // walk surface — deeper is under it
         }
       }
+      // run 2156: a column past a ledge scans air all the way down — zero
+      // solid hits read "dry runway = Infinity" and the hop won with a
+      // 49-block fall (fell from a high place, death #2). No floor in 20
+      // blocks IS a cliff.
+      if (!floorSeen) cliff = true;
       if (wet || cliff) {
         runway = step;
         break;
@@ -2751,6 +4960,75 @@ export function pickDryDir(bot, dirs, bias = null) {
   return best;
 }
 
+// Wet-goal vetoes are bumped in BOTH layers (actions.js goto + the food
+// trek leg) into one shared counter — read getCounters() and keep a 30s
+// timestamp window of the deltas. >15 in 30s means the dry-goal veto is
+// the wall itself (run 052920: 184 rejects, 466s, maxD 10.4m — STALL).
+function wetRejects30s(state, now = Date.now()) {
+  const cur = getCounters().wet_goals_rejected || 0;
+  const w = state._wetRej || (state._wetRej = { last: cur, ts: [] });
+  if (cur < w.last) w.ts = []; // fresh process counter (restore/new run)
+  const delta = Math.max(0, cur - w.last);
+  w.last = cur;
+  for (let i = 0; i < delta && w.ts.length < 400; i += 1) w.ts.push(now);
+  while (w.ts.length && now - w.ts[0] > 30000) w.ts.shift();
+  return w.ts.length;
+}
+
+// The basin refuses every route: march 35-50m at the highest dry column
+// instead of rotating bearings in place. Surface height = first solid
+// block scanning down from above the canopy; a wet column never wins the
+// heading vote. allowWet is required — inside a marked flood zone the
+// dry-route veto refuses the very legs that leave it. Up to 3 legs; stop
+// early on dry footing or a leg that cannot move the bot.
+async function relocateDryHighGround(bot, mcData, state, log) {
+  const wetCell = (b) => /water|bubble_column|kelp|seagrass|ice/.test(String(b?.name || ""));
+  const surfAt = (x, z) => {
+    const top = Math.max(80, Math.floor(bot.entity.position.y) + 28);
+    for (let y = top; y >= bot.entity.position.y - 30; y -= 1) {
+      const b = bot.blockAt(new Vec3(Math.floor(x), y, Math.floor(z)));
+      if (!b) continue; // unloaded — read deeper
+      if (wetCell(b)) return -1;
+      if (b.boundingBox === "block") return y;
+    }
+    return -1;
+  };
+  const dirs = [
+    [42, 0],
+    [-42, 0],
+    [0, 42],
+    [0, -42],
+    [30, 30],
+    [30, -30],
+    [-30, 30],
+    [-30, -30],
+  ];
+  for (let leg = 0; leg < 3; leg += 1) {
+    if (!bot.entity?.position) break; // reconnect mid-march
+    const feet = bot.entity.position.floored();
+    const rank = dirs
+      .map(([dx, dz]) => ({ dx, dz, y: surfAt(feet.x + dx, feet.z + dz) }))
+      .filter((c) => c.y > 0)
+      .sort((a, b) => (b.y >= 65) - (a.y >= 65) || b.y - a.y);
+    // every column wet/unread — still march at the longest dry runway
+    const fb = pickDryDir(bot, dirs);
+    const pick = rank[0] || { dx: fb[0], dz: fb[1], y: feet.y };
+    await executeAction(
+      bot,
+      { type: "goto", x: feet.x + pick.dx, y: pick.y, z: feet.z + pick.dz, range: 4, timeoutMs: 20000, allowWet: true },
+      mcData
+    ).catch(() => {});
+    const now = bot.entity?.position?.floored();
+    if (!now || now.distanceTo(feet) < 4) break; // wedged — another leg won't move it
+    if (!wetCell(bot.blockAt(now)) && !wetCell(bot.blockAt(now.offset(0, -1, 0)))) break; // dry cell — done
+  }
+  const feet = bot.entity?.position?.floored();
+  if (!feet) return false;
+  const dry = !wetCell(bot.blockAt(feet)) && !wetCell(bot.blockAt(feet.offset(0, -1, 0)));
+  if (dry && state._wetRej) state._wetRej.ts = []; // landed — let normal logic resume
+  return dry;
+}
+
 // Out in open water every shelter is impossible — a riser cell is water,
 // a shaft is water, a pocket wall is water. Scan outward rings for the
 // nearest column whose surface is dry solid with air above, then swim at it
@@ -2793,15 +5071,687 @@ async function swimUnstick(bot, mcData, log) {
   return dug;
 }
 
+// A 2-high shore is unjumpable from water — run 215425 floated 3.5min at
+// (-36,62,-47) against one. The fix is a lower lip, not a higher jump: the
+// cells at waterY+1 and waterY+2 hang in AIR so they break instantly with
+// no underwater mining penalty, leaving a 1-high step the swim can mount.
+// Scan an ~8m XZ ring for the nearest shore-edge column: solid at the
+// waterline (the step we keep), solid above it (the notch we cut), water
+// beside it at the waterline (a real shore, not an inland wall).
+async function carveShoreStep(bot, mcData, log) {
+  const p = bot.entity.position.floored();
+  const WETN = /water|kelp|seagrass|bubble/;
+  let surfY = p.y;
+  for (let dy = 0; dy <= 8; dy++) {
+    const c = bot.blockAt(p.offset(0, dy, 0));
+    if (c && WETN.test(c.name)) surfY = p.y + dy;
+    else break;
+  }
+  let best = null;
+  let bestD = 1e9;
+  for (let dx = -8; dx <= 8; dx++) {
+    for (let dz = -8; dz <= 8; dz++) {
+      if (!dx && !dz) continue;
+      const base = bot.blockAt(new Vec3(p.x + dx, surfY, p.z + dz));
+      if (!base || base.boundingBox !== "block" || WETN.test(base.name)) continue;
+      const over = bot.blockAt(base.position.offset(0, 1, 0));
+      if (!over || over.boundingBox !== "block" || WETN.test(over.name)) continue;
+      const waterSide = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ].some(
+        ([ox, oz]) =>
+          WETN.test(String(bot.blockAt(base.position.offset(ox, 0, oz))?.name || "")) ||
+          WETN.test(String(bot.blockAt(base.position.offset(ox, -1, oz))?.name || ""))
+      );
+      if (!waterSide) continue;
+      const d = Math.hypot(dx, dz);
+      if (d < bestD) {
+        bestD = d;
+        best = base.position;
+      }
+    }
+  }
+  if (!best) return 0;
+  let carved = 0;
+  // the +1 notch opens the step, the +2 cap clears headroom over it — both
+  // sit in air above the water so a treading bot breaks them at full speed
+  for (const dy of [1, 2]) {
+    const cell = bot.blockAt(best.offset(0, dy, 0));
+    if (!cell || cell.boundingBox !== "block" || WETN.test(cell.name)) continue;
+    if (!diggableBlock(bot, cell)) continue;
+    // past melee reach the dig action would try to pathfind — in open water
+    // that just beaches the bot against the same face, so skip far cells
+    if (cell.position.distanceTo(bot.entity.position) > 4.2) continue;
+    const r = await executeAction(
+      bot,
+      { type: "dig", x: cell.position.x, y: cell.position.y, z: cell.position.z, forceDig: true, timeoutMs: 6000 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (r.ok) carved += 1;
+  }
+  if (carved) log?.(`[water] carved shore step @${best.x},${surfY},${best.z} (${carved} cells)`);
+  return carved;
+}
+
+// No mountable lip in reach at all — pole out of the water column itself.
+// Vanilla refuses a block inside the bot's own feet cell, so the stack goes
+// into an adjacent water cell, built off the seabed's top face until its
+// cap sits at the surface: the swim then mounts it like any 1-high lip.
+// Gravity fillers are welcome here — sand/gravel settle right on the bed.
+async function waterPillar(bot, mcData, log) {
+  const pick = () =>
+    bot.inventory.items().find(
+      (i) => /^(cobblestone|dirt|gravel|sand|netherrack|cobbled_deepslate)$/.test(i.name) || /_planks$|_log$/.test(i.name)
+    );
+  if (!pick()) return 0;
+  const p = bot.entity.position.floored();
+  const WETN = /water|kelp|seagrass|bubble/;
+  let surfY = p.y;
+  for (let dy = 0; dy <= 8; dy++) {
+    const c = bot.blockAt(p.offset(0, dy, 0));
+    if (c && WETN.test(c.name)) surfY = p.y + dy;
+    else break;
+  }
+  let placed = 0;
+  try {
+    // straight down so the server raycast lands on the bed faces we click;
+    // held jump keeps the bot at the surface while the stack rises
+    await bot.look(bot.entity.yaw, Math.PI / 2, true).catch(() => {});
+    bot.setControlState("jump", true);
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const col = new Vec3(p.x + dx, p.y, p.z + dz);
+      if (!WETN.test(String(bot.blockAt(col)?.name || ""))) continue;
+      // first solid below the column = the bed (or a cap we just placed)
+      let ref = null;
+      for (let dy = -1; dy >= -8; dy--) {
+        const b = bot.blockAt(col.offset(0, dy, 0));
+        if (b && b.boundingBox === "block" && !WETN.test(b.name)) {
+          ref = b;
+          break;
+        }
+      }
+      if (!ref || ref.position.distanceTo(bot.entity.position) > 4.2) continue;
+      while (ref.position.y + 1 <= surfY && placed < 4 && ref.position.distanceTo(bot.entity.position) <= 4.2) {
+        const item = pick();
+        if (!item) break;
+        try {
+          await pt(bot.equip(item, "hand"), 4000, "equip");
+          if (bot.heldItem?.name !== item.name) break;
+          await pt(bot.placeBlock(ref, new Vec3(0, 1, 0)), 5000, "water pillar");
+        } catch {
+          break;
+        }
+        const cap = bot.blockAt(ref.position.offset(0, 1, 0));
+        if (!cap || cap.boundingBox !== "block") break;
+        placed += 1;
+        ref = cap;
+        await sleep(150);
+      }
+      if (placed) break;
+    }
+  } finally {
+    bot.setControlState("jump", false);
+    try {
+      bot.look(bot.entity.yaw, 0, false);
+    } catch {
+      /* cosmetic */
+    }
+  }
+  if (placed) log?.(`[water] pillared ${placed} block(s) out of the column`);
+  return placed;
+}
+
+// Two stalls in a row = treading in a basin the swim can't leave, not a
+// wedged hitbox. Mark a tight zone on state so goal steering and the
+// descend bailouts route around it, CANCEL the food legs that aimed into
+// it (the expedition foodTrek and the starve-walk foodTrekDir alike), and
+// walk a dry heading rotated 120-180° off the leg bearing for ~40-60m —
+// the next step re-plans from land instead of re-issuing the drowned leg.
+async function floodBasinBailout(bot, mcData, state, log) {
+  const p = bot.entity.position.floored();
+  // a flooded cave is not a surface basin — no zone, no dry-heading walk
+  if ((bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) < 8) return;
+  state._floodZones = (state._floodZones || []).filter((z) => Date.now() - z.ts < 1800000);
+  // zones are 3D: a stall at a new DEPTH under an existing mark is its own
+  // zone, not a duplicate (floodZoneHit keeps the |Δy|<=6 rule in one place)
+  if (!state._floodZones.some((z) => floodZoneHit(z, p.x, p.z, p.y))) {
+    state._floodZones.push({ x: p.x, y: p.y, z: p.z, r: 24, ts: Date.now() });
+    if (state._floodZones.length > 8) state._floodZones.shift();
+  }
+  bot._floodZones = state._floodZones;
+  // merge the spot into the legacy single-zone marker too — the descend
+  // bailout and gotoLogSite read only state.floodZone
+  const fz = state.floodZone;
+  if (fz && Number.isFinite(fz.r)) {
+    const d = Math.hypot(p.x - fz.x, p.z - fz.z);
+    if (d + 24 > fz.r) {
+      state.floodZone = { x: fz.x, y: fz.y ?? p.y, z: fz.z, r: Math.min(96, d + 24) };
+      bot._floodZone = state.floodZone;
+    }
+  } else {
+    state.floodZone = { x: p.x, y: p.y, z: p.z, r: 24 };
+    bot._floodZone = state.floodZone;
+  }
+  // capture the leg bearing BEFORE the legs die — the dry walk rotates off it
+  let ux = -Math.sin(bot.entity.yaw);
+  let uz = -Math.cos(bot.entity.yaw);
+  if (state.foodTrek) {
+    const dx = state.foodTrek.tx - p.x;
+    const dz = state.foodTrek.tz - p.z;
+    const l = Math.hypot(dx, dz) || 1;
+    ux = dx / l;
+    uz = dz / l;
+  } else if (state.foodTrekDir) {
+    const l = Math.hypot(state.foodTrekDir[0], state.foodTrekDir[1]) || 1;
+    ux = state.foodTrekDir[0] / l;
+    uz = state.foodTrekDir[1] / l;
+  }
+  state.foodTrek = null;
+  state.foodTrekDir = null;
+  state.foodTrekLegs = 0;
+  state._trekStall = 0;
+  state._trekTurns = 0;
+  state._longReloc = false;
+  const dist = 40 + Math.random() * 20;
+  for (const deg of [150, -150, 120, -120, 180]) {
+    const a = (deg * Math.PI) / 180;
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    const gx = p.x + (ux * cs - uz * sn) * dist;
+    const gz = p.z + (ux * sn + uz * cs) * dist;
+    // the goto wrapper's own wet checks veto a rotation that still lands in
+    // water — keep turning until a dry heading takes
+    const r = await executeAction(bot, { type: "goto", x: gx, y: p.y, z: gz, range: 4, timeoutMs: 15000 }, mcData).catch(
+      () => ({ ok: false })
+    );
+    if (r?.ok) {
+      log?.(`[water] basin bailout ${deg}° off the leg — walked ${Math.round(dist)}m`);
+      return;
+    }
+  }
+  log?.("[water] basin bailout — every rotated heading still wet");
+}
+
+// One handler for every swim-stall trigger (wedge stall or >6s afloat):
+// dig the wedged hitbox cells, notch a 1-high step into the shore face —
+// the notch cells hang in air and break instantly — and once the carve
+// hasn't landed us (~5s later the next stall fires) or hp is critical,
+// pole out of the column. Two stalls mark the basin and kill the wet leg.
+async function swimStallEscape(bot, mcData, log, state = null) {
+  await swimUnstick(bot, mcData, log);
+  if (!state) return;
+  state._swimStalls = (state._swimStalls || 0) + 1;
+  // every helper below is a surface tool — carving a shore step, poling out
+  // of a lake, walking a rotated heading. Under the y=50 ban those all read
+  // the flooded cave as open water; the pocket ladder owns it down there
+  if ((bot.entity?.position?.y ?? 999) < 50) return;
+  await carveShoreStep(bot, mcData, log).catch(() => 0);
+  if (state._swimStalls >= 2 || (bot.health ?? 20) <= 10) {
+    await waterPillar(bot, mcData, log).catch(() => 0);
+  }
+  if (state._swimStalls >= 2) await floodBasinBailout(bot, mcData, state, log).catch(() => {});
+}
+
+// ── underground air pocket (run_20261119_145455) ─────────────────────────
+// At y=33 the descent opened an aquifer and the bot burned 5.7min calling
+// the SURFACE swim path under a stone ceiling (surfaceForAir 171s +
+// swimToLand 170s; "[water] flooded column — swimming for shore" x4) —
+// underground there IS no shore to swim to. Carve a sealed air pocket into
+// the nearest stone wall instead: dig 2 blocks horizontally in + 1 up (a
+// 2-deep x 2-tall hole whose carved cells read instantly dry air), step
+// inside, plug the doorway with junk so the water can't follow, then run
+// the corridor ~4-6m into dry stone so the next descent leg starts from a
+/**
+ * Emergency lava exit — contact damage is ~4hp/s so the whole window is
+ * ~3-4s. Swim toward the closest shore cell (water, or air over a non-lava
+ * floor) with jump held; re-aims every ~350ms as the geometry changes.
+ * Falls back to the last dry footing the tick reflex saw. Bounded 8s.
+ */
+export async function lavaEscape(bot, mcData, log, state = null) {
+  act("lavaEscape");
+  // Water evaporates in the nether. Never pour a bucket there.
+  if (/nether/i.test(String(bot.game?.dimension || ""))) {
+    return await netherLavaEscape(bot, mcData, log);
+  }
+  const t0 = Date.now();
+  const inLava = () =>
+    bot.entity?.isInLava || bot.blockAt(bot.entity?.position.floored())?.name === "lava";
+  // Water-bucket self-douse FIRST — the universal lava save. A pour at
+  // the feet turns the lava cell to obsidian/cobble and puts the fire
+  // out in one action; the kit carries the bucket for exactly this.
+  // Swimming a lake for a 6m-radius "shore" died mid-swim at 144,-55,100
+  // (every direction of the cell was lava — there was no shore).
+  if (inLava()) {
+    const wb = bot.inventory?.items?.().find((i) => i.name === "water_bucket");
+    if (wb) {
+      try {
+        // hold the shore-swim reflex — its per-tick lookAt/controls aim the
+        // pour wherever the swim points (the run_20261120_034436 mid-lake
+        // death: all aims drifted, water landed off-cell)
+        bot._lavaHoldUntil = Date.now() + 3200;
+        await pt(bot.equip(wb, "hand"), 3000, "equip-douse").catch(() => {});
+        // aim sequence matters (run_20261120_031313 death at 151,-51): in a
+        // DEEP pool the under-feet aim's ray lives entirely inside lava and
+        // never meets a face to pour against — the bucket stays full. Aim
+        // the feet-cell center first (the ray exits into the very lava the
+        // bot stands in), then under the feet, then straight down — three
+        // independent geometries inside ~2 s.
+        const aims = [
+          () => bot.entity.position.floored().offset(0.5, 0.5, 0.5), // own cell center — ray ends in the lava it swims in
+          () => bot.entity.position.floored().offset(0.5, -0.6, 0.5), // floor face under the feet (shallow pool)
+          async () => {
+            await bot.look(bot.entity.yaw, -Math.PI / 2, true).catch(() => {});
+            return null; // straight-down ray — no lookAt needed
+          },
+        ];
+        for (const aim of aims) {
+          if (!inLava()) break;
+          // the pour only counts from the bucket's own hand — a stale held
+          // item clicks air while the swim hold is still paying out
+          if (bot.heldItem?.name !== "water_bucket") {
+            await pt(bot.equip(wb, "hand"), 2500, "equip-douse2").catch(() => {});
+          }
+          const p = await aim();
+          if (p) await bot.lookAt(p, true).catch(() => {});
+          bot.activateItem();
+          await sleep(550);
+        }
+        if (!inLava()) {
+          log?.(`[lava] self-doused with water bucket ${Math.round((Date.now() - t0) / 100) / 10}s`);
+          return { ok: true, message: "lava doused with water" };
+        }
+        log?.("[lava] water douse didn't land — swimming for shore");
+      } catch {
+        /* fall through to the swim */
+      }
+    }
+  }
+  try {
+    while (inLava() && Date.now() - t0 < 8000) {
+      const feet = bot.entity.position.floored();
+      let best = null,
+        bs = -1e9;
+      for (let dx = -6; dx <= 6; dx++) {
+        for (let dy = -4; dy <= 3; dy++) {
+          for (let dz = -6; dz <= 6; dz++) {
+            if (!dx && !dy && !dz) continue;
+            const c = feet.offset(dx, dy, dz);
+            const b = bot.blockAt(c);
+            if (!b || b.name === "lava") continue;
+            const below = bot.blockAt(c.offset(0, -1, 0));
+            const shore =
+              b.name === "water" ||
+              (b.boundingBox !== "block" && below && below.name !== "lava" && (below.boundingBox === "block" || below.name === "water"));
+            if (!shore) continue;
+            const d = Math.hypot(dx, dy, dz);
+            const s = 100 - d * 10 + (b.name === "water" ? 6 : 0) - Math.abs(dy) * 3;
+            if (s > bs) {
+              bs = s;
+              best = c;
+            }
+          }
+        }
+      }
+      const t = best ? best.offset(0.5, 0.6, 0.5) : bot._lastDry ? bot._lastDry.offset(0.5, 0.6, 0.5) : null;
+      if (t) await bot.lookAt(t, true).catch(() => {});
+      bot.setControlState?.("jump", true);
+      bot.setControlState?.("sprint", true);
+      bot.setControlState?.("forward", Boolean(t));
+      await sleep(350);
+    }
+  } finally {
+    bot.clearControlStates?.();
+  }
+  const out = !inLava();
+  // Fire ticks after the exit are the second half of the kill — the
+  // 144,-55 bot left the lake at 12hp and burned out in ~1.5s. Out of
+  // lava + on fire + a water bucket = one more pour at the feet.
+  if (out) {
+    try {
+      const m = bot.entity?.metadata?.[0];
+      const burning =
+        (typeof m === "number" && (m & 1) !== 0) ||
+        /^fire|soul_fire$/.test(String(bot.blockAt(bot.entity.position.floored())?.name || ""));
+      if (burning) {
+        const wb = bot.inventory?.items?.().find((i) => i.name === "water_bucket");
+        if (wb) {
+          await pt(bot.equip(wb, "hand"), 3000, "equip-douse2").catch(() => {});
+          const feet = bot.entity.position.floored();
+          await bot.lookAt(feet.offset(0.5, -0.6, 0.5), true).catch(() => {});
+          bot.activateItem();
+          await sleep(400);
+          log?.("[lava] post-exit douse — fire out");
+        }
+      }
+    } catch {
+      /* douse is best-effort */
+    }
+  }
+  log?.(`[lava] escape ${out ? "out" : "still inside"} ${Math.round((Date.now() - t0) / 100) / 10}s`);
+  return { ok: out, message: out ? "out of lava" : "still in lava" };
+}
+
+// dry column. Hard-bounded ~20s total (the harness kills the step at
+// 100s — this plus a shaft climb already burned two of those), never throws.
+export async function undergroundAirPocket(bot, mcData, log, state = null) {
+  act("undergroundAirPocket");
+  const t0 = Date.now();
+  const WET = /water|bubble_column|kelp|seagrass/;
+  const STONE = /stone|deepslate|andesite|diorite|granite|tuff/;
+  // hard 20s cap per invocation — the flooded-column pocket→shaft pair at
+  // 95,-40,119 rode the harness's 100s step budget twice into STALL. Every
+  // awaited stage below checks or clamps to left(), never a fixed timeout.
+  const left = () => 20000 - (Date.now() - t0);
+  const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+  try {
+    if (!bot.entity?.position) return { ok: false, message: "no position" };
+    const feet0 = bot.entity.position.floored();
+    if (!bot.entity.isInWater && !WET.test(String(at(feet0.x, feet0.y, feet0.z)?.name || ""))) {
+      return { ok: false, message: "not in water" };
+    }
+    if (bot.entity.position.y >= 55) return { ok: false, message: "not underground" };
+    // nearest wall face at eye level in the 4 horizontal dirs, radius <=4 —
+    // pass 1 prefers the stone family, pass 2 accepts any diggable solid.
+    // Every carve cell (columns r and r+1, both levels) must open dry and
+    // sit on a solid floor, else the pocket just floods again.
+    let wall = null;
+    for (const stoneOnly of [true, false]) {
+      if (wall) break;
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        for (let r = 1; r <= 4; r += 1) {
+          const b = at(feet0.x + dx * r, feet0.y + 1, feet0.z + dz * r);
+          if (!b) break; // unloaded past here
+          if (b.boundingBox !== "block" || WET.test(b.name)) continue; // water/air gap — look deeper
+          if (/^infested_|bedrock|obsidian/.test(b.name) || !diggableBlock(bot, b)) break; // dead face
+          if (stoneOnly && !STONE.test(b.name)) break; // the face, just not the family
+          let good = true;
+          for (const [rr, dy] of [
+            [r, 0],
+            [r, 1],
+            [r + 1, 0],
+            [r + 1, 1],
+          ]) {
+            const c = at(feet0.x + dx * rr, feet0.y + dy, feet0.z + dz * rr);
+            if (!c || WET.test(c.name) || c.name === "lava" || /^infested_|bedrock|obsidian/.test(c.name)) {
+              good = false;
+              break;
+            }
+            if (c.boundingBox === "block" && !diggableBlock(bot, c)) {
+              good = false;
+              break;
+            }
+          }
+          for (const rr of [r, r + 1]) {
+            const fl = at(feet0.x + dx * rr, feet0.y - 1, feet0.z + dz * rr);
+            if (!fl || fl.boundingBox !== "block" || /water|lava|bubble/.test(fl.name)) {
+              good = false;
+              break;
+            }
+          }
+          if (good) {
+            wall = { dx, dz, r };
+            break;
+          }
+          break; // the face itself is uncarvable — deeper cells stay behind it
+        }
+        if (wall) break;
+      }
+    }
+    if (!wall) return { ok: false, message: "no diggable wall in reach" };
+    const { dx, dz, r } = wall;
+    // press up against the face first — past melee reach the dig action's
+    // own goto just beaches the bot on the wall (carveShoreStep's lesson)
+    await steerSwimTo(bot, feet0.x + dx * r, feet0.z + dz * r, Math.min(3500, Math.max(600, left() - 1500))).catch(
+      () => {}
+    );
+    // 2 blocks horizontally into the wall + 1 up — the 2-deep x 2-tall hole
+    for (const [rr, dy] of [
+      [r, 0],
+      [r, 1],
+      [r + 1, 0],
+      [r + 1, 1],
+    ]) {
+      // the tail (enter+seal+shift) needs ~9s of the 20 — a carve cell
+      // starting poorer than that returns the partial result, not a hang
+      if (left() < 9500) return { ok: false, message: "carve budget" };
+      const c = at(feet0.x + dx * rr, feet0.y + dy, feet0.z + dz * rr);
+      if (!c || airName(c.name)) continue;
+      const d = await executeAction(
+        bot,
+        { type: "dig", x: c.position.x, y: c.position.y, z: c.position.z, timeoutMs: Math.min(8000, Math.max(3000, left() - 2500)) },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!d.ok) return { ok: false, message: `carve ${c.name}: ${d.message || "dig failed"}` };
+    }
+    const inX = feet0.x + dx * (r + 1);
+    const inZ = feet0.z + dz * (r + 1);
+    const inCell = () => {
+      const f = bot.entity?.position?.floored();
+      return !!f && f.x === inX && f.z === inZ;
+    };
+    if (!inCell()) {
+      const g = await executeAction(
+        bot,
+        {
+          type: "goto",
+          x: inX + 0.5,
+          y: feet0.y,
+          z: inZ + 0.5,
+          range: 0.5,
+          timeoutMs: Math.min(5000, Math.max(1200, left() - 1500)),
+          allowWet: true,
+        },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!inCell() && !g.ok) {
+        // the pathfinder balks at a wet lip — look+walk nudge, same fix the
+        // fastDropShaft column step uses
+        await bot.look(Math.atan2(-dx, -dz), 0, true).catch(() => {});
+        bot.setControlState("jump", true);
+        bot.setControlState("forward", true);
+        await sleep(Math.min(700, Math.max(0, left() - 300)));
+        bot.setControlState("jump", false);
+        bot.setControlState("forward", false);
+      }
+    }
+    if (!inCell()) return { ok: false, message: "couldn't enter the pocket" };
+    // seal the doorway column behind with junk (cobblestone first, dirt/any
+    // cube after — the mold's plug helper swallows the fluid cell) so the
+    // water can't follow the carve. The plug inherits the same 20s wall —
+    // a face scan it can't finish reports unsealed instead of holding.
+    let sealed = true;
+    for (const dy of [0, 1]) {
+      const plug = await moldSolidAt(
+        bot,
+        mcData,
+        new Vec3(feet0.x + dx * r, feet0.y + dy, feet0.z + dz * r),
+        log,
+        Date.now() + Math.max(0, left() - 1200)
+      ).catch(() => false);
+      if (!plug) sealed = false;
+    }
+    const dryHere = () => {
+      const f = bot.entity?.position?.floored();
+      if (!f) return false;
+      const c0 = at(f.x, f.y, f.z);
+      const c1 = at(f.x, f.y + 1, f.z);
+      const fl = at(f.x, f.y - 1, f.z);
+      return (
+        !!c0 && !!c1 && !!fl && !WET.test(c0.name) && !WET.test(c1.name) && fl.boundingBox === "block" && !WET.test(fl.name)
+      );
+    };
+    if (!sealed) await sleep(Math.min(600, Math.max(0, left() - 200))); // a missed plug shows as a refill within a beat
+    if (!dryHere()) return { ok: false, message: "pocket floods — seal failed" };
+    log?.(`[water] underground air pocket @${inX},${feet0.y},${inZ}`);
+    if (state) state._swimStalls = 0;
+    // shift 4-6 blocks deeper into dry stone — the next climb leg starts
+    // from a dry column, not the flooded one the pocket just sealed off
+    // (at 95,-40,119 pillarShaftUp rode straight back up the same water).
+    // The shift inherits this call's remaining window as a hard deadline.
+    if (left() > 5200) await dryShaftShift(bot, mcData, log, [dx, dz], 6, Date.now() + left() - 1000).catch(() => 0);
+    return { ok: dryHere(), message: dryHere() ? "pocket sealed" : "wet footing" };
+  } catch (err) {
+    return { ok: false, message: `pocket error: ${err?.message || err}` };
+  } finally {
+    try {
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+      bot.setControlState("sprint", false);
+    } catch {
+      /* control states best-effort */
+    }
+  }
+}
+
+// y<50 water escape. A flooded cave's surface is dozens of blocks up — the
+// tread to reach it killed the bot twice at 104,-56,126 under skeleton
+// fire. Below y=50 the surface swim is banned outright; the ladder is
+// (a) a dry footing step (any cell with air at feet+head over a solid,
+// non-fluid floor), then (b) the sealed wall pocket, then (c) scooping the
+// water source itself when a bare bucket is aboard.
+async function underSwimEscape(bot, mcData, log, state) {
+  act("underSwimEscape");
+  const me = bot.entity?.position;
+  if (!me) return { ok: false, message: "no position" };
+  const WET = /water|bubble_column|kelp|seagrass/;
+  const feet = me.floored();
+  const dryCell = (c) => {
+    const f0 = bot.blockAt(c);
+    const f1 = bot.blockAt(c.offset(0, 1, 0));
+    const fl = bot.blockAt(c.offset(0, -1, 0));
+    return (
+      !!f0 &&
+      !!f1 &&
+      !!fl &&
+      !WET.test(String(f0.name || "")) &&
+      !WET.test(String(f1.name || "")) &&
+      fl.boundingBox === "block" &&
+      !/lava|water|bubble/.test(fl.name)
+    );
+  };
+  if (dryCell(feet)) return { ok: true, message: "already dry" };
+  // (a) nearest dry footing — a swim to a dry lip stays legal; the ban is
+  // only on rising toward the world surface
+  let best = null;
+  let bestD = 1e9;
+  for (let dx = -6; dx <= 6; dx += 1) {
+    for (let dy = -3; dy <= 2; dy += 1) {
+      for (let dz = -6; dz <= 6; dz += 1) {
+        if (!dx && !dy && !dz) continue;
+        const c = feet.offset(dx, dy, dz);
+        if (!dryCell(c)) continue;
+        const d = Math.hypot(dx, dy, dz);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+    }
+  }
+  if (best && bestD <= 7) {
+    const g = await executeAction(
+      bot,
+      { type: "goto", x: best.x + 0.5, y: best.y, z: best.z + 0.5, range: 0.5, timeoutMs: 8000, allowWet: true },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (g.ok || dryCell(bot.entity?.position?.floored() || feet)) {
+      if (state) state._swimStalls = 0;
+      log?.(`[water] y<50 dry step @${best.x},${best.y},${best.z}`);
+      return { ok: true, message: "dry step" };
+    }
+  }
+  // (b) the sealed wall pocket is the air source down here
+  const pk = await undergroundAirPocket(bot, mcData, log, state).catch(() => ({ ok: false }));
+  if (pk?.ok) return pk;
+  // (c) last resort — a bare bucket lifts the level-0 source under the
+  // feet for one breath of dry footing. Never a filled bucket: "bucket"
+  // exactly, not a water/lava fill.
+  if (countItem(bot, (i) => i.name === "bucket") > 0) {
+    const f2 = bot.entity?.position?.floored() || feet;
+    for (const [ox, oy, oz] of [
+      [0, 0, 0],
+      [0, -1, 0],
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ]) {
+      const q = f2.offset(ox, oy, oz);
+      if (!moldIsWaterSource(bot.blockAt(q))) continue;
+      const dip = await executeAction(
+        bot,
+        { type: "use_block", block: "water", item: "bucket", x: q.x, y: q.y, z: q.z, maxDistance: 6 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (dip?.ok || countItem(bot, "water_bucket") > 0) {
+        log?.(`[water] y<50 source scoop @${q.x},${q.y},${q.z}`);
+        return { ok: true, message: "source scooped" };
+      }
+    }
+  }
+  return { ok: false, message: pk?.message || "no dry out" };
+}
+
+// Water-exit routing for the y<55 band (run_20261119_145455): under a
+// ceiling the "swim for shore" path treads a flooded cave forever — route
+// to the wall-pocket carve instead. Below y=50 the ban is absolute: the
+// dry-step/pocket/scoop ladder runs, never the surface swim. Open-sky
+// calls keep swimToLand.
+async function shoreOrPocket(bot, mcData, log, ms, state) {
+  const y = bot.entity?.position?.y ?? 999;
+  if (y < 50) {
+    const r = await underSwimEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+    return !!r?.ok;
+  }
+  if (y < 55) {
+    const r = await undergroundAirPocket(bot, mcData, log, state).catch(() => ({ ok: false }));
+    return !!r?.ok;
+  }
+  return swimToLand(bot, mcData, log, ms, state).catch(() => false);
+}
+
 export async function swimToLand(bot, mcData, log, ms = 40000, state = null) {
+  act("swimToLand");
+  // below y=50 the surface swim is banned (104,-56,126 — two deaths
+  // treading a flooded cave under skeleton fire): dry step, wall pocket,
+  // or a source scoop instead, here and on every loop the bot sinks under
+  if ((bot.entity?.position?.y ?? 999) < 50) {
+    const r = await underSwimEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+    return !!r?.ok;
+  }
   const t0 = Date.now();
   const stalled = stallWatch(bot);
   const banned = new Set();
   let lastBest = null;
+  let afloatEscape = false;
   while (Date.now() - t0 < ms) {
+    // sank under the ban line mid-swim — the flooded-cave ladder, never
+    // more rising toward a surface that isn't there
+    if ((bot.entity?.position?.y ?? 999) < 50) {
+      const r = await underSwimEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+      return !!r?.ok;
+    }
     if (stalled()) {
       if (lastBest) banned.add(`${lastBest.x},${lastBest.y},${lastBest.z}`);
-      await swimUnstick(bot, mcData, log);
+      await swimStallEscape(bot, mcData, log, state);
+    } else if (!afloatEscape && Date.now() - t0 > 6000) {
+      // >6s afloat without landing — a slow open-water drift never trips the
+      // wedge watch, so run the same escape ladder once on the clock alone
+      afloatEscape = true;
+      await swimStallEscape(bot, mcData, log, state);
     }
     const p = bot.entity.position.floored();
     const inCell = bot.blockAt(p);
@@ -2815,8 +5765,10 @@ export async function swimToLand(bot, mcData, log, ms = 40000, state = null) {
       underCell &&
       underCell.name !== "water" &&
       !/kelp|seagrass|bubble/.test(underCell.name)
-    )
+    ) {
+      if (state) state._swimStalls = 0;
       return true;
+    }
     // The shoreline scan must pick a cell the bot can actually climb onto
     // from water: its top face ≤ ~1 above the surface plane AND water beside
     // it at the same level. The old 5m grid skipped the near shore entirely
@@ -3022,7 +5974,2261 @@ async function fortifyPocket(bot, mcData, log, state, pocketDeep, sealedCells, p
   return false;
 }
 
+const SEAL_CUBE = /^(cobblestone|cobbled_deepslate|dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mud|sand|gravel|netherrack)$|_planks$/;
+
+// Bulk-solid blocks worth standing a column on — and sealing a hole with.
+// Cheap solids only: never gravity cubes (sand/gravel/powder won't hold
+// the feet), never tools, never wood — the errand is usually FETCHING
+// the wood. pillarShaftUp's placeable()/pillarLiftBlocks read the same
+// pair; the seal paths now share them so any solid block closes a hole.
+const LIFT_CUBE =
+  /^(cobblestone|cobbled_deepslate|dirt|coarse_dirt|grass_block|podzol|mycelium|mud|packed_mud|clay|stone|blackstone|netherrack|andesite|diorite|granite|tuff|deepslate|sandstone|red_sandstone|dripstone_block|calcite|basalt|smooth_basalt|end_stone|terracotta)$/;
+const NOT_LIFT =
+  /pickaxe|sword|_axe|shovel|_hoe|bucket|torch|sign|bed|chest|crafting|furnace|boat|ladder|door|slab|stairs|fence|wall|glass|pane|leaf|leaves|wool|carpet|gravel|sand|concrete_powder|anvil|snow|ice|_log$|_stem$|_wood$|planks|obsidian|_ore$|_block$|shulker|pumpkin|melon|magma|bookshelf|amethyst|soul_|scaffold|web|vine|spawner|command|barrier|jigsaw|structure/;
+
+// blocks that pour when the cell under them opens — dig one and the vein
+// (or the pond riding on it) drops into whatever space cleared below: the
+// y=11 1x2-staircase suffocation. A "seal" made OF these just falls again,
+// so seal picks skip them while an anchored cube exists in the bag.
+const GRAVITY_NAME = /^(gravel|sand|red_sand|suspicious_sand|suspicious_gravel)$/;
+const isGravityBlock = (b) => !!b && GRAVITY_NAME.test(b?.name || "");
+
+// run 145455: the post-death night pocket ground a refilling gravel/dirt
+// vein ~5min and banked gravel x12 + cobble x1 — soft cells DO pay items,
+// but they are not the stone the night shift exists for. A dug cell on
+// this list counts as a "dud": keep the drop, but ~4 consecutive duds in
+// one dir force a 90° turn (or a deeper face) instead of grinding the
+// vein to dawn. flint is the item form of a gravel dig — a dud is a dud.
+const NIGHT_DUD_RE =
+  /^(gravel|sand|red_sand|suspicious_sand|suspicious_gravel|dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|clay|clay_ball|mud|packed_mud|moss_block|soul_sand|soul_soil|snow|snow_layer|snow_block|farmland|dirt_path|flint)$/;
+const canPour = (b) => isGravityBlock(b) || /lava|water|bubble/.test(b?.name || "");
+
+function sealCubeItem(bot, mcData = null) {
+  const items = bot.inventory.items();
+  const named =
+    items.find((i) => SEAL_CUBE.test(i.name) && !GRAVITY_NAME.test(i.name)) ||
+    items.find((i) => SEAL_CUBE.test(i.name));
+  if (named) return named;
+  // run 080540 stood on a slope holding dirt x80/cobble x6 while the seal
+  // starved — ANY solid placeable block closes a night hole, not just the
+  // SEAL_CUBE names. The lift's bulk solids next, then every full-cube
+  // item that isn't a tool, a station, a gravity pour or descent wood.
+  const lift = items.find((i) => LIFT_CUBE.test(i.name));
+  if (lift) return lift;
+  if (!mcData?.blocksByName) return null;
+  return items.find((i) => mcData.blocksByName[i.name]?.boundingBox === "block" && !NOT_LIFT.test(i.name)) || null;
+}
+
+function airName(name) {
+  return !name || /^(air|cave_air|void_air)$/.test(name);
+}
+
+function wetName(name) {
+  return /water|kelp|seagrass|bubble_column|lava/.test(name || "");
+}
+
+async function digSealCell(bot, mcData, pos) {
+  const b = bot.blockAt(pos);
+  if (!b || airName(b.name) || wetName(b.name) || b.name === "bedrock") return false;
+  const hand = HAND_DIGGABLE.test(b.name);
+  const pick = bot.inventory.items().some((i) => /pickaxe/.test(i.name));
+  if (!hand && !pick) return false;
+  const r = await executeAction(
+    bot,
+    { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: hand ? 6000 : 12000, forceDig: hand },
+    mcData
+  ).catch(() => ({ ok: false }));
+  await sleep(150);
+  const now = bot.blockAt(pos);
+  return !!r?.ok && (!now || airName(now.name));
+}
+
+async function placeSealBlock(bot, mcData, pos) {
+  const item = sealCubeItem(bot, mcData);
+  if (!item) return false;
+  for (const face of ["north", "south", "east", "west", "bottom", "top"]) {
+    await executeAction(
+      bot,
+      { type: "place", item: item.name, x: pos.x, y: pos.y, z: pos.z, face, timeoutMs: 4000 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    const now = bot.blockAt(pos);
+    if (now && !airName(now.name) && !wetName(now.name) && now.boundingBox === "block") return true;
+  }
+  return false;
+}
+
+// ── never seal the box with the mob still in it ──────────────────────────
+// The (29,40,41) death: panicBurrow capped the shaft while the melee mob
+// was already 3 deep INSIDE it — the grave held them both. Before any
+// cap/gap blocks go up, the seal paths scan for a hostile on the bot's
+// side, wall it off with a 2-high partition (or knock it back and step
+// off), and only close once the pocket scans clear.
+
+// Nearest hostile sharing the bot's open pocket: close AND same air — a
+// mob behind stone reads "near" forever (entities load through walls) but
+// can't path in, so only a clear line of sight counts as inside.
+function pocketIntruder(bot, inside, maxD = 5.5) {
+  const me = bot.entity?.position;
+  if (!me) return null;
+  let best = null;
+  let bd = maxD;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity) continue;
+    const n = String(e.name || e.displayName || "").toLowerCase();
+    if (
+      !(e.kind === "Hostile mobs" && e.name !== "enderman" ||
+        /zombie|skeleton|creeper|spider|witch|husk|drowned|stray|slime|phantom|pillager|vex|silverfish|cave_spider/.test(n))
+    )
+      continue;
+    const d = e.position.distanceTo(me);
+    if (d >= bd) continue;
+    if (inside && !inside(e)) continue;
+    if (!hasLosTo(bot, e.position)) continue;
+    bd = d;
+    best = e;
+  }
+  return best;
+}
+
+// 2-block-high partition wall between the bot and an intruding mob: stack
+// two seal cubes on the open cell ~2 along the vector toward it (nearer
+// the mob leaves the bot room), or the adjacent cell when it's already
+// close. The stairwell's sealCellToward is the last resort (mob riding
+// the same column / no open wall cell).
+async function partitionWallToward(bot, mcData, mobPos) {
+  const f = bot.entity.position.floored();
+  const vx = mobPos.x - (f.x + 0.5);
+  const vz = mobPos.z - (f.z + 0.5);
+  const len = Math.hypot(vx, vz);
+  if (len >= 0.7) {
+    const ux = vx / len;
+    const uz = vz / len;
+    const seen = new Set();
+    for (const t of [2, 1]) {
+      if (t > len + 0.3) continue; // never try to wall the mob's own cell
+      const cx = Math.round(ux * t);
+      const cz = Math.round(uz * t);
+      if (!cx && !cz) continue;
+      const key = `${cx},${cz}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cell = f.offset(cx, 0, cz);
+      const b = bot.blockAt(cell);
+      if (!b || !airName(b.name)) continue;
+      if (!(await placeSealBlock(bot, mcData, cell).catch(() => false))) continue;
+      await placeSealBlock(bot, mcData, cell.offset(0, 1, 0)).catch(() => {});
+      return true;
+    }
+  }
+  return sealCellToward(bot, mcData, mobPos);
+}
+
+// Bounded isolate-or-fight pass run BEFORE any seal block lands. Each
+// round: rescan the pocket side, try the partition wall, and when no wall
+// cell exists knock the intruder back and slip ~2 blocks away from it.
+// Returns true only once the pocket side scans clear — a false return
+// means the seal must NOT happen this pass.
+async function clearPocketBeforeSeal(bot, mcData, log, inside) {
+  let noted = false;
+  for (let round = 0; round < 3; round += 1) {
+    const foe = pocketIntruder(bot, inside);
+    if (!foe) return true;
+    if (!noted) {
+      log?.(`[panic] hostile inside pocket — partition/evade first (${foe.name || "mob"})`);
+      noted = true;
+    }
+    if (await partitionWallToward(bot, mcData, foe.position).catch(() => false)) continue;
+    // no partition cell — swing to knock it back, then retreat ~2 blocks
+    await equipBestWeapon(bot).catch(() => {});
+    try {
+      await bot.lookAt(foe.position.offset(0, 1.2, 0), true);
+      await pt(bot.attack(foe), 3500, "pocket-atk");
+    } catch {
+      /* out of reach / already dead — the rescan decides */
+    }
+    const f = bot.entity.position.floored();
+    const vx = f.x + 0.5 - foe.position.x;
+    const vz = f.z + 0.5 - foe.position.z;
+    const away = Math.abs(vx) >= Math.abs(vz) ? [Math.sign(vx) || 1, 0] : [0, Math.sign(vz) || 1];
+    const step = f.offset(away[0] * 2, 0, away[1] * 2);
+    const sb = bot.blockAt(step);
+    const sh = bot.blockAt(step.offset(0, 1, 0));
+    const sf = bot.blockAt(step.offset(0, -1, 0));
+    if (sb && airName(sb.name) && sh && airName(sh.name) && sf && sf.boundingBox === "block" && !wetName(sf.name)) {
+      await executeAction(
+        bot,
+        { type: "goto", x: step.x + 0.5, y: step.y, z: step.z + 0.5, range: 0.4, timeoutMs: 3000 },
+        mcData
+      ).catch(() => {});
+    }
+    await sleep(300);
+  }
+  return !pocketIntruder(bot, inside);
+}
+
+// Daylight exit radar. Cave mobs under the hole, neutral spiders, and
+// hostiles with no line of sight past 8 blocks are not a reason to sit
+// the whole morning. A mob on the lid still counts.
+export function daySurfaceFoes(bot) {
+  const me = bot.entity?.position;
+  if (!me) return [];
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity) continue;
+    const n = String(e.name || "").toLowerCase();
+    if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(n)) continue;
+    if (e.position.y < me.y - 3) continue;
+    if (/spider/.test(n)) continue;
+    const d = e.position.distanceTo(me);
+    let seen = false;
+    try {
+      seen = typeof bot.canSeeEntity === "function" && bot.canSeeEntity(e);
+    } catch {
+      seen = false;
+    }
+    if (!seen && d > 8) continue;
+    out.push(e);
+  }
+  return out;
+}
+
+function noHeldTool(bot) {
+  return !bot.inventory.items().some((i) => /_(sword|axe|pickaxe|shovel|hoe)$/.test(i.name));
+}
+
+// tod < 11600, empty hunger bar, nothing to fight with. Sitting does not
+// heal. The one log becomes a crafting table, then the bot leaves.
+export function starvedDay(bot) {
+  const tod = bot.time?.timeOfDay ?? 0;
+  return tod < 11600 && (bot.food ?? 20) === 0 && noHeldTool(bot);
+}
+
+async function craftTableFromLog(bot, mcData, log) {
+  if (countItem(bot, "crafting_table") >= 1) return;
+  const planks = () => countItem(bot, (i) => /_planks$/.test(i.name));
+  if (planks() < 4 && countItem(bot, CRAFTABLE_LOG) >= 1) {
+    const pl = await ensurePlanks(bot, mcData, 4).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+    log?.(`[escape] planks ${pl?.ok ? "ok" : pl?.message || "failed"}`);
+  }
+  if (planks() >= 4) {
+    const cr = await ensureCraft(bot, mcData, "crafting_table", 1).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+    log?.(`[escape] table ${cr?.ok ? "ok" : cr?.message || "failed"}`);
+  }
+}
+
+async function digAway(bot, mcData, sx, sz, steps) {
+  for (let i = 0; i < steps; i++) {
+    const f = bot.entity.position.floored();
+    for (const dy of [0, 1]) {
+      const p = f.offset(sx, dy, sz);
+      const b = bot.blockAt(p);
+      if (!b || b.boundingBox !== "block" || !diggableBlock(bot, b)) continue;
+      await executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 8000 }, mcData).catch(() => {});
+    }
+    const f2 = bot.entity.position.floored();
+    await executeAction(
+      bot,
+      { type: "goto", x: f2.x + sx, y: f2.y, z: f2.z + sz, range: 1.2, timeoutMs: 5000 },
+      mcData
+    ).catch(() => {});
+  }
+}
+
+// Craft the carried log, open a 3-block tunnel away from the nearest real
+// surface mob, then walk 64 dry blocks so the old chunk's mobs unload.
+export async function breakOutOfHole(bot, mcData, log) {
+  act("breakOutOfHole");
+  await craftTableFromLog(bot, mcData, log);
+  const me = bot.entity.position;
+  const foes = daySurfaceFoes(bot).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
+  let sx = 1;
+  let sz = 0;
+  if (foes.length) {
+    const m = foes[0].position;
+    const dx = me.x - m.x;
+    const dz = me.z - m.z;
+    if (Math.abs(dx) >= Math.abs(dz)) {
+      sx = Math.sign(dx) || 1;
+      sz = 0;
+    } else {
+      sx = 0;
+      sz = Math.sign(dz) || 1;
+    }
+    log?.(`[escape] lid mob ${foes[0].name} — tunnel ${sx},${sz}`);
+  }
+  await digAway(bot, mcData, sx, sz, 3);
+  const feet = bot.entity.position.floored();
+  const leg = pickDryDir(
+    bot,
+    [[64, 0], [-64, 0], [0, 64], [0, -64], [48, 48], [48, -48], [-48, 48], [-48, -48]],
+    [sx, sz]
+  ) || [sx * 64, sz * 64];
+  log?.(`[escape] dry sprint ${leg[0]},${leg[1]} from ${feet.x},${feet.y},${feet.z}`);
+  try { bot.setControlState("sprint", true); } catch { /* food 0 will not sprint */ }
+  await executeAction(
+    bot,
+    { type: "goto", x: feet.x + leg[0], y: feet.y, z: feet.z + leg[1], range: 4, timeoutMs: 22000 },
+    mcData
+  ).catch(() => {});
+  try { bot.setControlState("sprint", false); } catch { /* already clear */ }
+  try { bot.setControlState("forward", false); } catch { /* already clear */ }
+  return { ok: true, message: "left the hole" };
+}
+
+async function starvedDayWork(bot, mcData, log) {
+  await craftTableFromLog(bot, mcData, log);
+  const me = bot.entity.position;
+  const logBlock = bot.findBlock?.({
+    matching: (b) => !!(b && WOOD_SRC.test(b.name)),
+    maxDistance: 32,
+  });
+  if (logBlock) {
+    log?.(`[escape] wood ${logBlock.name} at ${Math.round(logBlock.position.distanceTo(me))}m`);
+    await executeAction(
+      bot,
+      { type: "goto", x: logBlock.position.x, y: logBlock.position.y, z: logBlock.position.z, range: 3, timeoutMs: 15000 },
+      mcData
+    ).catch(() => {});
+    await executeAction(
+      bot,
+      { type: "dig", x: logBlock.position.x, y: logBlock.position.y, z: logBlock.position.z, timeoutMs: 8000 },
+      mcData
+    ).catch(() => {});
+    return { ok: true, phase: "wood", message: "starved day punched a log" };
+  }
+  const plant = bot.findBlock?.({
+    matching: (b) => b && (b.name === "hay_block" || b.name === "sweet_berry_bush"),
+    maxDistance: 32,
+  });
+  if (plant) {
+    log?.(`[escape] food ${plant.name} at ${Math.round(plant.position.distanceTo(me))}m`);
+    await executeAction(
+      bot,
+      { type: "goto", x: plant.position.x, y: plant.position.y, z: plant.position.z, range: 2, timeoutMs: 15000 },
+      mcData
+    ).catch(() => {});
+    await executeAction(
+      bot,
+      { type: "dig", x: plant.position.x, y: plant.position.y, z: plant.position.z, timeoutMs: 6000 },
+      mcData
+    ).catch(() => {});
+    return { ok: true, phase: "wood", message: `starved day took ${plant.name}` };
+  }
+  const apple = Object.values(bot.entities || {}).find((e) => {
+    if (!e?.position || e === bot.entity) return false;
+    const item = e.getDroppedItem?.();
+    return item?.name === "apple" && e.position.distanceTo(me) < 24;
+  });
+  if (apple) {
+    await executeAction(
+      bot,
+      { type: "goto", x: apple.position.x, y: apple.position.y, z: apple.position.z, range: 1.5, timeoutMs: 10000 },
+      mcData
+    ).catch(() => {});
+    return { ok: true, phase: "wood", message: "starved day walked to an apple" };
+  }
+  const feet = bot.entity.position.floored();
+  const dir = pickDryDir(bot, [[32, 0], [-32, 0], [0, 32], [0, -32]]) || [32, 0];
+  log?.(`[escape] no wood or food in 32m — dry step ${dir[0]},${dir[1]}`);
+  await executeAction(
+    bot,
+    { type: "goto", x: feet.x + dir[0], y: feet.y, z: feet.z + dir[1], range: 3, timeoutMs: 14000 },
+    mcData
+  ).catch(() => {});
+  return { ok: true, phase: "wood", message: "starved day dry step" };
+}
+
+function pocketClosed(bot) {
+  const feet = bot.entity?.position?.floored();
+  if (!feet) return false;
+  const floor = bot.blockAt(feet.offset(0, -1, 0));
+  const roof = bot.blockAt(feet.offset(0, 2, 0));
+  if (!floor || airName(floor.name) || wetName(floor.name)) return false;
+  if (!roof || airName(roof.name) || wetName(roof.name)) return false;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, 1]) {
+      const b = bot.blockAt(feet.offset(dx, dy, dz));
+      if (!b || airName(b.name) || wetName(b.name)) return false;
+    }
+  }
+  return true;
+}
+
+// Night shift inside the sealed pocket: a hold to dawn used to burn 6+ min
+// doing nothing (loopPace ~23% of one run). If the bag has raw food or ore,
+// a furnace (or cobble + an adjacent table to craft one) and fuel, carve one
+// wall cell at head height, plug the hole WITH the furnace itself, cook the
+// batch, then dig the furnace back out and reseal — the pocket stays closed
+// the whole time.
+const BURROW_SMELT_RE =
+  /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato|kelp|raw_iron|raw_gold|iron_ore|gold_ore)$/;
+const BURROW_FUEL_RE = /^(coal|charcoal|.*_planks|.*_log|stick|sticks|blaze_rod|lava_bucket|dried_kelp_block)$/;
+export async function burrowSmelt(bot, mcData, log) {
+  if (/nether|end/i.test(String(bot.game?.dimension || ""))) {
+    return { ok: false, message: "no night smelt outside overworld" };
+  }
+  // the queue check comes BEFORE act(): a pointless cook must not register
+  // burrowSmelt churn as stall-watchdog activity (the 230s iron cook at
+  // hp=1/food=0). Starved-broke keeps only raw food as a real queue.
+  if (!smeltQueueReal(bot)) return { ok: false, message: "no smelt queue" };
+  act("burrowSmelt");
+  const inv = bot.inventory.items();
+  const raws = inv.filter((i) => BURROW_SMELT_RE.test(i.name));
+  if (!raws.length) return { ok: false, message: "no smelt queue" };
+  if (!inv.some((i) => i.name === "furnace")) {
+    // craft a furnace only when a table is already in reach — placing a new
+    // table inside a 1x1 pocket is another suffocation case ...UNLESS the
+    // table goes into a carved wall niche (run 211011: bag table unusable
+    // → no furnace → the night-shift smelt yielded forever)
+    let table = (() => {
+      try {
+        return bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 3 });
+      } catch {
+        return null;
+      }
+    })();
+    // a station lost in transit (080540's slope drop: table 1→0) is a 2x2
+    // recraft — 4 planks or a log remakes it inside the pocket. Skipped
+    // while a stray table stands inside the craft scan's reach: the craft
+    // action prefers it and the goto would tunnel out through the seal.
+    if (
+      !table &&
+      countItem(bot, "crafting_table") < 1 &&
+      (countItem(bot, CRAFTABLE_LOG) >= 1 || countItem(bot, (i) => i.name.includes("planks")) >= 4)
+    ) {
+      const stray = (() => {
+        try {
+          return bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 16 });
+        } catch {
+          return null;
+        }
+      })();
+      if (!stray) {
+        await ensurePlanks(bot, mcData, 4).catch(() => {});
+        await ensureCraft(bot, mcData, "crafting_table", 1).catch(() => {});
+      }
+    }
+    if (!table && bot.inventory.items().some((i) => i.name === "crafting_table")) {
+      const feet0 = bot.entity.position.floored();
+      // center the body in the pocket first — a hitbox edge touching the
+      // target cell's face makes the server refuse ANY block there
+      await executeAction(
+        bot,
+        { type: "goto", x: feet0.x + 0.5, y: feet0.y, z: feet0.z + 0.5, range: 0.35, timeoutMs: 4000 },
+        mcData
+      ).catch(() => {});
+      const me = bot.entity.position;
+      // farthest wall first — a niche hard against the hugging body's
+      // hitbox edge makes the server refuse ANY block placed into the cell
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        .map(([dx, dz]) => ({ dx, dz, d: Math.hypot(me.x - (feet0.x + dx + 0.5), me.z - (feet0.z + dz + 0.5)) }))
+        .sort((a, b) => b.d - a.d);
+      for (const { dx, dz } of dirs) {
+        const tp = feet0.offset(dx, 1, dz);
+        const tb = bot.blockAt(tp);
+        if (!tb || tb.boundingBox !== "block") continue;
+        if (!(await digSealCell(bot, mcData, tp).catch(() => false))) continue;
+        const pl0 = await executeAction(
+          bot,
+          { type: "place", item: "crafting_table", x: tp.x, y: tp.y, z: tp.z, face: "top", timeoutMs: 8000 },
+          mcData
+        ).catch(() => null);
+        if (pl0?.ok && bot.blockAt(tp)?.name === "crafting_table") {
+          table = bot.blockAt(tp);
+          break;
+        }
+        await placeSealBlock(bot, mcData, tp).catch(() => {});
+      }
+    }
+    if (!table) return false;
+    const cobble = inv.reduce((n, i) => n + (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name) ? i.count : 0), 0);
+    if (cobble < 8) return false;
+    const cr = await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+    if (!cr?.ok) return false;
+  }
+  if (!bot.inventory.items().some((i) => BURROW_FUEL_RE.test(i.name))) return false;
+  const feet = bot.entity.position.floored();
+  let wall = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const p = feet.offset(dx, 1, dz);
+    const b = bot.blockAt(p);
+    if (b && b.boundingBox === "block") {
+      wall = p;
+      break;
+    }
+  }
+  if (!wall) return false;
+  if (!(await digSealCell(bot, mcData, wall))) return false;
+  const pl = await executeAction(
+    bot,
+    { type: "place", item: "furnace", x: wall.x, y: wall.y, z: wall.z, face: "top", timeoutMs: 8000 },
+    mcData
+  ).catch(() => null);
+  if (!pl?.ok) {
+    await placeSealBlock(bot, mcData, wall);
+    return false;
+  }
+  log?.(`[burrow] night shift — furnace in the wall @${wall.x},${wall.y},${wall.z}`);
+  let smelted = 0;
+  try {
+    for (const it of bot.inventory.items().filter((i) => BURROW_SMELT_RE.test(i.name))) {
+      // the pocket smelt still honors the wood floor — coal first, wood
+      // only past the 6-plank/6-stick rebuild reserve
+      const bf = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+      if (!bf) break;
+      const r = await executeAction(
+        bot,
+        { type: "smelt", input: it.name, fuel: bf.name, count: Math.min(16, it.count, Math.max(1, Math.floor(bf.cap * bf.count))), timeoutMs: 90000 },
+        mcData
+      ).catch(() => null);
+      if (r?.ok) {
+        smelted += 1;
+        log?.(`[burrow] night smelt ${r.message}`);
+      }
+    }
+    // heal up while the dark lasts — cooked food straight off the coals
+    for (let i = 0; i < 3 && (bot.food ?? 20) < 18; i++) {
+      const e = await executeAction(bot, { type: "eat", timeoutMs: 12000 }, mcData).catch(() => null);
+      if (!e?.ok) break;
+    }
+  } finally {
+    // ALWAYS take the furnace back and reseal the now-open cell — a batch
+    // cancelled mid-smelt (step watchdog / night end) used to leave the
+    // furnace plugged in the burrow wall forever (011159, 201439, 200410)
+    // run 170433: shed junk so the reclaim's drop lands in a free slot
+    await clearInventoryPressure(bot, mcData, log);
+    await reclaimFurnace(bot, mcData, log, wall, { reseal: true });
+  }
+  return smelted > 0;
+}
+
+export async function sealNightHole(bot, mcData, log, state) {
+  act("sealNightHole");
+  const dim = String(bot.game?.dimension || "");
+  if (/nether|end/i.test(dim)) {
+    log?.(`[burrow] no overworld seal in ${dim}`);
+    return true;
+  }
+  if (!bot.entity) return false;
+  // The rejoin used to read a null floor in the same tick as spawn and
+  // shift three blocks out of an already sealed hole.
+  {
+    const t = Date.now();
+    while (Date.now() - t < 5000) {
+      const u = bot.blockAt(bot.entity.position.floored().offset(0, -1, 0));
+      if (u) break;
+      await sleep(250);
+    }
+    if (!bot.blockAt(bot.entity.position.floored().offset(0, -1, 0))) {
+      log?.("[burrow] chunk not in — not digging");
+      return false;
+    }
+  }
+  // A second call while the grave is already shut must not dig the floor
+  // out. The low-HP morning re-enters this function every time a mob is
+  // still inside 12 m.
+  const alreadySealed = pocketClosed(bot);
+  if (alreadySealed) {
+    log?.("[burrow] already sealed — holding");
+  } else {
+  const start = bot.entity.position.floored();
+  const floor0 = bot.blockAt(start.offset(0, -1, 0));
+  if (!floor0 || wetName(floor0.name) || floor0.boundingBox !== "block") {
+    log?.("[burrow] no dry floor to seal");
+    return false;
+  }
+  const cube = sealCubeItem(bot, mcData);
+  if (cube) {
+    try { await bot.equip(cube, "hand"); } catch { /* dig first */ }
+  }
+  // run 230643's errand yo-yo ban, carve side: a pending _surfaceErrand
+  // near the grass line must NOT open cells below the feet — every feet-1
+  // dig refunds the climb the flag is holding. The same-level wall carve
+  // below and the flat box the gaps place around a standing bot are the
+  // legal seals at this height; below y=48 the grave digs as before.
+  const flatHold = errandHoldsNearGrass(bot, state);
+  // Digging the grave while a zombie has line of sight drops both of you
+  // into the hole, then the seal aborts and the mob finishes the bot
+  // (split4c, hp=6 at 145,-47,110). Wall it off first, or refuse the dig.
+  if (pocketIntruder(bot, null, 6)) {
+    const clear = await clearPocketBeforeSeal(bot, mcData, log, () => true).catch(() => false);
+    if (!clear) {
+      log?.("[burrow] hostile in melee — not opening the grave");
+      return false;
+    }
+  }
+  let dug = 0;
+  for (let i = 0; i < 3 && !flatHold; i++) {
+    const feet = bot.entity.position.floored();
+    const under = feet.offset(0, -1, 0);
+    if (!(await digSealCell(bot, mcData, under))) break;
+    dug += 1;
+    const y0 = bot.entity.position.y;
+    const t = Date.now();
+    while (Date.now() - t < 700 && bot.entity.position.y > y0 - 0.5) await sleep(70);
+  }
+  if (dug < 2) {
+    const feet = bot.entity.position.floored();
+    let wall = 0;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = feet.offset(dx, 0, dz);
+      const b = feet.offset(dx * 2, 0, dz * 2);
+      if (!(await digSealCell(bot, mcData, a))) continue;
+      wall += 1;
+      if (await digSealCell(bot, mcData, b)) wall += 1;
+      await executeAction(
+        bot,
+        { type: "goto", x: a.x + 0.5, y: feet.y, z: a.z + 0.5, range: 0.4, timeoutMs: 4000 },
+        mcData
+      ).catch(() => {});
+      if (wall >= 2) break;
+    }
+    // flatHold keeps the refusal OFF: carving nothing on open flats just
+    // means the bot seals standing in place — the gap pass below boxes
+    // the feet cell at this exact y instead of digging one lower
+    if (dug < 2 && wall < 2 && !flatHold) {
+      log?.("[burrow] could not open a hole");
+      return false;
+    }
+  }
+  const feet = bot.entity.position.floored();
+  const gaps = [];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    gaps.push(feet.offset(dx, 0, dz), feet.offset(dx, 1, dz));
+  }
+  gaps.push(feet.offset(0, 2, 0));
+  // Never seal a mob into the pocket — a hostile inside the carve gets a
+  // partition wall (or a knock-back swing) BEFORE the gap blocks go up;
+  // closing them in together was the (29,40,41) shaft-grave death. "Bot's
+  // side" is below the roof cell: a mob still above the lid gets sealed out.
+  const pocketSide = (e) => e.position.y < feet.y + 3;
+  if (!(await clearPocketBeforeSeal(bot, mcData, log, pocketSide))) {
+    log?.("[burrow] hostile inside pocket — leaving the seal open");
+    return false;
+  }
+  let placed = 0;
+  for (const g of gaps) {
+    // a mob that dropped in mid-seal re-runs the isolate-or-fight pass
+    // rather than getting bricked into the pocket
+    if (pocketIntruder(bot, pocketSide) && !(await clearPocketBeforeSeal(bot, mcData, log, pocketSide))) {
+      log?.("[burrow] hostile inside pocket — leaving the seal open");
+      return false;
+    }
+    const b = bot.blockAt(g);
+    if (b && !airName(b.name) && !wetName(b.name)) continue;
+    if (await placeSealBlock(bot, mcData, g)) placed += 1;
+  }
+  const torch = bot.inventory.items().find((i) => i.name === "torch");
+  if (torch && pocketClosed(bot)) {
+    await executeAction(
+      bot,
+      { type: "place", item: "torch", x: feet.x, y: feet.y + 1, z: feet.z, face: "bottom", timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+  }
+  if (!pocketClosed(bot)) {
+    log?.(`[burrow] hole not closed @${feet.x},${feet.y},${feet.z} placed=${placed}`);
+    return false;
+  }
+  log?.(`[burrow] sealed hole roof+walls+floor @${feet.x},${feet.y},${feet.z}`);
+  }
+  // Standing inside a solid cell or at a cell edge clips the 0.6-wide
+  // bounding box into a fresh wall block and suffocates the bot inside its
+  // own seal. Free the occupied cells first, then re-centre in the pocket.
+  {
+    const self = bot.entity?.position?.floored();
+    if (self) {
+      for (const dy of [0, 1]) {
+        const c = self.offset(0, dy, 0);
+        const b = bot.blockAt(c);
+        if (b && b.boundingBox === "block") await digSealCell(bot, mcData, c);
+      }
+      if (pocketClosed(bot)) {
+        await executeAction(
+          bot,
+          { type: "goto", x: self.x + 0.5, y: self.y, z: self.z + 0.5, range: 0.15, timeoutMs: 2000 },
+          mcData
+        ).catch(() => {});
+      }
+      // a pocket sealed around water is a drowning cell, not a shelter —
+      // report failure so the governor shifts to dry land and retries
+      for (const dy of [0, 1]) {
+        const b = bot.blockAt(self.offset(0, dy, 0));
+        if (b && wetName(b.name)) {
+          log?.("[burrow] sealed but flooded — refusing to hold");
+          return false;
+        }
+      }
+    }
+  }
+  // cook the day's take instead of idling to dawn — early-outs make every
+  // later call cheap, so just ask each time the grave shuts. Except the
+  // starved-broke seal: at food=0 with hp<=2 (or a desperate climb running)
+  // cooking ore it cannot eat is churn — escape or the mold are the moves.
+  if (!((bot.food ?? 20) <= 0 && ((bot.health ?? 20) <= 2 || state?._desperateClimb))) {
+    await burrowSmelt(bot, mcData, log).catch(() => false);
+  }
+  // Sunrise is still the night pack. tod 23459–24000 and 0–600 used to
+  // count as "day" and the seal opened onto a zombie that had not burned.
+  // Food at 6 or below cannot sprint, so that exit is a walk into melee.
+  const todOf = () => bot.time?.timeOfDay ?? 0;
+  const dark = () => {
+    const t = todOf();
+    // Working day runs until the sunset window. 9500 used to seal away
+    // the whole afternoon.
+    return t >= 11800 || t < 600;
+  };
+  const hostileClose = () => {
+    const me = bot.entity.position;
+    if (todOf() < 11600) return daySurfaceFoes(bot).some((e) => e.position.distanceTo(me) < 16);
+    return Object.values(bot.entities || {}).some((e) => {
+      if (!e?.position || e === bot.entity) return false;
+      const n = String(e.name || "").toLowerCase();
+      if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(n)) return false;
+      const dy = Math.abs(e.position.y - me.y);
+      const dh = Math.hypot(e.position.x - me.x, e.position.z - me.z);
+      if (dy > 10 && dh > 8) return false;
+      return e.position.distanceTo(me) < 16;
+    });
+  };
+  const t0 = Date.now();
+  let beat = 0;
+  let dayWait = 0;
+  // 025842: burrowSmelt finished in ~20s, then this hold burned 593s (49%
+  // of the run) printing "holding sealed". The only descent branch lived
+  // in the corridor-pocket hold inside burrowForNight — a path the 1x1
+  // night seal returns from before ever reaching. A sealed burrow is the
+  // safest room on the map: with the SPLIT_1 kit aboard, spend the night
+  // mining under the intact seal instead of AFK-holding to dawn.
+  let nightFloorY = null; // pocket floor the descent is measured from
+  let nightDigAt = 0; // descent pacer — stairDown's own 75s budget bounds a pass
+  // a 0-dig shaft is blocked on every dir (mobs/fluid/drops) and stays so —
+  // stop re-sweeping the same walls for the rest of this hold
+  let nightDigDone = false;
+  // strip direction must ROTATE between calls: pinning one dir meant the
+  // first dead-end (a single gravel/water cell) ended the whole night
+  // shaft after ONE 4-block strip (run 173047 sat at y38 for 5min). Four
+  // dry sweeps in different directions are the real "nothing here" signal.
+  const stripDirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const nextStripDir = () => {
+    const t = state?._nightStripTries || 0;
+    if (state) state._nightStripTries = t + 1;
+    return stripDirs[t % stripDirs.length];
+  };
+  const stripWins = () => {
+    if (state) state._nightStripTries = 0;
+  };
+  // Pre-SPLIT_1 pocket mine: the nightMineReady gate below wants the
+  // finished kit + food, so a wood/stone hold burned the whole night at
+  // hold=kit (run_20261117_230643: 602s sealed with a wooden pick, a table
+  // and 5 logs — 17 cobble short of the split). The intact seal is the
+  // same safe room the descent digs under: drop ~4 through the floor and
+  // ring-mine the shaft walls for the ~21 cobble the stone kit + furnace
+  // costs, then table-craft on the spot so dawn opens on a finished split.
+  let pocketMineAt = 0; // own pacer — the deep shaft keeps its 25s budget
+  let pocketMineDone = false; // a breach or four dry sweeps ends the mine
+  // inside the carved room: the wall repair must NOT plug the niches back
+  // (each plug just eats a banked cube) — the shaft cap above still lands
+  let pocketMining = false;
+  let pocketSweep = 0;
+  let reserveSmeltAt = 0; // ingot top-up pacer — the smelt is a hold idle-beat
+  let lastFeedAt = 0; // convalescence pacer — a sealed pocket is the regen ward
+  const pocketDirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const pocketCarved = new Set(); // cells the mine opened — never "breaches"
+  const cobbleN = () => countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
+  const pocketMinePhase = () => {
+    const ph = detectPhase(bot);
+    return ph === "wood" || ph === "stone";
+  };
+  // Any pick digs the same stone — a wooden one is just slower. Pickless
+  // only counts when the whole chain is aboard: a table (carried, standing
+  // in reach, or a log's worth of planks) plus ~5 plank-equivalents for the
+  // head and handles — ensurePickaxe runs the rest of the ladder.
+  const pocketPickReady = () => {
+    if (hasPickaxe(bot)) return true;
+    const planksEq = countItem(bot, CRAFTABLE_LOG) * 4 + countItem(bot, (i) => i.name.includes("planks"));
+    if (countItem(bot, "stick") < 2 && planksEq < 1) return false;
+    let table = countItem(bot, "crafting_table") >= 1;
+    if (!table) {
+      try {
+        table = !!bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 8 });
+      } catch {
+        table = false;
+      }
+    }
+    return planksEq >= (table ? 5 : 9);
+  };
+  const pocketShopDone = () =>
+    hasDurablePick(bot) &&
+    hasAny(bot, ["stone_sword", "stone_axe", "iron_sword", "iron_axe", "diamond_sword", "diamond_axe"]) &&
+    hasFurnaceItem(bot);
+  // solid mineable rock — fluids, air, bedrock and magma all read open
+  const solidCell = (p) => {
+    const b = bot.blockAt(p);
+    return !!(b && b.boundingBox === "block" && !airName(b.name) && !wetName(b.name) && b.name !== "bedrock" && b.name !== "magma_block");
+  };
+  // ring targets pay cobble-family or ore drops only — digging plain dirt
+  // burns a wall cell and pick life for nothing, and the name filter also
+  // keeps the sweep off the parked table/furnace stations
+  const ringStone = (b) =>
+    !!(b && b.boundingBox === "block" && !wetName(b.name) &&
+      /stone|deepslate|andesite|granite|diorite|tuff|blackstone|_ore$|gravel/.test(b.name));
+  // A craftable table for the pocket. Every generic helper (ensureTable's
+  // far-table walk, craft's own ≤16m scan, pullTable's reclaim) resolves a
+  // table by findBlock and then GOTOs it — with canDig on, that tunnels the
+  // seal the moment a table stands outside. So the crafts below gate on a
+  // table confirmed ≤3.2m away: already-placed in reach, or the bag copy
+  // parked into a carved air cell / freshly dug wall niche the way
+  // burrowSmelt mounts its furnace. Returns the block, else null.
+  const pocketTable = async () => {
+    const feet = bot.entity?.position;
+    if (!feet) return null;
+    try {
+      const near = bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 4 });
+      // a usable station breathes on one face — a table entombed in the wall
+      // rock-fails every craft but would keep winning this scan forever
+      const open = (p) =>
+        [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => {
+          const nb = bot.blockAt(p.offset(dx, dy, dz));
+          return nb && airName(nb.name);
+        });
+      if (near && near.position.distanceTo(feet) <= 3.2 && open(near.position)) return near;
+    } catch {
+      /* scan is best-effort */
+    }
+    if (countItem(bot, "crafting_table") < 1) {
+      // a station lost in transit (080540's slope drop: table 1→0) is a
+      // 2x2 recraft — 4 planks, or one log through ensurePlanks, remakes
+      // it in place with no world table. Skip while a stray table still
+      // stands inside the craft scan's own reach — it would path/dig out
+      // through the seal toward it.
+      const stray = (() => {
+        try {
+          return bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 16 });
+        } catch {
+          return null;
+        }
+      })();
+      if (
+        !stray &&
+        (countItem(bot, CRAFTABLE_LOG) >= 1 || countItem(bot, (i) => i.name.includes("planks")) >= 4)
+      ) {
+        await ensurePlanks(bot, mcData, 4).catch(() => {});
+        await ensureCraft(bot, mcData, "crafting_table", 1).catch(() => {});
+      }
+      if (countItem(bot, "crafting_table") < 1) return null;
+    }
+    const f = feet.floored();
+    // center the body first — a hitbox edge touching the target cell's face
+    // makes the server refuse ANY block placed into it (burrowSmelt's rule)
+    await executeAction(
+      bot,
+      { type: "goto", x: f.x + 0.5, y: f.y, z: f.z + 0.5, range: 0.35, timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+    // an already-carved air cell with a floor under it first (the shaft's
+    // own ring niches), then carve a wall cell whose back is solid — the
+    // seal only ever opens onto sealed rock, never onto a cave
+    for (const carve of [false, true]) {
+      for (const [dx, dz] of pocketDirs) {
+        for (const dy of [0, 1]) {
+          const cell = f.offset(dx, dy, dz);
+          if (carve) {
+            if (!solidCell(cell) || !solidCell(cell.offset(dx, 0, dz))) continue;
+            if (!(await digSealCell(bot, mcData, cell).catch(() => false))) continue;
+            pocketCarved.add(`${cell.x},${cell.y},${cell.z}`);
+          } else {
+            const cb = bot.blockAt(cell);
+            if (!cb || !airName(cb.name) || !solidCell(cell.offset(0, -1, 0))) continue;
+          }
+          const r = await executeAction(
+            bot,
+            { type: "place", item: "crafting_table", x: cell.x, y: cell.y, z: cell.z, face: "top", timeoutMs: 8000 },
+            mcData
+          ).catch(() => null);
+          if (r?.ok || bot.blockAt(cell)?.name === "crafting_table") {
+            await sleep(200); // place acks before findBlock does — let the cell settle
+            return bot.blockAt(cell) || { position: cell };
+          }
+          if (carve) await placeSealBlock(bot, mcData, cell).catch(() => {});
+        }
+      }
+    }
+    return null;
+  };
+  // Descent kit check shared by the dig gate and the heartbeat diagnostic:
+  // strict SPLIT_1 kit, a topped-off bar with pick+sword+smelting kit, or an
+  // already-underground hold at food>=10 with the same kit. The furnace
+  // clause accepts a craftable kit — a 175639-style restore (cobble bank,
+  // furnace left topside) must descend and recraft, not deadlock the night.
+  const nightMineReady = () =>
+    (nightDescentReady(inventoryItems(bot), bot.health) &&
+      (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+      // and the descent carries its wood down — never seal-descend on an
+      // empty bank (165448's 2-log drop). A committed deepMining hold keeps
+      // its own reserve clause instead of re-surfacing mid-mine. The
+      // relaxed mine-kit floor (>=4 logs equiv) also counts — the 27:35
+      // kit at logs=5 must dig the night, not sit hold=kit under the seal
+      (nightWoodReady(bot) || mineKitReady(bot) || deepMining())) ||
+    ((bot.food ?? 0) >= 16 &&
+      (bot.health ?? 0) >= 16 &&
+      (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+      bot.inventory.items().some((i) => /(_sword|_axe)$/.test(i.name)) &&
+      furnaceKitReady(bot) &&
+      (nightWoodReady(bot) || mineKitReady(bot) || deepMining())) ||
+    ((bot.food ?? 0) >= 10 &&
+      (bot.health ?? 0) >= 16 &&
+      (bot.entity?.position?.y ?? 99) < 55 &&
+      (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+      bot.inventory.items().some((i) => /(_sword|_axe)$/.test(i.name)) &&
+      furnaceKitReady(bot));
+  // committed deep is its own safe room: ~9 below the seal with a durable
+  // pick, food and a wood reserve for stick/pick recrafts. Dawn on the
+  // lethal surface is then no reason to climb back into the mob pack —
+  // same sustain clause the corridor hold gives its deepMining branch.
+  // SPLIT_3 is the exit permit: dawn must NOT pull the bot back to the
+  // surface empty-handed (170641/173047/175639 all stairwayUp'ed out with
+  // iron_ingot=0 at food_bank 26-34). Only the finished kit (shield+iron
+  // pick+bucket) or an empty bar (food<=4, self-rescue via the food>4
+  // clause) justifies the climb.
+  const deepMining = () =>
+    nightFloorY != null &&
+    !nightDigDone &&
+    !ironKitDone(bot) &&
+    (bot.entity?.position?.y ?? 99) < nightFloorY - 8 &&
+    (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+    (bot.food ?? 0) > 4 &&
+    // run 212701: floor is 2 logs-equiv now — a committed mine never burns
+    // the last sticks the diamond pick still needs topside had none
+    countItem(bot, CRAFTABLE_LOG) * 4 +
+        countItem(bot, (i) => i.name.includes("planks")) +
+        countItem(bot, "stick") * 2 >=
+      8;
+  while (Date.now() - t0 < 12 * 60 * 1000 || deepMining()) {
+    if (bot._connDead) return false;
+    // entity/position is null for a beat around reconnect+world-save —
+    // every check below derefs it, so wait a tick instead of crashing
+    if (!bot.entity?.position) {
+      await sleep(800);
+      continue;
+    }
+    // benchmark stop / step watchdog: bail out of the dawn wait so a run
+    // actually ends instead of riding the seal for up to 12 minutes
+    if (stepStale(bot)) return false;
+    if (state?._diedAt && Date.now() - state._diedAt < 8000) return false;
+    // run_20261119_145455: a finished portal kit never waits out a surface
+    // night — the seal held 242s + 213s nightSealWait while y=-52 sat one
+    // shaft away. Underground the dark is free work time: hand the hold
+    // back to the dispatcher so phaseDiamond's descent legs (mold probe →
+    // stairDown/fastDropShaft) run. The pocket lid stays sealed overhead.
+    if (portalPrepReady(bot, state)) {
+      log?.("[burrow] portal kit ready — skipping night seal, descending");
+      return true;
+    }
+    if (!dark()) {
+      // Half a heart opens onto a skeleton at 18 m. Keep the grave shut
+      // while anything hostile is inside 20 m. Ninety seconds is still the cap.
+      const desperate = (bot.health ?? 20) <= 2;
+      const wideFoe =
+        desperate &&
+        (todOf() < 11600
+          ? daySurfaceFoes(bot).some((e) => e.position.distanceTo(bot.entity.position) < 20)
+          : Object.values(bot.entities || {}).some((e) => {
+              if (!e?.position || e === bot.entity) return false;
+              const n = String(e.name || "").toLowerCase();
+              if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(n)) return false;
+              return e.position.distanceTo(bot.entity.position) < 20;
+            }));
+      const deep = deepMining();
+      // kit-craft yield: the hold's exit gate is the finished kit, but the
+      // shield/bucket/pick crafts only exist in phaseIron's day ticks — a
+      // deep hold that never releases keeps the smelted ingots raw forever
+      // (170433: iron_ingot x8 + raw_iron x10 held through a whole day,
+      // SPLIT_3 timeout). With kit parts pending and ingots aboard, hand
+      // the day to the dispatcher so its craft block runs; the seal above
+      // is untouched and the next night re-enters this hold as usual.
+      if (deep && !ironKitDone(bot) && countItem(bot, "iron_ingot") >= 3) {
+        log?.("[burrow] kit craft yield — ingots aboard, releasing the day");
+        return true;
+      }
+      // low-hp convalescence (run_20261120_023126): cracking the lid at
+      // hp<=8 looped open→stair→reseal for 3 cycles while the bar sat at
+      // 10 — no regen, and each open was a mob invitation. With a meal
+      // aboard the sealed pocket is the ward: eat inside, hold till hp
+      // can take the exit. Two minutes is the cap — a seal that leaks a
+      // camper is not healed by staying, and an empty bag convalesces
+      // nothing (the dawn exit's scratch-hunt is the only food path).
+      const convalescing =
+        !deep &&
+        (bot.health ?? 20) <= 8 &&
+        foodNutrition(bot.inventory.items()) > 0 &&
+        !(state?._convalesceAt && Date.now() - state._convalesceAt > 120000);
+      if (convalescing) {
+        if (state && !state._convalesceAt) state._convalesceAt = Date.now();
+        dayWait = 0; // the 90 s daylight cap must not crack a healing seal
+      } else if ((bot.health ?? 20) > 10 && state?._convalesceAt) {
+        state._convalesceAt = 0; // healed — re-arm for the next wound
+      }
+      if (!convalescing && !deep && !hostileClose() && !wideFoe) {
+        // dawn exit must happen from the pocket: breaking 15 under the
+        // seal leaves the roof-open below digging into tunnel ceiling —
+        // climb the night shaft back first so the surface phase resumes.
+        // Bail on a stalled climb: no height gained means the shaft is
+        // blocked, and the surface phase digs out anyway
+        if (nightFloorY != null && bot.entity.position.y < nightFloorY - 2) {
+          for (let c = 0; c < 6 && bot.entity.position.y < nightFloorY - 2; c += 1) {
+            const yb = bot.entity.position.y;
+            await stairwayUp(bot, mcData, 4, log).catch(() => null);
+            if (bot.entity.position.y <= yb + 0.5) break;
+          }
+        }
+        break;
+      }
+      if (!dayWait) dayWait = Date.now();
+      // A creeper does not burn. Ninety seconds of daylight is the cap,
+      // then the caller gets the bot back instead of sitting all morning.
+      if (!deep && Date.now() - dayWait > 90000) break;
+    } else {
+      dayWait = 0;
+    }
+    // smelt interrupt: the mine held 37min on raw_iron x26 once (092610) —
+    // iron aboard + a cook path ends the hold NOW so the dispatcher's next
+    // step runs phaseIron's smelt→craft; the night shift re-enters after
+    if (smeltNow(bot, state)) {
+      log?.(`[burrow] night shift: smelt interrupt — yielding to the iron cook`);
+      return true;
+    }
+    // portal-kit interrupt: entered the hold at hp<16 (portalPrepReady
+    // gate), healed inside — a finished kit descends at night for free,
+    // it doesn't wait for dawn (run_20261120_000828: hold=kit 5min sealed)
+    if (portalPrepReady(bot, state)) {
+      log?.(`[burrow] night shift: portal kit ready — yielding to the descent`);
+      return true;
+    }
+    // sealed-hold feed (run_20261120_023126): the pocket held hp 5 / food 10
+    // for three dawn cycles and nobody ever ate — no regen, and every roof
+    // crack re-opened at 5 hp. A sealed hold is free heal time: wounded or
+    // running low, eat inside it; ensureFed's own early-out keeps a full
+    // bar cheap
+    if (
+      ((bot.health ?? 20) < 18 || (bot.food ?? 20) <= 10) &&
+      Date.now() - lastFeedAt > 15000 &&
+      foodNutrition(bot.inventory.items()) > 0
+    ) {
+      lastFeedAt = Date.now();
+      await ensureFed(bot, mcData, log, state).catch(() => {});
+    }
+    await sleep(4000);
+    if (++beat % 4 === 0) {
+      // "holding sealed" only tells the truth while the bot actually
+      // waits — a descent reports what it digs, not a hold it left
+      const descended = nightFloorY != null && bot.entity.position.y < nightFloorY - 1;
+      // camper is resolved below — the heartbeat reports which persistent
+      // clause keeps the dig gate shut so a silent hold explains itself
+      const digReady = nightMineReady();
+      const digHold = nightDigDone
+        ? "done"
+        : state?._surfaceErrand
+          ? "errand"
+          : !pocketClosed(bot) && !deepMining() && !pocketMining
+            ? "open"
+            : findHostile(bot, 5)
+              ? "camper"
+              : !digReady
+                ? pocketMineDone
+                  ? "mined"
+                  : pocketMinePhase()
+                    ? "pocket"
+                    : "kit"
+                : !(hasDurablePick(bot) || canRecraftPickHere(bot))
+                  ? "pick"
+                  : Date.now() - nightDigAt <= 25000
+                    ? "pace"
+                    : "";
+      log?.(
+        descended
+          ? `[burrow] night shift mining y=${Math.floor(bot.entity.position.y)} tod=${bot.time?.timeOfDay ?? -1}${digHold ? ` hold=${digHold}` : ""}`
+          : `[burrow] holding sealed tod=${bot.time?.timeOfDay ?? -1}${digHold ? ` hold=${digHold}` : ""}`
+      );
+      // a pure hold must WEAR the sealed-wait tag: the last callee's act
+      // (stripMine/smelt/stairDown) lingers otherwise, sealedWait never
+      // latches, and the 4-min watchdog reads a legit night hold as a stall
+      // (181518 keep-world: hold=kit at 0 motion, STALL at t+04:00)
+      if (!descended || pocketMineDone) act("nightSealWait");
+    }
+    // committed-deep skip: the "breach" a cave mouth reports is not a hole
+    // in the surface pocket — spamming seal blocks there walls the shaft
+    if (!pocketClosed(bot) && !deepMining()) {
+      const f = bot.entity.position.floored();
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        for (const dy of [0, 1]) {
+          const p = f.offset(dx, dy, dz);
+          const b = bot.blockAt(p);
+          // the pocket mine's carved cells stay open on purpose — plugging
+          // each niche back just eats the cobble the sweep banked
+          if ((!b || airName(b.name) || wetName(b.name)) && !pocketMining) await placeSealBlock(bot, mcData, p);
+        }
+      }
+      const roof = f.offset(0, 2, 0);
+      const rb = bot.blockAt(roof);
+      // +2 inside the pocket mine is just more shaft — plugging it mid-run
+      // entombs the bot under its own seal blocks (the top lid stays)
+      if ((!rb || airName(rb.name) || wetName(rb.name)) && !pocketMining) await placeSealBlock(bot, mcData, roof);
+    }
+    // a sealed dark pocket is a legal spawn cell and the descent tunnel is
+    // darker still — anything that materializes inside is in melee reach,
+    // so swing instead of turtling (same rule as the corridor hold). Only
+    // mobs at/below the roofline count: entities load through walls, and a
+    // mob pacing on the lid is inside 5m of a 3-deep burrow while being
+    // both unswingable and unable to path in — letting it veto the whole
+    // night shift would just rebuild the 025842 hold
+    const camperRaw = findHostile(bot, 5);
+    // Entities load through walls, so a cave mob sharing our depth reads as
+    // a camper while being unable to path into the sealed pocket — the same
+    // false veto as a mob on the lid. It's only a camper if the segment to
+    // it stays in open air: any full cube between means it's walled off and
+    // must not veto the night shift (run 073010 sat all night behind a wall)
+    const walled = (e) => {
+      const from = bot.entity.position.offset(0, 1.4, 0);
+      const to = e.position.offset(0, 1.0, 0);
+      const d = to.minus(from);
+      const len = d.norm();
+      const steps = Math.ceil(len * 2);
+      for (let i = 1; i < steps; i++) {
+        const p = from.plus(d.scaled(i / steps)).floored();
+        const b = bot.blockAt(p);
+        if (b && b.boundingBox === "block") return true;
+      }
+      return false;
+    };
+    const camper = camperRaw && camperRaw.position.y < bot.entity.position.y + 2 && !walled(camperRaw) ? camperRaw : null;
+    if (camper) {
+      const wpn = bot.inventory.items().find((i) => /sword|_axe/.test(i.name));
+      try {
+        if (wpn && !/sword|_axe/.test(bot.heldItem?.name || "")) {
+          await pt(bot.equip(wpn, "hand"), 4000, "eq");
+        }
+        await pt(bot.attack(camper), 6000, "attack");
+      } catch {
+        /* out of reach — keep waiting */
+      }
+    }
+    // night shift: keep the staircase going DOWN from inside the seal.
+    // stairDown refuses lava/water/drops/mob-doorways and reseals each
+    // step's doorway behind it; the repair pass above plugs the entry
+    // breach. Same depth caps as the corridor night-dig: shallow holds
+    // stop ~15 under the seal so the dawn climb-out stays a short walk,
+    // a committed deepMining bottoms out in the iron band.
+    // A pending surface errand forbids the descent entirely: the climb it
+    // paid for is exactly what a staircase back down would refund — seal
+    // and hold at this depth so dawn resumes the trip (run 230643).
+    if (
+      ((bot.time?.timeOfDay ?? 0) >= 12541 || deepMining()) &&
+      !camper &&
+      !state?._surfaceErrand &&
+      !nightDigDone &&
+      // seal must be intact to START the descent: a breached pocket tunnels
+      // a mob highway to the surface. Once committed deep the staircase
+      // itself is the safe room — a shaft that opened into a cave reads
+      // "pocket breached" forever and deadlocks the whole night shift
+      (pocketClosed(bot) || deepMining()) &&
+      // 025842 gates were pick+furnace+food — the missing piece was that
+      // this loop never had the branch at all. A topped-off bar counts too:
+      // the descent eats the bar first, so food=20/hp=20 is a ~10min mining
+      // buffer even with an empty meal bank (run q: ate the cooked 3 at the
+      // surface, then sat all night at food=20 holding sealed)
+      nightMineReady() &&
+      // a wooden pick snaps one level into stone and the burrow has no
+      // logs — hold instead of stranding (the corridor gate's y58 lesson)
+      (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+      Date.now() - nightDigAt > 25000
+    ) {
+      // Floor is a SURFACE-relative concept: a hold re-entered already deep
+      // (y=16) must not shrink it, or the descent floor min(floor-15,16)
+      // collapses toward bedrock and the dawn climb-out target drowns in
+      // stone. An entry below y=40 means "seal is somewhere up there".
+      if (nightFloorY == null) nightFloorY = Math.max(Math.floor(bot.entity.position.y), 40);
+      nightDigAt = Date.now();
+      // the descent needs the smelting kit ABOARD — a furnace still standing
+      // at the topside smelt site can't be reached from the shaft, so lay a
+      // table and rebuild one before the first stair (self-skips when the
+      // bag already has it; 8 cobble + a log is all it costs)
+      if (!hasFurnaceItem(bot)) {
+        await ensureFurnaceItem(bot, mcData, log, "burrow");
+      }
+      // y=16 is the iron-ore density peak in 1.18+: the old 36/28 floors
+      // parked the shaft above the band where veins actually generate —
+      // every one of the three STALLs starved at y=33-38 with iron=0
+      if (bot.entity.position.y > (deepMining() ? 16 : Math.min(nightFloorY - 15, 16))) {
+        act("phaseIron");
+        const shifted = await stairDown(bot, mcData, 2, log).catch(() => null);
+        if (!shifted?.digs) {
+          // every stair dir stayed blocked — stripMine seals and fights
+          // through cells stairDown refuses; only call the shaft done
+          // after the strip swept all four directions dry
+          const sm = await stripMine(bot, mcData, 6, log, nextStripDir(), state, 4).catch(() => null);
+          if (!sm || !(sm.mined > 0) || sm.vein) {
+            // a soft-vein bail is a swept dir too (145455): the bump inside
+            // nextStripDir already counted it — only real rock resets
+            if (sm?.vein) {
+              if (state) state._nightDudCells = (state._nightDudCells || 0) + (sm.duds || 0);
+              log?.(`[burrow] night shift: soft vein (${sm.duds || 0} duds) at y=${Math.floor(bot.entity.position.y)} — turning`);
+            }
+            if ((state?._nightStripTries || 0) >= 4) nightDigDone = true;
+          } else {
+            if (state) state._nightDudCells = 0;
+            stripWins();
+            log?.(`[burrow] night shift: down blocked — strip-mined ${sm.mined} at y=${Math.floor(bot.entity.position.y)}`);
+          }
+        } else {
+          log?.(`[burrow] night shift: descended to y=${Math.floor(bot.entity.position.y)} — top stays sealed`);
+        }
+      } else {
+        // descent capped at the y=16 iron band: ONE long linear drift
+        // (25-35 blocks per pass) in a persistent direction — the old 4x8
+        // cross around the shaft kept the bot inside a 10x10 box and the
+        // stall watchdog killed it (maxD 5-10m in all three reports).
+        // stripMine itself turns 90° on water/lava/gravel refusals; the
+        // persisted dir rotates only after a fully dry entry, and poke
+        // holes inside stripMine sweep the side walls every 4 steps.
+        act("phaseIron");
+        if (state && !state._nightStripDir) state._nightStripDir = stripDirs[(Math.random() * 4) | 0];
+        const sm = await stripMine(bot, mcData, 30, log, state?._nightStripDir || null, state, 4).catch(() => null);
+        if (sm?.flooded) {
+          // strip broke into a drowned aquifer — retreat to the seal top;
+          // the flooded level stays walled off below
+          nightDigDone = true;
+          for (let c = 0; c < 14; c += 1) {
+            const up1 = await stairwayUp(bot, mcData, 1, log).catch(() => false);
+            if (!up1) break;
+            if (bot.entity.position.y >= nightFloorY - 2) break;
+          }
+          log?.(`[burrow] night shift: flooded tunnel — retreated to y=${Math.floor(bot.entity.position.y)}`);
+        } else if (sm?.mined > 0 && !sm?.vein) {
+          if (state) state._nightDudCells = 0; // real rock again — the vein streak is dead
+          stripWins();
+          log?.(`[burrow] night shift: drift-mined ${sm.mined} (${sm.oreHits || 0} ore) at y=${Math.floor(bot.entity.position.y)}`);
+        } else {
+          // entry blocked dead — pick the next axis and count the dry sweep.
+          // A soft-vein bail lands here too (145455): the strip turned
+          // twice inside gravel/dirt and no dir paid stone — the drops
+          // ride home but the vein spends a try instead of the night
+          nextStripDir();
+          if (state) state._nightStripDir = stripDirs[(state._nightStripTries || 0) % stripDirs.length];
+          if (sm?.vein) {
+            if (state) state._nightDudCells = (state._nightDudCells || 0) + (sm.duds || 0);
+            log?.(`[burrow] night shift: soft vein (${sm.duds || 0} duds) — turning the drift`);
+          }
+          if ((state?._nightStripTries || 0) >= 4) nightDigDone = true;
+        }
+      }
+    }
+    // pocket mine for the pre-SPLIT_1 hold — a wood/stone kit can never
+    // open the descent gate above, but the sealed night still pays out:
+    // straight down ~4 through the floor (panicBurrow's landing guard —
+    // the cell two below must be a solid dry landing or the shaft stops),
+    // then ring-mine the shaft's walls. Every carved cell's BACK side must
+    // read solid before the dig, its niche floor and top roof too — a cave
+    // or fluid behind a cell leaves that direction shut, and a dig that
+    // still opens one gets plugged on the spot. ~21 cobble covers the
+    // stone pick + blade + furnace + 8 spare SPLIT_1 wants.
+    // the whole split aboard — park the mine so the hold sleeps clean
+    if (cobbleN() >= 21 && pocketShopDone()) pocketMineDone = true;
+    // a pending surface errand holds this night at the depth it sealed —
+    // the mine's first move is a ~4-deep shaft through the floor, the same
+    // yo-yo descent the night-shift gate above stays shut for (230643)
+    if (
+      (bot.time?.timeOfDay ?? 0) >= 12541 &&
+      !camper &&
+      !state?._surfaceErrand &&
+      !pocketMineDone &&
+      (pocketClosed(bot) || pocketMining) &&
+      pocketMinePhase() &&
+      pocketPickReady() &&
+      (cobbleN() < 21 || !pocketShopDone()) &&
+      Date.now() - pocketMineAt > 25000
+    ) {
+      pocketMineAt = Date.now();
+      // share the night shift's floor anchor — the depth cap below and the
+      // dawn climb-back both measure from the seal
+      if (nightFloorY == null) nightFloorY = Math.max(Math.floor(bot.entity.position.y), 40);
+      act("phaseStone");
+      const wasShelter = bot._inShelter;
+      // sealed all night — the log-forage climb inside ensurePickaxe would
+      // crack the lid for a tree, and the reflex's engage-gotos supersede
+      // every dig while it runs
+      bot._inShelter = true;
+      try {
+        pocketMining = true;
+        // the station rides home — dig the cell it stands on (never a
+        // findBlock scan: an outside table in range turns a reclaim's
+        // approach into a wall-tunnel). The drop lands in the pocket — a
+        // step onto the cell vacuums it for the bag
+        const pullTbl = async (tb) => {
+          const cell = tb?.position;
+          if (!cell) return;
+          const blk = bot.blockAt(cell);
+          if (blk?.name !== "crafting_table") return;
+          await executeAction(
+            bot,
+            { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 8000, forceDig: true },
+            mcData
+          ).catch(() => {});
+          if (countItem(bot, "crafting_table") < 1) {
+            await executeAction(
+              bot,
+              { type: "goto", x: cell.x, y: cell.y, z: cell.z, range: 1, timeoutMs: 3000 },
+              mcData
+            ).catch(() => {});
+          }
+        };
+        // the craft station: every helper self-serves a table by
+        // findBlock+goto and that goto digs — only a table CONFIRMED in
+        // the pocket is safe to build on. Entry table only when a pick
+        // must be crafted first (carving a niche needs the pick on stone
+        // walls, so a pickless dirt-pocket works, an all-stone one waits)
+        // — and it comes back to the bag BEFORE the descent: a table left
+        // 4 cells up the shaft is just another unreachable findBlock hit
+        let tbl = null;
+        if (!hasPickaxe(bot)) {
+          tbl = await pocketTable();
+          if (tbl) {
+            await ensurePickaxe(bot, mcData).catch(() => null);
+            if (hasPickaxe(bot)) {
+              await pullTbl(tbl);
+              tbl = null;
+            }
+          }
+        }
+        let mined = 0;
+        let duds = 0; // soft cells this pass — gravel/dirt pay out but aren't stone (145455)
+        const digT0 = Date.now();
+        // run 145455: the respawned-into-night pocket shafted into a
+        // gravel/dirt vein and ground it ~5min for cobble x1 — a falling
+        // gravel face REFILLS the cell it just lost, so mined>0 stayed
+        // true forever and the dry-sweep counter never moved.
+        // state._nightDudCells counts consecutive soft yields across the
+        // whole night mine: at 4+ the shaft may punch 2 deeper to get
+        // under the vein, and a dud-dominated pass counts as a dry sweep.
+        const shaftDeep = () => nightFloorY - 4 - ((state?._nightDudCells || 0) >= 4 ? 2 : 0);
+        // the straight shaft: one cell under the feet at a time, capped ~4
+        // below the seal — deep enough to sit in stone, shallow enough that
+        // no lava pocket reaches it and the dawn climb is a short stair
+        while (bot.entity?.position && bot.entity.position.floored().y > shaftDeep() && Date.now() - digT0 < 60000) {
+          const f = bot.entity.position.floored();
+          if (!solidCell(f.offset(0, -2, 0))) break; // never pop a cave roof or a fluid crust
+          const under = bot.blockAt(f.offset(0, -1, 0));
+          const underName = under?.name;
+          if (!(await digSealCell(bot, mcData, f.offset(0, -1, 0)))) break;
+          mined += 1;
+          if (NIGHT_DUD_RE.test(underName || "")) {
+            duds += 1;
+            if (state) state._nightDudCells = (state._nightDudCells || 0) + 1;
+          } else if (state) {
+            state._nightDudCells = 0;
+          }
+          const y0 = bot.entity.position.y;
+          const t = Date.now();
+          while (Date.now() - t < 700 && bot.entity.position.y > y0 - 0.5) await sleep(70);
+          // the fresh level's own walls: a shaft that opened beside a cave
+          // mouth gets the cell plugged back and the descent ends
+          let breach = false;
+          const f2 = bot.entity.position.floored();
+          for (const [dx, dz] of pocketDirs) {
+            for (const dy of [0, 1]) {
+              const w = f2.offset(dx, dy, dz);
+              if (pocketCarved.has(`${w.x},${w.y},${w.z}`)) continue;
+              const wb = bot.blockAt(w);
+              if (wb && (airName(wb.name) || wetName(wb.name))) {
+                if (!(await placeSealBlock(bot, mcData, w).catch(() => false))) breach = true;
+              }
+            }
+          }
+          if (breach) {
+            pocketMineDone = true;
+            await stairwayUp(bot, mcData, 2, log).catch(() => null); // back off the open mouth
+            break;
+          }
+        }
+        // the shaft's wall ring, every dir bottom-up: the niche floor must
+        // hold, the back must be solid, the top niche needs a roof — a
+        // direction that can't prove all three stays shut
+        if (cobbleN() < 21 && !pocketMineDone) {
+          const f = bot.entity?.position?.floored();
+          // start the ring one dir past the last swept face — a soft vein
+          // that ended the previous pass in dir0 doesn't get dir0 again
+          // first, it gets the 90° turn (145455)
+          ring: for (let di = 0; di < pocketDirs.length; di += 1) {
+            const [dx, dz] = pocketDirs[(di + pocketSweep) % pocketDirs.length];
+            if (!f) break;
+            if (!solidCell(f.offset(dx, -1, dz))) continue;
+            let dirDuds = 0; // consecutive soft cells in THIS direction — 4 turns the ring
+            for (const dy of [0, 1, 2, 3]) {
+              if (Date.now() - digT0 > 60000 || cobbleN() >= 21) break ring;
+              const t = f.offset(dx, dy, dz);
+              const tb = bot.blockAt(t);
+              const tName = tb?.name;
+              if (!ringStone(tb) || !solidCell(t.offset(dx, 0, dz))) continue;
+              if (dy === 3 && !solidCell(t.offset(0, 1, 0))) continue;
+              if (!(await digSealCell(bot, mcData, t).catch(() => false))) continue;
+              mined += 1;
+              pocketCarved.add(`${t.x},${t.y},${t.z}`);
+              // a loose face (gravel/sand) can cave IN on the dig — the back
+              // cell turning open means the wall behind it fell out: plug it
+              const fell = bot.blockAt(t.offset(dx, 0, dz));
+              if (!fell || airName(fell.name) || wetName(fell.name)) {
+                await placeSealBlock(bot, mcData, t).catch(() => {});
+                pocketMineDone = true;
+                break ring;
+              }
+              // gravel/dirt keeps the drop AND counts the dud — four soft
+              // cells in a row on one face is a vein, so the turn is
+              // mandatory (145455: ring's own gravel refilled forever)
+              if (NIGHT_DUD_RE.test(tName || "")) {
+                duds += 1;
+                dirDuds += 1;
+                if (state) state._nightDudCells = (state._nightDudCells || 0) + 1;
+                if (dirDuds >= 4) continue ring;
+              } else {
+                dirDuds = 0;
+                if (state) state._nightDudCells = 0;
+              }
+            }
+          }
+        }
+        // a soft-vein pass paid drops but no stone — for the dry-sweep
+        // counter it IS a dry pass, so four vein passes end the mine
+        // instead of the refill face eating the night (145455)
+        const veinPass = duds >= 4 && duds * 2 >= mined;
+        if (mined > 0) {
+          log?.(`[burrow] pocket mine: ${mined} cells under the seal (cobble=${cobbleN()}, y=${Math.floor(bot.entity.position.y)}${duds ? ` duds=${duds}` : ""})`);
+        }
+        if ((mined === 0 || veinPass) && cobbleN() < 21 && (pocketSweep += 1) >= 4) {
+          // only a cobble hunt can go "dry" — a full-bank pass is a craft
+          // retry, not a dead seam, and must not end the shop's night. A
+          // veinPass counts as dry: "mined" grew on a refilling gravel
+          // face without paying cobble
+          pocketMineDone = true;
+        }
+        // spend the take on the stone era's list — only when a table is
+        // confirmed inside the pocket (carved cells from the mine often
+        // give pocketTable a slot that didn't exist on entry)
+        if (!tbl) tbl = await pocketTable();
+        if (tbl) {
+          if (!hasDurablePick(bot)) await ensurePickaxe(bot, mcData).catch(() => null);
+          await ensureSticks(bot, mcData, 4).catch(() => null);
+          if (
+            !hasAny(bot, ["stone_sword", "stone_axe", "iron_sword", "iron_axe", "diamond_sword", "diamond_axe"]) &&
+            cobbleN() >= 2 &&
+            countItem(bot, "stick") >= 1
+          ) {
+            const sw = await ensureToolCraft(bot, mcData, "stone_sword").catch(() => null);
+            if (sw?.ok) log?.("[burrow] pocket mine: stone sword aboard");
+          }
+          if (!hasFurnaceItem(bot) && cobbleN() >= 8) {
+            const fc = await ensureToolCraft(bot, mcData, "furnace").catch(() => null);
+            if (fc?.ok) log?.("[burrow] pocket mine: furnace aboard");
+          }
+          await pullTbl(tbl);
+        }
+      } finally {
+        bot._inShelter = wasShelter;
+      }
+    }
+    // idle-beat reserve smelt: raw iron + a thin ingot float is furnace work
+    // even when no craft is queued — 060849 sat this hold the whole night on
+    // raw_iron x8 + coal + a carried furnace and rose at dawn iron_ingot x1,
+    // one break away from never owning a pick again. The niche mount +
+    // reclaim is burrowSmelt's lifecycle; ≤2 batches so it can't swallow the
+    // wait, and the dawn exit paths below always find the furnace bagged.
+    if (!camper && ironReserveDue(bot) && Date.now() - reserveSmeltAt > 30000) {
+      reserveSmeltAt = Date.now();
+      await ironReserveSmelt(bot, mcData, log, { reseal: true }).catch(() => null);
+    }
+  }
+  // The hold used to return with the roof still on. The next scratch then
+  // pillared inside the pocket. Dig the lid and stair before the day hunt.
+  if (!dark()) {
+    const f = bot.entity.position.floored();
+    const lid = bot.blockAt(f.offset(0, 2, 0));
+    if (lid && !airName(lid.name) && !wetName(lid.name)) {
+      log?.(`[burrow] day — opening the roof @${f.x},${f.y},${f.z}`);
+      for (const dy of [2, 3, 1]) {
+        const p = f.offset(0, dy, 0);
+        const b = bot.blockAt(p);
+        if (b && diggableBlock(bot, b)) {
+          await executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 8000 }, mcData).catch(() => {});
+        }
+      }
+      const up = await stairwayUp(bot, mcData, 8, log).catch(() => null);
+      log?.(`[burrow] day stair ${up?.ok ? "sky" : "stuck"} y=${Math.floor(bot.entity.position.y)}`);
+    }
+  }
+  return true;
+}
+
+// ── seal fail-fast + fallback cover ─────────────────────────────────────
+// 054026: the grave plan needs a dry full-cube floor, diggable walls AND
+// seal cubes in the bag; when one is missing sealNightHole refuses fast
+// and the caller re-asked on the same cell every ~10s — seven refusals,
+// ~200s of night in the open, then a mob pack killed it. Two falsy
+// returns at ~the same cell inside 15s stop re-asking for the grave; the
+// niche/shaft cover below only needs diggable terrain and the digs drop
+// their own cap blocks.
+
+function sealFailKnown(bot, state) {
+  const s = state?._sealFail;
+  const f = bot.entity?.position?.floored();
+  return !!(
+    s && f && s.n >= 2 &&
+    Math.abs(f.x - s.x) <= 2 && Math.abs(f.z - s.z) <= 2 &&
+    Date.now() - s.at < 15000
+  );
+}
+
+function sealFailMark(bot, state) {
+  if (!state || !bot.entity) return;
+  const f = bot.entity.position.floored();
+  const s = state._sealFail;
+  if (s && Math.abs(f.x - s.x) <= 2 && Math.abs(f.z - s.z) <= 2 && Date.now() - s.at < 15000) {
+    s.n += 1;
+    s.at = Date.now();
+  } else {
+    state._sealFail = { x: f.x, z: f.z, n: 1, at: Date.now() };
+  }
+}
+
+// The slope's guaranteed out (run 080540 stood ~4 min on an open hillside
+// cycling "night seal failed — not pillaring" to STALL): the grave wants
+// a flat dry floor and the niche a hillside wall — a straight 1x1 shaft
+// under the feet needs neither. The column below the feet is scanned
+// BEFORE the first dig — water/lava/magma, a pour cube, bedrock, or an
+// open cave/void under the shaft all abort to the caller's next option —
+// then dig up to 3 down, drop in, and lid the cell over the head plus any
+// still-open wall cell (a slope's downhill face is the second mouth). The
+// dig's own drops usually pay the cap.
+async function digDownFoxhole(bot, mcData, log) {
+  const feet0 = bot.entity?.position?.floored();
+  if (!feet0) return false;
+  const hazard = (b) =>
+    !!(
+      b &&
+      (/lava|water|bubble_column|magma_block/.test(b.name || "") ||
+        /^(cave_air|void_air)$/.test(b.name || ""))
+    );
+  const hasPick = () => bot.inventory.items().some((i) => /pickaxe/i.test(i.name));
+  const diggableDown = (b) =>
+    !!(
+      b &&
+      b.boundingBox === "block" &&
+      !airName(b.name) &&
+      !hazard(b) &&
+      b.name !== "bedrock" &&
+      !isGravityBlock(b) && // digging a pour cube out from under us drops it on our head
+      (HAND_DIGGABLE.test(b.name) || hasPick())
+    );
+  // pre-scan the working column (3 to dig + the landing cell): an unloaded
+  // read, a fluid, an open cave mouth, or bedrock inside it is hazardous.
+  // A regular air cell inside the column is a drop, not a foxhole — abort
+  // unless a solid dry landing sits directly beneath it inside the shaft.
+  for (let dy = 1; dy <= 4; dy += 1) {
+    const b = bot.blockAt(feet0.offset(0, -dy, 0));
+    if (!b || hazard(b) || b.name === "bedrock") return false;
+    if (airName(b.name)) {
+      const below = bot.blockAt(feet0.offset(0, -dy - 1, 0));
+      if (dy < 4 && below && !airName(below.name) && !hazard(below) && below.name !== "bedrock") continue;
+      return false;
+    }
+    if (!diggableDown(b) && dy <= 3) {
+      // a non-diggable solid inside the shaft (ore-free stone with no pick,
+      // chest, parked station...) — the hole stops there: only acceptable
+      // if it still leaves ≥2 cells of cover once the bot drops onto it —
+      // actually it just ends the dig; below cells stay unexplored so be
+      // strict: refuse rather than half-dig onto an unknown bottom
+      if (dy <= 2) return false;
+    }
+  }
+  const wasShelter = bot._inShelter;
+  bot._inShelter = true; // park the reflex while we drop in and cap
+  try {
+    // step onto the column center first — on a slope edge the feet often
+    // straddle a cell boundary with air under the dig cell (the grave's
+    // "no dry floor" case); centering is the "step in"
+    await executeAction(
+      bot,
+      { type: "goto", x: feet0.x + 0.5, y: feet0.y, z: feet0.z + 0.5, range: 0.2, timeoutMs: 3000 },
+      mcData
+    ).catch(() => {});
+    const t0 = Date.now();
+    while (Date.now() - t0 < 30000) {
+      const feet = bot.entity?.position?.floored();
+      if (!feet) return false;
+      if (feet.y <= feet0.y - 3) break; // 3 down — the lid has headroom
+      const underPos = feet.offset(0, -1, 0);
+      const under = bot.blockAt(underPos);
+      if (!under) return false;
+      if (hazard(under)) break; // a drifted column reads cave/void/fluid — stop
+      if (airName(under.name)) {
+        // open cell below — a centered straddle drops through it; if the
+        // body never fell, walk the cell center once, then give up
+        await executeAction(
+          bot,
+          { type: "goto", x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5, range: 0.15, timeoutMs: 2500 },
+          mcData
+        ).catch(() => {});
+        await sleep(350);
+        if (bot.entity?.position?.floored()?.y >= feet.y) break; // hung — don't dig blind
+        continue;
+      }
+      if (!diggableDown(under)) break;
+      if (!(await digSealCell(bot, mcData, underPos).catch(() => false))) break;
+      const y0 = bot.entity?.position?.y ?? 0;
+      const t = Date.now();
+      while (Date.now() - t < 900 && (bot.entity?.position?.y ?? 0) > y0 - 0.5) await sleep(80);
+    }
+    const now = bot.entity?.position?.floored();
+    // needs ≥2 down or the cap cell IS the head cell — a lid you suffocate
+    // in is not cover
+    if (!now || now.y > feet0.y - 2) return false;
+    // same grave rule: nobody gets bricked in — a mob at/below the lid
+    // cell is inside the pocket, one still topside is sealed out
+    const cap = now.offset(0, 2, 0);
+    const pocketSide = (e) => e.position.y <= cap.y;
+    if (!(await clearPocketBeforeSeal(bot, mcData, log, pocketSide))) {
+      log?.("[burrow] foxhole left open — hostile inside the pocket");
+      return false;
+    }
+    // the dig's drops take a tick to reach the bag — wait for a cube
+    // before calling the hole unworkable
+    if (!sealCubeItem(bot, mcData)) {
+      const tw = Date.now();
+      while (!sealCubeItem(bot, mcData) && Date.now() - tw < 1500) await sleep(150);
+    }
+    // nothing aboard: bank a head-level side cell for cap material — the
+    // same drop-banking panicBurrow does when the shaft's drops scatter
+    if (!sealCubeItem(bot, mcData)) {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const mat = bot.blockAt(now.offset(dx, 1, dz));
+        if (mat && diggableDown(mat)) {
+          await digSealCell(bot, mcData, now.offset(dx, 1, dz)).catch(() => {});
+          await sleep(300);
+          if (sealCubeItem(bot, mcData)) break;
+        }
+      }
+    }
+    // cap overhead + plug every open side cell: on a slope the downhill
+    // face is the hole's second mouth — a lid alone does not close it
+    const gaps = [cap];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      gaps.push(now.offset(dx, 0, dz), now.offset(dx, 1, dz));
+    }
+    for (const g of gaps) {
+      if (pocketIntruder(bot, pocketSide)) break; // dropped in mid-seal — leave it open
+      const b = bot.blockAt(g);
+      if (b && !airName(b.name) && !wetName(b.name)) continue;
+      await placeSealBlock(bot, mcData, g).catch(() => false);
+    }
+    if (!pocketClosed(bot)) {
+      log?.("[burrow] foxhole still open after the cap");
+      return false;
+    }
+    log?.(`[burrow] foxhole — dug ${feet0.y - now.y} down, lid on @${now.x},${now.y},${now.z}`);
+    return true;
+  } finally {
+    bot._inShelter = wasShelter;
+  }
+}
+
+// Cover that does not need the grave's preconditions: a 1x2 niche two
+// cells into an adjacent hillside with its mouth capped from the dig's
+// own drops, or panicBurrow's straight-down capped shaft (no pillar
+// logic, just a diggable floor). Either leaves the bot inside a
+// pocketClosed() cell, so the ordinary seal call after it is only the
+// dawn hold. When nothing here digs at all, hop one dry leg over and try
+// once more; beyond that the caller returns false and progression goes
+// on — a stripMine under a sealed entrance beats standing in the open.
+async function sealFallbackShelter(bot, mcData, log, state) {
+  act("sealNightHole"); // burrow-family tag: the night-wait exemption counts it
+  for (let hop = 0; hop < 2; hop += 1) {
+    const feet0 = bot.entity?.position?.floored();
+    if (!feet0) return false;
+    const t0 = Date.now();
+    const hasPick = () => bot.inventory.items().some((i) => /pickaxe/.test(i.name));
+    const diggable = (p) => {
+      const b = bot.blockAt(p);
+      return !!(
+        b && b.boundingBox === "block" && !airName(b.name) && !wetName(b.name) &&
+        b.name !== "bedrock" && (HAND_DIGGABLE.test(b.name) || hasPick())
+      );
+    };
+    const solid = (p) => {
+      const b = bot.blockAt(p);
+      return !!(b && b.boundingBox === "block" && !wetName(b.name));
+    };
+    let inCover = false;
+    // A) 1x2 niche: two cells into the wall, two high, solid floor and a
+    // roof over the back cell — step in, cap both mouth cells
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const in1 = feet0.offset(dx, 0, dz);
+      const in2 = feet0.offset(dx * 2, 0, dz * 2);
+      if (!solid(in1.offset(0, -1, 0)) || !solid(in2.offset(0, -1, 0)) || !solid(in2.offset(0, 2, 0))) continue;
+      const cells = [in1, in1.offset(0, 1, 0), in2, in2.offset(0, 1, 0)];
+      if (!cells.every(diggable)) continue;
+      let dug = 0;
+      for (const p of cells) {
+        if (Date.now() - t0 > 20000) break;
+        if (await digSealCell(bot, mcData, p)) dug += 1;
+        else break;
+      }
+      if (dug < 4) continue;
+      await executeAction(
+        bot,
+        { type: "goto", x: in2.x + 0.5, y: in2.y, z: in2.z + 0.5, range: 0.3, timeoutMs: 5000 },
+        mcData
+      ).catch(() => {});
+      const now = bot.entity?.position?.floored();
+      if (!now || Math.abs(now.x - in2.x) > 0 || Math.abs(now.z - in2.z) > 0 || Math.abs(now.y - in2.y) > 1) continue;
+      // same grave rule as the shaft cap: a mob inside the niche gets the
+      // partition/evade pass BEFORE the mouth cells close on it — "bot's
+      // side" is the mouth cell and everything deeper along the carve
+      const nicheSide = (e) =>
+        (e.position.x - (in1.x + 0.5)) * dx + (e.position.z - (in1.z + 0.5)) * dz > -0.6;
+      if (!(await clearPocketBeforeSeal(bot, mcData, log, nicheSide))) continue;
+      // head cell first — it is the sight line
+      for (const dy of [1, 0]) {
+        if (pocketIntruder(bot, nicheSide)) break; // wandered in mid-cap — leave the mouth open
+        await placeSealBlock(bot, mcData, in1.offset(0, dy, 0));
+      }
+      // a wanderer that slipped in DURING the cap is sealed in with us —
+      // fight it; if it lives, open the mouth back up and abandon this
+      // niche rather than share the box (the corridor pocket's own rule)
+      let intr = pocketIntruder(bot, nicheSide);
+      if (intr) {
+        const wpn = bot.inventory.items().find((i) => /sword|_axe/.test(i.name));
+        if (wpn) {
+          try {
+            await pt(bot.equip(wpn, "hand"), 4000, "eq");
+            for (let s = 0; s < 6 && bot.entities[intr.id]; s += 1) {
+              await pt(bot.attack(bot.entities[intr.id]), 4000, "atk");
+              await sleep(300);
+            }
+          } catch {
+            /* swung out */
+          }
+        }
+        intr = pocketIntruder(bot, nicheSide);
+        if (intr) {
+          for (const dy of [1, 0]) await digSealCell(bot, mcData, in1.offset(0, dy, 0)).catch(() => false);
+          continue;
+        }
+      }
+      log?.(`[burrow] seal fallback — hillside niche @${in2.x},${in2.y},${in2.z}`);
+      inCover = true;
+      break;
+    }
+    // B) flat ground: panicBurrow's capped shaft — no pillar logic, only
+    // a diggable floor. A pending surface errand near the grass line bans
+    // it outright: every cell under the feet refunds the climb the flag
+    // is holding (run 230643), so flatHold gets the same-level box in D)
+    const flatHold = errandHoldsNearGrass(bot, state);
+    if (!inCover && !flatHold && Date.now() - t0 < 20000) {
+      const dugDown = await panicBurrow(bot, mcData, log).catch(() => 0);
+      if (dugDown >= 3) {
+        // the cap sits at feet+2 (the pocket roof); best-effort a second
+        // block flush with grade so nothing even drops into the pit mouth
+        const f = bot.entity?.position?.floored();
+        if (f) await placeSealBlock(bot, mcData, f.offset(0, 3, 0));
+        log?.(`[burrow] seal fallback — capped shaft ${dugDown} deep`);
+        inCover = true;
+      }
+    }
+    // C) open slope / uneven spot: the guaranteed 1x1 foxhole — straight
+    // down under the feet, lid overhead, side gaps plugged from the dig's
+    // own drops (080540's 4-min hillside "not pillaring" stall). Also
+    // banned under flatHold — a foxhole is a yo-yo, not shelter, here.
+    if (!inCover && !flatHold && Date.now() - t0 < 26000) {
+      inCover = await digDownFoxhole(bot, mcData, log).catch(() => false);
+    }
+    // D) errand flat-hold: with the downward covers banned, same-level is
+    // all that's left — box the standing cell in place (the grave's own
+    // wall+roof gap list, hostile guards included). No cubes / no floor
+    // reads "no cover here" and the caller just holds at the climb's y.
+    if (!inCover && flatHold) {
+      const f = bot.entity?.position?.floored();
+      if (f && !pocketClosed(bot) && bot.blockAt(f.offset(0, -1, 0))?.boundingBox === "block") {
+        const side = (e) => e.position.y < f.y + 3;
+        if (await clearPocketBeforeSeal(bot, mcData, log, side)) {
+          for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            for (const dy of [1, 0]) {
+              if (pocketIntruder(bot, side)) break;
+              const g = f.offset(dx, dy, dz);
+              const b = bot.blockAt(g);
+              if (b && !airName(b.name) && !wetName(b.name)) continue;
+              await placeSealBlock(bot, mcData, g).catch(() => false);
+            }
+          }
+          const roof = f.offset(0, 2, 0);
+          const rb = bot.blockAt(roof);
+          if (!pocketIntruder(bot, side) && (!rb || airName(rb.name) || wetName(rb.name))) {
+            await placeSealBlock(bot, mcData, roof).catch(() => false);
+          }
+        }
+      }
+      inCover = pocketClosed(bot);
+      if (inCover && f) log?.(`[burrow] seal fallback — flat errand box @${f.x},${f.y},${f.z}`);
+    }
+    if (inCover) {
+      // pocketClosed now — the seal call is only the dawn hold (or a
+      // proper reseal with the drops the carve just banked)
+      const held = await sealNightHole(bot, mcData, log, state).catch(() => false);
+      return !!(held || pocketClosed(bot));
+    }
+    // the errand's hold is AT this level: a 22m hop to softer ground is a
+    // sideways yo-yo the flag never asked for — report the pocket state
+    // (the standing box above may already have landed) and be done
+    if (flatHold) return pocketClosed(bot);
+    if (hop) return false;
+    // run 2134: a live mold cast owns this night — the 22m blind hop for
+    // softer ground walked the bot into its own lava lake (hop pickDryDir
+    // counted lava as dry until 4316). Hold the frame edge; the cast picks
+    // back up next tick.
+    if (state?._lavaMold) {
+      log?.("[burrow] mold cast live — holding the pool edge, no hop");
+      return false;
+    }
+    if ((bot.entity?.position?.y ?? 99) <= -20 && countItem(bot, (i) => i.name === "obsidian") >= 10) {
+      log?.("[burrow] obsidian sheet — holding, no hop");
+      return true;
+    }
+    // nothing diggable here — hop one dry, hostile-light leg and retry once
+    const [dx, dz] = pickDryDir(bot, [[22, 0], [-22, 0], [0, 22], [0, -22]]);
+    log?.(`[burrow] no diggable cover — hopping ${dx},${dz} for a softer seal spot`);
+    await executeAction(
+      bot,
+      { type: "goto", x: feet0.x + dx, y: feet0.y, z: feet0.z + dz, range: 3, timeoutMs: 12000 },
+      mcData
+    ).catch(() => {});
+  }
+  return false;
+}
+
+// run 212701's armed exemption: shield + an iron-tier pick + a blade is the
+// kit that makes a night surface errand survivable — the wood prereq flags
+// the trip on state._surfaceErrand, and burrowForNight spends its calls on
+// errand legs instead of sealing for as long as this holds. Anything less
+// seals exactly as before (the exemption is "armed AND errand-bound").
+function armedForSurfaceErrand(bot) {
+  const items = inventoryItems(bot);
+  return (
+    items.some((i) => i.name === "shield") &&
+    items.some((i) => /^(iron|diamond|netherite)_pickaxe$/.test(i.name)) &&
+    items.some((i) => /(_sword|_axe)$/.test(i.name))
+  );
+}
+
+// Run 0937's yo-yo ban: a pending surface errand inside the last ~15m of
+// its own climb (y>=48) makes every DOWNWARD night dig a refund of the
+// climb the flag is holding — the portal-ready night dispatch, the
+// mine-kit shaft and the in-hold staircases all read this before moving a
+// block under the feet. Holding, a same-level smelt niche, or a flat
+// (dy=0) pocket stay legal; the flag itself must survive so dawn unseals
+// onto open grass within ~2s. Below 48 the descent's own rules apply —
+// the hold gates keep their stricter flat `!_surfaceErrand` ban on top.
+function errandHoldsNearGrass(bot, state) {
+  return !!state?._surfaceErrand && (bot.entity?.position?.y ?? 0) >= 48;
+}
+
+// Run 191542's push-to-sky probe: "surfaced" means OPEN AIR above, not a
+// skylight leak — a y=55 cave under a solid cap still climbs. Walk the
+// column over the head: an air cell reading full sky inside ~15m is the
+// exit the errand aims for (leaves/logs/vines/snow are diggable canopy,
+// not a cap); a solid block first says still underground. A column of
+// dark air that never saw sky falls back to the feet's light, and a
+// failed read reports open so a missing chunk can never pin the climb.
+export function errandSkyOpen(bot) {
+  try {
+    const f = bot.entity?.position?.floored();
+    if (!f) return true;
+    for (let dy = 2; dy <= 15; dy++) {
+      const b = bot.blockAt(f.offset(0, dy, 0));
+      if (!b) continue;
+      const n = String(b.name || "");
+      if (/leaves|_log$|_wood$|vine|snow$/.test(n)) continue;
+      if (/^(air|cave_air|void_air)$/.test(n)) {
+        if ((b.skyLight ?? 0) >= 15) return true;
+        continue;
+      }
+      return false; // solid cap overhead before sky — still underground
+    }
+    return (bot.blockAt(f)?.skyLight ?? 0) >= 4;
+  } catch {
+    return true;
+  }
+}
+
+// One bounded leg of the flagged surface errand — the trip the seal used
+// to interrupt. True while a leg ran (the caller's night loop re-asks the
+// next tick); false when the errand is spent, so the same call falls
+// through to the normal seal.
+async function surfaceErrandLeg(bot, mcData, log, state) {
+  if (/nether|end/i.test(String(bot.game?.dimension || ""))) return false;
+  const me = bot.entity?.position;
+  if (!me) return false;
+  const sky = (() => {
+    try {
+      return bot.blockAt(me.floored())?.skyLight ?? 15;
+    } catch {
+      return 15;
+    }
+  })();
+  const logs = () => countItem(bot, CRAFTABLE_LOG) + countItem(bot, (i) => i.name.endsWith("_planks"));
+  // push to sky (run 191542): in the near-surface band "underground" is a
+  // cap still over the column, not the feet's light — leaky ravine light
+  // read sky>=4 at y=55 and the fetch legs parked the climb ~10m short of
+  // open air, then the cleared flag handed the depth back to the descent.
+  // The leg climbs while the cap holds regardless of tod; the fetch below
+  // only starts once errandSkyOpen says the sky is really out.
+  if (sky < 4 || (me.y >= 48 && !errandSkyOpen(bot))) {
+    // run_20261120_000828: armed for the FOOD leg only (kit legs already
+    // banked), the sky-push still climbs on a shaded night canopy —
+    // sky<4 there is the canopy, not a cave. Wood/water done = the leg
+    // is spent; return false so the caller's food hunt below runs
+    // instead of the 63->67 yo-yo
+    if (
+      logs() >= 4 &&
+      (countItem(bot, "water_bucket") >= 1 ||
+        countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) === 0)
+    ) {
+      state._surfaceErrand = null;
+      return false;
+    }
+    // the y=-40 swim-past: a water errand that wades into an underground
+    // flood dips the column's own head instead of climbing past it dry —
+    // every cell can be flowing and the source still sits within 10m.
+    // Underground / portal-prep only: the daytime surface leg keeps its
+    // own fill path. A landed fill IS the leg's payout — the flag clears
+    // when the wood leg is also banked (same spent check as above), else
+    // the trip stays armed for the trunk.
+    if (
+      countItem(bot, "water_bucket") < 1 &&
+      countItem(bot, (i) => i.name === "bucket") > 0 &&
+      (me.y < 0 || state?._surfaceErrand?.kind === "portal_prep") &&
+      (await dipContactWater(bot, mcData, state, log))
+    ) {
+      if (logs() >= 4) state._surfaceErrand = null;
+      return true;
+    }
+    // still underground — keep the climb the seal kept reversing (same
+    // helpers the prereq uses: pillar-lift with the kit, else 1x1 shaft,
+    // stairs for hazards)
+    const yb = me.y;
+    await errandClimbToSurface(bot, mcData, 40, log);
+    log?.(`[errand] night climb y=${Math.floor(yb)}->${Math.floor(bot.entity?.position?.y ?? yb)}`);
+    return true;
+  }
+  // skylight is the "y>=64" the errand aimed at — take the prereq's bank
+  // (4+ logs/planks covers the gate; the collect pass grabs 4–6 a call)
+  if (logs() < 4) {
+    const w = await punchNearbyLogs(bot, mcData, 6, state).catch(() => null);
+    if (w?.ok || logs() >= 4) return true;
+    // nothing punched — walk to the nearest visible trunk (the prereq's own
+    // day fallback) before giving the seal its turn
+    const t = bot.findBlock?.({
+      matching: (b) => b?.position && WOOD_SRC.test(b.name) && b.position.y > me.y - 6,
+      maxDistance: 48,
+    });
+    if (t) {
+      await executeAction(
+        bot,
+        { type: "goto", x: t.position.x, y: t.position.y, z: t.position.z, range: 6, timeoutMs: 15000 },
+        mcData
+      ).catch(() => {});
+      return true; // walking to the trunk — still on the errand
+    }
+    // no trunk anywhere in scan — the errand can't pay out from here
+    state._surfaceErrand = null;
+    return false;
+  }
+  // food_bank=0 rides back down hungry (the wood prereq's own 212701
+  // lesson — it climbed past a herd for logs and starved below). While the
+  // errand is already topside spend a leg on it: ≤3 kills a pass with the
+  // best carried blade via huntPassive, banking toward nut>=6 before the
+  // descent. A prey-less field or a run of escapes just falls to the
+  // water leg — the hunt must never wedge the trip it rides on.
+  const errandObj = typeof state?._surfaceErrand === "object" ? state._surfaceErrand : null;
+  const nutNow = () => foodNutrition(bot.inventory.items());
+  // the tod=12434 dusk hunt went 20→4 at armor=0 before the pack even
+  // broke it off — from 11800 on the leg rides to the seal/descent
+  // instead of swinging, and a hurt bot with nothing worn never hunts
+  const huntBan =
+    (bot.time?.timeOfDay ?? 0) >= 11800 ||
+    ((bot.health ?? 20) < 12 && armorPoints([5, 6, 7, 8].map((s) => bot.inventory.slots[s]).filter(Boolean)) === 0);
+  if (huntBan) {
+    if (errandObj?._hunting || nutNow() <= 0) log?.("[errand] dusk/unarmored — hunt skipped, leg rides to the seal");
+    if (errandObj) errandObj._hunting = false;
+  }
+  if (!huntBan && (nutNow() <= 0 || (errandObj?._hunting && nutNow() < 6))) {
+    let kills = 0;
+    for (let k = 0; k < 3 && nutNow() < 6; k++) {
+      const meS = bot.entity.position;
+      const prey = Object.values(bot.entities || {})
+        .filter((e) => e && e !== bot.entity && e.position && e.isValid !== false)
+        .filter((e) => /^(cow|pig|sheep|chicken)$/.test(String(e.name || "")))
+        .map((e) => ({ e, d: e.position.distanceTo(meS) }))
+        .filter((c) => Number.isFinite(c.d) && c.d <= 20)
+        .sort((a, b) => a.d - b.d)[0]?.e;
+      if (!prey) break;
+      // huntPassive equips the best carried weapon itself, chases, swings
+      // charged hits, and sweeps the drops
+      const hr = await huntPassive(
+        bot,
+        { name: prey.name, maxDurationMs: 8000, maxDistance: 16 },
+        mcData,
+        log
+      ).catch(() => ({ ok: false }));
+      if (!hr?.ok) break;
+      kills += 1;
+      log?.(`[errand] surface hunt: ${prey.name} down (nut=${nutNow()})`);
+    }
+    // keep hunting on later legs only while kills actually pay out — a dry
+    // field ends the hunt right here instead of stalling the flag
+    if (errandObj) errandObj._hunting = kills > 0 && nutNow() < 6;
+    if (kills > 0) return true;
+  }
+  // wood bank landed — the mold's empty bucket rides down to diamond depth
+  // and below y=-33 nothing scoops, so dip it while a source is in reach.
+  // Then the flag clears: the seal that follows IS the "then descend" —
+  // the sealed hold's night shift mines down from right here.
+  if (await fillWaterBucket(bot, mcData, state, log).catch(() => false)) return true;
+  state._surfaceErrand = null;
+  return false;
+}
+
 export async function burrowForNight(bot, mcData, log, force = false, _depth = 0, state = null) {
+  act("burrowForNight");
+  const dim = String(bot.game?.dimension || "");
+  if (/nether|end/i.test(dim)) {
+    // A fast falsy return is a failed seal: clear-run then shifts 3 blocks.
+    log?.(`[burrow] no overworld night in ${dim}`);
+    return true;
+  }
+  // a desperate food=0 climb does not re-seal: the grave with an empty bar
+  // is the stall, not the shelter — the flag clears on food>0 or y>58
+  if (state?._desperateClimb && (bot.food ?? 20) <= 0) return false;
+  // run 212701: an ARMED bot mid surface-errand finishes the trip instead
+  // of being dragged back underground — one bounded leg per call (climb,
+  // logs, water), then the flag clears and the seal below does its night
+  // job. Ten legs / a 10min-stale flag is the cap so a wedged errand can't
+  // hold the seal off forever; unarmed bots seal exactly as before.
+  const errand = state?._surfaceErrand;
+  // run 191542's push to sky: a flagged errand inside the last ~15m of its
+  // own climb (y>=48, a cap still overhead) must not bank on the night
+  // reflex — while the column stays shut the leg is pure digging, so it
+  // runs even without the shield kit, off the tod gate, and off the
+  // stale/legs budgets. The armed check and the caps re-arm the tick
+  // errandSkyOpen reports open air (the twilight fetch keeps its rules).
+  const pushToSky =
+    !!errand &&
+    (bot.entity?.position?.y ?? 0) >= 48 &&
+    !errandSkyOpen(bot);
+  if (
+    errand &&
+    (armedForSurfaceErrand(bot) || pushToSky) &&
+    !/nether|end/i.test(String(bot.game?.dimension || "")) &&
+    ((bot.time?.timeOfDay ?? 0) >= 11800 || pushToSky)
+  ) {
+    const e = typeof errand === "object" ? errand : (state._surfaceErrand = { kind: "errand", t: Date.now(), legs: 0 });
+    // a flag that rode out a sealed night gets that hold time back — the
+    // stale budget measures errand legs, not the wait behind the seal
+    if (e.holdStart) {
+      e.t = (e.t || 0) + (Date.now() - e.holdStart);
+      e.holdStart = 0;
+    }
+    const stale = Date.now() - (e.t || 0) > 10 * 60 * 1000;
+    if (pushToSky) {
+      // climb legs aren't fetch legs — they don't spend the errand's
+      // leg budget and the stale clock hands their dig time back.
+      // pushLegs is only the wedge bound: ~8 legs covers the ~15m band
+      // several times over, then the seal gets the night back at THIS
+      // depth (the descent gates below still read the flag)
+      e.pushLegs = (e.pushLegs || 0) + 1;
+      e.t = Date.now();
+      if ((e.pushLegs || 0) <= 8 && (await surfaceErrandLeg(bot, mcData, log, state))) return true;
+    } else if (!stale && (e.legs || 0) < 10) {
+      e.legs = (e.legs || 0) + 1;
+      if (await surfaceErrandLeg(bot, mcData, log, state)) return true;
+    }
+  }
+  // everything below is the seal committing. A flag still set here is a
+  // PENDING errand, not a dead one (unarmed tonight, or its leg budget
+  // spent) — run 230643 cleared it and the sealed hold's night shift
+  // staircased the bot back down the climb it just paid 9.5min for
+  // (y52→16→surface, 528s of yo-yo). Keep the flag: the descent and
+  // pocket-mine gates inside sealNightHole and the corridor hold below
+  // read it and stay shut, so the night is a sealed wait at the depth the
+  // climb reached and dawn hands the trip straight back to the errand
+  // legs. The errand's own payout/cap paths still clear it.
+  {
+    const e = typeof state?._surfaceErrand === "object" ? state._surfaceErrand : null;
+    // sealed night isn't errand time — leg consumers credit the hold back
+    // to t before checking their stale/cap budgets
+    if (e && !e.holdStart) e.holdStart = Date.now();
+  }
+  // ── portal-kit night dispatch (run 173943) ──────────────────────────────
+  // The seal used to swallow EVERY night for every kit: a diamond bot
+  // carrying the whole portalPrep bag sat 727s in nightSealWait on the
+  // surface and starved to hp=1. Two early branches keep that kit moving:
+  //   (1) portalPrep READY (water_bucket plus the S1 gate's own wood
+  //       stock) — never seal-and-wait: one bounded phaseDiamond leg per
+  //       call is the same descent the day runs (mold probe → bucket dip →
+  //       stairDown/stripMine toward the -52 lake band) and the caller
+  //       re-asks next tick, so the night is spent working the shaft. A
+  //       hostile already inside ~8m still takes the pocket instead — the
+  //       seal's camper handling fights it from cover.
+  //   (2) portalPrep missing a leg but the bot is armed and still on the
+  //       surface at dusk/night — a short twilight errand with
+  //       surfaceErrandLeg's own helpers: nearest trunk within ~20m, then
+  //       a water scoop within ~20m, ~75s cap, aborting to the seal the
+  //       moment a hostile closes inside 8m or hp drops under 12. The
+  //       normal seal below then does its night job from right here.
+  // Wood/stone holds fail the detectPhase gate — the pocket mine stays
+  // their night shift, unchanged.
+  {
+    const todK = bot.time?.timeOfDay;
+    const darkSoon = todK != null && (todK >= 11800 || todK < 600);
+    // run_20261119_145455: the FULL portal kit (portalPrepReady — water,
+    // lighter, iron pick, wood bank, food_bank>=16, hp>=16) never sits out
+    // a surface night: the dispatch must reach it even on a _depth>0
+    // re-entry hop and past a pending near-grass errand flag — 145455 held
+    // sealNightHole 242s + nightSealWait 213s with the whole bag aboard.
+    const fullPrep = portalPrepReady(bot, state);
+    const wetCell = (() => {
+      try {
+        const f = bot.entity?.position?.floored();
+        if (!f) return true;
+        return /water|kelp|seagrass|bubble/.test(String(bot.blockAt(f)?.name || ""));
+      } catch {
+        return false;
+      }
+    })();
+    if (
+      (_depth === 0 || fullPrep) &&
+      darkSoon &&
+      !wetCell &&
+      !/nether|end/i.test(String(bot.game?.dimension || "")) &&
+      detectPhase(bot) === "diamond"
+    ) {
+      // the S1 prep gate's own readiness formula (phaseDiamond ~15819):
+      // water rides down in the bucket, wood covers sticks/torches/table
+      const prepWood = () =>
+        countItem(bot, "stick") >= 4 ||
+        countItem(bot, (i) => i.name.endsWith("_planks")) >= 4 ||
+        countItem(bot, CRAFTABLE_LOG) >= 2;
+      const portalReady = () => countItem(bot, "water_bucket") >= 1 && prepWood();
+      // run 0937: a pending surface errand near the grass line keeps its
+      // flag and holds — clearing it here let the diamond legs stair the
+      // bot back down the ~50-block climb the flag exists to protect, and
+      // the dawn re-climb starved it 5 under grass. The errand's own
+      // payout paths still clear it; this seal just waits at the depth
+      // the climb reached.
+      if (portalReady() && (todK >= 12541 || todK < 600) && !findHostile(bot, 8) && (fullPrep || !errandHoldsNearGrass(bot, state))) {
+        // a supplied errand flag is paid out — same clear the phase gate
+        // runs, so a pending flag can't hold the descent gates shut
+        if (state?._surfaceErrand) state._surfaceErrand = null;
+        const leg = await phaseDiamond(bot, mcData, state, log).catch(() => null);
+        if (leg?.ok) {
+          if (state) state._ppNightMiss = 0;
+          if (state && Date.now() - (state._ppNightLogAt || 0) > 60000) {
+            state._ppNightLogAt = Date.now();
+            log?.(`[burrow] portal-ready night — working the descent, no seal (${leg.message || "leg"})`);
+          }
+          return true;
+        }
+        // a declining kit must not hot-loop the caller — three cold legs
+        // in a row hands the night back to the seal as before
+        const miss = state ? (state._ppNightMiss = (state._ppNightMiss || 0) + 1) : 1;
+        if (miss < 3) return true;
+        if (state) state._ppNightMiss = 0;
+        log?.(`[burrow] portal-ready descent declined x${miss} (${leg?.message || "?"}) — sealing`);
+      } else if (
+        !portalReady() &&
+        !state?._surfaceErrand &&
+        // a shield is the ask — armedForSurfaceErrand (shield+iron pick+
+        // blade) covers it; shield+pick alone still qualifies because the
+        // 8m/hp12 abort below is the real safety line, not the blade
+        (armedForSurfaceErrand(bot) ||
+          (hasAny(bot, ["shield"]) && hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"])))
+      ) {
+        // (2) twilight errand — grab the missing prep leg in the open,
+        // then fall through to the seal + night-shift descent
+        const meE = bot.entity?.position;
+        const onSurface = meE && (bot.blockAt(meE.floored())?.skyLight ?? 15) >= 4;
+        if (onSurface && (bot.health ?? 20) >= 12 && !findHostile(bot, 8)) {
+          const eT0 = Date.now();
+          let legs = 0;
+          let woodTries = 0;
+          let waterTries = 0;
+          while (bot.entity?.position && Date.now() - eT0 < 75000) {
+            if ((bot.health ?? 20) < 12 || findHostile(bot, 8)) break;
+            const needWood = !prepWood();
+            // exact-name match — "bucket" alone; water/lava buckets are not scoop material
+            const needWater = moldBucket(bot, "bucket") >= 1 && countItem(bot, "water_bucket") < 1;
+            if (!needWood && !needWater) break;
+            let tried = false;
+            if (needWood && woodTries < 3) {
+              const trunk = bot.findBlock?.({
+                matching: (b) => !!(b?.position && WOOD_SRC.test(b.name)),
+                maxDistance: 20,
+              });
+              if (trunk) {
+                tried = true;
+                woodTries += 1;
+                legs += 1;
+                await executeAction(
+                  bot,
+                  { type: "goto", x: trunk.position.x, y: trunk.position.y, z: trunk.position.z, range: 4, timeoutMs: 12000 },
+                  mcData
+                ).catch(() => {});
+                await pt(punchNearbyLogs(bot, mcData, 4, state), 25000, "twilight logs").catch(() => null);
+              } else {
+                woodTries = 3; // no trunk inside the errand radius — leg spent
+              }
+            }
+            if (!tried && needWater && waterTries < 2) {
+              const src =
+                bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 20, count: 4 }) || [];
+              if (src.length) {
+                tried = true;
+                waterTries += 1;
+                legs += 1;
+                await fillWaterBucket(bot, mcData, state, log).catch(() => false);
+              } else {
+                waterTries = 2; // no scoopable source inside the errand radius
+              }
+            }
+            if (!tried) break; // missing legs have nothing inside ~20m — seal
+          }
+          if (legs) {
+            log?.(`[burrow] twilight errand — ${legs} leg(s) in ${Math.round((Date.now() - eT0) / 1000)}s`);
+          }
+          // supplies landed and the bot is still sound — the next call's
+          // portal-ready branch digs straight down; never seal a stocked
+          // kit (task 1's invariant). Missing legs / a close mob / low hp
+          // all fall through to the normal seal + night-shift descent.
+          if (
+            portalReady() &&
+            (todK >= 12541 || todK < 600) &&
+            (bot.health ?? 20) >= 12 &&
+            !findHostile(bot, 8)
+          ) {
+            log?.("[burrow] twilight errand stocked the kit — descending instead of sealing");
+            return true;
+          }
+        }
+      }
+    }
+  }
   const burrowDiedAt0 = state?._diedAt || 0;
   const tod = bot.time?.timeOfDay;
   if (!force && (tod == null || tod < 12541)) return false;
@@ -3038,7 +8244,144 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
     // shore within reach — the land swim drowned the bot at y=13. Climb a
     // ceiling/air pocket first; the land scan stays as its fallback
     log?.("[burrow] in open water — surfacing for air");
-    await surfaceForAir(bot, mcData, log, state).catch(() => {});
+    // 145455: under the ceiling line the surface tread has no shore — the
+    // sealed wall pocket is the air source down there
+    if (bot.entity.position.y < 50) await underSwimEscape(bot, mcData, log, state).catch(() => {});
+    else if (bot.entity.position.y < 55) await undergroundAirPocket(bot, mcData, log, state).catch(() => {});
+    else await surfaceForAir(bot, mcData, log, state).catch(() => {});
+  }
+  // The seal commits the night to whatever wood is in the bag — a pocket
+  // that descends on 2 logs starves the whole mine cycle (run 165448).
+  // With dusk light left and no mob forcing the seal, buy the descent kit
+  // first: chop toward 6 logs for a couple of minutes, then seal anyway —
+  // a camper still seals NOW, recursion skips it, and the descent gates
+  // below keep a failed top-up from ever digging woodless.
+  // run_052058: the top-up is a 150s unarmed trek across dark terrain —
+  // a just-respawned bot walked it into open water and drowned at
+  // 56,60,13. No blade, no walk: seal the night with whatever the bag
+  // holds and let dawn do the errands.
+  const woodTrekArmed = bot.inventory.items().some((i) => /_sword|_axe/.test(i.name));
+  if (
+    _depth === 0 &&
+    (bot.time?.timeOfDay ?? 0) >= 11800 &&
+    !nightWoodReady(bot) &&
+    woodTrekArmed &&
+    !findHostile(bot, 16)
+  ) {
+    try {
+      const feetW = bot.entity.position.floored();
+      // surface only — underground the punch path just sidesteps in the
+      // pocket; the burrow itself is the right move down there
+      if ((bot.blockAt(feetW)?.skyLight ?? 15) >= 4) {
+        log?.("[burrow] short on wood — dusk top-up before sealing");
+        const tw = Date.now();
+        let woodMiss = 0;
+        while (
+          countItem(bot, CRAFTABLE_LOG) < 6 &&
+          woodMiss < 3 &&
+          Date.now() - tw < 150000 &&
+          !findHostile(bot, 16)
+        ) {
+          const wood0 = countItem(bot, CRAFTABLE_LOG);
+          const w = await pt(punchNearbyLogs(bot, mcData, 6, state), 60000, "dusk wood").catch(() => null);
+          if (nightWoodReady(bot)) break;
+          if (!w?.ok || countItem(bot, CRAFTABLE_LOG) <= wood0) woodMiss += 1;
+          else woodMiss = 0;
+        }
+      }
+    } catch {
+      /* best effort — seal with whatever the bag holds */
+    }
+  }
+  const nightNow = (bot.time?.timeOfDay ?? 0) >= 12541 && (bot.time?.timeOfDay ?? 0) <= 23458;
+  if (nightNow) {
+    // A finished SPLIT_2 kit doesn't need the hillside carve: the mine
+    // shaft IS the shelter. stairDown steps a few levels under the surface
+    // (it refuses drops/fluids/mob doorways and reseals each doorway), then
+    // sealNightHole closes the pocket at its foot and runs the same
+    // sealed-underground night shift the grave would have — digging on to
+    // dawn. On an open slope the 1x1 burrow fails "not pillaring" forever
+    // (run 27:35 stood all night at -35,79,-377 → STALL); the stair only
+    // needs a diggable column, which a hillside always has.
+    // a pending surface errand near the grass line skips the shaft:
+    // stairing 3 under refunds the climb the flag is holding — seal at
+    // THIS depth instead so dawn unseals beside open grass (run 0937)
+    if (mineKitReady(bot) && !findHostile(bot, 8) && !errandHoldsNearGrass(bot, state)) {
+      const feetK = bot.entity?.position?.floored();
+      const skyHead = feetK && (bot.blockAt(feetK.offset(0, 1, 0))?.skyLight ?? 0) >= 4;
+      const dryHead = feetK && !/water|bubble_column|kelp|seagrass/.test(String(bot.blockAt(feetK.offset(0, 1, 0))?.name || ""));
+      const solidGround = feetK && bot.blockAt(feetK.offset(0, -1, 0))?.boundingBox === "block";
+      if (feetK && skyHead && dryHead && solidGround) {
+        const shaftDig = await stairDown(bot, mcData, 3, log).catch(() => null);
+        if ((shaftDig?.digs || 0) >= 2) {
+          log?.(`[burrow] mine kit aboard — sealing the new shaft at y=${Math.floor(bot.entity.position.y)}, no hillside burrow`);
+          if (await sealNightHole(bot, mcData, log, state).catch(() => false)) {
+            if (state) state._sealFail = null;
+            return true;
+          }
+          log?.("[burrow] shaft-foot seal failed — falling back to the burrow chain");
+        }
+      }
+    }
+    // Two same-spot refusals inside ~15s stop re-asking for the grave —
+    // the cover carve below is the spend instead (054026 looped here)
+    let sealed = false;
+    if (sealFailKnown(bot, state)) {
+      log?.("[burrow] seal failed x2 — digging niche");
+    } else {
+      sealed = await sealNightHole(bot, mcData, log, state).catch(() => false);
+      if (!sealed) sealFailMark(bot, state);
+    }
+    if (sealed) {
+      if (state) state._sealFail = null;
+      return true;
+    }
+    const here = bot.entity?.position?.floored();
+    const wetHere = (b) => /water|kelp|seagrass|bubble/.test(String(b?.name || ""));
+    const stillWet = here && (wetHere(bot.blockAt(here)) || wetHere(bot.blockAt(here.offset(0, -1, 0))));
+    if (stillWet && !sealFailKnown(bot, state)) {
+      // A dry goto cannot leave this cell: the deep-water poll aborts it.
+      // Swim to a shore, then seal. The 1 HP rejoin at 127,62,-169 died in
+      // this loop: surface, "no dry floor", return, repeat.
+      log?.(
+        (bot.entity?.position?.y ?? 99) < 50
+          ? "[burrow] still wet — underground escape before the seal"
+          : "[burrow] still wet — swimming to a shore before the seal"
+      );
+      const landed = await shoreOrPocket(bot, mcData, log, 20000, state);
+      if (landed && !sealFailKnown(bot, state)) {
+        const sealed2 = await sealNightHole(bot, mcData, log, state).catch(() => false);
+        if (sealed2) {
+          if (state) state._sealFail = null;
+          return true;
+        }
+        sealFailMark(bot, state);
+      }
+    }
+    const sheltered = await sealFallbackShelter(bot, mcData, log, state).catch(() => false);
+    if (sheltered) {
+      if (state) state._sealFail = null;
+      return true;
+    }
+    log?.("[burrow] night seal failed — not pillaring");
+    return false;
+  }
+  if ((bot.health ?? 20) <= 6) {
+    // The daytime pocket is a 30s stand in the open. At 6 HP that stand is
+    // the hit that ends the morning. Same 3-block grave as the night seal,
+    // and no pillar if the ground will not take it — on a refusal the
+    // niche/shaft cover is the same fallback the night branch takes.
+    let sealed = false;
+    if (!sealFailKnown(bot, state)) {
+      sealed = await sealNightHole(bot, mcData, log, state).catch(() => false);
+      if (!sealed) sealFailMark(bot, state);
+    }
+    if (!sealed) {
+      sealed = await sealFallbackShelter(bot, mcData, log, state).catch(() => false);
+    }
+    if (sealed && state) state._sealFail = null;
+    log?.(sealed ? "[burrow] low hp — sealed" : "[burrow] low hp seal failed — not pillaring");
+    return !!sealed;
   }
   // a creeper inside ~16m outranges the whole prep window: the separation
   // sprint buys ~4s, then the bot stands still punching logs for 60s while
@@ -3427,13 +8770,14 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
     const t = bot.time?.timeOfDay;
     // null time = unread clock, not daytime — a stale time read once let
     // the bot unseal at true night straight into the camper it hid from.
-    // tod 9500-12541 is the last ~2.5min of day: unsealing there buys
-    // seconds of light then throws the bot into the dusk mob wave — hold
-    // the shelter through the night and release at the real dawn instead
-    if (t == null || t >= 9500) return false;
+    // Sunset is 11600-11800. Holding from 9500 used to eat the afternoon.
+    if (t == null || t >= 11800) return false;
     // tod 0-600 is the first 30s of dawn. The night pack is still standing
     // and an unarmed exit walks into it (zombie at tod=14).
     if (t < 600) return false;
+    if (t < 11600) {
+      return !daySurfaceFoes(bot).some((e) => e.position.distanceTo(bot.entity.position) < 16);
+    }
     return !Object.values(bot.entities || {}).some((e) => {
       if (!e?.position || e === bot.entity) return false;
       const n = String(e.name || e.displayName || "").toLowerCase();
@@ -3589,8 +8933,8 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
     if (countItem(bot, "stick") < 1) await ensureCraft(bot, mcData, "stick", 4).catch(() => {});
     const wpn =
       countItem(bot, "cobblestone") >= 3 || countItem(bot, "cobbled_deepslate") >= 3
-        ? await ensureCraft(bot, mcData, "stone_sword", 1).catch(() => ({ ok: false }))
-        : await ensureCraft(bot, mcData, "wooden_sword", 1).catch(() => ({ ok: false }));
+        ? await ensureToolCraft(bot, mcData, "stone_sword").catch(() => ({ ok: false }))
+        : await ensureToolCraft(bot, mcData, "wooden_sword").catch(() => ({ ok: false }));
     if (wpn?.ok) log?.("[burrow] crafted a weapon — exits armed");
   }
   // Try up to 9 candidate spots for a dig-down column: here, then east, west,
@@ -3784,6 +9128,11 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         return true;
       }
       if (!walled) {
+        const todShot = bot.time?.timeOfDay ?? 0;
+        if (todShot >= 12541 && todShot <= 23458) {
+          log?.("[burrow] no wall vs shooter — sealing in place");
+          return false;
+        }
         // The pathfinder goto here blocked the event loop for hours: the
         // 22s timeout never ran. Walk on controls for five seconds instead.
         const ex = bot.entity.position;
@@ -3920,8 +9269,12 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         // treading water: nothing stacks on a water surface — swim for a dry
         // column first, then the retry pillars on real ground. Bare-handed on
         // a lake under a camper this was burning 20s+ per refused attempt
-        log?.("[burrow] feet in water — swimming for land before pillar");
-        await swimToLand(bot, mcData, log, 20000, state).catch(() => {});
+        log?.(
+          (bot.entity?.position?.y ?? 99) < 50
+            ? "[burrow] feet in water — underground dry-out before pillar"
+            : "[burrow] feet in water — swimming for land before pillar"
+        );
+        await shoreOrPocket(bot, mcData, log, 20000, state);
         break;
       }
       try {
@@ -4539,11 +9892,11 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         // the cap is an escape valve, not an unseal trigger: when it lands
         // inside dusk/night, climbing down dumps the bot into the mob pack
         // below — hold the pillar until real dawn (safe() only passes at
-        // tod<9500), same rule as the pocket wait
+        // tod<11800), same rule as the pocket wait
         while (
           !safe() &&
           (Date.now() - t0 < 620000 ||
-            ((bot.time?.timeOfDay ?? 0) >= 9500 &&
+            ((bot.time?.timeOfDay ?? 0) >= 11800 &&
               // same rule as the pocket wait: the absolute ceiling must not
               // descend into night proper — burning campers free safe() at
               // first light, so hold past the cap until dawn instead of
@@ -5277,7 +10630,9 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         if (
           !bot.inventory.items().some((i) => i.name === "torch") &&
           countItem(bot, (i) => i.name === "coal" || i.name === "charcoal") > 0 &&
-          countItem(bot, (i) => i.name === "stick") > 0
+          // sealed pockets read as underground — the iron kit's 4-stick
+          // reserve applies here too, not just in the mine
+          countItem(bot, (i) => i.name === "stick") >= (underground(bot) ? 6 : 1)
         ) {
           await ensureCraft(bot, mcData, "torch", 1).catch(() => {});
         }
@@ -5360,11 +10715,13 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
     // pocket-wall ore scan pacer — sealed-in walls are in reach, so ore
     // sealed inside the pocket gets mined during the wait
     let pocketOreAt = 0;
-    // a mining pass needs a real food kit, not a snack: ~32 carried meals
-    // (cooked meat + village bread) before any descent or strip starts —
-    // descending near-empty is how the shaft ends at 0.5hp with nothing
-    // edible below
-    const FOOD_KIT_MIN = 32;
+    // ingot top-up pacer — same idle-beat smelt the 1x1 seal hold runs
+    let reserveSmeltAt = 0;
+    // a mining pass needs the same food-kit floor as every other descent
+    // gate: 16 hunger POINTS (stockFoodCount returns nutrition — 2 steaks
+    // or 3 cooked mutton). Hunting past that is the 200410 bug — the bank
+    // held 36 pts of cooked meat while the bot still roamed for items.
+    const FOOD_KIT_MIN = 16;
     while (
       Date.now() - t0 < waitCap ||
       // deep mining: a staircase ~9 below the seal with a SUSTAINABLE kit is
@@ -5381,15 +10738,20 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         // field forever doing nothing — drop it so normal timing frees the
         // exit instead of holding silent past dawn.
         !nightDigDone &&
-        bot.entity.position.y < nightDigFloorY - 8 &&
-        bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name)) &&
-        (bot.food ?? 0) > 3 &&
+        // SPLIT_3 is the exit permit — dawn must not release the hold back
+        // to the surface with iron_ingot=0 (the stairwayUp bug)
+        !ironKitDone(bot) &&
+        (bot.entity?.position?.y ?? 99) < nightDigFloorY - 8 &&
+        (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+        (bot.food ?? 0) > 4 &&
+        // run 212701: the reserve floor is 2 logs-equiv (8 in this scale) —
+        // deep work keeps the diamond pick's sticks instead of burning them
         countItem(bot, CRAFTABLE_LOG) * 4 +
             countItem(bot, (i) => i.name.includes("planks")) +
             countItem(bot, "stick") * 2 >=
-          6) ||
+          8) ||
       (!safe() &&
-        (bot.time?.timeOfDay ?? 0) >= 9500 &&
+        (bot.time?.timeOfDay ?? 0) >= 11800 &&
         // the 20min ceiling must never release into night proper: a zombie
         // or skeleton camper burns off at first light, so holding the seal
         // the extra few minutes frees the exit it would otherwise drop on
@@ -5407,19 +10769,33 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       const deepMining =
         nightDigFloorY != null &&
         !nightDigDone &&
-        bot.entity.position.y < nightDigFloorY - 8 &&
-        bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name)) &&
-        (bot.food ?? 0) > 3 &&
+        !ironKitDone(bot) &&
+        (bot.entity?.position?.y ?? 99) < nightDigFloorY - 8 &&
+        (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
+        (bot.food ?? 0) > 4 &&
         countItem(bot, CRAFTABLE_LOG) * 4 +
             countItem(bot, (i) => i.name.includes("planks")) +
             countItem(bot, "stick") * 2 >=
-          6;
+          8;
       if (!deepMining && safe()) {
         safeStreak += 1;
         if (safeStreak >= 2) break;
       } else {
         safeStreak = 0;
       }
+      // smelt interrupt: iron aboard + a cook path outranks another hold
+      // beat — return so the dispatcher's next step runs phaseIron's
+      // smelt→craft; the seal stays up and the hold re-enters after
+      if (smeltNow(bot, state)) {
+        log?.(`[burrow] night shift: smelt interrupt — yielding to the iron cook`);
+        return true;
+      }
+    // entity/position is null for a beat around reconnect+world-save —
+    // every check below derefs it, so wait a tick instead of crashing
+    if (!bot.entity?.position) {
+      await sleep(800);
+      continue;
+    }
     // died inside the pocket and respawned somewhere else — the shelter is
     // gone with the corpse; abort so the runner can flee/re-gear instead of
     // standing naked on open ground for the rest of the night
@@ -5489,6 +10865,9 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       ((bot.time?.timeOfDay ?? 0) >= 12541 || deepMining) &&
       !tunnelEscape &&
       !camper &&
+      // a pending surface errand keeps this hold a wait, not a mine —
+      // digging back down refunds the climb the flag is holding (230643)
+      !state?._surfaceErrand &&
       !nightDigDone &&
       // a naked bot digs the soft top then stalls on stone ("cannot harvest
       // stone with dirt") — hands get no drop and ~10x slower. No pickaxe
@@ -5500,22 +10879,34 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       // durable pick, or a carried kit that rebuilds one when it breaks.
       (hasDurablePick(bot) || canRecraftPickHere(bot)) &&
       // the night shift is still a mine run — same food-kit floor as the
-      // surface descent: without ~32 carried meals a starving hold waits
-      // for dawn instead of digging all night at 0.5hp. deepMining already
-      // committed below the seal keeps its own sustain rule
-      (stockFoodCount(bot) >= FOOD_KIT_MIN || deepMining) &&
+      // surface descent: without 16 carried nutrition points a starving
+      // hold waits for dawn instead of digging all night at 0.5hp. The
+      // 025842 burrow rule also qualifies: full SPLIT_1 kit + 8pts + 14hp
+      // under an intact seal is a descender even without the 16pt bank.
+      // deepMining already committed below the seal keeps its own rule
+      (stockFoodCount(bot) >= FOOD_KIT_MIN ||
+        nightDescentReady(inventoryItems(bot), bot.health) ||
+        deepMining) &&
+      // and the wood bank rides down too — same kit the 1x1 seal hold's
+      // nightMineReady demands: below the seal the sticks/torches/recrafts
+      // are carried or nothing. deepMining keeps its own sustain clause —
+      // the gate bites the surface descent decision, not mid-mine. The
+      // relaxed SPLIT_2 floor (>=4 logs equiv) counts the same as in the
+      // seal hold — a logs=5 kit digs the night, not holds at kit
+      (deepMining || nightWoodReady(bot) || mineKitReady(bot)) &&
       Date.now() - nightDigAt > 25000
     ) {
-      if (nightDigFloorY == null) nightDigFloorY = Math.floor(bot.entity.position.y);
+      // Floor is a SURFACE-relative concept — a hold re-entered already
+      // deep must not shrink it toward bedrock (see the seal hold's note)
+      if (nightDigFloorY == null) nightDigFloorY = Math.max(Math.floor(bot.entity.position.y), 40);
       nightDigAt = Date.now();
       // deep mining removes the 15-below-seal climb-out cap and aims for the
-      // iron band — that's the whole point of staying down past dawn. Even
-      // WITHOUT the sustain kit, a 15-below cap on a high surface (~y57) is
-      // too shallow for iron (~0.5% vs ~2% at y36): the strip-mine that runs
-      // once the descent bottoms out is what finds ore, so bottom out inside
-      // the band. min() keeps a low surface's shallower cap — don't dig a y45
-      // seal's basement deeper than the seal intends.
-      if (bot.entity.position.y > (deepMining ? 28 : Math.min(nightDigFloorY - 15, 36))) {
+      // iron band — that's the whole point of staying down past dawn. y=16
+      // is the ore-density peak in 1.18+; the old 28/36 floors parked the
+      // shaft above where veins actually generate. min() keeps a low
+      // surface's shallower cap — don't dig a y45 seal's basement deeper
+      // than the seal intends.
+      if (bot.entity.position.y > (deepMining ? 16 : Math.min(nightDigFloorY - 15, 16))) {
         const shifted = await stairDown(bot, mcData, 2, log).catch(() => null);
         if (!shifted?.digs) {
           // every stair dir stayed blocked — mob-projected doors on a dense
@@ -5526,10 +10917,17 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
           // done when the strip also moves nothing.
           const sd = state._nightStripDir || [Math.random() < 0.5 ? 1 : -1, 0];
           state._nightStripDir = sd;
-          const sm = await stripMine(bot, mcData, 4, log, sd).catch(() => null);
-          if (!sm || !(sm.mined > 0)) {
+          const sm = await stripMine(bot, mcData, 4, log, sd, state, 4).catch(() => null);
+          // a soft-vein bail counts like the dry sweep (145455): the
+          // gravel face pays drops forever but never reaches ore
+          if (!sm || !(sm.mined > 0) || sm.vein) {
             nightDigDone = true;
+            if (sm?.vein) {
+              state._nightDudCells = (state._nightDudCells || 0) + (sm.duds || 0);
+              log?.(`[burrow] night shift: soft vein (${sm.duds || 0} duds) — shaft done`);
+            }
           } else {
+            state._nightDudCells = 0;
             const np = bot.entity.position.floored();
             pocketDeep = { x: np.x + 0.5, y: np.y, z: np.z + 0.5 };
             log?.(`[burrow] night shift: down blocked — strip-mined ${sm.mined} at y=${np.y}`);
@@ -5541,12 +10939,15 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
           log?.(`[burrow] night shift: descended to y=${np.y} — top stays sealed`);
         }
       } else {
-        // descent capped at iron level: spend the rest of the hold strip-
-        // mining a horizontal tunnel instead of idling — the descent alone
-        // never touched ore before dawn pulled us back out
-        const sd = state._nightStripDir || [Math.random() < 0.5 ? 1 : -1, 0];
-        state._nightStripDir = sd;
-        const sm = await stripMine(bot, mcData, 6, log, sd).catch(() => null);
+        // descent capped at the y=16 iron band: ONE long linear drift
+        // (25-35 blocks per pass) along a persistent axis — the old 6-block
+        // strips kept the bot inside a 10x10 box until the stall watchdog
+        // fired (maxD 5-10m in all three reports). stripMine turns 90° on
+        // water/lava/gravel itself; the axis rotates only on a dry entry.
+        act("phaseIron");
+        const dirs4 = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        if (!state._nightStripDir) state._nightStripDir = dirs4[(Math.random() * 4) | 0];
+        const sm = await stripMine(bot, mcData, 30, log, state._nightStripDir, state, 4).catch(() => null);
         if (sm?.flooded) {
           // the strip broke into a drowned aquifer — holding at this depth is
           // a drowning trap. Climb back toward the seal top and hold there;
@@ -5561,11 +10962,27 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
             if (bot.entity.position.y >= nightDigFloorY - 2) break;
           }
           log?.(`[burrow] night shift: flooded tunnel — retreated to y=${Math.floor(bot.entity.position.y)}`);
-        } else if (sm?.mined > 0) {
+        } else if (sm?.mined > 0 && !sm?.vein) {
+          state._nightStripTries = 0;
+          state._nightDudCells = 0; // real rock again — the vein streak is dead
           const np = bot.entity.position.floored();
           pocketDeep = { x: np.x + 0.5, y: np.y, z: np.z + 0.5 };
-          log?.(`[burrow] night shift: strip-mined ${sm.mined} (${sm.oreHits || 0} ore) at y=${np.y}`);
-        } else nightDigDone = true;
+          log?.(`[burrow] night shift: drift-mined ${sm.mined} (${sm.oreHits || 0} ore) at y=${np.y}`);
+        } else {
+          // entry blocked dead — rotate the drift axis and count the sweep;
+          // only after all four directions refuse is the hold done. A
+          // soft-vein bail takes the same exit (145455): the drops stay
+          // banked but the vein spends a try instead of the whole night
+          state._nightStripTries = (state._nightStripTries || 0) + 1;
+          state._nightStripDir = dirs4[state._nightStripTries % 4];
+          if (sm?.vein) {
+            state._nightDudCells = (state._nightDudCells || 0) + (sm.duds || 0);
+            const npv = bot.entity?.position?.floored();
+            if (npv) pocketDeep = { x: npv.x + 0.5, y: npv.y, z: npv.z + 0.5 };
+            log?.(`[burrow] night shift: soft vein (${sm.duds || 0} duds) — turning the drift`);
+          }
+          if (state._nightStripTries >= 4) nightDigDone = true;
+        }
       }
     }
     // sealed day-shift: a daylight hide holds against the mob outside —
@@ -5602,7 +11019,7 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
         sDir = [Math.random() < 0.5 ? 1 : -1, 0];
         if (state) state._pocketStripDir = sDir;
       }
-      const sm = await stripMine(bot, mcData, 6, log, sDir).catch(() => null);
+      const sm = await stripMine(bot, mcData, 6, log, sDir, state).catch(() => null);
       if (sm?.flooded || !(sm?.mined > 0)) {
         // flooded face or every dir blocked — the seal stays intact; just
         // stop re-spamming the same face for the rest of this hold
@@ -5621,10 +11038,18 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       pocketOreAt = Date.now();
       try {
         const sealSet = new Set((sealedCells || []).map((c) => `${c.x},${c.y},${c.z}`));
+        const pocketMined = minedOreSet(state, bot);
+        const getP = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
         const ores =
           bot.findBlocks?.({
             matching: (b) =>
-              b && /_ore$/.test(b.name || "") && !sealSet.has(`${b.position.x},${b.position.y},${b.position.z}`),
+              b &&
+              /_ore$/.test(b.name || "") &&
+              // run 170433/183438: copper/lapis/redstone stay in the pocket
+              // wall — same junk ores STRIP_ORE_RE stopped chasing
+              !/copper|lapis|redstone/.test(b.name || "") &&
+              !sealSet.has(`${b.position.x},${b.position.y},${b.position.z}`) &&
+              !pocketMined.has(`${b.position.x},${b.position.y},${b.position.z}`),
             maxDistance: 4,
             count: 3,
           }) || [];
@@ -5633,6 +11058,9 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
           // never mine the floor cells the pocket stands on — its depth is
           // the margin against the mobs above
           if (op.x === fb2.x && op.z === fb2.z && op.y <= fb2.y) continue;
+          // a wall ore flanked by lava/flood stays in place — digging it
+          // opens the sealed pocket onto the thing it hides from
+          if (oreNeighborDanger(getP, op)) continue;
           const oreName = bot.blockAt(op)?.name || "ore";
           const dd = await executeAction(
             bot,
@@ -5640,6 +11068,7 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
             mcData
           ).catch(() => ({ ok: false }));
           if (dd?.ok !== false) {
+            markMinedOre(pocketMined, op);
             log?.(`[burrow] pocket ore: mined ${oreName} @${op.x},${op.y},${op.z}`);
             const hole = bot.blockAt(op);
             if (hole && /^(air|cave_air|void_air)$/.test(hole.name) && findHostile(bot, 14)) {
@@ -5653,6 +11082,10 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
                 } catch {}
               }
             }
+          } else {
+            // an in-reach ore that refused its dig is exhausted ground —
+            // mark it so the 15s rescan stops re-picking the same cell
+            pocketMined.add(orePosKey(op));
           }
         }
       } catch {}
@@ -5783,6 +11216,13 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       }
       // tunnel failed — the seal above is intact, keep holding
     }
+    // idle-beat reserve smelt — the corridor pocket's wait is the same dead
+    // furnace time the 1x1 hold has: raw iron aboard with a thin ingot
+    // float cooks in place instead of riding the bag unsmelted
+    if (!camper && ironReserveDue(bot) && Date.now() - reserveSmeltAt > 30000) {
+      reserveSmeltAt = Date.now();
+      await ironReserveSmelt(bot, mcData, log, { reseal: true }).catch(() => null);
+    }
   }
   // campers re-close during the ~15s climb-out — hold the pocket until the
   // mouth is clear (or ~2min passes) before breaking the seal
@@ -5871,12 +11311,27 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
       }
     }
   }
+  if (!tunnelEscape) {
+    const roof = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0));
+    const sky = roof ? (roof.skyLight ?? 0) : 0;
+    if (sky < 12 || (roof && !/air|cave_air|void_air/.test(roof.name))) {
+      const up = await stairwayUp(bot, mcData, 10, log).catch(() => null);
+      log?.(`[burrow] stair out ${up?.ok ? "sky" : "stuck"} y=${Math.floor(bot.entity.position.y)}`);
+    }
+  }
   } finally {
     bot._inShelter = false;
   }
   // surface straight into a camper is the recurring exit death — sprint a
   // short separation burst away from any hostile already in melee range
   try {
+    const roofNow = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0));
+    const skyNow = roofNow ? (roofNow.skyLight ?? 0) : 0;
+    if (skyNow < 12 || (roofNow && !/air|cave_air|void_air/.test(roofNow.name))) {
+      log?.("[burrow] still under a roof — not sprinting off the pillar");
+      log?.("[burrow] dawn — back out");
+      return true;
+    }
     // sprint away on EVERY exit, and keep sprinting while any hostile is
     // within bow range (50m) — a camper at ~35m lands arrows 6s after a
     // short burst ends, so the sprint only ends on real separation
@@ -5930,29 +11385,474 @@ export async function burrowForNight(bot, mcData, log, force = false, _depth = 0
 const EDIBLE_FOOD =
   /^(?!.*(?:spider_eye|poisonous_potato|pufferfish)).*(?:cooked|beef|pork|bread|apple|carrot|potato|baked|cod|salmon|tropical_fish|cake|cookie|melon|pie|stew|soup|berries|mutton|rabbit(?!_foot|_hide)|beetroot(?!_seeds)|dried_kelp|honey_bottle|chorus_fruit)/;
 const SAFE_RAW = /beef|porkchop|mutton|^rabbit$|raw_rabbit|cod|salmon/;
-// smelts to a denser ration — raw meat plus baked potato and dried kelp
-const COOKABLE = /beef|porkchop|mutton|^rabbit$|raw_rabbit|cod|salmon|^potato$|^kelp$/;
 
-function stockFoodCount(bot) {
-  return bot.inventory
+function furnaceReady(bot) {
+  const fuel = bot.inventory.items().some((i) => /coal|charcoal|_log$|_planks$|stick|blaze_rod|dried_kelp|lava_bucket/.test(i.name));
+  if (!fuel) return false;
+  if (countItem(bot, "furnace") > 0 || countItem(bot, "cobblestone") >= 8) return true;
+  try {
+    return !!bot.findBlock?.({
+      matching: (b) => b && /^(furnace|blast_furnace|smoker)$/.test(b.name),
+      maxDistance: 8,
+    });
+  } catch {
+    return false;
+  }
+}
+
+// Half a heart in an empty field. Punch one passive that is already close,
+// eat the raw drop, otherwise walk one dry 24 m. A 180 m wood trek from
+// here is how the 0.23 HP morning dies.
+async function pillarUp(bot, n, log) {
+  const solid = () =>
+    bot.inventory.items().find((i) => /^(cobblestone|dirt|netherrack|cobbled_deepslate)$/.test(i.name) || /_planks$|_log$/.test(i.name));
+  const item0 = solid();
+  if (!item0) {
+    log?.(`[food] pillar no blocks inv=${bot.inventory.items().map((i) => i.name).slice(0, 8).join(",") || "empty"}`);
+    return 0;
+  }
+  let placed = 0;
+  for (let i = 0; i < n; i++) {
+    const item = solid();
+    if (!item) break;
+    let f = bot.entity.position.floored();
+    let below = bot.blockAt(f.offset(0, -1, 0));
+    if (!below || below.boundingBox !== "block") {
+      try { bot.setControlState("jump", false); } catch { /* no control */ }
+      await sleep(700);
+      f = bot.entity.position.floored();
+      below = bot.blockAt(f.offset(0, -1, 0));
+    }
+    if (!below || below.boundingBox !== "block") {
+      log?.(`[food] pillar floor ${below?.name || "null"} at y=${f.y}`);
+      break;
+    }
+    try {
+      await pt(bot.equip(item, "hand"), 4000, "equip-pillar");
+      bot.setControlState("sneak", true);
+      bot.setControlState("jump", true);
+      await sleep(320);
+      // run 2156: under a lag spike the combat reflex re-equipped the sword
+      // between equip and place — the server then refused "place
+      // stone_sword" all the way up the mountain. Verify the hand before
+      // the click; one re-equip, else bail the pillar attempt.
+      if (bot.heldItem?.name !== item.name) {
+        await pt(bot.equip(item, "hand"), 4000, "equip-pillar").catch(() => {});
+      }
+      if (bot.heldItem?.name !== item.name) {
+        throw new Error(`held ${bot.heldItem?.name || "empty"} not ${item.name}`);
+      }
+      await pt(bot.placeBlock(below, new Vec3(0, 1, 0)), 2500, "pillar");
+      placed++;
+    } catch (err) {
+      log?.(`[food] pillar failed ${err?.message || err}`);
+      break;
+    } finally {
+      try { bot.setControlState("jump", false); } catch { /* no control */ }
+      try { bot.setControlState("sneak", false); } catch { /* no control */ }
+    }
+    await sleep(200);
+  }
+  return placed;
+}
+
+// "Already on the surface" for the scratch gates: y>=60 is the cheap read;
+// below that the head's column is surface when it is open air that already
+// carries sky light — a pocket under rock keeps its roof and stays "below".
+function scratchOnSurface(bot) {
+  try {
+    const p = bot.entity?.position;
+    if (!p) return false;
+    if (p.y >= 60) return true;
+    const f = p.floored();
+    for (let dy = 1; dy <= 4; dy++) {
+      const b = bot.blockAt(f.offset(0, dy, 0));
+      if (!b) continue;
+      if ((b.skyLight ?? 0) >= 4) return true;
+      if (!airName(b.name)) return false;
+    }
+  } catch {
+    /* unreadable column — fall through to the altitude read */
+  }
+  return (bot.entity?.position?.y ?? 0) >= 60;
+}
+
+async function scratchForFood(bot, mcData, log, state) {
+  // Topside already: the scratch's whole dig-out/shift machinery exists to
+  // reach daylight — on the surface it only paces the stall clock (run
+  // 173943: five "scratch shift stuck" at y=66-69 while the bot stood in
+  // the open and the real surface gatherers never got the step). Bail so
+  // the caller falls through to them (portalPrep errand / stockFood /
+  // ensureFed's hunt) instead of returning the same fail every tick.
+  if (scratchOnSurface(bot)) {
+    if (state) {
+      state._scratchDigUntil = 0;
+      state._scratchFails = 0;
+    }
+    return { ok: false, reason: "already_surface", message: "scratch — already on surface" };
+  }
+  const foeClose = () => {
+    const me = bot.entity.position;
+    if ((bot.time?.timeOfDay ?? 0) < 11600) {
+      return daySurfaceFoes(bot).some((e) => e.position.distanceTo(me) < 10);
+    }
+    return Object.values(bot.entities || {}).some((e) => {
+      if (!e?.position || e === bot.entity) return false;
+      return (
+        /zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(String(e.name || "")) &&
+        e.position.distanceTo(me) < 10
+      );
+    });
+  };
+  if (foeClose()) return { ok: false, message: "scratch aborted — mob close" };
+  // An unreachable animal overhead already burned N scratch attempts — stop
+  // chasing entities through rock and dig to daylight for 45s straight
+  // (122914: 19 steps on one pig 37m up through solid stone → STALL)
+  if (state && (state._scratchDigUntil || 0) > Date.now()) {
+    try {
+      const headSky = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.skyLight ?? 0;
+      if (headSky >= 8) state._scratchDigUntil = 0;
+    } catch { /* keep digging */ }
+    if ((state._scratchDigUntil || 0) > Date.now()) {
+      const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+      if (!(up?.rise > 0)) await stairwayUp(bot, mcData, 12, log).catch(() => {});
+      return { ok: true, message: `scratch dig-out y=${Math.floor(bot.entity?.position?.y ?? 0)}` };
+    }
+  }
+  let best = null;
+  let bestD = 40;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity) continue;
+    if (!/cow|pig|sheep|chicken|rabbit/.test(String(e.name || ""))) continue;
+    const d = e.position.distanceTo(bot.entity.position);
+    if (d < bestD) {
+      best = e;
+      bestD = d;
+    }
+  }
+  // 4 chase misses in a row means the animal lives behind rock — arm the
+  // dig-out window instead of retrying the same dead goto forever
+  const scratchMiss = (message) => {
+    if (state) {
+      state._scratchFails = (state._scratchFails || 0) + 1;
+      if (state._scratchFails >= 4) {
+        state._scratchFails = 0;
+        state._scratchDigUntil = Date.now() + 45000;
+        log?.(`[food] scratch dig-out armed — unreachable animal`);
+      }
+    }
+    return { ok: false, message };
+  };
+  if (best) {
+    // Vertical-unreachable: an animal >8m straight up while the head block
+    // sits under rock is behind solid stone — the chase goto can only burn
+    // its timeout (122914: "scratch pig still 38m" x20 → starved at hp=1).
+    // Arm the dig-out window NOW instead of counting four dead chases.
+    try {
+      const headSky = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.skyLight ?? 15;
+      if (state && headSky < 4 && best.position.y - bot.entity.position.y > 8) {
+        state._scratchFails = 0;
+        state._scratchDigUntil = Date.now() + 45000;
+        log?.(`[food] scratch dig-out armed — ${best.name} ${Math.round(best.position.y - bot.entity.position.y)}m up through rock`);
+        return { ok: false, message: `scratch ${best.name} overhead — digging out` };
+      }
+    } catch {
+      /* skyLight read failed — run the normal chase */
+    }
+    log?.(`[food] scratch ${best.name} at ${Math.round(bestD)}m hp=${Math.round(bot.health ?? 0)}`);
+    const before = bot.entity.position.clone();
+    const went = await executeAction(
+      bot,
+      { type: "goto", x: best.position.x, y: best.position.y, z: best.position.z, range: 2, timeoutMs: 15000 },
+      mcData
+    ).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+    const moved = bot.entity.position.distanceTo(before);
+    let stillFar = (best.position?.distanceTo(bot.entity.position) ?? 99) > 4;
+    // Open sky: pathfinder walks past a sheep and then pillars into the air.
+    // Look at the animal and walk. A dark shaft still uses the pillar below.
+    const head = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0));
+    const sky = head ? (head.skyLight ?? 0) : 0;
+    if (stillFar && best.isValid && sky >= 4) {
+      const d0 = Math.round(best.position.distanceTo(bot.entity.position));
+      log?.(`[food] walk at ${best.name} ${d0}m`);
+      const tWalk = Date.now();
+      try { bot.setControlState("forward", true); } catch { /* no control */ }
+      while (best.isValid && Date.now() - tWalk < 7000) {
+        const d = best.position?.distanceTo(bot.entity.position) ?? 99;
+        if (d <= 3.0) break;
+        const dx = best.position.x - bot.entity.position.x;
+        const dz = best.position.z - bot.entity.position.z;
+        bot.look(Math.atan2(-dx, -dz), 0, true);
+        await sleep(200);
+      }
+      try { bot.setControlState("forward", false); } catch { /* no control */ }
+      stillFar = (best.position?.distanceTo(bot.entity.position) ?? 99) > 4;
+    }
+    // A sealed shaft makes goto return at once. Dig the first solid block
+    // above, or one beside the feet, instead of reporting the cow as chased.
+    if (stillFar && moved < 1.5 && sky < 4) {
+      const f = bot.entity.position.floored();
+      const above = [];
+      for (let dy = 1; dy <= 6; dy++) {
+        const b = bot.blockAt(f.offset(0, dy, 0));
+        above.push(b?.name || "null");
+      }
+      log?.(`[food] scratch no path (${went?.ok ? "no move" : went?.message || "failed"}) y=${f.y} above=${above.join(",")}`);
+      const gap = above.findIndex((n) => n !== "air" && n !== "cave_air" && n !== "null" && !/leaves/.test(n));
+      // Six blocks of air is an open column, including a pocket whose roof
+      // was just dug. Pillaring there places into the cell he is standing in.
+      if (gap < 0) {
+        log?.(`[food] open column — walking out y=${f.y}`);
+        const aim = best?.isValid ? best.position : null;
+        try {
+          bot.setControlState("jump", true);
+          bot.setControlState("forward", true);
+        } catch { /* no control */ }
+        const tOut = Date.now();
+        while (Date.now() - tOut < 2500) {
+          if (aim) {
+            const dx = aim.x - bot.entity.position.x;
+            const dz = aim.z - bot.entity.position.z;
+            bot.look(Math.atan2(-dx, -dz), 0, true);
+          }
+          await sleep(200);
+        }
+        try {
+          bot.setControlState("jump", false);
+          bot.setControlState("forward", false);
+        } catch { /* no control */ }
+        return scratchMiss(`scratch open column y=${Math.floor(bot.entity.position.y)}`);
+      }
+      if (gap >= 2) {
+        const up = await stairwayUp(bot, mcData, 6, log).catch(() => null);
+        log?.(`[food] scratch stair ${up?.ok ? "sky" : "no sky"} y=${Math.floor(bot.entity.position.y)}`);
+        return scratchMiss(`scratch stair y=${Math.floor(bot.entity.position.y)}`);
+      }
+      let dug = false;
+      for (let dy = 1; dy <= 6 && !dug; dy++) {
+        const p = f.offset(0, dy, 0);
+        const b = bot.blockAt(p);
+        if (!b || !diggableBlock(bot, b)) continue;
+        await executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 8000 }, mcData).catch(() => {});
+        dug = true;
+      }
+      if (!dug) {
+        for (const [sx, sz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const p = f.offset(sx, 1, sz);
+          const b = bot.blockAt(p);
+          if (!b || !diggableBlock(bot, b)) continue;
+          await executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 8000 }, mcData).catch(() => {});
+          dug = true;
+          break;
+        }
+      }
+      if (dug) {
+        try { bot.setControlState("jump", true); } catch { /* no control */ }
+        await sleep(350);
+        try { bot.setControlState("jump", false); } catch { /* no control */ }
+      }
+      return scratchMiss(dug ? "scratch no path — dug" : "scratch no path — nothing to dig");
+    }
+    if (foeClose() || !best.isValid) return { ok: false, message: "scratch aborted — mob close" };
+    const t0 = Date.now();
+    while (best.isValid && Date.now() - t0 < 8000) {
+      const d = best.position?.distanceTo(bot.entity.position) ?? 99;
+      if (d > 3.2) break;
+      try { bot.attack(best); } catch { /* swung */ }
+      await sleep(450);
+    }
+    await sleep(400);
+    const left = best.position?.distanceTo(bot.entity.position) ?? 99;
+    if (left > 4) return scratchMiss(`scratch ${best.name} still ${Math.round(left)}m`);
+    const raw = bot.inventory.items().find((i) => SAFE_RAW.test(i.name));
+    if (raw && rawEatAllowed(bot)) {
+      const ate = await executeAction(bot, { type: "eat", item: raw.name, timeoutMs: 8000 }, mcData).catch(() => ({ ok: false }));
+      if (ate?.ok) log?.(`[food] scratch ate ${raw.name} food=${bot.food}`);
+    }
+    if (state) state._scratchFails = 0;
+    return { ok: true, message: `scratch ${best.name}` };
+  }
+  const p = bot.entity.position.floored();
+  // 062111/043734: the 24 m shift is a surface move — at deepslate depth
+  // every leg is a wall and six minutes of "shift stuck" walked y DOWN from
+  // -35 to -41. Underground with an empty bag, climb instead of stepping.
+  if (p.y < 50 && foodNutrition(bot.inventory.items()) <= 0) {
+    const up = await shaftUp(bot, mcData, 8, log).catch(() => null);
+    if (!(up?.rise > 0)) await stairwayUp(bot, mcData, 6, log).catch(() => {});
+    const y2 = Math.floor(bot.entity.position.y);
+    if (y2 > p.y) {
+      if (state) state._scratchShiftStuck = 0;
+      return { ok: true, message: `scratch underground climb y=${y2}` };
+    }
+    return scratchMiss(`scratch underground — climb instead y=${y2}`);
+  }
+  // run 0937: capped at the grass line (y>=50, no open sky overhead — the
+  // run starved 5 under grass at y=58) the 24m shift legs are buried dirt
+  // in every direction and the bar hits 0 spinning them ("scratch shift
+  // stuck" xN). Break OUT instead: the 1x1 exit column cracks y+1/y+2
+  // straight to daylight; stairwayUp handles a hazard column the shaft
+  // refuses. A cap the helpers can't move still never earns a horizontal
+  // leg — hand-dig the two cells overhead and hop, every tick.
+  if (p.y >= 50 && !errandSkyOpen(bot)) {
+    const up = await shaftUp(bot, mcData, 12, log).catch(() => null);
+    if (!(up?.rise > 0)) await stairwayUp(bot, mcData, 8, log).catch(() => {});
+    const y2 = Math.floor(bot.entity.position.y);
+    if (y2 > p.y || errandSkyOpen(bot)) {
+      if (state) state._scratchShiftStuck = 0;
+      return { ok: true, message: `scratch breakout y=${y2}` };
+    }
+    let dugCap = false;
+    for (const dy of [1, 2]) {
+      const c = p.offset(0, dy, 0);
+      const b = bot.blockAt(c);
+      if (!b || !diggableBlock(bot, b)) continue;
+      await executeAction(bot, { type: "dig", x: c.x, y: c.y, z: c.z, timeoutMs: 8000 }, mcData).catch(() => {});
+      dugCap = true;
+    }
+    if (dugCap) {
+      try { bot.setControlState("jump", true); } catch { /* no control */ }
+      await sleep(350);
+      try { bot.setControlState("jump", false); } catch { /* no control */ }
+    }
+    return scratchMiss(`scratch capped y=${y2}${dugCap ? " — dug the cap" : " — no breakout"}`);
+  }
+  const before = bot.entity.position.clone();
+  const SHIFT = [[24, 0], [-24, 0], [0, 24], [0, -24]];
+  let dir = pickDryDir(bot, SHIFT) || [24, 0];
+  // Two stuck shifts in a row means the driest leg is a wall — rotate the
+  // leg by attempt index instead of re-picking pickDryDir's first choice.
+  if (state && (state._scratchShiftStuck || 0) >= 2) {
+    dir = SHIFT[state._scratchShiftStuck % SHIFT.length];
+  }
+  log?.(`[food] scratch shift ${dir[0]},${dir[1]} — no animal in 40m hp=${Math.round(bot.health ?? 0)}`);
+  await executeAction(
+    bot,
+    { type: "goto", x: p.x + dir[0], y: p.y, z: p.z + dir[1], range: 3, timeoutMs: 12000 },
+    mcData
+  ).catch(() => {});
+  if (bot.entity.position.distanceTo(before) < 1.5) {
+    // Same-Y goto stands on the pillar. Step off it.
+    bot.look(Math.atan2(-dir[0], -dir[1]), 0, true);
+    try {
+      bot.setControlState("jump", true);
+      bot.setControlState("forward", true);
+    } catch { /* no control */ }
+    await sleep(2500);
+    try {
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+    } catch { /* no control */ }
+    const y2 = Math.floor(bot.entity.position.y);
+    if (state) state._scratchShiftStuck = (state._scratchShiftStuck || 0) + 1;
+    log?.(`[food] shift step-off y=${y2}`);
+    return { ok: false, message: `scratch shift stuck y=${y2}` };
+  }
+  if (state) state._scratchShiftStuck = 0;
+  return { ok: true, message: "scratch shift — no animal in 40m" };
+}
+
+// Raw meat is a desperation ration: eat it at food<=4, or when the bar is
+// already at 0 with HP<=6 and no furnace can be placed. Otherwise the bank
+// stays raw until it is cooked (smelting roughly triples the yield).
+function rawEatAllowed(bot) {
+  const food = bot.food ?? 20;
+  const hp = bot.health ?? 20;
+  if (food === 0 && hp <= 6 && !furnaceReady(bot)) return true;
+  // at food<=4 sprint is dead anyway and starvation damage starts at 0 —
+  // a raw mutton (+2) in the hand beats the smelt cycle the bar can't wait
+  // for (run 144121: "healing" looped 50+ steps at food=2 hp=6 while a raw
+  // mutton sat in the bag uneaten, because furnaceReady() was true and the
+  // raw-eat gate demanded food===0)
+  return food <= 4;
+}
+// smelts to a denser ration — raw meat plus baked potato and dried kelp
+// (chicken included: potentialFoodNutrition banks it cooked, and a real
+// smelt turns the hunger-effect risk into 6 clean points)
+const COOKABLE = /beef|porkchop|mutton|^rabbit$|raw_rabbit|^chicken$|raw_chicken|cod|salmon|^potato$|^kelp$/;
+
+// The bank counts HUNGER POINTS, not item count — the mine gate speaks
+// nutrition (16 pts is ~2 steaks or 3 mutton), and "16 items" used to send
+// the bot on a 350-block expedition while already holding 36+ pts of meat
+// (run 200410). Raw meat counts at its raw table value; cooking then
+// roughly triples the bank before the descent.
+export function stockFoodCount(bot) {
+  return foodNutrition(
+    bot.inventory
+      .items()
+      .filter((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name) || i.name === "rotten_flesh" || i.name === "chicken")
+  );
+}
+
+// What the bank becomes once the raw batch goes through a furnace. Raw
+// meat counts at its COOKED value whenever a cook path exists — the
+// 215425 bug: 1 cow + 3 pigs + 1 sheep read as 14 raw pts (<16) so the
+// trek kept marching instead of stopping to cook ~38. Cooked values come
+// out of FOOD_NUTRITION via foodNutrition: beef/porkchop 8, mutton/
+// chicken/salmon 6, cod/rabbit 5. With no path the raw value stands.
+const COOKED_FORM = {
+  beef: "cooked_beef",
+  porkchop: "cooked_porkchop",
+  mutton: "cooked_mutton",
+  chicken: "cooked_chicken",
+  rabbit: "cooked_rabbit",
+  cod: "cooked_cod",
+  salmon: "cooked_salmon",
+  raw_beef: "cooked_beef",
+  raw_porkchop: "cooked_porkchop",
+  raw_mutton: "cooked_mutton",
+  raw_chicken: "cooked_chicken",
+  raw_rabbit: "cooked_rabbit",
+  raw_cod: "cooked_cod",
+  raw_salmon: "cooked_salmon",
+};
+// a path the batch can actually be cooked on: the furnace in the bag, one
+// standing in reach, or the 8 cobble-family blocks a fresh one crafts
+// from (furnaceKitReady's cobble clause — blast_furnace/smoker smelt too)
+function cookPathReady(bot) {
+  if (countItem(bot, "furnace") > 0) return true;
+  try {
+    if (
+      bot.findBlock?.({
+        matching: (b) => b && /^(furnace|blast_furnace|smoker)$/.test(b.name),
+        maxDistance: 10,
+      })
+    ) {
+      return true;
+    }
+  } catch {
+    /* scan failed */
+  }
+  return countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8;
+}
+export function potentialFoodNutrition(bot) {
+  const items = bot.inventory
     .items()
-    .reduce(
-      (n, i) =>
-        n +
-        (EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name) || i.name === "rotten_flesh" || i.name === "chicken"
-          ? i.count
-          : 0),
-      0
-    );
+    .filter((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name) || i.name === "rotten_flesh" || i.name === "chicken");
+  const cook = cookPathReady(bot);
+  let n = 0;
+  for (const it of items) n += foodNutrition([{ name: (cook && COOKED_FORM[it.name]) || it.name, count: it?.count || 0 }]);
+  return n;
 }
 
 // bank carried food for a descent: hunts prey but KEEPS the drops instead
 // of topping the meter — the strip mine at y<=16 offers no food for ~10+
 // min, and descending empty-handed is how the underground starving loop starts
-async function stockFood(bot, mcData, state, log, want = 12) {
-  const carried = () => stockFoodCount(bot);
+async function stockFood(bot, mcData, state, log, want = 16) {
+  act("stockFood");
+  // the STOP decision banks the cook: with a furnace path in reach a bag
+  // of raw meat already counts at its cooked value, so the hunt ends and
+  // the tail smelt runs instead of roaming past the gate (run 215425)
+  const carried = () => potentialFoodNutrition(bot);
+  // Surface-lava shortcut: the whole descent exists to find a castable
+  // pool, so a qualifying lake + the dual-bucket portal kit interrupts the
+  // hunt right here (the probe also fires inside the forage/hunt loops
+  // below and keeps driving an engaged mold each tick it owns the leg).
+  {
+    const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+    if (lv) return { ok: true, stocked: carried(), lavaCast: lv };
+  }
   // free calories first: an edible drop on the ground costs a walk, not a chase
-  const drop = droppedItemEntity(bot, mcData, [
+  let drop = droppedItemEntity(bot, mcData, [
     "rotten_flesh", "beef", "porkchop", "mutton", "rabbit", "chicken",
     "cod", "salmon", "tropical_fish",
     "bread", "potato", "carrot", "beetroot", "apple", "golden_apple",
@@ -5962,6 +11862,13 @@ async function stockFood(bot, mcData, state, log, want = 12) {
     "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken",
     "cooked_rabbit", "cooked_cod", "cooked_salmon", "baked_potato",
   ]);
+  if (drop && drop.position.distanceTo(bot.entity.position) <= 12) {
+    const dp = drop.position.floored();
+    const wetDrop = (b) => /water|kelp|seagrass|bubble/.test(String(b?.name || ""));
+    if (wetDrop(bot.blockAt(dp)) || wetDrop(bot.blockAt(dp.offset(0, -1, 0)))) {
+      drop = null;
+    }
+  }
   if (drop && drop.position.distanceTo(bot.entity.position) <= 12) {
     await executeAction(
       bot,
@@ -5992,7 +11899,8 @@ async function stockFood(bot, mcData, state, log, want = 12) {
   }
   if (swept > 0) {
     const hayHeld = countItem(bot, (i) => i.name === "hay_block");
-    if (hayHeld > 0) await ensureCraft(bot, mcData, "wheat", hayHeld).catch(() => ({ ok: false }));
+    // craft count is OUTPUT units — hayHeld*9 wheat uncrafts every bale
+    if (hayHeld > 0) await ensureCraft(bot, mcData, "wheat", hayHeld * 9).catch(() => ({ ok: false }));
     if (countItem(bot, "wheat") >= 3) {
       const bc = await ensureCraft(bot, mcData, "bread", Math.floor(countItem(bot, "wheat") / 3)).catch(() => ({ ok: false }));
       if (bc.ok) log?.(`[food] stock hay→bread x${swept} (carried=${carried()})`);
@@ -6010,6 +11918,10 @@ async function stockFood(bot, mcData, state, log, want = 12) {
     { re: /^beetroots$/, age: 3 },
   ];
   for (let i = 0; i < 24 && carried() < want; i++) {
+    {
+      const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+      if (lv) return { ok: true, stocked: carried(), lavaCast: lv };
+    }
     let hit = null;
     for (const f of forageTargets) {
       let b = null;
@@ -6054,15 +11966,28 @@ async function stockFood(bot, mcData, state, log, want = 12) {
   // raw chicken carries the hunger effect and isn't counted edible — skip it.
   // Same walk-chase ceiling as the hunt: food<=6 can't sprint, and fleeing
   // livestock outruns a walk — only the chicken is catchable on foot.
-  const stockPrey = bot.food > 6 ? ["cow", "pig", "sheep", "rabbit"] : ["chicken"];
-  const huntMs = (bot.food ?? 20) <= 6 ? 8000 : 14000;
-  const huntTries = (bot.food ?? 20) <= 6 ? 1 : 3;
+  const shortHunt = !!state?._shortHunt;
+  const stockPrey = shortHunt
+    ? ["chicken", "cow", "pig", "sheep"]
+    : bot.food > 6
+      ? ["cow", "pig", "sheep", "rabbit"]
+      : ["chicken"];
+  const huntMs = shortHunt ? 7000 : (bot.food ?? 20) <= 6 ? 8000 : 14000;
+  const huntTries = shortHunt ? 1 : (bot.food ?? 20) <= 6 ? 1 : 3;
   for (const prey of stockPrey) {
     for (let i = 0; i < huntTries && carried() < want; i++) {
-      const r = await executeAction(
+      {
+        const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+        if (lv) return { ok: true, stocked: carried(), lavaCast: lv };
+      }
+      // one-shot hunting: a charged axe (crit) drops livestock in 1-2 swings —
+      // the old attack-chase poked inside the cooldown, panicked the animal,
+      // and stalled out ("combat abort chase stalled")
+      const r = await huntPassive(
         bot,
-        { type: "attack", name: prey, maxDurationMs: huntMs, maxDistance: 32 },
-        mcData
+        { name: prey, maxDurationMs: huntMs, maxDistance: 32 },
+        mcData,
+        log
       ).catch(() => ({ ok: false }));
       if (!r.ok) break;
       await sleep(400);
@@ -6071,17 +11996,278 @@ async function stockFood(bot, mcData, state, log, want = 12) {
   // cooked meat is ~2.5x the calories of raw for the same bank count — once
   // the hunt has gathered a real batch (~8+), fire a furnace (craft+place if
   // needed, then dig it back up so the iron smelter can reuse it underground)
-  const rawTotal = bot.inventory.items().reduce((n, i) => n + (COOKABLE.test(i.name) ? i.count : 0), 0);
-  if (rawTotal >= 8) {
+  const rawTotal = bot.inventory.items().reduce(
+    (n, i) => n + (COOKABLE.test(i.name) && !/^(cooked_|baked_)/.test(i.name) ? i.count : 0),
+    0
+  );
+  if (rawTotal > 0 && furnaceReady(bot)) {
     await cookFoodStock(bot, mcData, log);
   }
   return { ok: carried() >= want, stocked: carried() };
 }
 
+// Furnace lifecycle shared by EVERY smelt site (cookFoodStock, burrowSmelt,
+// the underground iron batch, the nether-gate smelt, ensureFed's cook):
+// find-or-place — carving a wall niche in a 1-wide tunnel — run the batch,
+// then ALWAYS dig the furnace back out. A furnace left standing in a wall
+// is gone for the rest of the run (011159, 200410, 201439 all ended
+// furnace=0 after a deployed smelt never reclaimed).
+export async function placeFurnaceNear(bot, mcData, log) {
+  const free = await executeAction(bot, { type: "place", item: "furnace", timeoutMs: 10000 }, mcData).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+  if (!free.ok) log?.(`[furnace] free place: ${free.message || "?"}`);
+  if (free.ok) {
+    try {
+      const fb = bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 8 });
+      if (fb) return fb.position;
+    } catch {
+      /* fall through to the niche carve */
+    }
+  }
+  // a 1-wide tunnel walls every adjacent cell in solid rock — carve a feet-
+  // or head-level niche against a solid support and place into it (this is
+  // the "no furnace nearby with furnace x1 in the bag" fix from 190058)
+  const feet = bot.entity.position.floored();
+  const entityIn = (p) =>
+    Object.values(bot.entities || {}).some(
+      (e) =>
+        e &&
+        e !== bot.entity &&
+        e.position &&
+        /^(item|experience_orb)$/.test(String(e.name || "")) &&
+        Math.floor(e.position.x) === p.x &&
+        Math.floor(e.position.y) === p.y &&
+        Math.floor(e.position.z) === p.z
+    );
+  // BEFORE the carve: the tunnel the bot just walked (and any pocket within
+  // ~4.5m) is full of open cells that take a furnace with no pickaxe at
+  // all — run 214102 burned 11+ carve retries holding furnace x1 and no
+  // pick while open air sat one step back up the tunnel.
+  const clipsBot = (p) => {
+    const me = bot.entity.position;
+    // the server refuses a cube that clips the 0.6x1.8 player hitbox — a
+    // real AABB overlap read on the LIVE position, so a sidestepped body
+    // clears the same cell on the retry below
+    return (
+      p.x < me.x + 0.3 &&
+      p.x + 1 > me.x - 0.3 &&
+      p.z < me.z + 0.3 &&
+      p.z + 1 > me.z - 0.3 &&
+      p.y < me.y + 1.8 &&
+      p.y + 1 > me.y
+    );
+  };
+  // any entity (mob, player) sitting in the target cell refuses the click —
+  // but NOT drops: a placed block harmlessly pops items aside, and a mined
+  // tunnel is carpeted with them (run 211011: every open cell read
+  // "occupied" by a cobble drop while furnace x1 rode the bag)
+  const occupied = (p) =>
+    Object.values(bot.entities || {}).some(
+      (e) =>
+        e &&
+        e !== bot.entity &&
+        e.position &&
+        !/^(item|experience_orb)$/.test(String(e.name || "")) &&
+        Math.floor(e.position.x) === p.x &&
+        Math.floor(e.position.y) === p.y &&
+        Math.floor(e.position.z) === p.z
+    );
+  const openAir = [];
+  for (let dx = -4; dx <= 4; dx += 1) {
+    for (let dz = -4; dz <= 4; dz += 1) {
+      for (let dy = -2; dy <= 2; dy += 1) {
+        const d = Math.hypot(dx, dy, dz);
+        if (d > 4.5) continue;
+        const p = feet.offset(dx, dy, dz);
+        const cell = bot.blockAt(p);
+        if (!cell || !["air", "cave_air", "void_air"].includes(cell.name)) continue;
+        if (occupied(p)) continue;
+        const up = p.offset(0, -1, 0);
+        const under = bot.blockAt(up);
+        // a fluid floor holds no furnace and the place click refuses
+        // non-air targets — water/lava cells are dead ends
+        if (!under || wetName(under.name)) continue;
+        const underAir = ["air", "cave_air", "void_air"].includes(under.name);
+        // a floorless cell still qualifies when a carried cube (cobblestone
+        // rides the kit) can fill under it first — the fill needs its own
+        // entity-free, body-clear landing cell
+        const fill = underAir && !!sealCubeItem(bot, mcData) && !occupied(up) && !clipsBot(up);
+        if (!underAir && under.boundingBox === "empty") continue; // torch/grass props nothing up
+        if (underAir && !fill) continue;
+        openAir.push({ p, fill, clip: clipsBot(p), d });
+      }
+    }
+  }
+  // body-clear cells first (no sidestep), a real floor before a fill, feet
+  // level before head level, nearest first so the smelt walk stays short
+  openAir.sort(
+    (a, b) =>
+      (a.clip ? 1 : 0) - (b.clip ? 1 : 0) ||
+      (a.fill ? 1 : 0) - (b.fill ? 1 : 0) ||
+      Math.abs(a.p.y - feet.y) - Math.abs(b.p.y - feet.y) ||
+      a.d - b.d
+  );
+  for (const c of openAir) {
+    const p = c.p;
+    if (clipsBot(p)) {
+      // every remaining open cell sits inside the bot's own footprint —
+      // sidestep into the farthest floored open cell, then the same click
+      // lands clear of the hitbox
+      const step = openAir
+        .filter((q) => !q.fill && Math.hypot(q.p.x - p.x, q.p.z - p.z) >= 1.6)
+        .sort((a, b) => Math.hypot(b.p.x - p.x, b.p.z - p.z) - Math.hypot(a.p.x - p.x, a.p.z - p.z))
+        .find((q) => {
+          const head = bot.blockAt(q.p.offset(0, 1, 0));
+          return !occupied(q.p) && (!head || ["air", "cave_air", "void_air"].includes(head.name));
+        });
+      if (!step) continue;
+      const g = await executeAction(
+        bot,
+        { type: "goto", x: step.p.x + 0.5, y: step.p.y, z: step.p.z + 0.5, range: 0.6, timeoutMs: 4000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!g.ok || clipsBot(p)) continue;
+    }
+    if (c.fill) {
+      const laid = await placeSealBlock(bot, mcData, p.offset(0, -1, 0)).catch(() => false);
+      if (!laid) continue;
+    }
+    const pl = await executeAction(
+      bot,
+      { type: "place", item: "furnace", x: p.x, y: p.y, z: p.z, face: "top", timeoutMs: 8000 },
+      mcData
+    ).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    if (!pl.ok) log?.(`[furnace] niche place ${p.x},${p.y},${p.z}: ${pl.message || "?"}`);
+    if (pl.ok) {
+      // the smelt batch's 12m findBlock must see whatever we report — a
+      // confirmed cube that the scan misses is a furnace nobody can reach
+      try {
+        const fb = bot.findBlock?.({ matching: (b) => b && b.name === "furnace", maxDistance: 12 });
+        if (fb || bot.blockAt(p)?.name === "furnace") return p;
+      } catch {
+        if (bot.blockAt(p)?.name === "furnace") return p;
+      }
+    }
+  }
+  // The server silently refuses a placement whose cube clips the bot's own
+  // hitbox or an entity sitting in the cell — in a 1-wide tunnel that is
+  // exactly the niche beside the player (run 025108 retried "-19,57,-266
+  // still air" forever). Try the cell FARTHEST from the body first.
+  const cand = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dz]) => ({
+      dx,
+      dz,
+      d: Math.hypot(bot.entity.position.x - (feet.x + dx + 0.5), bot.entity.position.z - (feet.z + dz + 0.5)),
+    }))
+    .sort((a, b) => b.d - a.d);
+  for (const { dx, dz } of cand) {
+    for (const dy of [0, 1]) {
+      const p = feet.offset(dx, dy, dz);
+      const cell = bot.blockAt(p);
+      const floor = bot.blockAt(feet.offset(dx, dy - 1, dz));
+      if (!cell || !floor || ["air", "cave_air", "void_air"].includes(floor.name)) continue;
+      if (!["air", "cave_air", "void_air"].includes(cell.name)) {
+        if (!diggableBlock(bot, cell)) continue;
+        await executeAction(
+          bot,
+          { type: "dig", x: cell.position.x, y: cell.position.y, z: cell.position.z, timeoutMs: 8000 },
+          mcData
+        ).catch(() => {});
+        await sleep(400); // let the drop settle/get collected before the click
+      }
+      const now = bot.blockAt(p);
+      if (!now || !["air", "cave_air", "void_air"].includes(now.name)) continue;
+      // drops don't veto: the dig's own drop lands in the fresh niche, and a
+      // placed block pops it aside harmlessly — the veto used to skip every
+      // carved cell in a looted tunnel (run 211011 "could not place one")
+      const pl = await executeAction(
+        bot,
+        { type: "place", item: "furnace", x: p.x, y: p.y, z: p.z, face: "top", timeoutMs: 8000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (pl.ok) return p;
+      await sleep(250);
+      if (!entityIn(p)) continue;
+      // the drop blocking the cell is just outside pickup range — step
+      // toward the niche to vacuum it, then retry the same cell once
+      await executeAction(
+        bot,
+        { type: "goto", x: p.x + 0.5, y: p.y, z: p.z + 0.5, range: 0.8, timeoutMs: 2500 },
+        mcData
+      ).catch(() => {});
+      const pl2 = await executeAction(
+        bot,
+        { type: "place", item: "furnace", x: p.x, y: p.y, z: p.z, face: "top", timeoutMs: 8000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (pl2.ok) return p;
+    }
+  }
+  return null;
+}
+
+// Dig a deployed furnace back out — a bare hand breaks it WITHOUT a drop,
+// so force a pickaxe into hand first, then chase the item entity. Callers
+// wrap the smelt in try/finally so a cancelled batch still reclaims.
+async function reclaimFurnace(bot, mcData, log, pos, { reseal = false } = {}) {
+  if (!pos) return false;
+  // run 170433: a full pocket leaves the dug drop on the ground — open a
+  // slot before the furnace block comes down
+  await clearInventoryPressure(bot, mcData, log);
+  try {
+    const pick = bot.inventory.items().find((i) => /pickaxe/.test(i.name));
+    if (pick && bot.heldItem?.name !== pick.name) await pt(bot.equip(pick, "hand"), 5000, "equip-pick");
+  } catch {
+    /* dig with whatever is held */
+  }
+  const had = countItem(bot, "furnace");
+  for (let t = 0; t < 3; t += 1) {
+    const b = bot.blockAt(pos);
+    if (!b || b.name !== "furnace") break; // already gone — drop or write-off
+    await executeAction(bot, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 12000 }, mcData).catch(() => {});
+    // the drop lands at the cell — only approach when it is beyond the
+    // auto-pickup reach (a sealed pocket must not shuffle its owner out)
+    try {
+      const d = bot.entity.position.distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5));
+      if (d > 2.5) {
+        await executeAction(
+          bot,
+          { type: "goto", x: pos.x + 0.5, y: pos.y, z: pos.z + 0.5, range: 1.5, timeoutMs: 6000 },
+          mcData
+        ).catch(() => {});
+      }
+    } catch {
+      /* position best-effort */
+    }
+    await sleep(350);
+    if (countItem(bot, "furnace") > had) break;
+    // the drop can sit sealed in the wall niche at arm's length — make sure
+    // a slot is open and step onto the cell to vacuum it
+    await clearInventoryPressure(bot, mcData, log);
+    await executeAction(
+      bot,
+      { type: "goto", x: pos.x + 0.5, y: pos.y, z: pos.z + 0.5, range: 1, timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+    await sleep(250);
+    if (countItem(bot, "furnace") > had) break;
+  }
+  const got = countItem(bot, "furnace") > had;
+  if (!got) log?.(`[furnace] reclaim missed @${pos.x},${pos.y},${pos.z}`);
+  if (reseal) {
+    const wb = bot.blockAt(pos);
+    if (!wb || airName(wb.name) || wetName(wb.name)) {
+      await placeSealBlock(bot, mcData, pos).catch(() => {});
+    }
+  }
+  return got;
+}
+
 // smelt whatever raw meat is in the bank — one 8-item batch keeps the call
 // well under the step watchdog, and stockFood re-runs until the bank is full
 async function cookFoodStock(bot, mcData, log) {
-  const raws = bot.inventory.items().filter((i) => COOKABLE.test(i.name) && i.count > 0);
+  const raws = bot.inventory.items().filter(
+    (i) => COOKABLE.test(i.name) && i.count > 0 && !/^(cooked_|baked_)/.test(i.name)
+  );
   if (!raws.length) return 0;
   // find a furnace already standing; otherwise craft+place our own
   const hasFurnace = () =>
@@ -6095,60 +12281,81 @@ async function cookFoodStock(bot, mcData, log) {
   } catch {
     /* scan failed */
   }
-  let placedOurs = false;
+  let placedPos = null;
   if (!fb) {
     if (!countItem(bot, "furnace") && countItem(bot, "cobblestone") >= 8) {
       await ensureCraft(bot, mcData, "furnace", 1).catch(() => ({ ok: false }));
     }
     if (countItem(bot, "furnace")) {
-      const p = await executeAction(bot, { type: "place", item: "furnace", timeoutMs: 10000 }, mcData).catch(() => ({ ok: false }));
-      if (p.ok) placedOurs = true;
+      // placeFurnaceNear carves a wall niche when no air cell is open —
+      // a chest-side wall used to skip the placement entirely, and the raw
+      // meat got eaten instead of cooked
+      placedPos = await placeFurnaceNear(bot, mcData, log);
     }
     try {
       fb = hasFurnace();
     } catch {
       /* scan failed */
     }
-    if (!fb) return 0;
-  }
-  let cooked = 0;
-  for (const r of raws) {
-    let left = r.count;
-    while (left > 0 && cooked < 16) {
-      const n = Math.min(left, 8);
-      const s = await executeAction(
-        bot,
-        { type: "smelt", item: r.name, count: n, timeoutMs: n * 11000 + 20000 },
-        mcData
-      ).catch(() => ({ ok: false }));
-      if (!s.ok) break;
-      cooked += n;
-      left -= n;
+    if (!fb) {
+      log?.("[food] furnace would not place — raw meat stays uncooked");
+      return 0;
     }
   }
-  if (cooked) log?.(`[food] cooked ${cooked} raw for the descent bank`);
-  // take the furnace back — iron smelting below ground needs it anyway
-  if (placedOurs && fb?.position) {
-    await executeAction(
-      bot,
-      { type: "dig", x: fb.position.x, y: fb.position.y, z: fb.position.z, timeoutMs: 8000 },
-      mcData
-    ).catch(() => ({ ok: false }));
+  let cooked = 0;
+  try {
+    for (const r of raws) {
+      let left = r.count;
+      while (left > 0 && cooked < 16) {
+        // wood floor applies here too — a food cook must not burn the
+        // 6-plank/6-stick rebuild reserve the descent still needs
+        const bf = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+        if (!bf) break;
+        const n = Math.min(left, 8, Math.max(1, Math.floor(bf.cap * bf.count)));
+        const s = await executeAction(
+          bot,
+          { type: "smelt", item: r.name, fuel: bf.name, count: n, timeoutMs: n * 11000 + 20000 },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (!s.ok) break;
+        cooked += n;
+        left -= n;
+      }
+    }
+    if (cooked) log?.(`[food] cooked ${cooked} raw for the descent bank`);
+  } finally {
+    // take the furnace back even when the batch unwinds on a stale step or a
+    // throw — a left-behind furnace dropped phase and stranded all later
+    // cooking (run 184917: placed, sealed for night 6s later, never recovered)
+    // run 170433: shed junk so the reclaim's drop lands in a free slot
+    await clearInventoryPressure(bot, mcData, log);
+    if (placedPos) await reclaimFurnace(bot, mcData, log, placedPos);
   }
   return cooked;
 }
 
 export async function ensureFed(bot, mcData, log, state = null) {
+  act("ensureFed");
   // vanilla regen needs food >= 18: a bot parked at HP 1 / food 12 never
-  // healed (whole night at 1.0f). Wounded, eat up to the regen line
-  const wounded = (bot.health ?? 20) < 12;
-  if (bot.food == null || bot.food >= (wounded ? 18 : 14)) return { ok: true, ate: false };
+  // healed (whole night at 1.0f). Wounded (hp<18), eat to a full bar so
+  // regen can run; otherwise the mine line is food<=14 — the old code held
+  // out for ~3 and met starvation first.
+  const wounded = (bot.health ?? 20) < 18;
+  const eatCap = wounded ? 20 : 19;
+  if (bot.food == null || bot.food >= (wounded ? 20 : 15)) return { ok: true, ate: false };
+  if (
+    furnaceReady(bot) &&
+    bot.inventory.items().some((i) => COOKABLE.test(i.name) && !/^(cooked_|baked_)/.test(i.name))
+  ) {
+    await cookFoodStock(bot, mcData, log).catch(() => 0);
+  }
   let ate = false;
   // eat whatever's edible, preferring cooked/carried food
-  for (let i = 0; i < 6 && bot.food < 19; i++) {
+  for (let i = 0; i < 6 && bot.food < eatCap; i++) {
     const f =
-      bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name)) ||
-      bot.inventory.items().find((i) => SAFE_RAW.test(i.name)) ||
+      bot.inventory.items().find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)) ||
+      bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name) && !/^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i.name)) ||
+      (rawEatAllowed(bot) ? bot.inventory.items().find((i) => SAFE_RAW.test(i.name)) : null) ||
       (bot.food <= 8 ? bot.inventory.items().find((i) => /chicken/.test(i.name)) : null) ||
       // rotten flesh is a desperation food: its 80% hunger effect strips
       // sprint, so it stays below the safe-food picks. But sprint is already
@@ -6157,7 +12364,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
       // no sprint left to lose, damage hasn't started.
       (bot.food <= 4 ? bot.inventory.items().find((i) => i.name === "rotten_flesh") : null);
     if (!f) break;
-    const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 12000 }, mcData).catch((e) => ({
+    const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 6000 }, mcData).catch((e) => ({
       ok: false,
       message: e?.message || String(e),
     }));
@@ -6173,39 +12380,42 @@ export async function ensureFed(bot, mcData, log, state = null) {
   // phase carries one), any burnable item fuels it.
   try {
     const raw = bot.inventory.items().find((i) => /^(beef|porkchop|mutton|rabbit|chicken|cod|salmon|potato)$/.test(i.name));
-    let furnaceBlock = null;
-    try {
-      furnaceBlock = bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 24 });
-    } catch {
-      /* keep null */
-    }
-    if (!furnaceBlock && bot.inventory.items().some((i) => i.name === "furnace")) {
-      const feet0 = bot.entity.position.floored();
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const cell = bot.blockAt(feet0.offset(dx, 0, dz));
-        const under = bot.blockAt(feet0.offset(dx, -1, dz));
-        if (!cell || cell.name !== "air" || !under || under.name === "air") continue;
-        const pl = await executeAction(
+    // ironFuelPick keeps the 6-plank/6-stick floor — a desperation cook
+    // never eats the descent's last rebuild kit
+    const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+    if (raw && fuel && bot.food < 10) {
+      let furnacePos = null;
+      try {
+        const furnaceBlock = bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 24 });
+        if (!furnaceBlock && bot.inventory.items().some((i) => i.name === "furnace")) {
+          // only deploy when the cook will actually run — the old code placed
+          // on the raw check alone and abandoned the furnace unfired
+          furnacePos = await placeFurnaceNear(bot, mcData, log);
+        }
+      } catch {
+        /* placement best-effort — smelt decides */
+      }
+      let sm = { ok: false };
+      try {
+        sm = await executeAction(
           bot,
-          { type: "place", item: "furnace", x: cell.position.x, y: cell.position.y, z: cell.position.z, timeoutMs: 8000 },
+          { type: "smelt", item: raw.name, fuel: fuel.name, count: Math.min(raw.count, 4, Math.max(1, Math.floor(fuel.cap * fuel.count))), timeoutMs: 30000 },
           mcData
         ).catch(() => ({ ok: false }));
-        if (pl.ok) break;
+      } finally {
+        // run 170433: shed junk so the reclaim's drop lands in a free slot
+        await clearInventoryPressure(bot, mcData, log);
+        if (furnacePos) await reclaimFurnace(bot, mcData, log, furnacePos);
       }
-    }
-    const fuel = bot.inventory.items().find((i) => /coal|charcoal|_log$|_planks$|stick|blaze_rod|lava_bucket/.test(i.name));
-    if (raw && fuel && bot.food < 10) {
-      const sm = await executeAction(
-        bot,
-        { type: "smelt", item: raw.name, fuel: fuel.name, count: Math.min(raw.count, 4), timeoutMs: 30000 },
-        mcData
-      ).catch(() => ({ ok: false }));
       if (sm.ok) log?.(`[food] cooked ${raw.name}`);
-      // eat the freshly cooked batch
-      for (let i = 0; i < 4 && bot.food < 19; i++) {
-        const f = bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name));
+      // eat the freshly cooked batch — raw still matches EDIBLE_FOOD, and
+      // eating it here is how the pocket mutton never reached a furnace
+      for (let i = 0; i < 4 && bot.food < eatCap; i++) {
+        const f =
+          bot.inventory.items().find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)) ||
+          bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name) && !/^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i.name));
         if (!f) break;
-        const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 12000 }, mcData).catch(() => ({ ok: false }));
+        const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
         if (r.ok) {
           ate = true;
           log?.(`[food] ate ${f.name} (food=${bot.food})`);
@@ -6247,8 +12457,8 @@ export async function ensureFed(bot, mcData, log, state = null) {
       mcData
     ).catch(() => ({ ok: false }));
     const got = bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name) || i.name === "rotten_flesh");
-    if (got && bot.food < 19) {
-      const e = await executeAction(bot, { type: "eat", item: got.name, timeoutMs: 12000 }, mcData).catch(() => ({ ok: false }));
+    if (got && bot.food < eatCap) {
+      const e = await executeAction(bot, { type: "eat", item: got.name, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
       if (e.ok) {
         ate = true;
         log?.(`[food] scavenged ${got.name} (food=${bot.food})`);
@@ -6327,6 +12537,8 @@ export async function ensureFed(bot, mcData, log, state = null) {
       await ensureTable(bot, mcData).catch(() => {});
       if (countItem(bot, "stick") < 1) await ensureCraft(bot, mcData, "stick", 4).catch(() => {});
       await ensureCraft(bot, mcData, "wooden_sword", 1).catch(() => {});
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
     }
   }
   const armedForZombie =
@@ -6367,16 +12579,27 @@ export async function ensureFed(bot, mcData, log, state = null) {
     // get the full 34s; rabbits keep the short lottery ticket.
     const chaseMs = prey === "rabbit" ? 12000 : 34000;
     for (let i = 0; i < tries && bot.food < 12; i++) {
-      const r = await executeAction(
-        bot,
-        // a hungry bot can't sprint — walking the 40m gap takes ~20s of
-        // chase. maxDistance=60: entity render range is ~64m, so animals at
-        // 48-60m are the ONLY prey a starving basin bot ever sees — the
-        // food=0 pocket loop logged "no safe target nearby: chicken" while
-        // four chickens sat at ~55m.
-        { type: "attack", name: prey, maxDurationMs: chaseMs, maxDistance: 60, persistent: true },
-        mcData
-      ).catch(() => ({ ok: false }));
+      // livestock goes through the one-shot hunter: a charged axe (crit)
+      // kills in 1-2 swings where the spam-poke chase stalled out. Hostiles
+      // (zombie) keep the persistent combat path — they fight back and take
+      // a real fight, not a single strike.
+      const r = /^(cow|pig|sheep|chicken|rabbit)$/.test(prey)
+        ? await huntPassive(
+            bot,
+            { name: prey, maxDurationMs: chaseMs, maxDistance: 60 },
+            mcData,
+            log
+          ).catch(() => ({ ok: false }))
+        : await executeAction(
+            bot,
+            // a hungry bot can't sprint — walking the 40m gap takes ~20s of
+            // chase. maxDistance=60: entity render range is ~64m, so animals at
+            // 48-60m are the ONLY prey a starving basin bot ever sees — the
+            // food=0 pocket loop logged "no safe target nearby: chicken" while
+            // four chickens sat at ~55m.
+            { type: "attack", name: prey, maxDurationMs: chaseMs, maxDistance: 60, persistent: true },
+            mcData
+          ).catch(() => ({ ok: false }));
       if (!r.ok) {
         log?.(`[food] hunt ${prey} failed: ${r?.message || "no target"}`);
         break;
@@ -6400,9 +12623,9 @@ export async function ensureFed(bot, mcData, log, state = null) {
       }
       const got = bot.inventory
         .items()
-        .find((i) => SAFE_RAW.test(i.name) || EDIBLE_FOOD.test(i.name) || (starving && i.name === "rotten_flesh"));
-      if (got && bot.food < 19) {
-        const e = await executeAction(bot, { type: "eat", item: got.name, timeoutMs: 12000 }, mcData).catch(() => ({
+        .find((i) => (rawEatAllowed(bot) && SAFE_RAW.test(i.name)) || (EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name)) || (starving && i.name === "rotten_flesh"));
+      if (got && bot.food < eatCap) {
+        const e = await executeAction(bot, { type: "eat", item: got.name, timeoutMs: 6000 }, mcData).catch(() => ({
           ok: false,
         }));
         if (e.ok) ate = true;
@@ -6466,7 +12689,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
         if (countItem(bot, "bowl") >= 1) {
           const stew = await ensureCraft(bot, mcData, "mushroom_stew", 1).catch(() => ({ ok: false }));
           if (stew.ok) {
-            const e = await executeAction(bot, { type: "eat", item: "mushroom_stew", timeoutMs: 12000 }, mcData).catch(() => ({ ok: false }));
+            const e = await executeAction(bot, { type: "eat", item: "mushroom_stew", timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
             if (e.ok) {
               ate = true;
               return { ok: true, ate, message: "mushroom stew" };
@@ -6509,7 +12732,10 @@ export async function ensureFed(bot, mcData, log, state = null) {
       if (/skeleton|stray|witch|pillager|blaze|ghast|shulker|drowned/.test(n)) return d < 28;
       if (/creeper|phantom/.test(n)) return d < 12;
       if (/silverfish|cave_spider|vex/.test(n)) return d < 8;
-      return false; // slow melee — a walker out-distances it
+      // Sprint needs food above 6. At food 5 a zombie matches walk speed
+      // and the fertile-ground goto died at 162,-246 three seconds after leaving the seal.
+      if ((bot.food ?? 20) <= 6) return d < 14;
+      return false;
     });
     if (!expBlocker) {
       // same lone-death rule as the log gather — a single kill site is one
@@ -6646,7 +12872,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
         if (!bot.inventory.items().some((i) => /_bed$/.test(i.name) && !/bedrock/.test(i.name))) {
           try {
             const vb2 = bot.findBlock?.({
-              matching: (b) => b && (bot.isABed?.(b) || b.name.endsWith("_bed")) && !isMyBed(b.position),
+              matching: (b) => b?.position && (bot.isABed?.(b) || b.name.endsWith("_bed")) && !isMyBed(b.position),
               // a village spans ~60-80m — a bed at the edge sits past a
               // 48m scan from the signature block, so widen to the raid reach
               maxDistance: 72,
@@ -6730,7 +12956,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
           try {
             chs =
               bot.findBlocks?.({
-                matching: (b) => b && b.name === "chest" && !state.villageLooted.has(lootKey(b.position)),
+                matching: (b) => b?.position && b.name === "chest" && !state.villageLooted.has(lootKey(b.position)),
                 maxDistance: 48,
                 count: 1,
               }) || [];
@@ -6775,10 +13001,11 @@ export async function ensureFed(bot, mcData, log, state = null) {
             /* unopenable — skip */
           }
         }
-        // hay bales uncraft to 9 wheat each — the raid's real payload
+        // hay bales uncraft to 9 wheat each — the raid's real payload.
+        // craft count is OUTPUT units: hayHeld*9 wheat uncrafts every bale.
         const hayHeld = countItem(bot, (i) => i.name === "hay_block");
         if (hayHeld > 0) {
-          await ensureCraft(bot, mcData, "wheat", hayHeld).catch(() => ({ ok: false }));
+          await ensureCraft(bot, mcData, "wheat", hayHeld * 9).catch(() => ({ ok: false }));
         }
         if (countItem(bot, "wheat") >= 3) {
           const bc = await ensureCraft(bot, mcData, "bread", Math.floor(countItem(bot, "wheat") / 3)).catch(() => ({ ok: false }));
@@ -6788,7 +13015,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
         for (let i = 0; i < 4 && bot.food < 19; i++) {
           const f = bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name));
           if (!f) break;
-          const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 12000 }, mcData).catch(() => ({ ok: false }));
+          const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
           if (r.ok) {
             ate = true;
             raidFood++;
@@ -7275,6 +13502,7 @@ export async function ensureFed(bot, mcData, log, state = null) {
 // 2-air spawn porch so the point stays valid — mobs don't break beds, only
 // explosions do, and they can't reach a walled bed.
 export async function protectBed(bot, mcData, log, headB) {
+  act("protectBed");
   try {
     const isCube = (i) => mcData.blocksByName[i.name]?.boundingBox === "block";
     const solid = () =>
@@ -7341,6 +13569,7 @@ export async function protectBed(bot, mcData, log, headB) {
 // already placed → craft one from hunted wool + planks → caller falls back
 // to burrowing. Kills the respawn-at-night death spiral on open terrain.
 export async function ensureBedAndSleep(bot, mcData, log, state = null) {
+  act("ensureBedAndSleep");
   const tod = bot.time?.timeOfDay;
   // Not night: still worth claiming the spawn point — a placed+activated bed
   // moves every future respawn here and ends the world-spawn death camp.
@@ -7368,7 +13597,7 @@ export async function ensureBedAndSleep(bot, mcData, log, state = null) {
       // Range mirrors the hunt reach — a bed 40m away beats crafting one.
       try {
         const steal = bot.findBlock({
-          matching: (b) => b && (bot.isABed?.(b) || b.name.endsWith("_bed")) && !isMyBed(b.position),
+          matching: (b) => b?.position && (bot.isABed?.(b) || b.name.endsWith("_bed")) && !isMyBed(b.position),
           // village beds sit up to ~70m from a central signature — a 48m
           // scan from the bot misses an edge house that a raid walk finds
           maxDistance: 72,
@@ -7498,12 +13727,17 @@ export async function ensureBedAndSleep(bot, mcData, log, state = null) {
           }
           const colorWool = Object.keys(byColor).find((n) => byColor[n] >= 3);
           if (colorWool) {
-            const t = await ensureTable(bot, mcData);
+            const t = await ensureTable(bot, mcData).catch((e) => ({ ok: false, message: String(e?.message || e) }));
             const bedName = `${colorWool.replace("_wool", "")}_bed`;
             const cr = t.ok
               ? await ensureCraft(bot, mcData, bedName, 1).catch((e) => ({ ok: false, message: String(e?.message || e) }))
               : { ok: false, message: `table: ${t.message || "failed"}` };
             if (!cr?.ok) log?.(`[bed] craft ${bedName} failed: ${cr?.message || "?"}`);
+            // the craft table comes home too — a bed site table left
+            // standing is a station the mine never sees again
+            // run 170433: shed junk so the reclaim's drop lands in a free slot
+            await clearInventoryPressure(bot, mcData, log);
+            await pullTable(bot, mcData).catch(() => {});
           }
         }
       }
@@ -7768,7 +14002,16 @@ export async function panicBurrow(bot, mcData, log) {
     }
     const capSolid = capMat();
     if (!capSolid) return dug;
+    // Never cap a mob INTO the shaft — the (29,40,41) death had the melee
+    // mob 3 deep in the pocket when the lid went on. "Bot's side" = below
+    // the cap cell's top: a mob still on the surface gets sealed OUT.
+    const pocketSide = (e) => e.position.y < mouthY + 1;
+    if (!(await clearPocketBeforeSeal(bot, mcData, log, pocketSide))) {
+      log?.("[panic] shaft left open — hostile still inside the pocket");
+      return dug;
+    }
     for (const face of ["west", "east", "north", "south"]) {
+      if (pocketIntruder(bot, pocketSide)) break; // dropped in mid-cap — leave the mouth open
       const cap = await executeAction(bot, { type: "place", item: capSolid.name, x: feet.x, y: mouthY, z: feet.z, face, timeoutMs: 8000 }, mcData);
       if (cap.ok) {
         log?.(`[panic] sealed the shaft over a melee mob (${dug} deep — grave)`);
@@ -7806,15 +14049,49 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
         return { ok: true, message: "climbed out of sealed pocket" };
       const sw = await stairwayUp(bot, mcData, 14, null).catch(() => null);
       if (sw?.ok) return { ok: true, message: "stairway out of pocket" };
-      // undiggable cap right here — sidestep to find a diggable column
+      // undiggable cap right here — sidestep to find a diggable column. The
+      // old ok:true return hid a no-move sidestep behind "seeking" forever
+      // (the y=17 wood-prereq loop): report honestly so the caller can try
+      // its own climb instead of trusting progress that never happened
       const [dx, dz] = [[3, 0], [-3, 0], [0, 3], [0, -3]][Math.floor(Math.random() * 4)];
+      const before = bot.entity.position.floored();
       await executeAction(
         bot,
         { type: "goto", x: feet0.x + dx, y: feet0.y, z: feet0.z + dz, range: 2, timeoutMs: 6000 },
         mcData
       ).catch(() => {});
-      return { ok: true, message: "seeking diggable column" };
+      const moved = bot.entity.position.floored().distanceTo(before) > 1;
+      return moved
+        ? { ok: true, message: "seeking diggable column" }
+        : { ok: false, message: "pocket climb blocked" };
     }
+  }
+  if ((bot.health ?? 20) <= 6) {
+    // Twenty wood types at 45s each is the 100s hang at site 1,-6: the
+    // budget died inside collect, woodZeroGain never armed, the next step
+    // walked into the same stump. One trunk in reach, otherwise trek.
+    const feetH = bot.entity.position;
+    const closeLog = bot.findBlock({
+      matching: (b) => {
+        const blk = b && b.position ? b : null;
+        return !!(blk && WOOD_SRC.test(blk.name) && blk.position.distanceTo(feetH) <= 5.5);
+      },
+      maxDistance: 6,
+    });
+    if (!closeLog) return { ok: false, message: "no log block nearby" };
+    const dug = await executeAction(
+      bot,
+      {
+        type: "dig",
+        x: closeLog.position.x,
+        y: closeLog.position.y,
+        z: closeLog.position.z,
+        timeoutMs: 8000,
+      },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!dug?.ok) return { ok: false, message: "no log block nearby" };
+    return { ok: true, message: "punched one close log" };
   }
   const logNames = [
     "oak_log",
@@ -7881,16 +14158,23 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
   const logCount = () => countItem(bot, CRAFTABLE_LOG);
   for (const b of inDead ? [] : logNames) {
     const before = logCount();
+    // default collect timeout is 45s — a few visible-but-unreachable tree
+    // types in one scan already overrun the 100s step budget (the site 1,-6
+    // hang). Cap each type so the whole scan stays under one step.
     const rr = await executeAction(
       bot,
-      { type: "collect", block: b, count: 4, maxDistance: 32, filter: campFree },
+      { type: "collect", block: b, count: 4, maxDistance: 32, filter: campFree, timeoutMs: 20000 },
       mcData
     );
     // collect resolves ok even when it gathered nothing — a 0-gain 'ok'
     // must not early-return or the tree-less spot never triggers a wander
     if (rr.ok && logCount() > before) {
       // remember productive ground — a treeless streak walks back here
-      if (state) logSiteRecord(bot.entity.position.floored(), bot, state);
+      if (state) {
+        logSiteRecord(bot.entity.position.floored(), bot, state);
+        state._bioTrek = null;
+        state._trekStuck = 0;
+      }
       return rr;
     }
   }
@@ -7920,7 +14204,7 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
         const p = bot.entity.position.floored();
         // a committed trek outranks remembered sites — the sites that keep
         // resolving are exactly what pulled the bot back into the dead basin.
-        // The leg-runner decrements and clears on a real stall (<24m moved).
+        // The leg-runner decrements and clears on a real stall (<10m moved).
         if (state.trekLegs > 0 && state.trekDir) {
           const msg = await runTrekLeg(bot, mcData, state, p);
           state.noLogStreak = 1;
@@ -7929,27 +14213,34 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
         // a live forest-biome edge outranks a remembered site — the site may
         // be drained (the "zero-gain — back to log site" loop re-walked dead
         // sites), while the biome edge is where trees actually STILL are.
+        // The march runs SHORT ~30m legs — the old single 110m goto died on
+        // any wet/cliff-blocked route and re-issued the same unreachable
+        // target every step (the -9,72,-3 respawn sat <3m for 3min → STALL).
         const bioForest = scoutBiomes(bot, state, "trees");
-        if (bioForest) {
-          const tx = Math.floor(p.x + bioForest[0] * 110);
-          const tz = Math.floor(p.z + bioForest[1] * 110);
-          await executeAction(
-            bot,
-            { type: "goto", x: tx, y: p.y, z: tz, range: 10, timeoutMs: 30000 },
-            mcData
-          ).catch(() => {});
-          state.noLogStreak = 1;
-          return { ok: true, message: `trek to forest biome (${Math.round(bioForest[0] * 10) / 10},${Math.round(bioForest[1] * 10) / 10})` };
+        if (bioForest && !(state._bioTrekCd > Date.now())) {
+          const msg = await runBioTrekLeg(bot, mcData, state, bioForest);
+          if (msg) {
+            state.noLogStreak = 1;
+            return { ok: true, message: msg };
+          }
         }
         // ground that produced logs before beats a blind heading
         if (await gotoLogSite(bot, mcData, state, p)) {
           state.noLogStreak = 1;
           return { ok: true, message: "back to log site" };
         }
+        // a dropped bio edge (or none scouted) — nearer built/dead wood
+        // beats the blind committed march: village planks and log walls
+        // strip bare-handed, dead-bush ground hands out the stick half
+        const altWood = await scavengeWoodAlt(bot, mcData, state, p);
+        if (altWood) {
+          state.noLogStreak = 1;
+          return { ok: true, message: altWood };
+        }
         // committed trek: after enough fruitless spiral hops a rotating
         // 60m wander just ping-pongs inside the same treeless basin — run
-        // ONE bearing ~300m instead. Direction = the bearing that lands
-        // farthest from every dead log cell and death camp.
+        // ONE bearing ~300m instead (30m legs, checked each hop). Direction
+        // = the bearing that lands farthest from every dead cell and camp.
         state.exploreHops = state.exploreHops || 0;
         if (state.exploreHops >= 5 && !state.trekDir) {
           const camps = campZonesFor(bot, state);
@@ -8006,7 +14297,7 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
             }
           }
           if (!state.trekDir) state.trekDir = [1, 0];
-          state.trekLegs = 5;
+          state.trekLegs = 10;
           state.wanderDir = null;
         }
         if (state.trekLegs > 0) {
@@ -8062,6 +14353,9 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
     state.exploreHops = 0;
     state.trekDir = null;
     state.trekLegs = 0;
+    state._bioTrek = null;
+    state._bioTrekCd = 0;
+    state._trekStuck = 0;
   }
   const dig = await executeAction(
     bot,
@@ -8079,8 +14373,8 @@ export async function punchNearbyLogs(bot, mcData, need = 6, state = null) {
   return dig;
 }
 
-// one leg of the committed forest trek — 60m along state.trekDir, decrement
-// legs, and on a real stall (<24m traveled) mark the bearing dead for 10min
+// one leg of the committed forest trek — 30m along state.trekDir, decrement
+// legs, and on a real stall (<10m traveled) mark the bearing dead for 10min
 // so the picker never re-arms the same blocked heading
 async function runTrekLeg(bot, mcData, state, p) {
   const [bx, bz] = state.trekDir;
@@ -8090,11 +14384,11 @@ async function runTrekLeg(bot, mcData, state, p) {
   // distance actually covered (a 2s "leg" that moved 0m looped forever)
   await executeAction(
     bot,
-    { type: "goto", x: p.x + bx * 60, y: p.y, z: p.z + bz * 60, range: 5, timeoutMs: 25000 },
+    { type: "goto", x: p.x + bx * 30, y: p.y, z: p.z + bz * 30, range: 5, timeoutMs: 25000 },
     mcData
   ).catch(() => ({}));
   const moved = Math.hypot(bot.entity.position.x - p.x, bot.entity.position.z - p.z);
-  if (moved < 24) {
+  if (moved < 10) {
     (state.logTrekFailed = state.logTrekFailed || {})[`${bx},${bz}`] = Date.now();
     state.trekLegs = 0;
     state.trekDir = null;
@@ -8102,11 +14396,193 @@ async function runTrekLeg(bot, mcData, state, p) {
   return `trek for forest (leg ${state.trekLegs}, moved ${Math.round(moved)}m)`;
 }
 
+// one step of the scout-guided forest march — SHORT ~30m legs along the
+// biome-edge bearing instead of the old single 110m goto: at the treeless
+// -9,72,-3 respawn that unreachable target re-issued every step while the
+// bot sat <3m for 3min → STALL. Each leg is judged on real displacement:
+// under 5m marks the heading blocked (state._trekStuck), turns it ~90°
+// off the BASE scout bearing (alternate sides, then a random diagonal
+// once both flanks fail) and marches the new vector immediately, so one
+// step tries up to two headings. ~90s or 5 blocked legs without reaching
+// trunks drops the edge for 2min — remembered sites, village wood and the
+// committed trek get their turn instead of re-arming the dead sector.
+async function runBioTrekLeg(bot, mcData, state, bioDir) {
+  const tk = (state._bioTrek = state._bioTrek || {
+    dir: bioDir.slice(),
+    base: bioDir.slice(),
+    since: Date.now(),
+    stuck: 0,
+  });
+  // a progressing march re-aims at the freshest scout read — the edge
+  // bearing shifts as the bot closes on it; turns stay anchored to it
+  if (!tk.stuck) {
+    tk.dir = bioDir.slice();
+    tk.base = bioDir.slice();
+  }
+  // hard cap: a march with no trunks in ~90s hands off to nearer
+  // alternatives instead of walking the bearing forever
+  if (Date.now() - tk.since > 90000) {
+    banNearestBearing(state, tk.base);
+    state._bioTrek = null;
+    state._trekStuck = 0;
+    state._bioTrekCd = Date.now() + 120000;
+    return null;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const q = bot.entity.position;
+    const dl = Math.hypot(tk.dir[0], tk.dir[1]) || 1;
+    // terrain-agnostic waypoint — the walk itself is the probe: water,
+    // cliff, or a packed hill answers in under 5m of real displacement
+    await executeAction(
+      bot,
+      {
+        type: "goto",
+        x: Math.floor(q.x + (tk.dir[0] / dl) * 30),
+        y: q.y,
+        z: Math.floor(q.z + (tk.dir[1] / dl) * 30),
+        range: 4,
+        timeoutMs: 20000,
+      },
+      mcData
+    ).catch(() => {});
+    const moved = Math.hypot(bot.entity.position.x - q.x, bot.entity.position.z - q.z);
+    if (moved >= 5) {
+      if (moved >= 10) {
+        tk.stuck = 0;
+        state._trekStuck = 0;
+      }
+      return `trek to forest biome (${Math.round(tk.dir[0] * 10) / 10},${Math.round(tk.dir[1] * 10) / 10}, moved ${Math.round(moved)}m)`;
+    }
+    // blocked leg — count it and turn off the base bearing: +90° first,
+    // the opposite side next, a random diagonal once both flanks failed
+    tk.stuck = (tk.stuck || 0) + 1;
+    state._trekStuck = tk.stuck;
+    const a =
+      tk.stuck === 1
+        ? Math.PI / 2
+        : tk.stuck === 2
+          ? -Math.PI / 2
+          : (Math.PI / 4 + (Math.random() * Math.PI * 3) / 4) * (Math.random() < 0.5 ? -1 : 1);
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    tk.dir = [tk.base[0] * cs - tk.base[1] * sn, tk.base[0] * sn + tk.base[1] * cs];
+    if (tk.stuck >= 5) {
+      // both flanks and the diagonals are walled — drop the edge: ban the
+      // compass bearing nearest it so the committed trek picks a fresh
+      // side, and cool down before this sector gets scouted again
+      banNearestBearing(state, tk.base);
+      state._bioTrek = null;
+      state._trekStuck = 0;
+      state._bioTrekCd = Date.now() + 120000;
+      return null;
+    }
+  }
+  return `trek to forest biome (${Math.round(tk.dir[0] * 10) / 10},${Math.round(tk.dir[1] * 10) / 10}, blocked x${tk.stuck})`;
+}
+
+// snap a vector to the closest of the 8 trek bearings and mark it dead for
+// 10min — the committed-trek picker reads logTrekFailed and never re-arms
+// a heading that just proved impassable
+function banNearestBearing(state, v) {
+  let best = null;
+  let bestDot = -Infinity;
+  for (const [bx, bz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+    const n = Math.hypot(bx, bz);
+    const d = (bx / n) * v[0] + (bz / n) * v[1];
+    if (d > bestDot) {
+      bestDot = d;
+      best = [bx, bz];
+    }
+  }
+  if (best) (state.logTrekFailed = state.logTrekFailed || {})[`${best[0]},${best[1]}`] = Date.now();
+}
+
+// the scout's tree edge could not be reached (or none was read) — nearer
+// built/dead wood beats the blind committed march: a remembered village
+// site or a plains/desert biome read (village + mineshaft country) strips
+// to planks and log walls a bare hand harvests, and dead-bush ground
+// hands out the stick half of the kit
+async function scavengeWoodAlt(bot, mcData, state, p) {
+  const plankEq = () => countItem(bot, (i) => i.name.endsWith("_planks")) + countItem(bot, CRAFTABLE_LOG) * 4;
+  const vil = nearestSite(bot, state, "village", 260);
+  const vilDir = vil ? null : scoutBiomes(bot, state, "village");
+  if (vil || vilDir) {
+    const gx = vil ? vil.x : Math.floor(p.x + vilDir[0] * 110);
+    const gz = vil ? vil.z : Math.floor(p.z + vilDir[1] * 110);
+    // a tried target stays dead 3min — an empty plains read or a village
+    // walled off by water must not re-pull every streak step
+    const tw = state._vilWoodTried;
+    const tried =
+      tw &&
+      Date.now() - tw.t < 180000 &&
+      (vil ? Math.hypot(tw.x - gx, tw.z - gz) < 80 : tw.dx != null && tw.dx * vilDir[0] + tw.dz * vilDir[1] > 0.7);
+    if (!tried) {
+      const q = bot.entity.position;
+      await executeAction(
+        bot,
+        { type: "goto", x: gx, y: vil ? vil.y ?? p.y : p.y, z: gz, range: 10, timeoutMs: 30000 },
+        mcData
+      ).catch(() => {});
+      const moved = Math.hypot(bot.entity.position.x - q.x, bot.entity.position.z - q.z);
+      if (moved < 5) {
+        // unreachable target — ban it and let the committed trek below
+        // pick a fresh bearing instead
+        state._vilWoodTried = { x: gx, z: gz, dx: vilDir?.[0] ?? null, dz: vilDir?.[1] ?? null, t: Date.now() };
+        return null;
+      }
+      // still marching — the collect sweep only runs once the goal area
+      // is actually inside scan range
+      if (Math.hypot(gx - bot.entity.position.x, gz - bot.entity.position.z) > 30) {
+        return "trek to village for wood";
+      }
+      const w0 = plankEq();
+      // `includes` matching: one call sweeps every plank/log variant the
+      // structures use — oak huts, spruce taiga homes, acacia savanna
+      for (const nm of ["_planks", "_log", "_wood"]) {
+        const r = await executeAction(
+          bot,
+          { type: "collect", block: nm, count: 4, maxDistance: 40, timeoutMs: 12000 },
+          mcData
+        ).catch(() => null);
+        if (r?.ok && plankEq() > w0) break;
+      }
+      state._vilWoodTried = { x: gx, z: gz, dx: vilDir?.[0] ?? null, dz: vilDir?.[1] ?? null, t: Date.now() };
+      if (plankEq() > w0) {
+        // productive ground is a log site whether the wood was felled or
+        // stripped off a hut
+        logSiteRecord(bot.entity.position.floored(), bot, state);
+        return "village planks for wood";
+      }
+      return "trek to village for wood";
+    }
+  }
+  // dead-bush ground: each bush breaks bare-handed into sticks — no table
+  // on its own, but it covers the tool half once any plank stock exists
+  if (countItem(bot, "stick") < 4) {
+    const s0 = countItem(bot, "stick");
+    for (let i = 0; i < 3 && countItem(bot, "stick") <= s0; i++) {
+      const bush = bot.findBlock({
+        matching: (b) => b && b.name === "dead_bush",
+        maxDistance: 24,
+      });
+      if (!bush) break;
+      await executeAction(
+        bot,
+        { type: "dig", x: bush.position.x, y: bush.position.y, z: bush.position.z, timeoutMs: 6000 },
+        mcData
+      ).catch(() => {});
+    }
+    if (countItem(bot, "stick") > s0) return "dead bush sticks";
+  }
+  return null;
+}
+
 // walk to the nearest remembered productive log site — a plain that
 // churned for 200m beats any blind heading. Sites already visited with
 // zero gain are skipped (dead cells) so the same stump field is never
 // re-walked — that was the gather(0)/no-log ping-pong.
 async function gotoLogSite(bot, mcData, state, p) {
+  act("gotoLogSite");
   const dead = state?.deadLogCells || {};
   const cellOf = (x, z) => `${Math.round(x / 32)},${Math.round(z / 32)}`;
   // a site on a drowned pond's shore kept pulling every zero-gain step back
@@ -8126,7 +14602,7 @@ async function gotoLogSite(bot, mcData, state, p) {
         e.d > 30 &&
         e.d < 400 &&
         !dead[cellOf(e.s.x, e.s.z)] &&
-        !(fz && Math.hypot(e.s.x - fz.x, e.s.z - fz.z) < (fz.r || 60)) &&
+        !(fz && floodZoneHit(fz, e.s.x, e.s.z, e.s.y ?? null)) &&
         !rings.some((c) => Math.hypot(e.s.x - c.x, e.s.z - c.z) < 48) &&
         !(state?.campZone && Math.hypot(e.s.x - state.campZone.x, e.s.z - state.campZone.z) < 150) &&
         // a remembered site inside a proven dead zone is bait — every gather
@@ -8153,6 +14629,7 @@ async function gotoLogSite(bot, mcData, state, p) {
 }
 
 async function phaseWood(bot, mcData, state, log) {
+  act("phaseWood");
   const logs = countItem(bot, CRAFTABLE_LOG);
   const planks = countItem(bot, (i) => i.name.includes("planks"));
   const sticks = countItem(bot, "stick");
@@ -8236,7 +14713,9 @@ async function phaseWood(bot, mcData, state, log) {
           state.badDig.set(k, (state.badDig.get(k) || 0) + 2);
         }
       } catch {}
-      if (state.woodZeroGain >= 4) {
+      // At 6 HP the four-miss streak never completed: the collect hung and
+      // the 100s cancel skipped this increment. One empty scan treks.
+      if (state.woodZeroGain >= ((bot.health ?? 20) <= 6 ? 1 : 4)) {
         state.woodZeroGain = 0;
         const p = bot.entity.position.floored();
         // an armed trek keeps its bearing — the previous code did ONE 180m
@@ -8331,7 +14810,7 @@ async function phaseWood(bot, mcData, state, log) {
         // arm the shared committed trek — later steps keep the bearing via
         // runTrekLeg until logs are found or the legs run out
         state.trekDir = trek;
-        state.trekLegs = 5;
+        state.trekLegs = 10;
         state.wanderDir = null;
         const msg = await runTrekLeg(bot, mcData, state, p);
         return { ok: true, phase: "wood", message: msg };
@@ -8412,39 +14891,87 @@ async function phaseWood(bot, mcData, state, log) {
   }
 
   // table IN WORLD for 3x3 pickaxe
-  const tableRes = await ensureTable(bot, mcData);
+  const tableRes = await ensureTable(bot, mcData).catch((e) => ({ ok: false, message: String(e?.message || e) }));
   const nearTable =
     tableRes.block ||
     bot.findBlock({ matching: (b) => b?.name === "crafting_table", maxDistance: 5 });
   if (!tableRes.ok || !nearTable) {
+    // unreachable doesn't mean absent — a placed table still gets pocketed
+    // run 170433: shed junk so the reclaim's drop lands in a free slot
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
     return { ok: false, phase: "wood", message: `table: ${tableRes?.message || "not reachable"}` };
   }
 
-  if (!hasPickaxe(bot)) {
+  // Cobble in the bag means the wooden set is a duplicate we then have to
+  // carry beside the stone one. Craft stone directly. Never craft a wooden
+  // tool once a stone-or-better tool of that kind is already held.
+  const cobbleNow = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
+  const stoneTier = (kind) =>
+    bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_/.test(i.name) && i.name.endsWith(`_${kind}`));
+
+  if (!hasDurablePick(bot)) {
     await ensurePlanks(bot, mcData, 3);
     if (countItem(bot, "stick") < 2) {
-      const st = await ensureCraft(bot, mcData, "stick", 4);
+      const st = await ensureCraft(bot, mcData, "stick", 4).catch((e) => ({ ok: false, message: String(e?.message || e) }));
       if (!st.ok && countItem(bot, "stick") < 2) {
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
         return { ok: false, phase: "wood", message: `sticks before pick: ${st.message}` };
       }
     }
-    const cr = await ensureCraft(bot, mcData, "wooden_pickaxe", 1);
-    if (!cr.ok) {
-      return { ok: false, phase: "wood", message: `craft pick failed: ${cr.message}` };
+    if (!stoneTier("pickaxe")) {
+      const pickName = cobbleNow >= 3 ? "stone_pickaxe" : "wooden_pickaxe";
+      // exact counts before the table call — a plank/stick-short bag
+      // returns the same failure without the "no craftable recipe" retry
+      const miss = toolCraftMissing(bot, pickName);
+      const cr = miss
+        ? { ok: false, message: `missing ${miss}` }
+        : await ensureToolCraft(bot, mcData, pickName).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+      if (!cr.ok && !hasPickaxe(bot)) {
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
+        return { ok: false, phase: "wood", message: `craft pick failed: ${cr.message}` };
+      }
     }
   }
 
-  if (!hasAny(bot, ["wooden_axe", "stone_axe", "iron_axe", "diamond_axe"])) {
-    await ensureCraft(bot, mcData, "wooden_axe", 1);
+  if (!stoneTier("axe")) {
+    const axeName = cobbleNow >= 3 ? "stone_axe" : "wooden_axe";
+    // a logs-only bag still makes the sticks — convert before the exact-
+    // count gate or the axe reads "missing wood" with makings in the bag
+    if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+    if (!hasAny(bot, [axeName]) && !toolCraftMissing(bot, axeName)) {
+      await ensureToolCraft(bot, mcData, axeName).catch(() => {});
+    }
   }
 
   // a bare-handed bot loses every mob trade — a wooden sword costs 2 planks
   // + 1 stick and turns early zombie fights winnable
-  if (!hasAny(bot, ["wooden_sword", "stone_sword", "iron_sword", "diamond_sword"])) {
-    await ensureCraft(bot, mcData, "wooden_sword", 1);
+  if (!stoneTier("sword")) {
+    const swordName = cobbleNow >= 2 ? "stone_sword" : "wooden_sword";
+    if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 1).catch(() => {});
+    if (!hasAny(bot, [swordName]) && !toolCraftMissing(bot, swordName)) {
+      await ensureToolCraft(bot, mcData, swordName).catch(() => {});
+    }
+  }
+
+  // a wooden kit alone never advances the phase ratchet — "wood tools
+  // ready" repeated 80+ steps on the naked respawn (run_20261120_1222)
+  // because no leg ever mined the 3 cobble a stone pick costs. Spend the
+  // tail of the step pulling stone so the next pass crafts the tier.
+  if (hasPickaxe(bot) && !stoneTier("pickaxe") && cobbleNow < 3) {
+    const st = await executeAction(
+      bot,
+      { type: "collect", block: "stone", count: 3, maxDistance: 24 },
+      mcData
+    ).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    if (st?.ok) return { ok: true, phase: "wood", message: "mined stone for tools", milestone: "WOOD_GATHER" };
   }
 
   if (!hasPickaxe(bot)) {
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
     return { ok: false, phase: "wood", message: "still no pickaxe after craft" };
   }
 
@@ -8455,11 +14982,13 @@ async function phaseWood(bot, mcData, state, log) {
     /* ignore */
   }
 
+  await clearInventoryPressure(bot, mcData, log);
   await pullTable(bot, mcData);
   return { ok: true, phase: "wood", message: "wood tools ready", milestone: "WOOD_TOOLS" };
 }
 
 async function phaseStone(bot, mcData, state, log) {
+  act("phaseStone");
   if (!hasPickaxe(bot)) {
     // should not be in stone phase without pick — fall back
     return { ok: false, phase: "stone", message: "stone phase without pickaxe" };
@@ -8471,43 +15000,204 @@ async function phaseStone(bot, mcData, state, log) {
     /* ignore */
   }
 
-  await ensureTable(bot, mcData);
+  await ensureTable(bot, mcData).catch(() => {});
   const cobble = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name));
   // a stone pickaxe is THE bootstrap tool — a wooden pick (~59 durability)
   // can't survive a real iron descent and strands the bot deep underground
   // with no wood to recraft. Make one the moment 3 cobble + 2 sticks exist
   // instead of waiting for the whole 8-cobble tool set.
-  if (cobble >= 3 && !hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"])) {
-    if (countItem(bot, "stick") < 2) {
+  if (cobble >= 5 && !hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"])) {
+    if (countItem(bot, "stick") < 3) {
       await ensurePlanks(bot, mcData, 4);
       await ensureCraft(bot, mcData, "stick", 4).catch(() => null);
     }
     if (countItem(bot, "stick") >= 2) {
-      const cr = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch(() => null);
+      const cr = await ensureToolCraft(bot, mcData, "stone_pickaxe").catch(() => null);
       if (cr?.ok) log?.("[stone] early stone pickaxe — wooden pick retired");
     }
   }
-  if (cobble < 8) {
+  // split-1 kit is pick + blade, and the phase flips to iron on the pick
+  // alone — a stone sword is 2 cobble + 1 stick, made at this same table
+  // instead of waiting for the full 8-cobble set
+  if (
+    hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"]) &&
+    !hasAny(bot, ["stone_sword", "stone_axe", "iron_sword", "iron_axe", "diamond_sword", "diamond_axe"]) &&
+    countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 2 &&
+    countItem(bot, "stick") >= 1
+  ) {
+    const sw = await ensureToolCraft(bot, mcData, "stone_sword").catch(() => null);
+    if (sw?.ok) log?.("[stone] early stone sword — split-1 kit done");
+  }
+  // The kit is pick + blade + furnace + 8 spare cobble — mining stops at
+  // ~21 total instead of the old 8 that left the bot holding raw meat it
+  // could never cook.
+  const havePick = hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"]);
+  const haveBlade = hasAny(bot, ["stone_sword", "stone_axe", "iron_sword", "iron_axe", "diamond_sword", "diamond_axe"]);
+  let haveFurn = countItem(bot, "furnace") >= 1;
+  // the furnace is the split-1 long pole — craft it the moment 8 cobble
+  // exists instead of after the whole reserve, or a slow spawn times out
+  // holding 14 cobble with the craft branch never reached (run 075433)
+  if (!haveFurn && cobble >= 8) {
+    // walk back to the deployed table when it's in reach — the mine face
+    // drifts 15-20m from the craft spot, and crafting a NEW table needs
+    // planks a dig site doesn't have (run i: 18 cobble, furnace never made)
+    const t = await ensureTable(bot, mcData).catch(() => null);
+    const fc = t?.ok ? await ensureCraft(bot, mcData, "furnace", 1).catch(() => null) : null;
+    if (fc?.ok) {
+      haveFurn = true;
+      log?.("[stone] early furnace — kit needs only the cobble bank");
+      // keep it in the bag: the next craft underground has no table to hang
+      // run 170433: shed junk so the reclaim's drop lands in a free slot
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
+    } else {
+      log?.(`[stone] furnace blocked: ${fc?.message || t?.message || "no table in reach"}`);
+    }
+  }
+  const cobbleNeed = 8 + (havePick ? 0 : 3) + (haveBlade ? 0 : 2) + (haveFurn ? 0 : 8);
+  if (cobble < cobbleNeed) {
+    // the mine legs walk away from the craft spot — the table rides along
+    // instead of standing abandoned at the last bench
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
     // Only target stone with an exposed face — buried blocks can't be dug from outside
     const stonePos = bot
       .findBlocks({
         matching: (b) => b && /^(stone|cobblestone|cobbled_deepslate|deepslate|blackstone)$/.test(b.name),
         maxDistance: 20,
-        count: 10,
+        count: 16,
       })
-      .filter((pos) => isExposedFace(bot, pos));
+      // only faces the pick can actually reach — a ledge >3 up/down scans
+      // as "exposed" forever while every dig returns out-of-reach
+      .filter((pos) => isExposedFace(bot, pos) && Math.abs(pos.y - bot.entity.position.y) <= 3);
+    // Wall-chain mining: an exposed hillside cell opens the stone behind it
+    // the moment it breaks — keep digging the fresh face instead of paying a
+    // rescan+goto per block (072201 spent 200s on ~16 cobble, one walk each)
+    const stepT0 = Date.now();
+    const tried = new Set();
+    const queue = [...stonePos];
     let dug = 0;
-    for (const pos of stonePos) {
+    while (queue.length && dug < 8 && Date.now() - stepT0 < 55000) {
+      const pos = queue.shift();
+      const key = `${pos.x},${pos.y},${pos.z}`;
+      if (tried.has(key)) continue;
+      tried.add(key);
       const dig = await executeAction(bot, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 10000 }, mcData);
-      if (dig.ok) dug += 1;
-      if (dug >= 4) break;
+      if (!dig.ok) continue;
+      dug += 1;
+      for (const [ddx, ddy, ddz] of FACES) {
+        const nb = bot.blockAt(pos.offset(ddx, ddy, ddz));
+        if (nb && /^(stone|cobblestone|cobbled_deepslate|deepslate|blackstone)$/.test(nb.name)) queue.push(nb.position);
+      }
     }
-    if (dug === 0) {
-      await stairDown(bot, mcData, 9, log);
-    }
-    // pick up drops
+    if (dug < 2) {
+      // A hilltop seed can hide every stone face past the 20m scan — the
+      // nearest exposed cliff is often 30-45m away and walking to it beats
+      // a blind staircase under the same dirt crust (081901: pick at 05:03,
+      // furnace at 05:47 — SPLIT_1 missed by seconds on a slow first-stone)
+      if ((state?._stoneDry || 0) === 0) {
+        const far = (bot
+          .findBlocks?.({
+            matching: (b) => b && /^(stone|cobblestone|cobbled_deepslate|deepslate|blackstone)$/.test(b.name),
+            maxDistance: 48,
+            count: 12,
+          }) || [])
+          .filter((pos) => isExposedFace(bot, pos))
+          // a face more than ~3 above/below stands out of dig reach on a
+          // cliff — the goto arrives "in range" yet nothing can be swung at,
+          // and re-picking it every pass loops forever at one cell
+          .filter((pos) => Math.abs(pos.y - bot.entity.position.y) <= 3)
+          .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))[0];
+        if (far) {
+          const was = bot.entity.position.floored();
+          const w = await executeAction(
+            bot,
+            { type: "goto", x: far.x, y: far.y, z: far.z, range: 4, timeoutMs: 15000 },
+            mcData
+          ).catch(() => ({ ok: false }));
+          // only call it a walk when the bot actually MOVED: an in-range
+          // goto that closes nothing would otherwise return this same
+          // message every pass while standing still (run h looped x30)
+          if (w.ok && bot.entity.position.distanceTo(was) > 4) {
+            return { ok: true, phase: "stone", message: "walked to exposed stone" };
+          }
+        }
+      }
+      // no exposed face on this hillside — but on a dirt-cap seed stone is
+      // ALWAYS a few levels underfoot, so the staircase is the reliable
+      // path. Relocating +18m used to throw away a 6-level shaft and re-open
+      // the same crust on a fresh cell (run j: -125,59,-50 → -126,63,-38,
+      // 6 dry passes of wandering, SPLIT_1 missed). Keep digging DOWN.
+      if (state) state._stoneDry = (state._stoneDry || 0) + 1;
+      // …but cobble never needs DEPTH — a hillside face at surface height
+      // banks the whole kit. Stairing below ~62, or deeper under a sealed
+      // roof, strands the bot underground with every food target above it
+      // (122914: staircase to y=50 for cobble → 20 pig chases through solid
+      // stone → starved at hp=1). Climb out / shift sideways instead.
+      let headSky = 15;
+      try {
+        headSky = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.skyLight ?? 15;
+      } catch {
+        /* skyLight read failed — treat as open */
+      }
+      if (bot.entity.position.y < 62 || headSky < 4) {
+        if (headSky < 4) {
+          // sealed under rock — climb back to daylight before re-scanning
+          // faces; shaftUp/stairwayUp crack the cap pickless too
+          const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+          if (!(up?.rise > 1)) await stairwayUp(bot, mcData, 30, log).catch(() => {});
+          return { ok: true, phase: "stone", message: `stone: back to sky y=${Math.floor(bot.entity.position.y)}` };
+        }
+        // open but low (ravine/valley floor) — hop sideways to a fresh
+        // surface wall rather than stair a pit that only gets deeper
+        const f0 = bot.entity.position.floored();
+        const dir = pickDryDir(bot, [[18, 0], [-18, 0], [0, 18], [0, -18], [18, 18], [-18, -18], [18, -18], [-18, 18]]);
+        const mv = await executeAction(
+          bot,
+          { type: "goto", x: f0.x + dir[0], y: f0.y, z: f0.z + dir[1], range: 3, timeoutMs: 15000 },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (mv.ok && state) state._stoneDry = 0;
+        return { ok: true, phase: "stone", message: `stone depth cap — shifting for a wall y=${Math.floor(bot.entity.position.y)}` };
+      }
+      const d = await stairDown(bot, mcData, 8, log);
+      if ((d?.digs ?? 0) === 0 && (state?._stoneDry || 0) >= 3) {
+        // the staircase itself refuses every direction here (cliff lip or a
+        // cave mouth underfoot) — only THEN is a fresh cell worth the walk
+        const f0 = bot.entity.position.floored();
+        const dir = pickDryDir(bot, [[18, 0], [-18, 0], [0, 18], [0, -18], [18, 18], [-18, -18], [18, -18], [-18, 18]]);
+        const mv = await executeAction(
+          bot,
+          { type: "goto", x: f0.x + dir[0], y: f0.y, z: f0.z + dir[1], range: 3, timeoutMs: 15000 },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (mv.ok) state._stoneDry = 0;
+      }
+    } else if (state) state._stoneDry = 0;
+    // pick up drops — a wall-face dig throws the cobble item into the hole
+    // it just opened; `wait 400` alone lost ~half of every dig (run 164959:
+    // 13 dug, 6 collected). Walk onto the two nearest drops instead.
     try {
       await executeAction(bot, { type: "wait", ms: 400 }, mcData);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const me = bot.entity.position;
+      const drops = Object.values(bot.entities || {})
+        .filter((e) => {
+          const it = e?.getDroppedItem?.();
+          return it && /^(cobblestone|cobbled_deepslate|blackstone)$/.test(it.name) && e.position.distanceTo(me) <= 10;
+        })
+        .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
+        .slice(0, 2);
+      for (const d of drops) {
+        await executeAction(
+          bot,
+          { type: "goto", x: d.position.x, y: d.position.y, z: d.position.z, range: 1.5, timeoutMs: 6000 },
+          mcData
+        ).catch(() => {});
+      }
     } catch {
       /* ignore */
     }
@@ -8526,25 +15216,43 @@ async function phaseStone(bot, mcData, state, log) {
     await ensureCraft(bot, mcData, "stick", 8);
   }
   if (countItem(bot, "stick") < 2) {
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
     return { ok: false, phase: "stone", message: "need sticks for stone tools" };
   }
-  const tbl = await ensureTable(bot, mcData);
-  if (!tbl.ok) return { ok: false, phase: "stone", message: `table: ${tbl.message}` };
+  const tbl = await ensureTable(bot, mcData).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+  if (!tbl.ok) {
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+    return { ok: false, phase: "stone", message: `table: ${tbl.message}` };
+  }
 
   if (!hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"])) {
-    const cr = await ensureCraft(bot, mcData, "stone_pickaxe", 1);
-    if (!cr.ok) return { ok: false, phase: "stone", message: `stone pick: ${cr.message}` };
+    const cr = await ensureToolCraft(bot, mcData, "stone_pickaxe").catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    if (!cr.ok) {
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
+      return { ok: false, phase: "stone", message: `stone pick: ${cr.message}` };
+    }
   }
-  if (!hasAny(bot, ["stone_sword", "iron_sword", "diamond_sword"])) {
-    await ensureCraft(bot, mcData, "stone_sword", 1);
+  if (!hasAny(bot, ["stone_sword", "iron_sword", "diamond_sword"]) && !toolCraftMissing(bot, "stone_sword")) {
+    await ensureToolCraft(bot, mcData, "stone_sword").catch(() => {});
   }
-  if (!hasAny(bot, ["stone_axe", "iron_axe", "diamond_axe"])) {
-    await ensureCraft(bot, mcData, "stone_axe", 1);
+  // the axe is a bonus, not a gate — only while the 8-cobble reserve holds;
+  // the pick+sword above may have eaten the sticks, so count before calling
+  if (
+    !hasAny(bot, ["stone_axe", "iron_axe", "diamond_axe"]) &&
+    countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 11 &&
+    !toolCraftMissing(bot, "stone_axe")
+  ) {
+    await ensureToolCraft(bot, mcData, "stone_axe").catch(() => {});
   }
   if (countItem(bot, "furnace") < 1) {
-    await ensureCraft(bot, mcData, "furnace", 1);
+    await ensureCraft(bot, mcData, "furnace", 1).catch(() => {});
   }
   if (!hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"])) {
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
     return { ok: false, phase: "stone", message: "still no stone pickaxe" };
   }
   // insurance policy: a spare stone pick+sword is 5 cobble and 3 sticks at
@@ -8557,20 +15265,994 @@ async function phaseStone(bot, mcData, state, log) {
       return false;
     }
   })();
-  if (state && !state.spareKitDone && !stashedPick && countItem(bot, "cobblestone") >= 10) {
+  if (
+    state &&
+    !state.spareKitDone &&
+    !stashedPick &&
+    countItem(bot, "cobblestone") >= 10 &&
+    // ONE spare each, never a run of duplicates — the 2–3 copy crafts in
+    // 175035/200410/204138 burned minutes at this exact table
+    (countItem(bot, "stone_pickaxe") < 2 || countItem(bot, "stone_sword") < 2)
+  ) {
     if (countItem(bot, "stick") < 3) await ensureSticks(bot, mcData, 3).catch(() => {});
     if (countItem(bot, "stick") >= 3) {
-      const a = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch(() => ({ ok: false }));
-      const b = await ensureCraft(bot, mcData, "stone_sword", 1).catch(() => ({ ok: false }));
+      const a = await ensureToolCraft(bot, mcData, "stone_pickaxe", 2).catch(() => ({ ok: false }));
+      const b = await ensureToolCraft(bot, mcData, "stone_sword", 2).catch(() => ({ ok: false }));
       if (a.ok) state.spareKitDone = true;
       log?.(`[stash] spare kit crafted pick=${!!a.ok} sword=${!!b.ok}`);
     }
   }
+  await clearInventoryPressure(bot, mcData, log);
   await pullTable(bot, mcData);
   return { ok: true, phase: "stone", message: "stone tools", milestone: "STONE_TOOLS" };
 }
 
+// Daytime walk out of a hunted-out basin. One committed bearing, 150–250
+// blocks, a chunk at a time so the 100s step budget still fires. Fish and a
+// village marker stop the leg early.
+async function foodExpeditionLeg(bot, mcData, state, log) {
+  act("foodExpeditionLeg");
+  const tod = bot.time?.timeOfDay ?? 0;
+  if (tod >= 12541 && tod <= 23458) {
+    return { ok: true, phase: "iron", message: "food trek waits for day" };
+  }
+  const me = bot.entity.position;
+  // Meal stop before any step: marching at hp<16 or on a near-empty bar
+  // with food in the bag is the 215425 death — the bot walked at hp=8 into
+  // a mob rather than standing still for a meal. Stop on the spot, fire
+  // the cook for the raw batch, and eat back to the hp>=16 && food>=16
+  // line before the leg resumes. Only a submerged head keeps walking —
+  // treading water to eat trades the mob for the drown.
+  if ((bot.health ?? 20) < 16 || (bot.food ?? 20) <= 10) {
+    const trekBite = () =>
+      bot.inventory.items().find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)) ||
+      bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name) && !/^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i.name)) ||
+      (rawEatAllowed(bot) ? bot.inventory.items().find((i) => SAFE_RAW.test(i.name)) : null) ||
+      // stopped is not sprinting — the desperation foods (raw meat, rotten
+      // flesh) the walk reserves still beat marching hurt on a full bag
+      bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) || i.name === "rotten_flesh");
+    const feet = bot.entity.position.floored();
+    const wetHead = /water|bubble_column|kelp|seagrass/.test(String(bot.blockAt(feet.offset(0, 1, 0))?.name || ""));
+    if (!wetHead && trekBite()) {
+      if (furnaceReady(bot) && bot.inventory.items().some((i) => COOKABLE.test(i.name) && !/^(cooked_|baked_)/.test(i.name))) {
+        await cookFoodStock(bot, mcData, log).catch(() => 0);
+      }
+      const hp0 = bot.health ?? 20;
+      const food0 = bot.food ?? 20;
+      const mealT = Date.now();
+      let ate = false;
+      while (((bot.health ?? 20) < 16 || (bot.food ?? 20) < 16) && Date.now() - mealT < 45000) {
+        // a full bar heals on its own regen ticks — spending more bites
+        // here only burns the bank the stop was meant to save
+        if ((bot.food ?? 0) >= 18 && (bot.health ?? 20) < 16) {
+          await sleep(1600);
+          continue;
+        }
+        const bite = trekBite();
+        if (!bite || (bot.food ?? 0) >= 20) break;
+        const r = await executeAction(bot, { type: "eat", item: bite.name, timeoutMs: 10000 }, mcData).catch(() => ({ ok: false }));
+        if (!r?.ok) break;
+        ate = true;
+        log?.(`[food] trek stop ate ${bite.name} (food=${bot.food} hp=${Math.round(bot.health ?? 0)})`);
+        await sleep(300);
+      }
+      // a stop that ate nothing and healed nothing bought no safety —
+      // the bag can't be eaten, so the leg keeps moving (same "ate or
+      // walk" rule the surface heal hold uses)
+      if (ate || (bot.health ?? 20) > hp0 || (bot.food ?? 20) > food0) {
+        return { ok: true, phase: "iron", message: `trek meal stop hp=${Math.round(bot.health ?? 0)} food=${Math.round(bot.food ?? 0)}` };
+      }
+    }
+  }
+  // Surface-lava shortcut: a qualifying lake + the full cast kit aboard
+  // means the portal's right here — interrupt the march and cast. The
+  // probe re-runs after every 56m leg step below, so the trek keeps
+  // sweeping fresh chunks for pools while it walks.
+  {
+    const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+    if (lv) return { ok: true, phase: "iron", message: lv.message, milestone: lv.milestone };
+  }
+  // Bank-full stop: raw meat counts at what it cooks to, so potential>=16
+  // means the haul is already a descent bank — abandon the leg on DRY
+  // land (a mid-lake stop can't place a furnace) and run the cook path.
+  // A cook that couldn't fire (no fuel, furnace wouldn't place) leaves
+  // the leg walking; only a bank that really stands at 16 ends the trek.
+  if (potentialFoodNutrition(bot) >= 16) {
+    const feet = bot.entity.position.floored();
+    const wet = (b) => /water|bubble_column|kelp|seagrass/.test(String(b?.name || ""));
+    if (!wet(bot.blockAt(feet)) && !wet(bot.blockAt(feet.offset(0, 1, 0)))) {
+      const cooked = await cookFoodStock(bot, mcData, log).catch(() => 0);
+      if (cooked > 0 || stockFoodCount(bot) >= 16) {
+        state.foodTrek = null;
+        state._foodHuntT = Date.now();
+        log?.(`[food] trek off — bank ready pot=${potentialFoodNutrition(bot)}${cooked ? ` cooked ${cooked}` : ""}`);
+        return { ok: true, phase: "iron", message: "food bank ready — cooked before mine" };
+      }
+    }
+  }
+  // Never march a whole leg on an empty stomach: at food<=6 the bar can't
+  // sprint, the chase outruns the hunt, and the trek ends at hp~10 with
+  // food=0 mid-field (run 203758 walked 130m+ into starvation). Spend one
+  // short local hunt first — any drop or prey in view beats the far end.
+  if ((bot.food ?? 20) <= 6) {
+    state._shortHunt = true;
+    const n0 = foodNutrition(bot.inventory.items());
+    const sfStop = await stockFood(bot, mcData, state, log, 8).catch(() => null);
+    state._shortHunt = false;
+    if (sfStop?.lavaCast) {
+      return { ok: true, phase: "iron", message: sfStop.lavaCast.message, milestone: sfStop.lavaCast.milestone };
+    }
+    if (foodNutrition(bot.inventory.items()) > n0 || (bot.food ?? 20) > 10) {
+      state._foodHuntT = Date.now();
+      return { ok: true, phase: "iron", message: "trek food stop" };
+    }
+    // Empty bar AND empty pockets: marching 56m legs gains nothing a walk
+    // can spend — sprint is dead below food 6 anyway, and regen + hunger
+    // ticks are what really bleed hp (075433 starved hp14→1 mid-trek).
+    // Abandon the march and keep hunting these chunks — prey that wanders
+    // within reach is the only gain left, and the shelter reflex still
+    // burrows when mobs close in.
+    if ((bot.food ?? 20) <= 2 && foodNutrition(bot.inventory.items()) <= 0) {
+      state.foodTrek = null;
+      return { ok: true, phase: "iron", message: "starving — trek dropped, hunting here" };
+    }
+  }
+  if (!state.foodTrek || state.foodTrek.left <= 0) {
+    const deaths = state._strat?.deaths || [];
+    let ax = 0;
+    let az = 0;
+    for (const d of deaths) {
+      ax += d.x;
+      az += d.z;
+    }
+    const cx = deaths.length ? ax / deaths.length : me.x - 200;
+    const cz = deaths.length ? az / deaths.length : me.z;
+    let dx = me.x - cx;
+    let dz = me.z - cz;
+    if (Math.hypot(dx, dz) < 40) {
+      dx = 1;
+      dz = 0.35;
+    }
+    const len = Math.hypot(dx, dz) || 1;
+    const travel = 150 + (Math.abs(Math.floor(me.x) + Math.floor(me.z) * 3) % 101);
+    state.foodTrek = {
+      tx: me.x + (dx / len) * travel,
+      tz: me.z + (dz / len) * travel,
+      left: travel,
+    };
+    state._trekEscapes = 0;
+    log?.(`[food] trek ${travel}m toward ${Math.round(state.foodTrek.tx)},${Math.round(state.foodTrek.tz)}`);
+  }
+  const step = Math.min(56, Number.isFinite(state.foodTrek.left) ? state.foodTrek.left : 0);
+  const dirx = state.foodTrek.tx - me.x;
+  const dirz = state.foodTrek.tz - me.z;
+  const dl = Math.hypot(dirx, dirz) || 1;
+  const before = Math.hypot(state.foodTrek.tx - me.x, state.foodTrek.tz - me.z);
+  const legX = me.x + (dirx / dl) * step;
+  const legZ = me.z + (dirz / dl) * step;
+  // Wet-leg veto BEFORE the goto: probe the leg line at surface height —
+  // a lake crossing reads air at the route's own y, which is how the
+  // 215425 march walked straight into the (-36,62,-47) float. Reject the
+  // leg (count it!) and rotate the bearing 120-180° rather than issue a
+  // swim the pathfinder will tread for minutes.
+  const wetAt = routeWet(bot, legX, me.y, legZ);
+  if (wetAt) {
+    bump("wet_goals_rejected");
+    const deg = 120 + Math.random() * 60;
+    const a = (((Math.random() < 0.5 ? deg : -deg) * Math.PI) / 180);
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    const ux = dirx / dl;
+    const uz = dirz / dl;
+    const dist = Math.min(dl, 56);
+    state.foodTrek.tx = me.x + (ux * cs - uz * sn) * dist;
+    state.foodTrek.tz = me.z + (ux * sn + uz * cs) * dist;
+    log?.(`[food] trek leg crosses water @${wetAt.x},${wetAt.y},${wetAt.z} — rotated ${Math.round(deg)}°`);
+    return { ok: true, phase: "iron", message: "wet trek leg rejected — bearing rotated" };
+  }
+  await executeAction(
+    bot,
+    { type: "goto", x: legX, y: me.y, z: legZ, range: 6, timeoutMs: 45000 },
+    mcData
+  ).catch(() => {});
+  // up to 56m of fresh chunks just rendered — re-scan for a castable pool
+  {
+    const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+    if (lv) return { ok: true, phase: "iron", message: lv.message, milestone: lv.milestone };
+  }
+  const afterPos = bot.entity.position;
+  const after = Math.hypot(state.foodTrek.tx - afterPos.x, state.foodTrek.tz - afterPos.z);
+  const closed = Number.isFinite(before - after) ? Math.max(0, before - after) : 0;
+  // a corrupted left (NaN/undefined) once printed "0m left" forever without
+  // ever reaching the done-check — sanitize it back to a countable number
+  const leftPrev = Number.isFinite(state.foodTrek.left) ? state.foodTrek.left : 0;
+  state.foodTrek.left = Math.max(0, leftPrev - closed);
+  // Same-Y goto inside the shaft closes nothing and burns the food bar.
+  // Dig a short stair toward the sky before rotating the bearing.
+  if (closed < 1.5) {
+    const y0 = afterPos.y;
+    // Pocket escape: enclosed → shaftUp digs a column then pillars; open sky
+    // → pillarUp nerdpoles over the rim. stairwayUp only ever rotated 4 dirs
+    // and burned its 35s budget against walls it could not climb (010419).
+    const head = bot.entity.position.floored();
+    const enclosed = (bot.blockAt(head.offset(0, 2, 0))?.skyLight ?? 15) < 8;
+    if (enclosed) {
+      await shaftUp(bot, mcData, 24, log).catch(() => {});
+    } else {
+      const pl = await pillarUp(bot, 6, log).catch(() => 0);
+      if (bot.entity.position.y - y0 < 0.8 && pl < 2) {
+        await stairwayUp(bot, mcData, 6, log).catch(() => null);
+      }
+    }
+    const rose = bot.entity.position.y - y0;
+    log?.(`[food] trek stuck — escape ${enclosed ? "shaft" : "pillar"} y=${Math.floor(bot.entity.position.y)} rose=${rose.toFixed(1)}`);
+    if (rose > 0.8) state._trekStall = 0;
+    else state._trekStall = (state._trekStall || 0) + 1;
+    // run 2152: every climbable meter resets _trekStall, so a massif in the
+    // leg line became a 36-block pillar climb (y=103→139) instead of a
+    // bearing turn. Four escapes = the wall wins; turn like any stall.
+    state._trekEscapes = (state._trekEscapes || 0) + 1;
+    if (state._trekEscapes >= 4) {
+      state._trekEscapes = 0;
+      state._trekStall = Math.max(state._trekStall || 0, 2);
+      log?.("[food] escape cap — climbing cost more than turning");
+    }
+  } else {
+    // A goto that closes only 1.5-5m per 45s step is a pocket-walk, not a
+    // trek — count it toward the stall too, or the bot orbits a basin for
+    // 4min at maxD=10m (run 004305 STALL inside a legit-looking leg).
+    state._trekStall = closed < 5 ? (state._trekStall || 0) + 1 : 0;
+    state._trekEscapes = 0;
+  }
+  if ((state._trekStall || 0) >= 2) {
+    // two dead stair attempts in a row — turn harder every time (90→105→120°)
+    // and give the leg up entirely after 3 turns instead of spinning 250+
+    // steps against the same bank
+    state._trekTurns = (state._trekTurns || 0) + 1;
+    // starving legs can't afford 4 turns of dead ground — two hard turns
+    // (~4 failed legs) already proves the route, hunt these chunks instead
+    if (state._trekTurns >= 2) {
+      log?.("[food] trek abandoned — hunting these chunks instead");
+      state.foodTrek = null;
+      state._trekStall = 0;
+      state._trekTurns = 0;
+      state._foodHuntT = Date.now();
+      return { ok: true, phase: "iron", message: "food trek abandoned — hunt here" };
+    }
+    const dx = state.foodTrek.tx - afterPos.x;
+    const dz = state.foodTrek.tz - afterPos.z;
+    const deg = 90 + 15 * (state._trekTurns - 1);
+    const a = (deg * Math.PI) / 180;
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len;
+    const uz = dz / len;
+    const dist = Math.min(len, 56);
+    state.foodTrek.tx = afterPos.x + (ux * cs - uz * sn) * dist;
+    state.foodTrek.tz = afterPos.z + (ux * sn + uz * cs) * dist;
+    state._trekStall = 0;
+    log?.(`[food] trek turned ${deg}° along the shore`);
+  }
+  let mark = null;
+  try {
+    mark = bot.findBlock?.({
+      matching: (b) => b && /^(hay_block|bell|composter|barrel|smoker|fletching_table)$/.test(b.name),
+      maxDistance: 40,
+    });
+  } catch {
+    /* scan failed */
+  }
+  if (mark) {
+    log?.(`[food] ${mark.name} @${mark.position.x},${mark.position.z}`);
+    await executeAction(
+      bot,
+      { type: "goto", x: mark.position.x, y: mark.position.y, z: mark.position.z, range: 3, timeoutMs: 20000 },
+      mcData
+    ).catch(() => {});
+    state.foodTrek = null;
+    state._foodHuntT = Date.now();
+    return { ok: true, phase: "iron", message: `food trek found ${mark.name}` };
+  }
+  if (!(state.foodTrek.left > 0)) {
+    log?.("[food] trek done — hunt the new chunks");
+    state.foodTrek = null;
+    state._foodHuntT = Date.now();
+  }
+  return {
+    ok: true,
+    phase: "iron",
+    message: `food trek ${Math.round(state.foodTrek?.left || 0)}m left`,
+  };
+}
+
+// Surface hold while the mine gate is shut: heal, cook, a short hunt, then
+// leave the empty basin. Never opens the staircase.
+async function holdSurfaceForMine(bot, mcData, state, log) {
+  const nut = () => foodNutrition(bot.inventory.items());
+  if (!state._foodHuntT) state._foodHuntT = Date.now();
+  // Surface-lava shortcut before any cook/hunt sub-leg below: a
+  // qualifying pool + the full cast kit trades the whole descent for a
+  // ~60s topside cast (the probe inside stockFood carries it mid-leg).
+  {
+    const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+    if (lv) return { ok: true, phase: "iron", message: lv.message, milestone: lv.milestone };
+  }
+  const rawMeat = bot.inventory.items().some((i) => COOKABLE.test(i.name) && !/^(cooked_|baked_)/.test(i.name));
+  if (rawMeat && furnaceReady(bot)) {
+    const cooked = await cookFoodStock(bot, mcData, log).catch(() => 0);
+    if (cooked) return { ok: true, phase: "iron", message: `cooked ${cooked} before the mine` };
+  }
+  const nut0 = nut();
+  if ((bot.health ?? 20) < 20 && nut0 > 0 && (bot.food ?? 0) < 20) {
+    const feet = bot.entity.position.floored();
+    const wetName = (b) => /water|bubble_column|kelp|seagrass/.test(String(b?.name || ""));
+    // Feet-only water is a one-block wade: the drown handler ignores it on
+    // purpose, and returning here without swimming froze the trek in the river.
+    // Swim only when the head is under or there is no floor.
+    const headWet = wetName(bot.blockAt(feet.offset(0, 1, 0)));
+    const underWet = wetName(bot.blockAt(feet.offset(0, -1, 0)));
+    if (headWet || underWet) {
+      await shoreOrPocket(bot, mcData, log, 12000, state);
+      return { ok: true, phase: "iron", message: "heal waits — get out of the water" };
+    }
+    // ensureFed will not eat raw while the bar is above 10, then it chases a
+    // cow. At 4 HP that chase walked into the lake at 66,59,-195 and drowned.
+    let ate = false;
+    if ((bot.health ?? 20) <= 10 || (bot.food ?? 20) <= 10) {
+      const bite =
+        bot.inventory.items().find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)) ||
+        (rawEatAllowed(bot) ? bot.inventory.items().find((i) => SAFE_RAW.test(i.name)) : null) ||
+        bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name) && !/spider_eye|pufferfish|poisonous_potato|rotten_flesh|chicken$/.test(i.name));
+      if (bite) {
+        const r = await executeAction(bot, { type: "eat", item: bite.name, timeoutMs: 8000 }, mcData).catch(() => ({ ok: false }));
+        ate = !!r?.ok;
+        if (ate) log?.(`[food] ate ${bite.name} (food=${bot.food})`);
+      }
+    } else {
+      const fed = await ensureFed(bot, mcData, log, state).catch(() => ({ ate: false }));
+      ate = !!fed?.ate;
+    }
+    if ((bot.food ?? 0) >= 18 && (bot.health ?? 0) < 20) {
+      const t = Date.now();
+      while ((bot.health ?? 0) < 20 && (bot.food ?? 0) >= 18 && Date.now() - t < 20000) await sleep(1000);
+      return {
+        ok: true,
+        phase: "iron",
+        message: `heal before mine hp=${Math.round(bot.health)} nut=${nut()}`,
+      };
+    }
+    if (ate) {
+      return {
+        ok: true,
+        phase: "iron",
+        message: `heal before mine hp=${Math.round(bot.health)} nut=${nut()}`,
+      };
+    }
+  }
+  // Post-SPLIT_1 surface rule: the kit is aboard and this hold exists to
+  // bank food in daylight — but sealed under rock the "hold" is a pig hunt
+  // 38m straight up through solid stone until the bar hits 0 (122914:
+  // scratch pig still 38m x20 → starved at hp=1). Climb back to real sky
+  // BEFORE any stockFood/leg below runs; the shaft helpers crack the cap
+  // pickless, so a broken pick can't veto the escape. 4 dead climbs and the
+  // pocket holds what it can.
+  try {
+    const feetS = bot.entity.position.floored();
+    const skyS = bot.blockAt(feetS.offset(0, 1, 0))?.skyLight ?? 15;
+    if ((bot.entity.position.y < 62 || skyS < 4) && (state._holdSkyFails || 0) < 4) {
+      const ys = bot.entity.position.y;
+      const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+      if (!(up?.rise > 1)) await stairwayUp(bot, mcData, 30, log).catch(() => {});
+      const now = bot.entity.position.floored();
+      const skyNow = bot.blockAt(now.offset(0, 1, 0))?.skyLight ?? 0;
+      if (skyNow >= 15 || (now.y >= 64 && skyNow >= 8)) {
+        state._holdSkyFails = 0;
+        log?.(`[food] hold back on surface y=${now.y} sky=${skyNow}`);
+      } else {
+        if (bot.entity.position.y <= ys + 0.5) state._holdSkyFails = (state._holdSkyFails || 0) + 1;
+        return { ok: true, phase: "iron", message: `climb for sky before hunt y=${now.y}` };
+      }
+    }
+  } catch {
+    /* skyLight read failed — run the normal hold */
+  }
+  // Standing in an empty basin while the pack closes is how the 8 HP life
+  // ended. Wall the nearest hostile and leave; the 75s hunt is for a quiet field.
+  const meNow = bot.entity.position;
+  let nearestFoe = null;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity) continue;
+    const n = String(e.name || "");
+    if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned|bogged/.test(n)) continue;
+    const d = e.position.distanceTo(meNow);
+    if (d < 12 && (!nearestFoe || d < nearestFoe.d)) nearestFoe = { e, d };
+  }
+  if (nearestFoe && (bot.health ?? 20) < 16) {
+    await sealCellToward(bot, mcData, nearestFoe.e.position).catch(() => false);
+    const still = nearestFoe.e?.position?.distanceTo(bot.entity.position) ?? 99;
+    if (still < 6) {
+      return { ok: true, phase: "iron", message: "food hunt broke off — mob on the pocket" };
+    }
+    const awayX = meNow.x - nearestFoe.e.position.x;
+    const awayZ = meNow.z - nearestFoe.e.position.z;
+    const al = Math.hypot(awayX, awayZ) || 1;
+    const travel = 180;
+    state.foodTrek = {
+      tx: meNow.x + (awayX / al) * travel,
+      tz: meNow.z + (awayZ / al) * travel,
+      left: travel,
+    };
+    log?.(`[food] pack at ${Math.round(nearestFoe.d)}m — leaving the empty basin`);
+    return foodExpeditionLeg(bot, mcData, state, log);
+  }
+  // Hunted-out basin: _foodHuntT stamps the last real food gain. After 150s
+  // without one, the local stockFood/short-leg loop is polishing an empty
+  // field (run 005307 spent 275s inside phaseIron at maxD=14.6m). Force
+  // relocation legs until the bank grows or the leg runs out.
+  const nutH = nut();
+  // a starving bar can't buy a 180m relocation — legs die mid-route and the
+  // stall watchdog fires inside the same 20m box (run 121507: food 20→8 on
+  // 3 abandoned treks). Under food<=10 keep hunting the chunks we're in.
+  if ((state._longReloc || Date.now() - state._foodHuntT > 150000) && (bot.food ?? 20) > 10) {
+    if (!state._longReloc) {
+      state._longReloc = true;
+      state.foodTrek = null; // next leg picks a fresh far target
+      log?.(`[food] no gain in ${Math.round((Date.now() - state._foodHuntT) / 1000)}s — long relocation`);
+    }
+    const r = await foodExpeditionLeg(bot, mcData, state, log);
+    if (nut() > nutH || !state.foodTrek) {
+      state._longReloc = false;
+      state._foodHuntT = Date.now(); // fresh hunting budget at the new area
+    }
+    return r;
+  }
+  state._shortHunt = true;
+  const beforeNut = nut();
+  const sf = await stockFood(bot, mcData, state, log, 16).catch(() => ({ stocked: 0 }));
+  state._shortHunt = false;
+  if (sf?.lavaCast) {
+    return { ok: true, phase: "iron", message: sf.lavaCast.message, milestone: sf.lavaCast.milestone };
+  }
+  if (nut() > beforeNut) {
+    state._foodHuntT = Date.now();
+    return { ok: true, phase: "iron", message: `pre-descend food stock (${sf.stocked})` };
+  }
+  return foodExpeditionLeg(bot, mcData, state, log);
+}
+
+// On a wounded rejoin: wall the nearest mobs, pull food and tools out of the
+// known chests, cook, and stand still until regen finishes. Digging waits.
+export async function rescuePocket(bot, mcData, log, state) {
+  act("rescuePocket");
+  const nut = () => foodNutrition(bot.inventory.items());
+  if ((bot.health ?? 0) >= 20 && (bot.food ?? 0) >= 16 && nut() >= 16) {
+    return { ok: true, message: "already fit" };
+  }
+  const me = bot.entity.position;
+  const tod = bot.time?.timeOfDay ?? 0;
+  const night = tod >= 12541 && tod <= 23458;
+  let sealed = false;
+  for (let dy = 2; dy <= 4; dy++) {
+    const roof = bot.blockAt(me.floored().offset(0, dy, 0));
+    if (roof && !/air|cave_air|void_air/.test(roof.name)) {
+      sealed = true;
+      break;
+    }
+  }
+  // A restart inside the night hole must not dig out toward a chest 30 m
+  // away. The day gate does the long walk. The pocket chest is still opened.
+  const armed = bot.inventory.items().some((i) => /sword|_axe|pickaxe/.test(i.name));
+  // Naked at night, or wounded under a roof: do not path to a chest across
+  // the dark. The day loop reopens the walk. Death at -78 was this walk's cousin.
+  const lowHp = (bot.health ?? 20) <= 6;
+  const stayPut = lowHp || (night && (sealed || !armed || (bot.health ?? 20) < 16));
+  if (stayPut) {
+    log?.(`[rescue] ${lowHp ? "hp-crit" : "night"} burrow — not walking to a distant chest`);
+  } else {
+    const foes = [];
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity) continue;
+      const n = String(e.name || "").toLowerCase();
+      if (!/zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned|bogged/.test(n)) continue;
+      const d = e.position.distanceTo(me);
+      if (d < 16) foes.push({ e, d });
+    }
+    foes.sort((a, b) => a.d - b.d);
+    let walled = 0;
+    for (const { e } of foes.slice(0, 4)) {
+      if (await sealCellToward(bot, mcData, e.position).catch(() => false)) walled += 1;
+    }
+    if (walled) log?.(`[rescue] cobble wall toward ${walled} mobs`);
+  }
+  const rec = await stashRecover(bot, mcData, log, state, {
+    preferFood: true,
+    usefulOnly: true,
+    maxDist: stayPut ? 6 : 80,
+  });
+  log?.(`[rescue] chests: ${rec.message}`);
+  let cooked = 0;
+  if (bot.inventory.items().some((i) => COOKABLE.test(i.name) && !/^(cooked_|baked_)/.test(i.name))) {
+    cooked = await cookFoodStock(bot, mcData, log).catch(() => 0);
+  }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 70000 && (bot.health ?? 0) < 20) {
+    if ((bot.food ?? 0) < 19 && nut() > 0) await ensureFed(bot, mcData, log, state).catch(() => {});
+    if ((bot.health ?? 0) >= 20) break;
+    if ((bot.food ?? 0) < 18) break;
+    // the regen standstill is dead time — a due reserve batch cooks in
+    // place here (reseal the wall niche when the pocket is shut)
+    await ironReserveSmelt(bot, mcData, log, { reseal: sealed }).catch(() => null);
+    await sleep(1000);
+  }
+  return {
+    ok: (bot.health ?? 0) >= 16,
+    message: `hp=${Math.round(bot.health)} food=${bot.food} nut=${nut()} cooked=${cooked}`,
+  };
+}
+
+// items() covers only slots 9-44 — worn armor (5-8) and the off-hand (45)
+// read as "missing" to ironCraftPlan, which then orders a second shield or
+// chestplate the bot already owns and burns an ingot per copy. Feed the
+// plan a map that includes the equipment slots (inventoryItems folds them).
+export function ironItemMap(bot) {
+  return itemsToMap(inventoryItems(bot));
+}
+
+// The iron work that finishes without touching a tree. A craft counts
+// when its recipe is ingots(+flint) at a held or standing table — bucket
+// and armor take no sticks, the lighter is a 2x2 — while shield/pick/
+// sword only count when their wood half (6 same-type planks, the sticks)
+// already sits in the bag: needing those IS needing wood, and then the
+// climb is the honest next step (165448's inverse — the pick's 2 sticks
+// are the real prereq; the bucket's 3 ingots never were). The smelt path
+// counts when ore, a furnace kit and burnable fuel all ride in the bag.
+export function ironWoodFreeProgress(bot, state) {
+  const plan = ironCraftPlan(ironItemMap(bot));
+  if (plan.next === "done") return true;
+  const table =
+    hasAny(bot, ["crafting_table"]) ||
+    !!bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 10 });
+  const sticks = countItem(bot, "stick");
+  const planks = countItem(bot, (i) => i.name.endsWith("_planks"));
+  // the shield shape wants 6 of ONE plank kind — only the biggest
+  // same-name stack can fill it
+  let samePlanks = 0;
+  {
+    const by = {};
+    for (const i of inventoryItems(bot)) {
+      if (/_planks$/.test(i.name)) by[i.name] = (by[i.name] || 0) + i.count;
+    }
+    samePlanks = Math.max(0, ...Object.values(by));
+  }
+  const craftWoodFree =
+    (plan.next === "shield" && plan.ingots >= 1 && table && samePlanks >= 6) ||
+    (plan.next === "bucket" && plan.ingots >= 3 && table) ||
+    (plan.next === "pick" && plan.ingots >= 3 && table && (sticks >= 2 || planks >= 2)) ||
+    (plan.next === "armor" && plan.ingots >= plan.need && table) ||
+    (plan.next === "flint_and_steel" && plan.ingots >= 1 && countItem(bot, "flint") >= 1) ||
+    (plan.next === "sword" && plan.ingots >= 2 && table && (sticks >= 1 || planks >= 2));
+  if (craftWoodFree) return true;
+  // the smelt runs only while the plan still wants ingots: ore in the bag,
+  // a furnace kit (carried / standing / 8-cobble at a table) and whatever
+  // fuel ironFuelPick would hand the batch past the rebuild reserve —
+  // coal, charcoal, or surplus wood
+  if (plan.ingots >= plan.need) return false;
+  // a shaft with unpickable walls gives placeFurnaceNear nothing to carve —
+  // after 3 dead placements the smelt is NOT wood-free progress, so the
+  // wood-prereq gate gets its climb back (keep-world 174453/19:42 loop)
+  if ((state?._smeltPlaceFails || 0) >= 3) return false;
+  const raw =
+    countItem(bot, "raw_iron") + countItem(bot, "iron_ore") + countItem(bot, "deepslate_iron_ore");
+  if (raw < 1 || !furnaceKitReady(bot)) return false;
+  return !!ironFuelPick(bot.inventory.items(), fuelReserveFloor(ironWoodReserve(ironItemMap(bot))));
+}
+
+// A carried gravel stack is a flint mine with no vein hunt: place a block
+// on solid ground and dig it — every break rerolls the ~10% flint drop and
+// a gravel drop goes back into the pocket for the next try. The cap keeps
+// a dry streak from eating the step; the dig action vacuums the drop.
+export async function gravelToFlint(bot, mcData, log, tries = 16) {
+  const flintN = () => countItem(bot, (i) => i.name === "flint");
+  const gravelN = () => countItem(bot, (i) => i.name === "gravel");
+  let digs = 0;
+  while (flintN() < 1 && gravelN() > 0 && digs < tries) {
+    const me = bot.entity?.position?.floored();
+    if (!me) break;
+    // an air cell over a full cube beside the feet — over a hole the falling
+    // gravel lands out of dig reach before the swing connects
+    let cell = null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      const c = bot.blockAt(me.offset(dx, 0, dz));
+      const under = bot.blockAt(me.offset(dx, -1, dz));
+      if (
+        c && ["air", "cave_air", "void_air"].includes(c.name) &&
+        under && under.boundingBox === "block" && !/lava|water|magma|fire|torch|lantern/.test(under.name)
+      ) {
+        cell = c.position;
+        break;
+      }
+    }
+    if (!cell) break;
+    const p = await executeAction(
+      bot,
+      { type: "place", item: "gravel", x: cell.x, y: cell.y, z: cell.z, face: "top", timeoutMs: 6000 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!p.ok) break;
+    digs++;
+    const d = await executeAction(
+      bot,
+      { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 8000 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!d.ok) break;
+    // the drop item lands a beat after the block breaks — count it, not air
+    await sleep(200);
+  }
+  const got = flintN();
+  if (got > 0) log?.(`[flint] gravel->flint landed (digs=${digs})`);
+  return { ok: got > 0, flint: got, digs };
+}
+
+// Exact material gate for the kit's tool/armor crafts — run BEFORE the
+// table call so a short bag never gets "no craftable recipe" retried
+// forever (the 130-step "iron pick" loop on the post-respawn pocket).
+// Returns the missing half — "wood" covers the stick/plank side, the item
+// name the ore side — or null when the recipe can pay.
+function toolCraftMissing(bot, name) {
+  const ingots = (n) => (countItem(bot, "iron_ingot") >= n ? null : "iron_ingot");
+  const sticks = (n) => (countItem(bot, "stick") >= n ? null : "wood");
+  const cobble = (n) =>
+    countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= n ? null : "cobblestone";
+  const diamonds = (n) => (countItem(bot, "diamond") >= n ? null : "diamond");
+  const planks = (n) => (countItem(bot, (i) => i.name.endsWith("_planks")) >= n ? null : "wood");
+  const gold = (n) => (countItem(bot, "gold_ingot") >= n ? null : "gold_ingot");
+  switch (name) {
+    case "iron_pickaxe": return ingots(3) || sticks(2);
+    case "iron_sword": return ingots(2) || sticks(1);
+    case "iron_axe": return ingots(3) || sticks(2);
+    case "stone_pickaxe": return cobble(3) || sticks(2);
+    case "stone_sword": return cobble(2) || sticks(1);
+    case "stone_axe": return cobble(3) || sticks(2);
+    case "wooden_pickaxe": return planks(3) || sticks(2);
+    case "wooden_sword": return planks(2) || sticks(1);
+    case "wooden_axe": return planks(3) || sticks(2);
+    case "diamond_pickaxe": return diamonds(3) || sticks(2);
+    case "diamond_sword": return diamonds(2) || sticks(1);
+    case "diamond_axe": return diamonds(3) || sticks(2);
+    case "bucket": return ingots(3);
+    case "iron_helmet": return ingots(5);
+    case "iron_chestplate": return ingots(8);
+    case "iron_leggings": return ingots(7);
+    case "iron_boots": return ingots(4);
+    case "golden_boots": return gold(4);
+    case "shield": {
+      // 1 ingot + 6 of ONE plank kind — the mixed-bag total lies, so the
+      // same-kind stack is what the caller and this gate both count
+      const by = {};
+      for (const i of inventoryItems(bot)) if (/_planks$/.test(i.name)) by[i.name] = (by[i.name] || 0) + i.count;
+      return ingots(1) || (Math.max(0, ...Object.values(by)) >= 6 ? null : "wood");
+    }
+    case "flint_and_steel": return ingots(1) || (countItem(bot, "flint") >= 1 ? null : "flint");
+    default: return null;
+  }
+}
+
+// The gather leg a material-short craft hands the step to. Any open
+// window is closed first — a stale slot view is how a dead run's bag kept
+// reading full to the counters while the table answered "no craftable
+// recipe". Wood runs the pickless gate's own legs (climb for sky
+// underground, punch the nearest trunk on the surface); ore/ingot
+// shortfalls can't be chopped — the phase's mine branch picks them up
+// next tick once the count is honest again.
+async function bailMissingMats(bot, mcData, state, log, miss) {
+  try {
+    const w = bot.currentWindow;
+    if (w && w !== bot.inventory) bot.closeWindow?.(w);
+  } catch {
+    /* resync is best-effort */
+  }
+  if (miss !== "wood") return `short on ${miss} — re-gathering`;
+  try {
+    if ((bot.blockAt(bot.entity.position.floored())?.skyLight ?? 15) < 4) {
+      const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+      if (!(up?.rise > 1)) await stairwayUp(bot, mcData, 30, log).catch(() => {});
+    } else {
+      await punchNearbyLogs(bot, mcData, 4, state).catch(() => {});
+    }
+  } catch {
+    /* the wood leg is best-effort */
+  }
+  return "gathering wood";
+}
+
+// run_20261119_145455 iron armor rule, shared by the iron bench's armor
+// step, the diamond prep pass and the descent's en-route ore pickup: the
+// -10 cave-spider kill met a bare chest — 8+ iron sat uncrafted because
+// craftSpareArmor's chest-first order breaks on a 5-7 bag and never
+// reaches the helmet. worn<6 means no plate on: the chestplate goes on
+// at ingots>=8+reserve (raw_iron covering the shortfall cooks first
+// through the carried-furnace path), and a 5+reserve float takes the
+// helmet — small iron beats bare skin under poison. Returns the crafted
+// piece name, or null when nothing was due/paid.
+// The chestplate/helmet pick as a pure read — exported so the 145455
+// selftest pins the threshold; ironArmorSpend routes the same decision
+// after any raw→ingot smelt it had to run first.
+export function ironArmorWant(bot, reserve = 0) {
+  if (hasAny(bot, ["iron_chestplate", "diamond_chestplate", "netherite_chestplate"])) return null;
+  const ingots = countItem(bot, "iron_ingot");
+  if (ingots >= 8 + reserve) return "iron_chestplate";
+  if (ingots >= 5 + reserve && !hasAny(bot, ["iron_helmet", "diamond_helmet", "netherite_helmet"])) return "iron_helmet";
+  return null;
+}
+
+export async function ironArmorSpend(bot, mcData, log, reserve = 0) {
+  const wornPts = () => armorPoints([5, 6, 7, 8].map((s) => bot.inventory.slots?.[s]).filter(Boolean));
+  const chestAboard = () => hasAny(bot, ["iron_chestplate", "diamond_chestplate", "netherite_chestplate"]);
+  // a plate in the bag protects nothing — wear it before counting cost
+  if (wornPts() < 6 && chestAboard()) await equipAllArmor(bot).catch(() => {});
+  if (wornPts() >= 6 || chestAboard()) return null;
+  const ingots = () => countItem(bot, "iron_ingot");
+  // raw aboard but uncooked: the same carried-furnace lifecycle the pick
+  // recraft runs — a standing furnace in reach or the bag one into a
+  // wall niche, cook only the chestplate's shortfall, reclaim after
+  if (ingots() < 8 + reserve && ingots() + countItem(bot, "raw_iron") >= 8 + reserve && furnaceKitReady(bot)) {
+    const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+    if (fuel) {
+      let fpos = null;
+      try {
+        const standing = bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 });
+        if (!standing) {
+          if (countItem(bot, "furnace") < 1 && countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
+            await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+          }
+          if (countItem(bot, "furnace") > 0) fpos = await placeFurnaceNear(bot, mcData, log);
+        }
+      } catch {
+        /* placement best-effort — the smelt decides */
+      }
+      const need = Math.min(countItem(bot, "raw_iron"), Math.max(1, 8 + reserve - ingots()));
+      try {
+        await executeAction(
+          bot,
+          {
+            type: "smelt",
+            input: "raw_iron",
+            output: "iron_ingot",
+            fuel: fuel.name,
+            count: Math.min(need, Math.max(1, Math.floor(fuel.cap * fuel.count))),
+            timeoutMs: need * 11000 + 20000,
+          },
+          mcData
+        ).catch(() => ({ ok: false }));
+      } finally {
+        // run 170433: shed junk so the reclaim's drop lands in a free slot
+        await clearInventoryPressure(bot, mcData, log);
+        if (fpos) await reclaimFurnace(bot, mcData, log, fpos);
+      }
+    }
+  }
+  const want = ironArmorWant(bot, reserve);
+  if (!want) {
+    // helmet already aboard (or the bag still short) — wear what's there
+    if (wornPts() < 6) await equipAllArmor(bot).catch(() => {});
+    return null;
+  }
+  await ensureTable(bot, mcData).catch(() => {});
+  const cr = await ensureCraft(bot, mcData, want, 1).catch(() => ({ ok: false }));
+  // same bench lifecycle as every table session — junk sheds so the
+  // reclaim's drop lands in a free slot, then the station rides home
+  await clearInventoryPressure(bot, mcData, log);
+  await pullTable(bot, mcData).catch(() => {});
+  if (!cr?.ok) return null;
+  await equipAllArmor(bot).catch(() => {});
+  return want;
+}
+
+// One bench session spends a landed smelt batch: the plan's crafts run
+// back-to-back while the ingots are hot instead of a step apiece — the
+// per-ingot smelts chained smelt->craft->smelt one step at a time and the
+// run clock won (092610: 26 raw + 57 coal in, 1 ingot out). A missing
+// side material (6 same planks, sticks, flint) or a failed craft ends
+// the session; the per-step chain below picks the rest up next pass.
+async function ironCraftChain(bot, mcData, log) {
+  const made = [];
+  await ensureTable(bot, mcData).catch(() => {});
+  // a step that cannot source its non-ingot material in-session must not
+  // end the bench — the pickless/woodless resume at x8 ingots + 0 planks
+  // wedged on "shield" forever while bucket+pick sat craftable behind it.
+  // Skipped items are masked as owned for the plan, so the chain walks on.
+  const skip = new Set();
+  const planMap = () => {
+    const m = ironItemMap(bot);
+    for (const s of skip) {
+      if (s === "shield") m.shield = 1;
+      else if (s === "bucket") m.bucket = 1;
+      else if (s === "pick") m.iron_pickaxe = 1;
+      else if (s === "flint_and_steel") m.flint_and_steel = 1;
+      else if (s === "sword") m.iron_sword = 1;
+    }
+    return m;
+  };
+  try {
+    for (let i = 0; i < 8; i++) {
+      const p = ironCraftPlan(planMap());
+      if (p.next === "done" || p.ingots < p.need) break;
+      let name = null;
+      if (p.next === "shield") {
+        const samePlanks = () => {
+          const by = {};
+          for (const it of bot.inventory.items()) {
+            if (/_planks$/.test(it.name)) by[it.name] = (by[it.name] || 0) + it.count;
+          }
+          return Math.max(0, ...Object.values(by));
+        };
+        if (samePlanks() < 6) {
+          // one kind only — a mixed bag reads enough to ensurePlanks. Top
+          // up whichever carried log lands a single kind on six.
+          const by = {};
+          for (const it of bot.inventory.items()) if (/_planks$/.test(it.name)) by[it.name] = (by[it.name] || 0) + it.count;
+          const logs = bot.inventory.items().filter((it) => CRAFTABLE_LOG(it));
+          logs.sort((a, b) => (by[plankNameFromLog(b.name)] || 0) - (by[plankNameFromLog(a.name)] || 0));
+          for (const l of logs) {
+            const pn = plankNameFromLog(l.name);
+            const need = 6 - (by[pn] || 0);
+            if (need <= 0) break;
+            const sets = Math.min(Math.ceil(need / 4), l.count);
+            if (sets > 0) {
+              await ensureCraft(bot, mcData, pn, sets * 4).catch(() => {});
+              by[pn] = countItem(bot, (it) => it.name === pn);
+            }
+          }
+        }
+        // no logs grow underground — when the planks aren't in the bag the
+        // shield stays queued for the wood climb; skip past it so the
+        // bench still reaches bucket/pick instead of ending here
+        if (samePlanks() < 6) {
+          skip.add("shield");
+          continue;
+        }
+        installShieldRecipe(mcData, bot);
+        name = "shield";
+      } else if (p.next === "bucket") {
+        name = "bucket";
+      } else if (p.next === "pick") {
+        // ensureSticks converts carried logs→planks first — a bare stick
+        // craft on a logs-only bag fails "no craftable recipe" forever
+        if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+        if (toolCraftMissing(bot, "iron_pickaxe")) {
+          skip.add("pick");
+          continue;
+        }
+        name = "iron_pickaxe";
+      } else if (p.next === "armor") {
+        // craftSpareArmor walks the whole armor order in one call — a
+        // second pass finding nothing to make is the loop exit
+        const n = await craftSpareArmor(bot, mcData, 0).catch(() => 0);
+        if (n > 0) {
+          made.push("armor");
+          continue;
+        }
+        // run_20261119_145455: chest-first breaks on a 5-7 bag and bare
+        // skin rode the -10 shaft into the spider. The shared spend
+        // forces chestplate at >=8 (raw through the smelt first) and
+        // drops to the helmet at 5-7 — small plate beats no plate.
+        const piece = await ironArmorSpend(bot, mcData, log, 0).catch(() => null);
+        if (piece) {
+          made.push(piece);
+          continue;
+        }
+        break;
+      } else if (p.next === "flint_and_steel") {
+        // the gravel->flint side-quest stays its own step — only a flint
+        // already riding in the bag turns into the lighter here; a dry bag
+        // skips to the sword instead of ending the bench
+        if (countItem(bot, "flint") < 1) {
+          skip.add("flint_and_steel");
+          continue;
+        }
+        name = "flint_and_steel";
+      } else if (p.next === "sword") {
+        if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 1).catch(() => {});
+        if (toolCraftMissing(bot, "iron_sword")) break;
+        name = "iron_sword";
+      } else break;
+      const cr = await ensureCraft(bot, mcData, name, 1).catch(() => ({ ok: false }));
+      if (!cr.ok) break;
+      made.push(name);
+      try {
+        if (name === "shield") {
+          const sh = bot.inventory.items().find((it) => it.name === "shield");
+          if (sh) await pt(bot.equip(sh, "off-hand"), 8000, "equip shield");
+        } else if (name === "iron_pickaxe") {
+          const pick = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+          if (pick) await pt(bot.equip(pick, "hand"), 8000, "equip");
+        } else if (name === "iron_sword") {
+          await equipBestWeapon(bot);
+        }
+      } catch {
+        /* the equip lands next tick */
+      }
+    }
+  } finally {
+    // the bench rides home even on a cancelled step — a table left at the
+    // smelt site is the 111652 carried-table leak
+    // run 170433: shed junk so the reclaim's drop lands in a free slot
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+  }
+  if (made.length) log?.(`[iron] bench chain: ${made.join(" -> ")}`);
+  return made;
+}
+
 async function phaseIron(bot, mcData, state, log) {
+  act("phaseIron");
+  // run 212701: the portal's lighter is a 2x2 craft — 1 ingot + 1 flint, no
+  // table, no sticks — but ironCraftPlan parks it behind shield/bucket/
+  // pick/armor and the wood gates below could starve it forever (the run
+  // held iron_ingot x2 + flint x1 and flint_and_steel never crafted while
+  // the wood prereq yo-yo'd). First call on any landed ingot, ABOVE every
+  // other branch: success returns once; a miss paces 8s so a bad craft
+  // can't wedge the phase on a per-tick retry.
+  if (
+    (bot.food ?? 20) > 6 && // a starving bot's food gate must win (154222)
+    countItem(bot, "iron_ingot") >= 1 &&
+    countItem(bot, "flint") >= 1 &&
+    countItem(bot, "flint_and_steel") < 1 &&
+    !(state && Date.now() < (state._fsGateUntil || 0))
+  ) {
+    const fs = await ensureCraft(bot, mcData, "flint_and_steel", 1).catch((e) => ({ ok: false, message: e?.message || String(e) }));
+    if (fs?.ok) return { ok: true, phase: "iron", message: "flint_and_steel", milestone: "FLINT_STEEL" };
+    if (state) state._fsGateUntil = Date.now() + 8000;
+    return { ok: false, phase: "iron", message: `flint_and_steel: ${fs?.message || "craft failed"}` };
+  }
+
+  // run 212701: portal-by-casting gate — with any bucket, the lighter and
+  // an iron-tier pick aboard, a known lava pool/site makes the mold the
+  // shortest portal route and no wood/diamond prereq below may block it
+  // (this same kit sat idle on the wood yo-yo). castPortalLavaMold does
+  // the cast+light; this only wires the kit+site check to it — same
+  // defensive resolve + lit handling as phasePortal. A declined tick
+  // (pool thinned, site evicted as unreachable) falls through to normal
+  // iron work.
+  {
+    const moldKit =
+      countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) >= 1 &&
+      hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+      hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+    if (moldKit) {
+      const pool = moldPoolNear(bot);
+      const lavaSite = pool || state?._lavaMold ? null : state && nearestSite(bot, state, "lava", 120);
+      if ((pool || lavaSite || state?._lavaMold) && moldWaterReach(bot)) {
+        let moldFn = null;
+        try {
+          moldFn = typeof castPortalLavaMold === "function" ? castPortalLavaMold : null;
+        } catch {
+          moldFn = null;
+        }
+        const mold = moldFn
+          ? await moldFn(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }))
+          : null;
+        if (mold) {
+          const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+          if (lit) {
+            const bp = lit.position || lit;
+            try {
+              portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+            } catch {
+              /* site record best-effort */
+            }
+            return { ok: true, phase: "iron", message: "portal mold lit", milestone: "PORTAL" };
+          }
+          if (mold.ok || mold.message) {
+            return { ok: true, phase: "iron", message: `portal mold: ${mold.message || "casting"}` };
+          }
+        }
+      }
+    }
+  }
+
   // Equip best pick always
   try {
     const pick =
@@ -8582,56 +16264,192 @@ async function phaseIron(bot, mcData, state, log) {
     /* ignore */
   }
 
+  // run 170433: craft-first gate — landed ingots spend on the kit BEFORE
+  // any mine/descend branch sees the step (the x8-ingot night strip
+  // starved on a chain that only ran behind a landed smelt). The triggers
+  // mirror ironCraftPlan's first three checks across the whole item map,
+  // not just plan.next — a shield the bag cannot source never hides the
+  // craftable bucket/pick behind it, since the chain's skip set already
+  // walks past impossible substeps.
+  if (countItem(bot, "iron_ingot") >= 1 && !ironKitDone(bot)) {
+    const kitMap = ironItemMap(bot);
+    // "shield craftable" = its 6 same-kind planks held or a carried log's
+    // split away — the same pool count smeltNow runs for its early yield
+    const plankPool = {};
+    for (const it of inventoryItems(bot)) {
+      if (/_planks$/.test(it.name)) plankPool[it.name] = (plankPool[it.name] || 0) + it.count;
+      else if (CRAFTABLE_LOG(it)) {
+        const pn = plankNameFromLog(it.name);
+        plankPool[pn] = (plankPool[pn] || 0) + it.count * 4;
+      }
+    }
+    const kitDue =
+      (kitMap.iron_ingot >= 1 && !kitMap.shield && Math.max(0, ...Object.values(plankPool)) >= 6) ||
+      (kitMap.iron_ingot >= 3 && !(kitMap.bucket || kitMap.water_bucket || kitMap.lava_bucket)) ||
+      (kitMap.iron_ingot >= 3 && !(kitMap.iron_pickaxe || kitMap.diamond_pickaxe || kitMap.netherite_pickaxe));
+    if (kitDue) {
+      // the bench only lays a carried station — with none in the bag but
+      // the wood for one aboard, rebuild it first so the chain can run
+      if (
+        countItem(bot, "crafting_table") < 1 &&
+        (countItem(bot, CRAFTABLE_LOG) >= 1 || countItem(bot, (i) => i.name.endsWith("_planks")) >= 4)
+      ) {
+        await pullTable(bot, mcData).catch(() => {});
+        if (countItem(bot, "crafting_table") < 1) {
+          await ensurePlanks(bot, mcData, 4).catch(() => {});
+          await ensureCraft(bot, mcData, "crafting_table", 1).catch(() => {});
+        }
+      }
+      const chained = await ironCraftChain(bot, mcData, log).catch(() => []);
+      // an empty bench with no wood-free progress left means the missing
+      // piece is wood-bound — fall through to the mine/wood branches
+      // instead of re-firing a guaranteed-fail craft every tick
+      if (chained.length || ironWoodFreeProgress(bot, state)) {
+        return {
+          ok: true,
+          phase: "iron",
+          message: chained.length ? `bench: ${chained.join("+")}` : "bench dry — kit craft still due",
+          milestone: chained.includes("iron_pickaxe") || chained.includes("iron_sword")
+            ? "IRON_GEAR"
+            : chained.includes("armor")
+              ? "IRON_ARMOR"
+              : chained.includes("bucket")
+                ? "IRON_BUCKET"
+                : chained.includes("shield")
+                  ? "IRON_SHIELD"
+                  : undefined,
+        };
+      }
+    }
+  }
+
   // iron ore needs stone+ — a broken pick underground means rebuild one
   // right here instead of strip-mining with a wooden pick forever
   if (!hasAny(bot, ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"])) {
     const st = await ensureSticks(bot, mcData, 2);
-    if (!st.ok) return { ok: false, phase: "iron", message: `pick remake sticks: ${st.message}` };
-    const t = await ensureTable(bot, mcData);
-    if (!t.ok) return { ok: false, phase: "iron", message: `pick remake table: ${t.message}` };
-    const cr = await ensureCraft(bot, mcData, "stone_pickaxe", 1);
-    if (!cr.ok) return { ok: false, phase: "iron", message: `pick remake: ${cr.message}` };
+    const t = st.ok ? await ensureTable(bot, mcData).catch((e) => ({ ok: false, message: String(e?.message || e) })) : st;
+    // exact counts before the table call — a cobble/stick-short bag skips
+    // the doomed attempt and takes the same wood/mine bail the fail had
+    const pickShort = toolCraftMissing(bot, "stone_pickaxe");
+    if (!t.ok || pickShort || !(await ensureToolCraft(bot, mcData, "stone_pickaxe")).ok) {
+      // pickless AND woodless — but an ingot-only craft (bucket/armor) or a
+      // fueled smelt still runs without a pick: give those their turn
+      // before the climb (the 165448 gate above fired on this same kit)
+      if (!ironWoodFreeProgress(bot, state)) {
+        // no wood anywhere below — the mine is dead until daylight. Climb out
+        // by fist if it comes to that (forceDig cracks the plug cells) instead
+        // of error-looping the same failed recraft on every step (the y=17
+        // pickless softlock)
+        try {
+          if ((bot.blockAt(bot.entity.position.floored())?.skyLight ?? 15) < 4) {
+            const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+            if (!(up?.rise > 1)) await stairwayUp(bot, mcData, 30, log).catch(() => {});
+          }
+        } catch {
+          /* skyLight read failed — fall through */
+        }
+        // a table laid for the failed remake still comes home before the climb
+        // run 170433: shed junk so the reclaim's drop lands in a free slot
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
+        return {
+          ok: true,
+          phase: "iron",
+          message: `pick remake needs ${pickShort || "wood"} (${st.ok ? t.message : st.message}) — climbing for logs`,
+        };
+      }
+      // falling through pickless is safe: the mine branch below gates on
+      // raw<1, the smelt on raw>0 and the crafts on ingots>=need — whichever
+      // made ironWoodFreeProgress true is the one that runs
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
+    }
+    await clearInventoryPressure(bot, mcData, log);
     await pullTable(bot, mcData);
   }
   {
     const picks = bot.inventory.items().filter((i) => i.name === "stone_pickaxe" || i.name === "iron_pickaxe");
     const worn = picks.length > 0 && picks.every((i) => (i.durabilityUsed ?? 0) > 90);
-    if (worn && countItem(bot, "cobblestone") >= 3 && countItem(bot, "stick") >= 2) {
-      const spare = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch(() => null);
+    // underground a spare pick may not eat the last 4 sticks — those are
+    // the iron pick's (2) plus sword/spare margin, not a second stone one's
+    if (worn && countItem(bot, "cobblestone") >= 3 && countItem(bot, "stick") >= (underground(bot) ? 6 : 2) && countItem(bot, "stone_pickaxe") < 2) {
+      const spare = await ensureToolCraft(bot, mcData, "stone_pickaxe", 2).catch(() => null);
       if (spare?.ok) log?.("[iron] spare stone pick before the worn one breaks");
     }
   }
 
-  const ingots = countItem(bot, "iron_ingot");
+  // The furnace must ride in the bag — a checkpoint saved with the furnace
+  // still deployed at the smelt site restores a bot that can never smelt
+  // (175639: cobble x107, furnace 0). Recraft on the spot from the cobble
+  // bank whenever no placed furnace is in reach either.
+  await ensureFurnaceItem(bot, mcData, log, "iron");
+
   const raw = countItem(bot, "raw_iron") + countItem(bot, "iron_ore") + countItem(bot, "deepslate_iron_ore");
 
-  // Smelt in batches, not a hold-out for a full kit: the old `raw < 8` gate
-  // meant the phase kept mining until EIGHT raw iron sat in the pack at once —
-  // on a death-heavy seed the stash trims iron to 4 and resets empty anyway,
-  // so the smelt branch below never once ran across the whole marathon and no
-  // iron tool was ever made. ≥4 raw covers shield(1)+pick(3) — the unlock that
-  // opens diamond. ingots<3 keeps it mining only until it can afford the pick,
-  // never for an extra ingot it already holds.
-  if (ingots < 3 && raw < 4) {
+  // Mine only while the next craft is short and nothing is waiting to smelt.
+  // One raw iron is enough to start: the first ingot is the shield.
+  const ironPlan = ironCraftPlan(ironItemMap(bot));
+  // run 211011: raw iron in the bag with an IMPOSSIBLE smelt must not lock
+  // the whole mine block out — a sealed pocket with no furnace kit / no
+  // fuel looped "could not place one" → "need ingots" forever while coal
+  // and wood sat a staircase away. smeltPossible false re-enters the mine
+  // block: snagCoal/strip find fuel, the wood-starve gate gets its climb.
+  const smeltKit =
+    countItem(bot, "furnace") > 0 ||
+    !!bot.findBlock?.({ matching: (b) => b?.name === "furnace", maxDistance: 12 }) ||
+    (countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8 &&
+      (countItem(bot, "crafting_table") > 0 ||
+        !!bot.findBlock?.({ matching: (b) => b?.name === "crafting_table", maxDistance: 10 }) ||
+        // a station lost in transit still recrafts — the bag's own logs /
+        // 4 planks make a table as a 2x2 (ensureTable does it on the spot)
+        countItem(bot, CRAFTABLE_LOG) >= 1 ||
+        countItem(bot, (i) => i.name.includes("planks")) >= 4));
+  const smeltPossible = smeltKit && !!ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+  if (ironPlan.next !== "done" && ironPlan.ingots < ironPlan.need && (raw < 1 || !smeltPossible)) {
     // exposed-ore edge: a remembered ore block sitting at surface height is
     // free iron on a cliff face (mountain/stony seeds expose veins at y>50) —
     // walk to it and let the tight-collect mine it, instead of descending
     // blind into barren stone. Sites that stay out of reach get marked tried
     // so one unreachable cliff doesn't loop the whole phase.
-    const surfY = Math.floor(bot.entity.position.y);
+    const ep = bot.entity?.position;
+    const surfY = ep ? Math.floor(ep.y) : 0;
+    // SPLIT_2-complete on dry land digs where it stands: the food bank,
+    // stone pick, furnace/table and descent wood are the whole pre-mine
+    // shopping list, so no distant ore-site routing, log trek or "better
+    // spot" search may run — that wander is how the 27:35 run covered ~250
+    // blocks instead of the shaft and met the second night in the open.
+    const feetHere = ep ? ep.floored() : null;
+    const onDryLand = (() => {
+      if (!feetHere || feetHere.y < 60) return false;
+      const inF = bot.blockAt(feetHere);
+      const headF = bot.blockAt(feetHere.offset(0, 1, 0));
+      if (/water|bubble_column|kelp|seagrass/.test(`${inF?.name || ""} ${headF?.name || ""}`)) return false;
+      const fz = state?.floodZone;
+      if (fz && floodZoneHit(fz, feetHere.x, feetHere.z, feetHere.y)) return false;
+      return true;
+    })();
+    const kitComplete = !!(
+      onDryLand &&
+      mineKitReady(bot) &&
+      descentReady(bot.health, foodNutrition(bot.inventory.items()))
+    );
     if (surfY > 16) {
       const os = state ? nearestSite(bot, state, "ore", 56) : null;
       const oreTried = state && (state.oreTried = state.oreTried || new Set());
       if (os && os.y >= 50 && oreTried && !oreTried.has(`${os.x},${os.z}`)) {
-        let d = Math.hypot(os.x - bot.entity.position.x, os.z - bot.entity.position.z);
-        if (d > 12) {
+        let d = Math.hypot(os.x - ep.x, os.z - ep.z);
+        // kit-complete: an ore site beyond ~10 blocks is a trek — skip the
+        // walk; a site already adjacent still mines in place below
+        if (d > 12 && !kitComplete) {
           const d0 = d;
           await executeAction(
             bot,
             { type: "goto", x: os.x, y: os.y, z: os.z, range: 4, timeoutMs: 18000 },
             mcData
           ).catch(() => {});
-          d = Math.hypot(os.x - bot.entity.position.x, os.z - bot.entity.position.z);
+          const ep2 = bot.entity?.position;
+          if (!ep2) return { ok: false, phase: "iron", message: "position lost mid-goto (reconnect)" };
+          d = Math.hypot(os.x - ep2.x, os.z - ep2.z);
           if (d >= d0 - 2) {
             oreTried.add(`${os.x},${os.z}`);
             d = 1e9;
@@ -8644,7 +16462,9 @@ async function phaseIron(bot, mcData, state, log) {
           // returned "mining" without ever digging, so the step looped forever)
           const oreBlk = bot.findBlock({
             matching: (b) => b != null && /^(iron_ore|deepslate_iron_ore)$/.test(b.name),
-            maxDistance: 22,
+            // kit-complete keeps even this grab inside the ~10-block rule —
+            // the shaft starts where the bot stands, not a scan away
+            maxDistance: kitComplete ? 10 : 22,
           });
           if (!oreBlk) {
             oreTried.add(`${os.x},${os.z}`);
@@ -8670,19 +16490,23 @@ async function phaseIron(bot, mcData, state, log) {
         const fed = await ensureFed(bot, mcData, log, state);
         if (fed.ate) return { ok: true, phase: "iron", message: "pre-descend food" };
       }
-      // never descend on an empty pack either: the meter refills above ground
-      // but the ~10min strip mine drains it with nothing edible below — bank
-      // ~32 meals while prey/village hay still render, or the mine ends in the
-      // starving-staircase loop at 0.5hp. Cooked meat stretches each unit
-      // ~2.5x — stockFood fires the furnace once the hunt has a batch.
-      const foodStock = stockFoodCount(bot);
+      // A descent-ready bot belongs underground — the skylight recovery is
+      // only for an UNREADY bot that fell into a hole and needs the surface
+      // for food/wood. Running it unconditionally pulled a stocked bot back
+      // out after every staircase step (descend→climb→descend ±7m → STALL,
+      // run 073010).
+      const ready = descentReady(bot.health, foodNutrition(bot.inventory.items()));
       const sky = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.skyLight ?? 0;
       // y>16 is not the surface: a flooded cave at y=26 was treated as one.
       // y>=63 under leaves still reports a dark head block, and the climb
       // then no-ops forever ("climb for sky y=79" x30).
-      if (sky < 8 && y < 63 && (state._skyFails || 0) < 2) {
+      if (!ready && sky < 8 && y < 63 && (state._skyFails || 0) < 2) {
         const y0 = bot.entity.position.y;
-        await stairwayUp(bot, mcData, 12, log).catch(() => {});
+        // enclosed by definition (sky<8): shaftUp digs the ceiling then
+        // pillars — stairwayUp rotated 4 dirs and burned its 35s budget
+        // against walls it could not climb
+        const sh = await shaftUp(bot, mcData, 24, log).catch(() => null);
+        if (!sh?.ok) await stairwayUp(bot, mcData, 8, log).catch(() => {});
         const y1 = bot.entity?.position.y ?? y0;
         if (y1 > y0 + 1) {
           state._skyFails = 0;
@@ -8692,60 +16516,41 @@ async function phaseIron(bot, mcData, state, log) {
         state._skyFails = (state._skyFails || 0) + 1;
         log?.(`[iron] sky climb stalled at y=${Math.floor(y1)} (${state._skyFails})`);
       }
-      // Half a heart plus a 32-meal hunt is the 100s crash: ensureFed already
-      // chased a chicken, then stockFood chased another, and findBlock(72)
-      // blocked the watchdog. While starving, only walk. The bank waits.
-      const starvingNow = (bot.food ?? 20) <= 4 || (bot.health ?? 20) <= 6;
-      if (starvingNow && foodStock < 8) {
-        // Do not open the staircase at half a heart. Walk one bearing so the
-        // next eat-first can see a chicken that wasn't loaded yet.
-        const stalls = state ? (state.stockStall = (state.stockStall || 0) + 1) : 1;
-        if (stalls <= 4) {
-          const pp = bot.entity.position.floored();
-          const brg = [[24, 0], [-24, 0], [0, 24], [0, -24]][(stalls - 1) % 4];
-          await executeAction(
-            bot,
-            { type: "goto", x: pp.x + brg[0], y: pp.y, z: pp.z + brg[1], range: 6, timeoutMs: 12000 },
-            mcData
-          ).catch(() => {});
-        }
-        return { ok: true, phase: "iron", message: `pre-descend roam food=${bot.food}` };
-      }
-      if (foodStock < 32 && !starvingNow) {
-        const sf = await stockFood(bot, mcData, state, log, 32);
-        if (sf.stocked > foodStock) {
-          if (state) state.stockStall = 0;
-          return { ok: true, phase: "iron", message: `pre-descend food stock (${sf.stocked})` };
-        }
-        // zero gain this round — the surface around here is empty, but the
-        // 32-kit is required before the trip down (a starving strip mine is
-        // how the last runs died). Roam a fresh bearing and hunt again next
-        // step instead of falling through to the descent; after several
-        // dead rounds the biome is genuinely empty and it goes down with
-        // what it has rather than freeze here forever.
-        const stalls = state ? (state.stockStall = (state.stockStall || 0) + 1) : 1;
-        if (stalls < 3) {
-          const pp = bot.entity.position.floored();
-          const brg = [
-            [40, 0],
-            [-40, 0],
-            [0, 40],
-            [0, -40],
-            [28, 28],
-          ][stalls % 5];
-          await executeAction(
-            bot,
-            { type: "goto", x: pp.x + brg[0], y: pp.y, z: pp.z + brg[1], range: 4, timeoutMs: 20000 },
-            mcData
-          ).catch(() => {});
-          return { ok: true, phase: "iron", message: `pre-descend food hunt (${sf.stocked}/32)` };
-        }
+      // Stone pick is not a permit to dig. HP under 16 or fewer than 16
+      // hunger points in the bag stays on the surface: heal, cook, hunt,
+      // then walk 150–250 blocks into fresh chunks.
+      if (!ready) {
+        return await holdSurfaceForMine(bot, mcData, state, log);
       }
       // never descend wood-poor: at y≤16 there are no trees — sticks for iron
-      // tools and table/table-fuel must come down with us
+      // tools and table/table-fuel must come down with us. The stock counts
+      // CRAFTING value (logs*4 + planks*2 + sticks), not item count, and a
+      // stocked torch bag skips the chop entirely — run 195343 held
+      // log x4 + stick x4 + torch x16 and still burned 4min on "pre-descend
+      // wood" until STALL.
       const woodStock =
-        countItem(bot, CRAFTABLE_LOG) + countItem(bot, (i) => i.name.endsWith("_planks"));
-      if (woodStock < 8) {
+        countItem(bot, CRAFTABLE_LOG) * 4 +
+        countItem(bot, (i) => i.name.endsWith("_planks")) * 2 +
+        countItem(bot, "stick");
+      // MINE_WOOD_RESERVE: the descent carries the whole rebuild kit — the
+      // table itself plus either 6 logs or an already-split 16 planks + 8
+      // sticks (table 4 + picks + torch sticks). A torch stock does NOT
+      // rebuild a station: runs 111101/111652/113658 dropped with
+      // log/plank/stick/table all 0 and soft-locked on "wood prereq: climb
+      // blocked underground" under y=16.
+      const woodReady =
+        countItem(bot, "crafting_table") >= 1 &&
+        (countItem(bot, CRAFTABLE_LOG) >= 6 ||
+          (countItem(bot, (i) => i.name.endsWith("_planks")) >= 16 && countItem(bot, "stick") >= 8));
+      // No descend-escape here: "whatever wood" after N dead gathers is the
+      // zero-wood descent that soft-locked 111101/111652/113658 at y<=16.
+      // The fail counter only rotates trek headings below — a truly
+      // woodless region stalls at the surface (a seed loss); it never digs
+      // the mine it could never climb out of.
+      if (woodReady || kitComplete) state._woodNavFails = 0;
+      // a finished kit never treks for one more log — the relaxed floor
+      // (>=4 logs equiv) is the descent's own and the shaft opens here
+      if (!woodReady && !kitComplete) {
         // underground there are no logs — every gather path below resolves
         // ok:true while reaching nothing, and that loop ran to a hard-trap
         // kill at 496,43,-76. Climb to skylight first; next pass gathers.
@@ -8765,15 +16570,48 @@ async function phaseIron(bot, mcData, state, log) {
           ).catch(() => {});
           return { ok: true, phase: "iron", message: "shifting for a clear column" };
         }
+        // wood in the bag but no station: a stray table a few steps back
+        // reclaims free, and 4 planks rebuild one as a 2x2 — cheaper than
+        // another chop, and the gate wants the table IN THE BAG anyway
+        if (countItem(bot, "crafting_table") < 1) {
+          await clearInventoryPressure(bot, mcData, log);
+          await pullTable(bot, mcData).catch(() => {});
+          if (countItem(bot, "crafting_table") < 1) {
+            await ensurePlanks(bot, mcData, 4).catch(() => {});
+            await ensureCraft(bot, mcData, "crafting_table", 1).catch(() => {});
+          }
+        }
+        // the 16-plank+8-stick kit is only a 2x2 split away when the bag
+        // already holds the planks — cut sticks instead of another chop
+        if (
+          countItem(bot, "stick") < 8 &&
+          countItem(bot, (i) => i.name.endsWith("_planks")) >= 16 + 4 &&
+          countItem(bot, CRAFTABLE_LOG) < 6
+        ) {
+          await ensureSticks(bot, mcData, 8).catch(() => {});
+        }
+        const wood0 = countItem(bot, CRAFTABLE_LOG);
         const w = await punchNearbyLogs(bot, mcData, 10, state);
-        if (!w.ok) {
-          const t = bot.findBlock({ matching: (b) => b && WOOD_SRC.test(b.name), maxDistance: 48 });
+        if (w.ok && countItem(bot, CRAFTABLE_LOG) > wood0) {
+          state._woodNavFails = 0;
+        } else if (!w.ok) {
+          const pBefore = bot.entity.position.floored();
+          // trunks that already produced a goto-and-nothing get banned —
+          // the same visible-but-unreachable tree was re-picked every pass
+          const bad = (state._barrenTrunks = state._barrenTrunks || new Set());
+          const t = bot.findBlock({
+            matching: (b) => b?.position && WOOD_SRC.test(b.name) && !bad.has(`${b.position.x},${b.position.y},${b.position.z}`),
+            maxDistance: 48,
+          });
           if (t) {
             await executeAction(
               bot,
               { type: "goto", x: t.position.x, y: t.position.y, z: t.position.z, range: 6, timeoutMs: 15000 },
               mcData
             ).catch(() => {});
+            if (countItem(bot, CRAFTABLE_LOG) <= wood0) {
+              bad.add(`${t.position.x},${t.position.y},${t.position.z}`);
+            }
           } else {
             // no tree in reach — walk to a remembered log site instead of
             // no-oping here forever (the ok:true loop was the stuck=∞ bug)
@@ -8793,17 +16631,23 @@ async function phaseIron(bot, mcData, state, log) {
               // ~2s — the "pre-descend wood (N)" stuck loop. Track fails and
               // demote the site so the next iteration walks the next one;
               // after 3 failed sites, fall through to the forest trek below.
-              if (!moved && state) {
-                state.siteGotoFails = state.siteGotoFails || new Map();
+              if (state) {
                 const k = `${Math.round(site.x / 32)},${Math.round(site.z / 32)}`;
-                state.siteGotoFails.set(k, (state.siteGotoFails.get(k) || 0) + 1);
-                (state.deadLogCells = state.deadLogCells || {})[k] = true;
+                if (!moved) {
+                  state.siteGotoFails = state.siteGotoFails || new Map();
+                  state.siteGotoFails.set(k, (state.siteGotoFails.get(k) || 0) + 1);
+                  (state.deadLogCells = state.deadLogCells || {})[k] = true;
+                } else if (countItem(bot, CRAFTABLE_LOG) <= wood0) {
+                  // reached the site and found no trunk — it is drained,
+                  // not unreachable; demote it the same way
+                  (state.deadLogCells = state.deadLogCells || {})[k] = true;
+                }
               }
             } else {
               // no site and nothing in scan: trek out of the basin — the same
               // deforested-band problem the wood-phase trek solves
               const tr = bot.findBlock({
-                matching: (b) => b && WOOD_SRC.test(b.name || ""),
+                matching: (b) => b?.position && WOOD_SRC.test(b.name || "") && !bad.has(`${b.position.x},${b.position.y},${b.position.z}`),
                 maxDistance: 96,
               });
               const pp2 = bot.entity.position.floored();
@@ -8813,17 +16657,37 @@ async function phaseIron(bot, mcData, state, log) {
                   { type: "goto", x: tr.position.x, y: tr.position.y, z: tr.position.z, range: 6, timeoutMs: 45000 },
                   mcData
                 ).catch(() => null);
+                if (countItem(bot, CRAFTABLE_LOG) <= wood0) {
+                  bad.add(`${tr.position.x},${tr.position.y},${tr.position.z}`);
+                }
               } else {
-                const tdir = pickDryDir(bot, [[180, 0], [-180, 0], [0, 180], [0, -180], [128, 128], [-128, -128]]);
+                // rotate the escape heading on each failure — the same dry
+                // vector that just failed must not be picked again (195343)
+                const rot = (state._woodNavFails || 0) % 6;
+                const cand = [[180, 0], [-180, 0], [0, 180], [0, -180], [128, 128], [-128, -128]];
+                const tdir = pickDryDir(bot, cand.slice(rot).concat(cand.slice(0, rot)));
                 await executeAction(
                   bot,
                   { type: "goto", x: pp2.x + tdir[0], y: pp2.y, z: pp2.z + tdir[1], range: 6, timeoutMs: 45000 },
                   mcData
                 ).catch(() => null);
               }
+              const ppAfter = bot.entity.position.floored();
+              if (countItem(bot, CRAFTABLE_LOG) <= wood0 || Math.hypot(ppAfter.x - pBefore.x, ppAfter.z - pBefore.z) < 6) state._woodNavFails = (state._woodNavFails || 0) + 1;
+              else state._woodNavFails = 0;
               return { ok: true, phase: "iron", message: `trek for wood (stock=${woodStock})` };
             }
           }
+          const ppAfter = bot.entity.position.floored();
+          // a search leg that ends with no new log failed — rotate the next
+          // heading ~90° instead of re-walking the same vector (195343)
+          if (countItem(bot, CRAFTABLE_LOG) <= wood0 || Math.hypot(ppAfter.x - pBefore.x, ppAfter.z - pBefore.z) < 6) state._woodNavFails = (state._woodNavFails || 0) + 1;
+          else state._woodNavFails = 0;
+        } else {
+          // an ok leg that gained no log (trek hop / pocket climb) is still
+          // one failed search — count it so the next pass turns 90° instead
+          // of spinning the same step until STALL_DETECTED (195343)
+          state._woodNavFails = (state._woodNavFails || 0) + 1;
         }
         return { ok: true, phase: "iron", message: `pre-descend wood (${woodStock})` };
       }
@@ -8833,22 +16697,29 @@ async function phaseIron(bot, mcData, state, log) {
       const surfaceOre = bot.findBlock({
         matching: (b) => {
           if (!b) return false;
-          const blk = b.position ? b : bot.blockAt(b);
-          return blk && /iron_ore/.test(blk.name) && isExposedFace(bot, blk.position);
+          const bp = b.position ?? (b.x != null ? b : null);
+          if (!bp) return false;
+          const blk = b.position ? b : bot.blockAt(bp);
+          return blk && /iron_ore/.test(blk.name) && isExposedFace(bot, bp);
         },
-        maxDistance: 24,
+        // kit-complete: only grab iron already beside the shaft mouth —
+        // a 24m walk is the relocation the express descent exists to kill
+        maxDistance: kitComplete ? 10 : 24,
       });
       if (surfaceOre) {
         const got = await executeAction(
           bot,
-          { type: "collect", block: "iron_ore", count: 6, maxDistance: 24, timeoutMs: 25000 },
+          { type: "collect", block: "iron_ore", count: 6, maxDistance: kitComplete ? 12 : 24, timeoutMs: 25000 },
           mcData
         );
         if (got.ok) return { ok: true, phase: "iron", message: `surface iron @y=${y}` };
       }
       if (state.floodZone) {
         const p = bot.entity.position.floored();
-        if (Math.hypot(p.x - state.floodZone.x, p.z - state.floodZone.z) < state.floodZone.r) {
+        // strictly 3D — a basin marked at surface depth doesn't bar the
+        // mine levels under it, and a flooded-cave mark doesn't bar the
+        // ground above (run 074734: stope goals vetoed by a y≈62 pond)
+        if (floodZoneHit(state.floodZone, p.x, p.z, p.y)) {
           // don't dig a staircase in a drowned basin — every column probed
           // here flooded. March to the zone edge first
           const dirs = [
@@ -8857,20 +16728,55 @@ async function phaseIron(bot, mcData, state, log) {
             [0, 80],
             [0, -80],
           ];
-          const away = dirs
+          const rank = dirs
             .map(([dx, dz]) => [
               dx,
               dz,
               Math.hypot(p.x + dx - state.floodZone.x, p.z + dz - state.floodZone.z),
             ])
-            .sort((a, b) => b[2] - a[2])[0];
+            .sort((a, b) => b[2] - a[2]);
+          // a wedged exit kept picking the same unreachable "best" heading —
+          // the goto fails silently and the position never moves (run
+          // 052920 froze ~4min at one cell). Track no-progress ticks: each
+          // one rotates to the next-ranked heading; after two full cycles
+          // the basin is unwalkable, so drop the zone and let stairDown
+          // re-probe (it re-marks on the next fluid strike anyway).
+          const fx = state._floodExit || (state._floodExit = { x: p.x, z: p.z, n: 0, k: 0 });
+          if (Math.hypot(p.x - fx.x, p.z - fx.z) < 4) {
+            fx.n += 1;
+            fx.k += 1;
+          } else {
+            fx.x = p.x;
+            fx.z = p.z;
+            fx.n = 0;
+          }
+          if (fx.n >= 8) {
+            state.floodZone = null;
+            bot._floodZone = null;
+            state._floodExit = null;
+            return { ok: true, phase: "iron", message: "flood basin exit abandoned — re-probe" };
+          }
+          const away = rank[fx.k % rank.length];
           await executeAction(
             bot,
             { type: "goto", x: p.x + away[0], y: p.y, z: p.z + away[1], range: 4, timeoutMs: 15000 },
             mcData
           ).catch(() => {});
-          return { ok: true, phase: "iron", message: "exiting flood basin" };
+          return { ok: true, phase: "iron", message: `exiting flood basin${fx.n ? ` (try ${fx.k % rank.length})` : ""}` };
         }
+      }
+      if (!descentReady(bot.health, foodNutrition(bot.inventory.items()))) {
+        return await holdSurfaceForMine(bot, mcData, state, log);
+      }
+      // the mold's water rides down in the bag — an empty bucket below
+      // y=-33 scoops nothing, so fill it while the surface is in reach
+      if (await fillWaterBucket(bot, mcData, state, log).catch(() => false)) {
+        return { ok: true, phase: "iron", message: "filled water bucket" };
+      }
+      if (kitComplete && Date.now() - (state?._kitMineLogAt || 0) > 60000) {
+        if (state) state._kitMineLogAt = Date.now();
+        const kf = bot.entity.position.floored();
+        log?.(`[iron] split-2 kit aboard — shaft opens here @${kf.x},${kf.y},${kf.z} (no trek)`);
       }
       const d = await stairDown(bot, mcData, 8, log);
       if (d.digs > 0) state.mobRelocates = 0;
@@ -8878,18 +16784,28 @@ async function phaseIron(bot, mcData, state, log) {
         // staircase drowned in a water/lava region even with digs>0 — count it
         // as a fluid strike so relocation escalates 14m → 48m. The iron death
         // at (-205,60,-147) was digs>0 'progress' through a swamp until a
-        // drowned arrived
+        // drowned arrived. Mark the basin on the first strike: a 14m hop
+        // inside the lake just starts the stair again.
         state.fluidStrikes = (state.fluidStrikes || 0) + 1;
-        const hop = state.fluidStrikes >= 3 ? 48 : 14;
+        const hop = state.fluidStrikes >= 2 ? 48 : 14;
         const p = bot.entity.position.floored();
+        state.floodZone = {
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          r: Math.max(64, state.floodZone?.r || 0),
+        };
+        bot._floodZone = state.floodZone;
+        // 145455: at descent depth the flooded basin has no shore — the
+        // wall pocket is the exit, then the relocation below still hops
+        await shoreOrPocket(bot, mcData, log, 15000, state);
         let dirs = [[hop, 0], [-hop, 0], [0, hop], [0, -hop]];
         // keep relocates out of a marked flood basin — it drowns every
-        // column probed into it
+        // column probed into it. 3D band: a basin at another depth doesn't
+        // constrain this level's headings at all
         if (state.floodZone) {
           const out = dirs.filter(
-            ([dx, dz]) =>
-              Math.hypot(p.x + dx - state.floodZone.x, p.z + dz - state.floodZone.z) >=
-              state.floodZone.r
+            ([dx, dz]) => !floodZoneHit(state.floodZone, p.x + dx, p.z + dz, p.y)
           );
           if (out.length) dirs = out;
         }
@@ -8957,22 +16873,6 @@ async function phaseIron(bot, mcData, state, log) {
             // (digStaircaseDown) just descends into the cluster.
             state.mobDoorBlocks = 0;
             const p = bot.entity.position;
-            state.mobRelocates = (state.mobRelocates || 0) + 1;
-            if (state.mobRelocates >= 3) {
-              // every 20m hop lands back inside the same mob field — the whole
-              // cave system is a spawn factory. Bail straight up to daylight
-              // and let a fresh descent site start somewhere disconnected;
-              // shaftUp now tunnels out from under water/gravel caps.
-              state.mobRelocates = 0;
-              const sh = await shaftUp(bot, mcData, 64, log);
-              if (sh.ok || bot.entity.position.y > p.y + 20) {
-                return {
-                  ok: true,
-                  phase: "iron",
-                  message: `descend mob-field — bailed to surface @y=${Math.floor(bot.entity.position.y)}`,
-                };
-              }
-            }
             const mobList = Object.values(bot.entities || {}).filter(
               (e) =>
                 e?.position &&
@@ -8990,6 +16890,62 @@ async function phaseIron(bot, mcData, state, log) {
               const vz = p.z - cz;
               const [wx, wz] =
                 Math.abs(vx) >= Math.abs(vz) ? [Math.sign(vx) || 1, 0] : [0, Math.sign(vz) || 1];
+              // underground a 20m surface-style goto has no path through solid
+              // rock (the no-path door-blocked loop at y=38). Strip-mine a
+              // lateral drift along the escape axis instead: stripMine seals
+              // toward the mob side, fights through exposed cells, and every
+              // mined block is real displacement toward a fresh stair site.
+              // run 183438: iron depth only — a lateral strip at y=28-38 is
+              // minutes of barren stone (the 902s loop). Mid-descent escapes
+              // take the open-cave hop / shaftUp bail below and keep digging
+              // the staircase at the new site instead.
+              if (p.y <= 18) {
+                act("phaseIron");
+                const sm = await stripMine(bot, mcData, 16, log, [wx, wz], state).catch(() => null);
+                if (sm?.mined > 0) {
+                  state.mobRelocates = 0;
+                  return {
+                    ok: true,
+                    phase: "iron",
+                    message: `descend mobbed — strip-relocated ${sm.mined} @y=${Math.floor(bot.entity.position.y)}`,
+                  };
+                }
+                // the strip walled off too — every escape axis lands back
+                // inside the same mob field (the cave system is a spawn
+                // factory). Count failed underground escapes; on the third
+                // bail straight up to daylight and start a fresh shaft
+                // somewhere disconnected (shaftUp tunnels out from under
+                // water/gravel caps).
+                state.mobRelocates = (state.mobRelocates || 0) + 1;
+                if (state.mobRelocates >= 3) {
+                  state.mobRelocates = 0;
+                  const sh = await shaftUp(bot, mcData, 64, log);
+                  if (sh.ok || bot.entity.position.y > p.y + 20) {
+                    return {
+                      ok: true,
+                      phase: "iron",
+                      message: `descend mob-field — bailed to surface @y=${Math.floor(bot.entity.position.y)}`,
+                    };
+                  }
+                }
+              } else {
+                // above iron depth (run 183438): relocates keep counting
+                // attempts — a goto through open terrain/cave does relocate,
+                // so three hops into the same field still mean "leave the
+                // region"
+                state.mobRelocates = (state.mobRelocates || 0) + 1;
+                if (state.mobRelocates >= 3) {
+                  state.mobRelocates = 0;
+                  const sh = await shaftUp(bot, mcData, 64, log);
+                  if (sh.ok || bot.entity.position.y > p.y + 20) {
+                    return {
+                      ok: true,
+                      phase: "iron",
+                      message: `descend mob-field — bailed to surface @y=${Math.floor(bot.entity.position.y)}`,
+                    };
+                  }
+                }
+              }
               await executeAction(
                 bot,
                 { type: "goto", x: p.x + wx * 20, y: p.y, z: p.z + wz * 20, range: 3, timeoutMs: 15000 },
@@ -9031,10 +16987,28 @@ async function phaseIron(bot, mcData, state, log) {
       if (danger) return { ok: true, phase: "iron", message: `descend pause (mob @${y})` };
       return { ok: true, phase: "iron", message: `descend y=${y}` };
     }
+    // Underground with no meal left, or at 10 hearts or below, is how the
+    // shaft deaths start. Seal the mob's side and climb. The surface gate
+    // takes the next step.
+    if ((bot.health ?? 20) <= 10 || (bot.food ?? 20) <= 0 || foodNutrition(bot.inventory.items()) === 0) {
+      const foe = findHostile(bot, 8);
+      if (foe) await sealCellToward(bot, mcData, foe.position).catch(() => {});
+      await shaftUp(bot, mcData, 64, log).catch(() => {});
+      log?.(`[iron] abort mine hp=${Math.round(bot.health ?? 0)} food=${bot.food} nut=${foodNutrition(bot.inventory.items())}`);
+      return {
+        ok: true,
+        phase: "iron",
+        message: `abort mine hp=${Math.round(bot.health ?? 0)} food=${bot.food}`,
+      };
+    }
     // wood-starved underground: sticks/table-fuel need planks — climb back up
-    // the staircase we dug (pathfinder walks it like a corridor) to re-gear
+    // the staircase we dug (pathfinder walks it like a corridor) to re-gear.
+    // Same crafting-value stock as the surface gate: one log (4) or a few
+    // sticks already cover the recrafts — climbing out over it wasted steps
     const woodStock =
-      countItem(bot, CRAFTABLE_LOG) + countItem(bot, (i) => i.name.endsWith("_planks"));
+      countItem(bot, CRAFTABLE_LOG) * 4 +
+      countItem(bot, (i) => i.name.endsWith("_planks")) * 2 +
+      countItem(bot, "stick");
     if (woodStock < 4) {
       const p0 = bot.entity.position.floored();
       const up = await executeAction(
@@ -9062,8 +17036,24 @@ async function phaseIron(bot, mcData, state, log) {
     let gained = countItem(bot, "raw_iron") + countItem(bot, "iron_ore") + countItem(bot, "deepslate_iron_ore") - before;
     if (!close.ok || gained <= 0) {
       // strip-mine: tunnel through stone at depth, ore shows in the walls —
-      // no open-cave exposure
-      const { mined, oreHits } = await stripMine(bot, mcData, 22, log);
+      // no open-cave exposure. One persistent drift axis across calls gives
+      // the long linear tunnel (the 10x10 short-strip cross was the STALL);
+      // stripMine turns 90° on water/lava/gravel itself, and the axis only
+      // changes after a dry stretch triggers the relocation below
+      if (state && !state._stripDir) {
+        const dirs4 = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        state._stripDir = dirs4[(Math.random() * 4) | 0];
+      }
+      // run 183438: strip-mining is an iron-depth (y<=16) tool — if any path
+      // reaches here above y=18 the only legal dig is the staircase down,
+      // never a lateral tunnel through barren high stone
+      if (bot.entity.position.y > 18) {
+        await stairDown(bot, mcData, 8, log).catch(() => {});
+        return { ok: true, phase: "iron", message: `descend y=${Math.floor(bot.entity.position.y)}` };
+      }
+      const { mined, oreHits } = await stripMine(bot, mcData, 30, log, state?._stripDir || null, state);
+      // a progressed strip re-arms the smelt retry at the fresh position
+      if (mined > 0 && state) state._smeltPlaceFails = 0;
       gained = countItem(bot, "raw_iron") + countItem(bot, "iron_ore") + countItem(bot, "deepslate_iron_ore") - before;
       // a dry stretch keeps tunneling through plain stone forever — after 4
       // oreless strips shift ~24m sideways into a fresh vein field; iron is
@@ -9094,179 +17084,441 @@ async function phaseIron(bot, mcData, state, log) {
     return { ok: gained > 0 || close.ok, phase: "iron", message: `mine iron (+${gained})`, milestone: gained > 0 ? "IRON_ORE" : undefined };
   }
 
-  // Craft/place furnace before smelt
-  if (ingots < 8 && raw > 0) {
-    await ensureTable(bot, mcData);
-    if (countItem(bot, "furnace") < 1 && !bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 })) {
-      if (countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
-        await ensureCraft(bot, mcData, "furnace", 1);
-      }
+  // Craft/place furnace before smelt — one lifecycle: place (carving a wall
+  // niche in the 1-wide tunnel), batch, guaranteed reclaim. A furnace left
+  // standing in the mine is how runs ended with furnace=0 (190058: "smelt:
+  // no furnace nearby" while carrying furnace x1; 200410/011159 wrote it off).
+  // (no _smeltPlaceFails gate here — state persists across restarts, so a
+  // hard cutoff deadlocked into "need ingots" while raw iron sat in the
+  // bag; the equip-race fix in actions.js is what actually un-wedges it)
+  if (raw > 0 && ironPlan.next !== "done" && ironPlan.ingots < ironPlan.need) {
+    // the batch's ingots need open slots — shed junk before station work
+    await clearInventoryPressure(bot, mcData, log, 10);
+    await ensureTable(bot, mcData).catch(() => {});
+    let standing = null;
+    // a standing furnace that already failed a batch keeps winning findBlock
+    // even when sealed behind rock — mark it once so the next pass places
+    // our own instead of looping "no furnace reachable" forever
+    const badFurnaces = state && (state._badFurnaces = state._badFurnaces || new Set());
+    try {
+      standing = bot.findBlock({
+        matching: (b) =>
+          b?.name === "furnace" &&
+          !(badFurnaces && badFurnaces.has(`${b.position.x},${b.position.y},${b.position.z}`)),
+        maxDistance: 12,
+      });
+    } catch {
+      /* scan failed */
     }
-    if (!bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 }) && countItem(bot, "furnace") > 0) {
-      // place on solid support like table
-      const feet = bot.entity.position.floored();
-      const under = bot.blockAt(feet.offset(0, -1, 0));
-      if (under) {
-        const t = under.position.offset(1, 1, 0);
-        await executeAction(bot, { type: "place", item: "furnace", x: t.x, y: t.y, z: t.z, face: "top" }, mcData);
+    let furnacePos = null;
+    if (!standing) {
+      if (countItem(bot, "furnace") < 1 && countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
+        await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
       }
-      if (!bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 8 })) {
-        await executeAction(bot, { type: "place", item: "furnace" }, mcData);
+      if (countItem(bot, "furnace") > 0) {
+        furnacePos = await placeFurnaceNear(bot, mcData, log).catch(() => null);
       }
-      // in a 1-wide tunnel every adjacent cell is solid rock — carve a
-      // feet-level niche, then place the furnace into it
-      if (!bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 8 })) {
-        const feet2 = bot.entity.position.floored();
-        for (const [dx, dz] of [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ]) {
-          const cell = bot.blockAt(feet2.offset(dx, 0, dz));
-          const floor = bot.blockAt(feet2.offset(dx, -1, dz));
-          if (
-            cell &&
-            !["air", "cave_air", "void_air"].includes(cell.name) &&
-            diggableBlock(bot, cell) &&
-            floor &&
-            !["air", "cave_air", "void_air"].includes(floor.name)
-          ) {
-            await executeAction(bot, { type: "dig", x: cell.position.x, y: cell.position.y, z: cell.position.z }, mcData).catch(() => {});
-            const now = bot.blockAt(feet2.offset(dx, 0, dz));
-            if (now && ["air", "cave_air", "void_air"].includes(now.name)) {
-              await executeAction(
-                bot,
-                { type: "place", item: "furnace", x: now.position.x, y: now.position.y, z: now.position.z, face: "top" },
-                mcData
-              ).catch(() => {});
-              break;
-            }
-          }
-        }
+      if (!furnacePos) {
+        // no batch runs, but the table laid for the furnace craft still
+        // comes home — the smelt site never keeps a station
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
+        if (state) state._smeltPlaceFails = (state._smeltPlaceFails || 0) + 1;
+        return { ok: false, phase: "iron", message: "smelt: no furnace nearby and could not place one" };
       }
+      if (state) state._smeltPlaceFails = 0;
     }
 
-    // Fuel: pick the inventory stack with the most total burn energy and size
-    // the batch to what that ONE stack can smelt — smeltItems only inserts a
-    // single fuel stack, so a batch bigger than its capacity can never start.
-    // Logs convert to planks first (1 log -> 4 planks at the same 1.5 rate).
-    const capOf = (n) =>
-      /lava_bucket$/.test(n) ? 100
-      : /coal_block$/.test(n) ? 80
-      : /^(coal|charcoal)$/.test(n) ? 8
-      : /(_log|_wood|_planks)$/.test(n) ? 1.5
-      : /stick$/.test(n) ? 0.5
-      : 0;
-    const bestFuel = () =>
-      bot.inventory
-        .items()
-        .map((i) => ({ name: i.name, count: i.count, cap: capOf(i.name) }))
-        .filter((x) => x.cap > 0)
-        .sort((a, b) => b.cap * b.count - a.cap * a.count)[0] || null;
-    let bf = bestFuel();
-    if ((!bf || bf.cap * bf.count < 1) && countItem(bot, (i) => /(_log|_wood)$/.test(i.name)) > 0) {
-      await ensurePlanks(bot, mcData, 8);
-      bf = bestFuel();
-    }
-    if (!bf || bf.cap * bf.count < 1) {
-      const coal = bot.findBlock({ matching: (b) => /^(coal_ore|deepslate_coal_ore)$/.test(b?.name || ""), maxDistance: 40 });
-      if (coal) {
-        const dg = await executeAction(
-          bot,
-          { type: "dig", x: coal.position.x, y: coal.position.y, z: coal.position.z, timeoutMs: 15000 },
-          mcData
-        ).catch(() => ({ ok: false }));
-        return { ok: dg.ok, phase: "iron", message: `fuel run: coal ore ${dg.ok ? "dug" : "unreachable"}` };
+    // Fuel order is strict coal > charcoal > premium > planks > logs >
+    // sticks (ironFuelPick), and wood fuels keep back the craft reserve
+    // (ironWoodReserve): the shield's 6 planks and the pick/sword sticks
+    // are spent by pending crafts BEFORE the furnace gets any — a smelt
+    // through the reserve wedges the kit underground where no logs regrow.
+    // The batch is sized to what that ONE stack can smelt — smeltItems only
+    // inserts a single fuel stack, so a bigger batch can never start. The
+    // hard floor under that reserve is 6 planks + 6 sticks — the 111652
+    // wedge was the furnace eating the last wood at y=16 with the table
+    // still topside and nothing left to rebuild one.
+    const fuelReserve = fuelReserveFloor(ironWoodReserve(ironItemMap(bot)));
+    const pickFuel = () => ironFuelPick(bot.inventory.items(), fuelReserve);
+    let sm = { ok: false, message: "smelt aborted" };
+    try {
+      let bf = pickFuel();
+      // raw logs quadruple as planks (same 1.5 burn each): when wood is the
+      // best or only fuel, convert a few before burning a whole log at 1.5
+      if ((!bf || /(_log|_wood)$/.test(bf.name)) && countItem(bot, CRAFTABLE_LOG) > 0) {
+        await ensurePlanks(bot, mcData, 8);
+        bf = pickFuel() || bf;
       }
-      const went = await gotoLogSite(bot, mcData, state, bot.entity.position.floored());
-      if (went.ok) return { ok: true, phase: "iron", message: "fuel run: to log site" };
-      return { ok: false, phase: "iron", message: "no fuel for smelt and no coal/log site known" };
-    }
-    const fuel = bf.name;
-    const need = Math.min(8 - ingots, raw, 8, Math.max(1, Math.floor(bf.cap * bf.count)));
-    const sm = await executeAction(
-      bot,
-      { type: "smelt", input: "raw_iron", output: "iron_ingot", fuel, count: need },
-      mcData
-    );
-    if (!sm.ok) return { ok: false, phase: "iron", message: `smelt: ${sm.message}` };
-    if (countItem(bot, "iron_ingot") < 3) {
-      await executeAction(
+      if (!bf) {
+        // the fuel run walks away from the smelt site (coal dig ≤40m, a log
+        // site ≤400m) — pocket the table first or it never comes home
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
+        // findBlock sees ore through rock — a buried vein fails the dig's
+        // pathfinder over and over (the y=15 fuel-run loop). Blacklist each
+        // unreachable cell so the scan moves to a different vein, and fall
+        // through to the log-site trip once every nearby coal is dead.
+        state._badCoal = state._badCoal || new Set();
+        const coal = bot.findBlock({
+          matching: (b) =>
+            b?.position &&
+            /^(coal_ore|deepslate_coal_ore)$/.test(b.name || "") &&
+            !state._badCoal.has(orePosKey(b.position)),
+          maxDistance: 40,
+        });
+        if (coal) {
+          const dg = await executeAction(
+            bot,
+            { type: "dig", x: coal.position.x, y: coal.position.y, z: coal.position.z, timeoutMs: 15000 },
+            mcData
+          ).catch(() => ({ ok: false }));
+          if (!dg.ok) {
+            state._badCoal.add(orePosKey(coal.position));
+            // ore spawns in clusters — blacklist the whole vein around the
+            // failed cell or the next scan just digs the adjacent buried
+            // block of the same unreachable vein
+            for (const c of bot.findBlocks?.({
+              matching: (b) => b?.position && /^(coal_ore|deepslate_coal_ore)$/.test(b.name || ""),
+              maxDistance: 12,
+              count: 32,
+            }) || []) {
+              if (
+                Math.abs(c.x - coal.position.x) <= 8 &&
+                Math.abs(c.y - coal.position.y) <= 6 &&
+                Math.abs(c.z - coal.position.z) <= 8
+              ) {
+                state._badCoal.add(orePosKey(c));
+              }
+            }
+          }
+          return { ok: dg.ok, phase: "iron", message: `fuel run: coal ore ${dg.ok ? "dug" : "unreachable"}` };
+        }
+        const went = await gotoLogSite(bot, mcData, state, bot.entity.position.floored());
+        if (went) return { ok: true, phase: "iron", message: "fuel run: to log site" };
+        // underground out-of-fuel: no reachable coal, no walkable log site,
+        // and a resealed staircase the pathfinder can't climb. shaftUp digs
+        // straight through the plugs — surface wood restocks sticks, planks
+        // and furnace fuel in one trip, then the shaft still stands for the
+        // ride back down
+        if ((bot.entity?.position?.y ?? 99) < 56) {
+          const py = bot.entity.position.y;
+          let sh = null;
+          const upT = Date.now();
+          // partial rises count — a capped column each call still climbs the
+          // stair plugs a few cells at a time; keep going until real height,
+          // a true block (no net rise), or the step's time budget runs out
+          while (
+            bot.entity?.position &&
+            bot.entity.position.y < 58 &&
+            Date.now() - upT < 80000
+          ) {
+            const before = bot.entity.position.y;
+            sh = await shaftUp(bot, mcData, 48, log).catch(() => null);
+            if (bot.entity.position.y <= before && !sh?.ok) break;
+          }
+          if (bot.entity?.position && bot.entity.position.y > py + 8) {
+            return {
+              ok: true,
+              phase: "iron",
+              message: `fuel run: climbed for wood @y=${Math.floor(bot.entity.position.y)}`,
+            };
+          }
+          return {
+            ok: false,
+            phase: "iron",
+            message: `no fuel — shaftUp ${sh?.message || "no rise"}`,
+          };
+        }
+        return { ok: false, phase: "iron", message: "no fuel for smelt and no coal/log site known" };
+      }
+      const fuel = bf.name;
+      const input = countItem(bot, "raw_iron") > 0 ? "raw_iron" : countItem(bot, "iron_ore") > 0 ? "iron_ore" : "deepslate_iron_ore";
+      const have = countItem(bot, input);
+      // Size for the WHOLE remaining plan, not just the next craft's ask —
+      // ironPlan.need alone ran one ingot per furnace session and 092610
+      // ended with 25 raw + a coal bank unsmelted. The ceiling is what the
+      // picked fuel stack feeds (one coal = 8 smelts) AND what the 85s
+      // wait burns inside the 100s step watchdog — 8 items; a 12-ore
+      // batch dies mid-wait and orphans the furnace (190058).
+      let planLeft = 0;
+      {
+        const sim = { ...ironItemMap(bot) };
+        const gives = { shield: "shield", bucket: "bucket", pick: "iron_pickaxe", flint_and_steel: "flint_and_steel", sword: "iron_sword" };
+        for (let i = 0; i < 10; i++) {
+          const p = ironCraftPlan(sim);
+          if (p.next === "done") break;
+          planLeft += p.need;
+          sim[p.next === "armor" ? p.piece : gives[p.next]] = 1;
+        }
+      }
+      const need = Math.min(Math.max(1, planLeft - ironPlan.ingots), have, 8, Math.max(1, Math.floor(bf.cap * bf.count)));
+      // pin the batch to the block we manage — a nearer standing furnace
+      // would win the 32m name-search and the reclaim then dug the wrong
+      // cell. 85s cap keeps the wait inside the 100s step watchdog: a step
+      // cancelled mid-wait orphans the smelt and the reclaim below is then
+      // denied by the step guard — the furnace stays in the wall (190058).
+      const at = furnacePos || standing?.position;
+      sm = await executeAction(
         bot,
-        { type: "smelt", input: "iron_ore", output: "iron_ingot", fuel, count: Math.min(5, raw) },
+        {
+          type: "smelt", input, output: "iron_ingot", fuel, count: Math.max(1, need),
+          x: at?.x, y: at?.y, z: at?.z,
+          timeoutMs: Math.min(Math.max(1, need) * 11000 + 20000, 85000),
+        },
         mcData
       );
+    } finally {
+      // our placed furnace comes home on EVERY exit — the early fuel-run
+      // returns above used to skip this and leave it standing in the tunnel
+      // (the furnace=0 ending: 011159, 201439, 200410). The craft table laid
+      // at 11650 rides back to the bag the same way — the descent gate
+      // counts carried tables, not abandoned ones.
+      await clearInventoryPressure(bot, mcData, log);
+      if (furnacePos) await reclaimFurnace(bot, mcData, log, furnacePos);
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
     }
+    if (!sm.ok) {
+      // the batch ran against a found (not ours) furnace and failed — an
+      // unreachable standing furnace would win every later findBlock, so
+      // mark it and let the next pass place our own
+      if (standing && !furnacePos && badFurnaces) {
+        badFurnaces.add(`${standing.position.x},${standing.position.y},${standing.position.z}`);
+      }
+      return { ok: false, phase: "iron", message: `smelt: ${sm.message}` };
+    }
+    // a landed batch pays for the whole plan at one bench session before
+    // mining resumes — the furnace is already home (the finally above)
+    // and the chain brings the table back in its own finally
+    const chained = await ironCraftChain(bot, mcData, log).catch(() => []);
     return {
       ok: true,
       phase: "iron",
-      message: `smelt iron (ingots=${countItem(bot, "iron_ingot")})`,
-      milestone: countItem(bot, "iron_ingot") > ingots ? "IRON_SMELT" : undefined,
+      message: `smelt iron (ingots=${countItem(bot, "iron_ingot")}${chained.length ? `, ${chained.join("+")}` : ""})`,
+      milestone: chained.includes("iron_pickaxe") || chained.includes("iron_sword")
+        ? "IRON_GEAR"
+        : chained.includes("armor")
+          ? "IRON_ARMOR"
+          : chained.includes("bucket")
+            ? "IRON_BUCKET"
+            : chained.includes("shield")
+              ? "IRON_SHIELD"
+              : "IRON_SMELT",
     };
   }
 
-  // Shield FIRST — one ingot + planks is the single biggest survivability
-  // buy this run can make: raised, it zeroes every frontal arrow and melee
-  // swing, and nearly every killer mob on this run attacks from the front.
-  // The pickaxe can wait on the next ingots; the body can't wait on the
-  // shield — every ingot spent on tools before the shield is an exposure
-  // window where a skeleton or zombie ends the cycle.
-  if (ingots >= 1 && !hasAny(bot, ["shield"])) {
-    await ensureTable(bot, mcData);
-    if (countItem(bot, (i) => /_planks$/.test(i.name)) < 6) {
-      await ensurePlanks(bot, mcData, 6).catch(() => {});
-    }
-    const cr = await ensureCraft(bot, mcData, "shield", 1);
-    if (cr.ok) {
-      try {
-        const sh = bot.inventory.items().find((i) => i.name === "shield");
-        if (sh) await pt(bot.equip(sh, "off-hand"), 8000, "equip shield");
-      } catch {
-        /* off-hand lands next tick */
+  // Order is fixed: shield, bucket, iron pick, armor, the lighter, then the
+  // sword. The first ingot never becomes a pick.
+  const planNow = ironCraftPlan(ironItemMap(bot));
+  if (planNow.next === "shield") {
+    if (planNow.ingots < 1) return { ok: false, phase: "iron", message: "need 1 ingot for shield" };
+    installShieldRecipe(mcData, bot);
+    await ensureTable(bot, mcData).catch(() => {});
+    const samePlanks = () => {
+      const by = {};
+      for (const i of bot.inventory.items()) {
+        if (/_planks$/.test(i.name)) by[i.name] = (by[i.name] || 0) + i.count;
       }
-      return { ok: true, phase: "iron", message: "shield up" };
+      return Math.max(0, ...Object.values(by), 0);
+    };
+    if (samePlanks() < 6) {
+      // the shield wants 6 of ONE kind — a mixed bag (4 birch + 2 oak +
+      // oak_log) reads 6 total to ensurePlanks and never crafts. Convert
+      // whichever carried log tops up a single kind to six.
+      const by = {};
+      for (const i of bot.inventory.items()) if (/_planks$/.test(i.name)) by[i.name] = (by[i.name] || 0) + i.count;
+      const logs = bot.inventory.items().filter((i) => CRAFTABLE_LOG(i));
+      logs.sort((a, b) => (by[plankNameFromLog(b.name)] || 0) - (by[plankNameFromLog(a.name)] || 0));
+      for (const l of logs) {
+        const pn = plankNameFromLog(l.name);
+        const need = 6 - (by[pn] || 0);
+        if (need <= 0) break;
+        const sets = Math.min(Math.ceil(need / 4), l.count);
+        if (sets > 0) {
+          await ensureCraft(bot, mcData, pn, sets * 4).catch(() => {});
+          by[pn] = countItem(bot, (i) => i.name === pn);
+        }
+      }
+    }
+    if (samePlanks() < 6) {
+      await punchNearbyLogs(bot, mcData, 2, state).catch(() => {});
+      if (countItem(bot, (i) => CRAFTABLE_LOG(i)) > 0) await ensurePlanks(bot, mcData, 6).catch(() => {});
+      if (samePlanks() < 6) {
+        await clearInventoryPressure(bot, mcData, log);
+        await pullTable(bot, mcData).catch(() => {});
+        // planks truly out of reach — the chain's skip-mask still lets the
+        // bench pay the ingot crafts behind the shield (bucket/pick/sword)
+        const chained = await ironCraftChain(bot, mcData, log).catch(() => []);
+        if (chained?.length) {
+          return { ok: true, phase: "iron", message: `bench past shield: ${chained.join("+")}` };
+        }
+        return { ok: true, phase: "iron", message: `shield needs planks (${samePlanks()}/6)` };
+      }
+    }
+    const cr = await ensureCraft(bot, mcData, "shield", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    // the station comes home after every bench session — an iron-phase
+    // table left standing is the carried-table leak behind 111652/113658
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+    if (!cr.ok) {
+      if (/no craftable|missing|no recipe/i.test(String(cr.message))) {
+        const did = await bailMissingMats(bot, mcData, state, log, toolCraftMissing(bot, "shield") || "wood");
+        return { ok: true, phase: "iron", message: `shield refused (${cr.message}) — ${did}` };
+      }
+      return { ok: false, phase: "iron", message: `shield: ${cr.message}` };
+    }
+    try {
+      const sh = bot.inventory.items().find((i) => i.name === "shield");
+      if (sh) await pt(bot.equip(sh, "off-hand"), 8000, "equip shield");
+    } catch {
+      /* off-hand lands next tick */
+    }
+    return { ok: true, phase: "iron", message: "shield up", milestone: "IRON_SHIELD" };
+  }
+  if (planNow.next === "bucket") {
+    if (planNow.ingots < 3) return { ok: false, phase: "iron", message: `need ingots for bucket (${planNow.ingots}/3)` };
+    await ensureTable(bot, mcData).catch(() => {});
+    const cr = await ensureCraft(bot, mcData, "bucket", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+    if (!cr.ok) {
+      if (/no craftable|missing|no recipe/i.test(String(cr.message))) {
+        const did = await bailMissingMats(bot, mcData, state, log, toolCraftMissing(bot, "bucket") || "iron_ingot");
+        return { ok: true, phase: "iron", message: `bucket refused (${cr.message}) — ${did}` };
+      }
+      return { ok: false, phase: "iron", message: `bucket: ${cr.message}` };
+    }
+    return { ok: true, phase: "iron", message: "bucket crafted", milestone: "IRON_BUCKET" };
+  }
+  if (planNow.next === "pick") {
+    if (planNow.ingots < 3) return { ok: false, phase: "iron", message: `need ingots for pick (${planNow.ingots}/3)` };
+    // ensureSticks converts carried logs→planks first, then the exact-
+    // count gate: a bag that still can't pay the recipe bails to the
+    // gather leg — retrying "no craftable recipe" here was the 130-step
+    // post-respawn loop
+    if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+    const pickMiss = toolCraftMissing(bot, "iron_pickaxe");
+    if (pickMiss) {
+      const did = await bailMissingMats(bot, mcData, state, log, pickMiss);
+      return { ok: true, phase: "iron", message: `iron pick needs ${pickMiss} — ${did}` };
+    }
+    await ensureTable(bot, mcData).catch(() => {});
+    const cr = await ensureCraft(bot, mcData, "iron_pickaxe", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+    await clearInventoryPressure(bot, mcData, log);
+    await pullTable(bot, mcData).catch(() => {});
+    if (!cr.ok) {
+      // a refusal the counts didn't predict = a stale slot view — resync
+      // and gather the same way, never the same craft twice in a row
+      if (/no craftable|missing|no recipe/i.test(String(cr.message))) {
+        const did = await bailMissingMats(bot, mcData, state, log, toolCraftMissing(bot, "iron_pickaxe") || "wood");
+        return { ok: true, phase: "iron", message: `iron pick refused (${cr.message}) — ${did}` };
+      }
+      return { ok: false, phase: "iron", message: `iron pick: ${cr.message}` };
+    }
+    try {
+      const pick = bot.inventory.items().find((i) => i.name === "iron_pickaxe");
+      if (pick) await pt(bot.equip(pick, "hand"), 8000, "equip");
+    } catch {
+      /* ignore */
+    }
+    return { ok: true, phase: "iron", message: "iron pick", milestone: "IRON_GEAR" };
+  }
+  if (planNow.next === "armor") {
+    const made = await craftSpareArmor(bot, mcData, 0);
+    if (made) return { ok: true, phase: "iron", message: `armor +${made}`, milestone: "IRON_ARMOR" };
+    return { ok: true, phase: "iron", message: `banking ingots for ${planNow.piece} (${planNow.ingots}/${planNow.need})` };
+  }
+  if (planNow.next === "flint_and_steel") {
+    if (planNow.ingots < 1) return { ok: false, phase: "iron", message: "need 1 ingot for flint_and_steel" };
+    // Carried gravel converts on the spot — each place+dig rerolls the ~10%
+    // drop — before any steps go walking to a vein. ~32 digs is a 97%
+    // conversion; past that the pocket is just unlucky, not barren.
+    if (countItem(bot, "flint") < 1 && state && (state._flintDigs || 0) < 32 && countItem(bot, (i) => i.name === "gravel") > 0) {
+      const g = await gravelToFlint(bot, mcData, log).catch(() => null);
+      state._flintDigs = (state._flintDigs || 0) + (g?.digs || 0);
+      if (countItem(bot, "flint") < 1 && (g?.digs || 0) > 0) {
+        return { ok: true, phase: "iron", message: `gravel->flint dry (${state._flintDigs}/32 digs)` };
+      }
+    }
+    // gravel drops flint ~10% a dig and veins sit at every depth, so a few
+    // collect runs usually land one. Four dry runs means this stretch is
+    // barren — portal prep digs its own gravel, so stop hunting here.
+    if (countItem(bot, "flint") < 1 && state && (state._flintHunts || 0) < 4) {
+      state._flintHunts = (state._flintHunts || 0) + 1;
+      await executeAction(
+        bot,
+        { type: "collect", block: "gravel", count: 12, maxDistance: 24, timeoutMs: 30000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (countItem(bot, "flint") < 1) {
+        return { ok: true, phase: "iron", message: `digging gravel for flint (${state._flintHunts}/4)` };
+      }
+    }
+    if (countItem(bot, "flint") >= 1) {
+      // 2x2 shapeless (ingot + flint) — no table needed, ensureCraft manages
+      const cr = await ensureCraft(bot, mcData, "flint_and_steel", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+      if (!cr.ok) {
+        if (/no craftable|missing|no recipe/i.test(String(cr.message))) {
+          const did = await bailMissingMats(bot, mcData, state, log, toolCraftMissing(bot, "flint_and_steel") || "flint");
+          return { ok: true, phase: "iron", message: `flint_and_steel refused (${cr.message}) — ${did}` };
+        }
+        return { ok: false, phase: "iron", message: `flint_and_steel: ${cr.message}` };
+      }
+      return { ok: true, phase: "iron", message: "flint and steel" };
+    }
+    // no flint and out of hunts: fall through to gear up — the plan asks
+    // again the moment a flint actually lands in the bag
+  }
+  if (planNow.next === "sword" && planNow.ingots >= 2) {
+    if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 1).catch(() => {});
+    const swordMiss = toolCraftMissing(bot, "iron_sword");
+    // a short bag bails to the gather leg — the doomed-craft retry used
+    // to fall to the tail and loop "iron gear" every step
+    if (swordMiss) {
+      const did = await bailMissingMats(bot, mcData, state, log, swordMiss);
+      return { ok: true, phase: "iron", message: `iron sword needs ${swordMiss} — ${did}` };
+    }
+    {
+      await ensureTable(bot, mcData).catch(() => {});
+      const cr = await ensureCraft(bot, mcData, "iron_sword", 1).catch((e) => ({ ok: false, message: String(e?.message || e) }));
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
+      if (cr.ok) {
+        await equipBestWeapon(bot).catch(() => {});
+        return { ok: true, phase: "iron", message: "iron sword" };
+      }
+      if (/no craftable|missing|no recipe/i.test(String(cr.message))) {
+        const did = await bailMissingMats(bot, mcData, state, log, toolCraftMissing(bot, "iron_sword") || "wood");
+        return { ok: true, phase: "iron", message: `iron sword refused (${cr.message}) — ${did}` };
+      }
     }
   }
-
-  if (ingots < 3) {
-    // smelt gate above should have caught this — surface it instead of
-    // spinning on an uncraftable pick every step
-    return { ok: false, phase: "iron", message: `need ingots for tools (${ingots}/3)` };
-  }
-
-  // Craft iron tools — pick first (gate to diamond phase)
-  await ensureTable(bot, mcData);
-  if (!hasAny(bot, ["iron_pickaxe", "diamond_pickaxe"])) {
-    if (countItem(bot, "stick") < 2) await ensureCraft(bot, mcData, "stick", 4);
-    const cr = await ensureCraft(bot, mcData, "iron_pickaxe", 1);
-    if (!cr.ok) return { ok: false, phase: "iron", message: `iron pick: ${cr.message}` };
-  }
-  if (!hasAny(bot, ["iron_sword", "diamond_sword"])) {
-    await ensureCraft(bot, mcData, "iron_sword", 1);
-  }
-  if (!hasAny(bot, ["shield"])) {
-    await ensureCraft(bot, mcData, "shield", 1);
-  }
-  await craftSpareArmor(bot, mcData, 0);
   try {
-    const pick = bot.inventory.items().find((i) => i.name === "iron_pickaxe");
+    const pick = bot.inventory.items().find((i) => i.name === "iron_pickaxe" || i.name === "diamond_pickaxe");
     if (pick) await pt(bot.equip(pick, "hand"), 8000, "equip");
     await equipBestWeapon(bot);
   } catch {
     /* ignore */
   }
-  if (!hasAny(bot, ["iron_pickaxe", "diamond_pickaxe"])) {
-    return { ok: false, phase: "iron", message: "still no iron pickaxe" };
-  }
+  // tail exit — any bench still standing nearby rides back to the bag
+  await clearInventoryPressure(bot, mcData, log);
+  await pullTable(bot, mcData).catch(() => {});
   return { ok: true, phase: "iron", message: "iron gear", milestone: "IRON_GEAR" };
 }
 
 /** Dig straight down a few blocks toward targetY (1.21 diamonds ~ y=-59). */
-async function digStaircaseDown(bot, mcData, targetY, maxDigs = 8) {
+async function digStaircaseDown(bot, mcData, targetY, maxDigs = 8, halt = null) {
   let digs = 0;
   const startY = Math.floor(bot.entity.position.y);
+  const dsT0 = Date.now();
   while (Math.floor(bot.entity.position.y) > targetY + 1 && digs < maxDigs) {
+    // same ceiling as stairDown: the dig is 12s but the coal/torch side work
+    // per level can stack a maxDigs run well past the 100s step watchdog
+    if (Date.now() - dsT0 > 75000) break;
+    // caller-supplied early exit (e.g. the stronghold shaft breaking into
+    // corridor airspace — keep digging and the stair punches out the floor)
+    if (halt && halt()) return { ok: true, message: "halt", digs, y: Math.floor(bot.entity.position.y) };
     const feet = bot.entity.position.floored();
     // the shaft killer: a hostile walks up the open stair or pokes through a
     // fresh opening while the digger is locked facing the floor — bail on
@@ -9343,6 +17595,12 @@ async function digStaircaseDown(bot, mcData, targetY, maxDigs = 8) {
         if (plugged === 0) return { ok: false, message: "water below (unpluggable)", digs, y: feet.y };
         continue;
       }
+      // monster egg in the column — stairDown routes doorways around these,
+      // and cracking one mid-shaft releases the silverfish swarm into a
+      // space with nowhere to kite. Bail so the caller shifts the column.
+      if (/^infested_/.test(cand.name)) {
+        return { ok: false, message: `infested ${cand.name} below`, digs, y: feet.y };
+      }
       blk = cand;
       break;
     }
@@ -9417,14 +17675,17 @@ async function shaftUp(bot, mcData, maxRise = 56, log = null) {
       );
   const digCell = async (b) => {
     if (!b || isAir(b)) return true;
+    // pickless shaft escapes must crack stone by fist — canHarvest would veto
+    const forceDig = !bot.inventory.items().some((i) => i.name.includes("pickaxe"));
     const r = await executeAction(
       bot,
-      { type: "dig", x: b.position.x, y: b.position.y, z: b.position.z, timeoutMs: 12000 },
+      { type: "dig", x: b.position.x, y: b.position.y, z: b.position.z, timeoutMs: 12000, forceDig },
       mcData
     ).catch(() => ({ ok: false }));
     return r.ok;
   };
   let rise = 0;
+  let shaftDug = 0; // cleared-cell cadence for the mob-backstop below
   const upT0 = Date.now();
   while (rise < maxRise) {
     if (Date.now() - upT0 > 30000) {
@@ -9495,6 +17756,10 @@ async function shaftUp(bot, mcData, maxRise = 56, log = null) {
           [0, -1],
         ]) {
           for (let t = 0; t < 10; t++) {
+            // 40 cells × (2 digs + a step) can hold minutes — the budget check
+            // only ran between rises, so a soft-walled cap buried the 30s
+            // limit deep inside one iteration
+            if (Date.now() - upT0 > 30000) break tunnel;
             const f = bot.entity.position.floored();
             for (const dy of [0, 1]) {
               const c = bot.blockAt(f.offset(dx, dy, dz));
@@ -9534,14 +17799,32 @@ async function shaftUp(bot, mcData, maxRise = 56, log = null) {
     for (const dy of [1, 2]) {
       const c = bot.blockAt(feet.offset(0, dy, 0));
       if (c && !isAir(c)) {
+        // a gravity target with a pour riding on it drops the lot into the
+        // head cell — refill the dug cell with a seal cube to cap the
+        // column before anything falls (the scan above already sidesteps
+        // what it sees; this is for what physics moved in behind it)
+        const capNext = isGravityBlock(c) && canPour(bot.blockAt(feet.offset(0, dy + 1, 0)));
         if (!(await digCell(c))) {
           dug = false;
           break;
         }
+        shaftDug += 1;
+        if (capNext) await placeSealBlock(bot, mcData, c.position).catch(() => false);
         await sleep(150);
       }
     }
     if (!dug) return { ok: false, rise, message: "dig failed" };
+    // mob-backstop ~every 9 cleared cells: a hostile that slipped inside
+    // the shaft gets a two-cube wall dropped toward it before the next
+    // overhead dig opens the head up again
+    if (shaftDug >= 9) {
+      shaftDug = 0;
+      const m = hostileNear(bot, 4);
+      if (m && hasLosTo(bot, m.position)) {
+        log?.(`[shaftUp] backstop — ${m.name || "mob"} inside the shaft`);
+        await sealCellToward(bot, mcData, m.position);
+      }
+    }
     // stand on a new block under our own feet: same predictive window as the
     // refuge pillar — offer the place only while the apply-time feet
     // position clears the destination cell's top
@@ -9578,6 +17861,427 @@ async function shaftUp(bot, mcData, maxRise = 56, log = null) {
     rise += 1;
   }
   return { ok: true, rise, message: "max rise" };
+}
+
+// Run 173943's portal-prep errand: stairwayUp burned 395.5s digging a
+// diagonal stair y=11→68 and ate the whole food bar. When the bag already
+// carries a pick and 40+ solid cubes, a straight 1x1 pillar-lift is the
+// fast lane — dig the ceiling (head+2), jump, place a cube under the feet,
+// repeat until open sky. One dig + one jump + one place per meter instead
+// of the staircase's 3-cell step + walk, and the rise costs cobble, not
+// hunger. The block lists (LIFT_CUBE/NOT_LIFT) live beside SEAL_CUBE near
+// the seal machinery — the seal paths reuse them for "any solid cube".
+function pillarLiftBlocks(bot, mcData) {
+  const generic = (i) => mcData.blocksByName[i.name]?.boundingBox === "block" && !NOT_LIFT.test(i.name);
+  return countItem(bot, (i) => LIFT_CUBE.test(i.name) || generic(i));
+}
+
+// The gate: deep mine (y<50), a pick to dig with, and enough bulk solid to
+// pay for the column. Anything less keeps the old shaft/stair order.
+function pillarShaftReady(bot, mcData) {
+  const y = bot.entity?.position?.y;
+  if (!Number.isFinite(y) || y >= 50) return false;
+  if (!hasPickaxe(bot)) return false;
+  return pillarLiftBlocks(bot, mcData) >= 40;
+}
+
+export async function pillarShaftUp(bot, mcData, targetY = 64, log = null) {
+  act("pillarShaftUp");
+  if (!bot?.entity) return { ok: false, rise: 0, message: "no entity" };
+  // a concurrent eat/combat reflex that equips into the hand mid-hop makes
+  // the place reject "must be holding an item" — the same hold the boss
+  // tower uses (combat-reflex _ensureGear/_tryEat already respect it)
+  bot._placingTower = true;
+  // hard 25s cap per call — at 95,-40,119 this climb and the air pocket each
+  // rode the harness's 100s step budget into STALL (and the "place failed"
+  // hang meant the stair fallback never fired). Every dig/goto/hop below
+  // checks or clamps to left(), never a bare fixed timeout.
+  const t0 = Date.now();
+  const left = () => 25000 - (Date.now() - t0);
+  const isAir = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name);
+  const hazard = (b) =>
+    b && /lava|water|bubble|kelp|seagrass|gravel|sand|concrete_powder|obsidian|bedrock|magma|reinforced_deepslate/.test(b.name);
+  const placeable = () =>
+    bot.inventory.items().find((i) => LIFT_CUBE.test(i.name)) ||
+    bot.inventory
+      .items()
+      .find((i) => mcData.blocksByName[i.name]?.boundingBox === "block" && !NOT_LIFT.test(i.name));
+  const digCell = async (b) => {
+    if (!b || isAir(b)) return true;
+    if (hazard(b)) return false; // fluids/gravity cells are never dig targets
+    const r = await executeAction(
+      bot,
+      { type: "dig", x: b.position.x, y: b.position.y, z: b.position.z, timeoutMs: Math.min(12000, Math.max(3000, left() - 2000)) },
+      mcData
+    ).catch(() => ({ ok: false }));
+    return !!r?.ok;
+  };
+  // park on the column center before any dig/hop — a feet position that
+  // straddles a cell boundary digs the wrong ceiling and stacks off-column.
+  // Short look+forward bursts; <0.20 horizontal distance counts as centered
+  // (a wider offset leaves the hitbox clipping the next cell's wall faces —
+  // another way the place packet gets refused mid-hop).
+  const centerOverCell = async () => {
+    const cell = bot.entity.position.floored();
+    const cx = cell.x + 0.5;
+    const cz = cell.z + 0.5;
+    for (let i = 0; i < 15; i++) {
+      if (left() <= 0) break; // the 25s cap outranks a perfect park
+      const p = bot.entity.position;
+      const dx = cx - p.x;
+      const dz = cz - p.z;
+      if (dx * dx + dz * dz < 0.04) break; // 0.2²
+      await bot.lookAt(new Vec3(cx, p.y + 1.4, cz), true).catch(() => {});
+      bot.setControlState("forward", true);
+      await sleep(70);
+    }
+    bot.setControlState("forward", false);
+    const p = bot.entity.position;
+    return (cx - p.x) * (cx - p.x) + (cz - p.z) * (cz - p.z) < 0.09; // <0.3 = usable
+  };
+  let rise = 0;
+  let sidesteps = 0;
+  let placeFails = 0; // consecutive place failures — two in a row hands the
+  // caller's stairwayUp a fast refusal (reason:'place_failed') instead of
+  // burning the budget hopping into water/a blocked ceiling
+  log?.(`[pillarShaftUp] lift start y=${Math.floor(bot.entity.position.y)} -> ${targetY} (blocks=${pillarLiftBlocks(bot, mcData)})`);
+  // _inShelter parks the combat reflex for the climb — same shelter the
+  // panic pillar uses, so a cave shooter can't kite the bot off the column
+  const wasShelter = bot._inShelter;
+  bot._inShelter = true;
+  try {
+    while (true) {
+      if (left() <= 0) {
+        log?.(`[pillarShaftUp] time budget at y=${Math.floor(bot.entity.position.y)} (+${rise})`);
+        return { ok: false, rise, message: "time budget" };
+      }
+      const feet = bot.entity.position.floored();
+      const y = bot.entity.position.y;
+      if (y >= targetY) {
+        log?.(`[pillarShaftUp] reached y=${Math.floor(y)} (+${rise} in ${Math.round((Date.now() - t0) / 1000)}s)`);
+        return { ok: true, rise };
+      }
+      try {
+        const over2 = bot.blockAt(feet.offset(0, 2, 0));
+        if ((over2?.skyLight ?? 0) >= 15) {
+          log?.(`[pillarShaftUp] open sky at y=${Math.floor(y)} (+${rise})`);
+          return { ok: true, rise };
+        }
+        // dusk or a leaf cap keeps skyLight<15 — at surface height three
+        // straight air cells over the head IS outside (the y=62 stall)
+        if (
+          y >= 60 &&
+          isAir(bot.blockAt(feet.offset(0, 1, 0))) &&
+          isAir(over2) &&
+          isAir(bot.blockAt(feet.offset(0, 3, 0)))
+        ) {
+          log?.(`[pillarShaftUp] open air at y=${Math.floor(y)} (+${rise})`);
+          return { ok: true, rise };
+        }
+      } catch {
+        /* keep climbing */
+      }
+      // center on the column first so the ceiling/above cells scanned below
+      // are the shaft the hop will actually rise through
+      await centerOverCell();
+      const ceiling = bot.blockAt(feet.offset(0, 2, 0));
+      const above = bot.blockAt(feet.offset(0, 3, 0));
+      // the shaftUp lesson: never open a pour onto our own head. If the cell
+      // riding on the dig target (or the target itself — gravel ceilings dig
+      // fine but drop into the head cell) is water/lava/gravel/sand, plug an
+      // already-open ceiling and sidestep the column 2 cells over.
+      if (hazard(above) || hazard(ceiling)) {
+        if (isAir(ceiling) && hazard(above)) {
+          await placeSealBlock(bot, mcData, feet.offset(0, 2, 0)).catch(() => false);
+        }
+        let moved = false;
+        for (const [dx, dz] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          // a sidestep is dig+goto work — too poor a window left and the
+          // hazard-cap refusal below lands faster than a half-finished move
+          if (left() < 3200) break;
+          // only toward solid adjacent ground — both transit and landing
+          const g1 = bot.blockAt(feet.offset(dx, -1, dz));
+          const g2 = bot.blockAt(feet.offset(2 * dx, -1, 2 * dz));
+          if (!g1 || g1.boundingBox !== "block" || !g2 || g2.boundingBox !== "block") continue;
+          let ok = true;
+          for (const [ox, oz] of [
+            [dx, dz],
+            [2 * dx, 2 * dz],
+          ]) {
+            for (const dy of [0, 1]) {
+              const c = bot.blockAt(feet.offset(ox, dy, oz));
+              if (!c || isAir(c)) continue;
+              if (!(await digCell(c))) {
+                ok = false;
+                break;
+              }
+              await sleep(150);
+            }
+            if (!ok) break;
+          }
+          if (!ok) continue;
+          const st = await executeAction(
+            bot,
+            {
+              type: "goto",
+              x: feet.x + 2 * dx,
+              y: feet.y,
+              z: feet.z + 2 * dz,
+              range: 0,
+              timeoutMs: Math.min(8000, Math.max(1000, left() - 800)),
+            },
+            mcData
+          ).catch(() => ({ ok: false }));
+          if (st.ok) {
+            moved = true;
+            break;
+          }
+        }
+        if (!moved) {
+          log?.(
+            `[pillarShaftUp] ${above?.name || ceiling?.name || "hazard"} cap, no sidestep at y=${Math.floor(y)}`
+          );
+          return { ok: false, rise, message: "hazard cap" };
+        }
+        sidesteps += 1;
+        log?.(`[pillarShaftUp] ${above?.name || ceiling?.name} overhead — sidestepped at y=${Math.floor(y)}`);
+        // ping-ponging between capped columns burns the whole budget — the
+        // cap means this pocket is under a pour; hand back to the staircase
+        if (sidesteps > 8) return { ok: false, rise, message: "hazard cap every column" };
+        continue;
+      }
+      // open the ceiling cell (head+2); body/head cells are already ours
+      if (ceiling && !isAir(ceiling)) {
+        if (!(await digCell(ceiling))) {
+          log?.(`[pillarShaftUp] ceiling dig failed at y=${Math.floor(y)} (${ceiling.name})`);
+          return { ok: false, rise, message: `dig failed ${ceiling.name}` };
+        }
+        await sleep(120);
+      }
+      // mob-backstop at the same cadence as the dug shaft — a hostile that
+      // slipped into the column gets walled before the next ceiling opens
+      if (rise > 0 && rise % 10 === 0) {
+        const m = hostileNear(bot, 4);
+        if (m && hasLosTo(bot, m.position)) {
+          log?.(`[pillarShaftUp] backstop — ${m.name || "mob"} inside the shaft`);
+          await sealCellToward(bot, mcData, m.position);
+        }
+      }
+      // hop-and-stack: hold jump and fire the place on every physicsTick
+      // where the feet FULLY clear the destination cell's top face —
+      // startY+1.01. Below that the player hitbox still intersects the
+      // target cell and the server refuses every packet (the old +0.55
+      // spam window was refused on arrival — the "place failed" stall).
+      // The camera is pre-aimed straight down and the place is sent with
+      // its own look skipped, so the use_on leaves the same tick the feet
+      // cross the threshold. Up to 4 hops per layer, then the stairway
+      // fallback contract applies.
+      const s = placeable();
+      if (!s) {
+        log?.(`[pillarShaftUp] out of blocks at y=${Math.floor(y)} (+${rise})`);
+        return { ok: false, rise, message: "out of blocks" };
+      }
+      try {
+        if (bot.heldItem?.name !== s.name) await pt(bot.equip(s, "hand"), 6000, "equip");
+      } catch {
+        return { ok: false, rise, message: "equip failed" };
+      }
+      const upFace = new Vec3(0, 1, 0);
+      let placed = false;
+      for (let attempt = 0; attempt < 4 && !placed; attempt++) {
+        // a hop runs ~2.5s of physics worst case — no room left for one and
+        // the layer just reports its failure to the strike count below
+        if (left() < 1200) break;
+        // two straight misses on one column — water overhead, no footing, a
+        // ceiling the sidesteps couldn't clear, even a refused re-park —
+        // mean this column won't stack: the caller's stairwayUp fallback
+        // gets a fast, named refusal instead of four hops into the same wall
+        if (placeFails >= 2) break;
+        // a missed hop can land off-center — re-park before re-jumping
+        if (!(await centerOverCell())) {
+          placeFails += 1;
+          continue;
+        }
+        const ref = bot.blockAt(bot.entity.position.floored().offset(0, -1, 0));
+        if (!ref || isAir(ref)) {
+          placeFails += 1; // nothing solid under the feet IS a place failure
+          break;
+        }
+        // a reflex that stole the hand makes the place a silent no-op —
+        // don't burn the hop without the cube in hand
+        if (bot.heldItem?.name !== s.name) {
+          try {
+            await pt(bot.equip(s, "hand"), 2000, "re-equip");
+          } catch {
+            /* fall through and check */
+          }
+          if (bot.heldItem?.name !== s.name) continue;
+        }
+        // pre-aim straight down at the face under the feet — with the
+        // place's own look skipped the packet fires the tick the feet
+        // clear instead of spending one turning the camera
+        try {
+          await bot.look(bot.entity.yaw, -Math.PI / 2, true);
+        } catch {
+          /* a stub without look still places — its own aim applies */
+        }
+        const startY = bot.entity.position.y;
+        placed = await new Promise((resolve) => {
+          let timer = null;
+          let settled = false;
+          let inFlight = 0;
+          let ticks = 0;
+          const finish = (v) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            bot.removeListener("physicsTick", onTick);
+            bot.setControlState("jump", false);
+            resolve(v);
+          };
+          const onTick = () => {
+            ticks += 1;
+            const py = bot.entity.position.y;
+            // the world view can show the new cube before the place ack
+            // resolves — a solid destination cell with the feet at/above
+            // its top face IS the success signal. (Below +0.99 a "solid"
+            // there would mean we're sunk inside it — impossible, so
+            // never let it count a layer that didn't rise.)
+            const dest = bot.blockAt(ref.position.offset(0, 1, 0));
+            if (dest && !isAir(dest) && py >= startY + 0.99) return finish(true);
+            // only once the feet clear the cell's top face: earlier the
+            // hitbox intersects the destination cell and the placement
+            // is refused inside the player box every single time
+            if (py >= startY + 1.01 && inFlight < 2) {
+              // something still stole the hand (a reflex path that missed the
+              // hold) — re-equip instead of spending the apex on a refuse
+              if (bot.heldItem?.name !== s.name) {
+                bot.equip(s, "hand").catch(() => {});
+                return;
+              }
+              inFlight++;
+              // the server judges "inside an entity" against ITS view of
+              // our position — a tick stale. Push the current position
+              // first so the use_on sees the feet at apex, not on the
+              // ground. (Mock bots carry no _client — the write no-ops.)
+              try {
+                bot._client?.write?.("position", {
+                  x: bot.entity.position.x,
+                  y: py,
+                  z: bot.entity.position.z,
+                  onGround: false,
+                  horizontalCollision: false,
+                });
+              } catch {
+                /* no client / closed socket — the place still goes out */
+              }
+              // forceLook:'ignore' = placeBlock with its internal lookAt
+              // skipped (the camera is already aimed down); stubs and
+              // older mineflayer fall back to plain placeBlock.
+              const fire =
+                typeof bot._placeBlockWithOptions === "function"
+                  ? bot._placeBlockWithOptions(ref, upFace, { forceLook: "ignore", swingArm: "right" })
+                  : bot.placeBlock(ref, upFace);
+              Promise.resolve(fire)
+                .then(() => finish(true))
+                .catch((e) => {
+                  log?.(`[pillarShaftUp] place err @y=${Math.floor(py)}: ${e?.message || e}`);
+                })
+                .finally(() => {
+                  inFlight--;
+                });
+            }
+            // landed back without a place — the hop is spent
+            if (py <= startY + 0.05 && Date.now() - hopStart > 250) finish(false);
+            // still rising after ~2s of physics (40 ticks at 20tps) —
+            // something carried us (ladder/water/knockback); spend the hop.
+            // A tick budget, not a wall clock: the deadline must ride the
+            // same stream that drives the window, or a harness that
+            // compresses time would kill every hop mid-rise.
+            if (ticks >= 40) finish(false);
+          };
+          const hopStart = Date.now();
+          // dead-stream watchdog only: a live physicsTick cadence already
+          // bounds the hop by tick count, so the wall clock may only call
+          // the hop spent after a full interval with ZERO tick progress —
+          // never mid-rise. (Under a time-compressed harness this also
+          // keeps the mock's slow tick interval alive.)
+          let lastTicks = 0;
+          const guard = () => {
+            if (settled) return;
+            if (ticks === lastTicks) return finish(false);
+            lastTicks = ticks;
+            timer = setTimeout(guard, 2500);
+          };
+          timer = setTimeout(guard, 2500);
+          bot.on("physicsTick", onTick);
+          bot.setControlState("jump", true);
+        });
+        if (!placed) placeFails += 1;
+      }
+      if (!placed) {
+        log?.(`[pillarShaftUp] place failed at y=${Math.floor(bot.entity.position.y)}${placeFails > 1 ? ` (x${placeFails})` : ""}`);
+        if (placeFails >= 2) return { ok: false, rise, reason: "place_failed", message: "pillar place failed" };
+        continue;
+      }
+      placeFails = 0;
+      rise += 1;
+      if (rise % 10 === 0) {
+        log?.(`[pillarShaftUp] y=${Math.floor(bot.entity.position.y)} (+${rise}, blocks left=${pillarLiftBlocks(bot, mcData)})`);
+      }
+    }
+  } finally {
+    bot.setControlState("jump", false);
+    bot.setControlState("forward", false);
+    bot._inShelter = wasShelter;
+    bot._placingTower = false;
+  }
+}
+
+// Every wood/water/portal-prep trip out of a deep mine funnels through
+// this one climb. pillarShaftUp is the express lane when its kit is
+// aboard; without it (or when it stalls on a cap) the old shaft→stair
+// order still applies.
+async function errandClimbToSurface(bot, mcData, stairSteps, log) {
+  if (pillarShaftReady(bot, mcData)) {
+    const lift = await pillarShaftUp(bot, mcData, 64, log).catch(() => null);
+    if (lift?.ok || (lift?.rise ?? 0) > 1) return lift;
+    log?.(`[errand] pillarShaftUp failed (${lift?.message || "no rise"}) — dig climb fallback`);
+    // place_failed means water above / no footing on THIS column — the 1x1
+    // shaft would drill the same flooded cells; the stair picks a solid face
+    if (lift?.reason === "place_failed") {
+      await stairwayUp(bot, mcData, stairSteps, log).catch(() => {});
+      return lift;
+    }
+  }
+  const up = await shaftUp(bot, mcData, 56, log).catch(() => null);
+  if (!(up?.rise > 1)) await stairwayUp(bot, mcData, stairSteps, log).catch(() => {});
+  return up;
+}
+
+// Line-of-sight for hostile reactions: entities load through walls, so a
+// cave pack sealed behind stone would otherwise wall every climb direction
+// (the stairwayUp seal-rotate softlock at y=17 — sealCellToward walled the
+// stair cells faster than the digs cleared them). A cheap block-ray check
+// filters mobs that can't actually shoot or reach the bot.
+function hasLosTo(bot, targetPos) {
+  const from = bot.entity?.position?.offset(0, 1.4, 0);
+  if (!from || !targetPos) return false;
+  const to = targetPos.offset(0, 1.0, 0);
+  const d = to.minus(from);
+  const len = d.norm();
+  const steps = Math.ceil(len * 2);
+  for (let i = 1; i < steps; i++) {
+    const p = from.plus(d.scaled(i / steps)).floored();
+    const b = bot.blockAt(p);
+    if (b && b.boundingBox === "block") return false;
+  }
+  return true;
 }
 
 function hostileNear(bot, maxD) {
@@ -9620,7 +18324,7 @@ async function sealCellToward(bot, mcData, mobPos) {
     const below = bot.blockAt(f.offset(sx, -1, sz));
     if (!cell || !below || below.name === "air") continue;
     if (cell.name !== "air") continue;
-    const solid = (bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
+    const solid = (bot.inventory.items().find((i) => i.name === "cobblestone" && isSolidItem(i)) || bot.inventory.items().find((i) => i.name === "cobbled_deepslate" && isSolidItem(i)) || bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
     if (!solid) return false;
     try {
       await pt(bot.equip(solid, "hand"), 6000, "equip-seal");
@@ -9628,7 +18332,7 @@ async function sealCellToward(bot, mcData, mobPos) {
       const above = bot.blockAt(f.offset(sx, 1, sz));
       const base = bot.blockAt(f.offset(sx, 0, sz));
       if (above?.name === "air" && base && base.name !== "air") {
-        const solid2 = (bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
+        const solid2 = (bot.inventory.items().find((i) => i.name === "cobblestone" && isSolidItem(i)) || bot.inventory.items().find((i) => i.name === "cobbled_deepslate" && isSolidItem(i)) || bot.inventory.items().find((i) => isSolidItem(i) && !/wool$|_log$|planks$/.test(i.name)) || bot.inventory.items().find(isSolidItem));
         if (solid2) {
           await pt(bot.equip(solid2, "hand"), 6000, "equip-seal2").catch(() => {});
           await pt(bot.placeBlock(base, new Vec3(0, 1, 0)), 8000, "seal2").catch(() => {});
@@ -9642,7 +18346,8 @@ async function sealCellToward(bot, mcData, mobPos) {
   return false;
 }
 
-async function stairwayUp(bot, mcData, maxSteps = 14, log) {
+export async function stairwayUp(bot, mcData, maxSteps = 14, log) {
+  act("stairwayUp");
   const dirs = [
     [1, 0],
     [-1, 0],
@@ -9658,19 +18363,113 @@ async function stairwayUp(bot, mcData, maxSteps = 14, log) {
           mcData.blocksByName[i.name]?.boundingBox === "block" &&
           !/pickaxe|sword|_axe|shovel|_hoe|bucket|torch|sign|bed|chest|crafting|furnace|boat|ladder|door|slab|stairs|fence|wall|glass|pane|leaf|leaves|wool|carpet/.test(i.name)
       );
+  const isAir = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name);
+  const fluid = (b) => b && /lava|water|bubble/.test(b.name);
+  const loose = (b) => b && /gravel|sand/.test(b.name);
+  // pick-tier cells need a pick IN THE HAND before the dig runs — forceDig
+  // used to be computed off the bag, so a stair into deepslate went in
+  // bare-handed while the pick sat in the inventory (062111/043734: the
+  // climb spun at y=-41 and shifted DOWN instead). forceDig is recomputed
+  // after the seat attempt: only a truly pickless bag arms the fist.
+  const PICK_TIER = /deepslate|stone|tuff|andesite|diorite|granite|_ore/;
+  // plain stone above the deepslate band rides the cheap pick — iron stays
+  // reserved for deepslate/ore (the run_20261119_132437 grind-down)
+  const SOFT_STAIR = /^(stone|cobblestone|granite|diorite|andesite|tuff)$/;
+  const digStair = async (cell) => {
+    if (PICK_TIER.test(cell.name)) {
+      const items = bot.inventory.items();
+      const pick =
+        (SOFT_STAIR.test(cell.name) && cell.position.y > 0
+          ? items.find((i) => i.name === "stone_pickaxe") ||
+            items.find((i) => i.name === "wooden_pickaxe") ||
+            items.find((i) => i.name === "golden_pickaxe")
+          : null) ||
+        items.find((i) => i.name === "diamond_pickaxe" || i.name === "netherite_pickaxe") ||
+        items.find((i) => i.name === "iron_pickaxe") ||
+        items.find((i) => i.name.includes("pickaxe"));
+      if (pick && bot.heldItem?.name !== pick.name) {
+        try {
+          await pt(bot.equip(pick, "hand"), 6000, "equip pick");
+        } catch {
+          /* the dig's own harvest gate makes the final call */
+        }
+      }
+    }
+    const forceDig = !bot.inventory.items().some((i) => i.name.includes("pickaxe"));
+    const dig = await executeAction(
+      bot,
+      { type: "dig", x: cell.position.x, y: cell.position.y, z: cell.position.z, timeoutMs: 12000, forceDig },
+      mcData
+    ).catch(() => ({ ok: false }));
+    return !!dig?.ok;
+  };
   const upT0 = Date.now();
+  const startY = bot.entity.position.floored().y;
+  // every di+=1 turn is a rotation — 4 in a row with no rise means all four
+  // stair faces are sealed; bail before the 35 s budget burns flat
+  let rotStreak = 0;
+  let rotY = startY;
+  const rot = () => {
+    di += 1;
+    const y = bot.entity.position.floored().y;
+    if (y > rotY) {
+      rotStreak = 0;
+      rotY = y;
+    } else {
+      rotStreak += 1;
+    }
+    return rotStreak >= 4;
+  };
+  const blocked = (step) => ({ ok: false, message: "stair blocked all dirs", steps: step });
+  const cellFails = new Map();
+  let dugCells = 0; // cleared stair cells — paces the mob-backstop below
+  // hurt watch (run_20261120_023126): a dawn stair out of a y=24 pocket lost
+  // 15 hp inside one call — the stalker seal only reaches shooters 2.6m+
+  // and nothing watched the bar. Same contract as stairDown/stripMine: a
+  // fresh underground drop runs the shared defense and ends the climb
+  let lastHp = bot.health ?? 20;
+  const hurtHere = () => {
+    const h = bot.health ?? lastHp;
+    const drop = h < lastHp;
+    lastHp = h;
+    return drop && (bot.entity?.position?.y ?? 999) < 55;
+  };
   for (let step = 0; step < maxSteps; step++) {
+    const feet = bot.entity.position.floored();
+    try {
+      // Full sun is 15. A shaded surface or a 4-block air column is already
+      // out of the shaft; digging until 15 burns the step under leaves.
+      if ((bot.blockAt(feet.offset(0, 2, 0))?.skyLight ?? 0) >= 15) return { ok: true, steps: step };
+      let open = 0;
+      for (let dy = 2; dy <= 5; dy++) {
+        const b = bot.blockAt(feet.offset(0, dy, 0));
+        if (!b || /^(air|cave_air|void_air)$/.test(b.name)) open += 1;
+        else break;
+      }
+      if (open >= 4) return { ok: true, steps: step };
+      // the y=62 stall: the bot stood ON the surface (open sky, but dusk or
+      // one leaf cell kept skyLight < 15 and open < 4) and still burned the
+      // whole budget. At surface height three straight air cells over the
+      // head IS outside; lower down a sunlit open column counts too.
+      if (open >= 3 && (bot.entity.position.y >= 60 || (bot.blockAt(feet.offset(0, 2, 0))?.skyLight ?? 0) > 4))
+        return { ok: true, steps: step };
+    } catch {
+      /* keep digging */
+    }
     // The outer 100s step budget was killing this climb before it could
-    // report failure, so iron retried the same stair forever.
+    // report failure, so iron retried the same stair forever. Runs AFTER
+    // the surface checks so a bot already out reports success, not budget.
     if (Date.now() - upT0 > 35000) {
       log?.(`[stairwayUp] time budget at y=${Math.floor(bot.entity.position.y)}`);
       return { ok: false, steps: step, message: "time budget" };
     }
-    const feet = bot.entity.position.floored();
-    try {
-      if ((bot.blockAt(feet.offset(0, 2, 0))?.skyLight ?? 0) >= 15) return { ok: true, steps: step };
-    } catch {
-      /* keep digging */
+    // the climb out crosses soft rock too — keep the cheap pick alive so
+    // the iron one is left for the deepslate cells below
+    await sparePickCheck(bot, mcData, log, "stairwayUp");
+    if (hurtHere()) {
+      log?.(`[stairwayUp] hurt at y=${Math.floor(bot.entity.position.y)} — defending`);
+      await descentHurtDefense(bot, mcData, log).catch(() => {});
+      return { ok: false, steps: step, message: "hurt", hurt: true };
     }
     const [dx, dz] = dirs[di % 4];
     let rotated = false;
@@ -9679,30 +18478,54 @@ async function stairwayUp(bot, mcData, maxSteps = 14, log) {
     // Sealing the stair's own cell forces a rotate — that IS the point, the
     // staircase turns away from the shooter behind the fresh wall
     const stalker = hostileNear(bot, 10);
-    if (stalker && stalker.position.distanceTo(bot.entity.position) > 2.6) {
+    if (stalker && stalker.position.distanceTo(bot.entity.position) > 2.6 && hasLosTo(bot, stalker.position)) {
       await sealCellToward(bot, mcData, stalker.position);
     }
-    // clear body + headroom cells of the next stair position
-    for (const dy of [1, 2, 3]) {
-      const cell = bot.blockAt(feet.offset(dx, dy, dz));
-      if (!cell || /^(air|cave_air|void_air)$/.test(cell.name)) continue;
+    // mob-backstop ~every 9 cleared cells: a hostile that slipped INSIDE
+    // the shaft (the stalker seal only reaches shooters 2.6m+ out) gets a
+    // two-cube wall toward it before the next head cell opens
+    if (dugCells >= 9) {
+      dugCells = 0;
+      const m = hostileNear(bot, 4);
+      if (m && hasLosTo(bot, m.position)) {
+        log?.(`[stairwayUp] backstop — ${m.name || "mob"} inside the shaft`);
+        await sealCellToward(bot, mcData, m.position);
+      }
+    }
+    // clear body + headroom cells of the next stair position — one retry on
+    // the same cell before the stair turns (a fumbled dig used to rotate on
+    // the first miss, burning all four dirs on one bad reach)
+    for (let k = 0; k < 3; k++) {
+      const cell = bot.blockAt(feet.offset(dx, k + 1, dz));
+      if (isAir(cell)) continue;
       if (/bedrock|lava|water|obsidian/.test(cell.name)) {
         rotated = true;
         break;
       }
-      const dig = await executeAction(
-        bot,
-        { type: "dig", x: cell.position.x, y: cell.position.y, z: cell.position.z, timeoutMs: 12000 },
-        mcData
-      );
-      if (!dig.ok) {
+      // a gravity dig target with a pour riding on it drops the vein (or
+      // the pool sitting on it) into the cell the stair takes next — the
+      // y=11 1x2-staircase suffocation. Read the cell above BEFORE the
+      // dig, then refill the dug cell with a seal cube instantly: a
+      // capped body cell turns the stair, a capped headroom cell the
+      // climb walks under.
+      const capNext = isGravityBlock(cell) && canPour(bot.blockAt(feet.offset(dx, k + 2, dz)));
+      if (await digStair(cell)) {
+        dugCells += 1;
+        if (capNext) await placeSealBlock(bot, mcData, cell.position).catch(() => false);
+        await sleep(150);
+        continue;
+      }
+      const key = `${cell.position.x},${cell.position.y},${cell.position.z}`;
+      const n = (cellFails.get(key) || 0) + 1;
+      cellFails.set(key, n);
+      if (n >= 2) {
         rotated = true;
         break;
       }
-      await sleep(150);
+      k -= 1;
     }
     if (rotated) {
-      di += 1;
+      if (rot()) return blocked(step);
       continue;
     }
     // the stair floor at (x+dx, y, z+dz) must be solid — place one if not
@@ -9711,14 +18534,14 @@ async function stairwayUp(bot, mcData, maxSteps = 14, log) {
       const s = placeable();
       const under = bot.blockAt(feet.offset(dx, -1, dz));
       if (!s || !under || /^(air|cave_air|void_air|water|lava)$/.test(under.name)) {
-        di += 1;
+        if (rot()) return blocked(step);
         continue;
       }
       try {
         if (bot.heldItem?.name !== s.name) await pt(bot.equip(s, "hand"), 6000, "equip");
         await pt(bot.placeBlock(under, new Vec3(0, 1, 0)), 7000, "stair floor");
       } catch {
-        di += 1;
+        if (rot()) return blocked(step);
         continue;
       }
     }
@@ -9727,9 +18550,134 @@ async function stairwayUp(bot, mcData, maxSteps = 14, log) {
       { type: "goto", x: feet.x + dx, y: feet.y + 1, z: feet.z + dz, range: 0, timeoutMs: 8000 },
       mcData
     ).catch(() => ({ ok: false }));
-    if (!w.ok) di += 1;
+    if (!w.ok && rot()) return blocked(step);
+    // flat-spin fallback: 3+ steps with no net rise never built the stair —
+    // hop a 2x1 pillar (block under feet, then crack the 2 cells above the
+    // new head) while ~10 s of budget remains. Fluid overhead bails; a
+    // loose cap turns the next stair instead of dropping on the climb.
+    const dyTotal = bot.entity.position.floored().y - startY;
+    if (step >= 3 && dyTotal <= 0 && Date.now() - upT0 < 25000) {
+      const f = bot.entity.position.floored();
+      const h1 = bot.blockAt(f.offset(0, 2, 0));
+      const h2 = bot.blockAt(f.offset(0, 3, 0));
+      if (fluid(h1) || fluid(h2)) return { ok: false, message: "stair fluid overhead", steps: step };
+      if (loose(h1) || loose(h2)) {
+        if (rot()) return blocked(step);
+        continue;
+      }
+      const s = placeable();
+      const ref = bot.blockAt(f.offset(0, -1, 0));
+      if (!s || !ref || isAir(ref)) continue;
+      let hopped = false;
+      try {
+        if (bot.heldItem?.name !== s.name) await pt(bot.equip(s, "hand"), 6000, "equip");
+        bot.setControlState("jump", true);
+        const lift = Date.now();
+        while (Date.now() - lift < 2600) {
+          const vy = bot.entity.velocity?.y ?? 0;
+          if (vy > 0.08 && bot.entity.position.y + vy * 2.5 - 0.25 >= ref.position.y + 2.02) {
+            await pt(bot.placeBlock(ref, new Vec3(0, 1, 0)), 8000, "stair pillar");
+            hopped = true;
+            break;
+          }
+          await sleep(40);
+        }
+      } catch {
+        /* refused mid-air — climb stays flat, next step retries */
+      } finally {
+        try { bot.setControlState("jump", false); } catch { /* no control */ }
+      }
+      if (hopped) {
+        const f2 = bot.entity.position.floored();
+        for (const dy of [1, 2]) {
+          const c = bot.blockAt(f2.offset(0, dy, 0));
+          if (isAir(c)) continue;
+          if (fluid(c) || loose(c) || /bedrock|obsidian/.test(c.name)) break;
+          if (!(await digStair(c))) break;
+          dugCells += 1;
+          await sleep(150);
+        }
+      }
+    }
   }
-  return { ok: false, y: Math.floor(bot.entity.position.y) };
+  return { ok: false, y: Math.floor(bot.entity?.position?.y ?? NaN) };
+}
+
+// Run 132437's trunk escape. The hunger ascent spun 133 ticks at
+// 126,38,103 because every climber's "open column / full sun overhead =
+// already out" early-out resolves inside the open fastDropShaft trunk — a
+// 1x2 air column to the sky IS what they take for the surface. The way
+// off the same-cell spin is sideways: cut a `depth`-cell 1x2 notch into a
+// workable direction and stand in it, so the next climb starts under
+// unbroken rock instead of re-reading trunk air. Directions prefer real
+// digging over an already-open run of cells (open passage can be the
+// trunk's second column or a cave mouth — more of the same trap), refuse
+// fluids, floorless lips and uncrackable cells, and crack stone by fist
+// when the bag is pickless. Returns the number of cells stepped.
+async function lateralBreakout(bot, mcData, depth = 3, log = null) {
+  const t0 = Date.now();
+  const isAir = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name);
+  const fluid = (b) => b && /lava|water|bubble|fire|magma/.test(b.name);
+  const hard = (b) => b && /bedrock|obsidian|reinforced_deepslate|portal|end_gateway|barrier|command_block|structure/.test(b.name);
+  const open = (b) => !!b && (isAir(b) || b.boundingBox !== "block");
+  const workable = (b) => !!b && b.boundingBox === "block" && !fluid(b) && !hard(b);
+  const pickless = !bot.inventory.items().some((i) => i.name.includes("pickaxe"));
+  // score by how much of the direction is wall to dig — the notch that
+  // ends inside rock leaves a capped roof for the next shaft
+  const wallScore = (dx, dz) => {
+    const f = bot.entity.position.floored();
+    let s = 0;
+    for (let t = 1; t <= depth; t++) {
+      for (const dy of [0, 1]) {
+        if (workable(bot.blockAt(f.offset(dx * t, dy, dz * t)))) s += 1;
+      }
+    }
+    return s;
+  };
+  let moved = 0;
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ].sort((a, b) => wallScore(b[0], b[1]) - wallScore(a[0], a[1]))) {
+    while (moved < depth) {
+      if (Date.now() - t0 > 30000) return moved;
+      const f = bot.entity.position.floored();
+      const ground = bot.blockAt(f.offset(dx, -1, dz));
+      if (!ground || ground.boundingBox !== "block" || fluid(ground)) break; // pit / flooded lip — next dir
+      let ok = true;
+      for (const dy of [0, 1]) {
+        const c = bot.blockAt(f.offset(dx, dy, dz));
+        if (!c || fluid(c) || hard(c)) {
+          ok = false;
+          break;
+        }
+        if (open(c)) continue;
+        const d = await executeAction(
+          bot,
+          { type: "dig", x: c.position.x, y: c.position.y, z: c.position.z, timeoutMs: 12000, forceDig: pickless },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (!d?.ok) {
+          ok = false;
+          break;
+        }
+        await sleep(150);
+      }
+      if (!ok) break;
+      const st = await executeAction(
+        bot,
+        { type: "goto", x: f.x + dx, y: f.y, z: f.z + dz, range: 0, timeoutMs: 6000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!st?.ok) break;
+      moved += 1;
+    }
+    if (moved >= depth) break;
+  }
+  if (moved > 0) log?.(`[breakout] +${moved} lateral y=${Math.floor(bot.entity?.position?.y ?? 0)}`);
+  return moved;
 }
 
 function isDiggableStone(name) {
@@ -9739,11 +18687,15 @@ function isDiggableStone(name) {
 }
 
 /** Dig a block in reach without pathfinder (used for strip mining). */
-async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
-  if (!block || !bot.entity) return { ok: false, message: "no block" };
+async function digInReach(bot, block, timeoutMs = 10000, combat = null, attempts = 3) {
+  if (!block || !bot.entity?.position) return { ok: false, message: "no block" };
   const dist = bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5));
   if (dist > 4.5) return { ok: false, message: `too far ${dist.toFixed(1)}` };
   const prevCombat = combat?.mode;
+  // An in-flight combat tick can still equip the sword after setMode("off").
+  // _toolLock makes _ensureGear bail, same as _eating does for consume().
+  bot._toolLock = true;
+  let pick = null;
   try {
     // combat-reflex aborts digs every tick — park it while mining
     if (combat?.setMode) combat.setMode("off");
@@ -9751,15 +18703,25 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
     /* ignore */
   }
   try {
-    const pick =
+    pick =
       bot.inventory.items().find((i) => i.name.includes("diamond_pickaxe")) ||
       bot.inventory.items().find((i) => i.name.includes("iron_pickaxe")) ||
-      bot.inventory.items().find((i) => i.name.includes("pickaxe"));
+      bot.inventory.items().find((i) => i.name.includes("pickaxe")) ||
+      null;
     if (pick && bot.heldItem?.name !== pick.name) {
       await pt(bot.equip(pick, "hand"), 8000, "equip");
     }
   } catch {
     /* ignore equip */
+  }
+  if (/obsidian|ancient_debris|respawn_anchor/.test(block.name || "") && !/^(diamond|netherite)_pickaxe$/.test(bot.heldItem?.name || "")) {
+    try {
+      if (combat?.setMode && prevCombat) combat.setMode(prevCombat);
+    } catch {
+      /* ignore */
+    }
+    bot._toolLock = false;
+    return { ok: false, message: `need diamond pick, held ${bot.heldItem?.name || "hand"}` };
   }
   if (!block.canHarvest(bot.heldItem?.type ?? null)) {
     try {
@@ -9767,6 +18729,7 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
     } catch {
       /* ignore */
     }
+    bot._toolLock = false;
     return { ok: false, message: `cannot harvest ${block.name} with ${bot.heldItem?.name || "hand"}` };
   }
   try {
@@ -9777,15 +18740,75 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
   }
   let lastErr = "dig failed";
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
         const live = bot.blockAt(block.position);
         if (!live || live.name === "air") return { ok: true, message: "already air" };
+        if (pick && bot.heldItem?.name !== pick.name) {
+          await pt(bot.equip(pick, "hand"), 4000, "re-equip");
+        }
+        // Off ground (common in a 1-high gap) multiplies dig time by 5, so
+        // obsidian is ~47s. Wait out the real digTime instead of cancelling
+        // a live diamond swing at 14s (split4o, held=diamond_pickaxe).
+        let wait = timeoutMs;
+        try {
+          const dt = bot.digTime?.(live);
+          if (Number.isFinite(dt) && dt + 1500 > wait) wait = Math.min(Math.ceil(dt + 1500), 90000);
+        } catch {
+          /* keep the caller cap */
+        }
+        if (!bot.entity.onGround) {
+          try { bot.clearControlStates(); } catch { /* ignore */ }
+          const land = Date.now();
+          while (!bot.entity.onGround && Date.now() - land < 400) await sleep(50);
+        }
+        // Eye inside stone (1-high gap) makes digTime apply water/air penalties
+        // and the server never accepts the swing. Open the head block first.
+        try {
+          const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0);
+          const eyeBlock = bot.blockAt(eye);
+          if (
+            eyeBlock &&
+            eyeBlock.boundingBox === "block" &&
+            eyeBlock.position &&
+            !eyeBlock.position.equals(live.position) &&
+            !/bedrock|barrier|obsidian|lava|water/.test(eyeBlock.name || "")
+          ) {
+            const hdt = bot.digTime?.(eyeBlock);
+            const hw = Math.min(20000, (Number.isFinite(hdt) ? hdt : 1500) + 800);
+            await Promise.race([
+              bot.dig(eyeBlock, "ignore"),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("head dig")), hw)),
+            ]).catch(() => {});
+          }
+        } catch {
+          /* head clear is best-effort */
+        }
+        let dt = null;
+        let eyeName = "?";
+        try {
+          dt = bot.digTime?.(live);
+          eyeName = bot.blockAt(bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0))?.name || "air";
+        } catch {
+          dt = null;
+        }
+        if (Number.isFinite(dt) && dt + 1500 > wait) wait = Math.min(Math.ceil(dt + 1500), 90000);
+        // 1.21 registry reports obsidian at 75s with a diamond pick (tool
+        // speed missing). The finish packet is what breaks the block. A
+        // shorter race cancels that packet and the block stays. Off ground
+        // or eyes in water pushes that to 375s; the 90s cap would still
+        // cancel, so do not start the swing.
+        if (Number.isFinite(dt) && dt > 90000) {
+          lastErr = `dig time ${Math.round(dt)}ms too long ground=${!!bot.entity.onGround} eye=${eyeName}`;
+          console.log(`[dig] skip ${live.name} @${live.position.x},${live.position.y},${live.position.z} ${lastErr} held=${bot.heldItem?.name}`);
+          break;
+        }
+        console.log(`[dig] ${live.name} @${live.position.x},${live.position.y},${live.position.z} dt=${dt} wait=${wait} ground=${!!bot.entity.onGround} eye=${eyeName} held=${bot.heldItem?.name} type=${bot.heldItem?.type}`);
         await bot.lookAt(live.position.offset(0.5, 0.5, 0.5), true);
         const before = live.type;
         await Promise.race([
-          bot.dig(live),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("dig timeout")), timeoutMs)),
+          bot.dig(live, "ignore"),
+          new Promise((_, rej) => setTimeout(() => rej(new Error(`dig timeout ${wait}ms`)), wait)),
         ]);
         const after = bot.blockAt(block.position);
         if (after?.type === before) {
@@ -9794,7 +18817,7 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
         }
         return { ok: true, message: `dug ${live.name}` };
       } catch (err) {
-        lastErr = err?.message || String(err);
+        lastErr = `${err?.message || String(err)} held=${bot.heldItem?.name || "empty"}`;
         try {
           bot.stopDigging?.();
           bot.clearControlStates();
@@ -9806,6 +18829,7 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
     }
     return { ok: false, message: lastErr };
   } finally {
+    bot._toolLock = false;
     try {
       if (combat?.setMode) combat.setMode(prevCombat || "auto");
     } catch {
@@ -9815,6 +18839,10 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null) {
 }
 
 async function stripMineTunnel(bot, mcData, state) {
+  act("stripMineTunnel");
+  // position goes null for a beat around reconnect/world-save — the feet
+  // deref below is the crash class phasePortal guards at ~13120
+  if (!bot.entity?.position) return { dug: 0, turned: false, lastErr: "position unavailable" };
   const feet = bot.entity.position.floored();
   let dug = 0;
   let lastErr = "";
@@ -9897,56 +18925,1971 @@ async function stripMineTunnel(bot, mcData, state) {
   return { dug, turned: !move.ok, lastErr };
 }
 
+// ── descent hurt answer (run_20261119_145455) ────────────────────────────
+// The Cave Spider at 121,-10,85 killed OpusBot mid-descent while every
+// dig loop kept mining — combat time 0.0s on the report, poison ticking
+// -2hp/s and no code path ever yielding to defense. Both descent diggers
+// (fastDropShaft, stairDown) now call this ~8s bounded pass the moment
+// fresh hurt shows underground: the shield goes up FIRST (poison keeps
+// landing while hands work), then EITHER a 2-block seal on the corridor
+// mouth toward the mob (2+ hostiles inside 10m, or hp<=14) or one armed
+// swing (a single mob already inside 4m). Never throws — the digger
+// returns right after and the dispatcher reassesses with the drop
+// stopped instead of mining straight through the venom.
+// On-fire check shared by the defense paths: entity metadata bit 0, or a
+// fire block at the feet. run_20261120_053715 burned to death at hp 20→0
+// behind a sealed "mold defense" wall — the wall stopped the mobs but the
+// lava ticks kept burning for ~2min because nothing checked the fire.
+function botBurning(bot) {
+  try {
+    const m = bot.entity?.metadata?.[0];
+    if (typeof m === "number" && (m & 1) !== 0) return true;
+    const feet = bot.entity?.position?.floored();
+    return !!feet && /^fire|soul_fire$/.test(String(bot.blockAt(feet)?.name || ""));
+  } catch {
+    return false;
+  }
+}
+
+// Pour the water bucket at the feet — the same self-douse lavaEscape runs,
+// available to any defense path that finds the bot on fire beside rock.
+async function selfDouseFire(bot) {
+  const wb = bot.inventory?.items?.().find((i) => i.name === "water_bucket");
+  if (!wb || !bot.entity?.position) return false;
+  await bot.equip(wb, "hand").catch(() => {});
+  const feet = bot.entity.position.floored();
+  await bot.lookAt(feet.offset(0.5, -0.6, 0.5), true).catch(() => {});
+  bot.activateItem();
+  await sleep(400);
+  return !botBurning(bot);
+}
+
+async function descentHurtDefense(bot, mcData, log) {
+  const t0 = Date.now();
+  try {
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* goal clear best-effort */
+    }
+    try {
+      bot.stopDigging?.(); // abort the swing that was mining through the hit
+    } catch {
+      /* ignore */
+    }
+    // fire ticks outpace the wall — douse before the shield work so a
+    // burning bot doesn't spend the whole defense dying behind stone
+    if (botBurning(bot)) {
+      await selfDouseFire(bot).catch(() => {});
+    }
+    // raise the shield BEFORE any block work — the same off-hand block
+    // combat-reflex runs; a missed equip still tries the bare raise
+    const shieldUp = async () => {
+      try {
+        if (bot.inventory.slots?.[45]?.name !== "shield") {
+          const sh = bot.inventory.items().find((i) => i.name === "shield");
+          if (!sh) return false;
+          await pt(bot.equip(sh, "off-hand"), 5000, "equip shield");
+        }
+        bot.activateItem(true); // off-hand raise
+        return true;
+      } catch {
+        try {
+          bot.activateItem(true);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    };
+    let shielded = await shieldUp();
+    const me = bot.entity?.position;
+    if (!me) return;
+    const hostiles = Object.values(bot.entities || {})
+      .filter((e) => {
+        if (!e?.position || e === bot.entity) return false;
+        const n = String(e.name || e.displayName || "").toLowerCase();
+        return (
+          (e.kind === "Hostile mobs" && e.name !== "enderman") ||
+          /zombie|skeleton|creeper|spider|witch|husk|drowned|stray|slime|phantom|pillager|vex|silverfish|cave_spider/.test(n)
+        );
+      })
+      .map((e) => ({ e, d: e.position.distanceTo(me) }))
+      .filter((h) => h.d <= 10)
+      .sort((a, b) => a.d - b.d);
+    if (hostiles.length >= 2 || Number(bot.health ?? 20) <= 14) {
+      // seal the tunnel: partitionWallToward stacks two solids on the
+      // corridor cell toward the nearest mob — poison can't path through
+      // stone, and the wall buys the regen the descent never paused for
+      if (hostiles.length && Date.now() - t0 < 6000) {
+        await partitionWallToward(bot, mcData, hostiles[0].e.position).catch(() => false);
+        log?.(`[descent] hurt seal -> ${hostiles[0].e.name || "mob"}@${hostiles[0].d.toFixed(1)}m hostiles=${hostiles.length} hp=${Math.round(bot.health ?? 0)}`);
+      }
+      // re-raise after the place work — an equip can drop the block pose
+      if (!shielded) shielded = await shieldUp();
+      else
+        try {
+          bot.activateItem(true);
+        } catch {
+          /* keep the pose */
+        }
+      return;
+    }
+    const close = hostiles.find((h) => h.d <= 4);
+    if (close && Date.now() - t0 < 6000) {
+      // exactly one mob inside melee reach — kill the threat, not the
+      // tunnel: iron blade first, stone/any sword behind it, one swing
+      // while the shield stays up
+      const blade =
+        bot.inventory.items().find((i) => i.name === "iron_sword") ||
+        bot.inventory.items().find((i) => i.name === "stone_sword") ||
+        bot.inventory.items().find((i) => /_sword$/.test(i.name));
+      try {
+        if (blade) await pt(bot.equip(blade, "hand"), 5000, "equip blade");
+        else await equipBestWeapon(bot).catch(() => {});
+        await bot.lookAt(close.e.position.offset(0, 1.0, 0), true).catch(() => {});
+        await pt(bot.attack(close.e), 3500, "hurt-atk");
+        log?.(`[descent] hurt swing -> ${close.e.name || "mob"}@${close.d.toFixed(1)}m hp=${Math.round(bot.health ?? 0)}`);
+      } catch {
+        /* the swing is best-effort */
+      }
+      try {
+        bot.activateItem(true);
+      } catch {
+        /* keep the pose */
+      }
+    }
+  } catch {
+    /* defense is best-effort — the hurt interrupt still returns */
+  }
+}
+
+// ── fast 1x2 drop shaft + band strike ────────────────────────────────────
+// The staircase descent spends ~10min digging down to the y≈-50..-54 lava
+// band; with the portal kit aboard the speedrun move is a straight 1x2
+// shaft. The bot stands in one column and opens the NEIGHBOUR column's
+// floor, steps into the new hole, then opens the floor of the column it
+// just left — the dig target is never the block underfoot, so footing
+// holds at every step. Before a floor opens the column is vetted:
+// lava/water under the target cell gets a junk plug poured on top
+// (moldSolidAt), a void deeper than 3 rides a poured water column down
+// (dropWaterRide) instead of a fall, and an unworkable column sidesteps to
+// the next direction. Bail: pick gone, water_bucket gone (the mold's water
+// is the whole reason to carry it), mob inside the shaft, stuck on the
+// lip, ~80s per call (the 100s step watchdog) with a 150s total budget on
+// state — a zero-progress bail cools the caller and the staircase runs.
+export async function fastDropShaft(bot, mcData, targetY = -52, log = null, state = null) {
+  const t0 = Date.now();
+  const HARD = /^(fire|soul_fire|bubble_column)$/;
+  const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+  const isFluidCell = (b) => !!b && (MOLD_FLUID.test(b.name) || HARD.test(b.name));
+  const isOpen = (b) => !!b && (MOLD_AIR.test(b.name) || (b.boundingBox !== "block" && !isFluidCell(b)));
+  const hasPick = () => bot.inventory.items().some((i) => /pickaxe/.test(i.name));
+  const waterAboard = () => countItem(bot, "water_bucket") >= 1;
+  const invTypes = () => [null, ...bot.inventory.items().map((i) => i.type)];
+  const harvestable = (b) => {
+    try {
+      return invTypes().some((t) => b.canHarvest(t));
+    } catch {
+      return false;
+    }
+  };
+  const diggable = (b) =>
+    !!b && b.boundingBox === "block" && !isFluidCell(b) && !MOLD_UNBREAKABLE.test(b.name) && !/^infested_/.test(b.name) && harvestable(b);
+  const junkAboard = () => !!portalScaffoldName(inventoryItems(bot), bot.registry?.blocksByName || mcData?.blocksByName || {});
+  if (!hasPick()) return { ok: false, message: "no pickaxe", digs: 0 };
+  if (!waterAboard()) return { ok: false, message: "no water bucket", digs: 0 };
+  // BEFORE the descent: a genuinely worn iron pick (used>210/250) gets a
+  // spare from bag ingots, and the cheap stone pick the upper shaft should
+  // grind on is made while the makings are aboard — the 132437 run burned
+  // the only iron pick 70→38 on plain stone and stalled the drop
+  await sparePickCheck(bot, mcData, log, "fastDropShaft");
+  if (state && !state._fdT0) state._fdT0 = Date.now();
+
+  // Plan the work to step into column (x,z) from the adjacent cell at
+  // feetY: the headroom cell at feet level, the floor cell under it, then
+  // the landing probe BELOW the floor — the dig happens after the probe so
+  // the fall is never opened blind. kinds:
+  //   work — headWork/floorWork/plugs listed; landY/drop is the step result
+  //   void — nothing safe to land on inside 5 cells (the water ride's job)
+  //   bad  — unloaded or unworkable cell (why)
+  const probe = (x, z, feetY) => {
+    const head = at(x, feetY, z);
+    if (!head) return { kind: "bad", why: "unloaded" };
+    let headWork = null;
+    if (isOpen(head)) headWork = null;
+    else if (isFluidCell(head)) headWork = "plug";
+    else if (diggable(head)) headWork = "dig";
+    else return { kind: "bad", why: `head ${head.name}` };
+    const floor = at(x, feetY - 1, z);
+    if (!floor) return { kind: "bad", why: "unloaded" };
+    let floorWork = null;
+    if (isOpen(floor)) floorWork = null;
+    else if (isFluidCell(floor)) floorWork = "plug";
+    else if (diggable(floor)) floorWork = "dig";
+    else return { kind: "bad", why: `floor ${floor.name}` };
+    if (floorWork === "plug") {
+      // the fill IS the landing — a flat step that turns the pool lip into
+      // a floor cell; the next pass digs it for the real drop
+      return { kind: "work", ox: x, oz: z, headWork, floorWork, plugs: [], landY: feetY, drop: 0 };
+    }
+    const plugs = [];
+    for (let dy = feetY - 2; dy >= feetY - 6; dy--) {
+      const b = at(x, dy, z);
+      if (!b) return { kind: "bad", why: "unloaded" };
+      if (isOpen(b)) continue;
+      if (isFluidCell(b)) {
+        plugs.push([x, dy, z]);
+        continue;
+      }
+      // solid but not a floor: standing on magma ticks damage for the whole
+      // stay in the column — sidestep to another direction instead
+      if (b.name === "magma_block") return { kind: "bad", why: "magma landing" };
+      if (plugs.length) {
+        // the topmost fill becomes the floor — fluid cells below it stay
+        // sealed under it; a fill deeper than 3 is a fall, ride water instead
+        const landY = plugs[0][1] + 1;
+        if (feetY - landY > 3) return { kind: "void" };
+        return { kind: "work", ox: x, oz: z, headWork, floorWork, plugs, landY, drop: feetY - landY };
+      }
+      const landY = dy + 1;
+      const drop = feetY - landY;
+      if (drop <= 3) return { kind: "work", ox: x, oz: z, headWork, floorWork, plugs: [], landY, drop };
+      return { kind: "void" };
+    }
+    return { kind: "void" };
+  };
+
+  let digs = 0;
+  let stalls = 0;
+  let lastClear = 0;
+  let prevDir = state?._fdDir || null;
+  // run_20261119_145455 hurt watch: the -10 cave-spider kill ticked
+  // -2hp/s for ~10s while the loop never re-read health — combat time
+  // 0.0s. Poll hp at each pass and between the awaited digs; a drop at
+  // depth runs the seal/swing defense then yields the shaft back.
+  let lastHp = bot.health ?? 20;
+  const hurtNow = () => {
+    const h = bot.health ?? lastHp;
+    const drop = h < lastHp;
+    lastHp = h;
+    return drop;
+  };
+  const shaft = await avoidMineshaft(bot, mcData, log).catch(() => null);
+  if (shaft?.flee || shaft?.avoided) {
+    const yNow = Math.floor(bot.entity?.position?.y ?? NaN);
+    return {
+      ok: !!shaft.avoided,
+      message: shaft.message,
+      digs,
+      y: yNow,
+      avoided: !!shaft.avoided,
+      flee: !!shaft.flee,
+    };
+  }
+  while (Date.now() - t0 < 80000) {
+    const pos = bot.entity?.position;
+    if (!pos) return { ok: false, message: "position lost", digs };
+    const feetY = Math.floor(pos.y);
+    if (feetY <= targetY) {
+      if (state) {
+        state._fdDir = prevDir;
+        state._fdT0 = null;
+      }
+      return { ok: true, y: feetY, digs };
+    }
+    if (state && state._fdT0 && Date.now() - state._fdT0 > 150000) {
+      state._fdT0 = null;
+      return { ok: false, message: "150s descent budget", digs, y: feetY };
+    }
+    if (stepStale(bot)) return { ok: false, message: "step stale", digs, y: feetY };
+    if (!hasPick()) return { ok: false, message: "pickaxe lost/broke", digs, y: feetY };
+    if (!waterAboard()) return { ok: false, message: "water_bucket lost", digs, y: feetY };
+    // fresh hurt underground interrupts the descent BEFORE the mob gate:
+    // the mob check only sees entities inside 8m, while the 145455 spider
+    // poisoned through the shaft wall — shield up + corridor seal (or one
+    // swing) via the shared defense, then the caller reassesses
+    if (hurtNow() && feetY < 55) {
+      await descentHurtDefense(bot, mcData, log);
+      if (state) state._fdT0 = null;
+      return { ok: false, message: "hurt interrupt", digs, y: feetY, hurt: true };
+    }
+    if (findHostile(bot, 8)) return { ok: false, message: "mob in shaft", digs, y: feetY };
+    if (smeltNow(bot, state)) {
+      log?.(`[fastDropShaft] smelt interrupt y=${feetY} digs=${digs}`);
+      return { ok: true, message: "smelt interrupt", digs, y: feetY };
+    }
+    // the drop is long enough to wear a pick out mid-shaft — keep a spare
+    // cheap pick coming while cobble+sticks ride the bag
+    await sparePickCheck(bot, mcData, log, "fastDropShaft");
+    if (digs - lastClear >= 16) {
+      lastClear = digs;
+      await clearInventoryPressure(bot, mcData, log);
+    }
+    const cur = pos.floored();
+    const junk = junkAboard();
+    // back through the column we came from first — that keeps the pair a
+    // straight 1x2 — then the other three directions; the first workable
+    // column wins, the first void is remembered for the water ride
+    const order = [];
+    if (prevDir) order.push([-prevDir[0], -prevDir[1]]);
+    for (const d of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+      if (!order.some((o) => o[0] === d[0] && o[1] === d[1])) order.push(d);
+    }
+    let pick = null;
+    let voidDir = null;
+    let leakDirs = 0;
+    const badWhy = [];
+    for (const [dx, dz] of order) {
+      const p = probe(cur.x + dx, cur.z + dz, feetY);
+      if (p.kind === "bad") {
+        badWhy.push(`${dx},${dz}:${p.why}`);
+        continue;
+      }
+      if (p.kind === "void") {
+        // run_20261119_145455 blind-fall guard: below y=20 with a hostile
+        // inside ~12m (or hp<=14) an open cave under the floor is a
+        // SIDESTEP, never the water ride — the -10 death poured straight
+        // into the spider's airspace. Unguarded voids still ride.
+        if (feetY < 20 && (hostileNear(bot, 12) || Number(bot.health ?? 20) <= 14)) {
+          badWhy.push(`${dx},${dz}:guarded void`);
+          continue;
+        }
+        if (!voidDir) voidDir = [dx, dz];
+        continue;
+      }
+      // run_20261119_145455: probe() reads the column's own cells only — a
+      // SIDE face of water is the aquifer wall the dig breaches on the
+      // first swing (the y=33 flooded-column burn). Prefer a dry column.
+      if (aquiferSideLeak(bot, cur.x + dx, cur.z + dz, feetY, feetY - 2, [cur.x, cur.z])) {
+        leakDirs += 1;
+        badWhy.push(`${dx},${dz}:water wall`);
+        continue;
+      }
+      const needsPlug = p.headWork === "plug" || p.floorWork === "plug" || (p.plugs?.length || 0) > 0;
+      if (needsPlug && !junk) {
+        badWhy.push(`${dx},${dz}:no plug`);
+        continue;
+      }
+      pick = { ...p, dx, dz };
+      break;
+    }
+    if (!pick) {
+      if (voidDir) {
+        log?.(`[fastDropShaft] void under ${cur.x + voidDir[0]},${cur.z + voidDir[1]} y=${feetY} — water ride`);
+        const ride = await dropWaterRide(bot, mcData, cur.x + voidDir[0], cur.z + voidDir[1], feetY, cur.x, cur.z, log);
+        if (ride?.ok) {
+          prevDir = voidDir;
+          continue;
+        }
+        if (state) state._fdT0 = null;
+        return { ok: false, message: ride?.message || "water ride failed", digs, y: Math.floor(bot.entity?.position?.y ?? feetY) };
+      }
+      if (state) state._fdT0 = null;
+      return { ok: false, message: `no workable column (${badWhy.join(" ") || "?"})`, digs, y: feetY };
+    }
+    // apply top-down: plugs under the floor first so the hole never opens
+    // onto live lava, then the floor, then headroom, then step in
+    let failed = null;
+    for (const [px, py, pz] of pick.plugs || []) {
+      if (!(await moldSolidAt(bot, mcData, new Vec3(px, py, pz), log))) {
+        failed = `plug ${px},${py},${pz}`;
+        break;
+      }
+      // poison lands between the awaited placements — re-poll (145455)
+      if (hurtNow() && feetY < 55) {
+        failed = "hurt interrupt";
+        break;
+      }
+    }
+    if (!failed && hurtNow() && feetY < 55) failed = "hurt interrupt";
+    if (!failed && pick.floorWork === "plug") {
+      if (!(await moldSolidAt(bot, mcData, new Vec3(pick.ox, feetY - 1, pick.oz), log))) failed = "plug floor";
+    } else if (!failed && pick.floorWork === "dig") {
+      if (await moldDig(bot, mcData, new Vec3(pick.ox, feetY - 1, pick.oz))) digs++;
+      else failed = "floor dig";
+    }
+    if (!failed && hurtNow() && feetY < 55) failed = "hurt interrupt";
+    if (!failed && pick.headWork === "plug") {
+      // a flooded head cell clears in two moves: junk swallows the fluid,
+      // the pick takes the plug back out — what's left is plain air
+      if (!(await moldSolidAt(bot, mcData, new Vec3(pick.ox, feetY, pick.oz), log))) failed = "plug head";
+      else if (await moldDig(bot, mcData, new Vec3(pick.ox, feetY, pick.oz))) digs++;
+      else failed = "head dig";
+    } else if (!failed && pick.headWork === "dig") {
+      if (await moldDig(bot, mcData, new Vec3(pick.ox, feetY, pick.oz))) digs++;
+      else failed = "head dig";
+    }
+    // hurt mid-sequence: stop before the step-in commits us to the new
+    // column — seal/swing first, the caller decides what's next (145455)
+    if (failed === "hurt interrupt" || (hurtNow() && feetY < 55)) {
+      await descentHurtDefense(bot, mcData, log);
+      if (state) state._fdT0 = null;
+      return { ok: false, message: "hurt interrupt", digs, y: feetY, hurt: true };
+    }
+    if (failed) {
+      if (state) state._fdT0 = null;
+      return { ok: false, message: `${failed} at ${pick.ox},${pick.oz}`, digs, y: feetY };
+    }
+    // step into the column — goto carries the 1..3 drop; if the pathfinder
+    // balks at the lip a look+walk nudge finishes it
+    const inCell = () => {
+      const f = bot.entity?.position?.floored();
+      return !!f && f.x === pick.ox && f.z === pick.oz;
+    };
+    if (!inCell()) {
+      const g = await executeAction(
+        bot,
+        { type: "goto", x: pick.ox + 0.5, y: pick.landY, z: pick.oz + 0.5, range: 0.5, timeoutMs: 7000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (!inCell() && !g?.ok) {
+        try {
+          await bot.lookAt(new Vec3(pick.ox + 0.5, pick.landY + 0.5, pick.oz + 0.5));
+        } catch {
+          /* look best-effort */
+        }
+        // run_044809: a blind 650ms walk at a cave lip carried the bot past
+        // the probed column into the open cavern — the -20→-46 zombie-pack
+        // fall. Only nudge when already at the lip (<=2.2m), in short pulses
+        // that stop the moment the column cell is entered.
+        const p0 = bot.entity?.position;
+        if (p0 && Math.hypot(pick.ox + 0.5 - p0.x, pick.oz + 0.5 - p0.z) <= 2.2) {
+          for (let i = 0; i < 4 && !inCell(); i++) {
+            bot.setControlState?.("forward", true);
+            await sleep(160);
+            bot.setControlState?.("forward", false);
+            await sleep(60);
+          }
+        }
+      }
+    }
+    if (!inCell()) {
+      stalls++;
+      if (stalls >= 3) {
+        if (state) state._fdT0 = null;
+        return { ok: false, message: "stuck on shaft lip", digs, y: feetY };
+      }
+      continue;
+    }
+    stalls = 0;
+    prevDir = [pick.dx, pick.dz];
+    if (state) state._fdDir = prevDir;
+    const ny = Math.floor(bot.entity?.position?.y ?? feetY);
+    if (ny < feetY) log?.(`[fastDropShaft] y=${ny} digs=${digs}`);
+  }
+  return { ok: false, message: "timeout", digs, y: Math.floor(bot.entity?.position?.y ?? targetY) };
+}
+
+// Void escape for fastDropShaft: the water_bucket pours into the open
+// column through the shaft wall — the click lands on our own floor block's
+// side face — and the waterfall does the falling: the bot steps in and
+// rides it to the void floor with no damage. A solid floor over the void
+// is dug out first; a cell that's already water skips the pour entirely
+// (a free waterfall). The source stays at the column top, so a shallow
+// cave leaves it inside scoop range and a deep one spends the bucket,
+// which ends the drop per the contract.
+async function dropWaterRide(bot, mcData, x, z, feetY, curX, curZ, log) {
+  // open the pour cell (x,feetY-1,z): a thin floor over the cave digs out,
+  // existing water rides down for free, air takes the pour
+  const mouth = bot.blockAt(new Vec3(x, feetY - 1, z));
+  if (mouth && mouth.boundingBox === "block" && mouth.name !== "water" && !/lava/.test(mouth.name)) {
+    if (!(await moldDig(bot, mcData, new Vec3(x, feetY - 1, z)))) {
+      return { ok: false, message: `void mouth ${mouth.name} undiggable` };
+    }
+  }
+  const wetNow = bot.blockAt(new Vec3(x, feetY - 1, z));
+  if (wetNow && /lava|magma_block/.test(wetNow.name)) return { ok: false, message: "void mouth is lava" };
+  if (!wetNow || wetNow.name !== "water") {
+    // use_item pour into the mouth cell — a block click on a water bucket
+    // is dropped server-side (no useOn), the raycast-guided aim lands the
+    // column where the ride starts
+    await moldRayPour(bot, new Vec3(x, feetY - 1, z), "water_bucket").catch(() => ({ ok: false }));
+    await sleep(1300); // let the water column establish before stepping in
+  }
+  const wet = bot.blockAt(new Vec3(x, feetY - 1, z));
+  if (!wet || wet.name !== "water") return { ok: false, message: "pour failed" };
+  // headroom for the step-in: a fresh column's feet-level cell can still be
+  // solid — dig it out so the bot can actually enter the stream
+  const head = bot.blockAt(new Vec3(x, feetY, z));
+  if (head && head.boundingBox === "block" && head.name !== "water" && !/lava|magma_block|bedrock|obsidian/.test(head.name)) {
+    if (!(await moldDig(bot, mcData, new Vec3(x, feetY, z)))) {
+      return { ok: false, message: `void headroom ${head.name} undiggable` };
+    }
+  }
+  const inCell = () => {
+    const f = bot.entity?.position?.floored();
+    return !!f && f.x === x && f.z === z;
+  };
+  if (!inCell()) {
+    const g = await executeAction(bot, { type: "goto", x: x + 0.5, y: feetY - 1, z: z + 0.5, range: 0.5, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
+    if (!inCell() && !g?.ok) {
+      try {
+        await bot.lookAt(new Vec3(x + 0.5, feetY - 0.5, z + 0.5));
+      } catch {
+        /* look best-effort */
+      }
+      bot.setControlState?.("forward", true);
+      await sleep(700);
+      bot.setControlState?.("forward", false);
+    }
+  }
+  // ride the waterfall down — poll until the descent settles (the pool at
+  // the bottom or the cave floor)
+  let lastY = bot.entity?.position?.y ?? feetY;
+  let still = 0;
+  for (let t = 0; t < 36; t++) {
+    await sleep(500);
+    const yn = bot.entity?.position?.y;
+    if (yn == null) break;
+    if (yn < lastY - 0.4) {
+      lastY = yn;
+      still = 0;
+    } else if (++still >= 3) break;
+  }
+  const landY = Math.floor(bot.entity?.position?.y ?? feetY);
+  log?.(`[fastDropShaft] water ride ${feetY}→${landY}`);
+  if (countItem(bot, "water_bucket") < 1) {
+    // dip the source back if the fall left it inside reach (a shallow cave)
+    const src = new Vec3(x, feetY - 1, z);
+    try {
+      if (bot.entity?.position && bot.entity.position.distanceTo(src) <= 8) {
+        await moldScoop(bot, mcData, "water", src);
+      }
+    } catch {
+      /* scoop is best-effort */
+    }
+  }
+  const kept = countItem(bot, "water_bucket") >= 1;
+  // a void is >3 deep — if the poll settled within 1 of the lip the bot
+  // never entered the stream; don't let the loop re-pour forever
+  if (landY >= feetY - 1) return { ok: false, message: "ride never entered the water" };
+  return { ok: kept, landed: landY, message: kept ? "rode water down" : "water spent riding void" };
+}
+
+// y<50 and no open sky: the lava-mold cast never survived a live cave run.
+// Missing feet block, or blockAt throwing, counts as underground. Pure —
+// a partial mock must not throw.
+export function moldBlockedUnderground(bot) {
+  try {
+    const pos = bot?.entity?.position;
+    const y = pos?.y;
+    if (typeof y !== "number" || !(y < 50)) return false;
+    let blk = null;
+    try {
+      const feet = typeof pos.floored === "function" ? pos.floored() : pos;
+      blk = typeof bot.blockAt === "function" ? bot.blockAt(feet) : null;
+    } catch {
+      return true;
+    }
+    if (!blk) return true;
+    const sky = blk.skyLight;
+    return !(typeof sky === "number" && sky >= 4);
+  } catch {
+    return false;
+  }
+}
+
+// Band-depth lava hunt: the drop lands at y≈-50..-54 for the aquifer
+// there — if no 10+-source lake is rendered yet, cut short stripMine
+// stopes (every pass exposes fresh walls the next probe reads) and cast
+// the frame the moment a pool shows. A mold already in progress keeps
+// casting instead of restoping. maxPasses=0 is the cheap inline form —
+// probe + cast only, no stopes — for callers already near the step
+// watchdog. Returns a phase result to hand up, or null when the budget
+// ran dry — the caller's normal flow resumes then. Underground, return
+// null immediately so the diamond strip continues — the cast is not the route.
+async function lavaStrike(bot, mcData, state, log, maxPasses = 6, maxMs = 70000) {
+  if (moldBlockedUnderground(bot)) return null;
+  const lakeNow = () =>
+    (bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 48, count: 16 }) || []).length >= 10 ||
+    !!moldPoolNear(bot, 48);
+  const cast = async () => {
+    const mold = await castPortalLavaMold(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+    if (!mold) return null;
+    const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+    if (lit) {
+      const bp = lit.position || lit;
+      try {
+        portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+      } catch {
+        /* site record best-effort */
+      }
+      return { ok: true, phase: "diamond", message: "lava strike portal lit", milestone: "PORTAL" };
+    }
+    if (mold.ok || mold.message) return { ok: true, phase: "diamond", message: `lava strike: ${mold.message || "casting"}` };
+    return null;
+  };
+  if (state?._lavaMold || lakeNow()) return await cast();
+  const dirs4 = [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+  ];
+  const t0 = Date.now();
+  let passes = 0;
+  let dry = 0;
+  while (Date.now() - t0 < maxMs && passes < maxPasses && dry < 3) {
+    if (findHostile(bot, 7) || smeltNow(bot, state)) break;
+    if (state && state._lavaStrikeDirIdx == null) state._lavaStrikeDirIdx = (Math.random() * 4) | 0;
+    const dir = dirs4[state ? state._lavaStrikeDirIdx % 4 : (Math.random() * 4) | 0];
+    const sm = await stripMine(bot, mcData, 6, log, dir, state).catch(() => null);
+    passes++;
+    if (lakeNow()) return await cast();
+    if (!(sm?.mined > 0)) {
+      dry++;
+      if (state) state._lavaStrikeDirIdx = ((state._lavaStrikeDirIdx || 0) + 1) % 4;
+    }
+  }
+  return null;
+}
+
+// Surface-lava shortcut shared by the food legs (stockFood /
+// foodExpeditionLeg / holdSurfaceForMine) and the portalPrepReady hand-off:
+// a surface lava lake is the whole reason the -52 drop exists, so while the
+// full cast kit rides the bag — water_bucket for the caps, a bare bucket for
+// the lava dips (the mold's dual-bucket path), the lighter and a pick — a
+// qualifying pool inside 48m interrupts the leg and casts right here. The
+// lake rule is lavaStrike's own: >=10 source cells AND a moldPoolBest
+// cluster (moldSiteInit's >=5-within-6m density), so a trickle can't pull
+// the leg off hunting. A declined cast cools 30s on the same _surfLavaCool
+// the diamond gate's surface check uses; an engaged mold skips the chunk
+// scan entirely and just drives its remaining steps.
+async function surfaceLavaPortalTry(bot, mcData, state, log) {
+  if (!bot?.entity?.position) return null;
+  if (/nether|end/i.test(String(bot.game?.dimension || ""))) return null;
+  const mem = state || globalThis;
+  const kit =
+    countItem(bot, "water_bucket") >= 1 &&
+    countItem(bot, (i) => i.name === "bucket") >= 1 &&
+    hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+    bot.inventory.items().some((i) => /pickaxe/.test(i.name));
+  if (!kit) return null;
+  if (!mem._lavaMold) {
+    // a declined cast/site cools the PROBE 30s — an engaged mold below
+    // ignores it and keeps driving its remaining steps
+    if (Date.now() < (mem._surfLavaCool || 0)) return null;
+    // the chunk scan is the expensive half — pace it; once a site engaged,
+    // later calls skip it and spend the tick on cast steps instead
+    if (Date.now() < (mem._surfLavaScanT || 0)) return null;
+    mem._surfLavaScanT = Date.now() + 2000;
+    const srcs = bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 48, count: 40 }) || [];
+    if (srcs.length < 10 || !moldPoolBest(srcs) || !moldWaterReach(bot)) return null;
+    log?.(`[lava] surface lake ${srcs.length} sources <=48m — interrupting the leg for the cast`);
+  }
+  const mold = await castPortalLavaMold(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+  if (!mold) {
+    mem._surfLavaCool = Date.now() + 30000;
+    return null;
+  }
+  const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+  if (lit) {
+    const bp = lit.position || lit;
+    try {
+      portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+    } catch {
+      /* site record best-effort */
+    }
+    return { ok: true, message: "surface lake portal lit", milestone: "PORTAL", lit: true };
+  }
+  if (mold.ok || mold.message) return { ok: true, message: `surface lake mold: ${mold.message || "casting"}` };
+  mem._surfLavaCool = Date.now() + 30000;
+  return null;
+}
+
+// The full portal kit a SURFACE departure must carry (run_20261119_113939):
+// DIAMOND_SHAFT dropped off a grass-line tick holding water_bucket=0,
+// logs=0 and food_bank=0 — a one-way staircase onto y=-52 with no cast
+// water, no torch/stick wood and no food. The depth gate's water+wood
+// minimum is the mid-shaft ask; leaving the surface needs all five legs:
+// water for the mold, the lighter, an iron-tier pick, a 3-log wood bank
+// (12 planks or 6 sticks cover it) and a 16-pt food bank at hp>=16.
+export function portalPrepReady(bot, state) {
+  // The frame is already in the bag. A food-bank miss must not hand the
+  // night back to the 22-block hop: that hop burned the kit in lava at
+  // 125,-56,114 after obsidian mined 10/10.
+  if (
+    countItem(bot, (i) => i.name === "obsidian") >= 10 &&
+    hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+    hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"]) &&
+    Number(bot.health ?? 20) >= 8
+  ) {
+    return true;
+  }
+  return (
+    countItem(bot, "water_bucket") >= 1 &&
+    hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+    hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]) &&
+    (countItem(bot, CRAFTABLE_LOG) >= 3 ||
+      countItem(bot, (i) => i.name.endsWith("_planks")) >= 12 ||
+      countItem(bot, "stick") >= 6) &&
+    stockFoodCount(bot) >= 16 &&
+    Number(bot.health ?? 20) >= 16
+  );
+}
+
+// The pick leg's recraft branch: the ingots are already in the bag, so the
+// whole job is stick wood — chop the one log that covers it (or burn
+// carried logs/planks), lay a table, rebuild. True when the pass moved the
+// kit forward — a landed log counts, next tick cuts the sticks — so a
+// trunkless field still falls through to the errand leg instead of
+// blocking the deferral forever.
+async function recraftIronPick(bot, mcData, state, log) {
+  if (hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"])) return true;
+  if (countItem(bot, "iron_ingot") < 3) return false;
+  const woodHeld = () => countItem(bot, (i) => CRAFTABLE_LOG(i) || i.name.endsWith("_planks"));
+  if (countItem(bot, "stick") < 2 && woodHeld() < 1) {
+    await punchNearbyLogs(bot, mcData, 1, state).catch(() => null);
+  }
+  if (countItem(bot, "stick") < 2 && woodHeld() > 0) {
+    if (countItem(bot, (i) => i.name.endsWith("_planks")) < 2) await ensurePlanks(bot, mcData, 4).catch(() => {});
+    if (countItem(bot, (i) => i.name.endsWith("_planks")) >= 2) await ensureCraft(bot, mcData, "stick", 4).catch(() => {});
+  }
+  if (countItem(bot, "stick") < 2) return woodHeld() > 0; // log landed — next tick finishes the craft
+  await ensureTable(bot, mcData).catch(() => {});
+  try {
+    const rp = await ensureCraft(bot, mcData, "iron_pickaxe", 1).catch(() => ({ ok: false }));
+    if (rp?.ok) log?.("[diamond] portal prep: iron pick recrafted");
+    return !!rp?.ok;
+  } finally {
+    await pullTable(bot, mcData).catch(() => {});
+  }
+}
+
+// inventoryItems() drops hotbar 36-44 and the cursor while a foreign window
+// is open, so hasAny can miss an iron_pickaxe that heldItem and slots still
+// hold. Remaining uses = maxDurability (vanilla cap if absent) - durabilityUsed.
+function scanIronBandKit(bot) {
+  const acc = { livePick: false, shield: false };
+  const consider = (it) => {
+    try {
+      if (!it || typeof it !== "object") return;
+      const name = it.name;
+      if (typeof name !== "string" || !name) return;
+      if (name === "shield") acc.shield = true;
+      if (name !== "iron_pickaxe" && name !== "diamond_pickaxe" && name !== "netherite_pickaxe") return;
+      const maxD = it.maxDurability ?? (name.startsWith("diamond") ? 1561 : name.startsWith("netherite") ? 2031 : 250);
+      const rem = Number(maxD) - Number(it.durabilityUsed ?? 0);
+      if (rem > 30) acc.livePick = true;
+    } catch {
+      /* one bad slot must not hide the rest */
+    }
+  };
+  try {
+    consider(bot?.heldItem);
+    const slots = bot?.inventory?.slots;
+    const n = slots?.length;
+    if (Number.isFinite(n) && n > 0 && n <= 4096) {
+      for (let i = 0; i < n; i++) consider(slots[i]);
+    }
+    consider(bot?.inventory?.cursor);
+    consider(bot?.inventory?.selected);
+    // mineflayer keeps the cursor on selectedItem, including the open window
+    consider(bot?.inventory?.selectedItem);
+    consider(bot?.currentWindow?.selectedItem);
+    try {
+      const items = inventoryItems(bot);
+      if (items && typeof items[Symbol.iterator] === "function") {
+        for (const it of items) consider(it);
+      }
+    } catch {
+      /* partial mock or a window mid-close */
+    }
+    try {
+      if (hasAny(bot, ["shield"])) acc.shield = true;
+    } catch {
+      /* count path can throw when inventory is only half a mock */
+    }
+  } catch {
+    /* scan is best-effort */
+  }
+  return acc;
+}
+
+// skip: y<=-20 with a live iron+ pick and a shield — the diamond strip owns
+// that depth. ban: two no-progress climbs, held for 120s. Pure, no writes.
+export function shouldSkipIronBandClimb(bot, state, now = Date.now()) {
+  let livePick = false;
+  let shield = false;
+  try {
+    const kit = scanIronBandKit(bot);
+    livePick = !!kit.livePick;
+    shield = !!kit.shield;
+  } catch {
+    livePick = false;
+    shield = false;
+  }
+  const y = Number(bot?.entity?.position?.y);
+  const skip = y <= -20 && livePick && shield;
+  let ban = false;
+  try {
+    ban = !!(state && now < (state._ironBandBanUntil || 0));
+  } catch {
+    ban = false;
+  }
+  const reason = skip ? "live pick at depth" : ban ? "banned" : "";
+  return { skip, ban, reason };
+}
+
 async function phaseDiamond(bot, mcData, state, log) {
-  if (!hasAny(bot, ["iron_pickaxe", "diamond_pickaxe"])) {
-    return { ok: false, phase: "diamond", message: "need iron pick for diamonds" };
+  act("phaseDiamond");
+  // position goes null for a beat around reconnect/world-save — every
+  // branch below derefs it (the crash class phasePortal guards at ~13120)
+  if (!bot.entity?.position) return { ok: false, phase: "diamond", message: "position unavailable (reconnect)" };
+  // Entry sweep: the climb/smelt legs into this phase backfill the pocket
+  // with granite/diorite/lapis/raw_copper — shed to the keep-lists at the
+  // door instead of carrying 30+ slots of mine fill into the descent
+  await clearInventoryPressure(bot, mcData, log);
+  // run 212701: the portal's lighter is a 2x2 craft — 1 ingot + 1 flint, no
+  // table, no sticks — but the pickless gate below ("need iron pick for
+  // diamonds", which wants stick-wood) returned first and the run yo-yo'd
+  // on wood holding iron_ingot x2 + flint x1, so flint_and_steel never
+  // crafted. First call on any landed ingot, ABOVE every other branch:
+  // success returns once; a miss paces 8s so a bad craft can't wedge the
+  // phase on a per-tick retry.
+  if (
+    (bot.food ?? 20) > 6 && // a starving bot's food gate must win (154222)
+    countItem(bot, "iron_ingot") >= 1 &&
+    countItem(bot, "flint") >= 1 &&
+    countItem(bot, "flint_and_steel") < 1 &&
+    !(state && Date.now() < (state._fsGateUntil || 0))
+  ) {
+    const fs = await ensureCraft(bot, mcData, "flint_and_steel", 1).catch((e) => ({ ok: false, message: e?.message || String(e) }));
+    if (fs?.ok) return { ok: true, phase: "diamond", message: "flint_and_steel", milestone: "FLINT_STEEL" };
+    if (state) state._fsGateUntil = Date.now() + 8000;
+    return { ok: false, phase: "diamond", message: `flint_and_steel: ${fs?.message || "craft failed"}` };
+  }
+
+  // run 212701: portal-by-casting gate — with any bucket, the lighter and
+  // an iron-tier pick aboard, a known lava pool/site makes the mold the
+  // shortest portal route and no wood/diamond prereq below (the pickless
+  // stick-wood return, the diamond<3 descent) may block it.
+  // castPortalLavaMold does the cast+light; this only wires the kit+site
+  // check to it — same defensive resolve + lit handling as phasePortal.
+  // A declined tick (pool thinned, site evicted as unreachable) falls
+  // through to normal diamond work. Below y=50 this gate must not return
+  // a mold success — the classic descent is the route.
+  {
+    const moldKit =
+      countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) >= 1 &&
+      hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+      hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+    if (moldKit && (bot.entity?.position?.y ?? 0) >= 50) {
+      const pool = moldPoolNear(bot);
+      const lavaSite = pool || state?._lavaMold ? null : state && nearestSite(bot, state, "lava", 120);
+      if ((pool || lavaSite || state?._lavaMold) && moldWaterReach(bot)) {
+        let moldFn = null;
+        try {
+          moldFn = typeof castPortalLavaMold === "function" ? castPortalLavaMold : null;
+        } catch {
+          moldFn = null;
+        }
+        const mold = moldFn
+          ? await moldFn(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }))
+          : null;
+        if (mold) {
+          const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+          if (lit) {
+            const bp = lit.position || lit;
+            try {
+              portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+            } catch {
+              /* site record best-effort */
+            }
+            return { ok: true, phase: "diamond", message: "portal mold lit", milestone: "PORTAL" };
+          }
+          if (mold.ok || mold.message) {
+            return { ok: true, phase: "diamond", message: `portal mold: ${mold.message || "casting"}` };
+          }
+        }
+      }
+    }
+  }
+
+  // pickless in diamond phase used to wedge on the first failed recraft —
+  // a bag holding the pick's makings (3 ingots, or 3 raw + fuel, plus
+  // stick-wood) falls through to the prep block instead, which tops up
+  // sticks and retries BEFORE the sword/armor spends can eat the ingots
+  // (the live iron_ingot x11 / iron_pickaxe x0 no-recraft)
+  // A foreign window hides hotbar 36-44 from hasAny. A live iron+ pick
+  // (remaining > 30, any y) is present, so this falls through to the strip.
+  let climbSkipped = false;
+  let pickMissing = !hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+  if (pickMissing && (scanIronBandKit(bot).livePick || shouldSkipIronBandClimb(bot).skip)) {
+    pickMissing = false;
+  }
+  if (pickMissing) {
+    // the phase-floor ratchet can hold "diamond" after the pick broke —
+    // rebuild the iron pick from the bag once instead of wedging the phase.
+    // Exact counts first: a short bag skips the doomed table call (the
+    // "no craftable recipe" retry was the 130-step loop) and the ore/
+    // stick checks below route the gather leg instead. Carried logs still
+    // make the sticks — convert BEFORE the gate or it reads "missing wood"
+    if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+    const pickMiss = toolCraftMissing(bot, "iron_pickaxe");
+    const rp = pickMiss
+      ? { ok: false, message: `missing ${pickMiss}` }
+      : await ensureCraft(bot, mcData, "iron_pickaxe", 1).catch(() => ({ ok: false }));
+    if (rp?.ok) return { ok: true, phase: "diamond", message: "recrafted iron pick" };
+    const pickOre =
+      countItem(bot, "iron_ingot") >= 3 ||
+      (countItem(bot, "raw_iron") >= 3 && !!ironFuelPick(bot.inventory.items(), fuelReserveFloor()));
+    const stickWood =
+      countItem(bot, "stick") >= 2 ||
+      countItem(bot, (i) => CRAFTABLE_LOG(i) || i.name.endsWith("_planks")) > 0;
+    if (!pickOre || !stickWood) {
+      // run_20261119_113939: the ingots rode the bag while the stick-wood
+      // was spent — a bare decline here pinned the run on "need iron pick"
+      // at the grass line. On the surface the whole fix is one chopped log
+      // plus the table craft, so work the recraft instead of holding.
+      if (
+        pickOre &&
+        (bot.entity?.position?.y ?? 0) >= 58 &&
+        errandSkyOpen(bot) &&
+        (await recraftIronPick(bot, mcData, state, log).catch(() => false))
+      ) {
+        return { ok: true, phase: "diamond", message: "surface pick recraft" };
+      }
+      // no ingots to rebuild with — the missing material IS the gather
+      // target. A stone pick still mines iron ore, so spend the decline on
+      // its rebuild + a bounded collect instead of holding "need iron pick"
+      if (!pickOre) {
+        if (!hasAny(bot, ["stone_pickaxe"])) {
+          if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+          if (!toolCraftMissing(bot, "stone_pickaxe")) {
+            await ensureTable(bot, mcData).catch(() => {});
+            const sp = await ensureCraft(bot, mcData, "stone_pickaxe", 1).catch(() => ({ ok: false }));
+            await clearInventoryPressure(bot, mcData, log);
+            await pullTable(bot, mcData).catch(() => {});
+            if (sp?.ok) return { ok: true, phase: "diamond", message: "stone pick for iron hunt" };
+          }
+        }
+        if (hasAny(bot, ["stone_pickaxe"])) {
+          for (const ore of ["iron_ore", "deepslate_iron_ore"]) {
+            const g = await executeAction(
+              bot,
+              { type: "collect", block: ore, count: 6, maxDistance: 24, timeoutMs: 20000 },
+              mcData
+            ).catch(() => ({ ok: false }));
+            if (g?.ok) return { ok: true, phase: "diamond", message: `iron ore for pick recraft (${ore})` };
+          }
+          // iron peaks at y=16 in 1.18+ — at deepslate depth only rare
+          // small veins spawn, and run_20261120_072955 burned the whole
+          // stall window stripping y=-59 for ore=0. A deep hunt climbs
+          // back to the band first, then strips where ore density pays.
+          if ((bot.entity?.position?.y ?? 99) < 10) {
+            const band = shouldSkipIronBandClimb(bot, state);
+            // y<=-20 stays on the diamond strip even when the iron pick
+            // just snapped. Run 135123 climbed a broken pick from y=-53
+            // into lava and lost the kit (death 1). A stone pick can still
+            // take iron ore at this depth; the surface iron band cannot.
+            const deepStrip = (bot.entity?.position?.y ?? 99) <= -20;
+            if (band.skip || band.ban || deepStrip) {
+              // Do not stairwayUp and do not return. The strip under this
+              // if still runs; climbSkipped lets a dead strip continue into
+              // the diamond descent instead of "need iron pick" (that return
+              // re-enters this climb forever).
+              climbSkipped = true;
+              const ySkip = Math.round(bot.entity?.position?.y ?? 0);
+              const why = deepStrip && !band.reason ? "deep strip" : band.reason || "deep strip";
+              log?.(`[diamond] iron band climb skipped (${why}) y=${ySkip}`);
+            } else {
+              const startY = bot.entity?.position?.y ?? 0;
+              const keyNames = ["iron_ingot", "raw_iron", "iron_ore", "deepslate_iron_ore", "diamond", "iron_pickaxe"];
+              const beforeKeys = keyNames.map((name) => countItem(bot, name));
+              const hUp = bot.health ?? 20;
+              const up = await stairwayUp(bot, mcData, 10, log).catch(() => null);
+              const yNow = bot.entity?.position?.y ?? startY;
+              const moved = Math.abs(yNow - startY) >= 1;
+              const keysChanged = keyNames.some((name, i) => countItem(bot, name) !== beforeKeys[i]);
+              if (moved || keysChanged) {
+                if (state) state._ironBandZeros = 0;
+              }
+              // run_20261120_0802: a zombie met the mid-climb pocket and the
+              // next leg re-entered it — hp 20→0 in ~30s. Hurt on the climb
+              // hands the tick to the shared defense instead of climbing on.
+              if (up?.hurt || (bot.health ?? hUp) < hUp || findHostile(bot, 5)) {
+                await descentHurtDefense(bot, mcData, log).catch(() => {});
+                return { ok: true, phase: "diamond", message: "iron band climb hurt", hurt: true };
+              }
+              // A stationary unhurt climb is not progress. ok:true here made
+              // the stall watchdog hold the iron band for minutes.
+              if (!moved && !keysChanged) {
+                if (state) {
+                  state._ironBandZeros = (Number(state._ironBandZeros) || 0) + 1;
+                  if (state._ironBandZeros >= 2) {
+                    state._ironBandBanUntil = Date.now() + 120000;
+                    state._ironBandZeros = 0;
+                  }
+                }
+                return {
+                  ok: false,
+                  phase: "diamond",
+                  message: `iron band climb no progress y=${Math.round(yNow)}`,
+                };
+              }
+              return {
+                ok: true,
+                phase: "diamond",
+                message: `iron band climb y=${Math.round(yNow)}`,
+              };
+            }
+          }
+          // exposed-ore collect fails fast where every face is virgin rock —
+          // run_20261120_034436 spun "need iron pick" 170+ steps at y=-53
+          // beside unbroken deepslate. Underground the gather IS the strip:
+          // cut a short corridor so the ore-chase scan sees fresh faces
+          if ((bot.entity?.position?.y ?? 99) < 58) {
+            const sm = await stripMine(bot, mcData, 14, log, null, state, 2).catch(() => null);
+            if (sm && (sm.mined > 0 || sm.oreHits > 0)) {
+              return { ok: true, phase: "diamond", message: `iron hunt strip mined=${sm.mined} ore=${sm.oreHits || 0}`, hurt: sm.hurt };
+            }
+          }
+        }
+      }
+      if (!climbSkipped) return { ok: false, phase: "diamond", message: "need iron pick for diamonds" };
+    }
   }
   try {
     const pick =
       bot.inventory.items().find((i) => i.name.includes("diamond_pickaxe")) ||
+      bot.inventory.items().find((i) => i.name.includes("netherite_pickaxe")) ||
       bot.inventory.items().find((i) => i.name.includes("iron_pickaxe"));
     if (pick) await pt(bot.equip(pick, "hand"), 8000, "equip");
   } catch {
     /* ignore */
   }
 
+  // SPLIT_3 ratchets the floor to diamond the tick shield+bucket+pick land,
+  // so phaseIron's tail crafts (lighter → sword) never run again — 154222's
+  // bag held 5 ingots + flint and no flint_and_steel for the portal. Re-run
+  // the leftovers here: every guard is a cheap count that no-ops once the
+  // kit exists, and the tick falls through to the descent either way.
+  try {
+    // the portal's lighter: 2x2 shapeless (ingot + flint), no table — first
+    // call on the iron left over from the pick/shield/bucket split. While
+    // the pick is missing its 3-ingot reserve holds — the lighter waits.
+    if (countItem(bot, "iron_ingot") >= (pickMissing ? 4 : 1) && countItem(bot, "flint") >= 1 && !hasAny(bot, ["flint_and_steel", "fire_charge"])) {
+      const fs = await ensureCraft(bot, mcData, "flint_and_steel", 1).catch(() => ({ ok: false }));
+      if (fs?.ok) log?.("[diamond] flint_and_steel crafted");
+    }
+    // 2 sticks are a hard reserve for the diamond_pickaxe below — top them
+    // up from any carried wood before the blade/armor spend reads the bag
+    if (countItem(bot, "stick") < 2 && countItem(bot, (i) => CRAFTABLE_LOG(i) || i.name.endsWith("_planks")) > 0) {
+      if (countItem(bot, (i) => i.name.endsWith("_planks")) < 2) await ensurePlanks(bot, mcData, 4).catch(() => {});
+      await ensureCraft(bot, mcData, "stick", 4).catch(() => {});
+    }
+    // pick rebuild, second pass — the entry recraft fails on missing
+    // sticks (the top-up just fixed those), an absent table, or ingots
+    // still sitting as raw_iron. Runs BEFORE the sword/armor spends, and
+    // the reserves on those keeps its 3 ingots safe either way.
+    if (pickMissing) {
+      if (countItem(bot, "iron_ingot") < 3 && countItem(bot, "raw_iron") >= 3 && furnaceKitReady(bot)) {
+        const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+        if (fuel) {
+          // same carried-furnace lifecycle as the gate smelts — cook only
+          // the pick's 3, time-boxed so a slow burn can't eat the step
+          let fpos = null;
+          try {
+            const standing = bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 });
+            if (!standing) {
+              if (countItem(bot, "furnace") < 1 && countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
+                await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+              }
+              if (countItem(bot, "furnace") > 0) fpos = await placeFurnaceNear(bot, mcData, log);
+            }
+          } catch {
+            /* placement best-effort — smelt decides */
+          }
+          try {
+            await executeAction(
+              bot,
+              {
+                type: "smelt",
+                input: "raw_iron",
+                output: "iron_ingot",
+                fuel: fuel.name,
+                count: Math.min(3, Math.max(1, Math.floor(fuel.cap * fuel.count))),
+                timeoutMs: 55000,
+              },
+              mcData
+            ).catch(() => ({ ok: false }));
+          } finally {
+            // run 170433: shed junk so the reclaim's drop lands in a free slot
+            await clearInventoryPressure(bot, mcData, log);
+            if (fpos) await reclaimFurnace(bot, mcData, log, fpos);
+          }
+        }
+      }
+      if (countItem(bot, "iron_ingot") >= 3 && countItem(bot, "stick") >= 2) {
+        await ensureTable(bot, mcData).catch(() => {});
+        try {
+          const rp2 = await ensureCraft(bot, mcData, "iron_pickaxe", 1).catch(() => ({ ok: false }));
+          if (rp2?.ok) {
+            pickMissing = false;
+            log?.("[diamond] iron pick recrafted in prep");
+          }
+        } finally {
+          await clearInventoryPressure(bot, mcData, log);
+          await pullTable(bot, mcData).catch(() => {});
+        }
+      }
+    }
+    // the iron blade phaseIron never reached — only with sticks ABOVE the
+    // pick reserve (uses 1, keeps 2). At the reserve line a top-up from
+    // surplus wood is allowed; below it the sticks stay the pick's.
+    // Pickless adds the 3-ingot pick reserve: the blade asks >=5, not 2.
+    if (!hasAny(bot, ["iron_sword", "diamond_sword", "netherite_sword"]) && countItem(bot, "iron_ingot") >= (pickMissing ? 5 : 2)) {
+      if (countItem(bot, "stick") < 3 && countItem(bot, (i) => CRAFTABLE_LOG(i) || i.name.endsWith("_planks")) > 0) {
+        if (countItem(bot, (i) => i.name.endsWith("_planks")) < 2) await ensurePlanks(bot, mcData, 4).catch(() => {});
+        if (countItem(bot, (i) => i.name.endsWith("_planks")) >= 2) await ensureCraft(bot, mcData, "stick", 4).catch(() => {});
+      }
+      if (countItem(bot, "stick") >= 3) {
+        await ensureTable(bot, mcData).catch(() => {});
+        try {
+          const sw = await ensureCraft(bot, mcData, "iron_sword", 1).catch(() => ({ ok: false }));
+          if (sw?.ok) {
+            await equipBestWeapon(bot).catch(() => {});
+            log?.("[diamond] iron sword from excess ingots");
+          }
+        } finally {
+          await clearInventoryPressure(bot, mcData, log);
+          await pullTable(bot, mcData).catch(() => {});
+        }
+      }
+    }
+    // spare ingots plate up — hold 1 back for the lighter until it exists,
+    // and the pick's 3 while no pick is owned
+    const plated = await craftSpareArmor(
+      bot,
+      mcData,
+      Math.max(pickMissing ? 3 : 0, hasAny(bot, ["flint_and_steel", "fire_charge"]) ? 0 : 1)
+    ).catch(() => 0);
+    if (plated > 0) log?.(`[diamond] armor +${plated}`);
+    // run_20261119_145455: chest-first spare armor breaks on a 5-7 bag and
+    // the -10 spider kill rode bare skin down the shaft. The shared spend
+    // re-checks worn<6 behind the SAME reserves — chestplate at 8+res
+    // (raw_iron through the carried-furnace smelt first), helmet at
+    // 5+res when the chest can't pay. Small plate beats no plate.
+    const armored = await ironArmorSpend(
+      bot,
+      mcData,
+      log,
+      Math.max(pickMissing ? 3 : 0, hasAny(bot, ["flint_and_steel", "fire_charge"]) ? 0 : 1)
+    ).catch(() => null);
+    if (armored) log?.(`[diamond] armor spend ${armored}`);
+  } catch {
+    /* prep-crafts are best-effort — never break the diamond tick */
+  }
+
+  // still pickless after the prep pass = nothing left can build one — the
+  // same wedge the phase always had, just after the self-heal got its turn.
+  // A skipped iron-band climb must not stop here: that ok:false re-enters
+  // the climb forever instead of the diamond descent below.
+  if (pickMissing && !climbSkipped) {
+    return { ok: false, phase: "diamond", message: "need iron pick for diamonds" };
+  }
+
   if (Number(bot.food) < 14) {
     await executeAction(bot, { type: "eat" }, mcData);
+  }
+
+  // Portal-prep gate (run 230643): a split3_iron_ready restore lands at
+  // y≈11 holding an EMPTY bucket and zero wood — the descent dug straight
+  // on to y=-45 where the mold's 32m scoop finds no source (moldWaterReach)
+  // and the diamond pick can't craft without sticks. Before the shaft may
+  // dig below y=15 the bag must already carry water_bucket>=1 AND
+  // (stick>=4 | planks>=4 | log>=2); a missing leg is a surface errand
+  // FIRST — climb the dug shaft, chop a few logs, dip the bucket at the
+  // nearest source, and only then ride back down. The legs are the night
+  // errand's surfaceErrandLeg (same _surfaceErrand flag, so burrowForNight
+  // can't seal the climb mid-trip); kind:"portal_prep" holds the trip
+  // alive past y=15 so surfacing can't yo-yo straight back into the shaft.
+  // A spent errand (no trunk in scan, the fill failed out, 24 legs without
+  // sky) cools the gate 120s so the strip below still runs — a hard hold
+  // here is the same wedge it exists to prevent.
+  // Sits ABOVE the hunger escape on purpose: chopping a trunk and scooping
+  // a source cost no hunger, so the errand arms at ANY hp/food — at
+  // hp=1/food=0 it is also the way OUT of starvation (the leg's own
+  // surface hunt banks meat). Run 173943 held this gate behind the
+  // food-floor return and stalled topside instead of running the errand.
+  {
+    const ppy = bot.entity?.position?.y;
+    const yPrep = Number.isFinite(ppy) ? Math.floor(ppy) : null;
+    const prepWood =
+      countItem(bot, "stick") >= 4 ||
+      countItem(bot, (i) => i.name.endsWith("_planks")) >= 4 ||
+      countItem(bot, CRAFTABLE_LOG) >= 2;
+    // a carried EMPTY bucket is fillable — the water leg rides the errand;
+    // no bucket at all leaves the leg unsatisfiable, so it can't gate
+    const bucketAboard = countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) > 0;
+    const prepWater = countItem(bot, "water_bucket") >= 1 || !bucketAboard;
+    const prepGateReady = prepWater && prepWood;
+    if (prepGateReady && state?._surfaceErrand?.kind === "portal_prep") {
+      // the errand paid out — same flag-clear the dispatcher's wood prereq
+      // runs when its gate passes
+      state._surfaceErrand = null;
+    }
+    const prepOverworld = !/nether|end/i.test(String(bot.game?.dimension || ""));
+    const errandOn = state?._surfaceErrand?.kind === "portal_prep";
+    if (
+      !prepGateReady &&
+      prepOverworld &&
+      !hasAny(bot, ["diamond_pickaxe"]) &&
+      // the errand arms at ANY depth now — the old y<=15 gate let a deep
+      // bot keep digging without water/sticks and stranded the mold kit
+      // below scoop range; the first leg is the shaft climb itself
+      (errandOn || yPrep != null) &&
+      !(state && Date.now() < (state._portalPrepCool || 0))
+    ) {
+      if (state && state._surfaceErrand?.kind !== "portal_prep") {
+        state._surfaceErrand = { kind: "portal_prep", t: Date.now(), legs: 0 };
+      }
+      const e = state?._surfaceErrand;
+      // a flag that rode out a sealed night gets that hold time back —
+      // else dawn's first leg reads "8min spent" and parks the trip it
+      // was meant to resume (the yo-yo this gate exists to stop)
+      if (e?.holdStart) {
+        e.t = (e.t || 0) + (Date.now() - e.holdStart);
+        e.holdStart = 0;
+      }
+      // run 191542's push to sky: y>=48 with a cap still over the column
+      // is ~15m from open air — the stale/leg budgets must not bank the
+      // shaft here (the descent they hand back is the yo-yo this gate
+      // exists to stop). Climb legs don't spend e.legs and hand their dig
+      // time back to e.t, so topping out can't instantly stale-cap the
+      // fetch; the band's own 8-leg wedge bound is the only limit while
+      // the column stays shut, and every fetch cap bites again once open
+      // air is actually overhead.
+      const pushToSky = yPrep != null && yPrep >= 48 && !errandSkyOpen(bot);
+      if (e) {
+        if (pushToSky) {
+          e.pushLegs = (e.pushLegs || 0) + 1;
+          e.t = Date.now();
+        } else {
+          e.legs = (e.legs || 0) + 1;
+        }
+      }
+      const capped =
+        e &&
+        (pushToSky
+          ? (e.pushLegs || 0) > 8
+          : e.legs > 24 || Date.now() - (e.t || 0) > 8 * 60000);
+      const leg = capped ? false : await surfaceErrandLeg(bot, mcData, log, state).catch(() => false);
+      if (leg) {
+        return { ok: true, phase: "diamond", message: `portal prep: surface errand y=${yPrep}` };
+      }
+      // the trip can't pay out from here — park the gate and let the
+      // descent run; a later deep tick re-arms it
+      if (state) {
+        state._surfaceErrand = null;
+        state._portalPrepCool = Date.now() + 120000;
+      }
+    }
+  }
+
+  // Hunger escape (run 154222-B): food<=6 with an empty food bag at depth is
+  // a starvation timer, not a mining plan — the descent above ignores it and
+  // the bot starves in its own shaft. A carried bucket makes the portal mold
+  // the fastest exit (lava lives at this depth; the cast IS the run goal);
+  // with no bucket, climb for the surface and let ensureFed hunt up top.
+  // Bounded by state._diamondFoodAscents — the count resets once the bot is
+  // fed or finds food. A streak no longer keeps returning ok on faith
+  // alone (run 132437's 133-tick trunk stall): an ascent pass that gained
+  // nothing reports ok:false, and the no-gain counter drives the lateral
+  // breakout below so the shaft never spins the same cell.
+  {
+    const foodNow = Number(bot.food);
+    // the desperate climb ends the tick the bar moves or the surface band
+    // is back — either way the smelt/seal gates it suppresses resume here
+    if (state?._desperateClimb && (foodNow > 0 || (bot.entity?.position?.y ?? 0) > 58)) {
+      state._desperateClimb = false;
+    }
+    const bagFood = (bot.inventory?.items?.() || []).some(
+      (i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name) || i.name === "rotten_flesh"
+    );
+    // Depth-aware escape floor: food=6 at y=-40 is already a death sentence —
+    // starvation drains 1hp/4s once food hits 0, and a ~100-block staircase
+    // climb costs more food-time than the pocket holds (two live runs died
+    // mid-climb at hp<=2). Scale the floor with depth: +1 food per 20 below
+    // sea level, capped at 14 — a y=-59 shaft bails at 9, not 6.
+    const cy = bot.entity?.position?.y;
+    const foodFloor = Number.isFinite(cy) && cy < 62 ? Math.min(14, 6 + Math.ceil((62 - cy) / 20)) : 6;
+    // The climb is the exit of last resort, not the reflex (run 132437):
+    // at food>=8 and hp>=14 the bar still buys a full portal cast, so when
+    // a castable lake is already rendered — or the whole kit rides at cast
+    // depth, y<-30 — keep pouring the frame instead of trading the
+    // starvation clock for ~100 blocks of staircase. The kit legs are
+    // portalPrepReady minus its food/hp legs (this gate just asserted
+    // those); cheap conjuncts first so the findBlocks scan only runs on
+    // ticks the branch could fire.
+    const castFirst =
+      foodNow <= foodFloor &&
+      !bagFood &&
+      foodNow >= 8 &&
+      Number(bot.health ?? 20) >= 14 &&
+      (!!state?._lavaMold ||
+        (Number.isFinite(cy) &&
+          cy < -30 &&
+          countItem(bot, "water_bucket") >= 1 &&
+          hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+          hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]) &&
+          (countItem(bot, CRAFTABLE_LOG) >= 3 ||
+            countItem(bot, (i) => i.name.endsWith("_planks")) >= 12 ||
+            countItem(bot, "stick") >= 6)) ||
+        (!!moldPoolNear(bot) && moldWaterReach(bot)));
+    if (bot.entity?.position && foodNow <= foodFloor && !bagFood && !castFirst) {
+      if (state) state._diamondFoodAscents = (state._diamondFoodAscents || 0) + 1;
+      const ascents = state?._diamondFoodAscents || 1;
+      // Branch 1 — rush the portal mold while a bucket is in hand. Same
+      // defensive resolve + lit handling as phasePortal (~14112). Water gate:
+      // moldEnsureWater scoops a source inside 32m — no water_bucket and
+      // nothing wet in radius means every cast cell answers "no water
+      // staged" and the rush loops while the bot starves (live run: food=6
+      // pinned for 10+ ticks). A dry pool falls through to the food climb.
+      // ...and a survival buffer: a multi-minute cast spends the whole
+      // starvation clock standing still — at food<=3 or hp<14 the climb is
+      // the only exit fast enough (two deaths mid-"rushing portal mold").
+      // Except food=0, the nothing-to-lose case: the clock is already at
+      // the last hearts, so a castable mold outranks the climb even at low
+      // hp. The kit stays strict — water_bucket + flint_and_steel + a real
+      // pool/site in reach — or it falls through to the climb as before.
+      const desperateMold =
+        foodNow <= 0 &&
+        countItem(bot, "water_bucket") >= 1 &&
+        hasAny(bot, ["flint_and_steel"]) &&
+        !!(moldPoolNear(bot) || state?._lavaMold || (state && nearestSite(bot, state, "lava", 120)));
+      if (
+        (bot.entity?.position?.y ?? 0) >= 50 &&
+        countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) >= 1 &&
+        moldWaterReach(bot) &&
+        ((foodNow > 3 && Number(bot.health) >= 14) || desperateMold)
+      ) {
+        if (desperateMold) log?.("[diamond] desperate mold — nothing to lose");
+        let moldFn = null;
+        try {
+          moldFn = typeof castPortalLavaMold === "function" ? castPortalLavaMold : null;
+        } catch {
+          moldFn = null;
+        }
+        const mold = moldFn
+          ? await moldFn(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }))
+          : null;
+        if (mold) {
+          const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+          if (lit) {
+            const bp = lit.position || lit;
+            try {
+              portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+            } catch {
+              /* site record best-effort */
+            }
+            return { ok: true, phase: "diamond", message: "hungry — portal mold lit", milestone: "PORTAL" };
+          }
+          if (mold.ok || mold.message) {
+            return { ok: true, phase: "diamond", message: `hungry — rushing portal mold (${mold.message || "casting"})` };
+          }
+        }
+        // declined for real (no lava site in reach) — fall through to the climb
+      }
+      // Branch 2 — ascend for food, judged by Δy not the climbers' word
+      // (run 132437): inside the open fastDropShaft trunk every ascent
+      // early-out resolves instantly — the 1x2 air column reads "already
+      // out" to stairwayUp's open>=4 and to the skyLight>=15 checks in
+      // shaftUp/pillarShaftUp — and 133 straight ok:true ticks burned 4
+      // minutes standing on 126,38,103. pillarShaftUp is the express lane
+      // when its kit rides (it hop-stacks straight up the trunk's own
+      // column); a thin lift (<2) hands off to the walled stair with a
+      // 2-cell notch cut ahead first, so the first step forms under a
+      // roof rather than on open trunk air; a refusal drops to the
+      // straight shaft. Two flat passes in a row mean the cell itself is
+      // the trap — a 3-cell lateralBreakout puts the fresh shaft on new
+      // coordinates, never spinning the same trunk cell again. A bar-0
+      // climb is pure ascent: the flag holds the smelt/seal gates open
+      // until food>0 or y>58 (reset at the top of this block), so no
+      // burrow or fire re-pins the bot underground mid-climb.
+      if (state && foodNow <= 0) state._desperateClimb = true;
+      const y0 = bot.entity?.position?.y ?? 0;
+      let rose = 0;
+      // y>=58 under real open sky IS the surface band — the climb's job
+      // is done there and ensureFed hunts directly (a sealed y=60 pocket
+      // still reads closed overhead, so its cap keeps getting dug)
+      const surfaced = (bot.entity?.position?.y ?? 0) >= 58 && errandSkyOpen(bot);
+      if (!surfaced) {
+        let brokeOut = false;
+        if ((state?._ascentNoGain || 0) >= 2) {
+          brokeOut = true;
+          const moved = await lateralBreakout(bot, mcData, 3, log).catch(() => 0);
+          if (moved > 0) {
+            if (state) state._ascentNoGain = 0;
+            log?.(`[diamond] ascent flat twice — broke out ${moved} cells for a fresh shaft`);
+          }
+        }
+        if (pillarShaftReady(bot, mcData)) {
+          const lift = await pillarShaftUp(bot, mcData, 64, log).catch(() => null);
+          rose = (bot.entity?.position?.y ?? y0) - y0;
+          if (rose < 2) log?.(`[diamond] pillar lift +${Math.max(0, rose).toFixed(1)} (${lift?.message || "no rise"}) — stair fallback`);
+        }
+        if (rose < 2) {
+          if (!brokeOut) await lateralBreakout(bot, mcData, 2, log).catch(() => 0);
+          const up = await stairwayUp(bot, mcData, 14, log).catch(() => null);
+          if (!up?.ok) await shaftUp(bot, mcData, 48, log).catch(() => {});
+          rose = (bot.entity?.position?.y ?? y0) - y0;
+        }
+      }
+      await ensureFed(bot, mcData, log, state).catch(() => {});
+      const y = Math.floor(bot.entity?.position?.y ?? 0);
+      if (state) state._ascentNoGain = surfaced || rose >= 1 ? 0 : (state._ascentNoGain || 0) + 1;
+      if (ascents > 1 || rose < 1) log?.(`[diamond] hunger ascent #${ascents} food=${bot.food} y=${y} +${Math.max(0, rose).toFixed(1)}`);
+      // no real rise, no ok — an "ascending" pass that moved nothing is a
+      // miss the next tick escalates, not progress the stall watchdog banks
+      if (rose < 1) return { ok: false, phase: "diamond", message: `hungry — ascent no gain y=${y}` };
+      return { ok: true, phase: "diamond", message: `hungry — ascending for food y=${y}` };
+    } else if (state && (foodNow > 10 || bagFood)) {
+      state._diamondFoodAscents = 0;
+      state._ascentNoGain = 0;
+    }
+  }
+
+  // Surface lava check (the portal-prep payout): the errand ends topside
+  // with water + wood + food — the whole descent below exists to FIND a
+  // lava lake, so when one is already in render distance the frame casts
+  // right here and the shaft never starts. >=10 source cells inside 64m
+  // plus a moldPoolBest cluster = a real pool, not a trickle; a declined
+  // cast cools 30s so a thin site can't churn the tick.
+  {
+    const sme = bot.entity?.position;
+    const sky = (() => {
+      try {
+        return sme ? (bot.blockAt(sme.floored())?.skyLight ?? 0) : 0;
+      } catch {
+        return 0;
+      }
+    })();
+    // portal-prep complete: water_bucket >= 1 AND (logs >= 3 OR sticks >=
+    // 6), plus a topped-up food bank (stockFood's own count when it ran)
+    const prepKitDone =
+      countItem(bot, "water_bucket") >= 1 &&
+      (countItem(bot, CRAFTABLE_LOG) >= 3 || countItem(bot, "stick") >= 6) &&
+      (Number(bot.food) >= 14 || stockFoodCount(bot) >= 8);
+    const surfDim = !/nether|end/i.test(String(bot.game?.dimension || ""));
+    if (sme && surfDim && prepKitDone && sme.y >= 50 && (sky >= 4 || sme.y >= 60) && (!state || Date.now() >= (state._surfLavaNext || 0))) {
+      if (state) state._surfLavaNext = Date.now() + 5000;
+      const srcs = bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 64, count: 40 }) || [];
+      if (srcs.length >= 10 && moldPoolBest(srcs) && moldWaterReach(bot) && !(state && Date.now() < (state._surfLavaCool || 0))) {
+        log?.(`[diamond] surface lava pool (${srcs.length} sources within 64m) — casting here, no descent`);
+        const mold = await castPortalLavaMold(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+        const lit = mold && (mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null));
+        if (lit) {
+          const bp = lit.position || lit;
+          try {
+            portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+          } catch {
+            /* site record best-effort */
+          }
+          return { ok: true, phase: "diamond", message: "surface pool portal lit", milestone: "PORTAL" };
+        }
+        if (mold?.ok || mold?.message) {
+          return { ok: true, phase: "diamond", message: `surface mold: ${mold.message || "casting"}` };
+        }
+        if (state) state._surfLavaCool = Date.now() + 30000;
+      }
+    }
   }
 
   // craft the pick at the unlock (3), not a hold-out for pick+sword(5): the
   // same raw<8 failure as iron — a run that dies below five never once made
   // a diamond pick. Sword follows on the next batch if more drops in.
   if (countItem(bot, "diamond") < 3 && !hasAny(bot, ["diamond_pickaxe"])) {
-    const y = Math.floor(bot.entity.position.y);
+    // re-checked at the block too — the eat await above can still drop the
+    // entity mid-step; collects below may move the bot, so y is just the
+    // descent-decision snapshot for this tick
+    const py = bot.entity?.position?.y;
+    if (py == null) return { ok: false, phase: "diamond", message: "position unavailable (reconnect)" };
+    const y = Math.floor(py);
 
-    // First: any diamond already in range?
+    // First: any diamond already in range? "got diamond ore" needs REAL
+    // progress — the bag already held 1 diamond while the vein got
+    // fist-broken (154222), and `r.ok || d>0` made every tick a fake success
+    // for 4min straight. A count bump is proof; an ok collect only counts if
+    // it completed the 3-for-a-pick goal. Otherwise fall through to the
+    // stair/strip section — the dead ore cell is on the collect layer's
+    // blacklist now, so next call moves on instead of re-picking it.
+    // A diamond sitting in the y≈-10 mineshaft is the spider room. Chasing
+    // it (maxDistance 32) walked back into three cave spiders after the
+    // seal had already failed (split4b death at 123,-10,93). Leave the ore.
+    let chaseOre = true;
+    if (mineshaftThreat(bot).threat) {
+      chaseOre = false;
+      const fled = await avoidMineshaft(bot, mcData, log).catch(() => null);
+      if (fled?.avoided) return { ok: true, phase: "diamond", message: fled.message };
+      if (fled?.flee) return { ok: false, phase: "diamond", message: fled.message || "mineshaft flee" };
+    }
+    if (chaseOre) {
+    const dBefore = countItem(bot, "diamond");
+    // collectBlock runs its own equipForBlock yet dug that vein bare-handed —
+    // re-seat the diamond>netherite>iron pick (mirrors the entry equip at the
+    // top of this phase) immediately before EACH collect
+    const reseatPick = async () => {
+      try {
+        const p =
+          bot.inventory.items().find((i) => i.name.includes("diamond_pickaxe")) ||
+          bot.inventory.items().find((i) => i.name.includes("netherite_pickaxe")) ||
+          bot.inventory.items().find((i) => i.name.includes("iron_pickaxe"));
+        if (p && bot.heldItem?.type !== p.type) await pt(bot.equip(p, "hand"), 8000, "equip");
+      } catch {
+        /* ignore */
+      }
+    };
+    await reseatPick();
     let r = await executeAction(
       bot,
       { type: "collect", block: "deepslate_diamond_ore", count: 2, maxDistance: 32, timeoutMs: 40000 },
       mcData
     );
     if (!r.ok) {
+      await reseatPick();
       r = await executeAction(
         bot,
         { type: "collect", block: "diamond_ore", count: 2, maxDistance: 32, timeoutMs: 40000 },
         mcData
       );
     }
-    if (r.ok || countItem(bot, "diamond") > 0) {
+    if (countItem(bot, "diamond") > dBefore || (r.ok && countItem(bot, "diamond") >= 3)) {
       const d = countItem(bot, "diamond");
       return {
         ok: true,
         phase: "diamond",
-        message: `got diamond ore d=${d}`,
+        message: `got diamond ore d=${d} held=${bot.heldItem?.name || "hand"}`,
         milestone: d > 0 ? "DIAMOND_ORE" : undefined,
       };
     }
+    }
 
-    // Get deeper if too high
-    if (y > -52) {
-      const shaft = await digStaircaseDown(bot, mcData, -58, 10);
-      if (shaft.digs > 0) {
+    // A lava lake beside the shaft is the short way to a portal: with any
+    // bucket aboard, the mold casts the frame straight from the pool, so
+    // probe the rendered chunks (a remembered lake within 120m, or a cast
+    // already in progress, trigger it too) before spending the descent on
+    // another strip level. _moldProbeUntil paces re-probes after a decline;
+    // 3 cold tries parks it five minutes so a lava-lit cave can never
+    // starve the diamond tail. No bucket = no probe: castPortalLavaMold
+    // declines on gear alone and the miss would burn a cold try.
+    // A real lake already at depth (10+ sources in reach) is the portal
+    // site the shaft went down for — it bypasses the cooled probe and
+    // casts now rather than sitting uncast beside another strip level.
+    // The y<=-45 gate keeps the extra chunk scan a deep-only cost and
+    // _lakeProbeUntil paces the bypass so a declined cast can't churn
+    // per-tick; the bucket/water checks below still apply, so a dry or
+    // gear-less tick falls through to the descent like any probe miss.
+    const lavaLake =
+      y <= -45 &&
+      (!state || Date.now() >= (state._lakeProbeUntil || 0)) &&
+      countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name)) > 0 &&
+      (bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 48, count: 16 }) || []).length >= 10;
+    if (lavaLake && state) state._lakeProbeUntil = Date.now() + 20000;
+    // below y=50 a mold message must not count as progress — keep descending
+    if (y >= 50 && state && (lavaLake || Date.now() >= (state._moldProbeUntil || 0))) {
+      const buckets = countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name));
+      if (buckets > 0) {
+        const pool = moldPoolNear(bot);
+        const lavaSite = pool || state._lavaMold ? null : nearestSite(bot, state, "lava", 120);
+        // a pool with no water in scoop range can't finish a single cell —
+        // skip the engagement entirely rather than churning re-sites while
+        // the descent waits (the hungry branch gates the same way)
+        if ((pool || lavaSite || state._lavaMold || lavaLake) && moldWaterReach(bot)) {
+          const mold = await castPortalLavaMold(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+          const lit = mold && (mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null));
+          if (lit) {
+            const bp = lit.position || lit;
+            try {
+              portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+            } catch {
+              /* site record best-effort */
+            }
+            // detectPhase flips "diamond" to "portal" next tick — the
+            // standingPortal band still holds in this branch (iron pick,
+            // no obsidian pick, obsidian<10, diamond<3) and the lit frame
+            // sits inside the 48m findBlock sweep
+            return { ok: true, phase: "diamond", message: "cave portal lit", milestone: "PORTAL" };
+          }
+          if (mold?.ok || mold?.message) {
+            return { ok: true, phase: "diamond", message: "mold: " + (mold.message || "casting") };
+          }
+          // declined (the pool thinned, the trek failed, the site cast
+          // nothing) — cool the probe 30s; the third cold try parks it
+          state._moldAttempts = (state._moldAttempts || 0) + 1;
+          state._moldProbeUntil = Date.now() + (state._moldAttempts >= 3 ? 5 * 60000 : 30000);
+        }
+      }
+    }
+
+    // same surface dip as the iron descent — a diamond bot that climbed
+    // out for food/wood still carries the mold's empty bucket back down
+    if (await fillWaterBucket(bot, mcData, state, log).catch(() => false)) {
+      return { ok: true, phase: "diamond", message: "filled water bucket" };
+    }
+
+    // Deepslate diamond peaks at y≈-59 — the walkable stair digs down first:
+    // it refuses lava/water/drops/mob-doorways and seals each landing, so
+    // the descent never opens the shaft onto the kill-pits a blind floor
+    // dig drops into. The straight floor-shaft is the sidestep when every
+    // stair direction refuses. Once the portal kit can ride down (a water
+    // bucket for the cast, or 2+ craftable logs/planks plus the lighter —
+    // the full prep-kit check is the S1 prep gate's job) and no pool is
+    // already rendered — the mold gates above claim any lake in reach —
+    // the shaft aims at the classic diamond/lava band y=-54, not bedrock.
+    // Within 2 of that floor, strip the drift instead of stair-descending.
+    const shaftY = -54;
+    if (y > shaftY + 2) {
+      // Surface launch gate (run_20261119_113939): the shaft dropped off a
+      // grass-line tick holding water_bucket=0, logs=0 and food_bank=0 —
+      // the pick recraft above had just spent the last sticks, so the
+      // one-way staircase onto y=-52 carried no cast water, no torch wood
+      // and no food. DIAMOND_SHAFT/fastDropShaft may not leave the surface
+      // until the FULL portal kit rides down (portalPrepReady); a
+      // shortfall defers to the portal_prep errand — the pick leg is the
+      // one-log recraft, the food bank tops up at stockFood's own 16-pt
+      // floor, and a trip that can't pay out cools 120s like the depth
+      // gate's escape so a barren seed can't wedge here.
+      // run_20261119_132437: the food leg is EXEMPT from that cooldown —
+      // _portalPrepCool pardons the WOOD/lighter/water retries only; it
+      // also let the drop ride on food_bank=0 / food=9, which starved in
+      // the shaft at y=38 and wasted the whole descent. Nothing digs for
+      // lava/diamonds below y=55 on food_bank<16 / food<14 / hp<16: food
+      // re-opens this gate alone, and a food leg that still can't fill
+      // the bag defers to the surface food path — never the drop.
+      const surfY = Math.floor(bot.entity?.position?.y ?? y);
+      const prepFoodShort =
+        stockFoodCount(bot) < 16 || Number(bot.food ?? 20) < 14 || Number(bot.health ?? 20) < 16;
+      const prepCoolOn = !!(state && Date.now() < (state._portalPrepCool || 0));
+      if (
+        surfY >= 58 &&
+        errandSkyOpen(bot) &&
+        !/nether|end/i.test(String(bot.game?.dimension || "")) &&
+        !portalPrepReady(bot, state) &&
+        !(prepCoolOn && !prepFoodShort)
+      ) {
+        if (
+          !prepCoolOn &&
+          !hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]) &&
+          (await recraftIronPick(bot, mcData, state, log).catch(() => false))
+        ) {
+          return { ok: true, phase: "diamond", message: "portal prep: iron pick recraft" };
+        }
+        // the lighter leg: a flintless bag rerolls carried gravel on the
+        // spot — a landed flint + the bag's ingots crafts next tick
+        if (
+          !prepCoolOn &&
+          !hasAny(bot, ["flint_and_steel", "fire_charge"]) &&
+          countItem(bot, "flint") < 1 &&
+          countItem(bot, (i) => i.name === "gravel") > 0
+        ) {
+          await gravelToFlint(bot, mcData, log, 4).catch(() => null);
+          if (countItem(bot, "flint") >= 1) {
+            return { ok: true, phase: "diamond", message: "portal prep: gravel->flint" };
+          }
+        }
+        // the errand trip is the WOOD/lighter/water fetch — under the
+        // cooldown it stays parked (no flag arming, no leg budget spent);
+        // only the food legs below still run
+        if (!prepCoolOn) {
+          if (state && state._surfaceErrand?.kind !== "portal_prep") {
+            state._surfaceErrand = { kind: "portal_prep", t: Date.now(), legs: 0 };
+            state._ppFoodLegs = 0;
+            state._ppFoodDryT = 0;
+          }
+          const e = state?._surfaceErrand;
+          if (e?.holdStart) {
+            e.t = (e.t || 0) + (Date.now() - e.holdStart);
+            e.holdStart = 0;
+          }
+          if (e) e.legs = (e.legs || 0) + 1;
+          const capped = e && (e.legs > 24 || Date.now() - (e.t || 0) > 8 * 60000);
+          const leg = capped ? false : await surfaceErrandLeg(bot, mcData, log, state).catch(() => false);
+          if (leg) {
+            return { ok: true, phase: "diamond", message: `portal prep: surface errand y=${surfY}` };
+          }
+        }
+        // the errand's own hunt banks only to nut 6 — the descent's 16-pt
+        // food floor is the one kit leg the cooldown may not skip: a short
+        // bank/bar/hp runs stockFood under the cool too, and ~45s of dry
+        // surface hunts escalates to the relocation trek + a cook.
+        if (prepFoodShort) {
+          if (state && (state._ppFoodLegs || 0) < 8 && stockFoodCount(bot) < 16) {
+            state._ppFoodLegs = (state._ppFoodLegs || 0) + 1;
+            const hadNut = stockFoodCount(bot);
+            const sf = await stockFood(bot, mcData, state, log, 16).catch(() => null);
+            // a pool found mid-leg already cast — report it straight back
+            if (sf?.lavaCast) {
+              return { ok: true, phase: "diamond", message: sf.lavaCast.message, milestone: sf.lavaCast.milestone };
+            }
+            if (sf?.ok || stockFoodCount(bot) > hadNut) {
+              state._ppFoodDryT = 0;
+              if (!portalPrepReady(bot, state)) {
+                return { ok: true, phase: "diamond", message: `portal prep: food bank ${sf?.stocked ?? stockFoodCount(bot)}` };
+              }
+              // bank filled the kit's LAST leg (portalPrepReady now
+              // holds): fall through so the pre-drop pool scan and the
+              // fastDropShaft gate below fire THIS step
+            } else {
+              // dry field: ~45s of stockFood finding no animals — walk
+              // 120-180m+ into fresh chunks hunting livestock / village
+              // hay_blocks, then fire the cook for whatever dropped
+              if (!state._ppFoodDryT) state._ppFoodDryT = Date.now();
+              if (Date.now() - state._ppFoodDryT >= 45000) {
+                state._ppFoodDryT = 0;
+                const ex = await foodExpeditionLeg(bot, mcData, state, log).catch(() => null);
+                if (ex?.milestone) {
+                  return { ok: true, phase: "diamond", message: ex.message, milestone: ex.milestone };
+                }
+                await cookFoodStock(bot, mcData, log).catch(() => 0);
+                return {
+                  ok: true,
+                  phase: "diamond",
+                  message: `portal prep: food trek${ex?.message ? ` (${ex.message})` : ""}`,
+                };
+              }
+            }
+          }
+          // a stocked bag still eats up to the ride-down line — food>=16
+          // lets hp regen finish the kit's last leg before the drop
+          if (
+            stockFoodCount(bot) > 0 &&
+            (Number(bot.food ?? 20) < 16 || Number(bot.health ?? 20) < 16)
+          ) {
+            const f0 = Number(bot.food ?? 0);
+            const h0 = Number(bot.health ?? 20);
+            await ensureFed(bot, mcData, log, state).catch(() => {});
+            if (Number(bot.food ?? 0) > f0 || Number(bot.health ?? 20) > h0) {
+              return { ok: true, phase: "diamond", message: `portal prep: ate up food=${bot.food} hp=${Math.round(bot.health ?? 0)}` };
+            }
+          }
+          // STILL short — the tick belongs to the food path (heal / cook /
+          // hunt / relocate — it never opens the staircase); the launch
+          // gate must not fall through to the drop on an empty bank
+          if (stockFoodCount(bot) < 16 || Number(bot.food ?? 20) < 14 || Number(bot.health ?? 20) < 16) {
+            if (state) {
+              const hold = await holdSurfaceForMine(bot, mcData, state, log).catch(() => null);
+              if (hold && typeof hold === "object") {
+                return {
+                  ok: hold.ok !== false,
+                  phase: "diamond",
+                  message: hold.message || "portal prep: food hold",
+                  milestone: hold.milestone,
+                };
+              }
+            }
+            return { ok: true, phase: "diamond", message: "portal prep: food hold" };
+          }
+        }
+        if (!prepCoolOn) {
+          if (await fillWaterBucket(bot, mcData, state, log).catch(() => false)) {
+            return { ok: true, phase: "diamond", message: "filled water bucket" };
+          }
+          if (state) {
+            state._surfaceErrand = null;
+            state._ppFoodLegs = 0;
+            state._ppFoodDryT = 0;
+            state._portalPrepCool = Date.now() + 120000;
+          }
+        }
+      }
+      // portalPrepReady holds (the errand gate above was skipped or just
+      // paid out): one last surface-lake scan before the -52 drop commits —
+      // a pool that rendered during the prep legs trades the whole descent
+      // for a topside cast (food legs carry the same probe mid-leg).
+      if (portalPrepReady(bot, state) && surfY >= 58) {
+        const lv = await surfaceLavaPortalTry(bot, mcData, state, log);
+        if (lv) return { ok: true, phase: "diamond", message: lv.message, milestone: lv.milestone };
+      }
+      // Food floor for the whole descent (run_20261119_132437): the launch
+      // gate covers the open-sky grass line, but a capped shaft-top or the
+      // y=55..58 rim slips past it. Below y=55 the depth hunger escape
+      // owns starvation; ABOVE it nothing digs for lava/diamonds on
+      // food_bank<16 / food<14 / hp<16 — the hold climbs to real sky
+      // itself, then hunts/cooks/relocates, and never digs down.
+      if (
+        state &&
+        !/nether|end/i.test(String(bot.game?.dimension || "")) &&
+        Math.floor(bot.entity?.position?.y ?? y) >= 55 &&
+        (stockFoodCount(bot) < 16 || Number(bot.food ?? 20) < 14 || Number(bot.health ?? 20) < 16)
+      ) {
+        const hold = await holdSurfaceForMine(bot, mcData, state, log).catch(() => null);
+        return hold && typeof hold === "object"
+          ? {
+              ok: hold.ok !== false,
+              phase: "diamond",
+              message: hold.message || "food hold above y=55",
+              milestone: hold.milestone,
+            }
+          : { ok: true, phase: "diamond", message: "food hold above y=55" };
+      }
+      // run_20261119_145455 descent-side armor: the -10 spider kill met
+      // worn<5 — iron veins in the y 25..0 cave walls are the last cheap
+      // plate before the deepslate band. With no chest aboard, ONE
+      // visible vein inside ~16m is worth a bounded en-route detour:
+      // exposed faces only, dead cells ride the _failedOreBlocks
+      // blacklist, then the same smelt->chestplate/helmet spend runs
+      // before the drop continues below y=0. A vein that fails costs
+      // its collect budget and cools 45s — never the descent itself.
+      {
+        const wornPts = armorPoints([5, 6, 7, 8].map((s) => bot.inventory.slots?.[s]).filter(Boolean));
+        if (
+          wornPts < 5 &&
+          !hasAny(bot, ["iron_chestplate", "diamond_chestplate", "netherite_chestplate"]) &&
+          y >= 0 &&
+          y <= 25 &&
+          !(state && Date.now() < (state._descOreUntil || 0))
+        ) {
+          const at = (x2, y2, z2) => bot.blockAt(new Vec3(x2, y2, z2));
+          const oreDead = (vp) => {
+            const m = bot._failedOreBlocks;
+            const e = m instanceof Map ? m.get(`${Math.floor(vp.x)},${Math.floor(vp.y)},${Math.floor(vp.z)}`) : null;
+            return e != null && e > Date.now();
+          };
+          const vein = (
+            bot.findBlocks?.({
+              matching: (b) => b && /^(iron_ore|deepslate_iron_ore)$/.test(b.name),
+              maxDistance: 16,
+              count: 8,
+            }) || []
+          ).find((vp) => !oreDead(vp) && exposedOreFace(at, vp) && !oreNeighborDanger(at, vp));
+          if (vein) {
+            const raw0 = countItem(bot, "raw_iron");
+            for (const ore of ["deepslate_iron_ore", "iron_ore"]) {
+              const g = await executeAction(
+                bot,
+                { type: "collect", block: ore, count: 3, maxDistance: 16, timeoutMs: 25000 },
+                mcData
+              ).catch(() => ({ ok: false }));
+              if (g?.ok) break;
+            }
+            if (countItem(bot, "raw_iron") > raw0) {
+              log?.(`[diamond] descent ore pickup raw_iron=${countItem(bot, "raw_iron")} armor=${wornPts} — smelt+plate`);
+              const piece = await ironArmorSpend(bot, mcData, log, 0).catch(() => null);
+              return {
+                ok: true,
+                phase: "diamond",
+                message: `descent iron pickup${piece ? ` + ${piece}` : ""}`,
+                milestone: piece ? "IRON_ARMOR" : "DIAMOND_SHAFT",
+              };
+            }
+            // the vein was a dud — pace the detour so a dead face can't
+            // stall the descent on per-tick retries
+            if (state) state._descOreUntil = Date.now() + 45000;
+          }
+        }
+      }
+      // Fast drop: while the portal kit rides down (the -54 shaft) a
+      // straight 1x2 drop shaft beats ~10min of staircase — neighbour
+      // column floors open one at a time, lava gets a plug, voids ride the
+      // water bucket down. A zero-progress bail cools it 30s and the
+      // staircase below takes the tick as before.
+      if (
+        shaftY === -54 &&
+        countItem(bot, "water_bucket") >= 1 &&
+        bot.inventory.items().some((i) => /pickaxe/.test(i.name)) &&
+        !(state && Date.now() < (state._fastDropCool || 0))
+      ) {
+        const fd = await fastDropShaft(bot, mcData, -54, log, state);
+        const ny = Math.floor(bot.entity?.position?.y ?? y);
+        if (fd?.flee) {
+          return { ok: false, phase: "diamond", message: fd.message || `mineshaft flee y=${ny}` };
+        }
+        // the hurt interrupt hands back sealed/shielded — the caller
+        // reassesses next tick; chaining the staircase here would dig
+        // through the same poison again (145455)
+        if (fd?.hurt && (!(fd?.digs > 0) || (bot.health ?? 20) <= 12)) {
+          return { ok: false, phase: "diamond", message: `fast drop hurt interrupt y=${ny} hp=${Math.round(bot.health ?? 0)}` };
+        }
+        if (fd?.ok || (fd?.digs || 0) > 0) {
+          // landed inside the band — cast at once if the drop opened eyes
+          // on the lake (probe only; the standing-band strike below does
+          // the real stope hunt on later ticks, inside the watchdog)
+          if (ny >= -54 && ny <= -48) {
+            const st = await lavaStrike(bot, mcData, state, log, 0);
+            if (st) return st;
+          }
+          return {
+            ok: true,
+            phase: "diamond",
+            message: `fast drop y=${ny} digs=${fd.digs || 0}${fd?.ok ? "" : ` (${fd?.message || "working"})`}`,
+            milestone: "DIAMOND_SHAFT",
+          };
+        }
+        log?.(`[fastDropShaft] bailed y=${ny}: ${fd?.message || "?"} — staircase fallback`);
+        if (state) state._fastDropCool = Date.now() + 30000;
+      }
+      const sd = await stairDown(bot, mcData, 8, log).catch(() => null);
+      if (sd?.flee) {
+        return { ok: false, phase: "diamond", message: sd.message || "mineshaft flee" };
+      }
+      // hurt interrupt: the stair handed back sealed/shielded — yield the
+      // tick instead of chaining the floor-shaft into the same mob (145455)
+      if (sd?.hurt && (!(sd?.digs > 0) || (bot.health ?? 20) <= 12)) {
+        return {
+          ok: false,
+          phase: "diamond",
+          message: `stair down hurt interrupt y=${Math.floor(bot.entity?.position?.y ?? y)} hp=${Math.round(bot.health ?? 0)}`,
+        };
+      }
+      // mob-blocked descent: the stair refused its doors on a pack (or
+      // opened into one mid-landing) — the iron descent's same contract.
+      // The shared defense seals the corridor + shields (>=2 hostiles or
+      // hp<=14) or takes one armed swing; three pack-blocked steps in a
+      // row strip-relocate away from the hostile centroid instead of
+      // digging deeper into the cluster. Without this the fall-through to
+      // digStaircaseDown/stripMine walks INTO the pack — that chain is the
+      // cave-spider kill at 122,-10,88 (run ending 01:46).
+      if (sd?.mob || (!(sd?.digs > 0) && findHostile(bot, 10))) {
+        await descentHurtDefense(bot, mcData, log).catch(() => {});
+        if (state) state.mobDoorBlocks = (state.mobDoorBlocks || 0) + 1;
+        if (state && state.mobDoorBlocks >= 3) {
+          state.mobDoorBlocks = 0;
+          const p2 = bot.entity.position;
+          const pack = Object.values(bot.entities || {}).filter(
+            (e) =>
+              e?.position &&
+              e !== bot.entity &&
+              e.position.distanceTo(p2) < 14 &&
+              ((e.kind === "Hostile mobs" && e.name !== "enderman") ||
+                /zombie|skeleton|creeper|spider|witch|husk|drowned|stray|slime|phantom|pillager|vex|cave_spider|silverfish/.test(
+                  String(e.name || e.displayName || "").toLowerCase()
+                ))
+          );
+          if (pack.length) {
+            const cx = pack.reduce((s, e) => s + e.position.x, 0) / pack.length;
+            const cz = pack.reduce((s, e) => s + e.position.z, 0) / pack.length;
+            const vx = p2.x - cx;
+            const vz = p2.z - cz;
+            const [wx, wz] = Math.abs(vx) >= Math.abs(vz) ? [Math.sign(vx) || 1, 0] : [0, Math.sign(vz) || 1];
+            const sm2 = await stripMine(bot, mcData, 14, log, [wx, wz], state).catch(() => null);
+            return {
+              ok: true,
+              phase: "diamond",
+              message: `descend mobbed — strip-relocated ${sm2?.mined || 0} @y=${Math.floor(bot.entity.position.y)}`,
+              milestone: "DIAMOND_SHAFT",
+            };
+          }
+        }
+        return {
+          ok: true,
+          phase: "diamond",
+          message: `stair mob-blocked y=${Math.floor(bot.entity?.position?.y ?? y)} digs=${sd?.digs || 0} — defended`,
+        };
+      }
+      if (sd?.digs > 0) {
+        if (state) state.mobDoorBlocks = 0; // real descent progress clears the pack count
+        return {
+          ok: true,
+          phase: "diamond",
+          message: `stair down y=${Math.floor(bot.entity?.position?.y ?? y)} digs=${sd.digs}`,
+          milestone: "DIAMOND_SHAFT",
+        };
+      }
+      const shaft = await digStaircaseDown(bot, mcData, shaftY, 10).catch(() => null);
+      if (shaft?.digs > 0) {
         return {
           ok: true,
           phase: "diamond",
@@ -9957,25 +20900,95 @@ async function phaseDiamond(bot, mcData, state, log) {
       // can't dig down (air/float) — strip at current depth instead
     }
 
-    const tunnel = await stripMineTunnel(bot, mcData, state);
+    // Lava strike: the -50..-54 band the shaft aimed for. With the water
+    // kit aboard, the stope hunts the aquifer the descent came for —
+    // stripMine passes until a 10+-source lake renders, then the carried
+    // bucket casts the frame. A dry budget falls through to the diamond
+    // strip below; the per-tick lava probe above still claims lakes found
+    // on the way.
+    {
+      const ys = Math.floor(bot.entity?.position?.y ?? y);
+      if (
+        ys >= -62 &&
+        ys <= -44 &&
+        countItem(bot, "water_bucket") >= 1 &&
+        bot.inventory.items().some((i) => /pickaxe/.test(i.name)) &&
+        moldWaterReach(bot)
+      ) {
+        const st = await lavaStrike(bot, mcData, state, log);
+        if (st) return st;
+      }
+    }
+
+    // stripMine, not the bare shell digger: every step sweeps the fresh wall
+    // for STRIP_ORE_RE (diamond_ore/deepslate_diamond_ore included), chases
+    // exposed veins in CHASE_ORE_RE, torches the tunnel, seals followers,
+    // and bails on floods instead of digging into them. The heading persists
+    // on state so successive calls extend one drift instead of re-picking.
+    if (state && !state._diamondStripDir) {
+      state._diamondStripDir = [[1, 0], [0, 1], [-1, 0], [0, -1]][(Math.random() * 4) | 0];
+    }
+    const sm = await stripMine(bot, mcData, 20, log, state?._diamondStripDir || null, state).catch(() => null);
+    if (state && !(sm?.mined > 0)) {
+      // a 0-progress strip in the same heading spins forever — rotate so the
+      // next call cuts fresh ground
+      const dirs4 = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+      state._diamondStripTries = (state._diamondStripTries || 0) + 1;
+      state._diamondStripDir = dirs4[state._diamondStripTries % 4];
+    }
     const d = countItem(bot, "diamond");
     const held = bot.heldItem?.name || "hand";
+    const mined = sm?.mined || 0;
     return {
       ok: true,
       phase: "diamond",
-      message: `strip y=${Math.floor(bot.entity.position.y)} dug=${tunnel.dug} d=${d} held=${held}${tunnel.lastErr ? " err=" + tunnel.lastErr : ""}`,
-      milestone: d > 0 ? "DIAMOND_ORE" : tunnel.dug > 0 ? "DIAMOND_STRIP" : undefined,
+      message: `strip y=${Math.floor(bot.entity?.position?.y ?? y)} mined=${mined} ore=${sm?.oreHits || 0} d=${d} held=${held}${sm?.flooded ? " flooded" : ""}`,
+      milestone: d > 0 ? "DIAMOND_ORE" : mined > 0 ? "DIAMOND_STRIP" : undefined,
     };
   }
-  await ensureTable(bot, mcData);
-  if (countItem(bot, "diamond") >= 3 && !hasAny(bot, ["diamond_pickaxe"])) {
-    if (countItem(bot, "stick") < 2) await ensureCraft(bot, mcData, "stick", 4);
-    await ensureCraft(bot, mcData, "diamond_pickaxe", 1);
+  // Classic continuation: diamond_pickaxe, then a lava-lake obsidian sheet,
+  // then a dry niche and a lit portal. No sword until the pick's 2 sticks
+  // and 3 diamonds are safe — the blade is not crafted on this path.
+  const diaPick = () => hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"]);
+  const obsExact = () => countItem(bot, (i) => i.name === "obsidian");
+  if (countItem(bot, "diamond") >= 3 && !diaPick()) {
+    if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+    await ensureTable(bot, mcData).catch(() => {});
+    let crafted = false;
+    try {
+      if (countItem(bot, "stick") >= 2 && !toolCraftMissing(bot, "diamond_pickaxe")) {
+        const cr = await ensureCraft(bot, mcData, "diamond_pickaxe", 1).catch(() => ({ ok: false }));
+        crafted = !!(cr?.ok || diaPick());
+      }
+    } finally {
+      await clearInventoryPressure(bot, mcData, log);
+      await pullTable(bot, mcData).catch(() => {});
+    }
+    if (crafted && diaPick()) {
+      if (state && typeof state === "object") state._split4DiamondPick = true;
+      return { ok: true, phase: "diamond", message: "diamond_pickaxe crafted", milestone: "DIAMOND_GEAR" };
+    }
+    return { ok: true, phase: "diamond", message: "diamond gear attempt", milestone: "DIAMOND_ORE" };
   }
-  if (countItem(bot, "diamond") >= 2 && !hasAny(bot, ["diamond_sword"])) {
-    await ensureCraft(bot, mcData, "diamond_sword", 1);
+  if (/the_nether/i.test(String(bot.game?.dimension || ""))) {
+    return { ok: true, phase: "diamond", message: "entered the_nether", milestone: "PORTAL" };
   }
-  if (hasAny(bot, ["diamond_pickaxe"])) {
+  if (diaPick() && obsExact() >= 10) {
+    const standing = bot.findBlock?.({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+    if (standing) {
+      await enterPortal(bot, mcData).catch(() => null);
+      if (/the_nether/i.test(String(bot.game?.dimension || ""))) {
+        return { ok: true, phase: "diamond", message: "entered the_nether", milestone: "PORTAL" };
+      }
+      return { ok: true, phase: "diamond", message: "portal lit, entering", milestone: "PORTAL" };
+    }
+    return await carvePortalNiche(bot, mcData, state, log);
+  }
+  if (diaPick() && obsExact() < 10 && countItem(bot, "water_bucket") >= 1) {
+    const poured = await pourLavaLakeObsidian(bot, mcData, state, log, "diamond");
+    if (poured?.message) return poured;
+  }
+  if (diaPick()) {
     return { ok: true, phase: "diamond", message: "diamond gear", milestone: "DIAMOND_GEAR" };
   }
   return { ok: true, phase: "diamond", message: "diamond gear attempt", milestone: "DIAMOND_ORE" };
@@ -9987,7 +21000,8 @@ async function phaseDiamond(bot, mcData, state, log) {
 async function findStandingPortal(bot, mcData) {
   let lit = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 96 });
   if (lit) return lit;
-  const me0 = bot.entity.position;
+  const me0 = bot.entity?.position;
+  if (!me0) return null; // position briefly null around reconnect/world-save
   const dim = String(bot.game?.dimension || "");
   const sites = portalSitesLoadFile(bot)
     .filter((p) => !p.dim || new RegExp(dim, "i").test(p.dim))
@@ -9996,13 +21010,24 @@ async function findStandingPortal(bot, mcData) {
     .sort((a, b) => a.d - b.d)
     .slice(0, 3);
   for (const { p } of sites) {
+    const me = bot.entity?.position;
+    if (!me) return null;
+    const horiz = Math.hypot(p.x + 0.5 - me.x, p.z + 0.5 - me.z);
+    // findBlock already scanned 96 blocks. A remembered site in this column
+    // with no portal block is the old frame hole at 124,-54,115. GoalNear
+    // range 10 from the pillar at y=-43 is one block down, so every landing
+    // was undone before the next climb (nether5ai, 200 pillars, no net gain).
+    // The same goto fires once the tunnel is 48 blocks away and walks the
+    // bot back to y=-54. Do not path down into a site we cannot see a portal in.
+    if (horiz < 96) continue;
+    if (me.y > p.y + 6) continue;
     await executeAction(
       bot,
       { type: "goto", x: p.x, y: p.y, z: p.z, range: 10, timeoutMs: 60000 },
       mcData
     ).catch(() => ({}));
     lit = bot.findBlock({
-      matching: (b) => b?.name === "nether_portal" && Math.hypot(b.position.x - p.x, b.position.z - p.z) < 24,
+      matching: (b) => b?.name === "nether_portal" && !!b.position && Math.hypot(b.position.x - p.x, b.position.z - p.z) < 24,
       maxDistance: 48,
     });
     if (lit) return lit;
@@ -10015,7 +21040,7 @@ async function findStandingPortal(bot, mcData) {
 // of prep the gate opens anyway so a barren seed can't freeze the run.
 async function netherGate(bot, mcData, state, log) {
   const worn = [5, 6, 7, 8].map((i) => bot.inventory.slots[i]).filter(Boolean);
-  const rd = readiness("nether", itemsToMap(bot.inventory.items()), armorPoints(worn));
+  const rd = readiness("nether", itemsToMap(inventoryItems(bot)), armorPoints(worn));
   const now = Date.now();
   if (rd.ready) {
     state._netherGateT0 = null;
@@ -10034,9 +21059,32 @@ async function netherGate(bot, mcData, state, log) {
     if ((await craftSpareArmor(bot, mcData, 0)) > 0) return { ok: true, phase: state.phase, message: "gate: armor crafted" };
     const raw = countItem(bot, "raw_iron");
     if (raw > 0) {
-      const fuel = bot.inventory.items().find((i) => /^(coal|charcoal)$/.test(i.name) || /_planks$/.test(i.name));
+      // the 6-plank/6-stick rebuild floor holds at the gate too — coal
+      // first, wood only past the reserve
+      const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
       if (fuel) {
-        const r = await executeAction(bot, { type: "smelt", input: "raw_iron", output: "iron_ingot", fuel: fuel.name, count: raw, timeoutMs: raw * 11000 + 20000 }, mcData).catch(() => ({ ok: false }));
+        // same furnace lifecycle as the mine smelt — a carried furnace is
+        // deployed (carving a niche if needed) and always reclaimed
+        let fpos = null;
+        try {
+          const standing = bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 });
+          if (!standing) {
+            if (countItem(bot, "furnace") < 1 && countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
+              await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+            }
+            if (countItem(bot, "furnace") > 0) fpos = await placeFurnaceNear(bot, mcData, log);
+          }
+        } catch {
+          /* placement best-effort — smelt decides */
+        }
+        let r = { ok: false };
+        try {
+          r = await executeAction(bot, { type: "smelt", input: "raw_iron", output: "iron_ingot", fuel: fuel.name, count: Math.min(raw, Math.max(1, Math.floor(fuel.cap * fuel.count))), timeoutMs: raw * 11000 + 20000 }, mcData).catch(() => ({ ok: false }));
+        } finally {
+          // run 170433: shed junk so the reclaim's drop lands in a free slot
+          await clearInventoryPressure(bot, mcData, log);
+          if (fpos) await reclaimFurnace(bot, mcData, log, fpos);
+        }
         if (r.ok) return { ok: true, phase: state.phase, message: "gate: smelted iron for armor" };
       }
     }
@@ -10053,6 +21101,64 @@ async function netherGate(bot, mcData, state, log) {
     const r = await executeAction(bot, { type: "collect", block: "stone", count: 32, maxDistance: 16 }, mcData).catch(() => ({ ok: false }));
     if (r.ok) return { ok: true, phase: state.phase, message: "gate: blocks" };
   }
+  if (rd.missing.includes("weapon")) {
+    // any sword/axe satisfies the check — craft the best the pocket allows.
+    // The exact-count gate skips the ones the bag cannot pay for instead
+    // of crash-logging six "no craftable recipe" tries per tick
+    await ensureSticks(bot, mcData, 2).catch(() => {});
+    for (const w of ["iron_sword", "diamond_sword", "stone_sword", "iron_axe", "stone_axe", "wooden_sword"]) {
+      if (toolCraftMissing(bot, w)) continue;
+      const r = await ensureCraft(bot, mcData, w, 1).catch(() => ({ ok: false }));
+      if (r?.ok) return { ok: true, phase: state.phase, message: `gate: weapon ${w}` };
+    }
+  }
+  if (rd.missing.some((m) => m.includes("pickaxe"))) {
+    // iron tier or better — a stone pick does not clear the gate's regex
+    await ensureSticks(bot, mcData, 2).catch(() => {});
+    for (const p of ["iron_pickaxe", "diamond_pickaxe"]) {
+      if (toolCraftMissing(bot, p)) continue;
+      const r = await ensureCraft(bot, mcData, p, 1).catch(() => ({ ok: false }));
+      if (r?.ok) return { ok: true, phase: state.phase, message: `gate: ${p}` };
+    }
+  }
+  if (rd.missing.some((m) => m.startsWith("gold"))) {
+    // one golden piece pacifies piglins — boots are cheapest. Craft from
+    // ingots, smelt carried raw gold, or take one bounded dig at a visible
+    // vein per tick; none of it existing is what the 25-min timer is for
+    if (countItem(bot, "gold_ingot") >= 4) {
+      const r = await ensureCraft(bot, mcData, "golden_boots", 1).catch(() => ({ ok: false }));
+      if (r?.ok) return { ok: true, phase: state.phase, message: "gate: golden boots" };
+    }
+    const rawGold = countItem(bot, "raw_gold");
+    if (rawGold > 0) {
+      const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+      if (fuel) {
+        // same carried-furnace lifecycle as the armor smelt above
+        let fpos = null;
+        try {
+          const standing = bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 });
+          if (!standing) {
+            if (countItem(bot, "furnace") < 1 && countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) >= 8) {
+              await ensureCraft(bot, mcData, "furnace", 1).catch(() => null);
+            }
+            if (countItem(bot, "furnace") > 0) fpos = await placeFurnaceNear(bot, mcData, log);
+          }
+        } catch {
+          /* placement best-effort — smelt decides */
+        }
+        let r = { ok: false };
+        try {
+          r = await executeAction(bot, { type: "smelt", input: "raw_gold", output: "gold_ingot", fuel: fuel.name, count: Math.min(rawGold, Math.max(1, Math.floor(fuel.cap * fuel.count))), timeoutMs: rawGold * 11000 + 20000 }, mcData).catch(() => ({ ok: false }));
+        } finally {
+          await clearInventoryPressure(bot, mcData, log);
+          if (fpos) await reclaimFurnace(bot, mcData, log, fpos);
+        }
+        if (r.ok) return { ok: true, phase: state.phase, message: "gate: smelted gold" };
+      }
+    }
+    const g = await executeAction(bot, { type: "collect", block: "gold_ore", count: 4, maxDistance: 16 }, mcData).catch(() => ({ ok: false }));
+    if (g?.ok) return { ok: true, phase: state.phase, message: "gate: gold ore" };
+  }
   return { ok: true, phase: state.phase, message: `gate: prep (${miss})` };
 }
 
@@ -10060,6 +21166,12 @@ async function netherGate(bot, mcData, state, log) {
 // the End (legitimate damage). A bow reaches caged crystals. Nothing here
 // is a command or a potion.
 async function ensureEndKit(bot, mcData, log) {
+  // Every ranged plan spends sticks but the planner only counts the stick
+  // ITEM — a plank-rich pocket with 0 sticks plans no bow and no arrows at
+  // all. Cut sticks from carried planks first (beds keep their own planks).
+  if (countItem(bot, "stick") < 4 && countItem(bot, (i) => /_planks$/.test(i.name)) >= 2) {
+    await ensureCraft(bot, mcData, "stick", 8).catch(() => null);
+  }
   const crafts = endKitCrafts(itemsToMap(inventoryItems(bot)));
   let made = null;
   for (const c of crafts) {
@@ -10078,7 +21190,7 @@ async function ensureEndKit(bot, mcData, log) {
 // stronghold; bounded at 20 min so a missing bow can't freeze the run.
 async function endGate(bot, mcData, state, log) {
   const worn = [5, 6, 7, 8].map((i) => bot.inventory.slots[i]).filter(Boolean);
-  const rd = readiness("end", itemsToMap(bot.inventory.items()), armorPoints(worn));
+  const rd = readiness("end", itemsToMap(inventoryItems(bot)), armorPoints(worn));
   const now = Date.now();
   if (rd.ready) return null;
   state._endGateT0 = state._endGateT0 || now;
@@ -10090,20 +21202,46 @@ async function endGate(bot, mcData, state, log) {
   log?.(`[gate] end not ready: ${rd.missing.join(",")}`);
   const kit = await ensureEndKit(bot, mcData, log).catch(() => null);
   if (kit) return { ok: true, phase: "stronghold", message: `end gate: crafted ${kit.item}` };
-  if (rd.missing.some((m) => m.includes("bow") || m.includes("bed"))) {
-    // string from a lone spider, flint from gravel, feathers from a chicken.
-    // One target per step so the gate cannot stand in a mob pack.
-    if (countItem(bot, "string") < 3 || countItem(bot, "feather") < 8) {
-      const prey = Object.values(bot.entities || {}).find((e) => {
-        const n = mobName(e);
-        if (n !== "spider" && n !== "chicken") return false;
-        return e.position && e.position.distanceTo(bot.entity.position) < 24;
-      });
-      if (prey) {
-        await executeAction(bot, { type: "attack", name: prey.name, maxDurationMs: 12000, maxDistance: 20 }, mcData).catch(() => ({}));
-        await pickupDrops(bot, mcData, /^(string|feather)$/, 16);
-        return { ok: true, phase: "stronghold", message: `end gate: hunted ${mobName(prey)}` };
+  if (rd.missing.some((m) => m.startsWith("eyes"))) {
+    // the frame ate the crafted stock — leftover pearls+rods still convert
+    // back into the 2 spares the gate wants
+    if (countItem(bot, "ender_pearl") > 0) {
+      if (countItem(bot, "blaze_powder") < 1 && countItem(bot, "blaze_rod") > 0) {
+        await ensureCraft(bot, mcData, "blaze_powder", 2).catch(() => null);
       }
+      if (countItem(bot, "blaze_powder") > 0) {
+        await ensureCraft(bot, mcData, "ender_eye", 1).catch(() => null);
+        return { ok: true, phase: "stronghold", message: "end gate: spare eye" };
+      }
+    }
+    // No pearls/powder left to convert — the eyes already sit in the portal
+    // frame. Holding the gate for uncraftable spares just burns the 20min
+    // timeout; the rest of the checklist still has to pass.
+    if (!rd.missing.some((m) => !m.startsWith("eyes"))) return null;
+  }
+  if (rd.missing.some((m) => m.includes("bow") || m.includes("bed"))) {
+    // string from a spider, feathers from a chicken, wool from a sheep —
+    // the three pocket mats that make the bow route or the bed route.
+    // One target per step so the gate cannot stand in a mob pack.
+    const wool = countItem(bot, (i) => /_wool$/.test(i.name));
+    const beds = countItem(bot, (i) => /_bed$/.test(i.name));
+    const wantPrey = (n) =>
+      (n === "spider" && countItem(bot, "string") < 3) ||
+      (n === "chicken" && countItem(bot, "feather") < 8) ||
+      (n === "sheep" && !hasAny(bot, ["bow"]) && beds + Math.floor(wool / 3) < 4);
+    const prey = Object.values(bot.entities || {}).find((e) =>
+      wantPrey(mobName(e)) && e.position && bot.entity?.position && e.position.distanceTo(bot.entity.position) < 24
+    );
+    if (prey) {
+      // chicken/sheep take the one-shot hunter — one charged swing drops
+      // them and the sweep picks up feathers/wool; spiders keep combat
+      if (/^(cow|pig|sheep|chicken|rabbit)$/.test(String(prey.name || ""))) {
+        await huntPassive(bot, { name: prey.name, maxDurationMs: 12000, maxDistance: 20 }, mcData, log).catch(() => ({}));
+      } else {
+        await executeAction(bot, { type: "attack", name: prey.name, maxDurationMs: 12000, maxDistance: 20 }, mcData).catch(() => ({}));
+      }
+      await pickupDrops(bot, mcData, /^(string|feather|\w+_wool)$/, 16);
+      return { ok: true, phase: "stronghold", message: `end gate: hunted ${mobName(prey)}` };
     }
     if (countItem(bot, "flint") < 8) {
       const g = await executeAction(bot, { type: "collect", block: "gravel", count: 8, maxDistance: 16 }, mcData).catch(() => ({ ok: false }));
@@ -10127,14 +21265,2229 @@ async function endGate(bot, mcData, state, log) {
   return { ok: true, phase: "stronghold", message: `end gate: prep (${rd.missing.join(",")})` };
 }
 
+// Sheet a lava lake into obsidian with the carried water_bucket, then mine
+// up to 10 with the diamond pick. One call pours once and mines what it can;
+// the message tells the next tick to continue. Shared by phaseDiamond and
+// phasePortal. Returns null when the pick or the water isn't aboard yet.
+// A pour that forms nothing must not report success while the bot stands
+// still. split4d returned "obsidian mined 0/10" ~200 times at one cell and
+// the position stall fired. Open one block toward the nearest lava source
+// (the floor, when the lake is more than 6 below) and step into it.
+async function seekLavaOpening(bot, mcData, state, log, srcs) {
+  const here = bot.entity?.position;
+  if (!here || !srcs?.length) return 0;
+  const v3 = (p) => (p && typeof p.offset === "function" ? p : new Vec3(p.x, p.y, p.z));
+  let nearest = null;
+  let bestD = Infinity;
+  // Rank 0: lava on solid stone with air above — water turns it into
+  // obsidian the drop can land on. Rank 1: solid floor but covered.
+  // Rank 2: a lid over more lava. Mining rank 2 drops the item into the
+  // lake (split4j stood on that lid and never gained an obsidian).
+  let bestScore = Infinity;
+  for (const raw of srcs) {
+    const p = v3(raw);
+    let under = null;
+    let above = null;
+    try {
+      under = bot.blockAt(p.offset(0, -1, 0));
+      above = bot.blockAt(p.offset(0, 1, 0));
+    } catch {
+      under = null;
+      above = null;
+    }
+    const safe = !!(under && under.boundingBox === "block" && !/lava|water/.test(under.name || ""));
+    const airAbove = !!(above && airName(above.name));
+    const d = here.distanceTo(p.offset(0.5, 0.5, 0.5));
+    const rank = safe && airAbove ? 0 : safe ? 1 : 2;
+    const score = rank * 1000 + d;
+    if (score < bestScore) {
+      bestScore = score;
+      bestD = d;
+      nearest = p;
+    }
+  }
+  if (!nearest) return 0;
+  const feet = feetOf(bot);
+  if (!feet) return 0;
+  const danger = /lava|water|bedrock/;
+  const keyOf = (c) => `${c.x},${c.y},${c.z}`;
+  const lavaKey = `${Math.floor(nearest.x)},${Math.floor(nearest.y)},${Math.floor(nearest.z)}`;
+  if (state && typeof state === "object" && (!state._pourSeekBan || typeof state._pourSeekBan !== "object")) {
+    state._pourSeekBan = {};
+  }
+  const ban = state?._pourSeekBan || {};
+  const markFail = (c) => {
+    if (!state || typeof state !== "object") return;
+    state._pourSeekBan[keyOf(c)] = 1;
+    const keys = Object.keys(state._pourSeekBan);
+    if (keys.length > 12) delete state._pourSeekBan[keys[0]];
+  };
+  const clearFail = () => {
+    if (state && typeof state === "object") state._pourSeekBan = {};
+  };
+  const at = (p) => {
+    try {
+      return bot.blockAt(p);
+    } catch {
+      return null;
+    }
+  };
+  // A thin crust over a geode or a lava lake is not a shaft. split4e dug
+  // calcite, fell to y=-57 and died in the lake it was chasing.
+  const columnUnsafe = (cell) => {
+    let airRun = 0;
+    for (let dy = 1; dy <= 6; dy++) {
+      const b = at(cell.offset(0, -dy, 0));
+      if (!b) return true;
+      if (danger.test(b.name)) return true;
+      if (airName(b.name)) {
+        airRun += 1;
+        if (airRun >= 3) return true;
+      } else {
+        airRun = 0;
+      }
+    }
+    return false;
+  };
+  // The obsidian sheet has lava two blocks down, so a 6-deep column scan
+  // calls every step on it unsafe. The floor itself is solid — that is
+  // where the bot is already standing. Refuse the step only when the
+  // block under the feet is missing or fluid.
+  const standable = (cell) => {
+    const floor = at(cell.offset(0, -1, 0));
+    return !!(floor && floor.boundingBox === "block" && !danger.test(floor.name) && !airName(floor.name));
+  };
+  const dx = Math.sign(Math.floor(nearest.x) - feet.x);
+  const dz = Math.sign(Math.floor(nearest.z) - feet.z);
+  const ax = Math.abs(nearest.x + 0.5 - here.x);
+  const az = Math.abs(nearest.z + 0.5 - here.z);
+  let hx = ax >= az ? dx || 1 : 0;
+  let hz = ax >= az ? 0 : dz || 1;
+  if (hx === 0 && hz === 0) hx = 1;
+  const sx = hx === 0 ? dx || 1 : 0;
+  const sz = hz === 0 ? dz || 1 : 0;
+  const dirs = [
+    [hx, hz],
+    [sx, sz],
+    [-hz, hx],
+    [hz, -hx],
+  ];
+  const wounded = (bot.health ?? 20) <= 14 || !!bot.entity?.isInLava;
+  const belowLake = feet.y < nearest.y - 1;
+  // split4f: at the rim (lava two blocks down) seek stepped into the cell
+  // it was already standing on and reported digs=1 for eight minutes.
+  // Open the lid above the source instead — that is the pour cell.
+  if (!wounded && !belowLake && bestD < 8) {
+    const lx = Math.floor(nearest.x);
+    const ly = Math.floor(nearest.y);
+    const lz = Math.floor(nearest.z);
+    const lids = [
+      new Vec3(lx, ly + 1, lz),
+      new Vec3(lx + 1, ly + 1, lz),
+      new Vec3(lx - 1, ly + 1, lz),
+      new Vec3(lx, ly + 1, lz + 1),
+      new Vec3(lx, ly + 1, lz - 1),
+    ];
+    let sawSafeLid = false;
+    for (const cell of lids) {
+      if (cell.x === lx && cell.y === ly && cell.z === lz) continue;
+      if (cell.x === feet.x && cell.z === feet.z && cell.y === feet.y - 1) continue;
+      const bl = at(cell);
+      if (!bl || airName(bl.name) || danger.test(bl.name) || !isDiggableStone(bl.name)) continue;
+      const underLid = at(bl.position.offset(0, -1, 0));
+      const lavaBacked = !underLid || underLid.boundingBox !== "block" || /lava|water/.test(underLid.name || "");
+      if (lavaBacked) {
+        log?.(`[obsidian] skip lava-backed ${bl.name} @${cell.x},${cell.y},${cell.z}`);
+        continue;
+      }
+      let dist = 99;
+      try {
+        dist = here.distanceTo(cell.offset(0.5, 0.5, 0.5));
+      } catch {
+        dist = 99;
+      }
+      if (dist > 3.2) continue;
+      sawSafeLid = true;
+      try {
+        await bot.lookAt(bl.position.offset(0.5, 0.5, 0.5), true);
+      } catch {
+        /* dig still aims */
+      }
+      // crackShaft's swing is aborted by combat-reflex on a 9s obsidian break.
+      // digInReach parks combat and forces the diamond pick. One swing:
+      // three 14s timeouts blow the 100s step budget.
+      let ok = false;
+      let why = "";
+      if (/obsidian/.test(bl.name)) {
+        const dug = await digInReach(bot, bl, 14000, state?.combat || null, 1).catch(() => null);
+        ok = !!dug?.ok;
+        why = dug?.message || "";
+      } else {
+        ok = await crackShaft(bot, bl).catch(() => false);
+      }
+      let now = null;
+      try {
+        now = bot.blockAt(cell);
+      } catch {
+        now = null;
+      }
+      if (ok && (!now || airName(now.name) || now.name !== bl.name)) {
+        log?.(`[obsidian] open lid ${bl.name} @${cell.x},${cell.y},${cell.z} lava ${lx},${ly},${lz}`);
+        clearFail();
+        return 1;
+      }
+      log?.(`[obsidian] lid dig failed ${bl.name} @${cell.x},${cell.y},${cell.z}${why ? " " + why : ""} under=${underLid?.name || "?"}`);
+    }
+    // A failed swing must not freeze the bot on the rim. Fall through and
+    // step; the old hold returned 0 with no movement and the stall clock ran.
+    if (sawSafeLid && bestD < 6) {
+      log?.(`[obsidian] lid not open, stepping lava ${lx},${ly},${lz}`);
+    }
+  }
+  const cells = [];
+  if (wounded || belowLake) {
+    cells.push(feet.offset(0, 2, 0));
+    cells.push(feet.offset(-(hx || 1), 0, -(hz || 0)));
+    cells.push(feet.offset(-(hx || 1), 1, -(hz || 0)));
+  } else {
+    if (nearest.y < feet.y - 6) {
+      const floor = feet.offset(0, -1, 0);
+      if (!columnUnsafe(floor)) cells.push(floor);
+    }
+    if (nearest.y > feet.y + 3) cells.push(feet.offset(0, 2, 0));
+    for (const [ox, oz] of dirs) {
+      if (!ox && !oz) continue;
+      const body = feet.offset(ox, 0, oz);
+      if (standable(body) || !columnUnsafe(body)) cells.push(body);
+      cells.push(feet.offset(ox, 1, oz));
+    }
+  }
+  let tried = 0;
+  let blocked = 0;
+  for (const cell of cells) {
+    if (tried >= 2) break;
+    const k = keyOf(cell);
+    if (k === lavaKey || ban[k]) continue;
+    const bl = at(cell);
+    if (!bl) continue;
+    let dist = 99;
+    try {
+      dist = here.distanceTo(cell.offset(0.5, 0.5, 0.5));
+    } catch {
+      dist = 99;
+    }
+    if (dist > 4.5) continue;
+    if (cell.y < feet.y && columnUnsafe(cell)) {
+      blocked += 1;
+      continue;
+    }
+    if (cell.y === feet.y && !standable(cell) && columnUnsafe(cell)) {
+      blocked += 1;
+      continue;
+    }
+    if (airName(bl.name)) {
+      if (cell.y !== feet.y) continue;
+      const floor = at(cell.offset(0, -1, 0));
+      if (!floor || danger.test(floor.name) || airName(floor.name)) continue;
+      const stepped = await nudgeCell(bot, cell.x, cell.z).catch(() => false);
+      const after = feetOf(bot);
+      const moved = after && (after.x !== feet.x || after.z !== feet.z);
+      // Two air cells beside a lava-backed lid (133,-55,119 ↔ 134,-55,119)
+      // each count as a step. Refusing the reverse stops that digs=1 spin.
+      const back = state?._pourSeekFrom;
+      const reversed = back && back.x === cell.x && back.z === cell.z && Date.now() - back.t < 20000;
+      if (stepped && moved && !reversed) {
+        if (state && typeof state === "object") state._pourSeekFrom = { x: feet.x, z: feet.z, t: Date.now() };
+        log?.(`[obsidian] ${wounded || belowLake ? "seek retreat" : "seek step"} -> ${k} lava ${lavaKey}`);
+        clearFail();
+        return 1;
+      }
+      continue;
+    }
+    if (danger.test(bl.name) || bl.name === "obsidian" || bl.name === "crying_obsidian") continue;
+    if (!isDiggableStone(bl.name)) continue;
+    if (cell.y < feet.y) {
+      const under = at(cell.offset(0, -1, 0));
+      if (under && (danger.test(under.name) || airName(under.name))) {
+        markFail(cell);
+        continue;
+      }
+    }
+    tried++;
+    try {
+      await bot.lookAt(bl.position.offset(0.5, 0.5, 0.5), true);
+    } catch {
+      /* dig still aims */
+    }
+    // crackShaft leaves combat free to swap the pick mid-swing, and one
+    // miss used to ban the cell — the ceiling block in front of the pour
+    // ray then never got a second swing (split4m, deepslate @131,-53,118).
+    const dug = await digInReach(bot, bl, 8000, state?.combat || null, 2).catch(() => null);
+    let now = null;
+    try {
+      now = bot.blockAt(cell);
+    } catch {
+      now = null;
+    }
+    const broke = !!dug?.ok && (!now || airName(now.name) || now.name !== bl.name);
+    if (!broke) {
+      log?.(`[obsidian] seek dig failed ${bl.name} @${k} ${dug?.message || "no dig"}`);
+      continue;
+    }
+    log?.(`[obsidian] ${wounded || belowLake ? "seek retreat" : "seek dig"} ${bl.name} @${k} -> lava ${lavaKey}`);
+    clearFail();
+    if (cell.y === feet.y) {
+      const floor = at(cell.offset(0, -1, 0));
+      if (floor && !danger.test(floor.name) && !airName(floor.name)) {
+        await nudgeCell(bot, cell.x, cell.z).catch(() => false);
+      }
+    } else if (cell.y < feet.y) {
+      await sleep(400);
+    }
+    return 1;
+  }
+  if (blocked > 0 && tried === 0) {
+    const up = at(feet.offset(0, 2, 0));
+    if (up && !airName(up.name) && !danger.test(up.name) && isDiggableStone(up.name)) {
+      const dist = here.distanceTo(up.position.offset(0.5, 0.5, 0.5));
+      if (dist <= 4.5) {
+        try {
+          await bot.lookAt(up.position.offset(0.5, 0.5, 0.5), true);
+        } catch {
+          /* dig still aims */
+        }
+        const ok = await crackShaft(bot, up).catch(() => false);
+        if (ok) {
+          log?.(`[obsidian] seek retreat climb @${feet.x},${feet.y + 2},${feet.z} lava ${lavaKey}`);
+          return 1;
+        }
+      }
+    }
+    return 0;
+  }
+  if (state && typeof state === "object" && !wounded) {
+    state._pourSeekMiss = (state._pourSeekMiss || 0) + 1;
+    if (state._pourSeekMiss >= 2) {
+      state._pourSeekMiss = 0;
+      const dir = Array.isArray(state._diamondStripDir) ? state._diamondStripDir : [1, 0];
+      const nx = -(Number(dir[1]) || 0);
+      const nz = Number(dir[0]) || 0;
+      state._diamondStripDir = nx === 0 && nz === 0 ? [1, 0] : [nx, nz];
+      const stripped = await stripMine(bot, mcData, 6, log, state._diamondStripDir, state).catch(() => null);
+      if ((stripped?.mined || 0) > 0) {
+        log?.(`[obsidian] seek strip mined=${stripped.mined}`);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+// Hard invariant after every cast: the spent water_bucket comes home as a
+// bare `bucket` + a placed source — scoop that source back BEFORE the sheet
+// mine, and again right after the dig batch as the fallback. A water_bucket
+// left standing in a running cast is a lost fill, and the next step reads
+// "dry sheet". The recorded lastWaterSourcePos goes first (the pour's own
+// cell), then any level-0 source within ~10m; the pinned use_block dips
+// exactly that cell and the bare equip+aim ray is the fallback click.
+async function reclaimPouredWater(bot, mcData, state, log) {
+  if (countItem(bot, "water_bucket") > 0) {
+    if (state && typeof state === "object") state.lastWaterSourcePos = null;
+    return true;
+  }
+  if (countItem(bot, (i) => i.name === "bucket") < 1) return false;
+  const me = bot.entity?.position;
+  if (!me) return false;
+  const v3 = (p) => (p && typeof p.offset === "function" ? p : new Vec3(p.x, p.y, p.z));
+  const cands = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (!p) return;
+    const q = v3(p);
+    const k = `${q.x},${q.y},${q.z}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    cands.push(q);
+  };
+  const recorded = state?.lastWaterSourcePos ? v3(state.lastWaterSourcePos) : null;
+  push(recorded);
+  try {
+    for (const p of bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 10, count: 8 }) || []) push(p);
+  } catch {
+    /* the scan is best-effort */
+  }
+  cands.sort((a, b) => me.distanceTo(a.offset(0.5, 0.5, 0.5)) - me.distanceTo(b.offset(0.5, 0.5, 0.5)));
+  for (const q of cands.slice(0, 4)) {
+    // the pour's own cell earns a longer walk-back — a hurt interrupt or a
+    // drop pickup can drag the bot past 10m mid-cast, and the fill that
+    // stays behind is the permanently-lost bucket this function exists for
+    const isRecorded = !!(recorded && q.x === recorded.x && q.y === recorded.y && q.z === recorded.z);
+    if (me.distanceTo(q.offset(0.5, 0.5, 0.5)) > (isRecorded ? 24 : 10)) continue;
+    const b = bot.blockAt(q);
+    if (!moldIsWaterSource(b)) continue;
+    // the pinned use_block dips THIS source — a bare maxDistance scan can
+    // sort an unreachable fall first and spend the whole attempt on it
+    const r = await executeAction(
+      bot,
+      { type: "use_block", block: "water", item: "bucket", x: q.x, y: q.y, z: q.z, maxDistance: 8 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!r?.ok && countItem(bot, "water_bucket") < 1) {
+      // fallback click: equip the bare bucket and use it on the cell
+      const item = bot.inventory?.items?.().find((i) => i.name === "bucket");
+      if (item) {
+        await pt(bot.equip(item, "hand"), 6000, "scoop equip").catch(() => {});
+        await bot.lookAt(q.offset(0.5, 0.5, 0.5), true).catch(() => {});
+        try {
+          bot.activateItem(false);
+        } catch {
+          /* scoop best-effort */
+        }
+        await sleep(350);
+        try {
+          bot.deactivateItem?.();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (countItem(bot, "water_bucket") > 0 || !moldIsWaterSource(bot.blockAt(q))) {
+      if (state && typeof state === "object") state.lastWaterSourcePos = null;
+      log?.(`[obsidian] water reclaimed @${q.x},${q.y},${q.z}`);
+      return true;
+    }
+  }
+  return countItem(bot, "water_bucket") > 0;
+}
+
+// The y=-40 flooded-column stall: the surface water leg climbed straight
+// through a [water] flood and never scooped — every cell in reach was
+// flowing (level 1-7) or falling (8-15), so the level-0 scans skipped the
+// whole column, the climb kept going dry, and _drySheetCool parked the
+// escape with the fill one stroke away. On water contact (isInWater or a
+// wet cell within ~8) with a bare bucket aboard, dip the flood's own head:
+// level-0 sources within 10m first; when only flowing cells read, walk the
+// wet graph up-gradient — a fall's source is always at its head, a flow's
+// at the up end — until a level-0 cell turns up. The scoop is the
+// dry-sheet refill's own mechanism (pinned use_block, bare equip+aim click
+// as the fallback); inside the flood the goto's wet-feet bail makes the
+// shore walk useless, so the approach is steered by hand. A landed fill
+// clears _drySheet/lastWaterSourcePos so obsidian work resumes on the spot.
+async function dipContactWater(bot, mcData, state, log) {
+  if (bot.entity?.isInLava) return false;
+  if (countItem(bot, "water_bucket") > 0) return false;
+  if (countItem(bot, (i) => i.name === "bucket") < 1) return false;
+  const me = bot.entity?.position;
+  if (!me) return false;
+  const WET = (b) => b && /^(water|bubble_column)$/.test(b.name || "");
+  let wet = [];
+  try {
+    wet = bot.findBlocks?.({ matching: (b) => b && WET(b), maxDistance: 8, count: 24 }) || [];
+  } catch {
+    wet = [];
+  }
+  if (!bot.entity?.isInWater && !wet.length) return false;
+  const v3 = (p) => (p && typeof p.offset === "function" ? p : new Vec3(p.x, p.y, p.z));
+  const cands = [];
+  const seen = new Set();
+  const push = (p) => {
+    if (!p) return;
+    const q = v3(p);
+    const k = `${q.x},${q.y},${q.z}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    cands.push(q);
+  };
+  push(state?.lastWaterSourcePos);
+  try {
+    for (const p of bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 10, count: 12 }) || []) push(p);
+  } catch {
+    /* the scan is best-effort */
+  }
+  // only flowing/falling water in reach — the source is at the flood's
+  // head. Flood-fill the wet cells from the nearest contact hits (up
+  // first: a fall's source sits at the top of its column) until a level-0
+  // cell turns up; 48 visited cells bounds the walk inside the 10m dip
+  // band. Runs whenever no candidate is a LIVE source — a stale recorded
+  // pour cell must not suppress the walk it would fail anyway.
+  if (
+    wet.length &&
+    !cands.some((q) => {
+      try {
+        return moldIsWaterSource(bot.blockAt(q));
+      } catch {
+        return false;
+      }
+    })
+  ) {
+    const queue = wet
+      .map((p) => v3(p))
+      .sort((a, b) => me.distanceTo(a.offset(0.5, 0.5, 0.5)) - me.distanceTo(b.offset(0.5, 0.5, 0.5)))
+      .slice(0, 6);
+    const visited = new Set();
+    let guard = 0;
+    while (queue.length && guard < 48 && cands.length < 4) {
+      const p = queue.shift();
+      guard += 1;
+      const k = `${p.x},${p.y},${p.z}`;
+      if (visited.has(k)) continue;
+      visited.add(k);
+      if (me.distanceTo(p.offset(0.5, 0.5, 0.5)) > 10) continue;
+      let b = null;
+      try {
+        b = bot.blockAt(p);
+      } catch {
+        b = null;
+      }
+      if (!b || b.name !== "water") continue;
+      if (moldIsWaterSource(b)) {
+        push(p);
+        continue;
+      }
+      for (const [ox, oy, oz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
+        queue.push(p.offset(ox, oy, oz));
+      }
+    }
+  }
+  if (!cands.length) return false;
+  cands.sort((a, b) => me.distanceTo(a.offset(0.5, 0.5, 0.5)) - me.distanceTo(b.offset(0.5, 0.5, 0.5)));
+  const reach = (q) => {
+    const p = bot.entity?.position;
+    return p ? p.distanceTo(q.offset(0.5, 0.5, 0.5)) : 1e9;
+  };
+  // the goto action bails the moment feet and the cell below both read
+  // wet — inside a flood the approach is steered by hand: face the source,
+  // sprint-jump forward, refresh the swim-up reflex hold each stroke (same
+  // contract as fillWaterBucket's steerNear)
+  const steerSwim = async (target, ms = 4000, within = 2.6) => {
+    const t0 = Date.now();
+    try {
+      while (Date.now() - t0 < ms) {
+        const p = bot.entity?.position;
+        if (!p || p.distanceTo(target.offset(0.5, 0.5, 0.5)) <= within) break;
+        bot._airHoldUntil = Date.now() + 500;
+        bot.look(Math.atan2(-(target.x + 0.5 - p.x), -(target.z + 0.5 - p.z)), 0.2, true).catch(() => {});
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", true);
+        bot.setControlState("jump", true);
+        await sleep(200);
+      }
+    } finally {
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+      } catch {
+        /* released anyway */
+      }
+    }
+  };
+  for (const q of cands.slice(0, 4)) {
+    if (reach(q) > 10) continue;
+    let b = null;
+    try {
+      b = bot.blockAt(q);
+    } catch {
+      b = null;
+    }
+    if (!moldIsWaterSource(b)) continue;
+    // the pinned use_block dips THIS source — its shore hunt has no answer
+    // for a swim though, so close inside click reach by hand first while
+    // the feet are wet (a dry stance keeps the action's own shore walk)
+    if (bot.entity?.isInWater && reach(q) > 3.2) await steerSwim(q, 4000, 2.6);
+    const dip = await executeAction(
+      bot,
+      { type: "use_block", block: "water", item: "bucket", x: q.x, y: q.y, z: q.z, maxDistance: 10 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!dip?.ok && countItem(bot, "water_bucket") < 1 && reach(q) <= 4.2) {
+      // fallback click: equip the bare bucket and use it on the cell —
+      // _placingTower rides the equip→click window so a reflex re-equip
+      // can't drop the bucket out of the hand mid-scoop
+      const item = bot.inventory?.items?.().find((i) => i.name === "bucket");
+      if (item) {
+        const wasTower = bot._placingTower;
+        bot._placingTower = true;
+        try {
+          bot._airHoldUntil = Date.now() + 2200;
+          await pt(bot.equip(item, "hand"), 6000, "scoop equip").catch(() => {});
+          await bot.lookAt(q.offset(0.5, 0.5, 0.5), true).catch(() => {});
+          try {
+            bot.activateItem(false);
+          } catch {
+            /* scoop best-effort */
+          }
+          await sleep(350);
+          try {
+            bot.deactivateItem?.();
+          } catch {
+            /* ignore */
+          }
+        } finally {
+          bot._placingTower = wasTower;
+        }
+      }
+    }
+    if (countItem(bot, "water_bucket") > 0) {
+      if (state && typeof state === "object") {
+        state.lastWaterSourcePos = null;
+        state._drySheet = 0;
+      }
+      log?.(`[obsidian] contact scoop @${q.x},${q.y},${q.z}`);
+      return true;
+    }
+  }
+  return countItem(bot, "water_bucket") > 0;
+}
+
+async function pourLavaLakeObsidian(bot, mcData, state, log, phase = "diamond") {
+  act("pourLavaLakeObsidian");
+  if (!hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"])) return null;
+  const obs = () => countItem(bot, (i) => i.name === "obsidian");
+  const had = obs();
+  if (had >= 10) return null;
+  const me = bot.entity?.position;
+  if (!me) return { ok: false, phase, message: "obsidian: seeking lava" };
+  const haveWater = countItem(bot, "water_bucket") >= 1;
+  // no fill and nothing formed yet — caller fills the bucket; don't spin a mine
+  if (!haveWater && obs() === 0) return null;
+  let srcs = [];
+  try {
+    srcs = bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 48, count: 48 }) || [];
+  } catch {
+    srcs = [];
+  }
+  if (!srcs.length) {
+    if (!haveWater && obs() === 0) return null;
+    if (!haveWater) {
+      /* fall through and mine obsidian already in the bag's world */
+    } else {
+      if (state && typeof state === "object" && !state._diamondStripDir) {
+        state._diamondStripDir = [[1, 0], [0, 1], [-1, 0], [0, -1]][(Math.random() * 4) | 0];
+      }
+      const stripped = await stripMine(bot, mcData, 16, log, state?._diamondStripDir || null, state).catch(() => null);
+      const dug = (stripped?.mined || 0) > 0;
+      return { ok: dug, phase, message: dug ? "obsidian: seeking lava digs=1" : "obsidian: seeking lava" };
+    }
+  }
+  const v3 = (p) => (p && typeof p.offset === "function" ? p : new Vec3(p.x, p.y, p.z));
+  const at = (p) => {
+    try {
+      return bot.blockAt(p);
+    } catch {
+      return null;
+    }
+  };
+  const AIR = /^(air|cave_air|void_air)$/;
+  if (haveWater && srcs.length) {
+    const ranked = srcs
+      .map((p) => {
+        const q = v3(p);
+        const above = at(q.offset(0, 1, 0));
+        const under = at(q.offset(0, -1, 0));
+        const airAbove = !!(above && AIR.test(above.name));
+        const safe = !!(under && under.boundingBox === "block" && !/lava|water/.test(under.name || ""));
+        return { p: q, dy: Math.abs(q.y - me.y), d: q.distanceTo(me), airAbove, safe };
+      })
+      .sort(
+        (a, b) =>
+          Number(b.safe && b.airAbove) - Number(a.safe && a.airAbove) ||
+          Number(b.safe) - Number(a.safe) ||
+          Number(b.airAbove) - Number(a.airAbove) ||
+          a.d - b.d
+      );
+    const pool = ranked.some((s) => s.safe && s.airAbove) ? ranked.filter((s) => s.safe && s.airAbove) : ranked;
+    // a cell already cast is "drained" — the next pour goes to FRESH lava
+    // (the dry-sheet site shift), so recorded cast cells sort last
+    const pourSites = Array.isArray(state?._pourSites) ? state._pourSites : [];
+    if (pourSites.length && pool.length > 1) {
+      const fresh = pool.filter(
+        (s) => !pourSites.some((w) => Math.hypot(w.x - s.p.x, w.y - s.p.y, w.z - s.p.z) < 4)
+      );
+      if (fresh.length) {
+        pool.length = 0;
+        pool.push(...fresh, ...pool.filter((s) => !fresh.includes(s)));
+      }
+    }
+    const pours = [];
+    for (const { p } of pool.slice(0, 16)) {
+      for (const o of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+        const cell = p.offset(o[0], o[1], o[2]);
+        const bl = at(cell);
+        if (!bl || !AIR.test(bl.name)) continue;
+        // the bucket ray must hit a solid face; water then lands in this air
+        // cell and sheets across the lake instead of cobbling one source
+        let solid = false;
+        for (const f of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+          const n = at(cell.offset(f[0], f[1], f[2]));
+          if (n && n.boundingBox === "block" && n.name !== "lava" && n.name !== "water") solid = true;
+        }
+        if (solid) pours.push({ cell, lava: p, top: o[1] === 1 });
+      }
+    }
+    const standCell = (cell) => {
+      for (const o of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+        const n = cell.offset(o[0], o[1], o[2]);
+        const body = at(n);
+        const floor = at(n.offset(0, -1, 0));
+        if (body && AIR.test(body.name) && floor && floor.boundingBox === "block" && floor.name !== "lava" && !isLavaSource(floor)) return n;
+      }
+      return null;
+    };
+    pours.sort(
+      (a, b) =>
+        Number(!!standCell(b.cell)) - Number(!!standCell(a.cell)) ||
+        Number(b.top) - Number(a.top) ||
+        b.cell.y - a.cell.y ||
+        a.cell.distanceTo(me) - b.cell.distanceTo(me)
+    );
+    const pour = pours.find((p) => standCell(p.cell)) || pours[0] || null;
+    if (pour && bot.entity?.position) {
+      const stand = standCell(pour.cell);
+      const gx = stand ? stand.x : pour.cell.x;
+      const gy = stand ? stand.y : pour.cell.y;
+      const gz = stand ? stand.z : pour.cell.z;
+      const goal = new Vec3(gx + 0.5, gy, gz + 0.5);
+      const dist = bot.entity.position.distanceTo(goal);
+      // A pathfinder goto toward a lake 5m through stone walks off the lid.
+      // Leave the approach to seekLavaOpening, which digs a column-safe step.
+      if (dist > 4.5) {
+        log?.(`[obsidian] pour lake out of reach dist=${dist.toFixed(1)} cell ${pour.cell.x},${pour.cell.y},${pour.cell.z}`);
+      } else if (bot.entity?.position && !bot.entity.isInLava) {
+        const rp = await moldRayPour(bot, pour.cell, "water_bucket").catch((e) => ({ ok: false, why: e?.message || "throw" }));
+        log?.(`[obsidian] pour ${rp?.ok ? "cast" : rp?.why || "miss"} cell ${pour.cell.x},${pour.cell.y},${pour.cell.z} dist=${dist.toFixed(1)}`);
+        if (rp?.ok && state && typeof state === "object") {
+          // the fill lands in pour.cell — record it for the reclaim and for
+          // the dry-sheet refill scan; the lava cell joins _pourSites so a
+          // repeated dry sheet digs toward FRESH sources, not drained ones
+          state.lastWaterSourcePos = { x: pour.cell.x, y: pour.cell.y, z: pour.cell.z };
+          (state._pourSites = state._pourSites || []).push({ x: pour.lava.x, y: pour.lava.y, z: pour.lava.z });
+          if (state._pourSites.length > 8) state._pourSites.shift();
+        }
+        // 0.8-1.2s for the lava→obsidian transform before the scoop —
+        // earlier than this the source still reads as flowing water. Poll
+        // the cast cell to level-0 (~1.5s more) so a slow settle can't
+        // skip the reclaim's source check and leave the fill in the world
+        await sleep(950);
+        for (let t = 0; rp?.ok && t < 6 && !moldIsWaterSource(at(pour.cell)); t += 1) await sleep(250);
+      }
+      // invariant: the placed source is scooped back BEFORE the sheet mine
+      // (the fallback runs again right after the dig batch below)
+      await reclaimPouredWater(bot, mcData, state, log);
+    }
+  }
+  try {
+    const pick = (bot.inventory?.items?.() || []).find((i) => i.name === "netherite_pickaxe" || i.name === "diamond_pickaxe");
+    if (pick) await pt(bot.equip(pick, "hand"), 8000, "equip diamond_pickaxe");
+  } catch {
+    /* dig retries the equip */
+  }
+  const safeObs = (b) => {
+    if (b?.name !== "obsidian") return false;
+    const under = bot.blockAt(b.position.offset(0, -1, 0));
+    return !!(under && under.boundingBox === "block" && !/lava|water/.test(under.name || ""));
+  };
+  const need = Math.max(1, 10 - obs());
+  // findBlocks treats a matcher as a palette probe at position 0. safeObs
+  // looks at the block underneath, so that probe skips the whole section
+  // and the safe lid is never returned. Match the name, then filter.
+  // Underground, collectBlock pathfinds toward the cell and walks off the
+  // sheet. digInReach swings in place.
+  if ((me?.y ?? 0) > -20) {
+    await executeAction(
+      bot,
+      { type: "collect", block: "obsidian", count: Math.min(10, need), maxDistance: 4.5, timeoutMs: 2500, filter: safeObs },
+      mcData
+    ).catch(() => {});
+  }
+  // One obsidian swing per call. The client digTime is ~75s and the step
+  // budget is 100s; a second swing is cancelled before its finish packet.
+  let obsSwingFailed = false;
+  try {
+    let extra = 0;
+    while (obs() < 10 && extra < 1) {
+      extra++;
+      let near = [];
+      try {
+        near = bot.findBlocks?.({ matching: (b) => b?.name === "obsidian", maxDistance: 4.5, count: 48 }) || [];
+      } catch {
+        near = [];
+      }
+      near = near.filter((p) => safeObs(at(v3(p))));
+      if (!near.length) break;
+      near.sort((a, c) => me.distanceTo(v3(a).offset(0.5, 0.5, 0.5)) - me.distanceTo(v3(c).offset(0.5, 0.5, 0.5)));
+      const b = at(v3(near[0]));
+      if (!b || b.name !== "obsidian") break;
+      const under = at(b.position.offset(0, -1, 0));
+      log?.(`[obsidian] safe target @${b.position.x},${b.position.y},${b.position.z} under=${under?.name || "?"} dist=${me.distanceTo(b.position.offset(0.5, 0.5, 0.5)).toFixed(1)}`);
+      const before = obs();
+      const dug = await digInReach(bot, b, 14000, state?.combat || null, 1).catch(() => null);
+      if (!dug?.ok) {
+        if (b.name === "obsidian") obsSwingFailed = true;
+        log?.(`[obsidian] lid dig failed ${b.name} @${b.position.x},${b.position.y},${b.position.z} ${dug?.message || "no dig"}`);
+        break;
+      }
+      await sleep(400);
+      if (obs() === before) {
+        // The drop rests on the solid under the block, one below the feet.
+        // Step into that cell only when lava is not beside it.
+        let besideLava = false;
+        for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const n = at(b.position.offset(ox, 0, oz));
+          if (n && /lava/.test(n.name)) besideLava = true;
+        }
+        const floor = at(b.position.offset(0, -1, 0));
+        if (!besideLava && floor && floor.boundingBox === "block" && !/lava|water/.test(floor.name)) {
+          await executeAction(
+            bot,
+            { type: "goto", x: b.position.x, y: b.position.y, z: b.position.z, range: 1, timeoutMs: 4000 },
+            mcData
+          ).catch(() => {});
+          await sleep(300);
+        }
+      }
+      log?.(`[obsidian] mined safe @${b.position.x},${b.position.y},${b.position.z} bag=${obs()}`);
+      break;
+    }
+  } finally {
+    // fallback reclaim: a source still spreading (or out of reach) at the
+    // pre-mine scoop comes home now, before the dry-sheet branch reads
+    // water_bucket===0 — a fill must never stay behind in a running cast.
+    // finally{} so a hurt interrupt or a dig throw reclaims on the way out
+    // too, not only on the clean path
+    if (countItem(bot, "water_bucket") < 1) {
+      await reclaimPouredWater(bot, mcData, state, log).catch(() => {});
+    }
+  }
+  const n = Math.min(10, obs());
+  // Only a gain this step, or a finished stack of 10, is progress. A bag
+  // that already holds 1-9 must not report success while standing still.
+  if (n > 0) {
+    if (n >= 10 || n > had) {
+      return { ok: true, phase, message: `obsidian mined ${n}/10`, milestone: n >= 10 ? "OBSIDIAN" : undefined };
+    }
+  }
+  // n === 0 — standing still with ok:true is the split4d stall.
+  // The same stall is a partial stack that did not grow (split4r, mined 1/10).
+  // A failed 75s swing must not start a second one in this step.
+  if (obsSwingFailed) {
+    return { ok: false, phase, message: "obsidian: swing settled" };
+  }
+  // A dry verdict must not fire while a minable sheet still sits in the
+  // ~24m band — the 4.5m swing above can't see it, and "dry sheet" here
+  // parks the pick under a usable lid. Take one bounded close-on-sheet
+  // step at depth; the next tick's loop digs it. Same solid-under rule as
+  // the swing targets, and a dry stand cell beside the block — never a
+  // goal ON the sheet (the lava-rim walk that burned the kit).
+  const meNow = bot.entity?.position;
+  if (!haveWater && obs() < 10 && (meNow?.y ?? 0) < -20) {
+    let farObs = [];
+    try {
+      farObs = bot.findBlocks?.({ matching: (b) => b?.name === "obsidian", maxDistance: 24, count: 48 }) || [];
+    } catch {
+      farObs = [];
+    }
+    const tgt = farObs
+      .filter((p) => safeObs(at(v3(p))))
+      .sort((a, b) => meNow.distanceTo(v3(a).offset(0.5, 0.5, 0.5)) - meNow.distanceTo(v3(b).offset(0.5, 0.5, 0.5)))[0];
+    if (tgt) {
+      const q = v3(tgt);
+      const open = (b) => !b || AIR.test(b.name || "") || b.boundingBox !== "block";
+      let gx = null;
+      let gy = null;
+      let gz = null;
+      if (open(at(q.offset(0, 1, 0))) && open(at(q.offset(0, 2, 0)))) {
+        gx = q.x;
+        gy = q.y + 1;
+        gz = q.z;
+      } else {
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+          const f = q.offset(dx, 0, dz);
+          const fb = at(f);
+          if (fb && fb.boundingBox === "block" && !/lava|water|fire|magma/.test(fb.name || "") && open(at(f.offset(0, 1, 0))) && open(at(f.offset(0, 2, 0)))) {
+            gx = f.x;
+            gy = f.y + 1;
+            gz = f.z;
+            break;
+          }
+        }
+      }
+      if (gx != null) {
+        log?.(`[obsidian] dry close on sheet @${q.x},${q.y},${q.z} stand ${gx},${gy},${gz}`);
+        await executeAction(
+          bot,
+          { type: "goto", x: gx + 0.5, y: gy, z: gz + 0.5, range: 1, timeoutMs: 8000 },
+          mcData
+        ).catch(() => {});
+        return { ok: true, phase, message: `obsidian: closing on sheet @${q.x},${q.y},${q.z}` };
+      }
+    }
+  }
+  // A partial stack and an empty bucket must not dig the crust into the lake.
+  // seekLavaOpening stays for a filled water_bucket only.
+  if (!haveWater) {
+    return { ok: false, phase, message: n > 0 ? "obsidian: dry sheet" : "obsidian: seeking lava" };
+  }
+  const opened = await seekLavaOpening(bot, mcData, state, log, srcs);
+  const n2 = Math.min(10, obs());
+  if (n2 > 0) {
+    if (n2 >= 10 || n2 > had) {
+      return { ok: true, phase, message: `obsidian mined ${n2}/10`, milestone: n2 >= 10 ? "OBSIDIAN" : undefined };
+    }
+  }
+  return {
+    ok: false,
+    phase,
+    message: opened ? "obsidian: seeking lava digs=1" : "obsidian: seeking lava",
+  };
+}
+
+// Step back along the strip into dry stone and open a 4×5×3 pocket the
+// 4×5 frame can stand in. Refuses any cell that is, or touches, lava/water.
+// Does not call netherGate — SPLIT_4 is the dimension flip.
+async function carvePortalNiche(bot, mcData, state, log) {
+  act("carvePortalNiche");
+  const phase = "diamond";
+  const me = bot.entity?.position;
+  if (!me) return { ok: false, phase, message: "portal niche" };
+  if (/the_nether/i.test(String(bot.game?.dimension || ""))) {
+    return { ok: true, phase, message: "entered the_nether", milestone: "PORTAL" };
+  }
+  const dir = (state && state._diamondStripDir) || [1, 0];
+  let bx = -(Number(dir[0]) || 0);
+  let bz = -(Number(dir[1]) || 0);
+  if (bx === 0 && bz === 0) {
+    bx = -1;
+    bz = 0;
+  }
+  if (state && typeof state === "object" && !state._portalNiche) {
+    state._portalNiche = {
+      x: Math.floor(me.x + bx * 4),
+      y: Math.floor(me.y),
+      z: Math.floor(me.z + bz * 4),
+      dx: bx,
+      dz: bz,
+    };
+  }
+  const niche = (state && state._portalNiche) || {
+    x: Math.floor(me.x + bx * 4),
+    y: Math.floor(me.y),
+    z: Math.floor(me.z + bz * 4),
+    dx: bx,
+    dz: bz,
+  };
+  await executeAction(bot, { type: "goto", x: niche.x + 0.5, y: niche.y, z: niche.z + 0.5, range: 2, timeoutMs: 12000 }, mcData).catch(() => {});
+  const wx = -niche.dz;
+  const wz = niche.dx;
+  const stoneish = (b) =>
+    b &&
+    b.boundingBox === "block" &&
+    /deepslate|tuff|andesite|diorite|granite|calcite|basalt|blackstone|netherrack|dirt|cobble|^stone$/.test(b.name) &&
+    !/ore|obsidian|bedrock|portal|spawner|chest/.test(b.name);
+  const fluidish = (b) => b && /^(lava|water)$/.test(b.name);
+  const opensFluid = (b) => {
+    if (!b?.position || fluidish(b)) return true;
+    for (const o of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      let n = null;
+      try {
+        n = bot.blockAt(b.position.offset(o[0], o[1], o[2]));
+      } catch {
+        n = null;
+      }
+      if (fluidish(n)) return true;
+    }
+    return false;
+  };
+  let dug = 0;
+  for (let d = 0; d <= 2 && dug < 16; d++) {
+    for (let w = 0; w < 4 && dug < 16; w++) {
+      for (let h = 0; h < 5 && dug < 16; h++) {
+        const pos = new Vec3(niche.x + niche.dx * d + wx * w, niche.y + h, niche.z + niche.dz * d + wz * w);
+        let b = null;
+        try {
+          b = bot.blockAt(pos);
+        } catch {
+          b = null;
+        }
+        if (!b || /^(air|cave_air|void_air)$/.test(b.name)) continue;
+        // 120,-54,113 stall: a non-stone junk block (torch, rail, gravel)
+        // was skipped forever — blocked=1 on every site. Dig any solid that
+        // doesn't open fluid; only carve-proof blocks stay skipped.
+        if (opensFluid(b) || /bedrock|portal|spawner|chest|barrel|shulker|furnace|obsidian|water|lava|fire|soul/.test(b.name)) continue;
+        const here = bot.entity?.position;
+        // A goto to a ceiling block pathfinds up into the mineshaft
+        // (run 183832 climbed to y=-43 and lost three obsidian). Dig in
+        // reach only; the next step stands closer.
+        if (here && here.distanceTo(pos.offset(0.5, 0.5, 0.5)) > 4.2) continue;
+        await digInReach(bot, b, 8000).catch(() => null);
+        dug++;
+      }
+    }
+  }
+  const lit = await buildAndLightPortal(bot, mcData, log).catch(() => null);
+  if (/the_nether/i.test(String(bot.game?.dimension || ""))) {
+    return { ok: true, phase, message: "entered the_nether", milestone: "PORTAL" };
+  }
+  const portal = lit || bot.findBlock?.({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+  if (portal) {
+    await enterPortal(bot, mcData).catch(() => null);
+    if (/the_nether/i.test(String(bot.game?.dimension || ""))) {
+      return { ok: true, phase, message: "entered the_nether", milestone: "PORTAL" };
+    }
+    return { ok: true, phase, message: "portal lit, entering", milestone: "PORTAL" };
+  }
+  // 120,-54,113: a pinned niche at the lava-lake rim can stay blocked=1
+  // forever — every fluid-adjacent cell is skipped by design. After six
+  // consecutive blocked builds, rotate the carve direction 90° and let the
+  // niche re-derive four metres off the dead spot.
+  if (state && typeof state === "object") {
+    state._portalNicheFails = (state._portalNicheFails || 0) + 1;
+    if (state._portalNicheFails >= 6) {
+      state._portalNicheFails = 0;
+      delete state._portalNiche;
+      const [dx, dz] = state._diamondStripDir || [1, 0];
+      state._diamondStripDir = [-dz, dx];
+      log?.(`[portal] niche blocked x6 — rotating carve dir ${dx},${dz} -> ${-dz},${dx}`);
+    }
+  }
+  return { ok: false, phase, message: "portal niche blocked" };
+}
+
+const AIRISH_PORTAL = /^(air|cave_air|void_air)$/;
+const HOT_UNDER = /lava|water|fire|magma/;
+
+function obsidianUnderIsSolid(bot, pos) {
+  let under = null;
+  try {
+    under = bot.blockAt(pos.offset(0, -1, 0));
+  } catch {
+    return false;
+  }
+  if (!under || under.boundingBox !== "block") return false;
+  if (HOT_UNDER.test(under.name || "") || AIRISH_PORTAL.test(under.name || "")) return false;
+  // A solid floor is not enough: lava beside the block flows into the hole.
+  // Mining 138,-56,118 dropped the bot into the lake.
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    let side = null;
+    try {
+      side = bot.blockAt(pos.offset(dx, 0, dz));
+    } catch {
+      return false;
+    }
+    if (!side || HOT_UNDER.test(side.name || "")) return false;
+  }
+  // Water or lava on top of the block is a shaft, not a floor. The column
+  // at 65,-55,54 is obsidian under one water block; opening it dropped the
+  // bot through the air shaft into the lake at 61,-55,57.
+  let above = null;
+  try {
+    above = bot.blockAt(pos.offset(0, 1, 0));
+  } catch {
+    return false;
+  }
+  if (above && HOT_UNDER.test(above.name || "")) return false;
+  return true;
+}
+
+// A standing 4×5 ring (y span >= 4, hollow). A poured sheet is one y and
+// must not be sparked — flint on a floor block never becomes a portal.
+function findVerticalPortalFrame(bot) {
+  let blocks = [];
+  try {
+    blocks = bot.findBlocks({ matching: (b) => b?.name === "obsidian", maxDistance: 24, count: 64 }) || [];
+  } catch {
+    return null;
+  }
+  const faces = [
+    [1, 0, 0, "west"],
+    [-1, 0, 0, "east"],
+    [0, 1, 0, "bottom"],
+    [0, -1, 0, "top"],
+    [0, 0, 1, "north"],
+    [0, 0, -1, "south"],
+  ];
+  const scan = (axis) => {
+    const groups = new Map();
+    for (const p of blocks) {
+      const k = axis === "x" ? p.x : p.z;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(p);
+    }
+    for (const [k, ps] of groups) {
+      if (ps.length < 10) continue;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minO = Infinity;
+      let maxO = -Infinity;
+      const set = new Set();
+      for (const p of ps) {
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+        const o = axis === "x" ? p.z : p.x;
+        minO = Math.min(minO, o);
+        maxO = Math.max(maxO, o);
+        set.add(`${p.x},${p.y},${p.z}`);
+      }
+      if (maxY - minY < 4 || maxO - minO < 3) continue;
+      let interior = null;
+      for (let y = minY + 1; y < maxY && !interior; y++) {
+        for (let o = minO + 1; o < maxO; o++) {
+          const x = axis === "x" ? k : o;
+          const z = axis === "z" ? k : o;
+          if (set.has(`${x},${y},${z}`)) continue;
+          let b = null;
+          try {
+            b = bot.blockAt(new Vec3(x, y, z));
+          } catch {
+            b = null;
+          }
+          if (b && AIRISH_PORTAL.test(b.name || "")) {
+            interior = new Vec3(x, y, z);
+            break;
+          }
+        }
+      }
+      if (!interior) continue;
+      for (const [dx, dy, dz, face] of faces) {
+        const n = interior.offset(dx, dy, dz);
+        if (!set.has(`${n.x},${n.y},${n.z}`)) continue;
+        return { pos: n, face, interior };
+      }
+    }
+    return null;
+  };
+  return scan("x") || scan("z");
+}
+
+// Dry obsidian west of the lava rim (about 62,-54,54). Loaded lava lids fill
+// findBlocks, and from the rim the sheet sits just past the search radius.
+// One short step toward it. A hot floor is refused. No pathfinder shortcut.
+async function stepTowardWestObsidian(bot, mcData, state, log, me, goal = null) {
+  if (bot.entity?.isInLava) {
+    return { ok: false, phase: "portal", message: "obsidian: in lava" };
+  }
+  const goalX = Number.isFinite(goal?.x) ? goal.x : 62;
+  const goalY = Number.isFinite(goal?.y) ? goal.y : -54;
+  const goalZ = Number.isFinite(goal?.z) ? goal.z : 54;
+  const feet = me.floored?.() || me;
+  const fx = Math.floor(Number(feet.x));
+  const fz = Math.floor(Number(feet.z));
+  // entity.y sits on the top face of the floor. A slight sink (y=-45.08) floors
+  // to the solid block and the pillar fills the block under the feet.
+  const py = Number(bot.entity?.position?.y ?? feet.y);
+  const fy = Math.floor(py + 0.15);
+  const sx = Math.sign(goalX - fx);
+  const sz = Math.sign(goalZ - fz);
+  const at = (x, y, z) => {
+    try {
+      return bot.blockAt(new Vec3(x, y, z));
+    } catch {
+      return null;
+    }
+  };
+  const floorOk = (b) => !!(b && b.boundingBox === "block" && !HOT_UNDER.test(b.name || ""));
+  const openish = (b) => !!b && (AIRISH_PORTAL.test(b.name || "") || b.boundingBox !== "block") && !HOT_UNDER.test(b.name || "");
+  const lavaish = (b) => !!b && /lava|fire|magma/.test(b.name || "");
+  // The lava lake is y=-55. Tunnel at y=-42, where the checkpoint column is
+  // solid deepslate. Never walk the rim that burned the kit at 129,-55,114.
+  // On the goal column itself, y<-42 is the descent. Pillaring back to -42
+  // there dug the same cobble and replaced it (65,-43,54).
+  if (fy < -42 && (sx || sz)) {
+    const under = at(fx, fy - 1, fz);
+    if (bot.entity?.isInLava || lavaish(under)) {
+      return { ok: false, phase: "portal", message: "obsidian: in lava" };
+    }
+    // Combat chase was walking the pillar off into the rail pocket between
+    // steps. Own the pathfinder until the tunnel band.
+    bot._phaseMove = "obsidian";
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* no goal */
+    }
+    // Below the deepslate band the west step dropped into a rail pocket
+    // (125,-47). Walk back to the plugged shaft. Do not keep going west.
+    if (fy < -44) {
+      const feetBlk = at(fx, fy, fz);
+      if (feetBlk && /rail/.test(feetBlk.name || "")) {
+        log?.(`[obsidian] west sheet dig ${feetBlk.name} @${fx},${fy},${fz}`);
+        await digInReach(bot, feetBlk, 4000, state?.combat || null, 1).catch(() => null);
+        return { ok: true, phase: "portal", message: "obsidian: west sheet digs=1" };
+      }
+      // Sideways recovery walked onto a one-block crust and fell back to the
+      // rail. The pillar below is the way up.
+      const bx = 0;
+      const bz = 0;
+      const nx = fx + bx;
+      const nz = fz + bz;
+      if (bx || bz) {
+        const body = at(nx, fy, nz);
+        const head = at(nx, fy + 1, nz);
+        const floor = at(nx, fy - 1, nz);
+        if (openish(body) && openish(head) && floor && !lavaish(floor) && !lavaish(body)) {
+          let moved = false;
+          try {
+            bot.pathfinder?.setGoal?.(null);
+            await bot.lookAt(new Vec3(nx + 0.5, fy + 1.2, nz + 0.5), true);
+            bot.setControlState("sprint", false);
+            bot.setControlState("jump", false);
+            bot.setControlState("forward", true);
+            const t0 = Date.now();
+            while (Date.now() - t0 < 1000) {
+              const p = bot.entity?.position;
+              if (!p || bot.entity?.isInLava) break;
+              if (Math.floor(p.x) === nx && Math.floor(p.z) === nz) {
+                moved = true;
+                break;
+              }
+              await sleep(40);
+            }
+          } catch {
+            /* walk back */
+          } finally {
+            try {
+              bot.setControlState("forward", false);
+            } catch {
+              /* ignore */
+            }
+          }
+          log?.(`[obsidian] west sheet back ${moved ? "step" : "stuck"} @${nx},${fy},${nz} floor=${floor.name}`);
+          return {
+            ok: true,
+            phase: "portal",
+            message: moved ? "obsidian: west sheet digs=1" : "obsidian: west sheet",
+          };
+        }
+      }
+    }
+    // Goal axis only. Reverse stairs (+X / +Z) carved the shaft the bot fell
+    // back into at 128,-45,115. A 0.6 y bump mid-jump is not a landing: the
+    // hop released over the hole and the stall clock never saw a real step.
+    // Under y=-42 the only safe move is up this column. A sideways stair
+    // steps onto the crust over the rail cave and combat pulls the bot off.
+    const stairDirs = [];
+    for (const [dx, dz] of stairDirs) {
+      if (!dx && !dz) continue;
+      const nx = fx + dx;
+      const nz = fz + dz;
+      const stepFloor = at(nx, fy, nz);
+      // Two solid blocks under the step. A single deepslate crust over the
+      // rail cave at 126,-46 is what dropped the bot to y=-47.
+      if (!floorOk(stepFloor) || !floorOk(at(nx, fy - 1, nz)) || !floorOk(at(nx, fy - 2, nz))) continue;
+      if (lavaish(at(nx, fy - 1, nz)) || lavaish(at(nx, fy - 2, nz))) continue;
+      let dugStair = false;
+      let blocked = false;
+      // fy+3 is the ceiling the jump arc hits (deepslate at 127,-42). Two
+      // blocks of headroom leave the head inside that block and the server
+      // pushes the bot back into the shaft.
+      for (const y of [fy + 1, fy + 2, fy + 3]) {
+        const blk = at(nx, y, nz);
+        if (!blk || blk.boundingBox !== "block") continue;
+        if (lavaish(blk) || /obsidian|bedrock|cobbled_deepslate|cobblestone/.test(blk.name || "")) {
+          blocked = true;
+          break;
+        }
+        log?.(`[obsidian] west sheet dig ${blk.name} @${blk.position.x},${blk.position.y},${blk.position.z}`);
+        await digInReach(bot, blk, 8000, state?.combat || null, 1).catch(() => null);
+        dugStair = true;
+      }
+      if (blocked) continue;
+      const stillSolid = [fy + 1, fy + 2, fy + 3].some((y) => {
+        const b = at(nx, y, nz);
+        return !!(b && b.boundingBox === "block" && !lavaish(b));
+      });
+      if (stillSolid) {
+        return {
+          ok: true,
+          phase: "portal",
+          message: dugStair ? "obsidian: west sheet digs=1" : "obsidian: west sheet",
+        };
+      }
+      let landed = false;
+      const centeredOn = (p) =>
+        !!p &&
+        Math.abs(p.x - (nx + 0.5)) < 0.22 &&
+        Math.abs(p.z - (nz + 0.5)) < 0.22 &&
+        p.y >= fy + 0.85 &&
+        !!bot.entity.onGround;
+      try {
+        bot.pathfinder?.setGoal?.(null);
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("sneak", false);
+        bot.setControlState("jump", true);
+        const lip = fy + 0.95;
+        const tJump = Date.now();
+        while (Date.now() - tJump < 700) {
+          const p = bot.entity?.position;
+          if (!p || bot.entity?.isInLava) break;
+          if (p.y >= lip) break;
+          await sleep(40);
+        }
+        await bot.lookAt(new Vec3(nx + 0.5, fy + 1.1, nz + 0.5), true);
+        bot.setControlState("forward", true);
+        const t0 = Date.now();
+        let stable = 0;
+        while (Date.now() - t0 < 1200) {
+          const p = bot.entity?.position;
+          if (!p || bot.entity?.isInLava) break;
+          const over =
+            Math.abs(p.x - (nx + 0.5)) < 0.22 &&
+            Math.abs(p.z - (nz + 0.5)) < 0.22 &&
+            p.y >= fy + 0.85;
+          if (over) {
+            bot.setControlState("jump", false);
+            bot.setControlState("forward", false);
+            bot.setControlState("sneak", true);
+          }
+          if (centeredOn(p)) {
+            stable += 40;
+            if (stable >= 200) break;
+          } else {
+            stable = 0;
+          }
+          await sleep(40);
+        }
+      } catch {
+        /* stair is best-effort */
+      } finally {
+        try {
+          bot.setControlState("jump", false);
+          bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
+        } catch {
+          /* ignore */
+        }
+      }
+      await sleep(150);
+      const p = bot.entity?.position;
+      landed = centeredOn(p);
+      try {
+        bot.setControlState("sneak", false);
+      } catch {
+        /* ignore */
+      }
+      if (landed) {
+        // Plug the shaft we just left. Knockback and a short slide were
+        // dropping the bot back into air at 128,-45 after every "landing".
+        const hole = at(fx, fy, fz);
+        const filler = bot.inventory?.items?.().find((i) => i.name === "cobbled_deepslate" || i.name === "cobblestone");
+        if (filler && hole && openish(hole) && !lavaish(hole) && stepFloor) {
+          bot._eating = true;
+          try {
+            await bot.equip(filler, "hand");
+            await bot.placeBlock(stepFloor, new Vec3(fx - nx, 0, fz - nz));
+            log?.(`[obsidian] west sheet plug ${at(fx, fy, fz)?.name || "?"} @${fx},${fy},${fz}`);
+          } catch (err) {
+            log?.(`[obsidian] west sheet plug miss ${err?.message || err}`);
+          } finally {
+            bot._eating = false;
+          }
+        }
+        log?.(
+          `[obsidian] west sheet stair landed @${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}`
+        );
+        return { ok: true, phase: "portal", message: "obsidian: west sheet digs=1" };
+      }
+      // The jump often releases at 128.7,-43.9, one tick before onGround, and
+      // the bot slides back into the rail pocket. Hold that column.
+      if (
+        p &&
+        p.y >= -44.2 &&
+        p.x >= 127.2 &&
+        p.x <= 129 &&
+        Math.abs(p.z - (nz + 0.5)) < 0.8
+      ) {
+        try {
+          bot.setControlState("sneak", true);
+          bot.setControlState("forward", false);
+          bot.setControlState("jump", false);
+        } catch {
+          /* ignore */
+        }
+        await sleep(250);
+        try {
+          bot.setControlState("sneak", false);
+        } catch {
+          /* ignore */
+        }
+        log?.(
+          `[obsidian] west sheet stair hold @${bot.entity?.position?.x?.toFixed?.(2)},${bot.entity?.position?.y?.toFixed?.(2)},${bot.entity?.position?.z?.toFixed?.(2)}`
+        );
+        return { ok: true, phase: "portal", message: "obsidian: west sheet digs=1" };
+      }
+      log?.(
+        `[obsidian] west sheet stair miss @${nx},${fy},${nz} now=${p ? `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}` : "?"} floor=${stepFloor?.name || "?"}`
+      );
+      return {
+        ok: true,
+        phase: "portal",
+        message: dugStair ? "obsidian: west sheet digs=1" : "obsidian: west sheet",
+      };
+    }
+    if (!floorOk(under)) {
+      return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+    }
+    // In the rail pocket, digging the ceiling removes the deepslate roof and
+    // the pillar then tries to fill the rail itself.
+    if (fy < -44) {
+      const feetCell = at(fx, fy, fz);
+      if (!AIRISH_PORTAL.test(feetCell?.name || "")) {
+        log?.(
+          `[obsidian] west sheet pocket @${fx},${fy},${fz} feet=${feetCell?.name || "?"} under=${under?.name || "?"}`
+        );
+        return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+      }
+    }
+    // A jump needs the block three above the feet. fy+2 being air still leaves
+    // a deepslate ceiling at fy+3, and the hop dies at 129,-45.
+    for (const y of [fy + 1, fy + 2, fy + 3]) {
+      const blk = at(fx, y, fz);
+      if (!blk) continue;
+      const web = blk.name === "cobweb" || blk.name === "vine";
+      if (!web && blk.boundingBox !== "block") continue;
+      if (lavaish(blk) || AIRISH_PORTAL.test(blk.name || "") || /obsidian|bedrock/.test(blk.name || "")) continue;
+      log?.(`[obsidian] west sheet dig ${blk.name} @${blk.position.x},${blk.position.y},${blk.position.z}`);
+      if (web) {
+        // A pick cannot harvest cobweb, so digInReach returns immediately.
+        const sword = bot.inventory?.items?.().find((i) => /_sword$/.test(i.name));
+        bot._toolLock = true;
+        try {
+          if (sword) await bot.equip(sword, "hand");
+          await bot.dig(blk);
+        } catch {
+          /* web remains */
+        } finally {
+          bot._toolLock = false;
+        }
+      } else {
+        await digInReach(bot, blk, 8000, state?.combat || null, 1).catch(() => null);
+      }
+    }
+    const above = at(fx, fy + 1, fz);
+    const ceil = at(fx, fy + 2, fz);
+    const ceil2 = at(fx, fy + 3, fz);
+    const filler = bot.inventory?.items?.().find((i) => i.name === "cobbled_deepslate" || i.name === "cobblestone");
+    if (!(filler && openish(above) && openish(ceil) && openish(ceil2) && floorOk(under))) {
+      log?.(
+        `[obsidian] west sheet no pillar under=${under?.name || "?"} above=${above?.name || "?"} ceil=${ceil?.name || "?"} top=${ceil2?.name || "?"} fill=${filler?.name || "none"}`
+      );
+      return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+    }
+    bot._eating = true;
+    let placedOk = false;
+    try {
+      // Several places in one step. Returning to the main loop let the
+      // remembered portal site pull the bot one block back down.
+      for (let rise = 0; rise < 5; rise++) {
+        const pyLive = Number(bot.entity?.position?.y ?? fy);
+        const liveFy = Math.floor(pyLive + 0.15);
+        if (liveFy >= -42) {
+          placedOk = true;
+          break;
+        }
+        const liveUnder = at(fx, liveFy - 1, fz);
+        const liveAbove = at(fx, liveFy + 1, fz);
+        const liveCeil = at(fx, liveFy + 2, fz);
+        const liveFill = bot.inventory?.items?.().find((i) => i.name === "cobbled_deepslate" || i.name === "cobblestone");
+        const already = at(fx, liveFy, fz);
+        const alreadyCobble = !!already && (already.name === "cobbled_deepslate" || already.name === "cobblestone");
+        const destOpen = !already || openish(already) || alreadyCobble;
+        if (!(liveFill && floorOk(liveUnder) && destOpen && openish(liveAbove) && openish(liveCeil))) {
+          log?.(
+            `[obsidian] west sheet no pillar under=${liveUnder?.name || "?"} above=${liveAbove?.name || "?"} ceil=${liveCeil?.name || "?"} fill=${liveFill?.name || "none"}`
+          );
+          break;
+        }
+        const y0 = bot.entity?.position?.y;
+        const needY = alreadyCobble ? liveFy + 0.85 : liveFy + 1.05;
+        bot.pathfinder?.setGoal?.(null);
+        bot.setControlState("sneak", false);
+        bot.setControlState("jump", true);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 700 && (bot.entity?.position?.y ?? 0) < needY) {
+          await sleep(50);
+        }
+        const y1 = bot.entity?.position?.y;
+        log?.(
+          `[obsidian] pillar jump y ${y0?.toFixed?.(2)} -> ${y1?.toFixed?.(2)} under=${liveUnder?.name} above=${liveAbove?.name} ceil=${liveCeil?.name} cobble=${alreadyCobble}`
+        );
+        if ((y1 ?? 0) < needY) {
+          log?.(`[obsidian] west sheet pillar no jump`);
+          break;
+        }
+        if (!alreadyCobble) {
+          await bot.equip(liveFill, "hand");
+          if (bot.heldItem?.name !== liveFill.name) {
+            log?.(`[obsidian] west sheet pillar held ${bot.heldItem?.name || "empty"}`);
+            break;
+          }
+          await bot.lookAt(liveUnder.position.offset(0.5, 1, 0.5), true);
+          await bot.placeBlock(liveUnder, new Vec3(0, 1, 0));
+        }
+        bot.setControlState("jump", false);
+        bot.setControlState("sneak", true);
+        await sleep(200);
+        // An edge landing (x=124.05) reports the right cell and then falls.
+        // Sneak toward the block center before calling it held.
+        try {
+          const c = bot.entity?.position;
+          if (c && (Math.abs(c.x - (fx + 0.5)) > 0.18 || Math.abs(c.z - (fz + 0.5)) > 0.18)) {
+            await bot.lookAt(new Vec3(fx + 0.5, c.y + 0.2, fz + 0.5), true);
+            bot.setControlState("forward", true);
+            const t1 = Date.now();
+            while (Date.now() - t1 < 500) {
+              const q = bot.entity?.position;
+              if (!q) break;
+              if (Math.abs(q.x - (fx + 0.5)) < 0.15 && Math.abs(q.z - (fz + 0.5)) < 0.15) break;
+              await sleep(40);
+            }
+            bot.setControlState("forward", false);
+          }
+        } catch {
+          /* center nudge */
+        }
+        await sleep(150);
+        const placed = at(fx, liveFy, fz);
+        const p = bot.entity?.position;
+        const stayed =
+          !!p &&
+          !!bot.entity.onGround &&
+          Math.abs(p.x - (fx + 0.5)) < 0.22 &&
+          Math.abs(p.z - (fz + 0.5)) < 0.22 &&
+          p.y >= liveFy + 0.7;
+        placedOk = stayed && !!placed && (placed.name === "cobbled_deepslate" || placed.name === "cobblestone");
+        log?.(`[obsidian] west sheet pillar ${placedOk ? "ok" : "miss"} @${fx},${liveFy},${fz} ${placed?.name || "?"} at=${p ? `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}` : "?"} stay=${stayed}`);
+        // Stay sneaked on a good landing so the gap between steps cannot
+        // walk the bot off the one-block tower.
+        if (!placedOk) {
+          bot.setControlState("sneak", false);
+          break;
+        }
+      }
+    } catch (err) {
+      log?.(`[obsidian] west sheet pillar miss ${err?.message || err}`);
+    } finally {
+      bot._eating = false;
+      try {
+        bot.setControlState("jump", false);
+      } catch {
+        /* ignore */
+      }
+    }
+    return {
+      ok: true,
+      phase: "portal",
+      message: placedOk ? "obsidian: west sheet digs=1" : "obsidian: west sheet",
+    };
+  }
+  if (bot._phaseMove === "obsidian") bot._phaseMove = null;
+  try {
+    bot.setControlState("sneak", false);
+  } catch {
+    /* ignore */
+  }
+  if (!sx && !sz) {
+    if (fy <= goalY + 2) {
+      return { ok: true, phase: "portal", message: "obsidian: west sheet here" };
+    }
+    const below = at(fx, fy - 1, fz);
+    let hotDrop = false;
+    let waterAt = null;
+    for (let i = 1; i <= 16; i++) {
+      const b = at(fx, fy - i, fz);
+      if (!b) {
+        hotDrop = true;
+        break;
+      }
+      if (lavaish(b)) {
+        hotDrop = true;
+        break;
+      }
+      if (b.name === "water") {
+        waterAt = fy - i;
+        break;
+      }
+      if (floorOk(b) && i > 1 && openish(below)) break;
+    }
+    // One water block does not stop the fall. Digging the lid at 65,-46,54
+    // opened this shaft and the bot died in the lake at 61,-55,57.
+    if (hotDrop || waterAt != null) {
+      log?.(`[obsidian] west sheet refuse shaft @${fx},${fy},${fz} water=${waterAt ?? "-"} hot=${hotDrop}`);
+      return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+    }
+    // Lava beside the floor is the lake lid.
+    let sideHot = false;
+    for (let dx = -2; dx <= 2 && !sideHot; dx++) {
+      for (let dz = -2; dz <= 2 && !sideHot; dz++) {
+        if (!dx && !dz) continue;
+        const s = at(fx + dx, fy - 1, fz + dz);
+        if (s && lavaish(s)) sideHot = true;
+      }
+    }
+    if (!hotDrop && !sideHot && below && below.boundingBox === "block" && !/obsidian|bedrock/.test(below.name || "")) {
+      log?.(`[obsidian] west sheet dig ${below.name} @${below.position.x},${below.position.y},${below.position.z}`);
+      await digInReach(bot, below, 8000, state?.combat || null, 1).catch(() => null);
+      return { ok: true, phase: "portal", message: "obsidian: west sheet digs=1" };
+    }
+    if (sideHot) {
+      log?.(`[obsidian] west sheet lava beside floor @${fx},${fy - 1},${fz}`);
+      return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+    }
+    // An open shaft is not a step. Do not walk forward into it.
+    return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+  }
+  const cellOpen = (x, y, z) => {
+    for (const dy of [0, 1, -1, 2]) {
+      const yy = y + dy;
+      if (floorOk(at(x, yy - 1, z)) && openish(at(x, yy, z)) && openish(at(x, yy + 1, z))) {
+        return { x, y: yy, z };
+      }
+    }
+    return null;
+  };
+  // A full floor over one air block is a cave ceiling. A deeper hole, or
+  // lava under the floor, is the shaft that dropped the rail-pocket climb.
+  const supported = (x, floorY, z) => {
+    const floor = at(x, floorY, z);
+    if (!floorOk(floor)) return false;
+    const under = at(x, floorY - 1, z);
+    if (!under || lavaish(under)) return false;
+    if (floorOk(under)) return true;
+    const under2 = at(x, floorY - 2, z);
+    if (!under2 || lavaish(under2)) return false;
+    return floorOk(under2);
+  };
+  const lineClear = (dx, dz, dist, y) => {
+    for (let s = 1; s <= dist; s++) {
+      const x = fx + dx * s;
+      const z = fz + dz * s;
+      if (!supported(x, y - 1, z)) return false;
+      if (!openish(at(x, y, z)) || !openish(at(x, y + 1, z))) return false;
+    }
+    return true;
+  };
+  const dirs = [];
+  if (sx) dirs.push([sx, 0]);
+  if (sz) dirs.push([0, sz]);
+  let stand = null;
+  let standDist = 0;
+  // Same floor only. A cell on the tunnel roof looks open and the sprint
+  // walks into the wall, which is the loop at 131,-55,118.
+  for (const [dx, dz] of dirs) {
+    const room = Math.min(4, dx ? Math.abs(goalX - fx) : 4, dz ? Math.abs(goalZ - fz) : 4);
+    for (let dist = room; dist >= 1; dist--) {
+      const x = fx + dx * dist;
+      const z = fz + dz * dist;
+      if (!lineClear(dx, dz, dist, fy)) continue;
+      stand = { x, y: fy, z };
+      standDist = dist;
+      break;
+    }
+    if (stand) break;
+  }
+  if (!stand) {
+    // A 2-high tunnel has a solid ceiling at fy+2. The jump never clears a
+    // one-block lip there (96,-42,87 spent every step sprinting into it).
+    const headroom = at(fx, fy + 2, fz);
+    const canJump = !headroom || headroom.boundingBox !== "block";
+    if (canJump) {
+      for (const [dx, dz] of dirs) {
+        const up = cellOpen(fx + dx, fy, fz + dz);
+        if (!up || up.y !== fy + 1) continue;
+        if (!supported(fx + dx, fy, fz + dz)) continue;
+        stand = up;
+        standDist = 1;
+        break;
+      }
+    }
+  }
+  if (stand && standDist > 0) {
+    log?.(`[obsidian] west sheet step ${fx},${fy},${fz} -> ${stand.x},${stand.y},${stand.z}`);
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* no goal */
+    }
+    const goal = new Vec3(stand.x + 0.5, stand.y, stand.z + 0.5);
+    await bot.lookAt(goal.offset(0, 1.6, 0), true).catch(() => {});
+    try {
+      bot.setControlState("forward", true);
+      bot.setControlState("sprint", true);
+      bot.setControlState("jump", stand.y > fy);
+    } catch {
+      /* entity gone */
+    }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 2800) {
+      const p = bot.entity?.position;
+      if (!p || bot.entity?.isInLava) break;
+      // Distance to the next cell's center is already ~1 while still standing
+      // in this cell. Cross the integer boundary before calling it a step.
+      const onStand =
+        Math.abs(p.x - (stand.x + 0.5)) < 0.35 &&
+        Math.abs(p.z - (stand.z + 0.5)) < 0.35 &&
+        Math.abs(Math.floor(p.y) - stand.y) <= 1;
+      if (onStand) break;
+      const under = at(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
+      if (under && HOT_UNDER.test(under.name || "")) break;
+      await sleep(100);
+    }
+    try {
+      bot.setControlState("forward", false);
+      bot.setControlState("sprint", false);
+      bot.setControlState("jump", false);
+    } catch {
+      /* ignore */
+    }
+    const after = bot.entity?.position;
+    const moved =
+      !!after &&
+      (Math.floor(after.x) !== fx || Math.floor(after.z) !== fz || Math.floor(after.y) !== fy);
+    if (moved) {
+      return { ok: true, phase: "portal", message: `obsidian: west sheet @${goalX},${goalY},${goalZ}` };
+    }
+    log?.(`[obsidian] west sheet step stuck ${fx},${fy},${fz}`);
+  }
+  const digs = [];
+  if (Math.abs(goalX - fx) >= Math.abs(goalZ - fz)) {
+    if (sx) digs.push([sx, 0]);
+    if (sz) digs.push([0, sz]);
+  } else {
+    if (sz) digs.push([0, sz]);
+    if (sx) digs.push([sx, 0]);
+  }
+  for (const [dx, dz] of digs) {
+    const x = fx + dx;
+    const z = fz + dz;
+    // Floor is the cell under the feet. A lava floor at y=-55 is the lake:
+    // do not dig that crust. A one-high cave under the next cell is a roof:
+    // step up onto it instead of refusing the only way west (96,-42,87).
+    let yStand = fy;
+    let bridged = false;
+    if (!supported(x, yStand - 1, z)) {
+      // Fill a one- or two-high gap and stay at this y. The cave at
+      // 91,-43,87 is two air blocks over deepslate; a one-block cobble
+      // bridge keeps the 2-high tunnel off the ceiling jump.
+      const hole = at(x, fy - 1, z);
+      const underHole = at(x, fy - 2, z);
+      const under2 = at(x, fy - 3, z);
+      const ref = at(fx, fy - 1, fz);
+      const filler = bot.inventory?.items?.().find((i) => i.name === "cobbled_deepslate" || i.name === "cobblestone");
+      const bridgeable =
+        (!!underHole && floorOk(underHole) && !lavaish(underHole)) ||
+        (!!underHole && openish(underHole) && !lavaish(underHole) && floorOk(under2) && !lavaish(under2));
+      if (
+        filler &&
+        ref &&
+        floorOk(ref) &&
+        hole &&
+        openish(hole) &&
+        !lavaish(hole) &&
+        bridgeable
+      ) {
+        bot._eating = true;
+        try {
+          await bot.equip(filler, "hand");
+          await bot.lookAt(hole.position.offset(0.5, 0.5, 0.5), true);
+          await bot.placeBlock(ref, new Vec3(x - fx, 0, z - fz));
+          bridged = floorOk(at(x, fy - 1, z));
+          log?.(`[obsidian] west sheet plug ${at(x, fy - 1, z)?.name || "?"} @${x},${fy - 1},${z}`);
+        } catch (err) {
+          log?.(`[obsidian] west sheet plug miss ${err?.message || err}`);
+        } finally {
+          bot._eating = false;
+        }
+      }
+    }
+    if (!supported(x, yStand - 1, z)) {
+      if (supported(x, fy, z)) yStand = fy + 1;
+      else continue;
+    }
+    let dug = false;
+    for (const y of [yStand + 1, yStand]) {
+      const blk = at(x, y, z);
+      if (!blk || HOT_UNDER.test(blk.name || "") || /obsidian|bedrock/.test(blk.name || "")) continue;
+      if (blk.boundingBox !== "block") continue;
+      log?.(`[obsidian] west sheet dig ${blk.name} @${blk.position.x},${blk.position.y},${blk.position.z}`);
+      await digInReach(bot, blk, 8000, state?.combat || null, 1).catch(() => null);
+      dug = true;
+    }
+    if (!dug && !bridged) continue;
+    const stepUp = yStand > fy;
+    const bodyNow = at(x, yStand, z);
+    const headNow = at(x, yStand + 1, z);
+    if (supported(x, yStand - 1, z) && openish(bodyNow) && openish(headNow)) {
+      try {
+        bot.pathfinder?.setGoal?.(null);
+        await bot.lookAt(new Vec3(x + 0.5, yStand + 1.6, z + 0.5), true);
+        bot.setControlState("jump", stepUp);
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", true);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 1500) {
+          const p = bot.entity?.position;
+          if (!p || bot.entity?.isInLava) break;
+          if (Math.floor(p.x) === x && Math.floor(p.z) === z && Math.floor(p.y) >= yStand - 1) break;
+          await sleep(100);
+        }
+      } catch {
+        /* step anyway */
+      }
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+      } catch {
+        /* ignore */
+      }
+    }
+    return { ok: true, phase: "portal", message: "obsidian: west sheet digs=1" };
+  }
+  return { ok: true, phase: "portal", message: "obsidian: west sheet" };
+}
+
+// The checkpoint kept the poured sheet and the diamond pick, and lost the
+// portal blocks. Mine obsidian that has a solid non-lava floor. Lava-backed
+// lids drop into the lake. One swing per step: digTime is ~75s.
+async function reclaimPlacedObsidian(bot, mcData, state, log) {
+  if (bot.entity?.isInLava) return null;
+  if (!hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"])) return null;
+  const bag = () => countItem(bot, (i) => i.name === "obsidian");
+  if (bag() >= 10) return null;
+  const me = bot.entity?.position;
+  if (!me) return null;
+  let blocks = [];
+  try {
+    blocks = bot.findBlocks({ matching: (b) => b?.name === "obsidian", maxDistance: 128, count: 256 }) || [];
+  } catch {
+    return null;
+  }
+  const safe = blocks.filter((p) => obsidianUnderIsSolid(bot, p));
+  // No default creep to 62,-54,54. That column is the lake shaft, and a
+  // partial bag used to walk it after the local sheet was gone.
+  if (!safe.length) return null;
+  const ys = safe.map((p) => p.y);
+  if (safe.length >= 10 && Math.max(...ys) - Math.min(...ys) >= 4) return null;
+  const openHead = (p) => {
+    try {
+      const h = bot.blockAt(p.offset(0, 2, 0));
+      return !h || AIRISH_PORTAL.test(h.name || "") || h.boundingBox !== "block";
+    } catch {
+      return false;
+    }
+  };
+  safe.sort(
+    (a, b) =>
+      Number(openHead(b)) - Number(openHead(a)) ||
+      me.distanceTo(a.offset(0.5, 0.5, 0.5)) - me.distanceTo(b.offset(0.5, 0.5, 0.5))
+  );
+  const target = safe[0];
+  const feet0 = me.floored?.() || me;
+  const fx = Math.floor(Number(feet0.x));
+  const fy = Math.floor(Number(feet0.y));
+  const fz = Math.floor(Number(feet0.z));
+  // Block distance, not Vec3.distanceTo. Standing on the sheet was still
+  // reported as out of reach, so the walk returned every step.
+  const horiz = Math.max(Math.abs(fx - target.x), Math.abs(fz - target.z));
+  const vert = Math.abs(fy - (target.y + 1));
+  const near = Number.isFinite(horiz) && Number.isFinite(vert) && horiz <= 1 && vert <= 2;
+  if (!near) {
+    log?.(`[obsidian] far feet=${fx},${fy},${fz} block=${target.x},${target.y},${target.z} h=${horiz} v=${vert}`);
+    // A pathfinder goto across the lava rim burned the kit at 126,-55,114.
+    // The local sheet (h<=12) still uses the short goto that mined the first blocks.
+    // Only a far sheet creeps one dry step.
+    if (horiz > 12 || fy > -50) {
+      return stepTowardWestObsidian(bot, mcData, state, log, me, {
+        x: target.x,
+        y: target.y + 1,
+        z: target.z,
+      });
+    }
+    let gx = null;
+    let gy = null;
+    let gz = null;
+    const above = target.offset(0, 1, 0);
+    let aboveB = null;
+    let headB = null;
+    try {
+      aboveB = bot.blockAt(above);
+      headB = bot.blockAt(above.offset(0, 1, 0));
+    } catch {
+      aboveB = null;
+    }
+    const open = (b) => !b || AIRISH_PORTAL.test(b.name || "") || b.boundingBox !== "block";
+    if (open(aboveB) && open(headB)) {
+      gx = target.x;
+      gy = target.y + 1;
+      gz = target.z;
+    } else {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const floor = target.offset(dx, 0, dz);
+        let fb = null;
+        let bb = null;
+        let hb = null;
+        try {
+          fb = bot.blockAt(floor);
+          bb = bot.blockAt(floor.offset(0, 1, 0));
+          hb = bot.blockAt(floor.offset(0, 2, 0));
+        } catch {
+          continue;
+        }
+        const floorOk = fb && fb.boundingBox === "block" && !HOT_UNDER.test(fb.name || "");
+        if (floorOk && open(bb) && open(hb)) {
+          gx = floor.x;
+          gy = floor.y + 1;
+          gz = floor.z;
+          break;
+        }
+      }
+    }
+    if (gx == null) return null;
+    log?.(`[obsidian] close on sheet @${target.x},${target.y},${target.z} stand ${gx},${gy},${gz}`);
+    await executeAction(
+      bot,
+      { type: "goto", x: gx + 0.5, y: gy, z: gz + 0.5, range: 1, timeoutMs: 12000 },
+      mcData
+    ).catch(() => {});
+    const now = bot.entity?.position;
+    const nfx = Math.floor(Number(now?.x));
+    const nfy = Math.floor(Number(now?.y));
+    const nfz = Math.floor(Number(now?.z));
+    const arrived =
+      !!now &&
+      Math.max(Math.abs(nfx - target.x), Math.abs(nfz - target.z)) <= 1 &&
+      Math.abs(nfy - (target.y + 1)) <= 2;
+    // A short walk back onto the sheet still leaves room for the 75s swing.
+    // Returning here made every step walk away during the bag tidy and never dig.
+    if (!arrived) {
+      const feet = now?.floored?.() || me.floored();
+      const dx = Math.sign(target.x - feet.x) || 0;
+      const dz = Math.sign(target.z - feet.z) || 0;
+      const step = feet.offset(dx, 0, dz);
+      let blk = null;
+      let floor = null;
+      try {
+        blk = bot.blockAt(step);
+        floor = bot.blockAt(step.offset(0, -1, 0));
+      } catch {
+        blk = null;
+      }
+      const floorOk = floor && floor.boundingBox === "block" && !HOT_UNDER.test(floor.name || "");
+      if (floorOk && blk && blk.boundingBox === "block" && !/lava|obsidian|bedrock|water/.test(blk.name || "")) {
+        await digInReach(bot, blk, 8000, state?.combat || null, 1).catch(() => null);
+      }
+      return { ok: true, phase: "portal", message: `obsidian: closing on sheet @${target.x},${target.y},${target.z}` };
+    }
+  }
+  const bl = bot.blockAt(target);
+  if (!bl || bl.name !== "obsidian") return null;
+  // A 75s swing parks combat. The skeleton at this sheet shot the last
+  // pour. Put one cobbled_deepslate between the bot and the mob first.
+  const meNow = bot.entity?.position;
+  let hostile = null;
+  if (meNow && bot.entities) {
+    let bestD = 18;
+    for (const e of Object.values(bot.entities)) {
+      if (!e?.position || e === bot.entity) continue;
+      if (!/skeleton|zombie|spider|creeper|witch|drowned|husk|stray/.test(e.name || "")) continue;
+      const d = meNow.distanceTo(e.position);
+      if (d < bestD) {
+        bestD = d;
+        hostile = e;
+      }
+    }
+  }
+  if (hostile && meNow && /skeleton|stray/.test(hostile.name || "")) {
+    // The wall at 111,-54,131 never placed. The 5s timeout stood in the
+    // arrows and hp fell 17→0 with food stuck at 17, so regen never started.
+    const bite = bot.inventory?.items?.().find((i) => /^(cooked_porkchop|cooked_beef|cooked_mutton|bread)$/.test(i.name));
+    if (bite && (bot.food ?? 20) < 20 && !bot._eating) {
+      bot._eating = true;
+      try {
+        if (bot.heldItem?.name !== bite.name) await pt(bot.equip(bite, "hand"), 4000, "equip food");
+        await Promise.race([bot.consume(), sleep(2800)]);
+      } catch {
+        /* bite is best-effort */
+      } finally {
+        bot._eating = false;
+      }
+    }
+    try {
+      if (bot.inventory?.slots?.[45]?.name !== "shield") {
+        const sh = bot.inventory?.items?.().find((i) => i.name === "shield");
+        if (sh) await pt(bot.equip(sh, "off-hand"), 4000, "equip shield");
+      }
+      bot.activateItem(true);
+    } catch {
+      /* shield raise is best-effort */
+    }
+    log?.(`[obsidian] shield ${hostile.name} hp=${Math.round(bot.health ?? 0)}`);
+    if ((bot.health ?? 20) < 14) {
+      return { ok: true, phase: "portal", message: `obsidian: shield ${hostile.name}` };
+    }
+  } else if (hostile && meNow) {
+    const feet = meNow.floored();
+    const dx = Math.sign(Math.floor(hostile.position.x) - feet.x);
+    const dz = Math.sign(Math.floor(hostile.position.z) - feet.z);
+    const cell = feet.offset(dx || 0, 0, dz || 0);
+    let occ = null;
+    let floor = null;
+    try {
+      occ = bot.blockAt(cell);
+      floor = bot.blockAt(cell.offset(0, -1, 0));
+    } catch {
+      occ = null;
+    }
+    const filler = hasAny(bot, ["cobbled_deepslate"]) ? "cobbled_deepslate" : hasAny(bot, ["cobblestone"]) ? "cobblestone" : null;
+    if (
+      filler &&
+      occ &&
+      AIRISH_PORTAL.test(occ.name || "") &&
+      floor &&
+      floor.boundingBox === "block" &&
+      !HOT_UNDER.test(floor.name || "") &&
+      !(cell.x === target.x && cell.z === target.z)
+    ) {
+      log?.(`[obsidian] wall ${filler} @${cell.x},${cell.y},${cell.z} vs ${hostile.name}`);
+      await executeAction(
+        bot,
+        { type: "place", item: filler, x: cell.x, y: cell.y, z: cell.z, face: "top" },
+        mcData
+      ).catch(() => {});
+      return { ok: true, phase: "portal", message: `obsidian: walled ${hostile.name}` };
+    }
+  }
+  const before = bag();
+  // Drops from the previous swing sit on the deepslate under the sheet.
+  // Counting before the pickup reported mined 0/10 and never moved the stall
+  // signature. Walk onto an obsidian item before starting another 75s swing.
+  const loose = () => {
+    const here = bot.entity?.position;
+    if (!here || !bot.entities) return null;
+    let best = null;
+    let bestD = 8;
+    for (const e of Object.values(bot.entities)) {
+      if (!e?.position || typeof e.getDroppedItem !== "function") continue;
+      let item = null;
+      try {
+        item = e.getDroppedItem();
+      } catch {
+        item = null;
+      }
+      if (item?.name !== "obsidian") continue;
+      const d = here.distanceTo(e.position);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    return best;
+  };
+  const drop = loose();
+  if (drop) {
+    await executeAction(
+      bot,
+      { type: "goto", x: drop.position.x, y: drop.position.y, z: drop.position.z, range: 1, timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+    await sleep(400);
+    const picked = Math.min(10, bag());
+    if (picked > before) {
+      return {
+        ok: true,
+        phase: "portal",
+        message: `obsidian mined=${picked - before} ${picked}/10`,
+        milestone: picked >= 10 ? "OBSIDIAN" : undefined,
+      };
+    }
+  }
+  // A 75s swing next to the lake is how the kit died at 61,-55,57. Do not
+  // start it while lava is within two blocks of the feet.
+  const feetNow = bot.entity?.position;
+  if (feetNow && !bot.entity?.isInLava) {
+    const x0 = Math.floor(feetNow.x);
+    const y0 = Math.floor(feetNow.y);
+    const z0 = Math.floor(feetNow.z);
+    // Body level and the block under the feet. Lava beside the deepslate
+    // under the sheet (y-1 neighbors) is how 131,-55,115 stalled after a
+    // successful mine: the bot was on solid ground, hp 20, and never swung.
+    let nearLava = null;
+    for (const [dx, dy, dz] of [
+      [0, -1, 0],
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ]) {
+      let b = null;
+      try {
+        b = bot.blockAt(new Vec3(x0 + dx, y0 + dy, z0 + dz));
+      } catch {
+        b = null;
+      }
+      if (b && /lava|magma|fire/.test(b.name || "")) {
+        nearLava = b;
+        break;
+      }
+    }
+    if (nearLava) {
+      log?.(`[obsidian] reclaim skip lava ${nearLava.name} @${nearLava.position.x},${nearLava.position.y},${nearLava.position.z} feet @${x0},${y0},${z0}`);
+      return { ok: true, phase: "portal", message: "obsidian: sheet lava" };
+    }
+  }
+  log?.(`[obsidian] reclaim @${bl.position.x},${bl.position.y},${bl.position.z}`);
+  const dug = await digInReach(bot, bl, 14000, state?.combat || null, 1).catch(() => null);
+  if (dug?.ok && bag() === before) {
+    await sleep(400);
+    await executeAction(
+      bot,
+      { type: "goto", x: bl.position.x + 0.5, y: bl.position.y, z: bl.position.z + 0.5, range: 1, timeoutMs: 4000 },
+      mcData
+    ).catch(() => {});
+    await sleep(350);
+  }
+  const n = Math.min(10, bag());
+  if (dug?.ok || n > before) {
+    const gained = Math.max(1, n - before);
+    return { ok: true, phase: "portal", message: `obsidian mined=${gained} ${n}/10`, milestone: n >= 10 ? "OBSIDIAN" : undefined };
+  }
+  return { ok: false, phase: "portal", message: `obsidian: reclaim ${dug?.message || "no dig"}` };
+}
+
+// The 95,-46,121 stall: obs<10 + water_bucket=0 looped "dry sheet" at one
+// spot for 4min — the sheet's own casts drank every source in 32m, so the
+// unpinned dip kept failing in place. Escape order: (1) refill off ANY
+// level-0 source within 32 — a previously poured source counts and is
+// tried first via the pinned use_block; (2) no water in 32 → the
+// surface-water leg climbs and dips (the portal_prep errand's own
+// surfaceErrandLeg/fillWaterBucket path); (3) dry >=2 at the same site →
+// dig 4-6 blocks along the lake edge toward FRESH sources so the next cast
+// lands a new obsidian section instead of recasting the drained cells.
+// Mob defense is intact — in lava, hurt, or under direct fire nothing here
+// runs.
+async function drySheetEscape(bot, mcData, state, log) {
+  // 127,-55,114 run: resident mobs inside 8m vetoed every escape forever —
+  // the site is camped by definition. A 4m ring is the actual melee range;
+  // anything farther is the shield's problem, not a reason to stall.
+  if (bot.entity?.isInLava || (bot.health ?? 20) <= 8 || findHostile(bot, 4)) return null;
+  const me = bot.entity?.position;
+  if (!me) return null;
+  const bucketAboard = countItem(bot, (i) => i.name === "bucket") > 0;
+  // (1) refill: any standing source within 32 — the recorded pour cell
+  // first, then nearest-first scan hits. Pinned x/y/z so use_block walks to
+  // THIS cell, not whichever source its own scan sorts first.
+  if (bucketAboard && countItem(bot, "water_bucket") < 1) {
+    // (1a) contact dip: swimming in / beside an underground flood — the wet
+    // column's own head is a scoop target even when every cell in reach is
+    // flowing (the y=-40 swim-past). A fill here ends the water leg on the
+    // spot instead of topping out at the surface for a bucket already in
+    // the wall next to the bot.
+    if (await dipContactWater(bot, mcData, state, log)) {
+      if (state && typeof state === "object") state._surfaceErrand = null;
+      return { ok: true, phase: "portal", message: "obsidian: scooped flood water" };
+    }
+    const cands = [];
+    const seen = new Set();
+    const push = (p) => {
+      if (!p) return;
+      const q = typeof p.offset === "function" ? p : new Vec3(p.x, p.y, p.z);
+      const k = `${q.x},${q.y},${q.z}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      cands.push(q);
+    };
+    push(state?.lastWaterSourcePos);
+    try {
+      for (const p of bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 32, count: 16 }) || []) {
+        push(p);
+      }
+    } catch {
+      /* scan best-effort */
+    }
+    cands.sort((a, b) => me.distanceTo(a.offset(0.5, 0.5, 0.5)) - me.distanceTo(b.offset(0.5, 0.5, 0.5)));
+    for (const q of cands) {
+      const b = bot.blockAt(q);
+      if (!moldIsWaterSource(b)) continue;
+      const dip = await executeAction(
+        bot,
+        { type: "use_block", block: "water", item: "bucket", x: q.x, y: q.y, z: q.z, maxDistance: 32 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (dip?.ok || countItem(bot, "water_bucket") > 0) {
+        if (state && typeof state === "object") {
+          state.lastWaterSourcePos = null;
+          state._drySheet = 0;
+        }
+        log?.(`[obsidian] dry sheet — refilled water @${q.x},${q.y},${q.z}`);
+        return { ok: true, phase: "portal", message: `obsidian: refilled water @${q.x},${q.y},${q.z}` };
+      }
+    }
+    // (2) no standing source anywhere in 32 — fetch surface water through
+    // the errand's own leg (climb -> fillWaterBucket). The portal_prep
+    // flag stays armed so a night seal can't park the trip mid-climb; a
+    // spent leg cools 120s so the escape can't yo-yo on the same stall.
+    if (state && typeof state === "object") {
+      if (state._surfaceErrand?.kind !== "portal_prep") {
+        state._surfaceErrand = { kind: "portal_prep", t: Date.now(), legs: 0 };
+      }
+      if (Date.now() >= (state._drySheetCool || 0)) {
+        const leg = await surfaceErrandLeg(bot, mcData, log, state).catch(() => false);
+        if (leg) return { ok: true, phase: "portal", message: "obsidian: dry sheet — surface water leg" };
+        state._drySheetCool = Date.now() + 120000;
+      }
+    }
+  }
+  // (3) persistent dry sheet at this site — dig 4-6 blocks along the lake
+  // edge toward FRESH lava sources. Sources within ~4m of a recorded cast
+  // are drained; when none qualify the nearest source still beats the
+  // spent pocket.
+  if ((state?._drySheet || 0) >= 2) {
+    let srcs = [];
+    try {
+      srcs = bot.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance: 32, count: 32 }) || [];
+    } catch {
+      srcs = [];
+    }
+    const sites = Array.isArray(state?._pourSites) ? state._pourSites : [];
+    const freshSrcs = srcs.filter((p) => !sites.some((w) => Math.hypot(w.x - p.x, w.y - p.y, w.z - p.z) < 4));
+    const target = freshSrcs.length ? freshSrcs : srcs;
+    let digs = 0;
+    for (let i = 0; i < 3 && digs < 6; i++) {
+      const d = await seekLavaOpening(bot, mcData, state, log, target);
+      if (!d) break;
+      digs += d;
+    }
+    if (digs > 0) {
+      return { ok: true, phase: "portal", message: `obsidian: dry sheet — edge digs=${digs} to fresh lava` };
+    }
+  }
+  return null;
+}
+
 async function phasePortal(bot, mcData, state, log) {
+  act("phasePortal");
+  // position goes null for a beat around reconnect/world-save — every
+  // branch below derefs it (the crash class nearestSite guards at ~1274)
+  if (!bot.entity?.position) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
+  // leaving the mine for the lava trek: the smelt's finally already reclaims
+  // the furnace, but the last craft's table stays deployed — pick it up
+  // run 170433: shed junk so the reclaim's drop lands in a free slot
+  await clearInventoryPressure(bot, mcData, log);
+  await pullTable(bot, mcData).catch(() => {});
   // a lit portal already standing beats re-mining obsidian — after a death
   // the old frame is still in the world while the inventory is empty
   const standing = await findStandingPortal(bot, mcData).catch(() => null);
   if (standing) {
     portalSiteRecord(standing.position.floored(), bot);
-    const gated = await netherGate(bot, mcData, state, log);
-    if (gated) return gated;
+    // A lit frame plus a pick and a lighter is the entry. The armor gate
+    // walked this kit into a mineshaft (cave spider at 128,-47,99). Gold
+    // armor is crafted from nether_gold_ore after the cross.
+    const canEnter = hasAny(bot, ["flint_and_steel", "fire_charge"]) && hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+    if (!canEnter) {
+      const gated = await netherGate(bot, mcData, state, log);
+      if (gated) return gated;
+    }
     const en = await enterPortal(bot, mcData);
     if (en.ok) return { ok: true, phase: "portal", message: "reusing lit portal", milestone: "PORTAL" };
     state._portalReuseFails = (state._portalReuseFails || 0) + 1;
@@ -10144,34 +23497,252 @@ async function phasePortal(bot, mcData, state, log) {
     // same portal keeps refusing entry — fall through and build fresh
   }
   // Need obsidian 10 + flint and steel
-  if (countItem(bot, "obsidian") < 10) {
+  // crying_obsidian fakes a frame block AND inflates a substring count —
+  // ruined-portal loot is not frame material, so only the exact name counts
+  const obsN = () => countItem(bot, (i) => i.name === "obsidian");
+  // "bucket" substring counts filled buckets too — only the bare item dips
+  const bucketN = () => countItem(bot, (i) => i.name === "bucket");
+  if (obsN() < 10) {
+    // A hollow vertical ring can be relit. A floor sheet cannot — sparking
+    // it used to return "relight: no portal" and never mined the obsidian.
+    const frame = findVerticalPortalFrame(bot);
+    if (frame && hasAny(bot, ["flint_and_steel", "fire_charge"])) {
+      const lighter = hasAny(bot, ["flint_and_steel"]) ? "flint_and_steel" : "fire_charge";
+      log?.(`[portal] relight frame @${frame.pos.x},${frame.pos.y},${frame.pos.z} face=${frame.face}`);
+      await executeAction(
+        bot,
+        { type: "use_block", block: "obsidian", item: lighter, x: frame.pos.x, y: frame.pos.y, z: frame.pos.z, face: frame.face },
+        mcData
+      ).catch(() => ({}));
+      const en = await enterPortal(bot, mcData);
+      if (en.ok) return { ok: true, phase: "portal", message: "relit standing frame", milestone: "PORTAL" };
+      return { ok: true, phase: "portal", message: `relight: ${en.message}` };
+    }
+    // Water preservation: a recorded pour fill still standing comes home
+    // BEFORE the sheet close below walks the bot away from the cast — once
+    // it is >6m off the cell the dip tends to never come back, and the run
+    // reads "dry sheet" with both buckets empty.
+    if (
+      state?.lastWaterSourcePos &&
+      countItem(bot, "water_bucket") < 1 &&
+      bucketN() > 0
+    ) {
+      await reclaimPouredWater(bot, mcData, state, log).catch(() => {});
+    }
+    // Sheet on disk, no water bucket. Mine the solid-backed obsidian before
+    // any lava pour — the pour path walked into the skeleton at the rim.
+    const reclaimed = await reclaimPlacedObsidian(bot, mcData, state, log);
+    if (reclaimed) return reclaimed;
     // obsidian harvest needs a diamond pick — craft it from loose diamonds
     // before anything else, or the collect below spins forever on iron gear
     if (!hasAny(bot, ["diamond_pickaxe"]) && countItem(bot, "diamond") >= 3) {
-      await ensureCraft(bot, mcData, "diamond_pickaxe", 1);
+      if (countItem(bot, "stick") < 2) await ensureSticks(bot, mcData, 2).catch(() => {});
+      if (!toolCraftMissing(bot, "diamond_pickaxe")) await ensureCraft(bot, mcData, "diamond_pickaxe", 1).catch(() => {});
+    }
+    // Classic lake pour, shared with phaseDiamond. Underground, a diamond
+    // pick mines the sheet — do not divert into the lava mold.
+    if (moldBlockedUnderground(bot) && hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"])) {
+      // reclaim already returned: the solid-backed sheet is gone. Pour
+      // reports "dry sheet" and returns before the dip further down, so
+      // fill the empty bucket on this step or the bag stays at 4/10.
+      if (obsN() < 10 && countItem(bot, "water_bucket") < 1 && bucketN() > 0) {
+        // contact scoop first — a flooded column in reach is a closer fill
+        // than the 32m scan's shore-bound dip (the y=-40 swim-past)
+        if (await dipContactWater(bot, mcData, state, log)) {
+          if (state && typeof state === "object") state._surfaceErrand = null;
+        }
+        const feet = bot.entity?.position;
+        if (feet) {
+          const x0 = Math.floor(feet.x);
+          const y0 = Math.floor(feet.y);
+          const z0 = Math.floor(feet.z);
+          let lavaDx = 0;
+          let lavaDz = 0;
+          for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            let side = null;
+            try { side = bot.blockAt(new Vec3(x0 + dx, y0, z0 + dz)); } catch { side = null; }
+            if (side && /lava|magma|fire/.test(side.name || "")) {
+              lavaDx = dx;
+              lavaDz = dz;
+            }
+          }
+          // 95,-46,121 is an air cell with lava at x-1. Dig the opposite
+          // deepslate so the scoop path leaves the pocket instead of the lake.
+          if (lavaDx || lavaDz) {
+            for (const yy of [y0, y0 + 1]) {
+              let wall = null;
+              try { wall = bot.blockAt(new Vec3(x0 - lavaDx, yy, z0 - lavaDz)); } catch { wall = null; }
+              if (wall && wall.boundingBox === "block" && !/bedrock|obsidian|lava|water/.test(wall.name || "")) {
+                log?.(`[obsidian] leave lava pocket dig ${wall.name} @${wall.position.x},${wall.position.y},${wall.position.z}`);
+                await digInReach(bot, wall, 8000, state?.combat || null, 1).catch(() => null);
+              }
+            }
+          }
+        }
+        if (countItem(bot, "water_bucket") < 1) {
+          const dip = await executeAction(
+            bot,
+            { type: "use_block", block: "water", item: "bucket", maxDistance: 32 },
+            mcData
+          ).catch((err) => ({ ok: false, message: String(err?.stack || err?.message || err) }));
+          log?.(`[obsidian] dip ${dip?.ok ? "ok" : "fail"} ${dip?.message || ""}`);
+        }
+      }
+      const poured = await pourLavaLakeObsidian(bot, mcData, state, log, "portal");
+      // 95,-46,121: obs<10 with water_bucket=0 looped "dry sheet" at one
+      // spot for 4min. Count consecutive dry reads at ~one site — the
+      // escape refills off any source in 32 (poured water counts), takes
+      // the surface-water leg when there is none, or digs to fresh lava.
+      const dryRead = obsN() < 10 && (countItem(bot, "water_bucket") < 1 || /dry sheet/.test(String(poured?.message || "")));
+      if (state && typeof state === "object") {
+        const siteK = `${Math.floor(bot.entity?.position?.x ?? 0) >> 3},${Math.floor(bot.entity?.position?.z ?? 0) >> 3}`;
+        if (dryRead) {
+          if (state._drySheetSite !== siteK) {
+            state._drySheetSite = siteK;
+            state._drySheet = 0;
+          }
+          state._drySheet = (state._drySheet || 0) + 1;
+        } else {
+          state._drySheet = 0;
+          state._drySheetSite = null;
+        }
+      }
+      if (dryRead) {
+        const esc = await drySheetEscape(bot, mcData, state, log).catch(() => null);
+        if (esc) return esc;
+      }
+      if (poured?.message) return poured;
+    }
+    // A diamond-tier pick in the bag makes the pour/mine path below the fast
+    // route: a water bucket turns a lava pool into ten minable blocks. With
+    // none, the collect filters can never harvest obsidian at all, so cast
+    // the frame straight from the pool — castPortalLavaMold lands alongside
+    // this edit; resolve it defensively until it does (a let/const TDZ makes
+    // even typeof throw, so the probe itself needs the try).
+    // Underground skips the cast (null is not a success) but still falls
+    // through to the diamond<3 phaseDiamond hand-off.
+    let lavaMoldFn = null;
+    try {
+      lavaMoldFn = typeof castPortalLavaMold === "function" ? castPortalLavaMold : null;
+    } catch {
+      lavaMoldFn = null;
+    }
+    if (!hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"]) && lavaMoldFn) {
+      const mold = moldBlockedUnderground(bot)
+        ? null
+        : await lavaMoldFn(bot, mcData, state, log).catch((e) => ({ ok: false, message: e?.message || "mold error" }));
+      if (mold) {
+        const lit = mold.lit || mold.portal || (mold.name === "nether_portal" ? mold : null);
+        if (lit) {
+          const bp = lit.position || lit;
+          try {
+            portalSiteRecord(bp.floored ? bp.floored() : bp, bot);
+          } catch {
+            /* site record best-effort */
+          }
+          // same readiness gate as the reuse/build paths — a mold-lit frame
+          // does not exempt the kit check
+          const gated = await netherGate(bot, mcData, state, log);
+          if (gated) return gated;
+          const en = await enterPortal(bot, mcData).catch(() => ({ ok: false, message: "enter failed" }));
+          if (en.ok) return { ok: true, phase: "portal", message: "lava-mold portal lit", milestone: "PORTAL" };
+          return { ok: true, phase: "portal", message: `lava mold lit, enter failed: ${en.message || "?"}` };
+        }
+        // still casting / relocating — report so the harvest loop below
+        // doesn't also fire inside the same step
+        if (mold.ok || mold.message) {
+          return { ok: true, phase: "portal", message: `lava mold: ${mold.message || "casting"}` };
+        }
+      } else if (countItem(bot, "diamond") < 3) {
+        // declined for real (no lava anywhere, or pools too small to pay ten
+        // trips). Without an obsidian pick the pour path below can never
+        // harvest — it only spends the lava the mold needed — so the diamond
+        // run is the fallback: 3 in the bag crafts the pick above and the
+        // pour/collect route opens. Skip the delegation while the decline
+        // was gear-only — an empty hand with 3 ingots gets its bucket from
+        // the classic block below first, and the mold turns viable next tick.
+        const anyBucket = countItem(bot, (i) => /^(bucket|water_bucket|lava_bucket)$/.test(i.name));
+        if (anyBucket > 0 || countItem(bot, "iron_ingot") < 3) {
+          return await phaseDiamond(bot, mcData, state, log);
+        }
+      }
+      // mold unavailable or declined — the pour path below still seeks lava
+      // and stays bounded by the obsidian-fail relocate counter
     }
     // bucket method: water + lava
-    if (countItem(bot, "water_bucket") < 1 && countItem(bot, "bucket") < 1) {
+    if (countItem(bot, "water_bucket") < 1 && bucketN() < 1) {
       if (countItem(bot, "iron_ingot") >= 3) await ensureCraft(bot, mcData, "bucket", 1);
     }
     // an empty bucket is useless until filled — dip it in any water source
-    if (countItem(bot, "water_bucket") < 1 && countItem(bot, "bucket") > 0) {
+    if (countItem(bot, "water_bucket") < 1 && bucketN() > 0) {
       await executeAction(bot, { type: "use_block", block: "water", item: "bucket", maxDistance: 32 }, mcData).catch(() => ({}));
+    }
+    // the fast path: with an obsidian pick, mine whatever already formed
+    // nearby BEFORE the lava trek — a natural patch or a ruined portal's
+    // frame beats walking to a lake, and the no-lava branch below returns
+    // early so it never reaches the post-pour collect
+    if (hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"])) {
+      await executeAction(
+        bot,
+        { type: "collect", block: "obsidian", count: 10, maxDistance: 32, filter: (b) => b?.name === "obsidian" },
+        mcData
+      ).catch(() => ({}));
+      if (obsN() >= 10) {
+        return { ok: true, phase: "portal", message: "obsidian mined", milestone: "OBSIDIAN" };
+      }
     }
     // find lava lake
     const lava = bot.findBlock({ matching: (b) => b?.name === "lava", maxDistance: 48 });
     if (lava) {
-      await executeAction(
-        bot,
-        { type: "goto", x: lava.position.x, y: lava.position.y, z: lava.position.z, range: 3 },
-        mcData
-      );
+      // Pathing at the source's own y drops the bot into the lake (split4e,
+      // death at 139,-57,119). A lake more than 4 below is the pour/seek
+      // shaft's job — fall through to the standable pour instead of a dive.
+      const hereY = bot.entity?.position?.y ?? lava.position.y;
+      if (lava.position.y >= hereY - 4) {
+        await executeAction(
+          bot,
+          { type: "goto", x: lava.position.x, y: hereY, z: lava.position.z, range: 4, timeoutMs: 8000 },
+          mcData
+        ).catch(() => {});
+      }
     } else {
       // no lava in scan range: lava lakes live at the bottom of caves —
       // stair down toward them; already deep → sidestep so the next scan
       // covers fresh ground instead of spinning on the same empty scan
-      const me2 = bot.entity.position;
+      const me2 = bot.entity?.position;
+      if (!me2) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
       const y2 = Math.floor(me2.y);
+      // a remembered pool beats a blind shaft: the edge scan's 48m sweeps
+      // cover the whole trek and the record carries y, so an underground
+      // pool gets an underground target — no surface climb, no fresh dig.
+      // Three dead gotos evicts a stale/unreachable site (collapsed pool,
+      // underground site the surface pathfinder can't reach).
+      const lsite = state ? nearestSite(bot, state, "lava", 300) : null;
+      if (lsite && Math.hypot(lsite.x - me2.x, lsite.z - me2.z) > 20) {
+        const lkey = `${lsite.x},${lsite.z}`;
+        if (state._lavaTrekKey !== lkey) {
+          state._lavaTrekKey = lkey;
+          state._lavaTrekMiss = 0;
+        }
+        const trek = await executeAction(
+          bot,
+          { type: "goto", x: lsite.x, y: lsite.y, z: lsite.z, range: 4, timeoutMs: 30000 },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (trek?.ok) {
+          state._lavaTrekMiss = 0;
+          return { ok: true, phase: "portal", message: `seeking lava: to site ${lsite.x},${lsite.z}` };
+        }
+        state._lavaTrekMiss = (state._lavaTrekMiss || 0) + 1;
+        if (state._lavaTrekMiss >= 3) {
+          state._lavaTrekMiss = 0;
+          state._lavaTrekKey = null;
+          const li = (state.sites?.lava || []).indexOf(lsite);
+          if (li >= 0) state.sites.lava.splice(li, 1);
+        } else {
+          return { ok: true, phase: "portal", message: `seeking lava: site ${lsite.x},${lsite.z} unreachable (${state._lavaTrekMiss})` };
+        }
+      }
       if (y2 > -20) {
         if ((bot.food ?? 20) < 8) {
           if (y2 > 48) {
@@ -10179,7 +23750,7 @@ async function phasePortal(bot, mcData, state, log) {
             return { ok: true, phase: "portal", message: `eat before lava shaft food=${bot.food}` };
           }
           await shaftUp(bot, mcData, 48, log).catch(() => {});
-          return { ok: true, phase: "portal", message: `hungry, leaving lava shaft y=${Math.floor(bot.entity.position.y)}` };
+          return { ok: true, phase: "portal", message: `hungry, leaving lava shaft y=${Math.floor(bot.entity?.position?.y ?? y2)}` };
         }
         const shaft = await digStaircaseDown(bot, mcData, -20, 10).catch(() => null);
         if (shaft?.digs > 0) {
@@ -10194,14 +23765,17 @@ async function phasePortal(bot, mcData, state, log) {
       ).catch(() => ({}));
       return { ok: true, phase: "portal", message: `seeking lava y=${y2}` };
     }
-    // dig for obsidian if already formed
-    await executeAction(bot, { type: "collect", block: "obsidian", count: 10, maxDistance: 32 }, mcData);
+    // dig for obsidian if already formed — exact-name filter, or a ruined
+    // portal's crying_obsidian gets harvested as frame material it isn't
+    await executeAction(
+      bot,
+      { type: "collect", block: "obsidian", count: 10, maxDistance: 32, filter: (b) => b?.name === "obsidian" },
+      mcData
+    );
     // if still low: pour water onto a lava SOURCE and mine the result.
     // pouring on flowing lava makes cobblestone — only level-0 sources
-    // convert to obsidian, so filter on the level property
-    const isLavaSource = (b) =>
-      b?.name === "lava" &&
-      (b.stateProperties?.level === 0 || b.stateProperties?.level === "0" || b.metadata === 0);
+    // convert to obsidian, so filter on the level property (isLavaSource,
+    // shared with useWorldBlock's scoop check, lives in actions.js)
     // a pourable source sits at a lake SURFACE: open air above it and at
     // least one lava neighbor — buried single-block pockets can't take a
     // pour and always report "no rim cell"
@@ -10216,89 +23790,119 @@ async function phasePortal(bot, mcData, state, log) {
       }
       return false;
     };
-    if (countItem(bot, "obsidian") < 10 && (countItem(bot, "water_bucket") > 0 || countItem(bot, "bucket") > 0)) {
+    if (obsN() < 10 && (countItem(bot, "water_bucket") > 0 || bucketN() > 0)) {
       // refill FIRST: a spent cast leaves an empty bucket, and gating the
       // dip on water_bucket>0 made this dead code — the bot stranded with
       // two empty buckets next to a pool
-      if (countItem(bot, "water_bucket") < 1 && countItem(bot, "bucket") > 0) {
+      if (countItem(bot, "water_bucket") < 1 && bucketN() > 0) {
         await executeAction(bot, { type: "use_block", block: "water", item: "bucket", maxDistance: 24 }, mcData).catch(() => ({}));
       }
-      // aim-pour: the pour cell only has to be OPEN and adjacent to a lava
-      // source — standing there isn't required. Water deposited in the cell
-      // contacts the source on the next tick and converts it to obsidian.
-      // Directly-above cells convert instantly; side cells sheet across.
       const anyLava = bot.findBlocks({
         matching: (b) => b && b.name === "lava",
         maxDistance: 32,
         count: 24,
       });
-      // pour target = the HIGHEST open cell adjacent to any lava — water
-      // dropped there falls through the flow column and hits the source at
-      // its head, converting it. Only level-0 sources convert, but aiming
-      // at the column's top is the best bet when source metadata is moot
-      const me0 = bot.entity.position.floored();
+      // pour target = an open cell next to lava, and the water is placed by
+      // CLICKING the lava face toward that cell (use_block) — never a held-
+      // item aim into air: a use_item ray overshoots the open cell and the
+      // bucket lands a block off-target on some wall. Cells touching a
+      // level-0 source rank first (only sources convert); a bare flowing
+      // column is the fallback since sheeting water can reach a buried head.
+      const FACE_NAME = { "0,1,0": "top", "1,0,0": "east", "-1,0,0": "west", "0,0,1": "south", "0,0,-1": "north" };
       const OPEN = /^(air|cave_air|void_air)$/;
-      const pourCandidates = [];
-      for (const pos of anyLava) {
+      // position went null mid-pour-prep (reconnect/world-save) — the sort
+      // below distanceTo's it
+      const me0 = bot.entity?.position?.floored();
+      if (!me0) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
+      const srcLava = anyLava.filter((p) => isLavaSource(bot.blockAt(p)));
+      const pours = [];
+      for (const pos of srcLava.length ? srcLava : anyLava) {
         for (const o of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
           const cell = pos.offset(o[0], o[1], o[2]);
           const bl = bot.blockAt(cell);
-          if (bl && OPEN.test(bl.name)) pourCandidates.push(cell);
+          if (bl && OPEN.test(bl.name)) pours.push({ cell, lava: pos, face: FACE_NAME[o.join(",")] });
         }
       }
-      pourCandidates.sort((a, b) => b.y - a.y || a.distanceTo(me0) - b.distanceTo(me0));
-      const lava2 = anyLava.length ? bot.blockAt(anyLava[0]) : null;
-      const pourCell = pourCandidates[0];
-      // when the pour cell sits directly on top of a lava block, aim at the
-      // LAVA — the ray stops on its top face and the water lands in the open
-      // cell above it. Aiming at bare air lets the ray fly past to a wall
-      // face and the bucket lands one block off-target
-      const lavaUnder = pourCell && anyLava.find((p) => p.equals(pourCell.offset(0, -1, 0)));
-      const aimTarget = lavaUnder || pourCell;
-      if (lava2 && countItem(bot, "water_bucket") > 0) {
-        if (pourCell) {
-          await executeAction(
-            bot,
-            { type: "goto", x: pourCell.x, y: pourCell.y, z: pourCell.z, range: 3, timeoutMs: 20000 },
-            mcData
-          ).catch(() => ({}));
-          const me = bot.entity.position.floored();
-          if (me.distanceTo(pourCell) <= 5) {
-            await executeAction(
-              bot,
-              {
-                type: "use_item",
-                item: "water_bucket",
-                x: aimTarget.x + 0.5,
-                y: aimTarget.y + (lavaUnder ? 0.99 : 0.5),
-                z: aimTarget.z + 0.5,
-              },
-              mcData
-            ).catch(() => ({}));
-            log?.(`[pour] aim@${pourCell} lava=${lava2.position} wb=${countItem(bot, "water_bucket")}`);
-          } else {
-            log?.(`[pour] unreachable cell@${pourCell} me=${me.x},${me.y},${me.z} lava=${lava2.position}`);
-          }
-        } else {
+      // 20:56 run: the top-face pick stood the bot IN the air cell over a
+      // mid-lake source — pathfinder walked it across the pool and it
+      // "tried to swim in lava" 5s later, 3 diamonds aboard. A pour cell is
+      // only usable when a neighbour holds an open body cell on a solid
+      // non-lava floor — shore-edge footing for the click.
+      const standable = (cell) => {
+        for (const o of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+          const n = cell.offset(o[0], o[1], o[2]);
+          const body = bot.blockAt(n);
+          const floor = bot.blockAt(n.offset(0, -1, 0));
+          if (
+            body && OPEN.test(body.name) &&
+            floor && floor.boundingBox === "block" &&
+            floor.name !== "lava" && !isLavaSource(floor)
+          ) return true;
+        }
+        return false;
+      };
+      // directly-above pours drop water straight onto the source — those
+      // win; then the highest cell (sheets down the column), then nearest.
+      // Unstandable cells sort last whatever their face — a click you can't
+      // reach alive is not a pour.
+      pours.sort(
+        (a, b) =>
+          Number(standable(b.cell)) - Number(standable(a.cell)) ||
+          Number(b.face === "top") - Number(a.face === "top") ||
+          b.cell.y - a.cell.y ||
+          a.cell.distanceTo(me0) - b.cell.distanceTo(me0)
+      );
+      const pour = pours.find((p) => standable(p.cell)) || null;
+      if (pour && countItem(bot, "water_bucket") > 0) {
+        // stand at pour-cell height first — a click made from under the
+        // lava catches a bottom/side face and the water lands under the
+        // flow instead of on it. range 3 keeps the body off the cell itself.
+        await executeAction(
+          bot,
+          { type: "goto", x: pour.cell.x, y: pour.cell.y, z: pour.cell.z, range: 3, timeoutMs: 20000 },
+          mcData
+        ).catch(() => ({}));
+        // the walk must never end in the lake — abort the pour, not the run
+        if (bot.entity?.isInLava || (bot.entity?.position && pour.lava.distanceTo(bot.entity.position) < 1.8)) {
+          return { ok: false, phase: "portal", message: "pour approach touched lava" };
+        }
+        // buckets have no useOn — the lava-face click was dropped server-
+        // side every time ("bucket not emptied"). The use_item pour is
+        // raycast-verified into the open cell; the water sheets onto the
+        // source from there.
+        const rp = await moldRayPour(bot, pour.cell, "water_bucket").catch((e) => ({ ok: false, why: e?.message }));
+        await sleep(600);
+        const formed = bot.blockAt(pour.lava)?.name;
+        log?.(`[pour] ${pour.face} cell@${pour.cell.x},${pour.cell.y},${pour.cell.z} lava@${pour.lava.x},${pour.lava.y},${pour.lava.z} ${rp.ok ? "cast" : rp.why} now=${formed} wb=${countItem(bot, "water_bucket")}`);
+      } else if (!pour && anyLava.length) {
+        const lava2 = bot.blockAt(anyLava[0]);
+        // blockAt can come back null (chunk unload / cell already changed)
+        if (lava2) {
           const nbr = (o) => bot.blockAt(lava2.position.offset(o[0], o[1], o[2]))?.name;
           const sig = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]]
             .map((o, i) => `${i}=${nbr(o)}`).join(" ");
           log?.(`[pour] sealed @${lava2.position} me=${me0.x},${me0.y},${me0.z} nb=[${sig}]`);
         }
       }
-      await executeAction(bot, { type: "collect", block: "obsidian", count: 10, maxDistance: 16 }, mcData);
+      await executeAction(
+        bot,
+        { type: "collect", block: "obsidian", count: 10, maxDistance: 16, filter: (b) => b?.name === "obsidian" },
+        mcData
+      );
       // refill: the pour drains the bucket — re-dip in the spill or any
       // nearby water so the next cast works too
-      if (countItem(bot, "water_bucket") < 1 && countItem(bot, "bucket") > 0) {
+      if (countItem(bot, "water_bucket") < 1 && bucketN() > 0) {
         await executeAction(bot, { type: "use_block", block: "water", item: "bucket", maxDistance: 16 }, mcData).catch(() => ({}));
       }
     }
     // no source lava in scan range → keep drilling: real lava lakes (full of
     // level-0 sources) sit at the bottom of caves, ~y<=14. Sideways cave
     // wander only finds more flowing lava that can't be converted
-    if (countItem(bot, "obsidian") < 10) {
+    if (obsN() < 10) {
       const hasSource = !!bot.findBlock({ matching: isPourableSource, maxDistance: 32 });
-      const yLake = Math.floor(bot.entity.position.y);
+      const meLake = bot.entity?.position;
+      if (!meLake) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
+      const yLake = Math.floor(meLake.y);
       if (!hasSource && yLake > -52) {
         if ((bot.food ?? 20) < 8) {
           if (yLake > 48) {
@@ -10306,7 +23910,7 @@ async function phasePortal(bot, mcData, state, log) {
             return { ok: true, phase: "portal", message: `eat before lake shaft food=${bot.food}` };
           }
           await shaftUp(bot, mcData, 48, log).catch(() => {});
-          return { ok: true, phase: "portal", message: `hungry, leaving lake shaft y=${Math.floor(bot.entity.position.y)}` };
+          return { ok: true, phase: "portal", message: `hungry, leaving lake shaft y=${Math.floor(bot.entity?.position?.y ?? yLake)}` };
         }
         const shaft = await digStaircaseDown(bot, mcData, -55, 10).catch(() => null);
         if (shaft?.digs > 0) {
@@ -10318,7 +23922,7 @@ async function phasePortal(bot, mcData, state, log) {
       // the bot passed earlier stays reachable instead of relying on a
       // lucky random relocate.
       const lavaSite = state ? nearestSite(bot, state, "lava", 300) : null;
-      if (lavaSite && Math.hypot(lavaSite.x - bot.entity.position.x, lavaSite.z - bot.entity.position.z) > 20) {
+      if (lavaSite && Math.hypot(lavaSite.x - meLake.x, lavaSite.z - meLake.z) > 20) {
         await executeAction(
           bot,
           { type: "goto", x: lavaSite.x, y: lavaSite.y, z: lavaSite.z, range: 4, timeoutMs: 30000 },
@@ -10326,13 +23930,27 @@ async function phasePortal(bot, mcData, state, log) {
         ).catch(() => ({}));
         return { ok: true, phase: "portal", message: `obsidian: to lava site ${lavaSite.x},${lavaSite.z}` };
       }
+      // a remembered ruined portal is the other legit obsidian source: the
+      // frame is free-standing obsidian and the odd chest carries a
+      // lighter. Only a diamond pick harvests it, so without one the trek
+      // buys nothing — edgeScan marks these sites by crying_obsidian
+      const ruinSite = hasAny(bot, ["diamond_pickaxe"]) && state ? nearestSite(bot, state, "portal", 300) : null;
+      if (ruinSite && Math.hypot(ruinSite.x - meLake.x, ruinSite.z - meLake.z) > 20) {
+        await executeAction(
+          bot,
+          { type: "goto", x: ruinSite.x, y: ruinSite.y, z: ruinSite.z, range: 6, timeoutMs: 30000 },
+          mcData
+        ).catch(() => ({}));
+        return { ok: true, phase: "portal", message: `obsidian: to ruined portal ${ruinSite.x},${ruinSite.z}` };
+      }
       // bail-out: collect/pour spins at ~1Hz when the lava in range can't be
       // converted (all flowing, unreachable, or dry after a cast). Track
       // failures and re-wander so the scan covers fresh terrain
       globalThis.__portalObsidianFails = (globalThis.__portalObsidianFails || 0) + 1;
       if (globalThis.__portalObsidianFails >= 6) {
         globalThis.__portalObsidianFails = 0;
-        const me3 = bot.entity.position;
+        const me3 = bot.entity?.position;
+        if (!me3) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
         const a = Math.random() * Math.PI * 2;
         await executeAction(
           bot,
@@ -10344,79 +23962,2020 @@ async function phasePortal(bot, mcData, state, log) {
     } else {
       globalThis.__portalObsidianFails = 0;
     }
-    return { ok: true, phase: "portal", message: "obsidian", milestone: "OBSIDIAN" };
+    const heldObs = obsN();
+    if (heldObs >= 10) {
+      return { ok: true, phase: "portal", message: "obsidian", milestone: "OBSIDIAN" };
+    }
+    let formed = null;
+    try {
+      formed = bot.findBlock?.({ matching: (b) => b?.name === "obsidian", maxDistance: 16 });
+    } catch {
+      formed = null;
+    }
+    if (heldObs > 0 || formed) {
+      return { ok: true, phase: "portal", message: heldObs > 0 ? `obsidian mined ${heldObs}/10` : "obsidian poured" };
+    }
+    return { ok: false, phase: "portal", message: "obsidian: seeking lava" };
   }
-  const litPortal = await buildAndLightPortal(bot, mcData);
+  const litPortal = await buildAndLightPortal(bot, mcData, log);
   if (!litPortal) {
+    // same anti-spin as the obsidian loop: the builder already rotates the
+    // wall site each call; after several dead calls, walk so the next site
+    // is genuinely different ground rather than the same hillside
+    globalThis.__portalBuildFails = (globalThis.__portalBuildFails || 0) + 1;
+    if (globalThis.__portalBuildFails >= 4) {
+      globalThis.__portalBuildFails = 0;
+      const me4 = bot.entity?.position;
+      if (!me4) return { ok: false, phase: "portal", message: "position unavailable (reconnect)" };
+      const a = Math.random() * Math.PI * 2;
+      await executeAction(
+        bot,
+        { type: "goto", x: me4.x + Math.cos(a) * 16, y: me4.y, z: me4.z + Math.sin(a) * 16, range: 1, timeoutMs: 10000 },
+        mcData
+      ).catch(() => ({}));
+      return { ok: true, phase: "portal", message: "portal: relocating build site" };
+    }
     return { ok: true, phase: "portal", message: "portal: frame built, still unlit" };
   }
+  globalThis.__portalBuildFails = 0;
   portalSiteRecord(litPortal.position.floored(), bot);
-  // enter portal
-  await executeAction(bot, { type: "goto", x: litPortal.position.x, y: litPortal.position.y, z: litPortal.position.z, range: 1 }, mcData);
-  await sleep(4000);
-  return { ok: true, phase: "portal", message: "portal build/enter", milestone: "PORTAL" };
+  // A pick plus a lighter is the entry. The armor gate walked this kit
+  // away from a finished frame (gold armor is crafted after the cross).
+  const canEnterBuilt = hasAny(bot, ["flint_and_steel", "fire_charge"]) && hasAny(bot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]);
+  if (!canEnterBuilt) {
+    const gated = await netherGate(bot, mcData, state, log);
+    if (gated) return gated;
+  }
+  const en = await enterPortal(bot, mcData);
+  return { ok: true, phase: "portal", message: `portal build/enter: ${en.message}`, milestone: "PORTAL" };
+}
+
+// ==== Lava-mold portal casting ====
+// An iron-age bot can never harvest obsidian — canHarvest vetoes the dig, so
+// the pour+collect path spins forever. The speedrunner's answer: don't mine
+// the frame, CAST it. The bucket ferries one lava source at a time from the
+// pool into each ring cell; a water pour on the poured cell's face lets water
+// run in and turn the source to obsidian in place. Water rides the same
+// single bucket: while it carries lava the water parks as a source on a flat
+// cell beside the frame (m.wet — dipped straight back for the cap), and every
+// cap source is scooped back so one fill covers the whole frame. Cells are
+// cast bottom-up so each pour always has a solid face under it (terrain for
+// the bottom row, fresh obsidian above). Corners are junk scaffold — the game
+// never checks them — and two temp floors inside the doorway give the lintel
+// cells a floor to pour onto (dug back out in the finish pass).
+const MOLD_AIR = /^(air|cave_air|void_air)$/;
+const MOLD_FLUID = /^(water|lava)$/;
+const MOLD_UNBREAKABLE =
+  /^(bedrock|barrier|end_portal|end_portal_frame|end_gateway|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|light_block|moving_piston|trial_spawner|vault|respawn_anchor)$/;
+// hand-diggable even without a tool — a ring cell buried in these still casts
+const MOLD_SOFT =
+  /^(dirt|grass_block|coarse_dirt|rooted_dirt|sand|red_sand|gravel|clay|mud|packed_mud|soul_sand|soul_soil|snow_block|farmland|mycelium|podzol|moss_block|pale_moss_block|dirt_path)$/;
+// pour/place ref candidates: [offset from target to ref, face name pointing
+// ref -> target]. Below-first: every cast cell leans on a solid floor by
+// construction, so the top face of the cell under it is the reliable click.
+const MOLD_FACES = [
+  [[0, -1, 0], "top"],
+  [[-1, 0, 0], "east"],
+  [[1, 0, 0], "west"],
+  [[0, 0, -1], "south"],
+  [[0, 0, 1], "north"],
+  [[0, 1, 0], "bottom"],
+];
+const MOLD_FACE_FOR = { "0,1,0": "top", "0,-1,0": "bottom", "1,0,0": "east", "-1,0,0": "west", "0,0,1": "south", "0,0,-1": "north" };
+
+const moldLevel = (b) => {
+  const p = b?.stateProperties || b?.getProperties?.() || {};
+  const n = Number(p.level);
+  return Number.isFinite(n) ? n : null;
+};
+const moldIsWaterSource = (b) => b?.name === "water" && moldLevel(b) === 0;
+// EXACT name match always — the string form of countItem substring-matches,
+// so countItem(bot, "bucket") would count water_bucket/lava_bucket too and a
+// filled variant reads as scoop material. The three bucket kinds must stay
+// distinct everywhere below: "bucket" = the only dipper, "water_bucket" and
+// "lava_bucket" = the two pour roles of the cast.
+const moldBucket = (bot, name) => countItem(bot, (i) => i.name === name);
+
+// prismarine-world RaycastIterator BlockFace order → face normal (points out
+// of the hit block back toward the eye; the poured fluid lands at
+// hit + normal)
+const RAY_FACE_NORMAL = [
+  new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1),
+  new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0),
+];
+
+// Pour a held filled bucket so the fluid lands in `target`. Paper drops
+// UseItemOn packets for buckets entirely (BucketItem has no useOn — the
+// observed "bucket not emptied"), so the only working pour is the vanilla
+// use_item packet: activateItem() while the view ray exits `target` through
+// a solid face — the server's own raycast then empties the bucket into the
+// cell the hit face points at. Each candidate aim point is verified by a
+// LOCAL raycast first; the bucket fires only when the predicted pour cell
+// is exactly `target`, so a miss never wastes the fill.
+// Returns { ok, why } — ok means the bucket actually emptied with a
+// verified aim; the caller still re-checks the world cell it cares about.
+export async function moldRayPour(bot, target, held) {
+  const lb = bot.inventory.items().find((i) => i.name === held);
+  if (!lb) return { ok: false, why: `no ${held}` };
+  const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0);
+  // aim candidates: the cell centre plus a point inside the cell hugging
+  // each shared face — a ray through one exits `target` via that face
+  const cands = [target.offset(0.5, 0.5, 0.5)];
+  for (const [off] of MOLD_FACES) {
+    cands.push(target.offset(0.5 + off[0] * 0.44, 0.5 + off[1] * 0.44, 0.5 + off[2] * 0.44));
+  }
+  const raycast = bot.world?.raycast?.bind(bot.world);
+  let aim = null;
+  const seen = [];
+  for (const p of cands) {
+    if (!raycast) { aim = target.offset(0.5, 0.06, 0.5); break; }
+    // prismarine-world's raycast is synchronous in this build (mineflayer
+    // calls it bare in canSeeBlock) — await still covers async impls, but a
+    // .catch() on the call crashes on a null sync return
+    let h = null;
+    try {
+      h = await raycast(eye, p.minus(eye).normalize(), 4.45);
+    } catch {
+      h = null;
+    }
+    if (!h || !h.position) continue;
+    const dest = h.position.plus(RAY_FACE_NORMAL[h.face] || new Vec3(0, 0, 0));
+    if (dest.equals(target)) { aim = p; break; }
+    if (seen.length < 3) seen.push(`${h.name}@${h.position.x},${h.position.y},${h.position.z}f${h.face}`);
+  }
+  if (!aim) return { ok: false, why: `no ray into cell${seen.length ? ` [${seen.join(";").slice(0, 60)}]` : ""}` };
+  await pt(bot.equip(lb, "hand"), 6000, "ray pour equip").catch(() => {});
+  await bot.lookAt(aim, true).catch(() => {});
+  bot.activateItem();
+  await sleep(450);
+  bot.deactivateItem?.();
+  if (moldBucket(bot, held) > 0) return { ok: false, why: "ray-pour held" };
+  return { ok: true };
+}
+
+// Dip a fluid source into an empty bucket. pos pins the cell (the parked
+// water, the cap source); without it use_block walks to the nearest source.
+async function moldScoop(bot, mcData, fluid, pos = null, log = null) {
+  const a = { type: "use_block", block: fluid, item: "bucket", maxDistance: fluid === "lava" ? 24 : 32 };
+  if (pos) {
+    a.x = pos.x;
+    a.y = pos.y;
+    a.z = pos.z;
+  }
+  const r = await executeAction(bot, a, mcData).catch((e) => ({ ok: false, message: e?.message || String(e) }));
+  if (!r.ok && fluid === "lava" && log) log(`[scoop] ${r.message || "miss"}`);
+  return r.ok || moldBucket(bot, `${fluid}_bucket`) > 0;
+}
+
+// A flat cell beside the frame where parked water can't hurt anything —
+// outside the wall plane, on solid ground, in the bot's work lane.
+function moldParkCell(bot, m) {
+  const f = m.front || 1;
+  const cand = [
+    [m.ox - 1, m.oy, m.oz + f * 2],
+    [m.ox + 4, m.oy, m.oz + f * 2],
+    [m.ox + 1, m.oy, m.oz + f * 2],
+    [m.ox + 2, m.oy, m.oz + f * 2],
+    [m.ox + 1, m.oy, m.oz + f * 3],
+  ];
+  for (const [x, y, z] of cand) {
+    const p = new Vec3(x, y, z);
+    const at = bot.blockAt(p);
+    const below = bot.blockAt(p.offset(0, -1, 0));
+    if (at && (MOLD_AIR.test(at.name) || at.name === "water") && below && !MOLD_AIR.test(below.name) && below.name !== "water") {
+      return p;
+    }
+  }
+  return null;
+}
+
+// Free one bucket for a scoop. Held water is poured at the park cell (a
+// recorded source, not spilled); held lava dumps in the same cell where the
+// next parked water smothers it into stray obsidian cleanup.
+async function moldEmptyBucket(bot, mcData, m, log) {
+  if (moldBucket(bot, "bucket") > 0) return true;
+  for (const held of ["water_bucket", "lava_bucket"]) {
+    if (moldBucket(bot, held) < 1) continue;
+    // held water re-parks in the staged pit when it's open — boxed in, the
+    // fill always lands back as a source where a flat cell may not exist
+    const pit = held === "water_bucket" && m.pit ? new Vec3(m.pit.x, m.pit.y, m.pit.z) : null;
+    const park = pit && MOLD_AIR.test(bot.blockAt(pit)?.name || "?") ? pit : moldParkCell(bot, m);
+    if (!park) return false;
+    // buckets have no useOn — a block click is dropped server-side; the
+    // raycast-guided use_item pour lands the fill inside the park cell
+    await moldRayPour(bot, park, held).catch(() => ({ ok: false }));
+    await sleep(250);
+    if (held === "water_bucket" && moldIsWaterSource(bot.blockAt(park))) {
+      if (!m.wet.some((w) => w.x === park.x && w.y === park.y && w.z === park.z)) {
+        m.wet.push({ x: park.x, y: park.y, z: park.z });
+      }
+    }
+    if (moldBucket(bot, "bucket") > 0) return true;
+  }
+  return moldBucket(bot, "bucket") > 0;
+}
+
+// Deep sites have no scoopable water at all, so a carried fill is the whole
+// supply — and parking it on open ground lets the pour creep into the lava
+// it just crossed. Dig a 1-block hole in solid floor 2-3m off the wall
+// plane and pour the fill in: boxed on every side it can only sit as a
+// source, never spread toward the cast cells or the pool. The pit is
+// recorded in m.wet so the next ensure dips it straight back, and in m.pit
+// so moldEmptyBucket re-parks there for the rest of the cast. Skipped when
+// a live staged or natural source already covers the 32m scoop.
+async function moldStageWaterPit(bot, mcData, m, log) {
+  if (m.pit || moldBucket(bot, "water_bucket") < 1) return false;
+  for (const w of m.wet) {
+    if (moldIsWaterSource(bot.blockAt(new Vec3(w.x, w.y, w.z)))) return false;
+  }
+  try {
+    const hits = bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 32, count: 1 }) || [];
+    if (hits.length) return false;
+  } catch {
+    /* no finder — stage anyway */
+  }
+  const f = m.front || 1;
+  const feet = bot.entity?.position?.floored();
+  const cand = [
+    [m.ox - 2, m.oz + f * 2],
+    [m.ox + 5, m.oz + f * 2],
+    [m.ox - 2, m.oz + f * 3],
+    [m.ox + 5, m.oz + f * 3],
+    [m.ox - 1, m.oz + f * 3],
+    [m.ox + 4, m.oz + f * 3],
+    [m.ox + 1, m.oz + f * 3],
+    [m.ox + 2, m.oz + f * 3],
+  ];
+  for (const [x, z] of cand) {
+    for (let y = m.oy - 1; y >= m.oy - 3; y--) {
+      if (feet && feet.x === x && feet.z === z && y < feet.y) continue; // not the bot's own floor
+      const P = new Vec3(x, y, z);
+      const hole = bot.blockAt(P);
+      const floor = bot.blockAt(P.offset(0, -1, 0));
+      const over = bot.blockAt(P.offset(0, 1, 0));
+      // over must stay open so the pit's floor face is clickable
+      if (!hole || !floor || !over || !MOLD_AIR.test(over.name)) continue;
+      if (floor.boundingBox !== "block" || MOLD_FLUID.test(floor.name) || MOLD_UNBREAKABLE.test(floor.name)) continue;
+      // boxed neighbours only — the pour must not be able to run anywhere
+      let boxed = true;
+      for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nb = bot.blockAt(P.offset(nx, 0, nz));
+        if (!nb || nb.boundingBox !== "block" || MOLD_FLUID.test(nb.name)) {
+          boxed = false;
+          break;
+        }
+      }
+      if (!boxed) continue;
+      if (!MOLD_AIR.test(hole.name)) {
+        if (hole.boundingBox !== "block" || MOLD_FLUID.test(hole.name) || MOLD_UNBREAKABLE.test(hole.name)) continue;
+        if (!(await moldDig(bot, mcData, P))) continue;
+      }
+      // use_item pour — a block click on a bucket is dropped server-side
+      await moldRayPour(bot, P, "water_bucket").catch(() => ({ ok: false }));
+      await sleep(400);
+      if (moldIsWaterSource(bot.blockAt(P))) {
+        m.wet.push({ x: P.x, y: P.y, z: P.z });
+        m.pit = { x: P.x, y: P.y, z: P.z };
+        log?.(`[mold] water staged in floor pit ${P.x},${P.y},${P.z}`);
+        return true;
+      }
+      if (moldBucket(bot, "water_bucket") < 1) return false; // the fill went down a crack
+    }
+  }
+  return false;
+}
+
+async function moldEnsureWater(bot, mcData, m, log) {
+  if (moldBucket(bot, "water_bucket") > 0) {
+    // a carried fill with no source in scoop range is the site's whole water
+    // supply — bank it in a floor pit first so every later dip and re-park
+    // has a boxed cell to come back to (moldStageWaterPit). The pour+re-dip
+    // still runs under the two-bucket fast path: the staged pit stays the
+    // validated park for the rest of the cast, and it's the only stop the
+    // fill makes — the dry twin runs the lava leg so the held bucket never
+    // has to park again for it.
+    if (!m.pit && (m.pitMiss || 0) < 3 && !(await moldStageWaterPit(bot, mcData, m, log).catch(() => false))) {
+      m.pitMiss = (m.pitMiss || 0) + 1;
+    }
+    if (moldBucket(bot, "water_bucket") > 0) return true;
+  }
+  if (!(await moldEmptyBucket(bot, mcData, m))) return false;
+  // the parked source is closest; any recorded cap spill works too
+  for (let i = m.wet.length - 1; i >= 0; i--) {
+    const p = new Vec3(m.wet[i].x, m.wet[i].y, m.wet[i].z);
+    if (!moldIsWaterSource(bot.blockAt(p))) {
+      m.wet.splice(i, 1);
+      continue;
+    }
+    if (await moldScoop(bot, mcData, "water", p)) {
+      m.wet.splice(i, 1);
+      return true;
+    }
+  }
+  return moldScoop(bot, mcData, "water");
+}
+
+async function moldEnsureLava(bot, mcData, m, log) {
+  if (moldBucket(bot, "lava_bucket") > 0) return true;
+  // Two-bucket fast path: a dry twin aboard means the lava dip goes straight
+  // to it — moldEmptyBucket's first check (bucket>0) is the short-circuit, so
+  // a held water fill is never parked just to free a scoop. Only the
+  // one-bucket shuttle parks water for the lava leg.
+  if (!(await moldEmptyBucket(bot, mcData, m))) return false;
+  return moldScoop(bot, mcData, "lava", null, log);
+}
+
+// Put a junk cube at pos. The stock "place" action refuses a fluid target,
+// so a wet cell falls back to a raw placeBlock — the server replaces the
+// fluid with the cube (that is also how a stray flow gets silenced).
+async function moldSolidAt(bot, mcData, pos, log, deadline = Infinity) {
+  const cur = bot.blockAt(pos);
+  if (cur && !MOLD_AIR.test(cur.name) && !MOLD_FLUID.test(cur.name) && cur.boundingBox === "block") return true;
+  const item = portalScaffoldName(inventoryItems(bot), bot.registry?.blocksByName || mcData?.blocksByName || {});
+  if (!item) return false;
+  for (const [off, face] of MOLD_FACES) {
+    // a caller's wall clock (the air pocket's 20s cap) ends the face scan —
+    // six faces of place+equip+place can hold minutes otherwise
+    if (Date.now() > deadline) return false;
+    const ref = bot.blockAt(pos.offset(off[0], off[1], off[2]));
+    if (!ref || !ref.position || ref.boundingBox !== "block" || MOLD_FLUID.test(ref.name)) continue;
+    await executeAction(bot, { type: "place", item, x: pos.x, y: pos.y, z: pos.z, face }, mcData).catch(() => ({}));
+    let now = bot.blockAt(pos)?.name;
+    if (now && !MOLD_AIR.test(now) && !MOLD_FLUID.test(now)) return true;
+    try {
+      const it = bot.inventory.items().find((i) => i.name === item) || bot.inventory.items().find((i) => i.name.includes(item));
+      if (!it) return false;
+      await pt(bot.equip(it, "hand"), 6000, "equip");
+      await sleep(120);
+      if (Date.now() > deadline) return false; // don't start a place past the wall
+      // ref sits at pos+off, so the face vector pointing ref -> pos is -off
+      await pt(bot.placeBlock(ref, new Vec3(-off[0], -off[1], -off[2])), 6000, "mold place");
+      await sleep(200);
+      now = bot.blockAt(pos)?.name;
+      if (now && !MOLD_AIR.test(now) && !MOLD_FLUID.test(now)) return true;
+    } catch {
+      /* next ref face */
+    }
+  }
+  return false;
+}
+
+async function moldDig(bot, mcData, pos) {
+  const b = bot.blockAt(pos);
+  if (!b || MOLD_AIR.test(b.name)) return true;
+  await executeAction(bot, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 15000 }, mcData).catch(() => ({ ok: false }));
+  const n = bot.blockAt(pos)?.name;
+  return !n || MOLD_AIR.test(n);
+}
+
+// Cap the lava standing in cell C: empty a water bucket into an open neighbor
+// cell so the flow runs into the source — above first (straight down is the
+// surest conversion), then the out-of-frame flanks so the standing water
+// never wets a cell still waiting to be cast. The cap source gets scooped
+// back on the spot; it is next cell's water.
+async function moldCap(bot, mcData, m, C, log) {
+  if (!(await moldEnsureWater(bot, mcData, m, log))) return "nowater";
+  const f = m.front || 1;
+  const dests = [
+    C.offset(0, 1, 0),
+    C.offset(0, 0, f),
+    C.offset(0, 0, -f),
+    C.offset(-1, 0, 0),
+    C.offset(1, 0, 0),
+  ];
+  for (const D of dests) {
+    const db = bot.blockAt(D);
+    if (!db || (!MOLD_AIR.test(db.name) && db.name !== "water")) continue;
+    // use_item pour aimed INTO the cap cell — a block click on a water
+    // bucket is dropped server-side, so the cap only lands through the ray
+    await moldRayPour(bot, D, "water_bucket").catch(() => ({ ok: false }));
+    await sleep(450);
+    if (bot.blockAt(C)?.name === "obsidian") {
+      // take the cap source straight back — one fill serves the whole frame
+      if (moldIsWaterSource(bot.blockAt(D))) {
+        if (await moldScoop(bot, mcData, "water", D)) return "done";
+        if (!m.wet.some((w) => w.x === D.x && w.y === D.y && w.z === D.z)) m.wet.push({ x: D.x, y: D.y, z: D.z });
+        return "done";
+      }
+      return "done";
+    }
+  }
+  return bot.blockAt(C)?.name === "obsidian" ? "done" : "retry";
+}
+
+// One ring cell: clean the cavity, shuttle a lava source into it, cap it to
+// obsidian. Returns "cont" (cell done — next step), or a progress message.
+async function moldCastStep(bot, mcData, m, step, log) {
+  const C = new Vec3(m.ox + step.x, m.oy + step.y, m.oz);
+  const nm = () => bot.blockAt(C)?.name;
+  if (nm() === "obsidian") {
+    m.i += 1;
+    m.tries = 0;
+    return "cont";
+  }
+  // clean: an open cell or a lava source casts; solids dig out; a water source
+  // dips back into the bucket; flowing fluid takes a displacing cube then digs
+  for (let t = 0; t < 3; t++) {
+    const b = bot.blockAt(C);
+    if (!b || MOLD_AIR.test(b.name)) break;
+    if (b.name === "lava") {
+      if (isLavaSource(b)) break; // pool-given source — free cast, skip the bucket
+      await moldSolidAt(bot, mcData, C, log); // silence the flow, then dig it
+      await moldDig(bot, mcData, C);
+      continue;
+    }
+    if (b.name === "water") {
+      if (moldIsWaterSource(b)) await moldScoop(bot, mcData, "water", C);
+      else {
+        await moldSolidAt(bot, mcData, C, log);
+        await moldDig(bot, mcData, C);
+      }
+      continue;
+    }
+    if (!(await moldDig(bot, mcData, C))) break;
+  }
+  const b2 = bot.blockAt(C);
+  const open = !b2 || MOLD_AIR.test(b2.name);
+  const given = b2 && b2.name === "lava" && isLavaSource(b2);
+  const wet = b2 && b2.name === "water";
+  if (!open && !given && !wet) {
+    m.tries += 1;
+    return `${step.x},${step.y} held by ${b2?.name || "?"}`;
+  }
+  if (wet && !moldIsWaterSource(b2)) {
+    // flowing water makes cobble, not obsidian — displace it first
+    if (!(await moldSolidAt(bot, mcData, C, log)) || !(await moldDig(bot, mcData, C))) {
+      m.tries += 1;
+      return `${step.x},${step.y} flooded`;
+    }
+  }
+  if (!given) {
+    // the pour needs a floor — both the click ref and the plug that keeps the
+    // source from falling out of the frame
+    const below = bot.blockAt(C.offset(0, -1, 0));
+    if (!below || below.boundingBox !== "block" || MOLD_FLUID.test(below.name)) {
+      if (!(await moldSolidAt(bot, mcData, C.offset(0, -1, 0), log))) {
+        m.tries += 1;
+        return `${step.x},${step.y} no floor`;
+      }
+    }
+    // never pour lava into the cell the body is standing in
+    const feet = bot.entity?.position?.floored();
+    if (feet && (C.equals(feet) || C.equals(feet.offset(0, 1, 0)))) {
+      await executeAction(
+        bot,
+        { type: "goto", x: m.ox + 1.5, y: m.oy, z: m.oz + (m.front || 1) * 3, range: 1, timeoutMs: 8000 },
+        mcData
+      ).catch(() => ({}));
+    }
+    // stage water BEFORE the lava trip — two buckets hold both fluids and
+    // the cap lands in <1s; one bucket parks the fill on the next cell over
+    // so the scoop-back stays short and the pour can't creep far
+    if (!(await moldEnsureWater(bot, mcData, m, log))) {
+      m.tries += 1;
+      return "no water staged";
+    }
+    if (!(await moldEnsureLava(bot, mcData, m, log))) {
+      m.tries += 1;
+      return "no lava bucket";
+    }
+    let poured = false;
+    let why = "";
+    let refs = 0;
+    for (const [off, face] of MOLD_FACES) {
+      const R = C.offset(off[0], off[1], off[2]);
+      const rb = bot.blockAt(R);
+      if (!rb || rb.boundingBox !== "block" || MOLD_FLUID.test(rb.name)) continue;
+      refs += 1;
+      const pr = await executeAction(bot, { type: "use_block", item: "lava_bucket", x: R.x, y: R.y, z: R.z, face }, mcData).catch((e) => ({ ok: false, message: e?.message || "throw" }));
+      await sleep(350);
+      const n = nm();
+      // lava landing in a wet cell converts on the spot — that's fine too
+      if (n === "lava" || n === "obsidian") {
+        poured = true;
+        break;
+      }
+      why = String(pr?.message || `cell=${n || "?"}`).slice(0, 70);
+      // "not emptied" means the server dropped the UseItemOn packet itself —
+      // no useOn handler on a bucket — so the rest of the faces on this site
+      // refuse identically. The first approachBlock already walked the bot
+      // into range; go straight to the raycast pour.
+      if (/not emptied|timeout/i.test(why)) break;
+    }
+    // run 2224: every site refused the activateBlock click — buckets carry
+    // no useOn, so the UseItemOn packet is dropped server-side ("bucket not
+    // emptied"). The vanilla pour is the OTHER packet: activateItem() while
+    // the view ray exits C through a solid face — the server's own raycast
+    // empties the bucket into C. Blind aiming kept spilling, so each aim
+    // point is verified by a LOCAL raycast first and the bucket only fires
+    // when the predicted hit face pours back into C (miss = no wasted lava).
+    if (!poured) {
+      try {
+        const rp = await moldRayPour(bot, C, "lava_bucket");
+        const n = nm();
+        if (n === "lava" || n === "obsidian") {
+          poured = true;
+        } else {
+          why = `${rp.ok ? "ray-pour spilled" : rp.why} cell=${n || "?"}`.slice(0, 96);
+          // "no ray into cell" = the pour face sits BEHIND C from here —
+          // the ray meets the ref's near face and the fill lands outside
+          // the frame (run_20261120_044630: 10 identical refusals at
+          // 157,-53). Walk onto the work lane squarely in front of C and
+          // re-try the ray once — from the front the shot enters through
+          // the open face and exits onto the back ref's inner face.
+          if (/no ray/.test(why) && m._pourShift !== m.i) {
+            m._pourShift = m.i; // one reposition per ring cell
+            const f = m.front || 1;
+            await executeAction(
+              bot,
+              { type: "goto", x: C.x + 0.5, y: C.y + 1, z: C.z + f * 2.5, range: 1.2, timeoutMs: 8000 },
+              mcData
+            ).catch(() => ({}));
+            const rp2 = await moldRayPour(bot, C, "lava_bucket");
+            const n2 = nm();
+            if (n2 === "lava" || n2 === "obsidian") {
+              poured = true;
+              why = "";
+            } else {
+              why = `${rp2.ok ? "ray-pour spilled" : rp2.why} cell=${n2 || "?"}`.slice(0, 96);
+            }
+          }
+        }
+      } catch (e) {
+        why = `ray-pour ${e?.message || e}`.slice(0, 70);
+      }
+    }
+    if (!poured) {
+      m.tries += 1;
+      return `pour refused ${step.x},${step.y} (refs=${refs}${why ? ` ${why}` : ""})`;
+    }
+    if (nm() === "obsidian") {
+      m.i += 1;
+      m.tries = 0;
+      return "cont";
+    }
+  }
+  const r = await moldCap(bot, mcData, m, C, log);
+  if (r === "done") {
+    m.i += 1;
+    m.tries = 0;
+    return "cont";
+  }
+  m.tries += 1;
+  return r === "nowater" ? "no water for cap" : `cap failed ${step.x},${step.y} now=${nm()}`;
+}
+
+// A corner or a temp doorway floor — any junk cube, or free obsidian when a
+// stray lava source is already standing there.
+async function moldPlaceStep(bot, mcData, m, step, log) {
+  const C = new Vec3(m.ox + step.x, m.oy + step.y, m.oz);
+  const b = bot.blockAt(C);
+  if (b && b.boundingBox === "block" && !MOLD_FLUID.test(b.name)) {
+    m.i += 1;
+    m.tries = 0;
+    return "cont";
+  }
+  if (b && b.name === "lava" && isLavaSource(b)) {
+    if ((await moldCap(bot, mcData, m, C, log)) === "done") {
+      m.i += 1;
+      m.tries = 0;
+      return "cont";
+    }
+  }
+  if (await moldSolidAt(bot, mcData, C, log)) {
+    m.i += 1;
+    m.tries = 0;
+    return "cont";
+  }
+  m.tries += 1;
+  return `scaffold ${step.x},${step.y} failed`;
+}
+
+// The ring is cast — clear the doorway and the spills, then light it. The
+// doorway must end fully air: sources scoop back into the bucket (never cap
+// interior lava — obsidian in the doorway is a dead frame with no diamond
+// pick), flows take a displacing cube then a dig, solids just dig. Ignition
+// reuses buildAndLightPortal: stand the bot at the recorded anchor and seed
+// the site rotation with our orientation so its first probe IS the cast
+// frame; the inline rim spark is the fallback.
+async function moldFinishStep(bot, mcData, m, log) {
+  const { interior } = portalFrameCells();
+  const ringSet = new Set(m.order.map(([x, y]) => `${x},${y}`));
+  const cornerSet = new Set(["0,0", "3,0", "0,4", "3,4"]);
+  const inSet = new Set(interior);
+  // stale cap/park sources always get a reclaim pass first
+  for (const w of m.wet.splice(0)) {
+    const P = new Vec3(w.x, w.y, w.z);
+    if (moldIsWaterSource(bot.blockAt(P))) {
+      if (await moldEmptyBucket(bot, mcData, m) && (await moldScoop(bot, mcData, "water", P))) return "cont";
+    }
+  }
+  // sweep the frame box: water sources scoop back into the bucket, lava
+  // sources scoop into a free bucket (inside the doorway a cap would seal
+  // them as obsidian and kill the frame), flows take a displacing cube then
+  // a dig, solids just dig. Every op is verified — a cell that resists must
+  // not loop "cont" forever.
+  const clearAt = async (P, inside) => {
+    const b = bot.blockAt(P);
+    if (!b) return true;
+    if (b.name === "water") {
+      if (moldIsWaterSource(b)) return await moldEmptyBucket(bot, mcData, m) && (await moldScoop(bot, mcData, "water", P));
+      await moldSolidAt(bot, mcData, P, log);
+      return moldDig(bot, mcData, P);
+    }
+    if (b.name === "lava") {
+      if (isLavaSource(b)) {
+        if (await moldEmptyBucket(bot, mcData, m) && (await moldScoop(bot, mcData, "lava", P))) return true;
+      }
+      await moldSolidAt(bot, mcData, P, log);
+      return moldDig(bot, mcData, P);
+    }
+    if (inside && b.name === "obsidian") return "dead"; // doorway obsidian, no pick — frame is lost
+    if (inside && b.boundingBox === "block") return moldDig(bot, mcData, P);
+    return true;
+  };
+  for (let dx = -1; dx <= 4; dx++) {
+    for (let dy = -1; dy <= 5; dy++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        const key = `${dx},${dy}`;
+        if (dz === 0 && (ringSet.has(key) || cornerSet.has(key))) continue;
+        const P = new Vec3(m.ox + dx, m.oy + dy, m.oz + dz);
+        const b = bot.blockAt(P);
+        if (!b) continue;
+        const inside = dz === 0 && inSet.has(key);
+        const fluid = MOLD_FLUID.test(b.name);
+        // off-plane strays only clear while fluid; doorway cells must end air
+        if (!fluid && !inside) continue;
+        const r = await clearAt(P, inside);
+        if (r === "dead") {
+          m.tries = 99;
+          return "doorway obsidian — abandoning site";
+        }
+        if (r === false) {
+          m.tries += 1;
+          return `cleanup: ${b.name} at ${dx},${dy},${dz} resisted`;
+        }
+        if (r === true && b.name !== "air") {
+          const after = bot.blockAt(P)?.name;
+          if (after === b.name) continue; // nothing changed — next cell
+          return "cont";
+        }
+      }
+    }
+  }
+  // light: park the bot on the recorded anchor so the builder's first site
+  // rotation lands exactly on the cast frame
+  await executeAction(
+    bot,
+    { type: "goto", x: m.ax + 0.5, y: m.oy, z: m.az + 0.5, range: 1, timeoutMs: 20000 },
+    mcData
+  ).catch(() => ({}));
+  globalThis.__portalBuildRot = m.k;
+  const lit = await buildAndLightPortal(bot, mcData, log);
+  if (lit) return { lit };
+  // fallback spark — same rim-top click the builder uses
+  const lighter = hasAny(bot, ["flint_and_steel"]) ? "flint_and_steel" : hasAny(bot, ["fire_charge"]) ? "fire_charge" : null;
+  // a missing lighter is a resource hunt, not a dead site — no tries bump:
+  // buildAndLightPortal's own gravel/flint/iron acquisition runs every call
+  if (!lighter) return "frame cast, need lighter";
+  const rim = [[1, 0], [2, 0]].map(([x, y]) => new Vec3(m.ox + x, m.oy + y, m.oz)).find((p) => bot.blockAt(p)?.name === "obsidian");
+  if (!rim) {
+    m.tries += 1; // a frame piece vanished — let re-siting recover
+    return "rim cell missing";
+  }
+  for (let tries = 0; tries < 4; tries++) {
+    // a bot inside the doorway rides the fresh portal to the nether with the
+    // readiness gate unpassed — step off the wall plane before sparking
+    const feet = bot.entity?.position?.floored();
+    if (!feet) return "frame cast, position lost";
+    const inDoor = (c) => c && c.z === m.oz && inSet.has(`${c.x - m.ox},${c.y - m.oy}`);
+    if (inDoor(feet) || inDoor(feet.offset(0, 1, 0))) {
+      await executeAction(
+        bot,
+        { type: "goto", x: m.ox + 1.5, y: m.oy, z: m.oz + ((bot.entity?.position?.z ?? m.oz) >= m.oz ? 3 : -2), range: 1, timeoutMs: 8000 },
+        mcData
+      ).catch(() => ({}));
+    }
+    await executeAction(
+      bot,
+      { type: "use_block", block: "obsidian", item: lighter, x: rim.x, y: rim.y, z: rim.z, face: "top" },
+      mcData
+    ).catch(() => ({}));
+    await sleep(700);
+    const spark = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+    if (spark) return { lit: spark };
+  }
+  m.tries += 1; // doorway that refuses four sparks is a bad site, not a retry
+  return "frame cast, still unlit";
+}
+
+// Site preflight for one wall plane at (ox, oy, oz). A ring cell must be
+// castable — open, fluid, already obsidian, or a solid we can dig out; the
+// doorway only accepts what ends air (interior obsidian or a lava source is
+// a dead frame); corners take anything. Floor cells under the ring must be
+// solid or fillable in one place. Returns { dirty } or null.
+function moldSiteScan(bot, ox, oy, oz) {
+  const { ring, interior } = portalFrameCells();
+  const ringSet = new Set(ring);
+  const inSet = new Set(interior);
+  const invTypes = [null, ...bot.inventory.items().map((i) => i.type)];
+  const canDig = (b) => {
+    try {
+      return invTypes.some((t) => b.canHarvest(t));
+    } catch {
+      return false;
+    }
+  };
+  let dirty = 0;
+  for (let x = 0; x <= 3; x++) {
+    for (let y = 0; y <= 4; y++) {
+      const key = `${x},${y}`;
+      const b = bot.blockAt(new Vec3(ox + x, oy + y, oz));
+      if (!b || MOLD_UNBREAKABLE.test(b.name)) return null;
+      const fluid = MOLD_FLUID.test(b.name);
+      const solid = !fluid && b.boundingBox === "block";
+      if (ringSet.has(key)) {
+        const ok = MOLD_AIR.test(b.name) || fluid || b.name === "obsidian" || (solid && (canDig(b) || MOLD_SOFT.test(b.name)));
+        if (!ok) return null;
+        if (solid && b.name !== "obsidian") dirty += 1;
+      } else if (inSet.has(key)) {
+        if (b.name === "obsidian") return null;
+        if (b.name === "lava" && moldLevel(b) === 0) return null;
+        const ok = MOLD_AIR.test(b.name) || fluid || (solid && (canDig(b) || MOLD_SOFT.test(b.name)));
+        if (!ok) return null;
+        if (solid) dirty += 1;
+      } else {
+        // corner cell — ends scaffold or stays open; anything goes
+        if (fluid) dirty += 1;
+      }
+    }
+  }
+  // the floor row under the ring: pour plug and click ref
+  for (let x = 0; x <= 3; x++) {
+    const b = bot.blockAt(new Vec3(ox + x, oy - 1, oz));
+    if (!b) return null;
+    if (b.boundingBox === "block" && !MOLD_FLUID.test(b.name)) continue;
+    const b2 = bot.blockAt(new Vec3(ox + x, oy - 2, oz));
+    if (!b2 || b2.boundingBox !== "block" || MOLD_FLUID.test(b2.name)) return null;
+    dirty += 1;
+  }
+  return { dirty };
+}
+
+// The pool density rule moldSiteInit and the exported probe share: a
+// castable pool = 5+ source cells within 6m of the densest one — a lone
+// trickle can't pay ten bucket trips.
+function moldPoolBest(srcs) {
+  let best = null;
+  for (const p of srcs) {
+    const n = srcs.reduce((a, q) => a + (q.distanceTo(p) <= 6 ? 1 : 0), 0);
+    if (!best || n > best.n) best = { p, n };
+  }
+  return best && best.n >= 5 ? best : null;
+}
+
+// The best lava-source cluster the mold could cast from — same density rule
+// moldSiteInit uses (>=5 source cells within 6m of the best cell). Returns
+// { count, best } with best the cluster anchor position, or null when no
+// pool in range qualifies. phaseDiamond probes this before spending the
+// descent so a lava lake beside the shaft becomes the portal instead of
+// scenery.
+export function moldPoolNear(bot, maxDistance = 48) {
+  if (!bot?.entity?.position || typeof bot.findBlocks !== "function") return null;
+  const srcs = bot.findBlocks({ matching: (b) => b && isLavaSource(b), maxDistance, count: 40 }) || [];
+  const best = moldPoolBest(srcs);
+  return best ? { count: best.n, best: best.p } : null;
+}
+
+// Can the mold actually stage water? Every cast cell calls moldEnsureWater,
+// which needs a water_bucket already aboard or a source inside the 32m
+// scoop radius (moldScoop). Without either, an engaged mold can only answer
+// "no water staged" until the site-fail cap turns it over — the probe and
+// the hungry rush gate on this so a dry pool declines back to real work.
+function moldWaterReach(bot) {
+  if (!bot) return false;
+  if (countItem(bot, "water_bucket") > 0) return true;
+  try {
+    const hits = bot.findBlocks?.({ matching: (b) => b && moldIsWaterSource(b), maxDistance: 32, count: 1 }) || [];
+    return hits.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// An empty bucket riding down to diamond depth is the mold's whole water
+// plan — below y=-33 the 32m scoop (moldEnsureWater) finds nothing and
+// every cast cell answers "no water staged". While the surface is still
+// in reach, dip it at the nearest STANDING source.
+//
+// Source pick: name `water`, level 0 (parsed state first — 1..7 flowing
+// and kelp can't fill), clear AIR above the cell (kelp/seagrass or a
+// second water layer eats the use ray), eyes→cell line of sight, and a
+// dry lip 1..4m off the cell to click from — a mid-lake source with no
+// shore stance in reach is a swim job, not a shore scoop. The scan is
+// 3D (findBlocks walks whole loaded columns): a feet-band disc read
+// "no standing source" for ~80s while a flooded basin sat 5-10m under
+// the ledge (run 113939) — the blockAt fallback reaches 10 down when
+// findBlocks isn't there.
+//
+// The click is a MAIN-hand item use: lookAt + activateItem(false) — the
+// off-hand variant can swing a shield, and Paper ignores activateBlock
+// on a fluid outright (kept only as a last-resort fallback). Between
+// equip and click a combat/eat re-equip drops the bucket out of the
+// hand and the scoop clicks air — _placingTower holds it across the
+// equip→click window (the same lock pillarShaftUp uses; combat-reflex
+// _ensureGear/_tryEat already respect it).
+//
+// Budget: the whole dip is one errand — two shore clicks, then a wade
+// step into depth-1 shallows for the down-forward shot, else a 6-8m
+// sidestep along shore for a fresh angle (~5s cadence). ~14s hard cap:
+// a dry run declines so the caller re-plans — no 120s park anywhere.
+export async function fillWaterBucket(bot, mcData, state, log) {
+  const me0 = bot.entity?.position;
+  if (!state || !me0 || me0.y <= 45) return false;
+  // exact counts — a lava/powder bucket isn't scoop material
+  if (moldBucket(bot, "water_bucket") > 0 || moldBucket(bot, "bucket") < 1) return false;
+  act("fillWaterBucket");
+  const t0 = Date.now();
+  const left = () => 14000 - (Date.now() - t0); // whole fill <15s
+  const WET = /water|bubble_column|kelp|seagrass/;
+  const AIR = /^(air|cave_air|void_air)$/;
+  // standing source, 1.21.1: the parsed `level` state is authoritative
+  // (0 = source, 1..7 flowing, 8..15 falling). block.metadata === 0 is the
+  // same value on live blocks — it stands in only when nothing parsed a
+  // level so a bare-metadata cell can't masquerade as a source.
+  const isSrc = (b) => {
+    if (!b || b.name !== "water") return false;
+    const lvl = moldLevel(b);
+    if (lvl == null) return b.metadata === 0;
+    return lvl === 0;
+  };
+  const feet = () => bot.entity?.position;
+  const wetFeet = () => {
+    const p = feet()?.floored();
+    if (!p) return false;
+    return WET.test(String(bot.blockAt(p)?.name || "")) || WET.test(String(bot.blockAt(p.offset(0, -1, 0))?.name || ""));
+  };
+  // a dry lip the scoop clicks from: open feet+head over solid ground in
+  // a 1..4m ring off the source, scored nearest-first so the goto lands
+  // at the waterline, not the far bank
+  const dryCellNear = (src) => {
+    let best = null;
+    let bd = Infinity;
+    for (let dx = -4; dx <= 4; dx += 1) {
+      for (let dz = -4; dz <= 4; dz += 1) {
+        const rr = Math.hypot(dx, dz);
+        if (rr < 1 || rr > 4) continue;
+        for (const dy of [0, 1, -1, 2]) {
+          const c = src.offset(dx, dy, dz);
+          const at = bot.blockAt(c);
+          const up = bot.blockAt(c.offset(0, 1, 0));
+          const dn = bot.blockAt(c.offset(0, -1, 0));
+          if (!at || !up || !dn) continue;
+          if (at.boundingBox === "block" || WET.test(at.name) || at.name === "lava") continue;
+          if (up.boundingBox === "block" || WET.test(up.name)) continue;
+          if (dn.boundingBox !== "block" || WET.test(dn.name) || dn.name === "lava") continue;
+          const d = rr + Math.abs(dy);
+          if (d < bd) {
+            bd = d;
+            best = c;
+          }
+        }
+      }
+    }
+    return best;
+  };
+  // the goto action bails the moment feet and the cell below are both wet
+  // ("deep water"), so motion inside the flood is steered by hand — face
+  // the target, sprint-jump forward, refresh the reflex hold each stroke
+  const steerNear = async (target, ms = 5000, within = 2.6) => {
+    const t0 = Date.now();
+    try {
+      while (Date.now() - t0 < ms) {
+        const me = feet();
+        if (!me || me.distanceTo(target.offset(0.5, 0.5, 0.5)) <= within) break;
+        bot._airHoldUntil = Date.now() + 500;
+        bot.look(Math.atan2(-(target.x + 0.5 - me.x), -(target.z + 0.5 - me.z)), 0.2, true).catch(() => {});
+        bot.setControlState("forward", true);
+        bot.setControlState("sprint", true);
+        bot.setControlState("jump", true);
+        await sleep(200);
+      }
+    } finally {
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+      } catch {
+        /* released anyway */
+      }
+    }
+  };
+  // no solid between the eyes and the source centre — fluids are ray-
+  // transparent, so only a full block in the line can eat the click
+  const aimClear = (src) => {
+    const me = feet();
+    if (!me) return false;
+    const eye = me.offset(0, 1.62, 0);
+    const dst = src.offset(0.5, 0.5, 0.5);
+    const len = dst.distanceTo(eye);
+    if (len < 0.75) return true;
+    const steps = Math.ceil(len * 2);
+    for (let i = 1; i < steps; i += 1) {
+      const p = eye.offset((dst.x - eye.x) * (i / steps), (dst.y - eye.y) * (i / steps), (dst.z - eye.z) * (i / steps)).floored();
+      const b = bot.blockAt(p);
+      if (b && b.boundingBox === "block" && !b.position.equals(src)) return false;
+    }
+    return true;
+  };
+  const reach = (src) => {
+    const me = feet();
+    return me ? me.distanceTo(src.offset(0.5, 0.5, 0.5)) : 1e9;
+  };
+  // candidates for the shore stance: standing sources with clear air
+  // overhead, nearest-first. findBlocks covers a 20m sphere — a basin
+  // under the ledge lists; the blockAt fallback reaches 10 down.
+  const scanSources = () => {
+    const me = feet();
+    if (!me) return [];
+    const out = [];
+    try {
+      const hits = bot.findBlocks?.({ matching: (b) => b && isSrc(b), maxDistance: 20, count: 24 }) || [];
+      for (const p of hits) {
+        const b = bot.blockAt(p);
+        if (isSrc(b) && AIR.test(String(bot.blockAt(p.offset(0, 1, 0))?.name || ""))) out.push(b.position);
+      }
+    } catch {
+      /* a bot without findBlocks still gets the disc scan below */
+    }
+    if (!out.length) {
+      const p = me.floored();
+      for (let dx = -16; dx <= 16; dx += 1) {
+        for (let dz = -16; dz <= 16; dz += 1) {
+          if (dx * dx + dz * dz > 256) continue;
+          for (let dy = -10; dy <= 1; dy += 1) {
+            const b = bot.blockAt(p.offset(dx, dy, dz));
+            if (!isSrc(b)) continue;
+            if (!AIR.test(String(bot.blockAt(b.position.offset(0, 1, 0))?.name || ""))) continue;
+            out.push(b.position);
+          }
+        }
+      }
+    }
+    out.sort((a, b) => a.distanceTo(me) - b.distanceTo(me));
+    return out;
+  };
+  // the scoop itself, from inside bucket reach with eyes on the cell:
+  // equip the bare bucket (verified, one re-equip), aim, then a timed
+  // main-hand use. Returns true the moment a water_bucket lands.
+  const clickSource = async (src) => {
+    if (!aimClear(src)) return false;
+    const item = bot.inventory.items().find((i) => i.name === "bucket");
+    if (!item) return false;
+    // the ~2s reflex hold opens before the equip so no gap lets the
+    // swim-up cancel the step between the approach and the click.
+    // _placingTower rides the whole equip→click window too — with the
+    // shield parked in the off-hand a combat/eat re-equip mid-click drops
+    // the bucket out of the main hand and the scoop never lands
+    const wasTower = bot._placingTower;
+    bot._placingTower = true;
+    try {
+      bot._airHoldUntil = Date.now() + 2600;
+      await pt(bot.equip(item, "hand"), 6000, "equip bucket").catch(() => {});
+      if (bot.heldItem?.name !== "bucket") {
+        // equip resolves before the server confirms the slot swap — one
+        // re-equip, then the click isn't worth spending on an empty hand
+        await sleep(150);
+        if (bot.heldItem?.name !== "bucket") {
+          await pt(bot.equip(item, "hand"), 6000, "equip bucket").catch(() => {});
+          await sleep(150);
+          if (bot.heldItem?.name !== "bucket") return false;
+        }
+      }
+      // refreshed for the click itself — covers aim + use + the server's
+      // confirm window; the swim-up would drag the crosshair off the source
+      // mid-click and its cancelSteps kills the whole step
+      bot._airHoldUntil = Date.now() + 2200;
+      await bot.lookAt(src.offset(0.5, 0.5, 0.5), true).catch(() => {});
+      await sleep(150);
+      const before = moldBucket(bot, "water_bucket");
+      try {
+        // explicit main hand (false = not the off-hand) — the scoop must
+        // never activate the shield slot the kit parks there
+        await Promise.resolve(bot.activateItem(false));
+      } catch {
+        return false;
+      }
+      await sleep(250);
+      try {
+        bot.deactivateItem?.();
+      } catch {
+        /* not every bot exposes one */
+      }
+      for (let t = 0; t < 4 && moldBucket(bot, "water_bucket") <= before; t += 1) await sleep(100);
+      if (moldBucket(bot, "water_bucket") > before) return true;
+      // last resort for a server that still honours a block click on the
+      // fluid cell — harmless where the click is ignored (the Paper failure
+      // this rewrite works around)
+      try {
+        const blk = bot.blockAt(src);
+        if (blk && isSrc(blk)) {
+          bot._airHoldUntil = Date.now() + 1600;
+          await pt(Promise.resolve(bot.activateBlock(blk, new Vec3(0, 1, 0), new Vec3(0.5, 0.5, 0.5))), 4000, "scoop");
+          for (let t = 0; t < 4 && moldBucket(bot, "water_bucket") <= before; t += 1) await sleep(100);
+        }
+      } catch {
+        /* a refused click just falls through to the next source */
+      }
+      return moldBucket(bot, "water_bucket") > before;
+    } finally {
+      bot._placingTower = wasTower;
+    }
+  };
+  // a shore click rides a dry lip 1..4m off the source — walk to it, and
+  // only then spend the click (reaching past ~3.2m is what "approach" buys)
+  const scoopAt = async (src) => {
+    if (reach(src) > 3.2) {
+      // a dry lip beside the source beats swimming to it — a dry click
+      // never fights the swim-up reflex
+      const dry = wetFeet() ? null : dryCellNear(src);
+      if (dry && left() > 4500) {
+        await executeAction(
+          bot,
+          { type: "goto", x: dry.x, y: dry.y, z: dry.z, range: 1, timeoutMs: Math.max(1200, Math.min(8000, left() - 2500)), allowWet: true },
+          mcData
+        ).catch(() => ({}));
+      }
+      if (reach(src) > 3.2 && left() > 4000) await steerNear(src, Math.min(4500, left() - 1500), 2.6);
+      if (reach(src) > 3.9) return false;
+    }
+    return clickSource(src);
+  };
+  // two shore clicks whiffed — wade one step into depth-1 shallows toward
+  // the nearest source and take the down-forward use at the cell under or
+  // just ahead of the feet (the use ray reaches cells a dry stance couldn't
+  // line up). Deeper water would make the step a swim, so only a wet cell
+  // over solid ground counts.
+  const wadeScoop = async (srcs) => {
+    const me = feet();
+    if (!me || wetFeet()) return false;
+    const near = srcs.find((s) => reach(s) <= 6);
+    if (!near) return false;
+    const yaw = Math.atan2(-(near.x + 0.5 - me.x), -(near.z + 0.5 - me.z));
+    const p = me.floored();
+    const fwd = p.offset(-Math.round(Math.sin(yaw)), 0, -Math.round(Math.cos(yaw)));
+    const step = (() => {
+      for (const c of [fwd, p.offset(1, 0, 0), p.offset(-1, 0, 0), p.offset(0, 0, 1), p.offset(0, 0, -1)]) {
+        for (const dy of [0, -1]) {
+          const at = bot.blockAt(c.offset(0, dy, 0));
+          const dn = bot.blockAt(c.offset(0, dy - 1, 0));
+          if (at && WET.test(at.name) && dn && dn.boundingBox === "block" && !WET.test(dn.name)) return c.offset(0, dy, 0);
+        }
+      }
+      return null;
+    })();
+    if (!step) return false;
+    bot._airHoldUntil = Date.now() + 2600;
+    await bot.look(yaw, 0.25, true).catch(() => {});
+    try {
+      bot.setControlState("forward", true);
+      await sleep(650);
+    } finally {
+      try {
+        bot.setControlState("forward", false);
+      } catch {
+        /* released anyway */
+      }
+    }
+    let src = null;
+    let sd = Infinity;
+    for (const s of srcs) {
+      const d = reach(s);
+      if (d < sd) {
+        sd = d;
+        src = s;
+      }
+    }
+    if (!src || sd > 4.2) src = scanSources().find((s) => reach(s) <= 4.2) || src;
+    if (!src || reach(src) > 4.2) return false;
+    return clickSource(src);
+  };
+  // a miss hops 6-8m lateral to the bot→source bearing (a random cardinal
+  // when no source was found) so the rescan sees a fresh patch of shore
+  const sidestep = async (src) => {
+    const me = feet();
+    if (!me) return;
+    const base = src ? Math.atan2(-(src.x + 0.5 - me.x), -(src.z + 0.5 - me.z)) : Math.random() * Math.PI * 2;
+    const yaw = base + (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
+    const hop = 6 + Math.random() * 2;
+    const tx = me.x - Math.sin(yaw) * hop;
+    const tz = me.z - Math.cos(yaw) * hop;
+    if (!wetFeet()) {
+      const r = await executeAction(
+        bot,
+        { type: "goto", x: Math.floor(tx), y: Math.floor(me.y), z: Math.floor(tz), range: 2, timeoutMs: Math.max(1200, Math.min(8000, left() - 2500)), allowWet: true },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (r?.ok !== false) return;
+    }
+    await steerNear(new Vec3(Math.floor(tx), Math.floor(me.y), Math.floor(tz)), Math.min(4500, left() - 1500), 1.8);
+  };
+  try {
+    let lastMsg = "no standing source inside 20m";
+    let shoreMisses = 0; // cumulative failed clicks — 2 buys the wade retry
+    let wadedOnce = false;
+    let hops = 0;
+    while (left() > 1200) {
+      const me = feet();
+      if (!me) return false;
+      if (moldBucket(bot, "water_bucket") > 0) return true;
+      if (moldBucket(bot, "bucket") < 1) return false;
+      // a bot already drowning needs the air reflex, not another scoop —
+      // the holds above only ever pause it seconds at a time
+      const head = bot.blockAt(me.floored().offset(0, 1, 0));
+      if (WET.test(String(head?.name || "")) && typeof bot.oxygenLevel === "number" && bot.oxygenLevel < 6) return false;
+      const srcs = scanSources();
+      // up to 2 shore clicks per angle — the far ones ride the dry-lip
+      // goto inside scoopAt and eat into the same 14s budget
+      let tries = 0;
+      for (const src of srcs.slice(0, 3)) {
+        if (tries >= 2 || left() < 1500) break;
+        tries += 1;
+        if (await scoopAt(src)) {
+          log?.(`[water] scooped source ${src.x},${src.y},${src.z}`);
+          return true;
+        }
+        shoreMisses += 1;
+        lastMsg = `source ${src.x},${src.y},${src.z} would not fill`;
+        if (moldBucket(bot, "bucket") < 1) return false;
+      }
+      if (moldBucket(bot, "water_bucket") > 0) return true;
+      // two shore clicks whiffed — one wade step, then the down-forward
+      // use at the cell under/in front before giving the angle up
+      if (!wadedOnce && shoreMisses >= 2 && left() > 4500) {
+        wadedOnce = true;
+        if (await wadeScoop(srcs)) {
+          log?.("[water] scooped source from the shallows");
+          return true;
+        }
+      }
+      if (hops >= 2 || left() < 6500) break;
+      hops += 1;
+      if (hops === 1 || !srcs.length) log?.(`[water] ${lastMsg} — sidestepping for another angle`);
+      await sidestep(srcs[0] || null);
+      await sleep(2500); // the hop ran ~3s itself — lands the ~5s retry cadence
+    }
+    log?.(`[water] fill failed — ${lastMsg}`);
+    return false;
+  } finally {
+    bot._airHoldUntil = 0;
+    try {
+      bot.setControlState("forward", false);
+      bot.setControlState("sprint", false);
+      bot.setControlState("jump", false);
+    } catch {
+      /* released anyway */
+    }
+  }
+}
+
+// Pick the lava pool and the wall plane for the cast. Returns
+// { m } to start casting, { progress } when it acted (trek/goto), or null to
+// decline the tick to the classic path (no lava found anywhere).
+async function moldSiteInit(bot, mcData, state, log) {
+  // position goes null around reconnect/world-save — decline this tick; the
+  // caller's own guard returns again next step
+  const me = bot.entity?.position;
+  if (!me) return null;
+  const srcs = bot.findBlocks({ matching: (b) => b && isLavaSource(b), maxDistance: 48, count: 40 }) || [];
+  if (!srcs.length) {
+    const site = state ? nearestSite(bot, state, "lava", 300) : null;
+    if (site && Math.hypot(site.x - me.x, site.z - me.z) > 20) {
+      // an unreachable memory loops forever without a strike count — the
+      // goto failed every tick and progress never came (underground site
+      // targeted from the surface, a pool that flowed away). Three misses
+      // evicts the site so the next-nearest memory gets its trek, and only
+      // an empty list declines back to the classic path.
+      const skey = `${site.x},${site.z}`;
+      if (state._lavaTrekKey !== skey) {
+        state._lavaTrekKey = skey;
+        state._lavaTrekMiss = 0;
+      }
+      const trek = await executeAction(
+        bot,
+        { type: "goto", x: site.x, y: site.y, z: site.z, range: 5, timeoutMs: 30000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      if (trek?.ok) {
+        state._lavaTrekMiss = 0;
+        return { progress: `to lava site ${site.x},${site.z}` };
+      }
+      state._lavaTrekMiss = (state._lavaTrekMiss || 0) + 1;
+      if (state._lavaTrekMiss >= 3) {
+        state._lavaTrekMiss = 0;
+        state._lavaTrekKey = null;
+        const li = (state.sites?.lava || []).indexOf(site);
+        if (li >= 0) state.sites.lava.splice(li, 1);
+        return { progress: `lava site ${site.x},${site.z} unreachable — dropped` };
+      }
+      return { progress: `to lava site ${site.x},${site.z} (retry ${state._lavaTrekMiss})` };
+    }
+    return null;
+  }
+  // a scoopable pool = 5+ source cells clustered near one point — a lone
+  // trickle can't pay ten bucket trips (moldPoolBest, the same rule the
+  // exported moldPoolNear probe applies)
+  // pools behind a wall read in findBlocks but path nowhere — the goto kept
+  // failing every tick forever (run: 337 steps pinned 38m out). Same rule as
+  // the memory site above: count consecutive failed approaches, then ban the
+  // pool point for a minute so the next pool (or the classic descent) gets a
+  // turn instead of a STALL.
+  const poolBan = state && (state._poolBan || (state._poolBan = new Map()));
+  if (poolBan) {
+    const now = Date.now();
+    for (const [k, t] of poolBan) if (now - t > 60000) poolBan.delete(k);
+  }
+  const best = moldPoolBest(srcs);
+  if (!best) return null;
+  const nearBest = (() => {
+    // if the top cluster is banned, find the next-best unbanned cluster —
+    // cheapest: rescore pools from the raw source list minus banned points
+    if (!poolBan || !poolBan.size) return best;
+    const open = srcs.filter((p) => {
+      for (const k of poolBan.keys()) {
+        const [bx, bz] = k.split(",").map(Number);
+        if (Math.hypot(p.x - bx, p.z - bz) < 6) return false;
+      }
+      return true;
+    });
+    if (!open.length) return null;
+    return moldPoolBest(open);
+  })();
+  if (!nearBest) return null;
+  if (nearBest.p.distanceTo(me) > 14) {
+    const pkey = `${Math.round(nearBest.p.x)},${Math.round(nearBest.p.z)}`;
+    if (state && state._poolTrekKey !== pkey) {
+      state._poolTrekKey = pkey;
+      state._poolTrekMiss = 0;
+    }
+    const d0 = nearBest.p.distanceTo(me);
+    // Never goal on the pool CENTER (run_20261120_031313): liquidCost=1000
+    // is a price, not a wall — when the only short route clips the lip the
+    // A* pays it and the bot walks straight in. Goal the nearest standable
+    // shore cell instead: open cube on a solid non-lava floor inside ~9 m
+    // of the pool point. No shore in reach = the pool is a mid-lake or a
+    // wall-bound read — ban it rather than trekking to a swim.
+    const shoreCell = (() => {
+      const c = nearBest.p;
+      const meF = me.floored();
+      let sBest = null;
+      let sScore = Infinity;
+      for (let dx = -9; dx <= 9; dx++) {
+        for (let dz = -9; dz <= 9; dz++) {
+          for (let dy = -2; dy <= 2; dy++) {
+            const p = c.offset(dx, dy, dz).floored();
+            const b = bot.blockAt(p);
+            if (!b || b.boundingBox === "block" || b.name === "lava") continue;
+            const under = bot.blockAt(p.offset(0, -1, 0));
+            if (!under || under.boundingBox !== "block" || under.name === "lava") continue;
+            const head = bot.blockAt(p.offset(0, 1, 0));
+            if (!head || head.boundingBox === "block") continue;
+            const score = meF.distanceTo(p) + Math.abs(dy) * 2;
+            if (score < sScore) {
+              sScore = score;
+              sBest = p;
+            }
+          }
+        }
+      }
+      return sBest;
+    })();
+    if (!shoreCell) {
+      poolBan.set(pkey, Date.now());
+      return { progress: `lava pool ${nearBest.p.x},${nearBest.p.z} has no shore — banned` };
+    }
+    // run_20261120_0712: a single 30s goto through open cave air walked the
+    // bot into bow range of a skeleton pack — shot dead mid-trek at
+    // 145,-29 with five other hostiles around. Chunk the trek into short
+    // hops and bail to the shared defense on any hp drop or a hostile
+    // inside melee range, instead of walking the whole gauntlet blind.
+    const trekT0 = Date.now();
+    let hpT = bot.health ?? 20;
+    let trekOk = false;
+    while (bot.entity?.position && Date.now() - trekT0 < 30000) {
+      if ((bot.health ?? hpT) < hpT || findHostile(bot, 8)) break;
+      const hop = await executeAction(
+        bot,
+        { type: "goto", x: shoreCell.x, y: shoreCell.y, z: shoreCell.z, range: 2, timeoutMs: 7000 },
+        mcData
+      ).catch(() => ({ ok: false }));
+      hpT = bot.health ?? hpT;
+      if (hop?.ok || nearBest.p.distanceTo(bot.entity.position) <= 14) {
+        trekOk = true;
+        break;
+      }
+      if (!hop?.ok) break; // unreachable — let the miss/ban logic decide
+    }
+    const trekHurt = (bot.health ?? 20) < hpT || findHostile(bot, 8);
+    if (trekHurt) {
+      await descentHurtDefense(bot, mcData, log).catch(() => {});
+      // a defended trek counts toward the miss ban too — a camper that
+      // keeps parking in bow range must evict the pool like an
+      // unreachable one, not hold the loop forever
+      const tMiss = (((state && state._poolTrekMiss) || 0) + 1);
+      if (state) state._poolTrekMiss = tMiss;
+      if (tMiss >= 3) {
+        state._poolTrekMiss = 0;
+        state._poolTrekKey = null;
+        poolBan.set(pkey, Date.now());
+        return { progress: `lava pool ${nearBest.p.x},${nearBest.p.z} defended out — banned`, hurt: true };
+      }
+      return { progress: "pool trek defended", hurt: true };
+    }
+    const trek = { ok: trekOk };
+    const closed = bot.entity?.position && nearBest.p.distanceTo(bot.entity.position) < d0 - 4;
+    if (trek?.ok || closed) {
+      if (state) state._poolTrekMiss = 0;
+      return { progress: `to lava pool ${nearBest.p.x},${nearBest.p.z}` };
+    }
+    const misses = (((state && state._poolTrekMiss) || 0) + 1);
+    if (state) state._poolTrekMiss = misses;
+    if (misses >= 3) {
+      state._poolTrekMiss = 0;
+      state._poolTrekKey = null;
+      poolBan.set(pkey, Date.now());
+      return { progress: `lava pool ${nearBest.p.x},${nearBest.p.z} unreachable — banned` };
+    }
+    return { progress: `to lava pool ${nearBest.p.x},${nearBest.p.z} (retry ${state._poolTrekMiss})` };
+  }
+  // same wall-rotate the block builder uses — four orientations off the feet
+  const base = me.floored();
+  const dirs = [[2, 0], [-2, 1], [0, 2], [0, -2]];
+  const rot = globalThis.__moldRot || 0;
+  let pick = null;
+  for (let k = 0; k < dirs.length; k++) {
+    const kk = (rot + k) % dirs.length;
+    const [dx, dz] = dirs[kk];
+    const ox = base.x + dx;
+    const oy = base.y;
+    const oz = base.z + dz;
+    const scan = moldSiteScan(bot, ox, oy, oz);
+    if (!scan) continue;
+    const score = scan.dirty * 2 + best.p.distanceTo(new Vec3(ox + 1.5, oy, oz)) / 4;
+    if (!pick || score < pick.score) pick = { score, ox, oy, oz, k: kk, dx, dz };
+  }
+  if (!pick) {
+    globalThis.__moldRot = rot + 1;
+    globalThis.__moldSiteFails = (globalThis.__moldSiteFails || 0) + 1;
+    if (globalThis.__moldSiteFails >= 4) {
+      globalThis.__moldSiteFails = 0;
+      return null; // four dead orientations — the classic wander finds fresh ground
+    }
+    const a = Math.random() * Math.PI * 2;
+    await executeAction(
+      bot,
+      { type: "goto", x: me.x + Math.cos(a) * 10, y: me.y, z: me.z + Math.sin(a) * 10, range: 1, timeoutMs: 8000 },
+      mcData
+    ).catch(() => ({}));
+    return { progress: "no flat pad by pool" };
+  }
+  const { ring } = portalFrameCells();
+  const order = ring.map((k) => k.split(",").map(Number));
+  // cast order: bottom corners hold the column floors, ring bottom-up, top
+  // corners brace the lintels, temp doorway floors give the lintels a pour
+  // face, finish clears and lights
+  const steps = [
+    { t: "place", x: 0, y: 0 }, { t: "place", x: 3, y: 0 },
+    { t: "cast", x: 1, y: 0 }, { t: "cast", x: 2, y: 0 },
+    { t: "cast", x: 0, y: 1 }, { t: "cast", x: 3, y: 1 },
+    { t: "cast", x: 0, y: 2 }, { t: "cast", x: 3, y: 2 },
+    { t: "cast", x: 0, y: 3 }, { t: "cast", x: 3, y: 3 },
+    { t: "place", x: 0, y: 4 }, { t: "place", x: 3, y: 4 },
+    { t: "place", x: 1, y: 3 }, { t: "place", x: 2, y: 3 },
+    { t: "cast", x: 1, y: 4 }, { t: "cast", x: 2, y: 4 },
+    { t: "finish" },
+  ];
+  return {
+    m: {
+      ox: pick.ox,
+      oy: pick.oy,
+      oz: pick.oz,
+      k: pick.k,
+      ax: pick.ox - pick.dx,
+      az: pick.oz - pick.dz,
+      front: me.z < pick.oz ? -1 : 1,
+      px: nearBest.p.x,
+      py: nearBest.p.y,
+      pz: nearBest.p.z,
+      order,
+      steps,
+      i: 0,
+      tries: 0,
+      wet: [],
+    },
+  };
+}
+
+// One unit of mold work per call (phasePortal resolves this defensively and
+// passes state in the third slot). Returns { lit } once the frame lights,
+// { ok, message } while casting/relocating, or null to decline the tick back
+// to the classic bucket path (no bucket yet, no lava found, site exhausted).
+export async function castPortalLavaMold(bot, mcData, state = null, log = null) {
+  try {
+    if (typeof state === "function") {
+      log = state;
+      state = null;
+    }
+    // caves: classic diamond pick mines the frame. null, not a decline object,
+    // so callers that treat any message as ok:true fall through.
+    if (moldBlockedUnderground(bot)) return null;
+    if (!bot?.entity?.position) return null;
+    const mem = state || globalThis;
+    // nothing to shuttle fluids in — the classic path crafts and fills the
+    // first bucket, so hand it the tick
+    const buckets = moldBucket(bot, "bucket") + moldBucket(bot, "water_bucket") + moldBucket(bot, "lava_bucket");
+    if (buckets < 1) return null;
+    // corners, temp floors and cell plugs burn ~15 junk cubes — a starved bag
+    // fails mid-frame, so top the pocket off before the first site probe
+    const junk = inventoryItems(bot).filter((i) => SCAFFOLD_JUNK.test(i.name)).reduce((a, i) => a + i.count, 0);
+    if (junk < 10) {
+      await executeAction(bot, { type: "collect", block: "dirt", count: 24, maxDistance: 24 }, mcData).catch(() => ({}));
+    }
+    let m = mem._lavaMold;
+    if (!m) {
+      const init = await moldSiteInit(bot, mcData, state, log);
+      if (!init) return null;
+      if (init.progress) return { ok: true, message: init.progress };
+      m = init.m;
+      mem._lavaMold = m;
+      log?.(`[mold] casting at ${m.ox},${m.oy},${m.oz} k=${m.k} front=${m.front}`);
+    }
+    // fled or wandered mid-cast — the frame keeps, so walk back to it.
+    // entity can drop out between the entry guard and the awaits above
+    const moldPos = bot.entity?.position;
+    if (!moldPos) return null;
+    if (moldPos.distanceTo(new Vec3(m.ox + 1.5, m.oy, m.oz)) > 24) {
+      await executeAction(
+        bot,
+        { type: "goto", x: m.ox + 1.5, y: m.oy, z: m.oz, range: 4, timeoutMs: 30000 },
+        mcData
+      ).catch(() => ({}));
+      return { ok: true, message: "back to frame" };
+    }
+    // Two-bucket fast path (exact names — "bucket" alone is the only dipper):
+    // a held water fill stays dedicated to the caps while the dry twin runs
+    // every lava dip, so per cell the cast only pays scoop+pour+scoop+pour
+    // instead of the one-bucket park/shuttle cycle. Recomputed each call —
+    // the kit shifts whenever the cap water rides home late.
+    m.dual = moldBucket(bot, "water_bucket") >= 1 && moldBucket(bot, "bucket") >= 1;
+    if (m.dual && !m.dualLogged) {
+      m.dualLogged = true;
+      log?.("[mold] two-bucket kit — water dedicated to caps, dry bucket runs the lava leg");
+    }
+    // 19:42 run: 29-30 hostiles body-blocked/knocked every use_block aim at
+    // a spawner-cave site — the pour "refused" in place while hp bled
+    // 20→5. Same contract as the descent legs: a fresh hurt (or a hostile
+    // already in melee, or a critical bar) runs the shield/seal defense and
+    // hands the tick back — the frame survives, m.i is untouched.
+    let lastHpM = bot.health ?? 20;
+    for (let n = 0; n < 4; n++) {
+      const step = m.steps[m.i];
+      if (!step) {
+        delete mem._lavaMold;
+        return null;
+      }
+      const hNow = bot.health ?? lastHpM;
+      const moldHurt = hNow < lastHpM;
+      lastHpM = hNow;
+      if (moldHurt || hNow <= 10 || findHostile(bot, 4)) {
+        // a camping hostile at low hp means every step re-enters this
+        // guard — 170+ "mold defense" ticks of standoff until STALL
+        // (run 110158, hp=4 zombie siege). The shield can hold but
+        // never ends it: after ~12s abandon the site and hand the
+        // fight to the descent legs, which actually swing a sword.
+        m._defN = (m._defN || 0) + 1;
+        if (m._defN >= 12) {
+          delete mem._lavaMold;
+          globalThis.__moldRot = (globalThis.__moldRot || 0) + 1;
+          return { ok: true, message: "mold abandoned under attack", hurt: true };
+        }
+        await descentHurtDefense(bot, mcData, log).catch(() => {});
+        return { ok: true, message: "mold defense", hurt: true };
+      }
+      m._defN = 0;
+      if (m.tries >= 6) {
+        // a cell that refuses the cast poisons the site — rotate the wall and
+        // start over; repeated poisons hand a turn to the classic wander
+        delete mem._lavaMold;
+        globalThis.__moldRot = (globalThis.__moldRot || 0) + 1;
+        globalThis.__moldSiteFails = (globalThis.__moldSiteFails || 0) + 1;
+        // 20:05 run: the site committed off a 48m x-ray scan while the scoop
+        // demands 24m + 4.2m reach + clear LOS — a pool behind rock kept the
+        // frame in a "no lava bucket" re-site loop forever. When the misses
+        // are scoop failures, evict the POOL (60s) — next init picks another
+        // cluster or declines to the classic path.
+        if ((m._lavaMiss || 0) >= 3 && state) {
+          const pb = state._poolBan || (state._poolBan = new Map());
+          pb.set(`${Math.round(m.px ?? m.ox)},${Math.round(m.pz ?? m.oz)}`, Date.now());
+          log?.(`[mold] lava pool ${Math.round(m.px ?? m.ox)},${Math.round(m.pz ?? m.oz)} unscoopable — banned`);
+        }
+        if (globalThis.__moldSiteFails >= 4) {
+          globalThis.__moldSiteFails = 0;
+          return null;
+        }
+        return { ok: true, message: `re-siting (cell ${step.x ?? "?"},${step.y ?? "?"} resisted)` };
+      }
+      let r;
+      if (step.t === "place") r = await moldPlaceStep(bot, mcData, m, step, log);
+      else if (step.t === "cast") r = await moldCastStep(bot, mcData, m, step, log);
+      else r = await moldFinishStep(bot, mcData, m, log);
+      if (typeof r === "string" && /no lava bucket/.test(r)) m._lavaMiss = (m._lavaMiss || 0) + 1;
+      else m._lavaMiss = 0;
+      if (r === "cont") continue;
+      if (r && r.lit) {
+        delete mem._lavaMold;
+        return { lit: r.lit };
+      }
+      return { ok: true, message: typeof r === "string" ? r : "working" };
+    }
+    return { ok: true, message: `step ${m.i}/${m.steps.length}` };
+  } catch (e) {
+    return { ok: false, message: `mold err: ${e?.message || e}` };
+  }
+}
+
+// Geometry for a 4x5 portal frame standing in the x-plane at feet level.
+// cells = [dx, dy, face, kind] in build order — the bottom row sits on
+// terrain, each pillar cell leans on the cell below it, and the two
+// top-middle cells hang over doorway air so they go in sideways off the
+// top corners (which is why the corners place first). kind "corner" is
+// pure scaffolding: the game never checks corner cells, so any solid cube
+// works there and 10 obsidian really is enough. ring = the 10 cells that
+// must be obsidian; interior = the 2x3 doorway air the portal blocks spawn
+// in; rim = bottom interior cells — a lighter click on a rim TOP face
+// drops the fire into the doorway cell above it. Exported for selftest.
+export function portalFrameCells() {
+  const cells = [
+    [0, 0, "top", "corner"], [1, 0, "top"], [2, 0, "top"], [3, 0, "top", "corner"],
+    [0, 1, "top"], [3, 1, "top"],
+    [0, 2, "top"], [3, 2, "top"],
+    [0, 3, "top"], [3, 3, "top"],
+    [0, 4, "top", "corner"], [3, 4, "top", "corner"],
+    [1, 4, "east"], [2, 4, "west"],
+  ];
+  return {
+    cells,
+    ring: cells.filter((c) => c[3] !== "corner").map((c) => `${c[0]},${c[1]}`),
+    interior: ["1,1", "2,1", "1,2", "2,2", "1,3", "2,3"],
+    rim: [[1, 0], [2, 0]],
+  };
+}
+
+// Corner material for the frame. Falling blocks (sand, gravel, concrete
+// powder, anvil, scaffolding) cannot scaffold — a corner hung over the
+// doorway drops through the rim. TNT is out for the same reason dirt is
+// in: the doorway fire could prime it and blast the fresh frame apart.
+// Only full cubes accept a side-place; obsidian is held out of the list so
+// the 10 in the pocket stay ring material (the caller falls back to
+// obsidian corners only when the pocket has nothing else).
+const SCAFFOLD_FALLING = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|dragon_egg|scaffolding|pointed_dripstone|tnt|.*_concrete_powder|.*anvil.*)$/;
+const SCAFFOLD_JUNK = /^(dirt|coarse_dirt|rooted_dirt|grass_block|mud|packed_mud|clay|moss_block|cobblestone|mossy_cobblestone|cobbled_deepslate|stone|deepslate|tuff|netherrack|blackstone|andesite|diorite|granite|basalt|smooth_basalt|calcite|dripstone_block|end_stone|sandstone|red_sandstone|.*_planks|.*_log|.*_wood|.*_stem|.*_hyphae|.*_wool|.*_terracotta|.*_nylium|soul_sand|soul_soil|.*_bricks)$/;
+export function portalScaffoldName(items, blocksByName) {
+  const names = [...new Set((items || []).map((i) => i?.name).filter(Boolean))];
+  const cube = (n) => blocksByName?.[n]?.boundingBox === "block" && !SCAFFOLD_FALLING.test(n);
+  return names.find((n) => SCAFFOLD_JUNK.test(n) && cube(n)) || names.find((n) => cube(n) && n !== "obsidian") || null;
 }
 
 // Build a 4x5 obsidian frame ahead of the bot and light it. Returns the lit
 // nether_portal block or null. Shared by phasePortal and by phaseNetherBlaze's
 // no-portal recovery — the bot must be able to replace a lost/unreachable
 // portal, not just reuse the one it remembers.
-async function buildAndLightPortal(bot, mcData) {
-  if (!hasAny(bot, ["flint_and_steel"])) {
+async function buildAndLightPortal(bot, mcData, log = null) {
+  // lighter FIRST: flint_and_steel or a fire_charge both ignite a frame —
+  // building without one plants 10 obsidian in the ground for nothing and
+  // the next call has to mine it back out
+  if (!hasAny(bot, ["flint_and_steel", "fire_charge"])) {
     if (countItem(bot, "flint") < 1) {
-      await executeAction(bot, { type: "collect", block: "gravel", count: 16, maxDistance: 32 }, mcData);
+      // a pocket stack converts on the spot before walking to a vein
+      if (countItem(bot, (i) => i.name === "gravel") > 0) await gravelToFlint(bot, mcData, log).catch(() => {});
+      if (countItem(bot, "flint") < 1) {
+        await executeAction(bot, { type: "collect", block: "gravel", count: 16, maxDistance: 32 }, mcData);
+      }
     }
-    await ensureCraft(bot, mcData, "flint_and_steel", 1);
+    // the recipe is 1 flint + 1 iron_ingot — an iron-geared bot with empty
+    // ingot pockets can't light anything, so recover one before the craft
+    if (countItem(bot, "flint") >= 1 && countItem(bot, "iron_ingot") < 1) {
+      const raw = countItem(bot, "raw_iron");
+      if (raw > 0) {
+        const fuel = ironFuelPick(bot.inventory.items(), fuelReserveFloor());
+        if (fuel) {
+          // same carried-furnace lifecycle as the gate smelts
+          let fpos = null;
+          try {
+            const standing = bot.findBlock({ matching: (b) => b?.name === "furnace", maxDistance: 12 });
+            if (!standing && countItem(bot, "furnace") > 0) fpos = await placeFurnaceNear(bot, mcData, log);
+          } catch {
+            /* placement best-effort — smelt decides */
+          }
+          let r = { ok: false };
+          try {
+            r = await executeAction(bot, { type: "smelt", input: "raw_iron", output: "iron_ingot", fuel: fuel.name, count: Math.min(raw, 2, Math.max(1, Math.floor(fuel.cap * fuel.count))), timeoutMs: 40000 }, mcData).catch(() => ({ ok: false }));
+          } finally {
+            // run 170433: shed junk so the reclaim's drop lands in a free slot
+            await clearInventoryPressure(bot, mcData, log);
+            if (fpos) await reclaimFurnace(bot, mcData, log, fpos);
+          }
+          if (r.ok) log?.(`[portal] smelted iron for flint_and_steel`);
+        }
+      }
+      if (countItem(bot, "iron_ingot") < 1) {
+        for (const ore of ["iron_ore", "deepslate_iron_ore"]) {
+          const g = await executeAction(bot, { type: "collect", block: ore, count: 2, maxDistance: 16 }, mcData).catch(() => ({ ok: false }));
+          if (g?.ok) break;
+        }
+      }
+    }
+    // 2x2 shapeless needs the ingot too — a dry smelt/collect above must
+    // not fire the doomed craft
+    if (countItem(bot, "flint") >= 1 && countItem(bot, "iron_ingot") >= 1) {
+      await ensureCraft(bot, mcData, "flint_and_steel", 1).catch(() => {});
+    }
+    if (!hasAny(bot, ["flint_and_steel", "fire_charge"])) return null;
   }
-  // Build 4x5 portal frame
-  const base = bot.entity.position.floored();
-  const ox = base.x + 2;
-  const oy = base.y;
-  const oz = base.z;
-  // place vertical frame (simplified rectangle)
-  const frame = [
-    [0, 0],
-    [1, 0],
-    [2, 0],
-    [3, 0],
-    [0, 1],
-    [3, 1],
-    [0, 2],
-    [3, 2],
-    [0, 3],
-    [3, 3],
-    [0, 4],
-    [1, 4],
-    [2, 4],
-    [3, 4],
-  ];
-  for (const [dx, dy] of frame) {
+  const lighter = hasAny(bot, ["flint_and_steel"]) ? "flint_and_steel" : "fire_charge";
+  const base = bot.entity?.position?.floored();
+  if (!base) return null; // position briefly null around reconnect/world-save
+  const { cells: frame, ring: ringCells, interior, rim } = portalFrameCells();
+  const ring = new Set(ringCells);
+  const blocksByName = bot.registry?.blocksByName || mcData?.blocksByName || {};
+  const obsN = () => countItem(bot, (i) => i.name === "obsidian");
+  // corners are scaffolding-only, so any junk cube saves 4 obsidian — when
+  // the pocket has none at all, dig a little dirt rather than burn ring
+  // obsidian (a corner placed with obsidian is obsidian the ring still needs)
+  if (!portalScaffoldName(inventoryItems(bot), blocksByName) && obsN() < 14) {
+    await executeAction(bot, { type: "collect", block: "dirt", count: 4, maxDistance: 16 }, mcData).catch(() => ({}));
+  }
+  // try each compass side of the bot — a hillside or pool swallowing the
+  // east wall used to fail the same 4 cells every single tick. The wall
+  // plane is always 4 wide in x; the -2,+1 west entry keeps the bot's own
+  // column out of the span (an x-offset-only wall would sit ON the bot)
+  const dirs = [[2, 0], [-2, 1], [0, 2], [0, -2]];
+  const rot = globalThis.__portalBuildRot || 0;
+  for (let k = 0; k < dirs.length; k++) {
+    const [dx0, dz0] = dirs[(rot + k) % dirs.length];
+    const ox = base.x + dx0;
+    const oy = base.y;
+    const oz = base.z + dz0;
+    const cell = (x, y) => bot.blockAt(new Vec3(ox + x, oy + y, oz));
+    const open = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name);
+    // preflight: a ring cell must be air or already obsidian, a corner air
+    // or a full cube (solid terrain scaffolds for free; a torch does not).
+    // ANY unplaceable cell kills the site — a half-frame litters obsidian.
+    const scoreBlocked = () => {
+      let n = 0;
+      for (const [x, y] of frame) {
+        const b = cell(x, y);
+        const ok = ring.has(`${x},${y}`) ? open(b) || b?.name === "obsidian" : open(b) || b?.boundingBox === "block";
+        if (!ok) n += 1;
+      }
+      for (const k of interior) {
+        const [ix, iy] = k.split(",").map(Number);
+        const b = cell(ix, iy);
+        if (b && !open(b) && (b.boundingBox === "block" || /^(water|lava)$/.test(b.name))) n += 1;
+      }
+      return n;
+    };
+    const touchesFluid = (b) => {
+      if (!b?.position || /^(lava|water)$/.test(b.name || "")) return true;
+      for (const o of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        let n = null;
+        try { n = bot.blockAt(b.position.offset(o[0], o[1], o[2])); } catch { n = null; }
+        if (n && /^(lava|water)$/.test(n.name || "")) return true;
+      }
+      return false;
+    };
+    let blocked = scoreBlocked();
+    // doorway air must take the fire: a solid cell or a liquid sitting in
+    // the slot makes the ring unlightable AFTER the obsidian is spent.
+    // A deepslate pillar or a fence in an otherwise open site is dug here.
+    // A cell that is lava, or touches lava, is left alone.
+    if (blocked > 0 && blocked <= 10) {
+      const wanted = [];
+      for (const [x, y] of frame) {
+        const b = cell(x, y);
+        const isRing = ring.has(`${x},${y}`);
+        const ok = isRing ? open(b) || b?.name === "obsidian" : open(b) || b?.boundingBox === "block";
+        if (!ok && b) wanted.push(b);
+      }
+      for (const k of interior) {
+        const [ix, iy] = k.split(",").map(Number);
+        const b = cell(ix, iy);
+        if (b && !open(b) && (b.boundingBox === "block" || /^(water|lava)$/.test(b.name))) wanted.push(b);
+      }
+      const fatal = wanted.some((b) => touchesFluid(b));
+      if (!fatal) {
+        let dug = 0;
+        for (const b of wanted) {
+          if (!b?.position || open(b)) continue;
+          const here = bot.entity?.position;
+          if (here && here.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > 4.2) continue;
+          const d = await digInReach(bot, b, 8000).catch(() => null);
+          if (d?.ok) dug += 1;
+        }
+        if (dug) log?.(`[portal] cleared ${dug} blockers @${ox},${oy},${oz}`);
+        blocked = scoreBlocked();
+      }
+    }
+    if (blocked) {
+      log?.(`[portal] site ${ox},${oy},${oz} blocked=${blocked}`);
+      continue;
+    }
+    let placed = 0;
+    for (const [x, y, face, kind] of frame) {
+      const isRing = ring.has(`${x},${y}`);
+      const before = cell(x, y);
+      if (isRing ? before?.name === "obsidian" : before?.boundingBox === "block") {
+        if (isRing) placed += 1;
+        continue; // cell already does its job — never spend on it
+      }
+      // corner cells take whatever junk cube is in the pocket; obsidian is
+      // the last resort there — a wasted corner still self-heals because
+      // the recollect loop runs again whenever the pocket drops under 10
+      let item = kind === "corner" ? portalScaffoldName(inventoryItems(bot), blocksByName) : "obsidian";
+      if (kind === "corner" && !item) {
+        if (obsN() < 14) continue;
+        item = "obsidian";
+      }
+      await executeAction(
+        bot,
+        { type: "place", item, x: ox + x, y: oy + y, z: oz, face },
+        mcData
+      ).catch(() => ({}));
+      // verify, never assume — a refused place leaves the ring open
+      if (isRing && cell(x, y)?.name === "obsidian") placed += 1;
+    }
+    if (placed < ring.size) continue;
+    // the doorway slot is where the portal blocks spawn — a bot inside at
+    // light time rides the portal to the nether with the readiness gate
+    // unpassed. The slot is open on both z faces, so stepping off the wall
+    // plane always clears it; a bot that cannot get out makes this a bad
+    // site rather than a lit portal.
+    const inDoor = () => {
+      const f = bot.entity?.position?.floored();
+      // position gone mid-light (reconnect) — assume inside so the site is
+      // skipped rather than sparking blind
+      if (!f) return true;
+      const hit = (c) => c.z === oz && interior.includes(`${c.x - ox},${c.y - oy}`);
+      return hit(f) || hit(f.offset(0, 1, 0));
+    };
+    const stepOut = async () => {
+      const exits = [
+        { x: ox + 1.5, y: oy, z: oz + ((bot.entity?.position?.z ?? oz + 0.5) >= oz + 0.5 ? 3 : -2) },
+        { x: base.x + 0.5, y: base.y, z: base.z + 0.5 },
+      ];
+      for (const t of exits) {
+        if (!inDoor()) break;
+        await executeAction(bot, { type: "goto", x: t.x, y: t.y, z: t.z, range: 1, timeoutMs: 8000 }, mcData).catch(() => ({}));
+      }
+      return !inDoor();
+    };
+    if (!(await stepOut())) continue;
+    // light: click the TOP face of a bottom-rim cell — the fire lands
+    // inside the doorway and ignites the frame. (Clicking the interior
+    // air cell itself is the classic failure: there is no block to use
+    // the lighter on, so nothing ever spawns.)
+    const rimCell = rim.find(([x, y]) => cell(x, y)?.name === "obsidian");
+    let lit = null;
+    for (let tries = 0; !lit && rimCell && tries < 4; tries++) {
+      // the approach inside use_block can end IN the doorway (rim-adjacent
+      // cells satisfy its walk range) — re-verify before every spark
+      if (!(await stepOut())) break;
+      await executeAction(
+        bot,
+        { type: "use_block", block: "obsidian", item: lighter, x: ox + rimCell[0], y: oy + rimCell[1], z: oz, face: "top" },
+        mcData
+      ).catch(() => ({}));
+      await sleep(700);
+      lit = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+    }
+    if (lit) return lit;
+  }
+  // remember where the next call starts so a failed site isn't retried
+  globalThis.__portalBuildRot = (rot + 1) % dirs.length;
+  return null;
+}
+
+// Mobs worth a defensive swing during the fortress hunt. Neutral
+// zombified_piglins and barter piglins are deliberately absent — a blind
+// nearest-mob swing opens on them and pulls the whole herd. Wither
+// skeletons stay in the set (wither effect) but never become the primary
+// target: only the blaze node below hunts by name.
+export const NETHER_HOSTILE_RE = /^(ghast|hoglin|zoglin|piglin_brute|wither_skeleton|skeleton|magma_cube|blaze)$/;
+
+// 1.21 names every mob cage plain "spawner" — the blaze kind only exists in
+// a fortress, and a bastion's magma-cube spawner sits in blackstone. When
+// the chunk carried the block entity it names the mob outright; otherwise
+// fortress brickwork in the room is the tell. A name-only scan once chased
+// "blaze_spawner" — a block that does not exist on 1.21.
+export function isBlazeSpawner(bot, b) {
+  if (!b || !/^(spawner|blaze_spawner|mob_spawner)$/.test(b.name || "")) return false;
+  if (!b.position) return true; // section palette probe — can't rule it out
+  let be = null;
+  try {
+    be = b.blockEntity;
+  } catch {
+    be = null;
+  }
+  const id = spawnerEntityId(be);
+  if (id) return /blaze/i.test(id);
+  for (let dy = -3; dy <= 4; dy++) {
+    for (let dx = -5; dx <= 5; dx++) {
+      for (let dz = -5; dz <= 5; dz++) {
+        if (fortressKind(bot.blockAt(b.position.offset(dx, dy, dz))?.name) === "fortress") return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Piglins aggro on any nether visitor wearing no gold — ONE golden piece
+// pacifies the whole mob. Swaps are capped by armor loss: a golden helmet
+// trades even with iron (2 vs 2), so it always goes on; costlier trades
+// (iron leggings → gold) are only worth it when a barter demands them.
+const GOLD_ARMOR_PTS = {
+  leather_helmet: 1, golden_helmet: 2, chainmail_helmet: 2, iron_helmet: 2, diamond_helmet: 3, netherite_helmet: 3,
+  leather_chestplate: 3, golden_chestplate: 5, chainmail_chestplate: 5, iron_chestplate: 6, diamond_chestplate: 8, netherite_chestplate: 8,
+  leather_leggings: 2, golden_leggings: 3, chainmail_leggings: 4, iron_leggings: 5, diamond_leggings: 6, netherite_leggings: 6,
+  leather_boots: 1, golden_boots: 1, chainmail_boots: 1, iron_boots: 2, diamond_boots: 3, netherite_boots: 3,
+};
+const wearingGold = (bot) => [5, 6, 7, 8].some((s) => /^golden_/.test(bot.inventory.slots[s]?.name || ""));
+// Barter loot worth walking to: pearls pay the phase; obsidian and crying
+// obsidian finish a portal frame; the only potion a piglin throws is fire
+// resistance; a fire_charge re-lights a dead frame. Gravel/leather/string
+// stay on the ground — chasing junk drops eats the admire window.
+const BARTER_KEEP = /^(ender_pearl|obsidian|crying_obsidian|potion|splash_potion|lingering_potion|fire_charge|iron_nugget)$/;
+async function pacifyPiglins(bot, maxLoss = 1) {
+  const IDX = { head: 5, torso: 6, legs: 7, feet: 8 };
+  const DEST = { helmet: "head", chestplate: "torso", leggings: "legs", boots: "feet" };
+  if (wearingGold(bot)) return;
+  const cand = bot.inventory.items()
+    .filter((i) => /^golden_(helmet|chestplate|leggings|boots)$/.test(i.name))
+    .map((i) => ({
+      i,
+      dest: DEST[i.name.split("_")[1]],
+      loss: (GOLD_ARMOR_PTS[bot.inventory.slots[IDX[DEST[i.name.split("_")[1]]]]?.name] || 0) - (GOLD_ARMOR_PTS[i.name] || 0),
+    }))
+    .filter((c) => c.loss <= maxLoss)
+    .sort((a, b) => a.loss - b.loss)[0];
+  if (!cand) return;
+  await pt(bot.equip(cand.i, cand.dest), 8000, "equip gold piece").catch(() => null);
+}
+
+// Nether → overworld through the standing portal: standing inside the frame
+// ~4s flips the dimension (enterPortal is entry-only — its drive-through
+// loop walks AWAY when it sees a nether dim). The nether-side twin gets
+// recorded on every blaze tick that renders the frame.
+async function exitNether(bot, mcData) {
+  // the walkable interior floor: a findBlock hit can be a portal cell 2m up
+  // the frame, a GoalNear the bot can never stand at — lowest block wins
+  const floorPortal = (dist) =>
+    bot
+      .findBlocks({ matching: (b) => b?.name === "nether_portal", maxDistance: dist, count: 24 })
+      .reduce((a, b) => (a == null || b.y < a.y ? b : a), null);
+  let p = floorPortal(96);
+  if (!p) {
+    const me = bot.entity?.position;
+    if (!me) return { ok: false, message: "position unavailable" };
+    const site = portalSitesLoadFile(bot)
+      .filter((s) => /nether/i.test(String(s.dim || "")))
+      .map((s) => ({ s, d: Math.hypot(s.x - me.x, s.z - me.z) }))
+      .sort((a, b) => a.d - b.d)[0]?.s;
+    if (!site) return { ok: false, message: "no exit portal known" };
     await executeAction(
       bot,
-      { type: "place", item: "obsidian", x: ox + dx, y: oy + dy, z: oz, face: "top" },
-      mcData
-    );
-  }
-  // light — retry until the portal block actually exists. The use_block
-  // click must hit an inner frame face; from some angles the first cast
-  // sparks against the rim instead, so verify rather than assume
-  for (let lit = false, tries = 0; !lit && tries < 4; tries++) {
-    await executeAction(
-      bot,
-      { type: "use_block", block: "obsidian", item: "flint_and_steel", x: ox + 1, y: oy + 1, z: oz },
+      { type: "goto", x: site.x, y: site.y, z: site.z, range: 4, timeoutMs: 90000 },
       mcData
     ).catch(() => ({}));
-    await sleep(700);
-    lit = !!bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+    p = floorPortal(64);
+    if (!p && hasAny(bot, ["flint_and_steel"])) {
+      // a ghast fireball can blow the portal out — the obsidian frame still
+      // stands at the recorded site, so spark it instead of reporting
+      // "no exit portal" forever (same spark retry as the re-entry path)
+      const obs = bot.findBlock({ matching: (b) => b?.name === "obsidian", maxDistance: 32 });
+      if (obs) {
+        await executeAction(
+          bot,
+          { type: "use_block", block: "obsidian", item: "flint_and_steel", x: obs.position.x, y: obs.position.y, z: obs.position.z },
+          mcData
+        ).catch(() => ({}));
+        p = floorPortal(64);
+      }
+    }
   }
-  return bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+  if (!p) return { ok: false, message: "no exit portal in range" };
+  // GoalNear stops beside the frame — keep stepping back inside the portal
+  // blocks until the 4s teleport timer fires
+  for (let t = 0; t < 16 && /nether/i.test(String(bot.game?.dimension || "")); t++) {
+    await executeAction(
+      bot,
+      { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.5, timeoutMs: 10000 },
+      mcData
+    ).catch(() => ({}));
+    await sleep(4500);
+  }
+  return { ok: !/nether/i.test(String(bot.game?.dimension || "")), message: "portal crossed back" };
+}
+
+// Burn ticks keep landing after the fireball is gone, and a path that
+// clipped a lava lip cooks the bot the same way. Hop to the first neighbor
+// with clean air and a real floor; returning false leaves the tick to the
+// normal combat code (boundedCombat already flees at lethal health).
+async function stepOffFire(bot, mcData) {
+  const p = bot.entity?.position?.floored?.();
+  if (!p) return false;
+  const burning = (b) => b && /^(fire|soul_fire|lava)$/.test(b.name || "");
+  if (!burning(bot.blockAt(p)) && !burning(bot.blockAt(p.offset(0, 1, 0)))) return false;
+  const open = (b) => b && /^(air|cave_air|void_air)$/.test(b.name || "");
+  const floor = (b) => b && !/air|cave_air|void_air|fire|soul_fire|lava|water|magma_block/.test(b.name || "");
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const q = p.offset(dx, 0, dz);
+    if (open(bot.blockAt(q)) && open(bot.blockAt(q.offset(0, 1, 0))) && floor(bot.blockAt(q.offset(0, -1, 0)))) {
+      await executeAction(bot, { type: "goto", x: q.x, y: q.y, z: q.z, range: 0.3, timeoutMs: 5000 }, mcData).catch(() => ({}));
+      return true;
+    }
+  }
+  return false;
+}
+
+// Blazes spawn-flood a 2-tall room: every open lane off the cage is a
+// fireball lane. Before camping, plug the two columns flanking the cell
+// the bot approaches through (cage floor height, 2 tall). The middle cell
+// stays open as the bot's doorway — blazes funnel through the one gap the
+// shield already watches. Best-effort: a refused cell stays open.
+async function wallOffBlazeLane(bot, spawnerPos) {
+  const mat = bot.inventory.items().find((i) => /^(netherrack|cobblestone|cobbled_deepslate|blackstone|basalt|dirt)$/.test(i.name));
+  if (!mat) return 0;
+  const me = bot.entity.position;
+  // lane axis = dominant horizontal direction cage → bot; the doorway is
+  // the cage-adjacent cell on that axis, walls go on its two flanks
+  const dx = me.x - spawnerPos.x;
+  const dz = me.z - spawnerPos.z;
+  const lx = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) || 1 : 0;
+  const lz = lx === 0 ? Math.sign(dz) || 1 : 0;
+  const px = -lz;
+  const pz = lx;
+  const sp = spawnerPos.floored();
+  try {
+    await pt(bot.equip(mat, "hand"), 5000, "equip wall block");
+  } catch {
+    return 0;
+  }
+  const open = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name || "");
+  let placed = 0;
+  for (const side of [1, -1]) {
+    for (const dy of [0, 1]) {
+      const cell = sp.offset(lx + px * side, dy, lz + pz * side);
+      if (!open(bot.blockAt(cell))) continue;
+      const below = bot.blockAt(cell.offset(0, -1, 0));
+      if (!below || /air|cave_air|void_air|fire|soul_fire|lava/.test(below.name || "")) continue;
+      try {
+        await pt(bot.placeBlock(below, new Vec3(0, 1, 0)), 5000, "wall place");
+        if (!open(bot.blockAt(cell))) placed += 1;
+      } catch {
+        /* refused — leave the cell open */
+      }
+    }
+  }
+  return placed;
+}
+
+async function netherHomeIfReady(bot, mcData, state, log) {
+  if (!/nether/i.test(String(bot.game?.dimension || ""))) return null;
+  if (!pearlStockReady({ rods: countItem(bot, "blaze_rod"), pearls: countItem(bot, "ender_pearl") })) return null;
+  return await returnToOverworld(bot, mcData, state, log);
 }
 
 async function phaseNetherBlaze(bot, mcData, state, log) {
+  act("phaseNetherBlaze");
   // verify dimension first — the bot slips back to the overworld through the
   // portal and then explores the wrong world forever
   const dim = String(bot.game?.dimension || "");
   if (!/nether/i.test(dim)) {
+    state.blazeLegAt = 0; // outside — the next leg in gets a fresh clock
+    state._portalLanded = false; // the landing check runs once per entry
+    // Ten obsidian and a lighter are the portal, not a reason to walk into
+    // a mineshaft for armor. The gold-armor gate sent this kit into a cave
+    // spider at 128,-47,99 (run 180500). Build the niche first; the gate
+    // still covers a later re-entry that has no frame.
+    const underground = (bot.entity?.position?.y ?? 99) <= -20;
+    const canFrame = hasAny(bot, ["diamond_pickaxe", "netherite_pickaxe"]) && hasAny(bot, ["flint_and_steel", "fire_charge"]);
+    if (underground && canFrame) {
+      if (countItem(bot, (i) => i.name === "obsidian") >= 10) {
+        return await carvePortalNiche(bot, mcData, state, log);
+      }
+      const poured = await pourLavaLakeObsidian(bot, mcData, state, log).catch(() => null);
+      if (poured?.message) return poured;
+    }
     const gated = await netherGate(bot, mcData, state, log);
     if (gated) return gated;
     let back = await enterPortal(bot, mcData);
@@ -10441,7 +26000,9 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         back = await enterPortal(bot, mcData);
       }
     }
-    if (!back.ok && countItem(bot, "obsidian") >= 10) {
+    // exact name only — a substring count lets bartered crying_obsidian fake
+    // the 10-frame gate, and the builder then can't complete a single cell
+    if (!back.ok && countItem(bot, (i) => i.name === "obsidian") >= 10) {
       // portal lost/out of range — build a fresh frame instead of spinning
       const built = await buildAndLightPortal(bot, mcData).catch(() => null);
       if (built) portalSiteRecord(built.position.floored(), bot);
@@ -10449,19 +26010,134 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     }
     return { ok: true, phase: "nether", message: back.ok ? "re-entering portal" : `nether re-entry: ${back.message}` };
   }
+  // the nether-side twin is the way back out — record it every time the
+  // frame renders so exitNether can walk home after the eyes are made
+  const seenPortal = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 24 });
+  if (seenPortal) portalSiteRecord(seenPortal.position.floored(), bot);
+  tuneNetherMovements(bot);
+  try { rememberNetherPortal(bot, state); } catch { /* portal file is best-effort */ }
+  // Detector cadence — the in-nether blaze step scans the loaded ~96m
+  // belt for fortress brickwork (nether_bricks/fence/stairs), the blaze
+  // cage, and live blazes BEFORE any leg commits. First brick contact arms
+  // the verified-approach branches below (fortressApproach — pathStandable
+  // + safeGoto, lava and a void>3 refuse) instead of the old raw goto that
+  // dropped runs into the moat after first contact.
+  // The old findBlock was a SYNC full-sphere walk — 72m is ~1.5M cells and
+  // the tick drifted 6-9s under it (Paper keepalive drops). scanFortressBand
+  // is the async y46..84 belt sweep: ~53k blockAt reads yielding every
+  // 6000, re-run on the first step, after >=24m of travel, or every 8
+  // ticks — the movedScan-style amortization, so between cadence points
+  // detSpawner/detBrick stay null and sites.json steers instead.
+  const detDue = (() => {
+    const at = state._detAt;
+    const p = bot.entity?.position;
+    state._detTick = (state._detTick || 0) + 1;
+    if (!at || !p || Math.hypot(p.x - at.x, p.z - at.z) >= 24 || state._detTick >= 8) {
+      state._detAt = { x: p ? p.x : 0, z: p ? p.z : 0 };
+      state._detTick = 0;
+      return true;
+    }
+    return false;
+  })();
+  let detSpawner = null;
+  let detBrick = null;
+  if (detDue) {
+    const band = await scanFortressBand(bot, 96).catch(() => null);
+    if (band?.found) {
+      const hitPos = new Vec3(Math.floor(band.x), Math.floor(band.y), Math.floor(band.z));
+      let hitBlock = null;
+      try {
+        hitBlock = bot.blockAt(hitPos);
+      } catch {
+        hitBlock = null;
+      }
+      const hitName = hitBlock?.name || band.name || "";
+      // a cage counts as the camp target only once the mob id (or the
+      // brickwork room around it) proves blaze — never a bastion magma cube
+      if (hitBlock && /spawner/.test(hitName) && isBlazeSpawner(bot, hitBlock)) detSpawner = hitBlock;
+      else if (fortressKind(hitName) === "fortress") detBrick = hitBlock || { position: hitPos };
+      // every belt hit is structure evidence: sitesAdd feeds siteBeam's
+      // ~112m bend from disk, and _fortressSite pins it for the next step
+      const sitePos = (detSpawner || detBrick)?.position || hitPos;
+      sitesAdd(bot, "fortress", sitePos);
+      state._fortressSite = { x: sitePos.x, y: sitePos.y, z: sitePos.z };
+    }
+    // the belt sweep doubles as the warped-forest spotter for the pearl leg
+    if (band?.warped && !state.warpedForestPos) {
+      state.warpedForestPos = {
+        x: Math.floor(band.warped.x),
+        y: Math.floor(band.warped.y ?? bot.entity?.position?.y ?? 64),
+        z: Math.floor(band.warped.z),
+      };
+      log?.(`[blaze] warped forest noted ${state.warpedForestPos.x},${state.warpedForestPos.z}`);
+    }
+  }
+  const detBlaze = Object.values(bot.entities).some((e) => mobName(e) === "blaze");
+  // First verified fortress CONTACT arms the runharness's one-shot
+  // checkpoint (tag split5_fortress_found, polled off this shared state):
+  // the detector only proves the structure is loaded — contact is a cage
+  // or brick inside ~16m while hp can still pay a blaze tick. The flag
+  // latches once; the harness owns the save-all and the done latch.
+  const detPos = (detSpawner || detBrick)?.position;
+  const mePos = bot.entity?.position;
+  if (!state.fortressContact && detPos && mePos && bot.health >= 14 && detPos.distanceTo(mePos) <= 16) {
+    state.fortressContact = { x: Math.floor(detPos.x), y: Math.floor(detPos.y), z: Math.floor(detPos.z), at: Date.now() };
+    log?.(`[blaze] fortress contact ${state.fortressContact.x},${state.fortressContact.y},${state.fortressContact.z} — checkpoint armed`);
+  }
+  if (!state._portalShelled) {
+    const shell = await armorNetherPortal(bot, mcData, log).catch(() => null);
+    if (shell?.ok || /hostiles|no deepslate/.test(String(shell?.message || ""))) state._portalShelled = true;
+  }
+  // the exit side of the fresh portal is a ledge over lava half the time —
+  // prove a safe side or lay the platform+bridge BEFORE any walk off it
+  if (!state._portalLanded) {
+    const landed = await portalLandingSafe(bot, mcData, state, log).catch(() => null);
+    if (landed?.ok || /hostiles|no portal|no deepslate|thin shell|not in nether|far/.test(String(landed?.message || ""))) {
+      state._portalLanded = true;
+    }
+  }
+  const home = await netherHomeIfReady(bot, mcData, state, log).catch(() => null);
+  if (home) return home;
+  const wearingGold = [5, 6, 7, 8].some((s) => /^golden_/.test(bot.inventory?.slots?.[s]?.name || ""));
+  if (!wearingGold) {
+    const gold = await ensureNetherGoldArmor(bot, mcData, log).catch(() => null);
+    if (gold?.message && !gold.done && !/no nether_gold_ore|guarded/.test(String(gold.message || ""))) return gold;
+  }
+  const farm = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
+  const yNow = bot.entity?.position?.y ?? 0;
+  if (farm && (!String(farm.message || "").includes("lava") || yNow >= 48)) return farm;
+  const horizon = await netherHorizonStep(bot, mcData, state, log).catch(() => null);
+  if (horizon) return horizon;
+  if (farm) return farm;
+  // one gold piece pacifies piglins — a crimson sweep in full iron still
+  // gets dogpiled without it
+  await pacifyPiglins(bot);
   // Rods on the ground are the whole phase. A kill that never walks onto
   // the drop looks like "no blaze progress" forever.
   const intent = blazeIntent({
     rods: countItem(bot, "blaze_rod"),
     powder: countItem(bot, "blaze_powder"),
-    blazeNear: Object.values(bot.entities).some((e) => mobName(e) === "blaze"),
-    spawnerNear: !!bot.findBlock?.({ matching: (b) => b?.name === "blaze_spawner", maxDistance: 48 }),
-    fortressNear: !!bot.findBlock?.({ matching: (b) => fortressKind(b?.name) === "fortress", maxDistance: 64 }),
+    eyes: countItem(bot, "ender_eye"),
+    blazeNear: detBlaze,
+    spawnerNear: !!detSpawner,
+    fortressNear: !!(detSpawner || detBrick),
   });
   if (intent === "enough") {
     await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
     return { ok: true, phase: "blaze", message: `blaze rods banked (${countItem(bot, "blaze_rod")})`, milestone: "BLAZE_RODS" };
   }
+  // burn ticks land after the fireball dies — never finish a step standing
+  // in the flame or on the lava lip a clipped path left us on
+  if (await stepOffFire(bot, mcData)) {
+    return { ok: true, phase: "blaze", message: "stepped out of fire" };
+  }
+  // A blaze leg is ~9 minutes, not the rest of the run: past that the bot
+  // is sweeping basalt on fumes while every fortress tick costs hp. Walk
+  // out through the recorded portal — the ladder re-enters with a fresh
+  // clock (a >30min stamp is an abandoned leg's, never a reason to bail).
+  if (!state.blazeLegAt || Date.now() - state.blazeLegAt > 30 * 60000) state.blazeLegAt = Date.now();
+  // A 9-minute exit used to leave the nether before 7 rods. SPLIT_5 is 35
+  // minutes from entry, and the walk home runs only once both stocks are in.
   // A bow lets the bot shoot a blaze off its pillar instead of standing in
   // the fireball. Craft only when the string and sticks are already carried.
   if (intent === "fight" && !hasAny(bot, ["bow"]) && countItem(bot, "string") >= 3 && countItem(bot, "stick") >= 3) {
@@ -10469,43 +26145,90 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   }
   const blaze = Object.values(bot.entities).find((e) => mobName(e) === "blaze");
   if (blaze) {
-    await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32 }, mcData);
+    const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32 }, mcData);
+    // a blaze outside the 32m combat reach leaves intent stuck on "fight"
+    // while the attack refuses forever — close the gap instead, but only
+    // on a verified leg: a blaze hovering over the moat stays a bow
+    // problem, never a blind walk off the deck
+    if (!r.ok && blaze.position && blaze.position.distanceTo(bot.entity.position) > 8) {
+      await fortressApproach(bot, mcData, blaze.position, Date.now() + 30000).catch(() => null);
+    }
     await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
     return { ok: true, phase: "blaze", message: `fight blaze rods=${countItem(bot, "blaze_rod")}`, milestone: "BLAZE_FIGHT" };
   }
   // The spawner room is the farm. Camp it instead of wandering the bridge.
-  const spawner = bot.findBlock({ matching: (b) => b?.name === "blaze_spawner", maxDistance: 64 });
+  const spawner = detSpawner;
   if (spawner) {
     sitesAdd(bot, "fortress", spawner.position);
-    await executeAction(
-      bot,
-      { type: "goto", x: spawner.position.x, y: spawner.position.y, z: spawner.position.z, range: 4, timeoutMs: 60000 },
-      mcData
-    ).catch(() => ({}));
-    await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
-    return { ok: true, phase: "blaze", message: "camp blaze spawner", milestone: "FORTRESS" };
+    // plug the flanking fireball lanes BEFORE the camp pulls aggro — once
+    // a blaze is loaded the fight branch above owns every tick
+    const skey = `${spawner.position.x},${spawner.position.y},${spawner.position.z}`;
+    if (state._walledLane !== skey && spawner.position.distanceTo(bot.entity.position) < 14) {
+      state._walledLane = skey;
+      const walled = await wallOffBlazeLane(bot, spawner.position);
+      if (walled > 0) log?.(`[blaze] walled ${walled} lane cell(s)`);
+    }
+    // Same contract as brick contact: only a verified hop walks toward the
+    // cage — the raw goto used to march lava lips on a 60s path.
+    const p0s = bot.entity.position;
+    const sfail = `${Math.round(spawner.position.x / 8)},${Math.round(spawner.position.z / 8)}`;
+    state._spawnFail = state._spawnFail?.key === sfail && Math.hypot(state._spawnFail.x - p0s.x, state._spawnFail.z - p0s.z) < 80
+      ? state._spawnFail
+      : { key: sfail, n: 0, x: Math.round(p0s.x), z: Math.round(p0s.z) };
+    if (state._spawnFail.n < 3) {
+      const stepped = await fortressApproach(bot, mcData, spawner.position, Date.now() + 60000).catch(() => null);
+      if (stepped === "went" || stepped === "near") {
+        state._spawnFail = null;
+        await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
+        return { ok: true, phase: "blaze", message: stepped === "near" ? "camp blaze spawner" : "approach blaze spawner", milestone: "FORTRESS" };
+      }
+      state._spawnFail.n += 1;
+      // an unreachable cage (sealed wall, lava moat) must not eat every
+      // tick — after 3 refusals the sweep below relocates the scan
+      return { ok: true, phase: "blaze", message: `spawner approach refused (${state._spawnFail.n})` };
+    }
   }
-  // nether bricks, fences, stairs, and the wart farm — not just the two names
-  const brick = bot.findBlock({
-    matching: (b) => fortressKind(b?.name) === "fortress",
-    maxDistance: 64,
-  });
+  // nether bricks, fences, stairs, and the wart farm — not just the two
+  // names (the detector scan at the top of the step already read them)
+  const brick = detBrick;
   if (brick) {
     sitesAdd(bot, "fortress", brick.position);
-    await executeAction(
-      bot,
-      { type: "goto", x: brick.position.x, y: brick.position.y, z: brick.position.z, range: 2, timeoutMs: 90000 },
-      mcData
-    );
-    return { ok: true, phase: "blaze", message: "goto fortress", milestone: "FORTRESS" };
+    const p0 = bot.entity.position;
+    const key = `${Math.round(brick.position.x / 8)},${Math.round(brick.position.z / 8)}`;
+    state._brickFail = state._brickFail?.key === key && Math.hypot(state._brickFail.x - p0.x, state._brickFail.z - p0.z) < 80
+      ? state._brickFail
+      : { key, n: 0, x: Math.round(p0.x), z: Math.round(p0.z) };
+    if (state._brickFail.n < 3) {
+      // First-contact approach is a verified hop: the brick is often a
+      // bridge over the lava sea — only a pathStandable-clean leg gets
+      // walked (lava / a void>3 refuse before the pathfinder moves).
+      const stepped = await fortressApproach(bot, mcData, brick.position, Date.now() + 45000).catch(() => null);
+      if (stepped === "went" || stepped === "near") {
+        state._brickFail = null;
+        return { ok: true, phase: "blaze", message: "goto fortress", milestone: "FORTRESS" };
+      }
+      state._brickFail.n += 1;
+      // an unreachable face (sealed wall, lava moat) used to eat every tick —
+      // after 3 refusals the sweep below relocates the scan instead
+      return { ok: true, phase: "blaze", message: `fortress approach refused (${state._brickFail.n})` };
+    }
   }
   const p = bot.entity.position;
   const known = sitesLoad(bot, "fortress").sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0];
   if (known && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
-    const d = Math.hypot(known.x - p.x, known.z - p.z);
-    const k = Math.min(1, 60 / d);
-    await executeAction(bot, { type: "goto", x: p.x + (known.x - p.x) * k, y: known.y, z: p.z + (known.z - p.z) * k, range: 3, timeoutMs: 70000 }, mcData).catch(() => ({}));
-    return { ok: true, phase: "blaze", message: `back to known fortress ${known.x},${known.z} d=${d | 0}` };
+    const key = `${Math.round(known.x / 8)},${Math.round(known.z / 8)}`;
+    state._siteFail = state._siteFail?.key === key && Math.hypot(state._siteFail.x - p.x, state._siteFail.z - p.z) < 80
+      ? state._siteFail
+      : { key, n: 0, x: Math.round(p.x), z: Math.round(p.z) };
+    if (state._siteFail.n < 3) {
+      const d = Math.hypot(known.x - p.x, known.z - p.z);
+      // remembered sites get the same verified hop — the site was stamped
+      // from a block sighting, the ground between may be lava sea
+      const stepped = await fortressApproach(bot, mcData, known, Date.now() + 70000).catch(() => null);
+      if (stepped === "went" || stepped === "near") state._siteFail = null;
+      else state._siteFail.n += 1;
+      return { ok: true, phase: "blaze", message: `back to known fortress ${known.x},${known.z} d=${d | 0}` };
+    }
   }
   // systematic sweep around the arrival portal
   const sw = (state.netherSweep = state.netherSweep || { o: { x: Math.round(p.x), z: Math.round(p.z) }, k: 0 });
@@ -10518,8 +26241,14 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const dd = Math.hypot(t2.x - p.x, t2.z - p.z) || 1;
   const kk = Math.min(1, 48 / dd);
   await executeAction(bot, { type: "goto", x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk, range: 3, timeoutMs: 60000 }, mcData).catch(() => ({}));
-  // fight piglins/ghasts if attacked
-  await executeAction(bot, { type: "attack", maxDurationMs: 8000, maxDistance: 16 }, mcData);
+  // fight back only true hostiles, nearest first — a blind swing opens on
+  // neutral zombified_piglins and pulls the whole herd
+  const threat = Object.values(bot.entities)
+    .filter((e) => e?.position && NETHER_HOSTILE_RE.test(mobName(e)) && e.position.distanceTo(bot.entity.position) < 16)
+    .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0];
+  if (threat) {
+    await executeAction(bot, { type: "attack", name: mobName(threat), maxDurationMs: 8000, maxDistance: 16 }, mcData);
+  }
   return { ok: true, phase: "nether", message: "explore nether", milestone: "NETHER_EXPLORE" };
 }
 
@@ -10537,17 +26266,47 @@ async function pickupDrops(bot, mcData, re, radius = 16) {
 }
 
 // Pearl strategies, cheapest first:
-//  barter — in the Nether with gold + golden helmet, toss gold at piglins
+//  barter — in the Nether with gold + any worn gold piece, feed piglins 1
+//           ingot per admire (~2.2% → 2-4 pearls a toss: ~200g for a kit)
 //  hunt   — endermen anywhere loaded (Nether warped/soul valleys, overworld
 //           nights); kill then pick the pearl up
 //  sweep  — overworld surface spokes from base at night to load new spawns
 async function phasePearls(bot, mcData, state, log) {
+  act("phasePearls");
   const dim = String(bot.game?.dimension || "");
+  if (/nether/i.test(dim)) {
+    tuneNetherMovements(bot);
+    try { rememberNetherPortal(bot, state); } catch { /* portal file is best-effort */ }
+    const home = await netherHomeIfReady(bot, mcData, state, log).catch(() => null);
+    if (home) return home;
+    const roof = await endermanRoofStep(bot, mcData, state, log).catch(() => null);
+    if (roof) return roof;
+    const traded = await barterPocketStep(bot, mcData, state, log).catch(() => null);
+    if (traded) return traded;
+  }
   const me = bot.entity.position;
   const enderman = Object.values(bot.entities)
     .filter((e) => mobName(e) === "enderman" && e.position.distanceTo(me) < 40)
     .sort((x, y) => x.position.distanceTo(me) - y.position.distanceTo(me))[0];
-  const piglin = Object.values(bot.entities).find((e) => mobName(e) === "piglin" && e.position.distanceTo(me) < 32);
+  // A barterable piglin is an ADULT with no brute/hoglin on top of it: a
+  // baby pockets the ingot and never pays out, a piglin_brute is NEVER
+  // pacified by gold, and a hoglin mauls the bot mid-admire. The baby flag
+  // index comes from the registry (17 on 1.21) — hardcoding it misfires on
+  // other versions. `miss` blacklists individuals that ate 2 ingots with no
+  // payout, the fallback when equipment metadata never arrives.
+  const babyIx = bot.registry?.entitiesByName?.piglin?.metadataKeys?.indexOf("baby") ?? -1;
+  const barter = (state.barter = state.barter || { t: 0, miss: {} });
+  const dangerNear = (e) => Object.values(bot.entities).some((b) =>
+    /^(piglin_brute|hoglin|zoglin)$/.test(mobName(b)) && b.position && b.position.distanceTo(e.position) < 15);
+  const piglinPick = Object.values(bot.entities)
+    .filter((e) => mobName(e) === "piglin" && e.position && e.position.distanceTo(me) < 32)
+    .map((e) => ({
+      e,
+      bad: ((babyIx >= 0 && e.metadata?.[babyIx] === true) || (barter.miss[e.id] || 0) >= 2 || dangerNear(e)) ? 1 : 0,
+      d: e.position.distanceTo(me),
+    }))
+    .sort((a, b) => a.bad - b.bad || a.d - b.d)[0];
+  const piglin = piglinPick && !piglinPick.bad ? piglinPick.e : null;
   const worn = [5, 6, 7, 8].map((s) => bot.inventory.slots[s]).filter(Boolean);
   const armor = armorPoints(worn);
   const tod = bot.time?.timeOfDay ?? 0;
@@ -10557,7 +26316,9 @@ async function phasePearls(bot, mcData, state, log) {
     eyes: countItem(bot, "ender_eye"),
     gold: countItem(bot, "gold_ingot"),
     nuggets: countItem(bot, "gold_nugget"),
-    helmet: bot.inventory.slots[5]?.name === "golden_helmet" || countItem(bot, "golden_helmet") > 0,
+    // ANY worn/carried gold piece pacifies — a bartered pair of boots is as
+    // good as the helmet this field is named after
+    helmet: wearingGold(bot) || bot.inventory.items().some((i) => /^golden_(helmet|chestplate|leggings|boots)$/.test(i.name)),
     endermanNear: !!enderman,
     piglinNear: !!piglin,
     dim,
@@ -10576,24 +26337,44 @@ async function phasePearls(bot, mcData, state, log) {
     return { ok: true, phase: "pearls", message: `nuggets → gold x${batch}`, milestone: "GOLD" };
   }
   if (intent === "mine_gold") {
-    const ore = bot.findBlock({
-      matching: (b) => b && /^(nether_gold_ore|gold_ore|deepslate_gold_ore)$/.test(b.name),
+    // Breaking gold ore aggros every piglin inside ~16m — gold armor does
+    // NOT cover it. Pick the nearest vein no piglin guards; a guarded pit
+    // is skipped this tick, never dug under a mob that will turn hostile.
+    const guarded = (pos) => Object.values(bot.entities).some((e) =>
+      /^(piglin|piglin_brute)$/.test(mobName(e)) && e.position && e.position.distanceTo(pos) < 16);
+    const spots = (bot.findBlocks?.({
+      matching: (b) => b && /^(nether_gold_ore|gold_ore|deepslate_gold_ore)$/.test(b.name || ""),
       maxDistance: 32,
-    });
-    if (ore) {
+      count: 8,
+    }) || []).map((p) => bot.blockAt(p)).filter(Boolean);
+    const ore = spots.find((b) => !guarded(b.position)) || null;
+    // an unreachable vein (lava ring, sealed pocket) used to loop digs
+    // forever — 3 refusals on the same block falls through to the sweep
+    const key = ore ? `${ore.position.x},${ore.position.y},${ore.position.z}` : null;
+    state._goldOreFail = state._goldOreFail?.key === key ? state._goldOreFail : { key, n: 0 };
+    if (ore && state._goldOreFail.n < 3) {
+      await pacifyPiglins(bot); // worn gold still stops sight-aggro on the walk over
       await executeAction(bot, { type: "goto", x: ore.position.x, y: ore.position.y, z: ore.position.z, range: 3, timeoutMs: 20000 }, mcData).catch(() => ({}));
-      await executeAction(bot, { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 15000 }, mcData).catch(() => ({}));
+      const d = await executeAction(bot, { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 15000 }, mcData).catch(() => ({ ok: false }));
+      state._goldOreFail.n = d?.ok === false ? state._goldOreFail.n + 1 : 0;
       await pickupDrops(bot, mcData, /^gold_nugget$/, 8);
       return { ok: true, phase: "pearls", message: "mined nether gold", milestone: "GOLD" };
     }
+    // every vein in reach is guarded — fall through to the nether sweep,
+    // which both leaves the grudge radius and scans for an unguarded pit
   }
   if (intent === "seek_enderman" || intent === "find_piglin") {
     const want = intent === "seek_enderman" ? "enderman" : "piglin";
-    const marker = bot.findBlock({ matching: (b) => netherBiomeSteer(b?.name) === want, maxDistance: 72 });
+    // The fortress-beam legs pin the first enderman-biome sighting in
+    // state.warpedForestPos — a proven warped forest outranks whatever
+    // warped block a fresh 72m scan happens to land first.
+    const marker =
+      (want === "enderman" && state.warpedForestPos) ||
+      bot.findBlock({ matching: (b) => netherBiomeSteer(b?.name) === want, maxDistance: 72 })?.position;
     if (marker) {
       await executeAction(
         bot,
-        { type: "goto", x: marker.position.x, y: marker.position.y + 1, z: marker.position.z, range: 3, timeoutMs: 45000 },
+        { type: "goto", x: marker.x, y: marker.y + 1, z: marker.z, range: 3, timeoutMs: 45000 },
         mcData
       ).catch(() => ({}));
       return { ok: true, phase: "pearls", message: `toward ${want} ground` };
@@ -10607,20 +26388,65 @@ async function phasePearls(bot, mcData, state, log) {
     return { ok: true, phase: "pearls", message: `hunt enderman +${got} (pearls=${countItem(bot, "ender_pearl")})`, milestone: got > 0 ? "PEARL" : "ENDERMAN" };
   }
   if (/nether/i.test(dim)) {
+    // keep the pacifier on for the whole nether leg, not just the toss
+    await pacifyPiglins(bot);
     const gold = countItem(bot, "gold_ingot");
     if (gold >= 1 && piglin) {
-      if (!bot.inventory.slots[5] || bot.inventory.slots[5].name !== "golden_helmet") {
-        if (countItem(bot, "golden_helmet") < 1 && gold >= 5) await ensureCraft(bot, mcData, "golden_helmet", 1).catch(() => null);
-        const gh = bot.inventory.items().find((i) => i.name === "golden_helmet");
-        if (gh) await pt(bot.equip(gh, "head"), 8000, "equip golden helmet").catch(() => null);
+      if (!wearingGold(bot)) {
+        // golden_boots is the cheapest pacifier at 4 ingots — the helmet
+        // this used to craft costs 5
+        if (!bot.inventory.items().some((i) => /^golden_(helmet|chestplate|leggings|boots)$/.test(i.name)) && gold >= 4) {
+          await ensureCraft(bot, mcData, "golden_boots", 1).catch(() => null);
+        }
+        await pacifyPiglins(bot, 99); // a live trade beats the armor loss
       }
-      if (bot.inventory.slots[5]?.name === "golden_helmet") {
-        await executeAction(bot, { type: "goto", x: piglin.position.x, y: piglin.position.y, z: piglin.position.z, range: 3, timeoutMs: 20000 }, mcData).catch(() => ({}));
-        await bot.lookAt(piglin.position.offset(0, 1.2, 0), true).catch(() => null);
+      if (wearingGold(bot)) {
+        const pre = bot.entities[piglin.id] || piglin;
+        await executeAction(bot, { type: "goto", x: pre.position.x, y: pre.position.y, z: pre.position.z, range: 3, timeoutMs: 20000 }, mcData).catch(() => ({}));
+        // re-read after the walk — a wandering piglin leaves the toss arc
+        // aimed at where it stood 20s ago
+        const cur = bot.entities[piglin.id] || pre;
+        await bot.lookAt(cur.position.offset(0, 1.2, 0), true).catch(() => null);
         const g = bot.inventory.items().find((i) => i.name === "gold_ingot");
-        if (g) await bot.toss(g.type, null, Math.min(4, g.count)).catch(() => null);
-        await sleep(9000);
-        await pickupDrops(bot, mcData, /^ender_pearl$/, 12);
+        // A tossed STACK barters exactly once — the piglin pockets the
+        // extra ingots. Feed ONE per admire window (~6-8s), never while it
+        // still holds the last ingot (equipment[1] = offhand) and never
+        // onto gold lying uncollected — except after 12s, when the first
+        // toss clearly landed somewhere it can't reach.
+        const admiring = cur.equipment?.[1]?.name === "gold_ingot";
+        const looseGold = Object.values(bot.entities).some((e) => {
+          if (e?.name !== "item" || e.position.distanceTo(me) > 12) return false;
+          try { return e.getDroppedItem?.()?.name === "gold_ingot"; } catch { return false; }
+        });
+        let tossed = false;
+        if (g && !admiring && cur.position.distanceTo(me) < 8 && (!looseGold || Date.now() - barter.t > 12000)) {
+          await bot.toss(g.type, null, 1).catch(() => null);
+          barter.t = Date.now();
+          tossed = true;
+        }
+        // The payout can be ANY loot-table row — watch for a fresh drop
+        // that isn't our ingot (admire ends with the piglin throwing it).
+        const preDrops = new Set(Object.values(bot.entities).filter((e) => e?.name === "item").map((e) => e.id));
+        const freshOut = () => Object.values(bot.entities).find((e) => {
+          if (e?.name !== "item" || preDrops.has(e.id) || e.position.distanceTo(me) > 14) return false;
+          try { return e.getDroppedItem?.()?.name !== "gold_ingot"; } catch { return false; }
+        });
+        for (let t = 0; t < 20 && !freshOut(); t++) {
+          await sleep(500);
+          const live = bot.entities[piglin.id];
+          if (!live || live.isValid === false) break; // walked off or despawned
+        }
+        const paid = !!freshOut();
+        await pickupDrops(bot, mcData, BARTER_KEEP, 14);
+        // 2 unpaid ingots on one piglin = baby or a non-barterer the
+        // metadata lied about — the pick sort avoids it next tick
+        if (tossed && !paid) {
+          barter.miss[piglin.id] = (barter.miss[piglin.id] || 0) + 1;
+          const ids = Object.keys(barter.miss);
+          if (ids.length > 32) delete barter.miss[ids[0]];
+        } else if (paid) {
+          delete barter.miss[piglin.id];
+        }
         return { ok: true, phase: "pearls", message: `barter gold (left ${countItem(bot, "gold_ingot")}, pearls=${countItem(bot, "ender_pearl")})`, milestone: "BARTER" };
       }
     }
@@ -10647,20 +26473,42 @@ async function phasePearls(bot, mcData, state, log) {
 }
 
 async function phaseEyes(bot, mcData, state, log) {
+  act("phaseEyes");
+  const home = await netherHomeIfReady(bot, mcData, state, log).catch(() => null);
+  if (home) return home;
+  // Each eye eats a pearl + a powder. ensureCraft only sees HELD
+  // ingredients (recipesFor checks the pocket), so rods must become powder
+  // first — every ender_eye craft on bare rods fails "missing materials"
+  // and the phase stalls here forever.
+  const eyes0 = countItem(bot, "ender_eye");
   const pearls = countItem(bot, "ender_pearl");
-  const powder = countItem(bot, "blaze_powder") || countItem(bot, "blaze_rod") * 2;
-  if (powder < 1 && countItem(bot, "blaze_rod") > 0) {
-    await ensureCraft(bot, mcData, "blaze_powder", Math.min(12, countItem(bot, "blaze_rod") * 2));
+  // 14 covers the frame (≤12), the triangulation throws, and the 2 spares
+  // the end gate wants — when the pearl stock allows it.
+  const { target, powderNeed } = eyeCraftTarget(eyes0, pearls);
+  while (countItem(bot, "blaze_powder") < powderNeed && countItem(bot, "blaze_rod") > 0) {
+    // craft the DEFICIT, not powderNeed outright — a held stack made the old
+    // request burn ~held/2 extra blaze rods every pass
+    const r = await ensureCraft(bot, mcData, "blaze_powder", Math.min(powderNeed - countItem(bot, "blaze_powder"), countItem(bot, "blaze_rod") * 2));
+    if (!r.ok) break;
   }
-  while (countItem(bot, "ender_eye") < Math.min(12, pearls) && countItem(bot, "ender_pearl") > 0) {
+  while (countItem(bot, "ender_eye") < target && countItem(bot, "ender_pearl") > 0 && countItem(bot, "blaze_powder") > 0) {
     const r = await ensureCraft(bot, mcData, "ender_eye", 1);
     if (!r.ok) break;
+  }
+  // Eyes only work in the overworld — a finished kit on the nether side used
+  // to camp forever (the dim ladder counted spent pearls as missing work).
+  // Walk back out through the recorded portal instead.
+  const dim = String(bot.game?.dimension || "");
+  const eyesNow = countItem(bot, "ender_eye");
+  if (/nether/i.test(dim) && (eyesNow >= 12 || (eyesNow >= 8 && countItem(bot, "ender_pearl") === 0))) {
+    const back = await exitNether(bot, mcData);
+    return { ok: back.ok, phase: "eyes", message: back.ok ? "eyes done — to overworld" : `exit nether: ${back.message}` };
   }
   return {
     ok: true,
     phase: "eyes",
-    message: `eyes=${countItem(bot, "ender_eye")}`,
-    milestone: countItem(bot, "ender_eye") >= 12 ? "EYES_12" : "EYES_CRAFT",
+    message: `eyes=${eyesNow}`,
+    milestone: eyesNow >= 12 ? "EYES_12" : "EYES_CRAFT",
   };
 }
 
@@ -10671,7 +26519,9 @@ async function throwEyeRay(bot, mcData) {
   const eye = bot.inventory.items().find((i) => i.name === "ender_eye");
   if (!eye) return null;
   await pt(bot.equip(eye, "hand"), 8000, "equip eye");
-  await bot.look(bot.entity.yaw, 0.3, true);
+  // pitch UP: positive pitch looks down, and a downward throw spawns the
+  // eye into the dirt where it shatters before a single sample lands
+  await bot.look(bot.entity.yaw, -0.4, true);
   const me = bot.entity.position.clone();
   const before = new Set(Object.values(bot.entities).filter((e) => /eye/i.test(String(e.name || ""))).map((e) => e.id));
   bot.activateItem();
@@ -10699,76 +26549,157 @@ async function throwEyeRay(bot, mcData) {
   const L = Math.hypot(dx, dz);
   await sleep(1500);
   await executeAction(bot, { type: "goto", x: b.x, y: b.y, z: b.z, range: 1, timeoutMs: 12000 }, mcData).catch(() => ({}));
-  if (L < 0.4) return { x: me.x, z: me.z, dx: 0, dz: 0, dy: b.y - a.y, below: true };
-  return { x: me.x, z: me.z, dx: dx / L, dz: dz / L, dy: b.y - a.y, below: b.y < a.y - 0.5 && L < 2 };
+  // the ~80% that drops instead of shattering lands under the last flight
+  // point — the air-y goal above usually misses it, so vacuum the item
+  await pickupDrops(bot, mcData, /^ender_eye$/, 12);
+  // "no horizontal leg" reads as a dive — but only when the flight came back
+  // DOWN off its peak. A pure rising line ends AT the peak (a re-throw from
+  // underground climbing through the rock) and must not fake a fix.
+  if (L < 0.4) {
+    const peak = Math.max(...samples.map((s) => s.y));
+    return { x: me.x, z: me.z, dx: 0, dz: 0, dy: b.y - a.y, below: b.y < peak - 1.5 };
+  }
+  // origin = the first flight sample, not the thrower's feet: the ray has to
+  // pass through both samples, and the eye spawns ahead of the face anyway
+  return { x: a.x, z: a.z, dx: dx / L, dz: dz / L, dy: b.y - a.y, below: b.y < a.y - 0.5 && L < 2 };
 }
 
 async function phaseStronghold(bot, mcData, state, log) {
+  act("phaseStronghold");
   const sh = (state.stronghold = state.stronghold || { rays: [], est: null, t0: Date.now() });
   const me = bot.entity.position;
   const eyes = countItem(bot, "ender_eye");
   const frameNear = bot.findBlock({ matching: (b) => b && (b.name === "end_portal_frame" || b.name === "end_portal"), maxDistance: 48 });
   if (!frameNear && !sh.est && eyes > 0) {
-    if (!sh.rays.length) {
-      const r = await throwEyeRay(bot, mcData).catch(() => null);
-      if (r && (r.dx || r.dz)) {
-        sh.rays.push(r);
-        sh.side = perpendicularPoint(r, 110);
-        log?.(`[stronghold] ray1 from ${r.x | 0},${r.z | 0} dir ${r.dx.toFixed(2)},${r.dz.toFixed(2)}`);
-        return { ok: true, phase: "stronghold", message: "eye ray 1", milestone: "EYE_RAY1" };
-      }
+    // finish the walk to the pending throw point before spending the eye
+    if (sh.side && Math.hypot(sh.side.x - me.x, sh.side.z - me.z) > 10) {
+      const k = Math.min(1, 70 / Math.hypot(sh.side.x - me.x, sh.side.z - me.z));
+      // allowWet: the stronghold can sit across an ocean — the dry-route
+      // refusal used to pin every throw-march on the shoreline
+      await executeAction(bot, { type: "goto", x: me.x + (sh.side.x - me.x) * k, y: me.y, z: me.z + (sh.side.z - me.z) * k, range: 4, timeoutMs: 70000, allowWet: true }, mcData).catch(() => ({}));
+      return { ok: true, phase: "stronghold", message: `to throw point ${sh.side.x | 0},${sh.side.z | 0}` };
+    }
+    sh.side = null;
+    const r = await throwEyeRay(bot, mcData).catch(() => null);
+    if (r?.below) {
+      // the eye dove straight down — the stronghold is under the throw
+      // point, so dig here instead of burning another eye on a dead ray
+      sh.est = { x: Math.round(me.x), z: Math.round(me.z) };
+      log?.(`[stronghold] eye dove at ${sh.est.x},${sh.est.z} — digging here`);
+      return { ok: true, phase: "stronghold", message: "eye dove — stronghold below", milestone: "STRONGHOLD_FIX" };
+    }
+    if (!r || (!r.dx && !r.dz)) {
       return { ok: false, phase: "stronghold", message: "eye throw unread" };
     }
-    const t = sh.side;
-    if (Math.hypot(t.x - me.x, t.z - me.z) > 10) {
-      const k = Math.min(1, 70 / Math.hypot(t.x - me.x, t.z - me.z));
-      await executeAction(bot, { type: "goto", x: me.x + (t.x - me.x) * k, y: me.y, z: me.z + (t.z - me.z) * k, range: 4, timeoutMs: 70000 }, mcData).catch(() => ({}));
-      return { ok: true, phase: "stronghold", message: `to 2nd throw point ${t.x | 0},${t.z | 0}` };
+    // intersect against every stored ray — the widest surviving baseline
+    // conditions best, which is not always the previous throw
+    let est = null;
+    for (const prev of sh.rays) {
+      est = intersectRays(prev, r);
+      if (est) break;
     }
-    const r2 = await throwEyeRay(bot, mcData).catch(() => null);
-    const est = intersectRays(sh.rays[0], r2);
+    sh.rays.push(r);
+    if (sh.rays.length > 4) sh.rays.shift();
+    log?.(`[stronghold] ray${sh.rays.length} from ${r.x | 0},${r.z | 0} dir ${r.dx.toFixed(2)},${r.dz.toFixed(2)}`);
     if (est) {
       sh.est = { x: Math.round(est.x), z: Math.round(est.z) };
       log?.(`[stronghold] triangulated ~${sh.est.x},${sh.est.z}`);
       return { ok: true, phase: "stronghold", message: `triangulated ${sh.est.x},${sh.est.z}`, milestone: "STRONGHOLD_FIX" };
     }
-    // ill-conditioned pair: keep the newer ray, side-step again
-    if (r2 && (r2.dx || r2.dz)) {
-      sh.rays = [r2];
-      sh.side = perpendicularPoint(r2, 110);
+    // No converging pair: sidestep perpendicular to the new ray, wider
+    // every failure — intersectRays rejects <~3° separation, so a fixed
+    // 110m baseline only resolves strongholds closer than ~2.2km. Every
+    // third failure walks 300m DOWN THE CURRENT ray instead: it points at
+    // the target, so that leg always shrinks the distance. (A fixed point
+    // 300m along the FIRST ray pinned every third retry to the same cell —
+    // the bot re-threw a duplicate ray there and ping-ponged forever.)
+    sh.fails = (sh.fails || 0) + 1;
+    if (sh.fails % 3 === 0) {
+      sh.side = rayPoint(r, 300);
+    } else {
+      sh.side = perpendicularPoint(r, Math.min(520, 160 + 90 * sh.fails));
     }
-    return { ok: false, phase: "stronghold", message: "triangulation failed — re-sidestep" };
+    const ms1 = sh.rays.length === 1 ? { milestone: "EYE_RAY1" } : {};
+    return { ok: true, phase: "stronghold", message: `eye ray ${sh.rays.length} — relocating for a wider baseline`, ...ms1 };
   }
   if (!frameNear && sh.est) {
     const d = Math.hypot(sh.est.x - me.x, sh.est.z - me.z);
     if (d > 24) {
       const k = Math.min(1, 80 / d);
-      await executeAction(bot, { type: "goto", x: me.x + (sh.est.x - me.x) * k, y: me.y, z: me.z + (sh.est.z - me.z) * k, range: 4, timeoutMs: 80000 }, mcData).catch(() => ({}));
+      // allowWet as above — a triangulated fix across water must still be walked
+      await executeAction(bot, { type: "goto", x: me.x + (sh.est.x - me.x) * k, y: me.y, z: me.z + (sh.est.z - me.z) * k, range: 4, timeoutMs: 80000, allowWet: true }, mcData).catch(() => ({}));
       // one refine throw on arrival keeps a 5° error from becoming 100 blocks
       if (d < 120 && !sh.refined && eyes > 10) {
         sh.refined = true;
         const r3 = await throwEyeRay(bot, mcData).catch(() => null);
-        const est2 = intersectRays(sh.rays[0], r3);
-        if (est2) sh.est = { x: Math.round(est2.x), z: Math.round(est2.z) };
+        if (r3?.below) {
+          sh.est = { x: Math.round(me.x), z: Math.round(me.z) };
+        } else if (r3 && (r3.dx || r3.dz)) {
+          for (const prev of sh.rays) {
+            const e2 = intersectRays(prev, r3);
+            if (e2) {
+              sh.est = { x: Math.round(e2.x), z: Math.round(e2.z) };
+              break;
+            }
+          }
+          sh.rays.push(r3);
+          if (sh.rays.length > 4) sh.rays.shift();
+        }
       }
       return { ok: true, phase: "stronghold", message: `to stronghold ~${sh.est.x},${sh.est.z} d=${d | 0}` };
     }
     // 1.18+ portal rooms sit well below the old y=20 stop, often under 0.
     // Keep stairing until the frames are in scan range or the shaft hits ~-28.
     if (me.y > -12) {
-      const sd = await digStaircaseDown(bot, mcData, -28, 12).catch(() => null);
-      const bricks = bot.findBlock({ matching: (b) => b && /stone_bricks$/.test(b.name), maxDistance: 24 });
-      if (bricks) {
-        await executeAction(bot, { type: "goto", x: bricks.position.x, y: bricks.position.y, z: bricks.position.z, range: 2, timeoutMs: 40000 }, mcData).catch(() => ({}));
+      // Torso-height masonry beside a walkable opening = already inside a
+      // corridor — that floor is the destination, and digging on punches the
+      // stair out the corridor floor into the caves below. (A buried roof
+      // shows no open side and no torso-band bricks: dig on.)
+      const inHall = () => {
+        const f0 = bot.entity.position.floored();
+        let openSide = false;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const a = bot.blockAt(f0.offset(dx, 0, dz));
+          const b = bot.blockAt(f0.offset(dx, 1, dz));
+          if (a && b && /air/.test(a.name) && /air/.test(b.name)) {
+            openSide = true;
+            break;
+          }
+        }
+        if (!openSide) return false;
+        return !!bot.findBlock({
+          matching: (b) =>
+            b && /stone_bricks$/.test(b.name) && !/^infested_/.test(b.name) &&
+              b.position.y >= f0.y && b.position.y <= f0.y + 1,
+          maxDistance: 6,
+        });
+      };
+      if (!inHall()) {
+        // halt=inHall stops the dig mid-call the moment a corridor is
+        // breached instead of chewing through it on the same tick
+        const sd = await digStaircaseDown(bot, mcData, -28, 12, inHall).catch(() => null);
+        if (sd && (sd.ok === false || (sd.digs === 0 && /cave/.test(sd.message || "")))) {
+          // lava/bedrock/infested under this column — or a cave lip the
+          // digger refuses to step off (digs=0 stalls used to re-bite the
+          // same column forever). Sidestep beats both.
+          sh.shaftShift = (sh.shaftShift || 0) + 1;
+          const [ox, oz] = [[3, 0], [-3, 0], [0, 3], [0, -3], [3, 3], [-3, -3], [3, -3], [-3, 3]][sh.shaftShift % 8];
+          await executeAction(bot, { type: "goto", x: me.x + ox, y: me.y, z: me.z + oz, range: 1, timeoutMs: 20000 }, mcData).catch(() => ({}));
+        }
+        const bricks = bot.findBlock({ matching: (b) => b && /stone_bricks$/.test(b.name), maxDistance: 24 });
+        if (bricks) {
+          await executeAction(bot, { type: "goto", x: bricks.position.x, y: bricks.position.y, z: bricks.position.z, range: 2, timeoutMs: 40000 }, mcData).catch(() => ({}));
+        }
+        return { ok: true, phase: "stronghold", message: `descend to stronghold y=${sd?.y ?? me.y | 0}` };
       }
-      return { ok: true, phase: "stronghold", message: `descend to stronghold y=${sd?.y ?? me.y | 0}` };
+      // inside the structure — fall through to the portal/room scan below
     }
   }
-  // look for stronghold blocks
-  const portal = bot.findBlock({
-    matching: (b) => b && (b.name === "end_portal_frame" || b.name === "end_portal" || b.name === "stone_bricks"),
-    maxDistance: 48,
-  });
+  // look for stronghold blocks — frames beat bricks: a nearer stone_brick
+  // must not pull the walk off the portal room once the frames are in range
+  const portal =
+    bot.findBlock({ matching: (b) => b && (b.name === "end_portal_frame" || b.name === "end_portal"), maxDistance: 48 }) ||
+    bot.findBlock({ matching: (b) => b && /stone_bricks$/.test(b.name), maxDistance: 48 });
   if (portal?.name === "end_portal_frame" || portal?.name === "end_portal") {
     sitesAdd(bot, "stronghold", portal.position);
     await executeAction(
@@ -10795,35 +26726,98 @@ async function phaseStronghold(bot, mcData, state, log) {
     if (open) {
       const gated = await endGate(bot, mcData, state, log);
       if (gated) return gated;
-      await executeAction(bot, { type: "goto", x: open.position.x, y: open.position.y, z: open.position.z, range: 0.5 }, mcData);
-      await sleep(5000);
+      await executeAction(bot, { type: "goto", x: open.position.x, y: open.position.y, z: open.position.z, range: 0.5 }, mcData).catch(() => ({}));
+      // GoalNear can call range 0.5 "arrived" with the bot still parked on
+      // the frame lip — hop into the mouth until the dimension flips
+      const pc = open.position.offset(0.5, 0.5, 0.5);
+      for (let i = 0; i < 12 && !/end/i.test(String(bot.game?.dimension || "")); i++) {
+        await bot.lookAt(pc, true).catch(() => {});
+        bot.setControlState("jump", true);
+        bot.setControlState("forward", true);
+        await sleep(350);
+      }
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+      await sleep(3000);
       return { ok: true, phase: "stronghold", message: "entered end", milestone: "ENTER_END" };
     }
     return { ok: true, phase: "stronghold", message: "at frames", milestone: "STRONGHOLD" };
   }
-  // inside the stronghold footprint: walk corridors around the fix
+  // inside the stronghold footprint: sweep corridors cell by cell instead
+  // of re-picking a random brick — the random pick re-walked the entry room
+  // forever. sh.visits counts hits per 8m cell; door blocks mark the
+  // room/corridor junctions so they join the candidates; infested bricks
+  // stay off the list (hugging an egg wall wastes legs).
   const p = bot.entity.position;
+  const cellOf = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
+  // Clock and visit map are per-fix: a fresh triangulation starts a fresh
+  // sweep — a stale timestamp must not strangle the new site.
+  if ((sh.searchEst?.x ?? null) !== (sh.est?.x ?? null) || (sh.searchEst?.z ?? null) !== (sh.est?.z ?? null)) {
+    sh.searchEst = sh.est ? { x: sh.est.x, z: sh.est.z } : null;
+    sh.searchT0 = Date.now();
+    sh.visits = {};
+  }
+  sh.visits[cellOf(p.x, p.z)] = (sh.visits[cellOf(p.x, p.z)] || 0) + 1;
+  // ~4.5 min of corridor sweep with no frame means the fix — or the whole
+  // footprint — is wrong. Burn a fresh eye and re-triangulate instead of
+  // pacing the same halls forever; the old rays would intersect back onto
+  // the same bad point, so they go too.
+  if (Date.now() - sh.searchT0 > 270000 && countItem(bot, "ender_eye") > 0) {
+    log?.(`[stronghold] no portal room after ${((Date.now() - sh.searchT0) / 60000) | 0}m — re-triangulating`);
+    sh.est = null;
+    sh.side = null;
+    sh.refined = false;
+    sh.rays = [];
+    sh.fails = 0;
+    sh.visits = {};
+    sh.searchT0 = null;
+    sh.searchEst = null;
+    return { ok: true, phase: "stronghold", message: "portal room not found — re-throwing eye" };
+  }
+  const cands = bot
+    .findBlocks({
+      matching: (b) =>
+        b && (/_door$/.test(b.name) || (/stone_bricks$/.test(b.name) && !/^infested_/.test(b.name))),
+      maxDistance: 32,
+      count: 48,
+    })
+    .filter((v) => Math.hypot(v.x - p.x, v.z - p.z) > 4);
+  const pick = roomScanTarget(cands, sh.visits, p);
+  if (pick) {
+    const r = await executeAction(
+      bot,
+      { type: "goto", x: pick.x, y: pick.y + 1, z: pick.z, range: 3, timeoutMs: 60000 },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (!r?.ok) {
+      // unreachable from here (sealed wall, flooded leg) — stamp the cell so
+      // the sweep spends its next leg somewhere it can actually reach
+      sh.visits[cellOf(pick.x, pick.z)] = (sh.visits[cellOf(pick.x, pick.z)] || 0) + 2;
+    }
+    return { ok: true, phase: "stronghold", message: `sweep corridor ${pick.x | 0},${pick.z | 0}` };
+  }
+  // no stronghold blocks in scan (wrong fix or an unlit pocket): hop the
+  // neighborhood of the estimate and let the next tick's scan look again
   const cx = sh.est?.x ?? p.x;
   const cz = sh.est?.z ?? p.z;
-  const bricks = bot.findBlocks({ matching: (b) => b && /stone_bricks$/.test(b.name), maxDistance: 32, count: 40 })
-    .filter((v) => Math.hypot(v.x - p.x, v.z - p.z) > 8);
-  const pick = bricks.length ? bricks[Math.floor(Math.random() * bricks.length)] : null;
-  const tx = pick ? pick.x : cx + (Math.random() - 0.5) * 60;
-  const tz = pick ? pick.z : cz + (Math.random() - 0.5) * 60;
-  await executeAction(bot, { type: "goto", x: tx, y: pick ? pick.y + 1 : p.y, z: tz, range: 3, timeoutMs: 60000 }, mcData).catch(() => ({}));
+  const tx = cx + (Math.random() - 0.5) * 60;
+  const tz = cz + (Math.random() - 0.5) * 60;
+  await executeAction(bot, { type: "goto", x: tx, y: p.y, z: tz, range: 3, timeoutMs: 60000 }, mcData).catch(() => ({}));
   return { ok: true, phase: "stronghold", message: "search stronghold rooms" };
 }
 
 async function phaseDragon(bot, mcData, state, log) {
+  act("phaseDragon");
+  state.boss = state.boss || { allowStickTp: false };
+  state.boss.allowStickTp = false;
   const dragon = Object.values(bot.entities).find((e) => /dragon/i.test(mobName(e)));
   if (!dragon) {
     // Dragon outside tracking range is not a kill. Hold the fountain (the
     // perch and the exit portal are both at 0,0) and break any crystal that
     // is already loaded. The phase flips to clear only once end_portal
-    // blocks exist — see detectPhase.
-    const crystal = Object.values(bot.entities).find((e) => mobName(e) === "end_crystal");
-    if (crystal) {
-      await executeAction(bot, { type: "attack", name: "end_crystal", maxDurationMs: 10000, maxDistance: 64 }, mcData).catch(() => ({}));
+    // blocks exist — see detectPhase. (An "attack" action here just walked
+    // at the pillar bases — crystals need the bow/pillar skill, not melee.)
+    if (await crystalClearTick(bot, state.boss, log).catch(() => false)) {
       return { ok: true, phase: "dragon", message: "crystal while the dragon is unloaded" };
     }
     const p = bot.entity.position;
@@ -10833,13 +26827,10 @@ async function phaseDragon(bot, mcData, state, log) {
     }
     return { ok: true, phase: "dragon", message: "holding the fountain for the dragon" };
   }
-  state.boss = state.boss || { allowStickTp: false };
-  state.boss.allowStickTp = false;
   await bossCombatTick(bot, dragon, state.boss, log);
   // crystals
-  const crystal = Object.values(bot.entities).find((e) => mobName(e) === "end_crystal");
-  if (crystal) {
-    await executeAction(bot, { type: "attack", name: "end_crystal", maxDurationMs: 10000, maxDistance: 48 }, mcData);
+  if (await crystalClearTick(bot, state.boss, log).catch(() => false)) {
+    return { ok: true, phase: "dragon", message: "clearing crystals", milestone: "DRAGON_FIGHT" };
   }
   return { ok: true, phase: "dragon", message: "fighting dragon", milestone: "DRAGON_FIGHT" };
 }
@@ -10851,6 +26842,7 @@ async function phaseDragon(bot, mcData, state, log) {
  * dimension flip for the CREDITS milestone.
  */
 async function phaseExitPortal(bot, mcData, state, log) {
+  act("phaseExitPortal");
   const dim = String(bot.game?.dimension || "");
   if (!/end/i.test(dim)) {
     return { ok: true, phase: "credits", message: "respawned overworld — credits done", milestone: "CREDITS" };
@@ -10869,7 +26861,9 @@ async function phaseExitPortal(bot, mcData, state, log) {
   state.exit.portalPos = { x: pp.x, y: pp.y, z: pp.z };
   const center = new Vec3(pp.x + 0.5, pp.y + 0.5, pp.z + 0.5);
   const d = bot.entity.position.distanceTo(center);
-  if (d < 2.2) {
+  // GoalNear(1.5) can call "arrived" while still ~2.4m out diagonally — hop
+  // from a bit wider than the goto range so the rim can't deadlock there.
+  if (d < 2.6) {
     // Pathfinder refuses standing inside a portal cell — hop into the mouth.
     state.exitTouched = Date.now();
     await bot.lookAt(center.offset(0, -0.4, 0), true);
@@ -10917,27 +26911,63 @@ function droppedItemEntity(bot, mcData, names) {
 }
 
 async function enterPortal(bot, mcData) {
-  const portals = bot.findBlocks({ matching: (b) => b?.name === "nether_portal", maxDistance: 96, count: 16 });
+  const me0 = bot.entity?.position;
+  const portals = bot.findBlocks({ matching: (b) => b?.name === "nether_portal", maxDistance: 96, count: 32 });
   if (!portals.length) return { ok: false, message: "no portal" };
-  // stand ON the lowest portal block — the walkable floor of the interior.
-  // (goto range 1 stopped at the rim and side-on approaches hit the frame)
-  const floorPos = portals.reduce((a, b) => (b.y < a.y ? b : a));
-  // remember the lit portal's spot — a later death must find it again
+  // The nearest frame, then its own floor. A global lowest-y pick plus a
+  // range-0 dig path tunneled away from the lit frame at 124,-54 (step
+  // budget, then a lava pour and a skeleton).
+  const nearest = me0
+    ? portals.reduce((a, b) => (me0.distanceTo(b) < me0.distanceTo(a) ? b : a))
+    : portals[0];
+  const frame = portals.filter((p) => Math.hypot(p.x - nearest.x, p.z - nearest.z) <= 3);
+  const floorPos = (frame.length ? frame : [nearest]).reduce((a, b) => (b.y < a.y ? b : a));
   portalSiteRecord(floorPos, bot);
-  await executeAction(
-    bot,
-    { type: "goto", x: floorPos.x, y: floorPos.y, z: floorPos.z, range: 0, timeoutMs: 60000 },
-    mcData
-  ).catch(() => {});
+  const dist = me0 ? me0.distanceTo(floorPos) : 99;
+  if (dist > 8) {
+    await executeAction(
+      bot,
+      { type: "goto", x: floorPos.x, y: floorPos.y, z: floorPos.z, range: 2, timeoutMs: 12000 },
+      mcData
+    ).catch(() => {});
+  }
+  const center = floorPos.offset(0.5, 0.5, 0.5);
+  // entity flickers around the dimension handoff — a null position reads as
+  // "outside" so a mid-reconnect wait just ends early
+  const inPortalColumn = () => {
+    const me = bot.entity?.position;
+    if (!me) return false;
+    return (
+      bot.blockAt(me.floored())?.name === "nether_portal" ||
+      bot.blockAt(me.floored().offset(0, 1, 0))?.name === "nether_portal"
+    );
+  };
+  // Standing in the column starts the ~4s teleport timer; leaving resets it.
+  // Poll the dim flip instead of a flat sleep: a landed flip ends the wait
+  // early, and a slip back out of the column (knockback, drift) abandons the
+  // wait so the next axis drive re-enters instead of timing out beside the
+  // portal with the timer already dead.
+  const waitForFlip = async (ms) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (/nether/i.test(String(bot.game?.dimension || ""))) return true;
+      if (!inPortalColumn()) return false;
+      await sleep(200);
+    }
+    return /nether/i.test(String(bot.game?.dimension || ""));
+  };
+  // the goto may already have landed the bot inside — hold and wait for the
+  // flip rather than walking off and resetting a timer that already started
+  if (inPortalColumn()) await waitForFlip(8000);
   // still not crossed: drive through the portal along each horizontal axis —
   // only the two face directions actually work, the frame walls the others
-  const center = floorPos.offset(0.5, 0.5, 0.5);
+  const close = dist <= 8;
   for (const [dx, dz] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
     if (/nether/i.test(String(bot.game?.dimension || ""))) break;
     const approach = center.offset(dx * 2.5, 0, dz * 2.5);
     await executeAction(
       bot,
-      { type: "goto", x: approach.x, y: approach.y - 1, z: approach.z, range: 1, timeoutMs: 15000 },
+      { type: "goto", x: approach.x, y: approach.y - 1, z: approach.z, range: 1, timeoutMs: close ? 4000 : 15000 },
       mcData
     ).catch(() => {});
     await bot.lookAt(center.offset(0, 0.4, 0), true).catch(() => {});
@@ -10947,13 +26977,14 @@ async function enterPortal(bot, mcData) {
     // blocks — the 4s teleport timer needs the bot standing still inside
     for (let t = 0; t < 20; t++) {
       await sleep(200);
-      const me = bot.entity.position;
+      const me = bot.entity?.position;
+      if (!me) continue; // entity flickers around the dimension handoff
       const inside = bot.blockAt(me.floored())?.name === "nether_portal" || bot.blockAt(me.floored().offset(0, 1, 0))?.name === "nether_portal";
       if (inside || me.distanceTo(center) < 0.7) break;
     }
     bot.setControlState("jump", false);
     bot.setControlState("forward", false);
-    await sleep(5000); // ~4s standing inside = teleport
+    await waitForFlip(6000); // ~4s standing inside = teleport
   }
   // on the nether side the bot materializes INSIDE the return portal — walk
   // AWAY from the portal blocks (wall-embedded twins defeat a blind forward
@@ -10964,15 +26995,25 @@ async function enterPortal(bot, mcData) {
     // teleport cooldown bounces it back to the overworld
     await bot.waitForChunksToLoad().catch(() => {});
     await sleep(500);
-    const p0 = bot.entity.position;
-    console.log(`[portaldbg] after-cross dim=${bot.game?.dimension} pos=${p0.x.toFixed(1)},${p0.y.toFixed(1)},${p0.z.toFixed(1)}`);
     for (let i = 0; i < 20; i++) {
       const ret = bot.findBlock({ matching: (b) => b?.name === "nether_portal", maxDistance: 2.5 });
       if (!ret) break;
-      const me = bot.entity.position;
+      const me = bot.entity?.position;
+      if (!me) break;
       const away = me.minus(ret.position.offset(0.5, 0.5, 0.5));
       away.y = 0;
       if (away.norm() < 0.01) away.set(1, 0, 0); // dead center — pick +x
+      // the escape sprint is blind — never run it into a lethal column
+      // (return twins like spawning on a shelf over the lava lake)
+      const af = me.floored();
+      const stepInto = columnScan(
+        (x, y, z) => bot.blockAt(new Vec3(x, y, z)),
+        af.x + Math.sign(away.x),
+        af.y,
+        af.z + Math.sign(away.z),
+        4
+      );
+      if (stepInto === "hot" || stepInto === "void") break;
       await bot.lookAt(me.plus(away.normalize()), true);
       bot.setControlState("forward", true);
       bot.setControlState("sprint", true);
@@ -10983,10 +27024,12 @@ async function enterPortal(bot, mcData) {
     bot.setControlState("sprint", false);
     bot.setControlState("jump", false);
   }
-  return { ok: /nether/i.test(String(bot.game?.dimension || "")), message: "portal crossed" };
+  const crossed = /nether/i.test(String(bot.game?.dimension || ""));
+  return { ok: crossed, message: crossed ? "portal crossed" : "portal entry: still overworld" };
 }
 
 async function wander(bot, mcData, radius = 48, dy = 0) {
+  act("wander");
   const p = bot.entity.position;
   const ang = Math.random() * Math.PI * 2;
   return executeAction(
@@ -11052,7 +27095,7 @@ async function witherPrepStep(bot, mcData, state, prep, log) {
     }
     const brick = bot.findBlock({
       matching: (b) => b && (b.name === "nether_bricks" || b.name === "nether_brick_fence"),
-      maxDistance: 64,
+      maxDistance: 112,
     });
     if (brick) {
       await executeAction(
@@ -11090,7 +27133,9 @@ async function witherPrepStep(bot, mcData, state, prep, log) {
 
   // Summon: go to overworld open ground, then build T + skulls
   if (inNether) {
-    const r = await enterPortal(bot, mcData);
+    // exitNether, not enterPortal: entry's drive-through loop walks AWAY
+    // from the frame when the dim already reads nether — the bot never left
+    const r = await exitNether(bot, mcData);
     return { ok: r.ok, message: `to overworld for summon (${r.message})`, milestone: "WITHER_MATERIALS" };
   }
 
@@ -11246,5 +27291,8 @@ export async function bossObjectiveStep(bot, mcData, state, objective, log = () 
 }
 
 function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+  // SELFTEST_FAST=1 shrinks every wait ~20x so the suite finishes in seconds —
+  // mock bots never need real-time pacing (run 183438: suite blew past 4min)
+  const k = process.env.SELFTEST_FAST === "1" ? 20 : 1;
+  return new Promise((r) => setTimeout(r, Math.ceil(ms / k)));
 }

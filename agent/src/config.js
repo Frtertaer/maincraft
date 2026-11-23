@@ -205,6 +205,18 @@ function normalizeMinecraftConfig(cfg) {
     max: 65535,
     integer: true,
   });
+  // Parallel-lane overrides: env wins over config.json so one source tree can
+  // drive several bots against different servers (tools/run-parallel.sh).
+  if (process.env.MC_HOST) {
+    minecraft.host = stringAt(process.env.MC_HOST, "env MC_HOST", { max: 253 });
+  }
+  if (process.env.MC_PORT) {
+    minecraft.port = numberAt(Number(process.env.MC_PORT), minecraft.port, "env MC_PORT", {
+      min: 1,
+      max: 65535,
+      integer: true,
+    });
+  }
   minecraft.username = stringAt(minecraft.username, "minecraft.username", { max: 16 });
   if (!/^[A-Za-z0-9_]{1,16}$/.test(minecraft.username)) {
     throw new Error("minecraft.username must be a valid Java username");
