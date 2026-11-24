@@ -1068,6 +1068,7 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
     // without this, escalateRoof re-arms _roofMode next step and the
     // climb pulls the bot off the deck it just landed on.
     mem._beamDead = {};
+    mem._descentLock = null; // iter24: contact latched — release the clamp
     state.fortressContact = { x: lx, y: ly, z: lz, t: Date.now() };
     return travelDone(log, `roof descend -> fortress ${lx},${ly},${lz}`);
   }
@@ -1078,31 +1079,47 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
 // probe wants rock all the way to site.y-1 and can never verify a shaft
 // over the fortress's hollow hall, so a live run just waits the
 // movement-gate out forever (run 24: "column wait #2" x120 at distXZ=3).
-// A feet-shaft needs no geometry: dig the cell under the boots one level
-// a call — each drop lands on the level just dug, skirtHot vetoes the
-// 3x3 below first, and the first air/undiggable cell hands the step back
-// to the probes. ~1m a call, but certain through solid rock.
+// A feet-shaft needs no geometry: dig the cell under the boots — each
+// drop lands on the level just dug, skirtHot vetoes the 3x3 below first,
+// and the first air/undiggable cell hands the step back to the probes.
+// iter24: the gate widens to the whole apron — run 26 proved a solid
+// column 8-14m offsite digs as safely as the parked-on-top 4m one, and
+// once the shaft reaches fy+1 the exit bore walks the last meters. Up to
+// 8 levels dig per call now (run 25's ~2blk/min descent took 9.5min) —
+// every level re-verifies columnSolid under the boots and the skirt
+// under that, stopping on the first failure, ~240ms settle per drop.
 async function siteShaftStep(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   const site = mem._fortressSite;
-  const p = bot.entity?.position;
+  let p = bot.entity?.position;
   if (!site || !p) return null;
-  if (distH(p, site) > 4) return null; // only truly parked-on-top digs straight down
-  const x = Math.floor(p.x);
-  const y = Math.floor(p.y);
-  const z = Math.floor(p.z);
-  if (y <= Math.floor(site.y) + 1) return null; // deck level — exit bore's turn
-  const under = blockAt(bot, x, y - 1, z);
-  if (!columnSolid(under)) return null; // air/void/ban below — probes own it
-  if (skirtHot(bot, x, y - 2, z)) return null; // lava/fire pocket under the floor
-  if (Date.now() > deadline - 2500) return null;
-  if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) return null;
-  // let the drop settle before the next call re-reads the feet level
-  await new Promise((r) => setTimeout(r, 240));
-  return travelDone(log, `roof shaft y=${y - 1}`);
+  if (distH(p, site) > 18) return null; // the apron digs straight down — the exit bore closes the rest
+  const siteY = Math.floor(site.y);
+  let dug = 0;
+  for (let lvl = 0; lvl < 8; lvl++) {
+    p = bot.entity?.position;
+    if (!p) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (y <= siteY + 1) break; // deck level — exit bore's turn
+    if (distH(p, site) > 18) break;
+    if (!columnSolid(blockAt(bot, x, y - 1, z))) break; // air/void/ban below — probes own it
+    if (skirtHot(bot, x, y - 2, z)) break; // lava/fire pocket under the floor
+    if (Date.now() > deadline - 2500) break;
+    if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) break;
+    dug += 1;
+    // let the drop settle before the next level re-reads the feet cell —
+    // a pocket under the dug level drops the bot straight through it and
+    // the loop's re-verification hands the next call to the repark.
+    await new Promise((r) => setTimeout(r, 240));
+  }
+  if (!dug) return null;
+  const np = bot.entity?.position;
+  return travelDone(log, `roof shaft y=${np ? Math.floor(np.y) : "?"}`);
 }
 
-// iter23: re-park on the site's apron. The feet-shaft's 4m gate never
+// iter23: re-park on the site's apron. The feet-shaft's gate never
 // re-arms once a drop lands the bot inside a void pocket a few meters off
 // the site (run 25: shaft dug to ~y=103, hit the pocket, distH hovered
 // 5-12 while "column wait" churned the probe tally on dry rock). On
@@ -1119,10 +1136,16 @@ async function siteReparkStep(bot, mcData, state, log, deadline) {
   const siteY = Math.floor(site.y);
   const dh = distH(p, site);
   if (!(dh > 4 && dh <= 16)) return null; // inside the shaft gate or out of reach
-  // Recovery only: while the column probe still verifies (mocks' uniform
-  // rock always does), the probe/helix path keeps the step — repark owns
-  // the apron once dry probes start missing over a hollow hall.
-  if (!(mem._colMiss > 0 || mem._colWait > 0)) return null;
+  // iter24: is there proven rock under the boots — the feet-shaft's own
+  // floor test, columnSolid at feet-1? Over void (a gravel pocket floor,
+  // a banned lip, a missing chunk) there is no column for the probes to
+  // verify and nothing to wait on, so the repark runs unconditionally
+  // toward the site XZ. On rock it stays recovery-only: while the column
+  // probe still verifies (mocks' uniform rock always does), the
+  // probe/helix path keeps the step — repark owns the apron once dry
+  // probes start missing over a hollow hall.
+  const onRock = columnSolid(blockAt(bot, Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z)));
+  if (onRock && !(mem._colMiss > 0 || mem._colWait > 0)) return null;
   if (Math.floor(p.y) <= siteY + 1) return null; // deck level — exit bore's turn
   if (Date.now() > deadline - 2500) return null;
   // A live descent owns its XZ exactly like the shaft does: a cached
@@ -1148,11 +1171,18 @@ async function siteReparkStep(bot, mcData, state, log, deadline) {
     const cz = Math.floor(p.z);
     const nowH = distH(p, site);
     if (nowH <= 4 || cy <= siteY + 1) break; // gate re-entered / deck reached — done
-    // Stand only on proven rock — the shaft's own floor test: columnSolid
-    // under the boots and the 3x3x4 skirt under that lava-free. A void
-    // lip or a ghost floor ends the leg without spending the step.
-    if (!columnSolid(blockAt(bot, cx, cy - 1, cz))) break;
-    if (skirtHot(bot, cx, cy - 2, cz)) break;
+    // Stand only on proven rock while the entry had it — the shaft's own
+    // floor test: columnSolid under the boots and the 3x3x4 skirt under
+    // that lava-free. A void lip or a ghost floor ends the leg without
+    // spending the step. An over-void entry already failed that test, so
+    // the leg steps from unproven footing onto the fully-guarded target
+    // cells instead of waiting on rock the pocket cannot show — every
+    // target still carries standableFloor/hazard/seep/skirtHot and the
+    // arrival check below drops any step that never lands.
+    if (onRock) {
+      if (!columnSolid(blockAt(bot, cx, cy - 1, cz))) break;
+      if (skirtHot(bot, cx, cy - 2, cz)) break;
+    }
     // Site-facing cardinals only, best-closing first, and only cells that
     // strictly close on the site — a sideways or widening step is not a
     // re-park, it is drift.
@@ -1215,7 +1245,10 @@ async function siteReparkStep(bot, mcData, state, log, deadline) {
 export async function descendToFortress(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   const site = mem._fortressSite;
-  if (!site) return travelDone(log, "roof descend no-site");
+  if (!site) {
+    mem._descentLock = null; // iter24: site lost — release the phase clamp
+    return travelDone(log, "roof descend no-site");
+  }
   // run 065824: every move in the descent is over a void — hold sneak so a
   // goto overshoot can never step past an edge. Leaked sneak is safe; the
   // bridge/pole movers re-set it themselves.
@@ -1227,6 +1260,19 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   let p = bot.entity?.position;
   if (!p) return travelDone(log, "roof descend no-pos");
   const siteY = Math.floor(site.y);
+  // iter24 descent lock — the shared contract phaseNetherBlaze reads:
+  // while the drop still has >6 levels to run and the bot sits within
+  // 20m of the site XZ, pin the site so non-descend legs are refused and
+  // drift is walked back (run 26: +46m of bridge legs mid-descent). It
+  // clears at deck level — the exit bore runs at siteY+1 — and on the
+  // fortressContact latch inside descendExitBore. A bot that already
+  // drifted past the 20m gate KEEPS the lock: the reader's >28m clamp
+  // exists to walk exactly that case back.
+  const pyNow = Math.floor(p.y);
+  if (pyNow <= siteY + 1) mem._descentLock = null;
+  else if (pyNow > siteY + 6 && distH(p, site) <= 20) {
+    mem._descentLock = { x: site.x, z: site.z, fy: siteY };
+  }
   // iter21: from a 114..118 roof the shaft can drop ~50 levels — every
   // miss/approach budget scales off the drop's depth (min x3) so a deep
   // column gets the calls it needs instead of locking out at ~10 levels.

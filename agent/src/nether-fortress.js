@@ -927,7 +927,30 @@ async function digSolid(bot, mcData, x, y, z, deadline) {
   if (isAir(block)) return true;
   if (!diggable(block)) return false;
   if (Date.now() > deadline - 1200) return false;
-  await equipPickFor(bot, block?.name);
+  // iter24 sword-dig guard: no pick seats means the dig rides whatever is
+  // held — the kit's blade — and the action's harvest gate refuses firm
+  // cells outright ("cannot harvest basalt with stone_sword") while a
+  // landing dig still pays sword durability for zero drops. A sword in
+  // the bag (or already in hand) with no pick gets one recraft shot via
+  // the nether-gold helper (lazy import, same contract as the
+  // nether-roof.js pulls above), then refuses: the step re-enters next
+  // call with a pick seated, or the caller's miss counter escalates the
+  // leg. A truly bare hand still digs — the same fist-tunnel hatch the
+  // action layer's forceDig/starving digs keep open.
+  if (
+    !(await equipPickFor(bot, block?.name)) &&
+    (/_sword$/.test(bot.heldItem?.name || "") || invItems(bot).some((i) => /_sword$/.test(i?.name || "")))
+  ) {
+    try {
+      const { ensureNetherPick } = await import("./nether-gold.js");
+      if (typeof ensureNetherPick === "function") {
+        await ensureNetherPick(bot, mcData, null, null).catch(() => null);
+      }
+    } catch {
+      /* pick helper is best-effort */
+    }
+    return null;
+  }
   const left = Math.max(1500, Math.min(5000, deadline - Date.now()));
   const r = await executeAction(
     bot,
@@ -3108,6 +3131,27 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         } catch {
           /* descend module optional */
         }
+      }
+    }
+    // iter24 descent-lock return: the descend gate above reaches only 24m.
+    // Past it the band legs below are the run-26 drift — `fortress bridge`
+    // legs walked +46m off the shaft into a 40-block fall while the lock
+    // pinned the site the whole time. Outside the gate's reach the only
+    // horizontal leg is a verified hop back onto the lock XZ (the same
+    // fortressApproach contract the phase's clamp uses); a refusal holds
+    // the step rather than handing it to a drift leg.
+    {
+      const lock = mem._descentLock;
+      const lp = bot.entity?.position;
+      if (lock && lp && Number.isFinite(lock.x) && Number.isFinite(lock.z) && distH(lp, lock) > 24) {
+        const stepped = await fortressApproach(
+          bot,
+          mcData,
+          { x: lock.x, y: Math.floor(lp.y), z: lock.z },
+          deadline
+        ).catch(() => null);
+        const went = stepped === "went" || stepped === "near";
+        return travelDone(log, `fortress lock ${went ? "return" : "hold"} d=${distH(lp, lock) | 0}`);
       }
     }
     // Opportunistic wall gold, bounded to ~6s so the leg keeps its budget.

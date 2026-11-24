@@ -26240,7 +26240,19 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     Math.hypot(blaze.position.x - meB.x, blaze.position.y - meB.y, blaze.position.z - meB.z) > 8 &&
     ((bad.id != null && blaze.id === bad.id) ||
       Math.hypot(blaze.position.x - bad.x, blaze.position.y - bad.y, blaze.position.z - bad.z) < 8);
-  if (blaze && !sameBad) {
+  // iter24 dy-gate: the fight owns a blaze on the bot's own level only —
+  // one >10m off it is a pillar/moat problem (run 25 livelocked x214 on
+  // exactly that reach), and while the descent lock holds a bot still
+  // >10 over the site deck descends first and fights on the deck (run
+  // 26's BLAZE_FIGHT fired at y=94, 42 blocks over the deck). Fall
+  // through to the lock/spawner/brick legs instead.
+  const dyGate =
+    blaze &&
+    (Math.abs((bot.entity?.position?.y ?? 0) - (blaze.position?.y ?? 0)) > 10 ||
+      (state._descentLock &&
+        Number.isFinite(state._descentLock.fy) &&
+        (bot.entity?.position?.y ?? 0) > state._descentLock.fy + 10));
+  if (blaze && !sameBad && !dyGate) {
     // a cached cage inside 24m farms better than this loop — its camp
     // ring/shield/pillar logic owns the blazes it can actually reach
     const cage = state._scSpawner;
@@ -26300,6 +26312,38 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     state._blazeBad = { id: blaze.id ?? null, x: blaze.position.x, y: blaze.position.y, z: blaze.position.z, until: Date.now() + 60000 };
     log?.(`[blaze] fight stuck x${n} — blaze marked unreachable for 60s`);
     // fall through instead of claiming — spawner/brick/sweep legs resume
+  }
+  // iter24 descent-lock clamp: _descentLock (set by descendToFortress once
+  // a pinned site sits <=20m under the bot with the deck still >6 below)
+  // makes every horizontal leg suspect. >28m off the lock XZ the legs
+  // below — spawner pull, the brick `key` approach, the remembered-anchor
+  // walk, the explore sweep — are exactly the drift that ran run 26
+  // forty-six meters off its shaft into a 40-block fall. Refuse them all:
+  // the step is verified hops back onto the lock column under the same
+  // fortressApproach contract the brick legs use (plugLavaNear +
+  // pathStandable + safeGoto), and inside 28m the roof/descend chain
+  // re-owns the approach. Consulted BEFORE the brick/spawner branches.
+  const lock = state._descentLock;
+  const lockPos = bot.entity?.position;
+  if (lock && lockPos && Number.isFinite(lock.x) && Number.isFinite(lock.z)) {
+    const dl = Math.hypot(lock.x - lockPos.x, lock.z - lockPos.z);
+    if (dl > 28) {
+      const lockDeadline = Date.now() + 45000;
+      let moved = false;
+      for (let hops = 0; hops < 4 && Date.now() < lockDeadline - 2000; hops++) {
+        const cur = bot.entity?.position;
+        if (!cur || Math.hypot(lock.x - cur.x, lock.z - cur.z) <= 28) break;
+        const stepped = await fortressApproach(
+          bot,
+          mcData,
+          { x: lock.x, y: Math.floor(cur.y), z: lock.z },
+          lockDeadline
+        ).catch(() => null);
+        if (stepped !== "went" && stepped !== "near") break;
+        moved = true;
+      }
+      return { ok: true, phase: "blaze", message: `descent lock ${moved ? "return" : "hold"} d=${dl | 0}` };
+    }
   }
   // The spawner room is the farm. Camp it instead of wandering the bridge.
   const spawner = detSpawner;

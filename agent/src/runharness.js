@@ -27,6 +27,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { Vec3 } from "vec3";
 import { countItem, detectPhase, errandSkyOpen, inventoryItems } from "./progression.js";
 import { foodNutrition } from "./insurance.js";
 import { act, getAct, getCounters } from "./runstate.js";
@@ -220,6 +221,11 @@ export class RunHarness {
     // on that clock would starve forever behind it. A separate clock keeps the
     // two upgrade families independent — both tags can land in one run.
     this._ckSurfAt = 0;
+    // split5_fortress_found's own retry clock — same starvation class as
+    // _ckSurfAt: a held split3 kit re-claims every 30s _ckRetryAt slot, and
+    // a contact save queued behind it lands after the fight window (or
+    // never — run 26 died inside the structure with no snapshot taken).
+    this._ckFortAt = 0;
     this._ckTimer = null;
     this._sampleTimer = null;
     this._kaHandler = null;
@@ -498,6 +504,47 @@ export class RunHarness {
     } catch {
       return false;
     }
+  }
+
+  // First nether_brick-family cell within `r` of the bot, walked with a
+  // sync blockAt sphere — the local contact probe behind the
+  // split5_fortress_found gate. phaseNetherBlaze's own latch only sees
+  // hits from the y46..84 belt-scan lattice, which is blind to a high
+  // deck: run 26 fought blazes at y94-105 INSIDE the structure and any
+  // scanned hit sat >16m away in dy alone, so state.fortressContact never
+  // latched and no snapshot was ever written. This probe reads the blocks
+  // the bot is actually standing in at ANY height. Nearest shells first,
+  // early-out on the first hit; a full miss is ~17k reads, only ever run
+  // while the fortress gate is still open at hp>=14 in the nether.
+  _fortressBrickNear(bot, r = 16) {
+    const me = bot?.entity?.position;
+    if (!me || typeof bot?.blockAt !== "function") return null;
+    const bx = Math.floor(me.x);
+    const by = Math.floor(me.y);
+    const bz = Math.floor(me.z);
+    const r2 = r * r;
+    for (let dy = 0; dy <= r; dy += 1) {
+      for (const sy of dy === 0 ? [0] : [-dy, dy]) {
+        for (let dx = -r; dx <= r; dx += 1) {
+          for (let dz = -r; dz <= r; dz += 1) {
+            // block-position distance — the same <=16 predicate the phase
+            // latch runs on detPos (a floored block position)
+            const ddx = bx + dx - me.x;
+            const ddy = by + sy - me.y;
+            const ddz = bz + dz - me.z;
+            if (ddx * ddx + ddy * ddy + ddz * ddz > r2) continue;
+            let b = null;
+            try {
+              b = bot.blockAt(new Vec3(bx + dx, by + sy, bz + dz));
+            } catch {
+              b = null; // unloaded chunk edge — skip the cell
+            }
+            if (/^nether_brick/.test(b?.name || "")) return { x: bx + dx, y: by + sy, z: bz + dz };
+          }
+        }
+      }
+    }
+    return null;
   }
 
   _foodPts(bot) {
@@ -1055,26 +1102,44 @@ export class RunHarness {
       );
     }
 
-    // -- split5 FORTRESS-CONTACT restore point: phaseNetherBlaze's detector
-    // latches state.fortressContact the first tick a blaze cage or fortress
-    // brick verifies inside ~16m at hp>=14. A --restore on this tag lands
-    // back AT the structure instead of re-running the whole fortress sweep.
-    // Same every-sample re-eval as split5: one landed save latches
-    // _checkpointDoneFort, a failed copy retries after _ckRetryAt.
+    // -- split5 FORTRESS-CONTACT restore point: first verified contact is a
+    // nether_brick cell inside 16m at hp>=14. state.fortressContact is the
+    // first-true latch (phaseNetherBlaze stamps it off its detector, the
+    // roof descent stamps it on landing, and the probe below stamps it when
+    // neither saw the deck). A --restore on this tag lands back AT the
+    // structure instead of re-running the whole fortress sweep.
+    // Run 26: the bot fought blazes at y94-105 — ABOVE the y46..84 belt
+    // lattice the phase latch reads — so the flag never latched and this
+    // dir was never written. _fortressBrickNear is the height-agnostic
+    // fallback: the first nether_bricks touch <=16m arms the flag and the
+    // SAME sample fires save-all + snapshot on its own _ckFortAt clock —
+    // not the shared _ckRetryAt the split3 upgrade keeps re-claiming.
+    const fortBrick =
+      !this.noCheckpoint && !this._checkpointDoneFort && !this._checkpointBusy && alive && hp >= 14 && this._inNether(bot)
+        ? this._fortressBrickNear(bot, 16)
+        : null;
+    if (fortBrick && this.state && !this.state.fortressContact) {
+      this.state.fortressContact = { x: fortBrick.x, y: fortBrick.y, z: fortBrick.z, at: Date.now() };
+      this.log?.(`[harness] fortress contact ${fortBrick.x},${fortBrick.y},${fortBrick.z} — checkpoint armed`);
+    }
     if (
       !this.noCheckpoint &&
       !this._checkpointDoneFort &&
       !this._checkpointBusy &&
-      now >= this._ckRetryAt &&
+      now >= this._ckFortAt &&
       alive &&
       hp >= 14 &&
       this._inNether(bot) &&
+      fortBrick &&
       this.state?.fortressContact
     ) {
       this._checkpointBusy = true;
-      this._makeCheckpoint({ tag: "split5_fortress_found", gate: "split5_fortress", doneProp: "_checkpointDoneFort" }).catch((err) =>
-        this.log?.(`[harness] checkpoint failed ${err?.message || err}`)
-      );
+      this._makeCheckpoint({
+        tag: "split5_fortress_found",
+        gate: "split5_fortress",
+        doneProp: "_checkpointDoneFort",
+        retryProp: "_ckFortAt",
+      }).catch((err) => this.log?.(`[harness] checkpoint failed ${err?.message || err}`));
     }
 
     // -- split6 restore point: rods + pearls back in the overworld.

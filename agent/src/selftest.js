@@ -7594,6 +7594,26 @@ const mkCtx = (world, over = {}) => ({
         }
       };
     };
+    // iter24: mock gravity — a dig that opens the cell under the boots
+    // drops the feet onto the next solid below, like the real ~240ms
+    // settle the shaft loop waits on. Without it the mock stands on air.
+    const patchFall = (b) => {
+      const settle = () => {
+        for (let i = 0; i < 90; i++) {
+          const p = b.entity.position;
+          const under = b.blockAt(new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z)));
+          if (under && under.boundingBox === "block" && under.name !== "air") break;
+          b.entity.position = new Vec3(p.x, p.y - 1, p.z);
+        }
+      };
+      const rawDig = b.dig.bind(b);
+      b.dig = async (blk) => {
+        const r = await rawDig(blk);
+        settle();
+        return r;
+      };
+      b._settle = settle;
+    };
 
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
@@ -7698,7 +7718,9 @@ const mkCtx = (world, over = {}) => ({
       const stPk = { _fortressSite: { x: 11, y: 62, z: 1 }, _roofMode: true };
       const pkMsgs = [];
       let pkCalls = 0;
-      for (; pkCalls < 6 && !stPk.fortressContact; pkCalls++) {
+      // iter24: the 18m apron shaft digs ~6 levels a call — the bore-era
+      // 6-call cap cuts the leg off above the deck.
+      for (; pkCalls < 12 && !stPk.fortressContact; pkCalls++) {
         const r = await descendToFortress(pkBot, null, stPk, () => {}, Date.now() + 30000);
         pkMsgs.push(r?.message || String(r));
       }
@@ -7857,7 +7879,9 @@ const mkCtx = (world, over = {}) => ({
         rCol != null &&
           (Math.floor(colBot.entity.position.y) < 93 ||
             stCol._descend != null ||
-            /descend|column/.test(rCol?.message || "")) &&
+            // iter24: a repark or apron-shaft claim is also an accepted
+            // step — the assertion only rules out a null refuse.
+            /descend|column|repark|shaft|wall/.test(rCol?.message || "")) &&
           rAir != null &&
           fbOk,
         `col=${JSON.stringify(rCol?.message)} y=${colBot.entity.position.y | 0} air=${JSON.stringify(rAir?.message)} fb=${hasStepDown}`
@@ -8074,7 +8098,9 @@ const mkCtx = (world, over = {}) => ({
       const scaled = drop > 12 || !!stD._descend || dMsgs.some((m) => /descend y=/.test(m));
       check(
         "iter21: descendToFortress y=116 over fy=62 steps non-null; drop scales",
-        dFirst != null && /descend|column|wall/i.test(dFirst?.message || "") && drop > 0 && scaled,
+        // iter24: the apron feet-shaft owns the first claim now —
+        // "roof shaft y=" is the non-null step this check wants.
+        dFirst != null && /descend|column|wall|shaft|repark/i.test(dFirst?.message || "") && drop > 0 && scaled,
         `first=${JSON.stringify(dFirst?.message)} calls=${dCalls} y=${dY} drop=${drop} msgs=${dMsgs.join(" | ")}`
       );
     }
@@ -8656,6 +8682,166 @@ const mkCtx = (world, over = {}) => ({
           `feat=${hasRecov} threw=${threw || "-"} ${JSON.stringify(out)}`
         );
       }
+    }
+
+    // ── iter24 W-D: the descent lock contract, the blaze dy-gate, the
+    // sword-dig guard and the multi-level apron shaft. Each check probes
+    // its feature in the sibling source first and passes soft while
+    // W-A/W-B are unmerged. ──
+
+    // (23) descent-lock: site pinned at distXZ≈10 with _colMiss=0 —
+    // descendToFortress claims a shaft/repark/descend leg every call and
+    // mem._descentLock is set while >6 above the deck; while locked, no
+    // leg leaves the bot >28m off the lock XZ. The lock releases once the
+    // feet reach deck level (siteY+1).
+    {
+      const roofSrc24 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const hasLock = /_descentLock/.test(roofSrc24);
+      const dlBot = mkRoof(
+        {},
+        {
+          pos: new Vec3(0.5, 107, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 64 }],
+          fallback: (p) => (p.y <= 112 ? "netherrack" : "air"),
+        }
+      );
+      patchFall(dlBot);
+      const stDl = { _fortressSite: { x: 10, y: 62, z: 0 }, _colMiss: 0, _roofMode: true };
+      const msgs = [];
+      let lockSeen = null;
+      let maxD = 0;
+      let calls = 0;
+      for (; calls < 14 && Math.floor(dlBot.entity.position.y) > 63; calls++) {
+        const r = await descendToFortress(dlBot, null, stDl, () => {}, Date.now() + 120000).catch((e) => ({
+          message: `err ${e?.message || e}`,
+        }));
+        msgs.push(r?.message || String(r));
+        if (stDl._descentLock) {
+          lockSeen = stDl._descentLock;
+          const dp = dlBot.entity.position;
+          maxD = Math.max(maxD, Math.hypot(dp.x - lockSeen.x, dp.z - lockSeen.z));
+        }
+      }
+      // one extra call at deck level — the lock's own clear path runs
+      // before the bore/exit legs take over.
+      if (Math.floor(dlBot.entity.position.y) <= 63) {
+        await descendToFortress(dlBot, null, stDl, () => {}, Date.now() + 30000).catch(() => null);
+      }
+      const lockCleared = stDl._descentLock == null;
+      check(
+        "iter24: descent-lock pins _descentLock over a distXZ=10 site; legs stay <28m",
+        !hasLock ||
+          (msgs.length > 0 &&
+            msgs.every((m) => m != null && !/^err /.test(m)) &&
+            /shaft|repark|descend/.test(msgs[0] || "") &&
+            !!lockSeen &&
+            lockSeen.x === 10 &&
+            lockSeen.z === 0 &&
+            lockSeen.fy === 62 &&
+            maxD <= 28 &&
+            lockCleared),
+        `feat=${hasLock} msgs=${msgs.join(" | ")} lock=${JSON.stringify(lockSeen)} maxD=${Math.round(maxD * 10) / 10} cleared=${lockCleared} y=${dlBot.entity.position.y | 0}`
+      );
+    }
+
+    // (24) fight dy-gate: a blaze 42y under the bot (botY=94, blazeY=52,
+    // dh≈0) must not own the fight branch — phaseNetherBlaze falls
+    // through to the lock/spawner/brick/sweep legs. The farm step only
+    // sees blazes within 32m so the >32m pillar case is the phase's own.
+    {
+      const progSrc24 = fs.readFileSync(path.join(srcDir, "progression.js"), "utf8");
+      const blazeFn = fnSlice(progSrc24, "phaseNetherBlaze");
+      const hasGate = /dyGate|_descentLock|blazeDy|_blazeDy/.test(blazeFn);
+      const dyBot = mkRoof(
+        { [NKey(0, 93, 0)]: "netherrack" },
+        {
+          pos: new Vec3(0.5, 94, 0.5),
+          items: [
+            { name: "diamond_pickaxe", count: 1 },
+            { name: "iron_sword", count: 1 },
+            { name: "cooked_beef", count: 16 },
+          ],
+          fallback: (p) => (p.y <= 60 ? "netherrack" : "air"),
+        }
+      );
+      dyBot.entities[42] = {
+        id: 42,
+        name: "blaze",
+        type: "mob",
+        kind: "Hostile mobs",
+        position: new Vec3(0.5, 52, 0.5),
+        isValid: true,
+      };
+      const st24 = {};
+      resetPhaseFloor();
+      const r24 = await progressionStep(dyBot, { itemsByName: {}, blocksByName: {}, recipes: {} }, st24, () => {}).catch((e) => ({
+        ok: false,
+        message: `err ${e?.message || e}`,
+      }));
+      resetPhaseFloor();
+      check(
+        "iter24: blaze 42y below -> phaseNetherBlaze skips the fight branch",
+        !hasGate || (r24 != null && !/fight blaze/.test(String(r24?.message || ""))),
+        `feat=${hasGate} r=${JSON.stringify(r24)}`
+      );
+    }
+
+    // (25) sword-dig guard: only an iron_sword in the bag — digSolid on
+    // basalt must refuse (null) after routing through ensureNetherPick,
+    // never swing the blade at the cell. equipPickFor refuses the same.
+    {
+      const fortSrc24 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const digFn = fnSlice(fortSrc24, "digSolid");
+      const hasGuard = /ensureNetherPick|_pickaxe|pick/.test(digFn) && /null/.test(digFn);
+      const swBot = mkNetherBot(
+        { [NKey(0, 47, 0)]: "basalt" },
+        { pos: new Vec3(0.5, 48, 0.5), items: [{ name: "iron_sword", count: 1 }] }
+      );
+      const eqSword = await fortMod.equipPickFor(swBot, "basalt").catch(() => "err");
+      const rSw = await fortMod.digSolid(swBot, null, 0, 47, 0, Date.now() + 20000).catch((e) => ({
+        message: `err ${e?.message || e}`,
+      }));
+      const dug = swBot._hist.some((h) => /^dig:/.test(h));
+      const pickClaim =
+        (rSw && typeof rSw === "object" && /pick/i.test(String(rSw.message || ""))) ||
+        (typeof rSw === "string" && /pick/i.test(rSw));
+      check(
+        "iter24: pickless bag refuses digSolid on basalt (ensureNetherPick, no sword dig)",
+        !hasGuard ||
+          ((rSw === null || rSw === false || pickClaim) &&
+            !dug &&
+            eqSword === false &&
+            (swBot.heldItem == null || swBot.heldItem.name === "iron_sword")),
+        `feat=${hasGuard} r=${JSON.stringify(rSw)} eq=${JSON.stringify(eqSword)} dug=${dug} held=${swBot.heldItem?.name} hist=${swBot._hist.join(",")}`
+      );
+    }
+
+    // (26) multi-layer siteShaftStep: on solid column rock inside the 18m
+    // apron a single descendToFortress call digs a run of levels, not one
+    // — >=6 floor levels per call on this mock.
+    {
+      const roofSrc26 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const shaftFn = fnSlice(roofSrc26, "siteShaftStep");
+      const hasMulti = />\s*18\b/.test(shaftFn) && /for|while|lvl|dug/.test(shaftFn);
+      const mlBot = mkRoof(
+        {},
+        {
+          pos: new Vec3(0.5, 107, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }],
+          fallback: (p) => (p.y <= 112 ? "netherrack" : "air"),
+        }
+      );
+      patchFall(mlBot);
+      const stMl = { _fortressSite: { x: 10, y: 62, z: 0 }, _colMiss: 0 };
+      const rMl = await descendToFortress(mlBot, null, stMl, () => {}, Date.now() + 120000).catch((e) => ({
+        message: `err ${e?.message || e}`,
+      }));
+      const dropMl = 107 - Math.floor(mlBot.entity.position.y);
+      check(
+        "iter24: apron feet-shaft within 18m digs >=6 levels in one call",
+        !hasMulti || (dropMl >= 6 && /roof shaft y=/.test(rMl?.message || "")),
+        `feat=${hasMulti} drop=${dropMl} msg=${rMl?.message} lock=${JSON.stringify(stMl._descentLock)}`
+      );
     }
   }
 }
