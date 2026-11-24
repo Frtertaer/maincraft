@@ -2777,6 +2777,22 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         log?.(`[nether] roof ${e?.message || e}`);
       }
     }
+    // A pinned site inside descent reach owns the step even off-roof —
+    // the valve hand-off drops _roofMode while the site sits in range,
+    // and the descend lived only behind the highway gate (iter20: the
+    // bot ledge-looped 19m from site=0,-1 at y=104 with _roofMode off).
+    if (mem._fortressSite) {
+      const sf = Math.floor(mem._fortressSite.y ?? mem._fortressSite.fy ?? 0);
+      if (distH(bot.entity.position, mem._fortressSite) <= 24 && y >= sf + 4) {
+        try {
+          const { descendToFortress } = await import("./nether-roof.js");
+          const rr = await descendToFortress(bot, mcData, mem, log, deadline).catch(() => null);
+          if (rr) return rr;
+        } catch {
+          /* descend module optional */
+        }
+      }
+    }
     // Opportunistic wall gold, bounded to ~6s so the leg keeps its budget.
     await mineTunnelGold(bot, mcData, mem, Math.min(deadline, Date.now() + 6000), log).catch(() => 0);
     // A walkable fortress cell beats the rise — brick in reach is the goal
