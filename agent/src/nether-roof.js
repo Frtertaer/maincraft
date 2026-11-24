@@ -1,13 +1,13 @@
 // Roof highway: the escape when the y=72 travel beam cages the run inside
 // a basalt-deltas pocket (run_20261121_153112: every beam marked dead or
 // hemmed, the watchdog pinning one 8m cell for 12 straight steps). The bot
-// poles/stairs up into the 104..110 roof band — no ledges, no ghasts, no
+// poles/stairs up into the 114..118 roof band — no ledges, no ghasts, no
 // sea inside solid mass — then bores straight 1x2 cardinal legs, 320m at a
 // time cycling x+/z+/x-/z-, until the belt detector pins a fortress site.
 // Then the run stops wandering: a 1x2 column is PROVEN solid from roof to
 // deck, zigzag-dug down to the site level, and the bot bores out onto the
 // bricks. Every dig and step keeps the tunnel's guards — the roof is still
-// the nether; one wrong cell is the same lava sea, ~70m lower.
+// the nether; one wrong cell is the same lava sea, ~85m lower.
 import { Vec3 } from "vec3";
 import {
   blockAt,
@@ -24,6 +24,7 @@ import {
   coverItem,
   pickBridgeItem,
   bridgeStock,
+  invItems,
   dist3,
   distH,
   sneakStep,
@@ -40,7 +41,7 @@ import {
   SPAWNER,
 } from "./nether-fortress.js";
 
-export const ROOF_LO = 104, ROOF_HI = 110;
+export const ROOF_LO = 114, ROOF_HI = 118;
 
 // The 9-face seep jacket, same table W1 hoists as BORE_FACES inside
 // nether-fortress.js — kept as a local mirror because the name is not on
@@ -58,6 +59,52 @@ const LAVA = /^(lava|flowing_lava)$/;
 const isLava = (b) => LAVA.test(b?.name || "");
 const solidCube = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && !hotKind(b));
 const namedBlock = (b) => !!(b && (fortressBlockName(b.name || "") || SPAWNER.test(b.name || "")));
+const isBedrock = (b) => b?.name === "bedrock";
+
+// iter21: dropSafe mirror — nether-fortress.js keeps its own copy
+// module-local (not on the export contract, and this file loads by dynamic
+// import), so the step-down guards below run the same 3x3x4 skirt scan
+// verbatim: lava under the target feet cell, or a column that stays open
+// more than 2 deep, vetoes the drop.
+function dropSafe(bot, x, y, z) {
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      let open = 0;
+      for (let dy = 1; dy <= 4; dy++) {
+        const b = blockAt(bot, x + ox, y - dy, z + oz);
+        if (b && hotKind(b) === "lava") return false;
+        if (b && b.boundingBox === "block" && !isAir(b)) break; // solid column — safe
+        open += 1;
+        if (open > 2) return false; // void deeper than 2 — a fall, not a step
+      }
+    }
+  }
+  return true;
+}
+
+// iter21: dropSafe's lava half without the void clause — a 1-wide ledge
+// hanging over open void is the wall descent's normal case, but lava
+// anywhere in the 3x3x4 under the landing still vetoes the step.
+function skirtHot(bot, x, y, z) {
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let dy = 1; dy <= 4; dy++) {
+        const b = blockAt(bot, x + ox, y - dy, z + oz);
+        if (b && hotKind(b) === "lava") return true;
+        if (b && b.boundingBox === "block" && !isAir(b)) break; // sealed behind rock
+      }
+    }
+  }
+  return false;
+}
+
+// iter21: plugs/treads inside solid mass spend the soft diggable stock
+// first — netherrack ahead of coverItem's cobble-first order — so the
+// blast-firm stacks stay reserved for ghast-open deck cells.
+function massItem(bot) {
+  const rack = (invItems(bot) || []).find((i) => i && i.name === "netherrack" && (i.count || 0) > 0);
+  return rack || coverItem(bot) || pickBridgeItem(bot, false);
+}
 
 // What "verified solid" means for a descent shaft: a full cube on every
 // level — never air, never hot, never gravel (it drops the moment the cell
@@ -131,6 +178,29 @@ async function roofMover(bot, mcData, state, log, deadline) {
   return { moved: np ? dist3(np, before) : 0, via: "tunnel" };
 }
 
+// iter21: the ceiling bedrock starts ~y=120. When it presses the tunnel
+// head (bedrock at feet+2) the leg rides too high — sink one level in
+// place so the bore's ceiling sits 1-2 below the cap. The drop commits
+// only on a standable landing AND dropSafe's skirt scan; the pick never
+// touches the bedrock itself. Returns true only when the bot sank.
+async function roofBedrockSink(bot, mcData, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (!isBedrock(blockAt(bot, x, y + 2, z))) return false;
+  const floor = blockAt(bot, x, y - 1, z);
+  const deep = blockAt(bot, x, y - 2, z);
+  if (!diggable(floor)) return false; // bedrock or air under the boots — no sink
+  if (!standableFloor(deep) || hotKind(deep)) return false;
+  if (!dropSafe(bot, x, y - 1, z)) return false;
+  if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) return false;
+  const ok = await safeGoto(bot, mcData, x, y - 1, z, 1, deadline).catch(() => false);
+  const np = bot.entity?.position;
+  return !!(ok && np && Math.floor(np.x) === x && Math.floor(np.y) === y - 1 && Math.floor(np.z) === z);
+}
+
 // The climb's last resort: every vertical trick failed inside the pocket,
 // so take one lateral cell of roof mass if it is diggable, floored and
 // lava-clean — a sidestep that re-seats the pole/stair on fresh rock. Same
@@ -154,11 +224,15 @@ async function roofLateralBore(bot, mcData, state, deadline) {
     if (hotKind(feet) || hotKind(head) || hotKind(floor)) continue;
     if (!standableFloor(floor)) continue;
     if (cellHazard(bot, nx, y, nz) || lavaGoal(bot, nx, y, nz)) continue;
+    // iter21: bedrock at the target's head+1 presses the tunnel ceiling —
+    // skip the cell rather than re-seat the climb under the cap.
+    if (isBedrock(blockAt(bot, nx, y + 2, nz))) continue;
     let plugFailed = false;
     for (const [ox, oy, oz] of BORE_FACES) {
       const fb = blockAt(bot, nx + ox, y + oy, nz + oz);
       if (!isLava(fb)) continue;
-      if (!(await placeIntoCell(bot, coverItem(bot), nx + ox, y + oy, nz + oz))) {
+      // iter21: inside mass the plug spends netherrack, not the firm bag.
+      if (!(await placeIntoCell(bot, massItem(bot), nx + ox, y + oy, nz + oz))) {
         plugFailed = true;
         break;
       }
@@ -201,6 +275,16 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   }
   const mem = memOf(state);
   const from = { x: pos.x, y: pos.y, z: pos.z };
+  // iter21: site/siteFloor hoisted — the stall budgets scale off the drop.
+  const site = mem._fortressSite;
+  const siteFloor = site ? Math.floor(site.y) : 0;
+  // iter21: a live descent (_descend/_siteWall) pins the bot inside one
+  // XZ cell for the whole shaft — from a 114..118 roof that is ~50 levels
+  // and as many roof steps — so while it owns the move every stall budget
+  // gets the drop's depth (min x3) or the valve hands the run back
+  // mid-shaft.
+  const dropScale = site ? Math.max(3, Math.ceil(Math.abs(pos.y - siteFloor) / 16)) : 1;
+  const stallScale = mem._descend || mem._siteWall ? dropScale : 1;
   // Safety valve: 40 roof steps without a meter of displacement means the
   // highway itself is the cage (run 044623's ledge lesson — a counter, not
   // a clock, is what unwedges it). run 061926 showed the hand-off at roof
@@ -208,7 +292,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // lava@83 — so above the band the valve first rotates the roof beam for
   // a fresh cardinal leg; only a full circle of dead legs (or low ground,
   // where a ledge slip is survivable) earns the hand-off.
-  const valveAt = pos.y >= ROOF_LO - 8 ? 14 : 40;
+  const valveAt = (pos.y >= ROOF_LO - 8 ? 14 : 40) * stallScale;
   // run 085800: the miss counter never fired on the x=37 dead edge —
   // each failed leg still micro-moved ≥1m (partial sneaks, dig bumps),
   // resetting _roofMiss so the bot ground 40+ steps in place. Ring form
@@ -217,7 +301,9 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   const anch = mem._roofAnchor || (mem._roofAnchor = { x: pos.x, z: pos.z, n: 0 });
   anch.n += 1;
   let driftStall = false;
-  if (anch.n >= 24) {
+  // iter21: window scales while descending — a 50-level shaft is 50+ steps
+  // inside the same 10m ring, not a stall.
+  if (anch.n >= 24 * stallScale) {
     driftStall = distH(pos, anch) < 10;
     mem._roofAnchor = { x: pos.x, z: pos.z, n: 0 };
   }
@@ -269,8 +355,6 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // out of its own stair — an endless descend/climb ping-pong the miss
   // counter can never catch (both halves move). While a descent is live,
   // near-site IS the descent.
-  const site = mem._fortressSite;
-  const siteFloor = site ? Math.floor(site.y) : 0;
   // Site telemetry: every ~10 site-pinned steps, one line naming the gate
   // that owns the bot — descend-live / far / y-gate / no-column / in-range.
   if (site) {
@@ -284,7 +368,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
             ? "far"
             : pos.y < siteFloor + 4
               ? "y-gate"
-              : mem._colBad || (mem._colMiss || 0) >= 6
+              : mem._colBad || (mem._colMiss || 0) >= 6 * dropScale
                 ? "no-column"
                 : "in-range";
       log?.(`[fortress-site] target=${Math.floor(site.x)},${siteFloor},${Math.floor(site.z)} distXZ=${sd.toFixed(0)} botY=${pos.y | 0} reason=${r}`);
@@ -301,8 +385,25 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // one lateral bore cell as the last re-seat. The step is claimed either
   // way; the miss counter decides whether it was work.
   if (pos.y < ROOF_LO) {
-    const made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
-    if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 14).catch(() => 0);
+    // iter21: disarm the approach-height pin — a _workY frozen under the
+    // band makes stair/pole return 0 forever and the roof rise dies on the
+    // first call. The roof's own miss/drift valves bound the climb.
+    mem._workY = null;
+    mem._riseMiss = 0;
+    const cx = Math.floor(pos.x);
+    const cy = Math.floor(pos.y);
+    const cz = Math.floor(pos.z);
+    // iter21: bedrock guard — the cap at head+1/head+2 means the tunnel
+    // ceiling already sits at its 1-2-below limit; the rise stops instead
+    // of stairing the pick into raw bedrock.
+    const capped = isBedrock(blockAt(bot, cx, cy + 2, cz)) || isBedrock(blockAt(bot, cx, cy + 3, cz));
+    let made = 0;
+    if (!capped) {
+      made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
+      // maxRise 32: the climb can start as low as the delta floors — 14
+      // never reached a 114 band in one call.
+      if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+    }
     const p1 = bot.entity?.position;
     if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
       await roofLateralBore(bot, mcData, mem, deadline);
@@ -325,14 +426,21 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       !hotKind(floor) &&
       !hotKind(under) &&
       !hotKind(deep) &&
-      standableFloor(deep)
+      standableFloor(deep) &&
+      dropSafe(bot, x, y - 2, z) // iter21: skirt scan under the landing
     ) {
       const d1 = await digSolid(bot, mcData, x, y - 1, z, deadline);
       if (d1 && Date.now() < deadline - 2000) await digSolid(bot, mcData, x, y - 2, z, deadline);
       await safeGoto(bot, mcData, x, y - 2, z, 1, deadline).catch(() => false);
       return finish(travelDone(log, `roof clamp y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }
-    // Nothing safe to dig — ride the leg at this y (the band tops ~114).
+    // Nothing safe to dig — ride the leg at this y (the band tops ~118).
+  }
+  // iter21: bedrock pressing the bore's head cell (feet+2) puts the tunnel
+  // ceiling on raw cap — sink one level in place (dropSafe, standable
+  // landing only) so the leg rides 1-2 below it.
+  if (await roofBedrockSink(bot, mcData, deadline).catch(() => false)) {
+    return finish(travelDone(log, `roof bedrock-sink y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
   }
   // LEG heading: a pinned site gets the siteBeam pick — the larger axis
   // gap closes first. Otherwise the 320m patrol legs: one cardinal, run it
@@ -380,7 +488,10 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
 export async function findDescentColumn(bot, site, R = 40) {
   const pos = bot.entity?.position;
   if (!pos || !site || !Number.isFinite(site.x) || !Number.isFinite(site.y) || !Number.isFinite(site.z)) return null;
-  const topY = Math.floor(pos.y) + 2;
+  // iter21: verified span ends at the feet level — the helix only digs and
+  // stands on loY..pos.y; the two overhead cells were cover flavor, and at
+  // 114..118 they land inside the ~120 bedrock cap and blind every probe.
+  const topY = Math.floor(pos.y);
   const loY = Math.floor(site.y) - 1;
   if (loY > topY) return null;
   const sx = Math.floor(site.x);
@@ -467,6 +578,10 @@ export async function pillarWallStepDown(bot, mcData, state, log, deadline) {
     const deep3 = blockAt(bot, nx, y - 3, nz);
     if (hotKind(feet1) || hotKind(floor2) || hotKind(deep3)) continue;
     if (isAir(feet1) && isAir(floor2) && isAir(deep3)) continue; // void>2
+    // iter21: dropSafe's lava half under the landing — the void half stays
+    // out because a 1-wide ledge over open void is this descent's normal
+    // case, but lava in the skirt is always a veto.
+    if (skirtHot(bot, nx, y - 1, nz)) continue;
     const head = blockAt(bot, nx, y, nz);
     if (hotKind(head) || undig(feet1) || undig(head)) continue;
     // A lava face beside the ledge cells is a seep waiting on a pick —
@@ -584,7 +699,8 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
     for (const [ox, oy, oz] of BORE_FACES) {
       const fb = blockAt(bot, nx + ox, y + oy, nz + oz);
       if (!isLava(fb)) continue;
-      plugged = (await placeIntoCell(bot, coverItem(bot), nx + ox, y + oy, nz + oz)) && plugged;
+      // iter21: inside mass the plug spends netherrack, not the firm bag.
+      plugged = (await placeIntoCell(bot, massItem(bot), nx + ox, y + oy, nz + oz)) && plugged;
       if (!plugged) break;
     }
     if (!plugged) break;
@@ -597,11 +713,13 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
     mem._descendBore += 1;
     if (mem._descendBore > 40) {
       // Bored past everything the site had — spend a probe tally on it.
+      // iter21: the lockout cap matches the descent's depth-scaled budget.
+      const colMissCap = 6 * Math.max(3, Math.ceil(Math.abs(y - Math.floor(site.y)) / 16));
       mem._descend = null;
       mem._siteWall = 0;
       mem._descendBore = 0;
       mem._colMiss = (mem._colMiss || 0) + 1;
-      if ((mem._colMiss || 0) >= 6) mem._colBad = true;
+      if ((mem._colMiss || 0) >= colMissCap) mem._colBad = true;
       return travelDone(log, "roof descend bore none");
     }
   }
@@ -650,6 +768,12 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   let p = bot.entity?.position;
   if (!p) return travelDone(log, "roof descend no-pos");
   const siteY = Math.floor(site.y);
+  // iter21: from a 114..118 roof the shaft can drop ~50 levels — every
+  // miss/approach budget scales off the drop's depth (min x3) so a deep
+  // column gets the calls it needs instead of locking out at ~10 levels.
+  const dropScale = Math.max(3, Math.ceil(Math.abs(Math.floor(p.y) - siteY) / 16));
+  const colMissCap = 6 * dropScale;
+  const approachCap = 6 * dropScale;
 
   let col = mem._descend || null;
   // A cached column means a descent is mid-flight — never re-probe rock
@@ -681,7 +805,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       mem._descendBore = 0;
       mem._siteWall = 0;
     }
-    if (mem._colBad || (mem._colMiss || 0) >= 6) {
+    if (mem._colBad || (mem._colMiss || 0) >= colMissCap) {
       mem._colBad = true;
       mem._colBadAt = { x: Math.floor(site.x), z: Math.floor(site.z) };
       return travelDone(log, "roof column none");
@@ -710,7 +834,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       if (Math.floor((bot.entity?.position || p).y) <= siteY + 1) {
         return descendExitBore(bot, mcData, mem, log, deadline);
       }
-      if (mem._colMiss >= 6) {
+      if (mem._colMiss >= colMissCap) {
         mem._colBad = true;
         return travelDone(log, "roof column none");
       }
@@ -734,7 +858,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   // covers the void mouths. Giving up clears the shaft so the next probe
   // can pick a closer column instead of re-fighting this one.
   let guard = 0;
-  while (Math.floor(p.y) > siteY + 1 && distH(p, target) > 3.5 && Date.now() < deadline - 4000 && guard++ < 6) {
+  while (Math.floor(p.y) > siteY + 1 && distH(p, target) > 3.5 && Date.now() < deadline - 4000 && guard++ < approachCap) {
     if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
     aimCardinal(mem, target.x - p.x, target.z - p.z);
     const { moved } = await roofMover(bot, mcData, mem, log, deadline);
@@ -745,7 +869,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   if (Math.floor(p.y) > siteY + 1 && distH(p, target) > 3.5) {
     mem._descend = null;
     mem._colMiss = (mem._colMiss || 0) + 1;
-    if ((mem._colMiss || 0) >= 6) mem._colBad = true;
+    if ((mem._colMiss || 0) >= colMissCap) mem._colBad = true;
     return travelDone(log, "roof column approach");
   }
 
@@ -770,7 +894,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   const abort = async (why) => {
     mem._descend = null;
     mem._colMiss = (mem._colMiss || 0) + 1;
-    if ((mem._colMiss || 0) >= 6) mem._colBad = true;
+    if ((mem._colMiss || 0) >= colMissCap) mem._colBad = true;
     await walkBack();
     return travelDone(log, `roof descend abort ${why}`);
   };
@@ -804,12 +928,17 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
     const [tx, tz] = next;
     const tread = blockAt(bot, tx, y - 2, tz);
     if (!standableFloor(tread) || hotKind(tread)) return abort(`tread:${tread?.name || "air"}`);
+    // iter21: dropSafe's lava half under the landing — a freestanding
+    // column hangs over void by design (its 1x2 is what's verified), so
+    // only lava in the skirt aborts the step.
+    if (skirtHot(bot, tx, y - 1, tz)) return abort("skirt");
     // Seep jacket on the pair about to open — plug or abort, never dig in.
     let plugged = true;
     for (const [ox, oy, oz] of BORE_FACES) {
       const fb = blockAt(bot, tx + ox, y - 1 + oy, tz + oz);
       if (!isLava(fb)) continue;
-      plugged = (await placeIntoCell(bot, coverItem(bot), tx + ox, y - 1 + oy, tz + oz)) && plugged;
+      // iter21: inside mass the plug spends netherrack, not the firm bag.
+      plugged = (await placeIntoCell(bot, massItem(bot), tx + ox, y - 1 + oy, tz + oz)) && plugged;
       if (!plugged) break;
     }
     if (!plugged) return abort("seep");

@@ -1447,8 +1447,37 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
       const ty = Math.floor(pGate.y);
       const tz = Math.floor(pGate.z) + fz;
       if (!standableFloor(blockAt(bot, tx, ty - 1, tz))) {
-        state._bridgeWhy = `needStock:${heldGate}`;
-        return { needStock: true, ok: true, phase: "blaze", message: "need stock" };
+        // iter21 (run 124936): before the gate starves an open deck, probe
+        // the beam — a diggable massif >=3 deep within min(16, stock-8)
+        // cells IS the restock. Deck straight to it: reaching the face puts
+        // it inside the refill's scan box, and the loop's thin/fin veto or
+        // the next tunnellable pick hands the leg to the bore anyway.
+        let rockD = 0;
+        const gx = Math.floor(pGate.x);
+        const gz = Math.floor(pGate.z);
+        const lim = Math.min(16, heldGate - 8);
+        const cube = (b) => b && !isAir(b) && b.boundingBox === "block";
+        for (let i = 1; i <= lim; i++) {
+          const mf = blockAt(bot, gx + fx * i, ty, gz + fz * i);
+          const mh = blockAt(bot, gx + fx * i, ty + 1, gz + fz * i);
+          if (hotKind(mf) || hotKind(mh)) break; // hot on the beam — never decked toward
+          if (!cube(mf) && !cube(mh)) continue; // open sky — the deck walks it
+          if (!(diggable(mf) || diggable(mh))) break; // first solid is undiggable
+          let deep = 0;
+          for (let j = i; j <= i + 2; j++) {
+            const df = blockAt(bot, gx + fx * j, ty, gz + fz * j);
+            const dh = blockAt(bot, gx + fx * j, ty + 1, gz + fz * j);
+            if (diggable(df) || diggable(dh)) deep += 1;
+            else break;
+          }
+          if (deep >= 3) rockD = i;
+          break; // the first solid on the beam decides — nothing past it is walked
+        }
+        if (!rockD) {
+          state._bridgeWhy = `needStock:${heldGate}`;
+          return { needStock: true, ok: true, phase: "blaze", message: "need stock" };
+        }
+        state._bridgeWhy = `throw2rock:${heldGate}@${rockD}`;
       }
     }
   }
@@ -2120,6 +2149,20 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
     const banked = await refillNetherBlocks(bot, mcData, state, log, deadline, 112).catch(() => 0);
     if (banked > 0) {
       return travelDone(log, `fortress restock ${here()} +${banked}${state._refillWhy ? ` ${state._refillWhy}` : ""}`);
+    }
+    // iter21: the refill starved on bare rock AND every escape came up dry
+    // — the beam itself is the dead end, not the leg. Mark+rotate now
+    // instead of feeding the ledge counters another no-op step.
+    if (state._refillStarved && bot.entity?.position) {
+      mem._beamDead = mem._beamDead || {};
+      mem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = {
+        x: bot.entity.position.x,
+        z: bot.entity.position.z,
+      };
+      escalateRoof(mem);
+      rotateBeam(bot, mem);
+      state._voidMiss = 0;
+      return travelDone(log, `fortress beamdead ${here()} starved`);
     }
   }
   if (moved > 0) {
@@ -2867,6 +2910,7 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return 0;
   const start = bot?.entity?.position;
   if (!start) return 0;
+  if (state && typeof state === "object") state._refillStarved = false; // iter21: re-armed below
   const held = () =>
     invItems(bot).reduce((n, i) => n + (NETHER_BRIDGE_BLOCKS.includes(i?.name) ? i.count || 0 : 0), 0);
   const before = held();
@@ -2907,6 +2951,8 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
     return best;
   };
   let moved = false;
+  let noRock = false;
+  let beamMarked = false;
   while (Date.now() < end - 900 && held() < want) {
     const pos = bot.entity?.position;
     if (!pos || pos.y < start.y - 1.5 || pos.y > start.y + 1.5 || distH(pos, start) > 4.2) break;
@@ -2931,7 +2977,10 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
     }
     cands.sort((a, b) => a.d - b.d);
     state._refillWhy = `cands:${cands.length}`;
-    if (!cands.length) break;
+    if (!cands.length) {
+      noRock = true;
+      break;
+    }
     let dug = 0;
     for (const c of cands) {
       if (Date.now() > end - 700 || held() >= want) break;
@@ -3020,6 +3069,185 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
       if (dugDeck > 0) log?.(`[nether] reclaimed ${dugDeck} deck blocks`);
     }
   }
+  // iter21 (run 124936): an open roof deck inside an air dome starves the
+  // refill — cands:0 in the dig box and _roofMode bans the deck reclaim,
+  // so the run swayed x4<->x24 for 6min on needStock. Two escapes, in
+  // order: ceilingPoke poles up to the roof mass and strips it (target
+  // y<=118; poleUp's own non-diggable stop IS the bedrock contact), then
+  // retreatToRock walks the _bridgeBacktrack road back to the newest cell
+  // with rock in reach. Either banks blocks or marks the beam dead — a
+  // starved refill is never a no-op. _refillStarved names the dry run for
+  // the step caller.
+  if (noRock && held() - before < 8 && Date.now() < end - 7000) {
+    const rmem = memOf(state);
+    // Pick-reach strip around the CURRENT spot — the pole top or the
+    // backtrack cell — under the wall dig's own rules (PREFERRED rock, no
+    // hot neighbor, never the cell under the boots). No stepping: the
+    // anchors were chosen so the mass is already inside 4.2m.
+    const stripHere = async (dyLo, dyHi, rad, stopBefore) => {
+      let n = 0;
+      while (Date.now() < end - stopBefore && held() < want) {
+        const me = bot.entity?.position;
+        if (!me || bot.entity?.isInLava) break;
+        const bx = Math.floor(me.x);
+        const by = Math.floor(me.y);
+        const bz = Math.floor(me.z);
+        const cands = [];
+        for (let dy = dyLo; dy <= dyHi; dy++) {
+          for (let dx = -rad; dx <= rad; dx++) {
+            for (let dz = -rad; dz <= rad; dz++) {
+              if (dx === 0 && dz === 0 && dy <= 0) continue; // own column/floor
+              const x = bx + dx;
+              const y = by + dy;
+              const z = bz + dz;
+              if (dist3(me, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > 4.2) continue;
+              const b = blockAt(bot, x, y, z);
+              if (!b || !PREFERRED.test(b.name || "") || !diggable(b)) continue;
+              if (hotNeighbor(x, y, z)) continue;
+              cands.push({ x, y, z, d: dist3(me, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) });
+            }
+          }
+        }
+        if (!cands.length) break;
+        cands.sort((a, c2) => a.d - c2.d);
+        let dug = 0;
+        for (const c of cands) {
+          if (Date.now() > end - 1000 || held() >= want) break;
+          const live = blockAt(bot, c.x, c.y, c.z);
+          if (!live || !PREFERRED.test(live.name || "") || !diggable(live) || hotNeighbor(c.x, c.y, c.z)) continue;
+          if (await digSolid(bot, mcData, c.x, c.y, c.z, end)) {
+            dug += 1;
+            n += 1;
+          }
+        }
+        if (!dug) break;
+      }
+      return n;
+    };
+    // ceilingPoke: the climb spends ~10 pole blocks — under 14 in the bag
+    // the retreat below is the cheaper escape. _workY is the travel
+    // horizon pin, not a dig veto — a y=104 pin would refuse the pole that
+    // reaches 114, so it is lifted for this one climb and restored after.
+    if (held() >= 14 && coverItem(bot)) {
+      const p0 = bot.entity?.position;
+      const pkd = rmem._pokeDead;
+      if (p0 && Math.floor(p0.y) < 114 && (!pkd || distH(p0, pkd) > 24)) {
+        const sWY = rmem._workY;
+        const sRM = rmem._riseMiss;
+        delete rmem._workY;
+        rmem._riseMiss = 0;
+        const rose = await poleUp(bot, mcData, state, Math.min(end - 4200, Date.now() + 11000), Math.min(Math.floor(p0.y) + 14, 118), 14).catch(() => 0);
+        if (sWY === undefined) delete rmem._workY;
+        else rmem._workY = sWY;
+        rmem._riseMiss = sRM;
+        const p1 = bot.entity?.position;
+        if (rose > 0 && p1 && p1.y > p0.y + 0.5) {
+          moved = true;
+          log?.(`[nether] ceilingPoke y=${Math.floor(p0.y)}->${Math.floor(p1.y)}`);
+          const mined = await stripHere(0, 3, 4, 3200);
+          if (mined > 0) log?.(`[nether] ceilingPoke +${mined} ceiling blocks`);
+          else rmem._pokeDead = { x: p0.x, z: p0.z }; // bare dome — don't re-pole here
+          // Dig the pole column back down: the placed blocks bank straight
+          // into stock and the bot lands on its own deck, not a 10m drop.
+          while (Date.now() < end - 900) {
+            const me = bot.entity?.position;
+            if (!me || me.y <= p0.y + 0.4) break;
+            const x = Math.floor(me.x);
+            const y = Math.floor(me.y);
+            const z = Math.floor(me.z);
+            if (!diggable(blockAt(bot, x, y - 1, z))) break;
+            if (!(await digSolid(bot, mcData, x, y - 1, z, end))) break;
+            await sleep(160);
+          }
+        }
+      }
+    }
+    // retreatToRock: the road in _bridgeBacktrack is the proven floor —
+    // walk it tail-first (one recorded hop per goto, floor re-vetted per
+    // cell) to the newest cell with >=4 diggable rocks in a 4m sphere,
+    // strip there, then mark this beam dead — the bare deck IS the beam's
+    // output. Even finding nothing marks the beam: a starved deck must
+    // never loop.
+    if (held() - before < 8 && Date.now() < end - 3500) {
+      const bt = Array.isArray(rmem._bridgeBacktrack) ? rmem._bridgeBacktrack : [];
+      const btSet = new Set();
+      for (const c of bt) if (c) btSet.add(`${c.x},${c.y},${c.z}`);
+      const rockNear = (cx, fy, cz) => {
+        let n = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -4; dx <= 4; dx++) {
+            for (let dz = -4; dz <= 4; dz++) {
+              if (dx * dx + dy * dy + dz * dz > 16) continue;
+              if (btSet.has(`${cx + dx},${fy + dy},${cz + dz}`)) continue;
+              const b = blockAt(bot, cx + dx, fy + dy, cz + dz);
+              if (b && PREFERRED.test(b.name || "") && diggable(b) && (n += 1) >= 4) return true;
+            }
+          }
+        }
+        return false;
+      };
+      let walked = 0;
+      let dugRock = 0;
+      // Start at the recorded cell nearest the bot, not the raw tail: a
+      // second retreat call finds it mid-road, and tail-first would walk
+      // it back TOWARD the dead end before turning around.
+      let i0 = bt.length - 1;
+      const me0 = bot.entity?.position;
+      if (me0 && bt.length) {
+        let bd = Infinity;
+        for (let i = bt.length - 1; i >= 0; i--) {
+          const c = bt[i];
+          if (!c) continue;
+          const d = distH(me0, { x: c.x + 0.5, z: c.z + 0.5 });
+          if (d < bd) {
+            bd = d;
+            i0 = i;
+          }
+        }
+        if (bd > 8) i0 = bt.length - 1; // off the road — tail-first it is
+      }
+      for (let i = i0; i >= 0 && Date.now() < end - 3200; i--) {
+        const c = bt[i];
+        const me = bot.entity?.position;
+        if (!c || !me) break;
+        if (distH(me, { x: c.x + 0.5, z: c.z + 0.5 }) > 48) break;
+        if (!standableFloor(blockAt(bot, c.x, c.y, c.z))) break; // road fell — older cells are unreachable
+        const mass = rockNear(c.x, c.y + 1, c.z);
+        const onIt = Math.floor(me.x) === c.x && Math.floor(me.z) === c.z && Math.floor(me.y) === c.y + 1;
+        if (!onIt) {
+          if (!(await plugLavaNear(bot, c.x, c.y + 1, c.z, 16, end))) break;
+          // Sneak held over the hop — the 1-wide deck is the only floor a
+          // path overshoot could carry the bot off of.
+          try {
+            bot.setControlState("sneak", true);
+          } catch {
+            /* controls gone */
+          }
+          const okG = await safeGoto(bot, mcData, c.x, c.y + 1, c.z, 1, end).catch(() => false);
+          const np = bot.entity?.position;
+          if (!okG || !np || Math.floor(np.x) !== c.x || Math.floor(np.z) !== c.z || Math.floor(np.y) !== c.y + 1) break;
+          walked += 1;
+          moved = true;
+        }
+        if (mass) {
+          dugRock = await stripHere(0, 2, 5, 1200);
+          break;
+        }
+      }
+      if (walked > 0 || dugRock > 0) log?.(`[nether] retreatToRock ${walked} cells +${dugRock}`);
+      const pp = bot.entity?.position;
+      if (pp) {
+        rmem._beamDead = rmem._beamDead || {};
+        rmem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = { x: pp.x, z: pp.z };
+        beamMarked = true;
+        escalateRoof(rmem);
+        rotateBeam(bot, rmem); // the dead-beam pick — its plain path is turn90+commit
+      }
+    }
+  }
+  // A starved refill that already rotated the beam (retreat) doesn't ask
+  // the caller to mark it again — the flag means "dry AND unhandled".
+  state._refillStarved = !!(noRock && held() - before < 8 && !beamMarked);
   if (moved) halt(bot);
   await sleep(350); // let the last drops land before counting
   const gained = Math.max(0, held() - before);

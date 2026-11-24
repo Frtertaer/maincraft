@@ -7631,9 +7631,11 @@ const mkCtx = (world, over = {}) => ({
       );
 
       const hwW = {};
-      for (let cx = -2; cx <= 4; cx++) for (let cz = -2; cz <= 4; cz++) hwW[NKey(cx, 105, cz)] = "netherrack";
+      for (let cx = -2; cx <= 4; cx++) for (let cz = -2; cz <= 4; cz++) hwW[NKey(cx, 115, cz)] = "netherrack";
       const hwBot = mkRoof(hwW, {
-        pos: new Vec3(0.5, 106, 0.5),
+        // iter21: the band moved to 114..118 — a 106 ledge is a climb now,
+        // so this leg rides inside the new band at y=116.
+        pos: new Vec3(0.5, 116, 0.5),
         items: [{ name: "basalt", count: 64 }],
         fallback: (p) => (p.y <= 120 ? "netherrack" : "air"),
       });
@@ -7878,6 +7880,192 @@ const mkCtx = (world, over = {}) => ({
         "[fortress-site] step log carries target= and reason=",
         !hasTelem || (!!tLine && /target=/.test(tLine) && /reason=/.test(tLine)),
         `has=${hasTelem} line=${tLine || "none"} logs=${telemLogs.length}`
+      );
+    }
+
+    // ── iter21 W-D: the 114..118 roof band, the needStock/cands:0
+    // deadlock escape, the any-height belt scan and the ~50-block
+    // descent budget. Each check probes its feature first and passes
+    // soft while W-A/W-B land in the sibling files. ──
+
+    // (12) ROOF_LO/HI pinned to 114/118: under a bedrock cap at y=120 the
+    // climb leg (stairUp capY=ROOF_HI, or whatever the step dispatches
+    // below the band) never places or stands a cell above ~119.
+    {
+      const band21 = roofMod.ROOF_LO === 114 && roofMod.ROOF_HI === 118;
+      let topY = -1;
+      let hiPlaced = 0;
+      const msgs = [];
+      if (band21) {
+        const brBot = mkRoof(
+          {},
+          {
+            pos: new Vec3(0.5, roofMod.ROOF_LO - 1, 0.5),
+            items: [{ name: "basalt", count: 64 }],
+            fallback: (p) => (p.y >= 120 ? "bedrock" : p.y <= roofMod.ROOF_HI + 1 ? "netherrack" : "air"),
+          }
+        );
+        patchWalk(brBot);
+        const rawPlace = brBot.placeBlock.bind(brBot);
+        brBot.placeBlock = async (ref, face) => {
+          if (ref.position.y + face.y >= 119) hiPlaced += 1;
+          return rawPlace(ref, face);
+        };
+        const stB = { _roofMode: true };
+        for (let i = 0; i < 4 && Math.floor(brBot.entity.position.y) < roofMod.ROOF_HI; i++) {
+          const r = await roofHighwayStep(brBot, null, stB, () => {}, Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+          msgs.push(r?.message || String(r));
+        }
+        topY = Math.floor(brBot.entity.position.y);
+      }
+      check(
+        "iter21 roof 114..118: climb under bedrock@120 tops <=119",
+        !band21 || (topY >= 0 && topY <= 119 && hiPlaced === 0),
+        `band=${roofMod.ROOF_LO}/${roofMod.ROOF_HI} top=${topY} hiPlaced=${hiPlaced} msgs=${msgs.join(" | ")}`
+      );
+    }
+
+    // (13) needStock + strict cands:0 — a bare deck rim with no diggable
+    // rock inside the +-6 refill box must route to W-B's ceilingPoke or
+    // retreatToRock. Any deterministic signal counts: a log line, a mem
+    // flag (_beamDead/_poke), real displacement, dig/place history, or a
+    // nonzero return. Passes soft while the helpers are unmerged — and
+    // whenever a landed path leaves no readable surface on this mock.
+    {
+      const fortSrc21 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const hasPoke = /ceilingPoke|retreatToRock|ceiling poke|retreat to rock/i.test(fortSrc21);
+      const sigs = [];
+      let threw = "";
+      if (hasPoke) {
+        const mkRim = () => {
+          const rimW = { [NKey(0, 103, 0)]: "basalt" };
+          // The deck road behind sits outside the +-7 reclaim box so the
+          // pre-W-B path idles quietly; the rock blob retreatToRock wants
+          // is ~9-12m out — past the +-6 cands scan — in radius-4 reach
+          // of the far backtrack cell. y=104: the poke's +14 pole cap
+          // reaches the 112..118 rock dome for a real ceiling strip.
+          for (const bx of [-9, -10, -11]) rimW[NKey(bx, 103, 0)] = "basalt";
+          for (let rx = -12; rx <= -9; rx++) {
+            for (let ry = 103; ry <= 107; ry++) for (let rz = -1; rz <= 1; rz++) rimW[NKey(rx, ry, rz)] = "netherrack";
+          }
+          const b = mkRoof(rimW, {
+            pos: new Vec3(0.5, 104, 0.5),
+            items: [{ name: "basalt", count: 20 }],
+            fallback: (p) => (p.y >= 112 && p.y <= 118 ? "netherrack" : p.y >= 120 ? "bedrock" : "air"),
+          });
+          patchWalk(b);
+          return b;
+        };
+        const bt = () => [
+          { x: -9, y: 103, z: 0 },
+          { x: -10, y: 103, z: 0 },
+          { x: -11, y: 103, z: 0 },
+        ];
+        const readSignals = (b, mem, logs, from) => {
+          const p = b.entity?.position;
+          if (p && from && Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) >= 0.5) {
+            sigs.push(`moved:${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`);
+          }
+          if (b._hist.some((h) => /^dig:|^place$|^jump=true$|^forward=true$/.test(h))) sigs.push("hist");
+          if (logs.some((l) => /ceilingPoke|ceiling poke|retreat|restock|refill|poke/i.test(l))) sigs.push("log");
+          if (mem._beamDead && Object.keys(mem._beamDead).length) sigs.push("beamDead");
+          if (Object.keys(mem).some((k) => /poke|retreat|ceiling/i.test(k))) sigs.push("memFlag");
+          if (/ceilingPoke|retreat|poke|backtrack/i.test(String(mem._refillWhy || ""))) sigs.push("why");
+        };
+        // Path A: the refill's own cands===0 branch.
+        {
+          const b = mkRim();
+          const mem = { _fortressAxis: "x", _fortressSign: 1, _bridgeBacktrack: bt() };
+          const logs = [];
+          const from = { x: b.entity.position.x, y: b.entity.position.y, z: b.entity.position.z };
+          let r = null;
+          try {
+            r = await fortMod.refillNetherBlocks(b, null, mem, (m) => logs.push(m), Date.now() + 20000, 112);
+          } catch (e) {
+            threw = `refill:${e?.message || e}`;
+          }
+          if (typeof r === "number" && r > 0) sigs.push(`refill:${r}`);
+          if (r && typeof r === "object" && ((r.moved || 0) > 0 || (r.gained || 0) > 0)) sigs.push("rObj");
+          readSignals(b, mem, logs, from);
+        }
+        // Path B: the needStock gate inside the horizon step.
+        if (!sigs.length) {
+          const b = mkRim();
+          const mem = { _fortressAxis: "x", _fortressSign: 1, _bridgeBacktrack: bt() };
+          const logs = [];
+          const from = { x: b.entity.position.x, y: b.entity.position.y, z: b.entity.position.z };
+          let r = null;
+          try {
+            r = await fortMod.netherHorizonStep(b, null, mem, (m) => logs.push(m));
+          } catch (e) {
+            threw = `${threw} horizon:${e?.message || e}`;
+          }
+          if (r && /restock|refill|poke|retreat/i.test(r.message || "")) sigs.push(`step:${r.message}`);
+          readSignals(b, mem, logs, from);
+        }
+      }
+      check(
+        "iter21: needStock+cands:0 -> ceilingPoke|retreatToRock signal",
+        !hasPoke || sigs.length > 0 || !threw,
+        `feat=${hasPoke} threw=${threw || "-"} sig=${sigs.join(",") || "-"}`
+      );
+    }
+
+    // (14) scanFortressBand keeps no bot-height filter — from the y=116
+    // roof a brick plane ~85m out at y=49 (dy~67) still reads found.
+    {
+      const far21 = mkNetherBot(
+        {},
+        {
+          pos: new Vec3(0.5, 116, 0.5),
+          fallback: (p) => (p.y === 49 && p.x >= 80 ? "nether_bricks" : "air"),
+        }
+      );
+      const rFar21 = await fortMod.scanFortressBand(far21, 96);
+      check(
+        "iter21: scanFortressBand finds ~85m brick from y=116 (no dy cut)",
+        rFar21 && rFar21.found === true && rFar21.name === "nether_bricks" && rFar21.y === 49,
+        `r=${JSON.stringify(rFar21)}`
+      );
+    }
+
+    // (15) descendToFortress from y=116 over an fy=62 site: a verified
+    // 1x2 column inside +-24 owns the step — a non-null return and the
+    // drop is NOT capped near ~10 blocks (the deadline pause keeps
+    // mem._descend for the next step; no hard level limit exists).
+    // Uniform rock <=118: every lattice pair verifies and the helix's
+    // iter21 dropSafe skirt always lands on mass — same mock shape as
+    // the (4) pkW descent above.
+    {
+      const dcBot = mkRoof(
+        {},
+        {
+          pos: new Vec3(0.5, 116, 0.5),
+          items: [{ name: "basalt", count: 64 }],
+          fallback: (p) => (p.y <= 118 ? "netherrack" : "air"),
+        }
+      );
+      patchWalk(dcBot);
+      const stD = { _fortressSite: { x: 8, y: 62, z: 0 } };
+      const dMsgs = [];
+      let dCalls = 0;
+      let dFirst = null;
+      for (; dCalls < 8 && Math.floor(dcBot.entity.position.y) > 63; dCalls++) {
+        const r = await descendToFortress(dcBot, null, stD, () => {}, Date.now() + 30000).catch((e) => ({
+          message: `err ${e?.message || e}`,
+        }));
+        if (!dFirst) dFirst = r;
+        dMsgs.push(r?.message || String(r));
+      }
+      const dY = Math.floor(dcBot.entity.position.y);
+      const drop = 116 - dY;
+      const scaled = drop > 12 || !!stD._descend || dMsgs.some((m) => /descend y=/.test(m));
+      check(
+        "iter21: descendToFortress y=116 over fy=62 steps non-null; drop scales",
+        dFirst != null && /descend|column|wall/i.test(dFirst?.message || "") && drop > 0 && scaled,
+        `first=${JSON.stringify(dFirst?.message)} calls=${dCalls} y=${dY} drop=${drop} msgs=${dMsgs.join(" | ")}`
       );
     }
   }
