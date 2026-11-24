@@ -264,6 +264,26 @@ function normalizeEntityName(value) {
   return String(value || "").trim().toLowerCase().replaceAll(" ", "_");
 }
 
+// run 101157 stall: a mob parked in the place target refuses the put with "still air"
+export function findBlockingEntity(bot, cellPos) {
+  if (!cellPos) return null;
+  const cx = Number(cellPos.x) + 0.5;
+  const cz = Number(cellPos.z) + 0.5;
+  const y = Number(cellPos.y);
+  if (![cx, cz, y].every(Number.isFinite)) return null;
+  let best = null;
+  let bestDist = Infinity;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e || e === bot.entity || !e.position || e.isValid === false) continue;
+    const dxz = Math.hypot(e.position.x - cx, e.position.z - cz);
+    if (dxz > 1.6 || dxz >= bestDist) continue;
+    if (e.position.y < y - 1.5 || e.position.y > y + 2.0) continue;
+    best = e;
+    bestDist = dxz;
+  }
+  return best;
+}
+
 /**
  * Execute one high-level action. Returns { ok, message }.
  */

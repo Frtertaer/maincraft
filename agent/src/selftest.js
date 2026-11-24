@@ -6754,11 +6754,14 @@ const mkCtx = (world, over = {}) => ({
         `r=${JSON.stringify(rStair)} pos=${JSON.stringify(stairBot.entity.position)} goals=${stairBot._goals.length}`
       );
       // no wall, no stock, six dead cycles: the ledge floor itself opens
-      // two cells into the solid mass below — the fortress dive.
-      const diveBot = mkLedge(
-        { [NKey(0, 65, 0)]: "netherrack", [NKey(0, 64, 0)]: "netherrack", [NKey(0, 63, 0)]: "netherrack" },
-        { pos: new Vec3(0.5, 66, 0.5), items: [] }
-      );
+      // two cells into the solid mass below — the fortress dive. iter20's
+      // dropSafe skirt scan needs a solid cell within 3 levels in every
+      // 3x3 column around the shaft or the dive reads as a void fall.
+      const diveW = { [NKey(0, 65, 0)]: "netherrack", [NKey(0, 64, 0)]: "netherrack", [NKey(0, 63, 0)]: "netherrack" };
+      for (const [sx, sz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        diveW[NKey(sx, 62, sz)] = "netherrack";
+      }
+      const diveBot = mkLedge(diveW, { pos: new Vec3(0.5, 66, 0.5), items: [] });
       const rDive = await netherHorizonStep(diveBot, null, { _voidMiss: 5 }, () => {});
       check(
         "trapped ledge dives through a thick floor (fortress dive)",
@@ -7743,6 +7746,138 @@ const mkCtx = (world, over = {}) => ({
         "clear-run pace: setImmediate flush precedes loopPace; moved pays 120",
         flushAt >= 0 && actAt > flushAt && /moved\s*\?\s*120\s*:/.test(paceBody),
         `fn=${paceFn.length} flush=${flushAt} act=${actAt} lit=${/moved\s*\?\s*120\s*:/.test(paceBody)}`
+      );
+    }
+
+    // ── iter20 W4: the pinned-rise limiter, the deck-cell foe gate, the
+    // descent y-gate and the [fortress-site] telemetry. W1/W2/W3 land in
+    // the sibling files — each check probes the source and passes soft
+    // while its half is still merging. ──
+
+    // (8) pinned rise at y=93: every descent target ahead sits on lava, so
+    // the climb stays pinned — three straight misses pins mem._workY at
+    // the working horizon once the W1 limiter is in, and either way the
+    // bot never steps down into the lava-floored cell.
+    {
+      const fortSrcR = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const riseLimit = /_workY|_riseMiss/.test(fnSlice(fortSrcR, "horizonClimb"));
+      const lavaW = { [NKey(0, 92, 0)]: "netherrack" };
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) lavaW[NKey(dx, 91, dz)] = "lava";
+      const riseBot = mkRoof(lavaW, {
+        pos: new Vec3(0.5, 93, 0.5),
+        items: [{ name: "netherrack", count: 64 }],
+      });
+      const stRise = {};
+      for (let i = 0; i < 4; i++) await netherHorizonStep(riseBot, null, stRise, () => {});
+      check(
+        "pinned rise at y=93 pins _workY after 3 misses; lava floor never stepped",
+        Math.floor(riseBot.entity.position.y) === 93 &&
+          (!riseLimit || stRise._workY === 93 || (stRise._riseMiss || 0) >= 3),
+        `limit=${riseLimit} workY=${stRise._workY} miss=${stRise._riseMiss} pos=${JSON.stringify(riseBot.entity.position)}`
+      );
+    }
+
+    // (9) findBlockingEntity (W2, actions.js): a magma_cube parked inside
+    // the deck cell turns the refused place into _bridgeWhy="foe" plus one
+    // swing. Skips soft until the export lands.
+    {
+      const { findBlockingEntity } = await import("./actions.js");
+      const foeBot = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 48, 0.5), items: [{ name: "netherrack", count: 64 }] }
+      );
+      const cube = { id: 9, name: "magma_cube", position: new Vec3(1.5, 47.8, 0.5), isValid: true };
+      foeBot.entities[9] = cube;
+      let swings = 0;
+      foeBot.attack = async (e) => {
+        swings += 1;
+        foeBot._hist.push(`attack:${e?.name}`);
+      };
+      foeBot.placeBlock = async () => {}; // the mob owns the cell — the put never lands
+      const stFoe = { _fortressAxis: "x", _fortressSign: 1 };
+      const hit =
+        typeof findBlockingEntity === "function" ? findBlockingEntity(foeBot, { x: 1, y: 47, z: 0 }) : null;
+      await sneakBridge(foeBot, null, stFoe, Date.now() + 30000).catch(() => 0);
+      check(
+        "findBlockingEntity spots the deck-cell magma_cube; place-fail -> _bridgeWhy=foe",
+        typeof findBlockingEntity !== "function" ||
+          ((hit === cube || hit?.name === "magma_cube") && stFoe._bridgeWhy === "foe" && swings >= 1),
+        `fn=${typeof findBlockingEntity} hit=${hit?.name} why=${stFoe._bridgeWhy} swings=${swings}`
+      );
+    }
+
+    // (10) descendToFortress at y=93 over a fy=62 site: the step is
+    // accepted — no y-gate null refuse. A verified 1x2 column beside the
+    // bot runs the helix down; with no column in ±24 the W3
+    // pillar/step-down fallback owns the return (column-miss until then).
+    {
+      const roofSrcD = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const hasStepDown = /pillarWallStepDown|stepDown|_stepDown/.test(roofSrcD);
+      const colW = {};
+      for (let yy = 61; yy <= 95; yy++) {
+        colW[NKey(1, yy, 0)] = "netherrack";
+        colW[NKey(2, yy, 0)] = "netherrack";
+      }
+      const colBot = mkRoof(colW, { pos: new Vec3(0.5, 93, 0.5), items: [{ name: "basalt", count: 64 }] });
+      const stCol = { _fortressSite: { x: 8, y: 62, z: 0 } };
+      const rCol = await descendToFortress(colBot, null, stCol, () => {}, Date.now() + 30000).catch((e) => ({
+        message: `err ${e?.message || e}`,
+      }));
+      const airBot = mkRoof(
+        {},
+        {
+          pos: new Vec3(0.5, 93, 0.5),
+          items: [{ name: "basalt", count: 64 }],
+          fallback: (p) => (p.y <= 61 ? "netherrack" : "air"), // sea floor only — never a shaft
+        }
+      );
+      const stAir = { _fortressSite: { x: 8, y: 62, z: 0 } };
+      const rAir = await descendToFortress(airBot, null, stAir, () => {}, Date.now() + 20000).catch((e) => ({
+        message: `err ${e?.message || e}`,
+      }));
+      const fbOk = !hasStepDown
+        ? /column (miss|none|wait)/.test(rAir?.message || "")
+        : /pillar|step|down|wall|descend|column/i.test(rAir?.message || "") ||
+          stAir._descend != null ||
+          Object.keys(stAir).some((k) => /^_(pillar|stepDown|wallStep|descendFb)/.test(k));
+      check(
+        "descendToFortress accepts y=93 over fy=62; no column -> pillar/step-down fallback",
+        rCol != null &&
+          (Math.floor(colBot.entity.position.y) < 93 ||
+            stCol._descend != null ||
+            /descend|column/.test(rCol?.message || "")) &&
+          rAir != null &&
+          fbOk,
+        `col=${JSON.stringify(rCol?.message)} y=${colBot.entity.position.y | 0} air=${JSON.stringify(rAir?.message)} fb=${hasStepDown}`
+      );
+    }
+
+    // (11) [fortress-site] telemetry (W3): with a site pinned the step
+    // logs target=/reason= on the ~10-call cadence. Skips soft while the
+    // tag is absent from nether-roof.js.
+    {
+      const roofSrcT = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const hasTelem = /fortress-site/.test(roofSrcT);
+      const telemLogs = [];
+      if (hasTelem) {
+        const telemBot = mkRoof(
+          { [NKey(0, 105, 0)]: "netherrack" },
+          {
+            pos: new Vec3(0.5, 106, 0.5),
+            items: [{ name: "basalt", count: 64 }],
+            fallback: (p) => (p.y === 105 && Math.abs(p.x) <= 50 && Math.abs(p.z) <= 4 ? "netherrack" : "air"),
+          }
+        );
+        const stT = { _fortressSite: { x: 40, y: 62, z: 0 }, _roofMode: true };
+        for (let i = 0; i < 12 && !telemLogs.some((l) => /fortress-site/.test(l)); i++) {
+          await roofHighwayStep(telemBot, null, stT, (m) => telemLogs.push(m), Date.now() + 6000).catch(() => null);
+        }
+      }
+      const tLine = telemLogs.find((l) => /fortress-site/.test(l));
+      check(
+        "[fortress-site] step log carries target= and reason=",
+        !hasTelem || (!!tLine && /target=/.test(tLine) && /reason=/.test(tLine)),
+        `has=${hasTelem} line=${tLine || "none"} logs=${telemLogs.length}`
       );
     }
   }

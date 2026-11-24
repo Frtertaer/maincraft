@@ -22,9 +22,11 @@ import {
   placeIntoCell,
   plugLavaNear,
   coverItem,
+  pickBridgeItem,
   bridgeStock,
   dist3,
   distH,
+  sneakStep,
   sneakBridge,
   fortressTunnel,
   fortressBlockName,
@@ -248,18 +250,47 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   const finish = (r) => {
     const np = bot.entity?.position;
     if (!np || dist3(np, from) < 1) mem._roofMiss = (mem._roofMiss || 0) + 1;
-    else mem._roofMiss = 0;
+    else {
+      mem._roofMiss = 0;
+      // run 20: a flank leg that actually moved has cleared the wall —
+      // clamp the free window so the site aim resumes within 6 steps
+      // instead of walking the full 18-step flank past it.
+      if (mem._siteFlank > 0) mem._siteFlank = Math.min(mem._siteFlank, 6);
+    }
     return r;
   };
-  // SITE-FIRST: a pinned fortress inside 20m ends the wandering — the
-  // verified descent owns every step from here. mem._descend extends the
-  // trigger below roof level: a deadline-interrupted descent leaves the
-  // bot mid-shaft at y<102, and letting the climb phase reclaim that step
-  // would pole it straight back out of its own stair — an endless
-  // descend/climb ping-pong the miss counter can never catch (both halves
-  // move). While a descent is live, near-site IS the descent.
+  // SITE-FIRST: a pinned fortress inside 24m ends the wandering — the
+  // verified descent owns every step from here. The y-gate is the site's
+  // own deck +4, not the roof band (run 20 idled at y=93 over an fy=62
+  // site — high enough to start the drop, too low for ROOF_LO-2 to ever
+  // pass). mem._descend/_siteWall extend the trigger below the gate: a
+  // deadline-interrupted descent leaves the bot mid-shaft mid-wall, and
+  // letting the climb phase reclaim that step would pole it straight back
+  // out of its own stair — an endless descend/climb ping-pong the miss
+  // counter can never catch (both halves move). While a descent is live,
+  // near-site IS the descent.
   const site = mem._fortressSite;
-  if (site && distH(pos, site) <= 20 && (pos.y >= ROOF_LO - 2 || mem._descend)) {
+  const siteFloor = site ? Math.floor(site.y) : 0;
+  // Site telemetry: every ~10 site-pinned steps, one line naming the gate
+  // that owns the bot — descend-live / far / y-gate / no-column / in-range.
+  if (site) {
+    mem._siteLogN = (mem._siteLogN || 0) + 1;
+    if ((mem._siteLogN - 1) % 10 === 0) {
+      const sd = distH(pos, site);
+      const r =
+        mem._descend || mem._siteWall
+          ? "descend-live"
+          : sd > 24
+            ? "far"
+            : pos.y < siteFloor + 4
+              ? "y-gate"
+              : mem._colBad || (mem._colMiss || 0) >= 6
+                ? "no-column"
+                : "in-range";
+      log?.(`[fortress-site] target=${Math.floor(site.x)},${siteFloor},${Math.floor(site.z)} distXZ=${sd.toFixed(0)} botY=${pos.y | 0} reason=${r}`);
+    }
+  }
+  if (site && distH(pos, site) <= 24 && (pos.y >= siteFloor + 4 || mem._descend || mem._siteWall)) {
     const r = await descendToFortress(bot, mcData, mem, log, deadline).catch((e) =>
       travelDone(log, `roof descend err ${e?.message || e}`)
     );
@@ -344,8 +375,9 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
 // from site.y-1 up to two above the bot's feet must be columnSolid in BOTH
 // cells. Only a column that is rock all the way down can be zigzag-dug
 // without ever opening a void pocket or a lava seep blind. Picks the shaft
-// whose center sits closest to the site in XZ.
-export async function findDescentColumn(bot, site, R = 24) {
+// whose center sits closest to the BOT in XZ — the approach bore at
+// height is the dangerous half, so the shortest high-level leg wins.
+export async function findDescentColumn(bot, site, R = 40) {
   const pos = bot.entity?.position;
   if (!pos || !site || !Number.isFinite(site.x) || !Number.isFinite(site.y) || !Number.isFinite(site.z)) return null;
   const topY = Math.floor(pos.y) + 2;
@@ -381,7 +413,7 @@ export async function findDescentColumn(bot, site, R = 24) {
         if (!ok) continue;
         const mx = (ax + bx) / 2 + 0.5;
         const mz = (az + bz) / 2 + 0.5;
-        const d = Math.hypot(mx - site.x, mz - site.z);
+        const d = Math.hypot(mx - pos.x, mz - pos.z);
         if (!best || d < best.d) {
           best = { cells: [[ax, az], [bx, bz]], x: (ax + bx) / 2, z: (az + bz) / 2, d };
         }
@@ -389,6 +421,211 @@ export async function findDescentColumn(bot, site, R = 24) {
     }
   }
   return best;
+}
+
+// Column-less descent (run 20: the ±40 probe came up dry over a real site
+// and the bot idled at y=93): step DOWN the face one ledge a call, never
+// jumping — a direction is legal when the target column enters cleanly at
+// feet y-1 (air or diggable feet+head) and lands on a standable cell at
+// y-2 — the face's own ledge, or a BLAST_FIRM tread placed into the gap.
+// The y-1..y-3 scan vetoes lava/fire/water and a >2-deep void BEFORE any
+// dig; a vetoed cell is never stepped — the sidestep pass walks one
+// lateral cell at the same level so the next call reads a fresh face.
+// _siteWall marks the descent live so the near-site gate keeps owning the
+// step below the y-gate. Returns null at deck level (the caller hands the
+// step to the shared exit bore) — any travelDone means the step is spent.
+export async function pillarWallStepDown(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const site = mem._fortressSite;
+  let p = bot.entity?.position;
+  if (!site || !p) return null;
+  // Sneak for the whole move — every step here is over a void.
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  const siteY = Math.floor(site.y);
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (y <= siteY + 1) return null;
+  const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+  // Site-facing cardinals first — the descent closes on the site XZ.
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dz]) => ({ dx, dz, d: Math.hypot(x + dx + 0.5 - site.x, z + dz + 0.5 - site.z) }))
+    .sort((a, b) => a.d - b.d);
+  for (const { dx, dz } of dirs) {
+    if (Date.now() > deadline - 2600) break;
+    const nx = x + dx;
+    const nz = z + dz;
+    // Veto scan BEFORE touching the column: the feet cell, the landing
+    // floor and one below it — any lava/fire, or open air on all three,
+    // kills the step outright.
+    const feet1 = blockAt(bot, nx, y - 1, nz);
+    const floor2 = blockAt(bot, nx, y - 2, nz);
+    const deep3 = blockAt(bot, nx, y - 3, nz);
+    if (hotKind(feet1) || hotKind(floor2) || hotKind(deep3)) continue;
+    if (isAir(feet1) && isAir(floor2) && isAir(deep3)) continue; // void>2
+    const head = blockAt(bot, nx, y, nz);
+    if (hotKind(head) || undig(feet1) || undig(head)) continue;
+    // A lava face beside the ledge cells is a seep waiting on a pick —
+    // leave the direction, don't plug it; the wall usually offers another.
+    let seep = false;
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (isLava(blockAt(bot, nx + ox, y - 1, nz + oz)) || isLava(blockAt(bot, nx + ox, y, nz + oz))) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) continue;
+    if (diggable(head) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) continue;
+    if (diggable(feet1) && !(await digSolid(bot, mcData, nx, y - 1, nz, deadline))) continue;
+    if (!standableFloor(blockAt(bot, nx, y - 2, nz))) {
+      // Sheer face: build the guide — one blast-firm tread at y-2 keeps
+      // the drop at exactly Δy=-1 instead of a slide into the dark.
+      const item = pickBridgeItem(bot, true);
+      if (!item || !(await placeIntoCell(bot, item, nx, y - 2, nz))) continue;
+      if (!standableFloor(blockAt(bot, nx, y - 2, nz))) continue;
+    }
+    if (!(await sneakStep(bot, nx, y - 1, nz, deadline))) continue;
+    p = bot.entity?.position;
+    if (p && Math.floor(p.x) === nx && Math.floor(p.y) === y - 1 && Math.floor(p.z) === nz) {
+      mem._siteWall = 1;
+      return travelDone(log, `roof wall y=${y - 1}`);
+    }
+  }
+  // Every descent cell vetoed — sidestep one cell along the face at the
+  // same level so the next call scans fresh ledges instead of this veto.
+  for (const { dx, dz } of dirs) {
+    if (Date.now() > deadline - 2000) break;
+    const nx = x + dx;
+    const nz = z + dz;
+    const feet = blockAt(bot, nx, y, nz);
+    const head = blockAt(bot, nx, y + 1, nz);
+    const floor = blockAt(bot, nx, y - 1, nz);
+    if (hotKind(feet) || hotKind(head) || hotKind(floor)) continue;
+    if (!standableFloor(floor) || undig(feet) || undig(head)) continue;
+    if (cellHazard(bot, nx, y, nz) || lavaGoal(bot, nx, y, nz)) continue;
+    if (diggable(head) && !(await digSolid(bot, mcData, nx, y + 1, nz, deadline))) continue;
+    if (diggable(feet) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) continue;
+    if (!(await sneakStep(bot, nx, y, nz, deadline))) continue;
+    const np = bot.entity?.position;
+    if (np && Math.floor(np.x) === nx && Math.floor(np.z) === nz) {
+      mem._siteWall = 1;
+      return travelDone(log, `roof wall side ${nx},${y},${nz}`);
+    }
+  }
+  return travelDone(log, "roof wall stuck");
+}
+
+// The deck-level tail both descents share: on site level, bore toward the
+// site XZ at feet+head height — dig closed cells behind the seep jacket,
+// step into open corridor air, and hand a void mouth to the roof bridge.
+// 8 cells a call, ~40 total before the site is declared dry and the probe
+// tally takes it back. Lands only when the floor or the standing cell
+// says fortress — the contact the farm and the checkpoint both latch on.
+async function descendExitBore(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const site = mem._fortressSite;
+  if (!site) return travelDone(log, "roof descend no-site");
+  let p = bot.entity?.position;
+  mem._descendBore = mem._descendBore || 0;
+  for (let i = 0; i < 8; i++) {
+    if (Date.now() > deadline - 2200) break;
+    p = bot.entity?.position;
+    if (!p) return travelDone(log, "roof descend lost");
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (namedBlock(blockAt(bot, x, y, z)) || namedBlock(blockAt(bot, x, y - 1, z))) break;
+    const ddx = site.x - x;
+    const ddz = site.z - z;
+    if (Math.abs(ddx) < 1 && Math.abs(ddz) < 1) break;
+    aimCardinal(mem, ddx, ddz); // keeps a following bridge aimed at the site
+    const fx = mem._fortressAxis === "x" ? mem._fortressSign : 0;
+    const fz = mem._fortressAxis === "z" ? mem._fortressSign : 0;
+    const nx = x + fx;
+    const nz = z + fz;
+    const feet = blockAt(bot, nx, y, nz);
+    const head = blockAt(bot, nx, y + 1, nz);
+    const floor = blockAt(bot, nx, y - 1, nz);
+    if (hotKind(feet) || hotKind(head)) break;
+    const open = isAir(feet) && isAir(head);
+    if (open && !standableFloor(floor)) {
+      // Open to void before a named floor — the deck walk finishes this
+      // leg, aimed at the site so the fortress catches the far end.
+      const mv = await sneakBridge(bot, mcData, mem, deadline, { roof: true }).catch(() => 0);
+      if (!mv) break;
+      continue;
+    }
+    if (open) {
+      // Corridor air: walk out onto named floor, or any floor that still
+      // closes on the site — the site's own brick is the floor target.
+      const nearNamed =
+        namedBlock(floor) ||
+        namedBlock(blockAt(bot, nx + 1, y, nz)) ||
+        namedBlock(blockAt(bot, nx - 1, y, nz)) ||
+        namedBlock(blockAt(bot, nx, y, nz + 1)) ||
+        namedBlock(blockAt(bot, nx, y, nz - 1)) ||
+        namedBlock(blockAt(bot, nx + 1, y - 1, nz)) ||
+        namedBlock(blockAt(bot, nx - 1, y - 1, nz)) ||
+        namedBlock(blockAt(bot, nx, y - 1, nz + 1)) ||
+        namedBlock(blockAt(bot, nx, y - 1, nz - 1));
+      if (!nearNamed && distH({ x: nx + 0.5, z: nz + 0.5 }, site) >= distH({ x: x + 0.5, z: z + 0.5 }, site)) break;
+      if (!(await safeGoto(bot, mcData, nx, y, nz, 1, deadline))) break;
+      mem._descendBore += 1;
+      continue;
+    }
+    const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+    if (undig(feet) || undig(head)) break; // bedrock or the brick shell itself
+    if (!diggable(feet) && !diggable(head)) break;
+    let plugged = true;
+    for (const [ox, oy, oz] of BORE_FACES) {
+      const fb = blockAt(bot, nx + ox, y + oy, nz + oz);
+      if (!isLava(fb)) continue;
+      plugged = (await placeIntoCell(bot, coverItem(bot), nx + ox, y + oy, nz + oz)) && plugged;
+      if (!plugged) break;
+    }
+    if (!plugged) break;
+    if (diggable(feet) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) break;
+    if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, y + 1, nz))) {
+      await digSolid(bot, mcData, nx, y + 1, nz, deadline);
+    }
+    if (!standableFloor(blockAt(bot, nx, y - 1, nz))) continue; // dug a void mouth — bridge next pass
+    if (!(await safeGoto(bot, mcData, nx, y, nz, 1, deadline))) break;
+    mem._descendBore += 1;
+    if (mem._descendBore > 40) {
+      // Bored past everything the site had — spend a probe tally on it.
+      mem._descend = null;
+      mem._siteWall = 0;
+      mem._descendBore = 0;
+      mem._colMiss = (mem._colMiss || 0) + 1;
+      if ((mem._colMiss || 0) >= 6) mem._colBad = true;
+      return travelDone(log, "roof descend bore none");
+    }
+  }
+
+  // Landed only when the floor or the standing cell says fortress — the
+  // contact the farm and the checkpoint both latch on.
+  p = bot.entity?.position;
+  const lx = p ? Math.floor(p.x) : 0;
+  const ly = p ? Math.floor(p.y) : 0;
+  const lz = p ? Math.floor(p.z) : 0;
+  if (p && (namedBlock(blockAt(bot, lx, ly, lz)) || namedBlock(blockAt(bot, lx, ly - 1, lz)))) {
+    mem._descend = null;
+    mem._siteWall = 0;
+    mem._descendBore = 0;
+    mem._colMiss = 0;
+    mem._roofMode = false;
+    // deck reached: the beams that drove us to the roof are settled —
+    // without this, escalateRoof re-arms _roofMode next step and the
+    // climb pulls the bot off the deck it just landed on.
+    mem._beamDead = {};
+    state.fortressContact = { x: lx, y: ly, z: lz, t: Date.now() };
+    return travelDone(log, `roof descend -> fortress ${lx},${ly},${lz}`);
+  }
+  return travelDone(log, "roof descend bore");
 }
 
 // The site endgame: probe a verified solid 1x2 column near the site, bore
@@ -422,6 +659,17 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
     mem._descend = null;
     col = null;
   }
+  // A live wall descent owns the step exactly like a cached column — keep
+  // stepping the face; the probe machinery stays out of its way. A null
+  // return means deck level: the shared exit bore takes it from there.
+  if (!col && mem._siteWall) {
+    const wr = await pillarWallStepDown(bot, mcData, mem, log, deadline);
+    if (wr) return wr;
+    if (Math.floor((bot.entity?.position || p).y) <= siteY + 1) {
+      return descendExitBore(bot, mcData, mem, log, deadline); // _siteWall stays: the gate must keep owning the bore
+    }
+    mem._siteWall = 0; // wall lost its site/position — fall back to probes
+  }
   if (!col) {
     // _colBad is scoped to the site it failed on: the detector keeps
     // rewriting _fortressSite as the belt scans new brick, and a lockout
@@ -431,6 +679,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       mem._colBadAt = null;
       mem._colMiss = 0;
       mem._descendBore = 0;
+      mem._siteWall = 0;
     }
     if (mem._colBad || (mem._colMiss || 0) >= 6) {
       mem._colBad = true;
@@ -453,6 +702,14 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
     col = await findDescentColumn(bot, site);
     if (!col) {
       mem._colMiss = (mem._colMiss || 0) + 1;
+      // run 20: a dry probe no longer means wait — walk the face down a
+      // ledge a call. _siteWall re-arms the near-site gate below the
+      // y-gate so the wall descent survives its own drop.
+      const wr = await pillarWallStepDown(bot, mcData, mem, log, deadline);
+      if (wr) return wr;
+      if (Math.floor((bot.entity?.position || p).y) <= siteY + 1) {
+        return descendExitBore(bot, mcData, mem, log, deadline);
+      }
       if (mem._colMiss >= 6) {
         mem._colBad = true;
         return travelDone(log, "roof column none");
@@ -460,6 +717,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       return travelDone(log, `roof column miss #${mem._colMiss}`);
     }
     mem._descend = col;
+    mem._siteWall = 0; // a verified shaft supersedes the wall
   }
 
   const [A, B] = col.cells;
@@ -568,102 +826,7 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
     }
   }
 
-  // Exit: on the site level, bore toward the site XZ at feet+head height —
-  // dig closed cells behind the seep jacket, step into open corridor air,
-  // and hand a void mouth to the roof bridge. 8 cells a call, ~40 total
-  // before the site is declared dry and the probe tally takes it back.
-  mem._descendBore = mem._descendBore || 0;
-  for (let i = 0; i < 8; i++) {
-    if (Date.now() > deadline - 2200) break;
-    p = bot.entity?.position;
-    if (!p) return travelDone(log, "roof descend lost");
-    const x = Math.floor(p.x);
-    const y = Math.floor(p.y);
-    const z = Math.floor(p.z);
-    if (namedBlock(blockAt(bot, x, y, z)) || namedBlock(blockAt(bot, x, y - 1, z))) break;
-    const ddx = site.x - x;
-    const ddz = site.z - z;
-    if (Math.abs(ddx) < 1 && Math.abs(ddz) < 1) break;
-    aimCardinal(mem, ddx, ddz); // keeps a following bridge aimed at the site
-    const fx = mem._fortressAxis === "x" ? mem._fortressSign : 0;
-    const fz = mem._fortressAxis === "z" ? mem._fortressSign : 0;
-    const nx = x + fx;
-    const nz = z + fz;
-    const feet = blockAt(bot, nx, y, nz);
-    const head = blockAt(bot, nx, y + 1, nz);
-    const floor = blockAt(bot, nx, y - 1, nz);
-    if (hotKind(feet) || hotKind(head)) break;
-    const open = isAir(feet) && isAir(head);
-    if (open && !standableFloor(floor)) {
-      // Open to void before a named floor — the deck walk finishes this
-      // leg, aimed at the site so the fortress catches the far end.
-      const mv = await sneakBridge(bot, mcData, mem, deadline, { roof: true }).catch(() => 0);
-      if (!mv) break;
-      continue;
-    }
-    if (open) {
-      // Corridor air: walk out onto named floor, or any floor that still
-      // closes on the site — the site's own brick is the floor target.
-      const nearNamed =
-        namedBlock(floor) ||
-        namedBlock(blockAt(bot, nx + 1, y, nz)) ||
-        namedBlock(blockAt(bot, nx - 1, y, nz)) ||
-        namedBlock(blockAt(bot, nx, y, nz + 1)) ||
-        namedBlock(blockAt(bot, nx, y, nz - 1)) ||
-        namedBlock(blockAt(bot, nx + 1, y - 1, nz)) ||
-        namedBlock(blockAt(bot, nx - 1, y - 1, nz)) ||
-        namedBlock(blockAt(bot, nx, y - 1, nz + 1)) ||
-        namedBlock(blockAt(bot, nx, y - 1, nz - 1));
-      if (!nearNamed && distH({ x: nx + 0.5, z: nz + 0.5 }, site) >= distH({ x: x + 0.5, z: z + 0.5 }, site)) break;
-      if (!(await safeGoto(bot, mcData, nx, y, nz, 1, deadline))) break;
-      mem._descendBore += 1;
-      continue;
-    }
-    const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
-    if (undig(feet) || undig(head)) break; // bedrock or the brick shell itself
-    if (!diggable(feet) && !diggable(head)) break;
-    let plugged = true;
-    for (const [ox, oy, oz] of BORE_FACES) {
-      const fb = blockAt(bot, nx + ox, y + oy, nz + oz);
-      if (!isLava(fb)) continue;
-      plugged = (await placeIntoCell(bot, coverItem(bot), nx + ox, y + oy, nz + oz)) && plugged;
-      if (!plugged) break;
-    }
-    if (!plugged) break;
-    if (diggable(feet) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) break;
-    if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, y + 1, nz))) {
-      await digSolid(bot, mcData, nx, y + 1, nz, deadline);
-    }
-    if (!standableFloor(blockAt(bot, nx, y - 1, nz))) continue; // dug a void mouth — bridge next pass
-    if (!(await safeGoto(bot, mcData, nx, y, nz, 1, deadline))) break;
-    mem._descendBore += 1;
-    if (mem._descendBore > 40) {
-      // Bored past everything the site had — spend a probe tally on it.
-      mem._descend = null;
-      mem._descendBore = 0;
-      mem._colMiss = (mem._colMiss || 0) + 1;
-      if ((mem._colMiss || 0) >= 6) mem._colBad = true;
-      return travelDone(log, "roof descend bore none");
-    }
-  }
-
-  // Landed only when the floor or the standing cell says fortress — the
-  // contact the farm and the checkpoint both latch on.
-  p = bot.entity?.position;
-  const lx = p ? Math.floor(p.x) : 0;
-  const ly = p ? Math.floor(p.y) : 0;
-  const lz = p ? Math.floor(p.z) : 0;
-  if (p && (namedBlock(blockAt(bot, lx, ly, lz)) || namedBlock(blockAt(bot, lx, ly - 1, lz)))) {
-    mem._descend = null;
-    mem._descendBore = 0;
-    mem._colMiss = 0;
-    mem._roofMode = false;
-    // deck reached: the beams that drove us to the roof are settled —
-    // without this, escalateRoof re-arms _roofMode next step and the
-    // climb pulls the bot off the deck it just landed on.
-    mem._beamDead = {};
-    state.fortressContact = { x: lx, y: ly, z: lz, t: Date.now() };
-    return travelDone(log, `roof descend -> fortress ${lx},${ly},${lz}`);
-  }
-  return travelDone(log, "roof descend bore");
+  // Exit: on the site level, hand the step to the shared deck-level
+  // tail — the same brickward bore the wall fallback lands on.
+  return descendExitBore(bot, mcData, mem, log, deadline);
 }

@@ -2,7 +2,7 @@
 // lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
-import { executeAction } from "./actions.js";
+import { executeAction, findBlockingEntity } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { Vec3 } from "vec3";
 
@@ -213,6 +213,26 @@ function cellHazard(bot, x, y, z) {
     if (standableFloor(b)) return dy - 1 > 3 ? "void" : null;
   }
   return "void";
+}
+
+// run 101157: a step down is a one-way commit — the run died dropping off
+// a shelf into lava@87. Before moving INTO the feet cell (x,y,z) scan the
+// 3x3 skirt under it four deep: lava/fire anywhere in the volume, or a
+// column that stays open more than 2 cells (a real void fall), vetoes.
+function dropSafe(bot, x, y, z) {
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      let open = 0;
+      for (let dy = 1; dy <= 4; dy++) {
+        const b = blockAt(bot, x + ox, y - dy, z + oz);
+        if (b && hotKind(b) === "lava") return false;
+        if (b && b.boundingBox === "block" && !isAir(b)) break; // solid column — safe
+        open += 1;
+        if (open > 2) return false; // void deeper than 2 — a fall, not a step
+      }
+    }
+  }
+  return true;
 }
 
 // Click a solid neighbor's face so a bridge cube lands inside (px,py,pz) —
@@ -798,6 +818,9 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     if (y - destY > 3) continue;
     if (cellHazard(bot, x + dx, destY, z + dz)) continue;
     if (lavaGoal(bot, x + dx, destY, z + dz)) continue;
+    // run 101157: a step down commits only after the landing's 3x3 skirt
+    // clears — lava/fire or a void drop >2 under it vetoes the cell.
+    if (destY < y && !dropSafe(bot, x + dx, destY, z + dz)) continue;
     const floor = blockAt(bot, x + dx, destY - 1, z + dz);
     const feet = blockAt(bot, x + dx, destY, z + dz);
     const head = blockAt(bot, x + dx, destY + 1, z + dz);
@@ -823,6 +846,15 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     // horizontal tunnel chew through the rim mass at this y. After six
     // misses the bore beats another refused pole.
     state._climbMiss = (state._climbMiss || 0) + 1;
+    // run 101157: a rise pinned three straight times at approach height
+    // stops chasing 104 — this level becomes the working horizon.
+    if (pos.y >= 88) {
+      state._riseMiss = (state._riseMiss || 0) + 1;
+      if (state._riseMiss >= 3) {
+        state._workY = Math.floor(pos.y);
+        state._riseWhy = `worky:${Math.floor(pos.y)}`;
+      }
+    }
     if (state._climbMiss >= 6) {
       return fortressTunnel(bot, mcData, state, log, deadline);
     }
@@ -901,6 +933,8 @@ async function sightFortress(bot, mcData, state, log, deadline) {
   if (below?.name === "lava" || below?.name === "flowing_lava") return null;
   const standY = Math.floor(me.y);
   if (standY - Math.floor(hit.y) > 3) return null;
+  // run 101157: a downhill sighting still lands under the drop scan.
+  if (Math.floor(hit.y) < standY && !dropSafe(bot, gx, Math.floor(hit.y), gz)) return null;
   if (!pathStandable(bot, Math.floor(me.x), standY, Math.floor(me.z), gx, Math.floor(hit.y), gz)) return null;
   ensureAxis(state);
   // Range 4 stops short of the brick, so the goal cell may itself be solid.
@@ -981,6 +1015,20 @@ function scanSolidWall(bot, state) {
 async function stairUp(bot, mcData, state, deadline, opts) {
   const axis = axisOf(state) || "x";
   const sign = signOf(state);
+  const mem = memOf(state);
+  const yIn = Math.floor(bot.entity?.position?.y ?? NaN);
+  // run 101157: a rise pinned three straight times at approach height
+  // (cap, overhang, plain no-progress) stops chasing 104 — the current
+  // level becomes the working horizon and the vertical is skipped.
+  if (yIn >= 88) {
+    if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
+    if ((mem._riseMiss || 0) >= 3 && !Number.isFinite(mem._workY)) {
+      mem._workY = yIn;
+      mem._riseWhy = `worky:${yIn}`;
+      return 0;
+    }
+  }
+  const cap = Math.min(opts?.capY ?? BAND_HI + 2, Number.isFinite(mem._workY) ? mem._workY : Infinity);
   let made = 0;
   for (let i = 0; i < (opts?.maxTreads ?? 12); i++) {
     if (Date.now() > deadline - 1500) break;
@@ -996,7 +1044,7 @@ async function stairUp(bot, mcData, state, deadline, opts) {
     const ny = y + 1;
     // sane ceiling ~y<=70, never the roof — unless opts.capY (the roof
     // climb passes ROOF_HI) lifts it for this leg.
-    if (ny > (opts?.capY ?? BAND_HI + 2)) break;
+    if (ny > cap) break;
     const tread = blockAt(bot, nx, ny - 1, nz);
     const feet = blockAt(bot, nx, ny, nz);
     const head = blockAt(bot, nx, ny + 1, nz);
@@ -1036,6 +1084,18 @@ async function stairUp(bot, mcData, state, deadline, opts) {
     if (!stepped || !sp || Math.floor(sp.x) !== nx || Math.floor(sp.z) !== nz || Math.floor(sp.y) !== ny) break;
     made += 1;
   }
+  // run 101157: count the dead stair — three misses at approach height
+  // pin this level as the working horizon; a real +1 resets the streak.
+  const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
+  if (yOut >= yIn + 1) {
+    mem._riseMiss = 0;
+  } else if (yIn >= 88) {
+    mem._riseMiss = (mem._riseMiss || 0) + 1;
+    if (mem._riseMiss >= 3) {
+      mem._workY = yIn;
+      mem._riseWhy = `worky:${yIn}`;
+    }
+  }
   return made;
 }
 
@@ -1050,7 +1110,19 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
   if (!coverItem(bot)) return 0;
   const q0 = bot.entity?.position;
   if (!q0) return 0;
-  const cap = Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2);
+  const mem = memOf(state);
+  const yIn = Math.floor(q0.y);
+  // run 101157: same pinned-rise valve as the stair — three dead climbs
+  // at approach height and this level is the working horizon, not 104.
+  if (yIn >= 88) {
+    if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
+    if ((mem._riseMiss || 0) >= 3 && !Number.isFinite(mem._workY)) {
+      mem._workY = yIn;
+      mem._riseWhy = `worky:${yIn}`;
+      return 0;
+    }
+  }
+  const cap = Math.min(Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2), Number.isFinite(mem._workY) ? mem._workY : Infinity);
   let rose = 0;
   let foeSwings = 0;
   try {
@@ -1206,6 +1278,18 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       bot.setControlState("sneak", false);
     } catch {
       /* controls gone */
+    }
+    // run 101157: count the dead pole — three misses at approach height
+    // pin this level as the working horizon; a real +1 resets the streak.
+    const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
+    if (yOut >= yIn + 1) {
+      mem._riseMiss = 0;
+    } else if (yIn >= 88) {
+      mem._riseMiss = (mem._riseMiss || 0) + 1;
+      if (mem._riseMiss >= 3) {
+        mem._workY = yIn;
+        mem._riseWhy = `worky:${yIn}`;
+      }
     }
   }
   return rose;
@@ -1505,6 +1589,45 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
     }
     return false;
   };
+  // run 101157: a place that keeps coming back "still air" can be a mob
+  // parked in the target cell — findBlockingEntity owns the geometry. A
+  // hostile inside 4.5m eats one swing and ends the leg ("foe" — the step
+  // caller's foe-gate keeps the cadence); two dead tries at the SAME cell
+  // hands the caller "mobblock" so the flank, not another refused put,
+  // takes the next leg.
+  const FOE_CELL = /^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|piglin_brute)$/;
+  const foeGate = async (cx, cy, cz) => {
+    const blk = findBlockingEntity(bot, { x: cx, y: cy, z: cz });
+    const me = bot.entity?.position;
+    if (blk && me && FOE_CELL.test(entName(blk)) && dist3(blk.position, me) <= 4.5) {
+      try {
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+      try {
+        const aim = typeof blk.position.offset === "function" ? blk.position.offset(0, 0.6, 0) : new Vec3(blk.position.x, blk.position.y + 0.6, blk.position.z);
+        if (typeof bot.lookAt === "function") await bot.lookAt(aim, true);
+      } catch {
+        /* facing is best-effort */
+      }
+      try {
+        bot.attack(blk); // one swing — the next step's foe-gate continues it
+      } catch {
+        /* swing anyway */
+      }
+      state._bridgeWhy = "foe";
+      return true;
+    }
+    const ck = `${cx},${cy},${cz}`;
+    state._sameCellFails = state._sameCellKey === ck ? (state._sameCellFails || 0) + 1 : 1;
+    state._sameCellKey = ck;
+    if (state._sameCellFails >= 2) {
+      state._bridgeWhy = "mobblock";
+      return true;
+    }
+    return false;
+  };
   let hpSeen = Number(bot.health);
   let wallSpent = false;
   let noFoodBacks = 0;
@@ -1708,6 +1831,9 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
           // Try every neighbor: the side sills are real.
           const okRoof = opts?.roof && (await placeIntoCell(bot, item, nx, y - 1, nz));
           if (!okRoof || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
+            // run 101157: a mob in the cell refuses every put — swing a
+            // hostile once, else count the dead cell toward mobblock.
+            if (await foeGate(nx, y - 1, nz)) break;
             state._bridgeWhy = placed?.ok === false ? `placefail:${item?.name}` : `nofloor:${blockAt(bot, nx, y - 1, nz)?.name}`;
             break;
           }
@@ -1737,6 +1863,7 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
               await sleep(120);
             }
             if (!standableFloor(blockAt(bot, nx, y - 1, nz))) {
+              if (await foeGate(nx, y - 1, nz)) break; // run 101157: mob on the cell
               state._bridgeWhy = "deckroll";
               break;
             }
@@ -1769,7 +1896,7 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
                 : (mem._bridgeBacktrack = []);
               bt2.push({ x: lx, y: y - 1, z: lz });
               if (bt2.length > 512) bt2.splice(0, bt2.length - 512);
-            }
+            } else if (await foeGate(lx, y - 1, lz)) break; // run 101157: mob one cell ahead
           }
         }
       }
@@ -2042,7 +2169,9 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
       const deep = blockAt(bot, x, y - 3, z);
       // deep must be a standable landing — digging `under` drops onto it;
       // a y-3 air cell means the shaft keeps falling into the void.
-      if (diggable(floor) && diggable(under) && !hotKind(floor) && !hotKind(under) && !hotKind(deep) && standableFloor(deep)) {
+      // run 101157: the landing's 3x3 skirt gets the drop scan too — a
+      // lava pocket or a >2 void fall under it vetoes the shaft.
+      if (diggable(floor) && diggable(under) && !hotKind(floor) && !hotKind(under) && !hotKind(deep) && standableFloor(deep) && dropSafe(bot, x, y - 2, z)) {
         // two thick cells of mass below: sink a 1x1 shaft inside the rock
         const dug1 = await digSolid(bot, mcData, x, y - 1, z, deadline).catch(() => null);
         if (dug1 && Date.now() < deadline - 2000) await digSolid(bot, mcData, x, y - 2, z, deadline).catch(() => null);
@@ -2137,7 +2266,7 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
     escalateRoof(mem);
     rotateBeam(bot, mem);
   }
-  return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}`);
+  return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}${state._riseWhy ? ` ${state._riseWhy}` : ""}`);
 }
 
 async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
@@ -2591,12 +2720,17 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   {
     const self = bot.entity.position;
     let foe = null;
-    let foeD = 3.2;
+    let foeD = Infinity;
     for (const e of Object.values(bot.entities || {})) {
       if (!e?.position || e === bot.entity || e.isValid === false) continue;
-      if (!/^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite|piglin_brute)$/.test(entName(e))) continue;
+      const nm = entName(e);
+      if (!/^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite|piglin_brute)$/.test(nm)) continue;
+      // run 101157: a magma cube still reaches the deck edge from a shelf
+      // below the lip — it earns the swing out to 4.2m while |dy|<=2.5;
+      // everything else keeps the 3.2m melee gate.
+      const reach = nm === "magma_cube" && Math.abs(e.position.y - self.y) <= 2.5 ? 4.2 : 3.2;
       const d = e.position.distanceTo(self);
-      if (d < foeD) { foe = e; foeD = d; }
+      if (d < reach && d < foeD) { foe = e; foeD = d; }
     }
     if (foe) {
       try {
@@ -3206,6 +3340,8 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   // A drop the sea keeps: the goal sits >3 under the deck — refuse it now
   // instead of letting the pathfinder discover the fall mid-walk.
   if (my - hy > 3) return "refused";
+  // run 101157: downhill legs land under the same 3x3 drop scan.
+  if (hy < my && !dropSafe(bot, hx, hy, hz)) return "refused";
   // A basalt pocket at the landing gets capped first — under 16 stock it is
   // a hazard like every other veto. Then the walk check re-vets the line.
   if (!(await plugLavaNear(bot, hx, hy, hz, 16, end))) return "refused";
