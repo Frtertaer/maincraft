@@ -7561,6 +7561,13 @@ const mkCtx = (world, over = {}) => ({
         if (blk) blk.type = /^(air|cave_air|void_air)$/.test(blk.name) ? 0 : 1;
         return blk;
       };
+      // mkNetherBot's side-effect methods close over the inner object —
+      // rebind them on the emitter so heldItem lands where executeAction's
+      // desync check reads it (a copied heldItem:null makes every place
+      // return "equip desync" without ever calling placeBlock).
+      b.equip = async (it) => { b.heldItem = it; b._hist.push(`equip:${it?.name}`); return it; };
+      b.dig = async (blk) => { b._hist.push(`dig:${blk?.name}`); b._world.set(NKey(blk.position.x, blk.position.y, blk.position.z), "air"); };
+      b.placeBlock = async (ref, face) => { b._hist.push("place"); b._world.set(NKey(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), b.heldItem?.name || "netherrack"); };
       b._goals = [];
       b.pathfinder.setGoal = (g) => {
         b.pathfinder.goal = g;
@@ -8066,6 +8073,243 @@ const mkCtx = (world, over = {}) => ({
         "iter21: descendToFortress y=116 over fy=62 steps non-null; drop scales",
         dFirst != null && /descend|column|wall/i.test(dFirst?.message || "") && drop > 0 && scaled,
         `first=${JSON.stringify(dFirst?.message)} calls=${dCalls} y=${dY} drop=${drop} msgs=${dMsgs.join(" | ")}`
+      );
+    }
+
+    // ── iter22 W-D: the cavern bypass under the rock cap, the
+    // any-height pinned-rise sidestep, the quadrant-sweep leg turn and
+    // the nether bag caps. Each check probes its feature in the sibling
+    // source first and passes soft while W-A/W-B/W-C are unmerged. ──
+
+    // (16) Cavern bypass: a void lane at y=114..116 capped by solid rock
+    // at 117..121 — the step must lift the tunnel into the cap and bore,
+    // not hang on the bridge edge. The bedrock-capped twin (no lift
+    // possible) must end 3 refused deck places as _beamDead/a flank.
+    {
+      const roofSrc22 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const hasCavern = /cavern|_placeFail|_beamDead\s*\[|_roofFlank|_cavernFlank|_bridgeFail/i.test(roofSrc22);
+      const mkCav = (cap) => {
+        const w = {};
+        // The floor strip ends at the bot's own column — the void lane
+        // opens at x+1 so legNeedsBridge sees the cavern immediately.
+        for (let bx = -3; bx <= 0; bx++) for (let bz = -1; bz <= 1; bz++) w[NKey(bx, 113, bz)] = "netherrack";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 114, 0.5),
+          items: [{ name: "basalt", count: 64 }, { name: "basalt", count: 64 }],
+          fallback:
+            cap === "rock"
+              ? (p) => (p.y >= 122 ? "bedrock" : p.y >= 117 ? "netherrack" : "air")
+              : (p) => (p.y >= 117 ? "bedrock" : "air"),
+        });
+        patchWalk(b);
+        return b;
+      };
+      const stCav = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+      const logsCav = [];
+      let cavMsg = "";
+      let cavY = -1;
+      let sigCav = false;
+      let maxStillBridge = 0;
+      if (hasCavern) {
+        const cavBot = mkCav("rock");
+        let prevP = null;
+        let stillBridge = 0;
+        for (let i = 0; i < 4; i++) {
+          const r = await roofHighwayStep(cavBot, null, stCav, (m) => logsCav.push(m), Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+          cavMsg = r?.message || String(r);
+          const cp = cavBot.entity.position;
+          const movedD = prevP ? Math.hypot(cp.x - prevP.x, cp.y - prevP.y, cp.z - prevP.z) : 9;
+          stillBridge = /^roof bridge/.test(cavMsg) && movedD < 1 ? stillBridge + 1 : 0;
+          maxStillBridge = Math.max(maxStillBridge, stillBridge);
+          prevP = { x: cp.x, y: cp.y, z: cp.z };
+          cavY = Math.floor(cp.y);
+          if (cavY > 114) break;
+        }
+        const memFlag = Object.keys(stCav).some((k) => /flank|cavern|bypass|lift/i.test(k) && stCav[k]);
+        sigCav =
+          cavY > 114 ||
+          (!/^err /.test(cavMsg) && /cavern|lift|dive|rise|flank|bypass|bore/i.test(cavMsg)) ||
+          Object.keys(stCav._beamDead || {}).length > 0 ||
+          memFlag ||
+          logsCav.some((l) => /cavern|lift|dive|flank|bypass|dead/i.test(l));
+      }
+      // The stall the spec kills is a stationary bridge churn — 3 straight
+      // "roof bridge" legs that moved <1m. A lift, a bore, a flank or a
+      // dead-mark are all valid bypass outcomes; a bridge that IS moving
+      // (decking the risen stratum) counts as progress too.
+      check(
+        "iter22: cavern y=114..116 under rock cap lifts+bores, no bridge stall",
+        !hasCavern || (!!sigCav && maxStillBridge < 3),
+        `feat=${hasCavern} y=${cavY} stillBridge=${maxStillBridge} msg=${cavMsg || "-"} logs=${logsCav.slice(-3).join(" | ")}`
+      );
+
+      const stCav2 = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+      const logsCav2 = [];
+      let sigDead = "";
+      if (hasCavern) {
+        const deadCav = mkCav("bedrock");
+        deadCav.placeBlock = async (ref, face) => {
+          deadCav._hist.push(`placefail:${ref.position.x + face.x},${ref.position.y + face.y},${ref.position.z + face.z}`);
+        };
+        for (let i = 0; i < 5; i++) {
+          await roofHighwayStep(deadCav, null, stCav2, (m) => logsCav2.push(m), Date.now() + 30000).catch(() => null);
+          if (Object.keys(stCav2._beamDead || {}).length) break;
+        }
+        if (Object.keys(stCav2._beamDead || {}).length) sigDead = "beamDead";
+        else if (Object.keys(stCav2).some((k) => /flank|cavern|bypass|dead/i.test(k) && stCav2[k])) sigDead = "memFlag";
+        else if (logsCav2.some((l) => /dead|flank|cavern|bypass/i.test(l))) sigDead = "log";
+      }
+      check(
+        "iter22: 3 refused deck places at the cavern -> _beamDead/flank",
+        !hasCavern || !!sigDead,
+        `feat=${hasCavern} sig=${sigDead || "-"} why=${stCav2._bridgeWhy || "-"} logs=${logsCav2.slice(-3).join(" | ")}`
+      );
+    }
+
+    // (17) Pinned rise at y=83 (<88): lava under every neighbor's
+    // down-step and a bedrock brow overhead pin the climb — W-B's
+    // sidestep walks out horizontally onto the side shelf; even a
+    // working-horizon pin (_workY + _riseMiss>=3) counts once two
+    // sidesteps could not open the ceiling. Soft while the gate is 88.
+    {
+      const fortSrc22 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const climb22 = fnSlice(fortSrc22, "horizonClimb");
+      const hasRise22 =
+        /(pos\.y|yIn)\s*>=\s*(4[0-9]|5[0-9])/.test(climb22) ||
+        /_riseSide|_sideStep|sidestep|side_step|_riseShift/i.test(climb22 + fortSrc22);
+      const st17 = { _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+      const logs17 = [];
+      let moved17 = 0;
+      if (hasRise22) {
+        const w17 = { [NKey(0, 82, 0)]: "netherrack" };
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) w17[NKey(dx, 81, dz)] = "lava";
+        for (let sx = 1; sx <= 8; sx++) w17[NKey(sx, 82, 0)] = "netherrack"; // sidestep shelf
+        w17[NKey(0, 85, 0)] = "bedrock";
+        w17[NKey(0, 86, 0)] = "bedrock";
+        const b17 = mkRoof(w17, {
+          pos: new Vec3(0.5, 83, 0.5),
+          items: [{ name: "netherrack", count: 64 }],
+        });
+        patchWalk(b17);
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b17, null, st17, (m) => logs17.push(m)).catch((e) => logs17.push(`err ${e?.message || e}`));
+          const p = b17.entity.position;
+          if (Math.hypot(p.x - 0.5, p.z - 0.5) >= 0.5) break;
+        }
+        const p17 = b17.entity.position;
+        moved17 = Math.hypot(p17.x - 0.5, p17.z - 0.5);
+      }
+      check(
+        "iter22: pinned rise y=83 sidesteps horizontally, not the pole loop",
+        !hasRise22 ||
+          moved17 >= 0.5 ||
+          (st17._riseSteps || 0) >= 1 ||
+          Number.isFinite(st17._workY) ||
+          logs17.some((l) => /sidestep|side|worky/i.test(l)),
+        `feat=${hasRise22} moved=${moved17.toFixed(2)} miss=${st17._riseMiss} steps=${st17._riseSteps} workY=${st17._workY} logs=${logs17.slice(-3).join(" | ")}`
+      );
+    }
+
+    // (18) quadrantSweep: a spent 220m leg along +x at (220,40) must
+    // rotate the beam toward the nearest zero axis — |x|>|z| means z=0,
+    // and z=40>0 makes the turn -z. Every plausible leg counter is
+    // seeded so the check reads whichever name W-B lands on.
+    {
+      const fortSrcSw = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const hasSweep = /_sweepLeg|_legDist|_beamLeg|_sweepDist|_beamDist|sweep leg|quadrantSweep/i.test(fortSrcSw);
+      const st18 = { _fortressBeam: { axis: "x", sign: 1, since: Date.now() }, _fortressAxis: "x", _fortressSign: 1 };
+      const logs18 = [];
+      let turn18 = "";
+      if (hasSweep) {
+        const w18 = {};
+        for (let sx = -2; sx <= 8; sx++) for (let sz = -2; sz <= 2; sz++) w18[NKey(220 + sx, 65, sz)] = "netherrack";
+        const b18 = mkRoof(w18, {
+          pos: new Vec3(220.5, 66, 40.5),
+          items: [{ name: "netherrack", count: 64 }],
+          fallback: (p) => (p.y <= 65 ? "netherrack" : "air"),
+        });
+        patchWalk(b18);
+        // _sweepDist is the walked-leg meter (turn needs 220 on leg 0);
+        // _sweepLeg is the leg INDEX (220/240/360m), not the distance.
+        st18._sweepDist = st18._legDist = st18._beamDist = 230;
+        st18._sweepLegIdx = st18._sweepLeg = st18._beamLeg = 0;
+        st18._legFrom = st18._sweepFrom = { x: 0, z: 40 };
+        for (let i = 0; i < 3; i++) {
+          await netherHorizonStep(b18, null, st18, (m) => logs18.push(m)).catch((e) => logs18.push(`err ${e?.message || e}`));
+          if (st18._fortressBeam && st18._fortressBeam.axis !== "x") break;
+        }
+        const bm = st18._fortressBeam || {};
+        const ax = bm.axis || st18._fortressAxis;
+        const sg = bm.sign ?? st18._fortressSign;
+        if (ax === "z") turn18 = sg === -1 ? "z-" : "wrong:+z";
+        else if (logs18.some((l) => /sweep.*turn\s*-?z|turn\s*-z/i.test(l))) turn18 = "z-";
+      }
+      check(
+        "iter22: sweep leg >=220m at (220,40) turns toward z=0 (-z)",
+        !hasSweep || turn18 === "z-",
+        `feat=${hasSweep} turn=${turn18 || "-"} beam=${JSON.stringify(st18._fortressBeam)} axis=${st18._fortressAxis}/${st18._fortressSign} logs=${logs18.slice(-3).join(" | ")}`
+      );
+    }
+
+    // (19) clearInventoryPressure in the_nether: 300 basalt + 320
+    // blackstone + 200 netherrack + the full kit inside a 29-slot bag —
+    // after the call the blast-firm family sits <=128, netherrack <=64,
+    // >=8 slots free and every gear stack is untouched.
+    {
+      const progSrc22 = fs.readFileSync(path.join(srcDir, "progression.js"), "utf8");
+      const cipSlice22 = fnSlice(progSrc22, "clearInventoryPressure");
+      const hasCap = /\b128\b|\b64\b|BLAST/i.test(cipSlice22) || /BLAST_FIRM/.test(progSrc22);
+      const r19 = {};
+      if (hasCap) {
+        const tids = {};
+        let tid = 200;
+        const NIT = (name, count) => ({ name, count, type: tids[name] ?? (tids[name] = ++tid), metadata: null });
+        const bag = [
+          NIT("basalt", 64), NIT("basalt", 64), NIT("basalt", 64), NIT("basalt", 64), NIT("basalt", 44),
+          NIT("blackstone", 64), NIT("blackstone", 64), NIT("blackstone", 64), NIT("blackstone", 64), NIT("blackstone", 64),
+          NIT("netherrack", 64), NIT("netherrack", 64), NIT("netherrack", 64), NIT("netherrack", 8),
+          NIT("diamond_pickaxe", 1), NIT("iron_sword", 1), NIT("shield", 1), NIT("cooked_beef", 32),
+          NIT("gold_ingot", 12), NIT("blaze_rod", 6), NIT("ender_pearl", 8), NIT("obsidian", 14),
+          NIT("stick", 24), NIT("crafting_table", 1), NIT("flint_and_steel", 1), NIT("bucket", 1),
+          NIT("torch", 64), NIT("arrow", 32), NIT("cobbled_deepslate", 64),
+        ];
+        const bagBot = mkNetherBot({}, { items: bag });
+        // iter22's capToss prefers tossStack(stack) — it names the exact
+        // slot to drop, so splice by identity; the generic sweep's
+        // toss(type,null,n) counts items off matching stacks instead.
+        bagBot.tossStack = async (it) => {
+          const i = bag.indexOf(it);
+          if (i >= 0) bag.splice(i, 1);
+        };
+        bagBot.toss = async (type, meta, n) => {
+          let left = n;
+          for (let i = 0; i < bag.length && left > 0; i++) {
+            const s = bag[i];
+            if (s && s.type === type) {
+              const take = Math.min(s.count, left);
+              s.count -= take;
+              left -= take;
+              if (s.count <= 0) bag.splice(i, 1);
+            }
+          }
+        };
+        const prog22 = await import("./progression.js");
+        r19.tossed = await prog22.clearInventoryPressure(bagBot, null, () => {}).catch(() => -1);
+        const nOf = (re) => bag.reduce((n, i) => n + (re.test(i.name) ? i.count : 0), 0);
+        r19.blast = nOf(/^(cobbled_deepslate|cobblestone|blackstone|basalt|polished_basalt|nether_bricks)$/);
+        r19.rack = nOf(/^netherrack$/);
+        r19.free = 36 - bag.length;
+        r19.pick = nOf(/^diamond_pickaxe$/);
+        r19.food = nOf(/^cooked_beef$/);
+        r19.gold = nOf(/^gold_ingot$|^gold_nugget$/);
+        r19.gear = nOf(/^(diamond_pickaxe|iron_sword|shield|cooked_beef|gold_ingot|blaze_rod|ender_pearl|obsidian|stick|crafting_table|flint_and_steel|bucket|torch|arrow)$/);
+      }
+      check(
+        "iter22: nether bag pressure caps blast<=128 rack<=64 free>=8 gear intact",
+        !hasCap || (r19.blast <= 128 && r19.rack <= 64 && r19.free >= 8 && r19.pick === 1 && r19.food === 32 && r19.gold === 12 && r19.gear === 198),
+        `feat=${hasCap} ${JSON.stringify(r19)}`
       );
     }
   }

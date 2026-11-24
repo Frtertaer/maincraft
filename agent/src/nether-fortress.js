@@ -505,11 +505,22 @@ function turn90(state) {
 // forward ground — the 0441/044623 basalt pockets spun turn90 inside a
 // ~20m patch until the stall watchdog killed the run.
 function commitBeam(state, axis, sign) {
+  const prev = state._fortressBeam;
+  const changed = !prev || prev.axis !== axis || prev.sign !== sign;
   state._fortressBeam = { axis, sign, since: Date.now() };
   state._fortressAxis = axis;
   state._fortressSign = sign;
   state._beamBlock = 0;
   state._fortressTurns = 0;
+  if (changed) {
+    // iter22: a new heading opens a new sweep leg — the walked-distance
+    // counter, the crossed-zero-line record, and the drift-hop budget
+    // all reset with the beam. A same-heading re-commit (drift adopt)
+    // keeps them, so distance keeps tracking along the axis.
+    state._sweepDist = 0;
+    state._sweepCross = new Set();
+    state._driftHops = 0;
+  }
 }
 
 // First pick: +X leads (quadrant runs are cardinal). Inside a basalt delta
@@ -608,12 +619,14 @@ function siteBeam(bot, state) {
 
 // Re-impose the committed beam on the live heading. Never rotates — a
 // still-dead beam gets one more honest run; steerAway is the rotation gate.
-function ensureBeam(bot, state) {
+// iter22: `site` may arrive pre-computed so the caller's own probe shares
+// the one sites.json read a step instead of a second one.
+function ensureBeam(bot, state, site) {
   const b = state._fortressBeam;
   const valid = b && (b.axis === "x" || b.axis === "z") && (b.sign === 1 || b.sign === -1);
   // Ground truth beats the pocket math: a site inside ~112m re-aims even a
   // live beam; only the heading already matching it is left alone.
-  const site = siteBeam(bot, state);
+  site = site === undefined ? siteBeam(bot, state) : site;
   if (site && (!valid || b.axis !== site.axis || b.sign !== site.sign)) {
     commitBeam(state, site.axis, site.sign);
     return state._fortressBeam;
@@ -636,6 +649,196 @@ function noteBeamProgress(bot, state, from) {
   if (!b || !p || !from) return;
   const d = b.axis === "x" ? (p.x - from.x) * b.sign : (p.z - from.z) * b.sign;
   state._beamBlock = d >= 6 ? 0 : Math.min(12, (state._beamBlock || 0) + 1);
+  // iter22: quadrant-sweep accounting. The leg counter is the signed
+  // projection of the step's travel on the beam axis — lateral wiggle
+  // (sidesteps, drift hops) never feeds it, a knockback honestly
+  // un-counts. Sign flips on either world axis record which zero lines
+  // this leg already crossed; sweepTurnDir reads that at the turn.
+  state._sweepDist = Math.max(0, (state._sweepDist || 0) + d);
+  const prev = state._sweepPrev;
+  if (prev) {
+    if (!(state._sweepCross instanceof Set)) state._sweepCross = new Set();
+    if (Math.sign(prev.x) !== Math.sign(p.x)) state._sweepCross.add("x");
+    if (Math.sign(prev.z) !== Math.sign(p.z)) state._sweepCross.add("z");
+  }
+  state._sweepPrev = { x: p.x, z: p.z };
+}
+
+// ── iter22: quadrant sweep ─────────────────────────────────────────────
+// The committed beam walks fixed-length legs; a leg that reaches its
+// length with no fortress site in reach turns the run 90°. Legs go
+// 220, then 240, then 360 onward — enough to cross a quadrant cell per
+// turn without pinning the run on one ray for the whole leg.
+const SWEEP_LEGS = [220, 240, 360];
+
+// Turn pick: the cardinal whose walk crosses the nearer still-uncrossed
+// zero line (x=0 or z=0 — the quadrant boundaries fortresses generate
+// around). The nearer axis is the coordinate with the smaller |value|;
+// when this leg already crossed that line (_sweepCross) the other axis
+// takes the turn instead — no U-turn back through the tunnel just made.
+// The sign walks TOWARD zero; already on the line (~|c|<1) keeps a
+// deterministic +1. A pick that reproduces the current heading is
+// swapped to the other axis toward its own zero.
+function sweepTurnDir(bot, state) {
+  const p = bot.entity?.position;
+  const b = state._fortressBeam || {};
+  const crossed = state._sweepCross instanceof Set ? state._sweepCross : new Set();
+  let axis = Math.abs(p.x) <= Math.abs(p.z) ? "x" : "z";
+  if (crossed.has(axis)) axis = axis === "x" ? "z" : "x";
+  const coord = axis === "x" ? p.x : p.z;
+  let sign = coord > 0 ? -1 : 1;
+  if (axis === b.axis && sign === b.sign) {
+    axis = axis === "x" ? "z" : "x";
+    const c2 = axis === "x" ? p.x : p.z;
+    sign = c2 > 0 ? -1 : 1;
+  }
+  return { axis, sign };
+}
+
+// Fired every step after ensureBeam — while no site is pinned, a walked
+// leg commits the next sweep heading (rotateBeam-compatible cardinals,
+// dead-beam marks within 24m vetoed). Any heading change resets
+// _sweepDist inside commitBeam, so the leg counter is self-cleaning.
+function sweepBeamTurn(bot, state, log, site) {
+  const b = state._fortressBeam;
+  const p = bot?.entity?.position;
+  if (!b || !p) return;
+  // A known site outranks the sweep — the beam belongs to the approach.
+  // `site` may be pre-computed by the caller (one sitesLoad a step).
+  if (state._fortressSite || (site === undefined ? siteBeam(bot, state) : site)) return;
+  const need = SWEEP_LEGS[Math.min(state._sweepLegIdx || 0, SWEEP_LEGS.length - 1)];
+  const done = state._sweepDist || 0;
+  if (done < need) return;
+  const fmt = (a, s) => `${s > 0 ? "+" : "-"}${String(a).toUpperCase()}`;
+  const from = fmt(b.axis, b.sign);
+  const dead = memOf(state)._beamDead || {};
+  const deadNear = (a, s) => {
+    const dm = dead[`${a},${s}`];
+    return dm && Math.hypot(dm.x - p.x, dm.z - p.z) < 24;
+  };
+  const pick = sweepTurnDir(bot, state);
+  const other = pick.axis === "x" ? "z" : "x";
+  const oc = other === "x" ? p.x : p.z;
+  const cands = [
+    pick,
+    { axis: pick.axis, sign: -pick.sign },
+    { axis: other, sign: oc > 0 ? -1 : 1 },
+    { axis: other, sign: oc > 0 ? 1 : -1 },
+  ];
+  const next = cands.find((c) => !(c.axis === b.axis && c.sign === b.sign) && !deadNear(c.axis, c.sign));
+  if (next) commitBeam(state, next.axis, next.sign);
+  else rotateBeam(bot, state); // every cardinal marked here — fresh-cell pick
+  const nb = state._fortressBeam;
+  state._sweepLegIdx = (state._sweepLegIdx || 0) + 1;
+  if (nb.axis === b.axis && nb.sign === b.sign) {
+    // The rotation handed back the same heading — reset the counter so
+    // the check re-arms on distance, not on the next step.
+    state._sweepDist = 0;
+  }
+  log?.(`[nether] sweep leg ${from} done ${Math.round(done)} -> turn ${fmt(nb.axis, nb.sign)}`);
+}
+
+// Cross-beam drift: a cavern fall/knock slid the run off the beam line.
+// Over 20m out, on solid footing, either hop back toward the line one
+// lateral run a step (drift <= 32m — cheap, keeps the sweep geometry)
+// or adopt the parallel line when the walk back costs more than it
+// saves. Six hops without closing adopts the line too — the canyon and
+// the beam can fight forever otherwise.
+async function driftFix(bot, mcData, state, log, deadline) {
+  const b = state._fortressBeam;
+  const p = bot.entity?.position;
+  if (!b || !p) return null;
+  if (!Number.isFinite(b.cross)) {
+    b.cross = b.axis === "x" ? p.z : p.x; // lazily stamp the line on first sight
+    return null;
+  }
+  const cross = b.axis === "x" ? p.z : p.x;
+  const drift = cross - b.cross;
+  if (Math.abs(drift) <= 20) {
+    state._driftHops = 0;
+    return null;
+  }
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (!standableFloor(blockAt(bot, x, y - 1, z))) return null; // still falling — recovery first
+  const adopt = (why) => {
+    const old = b.cross;
+    commitBeam(state, b.axis, b.sign); // same heading, fresh beam object
+    state._fortressBeam.cross = b.axis === "x" ? p.z : p.x;
+    log?.(`[nether] sweep drift ${drift > 0 ? "+" : ""}${Math.round(drift)} -> adopt ${b.axis} line ${Math.round(old)}->${Math.round(cross)} ${why}`);
+    return null;
+  };
+  if (Math.abs(drift) > 32 || (state._driftHops || 0) >= 6) return adopt(Math.abs(drift) > 32 ? ">32m" : "hops");
+  const sx = b.axis === "x" ? 0 : drift > 0 ? -1 : 1;
+  const sz = b.axis === "x" ? (drift > 0 ? -1 : 1) : 0;
+  for (const r of [6, 4, 2]) {
+    if (r > Math.abs(drift)) continue;
+    const cx = x + sx * r;
+    const cz = z + sz * r;
+    if (cellHazard(bot, cx, y, cz) || lavaGoal(bot, cx, y, cz)) continue;
+    if (!standableFloor(blockAt(bot, cx, y - 1, cz))) continue;
+    const feet = blockAt(bot, cx, y, cz);
+    const head = blockAt(bot, cx, y + 1, cz);
+    if ((feet && !isAir(feet) && feet.boundingBox === "block") || (head && !isAir(head) && head.boundingBox === "block")) continue;
+    if (!pathStandable(bot, x, y, z, cx, y, cz)) continue;
+    if (Date.now() > deadline - 1800) return null;
+    const ok = await safeGoto(bot, mcData, cx, y, cz, 1, deadline).catch(() => false);
+    const np = bot.entity?.position;
+    if (ok && np && Math.floor(np.x) === cx && Math.floor(np.z) === cz) {
+      state._driftHops = (state._driftHops || 0) + 1;
+      state._beamBlock = 0; // deliberate lateral work, not a stalled beam
+      log?.(`[nether] sweep drift ${drift > 0 ? "+" : ""}${Math.round(drift)} -> hop ${sx},${sz} #${state._driftHops}`);
+      return travelDone(log, `fortress driftfix ${axisOf(state) || "x"} y=${y}`);
+    }
+  }
+  return adopt("blocked");
+}
+
+// Ceiling cells a re-rise may stand under: y+1..y+3 over the stand cell
+// all verified open (air or a non-solid, never hot, never an unseen
+// chunk) — the pole only re-arms under a genuinely open ceiling.
+function openCeiling(bot, x, y, z) {
+  for (let dy = 1; dy <= 3; dy++) {
+    const b = blockAt(bot, x, y + dy, z);
+    if (!b) return false;
+    if (hotKind(b)) return false;
+    if (!isAir(b) && b.boundingBox === "block") return false;
+  }
+  return true;
+}
+
+// iter22: the rise-pinned escape. Instead of poling forever under a
+// ledge overhang, walk 6-8m sideways over standable floor to a cell
+// with an open ceiling — beam direction first, then its opposite, then
+// the two perpendiculars. Returns true only on a verified >=4.5m move.
+async function riseSidestep(bot, mcData, state, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const ax = axisOf(state) || "x";
+  const sg = signOf(state);
+  const f = ax === "x" ? [sg, 0] : [0, sg];
+  const dirs = [f, [-f[0], -f[1]], ax === "x" ? [0, 1] : [1, 0], ax === "x" ? [0, -1] : [-1, 0]];
+  for (const [dx, dz] of dirs) {
+    for (const r of [8, 7, 6]) {
+      const cx = x + dx * r;
+      const cz = z + dz * r;
+      for (const cy of [y, y - 1, y + 1]) {
+        if (!openCeiling(bot, cx, cy, cz)) continue;
+        if (!standableFloor(blockAt(bot, cx, cy - 1, cz))) continue;
+        if (cellHazard(bot, cx, cy, cz) || lavaGoal(bot, cx, cy, cz)) continue;
+        if (!pathStandable(bot, x, y, z, cx, cy, cz)) continue;
+        if (Date.now() > deadline - 1800) return false;
+        const ok = await safeGoto(bot, mcData, cx, cy, cz, 1, deadline).catch(() => false);
+        const np = bot.entity?.position;
+        if (ok && np && Math.floor(np.x) === cx && Math.floor(np.z) === cz && distH(np, p) >= 4.5) return true;
+      }
+    }
+  }
+  return false;
 }
 
 // Walked-cell memory: an 8m cell stays "seen" for the whole nether leg.
@@ -846,16 +1049,37 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     // horizontal tunnel chew through the rim mass at this y. After six
     // misses the bore beats another refused pole.
     state._climbMiss = (state._climbMiss || 0) + 1;
-    // run 101157: a rise pinned three straight times at approach height
-    // stops chasing 104 — this level becomes the working horizon.
-    if (pos.y >= 88) {
+    // run 101157 + iter22: a rise pinned three straight times counts from
+    // y>=48 now — the 88 gate let a canyon floor at 83 spin ~3min. At the
+    // third miss the bot sidesteps 6-8m to an open-ceiling cell (out from
+    // under the overhang) and re-arms the pole there instead of instantly
+    // accepting the level; two sidesteps without an opening accepts
+    // _workY and the run goes horizontal.
+    if (pos.y >= 48) {
       state._riseMiss = (state._riseMiss || 0) + 1;
-      if (state._riseMiss >= 3) {
-        state._workY = Math.floor(pos.y);
-        state._riseWhy = `worky:${Math.floor(pos.y)}`;
+      if (state._riseMiss >= 3 && !Number.isFinite(state._workY)) {
+        if ((state._riseSteps || 0) < 2) {
+          const stepped = await riseSidestep(bot, mcData, state, deadline).catch(() => false);
+          state._riseSteps = (state._riseSteps || 0) + 1;
+          if (stepped) {
+            state._riseMiss = 0;
+            state._climbMiss = 0; // real horizontal displacement, not a dead climb
+            halt(bot);
+            return travelDone(log, `fortress rise sidestep y=${yMsg}`);
+          }
+        }
+        if ((state._riseSteps || 0) >= 2) {
+          state._workY = Math.floor(pos.y);
+          state._riseWhy = `worky:${Math.floor(pos.y)}`;
+        }
       }
     }
-    if (state._climbMiss >= 6) {
+    // iter22: while the sidestep budget is still live the tunnel leg
+    // stays out of the pinned loop — it fires the moment _workY is
+    // accepted (sidestepLive false), which IS the "go horizontal" half
+    // of the bargain.
+    const sidestepLive = pos.y >= 48 && !Number.isFinite(state._workY) && (state._riseSteps || 0) < 2;
+    if (state._climbMiss >= 6 && !sidestepLive) {
       return fortressTunnel(bot, mcData, state, log, deadline);
     }
     const mat = coverItem(bot);
@@ -917,6 +1141,12 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     await digSolid(bot, mcData, x + dx, destY + 1, z + dz, deadline);
   }
   await safeGoto(bot, mcData, x + dx, destY, z + dz, 1, deadline);
+  // iter22: a verified +1 re-arms the rise-miss/sidestep budget — same
+  // convention stairUp/poleUp keep.
+  if (destY > y && (bot.entity?.position?.y ?? y) - y >= 0.5) {
+    state._riseMiss = 0;
+    state._riseSteps = 0;
+  }
   halt(bot);
   return travelDone(log, `fortress rise y=${yMsg}`);
 }
@@ -1017,12 +1247,15 @@ async function stairUp(bot, mcData, state, deadline, opts) {
   const sign = signOf(state);
   const mem = memOf(state);
   const yIn = Math.floor(bot.entity?.position?.y ?? NaN);
-  // run 101157: a rise pinned three straight times at approach height
-  // (cap, overhang, plain no-progress) stops chasing 104 — the current
-  // level becomes the working horizon and the vertical is skipped.
-  if (yIn >= 88) {
+  // run 101157 + iter22: a rise pinned three straight times at approach
+  // height (cap, overhang, plain no-progress) stops chasing 104 — the
+  // current level becomes the working horizon and the vertical is
+  // skipped. The gate runs at y>=48 now so a _workY accepted in a canyon
+  // is honored; the pin itself needs the horizonClimb sidestep budget
+  // (2 tries) already spent.
+  if (yIn >= 48) {
     if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
-    if ((mem._riseMiss || 0) >= 3 && !Number.isFinite(mem._workY)) {
+    if ((mem._riseMiss || 0) >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
       mem._workY = yIn;
       mem._riseWhy = `worky:${yIn}`;
       return 0;
@@ -1084,14 +1317,16 @@ async function stairUp(bot, mcData, state, deadline, opts) {
     if (!stepped || !sp || Math.floor(sp.x) !== nx || Math.floor(sp.z) !== nz || Math.floor(sp.y) !== ny) break;
     made += 1;
   }
-  // run 101157: count the dead stair — three misses at approach height
-  // pin this level as the working horizon; a real +1 resets the streak.
+  // run 101157 + iter22: count the dead stair — three misses pin this
+  // level as the working horizon once the sidestep budget is spent; a
+  // real +1 resets the streak and re-arms the sidesteps.
   const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
   if (yOut >= yIn + 1) {
     mem._riseMiss = 0;
-  } else if (yIn >= 88) {
+    mem._riseSteps = 0;
+  } else if (yIn >= 48) {
     mem._riseMiss = (mem._riseMiss || 0) + 1;
-    if (mem._riseMiss >= 3) {
+    if (mem._riseMiss >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
       mem._workY = yIn;
       mem._riseWhy = `worky:${yIn}`;
     }
@@ -1112,11 +1347,13 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
   if (!q0) return 0;
   const mem = memOf(state);
   const yIn = Math.floor(q0.y);
-  // run 101157: same pinned-rise valve as the stair — three dead climbs
-  // at approach height and this level is the working horizon, not 104.
-  if (yIn >= 88) {
+  // run 101157 + iter22: same pinned-rise valve as the stair — three
+  // dead climbs and this level is the working horizon, not 104. Gate at
+  // y>=48 so a canyon-level _workY holds; the pin waits on the sidestep
+  // budget (2 tries) like everywhere else.
+  if (yIn >= 48) {
     if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
-    if ((mem._riseMiss || 0) >= 3 && !Number.isFinite(mem._workY)) {
+    if ((mem._riseMiss || 0) >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
       mem._workY = yIn;
       mem._riseWhy = `worky:${yIn}`;
       return 0;
@@ -1279,14 +1516,16 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
     } catch {
       /* controls gone */
     }
-    // run 101157: count the dead pole — three misses at approach height
-    // pin this level as the working horizon; a real +1 resets the streak.
+    // run 101157 + iter22: count the dead pole — three misses pin this
+    // level as the working horizon once the sidestep budget is spent; a
+    // real +1 resets the streak and re-arms the sidesteps.
     const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
     if (yOut >= yIn + 1) {
       mem._riseMiss = 0;
-    } else if (yIn >= 88) {
+      mem._riseSteps = 0;
+    } else if (yIn >= 48) {
       mem._riseMiss = (mem._riseMiss || 0) + 1;
-      if (mem._riseMiss >= 3) {
+      if (mem._riseMiss >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
         mem._workY = yIn;
         mem._riseWhy = `worky:${yIn}`;
       }
@@ -2806,8 +3045,26 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // The committed cardinal run is re-imposed before anything steers this
   // step — quadrant-grid fortresses reward one long straight beam, not
   // the basalt-pocket circle the old turn90 cadence walked.
-  ensureBeam(bot, mem);
+  // iter22: one site probe a step — ensureBeam, the sweep turn and the
+  // drift gate all share it (siteBeam hits sites.json on a miss).
+  const siteNear = siteBeam(bot, mem);
+  ensureBeam(bot, mem, siteNear);
   try {
+    // iter22: quadrant sweep — a leg walked to its length with no site
+    // in reach turns the beam 90°, first toward the nearer uncrossed
+    // zero line. Roof legs keep the highway's own heading plan; a pinned
+    // site keeps the approach/descend (sweepBeamTurn vets that itself).
+    if (!mem._roofMode) sweepBeamTurn(bot, mem, log, siteNear);
+    // iter22: cross-beam drift — a cavern knockoff >20m off the beam
+    // line hops back toward it or adopts the parallel line, whichever
+    // is cheaper. Held while a rise-pinned sidestep episode owns the
+    // horizon (the ceiling problem outranks the line) and while the
+    // site flank/descend machinery has priority.
+    const riseBusy = y < BAND_LO && !Number.isFinite(mem._workY) && (mem._riseMiss || 0) >= 1;
+    if (!mem._roofMode && !riseBusy && !(mem._siteFlank > 0) && !mem._fortressSite && !siteNear) {
+      const fix = await driftFix(bot, mcData, mem, log, deadline).catch(() => null);
+      if (fix) return fix;
+    }
     // The roof highway owns every step while _roofMode — the dynamic
     // import keeps nether-roof.js out of the base module graph; a missing
     // module or a null return just falls through to the band legs.
@@ -4026,6 +4283,9 @@ export {
   signOf,
   ensureAxis,
   turn90,
+  sweepTurnDir,
+  sweepBeamTurn,
+  riseSidestep,
   stairUp,
   poleUp,
   BLAST_FIRM,

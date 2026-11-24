@@ -168,14 +168,53 @@ async function roofMover(bot, mcData, state, log, deadline) {
   if (!p || Date.now() > deadline - 1800) return { moved: 0, via: "tunnel" };
   const before = { x: p.x, y: p.y, z: p.z };
   if (legNeedsBridge(bot, state)) {
+    // iter22: a void mouth under a live rock stratum ducks under the cap —
+    // the tunnel rises into the mass over the cavern and the bore chews
+    // that layer, instead of churning a deck across open air.
+    const rose = await roofCavernRise(bot, mcData, state, deadline).catch(() => 0);
+    if (rose > 0) {
+      const np0 = bot.entity?.position;
+      if (np0 && !legNeedsBridge(bot, state)) {
+        await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
+        await ghostFloorBack(bot, mcData, state, deadline);
+        const np = bot.entity?.position;
+        return { moved: np ? dist3(np, before) : 0, via: "tunnel" };
+      }
+      // Risen but still void ahead — the step is spent climbing, not
+      // decking; the next call re-reads the leg from the new level.
+      await ghostFloorBack(bot, mcData, state, deadline);
+      const np = bot.entity?.position;
+      return { moved: np ? dist3(np, before) : 0, via: "rise" };
+    }
     const mv = await sneakBridge(bot, mcData, state, deadline, { roof: true }).catch(() => 0);
+    // iter22: never advance on phantom floor — a deck cell rolled back to
+    // "still air" under the boots halts the leg and steps one cell back.
+    await ghostFloorBack(bot, mcData, state, deadline);
     const np = bot.entity?.position;
     const d = np ? dist3(np, before) : 0;
     return { moved: d >= 0.5 ? d : typeof mv === "number" && mv > 0 ? mv : 0, via: "bridge" };
   }
   await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
-  const np = bot.entity?.position;
-  return { moved: np ? dist3(np, before) : 0, via: "tunnel" };
+  let np = bot.entity?.position;
+  let moved = np ? dist3(np, before) : 0;
+  // iter22: inside unbroken mass a nearly-full first pass earns a second
+  // bore on the same heading — the ~17-19m segment stretches to 24-32m a
+  // call. The step deadline often dies with the first pass, so the second
+  // gets its own 8s dig window inside verified rock; the trailing
+  // setImmediate then yields the segment end to the fortress scan as
+  // before.
+  if (moved >= 16 && np && boreAhead(bot, state)) {
+    const segDeadline = Math.max(deadline, Date.now() + 8000);
+    await fortressTunnel(bot, mcData, state, log, segDeadline, { roof: true }).catch(() => null);
+    np = bot.entity?.position;
+    moved = np ? dist3(np, before) : moved;
+    await new Promise((r) => setImmediate(r));
+  }
+  // iter22: the roof bore decks floor gaps too — a cell rolled back under
+  // the boots gets the same halt+step-back as the bridge.
+  await ghostFloorBack(bot, mcData, state, deadline);
+  np = bot.entity?.position;
+  return { moved: np ? dist3(np, before) : moved, via: "tunnel" };
 }
 
 // iter21: the ceiling bedrock starts ~y=120. When it presses the tunnel
@@ -261,6 +300,246 @@ async function roofLateralBore(bot, mcData, state, deadline) {
   return false;
 }
 
+// iter22: is the next leg cell still inside boreable mass? Feeds the
+// second-pass gate — a diggable 1x2 face over a solid floor with no
+// hazard. An open corridor or a void mouth ends the segment instead.
+function boreAhead(bot, state) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const ax = state._fortressAxis === "z" ? "z" : "x";
+  const sg = state._fortressSign === -1 ? -1 : 1;
+  const nx = ax === "x" ? x + sg : x;
+  const nz = ax === "z" ? z + sg : z;
+  const feet = blockAt(bot, nx, y, nz);
+  const head = blockAt(bot, nx, y + 1, nz);
+  const floor = blockAt(bot, nx, y - 1, nz);
+  if (hotKind(feet) || hotKind(head) || hotKind(floor)) return false;
+  if (!standableFloor(floor)) return false;
+  if (cellHazard(bot, nx, y, nz)) return false;
+  return !!(diggable(feet) || diggable(head));
+}
+
+// iter22: never advance on a phantom floor. A deck cell the server rolled
+// back to "still air" — or any non-standable cell under the boots — halts
+// the leg on the spot and steps one cell back along the axis onto a
+// verified standable cell. A null read (missing chunk) is left alone:
+// stepping blind off an unreadable cell is worse than standing.
+async function ghostFloorBack(bot, mcData, state, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const under = blockAt(bot, x, y - 1, z);
+  if (!under || standableFloor(under)) return false;
+  try {
+    bot.pathfinder?.setGoal?.(null);
+  } catch {
+    /* no pathfinder */
+  }
+  for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+    try {
+      bot.setControlState?.(k, false);
+    } catch {
+      /* already clear */
+    }
+  }
+  const ax = state._fortressAxis === "z" ? "z" : "x";
+  const sg = state._fortressSign === -1 ? -1 : 1;
+  const bx = ax === "x" ? x - sg : x;
+  const bz = ax === "z" ? z - sg : z;
+  const bf = blockAt(bot, bx, y - 1, bz);
+  const bt = blockAt(bot, bx, y, bz);
+  const bh = blockAt(bot, bx, y + 1, bz);
+  if (standableFloor(bf) && bt && isAir(bt) && bh && isAir(bh)) {
+    try {
+      bot.setControlState("sneak", true); // roof rule: every move is over void
+    } catch {
+      /* controls gone */
+    }
+    await sneakStep(bot, bx, y, bz, deadline).catch(() => false);
+  }
+  return true;
+}
+
+// iter22: the cavern bypass — a void leg whose overhead is still mass
+// ducks the tunnel UP into the stratum over the cavern instead of decking
+// open air. Mirror of roofBedrockSink: the sink drops when bedrock presses
+// feet+2; this rise climbs while head+1/head+2 stay clear, aiming for the
+// layer just under the cap (never past y=121) whose forward column is all
+// boreable rock. Gates: no bedrock at y+2/y+3, diggable rock in the
+// overhead column before the cap, and a +1..+6 forward level whose floor
+// AND 1x2 face are diggable mass two columns deep. poleUp does the shaft
+// work — it digs the overhead cells, refuses undiggable mass (the cap
+// itself) and lava-adjacent columns, and plants a tread per level.
+async function roofCavernRise(bot, mcData, state, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return 0;
+  const mem = memOf(state);
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  // The cap pressing head+1/head+2 leaves no headroom — roofBedrockSink
+  // owns that case, not this rise.
+  if (isBedrock(blockAt(bot, x, y + 2, z)) || isBedrock(blockAt(bot, x, y + 3, z))) return 0;
+  // Rock must exist overhead inside the rise window — an open column
+  // straight to the cap is a pole into the void, not a tunnel lift.
+  // Bedrock or lava ends the count: mass past either is unreachable.
+  let rockOver = 0;
+  for (let dy = 2; dy <= 8 && y + dy <= 121; dy++) {
+    const b = blockAt(bot, x, y + dy, z);
+    if (!b || isBedrock(b) || hotKind(b)) break;
+    if (diggable(b)) rockOver += 1;
+  }
+  if (rockOver < 2) return 0;
+  const ax = state._fortressAxis === "z" ? "z" : "x";
+  const sg = state._fortressSign === -1 ? -1 : 1;
+  const nx = ax === "x" ? x + sg : x;
+  const nz = ax === "z" ? z + sg : z;
+  // The landing stratum: the first forward level inside +6 (never past
+  // 121) whose floor AND whole 1x2 face are diggable rock two columns
+  // deep — the risen tunnel chews that layer straight over the cavern.
+  // A hot or capped level just is not a landing; the scan keeps rising.
+  let ty = 0;
+  for (let k = 1; k <= 6 && y + k <= 121; k++) {
+    let ok = true;
+    for (const [cx, cz] of [[nx, nz], [nx + (ax === "x" ? sg : 0), nz + (ax === "z" ? sg : 0)]]) {
+      const fl = blockAt(bot, cx, y + k - 1, cz);
+      const ft = blockAt(bot, cx, y + k, cz);
+      const hd = blockAt(bot, cx, y + k + 1, cz);
+      if (hotKind(fl) || hotKind(ft) || hotKind(hd)) {
+        ok = false;
+        break;
+      }
+      if (isBedrock(fl) || isBedrock(ft) || isBedrock(hd) || !(diggable(fl) && diggable(ft) && diggable(hd))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      ty = y + k;
+      break;
+    }
+  }
+  if (!ty || Date.now() > deadline - 4000) return 0;
+  // A stale work-horizon pin must not zero the rise — the roof band sits
+  // above every _workY the climb ever wrote.
+  mem._workY = null;
+  mem._riseMiss = 0;
+  const rose = await poleUp(bot, mcData, mem, deadline, ty, ty - y).catch(() => 0);
+  return rose > 0 ? rose : 0;
+}
+
+// iter22: the churn abort — the deck cannot cross this void. Steps back
+// along the axis on the road in (the backtrack's own tunnel/deck cells)
+// until the floor is mass inside the bore again, dead-marks the straight
+// beam at the lip, and arms a perpendicular flank leg of 16..24m inside
+// the rock — the next steps bore it, then the normal pick resumes the
+// course. Always cheap: a spent deadline still pays the mark + the flank.
+async function roofCavernFlank(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const ax = mem._fortressAxis === "z" ? "z" : "x";
+  const sg = mem._fortressSign === -1 ? -1 : 1;
+  mem._beamDead = mem._beamDead || {};
+  mem._beamDead[`${ax},${sg}`] = { x: p.x, z: p.z };
+  const fx = ax === "x" ? sg : 0;
+  const fz = ax === "z" ? sg : 0;
+  const lx = ax === "x" ? 0 : 1;
+  const lz = ax === "x" ? 1 : 0;
+  const undig = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && !diggable(b));
+  // Retreat: up to 4 cells back along the axis, stopping once the floor
+  // has a solid mass wall beside the body — the bored tunnel again, not
+  // another deck cell over the void. A floorless or sealed cell ends it.
+  let backed = 0;
+  for (let k = 0; k < 4 && Date.now() < deadline - 2200; k++) {
+    const pp = bot.entity?.position;
+    if (!pp) break;
+    const bx = Math.floor(pp.x) - fx;
+    const bz = Math.floor(pp.z) - fz;
+    const by = Math.floor(pp.y);
+    const fl = blockAt(bot, bx, by - 1, bz);
+    const ft = blockAt(bot, bx, by, bz);
+    const hd = blockAt(bot, bx, by + 1, bz);
+    if (hotKind(fl) || hotKind(ft) || hotKind(hd)) break;
+    if (!standableFloor(fl)) break;
+    if (undig(ft) || undig(hd)) break;
+    if (diggable(ft) && !(await digSolid(bot, mcData, bx, by, bz, deadline))) break;
+    if (Date.now() < deadline - 1500 && diggable(hd)) await digSolid(bot, mcData, bx, by + 1, bz, deadline);
+    try {
+      bot.setControlState("sneak", true); // roof rule: every move is over void
+    } catch {
+      /* controls gone */
+    }
+    const ok =
+      (await sneakStep(bot, bx, by, bz, deadline).catch(() => false)) ||
+      (await safeGoto(bot, mcData, bx, by, bz, 1, deadline).catch(() => false));
+    if (!ok) break;
+    backed += 1;
+    if (
+      backed >= 2 &&
+      (solidCube(blockAt(bot, bx + lx, by, bz + lz)) || solidCube(blockAt(bot, bx - lx, by, bz - lz)))
+    ) {
+      break; // back inside the mass
+    }
+  }
+  const pp = bot.entity?.position;
+  if (!pp) return backed > 0;
+  // Flank pick: perpendicular to the dead beam, the side with the deeper
+  // run of boreable cells wins. A tie goes site-ward, else alternates off
+  // the last pick so a dry wall is never retried the same way twice.
+  const cy = Math.floor(pp.y);
+  const cx = Math.floor(pp.x);
+  const cz = Math.floor(pp.z);
+  const okCell = (wx, wz) => {
+    const f = blockAt(bot, wx, cy, wz);
+    const h = blockAt(bot, wx, cy + 1, wz);
+    const g = blockAt(bot, wx, cy - 1, wz);
+    if (hotKind(f) || hotKind(h) || hotKind(g)) return false;
+    if (!standableFloor(g)) return false;
+    return !undig(f) && !undig(h);
+  };
+  const depth = (dx, dz) => {
+    let d = 0;
+    for (let k2 = 1; k2 <= 6; k2++) {
+      if (!okCell(cx + dx * k2, cz + dz * k2)) break;
+      d += 1;
+    }
+    return d;
+  };
+  const dA = depth(lx, lz);
+  const dB = depth(-lx, -lz);
+  let fSign = 0;
+  if (dA > dB) fSign = 1;
+  else if (dB > dA) fSign = -1;
+  else if (mem._fortressSite && Number.isFinite(mem._fortressSite.x)) {
+    const proj = ax === "x" ? mem._fortressSite.z - pp.z : mem._fortressSite.x - pp.x;
+    fSign = proj >= 0 ? 1 : -1;
+  } else {
+    fSign = -(mem._cavSide || 1);
+  }
+  if (fSign !== 0 && (fSign > 0 ? dA : dB) >= 2) {
+    mem._cavSide = fSign;
+    mem._cavFlankN = (mem._cavFlankN || 0) + 1;
+    mem._cavFlank = {
+      axis: ax === "x" ? "z" : "x",
+      sign: fSign,
+      x0: pp.x,
+      z0: pp.z,
+      dist: 16 + (mem._cavFlankN % 3) * 4, // a 16..24m detour inside the rock
+    };
+    log?.(
+      `[nether] roof flank ${mem._cavFlank.axis}${fSign > 0 ? "+" : "-"} dist=${mem._cavFlank.dist} beamDead=${ax}${sg > 0 ? "+" : "-"} backed=${backed}`
+    );
+  } else {
+    log?.(`[nether] roof retreat backed=${backed} beamDead=${ax}${sg > 0 ? "+" : "-"} no-flank`);
+  }
+  return true;
+}
+
 export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   const pos = bot.entity?.position;
@@ -275,6 +554,9 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   }
   const mem = memOf(state);
   const from = { x: pos.x, y: pos.y, z: pos.z };
+  // iter22: the churn clock anchors at the step's own start — a 20s
+  // bridge leg that moved nothing trips the 12s budget on this call.
+  const stepStart = Date.now();
   // iter21: site/siteFloor hoisted — the stall budgets scale off the drop.
   const site = mem._fortressSite;
   const siteFloor = site ? Math.floor(site.y) : 0;
@@ -313,6 +595,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._roofMiss = 0;
       mem._roofSpins = (mem._roofSpins || 0) + 1;
       mem._beamBlock = 0;
+      mem._cavFlank = null; // iter22: a spun course drops the stale flank
       // run 085800/x=55: with a site pinned, aimCardinal rewrites the axis
       // to face the site EVERY step — a spin alone never survives one
       // iteration. Flank window: free beam choice until the detour leg
@@ -330,6 +613,11 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._hzSlow = 0;
       mem._hzSlowAnchor = null;
       mem._roofAnchor = null;
+      // iter22: churn/flank state is roof-mode bookkeeping — it leaves
+      // with the mode instead of haunting the next arming.
+      mem._churnAt = null;
+      mem._placeFail = 0;
+      mem._cavFlank = null;
       return null;
     }
   }
@@ -447,7 +735,19 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // until the origin distance says the leg is spent, then rotate through
   // x+/z+/x-/z- in order. _fortressAxis/_fortressSign are rewritten every
   // step so the movers and the log always read the live heading.
-  if (site && !(mem._siteFlank > 0)) {
+  // iter22: a cavern flank outranks the site aim AND the patrol leg — the
+  // detour owns the heading until its meters are in, then the normal pick
+  // resumes the course where the void left it (the roofLeg origin never
+  // counted the sideways meters).
+  if (mem._cavFlank) {
+    const f = mem._cavFlank;
+    const gone = f.axis === "x" ? Math.abs(pos.x - f.x0) : Math.abs(pos.z - f.z0);
+    if (gone >= f.dist) mem._cavFlank = null;
+  }
+  if (mem._cavFlank) {
+    mem._fortressAxis = mem._cavFlank.axis;
+    mem._fortressSign = mem._cavFlank.sign;
+  } else if (site && !(mem._siteFlank > 0)) {
     aimCardinal(mem, site.x - pos.x, site.z - pos.z);
   } else {
     if (mem._siteFlank > 0) mem._siteFlank -= 1;
@@ -473,9 +773,37 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   if (bridgeStock(bot) < 40) {
     await refillNetherBlocks(bot, mcData, mem, log, deadline, 112).catch(() => 0);
   }
-  const { via } = await roofMover(bot, mcData, mem, log, deadline);
+  const mv = await roofMover(bot, mcData, mem, log, deadline);
+  const via = mv?.via || "tunnel";
   const yN = bot.entity?.position?.y ?? pos.y;
-  return finish(travelDone(log, `roof ${via === "bridge" ? "bridge" : "tunnel"} ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
+  // iter22: the churn limiter — a bridge/bore leg that cannot show 2m of
+  // net displacement inside a 12s window, or three straight place-fail
+  // endings (server refuse, "still air" rollback, dead cell), is a cavern
+  // the deck never crosses. Back off into the mass, dead-mark the beam,
+  // and bore a flank inside the rock. The lip is never held past 12s.
+  const pn = bot.entity?.position;
+  const movedN = typeof mv?.moved === "number" ? mv.moved : 0;
+  const placeFail =
+    via === "bridge" &&
+    /placefail|nofloor|deckroll|holeback|mobblock|finseep|pocket/i.test(String(mem._bridgeWhy || ""));
+  if (movedN >= 2 || !pn) {
+    mem._churnAt = null;
+    mem._placeFail = 0;
+  } else {
+    mem._placeFail = placeFail ? (mem._placeFail || 0) + 1 : 0;
+    if (!mem._churnAt || distH(pn, mem._churnAt) >= 2) {
+      mem._churnAt = { t: stepStart, x: pos.x, z: pos.z };
+    }
+    const stalled = Date.now() - mem._churnAt.t > 12000 && distH(pn, mem._churnAt) < 2;
+    if (stalled || (mem._placeFail || 0) >= 3) {
+      mem._churnAt = null;
+      mem._placeFail = 0;
+      await roofCavernFlank(bot, mcData, mem, log, deadline).catch(() => false);
+      return finish(travelDone(log, `roof flank ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
+    }
+  }
+  const tag = via === "bridge" ? "bridge" : via === "rise" ? "rise" : "tunnel";
+  return finish(travelDone(log, `roof ${tag} ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
 }
 
 // Async solidity probe (it yields): on the step-2 lattice ±R around the

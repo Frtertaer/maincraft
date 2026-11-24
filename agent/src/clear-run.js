@@ -1356,7 +1356,13 @@ async function main() {
     await new Promise((r) => setImmediate(r));
     act("loopPace");
     const moved = !!(stepFrom && sp && Math.hypot(sp.x - stepFrom.x, sp.y - stepFrom.y, sp.z - stepFrom.z) >= 0.9);
-    const pace = moved ? 120 : phaseAfter === "wood" || phaseAfter === "stone" ? 1200 : 800;
+    // iter22: a moved roof-highway leg pays 80ms, not the generic 120 —
+    // _roofMode is armed by the nether dispatch (same `state` object via
+    // memOf); the step-message regex is the fallback signal for roof legs
+    // that moved while the flag was momentarily cleared. The bore's own
+    // dig/place already yields the macrotask, so the extra 40ms was idle.
+    const roofLeg = moved && (state._roofMode || /roof|tunnel|bore/.test(String(step?.message || "")));
+    const pace = roofLeg ? 80 : moved ? 120 : phaseAfter === "wood" || phaseAfter === "stone" ? 1200 : 800;
     await sleep(pace);
   }
   } finally {

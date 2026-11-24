@@ -144,23 +144,80 @@ export function freeSlots(bot) {
   }
 }
 
+// iter22: nether building-stock caps. Ghast-firm decking (deepslate,
+// basalt, blackstone, cobble and the brick variants a fortress/bastion
+// drops) shares one 2-stack budget for the whole family, while
+// netherrack — soft fill, never decking — keeps a single stack. A bore
+// leg otherwise backfills the bag with basalt until a pearl/rod pickup
+// has no open slot (run 155000 ended 7x basalt + 4x netherrack at 34/36).
+// The rank fills the keep budget with the working decking first
+// (deepslate/basalt), so the shed lands on plain cobble and brick fills.
+// Only the listed building names ever leave — gear/food/ore are unlisted.
+const NETHER_FIRM = /^(cobbled_deepslate|deepslate|basalt|polished_basalt|smooth_basalt|blackstone|polished_blackstone|cobblestone|mossy_cobblestone|deepslate_bricks|cracked_deepslate_bricks|deepslate_tiles|cracked_deepslate_tiles|polished_deepslate|nether_bricks|cracked_nether_bricks|red_nether_bricks|chiseled_nether_bricks|polished_blackstone_bricks|cracked_polished_blackstone_bricks|chiseled_polished_blackstone)$/;
+const NETHER_FILL = /^netherrack$/;
+const NETHER_FIRM_RANK = (name) =>
+  /^(cobbled_deepslate|deepslate|basalt|polished_basalt)$/.test(name)
+    ? 0
+    : /^(blackstone|polished_blackstone|cobblestone|mossy_cobblestone|smooth_basalt|polished_deepslate)$/.test(name)
+      ? 1
+      : 2;
+
 export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
   try {
     // an open container owns the slot view (window 0 drifts while one is
     // open) — never toss mid-window; the sweep only runs at step/craft
     // boundaries where no container should be open anyway
     if (bot.currentWindow) return 0;
-    if (freeSlots(bot) >= minFree) return 0;
-    let tossed = 0;
     // run 041144/044108: the nether leg lives or dies by bridge stock —
     // cobble-family blocks are ghast-proof decking, never "junk" in
     // the_nether while the family total is under ~3 stacks.
     const inNether = /the_nether/i.test(String(bot.game?.dimension || ""));
-    const NETHER_KEEP = /^(cobbled_deepslate|cobblestone|netherrack|basalt|polished_basalt|blackstone|soul_soil|nether_bricks|deepslate)$/;
+    // iter22: the nether holds a deeper air pocket than the overworld —
+    // the sweep only fires under real pressure (<10 free) and sweeps to a
+    // 10-slot floor so a pickup never starves; overworld callers keep
+    // their own minFree (5/8/10) untouched.
+    const targetFree = inNether ? Math.max(minFree, 10) : minFree;
+    if (freeSlots(bot) >= targetFree) return 0;
+    let tossed = 0;
+    const NETHER_KEEP = /^(cobbled_deepslate|cobblestone|netherrack|basalt|polished_basalt|smooth_basalt|blackstone|polished_blackstone|soul_soil|nether_bricks|deepslate|deepslate_bricks|polished_deepslate)$/;
     let netherStock = 0;
     if (inNether) {
       for (const it of bot.inventory.items()) {
         if (NETHER_KEEP.test(it.name)) netherStock += it.count || 0;
+      }
+      // iter22: family caps before the generic sweep — firm decking tops
+      // out at 128 items total, netherrack at 64. The keep budget fills
+      // in preference order so the overflow shed lands on the least
+      // preferred names; only building blocks are listed, never kit.
+      const capToss = async (re, cap, rank) => {
+        const list = bot.inventory.items().filter((it) => it && re.test(it.name));
+        // keep budget fills with the preferred names AND the fullest
+        // stacks first, then every stack that doesn't fit whole leaves
+        // via tossStack — a per-stack drop frees the exact slot, so no
+        // partial stragglers keep eating slots the trim meant to free
+        // (a type-count toss shrinks the earliest stacks instead)
+        list.sort((a, b) => (rank ? rank(a.name) - rank(b.name) : 0) || (b.count || 0) - (a.count || 0));
+        let keptN = 0;
+        for (const it of list) {
+          const c = it.count || 0;
+          if (c <= 0 || keptN + c <= cap) {
+            keptN += c;
+            continue;
+          }
+          try {
+            if (typeof bot.tossStack === "function") await bot.tossStack(it);
+            else await bot.toss(it.type, null, c);
+            tossed += c;
+          } catch {
+            /* a failed toss must not abort the step */
+          }
+        }
+      };
+      await capToss(NETHER_FIRM, 128, NETHER_FIRM_RANK);
+      await capToss(NETHER_FILL, 64, null);
+      if (freeSlots(bot) >= targetFree) {
+        if (tossed) log?.(`[bag] slot pressure: tossed ${tossed} junk (free=${freeSlots(bot)})`);
+        return tossed;
       }
     }
     // Two sweeps: the first trims each junk name down to its keep; if the
@@ -193,7 +250,7 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
           /* a failed toss must not abort the step */
         }
       }
-      if (freeSlots(bot) >= minFree) break;
+      if (freeSlots(bot) >= targetFree) break;
     }
     if (tossed) log?.(`[bag] slot pressure: tossed ${tossed} junk (free=${freeSlots(bot)})`);
     return tossed;
