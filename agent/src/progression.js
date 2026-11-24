@@ -10,7 +10,7 @@ import { fileURLToPath } from "url";
 import { executeAction, equipBestWeapon, huntPassive, isLavaSource, routeWet, floodZoneHit } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
-import { bossCombatTick, crystalClearTick, isBossMobName, mobName } from "./boss-combat.js";
+import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
 import { phaseFromItems, itemsToMap, phaseRank, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, rayPoint, eyeCraftTarget, roomScanTarget, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, neverDeposit, foodNutrition, descentReady, nightDescentReady, ironCraftPlan, ironWoodReserve, ironFuelPick, spawnerEntityId, columnScan } from "./insurance.js";
 import { rememberNetherPortal, armorNetherPortal, portalLandingSafe } from "./nether-guard.js";
 import { tuneNetherMovements, netherLavaEscape } from "./nether-safety.js";
@@ -26193,6 +26193,19 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // out through the recorded portal — the ladder re-enters with a fresh
   // clock (a >30min stamp is an abandoned leg's, never a reason to bail).
   if (!state.blazeLegAt || Date.now() - state.blazeLegAt > 30 * 60000) state.blazeLegAt = Date.now();
+  // A dying pickaxe turns the dig/fight legs below bare-handed — the
+  // nether-gold helper re-crafts a stone (or iron) pick on a placed table
+  // before the last one breaks. Lazy import: the export is sibling-owned
+  // and lands independently, so a missing one just steps through.
+  try {
+    const { ensureNetherPick } = await import("./nether-gold.js");
+    if (typeof ensureNetherPick === "function") {
+      const pick = await ensureNetherPick(bot, mcData, state, log);
+      if (pick) return typeof pick === "object" ? pick : { ok: true, phase: "blaze", message: `nether pick ${pick}` };
+    }
+  } catch {
+    /* pick helper is best-effort */
+  }
   // A 9-minute exit used to leave the nether before 7 rods. SPLIT_5 is 35
   // minutes from entry, and the walk home runs only once both stocks are in.
   // A bow lets the bot shoot a blaze off its pillar instead of standing in
@@ -26200,18 +26213,93 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   if (intent === "fight" && !hasAny(bot, ["bow"]) && countItem(bot, "string") >= 3 && countItem(bot, "stick") >= 3) {
     await ensureEndKit(bot, mcData, log).catch(() => null);
   }
-  const blaze = Object.values(bot.entities).find((e) => mobName(e) === "blaze");
-  if (blaze) {
+  // Nearest blaze, not the first entity-table entry — the unreachable mark
+  // below tracks ONE target, and a moat blaze used to sit at index 0 while
+  // a campable one spawned behind it.
+  const meB = bot.entity.position;
+  const blaze = Object.values(bot.entities)
+    .filter((e) => mobName(e) === "blaze" && e?.position)
+    .sort(
+      (a, b) =>
+        Math.hypot(a.position.x - meB.x, a.position.y - meB.y, a.position.z - meB.z) -
+        Math.hypot(b.position.x - meB.x, b.position.y - meB.y, b.position.z - meB.z)
+    )[0];
+  // A blaze that keeps refusing fight ticks is unreachable (sealed wall,
+  // lava moat, a hover over void — run 25 sat 5min at 244,94,-161 while
+  // rods stayed 0). ~6 stuck ticks marks it for ~60s and this branch stops
+  // owning the step so the spawner/brick/sweep legs below keep relocating.
+  // A DIFFERENT nearest blaze (new id, or >8m off the marked spot) clears
+  // the mark early — fresh target, fresh fight.
+  const bad = state._blazeBad;
+  const sameBad =
+    bad &&
+    Date.now() < (bad.until || 0) &&
+    blaze &&
+    // still out of the reach it refused from — a marked blaze that drifted
+    // into melee range earns a fresh fight, not 60s of being ignored
+    Math.hypot(blaze.position.x - meB.x, blaze.position.y - meB.y, blaze.position.z - meB.z) > 8 &&
+    ((bad.id != null && blaze.id === bad.id) ||
+      Math.hypot(blaze.position.x - bad.x, blaze.position.y - bad.y, blaze.position.z - bad.z) < 8);
+  if (blaze && !sameBad) {
+    // a cached cage inside 24m farms better than this loop — its camp
+    // ring/shield/pillar logic owns the blazes it can actually reach
+    const cage = state._scSpawner;
+    const meF = bot.entity.position;
+    if (cage && Math.hypot(cage.x - meF.x, cage.y - meF.y, cage.z - meF.z) <= 24) {
+      const camp = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
+      if (camp) return camp;
+    }
     const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32 }, mcData);
     // a blaze outside the 32m combat reach leaves intent stuck on "fight"
     // while the attack refuses forever — close the gap instead, but only
     // on a verified leg: a blaze hovering over the moat stays a bow
     // problem, never a blind walk off the deck
-    if (!r.ok && blaze.position && blaze.position.distanceTo(bot.entity.position) > 8) {
-      await fortressApproach(bot, mcData, blaze.position, Date.now() + 30000).catch(() => null);
+    const pf = bot.entity.position;
+    if (!r.ok && blaze.position && Math.hypot(blaze.position.x - pf.x, blaze.position.y - pf.y, blaze.position.z - pf.z) > 8) {
+      let bowReady = false;
+      try {
+        bowReady = hasBow(bot) && hasArrows(bot);
+      } catch {
+        bowReady = false;
+      }
+      if (bowReady) {
+        // shoot it off the pillar — same cadence as boss-combat's shootAt
+        try {
+          bot.pathfinder?.setGoal?.(null);
+          await equipBestBow(bot);
+          await bot.lookAt(blaze.position.offset?.(0, 1.4, 0) || blaze.position, true);
+          bot.activateItem();
+          await sleep(1050);
+          bot.deactivateItem();
+          state.lastShotAt = Date.now();
+          state.shots = (state.shots || 0) + 1;
+        } catch {
+          try {
+            bot.deactivateItem();
+          } catch {
+            /* released */
+          }
+        }
+      } else {
+        await fortressApproach(bot, mcData, blaze.position, Date.now() + 30000).catch(() => null);
+      }
     }
     await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
-    return { ok: true, phase: "blaze", message: `fight blaze rods=${countItem(bot, "blaze_rod")}`, milestone: "BLAZE_FIGHT" };
+    // stuck = attack refused outright, or the tick bought no rod and no
+    // >=2m of travel since the last fight call. Six in a row → mark it.
+    const pfAfter = bot.entity.position;
+    const rodsNow = countItem(bot, "blaze_rod");
+    const last = state._blazeStuck;
+    const gained = !!last && rodsNow > (last.rods ?? 0);
+    const traveled = !last || Math.hypot(pfAfter.x - last.x, pfAfter.y - last.y, pfAfter.z - last.z) >= 2;
+    const n = r?.ok === false || (!gained && !traveled) ? (last?.n || 0) + 1 : 0;
+    state._blazeStuck = { n, x: pfAfter.x, y: pfAfter.y, z: pfAfter.z, rods: rodsNow };
+    if (n < 6) {
+      return { ok: true, phase: "blaze", message: `fight blaze rods=${rodsNow}`, milestone: "BLAZE_FIGHT" };
+    }
+    state._blazeBad = { id: blaze.id ?? null, x: blaze.position.x, y: blaze.position.y, z: blaze.position.z, until: Date.now() + 60000 };
+    log?.(`[blaze] fight stuck x${n} — blaze marked unreachable for 60s`);
+    // fall through instead of claiming — spawner/brick/sweep legs resume
   }
   // The spawner room is the farm. Camp it instead of wandering the bridge.
   const spawner = detSpawner;

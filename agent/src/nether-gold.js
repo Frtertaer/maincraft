@@ -184,7 +184,20 @@ function piglinNear(bot, pos) {
   return false;
 }
 
-async function equipPick(bot) {
+// Soft rock (netherrack, nether_gold_ore) digs fine on a stone-tier pick —
+// those get the weakest-adequate order so diamond/netherite swings stay
+// reserved for basalt and fortress blocks.
+const SOFT_DIG = /^(nether_gold_ore|netherrack)$/;
+const PICK_TIER = {
+  wooden_pickaxe: 0,
+  golden_pickaxe: 1,
+  stone_pickaxe: 2,
+  iron_pickaxe: 3,
+  diamond_pickaxe: 4,
+  netherite_pickaxe: 5,
+};
+
+async function equipPick(bot, target) {
   const items = (() => {
     try {
       return bot.inventory?.items?.() || [];
@@ -192,9 +205,17 @@ async function equipPick(bot) {
       return [];
     }
   })();
-  const pick = items.find((i) => i?.name === "diamond_pickaxe")
-    || items.find((i) => i?.name === "iron_pickaxe")
-    || items.find((i) => typeof i?.name === "string" && i.name.endsWith("_pickaxe"));
+  const picks = items.filter((i) => typeof i?.name === "string" && i.name.endsWith("_pickaxe"));
+  let pick;
+  if (SOFT_DIG.test(String(target || ""))) {
+    pick = picks
+      .slice()
+      .sort((a, b) => (PICK_TIER[a.name] ?? 3) - (PICK_TIER[b.name] ?? 3))[0];
+  } else {
+    pick = items.find((i) => i?.name === "diamond_pickaxe")
+      || items.find((i) => i?.name === "iron_pickaxe")
+      || picks[0];
+  }
   if (!pick || bot.heldItem?.name === pick.name) return;
   try {
     await closeUi(bot);
@@ -271,7 +292,7 @@ async function mineOre(bot, mcData) {
     .map((p) => ({ p, d: dist(me, p) }))
     .sort((a, b) => a.d - b.d);
   if (!safe.length) return blaze(false, "nether gold ore guarded", false);
-  await equipPick(bot);
+  await equipPick(bot, "nether_gold_ore");
   const tried = new Set();
   let dug = 0;
   for (const { p } of safe) {
@@ -320,6 +341,233 @@ async function mineOre(bot, mcData) {
   return blaze(false, "nether gold ore guarded", false);
 }
 
+// ── everlasting pick + table return ──────────────────────────────────
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function invItems(bot) {
+  try {
+    return bot.inventory?.items?.() || [];
+  } catch {
+    return [];
+  }
+}
+
+function countWhere(bot, pred) {
+  let n = 0;
+  for (const i of invItems(bot)) {
+    if (i && pred(i)) n += Number(i.count) || 1;
+  }
+  return n;
+}
+
+// Wood that still crafts to planks (nether stems and hyphae included);
+// stripped_* is build stock only — it never makes planks.
+const CRAFTABLE_WOOD = (i) =>
+  /(_log|_stem|_wood|_hyphae)$|^bamboo$|^bamboo_block$/.test(String(i?.name || "")) &&
+  !String(i?.name || "").startsWith("stripped_");
+const PLANKS = (i) => /_planks$/.test(String(i?.name || ""));
+
+function plankNameFor(srcName) {
+  const n = String(srcName || "");
+  if (n.includes("crimson")) return "crimson_planks";
+  if (n.includes("warped")) return "warped_planks";
+  if (n.includes("spruce")) return "spruce_planks";
+  if (n.includes("birch")) return "birch_planks";
+  if (n.includes("jungle")) return "jungle_planks";
+  if (n.includes("acacia")) return "acacia_planks";
+  if (n.includes("dark_oak")) return "dark_oak_planks";
+  if (n.includes("mangrove")) return "mangrove_planks";
+  if (n.includes("cherry")) return "cherry_planks";
+  if (n.includes("pale_oak")) return "pale_oak_planks";
+  if (n.includes("bamboo")) return "bamboo_planks";
+  return "oak_planks";
+}
+
+// vanilla caps for when a pick's maxDurability is not exposed
+const PICK_MAX = {
+  golden_pickaxe: 32,
+  wooden_pickaxe: 59,
+  stone_pickaxe: 131,
+  iron_pickaxe: 250,
+  diamond_pickaxe: 1561,
+  netherite_pickaxe: 2031,
+};
+
+// Remaining uses = maxDurability - durabilityUsed when exposed (a bare
+// `durability` field also reads as remaining); presence alone = fresh.
+function pickRemaining(it) {
+  const max = Number(it?.maxDurability) || PICK_MAX[String(it?.name || "")] || 131;
+  if (it?.durabilityUsed != null) return Math.max(0, max - Number(it.durabilityUsed));
+  if (it?.durability != null) return Number(it.durability);
+  return max;
+}
+
+function scanPicks(bot) {
+  const seen = new Set();
+  const picks = [];
+  const add = (it) => {
+    if (!it || !/_pickaxe$/.test(String(it.name || ""))) return;
+    const id = it.slot != null ? `s${it.slot}` : it;
+    if (seen.has(id)) return;
+    seen.add(id);
+    picks.push({ item: it, name: it.name, remaining: pickRemaining(it) });
+  };
+  for (const it of invItems(bot)) add(it);
+  add(bot.heldItem);
+  return picks;
+}
+
+// the dug table's drop slides off the cell on a slope — chase the live
+// item entity nearest the old cell (progression.pullTable's hard-won fix)
+function tableDropNear(bot, mcData, cx, cy, cz) {
+  let best = null;
+  let bd = 8;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.name !== "item") continue;
+    let named = droppedName(e) === "crafting_table";
+    if (!named && mcData) {
+      const metas = Array.isArray(e.metadata) ? e.metadata : Object.values(e.metadata || {});
+      for (const m of metas) {
+        const id = m?.itemId ?? m?.item_id;
+        if (id == null) continue;
+        if ((mcData.itemsById?.[id]?.name || mcData.items?.[id]?.name) === "crafting_table") {
+          named = true;
+          break;
+        }
+      }
+    }
+    if (!named) continue;
+    const d = dist(e.position, { x: cx, y: cy, z: cz });
+    if (d < bd) {
+      bd = d;
+      best = e;
+    }
+  }
+  return best;
+}
+
+// One log/stem (or 4 loose planks) rebuilds a lost table in the 2x2 grid
+// so later crafts keep working.
+async function recraftTable(bot, mcData) {
+  const planks = () => countWhere(bot, PLANKS);
+  const logIt = invItems(bot).find((i) => CRAFTABLE_WOOD(i)) || null;
+  if (planks() < 4) {
+    if (!logIt) return;
+    await executeAction(bot, { type: "craft", item: plankNameFor(logIt.name), count: 4 }, mcData).catch(() => null);
+    if (planks() < 4) return;
+  }
+  await executeAction(bot, { type: "craft", item: "crafting_table", count: 1 }, mcData).catch(() => null);
+}
+
+// A nether craft leaves its station standing in the world — dig the
+// crafting_table back up and walk onto the drop until the bag has it.
+// When the drop escapes and wood is aboard, recraft the table outright.
+async function recoverTable(bot, mcData) {
+  try {
+    if (countNamed(bot, "crafting_table") >= 1) return;
+    const t = bot.findBlock?.({
+      matching: (b) => b && b.name === "crafting_table",
+      maxDistance: 8,
+    });
+    if (t?.position) {
+      const cx = t.position.x + 0.5;
+      const cy = t.position.y + 0.5;
+      const cz = t.position.z + 0.5;
+      await executeAction(
+        bot,
+        { type: "dig", x: t.position.x, y: t.position.y, z: t.position.z, timeoutMs: 8000 },
+        mcData
+      ).catch(() => null);
+      const dl = Date.now();
+      while (countNamed(bot, "crafting_table") < 1 && Date.now() - dl < 3000) {
+        const drop = tableDropNear(bot, mcData, cx, cy, cz);
+        const at = drop?.position || { x: cx, y: cy, z: cz };
+        await executeAction(
+          bot,
+          {
+            type: "goto",
+            x: Math.floor(at.x) + 0.5,
+            y: Math.floor(at.y),
+            z: Math.floor(at.z) + 0.5,
+            range: 1,
+            timeoutMs: 1200,
+          },
+          mcData
+        ).catch(() => null);
+        await sleep(200);
+      }
+    }
+    if (countNamed(bot, "crafting_table") < 1) await recraftTable(bot, mcData);
+  } catch {
+    /* keep it for the next craft */
+  }
+}
+
+// Cut `want` sticks from carried wood: log/stem -> planks -> sticks. Only
+// runs when at least one wood source is aboard — no wood, no handles.
+async function ensureNetherSticks(bot, mcData, want = 4) {
+  const planks = () => countWhere(bot, PLANKS);
+  if (countNamed(bot, "stick") >= want) return;
+  if (planks() < Math.ceil(want / 2)) {
+    const logIt = invItems(bot).find((i) => CRAFTABLE_WOOD(i)) || null;
+    if (logIt) {
+      const logs = countWhere(bot, CRAFTABLE_WOOD);
+      const sets = Math.min(logs, Math.max(1, Math.ceil((Math.ceil(want / 2) - planks()) / 4)));
+      await executeAction(bot, { type: "craft", item: plankNameFor(logIt.name), count: sets * 4 }, mcData).catch(() => null);
+    }
+  }
+  if (planks() >= 2 && countNamed(bot, "stick") < want) {
+    await executeAction(bot, { type: "craft", item: "stick", count: Math.max(4, want) }, mcData).catch(() => null);
+  }
+}
+
+// ~6 pick-head blocks (blackstone + the cobble family) inside arm's
+// reach — blackstone pockets sit inside the netherrack these steps
+// already dig, so the dying pick mines its own replacement heads.
+const FIRM_BLOCK = /^(blackstone|cobblestone|cobbled_deepslate)$/;
+
+async function mineFirmStone(bot, mcData, n = 6) {
+  const me = bot.entity?.position;
+  if (!me) return 0;
+  const feet = typeof me.floored === "function"
+    ? me.floored()
+    : new Vec3(Math.floor(me.x), Math.floor(me.y), Math.floor(me.z));
+  const spots = [];
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      for (let dy = -1; dy <= 4; dy++) {
+        if (dx * dx + dy * dy + dz * dz > 4.2 * 4.2) continue;
+        const b = bot.blockAt?.(feet.offset(dx, dy, dz));
+        if (b && FIRM_BLOCK.test(b.name || "")) spots.push(b.position || feet.offset(dx, dy, dz));
+      }
+    }
+  }
+  if (!spots.length) return 0;
+  spots.sort((a, b) => dist(me, a) - dist(me, b));
+  await equipPick(bot, "netherrack");
+  let dug = 0;
+  const t0 = Date.now();
+  for (const p of spots) {
+    if (dug >= n || Date.now() - t0 > 9000) break;
+    const b = bot.blockAt?.(p);
+    if (!b || !FIRM_BLOCK.test(b.name || "")) continue;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    const d = await executeAction(
+      bot,
+      { type: "dig", x, y, z, timeoutMs: Math.min(6000, Math.max(1500, 9500 - (Date.now() - t0))) },
+      mcData
+    ).catch(() => null);
+    const after = bot.blockAt?.(new Vec3(x, y, z));
+    if (d?.ok !== false && after && !FIRM_BLOCK.test(after.name || "")) dug += 1;
+  }
+  return dug;
+}
+
 export async function ensureNetherGoldArmor(bot, mcData, log) {
   const snap = goldSnapshot(bot);
   // Already pacified — fortress travel can start. No barter stockpile here.
@@ -348,12 +596,17 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
     const count = Math.min(4, Math.floor(countNamed(bot, "gold_nugget") / 9));
     if (count < 1) return { ok: false, done: true, message: "nuggets to ingots" };
     const crafted = await craftPiece(bot, mcData, "gold_ingot", count);
+    // the station rides in the bag — dig the placed table back up
+    await recoverTable(bot, mcData);
     if (!crafted?.ok) return { ok: false, done: true, message: "nuggets to ingots" };
     return blaze(true, "nuggets to ingots", false);
   }
 
   if (plan === "craft_boots") {
     const crafted = await craftPiece(bot, mcData, "golden_boots", 1);
+    // run 25's bug: the table stayed in the world after the boots craft
+    // and every later 3x3 craft starved — take it back
+    await recoverTable(bot, mcData);
     if (crafted?.ok) {
       try {
         await equipNamed(bot, "golden_boots", "feet");
@@ -369,6 +622,7 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
   if (plan === "craft_helmet") {
     if (!((snap.boots > 0 || snap.wearing) && snap.ingots >= 5)) return { ok: false, done: true, message: "golden_helmet" };
     const crafted = await craftPiece(bot, mcData, "golden_helmet", 1);
+    await recoverTable(bot, mcData);
     try {
       if (findItem(bot, "golden_helmet")) await equipNamed(bot, "golden_helmet", "head");
       if (!wearingGold(bot) && findItem(bot, "golden_boots")) await equipNamed(bot, "golden_boots", "feet");
@@ -416,4 +670,66 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
     bot._goldDry = 0;
   }
   return mined;
+}
+
+// Everlasting pick: a pickless bag (or the last pick under ~25 uses)
+// rebuilds on a placed crafting_table — 2x stone_pickaxe from
+// cobbled_deepslate|blackstone|cobblestone + auto-cut sticks, or 1x
+// iron_pickaxe when >=3 ingots ride the bag. While the last pick still
+// has <40 uses and firm mats run under 3, it first mines ~6 firm cells
+// so the craft has heads before the pick snaps. Returns a blaze-style
+// step result while it does work, null/false when nothing is needed.
+export async function ensureNetherPick(bot, mcData, state, log) {
+  try {
+    const firm = () =>
+      countNamed(bot, "cobbled_deepslate") + countNamed(bot, "blackstone") + countNamed(bot, "cobblestone");
+    let picks = scanPicks(bot);
+    let dug = 0;
+
+    // pre-mine: a live pick under 40 uses digs its own replacement heads
+    // before it dies — ~6 blackstone/cobble cells while it still swings
+    const live = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
+    if (picks.length >= 1 && live < 40 && firm() < 3) {
+      dug = await mineFirmStone(bot, mcData, 6);
+      picks = scanPicks(bot);
+    }
+
+    const lastDying = picks.length === 1 && picks[0].remaining < 25;
+    if (picks.length > 0 && !lastDying) return dug > 0 ? blaze(true, "nether pick", false) : null;
+
+    // head material: 3 iron ingots beat cobble — else the firm stack
+    const iron = countNamed(bot, "iron_ingot") >= 3;
+    if (!iron && firm() < 3) return dug > 0 ? blaze(true, "nether pick", false) : null;
+
+    // handles: 4 sticks for the stone pair, 2 for the iron pick — cut
+    // them from any carried log/plank
+    const wantSticks = iron ? 2 : 4;
+    if (countNamed(bot, "stick") < wantSticks) {
+      const wood = countWhere(bot, (i) => CRAFTABLE_WOOD(i) || PLANKS(i));
+      if (wood >= 1) await ensureNetherSticks(bot, mcData, wantSticks);
+    }
+    if (countNamed(bot, "stick") < 2) return dug > 0 ? blaze(true, "nether pick", false) : null;
+
+    // the pick craft is 3x3 — when no table stands near and none rides
+    // the bag, rebuild one from carried wood so the craft can run
+    if (
+      !findItem(bot, "crafting_table") &&
+      !bot.findBlock?.({ matching: (b) => b && b.name === "crafting_table", maxDistance: 6 })
+    ) {
+      await recraftTable(bot, mcData);
+    }
+
+    const crafted = iron
+      ? await craftPiece(bot, mcData, "iron_pickaxe", 1)
+      : await craftPiece(bot, mcData, "stone_pickaxe", Math.min(2, Math.max(1, Math.floor(firm() / 3))));
+    // the station is ours — back in the bag whether the craft landed or not
+    await recoverTable(bot, mcData);
+    if (crafted?.ok || dug > 0) {
+      if (typeof log === "function") log(`[nether-gold] nether pick ${crafted?.ok ? "recrafted" : "recraft failed"}`);
+      return blaze(true, "nether pick", false);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

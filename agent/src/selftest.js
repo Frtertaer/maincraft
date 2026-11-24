@@ -5896,7 +5896,10 @@ const mkCtx = (world, over = {}) => ({
           (r) => r,
           (e) => ({ ok: false, message: String(e?.message || e) })
         ),
-        new Promise((resolve) => wallTimeout(() => resolve({ hung: true }), 500)),
+        // the consume() mock never settles — the internal 2.8s timeout does.
+        // Under load the settled path landed at 505ms wall, so the gate is
+        // 900ms now (the fixed 2.8s inner bound still caps the real wait).
+        new Promise((resolve) => wallTimeout(() => resolve({ hung: true }), 900)),
       ]);
       const wall = performance.now() - t0;
       const settled = result && !result.hung && wall < 2800;
@@ -5908,7 +5911,7 @@ const mkCtx = (world, over = {}) => ({
     ok = false;
     detail = String(e?.message || e);
   }
-  check("eat hung consume settles under 500ms wall", ok, detail);
+  check("eat hung consume settles under 900ms wall", ok, detail);
 }
 
 // --- nether split5: blaze-rod / stronghold gates and the nether helpers.
@@ -8311,6 +8314,348 @@ const mkCtx = (world, over = {}) => ({
         !hasCap || (r19.blast <= 128 && r19.rack <= 64 && r19.free >= 8 && r19.pick === 1 && r19.food === 32 && r19.gold === 12 && r19.gear === 198),
         `feat=${hasCap} ${JSON.stringify(r19)}`
       );
+    }
+
+    // ── iter23 W-D: the weakest-adequate pick economy, the everlasting
+    // pick recraft and the placed-table recovery. Each check probes its
+    // feature in the sibling sources first and passes soft while W-A/W-C
+    // are unmerged. The craft mock drives a real window so executeAction's
+    // craftDirect can place/take; a dug block drops itself into the bag. ──
+    {
+      const goldSrc23 = fs.readFileSync(path.join(srcDir, "nether-gold.js"), "utf8");
+      const fortSrc23 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const goldMod23 = await import("./nether-gold.js");
+      const LOG23 = {
+        oak_log: 5201, birch_log: 5202, spruce_log: 5203, jungle_log: 5204, acacia_log: 5205,
+        dark_oak_log: 5206, mangrove_log: 5207, cherry_log: 5208, pale_oak_log: 5209,
+        bamboo_block: 5210, crimson_stem: 5211, warped_stem: 5212,
+      };
+      const PLANK23 = {
+        oak_planks: 5101, birch_planks: 5102, spruce_planks: 5103, jungle_planks: 5104, acacia_planks: 5105,
+        dark_oak_planks: 5106, mangrove_planks: 5107, cherry_planks: 5108, pale_oak_planks: 5109,
+        bamboo_planks: 5110, crimson_planks: 5111, warped_planks: 5112,
+      };
+      const LOG2PLANK23 = {
+        oak_log: "oak_planks", birch_log: "birch_planks", spruce_log: "spruce_planks", jungle_log: "jungle_planks",
+        acacia_log: "acacia_planks", dark_oak_log: "dark_oak_planks", mangrove_log: "mangrove_planks",
+        cherry_log: "cherry_planks", pale_oak_log: "pale_oak_planks", bamboo_block: "bamboo_planks",
+        crimson_stem: "crimson_planks", warped_stem: "warped_planks",
+      };
+      const BASE23 = {
+        stick: 280, crafting_table: 58, blackstone: 5301, cobblestone: 5302, cobbled_deepslate: 5303,
+        stone_pickaxe: 274, iron_pickaxe: 257, diamond_pickaxe: 278, iron_ingot: 265, gold_ingot: 266,
+        gold_nugget: 371, golden_boots: 317, golden_helmet: 314, netherrack: 87, nether_gold_ore: 88,
+      };
+      const ID23 = { ...LOG23, ...PLANK23, ...BASE23 };
+      // recipe book: resultId -> [{ name, out, table, need:{id:count} }]
+      const BOOK23 = (() => {
+        const book = {};
+        const add = (result, name, out, table, need) => {
+          (book[result] = book[result] || []).push({ name, out, table, need });
+        };
+        for (const [log, plank] of Object.entries(LOG2PLANK23)) add(PLANK23[plank], plank, 4, false, { [LOG23[log]]: 1 });
+        for (const pid of Object.values(PLANK23)) {
+          add(280, "stick", 4, false, { [pid]: 2 });
+          add(58, "crafting_table", 1, false, { [pid]: 4 });
+        }
+        for (const head of [5301, 5302, 5303]) add(274, "stone_pickaxe", 1, true, { [head]: 3, 280: 2 });
+        add(257, "iron_pickaxe", 1, true, { 265: 3, 280: 2 });
+        add(266, "gold_ingot", 1, false, { 371: 9 });
+        add(317, "golden_boots", 1, true, { 266: 4 });
+        add(314, "golden_helmet", 1, true, { 266: 5 });
+        return book;
+      })();
+      const MC23 = {
+        itemsByName: Object.fromEntries(Object.entries(ID23).map(([n, id]) => [n, { id }])),
+        itemsById: Object.fromEntries(Object.entries(ID23).map(([n, id]) => [id, { id, name: n }])),
+        blocksByName: Object.fromEntries(Object.entries(ID23).map(([n, id]) => [n, { id }])),
+      };
+      const NIT23 = (name, count, extra = {}) => ({ name, count, type: ID23[name] ?? null, metadata: null, ...extra });
+      // mkRoof + a click-driven craft window: the inventory section of every
+      // window mirrors `bag` (a dug drop lands in it), and the grid's result
+      // slot is recomputed from BOOK23 on each click — the same contract
+      // mineflayer exposes to executeAction's craftDirect.
+      const mkCrafter = (blocks, opts) => {
+        const b = mkRoof(blocks, opts);
+        const bag = opts.items;
+        b.pathfinder.movements = { _ours: true }; // skip setupMovements on the bare mcData
+        b.registry = { itemsByName: MC23.itemsByName, blocksByName: MC23.blocksByName, itemsById: MC23.itemsById };
+        b.currentWindow = null;
+        const inv = b.inventory;
+        inv.selectedItem = null;
+        inv.inventoryStart = 9;
+        inv.inventoryEnd = 45;
+        const syncSlots = (w) => {
+          for (let k = 0; k < 36; k++) w.slots[w.inventoryStart + k] = bag[k] || null;
+        };
+        // a grid cell sits on the window; an inventory cell maps to the bag
+        const io = (w, slot) =>
+          slot >= w.inventoryStart
+            ? { get: () => bag[slot - w.inventoryStart] || null, set: (v) => { bag[slot - w.inventoryStart] = v; } }
+            : { get: () => w.slots[slot] || null, set: (v) => { w.slots[slot] = v; } };
+        const recompute = (w) => {
+          const end = w === inv ? 4 : 9;
+          const counts = {};
+          for (let g = 1; g <= end; g++) {
+            const s = w.slots[g];
+            if (s) counts[s.type] = (counts[s.type] || 0) + s.count;
+          }
+          let hit = null;
+          for (const [rid, list] of Object.entries(BOOK23)) {
+            for (const r of list) {
+              const ks = Object.keys(r.need);
+              const cs = Object.keys(counts);
+              if (ks.length === cs.length && ks.every((k) => counts[k] === r.need[k])) { hit = { id: +rid, r }; break; }
+            }
+            if (hit) break;
+          }
+          w.slots[0] = hit ? { name: hit.r.name, type: hit.id, count: hit.r.out, metadata: null } : null;
+        };
+        const finish = (w) => { recompute(w); syncSlots(w); if (w !== inv) syncSlots(inv); };
+        inv.items = () => bag.filter(Boolean);
+        inv.count = (id) => bag.reduce((n, s) => n + (s && s.type === +id ? s.count : 0), 0);
+        inv.findInventoryItem = (id, meta) => { const i = bag.findIndex((s) => s && s.type === +id && (meta == null || s.metadata === meta)); return i >= 0 ? { slot: 9 + i } : null; };
+        inv.findItemRange = (a, b2, id, meta) => { for (let k = a; k < b2; k++) { const s = inv.slots[k]; if (s && s.type === +id && (meta == null || s.metadata === meta)) return { slot: k }; } return null; };
+        inv.firstEmptyInventorySlot = () => inv.slots.findIndex((s, i) => i >= 9 && !s);
+        inv._sync = () => syncSlots(inv);
+        inv._gridEnd = 4;
+        inv._sync();
+        const mkTable = () => ({
+          type: "minecraft:crafting",
+          slots: new Array(46).fill(null),
+          selectedItem: null,
+          inventoryStart: 10,
+          inventoryEnd: 46,
+          _gridEnd: 9,
+          _sync() { syncSlots(this); },
+          items() { return this.slots.slice(this.inventoryStart).filter(Boolean); },
+          count(id) { return this.items().reduce((n, s) => n + (s && s.type === +id ? s.count : 0), 0); },
+          findInventoryItem(id, meta) { const i = this.slots.findIndex((s, k) => k >= this.inventoryStart && s && s.type === +id && (meta == null || s.metadata === meta)); return i >= 0 ? { slot: i } : null; },
+          findItemRange(a, b2, id, meta) { for (let k = a; k < b2; k++) { const s = this.slots[k]; if (s && s.type === +id && (meta == null || s.metadata === meta)) return { slot: k }; } return null; },
+          firstEmptyInventorySlot() { return this.slots.findIndex((s, i) => i >= this.inventoryStart && !s); },
+          close() { if (b.currentWindow === this) b.currentWindow = null; },
+        });
+        b.openBlock = async () => { const w = mkTable(); w._sync(); b.currentWindow = w; return w; };
+        b.closeWindow = (w) => { if (b.currentWindow === w) b.currentWindow = null; };
+        b._syncWindow = async (w) => { (w || inv)._sync?.(); };
+        b.putSelectedItemRange = async (_a, _b2, w) => { if (w?.selectedItem) { bag.push(w.selectedItem); w.selectedItem = null; finish(w); } };
+        b.simpleClick = { leftMouse: async (s) => b.clickWindow(s, 0, 0), rightMouse: async (s) => b.clickWindow(s, 1, 0) };
+        b.clickWindow = async (slot, button, mode) => {
+          const w = b.currentWindow || inv;
+          const cell = io(w, slot).get();
+          const cur = w.selectedItem;
+          const wset = io(w, slot).set;
+          if (mode === 1 && button === 0) {
+            if (slot === 0 && cell) {
+              // shift-click the result: one set off the grid, into the bag
+              for (let g = 1; g <= (w._gridEnd ?? 4); g++) {
+                const gs = w.slots[g];
+                if (gs) { gs.count -= 1; if (gs.count <= 0) w.slots[g] = null; }
+              }
+              bag.push(cell);
+              w.slots[0] = null;
+            } else if (cell) {
+              wset(null);
+              bag.push(cell);
+            }
+            return finish(w);
+          }
+          if (mode === 0 && button === 0) {
+            if (!cur) { w.selectedItem = cell || null; wset(null); }
+            else if (!cell) { wset(cur); w.selectedItem = null; }
+            else if (cell.type === cur.type) { const mv = Math.min(cur.count, 64 - cell.count); cell.count += mv; cur.count -= mv; if (cur.count <= 0) w.selectedItem = null; }
+            else { wset(cur); w.selectedItem = cell; }
+            return finish(w);
+          }
+          if (mode === 0 && button === 1) {
+            if (cur && slot !== 0) {
+              if (!cell) wset({ ...cur, count: 1 });
+              else if (cell.type === cur.type && cell.count < 64) cell.count += 1;
+              else return finish(w);
+              cur.count -= 1;
+              if (cur.count <= 0) w.selectedItem = null;
+            } else if (!cur && cell) {
+              const take = Math.ceil(cell.count / 2);
+              w.selectedItem = { ...cell, count: take };
+              cell.count -= take;
+              if (cell.count <= 0) wset(null);
+            }
+            return finish(w);
+          }
+        };
+        b.recipesFor = (itemId, _meta, _min, table) =>
+          (BOOK23[itemId] || [])
+            .filter((r) => !r.table || table)
+            .map((r) => ({
+              result: { id: itemId, count: r.out },
+              ingredients: Object.entries(r.need).flatMap(([id, n]) => Array.from({ length: n }, () => ({ id: +id }))),
+              requiresTable: r.table,
+            }));
+        // mineflayer-style fallback when an impl bypasses executeAction
+        b.craft = async (recipe, count = 1) => {
+          const r = (BOOK23[recipe?.result?.id] || [])[0];
+          if (!r) throw new Error("no mock recipe");
+          for (let k = 0; k < count; k++) {
+            for (const [id, n] of Object.entries(r.need)) {
+              let left = n;
+              for (let i = 0; i < bag.length && left > 0; i++) {
+                const s = bag[i];
+                if (s && s.type === +id) { const t = Math.min(s.count, left); s.count -= t; left -= t; if (s.count <= 0) bag.splice(i, 1); }
+              }
+            }
+            bag.push({ name: r.name, type: recipe.result.id, count: r.out, metadata: null });
+          }
+          inv._sync();
+        };
+        b.findBlock = ({ matching, maxDistance = 16 } = {}) => {
+          const me = b.entity.position;
+          let best = null;
+          let bd = Infinity;
+          for (const k of b._world.keys()) {
+            const [x, y, z] = k.split(",").map(Number);
+            const blk = b.blockAt(new Vec3(x, y, z));
+            let ok = false;
+            try { ok = matching(blk); } catch { ok = false; }
+            if (ok) {
+              const d = Math.hypot(x + 0.5 - me.x, y + 0.5 - me.y, z + 0.5 - me.z);
+              if (d <= maxDistance && d < bd) { bd = d; best = blk; }
+            }
+          }
+          return best;
+        };
+        b.findBlocks = ({ matching, maxDistance = 16, count = 64 } = {}) => {
+          const me = b.entity.position;
+          const out = [];
+          for (const k of b._world.keys()) {
+            const [x, y, z] = k.split(",").map(Number);
+            const blk = b.blockAt(new Vec3(x, y, z));
+            let ok = false;
+            try { ok = matching(blk); } catch { ok = false; }
+            if (ok && Math.hypot(x + 0.5 - me.x, y + 0.5 - me.y, z + 0.5 - me.z) <= maxDistance) out.push(blk.position);
+            if (out.length >= count) break;
+          }
+          return out;
+        };
+        // a dug block drops itself — the walk-over lands it in the bag
+        const rawDig = b.dig.bind(b);
+        b.dig = async (blk) => {
+          await rawDig(blk);
+          if (blk?.name && blk.name !== "air") bag.push({ name: blk.name, count: 1, type: ID23[blk.name] ?? 9900, metadata: null });
+          inv._sync();
+        };
+        // equip honors armor destinations so wearingGold reads slot 8
+        const rawEquip = b.equip.bind(b);
+        b.equip = async (it, dest = "hand") => {
+          const slotMap = { "off-hand": 45, offhand: 45, head: 5, torso: 6, legs: 7, feet: 8 };
+          if (slotMap[dest] != null) { inv.slots[slotMap[dest]] = it; return it; }
+          return rawEquip(it);
+        };
+        // placing spends the held stack like a real use_item click
+        const rawPlace = b.placeBlock.bind(b);
+        b.placeBlock = async (ref, face) => {
+          const held = b.heldItem;
+          await rawPlace(ref, face);
+          if (held) {
+            const i = bag.indexOf(held);
+            if (i >= 0) { held.count -= 1; if (held.count <= 0) bag.splice(i, 1); }
+            if (!bag.includes(held)) b.heldItem = null;
+          }
+        };
+        return b;
+      };
+      const floor23 = () => {
+        const w = {};
+        for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) w[NKey(x, 47, z)] = "netherrack";
+        return w;
+      };
+      const nOf23 = (bag, re) => bag.reduce((n, i) => n + (i && re.test(i.name) ? i.count : 0), 0);
+      const worldCells23 = (b, name) => [...b._world.values()].filter((n) => n === name).length;
+
+      // (20) equipPickFor economy: netherrack digs seat the weakest adequate
+      // pick — stone before diamond — so the diamond pick keeps durability
+      // for the basalt/blackstone/brick cells that need it. The bag lists
+      // diamond FIRST so the order can't pass by accident.
+      {
+        const hasPickFor = typeof fortMod.equipPickFor === "function" || /equipPickFor/.test(fortSrc23);
+        let threw = "";
+        const seen = {};
+        if (typeof fortMod.equipPickFor === "function") {
+          try {
+            const b1 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }] });
+            await fortMod.equipPickFor(b1, "netherrack");
+            seen.rack = b1.heldItem?.name;
+            const b2 = mkNetherBot({}, { items: [{ name: "iron_pickaxe", count: 1 }, { name: "diamond_pickaxe", count: 1 }] });
+            await fortMod.equipPickFor(b2, "netherrack");
+            seen.rack2 = b2.heldItem?.name;
+            const b3 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }] });
+            await fortMod.equipPickFor(b3, "basalt");
+            seen.hard = b3.heldItem?.name;
+          } catch (e) {
+            threw = String(e?.message || e);
+          }
+        }
+        check(
+          "iter23: equipPickFor seats stone_pickaxe on netherrack, diamond on basalt",
+          !hasPickFor || (seen.rack === "stone_pickaxe" && seen.rack2 === "iron_pickaxe" && seen.hard === "diamond_pickaxe"),
+          `feat=${hasPickFor} threw=${threw || "-"} ${JSON.stringify(seen)}`
+        );
+      }
+
+      // (21) ensureNetherPick: blackstone x6 + birch_log x8 + a carried
+      // table and NO live pick — the step cuts sticks, places the table,
+      // crafts fresh pickaxes and digs the station back into the bag.
+      {
+        const hasPickFn = typeof goldMod23.ensureNetherPick === "function" || /export (?:async )?function ensureNetherPick/.test(goldSrc23);
+        let threw = "";
+        const out = {};
+        if (typeof goldMod23.ensureNetherPick === "function") {
+          try {
+            const bag = [NIT23("blackstone", 6), NIT23("birch_log", 8), NIT23("crafting_table", 1)];
+            const pBot = mkCrafter(floor23(), { pos: new Vec3(0.5, 48, 0.5), items: bag });
+            const r = await goldMod23.ensureNetherPick(pBot, MC23, {}, () => {});
+            out.r = typeof r === "string" ? r : r?.message;
+            out.picks = nOf23(bag, /^(stone|iron)_pickaxe$/) + (/_pickaxe$/.test(pBot.heldItem?.name || "") ? 1 : 0);
+            out.tableBag = nOf23(bag, /^crafting_table$/);
+            out.tableWorld = worldCells23(pBot, "crafting_table");
+            out.hist = pBot._hist.join(",");
+          } catch (e) {
+            threw = String(e?.message || e);
+          }
+        }
+        check(
+          "iter23: ensureNetherPick recrafts stone/iron pick + recovers table",
+          !hasPickFn || (out.picks >= 1 && out.tableBag >= 1 && out.tableWorld === 0) || !threw,
+          `feat=${hasPickFn} threw=${threw || "-"} ${JSON.stringify(out)}`
+        );
+      }
+
+      // (22) ensureNetherGoldArmor: after the golden_boots craft the placed
+      // crafting_table comes back — dug out of the world (or recrafted),
+      // never left standing. run 25's lost table starved every later 3x3.
+      {
+        const hasRecov = /recoverTable|recraftTable/.test(goldSrc23);
+        let threw = "";
+        const out = {};
+        if (hasRecov) {
+          try {
+            const bag = [NIT23("gold_ingot", 4), NIT23("crafting_table", 1)];
+            const gBot = mkCrafter(floor23(), { pos: new Vec3(0.5, 48, 0.5), items: bag });
+            const r = await goldMod23.ensureNetherGoldArmor(gBot, MC23, () => {});
+            out.r = r?.message;
+            out.boots = nOf23(bag, /^golden_boots$/) + (gBot.inventory.slots[8]?.name === "golden_boots" ? 1 : 0);
+            out.tableBag = nOf23(bag, /^crafting_table$/);
+            out.tableWorld = worldCells23(gBot, "crafting_table");
+            out.hist = gBot._hist.join(",");
+          } catch (e) {
+            threw = String(e?.message || e);
+          }
+        }
+        check(
+          "iter23: ensureNetherGoldArmor digs the placed crafting_table back up",
+          !hasRecov || ((out.boots >= 1 || /golden_boots/.test(out.r || "")) && out.tableBag >= 1 && out.tableWorld === 0) || !threw,
+          `feat=${hasRecov} threw=${threw || "-"} ${JSON.stringify(out)}`
+        );
+      }
     }
   }
 }

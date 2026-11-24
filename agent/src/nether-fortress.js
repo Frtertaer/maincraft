@@ -351,9 +351,21 @@ function entName(e) {
     .replace(/^minecraft:/, "");
 }
 
-async function equipPick(bot) {
+// Weakest adequate pick first: netherrack breaks under stone, so digging
+// it spends a cheap pick — diamond durability stays saved for the
+// basalt/blackstone/nether_bricks/obsidian cells that actually need it.
+const NETHERRACK_PICKS = ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"];
+
+async function equipPickFor(bot, name) {
   const items = invItems(bot);
-  const pick = items.find((i) => i?.name === "diamond_pickaxe") || items.find((i) => /_pickaxe$/.test(i?.name || ""));
+  let pick = null;
+  if (name === "netherrack") {
+    for (const want of NETHERRACK_PICKS) {
+      pick = items.find((i) => i?.name === want);
+      if (pick) break;
+    }
+  }
+  pick = pick || items.find((i) => i?.name === "diamond_pickaxe") || items.find((i) => /_pickaxe$/.test(i?.name || ""));
   if (!pick || typeof bot.equip !== "function") return false;
   try {
     await bot.equip(pick, "hand");
@@ -361,6 +373,10 @@ async function equipPick(bot) {
   } catch {
     return false;
   }
+}
+
+async function equipPick(bot) {
+  return equipPickFor(bot);
 }
 
 function findPositions(bot, pred, maxDistance, count) {
@@ -911,7 +927,7 @@ async function digSolid(bot, mcData, x, y, z, deadline) {
   if (isAir(block)) return true;
   if (!diggable(block)) return false;
   if (Date.now() > deadline - 1200) return false;
-  await equipPick(bot);
+  await equipPickFor(bot, block?.name);
   const left = Math.max(1500, Math.min(5000, deadline - Date.now()));
   const r = await executeAction(
     bot,
@@ -4200,8 +4216,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
 // 72m is ~1.5M cells and the tick drifted 6-9s under it (Paper keepalive
 // drops). scanFortressBand replaces it with a belt sweep: x/z step 3 over
 // +-radius around the bot, y 46..84 step 3 — ~53k blockAt reads, with a
-// setImmediate yield every 6000 checks so the event loop never starves.
-// Budget is ~9 sweeps; the first nether_bricks/fence/stairs or *spawner*
+// setImmediate yield every 2000 checks (a real ~10ms pause every 5th) so
+// the event loop never starves mid-tunnel.
+// Budget is ~54k checks; the first nether_bricks/fence/stairs or *spawner*
 // cell ends the scan early — a hit never pays for the rest of the belt.
 // The first warped_nylium cell in the y∈[32..95] window is recorded too:
 // the pearl leg steers off state.warpedForestPos. Returns
@@ -4234,10 +4251,13 @@ export async function scanFortressBand(bot, radius = 96) {
         if (!out.warped && n === "warped_nylium" && y >= 32 && y <= 95) {
           out.warped = { x, y, z };
         }
-        if (checks % 6000 === 0) {
+        if (checks % 2000 === 0) {
           sweeps += 1;
-          if (sweeps >= 9) break outer; // ~9 sweeps is the budget — never the whole belt
-          await new Promise((r) => setImmediate(r));
+          if (checks >= 54000) break outer; // ~54k checks is the budget — never the whole belt
+          // every 5th yield is a REAL ~10ms pause, not a bare setImmediate —
+          // fast tunneling on the y115-119 deck drifted server ticks under it
+          if (sweeps % 5 === 0) await sleep(10);
+          else await new Promise((r) => setImmediate(r));
         }
       }
     }
@@ -4268,6 +4288,7 @@ export {
   bridgeStock,
   firmStock,
   equipPick,
+  equipPickFor,
   invItems,
   countNamed,
   entName,

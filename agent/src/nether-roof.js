@@ -1102,6 +1102,109 @@ async function siteShaftStep(bot, mcData, state, log, deadline) {
   return travelDone(log, `roof shaft y=${y - 1}`);
 }
 
+// iter23: re-park on the site's apron. The feet-shaft's 4m gate never
+// re-arms once a drop lands the bot inside a void pocket a few meters off
+// the site (run 25: shaft dug to ~y=103, hit the pocket, distH hovered
+// 5-12 while "column wait" churned the probe tally on dry rock). On
+// verified footing, sidestep/bore straight at the site XZ 1-2 cells a
+// call — the same guards the wall descent's sidestep runs — so the next
+// call re-enters siteShaftStep's range. Returns null whenever the ground
+// is not proven, no direction is safe, or a live descent owns the XZ —
+// the probes and the wall keep their turn.
+async function siteReparkStep(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const site = mem._fortressSite;
+  let p = bot.entity?.position;
+  if (!site || !p) return null;
+  const siteY = Math.floor(site.y);
+  const dh = distH(p, site);
+  if (!(dh > 4 && dh <= 16)) return null; // inside the shaft gate or out of reach
+  // Recovery only: while the column probe still verifies (mocks' uniform
+  // rock always does), the probe/helix path keeps the step — repark owns
+  // the apron once dry probes start missing over a hollow hall.
+  if (!(mem._colMiss > 0 || mem._colWait > 0)) return null;
+  if (Math.floor(p.y) <= siteY + 1) return null; // deck level — exit bore's turn
+  if (Date.now() > deadline - 2500) return null;
+  // A live descent owns its XZ exactly like the shaft does: a cached
+  // column is mid-helix while the bot stands on its cells or its mouth
+  // (the 1.9m seat radius the helix itself uses), and the wall flag is
+  // the same claim — neither rock gets a second mover in it.
+  const col = mem._descend;
+  if (col) {
+    const inShaft =
+      Array.isArray(col.cells) &&
+      col.cells.some(([cx, cz]) => Math.floor(p.x) === cx && Math.floor(p.z) === cz);
+    const onMouth = Number.isFinite(col.x) && distH(p, { x: col.x + 0.5, z: col.z + 0.5 }) <= 2;
+    if (inShaft || onMouth) return null;
+  }
+  if (mem._siteWall) return null;
+  const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+  let moved = 0;
+  for (let step = 0; step < 2 && Date.now() < deadline - 2200; step++) {
+    p = bot.entity?.position;
+    if (!p) break;
+    const cx = Math.floor(p.x);
+    const cy = Math.floor(p.y);
+    const cz = Math.floor(p.z);
+    const nowH = distH(p, site);
+    if (nowH <= 4 || cy <= siteY + 1) break; // gate re-entered / deck reached — done
+    // Stand only on proven rock — the shaft's own floor test: columnSolid
+    // under the boots and the 3x3x4 skirt under that lava-free. A void
+    // lip or a ghost floor ends the leg without spending the step.
+    if (!columnSolid(blockAt(bot, cx, cy - 1, cz))) break;
+    if (skirtHot(bot, cx, cy - 2, cz)) break;
+    // Site-facing cardinals only, best-closing first, and only cells that
+    // strictly close on the site — a sideways or widening step is not a
+    // re-park, it is drift.
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dz]) => ({ dx, dz, d: Math.hypot(cx + dx + 0.5 - site.x, cz + dz + 0.5 - site.z) }))
+      .filter((cand) => cand.d < nowH)
+      .sort((a, b) => a.d - b.d);
+    let stepped = false;
+    for (const { dx, dz } of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      const feet = blockAt(bot, nx, cy, nz);
+      const head = blockAt(bot, nx, cy + 1, nz);
+      const floor = blockAt(bot, nx, cy - 1, nz);
+      if (hotKind(feet) || hotKind(head) || hotKind(floor)) continue;
+      if (!standableFloor(floor) || undig(feet) || undig(head)) continue;
+      if (cellHazard(bot, nx, cy, nz) || lavaGoal(bot, nx, cy, nz)) continue;
+      if (skirtHot(bot, nx, cy - 1, nz)) continue; // no lava under the landing
+      // A lava face on the cells the pick would open is a seep — leave
+      // the direction unplugged, the same veto the wall descent runs.
+      let seep = false;
+      for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (isLava(blockAt(bot, nx + ox, cy, nz + oz)) || isLava(blockAt(bot, nx + ox, cy + 1, nz + oz))) {
+          seep = true;
+          break;
+        }
+      }
+      if (seep) continue;
+      if (diggable(feet) && !(await digSolid(bot, mcData, nx, cy, nz, deadline))) continue;
+      if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, cy + 1, nz))) {
+        await digSolid(bot, mcData, nx, cy + 1, nz, deadline);
+      }
+      try {
+        bot.setControlState("sneak", true); // roof rule: every move is over void
+      } catch {
+        /* controls gone */
+      }
+      const ok =
+        (await sneakStep(bot, nx, cy, nz, deadline).catch(() => false)) ||
+        (await safeGoto(bot, mcData, nx, cy, nz, 1, deadline).catch(() => false));
+      const np = bot.entity?.position;
+      if (!ok || !np || Math.floor(np.x) !== nx || Math.floor(np.y) !== cy || Math.floor(np.z) !== nz) continue;
+      aimCardinal(mem, site.x - np.x, site.z - np.z); // keep followers aimed at the site
+      moved += 1;
+      stepped = true;
+      break;
+    }
+    if (!stepped) break; // every direction vetoed — probes keep the step
+  }
+  return moved > 0 ? travelDone(log, "roof repark") : null;
+}
+
 // The site endgame: probe a verified solid 1x2 column near the site, bore
 // to it, zigzag-dig down alternating the two shaft cells (each stand keeps
 // its tread — the cell under it is the next level's head-dig, so the stair
@@ -1136,6 +1239,15 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   {
     const sr = await siteShaftStep(bot, mcData, state, log, deadline);
     if (sr) return sr;
+  }
+
+  // iter23: outside the shaft's 4m gate but still on the site's apron —
+  // the void-pocket drift run 25 logged at distH 5-12. A 1-2 cell re-park
+  // on proven rock re-seats the feet-shaft for the next call; a live
+  // helix on its own XZ or a wall descent keeps the step.
+  {
+    const rr = await siteReparkStep(bot, mcData, state, log, deadline);
+    if (rr) return rr;
   }
 
   let col = mem._descend || null;
