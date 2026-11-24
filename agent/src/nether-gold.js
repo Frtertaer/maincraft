@@ -235,20 +235,39 @@ async function scoopNuggets(bot, mcData, t0) {
 
 async function mineOre(bot, mcData) {
   const t0 = Date.now();
-  let positions = [];
-  try {
-    positions = bot.findBlocks?.({
-      matching: (b) => b && b.name === "nether_gold_ore",
-      maxDistance: 32,
-      count: 32,
-    }) || [];
-  } catch {
-    positions = [];
-  }
-  if (!positions.length) return blaze(false, "no nether_gold_ore in 32", false);
   const me = bot.entity?.position;
+  const feet = me && (typeof me.floored === "function"
+    ? me.floored()
+    : new Vec3(Math.floor(me.x), Math.floor(me.y), Math.floor(me.z)));
+  // run_20261121_1531: the 32m/count32 findBlocks scan cost ~3.5s SYNC per
+  // call (every 6-9s tick-drift spike ended ~3.5s after "[nether-gold]
+  // mine") and still dug nothing — the dig leash was 4.2m all along, so
+  // 234/394 loop iterations ended as "dug nuggets=5" no-ops that claimed
+  // the step and starved travel. Probe the actual reach straight through
+  // blockAt (~405 cells, no chunk scan) instead.
+  const positions = [];
+  if (feet) {
+    for (let dx = -4; dx <= 4; dx++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        for (let dy = -1; dy <= 4; dy++) {
+          if (dx * dx + dy * dy + dz * dz > 4.2 * 4.2) continue;
+          const b = bot.blockAt?.(feet.offset(dx, dy, dz));
+          if (b && b.name === "nether_gold_ore") positions.push(b.position || feet.offset(dx, dy, dz));
+        }
+      }
+    }
+  }
+  if (!positions.length) return blaze(false, "no nether_gold_ore in reach", false);
+  // Faces that already failed a verified dig stay poison for 60s — a face
+  // the dig action cannot break must not be re-swung every step.
+  bot._oreFail = bot._oreFail || new Map();
+  const now = Date.now();
   const safe = positions
     .filter((p) => p && !piglinNear(bot, p))
+    .filter((p) => {
+      const t = bot._oreFail.get(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`);
+      return !(t != null && now - t < 60000);
+    })
     .map((p) => ({ p, d: dist(me, p) }))
     .sort((a, b) => a.d - b.d);
   if (!safe.length) return blaze(false, "nether gold ore guarded", false);
@@ -279,12 +298,26 @@ async function mineOre(bot, mcData) {
       mcData
     ).catch(() => null);
     // 19,41,10: an unreachable ore face returned ok:true forever with
-    // nuggets=0. Only a real break counts toward the dig tally.
-    if (d?.ok !== false) dug += 1;
+    // nuggets=0. A dig counts only when the cell verifiably stopped being
+    // ore; anything else poisons the face for a minute via _oreFail.
+    const after = bot.blockAt?.(new Vec3(x, y, z));
+    if (d?.ok !== false && after && after.name !== "nether_gold_ore") {
+      dug += 1;
+    } else {
+      bot._oreFail.set(key, Date.now());
+    }
   }
+  const held = countNamed(bot, "gold_nugget");
   await scoopNuggets(bot, mcData, t0);
   const n = countNamed(bot, "gold_nugget");
-  return blaze(true, `nether gold ore dug nuggets=${n}`, false);
+  // Only real work claims the caller's step: a verified break, or nuggets
+  // actually picked off the ground. Everything else falls through to the
+  // travel step (and can arm the forfeit) behind the /guarded/ message —
+  // the old unconditional "dug nuggets=" claim was the livelock.
+  if (dug > 0 || n > held) {
+    return blaze(true, `nether gold ore dug nuggets=${n}`, false);
+  }
+  return blaze(false, "nether gold ore guarded", false);
 }
 
 export async function ensureNetherGoldArmor(bot, mcData, log) {
@@ -303,14 +336,20 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
       /* stay unarmored this tick */
     }
     const on = wearingGold(bot);
-    return blaze(on, "equipped gold armor", on);
+    // Caller contract (progression.js): only a message with done===false
+    // claims the step — a failed equip returning done:false retried the
+    // same broken action every iteration and starved travel. done:true
+    // falls through, same convention as "gold armor on".
+    if (!on) return { ok: false, done: true, message: "equipped gold armor" };
+    return blaze(true, "equipped gold armor", true);
   }
 
   if (plan === "craft_ingot") {
     const count = Math.min(4, Math.floor(countNamed(bot, "gold_nugget") / 9));
-    if (count < 1) return blaze(false, "nuggets to ingots", false);
+    if (count < 1) return { ok: false, done: true, message: "nuggets to ingots" };
     const crafted = await craftPiece(bot, mcData, "gold_ingot", count);
-    return blaze(crafted?.ok, "nuggets to ingots", false);
+    if (!crafted?.ok) return { ok: false, done: true, message: "nuggets to ingots" };
+    return blaze(true, "nuggets to ingots", false);
   }
 
   if (plan === "craft_boots") {
@@ -323,11 +362,12 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
       }
     }
     const on = wearingGold(bot);
-    return blaze(crafted?.ok && on, "golden_boots", on);
+    if (!(crafted?.ok && on)) return { ok: false, done: true, message: "golden_boots" };
+    return blaze(true, "golden_boots", true);
   }
 
   if (plan === "craft_helmet") {
-    if (!((snap.boots > 0 || snap.wearing) && snap.ingots >= 5)) return blaze(false, "golden_helmet", false);
+    if (!((snap.boots > 0 || snap.wearing) && snap.ingots >= 5)) return { ok: false, done: true, message: "golden_helmet" };
     const crafted = await craftPiece(bot, mcData, "golden_helmet", 1);
     try {
       if (findItem(bot, "golden_helmet")) await equipNamed(bot, "golden_helmet", "head");
@@ -336,7 +376,8 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
       /* piece stays in the bag */
     }
     const on = wearingGold(bot);
-    return blaze(!!crafted?.ok || on, "golden_helmet", on);
+    if (!(!!crafted?.ok || on)) return { ok: false, done: true, message: "golden_helmet" };
+    return blaze(true, "golden_helmet", on);
   }
 
   // A forfeit is sticky — otherwise every fifth step still burns ~15s of

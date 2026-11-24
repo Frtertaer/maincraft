@@ -1249,6 +1249,9 @@ async function main() {
     let step = { ok: false, phase: phaseBefore, message: "no step" };
     let stepTimer;
     const work = runStep(bot, () => progressionStep(bot, mcData, state, log));
+    // pre-step anchor: the pace below compares `sp` against this to tell a
+    // step that actually moved (fast-next) from an idle no-op.
+    const stepFrom = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     try {
       // A strip or stair that never returns used to hold the whole run for
       // hours. 100s is under the burrow's dawn wait, which is not this call.
@@ -1346,9 +1349,14 @@ async function main() {
       await sleep(1500);
     }
 
-    // pace: give GC / pathfinder breathing room (was OOM ~4GB on thrash)
+    // pace: the 500ms sampler fires only at macrotask yields — flush one
+    // setImmediate so the step's own tail is billed to its tag, not to the
+    // pace below. A moved step then yields ~120ms; an idle one still pays
+    // the GC/pathfinder breathing room (was OOM ~4GB on thrash).
+    await new Promise((r) => setImmediate(r));
     act("loopPace");
-    const pace = phaseAfter === "wood" || phaseAfter === "stone" ? 1200 : 800;
+    const moved = !!(stepFrom && sp && Math.hypot(sp.x - stepFrom.x, sp.y - stepFrom.y, sp.z - stepFrom.z) >= 0.9);
+    const pace = moved ? 120 : phaseAfter === "wood" || phaseAfter === "stone" ? 1200 : 800;
     await sleep(pace);
   }
   } finally {

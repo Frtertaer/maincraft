@@ -5,6 +5,7 @@
  */
 import { Vec3 } from "vec3";
 import { executeAction } from "./actions.js";
+import { cellHazard, lavaGoal, standableFloor } from "./nether-fortress.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,6 +113,27 @@ function goalFloorHot(bot, pos) {
   if (!pos) return false;
   const below = blockAt(bot, pos.x, Math.floor(Number(pos.y)) - 1, pos.z);
   return isHazardName(below?.name);
+}
+
+// A recorded portal column can be stale by the walk home — its floor is
+// basalt one leg and open lava the next. The goto used to trust
+// goalFloorHot alone (one block under the goal); now the column vets like
+// a safeGoto cell: enterable (no lava/void in the body column or the cells
+// under it) with a real standable floor inside the probe — the portal
+// block itself is open to these checks, so the floor scan runs below the
+// column until something solid answers.
+function goalWalkable(bot, pos) {
+  if (!pos) return false;
+  if (goalFloorHot(bot, pos)) return false;
+  if (typeof bot?.blockAt !== "function") return true; // approachStandable's soft pass
+  const x = Math.floor(Number(pos.x));
+  const y = Math.floor(Number(pos.y));
+  const z = Math.floor(Number(pos.z));
+  if (cellHazard(bot, x, y, z) || lavaGoal(bot, x, y, z)) return false;
+  for (let dy = 1; dy <= 4; dy++) {
+    if (standableFloor(blockAt(bot, x, y - dy, z))) return true;
+  }
+  return false;
 }
 
 function dropStandable(bot, pos) {
@@ -478,7 +500,7 @@ export async function returnToOverworld(bot, mcData, state, log) {
     goal = near?.position ? asPos(near.position) : null;
   }
 
-  if (goal && !goalFloorHot(bot, goal)) {
+  if (goal && goalWalkable(bot, goal)) {
     await executeAction(
       bot,
       { type: "goto", x: goal.x, y: goal.y, z: goal.z, range: 2, timeoutMs: 20000 },
@@ -510,7 +532,7 @@ export async function returnToOverworld(bot, mcData, state, log) {
   }
 
   const portalPos = portal?.position ? asPos(portal.position) : null;
-  if (portalPos && !goalFloorHot(bot, portalPos)) {
+  if (portalPos && goalWalkable(bot, portalPos)) {
     await executeAction(
       bot,
       { type: "goto", x: portalPos.x, y: portalPos.y, z: portalPos.z, range: 0.5, timeoutMs: 8000 },

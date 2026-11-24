@@ -49,6 +49,16 @@ const BLAST_FIRM = [
   "nether_bricks",
 ];
 
+// The 1x2 column's lava jacket: the 4 lateral faces at feet level, the
+// same 4 at head level, and the cell over the head — every face a seep
+// could cross once a dig opens the column. Shared by fortressTunnel's
+// pre-dig scan, sneakBridge's roof fin-cut, and stairUp's tread digs.
+const BORE_FACES = [
+  [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+  [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+  [0, 2, 0],
+];
+
 // Bridge material pick. open=false (a deck with mass beside the axis, or
 // anything inside rock) takes the NETHER_BRIDGE_BLOCKS order — any solid
 // does. open=true walks BLAST_FIRM first and falls back to the full list
@@ -234,6 +244,16 @@ function bridgeStock(bot) {
   let n = 0;
   for (const it of invItems(bot)) {
     if (it && NETHER_BRIDGE_BLOCKS.includes(it.name)) n += it.count || 0;
+  }
+  return n;
+}
+
+// Blast-firm-only stock: the roof highway spends the ghast-proof stacks
+// exclusively, so its "can I still deck/cut" checks count only these.
+function firmStock(bot) {
+  let n = 0;
+  for (const it of invItems(bot)) {
+    if (it && BLAST_FIRM.includes(it.name)) n += it.count || 0;
   }
   return n;
 }
@@ -626,6 +646,18 @@ function steerAway(bot, state) {
   if ((state._beamBlock || 0) >= 4) rotateBeam(bot, state);
 }
 
+// Two dead headings means the beam game has run out of legal moves on this
+// level — escalate to the y~106 roof highway (nether-roof.js). The ledge
+// counters are cleared with it: a stale _voidMiss/_hemmed must not bleed
+// the roof leg back into tunnelVoidExit's escape math.
+function escalateRoof(mem) {
+  if (Object.keys(mem._beamDead || {}).length >= 2) {
+    mem._roofMode = true;
+    mem._voidMiss = 0;
+    mem._hemmed = 0;
+  }
+}
+
 function dirOrder(state) {
   const axis = state._fortressAxis === "z" ? "z" : "x";
   const sign = signOf(state);
@@ -829,6 +861,13 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
             { type: "place", item: mat.name, x, y, z, face: "top" },
             mcData
           ).catch(() => ({ ok: false }));
+          // Same ghost-floor guard as poleUp: a refused under-feet place
+          // that predicts locally then rolls back strands the step.
+          await sleep(160);
+          if (!standableFloor(blockAt(bot, x, y, z))) {
+            halt(bot);
+            return travelDone(log, `fortress rise deckroll y=${yMsg}`);
+          }
         }
       } else if (!headClear) {
         steerAway(bot, state);
@@ -939,12 +978,14 @@ function scanSolidWall(bot, state) {
 // The "up" option from scanSolidWall: carve a 1x2 stair into the slope or
 // floating ridge ahead, at most ~12 cells. Each tread must already be
 // solid — placing steps over open sky is the bridge's job, not the stair's.
-async function stairUp(bot, mcData, state, deadline) {
+async function stairUp(bot, mcData, state, deadline, opts) {
   const axis = axisOf(state) || "x";
   const sign = signOf(state);
   let made = 0;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < (opts?.maxTreads ?? 12); i++) {
     if (Date.now() > deadline - 1500) break;
+    if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
+    if ((bot.health ?? 20) <= 14) break;
     const pos = bot.entity?.position;
     if (!pos) break;
     const x = Math.floor(pos.x);
@@ -953,7 +994,9 @@ async function stairUp(bot, mcData, state, deadline) {
     const nx = axis === "x" ? x + sign : x;
     const nz = axis === "z" ? z + sign : z;
     const ny = y + 1;
-    if (ny > BAND_HI + 2) break; // sane ceiling ~y<=70, never the roof
+    // sane ceiling ~y<=70, never the roof — unless opts.capY (the roof
+    // climb passes ROOF_HI) lifts it for this leg.
+    if (ny > (opts?.capY ?? BAND_HI + 2)) break;
     const tread = blockAt(bot, nx, ny - 1, nz);
     const feet = blockAt(bot, nx, ny, nz);
     const head = blockAt(bot, nx, ny + 1, nz);
@@ -963,6 +1006,21 @@ async function stairUp(bot, mcData, state, deadline) {
     if (hotKind(feet) || hotKind(head)) break;
     if (feet && !isAir(feet) && !diggable(feet)) break;
     if (head && !isAir(head) && !diggable(head)) break;
+    // The bore's 9-face jacket, same as fortressTunnel: lava hugging the
+    // tread column is capped through a solid neighbor BEFORE the pick
+    // opens a face — a plug that cannot land ends the stair, never a dig
+    // toward the seep.
+    let seep = false;
+    for (const [ox2, oy2, oz2] of BORE_FACES) {
+      const fb = blockAt(bot, nx + ox2, ny + oy2, nz + oz2);
+      if (!/^(lava|flowing_lava)$/.test(fb?.name || "")) continue;
+      const item = coverItem(bot);
+      if (!item || Date.now() > deadline - 1200 || !(await placeIntoCell(bot, item, nx + ox2, ny + oy2, nz + oz2))) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) break;
     if (diggable(feet)) {
       const dug = await digSolid(bot, mcData, nx, ny, nz, deadline);
       if (!dug && diggable(blockAt(bot, nx, ny, nz))) break;
@@ -979,6 +1037,178 @@ async function stairUp(bot, mcData, state, deadline) {
     made += 1;
   }
   return made;
+}
+
+// Sneak-guarded pole toward the band (or, called with a roof capY, up to
+// the highway level): dig the two shaft cells overhead, jump, place the
+// tread under our feet while airborne. Stops on undiggable mass — that IS
+// the fortress shell or a spawner — on a missing chunk, on ~+maxRise, or
+// at capY. Treads only ever go on covers. Before each overhead dig the
+// shaft cell's 4 lateral neighbors and the cell above it are checked for
+// lava — a column that would open a seep is abandoned, not dug.
+async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
+  if (!coverItem(bot)) return 0;
+  const q0 = bot.entity?.position;
+  if (!q0) return 0;
+  const cap = Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2);
+  let rose = 0;
+  let foeSwings = 0;
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  try {
+    while (Date.now() < deadline - 1500 && rose < maxRise) {
+      if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
+      // run 060002: the column pole dug a magma cube into the shaft and
+      // kept climbing while it burned (hp 20→1 in 8s). Below 14 hp the
+      // climb stops feeding the fight; a hostile already in the dig column
+      // gets swung at before the head cell exposes it overhead.
+      if ((bot.health ?? 20) <= 14) break;
+      const p = bot.entity?.position;
+      if (!p) break;
+      const foe = Object.values(bot.entities || {}).find(
+        (e) =>
+          e &&
+          e !== bot.entity &&
+          e.position &&
+          !NEVER_ATTACK.test(entName(e)) &&
+          /^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite)$/.test(entName(e)) &&
+          Math.abs(e.position.x - p.x) < 1.9 &&
+          Math.abs(e.position.z - p.z) < 1.9 &&
+          e.position.y - p.y > -0.8 &&
+          e.position.y - p.y < 4.4
+      );
+      if (foe) {
+        foeSwings += 1;
+        if (foeSwings > 10) break;
+        try {
+          const aim = typeof foe.position.offset === "function" ? foe.position.offset(0, 0.8, 0) : new Vec3(foe.position.x, foe.position.y + 0.8, foe.position.z);
+          if (typeof bot.lookAt === "function") await bot.lookAt(aim, true);
+        } catch {
+          /* facing is best-effort */
+        }
+        try {
+          bot.attack(foe);
+        } catch {
+          /* swing anyway */
+        }
+        await sleep(240);
+        continue;
+      }
+      // run 063744: a ghast fireball knocked the bot off the open pole at
+      // y=95 and it fell 25 blocks. A ghast inside ~52m earns a shield and
+      // a parapet on the pole-top side the slide would carry it toward —
+      // inside a walled shaft the place refuses quietly and costs nothing.
+      const gh = Object.values(bot.entities || {}).find(
+        (e) =>
+          e &&
+          e !== bot.entity &&
+          e.position &&
+          /ghast/i.test(entName(e)) &&
+          e.isValid !== false &&
+          dist3(e.position, p) < 52
+      );
+      if (gh) {
+        try {
+          const aim = typeof gh.position.offset === "function" ? gh.position.offset(0, 0.8, 0) : new Vec3(gh.position.x, gh.position.y + 0.8, gh.position.z);
+          if (typeof bot.lookAt === "function") await bot.lookAt(aim, true);
+        } catch {
+          /* facing is best-effort */
+        }
+        try {
+          if (bot.inventory?.slots?.[45]?.name === "shield") bot.activateItem(true);
+        } catch {
+          /* off-hand gone */
+        }
+        const gdx = gh.position.x - p.x;
+        const gdz = gh.position.z - p.z;
+        const [bx2, bz2] = Math.abs(gdx) >= Math.abs(gdz) ? [-Math.sign(gdx), 0] : [0, -Math.sign(gdz)];
+        const item = coverItem(bot);
+        if (item) {
+          await executeAction(
+            bot,
+            {
+              type: "place",
+              item: item.name,
+              x: Math.floor(p.x) + bx2,
+              y: Math.floor(p.y),
+              z: Math.floor(p.z) + bz2,
+              face: bx2 > 0 ? "east" : bx2 < 0 ? "west" : bz2 > 0 ? "south" : "north",
+            },
+            mcData
+          ).catch(() => ({ ok: false }));
+        }
+      }
+      const x = Math.floor(p.x);
+      const y = Math.floor(p.y);
+      const z = Math.floor(p.z);
+      if (y >= cap) break;
+      // The block under our feet is the place ref — no face, no tread.
+      const floor = blockAt(bot, x, y - 1, z);
+      if (!floor || isAir(floor) || floor.boundingBox !== "block" || hotKind(floor)) break;
+      for (const dy of [1, 2]) {
+        const b = blockAt(bot, x, y + dy, z);
+        if (!b || hotKind(b)) return rose;
+        if (isAir(b)) continue;
+        if (!diggable(b)) return rose; // touching solid mass overhead
+        // Lava hugging the shaft cell or sitting over it turns the dig
+        // into a seep — bail the column before the pick ever swings.
+        let shaftHot = /^(lava|flowing_lava)$/.test(blockAt(bot, x, y + dy + 1, z)?.name || "");
+        if (!shaftHot) {
+          for (const [lx2, lz2] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            if (/^(lava|flowing_lava)$/.test(blockAt(bot, x + lx2, y + dy, z + lz2)?.name || "")) {
+              shaftHot = true;
+              break;
+            }
+          }
+        }
+        if (shaftHot) return rose;
+        if (!(await digSolid(bot, mcData, x, y + dy, z, deadline))) return rose;
+      }
+      const item = coverItem(bot);
+      if (!item) break;
+      try {
+        bot.setControlState("jump", true);
+      } catch {
+        /* grounded */
+      }
+      // run 0914: same "block is still air" refuse as the rise pole —
+      // the feet must clear the target cell before the server takes it.
+      const jt0 = Date.now();
+      while (Date.now() - jt0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+        await sleep(40);
+      }
+      try {
+        bot.setControlState("jump", false);
+      } catch {
+        /* grounded */
+      }
+      if ((bot.entity?.position?.y ?? y) - y >= 1.1) {
+        await executeAction(
+          bot,
+          { type: "place", item: item.name, x, y, z, face: "top" },
+          mcData
+        ).catch(() => ({ ok: false }));
+      }
+      await sleep(220);
+      const np = bot.entity?.position;
+      if (!np || np.y < y + 0.6) break; // only a verified level counts
+      // Ghost-floor guard: a refused under-feet place can predict locally,
+      // pass the position check, then roll back with the bot on top of it.
+      if (!standableFloor(blockAt(bot, x, y, z))) break;
+      rose += 1;
+    }
+  } finally {
+    try {
+      bot.setControlState("jump", false);
+      bot.setControlState("sneak", false);
+    } catch {
+      /* controls gone */
+    }
+  }
+  return rose;
 }
 
 // One cell onto the deck: face it and hold forward under sneak — the sneak
@@ -1023,7 +1253,7 @@ async function sneakStep(bot, nx, y, nz, deadline) {
 // pops netherrack — and a live ghast/fireball or an hp drop raises the
 // shield and walls the threat side, ONE block per event. A >=3-deep
 // diggable mass face ahead or beside hands the leg back to the tunnel.
-async function sneakBridge(bot, mcData, state, deadline) {
+async function sneakBridge(bot, mcData, state, deadline, opts) {
   const axis = axisOf(state) || "x";
   const sign = signOf(state);
   const face = axis === "x" ? (sign > 0 ? "east" : "west") : sign > 0 ? "south" : "north";
@@ -1287,6 +1517,7 @@ async function sneakBridge(bot, mcData, state, deadline) {
   try {
     for (let i = 0; i < 20; i++) {
       if (Date.now() > deadline - 1500) break;
+      if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
       const pos = bot.entity?.position;
       if (!pos) break;
       const x = Math.floor(pos.x);
@@ -1295,8 +1526,8 @@ async function sneakBridge(bot, mcData, state, deadline) {
       if (y < 42) break;
       const nx = axis === "x" ? x + sign : x;
       const nz = axis === "z" ? z + sign : z;
-      const feet = blockAt(bot, nx, y, nz);
-      const head = blockAt(bot, nx, y + 1, nz);
+      let feet = blockAt(bot, nx, y, nz);
+      let head = blockAt(bot, nx, y + 1, nz);
       let floor = blockAt(bot, nx, y - 1, nz);
       const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
       if (named(feet) || named(head) || named(floor)) {
@@ -1341,9 +1572,41 @@ async function sneakBridge(bot, mcData, state, deadline) {
           mem._openRun = 0;
           return { tunnellable: true, ok: true, phase: "blaze", message: "bore thin fin" };
         }
-        mem._openRun = 0; // thin rock on the beam — the void run ended at mass
-        state._bridgeWhy = `thin:${feet?.name || head?.name}`;
-        break;
+        // Roof leg only, and only with a full blast-firm bag (run 061's
+        // ghast math): the fin is a door, not a veto — cut straight
+        // through. The bore's 9-face jacket runs first: a lava face is
+        // plugged through a solid neighbor, and only a plug that cannot
+        // land refuses the cut. Then feet+head go via digSolid and the
+        // cell is walked like any other (the deck/step code below).
+        if (opts?.roof && firmStock(bot) >= 64) {
+          let plugFailed = false;
+          for (const [ox2, oy2, oz2] of BORE_FACES) {
+            const fb = blockAt(bot, nx + ox2, y + oy2, nz + oz2);
+            if (!/^(lava|flowing_lava)$/.test(fb?.name || "")) continue;
+            const item = coverItem(bot);
+            if (!item || Date.now() > deadline - 1200 || !(await placeIntoCell(bot, item, nx + ox2, y + oy2, nz + oz2))) {
+              plugFailed = true;
+              break;
+            }
+          }
+          if (plugFailed) {
+            mem._openRun = 0;
+            state._bridgeWhy = "finseep";
+            break;
+          }
+          if (diggable(feet)) await digSolid(bot, mcData, nx, y, nz, deadline);
+          if (Date.now() < deadline - 1200 && diggable(head)) {
+            await digSolid(bot, mcData, nx, y + 1, nz, deadline);
+          }
+          feet = blockAt(bot, nx, y, nz);
+          head = blockAt(bot, nx, y + 1, nz);
+          mem._openRun = 0;
+          // fall through — the cut cell is walked like any other deck cell
+        } else {
+          mem._openRun = 0; // thin rock on the beam — the void run ended at mass
+          state._bridgeWhy = `thin:${feet?.name || head?.name}`;
+          break;
+        }
       }
       if (feet && !isAir(feet)) {
         state._bridgeWhy = `feet:${feet.name}`;
@@ -1407,7 +1670,7 @@ async function sneakBridge(bot, mcData, state, deadline) {
         // no fortress brick in scan is a deck to nowhere — bend the beam at
         // the nearest diggable mass and hand the leg to the tunnel. Brick
         // within 64 (or a pinned site) exempts: decking TOWARD it is right.
-        if ((mem._openRun || 0) > 36 && !(state._fortressSite || nearestFortress(bot, 64))) {
+        if ((mem._openRun || 0) > (opts?.roof && firmStock(bot) >= 64 ? 96 : 36) && !(state._fortressSite || nearestFortress(bot, 64))) {
           const tgt = nearestPos(
             bot,
             findPositions(bot, (b) => PREFERRED.test(b?.name || "") && diggable(b), 32, 12)
@@ -1439,8 +1702,15 @@ async function sneakBridge(bot, mcData, state, deadline) {
           mcData
         ).catch(() => ({ ok: false }));
         if (placed?.ok === false || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
-          state._bridgeWhy = placed?.ok === false ? `placefail:${item?.name}` : `nofloor:${blockAt(bot, nx, y - 1, nz)?.name}`;
-          break;
+          // The axial predecessor can be a client-only ghost (the server
+          // never accepted it and never echoed a revert) — a `face` place
+          // against it is refused forever while the bot stands on it.
+          // Try every neighbor: the side sills are real.
+          const okRoof = opts?.roof && (await placeIntoCell(bot, item, nx, y - 1, nz));
+          if (!okRoof || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
+            state._bridgeWhy = placed?.ok === false ? `placefail:${item?.name}` : `nofloor:${blockAt(bot, nx, y - 1, nz)?.name}`;
+            break;
+          }
         }
         placedCell = true;
         // run 1004 ledger: every deck cell laid is the walk-back road when
@@ -1448,6 +1718,60 @@ async function sneakBridge(bot, mcData, state, deadline) {
         const bt = Array.isArray(mem._bridgeBacktrack) ? mem._bridgeBacktrack : (mem._bridgeBacktrack = []);
         bt.push({ x: nx, y: y - 1, z: nz });
         if (bt.length > 512) bt.splice(0, bt.length - 512);
+        if (opts?.roof) {
+          // run 064945/082056 RCA: the server can refuse a place and roll it
+          // back a beat AFTER the instant-verify passes — and under tick lag
+          // that revert lands hundreds of ms late, so the walk keeps going
+          // on ghost floor until the position-correction snaps the bot back
+          // over the hole. Give the rollback window real room (7 ticks),
+          // then re-check before the step.
+          await sleep(360);
+          if (!standableFloor(blockAt(bot, nx, y - 1, nz))) {
+            const item2 = pickBridgeItem(bot, openVoid);
+            if (item2) {
+              await executeAction(
+                bot,
+                { type: "place", item: item2.name, x: nx, y: y - 1, z: nz, face },
+                mcData
+              ).catch(() => ({ ok: false }));
+              await sleep(120);
+            }
+            if (!standableFloor(blockAt(bot, nx, y - 1, nz))) {
+              state._bridgeWhy = "deckroll";
+              break;
+            }
+          }
+        }
+      }
+      if (opts?.roof) {
+        // run 083937/085402 RCA: the silent one-cell hole at (30,103,10)
+        // was a place the server accepted, then reverted AFTER the 360ms
+        // verify — the position-correction then snaps the bot back over
+        // the gap. Verify cadence can never beat a rollback that lands
+        // inside the same second the bot steps on the cell. Instead keep
+        // a one-cell placement LEAD: the cell stepped onto was laid a
+        // full iteration ago (~seconds — outside the rollback window)
+        // and re-verified by the trailing sweep below. Runs for natural
+        // floor too, so a shelf edge never hands the walk a fresh cell.
+        const lx = nx + fx;
+        const lz = nz + fz;
+        if (stock() >= 8 && !standableFloor(blockAt(bot, lx, y - 1, lz))) {
+          const lead = pickBridgeItem(bot, true);
+          if (lead) {
+            const lp = await executeAction(
+              bot,
+              { type: "place", item: lead.name, x: lx, y: y - 1, z: lz, face },
+              mcData
+            ).catch(() => ({ ok: false }));
+            if (lp?.ok !== false) {
+              const bt2 = Array.isArray(mem._bridgeBacktrack)
+                ? mem._bridgeBacktrack
+                : (mem._bridgeBacktrack = []);
+              bt2.push({ x: lx, y: y - 1, z: lz });
+              if (bt2.length > 512) bt2.splice(0, bt2.length - 512);
+            }
+          }
+        }
       }
       const stepped = await sneakStep(bot, nx, y, nz, deadline);
       if (!stepped) {
@@ -1472,25 +1796,74 @@ async function sneakBridge(bot, mcData, state, deadline) {
       }
       // run 041653: sill+rail every 4 cells is what burned 153 deepslate in
       // ~40m. A side shield exists for ghast fire ONLY — no ghast in sight,
-      // the deck stays bare one-block.
-      if (moved % 4 === 0 && ghastLoS(40)) {
+      // the deck stays bare one-block. Roof legs are the exception — run
+      // 054811 was knocked off a 1-wide deck at y=104 over a 46m dome into
+      // lava@58: any lateral slide on open cells is lethal, so each deck
+      // cell gets a sill+rail curb on every open side while under the roof.
+      const curbA = !solidCube(blockAt(bot, nx + px, y - 1, nz + pz));
+      const curbB = !solidCube(blockAt(bot, nx - px, y - 1, nz - pz));
+      const curbSides = opts?.roof
+        ? (curbA ? [1] : []).concat(curbB ? [-1] : [])
+        : moved % 4 === 0 && ghastLoS(40)
+          ? [1]
+          : [];
+      for (const s of curbSides) {
         const item = pickBridgeItem(bot, true);
-        const sill = blockAt(bot, nx + px, y - 1, nz + pz);
-        const rail = blockAt(bot, nx + px, y, nz + pz);
+        const cx = nx + px * s;
+        const cz = nz + pz * s;
+        const sill = blockAt(bot, cx, y - 1, cz);
+        const rail = blockAt(bot, cx, y, cz);
         if (item && isAir(sill)) {
           await executeAction(
             bot,
-            { type: "place", item: item.name, x: nx + px, y: y - 1, z: nz + pz, face: sface },
+            { type: "place", item: item.name, x: cx, y: y - 1, z: cz, face: s > 0 ? sface : oppFace },
             mcData
           ).catch(() => ({ ok: false }));
         }
-        if (item && isAir(rail) && standableFloor(blockAt(bot, nx + px, y - 1, nz + pz))) {
+        if (item && isAir(rail) && standableFloor(blockAt(bot, cx, y - 1, cz))) {
           await executeAction(
             bot,
-            { type: "place", item: item.name, x: nx + px, y, z: nz + pz, face: "top" },
+            { type: "place", item: item.name, x: cx, y, z: cz, face: "top" },
             mcData
           ).catch(() => ({ ok: false }));
         }
+      }
+      // run 061003/064945/082056/083937: a refused deck place rolls back
+      // LATE — the hole that opened at (32,103,10) killed the run ~25s
+      // after the block was laid, and the 083937 drop yanked the bot off
+      // the axis entirely. The server rubber-bands the walk back over the
+      // hole. Re-verify every bridge-laid cell still in arm's reach each
+      // step (plus the cell just left) — a late revert is patched before
+      // a snap-back or a slide can find it. Only cells this bridge laid
+      // count: a random open cell behind the start is open air the bot
+      // stepped off (a pole, a rim), and patching it just breaks the run.
+      if (opts?.roof) {
+        const bp = bot.entity?.position;
+        const cells = [[x, z]];
+        if (Array.isArray(mem._bridgeBacktrack) && bp) {
+          for (const c of mem._bridgeBacktrack) {
+            if (c.y !== y - 1) continue;
+            if (Math.abs(c.x - bp.x) > 4.2 || Math.abs(c.z - bp.z) > 4.2) continue;
+            cells.push([c.x, c.z]);
+          }
+        }
+        for (const [cx, cz] of cells) {
+          if (standableFloor(blockAt(bot, cx, y - 1, cz))) continue;
+          const item = pickBridgeItem(bot, true);
+          if (item) {
+            const pp = await executeAction(
+              bot,
+              { type: "place", item: item.name, x: cx, y: y - 1, z: cz, face },
+              mcData
+            ).catch(() => ({ ok: false }));
+            if (pp?.ok === false) await placeIntoCell(bot, item, cx, y - 1, cz);
+          }
+          if (!standableFloor(blockAt(bot, cx, y - 1, cz))) {
+            state._bridgeWhy = "holeback";
+            break;
+          }
+        }
+        if (state._bridgeWhy === "holeback") break;
       }
     }
   } finally {
@@ -1527,79 +1900,6 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
     state._hemmed = state._hemKey === hk ? (state._hemmed || 0) + 1 : 1;
     state._hemKey = hk;
   }
-  // Sneak-guarded pole toward the 58..66 cruise: dig the two shaft cells
-  // overhead, jump, place the tread under our feet while airborne. Stops
-  // on undiggable mass — that IS the fortress shell or a spawner — on a
-  // missing chunk, on ~+12, or at y=66. Treads only ever go on covers.
-  const poleUp = async () => {
-    if (!coverItem(bot)) return 0;
-    const q0 = bot.entity?.position;
-    if (!q0) return 0;
-    const cap = Math.min(Math.floor(q0.y) + 12, BAND_HI - 2);
-    let rose = 0;
-    try {
-      bot.setControlState("sneak", true);
-    } catch {
-      /* controls gone */
-    }
-    try {
-      while (Date.now() < deadline - 1500 && rose < 16) {
-        const p = bot.entity?.position;
-        if (!p) break;
-        const x = Math.floor(p.x);
-        const y = Math.floor(p.y);
-        const z = Math.floor(p.z);
-        if (y >= cap) break;
-        // The block under our feet is the place ref — no face, no tread.
-        const floor = blockAt(bot, x, y - 1, z);
-        if (!floor || isAir(floor) || floor.boundingBox !== "block" || hotKind(floor)) break;
-        for (const dy of [1, 2]) {
-          const b = blockAt(bot, x, y + dy, z);
-          if (!b || hotKind(b)) return rose;
-          if (isAir(b)) continue;
-          if (!diggable(b)) return rose; // touching solid mass overhead
-          if (!(await digSolid(bot, mcData, x, y + dy, z, deadline))) return rose;
-        }
-        const item = coverItem(bot);
-        if (!item) break;
-        try {
-          bot.setControlState("jump", true);
-        } catch {
-          /* grounded */
-        }
-        // run 0914: same "block is still air" refuse as the rise pole —
-        // the feet must clear the target cell before the server takes it.
-        const jt0 = Date.now();
-        while (Date.now() - jt0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
-          await sleep(40);
-        }
-        try {
-          bot.setControlState("jump", false);
-        } catch {
-          /* grounded */
-        }
-        if ((bot.entity?.position?.y ?? y) - y >= 1.1) {
-          await executeAction(
-            bot,
-            { type: "place", item: item.name, x, y, z, face: "top" },
-            mcData
-          ).catch(() => ({ ok: false }));
-        }
-        await sleep(220);
-        const np = bot.entity?.position;
-        if (!np || np.y < y + 0.6) break; // only a verified level counts
-        rose += 1;
-      }
-    } finally {
-      try {
-        bot.setControlState("jump", false);
-        bot.setControlState("sneak", false);
-      } catch {
-        /* controls gone */
-      }
-    }
-    return rose;
-  };
   const wall = scanSolidWall(bot, state);
   if (wall && wall.up) {
     const climbed = await stairUp(bot, mcData, state, deadline);
@@ -1715,7 +2015,7 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
       msg = "stair";
     }
     if (!rose) {
-      rose = await poleUp();
+      rose = await poleUp(bot, mcData, state, deadline, Math.min(Math.floor(bot.entity?.position?.y ?? 0) + 12, BAND_HI - 2));
       msg = "rise";
     }
     if (rose > 0) {
@@ -1760,6 +2060,7 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
         x: bot.entity.position.x,
         z: bot.entity.position.z,
       };
+      escalateRoof(mem);
       rotateBeam(bot, mem);
       state._voidMiss = 0;
       return travelDone(log, `fortress beamdead ${here()}`);
@@ -1827,22 +2128,35 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
         if (massHere) {
           await refillNetherBlocks(bot, mcData, state, log, deadline, 112).catch(() => 0);
           mem._beamDead[`${ax},${sg}`] = strand;
+          escalateRoof(mem);
           return travelDone(log, `fortress backrefill ${here()}${state._refillWhy ? ` ${state._refillWhy}` : ""}`);
         }
       }
     }
     mem._beamDead[`${ax},${sg}`] = strand;
+    escalateRoof(mem);
     rotateBeam(bot, mem);
   }
   return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}`);
 }
 
-async function fortressTunnel(bot, mcData, state, log, deadline) {
+async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
   ensureAxis(state);
   noteFortCell(bot, state);
   // equipPick already prefers diamond then any held pick — never force a
   // fresh stone pickaxe while a better one is in the bag.
   await equipPick(bot);
+  // run 065824: the roof bore walked a deck edge with no sneak held and a
+  // 1-cell overshoot dropped it 19 blocks into the dome. The deck is the
+  // whole runway — every roof-mode move holds sneak so the pathfinder can
+  // never step past an edge. Leaked sneak is safe; other movers re-set it.
+  if (opts?.roof) {
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+  }
   // Pocket-deck stock for the 044623/0441 basalt seep: same matcher as the
   // bridge so a refill-fed bag can lay the one block over a lava pocket.
   const blist = typeof NETHER_BRIDGE_BLOCKS !== "undefined" ? NETHER_BRIDGE_BLOCKS : null;
@@ -1916,6 +2230,10 @@ async function fortressTunnel(bot, mcData, state, log, deadline) {
     let sideUsed = 0;
     for (let i = 1; i <= 20; i++) {
       if (Date.now() > deadline - 1500) break;
+      // A death mid-bore respawns into the overworld — run 054811's last
+      // step kept digging at spawn (-10,76,-5). Any dimension change ends
+      // the leg on the spot.
+      if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
       if ((bot.entity?.position?.y ?? oy) < 42) {
         blocked = true;
         break;
@@ -2016,14 +2334,15 @@ async function fortressTunnel(bot, mcData, state, log, deadline) {
       // face of the 1x2 column while the wall still stands (both levels
       // open, so lateral seeps at feet AND head plus the block above the
       // head cell all count): plug each seep through a solid neighbor face,
-      // or skip the cell.
-      for (const [nx, ny, nz] of [
-        [x + 1, oy, z], [x - 1, oy, z], [x, oy, z + 1], [x, oy, z - 1],
-        [x + 1, oy + 1, z], [x - 1, oy + 1, z], [x, oy + 1, z + 1], [x, oy + 1, z - 1],
-        [x, oy + 2, z],
-      ]) {
-        if (!isLava(blockAt(bot, nx, ny, nz))) continue;
-        if (!(await plugSeep(nx, ny, nz))) {
+      // or skip the cell. A column whose whole jacket is solid non-lava
+      // cannot seep at all — `enclosed` records that so the post-dig
+      // settle window below is skipped only for the fully encased cell.
+      let enclosed = true;
+      for (const [ox2, oy2, oz2] of BORE_FACES) {
+        const fb = blockAt(bot, x + ox2, oy + oy2, z + oz2);
+        if (!(fb && !isAir(fb) && fb.boundingBox === "block" && !isLava(fb))) enclosed = false;
+        if (!isLava(fb)) continue;
+        if (!(await plugSeep(x + ox2, oy + oy2, z + oz2))) {
           blocked = true;
           break;
         }
@@ -2044,21 +2363,58 @@ async function fortressTunnel(bot, mcData, state, log, deadline) {
       // A seep the dig opened keeps flowing in after `after` — nether lava
       // ticks every 0.5s, so 6 ticks shows what arrived. If the cell went
       // hot, seal the bore mouth and stop; stepping was the 052355 burn.
-      await (bot.waitForTicks?.(6)?.catch(() => {}) || new Promise((r) => setTimeout(r, 300)));
+      // A column fully encased in solid has no face to seep through — the
+      // wait is skipped for it alone (the roof bore is all such cells).
+      if (!enclosed) await (bot.waitForTicks?.(6)?.catch(() => {}) || new Promise((r) => setTimeout(r, 300)));
       if (hotKind(blockAt(bot, x, oy, z)) || hotKind(blockAt(bot, x, oy + 1, z))) {
         await sealCell(x, oy, z);
         await sealCell(x, oy + 1, z);
         blocked = true;
         break;
       }
+      // run 0737: a 1-2 cell floor gap inside the dug tunnel is a wall to
+      // safeGoto (it requires a standable floor under the target) and to
+      // legNeedsBridge (the immediate cell still has its floor) — the leg
+      // stops on the gap's lip forever. Under roof rules the bore decks
+      // its own gap like the bridge does, then steps on.
+      if (
+        opts?.roof &&
+        !standableFloor(blockAt(bot, x, oy - 1, z)) &&
+        !hotKind(blockAt(bot, x, oy - 1, z))
+      ) {
+        const item = mat();
+        if (!item) break;
+        const placed = await executeAction(
+          bot,
+          { type: "place", item: item.name, x, y: oy - 1, z, face },
+          mcData
+        ).catch(() => ({ ok: false }));
+        if (placed?.ok === false || !standableFloor(blockAt(bot, x, oy - 1, z))) break;
+      }
       // run 0524: range=1 was satisfied while standing NEXT to the cell —
       // 126 steps of "fortress tunnel" at one spot, each pass "advanced".
       // A real step lands inside the cell, not beside it.
       const stepped = await safeGoto(bot, mcData, x, oy, z, 1, deadline);
-      const pNow = bot.entity?.position;
+      let pNow = bot.entity?.position;
+      // run 0737 rerun: same satisfied-on-the-lip case can still hit — the
+      // goto returns ok with the bot still in the previous cell (0.9m <
+      // range 1). Under roof rules walk the last meter under sneak like
+      // the bridge does before calling the cell a stop.
+      if ((!stepped || !pNow || Math.floor(pNow.x) !== x || Math.floor(pNow.z) !== z) && opts?.roof) {
+        const st = await sneakStep(bot, x, oy, z, deadline);
+        pNow = bot.entity?.position;
+        if (st && pNow && Math.floor(pNow.x) === x && Math.floor(pNow.z) === z) {
+          advanced = true;
+          continue;
+        }
+        break;
+      }
       if (!stepped || !pNow || Math.floor(pNow.x) !== x || Math.floor(pNow.z) !== z) break;
       advanced = true;
     }
+    // opts.roof: the highway owns the heading — a blocked cell ends the
+    // leg outright. No redirect, no steerAway, no second pass.
+    if (blocked && opts?.roof) break;
     if (blocked && !steered && !advanced) {
       // Aim the turn at scanned rock when a wall is near — a blind 90°
       // just spins the pillar top for another pass.
@@ -2085,6 +2441,12 @@ async function fortressTunnel(bot, mcData, state, log, deadline) {
     break;
   }
   if (voided || !advanced) {
+    // Under the roof there is no ledge escape to hand to — the highway
+    // re-plans legs itself, so a void/stop just reports the bore end.
+    if (opts?.roof) {
+      halt(bot);
+      return travelDone(log, `roof bore ${axisOf(state) || "x"} y=${(bot.entity?.position?.y ?? 0) | 0}${voided ? " void" : " stop"}`);
+    }
     // The mouth is open sky, or the pass never dug nor moved — spinning
     // here is how run_20261121 burned 9 steps on one pillar top.
     const out = await tunnelVoidExit(bot, mcData, state, log, deadline);
@@ -2130,7 +2492,26 @@ async function mineTunnelGold(bot, mcData, state, deadline, log) {
     }
     return false;
   };
-  const hits = findPositions(bot, (b) => b?.name === "nether_gold_ore", 8, 16);
+  // findBlocks walked a whole sphere synchronously for this every step —
+  // the same ore is visible to a 9x5x9 blockAt lattice around the feet
+  // (~405 reads, no callbacks), which is all the 4.2m arm can reach anyway.
+  const hits = [];
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      for (let dy = -1; dy <= 3; dy++) {
+        const b = blockAt(bot, mx + dx, my + dy, mz + dz);
+        if (b?.name === "nether_gold_ore") {
+          hits.push({ x: mx + dx, y: my + dy, z: mz + dz });
+        }
+      }
+    }
+  }
+  hits.sort(
+    (a, b2) =>
+      dist3(me, { x: a.x + 0.5, y: a.y + 0.5, z: a.z + 0.5 }) -
+      dist3(me, { x: b2.x + 0.5, y: b2.y + 0.5, z: b2.z + 0.5 })
+  );
+  if (hits.length > 16) hits.length = 16;
   let dug = 0;
   for (const p of hits) {
     if (dug >= 8 || Date.now() > deadline - 700) break;
@@ -2174,6 +2555,59 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
   const mem = memOf(state);
+  // No-net-travel watchdog: a step that never leaves an 8m ring of the
+  // last moving step counts toward _hzStill; 12 straight under roof level
+  // means every band trick is spent — the highway takes over. The anchor
+  // resets only on real displacement.
+  const pNow = bot.entity.position;
+  if (mem._hzAnchor && distH(pNow, mem._hzAnchor) < 8) mem._hzStill = (mem._hzStill || 0) + 1;
+  else { mem._hzAnchor = { x: pNow.x, z: pNow.z }; mem._hzStill = 0; }
+  if ((mem._hzStill || 0) >= 12 && pNow.y < 96) {
+    mem._roofMode = true;
+    mem._voidMiss = 0;
+    mem._hemmed = 0;
+  }
+  // Coarse drift watchdog for the "productive livelock" — run 065824: the
+  // ledge path wiggled ~17m over 240 steps at y≈73 (thin:cave_air), enough
+  // to reset _hzStill (8m) and _voidMiss every cycle while going nowhere.
+  // A 24m anchor only a real leg outruns inside 40 steps. Counted only
+  // outside roof mode so a roof grind can't pre-charge the re-arm.
+  if (!mem._roofMode) {
+    if (mem._hzSlowAnchor && distH(pNow, mem._hzSlowAnchor) < 24) mem._hzSlow = (mem._hzSlow || 0) + 1;
+    else { mem._hzSlowAnchor = { x: pNow.x, z: pNow.z }; mem._hzSlow = 0; }
+    if ((mem._hzSlow || 0) >= 40 && pNow.y < 96) {
+      mem._roofMode = true;
+      mem._voidMiss = 0;
+      mem._hemmed = 0;
+    }
+  }
+  // Dead beams also vote the roof — re-evaluated every step so a state
+  // that already carries >=2 marks escalates without another mark event.
+  escalateRoof(mem);
+  // A melee-range hostile eats the step before any mover walks into its
+  // knock — run 083057: a magma cube chewed the rise hp 20→0 while each
+  // climb just broke on the hp gate and handed the step back to it. One
+  // swing a step; the movers' own foe-gates keep their cadence inside.
+  {
+    const self = bot.entity.position;
+    let foe = null;
+    let foeD = 3.2;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (!/^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite|piglin_brute)$/.test(entName(e))) continue;
+      const d = e.position.distanceTo(self);
+      if (d < foeD) { foe = e; foeD = d; }
+    }
+    if (foe) {
+      try {
+        await bot.lookAt(foe.position.offset(0, 0.6, 0), true);
+        await bot.attack(foe);
+      } catch {
+        /* foe moved */
+      }
+      return travelDone(log, `nether foe ${entName(foe)} @${foeD.toFixed(1)}`);
+    }
+  }
   const beamFrom = { x: bot.entity.position.x, z: bot.entity.position.z };
   const y = bot.entity.position.y;
   const axisSet = mem._fortressAxis === "x" || mem._fortressAxis === "z";
@@ -2197,6 +2631,18 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // the basalt-pocket circle the old turn90 cadence walked.
   ensureBeam(bot, mem);
   try {
+    // The roof highway owns every step while _roofMode — the dynamic
+    // import keeps nether-roof.js out of the base module graph; a missing
+    // module or a null return just falls through to the band legs.
+    if (mem._roofMode) {
+      try {
+        const { roofHighwayStep } = await import("./nether-roof.js");
+        const rr = await roofHighwayStep(bot, mcData, mem, log, Date.now() + STEP_MS);
+        if (rr) return rr;
+      } catch (e) {
+        log?.(`[nether] roof ${e?.message || e}`);
+      }
+    }
     // Opportunistic wall gold, bounded to ~6s so the leg keeps its budget.
     await mineTunnelGold(bot, mcData, mem, Math.min(deadline, Date.now() + 6000), log).catch(() => 0);
     // A walkable fortress cell beats the rise — brick in reach is the goal
@@ -2363,7 +2809,14 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
   // floor band behind for placed NETHER_BRIDGE_BLOCKS, never the cell
   // under the bot, and dig them back. Hot neighbors are fine — the void
   // below the deck is not the bot's problem while it stands beside.
-  if (held() - before < 8 && Date.now() < end - 1500) {
+  // run 083937/085402/085800 RCA: on a roof-mode deck EVERY cell is
+  // load-bearing over open void — reclaim digs the floor in a +-7 box
+  // (forward cells too), then walks the deck via safeGoto with no sneak
+  // to reach far cells. Both logged "reclaimed/refilled N" lines sit one
+  // second before each mid-deck fall: the reclaim itself opens the hole
+  // the bot drops through. Under _roofMode never reclaim deck cells —
+  // the natural-rock dig above still runs.
+  if (!memOf(state)._roofMode && held() - before < 8 && Date.now() < end - 1500) {
     const me = bot.entity?.position;
     if (me) {
       const bx = Math.floor(me.x);
@@ -2397,6 +2850,11 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
         // body can't reach in one step: >=2.5m out or the block itself.
         if (Math.floor(p2.x) === c.x && Math.floor(p2.z) === c.z) continue;
         if (dist3(p2, { x: c.x + 0.5, y: c.y + 0.5, z: c.z + 0.5 }) < 2.5) continue;
+        // run 095938: over a void the dug cell IS the walkway — the
+        // leash then paths the bot straight back over the fresh hole.
+        // Only reclaim cells with ground 1-2 below (a survivable lip),
+        // never a void deck cell.
+        if (!solidCube(blockAt(bot, c.x, c.y - 1, c.z)) && !solidCube(blockAt(bot, c.x, c.y - 2, c.z))) continue;
         if (dist3(p2, { x: c.x + 0.5, y: c.y + 0.5, z: c.z + 0.5 }) > 3.9) {
           const s = standNear(c.x, c.z);
           if (!s) continue;
@@ -3111,7 +3569,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
 // the pearl leg steers off state.warpedForestPos. Returns
 // {found, x, y, z, name, warped:{x,y,z}|null}.
 export async function scanFortressBand(bot, radius = 96) {
-  const out = { found: false, x: 0, y: 0, z: 0, name: null, warped: null };
+  const out = { found: false, x: 0, y: 0, z: 0, name: null, warped: null, checks: 0, yields: 0 };
   const me = bot?.entity?.position;
   if (!me || typeof bot?.blockAt !== "function") return out;
   const bx = Math.floor(me.x);
@@ -3131,6 +3589,8 @@ export async function scanFortressBand(bot, radius = 96) {
           out.y = y;
           out.z = z;
           out.name = n;
+          out.checks = checks;
+          out.yields = sweeps;
           return out;
         }
         if (!out.warped && n === "warped_nylium" && y >= 32 && y <= 95) {
@@ -3144,5 +3604,58 @@ export async function scanFortressBand(bot, radius = 96) {
       }
     }
   }
+  out.checks = checks;
+  out.yields = sweeps;
   return out;
 }
+
+// ── nether-roof.js (W2) imports these — the roof highway rides the same
+// guards (cellHazard/lavaGoal/standableFloor/hotKind/diggable) and moving
+// primitives (digSolid/safeGoto/sneakBridge/fortressTunnel/stairUp/poleUp)
+// the band legs use. Keep names identical: the list IS the contract.
+export {
+  blockAt,
+  isAir,
+  hotKind,
+  standableFloor,
+  diggable,
+  cellHazard,
+  lavaGoal,
+  digSolid,
+  safeGoto,
+  placeIntoCell,
+  plugLavaNear,
+  coverItem,
+  pickBridgeItem,
+  bridgeStock,
+  firmStock,
+  equipPick,
+  invItems,
+  countNamed,
+  entName,
+  dist3,
+  distH,
+  sleep,
+  sneakStep,
+  sneakBridge,
+  fortressTunnel,
+  travelDone,
+  memOf,
+  commitBeam,
+  axisOf,
+  signOf,
+  ensureAxis,
+  turn90,
+  stairUp,
+  poleUp,
+  BLAST_FIRM,
+  BORE_FACES,
+  BAND_LO,
+  BAND_HI,
+  SPAWNER,
+  PREFERRED,
+  mineTunnelGold,
+  findPositions,
+  nearestPos,
+  STEP_MS,
+};

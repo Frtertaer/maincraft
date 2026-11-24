@@ -7528,6 +7528,224 @@ const mkCtx = (world, over = {}) => ({
       }
     }
   }
+
+  // ── iter19 roof-highway contracts: the async belt scan's check/yield
+  // accounting, the _roofMode climb+bore dispatch, the thin-fin roof cut,
+  // the verified column descent, the gold dry-run fallthrough, and the
+  // loopPace ordering literal in clear-run.js (source only; importing it
+  // would start a live bot). ──
+  {
+    const { EventEmitter } = await import("events");
+    const fortMod = await import("./nether-fortress.js");
+    const roofMod = await import("./nether-roof.js");
+    const { sneakBridge, netherHorizonStep } = fortMod;
+    const { roofHighwayStep, descendToFortress } = roofMod;
+    const srcDir = path.dirname(fileURLToPath(import.meta.url));
+    const crSrc = fs.readFileSync(path.join(srcDir, "clear-run.js"), "utf8");
+    const fnSlice = (src, name) => {
+      const m = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`).exec(src);
+      if (!m) return "";
+      const rest = src.slice(m.index + m[0].length);
+      const n = rest.search(/\n(?:export )?(?:async )?function /);
+      return n < 0 ? src.slice(m.index) : src.slice(m.index, m.index + m[0].length + n);
+    };
+    const mkRoof = (blocks, opts) => {
+      const inner = mkNetherBot(blocks, opts);
+      const b = Object.assign(new EventEmitter(), inner);
+      const rawAt = b.blockAt.bind(b);
+      b.blockAt = (p) => {
+        const blk = rawAt(p);
+        if (blk) blk.type = /^(air|cave_air|void_air)$/.test(blk.name) ? 0 : 1;
+        return blk;
+      };
+      b._goals = [];
+      b.pathfinder.setGoal = (g) => {
+        b.pathfinder.goal = g;
+        if (g) {
+          b._goals.push(g);
+          b.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+          setImmediate(() => b.emit("goal_reached", g));
+        }
+      };
+      return b;
+    };
+    const patchWalk = (b) => {
+      const realSet = b.setControlState.bind(b);
+      b.setControlState = (k, v) => {
+        realSet(k, v);
+        if (k === "forward" && v === true && b._look) {
+          b.entity.position = new Vec3(b._look.x, Math.floor(b._look.y), b._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = b.entity.position;
+          b.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+    };
+
+    // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
+    // the async sweep must still count checks and setImmediate yields.
+    {
+      const bandBot = mkNetherBot(
+        { [NKey(72, 61, 12)]: "nether_bricks", [NKey(72, 62, 12)]: "nether_bricks" },
+        {
+          pos: new Vec3(0.5, 106, 0.5),
+          fallback: (p) => (p.y <= 90 ? "netherrack" : "air"),
+        }
+      );
+      const rBand = await fortMod.scanFortressBand(bandBot, 96);
+      const dBand = Math.hypot(rBand.x - 0.5, rBand.y - 106, rBand.z - 0.5);
+      check(
+        "scanFortressBand finds ~85m brick and counts checks/yields",
+        rBand && rBand.found === true && rBand.name === "nether_bricks" && Math.abs(dBand - 85) <= 1 && rBand.checks > 6000 && rBand.yields >= 1,
+        `r=${JSON.stringify(rBand)} d=${Math.round(dBand * 100) / 100}`
+      );
+    }
+
+    // (2) roofHighwayStep: under ROOF_LO the stair owns the rise; inside
+    // the band the 1x2 bore owns the highway leg. Both must claim roof.
+    {
+      const climbW = {};
+      for (let cx = -1; cx <= 2; cx++) for (let cz = -1; cz <= 2; cz++) climbW[NKey(cx, 71, cz)] = "basalt";
+      climbW[NKey(1, 72, 0)] = "netherrack";
+      climbW[NKey(1, 73, 0)] = "netherrack";
+      const climbBot = mkRoof(climbW, {
+        pos: new Vec3(0.5, 72, 0.5),
+        items: [{ name: "basalt", count: 64 }],
+        fallback: (p) => (p.y <= 120 ? "netherrack" : "air"),
+      });
+      patchWalk(climbBot);
+      const stClimb = { _roofMode: true };
+      const climbMsgs = [];
+      let climbCalls = 0;
+      for (; climbCalls < 8 && climbBot.entity.position.y <= 72; climbCalls++) {
+        const r = await roofHighwayStep(climbBot, null, stClimb, () => {}, Date.now() + 30000);
+        climbMsgs.push(r?.message || String(r));
+      }
+      check(
+        "roofHighwayStep climbs under ROOF_LO; every leg claims roof",
+        climbBot.entity.position.y > 72 && climbMsgs.length > 0 && climbMsgs.every((m) => /^roof /.test(m)),
+        `calls=${climbCalls} pos=${JSON.stringify(climbBot.entity.position)} msgs=${climbMsgs.join(" | ")}`
+      );
+
+      const hwW = {};
+      for (let cx = -2; cx <= 4; cx++) for (let cz = -2; cz <= 4; cz++) hwW[NKey(cx, 105, cz)] = "netherrack";
+      const hwBot = mkRoof(hwW, {
+        pos: new Vec3(0.5, 106, 0.5),
+        items: [{ name: "basalt", count: 64 }],
+        fallback: (p) => (p.y <= 120 ? "netherrack" : "air"),
+      });
+      const rHw = await roofHighwayStep(hwBot, null, { _roofMode: true }, () => {}, Date.now() + 30000);
+      check(
+        "roofHighwayStep bores the 1x2 highway leg at band level",
+        rHw && /roof (tunnel|bore)/.test(rHw.message || "") && hwBot.entity.position.x - 0.5 >= 1,
+        `r=${JSON.stringify(rHw)} pos=${JSON.stringify(hwBot.entity.position)}`
+      );
+    }
+
+    // (3) sneakBridge thin-fin: without roof opts the 1-cell fin vetoes
+    // the deck (`thin:`); with {roof:true} + full firm bag it cuts through.
+    {
+      const finW = { [NKey(0, 105, 0)]: "netherrack", [NKey(1, 106, 0)]: "basalt" };
+      const finBot = mkNetherBot(finW, {
+        pos: new Vec3(0.5, 106, 0.5),
+        items: [{ name: "basalt", count: 64 }], // bridge stock >=48 AND firm stock >=64
+      });
+      patchWalk(finBot);
+      const stFin = { _fortressAxis: "x", _fortressSign: 1 };
+      const mThin = await sneakBridge(finBot, null, stFin, Date.now() + 30000);
+      const whyThin = stFin._bridgeWhy;
+      const mCut = await sneakBridge(finBot, null, stFin, Date.now() + 30000, { roof: true });
+      const decked = [...finBot._world.entries()].filter(([k, v]) => {
+        const [x, y, z] = k.split(",").map(Number);
+        return v === "basalt" && y === 105 && z === 0 && x > 1;
+      });
+      check(
+        "sneakBridge thin veto yields to roof fin-cut under firm bag",
+        mThin === 0 && /^thin:/.test(whyThin || "") && typeof mCut === "number" && mCut >= 3 && decked.length >= 2,
+        `thin=${JSON.stringify(mThin)} why=${whyThin} cut=${mCut} decks=${decked.map((d) => d[0]).join("|")}`
+      );
+    }
+
+    // (4) descendToFortress: probe -> approach bore -> helix -> bricks.
+    // The brick face at x=10 stops the 20-cell bore beside the column;
+    // uniform mock rock has no natural wall in the lane.
+    {
+      const pkW = {};
+      for (let x = 10; x <= 13; x++) for (let y = 63; y <= 67; y++) for (let z = 0; z <= 3; z++) pkW[NKey(x, y, z)] = "air";
+      for (let x = 10; x <= 13; x++) for (let z = 0; z <= 3; z++) pkW[NKey(x, 62, z)] = "nether_bricks";
+      pkW[NKey(10, 106, 0)] = "nether_bricks";
+      pkW[NKey(10, 107, 0)] = "nether_bricks";
+      const pkBot = mkRoof(pkW, {
+        pos: new Vec3(2.5, 106, 0.5),
+        items: [{ name: "basalt", count: 64 }],
+        fallback: (p) => (p.y <= 110 ? "netherrack" : "air"),
+      });
+      const stPk = { _fortressSite: { x: 11, y: 62, z: 1 }, _roofMode: true };
+      const pkMsgs = [];
+      let pkCalls = 0;
+      for (; pkCalls < 6 && !stPk.fortressContact; pkCalls++) {
+        const r = await descendToFortress(pkBot, null, stPk, () => {}, Date.now() + 30000);
+        pkMsgs.push(r?.message || String(r));
+      }
+      const pkPos = pkBot.entity.position;
+      const pkUnder = pkBot.blockAt(new Vec3(Math.floor(pkPos.x), Math.floor(pkPos.y) - 1, Math.floor(pkPos.z)));
+      check(
+        "descendToFortress lands on bricks and clears _roofMode",
+        Math.floor(pkPos.y) === 63 && pkUnder?.name === "nether_bricks" && !!stPk.fortressContact && stPk._roofMode === false,
+        `calls=${pkCalls} pos=${JSON.stringify(pkPos)} under=${pkUnder?.name} contact=${JSON.stringify(stPk.fortressContact)} msgs=${pkMsgs.join(" | ")}`
+      );
+    }
+
+    // (5) gold dry-run livelock: ore out of reach OR a face the dig never
+    // breaks — the progression guard `gold?.message && !gold.done &&
+    // !/no nether_gold_ore|guarded/` must not claim the step.
+    {
+      const { ensureNetherGoldArmor } = await import("./nether-gold.js");
+      const claims = (g) => !!(g && g.message && !g.done && !/no nether_gold_ore|guarded/.test(g.message));
+      const farBot = mkNetherBot({ [NKey(10, 48, 0)]: "nether_gold_ore" }, { items: [{ name: "iron_pickaxe", count: 1 }] });
+      const rFar = await ensureNetherGoldArmor(farBot, null, () => {});
+      const nearBot = mkNetherBot({ [NKey(1, 49, 0)]: "nether_gold_ore" }, { items: [{ name: "iron_pickaxe", count: 1 }] });
+      nearBot.dig = async (b) => { nearBot._hist.push(`dig:${b?.name}`); }; // face never breaks
+      const rNear = await ensureNetherGoldArmor(nearBot, null, () => {});
+      check(
+        "gold dry-run falls through to travel when ore unreachable/unbreakable",
+        !claims(rFar) && !claims(rNear),
+        `far=${JSON.stringify(rFar)} near=${JSON.stringify(rNear)}`
+      );
+    }
+
+    // (6) allBeamsDead -> roof: two dead headings re-arm _roofMode inside
+    // the step; the dynamic dispatch's result is a "roof ..." claim.
+    {
+      const deadBot = mkRoof({}, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "netherrack", count: 64 }],
+        fallback: (p) => (p.y <= 120 ? "netherrack" : "air"),
+      });
+      patchWalk(deadBot);
+      const stDead = { _beamDead: { "x,1": { x: 0, z: 0 }, "z,1": { x: 0, z: 0 } } };
+      const rDead = await netherHorizonStep(deadBot, null, stDead, () => {});
+      check(
+        "two dead beams escalate to roof highway inside the step",
+        rDead && /^roof /.test(rDead.message || "") && stDead._roofMode === true,
+        `r=${JSON.stringify(rDead)} roof=${stDead._roofMode}`
+      );
+    }
+
+    // (7) loopPace ordering literal in clear-run.js: the setImmediate
+    // flush precedes act("loopPace") and the moved step pays 120ms.
+    {
+      const paceFn = fnSlice(crSrc, "main");
+      const paceBody = paceFn || crSrc;
+      const flushAt = paceBody.indexOf("setImmediate");
+      const actAt = paceBody.indexOf('act("loopPace")');
+      check(
+        "clear-run pace: setImmediate flush precedes loopPace; moved pays 120",
+        flushAt >= 0 && actAt > flushAt && /moved\s*\?\s*120\s*:/.test(paceBody),
+        `fn=${paceFn.length} flush=${flushAt} act=${actAt} lit=${/moved\s*\?\s*120\s*:/.test(paceBody)}`
+      );
+    }
+  }
 }
 
 // --- deep-water / pillar guards: the y<50 ladder ends at a source scoop,

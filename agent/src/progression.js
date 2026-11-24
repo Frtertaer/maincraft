@@ -26311,6 +26311,28 @@ async function phasePearls(bot, mcData, state, log) {
   const armor = armorPoints(worn);
   const tod = bot.time?.timeOfDay ?? 0;
   const night = tod > 13000 && tod < 23000;
+  // The warped/crimson findBlocks were a pair of SYNC 48m sphere walks on
+  // EVERY pearl tick — the same stall class the blaze detector traded for
+  // scanFortressBand (biome blocks are palette-common inside their biome,
+  // so the walk is the expensive kind). They ride the same movedScan
+  // cadence now — first pearl tick, >=24m of travel, or every 8 ticks —
+  // and pearlIntent reads the cached verdicts between scans; the 72m seek
+  // scan below is gated on this flag too.
+  const pearlScanDue = (() => {
+    const at = state._pearlScanAt;
+    const p = bot.entity?.position;
+    state._pearlScanTick = (state._pearlScanTick || 0) + 1;
+    if (!at || !p || Math.hypot(p.x - at.x, p.z - at.z) >= 24 || state._pearlScanTick >= 8) {
+      state._pearlScanAt = { x: p ? p.x : 0, z: p ? p.z : 0 };
+      state._pearlScanTick = 0;
+      return true;
+    }
+    return false;
+  })();
+  if (pearlScanDue) {
+    state._warpedNear = !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "enderman", maxDistance: 48 });
+    state._crimsonNear = !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "piglin", maxDistance: 48 });
+  }
   const intent = pearlIntent({
     pearls: countItem(bot, "ender_pearl"),
     eyes: countItem(bot, "ender_eye"),
@@ -26325,8 +26347,8 @@ async function phasePearls(bot, mcData, state, log) {
     armor,
     health: bot.health ?? 0,
     night,
-    warpedNear: !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "enderman", maxDistance: 48 }),
-    crimsonNear: !!bot.findBlock?.({ matching: (b) => netherBiomeSteer(b?.name) === "piglin", maxDistance: 48 }),
+    warpedNear: !!state._warpedNear,
+    crimsonNear: !!state._crimsonNear,
   });
   if (intent === "enough") {
     return { ok: true, phase: "pearls", message: `pearls banked (${countItem(bot, "ender_pearl")})`, milestone: "PEARL" };
@@ -26367,17 +26389,39 @@ async function phasePearls(bot, mcData, state, log) {
     const want = intent === "seek_enderman" ? "enderman" : "piglin";
     // The fortress-beam legs pin the first enderman-biome sighting in
     // state.warpedForestPos — a proven warped forest outranks whatever
-    // warped block a fresh 72m scan happens to land first.
+    // warped block a fresh 72m scan happens to land first. That scan is a
+    // SYNC sphere walk (~1.5M cells at 72m), so it fires only on the
+    // pearlScanDue cadence and never while the pin already covers the ask;
+    // the last hit keeps steering between scans.
+    if (pearlScanDue && !(want === "enderman" && state.warpedForestPos)) {
+      const hit = bot.findBlock({ matching: (b) => netherBiomeSteer(b?.name) === want, maxDistance: 72 })?.position || null;
+      state._pearlSeek = hit ? { want, x: hit.x, y: hit.y, z: hit.z } : null;
+    }
     const marker =
       (want === "enderman" && state.warpedForestPos) ||
-      bot.findBlock({ matching: (b) => netherBiomeSteer(b?.name) === want, maxDistance: 72 })?.position;
+      (state._pearlSeek?.want === want ? state._pearlSeek : null);
     if (marker) {
-      await executeAction(
-        bot,
-        { type: "goto", x: marker.x, y: marker.y + 1, z: marker.z, range: 3, timeoutMs: 45000 },
-        mcData
-      ).catch(() => ({}));
-      return { ok: true, phase: "pearls", message: `toward ${want} ground` };
+      // a warped forest on the far side of a lava sea used to get this as
+      // a blind 45s goto. fortressApproach is the same verified-hop
+      // contract the fortress legs use (plugLavaNear + pathStandable +
+      // safeGoto — lava / a void>3 refuses before the pathfinder moves);
+      // hop until inside the marker, bounded like the old walk.
+      const target = { x: marker.x, y: (marker.y ?? bot.entity?.position?.y ?? 64) + 1, z: marker.z };
+      const deadline = Date.now() + 45000;
+      let reached = false;
+      for (let hops = 0; hops < 6 && Date.now() < deadline - 2000; hops++) {
+        const stepped = await fortressApproach(bot, mcData, target, deadline).catch(() => null);
+        if (stepped === "went") {
+          reached = true;
+          continue;
+        }
+        if (stepped === "near") reached = true;
+        break; // "refused" | null — no verified leg remains toward the marker
+      }
+      // a first-hop refusal means the marker sits across something the
+      // guards won't walk — bail onto the no-marker path (hunt / barter /
+      // sweep below) instead of claiming an idle step on it every tick
+      if (reached) return { ok: true, phase: "pearls", message: `toward ${want} ground` };
     }
   }
   if (enderman && (armor >= 7 || bot.health >= 16)) {
