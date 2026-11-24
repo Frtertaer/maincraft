@@ -1074,6 +1074,34 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
   return travelDone(log, "roof descend bore");
 }
 
+// iter22b: parked on top of the site through a solid mass — the column
+// probe wants rock all the way to site.y-1 and can never verify a shaft
+// over the fortress's hollow hall, so a live run just waits the
+// movement-gate out forever (run 24: "column wait #2" x120 at distXZ=3).
+// A feet-shaft needs no geometry: dig the cell under the boots one level
+// a call — each drop lands on the level just dug, skirtHot vetoes the
+// 3x3 below first, and the first air/undiggable cell hands the step back
+// to the probes. ~1m a call, but certain through solid rock.
+async function siteShaftStep(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const site = mem._fortressSite;
+  const p = bot.entity?.position;
+  if (!site || !p) return null;
+  if (distH(p, site) > 4) return null; // only truly parked-on-top digs straight down
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (y <= Math.floor(site.y) + 1) return null; // deck level — exit bore's turn
+  const under = blockAt(bot, x, y - 1, z);
+  if (!columnSolid(under)) return null; // air/void/ban below — probes own it
+  if (skirtHot(bot, x, y - 2, z)) return null; // lava/fire pocket under the floor
+  if (Date.now() > deadline - 2500) return null;
+  if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) return null;
+  // let the drop settle before the next call re-reads the feet level
+  await new Promise((r) => setTimeout(r, 240));
+  return travelDone(log, `roof shaft y=${y - 1}`);
+}
+
 // The site endgame: probe a verified solid 1x2 column near the site, bore
 // to it, zigzag-dig down alternating the two shaft cells (each stand keeps
 // its tread — the cell under it is the next level's head-dig, so the stair
@@ -1102,6 +1130,13 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   const dropScale = Math.max(3, Math.ceil(Math.abs(Math.floor(p.y) - siteY) / 16));
   const colMissCap = 6 * dropScale;
   const approachCap = 6 * dropScale;
+
+  // iter22b: parked on top of the site through solid rock — the feet-shaft
+  // needs no column geometry and beats every probe path, helix included.
+  {
+    const sr = await siteShaftStep(bot, mcData, state, log, deadline);
+    if (sr) return sr;
+  }
 
   let col = mem._descend || null;
   // A cached column means a descent is mid-flight — never re-probe rock
@@ -1144,11 +1179,15 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
     mem._scanAt = mem._scanAt || {};
     if ((mem._colMiss || 0) > 0) {
       const at = mem._scanAt.column;
-      if (at && distH(p, at) < 16) {
+      // iter22b: the mover can be a no-op in a void pocket — cap the waits
+      // so a stranded pocket still re-probes instead of waiting forever.
+      if (at && distH(p, at) < 16 && (mem._colWait || 0) < 8) {
+        mem._colWait = (mem._colWait || 0) + 1;
         aimCardinal(mem, site.x - p.x, site.z - p.z);
         await roofMover(bot, mcData, mem, log, deadline);
         return travelDone(log, `roof column wait #${mem._colMiss}`);
       }
+      mem._colWait = 0;
     }
     mem._scanAt.column = { x: p.x, z: p.z };
     col = await findDescentColumn(bot, site);

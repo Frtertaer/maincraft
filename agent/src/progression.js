@@ -26271,8 +26271,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     }
   }
   const p = bot.entity.position;
+  const pinned = state._fortressSite;
+  const pinnedNear = pinned && Math.hypot(pinned.x - p.x, pinned.z - p.z) < 48;
   const known = sitesLoad(bot, "fortress").sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0];
-  if (known && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
+  // a pinned roof site owns this radius — a remembered anchor must not
+  // drag the descent across the map mid-shaft (run 24: 198,-122 pulled
+  // the bot off site (178,-157) into a cavern kill).
+  if (!pinnedNear && known && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
     const key = `${Math.round(known.x / 8)},${Math.round(known.z / 8)}`;
     state._siteFail = state._siteFail?.key === key && Math.hypot(state._siteFail.x - p.x, state._siteFail.z - p.z) < 80
       ? state._siteFail
