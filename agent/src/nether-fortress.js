@@ -3052,9 +3052,10 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   try {
     // iter22: quadrant sweep — a leg walked to its length with no site
     // in reach turns the beam 90°, first toward the nearer uncrossed
-    // zero line. Roof legs keep the highway's own heading plan; a pinned
-    // site keeps the approach/descend (sweepBeamTurn vets that itself).
-    if (!mem._roofMode) sweepBeamTurn(bot, mem, log, siteNear);
+    // zero line. Roof legs sweep too — the highway follows _fortressBeam
+    // either way; a pinned site keeps the approach/descend
+    // (sweepBeamTurn vets that itself).
+    sweepBeamTurn(bot, mem, log, siteNear);
     // iter22: cross-beam drift — a cavern knockoff >20m off the beam
     // line hops back toward it or adopts the parallel line, whichever
     // is cheaper. Held while a rise-pinned sidestep episode owns the
