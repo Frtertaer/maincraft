@@ -1483,6 +1483,64 @@ function hasExposedCliff(bot) {
   return false;
 }
 
+// iter29 run-32 (the 18,69,10 lip-slip death): hasExposedCliff reads only
+// the ~1m apron — a centered tread can still hang one cell off a >6m
+// void. Before ANY open jump each cardinal side must be walled (solid
+// at body or head level) or drop <=6 deep; one bare >6m side vetoes.
+function jumpEnclosedSafe(bot, x, y, z) {
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block");
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (solid(blockAt(bot, nx, y, nz)) || solid(blockAt(bot, nx, y + 1, nz))) continue;
+    let open = 0;
+    for (let dy = 1; dy <= 7; dy++) {
+      const b = blockAt(bot, nx, y - dy, nz);
+      if (b && !isAir(b) && (b.boundingBox === "block" || hotKind(b))) break;
+      open += 1;
+    }
+    if (open > 6) return false;
+  }
+  return true;
+}
+
+// iter29 run-32: the slip/hp abort writes _noOpenJump on the jump column
+// — a lip that dropped the bot once never earns a second tread over the
+// void. The ban holds ~10min (a session is well inside the window).
+function openJumpBanned(mem, x, z) {
+  const nb = mem?._noOpenJump;
+  return !!nb && nb.x === x && nb.z === z && Date.now() - nb.t < 6e5;
+}
+
+// iter29 run-32: the open jump's fallback wall — when a jump cell has a
+// >6m open side and no burrow face exists, spend firm stock on a 1x2
+// guardrail (body AND head level) on every open side. placeIntoCell
+// re-reads the cell solid before returning true, so a rail that cannot
+// land refuses the jump — never a half-guard over the void.
+async function railOpenSides(bot, x, y, z, deadline) {
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block");
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (solid(blockAt(bot, nx, y, nz)) || solid(blockAt(bot, nx, y + 1, nz))) continue;
+    let open = 0;
+    for (let dy = 1; dy <= 7; dy++) {
+      const b = blockAt(bot, nx, y - dy, nz);
+      if (b && !isAir(b) && (b.boundingBox === "block" || hotKind(b))) break;
+      open += 1;
+    }
+    if (open <= 6) continue; // survivable side — no rail owed
+    for (const ry of [y, y + 1]) {
+      if (Date.now() > deadline - 1200) return false;
+      if (solid(blockAt(bot, nx, ry, nz))) continue;
+      const item = pickBridgeItem(bot, true) || coverItem(bot);
+      if (!item) return false;
+      if (!(await placeIntoCell(bot, item, nx, ry, nz).catch(() => false))) return false;
+    }
+  }
+  return true;
+}
+
 // Nearest diggable rock face within ~6m on any cardinal: a column whose
 // feet or head cell is diggable mass backed by a solid neighbor (a lone
 // floating cube is not a wall). Air cells between the boots and the face
@@ -1684,9 +1742,39 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
   // No face within 8m: the guarded open pole — proven floor, firm stock,
   // a 1-block lip on every open face, hard center lock. Bare floor or
   // thin stock stays a refusal.
-  if (firmStock(bot) >= 48 && standableFloor(blockAt(bot, x, y - 1, z))) {
+  // iter29 run-32: + the column must not carry a slip/hp ban, hp>=18, and
+  // the jump cell must verify enclosed after the lips — burrow first on
+  // a bare >6m side, then a verified 1x2 rail on firm stock, else refuse.
+  if (
+    firmStock(bot) >= 48 &&
+    standableFloor(blockAt(bot, x, y - 1, z)) &&
+    !openJumpBanned(mem, x, z) &&
+    (bot.health ?? 20) >= 18
+  ) {
     await ledgeLipPlace(bot, mcData, x, y, z, deadline).catch(() => 0);
+    if (!jumpEnclosedSafe(bot, x, y, z)) {
+      if (!(await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false))) {
+        const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
+        if (!(railed && jumpEnclosedSafe(bot, x, y, z))) return false;
+      }
+    }
     const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48, { openOk: true, center: 0.2 }).catch(() => 0);
+    const q2 = bot.entity?.position;
+    // iter29 run-32: a >=2m slip off the lip or hp<18 disarms the open
+    // pole at this column ~10min — sneak, eat, burrow or refuse. The
+    // same bare tread never earns a second jump (the run-32 re-jump).
+    if (!q2 || q2.y <= y - 2 || (bot.health ?? 20) < 18) {
+      mem._noOpenJump = { x, z, t: Date.now() };
+      try {
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+      if ((bot.food ?? 20) < 20 && (bot.health ?? 20) < 18) await eatCookedPorkchop(bot).catch(() => false);
+      const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
+      halt(bot);
+      return inRock;
+    }
     if (rose > 0) {
       mem._sealedRise = SHAFT_TARGET;
       mem._roofMode = true;
@@ -1930,8 +2018,13 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
     }
   }
   const cap = Math.min(Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2), Number.isFinite(mem._workY) ? mem._workY : Infinity);
+  // iter29 run-32: a column the slip/hp abort banned never re-jumps open.
+  const sx = Math.floor(q0.x);
+  const sz = Math.floor(q0.z);
+  if (opts?.openOk && openJumpBanned(mem, sx, sz)) return 0;
   let rose = 0;
   let foeSwings = 0;
+  let lastY = yIn; // open-pole slip detector — the tread only ever rises
   try {
     bot.setControlState("sneak", true);
   } catch {
@@ -2038,6 +2131,25 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
         const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
         if (!inRock) break;
         continue; // re-read the position inside the wall
+      }
+      // iter29 run-32: openOk re-earns EVERY jump cell — the lip at the
+      // base does not wall the cells above it. A banned column, a >=2m
+      // slip off a tread, or hp<18 disarms the open pole (ban ~10min +
+      // eat); a bare >6m side earns the burrow first, then a verified
+      // 1x2 rail on firm stock, else refusal — never a bare 1x1 jump.
+      if (opts?.openOk) {
+        if (openJumpBanned(mem, x, z) || openJumpBanned(mem, sx, sz)) break;
+        if (y <= lastY - 2 || (bot.health ?? 20) < 18) {
+          mem._noOpenJump = { x: sx, z: sz, t: Date.now() };
+          if ((bot.food ?? 20) < 20 && (bot.health ?? 20) < 18) await eatCookedPorkchop(bot).catch(() => false);
+          break;
+        }
+        lastY = y;
+        if (!jumpEnclosedSafe(bot, x, y, z)) {
+          if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) continue;
+          const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
+          if (!(railed && jumpEnclosedSafe(bot, x, y, z))) break;
+        }
       }
       for (const dy of [1, 2]) {
         const b = blockAt(bot, x, y + dy, z);
@@ -5037,6 +5149,10 @@ export {
   stairUp,
   poleUp,
   hasExposedCliff,
+  jumpEnclosedSafe,
+  openJumpBanned,
+  railOpenSides,
+  eatCookedPorkchop,
   nearestWallFace,
   cliffWallBurrow,
   BLAST_FIRM,

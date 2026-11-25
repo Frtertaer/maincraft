@@ -40,6 +40,10 @@ import {
   refillNetherBlocks,
   SPAWNER,
   hasExposedCliff,
+  jumpEnclosedSafe,
+  openJumpBanned,
+  railOpenSides,
+  eatCookedPorkchop,
   nearestWallFace,
   cliffWallBurrow,
   firmStock,
@@ -773,6 +777,9 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
     // soft rock is the same edge with extra steps.
     const floor = blockAt(bot, x, y - 1, z);
     if (!standableFloor(floor) || hotKind(floor)) break;
+    // iter29 run-32: a column the slip abort banned (~10min) or a hurt
+    // bot never earns the lip pole — the run-32 re-jump was exactly this.
+    if (openJumpBanned(mem, x, z) || (bot.health ?? 20) < 18) break;
     // The open faces hasExposedCliff flags: apron-adjacent, feet cell not
     // solid, column open >3 deep. One lip block at the face's floor cell
     // closes the scan at dy=1 — and it always has the floor's own side
@@ -802,6 +809,15 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
       if (item && (await placeIntoCell(bot, item, nx, y - 1, nz))) lips += 1;
     }
     if (lips < open.length || hasExposedCliff(bot)) break; // a half-guard is still an edge
+    // iter29 run-32: lips close the apron scan, not the jump cell — a
+    // non-apron side can still hang a >6m void (the run-32 slip side).
+    // Bare side: burrow into a wall face, else a verified 1x2 rail on
+    // firm stock, else refuse — never a bare 1x1 jump over the void.
+    if (!jumpEnclosedSafe(bot, x, y, z)) {
+      if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) continue;
+      const railed = firm >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
+      if (!(railed && jumpEnclosedSafe(bot, x, y, z))) break;
+    }
     // Center-lock tighter than poleUp's own park: |frac-0.5|<0.2 seats
     // its first check instantly — an unseatable park refuses the jump.
     const ccx = x + 0.5;
@@ -838,7 +854,24 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
     if (via !== "burrow") via = "lip";
     await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
     const q2 = bot.entity?.position;
-    if (!q2 || q2.y <= y + 0.5) break; // the guard earned no level — stop churning
+    // iter29 run-32: a >=2m slip off the lip or hp<18 disarms the open
+    // pole at this column ~10min — sneak, eat, and take the burrow if a
+    // face reaches from wherever the slide landed; else refuse outright.
+    if (!q2 || q2.y <= y - 2 || (bot.health ?? 20) < 18) {
+      mem._noOpenJump = { x, z, t: Date.now() };
+      try {
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+      if ((bot.food ?? 20) < 20 && (bot.health ?? 20) < 18) await eatCookedPorkchop(bot).catch(() => false);
+      if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) {
+        via = "burrow";
+        continue;
+      }
+      break;
+    }
+    if (q2.y <= y + 0.5) break; // the guard earned no level — stop churning
   }
   const pe = bot.entity?.position;
   return { rose: pe ? Math.max(0, pe.y - y0) : 0, via };

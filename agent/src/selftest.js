@@ -9708,6 +9708,175 @@ const mkCtx = (world, over = {}) => ({
         );
       }
     }
+
+    // ── iter29 (run 32): the 18,69,10 lip-slip death — an open lip tread
+    // dropped the bot over a >6m void and the SAME column's guarded pole
+    // re-armed a second open jump. The lip/openOk path now re-earns every
+    // jump cell: each cardinal side must be walled at body or head level
+    // or open <=6 below (jumpEnclosedSafe); a bare >6m side takes the
+    // burrow first, else a verified 1x2 rail on firm stock (railOpenSides),
+    // else refusal — never a bare 1x1 jump. A >=2m slip off the lip or
+    // hp<18 writes mem._noOpenJump (~10min): sneak pins and the banned
+    // column refuses the next open pole outright. ──
+    {
+      const roofSrc29 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const fortSrc29 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const src29 = `${roofSrc29}\n${fortSrc29}`;
+      const hasOpenBan =
+        /jumpEnclosedSafe|openJumpBanned|railOpenSides|_noOpenJump/.test(src29) ||
+        /guardrail|guardRail|lipSteer|steerLip|lipVoid|openVoid|voidOpen|deepVoid|voidDeep|_lipBan|_openBan|_openPoleBan|_bannedCol/.test(src29);
+      const items29 = [
+        { name: "iron_pickaxe", count: 1 },
+        { name: "basalt", count: 64 }, // firm bag >=48 — the lip admit and the rail spend
+      ];
+      const openRiseTag = /lip[-_ ]?rise|open[-_ ](?:pole|rise|jump)|tread[-_ ]?jump/i;
+      const routedTag = /burrow|guard|rail|steer|refus|sealed|arrest|halt|drop|void|flank|retreat|bore|tunnel|sweep|foe|wall|wait/i;
+      // A 1-cell lip at y=64 (floor 63) hanging over a cavern floored 20m
+      // down — every cardinal side is bare air to y=44, no wall face to
+      // burrow, firm bag full. `shelf` adds a landing at y=61 for the slip.
+      const mkLip29 = (shelf) => {
+        const w = {};
+        for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) w[NKey(x, 44, z)] = "netherrack";
+        w[NKey(0, 63, 0)] = "netherrack";
+        if (shelf) w[NKey(0, 61, 0)] = "netherrack";
+        return w;
+      };
+      const banFlagged = (st, b) =>
+        [st, b].some((o) =>
+          Object.entries(o || {}).some(
+            ([k, v]) => v && /noOpenJump|openJump|lipBan|openBan|lipSlip|slipBan|banCol|lipCols|openCols|lipLock|openLock/i.test(k)
+          )
+        );
+
+      // (T1) the >6m void lip: no face in reach, firm bag, proven floor —
+      // the step must never ride a bare 1x1 open jump. A rise only counts
+      // guarded (jumpEnclosedSafe-verified sides — the lips/rails the fix
+      // lays) or off the lip column (burrow/steer); a refusal earns its
+      // tag. An unguarded open rise fails.
+      {
+        const b = mkRoof(mkLip29(false), {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: items29,
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        const logs = [];
+        let r = null;
+        if (hasOpenBan) {
+          r = await roofHighwayStep(b, null, st, (m) => logs.push(m), Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+        }
+        const msg = `${r?.message || ""} ${logs.join(" ")}`;
+        const rose = b.entity.position.y - 64;
+        const xzMoved = Math.hypot(b.entity.position.x - 0.5, b.entity.position.z - 0.5) >= 0.6;
+        const enclosed =
+          typeof fortMod.jumpEnclosedSafe === "function" && !!fortMod.jumpEnclosedSafe(b, 0, 64, 0);
+        const openJump = rose > 0.5 && !xzMoved && !enclosed;
+        check(
+          "iter29: a >6m-void lip never earns a bare open jump — burrow/guardrail/steer or refusal, y never gained open",
+          !hasOpenBan || (!openJump && (!openRiseTag.test(msg) || enclosed || routedTag.test(msg))),
+          `feat=${hasOpenBan} msg=${msg.slice(0, 120)} rose=${rose.toFixed(1)} xzMoved=${xzMoved} enc=${enclosed} pos=${JSON.stringify(b.entity.position)}`
+        );
+      }
+
+      // (T2) enclosure ignores the outside void: a poleUp inside a 4-wall
+      // stone shaft over the same 30m void rises freely — every side is
+      // walled at body+head, so the >6m scan never reads the void past
+      // the wall. Driven with opts.openOk so the per-cell enclosed check
+      // runs each tread (the shaft keeps it satisfied the whole rise).
+      {
+        const w = {};
+        for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) w[NKey(x, 34, z)] = "netherrack"; // void floor 30m down
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+          for (let yy = 63; yy <= 70; yy++) w[NKey(dx, yy, dz)] = "stone";
+        w[NKey(0, 63, 0)] = "stone"; // shaft floor
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: items29,
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = {};
+        let rose = 0;
+        if (hasOpenBan && typeof fortMod.poleUp === "function") {
+          rose = await fortMod.poleUp(b, null, st, Date.now() + 30000, 70, 6, { openOk: true, center: 0.2 }).catch(() => 0);
+        }
+        check(
+          "iter29: poleUp inside a 4-wall stone shaft rises freely — the void beyond the walls is not the jump cell's",
+          !hasOpenBan || (rose > 0 && b.entity.position.y >= 65),
+          `feat=${hasOpenBan} rose=${rose} pos=${JSON.stringify(b.entity.position)}`
+        );
+      }
+
+      // (T3) the slip/hp disarm: a >=2m slide off the lip tread writes the
+      // column ban — sneak pins on the spot and the SAME column's second
+      // drive answers with refusal msgs only (or _noOpenJump itself).
+      // hp<18 refuses the lip pole before a single tread. Drive 1 slips
+      // the jump 2m onto a shelf; drive 2 runs a healthy jump so the ban,
+      // not the sabotage, owns the refusal.
+      {
+        const b = mkRoof(mkLip29(true), {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: items29,
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const patchedSet = b.setControlState.bind(b);
+        b.setControlState = (k, v) => {
+          const y0 = b.entity.position.y;
+          patchedSet(k, v);
+          if (k === "jump" && v === true) b.entity.position = new Vec3(b.entity.position.x, y0 - 2, b.entity.position.z);
+        };
+        const st = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        if (hasOpenBan) {
+          await roofHighwayStep(b, null, st, () => {}, Date.now() + 30000).catch(() => null);
+        }
+        const sneakPinned = b._controls.sneak === true;
+        const flagged = banFlagged(st, b);
+        // Restore a healthy jump — the ban, not the sabotage, must refuse.
+        b.setControlState = patchedSet;
+        const logs2 = [];
+        let r2 = null;
+        if (hasOpenBan) {
+          r2 = await roofHighwayStep(b, null, st, (m) => logs2.push(m), Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+        }
+        const msg2 = `${r2?.message || ""} ${logs2.join(" ")}`;
+        const rose2 =
+          b.entity.position.y - 62 > 0.5 &&
+          Math.abs(b.entity.position.x - 0.5) < 0.6 &&
+          Math.abs(b.entity.position.z - 0.5) < 0.6;
+        const secondOk = !openRiseTag.test(msg2) && (routedTag.test(msg2) || !rose2);
+        // hp<18 disarms the same lip pole outright — a fresh bot at the
+        // same void lip never earns the open tread.
+        const bHp = mkRoof(mkLip29(false), {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: items29,
+          health: 17,
+          fallback: () => "air",
+        });
+        patchWalk(bHp);
+        const stHp = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        const logsHp = [];
+        let rHp = null;
+        if (hasOpenBan) {
+          rHp = await roofHighwayStep(bHp, null, stHp, (m) => logsHp.push(m), Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+        }
+        const msgHp = `${rHp?.message || ""} ${logsHp.join(" ")}`;
+        const roseHp = bHp.entity.position.y - 64;
+        const hpOk = !openRiseTag.test(msgHp) && (roseHp <= 0.5 || routedTag.test(msgHp));
+        check(
+          "iter29: slip dy<=-2 / hp<18 disarms the lip pole — sneak pinned, _noOpenJump or refusal-only msgs on the banned column",
+          !hasOpenBan || (sneakPinned && (flagged || secondOk) && hpOk),
+          `feat=${hasOpenBan} sneak=${sneakPinned} flagged=${flagged} msg2=${msg2.slice(0, 90)} rose2=${rose2} hpmsg=${msgHp.slice(0, 90)} roseHp=${roseHp.toFixed(1)}`
+        );
+      }
+    }
   }
 }
 
