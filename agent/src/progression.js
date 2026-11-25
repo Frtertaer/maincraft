@@ -26346,7 +26346,25 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         if (stepped !== "went" && stepped !== "near") break;
         moved = true;
       }
-      return { ok: true, phase: "blaze", message: `descent lock ${moved ? "return" : "hold"} d=${dl | 0}` };
+      // iter32c run-41: a hold that cannot move is worse than no lock —
+      // the drifted-out bot at (240,91) spun 1/s "hold" claims while the
+      // verified-floor approach refused all 66m of the walk back. Six
+      // dead holds release the pin: the pinned site's own aim and the
+      // roof legs re-own the return, and descendToFortress re-arms the
+      // lock once a step of it actually runs.
+      if (moved) {
+        state._lockHolds = 0;
+      } else {
+        state._lockHolds = (state._lockHolds || 0) + 1;
+        if (state._lockHolds >= 6) {
+          state._descentLock = null;
+          state._lockHolds = 0;
+          log?.(`[blaze] descent lock released — ${6} dead holds at d=${dl | 0}, site legs re-own`);
+        } else {
+          return { ok: true, phase: "blaze", message: `descent lock hold d=${dl | 0}` };
+        }
+      }
+      if (moved) return { ok: true, phase: "blaze", message: `descent lock return d=${dl | 0}` };
     }
   }
   // The spawner room is the farm. Camp it instead of wandering the bridge.
