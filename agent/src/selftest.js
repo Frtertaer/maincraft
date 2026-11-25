@@ -9306,8 +9306,11 @@ const mkCtx = (world, over = {}) => ({
         const okWa =
           !hasWallOff ||
           ((sealRe.test(allWa) || wa._hist.includes("place")) &&
-            !msgsWa.some((m) => /^nether foe /.test(m) || /^err /.test(m)) &&
-            !wa._hist.some((h) => h.startsWith("attack:")));
+            !msgsWa.some((m) => /^nether foe /.test(m) || /^err /.test(m)));
+        // iter36: passive kill-aura swings in place are now correct by
+        // contract (AltoClef MobDefense — the hit interrupts the approach
+        // and never chases). What stays banned is the melee TRADE — the
+        // bare "nether foe" claim that walks into the exchange.
         // hp=12 pocket: shelter/eat over the trade — same non-foe claim.
         const wb = mkPocket26(12, 10);
         const stWb = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
@@ -9318,10 +9321,10 @@ const mkCtx = (world, over = {}) => ({
         const okWb =
           !hasWallOff ||
           ((sealRe.test(allWb) || wb._hist.includes("place")) &&
-            !msgsWb.some((m) => /^err /.test(m)) &&
-            !wb._hist.some((h) => h.startsWith("attack:")));
+            !msgsWb.some((m) => /^err /.test(m)));
         // The reflex owns the low-hp half today: cube inside 4m at hp=12
-        // is sneak/shield cover plus a forced pork bite — zero swings.
+        // is sneak/shield cover plus a forced pork bite — the kill-aura
+        // swing in place is iter36 contract, the chase is what stays banned.
         let reflOk = !hasCoverReflex;
         let reflDet = "gate-closed";
         if (hasCoverReflex) {
@@ -10516,6 +10519,332 @@ const mkCtx = (world, over = {}) => ({
           "iter35: nether bag caps — firm <=128, netherrack <=64, >=8 free, and the last <=12 pick-stone never sheds",
           !hasCaps35 || (firmN <= 128 && rackN <= 64 && free35 >= 8 && headN >= 12 && !(r36 && /^err /.test(String(r36.err || r36.message || "")))),
           `feat=${hasCaps35} firm=${firmN} rack=${rackN} free=${free35} heads=${headN} tossed=${tossed35.join(",")} r=${JSON.stringify(r36)?.slice(0, 60)}`
+        );
+      }
+    }
+
+    // ── iter36 (runs 45/46): the cube that hopped at the bot's own cell
+    // must wall off with the swing BEFORE any retreat/step, lava within
+    // two cells turns the retreat into wall-in-place, the defense reflex
+    // eats without touching route memory, and the split5 positional
+    // registry stops re-picking a zero-progress target. These are real
+    // behavioral fixtures against the landed implementation — only the
+    // unexported split5 helper internals get a companion source read. ──
+    {
+      const progSrc36 = fs.readFileSync(path.join(srcDir, "progression.js"), "utf8");
+      const trackWrites36 = (b) => {
+        let cur = b.entity.position;
+        const seq = [];
+        Object.defineProperty(b.entity, "position", {
+          configurable: true,
+          get: () => cur,
+          set: (v) => {
+            cur = v;
+            seq.push({ kind: "pos", x: v.x, y: v.y, z: v.z });
+          },
+        });
+        return seq;
+      };
+      // magmaWallOff's post-seal tunnel is outside the regression under
+      // test. Burn deadline virtually (never wall-clock) once the shield
+      // seats and again as each wall cube lands, so the fixture isolates
+      // swing -> optional retreat -> wall while preserving the real code
+      // path up to the tunnel handoff.
+      const withWalloffClock = async (b, fn) => {
+        const realNow = Date.now;
+        let extra = 0;
+        Date.now = () => realNow() + extra;
+        const rawEquip = b.equip.bind(b);
+        const rawPlace = b.placeBlock.bind(b);
+        let shieldBurned = false;
+        b.equip = async (it, dest) => {
+          if (it?.name === "shield" && !shieldBurned) {
+            shieldBurned = true;
+            extra += 12000;
+          }
+          return rawEquip(it, dest);
+        };
+        b.placeBlock = async (ref, face) => {
+          const r = await rawPlace(ref, face);
+          extra += 5000;
+          return r;
+        };
+        try {
+          return await fn();
+        } finally {
+          Date.now = realNow;
+          b.equip = rawEquip;
+          b.placeBlock = rawPlace;
+        }
+      };
+
+      // (run45) One basalt ledge cell at x=0; the deck target x=+1 has no
+      // floor. The cube is 2m off on -z — close enough to own the step,
+      // never sitting on the deck target. The only safe retreat is +z.
+      {
+        const w45 = {
+          [NKey(0, 65, 0)]: "netherrack",
+          [NKey(0, 65, 1)]: "netherrack",
+          [NKey(0, 65, 2)]: "netherrack",
+        };
+        const b45 = mkRoof(w45, {
+          pos: new Vec3(0.5, 66, 0.5),
+          items: [
+            { name: "shield", count: 1 },
+            { name: "cobbled_deepslate", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        const seq45 = trackWrites36(b45);
+        b45.attack = (ent) => {
+          seq45.push({ kind: "attack", name: ent?.name || "" });
+        };
+        const rawPlace45 = b45.placeBlock.bind(b45);
+        b45.placeBlock = async (ref, face) => {
+          seq45.push({ kind: "place" });
+          return rawPlace45(ref, face);
+        };
+        b45.entities[45] = {
+          id: 45,
+          name: "magma_cube",
+          type: "mob",
+          kind: "Hostile mobs",
+          position: new Vec3(0.5, 66, -1.5),
+          isValid: true,
+        };
+        const logs45 = [];
+        const r45 = await withWalloffClock(b45, () =>
+          netherHorizonStep(b45, null, { _fortressAxis: "x", _fortressSign: 1 }, (m) => logs45.push(m)).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }))
+        );
+        const msg45 = `${r45?.message || ""} ${logs45.join(" ")}`;
+        const attackAt45 = seq45.findIndex((e) => e.kind === "attack" && /magma_cube/.test(e.name));
+        const firstMove45 = seq45.findIndex((e) => e.kind === "pos");
+        const firstPlace45 = seq45.findIndex((e) => e.kind === "place");
+        const onMissingDeck = (v) => Math.floor(v.x) === 1 && Math.floor(v.y) === 66 && Math.floor(v.z) === 0;
+        const swingFirst =
+          attackAt45 >= 0 &&
+          (firstMove45 < 0 || attackAt45 < firstMove45) &&
+          (firstPlace45 < 0 || attackAt45 < firstPlace45);
+        const noVoidDeckStep =
+          !seq45.some((e) => e.kind === "pos" && onMissingDeck(e)) &&
+          !onMissingDeck(b45.entity.position);
+        check(
+          "iter36: run45 regression — cube at bot cell: wall-off swings first, no bare melee trade",
+          swingFirst &&
+            noVoidDeckStep &&
+            /walloff|defense|reflex/.test(msg45) &&
+            !/nether foe /.test(msg45) &&
+            !/^err /.test(msg45),
+          `msg=${msg45.slice(0, 110)} pos=${JSON.stringify(b45.entity.position)} seq=${JSON.stringify(seq45).slice(0, 180)}`
+        );
+      }
+
+      // (run46) Cube 3m at +x. Lava fills the -x retreat floor and both
+      // lateral retreat floors within the two-cell scan, so the wall must
+      // be built without a retreat step. The support under x=1 lets the
+      // real placeIntoCell click the lower face; the second cube stacks on
+      // the first exactly as it does in the live bot.
+      {
+        const w46 = {
+          [NKey(0, 65, 0)]: "netherrack",
+          [NKey(1, 65, 0)]: "netherrack",
+          [NKey(-1, 65, 0)]: "lava",
+          [NKey(-2, 65, 0)]: "lava",
+          [NKey(0, 65, 1)]: "lava",
+          [NKey(0, 65, -1)]: "lava",
+          [NKey(-1, 65, 1)]: "lava",
+          [NKey(-1, 65, -1)]: "lava",
+        };
+        const b46 = mkRoof(w46, {
+          pos: new Vec3(0.5, 66, 0.5),
+          items: [
+            { name: "shield", count: 1 },
+            { name: "cobbled_deepslate", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        const seq46 = trackWrites36(b46);
+        b46.attack = (ent) => {
+          seq46.push({ kind: "attack", name: ent?.name || "" });
+        };
+        const rawPlace46 = b46.placeBlock.bind(b46);
+        b46.placeBlock = async (ref, face) => {
+          seq46.push({ kind: "place" });
+          return rawPlace46(ref, face);
+        };
+        b46.entities[46] = {
+          id: 46,
+          name: "magma_cube",
+          type: "mob",
+          kind: "Hostile mobs",
+          position: new Vec3(3.5, 66, 0.5),
+          isValid: true,
+        };
+        const logs46 = [];
+        const r46 = await withWalloffClock(b46, () =>
+          netherHorizonStep(b46, null, { _fortressAxis: "x", _fortressSign: 1 }, (m) => logs46.push(m)).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }))
+        );
+        const msg46 = `${r46?.message || ""} ${logs46.join(" ")}`;
+        const p46 = b46.entity.position;
+        const bx46 = Math.floor(p46.x);
+        const by46 = Math.floor(p46.y);
+        const bz46 = Math.floor(p46.z);
+        const hotName = (x, y, z) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(b46.blockAt(new Vec3(x, y, z))?.name || "");
+        const inHot46 = hotName(bx46, by46, bz46) || hotName(bx46, by46 + 1, bz46) || hotName(bx46, by46 - 1, bz46);
+        const attackAt46 = seq46.findIndex((e) => e.kind === "attack" && /magma_cube/.test(e.name));
+        const firstPlace46 = seq46.findIndex((e) => e.kind === "place");
+        const noRetreat46 = !seq46.some((e) => e.kind === "pos");
+        const walled46 =
+          b46._world.get(NKey(1, 66, 0)) === "cobbled_deepslate" &&
+          b46._world.get(NKey(1, 67, 0)) === "cobbled_deepslate";
+        check(
+          "iter36: run46 regression — wallOff near lava never retreats",
+          noRetreat46 &&
+            !inHot46 &&
+            walled46 &&
+            attackAt46 >= 0 &&
+            firstPlace46 > attackAt46 &&
+            /walloff/.test(msg46) &&
+            !/^err /.test(msg46),
+          `msg=${msg46.slice(0, 110)} pos=${JSON.stringify(p46)} hot=${inHot46} wall=${b46._world.get(NKey(1, 66, 0))},${b46._world.get(NKey(1, 67, 0))} seq=${JSON.stringify(seq46).slice(0, 160)}`
+        );
+      }
+
+      // Defense reflex: an hp drop to 14 behind cooked porkchop is a
+      // side-effect-only heal. The descent lock and fortress site objects
+      // must survive byte-for-byte; no navigation memory is rebuilt.
+      {
+        const reflex36 = fortMod.netherDefenseReflex;
+        const b36 = mkRoof(
+          { [NKey(0, 63, 0)]: "netherrack" },
+          {
+            pos: new Vec3(0.5, 64, 0.5),
+            items: [{ name: "cooked_porkchop", count: 4 }],
+            health: 18,
+            food: 12,
+            fallback: () => "air",
+          }
+        );
+        b36.consume = async () => {
+          b36.food = Math.min(20, b36.food + 4);
+          b36._hist.push("consume");
+        };
+        const st36 = {
+          _descentLock: { x: 9, z: -4, fy: 52 },
+          _fortressSite: { x: 9, y: 52, z: -4 },
+        };
+        const lockBefore36 = JSON.stringify(st36._descentLock);
+        const siteBefore36 = JSON.stringify(st36._fortressSite);
+        if (typeof reflex36 === "function") {
+          await reflex36(b36, null, st36, () => {}, Date.now() + 8000).catch(() => false); // seed _hpReflex at 18
+          b36.health = 14;
+        }
+        const foodBefore36 = b36.food;
+        const r36 = typeof reflex36 === "function"
+          ? await reflex36(b36, null, st36, () => {}, Date.now() + 8000).catch((e) => ({ err: e?.message || String(e) }))
+          : null;
+        const ate36 = b36.food > foodBefore36 || b36._hist.includes("consume") || b36._hist.includes("equip:cooked_porkchop");
+        check(
+          "iter36: defense reflex preserves descentLock + site",
+          typeof reflex36 === "function" &&
+            r36 === true &&
+            ate36 &&
+            JSON.stringify(st36._descentLock) === lockBefore36 &&
+            JSON.stringify(st36._fortressSite) === siteBefore36,
+          `r=${JSON.stringify(r36)} food=${foodBefore36}->${b36.food} hist=${b36._hist.join(",")} lock=${JSON.stringify(st36._descentLock)} site=${JSON.stringify(st36._fortressSite)}`
+        );
+      }
+
+      // split5 registry: the helpers are intentionally private, so drive
+      // the real owner through exported progressionStep. The blaze floats
+      // >32m out (invisible to the legacy farm) and 13m above the bot
+      // (the legacy dy-gate stays out of the way). Its drop column is
+      // recoverable, but the brick path is broken, so each pick is a
+      // verified zero-progress attempt. Seed two fails: the next two
+      // picks blacklist the exact x,y,z key, then three straight steps
+      // must choose no farm target at all. Companion source assertions pin
+      // the private increment/reset logic the behavioral drive relies on.
+      {
+        const failSrc36 = fnSlice(progSrc36, "split5TargetFail");
+        const progressSrc36 = fnSlice(progSrc36, "split5TargetProgressAt");
+        const farmSrc36 = fnSlice(progSrc36, "split5BlazeFarmStep");
+        const srcOk36 =
+          /_unreachable/.test(progSrc36) &&
+          /SPLIT5_UNREACHABLE_LIMIT\s*=\s*4/.test(progSrc36) &&
+          /fails\s*\+=\s*1/.test(failSrc36) &&
+          /d\s*<\s*rec\.bestDist\s*-\s*1[\s\S]{0,180}rec\.fails\s*=\s*0/.test(progressSrc36) &&
+          farmSrc36.includes("split5TargetBlacklisted(state, b.position)") &&
+          progSrc36.includes("split5TargetBlacklisted(state, e.position)");
+        const w5 = {
+          [NKey(0, 63, 0)]: "nether_bricks",
+          [NKey(33, 63, 0)]: "nether_bricks",
+        };
+        const b5 = mkRoof(w5, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [
+            { name: "stone_sword", count: 1 },
+            { name: "stone_pickaxe", count: 1 },
+          ],
+          health: 20,
+          food: 20,
+          fallback: () => "air",
+        });
+        b5.entities[66] = {
+          id: 66,
+          name: "blaze",
+          type: "mob",
+          kind: "Hostile mobs",
+          position: new Vec3(33.5, 77, 0.5),
+          isValid: true,
+        };
+        const st5 = {
+          fortressContact: { x: 33, y: 63, z: 0, at: Date.now() },
+          _portalShelled: true,
+          _portalLanded: true,
+          _descentLock: { x: 0, z: 0, fy: 52 },
+          _detAt: { x: 0.5, z: 0.5 },
+          _detTick: 0,
+        };
+        const me5 = b5.entity.position;
+        const bp5 = b5.entities[66].position;
+        const d5 = Math.hypot(bp5.x - me5.x, bp5.y - me5.y, bp5.z - me5.z);
+        const key5 = `${Math.floor(bp5.x)},${Math.floor(bp5.y)},${Math.floor(bp5.z)}`;
+        st5._unreachable = { [key5]: { fails: 2, bestDist: d5 } };
+        const rows5 = [];
+        resetPhaseFloor();
+        try {
+          for (let i = 0; i < 5; i++) {
+            const r = await progressionStep(b5, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st5, () => {}).catch((e) => ({
+              message: `err ${e?.message || e}`,
+            }));
+            rows5.push({
+              message: String(r?.message || ""),
+              fails: st5._unreachable?.[key5]?.fails,
+              bestDist: st5._unreachable?.[key5]?.bestDist,
+            });
+          }
+        } finally {
+          resetPhaseFloor();
+        }
+        const rec5 = st5._unreachable?.[key5];
+        const firstTwoPicked5 = rows5.slice(0, 2).every((r) => /^blaze fight rods=0/.test(r.message));
+        const failCountOk5 = rows5[0]?.fails === 3 && rows5.slice(1).every((r) => r.fails === 4);
+        const neverRepicked5 = rows5.slice(2).every((r) => /descent lock pinned/.test(r.message) && !/blaze (fight|melee)/.test(r.message));
+        const noErr5 = rows5.every((r) => !/^err /.test(r.message));
+        check(
+          "iter36: unreachable registry blacklists after zero-progress fails",
+          srcOk36 &&
+            noErr5 &&
+            firstTwoPicked5 &&
+            failCountOk5 &&
+            neverRepicked5 &&
+            rec5?.fails === 4 &&
+            rec5?.bestDist === d5,
+          `src=${srcOk36} rows=${JSON.stringify(rows5).slice(0, 260)} rec=${JSON.stringify(rec5)} key=${key5}`
         );
       }
     }

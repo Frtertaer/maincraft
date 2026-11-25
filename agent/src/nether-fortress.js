@@ -2338,6 +2338,10 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   mem._workY = null;
   mem._riseMiss = 0;
+  // iter36: the shaft is where run-46's hp-6 heal met the cube — reflex
+  // side-effects (swing/shield/douse/eat) before any rise work, never a
+  // navigation reset.
+  await netherDefenseReflex(bot, mcData, state, log, deadline).catch(() => false);
   let moved = false;
   if (hasExposedCliff(bot)) {
     // iter35 run-43/44: "ceiling"/"gather" do the in-column work and the
@@ -2361,6 +2365,86 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
     if (wide) return travelDone(log, `fortress shaft y=${Math.floor(bot.entity?.position?.y ?? yMsg)}`);
   }
   return null;
+}
+
+// iter36 run-46: a passive kill-aura swing, AltoClef-style — the cube
+// inside melee reach eats a hit whenever one is cheap, interrupting its
+// approach BEFORE the knockback that swam the bot into lava. Never chases.
+async function swingAtHostile(bot, ent) {
+  if (!ent?.position || !bot.entity?.position) return false;
+  if (ent.position.distanceTo(bot.entity.position) > 4.2) return false;
+  try {
+    await bot.lookAt(ent.position.offset(0, 0.4, 0), true);
+    bot.attack(ent);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// iter36 (AltoClef MobDefense/FoodChain — /tmp/altoclef-patterns.md §1):
+// the defense reflex is a SIDE-EFFECT pass over the current leg, never a
+// navigation reset. Fire/lava contact, an hp drop, or a hostile in reach
+// raise the shield, swing once at a melee-range hostile, wall/plug toward
+// it, douse the fire cell, and eat at hp<=15 — all without touching
+// _descentLock/_site/beam memory. Cheap early-out: nothing in range
+// costs one scan and false.
+export async function netherDefenseReflex(bot, mcData, state, log, deadline) {
+  const pos = bot.entity?.position;
+  if (!pos || !/the_nether/i.test(String(bot?.game?.dimension || ""))) return false;
+  const mem = memOf(state);
+  const hpNow = Number(bot.health ?? 20);
+  const hpDrop = Number.isFinite(mem._hpReflex) && hpNow < mem._hpReflex;
+  mem._hpReflex = hpNow;
+  const x = Math.floor(pos.x);
+  const y = Math.floor(pos.y);
+  const z = Math.floor(pos.z);
+  const onFireCell = hotKind(blockAt(bot, x, y, z)) || hotKind(blockAt(bot, x, y - 1, z)) || hotKind(blockAt(bot, x, y + 1, z));
+  let foe = null;
+  let foeD = 99;
+  for (const e of Object.values(bot.entities || {})) {
+    const nm = entName(e);
+    if (!/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || !e?.isValid) continue;
+    const d = e.position.distanceTo(pos);
+    if (d < 5 && d < foeD) {
+      foe = e;
+      foeD = d;
+    }
+  }
+  if (!hpDrop && !onFireCell && !foe) return false;
+  // Swing first — interrupting the melee approach is what keeps the
+  // knockback chain from starting. AltoClef never builds a wall before
+  // swinging; the hit itself is the interrupt.
+  if (foe && foeD <= 4.2) await swingAtHostile(bot, foe);
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  try {
+    const offReady = bot.inventory?.slots?.[45]?.name === "shield";
+    if (offReady && typeof bot.activateItem === "function") bot.activateItem(true);
+  } catch {
+    /* shield optional */
+  }
+  // Fire on or under the bot: a placeable block on the flame cell douses
+  // it — cheaper than the escape move and never resets the route.
+  if (onFireCell && Date.now() < deadline - 1500) {
+    for (const [fx, fy, fz] of [[x, y - 1, z], [x, y, z], [x, y + 1, z]]) {
+      const fb = blockAt(bot, fx, fy, fz);
+      if (!/^(fire|soul_fire)$/.test(fb?.name || "")) continue;
+      const item = coverItem(bot);
+      if (item) await placeIntoCell(bot, item, fx, fy, fz).catch(() => false);
+      break;
+    }
+  }
+  // hp<=15 with food: eat behind the shield. The route memory is untouched
+  // — the leg resumes exactly where the reflex found it.
+  if (hpNow <= 15 && (bot.food ?? 20) < 20 && Date.now() < deadline - 2500) {
+    await eatCookedPorkchop(bot).catch(() => false);
+  }
+  log?.(`[nether] defense reflex hp=${hpNow | 0} fire=${onFireCell ? 1 : 0} foe=${foe ? entName(foe) : "-"}`);
+  return true;
 }
 
 // iter26 (run-28 pocket death at (-18,76,-17), hp 20→0): a magma_cube at
@@ -2409,9 +2493,32 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
   const ax0 = self.x - cube.position.x;
   const az0 = self.z - cube.position.z;
   const prim = Math.abs(ax0) >= Math.abs(az0) ? [Math.sign(ax0) || 1, 0] : [0, Math.sign(az0) || 1];
+  // iter36 run-46: swing BEFORE anything moves — the hit interrupts the
+  // cube's approach, and the knockback chain that ends in lava never
+  // starts. Then the lava-proximity rule: hot mass within 2 cells of the
+  // bot means NO retreat step at all (every sideways hop near a lava lip
+  // is one more knockback vector into it) — wall in place instead.
+  if (cubeD <= 4.2) await swingAtHostile(bot, cube);
+  let lavaNear = false;
+  {
+    const bx = Math.floor(self.x);
+    const by = Math.floor(self.y);
+    const bz = Math.floor(self.z);
+    outer: for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        for (const dy of [-1, 0]) {
+          if (Math.abs(dx) + Math.abs(dz) > 2) continue;
+          if (hotKind(blockAt(bot, bx + dx, by + dy, bz + dz))) {
+            lavaNear = true;
+            break outer;
+          }
+        }
+      }
+    }
+  }
   // Away first, then the two laterals — the toward-cube cardinal is never
   // a retreat. Each heading gets up to 2 cells; the first that moves ends it.
-  const dirs = [prim, [prim[1], prim[0]], [-prim[1], -prim[0]]];
+  const dirs = lavaNear ? [] : [prim, [prim[1], prim[0]], [-prim[1], -prim[0]]];
   const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
   const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
   let backed = 0;
@@ -3222,11 +3329,15 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
           if (e.position.distanceTo(pos) < reachE) { cubeHit = e; break; }
         }
         if (cubeHit) {
-          const wr = await magmaWallOff(bot, mcData, state, log, deadline, cubeHit).catch(() => null);
+          const wr = await magmaWallOff(bot, mcData, state, null, deadline, cubeHit).catch(() => null);
           if (wr) return wr;
           break;
         }
       }
+      // iter36: the reflex pass — fire/lava contact, an hp drop, or any
+      // hostile in reach get the shield/swing/douse/eat side-effects
+      // without touching the deck's route memory. Cheap early-out.
+      await netherDefenseReflex(bot, mcData, state, null, deadline).catch(() => false);
       const nx = axis === "x" ? x + sign : x;
       const nz = axis === "z" ? z + sign : z;
       let feet = blockAt(bot, nx, y, nz);
