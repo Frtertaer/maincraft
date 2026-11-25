@@ -3205,6 +3205,28 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
       const y = Math.floor(pos.y);
       const z = Math.floor(pos.z);
       if (y < 42) break;
+      // iter35 run-45: a cube hopping at the bot's own cell never sits on
+      // the target cell — foeGate misses it and the deck works on while
+      // it eats the run (hp 20->0 in ~4s). Same reach math as the
+      // horizon gate: |dy|<=4, 4.2m (6m at hp<=18).
+      {
+        let cubeHit = null;
+        for (const e of Object.values(bot.entities || {})) {
+          if (entName(e) !== "magma_cube" || !e?.isValid) continue;
+          const dyE = Math.abs(e.position.y - pos.y);
+          if (dyE > 4) continue;
+          // A cube on the next deck cell is foeGate's job — the wall-off
+          // owns only the ones hopping at the bot itself.
+          if (Math.floor(e.position.x) === (axis === "x" ? x + sign : x) && Math.floor(e.position.z) === (axis === "z" ? z + sign : z)) continue;
+          const reachE = (bot.health ?? 20) <= 18 ? 6 : 4.2;
+          if (e.position.distanceTo(pos) < reachE) { cubeHit = e; break; }
+        }
+        if (cubeHit) {
+          const wr = await magmaWallOff(bot, mcData, state, log, deadline, cubeHit).catch(() => null);
+          if (wr) return wr;
+          break;
+        }
+      }
       const nx = axis === "x" ? x + sign : x;
       const nz = axis === "z" ? z + sign : z;
       let feet = blockAt(bot, nx, y, nz);
