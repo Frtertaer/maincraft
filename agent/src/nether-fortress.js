@@ -4819,6 +4819,51 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       }
       if (!ok) break;
     }
+    // iter43b run-60: the trail is deduped by XZ column, so the dig-rise
+    // that carried the bot up through the crust left NO cells to walk
+    // back down — the descent shuffled horizontally 1076 times in one
+    // run without losing a single y. Controlled dig-down through the
+    // bot's own column (the rise proves it passable), same drop probe as
+    // shaft-reenter: landing within 3, never into a hot column, capped
+    // at 3 bites per invocation inside the step budget.
+    if (Date.now() < deadline - 4000) {
+      let bites = 0;
+      while (bites < 3 && Date.now() < deadline - 3500) {
+        const q0 = bot.entity?.position;
+        if (!q0 || Math.floor(q0.y) <= 65) break;
+        const cx = Math.floor(q0.x);
+        const cy = Math.floor(q0.y) - 1;
+        const cz = Math.floor(q0.z);
+        const b = blockAt(bot, cx, cy, cz);
+        if (!b || hotKind(b)) break;
+        let openBelow = 0;
+        let hotBelow = false;
+        for (let py = cy - 1; py >= cy - 6; py--) {
+          const pb = blockAt(bot, cx, py, cz);
+          if (hotKind(pb)) {
+            hotBelow = true;
+            break;
+          }
+          if (!pb || isAir(pb) || pb.boundingBox !== "block") openBelow++;
+          else break;
+        }
+        if (hotBelow || openBelow + 1 > 3) break;
+        if (!isAir(b) && b.boundingBox === "block" && diggable(b)) {
+          if (!(await digSolid(bot, mcData, cx, cy, cz, deadline - 1200).catch(() => false))) break;
+          bites++;
+          await sleep(250); // let the drop land before the next bite
+          continue;
+        }
+        break; // open shaft or undiggable — nothing more to bite here
+      }
+      if (bites > 0) {
+        const q1 = bot.entity?.position;
+        if (q1) {
+          halt(bot);
+          return travelDone(log, `fortress relocate-descend dig y=${Math.floor(q1.y)}`);
+        }
+      }
+    }
     // no trail road downward (or none recorded) — fall through to the
     // crust tunneling below rather than freeze the relocation.
   }

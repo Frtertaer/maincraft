@@ -11166,6 +11166,42 @@ const mkCtx = (world, over = {}) => ({
           `claim=${descendClaim} y=${q43.y} pos=${q43.x | 0},${q43.y | 0},${q43.z | 0}`
         );
       }
+      // iter43b run-60 (dig-down descent): the XZ-deduped trail has no
+      // vertical cells inside the rise column, so the descent must bite
+      // down through the bot's own column — with the shaft-reenter drop
+      // probe keeping the fall at <=3.
+      {
+        const w43b = {};
+        for (let x = 8; x <= 12; x++) {
+          for (let z = -2; z <= 2; z++) w43b[NKey(x, 79, z)] = "netherrack";
+        }
+        // solid column under the bot down to y=72, open cave at 69..71
+        for (let y = 72; y <= 79; y++) w43b[NKey(10, y, 0)] = "netherrack";
+        for (let x = 8; x <= 12; x++) {
+          for (let z = -2; z <= 2; z++) w43b[NKey(x, 68, z)] = "netherrack";
+        }
+        const b43b = mkRoof(w43b, {
+          pos: new Vec3(10.5, 80, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st43b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 10.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], fails: 0, rot: 0 },
+          _safeTrail: [],
+        };
+        let digClaim = false;
+        await netherHorizonStep(b43b, null, st43b, (m) => {
+          if (/relocate-descend dig/.test(String(m))) digClaim = true;
+        }).catch(() => null);
+        const q43b = b43b.entity.position;
+        check(
+          "iter43b: descent bites down through the bot column when the trail has no vertical",
+          digClaim && q43b.y < 80,
+          `claim=${digClaim} y=${q43b.y}`
+        );
+      }
     }
   }
 }
