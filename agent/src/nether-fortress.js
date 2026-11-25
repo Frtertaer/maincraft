@@ -2375,18 +2375,21 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       if ((bot.health ?? 20) <= 14) break;
       const p = bot.entity?.position;
       if (!p) break;
-      const foe = Object.values(bot.entities || {}).find(
-        (e) =>
-          e &&
-          e !== bot.entity &&
-          e.position &&
-          !NEVER_ATTACK.test(entName(e)) &&
-          /^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite)$/.test(entName(e)) &&
+      const foe = Object.values(bot.entities || {}).find((e) => {
+        if (!e || e === bot.entity || !e.position) return false;
+        const nm = entName(e);
+        if (NEVER_ATTACK.test(nm)) return false;
+        if (!/^(magma_cube|blaze|wither_skeleton|skeleton|hoglin|zoglin|creeper|spider|silverfish|endermite)$/.test(nm)) return false;
+        // iter31c run-38: a magma cube hop reaches past the old 1.9 box —
+        // widen its window to a real melee range; other foes keep it.
+        if (nm === "magma_cube") return dist3(e.position, p) < 3.4 && e.position.y - p.y < 5;
+        return (
           Math.abs(e.position.x - p.x) < 1.9 &&
           Math.abs(e.position.z - p.z) < 1.9 &&
           e.position.y - p.y > -0.8 &&
           e.position.y - p.y < 4.4
-      );
+        );
+      });
       if (foe) {
         foeSwings += 1;
         if (foeSwings > 10) break;
@@ -4191,14 +4194,30 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       // run 101157: a magma cube still reaches the deck edge from a shelf
       // below the lip — it earns the swing out to 4.2m while |dy|<=2.5;
       // everything else keeps the 3.2m melee gate.
-      const reach = nm === "magma_cube" && Math.abs(e.position.y - self.y) <= 2.5 ? 4.2 : 3.2;
+      // iter31c run-38: the shelf window was too tight — the cube bounced
+      // between |dy|>2.5 hops and the gate never saw it while it chewed
+      // through 15hp. A cube counts out to |dy|<=4, and at low hp its
+      // reach widens to 6m so the wall-off owns the step before contact.
+      const dyFoe = Math.abs(e.position.y - self.y);
+      const reach =
+        nm === "magma_cube"
+          ? dyFoe <= 4
+            ? (bot.health ?? 20) <= 18
+              ? 6
+              : 4.2
+            : 0
+          : 3.2;
       const d = e.position.distanceTo(self);
-      if (d < reach && d < foeD) { foe = e; foeD = d; }
+      if (reach > 0 && d < reach && d < foeD) { foe = e; foeD = d; }
     }
     if (foe) {
       // iter26 run-28: a magma cube at reach in a ledge/pocket context
       // (bot below the 104 band) or at low hp is a wall-off, not a melee
       // trade — the bounce clears the lip before the blade lands.
+      // iter31c run-38: at <=16hp the fight math is already losing — a
+      // porkchop under the shield/wall beats one more swing. Best-effort:
+      // no food costs a quick false and the swing below still happens.
+      if ((bot.health ?? 20) <= 16) await eatCookedPorkchop(bot).catch(() => false);
       if (entName(foe) === "magma_cube" && (self.y < 104 || (bot.health ?? 20) <= 16)) {
         const wr = await magmaWallOff(bot, mcData, state, log, Date.now() + STEP_MS, foe).catch(() => null);
         if (wr) return wr;
