@@ -5410,7 +5410,11 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
   // entry. Deep-trailback: tail-first, dig-assisted, up to 24 cells, until
   // a cell with a real resupply mass (>=4 clean diggable rocks in 4m) —
   // the basin fringe never qualifies, the shaft approach does.
-  if (noRock && held() - before < 8 && !beamMarked && Date.now() < end - 6000) {
+  // iter40b run-54: retreatToRock marks the beam UNCONDITIONALLY — even
+  // when it walks zero cells — so gating on !beamMarked starved this leg
+  // forever (0 firings in 10min). The trail walk is the complement of the
+  // beam mark, not a duplicate of it: fire whenever the pocket is dry.
+  if (noRock && held() - before < 8 && Date.now() < end - 6000) {
     const tmem = memOf(state);
     const tp0 = bot.entity?.position;
     if (tp0) noteTrapZone(tmem, Math.floor(tp0.x), Math.floor(tp0.z)); // iter40: the starved pocket is a region trap
