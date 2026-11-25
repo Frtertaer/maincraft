@@ -605,6 +605,37 @@ function beamExit(bot, state) {
 // 8m cells (+X wins ties), else the classic 90° off the beam. Fresh picks
 // that still moved nowhere four times drop to the spin — the -13,48,36
 // trap's only exit was re-walking already-seen cells.
+// iter40 run-51/52/53: the lava-seep basin is a REGION trap, not a cell —
+// beamDead per direction just cycles the rotation inside the same 20m
+// pocket. A trap zone remembers the pocket for 10min; beam picks that
+// would re-enter it are deprioritized to the bottom of the rotation.
+function trapZonesActive(mem) {
+  const t = Date.now();
+  return (Array.isArray(mem._trapZones) ? mem._trapZones : []).filter((z) => z && (z.until || 0) > t);
+}
+
+function noteTrapZone(mem, x, z) {
+  if (!mem || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  const arr = Array.isArray(mem._trapZones) ? mem._trapZones : (mem._trapZones = []);
+  // same-zone refresh instead of stacking duplicates
+  const dup = arr.find((z) => Math.hypot(x - z.x, z - z.z) < 12);
+  if (dup) {
+    dup.until = Date.now() + 10 * 60 * 1000;
+    dup.x = x;
+    dup.z = z;
+    return;
+  }
+  arr.push({ x, z, r: 16, until: Date.now() + 10 * 60 * 1000 });
+  if (arr.length > 12) arr.shift();
+}
+
+function inTrapZone(mem, x, z) {
+  for (const zone of trapZonesActive(mem)) {
+    if (Math.hypot(x - zone.x, z - zone.z) < (zone.r || 16)) return true;
+  }
+  return false;
+}
+
 function rotateBeam(bot, state) {
   const me = bot?.entity?.position;
   if (me && state._fortSeen instanceof Set && (state._freshFails || 0) < 4) {
@@ -612,11 +643,15 @@ function rotateBeam(bot, state) {
     const cand = [[1, 0], [-1, 0], [0, 1], [0, -1]]
       .map(([dx, dz]) => {
         let fresh = 0;
+        let trap = 0;
         for (let i = 1; i <= 6; i++) {
           const k = `${Math.floor(me.x + dx * i * 4) >> 3},${Math.floor(me.z + dz * i * 4) >> 3}`;
           if (!state._fortSeen.has(k)) fresh += 1;
+          if (inTrapZone(state, me.x + dx * i * 4, me.z + dz * i * 4)) trap += 1;
         }
-        return { dx, dz, fresh };
+        // a trapped bearing is worse than a stale one: the stale cell at
+        // least didn't kill three runs. -3 per trapped lookahead cell.
+        return { dx, dz, fresh: fresh - trap * 3 };
       })
       .sort((a, b) => b.fresh - a.fresh || pref(a.dx, a.dz) - pref(b.dx, b.dz));
     if (cand[0] && cand[0].fresh > 0) {
@@ -1241,6 +1276,7 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
         const ck = `${x},${z}`;
         mem._beamDeadStreak = mem._beamDeadStreak?.k === ck ? { k: ck, n: mem._beamDeadStreak.n + 1 } : { k: ck, n: 1 };
         if (mem._beamDeadStreak.n >= 2) {
+          noteTrapZone(mem, x, z); // iter40: the crust cell is inside a region trap
           const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
           // iter35 run-43/44: the safeGoto walkback never moved — the
           // pathfinder's cost model cannot price thin crust the bot
@@ -5376,6 +5412,8 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
   // the basin fringe never qualifies, the shaft approach does.
   if (noRock && held() - before < 8 && !beamMarked && Date.now() < end - 6000) {
     const tmem = memOf(state);
+    const tp0 = bot.entity?.position;
+    if (tp0) noteTrapZone(tmem, Math.floor(tp0.x), Math.floor(tp0.z)); // iter40: the starved pocket is a region trap
     const trail = Array.isArray(tmem._safeTrail) ? tmem._safeTrail : [];
     const rockMass = (cx, fy, cz) => {
       let n = 0;
