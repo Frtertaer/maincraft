@@ -2397,11 +2397,11 @@ async function escapeHotCell(bot, mcData, log, deadline) {
   if (!hotB(blockAt(bot, x, y, z)) && !hotB(blockAt(bot, x, y - 1, z)) && !hotB(blockAt(bot, x, y + 1, z))) return null;
   let best = null;
   let bestD = 99;
-  for (let r = 1; r <= 4 && !best; r++) {
+  for (let r = 1; r <= 6 && !best; r++) {
     for (let dx = -r; dx <= r; dx++) {
       for (let dz = -r; dz <= r; dz++) {
         if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-        for (const dy of [0, 1, -1, 2]) {
+        for (const dy of [1, 2, 0, -1]) {
           const cx = x + dx;
           const cy = y + dy;
           const cz = z + dz;
@@ -2421,7 +2421,32 @@ async function escapeHotCell(bot, mcData, log, deadline) {
       }
     }
   }
-  if (!best) return null;
+  if (!best) {
+    // Mid-lake: no shore cell in 6m. The self-rescue is a placed block
+    // INSIDE the lava at foot level — stand on it next tick, scan again,
+    // hop shoreward one placed island at a time. coverItem only: the
+    // pick-stone reserve is never spent on lava islands.
+    const item = coverItem(bot);
+    if (item && hotB(blockAt(bot, x, y - 1, z))) {
+      const placed = await placeIntoCell(bot, item, x, y - 1, z).catch(() => false);
+      if (placed) {
+        try {
+          bot.setControlState("jump", true);
+        } catch {
+          /* controls gone */
+        }
+        await sleep(320);
+        try {
+          bot.setControlState("jump", false);
+        } catch {
+          /* controls gone */
+        }
+        halt(bot);
+        return travelDone(log, `nether lava-island ${x},${y},${z}`);
+      }
+    }
+    return null;
+  }
   try {
     bot.setControlState("jump", true);
   } catch {
