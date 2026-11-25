@@ -1205,6 +1205,20 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
       noteLedgeRefusal(state, bot, state._burrowWhy === "floor-lock" ? "floor-lock" : "clifflen");
       const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
       if (ledgeExit) return ledgeExit;
+      // iter33 run-42: 780 clifflen claims at (29,79,-7) — exposed cliff,
+      // every escape dry, steerAway heading changes that never move. The
+      // horizon stack is spent on this cell; beam-dead it and escalate —
+      // the roof legs own a different refusal chain (alcove/bore/crust).
+      const mem = memOf(state);
+      const rec = mem._ledgeRefusals;
+      if (rec && (rec.count || 0) >= 8 && pos) {
+        mem._beamDead = mem._beamDead || {};
+        mem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = { x: pos.x, z: pos.z, t: Date.now() };
+        mem._ledgeRefusals = null;
+        escalateRoof(mem);
+        rotateBeam(bot, mem);
+        return travelDone(log, `fortress beamdead ${here()} cliff`);
+      }
       steerAway(bot, state);
       return travelDone(log, `fortress rise clifflen y=${yMsg}`);
     }
