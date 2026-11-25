@@ -26156,7 +26156,11 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const home = await netherHomeIfReady(bot, mcData, state, log).catch(() => null);
   if (home) return home;
   const wearingGold = [5, 6, 7, 8].some((s) => /^golden_/.test(bot.inventory?.slots?.[s]?.name || ""));
-  if (!wearingGold) {
+  // iter28 run-31: inside the armed shaft (or under the 110 band) a
+  // "mine" claim here starved the sealed rise to ~1 block per 2min —
+  // piglin-safe boots can wait for the y=114-118 highway.
+  const yHere = bot.entity?.position?.y ?? 0;
+  if (!wearingGold && !state._sealedRise && yHere >= 110) {
     const gold = await ensureNetherGoldArmor(bot, mcData, log).catch(() => null);
     if (gold?.message && !gold.done && !/no nether_gold_ore|guarded/.test(String(gold.message || ""))) return gold;
   }
