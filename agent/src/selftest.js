@@ -10107,6 +10107,33 @@ const mkCtx = (world, over = {}) => ({
           `feat=${hasVeto} p1={ax=${st1._fortressAxis} sg=${st1._fortressSign}} p2={ax=${st2._fortressAxis} sg=${st2._fortressSign} dead=${JSON.stringify(st2._beamDead || {})}} logs=${l1.concat(l2).slice(-3).join("|").slice(0, 90)}`
         );
       }
+
+      // iter31b (run 37): decking over a lava lake — the pocket guard
+      // reads ty/ty-1 only; a lake surface at ty-2 killed the run at
+      // (-13,71,-7). A floorless step column whose first non-air cell
+      // (to y-6) is hot must veto the beam as `lavalake`.
+      {
+        const fortSrc31 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+        const hasLake = /lavalake/.test(fortSrc31);
+        const w = { [NKey(0, 70, 0)]: "basalt" };
+        for (let x = 1; x <= 4; x++) for (let z = -1; z <= 1; z++) w[NKey(x, 69, z)] = "lava";
+        const b = mkNetherBot(w, {
+          pos: new Vec3(0.5, 71, 0.5),
+          items: [{ name: "basalt", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = { _fortressAxis: "x", _fortressSign: 1 };
+        const mv = hasLake
+          ? await sneakBridge(b, null, st, Date.now() + 30000).catch((e) => ({ err: e?.message || e }))
+          : 0;
+        const px = b.entity.position.x;
+        check(
+          "iter31b: a lava surface under a floorless deck cell vetoes the beam (lavalake), never decks over it",
+          !hasLake || ((mv === 0 || typeof mv === "object") && st._bridgeWhy === "lavalake" && px < 1.5 && !!st._beamDead),
+          `feat=${hasLake} mv=${JSON.stringify(mv)?.slice(0, 60)} why=${st._bridgeWhy} pos=${px.toFixed(1)},${b.entity.position.y.toFixed(1)},${b.entity.position.z.toFixed(1)} dead=${JSON.stringify(st._beamDead || null)}`
+        );
+      }
     }
   }
 }

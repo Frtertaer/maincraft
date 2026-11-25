@@ -3153,6 +3153,28 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
       floor = blockAt(bot, nx, y - 1, nz); // a plugged pocket IS the floor now
       let placedCell = false;
       if (!standableFloor(floor)) {
+        // iter31b (run 37): a lava lake under the deck line is a kill
+        // zone — plugLavaNear reads ty/ty-1 only, so a surface at ty-2+
+        // is invisible until a slip or a deckroll drops the bot in.
+        // Probe the step column and its cardinals to y-6: the first
+        // non-air cell being hot vetoes the whole beam (a void column
+        // stays the normal deck case).
+        let lake = false;
+        for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          for (let dy = 2; dy <= 6; dy++) {
+            const b = blockAt(bot, nx + ox, y - dy, nz + oz);
+            if (!b || isAir(b)) continue;
+            if (hotKind(b)) lake = true;
+            break;
+          }
+          if (lake) break;
+        }
+        if (lake) {
+          state._bridgeWhy = "lavalake";
+          mem._beamDead = mem._beamDead || {};
+          mem._beamDead[`${axis},${sign}`] = { x: pos.x, z: pos.z, t: Date.now() };
+          break;
+        }
         // A solid cube ends the deck; air, lava and fire get a deck block.
         if (floor && !isAir(floor) && floor.boundingBox === "block") {
           state._bridgeWhy = `floorcube:${floor.name}`;
