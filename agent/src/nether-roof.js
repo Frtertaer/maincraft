@@ -541,7 +541,7 @@ async function roofCavernFlank(bot, mcData, mem, log, deadline) {
   const ax = mem._fortressAxis === "z" ? "z" : "x";
   const sg = mem._fortressSign === -1 ? -1 : 1;
   mem._beamDead = mem._beamDead || {};
-  mem._beamDead[`${ax},${sg}`] = { x: p.x, z: p.z };
+  mem._beamDead[`${ax},${sg}`] = { x: p.x, z: p.z, t: Date.now() };
   const fx = ax === "x" ? sg : 0;
   const fz = ax === "z" ? sg : 0;
   const lx = ax === "x" ? 0 : 1;
@@ -1167,7 +1167,29 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     mem._fortressAxis = mem._cavFlank.axis;
     mem._fortressSign = mem._cavFlank.sign;
   } else if (site && !(mem._siteFlank > 0)) {
-    aimCardinal(mem, site.x - pos.x, site.z - pos.z);
+    // iter31 (run 36): a beam dead-marked by cavern churn must not be
+    // re-aimed the very next step — the churn→flank→aim loop netted ~0m
+    // over 12min around 295,-79 while the site sat 120m out. Order the
+    // cardinals site-ward first on both axes and take the first live
+    // pick; a fresh (<3min) mark within 24m vetoes its beam. All four
+    // dead wipes the ledger — the bores changed the rock, old debts
+    // are paid, and the site aim restarts clean.
+    const deadBeam = (ax, sg) => {
+      const m = mem._beamDead?.[`${ax},${sg}`];
+      return !!m && distH(pos, m) < 24 && Date.now() - (m.t || 0) < 180000;
+    };
+    const axes =
+      Math.abs(site.x - pos.x) >= Math.abs(site.z - pos.z) ? ["x", "z"] : ["z", "x"];
+    const ward = axes.map((ax) => {
+      const d = ax === "x" ? site.x - pos.x : site.z - pos.z;
+      return [ax, d >= 0 ? 1 : -1];
+    });
+    const away = ward.map(([ax, sg]) => [ax, -sg]);
+    const pick =
+      ward.concat(away).find(([ax, sg]) => !deadBeam(ax, sg)) ||
+      ((mem._beamDead = {}), ward[0]);
+    mem._fortressAxis = pick[0];
+    mem._fortressSign = pick[1];
   } else {
     if (mem._siteFlank > 0) mem._siteFlank -= 1;
     let leg = mem._roofLeg;

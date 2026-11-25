@@ -10050,6 +10050,63 @@ const mkCtx = (world, over = {}) => ({
           `feat=${hasNiche} niche={places=${n2.places.length} msgs=${m2.join("|").slice(0, 70)}} spire={y4=${y4.toFixed(1)} msgs=${m4.join("|").slice(0, 70)}}`
         );
       }
+
+      // ── iter31 (run 36): fresh nearby _beamDead marks veto the site
+      // aim — the churn→flank→re-aim loop netted ~0m for 12min. A dead
+      // site-ward beam must yield the secondary site axis; all four
+      // dead wipes the ledger. ──
+      {
+        const roofSrc31 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+        const hasVeto = /_beamDead\?\.\[|deadBeam/.test(roofSrc31);
+        const mkHigh = (beamDead) => {
+          const b = mkRoof(
+            {},
+            {
+              pos: new Vec3(0.5, 115, 0.5),
+              items: [
+                { name: "iron_pickaxe", count: 1 },
+                { name: "netherrack", count: 64 },
+              ],
+              fallback: () => "netherrack",
+            }
+          );
+          patchWalk(b);
+          return {
+            b,
+            st: {
+              _roofMode: true,
+              _fortressSite: { x: -120, y: 52, z: -120 },
+              _beamDead: beamDead,
+            },
+          };
+        };
+        // site at -x,-z: primary aim x-. Mark it dead right here -> the
+        // step must pick z- (the secondary site axis), never re-aim x-.
+        const { b: b1, st: st1 } = mkHigh({ "x,-1": { x: 0, z: 0, t: Date.now() } });
+        const l1 = [];
+        if (hasVeto) {
+          await roofHighwayStep(b1, null, st1, (m) => l1.push(m), Date.now() + 40000).catch((e) =>
+            l1.push(`err ${e?.message || e}`)
+          );
+        }
+        const vetoOk = st1._fortressAxis === "z" && st1._fortressSign === -1;
+        // all four dead fresh+near -> ledger wiped, aim back on the site
+        const allDead = {};
+        for (const k of ["x,1", "x,-1", "z,1", "z,-1"]) allDead[k] = { x: 0, z: 0, t: Date.now() };
+        const { b: b2, st: st2 } = mkHigh(allDead);
+        const l2 = [];
+        if (hasVeto) {
+          await roofHighwayStep(b2, null, st2, (m) => l2.push(m), Date.now() + 40000).catch((e) =>
+            l2.push(`err ${e?.message || e}`)
+          );
+        }
+        const wipeOk = st2._fortressAxis === "x" && st2._fortressSign === -1;
+        check(
+          "iter31: site aim vetoes a fresh nearby dead beam -> secondary axis; all-four-dead wipes the ledger",
+          !hasVeto || (vetoOk && wipeOk && !l1.concat(l2).some((m) => /^err /.test(m))),
+          `feat=${hasVeto} p1={ax=${st1._fortressAxis} sg=${st1._fortressSign}} p2={ax=${st2._fortressAxis} sg=${st2._fortressSign} dead=${JSON.stringify(st2._beamDead || {})}} logs=${l1.concat(l2).slice(-3).join("|").slice(0, 90)}`
+        );
+      }
     }
   }
 }
