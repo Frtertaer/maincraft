@@ -5350,6 +5350,95 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
       }
     }
   }
+  // iter39 run-51 (38,72,10): the lava-seep basin trap — cands:0, deck
+  // road 7 cells inside the same pocket, retreatToRock walks nothing, and
+  // the beam rotation cycles x/z forever inside the basin. The bridgeBacktrack
+  // road is short, but _safeTrail (iter37a) reaches back past the basin
+  // entry. Deep-trailback: tail-first, dig-assisted, up to 24 cells, until
+  // a cell with a real resupply mass (>=4 clean diggable rocks in 4m) —
+  // the basin fringe never qualifies, the shaft approach does.
+  if (noRock && held() - before < 8 && !beamMarked && Date.now() < end - 6000) {
+    const tmem = memOf(state);
+    const trail = Array.isArray(tmem._safeTrail) ? tmem._safeTrail : [];
+    const rockMass = (cx, fy, cz) => {
+      let n = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          for (let dz = -4; dz <= 4; dz++) {
+            if (dx * dx + dy * dy + dz * dz > 16) continue;
+            const b = blockAt(bot, cx + dx, fy + dy, cz + dz);
+            if (b && PREFERRED.test(b.name || "") && diggable(b) && !hotNeighbor(cx + dx, fy + dy, cz + dz) && (n += 1) >= 4) return true;
+          }
+        }
+      }
+      return false;
+    };
+    let tbWalk = 0;
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    for (let i = trail.length - 1; i >= 0 && tbWalk < 24 && Date.now() < end - 3500; i--) {
+      const c = trail[i];
+      const me = bot.entity?.position;
+      if (!c || !me) break;
+      if (Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) < 1.5) continue; // already here
+      if (Math.abs(c.y - Math.floor(me.y)) > 2) continue;
+      if (cellHazard(bot, c.x, c.y, c.z)) break; // hot road cell — the basin wins this direction
+      let blocked = false;
+      for (const dy of [0, 1]) {
+        const b = blockAt(bot, c.x, c.y + dy, c.z);
+        if (b && !isAir(b) && b.boundingBox === "block") {
+          if (!(await digSolid(bot, mcData, c.x, c.y + dy, c.z, end).catch(() => false))) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (blocked || !standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue;
+      const hopDl = Math.min(end - 2500, Date.now() + 1500);
+      const ok = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.8, hopDl).catch(() => false);
+      if (!ok) {
+        try {
+          if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(c.x + 0.5, c.y + 0.8, c.z + 0.5), true);
+          bot.setControlState("forward", true);
+          if (c.y > Math.floor(me.y)) bot.setControlState("jump", true);
+        } catch {
+          /* controls gone */
+        }
+        await sleep(400);
+        try {
+          bot.setControlState("forward", false);
+          bot.setControlState("jump", false);
+        } catch {
+          /* controls gone */
+        }
+      }
+      const q = bot.entity?.position;
+      if (q && Math.hypot(q.x - c.x - 0.5, q.z - c.z - 0.5) < 1.5) {
+        tbWalk += 1;
+        moved = true;
+        if (rockMass(c.x, c.y, c.z)) break; // resupply mass reached — the next refill dig is rich here
+      } else break;
+    }
+    try {
+      bot.setControlState("sneak", false);
+    } catch {
+      /* controls gone */
+    }
+    if (tbWalk > 0) {
+      log?.(`[nether] deepTrailback ${tbWalk} cells`);
+      beamMarked = true; // handled — and the rotation below already happened or follows
+      const pp2 = bot.entity?.position;
+      if (pp2) {
+        tmem._beamDead = tmem._beamDead || {};
+        tmem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = { x: pp2.x, z: pp2.z };
+        escalateRoof(tmem);
+        rotateBeam(bot, tmem);
+      }
+    }
+  }
   // A starved refill that already rotated the beam (retreat) doesn't ask
   // the caller to mark it again — the flag means "dry AND unhandled".
   state._refillStarved = !!(noRock && held() - before < 8 && !beamMarked);
