@@ -4748,6 +4748,18 @@ function noteWarpedForest(bot, state, log) {
 // survivable (hotKind prescan in sneakStep, the per-tick watcher, the
 // safeGoto lava vetoes). One 6m chunk per step; a failed chunk rotates
 // the bearing; four failed bearings admit defeat and hand the step back.
+// iter44 run-63: tunneling at the working horizon broke a wall with a
+// lava pocket behind/above it — inside a 1-wide tunnel there is no escape
+// cell and the burn-down killed the bot even with the watcher. Prevention
+// beats rescue here: never bite a cell that has heat in any face-neighbor
+// or directly overhead.
+function lavaNearTunnel(bot, x, y, z) {
+  for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 2, 0]]) {
+    if (hotKind(blockAt(bot, x + ox, y + oy, z + oz))) return true;
+  }
+  return false;
+}
+
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const rel = mem._relocate;
   const p = bot.entity?.position;
@@ -4911,13 +4923,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       if (!standableFloor(floor)) continue;
       if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
       if (feet && !isAir(feet) && feet.boundingBox === "block") {
-        if (!diggable(feet)) continue;
+        if (!diggable(feet) || lavaNearTunnel(bot, cx, ty, cz)) continue;
         if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
       }
       if (Date.now() > deadline - 2500) break;
       const headNow = blockAt(bot, cx, ty + 1, cz);
       if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
-        if (!diggable(headNow)) continue;
+        if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty + 1, cz)) continue;
         if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
       }
       const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);

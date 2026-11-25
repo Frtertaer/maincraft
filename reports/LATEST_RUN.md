@@ -1,50 +1,28 @@
-# Benchmark Run — run_20261125_232541_KILLED
+# Benchmark Run — run_20261125_233710_DEATH_LIMIT_REACHED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-25T23:25:41.079Z |
-| end | 2026-11-25T23:34:22.324Z |
-| duration | 521s (8.7 min) |
-| wall_clock | 8.7 min |
+| start | 2026-11-25T23:37:10.309Z |
+| end | 2026-11-25T23:42:32.201Z |
+| duration | 322s (5.4 min) |
+| wall_clock | 5.4 min |
 | clock_mode | wall |
 | stage | fresh |
-| stop_reason | **KILLED** |
-| start_phase | wood |
-| final_phase | ? |
+| stop_reason | **DEATH_LIMIT_REACHED** |
+| start_phase | blaze |
+| final_phase | wood |
 | clear | false |
-| deaths | 0 (limit 1) |
-| final_pos | 18,79,11 |
+| deaths | 1 (limit 1) |
+| final_pos | 9,71,-4 |
 | hp | 20 |
 | food | 20 |
-| food_bank | 120 (cooked 120) |
+| food_bank | 0 (cooked 0) |
 | llmOk | false |
 | checkpoint | saved -> checkpoints/split4_diamond_pick |
 
 ### Inventory (final)
-- stick x1
-- diamond x1
-- gravel x8
-- bucket x1
-- stone_axe x1
-- bucket x1
-- wheat_seeds x1
-- iron_ingot x1
-- cooked_porkchop x15
-- iron_pickaxe x1
-- leather x1
-- coal x5
-- flint x1
-- oak_log x2
-- stone_sword x1
-- cobbled_deepslate x44
-- stone_pickaxe x1
-- iron_sword x1
-- diamond_pickaxe x1
-- birch_log x6
-- flint_and_steel x1
-- crafting_table x2
-- shield x1
+_empty_
 
 ## Splits Timeline (first obtained)
 | milestone | t+MM:SS |
@@ -72,8 +50,9 @@
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 274.2 | 52.6% |
-| loopPace | 247.0 | 47.4% |
+| phaseNetherBlaze | 277.6 | 86.2% |
+| loopPace | 42.3 | 13.1% |
+| lavaEscape | 1.5 | 0.5% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -81,21 +60,15 @@
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 0 |
+| server_lag_spikes | 2 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | column_relocations | 0 |
 | phase_changes | 0 |
 
-## Last 19 Events (blackbox)
+## Last 25 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
-| 00:00 | run_start | 18,41,10 | maxMs=7200s splits=6/18/30/45/40/55m stall=4m deaths<=1 |
-| 00:00 | milestone | 18,41,10 | crafting_table |
-| 00:00 | milestone | 18,41,10 | stone_pickaxe |
-| 00:00 | milestone | 18,41,10 | food_bank_16 |
-| 00:00 | milestone | 18,41,10 | shield |
-| 00:00 | milestone | 18,41,10 | bucket |
 | 00:00 | milestone | 18,41,10 | iron_pickaxe |
 | 00:00 | milestone | 18,41,10 | nether_portal |
 | 00:00 | split | 18,41,10 | SPLIT_1 auto-passed (nether resume) |
@@ -105,12 +78,24 @@
 | 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 01:07 | nether_progress | 19,49,11 | tunnel work netD=8.1m |
-| 01:44 | nether_progress | 19,58,11 | tunnel work netD=8.0m |
-| 01:45 | nether_progress | 19,59,11 | frontier 18m from portal |
-| 02:44 | nether_progress | 19,77,11 | frontier 36m from portal |
+| 01:37 | nether_progress | 18,49,10 | tunnel work netD=8.0m |
+| 02:06 | lag_spike | 18,50,10 | tick drift 6177ms |
+| 02:26 | nether_progress | 18,57,11 | tunnel work netD=8.1m |
+| 02:27 | nether_progress | 18,59,11 | frontier 18m from portal |
+| 03:21 | lag_spike | -2,67,11 | tick drift 5856ms |
+| 03:24 | nether_progress | -8,67,11 | frontier 36m from portal |
+| 05:19 | hurt | -13,64,-1 | hp=20 food=20 |
+| 05:19 | hurt | -13,64,-1 | hp=16.9 food=20 |
+| 05:20 | hurt | -13,64,-1 | hp=13.5 food=20 |
+| 05:20 | hurt | -13,64,-1 | hp=10 food=20 |
+| 05:21 | hurt | -14,64,-1 | hp=6.4 food=20 |
+| 05:21 | hurt | -14,64,-1 | hp=2.7 food=20 |
+| 05:21 | death | -14,64,-1 | #1 phase=blaze |
+| 05:21 | stop | -14,64,-1 | DEATH_LIMIT_REACHED |
+| 05:21 | respawn | -14,64,-1 | phase=wood |
+| 05:21 | step_fail | 9,71,-4 | still in lava |
 
 ## SWE Root Cause Analysis
-- Stop reason: **KILLED** (run ended)
-- Biggest time sinks: `phaseNetherBlaze` 274s (53% wall), `loopPace` 247s (47% wall)
+- Stop reason: **DEATH_LIMIT_REACHED** (1 deaths >= limit 1)
+- Biggest time sinks: `phaseNetherBlaze` 278s (86% wall), `loopPace` 42s (13% wall), `lavaEscape` 2s (0% wall)
 - SWE root cause (engineer notes): _to be filled in after review_

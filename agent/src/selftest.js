@@ -11202,6 +11202,42 @@ const mkCtx = (world, over = {}) => ({
           `claim=${digClaim} y=${q43b.y}`
         );
       }
+      // iter44 run-63 (lava-pocket probe): tunneling at the working
+      // horizon must never bite a column with lava behind or above the
+      // dig face — inside a 1-wide tunnel there is no escape cell.
+      {
+        const w44 = {};
+        // solid rock box: floors and walls everywhere, lava pocket +x
+        for (let x = -2; x <= 8; x++) {
+          for (let z = -2; z <= 2; z++) {
+            w44[NKey(x, 63, z)] = "netherrack";
+            for (const y of [64, 65]) {
+              if (x >= 1) w44[NKey(x, y, z)] = "netherrack";
+            }
+          }
+        }
+        for (const y of [64, 65]) w44[NKey(2, y, 0)] = "lava";
+        const b44 = mkRoof(w44, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st44 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], fails: 0, rot: 0 },
+          _safeTrail: [],
+        };
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b44, null, st44, () => {}).catch(() => null);
+        }
+        const q44 = b44.entity.position;
+        check(
+          "iter44: tunneling refuses to bite a lava-backed column",
+          q44.x < 1.5,
+          `x=${q44.x.toFixed(1)} z=${q44.z.toFixed(1)}`
+        );
+      }
     }
   }
 }
