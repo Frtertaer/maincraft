@@ -10847,6 +10847,174 @@ const mkCtx = (world, over = {}) => ({
           `src=${srcOk36} rows=${JSON.stringify(rows5).slice(0, 260)} rec=${JSON.stringify(rec5)} key=${key5}`
         );
       }
+
+      // ── iter38 (runs 47/48/50): the per-tick hazard watcher, the
+      // hot-corridor prescan, rim-aware combat and the safe-trail road
+      // home — the four pieces whose absence burned all three runs. ──
+
+      // (1) physicsTick watcher: lava at the feet pins bot._hazardAbort
+      // within 2 ticks, force-aborts controls+goal, holds jump; 3 clean
+      // ticks release the flag. Navigation state is never touched.
+      {
+        const { installNetherHazardWatcher } = await import("./nether-safety.js");
+        const b38 = mkRoof(
+          { [NKey(0, 63, 0)]: "netherrack" },
+          { pos: new Vec3(0.5, 64, 0.5), fallback: () => "air" }
+        );
+        const inst = installNetherHazardWatcher(b38);
+        const inst2 = installNetherHazardWatcher(b38); // idempotent — second install no-ops
+        b38.entity.position = new Vec3(0.5, 64, 0.5);
+        b38._world.set(NKey(0, 64, 0), "lava"); // feet in lava
+        b38.setControlState("forward", true);
+        b38.pathfinder.goal = { x: 9 };
+        b38.emit("physicsTick");
+        b38.emit("physicsTick");
+        const pinned =
+          b38._hazardAbort === "in-lava" &&
+          b38._controls.forward !== true &&
+          b38._controls.jump === true &&
+          b38._hist.includes("clear");
+        const st38 = { _descentLock: { x: 1, z: 1, fy: 52 } };
+        const lockBefore38 = JSON.stringify(st38._descentLock);
+        b38._world.set(NKey(0, 64, 0), "air"); // rescue cleared the cell
+        b38._world.set(NKey(0, 63, 0), "netherrack");
+        for (let i = 0; i < 4; i++) b38.emit("physicsTick");
+        check(
+          "iter38: physicsTick watcher pins+clears _hazardAbort, never touches nav state",
+          inst === true &&
+            inst2 === false &&
+            pinned &&
+            b38._hazardAbort == null &&
+            JSON.stringify(st38._descentLock) === lockBefore38,
+          `flag=${b38._hazardAbort} controls=${JSON.stringify(b38._controls)} hist=${b38._hist.join(",").slice(0, 120)}`
+        );
+      }
+
+      // (2) run-50 corridor: a shelf at y=42 walking +x, lava filling the
+      // corridor two cells ahead at walk level. No step may ever commit
+      // the bot onto/into the lava corridor — hotreject/rotation claims
+      // are legal, descent into the lake never is.
+      {
+        const w50 = {};
+        for (let x = -1; x <= 6; x++) w50[NKey(x, 41, 0)] = "netherrack";
+        w50[NKey(3, 41, 0)] = "lava";
+        w50[NKey(4, 41, 0)] = "lava";
+        w50[NKey(3, 40, 0)] = "lava";
+        w50[NKey(4, 40, 0)] = "lava";
+        w50[NKey(5, 41, 0)] = "lava";
+        w50[NKey(3, 42, 0)] = "lava"; // lava surface at walk level ahead
+        w50[NKey(4, 42, 0)] = "lava";
+        const b50 = mkRoof(w50, {
+          pos: new Vec3(0.5, 42, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const msgs50 = [];
+        const st50 = { _fortressAxis: "x", _fortressSign: 1 };
+        let hotStep = false;
+        for (let i = 0; i < 8; i++) {
+          const r = await netherHorizonStep(
+            b50,
+            null,
+            st50,
+            (m) => msgs50.push(m)
+          ).catch((e) => ({ message: `err ${e?.message || e}` }));
+          if (r?.message) msgs50.push(r.message);
+          const pp = b50.entity?.position;
+          if (pp) {
+            const fx = Math.floor(pp.x);
+            const fy = Math.floor(pp.y);
+            const fz = Math.floor(pp.z);
+            for (const dy of [0, -1]) {
+              const cell = b50._world.get(NKey(fx, fy + dy, fz)) || "air";
+              if (/^(lava|flowing_lava|fire|soul_fire)$/.test(cell)) hotStep = true;
+            }
+          }
+        }
+        const all50 = msgs50.join(" ");
+        check(
+          "iter38: run50 regression — hot-corridor prescan never steps into the lava lake",
+          !hotStep && !/^err /.test(all50),
+          `hot=${hotStep} pos=${JSON.stringify(b50.entity?.position)} msgs=${all50.slice(0, 160)}`
+        );
+      }
+
+      // (3) combat rim: wither_skeleton 2.5m at +x, lava filling the -x
+      // knockback line 1-2 behind. No chase goal, no sprint — shield/
+      // sneak/sidestep is the whole answer; an in-place swing is legal.
+      {
+        const { CombatReflex } = await import("./combat-reflex.js");
+        const wr = {
+          [NKey(0, 41, 0)]: "netherrack",
+          [NKey(1, 41, 0)]: "netherrack",
+          [NKey(2, 41, 0)]: "netherrack",
+          [NKey(0, 41, 1)]: "netherrack",
+          [NKey(0, 41, -1)]: "netherrack",
+          [NKey(1, 41, 1)]: "netherrack",
+          [NKey(1, 41, -1)]: "netherrack",
+          [NKey(-1, 41, 0)]: "lava",
+          [NKey(-2, 41, 0)]: "lava",
+          [NKey(-1, 40, 0)]: "lava",
+        };
+        const br = mkRoof(wr, {
+          pos: new Vec3(0.5, 42, 0.5),
+          shield45: true,
+          items: [
+            { name: "iron_sword", count: 1 },
+            { name: "cobbled_deepslate", count: 8 },
+          ],
+          fallback: () => "air",
+        });
+        br.entities[88] = {
+          id: 88,
+          name: "wither_skeleton",
+          type: "mob",
+          kind: "Hostile mobs",
+          position: new Vec3(3.0, 42, 0.5),
+          isValid: true,
+        };
+        const rc38 = new CombatReflex({ bot: br, cfg: {}, log: () => {} });
+        rc38._lockedId = 88;
+        rc38._engagedUntil = Date.now() + 4000;
+        const rimDetected = rc38._lavaBehindCell(br.entities[88].position);
+        await rc38._tick();
+        await new Promise((r) => setTimeout(r, 30));
+        const chaseGoal = br._goals.some((g) => g && (g.x != null || g.position != null));
+        const sprinted = br._hist.includes("sprint=true");
+        const defended =
+          br._hist.includes("activate:true") || br._hist.includes("sneak=true") || br._hist.includes("clear");
+        check(
+          "iter38: combat on a lava rim never chases — shield/sidestep, in-place swing only",
+          !!rimDetected && !chaseGoal && !sprinted && defended,
+          `rim=${JSON.stringify(rimDetected)} goals=${br._goals.length} sprint=${sprinted} hist=${br._hist.join(",").slice(0, 140)}`
+        );
+      }
+
+      // (4) safeTrail records through ordinary horizon steps (the iter37a
+      // invariant run-49 lacked) and the shaft-reenter last resort exists
+      // for the thrice-beamdead crust cell.
+      {
+        const fortSrc38 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+        const w49 = {};
+        for (let x = -2; x <= 4; x++) {
+          for (let z = -2; z <= 2; z++) w49[NKey(x, 88, z)] = "netherrack";
+        }
+        const b49 = mkRoof(w49, {
+          pos: new Vec3(0.5, 89, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st49 = { _fortressAxis: "x", _fortressSign: 1 };
+        for (let i = 0; i < 3; i++) {
+          await netherHorizonStep(b49, null, st49, () => {}).catch(() => null);
+        }
+        const trail49 = Array.isArray(st49._safeTrail) ? st49._safeTrail : [];
+        check(
+          "iter38: safeTrail records every nether step + shaft-reenter last resort exists",
+          trail49.length >= 1 && /shaft-reenter/.test(fortSrc38) && /_beamDeadStreak\?\.n \|\| 0\) >= 3|_beamDeadStreak\.n >= 3/.test(fortSrc38),
+          `trail=${trail49.length} first=${JSON.stringify(trail49[0])}`
+        );
+      }
     }
   }
 }

@@ -735,6 +735,82 @@ export class CombatReflex {
     return false;
   }
 
+  // iter38: the knockback line probe — 1..3 blocks along (bot - mob) from
+  // the bot. Hot at feet/floor level, or a void-over-lava column within 2
+  // down with lava visible at 3-4 down, means the next melee trade can
+  // throw the bot into the lake. Returns the hot/rim cell or null.
+  _lavaBehindCell(mobPos) {
+    const bot = this.bot;
+    if (!bot?.entity || !mobPos) return null;
+    const p = bot.entity.position;
+    const kx = p.x - mobPos.x;
+    const kz = p.z - mobPos.z;
+    const L = Math.hypot(kx, kz) || 1;
+    const ux = kx / L;
+    const uz = kz / L;
+    const fy = Math.floor(p.y);
+    const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z));
+    const hotName = (n) => n === "lava" || n === "flowing_lava" || n === "fire" || n === "soul_fire";
+    const solidish = (b) => !!(b && b.boundingBox === "block" && !hotName(b?.name || "") && b.name !== "magma_block");
+    for (const d of [1, 2, 3]) {
+      const cx = Math.floor(p.x + ux * d);
+      const cz = Math.floor(p.z + uz * d);
+      for (const dy of [0, -1]) {
+        if (hotName(at(cx, fy + dy, cz)?.name)) return { x: cx, y: fy, z: cz };
+      }
+      if (!solidish(at(cx, fy - 1, cz)) && !solidish(at(cx, fy - 2, cz))) {
+        for (const dy of [3, 4]) {
+          if (hotName(at(cx, fy - dy, cz)?.name)) return { x: cx, y: fy, z: cz };
+        }
+      }
+    }
+    return null;
+  }
+
+  // iter38: one perpendicular step off the knockback line — the mob stays
+  // in front, the lava stops being behind. Both perpendiculars are tried
+  // through the shared lava/drop veto; all refused means hold in place.
+  _sideStepOffRim(mobPos) {
+    const bot = this.bot;
+    if (!bot?.entity || !mobPos) return false;
+    const p = bot.entity.position.floored();
+    const kx = bot.entity.position.x - mobPos.x;
+    const kz = bot.entity.position.z - mobPos.z;
+    const L = Math.hypot(kx, kz) || 1;
+    const ux = kx / L;
+    const uz = kz / L;
+    const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z));
+    const now = Date.now();
+    if (now - (this._rimStepAt || 0) < 900) return false; // one step per beat
+    for (const [sx, sz] of [
+      [-uz, ux],
+      [uz, -ux],
+    ]) {
+      const dx = Math.abs(sx) > 0.35 ? Math.sign(sx) : 0;
+      const dz = Math.abs(sz) > 0.35 ? Math.sign(sz) : 0;
+      if (!dx && !dz) continue;
+      if (!this._retreatSafe(at, p.x + dx, p.y, p.z + dz)) continue;
+      this._rimStepAt = now;
+      try {
+        bot.entity.yaw = Math.atan2(-dx, -dz);
+        bot.setControlState("sneak", true);
+        bot.setControlState("forward", true);
+        setTimeout(() => {
+          try {
+            bot.setControlState("forward", false);
+            bot.setControlState("sneak", false);
+          } catch {
+            /* ignore */
+          }
+        }, 300);
+        return true;
+      } catch {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+
   // A retreat/flee cell the nether allows: no lava in its 3x3, and a
   // standable column whose floor is no more than a 2-block drop (deeper
   // scans "void" — a rim). All-candidates-refused means hold position;
@@ -1238,10 +1314,14 @@ export class CombatReflex {
     }
   }
 
-  async _meleeHit(target) {
+  async _meleeHit(target, opts = {}) {
     const bot = this.bot;
     const now = Date.now();
     const name = this._mobName(target);
+    // iter38 rim contract: a plain swing skips the jump-crit hop and the
+    // sprint-reset — both are momentum moves that belong to open ground,
+    // never to a lava rim the knockback line crosses.
+    const plain = !!opts.plain;
     // Vindicator / raiders: shorter cooldown if diamond+ gear present
     let cd = this.cfg.cooldownMs;
     if (name === "vindicator" || name === "ravager") cd = Math.min(cd, 480);
@@ -1253,7 +1333,7 @@ export class CombatReflex {
     const aim = target.position.offset(0, name === "enderman" ? 0.05 : aimY, 0);
 
     try {
-      if (this.cfg.jumpCrit && bot.entity.onGround && name !== "enderman") {
+      if (!plain && this.cfg.jumpCrit && bot.entity.onGround && name !== "enderman") {
         bot.setControlState("jump", true);
         setTimeout(() => {
           try {
@@ -1264,7 +1344,7 @@ export class CombatReflex {
         }, 120);
       }
       // sprint-reset for knockback
-      if (this.cfg.sprintHit) {
+      if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", false);
       }
       // enderman: never look at head
@@ -1274,7 +1354,7 @@ export class CombatReflex {
         await bot.lookAt(aim, true);
       }
       await Promise.resolve(bot.attack(target));
-      if (this.cfg.sprintHit) {
+      if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", true);
       }
       // hit-and-block vs heavy melee
@@ -1668,6 +1748,32 @@ export class CombatReflex {
     if (name === "ghast") {
       if (dist <= this.cfg.meleeDistance) void this._meleeHit(target);
       return;
+    }
+
+    // iter38 run-47/48/50: ALL THREE delta deaths were the same trade — a
+    // magma_cube melee at y~41 whose knockback vector threw the bot into
+    // the lava lake behind it. Never accept an open trade on a lava rim:
+    // freeze forward motion, shield up, sidestep OFF the knockback line
+    // (perpendicular — toward neither mob nor lava) when a safe cell
+    // exists, and swing strictly in place. Kill-aura stays correct: the
+    // swing is allowed, the CHASE across the rim is what is banned.
+    if (this._inNether() && dist <= 6.5) {
+      const rim = this._lavaBehindCell(target.position);
+      if (rim) {
+        this._engagedUntil = Math.max(this._engagedUntil, now + 1200);
+        this._chaseGoal(null);
+        try {
+          bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
+          bot.setControlState("jump", false);
+        } catch {
+          /* controls gone */
+        }
+        void this._startBlock();
+        if (!bot._phaseMove) this._sideStepOffRim(target.position);
+        if (dist <= this.cfg.meleeDistance) void this._meleeHit(target, { plain: true });
+        return;
+      }
     }
 
     // Enderman: always hard-chase (teleports), water when in range, look only at feet

@@ -494,3 +494,119 @@ export async function netherLavaEscape(bot, mcData, log) {
   const stuck = stillInLava(bot);
   return { ok: !stuck, message: stuck ? "still in lava" : "nether lava escape" };
 }
+
+// ---------------------------------------------------------------------------
+// iter38 run-47/48/50: step-granular reflexes never got a chance — lava kills
+// inside a single step (hp 15 -> 0 within ~3s of contact). The watcher is the
+// per-tick layer: O(1) probes only (feet + eye + one cell along the velocity
+// vector), no scans, no allocations beyond a reused Vec3. On the FIRST hot
+// tick it force-aborts whatever the legs are doing (controls cleared, goal
+// nulled) and pins bot._hazardAbort; the step loop consumes the flag and runs
+// the rescue. While hot it re-asserts jump so the bot floats up instead of
+// waiting for the step to end. The flag clears after 3 consecutive clean
+// ticks — the watcher, not the consumer, owns the release so rescue movement
+// controls are never fought.
+const HOT_TICK = new Set(["lava", "flowing_lava", "fire", "soul_fire"]);
+
+export function installNetherHazardWatcher(bot) {
+  if (!bot || bot._hazardWatcherOn) return false;
+  bot._hazardWatcherOn = true;
+  let cleanTicks = 0;
+  const tick = () => {
+    try {
+      if (!isNetherDimension(bot)) return;
+      const pos = bot.entity?.position;
+      if (!pos) return;
+      const fx = Math.floor(pos.x);
+      const fy = Math.floor(pos.y);
+      const fz = Math.floor(pos.z);
+      let reason = null;
+      const feet = bot.blockAt?.(new Vec3(fx, fy, fz));
+      if (feet && HOT_TICK.has(feet.name)) reason = "in-lava";
+      if (!reason) {
+        const eye = bot.blockAt?.(new Vec3(fx, fy + 1, fz));
+        if (eye && HOT_TICK.has(eye.name)) reason = "in-lava";
+      }
+      if (!reason) {
+        const vel = bot.entity?.velocity;
+        const speed = vel ? Math.hypot(vel.x, vel.z) : 0;
+        if (speed > 0.05) {
+          const ax = Math.floor(pos.x + (vel.x / speed) * 0.9);
+          const az = Math.floor(pos.z + (vel.z / speed) * 0.9);
+          if (ax !== fx || az !== fz) {
+            const ahead = bot.blockAt?.(new Vec3(ax, fy, az));
+            if (ahead && HOT_TICK.has(ahead.name)) {
+              reason = "lava-ahead";
+            } else if (ahead && (ahead.name === "air" || ahead.boundingBox === "empty")) {
+              const below = bot.blockAt?.(new Vec3(ax, fy - 1, az));
+              if (below && HOT_TICK.has(below.name)) reason = "lava-ahead";
+            }
+          }
+        }
+      }
+      if (reason) {
+        cleanTicks = 0;
+        if (!bot._hazardAbort) {
+          // transition only: force-abort the active step once. Polling bails
+          // (safeGoto) handle the rest; re-clearing every tick would fight
+          // the rescue's own movement controls.
+          try {
+            bot.clearControlStates?.();
+          } catch {
+            /* controls gone */
+          }
+          try {
+            bot.pathfinder?.setGoal?.(null);
+          } catch {
+            /* pathfinder gone */
+          }
+        }
+        bot._hazardAbort = reason;
+        if (reason === "lava-ahead") {
+          const vv = bot.entity?.velocity;
+          const sp = vv ? Math.hypot(vv.x, vv.z) : 0;
+          if (sp > 0.01) bot._hazardVec = { x: vv.x / sp, z: vv.z / sp };
+        }
+        if (reason === "in-lava") {
+          try {
+            bot.setControlState?.("jump", true);
+            bot._hazardJumpHeld = true;
+          } catch {
+            /* controls gone */
+          }
+        }
+      } else {
+        cleanTicks += 1;
+        if (bot._hazardAbort && cleanTicks >= 3) {
+          bot._hazardAbort = null;
+          if (bot._hazardJumpHeld) {
+            try {
+              bot.setControlState?.("jump", false);
+            } catch {
+              /* controls gone */
+            }
+            bot._hazardJumpHeld = false;
+          }
+        }
+      }
+    } catch {
+      /* the watcher must never throw */
+    }
+  };
+  try {
+    bot.on?.("physicsTick", tick);
+  } catch {
+    /* emitter gone */
+  }
+  return true;
+}
+
+// iter38: tiny burn-aftermath helpers consumed by the main-loop reflex block.
+export function isOnFire(bot) {
+  const t = bot?.entity?.fireTicks;
+  return typeof t === "number" ? t > 0 : !!t;
+}
+
+export function lowHp(bot) {
+  return (bot?.health ?? 20) <= 15;
+}

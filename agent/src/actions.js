@@ -3328,6 +3328,20 @@ async function goto(bot, goal, timeoutMs) {
     const y0 = bot.entity?.position?.y;
     bot.pathfinder.setGoal(goal);
     poll = setInterval(() => {
+      // iter38 run-50: the per-tick hazard watcher pinned an abort — bail the
+      // goto on the next poll instead of riding the move into the lava for
+      // the rest of the step. The watcher already nulled the goal (which the
+      // superseded check below also catches); this covers the case where the
+      // goal somehow survived or was re-set before the consumer stepped in.
+      if (bot._hazardAbort) {
+        try {
+          bot.pathfinder.setGoal(null);
+        } catch {
+          /* already clear */
+        }
+        finish(() => reject(new Error("hazard abort")));
+        return;
+      }
       // Our goal was cleared or replaced (combat reflex, stop, another goto)
       if (bot.pathfinder.goal !== goal) finish(() => reject(new Error("goal superseded")));
       // Require real falling speed — a walked-down staircase sits below the

@@ -4,6 +4,7 @@
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
 import { executeAction, findBlockingEntity } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
+import { installNetherHazardWatcher } from "./nether-safety.js";
 import { Vec3 } from "vec3";
 
 const AIR = /^(air|cave_air|void_air)$/;
@@ -1299,6 +1300,50 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
             return travelDone(log, `fortress trailback ${back} ${here()}`);
           }
         }
+        // iter37 run-49: trailback failed twice on this column (streak >= 3)
+        // — the crust cell is a true dead end. Last resort: re-enter the
+        // shaft the bot itself dug on the way up. Legal ONLY because the
+        // trail proves the column below is the bot's own diggings (a cell
+        // within 1.5m horizontal at lower y) — never an unknown void. Cap
+        // 6 down per step; the drop lands on trail-proven floor.
+        if ((mem._beamDeadStreak?.n || 0) >= 3) {
+          const lp2 = bot.entity?.position;
+          const tr2 = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
+          const shaftCell = lp2 && tr2.find(
+            (c) => Math.hypot(c.x + 0.5 - lp2.x, c.z + 0.5 - lp2.z) < 1.5 && c.y < Math.floor(lp2.y) - 1
+          );
+          if (shaftCell && Date.now() < deadline - 5000) {
+            let sunk = 0;
+            // dig the block directly under the feet, re-reading the position
+            // each pass — as the floor opens the bot drops onto the next
+            // crust layer and the loop continues, capped at 6 down.
+            while (sunk < 6 && Date.now() < deadline - 3000) {
+              const q = bot.entity?.position;
+              if (!q) break;
+              const cx = Math.floor(q.x);
+              const cy = Math.floor(q.y) - 1;
+              const cz = Math.floor(q.z);
+              const b = blockAt(bot, cx, cy, cz);
+              if (!b || hotKind(b)) break; // never dig into a hot column
+              if (!isAir(b) && b.boundingBox === "block" && diggable(b)) {
+                if (!(await digSolid(bot, mcData, cx, cy, cz, deadline).catch(() => false))) break;
+                sunk++;
+                await sleep(200); // let the drop land before the next bite
+                continue;
+              }
+              if (isAir(b)) {
+                // already open below — the shaft is re-entered; nothing to dig
+                break;
+              }
+              break; // undiggable floor (bedrock-ish) — honest refuse
+            }
+            const q3 = bot.entity?.position;
+            if (q3 && lp2 && q3.y < lp2.y - 0.5) {
+              mem._beamDeadStreak = null;
+              return travelDone(log, `fortress shaft-reenter ${here()}`);
+            }
+          }
+        }
         escalateRoof(mem);
         rotateBeam(bot, mem);
         return travelDone(log, `fortress beamdead ${here()} cliff`);
@@ -2306,7 +2351,32 @@ async function sealedBurrowOut(bot, mcData, deadline, r, state) {
     }
   }
   if (thick && firmStock(bot) >= 32) {
-    if (await cliffWallBurrow(bot, mcData, deadline, r, state).catch(() => false)) return "burrow";
+    // iter37 run-49: a thick-enough LANDING cell can still be the tip of a
+    // pennant shelf — the (20,89,10) stall sat on verified floor with void
+    // on every side past it. Probe 2 cells beyond the landing along the
+    // burrow bearing: hot at walk level or no solid floor within 3 down
+    // means the shelf goes nowhere — refuse and keep the rise vertical.
+    let pennant = false;
+    for (const extra of [1, 2]) {
+      const cx = x + face.dx * (face.dist + extra);
+      const cz = z + face.dz * (face.dist + extra);
+      for (const dy of [0, -1, 1]) {
+        if (hotKind(blockAt(bot, cx, y + dy, cz))) pennant = true;
+      }
+      if (pennant) break;
+      let floorFound = false;
+      for (let dy = -1; dy >= -3; dy--) {
+        if (solid(blockAt(bot, cx, y + dy, cz))) {
+          floorFound = true;
+          break;
+        }
+      }
+      if (!floorFound) pennant = true;
+      if (pennant) break;
+    }
+    if (!pennant) {
+      if (await cliffWallBurrow(bot, mcData, deadline, r, state).catch(() => false)) return "burrow";
+    }
     return null;
   }
   if (firmStock(bot) < 32) {
@@ -3029,7 +3099,51 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
 // One cell onto the deck: face it and hold forward under sneak — the sneak
 // key, not the floor check, is what keeps a 1-wide edge from being a fall.
 async function sneakStep(bot, nx, y, nz, deadline) {
+  // iter38 run-50: hot-corridor prescan — the ledge leg walked y=41->40
+  // straight into the lava lake because no move primitive ever checked the
+  // corridor at walk level. Veto: hot at the target column (head/feet/
+  // floor), hot in the beyond-cell column along the move direction, or a
+  // hot first-non-air surface within 3 down of the beyond column (the
+  // shelf descending into the lake). Consistent with doctrine: magma
+  // floors are already unstandable, and decking over lava lakes has been
+  // a beam veto since iter31b.
+  {
+    const bp = bot.entity?.position;
+    if (bp) {
+      const mx = nx + 0.5 - bp.x;
+      const mz = nz + 0.5 - bp.z;
+      const ml = Math.hypot(mx, mz) || 1;
+      const ux = Math.round(mx / ml);
+      const uz = Math.round(mz / ml);
+      let hot = false;
+      for (const dy of [0, -1, 1]) {
+        const b = blockAt(bot, nx, y + dy, nz);
+        if (hotKind(b)) hot = true;
+      }
+      const bx = nx + ux;
+      const bz = nz + uz;
+      if (!hot) {
+        for (const dy of [0, -1, 1]) {
+          const b = blockAt(bot, bx, y + dy, bz);
+          if (hotKind(b)) hot = true;
+        }
+      }
+      if (!hot) {
+        for (let dy = 0; dy >= -3; dy--) {
+          const b = blockAt(bot, bx, y + dy, bz);
+          if (!b || isAir(b)) continue;
+          if (hotKind(b)) hot = true;
+          break;
+        }
+      }
+      if (hot) {
+        bot._lastStepVeto = "hot";
+        return false;
+      }
+    }
+  }
   try {
+    bot._lastStepVeto = null;
     if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(nx + 0.5, y + 0.5, nz + 0.5), true);
   } catch {
     /* facing is best-effort */
@@ -3712,7 +3826,21 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
       }
       const stepped = await sneakStep(bot, nx, y, nz, deadline);
       if (!stepped) {
-        state._bridgeWhy = "sneakstep";
+        // iter38 run-50: a hot-corridor veto is not a generic step failure —
+        // pin the beam direction in _hotReject and mark the beam dead so the
+        // rotation picks a bearing that does not descend into the lake,
+        // instead of retrying the lava corridor next step.
+        if (bot._lastStepVeto === "hot") {
+          state._bridgeWhy = "hotreject";
+          const hr = mem._hotReject || (mem._hotReject = {});
+          hr[`${axis},${sign}`] = { x: pos.x, z: pos.z, t: Date.now() };
+          const hrKeys = Object.keys(hr);
+          if (hrKeys.length > 32) delete hr[hrKeys[0]];
+          mem._beamDead = mem._beamDead || {};
+          mem._beamDead[`${axis},${sign}`] = { x: pos.x, z: pos.z, t: Date.now() };
+        } else {
+          state._bridgeWhy = "sneakstep";
+        }
         break;
       }
       moved += 1;
@@ -4564,6 +4692,45 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
   const mem = memOf(state);
+  // iter38 run-47/48/50: the per-tick watcher (installed once, idempotent)
+  // force-aborts movement within 50ms of lava contact — the step-granular
+  // reflexes below always arrived a step late. When the abort flag is up,
+  // the rescue runs IMMEDIATELY, before any leg logic, and never touches
+  // _descentLock / _fortressSite / beam memory — navigation state is sacred.
+  try {
+    installNetherHazardWatcher(bot);
+  } catch {
+    /* watcher optional */
+  }
+  if (bot._hazardAbort) {
+    const reason = bot._hazardAbort;
+    if (reason === "in-lava") {
+      const resc = await escapeHotCell(bot, mcData, log, Date.now() + 6000).catch(() => null);
+      return resc || travelDone(log, `nether hazard-abort ${reason}`);
+    }
+    // lava-ahead: the bot is NOT hot yet — the watcher already killed the
+    // forward motion. Back off along the reverse velocity vector for a
+    // beat so the next leg decision starts from a cell with margin; the
+    // corridor prescan (iter38 hotreject) owns the never-again veto.
+    try {
+      const hv = bot._hazardVec;
+      const p = bot.entity?.position;
+      if (hv && p) {
+        // face AWAY from the threat vector the watcher recorded at detect
+        // time (velocity has already decayed to ~0 by now) — then the back
+        // pulse below actually increases the distance to the lava cell.
+        await bot.lookAt?.(new Vec3(p.x + hv.x * 4, p.y, p.z + hv.z * 4), true).catch(() => null);
+        bot.setControlState?.("back", true);
+        await sleep(360);
+        bot.setControlState?.("back", false);
+      } else {
+        await sleep(200);
+      }
+    } catch {
+      /* controls gone */
+    }
+    return travelDone(log, `nether hazard-abort ${reason}`);
+  }
   // iter36 run-47: reflexes live in the MAIN loop, AltoClef-style — every
   // step, before any leg logic, never inside one leg's rope. "Fortress
   // ledge" stood on a lava floor and burned 11->0 over 5 steps because
