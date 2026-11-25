@@ -39,6 +39,11 @@ import {
   mineTunnelGold,
   refillNetherBlocks,
   SPAWNER,
+  hasExposedCliff,
+  nearestWallFace,
+  cliffWallBurrow,
+  firmStock,
+  sleep,
 } from "./nether-fortress.js";
 
 export const ROOF_LO = 114, ROOF_HI = 118;
@@ -633,6 +638,154 @@ async function roofCavernFlank(bot, mcData, mem, log, deadline) {
   return true;
 }
 
+// iter26 (run 28): the open-edge ban hasExposedCliff puts on poleUp used
+// to hand the climb back to ledge sidesteps — 5.5min wandering basalt
+// shelves at y=45..76. The sealed rise spends the step climbing instead:
+// the nearest diggable wall face <=8m gets cliffWallBurrow (its own probe
+// reaches 6m, so a face in the 7..8m ring takes one floored sneak-step
+// closer first), then the pole re-arms inside the mass-sealed shaft —
+// walled on every side, hasExposedCliff stays false to the band. A
+// wall-less lip on a proven floor with firm stock>=48 lays ONE
+// floor-level lip block on each open face — hung off the floor's own
+// side face, it closes the open>3 column scan the lip was flagged for —
+// then poles center-locked (|frac-0.5|<0.2). No face, no floor, no
+// stock: refuse. The ledge walk is never the answer.
+// Returns {rose, via} so the step's travelDone names the leg that ran.
+async function roofSealedRise(bot, mcData, mem, log, deadline) {
+  const p0 = bot.entity?.position;
+  if (!p0) return { rose: 0, via: "none" };
+  const y0 = p0.y;
+  let via = "none";
+  let lipAdmit = false; // the firm>=48 deep-bag gate admits the guarded pole once
+  for (let tries = 0; tries < 8 && Date.now() < deadline - 3000; tries++) {
+    const p = bot.entity?.position;
+    if (!p || p.y >= ROOF_LO) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (!hasExposedCliff(bot)) {
+      // Inside the sealed shaft already (or a floor the scan clears) —
+      // the plain pole carries the rest of the climb.
+      const rose = await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+      if (rose > 0 && via === "none") via = "pole";
+      const q = bot.entity?.position;
+      if (!q || q.y <= p.y + 0.5) break;
+      continue;
+    }
+    // Exposed lip: a diggable wall face within 8m wins the burrow — the
+    // shaft it opens is sealed by mass, so the pole inside it can never
+    // ride an edge.
+    let face = nearestWallFace(bot, x, y, z, 8);
+    let inRock = false;
+    for (let hop = 0; face && !inRock && Date.now() < deadline - 3400; ) {
+      if (face.dist <= 6) {
+        inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
+        break;
+      }
+      hop += 1;
+      if (hop > 2) break;
+      // 7..8m ring: one floored sneak-step along the wall bearing, then
+      // the probe re-reads from the new cell — the burrow digs the wall,
+      // never the feet.
+      const q = bot.entity?.position;
+      if (!q) break;
+      const tx = Math.floor(q.x) + face.dx;
+      const ty = Math.floor(q.y);
+      const tz = Math.floor(q.z) + face.dz;
+      const tf = blockAt(bot, tx, ty - 1, tz);
+      const ft = blockAt(bot, tx, ty, tz);
+      const hd = blockAt(bot, tx, ty + 1, tz);
+      if (hotKind(tf) || hotKind(ft) || hotKind(hd)) break;
+      if (!standableFloor(tf) || cellHazard(bot, tx, ty, tz) || lavaGoal(bot, tx, ty, tz)) break;
+      const solidQ = (b) => b && !isAir(b) && b.boundingBox === "block";
+      if (solidQ(ft) || solidQ(hd)) break; // the wall cell — the burrow digs it
+      if (!(await sneakStep(bot, tx, ty, tz, deadline).catch(() => false))) break;
+      const qn = bot.entity?.position;
+      if (!qn || Math.floor(qn.x) !== tx || Math.floor(qn.y) !== ty || Math.floor(qn.z) !== tz) break;
+      face = nearestWallFace(bot, tx, ty, tz, 8);
+    }
+    if (inRock) {
+      via = "burrow";
+      log?.(`[nether] roof burrow y=${y} -> sealed pole`);
+      await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+      continue; // a crust break-out re-reads as a fresh lip next pass
+    }
+    // No wall in reach (or the burrow could not bite): the guarded lip
+    // pole. Proven floor + a deep firm bag, else refuse — a lip pole on
+    // soft rock is the same edge with extra steps.
+    const floor = blockAt(bot, x, y - 1, z);
+    if (!standableFloor(floor) || hotKind(floor)) break;
+    // The open faces hasExposedCliff flags: apron-adjacent, feet cell not
+    // solid, column open >3 deep. One lip block at the face's floor cell
+    // closes the scan at dy=1 — and it always has the floor's own side
+    // face to hang on.
+    const open = [];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const edge = dx === 1 ? x + 1 - p.x : dx === -1 ? p.x - x : dz === 1 ? z + 1 - p.z : p.z - z;
+      if (edge > 1.05) continue;
+      const nx = x + dx;
+      const nz = z + dz;
+      const nf = blockAt(bot, nx, y, nz);
+      if (nf && !isAir(nf) && nf.boundingBox === "block") continue;
+      let gap = 0;
+      for (let dy = 1; dy <= 4; dy++) {
+        const b = blockAt(bot, nx, y - dy, nz);
+        if (b && !isAir(b) && (b.boundingBox === "block" || hotKind(b))) break;
+        gap += 1;
+      }
+      if (gap > 3) open.push([nx, nz]);
+    }
+    const firm = firmStock(bot);
+    if ((!lipAdmit && firm < 48) || firm < open.length) break;
+    lipAdmit = true;
+    let lips = 0;
+    for (const [nx, nz] of open) {
+      const item = pickBridgeItem(bot, true);
+      if (item && (await placeIntoCell(bot, item, nx, y - 1, nz))) lips += 1;
+    }
+    if (lips < open.length || hasExposedCliff(bot)) break; // a half-guard is still an edge
+    // Center-lock tighter than poleUp's own park: |frac-0.5|<0.2 seats
+    // its first check instantly — an unseatable park refuses the jump.
+    const ccx = x + 0.5;
+    const ccz = z + 0.5;
+    let parked = Math.abs(p.x - ccx) < 0.2 && Math.abs(p.z - ccz) < 0.2;
+    for (let t = 0; !parked && t < 8 && Date.now() < deadline - 1600; t++) {
+      try {
+        if (typeof bot.lookAt === "function") {
+          await bot.lookAt(new Vec3(ccx, (bot.entity?.position?.y ?? y) + 1.4, ccz), true);
+        }
+      } catch {
+        /* facing is best-effort */
+      }
+      try {
+        bot.setControlState("forward", true);
+      } catch {
+        /* controls gone */
+      }
+      await sleep(60);
+      const q = bot.entity?.position;
+      parked =
+        !!q &&
+        Math.floor(q.x) === x &&
+        Math.floor(q.z) === z &&
+        Math.abs(q.x - ccx) < 0.2 &&
+        Math.abs(q.z - ccz) < 0.2;
+    }
+    try {
+      bot.setControlState("forward", false);
+    } catch {
+      /* controls gone */
+    }
+    if (!parked) break;
+    if (via !== "burrow") via = "lip";
+    await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+    const q2 = bot.entity?.position;
+    if (!q2 || q2.y <= y + 0.5) break; // the guard earned no level — stop churning
+  }
+  const pe = bot.entity?.position;
+  return { rose: pe ? Math.max(0, pe.y - y0) : 0, via };
+}
+
 export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   const pos = bot.entity?.position;
@@ -792,6 +945,26 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     if (p1 && p1.y <= pos.y - 1.5) {
       roofHalt(bot);
       return finish(travelDone(log, "roof drop-arrest"));
+    }
+    // iter26 (run 28): hasExposedCliff rejected the open-edge pole — the
+    // sealed rise owns the rest of the climb instead of the ledge
+    // sidesteps that burned run 28 at y=45..80: a diggable wall <=8m
+    // takes the burrow + a pole inside the mass-sealed shaft to the
+    // band; a wall-less lip on proven floor with firm stock>=48 takes a
+    // 1-block guard lip per open face and a center-locked pole. The step
+    // is claimed either way — loitering the low band is the bug.
+    if (p1 && p1.y < ROOF_LO - 0.5 && hasExposedCliff(bot)) {
+      const sealed =
+        Date.now() < deadline - 4000
+          ? await roofSealedRise(bot, mcData, mem, log, deadline).catch(() => null)
+          : null;
+      const p2 = bot.entity?.position;
+      if (p2 && p2.y <= pos.y - 1.5) {
+        roofHalt(bot);
+        return finish(travelDone(log, "roof drop-arrest"));
+      }
+      const tag = sealed?.via && sealed.via !== "none" ? `${sealed.via}-rise` : "sealed-rise";
+      return finish(travelDone(log, `roof ${tag} y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }
     if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
       await roofLateralBore(bot, mcData, mem, deadline);

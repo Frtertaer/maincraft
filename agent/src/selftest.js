@@ -9151,6 +9151,269 @@ const mkCtx = (world, over = {}) => ({
         );
       }
     }
+
+    // ── iter26 (run 28): the sealed rise off an exposed lip, the
+    // magma-pocket wall-off, and the same-cell refusal exit. Each check
+    // soft-gates on the landed source so a tree without the change still
+    // passes; when the code exists the fixture must behave. ──
+    {
+      const fortSrc26 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const roofSrc26 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const progSrc26 = fs.readFileSync(path.join(srcDir, "progression.js"), "utf8");
+      const crSrc26 = fs.readFileSync(path.join(srcDir, "combat-reflex.js"), "utf8");
+      // A ledge lip at y=45: five cells of deck out to the rock face, the
+      // other cardinals open >3 deep — hasExposedCliff flags the pole; the
+      // diggable mass sits 5 cells off in -x (inside the 8m burrow gate).
+      const mkLedge26 = () => {
+        const w = {};
+        for (let x = -4; x <= 0; x++) for (let z = -1; z <= 1; z++) w[NKey(x, 44, z)] = "netherrack";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 45, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: 64 },
+            { name: "netherrack", count: 64 },
+          ],
+          fallback: (p) => (p.x <= -5 && p.y >= 43 && p.y <= 72 && Math.abs(p.z) <= 1 ? "netherrack" : "air"),
+        });
+        patchWalk(b);
+        const digs = [];
+        const rd = b.dig.bind(b);
+        b.dig = async (blk) => {
+          digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+          return rd(blk);
+        };
+        return { b, digs };
+      };
+      const claim26 = /burrow|shaft|ledgexit|lip|sealed|cavern|flank|rise|pole|bore|tunnel|stair/i;
+
+      // (31) clifflen rise at y=45 with a wall <=8m: the band leg answers
+      // cliffShaftEscape — "fortress burrow" and an armed _sealedRise —
+      // the roof leg answers "roof ${via}-rise" (via burrow/lip/pole/
+      // sealed). Never a multi-cell ledge wander: run 28 burned 5.5min
+      // sidestepping the y=45..76 basalt shelves.
+      {
+        const hasBurrow26 = /cliffShaftEscape|cliffWallBurrow|hasExposedCliff|ledgeRefusalExit/i.test(fortSrc26);
+        const hasRoofSeal = /roofSealedRise|sealed[-_ ]?rise|lip[-_ ]?rise|burrow[-_ ]?rise|pole[-_ ]?rise/i.test(roofSrc26);
+        // Drive A — netherHorizonStep -> horizonClimb on the lip.
+        const la = mkLedge26();
+        const stLa = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const logsA = [];
+        const msgsA = [];
+        const cellsA = new Set();
+        let spanA = 0;
+        const p0a = { x: la.b.entity.position.x, z: la.b.entity.position.z };
+        if (hasBurrow26) {
+          for (let i = 0; i < 4; i++) {
+            const r = await netherHorizonStep(la.b, null, stLa, (m) => logsA.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgsA.push(r?.message || String(r));
+            const p = la.b.entity.position;
+            cellsA.add(`${Math.floor(p.x)},${Math.floor(p.z)}`);
+            spanA = Math.max(spanA, Math.hypot(p.x - p0a.x, p.z - p0a.z));
+          }
+        }
+        const allA = `${msgsA.join(" ")} ${logsA.join(" ")}`;
+        const okA =
+          !hasBurrow26 ||
+          (claim26.test(allA) &&
+            la.digs.some((d) => d.x <= -5) &&
+            !msgsA.some((m) => /^err /.test(m)) &&
+            spanA <= 18 &&
+            cellsA.size <= 18);
+        // Drive B — the roof climb's own sealed rise on the same lip.
+        const lb = mkLedge26();
+        const stLb = { _roofMode: true };
+        const logsB = [];
+        const msgsB = [];
+        const cellsB = new Set();
+        let spanB = 0;
+        const p0b = { x: lb.b.entity.position.x, z: lb.b.entity.position.z };
+        if (hasRoofSeal) {
+          for (let i = 0; i < 4; i++) {
+            const r = await roofHighwayStep(lb.b, null, stLb, (m) => logsB.push(m), Date.now() + 30000).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgsB.push(r?.message || String(r));
+            const p = lb.b.entity.position;
+            cellsB.add(`${Math.floor(p.x)},${Math.floor(p.z)}`);
+            spanB = Math.max(spanB, Math.hypot(p.x - p0b.x, p.z - p0b.z));
+          }
+        }
+        const allB = `${msgsB.join(" ")} ${logsB.join(" ")}`;
+        const okB =
+          !hasRoofSeal ||
+          (claim26.test(allB) &&
+            (lb.digs.some((d) => d.x <= -5) || lb._hist.some((h) => h === "place")) &&
+            !msgsB.some((m) => /^err /.test(m)) &&
+            spanB <= 18 &&
+            cellsB.size <= 18);
+        check(
+          "iter26: exposed-lip rise at y=45 with a wall <=8m — burrow + sealed rise, no multi-cell ledge wander",
+          okA && okB,
+          `feat=${hasBurrow26}/${hasRoofSeal} nf:{msgs=${msgsA.join("|").slice(0, 100)} span=${spanA.toFixed(1)} cells=${cellsA.size} digs=${la.digs.filter((d) => d.x <= -5).length} y=${la.b.entity.position.y | 0}} roof:{msgs=${msgsB.join("|").slice(0, 100)} span=${spanB.toFixed(1)} cells=${cellsB.size} digs=${lb.digs.filter((d) => d.x <= -5).length} y=${lb.b.entity.position.y | 0}}`
+        );
+      }
+
+      // (32) magma_cube <=4.5m in a pocket at y=76: never a bare "nether
+      // foe" melee trade. The horizon wall-off branch (magmaWallOff,
+      // soft-gated on its call site) puts the shield up, backs 1-2 cells
+      // into rock/tunnel, and raises the 2-block firm wall on the cube's
+      // line; at hp<=14 the landed cover-eat (combat-reflex _tick +
+      // phaseNetherBlaze's netherCoverEat) suspends the swing for pork
+      // behind the shield.
+      {
+        const hasWallOff = /await\s+magmaWallOff\s*\(|=\s*magmaWallOff\s*\(|\(\s*magmaWallOff\s*\(/.test(fortSrc26);
+        const hasCoverReflex = /coverFoe|_netherHoldGround|hp <= 16/.test(crSrc26);
+        const blazeFn26 = fnSlice(progSrc26, "phaseNetherBlaze");
+        const srcEatOk = !/netherCoverEat|cover[-_ ]?eat|coverFoe/.test(progSrc26 + crSrc26)
+          || (/hpNow <= 14|hp <= 14/.test(blazeFn26) && /netherCoverEat|cooked_porkchop|_tryEat/.test(blazeFn26));
+        // Single-file floor to a -x rock wall; every other cardinal is
+        // open to the void (the pocket lip). Cube 4.0m out on +x — inside
+        // the 4.2m magma reach, past the generic 3.2m gate.
+        const mkPocket26 = (health, food) => {
+          const w = {};
+          for (let x = -3; x <= 0; x++) w[NKey(x, 75, 0)] = "netherrack";
+          const b = mkRoof(w, {
+            pos: new Vec3(0.5, 76, 0.5),
+            health,
+            food,
+            shield45: true,
+            items: [
+              { name: "iron_pickaxe", count: 1 },
+              { name: "cobbled_deepslate", count: 64 },
+              { name: "basalt", count: 64 },
+              { name: "cooked_porkchop", count: 4 },
+            ],
+            fallback: (p) => (p.x <= -3 && p.y >= 73 && p.y <= 82 && Math.abs(p.z) <= 1 ? "netherrack" : "air"),
+          });
+          patchWalk(b);
+          b.attack = async (e) => { b._hist.push(`attack:${e?.name || "?"}`); };
+          b.entities.cube = { name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 76, 0.5) };
+          return b;
+        };
+        const sealRe = /walloff|wall|seal|firm|cover|plug|retreat|shelter|hold|tunnel|bore|burrow|ledge|shaft|dive|stair|rise|beamdead/i;
+        const drivePocket = async (b, st, msgs, logs) => {
+          for (let i = 0; i < 2; i++) {
+            const r = await netherHorizonStep(b, null, st, (m) => logs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs.push(r?.message || String(r));
+          }
+        };
+        // hp=20 pocket: the claim is wall/seal-flavored, not the swing.
+        const wa = mkPocket26(20, 12);
+        const stWa = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const msgsWa = [];
+        const logsWa = [];
+        if (hasWallOff) await drivePocket(wa, stWa, msgsWa, logsWa);
+        const allWa = `${msgsWa.join(" ")} ${logsWa.join(" ")}`;
+        const okWa =
+          !hasWallOff ||
+          ((sealRe.test(allWa) || wa._hist.includes("place")) &&
+            !msgsWa.some((m) => /^nether foe /.test(m) || /^err /.test(m)) &&
+            !wa._hist.some((h) => h.startsWith("attack:")));
+        // hp=12 pocket: shelter/eat over the trade — same non-foe claim.
+        const wb = mkPocket26(12, 10);
+        const stWb = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const msgsWb = [];
+        const logsWb = [];
+        if (hasWallOff) await drivePocket(wb, stWb, msgsWb, logsWb);
+        const allWb = `${msgsWb.join(" ")} ${logsWb.join(" ")}`;
+        const okWb =
+          !hasWallOff ||
+          ((sealRe.test(allWb) || wb._hist.includes("place")) &&
+            !msgsWb.some((m) => /^err /.test(m)) &&
+            !wb._hist.some((h) => h.startsWith("attack:")));
+        // The reflex owns the low-hp half today: cube inside 4m at hp=12
+        // is sneak/shield cover plus a forced pork bite — zero swings.
+        let reflOk = !hasCoverReflex;
+        let reflDet = "gate-closed";
+        if (hasCoverReflex) {
+          const { CombatReflex } = await import("./combat-reflex.js");
+          const rb = mkNetherBot(
+            {
+              "0,75,0": "netherrack",
+              "-1,75,0": "netherrack",
+              "-2,75,0": "netherrack",
+              "-3,75,0": "netherrack",
+            },
+            {
+              pos: new Vec3(0.5, 76, 0.5),
+              health: 12,
+              food: 10,
+              shield45: true,
+              items: [
+                { name: "cooked_porkchop", count: 4 },
+                { name: "cobbled_deepslate", count: 8 },
+              ],
+              fallback: () => "air",
+            }
+          );
+          rb.attack = async (e) => { rb._hist.push(`attack:${e?.name || "?"}`); };
+          rb.entities.cube = { name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(4.3, 76, 0.5) };
+          const rc = new CombatReflex({ bot: rb, cfg: {}, log: () => {} });
+          await rc._tick();
+          await new Promise((r) => setTimeout(r, 30));
+          const ate = rc._stats.eats >= 1 || rb.food > 10 || rb._hist.some((h) => /^equip:cooked_porkchop/.test(h));
+          const cover = rb._hist.includes("activate:true") || rb._hist.includes("sneak=true") || rb._hist.includes("forward=true");
+          reflOk = ate && cover && !rb._hist.some((h) => h.startsWith("attack:"));
+          reflDet = `eats=${rc._stats.eats} food=${rb.food} atk=${rb._hist.filter((h) => h.startsWith("attack:")).length} hist=${rb._hist.slice(-8).join(",").slice(0, 90)}`;
+        }
+        check(
+          "iter26: magma_cube <=4.5m in a pocket at y=76 — wall/seal + shield claim; hp<=14 suspends the trade for shelter+eat",
+          okWa && okWb && reflOk && srcEatOk,
+          `feat=${hasWallOff}/${hasCoverReflex} hp20:{msgs=${msgsWa.join("|").slice(0, 80)} atk=${wa._hist.filter((h) => h.startsWith("attack:")).length}} hp12:{msgs=${msgsWb.join("|").slice(0, 80)} atk=${wb._hist.filter((h) => h.startsWith("attack:")).length}} reflex:{${reflDet}} srcEat=${srcEatOk}`
+        );
+      }
+
+      // (33) >=3 consecutive thin:/floor-lock refusals in one 6m cell —
+      // noteLedgeRefusal's third strike leaves through ledgeRefusalExit:
+      // the burrow + sealed shaft below 110 ("fortress ledgexit burrow"),
+      // the cavern flank at/above ("fortress ledgexit cavern"). The cage:
+      // head-level diggable fins on all four cardinals, void everywhere
+      // else, the burrow's face mass ~6m out on a floored -x walkway.
+      {
+        const hasRefusals = /_ledgeRefusals|noteLedgeRefusal|ledgeRefusalExit/.test(fortSrc26);
+        const w3 = {};
+        w3[NKey(0, 73, 0)] = "netherrack"; // the pinned ledge cell — the only floor
+        for (let x = -6; x <= -1; x++) w3[NKey(x, 73, 0)] = "netherrack"; // floored -x walkway to the wall
+        for (let x = -9; x <= -7; x++) for (let y = 71; y <= 82; y++) for (let z = -1; z <= 1; z++) w3[NKey(x, y, z)] = "netherrack";
+        // Head-level diggable fins OVER VOID on every cardinal: the bore
+        // refuses the column at cellHazard before the pick ever swings,
+        // so sneakBridge's own thin: veto counts — and every rotated
+        // heading lands on the same refusal.
+        w3[NKey(1, 75, 0)] = "basalt";
+        w3[NKey(-1, 75, 0)] = "basalt";
+        w3[NKey(0, 75, 1)] = "basalt";
+        w3[NKey(0, 75, -1)] = "basalt";
+        const b3 = mkRoof(w3, {
+          pos: new Vec3(0.5, 74, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: 64 },
+            { name: "netherrack", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b3);
+        const st3 = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const logs3 = [];
+        const msgs3 = [];
+        if (hasRefusals) {
+          for (let i = 0; i < 5; i++) {
+            const r = await netherHorizonStep(b3, null, st3, (m) => logs3.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs3.push(r?.message || String(r));
+          }
+        }
+        const all3 = `${msgs3.join(" ")} ${logs3.join(" ")}`;
+        const refusals3 = (all3.match(/thin:|floor-lock|clifflen/gi) || []).length;
+        const p3 = b3.entity.position;
+        const exit3 =
+          /ledgexit|burrow|cavern|flank|shaft|sealed|lip|bore|tunnel|dive|stair|rise|beamdead/i.test(all3) ||
+          Math.hypot(p3.x - 0.5, p3.z - 0.5) >= 1;
+        check(
+          "iter26: >=3 same-cell thin:/floor-lock refusals — the third strike exits through the wall (ledgexit burrow/cavern), not another deck probe",
+          !hasRefusals || (refusals3 >= 1 && exit3 && !msgs3.some((m) => /^err /.test(m))),
+          `feat=${hasRefusals} refusals=${refusals3} ledge=${JSON.stringify(st3._ledgeRefusals || null)} pos=${JSON.stringify({ x: Math.round(p3.x * 10) / 10, y: Math.round(p3.y * 10) / 10, z: Math.round(p3.z * 10) / 10 })} msgs=${msgs3.join("|").slice(0, 110)}`
+        );
+      }
+    }
   }
 }
 

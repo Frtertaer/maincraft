@@ -18,6 +18,11 @@ const STEP_MS = 22000;
 const BAND_LO = 64;
 const BAND_HI = 74;
 
+// The roof-highway floor the sealed-shaft escape climbs for — ROOF_LO in
+// nether-roof.js is 114; kept literal here so this module never imports
+// its own consumer. The band is 114..118: the pole caps at the floor.
+const SHAFT_TARGET = 114;
+
 // Bridge/cover stock, in spend order — the blast-proof pair leads so covers
 // stay ghast-safe, then whatever solid the nether hands us. Gravel and
 // soul_sand are banned on purpose: gravel drops off a 1-wide deck and
@@ -1077,6 +1082,14 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   const y = Math.floor(pos.y);
   const z = Math.floor(pos.z);
   const yMsg = pos.y | 0;
+  // iter26: an armed escape owns the climb — cliffShaftEscape latched
+  // _sealedRise, so the pole keeps going strictly inside the shaft to
+  // the 114-118 band instead of re-entering the ledge dispatch below.
+  if (memOf(state)._sealedRise && pos.y < SHAFT_TARGET) {
+    const sr = await sealedRiseContinue(bot, mcData, state, log, deadline).catch(() => null);
+    if (sr) return sr;
+    memOf(state)._sealedRise = null; // real veto — fall back to dispatch
+  }
   // The traversal band is 54..68 with a 58..66 cruise — anything under
   // BAND_LO climbs, anything over descends toward it.
   const up = pos.y < BAND_LO;
@@ -1156,13 +1169,25 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     // the run ends. Burrow 2-3 cells into the nearest rock face and let
     // the next step rise inside the sealed shaft; no face in reach means
     // steer, never an open-edge jump.
+    // iter26 (run 28): below 110 the burrow is not the end of the leg —
+    // cliffShaftEscape keeps the pole strictly inside the sealed shaft to
+    // the 114-118 band, and only a proven floor with firm stock earns the
+    // guarded open pole (1-block lip + hard center). At 110+ the refusal
+    // flanks into solid netherrack instead. A refusal here counts toward
+    // the three-strike active exit, kind floor-lock when the burrow's own
+    // floor veto spoke.
     if (hasExposedCliff(bot)) {
-      const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
+      const inRock = pos.y < 110
+        ? await cliffShaftEscape(bot, mcData, state, deadline).catch(() => false)
+        : await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
       halt(bot);
       if (inRock) {
         state._climbMiss = 0; // real horizontal displacement into the wall
         return travelDone(log, `fortress burrow y=${yMsg}`);
       }
+      noteLedgeRefusal(state, bot, state._burrowWhy === "floor-lock" ? "floor-lock" : "clifflen");
+      const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
+      if (ledgeExit) return ledgeExit;
       steerAway(bot, state);
       return travelDone(log, `fortress rise clifflen y=${yMsg}`);
     }
@@ -1488,11 +1513,15 @@ function nearestWallFace(bot, x, y, z, r = 6) {
 // shaft it opens is sealed by mass, so the pole re-armed inside it can
 // never ride an edge. Same rules as the bore: seep jacket before the
 // pick, floor-lock before every step, verified arrival only.
-async function cliffWallBurrow(bot, mcData, deadline) {
+// iter26: `r` widens the face scan (the escape calls with 8m); `state`,
+// when passed, takes the refusal label — the floor-lock veto writes
+// state._burrowWhy so the caller counts the right refusal kind.
+async function cliffWallBurrow(bot, mcData, deadline, r = 6, state = null) {
   const p0 = bot.entity?.position;
   if (!p0) return false;
   const y0 = Math.floor(p0.y);
-  const face = nearestWallFace(bot, Math.floor(p0.x), y0, Math.floor(p0.z), 6);
+  if (state && typeof state === "object") state._burrowWhy = null;
+  const face = nearestWallFace(bot, Math.floor(p0.x), y0, Math.floor(p0.z), r);
   if (!face) return false;
   try {
     bot.setControlState("sneak", true);
@@ -1539,7 +1568,10 @@ async function cliffWallBurrow(bot, mcData, deadline) {
     // floor-lock: the dug cell is stepped into only on a verified
     // standable floor — the run-27 mechanism was exactly the read skipped
     // here. Refusal keeps sneak held and never crosses the cell.
-    if (!standableFloor(blockAt(bot, cx, cy - 1, cz))) break;
+    if (!standableFloor(blockAt(bot, cx, cy - 1, cz))) {
+      if (state && typeof state === "object") state._burrowWhy = "floor-lock";
+      break;
+    }
     const stepped = await safeGoto(bot, mcData, cx, cy, cz, 1, deadline).catch(() => false);
     const np = bot.entity?.position;
     if (!(stepped && np && Math.floor(np.x) === cx && Math.floor(np.y) === cy && Math.floor(np.z) === cz)) break;
@@ -1549,6 +1581,298 @@ async function cliffWallBurrow(bot, mcData, deadline) {
   return moved;
 }
 
+// ── iter26: the anti-loiter escapes (run 28, 5.5min on y=45..76 ledges) ─
+// Consecutive thin:/floor-lock/clifflen refusals counted while the run
+// stands in one 6m cell — the third straight strike stops asking and
+// leaves ACTIVELY (ledgeRefusalExit): below 110 a burrow plus a sealed
+// shaft for the 114-118 band, at/above it a cavern flank into solid
+// netherrack. A different cell, or real displacement cleared in
+// noteBeamProgress, restarts the count.
+function noteLedgeRefusal(state, bot, kind) {
+  const mem = memOf(state);
+  const p = bot?.entity?.position;
+  if (!p) return 0;
+  const key = `${Math.floor(p.x / 6)},${Math.floor(p.y / 6)},${Math.floor(p.z / 6)}`;
+  const rec = mem._ledgeRefusals && mem._ledgeRefusals.key === key ? mem._ledgeRefusals : { key, n: 0 };
+  rec.n = (rec.n || 0) + 1;
+  rec.kind = kind || rec.kind || "ledge";
+  mem._ledgeRefusals = rec;
+  return rec.n;
+}
+
+// The three-strike active exit. Returns a step result when the exit ran,
+// null while the refusal streak is still under the strike (or the exit
+// itself refused — the normal stall machinery keeps its counters then).
+async function ledgeRefusalExit(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const rec = mem._ledgeRefusals;
+  if (!rec || (rec.n || 0) < 3) return null;
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const yMsg = Math.floor(p.y);
+  if (p.y < 110) {
+    const out = await cliffShaftEscape(bot, mcData, state, deadline).catch(() => false);
+    halt(bot);
+    if (out) {
+      mem._ledgeRefusals = null;
+      return travelDone(log, `fortress ledgexit burrow y=${yMsg}`);
+    }
+    return null;
+  }
+  // y>=110: the cavern flank — the same burrow bite, into the netherrack
+  // mass a cavern ceiling is made of.
+  const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
+  halt(bot);
+  if (inRock) {
+    mem._ledgeRefusals = null;
+    return travelDone(log, `fortress ledgexit cavern y=${yMsg}`);
+  }
+  return null;
+}
+
+// The exposed-ledge climb's real exit (iter26, run-28 RCA): burrow into
+// the nearest diggable face within 8m, then keep the pole strictly
+// inside the sealed shaft to the 114-118 band — inside rock there is no
+// lip to ride and no ghast sight-line, so the accepted ledge horizon is
+// dropped for the climb. No face in 8m: the open pole comes back ONLY on
+// proven floor with firm stock >=48 — ledgeLipPlace lays a 1-block lip
+// on the open faces first, and the tread-jump keeps the hard |frac-0.5|
+// <0.2 center lock. Anything else is refused; the ledge never earns an
+// open-edge jump. Progress arms _sealedRise (and _roofMode, so the band
+// arrival stays up) — the next step's sealedRiseContinue keeps the shaft.
+async function cliffShaftEscape(bot, mcData, state, deadline) {
+  const p = bot.entity?.position;
+  if (!p || p.y >= 110) return false;
+  const mem = memOf(state);
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  // A stale accepted work-horizon must not cap the escape — the 114-118
+  // band sits above every _workY a ledge ever pinned (roofCavernRise
+  // clears it the same way before its own pole).
+  mem._workY = null;
+  mem._riseMiss = 0;
+  const face = nearestWallFace(bot, x, y, z, 8);
+  if (face) {
+    const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
+    // The pole does the shaft work — it re-checks the lip every tread and
+    // burrows a fresh face when the shaft breaks out of a thin crust.
+    const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48).catch(() => 0);
+    if (inRock || rose > 0) {
+      mem._sealedRise = SHAFT_TARGET;
+      mem._roofMode = true; // the highway owns the band once we are in it
+      return true;
+    }
+    return false;
+  }
+  // No face within 8m: the guarded open pole — proven floor, firm stock,
+  // a 1-block lip on every open face, hard center lock. Bare floor or
+  // thin stock stays a refusal.
+  if (firmStock(bot) >= 48 && standableFloor(blockAt(bot, x, y - 1, z))) {
+    await ledgeLipPlace(bot, mcData, x, y, z, deadline).catch(() => 0);
+    const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48, { openOk: true, center: 0.2 }).catch(() => 0);
+    if (rose > 0) {
+      mem._sealedRise = SHAFT_TARGET;
+      mem._roofMode = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The guarded open pole's lip: one cube on each cardinal face whose apron
+// hangs open (feet air AND no floor under — the drop the tread-jump would
+// ride). A feet-level curb lands only where the ledge turns and offers a
+// face; the cube under it — the ledge's own floor's side face is always
+// the ref — is the fallback. Blast-firm stock first, like every open-air
+// spend. Never forced: a face that takes nothing is simply unlipped.
+async function ledgeLipPlace(bot, mcData, x, y, z, deadline) {
+  let laid = 0;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (Date.now() > deadline - 1200) break;
+    const tx = x + dx;
+    const tz = z + dz;
+    const feet = blockAt(bot, tx, y, tz);
+    if (feet && !isAir(feet)) continue; // mass already walls the face
+    if (standableFloor(blockAt(bot, tx, y - 1, tz))) continue; // floored neighbor — a step, not a lip
+    const item = pickBridgeItem(bot, true) || coverItem(bot);
+    if (!item) break;
+    if (await placeIntoCell(bot, item, tx, y, tz).catch(() => false)) {
+      laid += 1;
+      continue;
+    }
+    const r = await executeAction(
+      bot,
+      {
+        type: "place",
+        item: item.name,
+        x: tx,
+        y: y - 1,
+        z: tz,
+        face: dx > 0 ? "east" : dx < 0 ? "west" : dz > 0 ? "south" : "north",
+      },
+      mcData
+    ).catch(() => ({ ok: false }));
+    if (r?.ok !== false) laid += 1;
+  }
+  return laid;
+}
+
+// The armed escape's per-step leg: keep the pole strictly inside the
+// shaft until the band. A fresh lip — a thin crust the shaft broke out
+// of — earns the 8m burrow first (poleUp re-checks it every tread
+// anyway). Returns a step result on verified progress, null on a real
+// veto so the caller can disarm and hand the step back to the dispatch.
+async function sealedRiseContinue(bot, mcData, state, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const mem = memOf(state);
+  mem._workY = null;
+  mem._riseMiss = 0;
+  let moved = false;
+  if (hasExposedCliff(bot)) {
+    moved = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
+  }
+  const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48).catch(() => 0);
+  const yMsg = Math.floor(bot.entity?.position?.y ?? p.y);
+  if (moved || rose > 0) return travelDone(log, `fortress shaft y=${yMsg}`);
+  return null;
+}
+
+// iter26 (run-28 pocket death at (-18,76,-17), hp 20→0): a magma_cube at
+// reach in a ledge/pocket context — or anywhere at hp<=16 — is never a
+// melee trade: the bounce clears the lip before the blade lands. Shield
+// parked in the off-hand, sneak held, the retreat walks 1-2 cells into
+// rock or an open tunnel mouth (a flush wall cell is dug — seep-jacketed
+// and floor-locked like the burrow), then a 2-block BLAST_FIRM wall goes
+// up on the cube's line. The step leaves through the tunnel behind the
+// retreat heading; the cube keeps the shelf.
+async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
+  const self = bot.entity?.position;
+  if (!self || !cube?.position) return null;
+  const cubeD = dist3(cube.position, self);
+  // Shield first — off-hand preferred, main hand fallback. Brief raise,
+  // all best-effort; sneak then holds for the whole retreat.
+  try {
+    let off = null;
+    try {
+      off = bot.inventory?.slots?.[45];
+    } catch {
+      off = null;
+    }
+    if (off?.name !== "shield") {
+      const s = invItems(bot).find((i) => i?.name === "shield");
+      if (s && typeof bot.equip === "function") await bot.equip(s, "off-hand").catch(() => {});
+    }
+    const offReady = bot.inventory?.slots?.[45]?.name === "shield";
+    if ((offReady || bot.heldItem?.name === "shield") && typeof bot.activateItem === "function") {
+      bot.activateItem(offReady);
+      await sleep(400);
+      try {
+        bot.deactivateItem?.();
+      } catch {
+        /* lowered already */
+      }
+    }
+  } catch {
+    /* shield work is best-effort */
+  }
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  const ax0 = self.x - cube.position.x;
+  const az0 = self.z - cube.position.z;
+  const prim = Math.abs(ax0) >= Math.abs(az0) ? [Math.sign(ax0) || 1, 0] : [0, Math.sign(az0) || 1];
+  // Away first, then the two laterals — the toward-cube cardinal is never
+  // a retreat. Each heading gets up to 2 cells; the first that moves ends it.
+  const dirs = [prim, [prim[1], prim[0]], [-prim[1], -prim[0]]];
+  const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+  const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+  let backed = 0;
+  let backDir = null;
+  for (const [dx, dz] of dirs) {
+    if (backed > 0 || Date.now() > deadline - 3500) break;
+    for (let s = 0; s < 2; s++) {
+      if (Date.now() > deadline - 2800) break;
+      const p = bot.entity?.position;
+      if (!p) break;
+      const cx = Math.floor(p.x) + dx;
+      const cy = Math.floor(p.y);
+      const cz = Math.floor(p.z) + dz;
+      const cf = blockAt(bot, cx, cy, cz);
+      const ch = blockAt(bot, cx, cy + 1, cz);
+      const fl = blockAt(bot, cx, cy - 1, cz);
+      if (hotKind(cf) || hotKind(ch) || hotKind(fl)) break;
+      if (cellHazard(bot, cx, cy, cz) || lavaGoal(bot, cx, cy, cz)) break;
+      if (named(cf) || named(ch) || undig(cf) || undig(ch)) break;
+      if (!(isAir(cf) && isAir(ch) && standableFloor(fl))) {
+        if (!(diggable(cf) || diggable(ch))) break;
+        // A flush wall cell is the retreat too — dig it under the burrow's
+        // seep jacket, then the same floor-lock before stepping in.
+        let seep = false;
+        for (const [ox2, oy2, oz2] of BORE_FACES) {
+          const fb = blockAt(bot, cx + ox2, cy + oy2, cz + oz2);
+          if (!/^(lava|flowing_lava)$/.test(fb?.name || "")) continue;
+          const item = coverItem(bot);
+          if (!item || !(await placeIntoCell(bot, item, cx + ox2, cy + oy2, cz + oz2))) {
+            seep = true;
+            break;
+          }
+        }
+        if (seep) break;
+        if (diggable(cf) && !(await digSolid(bot, mcData, cx, cy, cz, deadline))) break;
+        if (Date.now() < deadline - 1500 && diggable(blockAt(bot, cx, cy + 1, cz))) {
+          await digSolid(bot, mcData, cx, cy + 1, cz, deadline);
+        }
+        if (!standableFloor(blockAt(bot, cx, cy - 1, cz))) break; // floor-lock
+        if (cellHazard(bot, cx, cy, cz) || lavaGoal(bot, cx, cy, cz)) break;
+      }
+      const ok = await safeGoto(bot, mcData, cx, cy, cz, 1, deadline).catch(() => false);
+      const np = bot.entity?.position;
+      if (!(ok && np && Math.floor(np.x) === cx && Math.floor(np.y) === cy && Math.floor(np.z) === cz)) break;
+      backed += 1;
+      backDir = [dx, dz];
+    }
+  }
+  // The 2-block BLAST_FIRM seal on the cube's line — feet AND head of the
+  // cell between the retreat cell and the shelf the cube still owns. A
+  // cell already holding mass counts; one that will not take a block is
+  // skipped, never forced.
+  let walled = 0;
+  const p2 = bot.entity?.position;
+  if (p2 && Date.now() < deadline - 1500) {
+    const bx = Math.floor(p2.x);
+    const by = Math.floor(p2.y);
+    const bz = Math.floor(p2.z);
+    const tdx = cube.position.x - p2.x;
+    const tdz = cube.position.z - p2.z;
+    const [wx, wz] = Math.abs(tdx) >= Math.abs(tdz) ? [Math.sign(tdx) || 1, 0] : [0, Math.sign(tdz) || 1];
+    for (const dy of [0, 1]) {
+      const cur = blockAt(bot, bx + wx, by + dy, bz + wz);
+      if (cur && !isAir(cur)) {
+        walled += 1;
+        continue;
+      }
+      if (Date.now() > deadline - 1500) break;
+      const item = pickBridgeItem(bot, true) || coverItem(bot);
+      if (!item) break;
+      if (await placeIntoCell(bot, item, bx + wx, by + dy, bz + wz).catch(() => false)) walled += 1;
+    }
+  }
+  // Leave via the tunnel — the retreat heading becomes the beam so the
+  // bore leaves AWAY from the cube. No budget: the sealed cell still ends
+  // the step and the next step's tunnel continues the leave.
+  if (backDir) commitBeam(state, backDir[0] !== 0 ? "x" : "z", backDir[0] !== 0 ? backDir[0] : backDir[1]);
+  if (Date.now() < deadline - 6000) {
+    const out = await fortressTunnel(bot, mcData, state, log, deadline).catch(() => null);
+    if (out) return out;
+  }
+  halt(bot);
+  return travelDone(log, `nether walloff magma_cube @${cubeD.toFixed(1)} back${backed} w${walled}`);
+}
+
 // Sneak-guarded pole toward the band (or, called with a roof capY, up to
 // the highway level): dig the two shaft cells overhead, jump, place the
 // tread under our feet while airborne. Stops on undiggable mass — that IS
@@ -1556,7 +1880,11 @@ async function cliffWallBurrow(bot, mcData, deadline) {
 // at capY. Treads only ever go on covers. Before each overhead dig the
 // shaft cell's 4 lateral neighbors and the cell above it are checked for
 // lava — a column that would open a seep is abandoned, not dug.
-async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
+// iter26: `opts.openOk` lets a caller that already laid the lip run the
+// tread-jump on an exposed ledge (the cliffShaftEscape guarded pole —
+// the iter25 burrow-first rule still holds everywhere else); `opts.center`
+// tightens the parked check for it (|frac-0.5|<0.2, the hard center).
+async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
   if (!coverItem(bot)) return 0;
   const q0 = bot.entity?.position;
   if (!q0) return 0;
@@ -1677,7 +2005,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       // inside the sealed shaft instead. No diggable face in ~6m means no
       // ledge jump at all. Checked every iteration: a shaft that breaks
       // out of a thin crust mid-rise is a fresh lip.
-      if (hasExposedCliff(bot)) {
+      // iter26: opts.openOk skips this for the lip-guarded escape pole —
+      // the caller already proved floor+stock and laid the lip.
+      if (!opts?.openOk && hasExposedCliff(bot)) {
         const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
         if (!inRock) break;
         continue; // re-read the position inside the wall
@@ -1707,9 +2037,11 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       // middle — |frac-0.5|<0.22 on x/z with every move key dead for the
       // tick — so the pole stacks straight and the boots never graze the
       // lip. A park that will not seat ends the climb, not the run.
+      // iter26: opts.center tightens it for the lip-guarded escape pole.
+      const ctr = opts?.center ?? 0.22;
       const ccx = x + 0.5;
       const ccz = z + 0.5;
-      let parked = Math.abs(p.x - ccx) < 0.22 && Math.abs(p.z - ccz) < 0.22;
+      let parked = Math.abs(p.x - ccx) < ctr && Math.abs(p.z - ccz) < ctr;
       for (let t = 0; !parked && t < 8 && Date.now() < deadline - 1500; t++) {
         try {
           if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(ccx, (bot.entity?.position?.y ?? y) + 1.4, ccz), true);
@@ -1723,7 +2055,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
         }
         await sleep(60);
         const q = bot.entity?.position;
-        parked = !!q && Math.floor(q.x) === x && Math.floor(q.z) === z && Math.abs(q.x - ccx) < 0.22 && Math.abs(q.z - ccz) < 0.22;
+        parked = !!q && Math.floor(q.x) === x && Math.floor(q.z) === z && Math.abs(q.x - ccx) < ctr && Math.abs(q.z - ccz) < ctr;
       }
       try {
         bot.setControlState("forward", false);
@@ -2647,6 +2979,9 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
       }
     }
   }
+  // iter26: the refusal tag must be THIS call's — a stale thin:/floor-lock
+  // left by an earlier leg would feed the ledge counter a kind it did not earn.
+  state._bridgeWhy = null;
   const moved = await sneakBridge(bot, mcData, state, deadline);
   // run 0914: sneakBridge's "prefer tunnel" verdict meant solid mass on the
   // beam — that IS the exit. An object isn't >0, the signal died, and the
@@ -2840,6 +3175,18 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
     mem._beamDead[`${ax},${sg}`] = strand;
     escalateRoof(mem);
     rotateBeam(bot, mem);
+  }
+  // iter26 (run 28): thin:/floor-lock refusals counted while the run
+  // stands in one 6m cell — the third straight strike leaves through the
+  // wall right now (ledgeRefusalExit), not another deck probe. The tag is
+  // this call's own: _bridgeWhy was cleared before sneakBridge ran.
+  {
+    const why = String(state._bridgeWhy || "");
+    if (/^thin:|^floor-lock$/.test(why)) {
+      noteLedgeRefusal(state, bot, why.startsWith("thin:") ? "thin" : "floor-lock");
+      const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
+      if (ledgeExit) return ledgeExit;
+    }
   }
   return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}${state._riseWhy ? ` ${state._riseWhy}` : ""}`);
 }
@@ -3121,6 +3468,7 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
               /* already clear */
             }
           }
+          state._bridgeWhy = "floor-lock"; // iter26: a named refusal kind — the ledge counter reads it
           voided = true;
           blocked = true;
           break;
@@ -3339,6 +3687,13 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       if (d < reach && d < foeD) { foe = e; foeD = d; }
     }
     if (foe) {
+      // iter26 run-28: a magma cube at reach in a ledge/pocket context
+      // (bot below the 104 band) or at low hp is a wall-off, not a melee
+      // trade — the bounce clears the lip before the blade lands.
+      if (entName(foe) === "magma_cube" && (self.y < 104 || (bot.health ?? 20) <= 16)) {
+        const wr = await magmaWallOff(bot, mcData, state, log, Date.now() + STEP_MS, foe).catch(() => null);
+        if (wr) return wr;
+      }
       try {
         await bot.lookAt(foe.position.offset(0, 0.6, 0), true);
         await bot.attack(foe);

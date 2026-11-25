@@ -1,12 +1,12 @@
-# Benchmark Run — run_20261124_230910_DEATH_LIMIT_REACHED
+# Benchmark Run — run_20261125_000727_DEATH_LIMIT_REACHED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-24T23:09:10.732Z |
-| end | 2026-11-24T23:22:13.576Z |
-| duration | 783s (13.0 min) |
-| wall_clock | 13.0 min |
+| start | 2026-11-25T00:07:27.225Z |
+| end | 2026-11-25T00:13:25.027Z |
+| duration | 358s (6.0 min) |
+| wall_clock | 6.0 min |
 | clock_mode | wall |
 | stage | fresh |
 | stop_reason | **DEATH_LIMIT_REACHED** |
@@ -14,7 +14,7 @@
 | final_phase | wood |
 | clear | false |
 | deaths | 1 (limit 1) |
-| final_pos | 9,75,6 |
+| final_pos | 7,68,-1 |
 | hp | 20 |
 | food | 20 |
 | food_bank | 0 (cooked 0) |
@@ -50,8 +50,9 @@ _empty_
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 767.7 | 98.1% |
-| loopPace | 14.3 | 1.8% |
+| phaseNetherBlaze | 315.8 | 88.2% |
+| loopPace | 27.3 | 7.6% |
+| combat | 14.0 | 3.9% |
 | dead | 0.5 | 0.1% |
 
 ## Diagnostic Counters
@@ -60,7 +61,7 @@ _empty_
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 2 |
+| server_lag_spikes | 0 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | phase_changes | 1 |
@@ -68,33 +69,33 @@ _empty_
 ## Last 25 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
+| 00:00 | milestone | 18,41,10 | nether_portal |
+| 00:00 | split | 18,41,10 | SPLIT_1 auto-passed (nether resume) |
+| 00:00 | split | 18,41,10 | SPLIT_2 auto-passed (nether resume) |
+| 00:00 | split | 18,41,10 | SPLIT_3 auto-passed (nether resume) |
 | 00:00 | split | 18,41,10 | SPLIT_4 passed 00:00 |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 00:38 | nether_progress | 18,49,10 | tunnel work netD=8.2m |
-| 00:43 | nether_progress | 18,59,10 | frontier 18m from portal |
-| 00:52 | nether_progress | 18,77,10 | frontier 36m from portal |
-| 01:03 | nether_progress | 18,95,10 | frontier 54m from portal |
-| 01:45 | nether_progress | 18,114,10 | frontier 73m from portal |
-| 04:28 | nether_progress | 72,114,6 | frontier 91m from portal |
-| 05:45 | nether_progress | 97,116,7 | frontier 109m from portal |
-| 07:01 | nether_progress | 121,116,7 | frontier 128m from portal |
-| 08:03 | lag_spike | 140,116,7 | tick drift 5620ms |
-| 09:03 | lag_spike | 139,116,22 | tick drift 5795ms |
-| 09:33 | nether_progress | 142,116,28 | frontier 147m from portal |
-| 10:12 | nether_progress | 163,116,28 | frontier 165m from portal |
-| 11:14 | nether_progress | 184,116,28 | frontier 184m from portal |
-| 11:47 | nether_progress | 204,116,28 | frontier 202m from portal |
-| 12:27 | nether_progress | 223,116,28 | frontier 220m from portal |
-| 12:47 | nether_progress | 243,116,28 | frontier 238m from portal |
-| 13:02 | hurt | 254,84,28 | hp=20 food=20 |
-| 13:02 | death | 254,84,28 | #1 phase=blaze |
-| 13:02 | stop | 254,84,28 | DEATH_LIMIT_REACHED |
-| 13:02 | phase | 254,84,28 | blaze -> wood |
-| 13:02 | respawn | 254,84,28 | phase=wood |
+| 00:47 | nether_progress | 11,45,10 | tunnel work netD=8.3m |
+| 00:56 | nether_progress | -1,45,10 | frontier 18m from portal |
+| 01:15 | nether_progress | -19,45,10 | frontier 37m from portal |
+| 02:06 | nether_progress | -20,48,-6 | tunnel work netD=16.1m |
+| 02:40 | nether_progress | -20,54,-11 | tunnel work netD=8.1m |
+| 03:57 | nether_progress | -20,64,-24 | frontier 55m from portal |
+| 04:35 | nether_progress | -17,71,-26 | tunnel work netD=8.1m |
+| 05:25 | nether_progress | -17,74,-16 | tunnel work netD=10.4m |
+| 05:38 | hurt | -16,78,-15 | hp=20 food=20 |
+| 05:43 | hurt | -18,77,-16 | hp=16.5 food=20 |
+| 05:48 | hurt | -18,76,-16 | hp=11.5 food=19 |
+| 05:53 | hurt | -18,76,-17 | hp=10.5 food=20 |
+| 05:57 | hurt | -18,76,-17 | hp=2.6 food=20 |
+| 05:57 | death | -18,76,-17 | #1 phase=blaze |
+| 05:57 | stop | -18,76,-17 | DEATH_LIMIT_REACHED |
+| 05:57 | phase | -18,76,-17 | blaze -> wood |
+| 05:57 | respawn | -18,76,-17 | phase=wood |
 
 ## SWE Root Cause Analysis
 - Stop reason: **DEATH_LIMIT_REACHED** (1 deaths >= limit 1)
-- Biggest time sinks: `phaseNetherBlaze` 768s (98% wall), `loopPace` 14s (2% wall), `dead` 1s (0% wall)
+- Biggest time sinks: `phaseNetherBlaze` 316s (88% wall), `loopPace` 27s (8% wall), `combat` 14s (4% wall)
 - SWE root cause (engineer notes): _to be filled in after review_

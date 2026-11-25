@@ -1361,6 +1361,49 @@ export class CombatReflex {
       if (!near || hp <= 10) await this._tryEat(hp <= 10);
     }
 
+    // Nether low-hp cover reflex (run 28 — hp 11.5→2.6 against a basalt-
+    // pocket magma_cube with 0 porkchops eaten): any hostile inside ~4m
+    // at hp<=16 is shield + a micro-retreat into rock, never a melee
+    // trade — break line-of-sight first, and at hp<=14 a carried
+    // cooked_porkchop gets eaten behind that cover until regen takes
+    // over (a full hunger bar IS the fuel, so _tryEat's food>=20 early-
+    // out marks the recovery point). The lock keeps yielding the phase
+    // moves; the melee legs below resume once hp climbs past the trigger.
+    if (this._inNether() && hp <= 16) {
+      let coverFoe = null;
+      let coverD = 4;
+      for (const e of Object.values(bot.entities || {})) {
+        if (!e?.position || e === bot.entity || e.isValid === false) continue;
+        const eName = this._mobName(e);
+        if (isBossMobName(eName)) continue;
+        // defensive read, not the engage gate: a provoked zombified_piglin
+        // at 3m still hurts even though _isHostile refuses to swing first
+        const hostile = e.kind === "Hostile mobs" || isHostileMobName(eName) || this._isHostile(e);
+        if (!hostile) continue;
+        const d = e.position.distanceTo(bot.entity.position);
+        if (Number.isFinite(d) && d <= coverD) {
+          coverFoe = e;
+          coverD = d;
+        }
+      }
+      if (coverFoe) {
+        this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
+        this._chaseGoal(null);
+        if (!bot._phaseMove && !bot._eating) {
+          // a lava/drop-vetoed step into cover; a rim with no safe cell
+          // holds ground behind sneak+shield+wall instead
+          if (!this._netherStepAway(coverFoe.position)) void this._netherHoldGround(coverFoe.position);
+        }
+        const pork =
+          hp <= 14
+            ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
+            : null;
+        if (pork && !bot._eating) await this._tryEat(true, pork);
+        void this._startBlock(); // shield back up for the next contact
+        return;
+      }
+    }
+
     // gear refresh uses current lock for pumpkin/shield choice
     const lockedPreview = this._lockedId != null ? bot.entities[this._lockedId] : null;
     const previewName = lockedPreview ? this._mobName(lockedPreview) : "";

@@ -1,0 +1,26 @@
+{
+  "tag": "split2_ready_for_iron",
+  "savedAt": "2026-11-20T06:14:51.045Z",
+  "elapsedSec": 2257,
+  "pos": "-34,72,9",
+  "hp": 20,
+  "food": 19,
+  "cookedBank": 24,
+  "inventory": [
+    "cobblestone x5",
+    "oak_planks x2",
+    "stick x6",
+    "oak_log x1",
+    "cooked_porkchop x3",
+    "birch_log x3",
+    "wooden_axe x1",
+    "dirt x3",
+    "wooden_pickaxe x1",
+    "stone_sword x1",
+    "oak_log x1",
+    "stone_pickaxe x1",
+    "crafting_table x1",
+    "furnace x1",
+    "wooden_sword x1"
+  ]
+}

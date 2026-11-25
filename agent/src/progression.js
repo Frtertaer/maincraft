@@ -26441,9 +26441,56 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     .filter((e) => e?.position && NETHER_HOSTILE_RE.test(mobName(e)) && e.position.distanceTo(bot.entity.position) < 16)
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0];
   if (threat) {
-    await executeAction(bot, { type: "attack", name: mobName(threat), maxDurationMs: 8000, maxDistance: 16 }, mcData);
+    // run 28: hp<=14 in the nether is cover+eat work, not an 8s attack —
+    // the pocket fight there ate 0 porkchops while hp ran 11.5→2.6. The
+    // attack only runs above the trigger (or with nothing to heal on).
+    const hpNow = Number(bot.health);
+    const pork = (bot.inventory?.items?.() || []).some((i) => i?.name === "cooked_porkchop");
+    if (Number.isFinite(hpNow) && hpNow <= 14 && pork) {
+      await netherCoverEat(bot, mcData, threat, log);
+    } else {
+      await executeAction(bot, { type: "attack", name: mobName(threat), maxDurationMs: 8000, maxDistance: 16 }, mcData);
+    }
   }
   return { ok: true, phase: "nether", message: "explore nether", milestone: "NETHER_EXPLORE" };
+}
+
+// hp<=14 nether cover-eat (run 28 — the basalt-pocket fight traded hits
+// to 2.6hp with a pork stack in the bag): off-hand shield up, one seal
+// block on the mob's line, then cooked_porkchop bites until the bar tops
+// off — a full hunger bar IS the regen fuel, so "eat until regen" means
+// bite while food<20. Bounded to ~4 bites so a lost ack can't spend the
+// whole step budget; the reflex's own hp<=14 branch shares the trigger.
+async function netherCoverEat(bot, mcData, threat, log) {
+  try {
+    if (bot.inventory?.slots?.[45]?.name !== "shield") {
+      const sh = (bot.inventory?.items?.() || []).find((i) => i?.name === "shield");
+      if (sh) await pt(bot.equip(sh, "off-hand"), 4000, "equip shield");
+    }
+    bot.activateItem(true); // off-hand shield up
+  } catch {
+    /* shield raise is best-effort */
+  }
+  await sealCellToward(bot, mcData, threat.position).catch(() => {});
+  for (let bites = 0; bites < 4 && (bot.food ?? 20) < 20 && !bot._eating; bites++) {
+    const food = (bot.inventory?.items?.() || []).find((i) => i?.name === "cooked_porkchop");
+    if (!food || typeof bot.consume !== "function") break;
+    bot._eating = true;
+    try {
+      if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
+      await Promise.race([bot.consume(), sleep(2800)]);
+      log?.(`[nether] cover eat ${food.name} hp=${Math.round(bot.health ?? 0)} food=${bot.food}`);
+    } catch {
+      break; // full bar or a lost ack — regen still runs behind the wall
+    } finally {
+      bot._eating = false;
+    }
+  }
+  try {
+    bot.deactivateItem?.();
+  } catch {
+    /* idle */
+  }
 }
 
 async function pickupDrops(bot, mcData, re, radius = 16) {
