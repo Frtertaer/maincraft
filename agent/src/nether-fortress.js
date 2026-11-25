@@ -4741,6 +4741,98 @@ function noteWarpedForest(bot, state, log) {
   log?.(`[nether] warped forest noted ${state.warpedForestPos.x},${state.warpedForestPos.z}`);
 }
 
+// iter41 run-55: the relocation-first leg. After two failed climbs in one
+// region (or an oscillation break) the answer is not another escape trick
+// inside the lava-seep maze — it is a PLANNED horizontal traverse 30-50m
+// out of every trap zone, on ground the iter38 contract already proved
+// survivable (hotKind prescan in sneakStep, the per-tick watcher, the
+// safeGoto lava vetoes). One 6m chunk per step; a failed chunk rotates
+// the bearing; four failed bearings admit defeat and hand the step back.
+async function relocateColumnStep(bot, mcData, mem, log, deadline) {
+  const rel = mem._relocate;
+  const p = bot.entity?.position;
+  if (!rel || !p) {
+    mem._relocate = null;
+    return null;
+  }
+  const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
+  if (distMoved >= 30 || Date.now() > rel.until) {
+    // fresh column reached — every climb memory resets so the new rise
+    // does not inherit the trap region's dead beams/refusals.
+    mem._relocate = null;
+    mem._beamDead = {};
+    mem._beamDeadStreak = null;
+    mem._sealedRise = null;
+    mem._ledgeRefusals = null;
+    mem._oscRing = [];
+    mem._hzStill = 0;
+    mem._relocations = (mem._relocations || 0) + 1;
+    log?.(`[nether] relocateColumn done +${distMoved | 0}m (#${mem._relocations})`);
+    return null; // the next step's normal dispatch climbs the fresh column
+  }
+  if (!rel.dir) {
+    const zones = trapZonesActive(mem);
+    let best = null;
+    let bestScore = -1;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const tx = p.x + dx * 35;
+      const tz = p.z + dz * 35;
+      let minD = 999;
+      for (const zn of zones) minD = Math.min(minD, Math.hypot(tx - zn.x, tz - zn.z));
+      if (!zones.length) minD = 100;
+      if (minD > bestScore) {
+        bestScore = minD;
+        best = [dx, dz];
+      }
+    }
+    rel.dir = best || [1, 0];
+    rel.dirIdx = 0;
+  }
+  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const base = DIRS.findIndex(([a, b]) => a === rel.dir[0] && b === rel.dir[1]);
+  const y0 = Math.floor(p.y);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (Date.now() > deadline - 2500) break;
+    const [dx, dz] = DIRS[(base + attempt + (rel.rot || 0)) % DIRS.length];
+    const tx = Math.floor(p.x) + dx * 6;
+    const tz = Math.floor(p.z) + dz * 6;
+    // working-horizon offsets: current level first, then the step down
+    // toward the y=42..65 solid band the spec calls the working floor.
+    const ys = y0 > 65 ? [0, -1, -2, 1] : [0, -1, 1, -2];
+    for (const dy of ys) {
+      const ty = y0 + dy;
+      const floor = blockAt(bot, tx, ty - 1, tz);
+      const feet = blockAt(bot, tx, ty, tz);
+      const head = blockAt(bot, tx, ty + 1, tz);
+      if (!standableFloor(floor)) continue;
+      if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+      if (feet && !isAir(feet) && feet.boundingBox === "block") continue;
+      if (head && !isAir(head) && head.boundingBox === "block") continue;
+      const ok = await safeGoto(bot, mcData, tx + 0.5, ty, tz + 0.5, 2.2, Math.min(deadline - 1500, Date.now() + 4200)).catch(() => false);
+      const q = bot.entity?.position;
+      if (q && Math.hypot(q.x - p.x, q.z - p.z) >= 1.5) {
+        halt(bot);
+        return travelDone(log, `fortress relocate d=${Math.hypot(q.x - rel.x0, q.z - rel.z0) | 0} #${mem._relocations || 0}`);
+      }
+      if (ok) break; // target reached but position barely moved — next offset
+    }
+    // chunk failed outright — rotate to the next bearing for the next attempt
+  }
+  rel.rot = (rel.rot || 0) + 1;
+  rel.fails = (rel.fails || 0) + 1;
+  if (rel.fails >= 4) {
+    // no bearing out of the pocket — admit it and let the normal legs
+    // resume; the oscillation invariant re-arms the next relocation with
+    // a wider trap map instead of spinning here.
+    mem._relocate = null;
+    mem._oscRing = [];
+    log?.(`[nether] relocateColumn refused all bearings`);
+    return null;
+  }
+  halt(bot);
+  return travelDone(log, `fortress relocate try d=${distMoved | 0}`);
+}
+
 export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
@@ -4810,6 +4902,49 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       t.push({ x: tx, y: ty, z: tz });
       if (t.length > 64) t.shift();
     }
+  }
+  // iter41 run-55: the global anti-oscillation invariant — no leg may hold
+  // the bot inside a 2-block XYZ radius for 12 straight steps, whatever it
+  // is (the sealed-rise y=79/80 dig-up/fall-back loop burned 6min of the
+  // run inside exactly that window). Tripwire: trap the zone, break every
+  // armed climb state and force the relocation-first leg. Suppressed only
+  // while a relocation is already in flight — its own failures rotate.
+  {
+    const op = bot.entity.position;
+    const ring = Array.isArray(mem._oscRing) ? mem._oscRing : (mem._oscRing = []);
+    ring.push({ x: op.x, y: op.y, z: op.z });
+    if (ring.length > 12) ring.shift();
+    if (ring.length >= 12 && !mem._relocate) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const r of ring) {
+        minX = Math.min(minX, r.x);
+        maxX = Math.max(maxX, r.x);
+        minY = Math.min(minY, r.y);
+        maxY = Math.max(maxY, r.y);
+        minZ = Math.min(minZ, r.z);
+        maxZ = Math.max(maxZ, r.z);
+      }
+      if (Math.hypot(maxX - minX, maxZ - minZ) <= 2 && maxY - minY <= 2) {
+        noteTrapZone(mem, Math.floor(op.x), Math.floor(op.z));
+        mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 90000, dir: null, fails: 0, rot: 0 };
+        mem._oscRing = [];
+        mem._sealedRise = null;
+        mem._beamDeadStreak = null;
+        log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
+      }
+    }
+  }
+  // Relocation-first owns the step before every other dispatch — roof
+  // mode, sites and locks all wait for the fresh column. null falls
+  // through when the traverse just completed or admitted defeat.
+  if (mem._relocate) {
+    const rr = await relocateColumnStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+    if (rr) return rr;
   }
   // No-net-travel watchdog: a step that never leaves an 8m ring of the
   // last moving step counts toward _hzStill; 12 straight under roof level

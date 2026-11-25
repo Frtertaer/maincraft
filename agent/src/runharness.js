@@ -182,6 +182,7 @@ export class RunHarness {
       server_lag_spikes: 0,
       step_budget_aborts: 0,
       relocations: 0,
+      column_relocations: 0,
       phase_changes: 0,
     };
     this.jevPicks = {}; // choice -> n
@@ -336,6 +337,7 @@ export class RunHarness {
     }
     if (/step budget/.test(s)) this.counters.step_budget_aborts += 1;
     if (/RELOCATE site/.test(s)) this.counters.relocations += 1;
+    if (/relocateColumn done/.test(s)) this.counters.column_relocations += 1;
     if (/MILESTONE|STEP_CRASH|shelter fail|drop written off|connection ended|kicked|shooter loop|method switch|night seal failed|flooded column|camp\] zone/.test(s)) {
       this.event("log", s.replace(/^\[[^\]]*\]\s*/, "").slice(0, 160));
     }
@@ -1681,6 +1683,7 @@ ${rows.join("\n") || "| _none_ | 0 | 0% |"}
 | server_lag_spikes | ${this.counters.server_lag_spikes} |
 | step_budget_aborts | ${this.counters.step_budget_aborts} |
 | relocations | ${this.counters.relocations} |
+| column_relocations | ${this.counters.column_relocations} |
 | phase_changes | ${this.counters.phase_changes} |
 
 ## Last ${lastEvents.length} Events (blackbox)

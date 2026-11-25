@@ -11015,6 +11015,64 @@ const mkCtx = (world, over = {}) => ({
           `trail=${trail49.length} first=${JSON.stringify(trail49[0])}`
         );
       }
+      // iter41 run-55 (anti-oscillation invariant): 12 straight steps
+      // inside a <=2-block XYZ window (the sealed-rise y=79/80 dig-up /
+      // fall-back loop) must break the leg, trap the zone and arm
+      // relocateColumn — no matter which leg owns the freeze.
+      {
+        const w41a = {};
+        for (let x = -2; x <= 2; x++) {
+          for (let z = -2; z <= 2; z++) w41a[NKey(x, 78, z)] = "netherrack";
+        }
+        const b41a = mkRoof(w41a, {
+          pos: new Vec3(0.5, 79, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st41a = { _fortressAxis: "x", _fortressSign: 1 };
+        // seed the window as if the rise loop already burned 11 steps here
+        st41a._oscRing = Array.from({ length: 11 }, () => ({ x: 0.5, y: 79, z: 0.5 }));
+        await netherHorizonStep(b41a, null, st41a, () => {}).catch(() => null);
+        check(
+          "iter41: 12-step oscillation window traps the zone and arms relocateColumn",
+          !!st41a._relocate && Array.isArray(st41a._trapZones) && st41a._trapZones.length >= 1,
+          `relocate=${!!st41a._relocate} traps=${st41a._trapZones?.length ?? 0}`
+        );
+      }
+      // iter41 run-55 (relocation-first): the relocate leg traverses the
+      // bot 30-50m out of the trap region on solid ground, then hands back
+      // with the climb memory reset and a counted relocation.
+      {
+        const w41b = {};
+        for (let x = -8; x <= 60; x++) {
+          for (let z = -6; z <= 6; z++) w41b[NKey(x, 63, z)] = "netherrack";
+        }
+        const b41b = mkRoof(w41b, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st41b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], fails: 0, rot: 0 },
+        };
+        let done41 = false;
+        for (let i = 0; i < 30; i++) {
+          await netherHorizonStep(b41b, null, st41b, () => {}).catch(() => null);
+          if (!st41b._relocate) {
+            done41 = true;
+            break;
+          }
+        }
+        const q41 = b41b.entity.position;
+        const moved41 = Math.hypot(q41.x - 0.5, q41.z - 0.5);
+        check(
+          "iter41: relocateColumn traverses >=30m and resets the climb at the fresh column",
+          done41 && moved41 >= 30 && (st41b._relocations || 0) >= 1 && !st41b._sealedRise,
+          `done=${done41} moved=${moved41 | 0} relocs=${st41b._relocations || 0}`
+        );
+      }
     }
   }
 }
