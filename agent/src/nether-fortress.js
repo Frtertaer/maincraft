@@ -2382,6 +2382,76 @@ async function swingAtHostile(bot, ent) {
   }
 }
 
+// iter36 run-47 (AltoClef EscapeFromLavaTask — patterns §4): standing in
+// lava or fire is a jump-held sprint to the nearest cell that is neither
+// hot nor hot-floored — every step, before any leg logic. Returning a
+// claim consumes the step; staying put because no safe cell exists yet
+// still beats working the deck while burning.
+async function escapeHotCell(bot, mcData, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const hotB = (b) => b && /^(lava|flowing_lava|fire|soul_fire)$/.test(b.name || "");
+  if (!hotB(blockAt(bot, x, y, z)) && !hotB(blockAt(bot, x, y - 1, z)) && !hotB(blockAt(bot, x, y + 1, z))) return null;
+  let best = null;
+  let bestD = 99;
+  for (let r = 1; r <= 4 && !best; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        for (const dy of [0, 1, -1, 2]) {
+          const cx = x + dx;
+          const cy = y + dy;
+          const cz = z + dz;
+          const f = blockAt(bot, cx, cy, cz);
+          const h = blockAt(bot, cx, cy + 1, cz);
+          const fl = blockAt(bot, cx, cy - 1, cz);
+          if (!f || !h || !fl) continue;
+          if (hotB(f) || hotB(h) || hotB(fl)) continue;
+          if ((!isAir(f) && f.boundingBox === "block") || (!isAir(h) && h.boundingBox === "block")) continue;
+          if (!standableFloor(fl)) continue;
+          const d = Math.abs(dx) + Math.abs(dz) + Math.abs(dy);
+          if (d < bestD) {
+            bestD = d;
+            best = { x: cx, y: cy, z: cz };
+          }
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  try {
+    bot.setControlState("jump", true);
+  } catch {
+    /* controls gone */
+  }
+  let ok = await safeGoto(bot, mcData, best.x, best.y, best.z, 0.6, deadline).catch(() => false);
+  if (!ok) {
+    try {
+      await bot.lookAt(new Vec3(best.x + 0.5, best.y, best.z + 0.5), true);
+      bot.setControlState("forward", true);
+      await sleep(500);
+      bot.setControlState("forward", false);
+    } catch {
+      /* best effort */
+    }
+    const q = bot.entity?.position;
+    ok = !!q && Math.hypot(q.x - best.x - 0.5, q.z - best.z - 0.5) < 1.2;
+  }
+  try {
+    bot.setControlState("jump", false);
+    bot.setControlState("forward", false);
+  } catch {
+    /* controls gone */
+  }
+  const q2 = bot.entity?.position;
+  const out = !hotB(blockAt(bot, Math.floor(q2?.x ?? x), Math.floor(q2?.y ?? y), Math.floor(q2?.z ?? z)));
+  halt(bot);
+  return travelDone(log, `nether lava-escape ${out ? "out" : "try"} ${best.x},${best.y},${best.z}`);
+}
+
 // iter36 (AltoClef MobDefense/FoodChain — /tmp/altoclef-patterns.md §1):
 // the defense reflex is a SIDE-EFFECT pass over the current leg, never a
 // navigation reset. Fire/lava contact, an hp drop, or a hostile in reach
@@ -4469,6 +4539,17 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
   const mem = memOf(state);
+  // iter36 run-47: reflexes live in the MAIN loop, AltoClef-style — every
+  // step, before any leg logic, never inside one leg's rope. "Fortress
+  // ledge" stood on a lava floor and burned 11->0 over 5 steps because
+  // the reflex only ran inside two other legs. Escape first, then the
+  // shield/swing/douse/eat pass — neither touches navigation memory.
+  {
+    const esc = await escapeHotCell(bot, mcData, log, Date.now() + 6000).catch(() => null);
+    if (esc) return esc;
+    const deadline = Date.now() + 12000;
+    await netherDefenseReflex(bot, mcData, state, log, deadline).catch(() => false);
+  }
   // No-net-travel watchdog: a step that never leaves an 8m ring of the
   // last moving step counts toward _hzStill; 12 straight under roof level
   // means every band trick is spent — the highway takes over. The anchor
