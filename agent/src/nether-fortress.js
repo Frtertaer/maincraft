@@ -4575,6 +4575,22 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     const deadline = Date.now() + 12000;
     await netherDefenseReflex(bot, mcData, state, log, deadline).catch(() => false);
   }
+  // iter37 run-49: the safe trail must record EVERY nether step, not only
+  // horizonClimb's — the burrow/shaft path back (sealedRise/poleUp legs)
+  // never entered the trail, so trailback had no road home. Same 64-cell
+  // dedupe-same-column rule, now at the main-loop level.
+  {
+    const tp = bot.entity.position;
+    const tx = Math.floor(tp.x);
+    const ty = Math.floor(tp.y);
+    const tz = Math.floor(tp.z);
+    const t = Array.isArray(mem._safeTrail) ? mem._safeTrail : (mem._safeTrail = []);
+    const tl = t[t.length - 1];
+    if ((!tl || tl.x !== tx || tl.z !== tz) && standableFloor(blockAt(bot, tx, ty - 1, tz))) {
+      t.push({ x: tx, y: ty, z: tz });
+      if (t.length > 64) t.shift();
+    }
+  }
   // No-net-travel watchdog: a step that never leaves an 8m ring of the
   // last moving step counts toward _hzStill; 12 straight under roof level
   // means every band trick is spent — the highway takes over. The anchor
