@@ -1792,9 +1792,29 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       mem._descendBore = 0;
       mem._siteWall = 0;
     }
+    // iter32: the wall-walk earns a re-probe too — 24m of real travel off
+    // the lockout point puts fresh rim rock under the probe's feet.
+    if (mem._colBad && mem._colBadPos && distH(p, mem._colBadPos) >= 24) {
+      mem._colBad = false;
+      mem._colBadAt = null;
+      mem._colBadPos = null;
+      mem._colMiss = 0;
+    }
     if (mem._colBad || (mem._colMiss || 0) >= colMissCap) {
+      // iter32 run-39: colBad used to freeze the whole site gate on
+      // "column none" — over the hollow hall every probe fails, and the
+      // bot sat parked 46 above the deck for ~20min till SPLIT_5_TIMEOUT.
+      // The sheer-face walk is still a live descent: keep stepping it —
+      // _siteWall keeps the gate owning the drop, and a null return at
+      // deck level hands the step to the exit bore.
+      const wr = await pillarWallStepDown(bot, mcData, mem, log, deadline);
+      if (wr) return wr;
+      if (Math.floor((bot.entity?.position || p).y) <= siteY + 1) {
+        return descendExitBore(bot, mcData, mem, log, deadline);
+      }
       mem._colBad = true;
       mem._colBadAt = { x: Math.floor(site.x), z: Math.floor(site.z) };
+      mem._colBadPos = { x: p.x, z: p.z };
       return travelDone(log, "roof column none");
     }
     // movedScan-style gate (movedScan itself is not exported): a failed
@@ -1828,6 +1848,8 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       }
       if (mem._colMiss >= colMissCap) {
         mem._colBad = true;
+        mem._colBadAt = { x: Math.floor(site.x), z: Math.floor(site.z) };
+        mem._colBadPos = { x: p.x, z: p.z };
         return travelDone(log, "roof column none");
       }
       return travelDone(log, `roof column miss #${mem._colMiss}`);

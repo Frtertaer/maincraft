@@ -10134,6 +10134,44 @@ const mkCtx = (world, over = {}) => ({
           `feat=${hasLake} mv=${JSON.stringify(mv)?.slice(0, 60)} why=${st._bridgeWhy} pos=${px.toFixed(1)},${b.entity.position.y.toFixed(1)},${b.entity.position.z.toFixed(1)} dead=${JSON.stringify(st._beamDead || null)}`
         );
       }
+
+      // iter32 (run 39): _colBad over the hollow hall must NOT freeze on
+      // "roof column none" — the sheer-face wall walk keeps owning the
+      // descent (and deck level hands to the exit bore).
+      {
+        const roofSrc32 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+        const hasWallFall = /_colBadPos/.test(roofSrc32);
+        // Rim shelf at y=99 x in [-1..3], z in [-1..0] — the wall step can
+        // sidestep toward the site at z=-19 (inside the 24m descend gate,
+        // outside the 18m shaft gate) instead of freezing on colBad.
+        const w = {};
+        for (let x = -1; x <= 3; x++) for (let z = -1; z <= 0; z++) w[NKey(x, 99, z)] = "netherrack";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 100, 0.5),
+          items: [{ name: "iron_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = {
+          _roofMode: true,
+          _fortressSite: { x: 0, y: 52, z: -19 },
+          _colBad: true,
+          _colBadAt: { x: 0, z: -19 },
+          _colBadPos: { x: 0.5, z: 0.5 },
+        };
+        const lg = [];
+        const r = hasWallFall
+          ? await descendToFortress(b, null, st, (m) => lg.push(m), Date.now() + 30000).catch((e) => ({
+              message: `err ${e?.message || e}`,
+            }))
+          : null;
+        const msg = `${r?.message || ""} ${lg.join(" ")}`;
+        check(
+          "iter32: colBad over the hollow hall walks the wall/bore — never freezes on 'column none'",
+          !hasWallFall || (/wall|bore|shaft|descend/i.test(msg) && !/column none/.test(msg) && !/^err /.test(msg)),
+          `feat=${hasWallFall} msg=${msg.slice(0, 90)} pos=${JSON.stringify(b.entity.position)}`
+        );
+      }
     }
   }
 }
