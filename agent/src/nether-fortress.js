@@ -4794,33 +4794,58 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   }
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   const base = DIRS.findIndex(([a, b]) => a === rel.dir[0] && b === rel.dir[1]);
-  const y0 = Math.floor(p.y);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (Date.now() > deadline - 2500) break;
-    const [dx, dz] = DIRS[(base + attempt + (rel.rot || 0)) % DIRS.length];
-    const tx = Math.floor(p.x) + dx * 6;
-    const tz = Math.floor(p.z) + dz * 6;
-    // working-horizon offsets: current level first, then the step down
-    // toward the y=42..65 solid band the spec calls the working floor.
-    const ys = y0 > 65 ? [0, -1, -2, 1] : [0, -1, 1, -2];
-    for (const dy of ys) {
-      const ty = y0 + dy;
-      const floor = blockAt(bot, tx, ty - 1, tz);
-      const feet = blockAt(bot, tx, ty, tz);
-      const head = blockAt(bot, tx, ty + 1, tz);
+  // iter42b run-57: 28/28 relocations refused because every 6m chunk probe
+  // demanded OPEN AIR — inside the crust maze every bearing is netherrack.
+  // The spec always said "by solid floor OR TUNNEL": advance one column at
+  // a time, digging the feet/head out of the way when the column is walled
+  // rock. Two columns per invocation fits the step budget; a column that
+  // is hot/void/undiggable at every working offset fails the bearing.
+  let advanced = 0;
+  let bearingTried = 0;
+  for (let mini = 0; mini < 4 && advanced < 2; mini++) {
+    if (Date.now() > deadline - 3500) break;
+    const q0 = bot.entity?.position;
+    if (!q0) break;
+    const [dx, dz] = DIRS[(base + (rel.rot || 0) + bearingTried) % DIRS.length];
+    const cx = Math.floor(q0.x) + dx;
+    const cz = Math.floor(q0.z) + dz;
+    let entered = false;
+    for (const dy of [0, -1, 1]) {
+      const ty = Math.floor(q0.y) + dy;
+      const floor = blockAt(bot, cx, ty - 1, cz);
+      const feet = blockAt(bot, cx, ty, cz);
+      const head = blockAt(bot, cx, ty + 1, cz);
       if (!standableFloor(floor)) continue;
       if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
-      if (feet && !isAir(feet) && feet.boundingBox === "block") continue;
-      if (head && !isAir(head) && head.boundingBox === "block") continue;
-      const ok = await safeGoto(bot, mcData, tx + 0.5, ty, tz + 0.5, 2.2, Math.min(deadline - 1500, Date.now() + 4200)).catch(() => false);
-      const q = bot.entity?.position;
-      if (q && Math.hypot(q.x - p.x, q.z - p.z) >= 1.5) {
-        halt(bot);
-        return travelDone(log, `fortress relocate d=${Math.hypot(q.x - rel.x0, q.z - rel.z0) | 0} #${mem._relocations || 0}`);
+      if (feet && !isAir(feet) && feet.boundingBox === "block") {
+        if (!diggable(feet)) continue;
+        if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
       }
-      if (ok) break; // target reached but position barely moved — next offset
+      if (Date.now() > deadline - 2500) break;
+      const headNow = blockAt(bot, cx, ty + 1, cz);
+      if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
+        if (!diggable(headNow)) continue;
+        if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
+      }
+      const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
+      const q1 = bot.entity?.position;
+      if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
+        advanced += 1;
+        entered = true;
+        break;
+      }
+      if (ok) break;
     }
-    // chunk failed outright — rotate to the next bearing for the next attempt
+    if (!entered) {
+      bearingTried += 1;
+      if (bearingTried >= 2) break;
+    }
+  }
+  if (advanced > 0) {
+    halt(bot);
+    const qf = bot.entity?.position;
+    const dd = qf ? Math.hypot(qf.x - rel.x0, qf.z - rel.z0) : 0;
+    return travelDone(log, `fortress relocate d=${dd | 0} #${mem._relocations || 0}`);
   }
   rel.rot = (rel.rot || 0) + 1;
   rel.fails = (rel.fails || 0) + 1;
