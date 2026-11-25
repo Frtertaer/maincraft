@@ -725,7 +725,15 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
     // Exposed lip: a diggable wall face within 8m wins the burrow — the
     // shaft it opens is sealed by mass, so the pole inside it can never
     // ride an edge.
-    let face = nearestWallFace(bot, x, y, z, 8);
+    // iter28 run-30: the probe is the refusal loop's expensive half —
+    // re-run every step at the same cell (5.5-7.2s tick drift in 5min).
+    // <20m inside ~45s reads the stale refusal; travel or age re-probes.
+    let face = null;
+    const fcd = mem._faceScanCd;
+    if (!fcd || distH(p, fcd) >= 20 || Date.now() - fcd.t >= 45000) {
+      face = nearestWallFace(bot, x, y, z, 8);
+      mem._faceScanCd = { x: p.x, z: p.z, t: Date.now() };
+    }
     let inRock = false;
     for (let hop = 0; face && !inRock && Date.now() < deadline - 3400; ) {
       if (face.dist <= 6) {
@@ -969,57 +977,84 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // one lateral bore cell as the last re-seat. The step is claimed either
   // way; the miss counter decides whether it was work.
   if (pos.y < ROOF_LO) {
-    // iter21: disarm the approach-height pin — a _workY frozen under the
-    // band makes stair/pole return 0 forever and the roof rise dies on the
-    // first call. The roof's own miss/drift valves bound the climb.
-    mem._workY = null;
-    mem._riseMiss = 0;
-    const cx = Math.floor(pos.x);
-    const cy = Math.floor(pos.y);
-    const cz = Math.floor(pos.z);
-    // iter21: bedrock guard — the cap at head+1/head+2 means the tunnel
-    // ceiling already sits at its 1-2-below limit; the rise stops instead
-    // of stairing the pick into raw bedrock.
-    const capped = isBedrock(blockAt(bot, cx, cy + 2, cz)) || isBedrock(blockAt(bot, cx, cy + 3, cz));
-    let made = 0;
-    if (!capped) {
-      made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
-      // maxRise 32: the climb can start as low as the delta floors — 14
-      // never reached a 114 band in one call.
-      if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+    // iter28 run-30: the per-step wipe re-armed the pin it cleared —
+    // poleUp re-pinned _workY=y the same call and rose=0 churned 5min at
+    // y=111. A live pin keeps an XZ anchor instead; only >=16m of real
+    // horizontal travel off it clears the horizon — the displacement the
+    // legs below produce and the climb never does.
+    if (Number.isFinite(mem._workY)) {
+      mem._workYAnchor = mem._workYAnchor || { x: pos.x, z: pos.z };
+      if (distH(pos, mem._workYAnchor) >= 16) {
+        mem._workY = null;
+        mem._riseMiss = 0;
+        mem._workYAnchor = null;
+      }
+    } else {
+      mem._workYAnchor = null;
     }
-    const p1 = bot.entity?.position;
-    // iter25 drop-arrest: a rise never ends lower than it started — a
-    // >=1.5 fall is a ledge slip off the climb; halt everything and hand
-    // the next call to the safe path instead of boring out of the lip.
-    if (p1 && p1.y <= pos.y - 1.5) {
-      roofHalt(bot);
-      return finish(travelDone(log, "roof drop-arrest"));
-    }
-    // iter26 (run 28): hasExposedCliff rejected the open-edge pole — the
-    // sealed rise owns the rest of the climb instead of the ledge
-    // sidesteps that burned run 28 at y=45..80: a diggable wall <=8m
-    // takes the burrow + a pole inside the mass-sealed shaft to the
-    // band; a wall-less lip on proven floor with firm stock>=48 takes a
-    // 1-block guard lip per open face and a center-locked pole. The step
-    // is claimed either way — loitering the low band is the bug.
-    if (p1 && p1.y < ROOF_LO - 0.5 && hasExposedCliff(bot)) {
-      const sealed =
-        Date.now() < deadline - 4000
-          ? await roofSealedRise(bot, mcData, mem, log, deadline).catch(() => null)
-          : null;
-      const p2 = bot.entity?.position;
-      if (p2 && p2.y <= pos.y - 1.5) {
+    // iter28 run-30: an accepted _workY IS the working horizon — within a
+    // level of it (or of the band floor) on a sealed climb, the rise is
+    // done and the legs below own the step, so the sweep runs at the
+    // pinned height instead of re-pinning every call. An exposed lip
+    // still climbs — the sealed rise is the only safe way off it.
+    const effectiveFloor = mem._workY >= 88 ? Math.min(ROOF_LO, mem._workY) : ROOF_LO;
+    const exposed = hasExposedCliff(bot);
+    if (!(pos.y >= effectiveFloor - 1 && !exposed)) {
+      // iter28 run-30: the sealed rise's dry-bag gate, mirrored for the
+      // general climb — stock<32 mines a side-wall alcove before the next
+      // tread, never the floor under the boots.
+      if (!exposed && firmStock(bot) < 32) {
+        const got = await mineSideAlcove(bot, mcData, deadline).catch(() => 0);
+        if (got > 0) log?.(`[nether] roof refill +${got} y=${pos.y | 0}`);
+      }
+      const cx = Math.floor(pos.x);
+      const cy = Math.floor(pos.y);
+      const cz = Math.floor(pos.z);
+      // iter21: bedrock guard — the cap at head+1/head+2 means the tunnel
+      // ceiling already sits at its 1-2-below limit; the rise stops instead
+      // of stairing the pick into raw bedrock.
+      const capped = isBedrock(blockAt(bot, cx, cy + 2, cz)) || isBedrock(blockAt(bot, cx, cy + 3, cz));
+      let made = 0;
+      if (!capped) {
+        made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
+        // maxRise 32: the climb can start as low as the delta floors — 14
+        // never reached a 114 band in one call.
+        if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+      }
+      const p1 = bot.entity?.position;
+      // iter25 drop-arrest: a rise never ends lower than it started — a
+      // >=1.5 fall is a ledge slip off the climb; halt everything and hand
+      // the next call to the safe path instead of boring out of the lip.
+      if (p1 && p1.y <= pos.y - 1.5) {
         roofHalt(bot);
         return finish(travelDone(log, "roof drop-arrest"));
       }
-      const tag = sealed?.via && sealed.via !== "none" ? `${sealed.via}-rise` : "sealed-rise";
-      return finish(travelDone(log, `roof ${tag} y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+      // iter26 (run 28): hasExposedCliff rejected the open-edge pole — the
+      // sealed rise owns the rest of the climb instead of the ledge
+      // sidesteps that burned run 28 at y=45..80: a diggable wall <=8m
+      // takes the burrow + a pole inside the mass-sealed shaft to the
+      // band; a wall-less lip on proven floor with firm stock>=48 takes a
+      // 1-block guard lip per open face and a center-locked pole. The step
+      // is claimed either way — loitering the low band is the bug.
+      if (p1 && p1.y < ROOF_LO - 0.5 && hasExposedCliff(bot)) {
+        const sealed =
+          Date.now() < deadline - 4000
+            ? await roofSealedRise(bot, mcData, mem, log, deadline).catch(() => null)
+            : null;
+        const p2 = bot.entity?.position;
+        if (p2 && p2.y <= pos.y - 1.5) {
+          roofHalt(bot);
+          return finish(travelDone(log, "roof drop-arrest"));
+        }
+        const tag = sealed?.via && sealed.via !== "none" ? `${sealed.via}-rise` : "sealed-rise";
+        return finish(travelDone(log, `roof ${tag} y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+      }
+      if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
+        await roofLateralBore(bot, mcData, mem, deadline);
+      }
+      return finish(travelDone(log, `roof rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }
-    if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
-      await roofLateralBore(bot, mcData, mem, deadline);
-    }
-    return finish(travelDone(log, `roof rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+    // Pinned-height handoff — the leg code below owns the step.
   }
   // BAND CLAMP: above ROOF_HI+2 the legs would walk on the bedrock cap —
   // sink one level back into the mass, the same dive the ledge escape

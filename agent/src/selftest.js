@@ -9570,6 +9570,144 @@ const mkCtx = (world, over = {}) => ({
         }
       }
     }
+
+    // ── iter28 (run 30): the y=111 stall — run_20261125_020044 sat at
+    // 25,111,11 for ~6min (dy=0.8m) while a _workY work-horizon pinned
+    // three levels under the band spun "roof rise" with zero progress.
+    // The pin now routes the step to the horizontal leg, releases only
+    // after >=16m of real travel from _workYAnchor, and a dry firm bag
+    // restocks off the side wall even with no exposed cliff. ──
+    {
+      const roofSrc28 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const fortSrc28 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      // Soft gates: the merge adds _workYAnchor (pin-release bookkeeping)
+      // and/or teaches the roof climb branch to READ the pin (today every
+      // _workY mention in nether-roof.js is an unconditional `= null`).
+      const hasPinRoute =
+        /_workYAnchor/.test(roofSrc28) ||
+        /_workYAnchor/.test(fortSrc28) ||
+        /Number\.isFinite\((?:mem|state)\._workY\)|(?:mem|state)\._workY\s*(?:>=|>|<=|<|===)/.test(roofSrc28);
+      const items28 = [
+        { name: "iron_pickaxe", count: 1 },
+        { name: "basalt", count: 64 },
+      ];
+      const mkMass28 = (bedrockX) => {
+        const w = {};
+        for (let x = -4; x <= 26; x++)
+          for (let yy = 104; yy <= 114; yy++) for (let z = -4; z <= 4; z++) w[NKey(x, yy, z)] = "netherrack";
+        if (bedrockX != null)
+          for (let yy = 104; yy <= 114; yy++) for (let z = -4; z <= 4; z++) w[NKey(bedrockX, yy, z)] = "bedrock";
+        return w;
+      };
+
+      // (T1) pinned horizon: y=111 < ROOF_LO with _riseMiss>=3 / _workY=111
+      // and every lateral face walled (!hasExposedCliff) — the step must
+      // run the horizontal leg, not another zero-progress "roof rise".
+      {
+        const b = mkRoof(mkMass28(null), {
+          pos: new Vec3(0.5, 111, 0.5),
+          items: items28,
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = {
+          _roofMode: true,
+          _riseMiss: 3,
+          _riseSteps: 2,
+          _workY: 111,
+          _workYAnchor: { x: 0.5, z: 0.5 },
+          _fortressAxis: "x",
+          _fortressSign: 1,
+        };
+        const logs = [];
+        let r = null;
+        if (hasPinRoute) {
+          r = await roofHighwayStep(b, null, st, (m) => logs.push(m), Date.now() + 30000).catch((e) => ({
+            message: `err ${e?.message || e}`,
+          }));
+        }
+        const msg = r?.message || logs.join(" ");
+        check(
+          "iter28: _riseMiss>=3 with _workY pinned at y=111 (<ROOF_LO, no cliff) routes to the horizontal leg — not another zero-progress rise",
+          !hasPinRoute || /tunnel|sweep|bore|flank|bridge|tunnelable/i.test(msg),
+          `feat=${hasPinRoute} msg=${msg.slice(0, 140)} pos=${JSON.stringify(b.entity.position)}`
+        );
+      }
+
+      // (T2) pin lifecycle: a real dy>=1 rise still resets _riseMiss; the
+      // _workY pin itself releases only once the bot is >=16m from
+      // _workYAnchor. Three bots, one step each: far-anchored pin must
+      // clear, near-anchored pin behind a bedrock wall must hold, and an
+      // unpinned climb must bank the reset.
+      {
+        const pins = { _roofMode: true, _riseMiss: 3, _riseSteps: 2, _workY: 111, _fortressAxis: "x", _fortressSign: 1 };
+        const bA = mkRoof(mkMass28(null), { pos: new Vec3(0.5, 111, 0.5), items: items28, fallback: () => "air" });
+        patchWalk(bA);
+        const stA = { ...pins, _workYAnchor: { x: -20, z: 0 } }; // 20.5m away — past the 16m release
+        const bB = mkRoof(mkMass28(9), { pos: new Vec3(0.5, 111, 0.5), items: items28, fallback: () => "air" });
+        patchWalk(bB);
+        const stB = { ...pins, _workYAnchor: { x: 0.5, z: 0.5 } }; // on the bot; the wall caps the leg ~8m
+        const bC = mkRoof(mkMass28(null), { pos: new Vec3(0.5, 111, 0.5), items: items28, fallback: () => "air" });
+        patchWalk(bC);
+        const stC = { _roofMode: true, _riseMiss: 2, _fortressAxis: "x", _fortressSign: 1 };
+        if (hasPinRoute) {
+          await roofHighwayStep(bA, null, stA, () => {}, Date.now() + 30000).catch(() => null);
+          await roofHighwayStep(bB, null, stB, () => {}, Date.now() + 30000).catch(() => null);
+          await roofHighwayStep(bC, null, stC, () => {}, Date.now() + 30000).catch(() => null);
+        }
+        const clearedFar = !Number.isFinite(stA._workY);
+        const dB = Math.hypot(bB.entity.position.x - 0.5, bB.entity.position.z - 0.5);
+        const heldNear = Number.isFinite(stB._workY) || dB >= 16;
+        const roseReset = stC._riseMiss === 0 && bC.entity.position.y >= 112;
+        check(
+          "iter28: _workY pin holds inside 16m of _workYAnchor and clears past it; a real dy>=1 rise resets _riseMiss",
+          !hasPinRoute || (clearedFar && heldNear && roseReset),
+          `feat=${hasPinRoute} workY_A=${stA._workY} workY_B=${stB._workY} dB=${dB.toFixed(1)} missC=${stC._riseMiss} yC=${bC.entity.position.y.toFixed(1)}`
+        );
+      }
+
+      // (T3) dry firm bag inside the general climb: firmStock<32 with no
+      // exposed cliff still earns the side-wall alcove — lateral cells at
+      // feet/head level, never the floor under the boots. Gates on a
+      // second alcove callsite / second firm-stock check in the roof
+      // source (today mineSideAlcove fires only inside roofSealedRise's
+      // hasExposedCliff path).
+      {
+        const alcoveSites = (roofSrc28.match(/mineSideAlcove\(/g) || []).length;
+        const firmGates = (roofSrc28.match(/firmStock\(bot\)\s*<\s*32/g) || []).length;
+        const refillSites = (roofSrc28.match(/refillNetherBlocks\(/g) || []).length;
+        const hasClimbRefill = alcoveSites >= 3 || firmGates >= 2 || refillSites >= 2;
+        const b = mkRoof(mkMass28(null), {
+          pos: new Vec3(0.5, 111, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "netherrack", count: 48 }, // bridge stock ok, blast-firm stock 0
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const digs = [];
+        const rd = b.dig.bind(b);
+        b.dig = async (blk) => {
+          digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+          return rd(blk);
+        };
+        const st = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        if (hasClimbRefill) {
+          await roofHighwayStep(b, null, st, () => {}, Date.now() + 30000).catch(() => null);
+        }
+        // The alcove signature: a dug lateral cell at the bot's own feet
+        // level (the stair/pole only ever dig feet+1 and up; the bore
+        // leaves the bot's own column alone).
+        const wallDig = digs.some((d) => d.y === 111 && (d.x !== 0 || d.z !== 0));
+        const floorDig = digs.some((d) => d.y <= 110);
+        check(
+          "iter28: firmStock<32 in the general climb digs a side-wall alcove even with no exposed cliff (floor under the bot untouched)",
+          !hasClimbRefill || (digs.length > 0 && wallDig && !floorDig),
+          `feat=${hasClimbRefill} digs=${JSON.stringify(digs.slice(0, 10))}`
+        );
+      }
+    }
   }
 }
 

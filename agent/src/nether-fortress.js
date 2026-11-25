@@ -1750,7 +1750,11 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
     moved = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
   }
   const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48).catch(() => 0);
-  const yMsg = Math.floor(bot.entity?.position?.y ?? p.y);
+  const np1 = bot.entity?.position;
+  // iter28 run-30: a level the pole just earned decays the miss streak
+  // here too — mid-shaft progress is never a pinned miss.
+  if (rose > 0 || (np1 && Math.floor(np1.y) >= Math.floor(p.y) + 1)) mem._riseMiss = 0;
+  const yMsg = Math.floor(np1?.y ?? p.y);
   if (moved || rose > 0) return travelDone(log, `fortress shaft y=${yMsg}`);
   // iter27 run-29: a thin-crust breakout veto must not disarm into the
   // aimless ledge drift — reach wider for a face before giving the step
@@ -2167,8 +2171,10 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
     // run 101157 + iter22: count the dead pole — three misses pin this
     // level as the working horizon once the sidestep budget is spent; a
     // real +1 resets the streak and re-arms the sidesteps.
+    // iter28 run-30: verified levels count too — a pole that rose then
+    // stepped back off still made the progress the streak measures.
     const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
-    if (yOut >= yIn + 1) {
+    if (rose > 0 || yOut >= yIn + 1) {
       mem._riseMiss = 0;
       mem._riseSteps = 0;
     } else if (yIn >= 48) {
