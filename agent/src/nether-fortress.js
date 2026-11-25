@@ -1099,6 +1099,18 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   const y = Math.floor(pos.y);
   const z = Math.floor(pos.z);
   const yMsg = pos.y | 0;
+  const mem = memOf(state);
+  // iter34 run-43: every cell stood on during horizon legs is proven
+  // floor — the trail back is the last exit when a crust cell is boxed
+  // (no wall 16m, no stock, void below). 64 cells, dedupe same-column.
+  {
+    const t = Array.isArray(mem._safeTrail) ? mem._safeTrail : (mem._safeTrail = []);
+    const tl = t[t.length - 1];
+    if ((!tl || tl.x !== x || tl.z !== z) && standableFloor(blockAt(bot, x, y - 1, z))) {
+      t.push({ x, y, z });
+      if (t.length > 64) t.shift();
+    }
+  }
   // iter26: an armed escape owns the climb — cliffShaftEscape latched
   // _sealedRise, so the pole keeps going strictly inside the shaft to
   // the 114-118 band instead of re-entering the ledge dispatch below.
@@ -1209,12 +1221,35 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
       // every escape dry, steerAway heading changes that never move. The
       // horizon stack is spent on this cell; beam-dead it and escalate —
       // the roof legs own a different refusal chain (alcove/bore/crust).
-      const mem = memOf(state);
       const rec = mem._ledgeRefusals;
       if (rec && (rec.count || 0) >= 8 && pos) {
         mem._beamDead = mem._beamDead || {};
         mem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = { x: pos.x, z: pos.z, t: Date.now() };
         mem._ledgeRefusals = null;
+        // iter34 run-43: a second beamdead at the same column means the
+        // rotation found a boxed cell (no wall 16m, no stock, void below
+        // — every escape honestly refused). Walk the proven trail back
+        // toward the shaft mouth; the moved position breaks the freeze.
+        const ck = `${x},${z}`;
+        mem._beamDeadStreak = mem._beamDeadStreak?.k === ck ? { k: ck, n: mem._beamDeadStreak.n + 1 } : { k: ck, n: 1 };
+        if (mem._beamDeadStreak.n >= 2) {
+          const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
+          let back = 0;
+          for (let i = trail.length - 1; i >= 0 && back < 8 && Date.now() < deadline - 4000; i--) {
+            const c = trail[i];
+            if (!c || Math.hypot(c.x + 0.5 - pos.x, c.z + 0.5 - pos.z) < 1.5) continue;
+            if (Math.abs(c.y - Math.floor(bot.entity?.position?.y ?? y)) > 2) continue;
+            if (!standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue; // broken road — skip
+            const ok = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.8, deadline).catch(() => false);
+            const q = bot.entity?.position;
+            if (ok && q && Math.hypot(q.x - c.x - 0.5, q.z - c.z - 0.5) < 1.5) back++;
+            else break;
+          }
+          if (back > 0) {
+            mem._beamDeadStreak = null;
+            return travelDone(log, `fortress trailback ${back} ${here()}`);
+          }
+        }
         escalateRoof(mem);
         rotateBeam(bot, mem);
         return travelDone(log, `fortress beamdead ${here()} cliff`);
