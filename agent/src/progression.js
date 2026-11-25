@@ -155,40 +155,95 @@ export function freeSlots(bot) {
 // Only the listed building names ever leave — gear/food/ore are unlisted.
 const NETHER_FIRM = /^(cobbled_deepslate|deepslate|basalt|polished_basalt|smooth_basalt|blackstone|polished_blackstone|cobblestone|mossy_cobblestone|deepslate_bricks|cracked_deepslate_bricks|deepslate_tiles|cracked_deepslate_tiles|polished_deepslate|nether_bricks|cracked_nether_bricks|red_nether_bricks|chiseled_nether_bricks|polished_blackstone_bricks|cracked_polished_blackstone_bricks|chiseled_polished_blackstone)$/;
 const NETHER_FILL = /^netherrack$/;
+// run 071413: the keep budget fills with PICK-STONE first — the old
+// basalt-first rank let a 479-basalt flood shed every blackstone/cobble
+// stack and the run went pickless. The cobble family (pick heads) now
+// outranks basalt; the brick variants still shed first.
 const NETHER_FIRM_RANK = (name) =>
-  /^(cobbled_deepslate|deepslate|basalt|polished_basalt)$/.test(name)
+  /^(cobbled_deepslate|cobblestone|blackstone|deepslate)$/.test(name)
     ? 0
-    : /^(blackstone|polished_blackstone|cobblestone|mossy_cobblestone|smooth_basalt|polished_deepslate)$/.test(name)
+    : /^(basalt|polished_basalt|smooth_basalt|polished_blackstone|mossy_cobblestone|polished_deepslate)$/.test(name)
       ? 1
       : 2;
+
+// run 071413: a swept stack lands ~1.5m ahead in the look direction and a
+// bore/roof leg then vacuums it straight back — the 479-basalt hoard
+// survived the sweep exactly that way. After each toss face ~90° off the
+// fan (alternating side each toss) and step ~2 blocks so the pile ends up
+// outside the pickup radius. Cells are pre-checked — never step a leg
+// into air or over lava to escape a junk pile.
+async function stepOffTossed(bot) {
+  try {
+    const p = bot.entity?.position;
+    if (!p) return;
+    const side = bot._tossStepSide === -1 ? -1 : 1;
+    bot._tossStepSide = -side;
+    const air = (b) => !b || /^(air|cave_air|void_air)$/.test(b.name || "");
+    const floorOk = (b) => b && b.boundingBox === "block" && !/lava|water|fire|magma/.test(b.name || "");
+    const standAt = (x, y, z) => {
+      const feet = bot.blockAt?.(new Vec3(x, y, z));
+      const head = bot.blockAt?.(new Vec3(x, y + 1, z));
+      const under = bot.blockAt?.(new Vec3(x, y - 1, z));
+      return air(feet) && air(head) && floorOk(under);
+    };
+    for (const turn of [side * (Math.PI / 2), -side * (Math.PI / 2), Math.PI]) {
+      const yaw = (bot.entity?.yaw ?? 0) + turn;
+      const ux = -Math.sin(yaw);
+      const uz = -Math.cos(yaw);
+      const tx = Math.floor(p.x + ux * 2);
+      const ty = Math.floor(p.y);
+      const tz = Math.floor(p.z + uz * 2);
+      if (!standAt(tx, ty, tz)) continue;
+      if (typeof bot.look === "function") await bot.look(yaw, 0, true).catch(() => {});
+      try {
+        bot.setControlState?.("forward", true);
+      } catch {
+        /* no physics */
+      }
+      await sleep(450);
+      try {
+        bot.setControlState?.("forward", false);
+      } catch {
+        /* no physics */
+      }
+      return;
+    }
+  } catch {
+    /* step-off is best-effort */
+  }
+}
 
 export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
   try {
     // an open container owns the slot view (window 0 drifts while one is
-    // open) — never toss mid-window; the sweep only runs at step/craft
-    // boundaries where no container should be open anyway
+    // open) — never toss mid-window. But a LEAKED window (an aborted craft
+    // whose close ack never landed) starved the sweep for whole legs — a
+    // likely 071413 hoard path. The sweep only runs at step/craft
+    // boundaries where no container should be open anyway, so one bounded
+    // close (executeAction's own rule) is safe; still-open means bail.
+    if (bot.currentWindow && bot.currentWindow !== bot.inventory) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+        await sleep(150);
+      } catch {
+        /* already closed */
+      }
+    }
     if (bot.currentWindow) return 0;
     // run 041144/044108: the nether leg lives or dies by bridge stock —
     // cobble-family blocks are ghast-proof decking, never "junk" in
     // the_nether while the family total is under ~3 stacks.
     const inNether = /the_nether/i.test(String(bot.game?.dimension || ""));
-    // iter22: the nether holds a deeper air pocket than the overworld —
-    // the sweep only fires under real pressure (<10 free) and sweeps to a
-    // 10-slot floor so a pickup never starves; overworld callers keep
-    // their own minFree (5/8/10) untouched.
-    const targetFree = inNether ? Math.max(minFree, 10) : minFree;
-    if (freeSlots(bot) >= targetFree) return 0;
     let tossed = 0;
     const NETHER_KEEP = /^(cobbled_deepslate|cobblestone|netherrack|basalt|polished_basalt|smooth_basalt|blackstone|polished_blackstone|soul_soil|nether_bricks|deepslate|deepslate_bricks|polished_deepslate)$/;
-    let netherStock = 0;
     if (inNether) {
-      for (const it of bot.inventory.items()) {
-        if (NETHER_KEEP.test(it.name)) netherStock += it.count || 0;
-      }
-      // iter22: family caps before the generic sweep — firm decking tops
-      // out at 128 items total, netherrack at 64. The keep budget fills
-      // in preference order so the overflow shed lands on the least
-      // preferred names; only building blocks are listed, never kit.
+      // iter22: family caps BEFORE the pressure check — a sweep that only
+      // fires under pressure let the 071413 hoard grow to 479 basalt +
+      // 233 netherrack while slots still looked healthy. Firm decking tops
+      // out at 128 items total, netherrack at 64, whatever the free count.
+      // The keep budget fills in preference order so the overflow shed
+      // lands on the least preferred names; only building blocks are
+      // listed, never kit.
       const capToss = async (re, cap, rank) => {
         const list = bot.inventory.items().filter((it) => it && re.test(it.name));
         // keep budget fills with the preferred names AND the fullest
@@ -208,6 +263,9 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
             if (typeof bot.tossStack === "function") await bot.tossStack(it);
             else await bot.toss(it.type, null, c);
             tossed += c;
+            // the pile lands in the look direction — turn away and step
+            // ~2 blocks or the next bore leg vacuums the stacks back up
+            await stepOffTossed(bot);
           } catch {
             /* a failed toss must not abort the step */
           }
@@ -215,9 +273,20 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
       };
       await capToss(NETHER_FIRM, 128, NETHER_FIRM_RANK);
       await capToss(NETHER_FILL, 64, null);
-      if (freeSlots(bot) >= targetFree) {
-        if (tossed) log?.(`[bag] slot pressure: tossed ${tossed} junk (free=${freeSlots(bot)})`);
-        return tossed;
+    }
+    // iter22: the nether holds a deeper air pocket than the overworld —
+    // the sweep only fires under real pressure (<10 free) and sweeps to a
+    // 10-slot floor so a pickup never starves; overworld callers keep
+    // their own minFree (5/8/10) untouched.
+    const targetFree = inNether ? Math.max(minFree, 10) : minFree;
+    if (freeSlots(bot) >= targetFree) {
+      if (tossed) log?.(`[bag] nether caps: tossed ${tossed} stock (free=${freeSlots(bot)})`);
+      return tossed;
+    }
+    let netherStock = 0;
+    if (inNether) {
+      for (const it of bot.inventory.items()) {
+        if (NETHER_KEEP.test(it.name)) netherStock += it.count || 0;
       }
     }
     // Two sweeps: the first trims each junk name down to its keep; if the
@@ -246,6 +315,8 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
         try {
           await bot.toss(it.type, null, n);
           tossed += n;
+          // same re-pickup guard as the cap pass — step off the pile
+          await stepOffTossed(bot);
         } catch {
           /* a failed toss must not abort the step */
         }
@@ -613,12 +684,17 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
       else state._swimStalls = 0;
     }
     // Per-step bag sweep at the shared entry — every phase dispatch below
-    // passes this point. Junk fills the pocket between table calls (run
-    // 212701 ended 34/36: nine cobble stacks, four granite, three swords);
-    // under 8 open slots the smelt's ingots and craft outputs have nowhere
-    // to land. Cheap no-op while slots are healthy, and sitting at the step
-    // boundary it can never fire inside a container/craft loop.
-    if (freeSlots(bot) < 8) await clearInventoryPressure(bot, mcData, log, 8);
+    // passes this point, roof-highway/site-shaft legs included (each
+    // netherHorizonStep call is one progression step). Junk fills the
+    // pocket between table calls (run 212701 ended 34/36: nine cobble
+    // stacks, four granite, three swords); under 8 open slots the smelt's
+    // ingots and craft outputs have nowhere to land. The call is
+    // unconditional now — the function itself gates on the nether-aware
+    // floor (>=10 free there) and enforces the 128-firm / 64-rack caps
+    // even while slots look healthy (the 071413 hoard grew under exactly
+    // that hole). Cheap no-op while the bag is clean, and sitting at the
+    // step boundary it can never fire inside a container/craft loop.
+    await clearInventoryPressure(bot, mcData, log, 8);
     // Empty bar and no tool in daylight: punch a tree or take hay, berries,
     // an apple. Staying in the hole does not heal, and a death respawns full.
     if (starvedDay(bot)) {
@@ -25970,7 +26046,17 @@ async function stepOffFire(bot, mcData) {
 // stays open as the bot's doorway — blazes funnel through the one gap the
 // shield already watches. Best-effort: a refused cell stays open.
 async function wallOffBlazeLane(bot, spawnerPos) {
-  const mat = bot.inventory.items().find((i) => /^(netherrack|cobblestone|cobbled_deepslate|blackstone|basalt|dirt)$/.test(i.name));
+  // run 071413 pick-stone reserve: the lane wall honors the same rule as
+  // the scaffold pool — under 12 cobble-family units with soft fill
+  // aboard, pick heads never burn on a wall plug
+  const bag = bot.inventory.items();
+  const stoneN = bag.reduce((n, i) => n + (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name) ? i.count || 0 : 0), 0);
+  const softAboard = bag.some((i) => /^(netherrack|basalt|dirt)$/.test(i.name));
+  const mat = bag.find(
+    (i) =>
+      /^(netherrack|cobblestone|cobbled_deepslate|blackstone|basalt|dirt)$/.test(i.name) &&
+      !(stoneN <= 12 && softAboard && /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name))
+  );
   if (!mat) return 0;
   const me = bot.entity.position;
   // lane axis = dominant horizontal direction cage → bot; the doorway is
@@ -26318,7 +26404,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     // fall through instead of claiming — spawner/brick/sweep legs resume
   }
   // iter24 descent-lock clamp: _descentLock (set by descendToFortress once
-  // a pinned site sits <=20m under the bot with the deck still >6 below)
+  // a pinned site sits <=24m under the bot with the deck still >6 below)
   // makes every horizontal leg suspect. >28m off the lock XZ the legs
   // below — spawner pull, the brick `key` approach, the remembered-anchor
   // walk, the explore sweep — are exactly the drift that ran run 26
@@ -26327,34 +26413,95 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // fortressApproach contract the brick legs use (plugLavaNear +
   // pathStandable + safeGoto), and inside 28m the roof/descend chain
   // re-owns the approach. Consulted BEFORE the brick/spawner branches.
+  // iter33 (runs 071413/082502): while the lock lives it never hands a
+  // step back to NETHER_EXPLORE — its own clears (contact latch, deck
+  // level, site lost) are the only release paths. Inside the radius the
+  // pin owns the step outright so the phase legs can never restart the
+  // drift that carried both runs past 28m in the first place; the apron
+  // in reach runs the descent itself (the horizon's fight window can
+  // preempt its own call all it likes); a refused whole-line approach
+  // falls to the roof module's one-cell return hop; and a dead hold only
+  // counts inside 40m — past that the bot is still being carried between
+  // clamp ticks, so the pin re-asserts instead of releasing.
   const lock = state._descentLock;
   const lockPos = bot.entity?.position;
   if (lock && lockPos && Number.isFinite(lock.x) && Number.isFinite(lock.z)) {
     const dl = Math.hypot(lock.x - lockPos.x, lock.z - lockPos.z);
-    if (dl > 28) {
-      const lockDeadline = Date.now() + 45000;
-      let moved = false;
-      for (let hops = 0; hops < 4 && Date.now() < lockDeadline - 2000; hops++) {
-        const cur = bot.entity?.position;
-        if (!cur || Math.hypot(lock.x - cur.x, lock.z - cur.z) <= 28) break;
-        const stepped = await fortressApproach(
-          bot,
-          mcData,
-          { x: lock.x, y: Math.floor(cur.y), z: lock.z },
-          lockDeadline
-        ).catch(() => null);
-        if (stepped !== "went" && stepped !== "near") break;
-        moved = true;
+    // Live only while the deck is still below — at/under fy+1 the pin is
+    // stale (the owner's own clear; a fall or a site rewrite can leave it
+    // set) — sweep it so the dead flag can't shadow the deck legs below.
+    const lockLive = !Number.isFinite(lock.fy) || lockPos.y > lock.fy + 1;
+    if (!lockLive) {
+      state._descentLock = null;
+      state._lockHolds = 0;
+    } else {
+      // The apron is in reach — the descent itself owns the step even
+      // when the horizon's fight window preempted its own call this
+      // tick. Same gate the roof legs use: site XZ inside 24m with the
+      // drop live (>=deck+4, or a descent flag still raised under it).
+      const siteL = state._fortressSite;
+      if (
+        siteL &&
+        Math.hypot(siteL.x - lockPos.x, siteL.z - lockPos.z) <= 24 &&
+        (lockPos.y >= Math.floor(siteL.y) + 4 || state._descend || state._siteWall)
+      ) {
+        try {
+          const { descendToFortress } = await import("./nether-roof.js");
+          if (typeof descendToFortress === "function") {
+            const rr = await descendToFortress(bot, mcData, state, log, Date.now() + 24000).catch(() => null);
+            if (rr) return rr;
+          }
+        } catch {
+          /* descend module optional */
+        }
+        return { ok: true, phase: "blaze", message: `descent lock held d=${dl | 0}` };
       }
-      // iter32c run-41: a hold that cannot move is worse than no lock —
-      // the drifted-out bot at (240,91) spun 1/s "hold" claims while the
-      // verified-floor approach refused all 66m of the walk back. Six
-      // dead holds release the pin: the pinned site's own aim and the
-      // roof legs re-own the return, and descendToFortress re-arms the
-      // lock once a step of it actually runs.
-      if (moved) {
-        state._lockHolds = 0;
-      } else {
+      if (dl > 28) {
+        const lockDeadline = Date.now() + 45000;
+        let moved = false;
+        for (let hops = 0; hops < 4 && Date.now() < lockDeadline - 2000; hops++) {
+          const cur = bot.entity?.position;
+          if (!cur || Math.hypot(lock.x - cur.x, lock.z - cur.z) <= 28) break;
+          const stepped = await fortressApproach(
+            bot,
+            mcData,
+            { x: lock.x, y: Math.floor(cur.y), z: lock.z },
+            lockDeadline
+          ).catch(() => null);
+          if (stepped !== "went" && stepped !== "near") break;
+          moved = true;
+        }
+        // iter33: a refused approach spent its step on nothing before —
+        // broken cavern floor fails the whole-line verify, which is how
+        // both runs spun dead holds at d>40 until the pin released into
+        // NETHER_EXPLORE. Fall to the roof module's one-cell return hop
+        // (dig the blocking face, tread a bad floor, sneak over the lip)
+        // before any hold is allowed to count.
+        if (!moved && Date.now() < lockDeadline - 3000) {
+          try {
+            const { descentLockReturn } = await import("./nether-roof.js");
+            if (typeof descentLockReturn === "function") {
+              const rr = await descentLockReturn(bot, mcData, state, log, lockDeadline).catch(() => null);
+              moved = !!rr;
+            }
+          } catch {
+            /* roof module optional */
+          }
+        }
+        if (moved) {
+          state._lockHolds = 0;
+          return { ok: true, phase: "blaze", message: `descent lock return d=${dl | 0}` };
+        }
+        // iter33 dead-hold rule (run-41 release kept, scoped): a refusal
+        // counts toward release only inside the lock's own reach (<=40m),
+        // where a stuck approach is a real stall. Past it the bot is
+        // mid-drift — other legs carried it between clamp ticks, so those
+        // holds were never dead; the pin re-asserts instead of releasing,
+        // and the counter re-arms fresh for whenever it gets back inside.
+        if (dl > 40) {
+          state._lockHolds = 0;
+          return { ok: true, phase: "blaze", message: `descent lock assert d=${dl | 0}` };
+        }
         state._lockHolds = (state._lockHolds || 0) + 1;
         if (state._lockHolds >= 6) {
           state._descentLock = null;
@@ -26363,8 +26510,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         } else {
           return { ok: true, phase: "blaze", message: `descent lock hold d=${dl | 0}` };
         }
+      } else {
+        // iter33 hard clamp: inside the radius the pin still owns the
+        // step — the drift out started as phase legs in exactly this
+        // window. A live lock never reaches the sweep below.
+        state._lockHolds = 0;
+        return { ok: true, phase: "blaze", message: `descent lock pinned d=${dl | 0}` };
       }
-      if (moved) return { ok: true, phase: "blaze", message: `descent lock return d=${dl | 0}` };
     }
   }
   // The spawner room is the farm. Camp it instead of wandering the bridge.

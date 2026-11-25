@@ -10173,6 +10173,352 @@ const mkCtx = (world, over = {}) => ({
         );
       }
     }
+
+    // ── iter35 (runs 43/44): the sealed shaft broke OUT sideways at
+    // y~97-100 onto one-block crust over void; the descent lock fought the
+    // off-roof drift legs; a recipesFor gap left blackstone uncrafted; and
+    // the hoard sheds never respected the pick-stone floor. Each check
+    // soft-gates on the landed source — a tree without the change passes;
+    // where the code exists the fixture must behave. ──
+    {
+      const fortSrc35 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const goldSrc35 = fs.readFileSync(path.join(srcDir, "nether-gold.js"), "utf8");
+      const progSrc35 = fs.readFileSync(path.join(srcDir, "progression.js"), "utf8");
+      const roofSrc35 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      // raw position-write trail: a crust step is any write landing on the
+      // trap corridor cells — goal teleports count too here (a burrow hop
+      // onto thin crust is the exact regression, however it was issued).
+      const trackWrites = (b) => {
+        let cur = b.entity.position;
+        const w = [];
+        Object.defineProperty(b.entity, "position", {
+          configurable: true,
+          get: () => cur,
+          set: (v) => {
+            cur = v;
+            w.push({ x: v.x, y: v.y, z: v.z });
+          },
+        });
+        return w;
+      };
+      // The run-43/44 geometry: a sealed shaft column at (0,~97,0) breaking
+      // into a cavity mouth — a void lip on -x, an air corridor on +x
+      // floored by ONE block of crust over void ending at a diggable face
+      // (the only horizontal exit a burrow could pick). `ceiling` adds the
+      // diggable slab overhead the mouth-bore climbs into; `walls` plants
+      // thick adjacent faces the low-stock gather chews instead.
+      const mkCrust35 = ({ ceiling, walls, firm }) => {
+        const w = {};
+        for (let y = 96; y >= 90; y--) w[NKey(0, y, 0)] = "netherrack"; // shaft column under the boots
+        for (let x = 1; x <= 5; x++) w[NKey(x, 96, 0)] = "netherrack"; // the 1-block crust floor (void beneath)
+        for (let x = 6; x <= 7; x++) for (let y = 95; y <= 100; y++) w[NKey(x, y, 0)] = "netherrack"; // corridor face
+        if (ceiling) {
+          for (let y = 100; y <= 112; y++) w[NKey(0, y, 0)] = "netherrack"; // diggable cap the mouth-bore climbs into
+          for (const s of [1, -1]) for (let z = 1; z <= 3; z++) w[NKey(0, 96, s * z)] = "netherrack";
+          for (const s of [1, -1]) for (let z = 1; z <= 3; z++) w[NKey(0, 95, s * z)] = "netherrack";
+        }
+        if (walls) {
+          for (const s of [1, -1]) for (let z = 1; z <= 3; z++) for (let y = 95; y <= 99; y++) w[NKey(0, y, s * z)] = "netherrack";
+        }
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 97, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: firm },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        patchFall(b);
+        return b;
+      };
+      const onCrust35 = (v) => Math.floor(v.y) >= 96 && Math.floor(v.y) <= 99 && Math.floor(v.x) >= 1 && Math.floor(v.x) <= 5 && Math.floor(v.z) === 0;
+
+      // (33) The sealed-rise continue/burrow decision at the cavity mouth:
+      // a 1-block-crust corridor is never a legal walk — ceiling bore /
+      // wall gather / honest refusal are all fine. Run A keeps stock high
+      // with a diggable cap overhead (the bore owns the step); run C drops
+      // firmStock under 32 with rock walls adjacent so the gather path is
+      // the in-column answer. Neither may write a position on crust cells.
+      {
+        const hasCrust = /sealedBurrowOut|sealedRiseContinue|floorThick|crustDepth|crustBore|ceilingBore/.test(fortSrc35);
+        const drive = async (opts) => {
+          const b = mkCrust35(opts);
+          const writes = trackWrites(b);
+          const st = { _sealedRise: 114 };
+          const msgs = [];
+          for (let i = 0; i < 4; i++) {
+            const r = await netherHorizonStep(b, null, st, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs.push(r?.message || String(r));
+          }
+          return { b, writes, msgs, st };
+        };
+        const a = hasCrust ? await drive({ ceiling: true, walls: false, firm: 64 }) : { writes: [], msgs: [], st: {} };
+        const c = hasCrust ? await drive({ ceiling: false, walls: true, firm: 16 }) : { writes: [], msgs: [], st: {} };
+        const okRun = (r) =>
+          r.msgs.length > 0 &&
+          r.msgs.every((m) => m != null && !/^err /.test(m)) &&
+          r.msgs.some((m) => /shaft|sealed|burrow|bore|gather|rise|pole|roof|pinned|steer|refus|bridge|hold/i.test(m)) &&
+          r.writes.filter(onCrust35).length === 0;
+        check(
+          "iter35: no crust breakout — the sealed rise never steps onto the 1-block crust (ceiling bore/gather/refusal are legal)",
+          !hasCrust || (okRun(a) && okRun(c)),
+          `feat=${hasCrust} A={${a.msgs.join(" | ")} crust=${a.writes.filter(onCrust35).length} pos=${JSON.stringify(a.b?.entity?.position)}} C={${c.msgs.join(" | ")} crust=${c.writes.filter(onCrust35).length} pos=${JSON.stringify(c.b?.entity?.position)}}`
+        );
+      }
+
+      // (34) Descent lock below roof mode: the lock pins the site at y=52
+      // while the bot stands 40m off at y=95 with _roofMode OFF — the
+      // progression/roof step must claim toward the lock (or hold), never
+      // hand the leg to a drift/explore leg, and never clear the lock.
+      {
+        const hasLock35 = /_descentLock|descentLock|lockHold|lockClamp/i.test(fortSrc35 + roofSrc35 + progSrc35);
+        const b = mkRoof(
+          {},
+          {
+            pos: new Vec3(0.5, 95, 0.5),
+            items: [
+              { name: "iron_pickaxe", count: 1 },
+              { name: "basalt", count: 64 },
+            ],
+            fallback: (p) => (p.y <= 94 ? "netherrack" : "air"),
+          }
+        );
+        patchWalk(b);
+        const st = { _descentLock: { x: 40, z: 0, fy: 52 } };
+        const d0 = Math.hypot(0.5 - 40, 0.5 - 0);
+        const r = hasLock35
+          ? await netherHorizonStep(b, null, st, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }))
+          : null;
+        const d1 = Math.hypot(b.entity.position.x - 40, b.entity.position.z - 0);
+        const msg = r?.message || "";
+        check(
+          "iter35: descent lock holds below roof mode — the step claims toward the lock, never explore, and never clears it",
+          !hasLock35 ||
+            (!/^err /.test(msg) &&
+              (/descent|lock|clamp|hold/i.test(msg) || d1 < d0 - 2) &&
+              st._descentLock != null &&
+              st._descentLock.x === 40 &&
+              st._descentLock.z === 0),
+          `feat=${hasLock35} msg=${msg} d=${d0.toFixed(1)}->${d1.toFixed(1)} lock=${JSON.stringify(st._descentLock)}`
+        );
+      }
+
+      // (35) recipesFor gap: blackstone heads + sticks + a riding table and
+      // ZERO usable recipes — ensureNetherPick must drive the 3x3 window
+      // directly and still come back with a stone_pickaxe.
+      {
+        const hasDirect35 = /directStonePickCraft|pickFallback|craftingSlot/.test(goldSrc35);
+        const ID35 = { blackstone: 5301, cobbled_deepslate: 5302, cobblestone: 4, birch_planks: 5102, stick: 280, crafting_table: 58, stone_pickaxe: 274 };
+        const bag35 = [
+          { name: "blackstone", count: 54, type: ID35.blackstone, metadata: null },
+          { name: "birch_planks", count: 8, type: ID35.birch_planks, metadata: null },
+          { name: "stick", count: 8, type: ID35.stick, metadata: null },
+          { name: "crafting_table", count: 1, type: ID35.crafting_table, metadata: null },
+        ];
+        const mc35 = {
+          itemsByName: { stone_pickaxe: { id: 274 }, crafting_table: { id: 58 }, blackstone: { id: 5301 }, stick: { id: 280 }, birch_planks: { id: 5102 } },
+          blocksByName: { crafting_table: { id: 58 } },
+          itemsById: { 274: { id: 274, name: "stone_pickaxe" } },
+        };
+        const b = mkRoof(
+          {},
+          {
+            pos: new Vec3(0.5, 48, 0.5),
+            items: bag35,
+            fallback: (p) => (p.y <= 47 ? "netherrack" : "air"),
+          }
+        );
+        b.registry = { itemsByName: mc35.itemsByName, blocksByName: mc35.blocksByName, itemsById: mc35.itemsById };
+        b.currentWindow = null;
+        b.recipesFor = () => []; // the Mineflayer gap — the book yields nothing usable
+        b.findBlock = ({ matching, maxDistance = 32 } = {}) => {
+          const me = b.entity.position;
+          let best = null;
+          let bd = Infinity;
+          for (const [k, n] of b._world) {
+            const [x, y, z] = k.split(",").map(Number);
+            const blk = { name: n, position: new Vec3(x, y, z), boundingBox: "block", type: 1, diggable: true };
+            if (matching && !matching(blk)) continue;
+            const d = Math.hypot(x + 0.5 - me.x, y + 0.5 - me.y, z + 0.5 - me.z);
+            if (d <= maxDistance && d < bd) {
+              bd = d;
+              best = blk;
+            }
+          }
+          return best;
+        };
+        // the 3x3 window: slots[0] is the result, 1..9 the grid, 10..45
+        // mirror the bag — the result recomputes server-side on every click.
+        const sync35 = (w) => {
+          for (let k = 0; k < 36; k++) w.slots[w.inventoryStart + k] = bag35[k] || null;
+        };
+        const recompute35 = (w) => {
+          const heads = [1, 2, 3].every((s) => w.slots[s] && /^(blackstone|cobbled_deepslate|cobblestone)$/.test(w.slots[s].name) && w.slots[s].count > 0);
+          const sticks = [5, 8].every((s) => w.slots[s] && w.slots[s].name === "stick" && w.slots[s].count > 0);
+          w.slots[0] = heads && sticks ? { name: "stone_pickaxe", count: 1, type: ID35.stone_pickaxe, metadata: null } : null;
+        };
+        let win35 = null;
+        const mkWin35 = () => ({
+          type: "minecraft:crafting",
+          slots: new Array(46).fill(null),
+          selectedItem: null,
+          inventoryStart: 10,
+          inventoryEnd: 46,
+          _sync() {
+            sync35(this);
+          },
+          items() {
+            return this.slots.slice(this.inventoryStart).filter(Boolean);
+          },
+          count(id) {
+            return this.items().reduce((n, s) => n + (s && s.type === +id ? s.count : 0), 0);
+          },
+          findInventoryItem(id, meta) {
+            const i = this.slots.findIndex((s, k) => k >= this.inventoryStart && s && s.type === +id && (meta == null || s.metadata === meta));
+            return i >= 0 ? { slot: i } : null;
+          },
+          findItemRange(a, b2, id, meta) {
+            for (let k = a; k < b2; k++) {
+              const s = this.slots[k];
+              if (s && s.type === +id && (meta == null || s.metadata === meta)) return { slot: k };
+            }
+            return null;
+          },
+          firstEmptyInventorySlot() {
+            return this.slots.findIndex((s, i) => i >= this.inventoryStart && !s);
+          },
+          close() {
+            if (b.currentWindow === this) b.currentWindow = null;
+          },
+        });
+        b.openBlock = async () => {
+          win35 = mkWin35();
+          win35._sync();
+          b.currentWindow = win35;
+          return win35;
+        };
+        b._syncWindow = async () => {};
+        b.clickWindow = async (slot, button, mode) => {
+          const w = win35;
+          if (!w) return;
+          const cell = () =>
+            slot >= w.inventoryStart
+              ? { get: () => bag35[slot - w.inventoryStart] || null, set: (v) => { bag35[slot - w.inventoryStart] = v; } }
+              : { get: () => w.slots[slot] || null, set: (v) => { w.slots[slot] = v; } };
+          if (mode === 1 && button === 0 && slot === 0) {
+            const res = w.slots[0];
+            if (res) {
+              for (let g = 1; g <= 9; g++) {
+                const s = w.slots[g];
+                if (s && --s.count <= 0) w.slots[g] = null;
+              }
+              bag35.push({ name: res.name, count: res.count, type: res.type, metadata: null });
+              w.slots[0] = null;
+            }
+          } else if (mode === 0 && button === 1) {
+            const io = cell();
+            if (w.selectedItem) {
+              if (!io.get()) io.set({ ...w.selectedItem, count: 1 });
+              else io.get().count += 1;
+              if (--w.selectedItem.count <= 0) w.selectedItem = null;
+            } else {
+              const s = io.get();
+              if (s) {
+                const half = Math.ceil(s.count / 2);
+                w.selectedItem = { ...s, count: half };
+                s.count -= half;
+                if (s.count <= 0) io.set(null);
+              }
+            }
+          } else if (mode === 0 && button === 0) {
+            const io = cell();
+            const cur = w.selectedItem;
+            w.selectedItem = io.get() || null;
+            io.set(cur);
+          }
+          recompute35(w);
+          sync35(w);
+        };
+        b.putSelectedItemRange = async (a2, b2, w) => {
+          if (w?.selectedItem) {
+            bag35.push(w.selectedItem);
+            w.selectedItem = null;
+            sync35(w);
+          }
+        };
+        b.closeWindow = (w) => w?.close?.();
+        const picksBefore = bag35.filter((i) => i?.name === "stone_pickaxe").reduce((n2, i) => n2 + i.count, 0);
+        let r35 = null;
+        if (hasDirect35) {
+          const { ensureNetherPick } = await import("./nether-gold.js");
+          r35 = await ensureNetherPick(b, mc35, {}, () => {}).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const picksAfter = bag35.filter((i) => i?.name === "stone_pickaxe").reduce((n2, i) => n2 + i.count, 0);
+        check(
+          "iter35: pick from blackstone — the direct table-grid craft makes a stone_pickaxe with recipesFor dry",
+          !hasDirect35 || (picksAfter - picksBefore >= 1 && !(r35 && /^err /.test(String(r35.err || r35.message || "")))),
+          `feat=${hasDirect35} picks=${picksBefore}->${picksAfter} r=${JSON.stringify(r35)?.slice(0, 80)}`
+        );
+      }
+
+      // (36) Nether bag caps: a basalt flood + a rack stack + the pick-stone
+      // reserve — the sweep caps firm <=128 and rack <=64, leaves >=8 free
+      // slots, and never sheds the last <=12 blackstone/cobbled_deepslate.
+      {
+        const hasCaps35 = /capToss|NETHER_FIRM|stepOffTossed|_tossStepSide|pickStone|stoneReserve|keepHeads|tossTurn/.test(progSrc35);
+        const items35 = [
+          { name: "basalt", count: 64, type: 1, metadata: null },
+          { name: "basalt", count: 64, type: 1, metadata: null },
+          { name: "basalt", count: 64, type: 1, metadata: null },
+          { name: "basalt", count: 8, type: 1, metadata: null },
+          { name: "netherrack", count: 64, type: 1, metadata: null },
+          { name: "netherrack", count: 36, type: 1, metadata: null },
+          { name: "blackstone", count: 20, type: 1, metadata: null },
+          { name: "iron_pickaxe", count: 1, type: 1, metadata: null },
+          { name: "cooked_porkchop", count: 16, type: 1, metadata: null },
+        ];
+        const b = mkNetherBot(
+          {},
+          { pos: new Vec3(0.5, 68, 0.5), items: items35, fallback: (p) => (p.y <= 67 ? "netherrack" : "air") }
+        );
+        const tossed35 = [];
+        b.tossStack = async (it) => {
+          tossed35.push(`${it.name}x${it.count}`);
+          const i = items35.indexOf(it);
+          if (i >= 0) items35.splice(i, 1);
+        };
+        b.toss = async (type, meta, n2) => {
+          tossed35.push(`type:${type}x${n2}`);
+          let left = n2;
+          for (let i = items35.length - 1; i >= 0 && left > 0; i--) {
+            const s = items35[i];
+            if (!s || s.type !== type) continue;
+            const take = Math.min(s.count, left);
+            s.count -= take;
+            left -= take;
+            if (s.count <= 0) items35.splice(i, 1);
+          }
+        };
+        const FIRM35 = /^(cobbled_deepslate|deepslate|basalt|polished_basalt|smooth_basalt|blackstone|polished_blackstone|cobblestone|mossy_cobblestone|deepslate_bricks|cracked_deepslate_bricks|deepslate_tiles|cracked_deepslate_tiles|polished_deepslate|nether_bricks|cracked_nether_bricks|red_nether_bricks|chiseled_nether_bricks|polished_blackstone_bricks|cracked_polished_blackstone_bricks|chiseled_polished_blackstone)$/;
+        const count35 = (re) => items35.filter((i) => i && re.test(i.name)).reduce((s, i) => s + i.count, 0);
+        let free35 = 0;
+        let r36 = null;
+        if (hasCaps35) {
+          const P35 = await import("./progression.js");
+          r36 = await P35.clearInventoryPressure(b, null, () => {}, 8).catch((e) => ({ err: e?.message || String(e) }));
+          free35 = P35.freeSlots(b);
+        }
+        const firmN = count35(FIRM35);
+        const rackN = count35(/^netherrack$/);
+        const headN = count35(/^(blackstone|cobbled_deepslate|cobblestone)$/);
+        check(
+          "iter35: nether bag caps — firm <=128, netherrack <=64, >=8 free, and the last <=12 pick-stone never sheds",
+          !hasCaps35 || (firmN <= 128 && rackN <= 64 && free35 >= 8 && headN >= 12 && !(r36 && /^err /.test(String(r36.err || r36.message || "")))),
+          `feat=${hasCaps35} firm=${firmN} rack=${rackN} free=${free35} heads=${headN} tossed=${tossed35.join(",")} r=${JSON.stringify(r36)?.slice(0, 60)}`
+        );
+      }
+    }
   }
 }
 

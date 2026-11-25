@@ -2754,6 +2754,69 @@ function tuneFragile(bot) {
   m.liquidCost = inNether ? 10000 : 1000;
 }
 
+// run 071413 pick-stone reserve: the cobble family are pick HEADS first —
+// a stone_pickaxe recraft needs 3 (a reserve of 12 = three backups plus
+// the one being worn out). Once the family runs <=12 while soft fill
+// still rides the bag, every spend pool (pathfinder scaffolds, defensive
+// walls) must stop seeing them or a bridge leg decks away the last
+// recraft material — the run held blackstone x54, spent it all on
+// covers/walls, and ended with 0 pickaxes.
+const PICK_STONE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
+// fills the scaffold pool can actually serve after the gate — these are
+// the non-pick-stone ids setupMovements seeds/pushes (dirt + the nether
+// pair). planks/soul_soil are wall-usable but never scaffold pool.
+const PICK_STONE_ALT_RE = /^(netherrack|basalt|dirt)$/;
+
+function pickStoneReserveLow(bot) {
+  let stone = 0;
+  let alt = 0;
+  try {
+    for (const it of bot.inventory?.items?.() || []) {
+      if (!it) continue;
+      if (PICK_STONE_RE.test(it.name)) stone += it.count || 0;
+      else if (PICK_STONE_ALT_RE.test(it.name)) alt += it.count || 0;
+    }
+  } catch {
+    return false;
+  }
+  return stone <= 12 && alt > 0;
+}
+
+// Live filter over a movements.scafoldingBlocks list. The pool is a list
+// of item ids read at path time, so a getter can hide the pick-stone ids
+// only while the reserve is actually low — alternatives still in the pool
+// keep bridge/tower plans legal, and countScaffoldingItems stops billing
+// heads it is no longer allowed to place. Mutations through the property
+// (preferDeepslate's splice/unshift) land on the captured base when the
+// gate is off and harmlessly drop on the filtered copy when it is on.
+function gateScaffoldReserve(bot, movements) {
+  if (!movements || movements._reserveGated || !Array.isArray(movements.scafoldingBlocks)) return;
+  const inner = movements.scafoldingBlocks.slice();
+  const dropIds = new Set(
+    ["cobblestone", "cobbled_deepslate", "blackstone"]
+      .map((n) => bot.registry?.itemsByName?.[n]?.id)
+      .filter((id) => id != null)
+  );
+  if (!dropIds.size) return;
+  movements._reserveGated = true;
+  Object.defineProperty(movements, "scafoldingBlocks", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      try {
+        if (pickStoneReserveLow(bot)) return inner.filter((id) => !dropIds.has(id));
+      } catch {
+        /* fall through to the full pool */
+      }
+      return inner;
+    },
+    set(v) {
+      inner.length = 0;
+      if (Array.isArray(v)) inner.push(...v);
+    },
+  });
+}
+
 const WET_BLOCK = /water|kelp|seagrass|bubble_column/;
 const PASSABLE_BLOCK = /^(air|cave_air|void_air|short_grass|tall_grass|grass|fern|snow|vine|dead_bush)$/;
 const WATER_CRITTERS = /^(cod|salmon|squid|glow_squid|tropical_fish|pufferfish)$/;
@@ -2948,7 +3011,17 @@ function entityInWater(bot, entity) {
 }
 
 export async function dropLosWall(bot, fromPos) {
-  const item = bot.inventory.items().find((i) => /^(cobblestone|dirt|cobbled_deepslate)$/.test(i.name) || /_planks$/.test(i.name));
+  const items = bot.inventory.items();
+  // run 071413 pick-stone reserve: a panic wall is defense, but a pickless
+  // run is already lost — under the 12-stone floor the cobble family is
+  // pick heads, so the wall spends the soft fill that still rides the bag
+  const item = pickStoneReserveLow(bot)
+    ? items.find(
+        (i) =>
+          (PICK_STONE_ALT_RE.test(i.name) || /^(polished_basalt|smooth_basalt|soul_soil)$/.test(i.name) || /_planks$/.test(i.name)) &&
+          !PICK_STONE_RE.test(i.name)
+      )
+    : items.find((i) => /^(cobblestone|dirt|cobbled_deepslate)$/.test(i.name) || /_planks$/.test(i.name));
   if (!item || !fromPos || !bot.entity) return false;
   const me = bot.entity.position;
   const dx = fromPos.x - me.x;
@@ -3092,6 +3165,9 @@ function setupMovements(bot, mcData) {
   if (inNether && bot.registry.itemsByName.cobbled_deepslate) {
     movements.scafoldingBlocks.unshift(bot.registry.itemsByName.cobbled_deepslate.id);
   }
+  // pick-stone reserve: the pool stops seeing the cobble family once the
+  // bank runs <=12 — a bridge leg must not deck away pick heads (run 071413)
+  gateScaffoldReserve(bot, movements);
   // A scaffolded bridge over lava is legal but only pays when no rock route
   // exists: one ghast fireball or misstep ends the run mid-lake. Price lava
   // underfoot so solid ground wins inside the search radius — 50 stays under
@@ -3154,6 +3230,8 @@ function setupMovements(bot, mcData) {
       if (at !== 0) cbMove.scafoldingBlocks.unshift(id);
     }
   }
+  // collectBlock's own pool keeps the same reserve rule
+  if (cbMove) gateScaffoldReserve(bot, cbMove);
   tuneFragile(bot);
   // tuneFragile is now nether-aware and keeps the caps itself — re-apply
   // anyway so an older call-site ordering can't leave a lava shortcut open.

@@ -1100,6 +1100,13 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   const z = Math.floor(pos.z);
   const yMsg = pos.y | 0;
   const mem = memOf(state);
+  // iter35 run-43/44: the beamdead/trailback claims below call here() but
+  // it only ever existed as tunnelVoidExit's local — a ReferenceError the
+  // moment either branch fired. Same spot-formatting helper, local copy.
+  const here = () => {
+    const p = bot.entity?.position;
+    return `${axisOf(state) || "x"} ${p ? Math.floor(p.x) : "?"},${p ? Math.floor(p.z) : "?"} y=${p ? Math.floor(p.y) : "?"}`;
+  };
   // iter34 run-43: every cell stood on during horizon legs is proven
   // floor — the trail back is the last exit when a crust cell is boxed
   // (no wall 16m, no stock, void below). 64 cells, dedupe same-column.
@@ -1234,15 +1241,57 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
         mem._beamDeadStreak = mem._beamDeadStreak?.k === ck ? { k: ck, n: mem._beamDeadStreak.n + 1 } : { k: ck, n: 1 };
         if (mem._beamDeadStreak.n >= 2) {
           const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
+          // iter35 run-43/44: the safeGoto walkback never moved — the
+          // pathfinder's cost model cannot price thin crust the bot
+          // already walked outward. Sneak held for the whole retreat;
+          // per trail cell dig the feet/head clear, verify the floor,
+          // then hop it direct: a short-deadline safeGoto first, and on
+          // refusal a look+forward ~400ms with a jump pulse when the
+          // cell sits +1. back++ counts verified arrivals only.
+          try {
+            bot.setControlState("sneak", true);
+          } catch {
+            /* controls gone */
+          }
           let back = 0;
           for (let i = trail.length - 1; i >= 0 && back < 8 && Date.now() < deadline - 4000; i--) {
             const c = trail[i];
-            if (!c || Math.hypot(c.x + 0.5 - pos.x, c.z + 0.5 - pos.z) < 1.5) continue;
-            if (Math.abs(c.y - Math.floor(bot.entity?.position?.y ?? y)) > 2) continue;
-            if (!standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue; // broken road — skip
-            const ok = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.8, deadline).catch(() => false);
+            const lp = bot.entity?.position;
+            if (!c || !lp || Math.hypot(c.x + 0.5 - lp.x, c.z + 0.5 - lp.z) < 1.5) continue;
+            if (Math.abs(c.y - Math.floor(lp.y)) > 2) continue;
+            if (cellHazard(bot, c.x, c.y, c.z)) continue;
+            let blocked = false;
+            for (const dy of [0, 1]) {
+              const b = blockAt(bot, c.x, c.y + dy, c.z);
+              if (b && !isAir(b) && b.boundingBox === "block") {
+                if (!(await digSolid(bot, mcData, c.x, c.y + dy, c.z, deadline).catch(() => false))) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+            if (blocked || !standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue; // broken road — skip
+            const hopDl = Math.min(deadline - 3000, Date.now() + 1500); // short goto, outer 3s reserve held
+            const ok = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.8, hopDl).catch(() => false);
+            const pre = bot.entity?.position;
+            if (!ok && pre) {
+              try {
+                if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(c.x + 0.5, c.y + 0.8, c.z + 0.5), true);
+                bot.setControlState("forward", true);
+                if (c.y > Math.floor(pre.y)) bot.setControlState("jump", true);
+              } catch {
+                /* controls gone */
+              }
+              await sleep(400);
+              try {
+                bot.setControlState("forward", false);
+                bot.setControlState("jump", false);
+              } catch {
+                /* controls gone */
+              }
+            }
             const q = bot.entity?.position;
-            if (ok && q && Math.hypot(q.x - c.x - 0.5, q.z - c.z - 0.5) < 1.5) back++;
+            if (q && Math.hypot(q.x - c.x - 0.5, q.z - c.z - 0.5) < 1.5) back++;
             else break;
           }
           if (back > 0) {
@@ -2206,9 +2255,81 @@ async function ledgeLipPlace(bot, mcData, x, y, z, deadline) {
   return laid;
 }
 
+// iter35 run-43/44: the sealed shaft broke OUT sideways at y~97-100 when
+// it met a cavern — the burrow walked thin crust over void and stranded
+// the run ~20m off the column (no wall 16m, stock 0, void below, every
+// escape refused). A breakout lip below the band now answers in order:
+// "ceiling" — a cavity mouth (head cell open, >=3 sides open at feet AND
+// head) with diggable rock within reach overhead gets dug so the pole
+// keeps rising into mass; "burrow" — a horizontal exit only when every
+// walked cell's floor probes >=2 solid deep AND firmStock>=32; "gather"
+// — low stock chews shaft-wall cells for cover rock and stays in the
+// column. null is an honest refusal; a crust walk is never one of the
+// exits.
+async function sealedBurrowOut(bot, mcData, deadline, r, state) {
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const openAir = (b) => !b || isAir(b);
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && !hotKind(b));
+  let open = 0;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (openAir(blockAt(bot, x + dx, y, z + dz)) && openAir(blockAt(bot, x + dx, y + 1, z + dz))) open++;
+  }
+  if (openAir(blockAt(bot, x, y + 1, z)) && open >= 3) {
+    // Cavity mouth: the first solid overhead is ceiling rock the shaft
+    // can climb into — dig it and let the tread-jump rise after it. A
+    // lava face above the target seals the column instead.
+    for (let dy = 2; dy <= 4; dy++) {
+      if (Date.now() > deadline - 1800) break;
+      const b = blockAt(bot, x, y + dy, z);
+      if (!b || hotKind(b)) break;
+      if (openAir(b)) continue;
+      if (/^(lava|flowing_lava)$/.test(blockAt(bot, x, y + dy + 1, z)?.name || "")) break;
+      if (diggable(b) && (await digSolid(bot, mcData, x, y + dy, z, deadline).catch(() => false))) return "ceiling";
+      break;
+    }
+  }
+  const face = nearestWallFace(bot, x, y, z, r);
+  if (!face) return null;
+  // The horizontal exit's whole walk, face cell included, must sit on
+  // >=2 solid — the run-43/44 crust was one block over void.
+  let thick = true;
+  for (let i = 1; i <= face.dist; i++) {
+    const cx = x + face.dx * i;
+    const cz = z + face.dz * i;
+    if (!solid(blockAt(bot, cx, y - 1, cz)) || !solid(blockAt(bot, cx, y - 2, cz))) {
+      thick = false;
+      break;
+    }
+  }
+  if (thick && firmStock(bot) >= 32) {
+    if (await cliffWallBurrow(bot, mcData, deadline, r, state).catch(() => false)) return "burrow";
+    return null;
+  }
+  if (firmStock(bot) < 32) {
+    // Gather off the shaft walls instead of exiting — the drops refill
+    // the cover stock the crust breakout spent. Feet/head cells only,
+    // never the floor column, and a hot cell behind vetoes the bite.
+    let dug = 0;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const dy of [0, 1]) {
+        if (dug >= 8 || Date.now() > deadline - 2200) break;
+        const b = blockAt(bot, x + dx, y + dy, z + dz);
+        if (!diggable(b) || hotKind(blockAt(bot, x + dx * 2, y + dy, z + dz * 2))) continue;
+        if (await digSolid(bot, mcData, x + dx, y + dy, z + dz, deadline).catch(() => false)) dug++;
+      }
+    }
+    if (dug > 0) return "gather";
+  }
+  return null; // thin floor with stock, or a bare face — refuse the walk
+}
+
 // The armed escape's per-step leg: keep the pole strictly inside the
 // shaft until the band. A fresh lip — a thin crust the shaft broke out
-// of — earns the 8m burrow first (poleUp re-checks it every tread
+// of — earns the gated burrow-out first (poleUp re-checks it every tread
 // anyway). Returns a step result on verified progress, null on a real
 // veto so the caller can disarm and hand the step back to the dispatch.
 async function sealedRiseContinue(bot, mcData, state, log, deadline) {
@@ -2219,7 +2340,9 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
   mem._riseMiss = 0;
   let moved = false;
   if (hasExposedCliff(bot)) {
-    moved = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
+    // iter35 run-43/44: "ceiling"/"gather" do the in-column work and the
+    // pole below rides it — only a verified "burrow" counts as a move.
+    moved = (await sealedBurrowOut(bot, mcData, deadline, 8, state).catch(() => null)) === "burrow";
   }
   const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48).catch(() => 0);
   const np1 = bot.entity?.position;
@@ -2231,8 +2354,10 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
   // iter27 run-29: a thin-crust breakout veto must not disarm into the
   // aimless ledge drift — reach wider for a face before giving the step
   // back (the streak-counter then guarantees the exit if even this fails).
+  // iter35 run-43/44: same gate — a dug ceiling or gathered wall is real
+  // work and keeps the armed shaft instead of handing back null.
   if (!moved && hasExposedCliff(bot)) {
-    const wide = await cliffWallBurrow(bot, mcData, deadline, 12, state).catch(() => false);
+    const wide = await sealedBurrowOut(bot, mcData, deadline, 12, state).catch(() => null);
     if (wide) return travelDone(log, `fortress shaft y=${Math.floor(bot.entity?.position?.y ?? yMsg)}`);
   }
   return null;
@@ -2514,10 +2639,22 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // out of a thin crust mid-rise is a fresh lip.
       // iter26: opts.openOk skips this for the lip-guarded escape pole —
       // the caller already proved floor+stock and laid the lip.
+      // iter35 run-43/44: below the band that burrow IS the failure — the
+      // shaft broke into a cavern and the burrow walked thin crust over
+      // void ~20m off the column. The gate digs the cavity ceiling or
+      // gathers wall stock and lets the tread-jump rise in-column; only
+      // a floor probed >=2 deep with firmStock>=32 earns the burrow.
       if (!opts?.openOk && hasExposedCliff(bot)) {
-        const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
-        if (!inRock) break;
-        continue; // re-read the position inside the wall
+        const out =
+          y < SHAFT_TARGET
+            ? await sealedBurrowOut(bot, mcData, deadline, 6, state).catch(() => null)
+            : (await cliffWallBurrow(bot, mcData, deadline).catch(() => false))
+              ? "burrow"
+              : null;
+        if (out === "burrow") continue; // re-read the position inside the wall
+        if (!out) break;
+        // "ceiling"/"gather": stay in the column — the dig-overhead +
+        // tread-jump below rises into the opened space, never sideways.
       }
       // iter29 run-32: openOk re-earns EVERY jump cell — the lip at the
       // base does not wall the cells above it. A banned column, a >=2m

@@ -771,6 +771,10 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
     if (inRock) {
       via = "burrow";
       log?.(`[nether] roof burrow y=${y} -> sealed pole`);
+      // iter35 (selftest iter26 drive-B): arm the same shaft latch the
+      // fortress legs use — the next step inside the mass-sealed shaft
+      // must pole vertically, not stairUp-bore an incline into the wall.
+      mem._sealedRise = ROOF_LO; // the fortress SHAFT_TARGET convention — cleared on band arrival
       await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
       continue; // a crust break-out re-reads as a fresh lip next pass
     }
@@ -1051,7 +1055,11 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       const capped = isBedrock(blockAt(bot, cx, cy + 2, cz)) || isBedrock(blockAt(bot, cx, cy + 3, cz));
       let made = 0;
       if (!capped) {
-        made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
+        // iter35 (selftest iter26 drive-B): inside a burrowed sealed shaft
+        // stairUp bores an incline into the wall — the armed latch keeps
+        // the climb on the vertical pole until the band.
+        if (mem._sealedRise) made = await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+        else made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
         // maxRise 32: the climb can start as low as the delta floors — 14
         // never reached a 114 band in one call.
         if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
@@ -1701,6 +1709,219 @@ async function siteReparkStep(bot, mcData, state, log, deadline) {
   return moved > 0 ? travelDone(log, "roof repark") : null;
 }
 
+// One strictly-closing lateral cell toward (tx,tz) at the bot's own
+// level — the re-park's full guard stack: hot/undiggable/hazard/seep
+// vetoes, the pick on closed cells, the floor-lock/tread over a bad
+// floor, sneak held through the step, and the landing verified. Void
+// mouths are left for whoever bridges — cellHazard ends those tries the
+// same way it does the apron. Returns true only when a cell was moved.
+async function guardedCellStep(bot, mcData, mem, tx, tz, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const cx = Math.floor(p.x);
+  const cy = Math.floor(p.y);
+  const cz = Math.floor(p.z);
+  const nowD = Math.hypot(tx - p.x, tz - p.z);
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dz]) => ({ dx, dz, d: Math.hypot(cx + dx + 0.5 - tx, cz + dz + 0.5 - tz) }))
+    .filter((cand) => cand.d < nowD)
+    .sort((a, b) => a.d - b.d);
+  const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+  for (const { dx, dz } of dirs) {
+    if (Date.now() > deadline - 2200) break;
+    const nx = cx + dx;
+    const nz = cz + dz;
+    const feet = blockAt(bot, nx, cy, nz);
+    const head = blockAt(bot, nx, cy + 1, nz);
+    const floor = blockAt(bot, nx, cy - 1, nz);
+    if (hotKind(feet) || hotKind(head) || hotKind(floor)) continue;
+    if (undig(feet) || undig(head)) continue;
+    if (cellHazard(bot, nx, cy, nz) || lavaGoal(bot, nx, cy, nz)) continue;
+    if (skirtHot(bot, nx, cy - 1, nz)) continue; // no lava under the landing
+    // A lava face on the cells the pick would open is a seep — leave
+    // the direction unplugged, the same veto the wall descent runs.
+    let seep = false;
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (isLava(blockAt(bot, nx + ox, cy, nz + oz)) || isLava(blockAt(bot, nx + ox, cy + 1, nz + oz))) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) continue;
+    if (diggable(feet) && !(await digSolid(bot, mcData, nx, cy, nz, deadline))) continue;
+    if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, cy + 1, nz))) {
+      await digSolid(bot, mcData, nx, cy + 1, nz, deadline);
+    }
+    // iter25 floor-lock: never step into the just-dug cell until its
+    // floor re-reads standable and not hot — refusal halts on the spot,
+    // lays one confirmed tread, or stays out and the next direction wins.
+    if (!(await roofFloorLock(bot, nx, cy, nz))) continue;
+    roofThinWallHold(bot, nx, cy, nz, dx, dz);
+    try {
+      bot.setControlState("sneak", true); // roof rule: every move is over void
+    } catch {
+      /* controls gone */
+    }
+    const ok =
+      (await sneakStep(bot, nx, cy, nz, deadline).catch(() => false)) ||
+      (await safeGoto(bot, mcData, nx, cy, nz, 1, deadline).catch(() => false));
+    const np = bot.entity?.position;
+    if (!ok || !np || Math.floor(np.x) !== nx || Math.floor(np.y) !== cy || Math.floor(np.z) !== nz) continue;
+    return true;
+  }
+  return false;
+}
+
+// iter33 (runs 071413/082502): a "descent wall" is a solid face the drop
+// can ride down — a dome wall, a nether_bricks column — whose contiguous
+// rock reaches the deck window (y<=fy+6). The scan walks down from the
+// bot's own level: air above the face's top is allowed (a ledge whose
+// face starts a few cells under the boots still counts), the first
+// solid level starts it, and any gap before the window kills the column.
+// >=3 contiguous solid-or-fortress levels make a real face.
+function descentWallAt(bot, wx, wz, fromY, siteY) {
+  let started = false;
+  let run = 0;
+  for (let wy = Math.min(fromY, siteY + 48); wy >= siteY; wy--) {
+    const b = blockAt(bot, wx, wy, wz);
+    const sol = columnSolid(b) || namedBlock(b);
+    if (!sol) {
+      if (started) return false; // the face gaps before the deck window
+      if (wy <= siteY + 6) return false; // its top never made the window
+      continue; // still hunting the face's top
+    }
+    started = true;
+    run += 1;
+    if (wy <= siteY + 6) return run >= 3;
+  }
+  return false;
+}
+
+// Step-2 lattice ±R around the bot, nearest descentWallAt column wins.
+// Only columns inside the site apron count: the whole descend gate is
+// distH(site)<=24, so a face farther out can never be walked to without
+// losing the step chain — chasing it would oscillate against the lock
+// return. Movement-gated like the column probe — a sweep is ~10-50k
+// blockAt reads, so a cached answer (including "no face") holds until
+// 8m of real travel or six calls stale it. Returns {x,z,d} of the wall.
+async function nearestDescentWall(bot, mem, pos, site, R = 40) {
+  const siteY = Math.floor(site.y);
+  const at = mem._cavWallAt;
+  mem._cavWallN = (mem._cavWallN || 0) + 1;
+  if (at && distH(pos, at) < 8 && mem._cavWallN <= 6) return mem._cavWall || null;
+  mem._cavWallN = 0;
+  mem._cavWallAt = { x: pos.x, z: pos.z };
+  const bx = Math.floor(pos.x);
+  const bz = Math.floor(pos.z);
+  const fromY = Math.floor(pos.y) - 1;
+  let best = null;
+  let cells = 0;
+  for (let wx = bx - R; wx <= bx + R; wx += 2) {
+    for (let wz = bz - R; wz <= bz + R; wz += 2) {
+      if (++cells % 128 === 0) await new Promise((r) => setImmediate(r));
+      if (Math.hypot(wx + 0.5 - site.x, wz + 0.5 - site.z) > 24) continue;
+      if (!descentWallAt(bot, wx, wz, fromY, siteY)) continue;
+      const d = Math.hypot(wx + 0.5 - pos.x, wz + 0.5 - pos.z);
+      if (!best || d < best.d) best = { x: wx, z: wz, d };
+    }
+  }
+  mem._cavWall = best;
+  return best;
+}
+
+// iter33 through-cavern descent. The feet-shaft is only safe while the
+// floor's own column keeps going — a diggable crust over a >=3-open drop
+// (the cavern ceiling it just broke, or the dome over the hollow hall)
+// makes the next dig a blind free fall, and the column probes over the
+// hollow site verify nothing at all. When a wall that reaches the deck
+// window sits inside 40m the descent walks to it instead — two guarded
+// cells a call — and pillarWallStepDown rides the face at Δy=-1 to fy+1,
+// where the shared exit bore lands on the bricks. A live helix or thick
+// floor under the boots keeps its own mover; no wall in reach hands the
+// probes and the free shaft back their step.
+async function cavernWallStep(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const site = mem._fortressSite;
+  const p = bot.entity?.position;
+  if (!site || !p) return null;
+  const siteY = Math.floor(site.y);
+  const y = Math.floor(p.y);
+  if (y <= siteY + 1 || distH(p, site) > 40) return null;
+  if (mem._descend) return null; // a live verified helix owns its shaft cells
+  const bx = Math.floor(p.x);
+  const bz = Math.floor(p.z);
+  if (columnSolid(blockAt(bot, bx, y - 1, bz))) {
+    // crust test: a solid floor over a >=3-open column is the blind dig —
+    // thick rock under it stays the feet-shaft's own work.
+    let open = 0;
+    for (let dy = 2; dy <= 5; dy++) {
+      const b = blockAt(bot, bx, y - dy, bz);
+      if (b && b.boundingBox === "block" && !isAir(b)) break;
+      open += 1;
+    }
+    if (open < 3) return null;
+  }
+  if (Date.now() > deadline - 4500) return null;
+  const wall = await nearestDescentWall(bot, mem, p, site, 40);
+  if (!wall) return null;
+  const wc = { x: wall.x + 0.5, z: wall.z + 0.5 };
+  // Beside the face the wall descent itself owns the drop — Δy=-1 steps
+  // with the sneak held and its own skirtHot/seep vetoes; a null at deck
+  // level lets the caller reach the shared exit bore this same call. The
+  // 2.5m gate is the tread's reach: from farther out the descent's own
+  // step digs the cells BETWEEN the bot and the face, lays a tread with
+  // no anchor face, and strands on the mouth it just opened.
+  if (distH(p, wc) <= 2.5) {
+    const wr = await pillarWallStepDown(bot, mcData, mem, log, deadline);
+    return wr || null;
+  }
+  // Prefer the walk over the free shaft: up to two guarded cells a call,
+  // each strictly closing on the wall center.
+  let moved = 0;
+  for (let s = 0; s < 2 && Date.now() < deadline - 2400; s++) {
+    if (!(await guardedCellStep(bot, mcData, mem, wc.x, wc.z, deadline))) break;
+    moved += 1;
+    const np = bot.entity?.position;
+    if (!np || distH(np, wc) <= 2.5) break;
+  }
+  if (moved > 0) {
+    mem._siteWall = 1; // descent-live: the near-site gate keeps owning the drop
+    const np = bot.entity?.position;
+    return travelDone(log, `roof wallwalk d=${np ? distH(np, wc) | 0 : wall.d | 0}`);
+  }
+  return null;
+}
+
+// iter33: the phase clamp's real return leg. _descentLock pins the site
+// XZ for the whole drop; a drifted-out bot has to be walked back, but
+// fortressApproach's whole-line verify refuses 20m of broken cavern
+// floor at a time — runs 071413/082502 logged exactly that: every hop
+// refused, six dead holds, the pin released into a +65m wander. One
+// guarded cell toward the lock is still a return — the pick through a
+// closed face, a tread over a bad floor, sneak held over the lip. Any
+// moved cell is proof the return is alive; only ITS failure lets the
+// clamp count a dead hold at all.
+export async function descentLockReturn(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const lock = mem._descentLock;
+  const p = bot.entity?.position;
+  if (!lock || !p || !Number.isFinite(lock.x) || !Number.isFinite(lock.z)) return null;
+  if (Math.hypot(lock.x - p.x, lock.z - p.z) < 2.5) return null;
+  try {
+    bot.setControlState("sneak", true); // roof rule: every move is over void
+  } catch {
+    /* controls gone */
+  }
+  let moved = 0;
+  for (let s = 0; s < 2 && Date.now() < deadline - 2400; s++) {
+    if (!(await guardedCellStep(bot, mcData, mem, lock.x, lock.z, deadline))) break;
+    moved += 1;
+    const np = bot.entity?.position;
+    if (!np || Math.hypot(lock.x - np.x, lock.z - np.z) <= 2.5) break;
+  }
+  return moved > 0 ? travelDone(log, "roof lockreturn") : null;
+}
+
 // The site endgame: probe a verified solid 1x2 column near the site, bore
 // to it, zigzag-dig down alternating the two shaft cells (each stand keeps
 // its tread — the cell under it is the next level's head-dig, so the stair
@@ -1727,16 +1948,17 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   if (!p) return travelDone(log, "roof descend no-pos");
   const siteY = Math.floor(site.y);
   // iter24 descent lock — the shared contract phaseNetherBlaze reads:
-  // while the drop still has >6 levels to run and the bot sits within
-  // 20m of the site XZ, pin the site so non-descend legs are refused and
+  // while the drop still has >6 levels to run and the bot sits inside
+  // the 24m apron gate, pin the site so non-descend legs are refused and
   // drift is walked back (run 26: +46m of bridge legs mid-descent). It
   // clears at deck level — the exit bore runs at siteY+1 — and on the
   // fortressContact latch inside descendExitBore. A bot that already
-  // drifted past the 20m gate KEEPS the lock: the reader's >28m clamp
-  // exists to walk exactly that case back.
+  // drifted past the arming ring KEEPS the lock: the reader's >28m clamp
+  // exists to walk exactly that case back, and runs 071413/082502 showed
+  // releasing it anywhere else is the +65m wander, not a fix.
   const pyNow = Math.floor(p.y);
   if (pyNow <= siteY + 1) mem._descentLock = null;
-  else if (pyNow > siteY + 6 && distH(p, site) <= 20) {
+  else if (pyNow > siteY + 6 && distH(p, site) <= 24) {
     mem._descentLock = { x: site.x, z: site.z, fy: siteY };
   }
   // iter21: from a 114..118 roof the shaft can drop ~50 levels — every
@@ -1745,6 +1967,18 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   const dropScale = Math.max(3, Math.ceil(Math.abs(Math.floor(p.y) - siteY) / 16));
   const colMissCap = 6 * dropScale;
   const approachCap = 6 * dropScale;
+
+  // iter33 through-cavern descent: parked on the dome crust or a ledge
+  // over the site's hollow hall, the feet-shaft's next dig is a blind
+  // free drop — runs 071413/082502 fell to y=91-98 on exactly that break
+  // and the probes had nothing left to verify. A face that still reaches
+  // the deck window within 40m is the owned way down: the descent walks
+  // to it before the free shaft gets to dig the crust out from under
+  // the boots. Thick floor and live columns pass straight through.
+  {
+    const cw = await cavernWallStep(bot, mcData, mem, log, deadline);
+    if (cw) return cw;
+  }
 
   // iter22b: parked on top of the site through solid rock — the feet-shaft
   // needs no column geometry and beats every probe path, helix included.

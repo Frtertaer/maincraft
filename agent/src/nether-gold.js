@@ -672,13 +672,119 @@ export async function ensureNetherGoldArmor(bot, mcData, log) {
   return mined;
 }
 
+// run 071413 Mineflayer gap: the 1.21.1 book carries all three
+// stone_pickaxe rows (blackstone / cobbled_deepslate / cobblestone), but
+// recipesFor can still return nothing usable while the bag holds the
+// heads — the run carried blackstone x54 + two tables, crafted its
+// sticks, then never a pick. The server resolves a hand-filled grid on
+// its own, so this drives the table window directly: 3 firm heads in
+// grid slots 1,2,3 and 2 sticks in slots 5,8, then take result slot 0.
+async function directStonePickCraft(bot, mcData, want = 1, log = null) {
+  const HEAD = /^(blackstone|cobbled_deepslate|cobblestone)$/;
+  const made0 = countNamed(bot, "stone_pickaxe");
+  // a crammed pocket drops the result on the floor — borrow the bag sweep
+  // for >=3 free slots before the window opens (run 071413 sat 34/36).
+  // Lazy import: progression.js statically imports this module, so a
+  // top-level edge would close a require cycle — same contract as
+  // nether-fortress.js's dynamic ensureNetherPick pull.
+  try {
+    const prog = await import("./progression.js");
+    const free =
+      typeof prog.freeSlots === "function"
+        ? prog.freeSlots(bot)
+        : Math.max(0, 36 - (invItems(bot).length || 0));
+    if (free < 3 && typeof prog.clearInventoryPressure === "function") {
+      await prog.clearInventoryPressure(bot, mcData, log, 3);
+    }
+  } catch {
+    /* the sweep is best-effort — the craft still tries */
+  }
+  const table = await ensureTable(bot, mcData);
+  const tPos = table?.position || (table && Number.isFinite(table?.x) ? table : null);
+  const tBlock = tPos ? bot.blockAt?.(tPos) : null;
+  if (!tBlock || tBlock.name !== "crafting_table" || typeof bot.openBlock !== "function") return 0;
+  // openBlock reach is ~4m — close in first or the open rejects on range
+  const me = bot.entity?.position;
+  if (me && dist(me, tBlock.position) > 3.5) {
+    await executeAction(
+      bot,
+      { type: "goto", x: tBlock.position.x, y: tBlock.position.y, z: tBlock.position.z, range: 2, timeoutMs: 12000 },
+      mcData
+    ).catch(() => null);
+  }
+  let win = null;
+  try {
+    await closeUi(bot);
+    win = await bound(Promise.resolve(bot.openBlock(tBlock)), 10000);
+    if (!win || !String(win.type || "").startsWith("minecraft:crafting")) {
+      throw new Error("non-crafting window");
+    }
+    // re-anchor stateId: a stale counter makes the server silently drop
+    // every ingredient click (same resync rule craftDirect lives by)
+    if (bot._syncWindow) await bound(Promise.resolve(bot._syncWindow(win)), 6000).catch(() => null);
+    const invStart = typeof win.inventoryStart === "number" ? win.inventoryStart : 10;
+    const invEnd = typeof win.inventoryEnd === "number" ? win.inventoryEnd : win.slots?.length || 46;
+    const inWin = (re) => {
+      let n = 0;
+      for (let s = invStart; s < invEnd; s += 1) {
+        const it = win.slots?.[s];
+        if (it && re.test(it.name || "")) n += it.count || 0;
+      }
+      // a cursor-held remainder is still usable material — rep 2 fills
+      // straight off the cursor without a fresh source click
+      if (win.selectedItem && re.test(win.selectedItem.name || "")) n += win.selectedItem.count || 0;
+      return n;
+    };
+    const srcSlot = (re) => {
+      for (let s = invStart; s < invEnd; s += 1) {
+        const it = win.slots?.[s];
+        if (it && re.test(it.name || "")) return s;
+      }
+      return -1;
+    };
+    const cursorIs = (re) => !!(win.selectedItem && re.test(win.selectedItem.name || ""));
+    // pick a matching stack (or keep the cursor's) then right-click ONE
+    // unit into the grid cell — same click pair craftDirect verifies by
+    const placeOne = async (dest, re) => {
+      if (!cursorIs(re)) {
+        const s = srcSlot(re);
+        if (s < 0) throw new Error("missing pick material");
+        await bound(Promise.resolve(bot.clickWindow(s, 0, 0)), 8000);
+      }
+      await bound(Promise.resolve(bot.clickWindow(dest, 1, 0)), 8000);
+    };
+    for (let rep = 0; rep < want; rep += 1) {
+      if (inWin(HEAD) < 3 || inWin(/^stick$/) < 2) break;
+      for (const dest of [1, 2, 3]) await placeOne(dest, HEAD);
+      for (const dest of [5, 8]) await placeOne(dest, /^stick$/);
+      for (let t = 0; t < 16 && win.slots?.[0]?.name !== "stone_pickaxe"; t += 1) await sleep(150);
+      if (win.slots?.[0]?.name !== "stone_pickaxe") break;
+      await bound(Promise.resolve(bot.clickWindow(0, 0, 1)), 8000); // shift-click → inventory
+    }
+    if (win.selectedItem && typeof bot.putSelectedItemRange === "function") {
+      await bound(Promise.resolve(bot.putSelectedItemRange(invStart, invEnd, win, null)), 6000).catch(() => null);
+    }
+  } catch {
+    /* close + recount decides */
+  }
+  try {
+    if (win && win !== bot.inventory) bot.closeWindow(win);
+  } catch {
+    /* already closed */
+  }
+  const made = Math.max(0, countNamed(bot, "stone_pickaxe") - made0);
+  if (made > 0 && typeof log === "function") log(`[nether-gold] direct stone_pickaxe x${made} (recipesFor gap)`);
+  return made;
+}
+
 // Everlasting pick: a pickless bag (or the last pick under ~25 uses)
 // rebuilds on a placed crafting_table — 2x stone_pickaxe from
 // cobbled_deepslate|blackstone|cobblestone + auto-cut sticks, or 1x
 // iron_pickaxe when >=3 ingots ride the bag. While the last pick still
-// has <40 uses and firm mats run under 3, it first mines ~6 firm cells
-// so the craft has heads before the pick snaps. Returns a blaze-style
-// step result while it does work, null/false when nothing is needed.
+// has <40 uses it first tops the firm bank toward the 12-stone reserve
+// line so the craft has heads before the pick snaps. Returns a
+// blaze-style step result while it does work, null/false when nothing
+// is needed.
 export async function ensureNetherPick(bot, mcData, state, log) {
   try {
     const firm = () =>
@@ -687,10 +793,13 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     let dug = 0;
 
     // pre-mine: a live pick under 40 uses digs its own replacement heads
-    // before it dies — ~6 blackstone/cobble cells while it still swings
+    // before it dies — top the firm bank up to the 12-stone reserve line
+    // so a bridge/wall spend can never starve the next pick craft outright
+    // (run 071413: 54 blackstone aboard, 0 pickaxes at the end — every
+    // head had been decked away before this could fire at firm<3)
     const live = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
-    if (picks.length >= 1 && live < 40 && firm() < 3) {
-      dug = await mineFirmStone(bot, mcData, 6);
+    if (picks.length >= 1 && live < 40 && firm() < 12) {
+      dug = await mineFirmStone(bot, mcData, Math.min(12, Math.max(1, 12 - firm())));
       picks = scanPicks(bot);
     }
 
@@ -719,9 +828,18 @@ export async function ensureNetherPick(bot, mcData, state, log) {
       await recraftTable(bot, mcData);
     }
 
-    const crafted = iron
+    let crafted = iron
       ? await craftPiece(bot, mcData, "iron_pickaxe", 1)
       : await craftPiece(bot, mcData, "stone_pickaxe", Math.min(2, Math.max(1, Math.floor(firm() / 3))));
+    // run 071413 Mineflayer gap: recipesFor can return nothing usable for
+    // the blackstone/cobbled_deepslate stone_pickaxe rows while the bag
+    // holds the material (the run carried blackstone x54 + two tables,
+    // crafted its sticks, then never a pick). Drive the grid by hand when
+    // the normal craft fails — the server resolves the shape itself.
+    if (!crafted?.ok && !iron && firm() >= 3 && countNamed(bot, "stick") >= 2) {
+      const made = await directStonePickCraft(bot, mcData, Math.min(2, Math.max(1, Math.floor(firm() / 3))), log).catch(() => 0);
+      if (made > 0) crafted = { ok: true, message: `direct stone_pickaxe x${made}` };
+    }
     // the station is ours — back in the bag whether the craft landed or not
     await recoverTable(bot, mcData);
     if (crafted?.ok || dug > 0) {
