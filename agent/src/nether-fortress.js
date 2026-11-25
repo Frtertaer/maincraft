@@ -723,7 +723,33 @@ function sweepBeamTurn(bot, state, log, site) {
   // `site` may be pre-computed by the caller (one sitesLoad a step).
   if (state._fortressSite || (site === undefined ? siteBeam(bot, state) : site)) return;
   const need = SWEEP_LEGS[Math.min(state._sweepLegIdx || 0, SWEEP_LEGS.length - 1)];
-  const done = state._sweepDist || 0;
+  // iter25 (run 27 hit x=243 on a 220m leg without turning): the leg
+  // meter is primary-axis progress measured from the leg START, not the
+  // accumulating odometer — commitBeam churn from cavern detours kept
+  // zeroing _sweepDist mid-leg and the 90° turn sailed past. _sweepFrom
+  // survives a transient detour: a beam sitting on a different heading
+  // only pauses the count, and resuming the leg reads the full projected
+  // progress at once. A beam that holds another heading >=30m of its own
+  // travel (or ~8 straight steps) is a real course change — the leg
+  // re-bases where that heading committed, reconstructed from _sweepDist
+  // (which still resets per changed commitBeam).
+  const walked = state._sweepDist || 0;
+  let legFrom = state._sweepFrom;
+  const rebase = () => ({
+    axis: b.axis,
+    sign: b.sign,
+    x: p.x - (b.axis === "x" ? walked * b.sign : 0),
+    z: p.z - (b.axis === "z" ? walked * b.sign : 0),
+  });
+  if (!legFrom || !Number.isFinite(legFrom.x) || !Number.isFinite(legFrom.z)) {
+    legFrom = state._sweepFrom = rebase();
+  } else if (legFrom.axis !== b.axis || legFrom.sign !== b.sign) {
+    state._sweepOff = (state._sweepOff || 0) + 1;
+    if (walked < 30 && (state._sweepOff || 0) < 8) return; // transient detour — the leg is paused, not restarted
+    legFrom = state._sweepFrom = rebase();
+  }
+  state._sweepOff = 0;
+  const done = Math.max(0, b.axis === "x" ? (p.x - legFrom.x) * b.sign : (p.z - legFrom.z) * b.sign);
   if (done < need) return;
   const fmt = (a, s) => `${s > 0 ? "+" : "-"}${String(a).toUpperCase()}`;
   const from = fmt(b.axis, b.sign);
@@ -746,6 +772,10 @@ function sweepBeamTurn(bot, state, log, site) {
   else rotateBeam(bot, state); // every cardinal marked here — fresh-cell pick
   const nb = state._fortressBeam;
   state._sweepLegIdx = (state._sweepLegIdx || 0) + 1;
+  // The new leg starts at the turn point — iter25's primary-axis meter
+  // re-bases on the committed heading so a detour can never stretch it.
+  state._sweepFrom = { axis: nb.axis, sign: nb.sign, x: p.x, z: p.z };
+  state._sweepOff = 0;
   if (nb.axis === b.axis && nb.sign === b.sign) {
     // The rotation handed back the same heading — reset the counter so
     // the check re-arms on distance, not on the next step.
@@ -1121,6 +1151,21 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     if (state._climbMiss >= 6 && !sidestepLive) {
       return fortressTunnel(bot, mcData, state, log, deadline);
     }
+    // iter25 (runs 26/27): the nerd pole is the last-resort rise — on an
+    // exposed lip the placed tread is the only floor and the jump is how
+    // the run ends. Burrow 2-3 cells into the nearest rock face and let
+    // the next step rise inside the sealed shaft; no face in reach means
+    // steer, never an open-edge jump.
+    if (hasExposedCliff(bot)) {
+      const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
+      halt(bot);
+      if (inRock) {
+        state._climbMiss = 0; // real horizontal displacement into the wall
+        return travelDone(log, `fortress burrow y=${yMsg}`);
+      }
+      steerAway(bot, state);
+      return travelDone(log, `fortress rise clifflen y=${yMsg}`);
+    }
     const mat = coverItem(bot);
     if (mat && up) {
       let over = blockAt(bot, x, y + 2, z);
@@ -1373,6 +1418,137 @@ async function stairUp(bot, mcData, state, deadline, opts) {
   return made;
 }
 
+// iter25 (runs 26+27, both legit deaths): a rise/pole jump on an exposed
+// lip stacks the whole run on one placed tread — a ghast knock or a late
+// place rollback and the ledge eats it. A cardinal neighbor column open
+// >3 deep below the boots inside a ~1m apron marks the lip "exposed"; the
+// only safe rise there is inside rock, never on the open edge.
+function hasExposedCliff(bot) {
+  const p = bot.entity?.position;
+  if (!p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (!standableFloor(blockAt(bot, x, y - 1, z))) return false; // not standing
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    // ~1m apron: only the lip under the boots counts — a far rim the step
+    // can still route around is not the cliff being banned.
+    const edge = dx === 1 ? x + 1 - p.x : dx === -1 ? p.x - x : dz === 1 ? z + 1 - p.z : p.z - z;
+    if (edge > 1.05) continue;
+    const nx = x + dx;
+    const nz = z + dz;
+    const nf = blockAt(bot, nx, y, nz);
+    if (nf && !isAir(nf) && nf.boundingBox === "block") continue; // a body wall blocks the slide
+    let open = 0;
+    for (let dy = 1; dy <= 4; dy++) {
+      const b = blockAt(bot, nx, y - dy, nz);
+      if (b && !isAir(b) && (b.boundingBox === "block" || hotKind(b))) break;
+      open += 1;
+    }
+    if (open > 3) return true;
+  }
+  return false;
+}
+
+// Nearest diggable rock face within ~6m on any cardinal: a column whose
+// feet or head cell is diggable mass backed by a solid neighbor (a lone
+// floating cube is not a wall). Air cells between the boots and the face
+// each need a standable floor and a clean hazard read — a gap the walk
+// cannot cross is a deck problem, not a burrow.
+function nearestWallFace(bot, x, y, z, r = 6) {
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let i = 1; i <= r; i++) {
+      const cx = x + dx * i;
+      const cz = z + dz * i;
+      const cf = blockAt(bot, cx, y, cz);
+      const ch = blockAt(bot, cx, y + 1, cz);
+      if (hotKind(cf) || hotKind(ch)) break;
+      if (diggable(cf) || diggable(ch)) {
+        const mass = [
+          blockAt(bot, cx + dx, y, cz + dz),
+          blockAt(bot, cx + dx, y + 1, cz + dz),
+          blockAt(bot, cx, y - 1, cz),
+          blockAt(bot, cx, y + 2, cz),
+        ].some((b) => b && !isAir(b) && b.boundingBox === "block" && !hotKind(b));
+        if (mass && (!best || i < best.dist)) best = { dx, dz, dist: i };
+        break;
+      }
+      const solid = (b) => b && !isAir(b) && b.boundingBox === "block";
+      if (solid(cf) || solid(ch)) break; // undiggable face — nothing to bite
+      if (cellHazard(bot, cx, y, cz) || !standableFloor(blockAt(bot, cx, y - 1, cz))) break;
+    }
+  }
+  return best;
+}
+
+// The exposed-ledge escape the rise legs use instead of the open pole:
+// sneak held for the whole move, step whatever floored gap separates the
+// lip from the face, then dig a 1x2 burrow 2-3 cells into the rock — the
+// shaft it opens is sealed by mass, so the pole re-armed inside it can
+// never ride an edge. Same rules as the bore: seep jacket before the
+// pick, floor-lock before every step, verified arrival only.
+async function cliffWallBurrow(bot, mcData, deadline) {
+  const p0 = bot.entity?.position;
+  if (!p0) return false;
+  const y0 = Math.floor(p0.y);
+  const face = nearestWallFace(bot, Math.floor(p0.x), y0, Math.floor(p0.z), 6);
+  if (!face) return false;
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  let inside = 0;
+  let moved = false;
+  for (let s = 0; s < 8 && inside < 2 && Date.now() < deadline - 3000; s++) {
+    const p = bot.entity?.position;
+    if (!p) break;
+    const cy = Math.floor(p.y);
+    if (cy !== y0) break; // the burrow walks the ledge level only
+    const cx = Math.floor(p.x) + face.dx;
+    const cz = Math.floor(p.z) + face.dz;
+    const cf = blockAt(bot, cx, cy, cz);
+    const ch = blockAt(bot, cx, cy + 1, cz);
+    const fl = blockAt(bot, cx, cy - 1, cz);
+    if (hotKind(cf) || hotKind(ch) || hotKind(fl)) break;
+    const named = (b) => b && (fortressBlockName(b.name) || SPAWNER.test(b.name || ""));
+    if (named(cf) || named(ch)) break; // brickwork at body level — that IS the goal
+    const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+    if (undig(cf) || undig(ch)) break;
+    // 9-face seep jacket before the pick opens the face — the bore rule:
+    // a lava face is plugged through a solid neighbor, and a plug that
+    // cannot land refuses the cut.
+    let seep = false;
+    for (const [ox2, oy2, oz2] of BORE_FACES) {
+      const fb = blockAt(bot, cx + ox2, cy + oy2, cz + oz2);
+      if (!/^(lava|flowing_lava)$/.test(fb?.name || "")) continue;
+      const item = coverItem(bot);
+      if (!item || !(await placeIntoCell(bot, item, cx + ox2, cy + oy2, cz + oz2))) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) break;
+    const gap = isAir(cf) && isAir(ch); // open corridor cell — floored, not dug
+    if (diggable(cf) && !(await digSolid(bot, mcData, cx, cy, cz, deadline))) break;
+    if (Date.now() < deadline - 1500 && diggable(blockAt(bot, cx, cy + 1, cz))) {
+      await digSolid(bot, mcData, cx, cy + 1, cz, deadline);
+    }
+    if (cellHazard(bot, cx, cy, cz) || lavaGoal(bot, cx, cy, cz)) break;
+    // floor-lock: the dug cell is stepped into only on a verified
+    // standable floor — the run-27 mechanism was exactly the read skipped
+    // here. Refusal keeps sneak held and never crosses the cell.
+    if (!standableFloor(blockAt(bot, cx, cy - 1, cz))) break;
+    const stepped = await safeGoto(bot, mcData, cx, cy, cz, 1, deadline).catch(() => false);
+    const np = bot.entity?.position;
+    if (!(stepped && np && Math.floor(np.x) === cx && Math.floor(np.y) === cy && Math.floor(np.z) === cz)) break;
+    moved = true;
+    if (!gap) inside += 1;
+  }
+  return moved;
+}
+
 // Sneak-guarded pole toward the band (or, called with a roof capY, up to
 // the highway level): dig the two shaft cells overhead, jump, place the
 // tread under our feet while airborne. Stops on undiggable mass — that IS
@@ -1496,6 +1672,16 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       // The block under our feet is the place ref — no face, no tread.
       const floor = blockAt(bot, x, y - 1, z);
       if (!floor || isAir(floor) || floor.boundingBox !== "block" || hotKind(floor)) break;
+      // iter25 (runs 26/27): a jump off an exposed lip stacks the run on
+      // one tread — burrow 2-3 cells into the nearest rock face and rise
+      // inside the sealed shaft instead. No diggable face in ~6m means no
+      // ledge jump at all. Checked every iteration: a shaft that breaks
+      // out of a thin crust mid-rise is a fresh lip.
+      if (hasExposedCliff(bot)) {
+        const inRock = await cliffWallBurrow(bot, mcData, deadline).catch(() => false);
+        if (!inRock) break;
+        continue; // re-read the position inside the wall
+      }
       for (const dy of [1, 2]) {
         const b = blockAt(bot, x, y + dy, z);
         if (!b || hotKind(b)) return rose;
@@ -1517,6 +1703,43 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       }
       const item = coverItem(bot);
       if (!item) break;
+      // iter25 center-lock: the tread-jump fires only from the cell's
+      // middle — |frac-0.5|<0.22 on x/z with every move key dead for the
+      // tick — so the pole stacks straight and the boots never graze the
+      // lip. A park that will not seat ends the climb, not the run.
+      const ccx = x + 0.5;
+      const ccz = z + 0.5;
+      let parked = Math.abs(p.x - ccx) < 0.22 && Math.abs(p.z - ccz) < 0.22;
+      for (let t = 0; !parked && t < 8 && Date.now() < deadline - 1500; t++) {
+        try {
+          if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(ccx, (bot.entity?.position?.y ?? y) + 1.4, ccz), true);
+        } catch {
+          /* facing is best-effort */
+        }
+        try {
+          bot.setControlState("forward", true);
+        } catch {
+          /* controls gone */
+        }
+        await sleep(60);
+        const q = bot.entity?.position;
+        parked = !!q && Math.floor(q.x) === x && Math.floor(q.z) === z && Math.abs(q.x - ccx) < 0.22 && Math.abs(q.z - ccz) < 0.22;
+      }
+      try {
+        bot.setControlState("forward", false);
+      } catch {
+        /* controls gone */
+      }
+      if (!parked) break;
+      // All four move keys stay dead for the jump tick — a held key is a
+      // lateral slide the one-wide tread cannot afford.
+      for (const k of ["forward", "back", "left", "right"]) {
+        try {
+          bot.setControlState(k, false);
+        } catch {
+          /* already clear */
+        }
+      }
       try {
         bot.setControlState("jump", true);
       } catch {
@@ -1526,6 +1749,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       // the feet must clear the target cell before the server takes it.
       const jt0 = Date.now();
       while (Date.now() - jt0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+        // iter25: the under-feet ref rolling back mid-jump is a ghost
+        // floor — stop waiting on it and fall to the retreat below.
+        if (!standableFloor(blockAt(bot, x, y - 1, z))) break;
         await sleep(40);
       }
       try {
@@ -1542,10 +1768,38 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16) {
       }
       await sleep(220);
       const np = bot.entity?.position;
-      if (!np || np.y < y + 0.6) break; // only a verified level counts
+      if (!np || np.y < y + 0.6) {
+        halt(bot); // fell — freeze now, drift off a phantom tread is the fall
+        break; // only a verified level counts
+      }
       // Ghost-floor guard: a refused under-feet place can predict locally,
       // pass the position check, then roll back with the bot on top of it.
-      if (!standableFloor(blockAt(bot, x, y, z))) break;
+      // iter25: ghostFloorBack-style instant retreat — every key dead,
+      // sneak held, and one step onto a verified standable neighbor cell
+      // when one stands in arm's reach.
+      if (!standableFloor(blockAt(bot, x, y, z))) {
+        halt(bot);
+        try {
+          bot.setControlState("sneak", true);
+        } catch {
+          /* controls gone */
+        }
+        const qx = Math.floor(np.x);
+        const qy = Math.floor(np.y);
+        const qz = Math.floor(np.z);
+        for (const [rdx, rdz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const rx = qx + rdx;
+          const rz = qz + rdz;
+          if (cellHazard(bot, rx, qy, rz)) continue;
+          if (!standableFloor(blockAt(bot, rx, qy - 1, rz))) continue;
+          const rf = blockAt(bot, rx, qy, rz);
+          const rh = blockAt(bot, rx, qy + 1, rz);
+          if ((rf && !isAir(rf) && rf.boundingBox === "block") || (rh && !isAir(rh) && rh.boundingBox === "block")) continue;
+          await sneakStep(bot, rx, qy, rz, deadline).catch(() => false);
+          break;
+        }
+        break;
+      }
       rose += 1;
     }
   } finally {
@@ -2840,6 +3094,37 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
           mcData
         ).catch(() => ({ ok: false }));
         if (placed?.ok === false || !standableFloor(blockAt(bot, x, oy - 1, z))) break;
+      }
+      // iter25 floor-lock (runs 26/27 — the same rule W-A holds in the
+      // roof legs): a freshly dug cell is NEVER stepped into while the
+      // floor under it reads unverified air — sneak not held is exactly
+      // how momentum carried the run over the ledge. One tread through a
+      // side face is the only spend the cell gets; a floor that still
+      // will not stand ends the bore under held sneak and hands the leg
+      // to the void exit, not to safeGoto's quiet refuse.
+      if (!standableFloor(blockAt(bot, x, oy - 1, z)) && !hotKind(blockAt(bot, x, oy - 1, z))) {
+        const item = mat();
+        let laid = false;
+        if (item && Date.now() < deadline - 1500) {
+          laid = await placeIntoCell(bot, item, x, oy - 1, z).catch(() => false);
+        }
+        if (!laid || !standableFloor(blockAt(bot, x, oy - 1, z))) {
+          try {
+            bot.setControlState("sneak", true);
+          } catch {
+            /* controls gone */
+          }
+          for (const k of ["forward", "back", "left", "right"]) {
+            try {
+              bot.setControlState(k, false);
+            } catch {
+              /* already clear */
+            }
+          }
+          voided = true;
+          blocked = true;
+          break;
+        }
       }
       // run 0524: range=1 was satisfied while standing NEXT to the cell —
       // 126 steps of "fortress tunnel" at one spot, each pass "advanced".
@@ -4354,6 +4639,9 @@ export {
   riseSidestep,
   stairUp,
   poleUp,
+  hasExposedCliff,
+  nearestWallFace,
+  cliffWallBurrow,
   BLAST_FIRM,
   BORE_FACES,
   BAND_LO,

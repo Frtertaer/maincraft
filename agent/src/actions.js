@@ -2733,15 +2733,25 @@ function bestHarvestPick(bot, blocks) {
 
 // At half a heart a 4-block drop is fatal, and parkour onto a tree is how
 // the wood gather died at y=73. Full health keeps the normal drop and jump.
+// This runs on EVERY executeAction — so it must also keep the nether caps
+// setupMovements installs, or the first action after spawn re-arms parkour,
+// 1x1 towers and a 4-block drop on a lava-rim walker.
 function tuneFragile(bot) {
   const m = bot.pathfinder?.movements;
   if (!m) return;
   const fragile = (bot.health ?? 20) <= 6;
-  m.maxDropDown = fragile ? 1 : 4;
-  m.allowParkour = !fragile;
-  m.allow1by1towers = !fragile;
+  const inNether = /nether/i.test(String(bot.game?.dimension || ""));
+  m.maxDropDown = fragile ? 1 : inNether ? 2 : 4;
+  m.allowParkour = !fragile && !inNether;
+  m.allow1by1towers = !fragile && !inNether;
+  if (inNether) {
+    m.allowFreeMotion = false;
+    m.allowSprinting = false;
+    m.lavaCost = 10000;
+  }
   // A lake step must lose to any land detour inside the search radius.
-  m.liquidCost = 1000;
+  // Nether prices lava the same way — 1000 re-opens the lava-sea shortcut.
+  m.liquidCost = inNether ? 10000 : 1000;
 }
 
 const WET_BLOCK = /water|kelp|seagrass|bubble_column/;
@@ -3007,6 +3017,40 @@ function edgeGuardSneak(bot) {
   }
 }
 
+// Nether corner-cut veto: a diagonal step sweeps the two adjacent corner
+// cells — (dir.x,0) and (0,dir.z) — at the move's foot level. When either
+// corner column is open for more than maxDropDown(=2) cells below that
+// level, the walker's hitbox can slip over the lip mid-diagonal — a fall
+// the cardinal drop-checks never see (getMoveDiagonal never consults
+// maxDropDown). Refuse the diagonal before its A* cost runs; the cardinal
+// steps into the same columns still belong to the drop/forward moves.
+// Installed per-instance (getNeighbors calls this.getMoveDiagonal) and
+// only ever attached to the nether-tuned movements.
+function netherCornerVeto(movements) {
+  if (movements._cornerVeto) return;
+  const orig = movements.getMoveDiagonal.bind(movements);
+  movements._cornerVeto = true;
+  movements.getMoveDiagonal = function (node, dir, neighbors) {
+    try {
+      // mirror getMoveDiagonal's own foot level: 1 when the landing cell
+      // is a solid step-up, else 0
+      const stepY = movements.getBlock(node, dir.x, 0, dir.z).physical ? 1 : 0;
+      for (const [cx, cz] of [[dir.x, 0], [0, dir.z]]) {
+        let open = 0;
+        for (let dy = stepY - 1; dy >= stepY - 3; dy--) {
+          const b = movements.getBlock(node, cx, dy, cz);
+          if (b?.physical) break; // floor inside 2 — corner is ride-over
+          open += 1; // air/liquid/unloaded all count as void below
+        }
+        if (open > 2) return; // >maxDropDown void under a corner — no cut
+      }
+    } catch {
+      /* a probing failure must not hang the A* — fall through to orig */
+    }
+    return orig(node, dir, neighbors);
+  };
+}
+
 function setupMovements(bot, mcData) {
   const movements = new Movements(bot, mcData);
   movements.canDig = true;
@@ -3027,10 +3071,14 @@ function setupMovements(bot, mcData) {
   movements.liquidCost = inNether ? 10000 : 1000;
   if (inNether) movements.lavaCost = 10000;
   if (inNether && "maxDropDown" in movements) movements.maxDropDown = 2;
-  // nether rims kill on a 2-block hop — no parkour jumps, no sprint strides
+  // nether rims kill on a 2-block hop — no parkour jumps, no sprint strides,
+  // no pillar towers off a ledge, no free-motion straight lines to entities
   if (inNether) {
     movements.allowParkour = false;
     movements.allowSprinting = false;
+    movements.allow1by1towers = false;
+    movements.allowFreeMotion = false;
+    netherCornerVeto(movements);
   }
   // the constructor's avoid list knows "fire" but not its blue twin — a
   // soul-valley detour through a soul_fire patch ignites the walker
@@ -3079,6 +3127,9 @@ function setupMovements(bot, mcData) {
     if (inNether) {
       cbMove.allowParkour = false;
       cbMove.allowSprinting = false;
+      cbMove.allow1by1towers = false;
+      cbMove.allowFreeMotion = false;
+      netherCornerVeto(cbMove);
     }
     for (const n of ["netherrack", "blackstone", "basalt"]) {
       if (bot.registry.itemsByName[n]) cbMove.scafoldingBlocks.push(bot.registry.itemsByName[n].id);
@@ -3094,6 +3145,8 @@ function setupMovements(bot, mcData) {
     if ("maxDropDown" in cbMove) cbMove.maxDropDown = 2;
     cbMove.allowParkour = false;
     cbMove.allowSprinting = false;
+    cbMove.allow1by1towers = false;
+    cbMove.allowFreeMotion = false;
     if (bot.registry.itemsByName.cobbled_deepslate && Array.isArray(cbMove.scafoldingBlocks)) {
       const id = bot.registry.itemsByName.cobbled_deepslate.id;
       const at = cbMove.scafoldingBlocks.indexOf(id);
@@ -3102,14 +3155,16 @@ function setupMovements(bot, mcData) {
     }
   }
   tuneFragile(bot);
-  // tuneFragile restores overworld liquidCost=1000 and maxDropDown=4.
-  // Re-apply the nether cap after it, or a lava lake is a legal shortcut.
+  // tuneFragile is now nether-aware and keeps the caps itself — re-apply
+  // anyway so an older call-site ordering can't leave a lava shortcut open.
   if (inNether) {
     movements.lavaCost = 10000;
     movements.liquidCost = 10000;
     if ("maxDropDown" in movements) movements.maxDropDown = 2;
     movements.allowParkour = false;
     movements.allowSprinting = false;
+    movements.allow1by1towers = false;
+    movements.allowFreeMotion = false;
   }
   // mineflayer-tool bug: equipForBlock recurses forever when the bot owns no
   // item that can harvest the target and getFromChest is set — retrieveTools

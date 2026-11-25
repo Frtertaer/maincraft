@@ -8159,10 +8159,12 @@ const mkCtx = (world, over = {}) => ({
         const memFlag = Object.keys(stCav).some((k) => /flank|cavern|bypass|lift/i.test(k) && stCav[k]);
         sigCav =
           cavY > 114 ||
-          (!/^err /.test(cavMsg) && /cavern|lift|dive|rise|flank|bypass|bore/i.test(cavMsg)) ||
+          // iter25: the exposed-lip pole ban can refuse the cap lift —
+          // the bridge+ tunnel deck-walk it leaves IS the bypass claim.
+          (!/^err /.test(cavMsg) && /cavern|lift|dive|rise|flank|bypass|bore|tunnel|void|stop/i.test(cavMsg)) ||
           Object.keys(stCav._beamDead || {}).length > 0 ||
           memFlag ||
-          logsCav.some((l) => /cavern|lift|dive|flank|bypass|dead/i.test(l));
+          logsCav.some((l) => /cavern|lift|dive|flank|bypass|dead|void|tunnel/i.test(l));
       }
       // The stall the spec kills is a stationary bridge churn — 3 straight
       // "roof bridge" legs that moved <1m. A lift, a bore, a flank or a
@@ -8842,6 +8844,312 @@ const mkCtx = (world, over = {}) => ({
         !hasMulti || (dropMl >= 6 && /roof shaft y=/.test(rMl?.message || "")),
         `feat=${hasMulti} drop=${dropMl} msg=${rMl?.message} lock=${JSON.stringify(stMl._descentLock)}`
       );
+    }
+
+    // ── iter25 (runs 26/27): the four sibling contracts. Each check
+    // soft-gates on the landed source so a tree without the change still
+    // passes; when the code exists the fixture must behave. ──
+    {
+      const fortSrc25 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const roofSrc25 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      // Position-write tracker: a "void step" is a horizontal stand-write
+      // (sneak/walk — never a goal-teleport, whose literal landing cell is
+      // a mock artifact, and never a jump, whose under-feet air is just
+      // airtime) onto a non-standable floor. Step goals are leg-level
+      // tight-range GoalNears whose call stack runs through safeGoto —
+      // the only "stand in this cell" primitive; dig approaches and
+      // drop-vacuum paths frame `goto` directly and are filtered out.
+      // badSteps counts step goals onto floors that read non-standable
+      // at call time — the exact run-27 regression.
+      const trailOf = (b, legY) => {
+        let cur = b.entity.position;
+        const t = [];
+        const goals = [];
+        let voids = 0;
+        const nameAt = (x, y, z) => b.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)))?.name || "";
+        const airN = (n) => /^(air|cave_air|void_air)$/.test(n);
+        const hotN = (n) => /^(lava|flowing_lava|water|flowing_water|fire|soul_fire)$/.test(n);
+        const floorStand = (x, y, z) => {
+          const n = nameAt(x, y - 1, z);
+          return !airN(n) && !hotN(n) && n !== "";
+        };
+        Object.defineProperty(b.entity, "position", {
+          configurable: true,
+          get: () => cur,
+          set: (v) => {
+            const prevY = Math.floor(cur.y);
+            const viaGoal = b.__viaGoal === true;
+            b.__viaGoal = false;
+            cur = v;
+            const stand = floorStand(v.x, v.y, v.z);
+            t.push({ x: v.x, y: v.y, z: v.z, stand, goal: viaGoal });
+            if (!stand && !viaGoal && Math.floor(v.y) === prevY) voids += 1;
+          },
+        });
+        const rsg = b.pathfinder.setGoal.bind(b);
+        b.pathfinder.setGoal = (g) => {
+          if (g) {
+            b.__viaGoal = true;
+            if (Number.isFinite(g.rangeSq) && g.rangeSq <= 4 && Math.floor(g.y) === legY) {
+              goals.push({
+                x: g.x,
+                y: g.y,
+                z: g.z,
+                step: /safeGoto/.test(new Error().stack || ""),
+                stand: floorStand(g.x, g.y, g.z),
+              });
+            }
+          }
+          return rsg(g);
+        };
+        const badSteps = () => goals.filter((g) => g.step && !g.stand).length;
+        const steppedOn = (x, z) => goals.some((g) => g.step && g.x === x && g.z === z);
+        return { t, goals, voids: () => voids, badGoals: badSteps, steppedOn };
+      };
+      const standCell = (b, x, y, z) => {
+        const fl = b.blockAt(new Vec3(x, y, z));
+        return !!(fl && fl.boundingBox === "block" && !/^(air|cave_air|void_air|water|flowing_water|lava|flowing_lava|fire|soul_fire)$/.test(fl.name || ""));
+      };
+
+      // (27) W-A floor-lock / crust-break: the roof bore digs a 1x2 whose
+      // floor cell is a 1-block-thick crust over a pocket — stocked, one
+      // verified tread earns the step; itemless, the dug cell is never
+      // crossed and the refusal claims the cavern hand-off under sneak.
+      {
+        const hasLock25 = /floor[-_ ]?lock|roofFloorLock|thin[-_ ]?wall|crust|re-?reads? standable/i.test(roofSrc25 + fortSrc25);
+        const mkCrust = (withStock) => {
+          const w = {};
+          w[NKey(3, 115, 0)] = "air";
+          w[NKey(3, 114, 0)] = "air"; // shallow notch — cellHazard reads null, not void
+          return mkRoof(w, {
+            pos: new Vec3(0.5, 116, 0.5),
+            items: withStock
+              ? [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 64 }, { name: "netherrack", count: 64 }]
+              : [{ name: "diamond_pickaxe", count: 1 }],
+            // stone is diggable + standable but outside the refill's
+            // PREFERRED family — the itemless drive stays itemless.
+            fallback: (p) => (p.y <= 120 ? (withStock ? "netherrack" : "stone") : "air"),
+          });
+        };
+        const bA = mkCrust(true);
+        const trA = trailOf(bA, 116);
+        const stA = { _roofMode: true };
+        const logsA = [];
+        let rA = null;
+        if (hasLock25) {
+          rA = await roofHighwayStep(bA, null, stA, (m) => logsA.push(m), Date.now() + 40000).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const pA = bA.entity.position;
+        const msgA = `${rA?.message || ""} ${logsA.join(" ")}`;
+        const okA =
+          !hasLock25 ||
+          (trA.voids() === 0 &&
+            trA.badGoals() === 0 &&
+            bA._hist.includes("sneak=true") &&
+            standCell(bA, 3, 115, 0) && // the tread that earned the step
+            pA.x >= 3.5 &&
+            standCell(bA, Math.floor(pA.x), Math.floor(pA.y) - 1, Math.floor(pA.z)) &&
+            /tunnel|bore|bridge|cavern|flank|rise|drop/i.test(msgA));
+        const bB = mkCrust(false);
+        const trB = trailOf(bB, 116);
+        const stB = { _roofMode: true };
+        const logsB = [];
+        if (hasLock25) {
+          for (let i = 0; i < 8; i++) {
+            await roofHighwayStep(bB, null, stB, (m) => logsB.push(m), Date.now() + 40000).catch((e) => logsB.push(`err ${e?.message || e}`));
+            if (stB._cavFlank || stB._beamDead || logsB.some((l) => /flank|cavern|void|stop|drop-arrest/i.test(l))) break;
+          }
+        }
+        const pB = bB.entity.position;
+        const msgB = logsB.join(" ");
+        const okB =
+          !hasLock25 ||
+          (trB.voids() === 0 &&
+            trB.badGoals() === 0 &&
+            bB._hist.includes("sneak=true") &&
+            !trB.steppedOn(3, 0) &&
+            !trB.t.some((s) => !s.goal && Math.floor(s.x) === 3 && Math.floor(s.y) === 116) &&
+            Math.floor(pB.x) < 3 &&
+            (/flank|cavern|void|crust|stop|drop|arrest|wall|deck|floor|starved/i.test(msgB) || stB._beamDead || stB._cavFlank || stB._refillStarved));
+        check(
+          "iter25: roof tunnel thin-crust — floor re-read standable before the step; refusal halts under sneak into the cavern path",
+          okA && okB,
+          `feat=${hasLock25} A:{pos=${JSON.stringify(pA)} voids=${trA.voids()} badG=${trA.badGoals()} tread=${standCell(bA, 3, 115, 0)} msg=${(rA?.message || "").slice(0, 42)}} B:{pos=${JSON.stringify(pB)} voids=${trB.voids()} badG=${trB.badGoals()} dead=${JSON.stringify(stB._beamDead || {})} flank=${JSON.stringify(stB._cavFlank || null)} logs=${logsB.slice(-3).join("|").slice(0, 110)}}`
+        );
+      }
+
+      // (28) W-B exposed-ledge rise: a standable cell with a cardinal
+      // neighbor open >3 deep under the boots is a lip — the pole must
+      // never jump there. Both drives share one world shape: apron at
+      // feet-1 for x in [-3,0], a diggable rock mass filling x<=-4, air
+      // everywhere else. The burrow walks the apron into the wall and
+      // the rise happens inside the sealed shaft, never on the edge.
+      {
+        const hasCliff25 = /hasExposedCliff|cliffWallBurrow|ledge[-_ ]?refus|exposedCliff/i.test(fortSrc25);
+        const mkLedge = (y) => {
+          const w = {};
+          for (let x = -3; x <= 0; x++) for (let z = -1; z <= 1; z++) w[NKey(x, y - 1, z)] = "netherrack";
+          const b = mkRoof(w, {
+            pos: new Vec3(0.5, y, 0.5),
+            items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+            fallback: (p) => (p.x <= -4 && p.y >= y - 2 && p.y <= y + 14 ? "netherrack" : "air"),
+          });
+          patchWalk(b);
+          const digs = [];
+          const rd = b.dig.bind(b);
+          b.dig = async (blk) => {
+            digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+            return rd(blk);
+          };
+          const jumps = [];
+          const rs = b.setControlState.bind(b);
+          b.setControlState = (k, v) => {
+            if (k === "jump" && v === true) {
+              const p = b.entity.position;
+              jumps.push({ x: p.x, y: p.y, z: p.z });
+            }
+            return rs(k, v);
+          };
+          return { b, digs, jumps };
+        };
+        const edge = (v, cy) => Math.abs(v.x - 0.5) < 1.2 && Math.abs(v.z - 0.5) < 1.2;
+        // Drive A: the roof rise — poleUp below ROOF_LO hits the same
+        // exposed-lip valve the band rise owns.
+        const la = mkLedge(105);
+        const stLa = { _roofMode: true };
+        const logsLa = [];
+        let rLa = null;
+        if (hasCliff25) {
+          rLa = await roofHighwayStep(la.b, null, stLa, (m) => logsLa.push(m), Date.now() + 40000).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const pa = la.b.entity.position;
+        const burrowA =
+          pa.x < -3.5 ||
+          la.digs.some((d) => d.x <= -4) ||
+          /burrow|wall|shaft|cliff|ledge|rock/i.test(`${rLa?.message || ""} ${logsLa.join(" ")}`) ||
+          Object.keys(stLa).some((k) => /cliff|burrow|wall/i.test(k));
+        const okLA =
+          !hasCliff25 ||
+          (la.b._hist.includes("sneak=true") &&
+            la.jumps.every((j) => !edge(j)) &&
+            !(edge(pa) && pa.y > 105.5) &&
+            burrowA);
+        // Drive B: the band rise — horizonClimb's pinned-pole branch
+        // takes the burrow before any ledge tread exists.
+        const lb = mkLedge(60);
+        const stLb = { _fortressBeam: { axis: "x", sign: 1, cross: 0 } };
+        const logsLb = [];
+        let rLb = null;
+        if (hasCliff25) {
+          rLb = await netherHorizonStep(lb.b, null, stLb, (m) => logsLb.push(m)).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const pb = lb.b.entity.position;
+        const burrowB =
+          pb.x < -3.5 ||
+          lb.digs.some((d) => d.x <= -4) ||
+          /burrow|wall|shaft|cliff|ledge|rock/i.test(`${rLb?.message || ""} ${logsLb.join(" ")}`) ||
+          Object.keys(stLb).some((k) => /cliff|burrow|wall/i.test(k));
+        const okLB =
+          !hasCliff25 ||
+          (lb.b._hist.includes("sneak=true") &&
+            lb.jumps.every((j) => !edge(j)) &&
+            !(edge(pb) && pb.y > 60.5) &&
+            burrowB);
+        check(
+          "iter25: exposed-ledge rise refuses the open-edge jump — burrows into the wall, rises inside rock",
+          okLA && okLB,
+          `feat=${hasCliff25} roof:{pos=${JSON.stringify(pa)} jumps=${la.jumps.length} digsAt=${la.digs.filter((d) => d.x <= -4).length} msg=${(rLa?.message || "").slice(0, 44)}} band:{pos=${JSON.stringify(pb)} jumps=${lb.jumps.length} digsAt=${lb.digs.filter((d) => d.x <= -4).length} msg=${(rLb?.message || "").slice(0, 44)}}`
+        );
+      }
+
+      // (29) W-A drop-arrest: a climb that ends >=1.5 below where it
+      // started is a ledge slip, never a legal move — halt everything,
+      // pin sneak, and name the step. Here the pole's first tread place
+      // punches the thin ledge out from under the boots and mock-gravity
+      // settles the bot ~4 levels into the pocket.
+      {
+        const hasArrest25 = /drop[-_ ]?arrest|arrest\(|_drop\b/i.test(roofSrc25);
+        const wC = {};
+        for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) wC[NKey(x, 109, z)] = "netherrack"; // 3x3 ledge — pole stays unexposed
+        wC[NKey(0, 105, 0)] = "netherrack"; // landing shelf 4 levels down
+        const bC = mkRoof(wC, {
+          pos: new Vec3(0.5, 110, 0.5),
+          items: [{ name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(bC);
+        patchFall(bC);
+        const stC = { _roofMode: true };
+        const logsC = [];
+        let rC = null;
+        if (hasArrest25) {
+          // The place the tread-jump rides on is also the crust break:
+          // clear the ledge under the boots and let the settle drop run.
+          bC.placeBlock = async () => {
+            bC._hist.push("place");
+            bC._world.set(NKey(0, 109, 0), "air");
+            bC._settle?.();
+          };
+          rC = await roofHighwayStep(bC, null, stC, (m) => logsC.push(m), Date.now() + 40000).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const pC = bC.entity.position;
+        const dropC = 110 - pC.y;
+        const okC =
+          !hasArrest25 ||
+          (/drop[-_ ]?arrest/i.test(rC?.message || "") &&
+            dropC >= 1.5 &&
+            bC._controls.sneak === true &&
+            ["forward", "back", "left", "right", "sprint", "jump"].every((k) => bC._controls[k] !== true) &&
+            standCell(bC, Math.floor(pC.x), Math.floor(pC.y) - 1, Math.floor(pC.z)));
+        check(
+          "iter25: roof rise lands >=1.5 below the leg start — drop-arrest halts all motion under sneak",
+          okC,
+          `feat=${hasArrest25} drop=${dropC.toFixed(2)} pos=${JSON.stringify(pC)} sneak=${bC._controls.sneak} msg=${rC?.message || ""} logs=${logsC.slice(-2).join("|").slice(0, 90)}`
+        );
+      }
+
+      // (30) W-B quadrantSweep: the leg meter reads primary-axis
+      // progress from the leg START, not the churn-reset odometer. The
+      // beam committed 230m ago at (-730,-500); a cavern detour slid the
+      // run +10m off the line and left _sweepDist at 90 — the 90° turn
+      // toward z=0 must still fire.
+      {
+        const sweepFn25 = fnSlice(fortSrc25, "sweepBeamTurn");
+        const hasPrim25 = /_sweepFrom|_axisProg|_legFrom|_axisFrom|legFrom|primary[-_ ]?axis|_legAnchor/i.test(sweepFn25);
+        const bSw = mkRoof(
+          {},
+          {
+            pos: new Vec3(-499.5, 66, -489.5),
+            items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+            fallback: (p) => (p.y <= 100 ? "netherrack" : "air"),
+          }
+        );
+        patchWalk(bSw);
+        const stSw = {
+          _fortressBeam: { axis: "x", sign: 1, cross: -500 },
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _sweepFrom: { axis: "x", sign: 1, x: -730, z: -500 },
+          _sweepDist: 90, // detour-depressed odometer — the turn still owes 230m of +x
+          _sweepPrev: { x: -501, z: -492 },
+          _sweepLegIdx: 0,
+          _sweepLeg: 0,
+          _beamLeg: 0,
+          _sweepCross: new Set(),
+        };
+        const logsSw = [];
+        let rSw = null;
+        if (hasPrim25) {
+          rSw = await netherHorizonStep(bSw, null, stSw, (m) => logsSw.push(m)).catch((e) => ({ err: e?.message || String(e) }));
+        }
+        const bm = stSw._fortressBeam || {};
+        const okSw = !hasPrim25 || (bm.axis === "z" && (bm.sign === 1 || bm.sign === -1));
+        check(
+          "iter25: quadrantSweep turns 90° on >=220m primary-axis progress despite a detour-depressed odometer",
+          okSw,
+          `feat=${hasPrim25} beam=${JSON.stringify(stSw._fortressBeam)} from=${JSON.stringify(stSw._sweepFrom)} dist=${stSw._sweepDist} pos=${JSON.stringify(bSw.entity.position)} msg=${rSw?.message || ""} logs=${logsSw.slice(-2).join("|").slice(0, 80)}`
+        );
+      }
     }
   }
 }

@@ -122,6 +122,67 @@ const columnSolid = (b) =>
     !COLUMN_BAN.test(b.name || "")
   );
 
+// iter25: the halt every refusal shares — goal cleared, every motion
+// control zeroed, sneak pinned. A leg that stops stepping never rides
+// its momentum over the lip it just refused (run 27: the tunnel stepped
+// into a dug cell whose floor was air and the ledge did the rest).
+function roofHalt(bot) {
+  try {
+    bot.pathfinder?.setGoal?.(null);
+  } catch {
+    /* no pathfinder */
+  }
+  for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+    try {
+      bot.setControlState?.(k, false);
+    } catch {
+      /* already clear */
+    }
+  }
+  try {
+    bot.setControlState?.("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+}
+
+// iter25 floor-lock: the pick just opened feet (nx,y,nz) and head
+// (nx,y+1,nz) — the step in is refused until the floor cell (nx,y-1,nz)
+// re-reads standableFloor AND not hot. On refusal: halt on the spot,
+// then lay ONE tread into the floor cell off the current floor's side
+// face (placeIntoCell already awaits the server solid confirm) and
+// re-read — only a confirmed standable readback earns the step. A hot
+// floor is never treaded; the caller's refusal path (next direction,
+// deck bridge, cavern rise/flank) owns the handoff.
+async function roofFloorLock(bot, nx, y, nz) {
+  const f0 = blockAt(bot, nx, y - 1, nz);
+  if (standableFloor(f0) && !hotKind(f0)) return true;
+  roofHalt(bot);
+  if (f0 && hotKind(f0)) return false; // lava under the mouth — no tread
+  const item = massItem(bot);
+  if (!item || !(await placeIntoCell(bot, item, nx, y - 1, nz))) return false;
+  const f1 = blockAt(bot, nx, y - 1, nz);
+  return !!(standableFloor(f1) && !hotKind(f1));
+}
+
+// iter25 thin-wall preempt: when the cell one past the dig target — or
+// the floor under it — already reads air, the crust the pick is opening
+// is one cell thin over the cavern. Sneak stays pinned through the whole
+// step so a rollback or overshoot stops AT the edge, not past it.
+function roofThinWallHold(bot, nx, y, nz, dx, dz) {
+  const back = blockAt(bot, nx + dx, y, nz + dz);
+  const backFloor = blockAt(bot, nx + dx, y - 1, nz + dz);
+  if (isAir(back) || isAir(backFloor)) {
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    return true;
+  }
+  return false;
+}
+
 // Cardinal at a target the way siteBeam picks: the axis with the larger
 // remaining gap gets the leg, so the run closes on the site one long axis
 // at a time instead of diagonaling into pocket walls.
@@ -167,15 +228,30 @@ async function roofMover(bot, mcData, state, log, deadline) {
   const p = bot.entity?.position;
   if (!p || Date.now() > deadline - 1800) return { moved: 0, via: "tunnel" };
   const before = { x: p.x, y: p.y, z: p.z };
+  // iter25 drop-arrest: every mover here works at ONE level — a >=1.5
+  // y-fall measured between leg start and any await's return is a ledge
+  // slip, never a legal move (run 27: rise on an open ledge, 105→84).
+  // Halt every control on the spot, pin sneak, and flag the leg so the
+  // caller's travelDone names it and the safe path owns the next call.
+  const dropped = () => {
+    const np = bot.entity?.position;
+    return !!(np && np.y <= before.y - 1.5);
+  };
+  const arrest = (via) => {
+    roofHalt(bot);
+    return { moved: 0, via, drop: true };
+  };
   if (legNeedsBridge(bot, state)) {
     // iter22: a void mouth under a live rock stratum ducks under the cap —
     // the tunnel rises into the mass over the cavern and the bore chews
     // that layer, instead of churning a deck across open air.
     const rose = await roofCavernRise(bot, mcData, state, deadline).catch(() => 0);
+    if (dropped()) return arrest("rise");
     if (rose > 0) {
       const np0 = bot.entity?.position;
       if (np0 && !legNeedsBridge(bot, state)) {
         await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
+        if (dropped()) return arrest("tunnel");
         await ghostFloorBack(bot, mcData, state, deadline);
         const np = bot.entity?.position;
         return { moved: np ? dist3(np, before) : 0, via: "tunnel" };
@@ -187,6 +263,7 @@ async function roofMover(bot, mcData, state, log, deadline) {
       return { moved: np ? dist3(np, before) : 0, via: "rise" };
     }
     const mv = await sneakBridge(bot, mcData, state, deadline, { roof: true }).catch(() => 0);
+    if (dropped()) return arrest("bridge");
     // iter22: never advance on phantom floor — a deck cell rolled back to
     // "still air" under the boots halts the leg and steps one cell back.
     await ghostFloorBack(bot, mcData, state, deadline);
@@ -195,6 +272,7 @@ async function roofMover(bot, mcData, state, log, deadline) {
     return { moved: d >= 0.5 ? d : typeof mv === "number" && mv > 0 ? mv : 0, via: "bridge" };
   }
   await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
+  if (dropped()) return arrest("tunnel");
   let np = bot.entity?.position;
   let moved = np ? dist3(np, before) : 0;
   // iter22: inside unbroken mass a nearly-full first pass earns a second
@@ -206,6 +284,7 @@ async function roofMover(bot, mcData, state, log, deadline) {
   if (moved >= 16 && np && boreAhead(bot, state)) {
     const segDeadline = Math.max(deadline, Date.now() + 8000);
     await fortressTunnel(bot, mcData, state, log, segDeadline, { roof: true }).catch(() => null);
+    if (dropped()) return arrest("tunnel");
     np = bot.entity?.position;
     moved = np ? dist3(np, before) : moved;
     await new Promise((r) => setImmediate(r));
@@ -282,6 +361,14 @@ async function roofLateralBore(bot, mcData, state, deadline) {
     if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, y + 1, nz))) {
       await digSolid(bot, mcData, nx, y + 1, nz, deadline);
     }
+    // iter25 floor-lock: the dug cell is never entered until its floor
+    // re-reads standable and not hot — a crust that opened onto air halts
+    // here, gets one confirmed tread, or the direction is refused and the
+    // next cardinal gets its turn instead of the void.
+    if (!(await roofFloorLock(bot, nx, y, nz))) continue;
+    // iter25 thin-wall: air at/under the cell past the dig means the crust
+    // is one cell thick — sneak stays pinned through the whole step.
+    roofThinWallHold(bot, nx, y, nz, dx, dz);
     // run 065824: roof-height moves hold sneak so a path overshoot stops at
     // the edge instead of stepping off it.
     try {
@@ -469,6 +556,12 @@ async function roofCavernFlank(bot, mcData, mem, log, deadline) {
     if (undig(ft) || undig(hd)) break;
     if (diggable(ft) && !(await digSolid(bot, mcData, bx, by, bz, deadline))) break;
     if (Date.now() < deadline - 1500 && diggable(hd)) await digSolid(bot, mcData, bx, by + 1, bz, deadline);
+    // iter25 floor-lock: the retreat steps only into dug cells whose
+    // floor re-reads standable and not hot — refusal halts, treads, or
+    // ends the backtrack and the flank pick below owns the bypass.
+    if (!(await roofFloorLock(bot, bx, by, bz))) break;
+    // iter25 thin-wall: air at/under the next retreat cell pins sneak.
+    roofThinWallHold(bot, bx, by, bz, -fx, -fz);
     try {
       bot.setControlState("sneak", true); // roof rule: every move is over void
     } catch {
@@ -693,6 +786,13 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
     }
     const p1 = bot.entity?.position;
+    // iter25 drop-arrest: a rise never ends lower than it started — a
+    // >=1.5 fall is a ledge slip off the climb; halt everything and hand
+    // the next call to the safe path instead of boring out of the lip.
+    if (p1 && p1.y <= pos.y - 1.5) {
+      roofHalt(bot);
+      return finish(travelDone(log, "roof drop-arrest"));
+    }
     if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
       await roofLateralBore(bot, mcData, mem, deadline);
     }
@@ -774,6 +874,11 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     await refillNetherBlocks(bot, mcData, mem, log, deadline, 112).catch(() => 0);
   }
   const mv = await roofMover(bot, mcData, mem, log, deadline);
+  // iter25 drop-arrest: the leg slipped a ledge mid-move — controls are
+  // already halted and sneak is pinned; the safe path owns the next call.
+  if (mv?.drop) {
+    return finish(travelDone(log, "roof drop-arrest"));
+  }
   const via = mv?.via || "tunnel";
   const yN = bot.entity?.position?.y ?? pos.y;
   // iter22: the churn limiter — a bridge/bore leg that cannot show 2m of
@@ -931,6 +1036,11 @@ export async function pillarWallStepDown(bot, mcData, state, log, deadline) {
       if (!item || !(await placeIntoCell(bot, item, nx, y - 2, nz))) continue;
       if (!standableFloor(blockAt(bot, nx, y - 2, nz))) continue;
     }
+    // iter25 floor-lock: final post-dig re-read — the landing tread must
+    // still be standable and not hot once the cells above it are opened.
+    const treadNow = blockAt(bot, nx, y - 2, nz);
+    if (!standableFloor(treadNow) || hotKind(treadNow)) continue;
+    roofThinWallHold(bot, nx, y - 1, nz, dx, dz);
     if (!(await sneakStep(bot, nx, y - 1, nz, deadline))) continue;
     p = bot.entity?.position;
     if (p && Math.floor(p.x) === nx && Math.floor(p.y) === y - 1 && Math.floor(p.z) === nz) {
@@ -952,6 +1062,11 @@ export async function pillarWallStepDown(bot, mcData, state, log, deadline) {
     if (cellHazard(bot, nx, y, nz) || lavaGoal(bot, nx, y, nz)) continue;
     if (diggable(head) && !(await digSolid(bot, mcData, nx, y + 1, nz, deadline))) continue;
     if (diggable(feet) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) continue;
+    // iter25 floor-lock: same post-dig gate as the bore — the sidestep
+    // never enters a cell whose floor re-reads bad; refusal halts,
+    // treads, or skips to the next direction.
+    if (!(await roofFloorLock(bot, nx, y, nz))) continue;
+    roofThinWallHold(bot, nx, y, nz, dx, dz);
     if (!(await sneakStep(bot, nx, y, nz, deadline))) continue;
     const np = bot.entity?.position;
     if (np && Math.floor(np.x) === nx && Math.floor(np.z) === nz) {
@@ -1036,7 +1151,12 @@ async function descendExitBore(bot, mcData, state, log, deadline) {
     if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, y + 1, nz))) {
       await digSolid(bot, mcData, nx, y + 1, nz, deadline);
     }
-    if (!standableFloor(blockAt(bot, nx, y - 1, nz))) continue; // dug a void mouth — bridge next pass
+    // iter25 floor-lock: never step into the just-dug cell until its
+    // floor re-reads standable and not hot — refusal halts on the spot,
+    // lays one confirmed tread, or stays out and the next pass hands the
+    // void mouth to the deck bridge (the cavern bypass).
+    if (!(await roofFloorLock(bot, nx, y, nz))) continue; // dug a void mouth — bridge next pass
+    roofThinWallHold(bot, nx, y, nz, fx, fz);
     if (!(await safeGoto(bot, mcData, nx, y, nz, 1, deadline))) break;
     mem._descendBore += 1;
     if (mem._descendBore > 40) {
@@ -1215,6 +1335,11 @@ async function siteReparkStep(bot, mcData, state, log, deadline) {
       if (Date.now() < deadline - 1500 && diggable(blockAt(bot, nx, cy + 1, nz))) {
         await digSolid(bot, mcData, nx, cy + 1, nz, deadline);
       }
+      // iter25 floor-lock: the re-park never steps into a dug cell until
+      // its floor re-reads standable and not hot — refusal halts, lays a
+      // confirmed tread, or skips to the next site-closing direction.
+      if (!(await roofFloorLock(bot, nx, cy, nz))) continue;
+      roofThinWallHold(bot, nx, cy, nz, dx, dz);
       try {
         bot.setControlState("sneak", true); // roof rule: every move is over void
       } catch {
@@ -1342,7 +1467,8 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
       if (at && distH(p, at) < 16 && (mem._colWait || 0) < 8) {
         mem._colWait = (mem._colWait || 0) + 1;
         aimCardinal(mem, site.x - p.x, site.z - p.z);
-        await roofMover(bot, mcData, mem, log, deadline);
+        const mvW = await roofMover(bot, mcData, mem, log, deadline);
+        if (mvW?.drop) return travelDone(log, "roof drop-arrest");
         return travelDone(log, `roof column wait #${mem._colMiss}`);
       }
       mem._colWait = 0;
@@ -1386,10 +1512,11 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   while (Math.floor(p.y) > siteY + 1 && distH(p, target) > 3.5 && Date.now() < deadline - 4000 && guard++ < approachCap) {
     if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
     aimCardinal(mem, target.x - p.x, target.z - p.z);
-    const { moved } = await roofMover(bot, mcData, mem, log, deadline);
+    const mvA = await roofMover(bot, mcData, mem, log, deadline);
+    if (mvA?.drop) return travelDone(log, "roof drop-arrest");
     p = bot.entity?.position;
     if (!p) return travelDone(log, "roof descend lost");
-    if (moved < 0.5) break;
+    if ((mvA?.moved || 0) < 0.5) break;
   }
   if (Math.floor(p.y) > siteY + 1 && distH(p, target) > 3.5) {
     mem._descend = null;
