@@ -1325,6 +1325,23 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
               const cz = Math.floor(q.z);
               const b = blockAt(bot, cx, cy, cz);
               if (!b || hotKind(b)) break; // never dig into a hot column
+              // iter39 run-52 DEATH RCA: the shaft interior is hollow all
+              // the way down — breaking the crust dropped the bot 10m+ up
+              // the open column ("fell from a high place"). Probe the
+              // column BEFORE each bite: the first solid landing below the
+              // dig cell must sit within 3 of the feet, or the drop is a
+              // fall, not a descent. Deep shafts honestly refuse — the
+              // crater descent is iter40's job.
+              // count open cells BELOW the dig target — once the crust
+              // block at cy is broken it joins the column, so the real
+              // drop is openBelow + 1; fall damage starts at 4, keep <=3.
+              let openBelow = 0;
+              for (let py = cy - 1; py >= cy - 6; py--) {
+                const pb = blockAt(bot, cx, py, cz);
+                if (!pb || isAir(pb) || pb.boundingBox !== "block") openBelow++;
+                else break;
+              }
+              if (openBelow + 1 > 3) break;
               if (!isAir(b) && b.boundingBox === "block" && diggable(b)) {
                 if (!(await digSolid(bot, mcData, cx, cy, cz, deadline).catch(() => false))) break;
                 sunk++;
