@@ -4701,7 +4701,14 @@ export async function refillNetherBlocks(bot, mcData, state, log, deadline, want
         const me = bot.entity?.position;
         if (!c || !me) break;
         if (distH(me, { x: c.x + 0.5, z: c.z + 0.5 }) > 48) break;
-        if (!standableFloor(blockAt(bot, c.x, c.y, c.z))) break; // road fell — older cells are unreachable
+        if (!standableFloor(blockAt(bot, c.x, c.y, c.z))) {
+          // iter32b run-40: the road fell through a deckroll hole — the
+          // island beyond is unreachable unless the cell the bot itself
+          // laid gets re-placed. One retry, then break.
+          const item = pickBridgeItem(bot, true) || coverItem(bot);
+          if (!item || !(await placeIntoCell(bot, item, c.x, c.y, c.z))) break;
+          if (!standableFloor(blockAt(bot, c.x, c.y, c.z))) break;
+        }
         const mass = rockNear(c.x, c.y + 1, c.z);
         const onIt = Math.floor(me.x) === c.x && Math.floor(me.z) === c.z && Math.floor(me.y) === c.y + 1;
         if (!onIt) {
