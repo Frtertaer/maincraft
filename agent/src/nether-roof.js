@@ -1081,6 +1081,32 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
           roofHalt(bot);
           return finish(travelDone(log, "roof drop-arrest"));
         }
+        // iter30 run-35: a sealed-rise that produces nothing still claimed
+        // the step — at (20,95,8) that loop was invisible to the ledge
+        // refusal counter and stalled the run. A no-progress sealed rise
+        // counts the miss; the second straight miss hands the step to the
+        // fortress escape chain (16m face -> crust descend -> bore), which
+        // knows how to leave a bare crust.
+        const rose = (p2 ? p2.y : pos.y) - pos.y;
+        if (sealed && rose >= 0.5) mem._roofSealMiss = 0;
+        else {
+          mem._roofSealMiss = (mem._roofSealMiss || 0) + 1;
+          if (mem._roofSealMiss >= 2 && Date.now() < deadline - 6000) {
+            mem._roofSealMiss = 0;
+            try {
+              const { cliffShaftEscape } = await import("./nether-fortress.js");
+              if (typeof cliffShaftEscape === "function") {
+                const out = await cliffShaftEscape(bot, mcData, mem, deadline).catch(() => false);
+                if (out) {
+                  roofHalt(bot);
+                  return finish(travelDone(log, `roof ledgexit y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+                }
+              }
+            } catch {
+              /* escape chain optional */
+            }
+          }
+        }
         const tag = sealed?.via && sealed.via !== "none" ? `${sealed.via}-rise` : "sealed-rise";
         return finish(travelDone(log, `roof ${tag} y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
       }

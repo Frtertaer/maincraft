@@ -5492,6 +5492,7 @@ export {
   eatCookedPorkchop,
   nearestWallFace,
   cliffWallBurrow,
+  cliffShaftEscape,
   BLAST_FIRM,
   BORE_FACES,
   BAND_LO,
