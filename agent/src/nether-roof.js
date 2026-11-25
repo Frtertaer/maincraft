@@ -660,7 +660,9 @@ async function roofCavernFlank(bot, mcData, mem, log, deadline) {
 // drops under 32, mine a short alcove into the side wall (drops auto-
 // collect from reach): 2 cells per column, up to 2 columns, lava-faced
 // walls refused. The bot never leaves its tread — no floor risk.
-async function mineSideAlcove(bot, mcData, deadline) {
+// iter30 run-33: also re-used by nether-fortress.js's crustDescendEscape
+// (lazy import) to restock the firm bag off the descend shaft's walls.
+export async function mineSideAlcove(bot, mcData, deadline) {
   const p = bot.entity?.position;
   if (!p) return 0;
   const x = Math.floor(p.x);

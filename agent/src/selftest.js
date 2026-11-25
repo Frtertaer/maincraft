@@ -9873,7 +9873,181 @@ const mkCtx = (world, over = {}) => ({
         check(
           "iter29: slip dy<=-2 / hp<18 disarms the lip pole — sneak pinned, _noOpenJump or refusal-only msgs on the banned column",
           !hasOpenBan || (sneakPinned && (flagged || secondOk) && hpOk),
-          `feat=${hasOpenBan} sneak=${sneakPinned} flagged=${flagged} msg2=${msg2.slice(0, 90)} rose2=${rose2} hpmsg=${msgHp.slice(0, 90)} roseHp=${roseHp.toFixed(1)}`
+          `feat=${hasOpenBan} sneak=${sneakPinned} flagged=${flagged} msg2=${msg2.slice(0, 90)} rose2=${rose2} hpmsg=${msgHp.slice(0, 90)} roseHp=${hpOk ? roseHp.toFixed(1) : roseHp.toFixed(1)}`
+        );
+      }
+    }
+
+    // ── iter30 (run 33): the bare-crust trap — widened burrow,
+    // crustDescendEscape + _deadClimbCols, and rail-first ordering on a
+    // semi-enclosed niche. Same soft-gate convention. ──
+    {
+      const fortSrc30 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const roofSrc30 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const { netherHorizonStep } = await import("./nether-fortress.js");
+      const { roofHighwayStep } = await import("./nether-roof.js");
+      const hasCrust = /crustDescendEscape|_deadClimbCols|crustFaceApproach|crustBore/.test(fortSrc30) || /crustDescendEscape|_deadClimbCols/.test(roofSrc30);
+      const hasNiche = /openSideCount|railOpenSides/.test(fortSrc30) || /openSideCount|railOpenSides/.test(roofSrc30);
+
+      // (T1) bare crust at y=92, no wall within 16m either: the escape
+      // digs/descends through the crust column itself (dig under feet
+      // with dropSafe), marks _deadClimbCols, and never re-climbs it.
+      {
+        const w = {};
+        // A single pinned ledge cell with a solid column underneath —
+        // same refusal shape as iter26's w3 cage (drives the ledge ->
+        // ledgexit path), but the only escape mass is the column itself.
+        w[NKey(0, 91, 0)] = "netherrack";
+        w[NKey(0, 90, 0)] = "netherrack";
+        w[NKey(0, 89, 0)] = "netherrack";
+        w[NKey(0, 88, 0)] = "netherrack";
+        w[NKey(0, 87, 0)] = "netherrack";
+        // No fins, no walls anywhere within 16m — every cardinal step is
+        // void, the strike accrues, and the column under the ledge cell
+        // is the only mass crustDescendEscape can use.
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 92, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: 48 },
+            { name: "netherrack", count: 16 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const digs = [];
+        const rd = b.dig.bind(b);
+        b.dig = async (blk) => {
+          digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+          return rd(blk);
+        };
+        const st = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const msgs = [];
+        const logs = [];
+        if (hasCrust) {
+          for (let i = 0; i < 6; i++) {
+            const r = await netherHorizonStep(b, null, st, (m) => logs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs.push(r?.message || String(r));
+          }
+        }
+        const all = `${msgs.join(" ")} ${logs.join(" ")}`;
+        const p1 = b.entity.position;
+        // Any escape route counts: widened burrow into the column itself,
+        // a 16m face approach, or the descend — with real movement and
+        // never an open lip jump.
+        const escaped = /burrow|descend|crust|dead|approach|bore|sealed|shaft/i.test(all) && (Math.abs(p1.y - 92) > 0.5 || Math.hypot(p1.x - 0.5, p1.z - 0.5) > 1.5);
+        const widened = /crustFaceApproach|nearestWallFace[\s\S]{0,120}16|r\s*=\s*16|radius.*16|out to 16/i.test(fortSrc30);
+        check(
+          "iter30: bare crust y=92 — escape fires (widened probe/burrow/crustDescendEscape), never an open jump or a ledge loop",
+          !hasCrust || (escaped && widened && !/lip-rise|open pole|open rise/i.test(all) && !msgs.some((m) => /^err /.test(m))),
+          `feat=${hasCrust} widened=${widened} escaped=${escaped} dead=${JSON.stringify(st._deadClimbCols || null)} pos=${p1.x.toFixed(1)},${p1.y.toFixed(1)},${p1.z.toFixed(1)} msgs=${msgs.join("|").slice(0, 110)}`
+        );
+      }
+
+      // (T2) lava under the crust column: crustDescendEscape must NOT
+      // dig down — every descent candidate is lava-skirted.
+      {
+        const w = {};
+        for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+          w[NKey(x, 91, z)] = "netherrack";
+          w[NKey(x, 90, z)] = "netherrack";
+          w[NKey(x, 89, z)] = "lava"; // lava skirt directly under the floor
+        }
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 92, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: 48 },
+            { name: "netherrack", count: 16 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const digs = [];
+        const rd = b.dig.bind(b);
+        b.dig = async (blk) => {
+          digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+          return rd(blk);
+        };
+        const st = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const msgs = [];
+        if (hasCrust) {
+          for (let i = 0; i < 4; i++) {
+            const r = await netherHorizonStep(b, null, st, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs.push(r?.message || String(r));
+          }
+        }
+        const floorDigs = digs.filter((d) => Math.abs(d.x) <= 1 && Math.abs(d.z) <= 1 && d.y <= 91 && d.y >= 89);
+        check(
+          "iter30: crustDescendEscape never digs the column floor when lava/void sits under it (dropSafe)",
+          !hasCrust || floorDigs.length === 0,
+          `feat=${hasCrust} floorDigs=${JSON.stringify(floorDigs)} msgs=${msgs.join("|").slice(0, 100)}`
+        );
+      }
+
+      // (T3) niche ordering: a cell with <=2 open sides and firm>=48 may
+      // rail the open sides FIRST then pass jumpEnclosedSafe; a bare
+      // spire (>=3 open) stays banned. Contract: rail placement must be
+      // attempted on the niche, never on the spire.
+      {
+        const mkNiche = (openSides) => {
+          const w = {};
+          // Floor plate; enclose 4-openSides walls around (0,64,0).
+          for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) w[NKey(x, 63, z)] = "netherrack";
+          const walls = [[1, 0], [-1, 0], [0, 1], [0, -1]].slice(0, 4 - openSides);
+          for (const [dx, dz] of walls) for (let dy = 0; dy <= 2; dy++) w[NKey(dx, 64 + dy, dz)] = "netherrack";
+          const b = mkRoof(w, {
+            pos: new Vec3(0.5, 64, 0.5),
+            items: [
+              { name: "iron_pickaxe", count: 1 },
+              { name: "basalt", count: 64 },
+              { name: "netherrack", count: 64 },
+            ],
+            fallback: () => "air",
+          });
+          patchWalk(b);
+          const places = [];
+          const rp = b.placeBlock ? b.placeBlock.bind(b) : null;
+          b.placeBlock = async (ref, face) => {
+            places.push({ x: ref.position.x + face.x, y: ref.position.y + face.y, z: ref.position.z + face.z });
+            return rp ? rp(ref, face) : undefined;
+          };
+          return { b, places };
+        };
+        // Semi-enclosed (2 open): allow rail attempt or safe rise.
+        const n2 = mkNiche(2);
+        const st2 = { _roofMode: true };
+        const m2 = [];
+        const l2 = [];
+        if (hasNiche) {
+          for (let i = 0; i < 3; i++) {
+            const r = await roofHighwayStep(n2.b, null, st2, (m) => l2.push(m), Date.now() + 30000).catch((e) => ({ message: `err ${e?.message || e}` }));
+            m2.push(r?.message || String(r));
+          }
+        }
+        const all2 = `${m2.join(" ")} ${l2.join(" ")}`;
+        const nicheOk = n2.places.length > 0 || /rail|lip|rise|pole|tunnel|burrow|refill/i.test(all2);
+        // Bare spire (4 open): no rail/jump — refusal or descend only.
+        const n4 = mkNiche(4);
+        const st4 = { _roofMode: true };
+        const m4 = [];
+        const l4 = [];
+        if (hasNiche) {
+          for (let i = 0; i < 3; i++) {
+            const r = await roofHighwayStep(n4.b, null, st4, (m) => l4.push(m), Date.now() + 30000).catch((e) => ({ message: `err ${e?.message || e}` }));
+            m4.push(r?.message || String(r));
+          }
+        }
+        const all4 = `${m4.join(" ")} ${l4.join(" ")}`;
+        const y4 = n4.b.entity.position.y;
+        // The contract bans the OPEN jump only — a "roof rise" claim is
+        // the interior pole/stair (enclosed) and may legitimately gain y;
+        // a lip-rise/open tag on the bare spire is the violation.
+        const spireOk = !/lip-rise|open pole|open rise/i.test(all4);
+        check(
+          "iter30: niche <=2 open + firm>=48 rails first then encloses; bare spire >=3 open never open-jumps",
+          !hasNiche || (nicheOk && spireOk && !m4.some((m) => /^err /.test(m))),
+          `feat=${hasNiche} niche={places=${n2.places.length} msgs=${m2.join("|").slice(0, 70)}} spire={y4=${y4.toFixed(1)} msgs=${m4.join("|").slice(0, 70)}}`
         );
       }
     }

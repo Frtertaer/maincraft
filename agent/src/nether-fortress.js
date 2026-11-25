@@ -485,10 +485,27 @@ function blazeEntities(bot, maxDistance) {
   return out;
 }
 
-function fightNear(bot, maxDistance) {
-  if (nearestFortress(bot, maxDistance)) return true;
+// iter30 run-33: the two findBlocks sphere walks under a "near" check
+// cost ~1.8M sync cell reads EVERY step of the (18,92,16) ledge refusal
+// loop — 39 spikes, 6-10.8s tick drift on a ~13s cadence (loopPace
+// 50.9%). Block geometry cannot appear under a bot that is not moving:
+// cache each keyed verdict and rescan only after >=4m of real travel or
+// a 30s TTL. Entity reads stay live — mobs move while the bot is pinned.
+function cachedNearScan(bot, mem, key, maxDistance, scan) {
+  const p = bot?.entity?.position;
+  if (!p || !mem || typeof mem !== "object") return scan();
+  const box = mem._nearScan || (mem._nearScan = {});
+  const c = box[key];
+  if (c && c.r === maxDistance && distH(p, c) < 4 && Date.now() - c.t < 30000) return c.hit;
+  const hit = scan() || null;
+  box[key] = { x: p.x, z: p.z, t: Date.now(), r: maxDistance, hit };
+  return hit;
+}
+
+function fightNear(bot, maxDistance, mem) {
   if (blazeEntities(bot, maxDistance).length) return true;
-  if (nearestBlazeSpawner(bot, maxDistance)) return true;
+  if (cachedNearScan(bot, mem, `fort:${maxDistance}`, maxDistance, () => nearestFortress(bot, maxDistance))) return true;
+  if (cachedNearScan(bot, mem, `cage:${maxDistance}`, maxDistance, () => nearestBlazeSpawner(bot, maxDistance))) return true;
   return false;
 }
 
@@ -1676,6 +1693,9 @@ function noteLedgeRefusal(state, bot, kind) {
 // The three-strike active exit. Returns a step result when the exit ran,
 // null while the refusal streak is still under the strike (or the exit
 // itself refused — the normal stall machinery keeps its counters then).
+// iter30 run-33: a false from cliffShaftEscape is honest now — its own
+// crustDescendEscape already tried and refused, so null here really does
+// mean no option left.
 async function ledgeRefusalExit(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   const rec = mem._ledgeRefusals;
@@ -1714,19 +1734,42 @@ async function ledgeRefusalExit(bot, mcData, state, log, deadline) {
 // <0.2 center lock. Anything else is refused; the ledge never earns an
 // open-edge jump. Progress arms _sealedRise (and _roofMode, so the band
 // arrival stays up) — the next step's sealedRiseContinue keeps the shaft.
+// iter30 run-33 (18,92,16): bare high crust owns three additions — a
+// widened face scan out to 16m walked hop-by-hop (crustFaceApproach), a
+// semi-enclosed niche rule on the rail admit (<=2 open sides + firm>=48
+// lays verified rails FIRST; >=3 stays hard-banned), and
+// crustDescendEscape as every failure path's last move: drop into the
+// crust column, dead-write the spur, bore out a fresh column 12-20m
+// away, re-arm _sealedRise there.
 async function cliffShaftEscape(bot, mcData, state, deadline) {
   const p = bot.entity?.position;
   if (!p || p.y >= 110) return false;
   const mem = memOf(state);
-  const x = Math.floor(p.x);
-  const y = Math.floor(p.y);
-  const z = Math.floor(p.z);
+  let x = Math.floor(p.x);
+  let y = Math.floor(p.y);
+  let z = Math.floor(p.z);
   // A stale accepted work-horizon must not cap the escape — the 114-118
   // band sits above every _workY a ledge ever pinned (roofCavernRise
   // clears it the same way before its own pole).
   mem._workY = null;
   mem._riseMiss = 0;
-  const face = nearestWallFace(bot, x, y, z, 8);
+  // iter30 run-33: a spur the descend already wrote off never earns a
+  // re-climb while the record is warm (~10min, 10m) — straight to the
+  // descend, which bores out a FRESH column instead.
+  if (deadClimbCol(mem, x, z)) {
+    return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+  }
+  let face = nearestWallFace(bot, x, y, z, 8);
+  if (!face && y >= 60) {
+    // iter30 run-33: bare crust's nearest wall can sit past the burrow's
+    // own 8m probe — reach to 16m and walk the bearing (sneak held, every
+    // hop floored, a floor gap that stays open past 2m refused). The
+    // moment the 8m probe reaches a face the burrow takes it from there.
+    if (await crustFaceApproach(bot, mcData, deadline).catch(() => false)) {
+      const np = bot.entity?.position;
+      if (np) face = nearestWallFace(bot, Math.floor(np.x), Math.floor(np.y), Math.floor(np.z), 8);
+    }
+  }
   if (face) {
     const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
     // The pole does the shaft work — it re-checks the lip every tread and
@@ -1737,14 +1780,30 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
       mem._roofMode = true; // the highway owns the band once we are in it
       return true;
     }
-    return false;
+    // iter30 run-33: the wall climb refused — the crust descend is the
+    // escape's remaining move before this counts as an honest refusal.
+    return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
   }
-  // No face within 8m: the guarded open pole — proven floor, firm stock,
+  // The approach may have walked the bot — the guarded-pole gate checks
+  // the cell it actually stands on now.
+  {
+    const p3 = bot.entity?.position;
+    if (!p3) return false;
+    x = Math.floor(p3.x);
+    y = Math.floor(p3.y);
+    z = Math.floor(p3.z);
+  }
+  // No face within 16m: the guarded open pole — proven floor, firm stock,
   // a 1-block lip on every open face, hard center lock. Bare floor or
   // thin stock stays a refusal.
   // iter29 run-32: + the column must not carry a slip/hp ban, hp>=18, and
   // the jump cell must verify enclosed after the lips — burrow first on
   // a bare >6m side, then a verified 1x2 rail on firm stock, else refuse.
+  // iter30 run-33: the rail admit is now a SEMI-ENCLOSED niche only — a
+  // cell with <=2 open sides and firm>=48 lays verified rails on those
+  // sides FIRST, then re-checks the jump cell; >=3 open sides is bare
+  // crust and stays hard-banned (the descend owns it, not one more
+  // refusal tick).
   if (
     firmStock(bot) >= 48 &&
     standableFloor(blockAt(bot, x, y - 1, z)) &&
@@ -1754,8 +1813,13 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
     await ledgeLipPlace(bot, mcData, x, y, z, deadline).catch(() => 0);
     if (!jumpEnclosedSafe(bot, x, y, z)) {
       if (!(await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false))) {
-        const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
-        if (!(railed && jumpEnclosedSafe(bot, x, y, z))) return false;
+        if (openSideCount(bot, x, y, z) >= 3) {
+          return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+        }
+        const railed = firmStock(bot) >= 48 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
+        if (!(railed && jumpEnclosedSafe(bot, x, y, z))) {
+          return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+        }
       }
     }
     const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48, { openOk: true, center: 0.2 }).catch(() => 0);
@@ -1773,7 +1837,8 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
       if ((bot.food ?? 20) < 20 && (bot.health ?? 20) < 18) await eatCookedPorkchop(bot).catch(() => false);
       const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
       halt(bot);
-      return inRock;
+      // iter30 run-33: a slip abort on bare crust still owns the descend.
+      return inRock || (await crustDescendEscape(bot, mcData, state, deadline).catch(() => false));
     }
     if (rose > 0) {
       mem._sealedRise = SHAFT_TARGET;
@@ -1781,7 +1846,258 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
       return true;
     }
   }
+  // iter30 run-33: every climb option refused — the crust descend is the
+  // escape's last move before this returns as an honest refusal.
+  return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+}
+
+// iter30 run-33: a crust column the descend already abandoned is a dead
+// spur — the escape never re-climbs it while the record is warm. 10m
+// horizontal radius, ~10min TTL, the same convention _noOpenJump keeps.
+function deadClimbCol(mem, x, z) {
+  const dc = mem?._deadClimbCols;
+  return !!dc && Math.hypot(x - dc.x, z - dc.z) <= 10 && Date.now() - dc.t < 6e5;
+}
+
+// iter30 run-33: cardinal sides a guarded-pole jump would have to cover —
+// the identical scan jumpEnclosedSafe/railOpenSides run (not walled at
+// body or head level, the column under it open >6). The count splits the
+// semi-enclosed niche (<=2, earns verified rails) from bare crust (>=3,
+// hard-banned — the descend takes it).
+function openSideCount(bot, x, y, z) {
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block");
+  let n = 0;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (solid(blockAt(bot, nx, y, nz)) || solid(blockAt(bot, nx, y + 1, nz))) continue;
+    let open = 0;
+    for (let dy = 1; dy <= 7; dy++) {
+      const b = blockAt(bot, nx, y - dy, nz);
+      if (b && !isAir(b) && (b.boundingBox === "block" || hotKind(b))) break;
+      open += 1;
+    }
+    if (open > 6) n += 1;
+  }
+  return n;
+}
+
+// iter30 run-33 (18,92,16): no face in the burrow's own 8m probe but one
+// inside 16m — walk the bearing sneak-held, one verified cell at a time.
+// Each hop lands only on a standable floor found within a <=2m gap under
+// the feet cell (a column that stays open past 2m is a void crossing,
+// refused) with a clean hazard/lava read; safeGoto's drop-watch rides
+// every move. A hop cell that turns out to BE the wall is left for the
+// pick. Returns true the moment the 8m probe reaches a face — the burrow
+// digs it, the walk never does.
+async function crustFaceApproach(bot, mcData, deadline) {
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  const solid = (b) => !!(b && !isAir(b) && b.boundingBox === "block");
+  for (let hop = 0; hop < 10 && Date.now() < deadline - 3200; hop++) {
+    const p = bot.entity?.position;
+    if (!p || !/the_nether/i.test(String(bot?.game?.dimension || ""))) return false;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (nearestWallFace(bot, x, y, z, 8)) return true; // inside the burrow's own reach
+    const far = nearestWallFace(bot, x, y, z, 16);
+    if (!far) return false;
+    const cx = x + far.dx;
+    const cz = z + far.dz;
+    // The hop cell's floor: a standable landing within 2 open cells under
+    // the level. A deeper void, a missing chunk, or a non-standable slab
+    // refuses the leg — the walk never earns an unverified cell.
+    let fy = null;
+    for (let dy = 1; dy <= 3; dy++) {
+      const b = blockAt(bot, cx, y - dy, cz);
+      if (!b) return false;
+      if (isAir(b)) continue;
+      if (!standableFloor(b)) return false;
+      fy = y - dy + 1;
+      break;
+    }
+    if (fy === null) return false;
+    const ft = blockAt(bot, cx, fy, cz);
+    const hd = blockAt(bot, cx, fy + 1, cz);
+    if (hotKind(ft) || hotKind(hd) || cellHazard(bot, cx, fy, cz) || lavaGoal(bot, cx, fy, cz)) return false;
+    if (fy === y && (solid(ft) || solid(hd))) return true; // the wall itself — in reach now
+    const ok = await safeGoto(bot, mcData, cx, fy, cz, 1, deadline).catch(() => false);
+    const np = bot.entity?.position;
+    if (!(ok && np && Math.floor(np.x) === cx && Math.floor(np.y) === fy && Math.floor(np.z) === cz)) return false;
+  }
   return false;
+}
+
+// iter30 run-33: the descend's sideways leg — a straight 1x2 through the
+// mass, same rules as cliffWallBurrow: the 9-face seep jacket before
+// every pick swing, floor-lock before every step, verified arrival only.
+// Runs until the column clears the dead spur's radius (>=12m) or 20m, a
+// blocked cell, or the deadline — whichever first.
+async function crustBore(bot, mcData, deadline, dx, dz, mem) {
+  let bored = 0;
+  while (bored < 20 && Date.now() < deadline - 3000) {
+    const p = bot.entity?.position;
+    if (!p || !/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    const cx = x + dx;
+    const cz = z + dz;
+    const cf = blockAt(bot, cx, y, cz);
+    const ch = blockAt(bot, cx, y + 1, cz);
+    if (hotKind(cf) || hotKind(ch)) break;
+    const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+    if (undig(cf) || undig(ch)) break; // bedrock/brick face — the bore's end
+    let seep = false;
+    for (const [ox, oy, oz] of BORE_FACES) {
+      const fb = blockAt(bot, cx + ox, y + oy, cz + oz);
+      if (!/^(lava|flowing_lava)$/.test(fb?.name || "")) continue;
+      const item = coverItem(bot);
+      if (!item || !(await placeIntoCell(bot, item, cx + ox, y + oy, cz + oz))) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) break;
+    if (diggable(cf) && !(await digSolid(bot, mcData, cx, y, cz, deadline))) break;
+    if (Date.now() < deadline - 1500 && diggable(blockAt(bot, cx, y + 1, cz))) {
+      await digSolid(bot, mcData, cx, y + 1, cz, deadline);
+    }
+    if (cellHazard(bot, cx, y, cz) || lavaGoal(bot, cx, y, cz)) break;
+    if (!standableFloor(blockAt(bot, cx, y - 1, cz))) break; // floor-lock — a void pocket ends it
+    const stepped = await safeGoto(bot, mcData, cx, y, cz, 1, deadline).catch(() => false);
+    const np = bot.entity?.position;
+    if (!(stepped && np && Math.floor(np.x) === cx && Math.floor(np.y) === y && Math.floor(np.z) === cz)) break;
+    bored += 1;
+    if (bored >= 12 && !(mem && deadClimbCol(mem, cx, cz))) break; // spec window met AND clear of the dead spur
+  }
+  return bored;
+}
+
+// iter30 run-33 (18,92,16): the bare-crust exit the refusal loop never
+// had. No wall face out to 16m, guarded pole hard-banned — the mass under
+// the boots is the way out: dig the floor and drop 4-6 levels into the
+// column (each landing re-gated by dropSafe's 3x3x4 skirt + the fire half
+// it omits — lava, fire, or a column open past 2 refuses before the pick
+// swings), write the spur off as _deadClimbCols, restock the firm bag off
+// the shaft walls, then bore 12-20m sideways AWAY from the dead column
+// and re-arm _sealedRise: the pole climbs a fresh spur sealed in rock
+// instead of re-jumping the ledge that refused. A bore still in flight
+// when the deadline lands resumes on the next call (mem._crustBore) —
+// the descend already spent its dig budget.
+async function crustDescendEscape(bot, mcData, state, deadline) {
+  const p0 = bot.entity?.position;
+  if (!p0) return false;
+  const mem = memOf(state);
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  if (mem._crustBore) {
+    const d0 = mem._crustBore;
+    const bored0 = await crustBore(bot, mcData, deadline, d0.dx, d0.dz, mem);
+    const q0 = bot.entity?.position;
+    const clear0 = !!q0 && !deadClimbCol(mem, Math.floor(q0.x), Math.floor(q0.z));
+    if (clear0 || bored0 <= 0) mem._crustBore = null;
+    if (clear0) {
+      mem._sealedRise = SHAFT_TARGET;
+      mem._roofMode = true;
+    }
+    halt(bot);
+    return bored0 > 0 || clear0;
+  }
+  let sank = 0;
+  while (sank < 6 && Date.now() < deadline - 3500) {
+    const p = bot.entity?.position;
+    if (!p || p.y <= 42 || !/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    const f = blockAt(bot, x, y - 1, z);
+    // The floor must be diggable mass; the landing under it clears
+    // dropSafe's skirt (lava + a column open past 2) and the fire half it
+    // omits on both cells the drop touches.
+    if (!f || isAir(f) || !diggable(f)) break;
+    if (!dropSafe(bot, x, y - 1, z) || hotKind(f) || hotKind(blockAt(bot, x, y - 2, z))) break;
+    if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) break;
+    await sleep(260); // let the drop resolve before the verify
+    const np = bot.entity?.position;
+    if (!np || Math.floor(np.x) !== x || Math.floor(np.z) !== z || np.y > y - 0.4 || np.y < y - 3.2) break;
+    if (!standableFloor(blockAt(bot, x, Math.floor(np.y) - 1, z))) break;
+    sank += 1;
+    if (sank >= 4 && Date.now() > deadline - 5000) break; // the 4-6 window's floor — the bore keeps its budget
+  }
+  if (sank <= 0) return false;
+  mem._deadClimbCols = { x: Math.floor(p0.x), z: Math.floor(p0.z), t: Date.now() };
+  // Restock the firm bag off the shaft's own walls — nether-roof.js's
+  // mineSideAlcove through the same lazy import the dispatch uses. A
+  // missing module, or a wall that yields nothing firm, ends the refill.
+  if (firmStock(bot) < 48) {
+    let dry = 0;
+    for (let t = 0; t < 8 && firmStock(bot) < 96 && Date.now() < deadline - 4500; t++) {
+      const was = firmStock(bot);
+      let got = 0;
+      try {
+        const { mineSideAlcove } = await import("./nether-roof.js");
+        if (typeof mineSideAlcove === "function") got = await mineSideAlcove(bot, mcData, deadline).catch(() => 0);
+      } catch {
+        /* roof module optional */
+      }
+      if (got <= 0) break;
+      // A wall yielding only soft rock ends the refill — two no-firm-gain
+      // calls in a row, so drop-lag on a firm wall still gets counted.
+      dry = firmStock(bot) <= was ? dry + 1 : 0;
+      if (dry >= 2) break;
+    }
+  }
+  // Bore heading: a diggable 1x2 face whose 16m run ends farthest from
+  // the dead column — no lava on any jacket face before the pick commits.
+  const p1 = bot.entity?.position;
+  const bx = Math.floor(p1?.x ?? p0.x);
+  const by = Math.floor(p1?.y ?? p0.y);
+  const bz = Math.floor(p1?.z ?? p0.z);
+  let dir = null;
+  let bestD = -1;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const fx = bx + dx;
+    const fz = bz + dz;
+    if (!diggable(blockAt(bot, fx, by, fz)) && !diggable(blockAt(bot, fx, by + 1, fz))) continue;
+    let seep = false;
+    for (const [ox, oy, oz] of BORE_FACES) {
+      if (/^(lava|flowing_lava)$/.test(blockAt(bot, fx + ox, by + oy, fz + oz)?.name || "")) {
+        seep = true;
+        break;
+      }
+    }
+    if (seep) continue;
+    const d = Math.hypot(bx + dx * 16 - mem._deadClimbCols.x, bz + dz * 16 - mem._deadClimbCols.z);
+    if (d > bestD) {
+      bestD = d;
+      dir = [dx, dz];
+    }
+  }
+  let bored = 0;
+  if (dir) {
+    mem._crustBore = { dx: dir[0], dz: dir[1] };
+    bored = await crustBore(bot, mcData, deadline, dir[0], dir[1], mem);
+  }
+  // Re-arm the sealed rise only from a column outside the dead spur's
+  // radius — a shorter bore that stayed inside it leaves the climb
+  // banned; the tunnel still spent the step honestly either way.
+  const pq = bot.entity?.position;
+  const clear = !!pq && !deadClimbCol(mem, Math.floor(pq.x), Math.floor(pq.z));
+  if (clear || (dir && bored <= 0)) mem._crustBore = null;
+  if (clear) {
+    mem._sealedRise = SHAFT_TARGET;
+    mem._roofMode = true;
+  }
+  halt(bot);
+  return true;
 }
 
 // The guarded open pole's lip: one cube on each cardinal face whose apron
@@ -2827,10 +3143,12 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         // no fortress brick in scan is a deck to nowhere — bend the beam at
         // the nearest diggable mass and hand the leg to the tunnel. Brick
         // within 64 (or a pinned site) exempts: decking TOWARD it is right.
-        if ((mem._openRun || 0) > (opts?.roof && firmStock(bot) >= 64 ? 96 : 36) && !(state._fortressSite || nearestFortress(bot, 64))) {
-          const tgt = nearestPos(
-            bot,
-            findPositions(bot, (b) => PREFERRED.test(b?.name || "") && diggable(b), 32, 12)
+        // iter30 run-33: the 64m/32m findBlocks walks here ran per deck
+        // iteration once _openRun tripped — cachedNearScan holds each to
+        // one sphere walk per 4m of travel / 30s.
+        if ((mem._openRun || 0) > (opts?.roof && firmStock(bot) >= 64 ? 96 : 36) && !(state._fortressSite || cachedNearScan(bot, mem, "fort:64", 64, () => nearestFortress(bot, 64)))) {
+          const tgt = cachedNearScan(bot, mem, "mass:32", 32, () =>
+            nearestPos(bot, findPositions(bot, (b) => PREFERRED.test(b?.name || "") && diggable(b), 32, 12))
           );
           if (tgt) {
             const dxT = tgt.x - pos.x;
@@ -3858,7 +4176,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   const axisSet = mem._fortressAxis === "x" || mem._fortressAxis === "z";
   let near = null;
   const near48 = () => {
-    if (near === null) near = fightNear(bot, 48);
+    if (near === null) near = fightNear(bot, 48, mem);
     return near;
   };
   // Already on the BAND_LO..BAND_HI fortress band with a heading — the
