@@ -4797,7 +4797,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const me = bot.entity?.position;
       if (!c || !me) break;
       if (Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) < 1.5) continue; // standing on it
-      if (c.y > Math.floor(me.y)) continue; // descent mode never walks up
+      if (c.y >= Math.floor(me.y)) continue; // iter43c: STRICTLY downhill — same-y trail cells are the run-60 ping-pong, not a descent
       if (Math.abs(c.y - Math.floor(me.y)) > 2) continue;
       if (cellHazard(bot, c.x, c.y, c.z)) break;
       let blocked = false;
