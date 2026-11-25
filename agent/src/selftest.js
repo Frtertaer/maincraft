@@ -11130,6 +11130,42 @@ const mkCtx = (world, over = {}) => ({
           `relocate=${!!st42c._relocate} grace=${st42c._climbGrace}`
         );
       }
+      // iter43 run-58 (descent-first relocation): above the working
+      // horizon (y>65) the relocation walks the safe trail back DOWN
+      // before any horizontal tunneling — the traverse belongs at the
+      // solid y=42..65 floor, not inside the crust.
+      {
+        const w43 = {};
+        for (let x = 8; x <= 12; x++) {
+          for (let z = -2; z <= 2; z++) w43[NKey(x, 79, z)] = "netherrack";
+        }
+        w43[NKey(8, 77, 0)] = "netherrack"; // trail cell floor at (8,78,0)
+        const b43 = mkRoof(w43, {
+          pos: new Vec3(10.5, 80, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st43 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 10.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], fails: 0, rot: 0 },
+          _safeTrail: [
+            { x: 8, y: 78, z: 0 },
+            { x: 6, y: 76, z: 0 },
+            { x: 4, y: 70, z: 0 },
+          ],
+        };
+        let descendClaim = false;
+        await netherHorizonStep(b43, null, st43, (m) => {
+          if (/relocate-descend/.test(String(m))) descendClaim = true;
+        }).catch(() => null);
+        const q43 = b43.entity.position;
+        check(
+          "iter43: relocation above y=65 descends the safe trail before tunneling horizontally",
+          descendClaim && q43.y < 80,
+          `claim=${descendClaim} y=${q43.y} pos=${q43.x | 0},${q43.y | 0},${q43.z | 0}`
+        );
+      }
     }
   }
 }

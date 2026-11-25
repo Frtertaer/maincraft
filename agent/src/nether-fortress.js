@@ -4783,6 +4783,45 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     log?.(`[nether] relocateColumn done +${distMoved | 0}m (#${mem._relocations})`);
     return null; // the next step's normal dispatch climbs the fresh column
   }
+  // iter43 run-58: horizontal tunneling THROUGH the y=77..90 crust only
+  // re-arms the same trap on every fresh column — the traverse belongs at
+  // the solid working horizon y=42..65. While above the band, spend the
+  // invocation walking the safe trail back DOWN (the trail is the
+  // survivable path by construction; same dig-assisted walk as
+  // deepTrailback). Once low enough the tunneling below takes over.
+  if (Math.floor(p.y) > 65) {
+    const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
+    for (let i = trail.length - 1; i >= 0; i--) {
+      if (Date.now() > deadline - 3200) break;
+      const c = trail[i];
+      const me = bot.entity?.position;
+      if (!c || !me) break;
+      if (Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) < 1.5) continue; // standing on it
+      if (c.y > Math.floor(me.y)) continue; // descent mode never walks up
+      if (Math.abs(c.y - Math.floor(me.y)) > 2) continue;
+      if (cellHazard(bot, c.x, c.y, c.z)) break;
+      let blocked = false;
+      for (const dy of [0, 1]) {
+        const b = blockAt(bot, c.x, c.y + dy, c.z);
+        if (b && !isAir(b) && b.boundingBox === "block") {
+          if (!(await digSolid(bot, mcData, c.x, c.y + dy, c.z, deadline - 1200).catch(() => false))) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (blocked || !standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue;
+      const ok = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.8, Math.min(deadline - 1500, Date.now() + 2000)).catch(() => false);
+      const q = bot.entity?.position;
+      if (q && Math.hypot(q.x - c.x - 0.5, q.z - c.z - 0.5) < 1.5) {
+        halt(bot);
+        return travelDone(log, `fortress relocate-descend y=${Math.floor(q.y)}`);
+      }
+      if (!ok) break;
+    }
+    // no trail road downward (or none recorded) — fall through to the
+    // crust tunneling below rather than freeze the relocation.
+  }
   if (!rel.dir) {
     const zones = trapZonesActive(mem);
     let best = null;
