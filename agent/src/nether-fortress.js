@@ -2023,7 +2023,26 @@ async function crustDescendEscape(bot, mcData, state, deadline) {
     // dropSafe's skirt (lava + a column open past 2) and the fire half it
     // omits on both cells the drop touches.
     if (!f || isAir(f) || !diggable(f)) break;
-    if (!dropSafe(bot, x, y - 1, z) || hotKind(f) || hotKind(blockAt(bot, x, y - 2, z))) break;
+    // iter30 run-34: the refusal that trapped (19,98,10) — dropSafe reads
+    // the bot's OWN 1x1 pole shaft below as a void>2. A cavity walled on
+    // all 4 sides at every level is a sealed shaft: dropping into it can
+    // only land on the column it was dug from, never spill sideways.
+    let landOk = dropSafe(bot, x, y - 1, z);
+    if (!landOk) {
+      let sealed = !hotKind(blockAt(bot, x, y - 2, z));
+      let bottom = null;
+      for (let ly = y - 2; sealed && ly >= y - 5; ly--) {
+        const c = blockAt(bot, x, ly, z);
+        if (!c) { sealed = false; break; } // unloaded bottom — no trust
+        if (!isAir(c)) { bottom = c; break; } // shaft bottoms out
+        for (const [lx, lz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const w = blockAt(bot, x + lx, ly, z + lz);
+          if (!w || isAir(w) || w.boundingBox !== "block") { sealed = false; break; }
+        }
+      }
+      landOk = sealed && !(bottom && hotKind(bottom)); // a lava floor is not a landing
+    }
+    if (!landOk || hotKind(f) || hotKind(blockAt(bot, x, y - 2, z))) break;
     if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) break;
     await sleep(260); // let the drop resolve before the verify
     const np = bot.entity?.position;
