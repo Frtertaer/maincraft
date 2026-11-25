@@ -651,6 +651,47 @@ async function roofCavernFlank(bot, mcData, mem, log, deadline) {
 // then poles center-locked (|frac-0.5|<0.2). No face, no floor, no
 // stock: refuse. The ledge walk is never the answer.
 // Returns {rose, via} so the step's travelDone names the leg that ran.
+// iter27 run-29: the 54m sealed rise burned 148 place-blocks and hit y=95
+// with cobbled_deepslate x5 — never climb on a dry bag. When firm stock
+// drops under 32, mine a short alcove into the side wall (drops auto-
+// collect from reach): 2 cells per column, up to 2 columns, lava-faced
+// walls refused. The bot never leaves its tread — no floor risk.
+async function mineSideAlcove(bot, mcData, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return 0;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  let got = 0;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (got >= 4 || Date.now() > deadline - 3500) break;
+    for (let depth = 1; depth <= 2 && got < 4; depth++) {
+      const nx = x + dx * depth;
+      const nz = z + dz * depth;
+      const feet = blockAt(bot, nx, y, nz);
+      const head = blockAt(bot, nx, y + 1, nz);
+      if (hotKind(feet) || hotKind(head)) break;
+      if (!diggable(feet) && !diggable(head)) break;
+      // A lava pocket one face past the dig refuses the column.
+      let seep = false;
+      for (const [ox, oy, oz] of BORE_FACES) {
+        if (isLava(blockAt(bot, nx + ox, y + oy, nz + oz))) { seep = true; break; }
+      }
+      if (seep) break;
+      if (diggable(feet) && !(await digSolid(bot, mcData, nx, y, nz, deadline))) break;
+      if (Date.now() < deadline - 1500 && diggable(head)) {
+        await digSolid(bot, mcData, nx, y + 1, nz, deadline).catch(() => false);
+      }
+      got += 2;
+      // Deeper cells are out of reach once the first column is opened —
+      // collect a beat, then the next pass re-reads.
+      if (Date.now() > deadline - 3200) break;
+    }
+  }
+  await sleep(300).catch(() => {});
+  return got;
+}
+
 async function roofSealedRise(bot, mcData, mem, log, deadline) {
   const p0 = bot.entity?.position;
   if (!p0) return { rose: 0, via: "none" };
@@ -663,6 +704,15 @@ async function roofSealedRise(bot, mcData, mem, log, deadline) {
     const x = Math.floor(p.x);
     const y = Math.floor(p.y);
     const z = Math.floor(p.z);
+    // iter27: a dry bag ends the pole — restock from the shaft's own
+    // walls before the next tread instead of flaming out at the crust.
+    if (firmStock(bot) < 32) {
+      const got = await mineSideAlcove(bot, mcData, deadline).catch(() => 0);
+      if (got > 0) {
+        log?.(`[nether] roof refill +${got} y=${y}`);
+        continue;
+      }
+    }
     if (!hasExposedCliff(bot)) {
       // Inside the sealed shaft already (or a floor the scan clears) —
       // the plain pole carries the rest of the climb.

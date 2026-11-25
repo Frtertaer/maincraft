@@ -1261,6 +1261,14 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
 }
 
 async function sightFortress(bot, mcData, state, log, deadline) {
+  // iter27 run-29: the 32m findBlock sweep ran every step while the run
+  // crab-walked one ledge — ten 5.5-8s tick drifts in 6min. Cool down a
+  // rescan while the bot is still within 20m of the last scan spot;
+  // 60s old or real travel rescans fresh.
+  const mem = memOf(state);
+  const me0 = bot.entity?.position;
+  if (me0 && mem._sightCd && distH(me0, mem._sightCd) < 20 && Date.now() - mem._sightCd.t < 60000) return null;
+  if (me0) mem._sightCd = { x: me0.x, y: me0.y, z: me0.z, t: Date.now() };
   const hit = nearestFortress(bot, 32);
   if (!hit) return null;
   const me = bot.entity.position;
@@ -1582,22 +1590,29 @@ async function cliffWallBurrow(bot, mcData, deadline, r = 6, state = null) {
 }
 
 // ── iter26: the anti-loiter escapes (run 28, 5.5min on y=45..76 ledges) ─
-// Consecutive thin:/floor-lock/clifflen refusals counted while the run
-// stands in one 6m cell — the third straight strike stops asking and
-// leaves ACTIVELY (ledgeRefusalExit): below 110 a burrow plus a sealed
-// shaft for the 114-118 band, at/above it a cavern flank into solid
-// netherrack. A different cell, or real displacement cleared in
-// noteBeamProgress, restarts the count.
+// Consecutive thin:/floor-lock/clifflen refusals counted against the
+// streak anchor — the third straight strike stops asking and leaves
+// ACTIVELY (ledgeRefusalExit): below 110 a burrow plus a sealed shaft for
+// the 114-118 band, at/above it a cavern flank into solid netherrack.
+// iter27 run-29: the floor(p/6) bucket key reset the count every time the
+// run crab-walked across a cell line — only REAL progress restarts it:
+// >=12m horizontal from the anchor (tunnel/bridge travel) or a +3 rise.
 function noteLedgeRefusal(state, bot, kind) {
   const mem = memOf(state);
   const p = bot?.entity?.position;
   if (!p) return 0;
-  const key = `${Math.floor(p.x / 6)},${Math.floor(p.y / 6)},${Math.floor(p.z / 6)}`;
-  const rec = mem._ledgeRefusals && mem._ledgeRefusals.key === key ? mem._ledgeRefusals : { key, n: 0 };
-  rec.n = (rec.n || 0) + 1;
+  // anchorPos = the first refusal's position; count stacks while refusals
+  // stay within 10m of it, streak on every consecutive refusal — either
+  // counter at 3 is the strike ledgeRefusalExit fires on.
+  let rec = mem._ledgeRefusals;
+  if (!rec?.anchorPos || distH(p, rec.anchorPos) >= 12 || p.y - rec.anchorPos.y >= 3) {
+    rec = { anchorPos: { x: p.x, y: p.y, z: p.z }, count: 0, streak: 0 };
+  }
+  rec.streak = (rec.streak || 0) + 1;
+  if (dist3(p, rec.anchorPos) <= 10) rec.count = (rec.count || 0) + 1;
   rec.kind = kind || rec.kind || "ledge";
   mem._ledgeRefusals = rec;
-  return rec.n;
+  return Math.max(rec.count || 0, rec.streak || 0);
 }
 
 // The three-strike active exit. Returns a step result when the exit ran,
@@ -1606,7 +1621,8 @@ function noteLedgeRefusal(state, bot, kind) {
 async function ledgeRefusalExit(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   const rec = mem._ledgeRefusals;
-  if (!rec || (rec.n || 0) < 3) return null;
+  // iter27: the strike is 3 near-anchor refusals OR 3 straight refusals.
+  if (!rec || ((rec.count || 0) < 3 && (rec.streak || 0) < 3)) return null;
   const p = bot.entity?.position;
   if (!p) return null;
   const yMsg = Math.floor(p.y);
@@ -1736,6 +1752,13 @@ async function sealedRiseContinue(bot, mcData, state, log, deadline) {
   const rose = await poleUp(bot, mcData, state, deadline, SHAFT_TARGET, 48).catch(() => 0);
   const yMsg = Math.floor(bot.entity?.position?.y ?? p.y);
   if (moved || rose > 0) return travelDone(log, `fortress shaft y=${yMsg}`);
+  // iter27 run-29: a thin-crust breakout veto must not disarm into the
+  // aimless ledge drift — reach wider for a face before giving the step
+  // back (the streak-counter then guarantees the exit if even this fails).
+  if (!moved && hasExposedCliff(bot)) {
+    const wide = await cliffWallBurrow(bot, mcData, deadline, 12, state).catch(() => false);
+    if (wide) return travelDone(log, `fortress shaft y=${Math.floor(bot.entity?.position?.y ?? yMsg)}`);
+  }
   return null;
 }
 
@@ -3005,6 +3028,12 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
       // past open sky; the tunnel can't start from here. Count the miss
       // so the ledge exits/beam rotation still fire.
       state._voidMiss = (state._voidMiss || 0) + 1;
+      // iter27: a bounced tunnel start is a refusal — count the strike.
+      noteLedgeRefusal(state, bot, "ledge");
+      {
+        const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
+        if (ledgeExit) return ledgeExit;
+      }
       return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} tunnellable-pingpong`);
     }
   }
@@ -3176,17 +3205,20 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
     escalateRoof(mem);
     rotateBeam(bot, mem);
   }
-  // iter26 (run 28): thin:/floor-lock refusals counted while the run
-  // stands in one 6m cell — the third straight strike leaves through the
-  // wall right now (ledgeRefusalExit), not another deck probe. The tag is
+  // iter26 (run 28): thin:/floor-lock refusals counted against the streak
+  // anchor — the third straight strike leaves through the wall right now
+  // (ledgeRefusalExit), not another deck probe. The tag is
   // this call's own: _bridgeWhy was cleared before sneakBridge ran.
   {
+    // iter27 run-29: every arrival here is a no-move refusal — the run-29
+    // crab-walk along the y=95 crust carried an empty _bridgeWhy and so
+    // never counted at all. Note the strike on ANY terminal ledge return,
+    // tagged thin/floor-lock when the bridge said why.
     const why = String(state._bridgeWhy || "");
-    if (/^thin:|^floor-lock$/.test(why)) {
-      noteLedgeRefusal(state, bot, why.startsWith("thin:") ? "thin" : "floor-lock");
-      const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
-      if (ledgeExit) return ledgeExit;
-    }
+    const kind = why.startsWith("thin:") ? "thin" : why === "floor-lock" ? "floor-lock" : "ledge";
+    noteLedgeRefusal(state, bot, kind);
+    const ledgeExit = await ledgeRefusalExit(bot, mcData, state, log, deadline).catch(() => null);
+    if (ledgeExit) return ledgeExit;
   }
   return travelDone(log, `fortress ledge ${here()} #${state._voidMiss} ${state._bridgeWhy || ""}${state._refillWhy ? ` (${state._refillWhy})` : ""}${state._riseWhy ? ` ${state._riseWhy}` : ""}`);
 }
@@ -3795,7 +3827,11 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       }
     }
     // Opportunistic wall gold, bounded to ~6s so the leg keeps its budget.
-    await mineTunnelGold(bot, mcData, mem, Math.min(deadline, Date.now() + 6000), log).catch(() => 0);
+    // iter27 run-29: inside the armed shaft (or anywhere under the 110
+    // band) every step spent on wall ore starved poleUp — gold waits for
+    // the 114-118 highway.
+    if (!mem._sealedRise && y >= 110)
+      await mineTunnelGold(bot, mcData, mem, Math.min(deadline, Date.now() + 6000), log).catch(() => 0);
     // A walkable fortress cell beats the rise — brick in reach is the goal
     // itself, checked before the band sends us up to meet it.
     const sight = await sightFortress(bot, mcData, mem, log, deadline);

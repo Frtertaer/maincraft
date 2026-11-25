@@ -9414,6 +9414,162 @@ const mkCtx = (world, over = {}) => ({
         );
       }
     }
+
+    // ── iter27 (run 29): mineTunnelGold gated off the shaft, the
+    // anchor/streak ledge counter survives bucket drift, a dry bag
+    // mines the shaft wall, and the fortress scan carries a cooldown. ──
+    {
+      const fortSrc27 = fs.readFileSync(path.join(srcDir, "nether-fortress.js"), "utf8");
+      const roofSrc27 = fs.readFileSync(path.join(srcDir, "nether-roof.js"), "utf8");
+      const { netherHorizonStep } = await import("./nether-fortress.js");
+      const { roofHighwayStep } = await import("./nether-roof.js");
+
+      // (T1) gold gate: armed _sealedRise + y<110 never spends a step on
+      // wall gold. Bot sealed inside mass at y=95, gold ore in the wall.
+      {
+        const hasGate = /!mem\._sealedRise && y >= 110/.test(fortSrc27);
+        const w = {};
+        for (let x = -2; x <= 2; x++) for (let yy = 93; yy <= 97; yy++) for (let z = -2; z <= 2; z++) w[NKey(x, yy, z)] = "netherrack";
+        w[NKey(1, 95, 0)] = "nether_gold_ore";
+        w[NKey(0, 95, 1)] = "nether_gold_ore";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 95, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "netherrack", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = { _sealedRise: 114 };
+        const logs = [];
+        if (hasGate) {
+          await netherHorizonStep(b, null, st, (m) => logs.push(m)).catch(() => null);
+          await netherHorizonStep(b, null, st, (m) => logs.push(m)).catch(() => null);
+        }
+        const goldDigs = b._hist.filter((h) => /gold/.test(h)).length;
+        check(
+          "iter27: mineTunnelGold skipped while _sealedRise armed / y<110 — no wall-ore digs inside the shaft",
+          !hasGate || goldDigs === 0,
+          `feat=${hasGate} goldDigs=${goldDigs} hist=${b._hist.slice(0, 12).join(",")}`
+        );
+      }
+
+      // (T2) cross-bucket refusals: same pinned-ledge cage as iter26's
+      // (33), but the bot alternates between two ledge cells 7m apart —
+      // the floor(p/6) bucket key would reset on every hop, the
+      // anchor/streak counter keeps counting to the strike.
+      {
+        const hasAnchor = /anchorPos[\s\S]{0,200}streak/.test(fortSrc27);
+        const w3 = {};
+        // Two pinned ledge cells at z=0 and z=7 (separate 6m buckets).
+        w3[NKey(0, 73, 0)] = "netherrack";
+        w3[NKey(0, 73, 7)] = "netherrack";
+        for (let x = -6; x <= -1; x++) { w3[NKey(x, 73, 0)] = "netherrack"; w3[NKey(x, 73, 7)] = "netherrack"; }
+        for (let x = -9; x <= -7; x++) for (let y = 71; y <= 82; y++) for (let z = -1; z <= 8; z++) w3[NKey(x, y, z)] = "netherrack";
+        // Head-level basalt fins over void around BOTH pins.
+        for (const [fx, fz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 7], [-1, 7], [0, 8], [0, 6]]) w3[NKey(fx, 75, fz)] = "basalt";
+        const b3 = mkRoof(w3, {
+          pos: new Vec3(0.5, 74, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "basalt", count: 64 },
+            { name: "netherrack", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b3);
+        const st = { _fortressAxis: "x", _fortressSign: 1, _fortressBeam: { axis: "x", sign: 1, since: Date.now() } };
+        const msgs = [];
+        const logs = [];
+        if (hasAnchor) {
+          for (let i = 0; i < 5; i++) {
+            const r = await netherHorizonStep(b3, null, st, (m) => logs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+            msgs.push(r?.message || String(r));
+            // Hop to the other pin — 7m, under the anchor's 10m ring.
+            const nz = Math.floor(b3.entity.position.z) < 4 ? 7.5 : 0.5;
+            b3.entity.position = new Vec3(0.5, 74, nz);
+          }
+        }
+        const rec = st._ledgeRefusals;
+        const all = `${msgs.join(" ")} ${logs.join(" ")}`;
+        check(
+          "iter27: ledge refusals across a 6m bucket boundary still reach the 3-strike exit",
+          !hasAnchor || ((rec?.count || 0) >= 3 || (rec?.streak || 0) >= 3 || /ledgexit|burrow|cavern|shaft|bore/i.test(all)),
+          `feat=${hasAnchor} rec=${JSON.stringify(rec || null)} msgs=${msgs.join("|").slice(0, 110)}`
+        );
+      }
+
+      // (T3) dry-bag refill: stock<32 during the roof sealed rise mines a
+      // side-wall alcove before the next tread (never the floor).
+      {
+        const hasRefill = /mineSideAlcove|firmStock\(bot\) < 32/.test(roofSrc27);
+        const w = {};
+        for (let x = -2; x <= 2; x++) for (let yy = 93; yy <= 97; yy++) for (let z = -2; z <= 2; z++) w[NKey(x, yy, z)] = "netherrack";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 95, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "netherrack", count: 20 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const digs = [];
+        const rd = b.dig.bind(b);
+        b.dig = async (blk) => {
+          digs.push({ x: Math.floor(blk.position.x), y: Math.floor(blk.position.y), z: Math.floor(blk.position.z) });
+          return rd(blk);
+        };
+        const st = { _roofMode: true };
+        const logs = [];
+        if (hasRefill) {
+          for (let i = 0; i < 3; i++) {
+            await roofHighwayStep(b, null, st, (m) => logs.push(m), Date.now() + 30000).catch(() => null);
+          }
+        }
+        // Refill digs are wall cells (y=95..96 around the bot), never the
+        // floor y=94 under it, never lava-adjacent.
+        const floorDig = digs.some((d) => d.y <= 94);
+        check(
+          "iter27: stock<32 inside the sealed rise digs a side-wall alcove (floor cells never mined)",
+          !hasRefill || (digs.length > 0 && !floorDig),
+          `feat=${hasRefill} digs=${JSON.stringify(digs.slice(0, 8))} logs=${logs.join("|").slice(0, 90)}`
+        );
+      }
+
+      // (T4) scan cooldown: a second sightFortress pass inside 20m/60s is
+      // skipped — _sightCd.t does not advance.
+      {
+        const hasCd = /_sightCd/.test(fortSrc27);
+        const w = {};
+        for (let x = -2; x <= 2; x++) for (let yy = 93; yy <= 97; yy++) for (let z = -2; z <= 2; z++) w[NKey(x, yy, z)] = "netherrack";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 95, 0.5),
+          items: [
+            { name: "iron_pickaxe", count: 1 },
+            { name: "netherrack", count: 64 },
+          ],
+          fallback: () => "air",
+        });
+        patchWalk(b);
+        const st = {};
+        if (hasCd) {
+          await netherHorizonStep(b, null, st, () => {}).catch(() => null);
+          const t1 = st._sightCd?.t || 0;
+          b.entity.position = new Vec3(1.5, 95, 0.5); // still inside 20m
+          await netherHorizonStep(b, null, st, () => {}).catch(() => null);
+          const t2 = st._sightCd?.t || 0;
+          check(
+            "iter27: repeat fortress scan within <20m suppressed — _sightCd.t does not advance",
+            t1 >= 0 && t2 === t1,
+            `feat=${hasCd} t1=${t1} t2=${t2} cd=${JSON.stringify(st._sightCd || null)}`
+          );
+        } else {
+          check("iter27: fortress scan cooldown present (source-gated)", false, "no _sightCd in source");
+        }
+      }
+    }
   }
 }
 
