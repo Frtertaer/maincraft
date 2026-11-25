@@ -4756,7 +4756,16 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     return null;
   }
   const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
-  if (distMoved >= 30 || Date.now() > rel.until) {
+  if (distMoved < 30 && Date.now() > rel.until) {
+    // timed out inside the trap — treat as a refusal, not a fresh column:
+    // no grace, no count, and the trap map widens instead.
+    noteTrapZone(mem, Math.floor(p.x), Math.floor(p.z));
+    mem._relocate = null;
+    mem._oscRing = [];
+    log?.(`[nether] relocateColumn timed out at +${distMoved | 0}m`);
+    return null;
+  }
+  if (distMoved >= 30) {
     // fresh column reached — every climb memory resets so the new rise
     // does not inherit the trap region's dead beams/refusals.
     mem._relocate = null;
@@ -4806,7 +4815,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
     if (!q0) break;
-    const [dx, dz] = DIRS[(base + (rel.rot || 0) + bearingTried) % DIRS.length];
+    const [dx, dz] = DIRS[(base + (rel.rot || 0)) % DIRS.length];
     const cx = Math.floor(q0.x) + dx;
     const cz = Math.floor(q0.z) + dz;
     let entered = false;
