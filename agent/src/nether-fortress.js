@@ -4767,6 +4767,10 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     mem._oscRing = [];
     mem._hzStill = 0;
     mem._relocations = (mem._relocations || 0) + 1;
+    // iter42: the fresh column's rise must commit through the y=84..110
+    // crust — 30-60 digging steps. Grant a 30-step grace window in which
+    // the oscillation invariant does not judge zero-net digging loops.
+    mem._climbGrace = 30;
     log?.(`[nether] relocateColumn done +${distMoved | 0}m (#${mem._relocations})`);
     return null; // the next step's normal dispatch climbs the fresh column
   }
@@ -4914,22 +4918,21 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     const ring = Array.isArray(mem._oscRing) ? mem._oscRing : (mem._oscRing = []);
     ring.push({ x: op.x, y: op.y, z: op.z });
     if (ring.length > 12) ring.shift();
-    if (ring.length >= 12 && !mem._relocate) {
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
-      for (const r of ring) {
-        minX = Math.min(minX, r.x);
-        maxX = Math.max(maxX, r.x);
-        minY = Math.min(minY, r.y);
-        maxY = Math.max(maxY, r.y);
-        minZ = Math.min(minZ, r.z);
-        maxZ = Math.max(maxZ, r.z);
-      }
-      if (Math.hypot(maxX - minX, maxZ - minZ) <= 2 && maxY - minY <= 2) {
+    if ((mem._climbGrace || 0) > 0) mem._climbGrace -= 1;
+    if (ring.length >= 12 && !mem._relocate && (mem._climbGrace || 0) <= 0) {
+      // iter42 run-56: NET displacement between the window ends, not the
+      // span — a leg that really climbs (+2y) or really walks (4m XZ) is
+      // making progress even when every step looks tiny, and the y=84
+      // shelf shuffle must not re-arm relocation every 12 steps. Only a
+      // true zero-net loop (static sit, dig-up/fall-back, walk-out/
+      // walk-back) is an oscillation. The climb-grace window after a
+      // completed relocation lets the fresh column's dig commit through
+      // the crust before the invariant judges it.
+      const first = ring[0];
+      const last = ring[ring.length - 1];
+      const netY = Math.abs(last.y - first.y);
+      const netXZ = Math.hypot(last.x - first.x, last.z - first.z);
+      if (netY < 2 && netXZ < 4) {
         noteTrapZone(mem, Math.floor(op.x), Math.floor(op.z));
         mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 90000, dir: null, fails: 0, rot: 0 };
         mem._oscRing = [];

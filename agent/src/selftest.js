@@ -11073,6 +11073,63 @@ const mkCtx = (world, over = {}) => ({
           `done=${done41} moved=${moved41 | 0} relocs=${st41b._relocations || 0}`
         );
       }
+      // iter42 run-56 (net-progress exemption): a window whose ends show
+      // real displacement — 4m+ horizontally along the shelf or 2y+ of
+      // climb — is progress, not oscillation; the leg must NOT break.
+      {
+        const mkShelf = () => {
+          const w = {};
+          for (let x = -2; x <= 2; x++) {
+            for (let z = -2; z <= 2; z++) w[NKey(x, 78, z)] = "netherrack";
+          }
+          return w;
+        };
+        // horizontal: ring starts 5m behind the bot's fixed mock position
+        const b42a = mkRoof(mkShelf(), {
+          pos: new Vec3(0.5, 79, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st42a = { _fortressAxis: "x", _fortressSign: 1 };
+        st42a._oscRing = [{ x: -4.5, y: 79, z: 0.5 }, ...Array.from({ length: 10 }, () => ({ x: 0.5, y: 79, z: 0.5 }))];
+        await netherHorizonStep(b42a, null, st42a, () => {}).catch(() => null);
+        // vertical: ring starts 3y below the bot
+        const b42b = mkRoof(mkShelf(), {
+          pos: new Vec3(0.5, 79, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st42b = { _fortressAxis: "x", _fortressSign: 1 };
+        st42b._oscRing = [{ x: 0.5, y: 76, z: 0.5 }, ...Array.from({ length: 10 }, () => ({ x: 0.5, y: 79, z: 0.5 }))];
+        await netherHorizonStep(b42b, null, st42b, () => {}).catch(() => null);
+        check(
+          "iter42: real net progress (dXZ>=4 or dy>=2) does not trip the oscillation invariant",
+          !st42a._relocate && !st42b._relocate,
+          `horiz=${!!st42a._relocate} vert=${!!st42b._relocate}`
+        );
+      }
+      // iter42 run-56 (climb grace): inside the 30-step grace window after
+      // a relocation the invariant holds its fire even on a zero-net ring —
+      // the fresh column's dig gets its chance to commit through the crust.
+      {
+        const w42c = {};
+        for (let x = -2; x <= 2; x++) {
+          for (let z = -2; z <= 2; z++) w42c[NKey(x, 78, z)] = "netherrack";
+        }
+        const b42c = mkRoof(w42c, {
+          pos: new Vec3(0.5, 79, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st42c = { _fortressAxis: "x", _fortressSign: 1, _climbGrace: 30 };
+        st42c._oscRing = Array.from({ length: 11 }, () => ({ x: 0.5, y: 79, z: 0.5 }));
+        await netherHorizonStep(b42c, null, st42c, () => {}).catch(() => null);
+        check(
+          "iter42: 30-step climb grace after relocation shields the dig from false breaks",
+          !st42c._relocate && (st42c._climbGrace || 0) < 30,
+          `relocate=${!!st42c._relocate} grace=${st42c._climbGrace}`
+        );
+      }
     }
   }
 }

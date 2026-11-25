@@ -1,12 +1,12 @@
-# Benchmark Run — run_20261125_204720_STALL_DETECTED
+# Benchmark Run — run_20261125_212458_STALL_DETECTED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-25T20:47:20.832Z |
-| end | 2026-11-25T20:57:00.690Z |
-| duration | 580s (9.7 min) |
-| wall_clock | 9.7 min |
+| start | 2026-11-25T21:24:58.227Z |
+| end | 2026-11-25T21:45:15.378Z |
+| duration | 1217s (20.3 min) |
+| wall_clock | 20.3 min |
 | clock_mode | wall |
 | stage | fresh |
 | stop_reason | **STALL_DETECTED** |
@@ -14,10 +14,10 @@
 | final_phase | blaze |
 | clear | false |
 | deaths | 0 (limit 1) |
-| final_pos | 18,79,11 |
+| final_pos | 72,84,0 |
 | hp | 20 |
 | food | 20 |
-| food_bank | 120 (cooked 120) |
+| food_bank | 96 (cooked 96) |
 | llmOk | false |
 | checkpoint | saved -> checkpoints/split4_diamond_pick |
 
@@ -30,16 +30,16 @@
 - bucket x1
 - wheat_seeds x1
 - iron_ingot x1
-- cooked_porkchop x15
 - iron_pickaxe x1
 - leather x1
 - coal x5
 - flint x1
 - oak_log x2
 - stone_sword x1
-- cobbled_deepslate x32
-- stone_pickaxe x1
+- blackstone x2
+- basalt x3
 - iron_sword x1
+- cooked_porkchop x12
 - diamond_pickaxe x1
 - birch_log x6
 - flint_and_steel x1
@@ -72,8 +72,9 @@
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 311.6 | 53.7% |
-| loopPace | 268.0 | 46.2% |
+| phaseNetherBlaze | 933.0 | 76.7% |
+| loopPace | 252.1 | 20.7% |
+| combat | 31.7 | 2.6% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -81,20 +82,15 @@
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 0 |
+| server_lag_spikes | 3 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
+| column_relocations | 6 |
 | phase_changes | 0 |
 
-## Last 20 Events (blackbox)
+## Last 25 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
-| 00:00 | run_start | 18,41,10 | maxMs=7200s splits=6/18/30/45/40/55m stall=4m deaths<=1 |
-| 00:00 | milestone | 18,41,10 | crafting_table |
-| 00:00 | milestone | 18,41,10 | stone_pickaxe |
-| 00:00 | milestone | 18,41,10 | food_bank_16 |
-| 00:00 | milestone | 18,41,10 | shield |
-| 00:00 | milestone | 18,41,10 | bucket |
 | 00:00 | milestone | 18,41,10 | iron_pickaxe |
 | 00:00 | milestone | 18,41,10 | nether_portal |
 | 00:00 | split | 18,41,10 | SPLIT_1 auto-passed (nether resume) |
@@ -104,13 +100,24 @@
 | 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 01:19 | nether_progress | 18,49,10 | tunnel work netD=8.0m |
-| 01:46 | nether_progress | 18,59,10 | frontier 18m from portal |
-| 02:57 | nether_progress | 18,77,11 | frontier 36m from portal |
-| 09:39 | stall | 18,79,11 | active=401s maxD=2.9m dy=0.8m win=6m no key-item progress |
-| 09:39 | stop | 18,79,11 | STALL_DETECTED |
+| 00:37 | hurt | 20,43,8 | hp=20 food=20 |
+| 00:38 | hurt | 18,35,5 | hp=16.4 food=20 |
+| 00:50 | hurt | 18,35,6 | hp=15.3 food=20 |
+| 00:55 | hurt | 18,35,6 | hp=15.2 food=20 |
+| 00:55 | hurt | 18,35,6 | hp=9.3 food=20 |
+| 02:51 | nether_progress | 22,42,1 | tunnel work netD=8.3m |
+| 03:49 | nether_progress | 27,49,1 | tunnel work netD=8.2m |
+| 03:57 | nether_progress | 32,48,1 | frontier 18m from portal |
+| 04:59 | nether_progress | 42,65,0 | frontier 36m from portal |
+| 08:08 | nether_progress | 50,84,0 | frontier 54m from portal |
+| 08:24 | lag_spike | 62,84,0 | tick drift 5571ms |
+| 10:33 | lag_spike | 38,84,0 | tick drift 6579ms |
+| 11:06 | lag_spike | 58,84,0 | tick drift 6481ms |
+| 11:16 | nether_progress | 75,84,0 | frontier 73m from portal |
+| 20:15 | stall | 73,84,0 | active=538s maxD=5.9m dy=0.0m win=6m no key-item progress |
+| 20:15 | stop | 73,84,0 | STALL_DETECTED |
 
 ## SWE Root Cause Analysis
 - Stop reason: **STALL_DETECTED** (6m of active time without key-item progress and <20m movement)
-- Biggest time sinks: `phaseNetherBlaze` 312s (54% wall), `loopPace` 268s (46% wall)
+- Biggest time sinks: `phaseNetherBlaze` 933s (77% wall), `loopPace` 252s (21% wall), `combat` 32s (3% wall)
 - SWE root cause (engineer notes): _to be filled in after review_
