@@ -5052,7 +5052,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       const netXZ = Math.hypot(last.x - first.x, last.z - first.z);
       if (netY < 2 && netXZ < 4) {
         noteTrapZone(mem, Math.floor(op.x), Math.floor(op.z));
-        mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 90000, dir: null, fails: 0, rot: 0 };
+        mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0 }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
         mem._oscRing = [];
         mem._sealedRise = null;
         mem._beamDeadStreak = null;

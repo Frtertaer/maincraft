@@ -1,12 +1,12 @@
-# Benchmark Run — run_20261125_231547_KILLED
+# Benchmark Run — run_20261125_232541_KILLED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-25T23:15:47.983Z |
-| end | 2026-11-25T23:23:44.742Z |
-| duration | 477s (7.9 min) |
-| wall_clock | 7.9 min |
+| start | 2026-11-25T23:25:41.079Z |
+| end | 2026-11-25T23:34:22.324Z |
+| duration | 521s (8.7 min) |
+| wall_clock | 8.7 min |
 | clock_mode | wall |
 | stage | fresh |
 | stop_reason | **KILLED** |
@@ -14,7 +14,7 @@
 | final_phase | ? |
 | clear | false |
 | deaths | 0 (limit 1) |
-| final_pos | 20,77,11 |
+| final_pos | 18,79,11 |
 | hp | 20 |
 | food | 20 |
 | food_bank | 120 (cooked 120) |
@@ -72,8 +72,8 @@
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 369.1 | 77.4% |
-| loopPace | 107.1 | 22.5% |
+| phaseNetherBlaze | 274.2 | 52.6% |
+| loopPace | 247.0 | 47.4% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -81,7 +81,7 @@
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 1 |
+| server_lag_spikes | 0 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | column_relocations | 0 |
@@ -105,12 +105,12 @@
 | 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 00:55 | nether_progress | 20,49,11 | tunnel work netD=8.3m |
-| 01:19 | lag_spike | 20,58,11 | tick drift 6243ms |
-| 01:21 | nether_progress | 20,59,11 | frontier 18m from portal |
-| 01:55 | nether_progress | 20,78,11 | frontier 37m from portal |
+| 01:07 | nether_progress | 19,49,11 | tunnel work netD=8.1m |
+| 01:44 | nether_progress | 19,58,11 | tunnel work netD=8.0m |
+| 01:45 | nether_progress | 19,59,11 | frontier 18m from portal |
+| 02:44 | nether_progress | 19,77,11 | frontier 36m from portal |
 
 ## SWE Root Cause Analysis
 - Stop reason: **KILLED** (run ended)
-- Biggest time sinks: `phaseNetherBlaze` 369s (77% wall), `loopPace` 107s (22% wall)
+- Biggest time sinks: `phaseNetherBlaze` 274s (53% wall), `loopPace` 247s (47% wall)
 - SWE root cause (engineer notes): _to be filled in after review_
