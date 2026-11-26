@@ -46,38 +46,117 @@ export const NETHER_BRIDGE_BLOCKS = [
 // soul_soil but not these — run 061 bridge (23 blocks at y=61 over the lava
 // sea) was netherrack and one knock was nearly the death. On an open bridge
 // they lead; netherrack/soul_soil are spent only when the firm list is dry.
-// iter50: offline .mca scan of the split4 seed (y=41..110 solid support
-// count per column). The z=-40..-48 band holds every high-support pillar
-// mass — run 70's y=115 breakthrough happened exactly there (x=55..76,
-// z=-42..-53) while the spawn latitude z=8..12 is void at ALL x. These
-// are the columns relocation steers at instead of rotating blind.
-const CLIMB_TARGETS = [
-  { x: 32, z: -40, s: 64 },
-  { x: 62, z: -46, s: 66 },
-  { x: -22, z: -42, s: 62 },
-  { x: 60, z: -48, s: 62 },
-  { x: -24, z: -46, s: 61 },
-];
-// iter54: the scan's NEGATIVE knowledge, not just the positive targets.
-// The spawn latitude z in [5,15] is void at every x and no column there
-// tops out — relocation steering pre-arms there instead of burning 5-8
-// minutes on the first blind-failure gate (run 76 churned z=9 the whole
-// run, relocations: 0). And z>+2 at height is open void everywhere: a
-// bridge/traverse step at y>=60 that moves DEEPER into positive z is
-// scan-proven dead before its first block — escaping (z decreasing) is
-// always allowed.
-const SPAWN_LAT = (z) => z >= 5 && z <= 15;
-function nearestClimbTarget(x, z) {
-  let best = null;
-  for (const t of CLIMB_TARGETS) {
-    const d = Math.hypot(t.x - x, t.z - z);
-    if (!best || d < best.d) best = { x: t.x, z: t.z, d };
+// Runtime terrain scan — no seed coordinates. Columns are sampled on a
+// sparse XZ lattice over the chunks the client already has loaded. The
+// score rewards solid mass/continuity in the y=45..112 climb window and
+// heavily penalizes lava; a second low-band scan estimates whether the
+// bot can approach that column along the y=40..55 floor.
+function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
+  const p = bot?.entity?.position;
+  if (!p) return { cols: [], best: null, explore: null };
+  const bx = Math.floor(p.x);
+  const bz = Math.floor(p.z);
+  const at = mem._columnScanAt;
+  if (mem._columnScan && at && Math.hypot(bx - at.x, bz - at.z) < 12 && Date.now() - (at.ts || 0) < 7000) {
+    return mem._columnScan;
   }
-  return best;
+  const cols = [];
+  const lx0 = Math.floor((bx - radius) / lattice) * lattice;
+  const lz0 = Math.floor((bz - radius) / lattice) * lattice;
+  for (let cx = lx0; cx <= bx + radius; cx += lattice) {
+    for (let cz = lz0; cz <= bz + radius; cz += lattice) {
+      let solid = 0;
+      let run = 0;
+      let bestRun = 0;
+      let hot = 0;
+      for (let y = 45; y <= 112; y += 2) {
+        const b = blockAt(bot, cx, y, cz);
+        if (hotKind(b)) {
+          hot++;
+          run = 0;
+        } else if (standableFloor(b)) {
+          solid++;
+          run++;
+          if (run > bestRun) bestRun = run;
+        } else {
+          run = 0;
+        }
+      }
+      let floor = 0;
+      let floorHot = 0;
+      const fy0 = Math.max(40, Math.min(55, Math.floor(p.y) - 8));
+      for (let y = fy0; y <= fy0 + 15; y++) {
+        const f = blockAt(bot, cx, y, cz);
+        if (hotKind(f)) floorHot++;
+        else if (standableFloor(f)) floor++;
+      }
+      const d = Math.hypot(cx - p.x, cz - p.z);
+      const score = solid * 2 + bestRun * 5 + floor * 2 - hot * 8 - floorHot * 10 - d * 0.08;
+      if ((solid >= 8 || bestRun >= 3) && hot === 0) {
+        cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score });
+      }
+    }
+  }
+  cols.sort((a, b) => b.score - a.score);
+  const best = cols.find((c) => c.d >= 10) || null;
+  // Floor exploration: when no climb mass is loaded yet, prefer the cardinal
+  // whose y=40..55 samples have the most walkable support/open cavity. This
+  // moves the scan frontier into fresh chunks instead of re-pilling the void.
+  const rays = [];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    let support = 0;
+    let open = 0;
+    let hot = 0;
+    for (let dscan = 4; dscan <= 28; dscan += 4) {
+      for (const dy of [-1, 0, 1]) {
+        const x = Math.floor(p.x) + dx * dscan;
+        const y = Math.floor(p.y) + dy;
+        const z = Math.floor(p.z) + dz * dscan;
+        const fl = blockAt(bot, x, y - 1, z);
+        const fe = blockAt(bot, x, y, z);
+        const he = blockAt(bot, x, y + 1, z);
+        if (hotKind(fl) || hotKind(fe) || hotKind(he)) hot++;
+        if (standableFloor(fl)) support++;
+        if (isAir(fe) && isAir(he)) open++;
+      }
+    }
+    rays.push({ dx, dz, score: support * 2 + open - hot * 8 });
+  }
+  rays.sort((a, b) => b.score - a.score);
+  const explore = rays[0] && rays[0].score > 0 ? { axis: rays[0].dx ? "x" : "z", sign: rays[0].dx || rays[0].dz, score: rays[0].score } : null;
+  const out = { cols, best, explore, scannedAt: { x: bx, z: bz } };
+  mem._columnScanAt = { x: bx, z: bz, ts: Date.now() };
+  mem._columnScan = out;
+  return out;
 }
-function voidBandStepVeto(y, curZ, targetZ) {
-  return y >= 60 && targetZ > 2 && targetZ > curZ + 0.01;
+
+// Scan Before Climb: a local column is worth climbing only when the rock
+// overhead has real mass/continuity. Empty air is easy to pillar through —
+// and exactly the void trap this gate exists to reject.
+function localClimbColumn(bot, x, y, z) {
+  let solid = 0;
+  let bestRun = 0;
+  let hot = 0;
+  for (let ox = -3; ox <= 3; ox++) {
+    for (let oz = -3; oz <= 3; oz++) {
+      if (ox * ox + oz * oz > 10) continue;
+      let run = 0;
+      for (let yy = y + 4; yy <= 110; yy += 3) {
+        const b = blockAt(bot, x + ox, yy, z + oz);
+        if (hotKind(b)) {
+          hot++;
+          run = 0;
+        } else if (standableFloor(b)) {
+          solid++;
+          run++;
+          if (run > bestRun) bestRun = run;
+        } else run = 0;
+      }
+    }
+  }
+  return { solid, run: bestRun, hot, good: solid >= 8 && bestRun >= 2 && hot === 0 };
 }
+
 // iter56 run-78: the beam bias walks the bot horizontally from step 1 —
 // straight back through the spawn portal (death in the overworld at
 // t+1:46). Scan the portal mouth once per phase (8m box around the first
@@ -634,19 +713,16 @@ function commitBeam(state, axis, sign) {
 function beamExit(bot, state) {
   const me = bot?.entity?.position;
   if (!me) return { axis: "x", sign: 1 };
-  // iter54 directional bias: inside the scan-proven dead latitudes the
-  // +x-first default and the basalt statistics are both a trap — the only
-  // climbable mass is the z=-40..-48 support band, so the beam commits at
-  // the nearest scanned column from the very first pick (dominant axis).
-  if (me.z >= 2 && me.z <= 30) {
-    const t54 = nearestClimbTarget(me.x, me.z);
-    if (t54 && t54.d > 10) {
-      const dxT = t54.x - me.x;
-      const dzT = t54.z - me.z;
-      return Math.abs(dzT) >= Math.abs(dxT)
-        ? { axis: "z", sign: dzT >= 0 ? 1 : -1 }
-        : { axis: "x", sign: dxT >= 0 ? 1 : -1 };
-    }
+  // Runtime scan bias: go toward the best loaded climb mass when one is
+  // visible; otherwise follow the most walkable floor frontier. No seed
+  // coordinates — every pick is derived from blocks currently in memory.
+  const scan0 = runtimeColumnScan(bot, state);
+  if (scan0.best && scan0.best.d > 10) {
+    const dxT = scan0.best.x - me.x;
+    const dzT = scan0.best.z - me.z;
+    return Math.abs(dzT) >= Math.abs(dxT)
+      ? { axis: "z", sign: dzT >= 0 ? 1 : -1 }
+      : { axis: "x", sign: dxT >= 0 ? 1 : -1 };
   }
   const x0 = Math.floor(me.x);
   const y0 = Math.floor(me.y);
@@ -3373,16 +3449,9 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
   const fz = axis === "z" ? sign : 0;
   // iter54 negative scan gate (run 76): the bot bridged z 9->33 at y=71
   // across scan-proven void, stalled on a dead end and died retreating.
-  // A deck leg whose beam carries DEEPER into z>+2 at height is vetoed
   // before its first cell — the zero-move sends the beam to rotateBeam,
-  // which now scores +z bottom at height. Walking back out (z falling)
-  // is never touched.
   {
     const pv = bot.entity?.position;
-    if (pv && axis === "z" && sign > 0 && voidBandStepVeto(pv.y, pv.z, Math.floor(pv.z) + fz)) {
-      state._bridgeWhy = "voidband";
-      return 0;
-    }
     // iter56: a deck leg INTO the spawn portal mouth is re-entry to the
     // overworld — refuse the leg before its first cell.
     if (pv && portalBanned(memOf(state), Math.floor(pv.x) + fx, Math.floor(pv.z) + fz)) {
@@ -5190,28 +5259,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     const q0 = bot.entity?.position;
     if (!q0) break;
     let [dx, dz] = rel.order[(base + (rel.rot || 0)) % rel.order.length];
-    // iter50 .mca scan: the high-support pillar band lives at z=-40..-48
-    // ((32,-40) solid=64, (62,-46) 66, (-22,-42) 62) — the spawn latitude
-    // z=8..12 is open void at every x. A relocation that rotates blindly
-    // inside the void pillar field churns d=0 forever (runs 68/71/72);
-    // steering at the nearest scanned support column is the whole point
-    // of the leg. Picked once per relocation, held until reached.
-    // …but only after the blind rotation has already failed once — a
-    // traverse that walks fine on its own bearing keeps it (the iter41
-    // contract), steering is the answer to the churn, not a replacement.
-    // iter54: except on the scan-proven dead spawn latitude — no column
-    // at z in [5,15] tops out at any x, so the "wait for the first
-    // failure" gate there only burns 5-8min of every run (run 76 never
-    // relocated at all). Steering pre-arms the moment a relocation step
-    // runs at that latitude.
-    if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0 || SPAWN_LAT(q0.z))) {
-      let best = null;
-      for (const t of CLIMB_TARGETS) {
-        const d = Math.hypot(t.x - q0.x, t.z - q0.z);
-        if (d < 12) continue; // already inside it — nothing to steer at
-        if (!best || d < best.d) best = { ...t, d };
-      }
-      if (best) rel.target = { x: best.x, z: best.z };
+    // Runtime steering: after the blind rotation has failed once, steer at
+    // the best column found in the currently loaded chunks. The scanner is
+    // seed-agnostic; if no mass is loaded yet the ordinary floor traverse
+    // keeps moving and the cache is refreshed as new chunks arrive.
+    if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0)) {
+      const scan = runtimeColumnScan(bot, mem);
+      if (scan.best && scan.best.d >= 12) rel.target = { x: scan.best.x, z: scan.best.z };
     }
     if (rel.target) {
       const tx = rel.target.x - q0.x;
@@ -5231,9 +5285,6 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     let entered = false;
     for (const dy of [0, -1, 1]) {
       const ty = Math.floor(q0.y) + dy;
-      // iter54 negative scan gate: a relocation step deeper into z>+2 at
-      // height walks scan-proven void — skip the cell entirely.
-      if (voidBandStepVeto(ty, q0.z, cz)) continue;
       if (portalBanned(mem, cx, cz)) continue; // iter56: never path into the spawn portal mouth
       const floor = blockAt(bot, cx, ty - 1, cz);
       const feet = blockAt(bot, cx, ty, cz);
@@ -5377,7 +5428,7 @@ async function minePillarStock(bot, mcData, deadline) {
 // iter52: the committed descent — the mirror of the committed rise. A
 // beamdead at height means the pillar top is spent; the only productive
 // continuation is DOWN the bot's own column to the walkable delta floor
-// (y<=50), then the floor-level traverse toward the z=-40..-48 support
+// (y<=50), then the floor-level traverse toward the best runtime-scanned support
 // band. Same dig-down bites as iter43b (drop probe <=3, never hot), same
 // exclusive time-boxed ownership as committedVerticalRise — while it is
 // armed no rise leg preempts the downward commitment.
@@ -5392,8 +5443,8 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
   if (y <= 50) {
     mem._committedDescent = null;
     // Hand off to the floor-level traverse: rot=1/fails=1 pre-trips the
-    // blind rotation so the CLIMB_TARGETS steering engages immediately —
-    // the whole point of the descent is the z=-40..-48 support band.
+    // blind rotation so runtime-scan steering engages immediately —
+    // the whole point of the descent is reaching a scan-proven support column.
     mem._floorTraverse = { x0: p.x, z0: p.z };
     mem._relocate = { x0: p.x, z0: p.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [] };
     mem._oscRing = [];
@@ -5863,14 +5914,9 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       mem._oscRing = [];
     }
   }
-  // iter54 run-76: spawn-latitude pre-arm. The .mca scan already proved no
-  // column at z in [5,15] tops out at ANY x — yet run 76 spent its whole
-  // 9 minutes there because the rise "worked" for 30+ blocks before the
-  // pillars converged, so neither the oscillation invariant nor the blind
-  // rotation failure ever fired (relocations: 0). A beamdead mark at
-  // height on that latitude is all the proof needed: arm the steered
-  // relocation NOW (rot/fails pre-tripped so the CLIMB_TARGETS bearing
-  // engages on the first step).
+  // Generic spent-column pre-arm: at height, when the local overhead scan
+  // is void and the beam/ledge evidence says this column is spent, commit
+  // downward before another rise leg reinvests in the same empty column.
   {
     const pp = bot.entity.position;
     if (
@@ -5878,8 +5924,8 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       !mem._committedRise &&
       !mem._committedDescent &&
       pp.y >= 58 &&
-      SPAWN_LAT(Math.floor(pp.z)) &&
-      (Object.keys(mem._beamDead || {}).length >= 1 || (mem._ledgeRefusals?.count || 0) >= 2 || (mem._ledgeRefusals?.streak || 0) >= 2)
+      !localClimbColumn(bot, Math.floor(pp.x), Math.floor(pp.y), Math.floor(pp.z)).good &&
+      Object.keys(mem._beamDead || {}).length >= 1
     ) {
       // iter55 run-77: the pre-arm must NOT arm a bare relocation — at
       // y>=58 over the void the traverse physically cannot walk (every
@@ -5890,7 +5936,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       mem._committedDescent = { x: Math.floor(pp.x), z: Math.floor(pp.z), until: Date.now() + 240000 };
       mem._relocate = null;
       mem._oscRing = [];
-      log?.(`[nether] spawn-latitude pre-arm @${Math.floor(pp.x)},${Math.floor(pp.z)} y=${Math.floor(pp.y)} — committed descent`);
+      log?.(`[nether] spent-column pre-arm @${Math.floor(pp.x)},${Math.floor(pp.z)} y=${Math.floor(pp.y)} — committed descent`);
     }
   }
   // iter41 run-55: the global anti-oscillation invariant — no leg may hold
@@ -6209,6 +6255,30 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     // itself, checked before the band sends us up to meet it.
     const sight = await sightFortress(bot, mcData, mem, log, deadline);
     if (sight) return sight;
+    // Scan Before Climb: on the floor, never pillar up a column whose
+    // overhead scan is void. Arm floor relocation toward the best runtime
+    // column; if none is loaded, tunnel along the floor frontier so fresh
+    // chunks arrive. The rise is allowed only on real scanned mass.
+    if (y <= 54 && y < BAND_LO && !mem._fortressSite && !siteNear) {
+      const lx = Math.floor(bot.entity.position.x);
+      const ly = Math.floor(bot.entity.position.y);
+      const lz = Math.floor(bot.entity.position.z);
+      const local = mem._climbScan && mem._climbScan.x === lx && mem._climbScan.z === lz && Date.now() - (mem._climbScan.ts || 0) < 5000
+        ? mem._climbScan
+        : (mem._climbScan = { ...localClimbColumn(bot, lx, ly, lz), ts: Date.now(), x: lx, z: lz });
+      if (!local.good) {
+        const scan = runtimeColumnScan(bot, mem);
+        if (scan.best) {
+          if (!mem._relocate) {
+            mem._relocate = { x0: lx, z0: lz, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [], target: { x: scan.best.x, z: scan.best.z } };
+          } else if (!mem._relocate.target) mem._relocate.target = { x: scan.best.x, z: scan.best.z };
+          const rrScan = await relocateColumnStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+          if (rrScan) return travelDone(log, `fortress scanfloor ${rrScan.message || rrScan}`);
+        }
+        if (scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
+        return await fortressTunnel(bot, mcData, mem, log, deadline);
+      }
+    }
     // Below BAND_LO the way is UP, not more horizontal wandering —
     // stair/pillar first (fortress rise), tunnel legs only inside it.
     if (y < BAND_LO || y > BAND_HI) return await horizonClimb(bot, mcData, mem, log, deadline);

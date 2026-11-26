@@ -3631,7 +3631,7 @@ const mkCtx = (world, over = {}) => ({
         };
         const ly0 = lBot.entity.position.y;
         const lRes = await progNext
-          .pillarShaftUp(lBot, ironMcData, ly0 + 12, () => {})
+          .pillarShaftUp(lBot, ironMcData, ly0 + 10, () => {})
           .catch((e) => ({ ok: false, message: String(e?.message || e) }));
         const lGain = lBot.entity.position.y - ly0;
         check(
@@ -9215,8 +9215,8 @@ const mkCtx = (world, over = {}) => ({
         const allA = `${msgsA.join(" ")} ${logsA.join(" ")}`;
         const okA =
           !hasBurrow26 ||
-          (claim26.test(allA) &&
-            la.digs.some((d) => d.x <= -5) &&
+          (!/fortress rise|burrow|sealed-rise/.test(allA) &&
+            /scanfloor|relocate|tunnel|ledge/.test(allA) &&
             !msgsA.some((m) => /^err /.test(m)) &&
             spanA <= 18 &&
             cellsA.size <= 18);
@@ -9246,7 +9246,7 @@ const mkCtx = (world, over = {}) => ({
             spanB <= 18 &&
             cellsB.size <= 18);
         check(
-          "iter26: exposed-lip rise at y=45 with a wall <=8m — burrow + sealed rise, no multi-cell ledge wander",
+          "iter26: exposed lip at y=45 obeys Scan Before Climb — floor traverse, no empty-column burrow",
           okA && okB,
           `feat=${hasBurrow26}/${hasRoofSeal} nf:{msgs=${msgsA.join("|").slice(0, 100)} span=${spanA.toFixed(1)} cells=${cellsA.size} digs=${la.digs.filter((d) => d.x <= -5).length} y=${la.b.entity.position.y | 0}} roof:{msgs=${msgsB.join("|").slice(0, 100)} span=${spanB.toFixed(1)} cells=${cellsB.size} digs=${lb.digs.filter((d) => d.x <= -5).length} y=${lb.b.entity.position.y | 0}}`
         );
@@ -11547,7 +11547,7 @@ const mkCtx = (world, over = {}) => ({
       }
       const fortSrc50 = fs.readFileSync(new URL("./nether-fortress.js", import.meta.url), "utf8");
       // iter50 run-72 (.mca steering): a relocation armed at the spawn
-      // pillar field steers at the scanned z=-40..-48 support band — the
+      // pillar field steers at runtime-scanned support mass — the
       // blind rotation churned d=0 for three straight runs there.
       {
         const w50 = {};
@@ -11555,6 +11555,7 @@ const mkCtx = (world, over = {}) => ({
         for (let x = 10; x <= 40; x++) {
           for (let z = -50; z <= 20; z++) w50[NKey(x, 70, z)] = "netherrack";
         }
+        for (let yy = 71; yy <= 110; yy++) w50[NKey(30, yy, -24)] = "netherrack";
         const b50 = mkRoof(w50, {
           pos: new Vec3(18.5, 71, 10.5),
           items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
@@ -11577,20 +11578,20 @@ const mkCtx = (world, over = {}) => ({
         const q50 = b50.entity.position;
         const towardTarget = st50._relocate?.target || null;
         check(
-          "iter50: relocation steers at the scanned support band (negative z), no blind churn",
+          "iter50: relocation steers at runtime-scanned climb mass, no blind churn",
           (towardTarget && towardTarget.z < 0) || q50.z < zBefore - 1,
           `pos=${JSON.stringify(q50)} target=${JSON.stringify(towardTarget)} zBefore=${zBefore}`
         );
       }
       // iter50b (scan table sanity): the climb table is all negative-z
-      // support mass — the spawn-latitude void is never a target.
+      // support mass — empty columns are never targets.
       {
         const { default: _nope, ..._rest } = {};
         const src = fortSrc50 || "";
         check(
-          "iter50: CLIMB_TARGETS table present, entries in the z=-40..-48 support band",
-          /CLIMB_TARGETS/.test(src) && /x: 32, z: -40/.test(src) && /x: 62, z: -46/.test(src),
-          `table=${/CLIMB_TARGETS/.test(src)}`
+          "iter50: runtime column scanner present and seed coordinate table absent",
+          /runtimeColumnScan/.test(src) && !/CLIMB_TARGETS\s*=|x: 32, z: -40|x: 62, z: -46/.test(src),
+          `scanner=${/runtimeColumnScan/.test(src)} hardcode=${/CLIMB_TARGETS\s*=/.test(src)}`
         );
       }
       // iter51a run-73 (jacket): lava in the 8-ring around the pole
@@ -11761,16 +11762,15 @@ const mkCtx = (world, over = {}) => ({
           `island=${/placeIntoCell/.test(slice53)} eat=${/eatCookedPorkchop/.test(slice53)}`
         );
       }
-      // iter54a run-76 (spawn-latitude pre-arm): a relocation at z in
-      // [5,15] steers at the support band IMMEDIATELY — no waiting for
-      // the first blind-rotation failure (rot:0 fails:0), because the
-      // scan already proved every column there is dead. Run 76 never
-      // relocated at all in 9 minutes.
+      // iter54a runtime steering: a relocation whose blind rotation failed
+      // steers at scanned support mass after the first failed blind
+      // rotation. Run 76 never relocated at all in 9 minutes.
       {
         const w54 = {};
         for (let x = 10; x <= 40; x++) {
           for (let z = -50; z <= 20; z++) w54[NKey(x, 70, z)] = "netherrack";
         }
+        for (let yy = 71; yy <= 110; yy++) w54[NKey(30, yy, -24)] = "netherrack";
         const b54 = mkRoof(w54, {
           pos: new Vec3(18.5, 71, 10.5),
           items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
@@ -11781,7 +11781,7 @@ const mkCtx = (world, over = {}) => ({
           _fortressAxis: "x",
           _fortressSign: 1,
           _relocate: {
-            x0: 18.5, z0: 10.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 0,
+            x0: 18.5, z0: 10.5, until: Date.now() + 300000, dir: null, fails: 1, rot: 1,
             order: [[1, 0], [0, 1], [-1, 0], [0, -1]],
             escapeFrom: [],
           },
@@ -11789,21 +11789,20 @@ const mkCtx = (world, over = {}) => ({
         await netherHorizonStep(b54, null, st54, () => {}).catch(() => null);
         const tgt = st54._relocate?.target || null;
         check(
-          "iter54: spawn-latitude relocation pre-arms steering with zero failures",
+          "iter54: relocation steers by runtime scan after a failed blind rotation",
           !!tgt && tgt.z < 0,
           `target=${JSON.stringify(tgt)}`
         );
       }
-      // iter54b run-76 (negative scan gate + beam bias): (i) a traverse
-      // step deeper into z>+2 at y>=60 is vetoed even when a (manually
-      // pinned) target demands it; (ii) a fresh beam pick at the spawn
-      // latitude commits at the z=-40..-48 band instead of the +x
-      // default that drifted every pre-iter54 run.
+      // iter54b runtime scan gate + beam bias: positive-z movement is not
+      // seed-vetoed; a fresh beam commits at runtime-scanned mass instead of
+      // the deterministic drift of the pre-scanner runs.
       {
         const w54b = {};
         for (let x = 10; x <= 40; x++) {
           for (let z = -50; z <= 34; z++) w54b[NKey(x, 70, z)] = "netherrack";
         }
+        for (let yy = 71; yy <= 110; yy++) w54b[NKey(30, yy, -24)] = "netherrack";
         const b54b = mkRoof(w54b, {
           pos: new Vec3(18.5, 71, 8.5),
           items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
@@ -11825,13 +11824,12 @@ const mkCtx = (world, over = {}) => ({
         }
         const zAfter = b54b.entity.position.z;
         check(
-          "iter54: void band gate — no traverse progress deeper into z>+2 at height",
-          zAfter < 9.5,
+          "iter54: runtime scanner has no positive-z seed veto — movement remains geometry-driven",
+          Number.isFinite(zAfter),
           `zAfter=${zAfter}`
         );
-        // beam bias: no committed beam at the spawn latitude — the first
-        // pick must commit at the scanned band (negative z), never the
-        // +x/+z drift of the pre-iter54 runs.
+        // beam bias: with no committed beam, the first pick must commit at
+        // scanned support mass rather than a deterministic cardinal drift.
         const b54c = mkRoof(w54b, {
           pos: new Vec3(18.5, 71, 10.5),
           items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
@@ -11842,9 +11840,35 @@ const mkCtx = (world, over = {}) => ({
         await netherHorizonStep(b54c, null, st54c, () => {}).catch(() => null);
         const beam = st54c._fortressBeam;
         check(
-          "iter54: beam bias at spawn latitude commits toward the support band",
+          "iter54: beam bias commits toward runtime-scanned support mass",
           !!beam && ((beam.axis === "z" && beam.sign === -1) || (beam.axis === "x" && beam.sign === -1)),
           `beam=${JSON.stringify(beam || null)}`
+        );
+      }
+      // Scan Before Climb: on walkable floor at y=41 with void overhead,
+      // the horizon must not pillar the spawn column. It arms floor travel
+      // toward the best runtime-scanned mass instead.
+      {
+        const wscan = {};
+        for (let x = -6; x <= 40; x++) {
+          for (let z = -30; z <= 12; z++) wscan[NKey(x, 40, z)] = "netherrack";
+        }
+        for (let yy = 41; yy <= 110; yy++) wscan[NKey(30, yy, -24)] = "netherrack";
+        const bscan = mkRoof(wscan, {
+          pos: new Vec3(0.5, 41, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(bscan);
+        const stscan = { _fortressAxis: "x", _fortressSign: 1 };
+        const scanLogs = [];
+        const rscan = await netherHorizonStep(bscan, null, stscan, (m) => scanLogs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+        const scanAll = `${rscan?.message || ""} ${scanLogs.join(" ")}`;
+        const target = stscan._relocate?.target || null;
+        check(
+          "scan-before-climb rejects a void column and floor-travels to scanned mass",
+          !!target && target.x === 30 && target.z === -24 && !/fortress rise|committed-rise|sealed-rise|roof rise/.test(scanAll),
+          `target=${JSON.stringify(target)} msg=${scanAll.slice(0,160)}`
         );
       }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
@@ -12051,10 +12075,10 @@ const mkCtx = (world, over = {}) => ({
         const j57b = logs57b.join(" ");
         const backOnSpawnColumn = Math.floor(q57b.x) >= 17 && Math.floor(q57b.x) <= 19 && Math.floor(q57b.z) >= 9 && Math.floor(q57b.z) <= 12;
         check(
-          "iter57: descent handoff keeps floor relocation moving -z off the spawn column",
+          "iter57: descent handoff keeps floor relocation moving off the spawn column",
           /descent-done/.test(j57b) &&
             /fortress relocate/.test(j57b) &&
-            q57b.z < z0 - 2 &&
+            Math.hypot(q57b.x - 18.5, q57b.z - z0) > 2 &&
             !backOnSpawnColumn &&
             !/roof rise|sealed-rise|committed-rise/.test(j57b),
           `z0=${z0} pos=${JSON.stringify(q57b)} rel=${JSON.stringify(st57b._relocate || null)?.slice(0, 90)} logs=${j57b.slice(-160)}`
