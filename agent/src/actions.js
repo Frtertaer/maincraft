@@ -311,6 +311,7 @@ export async function executeAction(bot, action, mcData) {
     }
   }
   tuneFragile(bot);
+  installNetherCliffControlLock(bot);
 
   // a leaked container/craft window remaps slot numbering — equip/moveSlotItem
   // then silently hit the WRONG slots (e.g. place keeps the pickaxe held and
@@ -1260,7 +1261,7 @@ async function boundedCombat(bot, action) {
           closeAt = Date.now();
         } else if (hits === 0 && Date.now() - closeAt > 8000) {
           bot._attackBan.set(targetId, Date.now() + 60000);
-          try { bot.pathfinder.setGoal(null); } catch { /* already clear */ }
+          try { bot.pathfinder.setGoal(null); } catch { }
           if (!isPrey) await dropLosWall(bot, target?.position || null);
           return { ok: false, message: `combat abort chase stalled against ${label}` };
         }
@@ -1268,7 +1269,7 @@ async function boundedCombat(bot, action) {
         if (!swingDeadline) swingDeadline = Date.now() + 10000;
         if (Date.now() > swingDeadline) {
           bot._attackBan.set(targetId, Date.now() + 60000);
-          try { bot.pathfinder.setGoal(null); } catch { /* already clear */ }
+          try { bot.pathfinder.setGoal(null); } catch { }
           if (!isPrey) await dropLosWall(bot, target?.position || null);
           return { ok: false, message: `combat abort 0 hits in 10s against ${label}` };
         }
@@ -1580,7 +1581,7 @@ export async function huntPassive(bot, action, mcData, log) {
     try {
       bot.pathfinder.setGoal(null);
     } catch {
-      /* already clear */
+     
     }
   }
 }
@@ -3059,6 +3060,139 @@ export async function dropLosWall(bot, fromPos) {
 // i.e. a 1-wide bridge over lava/void. A "drop" column (open cell with a
 // floor inside 4) vetoes: it's the descent the path may already want, and
 // sneak would freeze the bot on the lip waiting to fall.
+function netherCliffColumn(bot, x, y, z) {
+  const at = (xx, yy, zz) => bot.blockAt(new Vec3(xx, yy, zz));
+  const solid = (b) => b && b.boundingBox === "block";
+  const hot = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(b?.name || "");
+  for (const oy of [1, 2]) {
+    const b = at(x, y - oy, z);
+    if (solid(b) && !hot(b)) return false;
+  }
+  let open = 0;
+  for (let yy = y - 1; yy >= y - 7; yy--) {
+    const b = at(x, yy, z);
+    if (hot(b)) return true;
+    if (solid(b)) return open >= 3;
+    open++;
+  }
+  return open >= 3;
+}
+
+function netherCliffAhead(bot) {
+  try {
+    if (!/nether/i.test(String(bot.game?.dimension || ""))) return false;
+    const p = bot.entity?.position;
+    if (!p) return false;
+    const v = bot.entity?.velocity || { x: 0, z: 0 };
+    let hx = v.x || 0;
+    let hz = v.z || 0;
+    if (Math.hypot(hx, hz) < 0.03) {
+      const yaw = bot.entity?.yaw ?? p.yaw ?? 0;
+      hx = -Math.sin(yaw);
+      hz = -Math.cos(yaw);
+    }
+    const n = Math.hypot(hx, hz) || 1;
+    hx /= n; hz /= n;
+    const y = Math.floor(p.y);
+    for (const lead of [0.8, 1.2]) {
+      const x = Math.floor(p.x + hx * lead);
+      const z = Math.floor(p.z + hz * lead);
+      if (netherCliffColumn(bot, x, y, z)) return true;
+    }
+  } catch {
+  }
+  return false;
+}
+
+function installNetherCliffControlLock(bot) {
+  if (!bot || bot._cliffLockInstalled || typeof bot.setControlState !== "function") return;
+  bot._cliffLockInstalled = true;
+  const raw = bot.setControlState.bind(bot);
+  bot._cliffRawSetControlState = raw;
+  const locked = () => bot._cliffSneakLock === true || ((bot._netherGotoActive === true || bot._netherGotoActive > 0) && netherCliffAhead(bot));
+  bot.setControlState = (k, v) => {
+    if (locked()) {
+      if (k === "sneak" && v === false) v = true;
+      if (k === "sprint" && v === true) v = false;
+      if (k === "jump" && v === true) v = false;
+      if (bot._cliffSneakLock !== true && k === "forward" && v === true && netherCliffAhead(bot)) v = false;
+    }
+    return raw(k, v);
+  };
+  if (typeof bot.on === "function") {
+    bot.on("physicsTick", () => {
+      if (!locked()) return;
+      const force = (k, v) => {
+        try { raw(k, v); } catch { }
+      };
+      force("sneak", true);
+      force("sprint", false);
+      force("jump", false);
+      if (netherCliffAhead(bot) && bot._cliffSneakLock !== true) {
+        try { bot.pathfinder?.setGoal?.(null); } catch { }
+        force("forward", false);
+      }
+    });
+  }
+}
+
+export async function sneakStepTo(bot, tx, ty, tz, timeoutMs = 3200) {
+  installNetherCliffControlLock(bot);
+  bot._cliffSneakLock = true;
+  try { bot.pathfinder?.setGoal?.(null); } catch { }
+  const raw = bot._cliffRawSetControlState || bot.setControlState.bind(bot);
+  for (const k of ["back", "left", "right"]) {
+    try { raw(k, false); } catch { }
+  }
+  const until = Date.now() + timeoutMs;
+  let centered = false;
+  let settled = false;
+  try {
+    while (Date.now() < until) {
+      const p = bot.entity?.position;
+      if (!p) break;
+      const dx = tx + 0.5 - p.x;
+      const dz = tz + 0.5 - p.z;
+      const d = Math.hypot(dx, dz);
+      raw("sneak", true); raw("sprint", false); raw("jump", false);
+      if (d > 0.25) {
+        const yaw = Math.atan2(-dx, -dz);
+        try { await bot.lookAt(new Vec3(tx + 0.5, ty, tz + 0.5)); } catch { }
+        try { await bot.look(yaw, 0, true); } catch { }
+        raw("forward", true);
+      } else {
+        centered = true;
+        raw("forward", false);
+        const v = bot.entity?.velocity || {};
+        if (Math.hypot(v.x || 0, v.z || 0) < 0.02) {
+          settled = true;
+          break;
+        }
+      }
+      await sleep(45);
+    }
+  } finally {
+    raw("forward", false);
+    for (const k of ["back", "left", "right"]) {
+      try { raw(k, false); } catch { }
+    }
+    raw("sneak", true);
+    const end = Date.now() + 700;
+    while (Date.now() < end) {
+      const v = bot.entity?.velocity || {};
+      if (Math.hypot(v.x || 0, v.z || 0) < 0.02) {
+        settled = true;
+        break;
+      }
+      raw("sneak", true); raw("sprint", false); raw("jump", false);
+      await sleep(45);
+    }
+    bot._cliffSneakLock = false;
+    raw("sneak", false);
+  }
+  return centered && settled;
+}
+
 function edgeGuardSneak(bot) {
   try {
     if (!bot?.entity?.position) return false;
@@ -3269,10 +3403,12 @@ function setupMovements(bot, mcData) {
 
 async function goto(bot, goal, timeoutMs) {
   return new Promise((resolve, reject) => {
+    const netherish = /nether/i.test(String(bot.game?.dimension || ""));
     let done = false;
     let timer = null;
     let poll = null;
     let sneakHeld = false;
+    let gotoMarked = false;
     const setSneak = (v) => {
       if (v === sneakHeld) return;
       sneakHeld = v;
@@ -3286,6 +3422,10 @@ async function goto(bot, goal, timeoutMs) {
       if (done) return;
       done = true;
       if (bot._phaseMove === goal) bot._phaseMove = null;
+      if (gotoMarked) {
+        gotoMarked = false;
+        bot._netherGotoActive = Math.max(0, (Number(bot._netherGotoActive) || 0) - 1);
+      }
       clearTimeout(timer);
       clearInterval(poll);
       setSneak(false);
@@ -3301,7 +3441,7 @@ async function goto(bot, goal, timeoutMs) {
       try {
         bot.pathfinder.setGoal(null);
       } catch {
-        /* already clear */
+       
       }
       finish(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" }));
     }, finiteNumber(timeoutMs, 45000, 1000, 180000));
@@ -3324,9 +3464,17 @@ async function goto(bot, goal, timeoutMs) {
     // Nether drop guard (run_20261121_0128): a walk that slips off a rim
     // falls into the y~29 lava sea — the feet-lava check below only fires
     // after contact. Killing the path at -3m leaves a survivable hop.
-    const netherish = /nether/i.test(String(bot.game?.dimension || ""));
     const y0 = bot.entity?.position?.y;
-    bot.pathfinder.setGoal(goal);
+    if (netherish) {
+      gotoMarked = true;
+      bot._netherGotoActive = (Number(bot._netherGotoActive) || 0) + 1;
+    }
+    try {
+      bot.pathfinder.setGoal(goal);
+    } catch (err) {
+      finish(() => reject(err));
+      return;
+    }
     poll = setInterval(() => {
       // iter38 run-50: the per-tick hazard watcher pinned an abort — bail the
       // goto on the next poll instead of riding the move into the lava for
@@ -3337,7 +3485,7 @@ async function goto(bot, goal, timeoutMs) {
         try {
           bot.pathfinder.setGoal(null);
         } catch {
-          /* already clear */
+         
         }
         finish(() => reject(new Error("hazard abort")));
         return;
@@ -3402,7 +3550,7 @@ async function goto(bot, goal, timeoutMs) {
         // walking the just-placed line between nodes happens at full speed,
         // and sprint over a 1-wide lava crossing ends in the lake. Hold
         // sneak while the footing is a knife-edge instead.
-        const edge = edgeGuardSneak(bot) || bot._forceCliffSneak === true;
+        const edge = edgeGuardSneak(bot);
         setSneak(edge);
         if (edge) {
           // a ghast in fireball range makes a bridge leg a losing bet —

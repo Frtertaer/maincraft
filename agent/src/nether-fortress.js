@@ -2,7 +2,7 @@
 // lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
-import { executeAction, findBlockingEntity } from "./actions.js";
+import { executeAction, findBlockingEntity, sneakStepTo } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
 import { Vec3 } from "vec3";
@@ -1352,7 +1352,6 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   const left = deadline - Date.now();
   if (left < 700) return false;
   if (cliffEdge) {
-    bot._forceCliffSneak = true;
     try {
       bot.setControlState("sprint", false);
       bot.setControlState("sneak", true);
@@ -1374,24 +1373,31 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
     }
   }, 90);
   let r;
+  let directCliffStep = false;
   try {
-    r = await executeAction(
-      bot,
-      {
-        type: "goto",
-        x: ix,
-        y: iy,
-        z: iz,
-        range: cliffEdge ? Math.min(range, 0.25) : range,
-        timeoutMs: Math.max(1000, Math.min(12000, left)),
-      },
-      mcData
-    ).catch(() => ({ ok: false }));
+    directCliffStep =
+      cliffEdge &&
+      p0 &&
+      Math.floor(p0.y) === iy &&
+      Math.hypot(ix + 0.5 - p0.x, iz + 0.5 - p0.z) <= 1.8;
+    r = directCliffStep
+      ? { ok: await sneakStepTo(bot, ix, iy, iz, Math.min(3200, left)).catch(() => false) }
+      : await executeAction(
+          bot,
+          {
+            type: "goto",
+            x: ix,
+            y: iy,
+            z: iz,
+            range,
+            timeoutMs: Math.max(1000, Math.min(12000, left)),
+          },
+          mcData
+        ).catch(() => ({ ok: false }));
   } finally {
     clearInterval(watch);
-    if (cliffEdge) {
+    if (cliffEdge && !directCliffStep) {
       await settleInsideCell(bot, ix, iy, iz, 900).catch(() => false);
-      bot._forceCliffSneak = false;
       try {
         bot.setControlState("sneak", false);
       } catch {

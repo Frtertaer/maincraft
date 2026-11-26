@@ -12048,6 +12048,84 @@ const mkCtx = (world, over = {}) => ({
           `pos=${JSON.stringify(qSolid)} sneakPresses=${sneakPresses} commit=${JSON.stringify(stSolid._relocate?._digCommit)} hist=${bSolid._hist.slice(-24).join(",")}`
         );
       }
+      {
+        const { executeAction } = await import("./actions.js");
+        const wLock = {};
+        for (const z of [-13, -12, -11]) {
+          wLock[NKey(42, 40, z)] = "basalt";
+        }
+        for (const z of [-16, -15, -14]) {
+          wLock[NKey(42, 31, z)] = "lava";
+          wLock[NKey(42, 30, z)] = "lava";
+        }
+        const bLock = mkRoof(wLock, {
+          pos: new Vec3(42.5, 41, -12.2),
+          fallback: () => "air",
+        });
+        await executeAction(bLock, { type: "chat", text: "lock install" }, null);
+        bLock._netherGotoActive = true;
+        bLock.pathfinder.goal = { x: 42, y: 41, z: -20 };
+        bLock.entity.yaw = 0;
+        bLock.entity.velocity = new Vec3(0, 0, -0.24);
+        bLock.setControlState("forward", true);
+        bLock.setControlState("sneak", false);
+        bLock.setControlState("sprint", true);
+        bLock.setControlState("jump", true);
+        bLock.emit("physicsTick");
+        check(
+          "iter65: physicsTick cliff-lock overrides pathfinder controls and brakes before the shelf lip",
+          bLock._controls.sneak === true &&
+            bLock._controls.sprint === false &&
+            bLock._controls.jump === false &&
+            bLock._controls.forward === false &&
+            bLock.pathfinder.goal === null &&
+            Math.floor(bLock.entity.position.z) >= -13,
+          `pos=${JSON.stringify(bLock.entity.position)} controls=${JSON.stringify(bLock._controls)} goal=${JSON.stringify(bLock.pathfinder.goal)} hist=${bLock._hist.join(",")}`
+        );
+      }
+      {
+        const { sneakStepTo } = await import("./actions.js");
+        const wStep = {};
+        for (const z of [-13, -12, -11]) {
+          wStep[NKey(42, 40, z)] = "basalt";
+        }
+        for (const z of [-16, -15, -14]) {
+          wStep[NKey(42, 31, z)] = "lava";
+          wStep[NKey(42, 30, z)] = "lava";
+        }
+        const bStep = mkRoof(wStep, {
+          pos: new Vec3(42.5, 41, -11.5),
+          fallback: () => "air",
+        });
+        patchWalk(bStep);
+        bStep.lookAt = async (p) => { bStep._look = { x: p.x, y: p.y, z: p.z }; };
+        bStep._yaws = [];
+        bStep.look = async (yaw) => { bStep._yaws.push(yaw); };
+        const walkSet = bStep.setControlState.bind(bStep);
+        bStep.setControlState = (k, v) => {
+          walkSet(k, v);
+          if (k === "forward" && v === false) bStep.entity.velocity = new Vec3(0, 0, 0);
+        };
+        bStep.entity.velocity = new Vec3(0, 0, -0.18);
+        const okStep = await sneakStepTo(bStep, 42, 41, -13, 2500);
+        const qStep = bStep.entity.position;
+        const firstForwardOff = bStep._hist.indexOf("forward=false");
+        const lastSneakOff = bStep._hist.lastIndexOf("sneak=false");
+        check(
+          "iter65: sneakStepTo centers on the last shelf cell and damps velocity with sneak held",
+          okStep === true &&
+            Math.abs(qStep.x - 42.5) <= 0.26 &&
+            Math.abs(qStep.z + 12.5) <= 0.26 &&
+            Math.floor(qStep.z) === -13 &&
+            qStep.y >= 41 &&
+            Math.hypot(bStep.entity.velocity.x, bStep.entity.velocity.z) < 0.02 &&
+            firstForwardOff >= 0 &&
+            lastSneakOff > firstForwardOff &&
+            bStep._yaws.length > 0 &&
+            bStep._yaws.every((yaw) => Math.abs(yaw) < 0.2),
+          `ok=${okStep} pos=${JSON.stringify(qStep)} vel=${JSON.stringify(bStep.entity.velocity)} yaws=${(bStep._yaws || []).join("/")} hist=${bStep._hist.join(",")}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
