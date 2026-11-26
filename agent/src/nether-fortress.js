@@ -4754,7 +4754,17 @@ function noteWarpedForest(bot, state, log) {
 // beats rescue here: never bite a cell that has heat in any face-neighbor
 // or directly overhead.
 function lavaNearTunnel(bot, x, y, z) {
-  for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 2, 0]]) {
+  // iter45 run-64: the veto covers exactly the cells whose lava would flow
+  // into the dug 1x2 face — horizontal neighbors at the feet level AND at
+  // the head level, plus the cap directly overhead (y+2). Lava sealed one
+  // rock higher (y+3+) or anywhere below the intact floor cannot enter the
+  // tunnel; vetoing it made most delta columns undiggable (10 refusals, 0
+  // completions, x yo-yo 18->47->19).
+  for (const [ox, oy, oz] of [
+    [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+    [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+    [0, 2, 0],
+  ]) {
     if (hotKind(blockAt(bot, x + ox, y + oy, z + oz))) return true;
   }
   return false;
@@ -4777,7 +4787,24 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     log?.(`[nether] relocateColumn timed out at +${distMoved | 0}m`);
     return null;
   }
-  if (distMoved >= 30) {
+  let escapedTraps = false;
+  if (distMoved < 30) {
+    const zonesNow = trapZonesActive(mem);
+    if (zonesNow.length) {
+      let minTrap = Infinity;
+      for (const zn of zonesNow) minTrap = Math.min(minTrap, Math.hypot(p.x - zn.x, p.z - zn.z));
+      const fx = Math.floor(p.x);
+      const fy = Math.floor(p.y);
+      const fz = Math.floor(p.z);
+      const safeHere =
+        standableFloor(blockAt(bot, fx, fy - 1, fz)) &&
+        !hotKind(blockAt(bot, fx, fy - 1, fz)) &&
+        !hotKind(blockAt(bot, fx, fy, fz)) &&
+        !hotKind(blockAt(bot, fx, fy + 1, fz));
+      if (minTrap >= 20 && safeHere) escapedTraps = true;
+    }
+  }
+  if (distMoved >= 30 || escapedTraps) {
     // fresh column reached — every climb memory resets so the new rise
     // does not inherit the trap region's dead beams/refusals.
     mem._relocate = null;
@@ -4879,26 +4906,52 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // no trail road downward (or none recorded) — fall through to the
     // crust tunneling below rather than freeze the relocation.
   }
-  if (!rel.dir) {
+  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  if (!rel.order) {
+    // iter45 run-64: blind tunneling through pocket rock either dies
+    // (run-63) or refuses everything (run-64). Score every bearing by the
+    // natural open cavities it crosses — air cells with a standable floor
+    // and a 2-block lava buffer, sampled 4..12m out at the working horizon
+    // — and traverse THROUGH existing air, digging only the short gaps.
     const zones = trapZonesActive(mem);
-    let best = null;
-    let bestScore = -1;
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const caveScore = (dx, dz) => {
+      let score = 0;
+      for (const dd of [4, 6, 8, 10, 12]) {
+        for (const dy of [0, -1, -2, -3]) {
+          const cx = Math.floor(p.x) + dx * dd;
+          const cz = Math.floor(p.z) + dz * dd;
+          const ty = Math.floor(p.y) + dy;
+          if (ty < 40 || ty > 66) continue;
+          const feet = blockAt(bot, cx, ty, cz);
+          const head = blockAt(bot, cx, ty + 1, cz);
+          if (!feet || !isAir(feet) || !head || !isAir(head)) continue;
+          if (!standableFloor(blockAt(bot, cx, ty - 1, cz))) continue;
+          if (hotKind(blockAt(bot, cx, ty - 1, cz))) continue;
+          let hot = false;
+          for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [2, 0, 0], [-2, 0, 0], [0, 0, 2], [0, 0, -2], [0, 2, 0]]) {
+            if (hotKind(blockAt(bot, cx + ox, ty + oy, cz + oz))) {
+              hot = true;
+              break;
+            }
+          }
+          if (!hot) score += 13 - dd; // nearer cavities steer sooner
+        }
+      }
+      return score;
+    };
+    const scored = DIRS.map(([dx, dz]) => {
       const tx = p.x + dx * 35;
       const tz = p.z + dz * 35;
       let minD = 999;
       for (const zn of zones) minD = Math.min(minD, Math.hypot(tx - zn.x, tz - zn.z));
       if (!zones.length) minD = 100;
-      if (minD > bestScore) {
-        bestScore = minD;
-        best = [dx, dz];
-      }
-    }
-    rel.dir = best || [1, 0];
-    rel.dirIdx = 0;
+      return { d: [dx, dz], score: caveScore(dx, dz) * 10 + minD };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    rel.order = scored.map((s2) => s2.d);
+    rel.dir = rel.order[0];
   }
-  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-  const base = DIRS.findIndex(([a, b]) => a === rel.dir[0] && b === rel.dir[1]);
+  const base = 0; // rel.order is pre-sorted best-first; rot walks it
   // iter42b run-57: 28/28 relocations refused because every 6m chunk probe
   // demanded OPEN AIR — inside the crust maze every bearing is netherrack.
   // The spec always said "by solid floor OR TUNNEL": advance one column at
@@ -4911,7 +4964,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
     if (!q0) break;
-    const [dx, dz] = DIRS[(base + (rel.rot || 0)) % DIRS.length];
+    const [dx, dz] = rel.order[(base + (rel.rot || 0)) % rel.order.length];
     const cx = Math.floor(q0.x) + dx;
     const cz = Math.floor(q0.z) + dz;
     let entered = false;
@@ -4929,7 +4982,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       if (Date.now() > deadline - 2500) break;
       const headNow = blockAt(bot, cx, ty + 1, cz);
       if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
-        if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty + 1, cz)) continue;
+        if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty, cz)) continue;
         if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
       }
       const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);

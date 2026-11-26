@@ -11238,6 +11238,110 @@ const mkCtx = (world, over = {}) => ({
           `x=${q44.x.toFixed(1)} z=${q44.z.toFixed(1)}`
         );
       }
+      // iter45a run-64 (probe tuning): lava sealed one rock above the
+      // tunnel cap (y+3 from the feet) cannot flow in — the veto must not
+      // fire, the dig goes through.
+      {
+        const w45a = {};
+        for (let x = -2; x <= 8; x++) {
+          for (let z = -2; z <= 2; z++) {
+            w45a[NKey(x, 63, z)] = "netherrack";
+            for (const y of [64, 65]) {
+              if (x >= 1) w45a[NKey(x, y, z)] = "netherrack";
+            }
+          }
+        }
+        w45a[NKey(1, 66, 0)] = "netherrack"; // intact tunnel cap rock
+        w45a[NKey(1, 67, 0)] = "lava"; // sealed one rock higher — harmless
+        const b45a = mkRoof(w45a, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st45a = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], order: [[1, 0]], fails: 0, rot: 0 },
+          _safeTrail: [],
+        };
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b45a, null, st45a, () => {}).catch(() => null);
+          if (b45a.entity.position.x >= 1.5) break;
+        }
+        check(
+          "iter45: lava sealed above the tunnel cap does not veto the dig",
+          b45a.entity.position.x >= 1.5,
+          `x=${b45a.entity.position.x.toFixed(1)}`
+        );
+      }
+      // iter45b run-64 (open-cave routing): the bearing order prefers the
+      // direction whose samples hit natural open cavities over solid rock.
+      {
+        const w45b = {};
+        for (let x = -13; x <= 13; x++) {
+          for (let z = -13; z <= 13; z++) {
+            w45b[NKey(x, 63, z)] = "netherrack";
+            for (const y of [64, 65]) w45b[NKey(x, y, z)] = "netherrack";
+          }
+        }
+        // starting air pocket around the bot
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) {
+            for (const y of [64, 65]) w45b[NKey(x, y, z)] = "air";
+          }
+        }
+        // natural cavity at +z, 4..8 out
+        for (let x = -1; x <= 1; x++) {
+          for (let z = 2; z <= 8; z++) {
+            for (const y of [64, 65]) w45b[NKey(x, y, z)] = "air";
+          }
+        }
+        const b45b = mkRoof(w45b, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st45b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0 },
+          _safeTrail: [],
+        };
+        await netherHorizonStep(b45b, null, st45b, () => {}).catch(() => null);
+        const first45 = st45b._relocate && Array.isArray(st45b._relocate.order) ? st45b._relocate.order[0] : null;
+        check(
+          "iter45: bearing order prefers the natural cavity direction",
+          !!first45 && first45[0] === 0 && first45[1] === 1,
+          `first=${JSON.stringify(first45)}`
+        );
+      }
+      // iter45c run-64 (partial-traverse completion): 20m+ out of every
+      // trap zone on a safe cell counts as a fresh column even when the
+      // straight-line distance fell short of 30m.
+      {
+        const w45c = {};
+        for (let x = -30; x <= 10; x++) {
+          for (let z = -6; z <= 6; z++) w45c[NKey(x, 63, z)] = "netherrack";
+        }
+        const b45c = mkRoof(w45c, {
+          pos: new Vec3(0.5, 64, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st45c = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: -9.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], order: [[1, 0]], fails: 0, rot: 0 },
+          _trapZones: [{ x: -25, z: 0, r: 16, until: Date.now() + 600000 }],
+          _safeTrail: [],
+        };
+        await netherHorizonStep(b45c, null, st45c, () => {}).catch(() => null);
+        check(
+          "iter45: 20m+ out of all trap zones completes the relocation early",
+          !st45c._relocate && (st45c._relocations || 0) >= 1 && (st45c._climbGrace || 0) > 0,
+          `relocate=${!!st45c._relocate} relocs=${st45c._relocations || 0} grace=${st45c._climbGrace || 0}`
+        );
+      }
     }
   }
 }
