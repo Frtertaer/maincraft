@@ -1,50 +1,28 @@
-# Benchmark Run — run_20261126_092445_STALL_DETECTED
+# Benchmark Run — run_20261126_101808_DEATH_LIMIT_REACHED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-26T09:24:45.399Z |
-| end | 2026-11-26T09:40:51.497Z |
-| duration | 966s (16.1 min) |
-| wall_clock | 16.1 min |
+| start | 2026-11-26T10:18:08.026Z |
+| end | 2026-11-26T10:19:55.006Z |
+| duration | 107s (1.8 min) |
+| wall_clock | 1.8 min |
 | clock_mode | wall |
 | stage | fresh |
-| stop_reason | **STALL_DETECTED** |
+| stop_reason | **DEATH_LIMIT_REACHED** |
 | start_phase | blaze |
-| final_phase | blaze |
+| final_phase | wood |
 | clear | false |
-| deaths | 0 (limit 1) |
-| final_pos | 13,94,-16 |
+| deaths | 1 (limit 1) |
+| final_pos | -10,72,11 |
 | hp | 20 |
 | food | 20 |
-| food_bank | 120 (cooked 120) |
+| food_bank | 0 (cooked 0) |
 | llmOk | false |
 | checkpoint | saved -> checkpoints/split4_diamond_pick |
 
 ### Inventory (final)
-- stick x1
-- diamond x1
-- gravel x8
-- bucket x1
-- stone_axe x1
-- bucket x1
-- wheat_seeds x1
-- iron_ingot x1
-- cooked_porkchop x15
-- leather x1
-- coal x5
-- flint x1
-- oak_log x2
-- stone_sword x1
-- basalt x43
-- basalt x3
-- iron_pickaxe x1
-- iron_sword x1
-- diamond_pickaxe x1
-- birch_log x6
-- flint_and_steel x1
-- crafting_table x2
-- shield x1
+_empty_
 
 ## Splits Timeline (first obtained)
 | milestone | t+MM:SS |
@@ -72,9 +50,11 @@
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 480.0 | 49.7% |
-| loopPace | 407.0 | 42.1% |
-| combat | 78.8 | 8.2% |
+| pourLavaLakeObsidian | 44.9 | 41.9% |
+| combat | 27.4 | 25.6% |
+| phaseNetherBlaze | 27.4 | 25.6% |
+| sealNightHole | 5.2 | 4.9% |
+| loopPace | 1.7 | 1.6% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -82,7 +62,7 @@
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 1 |
+| server_lag_spikes | 0 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | column_relocations | 0 |
@@ -91,33 +71,33 @@
 ## Last 25 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
-| 00:00 | milestone | 18,41,10 | stone_pickaxe |
-| 00:00 | milestone | 18,41,10 | food_bank_16 |
-| 00:00 | milestone | 18,41,10 | shield |
-| 00:00 | milestone | 18,41,10 | bucket |
-| 00:00 | milestone | 18,41,10 | iron_pickaxe |
-| 00:00 | milestone | 18,41,10 | nether_portal |
-| 00:00 | split | 18,41,10 | SPLIT_1 auto-passed (nether resume) |
-| 00:00 | split | 18,41,10 | SPLIT_2 auto-passed (nether resume) |
-| 00:00 | split | 18,41,10 | SPLIT_3 auto-passed (nether resume) |
-| 00:00 | split | 18,41,10 | SPLIT_4 passed 00:00 |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 01:36 | nether_progress | 19,49,9 | tunnel work netD=8.3m |
-| 02:25 | nether_progress | 19,59,8 | frontier 18m from portal |
-| 03:27 | nether_progress | 19,65,-2 | tunnel work netD=8.2m |
-| 04:26 | nether_progress | 12,63,-6 | tunnel work netD=8.0m |
-| 05:10 | nether_progress | 12,67,-14 | tunnel work netD=8.2m |
-| 05:34 | nether_progress | 13,67,-16 | frontier 37m from portal |
-| 06:33 | nether_progress | 11,76,-16 | tunnel work netD=9.2m |
-| 07:45 | nether_progress | 11,89,-16 | frontier 55m from portal |
-| 09:49 | nether_progress | 11,91,-16 | tunnel work netD=8.2m |
-| 13:24 | lag_spike | 13,94,-16 | tick drift 5838ms |
-| 16:05 | stall | 13,94,-16 | active=375s maxD=1.8m dy=0.0m win=6m no key-item progress |
-| 16:05 | stop | 13,94,-16 | STALL_DETECTED |
+| 01:12 | hurt | 131,-48,94 | hp=2.1 food=20 |
+| 01:13 | hurt | 131,-48,94 | hp=2.1 food=19 |
+| 01:14 | hurt | 130,-48,94 | hp=2.1 food=20 |
+| 01:15 | hurt | 130,-48,94 | hp=3.1 food=20 |
+| 01:17 | hurt | 130,-48,94 | hp=4.9 food=20 |
+| 01:31 | hurt | 131,-48,94 | hp=14.6 food=20 |
+| 01:32 | hurt | 131,-48,94 | hp=13.1 food=20 |
+| 01:33 | hurt | 132,-47,95 | hp=11.3 food=20 |
+| 01:34 | hurt | 132,-47,95 | hp=10.6 food=20 |
+| 01:35 | hurt | 132,-47,95 | hp=8.6 food=20 |
+| 01:36 | hurt | 132,-47,95 | hp=6.6 food=20 |
+| 01:37 | hurt | 132,-47,95 | hp=4.6 food=20 |
+| 01:38 | hurt | 132,-46,95 | hp=2.6 food=20 |
+| 01:39 | hurt | 131,-48,95 | hp=2.6 food=19 |
+| 01:40 | hurt | 131,-48,95 | hp=3.6 food=20 |
+| 01:41 | hurt | 130,-48,95 | hp=4.6 food=20 |
+| 01:42 | hurt | 130,-48,95 | hp=4.6 food=20 |
+| 01:43 | hurt | 130,-48,95 | hp=4 food=20 |
+| 01:44 | hurt | 130,-48,95 | hp=3.8 food=20 |
+| 01:45 | hurt | 130,-48,95 | hp=2.2 food=20 |
+| 01:46 | hurt | 130,-48,95 | hp=0.6 food=20 |
+| 01:46 | death | 130,-48,95 | #1 phase=blaze |
+| 01:46 | stop | 130,-48,95 | DEATH_LIMIT_REACHED |
+| 01:46 | respawn | 130,-48,95 | phase=wood |
+| 01:46 | log | -10,72,11 | [burrow] night seal failed — not pillaring |
 
 ## SWE Root Cause Analysis
-- Stop reason: **STALL_DETECTED** (6m of active time without key-item progress and <20m movement)
-- Biggest time sinks: `phaseNetherBlaze` 480s (50% wall), `loopPace` 407s (42% wall), `combat` 79s (8% wall)
+- Stop reason: **DEATH_LIMIT_REACHED** (1 deaths >= limit 1)
+- Biggest time sinks: `pourLavaLakeObsidian` 45s (42% wall), `combat` 27s (26% wall), `phaseNetherBlaze` 27s (26% wall)
 - SWE root cause (engineer notes): _to be filled in after review_

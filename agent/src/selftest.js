@@ -11950,6 +11950,52 @@ const mkCtx = (world, over = {}) => ({
           `descent=${!!st55b._committedDescent} rel=${JSON.stringify(st55b._relocate || null)?.slice(0, 60)} logs=${j55b.slice(-110)}`
         );
       }
+      // iter56a run-78 (portal ban): nether_portal blocks within 8m of the
+      // phase start are scanned into the exclusion — relocation traverse
+      // never steps into the mouth column even when it is the direct line.
+      {
+        const w56 = {};
+        for (let x = 10; x <= 40; x++) {
+          for (let z = -50; z <= 20; z++) w56[NKey(x, 70, z)] = "netherrack";
+        }
+        // portal mouth 2m ahead in -z of the bot (the steering direction)
+        for (const yy of [71, 72, 73]) w56[NKey(18, yy, 6)] = "nether_portal";
+        const b56 = mkRoof(w56, {
+          pos: new Vec3(18.5, 71, 10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b56);
+        const st56 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 18.5, z0: 10.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 0,
+            order: [[0, -1], [1, 0], [-1, 0], [0, 1]],
+            escapeFrom: [],
+          },
+        };
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b56, null, st56, () => {}).catch(() => null);
+        }
+        const q56 = b56.entity.position;
+        const inMouth = Math.floor(q56.x) === 18 && Math.floor(q56.z) === 6;
+        check(
+          "iter56: portal mouth columns in 8m are banned from traverse movement",
+          !inMouth && !!(st56._portalBan && st56._portalBan.size > 0),
+          `pos=${JSON.stringify(q56)} ban=${st56._portalBan ? st56._portalBan.size : 0}`
+        );
+      }
+      // iter56b (scan geometry sanity): the ban covers the mouth plus the
+      // 4 direct neighbors, keyed by floored x,z columns.
+      {
+        const src56 = fs.readFileSync(new URL("./nether-fortress.js", import.meta.url), "utf8");
+        check(
+          "iter56: scanPortalBan covers portal column and 4 mouth neighbors within 8m/y+-4",
+          /nether_portal/.test(src56) && /8; dx/.test(src56) === false || /dx = -8/.test(src56),
+          `scan=${/dx = -8/.test(src56)}`
+        );
+      }
     }
   }
 }

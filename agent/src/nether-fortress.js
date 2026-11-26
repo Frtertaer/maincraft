@@ -78,6 +78,40 @@ function nearestClimbTarget(x, z) {
 function voidBandStepVeto(y, curZ, targetZ) {
   return y >= 60 && targetZ > 2 && targetZ > curZ + 0.01;
 }
+// iter56 run-78: the beam bias walks the bot horizontally from step 1 —
+// straight back through the spawn portal (death in the overworld at
+// t+1:46). Scan the portal mouth once per phase (8m box around the first
+// horizon position, y+-4) and ban those columns from every horizontal
+// mover: relocation traverse, deck legs, bores.
+function scanPortalBan(bot, mem) {
+  if (mem._portalBan) return mem._portalBan;
+  const ban = new Set();
+  mem._portalBan = ban;
+  const p = bot?.entity?.position;
+  if (!p) return ban;
+  const bx = Math.floor(p.x);
+  const by = Math.floor(p.y);
+  const bz = Math.floor(p.z);
+  for (let dx = -8; dx <= 8; dx++) {
+    for (let dz = -8; dz <= 8; dz++) {
+      for (let dy = -4; dy <= 4; dy++) {
+        const b = blockAt(bot, bx + dx, by + dy, bz + dz);
+        if (b && b.name === "nether_portal") {
+          // ban the portal column and its mouth neighbors — the frame
+          // itself is obsidian and never walkable anyway
+          for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            ban.add(`${bx + dx + ox},${bz + dz + oz}`);
+          }
+        }
+      }
+    }
+  }
+  return ban;
+}
+function portalBanned(mem, x, z) {
+  const ban = mem?._portalBan;
+  return !!(ban && ban.size && ban.has(`${Math.floor(x)},${Math.floor(z)}`));
+}
 const BLAST_FIRM = [
   "cobbled_deepslate",
   "cobblestone",
@@ -3349,6 +3383,12 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
       state._bridgeWhy = "voidband";
       return 0;
     }
+    // iter56: a deck leg INTO the spawn portal mouth is re-entry to the
+    // overworld — refuse the leg before its first cell.
+    if (pv && portalBanned(memOf(state), Math.floor(pv.x) + fx, Math.floor(pv.z) + fz)) {
+      state._bridgeWhy = "portalban";
+      return 0;
+    }
   }
   // Boring beats decking: a 1x2 face of diggable nether mass (netherrack,
   // basalt, blackstone) at least 3 deep — ahead on the axis, or a full
@@ -5194,6 +5234,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       // iter54 negative scan gate: a relocation step deeper into z>+2 at
       // height walks scan-proven void — skip the cell entirely.
       if (voidBandStepVeto(ty, q0.z, cz)) continue;
+      if (portalBanned(mem, cx, cz)) continue; // iter56: never path into the spawn portal mouth
       const floor = blockAt(bot, cx, ty - 1, cz);
       const feet = blockAt(bot, cx, ty, cz);
       const head = blockAt(bot, cx, ty + 1, cz);
@@ -5548,6 +5589,13 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     armFallArrest(bot, mcData, mem, log);
   } catch {
     /* watcher optional */
+  }
+  // iter56: one-scan-per-phase portal mouth exclusion (run-78 overworld
+  // contamination) — every horizontal mover vetoes these columns.
+  try {
+    scanPortalBan(bot, mem);
+  } catch {
+    /* scan optional */
   }
   if (bot._hazardAbort) {
     const reason = bot._hazardAbort;
