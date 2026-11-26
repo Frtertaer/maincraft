@@ -1252,11 +1252,91 @@ async function digSolid(bot, mcData, x, y, z, deadline) {
   return r?.ok !== false && (!after || isAir(after) || !diggable(after));
 }
 
+// A floor cell can be locally valid and still be the last block before a
+// lethal shelf edge. The mover treats such a cell as exposed when the
+// next column along the travel bearing — plus the swept corner columns
+// for diagonal motion — has no support at feet-1/feet-2 and then either drops three
+// or more air cells or meets heat below. Entering it is legal only under
+// held sneak with a full horizontal settle before control is handed on.
+function cliffExposedColumn(bot, x, y, z) {
+  for (const oy of [1, 2]) {
+    const support = blockAt(bot, x, y - oy, z);
+    if (standableFloor(support) && !hotKind(support)) return false;
+  }
+  let openAir = 0;
+  for (let yy = y - 1; yy >= y - 7; yy--) {
+    const b = blockAt(bot, x, yy, z);
+    if (hotKind(b)) return true;
+    if (standableFloor(b)) return openAir >= 3;
+    openAir++;
+  }
+  return openAir >= 3;
+}
+
+function isCliffExposedCell(bot, tx, ty, tz, dir = null) {
+  const dirs = [];
+  const push = (dx, dz) => {
+    if (!dx && !dz) return;
+    dx = Math.sign(dx);
+    dz = Math.sign(dz);
+    if (!dirs.some((d) => d[0] === dx && d[1] === dz)) dirs.push([dx, dz]);
+  };
+  const rawX = dir ? Math.sign(dir.dx ?? dir[0] ?? 0) : 0;
+  const rawZ = dir ? Math.sign(dir.dz ?? dir[1] ?? 0) : 0;
+  if (rawX || rawZ) {
+    // Directional exposure: a long shelf may have void on its side for
+    // hundreds of safe meters; that must not slow every step. The lethal
+    // case is the next column along the travel vector. Diagonal motion also
+    // sweeps its two cardinal corner columns, matching the corner-cut rule.
+    push(rawX, rawZ);
+    if (rawX && rawZ) {
+      push(rawX, 0);
+      push(0, rawZ);
+    }
+  } else {
+    for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) push(d[0], d[1]);
+  }
+  for (const [dx, dz] of dirs) {
+    if (cliffExposedColumn(bot, tx + dx, ty, tz + dz)) return true;
+  }
+  return false;
+}
+
+async function settleInsideCell(bot, tx, ty, tz, timeoutMs = 900) {
+  const until = Date.now() + timeoutMs;
+  let settled = false;
+  while (Date.now() < until) {
+    halt(bot);
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* best effort */
+    }
+    const p = bot.entity?.position;
+    if (!p) break;
+    const v = bot.entity?.velocity || {};
+    const hs = Math.hypot(v.x || 0, v.z || 0);
+    const centered =
+      Math.abs(p.x - (tx + 0.5)) <= 0.38 &&
+      Math.abs(p.z - (tz + 0.5)) <= 0.38 &&
+      Math.abs(p.y - ty) <= 1.2;
+    if (centered && hs <= 0.12) {
+      settled = true;
+      break;
+    }
+    await sleep(45);
+  }
+  return settled;
+}
+
 async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const iz = Math.floor(z);
-  const fromY = bot.entity?.position?.y ?? iy;
+  const p0 = bot.entity?.position;
+  const fromY = p0?.y ?? iy;
+  const stepDir = p0 ? { dx: Math.sign(ix + 0.5 - p0.x), dz: Math.sign(iz + 0.5 - p0.z) } : null;
+  const cliffEdge = isCliffExposedCell(bot, ix, iy, iz, stepDir);
   if (fromY - iy > 3) return false;
   if (lavaGoal(bot, ix, iy, iz)) return false;
   const below = blockAt(bot, ix, iy - 1, iz);
@@ -1271,6 +1351,15 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   }
   const left = deadline - Date.now();
   if (left < 700) return false;
+  if (cliffEdge) {
+    bot._forceCliffSneak = true;
+    try {
+      bot.setControlState("sprint", false);
+      bot.setControlState("sneak", true);
+    } catch {
+      /* movement controls are best-effort in mocked/dead sessions */
+    }
+  }
   // run_20261121_0115: the tunnel leg stepped onto a crust edge and the goto
   // kept walking a 19-block fall into the lava sea. Abort the path the
   // moment the bot drops below the planned level or touches lava — a 3m
@@ -1293,13 +1382,22 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
         x: ix,
         y: iy,
         z: iz,
-        range,
+        range: cliffEdge ? Math.min(range, 0.25) : range,
         timeoutMs: Math.max(1000, Math.min(12000, left)),
       },
       mcData
     ).catch(() => ({ ok: false }));
   } finally {
     clearInterval(watch);
+    if (cliffEdge) {
+      await settleInsideCell(bot, ix, iy, iz, 900).catch(() => false);
+      bot._forceCliffSneak = false;
+      try {
+        bot.setControlState("sneak", false);
+      } catch {
+        /* best effort */
+      }
+    }
   }
   if (aborted) return false;
   return r?.ok !== false;
@@ -5380,6 +5478,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   // is hot/void/undiggable at every working offset fails the bearing.
   let advanced = 0;
   let bearingTried = 0;
+  let stopAtCliffEdge = false;
   rel._sawFloor = false; // per-step void discriminator (iter55) — reset each call
   const pushBearing = (list, dx, dz) => {
     if (!dx && !dz) return;
@@ -5497,6 +5596,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
           enteredDig = true;
         }
+        const cliffEdge = isCliffExposedCell(bot, cx, ty, cz, { dx, dz });
         const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
         const q1 = bot.entity?.position;
         if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
@@ -5508,8 +5608,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           // Any successful bearing owns a short commitment, longer when it
           // is biting through mass. This preserves the old relocation's
           // forward momentum while the visited-cell penalty owns the
-          // no-immediate-reversal rule when the commitment expires.
-          rel._digCommit = { dx, dz, left: enteredDig ? 4 : 3 };
+          // no-immediate-reversal rule when the commitment expires. A cliff-
+          // exposed shelf lip is the deliberate exception: the pass ends on
+          // that proven cell so the next planner step can bridge or turn.
+          if (cliffEdge) {
+            rel._digCommit = null;
+            stopAtCliffEdge = true;
+          } else {
+            rel._digCommit = { dx, dz, left: enteredDig ? 4 : 3 };
+          }
           break;
         }
         if (ok) break;
@@ -5524,6 +5631,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         }
       }
     }
+    if (stopAtCliffEdge) break;
     if (!entered && bearingTried >= 2) break;
   }
   if (advanced > 0) {

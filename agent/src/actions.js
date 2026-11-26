@@ -3402,7 +3402,7 @@ async function goto(bot, goal, timeoutMs) {
         // walking the just-placed line between nodes happens at full speed,
         // and sprint over a 1-wide lava crossing ends in the lake. Hold
         // sneak while the footing is a knife-edge instead.
-        const edge = edgeGuardSneak(bot);
+        const edge = edgeGuardSneak(bot) || bot._forceCliffSneak === true;
         setSneak(edge);
         if (edge) {
           // a ghast in fireball range makes a bridge leg a losing bet —

@@ -11959,6 +11959,95 @@ const mkCtx = (world, over = {}) => ({
           `uniq=${uniq82} pos=${positions82.join(" > ")} commit=${JSON.stringify(st82._relocate?._digCommit)}`
         );
       }
+      // iter64 run-83 edge-overshoot regression: the last basalt shelf cell
+      // is legal footing, but the next z- column is open air down to the
+      // y=31 lava sea. Entry into the edge cell must happen under held
+      // sneak, settle centered, clear bearing commitment, and end the pass
+      // there instead of carrying momentum through the shelf lip.
+      {
+        const w83 = {};
+        for (let x = 42; x <= 44; x++) {
+          for (let z = -9; z <= -4; z++) {
+            for (let y = 33; y <= 42; y++) w83[NKey(x, y, z)] = "basalt";
+          }
+        }
+        for (const z of [-6, -7, -8]) {
+          w83[NKey(43, 40, z)] = "air";
+          w83[NKey(43, 41, z)] = "air";
+        }
+        for (let x = 42; x <= 44; x++) {
+          for (let z = -12; z <= -10; z++) {
+            w83[NKey(x, 31, z)] = "lava";
+            w83[NKey(x, 30, z)] = "lava";
+          }
+        }
+        const b83 = mkRoof(w83, {
+          pos: new Vec3(43.5, 40, -6.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b83);
+        const st83 = {
+          _fortressAxis: "z",
+          _fortressSign: -1,
+          _relocate: { x0: 43.5, z0: -6.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 43, z: -48 } },
+          _safeTrail: [],
+        };
+        let edgeCommit = "unreached";
+        let minZ83 = 99;
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b83, null, st83, () => {}).catch(() => null);
+          const qs = b83.entity.position;
+          minZ83 = Math.min(minZ83, qs.z);
+          if (edgeCommit === "unreached" && qs.z <= -8.5) edgeCommit = st83._relocate?._digCommit || null;
+        }
+        const q83 = b83.entity.position;
+        const lavaIntact = [10, 11, 12].every((zz) => b83._world.get(NKey(43, 31, -zz)) === "lava");
+        check(
+          "iter64: shelf-edge tunnel sneak-settles on the last solid cell and never overshoots into lava",
+          minZ83 >= -9 &&
+            q83.y >= 40 &&
+            lavaIntact &&
+            b83._hist.includes("sneak=true") &&
+            edgeCommit === null,
+          `pos=${JSON.stringify(q83)} minZ=${minZ83} lavaIntact=${lavaIntact} edgeCommit=${JSON.stringify(edgeCommit)} hist=${b83._hist.slice(-30).join(",")}`
+        );
+      }
+      // iter64b control: the same tunnel through continuous basalt has no
+      // exposed neighbor column, so the mover must not pay the edge-sneak
+      // slowdown or clear its bearing commitment.
+      {
+        const wSolid = {};
+        for (let x = 42; x <= 44; x++) {
+          for (let z = -20; z <= -4; z++) {
+            for (let y = 33; y <= 42; y++) wSolid[NKey(x, y, z)] = "basalt";
+          }
+        }
+        for (const z of [-6, -7, -8]) {
+          wSolid[NKey(43, 40, z)] = "air";
+          wSolid[NKey(43, 41, z)] = "air";
+        }
+        const bSolid = mkRoof(wSolid, {
+          pos: new Vec3(43.5, 40, -6.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(bSolid);
+        const stSolid = {
+          _fortressAxis: "z",
+          _fortressSign: -1,
+          _relocate: { x0: 43.5, z0: -6.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 43, z: -48 } },
+          _safeTrail: [],
+        };
+        for (let i = 0; i < 3; i++) await netherHorizonStep(bSolid, null, stSolid, () => {}).catch(() => null);
+        const qSolid = bSolid.entity.position;
+        const sneakPresses = bSolid._hist.filter((h) => h === "sneak=true").length;
+        check(
+          "iter64: continuous tunnel is not cliff-exposed and keeps normal bearing commitment",
+          qSolid.z <= -9.5 && sneakPresses === 0 && !!stSolid._relocate?._digCommit,
+          `pos=${JSON.stringify(qSolid)} sneakPresses=${sneakPresses} commit=${JSON.stringify(stSolid._relocate?._digCommit)} hist=${bSolid._hist.slice(-24).join(",")}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
