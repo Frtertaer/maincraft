@@ -1,12 +1,12 @@
-# Benchmark Run — run_20261125_234651_STALL_DETECTED
+# Benchmark Run — run_20261126_003408_STALL_DETECTED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-25T23:46:51.054Z |
-| end | 2026-11-26T00:01:30.056Z |
-| duration | 879s (14.7 min) |
-| wall_clock | 14.7 min |
+| start | 2026-11-26T00:34:08.117Z |
+| end | 2026-11-26T00:49:12.966Z |
+| duration | 905s (15.1 min) |
+| wall_clock | 15.1 min |
 | clock_mode | wall |
 | stage | fresh |
 | stop_reason | **STALL_DETECTED** |
@@ -14,7 +14,7 @@
 | final_phase | blaze |
 | clear | false |
 | deaths | 0 (limit 1) |
-| final_pos | 19,65,10 |
+| final_pos | -16,73,10 |
 | hp | 20 |
 | food | 20 |
 | food_bank | 120 (cooked 120) |
@@ -37,7 +37,7 @@
 - flint x1
 - oak_log x2
 - stone_sword x1
-- cobbled_deepslate x30
+- cobbled_deepslate x5
 - stone_pickaxe x1
 - iron_sword x1
 - diamond_pickaxe x1
@@ -72,8 +72,8 @@
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 715.3 | 81.4% |
-| loopPace | 163.6 | 18.6% |
+| phaseNetherBlaze | 516.9 | 57.1% |
+| loopPace | 387.6 | 42.8% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -81,15 +81,20 @@
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 9 |
+| server_lag_spikes | 0 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | column_relocations | 0 |
 | phase_changes | 0 |
 
-## Last 25 Events (blackbox)
+## Last 24 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
+| 00:00 | run_start | 18,41,10 | maxMs=7200s splits=6/18/30/45/40/55m stall=4m deaths<=1 |
+| 00:00 | milestone | 18,41,10 | crafting_table |
+| 00:00 | milestone | 18,41,10 | stone_pickaxe |
+| 00:00 | milestone | 18,41,10 | food_bank_16 |
+| 00:00 | milestone | 18,41,10 | shield |
 | 00:00 | milestone | 18,41,10 | bucket |
 | 00:00 | milestone | 18,41,10 | iron_pickaxe |
 | 00:00 | milestone | 18,41,10 | nether_portal |
@@ -97,26 +102,20 @@
 | 00:00 | split | 18,41,10 | SPLIT_2 auto-passed (nether resume) |
 | 00:00 | split | 18,41,10 | SPLIT_3 auto-passed (nether resume) |
 | 00:00 | split | 18,41,10 | SPLIT_4 passed 00:00 |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
-| 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 01:00 | nether_progress | 20,49,10 | tunnel work netD=8.3m |
-| 01:24 | lag_spike | 20,48,10 | tick drift 5557ms |
-| 01:58 | nether_progress | 19,57,10 | tunnel work netD=8.2m |
-| 02:05 | nether_progress | 19,59,10 | frontier 18m from portal |
-| 02:49 | nether_progress | 44,66,10 | frontier 37m from portal |
-| 03:20 | lag_spike | 57,66,10 | tick drift 6577ms |
-| 04:47 | lag_spike | 37,66,10 | keepalive gap 20851ms |
-| 04:47 | lag_spike | 37,66,10 | tick drift 6573ms |
-| 05:15 | lag_spike | 17,66,10 | tick drift 5883ms |
-| 05:37 | lag_spike | 37,66,10 | tick drift 5877ms |
-| 06:28 | lag_spike | 37,66,10 | tick drift 5938ms |
-| 07:20 | lag_spike | 37,66,10 | tick drift 6049ms |
-| 09:13 | lag_spike | 17,66,10 | tick drift 5528ms |
-| 14:38 | stall | 19,65,10 | active=702s maxD=12.5m dy=0.5m win=6m no key-item progress |
-| 14:38 | stop | 19,65,10 | STALL_DETECTED |
+| 00:01 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
+| 00:01 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
+| 00:01 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
+| 00:53 | nether_progress | 18,49,10 | tunnel work netD=8.0m |
+| 01:22 | nether_progress | 18,59,10 | frontier 18m from portal |
+| 02:01 | nether_progress | 18,68,10 | tunnel work netD=8.0m |
+| 02:44 | nether_progress | 25,73,10 | tunnel work netD=8.3m |
+| 02:52 | nether_progress | 34,73,10 | frontier 36m from portal |
+| 07:34 | nether_progress | 19,76,10 | tunnel work netD=16.2m |
+| 08:47 | nether_progress | 12,73,10 | tunnel work netD=8.1m |
+| 15:04 | stall | -16,73,10 | active=377s maxD=11.4m dy=0.0m win=6m no key-item progress |
+| 15:04 | stop | -16,73,10 | STALL_DETECTED |
 
 ## SWE Root Cause Analysis
 - Stop reason: **STALL_DETECTED** (6m of active time without key-item progress and <20m movement)
-- Biggest time sinks: `phaseNetherBlaze` 715s (81% wall), `loopPace` 164s (19% wall)
+- Biggest time sinks: `phaseNetherBlaze` 517s (57% wall), `loopPace` 388s (43% wall)
 - SWE root cause (engineer notes): _to be filled in after review_
