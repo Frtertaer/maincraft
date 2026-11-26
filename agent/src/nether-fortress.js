@@ -3755,6 +3755,37 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         break;
       }
       floor = blockAt(bot, nx, y - 1, nz); // a plugged pocket IS the floor now
+      // iter48 crust-thickness test (run 70: 76,102,-45 — the y=114 crust
+      // walk dropped through into the lava cavity floor at y=102). The
+      // iter31b probe only fires when the floor is MISSING; a standable
+      // crust cell one block thick over a lava cavity is the same trap
+      // wearing a floor. At crust height: if the column under the next
+      // cell holds fewer than 2 solid blocks and lava sits within 6 of
+      // the walkway, the cell is a lava-well — dead the beam like the
+      // lake case instead of trusting the late drop-arrest.
+      if (y >= 90 && standableFloor(floor)) {
+        let thick = 0;
+        for (let dy = 2; dy <= 3; dy++) {
+          const tb = blockAt(bot, nx, y - dy, nz);
+          if (tb && !isAir(tb) && !hotKind(tb) && tb.boundingBox === "block") thick++;
+          else break;
+        }
+        if (thick < 2) {
+          let hotBelow = false;
+          for (let dy = 2 + thick; dy <= 6; dy++) {
+            const cb = blockAt(bot, nx, y - dy, nz);
+            if (!cb || isAir(cb)) continue;
+            if (hotKind(cb)) hotBelow = true;
+            break;
+          }
+          if (hotBelow) {
+            state._bridgeWhy = "crustwell";
+            mem._beamDead = mem._beamDead || {};
+            mem._beamDead[`${axis},${sign}`] = { x: pos.x, z: pos.z, t: Date.now() };
+            break;
+          }
+        }
+      }
       let placedCell = false;
       if (!standableFloor(floor)) {
         // iter31b (run 37): a lava lake under the deck line is a kill

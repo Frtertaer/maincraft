@@ -11433,6 +11433,68 @@ const mkCtx = (world, over = {}) => ({
           `pos=${JSON.stringify(p47)} lava=${b47._world?.get(NKey(5, 112, 0))} logs=${logs47.slice(-2).join("|").slice(0, 90)}`
         );
       }
+      // iter48a run-70 (crustwell veto): a standable crust cell one block
+      // thick over a lava cavity must refuse the step — the iter31b
+      // missing-floor probe cannot see it.
+      {
+        const w48 = {};
+        for (let x = -1; x <= 3; x++) {
+          for (let z = -1; z <= 1; z++) w48[NKey(x, 115, z)] = "netherrack";
+        }
+        // thin crust ahead: floor at y=115 for x in [4,7] — but only ONE
+        // block thick, air y=113..114, lava at y=112.
+        for (let x = 4; x <= 7; x++) {
+          w48[NKey(x, 115, 0)] = "netherrack";
+          w48[NKey(x, 112, 0)] = "lava";
+        }
+        const b48 = mkRoof(w48, {
+          pos: new Vec3(0.5, 116, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b48);
+        const st48 = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        const logs48 = [];
+        for (let i = 0; i < 6; i++) {
+          await roofHighwayStep(b48, null, st48, (m) => logs48.push(m), Date.now() + 25000).catch(() => null);
+        }
+        const p48 = b48.entity.position;
+        const why = `${st48._bridgeWhy || ""} ${logs48.join(" ")}`;
+        const lavaIntact = w48[NKey(4, 112, 0)] === "lava" || b48._world?.get(NKey(4, 112, 0)) === "lava";
+        check(
+          "iter48: thin crust over lava is vetoed — no step onto the well",
+          Math.floor(p48.y) >= 115 && lavaIntact && (Math.floor(p48.x) < 4 || /crustwell|lavalake|beamdead/i.test(why)),
+          `pos=${JSON.stringify(p48)} why=${why.slice(0, 90)}`
+        );
+      }
+      // iter48b run-70 (open-cavity bridge): decking over a column whose
+      // drop lands in lava must never put the bot in the lava — deck,
+      // veto or reroute, boots stay dry.
+      {
+        const w48b = {};
+        for (let x = -1; x <= 3; x++) {
+          for (let z = -1; z <= 1; z++) w48b[NKey(x, 115, z)] = "netherrack";
+        }
+        // open void ahead x>=4 — lava lake floor at y=110.
+        for (let x = 4; x <= 8; x++) w48b[NKey(x, 110, 0)] = "lava";
+        const b48b = mkRoof(w48b, {
+          pos: new Vec3(0.5, 116, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b48b);
+        const st48b = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        const logs48b = [];
+        for (let i = 0; i < 6; i++) {
+          await roofHighwayStep(b48b, null, st48b, (m) => logs48b.push(m), Date.now() + 25000).catch(() => null);
+        }
+        const p48b = b48b.entity.position;
+        check(
+          "iter48: open cavity over lava never drops the bot below the deck line",
+          Math.floor(p48b.y) >= 115,
+          `pos=${JSON.stringify(p48b)} logs=${logs48b.slice(-2).join("|").slice(0, 80)}`
+        );
+      }
     }
   }
 }
