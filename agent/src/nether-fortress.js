@@ -1401,6 +1401,11 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
         rotateBeam(bot, mem);
         return travelDone(log, `fortress beamdead ${here()} cliff`);
       }
+      // iter46c run-68/69: this refusal path emitted 230 straight clifflen
+      // claims and NEVER counted a strike — the note lives only in the
+      // exposed-cliff branch above, so the committed-rise trigger starved
+      // while the run bobbed 75..86. Count it here too.
+      noteLedgeRefusal(state, bot, "clifflen");
       steerAway(bot, state);
       return travelDone(log, `fortress rise clifflen y=${yMsg}`);
     }
