@@ -5128,6 +5128,21 @@ async function minePillarStock(bot, mcData, deadline) {
   const x = Math.floor(p.x);
   const y = Math.floor(p.y);
   const z = Math.floor(p.z);
+  // iter49 run-71 (18,83,9): the shoulder dig at y=83 walked the bot off
+  // the guarded pole lip — 47m of open void under it, dead in seconds
+  // with no lava/drop signature. At height the dig runs under pole rules:
+  // sneak pinned for the whole pass, blocks beyond arm's reach skipped
+  // (never approach-stepped), and any drift past 1.5m from the pass
+  // origin aborts the dig on the spot — the pole owns re-centering.
+  const high = y >= 55;
+  const eye = { x: p.x, y: p.y + 1.62, z: p.z };
+  if (high) {
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+  }
   let dug = 0;
   outer: for (const dy of [-1, -2, -3]) {
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
@@ -5135,6 +5150,15 @@ async function minePillarStock(bot, mcData, deadline) {
       const b = blockAt(bot, x + dx, y + dy, z + dz);
       if (!b || isAir(b) || b.boundingBox !== "block" || !diggable(b) || hotKind(b)) continue;
       if (lavaNearTunnel(bot, x + dx, y + dy, z + dz)) continue;
+      if (high) {
+        const cx = x + dx + 0.5;
+        const cy = y + dy + 0.5;
+        const cz = z + dz + 0.5;
+        const reach = Math.hypot(cx - eye.x, cy - eye.y, cz - eye.z);
+        if (reach > 4.0) continue; // never chase a shoulder — skip what the arm cannot already touch
+        const np = bot.entity?.position;
+        if (np && Math.hypot(np.x - p.x, np.z - p.z) > 1.5) break outer; // drifted — stop, do not dig toward the edge
+      }
       if (await digSolid(bot, mcData, x + dx, y + dy, z + dz, deadline - 1000).catch(() => false)) dug++;
     }
   }
@@ -5267,7 +5291,16 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       const last = ring[ring.length - 1];
       const netY = Math.abs(last.y - first.y);
       const netXZ = Math.hypot(last.x - first.x, last.z - first.z);
-      if (netY < 2 && netXZ < 4) {
+      // iter49 run-71 truce: a column whose rise legs are really climbing
+      // must not be relocation-yanked for the bob their dig-up/slip-back
+      // noise makes. Gross ascent within the window >= 3 (the pole
+      // climbed 3+ above the window start even if it later slipped) is
+      // proof the rise works here — the fall-back is a guard problem,
+      // not a column problem. The original +-2 sit-still loop still
+      // trips: its gross ascent never passes 2.
+      let grossUp = 0;
+      for (const pt of ring) grossUp = Math.max(grossUp, pt.y - first.y);
+      if (netY < 2 && netXZ < 4 && grossUp < 3) {
         noteTrapZone(mem, Math.floor(op.x), Math.floor(op.z));
         mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
         mem._oscRing = [];
@@ -6734,6 +6767,7 @@ export async function scanFortressBand(bot, radius = 96) {
 // primitives (digSolid/safeGoto/sneakBridge/fortressTunnel/stairUp/poleUp)
 // the band legs use. Keep names identical: the list IS the contract.
 export {
+  minePillarStock,
   blockAt,
   isAir,
   hotKind,

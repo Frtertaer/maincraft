@@ -11495,6 +11495,56 @@ const mkCtx = (world, over = {}) => ({
           `pos=${JSON.stringify(p48b)} logs=${logs48b.slice(-2).join("|").slice(0, 80)}`
         );
       }
+      // iter49a run-71 (truce): gross ascent >=3 inside the window proves
+      // the column's rise legs climb — the bob must not arm relocation.
+      {
+        const w49 = {};
+        for (let x = -2; x <= 2; x++) {
+          for (let z = -2; z <= 2; z++) w49[NKey(x, 78, z)] = "netherrack";
+        }
+        const b49 = mkRoof(w49, {
+          pos: new Vec3(0.5, 79, 0.5),
+          items: [{ name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        const st49 = { _fortressAxis: "x", _fortressSign: 1 };
+        // zero NET movement (first==last at y=79) but a +4 spike mid-window
+        st49._oscRing = [
+          { x: 0.5, y: 79, z: 0.5 }, { x: 0.5, y: 79, z: 0.5 }, { x: 0.5, y: 80, z: 0.5 },
+          { x: 0.5, y: 81, z: 0.5 }, { x: 0.5, y: 82, z: 0.5 }, { x: 0.5, y: 83, z: 0.5 },
+          { x: 0.5, y: 81, z: 0.5 }, { x: 0.5, y: 80, z: 0.5 }, { x: 0.5, y: 79, z: 0.5 },
+          { x: 0.5, y: 79, z: 0.5 }, { x: 0.5, y: 79, z: 0.5 },
+        ];
+        await netherHorizonStep(b49, null, st49, () => {}).catch(() => null);
+        check(
+          "iter49: gross ascent >=3 in the window exempts the column from relocation",
+          !st49._relocate,
+          `relocate=${!!st49._relocate}`
+        );
+      }
+      // iter49b run-71 (safe shoulder mining): at height the pass holds
+      // sneak and never reaches for the deep diagonals beyond arm's reach.
+      {
+        const { minePillarStock } = await import("./nether-fortress.js");
+        const w49b = {};
+        w49b[NKey(0, 83, 0)] = "basalt"; // the pole top the bot stands on
+        w49b[NKey(1, 82, 0)] = "basalt"; // near shoulder — in reach
+        w49b[NKey(1, 80, 1)] = "basalt"; // deep diagonal dy-3 — beyond 4.0 from the eye
+        const b49b = mkRoof(w49b, {
+          pos: new Vec3(0.5, 84, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        patchWalk(b49b);
+        const dug49 = await minePillarStock(b49b, null, Date.now() + 20000).catch(() => 0);
+        const nearGone = b49b._world?.get(NKey(1, 82, 0)) === "air" || !b49b._world?.get(NKey(1, 82, 0));
+        const farSafe = b49b._world?.get(NKey(1, 80, 1)) === "basalt";
+        check(
+          "iter49: height mining holds sneak, digs in-reach shoulders, never chases deep diagonals",
+          dug49 >= 0 && nearGone && farSafe && b49b._hist.includes("sneak=true"),
+          `dug=${dug49} near=${b49b._world?.get(NKey(1, 82, 0))} far=${b49b._world?.get(NKey(1, 80, 1))} sneak=${b49b._hist.includes("sneak=true")}`
+        );
+      }
     }
   }
 }
