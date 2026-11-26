@@ -1932,6 +1932,11 @@ async function ledgeRefusalExit(bot, mcData, state, log, deadline) {
   const p = bot.entity?.position;
   if (!p) return null;
   const yMsg = Math.floor(p.y);
+  // iter51 run-73: at hp<=8 burrowing into blind rock is a coffin — the
+  // 1x2 seals the bot WITH the burn and no room to eat. Refuse the shaft
+  // and the wall burrow both; the escape belongs to the open-trail legs
+  // and the hazard rescues, never to a sealed cell.
+  if ((bot.health ?? 20) <= 8) return null;
   if (p.y < 110) {
     const out = await cliffShaftEscape(bot, mcData, state, deadline).catch(() => false);
     halt(bot);
@@ -2550,6 +2555,16 @@ async function escapeHotCell(bot, mcData, log, deadline) {
   const z = Math.floor(p.z);
   const hotB = (b) => b && /^(lava|flowing_lava|fire|soul_fire)$/.test(b.name || "");
   if (!hotB(blockAt(bot, x, y, z)) && !hotB(blockAt(bot, x, y - 1, z)) && !hotB(blockAt(bot, x, y + 1, z))) return null;
+  // iter51 run-73: hp bled 20->5 inside seconds — the burn tick outran
+  // the rescue. Eating BEFORE the scan run is the only heal that lands
+  // inside the burn window; the food check itself is cheap.
+  if ((bot.health ?? 20) <= 14) {
+    try {
+      await eatCookedPorkchop(bot);
+    } catch {
+      /* no food or already eating */
+    }
+  }
   let best = null;
   let bestD = 99;
   for (let r = 1; r <= 6 && !best; r++) {
@@ -5232,6 +5247,36 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       mem._committedRise = null; // no stock and nothing to mine — honest fail
       return null;
     }
+  }
+  // iter51 run-73 (23,77,-17): the pillar masses that make a column
+  // climbable are lava-pocket-infested at y=77-90. shaftHot guards the
+  // dug column itself, but the pockets bleed in from the SIDES — the
+  // rails, the shoulder digs and the lip treads all open faces into the
+  // ring. Jacket scan before the step: lava/fire in the 8 horizontal
+  // neighbors at feet or head level means the next pole cell opens into
+  // a pocket — refuse the rise while it reads hot; 4 straight hot reads
+  // retire the column honestly instead of dying inside it.
+  {
+    let hotRing = 0;
+    const bx = Math.floor(p.x);
+    const bz = Math.floor(p.z);
+    for (const dyR of [0, 1]) {
+      for (const [rx, rz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const rb = blockAt(bot, bx + rx, y + dyR, bz + rz);
+        if (rb && /^(lava|flowing_lava|fire|soul_fire)$/.test(rb.name || "")) hotRing++;
+      }
+    }
+    if (hotRing > 0) {
+      mem._jacketHot = (mem._jacketHot || 0) + 1;
+      if (mem._jacketHot >= 4) {
+        mem._committedRise = null;
+        mem._jacketHot = 0;
+        noteTrapZone(mem, bx, bz);
+        return travelDone(log, `fortress jacket-retire y=${y}`);
+      }
+      return travelDone(log, `fortress jacket-hot y=${y}`);
+    }
+    mem._jacketHot = 0;
   }
   const rose = await poleUp(bot, mcData, state, deadline, 112, 6, { openOk: true, center: 0.22, committed: true }).catch(() => 0);
   const q = bot.entity?.position;

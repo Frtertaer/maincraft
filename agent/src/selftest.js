@@ -11593,6 +11593,66 @@ const mkCtx = (world, over = {}) => ({
           `table=${/CLIMB_TARGETS/.test(src)}`
         );
       }
+      // iter51a run-73 (jacket): lava in the 8-ring around the pole
+      // column vetoes the committed rise — no blind climb into the
+      // pocket, lava untouched, column retired after repeated hot reads.
+      {
+        const w51 = {};
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) w51[NKey(x, 75, z)] = "basalt";
+        }
+        w51[NKey(1, 76, 0)] = "lava"; // pocket bleeding into the ring at feet level
+        const b51 = mkRoof(w51, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "blackstone", count: 32 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st51 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedRise: { x: 0, z: 0, until: Date.now() + 300000 },
+        };
+        const logs51 = [];
+        for (let i = 0; i < 5; i++) {
+          await netherHorizonStep(b51, null, st51, (m) => logs51.push(m)).catch(() => null);
+        }
+        const joined = logs51.join(" ");
+        check(
+          "iter51: ring lava vetoes the committed rise and retires the pocket column",
+          /jacket-hot|jacket-retire/.test(joined) && b51._world?.get(NKey(1, 76, 0)) === "lava",
+          `logs=${joined.slice(0, 110)} lava=${b51._world?.get(NKey(1, 76, 0))}`
+        );
+      }
+      // iter51b run-73 (no coffin burrow): at hp<=8 the ledge exit must
+      // not seal the bot into a blind rock shaft — the refusal returns
+      // nothing and the open escapes own the rescue.
+      {
+        const { default: _d51, ..._r51 } = {};
+        const w51b = {};
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) w51b[NKey(x, 75, z)] = "netherrack";
+        }
+        const b51b = mkRoof(w51b, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "netherrack", count: 32 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        b51b.health = 6;
+        const logs51b = [];
+        const st51b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _ledgeRefusals: { anchorPos: { x: 0.5, y: 76, z: 0.5 }, count: 4, streak: 4 },
+        };
+        for (let i = 0; i < 3; i++) {
+          await netherHorizonStep(b51b, null, st51b, (m) => logs51b.push(m)).catch(() => null);
+        }
+        check(
+          "iter51: hp<=8 never burrows into the coffin shaft",
+          !logs51b.join(" ").includes("ledgexit burrow"),
+          `logs=${logs51b.join("|").slice(0, 90)}`
+        );
+      }
     }
   }
 }
