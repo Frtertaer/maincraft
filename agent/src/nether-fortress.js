@@ -65,6 +65,7 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
   const lz0 = Math.floor((bz - radius) / lattice) * lattice;
   for (let cx = lx0; cx <= bx + radius; cx += lattice) {
     for (let cz = lz0; cz <= bz + radius; cz += lattice) {
+      if (Math.hypot(cx - bx, cz - bz) > radius) continue;
       let solid = 0;
       let run = 0;
       let bestRun = 0;
@@ -118,6 +119,8 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
         if (hotKind(fl) || hotKind(fe) || hotKind(he)) hot++;
         if (standableFloor(fl)) support++;
         if (isAir(fe) && isAir(he)) open++;
+        const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail.slice(-48) : [];
+        if (trail.some((c) => Math.hypot((c.x ?? 9999) - x, (c.z ?? 9999) - z) < 5)) support -= 2;
       }
     }
     rays.push({ dx, dz, score: support * 2 + open - hot * 8 });
@@ -176,7 +179,9 @@ function cachedLocalClimbScan(bot, mem) {
 function scanPortalBan(bot, mem) {
   if (mem._portalBan) return mem._portalBan;
   const ban = new Set();
+  const core = new Set();
   mem._portalBan = ban;
+  mem._portalCore = core;
   const p = bot?.entity?.position;
   if (!p) return ban;
   const bx = Math.floor(p.x);
@@ -187,20 +192,47 @@ function scanPortalBan(bot, mem) {
       for (let dy = -4; dy <= 4; dy++) {
         const b = blockAt(bot, bx + dx, by + dy, bz + dz);
         if (b && b.name === "nether_portal") {
-          // ban the portal column and its mouth neighbors — the frame
-          // itself is obsidian and never walkable anyway
+          // The exact portal XZ is sacred forever. The one-cell mouth apron
+          // is directional: it stops re-entry, never the first exit step.
+          const px = bx + dx;
+          const pz = bz + dz;
+          core.add(`${px},${pz}`);
           for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            ban.add(`${bx + dx + ox},${bz + dz + oz}`);
+            ban.add(`${px + ox},${pz + oz}`);
           }
         }
       }
     }
   }
+  if (core.size) {
+    let sx = 0;
+    let sz = 0;
+    for (const key of core) {
+      const [x, z] = key.split(",").map(Number);
+      sx += x + 0.5;
+      sz += z + 0.5;
+    }
+    mem._portalCenter = { x: sx / core.size, z: sz / core.size };
+  }
   return ban;
 }
-function portalBanned(mem, x, z) {
+function portalBanned(mem, x, z, from = null) {
+  const key = `${Math.floor(x)},${Math.floor(z)}`;
+  const core = mem?._portalCore;
+  // The portal block itself is always banned — walking into it is re-entry.
+  if (core && core.has(key)) return true;
   const ban = mem?._portalBan;
-  return !!(ban && ban.size && ban.has(`${Math.floor(x)},${Math.floor(z)}`));
+  if (!ban || !ban.size || !ban.has(key)) return false;
+  // Mouth-neighbor ban is a re-entry guard, not a trap on the spawn cell.
+  // A candidate whose center increases horizontal distance from the portal
+  // center is an exit step and must remain legal even inside the apron.
+  const c = mem?._portalCenter;
+  if (from && c) {
+    const d0 = Math.hypot(from.x - c.x, from.z - c.z);
+    const d1 = Math.hypot(Math.floor(x) + 0.5 - c.x, Math.floor(z) + 0.5 - c.z);
+    if (d1 > d0 + 0.05) return false;
+  }
+  return true;
 }
 const BLAST_FIRM = [
   "cobbled_deepslate",
@@ -3465,7 +3497,7 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
     const pv = bot.entity?.position;
     // iter56: a deck leg INTO the spawn portal mouth is re-entry to the
     // overworld — refuse the leg before its first cell.
-    if (pv && portalBanned(memOf(state), Math.floor(pv.x) + fx, Math.floor(pv.z) + fz)) {
+    if (pv && portalBanned(memOf(state), Math.floor(pv.x) + fx, Math.floor(pv.z) + fz, pv)) {
       state._bridgeWhy = "portalban";
       return 0;
     }
@@ -5074,6 +5106,88 @@ function lavaNearTunnel(bot, x, y, z) {
   return false;
 }
 
+// Narrow floor-gap support for the y=38..56 traverse. A one-cell missing
+// floor is bridgeable only when solid passage resumes within two columns
+// ahead — otherwise it is a void/lake edge, not a crack. The target column
+// is probed down 6 like the roof bore's lava-well rule: a non-hot landing
+// or a shallow lava cell is deckable, an empty shaft is not.
+function gapContinuation(bot, x, y, z, dx, dz) {
+  for (const ahead of [1, 2]) {
+    const nx = x + dx * ahead;
+    const nz = z + dz * ahead;
+    for (const oy of [0, -1, 1]) {
+      const ny = y + oy;
+      const floor = blockAt(bot, nx, ny - 1, nz);
+      const feet = blockAt(bot, nx, ny, nz);
+      const head = blockAt(bot, nx, ny + 1, nz);
+      if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+      if (feet && !isAir(feet) && !diggable(feet)) continue;
+      if (head && !isAir(head) && !diggable(head)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function narrowGapViable(bot, x, y, z, dx, dz) {
+  const feet = blockAt(bot, x, y, z);
+  const head = blockAt(bot, x, y + 1, z);
+  if (hotKind(feet) || hotKind(head)) return false;
+  if (feet && !isAir(feet) && !diggable(feet)) return false;
+  if (head && !isAir(head) && !diggable(head)) return false;
+  if (!gapContinuation(bot, x, y, z, dx, dz)) return false;
+  for (let dy = 1; dy <= 6; dy++) {
+    const b = blockAt(bot, x, y - dy, z);
+    if (!b || isAir(b)) continue;
+    // Fluid lava/fire is deckable in a bounded crack; magma/bedrock are
+    // occupied solid cells and cannot be replaced by a bridge cube.
+    if (/^(lava|flowing_lava|fire|soul_fire)$/.test(b.name || "")) return true;
+    return b.boundingBox === "block" && b.name !== "magma_block" && b.name !== "bedrock";
+  }
+  return false;
+}
+
+async function bridgeNarrowGap(bot, x, y, z, dx, dz) {
+  if (!narrowGapViable(bot, x, y, z, dx, dz)) return false;
+  if (bridgeStock(bot) < 1) return false;
+  const item = pickBridgeItem(bot, false);
+  if (!item) return false;
+  if (!(await placeIntoCell(bot, item, x, y - 1, z).catch(() => false))) return false;
+  return standableFloor(blockAt(bot, x, y - 1, z));
+}
+
+// Cheap side-effect-free ranking of the immediate column one step along a
+// bearing. Long-range cavity scoring remains the strategic order; this only
+// prevents a portal frame, magma lip, or obsidian wall from consuming the
+// whole step budget before the genuinely passable diagonal is even tried.
+function bearingProbeScore(bot, mem, q0, dx, dz) {
+  if (!q0 || (!dx && !dz)) return -1000;
+  const cx = Math.floor(q0.x) + dx;
+  const cz = Math.floor(q0.z) + dz;
+  if (portalBanned(mem, cx, cz, q0)) return -1000;
+  let best = -1000;
+  for (const dy of [0, -1, 1]) {
+    const ty = Math.floor(q0.y) + dy;
+    const floor = blockAt(bot, cx, ty - 1, cz);
+    const feet = blockAt(bot, cx, ty, cz);
+    const head = blockAt(bot, cx, ty + 1, cz);
+    let score = -1000;
+    if (standableFloor(floor) && !hotKind(floor) && !hotKind(feet) && !hotKind(head)) {
+      score = 10;
+      for (const b of [feet, head]) {
+        if (!b || isAir(b)) score += 2;
+        else if (b.boundingBox === "block" && diggable(b) && !lavaNearTunnel(bot, cx, ty, cz)) score += 1;
+        else score = -1000;
+      }
+    } else if (!standableFloor(floor) && narrowGapViable(bot, cx, ty, cz, dx, dz)) {
+      score = 6;
+    }
+    if (dy === 0) score += 1; // prefer the contour before a step up/down
+    if (score > best) best = score;
+  }
+  return best;
+}
+
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const rel = mem._relocate;
   const p = bot.entity?.position;
@@ -5265,70 +5379,119 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   let advanced = 0;
   let bearingTried = 0;
   rel._sawFloor = false; // per-step void discriminator (iter55) — reset each call
+  const pushBearing = (list, dx, dz) => {
+    if (!dx && !dz) return;
+    if (!list.some((d) => d[0] === dx && d[1] === dz)) list.push([dx, dz]);
+  };
   for (let mini = 0; mini < 4 && advanced < 2; mini++) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
     if (!q0) break;
-    let [dx, dz] = rel.order[(base + (rel.rot || 0)) % rel.order.length];
     // Runtime steering: after the blind rotation has failed once, steer at
     // the best column found in the currently loaded chunks. The scanner is
     // seed-agnostic; if no mass is loaded yet the ordinary floor traverse
     // keeps moving and the cache is refreshed as new chunks arrive.
     if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0)) {
       const scan = runtimeColumnScan(bot, mem);
-      if (scan.best && scan.best.d >= 12) rel.target = { x: scan.best.x, z: scan.best.z };
+      if (scan.best && scan.best.d >= 12) {
+        rel.target = { x: scan.best.x, z: scan.best.z };
+        if (!rel._scanLogged) {
+          rel._scanLogged = true;
+          log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} floor=${scan.best.floor} d=${scan.best.d | 0}`);
+        }
+      }
     }
+    const bearings = [];
     if (rel.target) {
       const tx = rel.target.x - q0.x;
       const tz = rel.target.z - q0.z;
       if (Math.hypot(tx, tz) < 10) {
         rel.target = null; // arrived — the rise legs take it from here
       } else {
-        // dominant-axis step toward the target, diagonal when both matter
-        dx = Math.abs(tx) >= 1 ? Math.sign(tx) : 0;
-        dz = Math.abs(tz) >= 1 ? Math.sign(tz) : 0;
-        if (Math.abs(tx) > Math.abs(tz) * 2) dz = 0;
-        else if (Math.abs(tz) > Math.abs(tx) * 2) dx = 0;
+        // The scan target is a bias, never a monopoly: if that bearing is
+        // portal-banned or physically vetoed, the cavity-scored fallbacks
+        // are tried in the same invocation instead of spinning forever.
+        let pdx = Math.abs(tx) >= 1 ? Math.sign(tx) : 0;
+        let pdz = Math.abs(tz) >= 1 ? Math.sign(tz) : 0;
+        if (Math.abs(tx) > Math.abs(tz) * 2) pdz = 0;
+        else if (Math.abs(tz) > Math.abs(tx) * 2) pdx = 0;
+        pushBearing(bearings, pdx, pdz);
       }
     }
-    const cx = Math.floor(q0.x) + dx;
-    const cz = Math.floor(q0.z) + dz;
+    const fallbacks = [];
+    for (let off = 0; off < rel.order.length; off++) {
+      const d = rel.order[(base + (rel.rot || 0) + off) % rel.order.length];
+      if (!fallbacks.some((f) => f.d[0] === d[0] && f.d[1] === d[1])) {
+        fallbacks.push({ d, local: bearingProbeScore(bot, mem, q0, d[0], d[1]) });
+      }
+    }
+    fallbacks.sort((a, b) => b.local - a.local);
+    for (const f of fallbacks) pushBearing(bearings, f.d[0], f.d[1]);
     let entered = false;
-    for (const dy of [0, -1, 1]) {
-      const ty = Math.floor(q0.y) + dy;
-      if (portalBanned(mem, cx, cz)) continue; // iter56: never path into the spawn portal mouth
-      const floor = blockAt(bot, cx, ty - 1, cz);
-      const feet = blockAt(bot, cx, ty, cz);
-      const head = blockAt(bot, cx, ty + 1, cz);
-      // iter55: the void/air discriminator — a failure with floor present
-      // is a dig/lava veto inside solid rock (iter44's contract), only a
-      // floorless failure is the physically-impossible air traverse.
-      if (standableFloor(floor)) rel._sawFloor = true;
-      if (!standableFloor(floor)) continue;
-      if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
-      if (feet && !isAir(feet) && feet.boundingBox === "block") {
-        if (!diggable(feet) || lavaNearTunnel(bot, cx, ty, cz)) continue;
-        if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
+    const maxBearings = Math.min(3, bearings.length);
+    for (let bi = 0; bi < maxBearings && !entered; bi++) {
+      if (Date.now() > deadline - 3000) break;
+      const [dx, dz] = bearings[bi];
+      const cx = Math.floor(q0.x) + dx;
+      const cz = Math.floor(q0.z) + dz;
+      let bearingFailed = false;
+      for (const dy of [0, -1, 1]) {
+        const ty = Math.floor(q0.y) + dy;
+        // The apron around a portal blocks re-entry, never an exit step
+        // whose center increases distance from the portal center.
+        if (portalBanned(mem, cx, cz, q0)) {
+          bearingFailed = true;
+          break;
+        }
+        let floor = blockAt(bot, cx, ty - 1, cz);
+        let feet = blockAt(bot, cx, ty, cz);
+        let head = blockAt(bot, cx, ty + 1, cz);
+        // iter55: the void/air discriminator — a failure with floor present
+        // is a dig/lava veto inside solid rock (iter44's contract), only a
+        // floorless failure is the physically-impossible air traverse.
+        if (standableFloor(floor)) rel._sawFloor = true;
+        if (!standableFloor(floor)) {
+          // Delta floors are cracked rather than flat: close only narrow
+          // 1-2 column gaps whose far side already resumes on solid floor.
+          if (await bridgeNarrowGap(bot, cx, ty, cz, dx, dz).catch(() => false)) {
+            floor = blockAt(bot, cx, ty - 1, cz);
+            feet = blockAt(bot, cx, ty, cz);
+            head = blockAt(bot, cx, ty + 1, cz);
+            if (standableFloor(floor)) rel._sawFloor = true;
+          }
+        }
+        if (!standableFloor(floor)) continue;
+        if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+        if (feet && !isAir(feet) && feet.boundingBox === "block") {
+          if (!diggable(feet) || lavaNearTunnel(bot, cx, ty, cz)) continue;
+          if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
+        }
+        if (Date.now() > deadline - 2500) break;
+        const headNow = blockAt(bot, cx, ty + 1, cz);
+        if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
+          if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty, cz)) continue;
+          if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
+        }
+        const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
+        const q1 = bot.entity?.position;
+        if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
+          advanced += 1;
+          entered = true;
+          break;
+        }
+        if (ok) break;
       }
-      if (Date.now() > deadline - 2500) break;
-      const headNow = blockAt(bot, cx, ty + 1, cz);
-      if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
-        if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty, cz)) continue;
-        if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
+      if (!entered) {
+        bearingTried += 1;
+        if (bearingFailed || bearingTried >= 2) {
+          // A vetoed primary must not consume the whole invocation; one or
+          // two alternates are enough inside the step budget.
+          if (bearingTried >= 2) break;
+          continue;
+        }
       }
-      const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
-      const q1 = bot.entity?.position;
-      if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
-        advanced += 1;
-        entered = true;
-        break;
-      }
-      if (ok) break;
     }
-    if (!entered) {
-      bearingTried += 1;
-      if (bearingTried >= 2) break;
-    }
+    if (!entered && bearingTried >= 2) break;
   }
   if (advanced > 0) {
     halt(bot);
@@ -5378,10 +5541,11 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   }
   if (rel.fails >= 4) {
     // no bearing out of the pocket — admit it and let the normal legs
-    // resume; the oscillation invariant re-arms the next relocation with
-    // a wider trap map instead of spinning here.
+    // resume; the scan gate also takes a short cooldown instead of
+    // recreating the identical relocation on the very next step.
     mem._relocate = null;
     mem._oscRing = [];
+    mem._scanfloorCoolUntil = Date.now() + 12000;
     log?.(`[nether] relocateColumn refused all bearings`);
     return null;
   }
@@ -5562,7 +5726,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
         const tx = x + dx;
         const ty = y0 - drop;
         const tz = z + dz;
-        if (portalBanned(mem, tx, tz)) continue;
+        if (portalBanned(mem, tx, tz, q0)) continue;
         const floor = blockAt(bot, tx, ty - 1, tz);
         const feet = blockAt(bot, tx, ty, tz);
         const head = blockAt(bot, tx, ty + 1, tz);
@@ -5676,7 +5840,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     if (Math.hypot(c.x + 0.5 - q0.x, c.z + 0.5 - q0.z) < 0.75) continue;
     const drop = Math.floor(q0.y) - c.y;
     if (drop < 1 || drop > 3) continue;
-    if (portalBanned(mem, c.x, c.z) || cellHazard(bot, c.x, c.y, c.z)) continue;
+    if (portalBanned(mem, c.x, c.z, q0) || cellHazard(bot, c.x, c.y, c.z)) continue;
     let blocked = false;
     for (const dy of [0, 1]) {
       const b = blockAt(bot, c.x, c.y + dy, c.z);
@@ -6283,10 +6447,18 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       const local = cachedLocalClimbScan(bot, mem);
       if (!local.good) {
         const scan = runtimeColumnScan(bot, mem);
+        const cool = Date.now() < (mem._scanfloorCoolUntil || 0);
         if (scan.best) {
           if (!mem._relocate) {
             mem._relocate = { x0: lx, z0: lz, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [], target: { x: scan.best.x, z: scan.best.z } };
           } else if (!mem._relocate.target) mem._relocate.target = { x: scan.best.x, z: scan.best.z };
+        } else if (!mem._relocate && !cool) {
+          // No climb mass is loaded yet: the same floor mover becomes the
+          // exploration leg. Its cavity-scored bearings move the scan
+          // frontier into fresh chunks instead of burning time on the void.
+          mem._relocate = { x0: lx, z0: lz, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: [], explore: true };
+        }
+        if (mem._relocate && !cool) {
           const rrScan = await relocateColumnStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
           if (rrScan) return travelDone(log, `fortress scanfloor ${rrScan.message || rrScan}`);
         }

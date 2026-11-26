@@ -11871,6 +11871,52 @@ const mkCtx = (world, over = {}) => ({
           `target=${JSON.stringify(target)} msg=${scanAll.slice(0,160)}`
         );
       }
+      // iter61 run-81 deadlock regression: the bot starts INSIDE the portal
+      // plane on a void-overhead floor column. The scan target lies past the
+      // portal apron, roof mode is already armed, and a 1-wide lava crack
+      // crosses the floor route. Portalban may stop re-entry but never the
+      // exit step; the floor mover must leave, bridge the crack, and never
+      // rise on the void spawn column.
+      {
+        const w81 = {};
+        for (let x = -4; x <= 38; x++) {
+          for (let z = -28; z <= 15; z++) w81[NKey(x, 40, z)] = "blackstone";
+        }
+        // one-block lava crack across the southwest/northeast floor route
+        for (let x = -4; x <= 38; x++) w81[NKey(x, 40, 7)] = "lava";
+        // portal frame at x=17..20,z=10; portal core x=18/19,y=41..43
+        for (const x of [17, 20]) for (let y = 40; y <= 44; y++) w81[NKey(x, y, 10)] = "obsidian";
+        for (const x of [18, 19]) {
+          w81[NKey(x, 40, 10)] = "obsidian";
+          w81[NKey(x, 44, 10)] = "obsidian";
+          for (const y of [41, 42, 43]) w81[NKey(x, y, 10)] = "nether_portal";
+        }
+        // scanner-visible continuous support mass in the +x/-z quadrant
+        for (let yy = 41; yy <= 110; yy++) w81[NKey(30, yy, -24)] = "basalt";
+        const b81 = mkRoof(w81, {
+          pos: new Vec3(18.5, 41, 10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b81);
+        const st81 = { _fortressAxis: "x", _fortressSign: 1, _roofMode: true };
+        const logs81 = [];
+        for (let i = 0; i < 10; i++) {
+          await netherHorizonStep(b81, null, st81, (m) => logs81.push(m)).catch((e) => logs81.push(`err ${e?.message || e}`));
+        }
+        const q81 = b81.entity.position;
+        const d81 = Math.hypot(q81.x - 18.5, q81.z - 10.5);
+        const j81 = logs81.join(" ");
+        const bridged81 = b81._hist.includes("place");
+        check(
+          "iter61: portal-apron spawn deadlock exits by floor, bridges cracks, never void-rises",
+          d81 >= 8 &&
+            st81._roofMode !== true &&
+            !/roof rise|sealed-rise|committed-rise|fortress rise/.test(j81) &&
+            bridged81,
+          `d=${d81.toFixed(1)} pos=${JSON.stringify(q81)} place=${bridged81} roof=${st81._roofMode} logs=${j81.slice(-220)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
