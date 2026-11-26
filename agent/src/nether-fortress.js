@@ -4559,6 +4559,53 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
         ).catch(() => ({ ok: false }));
         if (placed?.ok === false || !standableFloor(blockAt(bot, x, oy - 1, z))) break;
       }
+      // iter47 lava-well probe (run 67 -12,110,-55): the floor-lock only
+      // decks a MISSING non-hot floor — a hot floor cell, or a thin crust
+      // over a lava well, walked the bore straight into the burn. Before
+      // the step commits: (a) a hot floor cell must plug solid or the
+      // bore stops; (b) the drop column under the cell is scanned down 6 —
+      // lava anywhere above the first solid landing, or no landing at
+      // all, means the deck would be a trapdoor over the well: seal the
+      // bore mouth and end the leg instead of stepping.
+      if (opts?.roof) {
+        const fl = blockAt(bot, x, oy - 1, z);
+        if (hotKind(fl)) {
+          if (!(await plugSeep(x, oy - 1, z)) || hotKind(blockAt(bot, x, oy - 1, z))) {
+            blocked = true;
+            break;
+          }
+        }
+        let wellHot = false;
+        let landed = false;
+        for (let dy = 1; dy <= 6; dy++) {
+          const db = blockAt(bot, x, oy - dy, z);
+          if (db && !isAir(db)) {
+            if (hotKind(db)) wellHot = true;
+            else if (db.boundingBox === "block") landed = true;
+            break;
+          }
+        }
+        const floorNow = blockAt(bot, x, oy - 1, z);
+        if (!standableFloor(floorNow) && (wellHot || !landed) && mat()) {
+          // The deck can still close the cell — a placed cube IS the
+          // landing. Only refuse when the deck itself cannot be laid.
+          const item = mat();
+          const laid = item && Date.now() < deadline - 1500
+            ? await placeIntoCell(bot, item, x, oy - 1, z).catch(() => false)
+            : false;
+          if (!laid || !standableFloor(blockAt(bot, x, oy - 1, z))) {
+            try {
+              bot.setControlState("sneak", true);
+            } catch {
+              /* controls gone */
+            }
+            state._bridgeWhy = "lava-well";
+            voided = true;
+            blocked = true;
+            break;
+          }
+        }
+      }
       // iter25 floor-lock (runs 26/27 — the same rule W-A holds in the
       // roof legs): a freshly dug cell is NEVER stepped into while the
       // floor under it reads unverified air — sneak not held is exactly

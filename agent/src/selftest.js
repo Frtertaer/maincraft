@@ -11400,6 +11400,39 @@ const mkCtx = (world, over = {}) => ({
           `cell78=${rockCell}`
         );
       }
+      // iter47 run-67 (-12,110,-55): the y117 roof traverse stepped a
+      // cell whose floor column was an open lava well. The bore probe
+      // must deck or refuse — never walk the well.
+      {
+        const w47 = {};
+        // solid floor lane at y=115 for x in [-1,4], z in [-1,1]; mass
+        // walls around so the bore reads a tunnel.
+        for (let x = -1; x <= 4; x++) {
+          for (let z = -1; z <= 1; z++) w47[NKey(x, 115, z)] = "netherrack";
+        }
+        // lava well at x=5: floor missing at y=115, lava at y=112.
+        w47[NKey(5, 112, 0)] = "lava";
+        const b47 = mkRoof(w47, {
+          pos: new Vec3(0.5, 116, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: (pp) => (pp.y >= 117 && pp.y <= 118 && pp.x <= 8 ? "netherrack" : "air"),
+        });
+        patchWalk(b47);
+        const st47 = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+        const logs47 = [];
+        for (let i = 0; i < 6; i++) {
+          await roofHighwayStep(b47, null, st47, (m) => logs47.push(m), Date.now() + 25000).catch(() => null);
+          if (Math.floor(b47.entity.position.x) >= 6) break;
+        }
+        const p47 = b47.entity.position;
+        const lavaIntact = b47._world?.get(NKey(5, 112, 0)) === "lava";
+        const neverOnWell = Math.floor(p47.y) >= 115; // never fell into the well
+        check(
+          "iter47: roof bore never drops into the lava well — decks or refuses at the lip",
+          lavaIntact && neverOnWell,
+          `pos=${JSON.stringify(p47)} lava=${b47._world?.get(NKey(5, 112, 0))} logs=${logs47.slice(-2).join("|").slice(0, 90)}`
+        );
+      }
     }
   }
 }
