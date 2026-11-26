@@ -1273,6 +1273,27 @@ function cliffExposedColumn(bot, x, y, z) {
   return openAir >= 3;
 }
 
+function diagonalCornerVeto(bot, fromPos, tx, ty, tz) {
+  if (!fromPos) return false;
+  const fx = Math.floor(fromPos.x);
+  const fz = Math.floor(fromPos.z);
+  const dx = tx - fx;
+  const dz = tz - fz;
+  if (Math.abs(dx) !== 1 || Math.abs(dz) !== 1) return false;
+  for (const [cx, cz] of [[fx + dx, fz], [fx, fz + dz]]) {
+    if (cliffExposedColumn(bot, cx, ty, cz)) return true;
+    for (const yy of [ty, ty + 1]) {
+      const b = blockAt(bot, cx, yy, cz);
+      if (b && !isAir(b) && b.boundingBox === "block") return true;
+    }
+  }
+  return false;
+}
+
+function cornerDeadKey(fx, fz, tx, tz) {
+  return `${fx},${fz}->${tx},${tz}`;
+}
+
 function isCliffExposedCell(bot, tx, ty, tz, dir = null) {
   const dirs = [];
   const push = (dx, dz) => {
@@ -1336,6 +1357,7 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   const p0 = bot.entity?.position;
   const fromY = p0?.y ?? iy;
   const stepDir = p0 ? { dx: Math.sign(ix + 0.5 - p0.x), dz: Math.sign(iz + 0.5 - p0.z) } : null;
+  if (diagonalCornerVeto(bot, p0, ix, iy, iz)) return false;
   const cliffEdge = isCliffExposedCell(bot, ix, iy, iz, stepDir);
   if (fromY - iy > 3) return false;
   if (lavaGoal(bot, ix, iy, iz)) return false;
@@ -5268,6 +5290,7 @@ function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
   if (!q0 || (!dx && !dz)) return -1000;
   const cx = Math.floor(q0.x) + dx;
   const cz = Math.floor(q0.z) + dz;
+  if (rel?._cornerDead?.[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), cx, cz)]) return -1000;
   if (portalBanned(mem, cx, cz, q0)) return -1000;
   let best = -1000;
   for (const dy of [0, -1, 1]) {
@@ -5524,7 +5547,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         else if (Math.abs(tz) > Math.abs(tx) * 2) pdx = 0;
         const pcx = Math.floor(q0.x) + pdx;
         const pcz = Math.floor(q0.z) + pdz;
-        if (!(rel._cellHist && rel._cellHist[`${pcx},${pcz}`])) pushBearing(bearings, pdx, pdz);
+        const primaryDead = rel._cornerDead?.[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), pcx, pcz)];
+        if (!primaryDead && !(rel._cellHist && rel._cellHist[`${pcx},${pcz}`])) pushBearing(bearings, pdx, pdz);
       }
     }
     // A bearing that required digging is a tunnel/ledge commitment, not a
@@ -5563,7 +5587,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const cx = Math.floor(q0.x) + dx;
       const cz = Math.floor(q0.z) + dz;
       let bearingFailed = false;
+      if (diagonalCornerVeto(bot, q0, cx, Math.floor(q0.y), cz)) {
+        rel._cornerDead = rel._cornerDead || {};
+        rel._cornerDead[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), cx, cz)] = Date.now();
+        if (rel._digCommit && rel._digCommit.dx === dx && rel._digCommit.dz === dz) rel._digCommit = null;
+        log?.(`[nether] corner-veto ${Math.floor(q0.x)},${Math.floor(q0.z)}->${cx},${cz}`);
+        bearingFailed = true;
+      }
       for (const dy of [0, -1, 1]) {
+        if (bearingFailed) break;
         const ty = Math.floor(q0.y) + dy;
         // The apron around a portal blocks re-entry, never an exit step
         // whose center increases distance from the portal center.

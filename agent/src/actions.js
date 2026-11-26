@@ -3121,10 +3121,19 @@ function installNetherCliffControlLock(bot) {
   };
   if (typeof bot.on === "function") {
     bot.on("physicsTick", () => {
-      if (!locked()) return;
       const force = (k, v) => {
         try { raw(k, v); } catch { }
       };
+      if (bot._cliffSneakReleasePending === true) {
+        const v = bot.entity?.velocity || {};
+        if (bot.entity?.onGround !== false && Math.hypot(v.x || 0, v.z || 0) < 0.02) {
+          bot._cliffSneakReleasePending = false;
+          bot._cliffSneakLock = false;
+          force("sneak", false);
+          return;
+        }
+      }
+      if (!locked()) return;
       force("sneak", true);
       force("sprint", false);
       force("jump", false);
@@ -3137,7 +3146,13 @@ function installNetherCliffControlLock(bot) {
 }
 
 export async function sneakStepTo(bot, tx, ty, tz, timeoutMs = 3200) {
+  const p0 = bot.entity?.position;
+  if (!p0) return false;
+  const cellDx = tx - Math.floor(p0.x);
+  const cellDz = tz - Math.floor(p0.z);
+  if (Math.floor(p0.y) !== ty || Math.abs(cellDx) + Math.abs(cellDz) !== 1) return false;
   installNetherCliffControlLock(bot);
+  bot._cliffSneakReleasePending = false;
   bot._cliffSneakLock = true;
   try { bot.pathfinder?.setGoal?.(null); } catch { }
   const raw = bot._cliffRawSetControlState || bot.setControlState.bind(bot);
@@ -3164,7 +3179,7 @@ export async function sneakStepTo(bot, tx, ty, tz, timeoutMs = 3200) {
         centered = true;
         raw("forward", false);
         const v = bot.entity?.velocity || {};
-        if (Math.hypot(v.x || 0, v.z || 0) < 0.02) {
+        if (bot.entity?.onGround !== false && Math.hypot(v.x || 0, v.z || 0) < 0.02) {
           settled = true;
           break;
         }
@@ -3180,15 +3195,20 @@ export async function sneakStepTo(bot, tx, ty, tz, timeoutMs = 3200) {
     const end = Date.now() + 700;
     while (Date.now() < end) {
       const v = bot.entity?.velocity || {};
-      if (Math.hypot(v.x || 0, v.z || 0) < 0.02) {
+      if (bot.entity?.onGround !== false && Math.hypot(v.x || 0, v.z || 0) < 0.02) {
         settled = true;
         break;
       }
       raw("sneak", true); raw("sprint", false); raw("jump", false);
       await sleep(45);
     }
-    bot._cliffSneakLock = false;
-    raw("sneak", false);
+    if (settled && bot.entity?.onGround !== false) {
+      bot._cliffSneakLock = false;
+      raw("sneak", false);
+    } else {
+      bot._cliffSneakReleasePending = true;
+      try { raw("sneak", true); } catch { }
+    }
   }
   return centered && settled;
 }

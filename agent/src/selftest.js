@@ -12126,6 +12126,94 @@ const mkCtx = (world, over = {}) => ({
           `ok=${okStep} pos=${JSON.stringify(qStep)} vel=${JSON.stringify(bStep.entity.velocity)} yaws=${(bStep._yaws || []).join("/")} hist=${bStep._hist.join(",")}`
         );
       }
+      {
+        const w86 = {};
+        for (let x = 38; x <= 42; x++) {
+          for (let z = -11; z <= -9; z++) {
+            for (let y = 30; y <= 42; y++) w86[NKey(x, y, z)] = "basalt";
+          }
+        }
+        for (const [x, z] of [[40, -12], [41, -12]]) {
+          for (let y = 30; y <= 42; y++) w86[NKey(x, y, z)] = "basalt";
+        }
+        for (const [x, z] of [[39, -12], [39, -13], [40, -13], [41, -13]]) {
+          w86[NKey(x, 31, z)] = "lava";
+          w86[NKey(x, 30, z)] = "lava";
+        }
+        for (const [x, z] of [[39, -11], [39, -10], [40, -10], [41, -10]]) {
+          w86[NKey(x, 38, z)] = "air";
+          w86[NKey(x, 39, z)] = "air";
+        }
+        const b86 = mkRoof(w86, {
+          pos: new Vec3(39.5, 38, -10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b86);
+        const st86 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 21.5,
+            z0: 8.5,
+            until: Date.now() + 90000,
+            dir: null,
+            fails: 0,
+            rot: 0,
+            escapeFrom: [],
+            target: { x: 60, z: -48 },
+            _digCommit: { dx: 1, dz: -1, left: 4 },
+          },
+          _safeTrail: [],
+        };
+        await netherHorizonStep(b86, null, st86, () => {}).catch(() => null);
+        const q86 = b86.entity.position;
+        const deadKey = "39,-11->40,-12";
+        check(
+          "iter66: diagonal relocation into the run-85 lava corner is vetoed before digging or corner-cutting",
+          st86._relocate?._cornerDead?.[deadKey] &&
+            b86._world.get(NKey(40, 38, -12)) === "basalt" &&
+            b86._world.get(NKey(40, 39, -12)) === "basalt" &&
+            Math.floor(q86.z) !== -12 &&
+            q86.y >= 38,
+          `pos=${JSON.stringify(q86)} dead=${JSON.stringify(st86._relocate?._cornerDead)} target38=${b86._world.get(NKey(40, 38, -12))} target39=${b86._world.get(NKey(40, 39, -12))}`
+        );
+      }
+      {
+        const { sneakStepTo } = await import("./actions.js");
+        const wGround = {};
+        for (const z of [-13, -12]) wGround[NKey(42, 40, z)] = "basalt";
+        for (const z of [-16, -15, -14]) {
+          wGround[NKey(42, 31, z)] = "lava";
+          wGround[NKey(42, 30, z)] = "lava";
+        }
+        const bGround = mkRoof(wGround, {
+          pos: new Vec3(42.5, 41, -11.5),
+          fallback: () => "air",
+        });
+        patchWalk(bGround);
+        bGround.lookAt = async (p) => { bGround._look = { x: p.x, y: p.y, z: p.z }; };
+        const groundSet = bGround.setControlState.bind(bGround);
+        bGround.setControlState = (k, v) => {
+          groundSet(k, v);
+          if (k === "forward" && v === false) bGround.entity.velocity = new Vec3(0, 0, 0);
+        };
+        bGround.entity.onGround = false;
+        bGround.entity.velocity = new Vec3(0, 0, -0.16);
+        const okGround = await sneakStepTo(bGround, 42, 41, -13, 700);
+        const unreleased = bGround._hist.lastIndexOf("sneak=false") === -1 && bGround._cliffSneakLock === true;
+        bGround.entity.onGround = true;
+        bGround.emit("physicsTick");
+        check(
+          "iter66: sneakStepTo never releases sneak before grounding, then physicsTick releases after settle",
+          okGround === false &&
+            unreleased &&
+            bGround._cliffSneakReleasePending !== true &&
+            bGround._cliffSneakLock !== true &&
+            bGround._controls.sneak === false,
+          `ok=${okGround} unreleased=${unreleased} lock=${bGround._cliffSneakLock} pending=${bGround._cliffSneakReleasePending} controls=${JSON.stringify(bGround._controls)} hist=${bGround._hist.slice(-30).join(",")}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
