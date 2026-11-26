@@ -157,6 +157,17 @@ function localClimbColumn(bot, x, y, z) {
   return { solid, run: bestRun, hot, good: solid >= 8 && bestRun >= 2 && hot === 0 };
 }
 
+function cachedLocalClimbScan(bot, mem) {
+  const p = bot?.entity?.position;
+  if (!p) return { good: true };
+  const lx = Math.floor(p.x);
+  const ly = Math.floor(p.y);
+  const lz = Math.floor(p.z);
+  return mem._climbScan && mem._climbScan.x === lx && mem._climbScan.z === lz && Date.now() - (mem._climbScan.ts || 0) < 5000
+    ? mem._climbScan
+    : (mem._climbScan = { ...localClimbColumn(bot, lx, ly, lz), ts: Date.now(), x: lx, z: lz });
+}
+
 // iter56 run-78: the beam bias walks the bot horizontally from step 1 —
 // straight back through the spawn portal (death in the overworld at
 // t+1:46). Scan the portal mouth once per phase (8m box around the first
@@ -6200,12 +6211,19 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     // import keeps nether-roof.js out of the base module graph; a missing
     // module or a null return just falls through to the band legs.
     if (mem._roofMode) {
-      try {
-        const { roofHighwayStep } = await import("./nether-roof.js");
-        const rr = await roofHighwayStep(bot, mcData, mem, log, Date.now() + STEP_MS);
-        if (rr) return rr;
-      } catch (e) {
-        log?.(`[nether] roof ${e?.message || e}`);
+      // Scan Before Climb is a hard precondition for every low-y vertical
+      // mover, including the roof highway. Otherwise the stuck watchdog can
+      // bypass the floor scan and pillar the same void column it rejected.
+      if (y <= 54 && !mem._fortressSite && !siteNear && !cachedLocalClimbScan(bot, mem).good) {
+        mem._roofMode = false;
+      } else {
+        try {
+          const { roofHighwayStep } = await import("./nether-roof.js");
+          const rr = await roofHighwayStep(bot, mcData, mem, log, Date.now() + STEP_MS);
+          if (rr) return rr;
+        } catch (e) {
+          log?.(`[nether] roof ${e?.message || e}`);
+        }
       }
     }
     // A pinned site inside descent reach owns the step even off-roof —
@@ -6261,11 +6279,8 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     // chunks arrive. The rise is allowed only on real scanned mass.
     if (y <= 54 && y < BAND_LO && !mem._fortressSite && !siteNear) {
       const lx = Math.floor(bot.entity.position.x);
-      const ly = Math.floor(bot.entity.position.y);
       const lz = Math.floor(bot.entity.position.z);
-      const local = mem._climbScan && mem._climbScan.x === lx && mem._climbScan.z === lz && Date.now() - (mem._climbScan.ts || 0) < 5000
-        ? mem._climbScan
-        : (mem._climbScan = { ...localClimbColumn(bot, lx, ly, lz), ts: Date.now(), x: lx, z: lz });
+      const local = cachedLocalClimbScan(bot, mem);
       if (!local.good) {
         const scan = runtimeColumnScan(bot, mem);
         if (scan.best) {

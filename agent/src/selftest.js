@@ -11860,14 +11860,14 @@ const mkCtx = (world, over = {}) => ({
           fallback: () => "air",
         });
         patchWalk(bscan);
-        const stscan = { _fortressAxis: "x", _fortressSign: 1 };
+        const stscan = { _fortressAxis: "x", _fortressSign: 1, _roofMode: true };
         const scanLogs = [];
         const rscan = await netherHorizonStep(bscan, null, stscan, (m) => scanLogs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
         const scanAll = `${rscan?.message || ""} ${scanLogs.join(" ")}`;
         const target = stscan._relocate?.target || null;
         check(
           "scan-before-climb rejects a void column and floor-travels to scanned mass",
-          !!target && target.x === 30 && target.z === -24 && !/fortress rise|committed-rise|sealed-rise|roof rise/.test(scanAll),
+          !!target && target.x === 30 && target.z === -24 && stscan._roofMode !== true && !/fortress rise|committed-rise|sealed-rise|roof rise/.test(scanAll),
           `target=${JSON.stringify(target)} msg=${scanAll.slice(0,160)}`
         );
       }
