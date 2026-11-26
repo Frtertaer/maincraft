@@ -1876,7 +1876,12 @@ function noteLedgeRefusal(state, bot, kind) {
   // stay within 10m of it, streak on every consecutive refusal — either
   // counter at 3 is the strike ledgeRefusalExit fires on.
   let rec = mem._ledgeRefusals;
-  if (!rec?.anchorPos || distH(p, rec.anchorPos) >= 12 || p.y - rec.anchorPos.y >= 3) {
+  if (
+    !rec?.anchorPos ||
+    distH(p, rec.anchorPos) >= 12 ||
+    p.y - rec.anchorPos.y >= 7 || // iter46b run-68: the 75<->78 oscillation noise reset the anchor every time the run bobbed +3 — the streak never reached 3 and the committed rise never armed. +-5m bobbing is the pillar-void noise floor; only a sustained +7 is real progress.
+    p.y < rec.anchorPos.y - 6 // a real descent (the relocation drop) also restarts the count
+  ) {
     rec = { anchorPos: { x: p.x, y: p.y, z: p.z }, count: 0, streak: 0 };
   }
   rec.streak = (rec.streak || 0) + 1;
