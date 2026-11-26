@@ -11996,6 +11996,70 @@ const mkCtx = (world, over = {}) => ({
           `scan=${/dx = -8/.test(src56)}`
         );
       }
+      {
+        const w57 = { [NKey(18, 59, 9)]: "netherrack" };
+        for (const [zz, floorY] of [[8, 57], [7, 55], [6, 53], [5, 51], [4, 49]]) w57[NKey(18, floorY, zz)] = "netherrack";
+        const b57 = mkRoof(w57, {
+          pos: new Vec3(18.5, 60, 9.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        b57.lookAt = async (p) => { b57._look = { x: p.x, y: p.y, z: p.z }; };
+        patchWalk(b57);
+        const st57 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedDescent: { x: 18, z: 9, until: Date.now() + 240000 },
+        };
+        const logs57 = [];
+        for (let i = 0; i < 10; i++) {
+          await netherHorizonStep(b57, null, st57, (m) => logs57.push(m)).catch(() => null);
+          if (st57._floorTraverse) break;
+        }
+        const j57 = logs57.join(" ");
+        check(
+          "iter57: committed descent owns blocked dig-down and side-steps to y<=50",
+          Math.floor(b57.entity.position.y) <= 50 &&
+            !!st57._floorTraverse &&
+            /descent step/.test(j57) &&
+            !/roof rise|sealed-rise|committed-rise|oscillation break|relocate try/.test(j57),
+          `pos=${JSON.stringify(b57.entity.position)} logs=${j57.slice(-160)}`
+        );
+      }
+      {
+        const w57b = {};
+        for (let x = 15; x <= 22; x++) {
+          for (let z = -15; z <= 12; z++) w57b[NKey(x, 49, z)] = "netherrack";
+        }
+        const b57b = mkRoof(w57b, {
+          pos: new Vec3(18.5, 50, 9.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b57b);
+        const st57b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedDescent: { x: 18, z: 9, until: Date.now() + 240000 },
+        };
+        const logs57b = [];
+        const z0 = b57b.entity.position.z;
+        for (let i = 0; i < 5; i++) {
+          await netherHorizonStep(b57b, null, st57b, (m) => logs57b.push(m)).catch(() => null);
+        }
+        const q57b = b57b.entity.position;
+        const j57b = logs57b.join(" ");
+        const backOnSpawnColumn = Math.floor(q57b.x) >= 17 && Math.floor(q57b.x) <= 19 && Math.floor(q57b.z) >= 9 && Math.floor(q57b.z) <= 12;
+        check(
+          "iter57: descent handoff keeps floor relocation moving -z off the spawn column",
+          /descent-done/.test(j57b) &&
+            /fortress relocate/.test(j57b) &&
+            q57b.z < z0 - 2 &&
+            !backOnSpawnColumn &&
+            !/roof rise|sealed-rise|committed-rise/.test(j57b),
+          `z0=${z0} pos=${JSON.stringify(q57b)} rel=${JSON.stringify(st57b._relocate || null)?.slice(0, 90)} logs=${j57b.slice(-160)}`
+        );
+      }
     }
   }
 }

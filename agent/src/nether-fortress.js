@@ -5394,6 +5394,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     // Hand off to the floor-level traverse: rot=1/fails=1 pre-trips the
     // blind rotation so the CLIMB_TARGETS steering engages immediately —
     // the whole point of the descent is the z=-40..-48 support band.
+    mem._floorTraverse = { x0: p.x, z0: p.z };
     mem._relocate = { x0: p.x, z0: p.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [] };
     mem._oscRing = [];
     return travelDone(log, `fortress descent-done y=${y}`);
@@ -5442,7 +5443,150 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     const q1 = bot.entity?.position;
     return travelDone(log, `fortress descent dig y=${Math.floor(q1?.y ?? y)}`);
   }
-  return null; // probes refused — the normal legs re-read the column
+  const sideStepDown = async () => {
+    const q0 = bot.entity?.position;
+    if (!q0) return false;
+    const x = Math.floor(q0.x);
+    const y0 = Math.floor(q0.y);
+    const z = Math.floor(q0.z);
+    const candidates = [];
+    for (const [dx, dz] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      for (const drop of [1, 2, 3]) {
+        const tx = x + dx;
+        const ty = y0 - drop;
+        const tz = z + dz;
+        if (portalBanned(mem, tx, tz)) continue;
+        const floor = blockAt(bot, tx, ty - 1, tz);
+        const feet = blockAt(bot, tx, ty, tz);
+        const head = blockAt(bot, tx, ty + 1, tz);
+        if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+        let clearable = true;
+        for (const b of [feet, head]) {
+          if (b && !isAir(b) && (b.boundingBox !== "block" || !diggable(b))) clearable = false;
+        }
+        if (!clearable) continue;
+        candidates.push({ tx, ty, tz, drop, dz, cardinal: dx === 0 || dz === 0 ? 1 : 0 });
+      }
+    }
+    const dirScore = (c) => (c.dz < 0 ? 4 : 0) + c.cardinal;
+    candidates.sort((a, b) => a.drop - b.drop || dirScore(b) - dirScore(a));
+    let chosen = null;
+    for (const c of candidates) {
+      if (Date.now() > deadline - 2500) break;
+      let blocked = false;
+      let needsDig = false;
+      for (const dy of [0, 1]) {
+        const b = blockAt(bot, c.tx, c.ty + dy, c.tz);
+        if (hotKind(b)) {
+          blocked = true;
+          break;
+        }
+        if (b && !isAir(b) && b.boundingBox === "block") needsDig = true;
+      }
+      if (blocked || (needsDig && lavaNearTunnel(bot, c.tx, c.ty, c.tz))) continue;
+      for (const dy of [0, 1]) {
+        const b = blockAt(bot, c.tx, c.ty + dy, c.tz);
+        if (b && !isAir(b) && b.boundingBox === "block") {
+          if (!(await digSolid(bot, mcData, c.tx, c.ty + dy, c.tz, deadline - 1000).catch(() => false))) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        chosen = c;
+        break;
+      }
+    }
+    if (!chosen) return false;
+    let arrived = false;
+    let entered = false;
+    for (let pulse = 0; pulse < 3 && !entered && Date.now() < deadline - 900; pulse++) {
+      try {
+        if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(chosen.tx + 0.5, chosen.ty + 0.5, chosen.tz + 0.5), true);
+        bot.setControlState("sneak", false);
+        bot.setControlState("forward", true);
+      } catch {
+        break;
+      }
+      const pushEnd = Date.now() + 320;
+      while (Date.now() < pushEnd) {
+        await sleep(40);
+        const qp = bot.entity?.position;
+        if (!qp) break;
+        if (Math.floor(qp.x) === chosen.tx && Math.floor(qp.z) === chosen.tz) {
+          entered = true;
+          break;
+        }
+      }
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+      await sleep(120);
+    }
+    if (entered) {
+      for (let settle = 0; settle < 7 && Date.now() < deadline - 500; settle++) {
+        await sleep(160);
+        const q = bot.entity?.position;
+        if (!q) break;
+        if (Math.floor(q.x) === chosen.tx && Math.floor(q.z) === chosen.tz && Math.abs(q.y - chosen.ty) < 1.2) {
+          arrived = true;
+          break;
+        }
+        if (q.y < chosen.ty - 1.6) break;
+      }
+    }
+    try {
+      bot.setControlState("forward", false);
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    return arrived;
+  };
+  if (await sideStepDown()) {
+    halt(bot);
+    const q1 = bot.entity?.position;
+    return travelDone(log, `fortress descent step y=${Math.floor(q1?.y ?? y)}`);
+  }
+  const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  for (let i = trail.length - 1; i >= 0 && Date.now() < deadline - 2500; i--) {
+    const c = trail[i];
+    const q0 = bot.entity?.position;
+    if (!c || !q0) continue;
+    if (Math.hypot(c.x + 0.5 - q0.x, c.z + 0.5 - q0.z) < 0.75) continue;
+    const drop = Math.floor(q0.y) - c.y;
+    if (drop < 1 || drop > 3) continue;
+    if (portalBanned(mem, c.x, c.z) || cellHazard(bot, c.x, c.y, c.z)) continue;
+    let blocked = false;
+    for (const dy of [0, 1]) {
+      const b = blockAt(bot, c.x, c.y + dy, c.z);
+      if (b && !isAir(b) && b.boundingBox === "block") {
+        if (!(await digSolid(bot, mcData, c.x, c.y + dy, c.z, deadline - 1000).catch(() => false))) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (blocked || !standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue;
+    await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.7, Math.min(deadline - 800, Date.now() + 2200)).catch(() => false);
+    const q1 = bot.entity?.position;
+    if (q1 && Math.hypot(q1.x - c.x - 0.5, q1.z - c.z - 0.5) < 1.2 && Math.floor(q1.y) <= Math.floor(q0.y)) {
+      halt(bot);
+      return travelDone(log, `fortress descent trail y=${Math.floor(q1.y)}`);
+    }
+    break;
+  }
+  halt(bot);
+  return travelDone(log, `fortress descent hold y=${y}`);
 }
 
 // iter46: the committed vertical rise — pole the open void, dig the rock
@@ -5653,6 +5797,23 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       if (t.length > 64) t.shift();
     }
   }
+  if (mem._floorTraverse) {
+    const pp = bot.entity.position;
+    if (pp.z < 2) {
+      mem._floorTraverse = null;
+    } else if (!mem._relocate) {
+      mem._relocate = {
+        x0: mem._floorTraverse.x0,
+        z0: mem._floorTraverse.z0,
+        until: Date.now() + 360000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+      };
+      mem._oscRing = [];
+    }
+  }
   // iter54 run-76: spawn-latitude pre-arm. The .mca scan already proved no
   // column at z in [5,15] tops out at ANY x — yet run 76 spent its whole
   // 9 minutes there because the rise "worked" for 30+ blocks before the
@@ -5695,7 +5856,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     ring.push({ x: op.x, y: op.y, z: op.z });
     if (ring.length > 12) ring.shift();
     if ((mem._climbGrace || 0) > 0) mem._climbGrace -= 1;
-    if (ring.length >= 12 && !mem._relocate && !mem._committedRise && (mem._climbGrace || 0) <= 0) {
+    if (ring.length >= 12 && !mem._relocate && !mem._committedRise && !mem._committedDescent && (mem._climbGrace || 0) <= 0) {
       // iter42 run-56: NET displacement between the window ends, not the
       // span — a leg that really climbs (+2y) or really walks (4m XZ) is
       // making progress even when every step looks tiny, and the y=84
@@ -5795,6 +5956,10 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (mem._committedDescent) {
     const cd = await committedDescentStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
     if (cd) return cd;
+    if (mem._committedDescent) {
+      if (Date.now() > mem._committedDescent.until) mem._committedDescent = null;
+      else return travelDone(log, `fortress descent hold y=${Math.floor(bot.entity?.position?.y ?? 0)}`);
+    }
   }
   // iter46: a committed vertical rise owns the column above everything
   // else — the whole point is that nothing preempts it while it climbs.
