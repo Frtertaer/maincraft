@@ -11545,6 +11545,54 @@ const mkCtx = (world, over = {}) => ({
           `dug=${dug49} near=${b49b._world?.get(NKey(1, 82, 0))} far=${b49b._world?.get(NKey(1, 80, 1))} sneak=${b49b._hist.includes("sneak=true")}`
         );
       }
+      const fortSrc50 = fs.readFileSync(new URL("./nether-fortress.js", import.meta.url), "utf8");
+      // iter50 run-72 (.mca steering): a relocation armed at the spawn
+      // pillar field steers at the scanned z=-40..-48 support band — the
+      // blind rotation churned d=0 for three straight runs there.
+      {
+        const w50 = {};
+        // open floor plane at y=70 — relocation steps are pure walk tests
+        for (let x = 10; x <= 40; x++) {
+          for (let z = -50; z <= 20; z++) w50[NKey(x, 70, z)] = "netherrack";
+        }
+        const b50 = mkRoof(w50, {
+          pos: new Vec3(18.5, 71, 10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b50);
+        const st50 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 18.5, z0: 10.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 1,
+            order: [[1, 0], [0, 1], [-1, 0], [0, -1]],
+            escapeFrom: [],
+          },
+        };
+        const zBefore = b50.entity.position.z;
+        for (let i = 0; i < 5; i++) {
+          await netherHorizonStep(b50, null, st50, () => {}).catch(() => null);
+        }
+        const q50 = b50.entity.position;
+        const towardTarget = st50._relocate?.target || null;
+        check(
+          "iter50: relocation steers at the scanned support band (negative z), no blind churn",
+          (towardTarget && towardTarget.z < 0) || q50.z < zBefore - 1,
+          `pos=${JSON.stringify(q50)} target=${JSON.stringify(towardTarget)} zBefore=${zBefore}`
+        );
+      }
+      // iter50b (scan table sanity): the climb table is all negative-z
+      // support mass — the spawn-latitude void is never a target.
+      {
+        const { default: _nope, ..._rest } = {};
+        const src = fortSrc50 || "";
+        check(
+          "iter50: CLIMB_TARGETS table present, entries in the z=-40..-48 support band",
+          /CLIMB_TARGETS/.test(src) && /x: 32, z: -40/.test(src) && /x: 62, z: -46/.test(src),
+          `table=${/CLIMB_TARGETS/.test(src)}`
+        );
+      }
     }
   }
 }

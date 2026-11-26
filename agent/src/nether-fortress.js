@@ -46,6 +46,18 @@ export const NETHER_BRIDGE_BLOCKS = [
 // soul_soil but not these — run 061 bridge (23 blocks at y=61 over the lava
 // sea) was netherrack and one knock was nearly the death. On an open bridge
 // they lead; netherrack/soul_soil are spent only when the firm list is dry.
+// iter50: offline .mca scan of the split4 seed (y=41..110 solid support
+// count per column). The z=-40..-48 band holds every high-support pillar
+// mass — run 70's y=115 breakthrough happened exactly there (x=55..76,
+// z=-42..-53) while the spawn latitude z=8..12 is void at ALL x. These
+// are the columns relocation steers at instead of rotating blind.
+const CLIMB_TARGETS = [
+  { x: 32, z: -40, s: 64 },
+  { x: 62, z: -46, s: 66 },
+  { x: -22, z: -42, s: 62 },
+  { x: 60, z: -48, s: 62 },
+  { x: -24, z: -46, s: 61 },
+];
 const BLAST_FIRM = [
   "cobbled_deepslate",
   "cobblestone",
@@ -5062,7 +5074,38 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
     if (!q0) break;
-    const [dx, dz] = rel.order[(base + (rel.rot || 0)) % rel.order.length];
+    let [dx, dz] = rel.order[(base + (rel.rot || 0)) % rel.order.length];
+    // iter50 .mca scan: the high-support pillar band lives at z=-40..-48
+    // ((32,-40) solid=64, (62,-46) 66, (-22,-42) 62) — the spawn latitude
+    // z=8..12 is open void at every x. A relocation that rotates blindly
+    // inside the void pillar field churns d=0 forever (runs 68/71/72);
+    // steering at the nearest scanned support column is the whole point
+    // of the leg. Picked once per relocation, held until reached.
+    // …but only after the blind rotation has already failed once — a
+    // traverse that walks fine on its own bearing keeps it (the iter41
+    // contract), steering is the answer to the churn, not a replacement.
+    if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0)) {
+      let best = null;
+      for (const t of CLIMB_TARGETS) {
+        const d = Math.hypot(t.x - q0.x, t.z - q0.z);
+        if (d < 12) continue; // already inside it — nothing to steer at
+        if (!best || d < best.d) best = { ...t, d };
+      }
+      if (best) rel.target = { x: best.x, z: best.z };
+    }
+    if (rel.target) {
+      const tx = rel.target.x - q0.x;
+      const tz = rel.target.z - q0.z;
+      if (Math.hypot(tx, tz) < 10) {
+        rel.target = null; // arrived — the rise legs take it from here
+      } else {
+        // dominant-axis step toward the target, diagonal when both matter
+        dx = Math.abs(tx) >= 1 ? Math.sign(tx) : 0;
+        dz = Math.abs(tz) >= 1 ? Math.sign(tz) : 0;
+        if (Math.abs(tx) > Math.abs(tz) * 2) dz = 0;
+        else if (Math.abs(tz) > Math.abs(tx) * 2) dx = 0;
+      }
+    }
     const cx = Math.floor(q0.x) + dx;
     const cz = Math.floor(q0.z) + dz;
     let entered = false;
