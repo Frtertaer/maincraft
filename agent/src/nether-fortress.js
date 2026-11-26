@@ -5418,20 +5418,39 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         pushBearing(bearings, pdx, pdz);
       }
     }
+    // A bearing that required digging is a tunnel/ledge commitment, not a
+    // one-cell suggestion. Without this the target bias steps back out of
+    // the freshly dug cell on the next invocation and x yo-yos across the
+    // same wall face (run-82 x42/x43 at the basalt shelf).
+    if (rel._digCommit && (rel._digCommit.left || 0) > 0) {
+      pushBearing(bearings, rel._digCommit.dx, rel._digCommit.dz);
+    }
     const fallbacks = [];
+    let tvx = 0;
+    let tvz = 0;
+    let tvd = 0;
+    if (rel.target) {
+      tvx = rel.target.x - q0.x;
+      tvz = rel.target.z - q0.z;
+      tvd = Math.hypot(tvx, tvz) || 1;
+    }
     for (let off = 0; off < rel.order.length; off++) {
       const d = rel.order[(base + (rel.rot || 0) + off) % rel.order.length];
       if (!fallbacks.some((f) => f.d[0] === d[0] && f.d[1] === d[1])) {
-        fallbacks.push({ d, local: bearingProbeScore(bot, mem, q0, d[0], d[1]) });
+        const local = bearingProbeScore(bot, mem, q0, d[0], d[1]);
+        const align = rel.target ? (d[0] * tvx + d[1] * tvz) / (tvd * Math.SQRT2) : 0;
+        fallbacks.push({ d, local, align, score: local + align * 3 });
       }
     }
-    fallbacks.sort((a, b) => b.local - a.local);
+    fallbacks.sort((a, b) => b.score - a.score);
     for (const f of fallbacks) pushBearing(bearings, f.d[0], f.d[1]);
     let entered = false;
+    let enteredDig = false;
     const maxBearings = Math.min(3, bearings.length);
     for (let bi = 0; bi < maxBearings && !entered; bi++) {
       if (Date.now() > deadline - 3000) break;
       const [dx, dz] = bearings[bi];
+      enteredDig = false;
       const cx = Math.floor(q0.x) + dx;
       const cz = Math.floor(q0.z) + dz;
       let bearingFailed = false;
@@ -5465,18 +5484,25 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         if (feet && !isAir(feet) && feet.boundingBox === "block") {
           if (!diggable(feet) || lavaNearTunnel(bot, cx, ty, cz)) continue;
           if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
+          enteredDig = true;
         }
         if (Date.now() > deadline - 2500) break;
         const headNow = blockAt(bot, cx, ty + 1, cz);
         if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
           if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty, cz)) continue;
           if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
+          enteredDig = true;
         }
         const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
         const q1 = bot.entity?.position;
         if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
           advanced += 1;
           entered = true;
+          if (enteredDig) rel._digCommit = { dx, dz, left: 4 };
+          else if (rel._digCommit) {
+            rel._digCommit.left = (rel._digCommit.left || 0) - 1;
+            if (rel._digCommit.left <= 0) rel._digCommit = null;
+          }
           break;
         }
         if (ok) break;

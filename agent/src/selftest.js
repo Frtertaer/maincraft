@@ -11917,6 +11917,47 @@ const mkCtx = (world, over = {}) => ({
           `d=${d81.toFixed(1)} pos=${JSON.stringify(q81)} place=${bridged81} roof=${st81._roofMode} logs=${j81.slice(-220)}`
         );
       }
+      // iter62 run-82 boundary: a scan target beyond a shelf-edge void must
+      // not yo-yo across the first dug cell. Once a bearing bites into
+      // diggable mass the relocation commits to that tunnel/ledge for
+      // several cells instead of stepping back out toward the impossible
+      // target bearing on the next invocation.
+      {
+        const w82 = {};
+        for (let x = 37; x <= 43; x++) {
+          for (let z = -22; z <= -4; z++) {
+            for (let y = 34; y <= 42; y++) w82[NKey(x, y, z)] = "basalt";
+          }
+        }
+        // starting 1x2 mouth at the shelf lip; outside x>=44 is open void
+        for (const y of [36, 37]) w82[NKey(43, y, -8)] = "air";
+        w82[NKey(43, 35, -8)] = "basalt";
+        const b82 = mkRoof(w82, {
+          pos: new Vec3(43.5, 36, -7.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b82);
+        const st82 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 43.5, z0: -7.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 60, z: -48 } },
+          _safeTrail: [],
+        };
+        const positions82 = [];
+        for (let i = 0; i < 6; i++) {
+          await netherHorizonStep(b82, null, st82, () => {}).catch(() => null);
+          const q = b82.entity.position;
+          positions82.push(`${Math.floor(q.x)},${Math.floor(q.y)},${Math.floor(q.z)}`);
+        }
+        const uniq82 = new Set(positions82).size;
+        const q82 = b82.entity.position;
+        check(
+          "iter62: shelf-edge relocation commits through diggable mass instead of target-bias yo-yo",
+          uniq82 >= 4 && Math.hypot(q82.x - 43.5, q82.z + 7.5) >= 5 && st82._relocate && st82._relocate._digCommit,
+          `uniq=${uniq82} pos=${positions82.join(" > ")} commit=${JSON.stringify(st82._relocate?._digCommit)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
