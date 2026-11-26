@@ -1883,6 +1883,16 @@ function noteLedgeRefusal(state, bot, kind) {
   if (dist3(p, rec.anchorPos) <= 10) rec.count = (rec.count || 0) + 1;
   rec.kind = kind || rec.kind || "ledge";
   mem._ledgeRefusals = rec;
+  // iter46 run-66 + mca column scan: the spawn cavern is a basalt-delta
+  // pillar-and-void system — OPEN AIR y=41..110 at (19,*,9) and every
+  // sampled column around it, rock only in the y=111..124 cap. clifflen
+  // is the honest refusal of a WALKING climb in a place where there is
+  // nothing to walk; the answer is the committed vertical rise — pole
+  // the void, dig the cap — not another horizontal scan or relocation.
+  if (rec.streak >= 3 && p.y >= 70 && p.y < 114 && !mem._committedRise) {
+    mem._committedRise = { x: Math.floor(p.x), z: Math.floor(p.z), until: Date.now() + 300000 };
+    mem._relocate = null; // the committed column owns the bot now
+  }
   return Math.max(rec.count || 0, rec.streak || 0);
 }
 
@@ -2855,7 +2865,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
   // iter29 run-32: a column the slip/hp abort banned never re-jumps open.
   const sx = Math.floor(q0.x);
   const sz = Math.floor(q0.z);
-  if (opts?.openOk && openJumpBanned(mem, sx, sz)) return 0;
+  if (opts?.openOk && !opts?.committed && openJumpBanned(mem, sx, sz)) return 0;
   let rose = 0;
   let foeSwings = 0;
   let lastY = yIn; // open-pole slip detector — the tread only ever rises
@@ -2987,7 +2997,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // eat); a bare >6m side earns the burrow first, then a verified
       // 1x2 rail on firm stock, else refusal — never a bare 1x1 jump.
       if (opts?.openOk) {
-        if (openJumpBanned(mem, x, z) || openJumpBanned(mem, sx, sz)) break;
+        if (!opts?.committed && (openJumpBanned(mem, x, z) || openJumpBanned(mem, sx, sz))) break;
         if (y <= lastY - 2 || (bot.health ?? 20) < 18) {
           mem._noOpenJump = { x: sx, z: sz, t: Date.now() };
           if ((bot.food ?? 20) < 20 && (bot.health ?? 20) < 18) await eatCookedPorkchop(bot).catch(() => false);
@@ -5020,6 +5030,60 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   return travelDone(log, `fortress relocate try d=${distMoved | 0}`);
 }
 
+// iter46: mine the pillar's own shoulders for tread stock — the only
+// net-positive rock source on a void-cavern pillar top (digging the
+// column underfoot is a zero-sum trade). Never the floor cell itself,
+// never a hot or lava-adjacent cell.
+async function minePillarStock(bot, mcData, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return 0;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  let dug = 0;
+  outer: for (const dy of [-1, -2, -3]) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      if (dug >= 10 || Date.now() > deadline - 2500) break outer;
+      const b = blockAt(bot, x + dx, y + dy, z + dz);
+      if (!b || isAir(b) || b.boundingBox !== "block" || !diggable(b) || hotKind(b)) continue;
+      if (lavaNearTunnel(bot, x + dx, y + dy, z + dz)) continue;
+      if (await digSolid(bot, mcData, x + dx, y + dy, z + dz, deadline - 1000).catch(() => false)) dug++;
+    }
+  }
+  return dug;
+}
+
+// iter46: the committed vertical rise — pole the open void, dig the rock
+// cap, one column, no horizontal second-guessing. poleUp already carries
+// every physical guard (lips, rails, enclosure scan, center-lock, shaft
+// lava probe, ghast shield); committed mode only relaxes the MEMORY
+// gates that were tuned for a different terrain: the 48-block lip admit
+// and the slip ban. Auto-stock mines the pillar shoulders when the bag
+// runs dry. The mode is time-boxed; expiry hands the column back to the
+// oscillation invariant.
+async function committedVerticalRise(bot, mcData, state, log, deadline) {
+  const mem = memOf(state);
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const y = Math.floor(p.y);
+  if (y >= 112) {
+    mem._committedRise = null; // the cap dig is the roof legs' own job
+    return null;
+  }
+  if (firmStock(bot) < 16) {
+    const got = await minePillarStock(bot, mcData, deadline).catch(() => 0);
+    if (got > 0) return travelDone(log, `fortress committed-stock +${got} y=${y}`);
+    if (firmStock(bot) < 4) {
+      mem._committedRise = null; // no stock and nothing to mine — honest fail
+      return null;
+    }
+  }
+  const rose = await poleUp(bot, mcData, state, deadline, 112, 6, { openOk: true, center: 0.22, committed: true }).catch(() => 0);
+  const q = bot.entity?.position;
+  if (rose > 0) return travelDone(log, `fortress committed-rise +${rose} y=${Math.floor(q?.y ?? y)}`);
+  return null; // the pole's own guards refused — normal legs take this step
+}
+
 export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
@@ -5102,7 +5166,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     ring.push({ x: op.x, y: op.y, z: op.z });
     if (ring.length > 12) ring.shift();
     if ((mem._climbGrace || 0) > 0) mem._climbGrace -= 1;
-    if (ring.length >= 12 && !mem._relocate && (mem._climbGrace || 0) <= 0) {
+    if (ring.length >= 12 && !mem._relocate && !mem._committedRise && (mem._climbGrace || 0) <= 0) {
       // iter42 run-56: NET displacement between the window ends, not the
       // span — a leg that really climbs (+2y) or really walks (4m XZ) is
       // making progress even when every step looks tiny, and the y=84
@@ -5123,6 +5187,16 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._beamDeadStreak = null;
         log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
       }
+    }
+  }
+  // iter46: a committed vertical rise owns the column above everything
+  // else — the whole point is that nothing preempts it while it climbs.
+  if (mem._committedRise) {
+    if (Date.now() > mem._committedRise.until) {
+      mem._committedRise = null;
+    } else {
+      const cr = await committedVerticalRise(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+      if (cr) return cr;
     }
   }
   // Relocation-first owns the step before every other dispatch — roof

@@ -11342,6 +11342,64 @@ const mkCtx = (world, over = {}) => ({
           `relocate=${!!st45c._relocate} relocs=${st45c._relocations || 0} grace=${st45c._climbGrace || 0}`
         );
       }
+      // iter46a run-66 (committed-rise trigger): a clifflen streak at
+      // y>=70 in the pillar-and-void cavern arms the committed vertical
+      // rise instead of feeding another relocation cycle.
+      {
+        const w46 = {};
+        // lone 3x3 pillar top at y=75, void everywhere else
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) w46[NKey(x, 75, z)] = "basalt";
+        }
+        const b46 = mkRoof(w46, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "blackstone", count: 32 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st46 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _ledgeRefusals: { anchorPos: { x: 0.5, y: 76, z: 0.5 }, count: 2, streak: 2 },
+        };
+        for (let i = 0; i < 6 && !st46._committedRise; i++) {
+          await netherHorizonStep(b46, null, st46, () => {}).catch(() => null);
+        }
+        check(
+          "iter46: clifflen streak in the void cavern arms the committed rise",
+          !!st46._committedRise,
+          `committed=${!!st46._committedRise} streak=${st46._ledgeRefusals?.streak}`
+        );
+      }
+      // iter46b run-66 (lens probe): lava hugging the shaft overhead stops
+      // the dig before the pick ever swings — the cells under the lens
+      // stay intact.
+      {
+        const w46b = {};
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) w46b[NKey(x, 75, z)] = "basalt";
+        }
+        w46b[NKey(0, 78, 0)] = "netherrack"; // shaft rock overhead
+        w46b[NKey(0, 79, 0)] = "lava"; // the lens sitting on it
+        const b46b = mkRoof(w46b, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "blackstone", count: 32 }, { name: "iron_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        const st46b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedRise: { x: 0, z: 0, until: Date.now() + 300000 },
+        };
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b46b, null, st46b, () => {}).catch(() => null);
+        }
+        const rockCell = b46b._world?.get(NKey(0, 78, 0));
+        check(
+          "iter46: lava lens overhead keeps the shaft rock undug",
+          rockCell === "netherrack",
+          `cell78=${rockCell}`
+        );
+      }
     }
   }
 }
