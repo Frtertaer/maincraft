@@ -1281,6 +1281,15 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
         mem._beamDead = mem._beamDead || {};
         mem._beamDead[`${axisOf(state) || "x"},${signOf(state)}`] = { x: pos.x, z: pos.z, t: Date.now() };
         mem._ledgeRefusals = null;
+        // iter52 run-72/74: the beamdead is CORRECT up here — the spawn
+        // pillar tops really do narrow out — but every continuation
+        // yo-yos: the rise legs drag the bot back up before any descent
+        // commits. At height inside the trap the answer is the committed
+        // descent — one exclusive owner down to the walkable delta floor.
+        if (pos.y >= 75 && !mem._committedDescent) {
+          mem._committedDescent = { x: Math.floor(pos.x), z: Math.floor(pos.z), until: Date.now() + 240000 };
+          mem._relocate = null; // the descent owns the bot — no relocation tug-of-war
+        }
         // iter34 run-43: a second beamdead at the same column means the
         // rotation found a boxed cell (no wall 16m, no stock, void below
         // — every escape honestly refused). Walk the proven trail back
@@ -5223,6 +5232,77 @@ async function minePillarStock(bot, mcData, deadline) {
   return dug;
 }
 
+// iter52: the committed descent — the mirror of the committed rise. A
+// beamdead at height means the pillar top is spent; the only productive
+// continuation is DOWN the bot's own column to the walkable delta floor
+// (y<=50), then the floor-level traverse toward the z=-40..-48 support
+// band. Same dig-down bites as iter43b (drop probe <=3, never hot), same
+// exclusive time-boxed ownership as committedVerticalRise — while it is
+// armed no rise leg preempts the downward commitment.
+async function committedDescentStep(bot, mcData, mem, log, deadline) {
+  const d = mem._committedDescent;
+  const p = bot.entity?.position;
+  if (!d || !p) {
+    mem._committedDescent = null;
+    return null;
+  }
+  const y = Math.floor(p.y);
+  if (y <= 50) {
+    mem._committedDescent = null;
+    // Hand off to the floor-level traverse: rot=1/fails=1 pre-trips the
+    // blind rotation so the CLIMB_TARGETS steering engages immediately —
+    // the whole point of the descent is the z=-40..-48 support band.
+    mem._relocate = { x0: p.x, z0: p.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [] };
+    mem._oscRing = [];
+    return travelDone(log, `fortress descent-done y=${y}`);
+  }
+  if (Date.now() > d.until) {
+    mem._committedDescent = null;
+    return null;
+  }
+  let bites = 0;
+  while (bites < 3 && Date.now() < deadline - 3500) {
+    const q0 = bot.entity?.position;
+    if (!q0 || Math.floor(q0.y) <= 50) break;
+    const cx = Math.floor(q0.x);
+    const cy = Math.floor(q0.y) - 1;
+    const cz = Math.floor(q0.z);
+    const b = blockAt(bot, cx, cy, cz);
+    if (!b || hotKind(b)) break;
+    let openBelow = 0;
+    let hotBelow = false;
+    for (let py = cy - 1; py >= cy - 6; py--) {
+      const pb = blockAt(bot, cx, py, cz);
+      if (hotKind(pb)) {
+        hotBelow = true;
+        break;
+      }
+      if (!pb || isAir(pb) || pb.boundingBox !== "block") openBelow++;
+      else break;
+    }
+    if (hotBelow || openBelow + 1 > 3) break;
+    if (!isAir(b) && b.boundingBox === "block" && diggable(b)) {
+      if (!(await digSolid(bot, mcData, cx, cy, cz, deadline - 1200).catch(() => false))) break;
+      bites++;
+      await sleep(250);
+      continue;
+    }
+    // open below the feet — just step down into the shaft when the probe
+    // passed: a controlled drop of <=3 lands on the proven floor.
+    if (isAir(b) && openBelow >= 1) {
+      const np = bot.entity?.position;
+      if (np) break; // gravity owns the fall — next invocation re-reads
+    }
+    break;
+  }
+  if (bites > 0) {
+    halt(bot);
+    const q1 = bot.entity?.position;
+    return travelDone(log, `fortress descent dig y=${Math.floor(q1?.y ?? y)}`);
+  }
+  return null; // probes refused — the normal legs re-read the column
+}
+
 // iter46: the committed vertical rise — pole the open void, dig the rock
 // cap, one column, no horizontal second-guessing. poleUp already carries
 // every physical guard (lips, rails, enclosure scan, center-lock, shaft
@@ -5397,6 +5477,12 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
       }
     }
+  }
+  // iter52: the committed descent owns the bot above EVERYTHING — rise
+  // legs, relocation, roof modes all wait while it digs to the floor.
+  if (mem._committedDescent) {
+    const cd = await committedDescentStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+    if (cd) return cd;
   }
   // iter46: a committed vertical rise owns the column above everything
   // else — the whole point is that nothing preempts it while it climbs.

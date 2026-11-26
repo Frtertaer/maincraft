@@ -11653,6 +11653,68 @@ const mkCtx = (world, over = {}) => ({
           `logs=${logs51b.join("|").slice(0, 90)}`
         );
       }
+      // iter52a run-72/74 (committed descent arms): a beamdead at y>=75
+      // in the spent pillar field arms the exclusive descent — no rise
+      // leg preempts the downward commitment.
+      {
+        const w52 = {};
+        // diggable pillar column y=48..75 at (0,z=0) — the descent bites it
+        for (let yy = 48; yy <= 75; yy++) w52[NKey(0, yy, 0)] = "netherrack";
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) {
+            if (!(x === 0 && z === 0)) w52[NKey(x, 75, z)] = "netherrack";
+          }
+        }
+        const b52 = mkRoof(w52, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b52);
+        const st52 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedDescent: { x: 0, z: 0, until: Date.now() + 240000 },
+        };
+        const logs52 = [];
+        const y0 = b52.entity.position.y;
+        for (let i = 0; i < 8; i++) {
+          await netherHorizonStep(b52, null, st52, (m) => logs52.push(m)).catch(() => null);
+          if (b52.entity.position.y <= 51) break;
+        }
+        const yNow = b52.entity.position.y;
+        check(
+          "iter52: committed descent digs down the column and no rise preempts it",
+          yNow < y0 && !logs52.join(" ").includes("committed-rise"),
+          `y0=${y0} y=${yNow} logs=${logs52.slice(-2).join("|").slice(0, 80)}`
+        );
+      }
+      // iter52b (floor handoff): crossing y<=50 clears the descent and
+      // arms the floor-level relocation whose steering targets the band.
+      {
+        const w52b = {};
+        for (let x = -2; x <= 2; x++) {
+          for (let z = -2; z <= 2; z++) w52b[NKey(x, 47, z)] = "netherrack";
+        }
+        const b52b = mkRoof(w52b, {
+          pos: new Vec3(0.5, 50.5, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b52b);
+        const st52b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedDescent: { x: 0, z: 0, until: Date.now() + 240000 },
+        };
+        await netherHorizonStep(b52b, null, st52b, () => {}).catch(() => null);
+        const rel = st52b._relocate;
+        check(
+          "iter52: reaching y<=50 hands off to band-steered relocation",
+          !st52b._committedDescent && !!rel && (rel.rot > 0 || rel.fails > 0),
+          `descent=${!!st52b._committedDescent} rel=${JSON.stringify(rel || null)?.slice(0, 80) ?? "null"}`
+        );
+      }
     }
   }
 }
