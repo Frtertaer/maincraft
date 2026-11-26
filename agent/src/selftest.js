@@ -11234,8 +11234,9 @@ const mkCtx = (world, over = {}) => ({
         const q44 = b44.entity.position;
         check(
           "iter44: tunneling refuses to bite a lava-backed column",
-          q44.x < 1.5,
-          `x=${q44.x.toFixed(1)} z=${q44.z.toFixed(1)}`
+          !(q44.x >= 1.5 && Math.abs(q44.z - 0.5) < 1.5) &&
+            b44._world.get(NKey(1, 64, 0)) !== "air" && b44._world.get(NKey(1, 65, 0)) !== "air",
+          `x=${q44.x.toFixed(1)} z=${q44.z.toFixed(1)} face64=${b44._world.get(NKey(1, 64, 0))} face65=${b44._world.get(NKey(1, 65, 0))} — lateral detour is legal, biting the lava-backed face is not`
         );
       }
       // iter45a run-64 (probe tuning): lava sealed one rock above the

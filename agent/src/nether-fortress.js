@@ -5160,7 +5160,7 @@ async function bridgeNarrowGap(bot, x, y, z, dx, dz) {
 // bearing. Long-range cavity scoring remains the strategic order; this only
 // prevents a portal frame, magma lip, or obsidian wall from consuming the
 // whole step budget before the genuinely passable diagonal is even tried.
-function bearingProbeScore(bot, mem, q0, dx, dz) {
+function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
   if (!q0 || (!dx && !dz)) return -1000;
   const cx = Math.floor(q0.x) + dx;
   const cz = Math.floor(q0.z) + dz;
@@ -5183,6 +5183,8 @@ function bearingProbeScore(bot, mem, q0, dx, dz) {
       score = 6;
     }
     if (dy === 0) score += 1; // prefer the contour before a step up/down
+    const seen = rel?._cellHist?.[`${cx},${cz}`] || 0;
+    if (seen) score -= seen * 7; // never let the previous cell win merely because it is open
     if (score > best) best = score;
   }
   return best;
@@ -5415,7 +5417,9 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         let pdz = Math.abs(tz) >= 1 ? Math.sign(tz) : 0;
         if (Math.abs(tx) > Math.abs(tz) * 2) pdz = 0;
         else if (Math.abs(tz) > Math.abs(tx) * 2) pdx = 0;
-        pushBearing(bearings, pdx, pdz);
+        const pcx = Math.floor(q0.x) + pdx;
+        const pcz = Math.floor(q0.z) + pdz;
+        if (!(rel._cellHist && rel._cellHist[`${pcx},${pcz}`])) pushBearing(bearings, pdx, pdz);
       }
     }
     // A bearing that required digging is a tunnel/ledge commitment, not a
@@ -5437,7 +5441,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     for (let off = 0; off < rel.order.length; off++) {
       const d = rel.order[(base + (rel.rot || 0) + off) % rel.order.length];
       if (!fallbacks.some((f) => f.d[0] === d[0] && f.d[1] === d[1])) {
-        const local = bearingProbeScore(bot, mem, q0, d[0], d[1]);
+        const local = bearingProbeScore(bot, mem, q0, d[0], d[1], rel);
         const align = rel.target ? (d[0] * tvx + d[1] * tvz) / (tvd * Math.SQRT2) : 0;
         fallbacks.push({ d, local, align, score: local + align * 3 });
       }
@@ -5498,11 +5502,14 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {
           advanced += 1;
           entered = true;
-          if (enteredDig) rel._digCommit = { dx, dz, left: 4 };
-          else if (rel._digCommit) {
-            rel._digCommit.left = (rel._digCommit.left || 0) - 1;
-            if (rel._digCommit.left <= 0) rel._digCommit = null;
-          }
+          const hk = `${Math.floor(q1.x)},${Math.floor(q1.z)}`;
+          rel._cellHist = rel._cellHist || {};
+          rel._cellHist[hk] = (rel._cellHist[hk] || 0) + 1;
+          // Any successful bearing owns a short commitment, longer when it
+          // is biting through mass. This preserves the old relocation's
+          // forward momentum while the visited-cell penalty owns the
+          // no-immediate-reversal rule when the commitment expires.
+          rel._digCommit = { dx, dz, left: enteredDig ? 4 : 3 };
           break;
         }
         if (ok) break;
