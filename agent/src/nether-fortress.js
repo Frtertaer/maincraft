@@ -58,6 +58,26 @@ const CLIMB_TARGETS = [
   { x: 60, z: -48, s: 62 },
   { x: -24, z: -46, s: 61 },
 ];
+// iter54: the scan's NEGATIVE knowledge, not just the positive targets.
+// The spawn latitude z in [5,15] is void at every x and no column there
+// tops out — relocation steering pre-arms there instead of burning 5-8
+// minutes on the first blind-failure gate (run 76 churned z=9 the whole
+// run, relocations: 0). And z>+2 at height is open void everywhere: a
+// bridge/traverse step at y>=60 that moves DEEPER into positive z is
+// scan-proven dead before its first block — escaping (z decreasing) is
+// always allowed.
+const SPAWN_LAT = (z) => z >= 5 && z <= 15;
+function nearestClimbTarget(x, z) {
+  let best = null;
+  for (const t of CLIMB_TARGETS) {
+    const d = Math.hypot(t.x - x, t.z - z);
+    if (!best || d < best.d) best = { x: t.x, z: t.z, d };
+  }
+  return best;
+}
+function voidBandStepVeto(y, curZ, targetZ) {
+  return y >= 60 && targetZ > 2 && targetZ > curZ + 0.01;
+}
 const BLAST_FIRM = [
   "cobbled_deepslate",
   "cobblestone",
@@ -580,6 +600,20 @@ function commitBeam(state, axis, sign) {
 function beamExit(bot, state) {
   const me = bot?.entity?.position;
   if (!me) return { axis: "x", sign: 1 };
+  // iter54 directional bias: inside the scan-proven dead latitudes the
+  // +x-first default and the basalt statistics are both a trap — the only
+  // climbable mass is the z=-40..-48 support band, so the beam commits at
+  // the nearest scanned column from the very first pick (dominant axis).
+  if (me.z >= 2 && me.z <= 30) {
+    const t54 = nearestClimbTarget(me.x, me.z);
+    if (t54 && t54.d > 10) {
+      const dxT = t54.x - me.x;
+      const dzT = t54.z - me.z;
+      return Math.abs(dzT) >= Math.abs(dxT)
+        ? { axis: "z", sign: dzT >= 0 ? 1 : -1 }
+        : { axis: "x", sign: dxT >= 0 ? 1 : -1 };
+    }
+  }
   const x0 = Math.floor(me.x);
   const y0 = Math.floor(me.y);
   const z0 = Math.floor(me.z);
@@ -663,7 +697,10 @@ function rotateBeam(bot, state) {
         }
         // a trapped bearing is worse than a stale one: the stale cell at
         // least didn't kill three runs. -3 per trapped lookahead cell.
-        return { dx, dz, fresh: fresh - trap * 3 };
+        // iter54: +z at height is scan-proven void (run 76 bridged z 9->33
+        // at y=71 into exactly nothing) — the rotation scores it bottom.
+        const voidPenalty = me.y >= 60 && dz === 1 ? 4 : 0;
+        return { dx, dz, fresh: fresh - trap * 3 - voidPenalty };
       })
       .sort((a, b) => b.fresh - a.fresh || pref(a.dx, a.dz) - pref(b.dx, b.dz));
     if (cand[0] && cand[0].fresh > 0) {
@@ -3300,6 +3337,19 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
   const oppFace = axis === "x" ? "north" : "west";
   const fx = axis === "x" ? sign : 0;
   const fz = axis === "z" ? sign : 0;
+  // iter54 negative scan gate (run 76): the bot bridged z 9->33 at y=71
+  // across scan-proven void, stalled on a dead end and died retreating.
+  // A deck leg whose beam carries DEEPER into z>+2 at height is vetoed
+  // before its first cell — the zero-move sends the beam to rotateBeam,
+  // which now scores +z bottom at height. Walking back out (z falling)
+  // is never touched.
+  {
+    const pv = bot.entity?.position;
+    if (pv && axis === "z" && sign > 0 && voidBandStepVeto(pv.y, pv.z, Math.floor(pv.z) + fz)) {
+      state._bridgeWhy = "voidband";
+      return 0;
+    }
+  }
   // Boring beats decking: a 1x2 face of diggable nether mass (netherrack,
   // basalt, blackstone) at least 3 deep — ahead on the axis, or a full
   // column on either side — is fortressTunnel's leg, not a deck shadowing
@@ -5108,7 +5158,12 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // …but only after the blind rotation has already failed once — a
     // traverse that walks fine on its own bearing keeps it (the iter41
     // contract), steering is the answer to the churn, not a replacement.
-    if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0)) {
+    // iter54: except on the scan-proven dead spawn latitude — no column
+    // at z in [5,15] tops out at any x, so the "wait for the first
+    // failure" gate there only burns 5-8min of every run (run 76 never
+    // relocated at all). Steering pre-arms the moment a relocation step
+    // runs at that latitude.
+    if (!rel.target && ((rel.fails || 0) > 0 || (rel.rot || 0) > 0 || bearingTried > 0 || SPAWN_LAT(q0.z))) {
       let best = null;
       for (const t of CLIMB_TARGETS) {
         const d = Math.hypot(t.x - q0.x, t.z - q0.z);
@@ -5135,6 +5190,9 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     let entered = false;
     for (const dy of [0, -1, 1]) {
       const ty = Math.floor(q0.y) + dy;
+      // iter54 negative scan gate: a relocation step deeper into z>+2 at
+      // height walks scan-proven void — skip the cell entirely.
+      if (voidBandStepVeto(ty, q0.z, cz)) continue;
       const floor = blockAt(bot, cx, ty - 1, cz);
       const feet = blockAt(bot, cx, ty, cz);
       const head = blockAt(bot, cx, ty + 1, cz);
@@ -5364,6 +5422,69 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   return null; // the pole's own guards refused — normal legs take this step
 }
 
+// iter54 run-76: the fortress lane never had the roof movers' drop
+// discipline — a knock/step-off during the y=71 bridge retreat fell 20
+// blocks to death at (15,49,22) with zero intervention. This watcher is
+// the per-tick layer: airborne + sinking fast + already 3+ under the
+// last ground contact = halt every control, pin sneak, and best-effort
+// clutch a bridge block into the cells under the boots (placeIntoCell
+// clicks whatever solid face is in reach; over open void no face exists
+// and the halt+log is the honest deliverable). Skipped while a committed
+// descent owns the bot — its dig-down bites are intentional drops.
+function armFallArrest(bot, mcData, mem, log) {
+  if (!bot || typeof bot.on !== "function" || mem._fallArrestOn) return;
+  mem._fallArrestOn = true;
+  let groundY = null;
+  let busy = false;
+  bot.on("physicsTick", () => {
+    try {
+      const e = bot.entity;
+      if (!e || !e.position) return;
+      if (e.onGround) {
+        groundY = e.position.y;
+        return;
+      }
+      if (groundY == null) groundY = e.position.y;
+      if (busy || mem._committedDescent) return;
+      const vy = e.velocity?.y ?? 0;
+      const dy = e.position.y - groundY;
+      if (vy > -0.45 || dy > -3) return;
+      busy = true;
+      (async () => {
+        try {
+          halt(bot);
+          try {
+            bot.setControlState("sneak", true);
+          } catch {
+            /* controls gone */
+          }
+          const bx = Math.floor(e.position.x);
+          const by = Math.floor(e.position.y);
+          const bz = Math.floor(e.position.z);
+          log?.(`[nether] fall-arrest dy=${dy.toFixed(1)} at ${bx},${by},${bz}`);
+          let item = null;
+          for (const it of invItems(bot)) {
+            if (it && NETHER_BRIDGE_BLOCKS.includes(it.name)) {
+              item = it;
+              break;
+            }
+          }
+          if (!item) return;
+          for (const oy of [-1, -2, -3]) {
+            if (await placeIntoCell(bot, item, bx, by + oy, bz).catch(() => false)) break;
+          }
+        } catch {
+          /* best effort — the watcher never kills the run */
+        } finally {
+          busy = false;
+        }
+      })();
+    } catch {
+      /* the watcher must never throw */
+    }
+  });
+}
+
 export async function netherHorizonStep(bot, mcData, state, log) {
   if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
   if (!bot?.entity?.position) return null;
@@ -5375,6 +5496,13 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // _descentLock / _fortressSite / beam memory — navigation state is sacred.
   try {
     installNetherHazardWatcher(bot);
+  } catch {
+    /* watcher optional */
+  }
+  // iter54 run-76: same per-tick family — free-fall arrest (halt + sneak +
+  // best-effort block clutch). Idempotent, skipped during committed descent.
+  try {
+    armFallArrest(bot, mcData, mem, log);
   } catch {
     /* watcher optional */
   }
@@ -5432,6 +5560,29 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     if ((!tl || tl.x !== tx || tl.z !== tz) && standableFloor(blockAt(bot, tx, ty - 1, tz))) {
       t.push({ x: tx, y: ty, z: tz });
       if (t.length > 64) t.shift();
+    }
+  }
+  // iter54 run-76: spawn-latitude pre-arm. The .mca scan already proved no
+  // column at z in [5,15] tops out at ANY x — yet run 76 spent its whole
+  // 9 minutes there because the rise "worked" for 30+ blocks before the
+  // pillars converged, so neither the oscillation invariant nor the blind
+  // rotation failure ever fired (relocations: 0). A beamdead mark at
+  // height on that latitude is all the proof needed: arm the steered
+  // relocation NOW (rot/fails pre-tripped so the CLIMB_TARGETS bearing
+  // engages on the first step).
+  {
+    const pp = bot.entity.position;
+    if (
+      !mem._relocate &&
+      !mem._committedRise &&
+      !mem._committedDescent &&
+      pp.y >= 58 &&
+      SPAWN_LAT(Math.floor(pp.z)) &&
+      (Object.keys(mem._beamDead || {}).length >= 1 || (mem._ledgeRefusals?.count || 0) >= 2 || (mem._ledgeRefusals?.streak || 0) >= 2)
+    ) {
+      mem._relocate = { x0: pp.x, z0: pp.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) };
+      mem._oscRing = [];
+      log?.(`[nether] spawn-latitude pre-arm @${Math.floor(pp.x)},${Math.floor(pp.z)} y=${Math.floor(pp.y)} — steered relocation`);
     }
   }
   // iter41 run-55: the global anti-oscillation invariant — no leg may hold

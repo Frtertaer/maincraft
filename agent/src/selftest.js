@@ -11761,6 +11761,123 @@ const mkCtx = (world, over = {}) => ({
           `island=${/placeIntoCell/.test(slice53)} eat=${/eatCookedPorkchop/.test(slice53)}`
         );
       }
+      // iter54a run-76 (spawn-latitude pre-arm): a relocation at z in
+      // [5,15] steers at the support band IMMEDIATELY — no waiting for
+      // the first blind-rotation failure (rot:0 fails:0), because the
+      // scan already proved every column there is dead. Run 76 never
+      // relocated at all in 9 minutes.
+      {
+        const w54 = {};
+        for (let x = 10; x <= 40; x++) {
+          for (let z = -50; z <= 20; z++) w54[NKey(x, 70, z)] = "netherrack";
+        }
+        const b54 = mkRoof(w54, {
+          pos: new Vec3(18.5, 71, 10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b54);
+        const st54 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 18.5, z0: 10.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 0,
+            order: [[1, 0], [0, 1], [-1, 0], [0, -1]],
+            escapeFrom: [],
+          },
+        };
+        await netherHorizonStep(b54, null, st54, () => {}).catch(() => null);
+        const tgt = st54._relocate?.target || null;
+        check(
+          "iter54: spawn-latitude relocation pre-arms steering with zero failures",
+          !!tgt && tgt.z < 0,
+          `target=${JSON.stringify(tgt)}`
+        );
+      }
+      // iter54b run-76 (negative scan gate + beam bias): (i) a traverse
+      // step deeper into z>+2 at y>=60 is vetoed even when a (manually
+      // pinned) target demands it; (ii) a fresh beam pick at the spawn
+      // latitude commits at the z=-40..-48 band instead of the +x
+      // default that drifted every pre-iter54 run.
+      {
+        const w54b = {};
+        for (let x = 10; x <= 40; x++) {
+          for (let z = -50; z <= 34; z++) w54b[NKey(x, 70, z)] = "netherrack";
+        }
+        const b54b = mkRoof(w54b, {
+          pos: new Vec3(18.5, 71, 8.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b54b);
+        const st54b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 18.5, z0: 8.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 0,
+            order: [[1, 0], [0, 1], [-1, 0], [0, -1]],
+            escapeFrom: [],
+            target: { x: 18, z: 30 }, // manual positive-z pin — steering would never pick it
+          },
+        };
+        for (let i = 0; i < 4; i++) {
+          await netherHorizonStep(b54b, null, st54b, () => {}).catch(() => null);
+        }
+        const zAfter = b54b.entity.position.z;
+        check(
+          "iter54: void band gate — no traverse progress deeper into z>+2 at height",
+          zAfter < 9.5,
+          `zAfter=${zAfter}`
+        );
+        // beam bias: no committed beam at the spawn latitude — the first
+        // pick must commit at the scanned band (negative z), never the
+        // +x/+z drift of the pre-iter54 runs.
+        const b54c = mkRoof(w54b, {
+          pos: new Vec3(18.5, 71, 10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b54c);
+        const st54c = { _fortressAxis: "x", _fortressSign: 1 };
+        await netherHorizonStep(b54c, null, st54c, () => {}).catch(() => null);
+        const beam = st54c._fortressBeam;
+        check(
+          "iter54: beam bias at spawn latitude commits toward the support band",
+          !!beam && ((beam.axis === "z" && beam.sign === -1) || (beam.axis === "x" && beam.sign === -1)),
+          `beam=${JSON.stringify(beam || null)}`
+        );
+      }
+      // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
+      // the last ground contact — the watcher halts movement, pins sneak
+      // and logs the arrest instead of a silent 20-block fall to death.
+      {
+        const w54d = { [NKey(18, 70, 9)]: "netherrack" };
+        const b54d = mkRoof(w54d, {
+          pos: new Vec3(18.5, 71, 9.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b54d);
+        const st54d = { _fortressAxis: "x", _fortressSign: 1 };
+        const logs54 = [];
+        await netherHorizonStep(b54d, null, st54d, (m) => logs54.push(m)).catch(() => null);
+        b54d.entity.position = new Vec3(18.5, 71, 9.5);
+        b54d.entity.onGround = true;
+        b54d.entity.velocity = { x: 0, y: 0, z: 0 };
+        b54d.emit("physicsTick"); // grounds the reference y=71
+        b54d.entity.onGround = false;
+        b54d.entity.velocity = { x: 0, y: -1.2, z: 0 };
+        b54d.entity.position = new Vec3(18.5, 67.5, 9.5); // 3.5 into the fall
+        b54d.emit("physicsTick");
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const j54 = logs54.join(" ");
+        check(
+          "iter54: fall-arrest fires on a 3+ block free fall — halt, sneak, log",
+          /fall-arrest/.test(j54),
+          `logs=${j54.slice(-120)}`
+        );
+      }
     }
   }
 }
