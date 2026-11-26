@@ -12060,6 +12060,44 @@ const mkCtx = (world, over = {}) => ({
           `z0=${z0} pos=${JSON.stringify(q57b)} rel=${JSON.stringify(st57b._relocate || null)?.slice(0, 90)} logs=${j57b.slice(-160)}`
         );
       }
+      {
+        const w58 = {};
+        // Live run-81 geometry: a continuous self-built descent pillar at
+        // z=10, one isolated edge block at z=9, and the bot balancing with
+        // its center just across the z=8 boundary. The descent must first
+        // recenter z8->z9, then cut into the pillar z9->z10 and dig down.
+        for (let y = 45; y <= 54; y++) w58[NKey(20, y, 10)] = "netherrack";
+        w58[NKey(20, 53, 9)] = "netherrack";
+        const b58 = mkRoof(w58, {
+          pos: new Vec3(20.5, 54, 8.98),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        b58.lookAt = async (p) => { b58._look = { x: p.x, y: p.y, z: p.z }; };
+        patchWalk(b58);
+        patchFall(b58);
+        const st58 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _committedDescent: { x: 20, z: 10, until: Date.now() + 240000 },
+        };
+        const logs58 = [];
+        for (let i = 0; i < 12; i++) {
+          await netherHorizonStep(b58, null, st58, (m) => logs58.push(m)).catch(() => null);
+          if (st58._floorTraverse) break;
+        }
+        const q58 = b58.entity.position;
+        const j58 = logs58.join(" ");
+        check(
+          "iter58: edge-drift descent recenters then follows the continuous pillar down",
+          Math.floor(q58.y) <= 50 &&
+            Math.floor(q58.z) === 10 &&
+            !!st58._floorTraverse &&
+            /descent step/.test(j58) &&
+            !/roof rise|sealed-rise|committed-rise|oscillation break|relocate try/.test(j58),
+          `pos=${JSON.stringify(q58)} logs=${j58.slice(-180)}`
+        );
+      }
     }
   }
 }

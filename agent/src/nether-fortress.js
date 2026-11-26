@@ -5443,6 +5443,51 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     const q1 = bot.entity?.position;
     return travelDone(log, `fortress descent dig y=${Math.floor(q1?.y ?? y)}`);
   }
+  const recenterOpenShaft = async () => {
+    const q0 = bot.entity?.position;
+    if (!q0) return false;
+    const x = Math.floor(q0.x);
+    const y0 = Math.floor(q0.y);
+    const z = Math.floor(q0.z);
+    const feet = blockAt(bot, x, y0, z);
+    const below = blockAt(bot, x, y0 - 1, z);
+    if (!isAir(feet) || !standableFloor(below) || hotKind(below)) return false;
+    const cx = x + 0.5;
+    const cz = z + 0.5;
+    if (Math.hypot(q0.x - cx, q0.z - cz) < 0.18) return false;
+    let ok = false;
+    for (let pulse = 0; pulse < 2 && !ok && Date.now() < deadline - 700; pulse++) {
+      try {
+        if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(cx, y0 + 0.5, cz), true);
+        bot.setControlState("sneak", false);
+        bot.setControlState("forward", true);
+      } catch {
+        break;
+      }
+      const pushEnd = Date.now() + 260;
+      while (Date.now() < pushEnd) {
+        await sleep(40);
+        const qp = bot.entity?.position;
+        if (!qp) break;
+        if (Math.floor(qp.y) < y0 || Math.hypot(qp.x - cx, qp.z - cz) < 0.24) {
+          ok = true;
+          break;
+        }
+      }
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+    }
+    return ok;
+  };
+  if (await recenterOpenShaft()) {
+    halt(bot);
+    const q1 = bot.entity?.position;
+    return travelDone(log, `fortress descent center y=${Math.floor(q1?.y ?? y)}`);
+  }
   const sideStepDown = async () => {
     const q0 = bot.entity?.position;
     if (!q0) return false;
@@ -5451,7 +5496,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     const z = Math.floor(q0.z);
     const candidates = [];
     for (const [dx, dz] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      for (const drop of [1, 2, 3]) {
+      for (const drop of [0, 1, 2, 3]) {
         const tx = x + dx;
         const ty = y0 - drop;
         const tz = z + dz;
@@ -5469,7 +5514,11 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
       }
     }
     const dirScore = (c) => (c.dz < 0 ? 4 : 0) + c.cardinal;
-    candidates.sort((a, b) => a.drop - b.drop || dirScore(b) - dirScore(a));
+    // drop=0 is the edge-drift recovery lane: it recenters onto a supported
+    // neighbor (often the self-built pillar the overshoot just left) before
+    // the next downward bite. Real downward candidates still lead.
+    const dropRank = (drop) => (drop === 0 ? 4 : drop);
+    candidates.sort((a, b) => dropRank(a.drop) - dropRank(b.drop) || dirScore(b) - dirScore(a));
     let chosen = null;
     for (const c of candidates) {
       if (Date.now() > deadline - 2500) break;
