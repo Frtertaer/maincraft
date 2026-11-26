@@ -11878,6 +11878,78 @@ const mkCtx = (world, over = {}) => ({
           `logs=${j54.slice(-120)}`
         );
       }
+      // iter55a run-77 (pre-arm arms DESCENT, not air relocation): a
+      // beamdead-marked bot at y>=58 on the spawn latitude must drop
+      // down the column toward y<=50 — the descent handoff then owns the
+      // floor-level relocation. No relocate try d=0 churn in the air.
+      {
+        const w55 = {};
+        // pillar column at x=19,z=9 from y=41..59, void everywhere else
+        for (let yy = 41; yy <= 59; yy++) w55[NKey(19, yy, 9)] = "netherrack";
+        const b55 = mkRoof(w55, {
+          pos: new Vec3(19.5, 60, 9.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b55);
+        patchFall(b55);
+        const st55 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _beamDead: { "x,1": { x: 19, z: 9 } },
+        };
+        const logs55 = [];
+        for (let i = 0; i < 8; i++) {
+          await netherHorizonStep(b55, null, st55, (m) => logs55.push(m)).catch(() => null);
+        }
+        const yEnd = b55.entity.position.y;
+        const j55 = logs55.join(" ");
+        // contract: the descent owns the high phase — the first descent
+        // leg lands BEFORE any relocation traverse attempt (the air
+        // churn of run 77 never gets a window), and the column is dug
+        // down toward the floor.
+        const firstDescent = j55.search(/descent/);
+        const firstRelocTry = j55.search(/relocate try/);
+        check(
+          "iter55: height pre-arm descends the column toward y<=50, then steered floor relocation",
+          yEnd < 55 && firstDescent >= 0 && (firstRelocTry < 0 || firstDescent < firstRelocTry),
+          `yEnd=${yEnd} firstDescent=${firstDescent} firstRelocTry=${firstRelocTry} logs=${j55.slice(-90)}`
+        );
+      }
+      // iter55b run-77 (no air-churn): perched on a pillar top at height
+      // OUTSIDE the spawn latitude with a relocation armed — two
+      // zero-progress traverse failures convert to the committed descent
+      // instead of an endless relocate try d=0 loop in the air.
+      {
+        const w55b = {};
+        for (let yy = 41; yy <= 69; yy++) w55b[NKey(13, yy, -16)] = "netherrack";
+        const b55b = mkRoof(w55b, {
+          pos: new Vec3(13.5, 70, -15.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b55b);
+        patchFall(b55b);
+        const st55b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 13.5, z0: -15.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 1,
+            order: [[1, 0], [0, 1], [-1, 0], [0, -1]],
+            escapeFrom: [],
+          },
+        };
+        const logs55b = [];
+        for (let i = 0; i < 5; i++) {
+          await netherHorizonStep(b55b, null, st55b, (m) => logs55b.push(m)).catch(() => null);
+        }
+        const j55b = logs55b.join(" ");
+        check(
+          "iter55: relocate-in-air converts to committed descent after 2 zero failures",
+          !!st55b._committedDescent || /descent instead|descent dig/.test(j55b),
+          `descent=${!!st55b._committedDescent} rel=${JSON.stringify(st55b._relocate || null)?.slice(0, 60)} logs=${j55b.slice(-110)}`
+        );
+      }
     }
   }
 }

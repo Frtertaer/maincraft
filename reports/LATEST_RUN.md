@@ -1,28 +1,50 @@
-# Benchmark Run — run_20261126_083452_DEATH_LIMIT_REACHED
+# Benchmark Run — run_20261126_092445_STALL_DETECTED
 
 ## Summary
 | field | value |
 |---|---|
-| start | 2026-11-26T08:34:52.874Z |
-| end | 2026-11-26T08:44:02.742Z |
-| duration | 550s (9.2 min) |
-| wall_clock | 9.2 min |
+| start | 2026-11-26T09:24:45.399Z |
+| end | 2026-11-26T09:40:51.497Z |
+| duration | 966s (16.1 min) |
+| wall_clock | 16.1 min |
 | clock_mode | wall |
 | stage | fresh |
-| stop_reason | **DEATH_LIMIT_REACHED** |
+| stop_reason | **STALL_DETECTED** |
 | start_phase | blaze |
-| final_phase | wood |
+| final_phase | blaze |
 | clear | false |
-| deaths | 1 (limit 1) |
-| final_pos | -1,70,6 |
+| deaths | 0 (limit 1) |
+| final_pos | 13,94,-16 |
 | hp | 20 |
 | food | 20 |
-| food_bank | 0 (cooked 0) |
+| food_bank | 120 (cooked 120) |
 | llmOk | false |
 | checkpoint | saved -> checkpoints/split4_diamond_pick |
 
 ### Inventory (final)
-_empty_
+- stick x1
+- diamond x1
+- gravel x8
+- bucket x1
+- stone_axe x1
+- bucket x1
+- wheat_seeds x1
+- iron_ingot x1
+- cooked_porkchop x15
+- leather x1
+- coal x5
+- flint x1
+- oak_log x2
+- stone_sword x1
+- basalt x43
+- basalt x3
+- iron_pickaxe x1
+- iron_sword x1
+- diamond_pickaxe x1
+- birch_log x6
+- flint_and_steel x1
+- crafting_table x2
+- shield x1
 
 ## Splits Timeline (first obtained)
 | milestone | t+MM:SS |
@@ -50,10 +72,9 @@ _empty_
 ## Time Breakdown
 | action | sec | % of run |
 |---|---|---|
-| phaseNetherBlaze | 377.4 | 68.6% |
-| loopPace | 165.4 | 30.1% |
-| combat | 6.3 | 1.2% |
-| dead | 0.5 | 0.1% |
+| phaseNetherBlaze | 480.0 | 49.7% |
+| loopPace | 407.0 | 42.1% |
+| combat | 78.8 | 8.2% |
 
 ## Diagnostic Counters
 | counter | value |
@@ -61,15 +82,18 @@ _empty_
 | wet_goals_rejected | 0 |
 | combat_zero_hit_aborts | 0 |
 | jev_calls | 0 |
-| server_lag_spikes | 2 |
+| server_lag_spikes | 1 |
 | step_budget_aborts | 0 |
 | relocations | 0 |
 | column_relocations | 0 |
-| phase_changes | 1 |
+| phase_changes | 0 |
 
 ## Last 25 Events (blackbox)
 | t+MM:SS | event | pos | detail |
 |---|---|---|---|
+| 00:00 | milestone | 18,41,10 | stone_pickaxe |
+| 00:00 | milestone | 18,41,10 | food_bank_16 |
+| 00:00 | milestone | 18,41,10 | shield |
 | 00:00 | milestone | 18,41,10 | bucket |
 | 00:00 | milestone | 18,41,10 | iron_pickaxe |
 | 00:00 | milestone | 18,41,10 | nether_portal |
@@ -80,23 +104,20 @@ _empty_
 | 00:00 | checkpoint_skip | 18,41,10 | existing split3_iron_ready kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_nether_entered kept |
 | 00:00 | checkpoint_skip | 18,41,10 | existing split4_diamond_pick kept |
-| 00:59 | nether_progress | 19,49,9 | tunnel work netD=8.3m |
-| 01:31 | nether_progress | 19,59,9 | frontier 18m from portal |
-| 02:40 | lag_spike | 19,71,29 | tick drift 5992ms |
-| 03:12 | nether_progress | 19,75,9 | tunnel work netD=8.1m |
-| 07:59 | nether_progress | 19,71,17 | tunnel work netD=9.2m |
-| 08:20 | nether_progress | 19,71,30 | frontier 36m from portal |
-| 08:30 | lag_spike | 19,71,33 | tick drift 8169ms |
-| 09:03 | hurt | 19,71,18 | hp=20 food=20 |
-| 09:09 | hurt | 18,66,20 | hp=16.8 food=20 |
-| 09:09 | nether_progress | 16,55,21 | tunnel work netD=18.5m |
-| 09:09 | hurt | 16,50,21 | hp=11.6 food=20 |
-| 09:09 | death | 15,49,22 | #1 phase=blaze |
-| 09:09 | stop | 15,49,22 | DEATH_LIMIT_REACHED |
-| 09:09 | respawn | 15,49,22 | phase=wood |
-| 09:09 | phase | -1,70,6 | blaze -> wood |
+| 01:36 | nether_progress | 19,49,9 | tunnel work netD=8.3m |
+| 02:25 | nether_progress | 19,59,8 | frontier 18m from portal |
+| 03:27 | nether_progress | 19,65,-2 | tunnel work netD=8.2m |
+| 04:26 | nether_progress | 12,63,-6 | tunnel work netD=8.0m |
+| 05:10 | nether_progress | 12,67,-14 | tunnel work netD=8.2m |
+| 05:34 | nether_progress | 13,67,-16 | frontier 37m from portal |
+| 06:33 | nether_progress | 11,76,-16 | tunnel work netD=9.2m |
+| 07:45 | nether_progress | 11,89,-16 | frontier 55m from portal |
+| 09:49 | nether_progress | 11,91,-16 | tunnel work netD=8.2m |
+| 13:24 | lag_spike | 13,94,-16 | tick drift 5838ms |
+| 16:05 | stall | 13,94,-16 | active=375s maxD=1.8m dy=0.0m win=6m no key-item progress |
+| 16:05 | stop | 13,94,-16 | STALL_DETECTED |
 
 ## SWE Root Cause Analysis
-- Stop reason: **DEATH_LIMIT_REACHED** (1 deaths >= limit 1)
-- Biggest time sinks: `phaseNetherBlaze` 377s (69% wall), `loopPace` 165s (30% wall), `combat` 6s (1% wall)
+- Stop reason: **STALL_DETECTED** (6m of active time without key-item progress and <20m movement)
+- Biggest time sinks: `phaseNetherBlaze` 480s (50% wall), `loopPace` 407s (42% wall), `combat` 79s (8% wall)
 - SWE root cause (engineer notes): _to be filled in after review_

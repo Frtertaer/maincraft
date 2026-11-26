@@ -5144,6 +5144,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   // is hot/void/undiggable at every working offset fails the bearing.
   let advanced = 0;
   let bearingTried = 0;
+  rel._sawFloor = false; // per-step void discriminator (iter55) — reset each call
   for (let mini = 0; mini < 4 && advanced < 2; mini++) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
@@ -5196,6 +5197,10 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const floor = blockAt(bot, cx, ty - 1, cz);
       const feet = blockAt(bot, cx, ty, cz);
       const head = blockAt(bot, cx, ty + 1, cz);
+      // iter55: the void/air discriminator — a failure with floor present
+      // is a dig/lava veto inside solid rock (iter44's contract), only a
+      // floorless failure is the physically-impossible air traverse.
+      if (standableFloor(floor)) rel._sawFloor = true;
       if (!standableFloor(floor)) continue;
       if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
       if (feet && !isAir(feet) && feet.boundingBox === "block") {
@@ -5230,6 +5235,44 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   }
   rel.rot = (rel.rot || 0) + 1;
   rel.fails = (rel.fails || 0) + 1;
+  // iter55 run-77 (13,94,-16): a relocation at height over the void is
+  // physically impossible — every traverse target cell needs standable
+  // floor and there is none, so the leg churns try d=0 while the rise
+  // yo-yos the bot back up. Two zero-progress failures at y>=55 convert
+  // to the committed descent: the walkable delta floor is the only place
+  // horizontal travel toward the band actually works. …but ONLY when the
+  // failures are floorless: a step that saw solid floor and still failed
+  // is a dig/lava veto inside rock (iter44's contract) — descending
+  // there would tear up good terrain for nothing.
+  rel._airFail = rel._sawFloor ? 0 : (rel._airFail || 0) + 1;
+  if ((rel._airFail || 0) >= 2 && (bot.entity?.position?.y ?? 0) >= 55 && !mem._committedDescent) {
+    // iter44 regression guard: the conversion is only honest when EVERY
+    // cardinal out of here is floorless (the run-77 pillar top). A
+    // corner cell with even one floored bearing — iter44's rock box —
+    // still has a traverse the rotation hasn't tried; descending there
+    // tears through good floor for nothing.
+    const pp = bot.entity.position;
+    const bx = Math.floor(pp.x);
+    const by = Math.floor(pp.y);
+    const bz = Math.floor(pp.z);
+    let anyBearingFloor = false;
+    for (const [ddx, ddz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const ddy of [0, -1, 1]) {
+        if (standableFloor(blockAt(bot, bx + ddx, by + ddy - 1, bz + ddz))) {
+          anyBearingFloor = true;
+          break;
+        }
+      }
+      if (anyBearingFloor) break;
+    }
+    if (!anyBearingFloor) {
+      mem._committedDescent = { x: bx, z: bz, until: Date.now() + 240000 };
+      mem._relocate = null;
+      log?.(`[nether] relocate-in-air @${bx},${bz} y=${by} — descent instead`);
+      return null;
+    }
+    rel._airFail = 0;
+  }
   if (rel.fails >= 4) {
     // no bearing out of the pocket — admit it and let the normal legs
     // resume; the oscillation invariant re-arms the next relocation with
@@ -5580,9 +5623,16 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       SPAWN_LAT(Math.floor(pp.z)) &&
       (Object.keys(mem._beamDead || {}).length >= 1 || (mem._ledgeRefusals?.count || 0) >= 2 || (mem._ledgeRefusals?.streak || 0) >= 2)
     ) {
-      mem._relocate = { x0: pp.x, z0: pp.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) };
+      // iter55 run-77: the pre-arm must NOT arm a bare relocation — at
+      // y>=58 over the void the traverse physically cannot walk (every
+      // target cell needs standableFloor; relocate try d=0 x84 churned
+      // the whole stall). The proven composition is iter52's: committed
+      // descent down the column to the walkable floor y<=50, whose own
+      // handoff arms the floor-level relocation with pre-tripped steering.
+      mem._committedDescent = { x: Math.floor(pp.x), z: Math.floor(pp.z), until: Date.now() + 240000 };
+      mem._relocate = null;
       mem._oscRing = [];
-      log?.(`[nether] spawn-latitude pre-arm @${Math.floor(pp.x)},${Math.floor(pp.z)} y=${Math.floor(pp.y)} — steered relocation`);
+      log?.(`[nether] spawn-latitude pre-arm @${Math.floor(pp.x)},${Math.floor(pp.z)} y=${Math.floor(pp.y)} — committed descent`);
     }
   }
   // iter41 run-55: the global anti-oscillation invariant — no leg may hold
