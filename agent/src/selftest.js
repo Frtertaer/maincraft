@@ -11715,6 +11715,52 @@ const mkCtx = (world, over = {}) => ({
           `descent=${!!st52b._committedDescent} rel=${JSON.stringify(rel || null)?.slice(0, 80) ?? "null"}`
         );
       }
+      // iter53a run-75 (cube guard): a magma cube inside 4m at height
+      // preempts the rise — wall-off + shaft drop under held sneak,
+      // never an open trade on the pole top.
+      {
+        const w53 = {};
+        for (let yy = 70; yy <= 75; yy++) w53[NKey(0, yy, 0)] = "netherrack";
+        for (let x = -1; x <= 1; x++) {
+          for (let z = -1; z <= 1; z++) {
+            if (!(x === 0 && z === 0)) w53[NKey(x, 75, z)] = "netherrack";
+          }
+        }
+        const b53 = mkRoof(w53, {
+          pos: new Vec3(0.5, 76, 0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b53);
+        b53.entities = {
+          991: {
+            name: "magma_cube",
+            position: new Vec3(2.5, 76, 0.5),
+            isValid: true,
+          },
+        };
+        const st53 = { _fortressAxis: "x", _fortressSign: 1, _roofMode: true };
+        const logs53 = [];
+        await netherHorizonStep(b53, null, st53, (m) => logs53.push(m)).catch(() => null);
+        const j53 = logs53.join(" ");
+        check(
+          "iter53: magma cube at height preempts the rise — guard fires, no pole climb",
+          /cube-guard/.test(j53) && !/committed-rise|sealed-rise/.test(j53),
+          `logs=${j53.slice(0, 100)}`
+        );
+      }
+      // iter53b (shore prescan sanity): escapeHotCell already carries the
+      // island fallback — contract: a bot IN lava with no shore cell and
+      // stock in the bag either islands or exits, never 20s of treading.
+      {
+        const src53 = fs.readFileSync(new URL("./nether-fortress.js", import.meta.url), "utf8");
+        const slice53 = typeof fnSlice === "function" ? fnSlice(src53, "escapeHotCell") : src53;
+        check(
+          "iter53: escapeHotCell carries the lava-island fallback and the eat-first window",
+          /placeIntoCell\(bot, item, x, y - 1, z\)/.test(slice53) && /eatCookedPorkchop/.test(slice53),
+          `island=${/placeIntoCell/.test(slice53)} eat=${/eatCookedPorkchop/.test(slice53)}`
+        );
+      }
     }
   }
 }

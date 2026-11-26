@@ -5478,6 +5478,69 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       }
     }
   }
+  // iter53 run-75 (-5,88,-31): a magma cube engaged the bot MID-RISE on
+  // the pole top — the knockback/positioning walked it into the pocket
+  // and 21s of lava treading followed. The guard preempts every climb:
+  // cube inside 4m at height = stop rising, wall it off, drop 2 into
+  // the shaft under held sneak. Never trade blows on a 1-wide pole.
+  // …scoped to an active rise context per the iter53 spec — a cube met
+  // on flat ground is the defense reflex's own fight (iter36 contract).
+  const riseActive = !!(mem._committedRise || mem._sealedRise || mem._roofMode || mem._committedDescent);
+  if (riseActive && (bot.entity?.position?.y ?? 0) >= 65) {
+    const self53 = bot.entity?.position;
+    let cube53 = null;
+    for (const e of Object.values(bot.entities || {})) {
+      if (entName(e) !== "magma_cube" || !e?.isValid) continue;
+      if (Math.abs(e.position.y - self53.y) > 4) continue;
+      if (e.position.distanceTo(self53) < 4) {
+        cube53 = e;
+        break;
+      }
+    }
+    if (cube53) {
+      try {
+        bot.setControlState("sneak", true);
+      } catch {
+        /* controls gone */
+      }
+      const wr = await magmaWallOff(bot, mcData, mem, log, Date.now() + 8000, cube53).catch(() => null);
+      // Drop 2 into the shaft — the same probe discipline as the descent:
+      // bite the floor cell only when the column below lands within 3.
+      // The shaft drop is a POLE escape — on real floor (the iter36
+      // scenario) it would only tear up good ground: gate it to the
+      // exposed-column case the guard exists for.
+      const onPole = typeof hasExposedCliff === "function" ? hasExposedCliff(bot) : true;
+      let drops = 0;
+      const dropEnd = Date.now() + 6000;
+      while (onPole && drops < 2 && Date.now() < dropEnd) {
+        const q0 = bot.entity?.position;
+        if (!q0) break;
+        const cx = Math.floor(q0.x);
+        const cy = Math.floor(q0.y) - 1;
+        const cz = Math.floor(q0.z);
+        const fb = blockAt(bot, cx, cy, cz);
+        if (!fb || hotKind(fb)) break;
+        if (isAir(fb)) break; // already falling/stepping — let it land
+        if (!diggable(fb) || fb.boundingBox !== "block") break;
+        let open53 = 0;
+        let hot53 = false;
+        for (let py = cy - 1; py >= cy - 5; py--) {
+          const pb = blockAt(bot, cx, py, cz);
+          if (hotKind(pb)) {
+            hot53 = true;
+            break;
+          }
+          if (!pb || isAir(pb) || pb.boundingBox !== "block") open53++;
+          else break;
+        }
+        if (hot53 || open53 + 1 > 3) break;
+        if (!(await digSolid(bot, mcData, cx, cy, cz, Date.now() + 2500).catch(() => false))) break;
+        drops++;
+        await sleep(240);
+      }
+      if (wr || drops > 0) return travelDone(log, `fortress cube-guard y=${Math.floor(self53.y)}`);
+    }
+  }
   // iter52: the committed descent owns the bot above EVERYTHING — rise
   // legs, relocation, roof modes all wait while it digs to the floor.
   if (mem._committedDescent) {
