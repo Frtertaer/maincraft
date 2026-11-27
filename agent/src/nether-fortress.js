@@ -93,7 +93,17 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       }
       const d = Math.hypot(cx - p.x, cz - p.z);
       const trapPenalty = inTrapZone(mem, cx, cz) ? 200 : 0;
-      const score = solid * 2 + bestRun * 5 + floor * 2 - hot * 8 - floorHot * 10 - d * 0.08 - trapPenalty;
+      // Saturated netherrack masses all hit the same solid/run ceiling; the
+      // old 0.08/m distance penalty effectively chose lattice order, sending
+      // the bot 50-90m past an adequate closer column. Cap quality and make
+      // distance decisive once the column is climbable at all.
+      const adequate = solid >= 10 && bestRun >= 3 && floor >= 5;
+      const quality =
+        Math.min(solid, 18) * 1.5 +
+        Math.min(bestRun, 8) * 4 +
+        Math.min(floor, 10) * 1.5 +
+        (adequate ? 30 : 0);
+      const score = quality - d * (adequate ? 1.35 : 0.55) - hot * 8 - floorHot * 10 - trapPenalty;
       if ((solid >= 8 || bestRun >= 3) && hot === 0) {
         cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score });
       }
@@ -2013,7 +2023,8 @@ async function stairUp(bot, mcData, state, deadline, opts) {
   // skipped. The gate runs at y>=48 now so a _workY accepted in a canyon
   // is honored; the pin itself needs the horizonClimb sidestep budget
   // (2 tries) already spent.
-  if (yIn >= 48) {
+  const roofCap = Number.isFinite(opts?.capY) && opts.capY >= 112;
+  if (yIn >= 48 && !roofCap) {
     if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
     if ((mem._riseMiss || 0) >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
       mem._workY = yIn;
@@ -2021,7 +2032,11 @@ async function stairUp(bot, mcData, state, deadline, opts) {
       return 0;
     }
   }
-  const cap = Math.min(opts?.capY ?? BAND_HI + 2, Number.isFinite(mem._workY) ? mem._workY : Infinity);
+  // A canyon-level working horizon must not cap the explicit roof climb:
+  // run-94 pinned _workY around y=70 and then “roof rise” churned there
+  // until relocation cashed the altitude back down. The roof caller owns
+  // its own valve; low-band horizontal movers still honor _workY.
+  const cap = Math.min(opts?.capY ?? BAND_HI + 2, !roofCap && Number.isFinite(mem._workY) ? mem._workY : Infinity);
   let made = 0;
   for (let i = 0; i < (opts?.maxTreads ?? 12); i++) {
     if (Date.now() > deadline - 1500) break;
@@ -3600,7 +3615,8 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
   // dead climbs and this level is the working horizon, not 104. Gate at
   // y>=48 so a canyon-level _workY holds; the pin waits on the sidestep
   // budget (2 tries) like everywhere else.
-  if (yIn >= 48) {
+  const roofCap = Number.isFinite(capY) && capY >= 112;
+  if (yIn >= 48 && !roofCap) {
     if (Number.isFinite(mem._workY) && yIn >= mem._workY) return 0;
     if ((mem._riseMiss || 0) >= 3 && (mem._riseSteps || 0) >= 2 && !Number.isFinite(mem._workY)) {
       mem._workY = yIn;
@@ -3608,7 +3624,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       return 0;
     }
   }
-  const cap = Math.min(Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2), Number.isFinite(mem._workY) ? mem._workY : Infinity);
+  // Same roof exception as stairUp: _workY is a low-band travel horizon,
+  // never a ceiling on an explicit ROOF_LO pole.
+  const cap = Math.min(Number.isFinite(capY) ? capY : Math.min(Math.floor(q0.y) + 12, BAND_HI - 2), !roofCap && Number.isFinite(mem._workY) ? mem._workY : Infinity);
   // iter29 run-32: a column the slip/hp abort banned never re-jumps open.
   const sx = Math.floor(q0.x);
   const sz = Math.floor(q0.z);
@@ -5709,7 +5727,11 @@ function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
 }
 
 function roofSearchOnly(mem, y) {
-  return y >= 108 && !mem?._descentLock && !mem?._fortressSite;
+  // iter75: y=92+ is the upper crust lane. Without a live descent lock over
+  // the fortress itself, relocation/descent must never cash that altitude
+  // back into the delta — finish the last 12-22 blocks and let the roof
+  // highway steer (a pinned far site is exactly the vector it consumes).
+  return y >= 92 && !mem?._descentLock;
 }
 
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
@@ -6860,7 +6882,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       !mem._committedRise &&
       !mem._committedDescent &&
       pp.y >= 58 &&
-      pp.y < 108 &&
+      pp.y < 92 &&
       !localClimbColumn(bot, Math.floor(pp.x), Math.floor(pp.y), Math.floor(pp.z)).good &&
       Object.keys(mem._beamDead || {}).length >= 1
     ) {
@@ -6989,6 +7011,17 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       }
       if (wr || drops > 0) return travelDone(log, `fortress cube-guard y=${Math.floor(self53.y)}`);
     }
+  }
+  // Upper-crust protection wins over a stale descent commitment too: the
+  // run-94 island-cycle armed one at y=95 and cashed 22 hard-earned levels
+  // back into the delta. A live descentLock over the fortress remains the
+  // sole legitimate exception.
+  if (mem._committedDescent && roofSearchOnly(mem, bot.entity?.position?.y ?? 0)) {
+    mem._committedDescent = null;
+    mem._relocate = null;
+    mem._oscRing = [];
+    mem._roofMode = true;
+    log?.(`[nether] high-roof descent veto y=${Math.floor(bot.entity?.position?.y ?? 0)}`);
   }
   // iter52: the committed descent owns the bot above EVERYTHING — rise
   // legs, relocation, roof modes all wait while it digs to the floor.
@@ -8494,6 +8527,8 @@ export async function scanFortressBand(bot, radius = 96) {
 // the band legs use. Keep names identical: the list IS the contract.
 export {
   minePillarStock,
+  runtimeColumnScan,
+  localClimbColumn,
   escapeHotCell,
   isCliffExposedCell,
   deepShaftColumn,

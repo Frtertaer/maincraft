@@ -1059,7 +1059,15 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
         // stairUp bores an incline into the wall — the armed latch keeps
         // the climb on the vertical pole until the band.
         if (mem._sealedRise) made = await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
-        else made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
+        else {
+          // Vertical-first in the roof lane: stairUp is useful on a natural
+          // slope, but on the long basalt/blackstone masses it converts the
+          // climb into a 60-block backwards contour (run-94 x=112 -> 51).
+          // The pole is center-locked and keeps every shaft/lava guard; the
+          // stair remains only as the fallback when the pole honestly refuses.
+          made = await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);
+          if (!made) made = await stairUp(bot, mcData, mem, deadline, { capY: ROOF_HI, maxTreads: 16 }).catch(() => 0);
+        }
         // maxRise 32: the climb can start as low as the delta floors — 14
         // never reached a 114 band in one call.
         if (!made) await poleUp(bot, mcData, mem, deadline, ROOF_LO, 32).catch(() => 0);

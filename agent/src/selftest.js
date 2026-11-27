@@ -11027,6 +11027,72 @@ const mkCtx = (world, over = {}) => ({
       `r=${JSON.stringify(rEsc)} q=${JSON.stringify(qEsc)} logs=${logsEsc.join(" | ")}`
     );
   }
+
+  // iter75 run-94 upper-crust regression: a pinned far site is the roof
+  // vector, not a reason to cash y=98 back into the delta. A stale
+  // relocation plus committed descent must be vetoed before either mover.
+  {
+    const w75 = {};
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) w75[NKey(x, 97, z)] = "netherrack";
+    const b75 = mkRoof(w75, {
+      pos: new Vec3(0.5, 98, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "netherrack",
+    });
+    patchWalk(b75);
+    const st75 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _fortressSite: { x: 185, y: 52, z: -144 },
+      _committedDescent: { x: 0, z: 0, until: Date.now() + 240000 },
+      _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logs75 = [];
+    const r75 = await fortMod.netherHorizonStep(b75, null, st75, (m) => logs75.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const q75 = b75.entity.position;
+    const text75 = `${r75?.message || ""} ${logs75.join(" ")}`;
+    check(
+      "iter75: y=98 with a far fortress site vetoes descent/relocate and keeps the roof lane",
+      q75.y >= 97.4 &&
+        st75._committedDescent == null &&
+        st75._relocate == null &&
+        st75._roofMode === true &&
+        st75._fortressSite?.x === 185 &&
+        /high-roof descent veto|roof search-retarget|roof rise/.test(text75),
+      `msg=${text75} q=${JSON.stringify(q75)} state=${JSON.stringify({ cd: st75._committedDescent, rel: st75._relocate, roof: st75._roofMode, site: st75._fortressSite })}`
+    );
+  }
+
+  // iter75 scan regression: an adequate close mass beats a merely thicker
+  // far mass. The near column here is minimally adequate (solid=10,
+  // bestRun=3, floor=5); the far one is fully saturated. The pre-iter75
+  // linear quality score chose the far column by ~219 points.
+  {
+    const wScan = {};
+    const nearYs = [45, 47, 49, 53, 57, 61, 65, 69, 73, 77];
+    for (const y of nearYs) wScan[NKey(18, y, 0)] = "netherrack";
+    for (let y = 45; y <= 111; y += 2) wScan[NKey(-48, y, 0)] = "netherrack";
+    const bScan = mkRoof(wScan, {
+      pos: new Vec3(0.5, 50, 0.5),
+      items: [{ name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    const memScan = {};
+    const scan = fortMod.runtimeColumnScan(bScan, memScan, 56, 6);
+    const nearCol = scan.cols.find((c) => c.x === 18 && c.z === 0);
+    const farCol = scan.cols.find((c) => c.x === -48 && c.z === 0);
+    check(
+      "iter75: runtimeColumnScan prefers the nearest adequate climb mass over a thicker distant one",
+      scan.best?.x === 18 &&
+        scan.best?.z === 0 &&
+        nearCol?.solid === 10 &&
+        nearCol?.run === 3 &&
+        nearCol?.floor === 5 &&
+        farCol?.solid > nearCol?.solid,
+      `best=${JSON.stringify(scan.best)} near=${JSON.stringify(nearCol)} far=${JSON.stringify(farCol)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.
