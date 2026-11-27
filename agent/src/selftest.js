@@ -12214,6 +12214,112 @@ const mkCtx = (world, over = {}) => ({
           `ok=${okGround} unreleased=${unreleased} lock=${bGround._cliffSneakLock} pending=${bGround._cliffSneakReleasePending} controls=${JSON.stringify(bGround._controls)} hist=${bGround._hist.slice(-30).join(",")}`
         );
       }
+      {
+        const w67 = {};
+        for (const x of [44, 45]) {
+          for (const z of [-2, -1, 0]) {
+            w67[NKey(x, 80, z)] = "basalt";
+          }
+        }
+        for (let yy = 45; yy <= 79; yy++) w67[NKey(45, yy, -1)] = "basalt";
+        const b67 = mkRoof(w67, {
+          pos: new Vec3(45.5, 81, -0.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b67);
+        const st67 = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 45.5,
+            z0: -0.5,
+            until: Date.now() + 90000,
+            dir: null,
+            fails: 0,
+            rot: 0,
+            escapeFrom: [],
+            target: { x: 90, z: -24 },
+            _xzTrail: [
+              { x: 45, z: -2 }, { x: 44, z: -2 }, { x: 44, z: 0 }, { x: 45, z: 0 },
+              { x: 45, z: -2 }, { x: 44, z: -2 }, { x: 44, z: 0 }, { x: 45, z: 0 },
+              { x: 45, z: -2 },
+            ],
+          },
+          _safeTrail: [],
+        };
+        const logs67 = [];
+        for (let i = 0; i < 3 && !st67._committedDescent; i++) {
+          await netherHorizonStep(b67, null, st67, (m) => logs67.push(m)).catch(() => null);
+        }
+        const q67 = b67.entity.position;
+        const trapped = (st67._trapZones || []).some((z) => Math.hypot(z.x - 44.5, z.z + 1) < 4);
+        check(
+          "iter67: high 2x3 island cycle is detected finitely, column banned and descent committed",
+          !!st67._committedDescent &&
+            !st67._relocate &&
+            trapped &&
+            q67.y >= 81 &&
+            logs67.join(" ").includes("island-cycle"),
+          `pos=${JSON.stringify(q67)} descent=${JSON.stringify(st67._committedDescent)} relocate=${!!st67._relocate} traps=${JSON.stringify(st67._trapZones)} logs=${logs67.join(" ").slice(-180)}`
+        );
+      }
+      {
+        const w67l = {};
+        for (let x = 38; x <= 42; x++) {
+          for (let z = -11; z <= -9; z++) {
+            for (let y = 30; y <= 42; y++) w67l[NKey(x, y, z)] = "basalt";
+          }
+        }
+        for (const [x, z] of [[40, -12], [41, -12]]) {
+          for (let y = 30; y <= 42; y++) w67l[NKey(x, y, z)] = "basalt";
+        }
+        for (const [x, z] of [[39, -12], [39, -13], [40, -13], [41, -13]]) {
+          w67l[NKey(x, 31, z)] = "lava";
+          w67l[NKey(x, 30, z)] = "lava";
+        }
+        for (const [x, z] of [[39, -11], [39, -10], [40, -10], [41, -10]]) {
+          w67l[NKey(x, 38, z)] = "air";
+          w67l[NKey(x, 39, z)] = "air";
+        }
+        const b67l = mkRoof(w67l, {
+          pos: new Vec3(39.5, 38, -10.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b67l);
+        const st67l = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: {
+            x0: 21.5,
+            z0: 8.5,
+            until: Date.now() + 90000,
+            dir: null,
+            fails: 0,
+            rot: 0,
+            escapeFrom: [],
+            target: { x: 60, z: -48 },
+            _digCommit: { dx: 1, dz: -1, left: 4 },
+          },
+          _safeTrail: [],
+        };
+        const logs67l = [];
+        await netherHorizonStep(b67l, null, st67l, (m) => logs67l.push(m)).catch(() => null);
+        const q67l = b67l.entity.position;
+        check(
+          "iter67: wall+void diagonal veto promotes the solid orthogonal L dig without entering the void corner",
+          Math.floor(q67l.x) === 40 &&
+            Math.floor(q67l.z) === -11 &&
+            b67l._world.get(NKey(40, 38, -11)) === "air" &&
+            b67l._world.get(NKey(40, 39, -11)) === "air" &&
+            b67l._world.get(NKey(40, 38, -12)) === "basalt" &&
+            b67l._world.get(NKey(40, 39, -12)) === "basalt" &&
+            logs67l.join(" ").includes("corner-L") &&
+            Math.floor(q67l.y) >= 38,
+          `pos=${JSON.stringify(q67l)} wall38=${b67l._world.get(NKey(40, 38, -11))} target38=${b67l._world.get(NKey(40, 38, -12))} logs=${logs67l.join(" ").slice(-180)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.

@@ -92,7 +92,8 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
         else if (standableFloor(f)) floor++;
       }
       const d = Math.hypot(cx - p.x, cz - p.z);
-      const score = solid * 2 + bestRun * 5 + floor * 2 - hot * 8 - floorHot * 10 - d * 0.08;
+      const trapPenalty = inTrapZone(mem, cx, cz) ? 200 : 0;
+      const score = solid * 2 + bestRun * 5 + floor * 2 - hot * 8 - floorHot * 10 - d * 0.08 - trapPenalty;
       if ((solid >= 8 || bestRun >= 3) && hot === 0) {
         cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score });
       }
@@ -1273,21 +1274,46 @@ function cliffExposedColumn(bot, x, y, z) {
   return openAir >= 3;
 }
 
-function diagonalCornerVeto(bot, fromPos, tx, ty, tz) {
-  if (!fromPos) return false;
+function diagonalCornerDetail(bot, fromPos, tx, ty, tz) {
+  if (!fromPos) return { veto: false, corners: [] };
   const fx = Math.floor(fromPos.x);
   const fz = Math.floor(fromPos.z);
   const dx = tx - fx;
   const dz = tz - fz;
-  if (Math.abs(dx) !== 1 || Math.abs(dz) !== 1) return false;
+  if (Math.abs(dx) !== 1 || Math.abs(dz) !== 1) return { veto: false, corners: [] };
+  const corners = [];
+  let veto = false;
   for (const [cx, cz] of [[fx + dx, fz], [fx, fz + dz]]) {
-    if (cliffExposedColumn(bot, cx, ty, cz)) return true;
+    const cliff = cliffExposedColumn(bot, cx, ty, cz);
+    let wall = false;
     for (const yy of [ty, ty + 1]) {
       const b = blockAt(bot, cx, yy, cz);
-      if (b && !isAir(b) && b.boundingBox === "block") return true;
+      if (b && !isAir(b) && b.boundingBox === "block") wall = true;
     }
+    if (cliff || wall) veto = true;
+    corners.push({ x: cx, z: cz, dx: cx - fx, dz: cz - fz, cliff, wall });
   }
-  return false;
+  return { veto, corners };
+}
+
+function diagonalCornerVeto(bot, fromPos, tx, ty, tz) {
+  return diagonalCornerDetail(bot, fromPos, tx, ty, tz).veto;
+}
+
+function xzCycleInfo(trail) {
+  if (!Array.isArray(trail) || trail.length < 8) return null;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const seen = new Set();
+  for (const q of trail) {
+    minX = Math.min(minX, q.x); maxX = Math.max(maxX, q.x);
+    minZ = Math.min(minZ, q.z); maxZ = Math.max(maxZ, q.z);
+    seen.add(`${q.x},${q.z}`);
+  }
+  return {
+    bbox: Math.max(maxX - minX, maxZ - minZ),
+    unique: seen.size,
+    repeats: trail.length - seen.size,
+  };
 }
 
 function cornerDeadKey(fx, fz, tx, tz) {
@@ -5324,6 +5350,32 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     mem._relocate = null;
     return null;
   }
+  const fx0 = Math.floor(p.x);
+  const fy0 = Math.floor(p.y);
+  const fz0 = Math.floor(p.z);
+  const xzTrail = Array.isArray(rel._xzTrail) ? rel._xzTrail : (rel._xzTrail = []);
+  xzTrail.push({ x: fx0, z: fz0 });
+  if (xzTrail.length > 16) xzTrail.shift();
+  const cyc = xzCycleInfo(xzTrail);
+  if (cyc && fy0 >= 56 && xzTrail.length >= 10 && cyc.bbox <= 4 && cyc.repeats >= 4) {
+    noteTrapZone(mem, fx0, fz0);
+    mem._committedDescent = { x: fx0, z: fz0, until: Date.now() + 240000 };
+    mem._relocate = null;
+    mem._oscRing = [];
+    log?.(`[nether] island-cycle ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — descent`);
+    return travelDone(log, `fortress island-cycle descent y=${fy0}`);
+  }
+  if (cyc && fy0 < 56 && xzTrail.length >= 14 && cyc.bbox <= 10 && cyc.repeats >= 8) {
+    noteTrapZone(mem, fx0, fz0);
+    rel.target = null;
+    rel.order = null;
+    rel._scanLogged = false;
+    rel._xzTrail = [];
+    mem._columnScan = null;
+    mem._columnScanAt = null;
+    log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — retarget`);
+    return travelDone(log, `fortress floor-loop retarget y=${fy0}`);
+  }
   const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
   if (distMoved < 30 && Date.now() > rel.until) {
     // timed out inside the trap — treat as a refusal, not a fresh column:
@@ -5587,12 +5639,27 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const cx = Math.floor(q0.x) + dx;
       const cz = Math.floor(q0.z) + dz;
       let bearingFailed = false;
-      if (diagonalCornerVeto(bot, q0, cx, Math.floor(q0.y), cz)) {
+      const cornerDetail = diagonalCornerDetail(bot, q0, cx, Math.floor(q0.y), cz);
+      if (cornerDetail.veto) {
         rel._cornerDead = rel._cornerDead || {};
         rel._cornerDead[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), cx, cz)] = Date.now();
         if (rel._digCommit && rel._digCommit.dx === dx && rel._digCommit.dz === dz) rel._digCommit = null;
         log?.(`[nether] corner-veto ${Math.floor(q0.x)},${Math.floor(q0.z)}->${cx},${cz}`);
         bearingFailed = true;
+        for (const wall of cornerDetail.corners) {
+          if (!wall.wall || wall.cliff) continue;
+          const wy = Math.floor(q0.y);
+          const floorWall = blockAt(bot, wall.x, wy - 1, wall.z);
+          const feetWall = blockAt(bot, wall.x, wy, wall.z);
+          const headWall = blockAt(bot, wall.x, wy + 1, wall.z);
+          const diggableWall = [feetWall, headWall].every((b) => !b || isAir(b) || (b.boundingBox === "block" && diggable(b)));
+          if (!standableFloor(floorWall) || hotKind(floorWall) || !diggableWall || lavaNearTunnel(bot, wall.x, wy, wall.z)) continue;
+          const prior = bearings.findIndex((d) => d[0] === wall.dx && d[1] === wall.dz);
+          if (prior >= 0) bearings.splice(prior, 1);
+          bearings.splice(bi + 1, 0, [wall.dx, wall.dz]);
+          log?.(`[nether] corner-L ${Math.floor(q0.x)},${Math.floor(q0.z)}->${wall.x},${wall.z}`);
+          break;
+        }
       }
       for (const dy of [0, -1, 1]) {
         if (bearingFailed) break;
