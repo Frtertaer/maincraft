@@ -368,6 +368,10 @@ function hotKind(block) {
   return null;
 }
 
+function lavaFluid(block) {
+  return /^(lava|flowing_lava)$/.test(block?.name || "");
+}
+
 // Floor a step may occupy: full cube, not lava/fire/magma/air.
 function standableFloor(block) {
   if (!block) return false;
@@ -1382,7 +1386,10 @@ function deepShaftColumn(bot, x, y, z) {
   let openAir = 0;
   for (let yy = y - 1; yy >= y - 7; yy--) {
     const b = blockAt(bot, x, yy, z);
-    if (hotKind(b)) return openAir >= 3;
+    // Open lava is lethal at any depth. The basalt shoreline can carry only
+    // two air cells over the y=31 sea; treating that as a harmless 1-2 block
+    // drop lets a walker build enough speed to overshoot the one-cell lip.
+    if (hotKind(b)) return true;
     if (standableFloor(b)) return openAir >= 3;
     openAir++;
   }
@@ -3006,8 +3013,28 @@ async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
     mem._lastHotCell = { x, y, z, at: Date.now() };
     banHotCell(mem, x, y, z);
   }
+  // y=31 is the universal nether lava-ocean layer, but a fall can leave
+  // the bot one or two blocks below the surface. Measure the contiguous
+  // fluid column instead of trusting the feet coordinate. A shore whose
+  // feet cell is higher than lavaTop+1 is a two-block wall from the fluid
+  // — the exact run-93 rim that looked one jump away and only repeated the
+  // out/in-lava bounce. Such a rim is never the direct rescue target.
+  let lavaBase = null;
+  if (lavaFluid(blockAt(bot, x, y, z))) lavaBase = y;
+  else if (lavaFluid(blockAt(bot, x, y - 1, z))) lavaBase = y - 1;
+  else if (lavaFluid(blockAt(bot, x, y + 1, z))) lavaBase = y + 1;
+  let lavaTop = lavaBase ?? y;
+  if (lavaBase != null) {
+    for (let yy = lavaBase + 1; yy <= lavaBase + 4; yy++) {
+      if (!lavaFluid(blockAt(bot, x, yy, z))) break;
+      lavaTop = yy;
+    }
+  }
+  const maxDirectShoreY = lavaTop + 1;
   let best = null;
   let bestD = 99;
+  let highBest = null;
+  let highBestD = 99;
   for (let r = 1; r <= 6 && !best; r++) {
     for (let dx = -r; dx <= r; dx++) {
       for (let dz = -r; dz <= r; dz++) {
@@ -3024,6 +3051,13 @@ async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
           if ((!isAir(f) && f.boundingBox === "block") || (!isAir(h) && h.boundingBox === "block")) continue;
           if (!standableFloor(fl)) continue;
           const d = Math.abs(dx) + Math.abs(dz) + Math.abs(dy);
+          if (cy > maxDirectShoreY) {
+            if (d < highBestD) {
+              highBestD = d;
+              highBest = { x: cx, y: cy, z: cz };
+            }
+            continue;
+          }
           if (d < bestD) {
             bestD = d;
             best = { x: cx, y: cy, z: cz };
@@ -3033,15 +3067,39 @@ async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
     }
   }
   if (!best) {
-    // Mid-lake: no shore cell in 6m. The self-rescue is a placed block
-    // INSIDE the lava at foot level — stand on it next tick, scan again,
-    // hop shoreward one placed island at a time. coverItem only: the
-    // pick-stone reserve is never spent on lava islands.
+    // Mid-lake or high-rim case: a direct shore is not honestly reachable.
+    // Spend only cover stock on a surface island. Try the legacy under-foot
+    // cell first (small pockets have solid references there), then the
+    // measured surface cell and its immediate neighbors toward the high rim.
     const item = coverItem(bot);
-    if (item && hotB(blockAt(bot, x, y - 1, z))) {
-      const placed = await placeIntoCell(bot, item, x, y - 1, z).catch(() => false);
-      if (placed) {
+    if (item) {
+      const candidates = [];
+      if (hotB(blockAt(bot, x, y - 1, z))) candidates.push({ x, y: y - 1, z, legacy: true });
+      if (lavaFluid(blockAt(bot, x, lavaTop, z))) candidates.push({ x, y: lavaTop, z });
+      const toward = highBest ? { x: Math.sign(highBest.x - x), z: Math.sign(highBest.z - z) } : { x: 0, z: 0 };
+      const sideDirs = [[toward.x, toward.z], [toward.x, 0], [0, toward.z], [1, 0], [-1, 0], [0, 1], [0, -1]];
+      const seenSide = new Set();
+      for (const [sdx, sdz] of sideDirs) {
+        if ((!sdx && !sdz) || seenSide.has(`${sdx},${sdz}`)) continue;
+        seenSide.add(`${sdx},${sdz}`);
+        const tx = x + sdx;
+        const tz = z + sdz;
+        if (lavaFluid(blockAt(bot, tx, lavaTop, tz))) candidates.push({ x: tx, y: lavaTop, z: tz });
+      }
+      const dedup = new Set();
+      for (const c of candidates) {
+        const ck = `${c.x},${c.y},${c.z}`;
+        if (dedup.has(ck)) continue;
+        dedup.add(ck);
+        const placed = c.legacy
+          ? await placeIntoCell(bot, item, x, y - 1, z).catch(() => false)
+          : await placeIntoCell(bot, item, c.x, c.y, c.z).catch(() => false);
+        if (!placed) continue;
         try {
+          if (c.x !== x || c.z !== z) {
+            await bot.lookAt?.(new Vec3(c.x + 0.5, c.y + 1, c.z + 0.5), true);
+            bot.setControlState("forward", true);
+          }
           bot.setControlState("jump", true);
         } catch {
           /* controls gone */
@@ -3049,13 +3107,16 @@ async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
         await sleep(320);
         try {
           bot.setControlState("jump", false);
+          bot.setControlState("forward", false);
+          bot.setControlState("sneak", true);
         } catch {
           /* controls gone */
         }
         halt(bot);
-        return travelDone(log, `nether lava-island ${x},${y},${z}`);
+        return travelDone(log, `nether lava-island ${c.x},${c.y},${c.z}`);
       }
     }
+    if (highBest) log?.(`[nether] lava-shore high ${highBest.x},${highBest.y},${highBest.z} top=${lavaTop}`);
     return null;
   }
   try {
@@ -3127,10 +3188,28 @@ async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
     /* controls gone */
   }
   const q2 = bot.entity?.position;
-  const out = !hotB(blockAt(bot, Math.floor(q2?.x ?? x), Math.floor(q2?.y ?? y), Math.floor(q2?.z ?? z)));
+  const qx2 = Math.floor(q2?.x ?? x);
+  const qy2 = Math.floor(q2?.y ?? y);
+  const qz2 = Math.floor(q2?.z ?? z);
+  // Bobbing above the surface is not "out". Only a non-hot feet/head cell
+  // over a real standable floor ends the escape; otherwise the old reflex
+  // released jump+forward in midair and the bot dropped straight back in.
+  const out =
+    !hotB(blockAt(bot, qx2, qy2, qz2)) &&
+    !hotB(blockAt(bot, qx2, qy2 + 1, qz2)) &&
+    standableFloor(blockAt(bot, qx2, qy2 - 1, qz2)) &&
+    !hotKind(blockAt(bot, qx2, qy2 - 1, qz2));
   if (out && mem) {
     if ((feetHot || headHot) && !mem._postLavaAt) mem._postLavaAt = Date.now();
     if (mem._lastHotCell) banHotCell(mem, mem._lastHotCell.x, mem._lastHotCell.y, mem._lastHotCell.z);
+  }
+  if (out) {
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    await settleInsideCell(bot, qx2, qy2, qz2, 500).catch(() => false);
   }
   halt(bot);
   return travelDone(log, `nether lava-escape ${out ? "out" : "try"} ${best.x},${best.y},${best.z}`);
@@ -5814,6 +5893,24 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // crust tunneling below rather than freeze the relocation.
   }
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  // Cheap static admission used only for ordering/veto precedence. The full
+  // dig/plug/movement chain below remains the admission of record.
+  const staticStepCandidate = (q0, dx, dz, dy) => {
+    const cx = Math.floor(q0.x) + dx;
+    const cz = Math.floor(q0.z) + dz;
+    const ty = Math.floor(q0.y) + dy;
+    const floor = blockAt(bot, cx, ty - 1, cz);
+    const feet = blockAt(bot, cx, ty, cz);
+    const head = blockAt(bot, cx, ty + 1, cz);
+    if (hotKind(floor) || hotKind(feet) || hotKind(head)) return false;
+    if (standableFloor(floor)) {
+      for (const b of [feet, head]) {
+        if (b && !isAir(b) && b.boundingBox === "block" && (!diggable(b) || lavaNearTunnel(bot, cx, ty, cz))) return false;
+      }
+      return true;
+    }
+    return narrowGapViable(bot, cx, ty, cz, dx, dz);
+  };
   if (!rel.order) {
     // iter45 run-64: blind tunneling through pocket rock either dies
     // (run-63) or refuses everything (run-64). Score every bearing by the
@@ -5868,6 +5965,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   let advanced = 0;
   let bearingTried = 0;
   let stopAtCliffEdge = false;
+  let lowRecoverySeen = false;
   rel._sawFloor = false; // per-step void discriminator (iter55) — reset each call
   const pushBearing = (list, dx, dz) => {
     if (!dx && !dz) return;
@@ -5877,6 +5975,37 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (Date.now() > deadline - 3500) break;
     const q0 = bot.entity?.position;
     if (!q0) break;
+    const qy0 = Math.floor(q0.y);
+    // The nether lava ocean is always the low thirties. A relocation that
+    // has already clipped the shoreline must climb back into the working
+    // terrain instead of contouring the waterline; once marked, recovery
+    // owns the relocation until y>=38. No seed or coordinate table is
+    // involved — only the universal lava-sea altitude and the local scan.
+    if (qy0 >= 38) mem._lowShoreRecover = null;
+    else if (qy0 <= 34 && firmStock(bot) >= 16) mem._lowShoreRecover = { x: Math.floor(q0.x), z: Math.floor(q0.z), at: Date.now() };
+    const lowShoreRecovery =
+      firmStock(bot) >= 16 &&
+      qy0 < 38 &&
+      (qy0 <= 34 || !!mem._lowShoreRecover);
+    lowRecoverySeen = lowRecoverySeen || lowShoreRecovery;
+    const riseKeys = new Set();
+    if (lowShoreRecovery) {
+      for (const [rdx, rdz] of DIRS) {
+        if (staticStepCandidate(q0, rdx, rdz, 1)) riseKeys.add(`${rdx},${rdz}`);
+      }
+    }
+    // Above the shoreline a step down to y<=34 is legal only when there is
+    // genuinely no same-level/uphill move. If a y>=35 bearing exists, the
+    // ocean lip is never the voluntary descent.
+    const highMoveAvailable =
+      qy0 > 34 &&
+      DIRS.some(([hdx, hdz]) =>
+        [0, 1].some((hdy) => {
+          const ty = qy0 + hdy;
+          return ty >= 35 && staticStepCandidate(q0, hdx, hdz, hdy);
+        })
+      );
+    const strictLowRise = lowShoreRecovery && riseKeys.size > 0 && (rel._lowRiseFails || 0) < 1;
     // Runtime steering: after the blind rotation has failed once, steer at
     // the best column found in the currently loaded chunks. The scanner is
     // seed-agnostic; if no mass is loaded yet the ordinary floor traverse
@@ -5952,6 +6081,9 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     }
     fallbacks.sort((a, b) => b.score - a.score);
     for (const f of fallbacks) pushBearing(bearings, f.d[0], f.d[1]);
+    if (riseKeys.size) {
+      bearings.sort((a, b) => Number(riseKeys.has(`${b[0]},${b[1]}`)) - Number(riseKeys.has(`${a[0]},${a[1]}`)));
+    }
     let entered = false;
     let enteredDig = false;
     const maxBearings = Math.min(3, bearings.length);
@@ -5990,9 +6122,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           break;
         }
       }
-      for (const dy of [0, -1, 1]) {
+      for (const dy of (lowShoreRecovery ? [1, 0, -1] : [0, -1, 1])) {
         if (bearingFailed) break;
         const ty = Math.floor(q0.y) + dy;
+        if (strictLowRise && dy !== 1) continue;
+        // While recovering from the waterline never spend the step going
+        // farther down onto y<=34. Above it, that descent loses to any
+        // scanned same-level/uphill y>=35 move.
+        if (lowShoreRecovery && dy < 0 && ty <= 34) continue;
+        if (!lowShoreRecovery && highMoveAvailable && dy < 0 && ty <= 34) continue;
         if (exposedStepDownVeto(bot, q0.y, cx, ty, cz, dx, dz)) continue;
         // The apron around a portal blocks re-entry, never an exit step
         // whose center increases distance from the portal center.
@@ -6088,11 +6226,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (!entered && bearingTried >= 2) break;
   }
   if (advanced > 0) {
+    rel._lowRiseFails = 0;
     halt(bot);
     const qf = bot.entity?.position;
     const dd = qf ? Math.hypot(qf.x - rel.x0, qf.z - rel.z0) : 0;
     return travelDone(log, `fortress relocate d=${dd | 0} #${mem._relocations || 0}`);
   }
+  rel._lowRiseFails = lowRecoverySeen ? (rel._lowRiseFails || 0) + 1 : 0;
   rel.rot = (rel.rot || 0) + 1;
   rel.fails = (rel.fails || 0) + 1;
   // iter55 run-77 (13,94,-16): a relocation at height over the void is
@@ -8354,6 +8494,11 @@ export async function scanFortressBand(bot, radius = 96) {
 // the band legs use. Keep names identical: the list IS the contract.
 export {
   minePillarStock,
+  escapeHotCell,
+  isCliffExposedCell,
+  deepShaftColumn,
+  movementCliffEdge,
+  exposedStepDownVeto,
   blockAt,
   isAir,
   hotKind,

@@ -3094,7 +3094,11 @@ function netherCliffAhead(bot) {
     const n = Math.hypot(hx, hz) || 1;
     hx /= n; hz /= n;
     const y = Math.floor(p.y);
-    for (const lead of [0.8, 1.2]) {
+    // 0.8/1.2 catch the lip under the boots; 2.0 is the shallow lava-sea
+    // apron. A one-block step-down cell is itself standable, but when the
+    // cell beyond it opens onto the y=31 sea the walker needs the brake
+    // BEFORE entering that apron — sneak at the lip is already too late.
+    for (const lead of [0.8, 1.2, 2.0]) {
       const x = Math.floor(p.x + hx * lead);
       const z = Math.floor(p.z + hz * lead);
       if (netherCliffColumn(bot, x, y, z)) return true;

@@ -10952,6 +10952,81 @@ const mkCtx = (world, over = {}) => ({
       `msg=${lr?.message || ""} arrive=${ar?.message || ""} logs=${loopLogs.join(" | ")} rise=${JSON.stringify(loopState._committedRise)}`
     );
   }
+
+  // iter74 run-93: the shallow basalt lip over the y=31 lava sea is a
+  // cliff even though the fall is only two air cells; low-waterline
+  // relocation climbs back up instead of voluntarily contouring/stepping
+  // down onto y<=34.
+  {
+    const w74 = {};
+    const put = (x, y, z, name) => { w74[NKey(x, y, z)] = name; };
+    for (const z of [5, 6, 7]) for (const y of [31, 32, 33]) put(38, y, z, "basalt");
+    put(38, 32, 8, "basalt");
+    for (const y of [29, 30, 31]) put(38, y, 9, "lava");
+    put(39, 34, 5, "basalt"); // uphill tread: feet y35, the legal recovery move
+    const b74 = mkRoof(w74, {
+      pos: new Vec3(38.5, 34, 5.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b74);
+    const shallowEdge = fortMod.movementCliffEdge(b74, 38, 34, 7, { dx: 0, dz: 1 });
+    const downVeto = fortMod.exposedStepDownVeto(b74, 34, 38, 33, 8, 0, 1);
+    const blockedDown = await fortMod.safeGoto(b74, null, 38.5, 33, 8.5, 0.7, Date.now() + 2500).catch(() => false);
+    b74.entity.position = new Vec3(38.5, 34, 5.5);
+    const st74 = {
+      _fortressAxis: "z",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 38.5, z0: 5.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0,
+        order: [[0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]],
+        escapeFrom: [], target: { x: 38, z: 30 },
+      },
+      _safeTrail: [],
+    };
+    await netherHorizonStep(b74, null, st74, () => {}).catch(() => null);
+    const q74 = b74.entity.position;
+    check(
+      "iter74: shallow lava-sea lip is a cliff; low relocation climbs instead of descending to y<=34",
+      shallowEdge === true &&
+        downVeto === true &&
+        blockedDown === false &&
+        Math.floor(q74.y) >= 35 &&
+        Math.floor(q74.z) < 8 &&
+        !(Math.floor(q74.x) === 38 && Math.floor(q74.z) >= 8),
+      `edge=${shallowEdge} veto=${downVeto} blocked=${blockedDown} q=${JSON.stringify(q74)}`
+    );
+  }
+
+  // iter74 run-93 escape regression: from lava at y=31 the basalt rim at
+  // feet y=33 is a dy+2 wall over the fluid. It must not be selected as a
+  // direct shore, and airborne buoyancy must never count as "out".
+  {
+    const wEsc = {};
+    for (const y of [29, 30, 31]) wEsc[NKey(38, y, 9)] = "lava";
+    wEsc[NKey(39, 32, 9)] = "basalt"; // high shore floor -> unreachable feet y33
+    const bEsc = mkRoof(wEsc, {
+      pos: new Vec3(38.5, 31, 9.5),
+      items: [{ name: "cobbled_deepslate", count: 8 }],
+      fallback: () => "air",
+    });
+    const memEsc = {};
+    const logsEsc = [];
+    const rEsc = await fortMod.escapeHotCell(bEsc, null, (m) => logsEsc.push(m), Date.now() + 5000, memEsc).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const qEsc = bEsc.entity.position;
+    const srcEsc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+    const crEsc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "clear-run.js"), "utf8");
+    const textEsc = `${rEsc?.message || ""} ${logsEsc.join(" ")}`;
+    check(
+      "iter74: lava escape rejects the dy+2 rim and requires dry footing before release",
+      !(Math.floor(qEsc.x) === 39 && Math.floor(qEsc.y) >= 33) &&
+        !/lava-escape try 39,33,9/.test(textEsc) &&
+        (/lava-shore high 39,33,9/.test(textEsc) || rEsc == null || /lava-island/.test(textEsc)) &&
+        srcEsc.includes("standableFloor(blockAt(bot, qx2, qy2 - 1, qz2))") &&
+        crEsc.includes("dryFooting"),
+      `r=${JSON.stringify(rEsc)} q=${JSON.stringify(qEsc)} logs=${logsEsc.join(" | ")}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

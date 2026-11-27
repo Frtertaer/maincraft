@@ -441,6 +441,17 @@ async function main() {
           // the bot swims for the closest shore cell with jump held.
           const feetNow = nb.entity.position.floored();
           const inLava = nb.entity.isInLava || nb.blockAt(feetNow)?.name === "lava";
+          if (!inLava && nb._lavaDryUntil) {
+            if (now < nb._lavaDryUntil) {
+              nb.setControlState("jump", false);
+              nb.setControlState("sprint", false);
+              nb.setControlState("forward", false);
+              nb.setControlState("sneak", true);
+              return;
+            }
+            nb._lavaDryUntil = 0;
+            nb.setControlState("sneak", false);
+          }
           if (inLava) {
             // lavaEscape's self-douse holds the controls for its ~3s
             // aim+pour — without the hold this interval re-aims at the
@@ -457,6 +468,19 @@ async function main() {
                 cancelSteps(nb);
               }
             }
+            let lavaBase = null;
+            if (nb.blockAt(feetNow)?.name === "lava") lavaBase = feetNow.y;
+            else if (nb.blockAt(feetNow.offset(0, -1, 0))?.name === "lava") lavaBase = feetNow.y - 1;
+            else if (nb.blockAt(feetNow.offset(0, 1, 0))?.name === "lava") lavaBase = feetNow.y + 1;
+            let lavaTop = lavaBase ?? feetNow.y;
+            if (lavaBase != null) {
+              for (let yy = lavaBase + 1; yy <= lavaBase + 4; yy++) {
+                if (nb.blockAt(feetNow.offset(0, yy - feetNow.y, 0))?.name !== "lava") break;
+                lavaTop = yy;
+              }
+            }
+            const maxDirectShoreY = lavaTop + 1;
+            if (nb._lavaT && nb._lavaT.y > maxDirectShoreY) nb._lavaT = null;
             if (now - (nb._lavaAimAt || 0) > 600) {
               nb._lavaAimAt = now;
               let best = null, bs = -1e9;
@@ -472,6 +496,10 @@ async function main() {
                       b.name === "water" ||
                       (b.boundingBox !== "block" && below && below.name !== "lava" && (below.boundingBox === "block" || below.name === "water"));
                     if (!shore) continue;
+                    // Do not aim the burn reflex at a two-block wall above
+                    // the lava surface; it can only bob, release, and fall
+                    // back. Reachable shore is lavaTop+1 or lower.
+                    if (c.y > maxDirectShoreY) continue;
                     const d = Math.hypot(dx, dy, dz);
                     const s = 100 - d * 10 + (b.name === "water" ? 6 : 0) - Math.abs(dy) * 3;
                     if (s > bs) { bs = s; best = c; }
@@ -490,9 +518,44 @@ async function main() {
             return;
           }
           if (nb._lavaSince) {
+            const feetBlock = nb.blockAt(feetNow);
+            const headBlock = nb.blockAt(feetNow.offset(0, 1, 0));
+            const belowBlock = nb.blockAt(feetNow.offset(0, -1, 0));
+            const hotName = (b) => /^(lava|flowing_lava)$/.test(String(b?.name || ""));
+            let overHot = hotName(feetBlock) || hotName(headBlock);
+            for (let oy = 1; oy <= 3 && !overHot; oy++) {
+              const probe = nb.blockAt(feetNow.offset(0, -oy, 0));
+              if (hotName(probe)) overHot = true;
+              else if (probe && probe.boundingBox === "block") break;
+            }
+            const dryFooting =
+              nb.entity.onGround === true &&
+              !hotName(feetBlock) &&
+              !hotName(headBlock) &&
+              belowBlock &&
+              belowBlock.boundingBox === "block" &&
+              !hotName(belowBlock);
+            // Breaking the surface while still over the lava column is only
+            // buoyancy, not shore. Keep jump+forward owned by the escape until
+            // the boots are truly on solid ground; the old clearControlStates
+            // here is what dropped run-93 straight back into the sea.
+            if (!dryFooting && overHot) {
+              const lt = nb._lavaT;
+              if (lt) nb.lookAt(lt.offset(0.5, 0.6, 0.5), true).catch(() => {});
+              nb.setControlState("jump", true);
+              if (lt) {
+                nb.setControlState("sprint", true);
+                nb.setControlState("forward", true);
+              }
+              return;
+            }
             nb._lavaSince = 0;
             nb._lavaT = null;
             nb.clearControlStates?.();
+            if (dryFooting) {
+              nb.setControlState("sneak", true);
+              nb._lavaDryUntil = now + 900;
+            }
             log(`[reflex] out of lava`);
           }
           // dry footing memory — the swim-back target when a lava step-in

@@ -539,8 +539,19 @@ export function installNetherHazardWatcher(bot) {
             if (ahead && HOT_TICK.has(ahead.name)) {
               reason = "lava-ahead";
             } else if (ahead && (ahead.name === "air" || ahead.boundingBox === "empty")) {
-              const below = bot.blockAt?.(new Vec3(ax, fy - 1, az));
-              if (below && HOT_TICK.has(below.name)) reason = "lava-ahead";
+              // The lava-sea lip is often a shallow staircase: feet air, then
+              // one or two more air cells, then the y=31 ocean. Probing only
+              // fy-1 declares that lip safe until the walker is already over
+              // the fluid. Scan the contiguous air shaft three deep; any solid
+              // non-hot block ends the fall as ordinary terrain.
+              for (const oy of [1, 2, 3]) {
+                const below = bot.blockAt?.(new Vec3(ax, fy - oy, az));
+                if (below && HOT_TICK.has(below.name)) {
+                  reason = "lava-ahead";
+                  break;
+                }
+                if (below && below.boundingBox === "block") break;
+              }
             }
           }
         }
@@ -578,7 +589,36 @@ export function installNetherHazardWatcher(bot) {
         }
       } else {
         cleanTicks += 1;
-        if (bot._hazardAbort && cleanTicks >= 3) {
+        // Bobbing out of the fluid while still above the lava column is not
+        // a completed escape. Hold jump (and the abort) until the boots are
+        // on solid non-hot ground; releasing on three clean surface ticks is
+        // the same out/in bounce the step reflex just fixed.
+        const hotTick = (b) => b && HOT_TICK.has(b.name);
+        const feetNow = bot.blockAt?.(new Vec3(fx, fy, fz));
+        const headNow = bot.blockAt?.(new Vec3(fx, fy + 1, fz));
+        let overHot = hotTick(feetNow) || hotTick(headNow);
+        for (let oy = 1; oy <= 3 && !overHot; oy++) {
+          const probe = bot.blockAt?.(new Vec3(fx, fy - oy, fz));
+          if (hotTick(probe)) overHot = true;
+          else if (probe && probe.boundingBox === "block") break;
+        }
+        const belowNow = bot.blockAt?.(new Vec3(fx, fy - 1, fz));
+        const dryFooting =
+          bot.entity?.onGround === true &&
+          !hotTick(feetNow) &&
+          !hotTick(headNow) &&
+          belowNow &&
+          belowNow.boundingBox === "block" &&
+          !hotTick(belowNow);
+        if (bot._hazardAbort === "in-lava" && overHot && !dryFooting) {
+          cleanTicks = 0;
+          try {
+            bot.setControlState?.("jump", true);
+            bot._hazardJumpHeld = true;
+          } catch {
+            /* controls gone */
+          }
+        } else if (bot._hazardAbort && cleanTicks >= 3) {
           bot._hazardAbort = null;
           if (bot._hazardJumpHeld) {
             try {
