@@ -2948,28 +2948,63 @@ async function swingAtHostile(bot, ent) {
   }
 }
 
+function entityOnFire(bot) {
+  const e = bot?.entity;
+  if (!e) return false;
+  if (typeof e.fireTicks === "number") return e.fireTicks > 0;
+  if (e.fireTicks) return true;
+  let flag = null;
+  try {
+    flag = Array.isArray(e.metadata) ? e.metadata[0] : e.metadata?.[0] ?? e.metadata?.get?.(0);
+  } catch {
+    flag = null;
+  }
+  const v = flag && typeof flag === "object" ? flag.value ?? flag.data ?? flag.val : flag;
+  const n = Number(v);
+  return Number.isFinite(n) && (n & 1) !== 0;
+}
+
+function hotBanKey(x, z) {
+  return `${Math.floor(x)},${Math.floor(z)}`;
+}
+
+function banHotCell(mem, x, y, z, ms = 90000) {
+  if (!mem || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  mem._hotBan = mem._hotBan || {};
+  mem._hotBan[hotBanKey(x, z)] = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), until: Date.now() + ms };
+}
+
+function hotCellBanned(mem, x, z) {
+  const key = hotBanKey(x, z);
+  const hit = mem?._hotBan?.[key];
+  if (!hit) return false;
+  if (Date.now() > hit.until) {
+    delete mem._hotBan[key];
+    return false;
+  }
+  return true;
+}
+
 // iter36 run-47 (AltoClef EscapeFromLavaTask — patterns §4): standing in
 // lava or fire is a jump-held sprint to the nearest cell that is neither
 // hot nor hot-floored — every step, before any leg logic. Returning a
 // claim consumes the step; staying put because no safe cell exists yet
 // still beats working the deck while burning.
-async function escapeHotCell(bot, mcData, log, deadline) {
+async function escapeHotCell(bot, mcData, log, deadline, mem = null) {
   const p = bot.entity?.position;
   if (!p) return null;
   const x = Math.floor(p.x);
   const y = Math.floor(p.y);
   const z = Math.floor(p.z);
   const hotB = (b) => b && /^(lava|flowing_lava|fire|soul_fire)$/.test(b.name || "");
-  if (!hotB(blockAt(bot, x, y, z)) && !hotB(blockAt(bot, x, y - 1, z)) && !hotB(blockAt(bot, x, y + 1, z))) return null;
-  // iter51 run-73: hp bled 20->5 inside seconds — the burn tick outran
-  // the rescue. Eating BEFORE the scan run is the only heal that lands
-  // inside the burn window; the food check itself is cheap.
-  if ((bot.health ?? 20) <= 14) {
-    try {
-      await eatCookedPorkchop(bot);
-    } catch {
-      /* no food or already eating */
-    }
+  const feetHot = hotB(blockAt(bot, x, y, z));
+  const belowHot = hotB(blockAt(bot, x, y - 1, z));
+  const headHot = hotB(blockAt(bot, x, y + 1, z));
+  if (!feetHot && !belowHot && !headHot) return null;
+  if ((feetHot || headHot) && mem) {
+    mem._postLavaAt = Date.now();
+    mem._lastHotCell = { x, y, z, at: Date.now() };
+    banHotCell(mem, x, y, z);
   }
   let best = null;
   let bestD = 99;
@@ -3028,7 +3063,51 @@ async function escapeHotCell(bot, mcData, log, deadline) {
   } catch {
     /* controls gone */
   }
-  let ok = await safeGoto(bot, mcData, best.x, best.y, best.z, 0.6, deadline).catch(() => false);
+  // A one-cell seep cannot afford pathfinder setup or a bite to eat first:
+  // lunge directly at the already-verified dry rim for well under one burn
+  // tick, then keep the old safeGoto/manual chain as the fallback.
+  let ok = false;
+  const horiz0 = Math.hypot(best.x + 0.5 - p.x, best.z + 0.5 - p.z);
+  const dyBest = best.y - y;
+  if (horiz0 <= 1.9 && dyBest >= -1 && dyBest <= 1) {
+    try {
+      await bot.lookAt(new Vec3(best.x + 0.5, best.y + 0.2, best.z + 0.5), true);
+      bot.setControlState("forward", true);
+    } catch {
+      /* best effort */
+    }
+    const lungeEnd = Math.min(deadline - 900, Date.now() + 780);
+    while (Date.now() < lungeEnd) {
+      await sleep(50);
+      const q = bot.entity?.position;
+      if (!q) break;
+      const qx = Math.floor(q.x);
+      const qy = Math.floor(q.y);
+      const qz = Math.floor(q.z);
+      const stillHot = hotB(blockAt(bot, qx, qy, qz)) || hotB(blockAt(bot, qx, qy + 1, qz));
+      if (!stillHot && Math.floor(q.x) === best.x && Math.floor(q.z) === best.z && Math.abs(q.y - best.y) < 1.25) {
+        ok = true;
+        break;
+      }
+    }
+    try {
+      bot.setControlState("forward", false);
+    } catch {
+      /* controls gone */
+    }
+  }
+  // iter51 run-73: hp bled 20->5 inside seconds — the burn tick outran
+  // the rescue. Eating still belongs inside the burn window, but only
+  // after the immediate rim lunge failed; otherwise the bite itself costs
+  // more burn ticks than it buys.
+  if (!ok && (bot.health ?? 20) <= 14) {
+    try {
+      await eatCookedPorkchop(bot);
+    } catch {
+      /* no food or already eating */
+    }
+  }
+  if (!ok) ok = await safeGoto(bot, mcData, best.x, best.y, best.z, 0.6, deadline).catch(() => false);
   if (!ok) {
     try {
       await bot.lookAt(new Vec3(best.x + 0.5, best.y, best.z + 0.5), true);
@@ -3049,6 +3128,10 @@ async function escapeHotCell(bot, mcData, log, deadline) {
   }
   const q2 = bot.entity?.position;
   const out = !hotB(blockAt(bot, Math.floor(q2?.x ?? x), Math.floor(q2?.y ?? y), Math.floor(q2?.z ?? z)));
+  if (out && mem) {
+    if ((feetHot || headHot) && !mem._postLavaAt) mem._postLavaAt = Date.now();
+    if (mem._lastHotCell) banHotCell(mem, mem._lastHotCell.x, mem._lastHotCell.y, mem._lastHotCell.z);
+  }
   halt(bot);
   return travelDone(log, `nether lava-escape ${out ? "out" : "try"} ${best.x},${best.y},${best.z}`);
 }
@@ -3116,6 +3199,117 @@ export async function netherDefenseReflex(bot, mcData, state, log, deadline) {
   }
   log?.(`[nether] defense reflex hp=${hpNow | 0} fire=${onFireCell ? 1 : 0} foe=${foe ? entName(foe) : "-"}`);
   return true;
+}
+
+function recoveryCellCold(bot, x, y, z, mem) {
+  const floor = blockAt(bot, x, y - 1, z);
+  const feet = blockAt(bot, x, y, z);
+  const head = blockAt(bot, x, y + 1, z);
+  if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) return false;
+  if (feet && !isAir(feet) && feet.boundingBox === "block") return false;
+  if (head && !isAir(head) && head.boundingBox === "block") return false;
+  if (cellHazard(bot, x, y, z)) return false;
+  if (hotCellBanned(mem, x, z)) return false;
+  return true;
+}
+
+// Post-lava / critical-hp recovery ownership. Navigation memory stays
+// intact, but its in-flight dig commitment does not: after a burn the next
+// sideways block is unknown territory, not a safe continuation. The hold
+// itself is deliberately boring — no digging, no jumping, no relocate —
+// just a verified cold floor, sneak, shield, food and time.
+async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return null;
+  const now = Date.now();
+  const hpNow = Number(bot.health ?? 20);
+  const burning = entityOnFire(bot);
+  const postLava = !!(mem._postLavaAt && now - mem._postLavaAt < 20000);
+  const needed = hpNow <= 8 || (burning && hpNow <= 12) || (postLava && hpNow <= 12);
+  let hold = mem._recoveryHold;
+  if (!hold && !needed) return null;
+  if (!hold) {
+    hold = { since: now, bestHp: hpNow, lastGainAt: now };
+    mem._recoveryHold = hold;
+    log?.(`[nether] recovery-hold arm hp=${hpNow | 0} fire=${burning ? 1 : 0}`);
+  }
+  if (mem._lastHotCell && now - (mem._lastHotCell.at || 0) < 120000) {
+    banHotCell(mem, mem._lastHotCell.x, mem._lastHotCell.y, mem._lastHotCell.z);
+  }
+  if (mem._relocate?._digCommit) mem._relocate._digCommit = null;
+  halt(bot);
+  try {
+    bot.setControlState("sneak", true);
+    bot.setControlState("sprint", false);
+    bot.setControlState("jump", false);
+  } catch {
+    /* controls gone */
+  }
+  // Keep the defensive shield up while parked if anything hostile is still
+  // inside the reflex envelope; the swing/wall pass itself has already run
+  // in the main reflex block for this step.
+  let foeNear = false;
+  for (const e of Object.values(bot.entities || {})) {
+    const nm = entName(e);
+    if (!/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || !e?.isValid || !e.position) continue;
+    if (e.position.distanceTo(p) < 5) {
+      foeNear = true;
+      break;
+    }
+  }
+  if (foeNear) {
+    try {
+      if (bot.inventory?.slots?.[45]?.name === "shield" && typeof bot.activateItem === "function") bot.activateItem(true);
+    } catch {
+      /* shield optional */
+    }
+  }
+  const fx = Math.floor(p.x);
+  const fy = Math.floor(p.y);
+  const fz = Math.floor(p.z);
+  if (!recoveryCellCold(bot, fx, fy, fz, mem)) {
+    // Only a same-level cardinal sneak step is legal here. A pathfinder or
+    // a dig could recreate the exact hot-floor/overshoot class this hold is
+    // supposed to close; staying put is preferable when no verified cell is
+    // adjacent.
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (Date.now() > deadline - 1600) break;
+      const cx = fx + dx;
+      const cz = fz + dz;
+      if (!recoveryCellCold(bot, cx, fy, cz, mem)) continue;
+      if (await sneakStepTo(bot, cx, fy, cz, Math.min(1400, Math.max(500, deadline - Date.now() - 500))).catch(() => false)) break;
+    }
+    halt(bot);
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+  }
+  if ((bot.food ?? 20) < 20 && (bot.health ?? 20) <= 16 && Date.now() < deadline - 3200) {
+    await eatCookedPorkchop(bot).catch(() => false);
+    halt(bot);
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+  }
+  const hpAfter = Number(bot.health ?? hpNow);
+  if (hpAfter > (hold.bestHp ?? hpNow) + 0.05) {
+    hold.bestHp = hpAfter;
+    hold.lastGainAt = Date.now();
+  }
+  const fireAfter = entityOnFire(bot);
+  const recovered = !fireAfter && hpAfter >= 14;
+  const stalled = Date.now() - (hold.lastGainAt || hold.since) > 12000;
+  const tooLong = Date.now() - hold.since > 25000;
+  if (recovered || (!fireAfter && stalled) || tooLong) {
+    mem._recoveryHold = null;
+    log?.(`[nether] recovery-hold ${recovered ? "done" : "timeout"} hp=${hpAfter | 0} fire=${fireAfter ? 1 : 0}`);
+    return null;
+  }
+  return travelDone(log, `nether recovery-hold hp=${hpAfter | 0} fire=${fireAfter ? 1 : 0}`);
 }
 
 // iter26 (run-28 pocket death at (-18,76,-17), hp 20→0): a magma_cube at
@@ -5296,7 +5490,7 @@ function noteWarpedForest(bot, state, log) {
 // cell and the burn-down killed the bot even with the watcher. Prevention
 // beats rescue here: never bite a cell that has heat in any face-neighbor
 // or directly overhead.
-function lavaNearTunnel(bot, x, y, z) {
+function tunnelHeatCell(bot, x, y, z) {
   // iter45 run-64: the veto covers exactly the cells whose lava would flow
   // into the dug 1x2 face — horizontal neighbors at the feet level AND at
   // the head level, plus the cap directly overhead (y+2). Lava sealed one
@@ -5308,9 +5502,14 @@ function lavaNearTunnel(bot, x, y, z) {
     [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
     [0, 2, 0],
   ]) {
-    if (hotKind(blockAt(bot, x + ox, y + oy, z + oz))) return true;
+    const hot = blockAt(bot, x + ox, y + oy, z + oz);
+    if (hotKind(hot)) return { x: x + ox, y: y + oy, z: z + oz };
   }
-  return false;
+  return null;
+}
+
+function lavaNearTunnel(bot, x, y, z) {
+  return !!tunnelHeatCell(bot, x, y, z);
 }
 
 // Narrow floor-gap support for the y=38..56 traverse. A one-cell missing
@@ -5372,6 +5571,7 @@ function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
   const cx = Math.floor(q0.x) + dx;
   const cz = Math.floor(q0.z) + dz;
   if (rel?._cornerDead?.[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), cx, cz)]) return -1000;
+  if (hotCellBanned(mem, cx, cz)) return -1000;
   if (portalBanned(mem, cx, cz, q0)) return -1000;
   let best = -1000;
   for (const dy of [0, -1, 1]) {
@@ -5705,7 +5905,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const cx = Math.floor(q0.x) + dx;
       const cz = Math.floor(q0.z) + dz;
       let bearingFailed = false;
-      if (fallShockBan(mem, q0, dx, dz)) {
+      if (hotCellBanned(mem, cx, cz)) bearingFailed = true;
+      if (!bearingFailed && fallShockBan(mem, q0, dx, dz)) {
         rel._digCommit = null;
         log?.(`[nether] fall-ban ${Math.floor(q0.x)},${Math.floor(q0.z)} bearing ${dx},${dz}`);
         bearingFailed = true;
@@ -5762,17 +5963,34 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         if (!standableFloor(floor)) continue;
         if (hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
         if (feet && !isAir(feet) && feet.boundingBox === "block") {
-          if (!diggable(feet) || lavaNearTunnel(bot, cx, ty, cz)) continue;
+          const tunnelHeat = tunnelHeatCell(bot, cx, ty, cz);
+          if (!diggable(feet) || tunnelHeat) {
+            if (tunnelHeat) banHotCell(mem, tunnelHeat.x, tunnelHeat.y, tunnelHeat.z);
+            continue;
+          }
           if (!(await digSolid(bot, mcData, cx, ty, cz, deadline - 1500).catch(() => false))) continue;
           enteredDig = true;
         }
         if (Date.now() > deadline - 2500) break;
         const headNow = blockAt(bot, cx, ty + 1, cz);
         if (headNow && !isAir(headNow) && headNow.boundingBox === "block") {
-          if (!diggable(headNow) || lavaNearTunnel(bot, cx, ty, cz)) continue;
+          const tunnelHeat = tunnelHeatCell(bot, cx, ty, cz);
+          if (!diggable(headNow) || tunnelHeat) {
+            if (tunnelHeat) banHotCell(mem, tunnelHeat.x, tunnelHeat.y, tunnelHeat.z);
+            continue;
+          }
           if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
           enteredDig = true;
         }
+        // Basalt-delta relocation walks cross exactly the 1x1 lava floor
+        // pockets the approach/deck legs already cap. Plug the open walk
+        // band after the dig guards have ruled on rock, immediately before
+        // movement commits; a refused pocket is just another vetoed bearing.
+        if (!enteredDig && !(await plugLavaNear(bot, cx, ty - 1, cz, 16, deadline).catch(() => false))) continue;
+        floor = blockAt(bot, cx, ty - 1, cz);
+        feet = blockAt(bot, cx, ty, cz);
+        head = blockAt(bot, cx, ty + 1, cz);
+        if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
         const terminalEdge = isCliffExposedCell(bot, cx, ty, cz, { dx, dz });
         const cliffEdge = movementCliffEdge(bot, cx, ty, cz, { dx, dz });
         const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
@@ -6350,7 +6568,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (bot._hazardAbort) {
     const reason = bot._hazardAbort;
     if (reason === "in-lava") {
-      const resc = await escapeHotCell(bot, mcData, log, Date.now() + 6000).catch(() => null);
+      const resc = await escapeHotCell(bot, mcData, log, Date.now() + 6000, mem).catch(() => null);
       return resc || travelDone(log, `nether hazard-abort ${reason}`);
     }
     // lava-ahead: the bot is NOT hot yet — the watcher already killed the
@@ -6382,10 +6600,12 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // the reflex only ran inside two other legs. Escape first, then the
   // shield/swing/douse/eat pass — neither touches navigation memory.
   {
-    const esc = await escapeHotCell(bot, mcData, log, Date.now() + 6000).catch(() => null);
+    const esc = await escapeHotCell(bot, mcData, log, Date.now() + 6000, mem).catch(() => null);
     if (esc) return esc;
     const deadline = Date.now() + 12000;
     await netherDefenseReflex(bot, mcData, state, log, deadline).catch(() => false);
+    const recovery = await recoveryHoldStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+    if (recovery) return recovery;
   }
   // iter37 run-49: the safe trail must record EVERY nether step, not only
   // horizonClimb's — the burrow/shaft path back (sealedRise/poleUp legs)
@@ -8067,6 +8287,7 @@ export {
   safeGoto,
   placeIntoCell,
   plugLavaNear,
+  recoveryHoldStep,
   coverItem,
   pickBridgeItem,
   bridgeStock,

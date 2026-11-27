@@ -569,7 +569,12 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
     // those controls instantly. While in lava the only allowed work is the
     // escape itself.
     if (bot.entity.isInLava || bot.blockAt(bot.entity.position.floored())?.name === "lava") {
+      const lavaCell = bot.entity?.position?.floored?.() || null;
       const esc = await lavaEscape(bot, mcData, log, state).catch(() => ({ ok: false }));
+      if (esc.ok && state && typeof state === "object") {
+        state._postLavaAt = Date.now();
+        if (lavaCell) state._lastHotCell = { x: lavaCell.x, y: lavaCell.y, z: lavaCell.z, at: Date.now() };
+      }
       return { ok: esc.ok, phase, message: esc.ok ? "lava escape — out" : "still in lava" };
     }
     // checkpoint spawns can land inside a block — 122,-53,114 suffocated

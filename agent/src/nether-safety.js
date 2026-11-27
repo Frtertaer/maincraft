@@ -452,8 +452,9 @@ async function shallowLavaHop(bot, deadline) {
   } catch {
     /* footing is best-effort */
   }
-  const food = findCooked(bot); // cooked_porkchop first
-  if (food) await consumeOnce(bot, food, Math.min(deadline - 500, Date.now() + 1700));
+  // Do not spend burn ticks eating here: netherLavaEscape's low-hp food
+  // pass runs after the hop, while the hop itself owns every control for
+  // the sub-second rim exit.
   for (let i = 0; i < 8; i++) {
     if (Date.now() >= deadline || !stillInLava(bot)) break;
     aim();

@@ -7533,6 +7533,97 @@ const mkCtx = (world, over = {}) => ({
         fs.rmSync(repDir, { recursive: true, force: true });
       }
     }
+
+    // (5) run-90 post-lava burn-down: an armed relocation must not continue
+    // at hp 3..6. The recovery hold clears the dig commitment, bans the hot
+    // pocket, parks on cold floor under sneak, eats, and only a recovered
+    // hp>=14/non-burning state hands control back (null) to navigation.
+    {
+      const { netherHorizonStep, recoveryHoldStep } = await import("./nether-fortress.js");
+      const { EventEmitter } = await import("events");
+      const inner = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 48, 0.5), health: 5, food: 19, shield45: true, items: [{ name: "cooked_porkchop", count: 2 }] }
+      );
+      const bot = Object.assign(new EventEmitter(), inner);
+      const st = {
+        _postLavaAt: Date.now(),
+        _lastHotCell: { x: -1, y: 47, z: 0, at: Date.now() },
+        _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], order: [[1, 0]], fails: 0, rot: 0, _digCommit: { dx: 1, dz: 0, left: 3 } },
+      };
+      const r = await netherHorizonStep(bot, null, st, () => {});
+      const holdArmed = !!st._recoveryHold;
+      bot.health = 14;
+      bot.food = 20;
+      const handback = await recoveryHoldStep(bot, null, st, () => {}, Date.now() + 5000);
+      check(
+        "post-lava low-hp recovery hold parks relocation until hp recovers",
+        /recovery-hold/.test(String(r?.message || "")) &&
+          st._relocate._digCommit === null &&
+          !!st._hotBan?.["-1,0"] &&
+          bot._controls.sneak === true &&
+          bot._controls.jump !== true &&
+          bot._controls.forward !== true &&
+          bot._hist.includes("equip:cooked_porkchop") &&
+          !bot._hist.includes("goto") &&
+          holdArmed &&
+          handback === null &&
+          !st._recoveryHold,
+        `r=${JSON.stringify(r)} commit=${JSON.stringify(st._relocate._digCommit)} ban=${JSON.stringify(st._hotBan)} ctrl=${JSON.stringify(bot._controls)} hist=${bot._hist.join(",")} handback=${JSON.stringify(handback)}`
+      );
+    }
+
+    // (6) run-90 basalt pocket admission: relocation plugs an open 1x1 lava
+    // floor pocket in the step band before the goto; with thin bridge stock
+    // the same bearing is refused instead of walked. This is the missing
+    // relocate-side use of the established pre-step pocket guard.
+    {
+      const { netherHorizonStep } = await import("./nether-fortress.js");
+      const { EventEmitter } = await import("events");
+      const evify = (bot) => {
+        const ee = new EventEmitter();
+        for (const k of ["on", "once", "emit", "removeListener", "off"]) bot[k] = ee[k].bind(ee);
+        return bot;
+      };
+      const mkReloc = (count) => {
+        const world = {};
+        for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) world[NKey(x, 47, z)] = "netherrack";
+        world[NKey(1, 47, 1)] = "lava"; // open 1x1 floor pocket beside the walk line
+        const bot = evify(
+          mkNetherBot(
+            world,
+            { pos: new Vec3(0.5, 48, 0.5), items: [{ name: "cobbled_deepslate", count }, { name: "iron_pickaxe", count: 1 }] }
+          )
+        );
+        bot.pathfinder.setGoal = (g) => {
+          bot.pathfinder.goal = g;
+          if (g) {
+            bot._hist.push("goto");
+            setImmediate(() => bot.emit("goal_reached", g));
+          }
+        };
+        return bot;
+      };
+      const mkState = () => ({
+        _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: [1, 0], order: [[1, 0]], fails: 0, rot: 0, escapeFrom: [], target: { x: 8, z: 0 } },
+      });
+      const fat = mkReloc(20);
+      const stFat = mkState();
+      await netherHorizonStep(fat, null, stFat, () => {});
+      const thin = mkReloc(8);
+      const stThin = mkState();
+      await netherHorizonStep(thin, null, stThin, () => {});
+      check(
+        "relocation plugs a 1x1 lava floor pocket before entry; thin stock refuses the bearing",
+        fat._world.get(NKey(1, 47, 1)) === "cobbled_deepslate" &&
+          fat._hist.includes("place") &&
+          (fat._hist.includes("goto") || fat._hist.includes("forward=true")) &&
+          fat._hist.indexOf("place") < (fat._hist.includes("goto") ? fat._hist.indexOf("goto") : fat._hist.indexOf("forward=true")) &&
+          thin._world.get(NKey(1, 47, 1)) === "lava" &&
+          !thin._hist.includes("goto"),
+        `fat=${fat._hist.join(",")} cell=${fat._world.get(NKey(1, 47, 1))} thin=${thin._hist.join(",")} thinCell=${thin._world.get(NKey(1, 47, 1))}`
+      );
+    }
   }
 
   // ── iter19 roof-highway contracts: the async belt scan's check/yield
