@@ -12320,6 +12320,105 @@ const mkCtx = (world, over = {}) => ({
           `pos=${JSON.stringify(q67l)} wall38=${b67l._world.get(NKey(40, 38, -11))} target38=${b67l._world.get(NKey(40, 38, -12))} logs=${logs67l.join(" ").slice(-180)}`
         );
       }
+      {
+        const w68 = {};
+        for (let x = 29; x <= 36; x++) {
+          for (let z = 5; z <= 8; z++) w68[NKey(x, 34, z)] = "netherrack";
+        }
+        const b68 = mkRoof(w68, {
+          pos: new Vec3(27.5, 39, 6.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b68);
+        const st68 = { _fortressAxis: "x", _fortressSign: 1, _safeTrail: [] };
+        const logs68 = [];
+        await netherHorizonStep(b68, null, st68, (m) => logs68.push(m)).catch(() => null);
+        b68.entity.position = new Vec3(27.5, 39, 6.5);
+        b68.entity.onGround = true;
+        b68.entity.velocity = { x: 0, y: 0, z: 0 };
+        b68.emit("physicsTick");
+        st68._relocate = {
+          x0: 31.5,
+          z0: 7.5,
+          until: Date.now() + 90000,
+          dir: null,
+          fails: 0,
+          rot: 0,
+          escapeFrom: [],
+          target: { x: 48, z: 8 },
+          _digCommit: { dx: 1, dz: 0, left: 4 },
+        };
+        b68.entity.onGround = false;
+        b68.entity.velocity = { x: 0.25, y: -1.0, z: 0.06 };
+        b68.entity.position = new Vec3(31.5, 35, 7.5);
+        b68.emit("physicsTick");
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+        const shockOk = st68._fallShock?.vx > 2 && st68._fallShock?.vz > 0 && st68._relocate?._digCommit == null;
+        b68.entity.onGround = true;
+        b68.entity.velocity = { x: 0, y: 0, z: 0 };
+        await netherHorizonStep(b68, null, st68, (m) => logs68.push(m)).catch(() => null);
+        const q68 = b68.entity.position;
+        check(
+          "iter68: fall-arrest records the shock vector, clears dig commitment and bans the forward bearing",
+          shockOk &&
+            logs68.join(" ").includes("shock=") &&
+            logs68.join(" ").includes("fall-ban") &&
+            Math.floor(q68.x) <= 31 &&
+            q68.y >= 35,
+          `pos=${JSON.stringify(q68)} shock=${JSON.stringify(st68._fallShock)} digCommit=${JSON.stringify(st68._relocate?._digCommit)} logs=${logs68.join(" ").slice(-220)}`
+        );
+      }
+      {
+        const mkLoopState = (trail) => ({
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _safeTrail: [],
+          _relocate: {
+            x0: 18.5,
+            z0: 8.5,
+            until: Date.now() + 90000,
+            dir: null,
+            fails: 0,
+            rot: 0,
+            escapeFrom: [],
+            target: { x: 60, z: 8 },
+            _xzTrail: trail.map((x) => ({ x, z: 8 })),
+          },
+        });
+        const wLoop = {};
+        for (let x = 16; x <= 34; x++) for (let z = 6; z <= 10; z++) wLoop[NKey(x, 38, z)] = "netherrack";
+        const linearTrail = [18, 19, 18, 20, 19, 21, 20, 22, 21, 23, 22, 24, 23, 25, 24];
+        const bLin = mkRoof(wLoop, {
+          pos: new Vec3(25.5, 39, 8.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        patchWalk(bLin);
+        const stLin = mkLoopState(linearTrail);
+        const logsLin = [];
+        await netherHorizonStep(bLin, null, stLin, (m) => logsLin.push(m)).catch(() => null);
+        const linearTargetKept = stLin._relocate?.target?.x === 60;
+        const cyclicTrail = [23, 24, 23, 25, 24, 23, 25, 24, 23, 25, 24, 23, 25, 24, 23];
+        const bCyc = mkRoof(wLoop, {
+          pos: new Vec3(24.5, 39, 8.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+        patchWalk(bCyc);
+        const stCyc = mkLoopState(cyclicTrail);
+        const logsCyc = [];
+        await netherHorizonStep(bCyc, null, stCyc, (m) => logsCyc.push(m)).catch(() => null);
+        check(
+          "iter68: floor-loop retarget requires low net displacement, not mere repeated footsteps",
+          linearTargetKept &&
+            !logsLin.join(" ").includes("floor-loop") &&
+            stCyc._relocate?.target == null &&
+            logsCyc.join(" ").includes("floor-loop"),
+          `linearTarget=${JSON.stringify(stLin._relocate?.target)} cyclicTarget=${JSON.stringify(stCyc._relocate?.target)} lin=${logsLin.join(" ").slice(-100)} cyc=${logsCyc.join(" ").slice(-100)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.

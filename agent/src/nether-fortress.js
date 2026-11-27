@@ -1309,11 +1309,24 @@ function xzCycleInfo(trail) {
     minZ = Math.min(minZ, q.z); maxZ = Math.max(maxZ, q.z);
     seen.add(`${q.x},${q.z}`);
   }
+  const first = trail[0];
+  const last = trail[trail.length - 1];
   return {
     bbox: Math.max(maxX - minX, maxZ - minZ),
     unique: seen.size,
     repeats: trail.length - seen.size,
+    net: Math.hypot(last.x - first.x, last.z - first.z),
   };
+}
+
+function fallShockBan(mem, p, dx, dz) {
+  const fs = mem?._fallShock;
+  if (!fs || !p || Date.now() > (fs.until || 0)) return false;
+  if (Math.hypot(p.x - fs.x, p.z - fs.z) > 18) return false;
+  const fl = Math.hypot(fs.vx, fs.vz);
+  const bl = Math.hypot(dx, dz);
+  if (!fl || !bl) return false;
+  return (dx * fs.vx + dz * fs.vz) / (fl * bl) > 0.35;
 }
 
 function cornerDeadKey(fx, fz, tx, tz) {
@@ -5365,7 +5378,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     log?.(`[nether] island-cycle ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — descent`);
     return travelDone(log, `fortress island-cycle descent y=${fy0}`);
   }
-  if (cyc && fy0 < 56 && xzTrail.length >= 14 && cyc.bbox <= 10 && cyc.repeats >= 8) {
+  if (cyc && fy0 < 56 && xzTrail.length >= 14 && cyc.bbox <= 10 && cyc.repeats >= 8 && cyc.net <= 4) {
     noteTrapZone(mem, fx0, fz0);
     rel.target = null;
     rel.order = null;
@@ -5375,6 +5388,11 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     mem._columnScanAt = null;
     log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — retarget`);
     return travelDone(log, `fortress floor-loop retarget y=${fy0}`);
+  }
+  if (bot.entity?.onGround === false) {
+    rel._digCommit = null;
+    halt(bot);
+    return travelDone(log, `fortress relocate airborne hold y=${fy0}`);
   }
   const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
   if (distMoved < 30 && Date.now() > rel.until) {
@@ -5639,7 +5657,12 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const cx = Math.floor(q0.x) + dx;
       const cz = Math.floor(q0.z) + dz;
       let bearingFailed = false;
-      const cornerDetail = diagonalCornerDetail(bot, q0, cx, Math.floor(q0.y), cz);
+      if (fallShockBan(mem, q0, dx, dz)) {
+        rel._digCommit = null;
+        log?.(`[nether] fall-ban ${Math.floor(q0.x)},${Math.floor(q0.z)} bearing ${dx},${dz}`);
+        bearingFailed = true;
+      }
+      const cornerDetail = bearingFailed ? { veto: false, corners: [] } : diagonalCornerDetail(bot, q0, cx, Math.floor(q0.y), cz);
       if (cornerDetail.veto) {
         rel._cornerDead = rel._cornerDead || {};
         rel._cornerDead[cornerDeadKey(Math.floor(q0.x), Math.floor(q0.z), cx, cz)] = Date.now();
@@ -6184,6 +6207,7 @@ function armFallArrest(bot, mcData, mem, log) {
   if (!bot || typeof bot.on !== "function" || mem._fallArrestOn) return;
   mem._fallArrestOn = true;
   let groundY = null;
+  let groundXZ = null;
   let busy = false;
   bot.on("physicsTick", () => {
     try {
@@ -6191,9 +6215,13 @@ function armFallArrest(bot, mcData, mem, log) {
       if (!e || !e.position) return;
       if (e.onGround) {
         groundY = e.position.y;
+        groundXZ = { x: e.position.x, z: e.position.z };
         return;
       }
-      if (groundY == null) groundY = e.position.y;
+      if (groundY == null) {
+        groundY = e.position.y;
+        groundXZ = { x: e.position.x, z: e.position.z };
+      }
       if (busy || mem._committedDescent) return;
       const vy = e.velocity?.y ?? 0;
       const dy = e.position.y - groundY;
@@ -6210,7 +6238,14 @@ function armFallArrest(bot, mcData, mem, log) {
           const bx = Math.floor(e.position.x);
           const by = Math.floor(e.position.y);
           const bz = Math.floor(e.position.z);
-          log?.(`[nether] fall-arrest dy=${dy.toFixed(1)} at ${bx},${by},${bz}`);
+          const shx = groundXZ ? e.position.x - groundXZ.x : (e.velocity?.x ?? 0);
+          const shz = groundXZ ? e.position.z - groundXZ.z : (e.velocity?.z ?? 0);
+          mem._fallShock = { x: e.position.x, z: e.position.z, vx: shx, vz: shz, until: Date.now() + 20000 };
+          if (mem._relocate) {
+            mem._relocate._digCommit = null;
+            mem._relocate._xzTrail = [];
+          }
+          log?.(`[nether] fall-arrest dy=${dy.toFixed(1)} at ${bx},${by},${bz} shock=${shx.toFixed(1)},${shz.toFixed(1)}`);
           let item = null;
           for (const it of invItems(bot)) {
             if (it && NETHER_BRIDGE_BLOCKS.includes(it.name)) {
