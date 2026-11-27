@@ -2447,11 +2447,15 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
   // clears it the same way before its own pole).
   mem._workY = null;
   mem._riseMiss = 0;
+  const upperCrust = p.y >= 88 && !mem._descentLock;
+  const descendOut = upperCrust
+    ? async () => false
+    : async () => await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
   // iter30 run-33: a spur the descend already wrote off never earns a
   // re-climb while the record is warm (~10min, 10m) — straight to the
   // descend, which bores out a FRESH column instead.
   if (deadClimbCol(mem, x, z)) {
-    return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+    return await descendOut();
   }
   let face = nearestWallFace(bot, x, y, z, 8);
   if (!face && y >= 60) {
@@ -2476,7 +2480,7 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
     }
     // iter30 run-33: the wall climb refused — the crust descend is the
     // escape's remaining move before this counts as an honest refusal.
-    return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+    return await descendOut();
   }
   // The approach may have walked the bot — the guarded-pole gate checks
   // the cell it actually stands on now.
@@ -2508,11 +2512,11 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
     if (!jumpEnclosedSafe(bot, x, y, z)) {
       if (!(await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false))) {
         if (openSideCount(bot, x, y, z) >= 3) {
-          return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+          return await descendOut();
         }
         const railed = firmStock(bot) >= 48 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
         if (!(railed && jumpEnclosedSafe(bot, x, y, z))) {
-          return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+          return await descendOut();
         }
       }
     }
@@ -2532,7 +2536,7 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
       const inRock = await cliffWallBurrow(bot, mcData, deadline, 8, state).catch(() => false);
       halt(bot);
       // iter30 run-33: a slip abort on bare crust still owns the descend.
-      return inRock || (await crustDescendEscape(bot, mcData, state, deadline).catch(() => false));
+      return inRock || (await descendOut());
     }
     if (rose > 0) {
       mem._sealedRise = SHAFT_TARGET;
@@ -2542,7 +2546,7 @@ async function cliffShaftEscape(bot, mcData, state, deadline) {
   }
   // iter30 run-33: every climb option refused — the crust descend is the
   // escape's last move before this returns as an honest refusal.
-  return await crustDescendEscape(bot, mcData, state, deadline).catch(() => false);
+  return await descendOut();
 }
 
 // iter30 run-33: a crust column the descend already abandoned is a dead
@@ -3347,7 +3351,10 @@ function magmaCubeThreat(bot) {
     }
   }
   if (!best) return null;
-  const reach = hp <= 18 || count >= 2 ? 6 : 4.2;
+  // High-crust poles leave no room to sidestep a hopping cube; treat the
+  // iter36 close envelope as the full 6m there even at full hp. Flat-floor
+  // behavior below the crust keeps the old 4.2m reach.
+  const reach = hp <= 18 || count >= 2 || self.y >= 65 ? 6 : 4.2;
   return bestD < reach ? best : null;
 }
 
@@ -3527,10 +3534,14 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
     const bx = Math.floor(self.x);
     const by = Math.floor(self.y);
     const bz = Math.floor(self.z);
-    outer: for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        for (const dy of [-1, 0]) {
-          if (Math.abs(dx) + Math.abs(dz) > 2) continue;
+    // Upper-crust lava is often a pocket two or three cells past the lip.
+    // A 2-cell probe still let the retreat tunnel carry the bot across the
+    // pocket mouth (run-96); scan the full four-cell maneuver envelope at
+    // floor/feet/head before choosing whether any sideways retreat is legal.
+    outer: for (let dx = -4; dx <= 4; dx++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        if (Math.abs(dx) + Math.abs(dz) > 4) continue;
+        for (const dy of [-1, 0, 1]) {
           if (hotKind(blockAt(bot, bx + dx, by + dy, bz + dz))) {
             lavaNear = true;
             break outer;
@@ -3619,7 +3630,11 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
   // bore leaves AWAY from the cube. No budget: the sealed cell still ends
   // the step and the next step's tunnel continues the leave.
   if (backDir) commitBeam(state, backDir[0] !== 0 ? "x" : "z", backDir[0] !== 0 ? backDir[0] : backDir[1]);
-  if (Date.now() < deadline - 6000) {
+  // lavaNear intentionally produced no retreat headings. Continuing into a
+  // generic tunnel anyway defeats the wall-off and was the fatal run-96
+  // path: cube behind, tunnel ahead, lava pocket beside the crust. In that
+  // case the correct end state is boring but alive — sneak, shield, seal.
+  if (!lavaNear && Date.now() < deadline - 6000) {
     const out = await fortressTunnel(bot, mcData, state, log, deadline).catch(() => null);
     if (out) return out;
   }
@@ -5764,7 +5779,15 @@ function roofSearchOnly(mem, y) {
   // the fortress itself, relocation/descent must never cash that altitude
   // back into the delta — finish the last 12-22 blocks and let the roof
   // highway steer (a pinned far site is exactly the vector it consumes).
-  return y >= 92 && !mem?._descentLock;
+  // iter77: a 1-4 block lip slip immediately after reaching that lane is
+  // still the same climb, not permission for island-cycle relocation to
+  // dig the column back to y=50.
+  if (mem?._descentLock) return false;
+  if (y >= 92) {
+    if (mem) mem._highCrustAt = Date.now();
+    return true;
+  }
+  return y >= 88 && !!mem?._highCrustAt && Date.now() - mem._highCrustAt < 120000;
 }
 
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
@@ -7040,7 +7063,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     for (const e of Object.values(bot.entities || {})) {
       if (entName(e) !== "magma_cube" || !e?.isValid) continue;
       if (Math.abs(e.position.y - self53.y) > 4) continue;
-      if (e.position.distanceTo(self53) < 4) {
+      if (e.position.distanceTo(self53) < 5.5) {
         cube53 = e;
         break;
       }

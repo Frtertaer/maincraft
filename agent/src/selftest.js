@@ -11160,6 +11160,70 @@ const mkCtx = (world, over = {}) => ({
       `msg=${r76?.message || ""} logs=${logs76.join(" | ")} rise=${JSON.stringify(st76._committedRise)} rel=${JSON.stringify(st76._relocate)}`
     );
   }
+
+  // iter77 run-96 upper-crust regression: a dead climb spur at y=94 must
+  // not use crustDescendEscape as the ledge exit. That descent was the
+  // bypass that dropped the live run below y=92 and then to y=50.
+  {
+    const w77 = {};
+    // diggable floor plus a sealed shaft below: exactly the case where the
+    // old crustDescendEscape could legally sink 4-6 levels.
+    w77[NKey(0, 93, 0)] = "basalt";
+    for (let yy = 88; yy <= 92; yy++) {
+      for (const [wx, wz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        w77[NKey(wx, yy, wz)] = "basalt";
+      }
+    }
+    const b77 = mkRoof(w77, {
+      pos: new Vec3(0.5, 94, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b77);
+    const st77 = { _deadClimbCols: { x: 0, z: 0, t: Date.now() } };
+    const out77 = await fortMod.cliffShaftEscape(b77, null, st77, Date.now() + 8000).catch((e) => ({ err: e?.message || e }));
+    const q77 = b77.entity.position;
+    check(
+      "iter77: upper-crust ledge exit never descends out of the y>=92 lane",
+      q77.y >= 93.5 &&
+        !(out77 && out77.err) &&
+        st77._committedDescent == null,
+      `out=${JSON.stringify(out77)} q=${JSON.stringify(q77)} cd=${JSON.stringify(st77._committedDescent)}`
+    );
+  }
+
+  // iter77 run-96 magma/lava regression: cube west of the bot, lava pocket
+  // three cells east. The old 2-cell lava probe missed it and wall-off's
+  // fallback tunnel retreated toward the pocket. At upper-crust height the
+  // cube guard must own the step and end sneaking/sealed, not tunneling.
+  {
+    const wCube = {};
+    for (let x = -2; x <= 4; x++) for (let z = -1; z <= 1; z++) wCube[NKey(x, 81, z)] = "basalt";
+    wCube[NKey(3, 81, 0)] = "lava";
+    wCube[NKey(3, 82, 0)] = "lava";
+    const bCube = mkRoof(wCube, {
+      pos: new Vec3(0.5, 82, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 64 }, { name: "shield", count: 1 }],
+      fallback: () => "air",
+    });
+    patchWalk(bCube);
+    bCube.entities = {
+      991: { name: "magma_cube", position: new Vec3(-1.5, 82, 0.5), isValid: true },
+    };
+    const stCube = { _fortressAxis: "x", _fortressSign: 1, _roofMode: true };
+    const logsCube = [];
+    const rCube = await fortMod.netherHorizonStep(bCube, null, stCube, (m) => logsCube.push(m), ).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const qCube = bCube.entity.position;
+    const textCube = `${rCube?.message || ""} ${logsCube.join(" ")}`;
+    check(
+      "iter77: magma cube near an upper-crust lava pocket walls/holds instead of tunneling toward it",
+      /cube-guard|walloff magma_cube/.test(textCube) &&
+        qCube.x < 1.5 &&
+        qCube.y >= 81.5 &&
+        bCube.entity.position.x < 1.5,
+      `msg=${textCube} q=${JSON.stringify(qCube)} hist=${bCube._hist.join(",").slice(0, 120)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

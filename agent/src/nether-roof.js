@@ -1109,17 +1109,29 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
           mem._roofSealMiss = (mem._roofSealMiss || 0) + 1;
           if (mem._roofSealMiss >= 2 && Date.now() < deadline - 6000) {
             mem._roofSealMiss = 0;
-            try {
-              const { cliffShaftEscape } = await import("./nether-fortress.js");
-              if (typeof cliffShaftEscape === "function") {
-                const out = await cliffShaftEscape(bot, mcData, mem, deadline).catch(() => false);
-                if (out) {
-                  roofHalt(bot);
-                  return finish(travelDone(log, `roof ledgexit y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
-                }
+            // Upper-crust ledge exits must not re-enter the crust-descend
+            // escape: in run-96 that “exit” dropped y=95 back to y=91 and
+            // armed the descent machinery it had just escaped. At high y a
+            // failed spur moves sideways through mass on the same level;
+            // the lower-crust cliffShaftEscape contract is unchanged.
+            if (pos.y >= 88 && !mem._descentLock) {
+              if (await roofLateralBore(bot, mcData, mem, deadline).catch(() => false)) {
+                roofHalt(bot);
+                return finish(travelDone(log, `roof high-bore y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
               }
-            } catch {
-              /* escape chain optional */
+            } else {
+              try {
+                const { cliffShaftEscape } = await import("./nether-fortress.js");
+                if (typeof cliffShaftEscape === "function") {
+                  const out = await cliffShaftEscape(bot, mcData, mem, deadline).catch(() => false);
+                  if (out) {
+                    roofHalt(bot);
+                    return finish(travelDone(log, `roof ledgexit y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+                  }
+                }
+              } catch {
+                /* escape chain optional */
+              }
             }
           }
         }
