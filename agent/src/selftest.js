@@ -11070,8 +11070,7 @@ const mkCtx = (world, over = {}) => ({
   // linear quality score chose the far column by ~219 points.
   {
     const wScan = {};
-    const nearYs = [45, 47, 49, 53, 57, 61, 65, 69, 73, 77];
-    for (const y of nearYs) wScan[NKey(18, y, 0)] = "netherrack";
+    for (let y = 45; y <= 89; y += 2) wScan[NKey(18, y, 0)] = "netherrack";
     for (let y = 45; y <= 111; y += 2) wScan[NKey(-48, y, 0)] = "netherrack";
     const bScan = mkRoof(wScan, {
       pos: new Vec3(0.5, 50, 0.5),
@@ -11086,11 +11085,79 @@ const mkCtx = (world, over = {}) => ({
       "iter75: runtimeColumnScan prefers the nearest adequate climb mass over a thicker distant one",
       scan.best?.x === 18 &&
         scan.best?.z === 0 &&
-        nearCol?.solid === 10 &&
-        nearCol?.run === 3 &&
-        nearCol?.floor === 5 &&
+        nearCol?.solid >= 20 &&
+        nearCol?.run >= 20 &&
+        nearCol?.floor >= 5 &&
+        nearCol?.maxRunEnd >= 80 &&
         farCol?.solid > nearCol?.solid,
       `best=${JSON.stringify(scan.best)} near=${JSON.stringify(nearCol)} far=${JSON.stringify(farCol)}`
+    );
+  }
+
+  // iter76 run-95 scan contract: a lower basalt shelf that ends in void
+  // below y=80 is exploration bait, not an adequate roof column. The only
+  // viable target is the high continuous mass; once that target fails it
+  // is precisely banned instead of becoming another target-arrive loop.
+  {
+    const w76 = {};
+    for (let y = 45; y <= 77; y += 2) w76[NKey(18, y, 0)] = "basalt"; // solid/run 17, but maxRunEnd 77
+    for (let y = 45; y <= 89; y += 2) w76[NKey(-48, y, 0)] = "netherrack";
+    const b76 = mkRoof(w76, {
+      pos: new Vec3(0.5, 50, 0.5),
+      items: [{ name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    const mem76 = {};
+    const scan76 = fortMod.runtimeColumnScan(b76, mem76, 56, 6);
+    const low76 = scan76.cols.find((c) => c.x === 18 && c.z === 0);
+    fortMod.noteScanClimbFail(mem76, -48, 0);
+    mem76._columnScan = null;
+    mem76._columnScanAt = null;
+    const scanBanned = fortMod.runtimeColumnScan(b76, mem76, 56, 6);
+    check(
+      "iter76: runtimeColumnScan rejects low dead-end shelves and bans failed climb targets",
+      scan76.best?.x === -48 &&
+        scan76.best?.z === 0 &&
+        scan76.best?.roofViable === true &&
+        low76 &&
+        low76.roofViable !== true &&
+        low76.maxRunEnd < 80 &&
+        scanBanned.best == null,
+      `best=${JSON.stringify(scan76.best)} low=${JSON.stringify(low76)} banned=${JSON.stringify(scanBanned.best)}`
+    );
+  }
+
+  // iter76 run-95 stall contract: target-arrive may clear rel._xzTrail,
+  // but the low-band scan trail survives the handoff. Repeated relocation
+  // inside the same y=48 pocket must fire floor-loop breakout-rise when
+  // firm stock is available instead of resetting the detector forever.
+  {
+    const floor76 = {};
+    for (let x = -23; x <= -15; x++) for (let z = -25; z <= -19; z++) floor76[NKey(x, 47, z)] = "netherrack";
+    const bStall = mkRoof(floor76, {
+      pos: new Vec3(-18.5, 48, -22.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bStall);
+    const trail76 = [];
+    for (let i = 0; i < 14; i++) trail76.push({ x: i % 2 ? -21 : -19, z: i % 4 < 2 ? -24 : -22 });
+    const st76 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trail76,
+      _relocate: { x0: -18.5, z0: -22.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logs76 = [];
+    const r76 = await fortMod.netherHorizonStep(bStall, null, st76, (m) => logs76.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    check(
+      "iter76: persistent low-band trail breaks the y=48 target-arrive stall",
+      /floor-loop breakout-rise/.test(`${r76?.message || ""} ${logs76.join(" ")}`) &&
+        st76._committedRise?.x === -19 &&
+        st76._committedRise?.z === -23 &&
+        st76._relocate == null,
+      `msg=${r76?.message || ""} logs=${logs76.join(" | ")} rise=${JSON.stringify(st76._committedRise)} rel=${JSON.stringify(st76._relocate)}`
     );
   }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a

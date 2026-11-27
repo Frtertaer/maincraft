@@ -69,6 +69,7 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       let solid = 0;
       let run = 0;
       let bestRun = 0;
+      let maxRunEnd = 0;
       let hot = 0;
       for (let y = 45; y <= 112; y += 2) {
         const b = blockAt(bot, cx, y, cz);
@@ -78,7 +79,10 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
         } else if (standableFloor(b)) {
           solid++;
           run++;
-          if (run > bestRun) bestRun = run;
+          if (run > bestRun) {
+            bestRun = run;
+            maxRunEnd = y;
+          }
         } else {
           run = 0;
         }
@@ -97,20 +101,26 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       // old 0.08/m distance penalty effectively chose lattice order, sending
       // the bot 50-90m past an adequate closer column. Cap quality and make
       // distance decisive once the column is climbable at all.
-      const adequate = solid >= 10 && bestRun >= 3 && floor >= 5;
+      // A climb target is not merely a thick lower shelf: it must carry real
+      // contiguous mass into the upper crust. Run-95's 12,-18 column scored
+      // solid/run=14 only because basalt continued to y=71, then opened into
+      // 36 blocks of void. Anything ending below y=80 is exploration bait,
+      // not a roof column.
+      const needFloor = p.y < 60;
+      const adequate = solid >= 10 && bestRun >= 6 && (!needFloor || floor >= 5) && maxRunEnd >= 80;
       const quality =
         Math.min(solid, 18) * 1.5 +
         Math.min(bestRun, 8) * 4 +
         Math.min(floor, 10) * 1.5 +
         (adequate ? 30 : 0);
       const score = quality - d * (adequate ? 1.35 : 0.55) - hot * 8 - floorHot * 10 - trapPenalty;
-      if ((solid >= 8 || bestRun >= 3) && hot === 0) {
-        cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score });
+      if ((solid >= 8 || bestRun >= 3) && hot === 0 && !scanClimbFailed(mem, cx, cz)) {
+        cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score, maxRunEnd, roofViable: adequate });
       }
     }
   }
   cols.sort((a, b) => b.score - a.score);
-  const best = cols.find((c) => c.d >= 10) || null;
+  const best = cols.find((c) => c.roofViable && c.d >= 10) || null;
   // Floor exploration: when no climb mass is loaded yet, prefer the cardinal
   // whose y=40..55 samples have the most walkable support/open cavity. This
   // moves the scan frontier into fresh chunks instead of re-pilling the void.
@@ -848,6 +858,29 @@ function inTrapZone(mem, x, z) {
     if (Math.hypot(x - zone.x, z - zone.z) < (zone.r || 16)) return true;
   }
   return false;
+}
+
+// Scanner/target-arrive contract failures are precise column evidence,
+// not another broad horizontal trap. Keep a small warm XZ set so a column
+// that accepted the bot and then refused to rise cannot be reselected as
+// target-arrive #N a minute later.
+function noteScanClimbFail(mem, x, z) {
+  if (!mem || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  const arr = Array.isArray(mem._scanClimbFails) ? mem._scanClimbFails : (mem._scanClimbFails = []);
+  const dup = arr.find((c) => Math.hypot(x - c.x, z - c.z) <= 8);
+  if (dup) {
+    dup.x = x;
+    dup.z = z;
+    dup.t = Date.now();
+    return;
+  }
+  arr.push({ x, z, t: Date.now() });
+  if (arr.length > 12) arr.shift();
+}
+
+function scanClimbFailed(mem, x, z) {
+  const arr = Array.isArray(mem?._scanClimbFails) ? mem._scanClimbFails : [];
+  return arr.some((c) => c && Date.now() - (c.t || 0) < 10 * 60 * 1000 && Math.hypot(x - c.x, z - c.z) <= 8);
 }
 
 function rotateBeam(bot, state) {
@@ -5754,7 +5787,14 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const xzTrail = Array.isArray(rel._xzTrail) ? rel._xzTrail : (rel._xzTrail = []);
   xzTrail.push({ x: fx0, z: fz0 });
   if (xzTrail.length > 16) xzTrail.shift();
+  // Target-arrive intentionally clears rel._xzTrail. Keep a second short
+  // low-band trail across those handoffs; otherwise ten arrivals inside the
+  // same 6m pocket perpetually reset the iter73 loop detector (run-95).
+  const scanTrail = Array.isArray(mem._scanLoopTrail) ? mem._scanLoopTrail : (mem._scanLoopTrail = []);
+  scanTrail.push({ x: fx0, z: fz0 });
+  if (scanTrail.length > 18) scanTrail.shift();
   const cyc = xzCycleInfo(xzTrail);
+  const scanCyc = xzCycleInfo(scanTrail.slice(-16));
   if (cyc && fy0 >= 56 && fy0 < 108 && xzTrail.length >= 10 && cyc.bbox <= 4 && cyc.repeats >= 4) {
     noteTrapZone(mem, fx0, fz0);
     mem._committedDescent = { x: fx0, z: fz0, until: Date.now() + 240000 };
@@ -5763,7 +5803,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     log?.(`[nether] island-cycle ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — descent`);
     return travelDone(log, `fortress island-cycle descent y=${fy0}`);
   }
-  if (cyc && fy0 < 56 && xzTrail.length >= 14 && cyc.bbox <= 10 && cyc.repeats >= 8 && cyc.net <= 4) {
+  const floorCyc = scanTrail.length >= 14 ? scanCyc : cyc;
+  if (floorCyc && fy0 < 56 && ((scanTrail.length >= 14) || xzTrail.length >= 14) && floorCyc.bbox <= 10 && floorCyc.repeats >= 8 && floorCyc.net <= 4) {
     noteTrapZone(mem, fx0, fz0);
     rel.target = null;
     rel.order = null;
@@ -5774,10 +5815,11 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (fy0 <= 55 && firmStock(bot) >= 32) {
       mem._relocate = null;
       mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
-      log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — breakout-rise`);
+      mem._scanLoopTrail = [];
+      log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${floorCyc.bbox} reps=${floorCyc.repeats} — breakout-rise`);
       return travelDone(log, `fortress floor-loop breakout-rise y=${fy0}`);
     }
-    log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — retarget`);
+    log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${floorCyc.bbox} reps=${floorCyc.repeats} — retarget`);
     return travelDone(log, `fortress floor-loop retarget y=${fy0}`);
   }
   if (bot.entity?.onGround === false) {
@@ -6051,6 +6093,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         // Clearing only the target left _relocate armed, so the dispatcher
         // never handed the column back to the rise legs and repeated the
         // zero-net relocation/complete churn seen as column_relocations=81.
+        const arrivedTarget = { x: rel.target.x, z: rel.target.z };
         mem._relocate = null;
         mem._beamDead = {};
         mem._beamDeadStreak = null;
@@ -6060,6 +6103,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         mem._hzStill = 0;
         mem._relocations = (mem._relocations || 0) + 1;
         mem._climbGrace = 30;
+        mem._scanClimbTrial = { x: arrivedTarget.x, z: arrivedTarget.z, y0: fy0, bestY: fy0, miss: 0, t: Date.now(), until: Date.now() + 90000 };
+        if (fy0 < 92) mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
         halt(bot);
         log?.(`[nether] relocateColumn target-arrive #${mem._relocations}`);
         return travelDone(log, `fortress relocate target-arrive #${mem._relocations}`);
@@ -6635,6 +6680,7 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   const y = Math.floor(p.y);
   if (y >= 112) {
     mem._committedRise = null; // the cap dig is the roof legs' own job
+    mem._scanClimbTrial = null;
     return null;
   }
   if (firmStock(bot) < 16) {
@@ -6668,6 +6714,8 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       if (mem._jacketHot >= 4) {
         mem._committedRise = null;
         mem._jacketHot = 0;
+        if (mem._scanClimbTrial) noteScanClimbFail(mem, mem._scanClimbTrial.x, mem._scanClimbTrial.z);
+        mem._scanClimbTrial = null;
         noteTrapZone(mem, bx, bz);
         return travelDone(log, `fortress jacket-retire y=${y}`);
       }
@@ -6675,10 +6723,39 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     }
     mem._jacketHot = 0;
   }
-  const rose = await poleUp(bot, mcData, state, deadline, 112, 6, { openOk: true, center: 0.22, committed: true }).catch(() => 0);
+  let rose = await poleUp(bot, mcData, state, deadline, 112, 6, { openOk: true, center: 0.22, committed: true }).catch(() => 0);
+  if (!rose && Date.now() < deadline - 3500) {
+    // Scanner-selected columns often start as a natural basalt slope. The
+    // center pole is preferred, but an honest stair fallback is still part
+    // of the same climb trial; relocation must not re-intercept the step.
+    rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
+  }
   const q = bot.entity?.position;
-  if (rose > 0) return travelDone(log, `fortress committed-rise +${rose} y=${Math.floor(q?.y ?? y)}`);
-  return null; // the pole's own guards refused — normal legs take this step
+  if (rose > 0) {
+    const ny = Math.floor(q?.y ?? y);
+    if (mem._scanClimbTrial) {
+      mem._scanClimbTrial.bestY = Math.max(mem._scanClimbTrial.bestY ?? y, ny);
+      mem._scanClimbTrial.miss = 0;
+    }
+    return travelDone(log, `fortress committed-rise +${rose} y=${ny}`);
+  }
+  const trial = mem._scanClimbTrial;
+  if (trial) {
+    trial.miss = (trial.miss || 0) + 1;
+    const noProgress = Date.now() - (trial.t || 0) > 35000 && y < (trial.bestY ?? trial.y0 ?? y) + 2;
+    if ((trial.miss || 0) >= 6 || noProgress || Date.now() > (trial.until || 0)) {
+      noteScanClimbFail(mem, trial.x, trial.z);
+      noteTrapZone(mem, trial.x, trial.z);
+      mem._scanClimbTrial = null;
+      mem._committedRise = null;
+      mem._scanLoopTrail = [];
+      return travelDone(log, `fortress scan-climb retire ${trial.x},${trial.z} y=${y}`);
+    }
+    // A refusal is evidence within the trial, not permission for relocation
+    // to steal the very next tick and manufacture another target-arrive.
+    return travelDone(log, `fortress committed-rise hold y=${y}`);
+  }
+  return null; // no scanner trial owns this column — normal legs take over
 }
 
 // iter54 run-76: the fortress lane never had the roof movers' drop
@@ -8529,6 +8606,8 @@ export {
   minePillarStock,
   runtimeColumnScan,
   localClimbColumn,
+  noteScanClimbFail,
+  scanClimbFailed,
   escapeHotCell,
   isCliffExposedCell,
   deepShaftColumn,
