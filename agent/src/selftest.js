@@ -11161,6 +11161,67 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter82 run-102: a rise-ban on a low pillar with open air overhead is
+  // not a holed roof. Breakout must still fire. A column with a 20-block
+  // void under the roof must not rise, and must not keep the loop trail
+  // that made the retarget return every tick.
+  {
+    const floor102 = {};
+    for (let x = -23; x <= -15; x++) for (let z = -25; z <= -19; z++) floor102[NKey(x, 47, z)] = "netherrack";
+    const bDome = mkRoof(floor102, {
+      pos: new Vec3(-18.5, 48, -22.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bDome);
+    const trailDome = [];
+    for (let i = 0; i < 14; i++) trailDome.push({ x: i % 2 ? -21 : -19, z: i % 4 < 2 ? -24 : -22 });
+    const stDome = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trailDome,
+      _relocate: { x0: -18.5, z0: -22.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _riseDomes: [{ x: -19, z: -23, r: 24, t: Date.now() }],
+      _safeTrail: [],
+    };
+    const logsDome = [];
+    const rDome = await fortMod.netherHorizonStep(bDome, null, stDome, (m) => logsDome.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const holed102 = {};
+    for (let x = -23; x <= -15; x++) for (let z = -25; z <= -19; z++) holed102[NKey(x, 47, z)] = "netherrack";
+    for (let yy = 60; yy <= 80; yy++) holed102[NKey(-19, yy, -23)] = "basalt";
+    for (let yy = 108; yy <= 116; yy++) holed102[NKey(-19, yy, -23)] = "basalt";
+    const bHoled = mkRoof(holed102, {
+      pos: new Vec3(-18.5, 48, -22.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bHoled);
+    const trailHoled = [];
+    for (let i = 0; i < 14; i++) trailHoled.push({ x: -19, z: -23 });
+    const stHoled = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trailHoled,
+      _relocate: { x0: -18.5, z0: -22.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logsHoled = [];
+    const rHoled = await fortMod.netherHorizonStep(bHoled, null, stHoled, (m) => logsHoled.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const textDome = `${rDome?.message || ""} ${logsDome.join(" ")}`;
+    const textHoled = `${rHoled?.message || ""} ${logsHoled.join(" ")}`;
+    check(
+      "iter82: a low rise-dome still breakout-rises, a holed stub walks instead of spinning",
+      /floor-loop breakout-rise/.test(textDome) &&
+        stDome._committedRise &&
+        stDome._relocate == null &&
+        !/breakout-rise/.test(textHoled) &&
+        stHoled._committedRise == null &&
+        stHoled._relocate &&
+        (stHoled._scanLoopTrail || []).length < 14,
+      `dome=${textDome.slice(0, 160)} rise=${JSON.stringify(stDome._committedRise)} holed=${textHoled.slice(0, 180)} rel=${JSON.stringify(stHoled._relocate && { target: stHoled._relocate.target, fails: stHoled._relocate.fails })} trail=${(stHoled._scanLoopTrail || []).length}`
+    );
+  }
+
   // iter77 run-96 upper-crust regression: a dead climb spur at y=94 must
   // not use crustDescendEscape as the ledge exit. That descent was the
   // bypass that dropped the live run below y=92 and then to y=50.

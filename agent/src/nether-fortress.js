@@ -6205,22 +6205,31 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const floorCyc = scanTrail.length >= 14 ? scanCyc : cyc;
   if (floorCyc && fy0 < 56 && ((scanTrail.length >= 14) || xzTrail.length >= 14) && floorCyc.bbox <= 10 && floorCyc.repeats >= 8 && floorCyc.net <= 4) {
     noteTrapZone(mem, fx0, fz0);
-    rel.target = null;
-    rel.order = null;
-    rel._scanLogged = false;
-    rel._xzTrail = [];
-    mem._columnScan = null;
-    mem._columnScanAt = null;
-    const domeHere = inRiseDome(mem, fx0, fz0) || localClimbColumn(bot, fx0, fy0, fz0).roofGap;
-    if (fy0 <= 55 && firmStock(bot) >= 32 && !domeHere) {
+    // A rise-ban is not itself a hole. Spawn run 102 stood on its own
+    // pillar at y=44 inside the 24m dome with open air overhead: treating
+    // the dome as a veto refused the breakout and then returned this
+    // retarget every tick, so the bot never took a step. Only a real
+    // 20-block void under the roof suppresses the rise.
+    const holed = localClimbColumn(bot, fx0, fy0, fz0).roofGap;
+    if (fy0 <= 55 && firmStock(bot) >= 32 && !holed) {
       mem._relocate = null;
       mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
       mem._scanLoopTrail = [];
       log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${floorCyc.bbox} reps=${floorCyc.repeats} — breakout-rise`);
       return travelDone(log, `fortress floor-loop breakout-rise y=${fy0}`);
     }
+    rel.target = null;
+    rel.order = null;
+    rel._scanLogged = false;
+    rel._xzTrail = [];
+    mem._scanLoopTrail = [];
+    mem._columnScan = null;
+    mem._columnScanAt = null;
+    rel.fails = Math.max(rel.fails || 0, 1);
+    rel.rot = Math.max(rel.rot || 0, 1);
     log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${floorCyc.bbox} reps=${floorCyc.repeats} — retarget`);
-    return travelDone(log, `fortress floor-loop retarget y=${fy0}`);
+    // Fall through into the bearing walk. A bare return re-fires the same
+    // loop on the next tick and never leaves the cell.
   }
   if (bot.entity?.onGround === false) {
     rel._digCommit = null;
