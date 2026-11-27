@@ -1227,6 +1227,10 @@ function steerAway(bot, state) {
   const pinned = state._fortressSite;
   const yPin = bot?.entity?.position?.y ?? 0;
   if (pinned && Number.isFinite(pinned.x) && Number.isFinite(pinned.z) && yPin >= 92) return;
+  // iter80 run-99: with no site, oscillation "roof retarget" still
+  // rotateBeam'd the highway and the bypass flipped x/z for four minutes
+  // on one cell. The roof heading owner switches axes; do not spin here.
+  if (state._roofMode && yPin >= 92) return;
   if ((state._beamBlock || 0) >= 4) rotateBeam(bot, state);
 }
 
@@ -4727,20 +4731,24 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         // the stock is thin; the refill/escape legs need it more than
         // one more deck cell does.
         if (!item || stock() < 6) break;
-        const placed = await executeAction(
-          bot,
-          { type: "place", item: item.name, x: nx, y: y - 1, z: nz, face },
-          mcData
-        ).catch(() => ({ ok: false }));
-        if (placed?.ok === false || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
-          // The axial predecessor can be a client-only ghost (the server
-          // never accepted it and never echoed a revert) — a `face` place
-          // against it is refused forever while the bot stands on it.
-          // Try every neighbor: the side sills are real.
-          const okRoof = opts?.roof && (await placeIntoCell(bot, item, nx, y - 1, nz));
+        if (opts?.roof) {
+          // iter80: executeAction's place walks to a reference farther than
+          // 4.2m and that goto clears sneak. On the roof the deck is an
+          // in-reach neighbor click only. A ghost or a refused cell halts
+          // the leg — the step below never enters unconfirmed air.
+          const okRoof = await placeIntoCell(bot, item, nx, y - 1, nz);
           if (!okRoof || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
-            // run 101157: a mob in the cell refuses every put — swing a
-            // hostile once, else count the dead cell toward mobblock.
+            if (await foeGate(nx, y - 1, nz)) break;
+            state._bridgeWhy = "placefail:unconfirmed";
+            break;
+          }
+        } else {
+          const placed = await executeAction(
+            bot,
+            { type: "place", item: item.name, x: nx, y: y - 1, z: nz, face },
+            mcData
+          ).catch(() => ({ ok: false }));
+          if (placed?.ok === false || !standableFloor(blockAt(bot, nx, y - 1, nz))) {
             if (await foeGate(nx, y - 1, nz)) break;
             state._bridgeWhy = placed?.ok === false ? `placefail:${item?.name}` : `nofloor:${blockAt(bot, nx, y - 1, nz)?.name}`;
             break;
@@ -4753,25 +4761,13 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         bt.push({ x: nx, y: y - 1, z: nz });
         if (bt.length > 512) bt.splice(0, bt.length - 512);
         if (opts?.roof) {
-          // run 064945/082056 RCA: the server can refuse a place and roll it
-          // back a beat AFTER the instant-verify passes — and under tick lag
-          // that revert lands hundreds of ms late, so the walk keeps going
-          // on ghost floor until the position-correction snaps the bot back
-          // over the hole. Give the rollback window real room (7 ticks),
-          // then re-check before the step.
+          // Rollback window (7 ticks) then a neighbor re-place. Still no goto.
           await sleep(360);
           if (!standableFloor(blockAt(bot, nx, y - 1, nz))) {
-            const item2 = pickBridgeItem(bot, openVoid);
-            if (item2) {
-              await executeAction(
-                bot,
-                { type: "place", item: item2.name, x: nx, y: y - 1, z: nz, face },
-                mcData
-              ).catch(() => ({ ok: false }));
-              await sleep(120);
-            }
+            const item2 = pickBridgeItem(bot, open);
+            if (item2) await placeIntoCell(bot, item2, nx, y - 1, nz);
             if (!standableFloor(blockAt(bot, nx, y - 1, nz))) {
-              if (await foeGate(nx, y - 1, nz)) break; // run 101157: mob on the cell
+              if (await foeGate(nx, y - 1, nz)) break;
               state._bridgeWhy = "deckroll";
               break;
             }
@@ -4779,36 +4775,50 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         }
       }
       if (opts?.roof) {
-        // run 083937/085402 RCA: the silent one-cell hole at (30,103,10)
-        // was a place the server accepted, then reverted AFTER the 360ms
-        // verify — the position-correction then snaps the bot back over
-        // the gap. Verify cadence can never beat a rollback that lands
-        // inside the same second the bot steps on the cell. Instead keep
-        // a one-cell placement LEAD: the cell stepped onto was laid a
-        // full iteration ago (~seconds — outside the rollback window)
-        // and re-verified by the trailing sweep below. Runs for natural
-        // floor too, so a shelf edge never hands the walk a fresh cell.
+        // One-cell lead, in reach only. A miss does not abort the confirmed
+        // cell under the next step and never pathfinds toward the void.
         const lx = nx + fx;
         const lz = nz + fz;
         if (stock() >= 8 && !standableFloor(blockAt(bot, lx, y - 1, lz))) {
           const lead = pickBridgeItem(bot, true);
           if (lead) {
-            const lp = await executeAction(
-              bot,
-              { type: "place", item: lead.name, x: lx, y: y - 1, z: lz, face },
-              mcData
-            ).catch(() => ({ ok: false }));
-            if (lp?.ok !== false) {
+            const okLead = await placeIntoCell(bot, lead, lx, y - 1, lz);
+            if (okLead && standableFloor(blockAt(bot, lx, y - 1, lz))) {
               const bt2 = Array.isArray(mem._bridgeBacktrack)
                 ? mem._bridgeBacktrack
                 : (mem._bridgeBacktrack = []);
               bt2.push({ x: lx, y: y - 1, z: lz });
               if (bt2.length > 512) bt2.splice(0, bt2.length - 512);
-            } else if (await foeGate(lx, y - 1, lz)) break; // run 101157: mob one cell ahead
+            }
           }
         }
+        const deck = blockAt(bot, nx, y - 1, nz);
+        if (!standableFloor(deck) || isAir(deck) || hotKind(deck)) {
+          try { bot.pathfinder?.setGoal?.(null); } catch { /* none */ }
+          for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+            try { bot.setControlState?.(k, false); } catch { /* gone */ }
+          }
+          try { bot.setControlState?.("sneak", true); } catch { /* gone */ }
+          state._bridgeWhy = state._bridgeWhy || "unconfirmed";
+          break;
+        }
       }
-      const stepped = await sneakStep(bot, nx, y, nz, deadline);
+      const stepped = opts?.roof
+        ? await sneakStepTo(bot, nx, y, nz, Math.min(3200, Math.max(700, deadline - Date.now() - 400))).catch(() => false)
+        : await sneakStep(bot, nx, y, nz, deadline);
+      if (opts?.roof && stepped) {
+        const sp = bot.entity?.position;
+        const offAx = !sp ? 99 : axis === "x" ? Math.abs(sp.z - (z + 0.5)) : Math.abs(sp.x - (x + 0.5));
+        if (!sp || sp.y < y - 0.6 || offAx > 1.6) {
+          try { bot.pathfinder?.setGoal?.(null); } catch { /* none */ }
+          for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+            try { bot.setControlState?.(k, false); } catch { /* gone */ }
+          }
+          try { bot.setControlState?.("sneak", true); } catch { /* gone */ }
+          state._bridgeWhy = "sneakstep";
+          break;
+        }
+      }
       if (!stepped) {
         // iter38 run-50: a hot-corridor veto is not a generic step failure —
         // pin the beam direction in _hotReject and mark the beam dead so the
@@ -4899,14 +4909,7 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
         for (const [cx, cz] of cells) {
           if (standableFloor(blockAt(bot, cx, y - 1, cz))) continue;
           const item = pickBridgeItem(bot, true);
-          if (item) {
-            const pp = await executeAction(
-              bot,
-              { type: "place", item: item.name, x: cx, y: y - 1, z: cz, face },
-              mcData
-            ).catch(() => ({ ok: false }));
-            if (pp?.ok === false) await placeIntoCell(bot, item, cx, y - 1, cz);
-          }
+          if (item) await placeIntoCell(bot, item, cx, y - 1, cz);
           if (!standableFloor(blockAt(bot, cx, y - 1, cz))) {
             state._bridgeWhy = "holeback";
             break;

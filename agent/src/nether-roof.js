@@ -273,6 +273,27 @@ function localAhead(bot, pos, axis, sign) {
   return null;
 }
 
+// iter80 run-99: bypass x/z flipped for four minutes on one cell (11,-34).
+// A heading that already failed to move that cell stays refused for two
+// minutes so the next arm takes the ceiling or an untried sector.
+function bypassFailKey(pos, axis, sign) {
+  const sg = sign === -1 ? "-" : "+";
+  return `${Math.floor(pos.x)},${Math.floor(pos.z)}:${axis}${sg}`;
+}
+
+function noteBypassFail(mem, pos, axis, sign) {
+  if (!mem || !pos) return;
+  const bag = mem._roofBypassFail || (mem._roofBypassFail = {});
+  bag[bypassFailKey(pos, axis, sign)] = Date.now();
+  const keys = Object.keys(bag);
+  if (keys.length > 48) delete bag[keys[0]];
+}
+
+function bypassFailed(mem, pos, axis, sign) {
+  const t = mem?._roofBypassFail?.[bypassFailKey(pos, axis, sign)];
+  return !!t && Date.now() - t < 120000;
+}
+
 function seenAhead(mem, pos, axis, sign, n = 8) {
   const trail = Array.isArray(mem._roofTrail) ? mem._roofTrail : [];
   let seen = 0;
@@ -313,7 +334,11 @@ function armRoofBypass(bot, mem, pos, site, log) {
   if (site && Number.isFinite(site.x) && Number.isFinite(site.z)) {
     const heads = closingHeads(pos, site).filter((h) => !(h.axis === blockedAxis && h.sign === blockedSign));
     const live = heads.find(
-      (h) => !beamDeadNear(mem, pos, h.axis, h.sign) && !lipBlocks(mem, pos, h.axis, h.sign) && !localAhead(bot, pos, h.axis, h.sign)
+      (h) =>
+        !beamDeadNear(mem, pos, h.axis, h.sign) &&
+        !lipBlocks(mem, pos, h.axis, h.sign) &&
+        !localAhead(bot, pos, h.axis, h.sign) &&
+        !bypassFailed(mem, pos, h.axis, h.sign)
     );
     if (live) {
       axis = live.axis;
@@ -325,8 +350,11 @@ function armRoofBypass(bot, mem, pos, site, log) {
     const perp = blockedAxis === "x" ? "z" : "x";
     const candidates = [1, -1]
       .map((sg) => ({ sg, seen: seenAhead(mem, pos, perp, sg), block: localAhead(bot, pos, perp, sg) }))
-      .filter((c) => !c.block);
-    if (!candidates.length) return false;
+      .filter((c) => !c.block && !bypassFailed(mem, pos, perp, c.sg));
+    if (!candidates.length) {
+      mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
+      return false;
+    }
     candidates.sort((a, b) => a.seen - b.seen);
     axis = perp;
     sign = candidates[0].sg;
@@ -365,18 +393,23 @@ function applyRoofHeading(bot, mem, pos, site, log) {
         mem._roofLeg = { axis: b.resumeAxis, sign: b.resumeSign, x0: pos.x, z0: pos.z };
       }
     } else if (blocked && !b.flipped) {
+      noteBypassFail(mem, pos, b.axis, b.sign);
       b.sign = b.sign === -1 ? 1 : -1;
       b.flipped = true;
       b.x0 = pos.x;
       b.z0 = pos.z;
-      if (localAhead(bot, pos, b.axis, b.sign)) {
+      if (localAhead(bot, pos, b.axis, b.sign) || bypassFailed(mem, pos, b.axis, b.sign)) {
+        noteBypassFail(mem, pos, b.axis, b.sign);
         mem._roofBypass = null;
+        mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
       } else {
         pinHeading(mem, b.axis, b.sign);
         return true;
       }
     } else if (blocked) {
+      noteBypassFail(mem, pos, b.axis, b.sign);
       mem._roofBypass = null;
+      mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
     } else {
       pinHeading(mem, b.axis, b.sign);
       return true;
@@ -471,6 +504,16 @@ async function roofMover(bot, mcData, state, log, deadline) {
   };
   try {
   if (legNeedsBridge(bot, state)) {
+    // iter80 run-99: the +x bore at (125,116,1) was a 28-block cavern whose
+    // ceiling was netherrack at y=117. Deck that mouth and the next gap
+    // walk leaves the tube. Enter the stone first when it is in reach.
+    const ceil = await roofCeilingEnter(bot, mcData, state, deadline).catch(() => 0);
+    if (dropped()) return pack(arrest("rise"));
+    if (ceil > 0) {
+      await ghostFloorBack(bot, mcData, state, deadline);
+      const np = bot.entity?.position;
+      return pack({ moved: np ? dist3(np, before) : ceil, via: "rise" });
+    }
     // iter22: a void mouth under a live rock stratum ducks under the cap —
     // the tunnel rises into the mass over the cavern and the bore chews
     // that layer, instead of churning a deck across open air.
@@ -682,6 +725,184 @@ async function ghostFloorBack(bot, mcData, state, deadline) {
     await sneakStep(bot, bx, y, bz, deadline).catch(() => false);
   }
   return true;
+}
+
+// iter80: open drop ahead (>=4, no lava) under a diggable netherrack ceiling
+// in y+1..y+5 (never above y=120, never bedrock, never lava). Rise 2–4
+// into that stone and let the bore own the highway. A cap that only
+// starts at y=121 is bedrock skin — roofBedrockSink owns it, not a rise.
+const CEIL_ROCK = /^(netherrack|basalt|blackstone)$/;
+
+function openDropDepth(bot, x, y, z) {
+  let open = 0;
+  for (let dy = 1; dy <= 28; dy++) {
+    const b = blockAt(bot, x, y - dy, z);
+    if (!b) return 0;
+    if (hotKind(b)) return -1;
+    if (!isAir(b) && b.boundingBox === "block") return open;
+    open += 1;
+  }
+  return open;
+}
+
+function ceilingBand(bot, x, y, z) {
+  let base = 0;
+  let top = 0;
+  for (let dy = 1; dy <= 5; dy++) {
+    const yy = y + dy;
+    if (yy > 120) break;
+    const b = blockAt(bot, x, yy, z);
+    if (!b || hotKind(b)) return null;
+    if (isBedrock(b)) break;
+    if (isAir(b)) {
+      if (base) break;
+      continue;
+    }
+    if (!(diggable(b) && CEIL_ROCK.test(b.name || ""))) break;
+    if (!base) base = yy;
+    top = yy;
+  }
+  return base ? { base, top } : null;
+}
+
+async function roofCeilingEnter(bot, mcData, state, deadline) {
+  const p = bot.entity?.position;
+  if (!p) return 0;
+  const y = Math.floor(p.y);
+  if (y < 112 || y > 116) return 0;
+  const x = Math.floor(p.x);
+  const z = Math.floor(p.z);
+  const ax = state._fortressAxis === "z" ? "z" : "x";
+  const sg = state._fortressSign === -1 ? -1 : 1;
+  const nx = ax === "x" ? x + sg : x;
+  const nz = ax === "z" ? z + sg : z;
+  if (openDropDepth(bot, nx, y, nz) < 4) return 0;
+  const ceil = ceilingBand(bot, nx, y, nz) || ceilingBand(bot, x, y, z);
+  if (!ceil) return 0;
+  let target = Math.min(ceil.top, y + 4, 120);
+  if (target < ceil.base) target = ceil.base;
+  // Headroom may be the bedrock cap. Land one lower so the pillar never
+  // digs it; a solid netherrack cell at the landing stays.
+  while (target > y && isBedrock(blockAt(bot, x, target + 1, z)) && target > ceil.base) target -= 1;
+  if (target <= y || target > 120) return 0;
+  for (let yy = y + 1; yy <= target; yy++) {
+    const b = blockAt(bot, x, yy, z);
+    if (!b || hotKind(b) || isBedrock(b)) return 0;
+    if (!isAir(b) && !(diggable(b) && CEIL_ROCK.test(b.name || ""))) return 0;
+  }
+  if (hotKind(blockAt(bot, x, target + 1, z))) return 0;
+  const mem = memOf(state);
+  mem._workY = null;
+  mem._riseMiss = 0;
+  // poleUp's dig vacuum and tread place both pathfind. Over the run-99
+  // cavern that goto left the lip (the mock lands on the floor cell; the
+  // live bot walks the same goal). This rise digs and pillars in column.
+  const rose = await ceilingPillar(bot, deadline, target).catch(() => 0);
+  return rose > 0 ? rose : 0;
+}
+
+// In-column pillar into a confirmed netherrack ceiling. Digs only the two
+// head cells, jumps under sneak, and clicks the tread onto the block just
+// left. No GoalNear, no executeAction place: both walk a reference that
+// sits over the void once the body has risen.
+async function digCeilingCell(bot, x, y, z, deadline) {
+  const block = blockAt(bot, x, y, z);
+  if (!block) return false;
+  if (isAir(block)) return true;
+  if (hotKind(block) || isBedrock(block)) return false;
+  if (!(diggable(block) && CEIL_ROCK.test(block.name || ""))) return false;
+  if (y > 120) return false;
+  if (hotKind(blockAt(bot, x, y + 1, z))) return false;
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
+  }
+  if (Date.now() > deadline - 1200) return false;
+  const pick = invItems(bot).find((i) => /_pickaxe$/.test(i?.name || ""));
+  if (pick && typeof bot.equip === "function") {
+    try { await bot.equip(pick, "hand"); } catch { /* a fist still cracks netherrack */ }
+  }
+  try {
+    await bot.dig(block);
+  } catch {
+    return false;
+  }
+  const after = blockAt(bot, x, y, z);
+  return !after || isAir(after);
+}
+
+async function ceilingPillar(bot, deadline, target) {
+  let rose = 0;
+  const y0 = Math.floor(bot.entity?.position?.y ?? NaN);
+  while (Date.now() < deadline - 1500 && rose < 4) {
+    const p = bot.entity?.position;
+    if (!p) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (y >= target || y > 120) break;
+    const floor = blockAt(bot, x, y - 1, z);
+    if (!standableFloor(floor) || hotKind(floor)) break;
+    roofHalt(bot);
+    let opened = true;
+    for (const dy of [1, 2]) {
+      if (!(await digCeilingCell(bot, x, y + dy, z, deadline))) {
+        opened = false;
+        break;
+      }
+    }
+    if (!opened) break;
+    if (!standableFloor(blockAt(bot, x, y - 1, z))) {
+      roofHalt(bot);
+      break;
+    }
+    const item = coverItem(bot);
+    if (!item) break;
+    try { bot.setControlState("sneak", true); } catch { /* controls gone */ }
+    try { bot.setControlState("jump", true); } catch { /* grounded */ }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 900 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+      if (!standableFloor(blockAt(bot, x, y - 1, z))) break;
+      await sleep(40);
+    }
+    try { bot.setControlState("jump", false); } catch { /* grounded */ }
+    const py = bot.entity?.position?.y ?? y;
+    if (py - y < 1.1) {
+      roofHalt(bot);
+      break;
+    }
+    const placed = await placeIntoCell(bot, item, x, y, z);
+    const tread = blockAt(bot, x, y, z);
+    const np = bot.entity?.position;
+    if (
+      !placed ||
+      !standableFloor(tread) ||
+      isAir(tread) ||
+      hotKind(tread) ||
+      !np ||
+      np.y < y + 0.6 ||
+      Math.floor(np.x) !== x ||
+      Math.floor(np.z) !== z
+    ) {
+      roofHalt(bot);
+      break;
+    }
+    rose += 1;
+  }
+  roofHalt(bot);
+  const yOut = Math.floor(bot.entity?.position?.y ?? NaN);
+  if (!(yOut >= y0 + 1)) return 0;
+  return rose;
+}
+
+// Least-seen cardinal that has not already failed on this cell and is not
+// a lava/void/bedrock face. Null when every sector is spent — the caller
+// holds the cell instead of flipping x/z again.
+function pickRoofSector(bot, mem, pos) {
+  const dirs = [["x", 1], ["x", -1], ["z", 1], ["z", -1]];
+  const live = dirs.filter(([ax, sg]) => !bypassFailed(mem, pos, ax, sg) && !localAhead(bot, pos, ax, sg));
+  if (!live.length) return null;
+  live.sort((a, b) => seenAhead(mem, pos, a[0], a[1]) - seenAhead(mem, pos, b[0], b[1]));
+  return live[0];
 }
 
 // iter22: the cavern bypass — a void leg whose overhead is still mass
@@ -1192,10 +1413,15 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._churnAt = null;
       mem._placeFail = 0;
       mem._cavFlank = null;
+      roofHalt(bot);
       return null;
     }
   }
   const finish = (r) => {
+    // iter80: a goal or a held forward key left alive across the progression
+    // gap walked the z-tube backwards off the lip (125,116,6 → 125,114,-1)
+    // before the next bridge line was even logged. Kill both on the way out.
+    roofHalt(bot);
     const np = bot.entity?.position;
     if (!np || dist3(np, from) < 1) mem._roofMiss = (mem._roofMiss || 0) + 1;
     else {
@@ -1442,11 +1668,25 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       !mem._roofBypass &&
       (mem._roofForceBypass || (roofCourse && (localAhead(bot, pos, axNow, sgNow) || lipBlocks(mem, pos, axNow, sgNow))))
     ) {
+      // A >=4 void with netherrack overhead is a ceiling bore, not a bypass
+      // that walks the lip (run 99: x-void at 126,116,1, cap at y=117).
+      if (pos.y >= 112 && pos.y <= 116 && localAhead(bot, pos, axNow, sgNow) === "void") {
+        const rose = await roofCeilingEnter(bot, mcData, mem, deadline).catch(() => 0);
+        if (rose > 0) {
+          mem._roofForceBypass = false;
+          return finish(travelDone(log, `roof ceiling y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+        }
+      }
       const armed = armRoofBypass(bot, mem, pos, site, log);
       if (armed) roofCourse = true;
-      else if (pos.y >= 112 && pos.y < 116) {
-        const rose = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
+      else if (pos.y >= 112 && pos.y <= 116) {
+        const rose = await roofCeilingEnter(bot, mcData, mem, deadline).catch(() => 0);
         if (rose > 0) {
+          mem._roofForceBypass = false;
+          return finish(travelDone(log, `roof ceiling y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+        }
+        const rose2 = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
+        if (rose2 > 0) {
           mem._roofForceBypass = false;
           return finish(travelDone(log, `roof bypass-rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
         }
@@ -1510,8 +1750,30 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   if (pos.y >= 92 && !mem._roofBypass && !site) {
     const axNow = mem._fortressAxis === "z" ? "z" : "x";
     const sgNow = mem._fortressSign === -1 ? -1 : 1;
-    if (localAhead(bot, pos, axNow, sgNow) || lipBlocks(mem, pos, axNow, sgNow)) {
-      armRoofBypass(bot, mem, pos, null, log);
+    const hold = mem._roofBypassHold;
+    const held = !!(hold && hold.n > 0 && hold.x === Math.floor(pos.x) && hold.z === Math.floor(pos.z));
+    if (held) hold.n -= 1;
+    const aheadHz = localAhead(bot, pos, axNow, sgNow);
+    const blockedHere = aheadHz || lipBlocks(mem, pos, axNow, sgNow);
+    if (!held && aheadHz === "void" && pos.y >= 112 && pos.y <= 116) {
+      const rose = await roofCeilingEnter(bot, mcData, mem, deadline).catch(() => 0);
+      if (rose > 0) return finish(travelDone(log, `roof ceiling y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+    }
+    if (held || blockedHere) {
+      const armed = held ? false : armRoofBypass(bot, mem, pos, null, log);
+      if (!armed && pos.y >= 112 && pos.y <= 116) {
+        const rose = await roofCeilingEnter(bot, mcData, mem, deadline).catch(() => 0);
+        if (rose > 0) return finish(travelDone(log, `roof ceiling y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+      }
+      if (!armed) {
+        const sector = pickRoofSector(bot, mem, pos);
+        if (sector && (sector[0] !== axNow || sector[1] !== sgNow)) {
+          mem._roofLeg = { axis: sector[0], sign: sector[1], x0: pos.x, z0: pos.z };
+          pinHeading(mem, sector[0], sector[1]);
+          mem._roofBypassHold = null;
+          log?.(`[nether] roof sector ${sector[0]}${sector[1] > 0 ? "+" : "-"}`);
+        }
+      }
     }
   }
   // Opportunistic vein gold on a short leash (the leg keeps its budget),
@@ -1555,10 +1817,15 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       // cavern flank that dead-marks the closing axis and walks back
       // through the bore (run 98: flank x+ then 110→87).
       if ((pn?.y ?? yN) >= 92) {
+        const axF = mem._fortressAxis === "z" ? "z" : "x";
+        const sgF = mem._fortressSign === -1 ? -1 : 1;
+        noteBypassFail(mem, pn || pos, axF, sgF);
         const armed = armRoofBypass(bot, mem, pn || pos, site, log);
-        if (!armed && (pn?.y ?? yN) >= 112 && (pn?.y ?? yN) < 116) {
-          const rose = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
-          if (rose > 0) return finish(travelDone(log, `roof bypass-rise y=${(bot.entity?.position?.y ?? yN) | 0}`));
+        if (!armed && (pn?.y ?? yN) >= 112 && (pn?.y ?? yN) <= 116) {
+          const rose = await roofCeilingEnter(bot, mcData, mem, deadline).catch(() => 0);
+          if (rose > 0) return finish(travelDone(log, `roof ceiling y=${(bot.entity?.position?.y ?? yN) | 0}`));
+          const rose2 = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
+          if (rose2 > 0) return finish(travelDone(log, `roof bypass-rise y=${(bot.entity?.position?.y ?? yN) | 0}`));
         }
         return finish(travelDone(log, `roof bypass ${mem._fortressAxis === "z" ? "z" : "x"} y=${(bot.entity?.position?.y ?? yN) | 0}`));
       }

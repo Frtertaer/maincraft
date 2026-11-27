@@ -11379,6 +11379,94 @@ const mkCtx = (world, over = {}) => ({
       `r=${r79b?.message} q=${q79b.x.toFixed(1)},${q79b.y.toFixed(1)},${q79b.z.toFixed(1)} d=${d0b.toFixed(1)}->${d1b.toFixed(1)} ax=${st79b._fortressAxis}${st79b._fortressSign} ${text79b.slice(0, 240)}`
     );
   }
+
+  // iter80 run-99: roof bridge x at (125,116,1) stepped off into the cavern
+  // at z<=0 (cave_air through y=120). A ghost place must not be walked,
+  // and a netherrack cap at y=117..120 is a rise, not a deck over the void.
+  {
+    const ghostW = {};
+    ghostW[NKey(125, 115, 1)] = "netherrack";
+    ghostW[NKey(125, 123, 1)] = "bedrock";
+    const bGhost = mkRoof(ghostW, {
+      pos: new Vec3(125.5, 116, 1.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bGhost);
+    bGhost.placeBlock = async () => { bGhost._hist.push("ghost-place"); };
+    const stGhost = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+    const logsGhost = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await roofHighwayStep(bGhost, null, stGhost, (m) => logsGhost.push(m), Date.now() + 20000).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logsGhost.push(r?.message || "");
+    }
+    const qG = bGhost.entity.position;
+    const ceilW = {};
+    ceilW[NKey(125, 115, 1)] = "netherrack";
+    for (let y = 117; y <= 120; y++) {
+      ceilW[NKey(125, y, 1)] = "netherrack";
+      ceilW[NKey(126, y, 1)] = "netherrack";
+    }
+    ceilW[NKey(125, 121, 1)] = "bedrock";
+    ceilW[NKey(126, 121, 1)] = "bedrock";
+    const bCeil = mkRoof(ceilW, {
+      pos: new Vec3(125.5, 116, 1.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bCeil);
+    const stCeil = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+    const logsCeil = [];
+    const rCeil = await roofHighwayStep(bCeil, null, stCeil, (m) => logsCeil.push(m), Date.now() + 20000).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const qC = bCeil.entity.position;
+    check(
+      "iter80: ghost roof bridge stays on y=116; netherrack cap is a ceiling rise",
+      qG.y >= 116 && Math.floor(qG.x) === 125 && Math.floor(qG.z) === 1 &&
+        qC.y >= 117 && qC.y >= 116 && Math.floor(qC.z) === 1 &&
+        /roof ceiling/.test(`${rCeil?.message || ""} ${logsCeil.join(" ")}`),
+      `ghost=${qG.x.toFixed(1)},${qG.y.toFixed(1)},${qG.z.toFixed(1)} ${logsGhost.join(" | ").slice(0, 180)} ceil=${qC.x.toFixed(1)},${qC.y.toFixed(1)},${qC.z.toFixed(1)} ${rCeil?.message} ${logsCeil.join(" ").slice(0, 180)}`
+    );
+  }
+
+  // iter80: blocked roof bore at (11,-34) must not flip bypass x/z on that
+  // cell. A solid ceiling at y=117..120 is the exit.
+  {
+    const w80 = {};
+    w80[NKey(11, 114, -34)] = "netherrack";
+    for (let y = 117; y <= 120; y++) {
+      w80[NKey(11, y, -34)] = "netherrack";
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) w80[NKey(11 + dx, y, -34 + dz)] = "netherrack";
+    }
+    w80[NKey(11, 121, -34)] = "bedrock";
+    const b80 = mkRoof(w80, {
+      pos: new Vec3(11.5, 115, -33.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b80);
+    const st80 = {
+      _roofMode: true,
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _oscRing: Array.from({ length: 12 }, () => ({ x: 11.5, y: 115, z: -33.5 })),
+      _climbGrace: 0,
+    };
+    const logs80 = [];
+    let r80 = null;
+    for (let i = 0; i < 3; i++) {
+      r80 = await netherHorizonStep(b80, null, st80, (m) => logs80.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs80.push(r80?.message || "");
+      if ((b80.entity.position.y | 0) >= 117) break;
+    }
+    const q80 = b80.entity.position;
+    const text80 = logs80.join(" ");
+    const flips = (text80.match(/roof bypass/g) || []).length;
+    check(
+      "iter80: blocked roof bore at 11,-34 leaves into the ceiling without a bypass loop",
+      q80.y >= 117 && Math.floor(q80.x) === 11 && Math.floor(q80.z) === -34 && flips < 3,
+      `q=${q80.x.toFixed(1)},${q80.y.toFixed(1)},${q80.z.toFixed(1)} flips=${flips} ${text80.slice(0, 240)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.
