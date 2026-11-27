@@ -1217,6 +1217,9 @@ async function digSolid(bot, mcData, x, y, z, deadline) {
   if (!block) return false;
   if (isAir(block)) return true;
   if (!diggable(block)) return false;
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
+  }
   if (Date.now() > deadline - 1200) return false;
   // iter24 sword-dig guard: no pick seats means the dig rides whatever is
   // held — the kit's blade — and the action's harvest gate refuses firm
@@ -1589,6 +1592,7 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     if (!standableFloor(floor)) continue;
     if (hotKind(feet) || hotKind(head)) continue;
     const solids = [feet, head].filter((b) => b && !isAir(b));
+    if (solids.length && lavaNearTunnel(bot, x + dx, destY, z + dz)) continue;
     if (solids.some((b) => !diggable(b))) continue;
     const names = [feet?.name, head?.name, floor?.name];
     const prefer = names.some((n) => PREFERRED.test(n || ""));
@@ -5424,6 +5428,12 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     rel._xzTrail = [];
     mem._columnScan = null;
     mem._columnScanAt = null;
+    if (fy0 <= 38 && firmStock(bot) >= 32) {
+      mem._relocate = null;
+      mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
+      log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — breakout-rise`);
+      return travelDone(log, `fortress floor-loop breakout-rise y=${fy0}`);
+    }
     log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — retarget`);
     return travelDone(log, `fortress floor-loop retarget y=${fy0}`);
   }
@@ -5763,6 +5773,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
           enteredDig = true;
         }
+        const terminalEdge = isCliffExposedCell(bot, cx, ty, cz, { dx, dz });
         const cliffEdge = movementCliffEdge(bot, cx, ty, cz, { dx, dz });
         const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
         const q1 = bot.entity?.position;
@@ -5778,7 +5789,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           // no-immediate-reversal rule when the commitment expires. A cliff-
           // exposed shelf lip is the deliberate exception: the pass ends on
           // that proven cell so the next planner step can bridge or turn.
-          if (cliffEdge) {
+          if (terminalEdge) {
             rel._digCommit = null;
             stopAtCliffEdge = true;
           } else {

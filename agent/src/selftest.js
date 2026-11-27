@@ -12479,6 +12479,43 @@ const mkCtx = (world, over = {}) => ({
           `safe=${JSON.stringify(qs)}`
         );
       }
+      // iter70: penultimate deep-shaft cells buy caution, not commitment
+      // loss; only the terminal lip ends the pass. A low floor pocket with
+      // stock arms the committed rise instead of re-entering the loop.
+      {
+        const src70 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+        check(
+          "iter70: penultimate shaft cell keeps dig commitment, terminal lip clears it safely",
+          src70.includes("const terminalEdge = isCliffExposedCell") &&
+            src70.includes("const cliffEdge = movementCliffEdge") &&
+            src70.includes("if (terminalEdge)"),
+          "terminal/penultimate split missing"
+        );
+      }
+      {
+        const w70b = {};
+        for (let x = 33; x <= 39; x++) for (let z = -6; z <= 0; z++) w70b[NKey(x, 34, z)] = "netherrack";
+        const b70b = mkRoof(w70b, {
+          pos: new Vec3(36.5, 35, -3.5),
+          items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }, { name: "cobbled_deepslate", count: 64 }],
+          fallback: () => "air",
+        });
+        patchWalk(b70b);
+        const cyclic = [33, 34, 35, 34, 36, 35, 34, 36, 35, 34, 36, 35, 34, 36, 35];
+        const st70b = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 33.5, z0: -3.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 60, z: -3 }, _xzTrail: cyclic.map((x) => ({ x, z: -3 })) },
+          _safeTrail: [],
+        };
+        const logs70 = [];
+        await netherHorizonStep(b70b, null, st70b, (m) => logs70.push(m)).catch(() => null);
+        check(
+          "iter70: low floor-loop with firm stock arms committed breakout-rise",
+          !!st70b._committedRise && st70b._relocate == null && logs70.join(" ").includes("breakout-rise"),
+          `rise=${JSON.stringify(st70b._committedRise)} rel=${JSON.stringify(st70b._relocate)} logs=${logs70.join(" ").slice(-120)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
