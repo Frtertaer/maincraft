@@ -11224,6 +11224,60 @@ const mkCtx = (world, over = {}) => ({
       `msg=${textCube} q=${JSON.stringify(qCube)} hist=${bCube._hist.join(",").slice(0, 120)}`
     );
   }
+
+  // iter78 run-97 geometry: (24,97,-5) was a self-built cobbled pole top,
+  // open air y97..109, and diggable basalt roof mass from y=110. Forty
+  // firm blocks were already in the bag. The upper-crust pillar must use
+  // them instead of looping needStock:40/cands:0.
+  {
+    const w78 = {};
+    for (let yy = 94; yy <= 96; yy++) w78[NKey(0, yy, 0)] = "cobbled_deepslate";
+    for (let xx = -1; xx <= 1; xx++) for (let zz = -1; zz <= 1; zz++) for (let yy = 110; yy <= 118; yy++) w78[NKey(xx, yy, zz)] = "basalt";
+    const b78 = mkRoof(w78, {
+      pos: new Vec3(0.5, 97, 0.5),
+      items: [
+        { name: "diamond_pickaxe", count: 1 },
+        { name: "cobbled_deepslate", count: 26 },
+        { name: "basalt", count: 14 },
+      ],
+      fallback: () => "air",
+    });
+    patchWalk(b78);
+    const st78 = { _roofMode: true };
+    const logs78 = [];
+    const r78 = await fortMod.roofCrustPillar(b78, null, st78, (m) => logs78.push(m), Date.now() + 30000).catch((e) => ({ err: e?.message || e }));
+    const q78 = b78.entity.position;
+    check(
+      "iter78: bare upper crust with 40 firm blocks pillars into the y=110 roof mass",
+      q78.y >= 101 && /crust-pillar/.test(`${r78?.message || ""} ${logs78.join(" ")}`),
+      `r=${JSON.stringify(r78)} q=${JSON.stringify(q78)} logs=${logs78.join("|")} hist=${b78._hist.join(",").slice(0, 160)}`
+    );
+  }
+
+  // iter78 veto: the same air gap is never climbed when lava appears inside
+  // the 3x3 shaft envelope. This is a refusal, not a slower climb.
+  {
+    const wHot = {};
+    for (let yy = 94; yy <= 96; yy++) wHot[NKey(0, yy, 0)] = "cobbled_deepslate";
+    for (let xx = -1; xx <= 1; xx++) for (let zz = -1; zz <= 1; zz++) for (let yy = 110; yy <= 118; yy++) wHot[NKey(xx, yy, zz)] = "basalt";
+    wHot[NKey(1, 105, 0)] = "lava";
+    const bHot = mkRoof(wHot, {
+      pos: new Vec3(0.5, 97, 0.5),
+      items: [
+        { name: "diamond_pickaxe", count: 1 },
+        { name: "cobbled_deepslate", count: 26 },
+        { name: "basalt", count: 14 },
+      ],
+      fallback: () => "air",
+    });
+    patchWalk(bHot);
+    const rHot = await fortMod.roofCrustPillar(bHot, null, { _roofMode: true }, () => {}, Date.now() + 12000).catch((e) => ({ err: e?.message || e }));
+    check(
+      "iter78: lava inside the upper-crust pillar shaft vetoes the breakthrough",
+      !rHot && bHot.entity.position.y === 97,
+      `r=${JSON.stringify(rHot)} q=${JSON.stringify(bHot.entity.position)} hist=${bHot._hist.join(",").slice(0, 120)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

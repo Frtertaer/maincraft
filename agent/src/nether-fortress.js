@@ -3642,6 +3642,61 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
   return travelDone(log, `nether walloff magma_cube @${cubeD.toFixed(1)} back${backed} w${walled}`);
 }
 
+// iter78: controlled vertical breakthrough from bare upper crust. This is
+// deliberately NOT the general open-pole escape: it is admitted only on the
+// protected high lane when a full 3x3 air shaft to diggable roof mass is
+// already visible, lava-free, affordable, and no cube/close ghast owns the
+// column. poleUp still owns center-lock, floor verification, dig lava-guard,
+// ghost-floor rollback and fall arrest; bareCrust only skips the enclosure
+// requirement that made a 13-block air gap to the roof impossible to cross.
+async function roofCrustPillar(bot, mcData, state, log, deadline) {
+  const p0 = bot.entity?.position;
+  if (!p0) return null;
+  const mem = memOf(state);
+  const x = Math.floor(p0.x);
+  const y = Math.floor(p0.y);
+  const z = Math.floor(p0.z);
+  if (y < 88 || mem._descentLock) return null;
+  if (magmaCubeThreat(bot)) return null;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e.isValid === false || entName(e) !== "ghast") continue;
+    if (e.position.distanceTo(p0) < 32) return null;
+  }
+  const maxY = Math.min(116, y + 24);
+  let ceilingY = 0;
+  for (let yy = y + 1; yy <= maxY; yy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (hotKind(blockAt(bot, x + dx, yy, z + dz))) return null;
+      }
+    }
+    const c = blockAt(bot, x, yy, z);
+    if (c && !isAir(c)) {
+      if (!PREFERRED.test(c.name || "") || !diggable(c)) return null;
+      ceilingY = yy;
+      break;
+    }
+  }
+  if (!ceilingY) return null;
+  const gap = ceilingY - y;
+  if (firmStock(bot) < gap + 6) return null;
+  const capY = Math.min(116, ceilingY + 3);
+  const rose = await poleUp(bot, mcData, state, deadline, capY, gap + 5, {
+    bareCrust: true,
+    committed: true,
+    center: 0.16,
+    hpIn: bot.health ?? 20,
+  }).catch(() => 0);
+  const p1 = bot.entity?.position;
+  if (rose > 0 && p1 && p1.y >= p0.y + 0.8) {
+    mem._roofMode = true;
+    mem._workY = null;
+    mem._riseMiss = 0;
+    return travelDone(log, `fortress crust-pillar y=${Math.floor(p0.y)}->${Math.floor(p1.y)}`);
+  }
+  return null;
+}
+
 // Sneak-guarded pole toward the band (or, called with a roof capY, up to
 // the highway level): dig the two shaft cells overhead, jump, place the
 // tread under our feet while airborne. Stops on undiggable mass — that IS
@@ -3695,6 +3750,8 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // climb stops feeding the fight; a hostile already in the dig column
       // gets swung at before the head cell exposes it overhead.
       if ((bot.health ?? 20) <= 14) break;
+      if (opts?.bareCrust && magmaCubeThreat(bot)) break;
+      if (opts?.bareCrust && Number.isFinite(opts?.hpIn) && (bot.health ?? 20) < opts.hpIn - 0.5) break;
       const p = bot.entity?.position;
       if (!p) break;
       const foe = Object.values(bot.entities || {}).find((e) => {
@@ -3792,7 +3849,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // void ~20m off the column. The gate digs the cavity ceiling or
       // gathers wall stock and lets the tread-jump rise in-column; only
       // a floor probed >=2 deep with firmStock>=32 earns the burrow.
-      if (!opts?.openOk && hasExposedCliff(bot)) {
+      if (!opts?.openOk && !opts?.bareCrust && hasExposedCliff(bot)) {
         const out =
           y < SHAFT_TARGET
             ? await sealedBurrowOut(bot, mcData, deadline, 6, state).catch(() => null)
@@ -4983,6 +5040,13 @@ async function tunnelVoidExit(bot, mcData, state, log, deadline) {
   // next step re-try the mouth. A dry refill falls through so the miss
   // counters (and their escapes) still turn the run.
   if (moved?.needStock) {
+    // Upper crust has a cheaper truth than the generic 48-stock deck gate:
+    // a visible lava-free roof ceiling within block budget is a vertical
+    // route, not a restock problem. Try it before refill/retreat accounting.
+    if ((bot.entity?.position?.y ?? 0) >= 88 && firmStock(bot) >= 20) {
+      const crust = await roofCrustPillar(bot, mcData, state, log, deadline).catch(() => null);
+      if (crust) return crust;
+    }
     const banked = await refillNetherBlocks(bot, mcData, state, log, deadline, 112).catch(() => 0);
     if (banked > 0) {
       return travelDone(log, `fortress restock ${here()} +${banked}${state._refillWhy ? ` ${state._refillWhy}` : ""}`);
@@ -8683,6 +8747,7 @@ export {
   nearestWallFace,
   cliffWallBurrow,
   cliffShaftEscape,
+  roofCrustPillar,
   BLAST_FIRM,
   BORE_FACES,
   BAND_LO,

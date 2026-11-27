@@ -1119,6 +1119,18 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
                 roofHalt(bot);
                 return finish(travelDone(log, `roof high-bore y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
               }
+              try {
+                const { roofCrustPillar } = await import("./nether-fortress.js");
+                if (typeof roofCrustPillar === "function") {
+                  const out = await roofCrustPillar(bot, mcData, mem, log, deadline).catch(() => null);
+                  if (out) {
+                    roofHalt(bot);
+                    return finish(out);
+                  }
+                }
+              } catch {
+                /* crust pillar optional */
+              }
             } else {
               try {
                 const { cliffShaftEscape } = await import("./nether-fortress.js");
