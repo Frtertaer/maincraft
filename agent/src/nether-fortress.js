@@ -1220,6 +1220,13 @@ function steerAway(bot, state) {
   // a site-pinned beam never rotates off the known heading — the fresh-cell
   // pick below is for steering with no recorded fortress position
   if (siteBeam(bot, state)) return;
+  // iter79 run-98: siteBeam's 112m window returns null while reason=far
+  // (distXZ 128). Oscillation "roof retarget" then rotateBeam/turn90'd the
+  // committed beam back down the dug corridor. The roof highway owns that
+  // heading and switches to the other closing axis; do not spin here.
+  const pinned = state._fortressSite;
+  const yPin = bot?.entity?.position?.y ?? 0;
+  if (pinned && Number.isFinite(pinned.x) && Number.isFinite(pinned.z) && yPin >= 92) return;
   if ((state._beamBlock || 0) >= 4) rotateBeam(bot, state);
 }
 
@@ -4458,6 +4465,7 @@ async function sneakBridge(bot, mcData, state, deadline, opts) {
   }
   try {
     for (let i = 0; i < 20; i++) {
+      if (state._roofRollback) break;
       if (Date.now() > deadline - 1500) break;
       if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) break;
       const pos = bot.entity?.position;
@@ -5317,6 +5325,10 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
     let lane = 0;
     let sideUsed = 0;
     for (let i = 1; i <= 20; i++) {
+      if (opts?.roof && state._roofRollback) {
+        blocked = true;
+        break;
+      }
       if (Date.now() > deadline - 1500) break;
       // A death mid-bore respawns into the overworld — run 054811's last
       // step kept digging at spawn (-10,76,-5). Any dimension change ends
@@ -5556,6 +5568,37 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
           voided = true;
           blocked = true;
           break;
+        }
+      }
+      // iter48/iter79: the bridge already refuses a one-block crust over
+      // lava. The bore used to step onto that crust and trust a later flank
+      // to walk back. A roof bypass does not walk back, so the step itself
+      // stops on the lip. Same predicate as sneakBridge's crustwell — no
+      // new hole, and the closing axis is not dead-marked.
+      if (opts?.roof && oy >= 90) {
+        const crustFloor = blockAt(bot, x, oy - 1, z);
+        if (standableFloor(crustFloor)) {
+          let thick = 0;
+          for (let dy = 2; dy <= 3; dy++) {
+            const tb = blockAt(bot, x, oy - dy, z);
+            if (tb && !isAir(tb) && !hotKind(tb) && tb.boundingBox === "block") thick++;
+            else break;
+          }
+          if (thick < 2) {
+            let hotBelow = false;
+            for (let dy = 2 + thick; dy <= 6; dy++) {
+              const cb = blockAt(bot, x, oy - dy, z);
+              if (!cb || isAir(cb)) continue;
+              if (hotKind(cb)) hotBelow = true;
+              break;
+            }
+            if (hotBelow) {
+              state._bridgeWhy = "crustwell";
+              voided = true;
+              blocked = true;
+              break;
+            }
+          }
         }
       }
       // run 0524: range=1 was satisfied while standing NEXT to the cell —

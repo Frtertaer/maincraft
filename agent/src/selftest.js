@@ -11278,6 +11278,107 @@ const mkCtx = (world, over = {}) => ({
       `r=${JSON.stringify(rHot)} q=${JSON.stringify(bHot.entity.position)} hist=${bHot._hist.join(",").slice(0, 120)}`
     );
   }
+
+  // iter79 run-98: (110,114,-44) with site (196,52,-139). +x is a lava
+  // pocket and -x is the already-dug corridor. The larger gap is -z, so
+  // the roof course must close that axis and cut distXZ instead of a
+  // 180° rollback down the tunnel.
+  {
+    const w79a = {};
+    w79a[NKey(110, 113, -44)] = "netherrack";
+    for (let y = 112; y <= 116; y++) w79a[NKey(111, y, -44)] = "lava";
+    for (let x = 80; x <= 109; x++) w79a[NKey(x, 113, -44)] = "netherrack";
+    for (let z = -66; z <= -45; z++) {
+      for (let x = 109; x <= 111; x++) {
+        for (let y = 112; y <= 117; y++) w79a[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    const b79a = mkRoof(w79a, {
+      // Cell (110,114,-44) is centered at z=-43.5; -44.5 is the z=-45 cell.
+      pos: new Vec3(110.5, 114, -43.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b79a);
+    const site79 = { x: 196, y: 52, z: -139 };
+    const st79a = {
+      _roofMode: true,
+      _fortressSite: site79,
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _fortressBeam: { axis: "x", sign: 1, since: Date.now() },
+      _oscRing: Array.from({ length: 12 }, () => ({ x: 110.5, y: 114, z: -43.5 })),
+      _climbGrace: 0,
+    };
+    const logs79a = [];
+    const d0a = Math.hypot(site79.x - 110.5, site79.z + 43.5);
+    const r79a = await netherHorizonStep(b79a, null, st79a, (m) => logs79a.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const q79a = b79a.entity.position;
+    const d1a = Math.hypot(site79.x - q79a.x, site79.z - q79a.z);
+    const text79a = `${r79a?.message || ""} ${logs79a.join(" ")}`;
+    check(
+      "iter79: +x lava on the roof yields the -z closing axis and cuts fortress distXZ",
+      q79a.z < -46 &&
+        q79a.x >= 110 &&
+        q79a.y >= 113 &&
+        d1a < d0a - 1 &&
+        st79a._fortressAxis === "z" &&
+        st79a._fortressSign === -1 &&
+        !/beamDead=z-/.test(text79a),
+      `r=${r79a?.message} q=${q79a.x.toFixed(1)},${q79a.y.toFixed(1)},${q79a.z.toFixed(1)} d=${d0a.toFixed(1)}->${d1a.toFixed(1)} ax=${st79a._fortressAxis}${st79a._fortressSign} ${text79a.slice(0, 240)}`
+    );
+  }
+
+  // iter79: the dominant -z course is a bedrock face. Oscillation may log
+  // a roof retarget, but it must not flip the heading back to -x down the
+  // open corridor. The step takes the other closing axis (+x).
+  {
+    const w79b = {};
+    w79b[NKey(110, 113, -44)] = "netherrack";
+    w79b[NKey(110, 113, -45)] = "netherrack";
+    w79b[NKey(110, 114, -45)] = "bedrock";
+    w79b[NKey(110, 115, -45)] = "bedrock";
+    for (let x = 80; x <= 109; x++) w79b[NKey(x, 113, -44)] = "netherrack";
+    for (let x = 111; x <= 140; x++) {
+      for (let y = 112; y <= 117; y++) {
+        w79b[NKey(x, y, -45)] = "netherrack";
+        w79b[NKey(x, y, -44)] = "netherrack";
+        w79b[NKey(x, y, -43)] = "netherrack";
+      }
+    }
+    const b79b = mkRoof(w79b, {
+      pos: new Vec3(110.5, 114, -43.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b79b);
+    const site79b = { x: 196, y: 52, z: -139 };
+    const st79b = {
+      _roofMode: true,
+      _fortressSite: site79b,
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _fortressBeam: { axis: "x", sign: -1, since: Date.now() },
+      _oscRing: Array.from({ length: 12 }, () => ({ x: 110.5, y: 114, z: -43.5 })),
+      _climbGrace: 0,
+    };
+    const logs79b = [];
+    const d0b = Math.hypot(site79b.x - 110.5, site79b.z + 43.5);
+    const r79b = await netherHorizonStep(b79b, null, st79b, (m) => logs79b.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const q79b = b79b.entity.position;
+    const d1b = Math.hypot(site79b.x - q79b.x, site79b.z - q79b.z);
+    const text79b = `${r79b?.message || ""} ${logs79b.join(" ")}`;
+    check(
+      "iter79: blocked roof course bypasses perpendicular and does not oscillation-flip to -x",
+      q79b.x > 112 &&
+        q79b.z > -45.5 &&
+        q79b.y >= 113 &&
+        d1b < d0b - 1 &&
+        !(st79b._fortressAxis === "x" && st79b._fortressSign === -1) &&
+        /roof bypass/.test(text79b),
+      `r=${r79b?.message} q=${q79b.x.toFixed(1)},${q79b.y.toFixed(1)},${q79b.z.toFixed(1)} d=${d0b.toFixed(1)}->${d1b.toFixed(1)} ax=${st79b._fortressAxis}${st79b._fortressSign} ${text79b.slice(0, 240)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

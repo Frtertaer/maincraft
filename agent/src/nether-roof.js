@@ -205,6 +205,198 @@ const aimCardinal = (state, dx, dz) => {
   }
 };
 
+// iter79 run-98: once the roof highway is on the y>=92 band, a known
+// fortress is a two-axis approach. The bigger remaining gap is the
+// course; the other closing axis is the detour. A local lip (lava pocket,
+// one void, undiggable face, bridge refusal) must not 180° back down the
+// corridor the bore just dug — that rollback walked x=110→87 for eleven
+// minutes after the site was already pinned, and |dx| then outgrew |dz|
+// so the aim never returned to -z. Alignment (<=12m on one axis) hands
+// the step to the axis that still has gap.
+const ROOF_ALIGN = 12;
+
+function pinHeading(mem, axis, sign) {
+  const sg = sign === -1 ? -1 : 1;
+  const prev = `${mem._fortressAxis || ""}${mem._fortressSign || ""}`;
+  mem._fortressAxis = axis === "z" ? "z" : "x";
+  mem._fortressSign = sg;
+  const b = mem._fortressBeam;
+  if (b && (b.axis === "x" || b.axis === "z")) {
+    b.axis = mem._fortressAxis;
+    b.sign = sg;
+  } else {
+    mem._fortressBeam = { axis: mem._fortressAxis, sign: sg, since: Date.now() };
+  }
+  return prev !== `${mem._fortressAxis}${sg}`;
+}
+
+function closingHeads(pos, site) {
+  const dx = site.x - pos.x;
+  const dz = site.z - pos.z;
+  const heads = [
+    { axis: "x", sign: dx >= 0 ? 1 : -1, gap: Math.abs(dx) },
+    { axis: "z", sign: dz >= 0 ? 1 : -1, gap: Math.abs(dz) },
+  ].sort((a, b) => b.gap - a.gap);
+  return heads.filter((h) => h.gap > ROOF_ALIGN).concat(heads.filter((h) => h.gap <= ROOF_ALIGN && h.gap > 1.5));
+}
+
+function beamDeadNear(mem, pos, axis, sign) {
+  const m = mem._beamDead?.[`${axis},${sign}`];
+  return !!m && distH(pos, m) < 24 && Date.now() - (m.t || 0) < 180000;
+}
+
+function lipBlocks(mem, pos, axis, sign) {
+  const ban = mem._roofLipBan;
+  if (!ban || Date.now() - (ban.t || 0) > 25000) return false;
+  if (ban.axis !== axis || ban.sign !== sign) return false;
+  const fx = axis === "x" ? sign : 0;
+  const fz = axis === "z" ? sign : 0;
+  return ban.x === Math.floor(pos.x) + fx && ban.z === Math.floor(pos.z) + fz;
+}
+
+// Read-only. Lava, void, water, and undiggable faces are refusals. An open
+// dug corridor (air over a standable floor) is NOT a refusal — that is the
+// tunnel a blind 180 would re-walk, and the heading picker must choose it
+// only when it actually closes on the site.
+function localAhead(bot, pos, axis, sign) {
+  const y = Math.floor(pos.y);
+  const nx = Math.floor(pos.x) + (axis === "x" ? sign : 0);
+  const nz = Math.floor(pos.z) + (axis === "z" ? sign : 0);
+  const hz = cellHazard(bot, nx, y, nz);
+  if (hz === "lava" || hz === "void" || hz === "water") return hz;
+  const undig = (b) => b && !isAir(b) && b.boundingBox === "block" && !diggable(b);
+  if (undig(blockAt(bot, nx, y, nz)) || undig(blockAt(bot, nx, y + 1, nz))) return "solid";
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (hotKind(blockAt(bot, nx + ox, y, nz + oz)) === "lava") return "pocket";
+    if (hotKind(blockAt(bot, nx + ox, y + 1, nz + oz)) === "lava") return "pocket";
+  }
+  return null;
+}
+
+function seenAhead(mem, pos, axis, sign, n = 8) {
+  const trail = Array.isArray(mem._roofTrail) ? mem._roofTrail : [];
+  let seen = 0;
+  for (let k = 1; k <= n; k++) {
+    const x = Math.floor(pos.x) + (axis === "x" ? sign * k : 0);
+    const z = Math.floor(pos.z) + (axis === "z" ? sign * k : 0);
+    if (trail.some((c) => c.x === x && c.z === z)) seen += 1;
+  }
+  return seen;
+}
+
+function noteRoofTrail(mem, pos) {
+  const trail = Array.isArray(mem._roofTrail) ? mem._roofTrail : (mem._roofTrail = []);
+  const x = Math.floor(pos.x);
+  const z = Math.floor(pos.z);
+  const last = trail[trail.length - 1];
+  if (!last || last.x !== x || last.z !== z) trail.push({ x, z });
+  if (trail.length > 48) trail.shift();
+}
+
+// Short perpendicular (6–12) onto the other closing axis, or onto an
+// unseen 90° sector when the fortress is still unknown. Does not dead-mark
+// the cardinal: a 3-minute _beamDead on z- is what kept run 98 from retrying
+// the site after one bore stop.
+function armRoofBypass(bot, mem, pos, site, log) {
+  const blockedAxis = mem._fortressAxis === "z" ? "z" : "x";
+  const blockedSign = mem._fortressSign === -1 ? -1 : 1;
+  mem._roofLipBan = {
+    x: Math.floor(pos.x) + (blockedAxis === "x" ? blockedSign : 0),
+    z: Math.floor(pos.z) + (blockedAxis === "z" ? blockedSign : 0),
+    axis: blockedAxis,
+    sign: blockedSign,
+    t: Date.now(),
+  };
+  let axis = null;
+  let sign = 1;
+  let why = "sector";
+  if (site && Number.isFinite(site.x) && Number.isFinite(site.z)) {
+    const heads = closingHeads(pos, site).filter((h) => !(h.axis === blockedAxis && h.sign === blockedSign));
+    const live = heads.find(
+      (h) => !beamDeadNear(mem, pos, h.axis, h.sign) && !lipBlocks(mem, pos, h.axis, h.sign) && !localAhead(bot, pos, h.axis, h.sign)
+    );
+    if (live) {
+      axis = live.axis;
+      sign = live.sign;
+      why = "site";
+    }
+  }
+  if (!axis) {
+    const perp = blockedAxis === "x" ? "z" : "x";
+    const candidates = [1, -1]
+      .map((sg) => ({ sg, seen: seenAhead(mem, pos, perp, sg), block: localAhead(bot, pos, perp, sg) }))
+      .filter((c) => !c.block);
+    if (!candidates.length) return false;
+    candidates.sort((a, b) => a.seen - b.seen);
+    axis = perp;
+    sign = candidates[0].sg;
+    mem._roofSide = sign;
+    why = "sector";
+  }
+  const dist = 6 + ((mem._roofBypassN || 0) % 4) * 2;
+  mem._roofBypassN = (mem._roofBypassN || 0) + 1;
+  mem._roofBypass = {
+    axis,
+    sign,
+    x0: pos.x,
+    z0: pos.z,
+    dist,
+    resumeAxis: blockedAxis,
+    resumeSign: blockedSign,
+    flipped: false,
+  };
+  mem._cavFlank = null;
+  mem._siteFlank = 0;
+  pinHeading(mem, axis, sign);
+  log?.(`[nether] roof bypass ${axis}${sign > 0 ? "+" : "-"} dist=${dist} blocked=${blockedAxis}${blockedSign > 0 ? "+" : "-"} ${why}`);
+  return true;
+}
+
+// Pins the roof course for this step. Returns true when it owned the heading
+// (site on the band, or a live bypass). False leaves the patrol leg in charge.
+function applyRoofHeading(bot, mem, pos, site, log) {
+  if (mem._roofBypass) {
+    const b = mem._roofBypass;
+    const gone = b.axis === "x" ? Math.abs(pos.x - b.x0) : Math.abs(pos.z - b.z0);
+    const blocked = localAhead(bot, pos, b.axis, b.sign) || lipBlocks(mem, pos, b.axis, b.sign);
+    if (gone >= (b.dist || 6)) {
+      mem._roofBypass = null;
+      if (!site) {
+        mem._roofLeg = { axis: b.resumeAxis, sign: b.resumeSign, x0: pos.x, z0: pos.z };
+      }
+    } else if (blocked && !b.flipped) {
+      b.sign = b.sign === -1 ? 1 : -1;
+      b.flipped = true;
+      b.x0 = pos.x;
+      b.z0 = pos.z;
+      if (localAhead(bot, pos, b.axis, b.sign)) {
+        mem._roofBypass = null;
+      } else {
+        pinHeading(mem, b.axis, b.sign);
+        return true;
+      }
+    } else if (blocked) {
+      mem._roofBypass = null;
+    } else {
+      pinHeading(mem, b.axis, b.sign);
+      return true;
+    }
+  }
+  if (!(site && pos.y >= 92)) return false;
+  // A 16–24m cavern flank aimed at the open tunnel must not outrank the site.
+  mem._cavFlank = null;
+  mem._siteFlank = 0;
+  const heads = closingHeads(pos, site);
+  if (heads.length && heads.every((h) => beamDeadNear(mem, pos, h.axis, h.sign))) mem._beamDead = {};
+  const live = heads.find((h) => !beamDeadNear(mem, pos, h.axis, h.sign) && !lipBlocks(mem, pos, h.axis, h.sign));
+  const pick = live || heads[0];
+  if (!pick) return false;
+  if (pinHeading(mem, pick.axis, pick.sign)) {
+    log?.(`[nether] roof course ${pick.axis}${pick.sign > 0 ? "+" : "-"} gap=${pick.gap | 0}`);
+  }
+  return true;
+}
+
 // The bridge-or-bore pick every roof move shares: a void column ahead, or
 // a next cell with no standable floor and nothing solid the pick could
 // take — that is deck work. Anything else is a 1x2 bore cell.
@@ -250,38 +442,66 @@ async function roofMover(bot, mcData, state, log, deadline) {
     roofHalt(bot);
     return { moved: 0, via, drop: true };
   };
+  // iter79: a roof goto that leaves the heading (run 98 bore-z walked the
+  // open x-tunnel 113→87) is not progress. Halt as soon as the body is
+  // 2.5m behind the course or 4m off the axis; the step arms a bypass.
+  const axW = state._fortressAxis === "z" ? "z" : "x";
+  const sgW = state._fortressSign === -1 ? -1 : 1;
+  const offCourse = (np) => {
+    if (!np) return false;
+    const along = axW === "x" ? (np.x - before.x) * sgW : (np.z - before.z) * sgW;
+    const off = axW === "x" ? Math.abs(np.z - before.z) : Math.abs(np.x - before.x);
+    return along < -2.5 || off > 4;
+  };
+  const watch = setInterval(() => {
+    const q = bot.entity?.position;
+    if (q && offCourse(q)) {
+      state._roofRollback = true;
+      roofHalt(bot);
+    }
+  }, 80);
+  const pack = (r) => {
+    if (r?.drop) return r;
+    const np = bot.entity?.position;
+    if (state._roofRollback || offCourse(np)) {
+      state._roofRollback = false;
+      return { moved: 0, via: r?.via || "tunnel", rollback: true };
+    }
+    return r;
+  };
+  try {
   if (legNeedsBridge(bot, state)) {
     // iter22: a void mouth under a live rock stratum ducks under the cap —
     // the tunnel rises into the mass over the cavern and the bore chews
     // that layer, instead of churning a deck across open air.
     const rose = await roofCavernRise(bot, mcData, state, deadline).catch(() => 0);
-    if (dropped()) return arrest("rise");
+    if (dropped()) return pack(arrest("rise"));
     if (rose > 0) {
       const np0 = bot.entity?.position;
-      if (np0 && !legNeedsBridge(bot, state)) {
+      if (np0 && !legNeedsBridge(bot, state) && !state._roofRollback) {
         await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
-        if (dropped()) return arrest("tunnel");
+        if (dropped()) return pack(arrest("tunnel"));
         await ghostFloorBack(bot, mcData, state, deadline);
         const np = bot.entity?.position;
-        return { moved: np ? dist3(np, before) : 0, via: "tunnel" };
+        return pack({ moved: np ? dist3(np, before) : 0, via: "tunnel" });
       }
       // Risen but still void ahead — the step is spent climbing, not
       // decking; the next call re-reads the leg from the new level.
       await ghostFloorBack(bot, mcData, state, deadline);
       const np = bot.entity?.position;
-      return { moved: np ? dist3(np, before) : 0, via: "rise" };
+      return pack({ moved: np ? dist3(np, before) : 0, via: "rise" });
     }
     const mv = await sneakBridge(bot, mcData, state, deadline, { roof: true }).catch(() => 0);
-    if (dropped()) return arrest("bridge");
+    if (dropped()) return pack(arrest("bridge"));
     // iter22: never advance on phantom floor — a deck cell rolled back to
     // "still air" under the boots halts the leg and steps one cell back.
     await ghostFloorBack(bot, mcData, state, deadline);
     const np = bot.entity?.position;
     const d = np ? dist3(np, before) : 0;
-    return { moved: d >= 0.5 ? d : typeof mv === "number" && mv > 0 ? mv : 0, via: "bridge" };
+    return pack({ moved: d >= 0.5 ? d : typeof mv === "number" && mv > 0 ? mv : 0, via: "bridge" });
   }
   await fortressTunnel(bot, mcData, state, log, deadline, { roof: true }).catch(() => null);
-  if (dropped()) return arrest("tunnel");
+  if (dropped()) return pack(arrest("tunnel"));
   let np = bot.entity?.position;
   let moved = np ? dist3(np, before) : 0;
   // iter22: inside unbroken mass a nearly-full first pass earns a second
@@ -290,10 +510,10 @@ async function roofMover(bot, mcData, state, log, deadline) {
   // gets its own 8s dig window inside verified rock; the trailing
   // setImmediate then yields the segment end to the fortress scan as
   // before.
-  if (moved >= 16 && np && boreAhead(bot, state)) {
+  if (!state._roofRollback && moved >= 16 && np && boreAhead(bot, state)) {
     const segDeadline = Math.max(deadline, Date.now() + 8000);
     await fortressTunnel(bot, mcData, state, log, segDeadline, { roof: true }).catch(() => null);
-    if (dropped()) return arrest("tunnel");
+    if (dropped()) return pack(arrest("tunnel"));
     np = bot.entity?.position;
     moved = np ? dist3(np, before) : moved;
     await new Promise((r) => setImmediate(r));
@@ -302,7 +522,10 @@ async function roofMover(bot, mcData, state, log, deadline) {
   // the boots gets the same halt+step-back as the bridge.
   await ghostFloorBack(bot, mcData, state, deadline);
   np = bot.entity?.position;
-  return { moved: np ? dist3(np, before) : moved, via: "tunnel" };
+  return pack({ moved: np ? dist3(np, before) : moved, via: "tunnel" });
+  } finally {
+    clearInterval(watch);
+  }
 }
 
 // iter21: the ceiling bedrock starts ~y=120. When it presses the tunnel
@@ -934,16 +1157,24 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   }
   if ((mem._roofMiss || 0) >= valveAt || driftStall) {
     if (pos.y >= ROOF_LO - 8 && (mem._roofSpins || 0) < 6) {
-      turn90(state);
       mem._roofMiss = 0;
       mem._roofSpins = (mem._roofSpins || 0) + 1;
       mem._beamBlock = 0;
       mem._cavFlank = null; // iter22: a spun course drops the stale flank
-      // run 085800/x=55: with a site pinned, aimCardinal rewrites the axis
-      // to face the site EVERY step — a spin alone never survives one
-      // iteration. Flank window: free beam choice until the detour leg
-      // has had its say.
-      if (mem._fortressSite) mem._siteFlank = 18;
+      // iter79: on the roof with a pinned site, turn90 + _siteFlank hands
+      // the next 18 steps to the patrol leg — the dug corridor. Ask the
+      // heading block for the other closing axis instead of spinning.
+      if (site && pos.y >= 92) {
+        mem._siteFlank = 0;
+        mem._roofForceBypass = true;
+      } else {
+        turn90(state);
+        // run 085800/x=55: with a site pinned, aimCardinal rewrites the axis
+        // to face the site EVERY step — a spin alone never survives one
+        // iteration. Flank window: free beam choice until the detour leg
+        // has had its say.
+        if (mem._fortressSite) mem._siteFlank = 18;
+      }
     } else {
       mem._roofMode = false;
       // dead-beam debts stay paid — escalateRoof re-arms _roofMode every
@@ -1198,6 +1429,32 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // detour owns the heading until its meters are in, then the normal pick
   // resumes the course where the void left it (the roofLeg origin never
   // counted the sideways meters).
+  // iter79: at y>=92 the site course (or a 6–12m bypass onto the other
+  // closing axis) owns the heading. The patrol leg and a stale cavern
+  // flank must not 180° down the dug corridor.
+  noteRoofTrail(mem, pos);
+  let roofCourse = false;
+  if (pos.y >= 92) {
+    roofCourse = applyRoofHeading(bot, mem, pos, site, log);
+    const axNow = mem._fortressAxis === "z" ? "z" : "x";
+    const sgNow = mem._fortressSign === -1 ? -1 : 1;
+    if (
+      !mem._roofBypass &&
+      (mem._roofForceBypass || (roofCourse && (localAhead(bot, pos, axNow, sgNow) || lipBlocks(mem, pos, axNow, sgNow))))
+    ) {
+      const armed = armRoofBypass(bot, mem, pos, site, log);
+      if (armed) roofCourse = true;
+      else if (pos.y >= 112 && pos.y < 116) {
+        const rose = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
+        if (rose > 0) {
+          mem._roofForceBypass = false;
+          return finish(travelDone(log, `roof bypass-rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
+        }
+      }
+    }
+    mem._roofForceBypass = false;
+  }
+  if (!roofCourse) {
   if (mem._cavFlank) {
     const f = mem._cavFlank;
     const gone = f.axis === "x" ? Math.abs(pos.x - f.x0) : Math.abs(pos.z - f.z0);
@@ -1247,6 +1504,16 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     mem._fortressAxis = leg.axis;
     mem._fortressSign = leg.sign;
   }
+  }
+  // iter79: no-site roof search. A local lip ahead of the patrol leg shifts
+  // one unseen 90° sector (6–12m) instead of reversing back down the tunnel.
+  if (pos.y >= 92 && !mem._roofBypass && !site) {
+    const axNow = mem._fortressAxis === "z" ? "z" : "x";
+    const sgNow = mem._fortressSign === -1 ? -1 : 1;
+    if (localAhead(bot, pos, axNow, sgNow) || lipBlocks(mem, pos, axNow, sgNow)) {
+      armRoofBypass(bot, mem, pos, null, log);
+    }
+  }
   // Opportunistic vein gold on a short leash (the leg keeps its budget),
   // then a restock before moving when the bag could not lay a 40-cell
   // deck — the 112 target is the restock the low band's stock gate asks.
@@ -1281,12 +1548,29 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._churnAt = { t: stepStart, x: pos.x, z: pos.z };
     }
     const stalled = Date.now() - mem._churnAt.t > 12000 && distH(pn, mem._churnAt) < 2;
-    if (stalled || (mem._placeFail || 0) >= 3) {
+    if (stalled || (mem._placeFail || 0) >= 3 || mv?.rollback) {
       mem._churnAt = null;
       mem._placeFail = 0;
+      // iter79: on the roof a local stop is a 6–12m bypass, not a 16–24m
+      // cavern flank that dead-marks the closing axis and walks back
+      // through the bore (run 98: flank x+ then 110→87).
+      if ((pn?.y ?? yN) >= 92) {
+        const armed = armRoofBypass(bot, mem, pn || pos, site, log);
+        if (!armed && (pn?.y ?? yN) >= 112 && (pn?.y ?? yN) < 116) {
+          const rose = await roofCavernRise(bot, mcData, mem, deadline).catch(() => 0);
+          if (rose > 0) return finish(travelDone(log, `roof bypass-rise y=${(bot.entity?.position?.y ?? yN) | 0}`));
+        }
+        return finish(travelDone(log, `roof bypass ${mem._fortressAxis === "z" ? "z" : "x"} y=${(bot.entity?.position?.y ?? yN) | 0}`));
+      }
       await roofCavernFlank(bot, mcData, mem, log, deadline).catch(() => false);
       return finish(travelDone(log, `roof flank ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
     }
+  }
+  if (mv?.rollback && (pn?.y ?? yN) >= 92) {
+    mem._churnAt = null;
+    mem._placeFail = 0;
+    armRoofBypass(bot, mem, pn || pos, site, log);
+    return finish(travelDone(log, `roof bypass ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
   }
   const tag = via === "bridge" ? "bridge" : via === "rise" ? "rise" : "tunnel";
   return finish(travelDone(log, `roof ${tag} ${mem._fortressAxis === "z" ? "z" : "x"} y=${yN | 0}`));
