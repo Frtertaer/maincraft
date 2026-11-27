@@ -26836,6 +26836,18 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   if (seenPortal) portalSiteRecord(seenPortal.position.floored(), bot);
   tuneNetherMovements(bot);
   try { rememberNetherPortal(bot, state); } catch { /* portal file is best-effort */ }
+  // iter81 run-99: the belt scan before [nether-gold] mine is a multi-second
+  // await. A goal left from the previous roof leg walked 125,116,6 →
+  // 125,114,-1 during it. On the roof the step's own legs start movement.
+  {
+    const yPin = bot.entity?.position?.y ?? 0;
+    if (yPin >= 88 || state._roofMode || state._roofBypass || state._descentLock) {
+      try { bot.pathfinder?.setGoal(null); } catch { /* none */ }
+      for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+        try { bot.setControlState?.(k, false); } catch { /* controls gone */ }
+      }
+    }
+  }
   // Detector cadence — the in-nether blaze step scans the loaded ~96m
   // belt for fortress brickwork (nether_bricks/fence/stairs), the blaze
   // cage, and live blazes BEFORE any leg commits. First brick contact arms
@@ -26923,8 +26935,16 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // "mine" claim here starved the sealed rise to ~1 block per 2min —
   // piglin-safe boots can wait for the y=114-118 highway.
   const yHere = bot.entity?.position?.y ?? 0;
-  if (!wearingGold && !state._sealedRise && yHere >= 110) {
-    const gold = await ensureNetherGoldArmor(bot, mcData, log).catch(() => null);
+  // iter81: y>=110 used to be exactly when gold mining ran, which is the
+  // roof bore. A mine there may pathfind onto a cliff. Fortress first.
+  const roofGoldOff =
+    yHere >= 88 ||
+    state._roofMode ||
+    state._roofBypass ||
+    state._descentLock ||
+    (state._fortressSite && yHere >= 88);
+  if (!wearingGold && !state._sealedRise && yHere >= 110 && !roofGoldOff) {
+    const gold = await ensureNetherGoldArmor(bot, mcData, log, state).catch(() => null);
     if (gold?.message && !gold.done && !/no nether_gold_ore|guarded/.test(String(gold.message || ""))) return gold;
   }
   // iter36 (W3): once contact is latched the AltoClef-ordered farm owns

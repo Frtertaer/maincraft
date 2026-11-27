@@ -11467,6 +11467,78 @@ const mkCtx = (world, over = {}) => ({
       `q=${q80.x.toFixed(1)},${q80.y.toFixed(1)},${q80.z.toFixed(1)} flips=${flips} ${text80.slice(0, 240)}`
     );
   }
+
+  // iter81 run-100: (45,59,-8) is a 3-high pocket. The lip stair at z=-9
+  // makes horizonClimb report `fortress rise` forever because the goto
+  // never gains y, so the miss counters stay at 0. Six empty rises must
+  // ban the column and leave it — not ratchet another dozen rises.
+  {
+    const w81 = {};
+    w81[NKey(45, 58, -8)] = "cobbled_deepslate";
+    w81[NKey(45, 59, -9)] = "cobbled_deepslate";
+    const b81 = mkNetherBot(w81, {
+      pos: new Vec3(45.5, 59, -7.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    b81.on = () => {};
+    b81.off = () => {};
+    b81.removeListener = () => {};
+    const st81 = {};
+    const logs81 = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await netherHorizonStep(b81, null, st81, (m) => logs81.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs81.push(r?.message || "");
+    }
+    const rises81 = logs81.filter((m) => /^fortress rise y=/.test(m)).length;
+    const text81 = logs81.join(" | ");
+    const q81 = b81.entity.position;
+    const banned81 = fortMod.scanClimbFailed(st81, 45, -8);
+    const left81 = /rise abort (descent|relocate|retarget)/.test(text81) && (st81._committedDescent || st81._relocate);
+    for (let i = 0; i < 3; i++) {
+      const r = await netherHorizonStep(b81, null, st81, (m) => logs81.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs81.push(r?.message || "");
+    }
+    const risesAfter = logs81.filter((m) => /^fortress rise y=/.test(m)).length;
+    check(
+      "iter81: dead fortress rise at y=59 bans column 45,-8 and leaves it",
+      banned81 && left81 && rises81 <= 6 && risesAfter === rises81 &&
+        Math.floor(q81.x) === 45 && Math.abs(Math.floor(q81.z) + 8) <= 2 && q81.y < 88 && q81.y > 50,
+      `rises=${rises81}->${risesAfter} ban=${banned81} desc=${!!st81._committedDescent} rel=${!!st81._relocate} q=${q81.x.toFixed(1)},${q81.y.toFixed(1)},${q81.z.toFixed(1)} ${text81.slice(0, 280)}`
+    );
+  }
+
+  // iter81 run-99: [nether-gold] mine on the y=116 bore must not pathfind
+  // toward ore over the cavern. The safe cell stays put.
+  {
+    const { ensureNetherGoldArmor } = await import("./nether-gold.js");
+    const wG = {};
+    wG[NKey(125, 115, 6)] = "netherrack";
+    wG[NKey(125, 115, 5)] = "netherrack";
+    wG[NKey(125, 116, 3)] = "nether_gold_ore";
+    const bG = mkRoof(wG, {
+      pos: new Vec3(125.5, 116, 6.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }],
+      fallback: () => "air",
+    });
+    const stG = {
+      _roofMode: true,
+      _roofBypass: { axis: "x", sign: 1 },
+      _fortressSite: { x: 200, y: 52, z: -80 },
+    };
+    const logsG = [];
+    const rG = await ensureNetherGoldArmor(bG, null, (m) => logsG.push(m), stG).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const dug = await fortMod.mineTunnelGold(bG, null, stG, Date.now() + 4000, (m) => logsG.push(m)).catch(() => -1);
+    const qG = bG.entity.position;
+    const oreLeft = bG.blockAt(new Vec3(125, 116, 3))?.name === "nether_gold_ore";
+    check(
+      "iter81: nether-gold mine on the y=116 roof does not leave the bore for the cavern",
+      Math.floor(qG.x) === 125 && Math.floor(qG.z) === 6 && qG.y >= 116 &&
+        oreLeft && dug === 0 && /roof-hold/.test(logsG.join(" ")) &&
+        !/\[nether-gold\] mine/.test(logsG.join(" ")),
+      `r=${rG?.message} dug=${dug} q=${qG.x.toFixed(1)},${qG.y.toFixed(1)},${qG.z.toFixed(1)} ore=${oreLeft} ${logsG.join(" ").slice(0, 200)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

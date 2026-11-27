@@ -883,6 +883,87 @@ function scanClimbFailed(mem, x, z) {
   return arr.some((c) => c && Date.now() - (c.t || 0) < 10 * 60 * 1000 && Math.hypot(x - c.x, z - c.z) <= 8);
 }
 
+// The rise that logged `fortress rise y=59` for six minutes had a stair
+// candidate, so the miss counters never armed — and relocate gave up after
+// three `try d=0` steps, before island-cycle had ten samples. Six empty
+// rises inside one spot below the upper crust ban that column.
+const RISE_NOP_LIMIT = 6;
+
+function stuckRiseColumn(mem, x, z) {
+  const arr = Array.isArray(mem?._scanClimbFails) ? mem._scanClimbFails : [];
+  return arr.some((c) => c && Date.now() - (c.t || 0) < 10 * 60 * 1000 && Math.hypot(x - c.x, z - c.z) <= 2.5);
+}
+
+function commitRiseAbort(bot, mem, log) {
+  const p = bot?.entity?.position;
+  if (!p || p.y >= 88) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  noteScanClimbFail(mem, x, z);
+  noteTrapZone(mem, x, z);
+  mem._riseNop = null;
+  mem._workY = null;
+  mem._riseMiss = 0;
+  mem._climbMiss = 0;
+  mem._riseSteps = 0;
+  mem._sealedRise = null;
+  mem._committedRise = null;
+  mem._roofMode = false;
+  mem._hzStill = 0;
+  mem._hzSlow = 0;
+  mem._oscRing = [];
+  mem._relocate = null;
+  mem._beamDeadStreak = null;
+  if (y >= 56) {
+    mem._committedDescent = { x, z, until: Date.now() + 240000, fromRiseNop: true, _holds: 0 };
+    log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, committed descent`);
+    return travelDone(log, `fortress rise abort descent y=${y}`);
+  }
+  const scan = runtimeColumnScan(bot, mem);
+  mem._relocate = {
+    x0: p.x,
+    z0: p.z,
+    until: Date.now() + 360000,
+    dir: null,
+    fails: 1,
+    rot: 1,
+    escapeFrom: [{ x, z }],
+    target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
+    explore: !scan.best,
+  };
+  if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
+  log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, retarget`);
+  return travelDone(log, `fortress rise abort retarget y=${y}`);
+}
+
+// Count a no-+y rise that stayed on one spot below y=88. `bannedOnly`
+// re-aborts a column already in _scanClimbFails without waiting another
+// six empty steps (relocate must not walk back onto it). A real +y clears
+// the streak. y>=88 is never touched.
+function absorbStuckRise(bot, mem, log, y0, opts = null) {
+  const p = bot?.entity?.position;
+  if (!mem || !p || p.y >= 88 || y0 >= 88) return null;
+  const x = Math.floor(p.x);
+  const z = Math.floor(p.z);
+  const y = Math.floor(p.y);
+  if (p.y - y0 >= 0.5) {
+    mem._riseNop = null;
+    return null;
+  }
+  if (opts?.bannedOnly) return stuckRiseColumn(mem, x, z) ? commitRiseAbort(bot, mem, log) : null;
+  if (stuckRiseColumn(mem, x, z)) return commitRiseAbort(bot, mem, log);
+  const prev = mem._riseNop;
+  if (!prev || Math.hypot(x - prev.x, z - prev.z) > 1.6 || Math.abs(y - prev.y) > 1) {
+    mem._riseNop = { x, z, y, n: 1 };
+    return null;
+  }
+  prev.n += 1;
+  prev.y = y;
+  if (prev.n < RISE_NOP_LIMIT) return null;
+  return commitRiseAbort(bot, mem, log);
+}
+
 function rotateBeam(bot, state) {
   const me = bot?.entity?.position;
   if (me && state._fortSeen instanceof Set && (state._freshFails || 0) < 4) {
@@ -1605,6 +1686,12 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   const z = Math.floor(pos.z);
   const yMsg = pos.y | 0;
   const mem = memOf(state);
+  // A column already banned for an empty rise must not be climbed again
+  // after relocate clears. The upper crust (y>=88) keeps its own exits.
+  if (pos.y < 88 && stuckRiseColumn(mem, x, z)) {
+    const again = commitRiseAbort(bot, mem, log);
+    if (again) return again;
+  }
   // iter35 run-43/44: the beamdead/trailback claims below call here() but
   // it only ever existed as tunnelVoidExit's local — a ReferenceError the
   // moment either branch fired. Same spot-formatting helper, local copy.
@@ -1952,8 +2039,13 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   if (destY > y && (bot.entity?.position?.y ?? y) - y >= 0.5) {
     state._riseMiss = 0;
     state._riseSteps = 0;
+    mem._riseNop = null;
   }
   halt(bot);
+  // The stair goto can refuse the lip and still report a rise. Six of
+  // those on one spot below y=88 ban the column instead of ratcheting.
+  const noRise = absorbStuckRise(bot, mem, log, pos.y);
+  if (noRise) return noRise;
   return travelDone(log, `fortress rise y=${yMsg}`);
 }
 
@@ -5673,6 +5765,18 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
 }
 
 // Wall-vein gold while still unarmored: ore the tunnel face exposes inside
+function goldOreLeavesCell(bot, from, x, y, z) {
+  const fx = Math.floor(from.x);
+  const fy = Math.floor(from.y);
+  const fz = Math.floor(from.z);
+  if (x === fx && z === fz) return false;
+  const dir = { dx: Math.sign(x - fx), dz: Math.sign(z - fz) };
+  if (isCliffExposedCell(bot, x, y, z, dir)) return true;
+  if (isCliffExposedCell(bot, fx, fy, fz, dir)) return true;
+  if (deepShaftColumn(bot, x, fy, z)) return true;
+  return false;
+}
+
 // the 4.2m arm reach, on a solid deck, never a lava-adjacent face (the
 // deltas hide sources one crust deep), never under a piglin's nose — an
 // ore break aggros ~16m even in gold. Capped at 8 a step; the beam's walk
@@ -5687,6 +5791,16 @@ async function mineTunnelGold(bot, mcData, state, deadline, log) {
   if (!invItems(bot).some((i) => /_pickaxe$/.test(i?.name || ""))) return 0;
   const me = bot.entity?.position;
   if (!me) return 0;
+  const mem = memOf(state);
+  // iter81: on the roof highway a wall-ore dig's vacuum goto walks off
+  // the bore. SPLIT_5 keeps the safe cell; gold waits below y=88.
+  if (
+    me.y >= 88 ||
+    mem._roofMode ||
+    mem._roofBypass ||
+    mem._descentLock ||
+    (mem._fortressSite && me.y >= 88)
+  ) return 0;
   const mx = Math.floor(me.x);
   const my = Math.floor(me.y);
   const mz = Math.floor(me.z);
@@ -5733,6 +5847,9 @@ async function mineTunnelGold(bot, mcData, state, deadline, log) {
     const z = Math.floor(p.z);
     if (y < my) continue; // never the deck cell the walk stands on
     if (dist3(me, { x: x + 0.5, y: y + 0.5, z: z + 0.5 }) > 4.2) continue;
+    // A step off the current cell onto a cliff or a deep shaft is how a
+    // vacuum goto leaves a safe bore. Same-column ore stays mineable.
+    if ((x !== mx || z !== mz) && goldOreLeavesCell(bot, me, x, y, z)) continue;
     const ore = blockAt(bot, x, y, z);
     if (!ore || ore.name !== "nether_gold_ore" || !diggable(ore)) continue;
     if (hotNeighbor(x, y, z) || guarded(x, y, z)) continue;
@@ -6795,6 +6912,32 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     break;
   }
   halt(bot);
+  // Rise-nop armed this descent. Two holds mean the shaft below is a
+  // fall (lava cave, openBelow>3) — stop biting and relocate to another
+  // scanned column instead of holding the stub.
+  if (d.fromRiseNop) {
+    d._holds = (d._holds || 0) + 1;
+    if (d._holds >= 2) {
+      mem._committedDescent = null;
+      const scan = runtimeColumnScan(bot, mem);
+      const q = bot.entity?.position || p;
+      mem._relocate = {
+        x0: q.x,
+        z0: q.z,
+        until: Date.now() + 360000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [{ x: Math.floor(q.x), z: Math.floor(q.z) }],
+        target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
+        explore: !scan.best,
+      };
+      if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
+      mem._oscRing = [];
+      log?.(`[nether] rise-nop @${Math.floor(q.x)},${Math.floor(q.z)} y=${y} — descent blocked, relocate`);
+      return travelDone(log, `fortress rise abort relocate y=${y}`);
+    }
+  }
   return travelDone(log, `fortress descent hold y=${y}`);
 }
 
@@ -7488,8 +7631,14 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     halt(bot);
     log?.(`[nether] horizon ${err?.message || err}`);
     const axis = axisOf(mem);
-    if (y < BAND_LO || y > BAND_HI) return travelDone(log, `fortress rise y=${y | 0}`);
+    if (y < BAND_LO || y > BAND_HI) {
+      const noRise = absorbStuckRise(bot, mem, log, y);
+      if (noRise) return noRise;
+      return travelDone(log, `fortress rise y=${y | 0}`);
+    }
     if (axis) return travelDone(log, `fortress tunnel ${axis} y=${y | 0}`);
+    const noRise = absorbStuckRise(bot, mem, log, y);
+    if (noRise) return noRise;
     return travelDone(log, `fortress rise y=${y | 0}`);
   } finally {
     noteBeamProgress(bot, mem, beamFrom);
@@ -8741,6 +8890,7 @@ export {
   localClimbColumn,
   noteScanClimbFail,
   scanClimbFailed,
+  absorbStuckRise,
   escapeHotCell,
   isCliffExposedCell,
   deepShaftColumn,

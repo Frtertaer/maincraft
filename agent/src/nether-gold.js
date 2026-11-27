@@ -279,6 +279,28 @@ async function mineOre(bot, mcData) {
     }
   }
   if (!positions.length) return blaze(false, "no nether_gold_ore in reach", false);
+  // A goto onto a cliff lip or off the safe cell over a cavern is not a
+  // mine. Same-column ore (no XZ step) stays in reach.
+  const kept = [];
+  let cliffFns = null;
+  for (const orePos of positions) {
+    const ox = Math.floor(orePos.x);
+    const oy = Math.floor(orePos.y);
+    const oz = Math.floor(orePos.z);
+    if (feet && (ox !== feet.x || oz !== feet.z)) {
+      if (!cliffFns) cliffFns = await import("./nether-fortress.js");
+      const dir = { dx: Math.sign(ox - feet.x), dz: Math.sign(oz - feet.z) };
+      const exposed =
+        cliffFns.isCliffExposedCell?.(bot, ox, oy, oz, dir) ||
+        cliffFns.isCliffExposedCell?.(bot, feet.x, feet.y, feet.z, dir) ||
+        cliffFns.deepShaftColumn?.(bot, ox, feet.y, oz);
+      if (exposed) continue;
+    }
+    kept.push(orePos);
+  }
+  positions.length = 0;
+  positions.push(...kept);
+  if (!positions.length) return blaze(false, "nether gold ore guarded", false);
   // Faces that already failed a verified dig stay poison for 60s — a face
   // the dig action cannot break must not be re-swung every step.
   bot._oreFail = bot._oreFail || new Map();
@@ -568,11 +590,35 @@ async function mineFirmStone(bot, mcData, n = 6) {
   return dug;
 }
 
-export async function ensureNetherGoldArmor(bot, mcData, log) {
+function roofGoldContext(bot, state) {
+  const y = bot?.entity?.position?.y ?? 0;
+  if (y >= 88) return true;
+  if (!state || typeof state !== "object") return false;
+  if (state._roofMode || state._roofBypass || state._descentLock) return true;
+  if (state._fortressSite && y >= 88) return true;
+  return false;
+}
+
+function haltGoldChase(bot) {
+  try { bot.pathfinder?.setGoal?.(null); } catch { /* no pathfinder */ }
+  for (const k of ["forward", "back", "left", "right", "sprint", "jump"]) {
+    try { bot.setControlState?.(k, false); } catch { /* controls gone */ }
+  }
+}
+
+export async function ensureNetherGoldArmor(bot, mcData, log, state = null) {
   const snap = goldSnapshot(bot);
   // Already pacified — fortress travel can start. No barter stockpile here.
   if (snap.wearing) return blaze(true, "gold armor on", true);
   const plan = goldArmorPlan(snap);
+  // iter81 run-99: [nether-gold] mine is logged on the roof bore and the
+  // dig vacuum / nugget scoop is an ordinary pathfinder.goto with no
+  // cliff-lock. During the roof highway the step stays on the safe cell.
+  if (plan === "mine" && roofGoldContext(bot, state)) {
+    haltGoldChase(bot);
+    if (typeof log === "function") log("[nether-gold] roof-hold");
+    return blaze(true, "gold roof hold", true);
+  }
   if (typeof log === "function") log(`[nether-gold] ${plan}`);
   if (plan === "done") return blaze(true, "gold armor on", true);
 

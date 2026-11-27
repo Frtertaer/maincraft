@@ -48,6 +48,7 @@ import {
   cliffWallBurrow,
   firmStock,
   sleep,
+  absorbStuckRise,
 } from "./nether-fortress.js";
 
 export const ROOF_LO = 114, ROOF_HI = 118;
@@ -1473,6 +1474,12 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // one lateral bore cell as the last re-seat. The step is claimed either
   // way; the miss counter decides whether it was work.
   if (pos.y < ROOF_LO) {
+    // iter81: an empty roof rise below the upper crust (run 100, y=50 for
+    // ~50s) bans the column. y>=88 keeps the ceiling/bridge contract.
+    if (pos.y < 88) {
+      const banned = absorbStuckRise(bot, mem, log, pos.y, { bannedOnly: true });
+      if (banned) return finish(banned);
+    }
     // iter28 run-30: the per-step wipe re-armed the pin it cleared —
     // poleUp re-pinned _workY=y the same call and rose=0 churned 5min at
     // y=111. A live pin keeps an XZ anchor instead; only >=16m of real
@@ -1610,6 +1617,8 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
         await roofLateralBore(bot, mcData, mem, deadline);
       }
+      const noRise = absorbStuckRise(bot, mem, log, pos.y);
+      if (noRise) return finish(noRise);
       return finish(travelDone(log, `roof rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }
     // Pinned-height handoff — the leg code below owns the step.
