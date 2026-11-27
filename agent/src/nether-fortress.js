@@ -3201,6 +3201,29 @@ export async function netherDefenseReflex(bot, mcData, state, log, deadline) {
   return true;
 }
 
+function magmaCubeThreat(bot) {
+  const self = bot?.entity?.position;
+  if (!self) return null;
+  const hp = bot.health ?? 20;
+  let best = null;
+  let bestD = Infinity;
+  let count = 0;
+  for (const e of Object.values(bot.entities || {})) {
+    if (entName(e) !== "magma_cube" || !e?.isValid || !e.position) continue;
+    const dy = Math.abs(e.position.y - self.y);
+    if (dy > 4) continue;
+    const d = e.position.distanceTo(self);
+    if (d < 7) count++;
+    if (d < bestD) {
+      best = e;
+      bestD = d;
+    }
+  }
+  if (!best) return null;
+  const reach = hp <= 18 || count >= 2 ? 6 : 4.2;
+  return bestD < reach ? best : null;
+}
+
 function recoveryCellCold(bot, x, y, z, mem) {
   const floor = blockAt(bot, x, y - 1, z);
   const feet = blockAt(bot, x, y, z);
@@ -3248,12 +3271,12 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   // Keep the defensive shield up while parked if anything hostile is still
   // inside the reflex envelope; the swing/wall pass itself has already run
   // in the main reflex block for this step.
-  let foeNear = false;
+  let foeNear = null;
   for (const e of Object.values(bot.entities || {})) {
     const nm = entName(e);
     if (!/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || !e?.isValid || !e.position) continue;
     if (e.position.distanceTo(p) < 5) {
-      foeNear = true;
+      foeNear = e;
       break;
     }
   }
@@ -3262,6 +3285,14 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
       if (bot.inventory?.slots?.[45]?.name === "shield" && typeof bot.activateItem === "function") bot.activateItem(true);
     } catch {
       /* shield optional */
+    }
+    // Recovery is never a freeze-frame under an active melee threat. A
+    // cube in reach owns the step exactly as it does outside the hold:
+    // swing/shield/retreat/wall first; eating resumes only once the threat
+    // is no longer inside the reflex envelope.
+    if (entName(foeNear) === "magma_cube") {
+      const wr = await magmaWallOff(bot, mcData, mem, log, deadline, foeNear).catch(() => null);
+      if (wr) return wr;
     }
   }
   const fx = Math.floor(p.x);
@@ -6604,8 +6635,21 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     if (esc) return esc;
     const deadline = Date.now() + 12000;
     await netherDefenseReflex(bot, mcData, state, log, deadline).catch(() => false);
-    const recovery = await recoveryHoldStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
-    if (recovery) return recovery;
+    // A cube in reach is higher priority than relocation, rise, ledge work
+    // and the recovery hold itself. Leaving this branch at the bottom of
+    // the dispatcher let those movers consume the fatal steps while the
+    // cube kept hitting; the wall-off must own the step before any mover.
+    const cubeThreat = magmaCubeThreat(bot);
+    const riseCtx = !!(mem._committedRise || mem._sealedRise || mem._roofMode || mem._committedDescent) && (bot.entity?.position?.y ?? 0) >= 65;
+    const guardWillOwn = !!(riseCtx && cubeThreat?.position && cubeThreat.position.distanceTo(bot.entity.position) < 4);
+    if (cubeThreat && !guardWillOwn && ((bot.entity?.position?.y ?? 0) < 104 || (bot.health ?? 20) <= 16)) {
+      const wr = await magmaWallOff(bot, mcData, mem, log, Date.now() + STEP_MS, cubeThreat).catch(() => null);
+      if (wr) return wr;
+    }
+    if (!cubeThreat) {
+      const recovery = await recoveryHoldStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
+      if (recovery) return recovery;
+    }
   }
   // iter37 run-49: the safe trail must record EVERY nether step, not only
   // horizonClimb's — the burrow/shaft path back (sealedRise/poleUp legs)

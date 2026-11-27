@@ -10805,6 +10805,85 @@ const mkCtx = (world, over = {}) => ({
         );
       }
 
+      // run91 regression pair: the fatal cube fight happened while an
+      // armed relocation/ledger still owned the dispatcher, then recovery
+      // parked the bot in the open. A cube in reach must wall off before
+      // either mover or recovery can consume the step.
+      const mkRun91Cube = (health, extraState = {}) => {
+        const w91 = {};
+        for (let x = 32; x <= 35; x++) {
+          for (let z = 2; z <= 3; z++) w91[NKey(x, 33, z)] = "blackstone";
+        }
+        const b = mkRoof(w91, {
+          pos: new Vec3(34.5, 34, 3.5),
+          health,
+          food: 20,
+          shield45: true,
+          items: [
+            { name: "shield", count: 1 },
+            { name: "cobbled_deepslate", count: 64 },
+            { name: "cooked_porkchop", count: 4 },
+          ],
+          fallback: () => "air",
+        });
+        b.attack = async (ent) => { b._hist.push(`attack:${ent?.name || "?"}`); };
+        b.entities.cube91 = { name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(35.5, 34, 2.5) };
+        const st = {
+          _fortressAxis: "x",
+          _fortressSign: 1,
+          _relocate: { x0: 34.5, z0: 3.5, until: Date.now() + 90000, dir: [1, 0], order: [[1, 0]], fails: 0, rot: 0, escapeFrom: [], target: { x: 42, z: 3 }, _digCommit: { dx: 1, dz: 0, left: 3 } },
+          ...extraState,
+        };
+        return { b, st };
+      };
+      const drive91 = async ({ b, st }) => {
+        const logs = [];
+        const r = await withWalloffClock(b, () =>
+          netherHorizonStep(b, null, st, (m) => logs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }))
+        );
+        return { r, logs, text: `${r?.message || ""} ${logs.join(" ")}` };
+      };
+
+      {
+        const fx = mkRun91Cube(12);
+        const out = await drive91(fx);
+        check(
+          "run91: magma_cube in reach preempts armed relocation for wall-off",
+          /walloff/.test(out.text) &&
+            !/relocate|nether foe /.test(out.text) &&
+            / w[12]/.test(out.text) &&
+            fx.b._hist.includes("place") &&
+            fx.b._hist.some((h) => h.startsWith("attack:magma_cube")) &&
+            !/^err /.test(out.text),
+          `msg=${out.text.slice(0, 130)} hist=${fx.b._hist.join(",").slice(0, 150)}`
+        );
+      }
+
+      {
+        const fx = mkRun91Cube(7, { _recoveryHold: { since: Date.now() - 1000, bestHp: 7, lastGainAt: Date.now() - 1000 } });
+        const out = await drive91(fx);
+        // Same contact while a relocation goto still owns the pathfinder:
+        // the generic low-hp reflex must still spend the wall/shield instead
+        // of yielding every defensive move to _phaseMove.
+        const { CombatReflex } = await import("./combat-reflex.js");
+        const moving = mkRun91Cube(7);
+        moving.b._phaseMove = { x: 42, z: 3 };
+        const reflex = new CombatReflex({ bot: moving.b, cfg: {}, log: () => {} });
+        await reflex._tick();
+        await new Promise((r) => setTimeout(r, 35));
+        const reflexCover = moving.b._hist.includes("place") && moving.b._hist.includes("activate:true");
+        check(
+          "run91: recovery hold yields to an active magma_cube instead of freezing exposed",
+          /walloff/.test(out.text) &&
+            !/recovery-hold hp=|relocate|nether foe /.test(out.text) &&
+            fx.b._hist.some((h) => h.startsWith("attack:magma_cube")) &&
+            fx.b._hist.includes("place") &&
+            reflexCover &&
+            !/^err /.test(out.text),
+          `msg=${out.text.slice(0, 130)} hist=${fx.b._hist.join(",").slice(0, 150)} reflex=${moving.b._hist.join(",").slice(0, 120)} hold=${JSON.stringify(fx.st._recoveryHold)}`
+        );
+      }
+
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

@@ -154,11 +154,11 @@ const EDGE_HOLD_REACH = 3.2;
 const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
 
 // Basalt-delta magma-cube cover (the -4,72,-8 death — the "escape" swam
-// a lava seep): at/above bridge height the fight is a plugged doorway or
-// a held rim, never a chase across the edge. Wall spend order — the
-// blast-firm trio (nether-fortress's BLAST_FIRM isn't exported, so the
-// list is duplicated here).
-const MAGMA_TACTIC_Y = 48;
+// a lava seep): the fight is a plugged doorway or a held rim at ANY nether
+// height, never a chase across the edge. Wall spend order — the blast-firm
+// trio (nether-fortress's BLAST_FIRM isn't exported, so the list is
+// duplicated here).
+const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 
 export class CombatReflex {
@@ -1469,10 +1469,16 @@ export class CombatReflex {
       if (coverFoe) {
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
         this._chaseGoal(null);
-        if (!bot._phaseMove && !bot._eating) {
+        if (!bot._eating) {
           // a lava/drop-vetoed step into cover; a rim with no safe cell
-          // holds ground behind sneak+shield+wall instead
-          if (!this._netherStepAway(coverFoe.position)) void this._netherHoldGround(coverFoe.position);
+          // holds ground behind sneak+shield+wall instead. A phase move may
+          // own the pathfinder, but it must not suspend the low-hp magma
+          // wall — the fatal cube fight happens exactly inside those moves.
+          if (!bot._phaseMove) {
+            if (!this._netherStepAway(coverFoe.position)) void this._netherHoldGround(coverFoe.position);
+          } else if (this._mobName(coverFoe) === "magma_cube") {
+            void this._netherHoldGround(coverFoe.position);
+          }
         }
         const pork =
           hp <= 14
