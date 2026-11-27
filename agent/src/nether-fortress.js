@@ -1683,7 +1683,7 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
         // yo-yos: the rise legs drag the bot back up before any descent
         // commits. At height inside the trap the answer is the committed
         // descent — one exclusive owner down to the walkable delta floor.
-        if (pos.y >= 75 && !mem._committedDescent) {
+        if (pos.y >= 75 && pos.y < 108 && !mem._committedDescent) {
           mem._committedDescent = { x: Math.floor(pos.x), z: Math.floor(pos.z), until: Date.now() + 240000 };
           mem._relocate = null; // the descent owns the bot — no relocation tug-of-war
         }
@@ -5629,6 +5629,10 @@ function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
   return best;
 }
 
+function roofSearchOnly(mem, y) {
+  return y >= 108 && !mem?._descentLock && !mem?._fortressSite;
+}
+
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const rel = mem._relocate;
   const p = bot.entity?.position;
@@ -5639,11 +5643,18 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const fx0 = Math.floor(p.x);
   const fy0 = Math.floor(p.y);
   const fz0 = Math.floor(p.z);
+  if (roofSearchOnly(mem, fy0)) {
+    mem._relocate = null;
+    mem._oscRing = [];
+    mem._roofMode = true;
+    steerAway(bot, mem);
+    return travelDone(log, `roof search-retarget y=${fy0}`);
+  }
   const xzTrail = Array.isArray(rel._xzTrail) ? rel._xzTrail : (rel._xzTrail = []);
   xzTrail.push({ x: fx0, z: fz0 });
   if (xzTrail.length > 16) xzTrail.shift();
   const cyc = xzCycleInfo(xzTrail);
-  if (cyc && fy0 >= 56 && xzTrail.length >= 10 && cyc.bbox <= 4 && cyc.repeats >= 4) {
+  if (cyc && fy0 >= 56 && fy0 < 108 && xzTrail.length >= 10 && cyc.bbox <= 4 && cyc.repeats >= 4) {
     noteTrapZone(mem, fx0, fz0);
     mem._committedDescent = { x: fx0, z: fz0, until: Date.now() + 240000 };
     mem._relocate = null;
@@ -5659,7 +5670,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     rel._xzTrail = [];
     mem._columnScan = null;
     mem._columnScanAt = null;
-    if (fy0 <= 38 && firmStock(bot) >= 32) {
+    if (fy0 <= 55 && firmStock(bot) >= 32) {
       mem._relocate = null;
       mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
       log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${cyc.bbox} reps=${cyc.repeats} — breakout-rise`);
@@ -5697,7 +5708,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         !hotKind(blockAt(bot, fx, fy - 1, fz)) &&
         !hotKind(blockAt(bot, fx, fy, fz)) &&
         !hotKind(blockAt(bot, fx, fy + 1, fz));
-      if (minTrap >= 20 && safeHere) escapedTraps = true;
+      if (distMoved >= 8 && minTrap >= 20 && safeHere) escapedTraps = true;
     }
   }
   if (distMoved >= 30 || escapedTraps) {
@@ -5884,8 +5895,23 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (rel.target) {
       const tx = rel.target.x - q0.x;
       const tz = rel.target.z - q0.z;
-      if (Math.hypot(tx, tz) < 10) {
-        rel.target = null; // arrived — the rise legs take it from here
+      if (Math.hypot(tx, tz) < 4) {
+        // Arrival at the scanned mass completes the relocation outright.
+        // Clearing only the target left _relocate armed, so the dispatcher
+        // never handed the column back to the rise legs and repeated the
+        // zero-net relocation/complete churn seen as column_relocations=81.
+        mem._relocate = null;
+        mem._beamDead = {};
+        mem._beamDeadStreak = null;
+        mem._sealedRise = null;
+        mem._ledgeRefusals = null;
+        mem._oscRing = [];
+        mem._hzStill = 0;
+        mem._relocations = (mem._relocations || 0) + 1;
+        mem._climbGrace = 30;
+        halt(bot);
+        log?.(`[nether] relocateColumn target-arrive #${mem._relocations}`);
+        return travelDone(log, `fortress relocate target-arrive #${mem._relocations}`);
       } else {
         // The scan target is a bias, never a monopoly: if that bearing is
         // portal-banned or physically vetoed, the cavity-scored fallbacks
@@ -6079,7 +6105,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   // is a dig/lava veto inside rock (iter44's contract) — descending
   // there would tear up good terrain for nothing.
   rel._airFail = rel._sawFloor ? 0 : (rel._airFail || 0) + 1;
-  if ((rel._airFail || 0) >= 2 && (bot.entity?.position?.y ?? 0) >= 55 && !mem._committedDescent) {
+  if ((rel._airFail || 0) >= 2 && (bot.entity?.position?.y ?? 0) >= 55 && (bot.entity?.position?.y ?? 0) < 108 && !mem._committedDescent) {
     // iter44 regression guard: the conversion is only honest when EVERY
     // cardinal out of here is floorless (the run-77 pillar top). A
     // corner cell with even one floored bearing — iter44's rock box —
@@ -6694,6 +6720,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       !mem._committedRise &&
       !mem._committedDescent &&
       pp.y >= 58 &&
+      pp.y < 108 &&
       !localClimbColumn(bot, Math.floor(pp.x), Math.floor(pp.y), Math.floor(pp.z)).good &&
       Object.keys(mem._beamDead || {}).length >= 1
     ) {
@@ -6745,11 +6772,18 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       for (const pt of ring) grossUp = Math.max(grossUp, pt.y - first.y);
       if (netY < 2 && netXZ < 4 && grossUp < 3) {
         noteTrapZone(mem, Math.floor(op.x), Math.floor(op.z));
-        mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
         mem._oscRing = [];
         mem._sealedRise = null;
         mem._beamDeadStreak = null;
-        log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
+        if (roofSearchOnly(mem, op.y)) {
+          mem._roofMode = true;
+          mem._relocate = null;
+          steerAway(bot, mem);
+          log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — roof retarget`);
+        } else {
+          mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
+          log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
+        }
       }
     }
   }

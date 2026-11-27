@@ -10884,6 +10884,74 @@ const mkCtx = (world, over = {}) => ({
         );
       }
 
+  // iter73 run-92 speed regressions: roof height must not be surrendered
+  // by a false relocation/descent, and the y=39..55 pocket loop must get
+  // the same breakout a y<=38 pocket already had.
+  {
+    const { netherHorizonStep } = await import("./nether-fortress.js");
+    const floor113 = {};
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 2; z++) floor113[NKey(x, 112, z)] = "netherrack";
+    const roofBot = mkRoof(floor113, {
+      pos: new Vec3(0.5, 113, 0.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    const roofState = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+    };
+    const roofLogs = [];
+    const rr = await netherHorizonStep(roofBot, null, roofState, (m) => roofLogs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    check(
+      "iter73: roof y>=108 retargets search instead of false relocation descent",
+      /roof search-retarget/.test(`${rr?.message || ""} ${roofLogs.join(" ")}`) &&
+        roofState._relocate == null &&
+        roofState._roofMode === true &&
+        roofState._committedDescent == null,
+      `msg=${rr?.message || ""} logs=${roofLogs.join(" | ")} state=${JSON.stringify({ rel: roofState._relocate, cd: roofState._committedDescent, roof: roofState._roofMode })}`
+    );
+
+    const floor50 = {};
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 2; z++) floor50[NKey(x, 49, z)] = "netherrack";
+    const loopBot = mkRoof(floor50, {
+      pos: new Vec3(0.5, 50, 0.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    const trail = [];
+    for (let i = 0; i < 14; i++) trail.push({ x: i % 2, z: (i >> 1) % 2 });
+    const loopState = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], _xzTrail: trail },
+    };
+    const loopLogs = [];
+    const lr = await netherHorizonStep(loopBot, null, loopState, (m) => loopLogs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const arriveBot = mkRoof(floor50, {
+      pos: new Vec3(0.5, 50, 0.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    const arriveState = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: { x0: -20, z0: 0, until: Date.now() + 90000, dir: null, fails: 1, rot: 1, escapeFrom: [], target: { x: 1, z: 0 } },
+    };
+    const arriveLogs = [];
+    const ar = await netherHorizonStep(arriveBot, null, arriveState, (m) => arriveLogs.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    check(
+      "iter73: y=39..55 pocket loop gets breakout-rise instead of endless retarget",
+      /floor-loop breakout-rise/.test(`${lr?.message || ""} ${loopLogs.join(" ")}`) &&
+        loopState._committedRise?.x === 0 &&
+        loopState._committedRise?.z === 0 &&
+        loopState._relocate == null &&
+        /target-arrive/.test(`${ar?.message || ""} ${arriveLogs.join(" ")}`) &&
+        arriveState._relocate == null &&
+        (arriveState._relocations || 0) === 1,
+      `msg=${lr?.message || ""} arrive=${ar?.message || ""} logs=${loopLogs.join(" | ")} rise=${JSON.stringify(loopState._committedRise)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.
@@ -13184,6 +13252,7 @@ const mkCtx = (world, over = {}) => ({
       `rp=${JSON.stringify(rp)} rs=${rs} wall=${Math.round(wallP)}ms,${Math.round(wallS)}ms hist=${dryBot._hist.join(",")}`
     );
   }
+
 }
 
 console.log(
