@@ -108,6 +108,10 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       // not a roof column.
       const needFloor = p.y < 60;
       const adequate = solid >= 10 && bestRun >= 6 && (!needFloor || floor >= 5) && maxRunEnd >= 80;
+      // A run that actually ends at the nether ceiling is a roof join.
+      // maxRunEnd is the top of the longest unbroken sample run, so a
+      // y=80 blob with a void and a separate cap does not qualify.
+      const fullRoof = hot === 0 && maxRunEnd >= 104;
       const quality =
         Math.min(solid, 18) * 1.5 +
         Math.min(bestRun, 8) * 4 +
@@ -115,12 +119,24 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
         (adequate ? 30 : 0);
       const score = quality - d * (adequate ? 1.35 : 0.55) - hot * 8 - floorHot * 10 - trapPenalty;
       if ((solid >= 8 || bestRun >= 3) && hot === 0 && !scanClimbFailed(mem, cx, cz)) {
-        cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score, maxRunEnd, roofViable: adequate });
+        cols.push({ x: cx, z: cz, d, solid, run: bestRun, floor, score, maxRunEnd, fullRoof, roofViable: adequate });
       }
     }
   }
   cols.sort((a, b) => b.score - a.score);
-  const best = cols.find((c) => c.roofViable && c.d >= 10) || null;
+  // Quality is capped, so a nearer y=80 stub used to outscore a real roof
+  // join 30m farther. When a fullRoof column is loaded, it wins unless the
+  // stub is more than 30m closer (iter75's distant saturated mass stays
+  // the nearer adequate column).
+  const pool = cols.filter((c) => c.roofViable && c.d >= 10);
+  const fulls = pool.filter((c) => c.fullRoof);
+  const stubs = pool.filter((c) => !c.fullRoof);
+  let best = pool[0] || null;
+  if (fulls.length) {
+    const topFull = fulls[0];
+    const topStub = stubs[0] || null;
+    if (!topStub || topFull.d - topStub.d <= 30) best = topFull;
+  }
   // Floor exploration: when no climb mass is loaded yet, prefer the cardinal
   // whose y=40..55 samples have the most walkable support/open cavity. This
   // moves the scan frontier into fresh chunks instead of re-pilling the void.
@@ -161,24 +177,40 @@ function localClimbColumn(bot, x, y, z) {
   let solid = 0;
   let bestRun = 0;
   let hot = 0;
+  let roofGap = false;
+  // Through the ceiling band. A basalt blob at y=62..81 with air until
+  // the real roof at y=108 used to read as a good wall: the samples saw
+  // the blob and never required the run to stay continuous across it.
+  const yTop = 116;
   for (let ox = -3; ox <= 3; ox++) {
     for (let oz = -3; oz <= 3; oz++) {
       if (ox * ox + oz * oz > 10) continue;
       let run = 0;
-      for (let yy = y + 4; yy <= 110; yy += 3) {
+      let lastSolidY = null;
+      let broke = false;
+      for (let yy = y + 4; yy <= yTop; yy += 3) {
         const b = blockAt(bot, x + ox, yy, z + oz);
         if (hotKind(b)) {
           hot++;
           run = 0;
         } else if (standableFloor(b)) {
+          if (lastSolidY != null && yy - lastSolidY >= 20) broke = true;
+          lastSolidY = yy;
           solid++;
           run++;
           if (run > bestRun) bestRun = run;
         } else run = 0;
       }
+      if (broke) roofGap = true;
     }
   }
-  return { solid, run: bestRun, hot, good: solid >= 8 && bestRun >= 2 && hot === 0 };
+  return {
+    solid,
+    run: bestRun,
+    hot,
+    roofGap,
+    good: solid >= 8 && bestRun >= 2 && hot === 0 && !roofGap,
+  };
 }
 
 function cachedLocalClimbScan(bot, mem) {
@@ -894,14 +926,135 @@ function stuckRiseColumn(mem, x, z) {
   return arr.some((c) => c && Date.now() - (c.t || 0) < 10 * 60 * 1000 && Math.hypot(x - c.x, z - c.z) <= 2.5);
 }
 
-function commitRiseAbort(bot, mem, log) {
+function noteRiseDome(mem, x, z) {
+  if (!mem || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  const arr = Array.isArray(mem._riseDomes) ? mem._riseDomes : (mem._riseDomes = []);
+  const dup = arr.find((d) => Math.hypot(x - d.x, z - d.z) <= 8);
+  if (dup) {
+    dup.x = x;
+    dup.z = z;
+    dup.t = Date.now();
+    dup.r = 24;
+    return;
+  }
+  arr.push({ x, z, r: 24, t: Date.now() });
+  if (arr.length > 8) arr.shift();
+}
+
+function inRiseDome(mem, x, z) {
+  const t = Date.now();
+  return (Array.isArray(mem?._riseDomes) ? mem._riseDomes : []).some(
+    (d) => d && t - (d.t || 0) < 10 * 60 * 1000 && Math.hypot(x - d.x, z - d.z) <= (d.r || 24)
+  );
+}
+
+function entWithin(bot, re, maxD) {
+  const self = bot?.entity?.position;
+  if (!self) return false;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e.isValid === false) continue;
+    if (!re.test(entName(e))) continue;
+    if (Math.hypot(e.position.x - self.x, e.position.y - self.y, e.position.z - self.z) <= maxD) return true;
+  }
+  return false;
+}
+
+// Straight 3x3 air to a diggable ceiling. Refuses lava, fire, magma, a
+// long gap, a thin bag, low hp, a cube inside 12m, a ghast inside 64m,
+// or a blaze/skeleton inside 24m. Does not move the bot.
+function stubCrustClear(bot, x, y, z) {
+  if ((bot.health ?? 20) < 18) return null;
+  if (magmaCubeThreat(bot)) return null;
+  if (entWithin(bot, /^magma_cube$/, 12)) return null;
+  if (entWithin(bot, /^ghast$/, 64)) return null;
+  if (entWithin(bot, /^(blaze|skeleton|wither_skeleton)$/, 24)) return null;
+  const maxY = Math.min(116, y + 34);
+  let ceilingY = 0;
+  for (let yy = y + 1; yy <= maxY; yy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (hotKind(blockAt(bot, x + dx, yy, z + dz))) return null;
+      }
+    }
+    const c = blockAt(bot, x, yy, z);
+    if (c && !isAir(c)) {
+      if (!PREFERRED.test(c.name || "") || !diggable(c)) return null;
+      ceilingY = yy;
+      break;
+    }
+  }
+  if (!ceilingY) return null;
+  const gap = ceilingY - y;
+  if (gap <= 0 || gap > 34) return null;
+  if (firmStock(bot) < gap + 12) return null;
+  return { ceilingY, gap };
+}
+
+function stubPushAbort(bot) {
+  if ((bot?.health ?? 20) < 18) return true;
+  if (magmaCubeThreat(bot)) return true;
+  if (entWithin(bot, /^magma_cube$/, 12)) return true;
+  if (entWithin(bot, /^ghast$/, 64)) return true;
+  if (entWithin(bot, /^(blaze|skeleton|wither_skeleton)$/, 24)) return true;
+  return false;
+}
+
+function armFullRoofRelocate(bot, mem, p, x, z) {
+  const scan = runtimeColumnScan(bot, mem);
+  mem._relocate = {
+    x0: p.x,
+    z0: p.z,
+    until: Date.now() + 360000,
+    dir: null,
+    fails: 1,
+    rot: 1,
+    escapeFrom: [{ x, z }],
+    target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
+    explore: !scan.best,
+  };
+  if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
+  else if (scan.best) {
+    mem._relocate._scanLogged = true;
+    // logged by the caller when it wants the line; keep the fields
+  }
+  return scan;
+}
+
+async function commitRiseAbort(bot, mem, log, mcData = null, deadline = 0) {
   const p = bot?.entity?.position;
   if (!p || p.y >= 88) return null;
   const x = Math.floor(p.x);
   const y = Math.floor(p.y);
   const z = Math.floor(p.z);
+  const yStart = p.y;
+  // Already on top of a dead stub: try one guarded pole into the ceiling
+  // before giving the altitude back. y>=88 stays on its own crust path.
+  if (y >= 74 && y < 88) {
+    const clear = stubCrustClear(bot, x, y, z);
+    if (clear) {
+      const capY = Math.min(116, clear.ceilingY + 3);
+      const rose = await poleUp(bot, mcData, mem, deadline || Date.now() + STEP_MS, capY, clear.gap + 5, {
+        bareCrust: true,
+        committed: true,
+        center: 0.16,
+        hpIn: bot.health ?? 20,
+        stubPush: true,
+      }).catch(() => 0);
+      const p1 = bot.entity?.position;
+      if (rose > 0 && p1 && p1.y >= yStart + 0.8 && !stubPushAbort(bot)) {
+        mem._riseNop = null;
+        mem._workY = null;
+        mem._riseMiss = 0;
+        mem._climbMiss = 0;
+        mem._roofMode = true;
+        log?.(`[nether] crust-pillar stub y=${y}->${Math.floor(p1.y)}`);
+        return travelDone(log, `fortress crust-pillar y=${y}->${Math.floor(p1.y)}`);
+      }
+    }
+  }
   noteScanClimbFail(mem, x, z);
   noteTrapZone(mem, x, z);
+  noteRiseDome(mem, x, z);
   mem._riseNop = null;
   mem._workY = null;
   mem._riseMiss = 0;
@@ -920,20 +1073,8 @@ function commitRiseAbort(bot, mem, log) {
     log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, committed descent`);
     return travelDone(log, `fortress rise abort descent y=${y}`);
   }
-  const scan = runtimeColumnScan(bot, mem);
-  mem._relocate = {
-    x0: p.x,
-    z0: p.z,
-    until: Date.now() + 360000,
-    dir: null,
-    fails: 1,
-    rot: 1,
-    escapeFrom: [{ x, z }],
-    target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
-    explore: !scan.best,
-  };
-  if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
-  log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, retarget`);
+  const scan = armFullRoofRelocate(bot, mem, p, x, z);
+  log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, retarget${scan.best ? ` full=${scan.best.fullRoof ? 1 : 0}@${scan.best.x},${scan.best.z}` : ""}`);
   return travelDone(log, `fortress rise abort retarget y=${y}`);
 }
 
@@ -941,7 +1082,7 @@ function commitRiseAbort(bot, mem, log) {
 // re-aborts a column already in _scanClimbFails without waiting another
 // six empty steps (relocate must not walk back onto it). A real +y clears
 // the streak. y>=88 is never touched.
-function absorbStuckRise(bot, mem, log, y0, opts = null) {
+async function absorbStuckRise(bot, mem, log, y0, opts = null) {
   const p = bot?.entity?.position;
   if (!mem || !p || p.y >= 88 || y0 >= 88) return null;
   const x = Math.floor(p.x);
@@ -951,8 +1092,9 @@ function absorbStuckRise(bot, mem, log, y0, opts = null) {
     mem._riseNop = null;
     return null;
   }
-  if (opts?.bannedOnly) return stuckRiseColumn(mem, x, z) ? commitRiseAbort(bot, mem, log) : null;
-  if (stuckRiseColumn(mem, x, z)) return commitRiseAbort(bot, mem, log);
+  const abort = () => commitRiseAbort(bot, mem, log, opts?.mcData, opts?.deadline);
+  if (opts?.bannedOnly) return stuckRiseColumn(mem, x, z) ? abort() : null;
+  if (stuckRiseColumn(mem, x, z)) return abort();
   const prev = mem._riseNop;
   if (!prev || Math.hypot(x - prev.x, z - prev.z) > 1.6 || Math.abs(y - prev.y) > 1) {
     mem._riseNop = { x, z, y, n: 1 };
@@ -961,7 +1103,7 @@ function absorbStuckRise(bot, mem, log, y0, opts = null) {
   prev.n += 1;
   prev.y = y;
   if (prev.n < RISE_NOP_LIMIT) return null;
-  return commitRiseAbort(bot, mem, log);
+  return abort();
 }
 
 function rotateBeam(bot, state) {
@@ -1689,7 +1831,13 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   // A column already banned for an empty rise must not be climbed again
   // after relocate clears. The upper crust (y>=88) keeps its own exits.
   if (pos.y < 88 && stuckRiseColumn(mem, x, z)) {
-    const again = commitRiseAbort(bot, mem, log);
+    const again = await commitRiseAbort(bot, mem, log, mcData, deadline);
+    if (again) return again;
+  }
+  // A neighboring cell of a banned dome is the same dead cap. Do not stair
+  // back up it; the abort either poles a clean shaft or descends.
+  if (pos.y < 88 && pos.y >= 56 && inRiseDome(mem, x, z) && localClimbColumn(bot, x, y, z).roofGap) {
+    const again = await commitRiseAbort(bot, mem, log, mcData, deadline);
     if (again) return again;
   }
   // iter35 run-43/44: the beamdead/trailback claims below call here() but
@@ -2044,7 +2192,7 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   halt(bot);
   // The stair goto can refuse the lip and still report a rise. Six of
   // those on one spot below y=88 ban the column instead of ratcheting.
-  const noRise = absorbStuckRise(bot, mem, log, pos.y);
+  const noRise = await absorbStuckRise(bot, mem, log, pos.y, { mcData, deadline });
   if (noRise) return noRise;
   return travelDone(log, `fortress rise y=${yMsg}`);
 }
@@ -3855,6 +4003,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       if ((bot.health ?? 20) <= 14) break;
       if (opts?.bareCrust && magmaCubeThreat(bot)) break;
       if (opts?.bareCrust && Number.isFinite(opts?.hpIn) && (bot.health ?? 20) < opts.hpIn - 0.5) break;
+      if (opts?.stubPush && stubPushAbort(bot)) break;
       const p = bot.entity?.position;
       if (!p) break;
       const foe = Object.values(bot.entities || {}).find((e) => {
@@ -6062,7 +6211,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     rel._xzTrail = [];
     mem._columnScan = null;
     mem._columnScanAt = null;
-    if (fy0 <= 55 && firmStock(bot) >= 32) {
+    const domeHere = inRiseDome(mem, fx0, fz0) || localClimbColumn(bot, fx0, fy0, fz0).roofGap;
+    if (fy0 <= 55 && firmStock(bot) >= 32 && !domeHere) {
       mem._relocate = null;
       mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
       mem._scanLoopTrail = [];
@@ -6330,7 +6480,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         rel.target = { x: scan.best.x, z: scan.best.z };
         if (!rel._scanLogged) {
           rel._scanLogged = true;
-          log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} floor=${scan.best.floor} d=${scan.best.d | 0}`);
+          log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} maxRunEnd=${scan.best.maxRunEnd} full=${scan.best.fullRoof ? 1 : 0} floor=${scan.best.floor} d=${scan.best.d | 0}`);
         }
       }
     }
@@ -6671,8 +6821,24 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     // Hand off to the floor-level traverse: rot=1/fails=1 pre-trips the
     // blind rotation so runtime-scan steering engages immediately —
     // the whole point of the descent is reaching a scan-proven support column.
+    // A rise-nop descent already knows the dome is dead: aim at a fullRoof
+    // column now, so the next step does not break out back up the same cap.
+    const scan = d.fromRiseNop ? runtimeColumnScan(bot, mem) : null;
     mem._floorTraverse = { x0: p.x, z0: p.z };
-    mem._relocate = { x0: p.x, z0: p.z, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [] };
+    mem._relocate = {
+      x0: p.x,
+      z0: p.z,
+      until: Date.now() + 360000,
+      dir: null,
+      fails: 1,
+      rot: 1,
+      escapeFrom: d.fromRiseNop ? [{ x: d.x, z: d.z }] : [],
+      target: scan?.best ? { x: scan.best.x, z: scan.best.z } : null,
+    };
+    if (scan?.best) {
+      mem._relocate._scanLogged = true;
+      log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} maxRunEnd=${scan.best.maxRunEnd} full=${scan.best.fullRoof ? 1 : 0} floor=${scan.best.floor} d=${scan.best.d | 0}`);
+    } else if (scan && !scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
     mem._oscRing = [];
     return travelDone(log, `fortress descent-done y=${y}`);
   }
@@ -7632,12 +7798,12 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     log?.(`[nether] horizon ${err?.message || err}`);
     const axis = axisOf(mem);
     if (y < BAND_LO || y > BAND_HI) {
-      const noRise = absorbStuckRise(bot, mem, log, y);
+      const noRise = await absorbStuckRise(bot, mem, log, y, { mcData });
       if (noRise) return noRise;
       return travelDone(log, `fortress rise y=${y | 0}`);
     }
     if (axis) return travelDone(log, `fortress tunnel ${axis} y=${y | 0}`);
-    const noRise = absorbStuckRise(bot, mem, log, y);
+    const noRise = await absorbStuckRise(bot, mem, log, y, { mcData });
     if (noRise) return noRise;
     return travelDone(log, `fortress rise y=${y | 0}`);
   } finally {

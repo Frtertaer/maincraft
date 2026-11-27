@@ -1477,7 +1477,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     // iter81: an empty roof rise below the upper crust (run 100, y=50 for
     // ~50s) bans the column. y>=88 keeps the ceiling/bridge contract.
     if (pos.y < 88) {
-      const banned = absorbStuckRise(bot, mem, log, pos.y, { bannedOnly: true });
+      const banned = await absorbStuckRise(bot, mem, log, pos.y, { bannedOnly: true, mcData, deadline });
       if (banned) return finish(banned);
     }
     // iter28 run-30: the per-step wipe re-armed the pin it cleared —
@@ -1617,7 +1617,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       if ((!p1 || p1.y < pos.y + 0.5) && Date.now() < deadline - 4000) {
         await roofLateralBore(bot, mcData, mem, deadline);
       }
-      const noRise = absorbStuckRise(bot, mem, log, pos.y);
+      const noRise = await absorbStuckRise(bot, mem, log, pos.y, { mcData, deadline });
       if (noRise) return finish(noRise);
       return finish(travelDone(log, `roof rise y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }

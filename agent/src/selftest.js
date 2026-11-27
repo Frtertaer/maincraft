@@ -11539,6 +11539,104 @@ const mkCtx = (world, over = {}) => ({
       `r=${rG?.message} dug=${dug} q=${qG.x.toFixed(1)},${qG.y.toFixed(1)},${qG.z.toFixed(1)} ore=${oreLeft} ${logsG.join(" ").slice(0, 200)}`
     );
   }
+
+  // iter82 run-101: a y=80 basalt stub with a void under the real roof must
+  // lose to a farther column whose unbroken run reaches y>=104, and the
+  // local scan must not call the holed stub a good climb.
+  {
+    const w82 = {};
+    for (let yy = 40; yy <= 81; yy++) w82[NKey(12, yy, 0)] = "basalt";
+    for (let yy = 108; yy <= 116; yy++) w82[NKey(12, yy, 0)] = "basalt";
+    for (let yy = 40; yy <= 116; yy++) w82[NKey(-36, yy, 0)] = "netherrack";
+    const b82 = mkRoof(w82, {
+      pos: new Vec3(0.5, 50, 0.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    const mem82 = {};
+    const scan82 = fortMod.runtimeColumnScan(b82, mem82, 56, 6);
+    const near82 = scan82.cols.find((c) => c.x === 12 && c.z === 0);
+    const far82 = scan82.cols.find((c) => c.x === -36 && c.z === 0);
+    const stubLocal = fortMod.localClimbColumn(b82, 12, 50, 0);
+    const roofLocal = fortMod.localClimbColumn(b82, -36, 50, 0);
+    check(
+      "iter82: fullRoof column beats a nearer y=80 stub, and the stub is not a good climb",
+      scan82.best?.x === -36 &&
+        scan82.best?.z === 0 &&
+        scan82.best?.fullRoof === true &&
+        near82 &&
+        near82.fullRoof !== true &&
+        near82.maxRunEnd >= 80 &&
+        near82.maxRunEnd < 104 &&
+        far82?.maxRunEnd >= 104 &&
+        far82.fullRoof === true &&
+        stubLocal.good !== true &&
+        stubLocal.roofGap === true &&
+        roofLocal.good === true &&
+        roofLocal.roofGap !== true,
+      `best=${JSON.stringify(scan82.best)} near=${JSON.stringify(near82)} far=${JSON.stringify(far82)} stub=${JSON.stringify(stubLocal)} roof=${JSON.stringify(roofLocal)}`
+    );
+  }
+
+  // iter82: at y=80 a clean 3x3 shaft to y=110 poles up. A ghast inside
+  // 64m, or lava in the shaft, keeps the committed descent instead.
+  {
+    const shaft82 = () => {
+      const w = {};
+      w[NKey(0, 79, 0)] = "basalt";
+      for (let xx = -1; xx <= 1; xx++) {
+        for (let zz = -1; zz <= 1; zz++) {
+          for (let yy = 110; yy <= 116; yy++) w[NKey(xx, yy, zz)] = "basalt";
+        }
+      }
+      return w;
+    };
+    const boot82 = (extra, entities) => {
+      const b = mkRoof(Object.assign(shaft82(), extra || {}), {
+        pos: new Vec3(0.5, 80, 0.5),
+        items: [{ name: "basalt", count: 60 }, { name: "diamond_pickaxe", count: 1 }],
+        health: 20,
+        fallback: () => "air",
+      });
+      patchWalk(b);
+      b.entities = entities || {};
+      return b;
+    };
+    const push82 = async (b) => {
+      const mem = {};
+      const logs = [];
+      let out = null;
+      for (let i = 0; i < 6; i++) {
+        out = await fortMod.absorbStuckRise(b, mem, (m) => logs.push(m), 80, { mcData: null, deadline: Date.now() + 30000 });
+      }
+      return { out, logs, mem, q: b.entity.position };
+    };
+    const clean = await push82(boot82());
+    const ghastBot = boot82(null, {
+      7: { name: "ghast", position: new Vec3(0.5, 80, 40.5), isValid: true },
+    });
+    const ghast = await push82(ghastBot);
+    const lavaBot = boot82({ [NKey(1, 100, 0)]: "lava" });
+    const lava = await push82(lavaBot);
+    const cleanText = `${clean.out?.message || ""} ${clean.logs.join(" ")}`;
+    const ghastText = `${ghast.out?.message || ""} ${ghast.logs.join(" ")}`;
+    const lavaText = `${lava.out?.message || ""} ${lava.logs.join(" ")}`;
+    check(
+      "iter82: y=80 rise-nop poles a clean shaft and vetoes a ghast or lava for descent",
+      clean.q.y >= 81 &&
+        /crust-pillar/.test(cleanText) &&
+        !clean.mem._committedDescent &&
+        ghast.q.y < 81 &&
+        ghast.mem._committedDescent &&
+        /rise abort descent/.test(ghastText) &&
+        !/crust-pillar/.test(ghastText) &&
+        lava.q.y < 81 &&
+        lava.mem._committedDescent &&
+        /rise abort descent/.test(lavaText) &&
+        !/crust-pillar/.test(lavaText),
+      `clean=${clean.q.y.toFixed(1)} ${cleanText.slice(0, 160)} ghast=${ghast.q.y.toFixed(1)} ${ghastText.slice(0, 120)} lava=${lava.q.y.toFixed(1)} ${lavaText.slice(0, 120)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.
