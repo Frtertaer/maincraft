@@ -3163,6 +3163,13 @@ export async function sneakStepTo(bot, tx, ty, tz, timeoutMs = 3200) {
   let centered = false;
   let settled = false;
   try {
+    const brakeEnd = Math.min(until, Date.now() + 650);
+    while (Date.now() < brakeEnd) {
+      const v = bot.entity?.velocity || {};
+      raw("sneak", true); raw("sprint", false); raw("jump", false); raw("forward", false);
+      if (bot.entity?.onGround !== false && Math.hypot(v.x || 0, v.z || 0) < 0.08) break;
+      await sleep(35);
+    }
     while (Date.now() < until) {
       const p = bot.entity?.position;
       if (!p) break;

@@ -1362,6 +1362,37 @@ function isCliffExposedCell(bot, tx, ty, tz, dir = null) {
   return false;
 }
 
+function exposedAhead(bot, x, y, z, dx, dz) {
+  if (!dx && !dz) return false;
+  return cliffExposedColumn(bot, x + Math.sign(dx), y, z + Math.sign(dz));
+}
+
+function exposedStepDownVeto(bot, fromY, x, y, z, dx, dz) {
+  return y < Math.floor(fromY) && exposedAhead(bot, x, y, z, dx, dz);
+}
+
+function deepShaftColumn(bot, x, y, z) {
+  for (const oy of [1, 2]) {
+    const support = blockAt(bot, x, y - oy, z);
+    if (standableFloor(support) && !hotKind(support)) return false;
+  }
+  let openAir = 0;
+  for (let yy = y - 1; yy >= y - 7; yy--) {
+    const b = blockAt(bot, x, yy, z);
+    if (hotKind(b)) return openAir >= 3;
+    if (standableFloor(b)) return openAir >= 3;
+    openAir++;
+  }
+  return openAir >= 3;
+}
+
+function movementCliffEdge(bot, x, y, z, dir) {
+  if (isCliffExposedCell(bot, x, y, z, dir)) return true;
+  const dx = Math.sign(dir?.dx ?? 0);
+  const dz = Math.sign(dir?.dz ?? 0);
+  return !!(dx || dz) && deepShaftColumn(bot, x + dx * 2, y, z + dz * 2);
+}
+
 async function settleInsideCell(bot, tx, ty, tz, timeoutMs = 900) {
   const until = Date.now() + timeoutMs;
   let settled = false;
@@ -1397,7 +1428,7 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   const fromY = p0?.y ?? iy;
   const stepDir = p0 ? { dx: Math.sign(ix + 0.5 - p0.x), dz: Math.sign(iz + 0.5 - p0.z) } : null;
   if (diagonalCornerVeto(bot, p0, ix, iy, iz)) return false;
-  const cliffEdge = isCliffExposedCell(bot, ix, iy, iz, stepDir);
+  const cliffEdge = movementCliffEdge(bot, ix, iy, iz, stepDir);
   if (fromY - iy > 3) return false;
   if (lavaGoal(bot, ix, iy, iz)) return false;
   const below = blockAt(bot, ix, iy - 1, iz);
@@ -1410,6 +1441,7 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
     if (feet && feet.boundingBox === "block" && !isAir(feet)) return false;
     if (head && head.boundingBox === "block" && !isAir(head)) return false;
   }
+  if (stepDir && exposedStepDownVeto(bot, fromY, ix, iy, iz, stepDir.dx, stepDir.dz)) return false;
   const left = deadline - Date.now();
   if (left < 700) return false;
   if (cliffEdge) {
@@ -1441,6 +1473,12 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
       p0 &&
       Math.floor(p0.y) === iy &&
       Math.hypot(ix + 0.5 - p0.x, iz + 0.5 - p0.z) <= 1.8;
+    const localCliffStep =
+      cliffEdge &&
+      p0 &&
+      iy <= Math.floor(p0.y) &&
+      Math.hypot(ix + 0.5 - p0.x, iz + 0.5 - p0.z) <= 1.8;
+    if (localCliffStep && !directCliffStep) return false;
     r = directCliffStep
       ? { ok: await sneakStepTo(bot, ix, iy, iz, Math.min(3200, left)).catch(() => false) }
       : await executeAction(
@@ -5687,6 +5725,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       for (const dy of [0, -1, 1]) {
         if (bearingFailed) break;
         const ty = Math.floor(q0.y) + dy;
+        if (exposedStepDownVeto(bot, q0.y, cx, ty, cz, dx, dz)) continue;
         // The apron around a portal blocks re-entry, never an exit step
         // whose center increases distance from the portal center.
         if (portalBanned(mem, cx, cz, q0)) {
@@ -5724,7 +5763,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           if (!(await digSolid(bot, mcData, cx, ty + 1, cz, deadline - 1500).catch(() => false))) continue;
           enteredDig = true;
         }
-        const cliffEdge = isCliffExposedCell(bot, cx, ty, cz, { dx, dz });
+        const cliffEdge = movementCliffEdge(bot, cx, ty, cz, { dx, dz });
         const ok = await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 1200, Date.now() + 2600)).catch(() => false);
         const q1 = bot.entity?.position;
         if (q1 && Math.hypot(q1.x - q0.x, q1.z - q0.z) >= 0.5) {

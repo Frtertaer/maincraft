@@ -12419,6 +12419,66 @@ const mkCtx = (world, over = {}) => ({
           `linearTarget=${JSON.stringify(stLin._relocate?.target)} cyclicTarget=${JSON.stringify(stCyc._relocate?.target)} lin=${logsLin.join(" ").slice(-100)} cyc=${logsCyc.join(" ").slice(-100)}`
         );
       }
+      // iter69 run-88 shaft edge: the north tunnel floor steps down one
+      // block at z=-6, then z=-7 opens as a vertical shaft to lava. A
+      // relocation candidate may not admit that exposed step-down; the
+      // same one-block descent remains legal when the next column is floored.
+      {
+        const mkShaftRun = (safeAhead) => {
+          const w69 = {};
+          for (let x = 44; x <= 46; x++) {
+            for (let z = -5; z <= -1; z++) {
+              for (let y = 41; y <= 45; y++) w69[NKey(x, y, z)] = "basalt";
+              w69[NKey(x, 46, z)] = "air";
+              w69[NKey(x, 47, z)] = "air";
+            }
+          }
+          for (let x = 44; x <= 46; x++) {
+            for (let y = 41; y <= 44; y++) w69[NKey(x, y, -6)] = "basalt";
+            w69[NKey(x, 45, -6)] = "air";
+            w69[NKey(x, 46, -6)] = "air";
+            w69[NKey(x, 47, -6)] = "air";
+          }
+          for (let x = 44; x <= 46; x++) {
+            for (let y = 28; y <= 31; y++) w69[NKey(x, y, -7)] = "lava";
+            if (safeAhead) {
+              for (let y = 41; y <= 44; y++) w69[NKey(x, y, -7)] = "basalt";
+              w69[NKey(x, 45, -7)] = "air";
+              w69[NKey(x, 46, -7)] = "air";
+              w69[NKey(x, 47, -7)] = "air";
+            }
+          }
+          const bot = mkRoof(w69, {
+            pos: new Vec3(45.5, 46, -4.5),
+            items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+            fallback: () => "air",
+          });
+          patchWalk(bot);
+          const st = {
+            _fortressAxis: "z",
+            _fortressSign: -1,
+            _relocate: { x0: 45.5, z0: -4.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 45, z: -48 } },
+            _safeTrail: [],
+          };
+          return { bot, st };
+        };
+        const hazard = mkShaftRun(false);
+        for (let i = 0; i < 4; i++) await netherHorizonStep(hazard.bot, null, hazard.st, () => {}).catch(() => null);
+        const qh = hazard.bot.entity.position;
+        check(
+          "iter69: exposed shaft step-down before a deep lava shaft is refused",
+          Math.floor(qh.z) >= -5 && qh.y >= 46,
+          `hazard=${JSON.stringify(qh)}`
+        );
+        const safe = mkShaftRun(true);
+        for (let i = 0; i < 4; i++) await netherHorizonStep(safe.bot, null, safe.st, () => {}).catch(() => null);
+        const qs = safe.bot.entity.position;
+        check(
+          "iter69: ordinary one-block descent with floor beyond remains allowed",
+          Math.floor(qs.z) <= -6 && qs.y >= 44,
+          `safe=${JSON.stringify(qs)}`
+        );
+      }
       // iter54c run-76 (fall arrest): airborne, sinking fast, 3+ below
       // the last ground contact — the watcher halts movement, pins sneak
       // and logs the arrest instead of a silent 20-block fall to death.
