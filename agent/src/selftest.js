@@ -12346,6 +12346,113 @@ const mkCtx = (world, over = {}) => ({
       `retire=${text87b.slice(0, 180)} banned=${fortMod.scanClimbFailed(st87b, 28, -45)} shell=${textShell.slice(0, 220)} rise=${JSON.stringify(stShell._committedRise)} tgt=${JSON.stringify(stShell._relocate && stShell._relocate.target)}`
     );
   }
+  // iter88 run-107: at (80,114,-70) the +x face is blocked and the
+  // corridor x=0..80, z=-76..-56 is already walked. The blind search must
+  // not 180° back down that corridor toward (47,-57).
+  {
+    const seen88 = new Set();
+    for (let x = 0; x <= 80; x++) {
+      for (let z = -76; z <= -56; z++) seen88.add(`${Math.floor(x / 32)},${Math.floor(z / 32)}`);
+    }
+    const w88 = {};
+    w88[NKey(80, 113, -70)] = "netherrack";
+    w88[NKey(81, 114, -70)] = "bedrock";
+    w88[NKey(81, 115, -70)] = "bedrock";
+    for (let x = 40; x <= 79; x++) w88[NKey(x, 113, -70)] = "netherrack";
+    for (let z = -80; z <= -71; z++) {
+      w88[NKey(80, 113, z)] = "netherrack";
+      w88[NKey(80, 114, z)] = "netherrack";
+      w88[NKey(80, 115, z)] = "netherrack";
+    }
+    const b88 = mkRoof(w88, {
+      pos: new Vec3(80.5, 114, -69.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b88);
+    const st88 = {
+      _roofMode: true,
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _roofLeg: { axis: "x", sign: 1, x0: 0, z0: -70 },
+      _roofOut: { axis: "x", sign: 1, x0: 0, z0: -70 },
+      _roofSeen: seen88,
+    };
+    const logs88 = [];
+    let minX = 80.5;
+    for (let i = 0; i < 3; i++) {
+      const r = await roofHighwayStep(b88, null, st88, (m) => logs88.push(m), Date.now() + 20000).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs88.push(r?.message || "");
+      if (b88.entity.position.x < minX) minX = b88.entity.position.x;
+    }
+    const q88 = b88.entity.position;
+    const text88 = logs88.join(" ");
+    const reversed = st88._fortressAxis === "x" && st88._fortressSign === -1;
+    check(
+      "iter88: blocked +x on a walked roof corridor does not reverse toward x=47",
+      minX > 74 &&
+        q88.x > 74 &&
+        q88.y >= 112 &&
+        !reversed &&
+        ((st88._fortressAxis === "z" && st88._fortressSign === -1) || q88.z < -71),
+      `q=${q88.x.toFixed(1)},${q88.y.toFixed(1)},${q88.z.toFixed(1)} minX=${minX.toFixed(1)} ax=${st88._fortressAxis}${st88._fortressSign} ${text88.slice(0, 280)}`
+    );
+  }
+
+  // iter88: a cavernous y=114 deck under solid netherrack y=116..119 must
+  // climb into that sheet and stay there. scanFortressBand from the sheet
+  // still reads a fortress brick at y≈52 (the belt is y=46..84, no dy cut).
+  {
+    const w88b = {};
+    w88b[NKey(0, 113, 0)] = "netherrack";
+    for (let x = 0; x <= 6; x++) {
+      for (let z = -1; z <= 1; z++) {
+        for (let y = 116; y <= 119; y++) w88b[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    w88b[NKey(0, 121, 0)] = "bedrock";
+    w88b[NKey(0, 52, 0)] = "nether_bricks";
+    const b88b = mkRoof(w88b, {
+      pos: new Vec3(0.5, 114, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b88b);
+    const st88b = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+    const logs88b = [];
+    let lowAfter = 999;
+    let sawHigh = false;
+    for (let i = 0; i < 4; i++) {
+      const r = await roofHighwayStep(b88b, null, st88b, (m) => logs88b.push(m), Date.now() + 20000).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs88b.push(r?.message || "");
+      const yy = b88b.entity.position.y;
+      if (yy >= 116) sawHigh = true;
+      if (sawHigh && yy < lowAfter) lowAfter = yy;
+    }
+    const q88b = b88b.entity.position;
+    // The belt samples x/z on a step-3 lattice anchored at the feet.
+    // A 3×3 brick at y=52 next to the bot is on that lattice wherever
+    // the echelon bore stopped, and y=52 is inside the 46..84 sweep.
+    const bx88 = Math.floor(q88b.x);
+    const bz88 = Math.floor(q88b.z);
+    for (let dx = 0; dx <= 2; dx++) {
+      for (let dz = 0; dz <= 2; dz++) b88b._world.set(NKey(bx88 + dx, 52, bz88 + dz), "nether_bricks");
+    }
+    const band88 = await fortMod.scanFortressBand(b88b, 96);
+    check(
+      "iter88: roof echelon holds y=116..120 and scanFortressBand still sees y≈52",
+      sawHigh &&
+        lowAfter >= 116 &&
+        q88b.y >= 116 &&
+        q88b.y <= 120 &&
+        band88 &&
+        band88.found === true &&
+        band88.name === "nether_bricks" &&
+        band88.y === 52,
+      `q=${q88b.x.toFixed(1)},${q88b.y.toFixed(1)},${q88b.z.toFixed(1)} low=${lowAfter} band=${JSON.stringify(band88)} ${logs88b.join(" ").slice(0, 220)}`
+    );
+  }
+
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

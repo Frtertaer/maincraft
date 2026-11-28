@@ -8423,6 +8423,9 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         if (roofSearchOnly(mem, op.y)) {
           mem._roofMode = true;
           mem._relocate = null;
+          // iter88: blind search retargets onto unvisited sectors. A pinned
+          // site keeps the iter79 two-axis course — do not spin it here.
+          if (!(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) mem._roofNeedCourse = true;
           steerAway(bot, mem);
           log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — roof retarget`);
         } else {

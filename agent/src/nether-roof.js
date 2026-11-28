@@ -315,6 +315,66 @@ function noteRoofTrail(mem, pos) {
   if (trail.length > 48) trail.shift();
 }
 
+// iter88: blind roof search remembers 32×32 sectors once the feet are on
+// the upper crust (y>=108). The short trail above forgets a 80-block
+// corridor; this set is what forbids walking it backwards.
+const ROOF_SECTOR = 32;
+const ROOF_LEG_M = 200;
+
+function sectorOf(x, z) {
+  return `${Math.floor(x / ROOF_SECTOR)},${Math.floor(z / ROOF_SECTOR)}`;
+}
+
+function noteRoofSector(mem, pos) {
+  if (!mem || !pos || (pos.y | 0) < 108) return;
+  if (!(mem._roofSeen instanceof Set)) mem._roofSeen = new Set();
+  const key = sectorOf(pos.x, pos.z);
+  if (mem._roofSeen.has(key)) return;
+  mem._roofSeen.add(key);
+  if (!Array.isArray(mem._roofSeenQ)) mem._roofSeenQ = [];
+  mem._roofSeenQ.push(key);
+  if (mem._roofSeenQ.length > 256) mem._roofSeen.delete(mem._roofSeenQ.shift());
+}
+
+function sectorsAheadKeys(pos, axis, sign, n = 5) {
+  const sx = Math.floor(pos.x / ROOF_SECTOR);
+  const sz = Math.floor(pos.z / ROOF_SECTOR);
+  const keys = [];
+  for (let k = 1; k <= n; k++) {
+    keys.push(`${sx + (axis === "x" ? sign * k : 0)},${sz + (axis === "z" ? sign * k : 0)}`);
+  }
+  return keys;
+}
+
+// Unvisited sectors ahead score up. A sector already walked scores down,
+// and a nearer one scores down harder — returning into the corridor loses
+// to any fresh outward ray.
+function sectorScore(mem, pos, axis, sign, n = 5) {
+  const seen = mem?._roofSeen;
+  let score = 0;
+  sectorsAheadKeys(pos, axis, sign, n).forEach((k, i) => {
+    if (seen && seen.has(k)) score -= 100 - i * 10;
+    else score += 10;
+  });
+  return score;
+}
+
+function reversesCorridor(mem, axis, sign) {
+  const out = mem?._roofOut;
+  if (!out || (out.axis !== "x" && out.axis !== "z")) return false;
+  const sg = out.sign === -1 ? -1 : 1;
+  return out.axis === (axis === "z" ? "z" : "x") && sg === -sign;
+}
+
+function rememberOutward(mem, axis, sign, pos) {
+  mem._roofOut = {
+    axis: axis === "z" ? "z" : "x",
+    sign: sign === -1 ? -1 : 1,
+    x0: pos?.x || 0,
+    z0: pos?.z || 0,
+  };
+}
+
 // Short perpendicular (6–12) onto the other closing axis, or onto an
 // unseen 90° sector when the fortress is still unknown. Does not dead-mark
 // the cardinal: a 3-minute _beamDead on z- is what kept run 98 from retrying
@@ -347,16 +407,24 @@ function armRoofBypass(bot, mem, pos, site, log) {
       why = "site";
     }
   }
+  const blind = !(site && Number.isFinite(site.x) && Number.isFinite(site.z));
   if (!axis) {
     const perp = blockedAxis === "x" ? "z" : "x";
     const candidates = [1, -1]
-      .map((sg) => ({ sg, seen: seenAhead(mem, pos, perp, sg), block: localAhead(bot, pos, perp, sg) }))
-      .filter((c) => !c.block && !bypassFailed(mem, pos, perp, c.sg));
+      .map((sg) => ({
+        sg,
+        seen: seenAhead(mem, pos, perp, sg),
+        score: sectorScore(mem, pos, perp, sg, 5),
+        block: localAhead(bot, pos, perp, sg),
+        back: blind && reversesCorridor(mem, perp, sg),
+      }))
+      .filter((c) => !c.block && !bypassFailed(mem, pos, perp, c.sg) && !c.back);
     if (!candidates.length) {
       mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
+      if (blind) mem._roofNeedCourse = true;
       return false;
     }
-    candidates.sort((a, b) => a.seen - b.seen);
+    candidates.sort((a, b) => b.score - a.score || a.seen - b.seen);
     axis = perp;
     sign = candidates[0].sg;
     mem._roofSide = sign;
@@ -364,14 +432,18 @@ function armRoofBypass(bot, mem, pos, site, log) {
   }
   const dist = 6 + ((mem._roofBypassN || 0) % 4) * 2;
   mem._roofBypassN = (mem._roofBypassN || 0) + 1;
+  // A blind bypass is a 6–12m sidestep. The resume is the outward search
+  // vector, never the perpendicular that just failed — that is how a
+  // blocked +x became a walk back down the dug corridor.
+  const out = blind && mem._roofOut && (mem._roofOut.axis === "x" || mem._roofOut.axis === "z") ? mem._roofOut : null;
   mem._roofBypass = {
     axis,
     sign,
     x0: pos.x,
     z0: pos.z,
     dist,
-    resumeAxis: blockedAxis,
-    resumeSign: blockedSign,
+    resumeAxis: out ? out.axis : blockedAxis,
+    resumeSign: out ? (out.sign === -1 ? -1 : 1) : blockedSign,
     flipped: false,
   };
   mem._cavFlank = null;
@@ -391,19 +463,31 @@ function applyRoofHeading(bot, mem, pos, site, log) {
     if (gone >= (b.dist || 6)) {
       mem._roofBypass = null;
       if (!site) {
-        mem._roofLeg = { axis: b.resumeAxis, sign: b.resumeSign, x0: pos.x, z0: pos.z };
+        const axis = b.resumeAxis === "z" ? "z" : "x";
+        const sign = b.resumeSign === -1 ? -1 : 1;
+        const leg = mem._roofLeg;
+        if (!leg || leg.axis !== axis || leg.sign !== sign) {
+          mem._roofLeg = { axis, sign, x0: pos.x, z0: pos.z };
+        }
+        pinHeading(mem, axis, sign);
       }
     } else if (blocked && !b.flipped) {
       noteBypassFail(mem, pos, b.axis, b.sign);
-      b.sign = b.sign === -1 ? 1 : -1;
+      const flipped = b.sign === -1 ? 1 : -1;
+      const blind = !(site && Number.isFinite(site.x));
+      // Flipping the bypass onto the outward corridor's reverse is the
+      // x=80 → x=41 walk. Refuse it and ask for a fresh sector course.
+      const banned = blind && reversesCorridor(mem, b.axis, flipped);
       b.flipped = true;
       b.x0 = pos.x;
       b.z0 = pos.z;
-      if (localAhead(bot, pos, b.axis, b.sign) || bypassFailed(mem, pos, b.axis, b.sign)) {
-        noteBypassFail(mem, pos, b.axis, b.sign);
+      if (banned || localAhead(bot, pos, b.axis, flipped) || bypassFailed(mem, pos, b.axis, flipped)) {
+        if (!banned) noteBypassFail(mem, pos, b.axis, flipped);
         mem._roofBypass = null;
         mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
+        if (blind) mem._roofNeedCourse = true;
       } else {
+        b.sign = flipped;
         pinHeading(mem, b.axis, b.sign);
         return true;
       }
@@ -411,6 +495,7 @@ function applyRoofHeading(bot, mem, pos, site, log) {
       noteBypassFail(mem, pos, b.axis, b.sign);
       mem._roofBypass = null;
       mem._roofBypassHold = { x: Math.floor(pos.x), z: Math.floor(pos.z), n: 6 };
+      if (!(site && Number.isFinite(site.x))) mem._roofNeedCourse = true;
     } else {
       pinHeading(mem, b.axis, b.sign);
       return true;
@@ -900,10 +985,61 @@ async function ceilingPillar(bot, deadline, target) {
 // holds the cell instead of flipping x/z again.
 function pickRoofSector(bot, mem, pos) {
   const dirs = [["x", 1], ["x", -1], ["z", 1], ["z", -1]];
-  const live = dirs.filter(([ax, sg]) => !bypassFailed(mem, pos, ax, sg) && !localAhead(bot, pos, ax, sg));
+  const live = dirs.filter(([ax, sg]) => {
+    if (reversesCorridor(mem, ax, sg)) return false;
+    if (bypassFailed(mem, pos, ax, sg)) return false;
+    if (localAhead(bot, pos, ax, sg)) return false;
+    return true;
+  });
   if (!live.length) return null;
-  live.sort((a, b) => seenAhead(mem, pos, a[0], a[1]) - seenAhead(mem, pos, b[0], b[1]));
+  live.sort((a, b) => {
+    const ds = sectorScore(mem, pos, b[0], b[1], 5) - sectorScore(mem, pos, a[0], a[1], 5);
+    if (ds) return ds;
+    return seenAhead(mem, pos, a[0], a[1]) - seenAhead(mem, pos, b[0], b[1]);
+  });
   return live[0];
+}
+
+function commitRoofCourse(bot, mem, pos, log) {
+  const pick = pickRoofSector(bot, mem, pos);
+  if (!pick) {
+    mem._roofNeedCourse = false;
+    return false;
+  }
+  mem._roofLeg = { axis: pick[0], sign: pick[1], x0: pos.x, z0: pos.z };
+  mem._roofLegIdx = 0;
+  rememberOutward(mem, pick[0], pick[1], pos);
+  pinHeading(mem, pick[0], pick[1]);
+  mem._roofNeedCourse = false;
+  mem._roofBypass = null;
+  log?.(`[nether] roof sector ${pick[0]}${pick[1] > 0 ? "+" : "-"}`);
+  return true;
+}
+
+// Solid netherrack feet in y=116..119, strictly under bedrock (the block
+// at feet+2 must not be bedrock, so y<=120) and with no lava in the
+// column. 0 when the sheet is absent — the cavern deck is not a highway.
+function echelonColumn(bot, x, z) {
+  let best = 0;
+  for (let fy = 116; fy <= 119; fy++) {
+    const floor = blockAt(bot, x, fy - 1, z);
+    const body = blockAt(bot, x, fy, z);
+    const head = blockAt(bot, x, fy + 1, z);
+    const above = blockAt(bot, x, fy + 2, z);
+    if (isBedrock(floor) || isBedrock(body) || isBedrock(head) || isBedrock(above)) break;
+    if (hotKind(floor) || hotKind(body) || hotKind(head) || hotKind(above)) return 0;
+    const rock = (b) => !!(b && diggable(b) && CEIL_ROCK.test(b.name || ""));
+    const open = (b) => !b || isAir(b) || rock(b);
+    if (!rock(floor) || !open(body) || !open(head)) continue;
+    let pocket = false;
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (hotKind(blockAt(bot, x + ox, fy, z + oz)) === "lava") pocket = true;
+      if (hotKind(blockAt(bot, x + ox, fy + 1, z + oz)) === "lava") pocket = true;
+    }
+    if (pocket) continue;
+    best = fy;
+  }
+  return best;
 }
 
 // iter22: the cavern bypass — a void leg whose overhead is still mass
@@ -1469,11 +1605,37 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     );
     return finish(r || travelDone(log, "roof descend null"));
   }
+  // iter88: y=113..115 under a solid netherrack sheet is the cavern deck
+  // (run 107: one ceiling touch at y=116, then 13 minutes in the holes).
+  // Hold the highway in y=116..120, under bedrock and clear of lava.
+  // A live descent lock is the fortress drop — it owns the y, not this.
+  if (!mem._descentLock && !mem._descend && !mem._siteWall && pos.y >= 112 && pos.y < 116) {
+    const live = bot.entity?.position || pos;
+    const fy = echelonColumn(bot, Math.floor(live.x), Math.floor(live.z));
+    if (fy >= 116 && fy > Math.floor(live.y)) {
+      const rose = await ceilingPillar(bot, deadline, fy).catch(() => 0);
+      const py = bot.entity?.position;
+      if (py && py.y <= live.y - 1.5) {
+        roofHalt(bot);
+        return finish(travelDone(log, "roof drop-arrest"));
+      }
+      // Blind search: the rise is the whole step, so the next call bores
+      // the sheet instead of the hole it just left. A pinned site still
+      // falls through — the two-axis course has to be written this step.
+      if (rose > 0 && py && py.y >= 116) {
+        if (!(site && Number.isFinite(site.x))) {
+          return finish(travelDone(log, `roof ceiling y=${py.y | 0}`));
+        }
+        log?.(`[nether] roof ceiling y=${py.y | 0}`);
+      }
+    }
+  }
   // CLIMB: below the band the only way is up — a real stair first (mass to
   // stand on), the sneak pole when the pocket has no stairable slope, and
   // one lateral bore cell as the last re-seat. The step is claimed either
   // way; the miss counter decides whether it was work.
-  if (pos.y < ROOF_LO) {
+  // Live feet: an echelon rise in this same call already left y=113.
+  if ((bot.entity?.position?.y ?? pos.y) < ROOF_LO) {
     // iter81: an empty roof rise below the upper crust (run 100, y=50 for
     // ~50s) bans the column. y>=88 keeps the ceiling/bridge contract.
     if (pos.y < 88) {
@@ -1668,6 +1830,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // closing axis) owns the heading. The patrol leg and a stale cavern
   // flank must not 180° down the dug corridor.
   noteRoofTrail(mem, pos);
+  noteRoofSector(mem, pos);
   let roofCourse = false;
   if (pos.y >= 92) {
     roofCourse = applyRoofHeading(bot, mem, pos, site, log);
@@ -1743,8 +1906,14 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._roofLegIdx = 0;
       leg = mem._roofLeg = { axis: "x", sign: 1, x0: pos.x, z0: pos.z };
     }
+    if (!site && !mem._roofOut) rememberOutward(mem, leg.axis, leg.sign, pos);
     const legLen = leg.axis === "x" ? (pos.x - leg.x0) * leg.sign : (pos.z - leg.z0) * leg.sign;
-    if (legLen >= 320) {
+    // iter88: a blind leg of ~200m (nether fortress grid) or an explicit
+    // retarget scores the four cardinals. A pinned site keeps the 320m
+    // flank cycle below — that path is not the search.
+    if (!site && (mem._roofNeedCourse || legLen >= ROOF_LEG_M)) {
+      if (commitRoofCourse(bot, mem, pos, log)) leg = mem._roofLeg;
+    } else if (legLen >= 320) {
       const DIRS = [["x", 1], ["z", 1], ["x", -1], ["z", -1]];
       mem._roofLegIdx = ((mem._roofLegIdx || 0) + 1) % DIRS.length;
       const d = DIRS[mem._roofLegIdx];
@@ -1778,8 +1947,10 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
         const sector = pickRoofSector(bot, mem, pos);
         if (sector && (sector[0] !== axNow || sector[1] !== sgNow)) {
           mem._roofLeg = { axis: sector[0], sign: sector[1], x0: pos.x, z0: pos.z };
+          rememberOutward(mem, sector[0], sector[1], pos);
           pinHeading(mem, sector[0], sector[1]);
           mem._roofBypassHold = null;
+          mem._roofNeedCourse = false;
           log?.(`[nether] roof sector ${sector[0]}${sector[1] > 0 ? "+" : "-"}`);
         }
       }
