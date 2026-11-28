@@ -12704,6 +12704,199 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter90 run 109: five -4 hits in the (90,48..50,-31) pocket while a
+  // fullRoof climb still owned the step, then an overworld hold at y=78.
+  {
+    const w90 = {};
+    for (const [x, z] of [[90, -32], [91, -32], [90, -31], [91, -31]]) w90[NKey(x, 48, z)] = "netherrack";
+    const b90 = mkRoof(w90, {
+      pos: new Vec3(90.5, 49, -31.5),
+      items: [
+        { name: "diamond_pickaxe", count: 1 },
+        { name: "basalt", count: 48 },
+        { name: "cooked_porkchop", count: 4 },
+      ],
+      shield45: true,
+      health: 16,
+      food: 20,
+      fallback: () => "air",
+    });
+    b90.entities = {
+      1: { id: 1, name: "magma_cube", isValid: true, position: new Vec3(90.8, 49.2, -31.2) },
+      2: { id: 2, name: "magma_cube", isValid: true, position: new Vec3(91.1, 49.0, -31.4) },
+    };
+    let selfPlace = false;
+    const rawPlace = b90.placeBlock.bind(b90);
+    b90.placeBlock = async (ref, face) => {
+      const x = ref.position.x + face.x;
+      const y = ref.position.y + face.y;
+      const z = ref.position.z + face.z;
+      const p = b90.entity.position;
+      const hit =
+        p.x + 0.31 > x && p.x - 0.31 < x + 1 &&
+        p.y + 1.8 > y && p.y < y + 1 &&
+        p.z + 0.31 > z && p.z - 0.31 < z + 1;
+      if (hit) selfPlace = true;
+      return rawPlace(ref, face);
+    };
+    b90.deactivateItem = () => { b90._hist.push("deactivate"); };
+    const st90 = {
+      _committedRise: { x: 90, z: -31, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 90,
+        z: -31,
+        y0: 42,
+        bestY: 49,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: true,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: 90, z: -31 },
+      },
+      _safeTrail: [],
+    };
+    const logs90 = [];
+    await netherHorizonStep(b90, null, st90, (m) => logs90.push(m)).catch((e) => logs90.push(`err ${e?.message || e}`));
+    const text90 = logs90.join(" ");
+    const kept = !!st90._scanClimbTrial && !!st90._committedRise;
+    b90.game.dimension = "minecraft:overworld";
+    b90.health = 20;
+    b90.entity.position = new Vec3(1.5, 78, 11.5);
+    b90.entities = {};
+    const logsOw = [];
+    await netherHorizonStep(b90, null, st90, (m) => logsOw.push(m)).catch((e) => logsOw.push(`err ${e?.message || e}`));
+    const cleared = !st90._scanClimbTrial && !st90._committedRise;
+    st90._scanClimbTrial = { x: 90, z: -31, fullRoof: true, origin: { x: 90, z: -31 } };
+    st90._committedRise = { x: 90, z: -31, until: Date.now() + 300000, fullRoof: true };
+    b90.emit("respawn");
+    const clearedEvent = !st90._scanClimbTrial && !st90._committedRise;
+    check(
+      "iter90: a magma split in the fullRoof pocket interrupts the climb and does not hold after respawn",
+      /walloff|magma-isolate|cube-guard/.test(text90) &&
+        !/fullRoof-enter/.test(text90) &&
+        !/committed-rise/.test(text90) &&
+        !selfPlace &&
+        b90._hist.includes("activate:true") &&
+        !b90._hist.includes("deactivate") &&
+        kept &&
+        cleared &&
+        !/fullRoof-enter/.test(logsOw.join(" ")) &&
+        clearedEvent &&
+        !/err /.test(text90),
+      `fight=${text90.slice(0, 220)} ow=${logsOw.join(" ").slice(0, 120)} self=${selfPlace} kept=${kept} cleared=${cleared} ev=${clearedEvent} hist=${b90._hist.filter((h) => /activate|deactivate|place/.test(h)).join(",")}`
+    );
+  }
+
+  // iter90 run 109: @84,-42 never stood on the column, and @92,-41 held
+  // 36s off the face. A diggable cardinal face is entered; a face the
+  // cliff veto refuses is retired inside four attempts.
+  {
+    const keepFeet = (b) => {
+      const rawSet = b.setControlState.bind(b);
+      b.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && b._look) {
+          const p = b.entity.position;
+          b.entity.position = new Vec3(b._look.x, p.y, b._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = b.entity.position;
+          b.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      const rawGoal = b.pathfinder.setGoal.bind(b.pathfinder);
+      b.pathfinder.setGoal = (g) => {
+        if (!g) return rawGoal(g);
+        const py = b.entity?.position?.y ?? g.y;
+        b.pathfinder.goal = g;
+        b.entity.position = new Vec3(g.x + 0.5, py, g.z + 0.5);
+        setImmediate(() => b.emit("goal_reached", g));
+      };
+    };
+    const wOpen = {};
+    for (const x of [83, 84, 85]) {
+      wOpen[NKey(x, 39, -42)] = "netherrack";
+      for (let y = 40; y <= 116; y++) wOpen[NKey(x, y, -42)] = "netherrack";
+    }
+    wOpen[NKey(84, 39, -43)] = "netherrack";
+    const bOpen = mkRoof(wOpen, {
+      pos: new Vec3(84.5, 40, -42.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    keepFeet(bOpen);
+    bOpen.entity.onGround = true;
+    const stOpen = {
+      _committedRise: { x: 84, z: -42, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 84,
+        z: -42,
+        y0: 40,
+        bestY: 40,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: false,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: 84, z: -42 },
+      },
+      _safeTrail: [],
+    };
+    const logsOpen = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bOpen, null, stOpen, (m) => logsOpen.push(m)).catch((e) => logsOpen.push(`err ${e?.message || e}`));
+    }
+    const qOpen = bOpen.entity.position;
+    const textOpen = logsOpen.join(" ");
+    const wBlock = { [NKey(91, 42, -41)]: "netherrack" };
+    const bBlock = mkRoof(wBlock, {
+      pos: new Vec3(91.5, 43, -40.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bBlock.entity.onGround = true;
+    const stBlock = {
+      _committedRise: { x: 92, z: -41, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 92,
+        z: -41,
+        y0: 43,
+        bestY: 43,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: false,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: 92, z: -41 },
+      },
+      _safeTrail: [],
+    };
+    const logsBlock = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bBlock, null, stBlock, (m) => logsBlock.push(m)).catch((e) => logsBlock.push(`err ${e?.message || e}`));
+    }
+    const textBlock = logsBlock.join(" ");
+    const holds = (textBlock.match(/fullRoof-enter hold/g) || []).length;
+    check(
+      "iter90: fullRoof-enter walks a free face and retires a blocked face within four tries",
+      (Math.floor(qOpen.z) === -42 || qOpen.y > 40.5) &&
+        !/scan-climb retire/.test(textOpen) &&
+        /scan-climb retire 92,-41/.test(textBlock) &&
+        holds <= 3 &&
+        !stBlock._scanClimbTrial &&
+        !stBlock._committedRise &&
+        !/err /.test(textOpen) &&
+        !/err /.test(textBlock),
+      `open=${qOpen.x.toFixed(1)},${qOpen.y.toFixed(1)},${qOpen.z.toFixed(1)} ${textOpen.slice(0, 220)} blockHolds=${holds} ${textBlock.slice(0, 220)}`
+    );
+  }
+
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

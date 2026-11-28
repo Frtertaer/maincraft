@@ -2115,11 +2115,15 @@ async function digSolid(bot, mcData, x, y, z, deadline) {
     return null;
   }
   const left = Math.max(1500, Math.min(5000, deadline - Date.now()));
-  const r = await executeAction(
+  const run = executeAction(
     bot,
     { type: "dig", x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), timeoutMs: left },
     mcData
   ).catch(() => ({ ok: false }));
+  // A fullRoof dig must notice a cube that hops in mid-swing. Other digs
+  // keep the single await — the watch flag is set only by the climb.
+  const r = bot._climbMagmaWatch ? await raceClimbWatch(bot, run) : await run;
+  if (r?.aborted) return false;
   bot._lastDigMsg = r?.message || (r?.ok === false ? "ok:false" : "threw");
   const after = blockAt(bot, x, y, z);
   return r?.ok !== false && (!after || isAir(after) || !diggable(after));
@@ -2354,9 +2358,9 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
       iy <= Math.floor(p0.y) &&
       Math.hypot(ix + 0.5 - p0.x, iz + 0.5 - p0.z) <= 1.8;
     if (localCliffStep && !directCliffStep) return false;
-    r = directCliffStep
-      ? { ok: await sneakStepTo(bot, ix, iy, iz, Math.min(3200, left)).catch(() => false) }
-      : await executeAction(
+    const gotoRun = directCliffStep
+      ? sneakStepTo(bot, ix, iy, iz, Math.min(3200, left)).then((ok) => ({ ok })).catch(() => ({ ok: false }))
+      : executeAction(
           bot,
           {
             type: "goto",
@@ -2368,6 +2372,8 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
           },
           mcData
         ).catch(() => ({ ok: false }));
+    r = bot._climbMagmaWatch ? await raceClimbWatch(bot, gotoRun) : await gotoRun;
+    if (r?.aborted) return false;
   } finally {
     clearInterval(watch);
     if (cliffEdge && !directCliffStep) {
@@ -4335,32 +4341,9 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
   const self = bot.entity?.position;
   if (!self || !cube?.position) return null;
   const cubeD = dist3(cube.position, self);
-  // Shield first — off-hand preferred, main hand fallback. Brief raise,
-  // all best-effort; sneak then holds for the whole retreat.
-  try {
-    let off = null;
-    try {
-      off = bot.inventory?.slots?.[45];
-    } catch {
-      off = null;
-    }
-    if (off?.name !== "shield") {
-      const s = invItems(bot).find((i) => i?.name === "shield");
-      if (s && typeof bot.equip === "function") await bot.equip(s, "off-hand").catch(() => {});
-    }
-    const offReady = bot.inventory?.slots?.[45]?.name === "shield";
-    if ((offReady || bot.heldItem?.name === "shield") && typeof bot.activateItem === "function") {
-      bot.activateItem(offReady);
-      await sleep(400);
-      try {
-        bot.deactivateItem?.();
-      } catch {
-        /* lowered already */
-      }
-    }
-  } catch {
-    /* shield work is best-effort */
-  }
+  // Shield stays up, aimed at the cube. Dropping it between the swing and
+  // the next hit is how a split swarm lands a full second of melee.
+  await raiseShieldAt(bot, cube);
   try {
     bot.setControlState("sneak", true);
   } catch {
@@ -4461,7 +4444,13 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
     const tdz = cube.position.z - p2.z;
     const [wx, wz] = Math.abs(tdx) >= Math.abs(tdz) ? [Math.sign(tdx) || 1, 0] : [0, Math.sign(tdz) || 1];
     for (const dy of [0, 1]) {
-      const cur = blockAt(bot, bx + wx, by + dy, bz + wz);
+      const cx = bx + wx;
+      const cy = by + dy;
+      const cz = bz + wz;
+      // The seal is the cell between the bot and the cube, never the body.
+      // A tread that intersects the player AABB is the moved-wrongly place.
+      if (cellHitsBot(bot, cx, cy, cz)) continue;
+      const cur = blockAt(bot, cx, cy, cz);
       if (cur && !isAir(cur)) {
         walled += 1;
         continue;
@@ -4469,7 +4458,7 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
       if (Date.now() > deadline - 1500) break;
       const item = pickBridgeItem(bot, true) || coverItem(bot);
       if (!item) break;
-      if (await placeIntoCell(bot, item, bx + wx, by + dy, bz + wz).catch(() => false)) walled += 1;
+      if (await placeIntoCell(bot, item, cx, cy, cz).catch(() => false)) walled += 1;
     }
   }
   // Leave via the tunnel — the retreat heading becomes the beam so the
@@ -4480,11 +4469,21 @@ async function magmaWallOff(bot, mcData, state, log, deadline, cube) {
   // generic tunnel anyway defeats the wall-off and was the fatal run-96
   // path: cube behind, tunnel ahead, lava pocket beside the crust. In that
   // case the correct end state is boring but alive — sneak, shield, seal.
-  if (!lavaNear && Date.now() < deadline - 6000) {
+  const packed = magmaCubesNear(bot, 7);
+  const contact = cubeD <= 4.2 || packed.length >= 2 || (bot.health ?? 20) <= 16;
+  // Contact, a split pair, or hp<=16 is not a tunnel. Walking the bore
+  // while the cubes are in the pocket is the burst that killed the climb.
+  if (!lavaNear && !contact && Date.now() < deadline - 6000) {
     const out = await fortressTunnel(bot, mcData, state, log, deadline).catch(() => null);
     if (out) return out;
   }
+  if (contact) await raiseShieldAt(bot, climbMagmaInterrupt(bot) || cube);
   halt(bot);
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
   return travelDone(log, `nether walloff magma_cube @${cubeD.toFixed(1)} back${backed} w${walled}`);
 }
 
@@ -4597,6 +4596,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // gets swung at before the head cell exposes it overhead.
       if ((bot.health ?? 20) <= 14) break;
       if (opts?.bareCrust && magmaCubeThreat(bot)) break;
+      // A committed / fullRoof pole does not keep jumping once a cube, a
+      // split pair, or hp<=16 is in the shaft. The step isolates instead.
+      if ((opts?.committed || opts?.noBurrow) && climbMagmaInterrupt(bot)) break;
       if (opts?.bareCrust && Number.isFinite(opts?.hpIn) && (bot.health ?? 20) < opts.hpIn - 0.5) break;
       if (opts?.stubPush && stubPushAbort(bot)) break;
       const p = bot.entity?.position;
@@ -4818,7 +4820,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       } catch {
         /* grounded */
       }
-      if ((bot.entity?.position?.y ?? y) - y >= 1.1) {
+      if ((bot.entity?.position?.y ?? y) - y >= 1.1 && !cellHitsBot(bot, x, y, z) && !climbMagmaInterrupt(bot)) {
         await executeAction(
           bot,
           { type: "place", item: item.name, x, y, z, face: "top" },
@@ -8090,6 +8092,126 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
 // walk the leash across the delta.
 const FULLROOF_LEASH_R = 3;
 const FULLROOF_PROGRESS_MS = 35000;
+const FULLROOF_ENTER_TRIES = 4;
+
+function climbLeftNether(bot) {
+  if (!bot?.entity) return true;
+  if ((bot.health ?? 20) <= 0) return true;
+  return !/the_nether/i.test(String(bot?.game?.dimension || ""));
+}
+
+function clearClimbMemory(mem) {
+  if (!mem) return;
+  mem._scanClimbTrial = null;
+  mem._committedRise = null;
+}
+
+function armClimbLeave(bot, mem) {
+  if (!bot || bot._climbLeaveOn || typeof bot.on !== "function") return;
+  bot._climbLeaveOn = true;
+  const drop = () => clearClimbMemory(mem);
+  try {
+    bot.on("death", drop);
+    bot.on("respawn", drop);
+  } catch {
+    /* events optional */
+  }
+}
+
+function cellHitsBot(bot, x, y, z) {
+  const p = bot?.entity?.position;
+  if (!p) return false;
+  const minX = p.x - 0.31;
+  const maxX = p.x + 0.31;
+  const minY = p.y;
+  const maxY = p.y + 1.8;
+  const minZ = p.z - 0.31;
+  const maxZ = p.z + 0.31;
+  return maxX > x && minX < x + 1 && maxY > y && minY < y + 1 && maxZ > z && minZ < z + 1;
+}
+
+function magmaCubesNear(bot, radius = 7) {
+  const self = bot?.entity?.position;
+  if (!self) return [];
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (entName(e) !== "magma_cube" || e.isValid === false || !e.position) continue;
+    if (Math.abs(e.position.y - self.y) > 4) continue;
+    const d = e.position.distanceTo(self);
+    if (d <= radius) out.push({ e, d });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+// Near cube, a split pair, or hp<=16. Sized cubes share the magma_cube name;
+// the pair and the hp gate are what a parent death leaves in the shaft.
+function climbMagmaInterrupt(bot) {
+  const near = magmaCubesNear(bot, 7);
+  if (!near.length) return null;
+  const hp = bot.health ?? 20;
+  if (near.length >= 2) return near[0].e;
+  if (hp <= 16 && near[0].d <= 6) return near[0].e;
+  if (near[0].d <= 4.2) return near[0].e;
+  return null;
+}
+
+async function raceClimbWatch(bot, promise) {
+  const done = Promise.resolve(promise).then(
+    (v) => ({ v }),
+    () => ({ v: { ok: false } })
+  );
+  let result = null;
+  while (!result) {
+    const tick = await Promise.race([done.then((r) => ({ result: r })), sleep(200).then(() => null)]);
+    if (tick?.result) {
+      result = tick.result;
+      break;
+    }
+    if (climbLeftNether(bot) || climbMagmaInterrupt(bot)) {
+      try {
+        bot.stopDigging?.();
+      } catch {
+        /* no dig */
+      }
+      halt(bot);
+      return { ok: false, aborted: true };
+    }
+  }
+  return result.v;
+}
+
+async function raiseShieldAt(bot, target) {
+  if (!target?.position || !bot?.entity?.position) return false;
+  try {
+    const aim = typeof target.position.offset === "function"
+      ? target.position.offset(0, 0.6, 0)
+      : new Vec3(target.position.x, target.position.y + 0.6, target.position.z);
+    if (typeof bot.lookAt === "function") await bot.lookAt(aim, true);
+  } catch {
+    /* facing is best-effort */
+  }
+  try {
+    let off = null;
+    try {
+      off = bot.inventory?.slots?.[45];
+    } catch {
+      off = null;
+    }
+    if (off?.name !== "shield") {
+      const s = invItems(bot).find((i) => i?.name === "shield");
+      if (s && typeof bot.equip === "function") await bot.equip(s, "off-hand").catch(() => {});
+    }
+    const offReady = bot.inventory?.slots?.[45]?.name === "shield";
+    if ((offReady || bot.heldItem?.name === "shield") && typeof bot.activateItem === "function") {
+      bot.activateItem(!!offReady);
+      return true;
+    }
+  } catch {
+    /* shield optional */
+  }
+  return false;
+}
 
 function fullRoofAnchor(mem) {
   const rise = mem?._committedRise;
@@ -8121,6 +8243,186 @@ function feetInsideRoofMass(bot, mem) {
   return roofMassCell(bot, Math.floor(p.x), Math.floor(p.y), Math.floor(p.z), origin);
 }
 
+// The shaft is the committed cell or an enclosed mass cell. A lip that
+// merely scans as end>=104 is not the shaft — poling it is the hold.
+function feetOnRoofShaft(bot, mem) {
+  const origin = roofLeashOrigin(mem);
+  const p = bot?.entity?.position;
+  if (!origin || !p) return false;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (!roofMassCell(bot, x, y, z, origin)) return false;
+  if (x === origin.x && z === origin.z) return true;
+  return jumpEnclosedSafe(bot, x, y, z);
+}
+
+function neighborRoofFace(bot, origin, feetY, tried) {
+  let best = null;
+  for (let dx = -FULLROOF_LEASH_R; dx <= FULLROOF_LEASH_R; dx++) {
+    for (let dz = -FULLROOF_LEASH_R; dz <= FULLROOF_LEASH_R; dz++) {
+      if (!dx && !dz) continue;
+      const x = origin.x + dx;
+      const z = origin.z + dz;
+      if (tried.includes(`${x},${z}`)) continue;
+      const col = roofJoinColumn(bot, x, feetY, z);
+      if (!col || col.maxRunEnd < 104) continue;
+      const d = Math.max(Math.abs(dx), Math.abs(dz));
+      if (!best || d < best.d) best = { x, z, d };
+    }
+  }
+  return best;
+}
+
+function noteFullRoofEnterFail(bot, mem, log, yNow) {
+  const trial = mem?._scanClimbTrial;
+  if (climbLeftNether(bot) || !trial?.fullRoof) {
+    if (climbLeftNether(bot)) clearClimbMemory(mem);
+    return null;
+  }
+  trial.enterMiss = (trial.enterMiss || 0) + 1;
+  if (trial.enterMiss < FULLROOF_ENTER_TRIES) {
+    return travelDone(log, `fortress fullRoof-enter hold y=${yNow}`);
+  }
+  const origin = roofLeashOrigin(mem) || { x: trial.x, z: trial.z };
+  const faces = Array.isArray(trial._faces) ? trial._faces : (trial._faces = []);
+  const key = `${origin.x},${origin.z}`;
+  if (!faces.includes(key)) faces.push(key);
+  if (!trial._faceFlip) {
+    const alt = neighborRoofFace(bot, origin, Math.floor(bot.entity?.position?.y ?? yNow), faces);
+    if (alt) {
+      trial._faceFlip = true;
+      trial.enterMiss = 0;
+      trial.inside = false;
+      trial.origin = { x: alt.x, z: alt.z };
+      trial.x = alt.x;
+      trial.z = alt.z;
+      if (mem._committedRise) {
+        mem._committedRise.x = alt.x;
+        mem._committedRise.z = alt.z;
+        mem._committedRise.until = Date.now() + 120000;
+      }
+      return travelDone(log, `fortress fullRoof-enter face ${alt.x},${alt.z} y=${yNow}`);
+    }
+  }
+  return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow));
+}
+
+async function isolateMagmaBurst(bot, mcData, mem, log, deadline) {
+  if (climbLeftNether(bot)) {
+    clearClimbMemory(mem);
+    return null;
+  }
+  const cube = climbMagmaInterrupt(bot) || magmaCubeThreat(bot);
+  if (!cube?.position || !bot.entity?.position) return null;
+  halt(bot);
+  try {
+    bot.setControlState("sneak", true);
+    bot.setControlState("jump", false);
+    bot.setControlState("forward", false);
+    bot.setControlState("sprint", false);
+  } catch {
+    /* controls gone */
+  }
+  await raiseShieldAt(bot, cube);
+  const near = magmaCubesNear(bot, 7);
+  const hp = bot.health ?? 20;
+  const tight = near.length >= 2 || hp <= 16 || (near[0] && near[0].d <= 2.6);
+  const p = bot.entity.position;
+  const bx = Math.floor(p.x);
+  const by = Math.floor(p.y);
+  const bz = Math.floor(p.z);
+  let walled = 0;
+  if (Date.now() < deadline - 800) {
+    const tdx = cube.position.x - p.x;
+    const tdz = cube.position.z - p.z;
+    const prim = Math.abs(tdx) >= Math.abs(tdz) ? [Math.sign(tdx) || 1, 0] : [0, Math.sign(tdz) || 1];
+    const dirs = [prim, [-prim[0], -prim[1]], [prim[1], prim[0]], [-prim[1], -prim[0]]];
+    const seen = new Set();
+    for (const [wx, wz] of dirs) {
+      if ((!wx && !wz) || walled >= 1) break;
+      const k = `${wx},${wz}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      for (const dy of [0, 1]) {
+        const cx = bx + wx;
+        const cy = by + dy;
+        const cz = bz + wz;
+        if (cellHitsBot(bot, cx, cy, cz) || hotKind(blockAt(bot, cx, cy, cz))) continue;
+        const cur = blockAt(bot, cx, cy, cz);
+        if (cur && !isAir(cur) && cur.boundingBox === "block") {
+          walled += 1;
+          continue;
+        }
+        const item = pickBridgeItem(bot, true) || coverItem(bot);
+        if (!item) break;
+        if (await placeIntoCell(bot, item, cx, cy, cz).catch(() => false)) walled += 1;
+      }
+    }
+  }
+  let rose = 0;
+  if (walled < 1 && tight && Date.now() < deadline - 1200) {
+    for (let step = 0; step < 2 && Date.now() < deadline - 800; step++) {
+      if (climbLeftNether(bot)) {
+        clearClimbMemory(mem);
+        return null;
+      }
+      const q = bot.entity?.position;
+      if (!q) break;
+      const x = Math.floor(q.x);
+      const y = Math.floor(q.y);
+      const z = Math.floor(q.z);
+      const head = blockAt(bot, x, y + 2, z);
+      const above = blockAt(bot, x, y + 3, z);
+      if (hotKind(head) || hotKind(above)) break;
+      if ((head && !isAir(head) && head.boundingBox === "block") || (above && !isAir(above) && above.boundingBox === "block")) break;
+      let sideHot = false;
+      for (const [lx, lz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (hotKind(blockAt(bot, x + lx, y + 1, z + lz)) || hotKind(blockAt(bot, x + lx, y + 2, z + lz))) sideHot = true;
+      }
+      if (sideHot) break;
+      try {
+        bot.setControlState("jump", true);
+      } catch {
+        /* grounded */
+      }
+      const t0 = Date.now();
+      while (Date.now() - t0 < 700 && (bot.entity?.position?.y ?? y) - y < 1.12) {
+        if (climbLeftNether(bot)) break;
+        await sleep(40);
+      }
+      try {
+        bot.setControlState("jump", false);
+      } catch {
+        /* grounded */
+      }
+      if (climbLeftNether(bot)) {
+        clearClimbMemory(mem);
+        return null;
+      }
+      const ny = bot.entity?.position?.y ?? y;
+      if (ny - y < 1.12 || cellHitsBot(bot, x, y, z)) break;
+      const item = pickBridgeItem(bot, true) || coverItem(bot);
+      if (item && !cellHitsBot(bot, x, y, z)) await placeIntoCell(bot, item, x, y, z).catch(() => false);
+      if ((bot.entity?.position?.y ?? 0) >= y + 0.8) rose += 1;
+      else break;
+    }
+  }
+  if ((bot.health ?? 20) <= 16 && (bot.food ?? 20) < 20 && Date.now() < deadline - 600) {
+    await eatCookedPorkchop(bot).catch(() => false);
+  }
+  const still = climbMagmaInterrupt(bot) || cube;
+  if (still) await raiseShieldAt(bot, still);
+  halt(bot);
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  const how = walled > 0 ? "wall" : rose > 0 ? "up" : "hold";
+  return travelDone(log, `nether magma-isolate ${how} y=${Math.floor(bot.entity?.position?.y ?? by)}`);
+}
+
 function retireScanClimb(mem, x, z, y) {
   noteScanClimbFail(mem, x, z);
   noteTrapZone(mem, x, z);
@@ -8138,9 +8440,12 @@ async function enterFullRoofColumn(bot, mcData, mem, deadline) {
   const origin = roofLeashOrigin(mem);
   const p0 = bot.entity?.position;
   if (!origin || !p0) return false;
+  if (climbLeftNether(bot)) return "left";
+  if (climbMagmaInterrupt(bot)) return "threat";
   const tryStep = async (cx, cz, ty) => {
     const p = bot.entity?.position;
     if (!p) return false;
+    if (climbLeftNether(bot) || climbMagmaInterrupt(bot)) return false;
     const sx = Math.sign(cx - Math.floor(p.x));
     const sz = Math.sign(cz - Math.floor(p.z));
     if (portalBanned(mem, cx, cz, p)) return false;
@@ -8163,22 +8468,22 @@ async function enterFullRoofColumn(bot, mcData, mem, deadline) {
   const x = Math.floor(p0.x);
   const y = Math.floor(p0.y);
   const z = Math.floor(p0.z);
+  if (feetOnRoofShaft(bot, mem)) return "inside";
   if (feetInsideRoofMass(bot, mem)) {
-    if (jumpEnclosedSafe(bot, x, y, z)) return "inside";
-    // Open face: one step to an enclosed neighbor that is still the wall.
-    // If none exists, the face cell is the shaft — pole it, do not leave.
+    // Open lip that still scans as the wall: step onto an enclosed
+    // neighbor. If none exists, fall through and dig the cardinal face.
+    // Returning "inside" here poled the lip and held for the whole knife.
     let best = null;
     for (const [sx, sz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const cx = x + sx;
       const cz = z + sz;
       if (Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z)) > FULLROOF_LEASH_R) continue;
       if (!roofMassCell(bot, cx, y, cz, origin)) continue;
-      if (!jumpEnclosedSafe(bot, cx, y, cz)) continue;
+      if (!jumpEnclosedSafe(bot, cx, y, cz) && !(cx === origin.x && cz === origin.z)) continue;
       const dist = Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z));
       if (!best || dist < best.dist) best = { cx, cz, dist };
     }
-    if (best && (await tryStep(best.cx, best.cz, y))) return feetInsideRoofMass(bot, mem) ? "inside" : "moved";
-    return "inside";
+    if (best && (await tryStep(best.cx, best.cz, y))) return feetOnRoofShaft(bot, mem) ? "inside" : "moved";
   }
   const dx = Math.sign(origin.x - x);
   const dz = Math.sign(origin.z - z);
@@ -8207,8 +8512,23 @@ async function enterFullRoofColumn(bot, mcData, mem, deadline) {
     const walkFloor = clearBody && standableFloor(below) && !hotKind(below);
     const mass = roofMassCell(bot, cx, ty, cz, origin);
     if (!mass && !solidish(feetB) && !solidish(headB) && !walkFloor) continue;
-    if (!(await tryStep(cx, cz, ty))) continue;
-    return feetInsideRoofMass(bot, mem) ? "inside" : "moved";
+    let stepped = await tryStep(cx, cz, ty);
+    // The same cardinal, one block up: the floor of the shaft is the face
+    // we are standing against. One attempt, not a second miss.
+    if (!stepped && ty === y) {
+      const upFloor = blockAt(bot, cx, y, cz);
+      const upFeet = blockAt(bot, cx, y + 1, cz);
+      const upHead = blockAt(bot, cx, y + 2, cz);
+      const upSolid = solidish(upFeet) || solidish(upHead);
+      const upWalk = standableFloor(upFloor) && !hotKind(upFloor) && !hotKind(upFeet) && !hotKind(upHead);
+      if ((upSolid || upWalk || roofMassCell(bot, cx, y + 1, cz, origin)) && !hotKind(upFloor)) {
+        stepped = await tryStep(cx, cz, y + 1);
+      }
+    }
+    if (!stepped) continue;
+    if (climbMagmaInterrupt(bot)) return "threat";
+    if (climbLeftNether(bot)) return "left";
+    return feetOnRoofShaft(bot, mem) ? "inside" : "moved";
   }
   return false;
 }
@@ -8278,9 +8598,23 @@ async function roofLeashStair(bot, mcData, mem, deadline) {
 // 35s, and the commitment refreshes on each real +y.
 async function committedVerticalRise(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
+  // The dig/goto under a fullRoof entry can run for seconds. The watch
+  // aborts that await when a cube closes in or the bot leaves the nether,
+  // so the step cannot finish as an overworld hold after a respawn.
+  bot._climbMagmaWatch = true;
+  try {
   const p = bot.entity?.position;
   if (!p) return null;
+  if (climbLeftNether(bot)) {
+    clearClimbMemory(mem);
+    return null;
+  }
   const y = Math.floor(p.y);
+  // A split pair, a cube in contact, or hp<=16 owns the step before the
+  // pole. Staying in the enter hold is how the pocket landed five hits.
+  if (y < 112 && climbMagmaInterrupt(bot)) {
+    return await isolateMagmaBurst(bot, mcData, mem, log, deadline);
+  }
   if (y >= 112) {
     mem._committedRise = null; // the cap dig is the roof legs' own job
     mem._scanClimbTrial = null;
@@ -8332,37 +8666,58 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     mem._jacketHot = 0;
   }
   const anchor = fullRoofAnchor(mem);
-  const inMass = !!(anchor && feetInsideRoofMass(bot, mem));
-  const enclosedHere = inMass && jumpEnclosedSafe(bot, Math.floor(p.x), y, Math.floor(p.z));
-  if (anchor && !enclosedHere) {
+  // Origin cell or an enclosed mass cell. A lip that only scans as the
+  // wall is not the shaft — poling it starts the 35s knife off the column.
+  const onShaft = !!(anchor && feetOnRoofShaft(bot, mem));
+  if (anchor && !onShaft) {
+    const origin = roofLeashOrigin(mem);
+    const beforeD = origin
+      ? Math.max(Math.abs(Math.floor(p.x) - origin.x), Math.abs(Math.floor(p.z) - origin.z))
+      : Infinity;
     const entered = await enterFullRoofColumn(bot, mcData, mem, deadline).catch(() => false);
     const trialIn = mem._scanClimbTrial;
     const qe = bot.entity?.position;
     const ye = Math.floor(qe?.y ?? y);
-    const nowIn = feetInsideRoofMass(bot, mem);
-    if (entered === "inside" || nowIn) {
+    if (entered === "left" || climbLeftNether(bot)) {
+      clearClimbMemory(mem);
+      return null;
+    }
+    if (entered === "threat" || climbMagmaInterrupt(bot)) {
+      return await isolateMagmaBurst(bot, mcData, mem, log, deadline);
+    }
+    const nowShaft = feetOnRoofShaft(bot, mem);
+    if (entered === "inside" || nowShaft) {
       if (trialIn && !trialIn.inside) {
         trialIn.inside = true;
         trialIn.progressAt = Date.now();
         trialIn.bestY = ye;
         trialIn.miss = 0;
+        trialIn.enterMiss = 0;
       }
       if (mem._committedRise) mem._committedRise.until = Date.now() + 120000;
-    } else if (trialIn?.fullRoof) {
-      if (entered === "moved") {
+    } else if (entered === "moved" && trialIn?.fullRoof) {
+      const afterD = origin && qe
+        ? Math.max(Math.abs(Math.floor(qe.x) - origin.x), Math.abs(Math.floor(qe.z) - origin.z))
+        : Infinity;
+      const prev = Number.isFinite(trialIn._enterD) ? trialIn._enterD : beforeD;
+      trialIn._enterD = afterD;
+      // A step that actually closes on the column is the entry, not a miss.
+      // A same-distance shuffle is the hold that burned 36–70s.
+      if (afterD < prev) {
         if (mem._committedRise) mem._committedRise.until = Date.now() + 120000;
         return travelDone(log, `fortress fullRoof-enter y=${ye}`);
       }
-      trialIn.enterMiss = (trialIn.enterMiss || 0) + 1;
-      if (trialIn.enterMiss >= 6) return travelDone(log, retireScanClimb(mem, trialIn.x, trialIn.z, ye));
-      return travelDone(log, `fortress fullRoof-enter hold y=${ye}`);
+      return noteFullRoofEnterFail(bot, mem, log, ye);
+    } else if (trialIn?.fullRoof) {
+      return noteFullRoofEnterFail(bot, mem, log, ye);
     } else {
       return travelDone(log, `fortress fullRoof-enter hold y=${ye}`);
     }
-  } else if (anchor && mem._scanClimbTrial && !mem._scanClimbTrial.inside) {
+  } else if (anchor && mem._scanClimbTrial && !mem._scanClimbTrial.inside && onShaft) {
     mem._scanClimbTrial.inside = true;
     mem._scanClimbTrial.progressAt = Date.now();
     mem._scanClimbTrial.bestY = y;
+    mem._scanClimbTrial.miss = 0;
   }
   let rose = await poleUp(bot, mcData, state, deadline, 112, 6, {
     openOk: true,
@@ -8399,6 +8754,13 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
     }
   }
+  if (climbLeftNether(bot)) {
+    clearClimbMemory(mem);
+    return null;
+  }
+  if (climbMagmaInterrupt(bot)) {
+    return await isolateMagmaBurst(bot, mcData, mem, log, deadline);
+  }
   const q = bot.entity?.position;
   {
     const g = mem._breakoutGain;
@@ -8430,10 +8792,18 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   if (trial) {
     const yNow = Math.floor(q?.y ?? y);
     if (trial.fullRoof) {
-      if (!trial.inside && !feetInsideRoofMass(bot, mem)) {
-        return travelDone(log, `fortress fullRoof-enter hold y=${yNow}`);
+      // Still on the lip: this is a failed entry, not the start of the
+      // 35s inside-climb knife. The knife stays for a shaft that is not +y.
+      if (!feetOnRoofShaft(bot, mem)) {
+        const missed = noteFullRoofEnterFail(bot, mem, log, yNow);
+        return missed || null;
       }
-      trial.inside = true;
+      if (!trial.inside) {
+        trial.inside = true;
+        trial.progressAt = Date.now();
+        trial.bestY = yNow;
+        trial.miss = 0;
+      }
       const stale = Date.now() - (trial.progressAt || trial.t || 0) > FULLROOF_PROGRESS_MS && yNow <= (trial.bestY ?? trial.y0 ?? yNow);
       if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow));
       return travelDone(log, `fortress committed-rise hold y=${yNow}`);
@@ -8449,6 +8819,9 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   }
   if (anchor) return travelDone(log, `fortress committed-rise hold y=${Math.floor(q?.y ?? y)}`);
   return null; // no scanner trial owns this column — normal legs take over
+  } finally {
+    bot._climbMagmaWatch = false;
+  }
 }
 
 // iter54 run-76: the fortress lane never had the roof movers' drop
@@ -8527,9 +8900,20 @@ function armFallArrest(bot, mcData, mem, log) {
 }
 
 export async function netherHorizonStep(bot, mcData, state, log) {
-  if (!/the_nether/i.test(String(bot?.game?.dimension || ""))) return null;
+  const memEarly = state && typeof state === "object" ? state : null;
+  // Death and the overworld respawn must not inherit a nether climb.
+  // Run 109 logged fullRoof-enter hold at y=78 on the respawn cell.
+  if (!/the_nether/i.test(String(bot?.game?.dimension || "")) || (bot?.health ?? 20) <= 0) {
+    if (memEarly) clearClimbMemory(memEarly);
+    return null;
+  }
   if (!bot?.entity?.position) return null;
   const mem = memOf(state);
+  try {
+    armClimbLeave(bot, mem);
+  } catch {
+    /* events optional */
+  }
   // iter38 run-47/48/50: the per-tick watcher (installed once, idempotent)
   // force-aborts movement within 50ms of lava contact — the step-granular
   // reflexes below always arrived a step late. When the abort flag is up,
@@ -8812,7 +9196,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     if (Date.now() > mem._committedRise.until) {
       const tr = mem._scanClimbTrial;
       const yRise = Math.floor(bot.entity?.position?.y ?? 0);
-      const entering = !!(tr?.fullRoof && !tr.inside && (tr.enterMiss || 0) < 6);
+      const entering = !!(tr?.fullRoof && !tr.inside && (tr.enterMiss || 0) < FULLROOF_ENTER_TRIES);
       const climbing = !!(tr?.fullRoof && tr.inside && Date.now() - (tr.progressAt || tr.t || 0) <= FULLROOF_PROGRESS_MS && yRise < 112);
       if (entering || climbing) {
         mem._committedRise.until = Date.now() + 120000;
