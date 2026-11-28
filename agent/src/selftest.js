@@ -11797,8 +11797,56 @@ const mkCtx = (world, over = {}) => ({
       "iter83: relocate refuses a 30m south drift off a blocked fullRoof and does not count done",
       q83.z < 24.5 + 8 &&
         /roof-approach blocked/.test(text83) &&
-        !/relocateColumn done/.test(text83),
+        !/relocateColumn done/.test(text83) &&
+        !/err /.test(text83),
       `pos=${q83.x.toFixed(1)},${q83.y.toFixed(1)},${q83.z.toFixed(1)} ${text83.slice(0, 240)}`
+    );
+  }
+
+  // iter83: the only fullRoof is due north across a gap. The bypass branch
+  // must name a perpendicular heading instead of throwing, and must not
+  // cash a south relocateColumn done.
+  {
+    const w83b = {};
+    for (let z = 24; z <= 70; z++) {
+      for (let y = 45; y <= 49; y++) w83b[NKey(0, y, z)] = "netherrack";
+    }
+    for (let y = 40; y <= 116; y++) w83b[NKey(0, y, -24)] = "netherrack";
+    const b83b = mkRoof(w83b, {
+      pos: new Vec3(0.5, 50, 24.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b83b);
+    const st83b = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 0.5,
+        z0: 24.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [{ x: -40, z: 24 }],
+        target: { x: 0, z: -24 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+    };
+    const logs83b = [];
+    for (let i = 0; i < 8; i++) {
+      await netherHorizonStep(b83b, null, st83b, (m) => logs83b.push(m)).catch((e) => logs83b.push(`err ${e?.message || e}`));
+    }
+    const q83b = b83b.entity.position;
+    const text83b = logs83b.join(" ");
+    check(
+      "iter83: a sole blocked fullRoof takes a perpendicular bypass and does not count a south done",
+      q83b.z < 24.5 + 8 &&
+        /roof-approach blocked 0,-24 — bypass/.test(text83b) &&
+        !/relocateColumn done/.test(text83b) &&
+        !/err /.test(text83b),
+      `pos=${q83b.x.toFixed(1)},${q83b.y.toFixed(1)},${q83b.z.toFixed(1)} ${text83b.slice(0, 280)}`
     );
   }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a

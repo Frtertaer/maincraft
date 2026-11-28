@@ -1077,6 +1077,7 @@ function armFullRoofRelocate(bot, mem, p, x, z) {
     rot: 1,
     escapeFrom: [{ x, z }],
     target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
+    _fullRoof: !!(scan.best && scan.best.fullRoof),
     explore: !scan.best,
   };
   if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
@@ -6617,6 +6618,8 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           rel.target = null;
           mem._targetChase = null;
           const perp = [];
+          const tdx = Math.abs(rawDx) >= 1 ? Math.sign(rawDx) : 0;
+          const tdz = Math.abs(rawDz) >= 1 ? Math.sign(rawDz) : 0;
           const consider = (dx, dz) => {
             if (!dx && !dz) return;
             if (bearingAwayBanned(mem, dx, dz)) return;
