@@ -11963,6 +11963,125 @@ const mkCtx = (world, over = {}) => ({
       `open=${textOpen.slice(0, 140)} pinch=${qPinch.x.toFixed(1)},${qPinch.y.toFixed(1)},${qPinch.z.toFixed(1)} ${textPinch.slice(0, 220)}`
     );
   }
+
+  // iter85 run 104: ledge at (21,54,8), y<56, a cardinal cobble cap nearby
+  // so it is not a strict 1x1 pillar. Relocate refuses every bearing and
+  // the column is rise-banned. The bot must dig to the shelf under y=50
+  // and must not walk into the portal or climb back onto the cap.
+  {
+    const w85 = {};
+    for (let x = 18; x <= 24; x++) {
+      for (let z = 6; z <= 12; z++) {
+        for (let y = 28; y <= 40; y++) w85[NKey(x, y, z)] = "blackstone";
+      }
+    }
+    for (let x = 19; x <= 23; x++) {
+      for (let z = 7; z <= 10; z++) w85[NKey(x, 41, z)] = "basalt";
+    }
+    for (let y = 42; y <= 53; y++) w85[NKey(21, y, 8)] = "cobbled_deepslate";
+    w85[NKey(22, 52, 8)] = "cobbled_deepslate";
+    w85[NKey(21, 52, 7)] = "cobbled_deepslate";
+    for (let y = 111; y <= 116; y++) {
+      for (let x = 18; x <= 24; x++) {
+        for (let z = 6; z <= 12; z++) w85[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    const b85 = mkRoof(w85, {
+      pos: new Vec3(21.5, 54, 8.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b85);
+    patchFall(b85);
+    const core85 = new Set(["18,10", "19,10"]);
+    const ban85 = new Set(["18,10", "19,10", "17,10", "20,10", "18,9", "18,11", "19,9", "19,11"]);
+    const st85 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanClimbFails: [{ x: 21, z: 8, t: Date.now() }],
+      _portalCore: core85,
+      _portalBan: ban85,
+      _portalCenter: { x: 19, z: 10.5 },
+      _relocate: { x0: 21.5, z0: 8.5, until: Date.now() + 300000, dir: null, fails: 3, rot: 1, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logs85 = [];
+    let backUp = false;
+    let leftTop = false;
+    let lowY = 54;
+    for (let i = 0; i < 28; i++) {
+      await netherHorizonStep(b85, null, st85, (m) => logs85.push(m)).catch((e) => logs85.push(`err ${e?.message || e}`));
+      const q = b85.entity.position;
+      const fx = Math.floor(q.x);
+      const fy = Math.floor(q.y);
+      const fz = Math.floor(q.z);
+      if (fy < 50) leftTop = true;
+      if (fy < lowY) lowY = fy;
+      if (leftTop && fx === 21 && fz === 8 && fy >= 54) backUp = true;
+    }
+    const q85 = b85.entity.position;
+    const text85 = logs85.join(" ");
+    const inPortal = (Math.floor(q85.x) === 18 || Math.floor(q85.x) === 19) && Math.floor(q85.z) === 10;
+    const stillTop = Math.floor(q85.x) === 21 && Math.floor(q85.z) === 8 && q85.y >= 50;
+    check(
+      "iter85: a refused ledge under y=56 descends to the real shelf instead of looping",
+      leftTop &&
+        !stillTop &&
+        !backUp &&
+        !inPortal &&
+        lowY < 50 &&
+        /ledge-descent|descent dig|descent step|pillar-bridge/.test(text85) &&
+        !/err /.test(text85),
+      `pos=${q85.x.toFixed(1)},${q85.y.toFixed(1)},${q85.z.toFixed(1)} low=${lowY} back=${backUp} ${text85.slice(0, 320)}`
+    );
+  }
+
+  // iter85: the y=42 shelf under a roof at y=111 is a hole, not a good
+  // climb. Scan Before Climb must not pillar the stub.
+  {
+    const w85b = {};
+    for (let x = 16; x <= 24; x++) {
+      for (let z = 6; z <= 12; z++) {
+        for (let y = 28; y <= 40; y++) w85b[NKey(x, y, z)] = "blackstone";
+        for (let y = 111; y <= 116; y++) w85b[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    w85b[NKey(21, 41, 8)] = "basalt";
+    w85b[NKey(21, 42, 8)] = "basalt";
+    for (let y = 40; y <= 116; y++) w85b[NKey(-30, y, 0)] = "netherrack";
+    const stubBot = mkRoof(w85b, { pos: new Vec3(19.5, 41, 8.5), fallback: () => "air" });
+    const stubScan = fortMod.localClimbColumn(stubBot, 19, 41, 8);
+    const lipScan = fortMod.localClimbColumn(stubBot, 21, 41, 8);
+    const roofScan = fortMod.localClimbColumn(stubBot, -30, 41, 0);
+    const b85b = mkRoof(w85b, {
+      pos: new Vec3(19.5, 41, 8.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b85b);
+    patchFall(b85b);
+    const st85b = { _fortressAxis: "x", _fortressSign: 1, _safeTrail: [] };
+    const logs85b = [];
+    let climbed = false;
+    for (let i = 0; i < 8; i++) {
+      await netherHorizonStep(b85b, null, st85b, (m) => logs85b.push(m)).catch((e) => logs85b.push(`err ${e?.message || e}`));
+      const q = b85b.entity.position;
+      if (Math.floor(q.y) >= 50 || (Math.floor(q.x) === 21 && Math.floor(q.z) === 8 && Math.floor(q.y) >= 48)) climbed = true;
+    }
+    const q85b = b85b.entity.position;
+    check(
+      "iter85: a y=55 stub with a hole above is not a good climb and is not pillared",
+      stubScan.good === false &&
+        stubScan.leadingHole === true &&
+        lipScan.good === false &&
+        roofScan.good === true &&
+        roofScan.leadingHole !== true &&
+        !climbed &&
+        Math.floor(q85b.y) < 48 &&
+        !/err /.test(logs85b.join(" ")),
+      `stub=${JSON.stringify(stubScan)} lipGood=${lipScan.good} roofGood=${roofScan.good} pos=${q85b.x.toFixed(1)},${q85b.y.toFixed(1)},${q85b.z.toFixed(1)} ${logs85b.join(" ").slice(0, 220)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

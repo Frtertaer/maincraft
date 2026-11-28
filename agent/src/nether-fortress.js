@@ -245,6 +245,7 @@ function localClimbColumn(bot, x, y, z) {
   let bestRun = 0;
   let hot = 0;
   let roofGap = false;
+  let leadingHole = false;
   // Through the ceiling band. A basalt blob at y=62..81 with air until
   // the real roof at y=108 used to read as a good wall: the samples saw
   // the blob and never required the run to stay continuous across it.
@@ -255,14 +256,20 @@ function localClimbColumn(bot, x, y, z) {
       let run = 0;
       let lastSolidY = null;
       let broke = false;
+      let opened = false;
       for (let yy = y + 4; yy <= yTop; yy += 3) {
         const b = blockAt(bot, x + ox, yy, z + oz);
         if (hotKind(b)) {
           hot++;
           run = 0;
         } else if (standableFloor(b)) {
+          // Air under a distant roof is the same hole as a gap between two
+          // blobs. Run 104 stood on the y=42 shelf, samples started at y=45,
+          // and the crust at y=111 counted as a continuous good climb.
+          if (!opened && yy - (y + 4) >= 20) leadingHole = true;
           if (lastSolidY != null && yy - lastSolidY >= 20) broke = true;
           lastSolidY = yy;
+          opened = true;
           solid++;
           run++;
           if (run > bestRun) bestRun = run;
@@ -276,7 +283,8 @@ function localClimbColumn(bot, x, y, z) {
     run: bestRun,
     hot,
     roofGap,
-    good: solid >= 8 && bestRun >= 2 && hot === 0 && !roofGap,
+    leadingHole,
+    good: solid >= 8 && bestRun >= 2 && hot === 0 && !roofGap && !leadingHole,
   };
 }
 
@@ -1316,6 +1324,158 @@ async function pillarSneakBridge(bot, mcData, mem, log, deadline) {
   return travelDone(log, `fortress pillar-bridge y=${y}`);
 }
 
+// A relocate that truly found no bearing. Same spot (bbox <= 3) within 3
+// minutes counts; a walk that leaves the pocket starts over.
+function noteRefuseAll(mem, x, z) {
+  const now = Date.now();
+  const prev = mem._refuseAll;
+  const close = prev && now - (prev.t || 0) < 180000 && Math.hypot(x - prev.x, z - prev.z) <= 3;
+  if (!close) {
+    mem._refuseAll = { x, z, n: 1, t: now, minX: x, maxX: x, minZ: z, maxZ: z };
+    return;
+  }
+  prev.n += 1;
+  prev.t = now;
+  prev.minX = Math.min(prev.minX, x);
+  prev.maxX = Math.max(prev.maxX, x);
+  prev.minZ = Math.min(prev.minZ, z);
+  prev.maxZ = Math.max(prev.maxZ, z);
+  if (Math.max(prev.maxX - prev.minX, prev.maxZ - prev.minZ) > 3) {
+    mem._refuseAll = { x, z, n: 1, t: now, minX: x, maxX: x, minZ: z, maxZ: z };
+  }
+}
+
+function refuseAllStuck(mem, x, z) {
+  const r = mem?._refuseAll;
+  if (!r || r.n < 2 || Date.now() - (r.t || 0) >= 180000) return false;
+  if (Math.max(r.maxX - r.minX, r.maxZ - r.minZ) > 3) return false;
+  return Math.hypot(x - r.x, z - r.z) <= 3;
+}
+
+// A cell relocate can actually enter: not a portal, not a thin lava cap,
+// not a cliff lip, not a corner cut. cardinalStand alone counted run 104's
+// one-block cobble shoulders as an exit.
+function walkCellOk(bot, mem, from, tx, ty, tz, dx, dz, fromY) {
+  if (portalBanned(mem, tx, tz, from)) return false;
+  if (Math.abs(dx) === 1 && Math.abs(dz) === 1 && diagonalCornerVeto(bot, from, tx, ty, tz)) return false;
+  if (thinLavaLip(bot, tx, ty, tz)) return false;
+  if (movementCliffEdge(bot, tx, ty, tz, { dx, dz })) return false;
+  if (ty < fromY && exposedStepDownVeto(bot, fromY, tx, ty, tz, dx, dz)) return false;
+  const floor = blockAt(bot, tx, ty - 1, tz);
+  const feet = blockAt(bot, tx, ty, tz);
+  const head = blockAt(bot, tx, ty + 1, tz);
+  if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) return false;
+  for (const b of [feet, head]) {
+    if (b && !isAir(b) && (b.boundingBox !== "block" || !diggable(b))) return false;
+  }
+  if (cellHazard(bot, tx, ty, tz)) return false;
+  return true;
+}
+
+// The stand level has a cardinal that itself continues onto another thick
+// cell. A lone placed cap (the shoulder that fooled hasCardinalExit) does not.
+function passageOpens(bot, mem, x, y, z) {
+  const from = { x: x + 0.5, y, z: z + 0.5 };
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const tx = x + dx;
+      const ty = y + dy;
+      const tz = z + dz;
+      if (!walkCellOk(bot, mem, from, tx, ty, tz, dx, dz, y)) continue;
+      let onward = false;
+      for (const [dx2, dz2] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (tx + dx2 === x && tz + dz2 === z) continue;
+        for (const dy2 of [0, -1, 1]) {
+          if (walkCellOk(bot, mem, { x: tx + 0.5, y: ty, z: tz + 0.5 }, tx + dx2, ty + dy2, tz + dz2, dx2, dz2, ty)) {
+            onward = true;
+            break;
+          }
+        }
+        if (onward) break;
+      }
+      if (onward) return true;
+    }
+  }
+  return false;
+}
+
+// Highest feet level below here where a real passage opens. Dig only while
+// every bite stays inside the lava / 3-deep landing rule. No fixed y=50
+// floor: run 104's shelf was at y=42, under the old handoff.
+function deadlockDescentPlan(bot, mem, p) {
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (y >= 88 || y < 8) return null;
+  const col = supportColumn(bot, x, y, z);
+  if (!col) return null;
+  let stopY = null;
+  for (let sy = y - 1; sy >= 8; sy--) {
+    if (!columnBiteSafe(bot, col.x, sy, col.z)) break;
+    if (passageOpens(bot, mem, x, sy, z)) {
+      stopY = sy;
+      break;
+    }
+  }
+  if (stopY == null) return null;
+  return { x: col.x, z: col.z, stopY, banX: x, banZ: z };
+}
+
+function finishLedgeExit(bot, mem, log, banX, banZ) {
+  const q = bot.entity?.position;
+  mem._committedDescent = null;
+  mem._refuseAll = null;
+  mem._committedRise = null;
+  if (!q) return;
+  armFullRoofRelocate(bot, mem, q, banX, banZ);
+  log?.(`[nether] ledge-exit @${banX},${banZ} -> ${Math.floor(q.x)},${Math.floor(q.z)} y=${Math.floor(q.y)}`);
+}
+
+// Rise is banned and relocate has refused every bearing on this spot.
+// Dig to the first real passage, else sneak one block. A neighbor cap that
+// relocate will not step on is not an exit.
+async function leaveLockedLedge(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p || p.y >= 88) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const plan = deadlockDescentPlan(bot, mem, p);
+  if (plan) {
+    mem._committedDescent = {
+      x: plan.x,
+      z: plan.z,
+      until: Date.now() + 240000,
+      fromPillar: true,
+      fromDeadlock: true,
+      stopY: plan.stopY,
+      banX: plan.banX,
+      banZ: plan.banZ,
+      _holds: 0,
+    };
+    mem._relocate = null;
+    mem._committedRise = null;
+    mem._scanLoopTrail = [];
+    mem._refuseAll = null;
+    log?.(`[nether] ledge-descent @${x},${z} y=${y} stop=${plan.stopY}`);
+    if (deadline && Date.now() < deadline - 3500) {
+      const cd = await committedDescentStep(bot, mcData, mem, log, deadline).catch(() => null);
+      if (cd) return cd;
+    }
+    return travelDone(log, `fortress ledge-descent y=${y}`);
+  }
+  if (firmStock(bot) >= 16 && deadline && Date.now() < deadline - 2500) {
+    const bridged = await pillarSneakBridge(bot, mcData, mem, log, deadline).catch(() => null);
+    if (bridged) {
+      const q = bot.entity?.position;
+      mem._refuseAll = null;
+      if (q) armFullRoofRelocate(bot, mem, q, x, z);
+      return bridged;
+    }
+  }
+  return null;
+}
+
 // Isolated low pillar, rise already banned or a same-spot breakout gained
 // nothing. Dig to the first thick cardinal exit, else sneak one bridge block.
 async function leaveLowPillar(bot, mcData, mem, log, deadline) {
@@ -1468,6 +1628,13 @@ async function commitRiseAbort(bot, mem, log, mcData = null, deadline = 0) {
   mem._oscRing = [];
   mem._relocate = null;
   mem._beamDeadStreak = null;
+  // Two real "refused all bearings" on this spot mean the retarget is the
+  // run-104 loop. Descend to the passage even when a neighbor cap exists,
+  // at y=48, 54, or 62 alike. y>=88 never reaches here.
+  if (stuckRiseColumn(mem, x, z) && refuseAllStuck(mem, x, z)) {
+    const left = await leaveLockedLedge(bot, mcData, mem, log, deadline || 0).catch(() => null);
+    if (left) return left;
+  }
   if (y >= 56) {
     mem._committedDescent = { x, z, until: Date.now() + 240000, fromRiseNop: true, _holds: 0 };
     log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, committed descent`);
@@ -7269,6 +7436,11 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const left = await leaveLowPillar(bot, mcData, mem, log, deadline).catch(() => null);
       if (left) return left;
     }
+    noteRefuseAll(mem, xRef, zRef);
+    if (yRef < 88 && stuckRiseColumn(mem, xRef, zRef) && refuseAllStuck(mem, xRef, zRef)) {
+      const left = await leaveLockedLedge(bot, mcData, mem, log, deadline).catch(() => null);
+      if (left) return left;
+    }
     mem._relocate = null;
     mem._oscRing = [];
     mem._scanfloorCoolUntil = Date.now() + 12000;
@@ -7592,7 +7764,8 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
       q1 &&
       (Math.floor(q1.x) !== d.x || Math.floor(q1.z) !== d.z || Math.floor(q1.y) <= (d.stopY ?? y))
     ) {
-      mem._committedDescent = null;
+      if (d.fromDeadlock) finishLedgeExit(bot, mem, log, d.banX ?? d.x, d.banZ ?? d.z);
+      else mem._committedDescent = null;
     }
     return travelDone(log, `fortress descent step y=${Math.floor(q1?.y ?? y)}`);
   }
@@ -7633,6 +7806,13 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
   // Rise-nop armed this descent. Two holds mean the shaft below is a
   // fall (lava cave, openBelow>3) — stop biting and relocate to another
   // scanned column instead of holding the stub.
+  if (d.fromDeadlock && y <= (d.stopY ?? y)) {
+    d._holds = (d._holds || 0) + 1;
+    if (d._holds >= 2) {
+      finishLedgeExit(bot, mem, log, d.banX ?? d.x, d.banZ ?? d.z);
+      return travelDone(log, `fortress ledge-exit y=${y}`);
+    }
+  }
   if (d.fromRiseNop) {
     d._holds = (d._holds || 0) + 1;
     if (d._holds >= 2) {
