@@ -468,6 +468,26 @@ function distH(a, b) {
   return Math.hypot((a.x || 0) - (b.x || 0), (a.z || 0) - (b.z || 0));
 }
 
+// A verified in-range fortress drop owns the step. Spent-column and the
+// fight-near bail must not replace it (run 110: the shaft reached y=84,
+// then a committed descent and a lava-hold froze 17m above the bricks).
+// A bare _descentLock without the roof shaft is the phase clamp (the
+// blacklist test sits on one at y=64) — it does not own the horizon.
+function fortressDescentOwns(mem, pos) {
+  if (!mem || !pos) return false;
+  if (mem._descend || mem._siteWall) return true;
+  if (!mem._roofMode) return false;
+  if (mem._descentLock) {
+    const fy = Number(mem._descentLock.fy);
+    if (Number.isFinite(fy) && pos.y > fy + 6) return true;
+  }
+  const site = mem._fortressSite;
+  if (!site || !Number.isFinite(site.x)) return false;
+  const fy = Number(site.y);
+  if (!Number.isFinite(fy)) return false;
+  return distH(pos, site) <= 24 && pos.y > fy + 6;
+}
+
 // findBlocks is a SYNC full-sphere walk — a 64m scan is ~2M cells and a
 // 112m scan ~11M, so a per-step cadence pins the core for minutes (run
 // 1218: 96% CPU, GC thrash, steps looked frozen). movedScan gates a wide
@@ -9032,6 +9052,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   {
     const pp = bot.entity.position;
     if (
+      !fortressDescentOwns(mem, pp) &&
       !mem._relocate &&
       !mem._committedRise &&
       !mem._committedDescent &&
@@ -9309,13 +9330,16 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   };
   // Already on the BAND_LO..BAND_HI fortress band with a heading — the
   // fight code owns it.
-  if (y >= BAND_LO && y <= BAND_HI && axisSet && near48()) return null;
+  // A live fortress shaft keeps this step. Blazes inside 48m used to
+  // return here and starve the drop 17m above the brick deck.
+  const fortDrop = fortressDescentOwns(mem, bot.entity.position);
+  if (!fortDrop && y >= BAND_LO && y <= BAND_HI && axisSet && near48()) return null;
   // Detector cadence is EVERY step, not only in-band ones: fortress
   // brickwork, a blaze, or the cage inside the 48m fight window means
   // first contact — the phase's verified approach (fortressApproach) or
   // the farm owns the leg from here. Scanning only on the band let a
   // below-band rise/tunnel leg walk a brick bridge over the moat blind.
-  if (near48()) return null;
+  if (!fortDrop && near48()) return null;
   const deadline = Date.now() + STEP_MS;
   // The committed cardinal run is re-imposed before anything steers this
   // step — quadrant-grid fortresses reward one long straight beam, not
@@ -10516,6 +10540,121 @@ async function attackBlaze(bot, blaze, deadline) {
   }
 }
 
+function blazeOnLava(bot, blaze) {
+  const p = blaze?.position;
+  if (!p) return true;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const lava = (b) => b?.name === "lava" || b?.name === "flowing_lava";
+  return lava(blockAt(bot, x, y, z)) || lava(blockAt(bot, x, y - 1, z));
+}
+
+// Same lava-neighbor refuse as digSolid. The hold resolver digs one
+// cell with bot.dig so a mock and a live pick both open it; it never
+// opens a face that touches lava.
+async function digHoldCell(bot, x, y, z, deadline) {
+  const block = blockAt(bot, x, y, z);
+  if (!block || isAir(block)) return true;
+  if (!diggable(block) || hotKind(block)) return false;
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
+  }
+  if (Date.now() > deadline - 800) return false;
+  try {
+    await bot.dig(block);
+  } catch {
+    return false;
+  }
+  const after = blockAt(bot, x, y, z);
+  return !after || isAir(after);
+}
+
+// Run 110 stood on (184,69,-148) — dry basalt under the boots, the lava
+// well 16m below — and returned blaze held — lava until the timeout.
+// After four holds on one cell, plug a single lava block or take one
+// sneak step onto a dry brick/rock cell toward a blaze that is not
+// itself standing in lava. A step whose feet or floor is lava is refused.
+async function unblockBlazeLava(bot, blazes, deadline) {
+  const me = bot.entity?.position;
+  if (!me) return false;
+  const x = Math.floor(me.x);
+  const y = Math.floor(me.y);
+  const z = Math.floor(me.z);
+  const dry = blazes.filter((b) => !blazeOnLava(bot, b));
+  const aim = (dry[0] || blazes[0])?.position || null;
+  const ranked = [];
+  for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    const nx = x + dx;
+    const ny = y + dy;
+    const nz = z + dz;
+    if (ny < 40 || ny > 120) continue;
+    if (lavaGoal(bot, nx, ny, nz)) continue;
+    const body = blockAt(bot, nx, ny, nz);
+    const head = blockAt(bot, nx, ny + 1, nz);
+    const floor = blockAt(bot, nx, ny - 1, nz);
+    if (hotKind(body) || hotKind(head) || hotKind(floor)) continue;
+    if (dy < 0) {
+      if (!dropSafe(bot, nx, ny, nz)) continue;
+      if (!(isAir(body) || diggable(body))) continue;
+    } else {
+      if (body && !isAir(body) && !diggable(body)) continue;
+      if (head && !isAir(head) && !diggable(head)) continue;
+      if (!standableFloor(floor)) continue;
+      if (!dropSafe(bot, nx, ny, nz)) continue;
+    }
+    let score = 0;
+    const fname = floor?.name || "";
+    if (fname.includes("nether_brick")) score += 8;
+    if (aim) {
+      const d0 = Math.hypot(me.x - aim.x, me.y - aim.y, me.z - aim.z);
+      const d1 = Math.hypot(nx + 0.5 - aim.x, ny - aim.y, nz + 0.5 - aim.z);
+      score += d0 - d1;
+    }
+    if (dy < 0 && aim && aim.y < me.y - 4) score += 4;
+    ranked.push({ nx, ny, nz, dy, score });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  for (const c of ranked) {
+    if (Date.now() > deadline - 700) break;
+    try { bot.setControlState("sneak", true); } catch { /* over the well */ }
+    if (!(isAir(blockAt(bot, c.nx, c.ny, c.nz)))) {
+      if (!(await digHoldCell(bot, c.nx, c.ny, c.nz, deadline))) continue;
+    }
+    const head = blockAt(bot, c.nx, c.ny + 1, c.nz);
+    if (head && !isAir(head)) {
+      if (!(await digHoldCell(bot, c.nx, c.ny + 1, c.nz, deadline))) continue;
+    }
+    if (lavaGoal(bot, c.nx, c.ny, c.nz) || !dropSafe(bot, c.nx, c.ny, c.nz)) continue;
+    const ok = await sneakStep(bot, c.nx, c.ny, c.nz, deadline).catch(() => false);
+    const np = bot.entity?.position;
+    if (!ok || !np) continue;
+    const fx = Math.floor(np.x);
+    const fy = Math.floor(np.y);
+    const fz = Math.floor(np.z);
+    if (lavaGoal(bot, fx, fy, fz)) continue;
+    if (fx !== x || fy !== y || fz !== z) return true;
+  }
+  // No dry step. A single adjacent lava cell can be plugged under sneak.
+  // A well (more than one cell) is not a project, and the bot's own cell
+  // is never the place target.
+  const lavaCells = [];
+  for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -2, 0]]) {
+    const b = blockAt(bot, x + dx, y + dy, z + dz);
+    if (b?.name === "lava" || b?.name === "flowing_lava") lavaCells.push([x + dx, y + dy, z + dz]);
+  }
+  if (lavaCells.length === 1 && coverItem(bot)) {
+    const [lx, ly, lz] = lavaCells[0];
+    if (!(lx === x && ly === y && lz === z)) {
+      try { bot.setControlState("sneak", true); } catch { /* over the well */ }
+      const plugged = await placeIntoCell(bot, coverItem(bot), lx, ly, lz);
+      const now = blockAt(bot, lx, ly, lz);
+      if (plugged && now && now.name !== "lava" && now.name !== "flowing_lava") return true;
+    }
+  }
+  return false;
+}
+
 export async function farmBlazeStep(bot, mcData, state, log) {
   if (!bot?.entity?.position) return null;
   const blazes = blazeEntities(bot, 32); // the open blaze cluster
@@ -10603,10 +10742,35 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     const safe = blazes.filter((b) => !blazeUnsafe(bot, b));
     const unsafe = blazes.filter((b) => blazeUnsafe(bot, b));
     const target = safe[0] || null;
+    if (safe.length) {
+      fmem._blazeLavaEscape = false;
+      fmem._blazeLavaN = 0;
+    }
     // Lava / void blaze: never close the gap. A spawner camp already in
     // range can still stand; otherwise the step is the hold — shield up,
-    // the out-of-reach blaze still throws its volley.
+    // the out-of-reach blaze still throws its volley. Four holds on one
+    // cell is a stall, not a defense: yield to a live fortress shaft when
+    // the blaze is only below us, otherwise one dry sneak step or a
+    // single-cell plug. The feet cell of lava stays illegal.
     if (!target && unsafe.length && !camping) {
+      const cell = `${Math.floor(me.x)},${Math.floor(me.y)},${Math.floor(me.z)}`;
+      if (fmem._blazeLavaCell === cell) fmem._blazeLavaN = (fmem._blazeLavaN || 0) + 1;
+      else {
+        fmem._blazeLavaCell = cell;
+        fmem._blazeLavaN = 1;
+      }
+      const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
+      if (dryOnly && fortressDescentOwns(fmem, me)) return null;
+      if ((fmem._blazeLavaN || 0) >= 4 || fmem._blazeLavaEscape) {
+        fmem._blazeLavaEscape = true;
+        const moved = await unblockBlazeLava(bot, unsafe, deadline).catch(() => false);
+        if (moved) {
+          fmem._blazeLavaCell = null;
+          fmem._blazeLavaN = 0;
+          halt(bot);
+          return farmDone(log, "blaze lava-unblock", rods());
+        }
+      }
       await holdShield(bot, unsafe[0]);
       halt(bot);
       return farmDone(log, "blaze held — lava", rods());

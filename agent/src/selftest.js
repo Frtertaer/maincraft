@@ -12897,6 +12897,106 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter91 run 110: a far [fortress-site] on a y=113 cavern must rise
+  // into the solid sheet and bore the closing axis there. The same run
+  // then held on dry footing at (184,69,-148) because every blaze was
+  // more than 4 below; a lava cell beside the shaft stays illegal.
+  {
+    const w91 = {};
+    for (let x = 0; x <= 80; x++) {
+      for (let z = -2; z <= 2; z++) {
+        w91[NKey(x, 112, z)] = "netherrack";
+        for (let y = 116; y <= 119; y++) w91[NKey(x, y, z)] = "netherrack";
+        w91[NKey(x, 121, z)] = "bedrock";
+      }
+    }
+    const b91 = mkRoof(w91, {
+      pos: new Vec3(0.5, 113, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b91);
+    const st91 = { _roofMode: true, _fortressSite: { x: 80, y: 52, z: 0 } };
+    const logs91 = [];
+    let left113 = false;
+    let backTo113 = false;
+    for (let i = 0; i < 4; i++) {
+      const r = await roofHighwayStep(b91, null, st91, (m) => logs91.push(m), Date.now() + 20000).catch((e) => ({ message: `err ${e?.message || e}` }));
+      logs91.push(r?.message || "");
+      const p = b91.entity.position;
+      if (p.y >= 116) left113 = true;
+      if (left113 && p.y < 116) backTo113 = true;
+      if (left113 && p.x > 4) break;
+    }
+    const q91 = b91.entity.position;
+    const text91 = logs91.join(" ");
+    check(
+      "iter91: far fortress-site roof course holds the y=116..119 ceiling",
+      left113 &&
+        !backTo113 &&
+        q91.y >= 116 &&
+        q91.y <= 119 &&
+        q91.x > 1 &&
+        st91._fortressAxis === "x" &&
+        st91._fortressSign === 1 &&
+        /roof ceiling/.test(text91) &&
+        !/err /.test(text91),
+      `q=${q91.x.toFixed(1)},${q91.y.toFixed(1)},${q91.z.toFixed(1)} ax=${st91._fortressAxis}${st91._fortressSign} ${text91.slice(0, 240)}`
+    );
+
+    const wL = {};
+    for (let x = 182; x <= 186; x++) {
+      for (let z = -150; z <= -146; z++) {
+        for (let y = 64; y <= 68; y++) wL[NKey(x, y, z)] = "basalt";
+      }
+    }
+    wL[NKey(184, 59, -148)] = "nether_bricks";
+    wL[NKey(184, 60, -148)] = "air";
+    wL[NKey(185, 69, -148)] = "lava";
+    const bL = mkRoof(wL, {
+      pos: new Vec3(184.5, 69, -147.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }, { name: "stone_sword", count: 1 }],
+      health: 20,
+      food: 20,
+      fallback: () => "air",
+    });
+    patchWalk(bL);
+    bL.lookAt = async (p) => { bL._look = { x: p.x, y: p.y, z: p.z }; };
+    bL.findBlocks = () => [];
+    bL.entities[7] = {
+      id: 7,
+      name: "blaze",
+      type: "mob",
+      position: new Vec3(184.5, 60, -147.5),
+      isValid: true,
+    };
+    const stL = {};
+    const msgsL = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await fortMod.farmBlazeStep(bL, null, stL, (m) => msgsL.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+      msgsL.push(r?.message || "");
+    }
+    const qL = bL.entity.position;
+    const textL = msgsL.join(" | ");
+    const feetL = bL.blockAt(new Vec3(Math.floor(qL.x), Math.floor(qL.y), Math.floor(qL.z)));
+    const underL = bL.blockAt(new Vec3(Math.floor(qL.x), Math.floor(qL.y) - 1, Math.floor(qL.z)));
+    const lavaStill = bL._world.get(NKey(185, 69, -148)) === "lava";
+    const notInLava = !(Math.floor(qL.x) === 185 && Math.floor(qL.z) === -148);
+    const moved = Math.floor(qL.y) < 69 || Math.floor(qL.x) !== 184 || Math.floor(qL.z) !== -148;
+    check(
+      "iter91: blaze held — lava at (184,69,-148) steps off the cell and does not enter lava",
+      moved &&
+        lavaStill &&
+        notInLava &&
+        feetL?.name !== "lava" &&
+        underL?.name !== "lava" &&
+        /blaze lava-unblock/.test(textL) &&
+        /blaze held — lava/.test(textL) &&
+        !/err /.test(textL),
+      `q=${qL.x.toFixed(1)},${qL.y.toFixed(1)},${qL.z.toFixed(1)} feet=${feetL?.name} under=${underL?.name} ${textL.slice(0, 260)}`
+    );
+  }
+
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

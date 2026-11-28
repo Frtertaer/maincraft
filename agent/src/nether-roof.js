@@ -936,6 +936,16 @@ async function ceilingPillar(bot, deadline, target) {
         break;
       }
     }
+    // A y=113 cavern deck has its solid sheet at y+3. The jump's head
+    // reaches that block and bonks, so the pillar used to return 0 and
+    // the highway stayed in the holes (run 110). Open the one bonk cell
+    // when it is ceiling rock. Bedrock is not dug; lava still refuses.
+    if (opened && y + 3 <= 120) {
+      const bonk = blockAt(bot, x, y + 3, z);
+      if (bonk && !isAir(bonk) && !isBedrock(bonk) && !hotKind(bonk)) {
+        if (!(await digCeilingCell(bot, x, y + 3, z, deadline))) opened = false;
+      }
+    }
     if (!opened) break;
     if (!standableFloor(blockAt(bot, x, y - 1, z))) {
       roofHalt(bot);
@@ -1620,13 +1630,27 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
         return finish(travelDone(log, "roof drop-arrest"));
       }
       // Blind search: the rise is the whole step, so the next call bores
-      // the sheet instead of the hole it just left. A pinned site still
-      // falls through — the two-axis course has to be written this step.
-      if (rose > 0 && py && py.y >= 116) {
-        if (!(site && Number.isFinite(site.x))) {
+      // the sheet instead of the hole it just left. A far pinned site
+      // does the same — falling through let run 110's bore walk off the
+      // y=117 pillar back onto the y=113 cavern. The closing axis is
+      // pinned before the return, so the next step bores the sheet.
+      if (rose > 0 && py && py.y > live.y + 0.5) {
+        const far =
+          !!(site && Number.isFinite(site.x)) &&
+          distH(py, site) > 24 &&
+          !mem._descentLock &&
+          !mem._descend &&
+          !mem._siteWall;
+        if (py.y >= 116 && !(site && Number.isFinite(site.x))) {
           return finish(travelDone(log, `roof ceiling y=${py.y | 0}`));
         }
-        log?.(`[nether] roof ceiling y=${py.y | 0}`);
+        if (py.y >= 116 || far) {
+          log?.(`[nether] roof ceiling y=${py.y | 0}`);
+          if (far) {
+            applyRoofHeading(bot, mem, py, site, log);
+            return finish(travelDone(log, `roof ceiling y=${py.y | 0}`));
+          }
+        }
       }
     }
   }
@@ -2722,7 +2746,12 @@ export async function descendToFortress(bot, mcData, state, log, deadline) {
   const pyNow = Math.floor(p.y);
   if (pyNow <= siteY + 1) mem._descentLock = null;
   else if (pyNow > siteY + 6 && distH(p, site) <= 24) {
-    mem._descentLock = { x: site.x, z: site.z, fy: siteY };
+    const next = { x: site.x, z: site.z, fy: siteY };
+    const prev = mem._descentLock;
+    mem._descentLock = next;
+    if (!prev || prev.x !== next.x || prev.z !== next.z || prev.fy !== next.fy) {
+      log?.(`[nether] descent-lock @${Math.floor(site.x)},${Math.floor(site.z)} fy=${siteY}`);
+    }
   }
   // iter21: from a 114..118 roof the shaft can drop ~50 levels — every
   // miss/approach budget scales off the drop's depth (min x3) so a deep
