@@ -46,6 +46,73 @@ export const NETHER_BRIDGE_BLOCKS = [
 // soul_soil but not these — run 061 bridge (23 blocks at y=61 over the lava
 // sea) was netherrack and one knock was nearly the death. On an open bridge
 // they lead; netherrack/soul_soil are spent only when the firm list is dry.
+// A fullRoof column whose straight approach is a wide air/lava gap is not
+// reachable from this side. Remember it briefly so the next scan picks a
+// different loaded roof join instead of the same dead bearing.
+function noteRoofBlocked(mem, x, z) {
+  if (!mem) return;
+  const now = Date.now();
+  const list = Array.isArray(mem._roofBlocked) ? mem._roofBlocked : [];
+  const keep = list.filter((b) => b && now < (b.until || 0) && Math.hypot((b.x ?? 0) - x, (b.z ?? 0) - z) > 8);
+  keep.push({ x, z, until: now + 180000 });
+  mem._roofBlocked = keep.slice(-8);
+  mem._columnScan = null;
+  mem._columnScanAt = null;
+}
+
+function roofColumnBlocked(mem, x, z) {
+  const now = Date.now();
+  return (mem?._roofBlocked || []).some((b) => b && now < (b.until || 0) && Math.hypot(b.x - x, b.z - z) <= 8);
+}
+
+// The opposite of a blocked roof approach. Run 102's fullRoof sat due
+// north and the only open shelf ran due south; that bearing stays illegal
+// after the retarget so the shelf cannot keep cashing relocateColumn done.
+function noteAntiBearing(mem, dx, dz) {
+  if (!mem || (!dx && !dz)) return;
+  const now = Date.now();
+  const list = Array.isArray(mem._antiBearings) ? mem._antiBearings : [];
+  const keep = list.filter((b) => b && now < (b.until || 0));
+  keep.push({ dx: Math.sign(dx), dz: Math.sign(dz), until: now + 180000 });
+  mem._antiBearings = keep.slice(-8);
+}
+
+function bearingAwayBanned(mem, dx, dz) {
+  const now = Date.now();
+  return (mem?._antiBearings || []).some((b) => b && now < (b.until || 0) && dx * b.dx + dz * b.dz > 0.5);
+}
+
+// True when the straight line toward a column is air/lava for the first
+// 12m. A one-cell notch still has a floored sample and is a normal detour.
+function roofApproachOpen(bot, q0, target) {
+  if (!q0 || !target) return false;
+  const dx = target.x + 0.5 - q0.x;
+  const dz = target.z + 0.5 - q0.z;
+  const len = Math.hypot(dx, dz) || 1;
+  if (len < 8) return false;
+  const ux = dx / len;
+  const uz = dz / len;
+  const ty = Math.floor(q0.y);
+  let floored = 0;
+  let sampled = 0;
+  for (const dist of [2, 4, 8, 12]) {
+    if (dist >= len - 2) break;
+    sampled++;
+    const cx = Math.floor(q0.x + ux * dist);
+    const cz = Math.floor(q0.z + uz * dist);
+    for (const dy of [0, -1, -2, 1]) {
+      const floor = blockAt(bot, cx, ty + dy - 1, cz);
+      const feet = blockAt(bot, cx, ty + dy, cz);
+      const head = blockAt(bot, cx, ty + dy + 1, cz);
+      if (standableFloor(floor) && !hotKind(floor) && !hotKind(feet) && !hotKind(head)) {
+        floored++;
+        break;
+      }
+    }
+  }
+  return sampled >= 2 && floored === 0;
+}
+
 // Runtime terrain scan — no seed coordinates. Columns are sampled on a
 // sparse XZ lattice over the chunks the client already has loaded. The
 // score rewards solid mass/continuity in the y=45..112 climb window and
@@ -128,7 +195,7 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
   // join 30m farther. When a fullRoof column is loaded, it wins unless the
   // stub is more than 30m closer (iter75's distant saturated mass stays
   // the nearer adequate column).
-  const pool = cols.filter((c) => c.roofViable && c.d >= 10);
+  const pool = cols.filter((c) => c.roofViable && c.d >= 10 && !roofColumnBlocked(mem, c.x, c.z));
   const fulls = pool.filter((c) => c.fullRoof);
   const stubs = pool.filter((c) => !c.fullRoof);
   let best = pool[0] || null;
@@ -6237,6 +6304,18 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     return travelDone(log, `fortress relocate airborne hold y=${fy0}`);
   }
   const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
+  // Distance to the scanned column, not to the arming cell. A fresh
+  // relocateColumn done every 8m was counting success while run 102 walked
+  // 39m due south of fullRoof (90,-24). best lives on mem so a done/re-arm
+  // cannot reset the budget. 14m is the short-detour allowance.
+  let awayFromTarget = false;
+  if (rel.target) {
+    const td0 = Math.hypot(p.x - rel.target.x, p.z - rel.target.z);
+    const chaseKey = `${rel.target.x},${rel.target.z}`;
+    if (!mem._targetChase || mem._targetChase.key !== chaseKey) mem._targetChase = { key: chaseKey, best: td0 };
+    else mem._targetChase.best = Math.min(mem._targetChase.best, td0);
+    awayFromTarget = td0 > mem._targetChase.best + 14;
+  }
   if (distMoved < 30 && Date.now() > rel.until) {
     // timed out inside the trap — treat as a refusal, not a fresh column:
     // no grace, no count, and the trap map widens instead.
@@ -6263,7 +6342,9 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       if (distMoved >= 8 && minTrap >= 20 && safeHere) escapedTraps = true;
     }
   }
-  if (distMoved >= 30 || escapedTraps) {
+  if ((distMoved >= 30 || escapedTraps) && awayFromTarget) {
+    log?.(`[nether] relocate anti-target hold +${distMoved | 0}m dist=${Math.hypot(p.x - rel.target.x, p.z - rel.target.z) | 0} best=${mem._targetChase?.best | 0}`);
+  } else if (distMoved >= 30 || escapedTraps) {
     // fresh column reached — every climb memory resets so the new rise
     // does not inherit the trap region's dead beams/refusals.
     mem._relocate = null;
@@ -6442,6 +6523,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   rel._sawFloor = false; // per-step void discriminator (iter55) — reset each call
   const pushBearing = (list, dx, dz) => {
     if (!dx && !dz) return;
+    if (bearingAwayBanned(mem, dx, dz)) return;
+    const here = bot.entity?.position;
+    if (here && rel.target && mem._targetChase && mem._targetChase.key === `${rel.target.x},${rel.target.z}`) {
+      const td = Math.hypot(here.x - rel.target.x, here.z - rel.target.z);
+      if (td > mem._targetChase.best + 14) {
+        const align = dx * (rel.target.x - here.x) + dz * (rel.target.z - here.z);
+        if (align < 0) return;
+      }
+    }
     if (!list.some((d) => d[0] === dx && d[1] === dz)) list.push([dx, dz]);
   };
   for (let mini = 0; mini < 4 && advanced < 2; mini++) {
@@ -6487,13 +6577,62 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       const scan = runtimeColumnScan(bot, mem);
       if (scan.best && scan.best.d >= 12) {
         rel.target = { x: scan.best.x, z: scan.best.z };
+        rel._fullRoof = !!scan.best.fullRoof;
         if (!rel._scanLogged) {
           rel._scanLogged = true;
           log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} maxRunEnd=${scan.best.maxRunEnd} full=${scan.best.fullRoof ? 1 : 0} floor=${scan.best.floor} d=${scan.best.d | 0}`);
         }
       }
     }
+    // A fullRoof (or any scanned column) whose straight approach is a wide
+    // gap must not fall through into the opposite open shelf. Run 102 held
+    // (90,-24) and walked z=23→62 because the south cave outscored a floorless
+    // north bearing, then each +8m re-arm counted relocateColumn done.
+    if (rel.target && rel._fullRoof) {
+      const gapKey = `${rel.target.x},${rel.target.z}`;
+      const handled = rel._gapHandled || (rel._gapHandled = {});
+      if (!handled[gapKey] && roofApproachOpen(bot, q0, rel.target)) {
+        handled[gapKey] = true;
+        const blocked = { x: rel.target.x, z: rel.target.z };
+        const rawDx = blocked.x - q0.x;
+        const rawDz = blocked.z - q0.z;
+        // Ban only the axis that actually leaves the column. A diagonal
+        // sign-snap also outlawed the perpendicular dig into the shelf
+        // (iter62) and the committed corner bearing (iter66).
+        if (Math.abs(rawDz) > Math.abs(rawDx) * 2) noteAntiBearing(mem, 0, -Math.sign(rawDz));
+        else if (Math.abs(rawDx) > Math.abs(rawDz) * 2) noteAntiBearing(mem, -Math.sign(rawDx), 0);
+        else noteAntiBearing(mem, -Math.sign(rawDx), -Math.sign(rawDz));
+        noteRoofBlocked(mem, blocked.x, blocked.z);
+        const scan = runtimeColumnScan(bot, mem);
+        const next = scan.best && scan.best.fullRoof && !roofColumnBlocked(mem, scan.best.x, scan.best.z)
+          ? scan.best
+          : null;
+        if (next && (next.x !== blocked.x || next.z !== blocked.z)) {
+          rel.target = { x: next.x, z: next.z };
+          rel._fullRoof = true;
+          mem._targetChase = null;
+          rel._scanLogged = true;
+          log?.(`[nether] roof-approach blocked ${blocked.x},${blocked.z} — retarget ${next.x},${next.z}`);
+        } else {
+          rel.target = null;
+          mem._targetChase = null;
+          const perp = [];
+          const consider = (dx, dz) => {
+            if (!dx && !dz) return;
+            if (bearingAwayBanned(mem, dx, dz)) return;
+            perp.push([dx, dz, bearingProbeScore(bot, mem, q0, dx, dz, rel)]);
+          };
+          consider(-tdz, tdx);
+          consider(tdz, -tdx);
+          perp.sort((a, b) => b[2] - a[2]);
+          const pick = perp[0] || [tdz || 1, -tdx || 0, 0];
+          rel._heading = { dx: pick[0], dz: pick[1] };
+          log?.(`[nether] roof-approach blocked ${blocked.x},${blocked.z} — bypass ${pick[0]},${pick[1]}`);
+        }
+      }
+    }
     const bearings = [];
+    if (!rel.target && rel._heading) pushBearing(bearings, rel._heading.dx, rel._heading.dz);
     if (rel.target) {
       const tx = rel.target.x - q0.x;
       const tz = rel.target.z - q0.z;
@@ -6750,6 +6889,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     rel._airFail = 0;
   }
   if (rel.fails >= 4) {
+    // A banned anti-target shelf is not "no bearing". Clearing relocate
+    // here handed run 102's south corridor back to the bridge legs, which
+    // walked the same +z line the ban had just refused.
+    const antiLive = (mem._antiBearings || []).some((b) => b && Date.now() < (b.until || 0));
+    if (antiLive) {
+      rel.fails = 1;
+      halt(bot);
+      return travelDone(log, `fortress relocate anti-target hold`);
+    }
     // no bearing out of the pocket — admit it and let the normal legs
     // resume; the scan gate also takes a short cooldown instead of
     // recreating the identical relocation on the very next step.

@@ -11698,6 +11698,109 @@ const mkCtx = (world, over = {}) => ({
       `clean=${clean.q.y.toFixed(1)} ${cleanText.slice(0, 160)} ghast=${ghast.q.y.toFixed(1)} ${ghastText.slice(0, 120)} lava=${lava.q.y.toFixed(1)} ${lavaText.slice(0, 120)}`
     );
   }
+
+  // iter83: run 102 stepped off (88,49,62) because a toss sidestep treated
+  // the one-block basalt cap at x=86 as floor and held forward unsneaked.
+  // The cap's y=40 column is air over lava; the bot must stay on the shelf.
+  {
+    const lip = {};
+    for (const [x, z] of [[88, 62], [89, 62], [87, 62], [88, 61], [88, 63]]) {
+      for (let y = 40; y <= 48; y++) lip[NKey(x, y, z)] = "basalt";
+    }
+    lip[NKey(86, 48, 62)] = "basalt";
+    lip[NKey(85, 31, 62)] = "lava";
+    const items83 = [
+      { name: "basalt", count: 64, type: 1, metadata: null },
+      { name: "basalt", count: 64, type: 1, metadata: null },
+      { name: "basalt", count: 64, type: 1, metadata: null },
+    ];
+    const bLip = mkNetherBot(lip, {
+      pos: new Vec3(88.5, 49, 62.5),
+      items: items83,
+      fallback: () => "air",
+    });
+    bLip.entity.yaw = Math.PI;
+    bLip.look = async (yaw) => {
+      bLip.entity.yaw = yaw;
+    };
+    bLip.tossStack = async (it) => {
+      const i = items83.indexOf(it);
+      if (i >= 0) items83.splice(i, 1);
+    };
+    const rawCtrl = bLip.setControlState.bind(bLip);
+    bLip.setControlState = (k, v) => {
+      rawCtrl(k, v);
+      if (k !== "forward" || v !== true) return;
+      const yaw = bLip.entity.yaw || 0;
+      const dist = bLip._controls.sneak ? 0.9 : 2.05;
+      const nx = bLip.entity.position.x + -Math.sin(yaw) * dist;
+      const nz = bLip.entity.position.z + -Math.cos(yaw) * dist;
+      const tx = Math.floor(nx);
+      const tz = Math.floor(nz);
+      const floor = bLip.blockAt(new Vec3(tx, 48, tz));
+      const deep = bLip.blockAt(new Vec3(tx, 40, tz));
+      const thin = floor && floor.boundingBox === "block" && (!deep || deep.name === "air" || deep.name === "lava");
+      const hole = !floor || floor.boundingBox !== "block" || /lava|air/.test(floor.name || "") || thin;
+      if (hole) bLip.entity.position = new Vec3(nx, 29, nz);
+      else bLip.entity.position = new Vec3(Math.floor(nx) + 0.5, 49, Math.floor(nz) + 0.5);
+    };
+    const P83 = await import("./progression.js");
+    await P83.clearInventoryPressure(bLip, null, () => {}, 8).catch(() => null);
+    const qLip = bLip.entity.position;
+    check(
+      "iter83: toss sidestep stays off the y=49 lava lip at x=86",
+      qLip.y >= 47 && qLip.x >= 86.2,
+      `pos=${qLip.x.toFixed(1)},${qLip.y.toFixed(1)},${qLip.z.toFixed(1)} hist=${bLip._hist.slice(-8).join(",")}`
+    );
+  }
+
+  // iter83: fullRoof due north across a gap, open shelf due south. The
+  // relocate must not walk 30m south or count relocateColumn done there.
+  {
+    const w83 = {};
+    for (let z = 24; z <= 70; z++) {
+      for (let y = 45; y <= 49; y++) w83[NKey(0, y, z)] = "netherrack";
+    }
+    for (let y = 40; y <= 116; y++) {
+      w83[NKey(0, y, -24)] = "netherrack";
+      w83[NKey(48, y, 24)] = "netherrack";
+    }
+    const b83 = mkRoof(w83, {
+      pos: new Vec3(0.5, 50, 24.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b83);
+    const st83 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 0.5,
+        z0: 24.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [{ x: -40, z: 24 }],
+        target: { x: 0, z: -24 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+    };
+    const logs83 = [];
+    for (let i = 0; i < 8; i++) {
+      await netherHorizonStep(b83, null, st83, (m) => logs83.push(m)).catch((e) => logs83.push(`err ${e?.message || e}`));
+    }
+    const q83 = b83.entity.position;
+    const text83 = logs83.join(" ");
+    check(
+      "iter83: relocate refuses a 30m south drift off a blocked fullRoof and does not count done",
+      q83.z < 24.5 + 8 &&
+        /roof-approach blocked/.test(text83) &&
+        !/relocateColumn done/.test(text83),
+      `pos=${q83.x.toFixed(1)},${q83.y.toFixed(1)},${q83.z.toFixed(1)} ${text83.slice(0, 240)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

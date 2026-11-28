@@ -199,23 +199,71 @@ async function stepOffTossed(bot) {
       const under = bot.blockAt?.(new Vec3(x, y - 1, z));
       return air(feet) && air(head) && floorOk(under);
     };
+    // A one-block cap over the lava sea still has a solid cell at feet-1.
+    // Cliff helpers stop there, so they called (86,49,62) safe while y=47
+    // down to the y=31 sea was air. Run 102: stepOffTossed held unsneaked
+    // forward for 450ms onto that cap and the hitbox overshot into x=85.
+    const thinLavaLip = (x, y, z) => {
+      const floor = bot.blockAt?.(new Vec3(x, y - 1, z));
+      if (!floorOk(floor)) return true;
+      let open = 0;
+      for (let yy = y - 2; yy >= y - 8; yy--) {
+        const b = bot.blockAt?.(new Vec3(x, yy, z));
+        const name = b?.name || "";
+        if (/lava|fire|magma/.test(name)) return true;
+        if (b && b.boundingBox === "block" && !/lava|water|fire|magma/.test(name)) return open >= 3;
+        open++;
+      }
+      return open >= 3;
+    };
+    const fx = Math.floor(p.x);
+    const fy = Math.floor(p.y);
+    const fz = Math.floor(p.z);
+    const yaw0 = bot.entity?.yaw ?? 0;
+    const candidates = [];
+    const pushCard = (dx, dz) => {
+      dx = Math.abs(dx) >= 0.5 ? Math.sign(dx) : 0;
+      dz = Math.abs(dz) >= 0.5 ? Math.sign(dz) : 0;
+      if (dx && dz) {
+        if (Math.abs(dx) >= Math.abs(dz)) dz = 0;
+        else dx = 0;
+      }
+      if (!dx && !dz) return;
+      if (!candidates.some((c) => c[0] === dx && c[1] === dz)) candidates.push([dx, dz]);
+    };
     for (const turn of [side * (Math.PI / 2), -side * (Math.PI / 2), Math.PI]) {
-      const yaw = (bot.entity?.yaw ?? 0) + turn;
-      const ux = -Math.sin(yaw);
-      const uz = -Math.cos(yaw);
-      const tx = Math.floor(p.x + ux * 2);
-      const ty = Math.floor(p.y);
-      const tz = Math.floor(p.z + uz * 2);
-      if (!standAt(tx, ty, tz)) continue;
+      const yaw = yaw0 + turn;
+      pushCard(-Math.sin(yaw), -Math.cos(yaw));
+    }
+    for (const [dx, dz] of candidates) {
+      const tx = fx + dx;
+      const tz = fz + dz;
+      if (!standAt(tx, fy, tz)) continue;
+      // The landing cell and the overshoot cell beyond it both have to be
+      // thick floor. A 450ms open-loop step is what left the lip.
+      if (thinLavaLip(tx, fy, tz) || thinLavaLip(tx + dx, fy, tz + dz)) continue;
+      const yaw = Math.atan2(-dx, -dz);
+      if (bot.entity) bot.entity.yaw = yaw;
       if (typeof bot.look === "function") await bot.look(yaw, 0, true).catch(() => {});
+      const y0 = p.y;
       try {
+        bot.setControlState?.("sprint", false);
+        bot.setControlState?.("sneak", true);
         bot.setControlState?.("forward", true);
       } catch {
         /* no physics */
       }
-      await sleep(450);
+      const until = Date.now() + 500;
+      while (Date.now() < until) {
+        const q = bot.entity?.position;
+        if (!q) break;
+        if (q.y < y0 - 0.8) break;
+        if (Math.hypot(q.x - (tx + 0.5), q.z - (tz + 0.5)) <= 0.25) break;
+        await sleep(45);
+      }
       try {
         bot.setControlState?.("forward", false);
+        bot.setControlState?.("sneak", false);
       } catch {
         /* no physics */
       }
