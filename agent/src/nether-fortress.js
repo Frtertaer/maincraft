@@ -138,12 +138,19 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       let bestRun = 0;
       let maxRunEnd = 0;
       let hot = 0;
+      let lastSolidY = null;
+      let gapped = false;
       for (let y = 45; y <= 112; y += 2) {
         const b = blockAt(bot, cx, y, cz);
         if (hotKind(b)) {
           hot++;
           run = 0;
         } else if (standableFloor(b)) {
+          // A hole inside the run is not a roof join. A wall whose base
+          // sits above the y=40 floor band is still one run — the missing
+          // floor is not a gap.
+          if (lastSolidY != null && y - lastSolidY >= 20) gapped = true;
+          lastSolidY = y;
           solid++;
           run++;
           if (run > bestRun) {
@@ -174,11 +181,17 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
       // 36 blocks of void. Anything ending below y=80 is exploration bait,
       // not a roof column.
       const needFloor = p.y < 60;
-      const adequate = solid >= 10 && bestRun >= 6 && (!needFloor || floor >= 5) && maxRunEnd >= 80;
       // A run that actually ends at the nether ceiling is a roof join.
       // maxRunEnd is the top of the longest unbroken sample run, so a
       // y=80 blob with a void and a separate cap does not qualify.
       const fullRoof = hot === 0 && maxRunEnd >= 104;
+      // The y=40..55 floor count is for stubs. A continuous fullRoof whose
+      // mass starts above that band (run 105: wall base y≈65, floor=0)
+      // was dropped from the pool and the bot marched past it. A gapped
+      // cap still needs the floor, and a one-sample crust still fails
+      // solid/run.
+      const floorOk = !needFloor || floor >= 5 || (fullRoof && !gapped);
+      const adequate = solid >= 10 && bestRun >= 6 && floorOk && maxRunEnd >= 80;
       const quality =
         Math.min(solid, 18) * 1.5 +
         Math.min(bestRun, 8) * 4 +
@@ -6748,6 +6761,59 @@ function roofSearchOnly(mem, y) {
   return y >= 88 && !!mem?._highCrustAt && Date.now() - mem._highCrustAt < 120000;
 }
 
+// Continuous mass from near the feet up to the roof. A crust speck and a
+// 20-block void under a distant cap are not a join — those stay on the
+// floor traverse. The column the bot is already standing against is.
+function roofJoinColumn(bot, x, feetY, z) {
+  let run = 0;
+  let bestRun = 0;
+  let maxRunEnd = 0;
+  let hot = 0;
+  let last = null;
+  let first = null;
+  let gapped = false;
+  for (let y = feetY; y <= 116; y += 2) {
+    const b = blockAt(bot, x, y, z);
+    if (hotKind(b)) {
+      hot++;
+      run = 0;
+    } else if (standableFloor(b)) {
+      if (first == null) first = y;
+      if (last != null && y - last >= 20) gapped = true;
+      last = y;
+      run++;
+      if (run > bestRun) {
+        bestRun = run;
+        maxRunEnd = y;
+      }
+    } else run = 0;
+  }
+  if (hot || gapped || maxRunEnd < 104 || bestRun < 8) return null;
+  if (first == null || first - feetY >= 20) return null;
+  return { x, z, maxRunEnd, first };
+}
+
+function adjacentRoofJoin(bot, mem, feetY) {
+  const p = bot?.entity?.position;
+  if (!p) return null;
+  const x0 = Math.floor(p.x);
+  const z0 = Math.floor(p.z);
+  let best = null;
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      if (dx * dx + dz * dz > 4) continue;
+      const x = x0 + dx;
+      const z = z0 + dz;
+      if (scanClimbFailed(mem, x, z) || roofColumnBlocked(mem, x, z)) continue;
+      const col = roofJoinColumn(bot, x, feetY, z);
+      if (!col) continue;
+      const d = Math.hypot(dx, dz);
+      if (!best || d < best.d) best = { ...col, d };
+    }
+  }
+  return best;
+}
+
 async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const rel = mem._relocate;
   const p = bot.entity?.position;
@@ -6829,6 +6895,55 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     halt(bot);
     return travelDone(log, `fortress relocate airborne hold y=${fy0}`);
   }
+  // Already against a continuous roof join: do not walk past it and do
+  // not spend the step on a neighboring y=75 stub. The rise keeps every
+  // pole / lava / cliff guard.
+  if (fy0 < 88) {
+    const join = adjacentRoofJoin(bot, mem, fy0);
+    if (join) {
+      mem._relocate = null;
+      mem._oscRing = [];
+      mem._committedRise = { x: join.x, z: join.z, until: Date.now() + 120000 };
+      mem._scanClimbTrial = { x: join.x, z: join.z, y0: fy0, bestY: fy0, miss: 0, t: Date.now(), until: Date.now() + 90000 };
+      mem._climbGrace = 30;
+      log?.(`[nether] fullRoof-commit @${join.x},${join.z} y=${fy0} end=${join.maxRunEnd}`);
+      const cr = await committedVerticalRise(bot, mcData, mem, log, deadline).catch(() => null);
+      if (cr) return cr;
+      return travelDone(log, `fortress fullRoof-commit y=${fy0}`);
+    }
+  }
+  // A floor relocate keeps its first stub forever unless something looks
+  // again. While still below the roof and not already chasing a fullRoof,
+  // rescan the loaded chunks every ~12m or ~16s and take the join.
+  if (fy0 < 88 && !rel._fullRoof) {
+    const probe = rel._fullProbe;
+    const probed = probe ? Math.hypot(p.x - probe.x, p.z - probe.z) : Infinity;
+    const probeAge = probe ? Date.now() - (probe.t || 0) : Infinity;
+    if (probed >= 12 || probeAge >= 16000) {
+      mem._columnScan = null;
+      mem._columnScanAt = null;
+      const scan = runtimeColumnScan(bot, mem);
+      rel._fullProbe = { x: p.x, z: p.z, t: Date.now() };
+      const best = scan.best;
+      if (
+        best &&
+        best.fullRoof &&
+        best.maxRunEnd >= 104 &&
+        (best.hot || 0) === 0 &&
+        !roofColumnBlocked(mem, best.x, best.z) &&
+        !scanClimbFailed(mem, best.x, best.z)
+      ) {
+        const same = rel.target && rel.target.x === best.x && rel.target.z === best.z;
+        rel._fullRoof = true;
+        if (!same) {
+          rel.target = { x: best.x, z: best.z };
+          mem._targetChase = null;
+          rel._scanLogged = true;
+          log?.(`[nether] runtime-scan upgrade ${best.x},${best.z} solid=${best.solid} run=${best.run} maxRunEnd=${best.maxRunEnd} full=1 floor=${best.floor} d=${best.d | 0}`);
+        }
+      }
+    }
+  }
   const distMoved = Math.hypot(p.x - rel.x0, p.z - rel.z0);
   // Distance to the scanned column, not to the arming cell. A fresh
   // relocateColumn done every 8m was counting success while run 102 walked
@@ -6868,9 +6983,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
       if (distMoved >= 8 && minTrap >= 20 && safeHere) escapedTraps = true;
     }
   }
+  // A live fullRoof chase is not "a fresh column" at +30m. Run 105 cashed
+  // the budget on the floor and then poled a y=75 stub while the join was
+  // still ahead. Arrival (hypot<4) still completes the relocate.
+  const fullRoofAhead = !!(rel._fullRoof && rel.target && Math.hypot(p.x - rel.target.x, p.z - rel.target.z) > 8);
   if ((distMoved >= 30 || escapedTraps) && awayFromTarget) {
     log?.(`[nether] relocate anti-target hold +${distMoved | 0}m dist=${Math.hypot(p.x - rel.target.x, p.z - rel.target.z) | 0} best=${mem._targetChase?.best | 0}`);
-  } else if (distMoved >= 30 || escapedTraps) {
+  } else if ((distMoved >= 30 || escapedTraps) && !fullRoofAhead) {
     // fresh column reached — every climb memory resets so the new rise
     // does not inherit the trap region's dead beams/refusals.
     mem._relocate = null;
@@ -7534,6 +7653,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
       rot: 1,
       escapeFrom: d.fromRiseNop ? [{ x: d.x, z: d.z }] : [],
       target: scan?.best ? { x: scan.best.x, z: scan.best.z } : null,
+      _fullRoof: !!(scan?.best && scan.best.fullRoof),
     };
     if (scan?.best) {
       mem._relocate._scanLogged = true;
@@ -7828,6 +7948,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
         rot: 1,
         escapeFrom: [{ x: Math.floor(q.x), z: Math.floor(q.z) }],
         target: scan.best ? { x: scan.best.x, z: scan.best.z } : null,
+        _fullRoof: !!(scan.best && scan.best.fullRoof),
         explore: !scan.best,
       };
       if (!scan.best && scan.explore) commitBeam(mem, scan.explore.axis, scan.explore.sign);
@@ -8509,9 +8630,20 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         const scan = runtimeColumnScan(bot, mem);
         const cool = Date.now() < (mem._scanfloorCoolUntil || 0);
         if (scan.best) {
+          const full = !!scan.best.fullRoof;
+          const tgt = { x: scan.best.x, z: scan.best.z };
+          let armed = false;
           if (!mem._relocate) {
-            mem._relocate = { x0: lx, z0: lz, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [], target: { x: scan.best.x, z: scan.best.z } };
-          } else if (!mem._relocate.target) mem._relocate.target = { x: scan.best.x, z: scan.best.z };
+            mem._relocate = { x0: lx, z0: lz, until: Date.now() + 360000, dir: null, fails: 1, rot: 1, escapeFrom: [], target: tgt, _fullRoof: full };
+            armed = true;
+          } else if (!mem._relocate._fullRoof && (full || !mem._relocate.target)) {
+            mem._relocate.target = tgt;
+            mem._relocate._fullRoof = full;
+            armed = true;
+          }
+          if (armed) {
+            log?.(`[nether] runtime-scan target ${scan.best.x},${scan.best.z} solid=${scan.best.solid} run=${scan.best.run} maxRunEnd=${scan.best.maxRunEnd} full=${full ? 1 : 0} floor=${scan.best.floor} d=${scan.best.d | 0}`);
+          }
         } else if (!mem._relocate && !cool) {
           // No climb mass is loaded yet: the same floor mover becomes the
           // exploration leg. Its cavity-scored bearings move the scan

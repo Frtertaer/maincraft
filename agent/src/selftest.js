@@ -12082,6 +12082,125 @@ const mkCtx = (world, over = {}) => ({
       `stub=${JSON.stringify(stubScan)} lipGood=${lipScan.good} roofGood=${roofScan.good} pos=${q85b.x.toFixed(1)},${q85b.y.toFixed(1)},${q85b.z.toFixed(1)} ${logs85b.join(" ").slice(0, 220)}`
     );
   }
+
+  // iter86 run-105: a floor relocate keeps the first full=0 stub unless a
+  // later scan upgrades it. After >=12m a loaded fullRoof must replace it.
+  {
+    const w86 = {};
+    for (let x = -2; x <= 64; x++) {
+      for (let z = -2; z <= 2; z++) w86[NKey(x, 47, z)] = "netherrack";
+    }
+    for (let y = 40; y <= 89; y++) w86[NKey(48, y, 0)] = "basalt";
+    const b86 = mkRoof(w86, {
+      pos: new Vec3(0.5, 48, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b86);
+    const st86 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 0.5,
+        z0: 0.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: 48, z: 0 },
+        _fullRoof: false,
+      },
+      _safeTrail: [],
+    };
+    const logs86 = [];
+    await netherHorizonStep(b86, null, st86, (m) => logs86.push(m)).catch((e) => logs86.push(`err ${e?.message || e}`));
+    const stuckStub = st86._relocate && st86._relocate.target && st86._relocate.target.x === 48 && !st86._relocate._fullRoof;
+    b86.entity.position = new Vec3(14.5, 48, 0.5);
+    for (let y = 40; y <= 112; y++) b86._world.set(NKey(30, y, 0), "netherrack");
+    await netherHorizonStep(b86, null, st86, (m) => logs86.push(m)).catch((e) => logs86.push(`err ${e?.message || e}`));
+    const rel86 = st86._relocate;
+    const text86 = logs86.join(" ");
+    check(
+      "iter86: a floor relocate upgrades onto a fullRoof that loads after 12m",
+      stuckStub &&
+        rel86 &&
+        rel86._fullRoof === true &&
+        rel86.target &&
+        rel86.target.x === 30 &&
+        rel86.target.z === 0 &&
+        /runtime-scan upgrade 30,0/.test(text86) &&
+        /full=1/.test(text86) &&
+        !/err /.test(text86),
+      `stuck=${stuckStub} target=${JSON.stringify(rel86 && rel86.target)} full=${rel86 && rel86._fullRoof} ${text86.slice(0, 280)}`
+    );
+  }
+
+  // iter86 run-105: the z=-50 wall was a continuous fullRoof whose base
+  // sits above the y=40..55 floor band (floor=0). The floor filter dropped
+  // it and the bot climbed a nearer y=80 stub, then a y=75 dead pole.
+  {
+    const w86b = {};
+    for (let y = 40; y <= 89; y++) w86b[NKey(12, y, 0)] = "basalt";
+    for (let y = 66; y <= 112; y++) w86b[NKey(-30, y, 0)] = "netherrack";
+    const b86b = mkRoof(w86b, {
+      pos: new Vec3(0.5, 48, 0.5),
+      items: [{ name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    const scan86 = fortMod.runtimeColumnScan(b86b, {}, 56, 6);
+    const stub86 = scan86.cols.find((c) => c.x === 12 && c.z === 0);
+    const wall86 = scan86.cols.find((c) => c.x === -30 && c.z === 0);
+    const wJoin = {};
+    wJoin[NKey(0, 65, 0)] = "netherrack";
+    for (let y = 68; y <= 112; y += 2) wJoin[NKey(0, y, 0)] = "netherrack";
+    for (let y = 40; y <= 89; y++) wJoin[NKey(48, y, 0)] = "basalt";
+    const bJoin = mkRoof(wJoin, {
+      pos: new Vec3(0.5, 66, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchWalk(bJoin);
+    const stJoin = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 0.5,
+        z0: 0.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: 48, z: 0 },
+        _fullRoof: false,
+      },
+      _safeTrail: [],
+    };
+    const logsJoin = [];
+    await netherHorizonStep(bJoin, null, stJoin, (m) => logsJoin.push(m)).catch((e) => logsJoin.push(`err ${e?.message || e}`));
+    const textJoin = logsJoin.join(" ");
+    check(
+      "iter86: a floorless continuous fullRoof beats the nearer stub and commits when the bot is on it",
+      scan86.best?.x === -30 &&
+        scan86.best?.z === 0 &&
+        scan86.best?.fullRoof === true &&
+        wall86 &&
+        wall86.floor < 5 &&
+        wall86.maxRunEnd >= 104 &&
+        stub86 &&
+        stub86.fullRoof !== true &&
+        stub86.maxRunEnd >= 80 &&
+        stub86.maxRunEnd < 104 &&
+        stJoin._relocate == null &&
+        stJoin._committedRise &&
+        stJoin._committedRise.x === 0 &&
+        stJoin._committedRise.z === 0 &&
+        /fullRoof-commit @0,0/.test(textJoin) &&
+        !/err /.test(textJoin),
+      `best=${JSON.stringify(scan86.best)} wall=${JSON.stringify(wall86)} stub=${JSON.stringify(stub86)} rise=${JSON.stringify(stJoin._committedRise)} ${textJoin.slice(0, 220)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.
