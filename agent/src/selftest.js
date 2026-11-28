@@ -11849,6 +11849,120 @@ const mkCtx = (world, over = {}) => ({
       `pos=${q83b.x.toFixed(1)},${q83b.y.toFixed(1)},${q83b.z.toFixed(1)} ${text83b.slice(0, 280)}`
     );
   }
+
+  // iter84 run 103: isolated cobble pillar at (18,48,9), portal core on z=10,
+  // rise already banned, floor-loop trail full. The bot must leave the pillar
+  // (dig to the blackstone shelf, or bridge) and must not re-arm breakout-rise.
+  {
+    const w84 = {};
+    for (let x = 16; x <= 20; x++) {
+      for (let z = 6; z <= 9; z++) {
+        for (let y = 28; y <= 40; y++) w84[NKey(x, y, z)] = "blackstone";
+      }
+    }
+    for (let y = 41; y <= 47; y++) w84[NKey(18, y, 9)] = "cobbled_deepslate";
+    const b84 = mkRoof(w84, {
+      pos: new Vec3(18.5, 48, 9.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "cobbled_deepslate", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b84);
+    patchFall(b84);
+    const trail84 = [];
+    for (let i = 0; i < 14; i++) trail84.push({ x: 18, z: 9 });
+    const core84 = new Set(["18,10", "19,10"]);
+    const ban84 = new Set(["18,10", "19,10", "17,10", "20,10", "18,9", "18,11", "19,9", "19,11"]);
+    const st84 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trail84,
+      _scanClimbFails: [{ x: 18, z: 9, t: Date.now() }],
+      _portalCore: core84,
+      _portalBan: ban84,
+      _portalCenter: { x: 19, z: 10.5 },
+      _relocate: { x0: 18.5, z0: 9.5, until: Date.now() + 240000, dir: null, fails: 4, rot: 1, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logs84 = [];
+    for (let i = 0; i < 8; i++) {
+      await netherHorizonStep(b84, null, st84, (m) => logs84.push(m)).catch((e) => logs84.push(`err ${e?.message || e}`));
+    }
+    const q84 = b84.entity.position;
+    const text84 = logs84.join(" ");
+    const inPortal = (Math.floor(q84.x) === 18 || Math.floor(q84.x) === 19) && Math.floor(q84.z) === 10;
+    const stillTop = Math.floor(q84.x) === 18 && Math.floor(q84.z) === 9 && q84.y >= 47;
+    check(
+      "iter84: a banned pillar under y=56 descends or bridges off instead of zero-gain breakout",
+      !stillTop &&
+        !inPortal &&
+        q84.y >= 36 &&
+        !/breakout-rise/.test(text84) &&
+        /pillar-descent|descent dig|descent step|pillar-bridge/.test(text84) &&
+        !/err /.test(text84),
+      `pos=${q84.x.toFixed(1)},${q84.y.toFixed(1)},${q84.z.toFixed(1)} ${text84.slice(0, 300)}`
+    );
+  }
+
+  // iter84 keeps the 9feae20 spawn-pinch contract: an open unbanned dome
+  // still breakout-rises, and a banned zero-gain spot that HAS a floor walks
+  // off instead of returning retarget every tick.
+  {
+    const floor84 = {};
+    for (let x = -23; x <= -15; x++) {
+      for (let z = -25; z <= -19; z++) floor84[NKey(x, 47, z)] = "netherrack";
+    }
+    const trailOpen = [];
+    for (let i = 0; i < 14; i++) trailOpen.push({ x: i % 2 ? -21 : -19, z: i % 4 < 2 ? -24 : -22 });
+    const bOpen = mkRoof(floor84, {
+      pos: new Vec3(-18.5, 48, -22.5),
+      items: [{ name: "basalt", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(bOpen);
+    const stOpen = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trailOpen.slice(),
+      _relocate: { x0: -18.5, z0: -22.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _riseDomes: [{ x: -19, z: -23, r: 24, t: Date.now() }],
+      _safeTrail: [],
+    };
+    const logsOpen = [];
+    const rOpen = await netherHorizonStep(bOpen, null, stOpen, (m) => logsOpen.push(m)).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const bPinch = mkRoof(floor84, {
+      pos: new Vec3(-18.5, 48, -22.5),
+      items: [{ name: "basalt", count: 64 }, { name: "diamond_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    patchWalk(bPinch);
+    const stPinch = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _scanLoopTrail: trailOpen.slice(),
+      _scanClimbFails: [{ x: -19, z: -23, t: Date.now() }],
+      _breakoutGain: { x: -19, z: -23, y: 48, dy: 0, t: Date.now() },
+      _relocate: { x0: -18.5, z0: -22.5, until: Date.now() + 90000, dir: null, fails: 0, rot: 0, escapeFrom: [] },
+      _safeTrail: [],
+    };
+    const logsPinch = [];
+    for (let i = 0; i < 3; i++) {
+      await netherHorizonStep(bPinch, null, stPinch, (m) => logsPinch.push(m)).catch((e) => logsPinch.push(`err ${e?.message || e}`));
+    }
+    const qPinch = bPinch.entity.position;
+    const textOpen = `${rOpen?.message || ""} ${logsOpen.join(" ")}`;
+    const textPinch = logsPinch.join(" ");
+    const moved = Math.hypot(qPinch.x + 18.5, qPinch.z + 22.5) > 0.5;
+    check(
+      "iter84: a low rise-dome still breakout-rises, a banned floor walks instead of spinning",
+      /floor-loop breakout-rise/.test(textOpen) &&
+        stOpen._committedRise &&
+        !/breakout-rise/.test(textPinch) &&
+        stPinch._committedRise == null &&
+        moved &&
+        !/err /.test(textPinch),
+      `open=${textOpen.slice(0, 140)} pinch=${qPinch.x.toFixed(1)},${qPinch.y.toFixed(1)},${qPinch.z.toFixed(1)} ${textPinch.slice(0, 220)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

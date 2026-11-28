@@ -1088,6 +1088,338 @@ function armFullRoofRelocate(bot, mem, p, x, z) {
   return scan;
 }
 
+// A one-block cap over lava still has a solid cell at feet-1. Same test the
+// toss sidestep uses: lava/magma anywhere under the floor, or three open
+// cells before the next solid, is not a place to step.
+function thinLavaLip(bot, x, y, z) {
+  const floor = blockAt(bot, x, y - 1, z);
+  if (!standableFloor(floor)) return true;
+  let open = 0;
+  for (let yy = y - 2; yy >= y - 8; yy--) {
+    const b = blockAt(bot, x, yy, z);
+    if (hotKind(b)) return true;
+    if (standableFloor(b)) return open >= 3;
+    open++;
+  }
+  return open >= 3;
+}
+
+// Neighbor floor relocate already refused: dy 0/-1/+1, not the portal core.
+// A thin lava cap does not count as a way off — it is how run 102 fell.
+function cardinalStand(bot, mem, from, x, y, z, dx, dz, dy, opts = null) {
+  const tx = x + dx;
+  const tz = z + dz;
+  const ty = y + dy;
+  if (portalBanned(mem, tx, tz, from)) return false;
+  if (opts?.thin && thinLavaLip(bot, tx, ty, tz)) return false;
+  const floor = blockAt(bot, tx, ty - 1, tz);
+  const feet = blockAt(bot, tx, ty, tz);
+  const head = blockAt(bot, tx, ty + 1, tz);
+  if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) return false;
+  for (const b of [feet, head]) {
+    if (b && !isAir(b) && (b.boundingBox !== "block" || !diggable(b))) return false;
+  }
+  if (cellHazard(bot, tx, ty, tz)) return false;
+  return true;
+}
+
+function hasCardinalExit(bot, mem, from, x, y, z) {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      if (cardinalStand(bot, mem, from, x, y, z, dx, dz, dy, null)) return true;
+    }
+  }
+  return false;
+}
+
+// A breakout that already failed to climb this spot. dy stays null until the
+// rise reports, so the first arm is not itself "flat".
+function breakoutFlat(mem, x, z) {
+  const g = mem?._breakoutGain;
+  if (!g || g.dy == null || !(g.dy < 1)) return false;
+  if (Date.now() - (g.t || 0) >= 180000) return false;
+  return Math.hypot((g.x || 0) - x, (g.z || 0) - z) <= 2;
+}
+
+function supportColumn(bot, x, y, z) {
+  const under = blockAt(bot, x, y - 1, z);
+  if (standableFloor(under) && diggable(under) && !hotKind(under)) return { x, z };
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const b = blockAt(bot, x + dx, y - 1, z + dz);
+    if (standableFloor(b) && diggable(b) && !hotKind(b)) return { x: x + dx, z: z + dz };
+  }
+  return null;
+}
+
+// Same bite the committed descent already trusts: no lava, and the landing
+// after the bite is within 3 (openBelow + 1 <= 3).
+function columnBiteSafe(bot, x, cy, z) {
+  const b = blockAt(bot, x, cy, z);
+  if (hotKind(b)) return false;
+  if (b && !isAir(b) && (b.boundingBox !== "block" || !diggable(b))) return false;
+  let openBelow = 0;
+  for (let py = cy - 1; py >= cy - 6; py--) {
+    const pb = blockAt(bot, x, py, z);
+    if (hotKind(pb)) return false;
+    if (!pb || isAir(pb) || pb.boundingBox !== "block") openBelow++;
+    else break;
+  }
+  return openBelow + 1 <= 3;
+}
+
+// Highest stand level 2..12 below where a cardinal neighbor is walkable,
+// the shaft between here and there staying diggable. Null when the column
+// is lava, a deep void, or has no exit in range.
+function pillarDescentPlan(bot, mem, p) {
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (y >= 88 || y < 8) return null;
+  const col = supportColumn(bot, x, y, z);
+  if (!col) return null;
+  let stopY = null;
+  for (let drop = 2; drop <= 12; drop++) {
+    const sy = y - drop;
+    if (sy < 8) break;
+    if (!columnBiteSafe(bot, col.x, sy, col.z)) return null;
+    if (hasCardinalExit(bot, mem, p, x, sy, z) && cardinalExitThick(bot, mem, p, x, sy, z)) {
+      stopY = sy;
+      break;
+    }
+  }
+  if (stopY == null) return null;
+  for (let cy = y - 1; cy > stopY; cy--) {
+    if (!columnBiteSafe(bot, col.x, cy, col.z)) return null;
+  }
+  return { x: col.x, z: col.z, stopY };
+}
+
+function cardinalExitThick(bot, mem, from, x, y, z) {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      if (cardinalStand(bot, mem, from, x, y, z, dx, dz, dy, { thin: true })) return true;
+    }
+  }
+  return false;
+}
+
+function armPillarDescent(mem, plan) {
+  mem._committedDescent = {
+    x: plan.x,
+    z: plan.z,
+    until: Date.now() + 240000,
+    fromPillar: true,
+    stopY: plan.stopY,
+    _holds: 0,
+  };
+  mem._relocate = null;
+  mem._committedRise = null;
+  mem._scanLoopTrail = [];
+}
+
+// One sneaked block toward the nearest existing floor or wall. Not the
+// beam-axis decker: that one follows the fortress heading and wants 48
+// stock before it will cross open air.
+async function pillarSneakBridge(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p || firmStock(bot) < 16) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  let best = null;
+  for (const [dx, dz] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (portalBanned(mem, nx, nz, p)) continue;
+    if (hotKind(blockAt(bot, nx, y, nz)) || hotKind(blockAt(bot, nx, y - 1, nz))) continue;
+    let found = 0;
+    for (let i = 1; i <= 8; i++) {
+      const cx = x + dx * i;
+      const cz = z + dz * i;
+      if (portalBanned(mem, cx, cz, p)) break;
+      const wall = blockAt(bot, cx, y, cz);
+      if (wall && !isAir(wall) && wall.boundingBox === "block" && !hotKind(wall)) {
+        found = i;
+        break;
+      }
+      let floored = false;
+      for (const dy of [0, -1, -2]) {
+        if (!standableFloor(blockAt(bot, cx, y + dy - 1, cz))) continue;
+        if (thinLavaLip(bot, cx, y + dy, cz)) continue;
+        floored = true;
+        break;
+      }
+      if (floored) {
+        found = i;
+        break;
+      }
+    }
+    if (!found) continue;
+    if (!best || found < best.found) best = { dx, dz, found };
+  }
+  if (!best) return null;
+  const tx = x + best.dx;
+  const tz = z + best.dz;
+  if (portalBanned(mem, tx, tz, p)) return null;
+  for (let yy = y - 1; yy >= y - 8; yy--) {
+    if (hotKind(blockAt(bot, tx, yy, tz))) return null;
+  }
+  const under = blockAt(bot, tx, y - 1, tz);
+  if (standableFloor(under) && thinLavaLip(bot, tx, y, tz)) return null;
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  if (!standableFloor(under)) {
+    const item = pickBridgeItem(bot, true);
+    if (!item) return null;
+    if (!(await placeIntoCell(bot, item, tx, y - 1, tz))) return null;
+    if (!standableFloor(blockAt(bot, tx, y - 1, tz))) return null;
+  }
+  for (const dy of [0, 1]) {
+    const b = blockAt(bot, tx, y + dy, tz);
+    if (hotKind(b)) return null;
+    if (b && !isAir(b) && b.boundingBox === "block") {
+      if (!diggable(b)) return null;
+      if (!(await digSolid(bot, mcData, tx, y + dy, tz, deadline - 1000).catch(() => false))) return null;
+    }
+  }
+  let arrived = false;
+  for (let pulse = 0; pulse < 3 && !arrived && Date.now() < deadline - 800; pulse++) {
+    try {
+      if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(tx + 0.5, y + 0.5, tz + 0.5), true);
+      bot.setControlState("sneak", true);
+      bot.setControlState("forward", true);
+    } catch {
+      break;
+    }
+    await sleep(260);
+    try {
+      bot.setControlState("forward", false);
+    } catch {
+      /* controls gone */
+    }
+    const q = bot.entity?.position;
+    if (q && Math.floor(q.x) === tx && Math.floor(q.z) === tz && standableFloor(blockAt(bot, tx, y - 1, tz))) arrived = true;
+  }
+  try {
+    bot.setControlState("forward", false);
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  if (!arrived) return null;
+  mem._relocate = null;
+  mem._committedRise = null;
+  log?.(`[nether] pillar-bridge @${x},${z} -> ${tx},${tz} y=${y}`);
+  return travelDone(log, `fortress pillar-bridge y=${y}`);
+}
+
+// Isolated low pillar, rise already banned or a same-spot breakout gained
+// nothing. Dig to the first thick cardinal exit, else sneak one bridge block.
+async function leaveLowPillar(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p || p.y >= 88) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  if (hasCardinalExit(bot, mem, p, x, y, z)) return null;
+  const plan = pillarDescentPlan(bot, mem, p);
+  if (plan) {
+    armPillarDescent(mem, plan);
+    log?.(`[nether] pillar-descent @${x},${z} y=${y} stop=${plan.stopY}`);
+    if (deadline && Date.now() < deadline - 3500) {
+      const cd = await committedDescentStep(bot, mcData, mem, log, deadline).catch(() => null);
+      if (cd) return cd;
+    }
+    return travelDone(log, `fortress pillar-descent y=${y}`);
+  }
+  if (firmStock(bot) >= 16 && deadline && Date.now() < deadline - 2500) {
+    const bridged = await pillarSneakBridge(bot, mcData, mem, log, deadline).catch(() => null);
+    if (bridged) return bridged;
+  }
+  return null;
+}
+
+// Spawn apron: a same-level or step-down cardinal that moves away from the
+// portal. Run 103 stair-climbed the portal shell and then the lintel because
+// the rise search only looks up. This does not run outside the mouth.
+async function apronLevelExit(bot, mcData, mem, log, deadline) {
+  const p = bot.entity?.position;
+  if (!p || p.y >= 56 || !mem?._portalCenter) return null;
+  const x = Math.floor(p.x);
+  const y = Math.floor(p.y);
+  const z = Math.floor(p.z);
+  const key = `${x},${z}`;
+  if (!(mem._portalCore?.has(key) || mem._portalBan?.has(key))) return null;
+  const cands = [];
+  for (const [dx, dz] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+    for (const drop of [0, 1, 2]) {
+      const tx = x + dx;
+      const tz = z + dz;
+      const ty = y - drop;
+      if (portalBanned(mem, tx, tz, p)) continue;
+      if (thinLavaLip(bot, tx, ty, tz)) continue;
+      if (cellHazard(bot, tx, ty, tz)) continue;
+      if (drop > 0 && !dropSafe(bot, tx, ty, tz)) continue;
+      const floor = blockAt(bot, tx, ty - 1, tz);
+      const feet = blockAt(bot, tx, ty, tz);
+      const head = blockAt(bot, tx, ty + 1, tz);
+      if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+      let blocked = false;
+      for (const b of [feet, head]) {
+        if (b && !isAir(b) && (b.boundingBox !== "block" || !diggable(b))) blocked = true;
+      }
+      if (blocked) continue;
+      const d1 = Math.hypot(tx + 0.5 - mem._portalCenter.x, tz + 0.5 - mem._portalCenter.z);
+      cands.push({ tx, ty, tz, drop, d1 });
+    }
+  }
+  if (!cands.length) return null;
+  cands.sort((a, b) => b.d1 - a.d1 || a.drop - b.drop);
+  const c = cands[0];
+  for (const dy of [0, 1]) {
+    const b = blockAt(bot, c.tx, c.ty + dy, c.tz);
+    if (b && !isAir(b) && b.boundingBox === "block") {
+      if (!(await digSolid(bot, mcData, c.tx, c.ty + dy, c.tz, deadline - 1200).catch(() => false))) return null;
+    }
+  }
+  if (!standableFloor(blockAt(bot, c.tx, c.ty - 1, c.tz))) return null;
+  try {
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  let arrived = false;
+  for (let pulse = 0; pulse < 3 && !arrived && Date.now() < deadline - 700; pulse++) {
+    try {
+      if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(c.tx + 0.5, c.ty + 0.5, c.tz + 0.5), true);
+      bot.setControlState("sneak", true);
+      bot.setControlState("forward", true);
+    } catch {
+      break;
+    }
+    await sleep(260);
+    try {
+      bot.setControlState("forward", false);
+    } catch {
+      /* controls gone */
+    }
+    const q = bot.entity?.position;
+    if (q && Math.floor(q.x) === c.tx && Math.floor(q.z) === c.tz && q.y >= c.ty - 0.8) arrived = true;
+  }
+  try {
+    bot.setControlState("forward", false);
+    bot.setControlState("sneak", true);
+  } catch {
+    /* controls gone */
+  }
+  if (!arrived) return null;
+  halt(bot);
+  return travelDone(log, `fortress apron-exit y=${y}`);
+}
+
 async function commitRiseAbort(bot, mem, log, mcData = null, deadline = 0) {
   const p = bot?.entity?.position;
   if (!p || p.y >= 88) return null;
@@ -1140,6 +1472,14 @@ async function commitRiseAbort(bot, mem, log, mcData = null, deadline = 0) {
     mem._committedDescent = { x, z, until: Date.now() + 240000, fromRiseNop: true, _holds: 0 };
     log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, committed descent`);
     return travelDone(log, `fortress rise abort descent y=${y}`);
+  }
+  // Below the old descent gate the abort used to retarget, and the floor
+  // loop then re-armed a zero-gain breakout on the same pillar. An isolated
+  // column digs (or bridges) instead. A floored neighbor still retargets —
+  // that is the spawn-pinch walk, and a bare retarget return is the spin.
+  if (!hasCardinalExit(bot, mem, p, x, y, z)) {
+    const left = await leaveLowPillar(bot, mcData, mem, log, deadline || 0);
+    if (left) return left;
   }
   const scan = armFullRoofRelocate(bot, mem, p, x, z);
   log?.(`[nether] rise-nop @${x},${z} y=${y} — banned, retarget${scan.best ? ` full=${scan.best.fullRoof ? 1 : 0}@${scan.best.x},${scan.best.z}` : ""}`);
@@ -1901,6 +2241,13 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
   if (pos.y < 88 && stuckRiseColumn(mem, x, z)) {
     const again = await commitRiseAbort(bot, mem, log, mcData, deadline);
     if (again) return again;
+  }
+  // Run 103's first minute: the shell on the north lip was the only up
+  // stair, so the bot pillared on the portal apron. Step off the mouth
+  // before that search when a level cardinal is open.
+  if (pos.y < 56) {
+    const apron = await apronLevelExit(bot, mcData, mem, log, deadline).catch(() => null);
+    if (apron) return apron;
   }
   // A neighboring cell of a banned dome is the same dead cap. Do not stair
   // back up it; the abort either poles a clean shaft or descends.
@@ -6279,12 +6626,23 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // retarget every tick, so the bot never took a step. Only a real
     // 20-block void under the roof suppresses the rise.
     const holed = localClimbColumn(bot, fx0, fy0, fz0).roofGap;
-    if (fy0 <= 55 && firmStock(bot) >= 32 && !holed) {
+    // A rise-ban or a same-spot breakout that gained no height is not a
+    // reason to pillar again. inRiseDome alone still must not veto: that
+    // bare retarget was the spawn spin. Only skip when THIS column is
+    // already rise-banned or the last breakout here climbed less than 1.
+    const bannedHere = stuckRiseColumn(mem, fx0, fz0);
+    const flatAgain = breakoutFlat(mem, fx0, fz0);
+    if (fy0 <= 55 && firmStock(bot) >= 32 && !holed && !bannedHere && !flatAgain) {
       mem._relocate = null;
       mem._committedRise = { x: fx0, z: fz0, until: Date.now() + 120000 };
       mem._scanLoopTrail = [];
+      mem._breakoutGain = { x: fx0, z: fz0, y: fy0, dy: null, t: Date.now() };
       log?.(`[nether] floor-loop ${fx0},${fz0} y=${fy0} bbox=${floorCyc.bbox} reps=${floorCyc.repeats} — breakout-rise`);
       return travelDone(log, `fortress floor-loop breakout-rise y=${fy0}`);
+    }
+    if ((bannedHere || flatAgain) && fy0 < 88) {
+      const left = await leaveLowPillar(bot, mcData, mem, log, deadline).catch(() => null);
+      if (left) return left;
     }
     rel.target = null;
     rel.order = null;
@@ -6904,6 +7262,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // no bearing out of the pocket — admit it and let the normal legs
     // resume; the scan gate also takes a short cooldown instead of
     // recreating the identical relocation on the very next step.
+    const yRef = Math.floor(bot.entity?.position?.y ?? 0);
+    const xRef = Math.floor(bot.entity?.position?.x ?? 0);
+    const zRef = Math.floor(bot.entity?.position?.z ?? 0);
+    if (yRef < 88 && (stuckRiseColumn(mem, xRef, zRef) || breakoutFlat(mem, xRef, zRef))) {
+      const left = await leaveLowPillar(bot, mcData, mem, log, deadline).catch(() => null);
+      if (left) return left;
+    }
     mem._relocate = null;
     mem._oscRing = [];
     mem._scanfloorCoolUntil = Date.now() + 12000;
@@ -6976,7 +7341,10 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     return null;
   }
   const y = Math.floor(p.y);
-  if (y <= 50) {
+  // A low-pillar descent is armed under y=56 on purpose. The y<=50 handoff
+  // would clear it on the first tick and the bot would never reach the floor.
+  const pillarStop = d.fromPillar && Number.isFinite(d.stopY) ? d.stopY : null;
+  if (pillarStop == null && y <= 50) {
     mem._committedDescent = null;
     // Hand off to the floor-level traverse: rot=1/fails=1 pre-trips the
     // blind rotation so runtime-scan steering engages immediately —
@@ -7007,12 +7375,29 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
     return null;
   }
   let bites = 0;
+  if (d.fromPillar) {
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+  }
   while (bites < 3 && Date.now() < deadline - 3500) {
     const q0 = bot.entity?.position;
-    if (!q0 || Math.floor(q0.y) <= 50) break;
-    const cx = Math.floor(q0.x);
-    const cy = Math.floor(q0.y) - 1;
-    const cz = Math.floor(q0.z);
+    if (!q0) break;
+    const qy = Math.floor(q0.y);
+    if (pillarStop != null) {
+      if (qy <= pillarStop) break;
+    } else if (qy <= 50) break;
+    let cx = Math.floor(q0.x);
+    let cz = Math.floor(q0.z);
+    const cy = qy - 1;
+    // Hitbox on the west lip of the column: the floor cell is air and the
+    // solid the bot is standing on is the neighbor recorded at arm time.
+    if (d.fromPillar && Number.isFinite(d.x) && !standableFloor(blockAt(bot, cx, cy, cz))) {
+      cx = d.x;
+      cz = d.z;
+    }
     const b = blockAt(bot, cx, cy, cz);
     if (!b || hotKind(b)) break;
     let openBelow = 0;
@@ -7202,6 +7587,13 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
   if (await sideStepDown()) {
     halt(bot);
     const q1 = bot.entity?.position;
+    if (
+      d.fromPillar &&
+      q1 &&
+      (Math.floor(q1.x) !== d.x || Math.floor(q1.z) !== d.z || Math.floor(q1.y) <= (d.stopY ?? y))
+    ) {
+      mem._committedDescent = null;
+    }
     return travelDone(log, `fortress descent step y=${Math.floor(q1?.y ?? y)}`);
   }
   const trail = Array.isArray(mem._safeTrail) ? mem._safeTrail : [];
@@ -7333,6 +7725,13 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
   }
   const q = bot.entity?.position;
+  {
+    const g = mem._breakoutGain;
+    if (g && Math.hypot((g.x || 0) - Math.floor(p.x), (g.z || 0) - Math.floor(p.z)) <= 2) {
+      g.dy = rose > 0 ? rose : 0;
+      g.t = Date.now();
+    }
+  }
   if (rose > 0) {
     const ny = Math.floor(q?.y ?? y);
     if (mem._scanClimbTrial) {
