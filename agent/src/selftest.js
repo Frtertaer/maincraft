@@ -12268,6 +12268,117 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter92 run 111: four fullRoofs behind one gap west/southwest of the
+  // peninsula (-24,45,-17). Two failed approaches must ban that half-plane
+  // and walk the dry shelf east, instead of retargeting -54,-30 and -84,-12.
+  {
+    const w92 = {};
+    for (let x = -24; x <= -8; x++) {
+      for (let y = 40; y <= 44; y++) w92[NKey(x, y, -17)] = "netherrack";
+    }
+    for (const [cx, cz] of [[-30, -42], [-48, -24], [-54, -30], [-84, -12]]) {
+      for (let y = 40; y <= 112; y++) w92[NKey(cx, y, cz)] = "netherrack";
+    }
+    const b92 = mkRoof(w92, {
+      pos: new Vec3(-23.5, 45, -16.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b92);
+    b92.entity.onGround = true;
+    const st92 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: -23.5,
+        z0: -16.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: -30, z: -42 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+      _safeTrail: [],
+    };
+    const logs92 = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(b92, null, st92, (m) => logs92.push(m)).catch((e) => logs92.push(`err ${e?.message || e}`));
+    }
+    const q92 = b92.entity.position;
+    const text92 = logs92.join(" ");
+    check(
+      "iter92: two fullRoof gaps on one lip ban the half-plane and leave on dry floor",
+      /roof-approach blocked -30,-42/.test(text92) &&
+        /roof-sector ban/.test(text92) &&
+        /leave/.test(text92) &&
+        !/-54,-30/.test(text92) &&
+        !/-84,-12/.test(text92) &&
+        q92.x > -23 &&
+        q92.y >= 44 &&
+        !/err /.test(text92),
+      `pos=${q92.x.toFixed(1)},${q92.y.toFixed(1)},${q92.z.toFixed(1)} ${text92.slice(0, 360)}`
+    );
+  }
+
+  // iter92 run 111: after relocateColumn timed out, the away-bearing of the
+  // dropped fullRoof must not keep anti-target hold on (-28,45,-12).
+  {
+    const w92b = {};
+    for (let x = -28; x <= -8; x++) {
+      for (let z = -14; z <= -10; z++) {
+        for (let y = 40; y <= 44; y++) w92b[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    const b92b = mkRoof(w92b, {
+      pos: new Vec3(-27.5, 45, -11.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b92b);
+    b92b.entity.onGround = true;
+    const st92b = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _antiBearings: [{ dx: 1, dz: 0, until: Date.now() + 180000, tag: "-60,-24" }],
+      _targetChase: { key: "-60,-24", best: 36 },
+      _relocate: {
+        x0: -27.5,
+        z0: -11.5,
+        until: Date.now() - 1000,
+        dir: null,
+        fails: 4,
+        rot: 2,
+        escapeFrom: [],
+        target: { x: -60, z: -24 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+      _safeTrail: [],
+    };
+    const logs92b = [];
+    for (let i = 0; i < 6; i++) {
+      await netherHorizonStep(b92b, null, st92b, (m) => logs92b.push(m)).catch((e) => logs92b.push(`err ${e?.message || e}`));
+    }
+    const q92b = b92b.entity.position;
+    const text92b = logs92b.join(" ");
+    const bear92 = st92b._antiBearings || [];
+    const eastBanned = bear92.some((b) => b && b.dx === 1 && b.dz === 0);
+    check(
+      "iter92: a relocate timeout clears the stale anti-bearing and walks off (-28,45,-12)",
+      /relocateColumn timed out/.test(text92b) &&
+        !/anti-target hold/.test(text92b) &&
+        (!st92b._targetChase || st92b._targetChase.key !== "-60,-24") &&
+        !eastBanned &&
+        q92b.x > -27 &&
+        q92b.y >= 44 &&
+        !/err /.test(text92b),
+      `pos=${q92b.x.toFixed(1)},${q92b.y.toFixed(1)},${q92b.z.toFixed(1)} chase=${JSON.stringify(st92b._targetChase)} bear=${JSON.stringify(bear92)} ${text92b.slice(0, 320)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

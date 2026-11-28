@@ -68,18 +68,179 @@ function roofColumnBlocked(mem, x, z) {
 // The opposite of a blocked roof approach. Run 102's fullRoof sat due
 // north and the only open shelf ran due south; that bearing stays illegal
 // after the retarget so the shelf cannot keep cashing relocateColumn done.
-function noteAntiBearing(mem, dx, dz) {
+function noteAntiBearing(mem, dx, dz, tag) {
   if (!mem || (!dx && !dz)) return;
   const now = Date.now();
   const list = Array.isArray(mem._antiBearings) ? mem._antiBearings : [];
   const keep = list.filter((b) => b && now < (b.until || 0));
-  keep.push({ dx: Math.sign(dx), dz: Math.sign(dz), until: now + 180000 });
+  keep.push({ dx: Math.sign(dx), dz: Math.sign(dz), until: now + 180000, tag: tag || null });
   mem._antiBearings = keep.slice(-8);
 }
 
 function bearingAwayBanned(mem, dx, dz) {
   const now = Date.now();
   return (mem?._antiBearings || []).some((b) => b && now < (b.until || 0) && dx * b.dx + dz * b.dz > 0.5);
+}
+
+// Two fullRoof approaches that fail from the same spot through one gap are
+// the whole half-plane, not two 8m circles (run 111 enumerated -54,-30
+// through -84,-12 for minutes). The ban is the direction past the lip.
+const ROOF_SECTOR_MS = 4 * 60 * 1000;
+
+function noteRoofGapFail(mem, ox, oz, tx, tz) {
+  if (!mem || !Number.isFinite(ox) || !Number.isFinite(tx)) return null;
+  const now = Date.now();
+  const keep = (Array.isArray(mem._roofGapFails) ? mem._roofGapFails : []).filter((g) => g && now - g.t < ROOF_SECTOR_MS);
+  const key = `${tx},${tz}`;
+  if (!keep.some((g) => g.key === key && Math.hypot(g.ox - ox, g.oz - oz) <= 16)) {
+    keep.push({ ox, oz, tx, tz, key, t: now });
+  }
+  mem._roofGapFails = keep.slice(-24);
+  const near = keep.filter((g) => Math.hypot(g.ox - ox, g.oz - oz) <= 16);
+  let minX = ox;
+  let maxX = ox;
+  let minZ = oz;
+  let maxZ = oz;
+  for (const g of near) {
+    if (g.ox < minX) minX = g.ox;
+    if (g.ox > maxX) maxX = g.ox;
+    if (g.oz < minZ) minZ = g.oz;
+    if (g.oz > maxZ) maxZ = g.oz;
+  }
+  if (Math.max(maxX - minX, maxZ - minZ) > 16) return null;
+  const vx = tx - ox;
+  const vz = tz - oz;
+  const vl = Math.hypot(vx, vz) || 1;
+  const ux = vx / vl;
+  const uz = vz / vl;
+  const same = near.filter((g) => {
+    const dx = g.tx - g.ox;
+    const dz = g.tz - g.oz;
+    const dl = Math.hypot(dx, dz) || 1;
+    return (dx / dl) * ux + (dz / dl) * uz > 0.15;
+  });
+  const distinct = new Set(same.map((g) => g.key));
+  if (distinct.size < 2) return null;
+  let ax = 0;
+  let az = 0;
+  for (const g of same) {
+    const dx = g.tx - g.ox;
+    const dz = g.tz - g.oz;
+    const dl = Math.hypot(dx, dz) || 1;
+    ax += dx / dl;
+    az += dz / dl;
+  }
+  const al = Math.hypot(ax, az) || 1;
+  return installRoofSector(mem, ox, oz, ax / al, az / al);
+}
+
+function installRoofSector(mem, ox, oz, dx, dz) {
+  const now = Date.now();
+  const list = (Array.isArray(mem._roofSectors) ? mem._roofSectors : []).filter((s) => s && now < (s.until || 0));
+  const dup = list.find((s) => Math.hypot(s.ox - ox, s.oz - oz) <= 16 && s.dx * dx + s.dz * dz > 0.5);
+  mem._columnScan = null;
+  mem._columnScanAt = null;
+  if (dup) {
+    dup.until = now + ROOF_SECTOR_MS;
+    dup.dx = dx;
+    dup.dz = dz;
+    dup.ox = ox;
+    dup.oz = oz;
+    mem._roofSectors = list.slice(-6);
+    return { ox: dup.ox, oz: dup.oz, dx: dup.dx, dz: dup.dz, until: dup.until, fresh: false };
+  }
+  const sector = { ox, oz, dx, dz, until: now + ROOF_SECTOR_MS };
+  list.push(sector);
+  mem._roofSectors = list.slice(-6);
+  return { ...sector, fresh: true };
+}
+
+function roofSectorBlocked(mem, x, z) {
+  const now = Date.now();
+  for (const s of mem?._roofSectors || []) {
+    if (!s || now >= (s.until || 0)) continue;
+    const vx = x - s.ox;
+    const vz = z - s.oz;
+    const d = Math.hypot(vx, vz);
+    if (d < 12) continue;
+    if ((vx * s.dx + vz * s.dz) / d > 0.2) return true;
+  }
+  return false;
+}
+
+// A floored fullRoof on the open side of a sector beats a floorless one.
+// The sector filter already dropped everything behind the same gap.
+function pickOpenFullRoof(mem, scan) {
+  const cols = (scan?.cols || []).filter(
+    (c) =>
+      c &&
+      c.fullRoof &&
+      c.roofViable &&
+      c.d >= 10 &&
+      c.maxRunEnd >= 104 &&
+      !roofColumnBlocked(mem, c.x, c.z) &&
+      !roofSectorBlocked(mem, c.x, c.z) &&
+      !scanClimbFailed(mem, c.x, c.z)
+  );
+  cols.sort((a, b) => {
+    const fa = a.floor >= 5 ? 1 : 0;
+    const fb = b.floor >= 5 ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    return b.score - a.score;
+  });
+  return cols[0] || null;
+}
+
+function openFloorHeading(bot, q0, sector) {
+  const ty = Math.floor(q0.y);
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  let best = null;
+  for (const [dx, dz] of dirs) {
+    if (sector && dx * sector.dx + dz * sector.dz > 0.2) continue;
+    const cx = Math.floor(q0.x) + dx;
+    const cz = Math.floor(q0.z) + dz;
+    const floor = blockAt(bot, cx, ty - 1, cz);
+    const feet = blockAt(bot, cx, ty, cz);
+    const head = blockAt(bot, cx, ty + 1, cz);
+    if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+    const away = sector ? -(dx * sector.dx + dz * sector.dz) : dx;
+    if (!best || away > best.away) best = { dx, dz, away };
+  }
+  if (best) return { dx: best.dx, dz: best.dz };
+  if (sector && Math.abs(sector.dx) >= Math.abs(sector.dz)) return { dx: -Math.sign(sector.dx) || 1, dz: 0 };
+  if (sector) return { dx: 0, dz: -Math.sign(sector.dz) || 1 };
+  return { dx: 1, dz: 0 };
+}
+
+// Drop the chase and the away-bearings that belonged to a column we just
+// gave up. Untagged bearings stay: those are the live away-guard while a
+// reachable fullRoof is still the pursuit (iter83).
+function dropTargetHold(mem, target) {
+  if (!mem || !target || !Number.isFinite(target.x)) return;
+  const key = `${target.x},${target.z}`;
+  if (mem._targetChase && mem._targetChase.key === key) mem._targetChase = null;
+  if (!Array.isArray(mem._antiBearings)) return;
+  const now = Date.now();
+  mem._antiBearings = mem._antiBearings.filter((b) => b && now < (b.until || 0) && b.tag !== key);
+}
+
+function dropSectorHolds(mem, blocked) {
+  if (!mem) return;
+  const key = blocked && Number.isFinite(blocked.x) ? `${blocked.x},${blocked.z}` : null;
+  if (mem._targetChase) {
+    const [cx, cz] = String(mem._targetChase.key || "").split(",").map(Number);
+    const chaseIn = Number.isFinite(cx) && roofSectorBlocked(mem, cx, cz);
+    if ((key && mem._targetChase.key === key) || chaseIn) mem._targetChase = null;
+  }
+  if (!Array.isArray(mem._antiBearings)) return;
+  const now = Date.now();
+  mem._antiBearings = mem._antiBearings.filter((b) => {
+    if (!b || now >= (b.until || 0)) return false;
+    if (!b.tag) return true;
+    if (key && b.tag === key) return false;
+    const [tx, tz] = b.tag.split(",").map(Number);
+    return !(Number.isFinite(tx) && roofSectorBlocked(mem, tx, tz));
+  });
 }
 
 // True when the straight line toward a column is air/lava for the first
@@ -208,7 +369,9 @@ function runtimeColumnScan(bot, mem, radius = 56, lattice = 6) {
   // join 30m farther. When a fullRoof column is loaded, it wins unless the
   // stub is more than 30m closer (iter75's distant saturated mass stays
   // the nearer adequate column).
-  const pool = cols.filter((c) => c.roofViable && c.d >= 10 && !roofColumnBlocked(mem, c.x, c.z));
+  const pool = cols.filter(
+    (c) => c.roofViable && c.d >= 10 && !roofColumnBlocked(mem, c.x, c.z) && !roofSectorBlocked(mem, c.x, c.z)
+  );
   const fulls = pool.filter((c) => c.fullRoof);
   const stubs = pool.filter((c) => !c.fullRoof);
   let best = pool[0] || null;
@@ -6870,6 +7033,7 @@ function fullRoofStallDue(rel, td, blocked) {
 
 function retireFullRoofTarget(bot, mem, rel, log, banned) {
   noteScanClimbFail(mem, banned.x, banned.z);
+  dropTargetHold(mem, banned);
   mem._targetChase = null;
   mem._columnScan = null;
   mem._columnScanAt = null;
@@ -6877,24 +7041,36 @@ function retireFullRoofTarget(bot, mem, rel, log, banned) {
   rel.fails = 1;
   rel.rot = Math.max(rel.rot || 0, 1);
   rel._scanLogged = false;
+  const py = bot?.entity?.position;
+  const sector = py ? noteRoofGapFail(mem, py.x, py.z, banned.x, banned.z) : null;
+  if (sector) dropSectorHolds(mem, banned);
   const scan = runtimeColumnScan(bot, mem);
-  const best = scan.best;
+  const best = sector ? pickOpenFullRoof(mem, scan) : scan.best;
   const ok =
     best &&
     best.fullRoof &&
     best.maxRunEnd >= 104 &&
     !roofColumnBlocked(mem, best.x, best.z) &&
+    !roofSectorBlocked(mem, best.x, best.z) &&
     !scanClimbFailed(mem, best.x, best.z);
   if (ok) {
     rel.target = { x: best.x, z: best.z };
     rel._fullRoof = true;
     rel._scanLogged = true;
+    if (sector?.fresh) {
+      log?.(`[nether] roof-sector ban ${sector.dx.toFixed(2)},${sector.dz.toFixed(2)} @${Math.floor(py.x)},${Math.floor(py.z)} — retarget ${best.x},${best.z} floor=${best.floor | 0}`);
+    }
     log?.(`[nether] fullRoof-unreachable ${banned.x},${banned.z} — next ${best.x},${best.z} d=${best.d | 0}`);
     return;
   }
   rel.target = null;
   rel._fullRoof = false;
-  if (scan.explore) {
+  if (sector && py) {
+    rel._heading = openFloorHeading(bot, py, sector);
+    if (sector.fresh) {
+      log?.(`[nether] roof-sector ban ${sector.dx.toFixed(2)},${sector.dz.toFixed(2)} @${Math.floor(py.x)},${Math.floor(py.z)} — leave ${rel._heading.dx},${rel._heading.dz}`);
+    }
+  } else if (scan.explore) {
     rel._heading = {
       dx: scan.explore.axis === "x" ? scan.explore.sign : 0,
       dz: scan.explore.axis === "z" ? scan.explore.sign : 0,
@@ -7082,8 +7258,16 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   }
   if (distMoved < 30 && Date.now() > rel.until) {
     // timed out inside the trap — treat as a refusal, not a fresh column:
-    // no grace, no count, and the trap map widens instead.
+    // no grace, no count, and the trap map widens instead. The chase and
+    // the away-bearings of the column we just dropped are stale; leaving
+    // them armed is what pinned run 111 on the peninsula after +16m.
     noteTrapZone(mem, Math.floor(p.x), Math.floor(p.z));
+    if (rel.target) dropTargetHold(mem, rel.target);
+    if (mem._targetChase && (!rel.target || mem._targetChase.key === `${rel.target.x},${rel.target.z}`)) {
+      mem._targetChase = null;
+    }
+    const nowHold = Date.now();
+    mem._antiBearings = (mem._antiBearings || []).filter((b) => b && nowHold < (b.until || 0) && !b.tag);
     mem._relocate = null;
     mem._oscRing = [];
     log?.(`[nether] relocateColumn timed out at +${distMoved | 0}m`);
@@ -7367,12 +7551,39 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
         // Ban only the axis that actually leaves the column. A diagonal
         // sign-snap also outlawed the perpendicular dig into the shelf
         // (iter62) and the committed corner bearing (iter66).
-        if (Math.abs(rawDz) > Math.abs(rawDx) * 2) noteAntiBearing(mem, 0, -Math.sign(rawDz));
-        else if (Math.abs(rawDx) > Math.abs(rawDz) * 2) noteAntiBearing(mem, -Math.sign(rawDx), 0);
-        else noteAntiBearing(mem, -Math.sign(rawDx), -Math.sign(rawDz));
+        const gapTag = `${blocked.x},${blocked.z}`;
+        if (Math.abs(rawDz) > Math.abs(rawDx) * 2) noteAntiBearing(mem, 0, -Math.sign(rawDz), gapTag);
+        else if (Math.abs(rawDx) > Math.abs(rawDz) * 2) noteAntiBearing(mem, -Math.sign(rawDx), 0, gapTag);
+        else noteAntiBearing(mem, -Math.sign(rawDx), -Math.sign(rawDz), gapTag);
         noteRoofBlocked(mem, blocked.x, blocked.z);
+        const sector = noteRoofGapFail(mem, q0.x, q0.z, blocked.x, blocked.z);
+        if (sector) {
+          dropSectorHolds(mem, blocked);
+          mem._columnScan = null;
+          mem._columnScanAt = null;
+          const scanS = runtimeColumnScan(bot, mem);
+          const pick = pickOpenFullRoof(mem, scanS);
+          mem._targetChase = null;
+          if (pick) {
+            rel.target = { x: pick.x, z: pick.z };
+            rel._fullRoof = true;
+            rel._scanLogged = true;
+            if (sector.fresh) {
+              log?.(`[nether] roof-sector ban ${sector.dx.toFixed(2)},${sector.dz.toFixed(2)} @${Math.floor(q0.x)},${Math.floor(q0.z)} — retarget ${pick.x},${pick.z} floor=${pick.floor | 0}`);
+            }
+          } else {
+            const heading = openFloorHeading(bot, q0, sector);
+            rel.target = null;
+            rel._fullRoof = false;
+            rel._scanLogged = false;
+            rel._heading = heading;
+            if (sector.fresh) {
+              log?.(`[nether] roof-sector ban ${sector.dx.toFixed(2)},${sector.dz.toFixed(2)} @${Math.floor(q0.x)},${Math.floor(q0.z)} — leave ${heading.dx},${heading.dz}`);
+            }
+          }
+        } else {
         const scan = runtimeColumnScan(bot, mem);
-        const next = scan.best && scan.best.fullRoof && !roofColumnBlocked(mem, scan.best.x, scan.best.z)
+        const next = scan.best && scan.best.fullRoof && !roofColumnBlocked(mem, scan.best.x, scan.best.z) && !roofSectorBlocked(mem, scan.best.x, scan.best.z)
           ? scan.best
           : null;
         if (next && (next.x !== blocked.x || next.z !== blocked.z)) {
@@ -7405,6 +7616,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           const pick = perp[0] || [tdz || 1, -tdx || 0, 0];
           rel._heading = { dx: pick[0], dz: pick[1] };
           log?.(`[nether] roof-approach blocked ${blocked.x},${blocked.z} — bypass ${pick[0]},${pick[1]}`);
+        }
         }
       }
     }
