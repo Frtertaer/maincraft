@@ -2651,7 +2651,9 @@ async function horizonClimb(bot, mcData, state, log, deadline) {
     memOf(state)._sealedRise = null; // real veto — fall back to dispatch
   }
   // The traversal band is 54..68 with a 58..66 cruise — anything under
-  // BAND_LO climbs, anything over descends toward it.
+  // BAND_LO climbs, anything over descends toward it. The run-112 stair
+  // from y=100 to y=85 was this descent after the roof valve cleared
+  // _roofMode; the valve keeps the climb (iter93). This stair stays.
   const up = pos.y < BAND_LO;
   let best = null;
   let bestScore = 99;
@@ -6691,7 +6693,17 @@ async function fortressTunnel(bot, mcData, state, log, deadline, opts) {
     // re-plans legs itself, so a void/stop just reports the bore end.
     if (opts?.roof) {
       halt(bot);
-      return travelDone(log, `roof bore ${axisOf(state) || "x"} y=${(bot.entity?.position?.y ?? 0) | 0}${voided ? " void" : " stop"}`);
+      const py = bot.entity?.position;
+      if (voided && py && py.y >= 112) {
+        state._roofVoidLip = {
+          x: py.x,
+          z: py.z,
+          axis: axisOf(state) || "x",
+          sign: signOf(state),
+          t: Date.now(),
+        };
+      }
+      return travelDone(log, `roof bore ${axisOf(state) || "x"} y=${(py?.y ?? 0) | 0}${voided ? " void" : " stop"}`);
     }
     // The mouth is open sky, or the pass never dug nor moved — spinning
     // here is how run_20261121 burned 9 steps on one pillar top.
@@ -9141,6 +9153,13 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   }
   if (!bot?.entity?.position) return null;
   const mem = memOf(state);
+  // iter93: the roof sector map starts at the portal, not at y=108.
+  try {
+    const { noteRoofSector } = await import("./nether-roof.js");
+    noteRoofSector(mem, bot.entity.position);
+  } catch {
+    /* sector map optional */
+  }
   try {
     armClimbLeave(bot, mem);
   } catch {
@@ -9329,7 +9348,19 @@ export async function netherHorizonStep(bot, mcData, state, log) {
           mem._relocate = null;
           // iter88: blind search retargets onto unvisited sectors. A pinned
           // site keeps the iter79 two-axis course — do not spin it here.
-          if (!(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) mem._roofNeedCourse = true;
+          // iter93: the second break on the same lip leaves — a solid
+          // sheet or a new sector — instead of nine repeats (run 112).
+          if (!(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) {
+            mem._roofNeedCourse = true;
+            const prevOsc = mem._roofOscAt;
+            const oscNear =
+              prevOsc &&
+              Date.now() - (prevOsc.t || 0) < 90000 &&
+              Math.hypot(op.x - prevOsc.x, op.z - prevOsc.z) < 8;
+            const oscN = oscNear ? (prevOsc.n || 1) + 1 : 1;
+            mem._roofOscAt = { x: op.x, z: op.z, t: Date.now(), n: oscN };
+            if (oscN >= 2) mem._roofOscLeave = true;
+          }
           steerAway(bot, mem);
           log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — roof retarget`);
         } else {

@@ -288,11 +288,24 @@ function noteBypassFail(mem, pos, axis, sign) {
   bag[bypassFailKey(pos, axis, sign)] = Date.now();
   const keys = Object.keys(bag);
   if (keys.length > 48) delete bag[keys[0]];
+  // The cell key expires as soon as the shuffle steps one block (run 112
+  // flipped x+/z+ for four minutes around (11,118,101)). A 12m region
+  // holds the failed heading across that shuffle.
+  const sg = sign === -1 ? -1 : 1;
+  const regs = Array.isArray(mem._roofBypassReg) ? mem._roofBypassReg : (mem._roofBypassReg = []);
+  regs.push({ x: pos.x, z: pos.z, axis: axis === "z" ? "z" : "x", sign: sg, t: Date.now() });
+  if (regs.length > 16) regs.shift();
 }
 
 function bypassFailed(mem, pos, axis, sign) {
   const t = mem?._roofBypassFail?.[bypassFailKey(pos, axis, sign)];
-  return !!t && Date.now() - t < 120000;
+  if (t && Date.now() - t < 120000) return true;
+  const sg = sign === -1 ? -1 : 1;
+  const ax = axis === "z" ? "z" : "x";
+  const now = Date.now();
+  return (mem?._roofBypassReg || []).some(
+    (r) => r && r.axis === ax && r.sign === sg && now - (r.t || 0) < 45000 && Math.hypot(pos.x - r.x, pos.z - r.z) < 12
+  );
 }
 
 function seenAhead(mem, pos, axis, sign, n = 8) {
@@ -315,18 +328,20 @@ function noteRoofTrail(mem, pos) {
   if (trail.length > 48) trail.shift();
 }
 
-// iter88: blind roof search remembers 32×32 sectors once the feet are on
-// the upper crust (y>=108). The short trail above forgets a 80-block
+// iter88/iter93: blind roof search remembers 32×32 sectors from the first
+// nether step, at any height. The y>=108 gate forgot the spawn corridor,
+// so the ceiling course walked it again (run 112: +z from (3,116,-50)
+// through z=-50..+10). The short trail above forgets an 80-block
 // corridor; this set is what forbids walking it backwards.
 const ROOF_SECTOR = 32;
-const ROOF_LEG_M = 200;
+const ROOF_LEG_M = 150;
 
 function sectorOf(x, z) {
   return `${Math.floor(x / ROOF_SECTOR)},${Math.floor(z / ROOF_SECTOR)}`;
 }
 
-function noteRoofSector(mem, pos) {
-  if (!mem || !pos || (pos.y | 0) < 108) return;
+export function noteRoofSector(mem, pos) {
+  if (!mem || !pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
   if (!(mem._roofSeen instanceof Set)) mem._roofSeen = new Set();
   const key = sectorOf(pos.x, pos.z);
   if (mem._roofSeen.has(key)) return;
@@ -336,12 +351,46 @@ function noteRoofSector(mem, pos) {
   if (mem._roofSeenQ.length > 256) mem._roofSeen.delete(mem._roofSeenQ.shift());
 }
 
+// Sectors the belt sweep actually covered. A scanned disc with no fortress
+// is not a fresh roof quadrant — the highway must leave it, not recross it.
+export function noteRoofScan(mem, x, z, radius = 96) {
+  if (!mem || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  const r = radius > 0 ? radius : 96;
+  const x0 = Math.floor((x - r) / ROOF_SECTOR);
+  const x1 = Math.floor((x + r) / ROOF_SECTOR);
+  const z0 = Math.floor((z - r) / ROOF_SECTOR);
+  const z1 = Math.floor((z + r) / ROOF_SECTOR);
+  for (let sx = x0; sx <= x1; sx++) {
+    for (let sz = z0; sz <= z1; sz++) {
+      const cx = sx * ROOF_SECTOR + ROOF_SECTOR / 2;
+      const cz = sz * ROOF_SECTOR + ROOF_SECTOR / 2;
+      if (Math.hypot(cx - x, cz - z) > r + ROOF_SECTOR / 2) continue;
+      noteRoofSector(mem, { x: cx, y: 0, z: cz });
+    }
+  }
+}
+
 function sectorsAheadKeys(pos, axis, sign, n = 5) {
   const sx = Math.floor(pos.x / ROOF_SECTOR);
   const sz = Math.floor(pos.z / ROOF_SECTOR);
   const keys = [];
+  const extra = [];
+  // Standing a few blocks inside the next sector still looks down the
+  // corridor just walked (run 112: x=-6, sector -1, spawn column is x=0).
+  if (axis === "z") {
+    const edge = pos.x - sx * ROOF_SECTOR;
+    if (edge < 8) extra.push(-1);
+    if (edge > ROOF_SECTOR - 8) extra.push(1);
+  } else {
+    const edge = pos.z - sz * ROOF_SECTOR;
+    if (edge < 8) extra.push(-1);
+    if (edge > ROOF_SECTOR - 8) extra.push(1);
+  }
   for (let k = 1; k <= n; k++) {
-    keys.push(`${sx + (axis === "x" ? sign * k : 0)},${sz + (axis === "z" ? sign * k : 0)}`);
+    const bx = sx + (axis === "x" ? sign * k : 0);
+    const bz = sz + (axis === "z" ? sign * k : 0);
+    keys.push(`${bx},${bz}`);
+    for (const e of extra) keys.push(axis === "z" ? `${bx + e},${bz}` : `${bx},${bz + e}`);
   }
   return keys;
 }
@@ -1543,7 +1592,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
         // has had its say.
         if (mem._fortressSite) mem._siteFlank = 18;
       }
-    } else {
+    } else if (pos.y < 88) {
       mem._roofMode = false;
       // dead-beam debts stay paid — escalateRoof re-arms _roofMode every
       // step while _beamDead holds >=2 entries, which would eat the valve.
@@ -1562,6 +1611,14 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
       mem._cavFlank = null;
       roofHalt(bot);
       return null;
+    } else {
+      // iter93: y=88..105 is still the protected climb. Twenty-four steps
+      // inside 10m here are the shaft, not a cage. Handing the step to
+      // the band stair is how run 112 cashed y=100 down to y=85.
+      mem._roofMiss = 0;
+      mem._roofAnchor = { x: pos.x, z: pos.z, n: 0 };
+      mem._cavFlank = null;
+      mem._roofNeedCourse = true;
     }
   }
   const finish = (r) => {
@@ -1855,6 +1912,40 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // flank must not 180° down the dug corridor.
   noteRoofTrail(mem, pos);
   noteRoofSector(mem, pos);
+  // iter93: one void bore (or a second oscillation) on this lip does not
+  // earn another pass at the same face. Fail the heading. On the sheet,
+  // pillar into solid y>=117 when that column exists; otherwise the
+  // course commit below takes an unvisited sector.
+  if (!site && pos.y >= 112 && pos.y <= 119) {
+    const lip = mem._roofVoidLip;
+    const lipNear = lip && Date.now() - (lip.t || 0) < 60000 && distH(pos, lip) < 8;
+    if (lipNear) {
+      noteBypassFail(mem, pos, lip.axis === "z" ? "z" : "x", lip.sign === -1 ? -1 : 1);
+      mem._roofNeedCourse = true;
+      mem._roofVoidN = (mem._roofVoidN || 0) + 1;
+    } else {
+      mem._roofVoidN = 0;
+    }
+    mem._roofVoidLip = null;
+    if (mem._roofOscLeave || lipNear) {
+      mem._roofOscLeave = false;
+      if (pos.y <= 116) {
+        const fy = echelonColumn(bot, Math.floor(pos.x), Math.floor(pos.z));
+        if (fy >= 117 && fy > Math.floor(pos.y)) {
+          const rose = await ceilingPillar(bot, deadline, fy).catch(() => 0);
+          const py = bot.entity?.position;
+          if (py && py.y <= pos.y - 1.5) {
+            roofHalt(bot);
+            return finish(travelDone(log, "roof drop-arrest"));
+          }
+          if (rose > 0 && py && py.y >= 117) {
+            return finish(travelDone(log, `roof ceiling y=${py.y | 0}`));
+          }
+        }
+      }
+      commitRoofCourse(bot, mem, pos, log);
+    }
+  }
   let roofCourse = false;
   if (pos.y >= 92) {
     roofCourse = applyRoofHeading(bot, mem, pos, site, log);
@@ -1932,9 +2023,10 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     }
     if (!site && !mem._roofOut) rememberOutward(mem, leg.axis, leg.sign, pos);
     const legLen = leg.axis === "x" ? (pos.x - leg.x0) * leg.sign : (pos.z - leg.z0) * leg.sign;
-    // iter88: a blind leg of ~200m (nether fortress grid) or an explicit
-    // retarget scores the four cardinals. A pinned site keeps the 320m
-    // flank cycle below — that path is not the search.
+    // iter88/iter93: a blind leg of ~150m, then a perpendicular unvisited
+    // sector. 200m spent 13+ minutes in one empty quadrant (run 112). A
+    // pinned site keeps the 320m flank cycle below — that path is not
+    // the search.
     if (!site && (mem._roofNeedCourse || legLen >= ROOF_LEG_M)) {
       if (commitRoofCourse(bot, mem, pos, log)) leg = mem._roofLeg;
     } else if (legLen >= 320) {
@@ -1991,6 +2083,10 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // iter25 drop-arrest: the leg slipped a ledge mid-move — controls are
   // already halted and sneak is pinned; the safe path owns the next call.
   if (mv?.drop) {
+    const axD = mem._fortressAxis === "z" ? "z" : "x";
+    const sgD = mem._fortressSign === -1 ? -1 : 1;
+    noteBypassFail(mem, bot.entity?.position || pos, axD, sgD);
+    mem._roofNeedCourse = true;
     return finish(travelDone(log, "roof drop-arrest"));
   }
   const via = mv?.via || "tunnel";

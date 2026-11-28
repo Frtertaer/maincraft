@@ -26923,6 +26923,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   let detBrick = null;
   if (detDue) {
     const band = await scanFortressBand(bot, 96).catch(() => null);
+    try {
+      const { noteRoofScan } = await import("./nether-roof.js");
+      const scanAt = bot.entity?.position;
+      if (scanAt) noteRoofScan(state, scanAt.x, scanAt.z, 96);
+    } catch {
+      /* sector map optional */
+    }
     if (band?.found) {
       const hitPos = new Vec3(Math.floor(band.x), Math.floor(band.y), Math.floor(band.z));
       let hitBlock = null;

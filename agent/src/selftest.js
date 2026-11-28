@@ -12379,6 +12379,96 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter93 run 112: the spawn corridor was walked at y=41..50, so a ceiling
+  // course at (-6,116,-63) must not pick +z back through it. Sectors are
+  // recorded at the feet, below y=108.
+  {
+    const { noteRoofSector } = roofMod;
+    const st93 = { _roofMode: true, _fortressAxis: "z", _fortressSign: 1, _roofNeedCourse: true, _roofLeg: { axis: "z", sign: 1, x0: -6, z0: -63 } };
+    const x0 = 18;
+    const z0 = 10;
+    const x1 = -6;
+    const z1 = -63;
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24;
+      noteRoofSector(st93, { x: x0 + (x1 - x0) * t, y: 41 + t * 9, z: z0 + (z1 - z0) * t });
+    }
+    const w93 = {};
+    for (let x = -20; x <= 8; x++) {
+      for (let z = -78; z <= -48; z++) {
+        w93[NKey(x, 115, z)] = "netherrack";
+        w93[NKey(x, 114, z)] = "netherrack";
+        w93[NKey(x, 113, z)] = "netherrack";
+      }
+    }
+    const b93 = mkRoof(w93, {
+      pos: new Vec3(-5.5, 116, -62.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b93);
+    b93.entity.onGround = true;
+    const logs93 = [];
+    await roofHighwayStep(b93, null, st93, (m) => logs93.push(m), Date.now() + 20000).catch((e) => logs93.push(`err ${e?.message || e}`));
+    const backToSpawn = st93._fortressAxis === "z" && st93._fortressSign === 1;
+    const text93 = logs93.join(" ");
+    check(
+      "iter93: a low corridor (18,41,10)→(-6,50,-63) is already seen, so the ceiling does not head +z back to spawn",
+      st93._roofSeen instanceof Set &&
+        st93._roofSeen.has("0,0") &&
+        !backToSpawn &&
+        b93.entity.position.y >= 112 &&
+        !/err /.test(text93),
+      `seen0=${st93._roofSeen && st93._roofSeen.has("0,0")} ax=${st93._fortressAxis}${st93._fortressSign} y=${b93.entity.position.y} ${text93.slice(0, 240)}`
+    );
+  }
+
+  // iter93 run 112: a hidden thin lip at (28,116,-63) voided the +x bore
+  // nine times. One void is enough — the next step leaves that heading
+  // for another sector or the solid sheet, and does not stack oscillation breaks.
+  {
+    const w93b = {};
+    for (let x = 20; x <= 36; x++) {
+      for (let z = -70; z <= -56; z++) {
+        for (let y = 113; y <= 115; y++) w93b[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    w93b[NKey(29, 115, -63)] = "netherrack";
+    w93b[NKey(29, 114, -63)] = "lava";
+    w93b[NKey(29, 113, -63)] = "lava";
+    const b93b = mkRoof(w93b, {
+      pos: new Vec3(28.5, 116, -62.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b93b);
+    b93b.entity.onGround = true;
+    const st93b = {
+      _roofMode: true,
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _roofLeg: { axis: "x", sign: 1, x0: -6, z0: -63 },
+    };
+    const logs93b = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(b93b, null, st93b, (m) => logs93b.push(m)).catch((e) => logs93b.push(`err ${e?.message || e}`));
+    }
+    const text93b = logs93b.join(" ");
+    const bores = (text93b.match(/roof bore x y=\d+ void/g) || []).length;
+    const oscs = (text93b.match(/oscillation break/g) || []).length;
+    const q93b = b93b.entity.position;
+    const leftX = st93b._fortressAxis !== "x" || st93b._fortressSign !== 1 || q93b.z > -62 || q93b.y >= 117;
+    check(
+      "iter93: a void lip at y=116 leaves after one bore instead of an oscillation series",
+      bores <= 1 &&
+        oscs <= 2 &&
+        leftX &&
+        q93b.y >= 112 &&
+        !/err /.test(text93b),
+      `bores=${bores} osc=${oscs} ax=${st93b._fortressAxis}${st93b._fortressSign} q=${q93b.x.toFixed(1)},${q93b.y.toFixed(1)},${q93b.z.toFixed(1)} ${text93b.slice(0, 320)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).
