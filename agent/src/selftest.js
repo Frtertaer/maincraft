@@ -12201,6 +12201,151 @@ const mkCtx = (world, over = {}) => ({
       `best=${JSON.stringify(scan86.best)} wall=${JSON.stringify(wall86)} stub=${JSON.stringify(stub86)} rise=${JSON.stringify(stJoin._committedRise)} ${textJoin.slice(0, 220)}`
     );
   }
+
+  // iter87 run 106: corner-veto pocket at (27,40,-46) held fullRoof (42,-84)
+  // for six minutes. anti-target hold reset fails, so the column was never
+  // banned and the same scan won 88 times. A nearer loaded fullRoof must
+  // take over once the blocked chase burns its step budget.
+  {
+    const w87 = {};
+    // One floored sample on the ray so this is a corner pocket, not a
+    // roofApproachOpen gap. The cell under the boots is the only step.
+    w87[NKey(27, 39, -46)] = "netherrack";
+    // Floors sit on the approach rays at 8–12m so roofApproachOpen is false,
+    // and far enough that the 1–2 block bridge does not walk the pocket.
+    for (const [x, z] of [[30, -54], [32, -58], [22, -41], [21, -40], [23, -42]]) {
+      w87[NKey(x, 39, z)] = "netherrack";
+    }
+    for (let y = 40; y <= 112; y++) {
+      w87[NKey(42, y, -84)] = "netherrack";
+      w87[NKey(18, y, -36)] = "netherrack";
+    }
+    const b87 = mkRoof(w87, {
+      pos: new Vec3(27.5, 40, -46.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 32 }],
+      fallback: () => "air",
+    });
+    patchWalk(b87);
+    b87.entity.onGround = true;
+    const st87 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _antiBearings: [{ dx: 0, dz: 1, until: Date.now() + 180000 }],
+      _targetChase: { key: "42,-84", best: 41 },
+      _relocate: {
+        x0: 27.5,
+        z0: -46.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: 42, z: -84 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+      _safeTrail: [],
+    };
+    const logs87 = [];
+    for (let i = 0; i < 8; i++) {
+      await netherHorizonStep(b87, null, st87, (m) => logs87.push(m)).catch((e) => logs87.push(`err ${e?.message || e}`));
+    }
+    const text87 = logs87.join(" ");
+    const rel87 = st87._relocate;
+    const chase87 = st87._targetChase;
+    check(
+      "iter87: a corner-veto fullRoof chase bans (42,-84) and leaves the anti-target hold",
+      fortMod.scanClimbFailed(st87, 42, -84) &&
+        rel87 &&
+        rel87.target &&
+        !(rel87.target.x === 42 && rel87.target.z === -84) &&
+        rel87.target.x === 18 &&
+        rel87.target.z === -36 &&
+        (!chase87 || chase87.key !== "42,-84") &&
+        /fullRoof-unreachable 42,-84 — next 18,-36/.test(text87) &&
+        !/err /.test(text87),
+      `banned=${fortMod.scanClimbFailed(st87, 42, -84)} target=${JSON.stringify(rel87 && rel87.target)} chase=${JSON.stringify(chase87)} ${text87.slice(0, 320)}`
+    );
+  }
+
+  // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
+  // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
+  // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).
+  {
+    const w87b = {};
+    for (let y = 80; y <= 116; y++) w87b[NKey(28, y, -45)] = "netherrack";
+    w87b[NKey(29, 85, -45)] = "lava";
+    w87b[NKey(29, 86, -45)] = "lava";
+    const b87b = mkRoof(w87b, {
+      pos: new Vec3(28.5, 85, -45.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchWalk(b87b);
+    b87b.entity.onGround = true;
+    const st87b = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _committedRise: { x: 28, z: -45, until: Date.now() + 120000 },
+      _safeTrail: [],
+    };
+    const logs87b = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(b87b, null, st87b, (m) => logs87b.push(m)).catch((e) => logs87b.push(`err ${e?.message || e}`));
+    }
+    const shell = {};
+    for (let y = 80; y <= 116; y++) shell[NKey(28, y, -45)] = "netherrack";
+    shell[NKey(29, 85, -45)] = "lava";
+    shell[NKey(29, 86, -45)] = "lava";
+    for (let y = 40; y <= 112; y++) shell[NKey(72, y, -48)] = "netherrack";
+    for (const [x, z] of [[30, -46], [32, -46], [36, -46], [40, -47]]) {
+      shell[NKey(x, 84, z)] = "netherrack";
+    }
+    const bShell = mkRoof(shell, {
+      pos: new Vec3(28.5, 85, -45.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchWalk(bShell);
+    bShell.entity.onGround = true;
+    const stShell = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _relocate: {
+        x0: 28.5,
+        z0: -45.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: 72, z: -48 },
+        _fullRoof: true,
+        _scanLogged: true,
+      },
+      _safeTrail: [],
+    };
+    const logsShell = [];
+    await netherHorizonStep(bShell, null, stShell, (m) => logsShell.push(m)).catch((e) => logsShell.push(`err ${e?.message || e}`));
+    const text87b = logs87b.join(" ");
+    const textShell = logsShell.join(" ");
+    const hotRise = stShell._committedRise && stShell._committedRise.x === 28 && stShell._committedRise.z === -45;
+    check(
+      "iter87: jacket-retire bans the lava column and fullRoof-commit does not steal the upgrade",
+      /jacket-retire y=85/.test(text87b) &&
+        fortMod.scanClimbFailed(st87b, 28, -45) &&
+        !st87b._scanClimbTrial &&
+        !hotRise &&
+        !/fullRoof-commit/.test(textShell) &&
+        stShell._relocate &&
+        stShell._relocate.target &&
+        stShell._relocate.target.x === 72 &&
+        stShell._relocate.target.z === -48 &&
+        !/err /.test(text87b) &&
+        !/err /.test(textShell),
+      `retire=${text87b.slice(0, 180)} banned=${fortMod.scanClimbFailed(st87b, 28, -45)} shell=${textShell.slice(0, 220)} rise=${JSON.stringify(stShell._committedRise)} tgt=${JSON.stringify(stShell._relocate && stShell._relocate.target)}`
+    );
+  }
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

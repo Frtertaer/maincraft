@@ -6790,7 +6790,83 @@ function roofJoinColumn(bot, x, feetY, z) {
   }
   if (hot || gapped || maxRunEnd < 104 || bestRun < 8) return null;
   if (first == null || first - feetY >= 20) return null;
+  // The center samples can be cold while lava sits on a cardinal face.
+  // Run 106 committed (28,-45) 46s after jacket-retire on that shell.
+  if (climbShellHot(bot, x, feetY, z)) return null;
   return { x, z, maxRunEnd, first };
+}
+
+// Lava on a cardinal face of the climb, from the feet up to the roof.
+// The 1x1 center check misses the jacket that actually retires the rise.
+function climbShellHot(bot, x, feetY, z) {
+  const top = Math.min(116, Math.max(feetY + 1, 112));
+  for (let y = feetY; y <= top; y += 2) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (hotKind(blockAt(bot, x + dx, y, z + dz))) return true;
+      if (hotKind(blockAt(bot, x + dx, y + 1, z + dz))) return true;
+    }
+  }
+  return false;
+}
+
+// A fullRoof chase that neither closes 4m nor leaves the cell. Run 106
+// re-logged (42,-84) from a corner-veto pocket while a live anti-bearing
+// reset fails before "refused all bearings", so the column was never banned.
+const FULLROOF_STALL_STEPS = 7;
+const FULLROOF_STALL_MS = 28000;
+
+function fullRoofStallDue(rel, td, blocked) {
+  if (!rel?._fullRoof || !rel.target || !Number.isFinite(td)) return false;
+  const key = `${rel.target.x},${rel.target.z}`;
+  let st = rel._fullStall;
+  if (!st || st.key !== key) {
+    st = rel._fullStall = { key, best: td, steps: 0, since: Date.now() };
+  }
+  if (td <= st.best - 4) {
+    st.best = td;
+    st.steps = 0;
+    st.since = Date.now();
+    return false;
+  }
+  if (td < st.best) st.best = td;
+  if (!blocked) return false;
+  st.steps += 1;
+  return st.steps >= FULLROOF_STALL_STEPS || Date.now() - st.since >= FULLROOF_STALL_MS;
+}
+
+function retireFullRoofTarget(bot, mem, rel, log, banned) {
+  noteScanClimbFail(mem, banned.x, banned.z);
+  mem._targetChase = null;
+  mem._columnScan = null;
+  mem._columnScanAt = null;
+  rel._fullStall = null;
+  rel.fails = 1;
+  rel.rot = Math.max(rel.rot || 0, 1);
+  rel._scanLogged = false;
+  const scan = runtimeColumnScan(bot, mem);
+  const best = scan.best;
+  const ok =
+    best &&
+    best.fullRoof &&
+    best.maxRunEnd >= 104 &&
+    !roofColumnBlocked(mem, best.x, best.z) &&
+    !scanClimbFailed(mem, best.x, best.z);
+  if (ok) {
+    rel.target = { x: best.x, z: best.z };
+    rel._fullRoof = true;
+    rel._scanLogged = true;
+    log?.(`[nether] fullRoof-unreachable ${banned.x},${banned.z} — next ${best.x},${best.z} d=${best.d | 0}`);
+    return;
+  }
+  rel.target = null;
+  rel._fullRoof = false;
+  if (scan.explore) {
+    rel._heading = {
+      dx: scan.explore.axis === "x" ? scan.explore.sign : 0,
+      dz: scan.explore.axis === "z" ? scan.explore.sign : 0,
+    };
+  }
+  log?.(`[nether] fullRoof-unreachable ${banned.x},${banned.z} — sector`);
 }
 
 function adjacentRoofJoin(bot, mem, feetY) {
@@ -7259,8 +7335,15 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
           rel._scanLogged = true;
           log?.(`[nether] roof-approach blocked ${blocked.x},${blocked.z} — retarget ${next.x},${next.z}`);
         } else {
+          const tdGap = Math.hypot(q0.x - blocked.x, q0.z - blocked.z);
+          const stallGap = fullRoofStallDue(rel, tdGap, true);
           rel.target = null;
           mem._targetChase = null;
+          if (stallGap) {
+            retireFullRoofTarget(bot, mem, rel, log, blocked);
+            halt(bot);
+            return travelDone(log, `fortress relocate fullRoof-unreachable`);
+          }
           const perp = [];
           const tdx = Math.abs(rawDx) >= 1 ? Math.sign(rawDx) : 0;
           const tdz = Math.abs(rawDz) >= 1 ? Math.sign(rawDz) : 0;
@@ -7541,6 +7624,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     // walked the same +z line the ban had just refused.
     const antiLive = (mem._antiBearings || []).some((b) => b && Date.now() < (b.until || 0));
     if (antiLive) {
+      const tdHold = Math.hypot((bot.entity?.position?.x ?? 0) - (rel.target?.x ?? 0), (bot.entity?.position?.z ?? 0) - (rel.target?.z ?? 0));
+      if (rel._fullRoof && rel.target && fullRoofStallDue(rel, tdHold, true)) {
+        const banned = { x: rel.target.x, z: rel.target.z };
+        retireFullRoofTarget(bot, mem, rel, log, banned);
+        halt(bot);
+        return travelDone(log, `fortress relocate fullRoof-unreachable`);
+      }
       rel.fails = 1;
       halt(bot);
       return travelDone(log, `fortress relocate anti-target hold`);
@@ -7565,6 +7655,16 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     mem._scanfloorCoolUntil = Date.now() + 12000;
     log?.(`[nether] relocateColumn refused all bearings`);
     return null;
+  }
+  if (rel._fullRoof && rel.target) {
+    const qf = bot.entity?.position;
+    const tdTry = qf ? Math.hypot(qf.x - rel.target.x, qf.z - rel.target.z) : Infinity;
+    if (fullRoofStallDue(rel, tdTry, true)) {
+      const banned = { x: rel.target.x, z: rel.target.z };
+      retireFullRoofTarget(bot, mem, rel, log, banned);
+      halt(bot);
+      return travelDone(log, `fortress relocate fullRoof-unreachable`);
+    }
   }
   halt(bot);
   return travelDone(log, `fortress relocate try d=${distMoved | 0}`);
@@ -8009,6 +8109,10 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       if (mem._jacketHot >= 4) {
         mem._committedRise = null;
         mem._jacketHot = 0;
+        // The trial is often unset (run 106's first retire was a roof rise).
+        // Ban the column the bot is actually standing in, or the next
+        // fullRoof-commit walks back into the same lava jacket.
+        noteScanClimbFail(mem, bx, bz);
         if (mem._scanClimbTrial) noteScanClimbFail(mem, mem._scanClimbTrial.x, mem._scanClimbTrial.z);
         mem._scanClimbTrial = null;
         noteTrapZone(mem, bx, bz);
