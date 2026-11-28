@@ -12453,6 +12453,257 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter89 run 108: fullRoof-commit at (-5,-63) / (-76,-90) stood on the
+  // lip and retired after +3..+10. The same commit must dig into the wall
+  // and keep a live +y. A bedrock lid with no new bestY still retires,
+  // and a lava neighbor still jacket-retires.
+  // Cell (x,z) is the position (x+0.5, y, z+0.5). floor(-5.5) is -6.
+  {
+    const w89 = {};
+    for (let x = -8; x <= -2; x++) {
+      for (let z = -66; z <= -63; z++) {
+        for (let y = 40; y <= 118; y++) w89[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    for (let x = -8; x <= -2; x++) {
+      for (const z of [-62, -61]) w89[NKey(x, 40, z)] = "netherrack";
+    }
+    const b89 = mkRoof(w89, {
+      pos: new Vec3(-4.5, 41, -60.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    // Park slides xz only. patchWalk's forward also sets y to floor(look),
+    // and the dig vacuum teleports onto the block index — together they
+    // strand the feet on air after one tread. A live jump is +1.25 with
+    // the place filling the cell just left.
+    {
+      const rawSet = b89.setControlState.bind(b89);
+      b89.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && b89._look) {
+          const p = b89.entity.position;
+          b89.entity.position = new Vec3(b89._look.x, p.y, b89._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = b89.entity.position;
+          b89.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      const rawGoal = b89.pathfinder.setGoal.bind(b89.pathfinder);
+      b89.pathfinder.setGoal = (g) => {
+        if (!g) return rawGoal(g);
+        const py = b89.entity?.position?.y ?? g.y;
+        b89.pathfinder.goal = g;
+        b89.entity.position = new Vec3(g.x + 0.5, py, g.z + 0.5);
+        setImmediate(() => b89.emit("goal_reached", g));
+      };
+    }
+    b89.entity.onGround = true;
+    const st89 = {
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _relocate: {
+        x0: -4.5,
+        z0: -60.5,
+        until: Date.now() + 300000,
+        dir: null,
+        fails: 1,
+        rot: 1,
+        escapeFrom: [],
+        target: { x: -12, z: -72 },
+        _fullRoof: true,
+      },
+      _safeTrail: [],
+    };
+    const logs89 = [];
+    let maxY = 41;
+    let minX = -4.5;
+    for (let i = 0; i < 6; i++) {
+      await netherHorizonStep(b89, null, st89, (m) => logs89.push(m)).catch((e) => logs89.push(`err ${e?.message || e}`));
+      if (b89.entity.position.y > maxY) maxY = b89.entity.position.y;
+      if (b89.entity.position.x < minX) minX = b89.entity.position.x;
+    }
+    const q89 = b89.entity.position;
+    const text89 = logs89.join(" ");
+    const wDead = {};
+    for (let x = -8; x <= -2; x++) {
+      for (let z = -66; z <= -60; z++) {
+        for (let y = 40; y <= 118; y++) wDead[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    for (let x = -8; x <= -2; x++) {
+      for (let z = -66; z <= -60; z++) {
+        wDead[NKey(x, 44, z)] = "bedrock";
+        wDead[NKey(x, 45, z)] = "bedrock";
+      }
+    }
+    wDead[NKey(-5, 43, -63)] = "air";
+    const bDead = mkRoof(wDead, {
+      pos: new Vec3(-4.5, 43, -62.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchWalk(bDead);
+    bDead.entity.onGround = true;
+    const stDead = {
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _committedRise: { x: -5, z: -63, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: -5,
+        z: -63,
+        y0: 41,
+        bestY: 43,
+        miss: 0,
+        t: Date.now() - 80000,
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: true,
+        enterMiss: 0,
+        progressAt: Date.now() - 40000,
+        origin: { x: -5, z: -63 },
+      },
+      _safeTrail: [],
+    };
+    const logsDead = [];
+    await netherHorizonStep(bDead, null, stDead, (m) => logsDead.push(m)).catch((e) => logsDead.push(`err ${e?.message || e}`));
+    const textDead = logsDead.join(" ");
+    const wLava = { [NKey(-76, 49, -90)]: "netherrack" };
+    wLava[NKey(-75, 50, -90)] = "lava";
+    const bLava = mkRoof(wLava, {
+      pos: new Vec3(-75.5, 50, -89.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchWalk(bLava);
+    bLava.entity.onGround = true;
+    const stLava = {
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _committedRise: { x: -76, z: -90, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: -76,
+        z: -90,
+        y0: 50,
+        bestY: 50,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: true,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: -76, z: -90 },
+      },
+      _safeTrail: [],
+    };
+    const logsLava = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bLava, null, stLava, (m) => logsLava.push(m)).catch((e) => logsLava.push(`err ${e?.message || e}`));
+    }
+    const textLava = logsLava.join(" ");
+    check(
+      "iter89: fullRoof entry keeps climbing a solid end=115 wall and still retires a dead lid or lava",
+      /fullRoof-commit @-5,-63/.test(text89) &&
+        !/scan-climb retire/.test(text89) &&
+        maxY >= 44 &&
+        minX > -9 &&
+        Math.floor(q89.z) <= -62 &&
+        /scan-climb retire -5,-63/.test(textDead) &&
+        fortMod.scanClimbFailed(stDead, -5, -63) &&
+        /jacket-retire/.test(textLava) &&
+        fortMod.scanClimbFailed(stLava, -76, -90) &&
+        !/err /.test(text89) &&
+        !/err /.test(textDead) &&
+        !/err /.test(textLava),
+      `q=${q89.x.toFixed(1)},${q89.y.toFixed(1)},${q89.z.toFixed(1)} maxY=${maxY.toFixed(1)} minX=${minX.toFixed(1)} climb=${text89.slice(0, 240)} dead=${textDead.slice(0, 160)} lava=${textLava.slice(0, 160)}`
+    );
+  }
+
+  // iter89 run 108: committed rise on (-28,-69) expired and fortress
+  // rise/tunnel x- walked to (-77,72). The stair fallback must stay in
+  // the end>=104 mass instead of the west stub.
+  {
+    const w89b = {};
+    for (let x = -30; x <= -26; x++) {
+      for (let z = -71; z <= -67; z++) {
+        for (let y = 49; y <= 118; y++) w89b[NKey(x, y, z)] = "netherrack";
+      }
+    }
+    w89b[NKey(-28, 50, -69)] = "air";
+    w89b[NKey(-28, 51, -69)] = "air";
+    for (let i = 1; i <= 50; i++) w89b[NKey(-28 - i, 49 + i, -69)] = "netherrack";
+    const b89b = mkRoof(w89b, {
+      pos: new Vec3(-27.5, 50, -68.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    {
+      const rawSet = b89b.setControlState.bind(b89b);
+      b89b.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && b89b._look) {
+          const p = b89b.entity.position;
+          b89b.entity.position = new Vec3(b89b._look.x, p.y, b89b._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = b89b.entity.position;
+          b89b.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      const rawGoal = b89b.pathfinder.setGoal.bind(b89b.pathfinder);
+      b89b.pathfinder.setGoal = (g) => {
+        if (!g) return rawGoal(g);
+        const py = b89b.entity?.position?.y ?? g.y;
+        b89b.pathfinder.goal = g;
+        b89b.entity.position = new Vec3(g.x + 0.5, py, g.z + 0.5);
+        setImmediate(() => b89b.emit("goal_reached", g));
+      };
+    }
+    b89b.entity.onGround = true;
+    const st89b = {
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _committedRise: { x: -28, z: -69, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: -28,
+        z: -69,
+        y0: 50,
+        bestY: 50,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: true,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: -28, z: -69 },
+      },
+      _safeTrail: [],
+    };
+    const logs89b = [];
+    let minX = -27.5;
+    let maxY = 50;
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(b89b, null, st89b, (m) => logs89b.push(m)).catch((e) => logs89b.push(`err ${e?.message || e}`));
+      if (b89b.entity.position.x < minX) minX = b89b.entity.position.x;
+      if (b89b.entity.position.y > maxY) maxY = b89b.entity.position.y;
+    }
+    const q89b = b89b.entity.position;
+    const text89b = logs89b.join(" ");
+    check(
+      "iter89: fullRoof stair stays inside the (-28,-69) mass and does not walk the west stub",
+      Math.floor(q89b.x) >= -31 &&
+        Math.floor(q89b.x) <= -25 &&
+        Math.abs(Math.floor(q89b.z) + 69) <= 3 &&
+        maxY >= 53 &&
+        minX > -32 &&
+        !/scan-climb retire/.test(text89b) &&
+        !/fortress tunnel/.test(text89b) &&
+        !/err /.test(text89b),
+      `q=${q89b.x.toFixed(1)},${q89b.y.toFixed(1)},${q89b.z.toFixed(1)} maxY=${maxY.toFixed(1)} minX=${minX.toFixed(1)} ${text89b.slice(0, 280)}`
+    );
+  }
+
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
       // side-effect-only heal. The descent lock and fortress site objects
       // must survive byte-for-byte; no navigation memory is rebuilt.

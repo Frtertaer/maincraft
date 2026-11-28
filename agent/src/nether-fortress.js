@@ -4697,6 +4697,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // gathers wall stock and lets the tread-jump rise in-column; only
       // a floor probed >=2 deep with firmStock>=32 earns the burrow.
       if (!opts?.openOk && !opts?.bareCrust && hasExposedCliff(bot)) {
+        // A fullRoof shaft must not burrow off the committed wall. The
+        // caller enters the mass first; an open lip here is a stop.
+        if (opts?.noBurrow) break;
         const out =
           y < SHAFT_TARGET
             ? await sealedBurrowOut(bot, mcData, deadline, 6, state).catch(() => null)
@@ -4722,9 +4725,18 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
         }
         lastY = y;
         if (!jumpEnclosedSafe(bot, x, y, z)) {
-          if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) continue;
-          const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
-          if (!(railed && jumpEnclosedSafe(bot, x, y, z))) break;
+          if (opts?.noBurrow) {
+            // The outer face of a fullRoof wall fails the open-jump check.
+            // Digging the ceiling stays in that column. Burrow and rail are
+            // what walked run 108 off (-28,-69). A lip that is not itself
+            // the wall still stops — the caller enters before this pole.
+            const col = roofJoinColumn(bot, x, y, z);
+            if (!(col && col.maxRunEnd >= 104)) break;
+          } else {
+            if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) continue;
+            const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
+            if (!(railed && jumpEnclosedSafe(bot, x, y, z))) break;
+          }
         }
       }
       for (const dy of [1, 2]) {
@@ -6979,8 +6991,21 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
     if (join) {
       mem._relocate = null;
       mem._oscRing = [];
-      mem._committedRise = { x: join.x, z: join.z, until: Date.now() + 120000 };
-      mem._scanClimbTrial = { x: join.x, z: join.z, y0: fy0, bestY: fy0, miss: 0, t: Date.now(), until: Date.now() + 90000 };
+      mem._committedRise = { x: join.x, z: join.z, until: Date.now() + 120000, fullRoof: true };
+      mem._scanClimbTrial = {
+        x: join.x,
+        z: join.z,
+        y0: fy0,
+        bestY: fy0,
+        miss: 0,
+        t: Date.now(),
+        until: Date.now() + 90000,
+        fullRoof: true,
+        inside: false,
+        enterMiss: 0,
+        progressAt: Date.now(),
+        origin: { x: join.x, z: join.z },
+      };
       mem._climbGrace = 30;
       log?.(`[nether] fullRoof-commit @${join.x},${join.z} y=${fy0} end=${join.maxRunEnd}`);
       const cr = await committedVerticalRise(bot, mcData, mem, log, deadline).catch(() => null);
@@ -8060,6 +8085,187 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
   return travelDone(log, `fortress descent hold y=${y}`);
 }
 
+// A fullRoof climb stays inside a few blocks of the committed wall.
+// Radius is measured from the original commit, so a 1-block rebind cannot
+// walk the leash across the delta.
+const FULLROOF_LEASH_R = 3;
+const FULLROOF_PROGRESS_MS = 35000;
+
+function fullRoofAnchor(mem) {
+  const rise = mem?._committedRise;
+  if (rise?.fullRoof && Number.isFinite(rise.x) && Number.isFinite(rise.z)) return rise;
+  const trial = mem?._scanClimbTrial;
+  if (trial?.fullRoof && Number.isFinite(trial.x) && Number.isFinite(trial.z)) return trial;
+  return null;
+}
+
+function roofLeashOrigin(mem) {
+  const origin = mem?._scanClimbTrial?.origin;
+  if (origin && Number.isFinite(origin.x) && Number.isFinite(origin.z)) return origin;
+  const anchor = fullRoofAnchor(mem);
+  return anchor ? { x: anchor.x, z: anchor.z } : null;
+}
+
+function roofMassCell(bot, x, feetY, z, origin) {
+  if (!origin || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+  if (Math.max(Math.abs(x - origin.x), Math.abs(z - origin.z)) > FULLROOF_LEASH_R) return false;
+  if (climbShellHot(bot, x, feetY, z)) return false;
+  const col = roofJoinColumn(bot, x, feetY, z);
+  return !!(col && col.maxRunEnd >= 104);
+}
+
+function feetInsideRoofMass(bot, mem) {
+  const origin = roofLeashOrigin(mem);
+  const p = bot?.entity?.position;
+  if (!origin || !p) return false;
+  return roofMassCell(bot, Math.floor(p.x), Math.floor(p.y), Math.floor(p.z), origin);
+}
+
+function retireScanClimb(mem, x, z, y) {
+  noteScanClimbFail(mem, x, z);
+  noteTrapZone(mem, x, z);
+  mem._scanClimbTrial = null;
+  mem._committedRise = null;
+  mem._scanLoopTrail = [];
+  return `fortress scan-climb retire ${x},${z} y=${y}`;
+}
+
+// One cardinal step toward the committed wall. A safe floor between the
+// lip and the rock is walkable; the wall face itself is dug. digSolid
+// keeps the lava jacket, and the same cliff vetoes as a relocate step
+// refuse a lip. Returns "inside", "moved", or false.
+async function enterFullRoofColumn(bot, mcData, mem, deadline) {
+  const origin = roofLeashOrigin(mem);
+  const p0 = bot.entity?.position;
+  if (!origin || !p0) return false;
+  const tryStep = async (cx, cz, ty) => {
+    const p = bot.entity?.position;
+    if (!p) return false;
+    const sx = Math.sign(cx - Math.floor(p.x));
+    const sz = Math.sign(cz - Math.floor(p.z));
+    if (portalBanned(mem, cx, cz, p)) return false;
+    if (exposedStepDownVeto(bot, p.y, cx, ty, cz, sx, sz)) return false;
+    if (!standableFloor(blockAt(bot, cx, ty - 1, cz)) || hotKind(blockAt(bot, cx, ty - 1, cz))) return false;
+    if (movementCliffEdge(bot, cx, ty, cz, { dx: sx, dz: sz }) && deepShaftColumn(bot, cx, ty, cz)) return false;
+    if (lavaNearTunnel(bot, cx, ty, cz)) return false;
+    for (const dy of [0, 1]) {
+      const b = blockAt(bot, cx, ty + dy, cz);
+      if (!b || isAir(b) || b.boundingBox !== "block") continue;
+      if (!diggable(b) || hotKind(b)) return false;
+      if (!(await digSolid(bot, mcData, cx, ty + dy, cz, deadline - 800).catch(() => false))) return false;
+    }
+    if (cellHazard(bot, cx, ty, cz) || hotKind(blockAt(bot, cx, ty, cz)) || hotKind(blockAt(bot, cx, ty + 1, cz))) return false;
+    if (!standableFloor(blockAt(bot, cx, ty - 1, cz)) || hotKind(blockAt(bot, cx, ty - 1, cz))) return false;
+    await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 600, Date.now() + 2600)).catch(() => false);
+    const q = bot.entity?.position;
+    return !!(q && Math.floor(q.x) === cx && Math.floor(q.z) === cz);
+  };
+  const x = Math.floor(p0.x);
+  const y = Math.floor(p0.y);
+  const z = Math.floor(p0.z);
+  if (feetInsideRoofMass(bot, mem)) {
+    if (jumpEnclosedSafe(bot, x, y, z)) return "inside";
+    // Open face: one step to an enclosed neighbor that is still the wall.
+    // If none exists, the face cell is the shaft — pole it, do not leave.
+    let best = null;
+    for (const [sx, sz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const cx = x + sx;
+      const cz = z + sz;
+      if (Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z)) > FULLROOF_LEASH_R) continue;
+      if (!roofMassCell(bot, cx, y, cz, origin)) continue;
+      if (!jumpEnclosedSafe(bot, cx, y, cz)) continue;
+      const dist = Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z));
+      if (!best || dist < best.dist) best = { cx, cz, dist };
+    }
+    if (best && (await tryStep(best.cx, best.cz, y))) return feetInsideRoofMass(bot, mem) ? "inside" : "moved";
+    return "inside";
+  }
+  const dx = Math.sign(origin.x - x);
+  const dz = Math.sign(origin.z - z);
+  const order = [];
+  if (Math.abs(origin.x - x) >= Math.abs(origin.z - z)) {
+    if (dx) order.push([dx, 0]);
+    if (dz) order.push([0, dz]);
+  } else {
+    if (dz) order.push([0, dz]);
+    if (dx) order.push([dx, 0]);
+  }
+  const here = Math.max(Math.abs(x - origin.x), Math.abs(z - origin.z));
+  for (const [sx, sz] of order) {
+    const cx = x + sx;
+    const cz = z + sz;
+    const next = Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z));
+    if (next > here || next > FULLROOF_LEASH_R + 1) continue;
+    let ty = y;
+    if (!standableFloor(blockAt(bot, cx, y - 1, cz)) && standableFloor(blockAt(bot, cx, y, cz))) ty = y + 1;
+    if (ty > y + 1) continue;
+    const below = blockAt(bot, cx, ty - 1, cz);
+    const feetB = blockAt(bot, cx, ty, cz);
+    const headB = blockAt(bot, cx, ty + 1, cz);
+    const solidish = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && diggable(b) && !hotKind(b));
+    const clearBody = (!feetB || isAir(feetB)) && (!headB || isAir(headB));
+    const walkFloor = clearBody && standableFloor(below) && !hotKind(below);
+    const mass = roofMassCell(bot, cx, ty, cz, origin);
+    if (!mass && !solidish(feetB) && !solidish(headB) && !walkFloor) continue;
+    if (!(await tryStep(cx, cz, ty))) continue;
+    return feetInsideRoofMass(bot, mem) ? "inside" : "moved";
+  }
+  return false;
+}
+
+// Side tread only when the cell overhead is not itself the roof wall.
+// Every candidate stays inside the original commit's radius and must
+// still read as a cold fullRoof column. The beam axis is not a candidate.
+async function roofLeashStair(bot, mcData, mem, deadline) {
+  const origin = roofLeashOrigin(mem);
+  const p0 = bot.entity?.position;
+  if (!origin || !p0) return 0;
+  let made = 0;
+  for (let n = 0; n < 2 && Date.now() < deadline - 1500; n++) {
+    const p = bot.entity?.position;
+    if (!p) break;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    let best = null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const cx = x + dx;
+      const cz = z + dz;
+      const ty = y + 1;
+      if (Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z)) > FULLROOF_LEASH_R) continue;
+      if (!roofMassCell(bot, cx, ty, cz, origin)) continue;
+      if (portalBanned(mem, cx, cz, p)) continue;
+      if (exposedStepDownVeto(bot, p.y, cx, ty, cz, dx, dz)) continue;
+      if (movementCliffEdge(bot, cx, ty, cz, { dx, dz }) && deepShaftColumn(bot, cx, ty, cz)) continue;
+      if (lavaNearTunnel(bot, cx, ty, cz)) continue;
+      const dist = Math.max(Math.abs(cx - origin.x), Math.abs(cz - origin.z));
+      if (!best || dist < best.dist) best = { cx, cz, ty, dx, dz, dist };
+    }
+    if (!best) break;
+    let blocked = false;
+    for (const dy of [0, 1]) {
+      const b = blockAt(bot, best.cx, best.ty + dy, best.cz);
+      if (!b || isAir(b) || b.boundingBox !== "block") continue;
+      if (!diggable(b) || hotKind(b)) {
+        blocked = true;
+        break;
+      }
+      if (!(await digSolid(bot, mcData, best.cx, best.ty + dy, best.cz, deadline - 800).catch(() => false))) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) break;
+    if (cellHazard(bot, best.cx, best.ty, best.cz) || hotKind(blockAt(bot, best.cx, best.ty, best.cz))) break;
+    if (!standableFloor(blockAt(bot, best.cx, best.ty - 1, best.cz)) || hotKind(blockAt(bot, best.cx, best.ty - 1, best.cz))) break;
+    await safeGoto(bot, mcData, best.cx + 0.5, best.ty, best.cz + 0.5, 0.8, Math.min(deadline - 600, Date.now() + 2600)).catch(() => false);
+    const q = bot.entity?.position;
+    if (!q || Math.floor(q.x) !== best.cx || Math.floor(q.z) !== best.cz || Math.floor(q.y) < y + 1) break;
+    made += 1;
+  }
+  return made;
+}
+
 // iter46: the committed vertical rise — pole the open void, dig the rock
 // cap, one column, no horizontal second-guessing. poleUp already carries
 // every physical guard (lips, rails, enclosure scan, center-lock, shaft
@@ -8067,7 +8273,9 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
 // gates that were tuned for a different terrain: the 48-block lip admit
 // and the slip ban. Auto-stock mines the pillar shoulders when the bag
 // runs dry. The mode is time-boxed; expiry hands the column back to the
-// oscillation invariant.
+// oscillation invariant. A fullRoof trial is the exception: it is cut
+// only after the feet are inside the wall and bestY has not risen for
+// 35s, and the commitment refreshes on each real +y.
 async function committedVerticalRise(bot, mcData, state, log, deadline) {
   const mem = memOf(state);
   const p = bot.entity?.position;
@@ -8083,6 +8291,7 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     if (got > 0) return travelDone(log, `fortress committed-stock +${got} y=${y}`);
     if (firmStock(bot) < 4) {
       mem._committedRise = null; // no stock and nothing to mine — honest fail
+      if (mem._scanClimbTrial?.fullRoof) mem._scanClimbTrial = null;
       return null;
     }
   }
@@ -8122,12 +8331,73 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     }
     mem._jacketHot = 0;
   }
-  let rose = await poleUp(bot, mcData, state, deadline, 112, 6, { openOk: true, center: 0.22, committed: true }).catch(() => 0);
+  const anchor = fullRoofAnchor(mem);
+  const inMass = !!(anchor && feetInsideRoofMass(bot, mem));
+  const enclosedHere = inMass && jumpEnclosedSafe(bot, Math.floor(p.x), y, Math.floor(p.z));
+  if (anchor && !enclosedHere) {
+    const entered = await enterFullRoofColumn(bot, mcData, mem, deadline).catch(() => false);
+    const trialIn = mem._scanClimbTrial;
+    const qe = bot.entity?.position;
+    const ye = Math.floor(qe?.y ?? y);
+    const nowIn = feetInsideRoofMass(bot, mem);
+    if (entered === "inside" || nowIn) {
+      if (trialIn && !trialIn.inside) {
+        trialIn.inside = true;
+        trialIn.progressAt = Date.now();
+        trialIn.bestY = ye;
+        trialIn.miss = 0;
+      }
+      if (mem._committedRise) mem._committedRise.until = Date.now() + 120000;
+    } else if (trialIn?.fullRoof) {
+      if (entered === "moved") {
+        if (mem._committedRise) mem._committedRise.until = Date.now() + 120000;
+        return travelDone(log, `fortress fullRoof-enter y=${ye}`);
+      }
+      trialIn.enterMiss = (trialIn.enterMiss || 0) + 1;
+      if (trialIn.enterMiss >= 6) return travelDone(log, retireScanClimb(mem, trialIn.x, trialIn.z, ye));
+      return travelDone(log, `fortress fullRoof-enter hold y=${ye}`);
+    } else {
+      return travelDone(log, `fortress fullRoof-enter hold y=${ye}`);
+    }
+  } else if (anchor && mem._scanClimbTrial && !mem._scanClimbTrial.inside) {
+    mem._scanClimbTrial.inside = true;
+    mem._scanClimbTrial.progressAt = Date.now();
+    mem._scanClimbTrial.bestY = y;
+  }
+  let rose = await poleUp(bot, mcData, state, deadline, 112, 6, {
+    openOk: true,
+    center: 0.22,
+    committed: true,
+    noBurrow: !!anchor,
+  }).catch(() => 0);
   if (!rose && Date.now() < deadline - 3500) {
-    // Scanner-selected columns often start as a natural basalt slope. The
-    // center pole is preferred, but an honest stair fallback is still part
-    // of the same climb trial; relocation must not re-intercept the step.
-    rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
+    if (anchor) {
+      // The wall overhead is the shaft. A beam-axis stair is how run 108
+      // left (-28,-69) for an empty stub 49 blocks west. Step sideways
+      // only when this cell is not itself a passable fullRoof column.
+      const q = bot.entity?.position;
+      if (q && feetInsideRoofMass(bot, mem)) {
+        const qx = Math.floor(q.x);
+        const qy = Math.floor(q.y);
+        const qz = Math.floor(q.z);
+        const above = roofJoinColumn(bot, qx, qy, qz);
+        const head = blockAt(bot, qx, qy + 1, qz);
+        const head2 = blockAt(bot, qx, qy + 2, qz);
+        const passable =
+          above &&
+          above.maxRunEnd >= 104 &&
+          (!head || isAir(head) || diggable(head)) &&
+          !hotKind(head) &&
+          (!head2 || isAir(head2) || diggable(head2)) &&
+          !hotKind(head2);
+        if (!passable) rose = await roofLeashStair(bot, mcData, mem, deadline).catch(() => 0);
+      }
+    } else {
+      // Scanner-selected columns often start as a natural basalt slope. The
+      // center pole is preferred, but an honest stair fallback is still part
+      // of the same climb trial; relocation must not re-intercept the step.
+      rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
+    }
   }
   const q = bot.entity?.position;
   {
@@ -8139,28 +8409,45 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   }
   if (rose > 0) {
     const ny = Math.floor(q?.y ?? y);
-    if (mem._scanClimbTrial) {
-      mem._scanClimbTrial.bestY = Math.max(mem._scanClimbTrial.bestY ?? y, ny);
-      mem._scanClimbTrial.miss = 0;
+    const trialUp = mem._scanClimbTrial;
+    if (trialUp) {
+      if (trialUp.fullRoof) {
+        if (ny > (trialUp.bestY ?? trialUp.y0 ?? y)) {
+          trialUp.bestY = ny;
+          trialUp.progressAt = Date.now();
+          trialUp.miss = 0;
+          trialUp.inside = true;
+          if (mem._committedRise) mem._committedRise.until = Date.now() + 120000;
+        }
+      } else {
+        trialUp.bestY = Math.max(trialUp.bestY ?? y, ny);
+        trialUp.miss = 0;
+      }
     }
     return travelDone(log, `fortress committed-rise +${rose} y=${ny}`);
   }
   const trial = mem._scanClimbTrial;
   if (trial) {
+    const yNow = Math.floor(q?.y ?? y);
+    if (trial.fullRoof) {
+      if (!trial.inside && !feetInsideRoofMass(bot, mem)) {
+        return travelDone(log, `fortress fullRoof-enter hold y=${yNow}`);
+      }
+      trial.inside = true;
+      const stale = Date.now() - (trial.progressAt || trial.t || 0) > FULLROOF_PROGRESS_MS && yNow <= (trial.bestY ?? trial.y0 ?? yNow);
+      if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow));
+      return travelDone(log, `fortress committed-rise hold y=${yNow}`);
+    }
     trial.miss = (trial.miss || 0) + 1;
     const noProgress = Date.now() - (trial.t || 0) > 35000 && y < (trial.bestY ?? trial.y0 ?? y) + 2;
     if ((trial.miss || 0) >= 6 || noProgress || Date.now() > (trial.until || 0)) {
-      noteScanClimbFail(mem, trial.x, trial.z);
-      noteTrapZone(mem, trial.x, trial.z);
-      mem._scanClimbTrial = null;
-      mem._committedRise = null;
-      mem._scanLoopTrail = [];
-      return travelDone(log, `fortress scan-climb retire ${trial.x},${trial.z} y=${y}`);
+      return travelDone(log, retireScanClimb(mem, trial.x, trial.z, y));
     }
     // A refusal is evidence within the trial, not permission for relocation
     // to steal the very next tick and manufacture another target-arrive.
     return travelDone(log, `fortress committed-rise hold y=${y}`);
   }
+  if (anchor) return travelDone(log, `fortress committed-rise hold y=${Math.floor(q?.y ?? y)}`);
   return null; // no scanner trial owns this column — normal legs take over
 }
 
@@ -8523,8 +8810,19 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // else — the whole point is that nothing preempts it while it climbs.
   if (mem._committedRise) {
     if (Date.now() > mem._committedRise.until) {
-      mem._committedRise = null;
-    } else {
+      const tr = mem._scanClimbTrial;
+      const yRise = Math.floor(bot.entity?.position?.y ?? 0);
+      const entering = !!(tr?.fullRoof && !tr.inside && (tr.enterMiss || 0) < 6);
+      const climbing = !!(tr?.fullRoof && tr.inside && Date.now() - (tr.progressAt || tr.t || 0) <= FULLROOF_PROGRESS_MS && yRise < 112);
+      if (entering || climbing) {
+        mem._committedRise.until = Date.now() + 120000;
+      } else if (tr?.fullRoof) {
+        return travelDone(log, retireScanClimb(mem, tr.x, tr.z, yRise));
+      } else {
+        mem._committedRise = null;
+      }
+    }
+    if (mem._committedRise) {
       const cr = await committedVerticalRise(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
       if (cr) return cr;
     }
