@@ -12891,6 +12891,176 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter97 run 116: a fullRoof pole at (-11,93,-91) sat frozen 35s because the
+  // cell above was non-diggable (fortress/bedrock cap) -> committed-rise hold
+  // -> reason=no-progress -> then a 30-block descent. A capped cell must
+  // release at once (no 35s hold) and arm _roofMode on the roof approach (72+);
+  // a valid diggable end=115 column must keep climbing.
+  {
+    const wCap = {};
+    const PX = 7, PZ = -12, PY = 80;
+    wCap[NKey(PX, PY - 1, PZ)] = "netherrack";
+    wCap[NKey(PX, PY + 1, PZ)] = "nether_bricks";
+    wCap[NKey(PX, PY + 2, PZ)] = "nether_bricks";
+    for (let y = PY + 3; y <= 116; y++) wCap[NKey(PX, y, PZ)] = "netherrack";
+    const bCap = mkRoof(wCap, {
+      pos: new Vec3(PX + 0.5, PY, PZ + 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bCap.entity.onGround = true;
+    const stCap = {
+      _committedRise: { x: PX, z: PZ, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: PX, z: PZ, y0: PY - 3, bestY: PY, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: PX, z: PZ },
+      },
+    };
+    const logsCap = [];
+    await netherHorizonStep(bCap, null, stCap, (m) => logsCap.push(m)).catch((e) => logsCap.push(`err ${e?.message || e}`));
+    const textCap = logsCap.join(" ");
+    const capHolds = (textCap.match(/committed-rise hold/g) || []).length;
+
+    const wVal = {};
+    const VX = 4, VZ = -9, VY = 60;
+    wVal[NKey(VX, VY - 1, VZ)] = "netherrack";
+    for (let y = VY + 1; y <= VY + 3; y++) wVal[NKey(VX, y, VZ)] = "netherrack";
+    for (let y = VY + 10; y <= VY + 55; y++) wVal[NKey(VX, y, VZ)] = "netherrack";
+    const bVal = mkRoof(wVal, {
+      pos: new Vec3(VX + 0.5, VY, VZ + 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    {
+      const rawSet = bVal.setControlState.bind(bVal);
+      bVal.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && bVal._look) {
+          const p = bVal.entity.position;
+          bVal.entity.position = new Vec3(bVal._look.x, p.y, bVal._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = bVal.entity.position;
+          bVal.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      bVal.pathfinder.setGoal = (g) => {
+        bVal.pathfinder.goal = g;
+        setImmediate(() => bVal.emit("goal_reached", g));
+      };
+    }
+    bVal.entity.onGround = true;
+    const stVal = {
+      _committedRise: { x: VX, z: VZ, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: VX, z: VZ, y0: VY - 3, bestY: VY, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: VX, z: VZ + 1 },
+      },
+    };
+    const logsVal = [];
+    let maxVal = VY;
+    for (let i = 0; i < 2; i++) {
+      await netherHorizonStep(bVal, null, stVal, (m) => logsVal.push(m)).catch((e) => logsVal.push(`err ${e?.message || e}`));
+      maxVal = Math.max(maxVal, bVal.entity.position.y);
+    }
+    const textVal = logsVal.join(" ");
+    check(
+      "iter97: a capped fullRoof cell releases at once to _roofMode (no 35s hold) while a valid column keeps climbing",
+      /reason=no-progress/.test(textCap) &&
+        capHolds <= 1 &&
+        stCap._roofMode === true &&
+        bCap.entity.position.y >= PY - 0.5 &&
+        maxVal > VY + 1 &&
+        !/scan-climb retire/.test(textVal) &&
+        !/err /.test(textCap) &&
+        !/err /.test(textVal),
+      `capHolds=${capHolds} roof=${!!stCap._roofMode} yCap=${bCap.entity.position.y.toFixed(1)} maxVal=${maxVal.toFixed(1)} cap=${textCap.slice(0, 130)} val=${textVal.slice(0, 110)}`
+    );
+  }
+
+  // iter97 run 116: right after retire -8,-90 y=80 the oscillation break armed
+  // relocateColumn and island-cycled down to y=50, though live end=115 walls
+  // stood beside it. On the roof approach (y>=72) a relocate must hand to the
+  // roof highway, not descend. Bedrock lid and lava still retire honestly.
+  {
+    const wD = {};
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) wD[NKey(x, 79, z)] = "netherrack";
+    const bD = mkRoof(wD, {
+      pos: new Vec3(0.5, 80, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bD.entity.onGround = true;
+    const stD = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _highCrustAt: Date.now(),
+      _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 300000, dir: null, fails: 0, rot: 0, escapeFrom: [], target: { x: 0, z: 0 }, _fullRoof: true },
+    };
+    const logsD = [];
+    await netherHorizonStep(bD, null, stD, (m) => logsD.push(m)).catch((e) => logsD.push(`err ${e?.message || e}`));
+    const textD = logsD.join(" ");
+    const yD = bD.entity.position.y;
+
+    const wBed = {};
+    for (let x = -1; x <= 1; x++) {
+      for (let z = -1; z <= 1; z++) {
+        for (let y = 40; y <= 118; y++) wBed[NKey(x, y, z)] = "netherrack";
+        wBed[NKey(x, 45, z)] = "bedrock";
+        wBed[NKey(x, 46, z)] = "bedrock";
+      }
+    }
+    wBed[NKey(0, 44, 0)] = "air";
+    const bBed = mkRoof(wBed, {
+      pos: new Vec3(0.5, 44, 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bBed.entity.onGround = true;
+    const stBed = {
+      _committedRise: { x: 0, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 0, z: 0, y0: 41, bestY: 44, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: 0, z: 0 },
+      },
+    };
+    const logsBed = [];
+    for (let i = 0; i < 2; i++) {
+      await netherHorizonStep(bBed, null, stBed, (m) => logsBed.push(m)).catch((e) => logsBed.push(`err ${e?.message || e}`));
+    }
+    const textBed = logsBed.join(" ");
+
+    const bLv = mkRoof(
+      { [NKey(5, 49, 0)]: "netherrack", [NKey(6, 50, 0)]: "lava" },
+      { pos: new Vec3(5.5, 50, 0.5), items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }], fallback: () => "air" }
+    );
+    bLv.entity.onGround = true;
+    const stLv = {
+      _committedRise: { x: 5, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 5, z: 0, y0: 50, bestY: 50, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: 5, z: 0 },
+      },
+    };
+    const logsLv = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bLv, null, stLv, (m) => logsLv.push(m)).catch((e) => logsLv.push(`err ${e?.message || e}`));
+    }
+    const textLv = logsLv.join(" ");
+    check(
+      "iter97: a y=80 fullRoof relocate does not descend (roof hand-off); bedrock lid and lava still retire",
+      stD._roofMode === true &&
+        !/relocate-descend/.test(textD) &&
+        yD >= 79 &&
+        /reason=no-progress/.test(textBed) &&
+        /jacket-retire/.test(textLv) &&
+        !/committed-rise \+/.test(textLv) &&
+        !/err /.test(textD) &&
+        !/err /.test(textBed) &&
+        !/err /.test(textLv),
+      `roofD=${!!stD._roofMode} yD=${yD.toFixed(1)} bed=${textBed.slice(0, 90)} lv=${textLv.slice(0, 70)} d=${textD.slice(0, 90)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

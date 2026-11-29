@@ -6980,6 +6980,15 @@ function roofSearchOnly(mem, y) {
   // still the same climb, not permission for island-cycle relocation to
   // dig the column back to y=50.
   if (mem?._descentLock) return false;
+  // iter97 run 116: a stuck/retired fullRoof climb on the roof approach
+  // (y>=72) hands to the roof highway instead of island-cycling a 30-block
+  // descent back to y=50. Gated on a roof/fullRoof context so ordinary
+  // low-band play is untouched; a live descentLock still wins above.
+  const roofCtx = !!(mem && (mem._roofMode || mem._scanClimbTrial?.fullRoof || mem._committedRise?.fullRoof || mem._highCrustAt));
+  if (roofCtx && Number.isFinite(y) && y >= 72) {
+    if (mem) mem._highCrustAt = Date.now();
+    return true;
+  }
   if (y >= 92) {
     if (mem) mem._highCrustAt = Date.now();
     return true;
@@ -8541,6 +8550,25 @@ function roofClimbContinuation(bot, x, y, z) {
   return false;
 }
 
+// iter97 run 116: the pole cannot advance this cell at all — the first solid
+// in the dig band (y+1..y+3) is non-diggable (fortress brick / bedrock), hot,
+// or has lava cardinally adjacent so digSolid refuses. This is the exact
+// freeze that held committedVerticalRise at (-11,93,-91) for 35s. Only an
+// advance-blocking cell returns true, so a valid netherrack column is never
+// cut short.
+function poleDigBlocked(bot, x, y, z) {
+  for (let dy = 1; dy <= 3; dy++) {
+    const b = blockAt(bot, x, y + dy, z);
+    if (!b) return true; // missing chunk overhead — nothing to dig through
+    if (isAir(b)) continue;
+    if (hotKind(b) || !diggable(b)) return true;
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (hotKind(blockAt(bot, x + ox, y + dy, z + oz)) === "lava") return true;
+    }
+  }
+  return false;
+}
+
 function feetOnRoofShaft(bot, mem) {
   const origin = roofLeashOrigin(mem);
   const p = bot?.entity?.position;
@@ -8729,10 +8757,11 @@ function retireScanClimb(mem, x, z, y, reason = "unknown") {
   noteTrapZone(mem, x, z);
   // iter95 run 114: releasing a blind fullRoof column on the protected upper
   // crust must not hand the next step to horizon/relocate that cashes the
-  // altitude back down (96->82). Arm the roof highway so roofHighwayStep /
-  // roofCrustPillar finish the last 12-24 blocks to the y=116..118 ceiling.
+  // altitude back down (96->82). iter97 run 116: a retire at y=80 next to live
+  // end=115 walls island-cycled down to y=50 — the "do not cash altitude" lane
+  // starts at 72 now (was 88) so the roof highway finishes the climb instead.
   // A pinned fortress site or a live descent lock keeps the existing hand-off.
-  if (Number.isFinite(y) && y >= 88 && !mem?._descentLock && !(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) {
+  if (Number.isFinite(y) && y >= 72 && !mem?._descentLock && !(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) {
     mem._roofMode = true;
     mem._relocate = null;
     mem._roofMiss = 0;
@@ -9120,6 +9149,19 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   }
   if (climbMagmaInterrupt(bot)) {
     return await isolateMagmaBurst(bot, mcData, mem, log, deadline);
+  }
+  // iter97 run 116: a fullRoof pole that still made no height and cannot
+  // advance this cell (non-diggable fortress/bedrock cap or lava-adjacent dig
+  // band) is a genuinely capped column, not a 35s knife. Release at once with
+  // no-progress; retireScanClimb arms _roofMode on the roof approach (y>=72)
+  // so the climb continues on the roof highway instead of stalling 35s and
+  // then cashing the height back down. Safety is unchanged — we never dig the
+  // blocked/lava cell, and a valid diggable column is untouched.
+  if (!rose && anchor && trialA?.fullRoof) {
+    const pcap = bot.entity?.position;
+    if (pcap && poleDigBlocked(bot, Math.floor(pcap.x), Math.floor(pcap.y), Math.floor(pcap.z))) {
+      return travelDone(log, retireScanClimb(mem, trialA.x, trialA.z, Math.floor(pcap.y), "no-progress"));
+    }
   }
   const q = bot.entity?.position;
   {
