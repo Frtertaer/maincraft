@@ -12799,6 +12799,98 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter96 run 115: iter95's re-anchor reset progressAt/enterMiss every tick,
+  // so a stuck pole held "fullRoof-enter hold" 1468x (STALL_DETECTED @-4,48,-64).
+  // A climbed trial whose pole returns 0 must NOT refresh progress and must
+  // retire reason=no-progress within the 35s knife, not loop.
+  {
+    const wLoop = {};
+    const LX = 3, LZ = -7, LY = 48;
+    wLoop[NKey(LX, LY - 1, LZ)] = "netherrack";
+    wLoop[NKey(LX, LY + 1, LZ)] = "bedrock"; // head blocks the pole's dy=1 dig
+    for (let y = LY + 11; y <= LY + 23; y++) wLoop[NKey(LX, y, LZ)] = "netherrack"; // thin far cap
+    const bLoop = mkRoof(wLoop, {
+      pos: new Vec3(LX + 0.5, LY, LZ + 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bLoop.entity.onGround = true;
+    const stLoop = {
+      _committedRise: { x: LX, z: LZ, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: LX, z: LZ, y0: LY - 3, bestY: LY, miss: 0, t: Date.now() - 80000, until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now() - 40000,
+        origin: { x: LX, z: LZ },
+      },
+    };
+    const logsLoop = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bLoop, null, stLoop, (m) => logsLoop.push(m)).catch((e) => logsLoop.push(`err ${e?.message || e}`));
+    }
+    const textLoop = logsLoop.join(" ");
+    check(
+      "iter96: a stuck climbed fullRoof pole retires no-progress instead of looping fullRoof-enter hold",
+      /reason=(no-progress|miss)/.test(textLoop) &&
+        (textLoop.match(/fullRoof-enter hold/g) || []).length <= 1 &&
+        !stLoop._scanClimbTrial &&
+        !/err /.test(textLoop),
+      `holds=${(textLoop.match(/fullRoof-enter hold/g) || []).length} ${textLoop.slice(0, 200)}`
+    );
+  }
+
+  // iter96 run 115: a valid end=115 column whose own deep dug shaft makes
+  // roofJoinColumn return null (bestRun<8) is still climbable after a +y
+  // shift — the pole must accept the cold/solid-overhead continuation and
+  // gain height (Fix B), not bail on the strict 8-sample scan.
+  {
+    const wCol = {};
+    const CX = -6, CZ = -9, CY = 60;
+    wCol[NKey(CX, CY - 1, CZ)] = "netherrack";
+    for (let y = CY + 1; y <= CY + 3; y++) wCol[NKey(CX, y, CZ)] = "netherrack";
+    for (let y = CY + 10; y <= CY + 35; y++) wCol[NKey(CX, y, CZ)] = "netherrack"; // cap within the 16-scan, maxRunEnd<104
+    const bCol = mkRoof(wCol, {
+      pos: new Vec3(CX + 0.5, CY, CZ + 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    {
+      const rawSet = bCol.setControlState.bind(bCol);
+      bCol.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && bCol._look) {
+          const p = bCol.entity.position;
+          bCol.entity.position = new Vec3(bCol._look.x, p.y, bCol._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = bCol.entity.position;
+          bCol.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      bCol.pathfinder.setGoal = (g) => {
+        bCol.pathfinder.goal = g;
+        setImmediate(() => bCol.emit("goal_reached", g));
+      };
+    }
+    bCol.entity.onGround = true;
+    const stCol = {
+      _committedRise: { x: CX, z: CZ, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: CX, z: CZ, y0: CY - 3, bestY: CY, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(),
+        origin: { x: CX, z: CZ + 1 },
+      },
+    };
+    const logsCol = [];
+    let maxY = CY;
+    await netherHorizonStep(bCol, null, stCol, (m) => logsCol.push(m)).catch((e) => logsCol.push(`err ${e?.message || e}`));
+    maxY = Math.max(maxY, bCol.entity.position.y);
+    const textCol = logsCol.join(" ");
+    check(
+      "iter96: a valid end=115 column after a +y shift keeps climbing (continuation accepted)",
+      maxY > CY + 1 && /committed-rise \+/.test(textCol) && !/scan-climb retire/.test(textCol) && !/err /.test(textCol),
+      `maxY=${maxY.toFixed(1)} ${textCol.slice(0, 200)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

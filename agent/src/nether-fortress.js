@@ -4917,8 +4917,13 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
             // Digging the ceiling stays in that column. Burrow and rail are
             // what walked run 108 off (-28,-69). A lip that is not itself
             // the wall still stops — the caller enters before this pole.
+            // iter96 run 115: a valid end=115 column whose own deep 1x1 dug
+            // shaft drops roofJoinColumn's 8-sample run (bestRun<8 -> null)
+            // is still the shaft — accept it via the same cold, solid-
+            // overhead continuation test the enter loop uses. Lava/cliff/
+            // cube/ghast all still fail roofClimbContinuation.
             const col = roofJoinColumn(bot, x, y, z);
-            if (!(col && col.maxRunEnd >= 104)) break;
+            if (!(col && col.maxRunEnd >= 104) && !roofClimbContinuation(bot, x, y, z)) break;
           } else {
             if (await cliffWallBurrow(bot, mcData, deadline).catch(() => false)) continue;
             const railed = firmStock(bot) >= 16 && (await railOpenSides(bot, x, y, z, deadline).catch(() => false));
@@ -9002,6 +9007,10 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   // mass scan. Re-anchor the leash to the climbed cell while it still carries
   // cold solid overhead and keep poling; otherwise release on a non-enter-miss
   // reason (roof mode up high — see retireScanClimb) instead of counting misses.
+  // iter96 run 115: re-anchor moves the leash ONLY — it must never refresh
+  // progressAt/enterMiss. Faking progress there disabled the 35s knife and the
+  // miss budget, so a stuck pole held "fullRoof-enter" 1468x (STALL_DETECTED).
+  // Real +y is the only thing that refreshes progressAt (the rose>0 branch).
   const climbedA = !!(anchor && trialA?.fullRoof && (trialA.inside || (Number.isFinite(trialA.y0) && y >= trialA.y0 + 2)));
   let onShaft = !!(anchor && feetOnRoofShaft(bot, mem));
   if (anchor && !onShaft && climbedA) {
@@ -9010,8 +9019,6 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       trialA.x = ax;
       trialA.z = az;
       trialA.inside = true;
-      trialA.enterMiss = 0;
-      trialA.progressAt = Date.now();
       if (mem._committedRise) {
         mem._committedRise.x = ax;
         mem._committedRise.z = az;
@@ -9145,9 +9152,13 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   if (trial) {
     const yNow = Math.floor(q?.y ?? y);
     if (trial.fullRoof) {
-      // Still on the lip: this is a failed entry, not the start of the
-      // 35s inside-climb knife. The knife stays for a shaft that is not +y.
-      if (!feetOnRoofShaft(bot, mem)) {
+      // iter95: a lip that is NOT yet inside is a failed entry — the honest
+      // enter-miss (kept for iter89/iter90/iter94/iter95). iter96 run 115:
+      // once the climb is INSIDE, a missing shaft read after a pole is
+      // no-progress, not an enter miss. Never reset progressAt here; only a
+      // real +y (rose>0 branch above) refreshes it, so the 35s knife retires a
+      // genuinely stuck column instead of looping "fullRoof-enter hold".
+      if (!trial.inside && !feetOnRoofShaft(bot, mem)) {
         const missed = noteFullRoofEnterFail(bot, mem, log, yNow);
         return missed || null;
       }
@@ -9158,7 +9169,7 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
         trial.miss = 0;
       }
       const stale = Date.now() - (trial.progressAt || trial.t || 0) > FULLROOF_PROGRESS_MS && yNow <= (trial.bestY ?? trial.y0 ?? yNow);
-      if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow, "stale"));
+      if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow, "no-progress"));
       return travelDone(log, `fortress committed-rise hold y=${yNow}`);
     }
     trial.miss = (trial.miss || 0) + 1;
