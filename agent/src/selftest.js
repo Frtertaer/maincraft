@@ -12630,6 +12630,175 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter95 run 114: a fullRoof climb that already gained +y shifted one cell
+  // (origin 0,0 -> feet 1,1) at y=100; its own dug shaft then failed the
+  // 8-sample mass scan and the enter loop retired it (reason=enter-miss).
+  // The climbed trial must re-anchor and keep climbing; a genuinely dead
+  // upper-crust column must release into _roofMode instead of dropping down.
+  {
+    const mkCr = (lid) => {
+      const w = {};
+      for (let x = -2; x <= 3; x++) {
+        for (let z = -2; z <= 3; z++) {
+          for (let y = 90; y <= 118; y++) w[NKey(x, y, z)] = "netherrack";
+        }
+      }
+      for (let y = 100; y <= 114; y++) w[NKey(1, y, 1)] = "air";
+      if (lid) for (let y = 115; y <= 118; y++) w[NKey(1, y, 1)] = "bedrock";
+      return w;
+    };
+    const patchJump95 = (b) => {
+      const rawSet = b.setControlState.bind(b);
+      b.setControlState = (k, v) => {
+        rawSet(k, v);
+        if (k === "forward" && v === true && b._look) {
+          const p = b.entity.position;
+          b.entity.position = new Vec3(b._look.x, p.y, b._look.z);
+        } else if (k === "jump" && v === true) {
+          const p = b.entity.position;
+          b.entity.position = new Vec3(p.x, p.y + 1.25, p.z);
+        }
+      };
+      b.pathfinder.setGoal = (g) => {
+        b.pathfinder.goal = g;
+        setImmediate(() => b.emit("goal_reached", g));
+      };
+    };
+    const mkState95 = () => ({
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _committedRise: { x: 0, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 0, z: 0, y0: 61, bestY: 100, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(),
+        origin: { x: 0, z: 0 },
+      },
+    });
+    const bA = mkRoof(mkCr(false), {
+      pos: new Vec3(1.5, 100, 1.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    patchJump95(bA);
+    bA.entity.onGround = true;
+    const stA = mkState95();
+    const logsA = [];
+    let minYA = 100;
+    let maxYA = 100;
+    for (let i = 0; i < 2; i++) {
+      await netherHorizonStep(bA, null, stA, (m) => logsA.push(m)).catch((e) => logsA.push(`err ${e?.message || e}`));
+      minYA = Math.min(minYA, bA.entity.position.y);
+      maxYA = Math.max(maxYA, bA.entity.position.y);
+    }
+    const textA = logsA.join(" ");
+    const bB = mkRoof(mkCr(true), {
+      pos: new Vec3(1.5, 100, 1.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bB.entity.onGround = true;
+    const stB = mkState95();
+    const logsB = [];
+    let minYB = 100;
+    for (let i = 0; i < 3; i++) {
+      await netherHorizonStep(bB, null, stB, (m) => logsB.push(m)).catch((e) => logsB.push(`err ${e?.message || e}`));
+      minYB = Math.min(minYB, bB.entity.position.y);
+    }
+    const textB = logsB.join(" ");
+    check(
+      "iter95: a climbed fullRoof shift keeps climbing without a false enter-miss and releases to _roofMode on the crust",
+      !/reason=enter-miss/.test(textA) &&
+        maxYA > 100 &&
+        minYA >= 100 &&
+        !/err /.test(textA) &&
+        stB._roofMode === true &&
+        minYB >= 88 &&
+        !/reason=enter-miss/.test(textB) &&
+        !/err /.test(textB),
+      `A maxY=${maxYA.toFixed(1)} minY=${minYA.toFixed(1)} roof=${!!stA._roofMode} :: ${textA.slice(0, 150)} || B roof=${!!stB._roofMode} minY=${minYB.toFixed(1)} ${textB.slice(0, 150)}`
+    );
+  }
+
+  // iter95 run 114: safety preserved — a genuinely blocked low entry that has
+  // gained no height and is not inside still retires reason=enter-miss, and
+  // lava / a magma cube still interrupt the climb.
+  {
+    const wLow = {};
+    for (let x = -1; x <= 1; x++) for (let z = 0; z <= 2; z++) wLow[NKey(x, 43, z)] = "netherrack";
+    wLow[NKey(0, 43, 0)] = "air"; // hole under the only face toward the origin
+    const bLow = mkRoof(wLow, {
+      pos: new Vec3(0.5, 44, 1.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bLow.entity.onGround = true;
+    const stLow = {
+      _committedRise: { x: 0, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 0, z: 0, y0: 44, bestY: 44, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: false, enterMiss: 0, progressAt: Date.now(),
+        origin: { x: 0, z: 0 },
+      },
+    };
+    const logsLow = [];
+    for (let i = 0; i < 6; i++) {
+      await netherHorizonStep(bLow, null, stLow, (m) => logsLow.push(m)).catch((e) => logsLow.push(`err ${e?.message || e}`));
+    }
+    const textLow = logsLow.join(" ");
+
+    const bLv = mkRoof(
+      { [NKey(5, 49, 0)]: "netherrack", [NKey(6, 50, 0)]: "lava" },
+      { pos: new Vec3(5.5, 50, 0.5), items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }], fallback: () => "air" }
+    );
+    bLv.entity.onGround = true;
+    const stLv = {
+      _committedRise: { x: 5, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 5, z: 0, y0: 50, bestY: 50, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: 5, z: 0 },
+      },
+    };
+    const logsLv = [];
+    for (let i = 0; i < 4; i++) {
+      await netherHorizonStep(bLv, null, stLv, (m) => logsLv.push(m)).catch((e) => logsLv.push(`err ${e?.message || e}`));
+    }
+    const textLv = logsLv.join(" ");
+
+    const bCb = mkRoof(
+      { [NKey(2, 48, 0)]: "netherrack" },
+      {
+        pos: new Vec3(2.5, 49, 0.5),
+        items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 32 }, { name: "shield", count: 1 }],
+        shield45: true,
+        fallback: () => "air",
+      }
+    );
+    bCb.entities = { 7: { id: 7, name: "magma_cube", isValid: true, position: new Vec3(2.8, 49.2, 0.4) } };
+    bCb.entity.onGround = true;
+    const stCb = {
+      _committedRise: { x: 2, z: 0, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: 2, z: 0, y0: 49, bestY: 49, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: 2, z: 0 },
+      },
+    };
+    const logsCb = [];
+    await netherHorizonStep(bCb, null, stCb, (m) => logsCb.push(m)).catch((e) => logsCb.push(`err ${e?.message || e}`));
+    const textCb = logsCb.join(" ");
+    check(
+      "iter95: a blocked low fullRoof entry still retires enter-miss; lava/cube still interrupt",
+      /reason=enter-miss/.test(textLow) &&
+        /jacket-retire/.test(textLv) &&
+        !/committed-rise \+/.test(textLv) &&
+        /magma-isolate|walloff|cube-guard/.test(textCb) &&
+        !/committed-rise \+/.test(textCb) &&
+        !/err /.test(textLow) &&
+        !/err /.test(textLv) &&
+        !/err /.test(textCb),
+      `low=${textLow.slice(0, 120)} lv=${textLv.slice(0, 100)} cb=${textCb.slice(0, 110)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

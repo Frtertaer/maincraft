@@ -8521,6 +8521,21 @@ function gapSkirtClean(bot, x, y, z) {
   return true;
 }
 
+// iter95: cold, ghast/cube-free cell whose body still resumes overhead — the
+// continuation test the enter loop, feetOnRoofShaft and the climbed re-anchor
+// all share. A 1x1 dug shaft drops the cell below roofJoinColumn's 8-sample
+// run, so this is how a genuinely climbing column keeps reading as the shaft.
+function roofClimbContinuation(bot, x, y, z) {
+  if (!gapSkirtClean(bot, x, y, z)) return false;
+  const diggableSolid = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && diggable(b) && !hotKind(b));
+  if (diggableSolid(blockAt(bot, x, y + 1, z)) || diggableSolid(blockAt(bot, x, y + 2, z))) return true;
+  if (!standableFloor(blockAt(bot, x, y - 1, z))) return false;
+  for (let dy = 1; dy <= 16; dy++) {
+    if (diggableSolid(blockAt(bot, x, y + dy, z))) return true;
+  }
+  return false;
+}
+
 function feetOnRoofShaft(bot, mem) {
   const origin = roofLeashOrigin(mem);
   const p = bot?.entity?.position;
@@ -8535,14 +8550,7 @@ function feetOnRoofShaft(bot, mem) {
   // enclosed, so the entry loop retired the column at y=41..53. A ceiling
   // of that mass is the shaft. An open gap counts only when the 3x3 is
   // cold and the body of the column resumes overhead.
-  if (!gapSkirtClean(bot, x, y, z)) return false;
-  const diggableSolid = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && diggable(b) && !hotKind(b));
-  if (diggableSolid(blockAt(bot, x, y + 1, z)) || diggableSolid(blockAt(bot, x, y + 2, z))) return true;
-  if (!standableFloor(blockAt(bot, x, y - 1, z))) return false;
-  for (let dy = 1; dy <= 16; dy++) {
-    if (diggableSolid(blockAt(bot, x, y + dy, z))) return true;
-  }
-  return false;
+  return roofClimbContinuation(bot, x, y, z);
 }
 
 function neighborRoofFace(bot, origin, feetY, tried) {
@@ -8714,6 +8722,20 @@ async function isolateMagmaBurst(bot, mcData, mem, log, deadline) {
 function retireScanClimb(mem, x, z, y, reason = "unknown") {
   noteScanClimbFail(mem, x, z);
   noteTrapZone(mem, x, z);
+  // iter95 run 114: releasing a blind fullRoof column on the protected upper
+  // crust must not hand the next step to horizon/relocate that cashes the
+  // altitude back down (96->82). Arm the roof highway so roofHighwayStep /
+  // roofCrustPillar finish the last 12-24 blocks to the y=116..118 ceiling.
+  // A pinned fortress site or a live descent lock keeps the existing hand-off.
+  if (Number.isFinite(y) && y >= 88 && !mem?._descentLock && !(mem._fortressSite && Number.isFinite(mem._fortressSite.x))) {
+    mem._roofMode = true;
+    mem._relocate = null;
+    mem._roofMiss = 0;
+    mem._roofAnchor = null;
+    mem._voidMiss = 0;
+    mem._hemmed = 0;
+    mem._roofNeedCourse = true;
+  }
   mem._scanClimbTrial = null;
   mem._committedRise = null;
   mem._scanLoopTrail = [];
@@ -8971,7 +8993,35 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   const anchor = fullRoofAnchor(mem);
   // Origin cell or an enclosed mass cell. A lip that only scans as the
   // wall is not the shaft — poling it starts the 35s knife off the column.
-  const onShaft = !!(anchor && feetOnRoofShaft(bot, mem));
+  const trialA = mem._scanClimbTrial;
+  const ax = Math.floor(p.x);
+  const az = Math.floor(p.z);
+  // iter95 run 114: a fullRoof climb that already entered and gained +y (or
+  // was seen closing on the column) must never drop back into the enter phase
+  // just because its own dug shaft makes the shifted cell fail the 8-sample
+  // mass scan. Re-anchor the leash to the climbed cell while it still carries
+  // cold solid overhead and keep poling; otherwise release on a non-enter-miss
+  // reason (roof mode up high — see retireScanClimb) instead of counting misses.
+  const climbedA = !!(anchor && trialA?.fullRoof && (trialA.inside || (Number.isFinite(trialA.y0) && y >= trialA.y0 + 2)));
+  let onShaft = !!(anchor && feetOnRoofShaft(bot, mem));
+  if (anchor && !onShaft && climbedA) {
+    if (roofClimbContinuation(bot, ax, y, az)) {
+      trialA.origin = { x: ax, z: az };
+      trialA.x = ax;
+      trialA.z = az;
+      trialA.inside = true;
+      trialA.enterMiss = 0;
+      trialA.progressAt = Date.now();
+      if (mem._committedRise) {
+        mem._committedRise.x = ax;
+        mem._committedRise.z = az;
+        mem._committedRise.until = Date.now() + 120000;
+      }
+      onShaft = true;
+    } else {
+      return travelDone(log, retireScanClimb(mem, trialA.x, trialA.z, y, "left-mass"));
+    }
+  }
   if (anchor && !onShaft) {
     const origin = roofLeashOrigin(mem);
     const beforeD = origin
