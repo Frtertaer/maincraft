@@ -4926,7 +4926,8 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
           }
         }
       }
-      for (const dy of [1, 2]) {
+      const digHeights = opts?.noBurrow ? [1, 2, 3] : [1, 2];
+      for (const dy of digHeights) {
         const b = blockAt(bot, x, y + dy, z);
         if (!b || hotKind(b)) return rose;
         if (isAir(b)) continue;
@@ -4952,11 +4953,19 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       // tick — so the pole stacks straight and the boots never graze the
       // lip. A park that will not seat ends the climb, not the run.
       // iter26: opts.center tightens it for the lip-guarded escape pole.
-      const ctr = opts?.center ?? 0.22;
+      let sideWalls = 0;
+      for (const [wdx, wdz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const wb = blockAt(bot, x + wdx, y, z + wdz);
+        if (wb && !isAir(wb) && wb.boundingBox === "block") sideWalls++;
+      }
+      // A walled fullRoof shaft can stack from a wider center. An open lip
+      // keeps the tight park — that slide is the fall the 0.22 gate exists for.
+      const ctr = opts?.noBurrow && sideWalls >= 2 ? Math.max(opts?.center ?? 0.22, 0.4) : (opts?.center ?? 0.22);
       const ccx = x + 0.5;
       const ccz = z + 0.5;
       let parked = Math.abs(p.x - ccx) < ctr && Math.abs(p.z - ccz) < ctr;
-      for (let t = 0; !parked && t < 8 && Date.now() < deadline - 1500; t++) {
+      const parkTries = opts?.noBurrow ? 16 : 8;
+      for (let t = 0; !parked && t < parkTries && Date.now() < deadline - 1500; t++) {
         try {
           if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(ccx, (bot.entity?.position?.y ?? y) + 1.4, ccz), true);
         } catch {
@@ -5030,6 +5039,9 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
         } catch {
           /* controls gone */
         }
+        // iter94: the neighbor sneak is how a fullRoof tread failure walked
+        // off (8,-96) into the air gap and burned the column as an entry miss.
+        if (opts?.noBurrow) break;
         const qx = Math.floor(np.x);
         const qy = Math.floor(np.y);
         const qz = Math.floor(np.z);
@@ -8489,6 +8501,26 @@ function feetInsideRoofMass(bot, mem) {
 
 // The shaft is the committed cell or an enclosed mass cell. A lip that
 // merely scans as end>=104 is not the shaft — poling it is the hold.
+function gapSkirtClean(bot, x, y, z) {
+  if (climbMagmaInterrupt(bot) || magmaCubeThreat(bot)) return false;
+  const p = bot?.entity?.position;
+  if (p) {
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e || e === bot.entity || e.isValid === false || !e.position) continue;
+      if (!/ghast/i.test(entName(e))) continue;
+      if (dist3(e.position, p) < 52) return false;
+    }
+  }
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (const dy of [-1, 0, 1]) {
+        if (hotKind(blockAt(bot, x + dx, y + dy, z + dz))) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function feetOnRoofShaft(bot, mem) {
   const origin = roofLeashOrigin(mem);
   const p = bot?.entity?.position;
@@ -8498,7 +8530,19 @@ function feetOnRoofShaft(bot, mem) {
   const z = Math.floor(p.z);
   if (!roofMassCell(bot, x, y, z, origin)) return false;
   if (x === origin.x && z === origin.z) return true;
-  return jumpEnclosedSafe(bot, x, y, z);
+  if (jumpEnclosedSafe(bot, x, y, z)) return true;
+  // iter94 run 113: the dug corridor under a solid end>=104 mass is not
+  // enclosed, so the entry loop retired the column at y=41..53. A ceiling
+  // of that mass is the shaft. An open gap counts only when the 3x3 is
+  // cold and the body of the column resumes overhead.
+  if (!gapSkirtClean(bot, x, y, z)) return false;
+  const diggableSolid = (b) => !!(b && !isAir(b) && b.boundingBox === "block" && diggable(b) && !hotKind(b));
+  if (diggableSolid(blockAt(bot, x, y + 1, z)) || diggableSolid(blockAt(bot, x, y + 2, z))) return true;
+  if (!standableFloor(blockAt(bot, x, y - 1, z))) return false;
+  for (let dy = 1; dy <= 16; dy++) {
+    if (diggableSolid(blockAt(bot, x, y + dy, z))) return true;
+  }
+  return false;
 }
 
 function neighborRoofFace(bot, origin, feetY, tried) {
@@ -8549,7 +8593,7 @@ function noteFullRoofEnterFail(bot, mem, log, yNow) {
       return travelDone(log, `fortress fullRoof-enter face ${alt.x},${alt.z} y=${yNow}`);
     }
   }
-  return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow));
+  return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow, "enter-miss"));
 }
 
 async function isolateMagmaBurst(bot, mcData, mem, log, deadline) {
@@ -8667,13 +8711,13 @@ async function isolateMagmaBurst(bot, mcData, mem, log, deadline) {
   return travelDone(log, `nether magma-isolate ${how} y=${Math.floor(bot.entity?.position?.y ?? by)}`);
 }
 
-function retireScanClimb(mem, x, z, y) {
+function retireScanClimb(mem, x, z, y, reason = "unknown") {
   noteScanClimbFail(mem, x, z);
   noteTrapZone(mem, x, z);
   mem._scanClimbTrial = null;
   mem._committedRise = null;
   mem._scanLoopTrail = [];
-  return `fortress scan-climb retire ${x},${z} y=${y}`;
+  return `fortress scan-climb retire ${x},${z} y=${y} reason=${reason}`;
 }
 
 // One cardinal step toward the committed wall. A safe floor between the
@@ -8706,8 +8750,23 @@ async function enterFullRoofColumn(bot, mcData, mem, deadline) {
     if (cellHazard(bot, cx, ty, cz) || hotKind(blockAt(bot, cx, ty, cz)) || hotKind(blockAt(bot, cx, ty + 1, cz))) return false;
     if (!standableFloor(blockAt(bot, cx, ty - 1, cz)) || hotKind(blockAt(bot, cx, ty - 1, cz))) return false;
     await safeGoto(bot, mcData, cx + 0.5, ty, cz + 0.5, 0.7, Math.min(deadline - 600, Date.now() + 2600)).catch(() => false);
-    const q = bot.entity?.position;
-    return !!(q && Math.floor(q.x) === cx && Math.floor(q.z) === cz);
+    let q = bot.entity?.position;
+    if (q && Math.floor(q.x) === cx && Math.floor(q.z) === cz) return true;
+    // iter94 run 113: the pathfinder does not seat a just-dug 1x1 face, and
+    // four of those misses retired an end=115 wall at the corridor y.
+    try {
+      bot.setControlState("sneak", true);
+    } catch {
+      /* controls gone */
+    }
+    const seated = await sneakStep(bot, cx, ty, cz, deadline).catch(() => false);
+    try {
+      bot.setControlState("sneak", false);
+    } catch {
+      /* controls gone */
+    }
+    q = bot.entity?.position;
+    return !!seated && !!q && Math.floor(q.x) === cx && Math.floor(q.z) === cz;
   };
   const x = Math.floor(p0.x);
   const y = Math.floor(p0.y);
@@ -9049,13 +9108,14 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
         trial.miss = 0;
       }
       const stale = Date.now() - (trial.progressAt || trial.t || 0) > FULLROOF_PROGRESS_MS && yNow <= (trial.bestY ?? trial.y0 ?? yNow);
-      if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow));
+      if (stale) return travelDone(log, retireScanClimb(mem, trial.x, trial.z, yNow, "stale"));
       return travelDone(log, `fortress committed-rise hold y=${yNow}`);
     }
     trial.miss = (trial.miss || 0) + 1;
     const noProgress = Date.now() - (trial.t || 0) > 35000 && y < (trial.bestY ?? trial.y0 ?? y) + 2;
     if ((trial.miss || 0) >= 6 || noProgress || Date.now() > (trial.until || 0)) {
-      return travelDone(log, retireScanClimb(mem, trial.x, trial.z, y));
+      const why = (trial.miss || 0) >= 6 ? "miss" : noProgress ? "no-progress" : "until";
+      return travelDone(log, retireScanClimb(mem, trial.x, trial.z, y, why));
     }
     // A refusal is evidence within the trial, not permission for relocation
     // to steal the very next tick and manufacture another target-arrive.
@@ -9465,7 +9525,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       if (entering || climbing) {
         mem._committedRise.until = Date.now() + 120000;
       } else if (tr?.fullRoof) {
-        return travelDone(log, retireScanClimb(mem, tr.x, tr.z, yRise));
+        return travelDone(log, retireScanClimb(mem, tr.x, tr.z, yRise, "rise-expired"));
       } else {
         mem._committedRise = null;
       }
