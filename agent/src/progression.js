@@ -26218,6 +26218,58 @@ function split5TargetBlacklisted(state, pos) {
   return (rec?.fails || 0) >= SPLIT5_UNREACHABLE_LIMIT;
 }
 
+const SPLIT5_BLAZE_COOLDOWN_MS = 45000;
+const SPLIT5_BLAZE_NO_PROGRESS_LIMIT = 5;
+
+function split5BlazeKey(blaze) {
+  if (blaze?.id != null) return `blaze:${blaze.id}`;
+  const p = blaze?.position;
+  return `blaze-pos:${Math.floor(p?.x ?? 0)},${Math.floor(p?.y ?? 0)},${Math.floor(p?.z ?? 0)}`;
+}
+
+function split5BlazeCooldownRec(state, blaze, create = false) {
+  if (!state || typeof state !== "object") return null;
+  if (!state._blazeCooldowns || typeof state._blazeCooldowns !== "object") {
+    if (!create) return null;
+    state._blazeCooldowns = Object.create(null);
+  }
+  const key = split5BlazeKey(blaze);
+  if (create && !state._blazeCooldowns[key]) state._blazeCooldowns[key] = { n: 0, until: 0, bestD: Infinity };
+  return state._blazeCooldowns[key] || null;
+}
+
+export function split5BlazeCooled(bot, state, blaze) {
+  const rec = split5BlazeCooldownRec(state, blaze, false);
+  if (!rec || (rec.until || 0) <= Date.now()) return false;
+  // Cooldown is a deprioritisation, not a permanent blind spot: if the same
+  // blaze closes into melee/line of sight by itself it immediately becomes
+  // legal work again.
+  const me = bot?.entity?.position;
+  if (me && blaze?.position && dist3(me, blaze.position) <= 6 && split5LineOfSight(bot, me, blaze.position)) return false;
+  return true;
+}
+
+export function split5NoteBlazeApproach(bot, state, blaze, startPos, startD, moved) {
+  if (!blaze?.position || !startPos) return;
+  const rec = split5BlazeCooldownRec(state, blaze, true);
+  if (!rec) return;
+  const me = bot?.entity?.position;
+  const live = blaze.id != null ? bot?.entities?.[blaze.id] || blaze : blaze;
+  const endD = me && live?.position ? dist3(me, live.position) : Infinity;
+  const travel = me ? dist3(startPos, me) : 0;
+  if ((moved && endD < startD - 1) || endD <= 4) {
+    rec.n = 0;
+    rec.bestD = endD;
+    return;
+  }
+  if (!moved && travel < 0.75) rec.n = (rec.n || 0) + 1;
+  else if (endD >= startD - 0.5) rec.n = (rec.n || 0) + 1;
+  if ((rec.n || 0) >= SPLIT5_BLAZE_NO_PROGRESS_LIMIT) {
+    rec.n = 0;
+    rec.until = Date.now() + SPLIT5_BLAZE_COOLDOWN_MS;
+  }
+}
+
 // Progress has hysteresis: tiny sideways noise must not erase failures,
 // but crossing bestDist-1 is real progress and resets fails to zero.
 function split5TargetProgress(state, pos) {
@@ -26748,7 +26800,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
 // The post-contact farm owner. Returning null means there is no farm target
 // at all, so the ordinary fortress exploration legs may run; once a rod,
 // blaze, or validated spawner exists this function owns the step.
-async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
+export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
   if (!state || typeof state !== "object" || !state.fortressContact) return null;
   if (!/nether/i.test(String(bot?.game?.dimension || ""))) return null;
   const me = bot?.entity?.position;
@@ -26777,7 +26829,7 @@ async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
 
   // (b/e) The first non-blacklisted blaze whose drop column is recoverable
   // is melee work. Registry consultation happens before target selection.
-  const target = blazes.find((b) => !split5TargetBlacklisted(state, b.position) && split5KillableBlaze(bot, b)) || null;
+  const target = blazes.find((b) => !split5BlazeCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && split5KillableBlaze(bot, b)) || null;
   if (target) {
     const fight = await split5AttackBlaze(bot, mcData, state, target, deadline);
     // A rod can land on the final swing; pickup runs again before the count.
@@ -26792,7 +26844,10 @@ async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
     if (fight.progress || fight.swings) {
       return split5FarmResult(fight.swings ? `blaze melee rods=${rods}` : `blaze fight rods=${rods}`, rods);
     }
+    const startPos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+    const startD = startPos ? dist3(startPos, target.position) : Infinity;
     const stepped = await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+    split5NoteBlazeApproach(bot, state, target, startPos, startD, stepped === "went" || stepped === "near");
     if (stepped === "went" || stepped === "near") return split5FarmResult("approach blaze", rods);
     if (!spawner?.position) {
       const why = bot?._lastFortressApproach?.reason || "unreachable";

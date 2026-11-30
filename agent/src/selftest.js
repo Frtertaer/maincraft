@@ -8136,6 +8136,66 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter107: a drifting unreachable blaze gets an entity-keyed cooldown,
+    // but the cooldown is only deprioritisation — close LoS makes it legal
+    // again immediately.
+    {
+      const prog107 = await import("./progression.js");
+      const bCool = mkRoof({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      const stCool = {};
+      const blaze = { id: 99, name: "blaze", type: "mob", position: new Vec3(10.5, 52, 0.5), isValid: true };
+      bCool.entities[99] = blaze;
+      const start = { x: 0.5, y: 48, z: 0.5 };
+      for (let i = 0; i < 5; i++) prog107.split5NoteBlazeApproach(bCool, stCool, blaze, start, 10, true);
+      const cooled = prog107.split5BlazeCooled(bCool, stCool, blaze);
+      blaze.position = new Vec3(2.5, 48, 0.5);
+      const closeOverride = !prog107.split5BlazeCooled(bCool, stCool, blaze);
+      check(
+        "iter107: repeated no-progress blaze approaches cool the entity without a permanent ban",
+        cooled === true && closeOverride === true,
+        `cooled=${cooled} closeOverride=${closeOverride} rec=${JSON.stringify(stCool._blazeCooldowns || {})}`
+      );
+    }
+
+    // iter107 sealed-wall regression: from a tall self-cut corridor at the
+    // lower level, one verified strict-material tread creates a stair-step
+    // upward. A hot block inside the same dropSafe skirt still vetoes the
+    // placement absolutely.
+    {
+      const mkStair = (hot = false) => {
+        const w = {};
+        w[NKey(0, 47, 0)] = "netherrack"; // boots
+        for (let sx = -1; sx <= 1; sx++) for (let sz = 0; sz <= 2; sz++) w[NKey(sx, 46, sz)] = "netherrack";
+        w[NKey(1, 48, 1)] = "netherrack"; // square face the tread can click
+        if (hot) w[NKey(0, 47, 1)] = "lava";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 48, 0.5),
+          items: [{ name: "netherrack", count: 8 }],
+          fallback: () => "air",
+        });
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        patchWalk(b);
+        // Simulate the iter107 post-oscillation state: lateral same-level
+        // exits have already been tried and cooled. Only then should the
+        // vertical stair candidate own the step.
+        b._approachVetoes = Object.create(null);
+        for (const [vx, vz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) b._approachVetoes[`${vx},48,${vz}`] = Date.now() + 8000;
+        return b;
+      };
+      const bStair = mkStair(false);
+      const rStair = await fortMod.fortressMicroStep(bStair, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 0, y: 52, z: 4 }, Date.now() + 9000);
+      const bStairHot = mkStair(true);
+      const rStairHot = await fortMod.fortressMicroStep(bStairHot, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 0, y: 52, z: 4 }, Date.now() + 9000);
+      check(
+        "iter107: sealed lower corridor builds a verified stair tread upward, lava still vetoes",
+        rStair?.moved === true && rStair?.reason === "stair-step-up" &&
+          Math.floor(bStair.entity.position.y) === 49 && bStair._world.get(NKey(0, 48, 1)) === "netherrack" &&
+          rStairHot?.moved === false && bStairHot._world.get(NKey(0, 48, 1)) !== "netherrack" &&
+          !bStairHot._hist.includes("place"),
+        `r=${JSON.stringify(rStair)} hot=${JSON.stringify(rStairHot)} pos=${bStair.entity.position} hist=${bStair._hist.join(",")} hotHist=${bStairHot._hist.join(",")}`
+      );
+    }
+
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
     {

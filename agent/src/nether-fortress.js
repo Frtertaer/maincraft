@@ -10890,6 +10890,42 @@ function approachNoteMove(bot, target, reason) {
   } else {
     try { bot._approachBridge = null; } catch { /* diagnostics only */ }
   }
+  // iter107: a sideways or backward microstep is a valid bypass only while
+  // the series still closes on the target. After four non-closing moves put
+  // the alternating tail cells into short veto memory; this breaks xA<->xB
+  // ping-pong without permanently banning a legitimate detour.
+  try {
+    const me = bot?.entity?.position;
+    if (me && target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+      const key = `${Math.floor(target.x)},${Math.floor(target.y ?? me.y)},${Math.floor(target.z)}`;
+      if (!bot._approachProgress || bot._approachProgress.key !== key) {
+        bot._approachProgress = { key, bestD: Infinity, n: 0, trail: [] };
+      }
+      const rec = bot._approachProgress;
+      const tx = Math.floor(target.x) + 0.5;
+      const ty = Number.isFinite(target.y) ? Math.floor(target.y) : me.y;
+      const tz = Math.floor(target.z) + 0.5;
+      const d = Math.hypot(me.x - tx, me.y - ty, me.z - tz);
+      const cell = approachCellKey(Math.floor(me.x), Math.floor(me.y), Math.floor(me.z));
+      if (!rec.trail.length || rec.trail[rec.trail.length - 1] !== cell) rec.trail.push(cell);
+      if (rec.trail.length > 8) rec.trail.shift();
+      if (d < (rec.bestD || Infinity) - 0.75) {
+        rec.bestD = d;
+        rec.n = 0;
+      } else {
+        rec.n = (rec.n || 0) + 1;
+      }
+      if (rec.n >= 4) {
+        for (const oldCell of rec.trail.slice(-4)) {
+          const [vx, vy, vz] = oldCell.split(",").map(Number);
+          approachNoteCellVeto(bot, vx, vy, vz, 30000);
+        }
+        rec.n = 0;
+      }
+    }
+  } catch {
+    /* oscillation memory is best-effort */
+  }
   return { moved: true, reason };
 }
 
@@ -11062,7 +11098,16 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
   const by = Math.floor(me.y);
   const bz = Math.floor(me.z);
   const ty = Number.isFinite(target.y) ? Math.floor(target.y) : by;
-  const dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
+  let dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
+  // Once the anti-oscillation tracker has seen repeated horizontal work
+  // without 3D closure, give the vertical candidate precedence. Side exits
+  // remain available immediately below it; this is an escalation, not a ban.
+  try {
+    const pkey = `${Math.floor(target.x)},${Math.floor(target.y ?? by)},${Math.floor(target.z)}`;
+    if (ty > by + 1 && bot?._approachProgress?.key === pkey && (bot._approachProgress.n || 0) >= 2) dyPref = [1, 0, -1];
+  } catch {
+    /* progress memory is best-effort */
+  }
   let sawLava = false;
   let sawVoid = false;
   let sawWall = false;
@@ -11157,6 +11202,46 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
       }
       if (!standableFloor(floor)) {
         sawNoFloor = true;
+        // iter107: inside a self-cut tall corridor a target above the deck
+        // can be unreachable only because the next column lacks a one-high
+        // tread. Build exactly one strict non-falling stair cube, dig the
+        // future 1x2 if needed, re-run every lava/drop check, and step only
+        // after the tread verifies solid. This is not a bridge exception:
+        // natural dropSafe remains mandatory before the move.
+        const stairCardinal = dy === 1 && ty > by && Math.abs(x - bx) + Math.abs(z - bz) === 1;
+        if (stairCardinal && isAir(floor) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && !approachHotNeighbor(bot, x, y + 1, z) && dropSafe(bot, x, y, z)) {
+          const threat = approachBridgeThreat(bot);
+          const mat = threat ? null : approachBridgeItem(bot);
+          if (threat) {
+            sawThreat = true;
+            approachNoteCellVeto(bot, x, y, z, 10000);
+            continue;
+          }
+          if (!mat) {
+            sawNoMat = true;
+            continue;
+          }
+          try {
+            bot.setControlState?.("sneak", true);
+            const digEnd = Math.min(deadline, Date.now() + 7000);
+            if (approachDiggable(feet) && (await digSolid(bot, mcData, x, y, z, digEnd, true)) !== true) continue;
+            const headNow0 = blockAt(bot, x, y + 1, z);
+            if (approachDiggable(headNow0) && (await digSolid(bot, mcData, x, y + 1, z, digEnd, true)) !== true) continue;
+            const placed = await placeIntoCell(bot, mat, x, y - 1, z).catch(() => false);
+            const feetNow = blockAt(bot, x, y, z);
+            const headNow = blockAt(bot, x, y + 1, z);
+            const tread = blockAt(bot, x, y - 1, z);
+            if (placed && standableFloor(tread) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+              const stepEnd = Math.min(deadline, Date.now() + 2600);
+              const went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+              if (went) return approachNoteMove(bot, target, "stair-step-up");
+            }
+            if (!placed) sawPlaceFail = true;
+          } finally {
+            try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+          }
+          continue;
+        }
         // Deep cave_air is bridgeable only as a same-level cardinal sneak
         // step. The placed cube must come from the solid block currently
         // under the boots and verify in the target floor cell before any
