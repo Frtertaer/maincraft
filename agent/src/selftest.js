@@ -13389,6 +13389,86 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter102 run 121: the per-step sector re-pick ping-ponged 53 times in a box
+  // around spawn (x>=8, z∈[-55,53], frontier only 110m in 26 min). The blind
+  // search now rides a stable transit to ONE 432-node at a time, holding a
+  // single cardinal until that axis aligns — a handful of turns per node, not a
+  // flip every step — and is not aborted by the seen spawn corridor.
+  {
+    const st103 = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+    // the spawn corridor (18,10)→(18,-30) already walked — must not abort transit
+    for (let z = 10; z >= -30; z -= 4) roofMod.noteRoofSector(st103, { x: 18, y: 118, z });
+    const w103 = {};
+    for (let x = 8; x <= 120; x++)
+      for (let z = -60; z <= 40; z++)
+        for (let y = 116; y <= 119; y++) w103[NKey(x, y, z)] = "netherrack";
+    const b103 = mkRoof(w103, {
+      pos: new Vec3(18.5, 118, -30.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: (p) => (p.y >= 120 ? "bedrock" : p.y >= 116 && p.y <= 119 ? "netherrack" : "air"),
+    });
+    patchWalk(b103);
+    b103.entity.onGround = true;
+    const heads103 = [];
+    const logs103 = [];
+    for (let i = 0; i < 4; i++) {
+      await Promise.race([
+        roofHighwayStep(b103, null, st103, (m) => logs103.push(m), Date.now() + 4000).catch((e) => logs103.push(`err ${e?.message || e}`)),
+        new Promise((r) => setTimeout(r, 5000)),
+      ]);
+      heads103.push(`${st103._fortressAxis}${st103._fortressSign}`);
+    }
+    const flips103 = heads103.filter((h, i) => i > 0 && h !== heads103[i - 1]).length;
+    check(
+      "iter102: a blind roof transit holds one 432-node (<=2 turns), not a per-step sector ping-pong around spawn",
+      flips103 <= 2 &&
+        st103._roofTransit &&
+        Number.isFinite(st103._roofTransit.cx) &&
+        !/err /.test(logs103.join(" ")),
+      `heads=${heads103.join(",")} flips=${flips103} node=${st103._roofTransit ? st103._roofTransit.cx + "," + st103._roofTransit.cz : "none"} ${logs103.filter((m) => /transit/.test(m)).join("|").slice(0, 120)}`
+    );
+  }
+
+  // iter102: a bastion note on the active transit node's region retires that
+  // node at once and the search moves to the next non-bastion node (contract
+  // iter101 noteBastionCluster preserved through the iter102 transit).
+  {
+    const st104 = { _roofMode: true, _fortressAxis: "x", _fortressSign: 1 };
+    const w104 = {};
+    for (let x = 0; x <= 130; x++)
+      for (let z = -70; z <= 40; z++)
+        for (let y = 116; y <= 119; y++) w104[NKey(x, y, z)] = "netherrack";
+    const b104 = mkRoof(w104, {
+      pos: new Vec3(20.5, 118, -20.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: (p) => (p.y >= 120 ? "bedrock" : p.y >= 116 && p.y <= 119 ? "netherrack" : "air"),
+    });
+    patchWalk(b104);
+    b104.entity.onGround = true;
+    await Promise.race([
+      roofHighwayStep(b104, null, st104, () => {}, Date.now() + 4000).catch(() => null),
+      new Promise((r) => setTimeout(r, 5000)),
+    ]);
+    const firstNode = st104._roofTransit ? `${st104._roofTransit.rx},${st104._roofTransit.rz}` : null;
+    // note the first node's region a bastion; the next step must retire it
+    let retiredToNext = false;
+    if (firstNode) {
+      const [rx, rz] = firstNode.split(",").map(Number);
+      roofMod.noteBastionCluster(st104, rx * 432 + 216, rz * 432 + 216, 1, 12);
+      await Promise.race([
+        roofHighwayStep(b104, null, st104, () => {}, Date.now() + 4000).catch(() => null),
+        new Promise((r) => setTimeout(r, 5000)),
+      ]);
+      const after = st104._roofTransit ? `${st104._roofTransit.rx},${st104._roofTransit.rz}` : null;
+      retiredToNext = after !== firstNode && after !== null;
+    }
+    check(
+      "iter102: a bastion note retires the current transit node and the search moves to the next node",
+      firstNode !== null && retiredToNext,
+      `first=${firstNode} next=${st104._roofTransit ? st104._roofTransit.rx + "," + st104._roofTransit.rz : "none"} bastions=${st104._bastionRegions ? [...st104._bastionRegions].join(";") : "none"}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

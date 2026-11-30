@@ -389,6 +389,49 @@ function axisTowardRegion(pos, rx, rz) {
     : { axis: "z", sign: gz >= 0 ? 1 : -1 };
 }
 
+// iter102: universal blind-sweep node chain. The four inner nether_complexes
+// regions (-1,-1),(0,-1),(-1,0),(0,0) have fixed centres (rx*432+216,
+// rz*432+216); a blind roof search rides a transit to ONE node at a time
+// rather than re-picking a cardinal every ~30m step (run 121: 53 ping-pong
+// sector flips in a box x>=8, z∈[-55,53] around spawn). Nodes visited within
+// NODE_REACH of the bot, or inside a bastion region, are done. Seed-agnostic:
+// pure 432-grid geometry, no coordinates from any particular world.
+const NODE_REACH = 72;
+function roofNodeChain(pos) {
+  const crx = Math.floor(pos.x / ROOF_REGION);
+  const crz = Math.floor(pos.z / ROOF_REGION);
+  const inner = [[-1, -1], [0, -1], [-1, 0], [0, 0]];
+  const ring = inner.map(([rx, rz]) => ({ rx, rz, cx: rx * ROOF_REGION + ROOF_REGION / 2, cz: rz * ROOF_REGION + ROOF_REGION / 2 }));
+  // deterministic nearest-first by Chebyshev region distance, then centre gap
+  return ring
+    .map((n) => ({ ...n, d: Math.max(Math.abs(n.rx - crx), Math.abs(n.rz - crz)), gap: Math.hypot(n.cx - pos.x, n.cz - pos.z) }))
+    .sort((a, b) => a.d - b.d || a.gap - b.gap);
+}
+
+// Nearest not-yet-done node. A node is done when the bot is within NODE_REACH
+// of its centre (scan coverage) or its region is a known bastion.
+function nextRoofNode(mem, pos) {
+  for (const n of roofNodeChain(pos)) {
+    if (mem._bastionRegions && mem._bastionRegions.has(`${n.rx},${n.rz}`)) continue;
+    if (Math.hypot(n.cx - pos.x, n.cz - pos.z) <= NODE_REACH) continue;
+    return n;
+  }
+  return null;
+}
+
+// Cardinal for the current transit to node n. Ride the larger gap first so the
+// leg is a single cardinal until that axis aligns; the other axis then closes.
+// At most 1–2 turns per node, not a per-step cardinal reflip.
+function transitCardinal(pos, n) {
+  const gx = n.cx - pos.x;
+  const gz = n.cz - pos.z;
+  if (Math.abs(gx) >= Math.abs(gz) && Math.abs(gx) > 8) return { axis: "x", sign: gx >= 0 ? 1 : -1 };
+  if (Math.abs(gz) > 8) return { axis: "z", sign: gz >= 0 ? 1 : -1 };
+  return Math.abs(gx) >= Math.abs(gz)
+    ? { axis: "x", sign: gx >= 0 ? 1 : -1 }
+    : { axis: "z", sign: gz >= 0 ? 1 : -1 };
+}
+
 // iter101 Fix B: register a bastion region from a scan cluster. Called by
 // scanFortressBand (no extra blockAt reads). Latching per-region; a ruined
 // portal (few bricks, no chiseled/gilded) never trips the thresholds.
@@ -1155,6 +1198,11 @@ function pickRoofSector(bot, mem, pos) {
 }
 
 function commitRoofCourse(bot, mem, pos, log) {
+  // iter102: prefer a stable transit to the nearest un-done 432 node. This
+  // replaces the per-step sector re-pick that ping-ponged 53 times in run 121.
+  // If a node transit is armed it owns the heading and returns without a
+  // sector flip; a bastion/rescan still invalidates it via _roofNeedCourse.
+  if (roofTransit(bot, mem, pos, log)) return true;
   const pick = pickRoofSector(bot, mem, pos);
   if (!pick) {
     mem._roofNeedCourse = false;
@@ -1167,6 +1215,42 @@ function commitRoofCourse(bot, mem, pos, log) {
   mem._roofNeedCourse = false;
   mem._roofBypass = null;
   log?.(`[nether] roof sector ${pick[0]}${pick[1] > 0 ? "+" : "-"}`);
+  return true;
+}
+
+// iter102: blind-sweep transit to one 432-node at a time. Keeps a single
+// cardinal until that axis aligns, then closes the second axis — 1–2 turns per
+// node instead of a per-step sector flip. Never re-picks just because the
+// start of the straight grazed a seen corridor (staleSeenLeg must not abort an
+// active transit: the target ahead is what matters). Returns true when it owns
+// the heading. Bastion nodes are skipped; reaching NODE_REACH retires the node.
+function roofTransit(bot, mem, pos, log) {
+  let node = mem._roofTransit;
+  if (node) {
+    // retire when reached, or invalidated by a bastion note on its region
+    if (mem._bastionRegions && mem._bastionRegions.has(`${node.rx},${node.rz}`)) node = mem._roofTransit = null;
+    else if (Math.hypot(node.cx - pos.x, node.cz - pos.z) <= NODE_REACH) node = mem._roofTransit = null;
+  }
+  if (!node) {
+    node = nextRoofNode(mem, pos);
+    if (!node) return false;
+    mem._roofTransit = node;
+    log?.(`[nether] roof transit node ${node.cx},${node.cz}`);
+  }
+  const aim = transitCardinal(pos, node);
+  // iter102: defer to the local void-lip / bypass machinery (iter93/iter100)
+  // when the aim cardinal is blocked or already failed on this cell — pinning
+  // a blocked straight is exactly the oscillation iter93 forbids. Returning
+  // false lets pickRoofSector/armRoofBypass take the step; the node stays
+  // armed and the transit resumes once the sidestep clears the obstacle.
+  if (localAhead(bot, pos, aim.axis, aim.sign) || bypassFailed(mem, pos, aim.axis, aim.sign)) {
+    return false;
+  }
+  mem._roofLeg = { axis: aim.axis, sign: aim.sign, x0: pos.x, z0: pos.z };
+  mem._roofLegIdx = 0;
+  pinHeading(mem, aim.axis, aim.sign);
+  mem._roofNeedCourse = false;
+  mem._roofBypass = null;
   return true;
 }
 
@@ -2148,7 +2232,14 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     const regionSpent =
       !site && ((mem._roofRegionM || 0) >= ROOF_REGION_M ||
         !!(mem._bastionRegions && mem._bastionRegions.has(regionOf(pos.x, pos.z))));
-    if (!site && (mem._roofNeedCourse || staleSeenLeg || regionSpent || legLen >= ROOF_LEG_M)) {
+    // iter102: a live transit to the nearest un-done 432 node owns the heading
+    // and is HELD across steps — it is never aborted by staleSeenLeg/regionSpent
+    // just because the straight's start grazed a seen corridor. Only a bastion
+    // note or reaching the node retires it (handled inside roofTransit).
+    const transitHeld = !site && roofTransit(bot, mem, pos, log);
+    if (transitHeld) {
+      leg = mem._roofLeg;
+    } else if (!site && (mem._roofNeedCourse || staleSeenLeg || regionSpent || legLen >= ROOF_LEG_M)) {
       if (commitRoofCourse(bot, mem, pos, log)) leg = mem._roofLeg;
     } else if (legLen >= 320) {
       const DIRS = [["x", 1], ["z", 1], ["x", -1], ["z", -1]];
