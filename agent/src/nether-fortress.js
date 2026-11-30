@@ -10751,6 +10751,149 @@ function bestSword(bot) {
   return items.find((i) => /_sword$/.test(i?.name || "")) || null;
 }
 
+// iter103: a one-cell guarded structure approach. fortressApproach's long
+// verified hop is deliberately conservative; when it refuses, this helper may
+// still make exactly one safe cell of progress. It never tunnels through hot
+// cells, never digs carve-proof blocks, never bridges a column that scans as
+// lava/void, and prefers a plain open walk over digging or spending blocks.
+function approachNoDigName(name) {
+  return /^(bedrock|spawner|trial_spawner|chest|barrel|shulker|obsidian|crying_obsidian|nether_portal|portal|end_portal|end_portal_frame|lava|flowing_lava|water|flowing_water|fire|soul_fire|magma_block|command_block|structure_block|jigsaw)$/.test(String(name || ""));
+}
+
+function approachDiggable(block) {
+  const n = block?.name || "";
+  if (!block || isAir(block) || block.boundingBox !== "block") return false;
+  if (approachNoDigName(n) || block.diggable === false) return false;
+  // The approach is a 1x2 probe through natural crust or fortress brickwork,
+  // not a quarry: keep the material class narrow and never open ore/loot.
+  return /^(netherrack|basalt|smooth_basalt|blackstone|nether_bricks|nether_brick_stairs|nether_brick_fence|nether_brick_wall)$/.test(n);
+}
+
+function approachHotNeighbor(bot, x, y, z) {
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+    if (hotKind(blockAt(bot, x + dx, y + dy, z + dz))) return true;
+  }
+  return false;
+}
+
+function approachStepCandidates(me, target) {
+  const dx = target.x - me.x;
+  const dz = target.z - me.z;
+  const ux = Math.abs(dx) > 0.35 ? Math.sign(dx) : 0;
+  const uz = Math.abs(dz) > 0.35 ? Math.sign(dz) : 0;
+  const raw = [
+    [ux, uz],
+    [ux, 0],
+    [0, uz],
+    [ux, -uz],
+    [-uz, ux],
+    [uz, -ux],
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const [x, z] of raw) {
+    if (!x && !z) continue;
+    const k = `${x},${z}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const dot = x * dx + z * dz;
+    out.push({ x, z, dot });
+  }
+  out.sort((a, b) => b.dot - a.dot);
+  return out;
+}
+
+async function fortressMicroStep(bot, mcData, target, deadline) {
+  const me = bot.entity?.position;
+  if (!me || !target) return { moved: false, reason: "no-position" };
+  const bx = Math.floor(me.x);
+  const by = Math.floor(me.y);
+  const bz = Math.floor(me.z);
+  const ty = Number.isFinite(target.y) ? Math.floor(target.y) : by;
+  const dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
+  let sawLava = false;
+  let sawVoid = false;
+  let sawWall = false;
+  let sawNoFloor = false;
+  for (const dir of approachStepCandidates(me, target)) {
+    for (const dy of dyPref) {
+      const x = bx + dir.x;
+      const y = by + dy;
+      const z = bz + dir.z;
+      if (Math.abs(y - by) > 1) continue;
+      if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
+        sawLava = true;
+        continue;
+      }
+      if (!dropSafe(bot, x, y, z)) {
+        sawVoid = true;
+        continue;
+      }
+      const floor = blockAt(bot, x, y - 1, z);
+      const feet = blockAt(bot, x, y, z);
+      const head = blockAt(bot, x, y + 1, z);
+      if (hotKind(floor) || hotKind(feet) || hotKind(head)) {
+        sawLava = true;
+        continue;
+      }
+      if (standableFloor(floor) && isAir(feet) && isAir(head)) {
+        const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
+        if (went) return { moved: true, reason: dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk" };
+        continue;
+      }
+      if (standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
+        sawWall = true;
+        // A carved cell must remain dry after the wall opens: lava/fire on any
+        // face of the future 1x2 keeps the wall closed.
+        if (approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) {
+          sawLava = true;
+          continue;
+        }
+        if (typeof bot.dig !== "function") continue;
+        try {
+          bot.setControlState?.("sneak", true);
+          if (approachDiggable(feet)) await bot.dig(feet);
+          const headNow = blockAt(bot, x, y + 1, z);
+          if (approachDiggable(headNow)) await bot.dig(headNow);
+        } catch {
+          continue;
+        } finally {
+          try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+        }
+        const feetNow = blockAt(bot, x, y, z);
+        const headNow = blockAt(bot, x, y + 1, z);
+        if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+          const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
+          if (went) return { moved: true, reason: "carve-1x2" };
+        }
+        continue;
+      }
+      if (!standableFloor(floor)) {
+        sawNoFloor = true;
+        // One bridge cube only where the missing floor is a shallow dry gap.
+        // The column and the walking cell are vetted twice: before spending
+        // the cube and again after placement through safeGoto.
+        const below2 = blockAt(bot, x, y - 2, z);
+        const mat = pickBridgeItem(bot, true) || pickBridgeItem(bot, false);
+        if (!mat || hotKind(below2) || lavaGoal(bot, x, y, z) || !dropSafe(bot, x, y, z)) {
+          if (!mat || hotKind(below2)) sawLava = true;
+          else sawVoid = true;
+          continue;
+        }
+        const placed = await placeIntoCell(bot, mat, x, y - 1, z).catch(() => false);
+        if (!placed) continue;
+        const feetNow = blockAt(bot, x, y, z);
+        const headNow = blockAt(bot, x, y + 1, z);
+        if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow)) {
+          const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
+          if (went) return { moved: true, reason: "bridge-gap" };
+        }
+      }
+    }
+  }
+  return { moved: false, reason: sawLava ? "lava-veto" : sawVoid ? "void-veto" : sawWall ? "sealed-wall" : sawNoFloor ? "no-safe-floor" : "no-safe-step" };
+}
+
 // Contact approach — ONE verified hop toward a scanned fortress target
 // (brickwork, the blaze cage, a recorded site, or a hovering blaze to
 // chase). The old code issued a raw 60-90s goto on first brick contact
@@ -10765,34 +10908,63 @@ function bestSword(bot) {
 //   null      — no position / no target
 export async function fortressApproach(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
-  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const finish = (result, reason) => {
+    try {
+      bot._lastFortressApproach = {
+        result,
+        reason,
+        x: target?.x != null ? Math.floor(target.x) : null,
+        y: target?.y != null ? Math.floor(target.y) : null,
+        z: target?.z != null ? Math.floor(target.z) : null,
+        at: Date.now(),
+      };
+    } catch {
+      /* diagnostics only */
+    }
+    return result;
+  };
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return finish(null, "no-position");
   const dx = target.x - me.x;
   const dz = target.z - me.z;
   const dh = Math.hypot(dx, dz);
-  if (dh < 2.5) return "near";
+  const ty = Number.isFinite(target.y) ? Math.floor(target.y) : Math.floor(me.y);
+  const my = Math.floor(me.y);
+  if (dh < 2.5 && Math.abs(my - ty) <= 2) return finish("near", "already-near");
   const end = Number.isFinite(deadline) ? deadline : Date.now() + STEP_MS;
   const hop = Math.min(20, dh);
-  const finalLeg = hop >= dh - 0.5;
+  const directFinal = hop >= dh - 0.5;
+  // iter103: a horizontally close fortress sample far below the deck is not a
+  // safe final leg. Keep the long hop at deck height first; if no ordinary
+  // leg exists, the guarded microstep may take one verified step down instead
+  // of either committing a >3 block drop or refusing the whole structure.
+  const steepFinal = directFinal && my - ty > 3;
+  const finalLeg = directFinal && !steepFinal;
   const hx = Math.floor(me.x + (dx / dh) * hop);
   const hz = Math.floor(me.z + (dz / dh) * hop);
-  const ty = Number.isFinite(target.y) ? Math.floor(target.y) : Math.floor(me.y);
   const hy = finalLeg ? ty : Math.floor(me.y);
   const mx = Math.floor(me.x);
-  const my = Math.floor(me.y);
   const mz = Math.floor(me.z);
-  // A drop the sea keeps: the goal sits >3 under the deck — refuse it now
-  // instead of letting the pathfinder discover the fall mid-walk.
-  if (my - hy > 3) return "refused";
-  // run 101157: downhill legs land under the same 3x3 drop scan.
-  if (hy < my && !dropSafe(bot, hx, hy, hz)) return "refused";
+  const microFallback = async (reason) => {
+    if (Date.now() > end - 2500) return finish("refused", reason);
+    const micro = await fortressMicroStep(bot, mcData, target, Math.min(end, Date.now() + 9000)).catch(() => ({ moved: false, reason: "microstep-error" }));
+    if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
+    return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
+  };
+  // A drop the sea keeps: the goal sits >3 under the deck. Try a guarded
+  // one-cell descent/alternate angle before refusing the target outright.
+  if (my - hy > 3) return await microFallback(`vertical-drop-${my - hy}`);
+  // run 101157: downhill legs land under the same 3x3 drop scan. This veto is
+  // terminal for the raw leg — the microstep uses the same scan per cell and
+  // cannot make a void column safer, so do not spend its budget here.
+  if (hy < my && !dropSafe(bot, hx, hy, hz)) return finish("refused", "drop-veto");
   // A basalt pocket at the landing gets capped first — under 16 stock it is
-  // a hazard like every other veto. Then the walk check re-vets the line.
-  if (!(await plugLavaNear(bot, hx, hy, hz, 16, end))) return "refused";
-  if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return "refused";
+  // a hazard like every other veto. Do not bypass this particular refusal.
+  if (!(await plugLavaNear(bot, hx, hy, hz, 16, end))) return finish("refused", "lava-plug-refused");
+  if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return await microFallback("path-unstandable");
   const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
-  return went ? "went" : "refused";
+  if (!went) return await microFallback("goto-refused");
+  return finish("went", finalLeg ? "final-leg" : steepFinal ? "deck-leg" : "hop");
 }
-
 // Wither skeletons stand 2.4 blocks — a corridor choked to 2 high is a
 // wall to them while the bot still swings under the lintel. When one is
 // inside ~10m: cap the choke cell(s) on the bot→skeleton line at head

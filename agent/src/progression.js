@@ -26655,6 +26655,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
   }
   let acted = false;
   let swings = 0;
+  let progress = false;
   const end = Math.min(deadline, Date.now() + 6500);
   while (Date.now() < end - 250 && swings < 4) {
     const live = blaze.id != null ? bot.entities?.[blaze.id] || blaze : blaze;
@@ -26669,12 +26670,14 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
       const moved = await split5MoveTracked(bot, mcData, state, live.position, ground, 1.4, Math.min(end, Date.now() + 5000));
       acted = true;
       if (!moved) break;
+      progress = true;
       continue;
     }
     if (d < 1.7) {
       const backed = await split5RetreatFrom(bot, mcData, live.position, Math.min(end, Date.now() + 2500), [2, 3]);
       if (backed) {
         acted = true;
+        progress = true;
         continue;
       }
     }
@@ -26702,8 +26705,9 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
     if (state && typeof state === "object") state._split5SwingAt = Date.now();
     swings += 1;
     acted = true;
+    progress = true;
   }
-  return { acted, swings };
+  return { acted, swings, progress };
 }
 
 // The post-contact farm owner. Returning null means there is no farm target
@@ -26745,7 +26749,20 @@ async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
     await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3500));
     rods = split5NoteDone(bot, state, log);
     if (rods >= 7) return split5FarmResult(`blaze rods banked (${rods})`, rods);
-    return split5FarmResult(fight.swings ? `blaze melee rods=${rods}` : `blaze fight rods=${rods}`, rods);
+    // iter103: a selected blaze is not proof of an engageable blaze. When the
+    // brick-only melee path made no swing and no progress, do not spend the
+    // whole step budget parked on one cell. Use the guarded fortress approach
+    // for one safe probe/closure; if that too refuses and a cage is known,
+    // fall through to the cage camp instead of idling in a fake fight.
+    if (fight.progress || fight.swings) {
+      return split5FarmResult(fight.swings ? `blaze melee rods=${rods}` : `blaze fight rods=${rods}`, rods);
+    }
+    const stepped = await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+    if (stepped === "went" || stepped === "near") return split5FarmResult("approach blaze", rods);
+    if (!spawner?.position) {
+      const why = bot?._lastFortressApproach?.reason || "unreachable";
+      return split5FarmResult(`blaze unreachable reason=${why}`, rods);
+    }
   }
 
   // (d) A validated blaze spawner is the camp. Stand within four cells and
@@ -26756,9 +26773,18 @@ async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
       const spot = split5SpawnerStand(bot, spawner.position);
       let moved = false;
       if (spot) moved = await split5MoveTracked(bot, mcData, state, spawner.position, spot, 0.8, Math.min(deadline, Date.now() + 9000));
-      else split5TargetFail(bot, state, spawner.position);
+      if (!moved) {
+        // iter103: brick-only ring admission is a proof of an interior camp,
+        // not the only safe way to reach one. Outside the brick shell the
+        // generic verified hop may carve/bridge exactly one safe cell toward
+        // the cage. Only a second refusal counts against the target registry.
+        const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+        moved = stepped === "went" || stepped === "near";
+      }
+      if (!moved) split5TargetFail(bot, state, spawner.position);
       rods = countItem(bot, (i) => i?.name === "blaze_rod");
-      return split5FarmResult(moved ? "approach blaze spawner" : "spawner approach refused", rods);
+      const why = bot?._lastFortressApproach?.reason || "no-brick-stand";
+      return split5FarmResult(moved ? "approach blaze spawner" : `spawner approach refused reason=${why}`, rods);
     }
     const fire = await split5ClearFire(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 8000));
     rods = countItem(bot, (i) => i?.name === "blaze_rod");
@@ -27321,7 +27347,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       state._spawnFail.n += 1;
       // an unreachable cage (sealed wall, lava moat) must not eat every
       // tick — after 3 refusals the sweep below relocates the scan
-      return { ok: true, phase: "blaze", message: `spawner approach refused (${state._spawnFail.n})` };
+      return { ok: true, phase: "blaze", message: `spawner approach refused reason=${bot?._lastFortressApproach?.reason || "unreachable"} (${state._spawnFail.n})` };
     }
   }
   // nether bricks, fences, stairs, and the wart farm — not just the two
@@ -27346,7 +27372,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       state._brickFail.n += 1;
       // an unreachable face (sealed wall, lava moat) used to eat every tick —
       // after 3 refusals the sweep below relocates the scan instead
-      return { ok: true, phase: "blaze", message: `fortress approach refused (${state._brickFail.n})` };
+      return { ok: true, phase: "blaze", message: `fortress approach refused reason=${bot?._lastFortressApproach?.reason || "unreachable"} (${state._brickFail.n})` };
     }
   }
   const p = bot.entity.position;
@@ -27368,7 +27394,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       const stepped = await fortressApproach(bot, mcData, known, Date.now() + 70000).catch(() => null);
       if (stepped === "went" || stepped === "near") state._siteFail = null;
       else state._siteFail.n += 1;
-      return { ok: true, phase: "blaze", message: `back to known fortress ${known.x},${known.z} d=${d | 0}` };
+      return { ok: true, phase: "blaze", message: `back to known fortress ${known.x},${known.z} d=${d | 0} ${stepped === "went" || stepped === "near" ? "moved" : `refused reason=${bot?._lastFortressApproach?.reason || "unreachable"}`}` };
     }
   }
   // systematic sweep around the arrival portal

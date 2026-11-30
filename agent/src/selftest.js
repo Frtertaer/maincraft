@@ -7706,6 +7706,116 @@ const mkCtx = (world, over = {}) => ({
       b._settle = settle;
     };
 
+    // iter103 run 123: outside the brick shell a blaze/spawner target used to
+    // own 27 stationary "blaze fight" ticks because split5 movement admitted
+    // brick-only paths. The guarded generic approach must instead carve one
+    // verified 1x2 cell, while lava/void vetoes stay terminal.
+    {
+      const mkApproachWorld = ({ lava = false, voidGap = false } = {}) => {
+        const w = {};
+        for (const x of [0, 1, 3, 4]) w[NKey(x, 47, 0)] = "netherrack";
+        if (!voidGap) {
+          for (const x of [0, 1, 2]) for (const z of [-1, 0, 1]) w[NKey(x, 45, z)] = "netherrack";
+        } else {
+          for (const x of [0, 1, 2]) for (const z of [-1, 0, 1]) for (const y of [44, 45, 46]) w[NKey(x, y, z)] = "air";
+        }
+        w[NKey(1, 48, 0)] = "netherrack";
+        w[NKey(1, 49, 0)] = "netherrack";
+        if (lava) {
+          for (const y of [47, 48, 49]) {
+            w[NKey(1, y, 1)] = "lava";
+            w[NKey(1, y, -1)] = "lava";
+          }
+        }
+        return w;
+      };
+      const mkApproachBot = (w) => mkRoof(w, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+        fallback: (p2) => (p2.y <= 44 ? "netherrack" : "air"),
+      });
+      const open = mkApproachBot(mkApproachWorld());
+      const rOpen = await fortMod.fortressApproach(open, null, { x: 4, y: 48, z: 0 }, Date.now() + 12000);
+      check(
+        "iter103: fortress approach refuses a brick-only stall and carves one safe 1x2 cell",
+        rOpen === "went" &&
+          Math.floor(open.entity.position.x) === 1 &&
+          open._hist.filter((h) => h === "dig:netherrack").length >= 1 &&
+          /carve-1x2/.test(open._lastFortressApproach?.reason || ""),
+        `r=${rOpen} pos=${open.entity.position} reason=${open._lastFortressApproach?.reason} hist=${open._hist.join(",")}`
+      );
+
+      const hot = mkApproachBot(mkApproachWorld({ lava: true }));
+      const rHot = await fortMod.fortressApproach(hot, null, { x: 4, y: 48, z: 0 }, Date.now() + 12000);
+      check(
+        "iter103: lava adjacent to a carve cell still refuses with reason= and never digs",
+        rHot === "refused" &&
+          /lava/.test(hot._lastFortressApproach?.reason || "") &&
+          !hot._hist.some((h) => /^dig:/.test(h)) &&
+          Math.floor(hot.entity.position.x) === 0,
+        `r=${rHot} reason=${hot._lastFortressApproach?.reason} hist=${hot._hist.join(",")}`
+      );
+
+      const voided = mkApproachBot(mkApproachWorld({ voidGap: true }));
+      const rVoid = await fortMod.fortressApproach(voided, null, { x: 4, y: 48, z: 0 }, Date.now() + 12000);
+      check(
+        "iter103: an unbridged void column still refuses with reason= and never digs",
+        rVoid === "refused" &&
+          /void|drop|no-safe/.test(voided._lastFortressApproach?.reason || "") &&
+          !voided._hist.some((h) => /^dig:/.test(h)) &&
+          Math.floor(voided.entity.position.x) === 0,
+        `r=${rVoid} reason=${voided._lastFortressApproach?.reason} hist=${voided._hist.join(",")}`
+      );
+    }
+
+    // iter103 integration: a killable-drop blaze outside brickwork no longer
+    // produces a stationary fake fight. The first zero-progress melee path is
+    // converted into the same guarded one-cell structure probe.
+    {
+      const w103 = {};
+      for (const x of [0, 1, 3, 4]) w103[NKey(x, 47, 0)] = "netherrack";
+      for (const x of [0, 1, 2]) for (const z of [-1, 0, 1]) w103[NKey(x, 45, z)] = "netherrack";
+      w103[NKey(1, 48, 0)] = "netherrack";
+      w103[NKey(1, 49, 0)] = "netherrack";
+      const b103 = mkRoof(w103, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+        health: 20,
+        food: 20,
+        fallback: (p2) => (p2.y <= 44 ? "netherrack" : "air"),
+      });
+      b103.entities[66] = {
+        id: 66,
+        name: "blaze",
+        type: "mob",
+        kind: "Hostile mobs",
+        position: new Vec3(4.5, 48.5, 0.5),
+        isValid: true,
+      };
+      const st103 = {
+        fortressContact: { x: 4, y: 48, z: 0, at: Date.now() },
+        _portalShelled: true,
+        _portalLanded: true,
+        _detAt: { x: 0.5, z: 0.5 },
+        _detTick: 0,
+      };
+      resetPhaseFloor();
+      let row103;
+      try {
+        row103 = await progressionStep(b103, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st103, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+      } finally {
+        resetPhaseFloor();
+      }
+      check(
+        "iter103: unreachable split5 blaze becomes a guarded approach step, not a stationary fake fight",
+        row103?.message === "approach blaze" &&
+          Math.floor(b103.entity.position.x) === 1 &&
+          b103._hist.some((h) => /^dig:netherrack$/.test(h)) &&
+          !/^blaze fight rods=0/.test(row103?.message || ""),
+        `row=${JSON.stringify(row103)} pos=${b103.entity.position} hist=${b103._hist.join(",")}`
+      );
+    }
+
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
     {
@@ -14315,12 +14425,12 @@ const mkCtx = (world, over = {}) => ({
           resetPhaseFloor();
         }
         const rec5 = st5._unreachable?.[key5];
-        const firstTwoPicked5 = rows5.slice(0, 2).every((r) => /^blaze fight rods=0/.test(r.message));
+        const firstTwoPicked5 = rows5.slice(0, 2).every((r) => /^(blaze fight rods=0|blaze unreachable reason=)/.test(r.message));
         const failCountOk5 = rows5[0]?.fails === 3 && rows5.slice(1).every((r) => r.fails === 4);
         const neverRepicked5 = rows5.slice(2).every((r) => /descent lock pinned/.test(r.message) && !/blaze (fight|melee)/.test(r.message));
         const noErr5 = rows5.every((r) => !/^err /.test(r.message));
         check(
-          "iter36: unreachable registry blacklists after zero-progress fails",
+          "iter36/iter103: unreachable registry blacklists after zero-progress fails",
           srcOk36 &&
             noErr5 &&
             firstTwoPicked5 &&
