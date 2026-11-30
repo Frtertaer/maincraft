@@ -117,6 +117,7 @@ const THREAT_WEIGHT = {
   husk: 40,
   zombie_villager: 40,
   zombified_piglin: 45,
+  piglin: 65,
   piglin_brute: 75,
   hoglin: 70,
   ravager: 95,
@@ -199,6 +200,7 @@ export class CombatReflex {
     this.mode = this.cfg.mode || "auto";
     this._onEntityGone = null;
     this._onHurt = null;
+    this._lastHurtAt = 0;
     this._bossState = { allowStickTp: false };
   }
 
@@ -275,6 +277,8 @@ export class CombatReflex {
     this._onHurt = (entity) => {
       if (!this.running || this.mode === "off") return;
       if (entity === this.bot.entity) {
+        this._lastHurtAt = Date.now();
+        try { this.bot._lastHurtAt = this._lastHurtAt; } catch { /* diagnostics only */ }
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
@@ -332,6 +336,28 @@ export class CombatReflex {
       .replaceAll(" ", "_");
   }
 
+  _wearingGoldArmor() {
+    const slots = this.bot?.inventory?.slots || [];
+    return [5, 6, 7, 8].some((slot) => /^golden_(helmet|chestplate|leggings|boots)$/.test(slots[slot]?.name || ""));
+  }
+
+  _piglinBaby(entity) {
+    if (entity?.baby === true || entity?.isBaby === true) return true;
+    try {
+      const ix = this.bot?.registry?.entitiesByName?.piglin?.metadataKeys?.indexOf("baby") ?? -1;
+      if (ix >= 0) return !!entity?.metadata?.[ix];
+    } catch {
+      /* metadata layout is version-dependent */
+    }
+    return false;
+  }
+
+  _piglinProvoked(entity) {
+    if (!entity?.position || !this.bot?.entity?.position) return false;
+    if (Date.now() - (this._lastHurtAt || 0) > 6000) return false;
+    return entity.position.distanceTo(this.bot.entity.position) <= 12;
+  }
+
   _isHostile(entity) {
     if (!entity) return false;
     if (entity.type === "player" || entity.username) {
@@ -345,14 +371,21 @@ export class CombatReflex {
       if (/water|kelp|seagrass|bubble/.test(String(feet?.name || ""))) return false;
     }
     if (isBossMobName(name)) return true;
+    if (name === "piglin_brute") return true;
     // piglin neutral until provoked — treat brute as hostile always.
     // Must run BEFORE the kind check: minecraft-data files zombified_piglin
     // under "Hostile mobs", so the kind test alone engaged every ZP on
     // sight — the world-spawn portal kept a pack angry and 13 respawns in
     // a row died to "zombified_piglin" the bot itself was provoking
-    if (name === "piglin" || name === "zombified_piglin") {
-      return this.cfg.attackAllLiving === true;
+    if (name === "piglin") {
+      // Vanilla 1.21 rule: adults are hostile to a visitor wearing no gold;
+      // one worn golden piece pacifies sight-aggro. A recent hurt event near
+      // the piglin is defensive provocation, but an unpacified piglin is
+      // never a first-strike barter target. Babies stay passive.
+      if (this._piglinBaby(entity)) return false;
+      return !this._wearingGoldArmor() || this._piglinProvoked(entity);
     }
+    if (name === "zombified_piglin") return false;
     if (entity.kind === "Hostile mobs") return true;
     // berserk: cows, sheep, villagers, iron golems — anything living/mob
     if (this.cfg.attackAllLiving === true) {
@@ -363,10 +396,6 @@ export class CombatReflex {
       if (/^(cow|mooshroom|sheep|pig|chicken|rabbit|horse|donkey|mule|llama|trader_llama|cat|wolf|fox|goat|frog|tadpole|axolotl|sniffer|camel|panda|parrot|bee|turtle|dolphin|cod|salmon|tropical_fish|pufferfish|squid|glow_squid|bat|allay|villager|wandering_trader|iron_golem|snow_golem|strider|hoglin|piglin|zombified_piglin)$/i.test(name)) {
         return true;
       }
-    }
-    // piglin neutral until provoked — treat brute as hostile always
-    if (name === "piglin" || name === "zombified_piglin") {
-      return this.cfg.attackAllLiving === true;
     }
     return isHostileMobName(name);
   }
@@ -420,7 +449,7 @@ export class CombatReflex {
       // stays ungated (foliage is a full cube — a cow under leaves is
       // still dinner).
       const bossMob = isBossMobName(eName);
-      const trueHostile = bossMob || e.kind === "Hostile mobs" || isHostileMobName(eName);
+      const trueHostile = bossMob || e.kind === "Hostile mobs" || isHostileMobName(eName) || this._isHostile(e);
       if (!bossMob && trueHostile) {
         let los = true;
         try {
@@ -1534,6 +1563,22 @@ export class CombatReflex {
 
     const dist = target.position.distanceTo(bot.entity.position);
     const tName = this._mobName(target);
+    // A close active Nether melee threat owns the next instant even if a
+    // fortress/spawner approach already owns the pathfinder. Cancel that
+    // move, hold the shield, and mark a short interrupt window; long phase
+    // loops additionally yield through shouldYield once this lock exists.
+    if (this._inNether() && dist <= 5 && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName)) {
+      try {
+        bot.pathfinder?.setGoal(null);
+        if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
+        bot.clearControlStates?.();
+      } catch {
+        /* interruption is best-effort */
+      }
+      bot._combatInterruptUntil = now + 1400;
+      bot._combatInterruptTarget = tName;
+      void this._startBlock();
+    }
     const bossRange = isBossMobName(tName) ? 96 : this.cfg.maxDistance + 6;
     if (!Number.isFinite(dist) || dist > bossRange) {
       this._lockedId = null;

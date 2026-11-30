@@ -10976,6 +10976,11 @@ function approachLineOfSight(bot, a, b) {
   return true;
 }
 
+function wearingGoldArmor(bot) {
+  const slots = bot?.inventory?.slots || [];
+  return [5, 6, 7, 8].some((slot) => /^golden_(helmet|chestplate|leggings|boots)$/.test(slots[slot]?.name || ""));
+}
+
 function approachBridgeThreat(bot) {
   const me = bot?.entity?.position;
   if (!me) return null;
@@ -10983,6 +10988,10 @@ function approachBridgeThreat(bot) {
     if (!e?.position || e === bot.entity || e.isValid === false) continue;
     const nm = entName(e);
     if (!APPROACH_BRIDGE_THREAT.test(nm)) continue;
+    // A gold-pacified piglin is not a bridge threat merely by existing.
+    // Without gold it is vanilla sight-aggro; recent nearby hurt treats it
+    // as provoked even when the pacifier is worn.
+    if (nm === "piglin" && wearingGoldArmor(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) continue;
     const d = dist3(me, e.position);
     const dy = Math.abs(e.position.y - me.y);
     const maxD = nm === "ghast" ? 32 : /^(blaze|skeleton|wither_skeleton)$/.test(nm) ? 20 : 10;
@@ -11094,6 +11103,7 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
 async function fortressMicroStep(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
+  if ((bot?._combatInterruptUntil || 0) > Date.now()) return { moved: false, reason: "combat-interrupt" };
   const bx = Math.floor(me.x);
   const by = Math.floor(me.y);
   const bz = Math.floor(me.z);
@@ -11336,6 +11346,7 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
 //   "refused" — scanned, but no safe leg exists right now
 //   null      — no position / no target
 export async function fortressApproach(bot, mcData, target, deadline) {
+  if ((bot?._combatInterruptUntil || 0) > Date.now()) return null;
   const me = bot.entity?.position;
   const finish = (result, reason) => {
     try {

@@ -7007,6 +7007,67 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter108: vanilla piglin threat classification. No gold means an adult
+    // piglin is hostile; one worn golden piece pacifies sight-aggro unless
+    // recent nearby hurt marks provocation. Brutes are always hostile and
+    // zombified_piglin is never first-provoked.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const mkThreatBot = (gold = false) => {
+        const b = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack" }, { shield45: true });
+        if (gold) b.inventory.slots[8] = { name: "golden_boots", count: 1 };
+        return b;
+      };
+      const piglinAt = () => ({ id: 71, name: "piglin", type: "mob", kind: "Neutral mobs", position: new Vec3(2.5, 48, 0.5), isValid: true });
+      const noGold = mkThreatBot(false);
+      const rNoGold = new CombatReflex({ bot: noGold, cfg: {}, log: () => {} });
+      const pig = piglinAt();
+      const brute = { ...pig, id: 72, name: "piglin_brute", kind: "Hostile mobs" };
+      const zp = { ...pig, id: 73, name: "zombified_piglin", kind: "Hostile mobs" };
+      const gold = mkThreatBot(true);
+      const rGold = new CombatReflex({ bot: gold, cfg: {}, log: () => {} });
+      rGold._lastHurtAt = 0;
+      const calmGold = rGold._isHostile(pig);
+      rGold._lastHurtAt = Date.now();
+      const hurtGold = rGold._isHostile(pig);
+      check(
+        "iter108: piglin threat follows gold armor and provocation without provoking zombified_piglin",
+        rNoGold._isHostile(pig) === true &&
+          rNoGold._isHostile(brute) === true &&
+          rNoGold._isHostile(zp) === false &&
+          calmGold === false && hurtGold === true && rGold._isHostile(brute) === true,
+        `noGold=${rNoGold._isHostile(pig)} brute=${rNoGold._isHostile(brute)} zp=${rNoGold._isHostile(zp)} calm=${calmGold} hurt=${hurtGold}`
+      );
+    }
+
+    // iter108 run-128: a close unpacified piglin interrupts an in-flight
+    // fortress move, raises the already-equipped offhand shield, and the
+    // fortress microstep yields instead of letting three hits land unseen.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const bPig = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      bPig.attack = async (e) => { bPig._hist.push(`attack:${e?.name || "?"}`); };
+      bPig._phaseMove = { x: 9, y: 48, z: 0 };
+      const piglin = { id: 74, name: "piglin", type: "mob", kind: "Neutral mobs", position: new Vec3(2.5, 48, 0.5), isValid: true };
+      bPig.entities[74] = piglin;
+      const rPig = new CombatReflex({ bot: bPig, cfg: {}, log: () => {} });
+      await rPig._tick();
+      const fortMod108 = await import("./nether-fortress.js");
+      const micro = await fortMod108.fortressMicroStep(bPig, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 3000);
+      check(
+        "iter108: close piglin interrupts fortress movement and raises the shield",
+        rPig._stats.lastTarget === "piglin" &&
+          bPig._phaseMove == null &&
+          (bPig._combatInterruptUntil || 0) > Date.now() &&
+          bPig._hist.includes("activate:true") &&
+          micro?.moved === false && micro?.reason === "combat-interrupt",
+        `target=${rPig._stats.lastTarget} phase=${JSON.stringify(bPig._phaseMove)} micro=${JSON.stringify(micro)} hist=${bPig._hist.join(",")}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.
