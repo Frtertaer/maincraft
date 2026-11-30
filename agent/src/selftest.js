@@ -13130,6 +13130,65 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter99 run 118: on the y=116 cavern deck the echelon gate stopped at <116,
+  // so the bot bypassed/rolled back ~10 min instead of lifting into the solid
+  // y=118..119 sheet. Including y=116 must climb at once; bedrock overhead
+  // still refuses (echelonColumn).
+  {
+    const mkDk = (capName) => {
+      const w = {};
+      for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) w[NKey(x, 115, z)] = "netherrack";
+      const b = mkRoof(w, {
+        pos: new Vec3(0.5, 116, 0.5),
+        items: [{ name: "basalt", count: 64 }, { name: "diamond_pickaxe", count: 1 }],
+        fallback: (p) => (p.y === 118 || p.y === 119 ? capName : "air"),
+      });
+      patchWalk(b);
+      b.entity.onGround = true;
+      return b;
+    };
+    const pushDk = async (b) => {
+      const mem = { _roofMode: true };
+      const logs = [];
+      let maxY = b.entity.position.y;
+      let msg = "";
+      for (let i = 0; i < 3; i++) {
+        const r = await roofHighwayStep(b, null, mem, (m) => logs.push(m), Date.now() + 30000).catch((e) => ({ message: `err ${e?.message || e}` }));
+        msg = r?.message || logs[logs.length - 1] || "";
+        maxY = Math.max(maxY, b.entity.position.y);
+        if (maxY >= 118) break;
+      }
+      return { maxY, text: `${msg} ${logs.join(" ")}` };
+    };
+    const clean = await pushDk(mkDk("netherrack"));
+    const rock = await pushDk(mkDk("bedrock"));
+    check(
+      "iter99: a y=116 cavern deck lifts into the solid y=118..119 sheet (bedrock still refuses)",
+      clean.maxY >= 118 &&
+        /roof ceiling|rise|pillar|echelon/i.test(clean.text) &&
+        rock.maxY <= 117 &&
+        !/err /.test(clean.text) &&
+        !/err /.test(rock.text),
+      `clean=${clean.maxY.toFixed(1)} rock=${rock.maxY.toFixed(1)} c=${clean.text.slice(0, 130)} r=${rock.text.slice(0, 90)}`
+    );
+  }
+
+  // iter99 run 118 Q-C: scanFortressBand is cadence-called at any y and sweeps
+  // y46..84 at radius 96 regardless of the bot's height — from a y=119 roof
+  // deck it still finds a lower fortress brick (no roof-height skip).
+  {
+    const bS = mkNetherBot(
+      { [NKey(72, 61, 12)]: "nether_bricks" },
+      { pos: new Vec3(0.5, 119, 0.5), fallback: () => "air" }
+    );
+    const rS = await fortMod.scanFortressBand(bS, 96);
+    check(
+      "iter99: scanFortressBand from y=119 still finds a lower fortress brick (no roof-height skip)",
+      rS && rS.found === true && rS.name === "nether_bricks" && rS.y === 61,
+      `r=${JSON.stringify(rS)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

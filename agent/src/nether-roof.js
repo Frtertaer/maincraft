@@ -1676,7 +1676,12 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // (run 107: one ceiling touch at y=116, then 13 minutes in the holes).
   // Hold the highway in y=116..120, under bedrock and clear of lava.
   // A live descent lock is the fortress drop — it owns the y, not this.
-  if (!mem._descentLock && !mem._descend && !mem._siteWall && pos.y >= 112 && pos.y < 116) {
+  // iter99 run 118: the gate ended at <116, so a bot ON the y=116 cavern deck
+  // could not echelon into the solid y=118..119 sheet and bypassed/rolled back
+  // for ~10 min. Include y=116: when a continuous diggable sheet sits at
+  // y=118..119 (echelonColumn, which refuses bedrock/lava) the pillar lifts
+  // straight to it; lava/bedrock overhead still refuse inside echelonColumn.
+  if (!mem._descentLock && !mem._descend && !mem._siteWall && pos.y >= 112 && pos.y <= 116) {
     const live = bot.entity?.position || pos;
     const fy = echelonColumn(bot, Math.floor(live.x), Math.floor(live.z));
     if (fy >= 116 && fy > Math.floor(live.y)) {
