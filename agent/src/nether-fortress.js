@@ -808,7 +808,7 @@ function firmStock(bot) {
 // pockets are spent on: more than three hot cells is a field, and under
 // `minStock` of bridge material the cell is a hazard not a project — false
 // sends the caller to the same skip/turn every other veto takes.
-async function plugLavaNear(bot, tx, ty, tz, minStock, deadline) {
+function lavaPocketsNear(bot, tx, ty, tz) {
   const hot = [];
   for (const lvl of [ty, ty - 1]) {
     for (let dx = -2; dx <= 2; dx++) {
@@ -832,6 +832,11 @@ async function plugLavaNear(bot, tx, ty, tz, minStock, deadline) {
       }
     }
   }
+  return hot;
+}
+
+async function plugLavaNear(bot, tx, ty, tz, minStock, deadline) {
+  const hot = lavaPocketsNear(bot, tx, ty, tz);
   if (!hot.length) return true;
   if (hot.length > 3 || bridgeStock(bot) < (minStock || 16) || Date.now() > deadline - 1500) return false;
   for (const [px, py, pz] of hot) {
@@ -10954,6 +10959,20 @@ function approachBridgeThreat(bot) {
   return null;
 }
 
+async function approachBridgeStableStance(bot, bx, by, bz, deadline) {
+  const end = Math.min(deadline || Date.now() + 700, Date.now() + 700);
+  while (Date.now() < end) {
+    const p = bot?.entity?.position;
+    if (!p) return false;
+    const centered = Math.floor(p.x) === bx && Math.floor(p.z) === bz && Math.abs(p.y - by) < 0.25;
+    // Mocks often omit onGround; a real client must be settled, not falling
+    // through the placement cell while the server validates entity overlap.
+    if (centered && bot.entity?.onGround !== false) return true;
+    await sleep(70);
+  }
+  return false;
+}
+
 async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
   const dx = x - bx;
   const dz = z - bz;
@@ -10969,9 +10988,68 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
     const facePoint = under.position?.offset
       ? under.position.offset(0.5 + dx * 0.5, 0.5, 0.5 + dz * 0.5)
       : { x: bx + 0.5 + dx * 0.5, y: by - 0.5, z: bz + 0.5 + dz * 0.5 };
+    // Server-side placement can be unreliable while the client is still
+    // settling after the preceding one-cell move: the target cube may
+    // transiently intersect the player hitbox, and Paper then sends no
+    // successful block update. Wait for a stable stance instead of walking
+    // blindly toward the void edge.
+    if (!(await approachBridgeStableStance(bot, bx, by, bz, Date.now() + 700))) {
+      try { bot._lastBridgePlaceError = "unstable-stance"; } catch { /* diagnostic only */ }
+      return false;
+    }
     if (typeof bot.lookAt === "function") await bot.lookAt(facePoint, true).catch(() => null);
-    await bot.placeBlock(under, new Vec3(dx, 0, dz));
-  } catch {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt === 1 && typeof bot._placeBlockWithOptions === "function") {
+          // Second try uses the lower half of the same vertical face. The
+          // center click can clip the top edge on a shallow shelf; this is
+          // still exactly one use_item_on against the verified under-block.
+          await bot._placeBlockWithOptions(under, new Vec3(dx, 0, dz), { swingArm: "right", half: "bottom", forceLook: true });
+        } else {
+          await bot.placeBlock(under, new Vec3(dx, 0, dz));
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+      if (standableFloor(blockAt(bot, x, y - 1, z))) return true;
+      if (typeof bot.lookAt === "function") await bot.lookAt(facePoint, true).catch(() => null);
+    }
+    // If the under-boot edge click is refused, the same destination can
+    // still be anchored through another verified solid neighbor. This is
+    // especially common inside a self-carved 1-wide tunnel: the far/side
+    // mass face is squarely visible while the under-block side face is a
+    // grazing edge click. Every attempt still writes only into the same
+    // target floor cell, and movement remains gated by standableFloor below.
+    if (!standableFloor(blockAt(bot, x, y - 1, z))) {
+      const tried = new Set([`${bx},${by - 1},${bz}`]);
+      const offsets = [
+        [dx, 0, dz],
+        [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+        [0, -1, 0],
+      ];
+      const seen = new Set();
+      for (const [ox, oy, oz] of offsets) {
+        const rk = `${ox},${oy},${oz}`;
+        if (seen.has(rk)) continue;
+        seen.add(rk);
+        const rx = x + ox;
+        const ry = y - 1 + oy;
+        const rz = z + oz;
+        if (tried.has(`${rx},${ry},${rz}`)) continue;
+        const ref = blockAt(bot, rx, ry, rz);
+        if (!ref || isAir(ref) || hotKind(ref) || ref.boundingBox !== "block") continue;
+        try {
+          await bot.placeBlock(ref, new Vec3(-ox, -oy, -oz));
+        } catch (err) {
+          lastErr = err;
+        }
+        if (standableFloor(blockAt(bot, x, y - 1, z))) return true;
+      }
+    }
+    try { bot._lastBridgePlaceError = lastErr?.message || "server-refused-or-unconfirmed"; } catch { /* diagnostic only */ }
+  } catch (err) {
+    try { bot._lastBridgePlaceError = err?.message || String(err); } catch { /* diagnostic only */ }
     return false;
   }
   return standableFloor(blockAt(bot, x, y - 1, z));
@@ -11223,9 +11301,27 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   // terminal for the raw leg — the microstep uses the same scan per cell and
   // cannot make a void column safer, so do not spend its budget here.
   if (hy < my && !dropSafe(bot, hx, hy, hz)) return finish("refused", "drop-veto");
-  // A basalt pocket at the landing gets capped first — under 16 stock it is
-  // a hazard like every other veto. Do not bypass this particular refusal.
-  if (!(await plugLavaNear(bot, hx, hy, hz, 16, end))) return finish("refused", "lava-plug-refused");
+  // A basalt pocket at the landing gets capped first when possible. If it
+  // cannot be capped, the local microstep still gets one chance to bypass.
+  // A remote pocket that cannot be plugged must not paralyse the approach
+  // before the one-cell bypass machinery even runs. Keep the honest refusal
+  // when every cardinal/side/step-up candidate is unsafe, but let microstep
+  // try those clean alternatives first.
+  const landingHot = lavaPocketsNear(bot, hx, hy, hz);
+  if (landingHot.length) {
+    // iter106 run 126: a 20m lookahead endpoint is outside interaction
+    // reach. Trying to cap it there only burns one 5s place timeout per
+    // pocket while the boots never move. Probe it cheaply, remember the hot
+    // cells, and hand control to the one-cell bypasser; once the approach is
+    // close enough that a plug can really reach the pocket, keep the old
+    // cap-before-move contract.
+    const plugDist = Math.hypot(hx + 0.5 - me.x, hy - me.y, hz + 0.5 - me.z);
+    if (plugDist > 7 || !(await plugLavaNear(bot, hx, hy, hz, 16, end))) {
+      approachNoteCellVeto(bot, hx, hy, hz);
+      for (const [px, py, pz] of landingHot) approachNoteCellVeto(bot, px, py, pz);
+      return await microFallback("lava-plug-refused");
+    }
+  }
   if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return await microFallback("path-unstandable");
   const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
   if (!went) return await microFallback("goto-refused");

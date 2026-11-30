@@ -7450,8 +7450,8 @@ const mkCtx = (world, over = {}) => ({
           NETHER_BRIDGE_BLOCKS.includes("cobbled_deepslate") &&
           rThin === "refused" &&
           thin._world.get(NKey(4, 47, 0)) === "lava" &&
-          !thin._hist.includes("place") &&
-          !thin._hist.includes("goto") &&
+          Math.floor(thin.entity.position.x) === 0 &&
+          !thin._hist.some((h) => /^dig:lava/.test(h)) &&
           sbP.indexOf("plugLavaNear(bot, nx, y, nz") > 0 &&
           sbP.indexOf("plugLavaNear(bot, nx, y, nz") < sbP.indexOf("sneakStep(bot, nx, y, nz") &&
           tvP.indexOf("plugLavaNear(bot, wx, wy, wz") > 0 &&
@@ -7987,7 +7987,7 @@ const mkCtx = (world, over = {}) => ({
           // Ring every cardinal exit, not just the forward cell: this test is
           // the absolute lava veto, while the separate iter104 case covers
           // legitimate sideways bypass around one hot face.
-          for (const [lx, lz] of [[1, 1], [0, 1], [0, -1], [-1, 0]]) w[NKey(lx, 48, lz)] = "lava";
+          for (let lx = -1; lx <= 1; lx++) for (let lz = -1; lz <= 1; lz++) if (lx || lz) w[NKey(lx, 48, lz)] = "lava";
         }
         const b = mkRoof(w, {
           pos: new Vec3(0.5, 48, 0.5),
@@ -8042,6 +8042,97 @@ const mkCtx = (world, over = {}) => ({
         rT?.moved === false && rT?.reason === "threat-veto" &&
           Math.floor(bT.entity.position.x) === 0 && !bT._hist.includes("place"),
         `r=${JSON.stringify(rT)} pos=${bT.entity.position} hist=${bT._hist.join(",")}`
+      );
+    }
+
+    // iter106: a remote lava-plug refusal must yield control to the local
+    // bypass machinery; a clean lateral cell is taken instead of repeating
+    // the same pre-step refusal. A fully lava-ringed cell remains terminal.
+    {
+      const mkBypass = (ring = false) => {
+        const w = {};
+        for (const x of [0, 1]) for (const z of [-1, 0, 1]) w[NKey(x, 47, z)] = "netherrack";
+        w[NKey(1, 48, 0)] = "netherrack";
+        w[NKey(1, 49, 0)] = "netherrack";
+        for (const y of [47, 48, 49]) w[NKey(1, y, -1)] = "lava";
+        if (ring) { for (const y of [47, 48, 49]) w[NKey(1, y, 1)] = "lava"; w[NKey(-1, 48, 0)] = "lava"; }
+        const b = mkRoof(w, { pos: new Vec3(0.5, 48, 0.5), items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 8 }], fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air") });
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        patchWalk(b);
+        return b;
+      };
+      const b106 = mkBypass(false);
+      const r106 = await fortMod.fortressMicroStep(b106, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 8000);
+      check(
+        "iter106: lava on the direct fortress vector is vetoed once and bypassed sideways",
+        r106?.moved === true && Math.floor(b106.entity.position.z) === 1 && !b106._hist.some((h) => /^dig:lava/.test(h)),
+        `r=${JSON.stringify(r106)} pos=${b106.entity.position} hist=${b106._hist.join(",")}`
+      );
+      const bRing = mkBypass(true);
+      const rRing = await fortMod.fortressMicroStep(bRing, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 8000);
+      check(
+        "iter106: a lava ring still refuses without digging or stepping into lava",
+        rRing?.moved === false && /lava|no-safe|void/.test(rRing?.reason || "") && Math.floor(bRing.entity.position.x) === 0 && !bRing._hist.some((h) => /^dig:lava/.test(h)),
+        `r=${JSON.stringify(rRing)} pos=${bRing.entity.position} hist=${bRing._hist.join(",")}`
+      );
+    }
+
+    // iter106 pre-step regression: lava near a 20m lookahead endpoint must
+    // not cause unreachable remote place attempts. It is remembered as hot,
+    // then the local microstep owns the one-cell bypass.
+    {
+      const w = {};
+      for (const x of [0, 1]) for (const z of [-1, 0, 1]) w[NKey(x, 47, z)] = "netherrack";
+      w[NKey(1, 48, 0)] = "netherrack";
+      w[NKey(1, 49, 0)] = "netherrack";
+      for (const y of [47, 48, 49]) w[NKey(1, y, -1)] = "lava";
+      w[NKey(20, 47, 0)] = "netherrack";
+      w[NKey(20, 48, 0)] = "lava";
+      const bFar = mkRoof(w, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air"),
+      });
+      bFar.lookAt = async (pt) => { bFar._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      patchWalk(bFar);
+      const rFar = await fortMod.fortressApproach(bFar, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 25, y: 48, z: 0 }, Date.now() + 9000);
+      check(
+        "iter106: remote endpoint lava is veto memory, not an unreachable plug loop",
+        rFar === "went" && Math.floor(bFar.entity.position.z) === 1 &&
+          !bFar._hist.includes("place") && (bFar._approachVetoes?.["20,48,0"] || 0) > Date.now(),
+        `r=${JSON.stringify(rFar)} pos=${bFar.entity.position} veto=${JSON.stringify(bFar._approachVetoes || {})} hist=${bFar._hist.join(",")}`
+      );
+    }
+
+    // iter106 placement regression: a grazing click on the under-boot edge
+    // may be refused even when another solid tunnel face is squarely visible.
+    // The bridge retries the same destination through that alternate anchor,
+    // still with no step until the floor cell verifies solid.
+    {
+      const w = {};
+      w[NKey(0, 48, 0)] = "netherrack"; // boots
+      w[NKey(2, 48, 0)] = "netherrack"; // squarely visible anchor beyond the gap
+      const bAlt = mkRoof(w, {
+        pos: new Vec3(0.5, 49, 0.5),
+        items: [{ name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      bAlt.lookAt = async (pt) => { bAlt._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      patchWalk(bAlt);
+      const placeCalls = [];
+      bAlt.placeBlock = async (ref, face) => {
+        placeCalls.push(`${ref.position.x},${ref.position.y},${ref.position.z}:${face.x},${face.y},${face.z}`);
+        bAlt._hist.push("place");
+        if (ref.position.x === 0 && ref.position.y === 48 && ref.position.z === 0) throw new Error("Server refused edge click");
+        bAlt._world.set(NKey(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bAlt.heldItem?.name || "netherrack");
+      };
+      const rAlt = await fortMod.fortressMicroStep(bAlt, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 49, z: 0 }, Date.now() + 9000);
+      check(
+        "iter106: a refused under-edge bridge click retries through another verified anchor face",
+        rAlt?.moved === true && rAlt?.reason === "bridge-gap" &&
+          bAlt._world.get(NKey(1, 48, 0)) === "netherrack" &&
+          placeCalls.length >= 3 && placeCalls.some((h) => h.startsWith("2,48,0:-1,0,0")),
+        `r=${JSON.stringify(rAlt)} calls=${placeCalls.join("|")} pos=${bAlt.entity.position} hist=${bAlt._hist.join(",")}`
       );
     }
 
