@@ -335,6 +335,78 @@ function noteRoofTrail(mem, pos) {
 // corridor; this set is what forbids walking it backwards.
 const ROOF_SECTOR = 32;
 const ROOF_LEG_M = 150;
+// iter101: vanilla 1.16+ nether_complexes (fortress ~40% / bastion ~60%) sit
+// on a fixed 432×432 grid — region (rx,rz) = (floor(x/432), floor(z/432)).
+// Run 120 spent 25 min boring ONE region (-1,-1) down to (-300,-204) instead
+// of sweeping across x=0/z=0 into the neighbouring regions. Track per-region
+// metres and steer the blind leg to a fresh region after ROOF_REGION_M.
+const ROOF_REGION = 432;
+const ROOF_REGION_M = 200;
+
+function regionOf(x, z) {
+  return `${Math.floor(x / ROOF_REGION)},${Math.floor(z / ROOF_REGION)}`;
+}
+
+// Metres walked inside the current 432-region. Reset on a region change.
+function noteRoofRegion(mem, pos) {
+  if (!mem || !pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+  const key = regionOf(pos.x, pos.z);
+  if (mem._roofRegionKey !== key) {
+    mem._roofRegionKey = key;
+    mem._roofRegionM = 0;
+    mem._roofRegionAt = { x: pos.x, z: pos.z };
+    return;
+  }
+  const at = mem._roofRegionAt;
+  if (at) {
+    const d = Math.hypot(pos.x - at.x, pos.z - at.z);
+    if (d >= 1) {
+      mem._roofRegionM = (mem._roofRegionM || 0) + d;
+      mem._roofRegionAt = { x: pos.x, z: pos.z };
+    }
+  }
+}
+
+// The four regions around the origin, nearest first by Chebyshev distance from
+// the bot's region. Deterministic, seed-agnostic: the inner ring of the
+// quadrant grid always exists, so a blind search sweeps it before diving deep.
+function nearestInnerRegions(pos) {
+  const crx = Math.floor(pos.x / ROOF_REGION);
+  const crz = Math.floor(pos.z / ROOF_REGION);
+  const ring = [[-1, -1], [0, -1], [-1, 0], [0, 0]];
+  return ring
+    .map(([rx, rz]) => ({ rx, rz, d: Math.max(Math.abs(rx - crx), Math.abs(rz - crz)) }))
+    .sort((a, b) => a.d - b.d);
+}
+
+// Axis/sign that crosses into region (rx,rz) from pos: closes the larger gap
+// first; ties break toward the gap that actually leaves the current region.
+function axisTowardRegion(pos, rx, rz) {
+  const gx = rx * ROOF_REGION + ROOF_REGION / 2 - pos.x;
+  const gz = rz * ROOF_REGION + ROOF_REGION / 2 - pos.z;
+  return Math.abs(gx) >= Math.abs(gz)
+    ? { axis: "x", sign: gx >= 0 ? 1 : -1 }
+    : { axis: "z", sign: gz >= 0 ? 1 : -1 };
+}
+
+// iter101 Fix B: register a bastion region from a scan cluster. Called by
+// scanFortressBand (no extra blockAt reads). Latching per-region; a ruined
+// portal (few bricks, no chiseled/gilded) never trips the thresholds.
+export function noteBastionCluster(mem, cx, cz, strongCount, brickCount) {
+  if (!mem || !Number.isFinite(cx) || !Number.isFinite(cz)) return false;
+  const confident = strongCount > 0 && brickCount >= 8;
+  if (!confident) return false;
+  const rx = Math.floor(cx / ROOF_REGION);
+  const rz = Math.floor(cz / ROOF_REGION);
+  if (!(mem._bastionRegions instanceof Set)) mem._bastionRegions = new Set();
+  const key = `${rx},${rz}`;
+  if (mem._bastionRegions.has(key)) return false;
+  mem._bastionRegions.add(key);
+  // Drop the blind leg so commitRoofCourse re-picks away from the bastion.
+  mem._roofNeedCourse = true;
+  mem._roofBypass = null;
+  return true;
+}
 
 function sectorOf(x, z) {
   return `${Math.floor(x / ROOF_SECTOR)},${Math.floor(z / ROOF_SECTOR)}`;
@@ -1051,6 +1123,29 @@ function pickRoofSector(bot, mem, pos) {
     return true;
   });
   if (!live.length) return null;
+  // iter101: region-first steering. Once this 432-region is spent (or is a
+  // known bastion region), the blind search must LEAVE it, not bore deeper.
+  // Prefer the cardinal that fronts the nearest unscanned, non-bastion inner
+  // region. Only the cardinal direction is taken from the region aim (not the
+  // exact 432 line), so the leg still runs a clean y=118 corridor and the
+  // anti-reverse iter93/iter100 guard above is untouched.
+  const curKey = regionOf(pos.x, pos.z);
+  const bastion = !!(mem._bastionRegions && mem._bastionRegions.has(curKey));
+  const spent = (mem._roofRegionM || 0) >= ROOF_REGION_M;
+  if (bastion || spent) {
+    // Walk the nearest-inner regions in order and take the first whose closing
+    // cardinal is actually available (live). A reverse-of-corridor cardinal is
+    // refused by iter93/iter100, so the pick falls through to the next region
+    // reachable on a clean perpendicular — from (-330,-330) that is z+ toward
+    // (-1,0), never a retrace of the dug x- tunnel.
+    for (const r of nearestInnerRegions(pos)) {
+      if (regionOf(r.rx * ROOF_REGION + ROOF_REGION / 2, r.rz * ROOF_REGION + ROOF_REGION / 2) === curKey) continue;
+      if (mem._bastionRegions && mem._bastionRegions.has(`${r.rx},${r.rz}`)) continue;
+      const aim = axisTowardRegion(pos, r.rx, r.rz);
+      const hit = live.find(([ax, sg]) => ax === aim.axis && sg === aim.sign);
+      if (hit) return hit;
+    }
+  }
   live.sort((a, b) => {
     const ds = sectorScore(mem, pos, b[0], b[1], 5) - sectorScore(mem, pos, a[0], a[1], 5);
     if (ds) return ds;
@@ -1917,6 +2012,7 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // flank must not 180° down the dug corridor.
   noteRoofTrail(mem, pos);
   noteRoofSector(mem, pos);
+  noteRoofRegion(mem, pos);
   // iter93: one void bore (or a second oscillation) on this lip does not
   // earn another pass at the same face. Fail the heading. On the sheet,
   // pillar into solid y>=117 when that column exists; otherwise the
@@ -2042,7 +2138,17 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     // This never fires on a leg pointing at fresh ground (score > 0).
     const staleSeenLeg =
       !site && sectorScore(mem, pos, leg.axis, leg.sign, 5) <= 0;
-    if (!site && (mem._roofNeedCourse || staleSeenLeg || legLen >= ROOF_LEG_M)) {
+    // iter101 run 120: the ~150m leg never fired because the acid bypass/void
+    // churn reset leg.x0 each re-commit, so legLen stayed small and the bot
+    // bored ONE 432-region (-1,-1) to (-300,-204) for 25 min. Region metres
+    // are monotone (only reset on a region change). Once ROOF_REGION_M is
+    // spent in a non-bastion region, re-commit — and commitRoofCourse's pick
+    // is region-aware, so it steers toward the nearest unscanned inner region
+    // rather than deeper into the same one.
+    const regionSpent =
+      !site && ((mem._roofRegionM || 0) >= ROOF_REGION_M ||
+        !!(mem._bastionRegions && mem._bastionRegions.has(regionOf(pos.x, pos.z))));
+    if (!site && (mem._roofNeedCourse || staleSeenLeg || regionSpent || legLen >= ROOF_LEG_M)) {
       if (commitRoofCourse(bot, mem, pos, log)) leg = mem._roofLeg;
     } else if (legLen >= 320) {
       const DIRS = [["x", 1], ["z", 1], ["x", -1], ["z", -1]];

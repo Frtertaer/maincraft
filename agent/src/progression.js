@@ -26923,6 +26923,22 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   let detBrick = null;
   if (detDue) {
     const band = await scanFortressBand(bot, 96).catch(() => null);
+    // iter101 Fix B: a confident bastion marker cluster inside the very scan
+    // we already ran marks this 432-region a bastion and drops the blind leg,
+    // so the roof course leaves the region instead of boring through it.
+    // Thresholds (chiseled/gilded + >=8 bricks) reject a small ruined portal.
+    if (band && band.bastionStrong > 0 && band.bastionBrick >= 8) {
+      try {
+        const { noteBastionCluster } = await import("./nether-roof.js");
+        if (noteBastionCluster(state, band.bastionX, band.bastionZ, band.bastionStrong, band.bastionBrick)) {
+          const rx = Math.floor(band.bastionX / 432);
+          const rz = Math.floor(band.bastionZ / 432);
+          log?.(`[roof] bastion-region ${rx},${rz} noted — leaving region`);
+        }
+      } catch {
+        /* roof module optional */
+      }
+    }
     try {
       const { noteRoofScan } = await import("./nether-roof.js");
       const scanAt = bot.entity?.position;

@@ -13261,6 +13261,134 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter101 run 120 Q-A: after ~200m spent inside region (-1,-1) with no
+  // fortress, the blind course must cross into a neighbouring 432-region
+  // (toward x=0 / z=0), not bore deeper to (-400,-300). Region metres are
+  // monotone, so the spent gate fires even though the bypass churn resets the
+  // leg origin.
+  {
+    const st101 = {
+      _roofMode: true,
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _roofLeg: { axis: "x", sign: -1, x0: -330, z0: -330 },
+      _roofRegionKey: "-1,-1",
+      _roofRegionM: 205,
+      _roofRegionAt: { x: -330, z: -330 },
+    };
+    // a big solid y=118 sheet under bedrock so the bore can run
+    const w101 = {};
+    for (let x = -420; x <= 40; x++)
+      for (let z = -420; z <= 40; z++)
+        for (let y = 117; y <= 119; y++) w101[NKey(x, y, z)] = "netherrack";
+    const b101 = mkRoof(w101, {
+      pos: new Vec3(-330.5, 118, -330.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: (p) => (p.y >= 120 ? "bedrock" : "air"),
+    });
+    patchWalk(b101);
+    b101.entity.onGround = true;
+    const logs101 = [];
+    await Promise.race([
+      roofHighwayStep(b101, null, st101, (m) => logs101.push(m), Date.now() + 6000).catch((e) => logs101.push(`err ${e?.message || e}`)),
+      new Promise((r) => setTimeout(r, 8000)),
+    ]);
+    // heading now points toward a region boundary (toward x=0 or z=0 from
+    // x=-330,z=-330): x+ or z+, never deeper -x/-z.
+    const towardInner = (st101._fortressAxis === "x" && st101._fortressSign === 1) ||
+      (st101._fortressAxis === "z" && st101._fortressSign === 1);
+    check(
+      "iter101: a spent 432-region (-1,-1) re-commits toward a neighbour, not deeper -x/-z",
+      towardInner && !/err /.test(logs101.join(" ")),
+      `ax=${st101._fortressAxis}${st101._fortressSign} ${logs101.filter(Boolean).join("|").slice(0, 180)}`
+    );
+  }
+
+  // iter101 run 120 Q-B/C: scanFortressBand counts bastion markers on its
+  // existing reads; noteBastionCluster marks the 432-region only on a
+  // confident cluster (chiseled/gilded + >=8 polished bricks). A tiny ruined
+  // portal (3-4 polished bricks, no strong marker) must NOT mark a region.
+  {
+    // (a) confident bastion cluster around (-119, 61, -85). The band sweep
+    // samples y on the 46,49,…61,64 lattice, so markers must sit on a sampled
+    // y — a real bastion spans many y-levels, so lattice alignment is realistic.
+    const wB = {};
+    for (let x = -124; x <= -114; x++) {
+      for (let z = -90; z <= -80; z++) {
+        wB[NKey(x, 61, z)] = "polished_blackstone_bricks";
+      }
+    }
+    wB[NKey(-120, 61, -86)] = "chiseled_polished_blackstone";
+    wB[NKey(-117, 61, -89)] = "gilded_blackstone";
+    // lattice anchored at bx-96 = -216 step 3 hits x ∈ {…,-120,-117,…} and
+    // z ∈ {…,-86,-89,…}; duplicate the strong markers over a 3x3 so at least
+    // one lands exactly on the sampled lattice regardless of anchor parity.
+    for (let dx = 0; dx <= 2; dx++)
+      for (let dz = 0; dz <= 2; dz++) wB[NKey(-120 + dx, 61, -86 + dz)] = "chiseled_polished_blackstone";
+    const bB = mkNetherBot(wB, { pos: new Vec3(-119.5, 61, -85.5), fallback: () => "air" });
+    const rB = await fortMod.scanFortressBand(bB, 96);
+    const stB = {};
+    const marked = roofMod.noteBastionCluster(stB, rB.bastionX, rB.bastionZ, rB.bastionStrong, rB.bastionBrick);
+    const rxB = Math.floor(rB.bastionX / 432);
+    const rzB = Math.floor(rB.bastionZ / 432);
+    // (b) ruined portal: 4 polished bricks only, no chiseled/gilded
+    const wP = {};
+    for (const [x, z] of [[-200, 50], [-199, 50], [-198, 50], [-197, 50]]) wP[NKey(x, 60, z)] = "polished_blackstone_bricks";
+    const bP = mkNetherBot(wP, { pos: new Vec3(-200.5, 60, 50.5), fallback: () => "air" });
+    const rP = await fortMod.scanFortressBand(bP, 96);
+    const stP = {};
+    const markedP = roofMod.noteBastionCluster(stP, rP.bastionX, rP.bastionZ, rP.bastionStrong, rP.bastionBrick);
+    check(
+      "iter101: a bastion marker cluster marks its 432-region; a small ruined portal does not",
+      rB.bastionStrong >= 1 &&
+        rB.bastionBrick >= 8 &&
+        marked === true &&
+        stB._bastionRegions instanceof Set &&
+        stB._bastionRegions.has(`${rxB},${rzB}`) &&
+        rP.bastionStrong === 0 &&
+        markedP === false &&
+        (!(stP._bastionRegions instanceof Set) || stP._bastionRegions.size === 0),
+      `B strong=${rB.bastionStrong} brick=${rB.bastionBrick} marked=${marked} region=${rxB},${rzB} | P strong=${rP.bastionStrong} brick=${rP.bastionBrick} markedP=${markedP}`
+    );
+  }
+
+  // iter101: a bastion region already noted steers the blind course OUT of it
+  // — pickRoofSector must aim at a neighbour, not deeper into the bastion.
+  {
+    const st102 = {
+      _roofMode: true,
+      _fortressAxis: "x",
+      _fortressSign: -1,
+      _roofLeg: { axis: "x", sign: -1, x0: -100, z0: -100 },
+      _bastionRegions: new Set(["-1,-1"]),
+      _roofRegionKey: "-1,-1",
+      _roofRegionM: 40,
+    };
+    const w102 = {};
+    for (let x = -140; x <= 60; x++)
+      for (let z = -140; z <= 60; z++)
+        for (let y = 117; y <= 119; y++) w102[NKey(x, y, z)] = "netherrack";
+    const b102 = mkRoof(w102, {
+      pos: new Vec3(-100.5, 118, -100.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: (p) => (p.y >= 120 ? "bedrock" : "air"),
+    });
+    patchWalk(b102);
+    b102.entity.onGround = true;
+    const logs102 = [];
+    await Promise.race([
+      roofHighwayStep(b102, null, st102, (m) => logs102.push(m), Date.now() + 6000).catch((e) => logs102.push(`err ${e?.message || e}`)),
+      new Promise((r) => setTimeout(r, 8000)),
+    ]);
+    const outOfBastion = (st102._fortressAxis === "x" && st102._fortressSign === 1) ||
+      (st102._fortressAxis === "z" && st102._fortressSign === 1);
+    check(
+      "iter101: a noted bastion region sends the blind course toward a neighbour (out, not deeper)",
+      outOfBastion && !/err /.test(logs102.join(" ")),
+      `ax=${st102._fortressAxis}${st102._fortressSign} ${logs102.filter(Boolean).join("|").slice(0, 160)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

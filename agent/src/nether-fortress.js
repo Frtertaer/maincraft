@@ -11289,13 +11289,25 @@ export async function farmBlazeStep(bot, mcData, state, log) {
 // the pearl leg steers off state.warpedForestPos. Returns
 // {found, x, y, z, name, warped:{x,y,z}|null}.
 export async function scanFortressBand(bot, radius = 96) {
-  const out = { found: false, x: 0, y: 0, z: 0, name: null, warped: null, checks: 0, yields: 0 };
+  const out = { found: false, x: 0, y: 0, z: 0, name: null, warped: null, checks: 0, yields: 0, bastionStrong: 0, bastionBrick: 0, bastionCount: 0, bastionX: 0, bastionZ: 0 };
   const me = bot?.entity?.position;
   if (!me || typeof bot?.blockAt !== "function") return out;
   const bx = Math.floor(me.x);
   const bz = Math.floor(me.z);
   let checks = 0;
   let sweeps = 0;
+  // iter101: passive bastion markers — counted on the same blockAt reads the
+  // fortress sweep already makes (no extra reads). polished/cracked polished
+  // blackstone bricks = brick cluster; chiseled polished blackstone and
+  // gilded blackstone = strong markers a ruined portal never has. The caller
+  // marks the 432-region a bastion only on a confident cluster.
+  let bastionStrong = 0;
+  let bastionBrick = 0;
+  let bastionCount = 0;
+  let bastionSx = 0;
+  let bastionSz = 0;
+  const BASTION_STRONG_RE = /^(chiseled_polished_blackstone|gilded_blackstone)$/;
+  const BASTION_BRICK_RE = /^(polished_blackstone_bricks|cracked_polished_blackstone_bricks)$/;
   // iter100: a count-only yield (every 2000) bounds the quantum by *reads*,
   // not by wall time. A real mineflayer blockAt decodes a chunk column per
   // call, so 2000 reads can exceed 20ms and a slow stretch still starves the
@@ -11318,10 +11330,27 @@ export async function scanFortressBand(bot, radius = 96) {
           out.name = n;
           out.checks = checks;
           out.yields = sweeps;
+          out.bastionStrong = bastionStrong;
+          out.bastionBrick = bastionBrick;
+          out.bastionCount = bastionCount;
+          out.bastionX = bastionCount ? Math.round(bastionSx / bastionCount) : 0;
+          out.bastionZ = bastionCount ? Math.round(bastionSz / bastionCount) : 0;
           return out;
         }
         if (!out.warped && n === "warped_nylium" && y >= 32 && y <= 95) {
           out.warped = { x, y, z };
+        }
+        // iter101: passive bastion markers on the same read — no extra blockAt.
+        if (BASTION_STRONG_RE.test(n)) {
+          bastionStrong += 1;
+          bastionCount += 1;
+          bastionSx += x;
+          bastionSz += z;
+        } else if (BASTION_BRICK_RE.test(n)) {
+          bastionBrick += 1;
+          bastionCount += 1;
+          bastionSx += x;
+          bastionSz += z;
         }
         // iter100: yield on EITHER the read cadence (2000) OR the 15ms wall
         // budget, so a slow blockAt cannot stretch a single quantum past the
@@ -11340,6 +11369,11 @@ export async function scanFortressBand(bot, radius = 96) {
   }
   out.checks = checks;
   out.yields = sweeps;
+  out.bastionStrong = bastionStrong;
+  out.bastionBrick = bastionBrick;
+  out.bastionCount = bastionCount;
+  out.bastionX = bastionCount ? Math.round(bastionSx / bastionCount) : 0;
+  out.bastionZ = bastionCount ? Math.round(bastionSz / bastionCount) : 0;
   return out;
 }
 
