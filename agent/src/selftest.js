@@ -13061,6 +13061,75 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter98 run 117: a fullRoof pole wedged at (-15,69,-66) on a DIGGABLE column
+  // (poleDigBlocked false) returned 0 for 34s because the dig never seated on
+  // the cell (not a mass cap). The bounded counter must retire reason=no-progress
+  // within ~5 holds, never the whole 35s knife on one cell.
+  {
+    const wA = {};
+    const AX = 9, AZ = -14, AY = 69;
+    for (let y = AY - 1; y <= 116; y++) wA[NKey(AX, y, AZ)] = "netherrack";
+    wA[NKey(AX, AY, AZ)] = "air";
+    const bA = mkRoof(wA, {
+      pos: new Vec3(AX + 0.5, AY, AZ + 0.5),
+      items: [{ name: "basalt", count: 48 }, { name: "stone_sword", count: 1 }], // no pick: dig never seats
+      fallback: () => "air",
+    });
+    bA.entity.onGround = true;
+    const stA = {
+      _committedRise: { x: AX, z: AZ, until: Date.now() + 300000, fullRoof: true },
+      _scanClimbTrial: {
+        x: AX, z: AZ, y0: AY - 3, bestY: AY, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: true, enterMiss: 0, progressAt: Date.now(), origin: { x: AX, z: AZ },
+      },
+    };
+    const logsA = [];
+    for (let i = 0; i < 7; i++) {
+      await netherHorizonStep(bA, null, stA, (m) => logsA.push(m)).catch((e) => logsA.push(`err ${e?.message || e}`));
+    }
+    const textA = logsA.join(" ");
+    const holdsA = (textA.match(/committed-rise hold/g) || []).length;
+    check(
+      "iter98: a frozen fullRoof pole on a diggable column retires no-progress within ~5 holds (no 35s knife)",
+      /reason=no-progress/.test(textA) && holdsA <= 4 && !stA._scanClimbTrial && !stA._committedRise && !/err /.test(textA),
+      `holds=${holdsA} ${textA.slice(0, 180)}`
+    );
+  }
+
+  // iter98 run 117: at y=80 with no fullRoof anchor the bot used the weak stair
+  // path, pinned _workY=82 and relocate-cashed 80->51. On the roof approach a
+  // reachable full column (adjacentRoofJoin) must be grabbed and climbed via
+  // the robust fullRoof path, not thrown away.
+  {
+    const wB = {};
+    const BX = 0, BZ = 0, BY = 80;
+    wB[NKey(BX, BY - 1, BZ)] = "netherrack";
+    for (let y = BY; y <= 116; y++) wB[NKey(BX + 2, y, BZ)] = "netherrack"; // adjacent full column
+    const bB = mkRoof(wB, {
+      pos: new Vec3(BX + 0.5, BY, BZ + 0.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "basalt", count: 48 }],
+      fallback: () => "air",
+    });
+    bB.entity.onGround = true;
+    const stB = { _committedRise: { x: BX, z: BZ, until: Date.now() + 300000 } }; // non-fullRoof
+    const logsB = [];
+    let minYB = BY;
+    for (let i = 0; i < 2; i++) {
+      await netherHorizonStep(bB, null, stB, (m) => logsB.push(m)).catch((e) => logsB.push(`err ${e?.message || e}`));
+      minYB = Math.min(minYB, bB.entity.position.y);
+    }
+    const textB = logsB.join(" ");
+    check(
+      "iter98: a y=80 rise grabs a reachable full column instead of cashing height",
+      /fullRoof-grab/.test(textB) &&
+        !!(stB._scanClimbTrial && stB._scanClimbTrial.fullRoof) &&
+        minYB >= BY - 0.5 &&
+        !/relocate-descend/.test(textB) &&
+        !/err /.test(textB),
+      `minY=${minYB.toFixed(1)} grab=${/fullRoof-grab/.test(textB)} full=${!!(stB._scanClimbTrial && stB._scanClimbTrial.fullRoof)} ${textB.slice(0, 160)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).

@@ -4969,6 +4969,12 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
       const ccx = x + 0.5;
       const ccz = z + 0.5;
       let parked = Math.abs(p.x - ccx) < ctr && Math.abs(p.z - ccz) < ctr;
+      // iter98 run 117: a frozen fullRoof pole at (-15,69,-66) could not reach
+      // the 0.4 center (wedged against the shaft wall) and returned 0 for 34s.
+      // In a WALLED shaft (>=2 solid cardinals) walls hold the bot on the cell
+      // — there is no open lip to graze — so being anywhere in the target cell
+      // is a safe park. Open faces keep the strict center gate.
+      if (!parked && opts?.noBurrow && sideWalls >= 2 && Math.floor(p.x) === x && Math.floor(p.z) === z) parked = true;
       const parkTries = opts?.noBurrow ? 16 : 8;
       for (let t = 0; !parked && t < parkTries && Date.now() < deadline - 1500; t++) {
         try {
@@ -9024,12 +9030,32 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     }
     mem._jacketHot = 0;
   }
-  const anchor = fullRoofAnchor(mem);
+  let anchor = fullRoofAnchor(mem);
   // Origin cell or an enclosed mass cell. A lip that only scans as the
   // wall is not the shaft — poling it starts the 35s knife off the column.
-  const trialA = mem._scanClimbTrial;
+  let trialA = mem._scanClimbTrial;
   const ax = Math.floor(p.x);
   const az = Math.floor(p.z);
+  // iter98 run 117: on the roof approach (72<=y<88) with no live fullRoof
+  // anchor/trial, grab a reachable full column (within the adjacentRoofJoin
+  // radius) before the weak stair/relocate path burns the altitude. adjac-
+  // entRoofJoin already excludes hot shells, banned/blocked columns and a
+  // non-104 mass, so a lava stub or an unclimbable pillar still falls through
+  // to the iter82 descent. This is the missing commit over run 117's 125m.
+  if (!anchor && !trialA && y >= 72 && y < 88) {
+    const join = adjacentRoofJoin(bot, mem, y);
+    if (join && join.maxRunEnd >= 104) {
+      mem._committedRise = { x: join.x, z: join.z, until: Date.now() + 120000, fullRoof: true };
+      mem._scanClimbTrial = {
+        x: join.x, z: join.z, y0: y, bestY: y, miss: 0, t: Date.now(), until: Date.now() + 90000,
+        fullRoof: true, inside: false, enterMiss: 0, progressAt: Date.now(), origin: { x: join.x, z: join.z },
+      };
+      mem._climbGrace = 30;
+      log?.(`[nether] fullRoof-grab @${join.x},${join.z} y=${y} end=${join.maxRunEnd}`);
+      anchor = fullRoofAnchor(mem);
+      trialA = mem._scanClimbTrial;
+    }
+  }
   // iter95 run 114: a fullRoof climb that already entered and gained +y (or
   // was seen closing on the column) must never drop back into the enter phase
   // just because its own dug shaft makes the shifted cell fail the 8-sample
@@ -9162,6 +9188,36 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     if (pcap && poleDigBlocked(bot, Math.floor(pcap.x), Math.floor(pcap.y), Math.floor(pcap.z))) {
       return travelDone(log, retireScanClimb(mem, trialA.x, trialA.z, Math.floor(pcap.y), "no-progress"));
     }
+  }
+  // iter98 run 117: bound the no-progress knife on a frozen cell. A fullRoof
+  // pole wedged at one (x,y,z) with rose=0 for 5 straight ticks is not going to
+  // resolve by waiting the full 35s — retire reason=no-progress at once (roof
+  // hand-off at y>=72). A non-fullRoof committed rise stuck at y=74..87 hands
+  // to the iter82 saw: absorbStuckRise tries the guarded crust-pillar on a
+  // clean upward shaft and otherwise commits the sanctioned descent (lava/
+  // ghast/unbreakable stub still descend — iter82 unchanged).
+  if (!rose) {
+    const pc = bot.entity?.position;
+    const cx = pc ? Math.floor(pc.x) : ax;
+    const cy = pc ? Math.floor(pc.y) : y;
+    const cz = pc ? Math.floor(pc.z) : az;
+    const key = `${cx},${cy},${cz}`;
+    const st = mem._climbStuck;
+    if (st && st.key === key) st.n += 1;
+    else mem._climbStuck = { key, n: 1 };
+    if (anchor && trialA?.fullRoof && mem._climbStuck.n >= 5) {
+      mem._climbStuck = null;
+      return travelDone(log, retireScanClimb(mem, trialA.x, trialA.z, cy, "no-progress"));
+    }
+    if (!anchor && cy >= 74 && cy < 88) {
+      const stuckOut = await absorbStuckRise(bot, mem, log, cy, { mcData, deadline }).catch(() => null);
+      if (stuckOut) {
+        mem._climbStuck = null;
+        return stuckOut;
+      }
+    }
+  } else {
+    mem._climbStuck = null;
   }
   const q = bot.entity?.position;
   {
