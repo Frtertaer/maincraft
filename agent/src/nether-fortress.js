@@ -10823,6 +10823,160 @@ function approachStepCandidates(me, target) {
   return out;
 }
 
+// Guarded open-gap bridge support. This is deliberately separate from the
+// roof highway deck: fortressMicroStep may cross a cave_air tear only one
+// verified cardinal cube at a time, only from a solid under-block face, only
+// in sneak, and never with gravel/sand/soul-sand. The run cap is a second
+// failure stop — sideways bridge drift that stops closing on the target is
+// treated as void, not as a license to deck into the lava ocean.
+const APPROACH_BRIDGE_MATS = [
+  "cobbled_deepslate",
+  "cobblestone",
+  "blackstone",
+  "basalt",
+  "polished_basalt",
+  "nether_bricks",
+  "red_nether_bricks",
+  "netherrack",
+];
+const APPROACH_BRIDGE_MAX = 14;
+const APPROACH_VETO_MS = 90000;
+const APPROACH_BRIDGE_THREAT = /^(ghast|blaze|skeleton|wither_skeleton|piglin|piglin_brute|hoglin|zoglin|magma_cube)$/;
+
+function approachBridgeItem(bot) {
+  const items = invItems(bot);
+  for (const name of APPROACH_BRIDGE_MATS) {
+    const it = items.find((i) => i?.name === name && (i.count || 0) > 0);
+    if (it) return it;
+  }
+  return null;
+}
+
+function approachBridgeDist(bot, target) {
+  const me = bot?.entity?.position;
+  if (!me || !target) return Infinity;
+  return Math.hypot((target.x || 0) - me.x, (target.z || 0) - me.z);
+}
+
+function approachBridgeRec(bot, target) {
+  const key = `${Math.floor(target?.x ?? 0)},${Math.floor(target?.y ?? 0)},${Math.floor(target?.z ?? 0)}`;
+  const d = approachBridgeDist(bot, target);
+  let rec = bot?._approachBridge;
+  if (!rec || rec.key !== key) rec = bot._approachBridge = { key, count: 0, bestD: d };
+  rec.bestD = Math.min(Number.isFinite(rec.bestD) ? rec.bestD : d, d);
+  return rec;
+}
+
+function approachBridgeAllowed(bot, target) {
+  const rec = approachBridgeRec(bot, target);
+  const d = approachBridgeDist(bot, target);
+  if ((rec.count || 0) >= APPROACH_BRIDGE_MAX) return false;
+  // A short sideways jog is legitimate around a fin; sustained outward deck
+  // growth is the classic lava-ocean mistake and terminates the line.
+  if ((rec.count || 0) >= 4 && d > (rec.bestD || d) + 3) return false;
+  return true;
+}
+
+function approachNoteMove(bot, target, reason) {
+  if (reason === "bridge-gap") {
+    const rec = approachBridgeRec(bot, target);
+    rec.count = (rec.count || 0) + 1;
+    rec.bestD = Math.min(rec.bestD || Infinity, approachBridgeDist(bot, target));
+  } else {
+    try { bot._approachBridge = null; } catch { /* diagnostics only */ }
+  }
+  return { moved: true, reason };
+}
+
+function approachCellKey(x, y, z) {
+  return `${x},${y},${z}`;
+}
+
+function approachMarkBridgeCell(bot, x, y, z) {
+  try {
+    if (!bot._approachBridgeCells) bot._approachBridgeCells = Object.create(null);
+    bot._approachBridgeCells[approachCellKey(x, y, z)] = Date.now() + 10 * 60000;
+  } catch {
+    /* memory is best-effort */
+  }
+}
+
+function approachKnownBridgeCell(bot, x, y, z) {
+  return (bot?._approachBridgeCells?.[approachCellKey(x, y, z)] || 0) > Date.now();
+}
+
+function approachCellVetoed(bot, x, y, z) {
+  const box = bot?._approachVetoes;
+  const until = box?.[approachCellKey(x, y, z)] || 0;
+  return until > Date.now();
+}
+
+function approachNoteCellVeto(bot, x, y, z, ms = APPROACH_VETO_MS) {
+  try {
+    if (!bot._approachVetoes) bot._approachVetoes = Object.create(null);
+    bot._approachVetoes[approachCellKey(x, y, z)] = Date.now() + ms;
+  } catch {
+    /* memory is best-effort */
+  }
+}
+
+function approachLineOfSight(bot, a, b) {
+  if (!a || !b) return false;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const d = Math.hypot(dx, dy, dz);
+  const steps = Math.max(1, Math.ceil(d * 2));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const blk = blockAt(bot, a.x + dx * t, a.y + dy * t, a.z + dz * t);
+    if (blk && !isAir(blk) && blk.boundingBox === "block") return false;
+  }
+  return true;
+}
+
+function approachBridgeThreat(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const nm = entName(e);
+    if (!APPROACH_BRIDGE_THREAT.test(nm)) continue;
+    const d = dist3(me, e.position);
+    const dy = Math.abs(e.position.y - me.y);
+    const maxD = nm === "ghast" ? 32 : /^(blaze|skeleton|wither_skeleton)$/.test(nm) ? 20 : 10;
+    const maxDy = nm === "ghast" ? 12 : 8;
+    if (d > maxD || dy > maxDy) continue;
+    const eye = { x: me.x, y: me.y + 1.55, z: me.z };
+    const foeEye = { x: e.position.x, y: e.position.y + 1.2, z: e.position.z };
+    if (approachLineOfSight(bot, eye, foeEye)) return nm;
+  }
+  return null;
+}
+
+async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
+  const dx = x - bx;
+  const dz = z - bz;
+  if (y !== by || Math.abs(dx) + Math.abs(dz) !== 1 || typeof bot?.placeBlock !== "function") return false;
+  const under = blockAt(bot, bx, by - 1, bz);
+  if (!standableFloor(under)) return false;
+  try {
+    await bot.equip(item, "hand");
+  } catch {
+    return false;
+  }
+  try {
+    const facePoint = under.position?.offset
+      ? under.position.offset(0.5 + dx * 0.5, 0.5, 0.5 + dz * 0.5)
+      : { x: bx + 0.5 + dx * 0.5, y: by - 0.5, z: bz + 0.5 + dz * 0.5 };
+    if (typeof bot.lookAt === "function") await bot.lookAt(facePoint, true).catch(() => null);
+    await bot.placeBlock(under, new Vec3(dx, 0, dz));
+  } catch {
+    return false;
+  }
+  return standableFloor(blockAt(bot, x, y - 1, z));
+}
+
 async function fortressMicroStep(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
@@ -10835,23 +10989,36 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
   let sawVoid = false;
   let sawWall = false;
   let sawNoFloor = false;
+  let sawThreat = false;
+  let sawNoMat = false;
+  let sawPlaceFail = false;
+  let sawRunLimit = false;
   for (const dir of approachStepCandidates(me, target)) {
     for (const dy of dyPref) {
       const x = bx + dir.x;
       const y = by + dy;
       const z = bz + dir.z;
       if (Math.abs(y - by) > 1) continue;
+      if (approachCellVetoed(bot, x, y, z)) continue;
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
-        continue;
-      }
-      if (!dropSafe(bot, x, y, z)) {
-        sawVoid = true;
+        approachNoteCellVeto(bot, x, y, z);
         continue;
       }
       const floor = blockAt(bot, x, y - 1, z);
       const feet = blockAt(bot, x, y, z);
       const head = blockAt(bot, x, y + 1, z);
+      // dropSafe remains absolute for ordinary walking/carving. A missing
+      // floor is evaluated below by the guarded bridge path instead of being
+      // rejected here before placement can even be considered.
+      // A cube this controller already placed and verified is legal bridge
+      // deck even though its neighbors are open void. Natural/unverified
+      // floors still face the unchanged 3x3 dropSafe skirt.
+      if (standableFloor(floor) && !dropSafe(bot, x, y, z) && !approachKnownBridgeCell(bot, x, y, z)) {
+        sawVoid = true;
+        approachNoteCellVeto(bot, x, y, z);
+        continue;
+      }
       if (hotKind(floor) || hotKind(feet) || hotKind(head)) {
         sawLava = true;
         continue;
@@ -10862,7 +11029,7 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
           went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
         }
-        if (went) return { moved: true, reason: dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk" };
+        if (went) return approachNoteMove(bot, target, dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk");
         continue;
       }
       if (standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
@@ -10906,35 +11073,91 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
           if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
             went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
           }
-          if (went) return { moved: true, reason: dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2" };
+          if (went) return approachNoteMove(bot, target, dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2");
         }
         continue;
       }
       if (!standableFloor(floor)) {
         sawNoFloor = true;
-        // One bridge cube only where the missing floor is a shallow dry gap.
-        // The column and the walking cell are vetted twice: before spending
-        // the cube and again after placement through safeGoto.
-        const below2 = blockAt(bot, x, y - 2, z);
-        const mat = pickBridgeItem(bot, true) || pickBridgeItem(bot, false);
-        if (!mat || hotKind(below2) || lavaGoal(bot, x, y, z) || !dropSafe(bot, x, y, z)) {
-          if (!mat || hotKind(below2)) sawLava = true;
-          else sawVoid = true;
+        // Deep cave_air is bridgeable only as a same-level cardinal sneak
+        // step. The placed cube must come from the solid block currently
+        // under the boots and verify in the target floor cell before any
+        // movement; no confirmation means no step, ever.
+        const cardinal = dy === 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1;
+        if (!cardinal || !isAir(feet) || !isAir(head)) continue;
+        const overhead = blockAt(bot, x, y + 2, z);
+        if (hotKind(floor) || hotKind(feet) || hotKind(head) || hotKind(overhead) ||
+            lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) {
+          sawLava = true;
+          approachNoteCellVeto(bot, x, y, z);
           continue;
         }
-        const placed = await placeIntoCell(bot, mat, x, y - 1, z).catch(() => false);
-        if (!placed) continue;
+        const threat = approachBridgeThreat(bot);
+        if (threat) {
+          sawThreat = true;
+          approachNoteCellVeto(bot, x, y, z, 10000);
+          continue;
+        }
+        const mat = approachBridgeItem(bot);
+        if (!mat) {
+          sawNoMat = true;
+          approachNoteCellVeto(bot, x, y, z, 20000);
+          continue;
+        }
+        if (!approachBridgeAllowed(bot, target)) {
+          sawRunLimit = true;
+          approachNoteCellVeto(bot, x, y, z);
+          continue;
+        }
+        let placed = false;
+        try {
+          bot.setControlState?.("sneak", true);
+          placed = await placeApproachBridge(bot, mat, bx, by, bz, x, y, z);
+        } finally {
+          if (!placed) {
+            try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+          }
+        }
+        if (!placed) {
+          sawPlaceFail = true;
+          approachNoteCellVeto(bot, x, y, z, 20000);
+          continue;
+        }
+        approachMarkBridgeCell(bot, x, y, z);
         const feetNow = blockAt(bot, x, y, z);
         const headNow = blockAt(bot, x, y + 1, z);
-        if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow)) {
+        const verifiedFloor = blockAt(bot, x, y - 1, z);
+        if (standableFloor(verifiedFloor) && isAir(feetNow) && isAir(headNow) && !approachBridgeThreat(bot)) {
           const stepEnd = Math.min(deadline, Date.now() + 2600);
-          const went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
-          if (went) return { moved: true, reason: "bridge-gap" };
+          let went = false;
+          try {
+            // The cell is already verified and cardinal. A direct sneak step
+            // is safer than asking the generic pathfinder to path onto a
+            // one-wide deck it commonly marks as an exposed edge.
+            went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+            if (!went) went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+          } finally {
+            try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+          }
+          if (went) return approachNoteMove(bot, target, "bridge-gap");
         }
+        try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+        sawPlaceFail = true;
       }
     }
   }
-  return { moved: false, reason: sawLava ? "lava-veto" : sawVoid ? "void-veto" : sawWall ? "sealed-wall" : sawNoFloor ? "no-safe-floor" : "no-safe-step" };
+  return {
+    moved: false,
+    reason: sawLava ? "lava-veto"
+      : sawThreat ? "threat-veto"
+      : sawNoMat ? "bridge-no-material"
+      : sawPlaceFail ? "bridge-place-fail"
+      : sawRunLimit ? "bridge-length-veto"
+      : sawVoid ? "void-veto"
+      : sawWall ? "sealed-wall"
+      : sawNoFloor ? "no-safe-floor"
+      : "no-safe-step",
+  };
 }
 
 // Contact approach — ONE verified hop toward a scanned fortress target

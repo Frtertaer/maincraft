@@ -26548,6 +26548,14 @@ async function split5ClearFire(bot, mcData, spawnerPos, deadline) {
 function split5ValidateSpawner(bot, cand) {
   if (!cand) return null;
   const block = cand.name ? cand : nfBlockAt(bot, cand.x, cand.y, cand.z);
+  // A previously validated cage remains valid while its chunk is merely
+  // unloaded (blockAt null). If the chunk IS loaded and the block is gone or
+  // changed, validation below still rejects it. This distinction is what
+  // keeps split5 ownership continuous instead of handing the same cage back
+  // to the legacy farm loop on every scan miss.
+  if (!block && !cand.name && Number.isFinite(cand.x) && Number.isFinite(cand.y) && Number.isFinite(cand.z)) {
+    return { name: "spawner", position: new Vec3(Math.floor(cand.x), Math.floor(cand.y), Math.floor(cand.z)), cached: true };
+  }
   if (!block || !isBlazeSpawner(bot, block)) return null;
   return block;
 }
@@ -26808,7 +26816,13 @@ async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
         const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
         moved = stepped === "went" || stepped === "near";
       }
-      if (!moved) split5TargetFail(bot, state, spawner.position);
+      // A validated cage is persistent structural memory, not a disposable
+      // entity target. Positional blacklisting here used to hand control to
+      // legacy farmBlazeStep, which did not consult that blacklist and pulled
+      // the bot back to the same cage — the x240↔x248 oscillation. Keep the
+      // failure visible but keep split5 ownership and let the approach veto
+      // memory try alternate sides/levels on the next step.
+      if (!moved) state._split5SpawnerFail = { n: (state._split5SpawnerFail?.n || 0) + 1, at: Date.now() };
       rods = countItem(bot, (i) => i?.name === "blaze_rod");
       const why = bot?._lastFortressApproach?.reason || "no-brick-stand";
       return split5FarmResult(moved ? "approach blaze spawner" : `spawner approach refused reason=${why}`, rods);

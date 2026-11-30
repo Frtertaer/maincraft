@@ -7757,11 +7757,15 @@ const mkCtx = (world, over = {}) => ({
       );
 
       const voided = mkApproachBot(mkApproachWorld({ voidGap: true }));
+      // Unsafe-void contract: with no non-falling bridge stock this remains a
+      // refusal, never a step. iter105 separately covers the inverse case —
+      // the same tear with verified stock, no lava, and no LoS threat.
+      voided.inventory.items = () => [{ name: "stone_pickaxe", count: 1 }, { name: "gravel", count: 8 }];
       const rVoid = await fortMod.fortressApproach(voided, null, { x: 4, y: 48, z: 0 }, Date.now() + 12000);
       check(
         "iter103: an unbridged void column still refuses with reason= and never digs",
         rVoid === "refused" &&
-          /void|drop|no-safe/.test(voided._lastFortressApproach?.reason || "") &&
+          /void|drop|no-safe|bridge-no-material/.test(voided._lastFortressApproach?.reason || "") &&
           !voided._hist.some((h) => /^dig:/.test(h)) &&
           Math.floor(voided.entity.position.x) === 0,
         `r=${rVoid} reason=${voided._lastFortressApproach?.reason} hist=${voided._hist.join(",")}`
@@ -7924,6 +7928,120 @@ const mkCtx = (world, over = {}) => ({
           bW._hist.includes("equip:stone_axe") &&
           bW._hist.includes("attack:blaze"),
         `row=${JSON.stringify(rowW)} hist=${bW._hist.join(",")}`
+      );
+    }
+
+    // iter105 run 125: a deep cave_air tear at the fortress approach is not
+    // automatically void-veto. With non-falling stock, no lava and no LoS
+    // threat the approach places one verified cube from the under-block face
+    // under continuous sneak, then steps onto it; one call never means one
+    // leap across the whole tear.
+    {
+      const mkGapBot = (items, opts = {}) => {
+        const w = {};
+        w[NKey(0, 47, 0)] = "netherrack";
+        if (opts.farSide !== false) {
+          w[NKey(3, 47, 0)] = "netherrack";
+          w[NKey(4, 47, 0)] = "netherrack";
+        }
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 48, 0.5),
+          items,
+          fallback: () => "air",
+        });
+        if (opts.noPlace) b.placeBlock = async () => { b._hist.push("place-fail"); };
+        // mkNetherBot's lookAt closure writes the inner object; bridge walking
+        // needs the emitter copy used by patchWalk.
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        return b;
+      };
+      const md = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const bG = mkGapBot([{ name: "blackstone", count: 8 }]);
+      patchWalk(bG);
+      const rowsG = [];
+      for (let i = 0; i < 2; i++) {
+        const r = await fortMod.fortressMicroStep(bG, md, { x: 4, y: 48, z: 0 }, Date.now() + 9000);
+        rowsG.push({ moved: r?.moved, reason: r?.reason, x: Math.floor(bG.entity.position.x), z: Math.floor(bG.entity.position.z) });
+      }
+      const floor1 = bG.blockAt(new Vec3(1, 47, 0))?.name;
+      const floor2 = bG.blockAt(new Vec3(2, 47, 0))?.name;
+      const firstPlace = bG._hist.indexOf("place");
+      const firstSneak = bG._hist.indexOf("sneak=true");
+      check(
+        "iter105: guarded sneak-bridge places verified non-falling cubes and crosses one cell at a time",
+        rowsG.every((r) => r.moved === true && r.reason === "bridge-gap") &&
+          rowsG.map((r) => r.x).join(",") === "1,2" &&
+          floor1 === "blackstone" && floor2 === "blackstone" &&
+          firstSneak >= 0 && firstPlace > firstSneak,
+        `rows=${JSON.stringify(rowsG)} floors=${floor1},${floor2} hist=${bG._hist.join(",")}`
+      );
+    }
+
+    // iter105 strict bridge vetoes: no falling-only stock, no unverified
+    // placement, and no lava face. In every case the boots stay on the shore.
+    {
+      const mkGapBot2 = (items, opts = {}) => {
+        const w = {};
+        w[NKey(0, 47, 0)] = "netherrack";
+        if (opts.lava) {
+          // Ring every cardinal exit, not just the forward cell: this test is
+          // the absolute lava veto, while the separate iter104 case covers
+          // legitimate sideways bypass around one hot face.
+          for (const [lx, lz] of [[1, 1], [0, 1], [0, -1], [-1, 0]]) w[NKey(lx, 48, lz)] = "lava";
+        }
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 48, 0.5),
+          items,
+          fallback: () => "air",
+        });
+        if (opts.noPlace) b.placeBlock = async () => { b._hist.push("place-fail"); };
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        return b;
+      };
+      const md = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const gravel = mkGapBot2([{ name: "gravel", count: 16 }]);
+      const rGravel = await fortMod.fortressMicroStep(gravel, md, { x: 4, y: 48, z: 0 }, Date.now() + 5000);
+      const fail = mkGapBot2([{ name: "netherrack", count: 8 }], { noPlace: true });
+      const rFail = await fortMod.fortressMicroStep(fail, md, { x: 4, y: 48, z: 0 }, Date.now() + 5000);
+      const lava = mkGapBot2([{ name: "netherrack", count: 8 }], { lava: true });
+      const rLava = await fortMod.fortressMicroStep(lava, md, { x: 4, y: 48, z: 0 }, Date.now() + 5000);
+      check(
+        "iter105: gravel-only stock, unverified placement, and cardinal lava never step into the gap",
+        rGravel?.moved === false && /bridge-no-material|void-veto|no-safe/.test(rGravel?.reason || "") &&
+          rFail?.moved === false && rFail?.reason === "bridge-place-fail" &&
+          rLava?.moved === false && rLava?.reason === "lava-veto" &&
+          Math.floor(gravel.entity.position.x) === 0 &&
+          Math.floor(fail.entity.position.x) === 0 &&
+          Math.floor(lava.entity.position.x) === 0 &&
+          !gravel._hist.includes("place") &&
+          !lava._hist.includes("place"),
+        `gravel=${JSON.stringify(rGravel)} fail=${JSON.stringify(rFail)} lava=${JSON.stringify(rLava)} histF=${fail._hist.join(",")}`
+      );
+    }
+
+    // iter105 threat veto: a ghast/blaze-class knock threat with line of
+    // sight freezes open-deck placement before the first cube is risked.
+    {
+      const wT = { [NKey(0, 47, 0)]: "netherrack" };
+      const bT = mkRoof(wT, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "blackstone", count: 8 }],
+        fallback: () => "air",
+      });
+      bT.entities[68] = {
+        id: 68,
+        name: "ghast",
+        type: "mob",
+        kind: "Hostile mobs",
+        position: new Vec3(4.5, 50, 0.5),
+        isValid: true,
+      };
+      const rT = await fortMod.fortressMicroStep(bT, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 5000);
+      check(
+        "iter105: a line-of-sight ghast threat vetoes open bridge placement",
+        rT?.moved === false && rT?.reason === "threat-veto" &&
+          Math.floor(bT.entity.position.x) === 0 && !bT._hist.includes("place"),
+        `r=${JSON.stringify(rT)} pos=${bT.entity.position} hist=${bT._hist.join(",")}`
       );
     }
 
