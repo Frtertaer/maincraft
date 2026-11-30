@@ -2032,7 +2032,17 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
     // sector. 200m spent 13+ minutes in one empty quadrant (run 112). A
     // pinned site keeps the 320m flank cycle below — that path is not
     // the search.
-    if (!site && (mem._roofNeedCourse || legLen >= ROOF_LEG_M)) {
+    // iter100 run 119: a stale leg that points back into ALREADY-SCANNED
+    // ground (the highway reached y=118 at (-22,-73) but mem._roofLeg was
+    // still the +z leg left over from the spawn corridor, and nothing set
+    // _roofNeedCourse) is imposed blindly — the bot bored +z straight back
+    // across the spawn it had already crossed. A blind leg whose ahead
+    // sectors all score ≤ 0 (every one already in _roofSeen) is spent, not
+    // live: re-commit to an unvisited quarter exactly like a course need.
+    // This never fires on a leg pointing at fresh ground (score > 0).
+    const staleSeenLeg =
+      !site && sectorScore(mem, pos, leg.axis, leg.sign, 5) <= 0;
+    if (!site && (mem._roofNeedCourse || staleSeenLeg || legLen >= ROOF_LEG_M)) {
       if (commitRoofCourse(bot, mem, pos, log)) leg = mem._roofLeg;
     } else if (legLen >= 320) {
       const DIRS = [["x", 1], ["z", 1], ["x", -1], ["z", -1]];

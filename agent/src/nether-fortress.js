@@ -11296,6 +11296,13 @@ export async function scanFortressBand(bot, radius = 96) {
   const bz = Math.floor(me.z);
   let checks = 0;
   let sweeps = 0;
+  // iter100: a count-only yield (every 2000) bounds the quantum by *reads*,
+  // not by wall time. A real mineflayer blockAt decodes a chunk column per
+  // call, so 2000 reads can exceed 20ms and a slow stretch still starves the
+  // event loop between yields. Add a wall-clock budget: yield whenever 15ms
+  // have elapsed since the last yield (or every 2000 reads, whichever first).
+  // Radius (96) and the y=46..84 sweep are unchanged — only the cadence.
+  let lastYield = Date.now();
   outer:
   for (let x = bx - radius; x <= bx + radius; x += 3) {
     for (let z = bz - radius; z <= bz + radius; z += 3) {
@@ -11316,9 +11323,13 @@ export async function scanFortressBand(bot, radius = 96) {
         if (!out.warped && n === "warped_nylium" && y >= 32 && y <= 95) {
           out.warped = { x, y, z };
         }
-        if (checks % 2000 === 0) {
+        // iter100: yield on EITHER the read cadence (2000) OR the 15ms wall
+        // budget, so a slow blockAt cannot stretch a single quantum past the
+        // keepalive window. The time check is cheap (one Date.now per read).
+        if (checks % 2000 === 0 || Date.now() - lastYield >= 15) {
           sweeps += 1;
           if (checks >= 54000) break outer; // ~54k checks is the budget — never the whole belt
+          lastYield = Date.now();
           // every 5th yield is a REAL ~10ms pause, not a bare setImmediate —
           // fast tunneling on the y115-119 deck drifted server ticks under it
           if (sweeps % 5 === 0) await sleep(10);

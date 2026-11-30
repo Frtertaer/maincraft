@@ -13189,6 +13189,78 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter100 run 119 Q-A: scanFortressBand's yield was count-only (every 2000
+  // reads). A real blockAt decodes a chunk per call, so one 2000-read quantum
+  // could exceed the keepalive window (the 22 lag spikes at y=118). The sweep
+  // must now also yield on a 15ms WALL budget while still finding a brick at
+  // y=52 from y=118..119 on the FULL 96m radius and still yielding.
+  {
+    const bFast = mkNetherBot(
+      { [NKey(72, 52, 12)]: "nether_bricks" },
+      { pos: new Vec3(0.5, 119, 0.5), fallback: (p) => (p.y <= 90 ? "netherrack" : "air") }
+    );
+    const rFast = await fortMod.scanFortressBand(bFast, 96);
+    const dFast = Math.hypot(rFast.x - 0.5, rFast.z - 0.5);
+    check(
+      "iter100: scanFortressBand yields on a 15ms budget and still finds y=52 brick at 96m from y=119",
+      rFast &&
+        rFast.found === true &&
+        rFast.name === "nether_bricks" &&
+        rFast.y === 52 &&
+        Math.abs(dFast - Math.hypot(72, 12)) <= 2 &&
+        rFast.yields >= 1,
+      `r=${JSON.stringify(rFast)}`
+    );
+  }
+
+  // iter100 run 119 Q-B: the highway reached (-22,118,-73) after climbing to
+  // y=118, but _roofLeg was still the +z leg from the spawn corridor and
+  // nothing armed _roofNeedCourse — the bot bored +z straight back across the
+  // already-scanned spawn (18,41,10). A blind leg whose ahead sectors are all
+  // already seen must re-commit to unvisited ground, not impose the stale leg.
+  {
+    const st100 = {
+      _roofMode: true,
+      _fortressAxis: "z",
+      _fortressSign: 1,
+      _roofLeg: { axis: "z", sign: 1, x0: -22, z0: -73 },
+    };
+    // record the (18,41,10)->(-22,118,-73) climb the way the live step does
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      roofMod.noteRoofSector(st100, { x: 18 + (-22 - 18) * t, y: 41 + 77 * t, z: 10 + (-73 - 10) * t });
+    }
+    const w100 = {};
+    for (let x = -60; x <= 40; x++)
+      for (let z = -100; z <= 60; z++)
+        for (let y = 116; y <= 119; y++) w100[NKey(x, y, z)] = "netherrack";
+    const b100 = mkRoof(w100, {
+      pos: new Vec3(-22.5, 118, -73.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    patchWalk(b100);
+    b100.entity.onGround = true;
+    const logs100 = [];
+    await Promise.race([
+      roofHighwayStep(b100, null, st100, (m) => logs100.push(m), Date.now() + 6000).catch((e) =>
+        logs100.push(`err ${e?.message || e}`)
+      ),
+      new Promise((r) => setTimeout(r, 8000)),
+    ]);
+    const text100 = logs100.join(" ");
+    // the spawn sector 0,0 is seen; the stale +z leg must not survive as the
+    // chosen heading — the course re-picks off the z+ spawn ray.
+    check(
+      "iter100: a stale +z leg at (-22,118,-73) does not bore back across the seen spawn (18,→) corridor",
+      st100._roofSeen instanceof Set &&
+        st100._roofSeen.has("0,0") &&
+        !(st100._fortressAxis === "z" && st100._fortressSign === 1) &&
+        !/err /.test(text100),
+      `ax=${st100._fortressAxis}${st100._fortressSign} seen00=${st100._roofSeen && st100._roofSeen.has("0,0")} ${text100.slice(0, 200)}`
+    );
+  }
+
   // iter87 run 106: jacket-retire at (28,85,-44) did not ban the column
   // (_scanClimbTrial was unset), then fullRoof-commit accepted the cold
   // 1x1 at (28,-45) and dropped the live upgrade to (72,-48).
