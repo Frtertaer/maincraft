@@ -2263,12 +2263,16 @@ function halt(bot) {
   }
 }
 
-async function digSolid(bot, mcData, x, y, z, deadline) {
+async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false) {
   const block = blockAt(bot, x, y, z);
   // Missing chunk stays put. Air is already clear.
   if (!block) return false;
   if (isAir(block)) return true;
-  if (!diggable(block)) return false;
+  // Ordinary shaft/roof digs keep the old no-quarry rule for fortress brick.
+  // fortressMicroStep is the sole caller with allowFortress=true; its own
+  // narrower approachDiggable list still excludes spawner, chest, obsidian,
+  // bedrock, fluids, fire, and every non-structure block class.
+  if (!diggable(block) && !(allowFortress && approachDiggable(block))) return false;
   for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
   }
@@ -10462,6 +10466,7 @@ function swordItem(bot) {
     items.find((i) => i?.name === "iron_sword") ||
     items.find((i) => i?.name === "diamond_sword") ||
     items.find((i) => /_sword$/.test(i?.name || "")) ||
+    items.find((i) => /_axe$/.test(i?.name || "")) ||
     null
   );
 }
@@ -10766,7 +10771,7 @@ function approachDiggable(block) {
   if (approachNoDigName(n) || block.diggable === false) return false;
   // The approach is a 1x2 probe through natural crust or fortress brickwork,
   // not a quarry: keep the material class narrow and never open ore/loot.
-  return /^(netherrack|basalt|smooth_basalt|blackstone|nether_bricks|nether_brick_stairs|nether_brick_fence|nether_brick_wall)$/.test(n);
+  return /^(netherrack|basalt|smooth_basalt|blackstone|nether_bricks|red_nether_bricks|nether_brick_stairs|red_nether_brick_stairs|nether_brick_fence|nether_brick_wall|nether_brick_slab|red_nether_brick_slab)$/.test(n);
 }
 
 function approachHotNeighbor(bot, x, y, z) {
@@ -10777,17 +10782,30 @@ function approachHotNeighbor(bot, x, y, z) {
 }
 
 function approachStepCandidates(me, target) {
-  const dx = target.x - me.x;
-  const dz = target.z - me.z;
+  // Block positions are integer cell origins; comparing them with the bot's
+  // centered x.5/z.5 otherwise invents a half-block lateral bearing. Entity
+  // positions are already fractional and must be used exactly as-is.
+  const tx = Number.isFinite(target.x) && Math.abs(target.x - Math.round(target.x)) < 1e-6 ? Math.floor(target.x) + 0.5 : target.x;
+  const tz = Number.isFinite(target.z) && Math.abs(target.z - Math.round(target.z)) < 1e-6 ? Math.floor(target.z) + 0.5 : target.z;
+  const dx = tx - me.x;
+  const dz = tz - me.z;
   const ux = Math.abs(dx) > 0.35 ? Math.sign(dx) : 0;
   const uz = Math.abs(dz) > 0.35 ? Math.sign(dz) : 0;
+  // Cardinal components lead: inside solid mass a diagonal dig is often
+  // uncornerable even when both component walls are drillable. The diagonal
+  // and the rotated ±90° alternatives remain as bypasses, then true backward
+  // legs last — they are only for rounding a local hazard, never the default.
   const raw = [
-    [ux, uz],
     [ux, 0],
     [0, uz],
+    [ux, uz],
     [ux, -uz],
     [-uz, ux],
     [uz, -ux],
+    [-ux, uz],
+    [-ux, 0],
+    [0, -uz],
+    [-ux, -uz],
   ];
   const out = [];
   const seen = new Set();
@@ -10799,7 +10817,9 @@ function approachStepCandidates(me, target) {
     const dot = x * dx + z * dz;
     out.push({ x, z, dot });
   }
-  out.sort((a, b) => b.dot - a.dot);
+  // Keep this deliberate order. A raw dot-product sort puts the diagonal
+  // first, and inside a solid mass that means carving an uncornerable pocket
+  // before the cardinal tunnel that can actually be entered.
   return out;
 }
 
@@ -10837,7 +10857,11 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         continue;
       }
       if (standableFloor(floor) && isAir(feet) && isAir(head)) {
-        const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
+        const stepEnd = Math.min(deadline, Date.now() + 2600);
+        let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+        if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
+          went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+        }
         if (went) return { moved: true, reason: dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk" };
         continue;
       }
@@ -10849,12 +10873,23 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
           sawLava = true;
           continue;
         }
-        if (typeof bot.dig !== "function") continue;
+        // iter104: use the module's tool-aware bounded dig, never raw bot.dig.
+        // The iter103 raw dig rode whatever happened to be held (often the
+        // sword), had no timeout around a server reject, and could burn a
+        // minute inside a blackstone/nether-brick mass. digSolid seats the
+        // weakest adequate pick and bounds each cell through executeAction.
         try {
           bot.setControlState?.("sneak", true);
-          if (approachDiggable(feet)) await bot.dig(feet);
+          const digEnd = Math.min(deadline, Date.now() + 8000);
+          if (approachDiggable(feet)) {
+            const ok = await digSolid(bot, mcData, x, y, z, digEnd, true);
+            if (ok !== true) continue;
+          }
           const headNow = blockAt(bot, x, y + 1, z);
-          if (approachDiggable(headNow)) await bot.dig(headNow);
+          if (approachDiggable(headNow)) {
+            const ok = await digSolid(bot, mcData, x, y + 1, z, digEnd, true);
+            if (ok !== true) continue;
+          }
         } catch {
           continue;
         } finally {
@@ -10863,8 +10898,15 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         const feetNow = blockAt(bot, x, y, z);
         const headNow = blockAt(bot, x, y + 1, z);
         if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
-          const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
-          if (went) return { moved: true, reason: "carve-1x2" };
+          const stepEnd = Math.min(deadline, Date.now() + 2800);
+          let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+          // A cardinal one-cell tunnel step does not need a fresh pathfinder
+          // search; if the goal checkout refuses the just-opened cell, walk it
+          // under sneak with the same hot-corridor prescan used by ledge legs.
+          if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
+            went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+          }
+          if (went) return { moved: true, reason: dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2" };
         }
         continue;
       }
@@ -10885,7 +10927,8 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         const feetNow = blockAt(bot, x, y, z);
         const headNow = blockAt(bot, x, y + 1, z);
         if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow)) {
-          const went = await safeGoto(bot, mcData, x, y, z, 0.35, deadline, true).catch(() => false);
+          const stepEnd = Math.min(deadline, Date.now() + 2600);
+          const went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
           if (went) return { moved: true, reason: "bridge-gap" };
         }
       }
@@ -11574,6 +11617,7 @@ export {
   lavaGoal,
   digSolid,
   safeGoto,
+  fortressMicroStep,
   placeIntoCell,
   plugLavaNear,
   recoveryHoldStep,

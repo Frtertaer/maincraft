@@ -26174,6 +26174,18 @@ const SPLIT5_SWORD_ORDER = [
   "golden_sword",
   "wooden_sword",
 ];
+// Axes are legitimate blaze weapons when the resume kit has no sword — a
+// stone axe hits harder than a stone sword in Java, merely with a longer
+// recharge. They are deliberately after swords: the sword remains the
+// preferred sustained camp weapon, but bestSword=null must never mean fist.
+const SPLIT5_AXE_ORDER = [
+  "netherite_axe",
+  "diamond_axe",
+  "iron_axe",
+  "stone_axe",
+  "golden_axe",
+  "wooden_axe",
+];
 
 function split5UnreachBox(state) {
   if (!state || typeof state !== "object") return Object.create(null);
@@ -26428,13 +26440,28 @@ function split5GroundGoal(bot, pos) {
   return { x: Math.floor(pos.x), y: scan.y + 1, z: Math.floor(pos.z) };
 }
 
-function split5BestSword(bot) {
+function split5BestWeapon(bot) {
   const items = inventoryItems(bot);
-  for (const name of SPLIT5_SWORD_ORDER) {
+  for (const name of [...SPLIT5_SWORD_ORDER, ...SPLIT5_AXE_ORDER]) {
     const it = items.find((i) => i?.name === name);
     if (it) return it;
   }
-  return items.find((i) => /_sword$/.test(i?.name || "")) || null;
+  return items.find((i) => /_(sword|axe)$/.test(i?.name || "")) || null;
+}
+
+async function split5EnsureWeapon(bot, mcData) {
+  let weapon = split5BestWeapon(bot);
+  if (weapon) return weapon;
+  // Best-effort emergency craft, only when the cheap materials already ride
+  // in the bag. Blackstone/cobbled_deepslate count as stone-tool material in
+  // 1.21 recipes; failure simply leaves the original no-weapon verdict.
+  const stone = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i?.name || ""));
+  if (stone >= 2) {
+    if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 2).catch(() => null);
+    if (countItem(bot, "stick") >= 1) await ensureToolCraft(bot, mcData, "stone_sword").catch(() => null);
+    weapon = split5BestWeapon(bot);
+  }
+  return weapon;
 }
 
 function split5RetreatSpot(bot, threatPos, radii = [3, 4, 5, 2]) {
@@ -26646,10 +26673,10 @@ async function split5PickupDrops(bot, mcData, state, deadline) {
 }
 
 async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
-  const sword = split5BestSword(bot);
-  if (!sword) return { acted: false, swings: 0, reason: "no-sword" };
+  const weapon = await split5EnsureWeapon(bot, mcData);
+  if (!weapon) return { acted: false, swings: 0, reason: "no-weapon" };
   try {
-    if (bot.heldItem?.name !== sword.name) await pt(bot.equip(sword, "hand"), 5000, "equip blaze sword");
+    if (bot.heldItem?.name !== weapon.name) await pt(bot.equip(weapon, "hand"), 5000, "equip blaze weapon");
   } catch {
     /* the swing itself is the verdict */
   }

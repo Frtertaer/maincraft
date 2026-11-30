@@ -7816,6 +7816,117 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter104 run 124: thick fortress mass is drilled one safe 1x2 cell at a
+    // time with the pick (never the sword); direct lava is bypassed sideways,
+    // while spawner cells remain dig-proof.
+    {
+      const wT = {};
+      for (let x = 0; x <= 5; x++) wT[NKey(x, 47, 0)] = "netherrack";
+      const mats = ["netherrack", "blackstone", "nether_bricks"];
+      for (const x of [1, 2, 3]) {
+        for (const y of [48, 49]) wT[NKey(x, y, 0)] = mats[x - 1];
+      }
+      const bT = mkRoof(wT, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_sword", count: 1 }, { name: "netherrack", count: 16 }],
+        fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air"),
+      });
+      const rowsT = [];
+      for (let i = 0; i < 3; i++) {
+        const r = await fortMod.fortressMicroStep(bT, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 5, y: 48, z: 0 }, Date.now() + 12000);
+        rowsT.push({ moved: r?.moved, reason: r?.reason, x: Math.floor(bT.entity.position.x), z: Math.floor(bT.entity.position.z) });
+      }
+      check(
+        "iter104: thick netherrack/blackstone/nether-brick mass is carved cell-by-cell with the pick",
+        rowsT.every((r) => r.moved === true && /^carve/.test(r.reason || "")) &&
+          rowsT.map((r) => r.x).join(",") === "1,2,3" &&
+          bT._hist.includes("equip:diamond_pickaxe") &&
+          !bT._hist.includes("equip:stone_sword") &&
+          !rowsT.some((r) => /sealed-wall/.test(r.reason || "")),
+        `rows=${JSON.stringify(rowsT)} hist=${bT._hist.join(",")}`
+      );
+    }
+
+    // iter104: a hot direct vector does not freeze the approach when a dry
+    // ±90° cell exists; the cage block itself is never a tunnel material.
+    {
+      const wB = {};
+      for (let x = 0; x <= 4; x++) wB[NKey(x, 47, 0)] = "netherrack";
+      for (const x of [0, 1]) wB[NKey(x, 47, 1)] = "netherrack";
+      wB[NKey(1, 48, 0)] = "netherrack";
+      wB[NKey(1, 49, 0)] = "netherrack";
+      for (const y of [47, 48, 49]) wB[NKey(1, y, -1)] = "lava";
+      const bB = mkRoof(wB, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }],
+        fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air"),
+      });
+      const rB = await fortMod.fortressMicroStep(bB, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 9000);
+      const wS = {};
+      for (let x = 0; x <= 3; x++) for (let z = -1; z <= 1; z++) wS[NKey(x, 47, z)] = "netherrack";
+      wS[NKey(1, 48, 0)] = "spawner";
+      wS[NKey(1, 49, 0)] = "spawner";
+      const bS = mkRoof(wS, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }],
+        fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air"),
+      });
+      const rS = await fortMod.fortressMicroStep(bS, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 3, y: 48, z: 0 }, Date.now() + 9000);
+      check(
+        "iter104: lava on the direct vector is bypassed sideways; spawner is never dug",
+        rB?.moved === true &&
+          Math.floor(bB.entity.position.z) === 1 &&
+          !bB._hist.some((h) => /^dig:/.test(h)) &&
+          !bS._hist.some((h) => /^dig:spawner$/.test(h)) &&
+          rS?.reason !== "carve-1x2",
+        `rB=${JSON.stringify(rB)} posB=${bB.entity.position} rS=${JSON.stringify(rS)} posS=${bS.entity.position} histB=${bB._hist.join(",")} histS=${bS._hist.join(",")}`
+      );
+    }
+
+    // iter104 weapon fallback: the split5 melee owner uses a stone axe when
+    // no sword exists instead of declaring the blaze unattackable or punching.
+    {
+      const wW = {};
+      for (let x = 0; x <= 2; x++) wW[NKey(x, 47, 0)] = "nether_bricks";
+      const bW = mkRoof(wW, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "stone_axe", count: 1 }, { name: "diamond_pickaxe", count: 1 }],
+        health: 20,
+        food: 20,
+        fallback: (p2) => (p2.y <= 45 ? "netherrack" : "air"),
+      });
+      bW.attack = async () => { bW._hist.push("attack:blaze"); };
+      bW.entities[67] = {
+        id: 67,
+        name: "blaze",
+        type: "mob",
+        kind: "Hostile mobs",
+        position: new Vec3(2.0, 48.2, 0.5),
+        isValid: true,
+      };
+      const stW = {
+        fortressContact: { x: 2, y: 48, z: 0, at: Date.now() },
+        _portalShelled: true,
+        _portalLanded: true,
+        _detAt: { x: 0.5, z: 0.5 },
+        _detTick: 0,
+      };
+      resetPhaseFloor();
+      let rowW;
+      try {
+        rowW = await progressionStep(bW, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stW, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+      } finally {
+        resetPhaseFloor();
+      }
+      check(
+        "iter104: split5 blaze combat equips stone_axe when bestSword is null",
+        /^blaze melee rods=0/.test(rowW?.message || "") &&
+          bW._hist.includes("equip:stone_axe") &&
+          bW._hist.includes("attack:blaze"),
+        `row=${JSON.stringify(rowW)} hist=${bW._hist.join(",")}`
+      );
+    }
+
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
     {
