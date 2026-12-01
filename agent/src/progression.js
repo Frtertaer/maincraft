@@ -30,6 +30,7 @@ import {
   distH as nfDistH,
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
+import { controlStepToCell, isEntityOnFire, isTouchingFire, isTouchingHot } from "./fire-utils.js";
 
 const { goals } = pkgPathfinder;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -5616,10 +5617,7 @@ export async function lavaEscape(bot, mcData, log, state = null) {
   // lava + on fire + a water bucket = one more pour at the feet.
   if (out) {
     try {
-      const m = bot.entity?.metadata?.[0];
-      const burning =
-        (typeof m === "number" && (m & 1) !== 0) ||
-        /^fire|soul_fire$/.test(String(bot.blockAt(bot.entity.position.floored())?.name || ""));
+      const burning = isEntityOnFire(bot) || isTouchingFire(bot);
       if (burning) {
         const wb = bot.inventory?.items?.().find((i) => i.name === "water_bucket");
         if (wb) {
@@ -19142,10 +19140,7 @@ async function stripMineTunnel(bot, mcData, state) {
 // lava ticks kept burning for ~2min because nothing checked the fire.
 function botBurning(bot) {
   try {
-    const m = bot.entity?.metadata?.[0];
-    if (typeof m === "number" && (m & 1) !== 0) return true;
-    const feet = bot.entity?.position?.floored();
-    return !!feet && /^fire|soul_fire$/.test(String(bot.blockAt(feet)?.name || ""));
+    return isEntityOnFire(bot) || isTouchingFire(bot);
   } catch {
     return false;
   }
@@ -26091,17 +26086,16 @@ async function exitNether(bot, mcData) {
 // with clean air and a real floor; returning false leaves the tick to the
 // normal combat code (boundedCombat already flees at lethal health).
 async function stepOffFire(bot, mcData) {
-  const p = bot.entity?.position?.floored?.();
-  if (!p) return false;
-  const burning = (b) => b && /^(fire|soul_fire|lava)$/.test(b.name || "");
-  if (!burning(bot.blockAt(p)) && !burning(bot.blockAt(p.offset(0, 1, 0)))) return false;
-  const open = (b) => b && /^(air|cave_air|void_air)$/.test(b.name || "");
-  const floor = (b) => b && !/air|cave_air|void_air|fire|soul_fire|lava|water|magma_block/.test(b.name || "");
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-    const q = p.offset(dx, 0, dz);
-    if (open(bot.blockAt(q)) && open(bot.blockAt(q.offset(0, 1, 0))) && floor(bot.blockAt(q.offset(0, -1, 0)))) {
-      await executeAction(bot, { type: "goto", x: q.x, y: q.y, z: q.z, range: 0.3, timeoutMs: 5000 }, mcData).catch(() => ({}));
-      return true;
+  const pos = bot.entity?.position;
+  if (!pos || !isTouchingHot(bot)) return false;
+  const fx = Math.floor(pos.x);
+  const fy = Math.floor(pos.y);
+  const fz = Math.floor(pos.z);
+  for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const cell = { x: fx + dx, y: fy + dy, z: fz + dz };
+      if (!split5EmergencyCellSafe(bot, cell.x, cell.y, cell.z)) continue;
+      return await controlStepToCell(bot, cell, { timeoutMs: 1600 });
     }
   }
   return false;
@@ -26346,7 +26340,7 @@ function split5OpenCell(bot, x, y, z) {
   if (nfHotKind(feet) || nfHotKind(head)) return false;
   if (feet && !nfIsAir(feet) && feet.boundingBox === "block") return false;
   if (head && !nfIsAir(head) && head.boundingBox === "block") return false;
-  return true;
+  return !isTouchingFire(bot, { x: x + 0.5, y, z: z + 0.5 });
 }
 
 function split5NearEdge(bot) {
@@ -26382,13 +26376,26 @@ function split5BrickPath(bot, goal) {
   if (!split5OpenCell(bot, x1, y1, z1)) return false;
   if (Math.abs(y1 - me.y) > 3) return false;
   const dh = Math.hypot(goal.x - me.x, goal.z - me.z);
+  let clearOfFire = !isTouchingFire(bot, me);
+  const fireBlocksPath = (sx, sy, sz) => {
+    const touching = isTouchingFire(bot, { x: sx, y: sy, z: sz });
+    if (!touching) {
+      clearOfFire = true;
+      return false;
+    }
+    return clearOfFire;
+  };
   const fineSteps = Math.max(1, Math.ceil(dh * 4));
   const fireSeen = new Set();
   for (let i = 1; i <= fineSteps; i++) {
     const t = i / fineSteps;
-    const x = Math.floor(me.x + (goal.x - me.x) * t);
-    const y = Math.round(me.y + (goal.y - me.y) * t);
-    const z = Math.floor(me.z + (goal.z - me.z) * t);
+    const sx = me.x + (goal.x - me.x) * t;
+    const sy = me.y + (goal.y - me.y) * t;
+    const sz = me.z + (goal.z - me.z) * t;
+    if (fireBlocksPath(sx, sy, sz)) return false;
+    const x = Math.floor(sx);
+    const y = Math.round(sy);
+    const z = Math.floor(sz);
     const key = `${x},${y},${z}`;
     if (fireSeen.has(key)) continue;
     fireSeen.add(key);
@@ -26396,13 +26403,17 @@ function split5BrickPath(bot, goal) {
     const head = nfBlockAt(bot, x, y + 1, z);
     if (/^(fire|soul_fire)$/.test(feet?.name || "") || /^(fire|soul_fire)$/.test(head?.name || "")) return false;
   }
+  if (!clearOfFire) return false;
   const steps = Math.max(1, Math.ceil(dh));
   const seen = new Set();
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
-    const x = Math.round(me.x + (goal.x - me.x) * t);
-    const z = Math.round(me.z + (goal.z - me.z) * t);
-    const y = Math.round(me.y + (goal.y - me.y) * t);
+    const sx = me.x + (goal.x - me.x) * t;
+    const sy = me.y + (goal.y - me.y) * t;
+    const sz = me.z + (goal.z - me.z) * t;
+    const x = Math.round(sx);
+    const z = Math.round(sz);
+    const y = Math.round(sy);
     const key = `${x},${y},${z}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -26696,20 +26707,13 @@ async function split5RetreatFrom(bot, mcData, threatPos, deadline, radii, coverO
 }
 
 function split5FeetFire(bot) {
-  const p = bot?.entity?.position;
-  if (!p) return false;
-  const feet = nfBlockAt(bot, p.x, p.y, p.z);
-  return /^(fire|soul_fire)$/.test(feet?.name || "");
+  return isTouchingFire(bot);
 }
 
 function split5BotBurning(bot) {
   const e = bot?.entity;
   if (!e?.position) return false;
-  const m = e.metadata?.[0];
-  const v = typeof m === "number" ? m : Number(m?.value ?? 0);
-  if ((v & 1) !== 0) return true;
-  const feet = nfBlockAt(bot, e.position.x, e.position.y, e.position.z);
-  return /^(fire|soul_fire|lava|flowing_lava)$/.test(feet?.name || "");
+  return isEntityOnFire(bot) || isTouchingHot(bot);
 }
 
 function split5NoteHpDrop(bot, state) {
@@ -26742,8 +26746,8 @@ function split5BlazeThreatScan(bot, state, blazes, { melee = false } = {}) {
   const feetFire = split5FeetFire(bot);
   const direct = nearby.filter((b) => split5LineOfSight(bot, me, b.position));
   const drop = split5NoteHpDrop(bot, state);
-  const lowHp = hp <= (melee ? 12 : 13);
-  const burnLow = burning && hp <= (melee ? 14 : 15);
+  const lowHp = hp <= 13;
+  const burnLow = burning && hp <= 15;
   const burst = drop >= 5;
   const closeBlazes = nearby.filter((b) => dist3(me, b.position) <= 4.5);
   const crossfire = closeBlazes.length >= 2;
@@ -26811,7 +26815,7 @@ function split5EmergencyCellSafe(bot, x, y, z) {
   if (nfHotKind(feet) || nfHotKind(head)) return false;
   if (feet && !nfIsAir(feet) && feet.boundingBox === "block") return false;
   if (head && !nfIsAir(head) && head.boundingBox === "block") return false;
-  return true;
+  return !isTouchingFire(bot, { x: x + 0.5, y, z: z + 0.5 });
 }
 
 function split5FireExitCell(bot, threatPos = null) {
@@ -26828,7 +26832,7 @@ function split5FireExitCell(bot, threatPos = null) {
     if (head && !nfIsAir(head) && head.boundingBox === "block") return false;
     return true;
   };
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const dirs = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   const out = [];
   for (const [dx, dz] of dirs) {
     for (const dy of [0, -1, 1]) {
@@ -26839,7 +26843,8 @@ function split5FireExitCell(bot, threatPos = null) {
       if (!split5EmergencyCellSafe(bot, x, y, z)) continue;
       const center = { x: x + 0.5, y, z: z + 0.5 };
       const away = threatPos ? Math.hypot(center.x - threatPos.x, center.z - threatPos.z) : 0;
-      out.push({ x, y, z, score: (dy === 0 ? 0 : dy === -1 ? 4 : 8) + (dx && dz ? 2 : 0) - away });
+      const recenter = dx === 0 && dz === 0 && dy === 0 ? -6 : 0;
+      out.push({ x, y, z, score: recenter + (dy === 0 ? 0 : dy === -1 ? 4 : 8) + (dx && dz ? 2 : 0) - away });
     }
   }
   out.sort((a, b) => a.score - b.score);
@@ -26847,67 +26852,11 @@ function split5FireExitCell(bot, threatPos = null) {
 }
 
 async function split5DirectStep(bot, cell, facePos = null) {
-  const me = bot?.entity?.position;
-  if (!me || !cell) return false;
-  const cx = cell.x + 0.5;
-  const cz = cell.z + 0.5;
-  const dx = cx - me.x;
-  const dz = cz - me.z;
-  if (Math.hypot(dx, dz) < 0.15) return true;
-  const arrived = () => {
-    const q = bot.entity?.position;
-    return !!q && Math.floor(q.x) === cell.x && Math.floor(q.z) === cell.z && Math.abs(q.y - cell.y) < 0.95;
-  };
-  try {
-    bot.pathfinder?.setGoal?.(null);
-  } catch {}
-  try {
-    if (facePos) await split5AimShield(bot, facePos);
-    else if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(cx, cell.y + 0.5, cz), true);
-  } catch {}
-  const dirs = { forward: false, back: false, left: false, right: false };
-  if (facePos) {
-    const faceYaw = Math.atan2(-(facePos.x - me.x), -(facePos.z - me.z));
-    const fx = -Math.sin(faceYaw);
-    const fz = -Math.cos(faceYaw);
-    const rx = Math.cos(faceYaw);
-    const rz = -Math.sin(faceYaw);
-    const len = Math.hypot(dx, dz) || 1;
-    const nx = dx / len;
-    const nz = dz / len;
-    const fDot = nx * fx + nz * fz;
-    const rDot = nx * rx + nz * rz;
-    dirs.forward = fDot > 0.25;
-    dirs.back = fDot < -0.25;
-    dirs.right = rDot > 0.25;
-    dirs.left = rDot < -0.25;
-    if (!dirs.forward && !dirs.back && !dirs.right && !dirs.left) {
-      if (Math.abs(fDot) >= Math.abs(rDot)) {
-        dirs.forward = fDot >= 0;
-        dirs.back = fDot < 0;
-      } else {
-        dirs.right = rDot >= 0;
-        dirs.left = rDot < 0;
-      }
-    }
-  } else {
-    dirs.forward = true;
-  }
-  try {
-    bot.setControlState?.("sprint", false);
-    for (let pulse = 0; pulse < 5 && !arrived(); pulse++) {
-      for (const k of Object.keys(dirs)) bot.setControlState?.(k, dirs[k]);
-      bot.setControlState?.("jump", cell.y > Math.floor(bot.entity?.position?.y ?? me.y));
-      if (facePos && pulse > 0) await split5AimShield(bot, facePos);
-      await sleep(320);
-    }
-  } finally {
-    try {
-      for (const k of Object.keys(dirs)) bot.setControlState?.(k, false);
-      bot.setControlState?.("jump", false);
-    } catch {}
-  }
-  return arrived();
+  if (!bot?.entity?.position || !cell) return false;
+  if (facePos) await split5AimShield(bot, facePos);
+  const ok = await controlStepToCell(bot, cell, { facePos });
+  if (facePos) await split5AimShield(bot, facePos);
+  return ok;
 }
 
 async function split5FireEscape(bot, threatPos) {
@@ -26968,6 +26917,26 @@ async function split5CoverStep(bot, threatPos) {
   return await split5DirectStep(bot, cell, threatPos);
 }
 
+async function split5CoverEat(bot, threatPos) {
+  if ((bot?.food ?? 20) >= 20 || bot?._eating || typeof bot?.consume !== "function") return false;
+  const food = (bot.inventory?.items?.() || []).find((i) => i?.name === "cooked_porkchop");
+  if (!food) return false;
+  await split5AimShield(bot, threatPos);
+  let ate = false;
+  bot._eating = true;
+  try {
+    if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
+    await Promise.race([bot.consume(), sleep(2200)]);
+    ate = true;
+  } catch {
+    ate = false;
+  } finally {
+    bot._eating = false;
+  }
+  await split5AimShield(bot, threatPos);
+  return ate;
+}
+
 async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
   const threats = (nearby?.length ? nearby : danger?.nearby) || [];
   let threatPos = threats[0]?.position || null;
@@ -26992,11 +26961,15 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return { yieldMelee: meleeThreat, fireStep };
   if (!coverWanted) return { message: fireStep ? "blaze fire stepoff" : "blaze fire hold", fireStep };
-  if (!threatPos) return { message: "blaze recovery hold", fireStep };
+  if (!threatPos) {
+    await split5CoverEat(bot, threatPos);
+    return { message: "blaze recovery hold", fireStep };
+  }
   const meNow = bot.entity?.position;
   const losThreat = threats.find((b) => b?.position && meNow && split5LineOfSight(bot, meNow, b.position)) || null;
   if (!losThreat) {
     await split5ShieldToward(bot, threatPos);
+    await split5CoverEat(bot, threatPos);
     return { message: "blaze recovery hold", fireStep };
   }
   threatPos = losThreat.position;
@@ -27010,32 +26983,44 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   await escapeFire();
   if (coveredMove) {
     moved = true;
-    if (!losNow()) return { message: "blaze bailout retreat", fireStep };
+    if (!losNow()) {
+      await split5CoverEat(bot, threatPos);
+      return { message: "blaze bailout retreat", fireStep };
+    }
   }
   let walled = await split5BlazeLosWall(bot, threatPos, spawnerPos || null);
   await split5ShieldToward(bot, threatPos);
   if (walled) {
     await escapeFire();
+    await split5CoverEat(bot, threatPos);
     return { message: "blaze bailout walloff", fireStep };
   }
   if (!moved) {
     moved = await split5RetreatFrom(bot, mcData, threatPos, Math.min(deadline, Date.now() + 4000), [5, 4, 3, 2]);
     await escapeFire();
   }
-  if (moved && !losNow()) return { message: "blaze bailout retreat", fireStep };
+  if (moved && !losNow()) {
+    await split5CoverEat(bot, threatPos);
+    return { message: "blaze bailout retreat", fireStep };
+  }
   if (moved && losNow()) {
     walled = await split5BlazeLosWall(bot, threatPos, spawnerPos || null);
     await split5ShieldToward(bot, threatPos);
     if (walled) {
       await escapeFire();
+      await split5CoverEat(bot, threatPos);
       return { message: "blaze bailout walloff", fireStep };
     }
   }
-  if (!losNow()) return { message: moved ? "blaze bailout retreat" : "blaze recovery hold", fireStep };
+  if (!losNow()) {
+    await split5CoverEat(bot, threatPos);
+    return { message: moved ? "blaze bailout retreat" : "blaze recovery hold", fireStep };
+  }
   const coverStep = await split5CoverStep(bot, threatPos);
   if (coverStep) {
     await escapeFire();
     await split5ShieldToward(bot, threatPos);
+    await split5CoverEat(bot, threatPos);
     return { message: "blaze bailout retreat", fireStep };
   }
   await escapeFire();

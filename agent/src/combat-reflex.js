@@ -15,6 +15,7 @@ import {
   consumeFood,
 } from "./actions.js";
 import { bossCombatTick, isBossMobName, mobName as bossMobName } from "./boss-combat.js";
+import { controlStepToCell, isDryStandableCell, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
 
 const { goals } = pkgPathfinder;
 
@@ -182,6 +183,9 @@ export class CombatReflex {
     this._edgeAt = 0;
     this._edge = false;
     this._wallAt = 0;
+    this._fireExitUntil = 0;
+    this._coverMoveUntil = 0;
+    this._coverSteps = 0;
     this._meleeRecoverUntilHp = 0;
     this._cubeBusy = false;
     this._cubeCoverUntil = 0;
@@ -840,13 +844,36 @@ export class CombatReflex {
     return false;
   }
 
+  _pathTouchesFire(x, y, z) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return false;
+    let clearOfFire = !isTouchingFire(bot, me);
+    const tx = x + 0.5;
+    const tz = z + 0.5;
+    for (const t of [0.25, 0.5, 0.75, 1]) {
+      const sx = me.x + (tx - me.x) * t;
+      const sy = me.y + (y - me.y) * t;
+      const sz = me.z + (tz - me.z) * t;
+      const touching = isTouchingFire(bot, { x: sx, y: sy, z: sz });
+      if (!touching) {
+        clearOfFire = true;
+        continue;
+      }
+      if (clearOfFire) return true;
+    }
+    return !clearOfFire;
+  }
+
   // A retreat/flee cell the nether allows: no lava in its 3x3, and a
   // standable column whose floor is no more than a 2-block drop (deeper
   // scans "void" — a rim). All-candidates-refused means hold position;
   // never flee into a seep or off the edge.
   _retreatSafe(at, x, y, z) {
     if (this._lavaNear(at, x, y, z)) return false;
-    return columnScan(at, x, y, z, 3) === "drop";
+    if (columnScan(at, x, y, z, 3) !== "drop") return false;
+    if (isTouchingFire(this.bot, { x: x + 0.5, y, z: z + 0.5 })) return false;
+    return !this._pathTouchesFire(x, y, z);
   }
 
   // The away/flank fan every nether retreat shares — straight back from
@@ -961,8 +988,30 @@ export class CombatReflex {
     const me = this.bot?.entity?.position;
     const name = threat?.position ? this._mobName(threat) : "";
     const d = me ? pos.distanceTo(me) : Infinity;
-    if (NETHER_MELEE_THREATS.has(name) && d <= 8) return this._netherFrontStepAway(pos);
+    if ((NETHER_MELEE_THREATS.has(name) || name === "blaze") && d <= 8) return this._netherFrontStepAway(pos);
     return this._netherStepAway(pos);
+  }
+
+  async _lowHpCover(threat, now) {
+    const bot = this.bot;
+    const pos = threat?.position || threat || null;
+    if (!pos) return "covered";
+    if (now < (this._coverMoveUntil || 0)) {
+      void this._startBlock();
+      return "moving";
+    }
+    if (!bot._eating && (this._coverSteps || 0) < 2) {
+      let moved = false;
+      if (!bot._phaseMove) moved = this._netherRetreatAway(threat);
+      if (moved) {
+        this._coverSteps = (this._coverSteps || 0) + 1;
+        this._coverMoveUntil = now + 460;
+        void this._startBlock();
+        return "moving";
+      }
+    }
+    if (!bot._eating) await this._netherHoldGround(pos);
+    return "covered";
   }
 
   // True when any fan direction is a safe retreat — the pinned-rim hold
@@ -1309,17 +1358,8 @@ export class CombatReflex {
   // the actual ignite — standing inside fire/lava is the fallback read.
   _burning() {
     const bot = this.bot;
-    const e = bot?.entity;
-    if (!e) return false;
-    const m = e.metadata?.[0];
-    const v = typeof m === "number" ? m : Number(m?.value ?? 0);
-    if ((v & 1) !== 0) return true;
-    try {
-      const feet = bot.blockAt(e.position.floored());
-      return !!feet && /^(fire|soul_fire|lava)$/.test(feet.name || "");
-    } catch {
-      return false;
-    }
+    if (!bot?.entity) return false;
+    return isEntityOnFire(bot) || isTouchingHot(bot);
   }
 
   _blazeLosPressure(maxDistance = 16) {
@@ -1341,6 +1381,67 @@ export class CombatReflex {
     return false;
   }
 
+  _fireThreatPos() {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = 18;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "blaze") continue;
+      const d = e.position.distanceTo(me);
+      if (d < bestD) {
+        best = e.position;
+        bestD = d;
+      }
+    }
+    if (best) return best;
+    return this._pickBestThreat({ maxDistance: 16 })?.position || null;
+  }
+
+  _fireExitCell(threatPos = null) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    const fx = Math.floor(me.x);
+    const fy = Math.floor(me.y);
+    const fz = Math.floor(me.z);
+    const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z));
+    const cornerOpen = (x, z) => isDryStandableCell(bot, x, fy, z);
+    const fires = touchingFireBlocks(bot).map((c) => c.block?.position).filter(Boolean);
+    const out = [];
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      for (const dy of [0, -1, 1]) {
+        const x = fx + dx;
+        const y = fy + dy;
+        const z = fz + dz;
+        if (dx && dz && (!cornerOpen(fx + dx, fz) || !cornerOpen(fx, fz + dz))) continue;
+        if (!isDryStandableCell(bot, x, y, z)) continue;
+        if (this._inNether() && !this._retreatSafe(at, x, y, z)) continue;
+        const center = { x: x + 0.5, y, z: z + 0.5 };
+        let fireGap = Infinity;
+        for (const fp of fires) fireGap = Math.min(fireGap, Math.hypot(center.x - (fp.x + 0.5), center.z - (fp.z + 0.5)));
+        if (!Number.isFinite(fireGap)) fireGap = 2;
+        const away = threatPos ? Math.hypot(center.x - threatPos.x, center.z - threatPos.z) : 0;
+        const recenter = dx === 0 && dz === 0 && dy === 0 ? -6 : 0;
+        out.push({ x, y, z, score: recenter + (dy === 0 ? 0 : dy === -1 ? 3 : 6) + (dx && dz ? 1.5 : 0) - fireGap - away * 0.15 });
+      }
+    }
+    out.sort((a, b) => a.score - b.score);
+    return out[0] || null;
+  }
+
+  async _fireExitStep() {
+    const threatPos = this._fireThreatPos();
+    const cell = this._fireExitCell(threatPos);
+    if (!cell) return false;
+    await this._startBlock();
+    const ok = await controlStepToCell(this.bot, cell, { facePos: threatPos });
+    await this._startBlock();
+    return ok;
+  }
+
   // Burning outranks fighting: a graze ticks ~1hp/s for seconds and every
   // combat branch below moves blind (flee back-step, strafe, chase) —
   // sprinting on through the lava that lit it is how a survivable burn
@@ -1351,6 +1452,13 @@ export class CombatReflex {
     if (!this._burning()) {
       this._burnHoldUntil = 0;
       return false;
+    }
+    if (isTouchingHot(bot)) {
+      if (now < (this._fireExitUntil || 0)) return true;
+      this._fireExitUntil = now + 1000;
+      const escaped = await this._fireExitStep();
+      if (!escaped) void this._startBlock();
+      return true;
     }
     if (now < (this._burnHoldUntil || 0)) return true;
     if ((bot._split5BlazeSafetyUntil || 0) > now) {
@@ -1554,6 +1662,7 @@ export class CombatReflex {
 
     const now = Date.now();
     const hp = Number(bot.health);
+    if (hp > 16) this._coverSteps = 0;
 
     // On fire beats every combat branch: they all move blind (flee
     // back-step, strafe, chase), and fire ticks keep inviting them via
@@ -1603,7 +1712,8 @@ export class CombatReflex {
     if (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood) {
       // eat if not face-tanking (or force golden apple under heavy pressure)
       const near = this._pickBestThreat({ maxDistance: 3.5 });
-      if (!near || hp <= 10) await this._tryEat(hp <= 10);
+      const coverFirst = this._inNether() && hp <= 14 ? this._pickBestThreat({ maxDistance: 4 }) : null;
+      if (!coverFirst && (!near || hp <= 10)) await this._tryEat(hp <= 10);
     }
 
     const closeMelee = this._closeMeleeThreats(8);
@@ -1611,8 +1721,8 @@ export class CombatReflex {
     if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
     if (this._inNether() && nearestMelee) {
       const severalMelee = closeMelee.length > 1;
-      if (hp <= 12 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
-        if (hp <= 12 || severalMelee) this._meleeRecoverUntilHp = Math.max(this._meleeRecoverUntilHp || 0, 16);
+      if (hp <= 13 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
+        if (hp <= 13 || severalMelee) this._meleeRecoverUntilHp = Math.max(this._meleeRecoverUntilHp || 0, 16);
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
         if (nearestMelee.e.id != null) this._lockedId = nearestMelee.e.id;
         this._stats.lastTarget = nearestMelee.name;
@@ -1624,9 +1734,8 @@ export class CombatReflex {
         } catch {}
         bot._combatInterruptUntil = now + 1400;
         bot._combatInterruptTarget = nearestMelee.name;
-        if (!bot._eating) {
-          if (!this._netherRetreatAway(nearestMelee.e)) void this._netherHoldGround(nearestMelee.e.position);
-        }
+        const coverState = await this._lowHpCover(nearestMelee.e, now);
+        if (coverState === "moving") return;
         const pork =
           hp <= 14
             ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
@@ -1667,17 +1776,12 @@ export class CombatReflex {
       if (coverFoe) {
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
         this._chaseGoal(null);
-        if (!bot._eating) {
-          // a lava/drop-vetoed step into cover; a rim with no safe cell
-          // holds ground behind sneak+shield+wall instead. A phase move may
-          // own the pathfinder, but it must not suspend the low-hp magma
-          // wall — the fatal cube fight happens exactly inside those moves.
-          if (!bot._phaseMove) {
-            if (!this._netherRetreatAway(coverFoe)) void this._netherHoldGround(coverFoe.position);
-          } else if (this._mobName(coverFoe) === "magma_cube") {
-            void this._netherHoldGround(coverFoe.position);
-          }
-        }
+        // a lava/drop-vetoed step into cover; a rim with no safe cell
+        // holds ground behind sneak+shield+wall instead. A phase move may
+        // own the pathfinder, but it must not suspend the low-hp magma
+        // wall — the fatal cube fight happens exactly inside those moves.
+        const coverState = await this._lowHpCover(coverFoe, now);
+        if (coverState === "moving") return;
         const pork =
           hp <= 14
             ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null

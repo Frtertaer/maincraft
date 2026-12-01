@@ -7466,6 +7466,153 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter113 run-133: an edge-of-hitbox fire contact is real contact even
+    // when the feet-cell center is air; blaze recovery recenters onto dry
+    // brick behind the shield before any wall/retreat work.
+    {
+      const prog113 = await import("./progression.js");
+      const fireUtils = await import("./fire-utils.js");
+      const blocks113 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 47, 0)]: "nether_bricks",
+        [NKey(-1, 47, 0)]: "nether_bricks",
+        [NKey(0, 47, 1)]: "nether_bricks",
+        [NKey(0, 47, -1)]: "nether_bricks",
+        [NKey(1, 48, 0)]: "fire",
+        [NKey(2, 49, 0)]: "nether_bricks",
+      };
+      const bEdge = mkNetherBot(blocks113, {
+        pos: new Vec3(0.85, 48, 0.5),
+        health: 8,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+        fallback: () => "air",
+      });
+      bEdge.entity.metadata[0] = { value: 1 };
+      bEdge.attack = (e) => { bEdge._hist.push(`attack:${e?.name || "?"}`); };
+      bEdge.entities[141] = { id: 141, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      const edgeSet = bEdge.setControlState.bind(bEdge);
+      bEdge.setControlState = (k, v) => {
+        edgeSet(k, v);
+        if (k === "back" && v === true) bEdge.entity.position.x = 0.5;
+      };
+      const touchingBefore = fireUtils.isTouchingFire(bEdge);
+      const centerName = bEdge.blockAt(new Vec3(0, 48, 0))?.name;
+      const metaReads =
+        fireUtils.isEntityOnFire({ entity: { metadata: [1] } }) &&
+        fireUtils.isEntityOnFire({ entity: { metadata: [{ value: 1 }] } }) &&
+        fireUtils.isEntityOnFire({ entity: { metadata: [0], onFire: true } });
+      const outEdge = await prog113.split5BlazeFarmStep(bEdge, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const activateIx = bEdge._hist.indexOf("activate:true");
+      const moveIx = bEdge._hist.indexOf("back=true");
+      check(
+        "iter113: metadata/onFire detection plus AABB fire contact recenters blaze recovery on dry brick",
+        touchingBefore &&
+          centerName === "air" &&
+          metaReads &&
+          /^blaze /.test(outEdge?.message || "") &&
+          Math.abs(bEdge.entity.position.x - 0.5) < 0.01 &&
+          !fireUtils.isTouchingFire(bEdge) &&
+          activateIx >= 0 &&
+          moveIx > activateIx &&
+          !bEdge._hist.some((h) => h.startsWith("attack:") || h.startsWith("dig:") || h === "place"),
+        `msg=${outEdge?.message} pos=${JSON.stringify(bEdge.entity.position)} touch=${touchingBefore}->${fireUtils.isTouchingFire(bEdge)} center=${centerName} hist=${bEdge._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // iter113 run-133: split5 ownership or a combat-interrupt must not defer
+    // the CombatReflex fire-exit; hp14 blaze contact steps dry with the
+    // shield up instead of bleeding out outside every controller.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const fireUtils = await import("./fire-utils.js");
+      const bC = mkNetherBot(
+        {
+          [NKey(0, 47, 0)]: "nether_bricks",
+          [NKey(1, 47, 0)]: "nether_bricks",
+          [NKey(-1, 47, 0)]: "nether_bricks",
+          [NKey(1, 48, 0)]: "fire",
+        },
+        {
+          pos: new Vec3(0.85, 48, 0.5),
+          health: 14,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 2 }],
+          fallback: () => "air",
+        }
+      );
+      bC.entity.metadata[0] = 1;
+      bC.deactivateItem = () => { bC._hist.push("deactivate"); };
+      bC.attack = (e) => { bC._hist.push(`attack:${e?.name || "?"}`); };
+      bC.entities[142] = { id: 142, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      bC._split5BlazeSafetyUntil = Date.now() + 1200;
+      bC._combatInterruptUntil = Date.now() + 1200;
+      const cSet = bC.setControlState.bind(bC);
+      bC.setControlState = (k, v) => {
+        cSet(k, v);
+        if (k === "back" && v === true) bC.entity.position.x = 0.5;
+      };
+      const rC = new CombatReflex({ bot: bC, cfg: {}, log: () => {} });
+      await rC._tick();
+      check(
+        "iter113: combat-interrupt/split5 ownership cannot block immediate shielded fire-exit at hp14",
+        Math.abs(bC.entity.position.x - 0.5) < 0.01 &&
+          !fireUtils.isTouchingFire(bC) &&
+          bC.health === 14 &&
+          bC._hist.includes("activate:true") &&
+          bC._hist.includes("back=true") &&
+          !bC._hist.includes("deactivate") &&
+          !bC._hist.some((h) => h.startsWith("attack:")),
+        `pos=${JSON.stringify(bC.entity.position)} hp=${bC.health} hist=${bC._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // iter113 run-133: once the wall already breaks blaze LoS, recovery uses
+    // the safe window for a porkchop saturation refill instead of waiting for
+    // burn damage to force a hp3 emergency.
+    {
+      const prog113 = await import("./progression.js");
+      const bEat = mkNetherBot(
+        {
+          [NKey(0, 47, 0)]: "nether_bricks",
+          [NKey(1, 47, 0)]: "nether_bricks",
+          [NKey(1, 49, 0)]: "nether_bricks",
+        },
+        {
+          health: 12,
+          food: 12,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 2 }],
+          fallback: () => "air",
+        }
+      );
+      bEat.entity.metadata[0] = 1;
+      bEat.attack = (e) => { bEat._hist.push(`attack:${e?.name || "?"}`); };
+      bEat.consume = async () => {
+        bEat._hist.push("consume");
+        bEat.food = Math.min(20, bEat.food + 8);
+      };
+      bEat.entities[143] = { id: 143, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      const stateEat = { fortressContact: true };
+      const outEat = await prog113.split5BlazeFarmStep(bEat, { itemsByName: {}, blocksByName: {} }, stateEat, () => {});
+      const firstShield = bEat._hist.indexOf("activate:true");
+      const equipFood = bEat._hist.indexOf("equip:cooked_porkchop");
+      const ateIx = bEat._hist.indexOf("consume");
+      const shieldAgain = bEat._hist.findIndex((h, i) => h === "activate:true" && i > ateIx);
+      check(
+        "iter113: covered blaze recovery eats porkchop immediately without dropping shield or meleeing",
+        outEat?.message === "blaze recovery hold" &&
+          bEat.food === 20 &&
+          !!stateEat._split5BlazeRecovery &&
+          firstShield >= 0 &&
+          equipFood > firstShield &&
+          ateIx > equipFood &&
+          shieldAgain > ateIx &&
+          !bEat._hist.some((h) => h.startsWith("attack:")),
+        `msg=${outEat?.message} food=${bEat.food} rec=${JSON.stringify(stateEat._split5BlazeRecovery)} hist=${bEat._hist.join(",").slice(0,180)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.
