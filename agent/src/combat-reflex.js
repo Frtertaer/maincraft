@@ -1759,7 +1759,13 @@ export class CombatReflex {
     // split5 owns the melee cooldown/positioning for a blaze once contact is
     // made. The reflex still keeps the shield up, but must not strafe/chase or
     // double-swing over that controller and turn the fight into approach/retreat.
-    if (tName === "blaze" && (bot._split5BlazeMeleeUntil || 0) > now) {
+    const split5BlazeOwnUntil =
+      tName === "blaze" ? Math.max(bot._split5BlazeMeleeUntil || 0, bot._split5BlazeSafetyUntil || 0) : 0;
+    if (split5BlazeOwnUntil > now) {
+      if (this._hitWatchId === target.id) {
+        this._hitWatchAt = now;
+        this._hitWatchHits = this._stats.hits;
+      }
       void this._startBlock();
       return;
     }
@@ -1826,6 +1832,12 @@ export class CombatReflex {
       this._hitWatchHits = this._stats.hits;
     }
     if (!isBossMobName(tName) && now - this._hitWatchAt > 10000 && this._stats.hits === this._hitWatchHits) {
+      if (split5BlazeOwnUntil > now - 1500) {
+        this._hitWatchAt = now;
+        this._hitWatchHits = this._stats.hits;
+        void this._startBlock();
+        return;
+      }
       bot._attackBan = bot._attackBan || new Map();
       bot._attackBan.set(target.id, now + 60000);
       this._lockedId = null;

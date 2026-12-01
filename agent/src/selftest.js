@@ -7327,6 +7327,145 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter112 run-132: two spawner blazes in LoS are normal work at high hp,
+    // not a passive freeze; close contact or low hp still bails out.
+    {
+      const prog112 = await import("./progression.js");
+      const mc112 = { itemsByName: {}, blocksByName: {} };
+      const floors112 = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(1, 47, 0)]: "netherrack",
+        [NKey(2, 47, 0)]: "netherrack",
+      };
+      const mkDuel112 = (health, secondX) => {
+        const b = mkNetherBot(floors112, {
+          health,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+          fallback: () => "air",
+        });
+        b.attack = (e) => { b._hist.push(`attack:${e?.name || "?"}`); };
+        b.deactivateItem = () => { b._hist.push("deactivate"); };
+        b.entities[121] = { id: 121, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+        b.entities[122] = { id: 122, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(secondX, 48, 0.5) };
+        return b;
+      };
+      const bFar = mkDuel112(20, 7.5);
+      const outFar = await prog112.split5BlazeFarmStep(bFar, mc112, { fortressContact: true }, () => {});
+      const farAttacks = bFar._hist.filter((h) => h === "attack:blaze").length;
+      const firstAtk = bFar._hist.indexOf("attack:blaze");
+      const firstDeact = bFar._hist.indexOf("deactivate");
+      const shieldAfterHit = bFar._hist.findIndex((h, i) => h === "activate:true" && i > firstAtk);
+      const bLow = mkDuel112(13, 7.5);
+      const outLow = await prog112.split5BlazeFarmStep(bLow, mc112, { fortressContact: true }, () => {});
+      const bClose = mkDuel112(20, 3.4);
+      const outClose = await prog112.split5BlazeFarmStep(bClose, mc112, { fortressContact: true }, () => {});
+      check(
+        "iter112: hp20 crossfire at spawner fights with shield cadence; low-hp and close crossfire still bail",
+        /^blaze melee rods=/.test(outFar?.message || "") &&
+          farAttacks >= 1 &&
+          firstDeact >= 0 &&
+          firstDeact < firstAtk &&
+          shieldAfterHit > firstAtk &&
+          !/bailout/.test(outFar?.message || "") &&
+          /^blaze bailout/.test(outLow?.message || "") &&
+          !bLow._hist.includes("attack:blaze") &&
+          /^blaze bailout/.test(outClose?.message || "") &&
+          !bClose._hist.includes("attack:blaze"),
+        `far=${outFar?.message} low=${outLow?.message} close=${outClose?.message} atk=${farAttacks} hist=${bFar._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // iter112 run-132: feet-in-fire inside a low-hp bailout exits immediately
+    // onto a dry cell without turning the shield away from the blaze.
+    {
+      const prog112 = await import("./progression.js");
+      const blocks112 = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(1, 47, 0)]: "netherrack",
+        [NKey(-1, 47, 0)]: "netherrack",
+        [NKey(0, 47, 1)]: "netherrack",
+        [NKey(0, 47, -1)]: "netherrack",
+        [NKey(1, 47, 1)]: "netherrack",
+        [NKey(0, 48, 0)]: "fire",
+        [NKey(-1, 48, 0)]: "fire",
+      };
+      const bFire112 = mkNetherBot(blocks112, {
+        health: 8,
+        shield45: true,
+        items: [{ name: "netherrack", count: 6 }],
+        fallback: () => "air",
+      });
+      bFire112.attack = (e) => { bFire112._hist.push(`attack:${e?.name || "?"}`); };
+      bFire112.entities[123] = { id: 123, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      let fireMoved = false;
+      const fireSet112 = bFire112.setControlState.bind(bFire112);
+      bFire112.setControlState = (k, v) => {
+        fireSet112(k, v);
+        if (!fireMoved && v === true && k === "right") {
+          fireMoved = true;
+          bFire112.entity.position = new Vec3(0.5, 48, 1.5);
+        }
+      };
+      const outFire112 = await prog112.split5BlazeFarmStep(bFire112, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const prog112Src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "progression.js"), "utf8");
+      const bp112 = fnSlice(prog112Src, "split5BrickPath");
+      const activateIx = bFire112._hist.indexOf("activate:true");
+      const moveIx = bFire112._hist.indexOf("right=true");
+      const feetNow = bFire112.blockAt(new Vec3(Math.floor(bFire112.entity.position.x), Math.floor(bFire112.entity.position.y), Math.floor(bFire112.entity.position.z)))?.name;
+      check(
+        "iter112: retreat/path vetoes fire cells and bailout fire-exit steps dry with shield facing the blaze",
+        bp112.includes("stepFeet") &&
+          bp112.includes("soul_fire") &&
+          fireMoved &&
+          Math.floor(bFire112.entity.position.z) === 1 &&
+          feetNow !== "fire" &&
+          activateIx >= 0 &&
+          moveIx > activateIx &&
+          Math.abs((bFire112._look?.x ?? 0) - 3.5) < 0.01 &&
+          !bFire112._hist.some((h) => h.startsWith("attack:")) &&
+          /^blaze /.test(outFire112?.message || ""),
+        `msg=${outFire112?.message} pos=${JSON.stringify(bFire112.entity.position)} feet=${feetNow} look=${JSON.stringify(bFire112._look)} hist=${bFire112._hist.join(",").slice(0,200)}`
+      );
+    }
+
+    // iter112 run-132: split5 shield ownership must not feed the blaze
+    // zero-hit blacklist; the watchdog still works outside that ownership.
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const mkWatch112 = (owned) => {
+        const b = mkNetherBot(
+          { [NKey(0, 47, 0)]: "netherrack" },
+          { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+        );
+        b.attack = (e) => { b._hist.push(`attack:${e?.name || "?"}`); };
+        b.entities[131] = { id: 131, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+        if (owned) b._split5BlazeSafetyUntil = Date.now() + 1200;
+        const logs = [];
+        const r = new CombatReflex({ bot: b, cfg: {}, log: (m) => logs.push(m) });
+        r._hitWatchId = 131;
+        r._hitWatchAt = Date.now() - 11000;
+        r._hitWatchHits = 0;
+        return { b, r, logs };
+      };
+      const held = mkWatch112(true);
+      const oldWatch = held.r._hitWatchAt;
+      await held.r._tick();
+      const free = mkWatch112(false);
+      await free.r._tick();
+      check(
+        "iter112: split5 shield-hold resets blaze hit-watch without attack-ban; ordinary zero-hit watchdog survives",
+        (held.b._attackBan?.get(131) || 0) <= Date.now() &&
+          !held.logs.some((m) => /0 hits in 10s/.test(m)) &&
+          held.r._hitWatchAt > oldWatch &&
+          held.b._hist.includes("activate:true") &&
+          !held.b._hist.some((h) => h.startsWith("attack:")) &&
+          (free.b._attackBan?.get(131) || 0) > Date.now() &&
+          free.logs.some((m) => /0 hits in 10s/.test(m)),
+        `heldBan=${held.b._attackBan?.get(131)} freeBan=${free.b._attackBan?.get(131)} heldLogs=${held.logs.join("|")} freeLogs=${free.logs.join("|")} hist=${held.b._hist.join(",")}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.
