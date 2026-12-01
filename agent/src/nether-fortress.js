@@ -10884,6 +10884,63 @@ function approachBridgeAllowed(bot, target) {
   return true;
 }
 
+function approachTargetMemoryKey(bot, target) {
+  const me = bot?.entity?.position;
+  const ty = Number.isFinite(target?.y) ? Math.floor(target.y) : Math.floor(me?.y ?? 0);
+  return `${Math.floor(target?.x ?? 0)},${ty},${Math.floor(target?.z ?? 0)}`;
+}
+
+function approachNoteProgress(bot, target) {
+  const me = bot?.entity?.position;
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const now = Date.now();
+  const key = approachTargetMemoryKey(bot, target);
+  let box = bot?._approachLevelProgress;
+  if (!box || typeof box !== "object") {
+    box = Object.create(null);
+    try { bot._approachLevelProgress = box; } catch { return null; }
+  }
+  let rec = box[key];
+  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0 };
+  const tx = Math.floor(target.x) + 0.5;
+  const tz = Math.floor(target.z) + 0.5;
+  const hd = Math.hypot(me.x - tx, me.z - tz);
+  if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
+    rec.bestH = hd;
+    rec.misses = 0;
+    rec.samples = [];
+    rec.stuck = false;
+  } else {
+    rec.misses = (rec.misses || 0) + 1;
+  }
+  rec.samples.push({ x: me.x, z: me.z, y: me.y, at: now });
+  rec.samples = rec.samples.filter((s) => now - s.at <= 120000).slice(-10);
+  if (!rec.stuck && (rec.misses || 0) >= 4 && rec.samples.length >= 4) {
+    const xs = rec.samples.map((s) => s.x);
+    const zs = rec.samples.map((s) => s.z);
+    const spanX = Math.max(...xs) - Math.min(...xs);
+    const spanZ = Math.max(...zs) - Math.min(...zs);
+    if (spanX <= 10 && spanZ <= 10) rec.stuck = true;
+  }
+  rec.at = now;
+  const keys = Object.keys(box);
+  if (keys.length > 24) {
+    const victims = keys.filter((k) => !box[k]?.stuck);
+    const ordered = (victims.length ? victims : keys).sort((a, b) => (box[a].at || 0) - (box[b].at || 0));
+    for (const old of ordered.slice(0, keys.length - 24)) delete box[old];
+  }
+  return rec;
+}
+
+function approachLevelRecord(bot, target) {
+  const key = approachTargetMemoryKey(bot, target);
+  return bot?._approachLevelProgress?.[key] || null;
+}
+
+function approachLevelStalled(bot, target) {
+  return approachLevelRecord(bot, target)?.stuck === true;
+}
+
 function approachNoteMove(bot, target, reason) {
   if (reason === "bridge-gap") {
     const rec = approachBridgeRec(bot, target);
@@ -10899,6 +10956,7 @@ function approachNoteMove(bot, target, reason) {
   try {
     const me = bot?.entity?.position;
     if (me && target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+      approachNoteProgress(bot, target);
       const key = `${Math.floor(target.x)},${Math.floor(target.y ?? me.y)},${Math.floor(target.z)}`;
       if (!bot._approachProgress || bot._approachProgress.key !== key) {
         bot._approachProgress = { key, bestD: Infinity, n: 0, trail: [] };
@@ -11195,7 +11253,7 @@ function approachSeriesInterrupt(bot, hp0, opts = {}) {
 // 9s fallback budget. Every cell re-runs the full lava/void/threat scan;
 // hp loss, burning/hot contact, or a CombatReflex interrupt ends the series
 // immediately instead of letting speed beat safety.
-async function fortressMicroSeries(bot, mcData, target, deadline) {
+async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
   const hp0 = Number(bot?.health);
   const seriesEnd = Math.min(deadline, Date.now() + 9000);
   const moves = [];
@@ -11209,7 +11267,7 @@ async function fortressMicroSeries(bot, mcData, target, deadline) {
     if (Date.now() > seriesEnd - 650) break;
     const beforePos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     const beforeD = beforePos ? dist3(beforePos, target) : Infinity;
-    const micro = await fortressMicroStep(bot, mcData, target, seriesEnd).catch((err) => ({ moved: false, reason: microStepErrorReason(err) }));
+    const micro = await fortressMicroStep(bot, mcData, target, seriesEnd, opts).catch((err) => ({ moved: false, reason: microStepErrorReason(err) }));
     if (!micro?.moved) {
       firstFail = firstFail || micro || { moved: false, reason: "no-step" };
       break;
@@ -11260,12 +11318,30 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
     /* progress memory is best-effort */
   }
   const fallbackDown = ty >= by && horizontalD > 12;
+  const canFallbackDown = fallbackDown && by - 1 >= ty - 6;
+  const levelRec = approachLevelRecord(bot, target);
+  const preferDown = canFallbackDown && (opts?.preferDown === true || approachLevelStalled(bot, target));
+  const levelDys = dyPref.filter((dy) => dy >= 0);
+  const txH = Math.floor(target.x) + 0.5;
+  const tzH = Math.floor(target.z) + 0.5;
+  const productiveForward = (dir) => {
+    if (dir.dot <= 0) return false;
+    if (!Number.isFinite(levelRec?.bestH)) return true;
+    const hd = Math.hypot(bx + dir.x + 0.5 - txH, bz + dir.z + 0.5 - tzH);
+    return hd < levelRec.bestH - 0.05;
+  };
   const dyPasses = [];
   if (ty >= by) {
-    dyPasses.push(dyPref.filter((dy) => dy >= 0));
-    if (fallbackDown) dyPasses.push([-1]);
+    if (preferDown) {
+      dyPasses.push({ dys: levelDys, dirTest: productiveForward });
+      dyPasses.push({ dys: [-1] });
+      dyPasses.push({ dys: levelDys });
+    } else {
+      dyPasses.push({ dys: levelDys });
+      if (fallbackDown) dyPasses.push({ dys: [-1] });
+    }
   } else {
-    dyPasses.push(dyPref);
+    dyPasses.push({ dys: dyPref });
   }
   let sawLava = false;
   let sawVoid = false;
@@ -11277,9 +11353,10 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   let sawRunLimit = false;
   for (const dyPass of dyPasses) {
    for (const dir of approachStepCandidates(me, target)) {
+    if (dyPass.dirTest && !dyPass.dirTest(dir)) continue;
     const loopInterrupt = interrupted();
     if (loopInterrupt) return { moved: false, reason: loopInterrupt };
-    for (const dy of dyPass) {
+    for (const dy of dyPass.dys) {
       const cellInterrupt = interrupted();
       if (cellInterrupt) return { moved: false, reason: cellInterrupt };
       const x = bx + dir.x;
@@ -11602,7 +11679,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
 //   "went"    — a verified hop was walked
 //   "refused" — scanned, but no safe leg exists right now
 //   null      — no position / no target
-export async function fortressApproach(bot, mcData, target, deadline) {
+export async function fortressApproach(bot, mcData, target, deadline, opts = {}) {
   const me = bot.entity?.position;
   const hp0 = Number(bot?.health);
   let interruptWatch = null;
@@ -11662,6 +11739,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   } catch {}
   const initialInterrupt = noteInterrupt();
   if (initialInterrupt) return finish(null, initialInterrupt);
+  approachNoteProgress(bot, target);
   const dx = target.x - me.x;
   const dz = target.z - me.z;
   const dh = Math.hypot(dx, dz);
@@ -11682,11 +11760,12 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   const hy = finalLeg ? ty : Math.floor(me.y);
   const mx = Math.floor(me.x);
   const mz = Math.floor(me.z);
+  const shelfBypass = opts?.preferDown === true && dh > 12 && ty >= my && my - 1 >= ty - 6;
   const microFallback = async (reason) => {
     const preInterrupt = noteInterrupt();
     if (preInterrupt) return finish(null, preInterrupt);
     if (Date.now() > end - 2500) return finish("refused", reason);
-    const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000));
+    const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000), opts);
     if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
     if (!micro?.moved && /^(combat-interrupt|fire-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(micro?.reason || "")) {
       return finish(null, noteInterrupt() || micro.reason);
@@ -11695,6 +11774,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
     return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
   };
   try {
+  if (shelfBypass) return await microFallback("level-stall");
   // A drop the sea keeps: the goal sits >3 under the deck. Try a guarded
   // one-cell descent/alternate angle before refusing the target outright.
   if (my - hy > 3) return await microFallback(`vertical-drop-${my - hy}`);
@@ -12368,6 +12448,8 @@ export {
   digSolid,
   safeGoto,
   fortressMicroStep,
+  approachNoteProgress,
+  approachLevelStalled,
   placeIntoCell,
   plugLavaNear,
   recoveryHoldStep,

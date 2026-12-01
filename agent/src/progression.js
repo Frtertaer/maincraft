@@ -26,6 +26,8 @@ import {
   standableFloor as nfStandableFloor,
   safeGoto as nfSafeGoto,
   fortressMicroStep as nfFortressMicroStep,
+  approachNoteProgress as nfApproachNoteProgress,
+  approachLevelStalled as nfApproachLevelStalled,
   digSolid as nfDigSolid,
   placeIntoCell as nfPlaceIntoCell,
   pickBridgeItem as nfPickBridgeItem,
@@ -26810,21 +26812,32 @@ function split5KillableBlaze(bot, blaze) {
   return split5DropScan(bot, blaze.position).ok;
 }
 
+function split5ShelfBypassWanted(bot, spawnerPos) {
+  const me = bot?.entity?.position;
+  if (!me || !spawnerPos) return false;
+  const by = Math.floor(me.y);
+  const ty = Number.isFinite(spawnerPos.y) ? Math.floor(spawnerPos.y) : by;
+  return nfDistH(me, spawnerPos) > 12 && ty >= by && by - 1 >= ty - 6 && nfApproachLevelStalled(bot, spawnerPos);
+}
+
 // While a validated cage still has to be reached, a blaze on another level
 // is a lure, not work: chasing it pulls the climb back down (or into a
 // hovering no-floor target) before the camp is ever reached. Close melee/LoS
 // remains legal instantly; once the bot is inside the camp ring this filter
-// is off, and four verified cage failures re-enable opportunistic targets.
-function split5BlazeDistractsClimb(bot, state, blaze, spawner) {
+// is off. Four verified cage failures re-enable opportunistic targets, but
+// never a far pullback while the cage approach is already level-stalled.
+export function split5BlazeDistractsClimb(bot, state, blaze, spawner) {
   const me = bot?.entity?.position;
   if (!me || !blaze?.position || !spawner?.position) return false;
   const cageD = dist3(me, spawner.position);
   if (!(cageD > 4.2)) return false;
+  const d = dist3(me, blaze.position);
+  const closeContact = d <= 6 && split5LineOfSight(bot, me, blaze.position);
+  if (!closeContact && nfApproachLevelStalled(bot, spawner.position) && nfDistH(blaze.position, spawner.position) > nfDistH(me, spawner.position) + 1.5) return true;
   if ((state?._split5SpawnerFail?.n || 0) >= SPLIT5_UNREACHABLE_LIMIT) return false;
   const dy = Math.abs(blaze.position.y - me.y);
   if (dy <= 3) return false;
-  const d = dist3(me, blaze.position);
-  if (d <= 6 && split5LineOfSight(bot, me, blaze.position)) return false;
+  if (closeContact) return false;
   return true;
 }
 
@@ -28003,6 +28016,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const deadline = Date.now() + 18000;
   let blazes = split5BlazeEntities(bot, 48);
   const spawner = split5LocateSpawner(bot, state, seed.spawner || null);
+  if (spawner?.position) nfApproachNoteProgress(bot, spawner.position);
   const drops = split5RodDrops(bot, state, 24);
   if (!drops.length && !blazes.length && !spawner) return null;
 
@@ -28122,8 +28136,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const levelBad = levelGap > 1.6 || levelGap < -2.8;
     if (d > 4 || levelBad) {
       const spot = split5SpawnerStand(bot, spawner.position);
+      const shelfBypass = split5ShelfBypassWanted(bot, spawner.position);
       let moved = false;
-      if (spot) {
+      if (spot && !shelfBypass) {
         moved = await split5MoveTracked(
           bot,
           mcData,
@@ -28153,7 +28168,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         // not the only safe way to reach one. Outside the brick shell the
         // generic verified hop may carve/bridge exactly one safe cell toward
         // the cage. Only a second refusal counts against the target registry.
-        const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+        const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000), { preferDown: shelfBypass }).catch(() => null);
         const contact = await contactAfterApproach(rods);
         if (contact) return contact;
         moved = stepped === "went" || stepped === "near";

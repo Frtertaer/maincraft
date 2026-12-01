@@ -9514,6 +9514,95 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter122 run-142: once horizontal work has proved itself a <=10m box
+    // trap, a far same/upper target may not keep choosing the useless side
+    // cell forever. The same vetted microstep must try the lower shelf first.
+    {
+      const md122 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const target122 = { x: 20, y: 68, z: 0 };
+      const mkTrap122 = () => {
+        const w122 = {};
+        for (const z of [-1, 0, 1]) {
+          w122[NKey(0, 67, z)] = "nether_bricks";
+          w122[NKey(1, 66, z)] = "netherrack";
+        }
+        return mkRoof(w122, {
+          pos: new Vec3(0.5, 68, 0.5),
+          items: [],
+          fallback: (p2) => (p2.y <= 65 ? "netherrack" : "air"),
+        });
+      };
+      const bOpen122 = mkTrap122();
+      const rOpen122 = await fortMod.fortressMicroStep(bOpen122, md122, target122, Date.now() + 3500);
+      const bTrap122 = mkTrap122();
+      for (const z of [0, 1, 0, -1, 0]) {
+        bTrap122.entity.position = new Vec3(0.5, 68, z + 0.5);
+        fortMod.approachNoteProgress(bTrap122, target122);
+      }
+      bTrap122.entity.position = new Vec3(0.5, 68, 0.5);
+      const stalled122 = fortMod.approachLevelStalled(bTrap122, target122);
+      const rTrap122 = await fortMod.fortressMicroStep(bTrap122, md122, target122, Date.now() + 3500);
+      check(
+        "iter122: proven level ping-pong escalates to a far shelf step-down instead of another side walk",
+        rOpen122?.moved === true && rOpen122?.reason === "walk" && Math.floor(bOpen122.entity.position.y) === 68 &&
+          stalled122 === true &&
+          rTrap122?.moved === true && rTrap122?.reason === "step-down" &&
+          Math.floor(bTrap122.entity.position.x) === 1 && Math.floor(bTrap122.entity.position.y) === 67,
+        `open=${JSON.stringify(rOpen122)}@${bOpen122.entity.position} stalled=${stalled122} trap=${JSON.stringify(rTrap122)}@${bTrap122.entity.position}`
+      );
+    }
+
+    // iter122 run-142: after cage failures, a blaze behind the stalled box
+    // must not pull the approach backwards and erase the shelf bypass. A
+    // blaze on the cage side remains legal opportunistic work.
+    {
+      const prog122 = await import("./progression.js");
+      const bLoop122 = mkRoof({ [NKey(0, 67, 0)]: "nether_bricks" }, {
+        pos: new Vec3(0.5, 68, 0.5),
+        fallback: (p2) => (p2.y <= 65 ? "netherrack" : "air"),
+      });
+      const spawner122 = { position: new Vec3(20.5, 68, 0.5) };
+      for (const z of [0, 1, 0, -1, 0]) {
+        bLoop122.entity.position = new Vec3(0.5, 68, z + 0.5);
+        fortMod.approachNoteProgress(bLoop122, spawner122.position);
+      }
+      bLoop122.entity.position = new Vec3(0.5, 68, 0.5);
+      const stLoop122 = { _split5SpawnerFail: { n: 4, at: Date.now() } };
+      const behind122 = { position: new Vec3(-8.5, 68, 0.5) };
+      const ahead122 = { position: new Vec3(10.5, 68, 0.5) };
+      check(
+        "iter122: level-stalled cage work rejects backward blaze fallback but keeps cage-side targets",
+        prog122.split5BlazeDistractsClimb(bLoop122, stLoop122, behind122, spawner122) === true &&
+          prog122.split5BlazeDistractsClimb(bLoop122, stLoop122, ahead122, spawner122) === false,
+        `stalled=${fortMod.approachLevelStalled(bLoop122, spawner122.position)} behind=${prog122.split5BlazeDistractsClimb(bLoop122, stLoop122, behind122, spawner122)} ahead=${prog122.split5BlazeDistractsClimb(bLoop122, stLoop122, ahead122, spawner122)}`
+      );
+    }
+
+    // iter122: the escalation is only a far-shelf bypass. The iter120 close
+    // ban and the iter121 target.y-6 floor remain absolute even when the
+    // caller explicitly asks for downward priority.
+    {
+      const md122b = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const mkShelfOnly122 = (yb) => mkRoof({
+        [NKey(0, yb - 1, 0)]: "nether_bricks",
+        [NKey(1, yb - 2, 0)]: "nether_bricks",
+      }, {
+        pos: new Vec3(0.5, yb, 0.5),
+        items: [],
+        fallback: (p2) => (p2.y <= yb - 3 ? "netherrack" : "air"),
+      });
+      const bNear122 = mkShelfOnly122(68);
+      const rNear122 = await fortMod.fortressMicroStep(bNear122, md122b, { x: 5, y: 68, z: 0 }, Date.now() + 2500, { preferDown: true });
+      const bCap122 = mkShelfOnly122(62);
+      const rCap122 = await fortMod.fortressMicroStep(bCap122, md122b, { x: 20, y: 68, z: 0 }, Date.now() + 2500, { preferDown: true });
+      check(
+        "iter122: shelf escalation never descends inside 12m or below target.y-6",
+        rNear122?.moved !== true && Math.floor(bNear122.entity.position.y) === 68 &&
+          rCap122?.moved !== true && Math.floor(bCap122.entity.position.y) === 62,
+        `near=${JSON.stringify(rNear122)}@${bNear122.entity.position.y} cap=${JSON.stringify(rCap122)}@${bCap122.entity.position.y}`
+      );
+    }
+
     // iter121 run-141: a diggable 1x2 wall standing over a floor tear is not
     // a no-safe-floor dead end — open the strict-material body, place one
     // verified cardinal bridge cube from the boots, then sneak across.
