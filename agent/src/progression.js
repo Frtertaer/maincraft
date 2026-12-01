@@ -802,7 +802,8 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
         await ensureFed(bot, mcData, log, state).catch(() => {});
         const ate = (bot.food ?? 0) > before;
         if (state) state._healMissN = ate ? 0 : (state._healMissN || 0) + 1;
-        return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${ate ? "" : " nothing eaten"}` };
+        const blazePressure = /nether/i.test(String(bot.game?.dimension || "")) && Object.values(bot.entities || {}).some((e) => e?.position && e !== bot.entity && e.isValid !== false && mobName(e) === "blaze" && e.position.distanceTo(bot.entity.position) < 18);
+        if (ate || !blazePressure) return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${ate ? "" : " nothing eaten"}` };
       }
     }
     // A stone stair at food 3 is the starve-while-mining death. Eat or hunt
@@ -26537,6 +26538,27 @@ function split5RetreatSpot(bot, threatPos, radii = [3, 4, 5, 2]) {
   return null;
 }
 
+async function split5BlazeLosWall(bot, threatPos, spawnerPos = null) {
+  const me = bot?.entity?.position;
+  if (!me || !threatPos || typeof bot.placeBlock !== "function") return false;
+  const dx = threatPos.x - me.x;
+  const dz = threatPos.z - me.z;
+  const sx = Math.abs(dx) > 0.35 ? Math.sign(dx) : 0;
+  const sz = Math.abs(dz) > 0.35 ? Math.sign(dz) : 0;
+  if (!sx && !sz) return false;
+  const f = me.floored();
+  const x = f.x + sx;
+  const z = f.z + sz;
+  if (spawnerPos && Math.floor(spawnerPos.x) === x && Math.floor(spawnerPos.z) === z) return false;
+  const mat = nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false);
+  if (!mat) return false;
+  let placed = 0;
+  for (const dy of [0, 1]) {
+    if (await nfPlaceIntoCell(bot, mat, x, f.y + dy, z).catch(() => false)) placed += 1;
+  }
+  return placed > 0;
+}
+
 async function split5RetreatFrom(bot, mcData, threatPos, deadline, radii) {
   const spot = split5RetreatSpot(bot, threatPos, radii);
   if (!spot) return false;
@@ -26760,7 +26782,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
       progress = true;
       continue;
     }
-    if (d < 1.7) {
+    if (d < 1.7 && Number(bot.health ?? 20) <= 12) {
       const backed = await split5RetreatFrom(bot, mcData, live.position, Math.min(end, Date.now() + 2500), [2, 3]);
       if (backed) {
         acted = true;
@@ -26784,6 +26806,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
     } catch {
       /* facing is best-effort */
     }
+    if (bot && typeof bot === "object") bot._split5BlazeMeleeUntil = Date.now() + 1200;
     try {
       bot.attack?.(live);
     } catch {
@@ -26820,11 +26843,17 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
   if (pickup.picked > 0) return split5FarmResult(`blaze rod pickup +${pickup.picked}`, rods);
   if (pickup.tried > 0) return split5FarmResult("blaze rod pickup", rods);
 
-  // (f) Bailout: a five-blaze burst at lethal hp is a retreat, not a trade.
-  const nearby = blazes.filter((b) => dist3(me, b.position) <= 32);
-  if (nearby.length >= 5 && Number(bot.health) <= 5) {
-    const moved = await split5RetreatFrom(bot, mcData, nearby[0].position, Math.min(deadline, Date.now() + 6000), [5, 4, 3]);
-    return split5FarmResult(moved ? "blaze bailout retreat" : "blaze bailout held", rods);
+  // (f) Early bailout: an unarmored bot cannot wait for hp<=5 under blaze
+  // fire. At hp<=12 break line of sight first; if the strict brick retreat is
+  // unavailable, spend a two-block wall and hold the shield instead of standing
+  // open for the next fireball burst.
+  const nearby = blazes.filter((b) => dist3(me, b.position) <= 32).sort((a, b) => dist3(me, a.position) - dist3(me, b.position));
+  if (nearby.length && Number(bot.health) <= 12) {
+    const moved = await split5RetreatFrom(bot, mcData, nearby[0].position, Math.min(deadline, Date.now() + 6000), [5, 4, 3, 2]);
+    if (moved) return split5FarmResult("blaze bailout retreat", rods);
+    const walled = await split5BlazeLosWall(bot, nearby[0].position, spawner?.position || null);
+    try { bot.activateItem?.(true); } catch { /* shield is best-effort */ }
+    return split5FarmResult(walled ? "blaze bailout walloff" : "blaze bailout held", rods);
   }
 
   // (b/e) The first non-blacklisted blaze whose drop column is recoverable
@@ -26882,10 +26911,14 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
       const why = bot?._lastFortressApproach?.reason || "no-brick-stand";
       return split5FarmResult(moved ? "approach blaze spawner" : `spawner approach refused reason=${why}`, rods);
     }
-    const fire = await split5ClearFire(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 8000));
+    const hpNow = Number(bot.health ?? 20);
+    const blazeLos = blazes.some((b) => b?.position && split5LineOfSight(bot, bot.entity.position, b.position));
+    const fire = hpNow <= 12 || blazeLos
+      ? { cleared: 0, fires: split5FireCells(bot, spawner.position, 5).length, dangerous: true }
+      : await split5ClearFire(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 8000));
     rods = countItem(bot, (i) => i?.name === "blaze_rod");
     if (fire.cleared > 0) return split5FarmResult(`douse blaze fire x${fire.cleared}`, rods);
-    return split5FarmResult(fire.fires > 0 ? "blaze fire blocks camp" : "camp blaze spawner", rods);
+    return split5FarmResult(fire.fires > 0 ? (fire.dangerous ? "blaze fire danger hold" : "blaze fire blocks camp") : "camp blaze spawner", rods);
   }
   return null;
 }

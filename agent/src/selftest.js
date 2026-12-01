@@ -7068,6 +7068,68 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter109 run-129: fire at the cage is never doused while hp<=12 or a
+    // live blaze has the camp in line of sight.
+    {
+      const prog109 = await import("./progression.js");
+      const bFire = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 1)]: "nether_bricks", [NKey(0, 47, 1)]: "spawner", [NKey(0, 48, 1)]: "fire" },
+        { health: 12, items: [{ name: "netherrack", count: 8 }], fallback: () => "air" }
+      );
+      const outFire = await prog109.split5BlazeFarmStep(bFire, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {}, { spawner: { x: 0, y: 47, z: 1 } });
+      check(
+        "iter109: low hp suppresses suicidal blaze-fire dousing",
+        /blaze fire danger hold|camp blaze spawner/.test(outFire?.message || "") &&
+          !/douse blaze fire/.test(outFire?.message || "") &&
+          !bFire._hist.includes("place"),
+        `msg=${outFire?.message} hist=${bFire._hist.join(",")}`
+      );
+    }
+
+    // iter109 run-129: hp<=12 bailout with no strict brick retreat spends a
+    // two-block LoS wall and raises the shield instead of holding exposed.
+    {
+      const prog109 = await import("./progression.js");
+      const bBail = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack" },
+        { health: 12, shield45: true, items: [{ name: "netherrack", count: 8 }], fallback: () => "air" }
+      );
+      bBail.entities[81] = { id: 81, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+      const outBail = await prog109.split5BlazeFarmStep(bBail, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      check(
+        "iter109: blocked early blaze bailout walls off line of sight behind shield",
+        outBail?.message === "blaze bailout walloff" && bBail._hist.includes("place") && bBail._hist.includes("activate:true"),
+        `msg=${outBail?.message} hist=${bBail._hist.join(",")}`
+      );
+    }
+
+    // iter109: normal-hp melee does not retreat out of reach at d<1.7; split5
+    // owns the charged swings and CombatReflex holds shield without stealing
+    // movement or double-swinging over it.
+    {
+      const prog109 = await import("./progression.js");
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const bHit = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(2, 47, 0)]: "netherrack" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      bHit.attack = async (e) => { bHit._hist.push(`attack:${e?.name || "?"}`); };
+      bHit.entities[82] = { id: 82, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const outHit = await prog109.split5BlazeFarmStep(bHit, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const splitSwings = bHit._hist.filter((h) => h === "attack:blaze").length;
+      bHit._hist = bHit._hist.filter((h) => h !== "attack:blaze");
+      const rHit = new CombatReflex({ bot: bHit, cfg: {}, log: () => {} });
+      await rHit._tick();
+      check(
+        "iter109: split5 blaze melee owns charged swings while reflex shields without stealing control",
+        /^blaze melee rods=/.test(outHit?.message || "") &&
+          splitSwings >= 1 &&
+          (bHit._split5BlazeMeleeUntil || 0) > Date.now() - 2000 &&
+          !bHit._hist.includes("attack:blaze"),
+        `msg=${outHit?.message} swings=${splitSwings} reflexAtk=${bHit._hist.includes("attack:blaze")} hist=${bHit._hist.join(",").slice(0,120)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.

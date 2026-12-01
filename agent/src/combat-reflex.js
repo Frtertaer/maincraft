@@ -1586,6 +1586,14 @@ export class CombatReflex {
       return;
     }
 
+    // split5 owns the melee cooldown/positioning for a blaze once contact is
+    // made. The reflex still keeps the shield up, but must not strafe/chase or
+    // double-swing over that controller and turn the fight into approach/retreat.
+    if (tName === "blaze" && (bot._split5BlazeMeleeUntil || 0) > now) {
+      void this._startBlock();
+      return;
+    }
+
     // Basalt-delta magma-cube tactics (the -4,72,-8 death — the "escape"
     // swam a lava seep): at/above bridge height a corridor cell within 2m
     // gets stepped into and plugged; a pinned rim with no safe retreat is
