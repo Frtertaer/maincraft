@@ -30,7 +30,7 @@ import {
   distH as nfDistH,
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
-import { controlStepToCell, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
+import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
 
 const { goals } = pkgPathfinder;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26557,7 +26557,7 @@ function split5YieldMeleeThreat(bot, threat, rods) {
     bot.pathfinder?.setGoal?.(null);
     bot._combatInterruptUntil = Date.now() + 1600;
     bot._combatInterruptTarget = threat.name;
-    if (bot.inventory?.slots?.[45]?.name === "shield") bot.activateItem?.(true);
+    if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
   } catch {}
   return split5FarmResult(`blaze yield melee-threat ${threat.name}`, rods);
 }
@@ -26870,12 +26870,10 @@ async function split5AimShield(bot, threatPos, { force = false } = {}) {
   try {
     if (bot?._eating) {
       if (!force) return;
-      try {
-        bot.deactivateItem?.();
-      } catch {}
+      deactivateShieldUse(bot);
       await sleep(50);
     }
-    bot.activateItem?.(true);
+    activateShieldOnce(bot, true);
   } catch {}
 }
 
@@ -27171,6 +27169,12 @@ function split5DirectBlazeLos(bot) {
   return split5BlazeEntities(bot, 16).find((b) => b?.position && split5LineOfSight(bot, me, b.position)) || null;
 }
 
+function split5CloseBlazeLos(bot, maxDistance = 6) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  return split5BlazeEntities(bot, maxDistance).find((b) => b?.position && dist3(me, b.position) <= maxDistance && split5LineOfSight(bot, me, b.position)) || null;
+}
+
 function split5CoverFoodItem(bot) {
   const items = bot?.inventory?.items?.() || [];
   return (
@@ -27208,9 +27212,7 @@ async function split5CoverEat(bot, threatPos) {
         } catch {}
       }, 100);
       if (guard.unref) guard.unref();
-      try {
-        bot.deactivateItem?.();
-      } catch {}
+      deactivateShieldUse(bot);
       if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
       if (coverBroken()) throw new Error("cover broken");
       const res = await consumeFood(bot, food);
@@ -27578,7 +27580,7 @@ function split5CloseBrawlStop(danger) {
   return null;
 }
 
-async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {}) {
+async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts = {}) {
   const weapon = await split5EnsureWeapon(bot, mcData);
   if (!weapon) return { acted: false, swings: 0, reason: "no-weapon" };
   try {
@@ -27648,9 +27650,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {})
     const dangerBeforeHit = scanStopDanger();
     if (dangerBeforeHit) return await abortDanger(dangerBeforeHit);
     if (bot && typeof bot === "object") bot._split5BlazeMeleeUntil = Date.now() + 1200;
-    try {
-      bot.deactivateItem?.();
-    } catch {}
+    deactivateShieldUse(bot);
     let landed = false;
     try {
       await Promise.resolve(bot.attack?.(live));
@@ -27668,6 +27668,30 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {})
   }
   if (swings > 0 && bot && typeof bot === "object") bot._split5BlazeMeleeUntil = Date.now() + 1200;
   return { acted, swings, progress };
+}
+
+async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {}) {
+  let ownership = null;
+  let out = null;
+  const mark = () => {
+    try {
+      bot._split5BlazeMeleeUntil = Date.now() + 1000;
+    } catch {}
+  };
+  try {
+    mark();
+    ownership = setInterval(mark, 240);
+    if (ownership.unref) ownership.unref();
+  } catch {}
+  try {
+    out = await split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts);
+    return out;
+  } finally {
+    if (ownership) clearInterval(ownership);
+    try {
+      bot._split5BlazeMeleeUntil = Date.now() + (out?.swings ? 1200 : 500);
+    } catch {}
+  }
 }
 
 // The post-contact farm owner. Returning null means there is no farm target
@@ -27699,6 +27723,30 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     if (safety?.yieldMelee) return split5YieldMeleeThreat(bot, safety.yieldMelee, rodsNow);
     return split5FarmResult(safety?.message || "blaze recovery hold", rodsNow);
   };
+  const runCloseContact = async (close, rodsNow) => {
+    if (!close || Number(bot.health ?? 20) < 14) return null;
+    await split5ShieldToward(bot, close.position);
+    const fight = await split5AttackBlaze(bot, mcData, state, close, deadline);
+    if (fight.aborted) {
+      if (fight.safety?.yieldMelee) return split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rodsNow);
+      return split5FarmResult(fight.safety?.message || `blaze melee abort ${fight.aborted}`, rodsNow);
+    }
+    await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3500));
+    const rodsAfter = split5NoteDone(bot, state, log);
+    if (rodsAfter >= 7) return split5FarmResult(`blaze rods banked (${rodsAfter})`, rodsAfter);
+    const scanAfter = scanBlazeDanger();
+    if (scanAfter.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanAfter, rodsAfter);
+    if (fight.progress || fight.swings) {
+      return split5FarmResult(fight.swings ? `blaze melee rods=${rodsAfter}` : `blaze fight rods=${rodsAfter}`, rodsAfter);
+    }
+    await split5ShieldToward(bot, close.position);
+    return split5FarmResult("blaze close shield hold", rodsAfter);
+  };
+  const contactAfterApproach = async (rodsNow) => {
+    const scanNow = scanBlazeDanger();
+    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rodsNow);
+    return await runCloseContact(split5CloseBlazeLos(bot, 6), rodsNow);
+  };
 
   // (f) Blaze pressure beats pickup and pathing: hp<=13, a sharp hit burst,
   // burning at hp<=15, feet in fire, or a two-blaze firing line first breaks
@@ -27706,6 +27754,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   // the burn is out.
   let scan = scanBlazeDanger();
   if (scan.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scan, rods);
+  const initialClose = split5CloseBlazeLos(bot, 6);
+  if (initialClose) {
+    const closeResult = await runCloseContact(initialClose, rods);
+    if (closeResult) return closeResult;
+  }
 
   // (a) Dropped rods are intercepted before every other farm decision.
   const pickup = await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 9000));
@@ -27744,6 +27797,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const startPos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     const startD = startPos ? dist3(startPos, target.position) : Infinity;
     const stepped = await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+    const contact = await contactAfterApproach(rods);
+    if (contact) return contact;
     split5NoteBlazeApproach(bot, state, target, startPos, startD, stepped === "went" || stepped === "near");
     if (stepped === "went" || stepped === "near") return split5FarmResult("approach blaze", rods);
     if (!spawner?.position) {
@@ -27759,13 +27814,29 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     if (d > 4) {
       const spot = split5SpawnerStand(bot, spawner.position);
       let moved = false;
-      if (spot) moved = await split5MoveTracked(bot, mcData, state, spawner.position, spot, 0.8, Math.min(deadline, Date.now() + 9000));
+      if (spot) {
+        moved = await split5MoveTracked(
+          bot,
+          mcData,
+          state,
+          spawner.position,
+          spot,
+          0.8,
+          Math.min(deadline, Date.now() + 9000),
+          true,
+          () => split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true }) || split5CloseBlazeLos(bot, 6)
+        );
+      }
+      const standContact = await contactAfterApproach(rods);
+      if (standContact) return standContact;
       if (!moved) {
         // iter103: brick-only ring admission is a proof of an interior camp,
         // not the only safe way to reach one. Outside the brick shell the
         // generic verified hop may carve/bridge exactly one safe cell toward
         // the cage. Only a second refusal counts against the target registry.
         const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000)).catch(() => null);
+        const contact = await contactAfterApproach(rods);
+        if (contact) return contact;
         moved = stepped === "went" || stepped === "near";
       }
       // A validated cage is persistent structural memory, not a disposable

@@ -58,6 +58,31 @@ export function isTouchingHot(bot, pos = null) {
   return touchingBlockCells(bot, pos).some((c) => HOT_BLOCK.test(c.block?.name || ""));
 }
 
+export function activateShieldOnce(bot, offHand = true) {
+  if (!bot || typeof bot.activateItem !== "function") return false;
+  if (bot._shieldUseActive === true && bot.usingHeldItem !== false) return false;
+  try {
+    bot.activateItem(offHand);
+    try {
+      bot._shieldUseActive = true;
+      bot.usingHeldItem = true;
+    } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function deactivateShieldUse(bot) {
+  try {
+    bot?.deactivateItem?.();
+  } catch {}
+  try {
+    if (bot) bot._shieldUseActive = false;
+    if (bot) bot.usingHeldItem = false;
+  } catch {}
+}
+
 export function isDryStandableCell(bot, x, y, z) {
   const floor = blockAtCell(bot, x, y - 1, z);
   const feet = blockAtCell(bot, x, y, z);

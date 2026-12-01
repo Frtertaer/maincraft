@@ -5,7 +5,7 @@
 import { executeAction, findBlockingEntity, sneakStepTo } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
-import { controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
+import { activateShieldOnce, controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
 import { Vec3 } from "vec3";
 
 const AIR = /^(air|cave_air|void_air)$/;
@@ -4355,7 +4355,7 @@ export async function netherDefenseReflex(bot, mcData, state, log, deadline) {
   }
   try {
     const offReady = bot.inventory?.slots?.[45]?.name === "shield";
-    if (offReady && typeof bot.activateItem === "function") bot.activateItem(true);
+    if (offReady) activateShieldOnce(bot, true);
   } catch {
     /* shield optional */
   }
@@ -4463,7 +4463,7 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   }
   if (foeNear) {
     try {
-      if (bot.inventory?.slots?.[45]?.name === "shield" && typeof bot.activateItem === "function") bot.activateItem(true);
+      if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
     } catch {
       /* shield optional */
     }
@@ -4851,7 +4851,7 @@ async function poleUp(bot, mcData, state, deadline, capY, maxRise = 16, opts) {
           /* facing is best-effort */
         }
         try {
-          if (bot.inventory?.slots?.[45]?.name === "shield") bot.activateItem(true);
+          if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
         } catch {
           /* off-hand gone */
         }
@@ -10744,7 +10744,7 @@ async function holdShield(bot, ent) {
       const aim = typeof p.offset === "function" ? p.offset(0, 1.2, 0) : new Vec3(p.x, p.y + 1.2, p.z);
       await bot.lookAt(aim, true);
     }
-    bot.activateItem(true);
+    activateShieldOnce(bot, true);
     return true;
   } catch {
     return false;
@@ -10977,6 +10977,25 @@ function approachLineOfSight(bot, a, b) {
   return true;
 }
 
+function approachCloseBlaze(bot, maxDistance = 6) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  let best = null;
+  let bestD = maxDistance;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    if (entName(e) !== "blaze") continue;
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > bestD || Math.abs(e.position.y - me.y) > 4.5) continue;
+    const eye = { x: me.x, y: me.y + 1.55, z: me.z };
+    const foeEye = { x: e.position.x, y: e.position.y + 1.2, z: e.position.z };
+    if (!approachLineOfSight(bot, eye, foeEye)) continue;
+    best = e;
+    bestD = d;
+  }
+  return best;
+}
+
 function wearingGoldArmor(bot) {
   const slots = bot?.inventory?.slots || [];
   return [5, 6, 7, 8].some((slot) => /^golden_(helmet|chestplate|leggings|boots)$/.test(slots[slot]?.name || ""));
@@ -11126,7 +11145,8 @@ async function approachDirectStepUp(bot, x, y, z, deadline) {
   const shouldAbort = () =>
     (bot?._combatInterruptUntil || 0) > Date.now() ||
     isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava ||
-    (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0);
+    (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) ||
+    !!approachCloseBlaze(bot, 6);
   return await controlStepToCell(bot, { x, y, z }, { timeoutMs: Math.min(1600, left), shouldAbort }).catch(() => false);
 }
 
@@ -11142,6 +11162,7 @@ function approachSeriesInterrupt(bot, hp0) {
   if ((bot?._combatInterruptUntil || 0) > Date.now()) return "combat-interrupt";
   if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return "fire-interrupt";
   if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
+  if (approachCloseBlaze(bot, 6)) return "blaze-close";
   return null;
 }
 
@@ -11185,7 +11206,10 @@ async function fortressMicroSeries(bot, mcData, target, deadline) {
 async function fortressMicroStep(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
-  if ((bot?._combatInterruptUntil || 0) > Date.now()) return { moved: false, reason: "combat-interrupt" };
+  const hp0 = Number(bot?.health);
+  const interrupted = () => approachSeriesInterrupt(bot, hp0);
+  const initialInterrupt = interrupted();
+  if (initialInterrupt) return { moved: false, reason: initialInterrupt };
   const bx = Math.floor(me.x);
   const by = Math.floor(me.y);
   const bz = Math.floor(me.z);
@@ -11219,7 +11243,11 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
   let sawPlaceFail = false;
   let sawRunLimit = false;
   for (const dir of approachStepCandidates(me, target)) {
+    const loopInterrupt = interrupted();
+    if (loopInterrupt) return { moved: false, reason: loopInterrupt };
     for (const dy of dyPref) {
+      const cellInterrupt = interrupted();
+      if (cellInterrupt) return { moved: false, reason: cellInterrupt };
       const x = bx + dir.x;
       const y = by + dy;
       const z = bz + dir.z;
@@ -11251,6 +11279,8 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
       if (standableFloor(floor) && isAir(feet) && isAir(head)) {
         const stepEnd = Math.min(deadline, Date.now() + 2600);
         let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+        const moveInterrupt = interrupted();
+        if (moveInterrupt && !went) return { moved: false, reason: moveInterrupt };
         if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
           went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
         }
@@ -11275,11 +11305,15 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
           const digEnd = Math.min(deadline, Date.now() + 8000);
           if (approachDiggable(feet)) {
             const ok = await digSolid(bot, mcData, x, y, z, digEnd, true);
+            const midDigInterrupt = interrupted();
+            if (midDigInterrupt) return { moved: false, reason: midDigInterrupt };
             if (ok !== true) continue;
           }
           const headNow = blockAt(bot, x, y + 1, z);
           if (approachDiggable(headNow)) {
             const ok = await digSolid(bot, mcData, x, y + 1, z, digEnd, true);
+            const headDigInterrupt = interrupted();
+            if (headDigInterrupt) return { moved: false, reason: headDigInterrupt };
             if (ok !== true) continue;
           }
         } catch {
@@ -11287,12 +11321,16 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         } finally {
           try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
         }
+        const postDigInterrupt = interrupted();
+        if (postDigInterrupt) return { moved: false, reason: postDigInterrupt };
         const feetNow = blockAt(bot, x, y, z);
         const headNow = blockAt(bot, x, y + 1, z);
         if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
           const stepEnd = Math.min(deadline, Date.now() + (dy > 0 ? 4200 : 2800));
           const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
           let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+          const carveMoveInterrupt = interrupted();
+          if (carveMoveInterrupt && !went) return { moved: false, reason: carveMoveInterrupt };
           // A cardinal one-cell tunnel step does not need a fresh pathfinder
           // search; if the goal checkout refuses the just-opened cell, walk it
           // under sneak with the same hot-corridor prescan used by ledge legs.
@@ -11473,7 +11511,14 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
 //   null      — no position / no target
 export async function fortressApproach(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
+  const hp0 = Number(bot?.health);
+  let interruptWatch = null;
+  let interruptSeen = null;
   const finish = (result, reason) => {
+    if (interruptWatch) {
+      clearInterval(interruptWatch);
+      interruptWatch = null;
+    }
     try {
       bot._lastFortressApproach = {
         result,
@@ -11488,8 +11533,41 @@ export async function fortressApproach(bot, mcData, target, deadline) {
     }
     return result;
   };
+  const noteInterrupt = () => {
+    const reason = approachSeriesInterrupt(bot, hp0);
+    if (!reason) return null;
+    if (!interruptSeen) {
+      interruptSeen = reason;
+      try {
+        bot._fortressApproachInterrupt = { reason, at: Date.now() };
+      } catch {}
+    }
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {}
+    try {
+      bot.stopDigging?.();
+    } catch {}
+    try {
+      bot.clearControlStates?.();
+    } catch {}
+    try {
+      if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
+      if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
+    } catch {}
+    return reason;
+  };
   if ((bot?._combatInterruptUntil || 0) > Date.now()) return finish(null, "combat-interrupt");
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return finish(null, "no-position");
+  try {
+    bot._fortressApproachInterrupt = null;
+  } catch {}
+  try {
+    interruptWatch = setInterval(noteInterrupt, 60);
+    if (interruptWatch.unref) interruptWatch.unref();
+  } catch {}
+  const initialInterrupt = noteInterrupt();
+  if (initialInterrupt) return finish(null, initialInterrupt);
   const dx = target.x - me.x;
   const dz = target.z - me.z;
   const dh = Math.hypot(dx, dz);
@@ -11511,11 +11589,18 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   const mx = Math.floor(me.x);
   const mz = Math.floor(me.z);
   const microFallback = async (reason) => {
+    const preInterrupt = noteInterrupt();
+    if (preInterrupt) return finish(null, preInterrupt);
     if (Date.now() > end - 2500) return finish("refused", reason);
     const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000));
     if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
+    if (!micro?.moved && /^(combat-interrupt|fire-interrupt|hurt-interrupt|blaze-close)$/.test(micro?.reason || "")) {
+      return finish(null, noteInterrupt() || micro.reason);
+    }
+    if (interruptSeen) return finish(null, interruptSeen);
     return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
   };
+  try {
   // A drop the sea keeps: the goal sits >3 under the deck. Try a guarded
   // one-cell descent/alternate angle before refusing the target outright.
   if (my - hy > 3) return await microFallback(`vertical-drop-${my - hy}`);
@@ -11548,6 +11633,12 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
   if (!went) return await microFallback("goto-refused");
   return finish("went", finalLeg ? "final-leg" : steepFinal ? "deck-leg" : "hop");
+  } finally {
+    if (interruptWatch) {
+      clearInterval(interruptWatch);
+      interruptWatch = null;
+    }
+  }
 }
 // Wither skeletons stand 2.4 blocks — a corridor choked to 2 high is a
 // wall to them while the bot still swings under the lintel. When one is
@@ -11693,7 +11784,7 @@ async function witherScreen(bot, mcData, state, deadline) {
     }
     if (bot.inventory?.slots?.[45]?.name === "shield") {
       try {
-        bot.activateItem(true);
+        activateShieldOnce(bot, true);
       } catch {
         /* no off-hand */
       }
@@ -11726,7 +11817,7 @@ async function attackBlaze(bot, blaze, deadline) {
   }
   if (shield?.name === "shield" && (faced || inFront(bot, blaze))) {
     try {
-      bot.activateItem(true);
+      activateShieldOnce(bot, true);
     } catch {
       /* no use */
     }

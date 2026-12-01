@@ -15,7 +15,7 @@ import {
   consumeFood,
 } from "./actions.js";
 import { bossCombatTick, isBossMobName, mobName as bossMobName } from "./boss-combat.js";
-import { controlStepToCell, isDryStandableCell, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
+import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isDryStandableCell, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
 
 const { goals } = pkgPathfinder;
 
@@ -514,11 +514,7 @@ export class CombatReflex {
 
   _stopBlock() {
     if (!this._blocking) return;
-    try {
-      this.bot.deactivateItem();
-    } catch {
-      /* ignore */
-    }
+    deactivateShieldUse(this.bot);
     this._blocking = false;
   }
 
@@ -631,14 +627,14 @@ export class CombatReflex {
       if (bot._eating) return;
       // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
-      bot.activateItem(true); // off-hand
+      activateShieldOnce(bot, true);
       this._blocking = true;
       this._stats.blocks += 1;
     } catch {
       try {
         if (bot._eating) return;
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
-        bot.activateItem(false);
+        activateShieldOnce(bot, false);
         this._blocking = true;
       } catch {
         /* no shield */
@@ -1095,10 +1091,10 @@ export class CombatReflex {
     }
     try {
       if (bot.inventory?.slots?.[45]?.name === "shield") {
-        bot.activateItem(true); // off-hand
+        activateShieldOnce(bot, true);
         this._blocking = true;
       } else if (bot.heldItem?.name === "shield") {
-        bot.activateItem(false);
+        activateShieldOnce(bot, false);
         this._blocking = true;
       }
     } catch {
@@ -1688,7 +1684,7 @@ export class CombatReflex {
     // entityHurt — retreat from the heat, then stand it out.
     if (await this._burnTick(now)) return;
 
-    const closeBlaze = this._inNether() ? this._closestBlaze(4.5) : null;
+    const closeBlaze = this._inNether() ? this._closestBlaze(6) : null;
     if (closeBlaze) {
       this._faceThreat(closeBlaze.position);
       void this._startBlock();
@@ -1867,12 +1863,15 @@ export class CombatReflex {
     // move, hold the shield, and mark a short interrupt window; long phase
     // loops additionally yield through shouldYield once this lock exists.
     const split5BlazeOwnUntil =
-      tName === "blaze" ? Math.max(bot._split5BlazeMeleeUntil || 0, bot._split5BlazeSafetyUntil || 0, bot._split5BlazeFarmUntil || 0) : 0;
+      tName === "blaze" ? Math.max(bot._split5BlazeMeleeUntil || 0, bot._split5BlazeSafetyUntil || 0) : 0;
     const split5CooperativeBlaze = split5BlazeOwnUntil > now;
-    if (this._inNether() && dist <= 5 && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName)) {
+    const split5PassiveFarmBlaze = tName === "blaze" && !split5CooperativeBlaze && (bot._split5BlazeFarmUntil || 0) > now;
+    const closeInterruptRange = tName === "blaze" ? 6 : 5;
+    if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName)) {
       if (!split5CooperativeBlaze) {
         try {
           bot.pathfinder?.setGoal(null);
+          bot.stopDigging?.();
           if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
           bot.clearControlStates?.();
         } catch {
@@ -1898,7 +1897,7 @@ export class CombatReflex {
     // split5 owns the melee cooldown/positioning for a blaze once contact is
     // made. The reflex still keeps the shield up, but must not strafe/chase or
     // double-swing over that controller and turn the fight into approach/retreat.
-    if (split5BlazeOwnUntil > now) {
+    if (split5BlazeOwnUntil > now || split5PassiveFarmBlaze) {
       if (this._hitWatchId === target.id) {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
@@ -2095,7 +2094,7 @@ export class CombatReflex {
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
     if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
       try {
-        bot.activateItem(true);
+        activateShieldOnce(bot, true);
         this._blocking = true;
         this._stats.blocks += 1;
       } catch {

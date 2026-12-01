@@ -7789,7 +7789,7 @@ const mkCtx = (world, over = {}) => ({
       );
       bReflex117.attack = (e) => { bReflex117._hist.push(`attack:${e?.name || "?"}`); };
       bReflex117.entities[173] = { id: 173, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
-      bReflex117._split5BlazeFarmUntil = Date.now() + 1200;
+      bReflex117._split5BlazeMeleeUntil = Date.now() + 1200;
       bReflex117.setControlState("forward", true);
       const logs117 = [];
       const r117 = new CombatReflex({ bot: bReflex117, cfg: {}, log: (m) => logs117.push(m) });
@@ -7801,7 +7801,7 @@ const mkCtx = (world, over = {}) => ({
       await new Promise((r) => setTimeout(r, 20));
       const yaw117 = Math.atan2(-(2.2 - 0.5), -(0.5 - 0.5));
       check(
-        "iter117: split5 farm ownership keeps close-blaze shield aimed without control clears, combat interrupt, or zero-hit ban",
+        "iter117: active split5 melee ownership keeps close-blaze shield aimed without control clears, combat interrupt, or zero-hit ban",
         Math.abs(bReflex117.entity.yaw - yaw117) < 0.01 &&
           bReflex117._hist.includes("activate:true") &&
           bReflex117._controls.forward === true &&
@@ -7845,6 +7845,158 @@ const mkCtx = (world, over = {}) => ({
           bWall117._world.get(NKey(1, 49, 0)) == null &&
           !bWall117._hist.some((h) => h.startsWith("attack:")),
         `msg=${outWall117?.message} x1=${bWall117._world.get(NKey(1, 48, 0))},${bWall117._world.get(NKey(1, 49, 0))} hist=${bWall117._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const fort118 = await import("./nether-fortress.js");
+      const wApp = {};
+      for (let x = 0; x <= 5; x++) for (let z = -1; z <= 1; z++) wApp[NKey(x, 47, z)] = "netherrack";
+      wApp[NKey(1, 48, 0)] = "netherrack";
+      wApp[NKey(1, 49, 0)] = "netherrack";
+      const bApp = mkNetherBot(wApp, {
+        shield45: true,
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      let rejectDig118 = null;
+      bApp.dig = (blk) => {
+        bApp._hist.push(`dig:${blk?.name}`);
+        bApp.entities[181] = bApp.entities[181] || { id: 181, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5, 48, -1.5) };
+        return new Promise((resolve, reject) => {
+          rejectDig118 = reject;
+          wallTimeout(() => {
+            bApp._world.set(NKey(blk.position.x, blk.position.y, blk.position.z), "air");
+            resolve();
+          }, 900);
+        });
+      };
+      bApp.stopDigging = () => {
+        bApp._hist.push("stopDigging");
+        const rej = rejectDig118;
+        rejectDig118 = null;
+        if (rej) rej(new Error("dig aborted"));
+      };
+      const md118 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const pending118 = fort118.fortressApproach(bApp, md118, { x: 5, y: 48, z: 0 }, Date.now() + 5000);
+      const outApp118 = await pending118;
+      check(
+        "iter118: close LoS blaze interrupts a fortress approach dig immediately",
+        outApp118 === null &&
+          bApp._fortressApproachInterrupt?.reason === "blaze-close" &&
+          bApp._hist.includes("stopDigging") &&
+          bApp._world.get(NKey(1, 48, 0)) === "netherrack" &&
+          (bApp._combatInterruptUntil || 0) > Date.now() &&
+          Math.floor(bApp.entity.position.x) === 0,
+        `out=${JSON.stringify(outApp118)} intr=${JSON.stringify(bApp._fortressApproachInterrupt)} pos=${bApp.entity.position} hist=${bApp._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const prog118 = await import("./progression.js");
+      const bClose = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks", [NKey(2, 47, 0)]: "nether_bricks" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      let closeHits = 0;
+      bClose.attack = (e) => {
+        closeHits += 1;
+        bClose._hist.push(`attack:${e?.name || "?"}`);
+      };
+      bClose.entities[182] = { id: 182, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const outClose118 = await prog118.split5BlazeFarmStep(bClose, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      check(
+        "iter118: close LoS blaze enters split5 melee before pickup or spawner approach",
+        outClose118?.message === "blaze melee rods=0" &&
+          closeHits >= 1 &&
+          !bClose._hist.some((h) => h.startsWith("dig:")),
+        `msg=${outClose118?.message} hits=${closeHits} hist=${bClose._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const prog118 = await import("./progression.js");
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const wHurt = {};
+      for (let x = 0; x <= 5; x++) for (let z = -1; z <= 1; z++) wHurt[NKey(x, 47, z)] = "netherrack";
+      wHurt[NKey(4, 47, 0)] = "nether_bricks";
+      wHurt[NKey(5, 48, 0)] = "spawner";
+      wHurt[NKey(1, 48, 0)] = "netherrack";
+      wHurt[NKey(1, 49, 0)] = "netherrack";
+      const bHurt = mkNetherBot(wHurt, {
+        health: 20,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      bHurt.attack = (e) => { bHurt._hist.push(`attack:${e?.name || "?"}`); };
+      bHurt.entities[183] = { id: 183, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(8.5, 48, -1.5) };
+      let rejectHurtDig = null;
+      bHurt.dig = (blk) => {
+        bHurt._hist.push(`dig:${blk?.name}`);
+        if (!bHurt._iter118Hurt) {
+          bHurt._iter118Hurt = true;
+          stHurt._split5HpTrail = [{ t: Date.now(), hp: 20 }];
+          bHurt.health = 14;
+        }
+        return new Promise((resolve, reject) => {
+          rejectHurtDig = reject;
+          wallTimeout(() => {
+            bHurt._world.set(NKey(blk.position.x, blk.position.y, blk.position.z), "air");
+            resolve();
+          }, 900);
+        });
+      };
+      bHurt.stopDigging = () => {
+        bHurt._hist.push("stopDigging");
+        const rej = rejectHurtDig;
+        rejectHurtDig = null;
+        if (rej) rej(new Error("dig aborted"));
+      };
+      const stHurt = { fortressContact: true };
+      const farmHurt = prog118.split5BlazeFarmStep(
+        bHurt,
+        { itemsByName: {}, blocksByName: {} },
+        stHurt,
+        () => {},
+        { spawner: { x: 5, y: 48, z: 0 } }
+      );
+      const outHurt118 = await farmHurt;
+      const activations118 = bHurt._hist.filter((h) => h === "activate:true").length;
+      check(
+        "iter118: burst hurt inside spawner approach aborts digging into bailout, never melee or shield reclick",
+        /^blaze (bailout|recovery|fire)/.test(outHurt118?.message || "") &&
+          !!stHurt._split5BlazeRecovery &&
+          bHurt._hist.includes("stopDigging") &&
+          bHurt._world.get(NKey(1, 48, 0)) === "netherrack" &&
+          activations118 === 1 &&
+          !bHurt._hist.some((h) => h.startsWith("attack:")),
+        `msg=${outHurt118?.message} rec=${JSON.stringify(stHurt._split5BlazeRecovery)} act=${activations118} hist=${bHurt._hist.join(",").slice(0, 220)}`
+      );
+
+      const clearsBefore118 = bHurt._hist.filter((h) => h === "clear").length;
+      const attacksBefore118 = bHurt._hist.filter((h) => h.startsWith("attack:")).length;
+      bHurt._split5BlazeSafetyUntil = Date.now() + 1200;
+      bHurt.setControlState("forward", true);
+      const logs118 = [];
+      const reflex118 = new CombatReflex({ bot: bHurt, cfg: {}, log: (m) => logs118.push(m) });
+      reflex118._lockedId = 183;
+      reflex118._hitWatchId = 183;
+      reflex118._hitWatchAt = Date.now() - 11000;
+      reflex118._hitWatchHits = 0;
+      const oldWatch118 = reflex118._hitWatchAt;
+      await reflex118._tick();
+      await new Promise((r) => setTimeout(r, 20));
+      check(
+        "iter118: active split5 safety/deep-retreat ownership still blocks control clears and zero-hit bans",
+        bHurt._hist.filter((h) => h === "clear").length === clearsBefore118 &&
+          bHurt._hist.filter((h) => h.startsWith("attack:")).length === attacksBefore118 &&
+          bHurt._controls.forward === true &&
+          reflex118._hitWatchAt > oldWatch118 &&
+          (bHurt._attackBan?.get(183) || 0) <= Date.now() &&
+          !logs118.some((m) => /0 hits in 10s/.test(m)),
+        `clears=${clearsBefore118}->${bHurt._hist.filter((h) => h === "clear").length} forward=${bHurt._controls.forward} watch=${reflex118._hitWatchAt}>${oldWatch118} logs=${logs118.join("|")}`
       );
     }
 
@@ -8634,7 +8786,7 @@ const mkCtx = (world, over = {}) => ({
         name: "blaze",
         type: "mob",
         kind: "Hostile mobs",
-        position: new Vec3(4.5, 48.5, 0.5),
+        position: new Vec3(8.5, 48.5, 0.5),
         isValid: true,
       };
       const st103 = {
