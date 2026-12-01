@@ -7613,6 +7613,126 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const prog116 = await import("./progression.js");
+      const b116 = mkNetherBot(
+        {
+          [NKey(0, 47, 0)]: "nether_bricks",
+          [NKey(1, 47, 0)]: "nether_bricks",
+          [NKey(1, 49, 0)]: "nether_bricks",
+        },
+        {
+          health: 16.3,
+          food: 17,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 12 }],
+          fallback: () => "air",
+        }
+      );
+      b116.deactivateItem = () => { b116._hist.push("deactivate"); };
+      b116.consume = async () => {
+        b116._hist.push("consume");
+        b116.food = 20;
+      };
+      b116.entities[144] = { id: 144, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      const now116 = Date.now();
+      const state116 = {
+        fortressContact: true,
+        _split5BlazeRecovery: { at: now116, since: now116, lastGainAt: now116, lastHp: 16.3, reason: "low-hp" },
+      };
+      const out116 = await prog116.split5BlazeFarmStep(b116, { itemsByName: {}, blocksByName: {} }, state116, () => {});
+      const firstShield116 = b116._hist.indexOf("activate:true");
+      const deact116 = b116._hist.indexOf("deactivate");
+      const equip116 = b116._hist.indexOf("equip:cooked_porkchop");
+      const ate116 = b116._hist.indexOf("consume");
+      const shieldBack116 = b116._hist.findIndex((h, i) => h === "activate:true" && i > ate116);
+      b116.health = 17.1;
+      const outHealed116 = await prog116.split5BlazeFarmStep(b116, { itemsByName: {}, blocksByName: {} }, state116, () => {});
+      check(
+        "iter116: hp16.3 food17 covered recovery releases shield once, eats porkchop to food20, exits at hp17",
+        out116?.message === "blaze recovery hold" &&
+          b116.food === 20 &&
+          firstShield116 >= 0 &&
+          deact116 > firstShield116 &&
+          equip116 > deact116 &&
+          ate116 > equip116 &&
+          shieldBack116 > ate116 &&
+          outHealed116 === null &&
+          !state116._split5BlazeRecovery &&
+          !b116._hist.some((h) => h.startsWith("attack:")),
+        `msg=${out116?.message}/${outHealed116?.message} food=${b116.food} rec=${JSON.stringify(state116._split5BlazeRecovery)} hist=${b116._hist.join(",").slice(0,220)}`
+      );
+    }
+
+    {
+      const prog116 = await import("./progression.js");
+      const mkStall116 = (food, items) => {
+        const b = mkNetherBot(
+          {
+            [NKey(0, 47, 0)]: "nether_bricks",
+            [NKey(1, 47, 0)]: "nether_bricks",
+            [NKey(2, 48, 0)]: "spawner",
+          },
+          { health: 16, food, shield45: true, items, fallback: () => "air" }
+        );
+        const old = Date.now() - 30000;
+        const st = {
+          fortressContact: true,
+          _split5Spawner: { x: 2, y: 48, z: 0 },
+          _split5BlazeRecovery: { at: old, since: old, lastGainAt: old, lastHp: 16, reason: "low-hp" },
+        };
+        return [b, st];
+      };
+      const [bNoFood, stNoFood] = mkStall116(17, []);
+      const outNoFood = await prog116.split5BlazeFarmStep(bNoFood, { itemsByName: {}, blocksByName: {} }, stNoFood, () => {});
+      const [bNoGain, stNoGain] = mkStall116(20, [{ name: "cooked_porkchop", count: 4 }]);
+      const outNoGain = await prog116.split5BlazeFarmStep(bNoGain, { itemsByName: {}, blocksByName: {} }, stNoGain, () => {});
+      check(
+        "iter116: safe hp recovery anti-stall exits when regen is impossible or hp has not grown",
+        outNoFood?.message !== "blaze recovery hold" &&
+          outNoGain?.message !== "blaze recovery hold" &&
+          !stNoFood._split5BlazeRecovery &&
+          !stNoGain._split5BlazeRecovery &&
+          stNoFood._split5BlazeRecoveryExit?.reason === "no-regen-food" &&
+          stNoGain._split5BlazeRecoveryExit?.reason === "no-hp-gain",
+        `noFood=${outNoFood?.message}/${JSON.stringify(stNoFood._split5BlazeRecoveryExit)} noGain=${outNoGain?.message}/${JSON.stringify(stNoGain._split5BlazeRecoveryExit)}`
+      );
+    }
+
+    {
+      const prog116 = await import("./progression.js");
+      const mkStrict116 = (hp, onFire) => {
+        const b = mkNetherBot(
+          {
+            [NKey(0, 47, 0)]: "nether_bricks",
+            [NKey(1, 47, 0)]: "nether_bricks",
+            [NKey(2, 48, 0)]: "spawner",
+          },
+          { health: hp, food: 17, shield45: true, items: [], fallback: () => "air" }
+        );
+        b.entity.metadata[0] = onFire ? 1 : 0;
+        const old = Date.now() - 30000;
+        const st = {
+          fortressContact: true,
+          _split5Spawner: { x: 2, y: 48, z: 0 },
+          _split5BlazeRecovery: { at: old, since: old, lastGainAt: old, lastHp: hp, reason: "low-hp" },
+        };
+        return [b, st];
+      };
+      const [bLow, stLow] = mkStrict116(11, false);
+      const outLow = await prog116.split5BlazeFarmStep(bLow, { itemsByName: {}, blocksByName: {} }, stLow, () => {});
+      const [bFire, stFire] = mkStrict116(16, true);
+      const outFire = await prog116.split5BlazeFarmStep(bFire, { itemsByName: {}, blocksByName: {} }, stFire, () => {});
+      check(
+        "iter116: anti-stall never releases hp11 or burning blaze recovery",
+        outLow?.message === "blaze recovery hold" &&
+          outFire?.message === "blaze recovery hold" &&
+          !!stLow._split5BlazeRecovery &&
+          !!stFire._split5BlazeRecovery,
+        `low=${outLow?.message} fire=${outFire?.message} rec=${!!stLow._split5BlazeRecovery},${!!stFire._split5BlazeRecovery}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.

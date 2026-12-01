@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon, huntPassive, isLavaSource, routeWet, floodZoneHit } from "./actions.js";
+import { executeAction, equipBestWeapon, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
 import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
@@ -26799,8 +26799,29 @@ function split5BlazeThreatScan(bot, state, blazes, { melee = false } = {}) {
 function split5BlazeRecoveryActive(bot, state) {
   const r = state?._split5BlazeRecovery;
   if (!r) return false;
-  if (Number(bot?.health ?? 20) >= 17 && !split5BotBurning(bot)) {
+  const now = Date.now();
+  const hp = Number(bot?.health ?? 20);
+  if (!Number.isFinite(hp)) return true;
+  if (!Number.isFinite(r.since)) r.since = Number.isFinite(r.at) ? r.at : now;
+  if (!Number.isFinite(r.lastGainAt)) r.lastGainAt = Number.isFinite(r.at) ? r.at : now;
+  if (!Number.isFinite(r.lastHp)) {
+    r.lastHp = hp;
+  } else if (Math.abs(hp - r.lastHp) > 0.05) {
+    r.lastHp = hp;
+    r.lastGainAt = now;
+  }
+  const burning = split5BotBurning(bot);
+  if (hp >= 17 && !burning) {
     state._split5BlazeRecovery = null;
+    return false;
+  }
+  const food = Number(bot?.food ?? 20);
+  const touchingFire = split5FeetFire(bot);
+  const noRegenFood = food < 18 && !split5CoverFoodItem(bot);
+  const noHpGain = now - (r.lastGainAt || r.since || now) > 18000;
+  if (!burning && !touchingFire && hp >= 15 && (noRegenFood || noHpGain)) {
+    state._split5BlazeRecovery = null;
+    state._split5BlazeRecoveryExit = { at: now, reason: noRegenFood ? "no-regen-food" : "no-hp-gain", hp, food };
     return false;
   }
   return true;
@@ -26808,7 +26829,16 @@ function split5BlazeRecoveryActive(bot, state) {
 
 function split5MarkBlazeRecovery(state, reason) {
   if (!state || typeof state !== "object") return;
-  state._split5BlazeRecovery = { at: Date.now(), reason: reason || "danger" };
+  const now = Date.now();
+  const cur = state._split5BlazeRecovery;
+  if (cur && typeof cur === "object") {
+    cur.at = now;
+    cur.reason = reason || cur.reason || "danger";
+    if (!Number.isFinite(cur.since)) cur.since = Number.isFinite(cur.at) ? cur.at : now;
+    if (!Number.isFinite(cur.lastGainAt)) cur.lastGainAt = Number.isFinite(cur.at) ? cur.at : now;
+    return;
+  }
+  state._split5BlazeRecovery = { at: now, since: now, lastGainAt: now, lastHp: null, reason: reason || "danger" };
 }
 
 function split5HasShield(bot) {
@@ -26820,18 +26850,24 @@ function split5HasShield(bot) {
   }
 }
 
-async function split5AimShield(bot, threatPos) {
+async function split5AimShield(bot, threatPos, { force = false } = {}) {
   if (threatPos && typeof bot.lookAt === "function") {
     try {
       const aim = typeof threatPos.offset === "function" ? threatPos.offset(0, 1.2, 0) : new Vec3(threatPos.x, threatPos.y + 1.2, threatPos.z);
       await bot.lookAt(aim, true);
     } catch {}
   }
-  if (split5HasShield(bot)) {
-    try {
-      bot.activateItem?.(true);
-    } catch {}
-  }
+  if (!split5HasShield(bot)) return;
+  try {
+    if (bot?._eating) {
+      if (!force) return;
+      try {
+        bot.deactivateItem?.();
+      } catch {}
+      await sleep(50);
+    }
+    bot.activateItem?.(true);
+  } catch {}
 }
 
 async function split5ShieldToward(bot, threatPos) {
@@ -27119,24 +27155,68 @@ async function split5DeepRetreat(bot, state, threatPos, deadline) {
   return steps > 0;
 }
 
+function split5DirectBlazeLos(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  return split5BlazeEntities(bot, 16).find((b) => b?.position && split5LineOfSight(bot, me, b.position)) || null;
+}
+
+function split5CoverFoodItem(bot) {
+  const items = bot?.inventory?.items?.() || [];
+  return (
+    items.find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i?.name || "")) ||
+    items.find((i) => EDIBLE_FOOD.test(i?.name || "") && !SAFE_RAW.test(i?.name || "") && !/^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i?.name || "")) ||
+    items.find((i) => SAFE_RAW.test(i?.name || "")) ||
+    ((bot?.food ?? 20) <= 8 ? items.find((i) => /chicken/.test(i?.name || "")) : null) ||
+    ((bot?.food ?? 20) <= 4 ? items.find((i) => i?.name === "rotten_flesh") : null) ||
+    null
+  );
+}
+
 async function split5CoverEat(bot, threatPos) {
   if ((bot?.food ?? 20) >= 20 || bot?._eating || typeof bot?.consume !== "function") return false;
-  const food = (bot.inventory?.items?.() || []).find((i) => i?.name === "cooked_porkchop");
-  if (!food) return false;
-  await split5AimShield(bot, threatPos);
-  let ate = false;
-  bot._eating = true;
-  try {
-    if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
-    await Promise.race([bot.consume(), sleep(2200)]);
-    ate = true;
-  } catch {
-    ate = false;
-  } finally {
-    bot._eating = false;
+  if (split5FeetFire(bot) || split5DirectBlazeLos(bot)) return false;
+  let ateAny = false;
+  for (let bite = 0; bite < 5 && (bot?.food ?? 20) < 20; bite++) {
+    const food = split5CoverFoodItem(bot);
+    if (!food || split5FeetFire(bot) || split5DirectBlazeLos(bot)) break;
+    await split5AimShield(bot, threatPos);
+    const foodBefore = bot.food ?? 0;
+    const hpBefore = bot.health ?? 20;
+    let ate = false;
+    let guard = null;
+    bot._eating = true;
+    bot._eatBusyUntil = Date.now() + 6500;
+    try {
+      const coverBroken = () => {
+        const hurt = Number(bot?.health ?? hpBefore) < hpBefore - 0.05;
+        return hurt || split5FeetFire(bot) || !!split5DirectBlazeLos(bot);
+      };
+      guard = setInterval(() => {
+        try {
+          if (coverBroken()) void split5AimShield(bot, threatPos, { force: true });
+        } catch {}
+      }, 100);
+      if (guard.unref) guard.unref();
+      try {
+        bot.deactivateItem?.();
+      } catch {}
+      if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
+      if (coverBroken()) throw new Error("cover broken");
+      const res = await consumeFood(bot, food);
+      ate = res?.ok === true || (bot.food ?? 0) > foodBefore;
+    } catch {
+      ate = false;
+    } finally {
+      if (guard) clearInterval(guard);
+      bot._eating = false;
+      bot._eatBusyUntil = 0;
+    }
+    await split5AimShield(bot, threatPos);
+    if (!ate) break;
+    ateAny = true;
   }
-  await split5AimShield(bot, threatPos);
-  return ate;
+  return ateAny;
 }
 
 async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
@@ -27248,13 +27328,12 @@ async function split5BlazeSafetyResponse(bot, mcData, state, danger, nearby, spa
       bot._split5BlazeSafetyUntil = Date.now() + 1200;
       if (aimBusy) return;
       const me = bot.entity?.position;
-      const direct = me
-        ? split5BlazeEntities(bot, 16).find((b) => b?.position && split5LineOfSight(bot, me, b.position))
-        : null;
+      const direct = me ? split5DirectBlazeLos(bot) : null;
+      const hurtWhileEating = !!bot?._eating && Date.now() - (bot?._lastHurtAt || 0) < 700;
       const aimPos = direct?.position || fallbackThreat;
       if (!aimPos) return;
       aimBusy = true;
-      Promise.resolve(split5AimShield(bot, aimPos))
+      Promise.resolve(split5AimShield(bot, aimPos, { force: !!direct || hurtWhileEating }))
         .catch(() => {})
         .finally(() => {
           aimBusy = false;
