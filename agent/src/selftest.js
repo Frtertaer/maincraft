@@ -7733,6 +7733,121 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const prog117 = await import("./progression.js");
+      const mc117 = { itemsByName: {}, blocksByName: {} };
+      const boxedBlocks = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 48, 0)]: "netherrack",
+        [NKey(1, 49, 0)]: "netherrack",
+        [NKey(-1, 48, 0)]: "netherrack",
+        [NKey(-1, 49, 0)]: "netherrack",
+        [NKey(0, 48, 1)]: "netherrack",
+        [NKey(0, 49, 1)]: "netherrack",
+        [NKey(0, 48, -1)]: "netherrack",
+        [NKey(0, 49, -1)]: "netherrack",
+      };
+      const mkBoxed117 = (health) => {
+        const b = mkNetherBot(boxedBlocks, {
+          health,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+          fallback: () => "air",
+        });
+        b.attack = (e) => { b._hist.push(`attack:${e?.name || "?"}`); };
+        b.deactivateItem = () => { b._hist.push("deactivate"); };
+        b.entities[171] = { id: 171, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.9, 48, 0.5) };
+        b.entities[172] = { id: 172, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.1, 48, 0.5) };
+        return b;
+      };
+      const bHigh117 = mkBoxed117(20);
+      const outHigh117 = await prog117.split5BlazeFarmStep(bHigh117, mc117, { fortressContact: true }, () => {});
+      const atk117 = bHigh117._hist.indexOf("attack:blaze");
+      const deact117 = bHigh117._hist.indexOf("deactivate");
+      const shieldBack117 = bHigh117._hist.findIndex((h, i) => h === "activate:true" && i > atk117);
+      const bLow117 = mkBoxed117(13);
+      const outLow117 = await prog117.split5BlazeFarmStep(bLow117, mc117, { fortressContact: true }, () => {});
+      check(
+        "iter117: sealed hp20 close crossfire counterattacks with shield cadence; hp13 keeps strict bailout",
+        outHigh117?.message === "blaze close-quarters rods=0" &&
+          atk117 >= 0 &&
+          deact117 >= 0 &&
+          deact117 < atk117 &&
+          shieldBack117 > atk117 &&
+          !/bailout held/.test(outHigh117?.message || "") &&
+          outLow117?.message === "blaze bailout held" &&
+          !bLow117._hist.some((h) => h.startsWith("attack:")),
+        `high=${outHigh117?.message} low=${outLow117?.message} atk=${atk117} deact=${deact117} shield=${shieldBack117} hist=${bHigh117._hist.join(",").slice(0, 220)}`
+      );
+    }
+
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const bReflex117 = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      bReflex117.attack = (e) => { bReflex117._hist.push(`attack:${e?.name || "?"}`); };
+      bReflex117.entities[173] = { id: 173, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      bReflex117._split5BlazeFarmUntil = Date.now() + 1200;
+      bReflex117.setControlState("forward", true);
+      const logs117 = [];
+      const r117 = new CombatReflex({ bot: bReflex117, cfg: {}, log: (m) => logs117.push(m) });
+      r117._hitWatchId = 173;
+      r117._hitWatchAt = Date.now() - 11000;
+      r117._hitWatchHits = 0;
+      const oldWatch117 = r117._hitWatchAt;
+      await r117._tick();
+      await new Promise((r) => setTimeout(r, 20));
+      const yaw117 = Math.atan2(-(2.2 - 0.5), -(0.5 - 0.5));
+      check(
+        "iter117: split5 farm ownership keeps close-blaze shield aimed without control clears, combat interrupt, or zero-hit ban",
+        Math.abs(bReflex117.entity.yaw - yaw117) < 0.01 &&
+          bReflex117._hist.includes("activate:true") &&
+          bReflex117._controls.forward === true &&
+          !bReflex117._hist.includes("clear") &&
+          (bReflex117._combatInterruptUntil || 0) <= Date.now() &&
+          r117._hitWatchAt > oldWatch117 &&
+          (bReflex117._attackBan?.get(173) || 0) <= Date.now() &&
+          !logs117.some((m) => /0 hits in 10s/.test(m)) &&
+          !bReflex117._hist.some((h) => h.startsWith("attack:")),
+        `yaw=${bReflex117.entity.yaw}/${yaw117} interrupt=${bReflex117._combatInterruptUntil} watch=${r117._hitWatchAt}>${oldWatch117} logs=${logs117.join("|")} hist=${bReflex117._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const prog117 = await import("./progression.js");
+      const wallBlocks117 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 47, 0)]: "nether_bricks",
+        [NKey(2, 47, 0)]: "nether_bricks",
+        [NKey(-1, 48, 0)]: "netherrack",
+        [NKey(-1, 49, 0)]: "netherrack",
+        [NKey(0, 48, 1)]: "netherrack",
+        [NKey(0, 49, 1)]: "netherrack",
+        [NKey(0, 48, -1)]: "netherrack",
+        [NKey(0, 49, -1)]: "netherrack",
+      };
+      const bWall117 = mkNetherBot(wallBlocks117, {
+        health: 13,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      bWall117.attack = (e) => { bWall117._hist.push(`attack:${e?.name || "?"}`); };
+      bWall117.entities[174] = { id: 174, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.4, 48, 0.5) };
+      bWall117.entities[175] = { id: 175, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const outWall117 = await prog117.split5BlazeFarmStep(bWall117, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      check(
+        "iter117: bailout walloff never places the 1x2 plug into a live blaze cell",
+        outWall117?.message === "blaze bailout held" &&
+          bWall117._world.get(NKey(1, 48, 0)) == null &&
+          bWall117._world.get(NKey(1, 49, 0)) == null &&
+          !bWall117._hist.some((h) => h.startsWith("attack:")),
+        `msg=${outWall117?.message} x1=${bWall117._world.get(NKey(1, 48, 0))},${bWall117._world.get(NKey(1, 49, 0))} hist=${bWall117._hist.join(",").slice(0, 180)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.
@@ -15684,7 +15799,7 @@ const mkCtx = (world, over = {}) => ({
       {
         const failSrc36 = fnSlice(progSrc36, "split5TargetFail");
         const progressSrc36 = fnSlice(progSrc36, "split5TargetProgressAt");
-        const farmSrc36 = fnSlice(progSrc36, "split5BlazeFarmStep");
+        const farmSrc36 = fnSlice(progSrc36, "split5BlazeFarmStepInner");
         const srcOk36 =
           /_unreachable/.test(progSrc36) &&
           /SPLIT5_UNREACHABLE_LIMIT\s*=\s*4/.test(progSrc36) &&

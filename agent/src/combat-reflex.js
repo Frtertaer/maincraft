@@ -897,6 +897,25 @@ export class CombatReflex {
     return out;
   }
 
+  _closestBlaze(maxDistance = 4.5) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = maxDistance;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "blaze") continue;
+      if (Math.abs(e.position.y - me.y) > 4) continue;
+      const d = e.position.distanceTo(me);
+      if (Number.isFinite(d) && d <= bestD) {
+        best = e;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
   _closeMeleeThreats(maxDistance = 8) {
     const bot = this.bot;
     const me = bot?.entity?.position;
@@ -1669,6 +1688,12 @@ export class CombatReflex {
     // entityHurt — retreat from the heat, then stand it out.
     if (await this._burnTick(now)) return;
 
+    const closeBlaze = this._inNether() ? this._closestBlaze(4.5) : null;
+    if (closeBlaze) {
+      this._faceThreat(closeBlaze.position);
+      void this._startBlock();
+    }
+
     // Emergency flee only at very low HP after eat attempt
     if (hp <= this.cfg.fleeAtHealth) {
       await this._tryEat(true);
@@ -1841,17 +1866,27 @@ export class CombatReflex {
     // fortress/spawner approach already owns the pathfinder. Cancel that
     // move, hold the shield, and mark a short interrupt window; long phase
     // loops additionally yield through shouldYield once this lock exists.
+    const split5BlazeOwnUntil =
+      tName === "blaze" ? Math.max(bot._split5BlazeMeleeUntil || 0, bot._split5BlazeSafetyUntil || 0, bot._split5BlazeFarmUntil || 0) : 0;
+    const split5CooperativeBlaze = split5BlazeOwnUntil > now;
     if (this._inNether() && dist <= 5 && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName)) {
-      try {
-        bot.pathfinder?.setGoal(null);
-        if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
-        bot.clearControlStates?.();
-      } catch {
-        /* interruption is best-effort */
+      if (!split5CooperativeBlaze) {
+        try {
+          bot.pathfinder?.setGoal(null);
+          if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
+          bot.clearControlStates?.();
+        } catch {
+          /* interruption is best-effort */
+        }
+        bot._combatInterruptUntil = now + 1400;
+        bot._combatInterruptTarget = tName;
       }
-      bot._combatInterruptUntil = now + 1400;
-      bot._combatInterruptTarget = tName;
-      void this._startBlock();
+      if (tName === "blaze" && this._inNether()) {
+        this._faceThreat(target.position);
+        void this._startBlock();
+      } else {
+        void this._startBlock();
+      }
     }
     const bossRange = isBossMobName(tName) ? 96 : this.cfg.maxDistance + 6;
     if (!Number.isFinite(dist) || dist > bossRange) {
@@ -1863,8 +1898,6 @@ export class CombatReflex {
     // split5 owns the melee cooldown/positioning for a blaze once contact is
     // made. The reflex still keeps the shield up, but must not strafe/chase or
     // double-swing over that controller and turn the fight into approach/retreat.
-    const split5BlazeOwnUntil =
-      tName === "blaze" ? Math.max(bot._split5BlazeMeleeUntil || 0, bot._split5BlazeSafetyUntil || 0) : 0;
     if (split5BlazeOwnUntil > now) {
       if (this._hitWatchId === target.id) {
         this._hitWatchAt = now;
