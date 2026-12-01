@@ -161,6 +161,8 @@ const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
 // duplicated here).
 const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
+const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
+const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobblestone", "netherrack", "nether_bricks", "red_nether_bricks"];
 
 export class CombatReflex {
   constructor({ bot, cfg = {}, log = console.log }) {
@@ -180,6 +182,7 @@ export class CombatReflex {
     this._edgeAt = 0;
     this._edge = false;
     this._wallAt = 0;
+    this._meleeRecoverUntilHp = 0;
     this._cubeBusy = false;
     this._cubeCoverUntil = 0;
     this._magmaSneakOff = null;
@@ -643,6 +646,7 @@ export class CombatReflex {
     if (!this.cfg.shieldVsProjectile || !target) return false;
     const name = this._mobName(target);
     if (RANGED.has(name) && dist > 2.5 && dist < 16) return true;
+    if (name === "piglin" && dist < 4.5) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     // incoming projectiles near bot
     for (const e of Object.values(this.bot.entities || {})) {
@@ -665,7 +669,7 @@ export class CombatReflex {
         // Nether rims drop into the y~29 lava sea — never press a key
         // into an unscanned column. Step only toward a standable one;
         // ringed by drops/heat means hold ground behind sneak+wall.
-        if (!this._netherStepAway(fromEntity?.position)) void this._netherHoldGround(fromEntity?.position);
+        if (!this._netherRetreatAway(fromEntity)) void this._netherHoldGround(fromEntity?.position);
         this._stats.kites += 1;
         return;
       }
@@ -828,14 +832,10 @@ export class CombatReflex {
           try {
             bot.setControlState("forward", false);
             bot.setControlState("sneak", false);
-          } catch {
-            /* ignore */
-          }
+          } catch {}
         }, 300);
         return true;
-      } catch {
-        /* ignore */
-      }
+      } catch {}
     }
     return false;
   }
@@ -868,6 +868,101 @@ export class CombatReflex {
       if (dx || dz) out.push([dx, dz]);
     }
     return out;
+  }
+
+  _closeMeleeThreats(maxDistance = 8) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return [];
+    const out = [];
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      if (!NETHER_MELEE_THREATS.has(name)) continue;
+      if (name === "piglin" && !this._isHostile(e)) continue;
+      const d = e.position.distanceTo(me);
+      if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
+      if (d > 2.2) {
+        let los = true;
+        try {
+          los = hasLosTo(bot, e.position);
+        } catch {}
+        if (!los) continue;
+      }
+      out.push({ e, d, name });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out;
+  }
+
+  _faceThreat(pos) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || !pos) return 0;
+    const yaw = Math.atan2(-(pos.x - me.x), -(pos.z - me.z));
+    try {
+      bot.entity.yaw = yaw;
+    } catch {}
+    try {
+      const looked = bot.look?.(yaw, 0, true);
+      if (looked?.catch) looked.catch(() => {});
+    } catch {}
+    return yaw;
+  }
+
+  _netherFrontStepAway(fromPos) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!fromPos || !me) return false;
+    const p = me.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const tx = fromPos.x - me.x;
+    const tz = fromPos.z - me.z;
+    const tl = Math.hypot(tx, tz) || 1;
+    const fx = tx / tl;
+    const fz = tz / tl;
+    const rx = -fz;
+    const rz = fx;
+    for (const [dx, dz] of this._retreatDirs(fromPos)) {
+      if (!this._retreatSafe(at, p.x + dx, p.y, p.z + dz)) continue;
+      const toward = dx * fx + dz * fz;
+      const sideways = dx * rx + dz * rz;
+      const back = toward < -0.25;
+      const right = sideways > 0.35;
+      const left = sideways < -0.35;
+      if (!back && !right && !left) continue;
+      try {
+        this._sneakGuard();
+        this._faceThreat(fromPos);
+        bot.setControlState("forward", false);
+        bot.setControlState("back", back);
+        bot.setControlState("left", left);
+        bot.setControlState("right", right);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+        setTimeout(() => {
+          try {
+            bot.setControlState("back", false);
+            bot.setControlState("left", false);
+            bot.setControlState("right", false);
+            bot.setControlState("sneak", false);
+          } catch {}
+        }, 350);
+        void this._startBlock();
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  _netherRetreatAway(threat) {
+    const pos = threat?.position || threat || null;
+    if (!pos) return false;
+    const me = this.bot?.entity?.position;
+    const name = threat?.position ? this._mobName(threat) : "";
+    const d = me ? pos.distanceTo(me) : Infinity;
+    if (NETHER_MELEE_THREATS.has(name) && d <= 8) return this._netherFrontStepAway(pos);
+    return this._netherStepAway(pos);
   }
 
   // True when any fan direction is a safe retreat — the pinned-rim hold
@@ -942,7 +1037,8 @@ export class CombatReflex {
       /* no shield */
     }
     try {
-      const blockItem = (bot.inventory?.items?.() || []).find((i) => i.name === "cobbled_deepslate");
+      const items = bot.inventory?.items?.() || [];
+      const blockItem = NETHER_WALL_ORDER.map((name) => items.find((i) => i.name === name)).find(Boolean);
       const now = Date.now();
       if (blockItem && threatPos && bot.entity && now - (this._wallAt || 0) >= 1500) {
         this._wallAt = now;
@@ -1343,6 +1439,15 @@ export class CombatReflex {
     }
   }
 
+  _weaponChargeMs() {
+    const held = this.bot?.heldItem?.name || "";
+    if (/_sword$/.test(held)) return 625;
+    if (/^(wooden|stone)_axe$/.test(held)) return 1250;
+    if (/^iron_axe$/.test(held)) return 1112;
+    if (/^(golden|diamond|netherite)_axe$/.test(held)) return 1000;
+    return 0;
+  }
+
   async _meleeHit(target, opts = {}) {
     const bot = this.bot;
     const now = Date.now();
@@ -1354,6 +1459,7 @@ export class CombatReflex {
     // Vindicator / raiders: shorter cooldown if diamond+ gear present
     let cd = this.cfg.cooldownMs;
     if (name === "vindicator" || name === "ravager") cd = Math.min(cd, 480);
+    cd = Math.max(cd, this._weaponChargeMs());
     if (now - this._lastHitAt < cd) return;
     this._stopBlock();
 
@@ -1387,7 +1493,7 @@ export class CombatReflex {
         bot.setControlState("sprint", true);
       }
       // hit-and-block vs heavy melee
-      if (name === "vindicator" || name === "ravager" || name === "piglin_brute") {
+      if (name === "vindicator" || name === "ravager" || name === "piglin" || name === "piglin_brute") {
         setTimeout(() => {
           void this._startBlock();
         }, 80);
@@ -1434,17 +1540,21 @@ export class CombatReflex {
       if (Number(bot.health) <= this.cfg.fleeAtHealth) {
         if (this._lockedId != null) this._stats.flees += 1;
         const lockedFlee = this._lockedId != null ? bot.entities[this._lockedId] : null;
+        const fleeThreat = lockedFlee || this._pickBestThreat({ maxDistance: 24 }) || null;
+        const fleeName = fleeThreat ? this._mobName(fleeThreat) : "";
+        const fleeD = fleeThreat?.position ? fleeThreat.position.distanceTo(bot.entity.position) : Infinity;
+        const frontShield = NETHER_MELEE_THREATS.has(fleeName) && fleeD <= 8;
         this._lockedId = null;
         this._engagedUntil = 0;
-        this._stopBlock();
+        if (!frontShield) this._stopBlock();
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
           if (this._inNether()) {
             // a blind back-step walks off a rim — scan the columns first,
             // and if the rim is ringed hold ground behind sneak+wall
-            const from = lockedFlee?.position || this._pickBestThreat({ maxDistance: 24 })?.position || null;
-            if (!this._netherStepAway(from)) void this._netherHoldGround(from);
+            const from = fleeThreat?.position || null;
+            if (!this._netherRetreatAway(fleeThreat || from)) void this._netherHoldGround(from);
           } else {
             bot.setControlState("back", true);
             bot.setControlState("sprint", true);
@@ -1470,6 +1580,37 @@ export class CombatReflex {
       if (!near || hp <= 10) await this._tryEat(hp <= 10);
     }
 
+    const closeMelee = this._closeMeleeThreats(8);
+    const nearestMelee = closeMelee[0] || null;
+    if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
+    if (this._inNether() && nearestMelee) {
+      const severalMelee = closeMelee.length > 1;
+      if (hp <= 12 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
+        if (hp <= 12 || severalMelee) this._meleeRecoverUntilHp = Math.max(this._meleeRecoverUntilHp || 0, 16);
+        this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
+        if (nearestMelee.e.id != null) this._lockedId = nearestMelee.e.id;
+        this._stats.lastTarget = nearestMelee.name;
+        this._chaseGoal(null);
+        try {
+          bot.pathfinder?.setGoal(null);
+          if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
+          bot.clearControlStates?.();
+        } catch {}
+        bot._combatInterruptUntil = now + 1400;
+        bot._combatInterruptTarget = nearestMelee.name;
+        if (!bot._eating) {
+          if (!this._netherRetreatAway(nearestMelee.e)) void this._netherHoldGround(nearestMelee.e.position);
+        }
+        const pork =
+          hp <= 14
+            ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
+            : null;
+        if (pork && !bot._eating) await this._tryEat(true, pork);
+        void this._startBlock();
+        return;
+      }
+    }
+
     // Nether low-hp cover reflex (run 28 — hp 11.5→2.6 against a basalt-
     // pocket magma_cube with 0 porkchops eaten): any hostile inside ~4m
     // at hp<=16 is shield + a micro-retreat into rock, never a melee
@@ -1481,6 +1622,8 @@ export class CombatReflex {
     if (this._inNether() && hp <= 16) {
       let coverFoe = null;
       let coverD = 4;
+      const soloPiglinFight =
+        hp >= 16 && closeMelee.length === 1 && closeMelee[0].name === "piglin" && this._isArmed() ? closeMelee[0].e : null;
       for (const e of Object.values(bot.entities || {})) {
         if (!e?.position || e === bot.entity || e.isValid === false) continue;
         const eName = this._mobName(e);
@@ -1488,7 +1631,7 @@ export class CombatReflex {
         // defensive read, not the engage gate: a provoked zombified_piglin
         // at 3m still hurts even though _isHostile refuses to swing first
         const hostile = e.kind === "Hostile mobs" || isHostileMobName(eName) || this._isHostile(e);
-        if (!hostile) continue;
+        if (!hostile || e === soloPiglinFight) continue;
         const d = e.position.distanceTo(bot.entity.position);
         if (Number.isFinite(d) && d <= coverD) {
           coverFoe = e;
@@ -1504,7 +1647,7 @@ export class CombatReflex {
           // own the pathfinder, but it must not suspend the low-hp magma
           // wall — the fatal cube fight happens exactly inside those moves.
           if (!bot._phaseMove) {
-            if (!this._netherStepAway(coverFoe.position)) void this._netherHoldGround(coverFoe.position);
+            if (!this._netherRetreatAway(coverFoe)) void this._netherHoldGround(coverFoe.position);
           } else if (this._mobName(coverFoe) === "magma_cube") {
             void this._netherHoldGround(coverFoe.position);
           }
@@ -1563,6 +1706,7 @@ export class CombatReflex {
 
     const dist = target.position.distanceTo(bot.entity.position);
     const tName = this._mobName(target);
+    if (this._inNether() && tName === "piglin" && dist <= 8) this._faceThreat(target.position);
     // A close active Nether melee threat owns the next instant even if a
     // fortress/spawner approach already owns the pathfinder. Cancel that
     // move, hold the shield, and mark a short interrupt window; long phase

@@ -7130,6 +7130,104 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const prog110 = await import("./progression.js");
+      const bMix = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(-1, 47, 0)]: "netherrack" },
+        { health: 12, shield45: true, items: [{ name: "netherrack", count: 8 }], fallback: () => "air" }
+      );
+      bMix.entities[91] = { id: 91, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+      bMix.entities[92] = { id: 92, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(-1.5, 48, 0.5) };
+      const outMix = await prog110.split5BlazeFarmStep(bMix, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      check(
+        "iter110: close piglin preempts blaze bailout walloff instead of exposing the bot's back",
+        outMix?.message === "blaze yield melee-threat piglin" &&
+          bMix._combatInterruptTarget === "piglin" &&
+          (bMix._combatInterruptUntil || 0) > Date.now() &&
+          bMix._hist.includes("activate:true") &&
+          !bMix._hist.includes("place") &&
+          !bMix._hist.some((h) => h.startsWith("equip:")) &&
+          !bMix._hist.some((h) => /^(forward|back|left|right|sprint)=true$/.test(h)),
+        `msg=${outMix?.message} hist=${bMix._hist.join(",")} interrupt=${bMix._combatInterruptTarget}`
+      );
+    }
+
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const floor = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(-1, 47, 0)]: "netherrack",
+        [NKey(0, 47, -1)]: "netherrack",
+        [NKey(0, 47, 1)]: "netherrack",
+      };
+      const bLow = mkNetherBot(floor, {
+        health: 11,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+        fallback: () => "air",
+      });
+      bLow.attack = async (e) => { bLow._hist.push(`attack:${e?.name || "?"}`); };
+      bLow.entities[93] = { id: 93, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+      const rLow = new CombatReflex({ bot: bLow, cfg: {}, log: () => {} });
+      await rLow._tick();
+      const lowYaw = Math.atan2(-(2.5 - 0.5), -(0.5 - 0.5));
+      const lowFront =
+        Math.abs(bLow.entity.yaw - lowYaw) < 0.001 &&
+        bLow._controls.back === true &&
+        bLow._controls.forward !== true &&
+        bLow._controls.sprint !== true &&
+        bLow._hist.includes("activate:true") &&
+        !bLow._hist.some((h) => h.startsWith("attack:")) &&
+        (rLow._meleeRecoverUntilHp || 0) >= 16;
+
+      const bHigh = mkNetherBot(floor, {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      bHigh.heldItem = { name: "stone_sword", count: 1 };
+      bHigh.attack = async (e) => { bHigh._hist.push(`attack:${e?.name || "?"}`); };
+      bHigh.deactivateItem = () => { bHigh._hist.push("deactivate"); };
+      bHigh.entities[94] = { id: 94, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+      const rHigh = new CombatReflex({ bot: bHigh, cfg: {}, log: () => {} });
+      await rHigh._tick();
+      const attacks1 = bHigh._hist.filter((h) => h === "attack:piglin").length;
+      rHigh._lastHitAt = Date.now() - 520;
+      await rHigh._tick();
+      const attacksPartial = bHigh._hist.filter((h) => h === "attack:piglin").length;
+      rHigh._lastHitAt = Date.now() - 700;
+      await rHigh._tick();
+      const attacksCharged = bHigh._hist.filter((h) => h === "attack:piglin").length;
+      const highYaw = Math.atan2(-(2.5 - 0.5), -(0.5 - 0.5));
+      const highFight =
+        attacks1 === 1 &&
+        attacksPartial === 1 &&
+        attacksCharged === 2 &&
+        Math.abs(bHigh.entity.yaw - highYaw) < 0.001 &&
+        bHigh._controls.back !== true &&
+        bHigh._hist.includes("deactivate") &&
+        bHigh._hist.filter((h) => h === "activate:true").length >= 1;
+      check(
+        "iter110: piglin defense holds front shield, low-hp backpedals without back-turning, and solo swings wait for sword charge",
+        lowFront && highFight,
+        `lowYaw=${bLow.entity.yaw}/${lowYaw} lowCtl=${JSON.stringify(bLow._controls)} lowHist=${bLow._hist.join(",")} attacks=${attacks1},${attacksPartial},${attacksCharged} highYaw=${bHigh.entity.yaw}/${highYaw} highHist=${bHigh._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const fort110 = await import("./nether-fortress.js");
+      const bInt = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack" }, { fallback: () => "air" });
+      bInt._combatInterruptUntil = Date.now() + 5000;
+      bInt._lastFortressApproach = { result: "refused", reason: "path-unstandable;micro=walk" };
+      const outInt = await fort110.fortressApproach(bInt, { itemsByName: {}, blocksByName: {} }, { x: 5, y: 48, z: 0 }, Date.now() + 1000);
+      check(
+        "iter110: combat interrupt refreshes fortress approach diagnostics instead of recycling stale micro=walk",
+        outInt === null && bInt._lastFortressApproach?.reason === "combat-interrupt",
+        `out=${JSON.stringify(outInt)} diag=${JSON.stringify(bInt._lastFortressApproach)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.

@@ -26477,6 +26477,46 @@ function split5BlazeEntities(bot, maxDistance = 48) {
     .sort((a, b) => dist3(me, a.position) - dist3(me, b.position));
 }
 
+function split5PiglinBaby(bot, entity) {
+  if (entity?.baby === true || entity?.isBaby === true) return true;
+  try {
+    const ix = bot?.registry?.entitiesByName?.piglin?.metadataKeys?.indexOf("baby") ?? -1;
+    if (ix >= 0) return !!entity?.metadata?.[ix];
+  } catch {}
+  return false;
+}
+
+function split5MeleeThreats(bot, maxDistance = 8) {
+  const me = bot?.entity?.position;
+  if (!me) return [];
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const name = mobName(e);
+    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(name)) continue;
+    if (name === "piglin") {
+      if (split5PiglinBaby(bot, e)) continue;
+      if (wearingGold(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) continue;
+    }
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
+    if (d > 2.2 && !split5LineOfSight(bot, me, e.position)) continue;
+    out.push({ e, d, name });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+function split5YieldMeleeThreat(bot, threat, rods) {
+  try {
+    bot.pathfinder?.setGoal?.(null);
+    bot._combatInterruptUntil = Date.now() + 1600;
+    bot._combatInterruptTarget = threat.name;
+    if (bot.inventory?.slots?.[45]?.name === "shield") bot.activateItem?.(true);
+  } catch {}
+  return split5FarmResult(`blaze yield melee-threat ${threat.name}`, rods);
+}
+
 function split5KillableBlaze(bot, blaze) {
   const me = bot?.entity?.position;
   if (!me || !blaze?.position) return false;
@@ -26767,6 +26807,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
   let progress = false;
   const end = Math.min(deadline, Date.now() + 6500);
   while (Date.now() < end - 250 && swings < 4) {
+    if (split5MeleeThreats(bot, 8).length) break;
     const live = blaze.id != null ? bot.entities?.[blaze.id] || blaze : blaze;
     if (!live?.position || live.isValid === false || mobName(live) !== "blaze") break;
     if (!split5KillableBlaze(bot, live)) break;
@@ -26817,6 +26858,7 @@ async function split5AttackBlaze(bot, mcData, state, blaze, deadline) {
     acted = true;
     progress = true;
   }
+  if (swings > 0 && bot && typeof bot === "object") bot._split5BlazeMeleeUntil = Date.now() + 1200;
   return { acted, swings, progress };
 }
 
@@ -26836,6 +26878,9 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
   const drops = split5RodDrops(bot, state, 24);
   if (!drops.length && !blazes.length && !spawner) return null;
 
+  const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
+  if (meleeThreat) return split5YieldMeleeThreat(bot, meleeThreat, rods);
+
   // (a) Dropped rods are intercepted before every other farm decision.
   const pickup = await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 9000));
   rods = split5NoteDone(bot, state, log);
@@ -26849,8 +26894,12 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
   // open for the next fireball burst.
   const nearby = blazes.filter((b) => dist3(me, b.position) <= 32).sort((a, b) => dist3(me, a.position) - dist3(me, b.position));
   if (nearby.length && Number(bot.health) <= 12) {
+    const bailMeleeThreat = split5MeleeThreats(bot, 8)[0] || null;
+    if (bailMeleeThreat) return split5YieldMeleeThreat(bot, bailMeleeThreat, rods);
     const moved = await split5RetreatFrom(bot, mcData, nearby[0].position, Math.min(deadline, Date.now() + 6000), [5, 4, 3, 2]);
     if (moved) return split5FarmResult("blaze bailout retreat", rods);
+    const wallMeleeThreat = split5MeleeThreats(bot, 8)[0] || null;
+    if (wallMeleeThreat) return split5YieldMeleeThreat(bot, wallMeleeThreat, rods);
     const walled = await split5BlazeLosWall(bot, nearby[0].position, spawner?.position || null);
     try { bot.activateItem?.(true); } catch { /* shield is best-effort */ }
     return split5FarmResult(walled ? "blaze bailout walloff" : "blaze bailout held", rods);

@@ -11346,7 +11346,6 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
 //   "refused" — scanned, but no safe leg exists right now
 //   null      — no position / no target
 export async function fortressApproach(bot, mcData, target, deadline) {
-  if ((bot?._combatInterruptUntil || 0) > Date.now()) return null;
   const me = bot.entity?.position;
   const finish = (result, reason) => {
     try {
@@ -11363,6 +11362,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
     }
     return result;
   };
+  if ((bot?._combatInterruptUntil || 0) > Date.now()) return finish(null, "combat-interrupt");
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return finish(null, "no-position");
   const dx = target.x - me.x;
   const dz = target.z - me.z;
