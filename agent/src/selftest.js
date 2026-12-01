@@ -8000,6 +8000,116 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const prog119 = await import("./progression.js");
+      const bFinish119 = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks", [NKey(2, 47, 0)]: "nether_bricks" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      let finishHits119 = 0;
+      bFinish119.attack = (e) => {
+        finishHits119 += 1;
+        bFinish119._hist.push(`attack:${e?.name || "?"}`);
+      };
+      bFinish119.entities[190] = { id: 190, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const outFinish119 = await prog119.split5BlazeFarmStep(bFinish119, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const shieldRaises119 = bFinish119._hist.filter((h) => h === "activate:true").length;
+      check(
+        "iter119: safe blaze melee finishes past the old four-swing cap with shield cadence",
+        outFinish119?.message === "blaze melee rods=0" && finishHits119 >= 5 && shieldRaises119 >= finishHits119,
+        `msg=${outFinish119?.message} hits=${finishHits119} shield=${shieldRaises119} hist=${bFinish119._hist.join(",").slice(0, 220)}`
+      );
+    }
+
+    {
+      const prog119 = await import("./progression.js");
+      const idleBlocks119 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(3, 47, 0)]: "nether_bricks",
+        [NKey(4, 47, 0)]: "nether_bricks",
+        [NKey(3, 48, 0)]: "spawner",
+      };
+      const bIdle119 = mkNetherBot(idleBlocks119, {
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      let idleHits119 = 0;
+      bIdle119.attack = () => {
+        idleHits119 += 1;
+        bIdle119._hist.push("attack:blaze");
+      };
+      bIdle119.entities[191] = { id: 191, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 52, 0.5) };
+      const stIdle119 = { fortressContact: true };
+      const outIdle119 = await prog119.split5BlazeFarmStep(
+        bIdle119,
+        { itemsByName: {}, blocksByName: {} },
+        stIdle119,
+        () => {},
+        { spawner: { x: 3, y: 48, z: 0 } }
+      );
+      check(
+        "iter119: unreachable close blaze stalls out of the empty shield-hold cycle",
+        outIdle119?.message === "camp blaze spawner" &&
+          idleHits119 === 0 &&
+          stIdle119._split5CloseStall?.["blaze:191"]?.until > Date.now() &&
+          !/close shield hold/.test(outIdle119?.message || ""),
+        `msg=${outIdle119?.message} hits=${idleHits119} stall=${JSON.stringify(stIdle119._split5CloseStall)} hist=${bIdle119._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
+      const prog119 = await import("./progression.js");
+      const mkWall119 = (health) => {
+        const blocks119 = {
+          [NKey(0, 47, 0)]: "nether_bricks",
+          [NKey(1, 47, 0)]: "nether_bricks",
+          [NKey(2, 47, 0)]: "nether_bricks",
+          [NKey(3, 47, 0)]: "nether_bricks",
+          [NKey(4, 47, 0)]: "nether_bricks",
+          [NKey(2, 48, 0)]: "netherrack",
+          [NKey(2, 49, 0)]: "netherrack",
+          [NKey(4, 48, 0)]: "spawner",
+        };
+        const bot119 = mkNetherBot(blocks119, { health, shield45: true, fallback: () => "air" });
+        const rawBlockAt119 = bot119.blockAt.bind(bot119);
+        bot119.blockAt = (p) => {
+          const block119 = rawBlockAt119(p);
+          return { ...block119, type: block119.name === "air" ? 0 : 1 };
+        };
+        const st119 = { fortressContact: true, _split5WallCells: Object.create(null) };
+        for (const y of [48, 49]) st119._split5WallCells[NKey(2, y, 0)] = { x: 2, y, z: 0, at: Date.now() };
+        return { bot119, st119 };
+      };
+      const highWall119 = mkWall119(20);
+      const outWall119 = await prog119.split5BlazeFarmStep(
+        highWall119.bot119,
+        { itemsByName: {}, blocksByName: {}, itemsById: {} },
+        highWall119.st119,
+        () => {},
+        { spawner: { x: 4, y: 48, z: 0 } }
+      );
+      const lowWall119 = mkWall119(13);
+      const outLowWall119 = await prog119.split5BlazeFarmStep(
+        lowWall119.bot119,
+        { itemsByName: {}, blocksByName: {}, itemsById: {} },
+        lowWall119.st119,
+        () => {},
+        { spawner: { x: 4, y: 48, z: 0 } }
+      );
+      check(
+        "iter119: calm farm opens only its own walloff barrier; hp13 never breaches it",
+        outWall119?.message === "blaze open walloff x2" &&
+          highWall119.bot119._world.get(NKey(2, 48, 0)) === "air" &&
+          highWall119.bot119._world.get(NKey(2, 49, 0)) === "air" &&
+          !highWall119.st119._split5WallCells[NKey(2, 48, 0)] &&
+          lowWall119.bot119._world.get(NKey(2, 48, 0)) === "netherrack" &&
+          !lowWall119.bot119._hist.some((h) => h.startsWith("dig:")) &&
+          !/open walloff/.test(outLowWall119?.message || ""),
+        `high=${outWall119?.message} low=${outLowWall119?.message} highCells=${highWall119.bot119._world.get(NKey(2, 48, 0))},${highWall119.bot119._world.get(NKey(2, 49, 0))} hist=${highWall119.bot119._hist.join(",").slice(0, 180)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.

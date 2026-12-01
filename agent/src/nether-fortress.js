@@ -11137,16 +11137,17 @@ async function approachOpenJumpCap(bot, mcData, x, y, z, deadline) {
 // direct centered control step is the last resort for a one-block rise the
 // generic pathfinder refuses inside a tight bore; never use it through a
 // solid jump cap.
-async function approachDirectStepUp(bot, x, y, z, deadline) {
+async function approachDirectStepUp(bot, x, y, z, deadline, opts = {}) {
   if (!isAir(blockAt(bot, x, y + 2, z))) return false;
   const left = deadline - Date.now();
   if (left < 500) return false;
   const hp0 = Number(bot?.health);
+  const allowBlazeContact = opts?.allowBlazeContact === true;
   const shouldAbort = () =>
-    (bot?._combatInterruptUntil || 0) > Date.now() ||
+    ((bot?._combatInterruptUntil || 0) > Date.now() && !(allowBlazeContact && bot?._combatInterruptTarget === "blaze")) ||
     isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava ||
     (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) ||
-    !!approachCloseBlaze(bot, 6);
+    (!allowBlazeContact && !!approachCloseBlaze(bot, 6));
   return await controlStepToCell(bot, { x, y, z }, { timeoutMs: Math.min(1600, left), shouldAbort }).catch(() => false);
 }
 
@@ -11158,11 +11159,15 @@ function microStepErrorReason(err) {
   return `microstep-error:${name}:${gist}`;
 }
 
-function approachSeriesInterrupt(bot, hp0) {
-  if ((bot?._combatInterruptUntil || 0) > Date.now()) return "combat-interrupt";
+function approachSeriesInterrupt(bot, hp0, opts = {}) {
+  const allowBlazeContact = opts?.allowBlazeContact === true;
+  if ((bot?._combatInterruptUntil || 0) > Date.now()) {
+    const ownedBlazeInterrupt = allowBlazeContact && bot?._combatInterruptTarget === "blaze";
+    if (!ownedBlazeInterrupt) return "combat-interrupt";
+  }
   if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return "fire-interrupt";
   if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
-  if (approachCloseBlaze(bot, 6)) return "blaze-close";
+  if (!allowBlazeContact && approachCloseBlaze(bot, 6)) return "blaze-close";
   return null;
 }
 
@@ -11203,11 +11208,11 @@ async function fortressMicroSeries(bot, mcData, target, deadline) {
   return firstFail || { moved: false, reason: "no-step" };
 }
 
-async function fortressMicroStep(bot, mcData, target, deadline) {
+async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
   const hp0 = Number(bot?.health);
-  const interrupted = () => approachSeriesInterrupt(bot, hp0);
+  const interrupted = () => approachSeriesInterrupt(bot, hp0, opts);
   const initialInterrupt = interrupted();
   if (initialInterrupt) return { moved: false, reason: initialInterrupt };
   const bx = Math.floor(me.x);
@@ -11284,10 +11289,13 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
           went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
         }
+        if (!went && opts?.moveOnly && dy > 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
+          went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts).catch(() => false);
+        }
         if (went) return approachNoteMove(bot, target, dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk");
         continue;
       }
-      if (standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
+      if (!opts?.moveOnly && standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
         sawWall = true;
         // A carved cell must remain dry after the wall opens: lava/fire on any
         // face of the future 1x2 keeps the wall closed.
@@ -11353,7 +11361,7 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
             const headAgain = blockAt(bot, x, y + 1, z);
             const treadAgain = blockAt(bot, x, y - 1, z);
             if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
-              went = await approachDirectStepUp(bot, x, y, z, stepEnd);
+              went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts);
             }
           }
           if (went) return approachNoteMove(bot, target, dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2");
@@ -11362,6 +11370,7 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
       }
       if (!standableFloor(floor)) {
         sawNoFloor = true;
+        if (opts?.moveOnly) continue;
         // iter107: inside a self-cut tall corridor a target above the deck
         // can be unreachable only because the next column lacks a one-high
         // tread. Build exactly one strict non-falling stair cube, dig the
@@ -11405,7 +11414,7 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
                 const headAgain = blockAt(bot, x, y + 1, z);
                 const treadAgain = blockAt(bot, x, y - 1, z);
                 if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
-                  went = await approachDirectStepUp(bot, x, y, z, stepEnd);
+                  went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts);
                 }
               }
               if (went) return approachNoteMove(bot, target, "stair-step-up");
