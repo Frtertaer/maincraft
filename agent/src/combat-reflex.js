@@ -1322,6 +1322,25 @@ export class CombatReflex {
     }
   }
 
+  _blazeLosPressure(maxDistance = 16) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return false;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "blaze") continue;
+      if (e.position.distanceTo(me) > maxDistance) continue;
+      let los = true;
+      try {
+        los = hasLosTo(bot, e.position);
+      } catch {
+        /* an unread ray stays defensive */
+      }
+      if (los) return true;
+    }
+    return false;
+  }
+
   // Burning outranks fighting: a graze ticks ~1hp/s for seconds and every
   // combat branch below moves blind (flee back-step, strafe, chase) —
   // sprinting on through the lava that lit it is how a survivable burn
@@ -1334,9 +1353,13 @@ export class CombatReflex {
       return false;
     }
     if (now < (this._burnHoldUntil || 0)) return true;
+    if ((bot._split5BlazeSafetyUntil || 0) > now) {
+      if (this._blazeLosPressure()) void this._startBlock();
+      return true;
+    }
     this._burnHoldUntil = now + 400;
-    void this._tryEat(false); // fire drains hp — top up if food allows
-    this._stopBlock(); // a raised shield only slows the retreat
+    const blazePressure = this._blazeLosPressure();
+    if (!blazePressure) void this._tryEat(false); // fire drains hp — top up if food allows
     let hot = null;
     try {
       hot = bot.findBlock({ matching: (b) => b && hotBlockName(b.name), maxDistance: 3 });
@@ -1344,11 +1367,14 @@ export class CombatReflex {
       /* findBlock unsupported */
     }
     if (!hot) {
-      // leftover blaze/magma burn on safe ground — stand it out. A phase
-      // move in flight keeps its own (already hazard-priced) walk.
+      // Leftover blaze burn on safe ground is shield time, not eat-in-the-open
+      // time: once a wall breaks the blaze ray the pressure read above flips
+      // off and the same tick may eat again.
+      if (blazePressure) void this._startBlock();
       if (!bot._phaseMove) bot.clearControlStates();
       return true;
     }
+    if (!blazePressure) this._stopBlock(); // outside blaze pressure a raised shield only slows the retreat
     // a goal that walks the fire line re-ignites every step — phase move
     // or not, it loses this argument
     try {

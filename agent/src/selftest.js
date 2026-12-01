@@ -7228,6 +7228,105 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter111 run-131: a hit inside the split5 swing loop aborts the series
+    // immediately; the shielded bailout/walloff owns the rest of the step.
+    {
+      const prog111 = await import("./progression.js");
+      const state111 = { fortressContact: true };
+      const bAbort = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack", [NKey(2, 47, 0)]: "netherrack" },
+        { health: 16, shield45: true, items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], fallback: () => "air" }
+      );
+      let abortSwings = 0;
+      bAbort.attack = (e) => {
+        abortSwings += 1;
+        bAbort._hist.push(`attack:${e?.name || "?"}`);
+        if (abortSwings === 1) bAbort.health = 11;
+      };
+      bAbort.entities[101] = { id: 101, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const outAbort = await prog111.split5BlazeFarmStep(bAbort, { itemsByName: {}, blocksByName: {} }, state111, () => {});
+      check(
+        "iter111: blaze melee aborts inside the swing loop at hp<=12 into shielded walloff",
+        outAbort?.message === "blaze bailout walloff" &&
+          abortSwings === 1 &&
+          bAbort.health === 11 &&
+          !!state111._split5BlazeRecovery &&
+          bAbort._hist.includes("activate:true") &&
+          bAbort._hist.includes("place"),
+        `msg=${outAbort?.message} swings=${abortSwings} hp=${bAbort.health} rec=${JSON.stringify(state111._split5BlazeRecovery)} hist=${bAbort._hist.join(",").slice(0,160)}`
+      );
+    }
+
+    // iter111 run-131: standing in fire under a live blaze is an immediate
+    // one-cell hazard exit, never a melee trade or a fire-dousing swing.
+    {
+      const prog111 = await import("./progression.js");
+      const bFire = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack", [NKey(0, 48, 0)]: "fire" },
+        { health: 16, shield45: true, items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }], fallback: () => "air" }
+      );
+      bFire.attack = (e) => { bFire._hist.push(`attack:${e?.name || "?"}`); };
+      const fireSet = bFire.setControlState.bind(bFire);
+      bFire.setControlState = (k, v) => {
+        fireSet(k, v);
+        if (k === "forward" && v) bFire.entity.position.x = 1.5;
+      };
+      bFire.entities[102] = { id: 102, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      const outFire = await prog111.split5BlazeFarmStep(bFire, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const { CombatReflex } = await import("./combat-reflex.js");
+      bFire.entity.metadata[0] = 1;
+      bFire.deactivateItem = () => { bFire._hist.push("deactivate"); };
+      const rFire = new CombatReflex({ bot: bFire, cfg: {}, log: () => {} });
+      rFire._blocking = true;
+      await rFire._tick();
+      check(
+        "iter111: feet-in-fire blaze pressure steps onto adjacent safe solid behind shield",
+        outFire?.message === "blaze fire stepoff" &&
+          bFire._hist.includes("activate:true") &&
+          bFire._hist.includes("forward=true") &&
+          bFire._hist.includes("forward=false") &&
+          !bFire._hist.includes("deactivate") &&
+          !bFire._hist.some((h) => h.startsWith("attack:") || h.startsWith("dig:") || h === "place"),
+        `msg=${outFire?.message} hist=${bFire._hist.join(",")}`
+      );
+    }
+
+    // iter111 run-131: burning/low-hp contact is a recovery state. At hp16,
+    // even with the burn gone, melee stays closed; hp17 reopens it.
+    {
+      const prog111 = await import("./progression.js");
+      const stateRec = { fortressContact: true };
+      const bRec = mkNetherBot(
+        { [NKey(0, 47, 0)]: "netherrack", [NKey(1, 47, 0)]: "netherrack", [NKey(2, 47, 0)]: "netherrack" },
+        { health: 15, shield45: true, items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], fallback: () => "air" }
+      );
+      bRec.entity.metadata[0] = 1;
+      let recSwings = 0;
+      bRec.attack = (e) => {
+        recSwings += 1;
+        bRec._hist.push(`attack:${e?.name || "?"}`);
+      };
+      bRec.entities[103] = { id: 103, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      const mcRec = { itemsByName: {}, blocksByName: {} };
+      const outBurn = await prog111.split5BlazeFarmStep(bRec, mcRec, stateRec, () => {});
+      bRec.entity.metadata[0] = 0;
+      bRec.health = 16;
+      const outRec = await prog111.split5BlazeFarmStep(bRec, mcRec, stateRec, () => {});
+      const swingsAt16 = recSwings;
+      bRec.health = 17;
+      const outHealed = await prog111.split5BlazeFarmStep(bRec, mcRec, stateRec, () => {});
+      check(
+        "iter111: blaze burning recovery holds melee until hp17 and burn-out",
+        /^blaze bailout (walloff|held)$/.test(outBurn?.message || "") &&
+          /^blaze bailout|blaze recovery/.test(outRec?.message || "") &&
+          swingsAt16 === 0 &&
+          recSwings >= 1 &&
+          /^blaze melee rods=/.test(outHealed?.message || "") &&
+          !stateRec._split5BlazeRecovery,
+        `burn=${outBurn?.message} rec=${outRec?.message} healed=${outHealed?.message} swings=${swingsAt16},${recSwings} state=${JSON.stringify(stateRec._split5BlazeRecovery)} hist=${bRec._hist.join(",").slice(0,180)}`
+      );
+    }
+
     // (4) fortress detector: nether_bricks inside the scan radius makes the
     // horizon step defer (returns null) so the approach/fight code owns the
     // leg; the same heading with the bricks out of range runs the tunnel.
