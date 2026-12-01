@@ -8913,6 +8913,108 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter115 run-135: when neither the brick-only retreat nor walloff is
+    // available, low-hp bailout follows the already open dry corridor instead
+    // of spending the burn timer in a passive hold.
+    {
+      const prog115 = await import("./progression.js");
+      const retreatW = {};
+      for (let x = -8; x <= 0; x++) retreatW[NKey(x, 47, 0)] = "netherrack";
+      const bRetreat = mkNetherBot(retreatW, { health: 12, shield45: true, items: [], fallback: () => "air" });
+      bRetreat.entities[1151] = { id: 1151, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+      const retreatSet = bRetreat.setControlState.bind(bRetreat);
+      bRetreat.setControlState = (k, v) => {
+        retreatSet(k, v);
+        if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+        const nx = Math.floor(bRetreat.entity.position.x) - 1;
+        if (bRetreat._world.get(NKey(nx, 47, 0)) === "netherrack") bRetreat.entity.position = new Vec3(nx + 0.5, 48, 0.5);
+      };
+      const retreatState = {
+        fortressContact: true,
+        _safeTrail: Array.from({ length: 8 }, (_, i) => ({ x: -i - 1, y: 48, z: 0 })),
+      };
+      const outDeep = await prog115.split5BlazeFarmStep(bRetreat, { itemsByName: {}, blocksByName: {} }, retreatState, () => {});
+      check(
+        "iter115: failed brick retreat/walloff deep-retreats along dry non-brick corridor behind shield",
+        outDeep?.message === "blaze bailout deep-retreat" &&
+          Math.floor(bRetreat.entity.position.x) <= -3 &&
+          bRetreat._hist.includes("activate:true") &&
+          !bRetreat._hist.includes("place") &&
+          !!retreatState._split5BlazeRecovery,
+        `msg=${outDeep?.message} pos=${bRetreat.entity.position} hist=${bRetreat._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // iter115 run-135: with every adjacent exit cell fire-touched, exactly
+    // one blocking flame may be punched out as the last fire-exit fallback —
+    // never the prohibited blanket dousing around the cage.
+    {
+      const prog115 = await import("./progression.js");
+      const fireW = {
+        [NKey(0, 47, 0)]: "netherrack",
+        [NKey(1, 47, 0)]: "netherrack",
+        [NKey(0, 48, 0)]: "fire",
+        [NKey(1, 48, 0)]: "fire",
+      };
+      const bExit = mkNetherBot(fireW, { health: 16, shield45: true, items: [], fallback: () => "air" });
+      bExit.entities[1152] = { id: 1152, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+      const outExit = await prog115.split5BlazeFarmStep(bExit, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const fireDigs = bExit._hist.filter((h) => h === "dig:fire").length;
+      check(
+        "iter115: ringed fire-exit punches exactly one blocking fire without place-dousing",
+        outExit?.message === "blaze fire stepoff" &&
+          fireDigs === 1 &&
+          bExit._world.get(NKey(0, 48, 0)) === "air" &&
+          bExit._world.get(NKey(1, 48, 0)) === "fire" &&
+          bExit._hist.includes("activate:true") &&
+          !bExit._hist.includes("place"),
+        `msg=${outExit?.message} digs=${fireDigs} hist=${bExit._hist.join(",")} cells=${bExit._world.get(NKey(0, 48, 0))},${bExit._world.get(NKey(1, 48, 0))}`
+      );
+    }
+
+    // iter115 run-135: a close blaze behind solid cover is not a shooter in
+    // the crossfire pair; two direct close shooters still lock melee.
+    {
+      const prog115 = await import("./progression.js");
+      const meleeW = {};
+      for (let x = -1; x <= 4; x++) meleeW[NKey(x, 47, 0)] = "netherrack";
+      meleeW[NKey(3, 48, 0)] = "netherrack";
+      meleeW[NKey(3, 49, 0)] = "netherrack";
+      const bSame = mkNetherBot(meleeW, {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      bSame.attack = async (e) => { bSame._hist.push(`attack:${e?.name || "?"}`); };
+      bSame.entities[1161] = { id: 1161, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      bSame.entities[1162] = { id: 1162, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.4, 48, 0.4) };
+      const outSame = await prog115.split5BlazeFarmStep(bSame, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+      const sameHits = bSame._hist.filter((h) => h === "attack:blaze").length;
+
+      const bOpp = mkNetherBot({ [NKey(0, 47, 0)]: "netherrack" }, {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      bOpp.attack = async (e) => { bOpp._hist.push(`attack:${e?.name || "?"}`); };
+      bOpp.entities[1163] = { id: 1163, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      bOpp.entities[1164] = { id: 1164, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(-2.2, 48, 0.5) };
+      const oppState = { fortressContact: true };
+      const outOpp = await prog115.split5BlazeFarmStep(bOpp, { itemsByName: {}, blocksByName: {} }, oppState, () => {});
+      const oppHits = bOpp._hist.filter((h) => h === "attack:blaze").length;
+      check(
+        "iter115: occluded close blaze allows melee while direct close crossfire still locks it",
+        /^blaze melee rods=/.test(outSame?.message || "") &&
+          sameHits >= 1 &&
+          oppHits === 0 &&
+          oppState._split5BlazeRecovery?.reason === "crossfire" &&
+          !/^blaze melee/.test(outOpp?.message || ""),
+        `same=${outSame?.message},${sameHits} opp=${outOpp?.message},${oppHits},${oppState._split5BlazeRecovery?.reason}`
+      );
+    }
+
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
     {
