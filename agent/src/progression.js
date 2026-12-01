@@ -14,7 +14,7 @@ import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasAr
 import { phaseFromItems, itemsToMap, phaseRank, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, rayPoint, eyeCraftTarget, roomScanTarget, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, neverDeposit, foodNutrition, descentReady, nightDescentReady, ironCraftPlan, ironWoodReserve, ironFuelPick, spawnerEntityId, columnScan } from "./insurance.js";
 import { rememberNetherPortal, armorNetherPortal, portalLandingSafe } from "./nether-guard.js";
 import { tuneNetherMovements, netherLavaEscape } from "./nether-safety.js";
-import { ensureNetherGoldArmor } from "./nether-gold.js";
+import { ensureNetherGoldArmor, ensureNetherPick } from "./nether-gold.js";
 import {
   netherHorizonStep,
   farmBlazeStep,
@@ -28059,6 +28059,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const closeResult = await runCloseContact(initialClose, rods);
     if (closeResult) return closeResult;
   }
+
+  const pickWork = await ensureNetherPick(bot, mcData, state, log).catch(() => null);
+  if (pickWork) return split5FarmResult(`nether pick — ${pickWork.message || "recraft"}`, rods);
 
   const wallTarget = drops[0]?.e?.position || spawner?.position || null;
   const openedWall = wallTarget ? await split5OpenWallBarrier(bot, mcData, state, wallTarget, Math.min(deadline, Date.now() + 6500)) : 0;

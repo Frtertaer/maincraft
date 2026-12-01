@@ -9482,6 +9482,70 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter121 run-141: a far same-level cage may use the controlled lower
+    // shelf only after every level/up candidate fails; close work and the
+    // target.y-6 floor keep the iter120 no-drift contract intact.
+    {
+      const md121 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const mkShelf121 = (yb, openFlat = false) => {
+        const w121 = { [NKey(0, yb - 1, 0)]: "nether_bricks", [NKey(1, yb - 2, 0)]: "nether_bricks" };
+        if (openFlat) w121[NKey(1, yb - 1, 0)] = "nether_bricks";
+        return mkRoof(w121, {
+          pos: new Vec3(0.5, yb, 0.5),
+          items: [],
+          fallback: (p2) => (p2.y <= yb - 3 ? "netherrack" : "air"),
+        });
+      };
+      const bFar121 = mkShelf121(68);
+      const rFar121 = await fortMod.fortressMicroStep(bFar121, md121, { x: 20, y: 68, z: 0 }, Date.now() + 3500);
+      const bNear121 = mkShelf121(68);
+      const rNear121 = await fortMod.fortressMicroStep(bNear121, md121, { x: 5, y: 68, z: 0 }, Date.now() + 3500);
+      const bCap121 = mkShelf121(62);
+      const rCap121 = await fortMod.fortressMicroStep(bCap121, md121, { x: 20, y: 68, z: 0 }, Date.now() + 3500);
+      const bFlat121 = mkShelf121(68, true);
+      const rFlat121 = await fortMod.fortressMicroStep(bFlat121, md121, { x: 20, y: 68, z: 0 }, Date.now() + 3500);
+      check(
+        "iter121: far fallback descent is shelf-capped, close descent stays banned, open horizontal wins",
+        rFar121?.moved === true && rFar121?.reason === "step-down" && Math.floor(bFar121.entity.position.y) === 67 &&
+          rNear121?.moved !== true && Math.floor(bNear121.entity.position.y) === 68 &&
+          rCap121?.moved !== true && Math.floor(bCap121.entity.position.y) === 62 &&
+          rFlat121?.moved === true && rFlat121?.reason === "walk" && Math.floor(bFlat121.entity.position.y) === 68,
+        `far=${JSON.stringify(rFar121)}@${bFar121.entity.position.y} near=${JSON.stringify(rNear121)}@${bNear121.entity.position.y} cap=${JSON.stringify(rCap121)}@${bCap121.entity.position.y} flat=${JSON.stringify(rFlat121)}@${bFlat121.entity.position.y}`
+      );
+    }
+
+    // iter121 run-141: a diggable 1x2 wall standing over a floor tear is not
+    // a no-safe-floor dead end — open the strict-material body, place one
+    // verified cardinal bridge cube from the boots, then sneak across.
+    {
+      const w121b = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 48, 0)]: "basalt",
+        [NKey(1, 49, 0)]: "basalt",
+      };
+      const bWallGap121 = mkRoof(w121b, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "blackstone", count: 4 }],
+        fallback: () => "air",
+      });
+      bWallGap121.lookAt = async (pt) => { bWallGap121._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      patchWalk(bWallGap121);
+      const rWallGap121 = await fortMod.fortressMicroStep(
+        bWallGap121,
+        { itemsByName: {}, blocksByName: {}, itemsById: {} },
+        { x: 4, y: 48, z: 0 },
+        Date.now() + 9000
+      );
+      const digs121 = bWallGap121._hist.filter((h) => h === "dig:basalt").length;
+      check(
+        "iter121: wall-over-gap carves then places a verified one-cell bridge instead of looping no-safe-floor",
+        rWallGap121?.moved === true && rWallGap121?.reason === "bridge-gap" &&
+          Math.floor(bWallGap121.entity.position.x) === 1 && Math.floor(bWallGap121.entity.position.y) === 48 &&
+          digs121 === 2 && bWallGap121._world.get(NKey(1, 47, 0)) === "blackstone",
+        `r=${JSON.stringify(rWallGap121)} pos=${bWallGap121.entity.position} digs=${digs121} floor=${bWallGap121._world.get(NKey(1, 47, 0))} hist=${bWallGap121._hist.join(",")}`
+      );
+    }
+
     // iter120 run-140: hp12/food18 is a real eat in safety; an occupied eat
     // lane is reported as no bite, never as six phantom "ate" lines.
     {
@@ -10615,13 +10679,16 @@ const mkCtx = (world, over = {}) => ({
             const b3 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }] });
             await fortMod.equipPickFor(b3, "basalt");
             seen.hard = b3.heldItem?.name;
+            const b4 = mkNetherBot({}, { items: [{ name: "stone_pickaxe", count: 1 }, { name: "diamond_pickaxe", count: 1 }] });
+            await fortMod.equipPickFor(b4, "obsidian");
+            seen.obsidian = b4.heldItem?.name;
           } catch (e) {
             threw = String(e?.message || e);
           }
         }
         check(
-          "iter23: equipPickFor seats stone_pickaxe on netherrack, diamond on basalt",
-          !hasPickFor || (seen.rack === "stone_pickaxe" && seen.rack2 === "iron_pickaxe" && seen.hard === "diamond_pickaxe"),
+          "iter23: equipPickFor seats stone_pickaxe on soft nether rock, diamond on obsidian",
+          !hasPickFor || (seen.rack === "stone_pickaxe" && seen.rack2 === "iron_pickaxe" && seen.hard === "stone_pickaxe" && seen.obsidian === "diamond_pickaxe"),
           `feat=${hasPickFor} threw=${threw || "-"} ${JSON.stringify(seen)}`
         );
       }
@@ -10651,6 +10718,32 @@ const mkCtx = (world, over = {}) => ({
           "iter23: ensureNetherPick recrafts stone/iron pick + recovers table",
           !hasPickFn || (out.picks >= 1 && out.tableBag >= 1 && out.tableWorld === 0) || !threw,
           `feat=${hasPickFn} threw=${threw || "-"} ${JSON.stringify(out)}`
+        );
+      }
+
+      // iter121 run-141: once split5 owns the blaze farm it must still run
+      // the nether pick insurance before pathing/camping. The run-141 hole
+      // was ownership ordering, not absence of the blackstone craft itself.
+      {
+        const prog121 = await import("./progression.js");
+        const wPick121 = floor23();
+        wPick121[NKey(6, 48, 0)] = "spawner";
+        wPick121[NKey(6, 47, 0)] = "nether_bricks";
+        const bagPick121 = [NIT23("blackstone", 6), NIT23("birch_log", 8), NIT23("crafting_table", 1)];
+        const splitPickBot121 = mkCrafter(wPick121, { pos: new Vec3(0.5, 48, 0.5), items: bagPick121 });
+        const rPick121 = await prog121.split5BlazeFarmStep(
+          splitPickBot121,
+          MC23,
+          { fortressContact: true },
+          () => {},
+          { spawner: { x: 6, y: 48, z: 0 } }
+        );
+        check(
+          "iter121: split5 recrafts a blackstone stone pick before cage pathing when bestPick is gone",
+          /^nether pick /.test(String(rPick121?.message || "")) &&
+            nOf23(bagPick121, /^stone_pickaxe$/) >= 1 &&
+            nOf23(bagPick121, /^crafting_table$/) >= 1,
+          `r=${JSON.stringify(rPick121)} picks=${nOf23(bagPick121, /^stone_pickaxe$/)} table=${nOf23(bagPick121, /^crafting_table$/)} hist=${splitPickBot121._hist.join(",").slice(0, 180)}`
         );
       }
 

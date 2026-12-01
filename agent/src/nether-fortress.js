@@ -879,16 +879,17 @@ function entName(e) {
     .replace(/^minecraft:/, "");
 }
 
-// Weakest adequate pick first: netherrack breaks under stone, so digging
-// it spends a cheap pick — diamond durability stays saved for the
-// basalt/blackstone/nether_bricks/obsidian cells that actually need it.
-const NETHERRACK_PICKS = ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe"];
+// Weakest adequate pick first: netherrack, basalt, blackstone, and nether
+// brick all break under stone, so digging them spends a cheap pick — diamond
+// durability stays saved for obsidian-grade cells that actually need it.
+const NETHER_SOFT_ROCK = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|nether_bricks|red_nether_bricks|nether_brick_stairs|red_nether_brick_stairs|nether_brick_fence|nether_brick_wall|nether_brick_slab|red_nether_brick_slab)$/;
+const NETHER_STONE_PICKS = ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"];
 
 async function equipPickFor(bot, name) {
   const items = invItems(bot);
   let pick = null;
-  if (name === "netherrack") {
-    for (const want of NETHERRACK_PICKS) {
+  if (NETHER_SOFT_ROCK.test(String(name || ""))) {
+    for (const want of NETHER_STONE_PICKS) {
       pick = items.find((i) => i?.name === want);
       if (pick) break;
     }
@@ -2269,7 +2270,7 @@ function halt(bot) {
   }
 }
 
-async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false) {
+async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false, digOpts = {}) {
   const block = blockAt(bot, x, y, z);
   // Missing chunk stays put. Air is already clear.
   if (!block) return false;
@@ -2310,7 +2311,7 @@ async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false) {
   const left = Math.max(1500, Math.min(5000, deadline - Date.now()));
   const run = executeAction(
     bot,
-    { type: "dig", x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), timeoutMs: left },
+    { type: "dig", x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), timeoutMs: left, noVacuum: digOpts?.noVacuum === true },
     mcData
   ).catch(() => ({ ok: false }));
   // A fullRoof dig must notice a cube that hops in mid-swing. Other digs
@@ -11238,14 +11239,14 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   const by = Math.floor(me.y);
   const bz = Math.floor(me.z);
   const ty = Number.isFinite(target.y) ? Math.floor(target.y) : by;
+  const horizontalD = Number.isFinite(target.x) && Number.isFinite(target.z) ? Math.hypot(target.x - me.x, target.z - me.z) : Infinity;
   let dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
   // Close to a cage/target above the bore, vertical closure is no longer a
   // last resort. Twelve horizontal meters keeps long approaches moving
   // through the tunnel first, but inside the final shell the first safe
   // candidate is the +1 stair/carve instead of another low-level drift.
   try {
-    const dh = Number.isFinite(target.x) && Number.isFinite(target.z) ? Math.hypot(target.x - me.x, target.z - me.z) : Infinity;
-    if (ty > by + 1 && dh <= 12) dyPref = [1, 0, -1];
+    if (ty > by + 1 && horizontalD <= 12) dyPref = [1, 0, -1];
   } catch {
     /* distance memory is best-effort */
   }
@@ -11258,6 +11259,14 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   } catch {
     /* progress memory is best-effort */
   }
+  const fallbackDown = ty >= by && horizontalD > 12;
+  const dyPasses = [];
+  if (ty >= by) {
+    dyPasses.push(dyPref.filter((dy) => dy >= 0));
+    if (fallbackDown) dyPasses.push([-1]);
+  } else {
+    dyPasses.push(dyPref);
+  }
   let sawLava = false;
   let sawVoid = false;
   let sawWall = false;
@@ -11266,21 +11275,21 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   let sawNoMat = false;
   let sawPlaceFail = false;
   let sawRunLimit = false;
-  for (const dir of approachStepCandidates(me, target)) {
+  for (const dyPass of dyPasses) {
+   for (const dir of approachStepCandidates(me, target)) {
     const loopInterrupt = interrupted();
     if (loopInterrupt) return { moved: false, reason: loopInterrupt };
-    for (const dy of dyPref) {
+    for (const dy of dyPass) {
       const cellInterrupt = interrupted();
       if (cellInterrupt) return { moved: false, reason: cellInterrupt };
       const x = bx + dir.x;
       const y = by + dy;
       const z = bz + dir.z;
       if (Math.abs(y - by) > 1) continue;
-      // Vertical discipline: the one-cell fallback may descend only toward
-      // a target that is genuinely lower. Otherwise horizontal closure can
-      // mask a level loss in the 3D progress check and serial microsteps
-      // drift down into the corridor under a same/upper-level cage.
-      if (dy < 0 && ty >= by) continue;
+      // Vertical discipline: descent toward a same/upper target is only the
+      // far fallback pass after level/up candidates fail, and never below the
+      // six-block shelf under that target. Close work still cannot drift down.
+      if (dy < 0 && ty >= by && (!fallbackDown || by - 1 < ty - 6)) continue;
       if (approachCellVetoed(bot, x, y, z)) continue;
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
@@ -11339,14 +11348,20 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
             const ok = await digSolid(bot, mcData, x, y, z, digEnd, true);
             const midDigInterrupt = interrupted();
             if (midDigInterrupt) return { moved: false, reason: midDigInterrupt };
-            if (ok !== true) continue;
+            if (ok !== true) {
+              approachNoteCellVeto(bot, x, y, z, 30000);
+              continue;
+            }
           }
           const headNow = blockAt(bot, x, y + 1, z);
           if (approachDiggable(headNow)) {
             const ok = await digSolid(bot, mcData, x, y + 1, z, digEnd, true);
             const headDigInterrupt = interrupted();
             if (headDigInterrupt) return { moved: false, reason: headDigInterrupt };
-            if (ok !== true) continue;
+            if (ok !== true) {
+              approachNoteCellVeto(bot, x, y, z, 30000);
+              continue;
+            }
           }
         } catch {
           continue;
@@ -11454,7 +11469,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
         // under the boots and verify in the target floor cell before any
         // movement; no confirmation means no step, ever.
         const cardinal = dy === 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1;
-        if (!cardinal || !isAir(feet) || !isAir(head)) continue;
+        if (!cardinal) continue;
         const overhead = blockAt(bot, x, y + 2, z);
         if (hotKind(floor) || hotKind(feet) || hotKind(head) || hotKind(overhead) ||
             lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) {
@@ -11478,6 +11493,50 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
           sawRunLimit = true;
           approachNoteCellVeto(bot, x, y, z);
           continue;
+        }
+        if (!isAir(feet) || !isAir(head)) {
+          if ((!isAir(feet) && !approachDiggable(feet)) || (!isAir(head) && !approachDiggable(head))) {
+            approachNoteCellVeto(bot, x, y, z, 30000);
+            continue;
+          }
+          let opened = true;
+          try {
+            bot.setControlState?.("sneak", true);
+            const digEnd = Math.min(deadline, Date.now() + 7000);
+            if (approachDiggable(feet)) {
+              const ok = await digSolid(bot, mcData, x, y, z, digEnd, true, { noVacuum: true });
+              const digInterrupt = interrupted();
+              if (digInterrupt) return { moved: false, reason: digInterrupt };
+              if (ok !== true) opened = false;
+            }
+            const headNow0 = blockAt(bot, x, y + 1, z);
+            if (opened && approachDiggable(headNow0)) {
+              const ok = await digSolid(bot, mcData, x, y + 1, z, digEnd, true, { noVacuum: true });
+              const digInterrupt = interrupted();
+              if (digInterrupt) return { moved: false, reason: digInterrupt };
+              if (ok !== true) opened = false;
+            }
+          } catch {
+            opened = false;
+          } finally {
+            try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
+          }
+          const feetOpen = blockAt(bot, x, y, z);
+          const headOpen = blockAt(bot, x, y + 1, z);
+          if (!opened || !isAir(feetOpen) || !isAir(headOpen)) {
+            approachNoteCellVeto(bot, x, y, z, 30000);
+            continue;
+          }
+          if (hotKind(feetOpen) || hotKind(headOpen) || lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) {
+            sawLava = true;
+            approachNoteCellVeto(bot, x, y, z);
+            continue;
+          }
+          if (approachBridgeThreat(bot)) {
+            sawThreat = true;
+            approachNoteCellVeto(bot, x, y, z, 10000);
+            continue;
+          }
         }
         let placed = false;
         try {
@@ -11515,6 +11574,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
         sawPlaceFail = true;
       }
     }
+   }
   }
   return {
     moved: false,

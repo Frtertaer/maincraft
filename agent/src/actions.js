@@ -550,11 +550,13 @@ export async function executeAction(bot, action, mcData) {
           if (isOre) oreStrike(bot, block.position);
           return { ok: false, message: `${block.name} was not broken` };
         }
-        for (const target of dropVacuumTargets(bot, block.position)) {
-          try {
-            await goto(bot, new goals.GoalNear(target.x, target.y, target.z, 1), 5000);
-          } catch {
-            /* drop unreachable; leave it */
+        if (!action.noVacuum) {
+          for (const target of dropVacuumTargets(bot, block.position)) {
+            try {
+              await goto(bot, new goals.GoalNear(target.x, target.y, target.z, 1), 5000);
+            } catch {
+              /* drop unreachable; leave it */
+            }
           }
         }
         return { ok: true, message: `dug ${block.name}` };

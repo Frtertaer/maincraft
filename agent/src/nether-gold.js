@@ -849,7 +849,8 @@ export async function ensureNetherPick(bot, mcData, state, log) {
       picks = scanPicks(bot);
     }
 
-    const lastDying = picks.length === 1 && picks[0].remaining < 25;
+    const bestRemaining = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
+    const lastDying = picks.length > 0 && bestRemaining < 25;
     if (picks.length > 0 && !lastDying) return dug > 0 ? blaze(true, "nether pick", false) : null;
 
     // head material: 3 iron ingots beat cobble — else the firm stack
