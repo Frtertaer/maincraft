@@ -11001,6 +11001,24 @@ function wearingGoldArmor(bot) {
   return [5, 6, 7, 8].some((slot) => /^golden_(helmet|chestplate|leggings|boots)$/.test(slots[slot]?.name || ""));
 }
 
+function approachCloseMeleeThreat(bot, maxDistance = 8) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const nm = entName(e);
+    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton)$/.test(nm)) continue;
+    if (nm === "piglin" && wearingGoldArmor(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) continue;
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
+    const eye = { x: me.x, y: me.y + 1.55, z: me.z };
+    const foeEye = { x: e.position.x, y: e.position.y + 1.2, z: e.position.z };
+    if (d > 2.2 && !approachLineOfSight(bot, eye, foeEye)) continue;
+    return e;
+  }
+  return null;
+}
+
 function approachBridgeThreat(bot) {
   const me = bot?.entity?.position;
   if (!me) return null;
@@ -11168,6 +11186,7 @@ function approachSeriesInterrupt(bot, hp0, opts = {}) {
   if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return "fire-interrupt";
   if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
   if (!allowBlazeContact && approachCloseBlaze(bot, 6)) return "blaze-close";
+  if (approachCloseMeleeThreat(bot, 8)) return "melee-close";
   return null;
 }
 
@@ -11257,6 +11276,11 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
       const y = by + dy;
       const z = bz + dir.z;
       if (Math.abs(y - by) > 1) continue;
+      // Vertical discipline: the one-cell fallback may descend only toward
+      // a target that is genuinely lower. Otherwise horizontal closure can
+      // mask a level loss in the 3D progress check and serial microsteps
+      // drift down into the corridor under a same/upper-level cage.
+      if (dy < 0 && ty >= by) continue;
       if (approachCellVetoed(bot, x, y, z)) continue;
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
@@ -11563,6 +11587,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
     try {
       if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
       if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
+      if (reason === "melee-close") bot._combatInterruptTarget = approachCloseMeleeThreat(bot, 8) ? entName(approachCloseMeleeThreat(bot, 8)) : "melee";
     } catch {}
     return reason;
   };
@@ -11603,7 +11628,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
     if (Date.now() > end - 2500) return finish("refused", reason);
     const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000));
     if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
-    if (!micro?.moved && /^(combat-interrupt|fire-interrupt|hurt-interrupt|blaze-close)$/.test(micro?.reason || "")) {
+    if (!micro?.moved && /^(combat-interrupt|fire-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(micro?.reason || "")) {
       return finish(null, noteInterrupt() || micro.reason);
     }
     if (interruptSeen) return finish(null, interruptSeen);

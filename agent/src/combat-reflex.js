@@ -144,7 +144,6 @@ const RANGED = new Set([
   "ghast",
   "witch",
   "piglin",
-  "wither_skeleton",
 ]);
 
 const EXPLODER = new Set(["creeper"]);
@@ -162,7 +161,7 @@ const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
 // duplicated here).
 const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
-const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
+const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
 const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobblestone", "netherrack", "nether_bricks", "red_nether_bricks"];
 
 export class CombatReflex {
@@ -289,7 +288,7 @@ export class CombatReflex {
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
-        void this._tryEat(true);
+        if (!this._closeMeleeThreats(8).length) void this._tryEat(true);
       }
     };
     this.bot.on("entityHurt", this._onHurt);
@@ -558,10 +557,44 @@ export class CombatReflex {
     }
   }
 
+  _abortEatForMeleeDefense() {
+    const bot = this.bot;
+    if (!bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) return false;
+    deactivateShieldUse(bot);
+    try {
+      bot._eating = false;
+      bot._eatBusyUntil = 0;
+    } catch {}
+    return true;
+  }
+
+  _noteMeleeDefense(threat, now) {
+    const bot = this.bot;
+    const e = threat?.e || threat;
+    if (!e?.position) return;
+    const name = threat?.name || this._mobName(e);
+    if (e.id != null && this._lockedId !== e.id) this._stats.engages += 1;
+    if (e.id != null) this._lockedId = e.id;
+    this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
+    this._stats.lastTarget = name;
+    this._chaseGoal(null);
+    try {
+      bot.pathfinder?.setGoal(null);
+      bot.stopDigging?.();
+      if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
+      bot.clearControlStates?.();
+    } catch {}
+    bot._combatInterruptUntil = now + 1400;
+    bot._combatInterruptTarget = name;
+    this._abortEatForMeleeDefense();
+    this._faceThreat(e.position);
+  }
+
   async _tryEat(force = false, want = null) {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
+    if (this._inNether() && this._closeMeleeThreats(8).length) return false;
     if (bot._eating) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
@@ -921,6 +954,10 @@ export class CombatReflex {
       if (!e?.position || e === bot.entity || e.isValid === false) continue;
       const name = this._mobName(e);
       if (!NETHER_MELEE_THREATS.has(name)) continue;
+      // magma_cube stays in NETHER_MELEE_THREATS for frontal retreat/shield
+      // decisions, but its hop timing and wall/cover tactics are specialized
+      // below; treating it as generic melee here suppresses that cover-eat.
+      if (name === "magma_cube") continue;
       if (name === "piglin" && !this._isHostile(e)) continue;
       const d = e.position.distanceTo(me);
       if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
@@ -1642,7 +1679,7 @@ export class CombatReflex {
         bot.setControlState("sprint", true);
       }
       // hit-and-block vs heavy melee
-      if (name === "vindicator" || name === "ravager" || name === "piglin" || name === "piglin_brute") {
+      if (name === "vindicator" || name === "ravager" || NETHER_MELEE_THREATS.has(name)) {
         setTimeout(() => {
           void this._startBlock();
         }, 80);
@@ -1690,8 +1727,18 @@ export class CombatReflex {
       void this._startBlock();
     }
 
-    // Emergency flee only at very low HP after eat attempt
-    if (hp <= this.cfg.fleeAtHealth) {
+    const closeMelee = this._closeMeleeThreats(8);
+    const nearestMelee = closeMelee[0] || null;
+    const activeNetherMelee = this._inNether() && nearestMelee;
+    if (activeNetherMelee) {
+      this._noteMeleeDefense(nearestMelee, now);
+      await this._startBlock();
+    }
+
+    // Emergency flee only at very low HP after eat attempt. A close Nether
+    // melee mob is never fled back-first: the shielded frontal defense below
+    // owns that contact even at critical HP.
+    if (hp <= this.cfg.fleeAtHealth && !activeNetherMelee) {
       await this._tryEat(true);
       if (Number(bot.health) <= this.cfg.fleeAtHealth) {
         if (this._lockedId != null) this._stats.flees += 1;
@@ -1730,38 +1777,33 @@ export class CombatReflex {
       }
     }
 
-    if (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood) {
+    if (!activeNetherMelee && (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood)) {
       // eat if not face-tanking (or force golden apple under heavy pressure)
       const near = this._pickBestThreat({ maxDistance: 3.5 });
       const coverFirst = this._inNether() && hp <= 14 ? this._pickBestThreat({ maxDistance: 4 }) : null;
       if (!coverFirst && (!near || hp <= 10)) await this._tryEat(hp <= 10);
     }
 
-    const closeMelee = this._closeMeleeThreats(8);
-    const nearestMelee = closeMelee[0] || null;
     if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
     if (this._inNether() && nearestMelee) {
       const severalMelee = closeMelee.length > 1;
       if (hp <= 13 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
         if (hp <= 13 || severalMelee) this._meleeRecoverUntilHp = Math.max(this._meleeRecoverUntilHp || 0, 16);
-        this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
-        if (nearestMelee.e.id != null) this._lockedId = nearestMelee.e.id;
-        this._stats.lastTarget = nearestMelee.name;
-        this._chaseGoal(null);
-        try {
-          bot.pathfinder?.setGoal(null);
-          if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
-          bot.clearControlStates?.();
-        } catch {}
-        bot._combatInterruptUntil = now + 1400;
-        bot._combatInterruptTarget = nearestMelee.name;
+        this._noteMeleeDefense(nearestMelee, now);
         const coverState = await this._lowHpCover(nearestMelee.e, now);
         if (coverState === "moving") return;
-        const pork =
-          hp <= 14
-            ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
-            : null;
-        if (pork && !bot._eating) await this._tryEat(true, pork);
+        const postMelee = this._closeMeleeThreats(8)[0] || null;
+        if (!postMelee) {
+          const pork =
+            hp <= 14
+              ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
+              : null;
+          if (pork && !bot._eating) await this._tryEat(true, pork);
+        } else if (postMelee.d <= this.cfg.meleeDistance + 0.15 && this._isArmed()) {
+          const hitsBefore = this._stats.hits;
+          await this._meleeHit(postMelee.e, { plain: true });
+          if (this._stats.hits > hitsBefore) void this._startBlock();
+        }
         void this._startBlock();
         return;
       }

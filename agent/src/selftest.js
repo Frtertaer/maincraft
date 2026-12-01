@@ -9410,6 +9410,106 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter120 run-140: a wither_skeleton inside split5 melee contact is an
+    // immediate shielded defense/counterattack, never a healing/eat race or
+    // a back-first flee.
+    {
+      const prog120 = await import("./progression.js");
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const bWs = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks", [NKey(5, 47, 0)]: "nether_bricks", [NKey(6, 48, 0)]: "spawner" },
+        {
+          health: 12,
+          food: 18,
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 4 }],
+          fallback: () => "air",
+        }
+      );
+      bWs.entities[1201] = { id: 1201, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, height: 2.4, position: new Vec3(2.0, 48, 0.5) };
+      bWs.attack = async (e) => { bWs._hist.push(`attack:${e?.name || "?"}`); };
+      const outWs = await prog120.split5BlazeFarmStep(
+        bWs,
+        { itemsByName: {}, blocksByName: {}, itemsById: {} },
+        { fortressContact: true },
+        () => {},
+        { spawner: { x: 6, y: 48, z: 0 } }
+      );
+      bWs._eating = true;
+      bWs._eatBusyUntil = Date.now() + 4000;
+      const rWs = new CombatReflex({ bot: bWs, cfg: {}, log: () => {} });
+      await rWs._tick();
+      check(
+        "iter120: close wither interrupts split5 into shielded charged melee, not passive eating/fleeing",
+        outWs?.message === "blaze yield melee-threat wither_skeleton" &&
+          bWs._combatInterruptTarget === "wither_skeleton" &&
+          rWs._stats.engages >= 1 &&
+          rWs._stats.blocks >= 1 &&
+          rWs._stats.hits >= 1 &&
+          rWs._stats.flees === 0 &&
+          rWs._stats.eats === 0 &&
+          bWs.food === 18 &&
+          bWs._eating === false &&
+          bWs._hist.includes("activate:true") &&
+          bWs._hist.includes("attack:wither_skeleton"),
+        `msg=${outWs?.message} stats=${JSON.stringify(rWs._stats)} food=${bWs.food} eating=${bWs._eating} hist=${bWs._hist.join(",").slice(0, 220)}`
+      );
+    }
+
+    // iter120 run-140: microstep descent is legal only toward a genuinely
+    // lower target. A cage/goal above the bore must never chain horizontal
+    // progress into a y64->y57 corridor drift.
+    {
+      const md120 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const mkDrop120 = () => {
+        const w120 = {};
+        for (let x = -1; x <= 4; x++) for (let z = -2; z <= 2; z++) w120[NKey(x, 46, z)] = "nether_bricks";
+        w120[NKey(0, 47, 0)] = "nether_bricks";
+        return mkRoof(w120, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      };
+      const bUp120 = mkDrop120();
+      const rUp120 = await fortMod.fortressMicroStep(bUp120, md120, { x: 5, y: 51, z: 0 }, Date.now() + 2500, { moveOnly: true });
+      const bDown120 = mkDrop120();
+      const rDown120 = await fortMod.fortressMicroStep(bDown120, md120, { x: 5, y: 47, z: 0 }, Date.now() + 2500, { moveOnly: true });
+      check(
+        "iter120: microsteps refuse downward drift toward an upper target but keep one verified descent to a lower target",
+        rUp120?.moved !== true &&
+          Math.floor(bUp120.entity.position.y) === 48 &&
+          rDown120?.moved === true &&
+          rDown120?.reason === "step-down" &&
+          Math.floor(bDown120.entity.position.y) === 47,
+        `up=${JSON.stringify(rUp120)}@${bUp120.entity.position.y} down=${JSON.stringify(rDown120)}@${bDown120.entity.position.y}`
+      );
+    }
+
+    // iter120 run-140: hp12/food18 is a real eat in safety; an occupied eat
+    // lane is reported as no bite, never as six phantom "ate" lines.
+    {
+      const prog120 = await import("./progression.js");
+      const mdEat120 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const bEat120 = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks" },
+        { health: 12, food: 18, items: [{ name: "cooked_porkchop", count: 4 }], fallback: () => "air" }
+      );
+      const fed120 = await prog120.ensureFed(bEat120, mdEat120, () => {}, {});
+      const bBusy120 = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks" },
+        { health: 12, food: 18, items: [{ name: "cooked_porkchop", count: 4 }], fallback: () => "air" }
+      );
+      bBusy120._eatBusyUntil = Date.now() + 4000;
+      const foodLogs120 = [];
+      const busyFed120 = await prog120.ensureFed(bBusy120, mdEat120, (m) => foodLogs120.push(m), {});
+      check(
+        "iter120: healing at food18 really eats when safe and never logs phantom bites while the eat lane is busy",
+        fed120?.ate === true &&
+          bEat120.food === 20 &&
+          busyFed120?.ate === false &&
+          bBusy120.food === 18 &&
+          !foodLogs120.some((m) => /\[food\] ate/.test(m)),
+        `fed=${JSON.stringify(fed120)},${bEat120.food} busy=${JSON.stringify(busyFed120)},${bBusy120.food} logs=${foodLogs120.join("|")}`
+      );
+    }
+
     // iter115 run-135: when neither the brick-only retreat nor walloff is
     // available, low-hp bailout follows the already open dry corridor instead
     // of spending the burn timer in a passive hold.

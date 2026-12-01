@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood } from "./actions.js";
+import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
 import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
@@ -793,7 +793,8 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
     // 34s cow/pig chase: that stand, at 8 HP with the pack already close,
     // is the death at -78,67,-227. The iron gate hunts briefly, then leaves.
     const carriedMeal = foodNutrition(bot.inventory.items()) > 0;
-    if ((bot.health ?? 20) < 18 && (bot.food ?? 20) < 20 && carriedMeal) {
+    const netherMeleePressure = /nether/i.test(String(bot.game?.dimension || "")) && split5MeleeThreats(bot, 8).length > 0;
+    if ((bot.health ?? 20) < 18 && (bot.food ?? 20) < 20 && carriedMeal && !netherMeleePressure) {
       const hasFood = bot.inventory.items().some((i) => EDIBLE_FOOD.test(i.name) || SAFE_RAW.test(i.name));
       // ensureFed no-ops at food>14 even wounded — returning "healing"
       // every step then pinned the bot in place until STALL (run
@@ -12564,11 +12565,12 @@ export async function ensureFed(bot, mcData, log, state = null) {
       // no sprint left to lose, damage hasn't started.
       (bot.food <= 4 ? bot.inventory.items().find((i) => i.name === "rotten_flesh") : null);
     if (!f) break;
+    const foodBefore = bot.food ?? 0;
     const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 6000 }, mcData).catch((e) => ({
       ok: false,
       message: e?.message || String(e),
     }));
-    if (r.ok) {
+    if (r.ok && (bot.food ?? 0) > foodBefore) {
       ate = true;
       log?.(`[food] ate ${f.name} (food=${bot.food})`);
     } else break;
@@ -12615,8 +12617,9 @@ export async function ensureFed(bot, mcData, log, state = null) {
           bot.inventory.items().find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i.name)) ||
           bot.inventory.items().find((i) => EDIBLE_FOOD.test(i.name) && !SAFE_RAW.test(i.name) && !/^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(i.name));
         if (!f) break;
+        const foodBefore = bot.food ?? 0;
         const r = await executeAction(bot, { type: "eat", item: f.name, timeoutMs: 6000 }, mcData).catch(() => ({ ok: false }));
-        if (r.ok) {
+        if (r.ok && (bot.food ?? 0) > foodBefore) {
           ate = true;
           log?.(`[food] ate ${f.name} (food=${bot.food})`);
         } else break;
@@ -26522,6 +26525,18 @@ async function split5BlazeFarmMicroStep(bot, mcData, target, deadline) {
     try {
       bot._split5BlazeSafetyUntil = Date.now() + 1000;
       if (aimBusy) return;
+      const melee = split5MeleeThreats(bot, 8)[0] || null;
+      if (melee) {
+        bot._combatInterruptUntil = Date.now() + 1400;
+        bot._combatInterruptTarget = melee.name;
+        aimBusy = true;
+        Promise.resolve(split5AimShield(bot, melee.e?.position, { force: true }))
+          .catch(() => {})
+          .finally(() => {
+            aimBusy = false;
+          });
+        return;
+      }
       const direct = split5DirectBlazeLos(bot);
       if (!direct?.position) return;
       aimBusy = true;
@@ -26674,8 +26689,13 @@ async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, dea
   let dangerAborted = false;
   const dangerWatch = watchDanger
     ? setInterval(() => {
-        const danger = dangerPredicate ? dangerPredicate() : split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true });
+        const melee = split5MeleeThreats(bot, 8)[0] || null;
+        const danger = melee || (dangerPredicate ? dangerPredicate() : split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true }));
         if (!danger) return;
+        if (melee) {
+          bot._combatInterruptUntil = Date.now() + 1400;
+          bot._combatInterruptTarget = melee.name;
+        }
         dangerAborted = true;
         try {
           bot.pathfinder?.setGoal?.(null);
@@ -26755,7 +26775,7 @@ function split5MeleeThreats(bot, maxDistance = 8) {
   for (const e of Object.values(bot.entities || {})) {
     if (!e?.position || e === bot.entity || e.isValid === false) continue;
     const name = mobName(e);
-    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(name)) continue;
+    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton)$/.test(name)) continue;
     if (name === "piglin") {
       if (split5PiglinBaby(bot, e)) continue;
       if (wearingGold(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) continue;
@@ -26769,13 +26789,14 @@ function split5MeleeThreats(bot, maxDistance = 8) {
   return out;
 }
 
-function split5YieldMeleeThreat(bot, threat, rods) {
+async function split5YieldMeleeThreat(bot, threat, rods) {
   try {
     bot.pathfinder?.setGoal?.(null);
+    bot.stopDigging?.();
     bot._combatInterruptUntil = Date.now() + 1600;
     bot._combatInterruptTarget = threat.name;
-    if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
   } catch {}
+  await split5AimShield(bot, threat?.e?.position || threat?.position || null, { force: true });
   return split5FarmResult(`blaze yield melee-threat ${threat.name}`, rods);
 }
 
@@ -27099,8 +27120,11 @@ async function split5AimShield(bot, threatPos, { force = false } = {}) {
     if (bot?._eating) {
       if (!force) return;
       deactivateShieldUse(bot);
+      bot._eating = false;
+      bot._eatBusyUntil = 0;
       await sleep(50);
     }
+    if (bot.inventory?.slots?.[45]?.name !== "shield") await equipBestShield(bot).catch(() => null);
     activateShieldOnce(bot, true);
   } catch {}
 }
@@ -27417,11 +27441,11 @@ function split5CoverFoodItem(bot) {
 
 async function split5CoverEat(bot, threatPos) {
   if ((bot?.food ?? 20) >= 20 || bot?._eating || typeof bot?.consume !== "function") return false;
-  if (split5FeetFire(bot) || split5DirectBlazeLos(bot)) return false;
+  if (split5FeetFire(bot) || split5DirectBlazeLos(bot) || split5MeleeThreats(bot, 8).length) return false;
   let ateAny = false;
   for (let bite = 0; bite < 5 && (bot?.food ?? 20) < 20; bite++) {
     const food = split5CoverFoodItem(bot);
-    if (!food || split5FeetFire(bot) || split5DirectBlazeLos(bot)) break;
+    if (!food || split5FeetFire(bot) || split5DirectBlazeLos(bot) || split5MeleeThreats(bot, 8).length) break;
     await split5AimShield(bot, threatPos);
     const foodBefore = bot.food ?? 0;
     const hpBefore = bot.health ?? 20;
@@ -27432,7 +27456,7 @@ async function split5CoverEat(bot, threatPos) {
     try {
       const coverBroken = () => {
         const hurt = Number(bot?.health ?? hpBefore) < hpBefore - 0.05;
-        return hurt || split5FeetFire(bot) || !!split5DirectBlazeLos(bot);
+        return hurt || split5FeetFire(bot) || !!split5DirectBlazeLos(bot) || !!split5MeleeThreats(bot, 8).length;
       };
       guard = setInterval(() => {
         try {
@@ -27742,7 +27766,9 @@ function split5SpawnerStand(bot, spawnerPos) {
   const cx = Math.floor(spawnerPos.x) + 0.5;
   const cz = Math.floor(spawnerPos.z) + 0.5;
   const base = Math.atan2(me.z - cz, me.x - cx);
-  const ys = [...new Set([Math.floor(spawnerPos.y), Math.floor(spawnerPos.y) + 1, Math.floor(me.y), Math.floor(spawnerPos.y) - 1])];
+  const spawnerY = Math.floor(spawnerPos.y);
+  const meY = Math.floor(me.y);
+  const ys = [...new Set([spawnerY, spawnerY + 1, ...(Math.abs(meY - spawnerY) <= 1 ? [meY] : []), spawnerY - 1])];
   for (const radius of [3.2, 3.6, 2.8]) {
     for (const turn of [0, 0.5, -0.5, 1, -1, 1.65, -1.65, Math.PI]) {
       for (const y of ys) {
@@ -28015,6 +28041,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     return null;
   };
   const contactAfterApproach = async (rodsNow) => {
+    const meleeNow = split5MeleeThreats(bot, 8)[0] || null;
+    if (meleeNow) return split5YieldMeleeThreat(bot, meleeNow, rodsNow);
     const scanNow = scanBlazeDanger();
     if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rodsNow);
     return await runCloseContact(split5CloseContactBlaze(bot, state, 6), rodsNow);
@@ -28107,7 +28135,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       }
       const standContact = await contactAfterApproach(rods);
       if (standContact) return standContact;
-      if (!moved) {
+      const microHorizontal = Math.hypot(spawner.position.x - bot.entity.position.x, spawner.position.z - bot.entity.position.z);
+      const microVertical = Math.abs(spawner.position.y - bot.entity.position.y);
+      if (!moved && microHorizontal <= 12 && microVertical <= 4) {
         const micro = await split5BlazeFarmMicroStep(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 5000)).catch(() => null);
         if (micro?.moved) {
           const microContact = await contactAfterApproach(rods);
