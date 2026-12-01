@@ -5,6 +5,7 @@
 import { executeAction, findBlockingEntity, sneakStepTo } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
+import { controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
 import { Vec3 } from "vec3";
 
 const AIR = /^(air|cave_air|void_air)$/;
@@ -11100,6 +11101,87 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
   return standableFloor(blockAt(bot, x, y - 1, z));
 }
 
+// A one-block rise inside a 1-wide rock/brick bore needs clearance for the
+// jump arc, not merely the final 1x2 body cells. Open the strict-material
+// cap only when every hot-neighbor check passes; a non-diggable/hot cap
+// simply leaves the ordinary pathfinder result in force.
+async function approachOpenJumpCap(bot, mcData, x, y, z, deadline) {
+  const cap = blockAt(bot, x, y + 2, z);
+  if (isAir(cap)) return true;
+  if (!approachDiggable(cap) || approachHotNeighbor(bot, x, y + 2, z)) return false;
+  if (Date.now() > deadline - 700) return false;
+  const ok = await digSolid(bot, mcData, x, y + 2, z, deadline, true);
+  return ok === true && isAir(blockAt(bot, x, y + 2, z));
+}
+
+// The cell has already passed the full floor/lava/void/body re-check. A
+// direct centered control step is the last resort for a one-block rise the
+// generic pathfinder refuses inside a tight bore; never use it through a
+// solid jump cap.
+async function approachDirectStepUp(bot, x, y, z, deadline) {
+  if (!isAir(blockAt(bot, x, y + 2, z))) return false;
+  const left = deadline - Date.now();
+  if (left < 500) return false;
+  const hp0 = Number(bot?.health);
+  const shouldAbort = () =>
+    (bot?._combatInterruptUntil || 0) > Date.now() ||
+    isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava ||
+    (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0);
+  return await controlStepToCell(bot, { x, y, z }, { timeoutMs: Math.min(1600, left), shouldAbort }).catch(() => false);
+}
+
+function microStepErrorReason(err) {
+  const msg = String(err?.message || err || "unknown");
+  if (/step cancelled/i.test(msg)) return "step-cancelled";
+  const name = String(err?.name || "error").replace(/[^a-z0-9_-]/gi, "").slice(0, 18) || "error";
+  const gist = msg.replace(/\s+/g, "-").replace(/[^a-z0-9_.:-]/gi, "").slice(0, 42) || "unknown";
+  return `microstep-error:${name}:${gist}`;
+}
+
+function approachSeriesInterrupt(bot, hp0) {
+  if ((bot?._combatInterruptUntil || 0) > Date.now()) return "combat-interrupt";
+  if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return "fire-interrupt";
+  if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
+  return null;
+}
+
+// Up to three independently re-vetted one-cell microsteps inside the same
+// 9s fallback budget. Every cell re-runs the full lava/void/threat scan;
+// hp loss, burning/hot contact, or a CombatReflex interrupt ends the series
+// immediately instead of letting speed beat safety.
+async function fortressMicroSeries(bot, mcData, target, deadline) {
+  const hp0 = Number(bot?.health);
+  const seriesEnd = Math.min(deadline, Date.now() + 9000);
+  const moves = [];
+  let firstFail = null;
+  for (let n = 0; n < 3; n++) {
+    const pre = approachSeriesInterrupt(bot, hp0);
+    if (pre) {
+      firstFail = firstFail || { moved: false, reason: pre };
+      break;
+    }
+    if (Date.now() > seriesEnd - 650) break;
+    const beforePos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+    const beforeD = beforePos ? dist3(beforePos, target) : Infinity;
+    const micro = await fortressMicroStep(bot, mcData, target, seriesEnd).catch((err) => ({ moved: false, reason: microStepErrorReason(err) }));
+    if (!micro?.moved) {
+      firstFail = firstFail || micro || { moved: false, reason: "no-step" };
+      break;
+    }
+    moves.push(micro.reason || "step");
+    const post = approachSeriesInterrupt(bot, hp0);
+    if (post) break;
+    // A lateral bypass is a valid single cell, but it is not a series: only
+    // confirmed target-closing cells chain. This keeps bypass/anti-ping-pong
+    // memory in charge of sideways or backward detours.
+    const afterPos = bot.entity?.position;
+    const afterD = afterPos ? dist3(afterPos, target) : Infinity;
+    if (!(afterD < beforeD - 0.15)) break;
+  }
+  if (moves.length) return { moved: true, reason: moves.join("+").slice(0, 90), count: moves.length };
+  return firstFail || { moved: false, reason: "no-step" };
+}
+
 async function fortressMicroStep(bot, mcData, target, deadline) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
@@ -11109,6 +11191,16 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
   const bz = Math.floor(me.z);
   const ty = Number.isFinite(target.y) ? Math.floor(target.y) : by;
   let dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
+  // Close to a cage/target above the bore, vertical closure is no longer a
+  // last resort. Twelve horizontal meters keeps long approaches moving
+  // through the tunnel first, but inside the final shell the first safe
+  // candidate is the +1 stair/carve instead of another low-level drift.
+  try {
+    const dh = Number.isFinite(target.x) && Number.isFinite(target.z) ? Math.hypot(target.x - me.x, target.z - me.z) : Infinity;
+    if (ty > by + 1 && dh <= 12) dyPref = [1, 0, -1];
+  } catch {
+    /* distance memory is best-effort */
+  }
   // Once the anti-oscillation tracker has seen repeated horizontal work
   // without 3D closure, give the vertical candidate precedence. Side exits
   // remain available immediately below it; this is an escalation, not a ban.
@@ -11198,13 +11290,33 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
         const feetNow = blockAt(bot, x, y, z);
         const headNow = blockAt(bot, x, y + 1, z);
         if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
-          const stepEnd = Math.min(deadline, Date.now() + 2800);
+          const stepEnd = Math.min(deadline, Date.now() + (dy > 0 ? 4200 : 2800));
+          const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
           let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
           // A cardinal one-cell tunnel step does not need a fresh pathfinder
           // search; if the goal checkout refuses the just-opened cell, walk it
           // under sneak with the same hot-corridor prescan used by ledge legs.
-          if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
+          if (!went && dy <= 0 && cardinal) {
             went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+          }
+          // A one-block rise inside solid fortress/rock is the final cage
+          // stair, not a flat carve. If the generic goal cannot jump the
+          // tight bore, open the strict-material jump cap and use the same
+          // centered control step as the fire escape — only after every
+          // floor/body/lava/drop check above has passed again.
+          if (!went && dy > 0 && cardinal) {
+            try {
+              if (!isAir(blockAt(bot, x, y + 2, z))) await approachOpenJumpCap(bot, mcData, x, y, z, stepEnd);
+            } catch {
+              /* a refused cap leaves the safeGoto verdict in force */
+            }
+            const capNow = blockAt(bot, x, y + 2, z);
+            const feetAgain = blockAt(bot, x, y, z);
+            const headAgain = blockAt(bot, x, y + 1, z);
+            const treadAgain = blockAt(bot, x, y - 1, z);
+            if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+              went = await approachDirectStepUp(bot, x, y, z, stepEnd);
+            }
           }
           if (went) return approachNoteMove(bot, target, dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2");
         }
@@ -11242,8 +11354,22 @@ async function fortressMicroStep(bot, mcData, target, deadline) {
             const headNow = blockAt(bot, x, y + 1, z);
             const tread = blockAt(bot, x, y - 1, z);
             if (placed && standableFloor(tread) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
-              const stepEnd = Math.min(deadline, Date.now() + 2600);
-              const went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+              const stepEnd = Math.min(deadline, Date.now() + 3600);
+              let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+              if (!went) {
+                try {
+                  if (!isAir(blockAt(bot, x, y + 2, z))) await approachOpenJumpCap(bot, mcData, x, y, z, stepEnd);
+                } catch {
+                  /* cap refusal leaves the placed tread unused */
+                }
+                const capNow = blockAt(bot, x, y + 2, z);
+                const feetAgain = blockAt(bot, x, y, z);
+                const headAgain = blockAt(bot, x, y + 1, z);
+                const treadAgain = blockAt(bot, x, y - 1, z);
+                if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+                  went = await approachDirectStepUp(bot, x, y, z, stepEnd);
+                }
+              }
               if (went) return approachNoteMove(bot, target, "stair-step-up");
             }
             if (!placed) sawPlaceFail = true;
@@ -11386,7 +11512,7 @@ export async function fortressApproach(bot, mcData, target, deadline) {
   const mz = Math.floor(me.z);
   const microFallback = async (reason) => {
     if (Date.now() > end - 2500) return finish("refused", reason);
-    const micro = await fortressMicroStep(bot, mcData, target, Math.min(end, Date.now() + 9000)).catch(() => ({ moved: false, reason: "microstep-error" }));
+    const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000));
     if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
     return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
   };
@@ -11667,14 +11793,21 @@ async function digHoldCell(bot, x, y, z, deadline) {
 // After four holds on one cell, plug a single lava block or take one
 // sneak step onto a dry brick/rock cell toward a blaze that is not
 // itself standing in lava. A step whose feet or floor is lava is refused.
-async function unblockBlazeLava(bot, blazes, deadline) {
+async function unblockBlazeLava(bot, blazes, deadline, mem = null) {
   const me = bot.entity?.position;
   if (!me) return false;
   const x = Math.floor(me.x);
   const y = Math.floor(me.y);
   const z = Math.floor(me.z);
+  let descentCapped = false;
   const dry = blazes.filter((b) => !blazeOnLava(bot, b));
   const aim = (dry[0] || blazes[0])?.position || null;
+  const aimKey = aim ? `${Math.floor(aim.x)},${Math.floor(aim.y)},${Math.floor(aim.z)}` : "none";
+  if (mem && mem._blazeLavaAnchorKey !== aimKey) {
+    mem._blazeLavaAnchorKey = aimKey;
+    mem._blazeLavaAnchorY = y;
+  }
+  const anchorY = mem?._blazeLavaAnchorY;
   const ranked = [];
   for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
     const nx = x + dx;
@@ -11704,8 +11837,17 @@ async function unblockBlazeLava(bot, blazes, deadline) {
       score += d0 - d1;
     }
     if (dy < 0 && aim && aim.y < me.y - 4) score += 4;
+    // The lava-hold resolver may take a short recovery step down, but it is
+    // not a vertical blaze-chase: after three net descent blocks the safe
+    // horizontal/up tunnel/exploration owns the route instead of drilling
+    // ten-plus levels after an unreachable well blaze.
+    if (dy < 0 && Number.isFinite(anchorY) && y <= anchorY - 3) {
+      descentCapped = true;
+      continue;
+    }
     ranked.push({ nx, ny, nz, dy, score });
   }
+  if (mem) mem._blazeLavaDescentCapped = descentCapped;
   ranked.sort((a, b) => b.score - a.score);
   for (const c of ranked) {
     if (Date.now() > deadline - 700) break;
@@ -11837,6 +11979,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     if (safe.length) {
       fmem._blazeLavaEscape = false;
       fmem._blazeLavaN = 0;
+      fmem._blazeLavaAnchorY = null;
+      fmem._blazeLavaAnchorKey = null;
+      fmem._blazeLavaDescentCapped = false;
     }
     // Lava / void blaze: never close the gap. A spawner camp already in
     // range can still stand; otherwise the step is the hold — shield up,
@@ -11855,12 +12000,17 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       if ((fmem._blazeLavaN || 0) >= 4 || fmem._blazeLavaEscape) {
         fmem._blazeLavaEscape = true;
-        const moved = await unblockBlazeLava(bot, unsafe, deadline).catch(() => false);
+        const moved = await unblockBlazeLava(bot, unsafe, deadline, fmem).catch(() => false);
         if (moved) {
           fmem._blazeLavaCell = null;
           fmem._blazeLavaN = 0;
           halt(bot);
           return farmDone(log, "blaze lava-unblock", rods());
+        }
+        if (fmem._blazeLavaDescentCapped) {
+          await holdShield(bot, unsafe[0]);
+          halt(bot);
+          return null; // horizontal exploration owns the route after the descent cap
         }
       }
       await holdShield(bot, unsafe[0]);

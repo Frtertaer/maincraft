@@ -26572,6 +26572,24 @@ function split5KillableBlaze(bot, blaze) {
   return split5DropScan(bot, blaze.position).ok;
 }
 
+// While a validated cage still has to be reached, a blaze on another level
+// is a lure, not work: chasing it pulls the climb back down (or into a
+// hovering no-floor target) before the camp is ever reached. Close melee/LoS
+// remains legal instantly; once the bot is inside the camp ring this filter
+// is off, and four verified cage failures re-enable opportunistic targets.
+function split5BlazeDistractsClimb(bot, state, blaze, spawner) {
+  const me = bot?.entity?.position;
+  if (!me || !blaze?.position || !spawner?.position) return false;
+  const cageD = dist3(me, spawner.position);
+  if (!(cageD > 4.2)) return false;
+  if ((state?._split5SpawnerFail?.n || 0) >= SPLIT5_UNREACHABLE_LIMIT) return false;
+  const dy = Math.abs(blaze.position.y - me.y);
+  if (dy <= 3) return false;
+  const d = dist3(me, blaze.position);
+  if (d <= 6 && split5LineOfSight(bot, me, blaze.position)) return false;
+  return true;
+}
+
 function split5GroundGoal(bot, pos) {
   const scan = split5DropScan(bot, pos);
   if (!scan.ok) return null;
@@ -27386,7 +27404,7 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
 
   // (b/e) The first non-blacklisted blaze whose drop column is recoverable
   // is melee work. Registry consultation happens before target selection.
-  const target = blazes.find((b) => !split5BlazeCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && split5KillableBlaze(bot, b)) || null;
+  const target = blazes.find((b) => !split5BlazeCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && !split5BlazeDistractsClimb(bot, state, b, spawner) && split5KillableBlaze(bot, b)) || null;
   if (target) {
     const fight = await split5AttackBlaze(bot, mcData, state, target, deadline);
     if (fight.aborted) {

@@ -8802,6 +8802,117 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter114 run-134: SPLIT_5_TIMEOUT cancels the in-flight step through
+    // stepctl. That cooperative cancellation must be diagnosed as such, not
+    // swallowed into a geometry-looking blind microstep-error.
+    {
+      const wC = { [NKey(0, 47, 0)]: "netherrack" };
+      const bC = mkRoof(wC, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [{ name: "netherrack", count: 4 }],
+        fallback: () => "air",
+      });
+      const setC = bC.setControlState.bind(bC);
+      bC.setControlState = (k, v) => {
+        if (k === "sneak" && v === true) throw new Error("step cancelled (watchdog)");
+        setC(k, v);
+      };
+      const rC = await fortMod.fortressApproach(bC, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 4, y: 48, z: 0 }, Date.now() + 6000);
+      const whyC = bC._lastFortressApproach?.reason || "";
+      check(
+        "iter114: watchdog cancellation surfaces as step-cancelled diagnostics",
+        rC === "refused" && /micro=step-cancelled/.test(whyC) && !/microstep-error/.test(whyC),
+        `r=${rC} why=${whyC}`
+      );
+    }
+
+    // iter114 run-134 final-shell regression: below a cage-level target the
+    // first close candidate is a +1 carve/stair, with the jump cap opened in
+    // strict material after the generic goal refuses. The same cell stays
+    // absolutely closed when lava touches it.
+    {
+      const mkRise = (hot = false) => {
+        const w = {};
+        for (let sx = -1; sx <= 1; sx++) for (let sz = 0; sz <= 2; sz++) w[NKey(sx, 47, sz)] = "netherrack";
+        w[NKey(0, 48, 1)] = "netherrack"; // tread under the +1 cell
+        w[NKey(0, 49, 1)] = "netherrack"; // feet wall
+        w[NKey(0, 50, 1)] = "netherrack"; // head wall
+        w[NKey(0, 51, 1)] = "netherrack"; // jump cap
+        if (hot) w[NKey(1, 49, 1)] = "lava";
+        const b = mkRoof(w, {
+          pos: new Vec3(0.5, 48, 0.5),
+          items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 8 }],
+          fallback: () => "air",
+        });
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        const setRise = b.setControlState.bind(b);
+        b.setControlState = (k, v) => {
+          setRise(k, v);
+          if (k === "forward" && v === true && b._look) b.entity.position = new Vec3(b._look.x, Math.floor(b._look.y), b._look.z);
+        };
+        b.pathfinder.setGoal = (g) => {
+          b.pathfinder.goal = g;
+          if (g) setImmediate(() => b.emit("path_update", { status: "noPath" }));
+        };
+        if (hot) {
+          b._approachVetoes = Object.create(null);
+          for (let vx = -1; vx <= 1; vx++) for (let vz = -1; vz <= 1; vz++) for (let vy = 47; vy <= 49; vy++) {
+            if (vx === 0 && vz === 1) continue;
+            if (vx === 0 && vz === 0) continue;
+            b._approachVetoes[`${vx},${vy},${vz}`] = Date.now() + 8000;
+          }
+        }
+        return b;
+      };
+      const md114 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const bRise = mkRise(false);
+      const rRise = await fortMod.fortressMicroStep(bRise, md114, { x: 0, y: 52, z: 2 }, Date.now() + 9000);
+      const bRiseHot = mkRise(true);
+      const rRiseHot = await fortMod.fortressMicroStep(bRiseHot, md114, { x: 0, y: 52, z: 2 }, Date.now() + 9000);
+      check(
+        "iter114: close target above climbs a verified 1x3 stair-carve, lava still vetoes",
+        rRise?.moved === true && rRise?.reason === "carve-step-up" &&
+          Math.floor(bRise.entity.position.y) === 49 && Math.floor(bRise.entity.position.z) === 1 &&
+          bRise._world.get(NKey(0, 51, 1)) === "air" &&
+          rRiseHot?.moved === false && rRiseHot?.reason === "lava-veto" &&
+          Math.floor(bRiseHot.entity.position.z) === 0,
+        `rise=${JSON.stringify(rRise)} hot=${JSON.stringify(rRiseHot)} pos=${bRise.entity.position} hist=${bRise._hist.join(",")}`
+      );
+    }
+
+    // iter114: one fallback budget may spend several independently re-vetted
+    // safe cells, but a CombatReflex interrupt after the first cell ends the
+    // series immediately. This is speed from fewer loop round-trips, not a
+    // weaker interrupt/veto contract.
+    {
+      const mkLane = () => {
+        const w = {};
+        for (let x = 0; x <= 4; x++) for (let z = -1; z <= 1; z++) w[NKey(x, 46, z)] = "netherrack";
+        for (const x of [0, 1, 2, 3]) w[NKey(x, 47, 0)] = "netherrack";
+        const b = mkRoof(w, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+        b.lookAt = async (pt) => { b._look = { x: pt.x, y: pt.y, z: pt.z }; };
+        patchWalk(b);
+        return b;
+      };
+      const mdLane = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const bFast = mkLane();
+      const rFast = await fortMod.fortressApproach(bFast, mdLane, { x: 5, y: 48, z: 0 }, Date.now() + 9000);
+      const fastWhy = bFast._lastFortressApproach?.reason || "";
+      const bStop = mkLane();
+      const setGoalStop = bStop.pathfinder.setGoal.bind(bStop.pathfinder);
+      bStop.pathfinder.setGoal = (g) => {
+        setGoalStop(g);
+        if (g) bStop._combatInterruptUntil = Date.now() + 2000;
+      };
+      const rStop = await fortMod.fortressApproach(bStop, mdLane, { x: 5, y: 48, z: 0 }, Date.now() + 9000);
+      check(
+        "iter114: serial safe microsteps accelerate but combat interruption remains immediate",
+        rFast === "went" && Math.floor(bFast.entity.position.x) === 3 && /walk\+walk\+walk/.test(fastWhy) &&
+          rStop === "went" && Math.floor(bStop.entity.position.x) === 1,
+        `fast=${rFast},${Math.floor(bFast.entity.position.x)},${fastWhy} stop=${rStop},${Math.floor(bStop.entity.position.x)}`
+      );
+    }
+
     // (1) scanFortressBand: one brick on the step-3 lattice, ~85m out —
     // the async sweep must still count checks and setImmediate yields.
     {

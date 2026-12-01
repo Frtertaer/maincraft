@@ -82,7 +82,7 @@ function vec3(v) {
   return typeof v.offset === "function" ? v : new Vec3(v.x, v.y, v.z);
 }
 
-export async function controlStepToCell(bot, cell, { facePos = null, timeoutMs = 1400, centerTolerance = 0.28 } = {}) {
+export async function controlStepToCell(bot, cell, { facePos = null, timeoutMs = 1400, centerTolerance = 0.28, shouldAbort = null } = {}) {
   const me = bot?.entity?.position;
   if (!me || !cell) return false;
   const cx = cell.x + 0.5;
@@ -107,6 +107,7 @@ export async function controlStepToCell(bot, cell, { facePos = null, timeoutMs =
   try {
     bot.setControlState?.("sprint", false);
     while (Date.now() < end && !arrived()) {
+      if (typeof shouldAbort === "function" && shouldAbort()) break;
       const q = bot.entity?.position;
       if (!q) break;
       const dx = cx - q.x;
