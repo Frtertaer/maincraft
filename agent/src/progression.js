@@ -26466,35 +26466,86 @@ function split5WallBarrierColumn(bot, state, target) {
   return best;
 }
 
-function split5CalmEnoughForWallBreach(bot) {
+const SPLIT5_WALL_BREACH_COOLDOWN_MS = 10000;
+const SPLIT5_WALL_BREACH_CLOSE_BLAZE = 6;
+const SPLIT5_WALL_BREACH_WATCH_CLOSE = 5;
+
+function split5MarkBlazeBailout(state, reason) {
+  if (!state || typeof state !== "object") return;
+  state._split5BlazeBailoutAt = Date.now();
+  state._split5BlazeBailoutReason = reason || state._split5BlazeBailoutReason || "danger";
+}
+
+function split5LastBlazeBailoutAt(state) {
+  if (!state || typeof state !== "object") return 0;
+  let last = Number(state._split5BlazeBailoutAt || 0);
+  const box = split5WallBox(state, false);
+  if (box) {
+    for (const rec of Object.values(box)) last = Math.max(last, Number(rec?.at || 0));
+  }
+  return last;
+}
+
+function split5CalmEnoughForWallBreach(bot, state) {
   const hp = Number(bot?.health ?? 20);
-  if (hp < 15 || split5BotBurning(bot) || split5FeetFire(bot)) return false;
+  if (hp < 17 || split5BotBurning(bot) || split5FeetFire(bot)) return false;
+  if (Date.now() - split5LastBlazeBailoutAt(state) < SPLIT5_WALL_BREACH_COOLDOWN_MS) return false;
+  if (split5BlazeEntities(bot, SPLIT5_WALL_BREACH_CLOSE_BLAZE).length) return false;
   if (split5MeleeThreats(bot, 8).length) return false;
   return !split5DirectBlazeLos(bot);
 }
 
 async function split5OpenWallBarrier(bot, mcData, state, target, deadline) {
-  if (!split5CalmEnoughForWallBreach(bot)) return 0;
+  const none = { opened: 0, interrupted: false, threat: null, hurt: false };
+  if (!split5CalmEnoughForWallBreach(bot, state)) return none;
   const col = split5WallBarrierColumn(bot, state, target);
-  if (!col) return 0;
+  if (!col) return none;
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let interrupt = null;
+  const watcher = setInterval(() => {
+    if (interrupt) return;
+    const threat = split5BlazeEntities(bot, SPLIT5_WALL_BREACH_WATCH_CLOSE)[0] || null;
+    const hurt = Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
+    if (!threat && !hurt) return;
+    interrupt = { threat, hurt };
+    try {
+      bot.stopDigging?.();
+    } catch {}
+    try {
+      bot.pathfinder?.setGoal?.(null);
+      bot.clearControlStates?.();
+    } catch {}
+    void split5AimShield(bot, threat?.position || target, { force: true });
+  }, 60);
+  if (watcher.unref) watcher.unref();
+  const hadToolLock = !!(bot && typeof bot === "object" && bot._toolLock);
+  if (bot && typeof bot === "object") bot._toolLock = true;
   let opened = 0;
-  for (const dy of [0, 1]) {
-    const x = col.x;
-    const y = col.y + dy;
-    const z = col.z;
-    const key = `${x},${y},${z}`;
-    const cur = nfBlockAt(bot, x, y, z);
-    if (!cur || nfIsAir(cur)) continue;
-    const allowFortress = /nether_brick/.test(cur.name || "");
-    const ok = await nfDigSolid(bot, mcData, x, y, z, Math.min(deadline, Date.now() + 5000), allowFortress).catch(() => false);
-    if (ok === true) {
-      const box = split5WallBox(state, false);
-      if (box) delete box[key];
-      opened += 1;
+  try {
+    for (const dy of [0, 1]) {
+      if (interrupt) break;
+      const x = col.x;
+      const y = col.y + dy;
+      const z = col.z;
+      const key = `${x},${y},${z}`;
+      const cur = nfBlockAt(bot, x, y, z);
+      if (!cur || nfIsAir(cur)) continue;
+      const allowFortress = /nether_brick/.test(cur.name || "");
+      const ok = await nfDigSolid(bot, mcData, x, y, z, Math.min(deadline, Date.now() + 5000), allowFortress, { noVacuum: true }).catch(() => false);
+      if (interrupt) break;
+      if (ok === true) {
+        const box = split5WallBox(state, false);
+        if (box) delete box[key];
+        opened += 1;
+      }
     }
+  } finally {
+    clearInterval(watcher);
+    if (bot && typeof bot === "object") bot._toolLock = hadToolLock;
   }
-  if (opened > 0) await split5ShieldToward(bot, target);
-  return opened;
+  if (opened > 0 && !interrupt) await split5ShieldToward(bot, target);
+  return { opened, interrupted: !!interrupt, threat: interrupt?.threat || null, hurt: !!interrupt?.hurt };
 }
 
 function split5DropPickupGoal(bot, pos) {
@@ -27502,7 +27553,10 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   let coverWanted = !!danger?.cover || danger?.reason === "recovery";
   const highHpCrossfire =
     danger?.reason === "crossfire" && Number(bot?.health ?? 20) >= 16 && !danger?.burning && !danger?.feetFire;
-  if (coverWanted) split5MarkBlazeRecovery(state, danger?.reason || "danger");
+  if (coverWanted) {
+    split5MarkBlazeRecovery(state, danger?.reason || "danger");
+    split5MarkBlazeBailout(state, danger?.reason || "danger");
+  }
   try {
     bot.clearControlStates?.();
   } catch {}
@@ -28078,8 +28132,20 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   if (pickWork) return split5FarmResult(`nether pick — ${pickWork.message || "recraft"}`, rods);
 
   const wallTarget = drops[0]?.e?.position || spawner?.position || null;
-  const openedWall = wallTarget ? await split5OpenWallBarrier(bot, mcData, state, wallTarget, Math.min(deadline, Date.now() + 6500)) : 0;
-  if (openedWall > 0) return split5FarmResult(`blaze open walloff x${openedWall}`, rods);
+  const openedWall = wallTarget
+    ? await split5OpenWallBarrier(bot, mcData, state, wallTarget, Math.min(deadline, Date.now() + 6500))
+    : { opened: 0, interrupted: false, threat: null, hurt: false };
+  if (openedWall.interrupted) {
+    const scanNow = scanBlazeDanger();
+    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rods);
+    const close = split5CloseContactBlaze(bot, state, 6) || openedWall.threat;
+    if (close) {
+      const closeResult = await runCloseContact(close, rods);
+      if (closeResult) return closeResult;
+    }
+    return split5FarmResult("blaze wall breach guard", rods);
+  }
+  if (openedWall.opened > 0) return split5FarmResult(`blaze open walloff x${openedWall.opened}`, rods);
 
   // (a) Dropped rods are intercepted before every other farm decision.
   const pickup = await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 9000));

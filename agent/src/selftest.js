@@ -7327,6 +7327,134 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const prog123 = await import("./progression.js");
+      const mc123 = { itemsByName: {}, blocksByName: {} };
+      const breachBlocks = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(0, 47, 2)]: "nether_bricks",
+        [NKey(1, 48, 0)]: "netherrack",
+        [NKey(1, 49, 0)]: "netherrack",
+      };
+      const mkBreach = (wallAt) => {
+        const bot = mkNetherBot(breachBlocks, {
+          shield45: true,
+          items: [
+            { name: "stone_pickaxe", count: 1 },
+            { name: "stone_sword", count: 1 },
+            { name: "netherrack", count: 4 },
+          ],
+          fallback: () => "air",
+        });
+        bot.attack = (e) => { bot._hist.push(`attack:${e?.name || "?"}`); };
+        const rawBlockAt = bot.blockAt.bind(bot);
+        bot.blockAt = (p) => {
+          const block = rawBlockAt(p);
+          if (block && block.name === "air") block.type = 0;
+          return block;
+        };
+        const state = {
+          fortressContact: true,
+          _split5WallCells: {
+            "1,48,0": { x: 1, y: 48, z: 0, at: wallAt },
+            "1,49,0": { x: 1, y: 49, z: 0, at: wallAt },
+          },
+        };
+        bot.entities[210] = {
+          id: 210,
+          name: "item",
+          isValid: true,
+          position: new Vec3(4.5, 48, 0.5),
+          getDroppedItem: () => ({ name: "blaze_rod" }),
+        };
+        return { bot, state };
+      };
+
+      const recent = mkBreach(Date.now() - 20000);
+      recent.state._split5BlazeBailoutAt = Date.now();
+      await prog123.split5BlazeFarmStep(recent.bot, mc123, recent.state, () => {});
+      const hidden = mkBreach(Date.now() - 20000);
+      hidden.bot.entities[211] = { id: 211, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+      await prog123.split5BlazeFarmStep(hidden.bot, mc123, hidden.state, () => {});
+      check(
+        "iter123: blaze wall breach stays closed during bailout cooldown or with a close blaze behind it",
+        !recent.bot._hist.some((h) => h.startsWith("dig:")) && !hidden.bot._hist.some((h) => h.startsWith("dig:")),
+        `recent=${recent.bot._hist.join(",")} hidden=${hidden.bot._hist.join(",")}`
+      );
+
+      const open = mkBreach(Date.now() - 20000);
+      const { EventEmitter } = await import("events");
+      const emitter = new EventEmitter();
+      open.bot.on = emitter.on.bind(emitter);
+      open.bot.removeListener = emitter.removeListener.bind(emitter);
+      open.bot.emit = emitter.emit.bind(emitter);
+      open.bot.pathfinder.setGoal = (g) => {
+        if (g) open.bot._hist.push(`goal:${Math.round(g.x)},${Math.round(g.y)},${Math.round(g.z)}`);
+        if (g) wallTimeout(() => open.bot.emit("goal_reached", g), 5);
+      };
+      const outOpen = await prog123.split5BlazeFarmStep(open.bot, mc123, open.state, () => {});
+      const openDigs = open.bot._hist.filter((h) => h === "dig:netherrack").length;
+
+      const contact = mkBreach(Date.now() - 20000);
+      contact.bot.stopDigging = () => {
+        contact.bot._digStopped = true;
+        contact.bot._hist.push("stopDigging");
+      };
+      contact.bot.dig = async (block) => {
+        contact.bot._hist.push(`dig:${block?.name}`);
+        contact.bot.entities[212] = { id: 212, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5, 48, 2.2) };
+        for (let i = 0; i < 80 && !contact.bot._digStopped; i++) await new Promise((resolve) => wallTimeout(resolve, 5));
+        if (contact.bot._digStopped) throw new Error("dig aborted");
+        contact.bot._world.set(NKey(block.position.x, block.position.y, block.position.z), "air");
+      };
+      const outContact = await prog123.split5BlazeFarmStep(contact.bot, mc123, contact.state, () => {});
+      const contactAttacks = contact.bot._hist.filter((h) => h === "attack:blaze").length;
+      check(
+        "iter123: legal breach uses noVacuum, while close contact stops digging into shielded counterattack",
+        outOpen?.message === "blaze open walloff x2" &&
+          openDigs === 2 &&
+          !open.bot._hist.some((h) => h.startsWith("goal:")) &&
+          contact.bot._hist.includes("stopDigging") &&
+          contact.bot._hist.includes("activate:true") &&
+          contactAttacks >= 1 &&
+          /^blaze melee rods=/.test(outContact?.message || ""),
+        `open=${outOpen?.message}/${open.bot._hist.join(",")} contact=${outContact?.message} attacks=${contactAttacks} hist=${contact.bot._hist.join(",").slice(0, 220)}`
+      );
+    }
+
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const occluded = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks", [NKey(1, 48, 0)]: "netherrack", [NKey(1, 49, 0)]: "netherrack" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      occluded.deactivateItem = () => { occluded._hist.push("deactivate"); };
+      occluded.entities[221] = { id: 221, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+      const rOccluded = new CombatReflex({ bot: occluded, cfg: {}, log: () => {} });
+      for (let i = 0; i < 5; i++) await rOccluded._tick();
+      const raiseCount = occluded._hist.filter((h) => h === "activate:true").length;
+      const dropCount = occluded._hist.filter((h) => h === "deactivate").length;
+      const visible = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks", [NKey(2, 47, 0)]: "nether_bricks" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      visible.attack = (e) => { visible._hist.push(`attack:${e?.name || "?"}`); };
+      visible.entities[222] = { id: 222, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
+      visible._split5BlazeFarmUntil = Date.now() + 1200;
+      const rVisible = new CombatReflex({ bot: visible, cfg: {}, log: () => {} });
+      await rVisible._tick();
+      check(
+        "iter123: close blaze gets a continuous shield and passive farm ownership no longer means zero-hit contact",
+        raiseCount === 1 &&
+          dropCount === 0 &&
+          rOccluded._stats.blocks === 1 &&
+          rOccluded._blocking === true &&
+          visible._hist.includes("attack:blaze") &&
+          rVisible._stats.hits === 1,
+        `raises=${raiseCount} drops=${dropCount} blocks=${rOccluded._stats.blocks} occluded=${occluded._hist.join(",")} hits=${rVisible._stats.hits} visible=${visible._hist.join(",")}`
+      );
+    }
+
     // iter112 run-132: two spawner blazes in LoS are normal work at high hp,
     // not a passive freeze; close contact or low hp still bails out.
     {
@@ -8078,7 +8206,7 @@ const mkCtx = (world, over = {}) => ({
           return { ...block119, type: block119.name === "air" ? 0 : 1 };
         };
         const st119 = { fortressContact: true, _split5WallCells: Object.create(null) };
-        for (const y of [48, 49]) st119._split5WallCells[NKey(2, y, 0)] = { x: 2, y, z: 0, at: Date.now() };
+        for (const y of [48, 49]) st119._split5WallCells[NKey(2, y, 0)] = { x: 2, y, z: 0, at: Date.now() - 20000 };
         return { bot119, st119 };
       };
       const highWall119 = mkWall119(20);

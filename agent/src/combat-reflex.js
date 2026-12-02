@@ -288,7 +288,7 @@ export class CombatReflex {
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
-        if (!this._closeMeleeThreats(8).length) void this._tryEat(true);
+        if (!this._closeMeleeThreats(8).length && !this._closeVisibleBlaze(3.4)) void this._tryEat(true);
       }
     };
     this.bot.on("entityHurt", this._onHurt);
@@ -464,8 +464,10 @@ export class CombatReflex {
           /* if LOS check unsupported, keep the target */
         }
         if (!los || Math.abs(e.position.y - bot.entity.position.y) > 3.5) {
-          bot._attackBan = bot._attackBan || new Map();
-          bot._attackBan.set(e.id, Date.now() + 30000);
+          if (d > 8) {
+            bot._attackBan = bot._attackBan || new Map();
+            bot._attackBan.set(e.id, Date.now() + 30000);
+          }
           continue;
         }
       }
@@ -594,7 +596,7 @@ export class CombatReflex {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
-    if (this._inNether() && this._closeMeleeThreats(8).length) return false;
+    if (this._inNether() && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (bot._eating) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
@@ -645,8 +647,10 @@ export class CombatReflex {
   }
 
   async _startBlock() {
-    if (this._blocking) return;
     const bot = this.bot;
+    const shieldActive = bot?._shieldUseActive === true && bot.usingHeldItem !== false;
+    if (this._blocking && shieldActive) return;
+    if (this._blocking && !shieldActive) this._blocking = false;
     if (bot._eating) return; // off-hand shield raise cancels the eat
     const shield =
       bot.inventory.slots[45] || // offhand slot index often 45
@@ -660,15 +664,20 @@ export class CombatReflex {
       if (bot._eating) return;
       // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
-      activateShieldOnce(bot, true);
-      this._blocking = true;
-      this._stats.blocks += 1;
+      const raised = activateShieldOnce(bot, true);
+      if (raised) {
+        this._blocking = true;
+        this._stats.blocks += 1;
+      } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
+        this._blocking = true;
+      }
     } catch {
       try {
         if (bot._eating) return;
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
-        activateShieldOnce(bot, false);
-        this._blocking = true;
+        const raised = activateShieldOnce(bot, false);
+        if (raised) this._blocking = true;
+        else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) this._blocking = true;
       } catch {
         /* no shield */
       }
@@ -943,6 +952,16 @@ export class CombatReflex {
       }
     }
     return best;
+  }
+
+  _closeVisibleBlaze(maxDistance = 3.4) {
+    const blaze = this._closestBlaze(maxDistance);
+    if (!blaze?.position) return null;
+    try {
+      return hasLosTo(this.bot, blaze.position) ? blaze : null;
+    } catch {
+      return null;
+    }
   }
 
   _closeMeleeThreats(maxDistance = 8) {
@@ -1679,7 +1698,7 @@ export class CombatReflex {
         bot.setControlState("sprint", true);
       }
       // hit-and-block vs heavy melee
-      if (name === "vindicator" || name === "ravager" || NETHER_MELEE_THREATS.has(name)) {
+      if (name === "vindicator" || name === "ravager" || name === "blaze" || NETHER_MELEE_THREATS.has(name)) {
         setTimeout(() => {
           void this._startBlock();
         }, 80);
@@ -1893,7 +1912,12 @@ export class CombatReflex {
     }
 
     if (!target) {
-      this._stopBlock();
+      if (closeBlaze) {
+        this._faceThreat(closeBlaze.position);
+        await this._startBlock();
+      } else {
+        this._stopBlock();
+      }
       return;
     }
 
@@ -1936,15 +1960,25 @@ export class CombatReflex {
       return;
     }
 
-    // split5 owns the melee cooldown/positioning for a blaze once contact is
-    // made. The reflex still keeps the shield up, but must not strafe/chase or
-    // double-swing over that controller and turn the fight into approach/retreat.
+    // split5 owns the melee cooldown/positioning for a blaze once its attack
+    // loop is active. The passive farm ownership flag is weaker: while the
+    // farm is only digging/repositioning, a blaze already inside reach gets
+    // one plain defensive swing here instead of free contact hits until the
+    // next farm decision. No chase or strafe — split5 still owns movement.
     if (split5BlazeOwnUntil > now || split5PassiveFarmBlaze) {
       if (this._hitWatchId === target.id) {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       }
-      void this._startBlock();
+      await this._startBlock();
+      const passiveContactDefense =
+        split5PassiveFarmBlaze && split5BlazeOwnUntil <= now && dist <= this.cfg.meleeDistance;
+      if (passiveContactDefense) {
+        bot._combatInterruptUntil = now + 1400;
+        bot._combatInterruptTarget = tName;
+        await this._meleeHit(target, { plain: true });
+        await this._startBlock();
+      }
       return;
     }
 
@@ -2136,9 +2170,13 @@ export class CombatReflex {
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
     if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
       try {
-        activateShieldOnce(bot, true);
-        this._blocking = true;
-        this._stats.blocks += 1;
+        const raised = activateShieldOnce(bot, true);
+        if (raised) {
+          this._blocking = true;
+          this._stats.blocks += 1;
+        } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
+          this._blocking = true;
+        }
       } catch {
         /* off-hand shield */
       }
