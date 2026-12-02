@@ -19,6 +19,16 @@ export function clearAct() {
   _act = null;
 }
 
+
+export function loopPaceMs({ phase = "", message = "", moved = false, roofLeg = false } = {}) {
+  if (roofLeg && moved) return 80;
+  if (moved) return 120;
+  const msg = String(message || "");
+  if (phase === "blaze" && /^(camp blaze spawner|blaze fire danger hold|blaze fire blocks camp)$/.test(msg)) return 200;
+  if (phase === "wood" || phase === "stone") return 1200;
+  return 800;
+}
+
 // Diagnostic counters that live below the log layer — action results like
 // "wet goal rejected" return to callers that never print them, so matching
 // the string in the log would count zero forever. bump() at the source,

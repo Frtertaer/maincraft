@@ -22,7 +22,7 @@ import { LlmClient } from "./llm.js";
 import { Brain } from "./brain.js";
 import { installStepGuards, runStep, cancelSteps } from "./stepctl.js";
 import { RunHarness } from "./runharness.js";
-import { act } from "./runstate.js";
+import { act, loopPaceMs } from "./runstate.js";
 import { progressionStep, detectPhase, resetPhaseFloor, countItem, PHASES, burrowForNight, deathZonesSaveFile, equipAllArmor, rescuePocket, daySurfaceFoes, starvedDay, breakOutOfHole, portalPrepReady, spawnUnstick } from "./progression.js";
 import {
   assessRisk,
@@ -1425,7 +1425,7 @@ async function main() {
     // that moved while the flag was momentarily cleared. The bore's own
     // dig/place already yields the macrotask, so the extra 40ms was idle.
     const roofLeg = moved && (state._roofMode || /roof|tunnel|bore/.test(String(step?.message || "")));
-    const pace = roofLeg ? 80 : moved ? 120 : phaseAfter === "wood" || phaseAfter === "stone" ? 1200 : 800;
+    const pace = loopPaceMs({ phase: phaseAfter, message: step?.message, moved, roofLeg });
     await sleep(pace);
   }
   } finally {

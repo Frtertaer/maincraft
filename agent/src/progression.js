@@ -26550,6 +26550,92 @@ async function split5OpenWallBarrier(bot, mcData, state, target, deadline) {
   return { opened, interrupted: !!interrupt, threat: interrupt?.threat || null, hurt: !!interrupt?.hurt };
 }
 
+const SPLIT5_WALL_PEEPHOLE_IDLE_MS = 25000;
+const SPLIT5_WALL_PEEPHOLE_COOLDOWN_MS = 10000;
+const SPLIT5_WALL_PEEPHOLE_CLOSE_BLAZE = 6;
+const SPLIT5_WALL_PEEPHOLE_WATCH_CLOSE = 5;
+
+function split5SiegeIdleReady(state) {
+  const at = Number(state?._split5CombatProgressAt || 0);
+  return at > 0 && Date.now() - at >= SPLIT5_WALL_PEEPHOLE_IDLE_MS;
+}
+
+function split5PeepholeExposedBlaze(bot, maxDistance = SPLIT5_WALL_PEEPHOLE_WATCH_CLOSE) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  return split5BlazeEntities(bot, maxDistance).find((b) => {
+    if (!b?.position) return false;
+    const d = dist3(me, b.position);
+    return d <= 2.2 || split5LineOfSight(bot, me, b.position);
+  }) || null;
+}
+
+function split5CalmEnoughForWallPeephole(bot, state) {
+  const hp = Number(bot?.health ?? 20);
+  const food = Number(bot?.food ?? 20);
+  if (hp < 17 || food < 18 || split5BotBurning(bot) || split5FeetFire(bot)) return false;
+  if (Date.now() - split5LastBlazeBailoutAt(state) < SPLIT5_WALL_PEEPHOLE_COOLDOWN_MS) return false;
+  if (Date.now() - Number(state?._split5WallPeepholeAt || 0) < SPLIT5_WALL_PEEPHOLE_COOLDOWN_MS) return false;
+  if (split5MeleeThreats(bot, 8).length) return false;
+  if (split5DirectBlazeLos(bot)) return false;
+  if (split5BlazeEntities(bot, SPLIT5_WALL_PEEPHOLE_CLOSE_BLAZE).length > 1) return false;
+  return !split5PeepholeExposedBlaze(bot);
+}
+
+async function split5OpenWallPeephole(bot, mcData, state, target, deadline) {
+  const none = { opened: 0, interrupted: false, threat: null, hurt: false };
+  if (!split5SiegeIdleReady(state) || !split5CalmEnoughForWallPeephole(bot, state)) return none;
+  const col = split5WallBarrierColumn(bot, state, target);
+  if (!col) return none;
+  const x = col.x;
+  const y = col.y + 1;
+  const z = col.z;
+  const cur = nfBlockAt(bot, x, y, z);
+  if (!cur || nfIsAir(cur)) return none;
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let interrupt = null;
+  const watcher = setInterval(() => {
+    if (interrupt) return;
+    const threat = split5PeepholeExposedBlaze(bot);
+    const hurt = Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
+    if (!threat && !hurt) return;
+    interrupt = { threat, hurt };
+    try {
+      bot.stopDigging?.();
+    } catch {}
+    try {
+      bot.pathfinder?.setGoal?.(null);
+      bot.clearControlStates?.();
+    } catch {}
+    void split5AimShield(bot, threat?.position || target, { force: true });
+  }, 60);
+  if (watcher.unref) watcher.unref();
+  const hadToolLock = !!(bot && typeof bot === "object" && bot._toolLock);
+  if (bot && typeof bot === "object") bot._toolLock = true;
+  let opened = 0;
+  try {
+    const allowFortress = /nether_brick/.test(cur.name || "");
+    const ok = await nfDigSolid(bot, mcData, x, y, z, Math.min(deadline, Date.now() + 5000), allowFortress, { noVacuum: true }).catch(() => false);
+    if (!interrupt && ok === true) {
+      const box = split5WallBox(state, false);
+      if (box) delete box[`${x},${y},${z}`];
+      opened = 1;
+      if (state && typeof state === "object") state._split5WallPeepholeAt = Date.now();
+    }
+  } finally {
+    clearInterval(watcher);
+    if (bot && typeof bot === "object") bot._toolLock = hadToolLock;
+  }
+  if (opened > 0 && !interrupt) {
+    await split5AimShield(bot, target, { force: true });
+    const threatPos = split5BlazeEntities(bot, 10)[0]?.position || target;
+    await split5RetreatFrom(bot, mcData, threatPos, Math.min(deadline, Date.now() + 1800), [1, 2], false).catch(() => false);
+    await split5AimShield(bot, target, { force: true });
+  }
+  return { opened, interrupted: !!interrupt, threat: interrupt?.threat || null, hurt: !!interrupt?.hurt };
+}
+
 function split5DropPickupGoal(bot, pos) {
   const scan = split5DropScan(bot, pos);
   if (!scan.ok) return null;
@@ -26922,6 +27008,15 @@ async function split5EnsureWeapon(bot, mcData) {
     weapon = split5BestWeapon(bot);
   }
   return weapon;
+}
+
+export function split5WeaponChargeMs(weapon) {
+  const name = typeof weapon === "string" ? weapon : weapon?.name || "";
+  if (/_sword$/.test(name)) return 625;
+  if (/^(wooden|stone)_axe$/.test(name)) return 1250;
+  if (/^iron_axe$/.test(name)) return 1111;
+  if (/^(golden|diamond|netherite)_axe$/.test(name)) return 1000;
+  return 625;
 }
 
 function split5RetreatSpot(bot, threatPos, radii = [3, 4, 5, 2], coverOnly = false) {
@@ -28017,13 +28112,12 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
       progress = true;
       continue;
     }
-    // Sword cooldown gate: 1.6 attack speed is a ~625ms recharge. Swing only
-    // once the charge is >=99%, never on the weak partial-cooldown tick.
+    const chargeMs = split5WeaponChargeMs(weapon);
     const since = Date.now() - (state?._split5SwingAt || 0);
-    const charge = Math.min(1, since / 625);
+    const charge = Math.min(1, since / chargeMs);
     if (charge < 0.99) {
       await split5AimShield(bot, live.position);
-      await sleep(Math.ceil((0.99 - charge) * 625) + 20);
+      await sleep(Math.ceil((0.99 - charge) * chargeMs) + 20);
       if (Date.now() > end - 180) break;
     }
     const dangerNow = scanStopDanger();
@@ -28169,17 +28263,23 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const openedWall = wallTarget
     ? await split5OpenWallBarrier(bot, mcData, state, wallTarget, Math.min(deadline, Date.now() + 6500))
     : { opened: 0, interrupted: false, threat: null, hurt: false };
-  if (openedWall.interrupted) {
+  const wallBreachGuard = async (breach, rodsNow) => {
     const scanNow = scanBlazeDanger();
-    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rods);
-    const close = split5CloseContactBlaze(bot, state, 6) || openedWall.threat;
+    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rodsNow);
+    const close = split5CloseContactBlaze(bot, state, 6) || breach.threat;
     if (close) {
-      const closeResult = await runCloseContact(close, rods);
+      const closeResult = await runCloseContact(close, rodsNow);
       if (closeResult) return closeResult;
     }
-    return split5FarmResult("blaze wall breach guard", rods);
-  }
+    return split5FarmResult("blaze wall breach guard", rodsNow);
+  };
+  if (openedWall.interrupted) return await wallBreachGuard(openedWall, rods);
   if (openedWall.opened > 0) return split5FarmResult(`blaze open walloff x${openedWall.opened}`, rods);
+  const peephole = wallTarget
+    ? await split5OpenWallPeephole(bot, mcData, state, wallTarget, Math.min(deadline, Date.now() + 6500))
+    : { opened: 0, interrupted: false, threat: null, hurt: false };
+  if (peephole.interrupted) return await wallBreachGuard(peephole, rods);
+  if (peephole.opened > 0) return split5FarmResult("blaze wall peephole", rods);
 
   // (a) Dropped rods are intercepted before every other farm decision.
   const pickup = await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 9000));
@@ -28315,8 +28415,18 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
       if (ownership.unref) ownership.unref();
     } catch {}
   }
+  const rodsBefore = countItem(bot, (i) => i?.name === "blaze_rod");
+  if (owned && state && typeof state === "object" && !Number.isFinite(state._split5CombatProgressAt)) {
+    state._split5CombatProgressAt = Date.now();
+  }
   try {
-    return await split5BlazeFarmStepInner(bot, mcData, state, log, seed);
+    const out = await split5BlazeFarmStepInner(bot, mcData, state, log, seed);
+    if (owned && out && state && typeof state === "object") {
+      const rodsAfter = countItem(bot, (i) => i?.name === "blaze_rod");
+      const combatWork = /^(blaze melee|blaze fight|blaze close-quarters|blaze rod pickup|blaze rods banked)/.test(String(out.message || ""));
+      if (rodsAfter > rodsBefore || combatWork) state._split5CombatProgressAt = Date.now();
+    }
+    return out;
   } finally {
     if (ownership) clearInterval(ownership);
     if (owned) {
@@ -28471,9 +28581,11 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     const at = state._detAt;
     const p = bot.entity?.position;
     state._detTick = (state._detTick || 0) + 1;
-    if (!at || !p || Math.hypot(p.x - at.x, p.z - at.z) >= 24 || state._detTick >= 8) {
+    const timeDue = Date.now() - Number(state._detScanMs || 0) >= 6000;
+    if (!at || !p || Math.hypot(p.x - at.x, p.z - at.z) >= 24 || (state._detTick >= 8 && timeDue)) {
       state._detAt = { x: p ? p.x : 0, z: p ? p.z : 0 };
       state._detTick = 0;
+      state._detScanMs = Date.now();
       return true;
     }
     return false;

@@ -9826,6 +9826,118 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const { loopPaceMs } = await import("./runstate.js");
+      check(
+        "iter125: run-145 passive blaze camp holds no longer pay the 800ms idle loop tax",
+        loopPaceMs({ phase: "blaze", message: "camp blaze spawner" }) === 200 &&
+          loopPaceMs({ phase: "blaze", message: "blaze fire danger hold" }) === 200 &&
+          loopPaceMs({ phase: "blaze", message: "blaze fire blocks camp" }) === 200 &&
+          loopPaceMs({ phase: "blaze", message: "camp blaze spawner", moved: true }) === 120 &&
+          loopPaceMs({ phase: "blaze", message: "blaze recovery hold" }) === 800 &&
+          loopPaceMs({ phase: "stone", message: "camp blaze spawner" }) === 1200,
+        "pace policy mismatch"
+      );
+    }
+
+    {
+      const prog125 = await import("./progression.js");
+      const axeBlocks125 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 47, 0)]: "nether_bricks",
+      };
+      const bAxe125 = mkNetherBot(axeBlocks125, {
+        shield45: true,
+        items: [{ name: "stone_axe", count: 1 }, { name: "diamond_pickaxe", count: 1 }],
+        fallback: () => "air",
+      });
+      const hitTimes125 = [];
+      bAxe125.attack = async () => {
+        hitTimes125.push(Date.now());
+        bAxe125._hist.push("attack:blaze");
+      };
+      bAxe125.entities[251] = { id: 251, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.8, 48.2, 0.5) };
+      const outAxe125 = await prog125.split5BlazeFarmStep(
+        bAxe125,
+        { itemsByName: {}, blocksByName: {} },
+        { fortressContact: true },
+        () => {}
+      );
+      const gaps125 = hitTimes125.slice(1).map((t, i) => t - hitTimes125[i]);
+      check(
+        "iter125: bestSword=null stone_axe blaze melee uses the full 1250ms recharge",
+        /^blaze melee rods=/.test(outAxe125?.message || "") &&
+          bAxe125._hist.includes("equip:stone_axe") &&
+          hitTimes125.length >= 2 &&
+          Math.min(...gaps125) >= 1200 &&
+          prog125.split5WeaponChargeMs("stone_axe") === 1250 &&
+          prog125.split5WeaponChargeMs("iron_axe") === 1111 &&
+          prog125.split5WeaponChargeMs("diamond_axe") === 1000 &&
+          prog125.split5WeaponChargeMs("stone_sword") === 625,
+        `msg=${outAxe125?.message} hits=${hitTimes125.length} gaps=${gaps125.join(",")} hist=${bAxe125._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    {
+      const prog125 = await import("./progression.js");
+      const wallBlocks125 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 47, 0)]: "nether_bricks",
+        [NKey(1, 48, 0)]: "netherrack",
+        [NKey(1, 49, 0)]: "netherrack",
+        [NKey(4, 47, 0)]: "nether_bricks",
+        [NKey(4, 48, 0)]: "spawner",
+      };
+      const bWall125 = mkNetherBot(wallBlocks125, {
+        shield45: true,
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 4 }],
+        fallback: () => "air",
+      });
+      const rawBlockAt125 = bWall125.blockAt.bind(bWall125);
+      bWall125.blockAt = (p) => {
+        const block = rawBlockAt125(p);
+        if (block && block.name === "air") block.type = 0;
+        return block;
+      };
+      bWall125.pathfinder.setGoal = (g) => {
+        if (g) bWall125._hist.push("goal:vacuum-or-step-in");
+      };
+      bWall125.dig = async (block) => {
+        const key = NKey(block.position.x, block.position.y, block.position.z);
+        bWall125._hist.push(`dig:${key}:${block?.name}`);
+        bWall125._world.set(key, "air");
+      };
+      bWall125.entities[252] = { id: 252, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48.2, 0.5) };
+      const stWall125 = {
+        fortressContact: true,
+        _split5CombatProgressAt: Date.now() - 31000,
+        _split5WallCells: {
+          "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() - 20000 },
+          "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() - 20000 },
+        },
+      };
+      const outWall125 = await prog125.split5BlazeFarmStep(
+        bWall125,
+        { itemsByName: {}, blocksByName: {} },
+        stWall125,
+        () => {},
+        { spawner: { x: 4, y: 48, z: 0 } }
+      );
+      const digs125 = bWall125._hist.filter((h) => h.startsWith("dig:"));
+      check(
+        "iter125: blind siege behind walloff opens one shielded upper peephole without vacuum or full breach",
+        outWall125?.message === "blaze wall peephole" &&
+          digs125.length === 1 &&
+          digs125[0] === "dig:1,49,0:netherrack" &&
+          bWall125._world.get("1,48,0") === "netherrack" &&
+          bWall125._world.get("1,49,0") === "air" &&
+          !bWall125._hist.includes("goal:vacuum-or-step-in") &&
+          bWall125._hist.includes("activate:true") &&
+          stWall125._split5WallPeepholeAt > 0,
+        `msg=${outWall125?.message} digs=${digs125.join(",")} hist=${bWall125._hist.join(",").slice(0,220)}`
+      );
+    }
+
     // iter121 run-141: a diggable 1x2 wall standing over a floor tear is not
     // a no-safe-floor dead end — open the strict-material body, place one
     // verified cardinal bridge cube from the boots, then sneak across.
@@ -10150,9 +10262,9 @@ const mkCtx = (world, over = {}) => ({
       const flushAt = paceBody.indexOf("setImmediate");
       const actAt = paceBody.indexOf('act("loopPace")');
       check(
-        "clear-run pace: setImmediate flush precedes loopPace; moved pays 120",
-        flushAt >= 0 && actAt > flushAt && /moved\s*\?\s*120\s*:/.test(paceBody),
-        `fn=${paceFn.length} flush=${flushAt} act=${actAt} lit=${/moved\s*\?\s*120\s*:/.test(paceBody)}`
+        "clear-run pace: setImmediate flush precedes loopPace policy",
+        flushAt >= 0 && actAt > flushAt && /loopPaceMs\(\{ phase: phaseAfter, message: step\?\.message, moved, roofLeg \}\)/.test(paceBody),
+        `fn=${paceFn.length} flush=${flushAt} act=${actAt} lit=${/loopPaceMs\(\{ phase: phaseAfter/.test(paceBody)}`
       );
     }
 
