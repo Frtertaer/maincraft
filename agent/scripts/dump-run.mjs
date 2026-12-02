@@ -59,10 +59,39 @@ let anchor = maxStuck?.rawI ?? Math.max(0, clearRaw.length - 1);
 const stuckSlice = clearRaw.slice(Math.max(0, anchor - 12), Math.min(clearRaw.length, anchor + 13));
 let stopI = -1;
 for (let i = clearRaw.length - 1; i >= 0; i--) {
-  if (/CLEAR_RUN_RESULT|\[harness\] run over|SPLIT_5_TIMEOUT|DEATH_LIMIT/.test(clearRaw[i])) { stopI = i; break; }
+  if (clearRaw[i].includes("[harness] STOP")) { stopI = i; break; }
+}
+if (stopI < 0) {
+  for (let i = clearRaw.length - 1; i >= 0; i--) {
+    if (/CLEAR_RUN_RESULT|\[harness\] run over|SPLIT_5_TIMEOUT|DEATH_LIMIT/.test(clearRaw[i])) { stopI = i; break; }
+  }
 }
 if (stopI < 0) stopI = clearRaw.length - 1;
-const stopSlice = clearRaw.slice(Math.max(0, stopI - 29), stopI + 1);
+const stopSlice = clearRaw.slice(Math.max(0, stopI - 30), stopI);
+
+function finalCombatSummary(lines) {
+  const tail = lines.slice(-260);
+  let start = -1;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    if (/^\s*"combat"\s*:\s*\{/.test(tail[i])) { start = i; break; }
+  }
+  if (start < 0) return null;
+  const buf = [];
+  let depth = 0;
+  let began = false;
+  for (let i = start; i < tail.length; i++) {
+    const line = tail[i];
+    buf.push(line);
+    for (const ch of line) {
+      if (ch === "{") { depth += 1; began = true; }
+      else if (ch === "}") depth -= 1;
+    }
+    if (began && depth <= 0) break;
+  }
+  let txt = buf.join("\n").trim().replace(/^\s*"combat"\s*:\s*/, "").replace(/,\s*$/, "");
+  try { return JSON.parse(txt); } catch { return null; }
+}
+const combatSummary = finalCombatSummary(clearRaw);
 
 const milestoneRe = /MILESTONE|hurt|death|stall|rods=|pickup|kill|demote|lava-block|nether pick|tossed|walloff|deep-retreat|vantage|peephole|CombatReflex|roof|fortress-site|oscillation/i;
 let timeline = dedup.filter((l) => milestoneRe.test(l));
@@ -116,6 +145,12 @@ out.push(...(stuckSlice.length ? stuckSlice : ["no clear-run.log lines"]));
 add("");
 add("## raw slice: last 30 lines before stop");
 out.push(...(stopSlice.length ? stopSlice : ["no clear-run.log lines"]));
+add("");
+add("## CombatReflex summary");
+if (combatSummary) {
+  const keys = ["engages", "hits", "blocks", "kills", "eats", "flees", "kites", "lastTarget", "blocking", "lockedId"];
+  add(keys.map((k) => `${k}=${JSON.stringify(combatSummary[k] ?? null)}`).join(" "));
+} else add("no final combat JSON block found");
 add("");
 add("## server latest.log OpusBot lines");
 out.push(...(opusShown.length ? opusShown : ["no OpusBot lines found"]));

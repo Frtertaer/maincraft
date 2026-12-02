@@ -30,6 +30,7 @@ import {
   approachLevelStalled as nfApproachLevelStalled,
   approachTargetDemoted as nfApproachTargetDemoted,
   approachTrailbackStep as nfApproachTrailbackStep,
+  activeBlazeSpawnerGoal as nfActiveBlazeSpawnerGoal,
   digSolid as nfDigSolid,
   placeIntoCell as nfPlaceIntoCell,
   pickBridgeItem as nfPickBridgeItem,
@@ -29497,7 +29498,8 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     // ring/shield/pillar logic owns the blazes it can actually reach
     const cage = state._scSpawner;
     const meF = bot.entity.position;
-    if (cage && Math.hypot(cage.x - meF.x, cage.y - meF.y, cage.z - meF.z) <= 24) {
+    const activeCageCourse = nfActiveBlazeSpawnerGoal(bot, state);
+    if (cage && Math.hypot(cage.x - meF.x, cage.y - meF.y, cage.z - meF.z) <= 24 && (!state.fortressContact || !activeCageCourse)) {
       const camp = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
       if (camp) return camp;
     }
@@ -29737,10 +29739,16 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const pinned = state._fortressSite;
   const pinnedNear = pinned && Math.hypot(pinned.x - p.x, pinned.z - p.z) < 48;
   const known = sitesLoad(bot, "fortress").sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0];
+  // A validated cage inside fortress contact owns the course. A coarse
+  // fortress memory from another part/site may assist only when it is the
+  // same course; otherwise this branch must not drag the bot backwards or
+  // cash verified approach height into a lower corridor.
+  const spawnerCourse = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state) : null;
+  const knownOnSpawnerCourse = !spawnerCourse || !known || Math.hypot(known.x - spawnerCourse.x, known.z - spawnerCourse.z) <= 32;
   // a pinned roof site owns this radius — a remembered anchor must not
   // drag the descent across the map mid-shaft (run 24: 198,-122 pulled
   // the bot off site (178,-157) into a cavern kill).
-  if (!pinnedNear && known && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
+  if (!pinnedNear && known && knownOnSpawnerCourse && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
     const key = `${Math.round(known.x / 8)},${Math.round(known.z / 8)}`;
     state._siteFail = state._siteFail?.key === key && Math.hypot(state._siteFail.x - p.x, state._siteFail.z - p.z) < 80
       ? state._siteFail

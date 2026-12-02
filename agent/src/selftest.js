@@ -9549,7 +9549,7 @@ const mkCtx = (world, over = {}) => ({
       const bWs = mkNetherBot(
         { [NKey(0, 47, 0)]: "nether_bricks", [NKey(5, 47, 0)]: "nether_bricks", [NKey(6, 48, 0)]: "spawner" },
         {
-          health: 12,
+          health: 13,
           food: 18,
           shield45: true,
           items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 4 }],
@@ -9568,6 +9568,11 @@ const mkCtx = (world, over = {}) => ({
       bWs._eating = true;
       bWs._eatBusyUntil = Date.now() + 4000;
       const rWs = new CombatReflex({ bot: bWs, cfg: {}, log: () => {} });
+      await rWs._tick();
+      // The first activation starts the shield's raise window; the charged
+      // counterhit is legal only on the next reflex tick, then reblocks.
+      if (rWs._blocking) rWs._blockSince = Date.now() - 200;
+      rWs._lastHitAt = 0;
       await rWs._tick();
       check(
         "iter120: close wither interrupts split5 into shielded charged melee, not passive eating/fleeing",
@@ -19568,6 +19573,46 @@ const mkCtx = (world, over = {}) => ({
   const prog133 = await import("./progression.js");
   const roof133 = await import("./nether-roof.js");
   const actions133 = await import("./actions.js");
+  const key135 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock135 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|lava|fire|soul_fire)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mkNetherBot135 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = null } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      blockAt(p) {
+        const n = world.has(key135(p.x, p.y, p.z)) ? world.get(key135(p.x, p.y, p.z)) : fallback ? fallback(p) : "air";
+        return nblock135(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+      look: async () => {}, consume: async () => { bot.food = Math.min(20, bot.food + 4); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key135(b.position.x, b.position.y, b.position.z), "air"); },
+      digTime: () => 100, attack: async () => {}, chat() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _world: world, _hist: hist, _controls: controls,
+    };
+    return bot;
+  };
 
   // A: six fast no-safe-floor probes at a far same/upper shelf target are
   // iter122 work-in-progress, not a dead cage; ordinary close voids keep
@@ -19763,6 +19808,93 @@ const mkCtx = (world, over = {}) => ({
       bStone.heldItem?.name === "stone_pickaxe" && bIron.heldItem?.name === "iron_pickaxe" &&
         !bStone.pluginUsed && !bIron.pluginUsed && earlyIx >= 0 && farmIx > earlyIx && /bestRemaining < 40/.test(goldSrc133),
       `stone=${bStone.heldItem?.name},${bStone.pluginUsed} iron=${bIron.heldItem?.name},${bIron.pluginUsed} early=${earlyIx}<${farmIx} craft40=${/bestRemaining < 40/.test(goldSrc133)}`
+    );
+  }
+
+  // iter135 run-155 A: a close wither_skeleton owns a frontal shield cycle.
+  // At hp<=12/Wither there is no melee trade; at healthy hp the single
+  // counterhit is immediately sealed by the shield again.
+  {
+    const { CombatReflex } = await import("./combat-reflex.js");
+    const floorFallback = (pt) => Math.floor(pt.y) <= 54 ? "netherrack" : "air";
+    const mkWither135 = (hp) => {
+      const b = mkNetherBot135({}, {
+        pos: new Vec3(0.5, 55, 0.5),
+        items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 4 }],
+        shield45: true,
+        health: hp,
+        food: 17,
+        fallback: floorFallback,
+      });
+      b.attack = async () => { b._hist.push("attack"); };
+      b.deactivateItem = () => { b._hist.push("deactivate"); };
+      b.entities[541] = { id: 541, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", position: new Vec3(2.5, 55, 0.5), height: 2.4, isValid: true };
+      return b;
+    };
+    const bCrit135 = mkWither135(10);
+    const rCrit135 = new CombatReflex({ bot: bCrit135, cfg: {}, log: () => {} });
+    await rCrit135._witherSkeletonTactic(bCrit135.entities[541], 2.0, 10, Date.now());
+    const critRetreat135 = ["back=true", "left=true", "right=true"].some((h) => bCrit135._hist.includes(h));
+    const bTrade135 = mkWither135(20);
+    const rTrade135 = new CombatReflex({ bot: bTrade135, cfg: {}, log: () => {} });
+    rTrade135._blocking = true;
+    rTrade135._blockSince = Date.now() - 200;
+    rTrade135._lastHitAt = Date.now() - 2000;
+    bTrade135._shieldUseActive = true;
+    bTrade135.usingHeldItem = true;
+    await rTrade135._witherSkeletonTactic(bTrade135.entities[541], 2.0, 20, Date.now());
+    const atkIx135 = bTrade135._hist.indexOf("attack");
+    const reblockIx135 = bTrade135._hist.indexOf("activate:true", atkIx135 + 1);
+    check(
+      "iter135: wither_skeleton shield cycle — no hp<=12 trade, healthy counterhit reblocks immediately",
+      bCrit135._hist.includes("activate:true") && critRetreat135 && !bCrit135._hist.includes("attack") &&
+        (bCrit135._combatInterruptUntil || 0) > Date.now() &&
+        rCrit135._stats.lastTarget === "wither_skeleton" && rCrit135._stats.hits === 0 &&
+        atkIx135 >= 0 && reblockIx135 > atkIx135 && rTrade135._stats.hits === 1 && rTrade135._blocking === true,
+      `crit=${bCrit135._hist.join(",")} trade=${bTrade135._hist.join(",")} hits=${rCrit135._stats.hits}/${rTrade135._stats.hits} blocking=${rTrade135._blocking}`
+    );
+  }
+
+  // iter135 run-155 B: persistent validated cage memory, not only the
+  // 30s approach beacon, yields the legacy lava owner; horizon relocation
+  // and off-course known-fortress pulls are source-gated.
+  {
+    const srcDir135 = path.dirname(fileURLToPath(import.meta.url));
+    const fortSrc135 = fs.readFileSync(path.join(srcDir135, "nether-fortress.js"), "utf8");
+    const progSrc135 = fs.readFileSync(path.join(srcDir135, "progression.js"), "utf8");
+    const bCourse135 = mkNetherBot135({}, {
+      pos: new Vec3(184.5, 69, -147.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }],
+      fallback(pt) {
+        const x = Math.floor(pt.x), y = Math.floor(pt.y), z = Math.floor(pt.z);
+        if (x === 184 && y === 67 && z === -148) return "lava";
+        return y === 68 ? "basalt" : "air";
+      },
+    });
+    bCourse135.heldItem = { name: "diamond_pickaxe", count: 1 };
+    bCourse135.entities[135] = { id: 135, name: "blaze", type: "mob", position: new Vec3(184.5, 61, -147.5), isValid: true };
+    const stCourse135 = {
+      fortressContact: { x: 184, y: 60, z: -148 },
+      _split5Spawner: { x: 197, y: 69, z: -148 },
+      _scanAt: { spawner: { x: 184.5, z: -147.5 } },
+    };
+    const beforeCourse135 = bCourse135.entity.position.clone();
+    const goal135 = fort133.activeBlazeSpawnerGoal(bCourse135, stCourse135);
+    const rCourse135 = await fort133.farmBlazeStep(bCourse135, null, stCourse135, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const courseMove135 = Math.hypot(
+      beforeCourse135.x - bCourse135.entity.position.x,
+      beforeCourse135.y - bCourse135.entity.position.y,
+      beforeCourse135.z - bCourse135.entity.position.z
+    );
+    const horizonOwn135 = fort133.fortressCourseOwnsHorizon(bCourse135, { ...stCourse135, _fortressSite: { x: 197, y: 69, z: -148 } }, bCourse135.entity.position);
+    check(
+      "iter135: remembered spawner course bypasses legacy lava owner and gates relocation/known-fortress pulls",
+      goal135?.x === 197 && horizonOwn135 === true && rCourse135 == null && courseMove135 < 0.01 &&
+        /fortress course hold — relocation cancelled/.test(fortSrc135) &&
+        /fortressCourseOwnsHorizon\(bot, mem, op\)/.test(fortSrc135) &&
+        /knownOnSpawnerCourse/.test(progSrc135) &&
+        /nfActiveBlazeSpawnerGoal/.test(progSrc135),
+      `goal=${JSON.stringify(goal135)} r=${JSON.stringify(rCourse135)} move=${courseMove135} own=${horizonOwn135}`
     );
   }
 }

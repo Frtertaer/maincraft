@@ -162,6 +162,7 @@ const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
 const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
+const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
 const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobblestone", "netherrack", "nether_bricks", "red_nether_bricks"];
 
 export class CombatReflex {
@@ -186,6 +187,8 @@ export class CombatReflex {
     this._coverMoveUntil = 0;
     this._coverSteps = 0;
     this._meleeRecoverUntilHp = 0;
+    this._frontStepUntil = 0;
+    this._blockSince = 0;
     this._cubeBusy = false;
     this._cubeCoverUntil = 0;
     this._magmaSneakOff = null;
@@ -524,6 +527,11 @@ export class CombatReflex {
     if (!this._blocking) return;
     deactivateShieldUse(this.bot);
     this._blocking = false;
+    this._blockSince = 0;
+  }
+
+  _defenseMoveActive(now = Date.now()) {
+    return now < (this._frontStepUntil || 0) || now < (this._coverMoveUntil || 0);
   }
 
   async _ensureGear(force = false, target = null) {
@@ -591,7 +599,7 @@ export class CombatReflex {
       bot.pathfinder?.setGoal(null);
       bot.stopDigging?.();
       if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
-      bot.clearControlStates?.();
+      if (!this._defenseMoveActive(now)) bot.clearControlStates?.();
     } catch {}
     bot._combatInterruptUntil = now + 1400;
     bot._combatInterruptTarget = name;
@@ -599,11 +607,11 @@ export class CombatReflex {
     this._faceThreat(e.position);
   }
 
-  async _tryEat(force = false, want = null) {
+  async _tryEat(force = false, want = null, opts = {}) {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
-    if (this._inNether() && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
+    if (this._inNether() && !opts.covered && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (bot._eating) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
@@ -659,23 +667,25 @@ export class CombatReflex {
     if (this._blocking && shieldActive) return;
     if (this._blocking && !shieldActive) this._blocking = false;
     if (bot._eating) return; // off-hand shield raise cancels the eat
-    const shield =
-      bot.inventory.slots[45] || // offhand slot index often 45
-      bot.inventory.items().find((i) => i.name === "shield");
-    if (!shield && !bot.inventory.items().some((i) => i.name === "shield")) return;
+    const items = bot.inventory.items();
+    const shield = bot.inventory.slots[45]?.name === "shield" ? bot.inventory.slots[45] : items.find((i) => i.name === "shield");
+    if (!shield) return;
     const held = bot.heldItem?.name || "";
     try {
-      if (!bot._eating && (!bot.inventory.slots[45] || bot.inventory.slots[45].name !== "shield")) {
-        await equipBestShield(bot);
+      if (!bot._eating && bot.inventory.slots[45]?.name !== "shield") {
+        const equipped = await equipBestShield(bot);
+        if (!equipped && bot.inventory.slots[45]?.name !== "shield") return;
       }
       if (bot._eating) return;
       // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
       const raised = activateShieldOnce(bot, true);
       if (raised) {
+        if (!this._blocking) this._blockSince = Date.now();
         this._blocking = true;
         this._stats.blocks += 1;
       } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
+        if (!this._blocking) this._blockSince = Date.now();
         this._blocking = true;
       }
     } catch {
@@ -683,8 +693,13 @@ export class CombatReflex {
         if (bot._eating) return;
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
         const raised = activateShieldOnce(bot, false);
-        if (raised) this._blocking = true;
-        else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) this._blocking = true;
+        if (raised) {
+          if (!this._blocking) this._blockSince = Date.now();
+          this._blocking = true;
+        } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
+          if (!this._blocking) this._blockSince = Date.now();
+          this._blocking = true;
+        }
       } catch {
         /* no shield */
       }
@@ -733,6 +748,7 @@ export class CombatReflex {
     if (name === "blaze" && dist > 2.5 && this._blazeShieldThreat(target, dist)) return true;
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "piglin" && dist < 4.5) return true;
+    if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     if (this._incomingProjectile(24)) return true;
     // incoming arrows near bot
@@ -1083,6 +1099,7 @@ export class CombatReflex {
         bot.setControlState("right", right);
         bot.setControlState("sprint", false);
         bot.setControlState("jump", false);
+        this._frontStepUntil = Date.now() + 360;
         setTimeout(() => {
           try {
             bot.setControlState("back", false);
@@ -1185,22 +1202,12 @@ export class CombatReflex {
   async _netherHoldGround(threatPos) {
     const bot = this.bot;
     try {
-      bot.clearControlStates();
+      if (!this._defenseMoveActive()) bot.clearControlStates();
       bot.setControlState("sneak", true);
     } catch {
       /* ignore */
     }
-    try {
-      if (bot.inventory?.slots?.[45]?.name === "shield") {
-        activateShieldOnce(bot, true);
-        this._blocking = true;
-      } else if (bot.heldItem?.name === "shield") {
-        activateShieldOnce(bot, false);
-        this._blocking = true;
-      }
-    } catch {
-      /* no shield */
-    }
+    await this._startBlock();
     try {
       const items = bot.inventory?.items?.() || [];
       const blockItem = NETHER_WALL_ORDER.map((name) => items.find((i) => i.name === name)).find(Boolean);
@@ -1388,6 +1395,110 @@ export class CombatReflex {
     } catch {
       return true;
     }
+  }
+
+  _witherEffectActive() {
+    const bot = this.bot;
+    const regId = bot?.registry?.effectsByName?.Wither?.id ?? bot?.registry?.effectsByName?.wither?.id;
+    const boxes = [bot?.effects, bot?.entity?.effects];
+    for (const box of boxes) {
+      if (!box || typeof box !== "object") continue;
+      for (const [key, eff] of Object.entries(box)) {
+        const name = String(eff?.name || eff?.type || key || "").toLowerCase();
+        if (name.includes("wither")) return true;
+        if (regId != null && (eff?.id === regId || Number(key) === Number(regId))) return true;
+      }
+    }
+    return false;
+  }
+
+  // True when the direct corridor line is already reduced to a 2-high
+  // passage (a y+2 lintel) or sealed feet+head — both stop a 2.4-block
+  // wither_skeleton while still letting the bot recover behind cover.
+  _meleeScreened(threatPos) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || !threatPos) return false;
+    const p = me.floored();
+    const tx = threatPos.x - me.x;
+    const tz = threatPos.z - me.z;
+    const L = Math.hypot(tx, tz) || 1;
+    const dx = Math.abs(tx / L) > 0.35 ? Math.sign(tx / L) : 0;
+    const dz = Math.abs(tz / L) > 0.35 ? Math.sign(tz / L) : 0;
+    if (!dx && !dz) return false;
+    const solid = (b) => !!(b && b.boundingBox === "block");
+    for (const step of [1, 2]) {
+      const x = p.x + dx * step;
+      const z = p.z + dz * step;
+      if (solid(bot.blockAt(new Vec3(x, p.y + 2, z)))) return true;
+      if (solid(bot.blockAt(new Vec3(x, p.y, z))) && solid(bot.blockAt(new Vec3(x, p.y + 1, z)))) return true;
+    }
+    return false;
+  }
+
+  // Hardcore wither-skeleton cycle: face it, keep the shield up, retreat
+  // shield-first instead of strafing, and spend at most one charged swing
+  // from an already-raised shield. At hp<=12 or under Wither there is no
+  // trade at all — cover/screen first, recovery food only behind it.
+  async _witherSkeletonTactic(target, dist, hp, now) {
+    if (!this._inNether() || !target?.position || this._mobName(target) !== "wither_skeleton" || dist > 8) return false;
+    const bot = this.bot;
+    this._lockedId = target.id;
+    this._engagedUntil = Math.max(this._engagedUntil, now + 1600);
+    this._stats.lastTarget = "wither_skeleton";
+    bot._combatInterruptUntil = now + 1600;
+    bot._combatInterruptTarget = "wither_skeleton";
+    this._chaseGoal(null);
+    this._faceThreat(target.position);
+    if (bot._eating && dist <= 4.5 && !this._meleeScreened(target.position)) bot._eating = false;
+    await this._startBlock();
+    const critical = hp <= 12 || this._witherEffectActive();
+    const items = bot.inventory?.items?.() || [];
+    const shielded = bot.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
+    const barrierItem = NETHER_WALL_ORDER.map((name) => items.find((i) => i?.name === name)).find(Boolean) || null;
+    // A shieldless or critical contact must manufacture the 2-high choke
+    // while it backs off — standing in the open is the run-155 death loop.
+    if ((critical || !shielded) && !this._meleeScreened(target.position) && barrierItem && now - (this._wallAt || 0) >= 1500) {
+      this._wallAt = now;
+      await this._threatWall(target.position, barrierItem).catch(() => 0);
+    }
+    if (!shielded) {
+      if (!bot._phaseMove && !this._defenseMoveActive(now)) {
+        const moved = this._netherFrontStepAway(target.position);
+        if (!moved && dist <= 4.8) await this._netherHoldGround(target.position);
+      }
+      return true;
+    }
+    if (critical) {
+      if (!bot._phaseMove && !this._defenseMoveActive(now)) {
+        const moved = this._netherFrontStepAway(target.position);
+        if (!moved && dist <= 4.8) await this._netherHoldGround(target.position);
+      }
+      const screened = this._meleeScreened(target.position);
+      if (screened && hp <= 14 && !bot._eating) {
+        const pork = (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null;
+        await this._tryEat(true, pork, { covered: true });
+        this._faceThreat(target.position);
+        await this._startBlock();
+      }
+      return true;
+    }
+    if (dist > this.cfg.meleeDistance) {
+      if (dist <= 4.2 && !this._defenseMoveActive(now)) {
+        const moved = this._netherFrontStepAway(target.position);
+        if (!moved) await this._netherHoldGround(target.position);
+      }
+      await this._startBlock();
+      return true;
+    }
+    const shieldReady = this._blocking && now - (this._blockSince || 0) >= 120;
+    const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
+    if (shieldReady && this._isArmed() && now - this._lastHitAt >= chargeMs) {
+      await this._meleeHit(target, { plain: true, reblock: true });
+    }
+    this._faceThreat(target.position);
+    await this._startBlock();
+    return true;
   }
 
   // Pinned-rim trade: sneak refuses the slide, the off-hand shield eats
@@ -1742,8 +1853,11 @@ export class CombatReflex {
       if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", true);
       }
-      // hit-and-block vs heavy melee
-      if (name === "vindicator" || name === "ravager" || name === "blaze" || NETHER_MELEE_THREATS.has(name)) {
+      // hit-and-block vs heavy melee; wither-class contact cannot spend
+      // even one extra melee-tick window with the shield down.
+      if (opts.reblock || NETHER_SHIELD_MELEE.has(name)) {
+        await this._startBlock();
+      } else if (name === "vindicator" || name === "ravager" || name === "blaze" || NETHER_MELEE_THREATS.has(name)) {
         setTimeout(() => {
           void this._startBlock();
         }, 80);
@@ -1797,6 +1911,10 @@ export class CombatReflex {
     if (activeNetherMelee) {
       this._noteMeleeDefense(nearestMelee, now);
       await this._startBlock();
+    }
+    if (activeNetherMelee && nearestMelee.name === "wither_skeleton") {
+      const wd = nearestMelee.e.position.distanceTo(bot.entity.position);
+      if (await this._witherSkeletonTactic(nearestMelee.e, wd, hp, now)) return;
     }
 
     // Emergency flee only at very low HP after eat attempt. A close Nether
@@ -1863,7 +1981,7 @@ export class CombatReflex {
               ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
               : null;
           if (pork && !bot._eating) await this._tryEat(true, pork);
-        } else if (postMelee.d <= this.cfg.meleeDistance + 0.15 && this._isArmed()) {
+        } else if (hp > 12 && !this._witherEffectActive() && postMelee.d <= this.cfg.meleeDistance + 0.15 && this._isArmed()) {
           const hitsBefore = this._stats.hits;
           await this._meleeHit(postMelee.e, { plain: true });
           if (this._stats.hits > hitsBefore) void this._startBlock();
@@ -1984,7 +2102,7 @@ export class CombatReflex {
           bot.pathfinder?.setGoal(null);
           bot.stopDigging?.();
           if (bot._phaseMove && bot._phaseMove !== "obsidian") bot._phaseMove = null;
-          bot.clearControlStates?.();
+          if (!this._defenseMoveActive(now)) bot.clearControlStates?.();
         } catch {
           /* interruption is best-effort */
         }
@@ -2227,7 +2345,7 @@ export class CombatReflex {
 
     // Shield vs ranged / heavy melee. Ghast and skeleton within 12 raise the
     // off-hand shield and, under 10hp, are not pathed into.
-    const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute";
+    const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute" || (this._inNether() && NETHER_SHIELD_MELEE.has(name));
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
     if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
       try {

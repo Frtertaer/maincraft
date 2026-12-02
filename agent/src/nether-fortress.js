@@ -676,6 +676,52 @@ function fortressWorkCeiling(mem, pos = null, maxH = FORTRESS_MEMORY_NEAR_H) {
   return anchor ? Math.floor(anchor.y) + FORTRESS_WORK_HIGH : null;
 }
 
+// Nearest remembered, not-currently-demoted blaze cage on the active
+// fortress course. `_blazeSpawnerApproach` is the short-lived ownership
+// beacon; `_split5Spawner`/`_scSpawner` are the validated structural memory
+// that must survive one scan miss. Used only to yield fallback owners — the
+// cage approach itself still uses fortressApproach's lava/void vetoes.
+function activeBlazeSpawnerGoal(bot, mem, maxH = 96) {
+  const me = bot?.entity?.position;
+  if (!me || !mem || typeof mem !== "object") return null;
+  const now = Date.now();
+  const out = [];
+  const seen = new Set();
+  const push = (cand, source, freshMs = 0) => {
+    const point = cand?.position || cand;
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return;
+    if (freshMs && now - (cand?.at || 0) > freshMs) return;
+    const x = Math.floor(point.x);
+    const y = Number.isFinite(point.y) ? Math.floor(point.y) : Math.floor(me.y);
+    const z = Math.floor(point.z);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const c = { x, y, z, source, at: cand?.at || 0 };
+    if (approachTargetDemoted(bot, c)) return;
+    c.dH = Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z);
+    if (c.dH <= maxH) out.push(c);
+  };
+  push(mem._blazeSpawnerApproach, "approach", 45000);
+  push(mem._split5Spawner, "split5-spawner");
+  push(mem._scSpawner, "spawner");
+  if (mem._split5SpawnerKnown && typeof mem._split5SpawnerKnown === "object") {
+    for (const cand of Object.values(mem._split5SpawnerKnown)) push(cand, "known-spawner");
+  }
+  out.sort((a, b) => a.dH - b.dH);
+  return out[0] || null;
+}
+
+// Once contact/a validated cage exists nearby, horizon relocation is a
+// fallback exploration mover on the wrong owner. It must never pull the
+// fortress approach sideways or cash its height into a lower corridor.
+function fortressCourseOwnsHorizon(bot, mem, pos) {
+  if (!mem || !pos) return false;
+  if (activeBlazeSpawnerGoal(bot, mem, 96)) return true;
+  const anchor = fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H);
+  return !!(anchor && (mem.fortressContact || anchor.source !== "contact"));
+}
+
 // A verified in-range fortress drop owns the step. Spent-column and the
 // fight-near bail must not replace it (run 110: the shaft reached y=84,
 // then a committed descent and a lava-hold froze 17m above the bricks).
@@ -9675,6 +9721,11 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._oscRing = [];
         mem._sealedRise = null;
         mem._beamDeadStreak = null;
+        if (fortressCourseOwnsHorizon(bot, mem, op)) {
+          mem._relocate = null;
+          log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — fortress course hold`);
+          return null;
+        }
         if (roofSearchOnly(mem, op.y, op)) {
           mem._roofMode = true;
           mem._relocate = null;
@@ -9810,6 +9861,12 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // Relocation-first owns the step before every other dispatch — roof
   // mode, sites and locks all wait for the fresh column. null falls
   // through when the traverse just completed or admitted defeat.
+  if (mem._relocate && fortressCourseOwnsHorizon(bot, mem, bot.entity?.position)) {
+    mem._relocate = null;
+    mem._oscRing = [];
+    log?.("[nether] fortress course hold — relocation cancelled");
+    return null;
+  }
   if (mem._relocate) {
     const rr = await relocateColumnStep(bot, mcData, mem, log, Date.now() + STEP_MS).catch(() => null);
     if (rr) return rr;
@@ -13001,8 +13058,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     if (!target && unsafe.length && !camping) {
       const approachRec = state?._blazeSpawnerApproach;
       const approachFresh = approachRec && Date.now() - (approachRec.at || 0) <= 30000;
-      const approachLive = approachFresh && Number.isFinite(approachRec.x) && !approachTargetDemoted(bot, approachRec);
-      if (approachLive && dist3(me, approachRec) > 4.5) return null;
+      const split5OwnsCourse = !!(state?.fortressContact || approachFresh);
+      const approachGoal = split5OwnsCourse ? activeBlazeSpawnerGoal(bot, state) : null;
+      if (approachGoal && dist3(me, approachGoal) > 4.5) return null;
       const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
       if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       const nowLava = Date.now();
@@ -13215,6 +13273,8 @@ export {
   absorbStuckRise,
   fortressMemoryAnchor,
   fortressWorkCeiling,
+  activeBlazeSpawnerGoal,
+  fortressCourseOwnsHorizon,
   FORTRESS_MEMORY_NEAR_H,
   FORTRESS_WORK_HIGH,
   escapeHotCell,
