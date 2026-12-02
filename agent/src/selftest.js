@@ -19897,6 +19897,89 @@ const mkCtx = (world, over = {}) => ({
       `goal=${JSON.stringify(goal135)} r=${JSON.stringify(rCourse135)} move=${courseMove135} own=${horizonOwn135}`
     );
   }
+
+  // iter136 run-156 A: a nearby/visited known-site coordinate is a local
+  // scan hint, not a tractor beam. The same gate still permits a real
+  // far-return from empty nether, while a fresh unproductive visit cools it.
+  {
+    const srcDir136 = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc136 = fs.readFileSync(path.join(srcDir136, "progression.js"), "utf8");
+    const now136 = Date.now();
+    const site136 = { x: 0, y: 64, z: 0 };
+    const mkSiteBot136 = (x, z) => ({ entity: { position: new Vec3(x, 64, z) } });
+    const nearSt136 = { fortressContact: { x: 0, y: 64, z: 0, at: now136 } };
+    const nearGate136 = prog133.knownFortressReturnDecision(mkSiteBot136(45, 0), nearSt136, site136, null, now136);
+    const farSt136 = { fortressContact: { x: 0, y: 64, z: 0, at: now136 } };
+    const farGate136 = prog133.knownFortressReturnDecision(mkSiteBot136(100, 0), farSt136, site136, null, now136 + 1000);
+    const visitedSt136 = { fortressContact: { x: 0, y: 64, z: 0, at: now136 } };
+    prog133.noteKnownFortressSiteProximity(visitedSt136, new Vec3(45, 64, 0), site136, now136);
+    const revisitGate136 = prog133.knownFortressReturnDecision(mkSiteBot136(100, 0), visitedSt136, site136, null, now136 + 2000);
+    check(
+      "iter136: known-fortress return is blocked inside the 68m work locality and after a fresh visit, but still works from empty far nether",
+      nearGate136.allow === false && /working-proximity|fortress-memory/.test(nearGate136.reason || "") &&
+        farGate136.allow === true && /far-return/.test(farGate136.reason || "") &&
+        revisitGate136.allow === false && revisitGate136.reason === "visited-cooldown" &&
+        /knownFortressReturnDecision\(bot, state, known, spawnerCourse\)/.test(progSrc136),
+      `near=${nearGate136.reason} far=${farGate136.reason}/${farGate136.allow} revisit=${revisitGate136.reason}`
+    );
+  }
+
+  // iter136 run-156 B: a lava pocket may not erase or re-demote a validated
+  // cage through the legacy owner. The demoted cage remains visible as
+  // structural memory (includeDemoted), survives a scan miss, and every new
+  // spawner demote emits one explicit [spawner-demote] diagnostic.
+  {
+    const srcDir136 = path.dirname(fileURLToPath(import.meta.url));
+    const fortSrc136 = fs.readFileSync(path.join(srcDir136, "nether-fortress.js"), "utf8");
+    const progSrc136 = fs.readFileSync(path.join(srcDir136, "progression.js"), "utf8");
+    const b136 = mkNetherBot135({}, {
+      pos: new Vec3(184.5, 69, -147.5),
+      items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }],
+      fallback(pt) {
+        const x = Math.floor(pt.x), y = Math.floor(pt.y), z = Math.floor(pt.z);
+        if (x === 184 && y === 67 && z === -148) return "lava";
+        return y === 68 ? "basalt" : "air";
+      },
+    });
+    b136.heldItem = { name: "diamond_pickaxe", count: 1 };
+    b136.entities[136] = { id: 136, name: "blaze", type: "mob", position: new Vec3(184.5, 61, -147.5), isValid: true };
+    const target136 = { x: 197, y: 69, z: -148 };
+    const demoteLogs136 = [];
+    b136._fortressDiagnosticLog = (m) => demoteLogs136.push(m);
+    const st136 = {
+      fortressContact: { x: 184, y: 60, z: -148 },
+      _split5Spawner: target136,
+      _scSpawner: target136,
+    };
+    const preGoal136 = fort133.activeBlazeSpawnerGoal(b136, st136);
+    fort133.approachNoteProgress(b136, target136);
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(b136, target136, "refused", "sealed-wall");
+    const demoted136 = fort133.approachTargetDemoted(b136, target136);
+    const defaultGoal136 = fort133.activeBlazeSpawnerGoal(b136, st136);
+    const inclusiveGoal136 = fort133.activeBlazeSpawnerGoal(b136, st136, 96, { includeDemoted: true });
+    const baseBlockAt136 = b136.blockAt.bind(b136);
+    b136.blockAt = (pt) => {
+      const x = Math.floor(pt.x), y = Math.floor(pt.y), z = Math.floor(pt.z);
+      if (x === target136.x && y === target136.y && z === target136.z) return null;
+      return baseBlockAt136(pt);
+    };
+    const before136 = b136.entity.position.clone();
+    const r136 = await fort133.farmBlazeStep(b136, null, st136, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const move136 = Math.hypot(
+      before136.x - b136.entity.position.x,
+      before136.y - b136.entity.position.y,
+      before136.z - b136.entity.position.z
+    );
+    const demoteLine136 = demoteLogs136.find((l) => /\[spawner-demote\] target=197,69,-148 reason=sealed-wall ttl=180s/.test(l));
+    check(
+      "iter136: spawner memory survives demote+scan miss, legacy lava owner yields, and [spawner-demote] is explicit",
+      preGoal136?.x === 197 && demoted136 === true && defaultGoal136 == null &&
+        inclusiveGoal136?.x === 197 && inclusiveGoal136?.demoted === true &&
+        r136 == null && move136 < 0.01 && st136._scSpawner?.x === 197 &&
+        !!demoteLine136 && /includeDemoted/.test(fortSrc136) && /_fortressDiagnosticLog = log/.test(progSrc136),
+      `pre=${JSON.stringify(preGoal136)} demoted=${demoted136} goal=${JSON.stringify(inclusiveGoal136)} r=${JSON.stringify(r136)} mem=${JSON.stringify(st136._scSpawner)} move=${move136} logs=${demoteLogs136.join("|")}`
+    );
+  }
 }
 
 console.log(

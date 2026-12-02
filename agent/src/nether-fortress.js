@@ -681,10 +681,31 @@ function fortressWorkCeiling(mem, pos = null, maxH = FORTRESS_MEMORY_NEAR_H) {
 // beacon; `_split5Spawner`/`_scSpawner` are the validated structural memory
 // that must survive one scan miss. Used only to yield fallback owners — the
 // cage approach itself still uses fortressApproach's lava/void vetoes.
-function activeBlazeSpawnerGoal(bot, mem, maxH = 96) {
+function noteBlazeSpawnerTarget(bot, point) {
+  if (!bot || !point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return null;
+  const x = Math.floor(point.x);
+  const y = Number.isFinite(point.y) ? Math.floor(point.y) : Math.floor(bot.entity?.position?.y ?? 0);
+  const z = Math.floor(point.z);
+  const key = `${x},${y},${z}`;
+  let box = bot._blazeSpawnerTargetKeys;
+  if (!box || typeof box !== "object") {
+    box = Object.create(null);
+    try { bot._blazeSpawnerTargetKeys = box; } catch { return null; }
+  }
+  box[key] = Date.now();
+  const keys = Object.keys(box);
+  if (keys.length > 32) {
+    const ordered = keys.sort((a, b) => (box[a] || 0) - (box[b] || 0));
+    for (const old of ordered.slice(0, keys.length - 32)) delete box[old];
+  }
+  return key;
+}
+
+function activeBlazeSpawnerGoal(bot, mem, maxH = 96, opts = null) {
   const me = bot?.entity?.position;
   if (!me || !mem || typeof mem !== "object") return null;
   const now = Date.now();
+  const includeDemoted = opts?.includeDemoted === true;
   const out = [];
   const seen = new Set();
   const push = (cand, source, freshMs = 0) => {
@@ -698,7 +719,10 @@ function activeBlazeSpawnerGoal(bot, mem, maxH = 96) {
     if (seen.has(key)) return;
     seen.add(key);
     const c = { x, y, z, source, at: cand?.at || 0 };
-    if (approachTargetDemoted(bot, c)) return;
+    noteBlazeSpawnerTarget(bot, c);
+    const demoted = approachTargetDemoted(bot, c);
+    if (demoted && !includeDemoted) return;
+    if (demoted) c.demoted = true;
     c.dH = Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z);
     if (c.dH <= maxH) out.push(c);
   };
@@ -717,7 +741,7 @@ function activeBlazeSpawnerGoal(bot, mem, maxH = 96) {
 // fortress approach sideways or cash its height into a lower corridor.
 function fortressCourseOwnsHorizon(bot, mem, pos) {
   if (!mem || !pos) return false;
-  if (activeBlazeSpawnerGoal(bot, mem, 96)) return true;
+  if (activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: true })) return true;
   const anchor = fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H);
   return !!(anchor && (mem.fortressContact || anchor.source !== "contact"));
 }
@@ -11103,7 +11127,7 @@ function approachInWorkZone(m) {
   return !!m && m.d3 <= APPROACH_WORK_ZONE_D3 && m.dy <= APPROACH_WORK_ZONE_DY;
 }
 
-function approachNoteCumulative(rec, m, now, active = true) {
+function approachNoteCumulative(rec, m, now, active = true, bot = null, target = null) {
   if (!rec || !m) return rec;
   if (approachInWorkZone(m)) {
     rec.enteredWorkZoneAt = now;
@@ -11152,10 +11176,7 @@ function approachNoteCumulative(rec, m, now, active = true) {
     const budgetOut = (rec.cumMs || 0) >= APPROACH_CUMULATIVE_BUDGET_MS;
     const backedOut = rec.regressSince > 0 && now - rec.regressSince >= APPROACH_REGRESS_MS;
     if (budgetOut || backedOut) {
-      rec.demotedAt = now;
-      rec.demotedUntil = now + APPROACH_CUMULATIVE_DEMOTE_MS;
-      rec.demoteCount = (rec.demoteCount || 0) + 1;
-      rec.demoteReason = budgetOut ? "cum-no-work-zone" : "net-negative-regress";
+      approachDemoteTarget(bot, target, rec, APPROACH_CUMULATIVE_DEMOTE_MS, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
       rec.quietSteps = 0;
@@ -11203,7 +11224,7 @@ function approachNoteProgress(bot, target, active = true) {
   if (!Number.isFinite(rec.bestD3) || m.d3 < rec.bestD3) rec.bestD3 = m.d3;
   if (!Number.isFinite(rec.bestDy) || m.dy < rec.bestDy) rec.bestDy = m.dy;
   if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) approachReset3DWindow(rec, m, now);
-  approachNoteCumulative(rec, m, now, active);
+  approachNoteCumulative(rec, m, now, active, bot, target);
   if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
     rec.bestH = hd;
     rec.misses = 0;
@@ -11234,6 +11255,34 @@ function approachNoteProgress(bot, target, active = true) {
   return rec;
 }
 
+function approachDemoteTarget(bot, target, rec, ttlMs, reason) {
+  if (!rec || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return rec;
+  const now = Date.now();
+  const wasActive = (rec.demotedUntil || 0) > now;
+  rec.demotedAt = now;
+  rec.demotedUntil = now + ttlMs;
+  rec.demoteCount = (rec.demoteCount || 0) + 1;
+  rec.demoteReason = String(reason || "unreachable").slice(0, 90);
+  if (!wasActive) {
+    const key = approachTargetMemoryKey(bot, target);
+    if (bot?._blazeSpawnerTargetKeys?.[key]) {
+      const x = Math.floor(target.x);
+      const y = Number.isFinite(target.y) ? Math.floor(target.y) : Math.floor(bot.entity?.position?.y ?? 0);
+      const z = Math.floor(target.z);
+      const ttl = Math.max(1, Math.ceil((rec.demotedUntil - now) / 1000));
+      const cleanReason = rec.demoteReason.replace(/\s+/g, ";");
+      const line = `[spawner-demote] target=${x},${y},${z} reason=${cleanReason} ttl=${ttl}s`;
+      try {
+        bot._lastSpawnerDemote = { x, y, z, reason: rec.demoteReason, until: rec.demotedUntil, at: now };
+      } catch {}
+      try {
+        if (typeof bot?._fortressDiagnosticLog === "function") bot._fortressDiagnosticLog(line);
+      } catch {}
+    }
+  }
+  return rec;
+}
+
 function approachLevelRecord(bot, target) {
   const key = approachTargetMemoryKey(bot, target);
   return bot?._approachLevelProgress?.[key] || null;
@@ -11257,7 +11306,7 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
     rec.firstHardFailAt = 0;
     rec.lastImproveAt = now;
   }
-  approachNoteCumulative(rec, m, now, true);
+  approachNoteCumulative(rec, m, now, true, bot, target);
   if (result === "near") {
     rec.hardFails = 0;
     rec.firstHardFailAt = 0;
@@ -11280,10 +11329,7 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
       const quietTimedOut = rec.quietSteps >= 3 && now - rec.firstQuietAt >= quietMs;
       const quietSeries = rec.quietSteps >= (shelfProbe ? APPROACH_SHELF_DEMOTE_REFUSALS * 5 : APPROACH_DEMOTE_QUIET_STEPS);
       if ((quietTimedOut || quietSeries) && !(rec.demotedUntil > now)) {
-        rec.demotedAt = now;
-        rec.demotedUntil = now + APPROACH_DEMOTE_MS;
-        rec.demoteCount = (rec.demoteCount || 0) + 1;
-        rec.demoteReason = "quiet-3d-stall";
+        approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, "quiet-3d-stall");
         rec.hardFails = 0;
         rec.firstHardFailAt = 0;
         rec.quietSteps = 0;
@@ -11306,10 +11352,7 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   const timedOut = noProgressMs >= APPROACH_DEMOTE_NO_PROGRESS_MS && rec.hardFails >= 2 && !shelfProbe;
   const refusalSeries = rec.hardFails >= refusalLimit;
   if ((timedOut || refusalSeries) && !(rec.demotedUntil > now)) {
-    rec.demotedAt = now;
-    rec.demotedUntil = now + APPROACH_DEMOTE_MS;
-    rec.demoteCount = (rec.demoteCount || 0) + 1;
-    rec.demoteReason = String(reason || "unreachable").slice(0, 90);
+    approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, reason || "unreachable");
     rec.hardFails = 0;
     rec.firstHardFailAt = 0;
   }
@@ -11328,10 +11371,7 @@ function approachNoteLavaBlocked(bot, target) {
   const rec = approachLevelRecord(bot, target);
   const now = Date.now();
   if (rec && !(rec.demotedUntil > now)) {
-    rec.demotedAt = now;
-    rec.demotedUntil = now + APPROACH_DEMOTE_MS;
-    rec.demoteCount = (rec.demoteCount || 0) + 1;
-    rec.demoteReason = "lava-blocked";
+    approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, "lava-blocked");
     rec.hardFails = 0;
     rec.firstHardFailAt = 0;
     rec.quietSteps = 0;
@@ -12352,6 +12392,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   } catch {}
   const initialInterrupt = noteInterrupt();
   if (initialInterrupt) return finish(null, initialInterrupt);
+  if (opts?.spawnerTarget === true) noteBlazeSpawnerTarget(bot, target);
   approachNoteTrail(bot);
   approachNoteProgress(bot, target);
   const dx = target.x - me.x;
@@ -12959,12 +13000,23 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   // 64m spawner scan on travel cadence — a cached cage survives until it
   // is broken; the rescan follows the beam instead of the step clock.
   const fmem = memOf(state);
-  let spawner = fmem._scSpawner || null;
+  const cachedSpawner = fmem._scSpawner || null;
+  if (cachedSpawner) noteBlazeSpawnerTarget(bot, cachedSpawner);
+  let spawner = cachedSpawner;
   if (spawner && approachTargetDemoted(bot, spawner)) spawner = null;
   if (movedScan(bot, fmem, "spawner", 16)) {
     const hit = nearestBlazeSpawner(bot, 64, (pos) => !approachTargetDemoted(bot, pos));
-    spawner = hit;
-    fmem._scSpawner = hit ? { x: hit.x, y: hit.y, z: hit.z } : null;
+    if (hit) {
+      spawner = hit;
+      fmem._scSpawner = { x: hit.x, y: hit.y, z: hit.z };
+      noteBlazeSpawnerTarget(bot, hit);
+    } else if (cachedSpawner) {
+      const still = blockAt(bot, cachedSpawner.x, cachedSpawner.y, cachedSpawner.z);
+      if (still && !isBlazeSpawner(bot, still)) {
+        fmem._scSpawner = null;
+        if (spawner && Math.floor(spawner.x) === Math.floor(cachedSpawner.x) && Math.floor(spawner.y) === Math.floor(cachedSpawner.y) && Math.floor(spawner.z) === Math.floor(cachedSpawner.z)) spawner = null;
+      }
+    }
   }
   if (spawner && !Number.isFinite(spawner.x)) spawner = null;
   if (!blazes.length && !spawner) return null;
@@ -13009,7 +13061,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
         // the raw goto that used to walk the lava lip after contact. A
         // refused leg hands the step back to the phase's guarded approach
         // and sweep instead of traversing blind.
-        const stepped = await fortressApproach(bot, mcData, spawner, deadline).catch(() => null);
+        const stepped = await fortressApproach(bot, mcData, spawner, deadline, { spawnerTarget: true }).catch(() => null);
         if (stepped === "went" || stepped === "near") {
           halt(bot);
           return farmDone(log, "blaze spawner approach", rods());
@@ -13059,8 +13111,8 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       const approachRec = state?._blazeSpawnerApproach;
       const approachFresh = approachRec && Date.now() - (approachRec.at || 0) <= 30000;
       const split5OwnsCourse = !!(state?.fortressContact || approachFresh);
-      const approachGoal = split5OwnsCourse ? activeBlazeSpawnerGoal(bot, state) : null;
-      if (approachGoal && dist3(me, approachGoal) > 4.5) return null;
+      const approachGoal = split5OwnsCourse ? activeBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
+      if (approachGoal && (!approachGoal.demoted || dist3(me, approachGoal) > 4.5)) return null;
       const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
       if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       const nowLava = Date.now();
@@ -13071,7 +13123,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
           blazeMarkLavaBlocked(bot, fmem, me, unsafe, spawner);
           if (spawner) approachNoteLavaBlocked(bot, spawner);
         }
-        const retreatAway = spawner || unsafe[0]?.position || null;
+        const retreatAway = spawner || fmem._scSpawner || approachGoal || unsafe[0]?.position || null;
         const retreatRec = blazeLavaRetreatEpisode(fmem, me, retreatAway, nowLava);
         if (!blazeLavaRetreatOpen(retreatRec, me, nowLava)) {
           retreatRec.done = true;
@@ -13274,6 +13326,7 @@ export {
   fortressMemoryAnchor,
   fortressWorkCeiling,
   activeBlazeSpawnerGoal,
+  noteBlazeSpawnerTarget,
   fortressCourseOwnsHorizon,
   FORTRESS_MEMORY_NEAR_H,
   FORTRESS_WORK_HIGH,

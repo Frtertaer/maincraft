@@ -31,6 +31,8 @@ import {
   approachTargetDemoted as nfApproachTargetDemoted,
   approachTrailbackStep as nfApproachTrailbackStep,
   activeBlazeSpawnerGoal as nfActiveBlazeSpawnerGoal,
+  noteBlazeSpawnerTarget as nfNoteBlazeSpawnerTarget,
+  fortressMemoryAnchor as nfFortressMemoryAnchor,
   digSolid as nfDigSolid,
   placeIntoCell as nfPlaceIntoCell,
   pickBridgeItem as nfPickBridgeItem,
@@ -598,6 +600,7 @@ export async function spawnUnstick(bot, mcData, state, log = () => {}) {
 export async function progressionStep(bot, mcData, state, log = () => {}) {
   act("progressionStep");
   if (!bot?.entity) return { ok: false, phase: "?", message: "no entity" };
+  try { bot._fortressDiagnosticLog = log; } catch {}
   const phase = detectPhase(bot);
   state.phase = phase;
   state.steps = (state.steps || 0) + 1;
@@ -28165,6 +28168,7 @@ export function split5LocateSpawner(bot, state, seeded = null) {
     const block = split5ValidateSpawner(bot, cand);
     if (!block?.position) return;
     const key = split5UnreachKey(block.position);
+    nfNoteBlazeSpawnerTarget(bot, block.position);
     byKey.set(key, block);
     if (known) {
       const p = block.position;
@@ -29058,7 +29062,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         // generic verified hop may carve/bridge exactly one safe cell toward
         // the cage. Only a second refusal counts against the target registry.
         approachTried = true;
-        const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000), { preferDown: shelfBypass, allowBlazeContact: true }).catch(() => null);
+        const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000), { preferDown: shelfBypass, allowBlazeContact: true, spawnerTarget: true }).catch(() => null);
         const contact = await contactAfterApproach(rods);
         if (contact) return contact;
         moved = stepped === "went" || stepped === "near";
@@ -29191,6 +29195,74 @@ async function netherHomeIfReady(bot, mcData, state, log) {
   if (!/nether/i.test(String(bot.game?.dimension || ""))) return null;
   if (!pearlStockReady({ rods: countItem(bot, "blaze_rod"), pearls: countItem(bot, "ender_pearl") })) return null;
   return await returnToOverworld(bot, mcData, state, log);
+}
+
+const KNOWN_FORTRESS_WORK_H = 68;
+const KNOWN_FORTRESS_FAR_H = 80;
+const KNOWN_FORTRESS_VISIT_COOLDOWN_MS = 6 * 60000;
+const KNOWN_FORTRESS_RETURN_WINDOW_MS = 10 * 60000;
+const KNOWN_FORTRESS_MAX_RETURNS = 2;
+
+function knownFortressSiteKey(site) {
+  return `${Math.round(site?.x ?? 0)},${Math.round(site?.z ?? 0)}`;
+}
+
+export function noteKnownFortressSiteProximity(state, pos, site, now = Date.now()) {
+  if (!state || typeof state !== "object" || !pos || !site || !Number.isFinite(site.x) || !Number.isFinite(site.z)) return null;
+  const dH = Math.hypot(site.x - pos.x, site.z - pos.z);
+  const key = knownFortressSiteKey(site);
+  const box = state._knownFortressSites || (state._knownFortressSites = Object.create(null));
+  const rec = box[key] || (box[key] = { visits: 0, returns: 0, firstVisitedAt: 0, visitedAt: 0, firstReturnAt: 0, lastReturnAt: 0, inside: false, returnActive: false });
+  if (dH <= KNOWN_FORTRESS_WORK_H) {
+    if (!rec.inside) rec.visits = (rec.visits || 0) + 1;
+    rec.inside = true;
+    rec.visitedAt = now;
+    if (!rec.firstVisitedAt) rec.firstVisitedAt = now;
+  } else {
+    rec.inside = false;
+  }
+  return { key, rec, dH };
+}
+
+export function knownFortressReturnDecision(bot, state, site, spawnerCourse = null, now = Date.now()) {
+  const pos = bot?.entity?.position;
+  const prox = noteKnownFortressSiteProximity(state, pos, site, now);
+  if (!pos || !prox) return { allow: false, reason: "no-position", dH: Infinity };
+  const { key, rec, dH } = prox;
+  const onSpawnerCourse = !!(spawnerCourse && Math.hypot(site.x - spawnerCourse.x, site.z - spawnerCourse.z) <= 32);
+  if (spawnerCourse && !onSpawnerCourse) return { allow: false, reason: "off-spawner-course", dH, key, rec };
+  if (dH <= KNOWN_FORTRESS_WORK_H) {
+    rec.returnActive = false;
+    return { allow: false, reason: "working-proximity", dH, key, rec };
+  }
+  const memory = nfFortressMemoryAnchor(state, pos, KNOWN_FORTRESS_WORK_H);
+  if (memory) {
+    rec.returnActive = false;
+    return { allow: false, reason: `fortress-memory-${memory.source || "near"}`, dH, key, rec };
+  }
+  if (dH <= KNOWN_FORTRESS_FAR_H) {
+    rec.returnActive = false;
+    return { allow: false, reason: "near-site-scan", dH, key, rec };
+  }
+  if (!onSpawnerCourse) {
+    if (rec.visitedAt && now - rec.visitedAt < KNOWN_FORTRESS_VISIT_COOLDOWN_MS) {
+      return { allow: false, reason: "visited-cooldown", dH, key, rec };
+    }
+    if (!rec.firstReturnAt || now - rec.firstReturnAt > KNOWN_FORTRESS_RETURN_WINDOW_MS) {
+      rec.firstReturnAt = now;
+      rec.returns = 0;
+    }
+    if ((rec.returns || 0) >= KNOWN_FORTRESS_MAX_RETURNS) {
+      return { allow: false, reason: "return-limit", dH, key, rec };
+    }
+  }
+  if (!rec.returnActive) {
+    rec.returnActive = true;
+    rec.returns = (rec.returns || 0) + 1;
+    if (!rec.firstReturnAt) rec.firstReturnAt = now;
+  }
+  rec.lastReturnAt = now;
+  return { allow: true, reason: onSpawnerCourse ? "far-return-spawner-course" : "far-return", dH, key, rec };
 }
 
 async function phaseNetherBlaze(bot, mcData, state, log) {
@@ -29355,6 +29427,16 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // latches once; the harness owns the save-all and the done latch.
   const detPos = (detSpawner || detBrick)?.position;
   const mePos = bot.entity?.position;
+  if (detSpawner?.position) {
+    const sp = detSpawner.position;
+    const cached = { x: Math.floor(sp.x), y: Math.floor(sp.y), z: Math.floor(sp.z) };
+    const key = split5UnreachKey(cached);
+    const knownBox = state._split5SpawnerKnown || (state._split5SpawnerKnown = Object.create(null));
+    knownBox[key] = { ...cached, at: Date.now() };
+    state._scSpawner = cached;
+    if (!state._split5Spawner || !mePos || dist3(mePos, cached) <= dist3(mePos, state._split5Spawner)) state._split5Spawner = cached;
+    nfNoteBlazeSpawnerTarget(bot, cached);
+  }
   if (!state.fortressContact && detPos && mePos && bot.health >= 14 && detPos.distanceTo(mePos) <= 16) {
     state.fortressContact = { x: Math.floor(detPos.x), y: Math.floor(detPos.y), z: Math.floor(detPos.z), at: Date.now() };
     log?.(`[blaze] fortress contact ${state.fortressContact.x},${state.fortressContact.y},${state.fortressContact.z} — checkpoint armed`);
@@ -29698,7 +29780,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         at: Date.now(),
         owner: "phase",
       };
-      const stepped = await fortressApproach(bot, mcData, spawner.position, Date.now() + 60000).catch(() => null);
+      const stepped = await fortressApproach(bot, mcData, spawner.position, Date.now() + 60000, { spawnerTarget: true }).catch(() => null);
       if (stepped === "went" || stepped === "near") {
         state._spawnFail = null;
         await pickupDrops(bot, mcData, /^(blaze_rod|blaze_powder)$/, 24);
@@ -29743,12 +29825,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // fortress memory from another part/site may assist only when it is the
   // same course; otherwise this branch must not drag the bot backwards or
   // cash verified approach height into a lower corridor.
-  const spawnerCourse = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state) : null;
+  const spawnerCourse = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
+  const knownGate = known ? knownFortressReturnDecision(bot, state, known, spawnerCourse) : null;
   const knownOnSpawnerCourse = !spawnerCourse || !known || Math.hypot(known.x - spawnerCourse.x, known.z - spawnerCourse.z) <= 32;
   // a pinned roof site owns this radius — a remembered anchor must not
   // drag the descent across the map mid-shaft (run 24: 198,-122 pulled
   // the bot off site (178,-157) into a cavern kill).
-  if (!pinnedNear && known && knownOnSpawnerCourse && Math.hypot(known.x - p.x, known.z - p.z) > 24) {
+  if (!pinnedNear && known && knownOnSpawnerCourse && knownGate?.allow) {
     const key = `${Math.round(known.x / 8)},${Math.round(known.z / 8)}`;
     state._siteFail = state._siteFail?.key === key && Math.hypot(state._siteFail.x - p.x, state._siteFail.z - p.z) < 80
       ? state._siteFail

@@ -55,19 +55,19 @@ for (const line of dedup) {
   for (const m of line.matchAll(/reason=([^\s,;]+)/g)) reasons.set(m[1], (reasons.get(m[1]) || 0) + 1);
 }
 const maxStuck = steps.reduce((best, s) => (!best || s.stuck > best.stuck ? s : best), null);
-let anchor = maxStuck?.rawI ?? Math.max(0, clearRaw.length - 1);
-const stuckSlice = clearRaw.slice(Math.max(0, anchor - 12), Math.min(clearRaw.length, anchor + 13));
+let anchor = maxStuck?.i ?? Math.max(0, dedup.length - 1);
+const stuckSlice = dedup.slice(Math.max(0, anchor - 12), Math.min(dedup.length, anchor + 13));
 let stopI = -1;
-for (let i = clearRaw.length - 1; i >= 0; i--) {
-  if (clearRaw[i].includes("[harness] STOP")) { stopI = i; break; }
+for (let i = dedup.length - 1; i >= 0; i--) {
+  if (dedup[i].includes("[harness] STOP")) { stopI = i; break; }
 }
 if (stopI < 0) {
-  for (let i = clearRaw.length - 1; i >= 0; i--) {
-    if (/CLEAR_RUN_RESULT|\[harness\] run over|SPLIT_5_TIMEOUT|DEATH_LIMIT/.test(clearRaw[i])) { stopI = i; break; }
+  for (let i = dedup.length - 1; i >= 0; i--) {
+    if (/CLEAR_RUN_RESULT|\[harness\] run over|SPLIT_5_TIMEOUT|DEATH_LIMIT/.test(dedup[i])) { stopI = i; break; }
   }
 }
-if (stopI < 0) stopI = clearRaw.length - 1;
-const stopSlice = clearRaw.slice(Math.max(0, stopI - 30), stopI);
+if (stopI < 0) stopI = dedup.length - 1;
+const stopSlice = dedup.slice(Math.max(0, stopI - 30), stopI);
 
 function finalCombatSummary(lines) {
   const tail = lines.slice(-260);
@@ -93,7 +93,7 @@ function finalCombatSummary(lines) {
 }
 const combatSummary = finalCombatSummary(clearRaw);
 
-const milestoneRe = /MILESTONE|hurt|death|stall|rods=|pickup|kill|demote|lava-block|nether pick|tossed|walloff|deep-retreat|vantage|peephole|CombatReflex|roof|fortress-site|oscillation/i;
+const milestoneRe = /MILESTONE|hurt|death|stall|rods=|pickup|kill|spawner-demote|demote|lava-block|nether pick|tossed|walloff|deep-retreat|vantage|peephole|CombatReflex|roof|fortress-site|oscillation/i;
 let timeline = dedup.filter((l) => milestoneRe.test(l));
 let timelineNote = "";
 if (timeline.length > 40) {
