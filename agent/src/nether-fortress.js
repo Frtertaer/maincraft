@@ -11377,7 +11377,7 @@ async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
   const moves = [];
   let firstFail = null;
   for (let n = 0; n < 3; n++) {
-    const pre = approachSeriesInterrupt(bot, hp0);
+    const pre = approachSeriesInterrupt(bot, hp0, opts);
     if (pre) {
       firstFail = firstFail || { moved: false, reason: pre };
       break;
@@ -11391,7 +11391,7 @@ async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
       break;
     }
     moves.push(micro.reason || "step");
-    const post = approachSeriesInterrupt(bot, hp0);
+    const post = approachSeriesInterrupt(bot, hp0, opts);
     if (post) break;
     // A lateral bypass is a valid single cell, but it is not a series: only
     // confirmed target-closing cells chain. This keeps bypass/anti-ping-pong
@@ -11827,7 +11827,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     return result;
   };
   const noteInterrupt = () => {
-    const reason = approachSeriesInterrupt(bot, hp0);
+    const reason = approachSeriesInterrupt(bot, hp0, opts);
     if (!reason) return null;
     if (!interruptSeen) {
       interruptSeen = reason;
@@ -11851,7 +11851,9 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     } catch {}
     return reason;
   };
-  if ((bot?._combatInterruptUntil || 0) > Date.now()) return finish(null, "combat-interrupt");
+  if ((bot?._combatInterruptUntil || 0) > Date.now() && !(opts?.allowBlazeContact === true && bot?._combatInterruptTarget === "blaze")) {
+    return finish(null, "combat-interrupt");
+  }
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return finish(null, "no-position");
   try {
     bot._fortressApproachInterrupt = null;

@@ -7313,6 +7313,7 @@ const mkCtx = (world, over = {}) => ({
       bRec.health = 16;
       const outRec = await prog111.split5BlazeFarmStep(bRec, mcRec, stateRec, () => {});
       const swingsAt16 = recSwings;
+      for (const key of Object.keys(stateRec._split5WallCells || {})) bRec._world.delete(key);
       bRec.health = 17;
       const outHealed = await prog111.split5BlazeFarmStep(bRec, mcRec, stateRec, () => {});
       check(
@@ -9935,6 +9936,71 @@ const mkCtx = (world, over = {}) => ({
           bWall125._hist.includes("activate:true") &&
           stWall125._split5WallPeepholeAt > 0,
         `msg=${outWall125?.message} digs=${digs125.join(",")} hist=${bWall125._hist.join(",").slice(0,220)}`
+      );
+    }
+
+    {
+      const prog126 = await import("./progression.js");
+      const mc126 = { itemsByName: {}, blocksByName: {} };
+      const mkCamp126 = () => {
+        const blocks = {};
+        for (let x = -4; x <= 10; x++) for (let z = -5; z <= 5; z++) blocks[NKey(x, 47, z)] = "nether_bricks";
+        blocks[NKey(4, 48, 0)] = "spawner";
+        return mkRoof(blocks, {
+          shield45: true,
+          items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+          fallback: () => "air",
+        });
+      };
+      const bIdle126 = mkCamp126();
+      const stIdle126 = { fortressContact: true, _split5CombatProgressAt: Date.now() - 31000 };
+      const outIdle126 = await prog126.split5BlazeFarmStep(bIdle126, mc126, stIdle126, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+      const idleMoved126 = Math.floor(bIdle126.entity.position.x) !== 0 || Math.floor(bIdle126.entity.position.z) !== 0;
+      check(
+        "iter126: passive spawner camp escalates to a shielded safe vantage rotation",
+        /^blaze spawner vantage (rotate|shift)$/.test(outIdle126?.message || "") &&
+          idleMoved126 &&
+          bIdle126._hist.includes("activate:true") &&
+          !!stIdle126._split5SpawnerVantage,
+        `msg=${outIdle126?.message} pos=${bIdle126.entity.position} hist=${bIdle126._hist.join(",").slice(0,180)}`
+      );
+
+      const bOcc126 = mkCamp126();
+      bOcc126._world.set(NKey(1, 48, 0), "nether_bricks");
+      bOcc126._world.set(NKey(1, 49, 0), "nether_bricks");
+      let occSwings126 = 0;
+      bOcc126.attack = async () => {
+        occSwings126 += 1;
+        bOcc126._hist.push("attack:blaze");
+      };
+      bOcc126.entities[261] = { id: 261, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48, 0.5) };
+      const stOcc126 = { fortressContact: true, _split5CombatProgressAt: Date.now() - 31000 };
+      const outOcc126 = await prog126.split5BlazeFarmStep(bOcc126, mc126, stOcc126, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+      check(
+        "iter126: occluded melee-range blaze is repositioned, never fake-swung through fortress geometry",
+        occSwings126 === 0 &&
+          /^blaze spawner vantage (rotate|shift)$/.test(outOcc126?.message || "") &&
+          (Math.floor(bOcc126.entity.position.x) !== 0 || Math.floor(bOcc126.entity.position.z) !== 0),
+        `msg=${outOcc126?.message} swings=${occSwings126} pos=${bOcc126.entity.position} hist=${bOcc126._hist.join(",").slice(0,200)}`
+      );
+
+      const mkApproach126 = (target) => {
+        const blocks = {};
+        for (let x = 0; x <= 5; x++) blocks[NKey(x, 47, 0)] = "nether_bricks";
+        const bot = mkRoof(blocks, { fallback: () => "air" });
+        bot._combatInterruptUntil = Date.now() + 1400;
+        bot._combatInterruptTarget = target;
+        return bot;
+      };
+      const md126 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const bBlaze126 = mkApproach126("blaze");
+      const rBlaze126 = await fortMod.fortressApproach(bBlaze126, md126, { x: 4, y: 48, z: 0 }, Date.now() + 3500, { allowBlazeContact: true });
+      const bMelee126 = mkApproach126("wither_skeleton");
+      const rMelee126 = await fortMod.fortressApproach(bMelee126, md126, { x: 4, y: 48, z: 0 }, Date.now() + 3500, { allowBlazeContact: true });
+      check(
+        "iter126: explicit blaze contact owns blaze interrupts while other melee interrupts still stop approach",
+        rBlaze126 === "went" && Math.floor(bBlaze126.entity.position.x) >= 3 && rMelee126 === null,
+        `blaze=${rBlaze126}@${bBlaze126.entity.position.x} melee=${rMelee126}`
       );
     }
 
