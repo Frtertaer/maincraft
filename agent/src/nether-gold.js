@@ -1,5 +1,5 @@
 import { Vec3 } from "vec3";
-import { executeAction } from "./actions.js";
+import { executeAction, cheapestAdequatePick } from "./actions.js";
 
 const AIR = new Set(["air", "cave_air", "void_air"]);
 
@@ -206,16 +206,7 @@ async function equipPick(bot, target) {
     }
   })();
   const picks = items.filter((i) => typeof i?.name === "string" && i.name.endsWith("_pickaxe"));
-  let pick;
-  if (SOFT_DIG.test(String(target || ""))) {
-    pick = picks
-      .slice()
-      .sort((a, b) => (PICK_TIER[a.name] ?? 3) - (PICK_TIER[b.name] ?? 3))[0];
-  } else {
-    pick = items.find((i) => i?.name === "diamond_pickaxe")
-      || items.find((i) => i?.name === "iron_pickaxe")
-      || picks[0];
-  }
+  const pick = cheapestAdequatePick(bot, { name: String(target || "") }) || picks[0];
   if (!pick || bot.heldItem?.name === pick.name) return;
   try {
     await closeUi(bot);

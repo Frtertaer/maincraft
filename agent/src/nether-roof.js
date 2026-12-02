@@ -9,6 +9,7 @@
 // bricks. Every dig and step keeps the tunnel's guards — the roof is still
 // the nether; one wrong cell is the same lava sea, ~85m lower.
 import { Vec3 } from "vec3";
+import { cheapestAdequatePick } from "./actions.js";
 import {
   blockAt,
   isAir,
@@ -1095,7 +1096,7 @@ async function digCeilingCell(bot, x, y, z, deadline) {
     if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
   }
   if (Date.now() > deadline - 1200) return false;
-  const pick = invItems(bot).find((i) => /_pickaxe$/.test(i?.name || ""));
+  const pick = cheapestAdequatePick(bot, block) || invItems(bot).find((i) => /_pickaxe$/.test(i?.name || ""));
   if (pick && typeof bot.equip === "function") {
     try { await bot.equip(pick, "hand"); } catch { /* a fist still cracks netherrack */ }
   }

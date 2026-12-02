@@ -100,6 +100,7 @@ if (timeline.length > 40) {
   timeline = [...timeline.slice(0, 20), `… ${timeline.length - 40} middle timeline lines elided …`, ...timeline.slice(-20)];
   timelineNote = " (first/last 20 shown)";
 }
+const spawnerDemoteLines = dedup.filter((l) => l.includes("[spawner-demote]"));
 const opusLines = read("server/logs/latest.log").split(/\r?\n/).filter((l) => l.includes("OpusBot"));
 const opusShown = opusLines.length <= 20 ? opusLines : [...opusLines.slice(0, 8), `… ${opusLines.length - 16} middle OpusBot lines elided …`, ...opusLines.slice(-8)];
 const latestRun = read("reports/LATEST_RUN.md") || "MISSING reports/LATEST_RUN.md";
@@ -136,6 +137,9 @@ if (!reasons.size) add("no reason= tokens found");
 add("");
 if (maxStuck) add(`max stuck: ${maxStuck.stuck} at ${maxStuck.pos} step=${maxStuck.step} time=${maxStuck.time}`);
 else add("max stuck: no step lines found");
+add("");
+add("## Spawner demotes");
+out.push(...(spawnerDemoteLines.length ? spawnerDemoteLines : ["no [spawner-demote] lines found"]));
 add("");
 add(`## compact milestone timeline${timelineNote}`);
 out.push(...(timeline.length ? timeline : ["no milestone/event lines found"]));

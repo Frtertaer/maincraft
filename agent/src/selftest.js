@@ -19980,6 +19980,125 @@ const mkCtx = (world, over = {}) => ({
       `pre=${JSON.stringify(preGoal136)} demoted=${demoted136} goal=${JSON.stringify(inclusiveGoal136)} r=${JSON.stringify(r136)} mem=${JSON.stringify(st136._scSpawner)} move=${move136} logs=${demoteLogs136.join("|")}`
     );
   }
+
+  // iter137 run-157: spawner approach memory resets across a demote TTL,
+  // bypass microsteps are work (not false quiet), while a close vertical
+  // deadend and a non-returning regression still demote honestly.
+  {
+    const cage137 = { x: 0, y: 40, z: 0 };
+    const bBypass137 = mkNetherBot135({}, { pos: new Vec3(30.5, 48, 0.5), fallback: () => "air" });
+    fort133.approachNoteProgress(bBypass137, cage137);
+    for (let i = 0; i < 8; i++) fort133.approachNoteAccessOutcome(bBypass137, cage137, "went", "goto-refused;micro=walk");
+    const recBypass137 = bBypass137._approachLevelProgress?.["0,40,0"];
+
+    const bVert137 = mkNetherBot135({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+    fort133.approachNoteProgress(bVert137, cage137);
+    for (let i = 0; i < 25; i++) fort133.approachNoteAccessOutcome(bVert137, cage137, "went", "no-safe-descent;micro=walk");
+    const recVert137 = bVert137._approachLevelProgress?.["0,40,0"];
+    const verticalDemoted137 = fort133.approachTargetDemoted(bVert137, cage137) && recVert137?.demoteReason === "quiet-3d-stall";
+
+    const bReturn137 = mkNetherBot135({}, { pos: new Vec3(6.5, 40, 0.5), fallback: () => "air" });
+    fort133.approachNoteProgress(bReturn137, cage137);
+    bReturn137.entity.position = new Vec3(100.5, 40, 0.5);
+    fort133.approachNoteProgress(bReturn137, cage137);
+    const recReturn137 = bReturn137._approachLevelProgress?.["0,40,0"];
+    if (recReturn137) {
+      recReturn137.regressSince = Date.now() - 21000;
+      recReturn137.regressRefD3 = 100;
+    }
+    bReturn137.entity.position = new Vec3(92.5, 40, 0.5);
+    fort133.approachNoteAccessOutcome(bReturn137, cage137, "went", "hop");
+    const returnClean137 = recReturn137?.demoteReason !== "net-negative-regress" && !fort133.approachTargetDemoted(bReturn137, cage137);
+
+    if (recVert137) {
+      recVert137.demotedUntil = Date.now() - 1;
+      recVert137.rebasedAfterDemote = false;
+    }
+    bVert137.entity.position = new Vec3(100.5, 40, 0.5);
+    fort133.approachNoteProgress(bVert137, cage137);
+    fort133.approachNoteAccessOutcome(bVert137, cage137, "went", "hop");
+    const rebased137 = recVert137?.rebasedAfterDemote === true && recVert137.bestD3 > 80 && recVert137.demoteReason !== "net-negative-regress";
+    check(
+      "iter137: spawner demote memory ignores bypass work and returning legs but keeps vertical-deadend quiet demotes",
+      recBypass137?.quietSteps === 0 && recBypass137?.demoteReason == null &&
+        verticalDemoted137 && returnClean137 && rebased137,
+      `bypass=${JSON.stringify(recBypass137)} vert=${JSON.stringify(recVert137)} ret=${JSON.stringify(recReturn137)}`
+    );
+  }
+
+  // iter137 run-157: a committed descent may recenter/hold briefly, but
+  // eight flat outcomes without losing one y level block the column, clear
+  // the descent clamp, and hand control back instead of cycling to STALL.
+  {
+    const w137 = { [key135(0, 58, 0)]: "bedrock" };
+    const bDesc137 = mkNetherBot135(w137, {
+      pos: new Vec3(0.2, 59, 0.5),
+      items: [{ name: "stone_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    const rawSet137 = bDesc137.setControlState.bind(bDesc137);
+    bDesc137.setControlState = (k, v) => {
+      rawSet137(k, v);
+      if (k === "forward" && v === true && bDesc137._look) {
+        bDesc137.entity.position = new Vec3(bDesc137._look.x, Math.floor(bDesc137._look.y), bDesc137._look.z);
+      }
+    };
+    const stDesc137 = {
+      _fortressAxis: "x",
+      _fortressSign: 1,
+      _committedDescent: { x: 0, z: 0, until: Date.now() + 240000 },
+      _descentLock: { x: 0, z: 0, fy: 52 },
+      _safeTrail: [],
+    };
+    const logs137 = [];
+    let flatSteps137 = 0;
+    for (; flatSteps137 < 10; flatSteps137++) {
+      await fort133.netherHorizonStep(bDesc137, null, stDesc137, (m) => logs137.push(m)).catch(() => null);
+      if (!stDesc137._committedDescent) break;
+    }
+    flatSteps137 += 1;
+    check(
+      "iter137: looped fortress descent hold/center without y progress is capped and releases the descent lock",
+      !stDesc137._committedDescent && !stDesc137._descentLock &&
+        flatSteps137 <= 10 &&
+        (stDesc137._descentColumnBlocks || []).some((b) => b.x === 0 && b.z === 0 && b.until > Date.now()) &&
+        /descent column blocked/.test(logs137.join(" ")),
+      `steps=${flatSteps137} cd=${JSON.stringify(stDesc137._committedDescent)} lock=${JSON.stringify(stDesc137._descentLock)} blocks=${JSON.stringify(stDesc137._descentColumnBlocks)} logs=${logs137.join("|").slice(-240)}`
+    );
+  }
+
+  // iter137 run-157: ordinary nether rock always uses the cheapest adequate
+  // pick; diamond/netherite is reserved for diamond-tier cells such as obsidian.
+  {
+    const mkPicks137 = () => mkNetherBot135({}, {
+      items: [
+        { name: "stone_pickaxe", count: 1, durabilityUsed: 0 },
+        { name: "diamond_pickaxe", count: 1, durabilityUsed: 0 },
+      ],
+      fallback: () => "air",
+    });
+    const ordinary137 = ["blackstone", "basalt", "netherrack", "nether_bricks"];
+    const rows137 = [];
+    for (const name of ordinary137) {
+      const b = mkPicks137();
+      await actions133.equipBestTool(b, { name });
+      rows137.push(`${name}:${b.heldItem?.name}`);
+      const bf = mkPicks137();
+      await fort133.equipPickFor(bf, name);
+      rows137.push(`fort-${name}:${bf.heldItem?.name}`);
+    }
+    const bObs137 = mkPicks137();
+    await actions133.equipBestTool(bObs137, { name: "obsidian" });
+    const bfObs137 = mkPicks137();
+    await fort133.equipPickFor(bfObs137, "obsidian");
+    check(
+      "iter137: stone pick covers blackstone/basalt/netherrack/nether bricks while obsidian keeps the diamond pick",
+      rows137.every((r) => r.endsWith(":stone_pickaxe")) &&
+        bObs137.heldItem?.name === "diamond_pickaxe" && bfObs137.heldItem?.name === "diamond_pickaxe",
+      `rows=${rows137.join(",")} obs=${bObs137.heldItem?.name},${bfObs137.heldItem?.name}`
+    );
+  }
+
 }
 
 console.log(

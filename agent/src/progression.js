@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood, toolRemainingUses } from "./actions.js";
+import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood, toolRemainingUses, cheapestAdequatePick } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
 import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
@@ -18589,15 +18589,7 @@ export async function stairwayUp(bot, mcData, maxSteps = 14, log) {
   const digStair = async (cell) => {
     if (PICK_TIER.test(cell.name)) {
       const items = bot.inventory.items();
-      const pick =
-        (SOFT_STAIR.test(cell.name) && cell.position.y > 0
-          ? items.find((i) => i.name === "stone_pickaxe") ||
-            items.find((i) => i.name === "wooden_pickaxe") ||
-            items.find((i) => i.name === "golden_pickaxe")
-          : null) ||
-        items.find((i) => i.name === "diamond_pickaxe" || i.name === "netherite_pickaxe") ||
-        items.find((i) => i.name === "iron_pickaxe") ||
-        items.find((i) => i.name.includes("pickaxe"));
+      const pick = cheapestAdequatePick(bot, cell) || items.find((i) => i.name.includes("pickaxe"));
       if (pick && bot.heldItem?.name !== pick.name) {
         try {
           await pt(bot.equip(pick, "hand"), 6000, "equip pick");
@@ -18914,9 +18906,7 @@ async function digInReach(bot, block, timeoutMs = 10000, combat = null, attempts
     /* ignore */
   }
   try {
-    pick =
-      bot.inventory.items().find((i) => i.name.includes("diamond_pickaxe")) ||
-      bot.inventory.items().find((i) => i.name.includes("iron_pickaxe")) ||
+    pick = cheapestAdequatePick(bot, block) ||
       bot.inventory.items().find((i) => i.name.includes("pickaxe")) ||
       null;
     if (pick && bot.heldItem?.name !== pick.name) {

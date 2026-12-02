@@ -2634,27 +2634,84 @@ function softStoneDig(block) {
   return SOFT_STONE_RE.test(name);
 }
 
+// Universal pick-tier rule: ordinary rock never spends a precious pick when
+// any cheaper pick can harvest it. minecraft-data's canHarvest is the source
+// of truth when available; the small tier fallback covers mock blocks and the
+// vanilla ore requirements (stone for coal/iron/copper/lapis, iron for
+// gold/redstone/diamond/emerald, diamond for obsidian-grade cells).
+const PICK_TIER_BY_MATERIAL = { golden_pickaxe: 0, wooden_pickaxe: 0, stone_pickaxe: 1, iron_pickaxe: 2, diamond_pickaxe: 3, netherite_pickaxe: 4 };
+const PICK_COST_RANK = { stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 5 };
+const PICK_NEED_DIAMOND_RE = /^(obsidian|crying_obsidian|ancient_debris|respawn_anchor)$/;
+const PICK_NEED_IRON_RE = /^(?:deepslate_)?(?:diamond|emerald|gold|redstone)_ore$/;
+const PICK_NEED_STONE_RE = /^(?:deepslate_)?(?:coal|iron|copper|lapis)_ore$/;
+
+export function requiredPickTier(blockOrName) {
+  const name = String(typeof blockOrName === "string" ? blockOrName : blockOrName?.name || "");
+  if (PICK_NEED_DIAMOND_RE.test(name)) return 3;
+  if (PICK_NEED_IRON_RE.test(name)) return 2;
+  if (PICK_NEED_STONE_RE.test(name)) return 1;
+  return 0;
+}
+
+export function pickHarvestsBlock(item, blockOrName) {
+  const name = String(item?.name || "");
+  if (!/_pickaxe$/.test(name)) return false;
+  if ((PICK_TIER_BY_MATERIAL[name] ?? 0) < requiredPickTier(blockOrName)) return false;
+  const block = typeof blockOrName === "object" ? blockOrName : null;
+  if (block && typeof block.canHarvest === "function" && item?.type != null) {
+    try {
+      return !!block.canHarvest(item.type);
+    } catch {
+      /* fall back to the tier rule */
+    }
+  }
+  return true;
+}
+
+export function cheapestAdequatePickFromItems(items, blockOrName) {
+  const seen = new Set();
+  const picks = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || !/_pickaxe$/.test(String(item.name || ""))) continue;
+    const id = item.slot != null ? `s${item.slot}` : item;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (!pickHarvestsBlock(item, blockOrName)) continue;
+    picks.push(item);
+  }
+  picks.sort((a, b) =>
+    (PICK_COST_RANK[a.name] ?? 90) - (PICK_COST_RANK[b.name] ?? 90) ||
+    (b.durabilityUsed ?? 0) - (a.durabilityUsed ?? 0)
+  );
+  return picks[0] || null;
+}
+
+export function cheapestAdequatePick(bot, blockOrName) {
+  let items = [];
+  try {
+    items = bot.inventory?.items?.() || [];
+  } catch {
+    items = [];
+  }
+  return cheapestAdequatePickFromItems(items, blockOrName);
+}
+
 export async function equipBestTool(bot, block) {
-  // seat the cheapest pick that still harvests soft stone — the iron one
-  // only falls in when nothing cheaper is aboard (deepslate/ore tool)
-  if (softStoneDig(block)) {
-    // tier first (stone > wood > gold), then the most-worn copy — finish a
-    // half-spent pick so the fresh spare stays sealed in the bag
-    const cheap = bot.inventory
-      .items()
-      .filter((i) => /^(stone|wooden|golden|iron)_pickaxe$/.test(i.name))
-      .sort(
-        (a, b) =>
-          ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3 })[a.name] -
-            ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3 })[b.name] ||
-          (b.durabilityUsed ?? 0) - (a.durabilityUsed ?? 0)
-      )[0];
-    if (cheap) {
-      // heldItem is the same Item instance inventory.items() returns — an
-      // identity check keeps a worn twin from shadowing the chosen stack
-      if (bot.heldItem === cheap) return;
+  // best-effort: pickaxe / axe / shovel by name. For pick work choose the
+  // cheapest pick that can actually harvest the block BEFORE delegating to
+  // mineflayer-tool — its speed-ranking otherwise prefers diamond/netherite
+  // and grinds portal-grade tools on ordinary netherrack/blackstone/basalt.
+  const name = block?.name || "";
+  let prefer = "pickaxe";
+  if (/log|wood|plank|leaves|bamboo/.test(name)) prefer = "axe";
+  if (/dirt|sand|gravel|clay|soul|grass|mud|snow|farmland/.test(name)) prefer = "shovel";
+  const oreLike = ORE_RE.test(name);
+  if (prefer === "pickaxe" && !oreLike) {
+    const adequate = cheapestAdequatePick(bot, block);
+    if (adequate) {
+      if (bot.heldItem === adequate || bot.heldItem?.name === adequate.name) return;
       try {
-        await withTimeout(bot.equip(cheap, "hand"), 6000, "equip cheap pick");
+        await withTimeout(bot.equip(adequate, "hand"), 6000, "equip adequate pick");
         return;
       } catch {
         /* fall through to the generic best-tool path */
@@ -2664,20 +2721,28 @@ export async function equipBestTool(bot, block) {
   try {
     if (bot.tool?.equipForBlock) {
       await withTimeout(bot.tool.equipForBlock(block, { requireHarvest: true }), 8000, "equipForBlock timeout");
+      if (prefer === "pickaxe") {
+        // Keep the requireHarvest routing (ores need it), then correct the
+        // seated tool to the cheapest adequate pick: mineflayer-tool ranks
+        // speed and can otherwise leave diamond on iron-tier/ordinary ore.
+        const adequate = cheapestAdequatePick(bot, block);
+        if (adequate && bot.heldItem?.name !== adequate.name) {
+          try {
+            await withTimeout(bot.equip(adequate, "hand"), 6000, "equip adequate pick");
+          } catch {
+            /* the plugin's harvest-valid choice remains acceptable */
+          }
+        }
+      }
       return;
     }
   } catch {
     /* fallthrough */
   }
-  // best-effort: pickaxe / axe / shovel by name
-  const name = block.name || "";
-  let prefer = "pickaxe";
-  if (/log|wood|plank|leaves|bamboo/.test(name)) prefer = "axe";
-  if (/dirt|sand|gravel|clay|soul|grass|mud|snow|farmland/.test(name)) prefer = "shovel";
   let tool = null;
   if (prefer === "pickaxe") {
-    const needsDiamond = /^(obsidian|crying_obsidian|ancient_debris|respawn_anchor)$/.test(name);
-    const needsIron = !needsDiamond && IRON_HARVEST_RE.test(name);
+    const needsDiamond = requiredPickTier(block) >= 3;
+    const needsIron = !needsDiamond && requiredPickTier(block) >= 2;
     const order = needsDiamond
       ? ["diamond", "netherite", "iron", "stone", "wooden", "golden"]
       : needsIron
@@ -2753,18 +2818,11 @@ function canHarvestType(block, type) {
 // among real harvesters: diamond>netherite>iron, like phaseDiamond's entry.
 function bestHarvestPick(bot, blocks) {
   const list = Array.isArray(blocks) ? blocks : [blocks];
-  const rank = (n) => (/diamond/.test(n) ? 0 : /netherite/.test(n) ? 1 : /iron/.test(n) ? 2 : 3);
   let best = null;
-  for (const i of bot.inventory.items()) {
-    if (!i.name.includes("pickaxe")) continue;
-    const works = list.some((b) => {
-      try {
-        return b.canHarvest(i.type);
-      } catch {
-        return false;
-      }
-    });
-    if (works && (!best || rank(i.name) < rank(best.name))) best = i;
+  for (const block of list) {
+    const pick = cheapestAdequatePick(bot, block);
+    if (!pick) continue;
+    if (!best || (PICK_COST_RANK[pick.name] ?? 90) < (PICK_COST_RANK[best.name] ?? 90)) best = pick;
   }
   return best;
 }

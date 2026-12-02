@@ -2,7 +2,7 @@
 // lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
-import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield } from "./actions.js";
+import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield, cheapestAdequatePickFromItems } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
 import { activateShieldOnce, controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
@@ -1024,12 +1024,8 @@ function preciousPickReserved(pick, blockName) {
 }
 
 async function equipPickFor(bot, name) {
-  const items = invItems(bot);
-  let pick = null;
-  for (const want of pickOrderFor(name)) {
-    pick = items.find((i) => i?.name === want && !preciousPickReserved(i, name));
-    if (pick) break;
-  }
+  const items = invItems(bot).filter((i) => !preciousPickReserved(i, name));
+  const pick = cheapestAdequatePickFromItems(items, { name: String(name || "") });
   if (!pick || typeof bot.equip !== "function") return false;
   try {
     await bot.equip(pick, "hand");
@@ -8194,6 +8190,54 @@ async function minePillarStock(bot, mcData, deadline) {
   return dug;
 }
 
+const COMMITTED_DESCENT_FLAT_LIMIT = 8;
+const COMMITTED_DESCENT_FLAT_MS = 22000;
+const DESCENT_COLUMN_BLOCK_MS = 120000;
+
+function descentColumnBlocked(mem, x, z, now = Date.now()) {
+  const list = Array.isArray(mem?._descentColumnBlocks) ? mem._descentColumnBlocks : [];
+  return list.some((b) => b && now < (b.until || 0) && Math.hypot((b.x ?? 0) - x, (b.z ?? 0) - z) <= 2.5);
+}
+
+function noteDescentColumnBlocked(mem, x, z, now = Date.now()) {
+  if (!mem) return;
+  const keep = (Array.isArray(mem._descentColumnBlocks) ? mem._descentColumnBlocks : []).filter((b) => b && now < (b.until || 0) && Math.hypot((b.x ?? 0) - x, (b.z ?? 0) - z) > 2.5);
+  keep.push({ x: Math.floor(x), z: Math.floor(z), until: now + DESCENT_COLUMN_BLOCK_MS });
+  mem._descentColumnBlocks = keep.slice(-12);
+}
+
+function committedDescentFlatExceeded(bot, mem, d, log) {
+  const q = bot?.entity?.position;
+  if (!q || !d) return false;
+  const now = Date.now();
+  const cy = Math.floor(q.y);
+  if (!Number.isFinite(d.lowY)) {
+    d.lowY = cy;
+    return false;
+  }
+  if (cy < d.lowY) {
+    d.lowY = cy;
+    d.flatN = 0;
+    d.flatSince = 0;
+    return false;
+  }
+  d.flatN = (d.flatN || 0) + 1;
+  if (!d.flatSince) d.flatSince = now;
+  if ((d.flatN || 0) < COMMITTED_DESCENT_FLAT_LIMIT && now - d.flatSince < COMMITTED_DESCENT_FLAT_MS) return false;
+  const bx = Number.isFinite(d.x) ? d.x : Math.floor(q.x);
+  const bz = Number.isFinite(d.z) ? d.z : Math.floor(q.z);
+  noteDescentColumnBlocked(mem, bx, bz, now);
+  mem._committedDescent = null;
+  const lock = mem._descentLock;
+  if (lock && (!Number.isFinite(lock.x) || !Number.isFinite(lock.z) || Math.hypot(lock.x - bx, lock.z - bz) <= 4)) {
+    mem._descentLock = null;
+    mem._lockHolds = 0;
+  }
+  mem._oscRing = [];
+  log?.(`[nether] descent column blocked @${bx},${bz} y=${cy} — no drop in ${d.flatN} flat holds`);
+  return true;
+}
+
 // iter52: the committed descent — the mirror of the committed rise. A
 // beamdead at height means the pillar top is spent; the only productive
 // continuation is DOWN the bot's own column to the walkable delta floor
@@ -8343,6 +8387,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
   if (await recenterOpenShaft()) {
     halt(bot);
     const q1 = bot.entity?.position;
+    if (committedDescentFlatExceeded(bot, mem, d, log)) return travelDone(log, `fortress descent blocked y=${Math.floor(q1?.y ?? y)}`);
     return travelDone(log, `fortress descent center y=${Math.floor(q1?.y ?? y)}`);
   }
   const sideStepDown = async () => {
@@ -8534,6 +8579,7 @@ async function committedDescentStep(bot, mcData, mem, log, deadline) {
       return travelDone(log, `fortress rise abort relocate y=${y}`);
     }
   }
+  if (committedDescentFlatExceeded(bot, mem, d, log)) return travelDone(log, `fortress descent blocked y=${y}`);
   return travelDone(log, `fortress descent hold y=${y}`);
 }
 
@@ -9689,6 +9735,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
       !mem._relocate &&
       !mem._committedRise &&
       !mem._committedDescent &&
+      !descentColumnBlocked(mem, Math.floor(pp.x), Math.floor(pp.z)) &&
       pp.y >= 58 &&
       pp.y < 92 &&
       !localClimbColumn(bot, Math.floor(pp.x), Math.floor(pp.y), Math.floor(pp.z)).good &&
@@ -11104,6 +11151,7 @@ const APPROACH_BUDGET_HORIZ_STEP_M = 8;
 const APPROACH_BUDGET_VERTICAL_STEP_M = 2.5;
 const APPROACH_REGRESS_D3 = 8;
 const APPROACH_REGRESS_MS = 20000;
+const APPROACH_REGRESS_RETURN_M = 1.5;
 
 function approachTargetMetrics(me, target) {
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -11125,6 +11173,32 @@ function approachShelfBypassMetrics(m) {
 
 function approachInWorkZone(m) {
   return !!m && m.d3 <= APPROACH_WORK_ZONE_D3 && m.dy <= APPROACH_WORK_ZONE_DY;
+}
+
+function approachRebaseAfterDemote(rec, m, now) {
+  if (!rec || !m || !(rec.demotedUntil > 0) || now < rec.demotedUntil || rec.rebasedAfterDemote) return;
+  rec.bestH = m.hd;
+  rec.misses = 0;
+  rec.samples = [];
+  rec.stuck = false;
+  rec.hardFails = 0;
+  rec.firstHardFailAt = 0;
+  rec.lastImproveAt = now;
+  rec.bestD3 = m.d3;
+  rec.bestDy = m.dy;
+  rec.budgetRefH = m.hd;
+  rec.budgetRefDy = m.dy;
+  rec.cumMs = 0;
+  rec.cumLastAt = now;
+  rec.regressSince = 0;
+  rec.regressRefD3 = 0;
+  rec.quietSteps = 0;
+  rec.firstQuietAt = 0;
+  rec.stallRefD = m.d3;
+  rec.stallRefDy = m.dy;
+  rec.stallRefH = m.hd;
+  rec.stallRefAt = now;
+  rec.rebasedAfterDemote = true;
 }
 
 function approachNoteCumulative(rec, m, now, active = true, bot = null, target = null) {
@@ -11168,9 +11242,21 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     m.d3 > rec.bestD3 + APPROACH_REGRESS_D3 &&
     m.d3 > APPROACH_WORK_ZONE_D3;
   if (regressed) {
-    if (!rec.regressSince) rec.regressSince = now;
+    if (!rec.regressSince) {
+      rec.regressSince = now;
+      rec.regressRefD3 = m.d3;
+    } else if (!Number.isFinite(rec.regressRefD3)) {
+      rec.regressRefD3 = m.d3;
+    } else if (m.d3 <= rec.regressRefD3 - APPROACH_REGRESS_RETURN_M) {
+      // Being far from the historical best is not backing out: a return leg
+      // that is measurably closing is positive approach work, even while it
+      // is still outside the old best+8 envelope.
+      rec.regressSince = 0;
+      rec.regressRefD3 = 0;
+    }
   } else {
     rec.regressSince = 0;
+    rec.regressRefD3 = 0;
   }
   if (!(rec.demotedUntil > now)) {
     const budgetOut = (rec.cumMs || 0) >= APPROACH_CUMULATIVE_BUDGET_MS;
@@ -11183,6 +11269,7 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
       rec.firstQuietAt = 0;
       rec.cumMs = 0;
       rec.regressSince = 0;
+      rec.regressRefD3 = 0;
     }
   }
   return rec;
@@ -11217,9 +11304,10 @@ function approachNoteProgress(bot, target, active = true) {
     try { bot._approachLevelProgress = box; } catch { return null; }
   }
   let rec = box[key];
-  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0, bestD3: Infinity, bestDy: Infinity, stallRefD: Infinity, stallRefDy: Infinity, stallRefH: Infinity, stallRefAt: 0, quietSteps: 0, firstQuietAt: 0, cumMs: 0, cumLastAt: 0, regressSince: 0, enteredWorkZoneAt: 0 };
+  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0, rebasedAfterDemote: false, bestD3: Infinity, bestDy: Infinity, stallRefD: Infinity, stallRefDy: Infinity, stallRefH: Infinity, stallRefAt: 0, quietSteps: 0, firstQuietAt: 0, cumMs: 0, cumLastAt: 0, regressSince: 0, regressRefD3: 0, enteredWorkZoneAt: 0 };
   const m = approachTargetMetrics(me, target);
   if (!m) return null;
+  approachRebaseAfterDemote(rec, m, now);
   const hd = m.hd;
   if (!Number.isFinite(rec.bestD3) || m.d3 < rec.bestD3) rec.bestD3 = m.d3;
   if (!Number.isFinite(rec.bestDy) || m.dy < rec.bestDy) rec.bestDy = m.dy;
@@ -11263,6 +11351,7 @@ function approachDemoteTarget(bot, target, rec, ttlMs, reason) {
   rec.demotedUntil = now + ttlMs;
   rec.demoteCount = (rec.demoteCount || 0) + 1;
   rec.demoteReason = String(reason || "unreachable").slice(0, 90);
+  rec.rebasedAfterDemote = false;
   if (!wasActive) {
     const key = approachTargetMemoryKey(bot, target);
     if (bot?._blazeSpawnerTargetKeys?.[key]) {
@@ -11299,6 +11388,7 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   const now = Date.now();
   const m = approachTargetMetrics(me, target);
   if (!m) return null;
+  approachRebaseAfterDemote(rec, m, now);
   const hd = m.hd;
   if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
     rec.bestH = hd;
@@ -11318,8 +11408,20 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   }
   const combatBusy = (bot?._combatInterruptUntil || 0) > now || (bot?._split5BlazeMeleeUntil || 0) > now;
   const approaching = m.hd > 5 || m.dy > 3;
-  if (!combatBusy && approaching) {
-    if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) {
+  const closeVerticalDeadend = m.hd <= 2.5 && m.dy > 3;
+  const microBypassWork = result === "went" && /;micro=/.test(String(reason || "")) && !closeVerticalDeadend;
+  if (combatBusy && approaching) {
+    // A real melee/heal interrupt is not quiet approach time; leaving the
+    // wall clock running turned a short fight into a stale 45s stall after
+    // the approach resumed.
+    approachReset3DWindow(rec, m, now);
+  } else if (!combatBusy && approaching) {
+    if (microBypassWork) {
+      // A sideways/digging microstep is active bypass work. It still spends
+      // the cumulative 105s no-milestone budget below, but it is not the
+      // false "quiet" no-work series a direct forward stall represents.
+      approachReset3DWindow(rec, m, now);
+    } else if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) {
       approachReset3DWindow(rec, m, now);
     } else {
       rec.quietSteps = (rec.quietSteps || 0) + 1;
