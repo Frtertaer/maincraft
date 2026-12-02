@@ -10932,7 +10932,7 @@ function approachTargetMemoryKey(bot, target) {
   return `${Math.floor(target?.x ?? 0)},${ty},${Math.floor(target?.z ?? 0)}`;
 }
 
-const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|no-safe-step|sealed-wall|walk-blocked|void-veto|bridge-place-fail|vertical-blocked|no-safe-descent|no-3d-progress)/;
+const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|no-safe-step|sealed-wall|walk-blocked|void-veto|bridge-place-fail|vertical-blocked|no-safe-descent|no-3d-progress|lava-blocked)/;
 const APPROACH_DEMOTE_NO_PROGRESS_MS = 60000;
 const APPROACH_DEMOTE_REFUSALS = 6;
 const APPROACH_DEMOTE_QUIET_MS = 45000;
@@ -10943,6 +10943,9 @@ const APPROACH_CUMULATIVE_GAP_MS = 30000;
 const APPROACH_CUMULATIVE_DEMOTE_MS = 360000;
 const APPROACH_WORK_ZONE_D3 = 14;
 const APPROACH_WORK_ZONE_DY = 4;
+const APPROACH_BUDGET_HORIZ_M = 14;
+const APPROACH_BUDGET_HORIZ_STEP_M = 8;
+const APPROACH_BUDGET_VERTICAL_STEP_M = 2.5;
 const APPROACH_REGRESS_D3 = 8;
 const APPROACH_REGRESS_MS = 20000;
 
@@ -10968,15 +10971,35 @@ function approachNoteCumulative(rec, m, now, active = true) {
     rec.cumMs = 0;
     rec.cumLastAt = now;
     rec.regressSince = 0;
+    rec.budgetRefH = m.hd;
+    rec.budgetRefDy = m.dy;
     return rec;
   }
   if (!active) return rec;
-  const last = Number(rec.cumLastAt || 0);
-  if (last > 0) {
-    const gap = now - last;
-    if (gap > 0) rec.cumMs = (rec.cumMs || 0) + Math.min(gap, APPROACH_CUMULATIVE_GAP_MS);
+  if (!Number.isFinite(rec.budgetRefH)) rec.budgetRefH = m.hd;
+  if (!Number.isFinite(rec.budgetRefDy)) rec.budgetRefDy = m.dy;
+  const horizontalMilestone =
+    rec.budgetRefH > APPROACH_BUDGET_HORIZ_M &&
+    m.hd <= rec.budgetRefH - APPROACH_BUDGET_HORIZ_STEP_M;
+  const verticalMilestone =
+    m.hd <= APPROACH_BUDGET_HORIZ_M &&
+    m.dy > APPROACH_WORK_ZONE_DY &&
+    m.dy <= rec.budgetRefDy - APPROACH_BUDGET_VERTICAL_STEP_M;
+  if (horizontalMilestone || verticalMilestone) {
+    rec.cumMs = 0;
+    rec.cumLastAt = now;
+    rec.regressSince = 0;
+    rec.budgetRefH = m.hd;
+    rec.budgetRefDy = m.dy;
+    rec.lastMilestoneAt = now;
+  } else {
+    const last = Number(rec.cumLastAt || 0);
+    if (last > 0) {
+      const gap = now - last;
+      if (gap > 0) rec.cumMs = (rec.cumMs || 0) + Math.min(gap, APPROACH_CUMULATIVE_GAP_MS);
+    }
+    rec.cumLastAt = now;
   }
-  rec.cumLastAt = now;
   const regressed =
     Number.isFinite(rec.bestD3) &&
     m.d3 > rec.bestD3 + APPROACH_REGRESS_D3 &&
@@ -11153,6 +11176,25 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
 
 function approachTargetDemoted(bot, target) {
   return (approachLevelRecord(bot, target)?.demotedUntil || 0) > Date.now();
+}
+
+function approachNoteLavaBlocked(bot, target) {
+  if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  approachNoteProgress(bot, target);
+  approachNoteAccessOutcome(bot, target, "refused", "lava-blocked");
+  const rec = approachLevelRecord(bot, target);
+  const now = Date.now();
+  if (rec && !(rec.demotedUntil > now)) {
+    rec.demotedAt = now;
+    rec.demotedUntil = now + APPROACH_DEMOTE_MS;
+    rec.demoteCount = (rec.demoteCount || 0) + 1;
+    rec.demoteReason = "lava-blocked";
+    rec.hardFails = 0;
+    rec.firstHardFailAt = 0;
+    rec.quietSteps = 0;
+    rec.firstQuietAt = 0;
+  }
+  return rec;
 }
 
 function approachNoteTrail(bot) {
@@ -12609,6 +12651,131 @@ async function unblockBlazeLava(bot, blazes, deadline, mem = null, mcData = null
   return false;
 }
 
+const BLAZE_LAVA_POCKET_MS = 30000;
+const BLAZE_LAVA_POCKET_CYCLES = 8;
+const BLAZE_LAVA_POCKET_SPAN_M = 4;
+const BLAZE_LAVA_BLOCK_MS = 90000;
+
+function blazeLavaPocketNote(mem, me, now = Date.now()) {
+  if (!mem || !me) return { due: false, n: 0, span: 0 };
+  let rec = mem._blazeLavaPocket;
+  if (!rec || now - (rec.at || 0) > 45000) {
+    rec = mem._blazeLavaPocket = { since: now, at: now, n: 0, samples: [] };
+  }
+  rec.n = (rec.n || 0) + 1;
+  rec.at = now;
+  rec.samples.push({ x: me.x, y: me.y, z: me.z, at: now });
+  rec.samples = rec.samples.filter((s) => now - s.at <= 35000).slice(-16);
+  let span = 0;
+  for (const a of rec.samples) {
+    for (const b of rec.samples) {
+      span = Math.max(span, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
+    }
+  }
+  const stationary = now - rec.since >= BLAZE_LAVA_POCKET_MS && span <= BLAZE_LAVA_POCKET_SPAN_M;
+  return { rec, due: rec.n >= BLAZE_LAVA_POCKET_CYCLES || stationary, n: rec.n, span };
+}
+
+function blazeMarkLavaBlocked(bot, mem, me, threats, spawner) {
+  const now = Date.now();
+  const x = Math.floor(me.x);
+  const y = Math.floor(me.y);
+  const z = Math.floor(me.z);
+  mem._blazeLavaBlockedUntil = Math.max(mem._blazeLavaBlockedUntil || 0, now + BLAZE_LAVA_BLOCK_MS);
+  mem._blazeLavaBlockedCell = { x, y, z, at: now };
+  approachNoteCellVeto(bot, x, y, z, BLAZE_LAVA_BLOCK_MS);
+  const aim = spawner || threats?.[0]?.position || null;
+  if (!aim) return;
+  const dx = aim.x - me.x;
+  const dy = aim.y - me.y;
+  const dz = aim.z - me.z;
+  const dirs = [];
+  if (Math.abs(dx) > 0.75) dirs.push([Math.sign(dx), 0, 0]);
+  if (Math.abs(dz) > 0.75) dirs.push([0, 0, Math.sign(dz)]);
+  if (dy < -1) dirs.push([0, -1, 0]);
+  if (dy > 1) dirs.push([0, 1, 0]);
+  for (const [sx, sy, sz] of dirs.slice(0, 3)) {
+    approachNoteCellVeto(bot, x + sx, y + sy, z + sz, BLAZE_LAVA_BLOCK_MS);
+  }
+}
+
+async function blazeLavaRetreatStep(bot, mcData, mem, awayFrom, deadline) {
+  const end = Math.min(Number.isFinite(deadline) ? deadline : Date.now() + 4500, Date.now() + 4500);
+  if (await approachTrailbackStep(bot, mcData, awayFrom, end).catch(() => false)) return true;
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  const ax = awayFrom && Number.isFinite(awayFrom.x) ? Math.floor(awayFrom.x) + 0.5 : null;
+  const az = awayFrom && Number.isFinite(awayFrom.z) ? Math.floor(awayFrom.z) + 0.5 : null;
+  const awayH = ax == null ? null : Math.hypot(me.x - ax, me.z - az);
+  const openCell = (x, y, z, strict) => {
+    if (lavaGoal(bot, x, y, z) || cellHazard(bot, x, y, z)) return false;
+    if (strict && !dropSafe(bot, x, y, z)) return false;
+    const floor = blockAt(bot, x, y - 1, z);
+    const feet = blockAt(bot, x, y, z);
+    const head = blockAt(bot, x, y + 1, z);
+    return standableFloor(floor) && isAir(feet) && isAir(head);
+  };
+  const stepTo = async (x, y, z, strict = false) => {
+    if (!openCell(x, y, z, strict)) return false;
+    const hopEnd = Math.min(end, Date.now() + 2400);
+    let went = await safeGoto(bot, mcData, x + 0.5, y, z + 0.5, 0.65, hopEnd, true).catch(() => false);
+    if (!went) {
+      const micro = await fortressMicroStep(bot, mcData, { x: x + 0.5, y, z: z + 0.5 }, hopEnd, { moveOnly: true }).catch(() => null);
+      went = micro?.moved === true;
+    }
+    if (!went) went = await sneakStep(bot, x, y, z, hopEnd).catch(() => false);
+    const np = bot.entity?.position;
+    if (!went || !np || Math.hypot(np.x - (x + 0.5), np.z - (z + 0.5)) >= 1.6) return false;
+    if (lavaGoal(bot, Math.floor(np.x), Math.floor(np.y), Math.floor(np.z))) return false;
+    approachNoteTrail(bot);
+    return true;
+  };
+  const trail = Array.isArray(mem?._safeTrail) ? mem._safeTrail : [];
+  let tried = 0;
+  for (let i = trail.length - 1; i >= 0 && tried < 8 && Date.now() < end - 800; i--) {
+    const cur = bot.entity?.position;
+    const c = trail[i];
+    if (!cur || !c) break;
+    const hd = Math.hypot(c.x + 0.5 - cur.x, c.z + 0.5 - cur.z);
+    if (hd < 0.65 || hd > 7 || Math.abs((c.y ?? Math.floor(cur.y)) - Math.floor(cur.y)) > 2) continue;
+    if (awayH != null) {
+      const cH = Math.hypot(c.x + 0.5 - ax, c.z + 0.5 - az);
+      const curH = Math.hypot(cur.x - ax, cur.z - az);
+      if (cH <= curH + 0.2) continue;
+    }
+    tried += 1;
+    if (await stepTo(c.x, c.y, c.z, false)) return true;
+  }
+  const cur = bot.entity?.position;
+  if (!cur || Date.now() > end - 900) return false;
+  const bx = Math.floor(cur.x);
+  const by = Math.floor(cur.y);
+  const bz = Math.floor(cur.z);
+  const candidates = [];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, 1]) {
+      const x = bx + dx;
+      const y = by + dy;
+      const z = bz + dz;
+      if (!openCell(x, y, z, true)) continue;
+      let gain = 0;
+      if (awayH != null) {
+        const h0 = Math.hypot(cur.x - ax, cur.z - az);
+        const h1 = Math.hypot(x + 0.5 - ax, z + 0.5 - az);
+        gain = h1 - h0;
+        if (gain < 0.2) continue;
+      }
+      candidates.push({ x, y, z, score: gain + dy * 0.35 });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  for (const c of candidates.slice(0, 4)) {
+    if (Date.now() > end - 700) break;
+    if (await stepTo(c.x, c.y, c.z, true)) return true;
+  }
+  return false;
+}
+
 export async function farmBlazeStep(bot, mcData, state, log) {
   if (!bot?.entity?.position) return null;
   const blazes = blazeEntities(bot, 32); // the open blaze cluster
@@ -12703,6 +12870,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       fmem._blazeLavaAnchorY = null;
       fmem._blazeLavaAnchorKey = null;
       fmem._blazeLavaDescentCapped = false;
+      fmem._blazeLavaPocket = null;
     }
     // Lava / void blaze: never close the gap. A spawner camp already in
     // range can still stand; otherwise the step is the hold — shield up,
@@ -12711,14 +12879,38 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     // the blaze is only below us, otherwise one dry sneak step or a
     // single-cell plug. The feet cell of lava stays illegal.
     if (!target && unsafe.length && !camping) {
+      const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
+      if (dryOnly && fortressDescentOwns(fmem, me)) return null;
+      const nowLava = Date.now();
+      const lavaBlocked = (fmem._blazeLavaBlockedUntil || 0) > nowLava;
+      const pocket = lavaBlocked ? null : blazeLavaPocketNote(fmem, me, nowLava);
+      if (lavaBlocked || pocket?.due) {
+        if (!lavaBlocked) {
+          blazeMarkLavaBlocked(bot, fmem, me, unsafe, spawner);
+          if (spawner) approachNoteLavaBlocked(bot, spawner);
+        }
+        const escaped = await blazeLavaRetreatStep(bot, mcData, fmem, spawner || unsafe[0]?.position || null, deadline).catch(() => false);
+        fmem._blazeLavaCell = null;
+        fmem._blazeLavaN = 0;
+        fmem._blazeLavaEscape = false;
+        fmem._blazeLavaAnchorY = null;
+        fmem._blazeLavaAnchorKey = null;
+        fmem._blazeLavaDescentCapped = false;
+        fmem._blazeLavaPocket = null;
+        if (escaped) {
+          halt(bot);
+          return farmDone(log, "blaze lava-block retreat", rods());
+        }
+        await holdShield(bot, unsafe[0]);
+        halt(bot);
+        return null;
+      }
       const cell = `${Math.floor(me.x)},${Math.floor(me.y)},${Math.floor(me.z)}`;
       if (fmem._blazeLavaCell === cell) fmem._blazeLavaN = (fmem._blazeLavaN || 0) + 1;
       else {
         fmem._blazeLavaCell = cell;
         fmem._blazeLavaN = 1;
       }
-      const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
-      if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       if ((fmem._blazeLavaN || 0) >= 4 || fmem._blazeLavaEscape) {
         fmem._blazeLavaEscape = true;
         const moved = await unblockBlazeLava(bot, unsafe, deadline, fmem, mcData).catch(() => false);

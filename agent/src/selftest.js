@@ -10185,6 +10185,42 @@ const mkCtx = (world, over = {}) => ({
     }
 
     {
+      const cage132 = { x: 0, y: 40, z: 0 };
+      const bRoute132 = mkNetherBot({}, { pos: new Vec3(100.5, 48, 0.5), fallback: () => "air" });
+      fortMod.approachNoteProgress(bRoute132, cage132);
+      for (const x of [91, 82, 73, 64, 55, 46, 37, 28, 19]) {
+        const recNow132 = bRoute132._approachLevelProgress?.["0,40,0"];
+        if (recNow132) recNow132.cumLastAt = Date.now() - 16000;
+        bRoute132.entity.position = new Vec3(x + 0.5, 48, 0.5);
+        fortMod.approachNoteProgress(bRoute132, cage132);
+      }
+      const recRoute132 = bRoute132._approachLevelProgress?.["0,40,0"];
+      check(
+        "iter132: a >105s far approach with real 8m horizontal milestones does not demote the working spawner",
+        fortMod.approachTargetDemoted(bRoute132, cage132) === false &&
+          (recRoute132?.cumMs || 0) < 105000 &&
+          (recRoute132?.lastMilestoneAt || 0) > 0,
+        `rec=${JSON.stringify(recRoute132)}`
+      );
+
+      const bWig132 = mkNetherBot({}, { pos: new Vec3(30.5, 48, 0.5), fallback: () => "air" });
+      fortMod.approachNoteProgress(bWig132, cage132);
+      for (let i = 0; i < 8; i++) {
+        const recNow132 = bWig132._approachLevelProgress?.["0,40,0"];
+        if (recNow132) recNow132.cumLastAt = Date.now() - 16000;
+        bWig132.entity.position = new Vec3(30.5, 48 + ((i % 3) - 1) * 3, 0.5);
+        fortMod.approachNoteProgress(bWig132, cage132);
+      }
+      const recWig132 = bWig132._approachLevelProgress?.["0,40,0"];
+      check(
+        "iter132: vertical wiggle at fixed horiz=30m still exhausts the no-progress budget",
+        fortMod.approachTargetDemoted(bWig132, cage132) === true &&
+          recWig132?.demoteReason === "cum-no-work-zone",
+        `rec=${JSON.stringify(recWig132)}`
+      );
+    }
+
+    {
       const { CombatReflex } = await import("./combat-reflex.js");
       const bZero131 = mkNetherBot(
         { [NKey(0, 47, 0)]: "nether_bricks" },
@@ -17159,6 +17195,66 @@ const mkCtx = (world, over = {}) => ({
         !/err /.test(textL),
       `q=${qL.x.toFixed(1)},${qL.y.toFixed(1)},${qL.z.toFixed(1)} feet=${feetL?.name} under=${underL?.name} ${textL.slice(0, 260)}`
     );
+
+    {
+      const wPocket132 = {};
+      for (let x = 178; x <= 186; x++) {
+        for (let z = -150; z <= -146; z++) wPocket132[NKey(x, 68, z)] = "basalt";
+      }
+      wPocket132[NKey(184, 67, -148)] = "lava";
+      wPocket132[NKey(184, 60, -148)] = "lava";
+      const bPocket132 = mkRoof(wPocket132, {
+        pos: new Vec3(184.5, 69, -147.5),
+        items: [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 32 }, { name: "stone_sword", count: 1 }],
+        health: 20,
+        food: 20,
+        fallback: () => "air",
+      });
+      patchWalk(bPocket132);
+      bPocket132.lookAt = async (p) => { bPocket132._look = { x: p.x, y: p.y, z: p.z }; };
+      bPocket132.entities[132] = { id: 132, name: "blaze", type: "mob", position: new Vec3(184.5, 61, -147.5), isValid: true };
+      bPocket132._approachTrail = [
+        { x: 184, y: 69, z: -148 },
+        { x: 183, y: 69, z: -148 },
+        { x: 182, y: 69, z: -148 },
+        { x: 181, y: 69, z: -148 },
+      ];
+      const cagePocket132 = { x: 197, y: 69, z: -148 };
+      const stPocket132 = {
+        _scSpawner: cagePocket132,
+        _scanAt: { spawner: { x: 184.5, z: -147.5 } },
+      };
+      const msgsPocket132 = [];
+      let retreatPocket132 = -1;
+      for (let i = 0; i < 9; i++) {
+        const r = await fortMod.farmBlazeStep(bPocket132, null, stPocket132, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+        const msg = r?.message || "null";
+        msgsPocket132.push(msg);
+        if (/lava-block retreat/.test(msg)) {
+          retreatPocket132 = i;
+          break;
+        }
+      }
+      const textPocket132 = msgsPocket132.join(" | ");
+      const qPocket132 = bPocket132.entity.position;
+      const feetPocket132 = bPocket132.blockAt(new Vec3(Math.floor(qPocket132.x), Math.floor(qPocket132.y), Math.floor(qPocket132.z)));
+      const underPocket132 = bPocket132.blockAt(new Vec3(Math.floor(qPocket132.x), Math.floor(qPocket132.y) - 1, Math.floor(qPocket132.z)));
+      const lavaCycleMsgs132 = msgsPocket132.filter((m) => /blaze held — lava|blaze lava-unblock/.test(m));
+      check(
+        "iter132: repeated lava-held/unblock cycles demote the lava-blocked spawner and breadcrumb-retreat before stall",
+        retreatPocket132 >= 0 &&
+          retreatPocket132 <= 7 &&
+          lavaCycleMsgs132.length <= 7 &&
+          qPocket132.x < 184 &&
+          feetPocket132?.name !== "lava" &&
+          underPocket132?.name !== "lava" &&
+          (stPocket132._blazeLavaBlockedUntil || 0) > Date.now() &&
+          fortMod.approachTargetDemoted(bPocket132, cagePocket132) === true &&
+          bPocket132._approachLevelProgress?.["197,69,-148"]?.demoteReason === "lava-blocked" &&
+          !/err /.test(textPocket132),
+        `retreat=${retreatPocket132} cycles=${lavaCycleMsgs132.length} q=${qPocket132.x.toFixed(1)},${qPocket132.y.toFixed(1)},${qPocket132.z.toFixed(1)} rec=${JSON.stringify(bPocket132._approachLevelProgress)} msgs=${textPocket132.slice(0, 320)}`
+      );
+    }
   }
 
       // Defense reflex: an hp drop to 14 behind cooked porkchop is a
