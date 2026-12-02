@@ -28861,7 +28861,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const deadline = Date.now() + 18000;
   let blazes = split5BlazeEntities(bot, 48);
   const spawner = split5LocateSpawner(bot, state, seed.spawner || null);
-  if (spawner?.position) nfApproachNoteProgress(bot, spawner.position, false);
+  if (spawner?.position) {
+    nfApproachNoteProgress(bot, spawner.position, false);
+    state._blazeSpawnerApproach = {
+      x: Math.floor(spawner.position.x),
+      y: Math.floor(spawner.position.y),
+      z: Math.floor(spawner.position.z),
+      at: Date.now(),
+      owner: "split5",
+    };
+  } else if (state._blazeSpawnerApproach?.owner === "split5") {
+    delete state._blazeSpawnerApproach;
+  }
   const drops = split5RodDrops(bot, state, 24);
   const noFarmWork = !drops.length && !blazes.length && !spawner;
 
@@ -29678,6 +29689,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       ? state._spawnFail
       : { key: sfail, n: 0, x: Math.round(p0s.x), z: Math.round(p0s.z) };
     if (state._spawnFail.n < 3) {
+      state._blazeSpawnerApproach = {
+        x: Math.floor(spawner.position.x),
+        y: Math.floor(spawner.position.y),
+        z: Math.floor(spawner.position.z),
+        at: Date.now(),
+        owner: "phase",
+      };
       const stepped = await fortressApproach(bot, mcData, spawner.position, Date.now() + 60000).catch(() => null);
       if (stepped === "went" || stepped === "near") {
         state._spawnFail = null;

@@ -19643,6 +19643,98 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter134 run-154 A: a live split5/phase spawner approach is not
+  // preempted by the legacy lava hold/retreat owner, and that retreat is
+  // hard-capped instead of repeating for the whole blocked window.
+  {
+    const srcDir134 = path.dirname(fileURLToPath(import.meta.url));
+    const fortSrc134 = fs.readFileSync(path.join(srcDir134, "nether-fortress.js"), "utf8");
+    const progSrc134 = fs.readFileSync(path.join(srcDir134, "progression.js"), "utf8");
+    const mkLava134 = () => {
+      const b = {
+        entity: { position: new Vec3(184.5, 69, -147.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0) },
+        entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+        inventory: { items: () => [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 16 }], slots: new Array(46).fill(null) },
+        heldItem: { name: "diamond_pickaxe", count: 1 },
+        blockAt(pt) {
+          const x = Math.floor(pt.x), y = Math.floor(pt.y), z = Math.floor(pt.z);
+          let name = y === 68 ? "basalt" : "air";
+          if (x === 184 && y === 67 && z === -148) name = "lava";
+          return { name, boundingBox: name === "air" ? "empty" : "block", position: new Vec3(x, y, z), diggable: true };
+        },
+        findBlocks: () => [], findBlock: () => null,
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState() {}, clearControlStates() {}, lookAt: async () => {}, activateItem() {}, deactivateItem() {},
+      };
+      b.entities[134] = { id: 134, name: "blaze", type: "mob", position: new Vec3(184.5, 61, -147.5), isValid: true };
+      return b;
+    };
+    const bApproach134 = mkLava134();
+    const stApproach134 = {
+      fortressContact: { x: 184, y: 60, z: -148 },
+      _blazeSpawnerApproach: { x: 197, y: 69, z: -148, at: Date.now(), owner: "split5" },
+      _scanAt: { spawner: { x: 184.5, z: -147.5 } },
+    };
+    const beforeApproach134 = bApproach134.entity.position.clone();
+    const rApproach134 = await fort133.farmBlazeStep(bApproach134, null, stApproach134, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const bCap134 = mkLava134();
+    const stCap134 = {
+      _scanAt: { spawner: { x: 184.5, z: -147.5 } },
+      _blazeLavaBlockedUntil: Date.now() + 90000,
+      _blazeLavaRetreat: { key: "184,-148", steps: 8, startX: 184.5, startZ: -147.5, startedAt: Date.now(), done: false, coolUntil: 0 },
+    };
+    const rCap134 = await fort133.farmBlazeStep(bCap134, null, stCap134, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    check(
+      "iter134: active spawner approach bypasses legacy lava owner; lava-block retreat hard-caps at 8 steps",
+      rApproach134 == null &&
+        Math.hypot(beforeApproach134.x - bApproach134.entity.position.x, beforeApproach134.y - bApproach134.entity.position.y, beforeApproach134.z - bApproach134.entity.position.z) < 0.01 &&
+        rCap134 == null &&
+        (stCap134._blazeLavaRetreat?.coolUntil || 0) > Date.now() &&
+        /BLAZE_LAVA_RETREAT_MAX_STEPS = 8/.test(fortSrc134) &&
+        /BLAZE_LAVA_RETREAT_MAX_TRAIL_M = 14/.test(fortSrc134) &&
+        /_blazeSpawnerApproach/.test(progSrc134),
+      `approach=${JSON.stringify(rApproach134)} cap=${JSON.stringify(rCap134)} rec=${JSON.stringify(stCap134._blazeLavaRetreat)}`
+    );
+  }
+
+  // iter134 run-154 B: with fortress memory nearby, oscillation/fullRoof
+  // machinery may not turn the approach into a y=110+ roof tunnel; an
+  // already-high bot is handed to the verified descent/return path.
+  {
+    const srcDir134 = path.dirname(fileURLToPath(import.meta.url));
+    const fortSrc134 = fs.readFileSync(path.join(srcDir134, "nether-fortress.js"), "utf8");
+    const roofSrc134 = fs.readFileSync(path.join(srcDir134, "nether-roof.js"), "utf8");
+    const bHigh134 = {
+      entity: { position: new Vec3(0.5, 70, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0) },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "netherrack", count: 32 }], slots: new Array(46).fill(null) },
+      heldItem: null,
+      blockAt(pt) {
+        const q = { x: Math.floor(pt.x), y: Math.floor(pt.y), z: Math.floor(pt.z) };
+        const solid = q.y <= 69;
+        return { name: solid ? "netherrack" : "air", boundingBox: solid ? "block" : "empty", position: new Vec3(q.x, q.y, q.z), diggable: true };
+      },
+      findBlocks: () => [], findBlock: () => null,
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {}, lookAt: async () => {},
+    };
+    const stHigh134 = { _roofMode: true, _fortressSite: { x: 20, y: 52, z: 0 } };
+    const logsHigh134 = [];
+    const rHigh134 = await roof133.roofHighwayStep(bHigh134, null, stHigh134, (m) => logsHigh134.push(m), Date.now() + 6000).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const textHigh134 = `${rHigh134?.message || ""} ${logsHigh134.join(" ")}`;
+    const yHigh134 = bHigh134.entity.position.y;
+    check(
+      "iter134: known nearby fortress suppresses roof retarget/fullRoof and high site returns to descent",
+      fort133.fortressMemoryAnchor(stHigh134, bHigh134.entity.position, fort133.FORTRESS_MEMORY_NEAR_H)?.source === "site" &&
+        rHigh134 == null && stHigh134._roofMode === false && yHigh134 <= 70.01 &&
+        !/roof (lip-rise|sealed-rise|rise|tunnel|bridge|ceiling)/.test(textHigh134) &&
+        /roofSearchOnly\(mem, fy0, p/.test(fortSrc134) &&
+        /workCapY != null/.test(fortSrc134) &&
+        /memoryWorkCap|roof site-return|memoryDH <= 56/.test(roofSrc134),
+      `r=${JSON.stringify(rHigh134)} y=${yHigh134} roof=${stHigh134._roofMode} text=${textHigh134.slice(0, 220)}`
+    );
+  }
+
   // C: netherrack/fortress soft rock seats stone/iron before the tool
   // plugin can spend diamond; pick service is early enough and crafts the
   // spare at the same sub-40 threshold used for pre-mining.

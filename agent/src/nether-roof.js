@@ -44,6 +44,9 @@ import {
   openJumpBanned,
   railOpenSides,
   eatCookedPorkchop,
+  fortressMemoryAnchor,
+  FORTRESS_MEMORY_NEAR_H,
+  FORTRESS_WORK_HIGH,
   nearestWallFace,
   cliffWallBurrow,
   firmStock,
@@ -1745,7 +1748,12 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
   // bridge leg that moved nothing trips the 12s budget on this call.
   const stepStart = Date.now();
   // iter21: site/siteFloor hoisted — the stall budgets scale off the drop.
-  const site = mem._fortressSite;
+  const memoryAnchor = fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H);
+  let site = mem._fortressSite;
+  if (memoryAnchor && (!site || distH(pos, memoryAnchor) + 4 < distH(pos, site))) {
+    mem._fortressSite = { x: memoryAnchor.x, y: memoryAnchor.y, z: memoryAnchor.z };
+    site = mem._fortressSite;
+  }
   const siteFloor = site ? Math.floor(site.y) : 0;
   // iter21: a live descent (_descend/_siteWall) pins the bot inside one
   // XZ cell for the whole shaft — from a 114..118 roof that is ~50 levels
@@ -1868,6 +1876,33 @@ export async function roofHighwayStep(bot, mcData, state, log, deadline) {
                 ? "no-column"
                 : "in-range";
       log?.(`[fortress-site] target=${Math.floor(site.x)},${siteFloor},${Math.floor(site.z)} distXZ=${sd.toFixed(0)} botY=${pos.y | 0} reason=${r}`);
+    }
+  }
+  // iter134: once fortress memory is nearby, the roof is a return/descent
+  // problem, not a search highway. At or below the fortress working ceiling
+  // hand control back to the band/approach owners; above it use the verified
+  // descent machinery (including shaftFloorDigSafe) instead of climbing or
+  // boring onward at y=110+.
+  const memoryWorkCap = site ? siteFloor + FORTRESS_WORK_HIGH : null;
+  const memoryDH = site ? distH(pos, site) : Infinity;
+  if (site && memoryDH <= FORTRESS_MEMORY_NEAR_H && memoryWorkCap != null) {
+    if ((pos.y ?? 0) <= memoryWorkCap && mem._roofMode && !mem._descentLock && !mem._descend && !mem._siteWall) {
+      mem._roofMode = false;
+      mem._roofNeedCourse = false;
+      roofHalt(bot);
+      return null;
+    }
+    if ((pos.y ?? 0) > memoryWorkCap) {
+      if (memoryDH <= 56) {
+        const r = await descendToFortress(bot, mcData, mem, log, deadline).catch((e) =>
+          travelDone(log, `roof descend err ${e?.message || e}`)
+        );
+        return finish(r || travelDone(log, "roof descend null"));
+      }
+      aimCardinal(mem, site.x - pos.x, site.z - pos.z);
+      const mv = await roofMover(bot, mcData, mem, log, deadline);
+      if (mv?.drop) return finish(travelDone(log, "roof drop-arrest"));
+      return finish(travelDone(log, `roof site-return d=${memoryDH | 0} y=${(bot.entity?.position?.y ?? pos.y) | 0}`));
     }
   }
   if (site && distH(pos, site) <= 24 && (pos.y >= siteFloor + 4 || mem._descend || mem._siteWall)) {

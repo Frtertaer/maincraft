@@ -632,6 +632,50 @@ function distH(a, b) {
   return Math.hypot((a.x || 0) - (b.x || 0), (a.z || 0) - (b.z || 0));
 }
 
+// Once any verified fortress block/cage is in memory nearby, the run is no
+// longer blind roof exploration: relocation and bypasses stay on fortress
+// working levels. 64m is the same structural reach the legacy cage scan
+// already uses — outside it the roof may still be transport, inside it the
+// known site/spawner owns the route.
+const FORTRESS_MEMORY_NEAR_H = 64;
+const FORTRESS_WORK_HIGH = 18;
+
+function fortressMemoryAnchor(mem, pos = null, maxH = Infinity) {
+  if (!mem || typeof mem !== "object") return null;
+  const out = [];
+  const seen = new Set();
+  const push = (cand, source) => {
+    const point = cand && Number.isFinite(cand.x) ? cand : cand?.position;
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) return;
+    const x = Math.floor(point.x);
+    const y = Math.floor(point.y);
+    const z = Math.floor(point.z);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ x, y, z, source });
+  };
+  push(mem._fortressSite, "site");
+  push(mem._scSpawner, "spawner");
+  push(mem._split5Spawner, "split5-spawner");
+  push(mem.fortressContact, "contact");
+  if (mem._split5SpawnerKnown && typeof mem._split5SpawnerKnown === "object") {
+    for (const cand of Object.values(mem._split5SpawnerKnown)) push(cand, "known-spawner");
+  }
+  if (!out.length) return null;
+  if (pos) {
+    for (const c of out) c.dH = Math.hypot(c.x + 0.5 - pos.x, c.z + 0.5 - pos.z);
+    const near = out.filter((c) => c.dH <= maxH).sort((a, b) => a.dH - b.dH);
+    return near[0] || null;
+  }
+  return out[0];
+}
+
+function fortressWorkCeiling(mem, pos = null, maxH = FORTRESS_MEMORY_NEAR_H) {
+  const anchor = fortressMemoryAnchor(mem, pos, maxH);
+  return anchor ? Math.floor(anchor.y) + FORTRESS_WORK_HIGH : null;
+}
+
 // A verified in-range fortress drop owns the step. Spent-column and the
 // fight-near bail must not replace it (run 110: the shaft reached y=84,
 // then a committed descent and a lava-hold froze 17m above the bricks).
@@ -7028,7 +7072,10 @@ function bearingProbeScore(bot, mem, q0, dx, dz, rel = null) {
   return best;
 }
 
-function roofSearchOnly(mem, y) {
+function roofSearchOnly(mem, y, pos = null) {
+  // iter134: once the fortress itself is known nearby, high-crust trouble is
+  // a fortress approach problem — never permission to enter the y=110+ roof.
+  if (fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H)) return false;
   // iter75: y=92+ is the upper crust lane. Without a live descent lock over
   // the fortress itself, relocation/descent must never cash that altitude
   // back into the delta — finish the last 12-22 blocks and let the roof
@@ -7205,7 +7252,13 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   const fx0 = Math.floor(p.x);
   const fy0 = Math.floor(p.y);
   const fz0 = Math.floor(p.z);
-  if (roofSearchOnly(mem, fy0)) {
+  const fortressNear = fortressMemoryAnchor(mem, p, FORTRESS_MEMORY_NEAR_H);
+  if (fortressNear && rel._fullRoof) {
+    rel._fullRoof = false;
+    rel.target = null;
+    rel._fullStall = null;
+  }
+  if (roofSearchOnly(mem, fy0, p)) {
     mem._relocate = null;
     mem._oscRing = [];
     mem._roofMode = true;
@@ -7279,7 +7332,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   // Already against a continuous roof join: do not walk past it and do
   // not spend the step on a neighboring y=75 stub. The rise keeps every
   // pole / lava / cliff guard.
-  if (fy0 < 88) {
+  if (fy0 < 88 && !fortressNear) {
     const join = adjacentRoofJoin(bot, mem, fy0);
     if (join) {
       mem._relocate = null;
@@ -7309,7 +7362,7 @@ async function relocateColumnStep(bot, mcData, mem, log, deadline) {
   // A floor relocate keeps its first stub forever unless something looks
   // again. While still below the roof and not already chasing a fullRoof,
   // rescan the loaded chunks every ~12m or ~16s and take the join.
-  if (fy0 < 88 && !rel._fullRoof) {
+  if (fy0 < 88 && !rel._fullRoof && !fortressNear) {
     const probe = rel._fullProbe;
     const probed = probe ? Math.hypot(p.x - probe.x, p.z - probe.z) : Infinity;
     const probeAge = probe ? Date.now() - (probe.t || 0) : Infinity;
@@ -9026,6 +9079,14 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     return null;
   }
   const y = Math.floor(p.y);
+  const fortressAnchor = fortressMemoryAnchor(mem, p, FORTRESS_MEMORY_NEAR_H);
+  const workCapY = fortressAnchor ? Math.floor(fortressAnchor.y) + FORTRESS_WORK_HIGH : null;
+  if (workCapY != null && y >= workCapY) {
+    mem._committedRise = null;
+    mem._scanClimbTrial = null;
+    mem._climbStuck = null;
+    return null;
+  }
   // A split pair, a cube in contact, or hp<=16 owns the step before the
   // pole. Staying in the enter hold is how the pocket landed five hits.
   if (y < 112 && climbMagmaInterrupt(bot)) {
@@ -9093,7 +9154,7 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
   // entRoofJoin already excludes hot shells, banned/blocked columns and a
   // non-104 mass, so a lava stub or an unclimbable pillar still falls through
   // to the iter82 descent. This is the missing commit over run 117's 125m.
-  if (!anchor && !trialA && y >= 72 && y < 88) {
+  if (!anchor && !trialA && !fortressAnchor && y >= 72 && y < 88) {
     const join = adjacentRoofJoin(bot, mem, y);
     if (join && join.maxRunEnd >= 104) {
       mem._committedRise = { x: join.x, z: join.z, until: Date.now() + 120000, fullRoof: true };
@@ -9185,7 +9246,8 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
     mem._scanClimbTrial.bestY = y;
     mem._scanClimbTrial.miss = 0;
   }
-  let rose = await poleUp(bot, mcData, state, deadline, 112, 6, {
+  const riseCapY = Math.min(112, workCapY ?? 112);
+  let rose = await poleUp(bot, mcData, state, deadline, riseCapY, 6, {
     openOk: true,
     center: 0.22,
     committed: true,
@@ -9217,7 +9279,7 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
       // Scanner-selected columns often start as a natural basalt slope. The
       // center pole is preferred, but an honest stair fallback is still part
       // of the same climb trial; relocation must not re-intercept the step.
-      rose = await stairUp(bot, mcData, state, deadline, { capY: 112, maxTreads: 6 }).catch(() => 0);
+      rose = await stairUp(bot, mcData, state, deadline, { capY: riseCapY, maxTreads: 6 }).catch(() => 0);
     }
   }
   if (climbLeftNether(bot)) {
@@ -9613,7 +9675,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._oscRing = [];
         mem._sealedRise = null;
         mem._beamDeadStreak = null;
-        if (roofSearchOnly(mem, op.y)) {
+        if (roofSearchOnly(mem, op.y, op)) {
           mem._roofMode = true;
           mem._relocate = null;
           // iter88: blind search retargets onto unvisited sectors. A pinned
@@ -9707,7 +9769,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // run-94 island-cycle armed one at y=95 and cashed 22 hard-earned levels
   // back into the delta. A live descentLock over the fortress remains the
   // sole legitimate exception.
-  if (mem._committedDescent && roofSearchOnly(mem, bot.entity?.position?.y ?? 0)) {
+  if (mem._committedDescent && roofSearchOnly(mem, bot.entity?.position?.y ?? 0, bot.entity?.position)) {
     mem._committedDescent = null;
     mem._relocate = null;
     mem._oscRing = [];
@@ -9759,7 +9821,8 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   const pNow = bot.entity.position;
   if (mem._hzAnchor && distH(pNow, mem._hzAnchor) < 8) mem._hzStill = (mem._hzStill || 0) + 1;
   else { mem._hzAnchor = { x: pNow.x, z: pNow.z }; mem._hzStill = 0; }
-  if ((mem._hzStill || 0) >= 12 && pNow.y < 96) {
+  const fortressNearNow = fortressMemoryAnchor(mem, pNow, FORTRESS_MEMORY_NEAR_H);
+  if ((mem._hzStill || 0) >= 12 && pNow.y < 96 && !fortressNearNow) {
     mem._roofMode = true;
     mem._voidMiss = 0;
     mem._hemmed = 0;
@@ -9772,7 +9835,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   if (!mem._roofMode) {
     if (mem._hzSlowAnchor && distH(pNow, mem._hzSlowAnchor) < 24) mem._hzSlow = (mem._hzSlow || 0) + 1;
     else { mem._hzSlowAnchor = { x: pNow.x, z: pNow.z }; mem._hzSlow = 0; }
-    if ((mem._hzSlow || 0) >= 40 && pNow.y < 96) {
+    if ((mem._hzSlow || 0) >= 40 && pNow.y < 96 && !fortressNearNow) {
       mem._roofMode = true;
       mem._voidMiss = 0;
       mem._hemmed = 0;
@@ -9881,6 +9944,12 @@ export async function netherHorizonStep(bot, mcData, state, log) {
     // The roof highway owns every step while _roofMode — the dynamic
     // import keeps nether-roof.js out of the base module graph; a missing
     // module or a null return just falls through to the band legs.
+    const roofAnchor = fortressMemoryAnchor(mem, bot.entity?.position, FORTRESS_MEMORY_NEAR_H);
+    const roofWorkCap = roofAnchor ? Math.floor(roofAnchor.y) + FORTRESS_WORK_HIGH : null;
+    if (mem._roofMode && roofWorkCap != null && (bot.entity?.position?.y ?? 0) <= roofWorkCap) {
+      mem._roofMode = false;
+      mem._roofNeedCourse = false;
+    }
     if (mem._roofMode) {
       // Scan Before Climb is a hard precondition for every low-y vertical
       // mover, including the roof highway. Otherwise the stuck watchdog can
@@ -12672,6 +12741,10 @@ const BLAZE_LAVA_POCKET_MS = 30000;
 const BLAZE_LAVA_POCKET_CYCLES = 8;
 const BLAZE_LAVA_POCKET_SPAN_M = 4;
 const BLAZE_LAVA_BLOCK_MS = 90000;
+const BLAZE_LAVA_RETREAT_MAX_STEPS = 8;
+const BLAZE_LAVA_RETREAT_MAX_TRAIL_M = 14;
+const BLAZE_LAVA_RETREAT_COOLDOWN_MS = 45000;
+const BLAZE_LAVA_RETREAT_EPISODE_MS = 120000;
 
 function blazeLavaPocketNote(mem, me, now = Date.now()) {
   if (!mem || !me) return { due: false, n: 0, span: 0 };
@@ -12713,6 +12786,36 @@ function blazeMarkLavaBlocked(bot, mem, me, threats, spawner) {
   if (dy > 1) dirs.push([0, 1, 0]);
   for (const [sx, sy, sz] of dirs.slice(0, 3)) {
     approachNoteCellVeto(bot, x + sx, y + sy, z + sz, BLAZE_LAVA_BLOCK_MS);
+  }
+}
+
+function blazeLavaRetreatEpisode(mem, me, awayFrom, now = Date.now()) {
+  const key = awayFrom && Number.isFinite(awayFrom.x) && Number.isFinite(awayFrom.z)
+    ? `${Math.floor(awayFrom.x)},${Math.floor(awayFrom.z)}`
+    : "local";
+  let rec = mem?._blazeLavaRetreat;
+  if (!rec || rec.key !== key || now - (rec.startedAt || 0) > BLAZE_LAVA_RETREAT_EPISODE_MS) {
+    rec = mem._blazeLavaRetreat = { key, steps: 0, startX: me.x, startZ: me.z, startedAt: now, done: false, coolUntil: 0 };
+  } else if (rec.done && now >= (rec.coolUntil || 0)) {
+    mem._blazeLavaRetreat = rec = { key, steps: 0, startX: me.x, startZ: me.z, startedAt: now, done: false, coolUntil: 0 };
+  }
+  return rec;
+}
+
+function blazeLavaRetreatOpen(rec, me, now = Date.now()) {
+  if (!rec || rec.done) return false;
+  if ((rec.steps || 0) >= BLAZE_LAVA_RETREAT_MAX_STEPS) return false;
+  if (Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z)) >= BLAZE_LAVA_RETREAT_MAX_TRAIL_M) return false;
+  return now >= (rec.coolUntil || 0);
+}
+
+function blazeLavaRetreatNote(rec, me, now = Date.now()) {
+  if (!rec) return;
+  rec.steps = (rec.steps || 0) + 1;
+  const trail = Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z));
+  if ((rec.steps || 0) >= BLAZE_LAVA_RETREAT_MAX_STEPS || trail >= BLAZE_LAVA_RETREAT_MAX_TRAIL_M) {
+    rec.done = true;
+    rec.coolUntil = now + BLAZE_LAVA_RETREAT_COOLDOWN_MS;
   }
 }
 
@@ -12896,6 +12999,10 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     // the blaze is only below us, otherwise one dry sneak step or a
     // single-cell plug. The feet cell of lava stays illegal.
     if (!target && unsafe.length && !camping) {
+      const approachRec = state?._blazeSpawnerApproach;
+      const approachFresh = approachRec && Date.now() - (approachRec.at || 0) <= 30000;
+      const approachLive = approachFresh && Number.isFinite(approachRec.x) && !approachTargetDemoted(bot, approachRec);
+      if (approachLive && dist3(me, approachRec) > 4.5) return null;
       const dryOnly = unsafe.every((b) => !blazeOnLava(bot, b));
       if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       const nowLava = Date.now();
@@ -12906,7 +13013,15 @@ export async function farmBlazeStep(bot, mcData, state, log) {
           blazeMarkLavaBlocked(bot, fmem, me, unsafe, spawner);
           if (spawner) approachNoteLavaBlocked(bot, spawner);
         }
-        const escaped = await blazeLavaRetreatStep(bot, mcData, fmem, spawner || unsafe[0]?.position || null, deadline).catch(() => false);
+        const retreatAway = spawner || unsafe[0]?.position || null;
+        const retreatRec = blazeLavaRetreatEpisode(fmem, me, retreatAway, nowLava);
+        if (!blazeLavaRetreatOpen(retreatRec, me, nowLava)) {
+          retreatRec.done = true;
+          if ((retreatRec.coolUntil || 0) <= nowLava) retreatRec.coolUntil = nowLava + BLAZE_LAVA_RETREAT_COOLDOWN_MS;
+          return null;
+        }
+        const escaped = await blazeLavaRetreatStep(bot, mcData, fmem, retreatAway, deadline).catch(() => false);
+        blazeLavaRetreatNote(retreatRec, bot.entity?.position || me, Date.now());
         fmem._blazeLavaCell = null;
         fmem._blazeLavaN = 0;
         fmem._blazeLavaEscape = false;
@@ -13098,6 +13213,10 @@ export {
   noteScanClimbFail,
   scanClimbFailed,
   absorbStuckRise,
+  fortressMemoryAnchor,
+  fortressWorkCeiling,
+  FORTRESS_MEMORY_NEAR_H,
+  FORTRESS_WORK_HIGH,
   escapeHotCell,
   isCliffExposedCell,
   deepShaftColumn,
