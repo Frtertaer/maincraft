@@ -10772,6 +10772,63 @@ function farmDone(log, message, rods) {
   };
 }
 
+const BLAZE_FARM_NOOP_COOLDOWN_MS = 20000;
+
+function blazeFarmNoopKey(target) {
+  if (target?.id != null) return `blaze:${target.id}`;
+  const p = target?.position;
+  if (p) return `blaze-pos:${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+  return "none";
+}
+
+function blazeFarmNoopBlocked(fmem, bot, target, camping) {
+  const rec = fmem?._blazeFarmNoop;
+  if (!rec || (rec.until || 0) <= Date.now() || rec.key !== blazeFarmNoopKey(target)) return false;
+  if (camping) return false;
+  return true;
+}
+
+function blazeFarmNoteNoop(fmem, bot, target, travel, swings, camping, hits = 0) {
+  if (!fmem || typeof fmem !== "object") return { noop: false, hard: false };
+  const key = blazeFarmNoopKey(target);
+  if (camping || hits > 0) {
+    if (fmem._blazeFarmNoop?.key === key) delete fmem._blazeFarmNoop;
+    return { noop: false, hard: false };
+  }
+  const now = Date.now();
+  let rec = fmem._blazeFarmNoop;
+  if (!rec || rec.key !== key || now - (rec.at || 0) > 30000) {
+    rec = fmem._blazeFarmNoop = { key, n: 0, travel: 0, futile: 0, at: 0, until: 0 };
+  }
+  if (swings > 0) {
+    rec.futile = (rec.futile || 0) + 1;
+    rec.at = now;
+    if (rec.futile >= 3) {
+      rec.futile = 0;
+      rec.reason = "futile";
+      rec.until = now + BLAZE_FARM_NOOP_COOLDOWN_MS;
+      return { noop: true, hard: true };
+    }
+    return { noop: false, hard: false };
+  }
+  rec.futile = 0;
+  rec.travel = (rec.travel || 0) + Math.max(0, travel || 0);
+  if (rec.travel >= 1.5) {
+    delete fmem._blazeFarmNoop;
+    return { noop: false, hard: false };
+  }
+  rec.n = (rec.n || 0) + 1;
+  rec.at = now;
+  if (rec.n >= 3) {
+    rec.n = 0;
+    rec.travel = 0;
+    rec.reason = "noop";
+    rec.until = now + BLAZE_FARM_NOOP_COOLDOWN_MS;
+    return { noop: true, hard: true };
+  }
+  return { noop: true, hard: false };
+}
+
 async function pickupRod(bot, mcData, deadline) {
   const me = bot.entity.position;
   let best = null;
@@ -11546,9 +11603,9 @@ async function approachTrailbackStep(bot, mcData, awayFrom, deadline) {
 }
 
 function approachNoteMove(bot, target, reason) {
-  if (reason === "bridge-gap") {
+  if (reason === "bridge-gap" || reason === "bridge-skirt") {
     const rec = approachBridgeRec(bot, target);
-    rec.count = (rec.count || 0) + 1;
+    if (reason === "bridge-gap") rec.count = (rec.count || 0) + 1;
     rec.bestD = Math.min(rec.bestD || Infinity, approachBridgeDist(bot, target));
   } else {
     try { bot._approachBridge = null; } catch { /* diagnostics only */ }
@@ -11784,6 +11841,53 @@ async function approachBridgeStableStance(bot, bx, by, bz, deadline) {
     await sleep(70);
   }
   return false;
+}
+
+function approachDropSkirtScan(bot, x, y, z) {
+  const missing = [];
+  let hot = false;
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      let open = 0;
+      for (let dy = 1; dy <= 4; dy++) {
+        const b = blockAt(bot, x + ox, y - dy, z + oz);
+        if (b && hotKind(b)) hot = true;
+        if (b && b.boundingBox === "block" && !isAir(b)) break;
+        open += 1;
+      }
+      if (open > 2) missing.push({ x: x + ox, y: y - 1, z: z + oz, edge: Math.abs(ox) + Math.abs(oz) });
+    }
+  }
+  missing.sort((a, b) => a.edge - b.edge);
+  return { missing, hot };
+}
+
+async function reinforceApproachDropSkirt(bot, x, y, z, target, deadline) {
+  const scan = approachDropSkirtScan(bot, x, y, z);
+  if (scan.hot) return "lava";
+  if (!scan.missing.length) return "safe";
+  if (approachBridgeThreat(bot)) return "threat";
+  const mat = approachBridgeItem(bot);
+  if (!mat || bridgeStock(bot) < 16) return "no-material";
+  if (!approachBridgeAllowed(bot, target)) return "run-limit";
+  let placed = 0;
+  for (const cell of scan.missing) {
+    if (Date.now() > deadline - 900) return "place-fail";
+    if (!approachBridgeAllowed(bot, target)) return "run-limit";
+    const cur = blockAt(bot, cell.x, cell.y, cell.z);
+    if (standableFloor(cur)) continue;
+    if (!isAir(cur) || hotKind(cur)) return "place-fail";
+    const ok = await placeIntoCell(bot, mat, cell.x, cell.y, cell.z).catch(() => false);
+    const verified = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!ok || !standableFloor(verified)) return "place-fail";
+    approachMarkBridgeCell(bot, cell.x, cell.y + 1, cell.z);
+    const rec = approachBridgeRec(bot, target);
+    rec.count = (rec.count || 0) + 1;
+    rec.bestD = Math.min(rec.bestD || Infinity, approachBridgeDist(bot, target));
+    placed += 1;
+  }
+  if (!dropSafe(bot, x, y, z)) return "place-fail";
+  return placed ? "done" : "safe";
 }
 
 async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
@@ -12132,10 +12236,26 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
       // A cube this controller already placed and verified is legal bridge
       // deck even though its neighbors are open void. Natural/unverified
       // floors still face the unchanged 3x3 dropSafe skirt.
-      if (standableFloor(floor) && !dropSafe(bot, x, y, z) && !approachKnownBridgeCell(bot, x, y, z)) {
-        sawVoid = true;
-        approachNoteCellVeto(bot, x, y, z);
-        continue;
+      let reinforcedSkirt = false;
+      let dropOk = dropSafe(bot, x, y, z);
+      if (standableFloor(floor) && !dropOk && !approachKnownBridgeCell(bot, x, y, z)) {
+        if (!opts?.moveOnly) {
+          const reinforced = await reinforceApproachDropSkirt(bot, x, y, z, target, deadline).catch(() => "place-fail");
+          if (reinforced === "done" || reinforced === "safe") {
+            reinforcedSkirt = reinforced === "done";
+            dropOk = dropSafe(bot, x, y, z);
+          } else {
+            if (reinforced === "lava") sawLava = true;
+            else sawVoid = true;
+            approachNoteCellVeto(bot, x, y, z, reinforced === "threat" ? 10000 : 20000);
+            continue;
+          }
+        }
+        if (!dropOk) {
+          sawVoid = true;
+          approachNoteCellVeto(bot, x, y, z);
+          continue;
+        }
       }
       if (hotKind(floor) || hotKind(feet) || hotKind(head)) {
         sawLava = true;
@@ -12158,7 +12278,8 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
         }
         if (went) {
           approachClearWalkFail(bot, x, y, z);
-          return approachNoteMove(bot, target, dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk");
+          const moveReason = dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk";
+          return approachNoteMove(bot, target, reinforcedSkirt ? "bridge-skirt" : moveReason);
         }
         sawWalkFail = true;
         approachNoteWalkFail(bot, x, y, z);
@@ -12239,7 +12360,10 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
               went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts);
             }
           }
-          if (went) return approachNoteMove(bot, target, dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2");
+          if (went) {
+            const carveReason = dy < 0 ? "carve-step-down" : dy > 0 ? "carve-step-up" : "carve-1x2";
+            return approachNoteMove(bot, target, reinforcedSkirt ? "bridge-skirt" : carveReason);
+          }
         }
         continue;
       }
@@ -12745,9 +12869,40 @@ async function witherScreen(bot, mcData, state, deadline) {
   return true;
 }
 
+function blazeHurtWitness(bot, entity, timeoutMs = 140) {
+  if (typeof bot?.on !== "function") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const detach = () => {
+      try {
+        if (typeof bot.removeListener === "function") bot.removeListener("entityHurt", onHit);
+        else if (typeof bot.off === "function") bot.off("entityHurt", onHit);
+      } catch {}
+    };
+    const finish = (hit) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      detach();
+      resolve(hit);
+    };
+    const onHit = (hurt) => {
+      if (hurt === entity || (entity?.id != null && hurt?.id === entity.id)) finish(true);
+    };
+    timer = setTimeout(() => finish(false), timeoutMs);
+    if (timer.unref) timer.unref();
+    try {
+      bot.on("entityHurt", onHit);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 async function attackBlaze(bot, blaze, deadline) {
-  if (!blaze || NEVER_ATTACK.test(entName(blaze))) return;
-  if (entName(blaze) !== "blaze") return;
+  if (!blaze || NEVER_ATTACK.test(entName(blaze))) return { swings: 0, hits: 0 };
+  if (entName(blaze) !== "blaze") return { swings: 0, hits: 0 };
   const shield = bot.inventory?.slots?.[45];
   let faced = false;
   try {
@@ -12775,7 +12930,9 @@ async function attackBlaze(bot, blaze, deadline) {
       /* swing anyway */
     }
   }
-  if (typeof bot.attack !== "function") return;
+  if (typeof bot.attack !== "function") return { swings: 0, hits: 0 };
+  let swings = 0;
+  let hits = 0;
   for (let i = 0; i < 6; i++) {
     if (Date.now() > deadline) break;
     if (!(Number(bot.health) >= 15)) break;
@@ -12785,13 +12942,23 @@ async function attackBlaze(bot, blaze, deadline) {
     const name = entName(live);
     if (name !== "blaze" || NEVER_ATTACK.test(name)) break;
     if (blazeUnsafe(bot, live)) break;
+    const me = bot.entity?.position;
+    if (!me || dist3(me, live.position) > 4.25) break;
+    const eye = { x: me.x, y: me.y + 1.55, z: me.z };
+    const foeEye = { x: live.position.x, y: live.position.y + 1.2, z: live.position.z };
+    if (!approachLineOfSight(bot, eye, foeEye)) break;
     try {
-      bot.attack(live);
+      const witness = blazeHurtWitness(bot, live);
+      await Promise.resolve(bot.attack(live));
+      swings += 1;
+      const after = blaze.id != null ? bot.entities?.[blaze.id] : live;
+      const [hit] = await Promise.all([witness, sleep(400)]);
+      if (hit || !after || after.isValid === false) hits += 1;
     } catch {
       break;
     }
-    await sleep(400);
   }
+  return { swings, hits };
 }
 
 function blazeOnLava(bot, blaze) {
@@ -13123,6 +13290,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   if (spawner && !Number.isFinite(spawner.x)) spawner = null;
   if (!blazes.length && !spawner) return null;
   const deadline = Date.now() + STEP_MS;
+  const startPos = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
+  let attackSwings = 0;
+  let attackHits = 0;
   try {
     await pickupRod(bot, mcData, Math.min(deadline, Date.now() + 6000));
     const rods = () => countNamed(bot, "blaze_rod");
@@ -13195,6 +13365,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     const safe = blazes.filter((b) => !blazeUnsafe(bot, b));
     const unsafe = blazes.filter((b) => blazeUnsafe(bot, b));
     const target = safe[0] || null;
+    if (target && !unsafe.length && blazeFarmNoopBlocked(fmem, bot, target, camping)) return null;
     if (safe.length) {
       fmem._blazeLavaEscape = false;
       fmem._blazeLavaN = 0;
@@ -13289,7 +13460,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       }
       const live = bot.entities?.[target.id] || target;
       if (live && !blazeUnsafe(bot, live) && dist3(bot.entity.position, live.position) <= 16 && Number(bot.health) >= 15) {
-        await attackBlaze(bot, live, Math.min(deadline, Date.now() + 4500));
+        const attack = await attackBlaze(bot, live, Math.min(deadline, Date.now() + 4500));
+        attackSwings += attack?.swings || 0;
+        attackHits += attack?.hits || 0;
       }
     } else if (!target && camping) {
       // reload window on the camp: a volley blaze inside 16m meets the
@@ -13303,6 +13476,13 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     halt(bot);
     const n = rods();
     if (n >= 7) return farmDone(log, `blaze rods banked (${n})`, n);
+    const endPos = bot.entity?.position || startPos;
+    const travel = dist3(startPos, endPos);
+    const noop = blazeFarmNoteNoop(fmem, bot, target, travel, attackSwings, camping, attackHits);
+    if (noop.noop) {
+      if (noop.hard) log?.("[blaze] farm no-op x3 — explore owns the route");
+      return null;
+    }
     return farmDone(log, `blaze fight rods=${n}`, n);
   } catch (err) {
     halt(bot);

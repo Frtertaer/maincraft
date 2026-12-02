@@ -20099,6 +20099,93 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const mkFarm138 = (blazePos) => {
+      const b = mkNetherBot135(
+        { [key135(0, 67, 0)]: "netherrack" },
+        { pos: new Vec3(0.5, 68, 0.5), items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      b.attack = async () => { b._hist.push("attack"); };
+      b.entities[138] = { id: 138, name: "blaze", type: "mob", position: blazePos, isValid: true };
+      return b;
+    };
+    const bNoop138 = mkFarm138(new Vec3(17.5, 68, 0.5));
+    const stNoop138 = {};
+    const logsNoop138 = [];
+    const rowsNoop138 = [];
+    for (let i = 0; i < 3; i++) rowsNoop138.push(await fort133.farmBlazeStep(bNoop138, null, stNoop138, (m) => logsNoop138.push(m)).catch(() => null));
+    const attacksNoop138 = bNoop138._hist.filter((h) => h === "attack").length;
+    const bClose138 = mkFarm138(new Vec3(2.5, 68, 0.5));
+    const stClose138 = {};
+    const rowsClose138 = [];
+    for (let i = 0; i < 4; i++) rowsClose138.push(await fort133.farmBlazeStep(bClose138, null, stClose138, () => {}).catch(() => null));
+    const attacksClose138 = bClose138._hist.filter((h) => h === "attack").length;
+    check(
+      "iter138: unreachable legacy blaze farm returns null/cools down, close reachable blaze still swings",
+      rowsNoop138.every((r) => r == null) && attacksNoop138 === 0 &&
+        (stNoop138._blazeFarmNoop?.until || 0) > Date.now() &&
+        /farm no-op x3/.test(logsNoop138.join(" ")) &&
+        !logsNoop138.some((m) => /blaze fight rods=0/.test(m)) &&
+        rowsClose138[0]?.message === "blaze fight rods=0" && rowsClose138[1]?.message === "blaze fight rods=0" &&
+        rowsClose138[2] == null && rowsClose138[3] == null && attacksClose138 > 0 &&
+        stClose138._blazeFarmNoop?.reason === "futile" && (stClose138._blazeFarmNoop?.until || 0) > Date.now(),
+      `noop=${JSON.stringify(rowsNoop138)} rec=${JSON.stringify(stNoop138._blazeFarmNoop)} close=${JSON.stringify(rowsClose138)} closeRec=${JSON.stringify(stClose138._blazeFarmNoop)} atk=${attacksNoop138}/${attacksClose138}`
+    );
+  }
+
+  {
+    const mkLip138 = (extra = {}) => {
+      const b = mkNetherBot135(
+        {
+          [key135(0, 67, 0)]: "netherrack",
+          [key135(1, 67, 0)]: "netherrack",
+          ...extra,
+        },
+        { pos: new Vec3(0.5, 68, 0.5), items: [{ name: "blackstone", count: 16 }], fallback: () => "air" }
+      );
+      b.placeBlock = async (ref, face) => {
+        b._hist.push("place");
+        b._world.set(key135(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), b.heldItem?.name || "blackstone");
+      };
+      const rawSet138 = b.setControlState.bind(b);
+      b.setControlState = (k, v) => {
+        rawSet138(k, v);
+        if (k === "forward" && v === true && b._look) {
+          b.entity.position = new Vec3(Math.floor(b._look.x) + 0.5, Math.floor(b._look.y), Math.floor(b._look.z) + 0.5);
+        }
+      };
+      return b;
+    };
+    const bLip138 = mkLip138();
+    const rLip138 = await fort133.fortressMicroStep(bLip138, null, { x: 20, y: 68, z: 0 }, Date.now() + 9000, { preferDown: true }).catch((e) => ({ moved: false, reason: `err:${e?.message || e}` }));
+    const placed138 = bLip138._hist.filter((h) => h === "place").length;
+    const blackstoneDeck138 = [...bLip138._world.values()].filter((n) => n === "blackstone").length;
+    const lavaWorld138 = {
+      [key135(2, 67, 0)]: "lava",
+    };
+    const bLava138 = mkLip138(lavaWorld138);
+    bLava138._approachVetoes = Object.create(null);
+    for (const dx of [-1, 0, 1]) {
+      for (const dz of [-1, 0, 1]) {
+        if (!dx && !dz) continue;
+        for (const yy of [67, 68, 69]) {
+          if (dx === 1 && dz === 0 && yy === 68) continue;
+          bLava138._approachVetoes[key135(dx, yy, dz)] = Date.now() + 9000;
+        }
+      }
+    }
+    const rLava138 = await fort133.fortressMicroStep(bLava138, null, { x: 20, y: 68, z: 0 }, Date.now() + 9000, { preferDown: true }).catch((e) => ({ moved: false, reason: `err:${e?.message || e}` }));
+    check(
+      "iter138: shelf-lip no-safe-floor reinforces to a verified dropSafe step while lava keeps the hard veto",
+      rLip138?.moved === true && rLip138?.reason === "bridge-skirt" &&
+        Math.floor(bLip138.entity.position.x) === 1 && Math.floor(bLip138.entity.position.y) === 68 &&
+        placed138 > 0 && blackstoneDeck138 > 0 &&
+        rLava138?.moved === false && /lava|void|no-safe/.test(rLava138?.reason || "") &&
+        Math.floor(bLava138.entity.position.x) === 0 && bLava138._world.get(key135(2, 67, 0)) === "lava",
+      `lip=${JSON.stringify(rLip138)} pos=${JSON.stringify(bLip138.entity.position)} placed=${placed138}/${blackstoneDeck138} lava=${JSON.stringify(rLava138)} lavaPos=${JSON.stringify(bLava138.entity.position)}`
+    );
+  }
+
 }
 
 console.log(
