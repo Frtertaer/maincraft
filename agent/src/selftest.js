@@ -8653,6 +8653,7 @@ const mkCtx = (world, over = {}) => ({
           bot.pathfinder.goal = g;
           if (g) {
             bot._hist.push("goto");
+            bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
             setImmediate(() => bot.emit("goal_reached", g));
           }
         };
@@ -10084,6 +10085,67 @@ const mkCtx = (world, over = {}) => ({
         "iter127: repeated walk-blocked refusals demote the unreachable approach",
         fortMod.approachTargetDemoted(bDem127, targetDem127) === true,
         `rec=${JSON.stringify(bDem127._approachLevelProgress)}`
+      );
+    }
+
+    {
+      const md130 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const openW130 = {};
+      for (let x = -1; x <= 4; x++) for (let z = -2; z <= 2; z++) openW130[NKey(x, 46, z)] = "nether_bricks";
+      openW130[NKey(0, 47, 0)] = "nether_bricks";
+      const bDown130 = mkRoof(openW130, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      const rDown130 = await fortMod.fortressApproach(bDown130, md130, { x: 0, y: 40, z: 0 }, Date.now() + 5000);
+      const bBlock130 = mkRoof({ [NKey(0, 47, 0)]: "nether_bricks" }, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      const rBlock130 = await fortMod.fortressApproach(bBlock130, md130, { x: 0, y: 40, z: 0 }, Date.now() + 5000);
+      check(
+        "iter130: directly overhead vertical gap seeks one guarded step-down or honestly refuses a blocked descent",
+        rDown130 === "went" && /step-down/.test(bDown130._lastFortressApproach?.reason || "") &&
+          Math.floor(bDown130.entity.position.y) === 47 &&
+          rBlock130 === "refused" && /no-safe-descent/.test(bBlock130._lastFortressApproach?.reason || "") &&
+          Math.floor(bBlock130.entity.position.y) === 48,
+        `down=${rDown130},${bDown130._lastFortressApproach?.reason}@${bDown130.entity.position.y} blocked=${rBlock130},${bBlock130._lastFortressApproach?.reason}@${bBlock130.entity.position.y}`
+      );
+    }
+
+    {
+      const prog130 = await import("./progression.js");
+      const cage130 = { x: 0, y: 40, z: 0 };
+      const alt130 = { x: 8, y: 48, z: 0 };
+      const bQuiet130 = mkNetherBot({
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(0, 40, 0)]: "spawner",
+        [NKey(0, 39, 0)]: "nether_bricks",
+        [NKey(8, 48, 0)]: "spawner",
+        [NKey(8, 47, 0)]: "nether_bricks",
+      }, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      fortMod.approachNoteProgress(bQuiet130, cage130);
+      for (let i = 0; i < 25; i++) fortMod.approachNoteAccessOutcome(bQuiet130, cage130, "went", "approach-no-refusal");
+      const stQuiet130 = { _split5Spawner: cage130 };
+      const picked130 = prog130.split5LocateSpawner(bQuiet130, stQuiet130, alt130);
+      const recQuiet130 = bQuiet130._approachLevelProgress?.["0,40,0"];
+      check(
+        "iter130: twenty-five quiet approach repeats demote the 3D-stalled cage and yield to an alternative",
+        fortMod.approachTargetDemoted(bQuiet130, cage130) === true &&
+          recQuiet130?.demoteReason === "quiet-3d-stall" &&
+          recQuiet130.demotedUntil - Date.now() > 150000 &&
+          Math.floor(picked130?.position?.x ?? -1) === 8,
+        `demote=${JSON.stringify(recQuiet130)} picked=${picked130?.position}`
+      );
+    }
+
+    {
+      const bTimed130 = mkNetherBot({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      const targetTimed130 = { x: 0, y: 40, z: 0 };
+      fortMod.approachNoteProgress(bTimed130, targetTimed130);
+      for (let i = 0; i < 3; i++) fortMod.approachNoteAccessOutcome(bTimed130, targetTimed130, "went", "approach-no-refusal");
+      const recTimed130 = bTimed130._approachLevelProgress?.["0,40,0"];
+      if (recTimed130) recTimed130.firstQuietAt = Date.now() - 46000;
+      fortMod.approachNoteAccessOutcome(bTimed130, targetTimed130, "went", "approach-no-refusal");
+      check(
+        "iter130: a quiet 3D stall older than 45s demotes even without hard refusals",
+        fortMod.approachTargetDemoted(bTimed130, targetTimed130) === true &&
+          bTimed130._approachLevelProgress?.["0,40,0"]?.demoteReason === "quiet-3d-stall",
+        `rec=${JSON.stringify(bTimed130._approachLevelProgress)}`
       );
     }
 

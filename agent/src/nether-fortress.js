@@ -10821,18 +10821,20 @@ function approachStepCandidates(me, target) {
   // uncornerable even when both component walls are drillable. The diagonal
   // and the rotated ±90° alternatives remain as bypasses, then true backward
   // legs last — they are only for rounding a local hazard, never the default.
-  const raw = [
-    [ux, 0],
-    [0, uz],
-    [ux, uz],
-    [ux, -uz],
-    [-uz, ux],
-    [uz, -ux],
-    [-ux, uz],
-    [-ux, 0],
-    [0, -uz],
-    [-ux, -uz],
-  ];
+  const raw = !ux && !uz
+    ? [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    : [
+      [ux, 0],
+      [0, uz],
+      [ux, uz],
+      [ux, -uz],
+      [-uz, ux],
+      [uz, -ux],
+      [-ux, uz],
+      [-ux, 0],
+      [0, -uz],
+      [-ux, -uz],
+    ];
   const out = [];
   const seen = new Set();
   for (const [x, z] of raw) {
@@ -10909,10 +10911,41 @@ function approachTargetMemoryKey(bot, target) {
   return `${Math.floor(target?.x ?? 0)},${ty},${Math.floor(target?.z ?? 0)}`;
 }
 
-const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|no-safe-step|sealed-wall|walk-blocked|void-veto|bridge-place-fail)/;
+const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|no-safe-step|sealed-wall|walk-blocked|void-veto|bridge-place-fail|vertical-blocked|no-safe-descent|no-3d-progress)/;
 const APPROACH_DEMOTE_NO_PROGRESS_MS = 60000;
 const APPROACH_DEMOTE_REFUSALS = 6;
-const APPROACH_DEMOTE_MS = 90000;
+const APPROACH_DEMOTE_QUIET_MS = 45000;
+const APPROACH_DEMOTE_QUIET_STEPS = 25;
+const APPROACH_DEMOTE_MS = 180000;
+
+function approachTargetMetrics(me, target) {
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const tx = Math.floor(target.x) + 0.5;
+  const ty = Number.isFinite(target.y) ? Math.floor(target.y) : me.y;
+  const tz = Math.floor(target.z) + 0.5;
+  const hd = Math.hypot(me.x - tx, me.z - tz);
+  const dy = Math.abs(me.y - ty);
+  const d3 = Math.hypot(me.x - tx, me.y - ty, me.z - tz);
+  return { tx, ty, tz, hd, dy, d3 };
+}
+
+function approachReset3DWindow(rec, m, now) {
+  rec.stallRefD = m.d3;
+  rec.stallRefDy = m.dy;
+  rec.stallRefH = m.hd;
+  rec.stallRefAt = now;
+  rec.quietSteps = 0;
+  rec.firstQuietAt = 0;
+}
+
+function approach3DProgressed(rec, m) {
+  if (!Number.isFinite(rec?.stallRefD) || !Number.isFinite(rec?.stallRefDy)) return true;
+  const gainedD = rec.stallRefD - m.d3;
+  const gainedDy = rec.stallRefDy - m.dy;
+  if (!(gainedD >= 1.5)) return false;
+  if (rec.stallRefDy > 3 && (rec.stallRefH ?? m.hd) <= 5 && !(gainedDy >= 0.75)) return false;
+  return true;
+}
 
 function approachNoteProgress(bot, target) {
   const me = bot?.entity?.position;
@@ -10925,10 +10958,13 @@ function approachNoteProgress(bot, target) {
     try { bot._approachLevelProgress = box; } catch { return null; }
   }
   let rec = box[key];
-  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0 };
-  const tx = Math.floor(target.x) + 0.5;
-  const tz = Math.floor(target.z) + 0.5;
-  const hd = Math.hypot(me.x - tx, me.z - tz);
+  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0, bestD3: Infinity, bestDy: Infinity, stallRefD: Infinity, stallRefDy: Infinity, stallRefH: Infinity, stallRefAt: 0, quietSteps: 0, firstQuietAt: 0 };
+  const m = approachTargetMetrics(me, target);
+  if (!m) return null;
+  const hd = m.hd;
+  if (!Number.isFinite(rec.bestD3) || m.d3 < rec.bestD3) rec.bestD3 = m.d3;
+  if (!Number.isFinite(rec.bestDy) || m.dy < rec.bestDy) rec.bestDy = m.dy;
+  if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) approachReset3DWindow(rec, m, now);
   if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
     rec.bestH = hd;
     rec.misses = 0;
@@ -10973,9 +11009,9 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   const rec = approachLevelRecord(bot, target);
   if (!me || !rec || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
   const now = Date.now();
-  const tx = Math.floor(target.x) + 0.5;
-  const tz = Math.floor(target.z) + 0.5;
-  const hd = Math.hypot(me.x - tx, me.z - tz);
+  const m = approachTargetMetrics(me, target);
+  if (!m) return null;
+  const hd = m.hd;
   if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
     rec.bestH = hd;
     rec.hardFails = 0;
@@ -10985,9 +11021,36 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   if (result === "near") {
     rec.hardFails = 0;
     rec.firstHardFailAt = 0;
+    rec.quietSteps = 0;
+    rec.firstQuietAt = 0;
     rec.demotedUntil = 0;
     rec.at = now;
     return rec;
+  }
+  const combatBusy = (bot?._combatInterruptUntil || 0) > now || (bot?._split5BlazeMeleeUntil || 0) > now;
+  const approaching = m.hd > 5 || m.dy > 3;
+  if (!combatBusy && approaching) {
+    if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) {
+      approachReset3DWindow(rec, m, now);
+    } else {
+      rec.quietSteps = (rec.quietSteps || 0) + 1;
+      if (!rec.firstQuietAt) rec.firstQuietAt = now;
+      const quietTimedOut = rec.quietSteps >= 3 && now - rec.firstQuietAt >= APPROACH_DEMOTE_QUIET_MS;
+      const quietSeries = rec.quietSteps >= APPROACH_DEMOTE_QUIET_STEPS;
+      if ((quietTimedOut || quietSeries) && !(rec.demotedUntil > now)) {
+        rec.demotedAt = now;
+        rec.demotedUntil = now + APPROACH_DEMOTE_MS;
+        rec.demoteCount = (rec.demoteCount || 0) + 1;
+        rec.demoteReason = "quiet-3d-stall";
+        rec.hardFails = 0;
+        rec.firstHardFailAt = 0;
+        rec.quietSteps = 0;
+        rec.firstQuietAt = 0;
+      }
+    }
+  } else if (!approaching) {
+    rec.quietSteps = 0;
+    rec.firstQuietAt = 0;
   }
   if (result !== "refused" || !APPROACH_HARD_REFUSAL_RE.test(String(reason || ""))) {
     rec.at = now;
@@ -11584,6 +11647,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
   // through the tunnel first, but inside the final shell the first safe
   // candidate is the +1 stair/carve instead of another low-level drift.
   try {
+    if (ty < by && horizontalD <= 12) dyPref = [-1, 0, 1];
     if (ty > by + 1 && horizontalD <= 12) dyPref = [1, 0, -1];
   } catch {
     /* distance memory is best-effort */
@@ -12032,6 +12096,12 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   const dh = Math.hypot(dx, dz);
   const ty = Number.isFinite(target.y) ? Math.floor(target.y) : Math.floor(me.y);
   const my = Math.floor(me.y);
+  const startX = me.x;
+  const startY = me.y;
+  const startZ = me.z;
+  const startD3 = Math.hypot(startX - target.x, startY - ty, startZ - target.z);
+  const verticalGap = Math.abs(my - ty);
+  const closeVertical = verticalGap > 3 && dh <= 2.5;
   if (dh < 2.5 && Math.abs(my - ty) <= 2) return finish("near", "already-near");
   const end = Number.isFinite(deadline) ? deadline : Date.now() + STEP_MS;
   const hop = Math.min(20, dh);
@@ -12061,6 +12131,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
   };
   try {
+  if (closeVertical) return await microFallback(my > ty ? "no-safe-descent" : "vertical-blocked");
   if (shelfBypass) return await microFallback("level-stall");
   // A drop the sea keeps: the goal sits >3 under the deck. Try a guarded
   // one-cell descent/alternate angle before refusing the target outright.
@@ -12093,6 +12164,13 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return await microFallback("path-unstandable");
   const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
   if (!went) return await microFallback("goto-refused");
+  const after = bot.entity?.position;
+  const travel = after ? Math.hypot(after.x - startX, after.y - startY, after.z - startZ) : 0;
+  const afterH = after ? Math.hypot(after.x - target.x, after.z - target.z) : Infinity;
+  const afterD3 = after ? Math.hypot(after.x - target.x, after.y - ty, after.z - target.z) : Infinity;
+  const verticalClosed = after ? Math.abs(after.y - ty) < Math.abs(startY - ty) - 0.5 : false;
+  const closing = afterD3 < startD3 - 0.2 || afterH < dh - 0.2 || verticalClosed;
+  if (!after || travel < 0.35 || !closing) return await microFallback("no-3d-progress");
   return finish("went", finalLeg ? "final-leg" : steepFinal ? "deck-leg" : "hop");
   } finally {
     if (interruptWatch) {
