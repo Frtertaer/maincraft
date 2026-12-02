@@ -846,14 +846,18 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     const cheapReady = () => picks.some((p) => /^(stone|iron)_pickaxe$/.test(p.name));
     const preciousOnly = () => !cheapReady() && picks.some((p) => /^(diamond|netherite)_pickaxe$/.test(p.name));
     const live = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
-    const preMineWant = live < 40 ? 12 : 3;
-    if (picks.length >= 1 && (live < 40 || preciousOnly()) && firm() < preMineWant) {
+    const serviceSoon = live < 40;
+    const preMineWant = serviceSoon ? 12 : 3;
+    if (picks.length >= 1 && (serviceSoon || preciousOnly()) && firm() < preMineWant) {
       dug = await mineFirmStone(bot, mcData, preMineWant - firm());
       picks = scanPicks(bot);
     }
 
     const bestRemaining = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
-    const lastDying = picks.length > 0 && bestRemaining < 25;
+    // Craft the spare before the last cheap pick enters the same long dig
+    // that can consume its final dozen uses; pre-mining without the craft
+    // still let the run go pickless mid-step.
+    const lastDying = picks.length > 0 && bestRemaining < 40;
     const protectPrecious = preciousOnly();
     if (picks.length > 0 && !lastDying && !protectPrecious) return dug > 0 ? blaze(true, "nether pick", false) : null;
 

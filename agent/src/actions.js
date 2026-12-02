@@ -2625,7 +2625,7 @@ function withTimeout(promise, timeoutMs, message) {
 // gold, redstone, obsidian). run_20261119_132437 ground the only iron pick
 // on soft stone y=70→38; run_20261120_135123 did the same on deepslate
 // y=0→-54, then the missing pick climbed into lava. Stone harvests deepslate.
-const SOFT_STONE_RE = /^(stone|cobblestone|mossy_cobblestone|granite|diorite|andesite|tuff|calcite|dripstone_block|deepslate|cobbled_deepslate|polished_deepslate|chiseled_deepslate|deepslate_bricks|deepslate_tiles|cracked_deepslate_bricks|cracked_deepslate_tiles|smooth_basalt|basalt|blackstone)$/;
+const SOFT_STONE_RE = /^(stone|cobblestone|mossy_cobblestone|granite|diorite|andesite|tuff|calcite|dripstone_block|deepslate|cobbled_deepslate|polished_deepslate|chiseled_deepslate|deepslate_bricks|deepslate_tiles|cracked_deepslate_bricks|cracked_deepslate_tiles|smooth_basalt|basalt|blackstone|netherrack|magma_block|nether_gold_ore|nether_quartz_ore|nether_bricks|red_nether_bricks|nether_brick_stairs|red_nether_brick_stairs|nether_brick_fence|nether_brick_wall|nether_brick_slab|red_nether_brick_slab)$/;
 const IRON_HARVEST_RE = /(diamond_ore|emerald_ore|gold_ore|redstone_ore|ancient_debris|obsidian)/;
 function softStoneDig(block) {
   if (!block) return false;
@@ -2642,11 +2642,11 @@ export async function equipBestTool(bot, block) {
     // half-spent pick so the fresh spare stays sealed in the bag
     const cheap = bot.inventory
       .items()
-      .filter((i) => /^(stone|wooden|golden)_pickaxe$/.test(i.name))
+      .filter((i) => /^(stone|wooden|golden|iron)_pickaxe$/.test(i.name))
       .sort(
         (a, b) =>
-          ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2 })[a.name] -
-            ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2 })[b.name] ||
+          ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3 })[a.name] -
+            ({ stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3 })[b.name] ||
           (b.durabilityUsed ?? 0) - (a.durabilityUsed ?? 0)
       )[0];
     if (cheap) {

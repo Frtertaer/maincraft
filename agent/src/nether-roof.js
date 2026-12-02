@@ -132,6 +132,31 @@ const columnSolid = (b) =>
     !COLUMN_BAN.test(b.name || "")
   );
 
+// Feet-shaft preflight. Breaking the block under the boots joins that cell
+// to the column, so three open cells beneath it is already a >3-block
+// commit. Scan the centre column four deep before the pick swings, and the
+// four side-neighbour columns at the dig level/two below it for lava that
+// would be released sideways or catch the fall. Unknown chunks refuse too:
+// a blind shaft is never a safe shaft.
+export function shaftFloorDigSafe(bot, x, feetY, z) {
+  const floorY = Math.floor(feetY) - 1;
+  const lava = (b) => !!(b && (isLava(b) || hotKind(b) === "lava"));
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let yy = floorY; yy >= floorY - 2; yy--) {
+      if (lava(blockAt(bot, x + ox, yy, z + oz))) return false;
+    }
+  }
+  let open = 0;
+  for (let yy = floorY - 1; yy >= floorY - 4; yy--) {
+    const b = blockAt(bot, x, yy, z);
+    if (!b || lava(b)) return false;
+    if (b.boundingBox === "block" && !isAir(b) && !hotKind(b)) break;
+    open += 1;
+    if (open >= 3) return false;
+  }
+  return true;
+}
+
 // iter25: the halt every refusal shares — goal cleared, every motion
 // control zeroed, sneak pinned. A leg that stops stepping never rides
 // its momentum over the lip it just refused (run 27: the tunnel stepped
@@ -2670,6 +2695,7 @@ async function siteShaftStep(bot, mcData, state, log, deadline) {
     if (distH(p, site) > 18) break;
     if (!columnSolid(blockAt(bot, x, y - 1, z))) break; // air/void/ban below — probes own it
     if (skirtHot(bot, x, y - 2, z)) break; // lava/fire pocket under the floor
+    if (!shaftFloorDigSafe(bot, x, y, z)) break; // hidden lava or a >=3-open drop under the floor
     if (Date.now() > deadline - 2500) break;
     if (!(await digSolid(bot, mcData, x, y - 1, z, deadline))) break;
     dug += 1;

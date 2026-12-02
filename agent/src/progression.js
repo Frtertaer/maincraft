@@ -28263,18 +28263,48 @@ function split5DemoteRetreatCandidates(bot, state, demoted) {
   return out.slice(0, 6);
 }
 
-async function split5RetreatFromDemotedSpawner(bot, mcData, state, demoted, deadline) {
-  const backed = await nfApproachTrailbackStep(bot, mcData, demoted, Math.min(deadline, Date.now() + 5000)).catch(() => false);
-  if (backed) return "spawner dead-end retreat";
+const SPLIT5_DEMOTE_RETREAT_MAX_STEPS = 8;
+const SPLIT5_DEMOTE_RETREAT_MAX_TRAIL_M = 14;
+const SPLIT5_DEMOTE_RETREAT_EPISODE_MS = 240000;
+
+export async function split5RetreatFromDemotedSpawner(bot, mcData, state, demoted, deadline) {
   const me = bot?.entity?.position;
-  if (!me || !demoted || nfDistH(me, demoted) >= 28) return null;
+  if (!me || !demoted) return null;
   const key = `${Math.floor(demoted.x)},${Math.floor(demoted.y)},${Math.floor(demoted.z)}`;
-  const rec = state._split5DemoteRetreat = state._split5DemoteRetreat?.key === key
-    ? state._split5DemoteRetreat
-    : { key, n: 0 };
+  const now = Date.now();
+  let rec = state._split5DemoteRetreat;
+  if (!rec || rec.key !== key || now - (rec.startedAt || 0) > SPLIT5_DEMOTE_RETREAT_EPISODE_MS) {
+    rec = state._split5DemoteRetreat = { key, n: 0, steps: 0, startX: me.x, startZ: me.z, startedAt: now, done: false };
+  }
+  const trailM = () => Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z));
+  const noteRetreatMove = () => {
+    rec.steps = (rec.steps || 0) + 1;
+    const p = bot?.entity?.position;
+    const moved = p ? Math.hypot(p.x - (rec.startX ?? p.x), p.z - (rec.startZ ?? p.z)) : 0;
+    if ((rec.steps || 0) >= SPLIT5_DEMOTE_RETREAT_MAX_STEPS || moved >= SPLIT5_DEMOTE_RETREAT_MAX_TRAIL_M) rec.done = true;
+  };
+  if (rec.done || (rec.steps || 0) >= SPLIT5_DEMOTE_RETREAT_MAX_STEPS || trailM() >= SPLIT5_DEMOTE_RETREAT_MAX_TRAIL_M) {
+    rec.done = true;
+    return null;
+  }
+  if (nfDistH(me, demoted) >= 28) {
+    rec.done = true;
+    return null;
+  }
+  const backed = await nfApproachTrailbackStep(bot, mcData, demoted, Math.min(deadline, Date.now() + 5000)).catch(() => false);
+  if (backed) {
+    noteRetreatMove();
+    return "spawner dead-end retreat";
+  }
   const candidates = split5DemoteRetreatCandidates(bot, state, demoted);
+  const retreatUsed = Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z));
+  const retreatLeft = Math.max(0, SPLIT5_DEMOTE_RETREAT_MAX_TRAIL_M - retreatUsed);
   for (let attempt = 0; attempt < Math.min(2, candidates.length) && Date.now() < deadline - 1200; attempt += 1) {
-    const c = candidates[(rec.n + attempt) % candidates.length];
+    const c0 = candidates[(rec.n + attempt) % candidates.length];
+    const ch = Math.hypot(c0.x - me.x, c0.z - me.z);
+    const c = ch > retreatLeft && ch > 0.01
+      ? { ...c0, x: me.x + ((c0.x - me.x) / ch) * retreatLeft, z: me.z + ((c0.z - me.z) / ch) * retreatLeft }
+      : c0;
     const stepped = await fortressApproach(
       bot,
       mcData,
@@ -28283,6 +28313,7 @@ async function split5RetreatFromDemotedSpawner(bot, mcData, state, demoted, dead
     ).catch(() => null);
     if (stepped === "went" || stepped === "near") {
       rec.n = 0;
+      noteRetreatMove();
       return "spawner demote retreat";
     }
     if (stepped === "refused") rec.n += 1;
@@ -29352,6 +29383,12 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // third, unreachable registry consulted before every target pick.
   const s5 = await split5BlazeFarmStep(bot, mcData, state, log).catch(() => null);
   if (s5) return s5;
+  // Pick service must precede the legacy farm/horizon owners too: while a
+  // demoted spawner suppresses split5, those legs can otherwise dig for a
+  // full minute and snap the last cheap pick before the late service gate
+  // below ever gets a turn.
+  const earlyPick = await ensureNetherPick(bot, mcData, state, log).catch(() => null);
+  if (earlyPick) return typeof earlyPick === "object" ? earlyPick : { ok: true, phase: "blaze", message: `nether pick ${earlyPick}` };
   const farm = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
   const yNow = bot.entity?.position?.y ?? 0;
   if (farm && (!String(farm.message || "").includes("lava") || yNow >= 48)) return farm;

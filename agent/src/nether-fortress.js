@@ -10937,6 +10937,12 @@ const APPROACH_DEMOTE_NO_PROGRESS_MS = 60000;
 const APPROACH_DEMOTE_REFUSALS = 6;
 const APPROACH_DEMOTE_QUIET_MS = 45000;
 const APPROACH_DEMOTE_QUIET_STEPS = 25;
+// A far same/upper cage behind a shelf wall is the iter122 bypass case:
+// missing floor at the shelf lip is the probe being explored, not proof of
+// a dead target. Give that probe its own exhaustion budget while keeping
+// the ordinary six-refusal/45s demote for non-shelf voids and dead ends.
+const APPROACH_SHELF_DEMOTE_REFUSALS = 12;
+const APPROACH_SHELF_QUIET_MS = 90000;
 const APPROACH_DEMOTE_MS = 180000;
 const APPROACH_CUMULATIVE_BUDGET_MS = 105000;
 const APPROACH_CUMULATIVE_GAP_MS = 30000;
@@ -10957,7 +10963,14 @@ function approachTargetMetrics(me, target) {
   const hd = Math.hypot(me.x - tx, me.z - tz);
   const dy = Math.abs(me.y - ty);
   const d3 = Math.hypot(me.x - tx, me.y - ty, me.z - tz);
-  return { tx, ty, tz, hd, dy, d3 };
+  return { tx, ty, tz, hd, dy, d3, my: me.y };
+}
+
+function approachShelfBypassMetrics(m) {
+  if (!m || !(m.hd > APPROACH_BUDGET_HORIZ_M)) return false;
+  const by = Math.floor(m.my);
+  const ty = Math.floor(m.ty);
+  return ty >= by && by - 1 >= ty - 6;
 }
 
 function approachInWorkZone(m) {
@@ -11136,8 +11149,10 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
     } else {
       rec.quietSteps = (rec.quietSteps || 0) + 1;
       if (!rec.firstQuietAt) rec.firstQuietAt = now;
-      const quietTimedOut = rec.quietSteps >= 3 && now - rec.firstQuietAt >= APPROACH_DEMOTE_QUIET_MS;
-      const quietSeries = rec.quietSteps >= APPROACH_DEMOTE_QUIET_STEPS;
+      const shelfProbe = approachShelfBypassMetrics(m);
+      const quietMs = shelfProbe ? APPROACH_SHELF_QUIET_MS : APPROACH_DEMOTE_QUIET_MS;
+      const quietTimedOut = rec.quietSteps >= 3 && now - rec.firstQuietAt >= quietMs;
+      const quietSeries = rec.quietSteps >= (shelfProbe ? APPROACH_SHELF_DEMOTE_REFUSALS * 5 : APPROACH_DEMOTE_QUIET_STEPS);
       if ((quietTimedOut || quietSeries) && !(rec.demotedUntil > now)) {
         rec.demotedAt = now;
         rec.demotedUntil = now + APPROACH_DEMOTE_MS;
@@ -11160,8 +11175,10 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   rec.hardFails = (rec.hardFails || 0) + 1;
   if (!rec.firstHardFailAt) rec.firstHardFailAt = now;
   const noProgressMs = now - (rec.lastImproveAt || now);
-  const timedOut = noProgressMs >= APPROACH_DEMOTE_NO_PROGRESS_MS && rec.hardFails >= 2;
-  const refusalSeries = rec.hardFails >= APPROACH_DEMOTE_REFUSALS;
+  const shelfProbe = approachShelfBypassMetrics(m);
+  const refusalLimit = shelfProbe ? APPROACH_SHELF_DEMOTE_REFUSALS : APPROACH_DEMOTE_REFUSALS;
+  const timedOut = noProgressMs >= APPROACH_DEMOTE_NO_PROGRESS_MS && rec.hardFails >= 2 && !shelfProbe;
+  const refusalSeries = rec.hardFails >= refusalLimit;
   if ((timedOut || refusalSeries) && !(rec.demotedUntil > now)) {
     rec.demotedAt = now;
     rec.demotedUntil = now + APPROACH_DEMOTE_MS;

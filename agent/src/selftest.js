@@ -19560,6 +19560,121 @@ const mkCtx = (world, over = {}) => ({
 
 }
 
+// --- iter133 run-153 regressions: shelf-wall demote budget + bounded
+// demote retreat, roof-shaft lava/void preflight, and nether pick survival.
+{
+  const { EventEmitter } = await import("events");
+  const fort133 = await import("./nether-fortress.js");
+  const prog133 = await import("./progression.js");
+  const roof133 = await import("./nether-roof.js");
+  const actions133 = await import("./actions.js");
+
+  // A: six fast no-safe-floor probes at a far same/upper shelf target are
+  // iter122 work-in-progress, not a dead cage; ordinary close voids keep
+  // the six-refusal demote. The retreat episode itself is hard-capped.
+  {
+    const mkProbe = (target) => {
+      const b = { entity: { position: new Vec3(0.5, 65, 0.5) }, entities: {}, inventory: { items: () => [] }, game: { dimension: "the_nether" } };
+      fort133.approachNoteProgress(b, target);
+      return b;
+    };
+    const farTarget = { x: 20, y: 68, z: 0 };
+    const shelfBot = mkProbe(farTarget);
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(shelfBot, farTarget, "refused", "level-stall;micro=no-safe-floor");
+    const shelfAfter6 = fort133.approachTargetDemoted(shelfBot, farTarget);
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(shelfBot, farTarget, "refused", "level-stall;micro=no-safe-floor");
+    const shelfAfter12 = fort133.approachTargetDemoted(shelfBot, farTarget);
+    const closeTarget = { x: 5, y: 65, z: 0 };
+    const closeBot = mkProbe(closeTarget);
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(closeBot, closeTarget, "refused", "path-unstandable;micro=void-veto");
+    const closeAfter6 = fort133.approachTargetDemoted(closeBot, closeTarget);
+
+    const rb = Object.assign(new EventEmitter(), {
+      entity: { position: new Vec3(0.5, 68, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0) },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [], slots: new Array(46).fill(null) }, heldItem: null,
+      blockAt(p) {
+        const q = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+        return q.y === 67 ? { name: "netherrack", boundingBox: "block", position: q } : { name: "air", boundingBox: "empty", position: q };
+      },
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) { rb.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); setImmediate(() => rb.emit("goal_reached", g)); } }, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {}, equip: async () => {}, lookAt: async () => {},
+    });
+    rb._approachTrail = [];
+    for (let x = 0; x >= -12; x--) rb._approachTrail.push({ x, y: 68, z: 0 });
+    const rst = {};
+    const demoted = { x: 20, y: 68, z: 0 };
+    let retreatOk = 0;
+    let retreatLast = null;
+    for (let i = 0; i < 10; i++) {
+      const r = await prog133.split5RetreatFromDemotedSpawner(rb, null, rst, demoted, Date.now() + 7000);
+      if (r) retreatOk += 1;
+      else retreatLast = r;
+    }
+    const retreatM = Math.hypot(rb.entity.position.x - 0.5, rb.entity.position.z - 0.5);
+    check(
+      "iter133: shelf wall keeps iter122 budget past 6 refusals; close void still demotes; dead-end retreat is capped",
+      shelfAfter6 === false && shelfAfter12 === true && closeAfter6 === true &&
+        retreatOk > 0 && retreatOk <= 8 && retreatM <= 14.5 && retreatLast == null && rst._split5DemoteRetreat?.done === true,
+      `shelf=${shelfAfter6}/${shelfAfter12} close=${closeAfter6} retreat=${retreatOk},${Math.round(retreatM * 10) / 10} last=${retreatLast} rec=${JSON.stringify(rst._split5DemoteRetreat)}`
+    );
+  }
+
+  // B: the feet shaft refuses both a three-open-cell drop under the floor
+  // and side lava at the dig level/two below it before the pick swings.
+  {
+    const scanBot = (mode) => ({
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        let name = y <= 65 ? "netherrack" : "air";
+        if (mode === "void" && x === 0 && z === 0 && y >= 62 && y <= 64) name = "air";
+        if (mode === "sideLava" && x === 1 && y === 63 && z === 0) name = "lava";
+        return { name, boundingBox: name === "air" ? "empty" : "block", position: { x, y, z } };
+      },
+    });
+    const roofSrc133 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-roof.js"), "utf8");
+    check(
+      "iter133: roof shaft preflight vetoes hidden side lava and a >=3-open column before digging",
+      roof133.shaftFloorDigSafe(scanBot("safe"), 0, 66, 0) === true &&
+        roof133.shaftFloorDigSafe(scanBot("void"), 0, 66, 0) === false &&
+        roof133.shaftFloorDigSafe(scanBot("sideLava"), 0, 66, 0) === false &&
+        /shaftFloorDigSafe\(bot, x, y, z\)/.test(roofSrc133),
+      `safe=${roof133.shaftFloorDigSafe(scanBot("safe"), 0, 66, 0)} void=${roof133.shaftFloorDigSafe(scanBot("void"), 0, 66, 0)} side=${roof133.shaftFloorDigSafe(scanBot("sideLava"), 0, 66, 0)}`
+    );
+  }
+
+  // C: netherrack/fortress soft rock seats stone/iron before the tool
+  // plugin can spend diamond; pick service is early enough and crafts the
+  // spare at the same sub-40 threshold used for pre-mining.
+  {
+    const mkToolBot = (items) => {
+      const b = {
+        inventory: { items: () => items.slice() },
+        heldItem: null,
+        pluginUsed: false,
+        tool: { equipForBlock: async () => { b.pluginUsed = true; } },
+        equip: async (it) => { b.heldItem = it; },
+      };
+      return b;
+    };
+    const bStone = mkToolBot([{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }]);
+    await actions133.equipBestTool(bStone, { name: "netherrack" });
+    const bIron = mkToolBot([{ name: "diamond_pickaxe", count: 1 }, { name: "iron_pickaxe", count: 1 }]);
+    await actions133.equipBestTool(bIron, { name: "nether_bricks" });
+    const srcDir133 = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc133 = fs.readFileSync(path.join(srcDir133, "progression.js"), "utf8");
+    const goldSrc133 = fs.readFileSync(path.join(srcDir133, "nether-gold.js"), "utf8");
+    const earlyIx = progSrc133.indexOf("const earlyPick = await ensureNetherPick");
+    const farmIx = progSrc133.indexOf("const farm = await farmBlazeStep", earlyIx);
+    check(
+      "iter133: soft nether digs never skip stone/iron to diamond; pick service runs before horizon owners",
+      bStone.heldItem?.name === "stone_pickaxe" && bIron.heldItem?.name === "iron_pickaxe" &&
+        !bStone.pluginUsed && !bIron.pluginUsed && earlyIx >= 0 && farmIx > earlyIx && /bestRemaining < 40/.test(goldSrc133),
+      `stone=${bStone.heldItem?.name},${bStone.pluginUsed} iron=${bIron.heldItem?.name},${bIron.pluginUsed} early=${earlyIx}<${farmIx} craft40=${/bestRemaining < 40/.test(goldSrc133)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
