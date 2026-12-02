@@ -7086,8 +7086,8 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
-    // iter109 run-129: hp<=12 bailout with no strict brick retreat spends a
-    // two-block LoS wall and raises the shield instead of holding exposed.
+    // iter109 run-129: hp<=12 bailout with no strict brick retreat keeps the
+    // aimed shield up instead of turning away for a melee-range wall plug.
     {
       const prog109 = await import("./progression.js");
       const bBail = mkNetherBot(
@@ -7097,8 +7097,8 @@ const mkCtx = (world, over = {}) => ({
       bBail.entities[81] = { id: 81, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
       const outBail = await prog109.split5BlazeFarmStep(bBail, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
       check(
-        "iter109: blocked early blaze bailout walls off line of sight behind shield",
-        outBail?.message === "blaze bailout walloff" && bBail._hist.includes("place") && bBail._hist.includes("activate:true"),
+        "iter109: blocked early blaze bailout keeps the aimed shield up without a melee-range walloff",
+        outBail?.message === "blaze bailout held" && !bBail._hist.includes("place") && bBail._hist.includes("activate:true"),
         `msg=${outBail?.message} hist=${bBail._hist.join(",")}`
       );
     }
@@ -7229,7 +7229,7 @@ const mkCtx = (world, over = {}) => ({
     }
 
     // iter111 run-131: a hit inside the split5 swing loop aborts the series
-    // immediately; the shielded bailout/walloff owns the rest of the step.
+    // immediately; the shielded no-walloff bailout owns the rest of the step.
     {
       const prog111 = await import("./progression.js");
       const state111 = { fortressContact: true };
@@ -7246,13 +7246,13 @@ const mkCtx = (world, over = {}) => ({
       bAbort.entities[101] = { id: 101, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
       const outAbort = await prog111.split5BlazeFarmStep(bAbort, { itemsByName: {}, blocksByName: {} }, state111, () => {});
       check(
-        "iter111: blaze melee aborts inside the swing loop at hp<=12 into shielded walloff",
-        outAbort?.message === "blaze bailout walloff" &&
+        "iter111: blaze melee aborts inside the swing loop at hp<=12 into a shielded no-walloff hold",
+        outAbort?.message === "blaze bailout held" &&
           abortSwings === 1 &&
           bAbort.health === 11 &&
           !!state111._split5BlazeRecovery &&
           bAbort._hist.includes("activate:true") &&
-          bAbort._hist.includes("place"),
+          !bAbort._hist.includes("place"),
         `msg=${outAbort?.message} swings=${abortSwings} hp=${bAbort.health} rec=${JSON.stringify(state111._split5BlazeRecovery)} hist=${bAbort._hist.join(",").slice(0,160)}`
       );
     }
@@ -10208,6 +10208,97 @@ const mkCtx = (world, over = {}) => ({
           (bLane128._look?.x || 0) > 10 &&
           bLane128._hist.includes("activate:true"),
         `msg=${outLane128?.message} wall=${bLane128._world.get(NKey(1, 48, 0))},${bLane128._world.get(NKey(1, 49, 0))} look=${JSON.stringify(bLane128._look)} pos=${bLane128.entity.position} hist=${bLane128._hist.join(",").slice(0,240)}`
+      );
+    }
+
+    {
+      const prog129 = await import("./progression.js");
+      const md129 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const patchBack129 = (b) => {
+        const baseSet = b.setControlState.bind(b);
+        b.setControlState = (k, v) => {
+          baseSet(k, v);
+          if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+          const nx = Math.floor(b.entity.position.x) - 1;
+          if (b._world.get(NKey(nx, 47, 0))) b.entity.position = new Vec3(nx + 0.5, 48, 0.5);
+        };
+      };
+      const closeW129 = {};
+      for (let x = -8; x <= 5; x++) closeW129[NKey(x, 47, 0)] = "netherrack";
+      const bClose129 = mkNetherBot(closeW129, {
+        health: 14,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      patchBack129(bClose129);
+      bClose129._approachTrail = Array.from({ length: 9 }, (_, i) => ({ x: -8 + i, y: 48, z: 0 }));
+      bClose129.entities[1291] = { id: 1291, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+      const stClose129 = { fortressContact: true };
+      const outClose129 = await prog129.split5BlazeFarmStep(bClose129, md129, stClose129, () => {}, {});
+      check(
+        "iter129: close low-hp blaze pressure deep-retreats behind the aimed shield instead of walling in place",
+        outClose129?.message === "blaze bailout deep-retreat" &&
+          Math.floor(bClose129.entity.position.x) <= -3 &&
+          !bClose129._hist.includes("place") &&
+          bClose129._hist.includes("activate:true") &&
+          (bClose129._look?.x || 0) > 3,
+        `msg=${outClose129?.message} pos=${bClose129.entity.position} look=${JSON.stringify(bClose129._look)} hist=${bClose129._hist.join(",").slice(0,220)}`
+      );
+
+      const loopW129 = {};
+      for (let x = -8; x <= 15; x++) loopW129[NKey(x, 47, 0)] = "netherrack";
+      const bLoop129 = mkNetherBot(loopW129, {
+        health: 12,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      patchBack129(bLoop129);
+      const hurtNow129 = Date.now();
+      bLoop129._lastHurtAt = hurtNow129 - 300;
+      bLoop129._hurtTrail = [hurtNow129 - 2200, hurtNow129 - 300];
+      bLoop129.entities[1292] = { id: 1292, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+      const stLoop129 = {
+        fortressContact: true,
+        _split5WalloffTrail: [{ x: 0.5, y: 48, z: 0.5, hp: 13, at: hurtNow129 - 1000 }],
+      };
+      const outLoop129 = await prog129.split5BlazeFarmStep(bLoop129, md129, stLoop129, () => {}, {});
+      check(
+        "iter129: a hurt same-cell walloff repeat escalates into deep-retreat instead of replacing the plug",
+        outLoop129?.message === "blaze bailout deep-retreat" &&
+          Math.floor(bLoop129.entity.position.x) <= -3 &&
+          !bLoop129._hist.includes("place") &&
+          bLoop129._hist.includes("activate:true"),
+        `msg=${outLoop129?.message} pos=${bLoop129.entity.position} hist=${bLoop129._hist.join(",").slice(0,220)}`
+      );
+
+      const farW129 = {};
+      for (let x = -4; x <= 16; x++) farW129[NKey(x, 47, 0)] = "nether_bricks";
+      const bFar129 = mkNetherBot(farW129, {
+        health: 14,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 12 }],
+        fallback: () => "air",
+      });
+      const farHurt129 = Date.now();
+      bFar129._lastHurtAt = farHurt129 - 500;
+      bFar129._hurtTrail = [farHurt129 - 2300, farHurt129 - 500];
+      bFar129.entities[1293] = { id: 1293, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+      const stFar129 = { fortressContact: true };
+      const outFar129 = await prog129.split5BlazeFarmStep(bFar129, md129, stFar129, () => {}, {});
+      check(
+        "iter129: the first distant low-hp firing lane still walls off immediately",
+        outFar129?.message === "blaze bailout walloff" &&
+          bFar129._world.get(NKey(1, 48, 0)) === "netherrack" &&
+          bFar129._world.get(NKey(1, 49, 0)) === "netherrack" &&
+          Array.isArray(stFar129._split5WalloffTrail) &&
+          stFar129._split5WalloffTrail.length === 1 &&
+          bFar129._hist.includes("activate:true"),
+        `msg=${outFar129?.message} wall=${bFar129._world.get(NKey(1, 48, 0))},${bFar129._world.get(NKey(1, 49, 0))} pos=${bFar129.entity.position} hist=${bFar129._hist.join(",").slice(0,220)}`
       );
     }
 
