@@ -28,6 +28,8 @@ import {
   fortressMicroStep as nfFortressMicroStep,
   approachNoteProgress as nfApproachNoteProgress,
   approachLevelStalled as nfApproachLevelStalled,
+  approachTargetDemoted as nfApproachTargetDemoted,
+  approachTrailbackStep as nfApproachTrailbackStep,
   digSolid as nfDigSolid,
   placeIntoCell as nfPlaceIntoCell,
   pickBridgeItem as nfPickBridgeItem,
@@ -27783,18 +27785,32 @@ function split5ValidateSpawner(bot, cand) {
 // Locate and validate blaze cages. A magma-cube cage fails validation and is
 // never cached as the camp; every candidate is filtered through the positional
 // blacklist BEFORE one is picked as the movement target.
-function split5LocateSpawner(bot, state, seeded = null) {
+export function split5LocateSpawner(bot, state, seeded = null) {
   const me = bot?.entity?.position;
   if (!me) return null;
   const byKey = new Map();
+  const known = state && typeof state === "object"
+    ? (state._split5SpawnerKnown || (state._split5SpawnerKnown = Object.create(null)))
+    : null;
   const add = (cand) => {
     const block = split5ValidateSpawner(bot, cand);
     if (!block?.position) return;
-    byKey.set(split5UnreachKey(block.position), block);
+    const key = split5UnreachKey(block.position);
+    byKey.set(key, block);
+    if (known) {
+      const p = block.position;
+      known[key] = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() };
+      const keys = Object.keys(known);
+      if (keys.length > 12) {
+        const ordered = keys.sort((a, b) => (known[a].at || 0) - (known[b].at || 0));
+        for (const old of ordered.slice(0, keys.length - 12)) delete known[old];
+      }
+    }
   };
   add(seeded);
   add(state?._split5Spawner);
   add(state?._scSpawner);
+  if (known) for (const cand of Object.values(known)) add(cand);
   const at = state?._split5SpScanAt;
   if (!at || nfDistH(me, at) >= 12) {
     if (state && typeof state === "object") state._split5SpScanAt = { x: me.x, z: me.z };
@@ -27824,7 +27840,17 @@ function split5LocateSpawner(bot, state, seeded = null) {
     state._split5Spawner = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
     state._scSpawner = state._scSpawner || state._split5Spawner;
   }
-  return all.find((b) => !split5TargetBlacklisted(state, b.position)) || null;
+  const usable = all.find((b) => !split5TargetBlacklisted(state, b.position) && !nfApproachTargetDemoted(bot, b.position)) || null;
+  const demoted = all.find((b) => !split5TargetBlacklisted(state, b.position) && nfApproachTargetDemoted(bot, b.position)) || null;
+  if (state && typeof state === "object") {
+    if (!usable && demoted?.position) {
+      const p = demoted.position;
+      state._split5SpawnerDemoted = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() };
+    } else {
+      delete state._split5SpawnerDemoted;
+    }
+  }
+  return usable;
 }
 
 function split5SpawnerStand(bot, spawnerPos) {
@@ -28072,10 +28098,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const spawner = split5LocateSpawner(bot, state, seed.spawner || null);
   if (spawner?.position) nfApproachNoteProgress(bot, spawner.position);
   const drops = split5RodDrops(bot, state, 24);
-  if (!drops.length && !blazes.length && !spawner) return null;
+  const noFarmWork = !drops.length && !blazes.length && !spawner;
 
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return split5YieldMeleeThreat(bot, meleeThreat, rods);
+  if (noFarmWork) {
+    const demoted = state._split5SpawnerDemoted;
+    if (demoted) {
+      const backed = await nfApproachTrailbackStep(bot, mcData, demoted, Math.min(deadline, Date.now() + 6000)).catch(() => false);
+      if (backed) return split5FarmResult("spawner dead-end retreat", rods);
+    }
+    return null;
+  }
 
   const scanBlazeDanger = () => {
     const all = split5BlazeEntities(bot, 48);
@@ -28482,7 +28516,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       const hitName = hitBlock?.name || band.name || "";
       // a cage counts as the camp target only once the mob id (or the
       // brickwork room around it) proves blaze — never a bastion magma cube
-      if (hitBlock && /spawner/.test(hitName) && isBlazeSpawner(bot, hitBlock)) detSpawner = hitBlock;
+      if (hitBlock && /spawner/.test(hitName) && isBlazeSpawner(bot, hitBlock) && !nfApproachTargetDemoted(bot, hitBlock.position)) detSpawner = hitBlock;
       else if (fortressKind(hitName) === "fortress") detBrick = hitBlock || { position: hitPos };
       // every belt hit is structure evidence: sitesAdd feeds siteBeam's
       // ~112m bend from disk, and _fortressSite pins it for the next step

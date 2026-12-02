@@ -9731,6 +9731,101 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    {
+      const md124 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const target124 = { x: 5, y: 48, z: 0 };
+      const bEdge124 = mkRoof({
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(1, 47, 0)]: "nether_bricks",
+      }, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [],
+        fallback: () => "air",
+      });
+      bEdge124._approachVetoes = Object.create(null);
+      for (const [vx, vz] of [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1]]) {
+        for (const vy of [48, 49]) bEdge124._approachVetoes[`${vx},${vy},${vz}`] = Date.now() + 60000;
+      }
+      const rFirst124 = await fortMod.fortressApproach(bEdge124, md124, target124, Date.now() + 3500);
+      const firstWhy124 = bEdge124._lastFortressApproach?.reason || "";
+      const firstDemoted124 = fortMod.approachTargetDemoted(bEdge124, target124);
+      let rLast124 = rFirst124;
+      for (let i = 0; i < 5; i++) rLast124 = await fortMod.fortressApproach(bEdge124, md124, target124, Date.now() + 3500);
+      const openBlocks124 = {};
+      for (let x = 0; x <= 5; x++) openBlocks124[NKey(x, 47, 0)] = "nether_bricks";
+      const bOpen124 = mkRoof(openBlocks124, {
+        pos: new Vec3(0.5, 48, 0.5),
+        items: [],
+        fallback: () => "air",
+      });
+      const rOpen124 = await fortMod.fortressApproach(bOpen124, md124, target124, Date.now() + 3500);
+      check(
+        "iter124: repeated no-progress void refusals demote the dead cage while open approach stays fast",
+        rFirst124 === "refused" && firstDemoted124 === false &&
+          rLast124 === "refused" && fortMod.approachTargetDemoted(bEdge124, target124) === true &&
+          Math.floor(bEdge124.entity.position.x) === 0 &&
+          /void-veto/.test(firstWhy124) &&
+          rOpen124 === "went" && Math.floor(bOpen124.entity.position.x) >= 4 &&
+          fortMod.approachTargetDemoted(bOpen124, target124) === false &&
+          Array.isArray(bOpen124._approachTrail) && bOpen124._approachTrail.length > 0,
+        `first=${rFirst124},${firstDemoted124} last=${rLast124},${fortMod.approachTargetDemoted(bEdge124, target124)} why=${bEdge124._lastFortressApproach?.reason} open=${rOpen124}@${bOpen124.entity.position.x}`
+      );
+    }
+
+    {
+      const prog124 = await import("./progression.js");
+      const near124 = { x: 6, y: 48, z: 0 };
+      const alt124 = { x: 12, y: 48, z: 0 };
+      const bPick124 = mkNetherBot({
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(6, 48, 0)]: "spawner",
+        [NKey(6, 47, 0)]: "nether_bricks",
+        [NKey(12, 48, 0)]: "spawner",
+        [NKey(12, 47, 0)]: "nether_bricks",
+      }, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      fortMod.approachNoteProgress(bPick124, near124);
+      for (let i = 0; i < 6; i++) fortMod.approachNoteAccessOutcome(bPick124, near124, "refused", "path-unstandable;micro=no-safe-floor");
+      const stPick124 = { _split5Spawner: near124 };
+      const picked124 = prog124.split5LocateSpawner(bPick124, stPick124, alt124);
+      const pickedAgain124 = prog124.split5LocateSpawner(bPick124, stPick124, null);
+      const stSolo124 = { _split5Spawner: near124 };
+      const solo124 = prog124.split5LocateSpawner(bPick124, stSolo124, null);
+      const key124 = `${near124.x},${near124.y},${near124.z}`;
+      if (bPick124._approachLevelProgress?.[key124]) bPick124._approachLevelProgress[key124].demotedUntil = 0;
+      const stRetry124 = { _split5Spawner: near124 };
+      const retry124 = prog124.split5LocateSpawner(bPick124, stRetry124, null);
+      check(
+        "iter124: a demoted nearest spawner yields to another loaded cage and softly returns after expiry",
+        Math.floor(picked124?.position?.x ?? -1) === 12 &&
+          Math.floor(pickedAgain124?.position?.x ?? -1) === 12 &&
+          solo124 === null && stSolo124._split5SpawnerDemoted?.x === 6 &&
+          Math.floor(retry124?.position?.x ?? -1) === 6,
+        `picked=${picked124?.position} solo=${solo124?.position || null} demoted=${JSON.stringify(stSolo124._split5SpawnerDemoted || null)} retry=${retry124?.position}`
+      );
+    }
+
+    {
+      const md124b = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const trailBlocks124 = {};
+      for (let z = 0; z <= 4; z++) trailBlocks124[NKey(0, 47, z)] = "nether_bricks";
+      const bTrail124 = mkRoof(trailBlocks124, {
+        pos: new Vec3(0.5, 48, 4.5),
+        items: [],
+        fallback: () => "air",
+      });
+      bTrail124._approachTrail = [0, 1, 2, 3, 4].map((z) => ({ x: 0, y: 48, z }));
+      const away124 = { x: 0, y: 48, z: 20 };
+      const beforeH124 = Math.hypot(bTrail124.entity.position.x - 0.5, bTrail124.entity.position.z - 20.5);
+      const backed124 = await fortMod.approachTrailbackStep(bTrail124, md124b, away124, Date.now() + 3500);
+      const afterH124 = Math.hypot(bTrail124.entity.position.x - 0.5, bTrail124.entity.position.z - 20.5);
+      check(
+        "iter124: dead-end retreat follows the proven breadcrumb away from the gap without stepping toward void",
+        backed124 === true && afterH124 > beforeH124 &&
+          bTrail124.entity.position.z < 4.5 && Math.floor(bTrail124.entity.position.x) === 0,
+        `backed=${backed124} z=${bTrail124.entity.position.z} h=${beforeH124.toFixed(1)}->${afterH124.toFixed(1)} trail=${JSON.stringify(bTrail124._approachTrail)}`
+      );
+    }
+
     // iter121 run-141: a diggable 1x2 wall standing over a floor tear is not
     // a no-safe-floor dead end — open the strict-material body, place one
     // verified cardinal bridge cube from the boots, then sneak across.

@@ -978,13 +978,14 @@ function nearestFortress(bot, maxDistance) {
   return nearestPos(bot, findPositions(bot, (b) => fortressBlockName(b.name), maxDistance, 12));
 }
 
-function nearestBlazeSpawner(bot, maxDistance) {
+function nearestBlazeSpawner(bot, maxDistance, accept = null) {
   const positions = findPositions(bot, (b) => SPAWNER.test(b.name || ""), maxDistance, 8);
   const me = bot.entity?.position;
   let best = null;
   let bestD = Infinity;
   for (const p of positions) {
     if (!p || dist3(me, p) > maxDistance) continue;
+    if (typeof accept === "function" && !accept(p)) continue;
     const block = blockAt(bot, p.x, p.y, p.z);
     if (!block || !isBlazeSpawner(bot, block)) continue;
     const d = dist3(me, p);
@@ -10890,6 +10891,11 @@ function approachTargetMemoryKey(bot, target) {
   return `${Math.floor(target?.x ?? 0)},${ty},${Math.floor(target?.z ?? 0)}`;
 }
 
+const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|void-veto|bridge-place-fail)/;
+const APPROACH_DEMOTE_NO_PROGRESS_MS = 60000;
+const APPROACH_DEMOTE_REFUSALS = 6;
+const APPROACH_DEMOTE_MS = 90000;
+
 function approachNoteProgress(bot, target) {
   const me = bot?.entity?.position;
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -10901,7 +10907,7 @@ function approachNoteProgress(bot, target) {
     try { bot._approachLevelProgress = box; } catch { return null; }
   }
   let rec = box[key];
-  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0 };
+  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0 };
   const tx = Math.floor(target.x) + 0.5;
   const tz = Math.floor(target.z) + 0.5;
   const hd = Math.hypot(me.x - tx, me.z - tz);
@@ -10910,6 +10916,9 @@ function approachNoteProgress(bot, target) {
     rec.misses = 0;
     rec.samples = [];
     rec.stuck = false;
+    rec.hardFails = 0;
+    rec.firstHardFailAt = 0;
+    rec.lastImproveAt = now;
   } else {
     rec.misses = (rec.misses || 0) + 1;
   }
@@ -10939,6 +10948,115 @@ function approachLevelRecord(bot, target) {
 
 function approachLevelStalled(bot, target) {
   return approachLevelRecord(bot, target)?.stuck === true;
+}
+
+function approachNoteAccessOutcome(bot, target, result, reason) {
+  const me = bot?.entity?.position;
+  const rec = approachLevelRecord(bot, target);
+  if (!me || !rec || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const now = Date.now();
+  const tx = Math.floor(target.x) + 0.5;
+  const tz = Math.floor(target.z) + 0.5;
+  const hd = Math.hypot(me.x - tx, me.z - tz);
+  if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
+    rec.bestH = hd;
+    rec.hardFails = 0;
+    rec.firstHardFailAt = 0;
+    rec.lastImproveAt = now;
+  }
+  if (result === "near") {
+    rec.hardFails = 0;
+    rec.firstHardFailAt = 0;
+    rec.demotedUntil = 0;
+    rec.at = now;
+    return rec;
+  }
+  if (result !== "refused" || !APPROACH_HARD_REFUSAL_RE.test(String(reason || ""))) {
+    rec.at = now;
+    return rec;
+  }
+  rec.hardFails = (rec.hardFails || 0) + 1;
+  if (!rec.firstHardFailAt) rec.firstHardFailAt = now;
+  const noProgressMs = now - (rec.lastImproveAt || now);
+  const timedOut = noProgressMs >= APPROACH_DEMOTE_NO_PROGRESS_MS && rec.hardFails >= 2;
+  const refusalSeries = rec.hardFails >= APPROACH_DEMOTE_REFUSALS;
+  if ((timedOut || refusalSeries) && !(rec.demotedUntil > now)) {
+    rec.demotedAt = now;
+    rec.demotedUntil = now + APPROACH_DEMOTE_MS;
+    rec.demoteCount = (rec.demoteCount || 0) + 1;
+    rec.demoteReason = String(reason || "unreachable").slice(0, 90);
+    rec.hardFails = 0;
+    rec.firstHardFailAt = 0;
+  }
+  rec.at = now;
+  return rec;
+}
+
+function approachTargetDemoted(bot, target) {
+  return (approachLevelRecord(bot, target)?.demotedUntil || 0) > Date.now();
+}
+
+function approachNoteTrail(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const x = Math.floor(me.x);
+  const y = Math.floor(me.y);
+  const z = Math.floor(me.z);
+  if (!standableFloor(blockAt(bot, x, y - 1, z))) return null;
+  let trail = Array.isArray(bot?._approachTrail) ? bot._approachTrail : null;
+  if (!trail) {
+    trail = [];
+    try { bot._approachTrail = trail; } catch { return null; }
+  }
+  const same = trail.findIndex((c) => c.x === x && c.z === z && Math.abs((c.y ?? y) - y) <= 1);
+  if (same >= 0) {
+    trail.length = same + 1;
+    trail[same].y = y;
+  } else {
+    const last = trail[trail.length - 1];
+    if (!last || last.x !== x || last.y !== y || last.z !== z) trail.push({ x, y, z });
+  }
+  if (trail.length > 96) trail.splice(0, trail.length - 96);
+  return trail[trail.length - 1] || null;
+}
+
+async function approachTrailbackStep(bot, mcData, awayFrom, deadline) {
+  const me = bot?.entity?.position;
+  const trail = Array.isArray(bot?._approachTrail) ? bot._approachTrail : [];
+  if (!me || trail.length < 2) return false;
+  const end = Number.isFinite(deadline) ? deadline : Date.now() + 5000;
+  let tried = 0;
+  for (let i = trail.length - 1; i >= 0 && tried < 6 && Date.now() < end - 900; i--) {
+    const cur = bot.entity?.position;
+    if (!cur) break;
+    const curY = Math.floor(cur.y);
+    const awayH = awayFrom && Number.isFinite(awayFrom.x) && Number.isFinite(awayFrom.z)
+      ? Math.hypot(cur.x - (Math.floor(awayFrom.x) + 0.5), cur.z - (Math.floor(awayFrom.z) + 0.5))
+      : null;
+    const c = trail[i];
+    if (!c) continue;
+    const hd = Math.hypot(c.x + 0.5 - cur.x, c.z + 0.5 - cur.z);
+    if (hd < 0.65 || hd > 7) continue;
+    if (Math.abs((c.y ?? curY) - curY) > 2) continue;
+    if (awayH != null) {
+      const cH = Math.hypot(c.x + 0.5 - (Math.floor(awayFrom.x) + 0.5), c.z + 0.5 - (Math.floor(awayFrom.z) + 0.5));
+      if (cH < awayH - 0.25) continue;
+    }
+    if (cellHazard(bot, c.x, c.y, c.z) || !standableFloor(blockAt(bot, c.x, c.y - 1, c.z))) continue;
+    tried += 1;
+    const hopEnd = Math.min(end, Date.now() + 2600);
+    let went = await safeGoto(bot, mcData, c.x + 0.5, c.y, c.z + 0.5, 0.65, hopEnd, true).catch(() => false);
+    if (!went) {
+      const micro = await fortressMicroStep(bot, mcData, { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, hopEnd, { moveOnly: true }).catch(() => null);
+      went = micro?.moved === true;
+    }
+    const nowPos = bot.entity?.position;
+    if (went && nowPos && Math.hypot(nowPos.x - (c.x + 0.5), nowPos.z - (c.z + 0.5)) < 1.6) {
+      approachNoteTrail(bot);
+      return true;
+    }
+  }
+  return false;
 }
 
 function approachNoteMove(bot, target, reason) {
@@ -11690,6 +11808,11 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
       interruptWatch = null;
     }
     try {
+      if ((result === "went" || result === "near" || result === "refused") && target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+        approachNoteAccessOutcome(bot, target, result, reason);
+      }
+    } catch {}
+    try {
       bot._lastFortressApproach = {
         result,
         reason,
@@ -11739,6 +11862,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   } catch {}
   const initialInterrupt = noteInterrupt();
   if (initialInterrupt) return finish(null, initialInterrupt);
+  approachNoteTrail(bot);
   approachNoteProgress(bot, target);
   const dx = target.x - me.x;
   const dz = target.z - me.z;
@@ -12161,8 +12285,9 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   // is broken; the rescan follows the beam instead of the step clock.
   const fmem = memOf(state);
   let spawner = fmem._scSpawner || null;
+  if (spawner && approachTargetDemoted(bot, spawner)) spawner = null;
   if (movedScan(bot, fmem, "spawner", 16)) {
-    const hit = nearestBlazeSpawner(bot, 64);
+    const hit = nearestBlazeSpawner(bot, 64, (pos) => !approachTargetDemoted(bot, pos));
     spawner = hit;
     fmem._scSpawner = hit ? { x: hit.x, y: hit.y, z: hit.z } : null;
   }
@@ -12449,7 +12574,11 @@ export {
   safeGoto,
   fortressMicroStep,
   approachNoteProgress,
+  approachNoteAccessOutcome,
   approachLevelStalled,
+  approachTargetDemoted,
+  approachNoteTrail,
+  approachTrailbackStep,
   placeIntoCell,
   plugLavaNear,
   recoveryHoldStep,
