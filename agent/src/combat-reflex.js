@@ -284,7 +284,14 @@ export class CombatReflex {
       if (!this.running || this.mode === "off") return;
       if (entity === this.bot.entity) {
         this._lastHurtAt = Date.now();
-        try { this.bot._lastHurtAt = this._lastHurtAt; } catch { /* diagnostics only */ }
+        try {
+          this.bot._lastHurtAt = this._lastHurtAt;
+          const trail = Array.isArray(this.bot._hurtTrail) ? this.bot._hurtTrail : [];
+          trail.push(this._lastHurtAt);
+          while (trail.length && this._lastHurtAt - trail[0] > 7000) trail.shift();
+          while (trail.length > 16) trail.shift();
+          this.bot._hurtTrail = trail;
+        } catch { /* diagnostics only */ }
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
@@ -684,17 +691,55 @@ export class CombatReflex {
     }
   }
 
+  _incomingProjectile(maxDistance = 24) {
+    const me = this.bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = maxDistance;
+    for (const e of Object.values(this.bot.entities || {})) {
+      if (!e?.position || e === this.bot.entity || e.isValid === false) continue;
+      const n = this._mobName(e);
+      if (n !== "small_fireball" && n !== "fireball") continue;
+      const dx = me.x - e.position.x;
+      const dy = me.y + 1.1 - e.position.y;
+      const dz = me.z - e.position.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (!Number.isFinite(d) || d > bestD) continue;
+      const vx = Number(e.velocity?.x || 0);
+      const vy = Number(e.velocity?.y || 0);
+      const vz = Number(e.velocity?.z || 0);
+      const speed2 = vx * vx + vy * vy + vz * vz;
+      if (speed2 > 0.01) {
+        const closing = dx * vx + dy * vy + dz * vz > 0;
+        if (!closing && d > 10) continue;
+      }
+      best = e;
+      bestD = d;
+    }
+    return best;
+  }
+
+  _blazeShieldThreat(target, dist) {
+    if (!target?.position || this._mobName(target) !== "blaze" || !Number.isFinite(dist) || dist > 32) return false;
+    if (this._incomingProjectile(24)) return true;
+    if (!hasLosTo(this.bot, target.position)) return false;
+    if (dist <= 16) return true;
+    return Date.now() - (this._lastHurtAt || 0) <= 5000;
+  }
+
   _shouldBlock(target, dist) {
     if (!this.cfg.shieldVsProjectile || !target) return false;
     const name = this._mobName(target);
-    if (RANGED.has(name) && dist > 2.5 && dist < 16) return true;
+    if (name === "blaze" && dist > 2.5 && this._blazeShieldThreat(target, dist)) return true;
+    if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "piglin" && dist < 4.5) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
-    // incoming projectiles near bot
+    if (this._incomingProjectile(24)) return true;
+    // incoming arrows near bot
     for (const e of Object.values(this.bot.entities || {})) {
       if (!e?.position) continue;
       const n = this._mobName(e);
-      if (n === "arrow" || n === "spectral_arrow" || n === "small_fireball" || n === "fireball") {
+      if (n === "arrow" || n === "spectral_arrow") {
         if (e.position.distanceTo(this.bot.entity.position) < 8) return true;
       }
     }
@@ -1970,6 +2015,7 @@ export class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       }
+      if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
       await this._startBlock();
       const passiveContactDefense =
         split5PassiveFarmBlaze && split5BlazeOwnUntil <= now && dist <= this.cfg.meleeDistance;
@@ -2194,6 +2240,8 @@ export class CombatReflex {
       if (dist > this.cfg.meleeDistance && name !== "ghast") {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
+      const inbound = this._incomingProjectile(24);
+      if (this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position);
     } else if (!(heavyMelee && dist <= this.cfg.meleeDistance)) {
       this._stopBlock();
     }

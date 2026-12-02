@@ -10087,6 +10087,130 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter128 run-148: a distant blaze volley is not a slow burn-to-death
+    // under a cosmetic shield. The first hurt event interrupts the approach
+    // even before HP has visibly dropped; an incoming fireball at high HP is
+    // a directional shield hold (not bailout paralysis); repeated hits/low HP
+    // put a real wall on the firing line.
+    {
+      const prog128 = await import("./progression.js");
+      const md128 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const wApp128 = {};
+      for (let x = -1; x <= 18; x++) for (let z = -1; z <= 1; z++) wApp128[NKey(x, 47, z)] = "nether_bricks";
+      const bApp128 = mkRoof(wApp128, {
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+        fallback: () => "air",
+      });
+      bApp128.lookAt = async (pt) => { bApp128._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      bApp128.pathfinder.setGoal = (g) => {
+        bApp128.pathfinder.goal = g;
+        if (g) bApp128._goals.push(g);
+      };
+      bApp128.entities[1281] = { id: 1281, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+      wallTimeout(() => {
+        const t = Date.now();
+        bApp128._lastHurtAt = t;
+        bApp128._hurtTrail = [t];
+      }, 25);
+      const rApp128 = await fortMod.fortressApproach(bApp128, md128, { x: 17, y: 48, z: 0 }, Date.now() + 9000, { allowBlazeContact: true });
+      check(
+        "iter128: distant blaze hurt-event interrupts a hanging fortress approach and aims the raised shield",
+        rApp128 === null &&
+          bApp128._fortressApproachInterrupt?.reason === "hurt-interrupt" &&
+          Math.floor(bApp128.entity.position.x) === 0 &&
+          bApp128._hist.includes("activate:true") &&
+          (bApp128._look?.x || 0) > 10,
+        `r=${JSON.stringify(rApp128)} intr=${JSON.stringify(bApp128._fortressApproachInterrupt)} pos=${bApp128.entity.position} look=${JSON.stringify(bApp128._look)} hist=${bApp128._hist.join(",").slice(0,180)}`
+      );
+
+      const bFb128 = mkRoof(wApp128, {
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+        fallback: () => "air",
+      });
+      bFb128.lookAt = async (pt) => { bFb128._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      bFb128.pathfinder.setGoal = (g) => {
+        bFb128.pathfinder.goal = g;
+        if (g) bFb128._goals.push(g);
+      };
+      bFb128.entities[1285] = { id: 1285, name: "small_fireball", kind: " projectile", isValid: true, position: new Vec3(8.5, 49, 0.5), velocity: new Vec3(-1, 0, 0) };
+      const rFb128 = await fortMod.fortressApproach(bFb128, md128, { x: 17, y: 48, z: 0 }, Date.now() + 9000, { allowBlazeContact: true });
+      check(
+        "iter128: incoming small_fireball interrupts the approach before first hurt",
+        rFb128 === null &&
+          bFb128._fortressApproachInterrupt?.reason === "fireball-interrupt" &&
+          Math.floor(bFb128.entity.position.x) === 0 &&
+          bFb128._hist.includes("activate:true") &&
+          (bFb128._look?.x || 0) > 5,
+        `r=${JSON.stringify(rFb128)} intr=${JSON.stringify(bFb128._fortressApproachInterrupt)} pos=${bFb128.entity.position} look=${JSON.stringify(bFb128._look)} hist=${bFb128._hist.join(",").slice(0,180)}`
+      );
+
+      const wHold128 = {};
+      for (let x = -2; x <= 16; x++) for (let z = -1; z <= 1; z++) wHold128[NKey(x, 47, z)] = "nether_bricks";
+      const mkHold128 = () => mkNetherBot(wHold128, {
+        health: 20,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      const bHold128 = mkHold128();
+      bHold128.entities[1282] = { id: 1282, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+      bHold128.entities[1283] = { id: 1283, name: "small_fireball", kind: " projectile", isValid: true, position: new Vec3(7.5, 49, 0.5), velocity: new Vec3(-1, 0, 0) };
+      const stHold128 = { fortressContact: true };
+      const outHold128 = await prog128.split5BlazeFarmStep(bHold128, md128, stHold128, () => {}, {});
+      const activations128 = bHold128._hist.filter((h) => h === "activate:true").length;
+      check(
+        "iter128: incoming distant fireball holds an aimed shield without high-HP bailout paralysis or shield spin",
+        outHold128?.message === "blaze fire hold" &&
+          (bHold128._look?.x || 0) > 10 &&
+          activations128 >= 1 &&
+          activations128 <= 2 &&
+          !stHold128._split5BlazeRecovery &&
+          !stHold128._split5BlazeBailoutAt &&
+          Math.floor(bHold128.entity.position.x) === 0 &&
+          !bHold128._hist.includes("place"),
+        `msg=${outHold128?.message} look=${JSON.stringify(bHold128._look)} act=${activations128} rec=${JSON.stringify(stHold128._split5BlazeRecovery)} pos=${bHold128.entity.position} hist=${bHold128._hist.join(",").slice(0,220)}`
+      );
+      const bCalm128 = mkHold128();
+      const stCalm128 = { fortressContact: true };
+      const outCalm128 = await prog128.split5BlazeFarmStep(bCalm128, md128, stCalm128, () => {}, {});
+      check(
+        "iter128: hp20 calm split5 keeps the iter117 no-passive-bailout contract",
+        outCalm128 === null &&
+          !stCalm128._split5BlazeRecovery &&
+          !stCalm128._split5BlazeBailoutAt &&
+          !bCalm128._hist.includes("activate:true"),
+        `out=${JSON.stringify(outCalm128)} hist=${bCalm128._hist.join(",").slice(0,160)}`
+      );
+
+      const wLane128 = {};
+      for (let x = -4; x <= 16; x++) wLane128[NKey(x, 47, 0)] = "nether_bricks";
+      const bLane128 = mkNetherBot(wLane128, {
+        health: 13,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 12 }],
+        fallback: () => "air",
+      });
+      const hurtNow128 = Date.now();
+      bLane128._lastHurtAt = hurtNow128 - 500;
+      bLane128._hurtTrail = [hurtNow128 - 2400, hurtNow128 - 500];
+      bLane128.entities[1284] = { id: 1284, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+      const stLane128 = { fortressContact: true };
+      const outLane128 = await prog128.split5BlazeFarmStep(bLane128, md128, stLane128, () => {}, {});
+      check(
+        "iter128: repeated distant blaze hits at low HP wall the firing line instead of advancing under it",
+        outLane128?.message === "blaze bailout walloff" &&
+          bLane128._world.get(NKey(1, 48, 0)) === "netherrack" &&
+          bLane128._world.get(NKey(1, 49, 0)) === "netherrack" &&
+          (bLane128._look?.x || 0) > 10 &&
+          bLane128._hist.includes("activate:true"),
+        `msg=${outLane128?.message} wall=${bLane128._world.get(NKey(1, 48, 0))},${bLane128._world.get(NKey(1, 49, 0))} look=${JSON.stringify(bLane128._look)} pos=${bLane128.entity.position} hist=${bLane128._hist.join(",").slice(0,240)}`
+      );
+    }
+
     // iter121 run-141: a diggable 1x2 wall standing over a floor tear is not
     // a no-safe-floor dead end — open the strict-material body, place one
     // verified cardinal bridge cube from the boots, then sneak across.

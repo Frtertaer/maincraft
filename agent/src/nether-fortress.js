@@ -2,7 +2,7 @@
 // lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
-import { executeAction, findBlockingEntity, sneakStepTo } from "./actions.js";
+import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
 import { activateShieldOnce, controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
@@ -11211,7 +11211,35 @@ function approachLineOfSight(bot, a, b) {
   return true;
 }
 
-function approachCloseBlaze(bot, maxDistance = 6) {
+function approachIncomingFireball(bot, maxDistance = 24) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  let best = null;
+  let bestD = maxDistance;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const nm = entName(e);
+    if (nm !== "small_fireball" && nm !== "fireball") continue;
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > bestD) continue;
+    const vx = Number(e.velocity?.x || 0);
+    const vy = Number(e.velocity?.y || 0);
+    const vz = Number(e.velocity?.z || 0);
+    const speed2 = vx * vx + vy * vy + vz * vz;
+    if (speed2 > 0.01) {
+      const closing =
+        (me.x - e.position.x) * vx +
+        (me.y + 1.1 - e.position.y) * vy +
+        (me.z - e.position.z) * vz > 0;
+      if (!closing && d > 10) continue;
+    }
+    best = e;
+    bestD = d;
+  }
+  return best;
+}
+
+function approachCloseBlaze(bot, maxDistance = 6, maxDy = 4.5) {
   const me = bot?.entity?.position;
   if (!me) return null;
   let best = null;
@@ -11220,7 +11248,7 @@ function approachCloseBlaze(bot, maxDistance = 6) {
     if (!e?.position || e === bot.entity || e.isValid === false) continue;
     if (entName(e) !== "blaze") continue;
     const d = dist3(me, e.position);
-    if (!Number.isFinite(d) || d > bestD || Math.abs(e.position.y - me.y) > 4.5) continue;
+    if (!Number.isFinite(d) || d > bestD || Math.abs(e.position.y - me.y) > maxDy) continue;
     const eye = { x: me.x, y: me.y + 1.55, z: me.z };
     const foeEye = { x: e.position.x, y: e.position.y + 1.2, z: e.position.z };
     if (!approachLineOfSight(bot, eye, foeEye)) continue;
@@ -11411,17 +11439,62 @@ function microStepErrorReason(err) {
   return `microstep-error:${name}:${gist}`;
 }
 
-function approachSeriesInterrupt(bot, hp0, opts = {}) {
+function approachSeriesInterrupt(bot, hp0, opts = {}, hurtAt0 = 0) {
   const allowBlazeContact = opts?.allowBlazeContact === true;
   if ((bot?._combatInterruptUntil || 0) > Date.now()) {
     const ownedBlazeInterrupt = allowBlazeContact && bot?._combatInterruptTarget === "blaze";
     if (!ownedBlazeInterrupt) return "combat-interrupt";
   }
   if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return "fire-interrupt";
+  if (approachIncomingFireball(bot, 24)) return "fireball-interrupt";
+  const lastHurtAt = Number(bot?._lastHurtAt || 0);
+  if (Number.isFinite(hurtAt0) && lastHurtAt > hurtAt0) return "hurt-interrupt";
   if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
   if (!allowBlazeContact && approachCloseBlaze(bot, 6)) return "blaze-close";
   if (approachCloseMeleeThreat(bot, 8)) return "melee-close";
   return null;
+}
+
+function approachInterruptHalt(bot, reason) {
+  try {
+    bot.pathfinder?.setGoal?.(null);
+  } catch {}
+  try {
+    bot.stopDigging?.();
+  } catch {}
+  try {
+    bot.clearControlStates?.();
+  } catch {}
+  try {
+    if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
+    if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
+    if (reason === "melee-close") bot._combatInterruptTarget = approachCloseMeleeThreat(bot, 8) ? entName(approachCloseMeleeThreat(bot, 8)) : "melee";
+  } catch {}
+  if (!/^(hurt-interrupt|fire-interrupt|fireball-interrupt|blaze-close)$/.test(reason || "")) return;
+  const shooter = approachCloseBlaze(bot, 32, 12);
+  const projectile = approachIncomingFireball(bot, 24);
+  const aimEntity = shooter || projectile;
+  if (!aimEntity?.position) return;
+  if (shooter) {
+    try {
+      bot._combatInterruptTarget = "blaze";
+    } catch {}
+  }
+  try {
+    const p = aimEntity.position;
+    const aim = typeof p.offset === "function" ? p.offset(0, 1.2, 0) : new Vec3(p.x, p.y + 1.2, p.z);
+    if (typeof bot.lookAt === "function") void Promise.resolve(bot.lookAt(aim, true)).catch(() => {});
+  } catch {}
+  try {
+    const items = bot.inventory?.items?.() || [];
+    const offhand = bot.inventory?.slots?.[45] || null;
+    const hasShield = offhand?.name === "shield" || items.some((i) => i?.name === "shield");
+    if (!hasShield) return;
+    if (offhand?.name === "shield") activateShieldOnce(bot, true);
+    else void Promise.resolve(equipBestShield(bot)).catch(() => null).then((shield) => {
+      if (shield || bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
+    });
+  } catch {}
 }
 
 // Up to three independently re-vetted one-cell microsteps inside the same
@@ -11430,11 +11503,12 @@ function approachSeriesInterrupt(bot, hp0, opts = {}) {
 // immediately instead of letting speed beat safety.
 async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
   const hp0 = Number(bot?.health);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
   const seriesEnd = Math.min(deadline, Date.now() + 9000);
   const moves = [];
   let firstFail = null;
   for (let n = 0; n < 3; n++) {
-    const pre = approachSeriesInterrupt(bot, hp0, opts);
+    const pre = approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
     if (pre) {
       firstFail = firstFail || { moved: false, reason: pre };
       break;
@@ -11448,7 +11522,7 @@ async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
       break;
     }
     moves.push(micro.reason || "step");
-    const post = approachSeriesInterrupt(bot, hp0, opts);
+    const post = approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
     if (post) break;
     // A lateral bypass is a valid single cell, but it is not a series: only
     // confirmed target-closing cells chain. This keeps bypass/anti-ping-pong
@@ -11462,10 +11536,41 @@ async function fortressMicroSeries(bot, mcData, target, deadline, opts = {}) {
 }
 
 async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
+  const hp0 = Number(bot?.health);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let seen = null;
+  const noteInterrupt = () => {
+    const reason = approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
+    if (!reason) return null;
+    if (!seen) {
+      seen = reason;
+      try {
+        bot._fortressApproachInterrupt = { reason, at: Date.now() };
+      } catch {}
+      approachInterruptHalt(bot, reason);
+    }
+    return reason;
+  };
+  const initial = noteInterrupt();
+  if (initial) return { moved: false, reason: initial };
+  let watcher = null;
+  try {
+    watcher = setInterval(noteInterrupt, 60);
+    if (watcher.unref) watcher.unref();
+  } catch {}
+  try {
+    return await fortressMicroStepInner(bot, mcData, target, deadline, opts);
+  } finally {
+    if (watcher) clearInterval(watcher);
+  }
+}
+
+async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) {
   const me = bot.entity?.position;
   if (!me || !target) return { moved: false, reason: "no-position" };
   const hp0 = Number(bot?.health);
-  const interrupted = () => approachSeriesInterrupt(bot, hp0, opts);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  const interrupted = () => approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
   const initialInterrupt = interrupted();
   if (initialInterrupt) return { moved: false, reason: initialInterrupt };
   const bx = Math.floor(me.x);
@@ -11868,6 +11973,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
 export async function fortressApproach(bot, mcData, target, deadline, opts = {}) {
   const me = bot.entity?.position;
   const hp0 = Number(bot?.health);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
   let interruptWatch = null;
   let interruptSeen = null;
   const finish = (result, reason) => {
@@ -11895,7 +12001,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     return result;
   };
   const noteInterrupt = () => {
-    const reason = approachSeriesInterrupt(bot, hp0, opts);
+    const reason = approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
     if (!reason) return null;
     if (!interruptSeen) {
       interruptSeen = reason;
@@ -11903,20 +12009,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
         bot._fortressApproachInterrupt = { reason, at: Date.now() };
       } catch {}
     }
-    try {
-      bot.pathfinder?.setGoal?.(null);
-    } catch {}
-    try {
-      bot.stopDigging?.();
-    } catch {}
-    try {
-      bot.clearControlStates?.();
-    } catch {}
-    try {
-      if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
-      if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
-      if (reason === "melee-close") bot._combatInterruptTarget = approachCloseMeleeThreat(bot, 8) ? entName(approachCloseMeleeThreat(bot, 8)) : "melee";
-    } catch {}
+    approachInterruptHalt(bot, reason);
     return reason;
   };
   if ((bot?._combatInterruptUntil || 0) > Date.now() && !(opts?.allowBlazeContact === true && bot?._combatInterruptTarget === "blaze")) {
@@ -11961,7 +12054,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     if (Date.now() > end - 2500) return finish("refused", reason);
     const micro = await fortressMicroSeries(bot, mcData, target, Math.min(end, Date.now() + 9000), opts);
     if (micro?.moved) return finish("went", `${reason};micro=${micro.reason || "step"}`);
-    if (!micro?.moved && /^(combat-interrupt|fire-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(micro?.reason || "")) {
+    if (!micro?.moved && /^(combat-interrupt|fire-interrupt|fireball-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(micro?.reason || "")) {
       return finish(null, noteInterrupt() || micro.reason);
     }
     if (interruptSeen) return finish(null, interruptSeen);

@@ -26923,7 +26923,17 @@ async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, dea
         try {
           bot.pathfinder?.setGoal?.(null);
         } catch {}
-      }, 150)
+        const shieldPos =
+          melee?.e?.position ||
+          melee?.position ||
+          danger?.position ||
+          danger?.direct?.[0]?.position ||
+          danger?.projectile?.position ||
+          danger?.incoming?.[0]?.position ||
+          danger?.nearby?.[0]?.position ||
+          targetPos;
+        if (shieldPos) void split5AimShield(bot, shieldPos, { force: true });
+      }, 60)
     : null;
   if (dangerWatch?.unref) dangerWatch.unref();
   let went = false;
@@ -27177,7 +27187,7 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
   for (const cell of ordered) {
     const colKey = `${cell.x},${cell.z}`;
     if (blazeCells.has(colKey)) continue;
-    if (routeBefore && !split5DeepRetreatPlan(bot, state || {}, threatPos, 4, new Set([colKey]))) continue;
+    if (!criticalWallDefense && routeBefore && !split5DeepRetreatPlan(bot, state || {}, threatPos, 4, new Set([colKey]))) continue;
     const reusedColumn = liveWallColumns.has(colKey);
     if (!criticalWallDefense && !reusedColumn && liveWallColumns.size + newWallColumns >= SPLIT5_WALL_COLUMN_LIMIT) continue;
     let filled = 0;
@@ -27272,6 +27282,39 @@ function split5CloseCrossfire(bot, me, closeBlazes) {
   return shooters.length >= 2;
 }
 
+function split5IncomingFireballs(bot, maxDistance = 24) {
+  const me = bot?.entity?.position;
+  if (!me) return [];
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const name = mobName(e);
+    if (name !== "small_fireball" && name !== "fireball") continue;
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > maxDistance) continue;
+    const vx = Number(e.velocity?.x || 0);
+    const vy = Number(e.velocity?.y || 0);
+    const vz = Number(e.velocity?.z || 0);
+    const speed2 = vx * vx + vy * vy + vz * vz;
+    if (speed2 > 0.01) {
+      const tx = me.x - e.position.x;
+      const ty = me.y + 1.1 - e.position.y;
+      const tz = me.z - e.position.z;
+      const closing = tx * vx + ty * vy + tz * vz > 0;
+      if (!closing && d > 10) continue;
+    }
+    out.push({ e, position: e.position, d });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+function split5RecentHurtCount(bot, windowMs = 5000) {
+  const now = Date.now();
+  const trail = Array.isArray(bot?._hurtTrail) ? bot._hurtTrail : [];
+  return trail.filter((t) => Number.isFinite(t) && now - t <= windowMs).length;
+}
+
 function split5BlazeThreatScan(bot, state, blazes, { melee = false } = {}) {
   const me = bot?.entity?.position;
   if (!me) return null;
@@ -27280,20 +27323,33 @@ function split5BlazeThreatScan(bot, state, blazes, { melee = false } = {}) {
   const burning = split5BotBurning(bot);
   const feetFire = split5FeetFire(bot);
   const direct = nearby.filter((b) => split5LineOfSight(bot, me, b.position));
+  const incoming = split5IncomingFireballs(bot, 24);
+  const projectile = incoming[0]?.e || null;
+  const hurtCount = split5RecentHurtCount(bot, 5000);
+  const repeatedHurt = hurtCount >= 2;
   const drop = split5NoteHpDrop(bot, state);
-  const lowHp = hp <= 13;
+  const lowHp = hp <= 15;
   const burnLow = burning && hp <= 15;
   const burst = drop >= 5;
   const closeBlazes = nearby.filter((b) => dist3(me, b.position) <= 4.5);
   const crossfire = split5CloseCrossfire(bot, me, closeBlazes);
-  if (!nearby.length && !burnLow) return null;
+  if (!nearby.length && !incoming.length && !burnLow) return null;
   const cover = lowHp || burnLow || burst || crossfire;
-  if (feetFire && nearby.length) return { reason: "fire-cell", cover, feetFire, burning, hp, drop, nearby, direct };
-  if (!nearby.length) return { reason: "burning", cover: true, feetFire, burning, hp, drop, nearby, direct };
-  if (lowHp) return { reason: "low-hp", cover: true, feetFire, burning, hp, drop, nearby, direct };
-  if (burst) return { reason: "burst", cover: true, feetFire, burning, hp, drop, nearby, direct };
-  if (burnLow) return { reason: "burning", cover: true, feetFire, burning, hp, drop, nearby, direct };
-  if (crossfire) return { reason: "crossfire", cover: true, feetFire, burning, hp, drop, nearby, direct };
+  const base = { feetFire, burning, hp, drop, nearby, direct, incoming, projectile, hurtCount };
+  if (feetFire && (nearby.length || incoming.length)) return { reason: "fire-cell", cover, ...base };
+  if (!nearby.length && !incoming.length) return { reason: "burning", cover: true, ...base };
+  if (lowHp) return { reason: "low-hp", cover: true, ...base };
+  if (burst) return { reason: "burst", cover: true, ...base };
+  if (burnLow) return { reason: "burning", cover: true, ...base };
+  if (crossfire) return { reason: "crossfire", cover: true, ...base };
+  if (incoming.length) {
+    const heavy = lowHp || burning || repeatedHurt;
+    return { reason: "fireball-incoming", cover: heavy, ...base };
+  }
+  if (direct.length && (lowHp || burning || repeatedHurt)) {
+    const reason = lowHp ? "ranged-low-hp" : burning ? "ranged-burning" : repeatedHurt ? "repeated-hurt" : "ranged-hit";
+    return { reason, cover: lowHp || burning || repeatedHurt, ...base };
+  }
   return null;
 }
 
@@ -27728,7 +27784,8 @@ async function split5CoverEat(bot, threatPos) {
 
 async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
   const threats = (nearby?.length ? nearby : danger?.nearby) || [];
-  let threatPos = threats[0]?.position || null;
+  const projectilePos = danger?.projectile?.position || danger?.incoming?.[0]?.position || null;
+  let threatPos = danger?.direct?.[0]?.position || threats[0]?.position || projectilePos || null;
   let coverWanted = !!danger?.cover || danger?.reason === "recovery";
   const highHpCrossfire =
     danger?.reason === "crossfire" && Number(bot?.health ?? 20) >= 16 && !danger?.burning && !danger?.feetFire;
@@ -27760,7 +27817,9 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     return { message: "blaze recovery hold", fireStep };
   }
   const meNow = bot.entity?.position;
-  const losThreat = threats.find((b) => b?.position && meNow && split5LineOfSight(bot, meNow, b.position)) || null;
+  const losThreat =
+    threats.find((b) => b?.position && meNow && split5LineOfSight(bot, meNow, b.position)) ||
+    (projectilePos && meNow && split5LineOfSight(bot, meNow, projectilePos) ? { position: projectilePos } : null);
   if (!losThreat) {
     await split5ShieldToward(bot, threatPos);
     await split5CoverEat(bot, threatPos);
@@ -27872,7 +27931,7 @@ async function split5BlazeSafetyResponse(bot, mcData, state, danger, nearby, spa
           aimBusy = false;
         });
     } catch {}
-  }, 250);
+  }, 100);
   if (ownership.unref) ownership.unref();
   try {
     return await split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby, spawnerPos, deadline);
