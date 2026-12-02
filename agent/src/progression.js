@@ -28722,6 +28722,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const spot = split5SpawnerStand(bot, spawner.position);
       const shelfBypass = split5ShelfBypassWanted(bot, spawner.position);
       let moved = false;
+      let approachTried = false;
       if (spot && !shelfBypass) {
         moved = await split5MoveTracked(
           bot,
@@ -28747,11 +28748,15 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           return split5FarmResult("blaze spawner reposition", rods);
         }
       }
-      if (!moved && !split5CloseBlazeLos(bot, 6)) {
+      const closeLos = split5CloseBlazeLos(bot, 6);
+      const closeRec = state._split5CloseLosStall;
+      const closeGateN = closeLos && closeRec && Date.now() - (closeRec.at || 0) < 8000 ? closeRec.n || 0 : 0;
+      if (!moved && (!closeLos || closeGateN >= 2)) {
         // iter103: brick-only ring admission is a proof of an interior camp,
         // not the only safe way to reach one. Outside the brick shell the
         // generic verified hop may carve/bridge exactly one safe cell toward
         // the cage. Only a second refusal counts against the target registry.
+        approachTried = true;
         const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000), { preferDown: shelfBypass, allowBlazeContact: true }).catch(() => null);
         const contact = await contactAfterApproach(rods);
         if (contact) return contact;
@@ -28763,9 +28768,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       // the bot back to the same cage — the x240↔x248 oscillation. Keep the
       // failure visible but keep split5 ownership and let the approach veto
       // memory try alternate sides/levels on the next step.
-      if (!moved) state._split5SpawnerFail = { n: (state._split5SpawnerFail?.n || 0) + 1, at: Date.now() };
+      if (!moved) {
+        state._split5SpawnerFail = { n: (state._split5SpawnerFail?.n || 0) + 1, at: Date.now() };
+        if (closeLos) state._split5CloseLosStall = { n: closeGateN + 1, at: Date.now() };
+      } else if (state._split5CloseLosStall) delete state._split5CloseLosStall;
       rods = countItem(bot, (i) => i?.name === "blaze_rod");
-      const why = bot?._lastFortressApproach?.reason || (split5CloseBlazeLos(bot, 6) ? "close-contact-reposition" : "no-brick-stand");
+      const why = approachTried
+        ? bot?._lastFortressApproach?.reason || "no-brick-stand"
+        : closeLos ? "close-contact-reposition" : "no-brick-stand";
       return split5FarmResult(moved ? "approach blaze spawner" : `spawner approach refused reason=${why}`, rods);
     }
     const hpNow = Number(bot.health ?? 20);

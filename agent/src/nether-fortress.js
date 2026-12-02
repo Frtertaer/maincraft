@@ -908,6 +908,15 @@ async function equipPick(bot) {
   return equipPickFor(bot);
 }
 
+function softRockPickProtectionReady(bot, name) {
+  if (!NETHER_SOFT_ROCK.test(String(name || ""))) return false;
+  const items = invItems(bot);
+  const cheap = items.some((i) => /^(stone|iron)_pickaxe$/.test(i?.name || ""));
+  const precious = items.some((i) => /^(diamond|netherite)_pickaxe$/.test(i?.name || ""));
+  const heads = countNamed(bot, "blackstone") + countNamed(bot, "cobblestone") + countNamed(bot, "cobbled_deepslate");
+  return !cheap && precious && (heads >= 3 || countNamed(bot, "iron_ingot") >= 3);
+}
+
 function findPositions(bot, pred, maxDistance, count) {
   if (typeof bot?.findBlocks !== "function") return [];
   try {
@@ -2295,6 +2304,15 @@ async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false, d
   // call with a pick seated, or the caller's miss counter escalates the
   // leg. A truly bare hand still digs — the same fist-tunnel hatch the
   // action layer's forceDig/starving digs keep open.
+  if (softRockPickProtectionReady(bot, block?.name) && (bot._netherSoftPickProtectAt || 0) <= Date.now()) {
+    bot._netherSoftPickProtectAt = Date.now() + 8000;
+    try {
+      const { ensureNetherPick } = await import("./nether-gold.js");
+      if (typeof ensureNetherPick === "function") {
+        await ensureNetherPick(bot, mcData, null, null).catch(() => null);
+      }
+    } catch {}
+  }
   if (
     !(await equipPickFor(bot, block?.name)) &&
     (/_sword$/.test(bot.heldItem?.name || "") || invItems(bot).some((i) => /_sword$/.test(i?.name || "")))
@@ -10891,7 +10909,7 @@ function approachTargetMemoryKey(bot, target) {
   return `${Math.floor(target?.x ?? 0)},${ty},${Math.floor(target?.z ?? 0)}`;
 }
 
-const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|void-veto|bridge-place-fail)/;
+const APPROACH_HARD_REFUSAL_RE = /(?:no-safe-floor|no-safe-step|sealed-wall|walk-blocked|void-veto|bridge-place-fail)/;
 const APPROACH_DEMOTE_NO_PROGRESS_MS = 60000;
 const APPROACH_DEMOTE_REFUSALS = 6;
 const APPROACH_DEMOTE_MS = 90000;
@@ -11137,6 +11155,45 @@ function approachNoteCellVeto(bot, x, y, z, ms = APPROACH_VETO_MS) {
   } catch {
     /* memory is best-effort */
   }
+}
+
+function entityInsideCell(bot, x, y, z) {
+  const p = bot?.entity?.position;
+  return !!p && Math.floor(p.x) === x && Math.floor(p.y) === y && Math.floor(p.z) === z;
+}
+
+const APPROACH_WALK_FAIL_MS = 30000;
+
+function approachWalkFailVetoed(bot, x, y, z) {
+  const rec = bot?._approachWalkFails?.[approachCellKey(x, y, z)];
+  return (rec?.until || 0) > Date.now();
+}
+
+function approachNoteWalkFail(bot, x, y, z, ms = APPROACH_WALK_FAIL_MS) {
+  try {
+    const now = Date.now();
+    if (!bot._approachWalkFails) bot._approachWalkFails = Object.create(null);
+    const key = approachCellKey(x, y, z);
+    let rec = bot._approachWalkFails[key];
+    if (!rec || now - (rec.at || 0) > ms) rec = bot._approachWalkFails[key] = { n: 0, at: 0, until: 0 };
+    rec.n = (rec.n || 0) + 1;
+    rec.at = now;
+    if (rec.n >= 2) {
+      rec.until = now + ms;
+      approachNoteCellVeto(bot, x, y, z, ms);
+    }
+    const keys = Object.keys(bot._approachWalkFails);
+    if (keys.length > 64) {
+      const ordered = keys.sort((a, b) => (bot._approachWalkFails[a].at || 0) - (bot._approachWalkFails[b].at || 0));
+      for (const old of ordered.slice(0, keys.length - 64)) delete bot._approachWalkFails[old];
+    }
+  } catch {}
+}
+
+function approachClearWalkFail(bot, x, y, z) {
+  try {
+    if (bot?._approachWalkFails) delete bot._approachWalkFails[approachCellKey(x, y, z)];
+  } catch {}
 }
 
 function approachLineOfSight(bot, a, b) {
@@ -11469,6 +11526,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
   let sawNoMat = false;
   let sawPlaceFail = false;
   let sawRunLimit = false;
+  let sawWalkFail = false;
   for (const dyPass of dyPasses) {
    for (const dir of approachStepCandidates(me, target)) {
     if (dyPass.dirTest && !dyPass.dirTest(dir)) continue;
@@ -11485,7 +11543,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
       // far fallback pass after level/up candidates fail, and never below the
       // six-block shelf under that target. Close work still cannot drift down.
       if (dy < 0 && ty >= by && (!fallbackDown || by - 1 < ty - 6)) continue;
-      if (approachCellVetoed(bot, x, y, z)) continue;
+      if (approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z)) continue;
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
         approachNoteCellVeto(bot, x, y, z);
@@ -11511,16 +11569,25 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
       }
       if (standableFloor(floor) && isAir(feet) && isAir(head)) {
         const stepEnd = Math.min(deadline, Date.now() + 2600);
-        let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+        const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
+        await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+        let went = entityInsideCell(bot, x, y, z);
         const moveInterrupt = interrupted();
         if (moveInterrupt && !went) return { moved: false, reason: moveInterrupt };
-        if (!went && dy <= 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
-          went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+        if (!went && dy <= 0 && cardinal) {
+          await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+          went = entityInsideCell(bot, x, y, z);
         }
-        if (!went && opts?.moveOnly && dy > 0 && Math.abs(x - bx) + Math.abs(z - bz) === 1) {
-          went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts).catch(() => false);
+        if (!went && opts?.moveOnly && dy > 0 && cardinal) {
+          await approachDirectStepUp(bot, x, y, z, stepEnd, opts).catch(() => false);
+          went = entityInsideCell(bot, x, y, z);
         }
-        if (went) return approachNoteMove(bot, target, dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk");
+        if (went) {
+          approachClearWalkFail(bot, x, y, z);
+          return approachNoteMove(bot, target, dy < 0 ? "step-down" : dy > 0 ? "step-up" : "walk");
+        }
+        sawWalkFail = true;
+        approachNoteWalkFail(bot, x, y, z);
         continue;
       }
       if (!opts?.moveOnly && standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
@@ -11781,6 +11848,7 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
       : sawVoid ? "void-veto"
       : sawWall ? "sealed-wall"
       : sawNoFloor ? "no-safe-floor"
+      : sawWalkFail ? "walk-blocked"
       : "no-safe-step",
   };
 }

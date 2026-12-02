@@ -9940,6 +9940,42 @@ const mkCtx = (world, over = {}) => ({
     }
 
     {
+      const prog127 = await import("./progression.js");
+      const blocksGate127 = {
+        [NKey(0, 47, 0)]: "nether_bricks",
+        [NKey(5, 47, 0)]: "nether_bricks",
+        [NKey(5, 48, 0)]: "spawner",
+      };
+      const bGate127 = mkNetherBot(blocksGate127, {
+        health: 20,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+        fallback: () => "air",
+      });
+      bGate127.entities[301] = { id: 301, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5) };
+      const stGate127 = {
+        fortressContact: true,
+        _split5CombatProgressAt: Date.now() - 31000,
+        _split5CloseStall: { "blaze:301": { until: Date.now() + 10000, at: Date.now() } },
+      };
+      const mcGate127 = { itemsByName: {}, blocksByName: {} };
+      const outGate127 = [];
+      for (let i = 0; i < 3; i++) {
+        outGate127.push((await prog127.split5BlazeFarmStep(bGate127, mcGate127, stGate127, () => {}, { spawner: { x: 5, y: 48, z: 0 } }))?.message || "");
+      }
+      check(
+        "iter127: stalled close-contact LoS cannot reuse a stale walk reason or suppress approach forever",
+        /close-contact-reposition/.test(outGate127[0]) &&
+          /close-contact-reposition/.test(outGate127[1]) &&
+          !/micro=walk/.test(outGate127[0] + outGate127[1]) &&
+          !/close-contact-reposition/.test(outGate127[2]) &&
+          (stGate127._split5CloseLosStall?.n || 0) >= 3,
+        `out=${JSON.stringify(outGate127)} stall=${JSON.stringify(stGate127._split5CloseLosStall)} hist=${bGate127._hist.join(",").slice(0, 180)}`
+      );
+    }
+
+    {
       const prog126 = await import("./progression.js");
       const mc126 = { itemsByName: {}, blocksByName: {} };
       const mkCamp126 = () => {
@@ -10001,6 +10037,53 @@ const mkCtx = (world, over = {}) => ({
         "iter126: explicit blaze contact owns blaze interrupts while other melee interrupts still stop approach",
         rBlaze126 === "went" && Math.floor(bBlaze126.entity.position.x) >= 3 && rMelee126 === null,
         `blaze=${rBlaze126}@${bBlaze126.entity.position.x} melee=${rMelee126}`
+      );
+    }
+
+    {
+      const md127 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+      const w127 = {};
+      for (let x = -2; x <= 3; x++) for (let z = -2; z <= 2; z++) w127[NKey(x, 47, z)] = "nether_bricks";
+      const b127 = mkRoof(w127, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+      b127.pathfinder.setGoal = (g) => {
+        b127.pathfinder.goal = g;
+        if (g) {
+          b127._goals.push(g);
+          setImmediate(() => b127.emit("goal_reached", g));
+        }
+      };
+      b127.lookAt = async (pt) => { b127._look = { x: pt.x, y: pt.y, z: pt.z }; };
+      const rawSet127 = b127.setControlState.bind(b127);
+      b127.setControlState = (k, v) => {
+        rawSet127(k, v);
+        if (k === "forward" && v === true && b127._look) {
+          const tx = Math.floor(b127._look.x);
+          const tz = Math.floor(b127._look.z);
+          if (tz === 1) b127.entity.position = new Vec3(tx + 0.5, Math.floor(b127._look.y), tz + 0.5);
+        }
+      };
+      const directGoals127 = () => b127._goals.filter((g) => g?.x === 1 && g?.z === 0).length;
+      const rows127 = [];
+      for (let i = 0; i < 3; i++) {
+        const before127 = directGoals127();
+        const r127 = await fortMod.fortressMicroStep(b127, md127, { x: 4, y: 48, z: 0 }, Date.now() + 15000);
+        rows127.push({ moved: r127?.moved, reason: r127?.reason, z: Math.floor(b127.entity.position.z), direct: directGoals127() - before127 });
+        b127.entity.position = new Vec3(0.5, 48, 0.5);
+      }
+      check(
+        "iter127: false-positive walk checkouts blacklist a blocked cell and take a side exit",
+        rows127.every((r) => r.moved === true && r.reason === "walk" && r.z === 1) &&
+          rows127.map((r) => r.direct).join(",") === "1,1,0",
+        `rows=${JSON.stringify(rows127)} goals=${JSON.stringify(b127._goals.map((g) => [g.x, g.y, g.z]))}`
+      );
+      const bDem127 = mkNetherBot({}, { fallback: () => "air" });
+      const targetDem127 = { x: 4, y: 48, z: 0 };
+      fortMod.approachNoteProgress(bDem127, targetDem127);
+      for (let i = 0; i < 6; i++) fortMod.approachNoteAccessOutcome(bDem127, targetDem127, "refused", "path-unstandable;micro=walk-blocked");
+      check(
+        "iter127: repeated walk-blocked refusals demote the unreachable approach",
+        fortMod.approachTargetDemoted(bDem127, targetDem127) === true,
+        `rec=${JSON.stringify(bDem127._approachLevelProgress)}`
       );
     }
 
@@ -11234,6 +11317,21 @@ const mkCtx = (world, over = {}) => ({
             nOf23(bagPick121, /^stone_pickaxe$/) >= 1 &&
             nOf23(bagPick121, /^crafting_table$/) >= 1,
           `r=${JSON.stringify(rPick121)} picks=${nOf23(bagPick121, /^stone_pickaxe$/)} table=${nOf23(bagPick121, /^crafting_table$/)} hist=${splitPickBot121._hist.join(",").slice(0, 180)}`
+        );
+      }
+
+      {
+        const bagPick127 = [NIT23("diamond_pickaxe", 1), NIT23("blackstone", 6), NIT23("birch_log", 8), NIT23("crafting_table", 1)];
+        const pickBot127 = mkCrafter(floor23(), { pos: new Vec3(0.5, 48, 0.5), items: bagPick127 });
+        const rPick127 = await goldMod23.ensureNetherPick(pickBot127, MC23, {}, () => {});
+        await fortMod.equipPickFor(pickBot127, "netherrack");
+        check(
+          "iter127: a diamond-only nether bag proactively crafts and seats a stone pick for soft rock",
+          /^nether pick/.test(String(rPick127?.message || "")) &&
+            nOf23(bagPick127, /^stone_pickaxe$/) >= 1 &&
+            nOf23(bagPick127, /^diamond_pickaxe$/) === 1 &&
+            pickBot127.heldItem?.name === "stone_pickaxe",
+          `r=${JSON.stringify(rPick127)} stone=${nOf23(bagPick127, /^stone_pickaxe$/)} diamond=${nOf23(bagPick127, /^diamond_pickaxe$/)} held=${pickBot127.heldItem?.name} hist=${pickBot127._hist.join(",").slice(0, 180)}`
         );
       }
 

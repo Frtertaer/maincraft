@@ -843,15 +843,19 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     // so a bridge/wall spend can never starve the next pick craft outright
     // (run 071413: 54 blackstone aboard, 0 pickaxes at the end — every
     // head had been decked away before this could fire at firm<3)
+    const cheapReady = () => picks.some((p) => /^(stone|iron)_pickaxe$/.test(p.name));
+    const preciousOnly = () => !cheapReady() && picks.some((p) => /^(diamond|netherite)_pickaxe$/.test(p.name));
     const live = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
-    if (picks.length >= 1 && live < 40 && firm() < 12) {
-      dug = await mineFirmStone(bot, mcData, Math.min(12, Math.max(1, 12 - firm())));
+    const preMineWant = live < 40 ? 12 : 3;
+    if (picks.length >= 1 && (live < 40 || preciousOnly()) && firm() < preMineWant) {
+      dug = await mineFirmStone(bot, mcData, preMineWant - firm());
       picks = scanPicks(bot);
     }
 
     const bestRemaining = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
     const lastDying = picks.length > 0 && bestRemaining < 25;
-    if (picks.length > 0 && !lastDying) return dug > 0 ? blaze(true, "nether pick", false) : null;
+    const protectPrecious = preciousOnly();
+    if (picks.length > 0 && !lastDying && !protectPrecious) return dug > 0 ? blaze(true, "nether pick", false) : null;
 
     // head material: 3 iron ingots beat cobble — else the firm stack
     const iron = countNamed(bot, "iron_ingot") >= 3;
