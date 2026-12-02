@@ -10149,6 +10149,105 @@ const mkCtx = (world, over = {}) => ({
       );
     }
 
+    // iter131 run-151: cumulative spawner reachability, one-shot zero-hit ignore,
+    // and tool preservation regressions.
+    {
+      const prog131 = await import("./progression.js");
+      const cage131 = { x: 0, y: 40, z: 0 };
+      const alt131 = { x: 8, y: 48, z: 0 };
+      const bCum131 = mkNetherBot({
+        [NKey(0, 40, 0)]: "spawner",
+        [NKey(0, 39, 0)]: "nether_bricks",
+        [NKey(8, 48, 0)]: "spawner",
+        [NKey(8, 47, 0)]: "nether_bricks",
+      }, { pos: new Vec3(18.5, 48, 0.5), fallback: () => "air" });
+      fortMod.approachNoteProgress(bCum131, cage131);
+      for (let i = 0; i < 7; i++) {
+        bCum131.entity.position = new Vec3(18.5 - (i % 2) * 0.4, 48 + ((i % 3) - 1) * 0.5, 0.5);
+        if (i === 2) bCum131._combatInterruptUntil = Date.now() + 1200;
+        const recNow131 = bCum131._approachLevelProgress?.["0,40,0"];
+        if (recNow131) recNow131.cumLastAt = Date.now() - 15000;
+        fortMod.approachNoteAccessOutcome(bCum131, cage131, "went", "approach-no-refusal");
+      }
+      const recCum131 = bCum131._approachLevelProgress?.["0,40,0"];
+      const stCum131 = { _split5Spawner: cage131, _split5SpawnerDemoted: cage131 };
+      const picked131 = prog131.split5LocateSpawner(bCum131, { _split5Spawner: cage131 }, alt131);
+      check(
+        "iter131: cumulative no-zone spawner budget demotes for >=300s across wiggles/interrupts and yields alternatives without explore/fight oscillation",
+        fortMod.approachTargetDemoted(bCum131, cage131) === true &&
+          recCum131?.demoteReason === "cum-no-work-zone" &&
+          recCum131.demotedUntil - Date.now() >= 300000 &&
+          Math.floor(picked131?.position?.x ?? -1) === 8 &&
+          prog131.split5DemotedSpawnerSuppressesFarm(stCum131, null) === true &&
+          prog131.split5DemotedSpawnerSuppressesFarm(stCum131, picked131) === false,
+        `rec=${JSON.stringify(recCum131)} picked=${picked131?.position} suppress=${prog131.split5DemotedSpawnerSuppressesFarm(stCum131, null)}`
+      );
+    }
+
+    {
+      const { CombatReflex } = await import("./combat-reflex.js");
+      const bZero131 = mkNetherBot(
+        { [NKey(0, 47, 0)]: "nether_bricks" },
+        { shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: () => "air" }
+      );
+      bZero131.entities[406] = { id: 406, name: "piglin", kind: "Neutral mobs", isValid: true, position: new Vec3(2.1, 48, 0.5) };
+      const logsZero131 = [];
+      const rZero131 = new CombatReflex({ bot: bZero131, cfg: {}, log: (m) => logsZero131.push(m) });
+      rZero131._lockedId = 406;
+      rZero131._engagedUntil = Date.now() + 8000;
+      rZero131._hitWatchId = 406;
+      rZero131._hitWatchAt = Date.now() - 11000;
+      rZero131._hitWatchHits = 0;
+      await Promise.all(Array.from({ length: 8 }, () => rZero131._tick()));
+      const zeroLogs131 = logsZero131.filter((m) => /0 hits in 10s — ignore 406 piglin/.test(m));
+      check(
+        "iter131: overlapping 40ms zero-hit ticks ignore piglin 406 exactly once",
+        zeroLogs131.length === 1 &&
+          (bZero131._attackBan?.get(406) || 0) > Date.now() &&
+          rZero131._hitWatchId !== 406 &&
+          Date.now() - rZero131._hitWatchAt < 1000,
+        `logs=${zeroLogs131.length}/${logsZero131.length} ban=${bZero131._attackBan?.get(406)} watch=${rZero131._hitWatchId},${rZero131._hitWatchAt} all=${logsZero131.join("|")}`
+      );
+    }
+
+    {
+      const gold131 = await import("./nether-gold.js");
+      const actions131 = await import("./actions.js");
+      const fortSrc131 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+      const goldSrc131 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-gold.js"), "utf8");
+      const bPick131 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }] });
+      await fortMod.equipPickFor(bPick131, "magma_block");
+      const bLowPick131 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1, durabilityUsed: 1400 }] });
+      const lowSeated131 = await fortMod.equipPickFor(bLowPick131, "netherrack");
+      const bagSvc131 = [
+        { name: "stone_pickaxe", count: 1, durabilityUsed: 0 },
+        { name: "blackstone", count: 6 },
+        { name: "birch_log", count: 2 },
+        { name: "crafting_table", count: 1 },
+      ];
+      const bSvc131 = mkNetherBot({}, { items: bagSvc131 });
+      const svcOut131 = await gold131.ensureNetherPick(bSvc131, { itemsByName: {}, blocksByName: {} }, {}, () => {});
+      const stoneSvc131 = bagSvc131.filter((i) => i?.name === "stone_pickaxe").reduce((n, i) => n + i.count, 0);
+      const bWeapons131 = mkNetherBot({}, { items: [{ name: "stone_sword", count: 1, durabilityUsed: 90 }, { name: "stone_axe", count: 1, durabilityUsed: 0 }] });
+      await actions131.equipBestWeapon(bWeapons131);
+      const bTool131 = mkNetherBot({}, { items: [{ name: "diamond_pickaxe", count: 1 }, { name: "stone_pickaxe", count: 1 }] });
+      await actions131.equipBestTool(bTool131, { name: "magma_block" });
+      const digHoldIx131 = fortSrc131.indexOf("async function digHoldCell");
+      check(
+        "iter131: precious pick and low sword are preserved; serviceable cheap pick blocks duplicate stone-pick crafts",
+        bPick131.heldItem?.name === "stone_pickaxe" &&
+          lowSeated131 === false &&
+          bLowPick131.heldItem == null &&
+          svcOut131 == null &&
+          stoneSvc131 === 1 &&
+          bWeapons131.heldItem?.name === "stone_axe" &&
+          bTool131.heldItem?.name === "stone_pickaxe" &&
+          digHoldIx131 >= 0 && fortSrc131.slice(digHoldIx131, digHoldIx131 + 1200).includes("equipPickFor") &&
+          /stoneWant = picks\.length === 0 \?[\s\S]{0,120}: 1/.test(goldSrc131),
+        `held=${bPick131.heldItem?.name} low=${lowSeated131},${bLowPick131.heldItem?.name} svc=${JSON.stringify(svcOut131)},${stoneSvc131} weapon=${bWeapons131.heldItem?.name} tool=${bTool131.heldItem?.name}`
+      );
+    }
+
     // iter128 run-148: a distant blaze volley is not a slow burn-to-death
     // under a cosmetic shield. The first hurt event interrupts the approach
     // even before HP has visibly dropped; an incoming fireball at high HP is

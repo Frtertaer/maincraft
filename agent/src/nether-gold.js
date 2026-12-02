@@ -879,16 +879,20 @@ export async function ensureNetherPick(bot, mcData, state, log) {
       await recraftTable(bot, mcData);
     }
 
+    // A carried pick (even a precious one being saved) needs one cheap
+    // replacement, not a duplicate pair. Only a truly pickless bag keeps the
+    // old two-craft reserve behavior.
+    const stoneWant = picks.length === 0 ? Math.min(2, Math.max(1, Math.floor(firm() / 3))) : 1;
     let crafted = iron
       ? await craftPiece(bot, mcData, "iron_pickaxe", 1)
-      : await craftPiece(bot, mcData, "stone_pickaxe", Math.min(2, Math.max(1, Math.floor(firm() / 3))));
+      : await craftPiece(bot, mcData, "stone_pickaxe", stoneWant);
     // run 071413 Mineflayer gap: recipesFor can return nothing usable for
     // the blackstone/cobbled_deepslate stone_pickaxe rows while the bag
     // holds the material (the run carried blackstone x54 + two tables,
     // crafted its sticks, then never a pick). Drive the grid by hand when
     // the normal craft fails — the server resolves the shape itself.
     if (!crafted?.ok && !iron && firm() >= 3 && countNamed(bot, "stick") >= 2) {
-      const made = await directStonePickCraft(bot, mcData, Math.min(2, Math.max(1, Math.floor(firm() / 3))), log).catch(() => 0);
+      const made = await directStonePickCraft(bot, mcData, stoneWant, log).catch(() => 0);
       if (made > 0) crafted = { ok: true, message: `direct stone_pickaxe x${made}` };
     }
     // the station is ours — back in the bag whether the craft landed or not

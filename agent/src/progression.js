@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood } from "./actions.js";
+import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood, toolRemainingUses } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
 import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
@@ -27119,24 +27119,32 @@ function split5GroundGoal(bot, pos) {
 
 function split5BestWeapon(bot) {
   const items = inventoryItems(bot);
-  for (const name of [...SPLIT5_SWORD_ORDER, ...SPLIT5_AXE_ORDER]) {
-    const it = items.find((i) => i?.name === name);
-    if (it) return it;
-  }
-  return items.find((i) => /_(sword|axe)$/.test(i?.name || "")) || null;
+  const order = [...SPLIT5_SWORD_ORDER, ...SPLIT5_AXE_ORDER];
+  const weapons = items.filter((i) => /_(sword|axe)$/.test(i?.name || ""));
+  weapons.sort((a, b) => {
+    const aLow = toolRemainingUses(a) <= 48;
+    const bLow = toolRemainingUses(b) <= 48;
+    if (aLow !== bLow) return aLow ? 1 : -1;
+    const ia = order.indexOf(a.name);
+    const ib = order.indexOf(b.name);
+    const rank = (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    return rank || toolRemainingUses(b) - toolRemainingUses(a);
+  });
+  return weapons[0] || null;
 }
 
 async function split5EnsureWeapon(bot, mcData) {
   let weapon = split5BestWeapon(bot);
-  if (weapon) return weapon;
-  // Best-effort emergency craft, only when the cheap materials already ride
-  // in the bag. Blackstone/cobbled_deepslate count as stone-tool material in
-  // 1.21 recipes; failure simply leaves the original no-weapon verdict.
-  const stone = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i?.name || ""));
-  if (stone >= 2) {
-    if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 2).catch(() => null);
-    if (countItem(bot, "stick") >= 1) await ensureToolCraft(bot, mcData, "stone_sword").catch(() => null);
-    weapon = split5BestWeapon(bot);
+  // Best-effort emergency craft before the carried blade is inside its last
+  // two dozen uses. Blackstone/cobbled_deepslate count as stone-tool material
+  // in 1.21 recipes; failure simply leaves the original weapon verdict.
+  if (!weapon || toolRemainingUses(weapon) <= 24) {
+    const stone = countItem(bot, (i) => /^(cobblestone|cobbled_deepslate|blackstone)$/.test(i?.name || ""));
+    if (stone >= 2) {
+      if (countItem(bot, "stick") < 1) await ensureSticks(bot, mcData, 2).catch(() => null);
+      if (countItem(bot, "stick") >= 1) await ensureToolCraft(bot, mcData, "stone_sword").catch(() => null);
+      weapon = split5BestWeapon(bot) || weapon;
+    }
   }
   return weapon;
 }
@@ -28213,6 +28221,75 @@ export function split5LocateSpawner(bot, state, seeded = null) {
   return usable;
 }
 
+export function split5DemotedSpawnerSuppressesFarm(state, usableSpawner = null) {
+  return !usableSpawner?.position && !!state?._split5SpawnerDemoted;
+}
+
+function split5DemoteRetreatCandidates(bot, state, demoted) {
+  const me = bot?.entity?.position;
+  if (!me || !demoted) return [];
+  const cx = Math.floor(demoted.x) + 0.5;
+  const cz = Math.floor(demoted.z) + 0.5;
+  const meH = Math.hypot(me.x - cx, me.z - cz);
+  const out = [];
+  const push = (x, y, z) => {
+    if (![x, y, z].every(Number.isFinite)) return;
+    const cand = { x, y: Math.floor(y), z };
+    const key = `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    if (!out.some((o) => o.key === key)) out.push({ ...cand, key });
+  };
+  for (const site of sitesLoad(bot, "fortress") || []) {
+    if (!site || !Number.isFinite(site.x) || !Number.isFinite(site.z)) continue;
+    const siteH = Math.hypot(site.x - cx, site.z - cz);
+    const travelH = Math.hypot(site.x - me.x, site.z - me.z);
+    if (siteH > meH + 4 && travelH > 4 && travelH < 80) push(site.x, Number.isFinite(site.y) ? site.y : me.y, site.z);
+  }
+  let ux = meH > 0.5 ? (me.x - cx) / meH : 0;
+  let uz = meH > 0.5 ? (me.z - cz) / meH : 0;
+  if (!ux && !uz && state?.netherSweep?.o) {
+    const t = sweepTarget(state.netherSweep.o, state.netherSweep.k || 0);
+    const h = Math.hypot(t.x - me.x, t.z - me.z);
+    if (h > 0.5) {
+      ux = (t.x - me.x) / h;
+      uz = (t.z - me.z) / h;
+    }
+  }
+  if (!ux && !uz) ux = 1;
+  for (const turn of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+    const rx = ux * Math.cos(turn) - uz * Math.sin(turn);
+    const rz = ux * Math.sin(turn) + uz * Math.cos(turn);
+    push(me.x + rx * 14, me.y, me.z + rz * 14);
+  }
+  return out.slice(0, 6);
+}
+
+async function split5RetreatFromDemotedSpawner(bot, mcData, state, demoted, deadline) {
+  const backed = await nfApproachTrailbackStep(bot, mcData, demoted, Math.min(deadline, Date.now() + 5000)).catch(() => false);
+  if (backed) return "spawner dead-end retreat";
+  const me = bot?.entity?.position;
+  if (!me || !demoted || nfDistH(me, demoted) >= 28) return null;
+  const key = `${Math.floor(demoted.x)},${Math.floor(demoted.y)},${Math.floor(demoted.z)}`;
+  const rec = state._split5DemoteRetreat = state._split5DemoteRetreat?.key === key
+    ? state._split5DemoteRetreat
+    : { key, n: 0 };
+  const candidates = split5DemoteRetreatCandidates(bot, state, demoted);
+  for (let attempt = 0; attempt < Math.min(2, candidates.length) && Date.now() < deadline - 1200; attempt += 1) {
+    const c = candidates[(rec.n + attempt) % candidates.length];
+    const stepped = await fortressApproach(
+      bot,
+      mcData,
+      { x: c.x, y: c.y, z: c.z },
+      Math.min(deadline, Date.now() + 7000)
+    ).catch(() => null);
+    if (stepped === "went" || stepped === "near") {
+      rec.n = 0;
+      return "spawner demote retreat";
+    }
+    if (stepped === "refused") rec.n += 1;
+  }
+  return null;
+}
+
 function split5SpawnerStand(bot, spawnerPos) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return null;
@@ -28753,20 +28830,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const deadline = Date.now() + 18000;
   let blazes = split5BlazeEntities(bot, 48);
   const spawner = split5LocateSpawner(bot, state, seed.spawner || null);
-  if (spawner?.position) nfApproachNoteProgress(bot, spawner.position);
+  if (spawner?.position) nfApproachNoteProgress(bot, spawner.position, false);
   const drops = split5RodDrops(bot, state, 24);
   const noFarmWork = !drops.length && !blazes.length && !spawner;
 
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return split5YieldMeleeThreat(bot, meleeThreat, rods);
-  if (noFarmWork) {
-    const demoted = state._split5SpawnerDemoted;
-    if (demoted) {
-      const backed = await nfApproachTrailbackStep(bot, mcData, demoted, Math.min(deadline, Date.now() + 6000)).catch(() => false);
-      if (backed) return split5FarmResult("spawner dead-end retreat", rods);
-    }
+  if (split5DemotedSpawnerSuppressesFarm(state, spawner)) {
+    const retreat = await split5RetreatFromDemotedSpawner(bot, mcData, state, state._split5SpawnerDemoted, deadline).catch(() => null);
+    if (retreat) return split5FarmResult(retreat, rods);
     return null;
   }
+  if (noFarmWork) return null;
 
   const scanBlazeDanger = () => {
     const all = split5BlazeEntities(bot, 48);

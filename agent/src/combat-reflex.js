@@ -2097,9 +2097,24 @@ export class CombatReflex {
         return;
       }
       bot._attackBan = bot._attackBan || new Map();
+      if ((bot._attackBan.get(target.id) || 0) > now) {
+        this._hitWatchId = null;
+        this._hitWatchAt = now;
+        this._hitWatchHits = this._stats.hits;
+        if (this._lockedId === target.id) this._lockedId = null;
+        this._engagedUntil = 0;
+        return;
+      }
       bot._attackBan.set(target.id, now + 60000);
       this._lockedId = null;
       this._engagedUntil = 0;
+      // Overlapping 40ms ticks can already hold this same entity in a local
+      // variable. Reset the watch synchronously BEFORE the wall/kite awaits so
+      // those continuations see a fresh watch instead of logging the same ban
+      // once per tick (run 151: 65 copies in 2.6s).
+      this._hitWatchId = null;
+      this._hitWatchAt = now;
+      this._hitWatchHits = this._stats.hits;
       this.log(`[combat] 0 hits in 10s — ignore ${target.id} ${tName}`);
       await dropLosWall(bot, target.position).catch(() => false);
       this._kiteAway(target);

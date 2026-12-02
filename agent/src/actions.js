@@ -2408,15 +2408,32 @@ const WEAPON_RANK = [
   "netherite_axe", "diamond_axe", "iron_axe", "stone_axe",
   "golden_sword", "wooden_sword", "golden_axe", "wooden_axe",
 ];
+const TOOL_MAX_USES = {
+  wooden: 59, golden: 32, stone: 131, iron: 250, diamond: 1561, netherite: 2031,
+};
+const WEAPON_RESERVE_USES = 48;
+
+export function toolRemainingUses(item) {
+  const name = String(item?.name || "");
+  const material = name.split("_")[0];
+  const max = Number(item?.maxDurability) || TOOL_MAX_USES[material] || 131;
+  if (item?.durabilityUsed != null) return Math.max(0, max - Number(item.durabilityUsed));
+  if (item?.durability != null) return Number(item.durability);
+  return max;
+}
 
 export async function equipBestWeapon(bot, requestedName) {
   const requested = requestedName ? findInventoryItem(bot, requestedName) : null;
   if (requestedName && !requested) throw new Error(`no weapon ${requestedName}`);
   const candidates = bot.inventory.items().filter((item) => /_(sword|axe)$/.test(item.name));
   candidates.sort((a, b) => {
+    const aLow = toolRemainingUses(a) <= WEAPON_RESERVE_USES;
+    const bLow = toolRemainingUses(b) <= WEAPON_RESERVE_USES;
+    if (aLow !== bLow) return aLow ? 1 : -1;
     const ia = WEAPON_RANK.indexOf(a.name);
     const ib = WEAPON_RANK.indexOf(b.name);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    const rank = (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    return rank || toolRemainingUses(b) - toolRemainingUses(a);
   });
   const weapon = requested || candidates[0];
   if (weapon) await withTimeout(bot.equip(weapon, "hand"), 6000, "equip timeout");
@@ -2657,7 +2674,25 @@ export async function equipBestTool(bot, block) {
   let prefer = "pickaxe";
   if (/log|wood|plank|leaves|bamboo/.test(name)) prefer = "axe";
   if (/dirt|sand|gravel|clay|soul|grass|mud|snow|farmland/.test(name)) prefer = "shovel";
-  const tool = bot.inventory.items().find((i) => i.name.includes(prefer));
+  let tool = null;
+  if (prefer === "pickaxe") {
+    const needsDiamond = /^(obsidian|crying_obsidian|ancient_debris|respawn_anchor)$/.test(name);
+    const needsIron = !needsDiamond && IRON_HARVEST_RE.test(name);
+    const order = needsDiamond
+      ? ["diamond", "netherite", "iron", "stone", "wooden", "golden"]
+      : needsIron
+        ? ["iron", "diamond", "netherite", "stone", "wooden", "golden"]
+        : ["stone", "wooden", "golden", "iron", "diamond", "netherite"];
+    const picks = bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name));
+    picks.sort((a, b) => {
+      const ra = order.indexOf(a.name.split("_")[0]);
+      const rb = order.indexOf(b.name.split("_")[0]);
+      return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb) || (b.durabilityUsed ?? 0) - (a.durabilityUsed ?? 0);
+    });
+    tool = picks.find((i) => needsDiamond || !/^(diamond|netherite)_pickaxe$/.test(i.name) || toolRemainingUses(i) > 256) || null;
+  } else {
+    tool = bot.inventory.items().find((i) => i.name.includes(prefer));
+  }
   if (tool) {
     try {
       await withTimeout(bot.equip(tool, "hand"), 6000, "equip timeout");

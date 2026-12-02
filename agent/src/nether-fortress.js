@@ -883,18 +883,39 @@ function entName(e) {
 // brick all break under stone, so digging them spends a cheap pick — diamond
 // durability stays saved for obsidian-grade cells that actually need it.
 const NETHER_SOFT_ROCK = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|nether_bricks|red_nether_bricks|nether_brick_stairs|red_nether_brick_stairs|nether_brick_fence|nether_brick_wall|nether_brick_slab|red_nether_brick_slab)$/;
-const NETHER_STONE_PICKS = ["stone_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"];
+const NETHER_STONE_PICKS = ["stone_pickaxe", "iron_pickaxe", "wooden_pickaxe", "golden_pickaxe", "diamond_pickaxe", "netherite_pickaxe"];
+const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
+const PICK_NEEDS_DIAMOND = /^(obsidian|crying_obsidian|ancient_debris|respawn_anchor)$/;
+const PICK_NEEDS_IRON = /^(diamond_ore|deepslate_diamond_ore|gold_ore|deepslate_gold_ore|redstone_ore|deepslate_redstone_ore|lapis_ore|deepslate_lapis_ore|emerald_ore|deepslate_emerald_ore)$/;
+const PRECIOUS_PICK_RESERVE_USES = 256;
+
+function pickRemainingUses(it) {
+  const max = Number(it?.maxDurability) || PICK_MAX_USES[String(it?.name || "")] || 131;
+  if (it?.durabilityUsed != null) return Math.max(0, max - Number(it.durabilityUsed));
+  if (it?.durability != null) return Number(it.durability);
+  return max;
+}
+
+function pickOrderFor(name) {
+  const n = String(name || "");
+  if (PICK_NEEDS_DIAMOND.test(n)) return ["diamond_pickaxe", "netherite_pickaxe"];
+  if (PICK_NEEDS_IRON.test(n)) return ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"];
+  return NETHER_STONE_PICKS;
+}
+
+function preciousPickReserved(pick, blockName) {
+  if (!/^(diamond|netherite)_pickaxe$/.test(String(pick?.name || ""))) return false;
+  if (PICK_NEEDS_DIAMOND.test(String(blockName || ""))) return false;
+  return pickRemainingUses(pick) <= PRECIOUS_PICK_RESERVE_USES;
+}
 
 async function equipPickFor(bot, name) {
   const items = invItems(bot);
   let pick = null;
-  if (NETHER_SOFT_ROCK.test(String(name || ""))) {
-    for (const want of NETHER_STONE_PICKS) {
-      pick = items.find((i) => i?.name === want);
-      if (pick) break;
-    }
+  for (const want of pickOrderFor(name)) {
+    pick = items.find((i) => i?.name === want && !preciousPickReserved(i, name));
+    if (pick) break;
   }
-  pick = pick || items.find((i) => i?.name === "diamond_pickaxe") || items.find((i) => /_pickaxe$/.test(i?.name || ""));
   if (!pick || typeof bot.equip !== "function") return false;
   try {
     await bot.equip(pick, "hand");
@@ -2315,7 +2336,7 @@ async function digSolid(bot, mcData, x, y, z, deadline, allowFortress = false, d
   }
   if (
     !(await equipPickFor(bot, block?.name)) &&
-    (/_sword$/.test(bot.heldItem?.name || "") || invItems(bot).some((i) => /_sword$/.test(i?.name || "")))
+    (/_sword$/.test(bot.heldItem?.name || "") || invItems(bot).some((i) => /_sword$/.test(i?.name || "") || (/^(diamond|netherite)_pickaxe$/.test(i?.name || "") && preciousPickReserved(i, block?.name))))
   ) {
     try {
       const { ensureNetherPick } = await import("./nether-gold.js");
@@ -10917,6 +10938,13 @@ const APPROACH_DEMOTE_REFUSALS = 6;
 const APPROACH_DEMOTE_QUIET_MS = 45000;
 const APPROACH_DEMOTE_QUIET_STEPS = 25;
 const APPROACH_DEMOTE_MS = 180000;
+const APPROACH_CUMULATIVE_BUDGET_MS = 105000;
+const APPROACH_CUMULATIVE_GAP_MS = 30000;
+const APPROACH_CUMULATIVE_DEMOTE_MS = 360000;
+const APPROACH_WORK_ZONE_D3 = 14;
+const APPROACH_WORK_ZONE_DY = 4;
+const APPROACH_REGRESS_D3 = 8;
+const APPROACH_REGRESS_MS = 20000;
 
 function approachTargetMetrics(me, target) {
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -10927,6 +10955,54 @@ function approachTargetMetrics(me, target) {
   const dy = Math.abs(me.y - ty);
   const d3 = Math.hypot(me.x - tx, me.y - ty, me.z - tz);
   return { tx, ty, tz, hd, dy, d3 };
+}
+
+function approachInWorkZone(m) {
+  return !!m && m.d3 <= APPROACH_WORK_ZONE_D3 && m.dy <= APPROACH_WORK_ZONE_DY;
+}
+
+function approachNoteCumulative(rec, m, now, active = true) {
+  if (!rec || !m) return rec;
+  if (approachInWorkZone(m)) {
+    rec.enteredWorkZoneAt = now;
+    rec.cumMs = 0;
+    rec.cumLastAt = now;
+    rec.regressSince = 0;
+    return rec;
+  }
+  if (!active) return rec;
+  const last = Number(rec.cumLastAt || 0);
+  if (last > 0) {
+    const gap = now - last;
+    if (gap > 0) rec.cumMs = (rec.cumMs || 0) + Math.min(gap, APPROACH_CUMULATIVE_GAP_MS);
+  }
+  rec.cumLastAt = now;
+  const regressed =
+    Number.isFinite(rec.bestD3) &&
+    m.d3 > rec.bestD3 + APPROACH_REGRESS_D3 &&
+    m.d3 > APPROACH_WORK_ZONE_D3;
+  if (regressed) {
+    if (!rec.regressSince) rec.regressSince = now;
+  } else {
+    rec.regressSince = 0;
+  }
+  if (!(rec.demotedUntil > now)) {
+    const budgetOut = (rec.cumMs || 0) >= APPROACH_CUMULATIVE_BUDGET_MS;
+    const backedOut = rec.regressSince > 0 && now - rec.regressSince >= APPROACH_REGRESS_MS;
+    if (budgetOut || backedOut) {
+      rec.demotedAt = now;
+      rec.demotedUntil = now + APPROACH_CUMULATIVE_DEMOTE_MS;
+      rec.demoteCount = (rec.demoteCount || 0) + 1;
+      rec.demoteReason = budgetOut ? "cum-no-work-zone" : "net-negative-regress";
+      rec.hardFails = 0;
+      rec.firstHardFailAt = 0;
+      rec.quietSteps = 0;
+      rec.firstQuietAt = 0;
+      rec.cumMs = 0;
+      rec.regressSince = 0;
+    }
+  }
+  return rec;
 }
 
 function approachReset3DWindow(rec, m, now) {
@@ -10947,7 +11023,7 @@ function approach3DProgressed(rec, m) {
   return true;
 }
 
-function approachNoteProgress(bot, target) {
+function approachNoteProgress(bot, target, active = true) {
   const me = bot?.entity?.position;
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
   const now = Date.now();
@@ -10958,13 +11034,14 @@ function approachNoteProgress(bot, target) {
     try { bot._approachLevelProgress = box; } catch { return null; }
   }
   let rec = box[key];
-  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0, bestD3: Infinity, bestDy: Infinity, stallRefD: Infinity, stallRefDy: Infinity, stallRefH: Infinity, stallRefAt: 0, quietSteps: 0, firstQuietAt: 0 };
+  if (!rec) rec = box[key] = { bestH: Infinity, misses: 0, samples: [], stuck: false, at: 0, hardFails: 0, firstHardFailAt: 0, lastImproveAt: 0, demotedUntil: 0, demoteCount: 0, bestD3: Infinity, bestDy: Infinity, stallRefD: Infinity, stallRefDy: Infinity, stallRefH: Infinity, stallRefAt: 0, quietSteps: 0, firstQuietAt: 0, cumMs: 0, cumLastAt: 0, regressSince: 0, enteredWorkZoneAt: 0 };
   const m = approachTargetMetrics(me, target);
   if (!m) return null;
   const hd = m.hd;
   if (!Number.isFinite(rec.bestD3) || m.d3 < rec.bestD3) rec.bestD3 = m.d3;
   if (!Number.isFinite(rec.bestDy) || m.dy < rec.bestDy) rec.bestDy = m.dy;
   if (!Number.isFinite(rec.stallRefD) || !Number.isFinite(rec.stallRefDy) || approach3DProgressed(rec, m)) approachReset3DWindow(rec, m, now);
+  approachNoteCumulative(rec, m, now, active);
   if (!Number.isFinite(rec.bestH) || hd < rec.bestH - 0.75) {
     rec.bestH = hd;
     rec.misses = 0;
@@ -11018,12 +11095,13 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
     rec.firstHardFailAt = 0;
     rec.lastImproveAt = now;
   }
+  approachNoteCumulative(rec, m, now, true);
   if (result === "near") {
     rec.hardFails = 0;
     rec.firstHardFailAt = 0;
     rec.quietSteps = 0;
     rec.firstQuietAt = 0;
-    rec.demotedUntil = 0;
+    if (rec.demoteReason !== "cum-no-work-zone" && rec.demoteReason !== "net-negative-regress") rec.demotedUntil = 0;
     rec.at = now;
     return rec;
   }
@@ -12401,7 +12479,7 @@ function blazeOnLava(bot, blaze) {
 // Same lava-neighbor refuse as digSolid. The hold resolver digs one
 // cell with bot.dig so a mock and a live pick both open it; it never
 // opens a face that touches lava.
-async function digHoldCell(bot, x, y, z, deadline) {
+async function digHoldCell(bot, x, y, z, deadline, mcData = null) {
   const block = blockAt(bot, x, y, z);
   if (!block || isAir(block)) return true;
   if (!diggable(block) || hotKind(block)) return false;
@@ -12409,6 +12487,18 @@ async function digHoldCell(bot, x, y, z, deadline) {
     if (hotKind(blockAt(bot, x + ox, y, z + oz)) === "lava") return false;
   }
   if (Date.now() > deadline - 800) return false;
+  let seated = await equipPickFor(bot, block?.name);
+  if (!seated && (/_sword$/.test(bot.heldItem?.name || "") || invItems(bot).some((i) => /_sword$/.test(i?.name || "") || (/^(diamond|netherite)_pickaxe$/.test(i?.name || "") && preciousPickReserved(i, block?.name))))) {
+    if (mcData && (bot._netherSoftPickProtectAt || 0) <= Date.now()) {
+      bot._netherSoftPickProtectAt = Date.now() + 8000;
+      try {
+        const { ensureNetherPick } = await import("./nether-gold.js");
+        if (typeof ensureNetherPick === "function") await ensureNetherPick(bot, mcData, null, null).catch(() => null);
+      } catch {}
+      seated = await equipPickFor(bot, block?.name);
+    }
+    if (!seated) return null;
+  }
   try {
     await bot.dig(block);
   } catch {
@@ -12423,7 +12513,7 @@ async function digHoldCell(bot, x, y, z, deadline) {
 // After four holds on one cell, plug a single lava block or take one
 // sneak step onto a dry brick/rock cell toward a blaze that is not
 // itself standing in lava. A step whose feet or floor is lava is refused.
-async function unblockBlazeLava(bot, blazes, deadline, mem = null) {
+async function unblockBlazeLava(bot, blazes, deadline, mem = null, mcData = null) {
   const me = bot.entity?.position;
   if (!me) return false;
   const x = Math.floor(me.x);
@@ -12483,11 +12573,11 @@ async function unblockBlazeLava(bot, blazes, deadline, mem = null) {
     if (Date.now() > deadline - 700) break;
     try { bot.setControlState("sneak", true); } catch { /* over the well */ }
     if (!(isAir(blockAt(bot, c.nx, c.ny, c.nz)))) {
-      if (!(await digHoldCell(bot, c.nx, c.ny, c.nz, deadline))) continue;
+      if (!(await digHoldCell(bot, c.nx, c.ny, c.nz, deadline, mcData))) continue;
     }
     const head = blockAt(bot, c.nx, c.ny + 1, c.nz);
     if (head && !isAir(head)) {
-      if (!(await digHoldCell(bot, c.nx, c.ny + 1, c.nz, deadline))) continue;
+      if (!(await digHoldCell(bot, c.nx, c.ny + 1, c.nz, deadline, mcData))) continue;
     }
     if (lavaGoal(bot, c.nx, c.ny, c.nz) || !dropSafe(bot, c.nx, c.ny, c.nz)) continue;
     const ok = await sneakStep(bot, c.nx, c.ny, c.nz, deadline).catch(() => false);
@@ -12631,7 +12721,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       if (dryOnly && fortressDescentOwns(fmem, me)) return null;
       if ((fmem._blazeLavaN || 0) >= 4 || fmem._blazeLavaEscape) {
         fmem._blazeLavaEscape = true;
-        const moved = await unblockBlazeLava(bot, unsafe, deadline, fmem).catch(() => false);
+        const moved = await unblockBlazeLava(bot, unsafe, deadline, fmem, mcData).catch(() => false);
         if (moved) {
           fmem._blazeLavaCell = null;
           fmem._blazeLavaN = 0;
