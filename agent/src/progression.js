@@ -315,9 +315,10 @@ export function inventoryTossCombatBlocked(bot) {
   return false;
 }
 
-export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
+export async function clearInventoryPressure(bot, mcData, log, minFree = 5, budgetMs = 0) {
   try {
     if (inventoryTossCombatBlocked(bot)) return 0;
+    const bagDeadline = Number.isFinite(budgetMs) && budgetMs > 0 ? Date.now() + budgetMs : Infinity;
     // an open container owns the slot view (window 0 drifts while one is
     // open) — never toss mid-window. But a LEAKED window (an aborted craft
     // whose close ack never landed) starved the sweep for whole legs — a
@@ -357,6 +358,7 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
         list.sort((a, b) => (rank ? rank(a.name) - rank(b.name) : 0) || (b.count || 0) - (a.count || 0));
         let keptN = 0;
         for (const it of list) {
+          if (Date.now() > bagDeadline) break;
           const c = it.count || 0;
           if (c <= 0 || keptN + c <= cap) {
             keptN += c;
@@ -398,8 +400,10 @@ export async function clearInventoryPressure(bot, mcData, log, minFree = 5) {
     // table's drop on the ground and SPLIT_3 starved). The hard pass still
     // honors a rule's third-slot keep so it can't strip the last blade.
     for (const hard of [false, true]) {
+      if (Date.now() > bagDeadline) break;
       const kept = new Map(); // per-rule count of items allowed to stay aboard
       for (const it of bot.inventory.items()) {
+        if (Date.now() > bagDeadline) break;
         const rule = BAG_JUNK_KEEP.find(([re]) => re.test(it.name));
         // protected kit never leaves — the flesh ration and the spare-sword
         // trim are the named exceptions the list prunes anyway. Nether
@@ -803,7 +807,7 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
     // even while slots look healthy (the 071413 hoard grew under exactly
     // that hole). Cheap no-op while the bag is clean, and sitting at the
     // step boundary it can never fire inside a container/craft loop.
-    await clearInventoryPressure(bot, mcData, log, 8);
+    await clearInventoryPressure(bot, mcData, log, 8, phase === "blaze" ? 2500 : 0);
     // Empty bar and no tool in daylight: punch a tree or take hay, berries,
     // an apple. Staying in the hole does not heal, and a death respawns full.
     if (starvedDay(bot)) {
@@ -27757,6 +27761,42 @@ export function split5BlazeDistractsClimb(bot, state, blaze, spawner) {
   return true;
 }
 
+function split5CoursePoint(value) {
+  const p = value?.position || value;
+  if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
+  return p;
+}
+
+export function split5BlazeCourseAnchor(state, spawner = null) {
+  const direct = split5CoursePoint(spawner);
+  if (direct) return direct;
+  for (const cand of [state?._split5Spawner, state?._scSpawner, state?._split5SpawnerDemoted]) {
+    const p = split5CoursePoint(cand);
+    if (p) return p;
+  }
+  return null;
+}
+
+// Far stray blazes are not farm work while a verified fortress/cage course is
+// still unresolved. Close melee remains legal, and a visible blaze 18-24m
+// down-course may still be taken; everything else is a lure that used to own
+// whole approach steps before the camp march even started.
+export function split5BlazeCourseDistraction(bot, state, blaze, spawner = null) {
+  const me = bot?.entity?.position;
+  const anchor = split5BlazeCourseAnchor(state, spawner);
+  if (!me || !blaze?.position || !anchor) return false;
+  const courseD = dist3(me, anchor);
+  if (!(courseD > 24)) return false;
+  const d = dist3(me, blaze.position);
+  if (!(d > 6)) return false;
+  const dy = Math.abs((blaze.position.y ?? me.y) - me.y);
+  const los = split5LineOfSight(bot, me, blaze.position);
+  if (d <= 18 && dy <= 3 && los) return false;
+  const towardCourse = dist3(blaze.position, anchor) < courseD - 2;
+  if (towardCourse && d <= 24 && dy <= 3 && los) return false;
+  return true;
+}
+
 function split5GroundGoal(bot, pos) {
   const scan = split5DropScan(bot, pos);
   if (!scan.ok) return null;
@@ -31261,6 +31301,7 @@ export function split5NoteApproachNoop(bot, state, blaze, startPos, progressBefo
 export async function split5ApproachNoopEscalate(bot, mcData, state, spawnerPos, blaze, deadline) {
   const rec = state?._split5ApproachNoop;
   if (!rec || Number(rec.n || 0) < 3 || Date.now() < Number(rec.retryUntil || 0)) return null;
+  if (!Number.isFinite(deadline) || Date.now() >= deadline - 600) return null;
   if (!blaze?.position || Number(bot?.health ?? 20) < 16 || split5BotBurning(bot) || split5FeetFire(bot)) return null;
   const me = bot?.entity?.position;
   if (!me) return null;
@@ -31449,11 +31490,16 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   // is melee work. Registry consultation happens before target selection.
   const recentHurt = split5RecentHurtBlaze(bot, state);
   const target =
-    blazes.find((b) => !split5BlazeCloseStalled(state, b) && !split5BlazeCooled(bot, state, b) && !split5BlazeDirectionCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && !split5BlazeDistractsClimb(bot, state, b, spawner) && split5KillableBlaze(bot, b)) ||
-    (recentHurt && !split5BlazeDirectionCooled(bot, state, recentHurt) ? recentHurt : null);
+    blazes.find((b) => !split5BlazeCloseStalled(state, b) && !split5BlazeCooled(bot, state, b) && !split5BlazeDirectionCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && !split5BlazeDistractsClimb(bot, state, b, spawner) && !split5BlazeCourseDistraction(bot, state, b, spawner) && split5KillableBlaze(bot, b)) ||
+    (recentHurt && !split5BlazeDirectionCooled(bot, state, recentHurt) && !split5BlazeCourseDistraction(bot, state, recentHurt, spawner) ? recentHurt : null);
   if (target) {
     const progressBeforeApproach = Number(state?._split5CombatProgressAt || 0);
-    const fight = await split5AttackBlaze(bot, mcData, state, target, deadline, { spawnerPos: spawner?.position || null });
+    const targetD = dist3(me, target.position);
+    const courseAnchor = split5BlazeCourseAnchor(state, spawner);
+    const farCourse = !!(courseAnchor && dist3(me, courseAnchor) > 24);
+    const distantTarget = targetD > 18 && farCourse;
+    const fightDeadline = distantTarget ? Math.min(deadline, Date.now() + 3000) : deadline;
+    const fight = await split5AttackBlaze(bot, mcData, state, target, fightDeadline, { spawnerPos: spawner?.position || null });
     if (fight.aborted) {
       if (fight.safety?.yieldMelee) {
         const yielded = await split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rods, state);
@@ -31478,9 +31524,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const startPos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     const startD = startPos ? dist3(startPos, target.position) : Infinity;
     const approachAcceptCell = spawner?.position ? (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell) : null;
-    const stepped = fight.occluded
+    const approachBudgetMs = distantTarget ? 3000 : 9000;
+    const stepped = fight.occluded || Date.now() >= deadline - 500
       ? null
-      : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000), { allowBlazeContact: true, acceptCell: approachAcceptCell }).catch(() => null);
+      : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + approachBudgetMs), { allowBlazeContact: true, acceptCell: approachAcceptCell }).catch(() => null);
     const contact = await contactAfterApproach(rods);
     if (contact) return contact;
     split5NoteBlazeApproach(bot, state, target, startPos, startD, stepped === "went" || stepped === "near");
@@ -31910,6 +31957,34 @@ async function legacyBlazeShieldAbort(bot, blaze, reason) {
   return { ok: true, phase: "blaze", message: `blaze abort ${reason} rods=${rods}`, milestone: "BLAZE_FIGHT" };
 }
 
+// Once a fortress/cage is known, fallback exploration is local structure
+// work, not a fresh portal sweep beam. A proposed target outside the 32-40m
+// working ring is bent onto a deterministic flank ring around that anchor;
+// this keeps the sweep useful for finding another corridor without letting
+// one 60s goto carry the bot back into empty Nether.
+export function netherExploreCourseBend(pos, anchor, target, slot = 0) {
+  if (!pos || !anchor || !target) return target;
+  if (![pos.x, pos.z, anchor.x, anchor.z, target.x, target.z].every(Number.isFinite)) return target;
+  const ax = Math.floor(anchor.x) + 0.5;
+  const az = Math.floor(anchor.z) + 0.5;
+  const curH = Math.hypot(pos.x - ax, pos.z - az);
+  const targetH = Math.hypot(target.x - ax, target.z - az);
+  const allowedH = Math.max(32, Math.min(40, curH + 10));
+  if (targetH <= allowedH) return target;
+  const dx = pos.x - ax;
+  const dz = pos.z - az;
+  const base = curH > 0.5 ? Math.atan2(dz, dx) : 0;
+  const turns = [Math.PI / 2, -Math.PI / 2, Math.PI / 4, -Math.PI / 4, Math.PI * 0.75, -Math.PI * 0.75, Math.PI];
+  const turn = turns[Math.abs(Math.floor(slot)) % turns.length];
+  const radius = Math.max(24, Math.min(32, curH - 6));
+  return {
+    x: Math.floor(ax + Math.cos(base + turn) * radius),
+    y: Math.floor(pos.y),
+    z: Math.floor(az + Math.sin(base + turn) * radius),
+    courseBent: true,
+  };
+}
+
 async function phaseNetherBlaze(bot, mcData, state, log) {
   act("phaseNetherBlaze");
   // verify dimension first — the bot slips back to the overworld through the
@@ -32228,7 +32303,8 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         Number.isFinite(state._descentLock.fy) &&
         (bot.entity?.position?.y ?? 0) > state._descentLock.fy + 10));
   const legacyGate = blaze ? legacyBlazeFightGate(bot, state, blaze) : { blocked: false };
-  if (blaze && !sameBad && !dyGate && !legacyGate.blocked) {
+  const strayCourseGate = blaze ? split5BlazeCourseDistraction(bot, state, blaze, null) : false;
+  if (blaze && !sameBad && !dyGate && !legacyGate.blocked && !strayCourseGate) {
     // a cached cage inside 24m farms better than this loop — its camp
     // ring/shield/pillar logic owns the blazes it can actually reach
     const cage = state._scSpawner;
@@ -32523,7 +32599,10 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const t2 = sweepTarget(sw.o, sw.k);
   const dd = Math.hypot(t2.x - p.x, t2.z - p.z) || 1;
   const kk = Math.min(1, 48 / dd);
-  await executeAction(bot, { type: "goto", x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk, range: 3, timeoutMs: 60000 }, mcData).catch(() => ({}));
+  const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
+  const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
+  const exploreTarget = exploreAnchor ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k) : rawExploreTarget;
+  await executeAction(bot, { type: "goto", x: exploreTarget.x, y: exploreTarget.y, z: exploreTarget.z, range: 3, timeoutMs: exploreAnchor ? 18000 : 60000 }, mcData).catch(() => ({}));
   // fight back only true hostiles, nearest first — a blind swing opens on
   // neutral zombified_piglins and pulls the whole herd
   const threat = Object.values(bot.entities)

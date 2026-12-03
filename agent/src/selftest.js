@@ -21739,6 +21739,78 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter153 run-173: far stray blazes must not pre-empt a known cage course,
+  // course-aware exploration stays on the structure flank ring, and safe
+  // hp14-15 travel does not turn into a stationary heal series.
+  {
+    const prog153 = await import("./progression.js");
+    const srcDir153 = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc153 = fs.readFileSync(path.join(srcDir153, "progression.js"), "utf8");
+    const fortSrc153 = fs.readFileSync(path.join(srcDir153, "nether-fortress.js"), "utf8");
+    const bGate153 = mkNetherBot135({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+    const stGate153 = {
+      fortressContact: { x: 40, y: 48, z: 0, at: Date.now() },
+      _split5Spawner: { x: 40, y: 48, z: 0 },
+    };
+    const farBlaze153 = { position: new Vec3(25.5, 48, 0.5) };
+    const closeBlaze153 = { position: new Vec3(5.5, 48, 0.5) };
+    check(
+      "iter153: far stray blaze yields to the known spawner course and remote lava holds use a 3s step budget",
+      prog153.split5BlazeCourseDistraction(bGate153, stGate153, farBlaze153, null) === true &&
+        prog153.split5BlazeCourseDistraction(bGate153, stGate153, closeBlaze153, null) === false &&
+        /approachBudgetMs = distantTarget \? 3000/.test(progSrc153) &&
+        /Date\.now\(\) >= deadline - 500/.test(progSrc153) &&
+        /bagDeadline = Number\.isFinite\(budgetMs\) && budgetMs > 0/.test(progSrc153) &&
+        /phase === "blaze" \? 2500/.test(progSrc153) &&
+        /BLAZE_LAVA_REMOTE_STEP_MS = 3000/.test(fortSrc153) &&
+        /remoteLavaHold\) deadline = Date\.now\(\) \+ BLAZE_LAVA_REMOTE_STEP_MS/.test(fortSrc153),
+      `far=${prog153.split5BlazeCourseDistraction(bGate153, stGate153, farBlaze153, null)} close=${prog153.split5BlazeCourseDistraction(bGate153, stGate153, closeBlaze153, null)}`
+    );
+
+    const pos153 = { x: 241.5, y: 59, z: -138.5 };
+    const anchor153 = { x: 276, y: 68, z: -129 };
+    const away153 = { x: 198, y: 58, z: -132 };
+    const bent153 = prog153.netherExploreCourseBend(pos153, anchor153, away153, 0);
+    const bentH153 = Math.hypot((bent153?.x ?? 999) + 0.5 - 276.5, (bent153?.z ?? 999) + 0.5 - -128.5);
+    const awayH153 = Math.hypot(away153.x + 0.5 - 276.5, away153.z + 0.5 - -128.5);
+    check(
+      "iter153: explore bends away-beams back onto the fortress flank ring and backoff retreat stays tactical",
+      bent153?.courseBent === true && awayH153 > 60 && bentH153 <= 32.5 &&
+        /backoffTrail < 14/.test(fortSrc153) &&
+        /SPLIT5_DEMOTE_RETREAT_MAX_TRAIL_M = 14/.test(progSrc153),
+      `bent=${JSON.stringify(bent153)} bentH=${bentH153.toFixed(1)} awayH=${awayH153.toFixed(1)}`
+    );
+
+    const wHeal153 = {};
+    for (let x = -1; x <= 10; x++) for (let z = -1; z <= 1; z++) wHeal153[key135(x, 47, z)] = "basalt";
+    const mkHeal153 = (health) => {
+      const b = mkNetherBot135(wHeal153, {
+        pos: new Vec3(0.5, 48, 0.5),
+        health,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 4 }],
+        fallback: () => "air",
+      });
+      b.entities[15301] = { id: 15301, name: "blaze", type: "mob", isValid: true, position: new Vec3(8.5, 48, 0.5) };
+      return b;
+    };
+    const bTravel153 = mkHeal153(15);
+    const stTravel153 = { _scSpawner: { x: 50, y: 48, z: 0 } };
+    const outTravel153 = await fort133.farmBlazeStep(bTravel153, null, stTravel153, () => {});
+    const bHold153 = mkHeal153(13);
+    const stHold153 = { _scSpawner: { x: 50, y: 48, z: 0 } };
+    const outHold153 = await fort133.farmBlazeStep(bHold153, null, stHold153, () => {});
+    check(
+      "iter153: safe hp15 travel skips stationary blaze heal while hp13 keeps the defensive hold",
+      outTravel153 == null &&
+        outHold153?.message === "blaze heal" &&
+        !bTravel153._hist.includes("activate:true") &&
+        bHold153._hist.includes("activate:true"),
+      `travel=${outTravel153?.message || "null"} hold=${outHold153?.message} hist=${bTravel153._hist.join(",")}|${bHold153._hist.join(",")}`
+    );
+  }
+
 }
 
 console.log(

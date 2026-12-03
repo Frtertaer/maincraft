@@ -12921,8 +12921,16 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     levelRec.postDemoteBackoffWanted = false;
     levelRec.postDemoteBackoffN = (levelRec.postDemoteBackoffN || 0) + 1;
     levelRec.postDemoteFastFails = 0;
-    const backedOut = await approachTrailbackStep(bot, mcData, target, Math.min(end, Date.now() + 4500)).catch(() => false);
-    if (backedOut) return finish("went", "post-demote-angle-backoff;micro=trailback");
+    const nowBackoff = Date.now();
+    if (!levelRec.postDemoteBackoffAnchor || nowBackoff - (levelRec.postDemoteBackoffAnchor.at || 0) > 120000) {
+      levelRec.postDemoteBackoffAnchor = { x: me.x, z: me.z, at: nowBackoff };
+    }
+    const anchor = levelRec.postDemoteBackoffAnchor;
+    const backoffTrail = Math.hypot(me.x - (anchor.x ?? me.x), me.z - (anchor.z ?? me.z));
+    if (backoffTrail < 14) {
+      const backedOut = await approachTrailbackStep(bot, mcData, target, Math.min(end, Date.now() + 4500)).catch(() => false);
+      if (backedOut) return finish("went", "post-demote-angle-backoff;micro=trailback");
+    }
   }
   const dx = target.x - me.x;
   const dz = target.z - me.z;
@@ -13427,6 +13435,7 @@ const BLAZE_LAVA_RETREAT_COOLDOWN_MS = 45000;
 const BLAZE_LAVA_RETREAT_EPISODE_MS = 120000;
 const BLAZE_LAVA_REMOTE_HOLD_MAX_STEPS = 3;
 const BLAZE_LAVA_REMOTE_HOLD_MAX_MS = 6000;
+const BLAZE_LAVA_REMOTE_STEP_MS = 3000;
 const BLAZE_LAVA_REMOTE_HOLD_COOLDOWN_MS = 20000;
 const BLAZE_LAVA_REMOTE_PICKUP_MS = 1000;
 const BLAZE_LAVA_REMOTE_UNBLOCK_MAX = 1;
@@ -13625,6 +13634,26 @@ async function blazeLavaRetreatStep(bot, mcData, mem, awayFrom, deadline) {
   return false;
 }
 
+// hp 14-15 with a full food bar is safe travel time when the blaze cannot
+// currently reach the bot and the verified cage is still far away. The old
+// owner repeatedly shield-ate in place until a regen tick; this predicate is
+// deliberately narrow so burning, incoming fireballs, close line-of-sight,
+// fresh hurt, low food, or a nearby camp still use the defensive heal hold.
+function legacyBlazeHealCanTravel(bot, blaze, course, now = Date.now()) {
+  const me = bot?.entity?.position;
+  const anchor = course?.position || course;
+  if (!me || !blaze?.position || !anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.z)) return false;
+  const hp = Number(bot?.health ?? 20);
+  const food = Number(bot?.food ?? 20);
+  if (!(hp >= 14 && hp <= 15) || food < 18) return false;
+  if (dist3(me, anchor) <= 24) return false;
+  if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return false;
+  if (now - Number(bot?._lastHurtAt || 0) < 1600) return false;
+  if (approachIncomingFireball(bot, 18)) return false;
+  if (approachCloseBlaze(bot, 6)) return false;
+  return true;
+}
+
 export async function farmBlazeStep(bot, mcData, state, log) {
   if (!bot?.entity?.position) return null;
   if (state?._legacySpawnerZone) return null;
@@ -13652,7 +13681,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   }
   if (spawner && !Number.isFinite(spawner.x)) spawner = null;
   if (!blazes.length && !spawner) return null;
-  const deadline = Date.now() + STEP_MS;
+  let deadline = Date.now() + STEP_MS;
   const startPos = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
   const initialSafe = blazes.filter((b) => !blazeUnsafe(bot, b));
   const initialUnsafe = blazes.filter((b) => blazeUnsafe(bot, b));
@@ -13683,6 +13712,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       remoteLavaRec.n = (remoteLavaRec.n || 0) + 1;
     }
   }
+  if (remoteLavaHold) deadline = Date.now() + BLAZE_LAVA_REMOTE_STEP_MS;
   let attackSwings = 0;
   let attackHits = 0;
   try {
@@ -13711,6 +13741,8 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "wither screen", n);
     }
     if (nearBlaze && Number.isFinite(hp) && hp <= 15) {
+      const healCourse = spawner || cachedSpawner || activeBlazeSpawnerGoal(bot, fmem, 96, { includeDemoted: true });
+      if (legacyBlazeHealCanTravel(bot, nearBlaze, healCourse)) return null;
       await holdShield(bot, nearBlaze);
       await eatCookedPorkchop(bot);
       halt(bot);
@@ -14064,6 +14096,7 @@ export {
   memOf,
   blazeFarmNoopActive,
   legacyBlazeRushBlockReason,
+  legacyBlazeHealCanTravel,
   commitBeam,
   axisOf,
   signOf,
