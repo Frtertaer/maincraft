@@ -20353,6 +20353,109 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter141 run-161: bailout never freezes facing away when the slow legs fail;
+  // it spends the remaining 3s budget on a shield-forward step onto a proven cell.
+  {
+    const prog141 = await import("./progression.js");
+    const mc141 = { itemsByName: {}, blocksByName: {} };
+    const wBack141 = {
+      [key135(0, 47, 0)]: "netherrack",
+      [key135(-1, 47, 0)]: "netherrack",
+    };
+    for (let x = -2; x <= 0; x++) for (let z = -1; z <= 1; z++) wBack141[key135(x, 46, z)] = "netherrack";
+    const bBack141 = mkNetherBot135(wBack141, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    bBack141.entities[1411] = { id: 1411, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.8, 48, 0.5) };
+    bBack141.entities[1412] = { id: 1412, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5, 48, 2.0) };
+    bBack141.setControlState = (k, v) => {
+      bBack141._controls[k] = v;
+      bBack141._hist.push(`${k}=${v}`);
+      if (v && /^(forward|back|left|right)$/.test(k) && !bBack141._moved141) {
+        bBack141._moved141 = true;
+        bBack141.entity.position = new Vec3(-0.5, 48, 0.5);
+      }
+    };
+    const tBack141 = Date.now();
+    const outBack141 = await prog141.split5BlazeFarmStep(bBack141, mc141, { fortressContact: true }, () => {});
+    const msBack141 = Date.now() - tBack141;
+    check(
+      "iter141: close crossfire bailout uses shield-forward backpedal inside the 3s budget instead of held",
+      outBack141?.message === "blaze bailout backpedal" &&
+        msBack141 < 3000 &&
+        Math.floor(bBack141.entity.position.x) === -1 &&
+        bBack141._hist.includes("back=true") &&
+        bBack141._hist.includes("activate:true") &&
+        !bBack141._hist.includes("deactivate") &&
+        Math.abs((bBack141._look?.x ?? 0) - 0.5) < 0.01 &&
+        Math.abs((bBack141._look?.z ?? 0) - 2.0) < 0.01,
+      `msg=${outBack141?.message} ms=${msBack141} pos=${bBack141.entity.position} look=${JSON.stringify(bBack141._look)} hist=${bBack141._hist.join(",").slice(0,220)}`
+    );
+
+    const wSolo141 = { [key135(0, 47, 0)]: "netherrack" };
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) wSolo141[key135(x, 46, z)] = "netherrack";
+    const bSolo141 = mkNetherBot135(wSolo141, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const hurtNow141 = Date.now();
+    bSolo141._hurtTrail = [hurtNow141 - 2200, hurtNow141 - 1200];
+    bSolo141._lastHurtAt = hurtNow141 - 1200;
+    bSolo141.entities[1413] = { id: 1413, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.3, 48, 0.5) };
+    bSolo141.attack = (e) => { bSolo141._hist.push(`attack:${e?.name || "?"}`); };
+    const outSolo141 = await prog141.split5BlazeFarmStep(bSolo141, mc141, { fortressContact: true }, () => {});
+    const atkSolo141 = bSolo141._hist.indexOf("attack:blaze");
+    const shieldBack141 = bSolo141._hist.findIndex((h, i) => h === "activate:true" && i > atkSolo141);
+    check(
+      "iter141: hp20 single close blaze leaves passive held for a shield-cadenced counterattack",
+      outSolo141?.message === "blaze bailout defensive-swing" &&
+        atkSolo141 >= 0 &&
+        shieldBack141 > atkSolo141,
+      `msg=${outSolo141?.message} atk=${atkSolo141} shield=${shieldBack141} hist=${bSolo141._hist.join(",").slice(0,220)}`
+    );
+  }
+
+  // iter141 run-161: the contact leg may work the cage lip, but a microstep or
+  // chase goal inside the open <=3.45m spawn pocket is vetoed before movement.
+  {
+    const prog141c = await import("./progression.js");
+    const wCage141 = {};
+    for (let x = 0; x <= 3; x++) wCage141[key135(x, 47, 0)] = "nether_bricks";
+    wCage141[key135(4, 48, 0)] = "spawner";
+    const bCage141 = mkNetherBot135(wCage141, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    bCage141.entities[1414] = { id: 1414, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
+    bCage141.attack = (e) => { bCage141._hist.push(`attack:${e?.name || "?"}`); };
+    const stCage141 = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now() - 31000,
+      _split5CloseStall: { "blaze:1414": { until: Date.now() + 10000, at: Date.now() } },
+    };
+    const outCage141 = await prog141c.split5BlazeFarmStep(
+      bCage141,
+      { itemsByName: {}, blocksByName: {}, itemsById: {} },
+      stCage141,
+      () => {},
+      { spawner: { x: 4, y: 48, z: 0 } }
+    );
+    check(
+      "iter141: spawner contact refuses to dive into the open inner pocket",
+      outCage141?.message === "blaze spawner contact probe" &&
+        Math.floor(bCage141.entity.position.x) === 0 &&
+        !bCage141._hist.some((h) => h.startsWith("attack:")),
+      `msg=${outCage141?.message} pos=${bCage141.entity.position} hist=${bCage141._hist.join(",").slice(0,220)}`
+    );
+  }
+
 }
 
 console.log(

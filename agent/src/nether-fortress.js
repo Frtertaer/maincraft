@@ -12201,6 +12201,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
   let sawWall = false;
   let sawNoFloor = false;
   let sawThreat = false;
+  let sawCellVeto = false;
   let sawNoMat = false;
   let sawPlaceFail = false;
   let sawRunLimit = false;
@@ -12262,6 +12263,10 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
         continue;
       }
       if (standableFloor(floor) && isAir(feet) && isAir(head)) {
+        if (typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy, dir })) {
+          sawCellVeto = true;
+          continue;
+        }
         const stepEnd = Math.min(deadline, Date.now() + 2600);
         const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
         await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
@@ -12540,6 +12545,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
     moved: false,
     reason: sawLava ? "lava-veto"
       : sawThreat ? "threat-veto"
+      : sawCellVeto ? "cell-veto"
       : sawNoMat ? "bridge-no-material"
       : sawPlaceFail ? "bridge-place-fail"
       : sawRunLimit ? "bridge-length-veto"
@@ -13624,6 +13630,7 @@ export {
   diggable,
   cellHazard,
   lavaGoal,
+  dropSafe,
   digSolid,
   safeGoto,
   fortressMicroStep,
