@@ -30146,6 +30146,12 @@ export async function split5RetreatFromDemotedSpawner(bot, mcData, state, demote
 const SPLIT5_FORTRESS_FLANK_MIN_H = 24;
 const SPLIT5_FORTRESS_FLANK_MAX_H = 44;
 const SPLIT5_FORTRESS_FLANK_EPISODE_MS = 190000;
+const SPLIT5_FORTRESS_FLANK_TURNS = [Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, -Math.PI * 0.75, Math.PI / 4, -Math.PI / 4, Math.PI];
+const SPLIT5_FORTRESS_FLANK_REFUSAL_CAP = 6;
+const SPLIT5_FORTRESS_FLANK_STALL_MS = 18000;
+const SPLIT5_FORTRESS_FLANK_STALL_DIST_M = 4;
+const SPLIT5_FORTRESS_FLANK_SLOT_COOLDOWN_MS = 90000;
+const SPLIT5_FORTRESS_FLANK_BREAKOUT_MS = 45000;
 
 // Temporary demotion is a local routing problem, not a reason to resume the
 // portal sweep and lose the fortress. Pick a verified ring/flank cell around
@@ -30161,7 +30167,7 @@ export function split5FortressFlankCandidate(bot, anchor, slot = 0) {
   const dz = me.z - cz;
   const dH = Math.hypot(dx, dz);
   const base = dH > 0.5 ? Math.atan2(dz, dx) : (slot % 4) * Math.PI / 2;
-  const turns = [Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, -Math.PI * 0.75, Math.PI / 4, -Math.PI / 4, Math.PI];
+  const turns = SPLIT5_FORTRESS_FLANK_TURNS;
   const radius = Math.max(SPLIT5_FORTRESS_FLANK_MIN_H, Math.min(SPLIT5_FORTRESS_FLANK_MAX_H - 8, dH + 8)) + (slot % 2) * 4;
   const angle = base + turns[Math.abs(slot) % turns.length];
   const ay = Number.isFinite(anchor.y) ? Math.floor(anchor.y) : Math.floor(me.y);
@@ -30174,35 +30180,119 @@ export function split5FortressFlankCandidate(bot, anchor, slot = 0) {
   };
 }
 
+function split5FlankCellKey(cand) {
+  return `${Math.floor(cand.x)},${Math.floor(cand.y)},${Math.floor(cand.z)}`;
+}
+
+function split5FlankNotePosition(rec, pos, now) {
+  if (!rec || !pos) return;
+  if (!Number.isFinite(rec.stallX) || !Number.isFinite(rec.stallZ)) {
+    rec.stallX = pos.x;
+    rec.stallZ = pos.z;
+    rec.stallAt = now;
+    return;
+  }
+  if (Math.hypot(pos.x - rec.stallX, pos.z - rec.stallZ) >= SPLIT5_FORTRESS_FLANK_STALL_DIST_M) {
+    rec.stallX = pos.x;
+    rec.stallZ = pos.z;
+    rec.stallAt = now;
+    rec.refusals = 0;
+  }
+}
+
+function split5FlankStagnant(rec, pos, now) {
+  if (!rec || !pos) return false;
+  return now - (rec.stallAt || rec.at || now) >= SPLIT5_FORTRESS_FLANK_STALL_MS &&
+    Math.hypot(pos.x - (rec.stallX ?? pos.x), pos.z - (rec.stallZ ?? pos.z)) < SPLIT5_FORTRESS_FLANK_STALL_DIST_M;
+}
+
+function split5FlankCool(rec, pick, now, ms = SPLIT5_FORTRESS_FLANK_SLOT_COOLDOWN_MS) {
+  if (!rec || !pick) return;
+  rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
+  rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
+  rec.slotCool[String(pick.slot)] = now + ms;
+  rec.cellCool[pick.cellKey] = now + ms;
+}
+
+function split5FlankPick(bot, anchor, rec, me, now) {
+  rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
+  rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
+  for (const [key, until] of Object.entries(rec.cellCool)) if ((until || 0) <= now) delete rec.cellCool[key];
+  const count = SPLIT5_FORTRESS_FLANK_TURNS.length;
+  for (let i = 0; i < count; i += 1) {
+    const slot = ((rec.n || 0) + i) % count;
+    const cand = split5FortressFlankCandidate(bot, anchor, slot);
+    if (!cand) continue;
+    const cellKey = split5FlankCellKey(cand);
+    if ((rec.slotCool[String(slot)] || 0) > now || (rec.cellCool[cellKey] || 0) > now) continue;
+    if (Math.hypot(cand.x + 0.5 - me.x, cand.z + 0.5 - me.z) < 2.5) continue;
+    return { cand, slot, cellKey };
+  }
+  return null;
+}
+
 export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const me = bot?.entity?.position;
   if (!me || !state || typeof state !== "object") return null;
+  const now = Date.now();
   const course = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
   let anchor = state._split5SpawnerDemoted || null;
   if (course?.demoted) anchor = course;
   if (!anchor) return null;
-  const age = Date.now() - (anchor.at || 0);
+  const age = now - (anchor.at || 0);
   if (!course?.demoted && age > SPLIT5_FORTRESS_FLANK_EPISODE_MS) return null;
   if (!state.fortressContact && nfDistH(me, anchor) > 48) return null;
   const key = `${Math.floor(anchor.x)},${Math.floor(anchor.y ?? me.y)},${Math.floor(anchor.z)}`;
   let rec = state._split5FortressFlank;
-  if (!rec || rec.key !== key || Date.now() - (rec.at || 0) > SPLIT5_FORTRESS_FLANK_EPISODE_MS) {
-    rec = state._split5FortressFlank = { key, n: 0, at: Date.now() };
+  if (!rec || rec.key !== key || now - (rec.at || 0) > SPLIT5_FORTRESS_FLANK_EPISODE_MS) {
+    rec = state._split5FortressFlank = { key, n: 0, at: now, refusals: 0, stallX: me.x, stallZ: me.z, stallAt: now, slotCool: Object.create(null), cellCool: Object.create(null) };
   }
-  let cand = split5FortressFlankCandidate(bot, anchor, rec.n || 0);
-  if (!cand) return null;
-  if (Math.hypot(cand.x + 0.5 - me.x, cand.z + 0.5 - me.z) < 2.5) {
-    rec.n = (rec.n || 0) + 1;
-    cand = split5FortressFlankCandidate(bot, anchor, rec.n);
+  rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
+  rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
+  split5FlankNotePosition(rec, me, now);
+  const end = Math.min(Number.isFinite(deadline) ? deadline : now + 10000, now + 10000);
+  const breakout = async (reason, pick = null, oscAt = 0) => {
+    const breakNow = Date.now();
+    const breakPos = bot.entity?.position || me;
+    split5FlankCool(rec, pick, breakNow);
+    rec.breakoutUntil = Math.max(rec.breakoutUntil || 0, breakNow + SPLIT5_FORTRESS_FLANK_BREAKOUT_MS);
+    rec.breakoutReason = reason;
+    if (oscAt) rec.lastOscAt = oscAt;
+    rec.stallX = breakPos.x;
+    rec.stallZ = breakPos.z;
+    rec.stallAt = breakNow;
+    const retreat = await split5RetreatFromDemotedSpawner(bot, mcData, state, anchor, end).catch(() => null);
+    if (retreat) return { ok: true, phase: "blaze", message: "spawner flank breakout", milestone: "FORTRESS" };
+    return null;
+  };
+  if ((rec.breakoutUntil || 0) > now) {
+    const retreat = await split5RetreatFromDemotedSpawner(bot, mcData, state, anchor, end).catch(() => null);
+    if (retreat) return { ok: true, phase: "blaze", message: "spawner flank breakout", milestone: "FORTRESS" };
+    return null;
   }
-  const end = Math.min(Number.isFinite(deadline) ? deadline : Date.now() + 10000, Date.now() + 10000);
-  const stepped = await fortressApproach(bot, mcData, cand, end).catch(() => null);
+  const osc = state._fortressCourseHoldOscillation;
+  if (osc && now - (osc.at || 0) <= 3000 && rec.lastOscAt !== osc.at) return await breakout("oscillation-break", null, osc.at || now);
+  if (split5FlankStagnant(rec, me, now)) return await breakout("stall-cap");
+  const pick = split5FlankPick(bot, anchor, rec, me, now);
+  if (!pick) return await breakout("sectors-cooling");
+  const stepped = await fortressApproach(bot, mcData, pick.cand, end).catch(() => null);
+  const afterNow = Date.now();
+  const afterPos = bot.entity?.position || me;
+  split5FlankNotePosition(rec, afterPos, afterNow);
+  const count = SPLIT5_FORTRESS_FLANK_TURNS.length;
   if (stepped === "went" || stepped === "near") {
-    rec.n = 0;
-    return { ok: true, phase: "blaze", message: `spawner flank scan r=${Math.round(cand.ringH)}`, milestone: "FORTRESS" };
+    rec.refusals = 0;
+    rec.n = (pick.slot + 1) % count;
+    return { ok: true, phase: "blaze", message: `spawner flank scan r=${Math.round(pick.cand.ringH)}`, milestone: "FORTRESS" };
   }
-  rec.n = (rec.n || 0) + 1;
-  return { ok: true, phase: "blaze", message: `spawner flank scan refused r=${Math.round(cand.ringH)}`, milestone: "FORTRESS" };
+  if (stepped === "refused") {
+    rec.refusals = (rec.refusals || 0) + 1;
+    split5FlankCool(rec, pick, afterNow);
+  }
+  rec.n = (pick.slot + 1) % count;
+  if ((rec.refusals || 0) >= SPLIT5_FORTRESS_FLANK_REFUSAL_CAP) return await breakout("refusal-cap", pick);
+  if (split5FlankStagnant(rec, afterPos, afterNow)) return await breakout("stall-cap", pick);
+  return { ok: true, phase: "blaze", message: `spawner flank scan refused r=${Math.round(pick.cand.ringH)}`, milestone: "FORTRESS" };
 }
 
 export function split5SpawnerStand(bot, spawnerPos) {

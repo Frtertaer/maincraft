@@ -21632,6 +21632,113 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter152 run-172: refused flank sectors cool down, the scan is hard-capped,
+  // and a fortress-course oscillation break leaves the pocket instead of
+  // re-entering the same two-radius ping-pong.
+  {
+    const prog152 = await import("./progression.js");
+    const anchor152 = { x: 40, y: 48, z: 0, at: Date.now() };
+    const bFlank152 = mkNetherBot135({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+    const stFlank152 = { fortressContact: { x: 40, y: 48, z: 0, at: Date.now() }, _split5SpawnerDemoted: anchor152 };
+    const flankOuts152 = [];
+    for (let i = 0; i < 6; i++) flankOuts152.push(await prog152.split5FortressFlankStep(bFlank152, null, stFlank152, Date.now() + 900));
+    const flankRec152 = stFlank152._split5FortressFlank;
+    check(
+      "iter152: flank refusals cool distinct sectors and cap into breakout instead of r-radius ping-pong",
+      flankOuts152.slice(0, 5).every((r) => /spawner flank scan refused/.test(r?.message || "")) &&
+        flankOuts152[5] == null &&
+        flankRec152?.refusals >= 6 &&
+        flankRec152?.breakoutReason === "refusal-cap" &&
+        (flankRec152?.breakoutUntil || 0) > Date.now() &&
+        Object.keys(flankRec152?.slotCool || {}).length >= 6 &&
+        Object.keys(flankRec152?.cellCool || {}).length >= 6,
+      `outs=${flankOuts152.map((r) => r?.message || "null").join("|")} rec=${JSON.stringify(flankRec152)}`
+    );
+
+    const bOsc152 = mkNetherBot135({}, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+    const oscAt152 = Date.now();
+    const stOsc152 = {
+      fortressContact: { x: 40, y: 48, z: 0, at: oscAt152 },
+      _split5SpawnerDemoted: { x: 40, y: 48, z: 0, at: oscAt152 },
+      _fortressCourseHoldOscillation: { x: 0, z: 0, at: oscAt152, n: 1 },
+    };
+    const oscOut152 = await prog152.split5FortressFlankStep(bOsc152, null, stOsc152, Date.now() + 900);
+    const oscRec152 = stOsc152._split5FortressFlank;
+    check(
+      "iter152: fortress course oscillation break interrupts flank scan before the first refused sector",
+      oscOut152 == null &&
+        oscRec152?.breakoutReason === "oscillation-break" &&
+        oscRec152?.lastOscAt === oscAt152 &&
+        (oscRec152?.breakoutUntil || 0) > Date.now() &&
+        (oscRec152?.refusals || 0) === 0 &&
+        Object.keys(oscRec152?.slotCool || {}).length === 0,
+      `out=${oscOut152?.message || "null"} rec=${JSON.stringify(oscRec152)}`
+    );
+
+    const farTarget152 = { x: 0, y: 40, z: 0 };
+    const bFar152 = mkNetherBot135({}, { pos: new Vec3(30.5, 48, 0.5), fallback: () => "air" });
+    fort133.approachNoteProgress(bFar152, farTarget152);
+    const farRec152 = bFar152._approachLevelProgress?.["0,40,0"];
+    if (farRec152) {
+      farRec152.cumMs = 104000;
+      farRec152.cumLastAt = Date.now() - 20000;
+    }
+    fort133.approachNoteProgress(bFar152, farTarget152);
+    const farTtl152 = (farRec152?.demotedUntil || 0) - Date.now();
+
+    const lockTarget152 = { x: 20, y: 68, z: 0 };
+    const bLock152 = mkNetherBot135({}, { pos: new Vec3(0.5, 69, 0.5), fallback: () => "air" });
+    fort133.approachNoteProgress(bLock152, lockTarget152);
+    const lockRec152 = bLock152._approachLevelProgress?.["20,68,0"];
+    if (lockRec152) {
+      lockRec152.demotedUntil = Date.now() - 1;
+      lockRec152.rebasedAfterDemote = false;
+    }
+    fort133.approachNoteProgress(bLock152, lockTarget152);
+    for (let i = 0; i < 8; i++) fort133.approachNoteAccessOutcome(bLock152, lockTarget152, "refused", "level-stall;micro=no-safe-floor");
+
+    const wBack152 = {};
+    for (let x = -12; x <= 1; x++) for (let z = -2; z <= 2; z++) wBack152[key135(x, 47, z)] = "netherrack";
+    const bBack152 = mkNetherBot135(wBack152, { pos: new Vec3(0.5, 48, 0.5), fallback: () => "air" });
+    const emBack152 = new EventEmitter();
+    bBack152.on = emBack152.on.bind(emBack152);
+    bBack152.once = emBack152.once.bind(emBack152);
+    bBack152.removeListener = emBack152.removeListener.bind(emBack152);
+    bBack152.emit = emBack152.emit.bind(emBack152);
+    bBack152.pathfinder.setGoal = (g) => {
+      bBack152.pathfinder.goal = g;
+      if (g) {
+        bBack152.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+        setImmediate(() => bBack152.emit("goal_reached", g));
+      }
+    };
+    bBack152._approachTrail = [];
+    for (let x = -10; x <= 0; x++) bBack152._approachTrail.push({ x, y: 48, z: 0 });
+    const backTarget152 = { x: 20, y: 48, z: 0 };
+    fort133.approachNoteProgress(bBack152, backTarget152);
+    const backRec152 = bBack152._approachLevelProgress?.["20,48,0"];
+    if (backRec152) {
+      backRec152.demotedUntil = Date.now() - 1;
+      backRec152.rebasedAfterDemote = false;
+    }
+    fort133.approachNoteProgress(bBack152, backTarget152);
+    if (backRec152) backRec152.postDemoteBackoffWanted = true;
+    const backoffOut152 = await fort133.fortressApproach(bBack152, { itemsByName: {}, blocksByName: {}, itemsById: {} }, backTarget152, Date.now() + 5000);
+    check(
+      "iter152: far cumulative demote is short and fast post-rebase floor refusals arm a real angle backoff",
+      fort133.approachTargetDemoted(bFar152, farTarget152) === true &&
+        farRec152?.demoteReason === "cum-no-work-zone" &&
+        farTtl152 <= 120000 && farTtl152 > 90000 &&
+        fort133.approachTargetDemoted(bLock152, lockTarget152) === false &&
+        (lockRec152?.hardFails || 0) <= 1 &&
+        lockRec152?.postDemoteBackoffWanted === true &&
+        backoffOut152 === "went" &&
+        /post-demote-angle-backoff/.test(bBack152._lastFortressApproach?.reason || "") &&
+        bBack152.entity.position.x < 0,
+      `farTtl=${farTtl152} lock=${JSON.stringify(lockRec152)} backoff=${backoffOut152}/${bBack152._lastFortressApproach?.reason} pos=${bBack152.entity.position}`
+    );
+  }
+
 }
 
 console.log(

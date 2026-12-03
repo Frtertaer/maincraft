@@ -9789,6 +9789,13 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._beamDeadStreak = null;
         if (fortressCourseOwnsHorizon(bot, mem, op)) {
           mem._relocate = null;
+          const prevCourseOsc = mem._fortressCourseHoldOscillation;
+          mem._fortressCourseHoldOscillation = {
+            x: Math.floor(op.x),
+            z: Math.floor(op.z),
+            at: Date.now(),
+            n: (prevCourseOsc?.n || 0) + 1,
+          };
           log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — fortress course hold`);
           return null;
         }
@@ -11284,6 +11291,11 @@ const APPROACH_DEMOTE_MS = 180000;
 const APPROACH_CUMULATIVE_BUDGET_MS = 105000;
 const APPROACH_CUMULATIVE_GAP_MS = 30000;
 const APPROACH_CUMULATIVE_DEMOTE_MS = 360000;
+const APPROACH_CUMULATIVE_FAR_DEMOTE_MS = 120000;
+const APPROACH_CUMULATIVE_FAR_HD_M = 24;
+const APPROACH_POST_DEMOTE_ANGLE_GRACE_MS = 20000;
+const APPROACH_POST_DEMOTE_FAST_REFUSAL_MS = 1500;
+const APPROACH_POST_DEMOTE_BACKOFF_REFUSALS = 3;
 const APPROACH_WORK_ZONE_D3 = 14;
 const APPROACH_WORK_ZONE_DY = 4;
 const APPROACH_BUDGET_HORIZ_M = 14;
@@ -11392,6 +11404,13 @@ function approachRebaseAfterDemote(rec, m, now) {
   rec.stallRefH = m.hd;
   rec.stallRefAt = now;
   rec.rebasedAfterDemote = true;
+  rec.rebasedAt = now;
+  rec.postDemoteFastFails = 0;
+  rec.postDemoteLastRefusalAt = 0;
+  rec.postDemoteLastX = 0;
+  rec.postDemoteLastZ = 0;
+  rec.postDemoteBackoffWanted = false;
+  rec.postDemoteBackoffN = 0;
 }
 
 function approachNoteCumulative(rec, m, now, active = true, bot = null, target = null) {
@@ -11455,7 +11474,8 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     const budgetOut = (rec.cumMs || 0) >= APPROACH_CUMULATIVE_BUDGET_MS;
     const backedOut = rec.regressSince > 0 && now - rec.regressSince >= APPROACH_REGRESS_MS;
     if (budgetOut || backedOut) {
-      approachDemoteTarget(bot, target, rec, APPROACH_CUMULATIVE_DEMOTE_MS, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
+      const farNoWork = m.hd > APPROACH_CUMULATIVE_FAR_HD_M;
+      approachDemoteTarget(bot, target, rec, farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
       rec.quietSteps = 0;
@@ -11638,6 +11658,22 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   if (result !== "refused" || !APPROACH_HARD_REFUSAL_RE.test(String(reason || ""))) {
     rec.at = now;
     return rec;
+  }
+  const localLockRefusal = /(?:no-safe-floor|sealed-wall)/.test(String(reason || ""));
+  const postDemoteGrace = rec.rebasedAfterDemote === true && (rec.rebasedAt || 0) > 0 && now - rec.rebasedAt <= APPROACH_POST_DEMOTE_ANGLE_GRACE_MS;
+  if (localLockRefusal) {
+    const lastLocalAt = rec.postDemoteLastRefusalAt || 0;
+    const localMoved = lastLocalAt > 0 ? Math.hypot(me.x - (rec.postDemoteLastX ?? me.x), me.z - (rec.postDemoteLastZ ?? me.z)) : Infinity;
+    const fastRepeat = postDemoteGrace && lastLocalAt > 0 && now - lastLocalAt <= APPROACH_POST_DEMOTE_FAST_REFUSAL_MS && localMoved < 0.75;
+    rec.postDemoteLastRefusalAt = now;
+    rec.postDemoteLastX = me.x;
+    rec.postDemoteLastZ = me.z;
+    if (fastRepeat) {
+      rec.postDemoteFastFails = (rec.postDemoteFastFails || 0) + 1;
+      if (rec.postDemoteFastFails >= APPROACH_POST_DEMOTE_BACKOFF_REFUSALS && (rec.postDemoteBackoffN || 0) < 2) rec.postDemoteBackoffWanted = true;
+      rec.at = now;
+      return rec;
+    }
   }
   rec.hardFails = (rec.hardFails || 0) + 1;
   if (!rec.firstHardFailAt) rec.firstHardFailAt = now;
@@ -12877,8 +12913,17 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   const initialInterrupt = noteInterrupt();
   if (initialInterrupt) return finish(null, initialInterrupt);
   if (opts?.spawnerTarget === true) noteBlazeSpawnerTarget(bot, target);
+  const end = Number.isFinite(deadline) ? deadline : Date.now() + STEP_MS;
   approachNoteTrail(bot);
   approachNoteProgress(bot, target);
+  const levelRec = approachLevelRecord(bot, target);
+  if (levelRec?.postDemoteBackoffWanted) {
+    levelRec.postDemoteBackoffWanted = false;
+    levelRec.postDemoteBackoffN = (levelRec.postDemoteBackoffN || 0) + 1;
+    levelRec.postDemoteFastFails = 0;
+    const backedOut = await approachTrailbackStep(bot, mcData, target, Math.min(end, Date.now() + 4500)).catch(() => false);
+    if (backedOut) return finish("went", "post-demote-angle-backoff;micro=trailback");
+  }
   const dx = target.x - me.x;
   const dz = target.z - me.z;
   const dh = Math.hypot(dx, dz);
@@ -12891,7 +12936,6 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   const verticalGap = Math.abs(my - ty);
   const closeVertical = verticalGap > 3 && dh <= 2.5;
   if (dh < 2.5 && Math.abs(my - ty) <= 2) return finish("near", "already-near");
-  const end = Number.isFinite(deadline) ? deadline : Date.now() + STEP_MS;
   const hop = Math.min(20, dh);
   const directFinal = hop >= dh - 0.5;
   // iter103: a horizontally close fortress sample far below the deck is not a
