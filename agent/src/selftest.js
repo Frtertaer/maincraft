@@ -20271,6 +20271,88 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const prog140 = await import("./progression.js");
+    const { CombatReflex } = await import("./combat-reflex.js");
+    const mkBailout140 = (blocks, opts = {}) => {
+      const b = mkNetherBot135(blocks, {
+        pos: new Vec3(0.5, 48, 0.5),
+        shield45: true,
+        health: opts.health ?? 7,
+        food: opts.food ?? 17,
+        items: opts.items || [{ name: "cooked_porkchop", count: 14 }],
+        fallback: () => "air",
+      });
+      b.placeBlock = async (ref, face) => {
+        b._hist.push("place");
+        b._world.set(key135(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), b.heldItem?.name || "netherrack");
+      };
+      const consume140 = b.consume;
+      b.consume = async () => { b._hist.push("consume"); await consume140(); };
+      b.entities[1401] = { id: 1401, name: "blaze", kind: "Hostile mobs", isValid: true, position: opts.blazePos || new Vec3(2.5, 50, 0.5) };
+      return b;
+    };
+    const eatOrder = (b) => {
+      const de = b._hist.indexOf("deactivate");
+      const eq = b._hist.indexOf("equip:cooked_porkchop");
+      const bite = b._hist.indexOf("consume");
+      const reblock = b._hist.lastIndexOf("activate:true");
+      return de >= 0 && eq > de && bite > eq && reblock > bite;
+    };
+
+    const bEat140 = mkBailout140({ [key135(0, 47, 0)]: "nether_bricks" });
+    const outEat140 = await prog140.split5BlazeFarmStep(bEat140, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+    const bReflex140 = mkBailout140({ [key135(0, 47, 0)]: "nether_bricks" });
+    bReflex140._split5BlazeSafetyUntil = Date.now() + 2000;
+    const reflex140 = new CombatReflex({ bot: bReflex140, cfg: {}, log: () => {} });
+    await reflex140._tick();
+    check(
+      "iter140: critical blaze bailout food reaches consume with the shield released and re-raised in split5 and CombatReflex",
+      outEat140?.message === "blaze bailout eat" && bEat140.food === 20 && eatOrder(bEat140) &&
+        reflex140._stats.eats === 1 && bReflex140.food === 20 && eatOrder(bReflex140),
+      `split=${outEat140?.message}/${bEat140.food}/${bEat140._hist.join(",")} reflex=${bReflex140.food}/${bReflex140._hist.join(",")}`
+    );
+
+    const highFloor140 = { [key135(0, 47, 0)]: "netherrack", [key135(1, 47, 0)]: "netherrack" };
+    const bHigh140 = mkBailout140(highFloor140, {
+      items: [{ name: "netherrack", count: 16 }, { name: "cooked_porkchop", count: 14 }],
+      blazePos: new Vec3(2.5, 51, 0.5),
+    });
+    const outHigh140 = await prog140.split5BlazeFarmStep(bHigh140, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, () => {});
+    check(
+      "iter140: high blaze walloff adds a third wall block and overhead canopy before recovery eating",
+      outHigh140?.message === "blaze bailout walloff" && bHigh140.food === 20 &&
+        bHigh140._world.get(key135(1, 48, 0)) === "netherrack" &&
+        bHigh140._world.get(key135(1, 49, 0)) === "netherrack" &&
+        bHigh140._world.get(key135(1, 50, 0)) === "netherrack" &&
+        bHigh140._world.get(key135(0, 50, 0)) === "netherrack",
+      `msg=${outHigh140?.message} food=${bHigh140.food} cells=${[...bHigh140._world.entries()].map((e) => e.join(":")).join("|")} hist=${bHigh140._hist.join(",")}`
+    );
+
+    const now140 = Date.now();
+    const stPocket140 = {
+      fortressContact: true,
+      _split5BailoutTrail: [
+        { x: 0.5, y: 48, z: 0.5, at: now140 - 2200 },
+        { x: 1.5, y: 48, z: 0.5, at: now140 - 1400 },
+        { x: 0.5, y: 48, z: 0.5, at: now140 - 600 },
+      ],
+    };
+    const bPocket140 = mkBailout140(highFloor140, {
+      health: 14,
+      items: [{ name: "netherrack", count: 16 }, { name: "cooked_porkchop", count: 14 }],
+      blazePos: new Vec3(2.5, 51, 0.5),
+    });
+    const outPocket140 = await prog140.split5BlazeFarmStep(bPocket140, { itemsByName: {}, blocksByName: {} }, stPocket140, () => {});
+    check(
+      "iter140: a two-cell bailout pocket becomes full cover instead of retreat-held oscillation",
+      outPocket140?.message === "blaze bailout walloff" && bPocket140.food === 20 &&
+        bPocket140._world.get(key135(1, 50, 0)) === "netherrack" &&
+        bPocket140._world.get(key135(0, 50, 0)) === "netherrack",
+      `msg=${outPocket140?.message} food=${bPocket140.food} hist=${bPocket140._hist.join(",")}`
+    );
+  }
+
 }
 
 console.log(

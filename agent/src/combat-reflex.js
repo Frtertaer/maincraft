@@ -628,6 +628,7 @@ export class CombatReflex {
     if (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil) return false;
     this._lastEatAt = now;
     this._stopBlock();
+    deactivateShieldUse(bot);
     this._clearMotion();
     // flag the equip window too; consumeFood owns the flag through the bite
     bot._eating = true;
@@ -1023,6 +1024,17 @@ export class CombatReflex {
     } catch {
       return null;
     }
+  }
+
+  _criticalBlazeEatWindow(hp, now = Date.now()) {
+    const bot = this.bot;
+    if (!this._inNether() || hp > 14 || Number(bot.food ?? 20) >= 20 || !pickBestFood(bot)) return false;
+    if (this._closeMeleeThreats(8).length) return false;
+    if (this._incomingProjectile(12)) return false;
+    const hurtAt = Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0));
+    const quiet = !hurtAt || now - hurtAt >= 1200;
+    if (this._blazeLosPressure(16) && !quiet) return false;
+    return true;
   }
 
   _closeMeleeThreats(maxDistance = 8) {
@@ -2034,7 +2046,10 @@ export class CombatReflex {
           hp <= 14
             ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
             : null;
-        if (pork && !bot._eating) await this._tryEat(true, pork);
+        const blazeCover = this._mobName(coverFoe) === "blaze";
+        if (pork && !bot._eating && (!blazeCover || this._criticalBlazeEatWindow(hp, now))) {
+          await this._tryEat(true, pork, blazeCover ? { covered: true } : {});
+        }
         void this._startBlock(); // shield back up for the next contact
         return;
       }
@@ -2138,6 +2153,14 @@ export class CombatReflex {
         this._hitWatchHits = this._stats.hits;
       }
       if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
+      if (this._criticalBlazeEatWindow(hp, now)) {
+        const ate = await this._tryEat(true, null, { covered: true });
+        if (ate) {
+          if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
+          await this._startBlock();
+          return;
+        }
+      }
       await this._startBlock();
       const passiveContactDefense =
         split5PassiveFarmBlaze && split5BlazeOwnUntil <= now && dist <= this.cfg.meleeDistance && hp > 12;
