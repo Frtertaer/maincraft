@@ -11716,8 +11716,8 @@ const mkCtx = (world, over = {}) => ({
       {
         const prog121 = await import("./progression.js");
         const wPick121 = floor23();
-        wPick121[NKey(6, 48, 0)] = "spawner";
-        wPick121[NKey(6, 47, 0)] = "nether_bricks";
+        wPick121[NKey(25, 48, 0)] = "spawner";
+        wPick121[NKey(25, 47, 0)] = "nether_bricks";
         const bagPick121 = [NIT23("blackstone", 6), NIT23("birch_log", 8), NIT23("crafting_table", 1)];
         const splitPickBot121 = mkCrafter(wPick121, { pos: new Vec3(0.5, 48, 0.5), items: bagPick121 });
         const rPick121 = await prog121.split5BlazeFarmStep(
@@ -11725,7 +11725,7 @@ const mkCtx = (world, over = {}) => ({
           MC23,
           { fortressContact: true },
           () => {},
-          { spawner: { x: 6, y: 48, z: 0 } }
+          { spawner: { x: 25, y: 48, z: 0 } }
         );
         check(
           "iter121: split5 recrafts a blackstone stone pick before cage pathing when bestPick is gone",
@@ -11733,6 +11733,39 @@ const mkCtx = (world, over = {}) => ({
             nOf23(bagPick121, /^stone_pickaxe$/) >= 1 &&
             nOf23(bagPick121, /^crafting_table$/) >= 1,
           `r=${JSON.stringify(rPick121)} picks=${nOf23(bagPick121, /^stone_pickaxe$/)} table=${nOf23(bagPick121, /^crafting_table$/)} hist=${splitPickBot121._hist.join(",").slice(0, 180)}`
+        );
+
+        const wPick148 = floor23();
+        wPick148[NKey(6, 48, 0)] = "spawner";
+        wPick148[NKey(6, 47, 0)] = "nether_bricks";
+        const bagPick148 = [NIT23("blackstone", 6), NIT23("birch_log", 8), NIT23("crafting_table", 1)];
+        const splitPickBot148 = mkCrafter(wPick148, { pos: new Vec3(0.5, 48, 0.5), items: bagPick148 });
+        const stPick148 = { fortressContact: true };
+        const rPick148 = await prog121.split5BlazeFarmStep(
+          splitPickBot148,
+          MC23,
+          stPick148,
+          () => {},
+          { spawner: { x: 6, y: 48, z: 0 } }
+        );
+        const gatePick148 = goldMod23.netherCraftSafety(splitPickBot148, stPick148);
+        const hostilePickBot148 = mkCrafter(floor23(), { pos: new Vec3(0.5, 48, 0.5), items: [] });
+        hostilePickBot148.entities[14801] = { id: 14801, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4, 48, 0.5) };
+        const gateHostile148 = goldMod23.netherCraftSafety(hostilePickBot148, {});
+        const hurtPickBot148 = mkCrafter(floor23(), { pos: new Vec3(0.5, 48, 0.5), items: [] });
+        hurtPickBot148._lastHurtAt = Date.now();
+        const gateHurt148 = goldMod23.netherCraftSafety(hurtPickBot148, {});
+        check(
+          "iter148: nether pick recraft is vetoed near the spawner, a close blaze, or fresh hurt",
+          !/^nether pick /.test(String(rPick148?.message || "")) &&
+            nOf23(bagPick148, /^stone_pickaxe$/) === 0 &&
+            gatePick148.safe === false &&
+            gatePick148.reasons.some((r) => /^spawner@/.test(r)) &&
+            gateHostile148.safe === false &&
+            gateHostile148.reasons.some((r) => /^hostile:blaze@/.test(r)) &&
+            gateHurt148.safe === false &&
+            gateHurt148.reasons.includes("recent-hurt"),
+          `r=${JSON.stringify(rPick148)} picks=${nOf23(bagPick148, /^stone_pickaxe$/)} gates=${JSON.stringify([gatePick148.reasons, gateHostile148.reasons, gateHurt148.reasons])} hist=${splitPickBot148._hist.join(",").slice(0, 180)}`
         );
       }
 
@@ -21256,6 +21289,62 @@ const mkCtx = (world, over = {}) => ({
         outHurt147?.message === "blaze abort hurt" && swings147 === 1 &&
         bHurt147._hist.some((h) => h === "activate:true"),
       `cool=${JSON.stringify(outCool147)} pack=${JSON.stringify(outPack147)}/${packAttacks147} hurt=${JSON.stringify(outHurt147)}/${swings147} hist=${bHurt147._hist.join(",").slice(0,180)}`
+    );
+  }
+
+  {
+    const prog148 = await import("./progression.js");
+    const mc148 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wCrit148 = {
+      [key135(0, 47, 0)]: "netherrack",
+      [key135(-1, 47, 0)]: "netherrack",
+    };
+    for (let x = -2; x <= 0; x++) for (let z = -1; z <= 1; z++) wCrit148[key135(x, 46, z)] = "netherrack";
+    const bCrit148 = mkNetherBot135(wCrit148, {
+      health: 15,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const hurtNow148 = Date.now();
+    bCrit148._hurtTrail = [hurtNow148 - 1800, hurtNow148 - 700];
+    bCrit148._lastHurtAt = hurtNow148 - 700;
+    bCrit148.entities[14811] = { id: 14811, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.8, 48, 0.5) };
+    bCrit148.entities[14812] = { id: 14812, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5, 48, 2.0) };
+    const winCrit148 = { type: "minecraft:crafting" };
+    bCrit148.currentWindow = winCrit148;
+    bCrit148.closeWindow = () => { bCrit148.currentWindow = null; bCrit148._hist.push("closeWindow"); };
+    bCrit148.setControlState = (k, v) => {
+      bCrit148._controls[k] = v;
+      bCrit148._hist.push(`${k}=${v}`);
+      if (v && /^(forward|back|left|right)$/.test(k) && !bCrit148._moved148) {
+        bCrit148._moved148 = true;
+        bCrit148.entity.position = new Vec3(-0.5, 48, 0.5);
+      }
+    };
+    const tCrit148 = Date.now();
+    const outCrit148 = await prog148.split5BlazeFarmStep(bCrit148, mc148, { fortressContact: true }, () => {});
+    const msCrit148 = Date.now() - tCrit148;
+    check(
+      "iter148: low-hp burst after a GUI closes the window and spends the bailout on shielded escape/walloff",
+      /^blaze bailout (backpedal|walloff)$/.test(outCrit148?.message || "") &&
+        bCrit148.currentWindow == null &&
+        bCrit148._hist.includes("closeWindow") &&
+        bCrit148._hist.includes("activate:true") &&
+        msCrit148 < 2500 &&
+        (bCrit148.entity.position.x < 0 || bCrit148._hist.includes("place")),
+      `msg=${outCrit148?.message} ms=${msCrit148} pos=${bCrit148.entity.position} hist=${bCrit148._hist.join(",").slice(0,220)}`
+    );
+
+    const clearSrc148 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "clear-run.js"), "utf8");
+    check(
+      "iter148: split5 telemetry carries rods and nearby blaze distance without changing the exact internal message",
+      /^blaze bailout /.test(outCrit148?.message || "") &&
+        !/rods=| b=/.test(outCrit148?.message || "") &&
+        /rods=0 b=2@/.test(outCrit148?.telemetry || "") &&
+        /stepTelemetry/.test(clearSrc148) &&
+        /msg=\$\{step\.message\}\$\{stepTelemetry\}/.test(clearSrc148),
+      `msg=${outCrit148?.message} telemetry=${outCrit148?.telemetry}`
     );
   }
 

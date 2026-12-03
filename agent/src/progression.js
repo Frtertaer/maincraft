@@ -14,7 +14,7 @@ import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasAr
 import { phaseFromItems, itemsToMap, phaseRank, ledgerRecord, ledgerLoad, readiness, armorPoints, intersectRays, perpendicularPoint, rayPoint, eyeCraftTarget, roomScanTarget, sitesLoad, sitesAdd, sweepTarget, strategyLoad, deathClusters, fortressKind, netherBiomeSteer, frameNeedsEye, blazeIntent, pearlIntent, endKitCrafts, neverDeposit, foodNutrition, descentReady, nightDescentReady, ironCraftPlan, ironWoodReserve, ironFuelPick, spawnerEntityId, columnScan } from "./insurance.js";
 import { rememberNetherPortal, armorNetherPortal, portalLandingSafe } from "./nether-guard.js";
 import { tuneNetherMovements, netherLavaEscape } from "./nether-safety.js";
-import { ensureNetherGoldArmor, ensureNetherPick } from "./nether-gold.js";
+import { ensureNetherGoldArmor, ensureNetherPick, netherCraftSafety } from "./nether-gold.js";
 import {
   netherHorizonStep,
   farmBlazeStep,
@@ -28160,6 +28160,28 @@ async function split5AimShield(bot, threatPos, { force = false } = {}) {
   } catch {}
 }
 
+async function split5ForceShieldUp(bot, threatPos) {
+  try {
+    const win = bot?.currentWindow;
+    if (win && win !== bot.inventory && typeof bot.closeWindow === "function") bot.closeWindow(win);
+  } catch {}
+  if (threatPos && typeof bot.lookAt === "function") {
+    try {
+      const aim = typeof threatPos.offset === "function" ? threatPos.offset(0, 1.2, 0) : new Vec3(threatPos.x, threatPos.y + 1.2, threatPos.z);
+      await pt(bot.lookAt(aim, true), 450, "blaze-critical-shield-aim").catch(() => {});
+    } catch {}
+  }
+  try {
+    if (bot.inventory?.slots?.[45]?.name !== "shield") await pt(equipBestShield(bot), 700, "equip critical blaze shield").catch(() => null);
+    if (bot.inventory?.slots?.[45]?.name === "shield" && typeof bot.activateItem === "function") {
+      bot.activateItem(true);
+      bot._shieldUseActive = true;
+      bot.usingHeldItem = true;
+      bot._split5ShieldUpAt = Date.now();
+    }
+  } catch {}
+}
+
 async function split5ShieldToward(bot, threatPos) {
   try {
     bot.pathfinder?.setGoal?.(null);
@@ -29135,6 +29157,36 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     closeBlaze?.position &&
     (fireContact || hurtDuringResponse() || (coverWanted && (hpNow <= 15 || danger?.burning || danger?.feetFire || repeatedHurt)))
   );
+  const closePackCritical = split5CloseBlazePack(bot, 6);
+  const hurt2s = Array.isArray(bot?._hurtTrail) ? bot._hurtTrail.filter((t) => Number.isFinite(t) && Date.now() - t <= 2000).length : 0;
+  const criticalHurtBurst = hpNow <= 15 && (hurt2s >= 2 || (hurtDuringResponse() && repeatedHurt));
+  const peepholeDefenseReady = split5PeepholeFightPreferred(bot, state, threatPos);
+  const criticalBlazePack = hpNow <= 16 && !peepholeDefenseReady && (closePackCritical?.list?.length || 0) >= 2;
+  if ((criticalHurtBurst || criticalBlazePack) && threatPos) {
+    threatPos = closePackCritical?.nearest?.position || closeBlaze?.position || threatPos;
+    await split5ForceShieldUp(bot, threatPos);
+    const criticalEnd = Math.min(responseDeadline, Date.now() + (criticalHurtBurst ? 1250 : 1000));
+    const criticalBackpedal = actionTime(300)
+      ? await split5ShieldForwardBackpedal(bot, threatPos, criticalEnd)
+      : false;
+    if (criticalBackpedal) {
+      await escapeFire();
+      const packAfter = split5CloseBlazePack(bot, 6);
+      await split5ForceShieldUp(bot, packAfter?.nearest?.position || threatPos);
+      return { message: "blaze bailout backpedal", fireStep };
+    }
+    const emergencyLoopBypass = criticalHurtBurst || hpNow <= 12;
+    if (criticalHurtBurst && actionTime(240) && (emergencyLoopBypass || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
+      const walledCritical = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline);
+      await split5ForceShieldUp(bot, threatPos);
+      if (walledCritical) {
+        split5NoteBlazeWalloff(state, bot);
+        await escapeFire();
+        await eatForRecovery();
+        return { message: "blaze bailout walloff", fireStep };
+      }
+    }
+  }
   const pocketShelter = split5BlazeBailoutPocketed(state, bot) && (hpNow <= 14 || split5CriticalFoodNeed(bot));
   if (pocketShelter && actionTime(250) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
     const walledPocket = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline);
@@ -29214,7 +29266,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const swung = soloClose ? await split5DefensiveBlazeSwing(bot, state, closeBlaze) : false;
     return { message: swung ? "blaze bailout defensive-swing" : "blaze bailout held", fireStep };
   }
-  if (split5PeepholeFightPreferred(bot, state, threatPos)) {
+  if (peepholeDefenseReady || split5PeepholeFightPreferred(bot, state, threatPos)) {
     const peepholeTarget = split5BlazePokeCandidate(bot, state, null, { maxDistance: 4.25 });
     if (peepholeTarget) {
       const poke = await split5ShieldedBlazePoke(bot, mcData, state, peepholeTarget, responseDeadline, { allowPack: true });
@@ -30989,6 +31041,15 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   return null;
 }
 
+function split5StatusTelemetry(bot, message) {
+  const rods = countItem(bot, (i) => i?.name === "blaze_rod");
+  const me = bot?.entity?.position;
+  const blazes = me ? split5BlazeEntities(bot, 24) : [];
+  const nearest = me && blazes[0]?.position ? dist3(me, blazes[0].position) : null;
+  const b = blazes.length ? `b=${blazes.length}@${nearest.toFixed(1)}m` : "b=0";
+  return `${/rods=/.test(String(message || "")) ? "" : `rods=${rods} `}${b}`;
+}
+
 export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
   const owned = !!state?.fortressContact && /nether/i.test(String(bot?.game?.dimension || ""));
   let ownership = null;
@@ -31008,7 +31069,7 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
     state._split5CombatProgressAt = Date.now();
   }
   try {
-    const out = await split5BlazeFarmStepInner(bot, mcData, state, log, seed);
+    let out = await split5BlazeFarmStepInner(bot, mcData, state, log, seed);
     if (owned && out && state && typeof state === "object") {
       const rodsAfter = countItem(bot, (i) => i?.name === "blaze_rod");
       if (rodsAfter > rodsBefore) {
@@ -31017,8 +31078,9 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
       split5NoteFireParalysis(state, out);
       if (!/^approach blaze(?:$| )/.test(String(out?.message || "")) && state._split5ApproachNoop) state._split5ApproachNoop.n = 0;
       const escalation = await split5BlazeUnreachableEscalation(bot, mcData, state, out).catch(() => null);
-      if (escalation) return escalation;
+      if (escalation) out = escalation;
     }
+    if (out && typeof out === "object") out.telemetry = split5StatusTelemetry(bot, out.message);
     return out;
   } finally {
     if (ownership) clearInterval(ownership);
@@ -31494,7 +31556,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // minutes from entry, and the walk home runs only once both stocks are in.
   // A bow lets the bot shoot a blaze off its pillar instead of standing in
   // the fireball. Craft only when the string and sticks are already carried.
-  if (intent === "fight" && !hasAny(bot, ["bow"]) && countItem(bot, "string") >= 3 && countItem(bot, "stick") >= 3) {
+  if (intent === "fight" && !hasAny(bot, ["bow"]) && countItem(bot, "string") >= 3 && countItem(bot, "stick") >= 3 && netherCraftSafety(bot, state).safe) {
     await ensureEndKit(bot, mcData, log).catch(() => null);
   }
   // Nearest blaze, not the first entity-table entry — the unreachable mark

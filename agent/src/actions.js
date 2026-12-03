@@ -38,7 +38,7 @@ async function cleanCraftArea(bot) {
       try {
         // mineflayer's clickWindow awaits a server transaction ack — a
         // dropped confirm hangs the whole run, so bound every click
-        await withTimeout(bot.clickWindow(s, 0, 1), 6000, "click timeout"); // shift-click → moves to inventory range
+        await raceCraftAbort(bot, withTimeout(bot.clickWindow(s, 0, 1), 6000, "click timeout")); // shift-click → moves to inventory range
       } catch {
         /* slot already moved */
       }
@@ -50,11 +50,38 @@ async function cleanCraftArea(bot) {
     const target = empty >= 0 ? empty : win.slots.findIndex((s, i) => s && i >= (win.inventoryStart || 0) && s.type === win.selectedItem.type && s.count < 64);
     if (target < 0) break;
     try {
-      await withTimeout(bot.simpleClick.leftMouse(target), 6000, "click timeout");
+      await raceCraftAbort(bot, withTimeout(bot.simpleClick.leftMouse(target), 6000, "click timeout"));
     } catch {
       break;
     }
   }
+}
+
+function craftAbortError(bot) {
+  const until = Number(bot?._netherCraftAbortUntil || 0);
+  if (!Number.isFinite(until) || until <= Date.now()) return null;
+  return new Error(`craft aborted: ${bot?._netherCraftAbortReason || "combat"}`);
+}
+
+function throwIfCraftAborted(bot) {
+  const err = craftAbortError(bot);
+  if (err) throw err;
+}
+
+function raceCraftAbort(bot, promise) {
+  if (!promise || typeof promise.then !== "function" || !bot?._netherCraftAbortArmed) return promise;
+  let timer = null;
+  const abort = new Promise((_, reject) => {
+    timer = setInterval(() => {
+      const err = craftAbortError(bot);
+      if (err) {
+        clearInterval(timer);
+        reject(err);
+      }
+    }, 50);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, abort]).finally(() => clearInterval(timer));
 }
 
 // Zombie-free shaped craft. mineflayer's bot.craft parks forever inside
@@ -66,11 +93,12 @@ async function cleanCraftArea(bot) {
 // before it is taken.
 async function craftDirect(bot, recipe, count, craftingTable) {
   const CLICK_MS = 8000;
+  throwIfCraftAborted(bot);
   let win = null;
   try {
     if (recipe.requiresTable) {
       if (!craftingTable) throw new Error("recipe requires craftingTable");
-      win = await withTimeout(bot.openBlock(craftingTable), 10000, "open table");
+      win = await raceCraftAbort(bot, withTimeout(bot.openBlock(craftingTable), 10000, "open table"));
       if (!win || !String(win.type || "").startsWith("minecraft:crafting")) {
         throw new Error(`non-crafting window: ${win?.type || "none"}`);
       }
@@ -83,6 +111,7 @@ async function craftDirect(bot, recipe, count, craftingTable) {
     const w = recipe.requiresTable ? 3 : 2;
     const slotAt = (x, y) => 1 + x + w * y;
     const pick = async (ing) => {
+      throwIfCraftAborted(bot);
       if (
         !win.selectedItem ||
         win.selectedItem.type !== ing.id ||
@@ -95,7 +124,7 @@ async function craftDirect(bot, recipe, count, craftingTable) {
           win.findInventoryItem(ing.id, ing.metadata) ||
           win.findItemRange(0, win.inventoryStart, ing.id, ing.metadata);
         if (!src) throw new Error("missing ingredient");
-        await withTimeout(bot.clickWindow(src.slot, 0, 0), CLICK_MS, "pick");
+        await raceCraftAbort(bot, withTimeout(bot.clickWindow(src.slot, 0, 0), CLICK_MS, "pick"));
       }
     };
     // place with verification: a stale stateId makes the server silently
@@ -105,7 +134,7 @@ async function craftDirect(bot, recipe, count, craftingTable) {
     const placeAt = async (dest, ing) => {
       for (let t = 0; t < 2; t++) {
         await pick(ing);
-        await withTimeout(bot.clickWindow(dest, 1, 0), CLICK_MS, "place");
+        await raceCraftAbort(bot, withTimeout(bot.clickWindow(dest, 1, 0), CLICK_MS, "place"));
         for (let w2 = 0; w2 < 8; w2++) {
           await sleep(120);
           const s = win.slots[dest];
@@ -117,6 +146,7 @@ async function craftDirect(bot, recipe, count, craftingTable) {
       throw new Error(`craft place rejected @${dest} want=${ing.id} got=${got}`);
     };
     for (let rep = 0; rep < count; rep += 1) {
+      throwIfCraftAborted(bot);
       if (recipe.inShape) {
         for (let y = 0; y < recipe.inShape.length; y += 1) {
           const row = recipe.inShape[y];
@@ -148,7 +178,8 @@ async function craftDirect(bot, recipe, count, craftingTable) {
       const baseSec = secCount();
       let taken = false;
       for (let tries = 0; tries < 2 && !taken; tries += 1) {
-        await withTimeout(bot.clickWindow(0, 0, 1), CLICK_MS, "result"); // shift-click → inventory
+        throwIfCraftAborted(bot);
+        await raceCraftAbort(bot, withTimeout(bot.clickWindow(0, 0, 1), CLICK_MS, "result")); // shift-click → inventory
         for (let t = 0; t < 10 && !taken; t += 1) {
           await sleep(130);
           // decide only after ~1 RTT: optimistic slot edits are indistinguishable
@@ -699,6 +730,7 @@ export async function executeAction(bot, action, mcData) {
       }
 
       case "craft": {
+        throwIfCraftAborted(bot);
         const itemName = action.item || action.name;
         const count = normalizeActionCount(action.count, 1, 64);
         if (!itemName) return { ok: false, message: "craft needs item" };
@@ -833,6 +865,7 @@ export async function executeAction(bot, action, mcData) {
             craftErr = err;
           });
           if (!craftErr) break;
+          if (craftAbortError(bot)) break;
           if (attempt === 0) {
             try {
               await cleanCraftArea(bot);
@@ -868,8 +901,10 @@ export async function executeAction(bot, action, mcData) {
         // to the table window while it was open, so bot.inventory only
         // catches up on the next resend. For a table craft, force that
         // resend NOW — reopen+close so every later countItem reads truth.
+        throwIfCraftAborted(bot);
         if (!craftErr && craftingTable) {
           try {
+            throwIfCraftAborted(bot);
             const w = await withTimeout(bot.openBlock(craftingTable), 8000, "resync open");
             if (bot._syncWindow) await withTimeout(bot._syncWindow(w), 6000, "sync table").catch(() => {});
             await sleep(350);
@@ -881,6 +916,7 @@ export async function executeAction(bot, action, mcData) {
         }
         let after = before;
         for (let i = 0; i < 60 && after <= before; i++) {
+          throwIfCraftAborted(bot);
           await sleep(150);
           after = invItems(bot).reduce((n, it) => (it.name === itemName ? n + it.count : n), 0);
         }

@@ -1375,8 +1375,9 @@ async function main() {
 
     const sp = bot.entity?.position;
     const spos = sp ? `${Math.floor(sp.x)},${Math.floor(sp.y)},${Math.floor(sp.z)}` : "?";
+    const stepTelemetry = step.telemetry ? ` ${step.telemetry}` : "";
     log(
-      `step=${state.steps} phase=${phaseAfter} ok=${step.ok} msg=${step.message} hp=${Math.round(bot.health ?? -1)} food=${bot.food ?? -1} @${spos} stuck=${samePhaseSteps} deaths=${deaths}`
+      `step=${state.steps} phase=${phaseAfter} ok=${step.ok} msg=${step.message}${stepTelemetry} hp=${Math.round(bot.health ?? -1)} food=${bot.food ?? -1} @${spos} stuck=${samePhaseSteps} deaths=${deaths}`
     );
 
     if (phaseAfter === "clear" || step.milestone === "CLEAR") {

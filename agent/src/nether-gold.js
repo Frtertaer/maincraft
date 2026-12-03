@@ -1,5 +1,5 @@
 import { Vec3 } from "vec3";
-import { executeAction, cheapestAdequatePick } from "./actions.js";
+import { executeAction, cheapestAdequatePick, equipBestShield } from "./actions.js";
 
 const AIR = new Set(["air", "cave_air", "void_air"]);
 
@@ -709,6 +709,171 @@ export async function ensureNetherGoldArmor(bot, mcData, log, state = null) {
   return mined;
 }
 
+function netherHostilesNear(bot, maxDistance = 16) {
+  const me = bot?.entity?.position;
+  if (!me) return [];
+  const now = Date.now();
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const name = mobName(e);
+    let hostile = /^(blaze|wither_skeleton|ghast|magma_cube|hoglin|zoglin|piglin_brute|zombified_piglin)$/.test(name);
+    if (!hostile && name === "piglin") {
+      let baby = e?.baby === true || e?.isBaby === true;
+      try {
+        const ix = bot?.registry?.entitiesByName?.piglin?.metadataKeys?.indexOf("baby") ?? -1;
+        if (ix >= 0) baby = !!e?.metadata?.[ix];
+      } catch {}
+      hostile = !baby && (!wearingGold(bot) || now - Number(bot?._lastHurtAt || 0) <= 6000);
+    }
+    if (!hostile) continue;
+    const d = dist(me, e.position);
+    if (Number.isFinite(d) && d <= maxDistance) out.push({ e, d, name });
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+function netherSpawnerMemory(bot, state) {
+  const out = new Map();
+  const add = (p) => {
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
+    const x = Math.floor(p.x);
+    const y = Number.isFinite(p.y) ? Math.floor(p.y) : Math.floor(bot?.entity?.position?.y ?? 0);
+    const z = Math.floor(p.z);
+    out.set(`${x},${y},${z}`, { x, y, z });
+  };
+  add(state?._split5Spawner);
+  add(state?._scSpawner);
+  add(state?._split5SpawnerDemoted);
+  add(state?._blazeSpawnerApproach);
+  if (state?._split5SpawnerKnown && typeof state._split5SpawnerKnown === "object") {
+    for (const p of Object.values(state._split5SpawnerKnown)) add(p);
+  }
+  if (bot?._blazeSpawnerTargetKeys && typeof bot._blazeSpawnerTargetKeys === "object") {
+    for (const key of Object.keys(bot._blazeSpawnerTargetKeys)) {
+      const [x, y, z] = key.split(",").map(Number);
+      add({ x, y, z });
+    }
+  }
+  return [...out.values()];
+}
+
+// Crafting-table maintenance is never worth a blaze crossfire. The gate is
+// deliberately shared by the split5 owner, legacy phase fallback and the
+// soft-rock pick protection: a verified cage inside 18m (while rods are
+// still being farmed), any close nether hostile, low hp, recent hurt or an
+// active combat owner all make the pick service wait for a safer cell.
+export function netherCraftSafety(bot, state = {}) {
+  const me = bot?.entity?.position;
+  const now = Date.now();
+  const hp = Number(bot?.health ?? 20);
+  const rods = countNamed(bot, "blaze_rod");
+  const reasons = [];
+  let nearestSpawner = null;
+  if (me && rods < 7) {
+    for (const p of netherSpawnerMemory(bot, state)) {
+      const d = dist(me, p);
+      if (!nearestSpawner || d < nearestSpawner.d) nearestSpawner = { ...p, d };
+    }
+  }
+  const hostiles = netherHostilesNear(bot, 16);
+  const recentHurt = now - Number(bot?._lastHurtAt || 0) < 8000;
+  const combatActive = [
+    bot?._combatReflexUntil,
+    bot?._combatInterruptUntil,
+    bot?._split5BlazeSafetyUntil,
+    bot?._split5BlazeMeleeUntil,
+  ].some((until) => Number(until || 0) > now);
+  if (nearestSpawner && nearestSpawner.d <= 18) reasons.push(`spawner@${nearestSpawner.d.toFixed(1)}m`);
+  if (hostiles.length) reasons.push(`hostile:${hostiles[0].name}@${hostiles[0].d.toFixed(1)}m`);
+  if (hp <= 16) reasons.push(`hp=${Math.round(hp * 10) / 10}`);
+  if (recentHurt) reasons.push("recent-hurt");
+  if (combatActive) reasons.push("combat-active");
+  return {
+    safe: reasons.length === 0,
+    reasons,
+    rods,
+    hp,
+    hostiles,
+    hostileCount: hostiles.length,
+    nearestHostile: hostiles[0] || null,
+    nearestSpawner,
+    recentHurt,
+    combatActive,
+  };
+}
+
+function startNetherPickAbortGuard(bot) {
+  try { bot._netherCraftAbortArmed = true; } catch {}
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let reason = null;
+  let stopped = false;
+  let notify = null;
+  const abortPromise = new Promise((resolve) => {
+    notify = resolve;
+  });
+  const restoreShield = () => {
+    const raise = () => {
+      try {
+        if (typeof bot?.activateItem === "function" && bot?.inventory?.slots?.[45]?.name === "shield") {
+          bot.activateItem(true);
+          bot._shieldUseActive = true;
+          bot.usingHeldItem = true;
+        }
+      } catch {}
+    };
+    try {
+      if (bot?.inventory?.slots?.[45]?.name === "shield") raise();
+      else if (typeof equipBestShield === "function") {
+        Promise.resolve(equipBestShield(bot)).catch(() => null).finally(raise);
+      }
+    } catch {}
+  };
+  const trip = (why) => {
+    if (reason || stopped) return reason;
+    reason = why;
+    try {
+      bot._netherCraftAbortUntil = Date.now() + 2500;
+      bot._netherCraftAbortReason = why;
+    } catch {}
+    try { void closeUi(bot); } catch {}
+    try { bot.pathfinder?.setGoal?.(null); } catch {}
+    try { bot.stopDigging?.(); } catch {}
+    restoreShield();
+    try { notify(); } catch {}
+    return reason;
+  };
+  const check = () => {
+    if (reason || stopped) return reason;
+    const hp = Number(bot?.health ?? hp0);
+    if (hp < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0) return trip("hurt");
+    const hostile = netherHostilesNear(bot, 10)[0] || null;
+    if (hostile) return trip(`hostile:${hostile.name}`);
+    return null;
+  };
+  const timer = setInterval(check, 90);
+  if (timer.unref) timer.unref();
+  return {
+    check,
+    reason: () => reason,
+    race(promise) {
+      if (!promise || typeof promise.then !== "function") return promise;
+      return Promise.race([
+        promise,
+        abortPromise.then(() => {
+          throw new Error(`nether pick abort ${reason || "combat"}`);
+        }),
+      ]);
+    },
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
 // run 071413 Mineflayer gap: the 1.21.1 book carries all three
 // stone_pickaxe rows (blackstone / cobbled_deepslate / cobblestone), but
 // recipesFor can still return nothing usable while the bag holds the
@@ -716,9 +881,14 @@ export async function ensureNetherGoldArmor(bot, mcData, log, state = null) {
 // sticks, then never a pick. The server resolves a hand-filled grid on
 // its own, so this drives the table window directly: 3 firm heads in
 // grid slots 1,2,3 and 2 sticks in slots 5,8, then take result slot 0.
-async function directStonePickCraft(bot, mcData, want = 1, log = null) {
+async function directStonePickCraft(bot, mcData, want = 1, log = null, guard = null) {
   const HEAD = /^(blackstone|cobbled_deepslate|cobblestone)$/;
   const made0 = countNamed(bot, "stone_pickaxe");
+  const guardRace = (promise) => (guard && typeof guard.race === "function" ? guard.race(promise) : promise);
+  const guardCheck = () => {
+    const why = guard && typeof guard.check === "function" ? guard.check() : null;
+    if (why) throw new Error(`nether pick abort ${why}`);
+  };
   // a crammed pocket drops the result on the floor — borrow the bag sweep
   // for >=3 free slots before the window opens (run 071413 sat 34/36).
   // Lazy import: progression.js statically imports this module, so a
@@ -752,7 +922,8 @@ async function directStonePickCraft(bot, mcData, want = 1, log = null) {
   let win = null;
   try {
     await closeUi(bot);
-    win = await bound(Promise.resolve(bot.openBlock(tBlock)), 10000);
+    guardCheck();
+    win = await guardRace(bound(Promise.resolve(bot.openBlock(tBlock)), 10000));
     if (!win || !String(win.type || "").startsWith("minecraft:crafting")) {
       throw new Error("non-crafting window");
     }
@@ -786,17 +957,21 @@ async function directStonePickCraft(bot, mcData, want = 1, log = null) {
       if (!cursorIs(re)) {
         const s = srcSlot(re);
         if (s < 0) throw new Error("missing pick material");
-        await bound(Promise.resolve(bot.clickWindow(s, 0, 0)), 8000);
+        await guardRace(bound(Promise.resolve(bot.clickWindow(s, 0, 0)), 8000));
       }
-      await bound(Promise.resolve(bot.clickWindow(dest, 1, 0)), 8000);
+      await guardRace(bound(Promise.resolve(bot.clickWindow(dest, 1, 0)), 8000));
     };
     for (let rep = 0; rep < want; rep += 1) {
+      guardCheck();
       if (inWin(HEAD) < 3 || inWin(/^stick$/) < 2) break;
       for (const dest of [1, 2, 3]) await placeOne(dest, HEAD);
       for (const dest of [5, 8]) await placeOne(dest, /^stick$/);
-      for (let t = 0; t < 16 && win.slots?.[0]?.name !== "stone_pickaxe"; t += 1) await sleep(150);
+      for (let t = 0; t < 16 && win.slots?.[0]?.name !== "stone_pickaxe"; t += 1) {
+        guardCheck();
+        await sleep(150);
+      }
       if (win.slots?.[0]?.name !== "stone_pickaxe") break;
-      await bound(Promise.resolve(bot.clickWindow(0, 0, 1)), 8000); // shift-click → inventory
+      await guardRace(bound(Promise.resolve(bot.clickWindow(0, 0, 1)), 8000)); // shift-click → inventory
     }
     if (win.selectedItem && typeof bot.putSelectedItemRange === "function") {
       await bound(Promise.resolve(bot.putSelectedItemRange(invStart, invEnd, win, null)), 6000).catch(() => null);
@@ -823,6 +998,9 @@ async function directStonePickCraft(bot, mcData, want = 1, log = null) {
 // blaze-style step result while it does work, null/false when nothing
 // is needed.
 export async function ensureNetherPick(bot, mcData, state, log) {
+  const gate = netherCraftSafety(bot, state || {});
+  if (!gate.safe) return null;
+  const guard = startNetherPickAbortGuard(bot);
   try {
     const firm = () =>
       countNamed(bot, "cobbled_deepslate") + countNamed(bot, "blackstone") + countNamed(bot, "cobblestone");
@@ -842,6 +1020,7 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     if (picks.length >= 1 && (serviceSoon || preciousOnly()) && firm() < preMineWant) {
       dug = await mineFirmStone(bot, mcData, preMineWant - firm());
       picks = scanPicks(bot);
+      if (guard.check()) return null;
     }
 
     const bestRemaining = picks.reduce((m, p) => Math.max(m, p.remaining), 0);
@@ -862,6 +1041,7 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     if (countNamed(bot, "stick") < wantSticks) {
       const wood = countWhere(bot, (i) => CRAFTABLE_WOOD(i) || PLANKS(i));
       if (wood >= 1) await ensureNetherSticks(bot, mcData, wantSticks);
+      if (guard.check()) return null;
     }
     if (countNamed(bot, "stick") < 2) return dug > 0 ? blaze(true, "nether pick", false) : null;
 
@@ -872,26 +1052,29 @@ export async function ensureNetherPick(bot, mcData, state, log) {
       !bot.findBlock?.({ matching: (b) => b && b.name === "crafting_table", maxDistance: 6 })
     ) {
       await recraftTable(bot, mcData);
+      if (guard.check()) return null;
     }
 
     // A carried pick (even a precious one being saved) needs one cheap
     // replacement, not a duplicate pair. Only a truly pickless bag keeps the
     // old two-craft reserve behavior.
     const stoneWant = picks.length === 0 ? Math.min(2, Math.max(1, Math.floor(firm() / 3))) : 1;
+    if (guard.check()) return null;
     let crafted = iron
       ? await craftPiece(bot, mcData, "iron_pickaxe", 1)
       : await craftPiece(bot, mcData, "stone_pickaxe", stoneWant);
+    if (guard.check()) return null;
     // run 071413 Mineflayer gap: recipesFor can return nothing usable for
     // the blackstone/cobbled_deepslate stone_pickaxe rows while the bag
     // holds the material (the run carried blackstone x54 + two tables,
     // crafted its sticks, then never a pick). Drive the grid by hand when
     // the normal craft fails — the server resolves the shape itself.
     if (!crafted?.ok && !iron && firm() >= 3 && countNamed(bot, "stick") >= 2) {
-      const made = await directStonePickCraft(bot, mcData, stoneWant, log).catch(() => 0);
+      const made = await directStonePickCraft(bot, mcData, stoneWant, log, guard).catch(() => 0);
       if (made > 0) crafted = { ok: true, message: `direct stone_pickaxe x${made}` };
     }
     // the station is ours — back in the bag whether the craft landed or not
-    await recoverTable(bot, mcData);
+    if (!guard.reason()) await recoverTable(bot, mcData);
     if (crafted?.ok || dug > 0) {
       if (typeof log === "function") log(`[nether-gold] nether pick ${crafted?.ok ? "recrafted" : "recraft failed"}`);
       return blaze(true, "nether pick", false);
@@ -899,5 +1082,7 @@ export async function ensureNetherPick(bot, mcData, state, log) {
     return null;
   } catch {
     return null;
+  } finally {
+    guard.stop();
   }
 }
