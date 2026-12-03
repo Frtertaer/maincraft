@@ -20770,6 +20770,107 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter144 run-164: three contact probes that produce neither hits nor
+  // movement escalate through the bot's own walloff instead of repeating forever.
+  {
+    const prog144 = await import("./progression.js");
+    const { EventEmitter } = await import("events");
+    const mc144 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const w144 = {};
+    for (let x = -1; x <= 5; x++) for (let z = -1; z <= 1; z++) w144[key135(x, 47, z)] = "nether_bricks";
+    w144[key135(4, 48, 0)] = "spawner";
+    w144[key135(1, 48, 0)] = "netherrack";
+    w144[key135(1, 49, 0)] = "netherrack";
+    const b144 = mkNetherBot135(w144, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    const rawAt144 = b144.blockAt.bind(b144);
+    b144.blockAt = (p) => {
+      const b = rawAt144(p);
+      if (b) {
+        b.type = b.name === "air" ? 0 : 1;
+        b.canHarvest = () => true;
+      }
+      return b;
+    };
+    const em144 = new EventEmitter();
+    b144.on = em144.on.bind(em144);
+    b144.once = em144.once.bind(em144);
+    b144.removeListener = em144.removeListener.bind(em144);
+    b144.emit = em144.emit.bind(em144);
+    b144.pathfinder.setGoal = (g) => {
+      b144.pathfinder.goal = g;
+      if (g) setImmediate(() => em144.emit("path_update", { status: "noPath" }));
+    };
+    b144.entities[1441] = { id: 1441, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
+    b144.entities[1442] = { id: 1442, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.4, 48, 0.5) };
+    const st144 = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now() - 31000,
+      _split5CloseStall: {
+        "blaze:1441": { until: Date.now() + 60000, at: Date.now() },
+        "blaze:1442": { until: Date.now() + 60000, at: Date.now() },
+      },
+      _split5WallCells: {
+        "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() },
+        "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() },
+      },
+    };
+    const outs144 = [];
+    for (let i = 0; i < 3; i++) {
+      st144._split5CampContactAt = 0;
+      outs144.push(await prog144.split5BlazeFarmStep(b144, mc144, st144, () => {}, { spawner: { x: 4, y: 48, z: 0 } }));
+    }
+    st144._split5CampContactAt = 0;
+    const after144 = await prog144.split5BlazeFarmStep(b144, mc144, st144, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+    const digs144 = b144._hist.filter((h) => h === "dig:netherrack").length;
+    check(
+      "iter144: idle spawner contact probes escalate to the bot's walloff peephole and then stop repeating",
+      outs144[0]?.message === "blaze spawner contact probe" &&
+        outs144[1]?.message === "blaze spawner contact probe" &&
+        outs144[2]?.message === "blaze contact wall peephole" &&
+        after144?.message !== "blaze spawner contact probe" &&
+        digs144 === 1 &&
+        b144._world.get(key135(1, 49, 0)) === "air" &&
+        b144._world.get(key135(1, 48, 0)) === "netherrack",
+      `out=${outs144.map((r) => r?.message).join(",")} after=${after144?.message} digs=${digs144} rec=${JSON.stringify(st144._split5SpawnerContactProbe)} hist=${b144._hist.join(",").slice(0,220)}`
+    );
+  }
+
+  // iter144 run-164: a remote lava/low blaze may hold only a bounded three-step
+  // episode; after that the legacy farm returns null so exploration owns the route.
+  {
+    const fort144 = await import("./nether-fortress.js");
+    const bCap144 = mkNetherBot135({ [key135(0, 47, 0)]: "basalt" }, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    bCap144.entities[1443] = { id: 1443, name: "blaze", type: "mob", isValid: true, position: new Vec3(0.5, 40, 0.5) };
+    const stCap144 = {};
+    const capOuts144 = [];
+    for (let i = 0; i < 4; i++) {
+      bCap144.entity.position = new Vec3((i % 2) + 0.5, 48, 0.5);
+      capOuts144.push(await fort144.farmBlazeStep(bCap144, null, stCap144, () => {}));
+    }
+    const recCap144 = stCap144._blazeLavaRemoteHold;
+    check(
+      "iter144: remote blaze held — lava is capped at three short holds and cools down to exploration",
+      capOuts144[0]?.message === "blaze held — lava" &&
+        capOuts144[1]?.message === "blaze held — lava" &&
+        capOuts144[2]?.message === "blaze held — lava" &&
+        capOuts144[3] == null &&
+        (recCap144?.coolUntil || 0) > Date.now() &&
+        (recCap144?.n || 0) >= 3 &&
+        !capOuts144.some((r) => /lava-unblock/.test(r?.message || "")),
+      `out=${capOuts144.map((r) => r?.message).join(",")} rec=${JSON.stringify(recCap144)} pos=${bCap144.entity.position}`
+    );
+  }
+
 }
 
 console.log(

@@ -13251,6 +13251,31 @@ const BLAZE_LAVA_RETREAT_MAX_STEPS = 8;
 const BLAZE_LAVA_RETREAT_MAX_TRAIL_M = 14;
 const BLAZE_LAVA_RETREAT_COOLDOWN_MS = 45000;
 const BLAZE_LAVA_RETREAT_EPISODE_MS = 120000;
+const BLAZE_LAVA_REMOTE_HOLD_MAX_STEPS = 3;
+const BLAZE_LAVA_REMOTE_HOLD_MAX_MS = 6000;
+const BLAZE_LAVA_REMOTE_HOLD_COOLDOWN_MS = 20000;
+const BLAZE_LAVA_REMOTE_PICKUP_MS = 1000;
+
+function blazeRemoteLavaEpisode(mem, me, now = Date.now()) {
+  if (!mem || !me) return null;
+  const key = `${Math.floor(me.x / 8)},${Math.floor(me.z / 8)}`;
+  let rec = mem._blazeLavaRemoteHold;
+  if (!rec || rec.key !== key || ((rec.coolUntil || 0) > 0 && now >= rec.coolUntil)) {
+    rec = mem._blazeLavaRemoteHold = { key, n: 0, since: now, coolUntil: 0 };
+  }
+  return rec;
+}
+
+function blazeRemoteLavaCapped(rec, now = Date.now()) {
+  if (!rec) return false;
+  if ((rec.coolUntil || 0) > now) return true;
+  return (rec.n || 0) >= BLAZE_LAVA_REMOTE_HOLD_MAX_STEPS || now - (rec.since || now) >= BLAZE_LAVA_REMOTE_HOLD_MAX_MS;
+}
+
+function blazeRemoteLavaCapNote(rec, now = Date.now()) {
+  if (!rec) return;
+  rec.coolUntil = now + BLAZE_LAVA_REMOTE_HOLD_COOLDOWN_MS;
+}
 
 function blazeLavaPocketNote(mem, me, now = Date.now()) {
   if (!mem || !me) return { due: false, n: 0, span: 0 };
@@ -13430,10 +13455,37 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   if (!blazes.length && !spawner) return null;
   const deadline = Date.now() + STEP_MS;
   const startPos = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
+  const initialSafe = blazes.filter((b) => !blazeUnsafe(bot, b));
+  const initialUnsafe = blazes.filter((b) => blazeUnsafe(bot, b));
+  let remoteLavaHold = false;
+  let remoteLavaRec = null;
+  if (!spawner && !initialSafe.length && initialUnsafe.length) {
+    const me0 = bot.entity.position;
+    const approachRec0 = state?._blazeSpawnerApproach;
+    const approachFresh0 = approachRec0 && Date.now() - (approachRec0.at || 0) <= 30000;
+    const split5OwnsCourse0 = !!(state?.fortressContact || approachFresh0);
+    const approachGoal0 = split5OwnsCourse0 ? activeBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
+    const approachYields0 = !!(approachGoal0 && (!approachGoal0.demoted || dist3(me0, approachGoal0) > 4.5));
+    const dryOnly0 = initialUnsafe.every((b) => !blazeOnLava(bot, b));
+    const descentYields0 = dryOnly0 && fortressDescentOwns(fmem, me0);
+    remoteLavaHold = !approachYields0 && !descentYields0;
+    if (remoteLavaHold) {
+      const nowRemote = Date.now();
+      remoteLavaRec = blazeRemoteLavaEpisode(fmem, me0, nowRemote);
+      const cell0 = `${Math.floor(me0.x)},${Math.floor(me0.y)},${Math.floor(me0.z)}`;
+      const legacyUnblockDue0 = !!fmem._blazeLavaEscape || (fmem._blazeLavaCell === cell0 && (fmem._blazeLavaN || 0) >= 3);
+      if ((remoteLavaRec?.coolUntil || 0) > nowRemote) return null;
+      if (blazeRemoteLavaCapped(remoteLavaRec, nowRemote) && !legacyUnblockDue0) {
+        blazeRemoteLavaCapNote(remoteLavaRec, nowRemote);
+        return null;
+      }
+      remoteLavaRec.n = (remoteLavaRec.n || 0) + 1;
+    }
+  }
   let attackSwings = 0;
   let attackHits = 0;
   try {
-    await pickupRod(bot, mcData, Math.min(deadline, Date.now() + 6000));
+    await pickupRod(bot, mcData, Math.min(deadline, Date.now() + (remoteLavaHold ? BLAZE_LAVA_REMOTE_PICKUP_MS : 6000)));
     const rods = () => countNamed(bot, "blaze_rod");
     if (rods() >= 7) {
       try {
@@ -13571,6 +13623,10 @@ export async function farmBlazeStep(bot, mcData, state, log) {
         if (moved) {
           fmem._blazeLavaCell = null;
           fmem._blazeLavaN = 0;
+          if (remoteLavaRec) {
+            remoteLavaRec.n = 0;
+            remoteLavaRec.since = Date.now();
+          }
           halt(bot);
           return farmDone(log, "blaze lava-unblock", rods());
         }
