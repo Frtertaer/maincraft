@@ -26816,6 +26816,414 @@ async function split5OpenWallPeephole(bot, mcData, state, target, deadline) {
   return { opened, interrupted: !!interrupt, threat: interrupt?.threat || null, hurt: !!interrupt?.hurt };
 }
 
+const SPLIT5_DROP_UNREACHABLE_LIMIT = 3;
+const SPLIT5_DROP_UNREACHABLE_TTL_MS = 20000;
+const SPLIT5_UNREACHABLE_ESCALATE_N = 3;
+const SPLIT5_UNREACHABLE_DIRECTION_COOLDOWN_MS = 12000;
+
+function split5DropPickupKey(drop, pos = null) {
+  if (drop?.id != null) return `drop:${drop.id}`;
+  const p = pos || drop?.position || {};
+  return `drop-pos:${Math.floor(p.x ?? 0)},${Math.floor(p.y ?? 0)},${Math.floor(p.z ?? 0)}`;
+}
+
+function split5DropUnreachBox(state, create = false) {
+  if (!state || typeof state !== "object") return null;
+  if (!state._split5DropUnreachable || typeof state._split5DropUnreachable !== "object") {
+    if (!create) return null;
+    state._split5DropUnreachable = Object.create(null);
+  }
+  return state._split5DropUnreachable;
+}
+
+function split5DropPickupCooled(state, drop) {
+  const box = split5DropUnreachBox(state, false);
+  if (!box) return false;
+  const now = Date.now();
+  for (const [key, rec] of Object.entries(box)) {
+    if (!rec || now - Number(rec.at || 0) > SPLIT5_DROP_UNREACHABLE_TTL_MS * 3) delete box[key];
+  }
+  const rec = box[split5DropPickupKey(drop)];
+  return !!(rec && Number(rec.until || 0) > now);
+}
+
+function split5NoteDropPickupFail(state, drop) {
+  const box = split5DropUnreachBox(state, true);
+  if (!box) return null;
+  const key = split5DropPickupKey(drop);
+  const rec = box[key] || (box[key] = { fails: 0, until: 0, at: 0 });
+  if (Number(rec.until || 0) > Date.now()) return rec;
+  rec.fails = Number(rec.fails || 0) + 1;
+  rec.at = Date.now();
+  if (rec.fails >= SPLIT5_DROP_UNREACHABLE_LIMIT) rec.until = Date.now() + SPLIT5_DROP_UNREACHABLE_TTL_MS;
+  return rec;
+}
+
+function split5ClearDropPickupFail(state, drop) {
+  const box = split5DropUnreachBox(state, false);
+  const rec = box?.[split5DropPickupKey(drop)];
+  if (!rec) return;
+  rec.fails = 0;
+  if (Number(rec.until || 0) <= Date.now()) rec.until = 0;
+}
+
+function split5CloseBlazeMeleeCrowd(bot) {
+  if (split5MeleeThreats(bot, 8).length) return true;
+  const pack = split5CloseBlazePack(bot, 3.2);
+  return (pack?.list?.length || 0) >= 2;
+}
+
+function split5FlankWallOpenRisk(bot) {
+  if (split5MeleeThreats(bot, 8).length) return true;
+  const pack = split5CloseBlazePack(bot, 6);
+  return !!((pack?.list?.length || 0) >= 2 && pack.spread > 120 && !split5BlazeBackpedalCell(bot, pack));
+}
+
+function split5WallCellIsSolid(bot, x, y, z) {
+  const b = nfBlockAt(bot, x, y, z);
+  return !!(b && !nfIsAir(b) && b.boundingBox === "block" && !nfHotKind(b));
+}
+
+async function split5DigWallCellsGuarded(bot, mcData, state, cells, targetPos, deadline) {
+  const unique = [];
+  const seen = new Set();
+  for (const cell of cells || []) {
+    if (!cell) continue;
+    const key = `${Math.floor(cell.x)},${Math.floor(cell.y)},${Math.floor(cell.z)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ x: Math.floor(cell.x), y: Math.floor(cell.y), z: Math.floor(cell.z), own: !!cell.own });
+  }
+  if (!unique.length) return { opened: 0, interrupted: false };
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let interrupt = false;
+  const watcher = setInterval(() => {
+    if (interrupt) return;
+    const hurt = Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
+    if (!hurt && !split5FeetFire(bot) && !split5MeleeThreats(bot, 8).length) return;
+    interrupt = true;
+    try {
+      bot.stopDigging?.();
+    } catch {}
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {}
+    void split5AimShield(bot, targetPos, { force: true });
+  }, 70);
+  if (watcher.unref) watcher.unref();
+  const hadToolLock = !!(bot && typeof bot === "object" && bot._toolLock);
+  if (bot && typeof bot === "object") bot._toolLock = true;
+  let opened = 0;
+  try {
+    for (const cell of unique) {
+      if (interrupt || Date.now() > deadline - 250) break;
+      const cur = nfBlockAt(bot, cell.x, cell.y, cell.z);
+      if (!cur || nfIsAir(cur)) continue;
+      if (nfHotKind(cur) || /spawner|chest|bedrock|obsidian/.test(cur.name || "")) continue;
+      if (!split5WallCellIsSolid(bot, cell.x, cell.y, cell.z)) continue;
+      const allowFortress = /nether_brick/.test(cur.name || "");
+      const digEnd = Math.min(deadline, Date.now() + 4200);
+      const ok = await nfDigSolid(bot, mcData, cell.x, cell.y, cell.z, digEnd, allowFortress, { noVacuum: true }).catch(() => false);
+      if (interrupt) break;
+      if (ok === true) {
+        const box = split5WallBox(state, false);
+        if (box) delete box[`${cell.x},${cell.y},${cell.z}`];
+        opened += 1;
+      }
+      await split5AimShield(bot, targetPos, { force: true });
+    }
+  } finally {
+    clearInterval(watcher);
+    if (bot && typeof bot === "object") bot._toolLock = hadToolLock;
+  }
+  return { opened, interrupted: interrupt };
+}
+
+async function split5OpenPickupWalloff(bot, mcData, state, dropPos, deadline) {
+  const me = bot?.entity?.position;
+  if (!me || !dropPos) return 0;
+  if (Number(bot?.health ?? 20) < 16 || split5BotBurning(bot) || split5FeetFire(bot) || split5CloseBlazeMeleeCrowd(bot)) return 0;
+  const col = split5WallBarrierColumn(bot, state, dropPos);
+  if (!col) return 0;
+  const threatPos = split5DirectBlazeLos(bot)?.position || split5BlazeEntities(bot, 12)[0]?.position || dropPos;
+  await split5AimShield(bot, threatPos, { force: true });
+  const fy = Math.floor(me.y);
+  const ys = [...new Set([fy, fy + 1, col.y, col.y + 1])].filter((y) => Math.abs(y - fy) <= 2);
+  const cells = ys.map((y) => ({ x: col.x, y, z: col.z, own: true }));
+  const dug = await split5DigWallCellsGuarded(bot, mcData, state, cells, threatPos, Math.min(deadline, Date.now() + 5200));
+  if (dug.opened > 0) await split5AimShield(bot, threatPos, { force: true });
+  return dug.opened;
+}
+
+function split5FirstSolidLineCell(bot, targetPos, maxDistance = 6) {
+  const me = bot?.entity?.position;
+  if (!me || !targetPos) return null;
+  const a = { x: me.x, y: me.y + 1.55, z: me.z };
+  const b = { x: targetPos.x, y: targetPos.y + 1.2, z: targetPos.z };
+  const d = dist3(a, b);
+  if (!Number.isFinite(d) || d > maxDistance) return null;
+  const steps = Math.max(1, Math.ceil(d * 3));
+  const seen = new Set();
+  const bx = Math.floor(me.x);
+  const by = Math.floor(me.y);
+  const bz = Math.floor(me.z);
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const x = Math.floor(a.x + (b.x - a.x) * t);
+    const y = Math.floor(a.y + (b.y - a.y) * t);
+    const z = Math.floor(a.z + (b.z - a.z) * t);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (x === bx && z === bz && y >= by && y <= by + 1) continue;
+    if (Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z) < 0.9) continue;
+    if (y < by) continue;
+    const hit = nfBlockAt(bot, x, y, z);
+    if (hit && !nfIsAir(hit) && hit.boundingBox === "block") return { x, y, z, block: hit };
+  }
+  return null;
+}
+
+function split5UnreachablePeepholeCell(bot, state, targetPos) {
+  const me = bot?.entity?.position;
+  if (!me || !targetPos) return null;
+  const fy = Math.floor(me.y);
+  const own = split5WallBarrierColumn(bot, state, targetPos);
+  if (own) {
+    for (const y of [...new Set([fy + 1, own.y + 1, own.y])]) {
+      if (Math.abs(y - fy) <= 2 && split5WallCellIsSolid(bot, own.x, y, own.z)) return { x: own.x, y, z: own.z, own: true };
+    }
+  }
+  const hit = split5FirstSolidLineCell(bot, targetPos, 6);
+  if (!hit) return null;
+  if (Math.hypot(hit.x + 0.5 - me.x, hit.y + 0.5 - me.y, hit.z + 0.5 - me.z) > 4.8) return null;
+  const eyeY = fy + 1;
+  if (split5WallCellIsSolid(bot, hit.x, eyeY, hit.z)) return { x: hit.x, y: eyeY, z: hit.z, own: false };
+  if (hit.y >= fy && split5WallCellIsSolid(bot, hit.x, hit.y, hit.z)) return { x: hit.x, y: hit.y, z: hit.z, own: false };
+  return null;
+}
+
+async function split5OpenUnreachablePeephole(bot, mcData, state, targetPos, deadline) {
+  if (Number(bot?.health ?? 20) < 17 || split5BotBurning(bot) || split5FeetFire(bot)) return 0;
+  if (split5FlankWallOpenRisk(bot) || split5DirectBlazeLos(bot)) return 0;
+  const cell = split5UnreachablePeepholeCell(bot, state, targetPos);
+  if (!cell) return 0;
+  await split5AimShield(bot, targetPos, { force: true });
+  const dug = await split5DigWallCellsGuarded(bot, mcData, state, [cell], targetPos, Math.min(deadline, Date.now() + 5000));
+  if (dug.opened > 0 && !dug.interrupted) await split5AimShield(bot, targetPos, { force: true });
+  return dug.opened;
+}
+
+function split5BlazeUnreachableLoopNote(bot, state, reason) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object") return null;
+  const now = Date.now();
+  const progressAt = Number(state._split5CombatProgressAt || 0);
+  let rec = state._split5UnreachLoop && typeof state._split5UnreachLoop === "object" ? state._split5UnreachLoop : null;
+  const moved = !!(rec && dist3(me, rec) >= 1.5);
+  const progressed = !!(rec && progressAt > Number(rec.progressAt || 0));
+  const stale = !!(rec && now - Number(rec.at || 0) > 45000);
+  if (!rec || moved || progressed || stale) {
+    rec = { n: 0, x: me.x, y: me.y, z: me.z, progressAt, at: now, reason };
+    state._split5UnreachLoop = rec;
+  }
+  rec.n = Number(rec.n || 0) + 1;
+  rec.x = me.x;
+  rec.y = me.y;
+  rec.z = me.z;
+  rec.progressAt = progressAt;
+  rec.at = now;
+  rec.reason = reason;
+  return rec;
+}
+
+function split5NoteBlazeDirectionCooldown(state, fromPos, targetPos, ms = SPLIT5_UNREACHABLE_DIRECTION_COOLDOWN_MS) {
+  if (!state || typeof state !== "object" || !fromPos || !targetPos) return;
+  const vx = targetPos.x - fromPos.x;
+  const vz = targetPos.z - fromPos.z;
+  const len = Math.hypot(vx, vz);
+  if (len < 0.35) return;
+  state._split5BlazeDirCooldown = {
+    x: fromPos.x,
+    y: fromPos.y,
+    z: fromPos.z,
+    vx: vx / len,
+    vz: vz / len,
+    until: Date.now() + ms,
+    at: Date.now(),
+  };
+}
+
+function split5BlazeDirectionCooled(bot, state, blaze) {
+  const rec = state?._split5BlazeDirCooldown;
+  if (!rec || Number(rec.until || 0) <= Date.now() || !blaze?.position) return false;
+  const vx = blaze.position.x - rec.x;
+  const vz = blaze.position.z - rec.z;
+  const len = Math.hypot(vx, vz);
+  if (len < 0.5) return true;
+  const dot = (vx / len) * Number(rec.vx || 0) + (vz / len) * Number(rec.vz || 0);
+  return dot >= 0.72;
+}
+
+function split5CooldownBlockedBlaze(bot, state, targetPos) {
+  const me = bot?.entity?.position;
+  if (!me || !targetPos) return null;
+  split5NoteBlazeDirectionCooldown(state, me, targetPos);
+  let best = null;
+  const tx = Math.floor(targetPos.x);
+  const ty = Math.floor(targetPos.y);
+  const tz = Math.floor(targetPos.z);
+  for (const blaze of split5BlazeEntities(bot, 32)) {
+    const p = blaze?.position;
+    if (!p) continue;
+    const nearMarkedCell = Math.floor(p.x) === tx && Math.floor(p.y) === ty && Math.floor(p.z) === tz;
+    const nearTarget = dist3(p, targetPos) <= 3.5;
+    if (!nearMarkedCell && !nearTarget) continue;
+    const d = dist3(me, p);
+    if (!best || d < best.d) best = { blaze, d };
+  }
+  if (!best) return null;
+  const rec = split5BlazeCooldownRec(state, best.blaze, true);
+  if (rec) rec.until = Math.max(Number(rec.until || 0), Date.now() + SPLIT5_UNREACHABLE_DIRECTION_COOLDOWN_MS);
+  return best.blaze;
+}
+
+function split5BlazeEscalationTarget(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const nearest = split5BlazeEntities(bot, 24)[0]?.position || null;
+  const last = bot?._lastFortressApproach;
+  const marked = last && [last.x, last.y, last.z].every(Number.isFinite)
+    ? { x: last.x + 0.5, y: last.y, z: last.z + 0.5 }
+    : null;
+  if (!nearest) return marked;
+  if (!marked) return nearest;
+  const vx = marked.x - me.x;
+  const vz = marked.z - me.z;
+  const bx = nearest.x - me.x;
+  const bz = nearest.z - me.z;
+  const vl = Math.hypot(vx, vz);
+  const bl = Math.hypot(bx, bz);
+  const dot = vl > 0.35 && bl > 0.35 ? (vx / vl) * (bx / bl) + (vz / vl) * (bz / bl) : 1;
+  return dot >= 0.45 || dist3(nearest, marked) <= 4 ? nearest : marked;
+}
+
+function split5RepositionCellSafe(bot, x, y, z) {
+  if (!split5PathFloorOk(bot, x, y, z, null)) return false;
+  if (!split5OpenCell(bot, x, y, z)) return false;
+  if (!nfDropSafe(bot, x, y, z)) return false;
+  return split5BrickPath(bot, { x, y, z });
+}
+
+function split5BlazeRepositionCandidates(bot, threatPos) {
+  const me = bot?.entity?.position;
+  if (!me) return [];
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  let ax = threatPos ? me.x - threatPos.x : 1;
+  let az = threatPos ? me.z - threatPos.z : 0;
+  const alen = Math.hypot(ax, az);
+  if (alen < 0.35) {
+    ax = 1;
+    az = 0;
+  } else {
+    ax /= alen;
+    az /= alen;
+  }
+  const out = [];
+  const blazes = split5BlazeEntities(bot, 8);
+  for (const dy of [0, -1, 1]) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (!dx && !dz) continue;
+        const hv = Math.hypot(dx, dz);
+        if (hv > 2.25) continue;
+        if (dx && dz && Math.abs(dx) + Math.abs(dz) > 2) continue;
+        const ux = dx / hv;
+        const uz = dz / hv;
+        const awayDot = ux * ax + uz * az;
+        if (awayDot < -0.18) continue;
+        const x = fx + dx;
+        const y = fy + dy;
+        const z = fz + dz;
+        if (!split5RepositionCellSafe(bot, x, y, z)) continue;
+        const center = { x: x + 0.5, y, z: z + 0.5 };
+        let badBlaze = false;
+        for (const blaze of blazes) {
+          const p = blaze?.position;
+          if (!p) continue;
+          const nowD = dist3(me, p);
+          const newD = dist3(center, p);
+          if ((nowD <= 4.2 && newD < nowD - 0.2) || (newD < 1.7 && Math.abs(p.y - center.y) < 2.2)) badBlaze = true;
+        }
+        if (badBlaze) continue;
+        const laneX = x + Math.round(ux);
+        const laneZ = z + Math.round(uz);
+        const lane = split5RepositionCellSafe(bot, laneX, y, laneZ);
+        const lateral = Math.abs(ux * -az + uz * ax);
+        const score = awayDot * 1.7 + lateral * 0.35 + (lane ? 0.7 : 0) - Math.abs(dy) * 0.75 - hv * 0.12;
+        out.push({ x, y, z, score });
+      }
+    }
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out;
+}
+
+async function split5BlazeUnreachableReposition(bot, mcData, threatPos, deadline) {
+  const candidates = split5BlazeRepositionCandidates(bot, threatPos);
+  if (!candidates.length) return false;
+  await split5AimShield(bot, threatPos, { force: true });
+  for (const cell of candidates.slice(0, 4)) {
+    if (Date.now() > deadline - 350) break;
+    const moved = await split5BrickGoto(bot, mcData, cell, 0.45, Math.min(deadline, Date.now() + 1500)).catch(() => false);
+    if (moved) {
+      await split5AimShield(bot, threatPos, { force: true });
+      return true;
+    }
+  }
+  return false;
+}
+
+function split5BlazeUnreachableReason(out) {
+  const msg = typeof out === "string" ? out : out?.message || "";
+  const m = msg.match(/^blaze unreachable reason=(.*)$/);
+  if (!m) return null;
+  return /sealed-wall|bridge-place-fail|threat-veto/.test(m[1] || "") ? m[1] : null;
+}
+
+export async function split5BlazeUnreachableEscalation(bot, mcData, state, out) {
+  const reason = split5BlazeUnreachableReason(out);
+  if (!reason) return null;
+  const rec = split5BlazeUnreachableLoopNote(bot, state, reason);
+  if (!rec || Number(rec.n || 0) < SPLIT5_UNREACHABLE_ESCALATE_N) return null;
+  const rods = countItem(bot, (i) => i?.name === "blaze_rod");
+  if (Number(bot?.health ?? 20) < 17 || split5BotBurning(bot) || split5FeetFire(bot) || split5MeleeThreats(bot, 8).length) return null;
+  const targetPos = split5BlazeEscalationTarget(bot);
+  if (!targetPos) return null;
+  const deadline = Date.now() + 6500;
+  if (/sealed-wall/.test(reason)) {
+    const opened = await split5OpenUnreachablePeephole(bot, mcData, state, targetPos, deadline).catch(() => 0);
+    if (opened > 0) {
+      rec.n = 0;
+      rec.x = bot.entity?.position?.x ?? rec.x;
+      rec.y = bot.entity?.position?.y ?? rec.y;
+      rec.z = bot.entity?.position?.z ?? rec.z;
+      return split5FarmResult("blaze unreachable peephole", rods);
+    }
+  }
+  split5CooldownBlockedBlaze(bot, state, targetPos);
+  const moved = await split5BlazeUnreachableReposition(bot, mcData, targetPos, deadline).catch(() => false);
+  rec.n = 0;
+  rec.x = bot.entity?.position?.x ?? rec.x;
+  rec.y = bot.entity?.position?.y ?? rec.y;
+  rec.z = bot.entity?.position?.z ?? rec.z;
+  rec.progressAt = Number(state?._split5CombatProgressAt || 0);
+  return split5FarmResult(moved ? "blaze unreachable reposition" : "blaze unreachable direction-cooldown", rods);
+}
+
 function split5DropPickupGoal(bot, pos) {
   const scan = split5DropScan(bot, pos);
   if (!scan.ok) return null;
@@ -26829,9 +27237,9 @@ function split5DropPickupGoal(bot, pos) {
       const goal = { x: cx + dx, y, z: cz + dz };
       const center = { x: goal.x + 0.5, y, z: goal.z + 0.5 };
       if (dist3(center, pos) > 1.75) continue;
-      if (!split5BrickFloor(nfBlockAt(bot, goal.x, goal.y - 1, goal.z))) continue;
+      if (!split5PathFloorOk(bot, goal.x, goal.y, goal.z, { solidFloor: true })) continue;
       if (!split5OpenCell(bot, goal.x, goal.y, goal.z)) continue;
-      if (!split5BrickPath(bot, goal)) continue;
+      if (!split5BrickPath(bot, goal, { solidFloor: true })) continue;
       const score = dist3(center, pos) + (me ? dist3(me, center) * 0.15 : 0);
       if (!best || score < best.score) best = { ...goal, score };
     }
@@ -26916,16 +27324,25 @@ function split5SetSneak(bot, on) {
   }
 }
 
-// In-fortress movement is brickwork-only. The launch cell is exempt so the
-// first step can leave the descent shaft; every later sampled tread and the
-// destination floor must be nether-brick family, never plain netherrack.
-function split5BrickPath(bot, goal) {
+// In-fortress movement is brickwork-only by default. The launch cell is
+// exempt so the first step can leave the descent shaft; every later sampled
+// tread and the destination floor must be nether-brick family. Pickup-only
+// callers may opt into solidFloor mode: any verified standable floor is then
+// acceptable, but every such cell still has to pass the full dropSafe skirt.
+function split5PathFloorOk(bot, x, y, z, opts = null) {
+  const floor = nfBlockAt(bot, x, y - 1, z);
+  if (split5BrickFloor(floor)) return true;
+  if (opts?.solidFloor !== true) return false;
+  return !!(nfStandableFloor(floor) && !nfHotKind(floor) && nfDropSafe(bot, x, y, z));
+}
+
+function split5BrickPath(bot, goal, opts = null) {
   const me = bot?.entity?.position;
   if (!me || !goal) return false;
   const x1 = Math.floor(goal.x);
   const y1 = Math.floor(goal.y);
   const z1 = Math.floor(goal.z);
-  if (!split5BrickFloor(nfBlockAt(bot, x1, y1 - 1, z1))) return false;
+  if (!split5PathFloorOk(bot, x1, y1, z1, opts)) return false;
   if (!split5OpenCell(bot, x1, y1, z1)) return false;
   if (Math.abs(y1 - me.y) > 3) return false;
   const dh = Math.hypot(goal.x - me.x, goal.z - me.z);
@@ -26974,14 +27391,14 @@ function split5BrickPath(bot, goal) {
     const stepHead = nfBlockAt(bot, x, y + 1, z);
     if (/^(fire|soul_fire)$/.test(stepFeet?.name || "") || /^(fire|soul_fire)$/.test(stepHead?.name || "")) return false;
     if (Math.hypot(x + 0.5 - me.x, z + 0.5 - me.z) < 1.2) continue;
-    if (!split5BrickFloor(nfBlockAt(bot, x, y - 1, z))) return false;
+    if (!split5PathFloorOk(bot, x, y, z, opts)) return false;
     if (!split5OpenCell(bot, x, y, z)) return false;
   }
   return true;
 }
 
-async function split5BrickGoto(bot, mcData, goal, range, deadline) {
-  if (!goal || !split5BrickPath(bot, goal)) return false;
+async function split5BrickGoto(bot, mcData, goal, range, deadline, pathOpts = null) {
+  if (!goal || !split5BrickPath(bot, goal, pathOpts)) return false;
   split5SetSneak(bot, split5NearEdge(bot));
   const watch = setInterval(() => split5SetSneak(bot, split5NearEdge(bot)), 120);
   if (watch.unref) watch.unref();
@@ -27001,7 +27418,7 @@ async function split5BrickGoto(bot, mcData, goal, range, deadline) {
   }
 }
 
-async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, deadline, watchDanger = false, dangerPredicate = null) {
+async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, deadline, watchDanger = false, dangerPredicate = null, pathOpts = null) {
   const startPos = bot?.entity?.position;
   if (!startPos || !targetPos || !goal) return false;
   const startCopy = { x: startPos.x, y: startPos.y, z: startPos.z };
@@ -27036,7 +27453,7 @@ async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, dea
   if (dangerWatch?.unref) dangerWatch.unref();
   let went = false;
   try {
-    went = await split5BrickGoto(bot, mcData, goal, range, deadline);
+    went = await split5BrickGoto(bot, mcData, goal, range, deadline, pathOpts);
   } finally {
     if (dangerWatch) clearInterval(dangerWatch);
   }
@@ -27045,7 +27462,7 @@ async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, dea
   const after = split5TargetProgressAt(bot, state, targetPos);
   const travel = endPos ? dist3(startCopy, endPos) : 0;
   const closed = endD < startD - 1;
-  if (!dangerAborted && !after?.progressed && !closed && (!went || travel < 0.75)) split5TargetFail(bot, state, targetPos);
+  if (!dangerAborted && !after?.progressed && !closed && (!went || travel < 0.75) && pathOpts?.suppressTargetFail !== true) split5TargetFail(bot, state, targetPos);
   return went;
 }
 
@@ -28028,7 +28445,20 @@ function split5SpawnerContactCellSafe(bot, spawnerPos, cell) {
   if (!spawnerPos || !cell) return true;
   const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
   const spawnerD = dist3(center, spawnerPos);
-  if (spawnerD < 3.45) return false;
+  if (spawnerD < 3.45) {
+    // iter141 keeps the inward dive into the open cage pocket vetoed. The
+    // ring itself must not become a rat-trap, though: a step that truly
+    // leaves the pocket is always legal, and a lateral one-cell step inside
+    // it still faces the flank/backpedal check below instead of a hard veto.
+    if (cell.from) {
+      const fromCenter = { x: Math.floor(cell.from.x) + 0.5, y: Math.floor(cell.from.y), z: Math.floor(cell.from.z) + 0.5 };
+      const fromD = dist3(fromCenter, spawnerPos);
+      if (spawnerD > fromD + 0.05) return true;
+      if (spawnerD < fromD - 0.12) return false;
+    } else {
+      return false;
+    }
+  }
   if (spawnerD < 4.25) {
     const pack = split5CloseBlazePack(bot, 6);
     if ((pack?.list?.length || 0) >= 2 && pack.spread > 120 && !split5BlazeBackpedalCell(bot, pack)) return false;
@@ -29007,7 +29437,7 @@ function split5FarmResult(message, rods) {
 }
 
 async function split5PickupDrops(bot, mcData, state, deadline) {
-  const drops = split5RodDrops(bot, state, 24);
+  const drops = split5RodDrops(bot, state, 24).filter((hit) => !split5DropPickupCooled(state, hit?.e));
   const countDrops = () => countItem(bot, (i) => SPLIT5_ROD_DROP_RE.test(i?.name || ""));
   let tried = 0;
   let picked = 0;
@@ -29016,29 +29446,59 @@ async function split5PickupDrops(bot, mcData, state, deadline) {
     const drop = hit.e;
     if (!drop?.position) continue;
     const before = countDrops();
-    const d0 = dist3(bot.entity.position, drop.position);
-    let ground = null;
-    if (d0 > 1.1) {
-      ground = split5DropPickupGoal(bot, drop.position);
-      if (!ground) continue;
-    }
-    tried += 1;
     const pickupThreat = split5DirectBlazeLos(bot)?.position || split5BlazeEntities(bot, 16)[0]?.position || null;
     if (pickupThreat) await split5ShieldToward(bot, pickupThreat);
-    if (d0 > 1.1) {
-      await split5MoveTracked(bot, mcData, state, drop.position, ground, 0.55, Math.min(deadline, Date.now() + 7000));
+    // A drop with no recoverable floor column is not a pickup attempt at
+    // all: give it the short TTL after three cheap sightings, but never let
+    // it own the step or trigger wall digging. This keeps the older wall
+    // breach cooldown/close-blaze protections intact on decorative drops.
+    const recoverable = split5DropScan(bot, drop.position);
+    if (!recoverable.ok) {
+      split5NoteDropPickupFail(state, drop);
+      continue;
+    }
+    const openedWall = await split5OpenPickupWalloff(bot, mcData, state, drop.position, Math.min(deadline, Date.now() + 5200)).catch(() => 0);
+    const d0 = dist3(bot.entity.position, drop.position);
+    let ground = null;
+    if (d0 > 1.1) ground = split5DropPickupGoal(bot, drop.position);
+    if (d0 > 1.1 && !ground) {
+      split5NoteDropPickupFail(state, drop);
+      continue;
+    }
+    tried += 1;
+    let moved = d0 <= 1.1;
+    if (d0 > 1.1 && ground) {
+      moved = await split5MoveTracked(
+        bot,
+        mcData,
+        state,
+        drop.position,
+        ground,
+        0.55,
+        Math.min(deadline, Date.now() + 7000),
+        false,
+        null,
+        { solidFloor: true, suppressTargetFail: true }
+      );
     }
     await sleep(400);
     const live = drop.id != null ? bot.entities?.[drop.id] : drop;
     const gone = !live || live.isValid === false;
     if (countDrops() > before || gone) {
       picked += 1;
+      split5ClearDropPickupFail(state, drop);
       split5TargetProgressAt(bot, state, drop.position);
       continue;
     }
-    // Already inside pickup reach and the entity stayed put: that is a
-    // verified zero-progress pickup, so it counts toward the positional ban.
-    if (d0 <= 1.1) split5TargetFail(bot, state, drop.position);
+    const livePos = live?.position || drop.position;
+    const endD = bot.entity?.position && livePos ? dist3(bot.entity.position, livePos) : Infinity;
+    const progressed = openedWall > 0 || (moved && endD < d0 - 0.5);
+    if (progressed) split5ClearDropPickupFail(state, drop);
+    else split5NoteDropPickupFail(state, drop);
+    const closePack = split5CloseBlazePack(bot, 5);
+    if ((openedWall > 0 || endD <= 2.2) && closePack?.nearest?.position) {
+      await split5ShieldForwardBackpedal(bot, closePack.nearest.position, Date.now() + 850).catch(() => false);
+    }
   }
   return { tried, picked, remaining: drops.length };
 }
@@ -29231,6 +29691,7 @@ function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
   let best = null;
   for (const blaze of blazes) {
     if (!blaze?.position || blaze.isValid === false) continue;
+    if (split5BlazeDirectionCooled(bot, state, blaze)) continue;
     const d = dist3(me, blaze.position);
     if (!Number.isFinite(d) || d > 32 || dist3(blaze.position, spawnerPos) > 20) continue;
     if (!split5KillableBlaze(bot, blaze)) continue;
@@ -29372,9 +29833,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
 
   // (b/e) The first non-blacklisted blaze whose drop column is recoverable
   // is melee work. Registry consultation happens before target selection.
+  const recentHurt = split5RecentHurtBlaze(bot, state);
   const target =
-    blazes.find((b) => !split5BlazeCloseStalled(state, b) && !split5BlazeCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && !split5BlazeDistractsClimb(bot, state, b, spawner) && split5KillableBlaze(bot, b)) ||
-    split5RecentHurtBlaze(bot, state);
+    blazes.find((b) => !split5BlazeCloseStalled(state, b) && !split5BlazeCooled(bot, state, b) && !split5BlazeDirectionCooled(bot, state, b) && !split5TargetBlacklisted(state, b.position) && !split5BlazeDistractsClimb(bot, state, b, spawner) && split5KillableBlaze(bot, b)) ||
+    (recentHurt && !split5BlazeDirectionCooled(bot, state, recentHurt) ? recentHurt : null);
   if (target) {
     const fight = await split5AttackBlaze(bot, mcData, state, target, deadline, { spawnerPos: spawner?.position || null });
     if (fight.aborted) {
@@ -29557,6 +30019,8 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
     if (owned && out && state && typeof state === "object") {
       const rodsAfter = countItem(bot, (i) => i?.name === "blaze_rod");
       if (rodsAfter > rodsBefore) state._split5CombatProgressAt = Date.now();
+      const escalation = await split5BlazeUnreachableEscalation(bot, mcData, state, out).catch(() => null);
+      if (escalation) return escalation;
     }
     return out;
   } finally {

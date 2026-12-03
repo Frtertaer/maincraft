@@ -20456,6 +20456,202 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter142 run-162: repeated sealed-wall unreachable escalates to a guarded
+  // eye-level peephole instead of hundreds of identical no-op approach steps.
+  {
+    const prog142 = await import("./progression.js");
+    const mc142 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const patch142 = (bot) => {
+      const raw = bot.blockAt.bind(bot);
+      bot.blockAt = (p) => {
+        const b = raw(p);
+        if (b) {
+          b.type = b.name === "air" ? 0 : 1;
+          b.canHarvest = () => true;
+        }
+        return b;
+      };
+    };
+    const wSeal142 = {
+      [key135(0, 47, 0)]: "nether_bricks",
+      [key135(1, 47, 0)]: "nether_bricks",
+      [key135(1, 48, 0)]: "netherrack",
+      [key135(1, 49, 0)]: "netherrack",
+    };
+    const bSeal142 = mkNetherBot135(wSeal142, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    patch142(bSeal142);
+    bSeal142._lastFortressApproach = { x: 4, y: 48, z: 0, at: Date.now() };
+    const stSeal142 = {
+      fortressContact: true,
+      _split5WallCells: {
+        "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() },
+        "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() },
+      },
+    };
+    const sealedMsg = { message: "blaze unreachable reason=goto-refused;micro=sealed-wall" };
+    const seal1 = await prog142.split5BlazeUnreachableEscalation(bSeal142, mc142, stSeal142, sealedMsg);
+    const seal2 = await prog142.split5BlazeUnreachableEscalation(bSeal142, mc142, stSeal142, sealedMsg);
+    const seal3 = await prog142.split5BlazeUnreachableEscalation(bSeal142, mc142, stSeal142, sealedMsg);
+    const sealDigs = bSeal142._hist.filter((h) => h === "dig:netherrack").length;
+    check(
+      "iter142: third sealed-wall unreachable opens only the eye block of the bot's own walloff",
+      seal1 == null && seal2 == null && seal3?.message === "blaze unreachable peephole" &&
+        sealDigs === 1 &&
+        bSeal142._world.get(key135(1, 48, 0)) === "netherrack" &&
+        bSeal142._world.get(key135(1, 49, 0)) === "air" &&
+        (stSeal142._split5UnreachLoop?.n || 0) === 0,
+      `out=${seal1?.message},${seal2?.message},${seal3?.message} digs=${sealDigs} cells=${bSeal142._world.get(key135(1, 48, 0))}/${bSeal142._world.get(key135(1, 49, 0))} hist=${bSeal142._hist.join(",").slice(0,180)}`
+    );
+  }
+
+  // iter142 run-162: bridge/threat repetition moves to a proven platform cell
+  // and cools the blocked approach direction instead of hammering it forever.
+  {
+    const prog142 = await import("./progression.js");
+    const { EventEmitter } = await import("events");
+    const mc142 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wMove142 = {};
+    for (let x = -5; x <= 2; x++) for (let z = -3; z <= 3; z++) wMove142[key135(x, 47, z)] = "nether_bricks";
+    const bMove142 = mkNetherBot135(wMove142, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const emitter142 = new EventEmitter();
+    bMove142.on = emitter142.on.bind(emitter142);
+    bMove142.once = emitter142.once.bind(emitter142);
+    bMove142.removeListener = emitter142.removeListener.bind(emitter142);
+    bMove142.emit = emitter142.emit.bind(emitter142);
+    bMove142.pathfinder.setGoal = (g) => {
+      bMove142.pathfinder.goal = g;
+      if (!g) return;
+      bMove142.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+      setImmediate(() => emitter142.emit("goal_reached", g));
+    };
+    bMove142.entities[1422] = { id: 1422, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+    bMove142._lastFortressApproach = { x: 5, y: 48, z: 0, at: Date.now() };
+    const stMove142 = { fortressContact: true };
+    const moveMsg = { message: "blaze unreachable reason=goto-refused;micro=bridge-place-fail" };
+    const mv1 = await prog142.split5BlazeUnreachableEscalation(bMove142, mc142, stMove142, moveMsg);
+    const mv2 = await prog142.split5BlazeUnreachableEscalation(bMove142, mc142, stMove142, moveMsg);
+    const mv3 = await prog142.split5BlazeUnreachableEscalation(bMove142, mc142, stMove142, moveMsg);
+    const cd142 = stMove142._blazeCooldowns?.["blaze:1422"]?.until || 0;
+    check(
+      "iter142: third bridge/threat unreachable repositions and cools the blocked blaze direction",
+      mv1 == null && mv2 == null && mv3?.message === "blaze unreachable reposition" &&
+        bMove142.entity.position.x < 0 &&
+        (stMove142._split5BlazeDirCooldown?.until || 0) > Date.now() &&
+        cd142 > Date.now() &&
+        !bMove142._hist.some((h) => h.startsWith("dig:")),
+      `out=${mv1?.message},${mv2?.message},${mv3?.message} pos=${bMove142.entity.position} dir=${JSON.stringify(stMove142._split5BlazeDirCooldown)} cd=${cd142} hist=${bMove142._hist.join(",").slice(0,220)}`
+    );
+  }
+
+  // iter142 run-162: a rod behind the bot's own temporary walloff is collected
+  // by the shielded opening+grab, while a truly floorless drop gets only a TTL.
+  {
+    const prog142 = await import("./progression.js");
+    const { EventEmitter } = await import("events");
+    const mc142 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const patch142 = (bot) => {
+      const raw = bot.blockAt.bind(bot);
+      bot.blockAt = (p) => {
+        const b = raw(p);
+        if (b) {
+          b.type = b.name === "air" ? 0 : 1;
+          b.canHarvest = () => true;
+        }
+        return b;
+      };
+    };
+    const wire142 = (bot, onArrive) => {
+      const emitter = new EventEmitter();
+      bot.on = emitter.on.bind(emitter);
+      bot.once = emitter.once.bind(emitter);
+      bot.removeListener = emitter.removeListener.bind(emitter);
+      bot.emit = emitter.emit.bind(emitter);
+      bot.pathfinder.setGoal = (g) => {
+        bot.pathfinder.goal = g;
+        if (!g) return;
+        bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+        if (onArrive) onArrive();
+        setImmediate(() => emitter.emit("goal_reached", g));
+      };
+    };
+
+    const invPick142 = [{ name: "stone_pickaxe", count: 1 }];
+    const wPick142 = {};
+    for (let x = -2; x <= 4; x++) for (let z = -2; z <= 2; z++) wPick142[key135(x, 47, z)] = "nether_bricks";
+    wPick142[key135(1, 48, 0)] = "netherrack";
+    wPick142[key135(1, 49, 0)] = "netherrack";
+    const bPick142 = mkNetherBot135(wPick142, {
+      health: 20,
+      shield45: true,
+      items: invPick142,
+      fallback: () => "air",
+    });
+    patch142(bPick142);
+    const drop142 = {
+      id: 1425,
+      name: "item",
+      isValid: true,
+      position: new Vec3(2.2, 48, 0.5),
+      getDroppedItem: () => ({ name: "blaze_rod" }),
+    };
+    bPick142.entities[1425] = drop142;
+    wire142(bPick142, () => {
+      if (!bPick142.entities[1425]) return;
+      if (bPick142.entity.position.distanceTo(drop142.position) <= 1.15) {
+        delete bPick142.entities[1425];
+        invPick142.push({ name: "blaze_rod", count: 1 });
+      }
+    });
+    const stPick142 = {
+      fortressContact: true,
+      _split5WallCells: {
+        "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() },
+        "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() },
+      },
+    };
+    const outPick142 = await prog142.split5BlazeFarmStep(bPick142, mc142, stPick142, () => {});
+    const pickDigs142 = bPick142._hist.filter((h) => h === "dig:netherrack").length;
+
+    const wVoid142 = { [key135(0, 47, 0)]: "nether_bricks" };
+    const bVoid142 = mkNetherBot135(wVoid142, { health: 20, shield45: true, fallback: () => "air" });
+    patch142(bVoid142);
+    bVoid142.entities[1426] = {
+      id: 1426,
+      name: "item",
+      isValid: true,
+      position: new Vec3(3.5, 48, 0.5),
+      getDroppedItem: () => ({ name: "blaze_rod" }),
+    };
+    const stVoid142 = { fortressContact: true };
+    await prog142.split5BlazeFarmStep(bVoid142, mc142, stVoid142, () => {});
+    await prog142.split5BlazeFarmStep(bVoid142, mc142, stVoid142, () => {});
+    const void3 = await prog142.split5BlazeFarmStep(bVoid142, mc142, stVoid142, () => {});
+    const voidRec142 = stVoid142._split5DropUnreachable?.["drop:1426"];
+    const void4 = await prog142.split5BlazeFarmStep(bVoid142, mc142, stVoid142, () => {});
+    check(
+      "iter142: shielded grab opens only the bot's walloff for a rod; floorless drops get a short unreachable TTL",
+      outPick142?.message === "blaze rod pickup +1" &&
+        invPick142.some((i) => i.name === "blaze_rod") &&
+        pickDigs142 === 2 &&
+        bPick142._world.get(key135(1, 48, 0)) === "air" &&
+        bPick142._world.get(key135(1, 49, 0)) === "air" &&
+        void3 == null &&
+        (voidRec142?.until || 0) > Date.now() &&
+        void4 == null,
+      `pick=${outPick142?.message}/${pickDigs142}/${bPick142._hist.join(",").slice(0,220)} void=${void3?.message}/${JSON.stringify(voidRec142)}/${void4?.message}`
+    );
+  }
+
 }
 
 console.log(
