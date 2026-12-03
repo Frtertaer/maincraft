@@ -21440,6 +21440,97 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const prog150 = await import("./progression.js");
+    const mc150 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wHeal150 = {};
+    for (let x = -3; x <= 3; x++) for (let z = -2; z <= 2; z++) wHeal150[key135(x, 47, z)] = "netherrack";
+    const bHeal150 = mkNetherBot135(wHeal150, {
+      health: 15,
+      food: 19,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }, { name: "stone_sword", count: 1 }, { name: "iron_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    bHeal150.entities[15001] = { id: 15001, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.8, 48, 0.5) };
+    bHeal150.consume = async () => { bHeal150._hist.push("consume"); bHeal150.food = Math.min(20, bHeal150.food + 4); };
+    const healLogs150 = [];
+    const stHeal150 = { fortressContact: true, _portalShelled: true, _portalLanded: true };
+    const outHeal150 = await prog150.progressionStep(bHeal150, mc150, stHeal150, (m) => healLogs150.push(String(m)));
+    check(
+      "iter150: external healing never steals open blaze combat or lowers the shield at food>=18",
+      prog150.split5ExternalHealingBlazeRisk(bHeal150, stHeal150) === true &&
+        !/^healing/.test(String(outHeal150?.message || "")) &&
+        !healLogs150.some((m) => /\[food\] ate/.test(m)) &&
+        !bHeal150._hist.some((h) => h === "consume" || h === "equip:cooked_porkchop") &&
+        bHeal150._hist.includes("activate:true"),
+      `msg=${outHeal150?.message} logs=${healLogs150.join("|")} hist=${bHeal150._hist.join(",").slice(0,180)} risk=${prog150.split5ExternalHealingBlazeRisk(bHeal150, stHeal150)}`
+    );
+
+    const wOut150 = {};
+    for (let x = -6; x <= 5; x++) for (let z = -3; z <= 3; z++) wOut150[key135(x, 47, z)] = "netherrack";
+    const mkOut150 = () => {
+      const b = mkNetherBot135(wOut150, { health: 15, shield45: true, fallback: () => "air" });
+      b.entities[15011] = { id: 15011, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.4, 48, 0.5) };
+      b.entities[15012] = { id: 15012, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.8, 48, 1.2) };
+      b.entities[15013] = { id: 15013, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, -0.4) };
+      b.entities[15014] = { id: 15014, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 1.8) };
+      return b;
+    };
+    const spawnerOut150 = { x: 2, y: 48, z: 0 };
+    const bOut150 = mkOut150();
+    const startOut150 = { x: bOut150.entity.position.x, y: bOut150.entity.position.y, z: bOut150.entity.position.z };
+    const spawnerCenter150 = { x: 2.5, y: 48.5, z: 0.5 };
+    const d0Out150 = Math.hypot(startOut150.x - spawnerCenter150.x, startOut150.y - spawnerCenter150.y, startOut150.z - spawnerCenter150.z);
+    const cellOut150 = prog150.split5SpawnerOutwardRetreatCell(bOut150, spawnerOut150, bOut150.entities[15011].position, { spawnerPos: spawnerOut150, state: {} });
+    const baseSetOut150 = bOut150.setControlState.bind(bOut150);
+    bOut150.setControlState = (k, v) => {
+      baseSetOut150(k, v);
+      if (v && /^(forward|back|left|right)$/.test(k) && !bOut150._moved150) {
+        bOut150._moved150 = true;
+        bOut150.entity.position = new Vec3(cellOut150.x + 0.5, cellOut150.y, cellOut150.z + 0.5);
+      }
+    };
+    const movedOut150 = await prog150.split5ShieldForwardSpawnerRetreat(bOut150, bOut150.entities[15011].position, spawnerOut150, Date.now() + 1200, { spawnerPos: spawnerOut150, state: {} });
+    const d1Out150 = Math.hypot(bOut150.entity.position.x - spawnerCenter150.x, bOut150.entity.position.y - spawnerCenter150.y, bOut150.entity.position.z - spawnerCenter150.z);
+    const bVoid150 = mkNetherBot135({}, { health: 15, shield45: true, fallback: () => "air" });
+    bVoid150.entities[15011] = bOut150.entities[15011];
+    const pickupState150 = { _split5Spawner: spawnerOut150 };
+    const pickupGate150 = prog150.split5PickupCrowdGate(bOut150, pickupState150, new Vec3(1.8, 48, 0.5)) === true &&
+      prog150.split5PickupCrowdGate(bOut150, pickupState150, new Vec3(6.5, 48, 0.5)) === false;
+    check(
+      "iter150: pinned blaze bailout escapes outward on safe non-brick floor without void/lava relaxation",
+      !!cellOut150 && cellOut150.x < 0 &&
+        movedOut150 === true &&
+        bOut150.entity.position.x < startOut150.x &&
+        d1Out150 > d0Out150 &&
+        bOut150._hist.includes("activate:true") &&
+        pickupGate150 &&
+        prog150.split5SpawnerOutwardRetreatCell(bVoid150, spawnerOut150, bOut150.entities[15011].position, null) == null,
+      `cell=${JSON.stringify(cellOut150)} moved=${movedOut150} pos=${bOut150.entity.position} d=${d0Out150.toFixed(2)}->${d1Out150.toFixed(2)} hist=${bOut150._hist.join(",").slice(0,160)}`
+    );
+
+    const wStand150 = {};
+    for (let x = -8; x <= 4; x++) for (let z = -4; z <= 4; z++) wStand150[key135(x, 47, z)] = "netherrack";
+    const bStand150 = mkNetherBot135(wStand150, { pos: new Vec3(-4.5, 48, 0.5), shield45: true, fallback: () => "air" });
+    for (let i = 0; i < 4; i++) {
+      bStand150.entities[15020 + i] = { id: 15020 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5 + i * 0.3, 48, 0.4 + (i % 2) * 0.5) };
+    }
+    const spawnerStand150 = { x: 2, y: 48, z: 0 };
+    const stand150 = prog150.split5SpawnerStand(bStand150, spawnerStand150);
+    const bCalm150 = mkNetherBot135(wStand150, { pos: new Vec3(-4.5, 48, 0.5), shield45: true, fallback: () => "air" });
+    const standCalm150 = prog150.split5SpawnerStand(bCalm150, spawnerStand150);
+    const standD150 = stand150 ? Math.hypot(stand150.x + 0.5 - 2, stand150.z + 0.5 - 0) : 0;
+    check(
+      "iter150: live-spawner battle line accepts drop-safe solid non-brick floor instead of no-brick-stand churn",
+      prog150.split5SpawnerBattleFloorAllowed(bStand150, spawnerStand150) === true &&
+        !!stand150 && standD150 >= 5.5 && standD150 <= 8.2 &&
+        standCalm150 == null &&
+        ![...bStand150._world.values()].includes("nether_bricks"),
+      `stand=${JSON.stringify(stand150)} d=${standD150.toFixed(2)} calm=${JSON.stringify(standCalm150)} allowed=${prog150.split5SpawnerBattleFloorAllowed(bStand150, spawnerStand150)}`
+    );
+  }
+
 }
 
 console.log(
