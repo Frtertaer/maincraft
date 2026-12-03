@@ -745,7 +745,7 @@ export class CombatReflex {
   _shouldBlock(target, dist) {
     if (!this.cfg.shieldVsProjectile || !target) return false;
     const name = this._mobName(target);
-    if (name === "blaze" && dist > 2.5 && this._blazeShieldThreat(target, dist)) return true;
+    if (name === "blaze" && this._blazeShieldThreat(target, dist)) return true;
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "piglin" && dist < 4.5) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
@@ -1905,7 +1905,10 @@ export class CombatReflex {
       void this._startBlock();
     }
 
+    if (closeBlaze) bot._combatReflexUntil = now + 400;
+
     const closeMelee = this._closeMeleeThreats(8);
+    if (closeMelee.length) bot._combatReflexUntil = now + 400;
     const nearestMelee = closeMelee[0] || null;
     const activeNetherMelee = this._inNether() && nearestMelee;
     if (activeNetherMelee) {
@@ -2086,6 +2089,7 @@ export class CombatReflex {
 
     const dist = target.position.distanceTo(bot.entity.position);
     const tName = this._mobName(target);
+    if (Number.isFinite(dist) && dist <= 32) bot._combatReflexUntil = now + 400;
     if (this._inNether() && tName === "piglin" && dist <= 8) this._faceThreat(target.position);
     // A close active Nether melee threat owns the next instant even if a
     // fortress/spawner approach already owns the pathfinder. Cancel that
@@ -2136,7 +2140,7 @@ export class CombatReflex {
       if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
       await this._startBlock();
       const passiveContactDefense =
-        split5PassiveFarmBlaze && split5BlazeOwnUntil <= now && dist <= this.cfg.meleeDistance;
+        split5PassiveFarmBlaze && split5BlazeOwnUntil <= now && dist <= this.cfg.meleeDistance && hp > 12;
       if (passiveContactDefense) {
         bot._combatInterruptUntil = now + 1400;
         bot._combatInterruptTarget = tName;

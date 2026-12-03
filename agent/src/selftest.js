@@ -5699,7 +5699,7 @@ const mkCtx = (world, over = {}) => ({
       const hBot = mkBot5([IT5("iron_pickaxe", 1), IT5("cobblestone", 8)], { y: 30, health: 20 });
       hBot.pathfinder = { setGoal() {} };
       let hpReads = 0;
-      Object.defineProperty(hBot, "health", { configurable: true, get: () => (hpReads++ === 0 ? 20 : 15) });
+      Object.defineProperty(hBot, "health", { configurable: true, get: () => (hpReads++ < 2 ? 20 : 15) });
       const sm = await Pw.stripMine(hBot, mcData5, 5, () => {}, null, null).catch((e) => ({ err: e?.message || String(e) }));
       check(
         "145455 stripMine bails hurt:true on an underground hp drop",
@@ -7246,13 +7246,13 @@ const mkCtx = (world, over = {}) => ({
       bAbort.entities[101] = { id: 101, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.2, 48, 0.5) };
       const outAbort = await prog111.split5BlazeFarmStep(bAbort, { itemsByName: {}, blocksByName: {} }, state111, () => {});
       check(
-        "iter111: blaze melee aborts inside the swing loop at hp<=12 into a shielded no-walloff hold",
-        outAbort?.message === "blaze bailout held" &&
+        "iter111/iter139: blaze melee aborts inside the swing loop at hp<=12 into a shielded emergency screen",
+        outAbort?.message === "blaze bailout walloff" &&
           abortSwings === 1 &&
           bAbort.health === 11 &&
           !!state111._split5BlazeRecovery &&
           bAbort._hist.includes("activate:true") &&
-          !bAbort._hist.includes("place"),
+          bAbort._hist.includes("place"),
         `msg=${outAbort?.message} swings=${abortSwings} hp=${bAbort.health} rec=${JSON.stringify(state111._split5BlazeRecovery)} hist=${bAbort._hist.join(",").slice(0,160)}`
       );
     }
@@ -20183,6 +20183,91 @@ const mkCtx = (world, over = {}) => ({
         rLava138?.moved === false && /lava|void|no-safe/.test(rLava138?.reason || "") &&
         Math.floor(bLava138.entity.position.x) === 0 && bLava138._world.get(key135(2, 67, 0)) === "lava",
       `lip=${JSON.stringify(rLip138)} pos=${JSON.stringify(bLip138.entity.position)} placed=${placed138}/${blackstoneDeck138} lava=${JSON.stringify(rLava138)} lavaPos=${JSON.stringify(bLava138.entity.position)}`
+    );
+  }
+
+  // iter139 run-159: inventory sweeps never steal ticks/hand inside contact
+  // combat, deep-retreat fails fast instead of parking on a blocked cell, and
+  // a zero-progress spawner camp converts into one controlled melee contact.
+  {
+    const prog139 = await import("./progression.js");
+    const mkBag139 = (mut) => {
+      const b = mkNetherBot135({}, {
+        items: [{ name: "netherrack", count: 64, type: 1 }, { name: "netherrack", count: 64, type: 1 }],
+        fallback: () => "air",
+      });
+      b._tossed139 = 0;
+      b.tossStack = async () => { b._tossed139 += 1; };
+      if (mut) mut(b);
+      return b;
+    };
+    const bagRows139 = [];
+    for (const [name, mut] of [
+      ["hp", (b) => { b.health = 10; }],
+      ["hostile", (b) => { b.entities[1390] = { id: 1390, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) }; }],
+      ["lane", (b) => { b._combatReflexUntil = Date.now() + 1200; }],
+    ]) {
+      const b = mkBag139(mut);
+      const out = await prog139.clearInventoryPressure(b, { itemsByName: {}, blocksByName: {} }, () => {}, 5);
+      bagRows139.push(out === 0 && b._tossed139 === 0 && prog139.inventoryTossCombatBlocked(b) === true);
+    }
+    const calmBag139 = mkBag139();
+    check(
+      "iter139: bag toss is hard-blocked at low hp, near hostiles, or during combat ownership",
+      bagRows139.every(Boolean) && prog139.inventoryTossCombatBlocked(calmBag139) === false,
+      `rows=${bagRows139.join(",")} calm=${prog139.inventoryTossCombatBlocked(calmBag139)}`
+    );
+
+    const retreatW139 = {};
+    for (let x = -4; x <= 0; x++) retreatW139[key135(x, 47, 0)] = "nether_bricks";
+    const bRetreat139 = mkNetherBot135(retreatW139, {
+      pos: new Vec3(0.5, 48, 0.5),
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }],
+      fallback: () => "air",
+    });
+    const threat139 = new Vec3(2.5, 48, 0.5);
+    const retreatStart139 = Date.now();
+    const retreatOk139 = await prog139.split5DeepRetreat(bRetreat139, {}, threat139, Date.now() + 15000, { itemsByName: {}, blocksByName: {} });
+    const retreatMs139 = Date.now() - retreatStart139;
+    check(
+      "iter139: blocked deep-retreat fast-fails inside a short budget with shield still aimed at the melee blaze",
+      retreatOk139 === false && retreatMs139 >= 250 && retreatMs139 < 2500 &&
+        Math.floor(bRetreat139.entity.position.x) === 0 &&
+        bRetreat139._hist.includes("activate:true") && (bRetreat139._look?.x || 0) > 2,
+      `ok=${retreatOk139} ms=${retreatMs139} pos=${bRetreat139.entity.position} look=${JSON.stringify(bRetreat139._look)} hist=${bRetreat139._hist.join(",").slice(0,180)}`
+    );
+
+    const campW139 = {};
+    for (let x = 0; x <= 3; x++) campW139[key135(x, 47, 0)] = "nether_bricks";
+    campW139[key135(4, 48, 0)] = "spawner";
+    const innerCamp139 = mkNetherBot135(campW139, {
+      pos: new Vec3(0.5, 48, 0.5),
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const bCamp139 = Object.assign(new EventEmitter(), innerCamp139);
+    bCamp139.attack = async () => { bCamp139._hist.push("attack:blaze"); };
+    bCamp139.entities[1399] = { id: 1399, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.6, 48, 0.5) };
+    const stCamp139 = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now() - 31000,
+      _split5CloseStall: { "blaze:1399": { until: Date.now() + 10000, at: Date.now() } },
+    };
+    const outCamp139 = await prog139.split5BlazeFarmStep(
+      bCamp139,
+      { itemsByName: {}, blocksByName: {}, itemsById: {} },
+      stCamp139,
+      () => {},
+      { spawner: { x: 4, y: 48, z: 0 } }
+    );
+    const campAttacks139 = bCamp139._hist.filter((h) => h === "attack:blaze").length;
+    check(
+      "iter139: passive spawner camp escalates into controlled shielded melee instead of another no-op camp",
+      outCamp139?.message === "blaze melee rods=0" && campAttacks139 > 0 &&
+        bCamp139._hist.includes("activate:true") && Math.floor(bCamp139.entity.position.x) === 0,
+      `msg=${outCamp139?.message} attacks=${campAttacks139} pos=${bCamp139.entity.position} hist=${bCamp139._hist.join(",").slice(0,220)}`
     );
   }
 
