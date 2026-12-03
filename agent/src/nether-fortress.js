@@ -3,7 +3,7 @@
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
 import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield, cheapestAdequatePickFromItems } from "./actions.js";
-import { fortressKind, spawnerEntityId, sitesLoad } from "./insurance.js";
+import { fortressKind, spawnerEntityId, sitesLoad, armorPoints } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
 import { activateShieldOnce, controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
 import { Vec3 } from "vec3";
@@ -10776,10 +10776,13 @@ function blazeFarmNoopKey(target) {
   return "none";
 }
 
+function blazeFarmNoopActive(fmem, now = Date.now()) {
+  return (fmem?._blazeFarmNoop?.until || 0) > now;
+}
+
 function blazeFarmNoopBlocked(fmem, bot, target, camping) {
   const rec = fmem?._blazeFarmNoop;
-  if (!rec || (rec.until || 0) <= Date.now() || rec.key !== blazeFarmNoopKey(target)) return false;
-  if (camping) return false;
+  if (!blazeFarmNoopActive(fmem) || rec.key !== blazeFarmNoopKey(target)) return false;
   return true;
 }
 
@@ -11041,6 +11044,56 @@ async function holdShield(bot, ent) {
   }
 }
 
+function legacyWornArmorPoints(bot) {
+  try {
+    return armorPoints([5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean));
+  } catch {
+    return 0;
+  }
+}
+
+function legacyBlazeHurtNow(bot, hp0, hurtAt0) {
+  const hp = Number(bot?.health ?? hp0);
+  return hp <= 15 || hp < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
+}
+
+async function legacyBlazeAbort(bot, ent, reason, log, rods) {
+  await holdShield(bot, ent);
+  halt(bot);
+  return farmDone(log, `blaze abort ${reason}`, rods);
+}
+
+async function legacyBlazeSafeGoto(bot, mcData, x, y, z, range, deadline, ent) {
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let tripped = false;
+  const watch = setInterval(() => {
+    if (!legacyBlazeHurtNow(bot, hp0, hurtAt0)) return;
+    tripped = true;
+    try {
+      halt(bot);
+      bot.pathfinder?.setGoal?.(null);
+    } catch {}
+    void holdShield(bot, ent);
+  }, 70);
+  if (watch.unref) watch.unref();
+  try {
+    const ok = await safeGoto(bot, mcData, x, y, z, range, deadline);
+    return { ok, aborted: tripped || legacyBlazeHurtNow(bot, hp0, hurtAt0) };
+  } finally {
+    clearInterval(watch);
+  }
+}
+
+function legacyBlazeRushBlockReason(bot, blazes, spawner) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  if (spawner && dist3(me, spawner) < 3.45) return "spawner-core";
+  const close = (blazes || []).filter((b) => b?.position && dist3(me, b.position) <= 8 && Math.abs((b.position.y ?? me.y) - me.y) <= 3);
+  if (close.length >= 2 && legacyWornArmorPoints(bot) <= 0) return "pack-no-armor";
+  return null;
+}
+
 // Highest tier first — the wither trade wants the biggest blade in the
 // bag; farmBlazeStep's "iron or best" list reads the same bag backward.
 function bestSword(bot) {
@@ -11239,6 +11292,59 @@ const APPROACH_BUDGET_VERTICAL_STEP_M = 2.5;
 const APPROACH_REGRESS_D3 = 8;
 const APPROACH_REGRESS_MS = 20000;
 const APPROACH_REGRESS_RETURN_M = 1.5;
+// A validated cage whose fight is already in contact range must not lose
+// split5 ownership to a local one-cell placement/refusal failure. The zone
+// is deliberately narrower than the generic 14m work-zone: inside 12m and
+// on the cage level, combat proof resets the road-failure counters below.
+const APPROACH_SPAWNER_COMBAT_ZONE_D3 = 12;
+const APPROACH_SPAWNER_COMBAT_ZONE_DY = 4;
+const APPROACH_SPAWNER_LOCAL_REFUSAL_RE = /(?:bridge-place-fail|no-safe-step|no-safe-floor)/;
+
+function approachSpawnerCombatZone(bot, target, metrics = null) {
+  const me = bot?.entity?.position;
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return false;
+  const key = approachTargetMemoryKey(bot, target);
+  if (!bot?._blazeSpawnerTargetKeys?.[key]) return false;
+  const m = metrics || approachTargetMetrics(me, target);
+  return !!m && m.d3 <= APPROACH_SPAWNER_COMBAT_ZONE_D3 && m.dy <= APPROACH_SPAWNER_COMBAT_ZONE_DY;
+}
+
+function approachResetCombatFailures(bot, target) {
+  const me = bot?.entity?.position;
+  const rec = approachLevelRecord(bot, target);
+  if (!me || !rec) return false;
+  const m = approachTargetMetrics(me, target);
+  if (!m || !approachSpawnerCombatZone(bot, target, m)) return false;
+  const now = Date.now();
+  rec.bestH = m.hd;
+  rec.misses = 0;
+  rec.samples = [];
+  rec.stuck = false;
+  rec.hardFails = 0;
+  rec.firstHardFailAt = 0;
+  rec.lastImproveAt = now;
+  rec.bestD3 = m.d3;
+  rec.bestDy = m.dy;
+  rec.budgetRefH = m.hd;
+  rec.budgetRefDy = m.dy;
+  rec.cumMs = 0;
+  rec.cumLastAt = now;
+  rec.regressSince = 0;
+  rec.regressRefD3 = 0;
+  rec.quietSteps = 0;
+  rec.firstQuietAt = 0;
+  rec.stallRefD = m.d3;
+  rec.stallRefDy = m.dy;
+  rec.stallRefH = m.hd;
+  rec.stallRefAt = now;
+  rec.enteredWorkZoneAt = now;
+  rec.at = now;
+  return true;
+}
+
+function approachSuppressLocalSpawnerDemote(bot, target, metrics, reason) {
+  return APPROACH_SPAWNER_LOCAL_REFUSAL_RE.test(String(reason || "")) && approachSpawnerCombatZone(bot, target, metrics);
+}
 
 function approachTargetMetrics(me, target) {
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -11541,9 +11647,18 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   const timedOut = noProgressMs >= APPROACH_DEMOTE_NO_PROGRESS_MS && rec.hardFails >= 2 && !shelfProbe;
   const refusalSeries = rec.hardFails >= refusalLimit;
   if ((timedOut || refusalSeries) && !(rec.demotedUntil > now)) {
-    approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, reason || "unreachable");
-    rec.hardFails = 0;
-    rec.firstHardFailAt = 0;
+    if (approachSuppressLocalSpawnerDemote(bot, target, m, reason)) {
+      // Inside a validated cage's combat ring a one-cell bridge/stand failure
+      // is local reposition work for split5, not proof that the working cage
+      // is a 180s dead target. Keep lava/void/sealed/vertical demotes intact;
+      // only these local micro-refusals are absorbed here.
+      rec.hardFails = 0;
+      rec.firstHardFailAt = 0;
+    } else {
+      approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, reason || "unreachable");
+      rec.hardFails = 0;
+      rec.firstHardFailAt = 0;
+    }
   }
   rec.at = now;
   return rec;
@@ -13042,6 +13157,9 @@ function blazeHurtWitness(bot, entity, timeoutMs = 140) {
 async function attackBlaze(bot, blaze, deadline) {
   if (!blaze || NEVER_ATTACK.test(entName(blaze))) return { swings: 0, hits: 0 };
   if (entName(blaze) !== "blaze") return { swings: 0, hits: 0 };
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  let aborted = null;
   const shield = bot.inventory?.slots?.[45];
   let faced = false;
   try {
@@ -13074,7 +13192,10 @@ async function attackBlaze(bot, blaze, deadline) {
   let hits = 0;
   for (let i = 0; i < 6; i++) {
     if (Date.now() > deadline) break;
-    if (!(Number(bot.health) >= 15)) break;
+    if (legacyBlazeHurtNow(bot, hp0, hurtAt0)) {
+      aborted = Number(bot.health) <= 15 ? "hp" : "hurt";
+      break;
+    }
     if (countNamed(bot, "blaze_rod") >= 7) break;
     const live = bot.entities?.[blaze.id] || blaze;
     if (!live?.position || live.isValid === false) break;
@@ -13093,11 +13214,16 @@ async function attackBlaze(bot, blaze, deadline) {
       const after = blaze.id != null ? bot.entities?.[blaze.id] : live;
       const [hit] = await Promise.all([witness, sleep(400)]);
       if (hit || !after || after.isValid === false) hits += 1;
+      if (legacyBlazeHurtNow(bot, hp0, hurtAt0)) {
+        aborted = Number(bot.health) <= 15 ? "hp" : "hurt";
+        break;
+      }
     } catch {
       break;
     }
   }
-  return { swings, hits };
+  if (aborted) await holdShield(bot, blaze);
+  return { swings, hits, aborted };
 }
 
 function blazeOnLava(bot, blaze) {
@@ -13429,6 +13555,7 @@ async function blazeLavaRetreatStep(bot, mcData, mem, awayFrom, deadline) {
 
 export async function farmBlazeStep(bot, mcData, state, log) {
   if (!bot?.entity?.position) return null;
+  if (state?._legacySpawnerZone) return null;
   const blazes = blazeEntities(bot, 32); // the open blaze cluster
   // 64m spawner scan on travel cadence — a cached cage survives until it
   // is broken; the rescan follows the beam instead of the step clock.
@@ -13509,13 +13636,15 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       const n = rods();
       return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "wither screen", n);
     }
-    if (nearBlaze && Number.isFinite(hp) && hp < 15) {
+    if (nearBlaze && Number.isFinite(hp) && hp <= 15) {
+      await holdShield(bot, nearBlaze);
       await eatCookedPorkchop(bot);
       halt(bot);
       const n = rods();
       return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "blaze heal", n);
     }
     const me = bot.entity.position;
+    const knownSpawner = spawner || cachedSpawner || activeBlazeSpawnerGoal(bot, fmem, 96, { includeDemoted: true });
     let camping = false;
     if (spawner) {
       const dh = distH(me, spawner);
@@ -13536,7 +13665,8 @@ export async function farmBlazeStep(bot, mcData, state, log) {
         // the reload window, far enough that spawn bursts stay outside
         const spot = standSpot(bot, spawner);
         if (spot && (me.y | 0) - spot.y <= 3) {
-          await safeGoto(bot, mcData, spot.x, spot.y, spot.z, 1, deadline);
+          const campMove = await legacyBlazeSafeGoto(bot, mcData, spot.x, spot.y, spot.z, 1, deadline, nearBlaze || blazes[0] || null);
+          if (campMove.aborted) return await legacyBlazeAbort(bot, nearBlaze || blazes[0] || null, "hurt", log, rods());
         }
       }
       const dh2 = distH(bot.entity.position, spawner);
@@ -13557,6 +13687,8 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     const unsafe = blazes.filter((b) => blazeUnsafe(bot, b));
     const target = safe[0] || null;
     if (target && !unsafe.length && blazeFarmNoopBlocked(fmem, bot, target, camping)) return null;
+    const rushBlock = target ? legacyBlazeRushBlockReason(bot, blazes, knownSpawner) : null;
+    if (rushBlock) return await legacyBlazeAbort(bot, target, rushBlock, log, rods());
     if (safe.length) {
       fmem._blazeLavaEscape = false;
       fmem._blazeLavaN = 0;
@@ -13640,7 +13772,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       halt(bot);
       return farmDone(log, "blaze held — lava", rods());
     }
-    if (target && Number(bot.health) >= 15) {
+    if (target && Number(bot.health) > 15) {
       const d = dist3(bot.entity.position, target.position);
       if (d > 3.5 && d <= 32) {
         const p = target.position;
@@ -13648,16 +13780,18 @@ export async function farmBlazeStep(bot, mcData, state, log) {
           const sy = Math.floor(p.y);
           if ((bot.entity.position.y | 0) - sy <= 3 && Math.abs((bot.entity.position.y | 0) - sy) <= 4) {
             if (pathStandable(bot, Math.floor(me.x), Math.floor(me.y), Math.floor(me.z), Math.floor(p.x), sy, Math.floor(p.z))) {
-              await safeGoto(bot, mcData, Math.floor(p.x), sy, Math.floor(p.z), 2, deadline);
+              const chase = await legacyBlazeSafeGoto(bot, mcData, Math.floor(p.x), sy, Math.floor(p.z), 2, deadline, target);
+              if (chase.aborted) return await legacyBlazeAbort(bot, target, "hurt", log, rods());
             }
           }
         }
       }
       const live = bot.entities?.[target.id] || target;
-      if (live && !blazeUnsafe(bot, live) && dist3(bot.entity.position, live.position) <= 16 && Number(bot.health) >= 15) {
+      if (live && !blazeUnsafe(bot, live) && dist3(bot.entity.position, live.position) <= 16 && Number(bot.health) > 15) {
         const attack = await attackBlaze(bot, live, Math.min(deadline, Date.now() + 4500));
         attackSwings += attack?.swings || 0;
         attackHits += attack?.hits || 0;
+        if (attack?.aborted) return await legacyBlazeAbort(bot, live, attack.aborted, log, rods());
       }
     } else if (!target && camping) {
       // reload window on the camp: a volley blaze inside 16m meets the
@@ -13825,6 +13959,7 @@ export {
   fortressMicroStep,
   approachNoteProgress,
   approachNoteAccessOutcome,
+  approachResetCombatFailures,
   approachLevelStalled,
   approachTargetDemoted,
   approachNoteTrail,
@@ -13849,6 +13984,8 @@ export {
   fortressTunnel,
   travelDone,
   memOf,
+  blazeFarmNoopActive,
+  legacyBlazeRushBlockReason,
   commitBeam,
   axisOf,
   signOf,

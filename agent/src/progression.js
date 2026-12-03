@@ -27,6 +27,7 @@ import {
   safeGoto as nfSafeGoto,
   fortressMicroStep as nfFortressMicroStep,
   approachNoteProgress as nfApproachNoteProgress,
+  approachResetCombatFailures as nfApproachResetCombatFailures,
   approachLevelStalled as nfApproachLevelStalled,
   approachTargetDemoted as nfApproachTargetDemoted,
   approachTrailbackStep as nfApproachTrailbackStep,
@@ -38,6 +39,7 @@ import {
   pickBridgeItem as nfPickBridgeItem,
   distH as nfDistH,
   dropSafe as nfDropSafe,
+  blazeFarmNoopActive as nfBlazeFarmNoopActive,
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
 import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
@@ -26327,7 +26329,45 @@ function split5NoteCombatProgressEvent(state, pos) {
   state._split5CombatProgressTrail = trail;
 }
 
-function split5NoteBlazeSwingOutcome(state, blaze, confirmed) {
+function split5ResetSpawnerApproachCombat(bot, state) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object") return false;
+  const out = [];
+  const seen = new Set();
+  const add = (cand) => {
+    const point = cand?.position || cand;
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return;
+    const x = Math.floor(point.x);
+    const y = Number.isFinite(point.y) ? Math.floor(point.y) : Math.floor(me.y);
+    const z = Math.floor(point.z);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const center = { x: x + 0.5, y, z: z + 0.5 };
+    out.push({ x, y, z, d: dist3(me, center) });
+  };
+  add(state._scSpawner);
+  add(state._split5Spawner);
+  add(state._split5SpawnerDemoted);
+  add(state._blazeSpawnerApproach);
+  if (state._split5SpawnerKnown && typeof state._split5SpawnerKnown === "object") {
+    for (const cand of Object.values(state._split5SpawnerKnown)) add(cand);
+  }
+  out.sort((a, b) => a.d - b.d);
+  for (const cand of out) {
+    if (nfApproachResetCombatFailures(bot, cand)) return true;
+  }
+  return false;
+}
+
+function split5NoteConfirmedCombatProgress(bot, state, pos) {
+  if (!state || typeof state !== "object") return;
+  state._split5CombatProgressAt = Date.now();
+  split5NoteCombatProgressEvent(state, pos || bot?.entity?.position || null);
+  split5ResetSpawnerApproachCombat(bot, state);
+}
+
+function split5NoteBlazeSwingOutcome(state, blaze, confirmed, bot = null) {
   const rec = split5BlazeEngagementRec(state, blaze, true);
   if (!rec) return;
   rec.swings += 1;
@@ -26336,8 +26376,7 @@ function split5NoteBlazeSwingOutcome(state, blaze, confirmed) {
     rec.hits += 1;
     rec.futile = 0;
     if (state && typeof state === "object") {
-      state._split5CombatProgressAt = Date.now();
-      split5NoteCombatProgressEvent(state, blaze?.position || null);
+      split5NoteConfirmedCombatProgress(bot, state, blaze?.position || null);
     }
   } else {
     rec.futile = (rec.futile || 0) + 1;
@@ -28747,7 +28786,7 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
   if (state && typeof state === "object") state._split5SwingAt = Date.now();
   const confirmed = await hurtWitness;
   const afterLive = blaze.id != null ? bot.entities?.[blaze.id] : blaze;
-  split5NoteBlazeSwingOutcome(state, blaze, confirmed || (blaze.id != null && (!afterLive || afterLive.isValid === false)));
+  split5NoteBlazeSwingOutcome(state, blaze, confirmed || (blaze.id != null && (!afterLive || afterLive.isValid === false)), bot);
   return { swung: true, confirmed, reason: confirmed ? "hit" : "unconfirmed" };
 }
 
@@ -29040,6 +29079,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     split5MarkBlazeRecovery(state, danger?.reason || "danger");
     split5MarkBlazeBailout(state, danger?.reason || "danger");
     split5NoteBlazeBailoutPosition(state, bot);
+    split5ResetSpawnerApproachCombat(bot, state);
   }
   try {
     bot.clearControlStates?.();
@@ -30253,7 +30293,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     const witnessedHit = await hurtWitness;
     const afterLive = blaze.id != null ? bot.entities?.[blaze.id] : live;
     const confirmed = witnessedHit || (blaze.id != null && (!afterLive || afterLive.isValid === false));
-    split5NoteBlazeSwingOutcome(state, live, confirmed);
+    split5NoteBlazeSwingOutcome(state, live, confirmed, bot);
     if (state && typeof state === "object") state._split5SwingAt = Date.now();
     swings += 1;
     acted = true;
@@ -30972,8 +31012,7 @@ export async function split5BlazeFarmStep(bot, mcData, state, log, seed = {}) {
     if (owned && out && state && typeof state === "object") {
       const rodsAfter = countItem(bot, (i) => i?.name === "blaze_rod");
       if (rodsAfter > rodsBefore) {
-        state._split5CombatProgressAt = Date.now();
-        split5NoteCombatProgressEvent(state, bot?.entity?.position || null);
+        split5NoteConfirmedCombatProgress(bot, state, bot?.entity?.position || null);
       }
       split5NoteFireParalysis(state, out);
       if (!/^approach blaze(?:$| )/.test(String(out?.message || "")) && state._split5ApproachNoop) state._split5ApproachNoop.n = 0;
@@ -31112,6 +31151,72 @@ export function knownFortressReturnDecision(bot, state, site, spawnerCourse = nu
   }
   rec.lastReturnAt = now;
   return { allow: true, reason: onSpawnerCourse ? "far-return-spawner-course" : "far-return", dH, key, rec };
+}
+
+export function legacyBlazeKnownSpawner(bot, state, maxD = 24) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object") return null;
+  const out = [];
+  const seen = new Set();
+  const add = (cand) => {
+    const point = cand?.position || cand;
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return;
+    const x = Math.floor(point.x);
+    const y = Number.isFinite(point.y) ? Math.floor(point.y) : Math.floor(me.y);
+    const z = Math.floor(point.z);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const center = { x: x + 0.5, y, z: z + 0.5 };
+    const d = dist3(me, center);
+    if (d <= maxD) out.push({ x, y, z, d });
+  };
+  add(state._scSpawner);
+  add(state._split5Spawner);
+  add(state._split5SpawnerDemoted);
+  add(state._blazeSpawnerApproach);
+  add(bot?._lastSpawnerDemote);
+  if (state._split5SpawnerKnown && typeof state._split5SpawnerKnown === "object") {
+    for (const cand of Object.values(state._split5SpawnerKnown)) add(cand);
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out[0] || null;
+}
+
+function legacyWornArmorPoints(bot) {
+  try {
+    return armorPoints([5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean));
+  } catch {
+    return 0;
+  }
+}
+
+export function legacyBlazeFightGate(bot, state, blaze = null) {
+  const me = bot?.entity?.position;
+  if (!me) return { blocked: true, reason: "no-position" };
+  const zone = legacyBlazeKnownSpawner(bot, state, 24);
+  if (zone) return { blocked: true, reason: "known-spawner-zone", spawner: zone };
+  if (nfBlazeFarmNoopActive(state)) return { blocked: true, reason: "farm-noop-cooldown" };
+  const core = legacyBlazeKnownSpawner(bot, state, 3.45);
+  if (core) return { blocked: true, reason: "spawner-core", spawner: core };
+  const closePack = split5BlazeEntities(bot, 8).filter((b) => Math.abs((b.position?.y ?? me.y) - me.y) <= 3);
+  if (closePack.length >= 2 && legacyWornArmorPoints(bot) <= 0) return { blocked: true, reason: "pack-no-armor", blazes: closePack.length };
+  return { blocked: false, reason: null };
+}
+
+async function legacyBlazeShieldAbort(bot, blaze, reason) {
+  try { bot.pathfinder?.setGoal?.(null); } catch {}
+  try { bot.clearControlStates?.(); } catch {}
+  try { await equipBestShield(bot); } catch {}
+  try {
+    if (blaze?.position && typeof bot.lookAt === "function") {
+      const aim = typeof blaze.position.offset === "function" ? blaze.position.offset(0, 1.2, 0) : new Vec3(blaze.position.x, blaze.position.y + 1.2, blaze.position.z);
+      await bot.lookAt(aim, true);
+    }
+    activateShieldOnce(bot, true);
+  } catch {}
+  const rods = countItem(bot, "blaze_rod");
+  return { ok: true, phase: "blaze", message: `blaze abort ${reason} rods=${rods}`, milestone: "BLAZE_FIGHT" };
 }
 
 async function phaseNetherBlaze(bot, mcData, state, log) {
@@ -31338,7 +31443,8 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   // below ever gets a turn.
   const earlyPick = await ensureNetherPick(bot, mcData, state, log).catch(() => null);
   if (earlyPick) return typeof earlyPick === "object" ? earlyPick : { ok: true, phase: "blaze", message: `nether pick ${earlyPick}` };
-  const farm = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
+  const legacySpawnerZone = legacyBlazeKnownSpawner(bot, state, 24);
+  const farm = await farmBlazeStep(bot, mcData, legacySpawnerZone ? { ...state, _legacySpawnerZone: legacySpawnerZone } : state, log).catch(() => null);
   const yNow = bot.entity?.position?.y ?? 0;
   if (farm && (!String(farm.message || "").includes("lava") || yNow >= 48)) return farm;
   const horizon = await netherHorizonStep(bot, mcData, state, log).catch(() => null);
@@ -31430,7 +31536,8 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       (state._descentLock &&
         Number.isFinite(state._descentLock.fy) &&
         (bot.entity?.position?.y ?? 0) > state._descentLock.fy + 10));
-  if (blaze && !sameBad && !dyGate) {
+  const legacyGate = blaze ? legacyBlazeFightGate(bot, state, blaze) : { blocked: false };
+  if (blaze && !sameBad && !dyGate && !legacyGate.blocked) {
     // a cached cage inside 24m farms better than this loop — its camp
     // ring/shield/pillar logic owns the blazes it can actually reach
     const cage = state._scSpawner;
@@ -31440,7 +31547,15 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       const camp = await farmBlazeStep(bot, mcData, state, log).catch(() => null);
       if (camp) return camp;
     }
-    const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32 }, mcData);
+    if (Number(bot.health ?? 20) <= 15) return await legacyBlazeShieldAbort(bot, blaze, "hp");
+    const hpBeforeFight = Number(bot.health ?? 20);
+    const hurtAtFightStart = Number(bot?._lastHurtAt || 0);
+    const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32, fleeAtHealth: 15, abortOnHurt: true }, mcData);
+    const hurtInFight =
+      Number(bot.health ?? hpBeforeFight) <= 15 ||
+      Number(bot.health ?? hpBeforeFight) < hpBeforeFight - 0.05 ||
+      Number(bot?._lastHurtAt || 0) > hurtAtFightStart;
+    if (hurtInFight) return await legacyBlazeShieldAbort(bot, blaze, "hurt");
     // a blaze outside the 32m combat reach leaves intent stuck on "fight"
     // while the attack refuses forever — close the gap instead, but only
     // on a verified leg: a blaze hovering over the moat stays a bow

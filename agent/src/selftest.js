@@ -21153,6 +21153,112 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter147 run-167 A: combat proof inside a validated cage ring resets old
+  // road failures, local micro-refusals cannot 180s-demote that working cage,
+  // while the same refusal series still demotes a genuinely far dead end.
+  {
+    const cage147 = { x: 6, y: 50, z: 0 };
+    const b147 = mkNetherBot135({}, { pos: new Vec3(1.5, 52, 0.5), fallback: () => "air" });
+    fort133.noteBlazeSpawnerTarget(b147, cage147);
+    fort133.approachNoteProgress(b147, cage147);
+    const key147 = "6,50,0";
+    const rec147 = b147._approachLevelProgress?.[key147];
+    if (rec147) {
+      rec147.hardFails = 5;
+      rec147.quietSteps = 22;
+      rec147.cumMs = 120000;
+      rec147.lastImproveAt = Date.now() - 90000;
+    }
+    const reset147 = fort133.approachResetCombatFailures(b147, cage147);
+    const resetClean147 = rec147?.hardFails === 0 && rec147?.quietSteps === 0 && rec147?.cumMs === 0;
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(b147, cage147, "refused", "path-unstandable;micro=bridge-place-fail");
+    const localDemoted147 = fort133.approachTargetDemoted(b147, cage147);
+    b147.entity.position = new Vec3(30.5, 52, 0.5);
+    for (let i = 0; i < 6; i++) fort133.approachNoteAccessOutcome(b147, cage147, "refused", "path-unstandable;micro=bridge-place-fail");
+    const farDemoted147 = fort133.approachTargetDemoted(b147, cage147);
+    check(
+      "iter147: combat-zone approach reset suppresses local spawner demote but preserves far dead-end demote",
+      reset147 === true && resetClean147 === true && localDemoted147 === false && farDemoted147 === true,
+      `reset=${reset147} local=${localDemoted147} far=${farDemoted147} rec=${JSON.stringify(rec147)}`
+    );
+  }
+
+  // iter147 run-167 B: a known cage owns its 24m fight radius even while its
+  // demote TTL is active; outside that radius a farm no-op cooldown is a real
+  // cooldown for the unprotected legacy fight branch.
+  {
+    const srcDir147 = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc147 = fs.readFileSync(path.join(srcDir147, "progression.js"), "utf8");
+    const cage147b = { x: 6, y: 68, z: 0 };
+    const bZone147 = mkNetherBot135({}, { pos: new Vec3(1.5, 67, 0.5), fallback: () => "air" });
+    fort133.noteBlazeSpawnerTarget(bZone147, cage147b);
+    bZone147._approachLevelProgress = bZone147._approachLevelProgress || Object.create(null);
+    bZone147._approachLevelProgress["6,68,0"] = { demotedUntil: Date.now() + 180000 };
+    bZone147.entities[14701] = { id: 14701, name: "blaze", type: "mob", isValid: true, position: new Vec3(3.5, 68, 0.5) };
+    const stZone147 = { _scSpawner: cage147b };
+    const gateZone147 = prog133.legacyBlazeFightGate(bZone147, stZone147, bZone147.entities[14701]);
+    const bFar147 = mkNetherBot135({}, { pos: new Vec3(40.5, 67, 0.5), fallback: () => "air" });
+    bFar147.entities[14702] = { id: 14702, name: "blaze", type: "mob", isValid: true, position: new Vec3(42.5, 68, 0.5) };
+    const stFar147 = { _scSpawner: cage147b, _blazeFarmNoop: { key: "blaze:14702", until: Date.now() + 20000 } };
+    const gateCooldown147 = prog133.legacyBlazeFightGate(bFar147, stFar147, bFar147.entities[14702]);
+    const gateOpen147 = prog133.legacyBlazeFightGate(bFar147, { _scSpawner: cage147b }, bFar147.entities[14702]);
+    check(
+      "iter147: legacy blaze fallthrough is closed near a demoted known spawner and during farm no-op cooldown",
+      gateZone147.blocked === true && gateZone147.reason === "known-spawner-zone" &&
+        gateCooldown147.blocked === true && gateCooldown147.reason === "farm-noop-cooldown" &&
+        gateOpen147.blocked === false &&
+        /const farm = await farmBlazeStep/.test(progSrc147) && /_legacySpawnerZone/.test(progSrc147) &&
+        /!legacyGate\.blocked/.test(progSrc147) &&
+        /abortOnHurt: true/.test(progSrc147),
+      `zone=${JSON.stringify(gateZone147)} cool=${JSON.stringify(gateCooldown147)} open=${JSON.stringify(gateOpen147)}`
+    );
+  }
+
+  // iter147 run-167 B/C: the far legacy blaze owner honors an active no-op
+  // cooldown, stops a zero-armor rush into a close pack, and a first hurt/hp
+  // drop aborts the melee behind the shield instead of riding the chase down.
+  {
+    const mc147 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const mkFight147 = (ids) => {
+      const w = { [key135(0, 67, 0)]: "netherrack", [key135(1, 67, 0)]: "netherrack", [key135(2, 67, 0)]: "netherrack" };
+      const b = mkNetherBot135(w, {
+        pos: new Vec3(0.5, 68, 0.5),
+        items: [{ name: "stone_sword", count: 1 }],
+        shield45: true,
+        health: 20,
+        fallback: () => "air",
+      });
+      ids.forEach((id, i) => {
+        b.entities[id] = { id, name: "blaze", type: "mob", isValid: true, position: new Vec3(2 + i * 0.7, 68, 0.5) };
+      });
+      return b;
+    };
+    const bCool147 = mkFight147([14731]);
+    const stCool147 = { _blazeFarmNoop: { key: "blaze:14731", until: Date.now() + 20000 } };
+    const outCool147 = await fort133.farmBlazeStep(bCool147, mc147, stCool147, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+
+    const bPack147 = mkFight147([14741, 14742]);
+    const outPack147 = await fort133.farmBlazeStep(bPack147, mc147, {}, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    const packAttacks147 = bPack147._hist.filter((h) => h === "attack").length;
+
+    const bHurt147 = mkFight147([14751]);
+    let swings147 = 0;
+    bHurt147.attack = async () => {
+      swings147 += 1;
+      bHurt147.health = 18;
+      bHurt147._lastHurtAt = Date.now();
+    };
+    const outHurt147 = await fort133.farmBlazeStep(bHurt147, mc147, {}, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    check(
+      "iter147: legacy blaze farm respects no-op cooldown, pack/no-armor rush ban, and first-hurt shield abort",
+      outCool147 == null &&
+        outPack147?.message === "blaze abort pack-no-armor" && packAttacks147 === 0 &&
+        outHurt147?.message === "blaze abort hurt" && swings147 === 1 &&
+        bHurt147._hist.some((h) => h === "activate:true"),
+      `cool=${JSON.stringify(outCool147)} pack=${JSON.stringify(outPack147)}/${packAttacks147} hurt=${JSON.stringify(outHurt147)}/${swings147} hist=${bHurt147._hist.join(",").slice(0,180)}`
+    );
+  }
+
 }
 
 console.log(

@@ -1223,6 +1223,12 @@ async function boundedCombat(bot, action) {
   if (!isPrey && Number(bot.health) <= fleeAtHealth) {
     return { ok: false, message: `combat refused at low health (${bot.health})` };
   }
+  const hp0 = Number(bot.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  const hurtAbort = () =>
+    action.abortOnHurt === true &&
+    !isPrey &&
+    (Number(bot.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0);
 
   await equipBestWeapon(bot, action.weapon);
   const targetId = target.id;
@@ -1239,6 +1245,10 @@ async function boundedCombat(bot, action) {
 
   try {
     while (Date.now() < deadline) {
+      if (hurtAbort()) {
+        try { bot.pathfinder.setGoal(null); } catch { }
+        return { ok: false, message: `retreated from ${label}: hurt, health=${bot.health}, hits=${hits}` };
+      }
       if (!isPrey && Number(bot.health) <= fleeAtHealth) {
         return { ok: false, message: `retreated from ${label}: health=${bot.health}, hits=${hits}` };
       }
