@@ -27826,6 +27826,22 @@ function split5SpawnerCenter(spawnerPos) {
   };
 }
 
+function split5HorizontalDistance(a, b) {
+  if (!a || !b) return Infinity;
+  return Math.hypot(Number(a.x) - Number(b.x), Number(a.z) - Number(b.z));
+}
+
+export function split5ElevatedSpawnerDropEscape(fromPos, goal, spawnerPos) {
+  const spawner = split5SpawnerCenter(spawnerPos);
+  const from = split5RetreatPoint(fromPos);
+  const to = split5RetreatPoint(goal);
+  if (!spawner || !from || !to) return false;
+  if (!(from.y > spawner.y + 0.2)) return false;
+  const drop = from.y - to.y;
+  if (drop < 0.45 || drop > 1.35) return false;
+  return split5HorizontalDistance(to, spawner) >= split5HorizontalDistance(from, spawner) + 0.12;
+}
+
 function split5BlazeRetreatContext(bot, spawnerPos = null) {
   const me = bot?.entity?.position;
   if (!me) return { list: [], count: 0, centroid: null };
@@ -27865,6 +27881,10 @@ function split5BlazeRetreatMetrics(bot, fromPos, goal, avoid = null) {
   const samples = Math.max(2, Math.ceil(travel * 2));
   let minSpawnerD = startSpawnerD;
   let maxDensity = startDensity;
+  const dropEscape = !!(spawner && split5ElevatedSpawnerDropEscape(from, to, spawner));
+  const startSpawnerH = spawner ? split5HorizontalDistance(from, spawner) : Infinity;
+  const endSpawnerH = spawner ? split5HorizontalDistance(to, spawner) : Infinity;
+  let minSpawnerH = startSpawnerH;
   for (let i = 1; i <= samples; i++) {
     const t = i / samples;
     const q = {
@@ -27872,7 +27892,10 @@ function split5BlazeRetreatMetrics(bot, fromPos, goal, avoid = null) {
       y: from.y + (to.y - from.y) * t,
       z: from.z + (to.z - from.z) * t,
     };
-    if (spawner) minSpawnerD = Math.min(minSpawnerD, dist3(q, spawner));
+    if (spawner) {
+      minSpawnerD = Math.min(minSpawnerD, dist3(q, spawner));
+      minSpawnerH = Math.min(minSpawnerH, split5HorizontalDistance(q, spawner));
+    }
     maxDensity = Math.max(maxDensity, densityAt(q));
   }
   const crowd = context.count >= 3;
@@ -27883,11 +27906,16 @@ function split5BlazeRetreatMetrics(bot, fromPos, goal, avoid = null) {
     reasons.push(reason);
   };
   if (spawner) {
-    if (startSpawnerD > SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && minSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION) reject("enters-spawner");
-    if (startSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && minSpawnerD < startSpawnerD - 0.18) reject("deepers-spawner");
-    if (endSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && endSpawnerD < startSpawnerD - 0.05) reject("ends-in-spawner");
-    if (crowd && endSpawnerD < startSpawnerD - 0.05) reject("crowd-inward");
-    if (crowd && minSpawnerD < startSpawnerD - 0.32) reject("crowd-crosses-inward");
+    if (dropEscape) {
+      if (endSpawnerH < startSpawnerH + 0.08) reject("drop-not-outward");
+      if (minSpawnerH < startSpawnerH - 0.04) reject("drop-crosses-inward");
+    } else {
+      if (startSpawnerD > SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && minSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION) reject("enters-spawner");
+      if (startSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && minSpawnerD < startSpawnerD - 0.18) reject("deepers-spawner");
+      if (endSpawnerD <= SPLIT5_BLAZE_RETREAT_SPAWNER_EXCLUSION && endSpawnerD < startSpawnerD - 0.05) reject("ends-in-spawner");
+      if (crowd && endSpawnerD < startSpawnerD - 0.05) reject("crowd-inward");
+      if (crowd && minSpawnerD < startSpawnerD - 0.32) reject("crowd-crosses-inward");
+    }
   }
   if (crowd) {
     if (endDensity > startDensity || maxDensity > startDensity) reject("density-up");
@@ -28008,6 +28036,9 @@ export function split5RetreatSpot(bot, threatPos, radii = [3, 4, 5, 2], coverOnl
 async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = null, deadline = Infinity, opts = null) {
   const me = bot?.entity?.position;
   if (!me || !threatPos || typeof bot.placeBlock !== "function") return false;
+  const hp0 = Number(bot?.health ?? 20);
+  const hurtAt0 = Number(bot?._lastHurtAt || 0);
+  const hurtAbort = () => Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
   const vx = threatPos.x - me.x;
   const vz = threatPos.z - me.z;
   const vlen = Math.hypot(vx, vz);
@@ -28052,11 +28083,13 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
     return !!(b && !nfIsAir(b) && b.boundingBox === "block" && !nfHotKind(b));
   };
   const placeWallCell = async (x, y, z) => {
-    if (Date.now() > deadline - 120) return false;
-    return await pt(nfPlaceIntoCell(bot, mat, x, y, z), 700, "blaze-wall-place").catch(() => false);
+    const left = deadline - Date.now();
+    if (left < 120 || hurtAbort()) return false;
+    const placed = await pt(nfPlaceIntoCell(bot, mat, x, y, z), Math.max(120, Math.min(700, left - 40)), "blaze-wall-place").catch(() => false);
+    return placed && !hurtAbort();
   };
   const tryCanopy = async () => {
-    if (!highThreat || Date.now() > deadline - 150) return false;
+    if (!highThreat || Date.now() > deadline - 150 || hurtAbort()) return false;
     const x = f.x;
     const y = f.y + 2;
     const z = f.z;
@@ -28080,7 +28113,7 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
   const levels = highThreat ? [0, 1, 2] : [0, 1];
   let newWallColumns = 0;
   for (const cell of ordered) {
-    if (Date.now() > deadline - 180) break;
+    if (Date.now() > deadline - 180 || hurtAbort()) break;
     const colKey = `${cell.x},${cell.z}`;
     if (blazeCells.has(colKey)) continue;
     if (!criticalWallDefense && routeBefore && !split5DeepRetreatPlan(bot, state || {}, threatPos, 4, new Set([colKey]), wallRetreatAvoid)) continue;
@@ -29097,8 +29130,13 @@ export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
         if (p && Math.hypot(p.x - center.x, p.z - center.z) < 1.05 && Math.abs(p.y - center.y) < 2.2) occupied = true;
       }
       if (occupied) continue;
-      const nearestGain = dist3(center, pack.nearest.position) - curNearest;
-      const centroidGain = dist3(center, pack.centroid) - curCentroid;
+      const dropEscape = !!(avoid?.spawnerPos && split5ElevatedSpawnerDropEscape(me, center, avoid.spawnerPos));
+      let nearestGain = dist3(center, pack.nearest.position) - curNearest;
+      let centroidGain = dist3(center, pack.centroid) - curCentroid;
+      if (dropEscape) {
+        nearestGain = Math.max(nearestGain, split5HorizontalDistance(center, pack.nearest.position) - split5HorizontalDistance(me, pack.nearest.position));
+        centroidGain = Math.max(centroidGain, split5HorizontalDistance(center, pack.centroid) - split5HorizontalDistance(me, pack.centroid));
+      }
       const spread = split5BlazeSpread(center, pack.list, pack.nearest.position);
       const spreadGain = curSpread - spread;
       const align = dx * ax + dz * az;
@@ -29106,7 +29144,7 @@ export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
       if (!useful) continue;
       let minD = Infinity;
       for (const blaze of pack.list || []) minD = Math.min(minD, dist3(center, blaze.position));
-      const score = align * 2.4 + nearestGain * 1.5 + centroidGain + spreadGain * 0.025 + Math.min(minD, 5) * 0.12 - Math.abs(dy) * 0.8 - (dx && dz ? 0.25 : 0);
+      const score = align * 2.4 + nearestGain * 1.5 + centroidGain + spreadGain * 0.025 + Math.min(minD, 5) * 0.12 - Math.abs(dy) * (dropEscape ? 0.15 : 0.8) - (dx && dz ? 0.25 : 0);
       if (!best || score > best.score) best = { x, y, z, score, spread };
     }
   }
@@ -29179,6 +29217,12 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell) {
   if (split5SpawnerCrowdCount(bot, spawnerPos) >= 4) {
     if (spawnerD < 3.45) return false;
     if (spawnerD < 5.5 && spawnerD < fromD - 0.05) return false;
+    const spawnerCenter = split5SpawnerCenter(spawnerPos);
+    const spawnerY = Math.floor(spawnerPos.y);
+    const cellY = Math.floor(cell.y);
+    const fromY = cell.from ? Math.floor(cell.from.y) : cellY;
+    const horizontalD = spawnerCenter ? split5HorizontalDistance(center, spawnerCenter) : Infinity;
+    if (spawnerCenter && cellY > spawnerY && horizontalD <= 5 && (cellY > fromY || !cell.from || spawnerD <= fromD + 0.05)) return false;
   }
   if (spawnerD < 3.45) {
     // iter141 keeps the inward dive into the open cage pocket vetoed. The
@@ -29255,7 +29299,10 @@ export function split5SpawnerOutwardRetreatCell(bot, spawnerPos, threatPos = nul
       if (dx && dz && (!cellOpen(fx + dx, fy, fz) || !cellOpen(fx, fy, fz + dz))) continue;
       const center = { x: x + 0.5, y, z: z + 0.5 };
       const endD = dist3(center, spawner);
-      const spawnerGain = endD - curD;
+      const dropEscape = split5ElevatedSpawnerDropEscape(me, center, spawner);
+      const curH = split5HorizontalDistance(me, spawner);
+      const endH = split5HorizontalDistance(center, spawner);
+      const spawnerGain = dropEscape ? endH - curH : endD - curD;
       if (spawnerGain < 0.12) continue;
       let dipsInward = false;
       for (const t of [0.25, 0.5, 0.75]) {
@@ -29264,7 +29311,7 @@ export function split5SpawnerOutwardRetreatCell(bot, spawnerPos, threatPos = nul
           y: me.y + (center.y - me.y) * t,
           z: me.z + (center.z - me.z) * t,
         };
-        if (dist3(q, spawner) < curD - 0.04) dipsInward = true;
+        if (dropEscape ? split5HorizontalDistance(q, spawner) < curH - 0.04 : dist3(q, spawner) < curD - 0.04) dipsInward = true;
       }
       if (dipsInward) continue;
       if (avoidCtx && !split5BlazeRetreatRouteSafe(bot, me, { x, y, z }, avoidCtx)) continue;
@@ -29291,17 +29338,18 @@ export async function split5ShieldForwardSpawnerRetreat(bot, threatPos, spawnerP
   const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
   if (!first || !spawnerPos) return false;
   const hardEnd = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + 1500);
+  const retreatAbort = split5BlazeRetreatAbortWatch(bot, avoid);
   let steps = 0;
   for (; steps < 2; steps++) {
     const left = hardEnd - Date.now();
-    if (left < 240) break;
+    if (left < 240 || retreatAbort()) break;
     const pack = split5CloseBlazePack(bot, 6);
     const aimPos = pack?.nearest?.position || threatPos;
     const cell = split5SpawnerOutwardRetreatCell(bot, spawnerPos, aimPos, avoid);
     if (!cell) break;
     await split5AimShield(bot, aimPos, { force: true });
     const timeoutMs = Math.max(180, Math.min(620, hardEnd - Date.now() - 100));
-    const moved = await controlStepToCell(bot, cell, { facePos: aimPos, timeoutMs, centerTolerance: 0.32, shouldAbort: () => isTouchingHot(bot) }).catch(() => false);
+    const moved = await controlStepToCell(bot, cell, { facePos: aimPos, timeoutMs, centerTolerance: 0.32, shouldAbort: () => isTouchingHot(bot) || retreatAbort() }).catch(() => false);
     await split5AimShield(bot, aimPos, { force: true });
     if (!moved) break;
   }
@@ -29435,16 +29483,56 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   };
   const highHpCrossfire =
     danger?.reason === "crossfire" && Number(bot?.health ?? 20) >= 16 && !danger?.burning && !danger?.feetFire;
-  const responseDeadline = Math.min(deadline, Date.now() + 3000);
+  let responseDeadline = Math.min(deadline, Date.now() + 3000);
+  const closeMeleeBlaze = () => {
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    return split5BlazeEntities(bot, 3.5).find((b) => b?.position && dist3(me, b.position) <= 3.5 && Math.abs(b.position.y - me.y) <= 2.4) || null;
+  };
+  let urgentSince = 0;
+  const noteUrgentPressure = () => {
+    const close = closeMeleeBlaze();
+    if (!close && !hurtDuringResponse()) return null;
+    if (!urgentSince) {
+      urgentSince = Date.now();
+      responseDeadline = Math.min(responseDeadline, urgentSince + 1500);
+    }
+    if (close?.position) threatPos = close.position;
+    return close?.position || threatPos;
+  };
+  const shieldUrgentPressure = async () => {
+    const pos = noteUrgentPressure();
+    if (!pos) return false;
+    await split5ForceShieldUp(bot, pos);
+    return true;
+  };
+  const guardedAttempt = async (fn) => {
+    try {
+      return await fn();
+    } finally {
+      await shieldUrgentPressure();
+    }
+  };
+  const walloffAttempt = (...args) => guardedAttempt(() => split5BlazeLosWall(...args));
+  const backpedalAttempt = (...args) => guardedAttempt(() => split5ShieldForwardBackpedal(...args));
+  const deepRetreatAttempt = (...args) => guardedAttempt(() => split5DeepRetreat(...args));
+  const retreatAttempt = (...args) => guardedAttempt(() => split5RetreatFrom(...args));
+  const coverStepAttempt = (...args) => guardedAttempt(() => split5CoverStep(...args));
   const retreatContext = split5BlazeRetreatContext(bot, spawnerPos || null);
   const meForAvoid = bot?.entity?.position;
   const spawnerForAvoid = split5SpawnerCenter(spawnerPos || null);
   const retreatAvoid = (spawnerForAvoid && meForAvoid && dist3(meForAvoid, spawnerForAvoid) <= 12) || retreatContext.count >= 3
     ? { spawnerPos: spawnerPos || null, state, context: retreatContext }
     : null;
-  const actionLeft = () => responseDeadline - Date.now();
+  const actionLeft = () => {
+    noteUrgentPressure();
+    return responseDeadline - Date.now();
+  };
   const actionTime = (ms = 350) => actionLeft() > ms;
-  const capDeadline = (ms) => Math.min(responseDeadline, Date.now() + ms);
+  const capDeadline = (ms) => {
+    noteUrgentPressure();
+    return Math.min(responseDeadline, Date.now() + ms);
+  };
   if (coverWanted) {
     split5MarkBlazeRecovery(state, danger?.reason || "danger");
     split5MarkBlazeBailout(state, danger?.reason || "danger");
@@ -29455,7 +29543,9 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     bot.clearControlStates?.();
   } catch {}
   threatPos = split5BlazeEntities(bot, 6)[0]?.position || threatPos;
+  noteUrgentPressure();
   await split5ShieldToward(bot, threatPos);
+  await shieldUrgentPressure();
   let fireStep = false;
   const escapeFire = async () => {
     if (!split5FeetFire(bot)) return false;
@@ -29524,14 +29614,14 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (!pack || crowdOutwardTried || !actionTime(Math.min(300, ms))) return false;
     crowdOutwardTried = true;
     const aimPos = pack?.nearest?.position || threatPos;
-    return await split5ShieldForwardSpawnerRetreat(bot, aimPos, spawnerPos, Math.min(responseDeadline, Date.now() + ms), retreatAvoid);
+    return await guardedAttempt(() => split5ShieldForwardSpawnerRetreat(bot, aimPos, spawnerPos, Math.min(responseDeadline, Date.now() + ms), retreatAvoid));
   };
   if ((criticalHurtBurst || criticalBlazePack) && threatPos) {
     threatPos = closePackCritical?.nearest?.position || closeBlaze?.position || threatPos;
     await split5ForceShieldUp(bot, threatPos);
     const criticalEnd = Math.min(responseDeadline, Date.now() + (criticalHurtBurst ? 1250 : 1000));
     const criticalBackpedal = actionTime(300)
-      ? await split5ShieldForwardBackpedal(bot, threatPos, criticalEnd, retreatAvoid)
+      ? await backpedalAttempt(bot, threatPos, criticalEnd, retreatAvoid)
       : false;
     if (criticalBackpedal) {
       await escapeFire();
@@ -29552,7 +29642,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const emergencyLoopBypass = criticalHurtBurst || hpNow <= 12;
     if ((criticalHurtBurst || pinnedCritical) && actionTime(240) && (pinnedCritical || emergencyLoopBypass || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
       if (pinnedCritical) crowdWallTried = true;
-      const walledCritical = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedCritical ? { emergency: true } : null);
+      const walledCritical = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedCritical ? { emergency: true } : null);
       await split5ForceShieldUp(bot, threatPos);
       if (walledCritical) {
         split5NoteBlazeWalloff(state, bot);
@@ -29564,7 +29654,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   }
   const pocketShelter = split5BlazeBailoutPocketed(state, bot) && (hpNow <= 14 || split5CriticalFoodNeed(bot));
   if (pocketShelter && actionTime(250) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
-    const walledPocket = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline);
+    const walledPocket = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline);
     await split5ShieldToward(bot, threatPos);
     if (walledPocket) {
       split5NoteBlazeWalloff(state, bot);
@@ -29577,7 +29667,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     threatPos = closeBlaze.position;
     await split5ShieldToward(bot, threatPos);
     if (fireContact) {
-      const quickBackpedal = await split5ShieldForwardBackpedal(bot, threatPos, Math.min(responseDeadline, Date.now() + 1250), retreatAvoid);
+      const quickBackpedal = await backpedalAttempt(bot, threatPos, Math.min(responseDeadline, Date.now() + 1250), retreatAvoid);
       if (quickBackpedal) {
         const packAfter = split5CloseBlazePack(bot, 6);
         await split5ShieldToward(bot, packAfter?.nearest?.position || threatPos);
@@ -29585,7 +29675,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       }
       const hpLatest = Number(bot?.health ?? hpNow);
       if (fireContact && actionTime(220) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
-        const walledContact = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, Math.min(responseDeadline, Date.now() + 900));
+        const walledContact = await walloffAttempt(bot, threatPos, spawnerPos || null, state, Math.min(responseDeadline, Date.now() + 900));
         await split5ShieldToward(bot, threatPos);
         if (walledContact) {
           split5NoteBlazeWalloff(state, bot);
@@ -29607,7 +29697,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     }
     if (pinnedClose && crowdOutwardTried && !crowdWallTried && actionTime(220)) {
       crowdWallTried = true;
-      const walledPinned = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline, { emergency: true });
+      const walledPinned = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, { emergency: true });
       await split5ShieldToward(bot, threatPos);
       if (walledPinned) {
         split5NoteBlazeWalloff(state, bot);
@@ -29617,21 +29707,21 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       }
     }
     const closeDeadline = responseDeadline;
-    const deepRetreat = await split5DeepRetreat(bot, state, threatPos, capDeadline(1600), mcData, retreatAvoid);
+    const deepRetreat = await deepRetreatAttempt(bot, state, threatPos, capDeadline(1600), mcData, retreatAvoid);
     if (deepRetreat) {
       await escapeFire();
       await split5ShieldToward(bot, threatPos);
       await eatForRecovery();
       return { message: "blaze bailout deep-retreat", fireStep };
     }
-    const retreat = actionTime(520) ? await split5RetreatFrom(bot, mcData, threatPos, capDeadline(950), [5, 4, 3, 2], false, retreatAvoid) : false;
+    const retreat = actionTime(520) ? await retreatAttempt(bot, mcData, threatPos, capDeadline(950), [5, 4, 3, 2], false, retreatAvoid) : false;
     if (retreat) {
       await escapeFire();
       await split5ShieldToward(bot, threatPos);
       await eatForRecovery();
       return { message: "blaze bailout retreat", fireStep };
     }
-    const coverStepNow = actionTime(350) ? await split5CoverStep(bot, threatPos, retreatAvoid) : false;
+    const coverStepNow = actionTime(350) ? await coverStepAttempt(bot, threatPos, retreatAvoid) : false;
     if (coverStepNow) {
       await escapeFire();
       await split5ShieldToward(bot, threatPos);
@@ -29640,7 +29730,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     }
     const emergencyScreen = pinnedClose || pocketShelter || hpNow <= 10 || (hpNow <= 12 && repeatedHurt);
     if (emergencyScreen && actionTime(220) && (!pinnedClose || !crowdWallTried) && (pinnedClose || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
-      const walledEmergency = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedClose ? { emergency: true } : null);
+      const walledEmergency = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedClose ? { emergency: true } : null);
       await split5ShieldToward(bot, threatPos);
       if (walledEmergency) {
         split5NoteBlazeWalloff(state, bot);
@@ -29649,7 +29739,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
         return { message: "blaze bailout walloff", fireStep };
       }
     }
-    const backpedaled = actionTime(300) ? await split5ShieldForwardBackpedal(bot, threatPos, responseDeadline, retreatAvoid) : false;
+    const backpedaled = actionTime(300) ? await backpedalAttempt(bot, threatPos, responseDeadline, retreatAvoid) : false;
     if (backpedaled) {
       await escapeFire();
       const packAfter = split5CloseBlazePack(bot, 6);
@@ -29672,7 +29762,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   }
   const walloffLooping = () => split5BlazeWalloffLoop(bot, state, split5CloseBlazeLos(bot, SPLIT5_CLOSE_BLAZE_BAILOUT_DIST));
   let moved = false;
-  const coveredMove = actionTime(520) ? await split5RetreatFrom(bot, mcData, threatPos, capDeadline(1050), [5, 4, 3, 2], true, retreatAvoid) : false;
+  const coveredMove = actionTime(520) ? await retreatAttempt(bot, mcData, threatPos, capDeadline(1050), [5, 4, 3, 2], true, retreatAvoid) : false;
   await escapeFire();
   if (coveredMove) {
     moved = true;
@@ -29690,7 +29780,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     }
   }
   let walled = false;
-  if (!walloffLooping() && actionTime(220)) walled = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline);
+  if (!walloffLooping() && actionTime(220)) walled = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline);
   await split5ShieldToward(bot, threatPos);
   if (walled) {
     split5NoteBlazeWalloff(state, bot);
@@ -29699,7 +29789,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     return { message: "blaze bailout walloff", fireStep };
   }
   if (!moved && actionTime(650)) {
-    moved = await split5RetreatFrom(bot, mcData, threatPos, capDeadline(950), [5, 4, 3, 2], false, retreatAvoid);
+    moved = await retreatAttempt(bot, mcData, threatPos, capDeadline(950), [5, 4, 3, 2], false, retreatAvoid);
     await escapeFire();
   }
   if (moved && !losNow()) {
@@ -29708,7 +29798,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   }
   if (moved && losNow()) {
     walled = false;
-    if (!walloffLooping() && actionTime(220)) walled = await split5BlazeLosWall(bot, threatPos, spawnerPos || null, state, responseDeadline);
+    if (!walloffLooping() && actionTime(220)) walled = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline);
     await split5ShieldToward(bot, threatPos);
     if (walled) {
       split5NoteBlazeWalloff(state, bot);
@@ -29721,7 +29811,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     await eatForRecovery();
     return { message: moved ? "blaze bailout retreat" : "blaze recovery hold", fireStep };
   }
-  const coverStep = actionTime(350) ? await split5CoverStep(bot, threatPos, retreatAvoid) : false;
+  const coverStep = actionTime(350) ? await coverStepAttempt(bot, threatPos, retreatAvoid) : false;
   if (coverStep) {
     await escapeFire();
     await split5ShieldToward(bot, threatPos);
@@ -29730,7 +29820,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   }
   const closePackNow = split5CloseBlazePack(bot, 6);
   if ((closePackNow?.list?.length || 0) >= 2 && actionTime(300)) {
-    const backpedaled = await split5ShieldForwardBackpedal(bot, closePackNow.nearest?.position || threatPos, responseDeadline, retreatAvoid);
+    const backpedaled = await backpedalAttempt(bot, closePackNow.nearest?.position || threatPos, responseDeadline, retreatAvoid);
     if (backpedaled) {
       await escapeFire();
       const packAfter = split5CloseBlazePack(bot, 6);
@@ -29738,7 +29828,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       return { message: "blaze bailout backpedal", fireStep };
     }
   }
-  const deepRetreat = actionTime(500) ? await split5DeepRetreat(bot, state, threatPos, capDeadline(1300), mcData, retreatAvoid) : false;
+  const deepRetreat = actionTime(500) ? await deepRetreatAttempt(bot, state, threatPos, capDeadline(1300), mcData, retreatAvoid) : false;
   if (deepRetreat) {
     await escapeFire();
     await split5ShieldToward(bot, threatPos);
@@ -29770,7 +29860,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   return { message: fireStep ? "blaze fire stepoff hold" : "blaze bailout held", fireStep };
 }
 
-async function split5BlazeSafetyResponse(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
+export async function split5BlazeSafetyResponse(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
   const fallbackThreat = (nearby?.length ? nearby : danger?.nearby)?.[0]?.position || null;
   let aimBusy = false;
   try {
@@ -30123,7 +30213,14 @@ export function split5SpawnerStand(bot, spawnerPos) {
   const base = Math.atan2(me.z - cz, me.x - cx);
   const spawnerY = Math.floor(spawnerPos.y);
   const meY = Math.floor(me.y);
-  const ys = [...new Set([spawnerY, spawnerY - 1, ...(Math.abs(meY - spawnerY) <= 1 ? [meY] : []), spawnerY + 1])];
+  const battleFloor = split5SpawnerBattleFloorAllowed(bot, spawnerPos);
+  const ys = [...new Set([
+    spawnerY,
+    spawnerY - 1,
+    ...(Math.abs(meY - spawnerY) <= 1 ? [meY] : []),
+    ...(battleFloor ? [meY, meY + 1, meY - 1] : []),
+    spawnerY + 1,
+  ])];
   const crowded = split5SpawnerCrowdCount(bot, spawnerPos) >= 4;
   const pathOpts = split5SpawnerBattlePathOpts(bot, spawnerPos);
   for (const radius of crowded ? [6.2, 6.8, 5.6] : [3.2, 3.6, 2.8]) {
@@ -30131,6 +30228,7 @@ export function split5SpawnerStand(bot, spawnerPos) {
       for (const y of ys) {
         const x = Math.floor(cx + Math.cos(base + turn) * radius);
         const z = Math.floor(cz + Math.sin(base + turn) * radius);
+        if (battleFloor && Math.abs(y - spawnerY) > 4) continue;
         const goal = { x, y, z };
         const standD = dist3({ x: x + 0.5, y, z: z + 0.5 }, spawnerPos);
         if (crowded ? (standD < 5.5 || standD > 8) : standD > 4.2) continue;
@@ -31287,9 +31385,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     }
     const startPos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     const startD = startPos ? dist3(startPos, target.position) : Infinity;
+    const approachAcceptCell = spawner?.position ? (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell) : null;
     const stepped = fight.occluded
       ? null
-      : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000), { allowBlazeContact: true }).catch(() => null);
+      : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + 9000), { allowBlazeContact: true, acceptCell: approachAcceptCell }).catch(() => null);
     const contact = await contactAfterApproach(rods);
     if (contact) return contact;
     split5NoteBlazeApproach(bot, state, target, startPos, startD, stepped === "went" || stepped === "near");
@@ -31438,6 +31537,36 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (escalation) return escalation;
       }
       return split5FarmResult("blaze spawner contact probe", rods);
+    }
+    const campPack = split5CloseBlazePack(bot, 6);
+    const campWidePinned = !!(
+      (campPack?.list?.length || 0) >= 2 &&
+      campPack.spread > 120 &&
+      !split5BlazeBackpedalCell(bot, campPack, spawner?.position ? { spawnerPos: spawner.position, state } : null)
+    );
+    const campPokeTarget = hpNow >= 17 && split5HasShield(bot) && !campWidePinned
+      ? split5BlazePokeCandidate(bot, state, blazes, { maxDistance: 4.2 })
+      : null;
+    if (campPokeTarget) {
+      const poke = await split5ShieldedBlazePoke(bot, mcData, state, campPokeTarget, Math.min(deadline, Date.now() + 1500), {
+        minHp: 17,
+        maxDistance: 4.2,
+        allowPack: true,
+      });
+      if (poke.swung) {
+        rods = countItem(bot, (i) => i?.name === "blaze_rod");
+        return split5FarmResult("blaze shielded melee", rods);
+      }
+    }
+    const meCamp = bot.entity?.position || me;
+    const hiddenClose = hpNow >= 18 && split5HasShield(bot) && meCamp && !split5DirectBlazeLos(bot)
+      ? blazes
+          .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) <= 3.2 && !split5LineOfSight(bot, meCamp, b.position))
+          .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position))
+      : [];
+    if (hiddenClose.length) {
+      const opened = await split5OpenUnreachablePeephole(bot, mcData, state, hiddenClose[0].position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
+      if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
     }
     return split5FarmResult(fire.fires > 0 ? (fire.dangerous ? "blaze fire danger hold" : "blaze fire blocks camp") : "camp blaze spawner", rods);
   }

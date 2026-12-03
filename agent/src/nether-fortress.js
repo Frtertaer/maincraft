@@ -12431,6 +12431,10 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
       // six-block shelf under that target. Close work still cannot drift down.
       if (dy < 0 && ty >= by && (!fallbackDown || by - 1 < ty - 6)) continue;
       if (approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z)) continue;
+      if (typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy, dir })) {
+        sawCellVeto = true;
+        continue;
+      }
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
         approachNoteCellVeto(bot, x, y, z);

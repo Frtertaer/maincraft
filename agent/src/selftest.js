@@ -21531,6 +21531,104 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const prog151 = await import("./progression.js");
+    const src151 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "progression.js"), "utf8");
+    const bGate151 = mkNetherBot135({}, { pos: new Vec3(-1.5, 49, 0.5), shield45: true, fallback: () => "air" });
+    for (let i = 0; i < 4; i++) bGate151.entities[15101 + i] = { id: 15101 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0 + i * 0.25, 48, 0.5) };
+    const spawnerGate151 = { x: 2, y: 48, z: 0 };
+    const climbGate151 = prog151.split5SpawnerContactCellSafe(bGate151, spawnerGate151, { x: -2, y: 49, z: 0, from: { x: -2, y: 48, z: 0 } });
+    const bCalmGate151 = mkNetherBot135({}, { pos: new Vec3(-1.5, 49, 0.5), shield45: true, fallback: () => "air" });
+    const calmGate151 = prog151.split5SpawnerContactCellSafe(bCalmGate151, spawnerGate151, { x: -2, y: 49, z: 0, from: { x: -2, y: 48, z: 0 } });
+    const dropOut151 = prog151.split5ElevatedSpawnerDropEscape(new Vec3(0.5, 49, 0.5), { x: -1, y: 48, z: 0 }, spawnerGate151);
+    const dropIn151 = prog151.split5ElevatedSpawnerDropEscape(new Vec3(0.5, 49, 0.5), { x: 1, y: 48, z: 0 }, spawnerGate151);
+    const wUrgent151 = {};
+    for (const [ux, uz] of [[0, 0], [1, 0], [1, 1], [1, -1]]) wUrgent151[key135(ux, 47, uz)] = "nether_bricks";
+    const bUrgent151 = mkNetherBot135(wUrgent151, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      shield45: true,
+      items: [{ name: "netherrack", count: 64 }],
+      fallback: () => "air",
+    });
+    bUrgent151.placeBlock = async (ref, face) => {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      const cell = ref.position.plus(face);
+      bUrgent151._world.set(key135(Math.floor(cell.x), Math.floor(cell.y), Math.floor(cell.z)), "netherrack");
+    };
+    const urgentBlazes151 = [
+      { id: 15151, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.2, 48, 0.4) },
+      { id: 15152, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.6, 48, 1.1) },
+      { id: 15153, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.7, 48, -0.1) },
+    ];
+    for (const blaze of urgentBlazes151) bUrgent151.entities[blaze.id] = blaze;
+    const urgentDanger151 = { reason: "crossfire", cover: true, hurtCount: 2, direct: [urgentBlazes151[0]], nearby: urgentBlazes151 };
+    const urgentAt151 = Date.now();
+    await prog151.split5BlazeSafetyResponse(
+      bUrgent151,
+      { itemsByName: {}, blocksByName: {}, itemsById: {} },
+      {},
+      urgentDanger151,
+      urgentBlazes151,
+      spawnerGate151,
+      Date.now() + 5000
+    );
+    const urgentMs151 = Date.now() - urgentAt151;
+    check(
+      "iter151: close-blaze bailout is urgent-capped/shielded and crowd approach cannot climb the open spawner ledge",
+      climbGate151 === false && calmGate151 === true && dropOut151 === true && dropIn151 === false &&
+        urgentMs151 <= 2100 && bUrgent151._hist.includes("activate:true") &&
+        /urgentSince \+ 1500/.test(src151) && /hurtAbort/.test(src151) && /walloffAttempt/.test(src151) && /acceptCell: approachAcceptCell/.test(src151),
+      `climb=${climbGate151} calm=${calmGate151} drop=${dropOut151}/${dropIn151} urgentMs=${urgentMs151} hist=${bUrgent151._hist.join(",").slice(0, 120)}`
+    );
+
+    const wStand151 = {};
+    for (let x = -8; x <= 5; x++) for (let z = -4; z <= 4; z++) wStand151[key135(x, 44, z)] = "netherrack";
+    const bStand151 = mkNetherBot135(wStand151, { pos: new Vec3(-4.5, 45, 0.5), shield45: true, fallback: () => "air" });
+    for (let i = 0; i < 4; i++) bStand151.entities[15121 + i] = { id: 15121 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.6 + i * 0.25, 48, 0.4 + (i % 2) * 0.4) };
+    const standSpawner151 = { x: 2, y: 48, z: 0 };
+    const standLow151 = prog151.split5SpawnerStand(bStand151, standSpawner151);
+    const bCalmStand151 = mkNetherBot135(wStand151, { pos: new Vec3(-4.5, 45, 0.5), shield45: true, fallback: () => "air" });
+    const standLowCalm151 = prog151.split5SpawnerStand(bCalmStand151, standSpawner151);
+    check(
+      "iter151: lower non-brick battle floor ends no-brick-stand churn only while the spawner fight is live",
+      prog151.split5SpawnerBattleFloorAllowed(bStand151, standSpawner151) === true &&
+        !!standLow151 && standLow151.y === 45 && standLowCalm151 == null &&
+        ![...bStand151._world.values()].includes("nether_bricks"),
+      `stand=${JSON.stringify(standLow151)} calm=${JSON.stringify(standLowCalm151)} allowed=${prog151.split5SpawnerBattleFloorAllowed(bStand151, standSpawner151)}`
+    );
+
+    const wPoke151 = {
+      [key135(0, 47, 0)]: "nether_bricks",
+      [key135(4, 47, 0)]: "nether_bricks",
+      [key135(1, 48, 0)]: "spawner",
+    };
+    const bPoke151 = mkNetherBot135(wPoke151, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    let pokeHits151 = 0;
+    bPoke151.attack = async () => { pokeHits151 += 1; bPoke151._hist.push("attack:blaze"); };
+    bPoke151.entities[15141] = { id: 15141, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.2, 48, 0.5) };
+    const stPoke151 = { fortressContact: true, _unreachable: { "4,48,0": { fails: 4, bestDist: 0 } } };
+    const outPoke151 = await prog151.split5BlazeFarmStep(
+      bPoke151,
+      { itemsByName: {}, blocksByName: {}, itemsById: {} },
+      stPoke151,
+      () => {},
+      { spawner: { x: 1, y: 48, z: 0 } }
+    );
+    check(
+      "iter151: reachable camp blaze gets a shielded strike instead of an empty camp tick",
+      outPoke151?.message === "blaze shielded melee" && pokeHits151 === 1 &&
+        bPoke151._hist.includes("deactivate") && bPoke151._hist.includes("activate:true"),
+      `msg=${outPoke151?.message} hits=${pokeHits151} hist=${bPoke151._hist.join(",").slice(0, 180)}`
+    );
+  }
+
 }
 
 console.log(
