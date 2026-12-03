@@ -878,19 +878,14 @@ function dropSafe(bot, x, y, z) {
 // once the target cell holds a non-hot solid.
 async function placeIntoCell(bot, item, px, py, pz) {
   if (!item || typeof bot.placeBlock !== "function") return false;
-  try {
-    await bot.equip(item, "hand");
-  } catch {
-    return false;
-  }
+  const end = approachPlaceBudgetEnd(2200);
+  const eq = await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(end - Date.now()));
+  if (eq.timeout || eq.error) return false;
   for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    if (Date.now() > end - 40) break;
     const ref = blockAt(bot, px + dx, py + dy, pz + dz);
     if (!ref || isAir(ref) || hotKind(ref) || ref.boundingBox !== "block") continue;
-    try {
-      await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz));
-    } catch {
-      continue; // face refused or out of reach — try the next neighbor
-    }
+    await approachTimed(() => bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)), approachPlaceCallMs(end - Date.now()));
     const now = blockAt(bot, px, py, pz);
     if (now && !isAir(now) && !hotKind(now)) return true;
   }
@@ -11145,6 +11140,41 @@ const APPROACH_BRIDGE_MATS = [
 const APPROACH_BRIDGE_MAX = 14;
 const APPROACH_VETO_MS = 90000;
 const APPROACH_BRIDGE_THREAT = /^(ghast|blaze|skeleton|wither_skeleton|piglin|piglin_brute|hoglin|zoglin|magma_cube)$/;
+const APPROACH_PLACE_CALL_MS = 750;
+const APPROACH_PLACE_TOTAL_MS = 2600;
+
+function approachScaledMs(ms) {
+  return process.env.SELFTEST_FAST === "1" ? Math.max(35, Math.ceil(ms / 20)) : ms;
+}
+
+// mineflayer place/equip calls wait on server acks. A refused edge click can
+// otherwise pin one micro-candidate for tens of seconds; bounding the wait
+// never weakens the verification below — the world is still re-read before
+// any movement — it only lets the next independently vetted candidate run.
+async function approachTimed(fn, ms) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("__approach_timeout__"), Math.max(20, ms));
+    if (timer.unref) timer.unref();
+  });
+  const raced = await Promise.race([
+    Promise.resolve()
+      .then(fn)
+      .then((value) => ({ value }))
+      .catch((error) => ({ error })),
+    timeout,
+  ]);
+  if (timer) clearTimeout(timer);
+  return raced === "__approach_timeout__" ? { timeout: true } : raced;
+}
+
+function approachPlaceBudgetEnd(ms = APPROACH_PLACE_TOTAL_MS) {
+  return Date.now() + approachScaledMs(ms);
+}
+
+function approachPlaceCallMs(remaining = APPROACH_PLACE_CALL_MS) {
+  return Math.max(35, Math.min(approachScaledMs(APPROACH_PLACE_CALL_MS), remaining));
+}
 
 function approachBridgeItem(bot) {
   const items = invItems(bot);
@@ -11225,7 +11255,7 @@ function approachShelfBypassMetrics(m) {
   if (!m || !(m.hd > APPROACH_BUDGET_HORIZ_M)) return false;
   const by = Math.floor(m.my);
   const ty = Math.floor(m.ty);
-  return ty >= by && by - 1 >= ty - 6;
+  return ty + 1 >= by && by - 1 >= ty - 6;
 }
 
 function approachInWorkZone(m) {
@@ -11830,17 +11860,33 @@ function approachBridgeThreat(bot) {
 }
 
 async function approachBridgeStableStance(bot, bx, by, bz, deadline) {
-  const end = Math.min(deadline || Date.now() + 700, Date.now() + 700);
+  const end = Math.min(deadline || Date.now() + 700, Date.now() + approachScaledMs(700));
+  let nudged = false;
   while (Date.now() < end) {
     const p = bot?.entity?.position;
     if (!p) return false;
-    const centered = Math.floor(p.x) === bx && Math.floor(p.z) === bz && Math.abs(p.y - by) < 0.25;
+    const inCell = Math.floor(p.x) === bx && Math.floor(p.z) === bz && Math.abs(p.y - by) < 0.25;
+    const centered = inCell && Math.hypot(p.x - (bx + 0.5), p.z - (bz + 0.5)) <= 0.2;
     // Mocks often omit onGround; a real client must be settled, not falling
     // through the placement cell while the server validates entity overlap.
     if (centered && bot.entity?.onGround !== false) return true;
+    if (inCell && !centered && !nudged && bot.entity?.onGround !== false) {
+      nudged = true;
+      await controlStepToCell(bot, { x: bx, y: by, z: bz }, { timeoutMs: approachScaledMs(520), centerTolerance: 0.18 }).catch(() => false);
+    }
     await sleep(70);
   }
   return false;
+}
+
+function entityOverlapsCell(bot, x, y, z) {
+  const p = bot?.entity?.position;
+  if (!p) return false;
+  const hw = 0.3;
+  const height = 1.8;
+  return p.x + hw > x && p.x - hw < x + 1 &&
+    p.z + hw > z && p.z - hw < z + 1 &&
+    p.y < y + 1 && p.y + height > y;
 }
 
 function approachDropSkirtScan(bot, x, y, z) {
@@ -11871,8 +11917,9 @@ async function reinforceApproachDropSkirt(bot, x, y, z, target, deadline) {
   if (!mat || bridgeStock(bot) < 16) return "no-material";
   if (!approachBridgeAllowed(bot, target)) return "run-limit";
   let placed = 0;
+  const reinforceEnd = Math.min(deadline, Date.now() + approachScaledMs(3400));
   for (const cell of scan.missing) {
-    if (Date.now() > deadline - 900) return "place-fail";
+    if (Date.now() > reinforceEnd - 120) return "place-fail";
     if (!approachBridgeAllowed(bot, target)) return "run-limit";
     const cur = blockAt(bot, cell.x, cell.y, cell.z);
     if (standableFloor(cur)) continue;
@@ -11896,11 +11943,10 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
   if (y !== by || Math.abs(dx) + Math.abs(dz) !== 1 || typeof bot?.placeBlock !== "function") return false;
   const under = blockAt(bot, bx, by - 1, bz);
   if (!standableFloor(under)) return false;
-  try {
-    await bot.equip(item, "hand");
-  } catch {
-    return false;
-  }
+  const end = approachPlaceBudgetEnd();
+  const remaining = () => Math.max(0, end - Date.now());
+  const eq = await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(remaining()));
+  if (eq.timeout || eq.error) return false;
   try {
     const facePoint = under.position?.offset
       ? under.position.offset(0.5 + dx * 0.5, 0.5, 0.5 + dz * 0.5)
@@ -11908,36 +11954,33 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
     // Server-side placement can be unreliable while the client is still
     // settling after the preceding one-cell move: the target cube may
     // transiently intersect the player hitbox, and Paper then sends no
-    // successful block update. Wait for a stable stance instead of walking
-    // blindly toward the void edge.
-    if (!(await approachBridgeStableStance(bot, bx, by, bz, Date.now() + 700))) {
+    // successful block update. Wait for a stable centered stance instead of
+    // walking blindly toward the void edge, but keep that wait inside the
+    // same hard placement budget.
+    if (!(await approachBridgeStableStance(bot, bx, by, bz, Date.now() + remaining()))) {
       try { bot._lastBridgePlaceError = "unstable-stance"; } catch { /* diagnostic only */ }
       return false;
     }
-    if (typeof bot.lookAt === "function") await bot.lookAt(facePoint, true).catch(() => null);
+    if (typeof bot.lookAt === "function") await approachTimed(() => bot.lookAt(facePoint, true), approachPlaceCallMs(remaining()));
     let lastErr = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        if (attempt === 1 && typeof bot._placeBlockWithOptions === "function") {
-          // Second try uses the lower half of the same vertical face. The
-          // center click can clip the top edge on a shallow shelf; this is
-          // still exactly one use_item_on against the verified under-block.
-          await bot._placeBlockWithOptions(under, new Vec3(dx, 0, dz), { swingArm: "right", half: "bottom", forceLook: true });
-        } else {
-          await bot.placeBlock(under, new Vec3(dx, 0, dz));
-        }
-      } catch (err) {
-        lastErr = err;
-      }
+    const noteErr = (r) => {
+      if (r?.error) lastErr = r.error;
+      else if (r?.timeout) lastErr = new Error("place-timeout");
+    };
+    for (let attempt = 0; attempt < 2 && remaining() > 80; attempt++) {
+      const r = await approachTimed(() => (
+        attempt === 1 && typeof bot._placeBlockWithOptions === "function"
+          ? bot._placeBlockWithOptions(under, new Vec3(dx, 0, dz), { swingArm: "right", half: "bottom", forceLook: true })
+          : bot.placeBlock(under, new Vec3(dx, 0, dz))
+      ), approachPlaceCallMs(remaining()));
+      noteErr(r);
       if (standableFloor(blockAt(bot, x, y - 1, z))) return true;
-      if (typeof bot.lookAt === "function") await bot.lookAt(facePoint, true).catch(() => null);
+      if (typeof bot.lookAt === "function" && remaining() > 80) await approachTimed(() => bot.lookAt(facePoint, true), approachPlaceCallMs(remaining()));
     }
     // If the under-boot edge click is refused, the same destination can
-    // still be anchored through another verified solid neighbor. This is
-    // especially common inside a self-carved 1-wide tunnel: the far/side
-    // mass face is squarely visible while the under-block side face is a
-    // grazing edge click. Every attempt still writes only into the same
-    // target floor cell, and movement remains gated by standableFloor below.
+    // still be anchored through another verified solid neighbor. Every
+    // attempt still writes only into the same target floor cell, and
+    // movement remains gated by standableFloor below.
     if (!standableFloor(blockAt(bot, x, y - 1, z))) {
       const tried = new Set([`${bx},${by - 1},${bz}`]);
       const offsets = [
@@ -11947,6 +11990,7 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
       ];
       const seen = new Set();
       for (const [ox, oy, oz] of offsets) {
+        if (remaining() < 80) break;
         const rk = `${ox},${oy},${oz}`;
         if (seen.has(rk)) continue;
         seen.add(rk);
@@ -11956,11 +12000,7 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
         if (tried.has(`${rx},${ry},${rz}`)) continue;
         const ref = blockAt(bot, rx, ry, rz);
         if (!ref || isAir(ref) || hotKind(ref) || ref.boundingBox !== "block") continue;
-        try {
-          await bot.placeBlock(ref, new Vec3(-ox, -oy, -oz));
-        } catch (err) {
-          lastErr = err;
-        }
+        noteErr(await approachTimed(() => bot.placeBlock(ref, new Vec3(-ox, -oy, -oz)), approachPlaceCallMs(remaining())));
         if (standableFloor(blockAt(bot, x, y - 1, z))) return true;
       }
     }
@@ -11985,11 +12025,47 @@ async function approachOpenJumpCap(bot, mcData, x, y, z, deadline) {
   return ok === true && isAir(blockAt(bot, x, y + 2, z));
 }
 
+function approachFallingRisk(bot, x, y, z) {
+  const falling = (b) => /^(sand|red_sand|gravel)$/.test(b?.name || "");
+  for (let dy = 1; dy <= 4; dy++) {
+    if (falling(blockAt(bot, x, y + dy, z))) return true;
+  }
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let dy = 0; dy <= 2; dy++) {
+      const b = blockAt(bot, x + ox, y + dy, z + oz);
+      if (falling(b) && isAir(blockAt(bot, x + ox, y + dy - 1, z + oz))) return true;
+    }
+  }
+  return false;
+}
+
+// A direct one-block rise needs clearance both over the destination and
+// over the boots at the start of the jump. Open only strict diggable
+// material; digSolid seats the cheapest adequate pick and keeps every hot
+// side check already used by the fortress approach.
+async function approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, deadline) {
+  const cells = [];
+  for (const c of [{ x: bx, y: by + 2, z: bz }, { x, y: y + 2, z }]) {
+    if (!cells.some((o) => o.x === c.x && o.y === c.y && o.z === c.z)) cells.push(c);
+  }
+  for (const c of cells) {
+    const cap = blockAt(bot, c.x, c.y, c.z);
+    if (isAir(cap)) continue;
+    if (hotKind(cap) || !approachDiggable(cap) || approachHotNeighbor(bot, c.x, c.y, c.z)) return false;
+    if (Date.now() > deadline - 700) return false;
+    const ok = await digSolid(bot, mcData, c.x, c.y, c.z, deadline, true);
+    if (ok !== true || !isAir(blockAt(bot, c.x, c.y, c.z))) return false;
+  }
+  return true;
+}
+
 // The cell has already passed the full floor/lava/void/body re-check. A
 // direct centered control step is the last resort for a one-block rise the
 // generic pathfinder refuses inside a tight bore; never use it through a
-// solid jump cap.
+// solid jump cap at either end of the jump arc.
 async function approachDirectStepUp(bot, x, y, z, deadline, opts = {}) {
+  const me = bot?.entity?.position;
+  if (me && !isAir(blockAt(bot, Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z)))) return false;
   if (!isAir(blockAt(bot, x, y + 2, z))) return false;
   const left = deadline - Date.now();
   if (left < 500) return false;
@@ -12173,6 +12249,15 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
   const fallbackDown = ty >= by && horizontalD > 12;
   const canFallbackDown = fallbackDown && by - 1 >= ty - 6;
   const levelRec = approachLevelRecord(bot, target);
+  const targetProgressKey = `${Math.floor(target.x)},${Math.floor(target.y ?? by)},${Math.floor(target.z)}`;
+  const stairPlan = bot?._approachStairPlan;
+  const stairPlanLive = stairPlan && stairPlan.key === targetProgressKey && Date.now() - (stairPlan.at || 0) < 30000;
+  // Once a high target has already produced a hard horizontal refusal, the
+  // next probe leads with +1. The first pass still tries the cheap level
+  // cell; this escalation only stops repeated low-corridor churn after that
+  // proof exists. A live plan direction is pinned first so a half-carved
+  // staircase is finished instead of scattered across several facades.
+  if (ty - by >= 4 && (horizontalD <= 16 || stairPlanLive || (levelRec?.hardFails || 0) > 0 || (levelRec?.quietSteps || 0) > 0)) dyPref = [1, 0, -1];
   const preferDown = canFallbackDown && (opts?.preferDown === true || approachLevelStalled(bot, target));
   const levelDys = dyPref.filter((dy) => dy >= 0);
   const txH = Math.floor(target.x) + 0.5;
@@ -12184,6 +12269,14 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
     return hd < levelRec.bestH - 0.05;
   };
   const dyPasses = [];
+  const stepDirs = approachStepCandidates(me, target);
+  if (stairPlanLive) {
+    stepDirs.sort((a, b) => {
+      const ap = a.x === stairPlan.x && a.z === stairPlan.z ? 0 : 1;
+      const bp = b.x === stairPlan.x && b.z === stairPlan.z ? 0 : 1;
+      return ap - bp;
+    });
+  }
   if (ty >= by) {
     if (preferDown) {
       dyPasses.push({ dys: levelDys, dirTest: productiveForward });
@@ -12207,7 +12300,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
   let sawRunLimit = false;
   let sawWalkFail = false;
   for (const dyPass of dyPasses) {
-   for (const dir of approachStepCandidates(me, target)) {
+   for (const dir of stepDirs) {
     if (dyPass.dirTest && !dyPass.dirTest(dir)) continue;
     const loopInterrupt = interrupted();
     if (loopInterrupt) return { moved: false, reason: loopInterrupt };
@@ -12226,6 +12319,11 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
       if (lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z)) {
         sawLava = true;
         approachNoteCellVeto(bot, x, y, z);
+        continue;
+      }
+      if (dy > 0 && approachFallingRisk(bot, x, y, z)) {
+        sawCellVeto = true;
+        approachNoteCellVeto(bot, x, y, z, 10000);
         continue;
       }
       const floor = blockAt(bot, x, y - 1, z);
@@ -12269,6 +12367,23 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
         }
         const stepEnd = Math.min(deadline, Date.now() + 2600);
         const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
+        if (dy > 0 && cardinal) {
+          const startCap = blockAt(bot, bx, by + 2, bz);
+          const endCap = blockAt(bot, x, y + 2, z);
+          if (!isAir(startCap) || !isAir(endCap)) {
+            if (opts?.moveOnly) {
+              sawWall = true;
+              approachNoteCellVeto(bot, x, y, z, 10000);
+              continue;
+            }
+            const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
+            if (!headroom) {
+              sawWall = true;
+              approachNoteCellVeto(bot, x, y, z, 10000);
+              continue;
+            }
+          }
+        }
         await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
         let went = entityInsideCell(bot, x, y, z);
         const moveInterrupt = interrupted();
@@ -12292,6 +12407,9 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
       }
       if (!opts?.moveOnly && standableFloor(floor) && (approachDiggable(feet) || isAir(feet)) && (approachDiggable(head) || isAir(head))) {
         sawWall = true;
+        if (dy > 0 && ty - by >= 3) {
+          try { bot._approachStairPlan = { key: targetProgressKey, x: dir.x, z: dir.z, at: Date.now() }; } catch { /* best effort */ }
+        }
         // A carved cell must remain dry after the wall opens: lava/fire on any
         // face of the future 1x2 keeps the wall closed.
         if (approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) {
@@ -12337,6 +12455,13 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
         if (standableFloor(blockAt(bot, x, y - 1, z)) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
           const stepEnd = Math.min(deadline, Date.now() + (dy > 0 ? 4200 : 2800));
           const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
+          if (dy > 0 && cardinal) {
+            const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
+            if (!headroom) {
+              approachNoteCellVeto(bot, x, y, z, 10000);
+              continue;
+            }
+          }
           let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
           const carveMoveInterrupt = interrupted();
           if (carveMoveInterrupt && !went) return { moved: false, reason: carveMoveInterrupt };
@@ -12352,16 +12477,13 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
           // centered control step as the fire escape — only after every
           // floor/body/lava/drop check above has passed again.
           if (!went && dy > 0 && cardinal) {
-            try {
-              if (!isAir(blockAt(bot, x, y + 2, z))) await approachOpenJumpCap(bot, mcData, x, y, z, stepEnd);
-            } catch {
-              /* a refused cap leaves the safeGoto verdict in force */
-            }
+            const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
             const capNow = blockAt(bot, x, y + 2, z);
+            const startCapNow = blockAt(bot, bx, by + 2, bz);
             const feetAgain = blockAt(bot, x, y, z);
             const headAgain = blockAt(bot, x, y + 1, z);
             const treadAgain = blockAt(bot, x, y - 1, z);
-            if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+            if (headroom && standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && isAir(startCapNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
               went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts);
             }
           }
@@ -12383,6 +12505,15 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
         // natural dropSafe remains mandatory before the move.
         const stairCardinal = dy === 1 && ty > by && Math.abs(x - bx) + Math.abs(z - bz) === 1;
         if (stairCardinal && isAir(floor) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && !approachHotNeighbor(bot, x, y + 1, z) && dropSafe(bot, x, y, z)) {
+          try { bot._approachStairPlan = { key: targetProgressKey, x: dir.x, z: dir.z, at: Date.now() }; } catch { /* best effort */ }
+          if (entityOverlapsCell(bot, x, y - 1, z)) {
+            await approachBridgeStableStance(bot, bx, by, bz, Date.now() + approachScaledMs(700)).catch(() => false);
+            if (entityOverlapsCell(bot, x, y - 1, z)) {
+              sawPlaceFail = true;
+              approachNoteCellVeto(bot, x, y, z, 10000);
+              continue;
+            }
+          }
           const threat = approachBridgeThreat(bot);
           const mat = threat ? null : approachBridgeItem(bot);
           if (threat) {
@@ -12406,18 +12537,20 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
             const tread = blockAt(bot, x, y - 1, z);
             if (placed && standableFloor(tread) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z)) {
               const stepEnd = Math.min(deadline, Date.now() + 3600);
+              const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
+              if (!headroom) {
+                approachNoteCellVeto(bot, x, y, z, 10000);
+                continue;
+              }
               let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
               if (!went) {
-                try {
-                  if (!isAir(blockAt(bot, x, y + 2, z))) await approachOpenJumpCap(bot, mcData, x, y, z, stepEnd);
-                } catch {
-                  /* cap refusal leaves the placed tread unused */
-                }
+                const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
                 const capNow = blockAt(bot, x, y + 2, z);
+                const startCapNow = blockAt(bot, bx, by + 2, bz);
                 const feetAgain = blockAt(bot, x, y, z);
                 const headAgain = blockAt(bot, x, y + 1, z);
                 const treadAgain = blockAt(bot, x, y - 1, z);
-                if (standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
+                if (headroom && standableFloor(treadAgain) && isAir(feetAgain) && isAir(headAgain) && isAir(capNow) && isAir(startCapNow) && !lavaGoal(bot, x, y, z) && !approachHotNeighbor(bot, x, y, z) && dropSafe(bot, x, y, z)) {
                   went = await approachDirectStepUp(bot, x, y, z, stepEnd, opts);
                 }
               }

@@ -20652,6 +20652,124 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter143 run-163: bounded bridge placement, high-cage staircase headroom,
+  // local demote flanks, and truthful cover-eat retries.
+  {
+    const fort143 = await import("./nether-fortress.js");
+    const prog143 = await import("./progression.js");
+    const { EventEmitter } = await import("events");
+    const md143 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+    const wHang143 = { [key135(0, 47, 0)]: "netherrack" };
+    const bHang143 = mkNetherBot135(wHang143, {
+      items: [{ name: "netherrack", count: 16 }],
+      fallback: () => "air",
+    });
+    bHang143.placeBlock = () => new Promise(() => {});
+    bHang143._approachVetoes = Object.create(null);
+    for (const [vx, vz] of [[-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) bHang143._approachVetoes[`${vx},48,${vz}`] = Date.now() + 8000;
+    const tHang143 = Date.now();
+    const rHang143 = await fort143.fortressMicroStep(bHang143, md143, { x: 4, y: 48, z: 0 }, Date.now() + 5000);
+    const msHang143 = Date.now() - tHang143;
+    const flankBot143 = { entity: { position: new Vec3(-90.5, 66, 0.5) } };
+    const flank143 = prog143.split5FortressFlankCandidate(flankBot143, { x: 0, y: 68, z: 0 }, 0);
+    const flankH143 = flank143 ? Math.hypot(flank143.x + 0.5, flank143.z + 0.5) : Infinity;
+    const shelfTarget143 = { x: 20, y: 68, z: 0 };
+    const shelfBot143 = { entity: { position: new Vec3(0.5, 69, 0.5) } };
+    fort143.approachNoteProgress(shelfBot143, shelfTarget143);
+    for (let i = 0; i < 6; i++) fort143.approachNoteAccessOutcome(shelfBot143, shelfTarget143, "refused", "path-unstandable;micro=no-safe-floor");
+    const shelfLowAfter6 = fort143.approachTargetDemoted(shelfBot143, shelfTarget143);
+    for (let i = 0; i < 6; i++) fort143.approachNoteAccessOutcome(shelfBot143, shelfTarget143, "refused", "path-unstandable;micro=no-safe-floor");
+    const shelfLowAfter12 = fort143.approachTargetDemoted(shelfBot143, shelfTarget143);
+    check(
+      "iter143: bridge placement has a hard candidate budget; local shelf holes get flank budget without a far retreat",
+      rHang143?.moved === false && rHang143?.reason === "bridge-place-fail" && msHang143 < 1200 &&
+        shelfLowAfter6 === false && shelfLowAfter12 === true &&
+        flank143 && flankH143 <= 44 && flank143.y >= 64 && flank143.y <= 80 && flank143.x > flankBot143.entity.position.x,
+      `bridge=${JSON.stringify(rHang143)} ms=${msHang143} shelf=${shelfLowAfter6}/${shelfLowAfter12} flank=${JSON.stringify(flank143)} d=${Math.round(flankH143 * 10) / 10}`
+    );
+
+    const mkStair143 = (hot = false) => {
+      const w = {};
+      for (let sx = -1; sx <= 1; sx++) for (let sz = 0; sz <= 2; sz++) w[key135(sx, 46, sz)] = "netherrack";
+      w[key135(0, 47, 0)] = "netherrack";
+      w[key135(0, 48, 1)] = "netherrack";
+      w[key135(0, 49, 1)] = "netherrack";
+      w[key135(0, 50, 1)] = "netherrack";
+      w[key135(0, 51, 1)] = "netherrack";
+      w[key135(0, 50, 0)] = "netherrack";
+      if (hot) w[key135(1, 49, 1)] = "lava";
+      const b = mkNetherBot135(w, {
+        items: [{ name: "stone_pickaxe", count: 1 }, { name: "netherrack", count: 8 }],
+        fallback: () => "air",
+      });
+      const rawAt = b.blockAt.bind(b);
+      b.blockAt = (p) => {
+        const blk = rawAt(p);
+        if (blk) {
+          blk.type = /^(air|cave_air|void_air)$/.test(blk.name) ? 0 : 1;
+          blk.canHarvest = () => true;
+        }
+        return blk;
+      };
+      const em = new EventEmitter();
+      b.on = em.on.bind(em);
+      b.once = em.once.bind(em);
+      b.removeListener = em.removeListener.bind(em);
+      b.emit = em.emit.bind(em);
+      b.pathfinder.setGoal = (g) => {
+        b.pathfinder.goal = g;
+        if (g) setImmediate(() => em.emit("path_update", { status: "noPath" }));
+      };
+      const set143 = b.setControlState.bind(b);
+      b.setControlState = (k, v) => {
+        set143(k, v);
+        if (k === "forward" && v === true && b._look) b.entity.position = new Vec3(b._look.x, Math.floor(b._look.y), b._look.z);
+      };
+      b._approachLevelProgress = Object.create(null);
+      b._approachLevelProgress["0,55,14"] = { hardFails: 1, bestH: 99, bestD3: 99, bestDy: 99 };
+      return b;
+    };
+    const bStair143 = mkStair143(false);
+    const rStair143 = await fort143.fortressMicroStep(bStair143, md143, { x: 0, y: 55, z: 14 }, Date.now() + 9000);
+    const bHotStair143 = mkStair143(true);
+    const rHotStair143 = await fort143.fortressMicroStep(bHotStair143, md143, { x: 0, y: 55, z: 14 }, Date.now() + 9000);
+    check(
+      "iter143: a spawner six-plus blocks above resumes one facade staircase and clears both jump caps; lava still vetoes",
+      rStair143?.moved === true && rStair143?.reason === "carve-step-up" &&
+        Math.floor(bStair143.entity.position.y) === 49 && Math.floor(bStair143.entity.position.z) === 1 &&
+        bStair143._world.get(key135(0, 50, 0)) === "air" && bStair143._world.get(key135(0, 51, 1)) === "air" &&
+        bStair143._approachStairPlan?.x === 0 && bStair143._approachStairPlan?.z === 1 &&
+        rHotStair143?.moved === false && rHotStair143?.reason === "lava-veto" &&
+        !bHotStair143._hist.some((h) => h.startsWith("dig:")),
+      `stair=${JSON.stringify(rStair143)} pos=${bStair143.entity.position} hot=${JSON.stringify(rHotStair143)} hist=${bStair143._hist.join(",").slice(0,240)} hotHist=${bHotStair143._hist.join(",")}`
+    );
+
+    const pork143 = [{ name: "cooked_porkchop", count: 3 }];
+    const bEat143 = mkNetherBot135({ [key135(0, 47, 0)]: "nether_bricks" }, {
+      health: 6,
+      food: 17,
+      shield45: true,
+      items: pork143,
+      fallback: () => "air",
+    });
+    let consumeCalls143 = 0;
+    bEat143.consume = async () => { consumeCalls143 += 1; bEat143._hist.push("consume"); };
+    const eatLogs143 = [];
+    const threat143 = { position: new Vec3(2.5, 48, 0.5) };
+    await prog143.netherCoverEat(bEat143, md143, threat143, (m) => eatLogs143.push(m));
+    await prog143.netherCoverEat(bEat143, md143, threat143, (m) => eatLogs143.push(m));
+    const deEat143 = bEat143._hist.indexOf("deactivate");
+    const biteEat143 = bEat143._hist.indexOf("consume");
+    const reblockEat143 = bEat143._hist.findIndex((h, i) => h === "activate:true" && i > biteEat143);
+    check(
+      "iter143: cover eat releases the shield before consume, verifies a real bite, re-raises shield, and never rapid-spams failures",
+      consumeCalls143 === 1 && eatLogs143.length === 0 && bEat143.food === 17 &&
+        deEat143 >= 0 && biteEat143 > deEat143 && reblockEat143 > biteEat143 && (bEat143._netherCoverEatFailUntil || 0) > Date.now(),
+      `calls=${consumeCalls143} logs=${eatLogs143.length} food=${bEat143.food} hist=${bEat143._hist.join(",")}`
+    );
+  }
+
 }
 
 console.log(

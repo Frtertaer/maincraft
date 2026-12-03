@@ -29109,6 +29109,68 @@ export async function split5RetreatFromDemotedSpawner(bot, mcData, state, demote
   return null;
 }
 
+const SPLIT5_FORTRESS_FLANK_MIN_H = 24;
+const SPLIT5_FORTRESS_FLANK_MAX_H = 44;
+const SPLIT5_FORTRESS_FLANK_EPISODE_MS = 190000;
+
+// Temporary demotion is a local routing problem, not a reason to resume the
+// portal sweep and lose the fortress. Pick a verified ring/flank cell around
+// the remembered cage: close enough that another corridor or facade can join
+// the structure, but never a fresh 80-90m beam into empty Nether. The y band
+// is anchored on the cage so the scan keeps the structure's working height.
+export function split5FortressFlankCandidate(bot, anchor, slot = 0) {
+  const me = bot?.entity?.position;
+  if (!me || !anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.z)) return null;
+  const cx = Math.floor(anchor.x) + 0.5;
+  const cz = Math.floor(anchor.z) + 0.5;
+  const dx = me.x - cx;
+  const dz = me.z - cz;
+  const dH = Math.hypot(dx, dz);
+  const base = dH > 0.5 ? Math.atan2(dz, dx) : (slot % 4) * Math.PI / 2;
+  const turns = [Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, -Math.PI * 0.75, Math.PI / 4, -Math.PI / 4, Math.PI];
+  const radius = Math.max(SPLIT5_FORTRESS_FLANK_MIN_H, Math.min(SPLIT5_FORTRESS_FLANK_MAX_H - 8, dH + 8)) + (slot % 2) * 4;
+  const angle = base + turns[Math.abs(slot) % turns.length];
+  const ay = Number.isFinite(anchor.y) ? Math.floor(anchor.y) : Math.floor(me.y);
+  const y = Math.max(ay - 4, Math.min(ay + 12, Math.floor(me.y)));
+  return {
+    x: Math.floor(cx + Math.cos(angle) * radius),
+    y,
+    z: Math.floor(cz + Math.sin(angle) * radius),
+    ringH: radius,
+  };
+}
+
+export async function split5FortressFlankStep(bot, mcData, state, deadline) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object") return null;
+  const course = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
+  let anchor = state._split5SpawnerDemoted || null;
+  if (course?.demoted) anchor = course;
+  if (!anchor) return null;
+  const age = Date.now() - (anchor.at || 0);
+  if (!course?.demoted && age > SPLIT5_FORTRESS_FLANK_EPISODE_MS) return null;
+  if (!state.fortressContact && nfDistH(me, anchor) > 48) return null;
+  const key = `${Math.floor(anchor.x)},${Math.floor(anchor.y ?? me.y)},${Math.floor(anchor.z)}`;
+  let rec = state._split5FortressFlank;
+  if (!rec || rec.key !== key || Date.now() - (rec.at || 0) > SPLIT5_FORTRESS_FLANK_EPISODE_MS) {
+    rec = state._split5FortressFlank = { key, n: 0, at: Date.now() };
+  }
+  let cand = split5FortressFlankCandidate(bot, anchor, rec.n || 0);
+  if (!cand) return null;
+  if (Math.hypot(cand.x + 0.5 - me.x, cand.z + 0.5 - me.z) < 2.5) {
+    rec.n = (rec.n || 0) + 1;
+    cand = split5FortressFlankCandidate(bot, anchor, rec.n);
+  }
+  const end = Math.min(Number.isFinite(deadline) ? deadline : Date.now() + 10000, Date.now() + 10000);
+  const stepped = await fortressApproach(bot, mcData, cand, end).catch(() => null);
+  if (stepped === "went" || stepped === "near") {
+    rec.n = 0;
+    return { ok: true, phase: "blaze", message: `spawner flank scan r=${Math.round(cand.ringH)}`, milestone: "FORTRESS" };
+  }
+  rec.n = (rec.n || 0) + 1;
+  return { ok: true, phase: "blaze", message: `spawner flank scan refused r=${Math.round(cand.ringH)}`, milestone: "FORTRESS" };
+}
+
 function split5SpawnerStand(bot, spawnerPos) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return null;
@@ -30743,6 +30805,12 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
       return { ok: true, phase: "blaze", message: `back to known fortress ${known.x},${known.z} d=${d | 0} ${stepped === "went" || stepped === "near" ? "moved" : `refused reason=${bot?._lastFortressApproach?.reason || "unreachable"}`}` };
     }
   }
+  // A freshly demoted cage owns local exploration: sweep beams formerly
+  // carried the bot dozens of meters away from a fortress it had already
+  // found. Ring/flank probes stay inside the structure's working envelope
+  // until the demote TTL expires and split5 can re-approach the cage.
+  const flank = await split5FortressFlankStep(bot, mcData, state, Date.now() + 12000).catch(() => null);
+  if (flank) return flank;
   // systematic sweep around the arrival portal
   const sw = (state.netherSweep = state.netherSweep || { o: { x: Math.round(p.x), z: Math.round(p.z) }, k: 0 });
   const tgt = sweepTarget(sw.o, sw.k);
@@ -30780,13 +30848,21 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
 // off — a full hunger bar IS the regen fuel, so "eat until regen" means
 // bite while food<20. Bounded to ~4 bites so a lost ack can't spend the
 // whole step budget; the reflex's own hp<=14 branch shares the trigger.
-async function netherCoverEat(bot, mcData, threat, log) {
+export async function netherCoverEat(bot, mcData, threat, log) {
+  if ((bot?._netherCoverEatFailUntil || 0) > Date.now()) return;
+  const raiseShield = () => {
+    try {
+      if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
+    } catch {
+      /* shield raise is best-effort */
+    }
+  };
   try {
     if (bot.inventory?.slots?.[45]?.name !== "shield") {
       const sh = (bot.inventory?.items?.() || []).find((i) => i?.name === "shield");
       if (sh) await pt(bot.equip(sh, "off-hand"), 4000, "equip shield");
     }
-    bot.activateItem(true); // off-hand shield up
+    raiseShield();
   } catch {
     /* shield raise is best-effort */
   }
@@ -30795,20 +30871,36 @@ async function netherCoverEat(bot, mcData, threat, log) {
     const food = (bot.inventory?.items?.() || []).find((i) => i?.name === "cooked_porkchop");
     if (!food || typeof bot.consume !== "function") break;
     bot._eating = true;
+    let outcome = "error";
     try {
+      // A raised off-hand shield owns the use-item state. Release it before
+      // consume(), then raise it again as soon as the bite settles; eating
+      // and blocking can never share the same client tick cleanly.
+      deactivateShieldUse(bot);
       if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), 4000, "equip food");
-      await Promise.race([bot.consume(), sleep(2800)]);
+      await sleep(80); // let heldItemChanged settle — it must not finish the new eatingTask
+      const foodBefore = Number(bot.food ?? 0);
+      const countBefore = countItem(bot, "cooked_porkchop");
+      const consumeP = Promise.resolve()
+        .then(() => bot.consume())
+        .then(() => "done")
+        .catch(() => "error");
+      outcome = await Promise.race([consumeP, sleep(2800).then(() => "timeout")]);
+      if (outcome === "timeout") deactivateShieldUse(bot);
+      await sleep(140);
+      const ate = outcome === "done" && ((bot.food ?? 0) > foodBefore || countItem(bot, "cooked_porkchop") < countBefore);
+      if (!ate) {
+        bot._netherCoverEatFailUntil = Date.now() + 1400;
+        break; // instant ack/cancel is not a bite; never spin four fake eats
+      }
       log?.(`[nether] cover eat ${food.name} hp=${Math.round(bot.health ?? 0)} food=${bot.food}`);
     } catch {
+      bot._netherCoverEatFailUntil = Date.now() + 1400;
       break; // full bar or a lost ack — regen still runs behind the wall
     } finally {
       bot._eating = false;
+      raiseShield();
     }
-  }
-  try {
-    bot.deactivateItem?.();
-  } catch {
-    /* idle */
   }
 }
 
