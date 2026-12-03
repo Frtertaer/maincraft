@@ -30285,8 +30285,10 @@ function split5SpawnerVantageRec(state, spawnerPos, create = true) {
   return rec || null;
 }
 
-function split5SpawnerVantageCellSafe(bot, x, y, z, opts = null) {
-  if (!split5BrickFloor(nfBlockAt(bot, x, y - 1, z)) || !split5OpenCell(bot, x, y, z)) return false;
+export function split5SpawnerVantageCellSafe(bot, x, y, z, opts = null) {
+  const floor = nfBlockAt(bot, x, y - 1, z);
+  const floorOk = split5BrickFloor(floor) || (opts?.solidFloor === true && nfStandableFloor(floor) && !nfHotKind(floor));
+  if (!floorOk || !split5OpenCell(bot, x, y, z)) return false;
   if (opts?.dropSafe === true && !nfDropSafe(bot, x, y, z)) return false;
   return true;
 }
@@ -31132,7 +31134,7 @@ async function split5SpawnerContactEscalate(bot, mcData, state, spawnerPos, blaz
   const blazeD = me && targetBlaze?.position ? dist3(me, targetBlaze.position) : Infinity;
   const blazeLos = !!(me && targetBlaze?.position && split5LineOfSight(bot, me, targetBlaze.position));
   if (!blazeLos || blazeD > 4.2) {
-    const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawnerPos, blazes, Math.min(deadline, Date.now() + 7000), { dropSafe: true, avoidCrowd: true });
+    const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawnerPos, blazes, Math.min(deadline, Date.now() + 7000), { dropSafe: true, avoidCrowd: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawnerPos) });
     if (state && typeof state === "object") state._split5SpawnerVantageLast = vantage;
     if (vantage?.interrupted) return split5FarmResult("blaze contact perimeter guard", rods);
     if (vantage?.cleared) return split5FarmResult("blaze contact perimeter clear", rods);
@@ -31192,7 +31194,7 @@ export async function split5ApproachNoopEscalate(bot, mcData, state, spawnerPos,
   if (peepholeOpened > 0) return finish("blaze unreachable peephole");
   if (spawnerPos) {
     const blazes = split5BlazeEntities(bot, 24);
-    const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawnerPos, blazes, Math.min(end, Date.now() + 3600), { dropSafe: true, avoidCrowd: true }).catch(() => null);
+    const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawnerPos, blazes, Math.min(end, Date.now() + 3600), { dropSafe: true, avoidCrowd: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawnerPos) }).catch(() => null);
     if (state && typeof state === "object") state._split5SpawnerVantageLast = vantage;
     if (vantage?.interrupted) return finish("blaze contact perimeter guard");
     if (vantage?.cleared) return finish("blaze contact perimeter clear");
@@ -31487,7 +31489,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     rods = countItem(bot, (i) => i?.name === "blaze_rod");
     if (fire.cleared > 0) return split5FarmResult(`douse blaze fire x${fire.cleared}`, rods);
     if (split5SpawnerEscalationDue(bot, state, spawner.position)) {
-      const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 10000));
+      const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 10000), { dropSafe: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawner.position) });
       if (state && typeof state === "object") state._split5SpawnerVantageLast = vantage;
       if (vantage?.interrupted) return split5FarmResult("blaze spawner vantage guard", rods);
       if (vantage?.cleared) return split5FarmResult("blaze spawner vantage clear", rods);

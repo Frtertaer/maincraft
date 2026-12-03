@@ -21590,12 +21590,15 @@ const mkCtx = (world, over = {}) => ({
     const standLow151 = prog151.split5SpawnerStand(bStand151, standSpawner151);
     const bCalmStand151 = mkNetherBot135(wStand151, { pos: new Vec3(-4.5, 45, 0.5), shield45: true, fallback: () => "air" });
     const standLowCalm151 = prog151.split5SpawnerStand(bCalmStand151, standSpawner151);
+    const vantageLow151 = prog151.split5SpawnerVantageCellSafe(bStand151, -4, 45, 0, { dropSafe: true, solidFloor: true });
+    const vantageBrickOnly151 = prog151.split5SpawnerVantageCellSafe(bStand151, -4, 45, 0, { dropSafe: true, solidFloor: false });
     check(
       "iter151: lower non-brick battle floor ends no-brick-stand churn only while the spawner fight is live",
       prog151.split5SpawnerBattleFloorAllowed(bStand151, standSpawner151) === true &&
         !!standLow151 && standLow151.y === 45 && standLowCalm151 == null &&
+        vantageLow151 === true && vantageBrickOnly151 === false &&
         ![...bStand151._world.values()].includes("nether_bricks"),
-      `stand=${JSON.stringify(standLow151)} calm=${JSON.stringify(standLowCalm151)} allowed=${prog151.split5SpawnerBattleFloorAllowed(bStand151, standSpawner151)}`
+      `stand=${JSON.stringify(standLow151)} calm=${JSON.stringify(standLowCalm151)} vantage=${vantageLow151}/${vantageBrickOnly151} allowed=${prog151.split5SpawnerBattleFloorAllowed(bStand151, standSpawner151)}`
     );
 
     const wPoke151 = {
