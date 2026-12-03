@@ -965,6 +965,58 @@ export class CombatReflex {
     return !clearOfFire;
   }
 
+  _blazeSpawnerRef() {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    const box = bot?._blazeSpawnerTargetKeys;
+    if (!me || !box || typeof box !== "object") return null;
+    let best = null;
+    for (const key of Object.keys(box)) {
+      const [x, y, z] = key.split(",").map(Number);
+      if (![x, y, z].every(Number.isFinite)) continue;
+      const c = { x: x + 0.5, y: y + 0.5, z: z + 0.5 };
+      const d = Math.hypot(c.x - me.x, c.y - me.y, c.z - me.z);
+      if (d <= 12 && (!best || d < best.d)) best = { ...c, d };
+    }
+    return best;
+  }
+
+  _blazeRetreatGeometrySafe(x, y, z) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    const spawner = this._blazeSpawnerRef();
+    if (!me || !spawner) return true;
+    const target = { x: x + 0.5, y, z: z + 0.5 };
+    const meD = Math.hypot(me.x - spawner.x, me.y - spawner.y, me.z - spawner.z);
+    const targetD = Math.hypot(target.x - spawner.x, target.y - spawner.y, target.z - spawner.z);
+    if (meD > 8 && targetD > 8) return true;
+    const blazes = Object.values(bot.entities || {}).filter((e) => {
+      if (!e?.position || e === bot.entity || e.isValid === false || this._mobName(e) !== "blaze") return false;
+      const dS = Math.hypot(e.position.x - spawner.x, e.position.y - spawner.y, e.position.z - spawner.z);
+      return dS <= 12 || e.position.distanceTo(me) <= 8;
+    });
+    if (blazes.length < 3) return true;
+    const density = (p) => blazes.filter((e) => e.position.distanceTo(p) <= 5).length;
+    const meDensity = density(me);
+    if (targetD < meD - 0.05) return false;
+    if (density(target) > meDensity) return false;
+    let minD = meD;
+    let maxDensity = meDensity;
+    for (const t of [0.34, 0.67, 1]) {
+      const q = {
+        x: me.x + (target.x - me.x) * t,
+        y: me.y + (target.y - me.y) * t,
+        z: me.z + (target.z - me.z) * t,
+        distanceTo(v) { return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z); },
+      };
+      minD = Math.min(minD, Math.hypot(q.x - spawner.x, q.y - spawner.y, q.z - spawner.z));
+      maxDensity = Math.max(maxDensity, density(q));
+    }
+    if (meD > 3.5 && minD <= 3.5) return false;
+    if (meD <= 3.5 && minD < meD - 0.12) return false;
+    return maxDensity <= meDensity;
+  }
+
   // A retreat/flee cell the nether allows: no lava in its 3x3, and a
   // standable column whose floor is no more than a 2-block drop (deeper
   // scans "void" — a rim). All-candidates-refused means hold position;
@@ -973,6 +1025,7 @@ export class CombatReflex {
     if (this._lavaNear(at, x, y, z)) return false;
     if (columnScan(at, x, y, z, 3) !== "drop") return false;
     if (isTouchingFire(this.bot, { x: x + 0.5, y, z: z + 0.5 })) return false;
+    if (!this._blazeRetreatGeometrySafe(x, y, z)) return false;
     return !this._pathTouchesFire(x, y, z);
   }
 

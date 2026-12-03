@@ -21348,6 +21348,98 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+  // iter149 run-169: retreat geometry is crowd/spawner-aware, the spawner
+  // reposition has a b>=4 crowd gate, and remote lava unblock is budgeted.
+  {
+    const w149 = {};
+    for (let x = 268; x <= 281; x++) for (let z = -133; z <= -124; z++) w149[key135(x, 66, z)] = "nether_bricks";
+    const bRoute149 = mkNetherBot135(w149, {
+      pos: new Vec3(273.5, 67, -127.5),
+      health: 20,
+      shield45: true,
+      fallback: () => "air",
+    });
+    bRoute149.entities[14901] = { id: 14901, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(271.5, 67, -127.5) };
+    for (let i = 0; i < 7; i++) {
+      bRoute149.entities[14910 + i] = {
+        id: 14910 + i,
+        name: "blaze",
+        kind: "Hostile mobs",
+        isValid: true,
+        position: new Vec3(275.2 + (i % 3) * 0.8, 68, -129.5 + (i % 2) * 0.8),
+      };
+    }
+    const spawner149 = { x: 276, y: 68, z: -129 };
+    const stRoute149 = {};
+    const avoid149 = { spawnerPos: spawner149, state: stRoute149 };
+    const threat149 = bRoute149.entities[14901].position;
+    const eastRoute149 = prog133.split5BlazeRetreatRouteSafe(bRoute149, bRoute149.entity.position, { x: 278, y: 68, z: -128 }, avoid149);
+    const westRoute149 = prog133.split5BlazeRetreatRouteSafe(bRoute149, bRoute149.entity.position, { x: 270, y: 67, z: -128 }, avoid149);
+    const retreatSpot149 = prog133.split5RetreatSpot(bRoute149, threat149, [5, 4, 3, 2], false, avoid149);
+    const deepPlan149 = prog133.split5DeepRetreatPlan(bRoute149, stRoute149, threat149, 8, null, avoid149);
+    const blazes149 = Object.values(bRoute149.entities).filter((e) => e?.name === "blaze");
+    const centroid149 = { x: 0, y: 0, z: 0 };
+    for (const blaze of blazes149) {
+      centroid149.x += blaze.position.x / blazes149.length;
+      centroid149.y += blaze.position.y / blazes149.length;
+      centroid149.z += blaze.position.z / blazes149.length;
+    }
+    const backCell149 = prog133.split5BlazeBackpedalCell(bRoute149, { list: blazes149, nearest: bRoute149.entities[14901], centroid: centroid149, spread: 0 }, avoid149);
+    check(
+      "iter149: retreat/deep-retreat/backpedal reject the route through the spawner into a b=7..8 pack",
+      eastRoute149 === false &&
+        westRoute149 === true &&
+        !!retreatSpot149 && retreatSpot149.x <= 273 &&
+        !!deepPlan149?.path?.length && deepPlan149.path.every((c) => c.x <= 273) &&
+        !!backCell149 && backCell149.x <= 273,
+      `east=${eastRoute149} west=${westRoute149} spot=${JSON.stringify(retreatSpot149)} plan=${JSON.stringify(deepPlan149?.path)} back=${JSON.stringify(backCell149)}`
+    );
+
+    const closeGate149 = prog133.split5SpawnerContactCellSafe(bRoute149, spawner149, { x: 272, y: 67, z: -128, from: { x: 270, y: 67, z: -128 } });
+    const outwardGate149 = prog133.split5SpawnerContactCellSafe(bRoute149, spawner149, { x: 269, y: 67, z: -128, from: { x: 270, y: 67, z: -128 } });
+    check(
+      "iter149: blaze spawner reposition crowd-gate keeps b>=4 outside the open cage cell",
+      prog133.split5SpawnerCrowdCount(bRoute149, spawner149) >= 4 && closeGate149 === false && outwardGate149 === true,
+      `crowd=${prog133.split5SpawnerCrowdCount(bRoute149, spawner149)} close=${closeGate149} out=${outwardGate149}`
+    );
+
+    const wLava149 = {};
+    for (let x = -2; x <= 5; x++) for (let z = -2; z <= 2; z++) wLava149[key135(x, 47, z)] = "basalt";
+    wLava149[key135(4, 48, 0)] = "lava";
+    const bLava149 = mkNetherBot135(wLava149, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const rawSetLava149 = bLava149.setControlState.bind(bLava149);
+    bLava149.setControlState = (k, v) => {
+      rawSetLava149(k, v);
+      if (k === "forward" && v) {
+        const p = bLava149.entity.position;
+        const lx = bLava149._look?.x ?? p.x + 1;
+        const lz = bLava149._look?.z ?? p.z;
+        bLava149.entity.position = new Vec3(p.x + Math.sign(lx - p.x), p.y, p.z + Math.sign(lz - p.z));
+      }
+    };
+    bLava149.entities[14931] = { id: 14931, name: "blaze", type: "mob", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+    const stLava149 = {};
+    const lavaOuts149 = [];
+    for (let i = 0; i < 6; i++) lavaOuts149.push((await fort133.farmBlazeStep(bLava149, null, stLava149, () => {}))?.message || null);
+    const unblockCount149 = lavaOuts149.filter((m) => /blaze lava-unblock/.test(m || "")).length;
+    check(
+      "iter149: remote blaze lava-unblock spends one short budget then cools down to exploration",
+      lavaOuts149[0] === "blaze held — lava" &&
+        lavaOuts149[1] === "blaze held — lava" &&
+        lavaOuts149[2] === "blaze held — lava" &&
+        unblockCount149 === 1 &&
+        lavaOuts149[4] == null &&
+        (stLava149._blazeLavaRemoteUnblock?.n || 0) >= 1,
+      `outs=${lavaOuts149.map((m) => m || "null").join(",")} rec=${JSON.stringify(stLava149._blazeLavaRemoteUnblock)} pos=${bLava149.entity.position}`
+    );
+  }
+
 }
 
 console.log(
