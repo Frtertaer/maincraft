@@ -1876,6 +1876,10 @@ export class CombatReflex {
       }
       this._lastHitAt = now;
       this._stats.hits += 1;
+      try {
+        bot._combatReflexHitAt = now;
+        bot._combatReflexHitTarget = { id: target.id, name };
+      } catch {}
     } catch {
       /* swing failed */
     }

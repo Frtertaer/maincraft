@@ -7280,13 +7280,12 @@ const mkCtx = (world, over = {}) => ({
       rFire._blocking = true;
       await rFire._tick();
       check(
-        "iter111: feet-in-fire blaze pressure steps onto adjacent safe solid behind shield",
-        outFire?.message === "blaze fire stepoff" &&
+        "iter111: feet-in-fire close melee pressure escalates behind a shielded walloff",
+        outFire?.message === "blaze bailout walloff" &&
           bFire._hist.includes("activate:true") &&
-          bFire._hist.includes("forward=true") &&
-          bFire._hist.includes("forward=false") &&
+          bFire._hist.includes("place") &&
           !bFire._hist.includes("deactivate") &&
-          !bFire._hist.some((h) => h.startsWith("attack:") || h.startsWith("dig:") || h === "place"),
+          !bFire._hist.some((h) => h.startsWith("attack:") || h.startsWith("dig:")),
         `msg=${outFire?.message} hist=${bFire._hist.join(",")}`
       );
     }
@@ -10613,7 +10612,7 @@ const mkCtx = (world, over = {}) => ({
       const fireDigs = bExit._hist.filter((h) => h === "dig:fire").length;
       check(
         "iter115: ringed fire-exit punches exactly one blocking fire without place-dousing",
-        outExit?.message === "blaze fire stepoff" &&
+        outExit?.message === "blaze bailout held" &&
           fireDigs === 1 &&
           bExit._world.get(NKey(0, 48, 0)) === "air" &&
           bExit._world.get(NKey(1, 48, 0)) === "fire" &&
@@ -21016,6 +21015,142 @@ const mkCtx = (world, over = {}) => ({
         `n=${n1},${n2},${r3.rec?.n} due=${r3.due} idle=${idleMs} rec=${JSON.stringify(stProbe._split5SpawnerContactProbe)}`
       );
     }
+  }
+
+  {
+    const prog146 = await import("./progression.js");
+    const mc146 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wFire146 = {};
+    for (let x = -2; x <= 2; x++) for (let z = -1; z <= 1; z++) wFire146[key135(x, 47, z)] = "nether_bricks";
+    wFire146[key135(0, 48, 0)] = "fire";
+    const bFire146 = mkNetherBot135(wFire146, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+      fallback: () => "air",
+    });
+    bFire146.entities[14601] = { id: 14601, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+    const setFire146 = bFire146.setControlState.bind(bFire146);
+    bFire146.setControlState = (k, v) => {
+      setFire146(k, v);
+      if (k === "back" && v) bFire146.entity.position = new Vec3(-0.5, 48, 0.5);
+    };
+    const tFire146 = Date.now();
+    const outFire146 = await prog146.split5BlazeFarmStep(bFire146, mc146, { fortressContact: true }, () => {});
+    const msFire146 = Date.now() - tFire146;
+    check(
+      "iter146: close melee blaze turns fire stepoff into a fast shield-forward backpedal, never a long exposed hold",
+      outFire146?.message === "blaze bailout backpedal" &&
+        msFire146 < 1000 &&
+        bFire146.entity.position.x < 0 &&
+        Math.abs((bFire146._look?.x ?? 0) - 3.5) < 0.01 &&
+        bFire146._hist.includes("activate:true") &&
+        bFire146._hist.includes("back=true") &&
+        !bFire146._hist.includes("forward=true") &&
+        !bFire146._hist.some((h) => h.startsWith("dig:")),
+      `out=${outFire146?.message} ms=${msFire146} pos=${bFire146.entity.position} look=${JSON.stringify(bFire146._look)} hist=${bFire146._hist.join(",").slice(0,180)}`
+    );
+  }
+
+  {
+    const prog146 = await import("./progression.js");
+    const { EventEmitter: EventEmitter146 } = await import("events");
+    const mc146 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wGuard146 = {};
+    for (let x = -1; x <= 6; x++) for (let z = -1; z <= 1; z++) wGuard146[key135(x, 47, z)] = "nether_bricks";
+    wGuard146[key135(1, 48, 0)] = "netherrack";
+    wGuard146[key135(1, 49, 0)] = "netherrack";
+    const bGuard146 = mkNetherBot135(wGuard146, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    bGuard146.entities[14611] = { id: 14611, name: "item", isValid: true, position: new Vec3(2.2, 48, 0.5), getDroppedItem: () => ({ name: "blaze_rod" }) };
+    bGuard146.entities[14612] = { id: 14612, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.8, 48, 0.5) };
+    const stGuard146 = {
+      fortressContact: true,
+      _split5CloseStall: { "blaze:14612": { until: Date.now() + 10000, at: Date.now() } },
+      _split5WallCells: {
+        "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() },
+        "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() },
+      },
+    };
+    const outGuard146 = await prog146.split5BlazeFarmStep(bGuard146, mc146, stGuard146, () => {});
+    const guardSafe =
+      !/blaze rod pickup/.test(outGuard146?.message || "") &&
+      !bGuard146._hist.some((h) => h.startsWith("dig:")) &&
+      bGuard146._world.get(key135(1, 48, 0)) === "netherrack" &&
+      bGuard146._world.get(key135(1, 49, 0)) === "netherrack" &&
+      bGuard146._hist.includes("activate:true");
+
+    const wAbort146 = {};
+    for (let x = -1; x <= 4; x++) for (let z = -1; z <= 1; z++) wAbort146[key135(x, 47, z)] = "nether_bricks";
+    const bAbort146 = mkNetherBot135(wAbort146, {
+      health: 20,
+      shield45: true,
+      items: [{ name: "stone_pickaxe", count: 1 }],
+      fallback: () => "air",
+    });
+    const invAbort146 = [{ name: "stone_pickaxe", count: 1 }];
+    bAbort146.inventory.items = () => invAbort146.slice();
+    bAbort146.entities[14613] = { id: 14613, name: "item", isValid: true, position: new Vec3(2.2, 48, 0.5), getDroppedItem: () => ({ name: "blaze_rod" }) };
+    const em146 = new EventEmitter146();
+    bAbort146.on = em146.on.bind(em146);
+    bAbort146.once = em146.once.bind(em146);
+    bAbort146.removeListener = em146.removeListener.bind(em146);
+    bAbort146.emit = em146.emit.bind(em146);
+    let moveTimer146 = null;
+    bAbort146.pathfinder.setGoal = (g) => {
+      bAbort146.pathfinder.goal = g;
+      if (!g) {
+        if (moveTimer146) clearTimeout(moveTimer146);
+        setImmediate(() => em146.emit("path_update", { status: "noPath" }));
+        return;
+      }
+      setTimeout(() => {
+        bAbort146.health = 18;
+        bAbort146._lastHurtAt = Date.now();
+      }, 20);
+      moveTimer146 = setTimeout(() => {
+        bAbort146.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+        em146.emit("goal_reached", g);
+      }, 100);
+    };
+    const outAbort146 = await prog146.split5BlazeFarmStep(bAbort146, mc146, { fortressContact: true }, () => {});
+    check(
+      "iter146: rod pickup refuses a close-drop blaze breach and aborts movement on the first hurt",
+      guardSafe &&
+        outAbort146?.message === "blaze rod pickup" &&
+        !invAbort146.some((i) => i.name === "blaze_rod") &&
+        bAbort146.entity.position.x < 1 &&
+        bAbort146.entities[14613] &&
+        bAbort146.health === 18,
+      `guard=${outGuard146?.message}/${bGuard146._hist.join(",").slice(0,140)} abort=${outAbort146?.message} pos=${bAbort146.entity.position} hp=${bAbort146.health} inv=${JSON.stringify(invAbort146)} hist=${bAbort146._hist.join(",").slice(0,180)}`
+    );
+  }
+
+  {
+    const prog146 = await import("./progression.js");
+    const mc146 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const bYield146 = mkNetherBot135({ [key135(0, 47, 0)]: "nether_bricks" }, {
+      health: 20,
+      shield45: true,
+      fallback: () => "air",
+    });
+    bYield146.entities[14621] = { id: 14621, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(3.3, 48, 0.5) };
+    const stYield146 = { fortressContact: true };
+    const outsYield146 = [];
+    for (let i = 0; i < 6; i++) outsYield146.push(await prog146.split5BlazeFarmStep(bYield146, mc146, stYield146, () => {}));
+    const recYield146 = stYield146._split5MeleeYield?.["id:14621"];
+    check(
+      "iter146: empty melee-threat yields cap at four and cool down instead of looping forty times",
+      outsYield146.slice(0, 4).every((r) => r?.message === "blaze yield melee-threat piglin") &&
+        outsYield146[4] == null &&
+        outsYield146[5] == null &&
+        (recYield146?.until || 0) > Date.now(),
+      `outs=${outsYield146.map((r) => r?.message).join(",")} rec=${JSON.stringify(recYield146)}`
+    );
   }
 
 }
