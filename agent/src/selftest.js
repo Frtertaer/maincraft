@@ -20871,6 +20871,153 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter145 run-165: fire paralysis must end in action, an open healthy peephole
+  // must not be resealed, and no-op approaches/contact probes must escalate.
+  {
+    const prog145 = await import("./progression.js");
+    const { EventEmitter: EventEmitter145 } = await import("events");
+    const mc145 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const prep145 = (b) => {
+      const rawAt = b.blockAt.bind(b);
+      b.blockAt = (p) => {
+        const blk = rawAt(p);
+        if (blk) {
+          blk.type = blk.name === "air" ? 0 : 1;
+          blk.canHarvest = () => true;
+        }
+        return blk;
+      };
+      const em = new EventEmitter145();
+      b.on = em.on.bind(em);
+      b.once = em.once.bind(em);
+      b.removeListener = em.removeListener.bind(em);
+      b.emit = em.emit.bind(em);
+      b.pathfinder.setGoal = (g) => {
+        b.pathfinder.goal = g;
+        if (g) setImmediate(() => em.emit("path_update", { status: "noPath" }));
+      };
+      b.placeBlock = async (ref, face) => {
+        b._hist.push("place");
+        b._world.set(key135(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), b.heldItem?.name || "netherrack");
+      };
+      return b;
+    };
+
+    // 1. A counted fire-hold episode at full hp douses the one blocking fire cell.
+    {
+      const w = {};
+      for (let x = -2; x <= 5; x++) for (let z = -2; z <= 2; z++) w[key135(x, 47, z)] = "nether_bricks";
+      w[key135(4, 48, 0)] = "spawner";
+      w[key135(1, 48, 0)] = "fire";
+      const b = prep145(mkNetherBot135(w, {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      }));
+      const st = {
+        fortressContact: true,
+        _split5FireParalysis: { n: 3, firstAt: Date.now() - 1900, lastAt: Date.now(), retryUntil: 0 },
+      };
+      const out = await prog145.split5BlazeFarmStep(b, mc145, st, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+      check(
+        "iter145: hp>=16 fire paralysis exits by dousing the blocking fire instead of holding forever",
+        out?.message === "douse blaze fire x1" && b._world.get(key135(1, 48, 0)) === "air",
+        `out=${out?.message} fire=${b._world.get(key135(1, 48, 0))} hist=${b._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // 2. A healthy open peephole is worked with a shielded melee poke, while low
+    // hp still restores the upper wall; a three-tick no-op approach opens the wall.
+    {
+      const mkPeepWorld = (wide) => {
+        const w = {};
+        if (wide) for (let x = -3; x <= 5; x++) for (let z = -3; z <= 3; z++) w[key135(x, 47, z)] = "nether_bricks";
+        else for (let x = 0; x <= 5; x++) w[key135(x, 47, 0)] = "nether_bricks";
+        w[key135(4, 48, 0)] = "spawner";
+        w[key135(1, 48, 0)] = "netherrack";
+        return w;
+      };
+      const wallRec145 = () => ({ "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() } });
+      const addPeepBlazes = (b) => {
+        b.entities[1451] = { id: 1451, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.0, 48, 0.5) };
+        b.entities[1452] = { id: 1452, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.2, 48, 1.3) };
+      };
+      const bPeep = prep145(mkNetherBot135(mkPeepWorld(true), {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 12 }],
+        fallback: () => "air",
+      }));
+      addPeepBlazes(bPeep);
+      let peepAttacks = 0;
+      bPeep.attack = async () => { peepAttacks += 1; };
+      const stPeep = { fortressContact: true, _split5WallCells: wallRec145(), _split5CombatProgressAt: Date.now() };
+      const outPeep = await prog145.split5BlazeFarmStep(bPeep, mc145, stPeep, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+      const upperAfterPeep = bPeep._world.get(key135(1, 49, 0)) || "air";
+      const peepPlaces = bPeep._hist.filter((h) => h === "place").length;
+
+      const bLow = prep145(mkNetherBot135(mkPeepWorld(false), {
+        health: 10,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 12 }],
+        fallback: () => "air",
+      }));
+      addPeepBlazes(bLow);
+      let lowAttacks = 0;
+      bLow.attack = async () => { lowAttacks += 1; };
+      const stLow = { fortressContact: true, _split5WallCells: wallRec145(), _split5CombatProgressAt: Date.now() };
+      const outLow = await prog145.split5BlazeFarmStep(bLow, mc145, stLow, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+      const upperAfterLow = bLow._world.get(key135(1, 49, 0));
+
+      const wNoop = mkPeepWorld(true);
+      wNoop[key135(1, 49, 0)] = "netherrack";
+      const bNoop = prep145(mkNetherBot135(wNoop, {
+        health: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "stone_pickaxe", count: 1 }],
+        fallback: () => "air",
+      }));
+      bNoop.entities[1453] = { id: 1453, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.4, 48, 0.5) };
+      const stNoop = { fortressContact: true, _split5CombatProgressAt: 0, _split5WallCells: {
+        "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() },
+        "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() },
+      } };
+      const startNoop = { x: bNoop.entity.position.x, y: bNoop.entity.position.y, z: bNoop.entity.position.z };
+      for (let i = 0; i < 3; i++) prog145.split5NoteApproachNoop(bNoop, stNoop, bNoop.entities[1453], startNoop, 0);
+      const outNoop = await prog145.split5ApproachNoopEscalate(bNoop, mc145, stNoop, { x: 4, y: 48, z: 0 }, bNoop.entities[1453], Date.now() + 8000);
+      check(
+        "iter145: healthy peephole melee is not resealed, low hp still walloffs, and 3 no-op approaches open contact",
+        outPeep?.message === "blaze peephole melee" && peepAttacks >= 1 && peepPlaces === 0 && upperAfterPeep === "air" &&
+          outLow?.message === "blaze bailout walloff" && upperAfterLow === "netherrack" && lowAttacks === 0 &&
+          outNoop?.message === "blaze contact wall peephole" && bNoop._world.get(key135(1, 49, 0)) === "air" && bNoop._world.get(key135(1, 48, 0)) === "netherrack",
+        `peep=${outPeep?.message},${peepAttacks},${peepPlaces},${upperAfterPeep} low=${outLow?.message},${upperAfterLow},${lowAttacks} noop=${outNoop?.message},${bNoop._world.get(key135(1, 49, 0))} hist=${bPeep._hist.join(",").slice(0,180)} lowhist=${bLow._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // 3. One-cell camp jitter plus a long fire-hold gap neither forgets the three
+    // contact probes nor resets the spawner idle trail.
+    {
+      const bProbe = mkNetherBot135({ [key135(0, 47, 0)]: "nether_bricks" }, { health: 20, shield45: true, fallback: () => "air" });
+      const blaze = { id: 1454, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
+      const stProbe = { fortressContact: true, _split5CombatProgressAt: Date.now() - 30000 };
+      const spawnerPos = { x: 4, y: 48, z: 0 };
+      const r1 = prog145.split5NoteSpawnerContactProbe(bProbe, stProbe, spawnerPos, blaze, [blaze]);
+      const n1 = r1.rec?.n;
+      bProbe.entity.position = new Vec3(1.5, 48, 0.5);
+      const r2 = prog145.split5NoteSpawnerContactProbe(bProbe, stProbe, spawnerPos, blaze, [blaze]);
+      const n2 = r2.rec?.n;
+      stProbe._split5SpawnerContactProbe.lastAt = Date.now() - 25000;
+      const r3 = prog145.split5NoteSpawnerContactProbe(bProbe, stProbe, spawnerPos, blaze, [blaze]);
+      const idleMs = prog145.split5SpawnerIdleMs(bProbe, stProbe, spawnerPos, Date.now());
+      check(
+        "iter145: spawner idle/contact escalation survives one-cell jitter and a fire-hold gap",
+        n1 === 1 && n2 === 2 && r3.rec?.n === 3 && r3.due === true && idleMs >= 22000,
+        `n=${n1},${n2},${r3.rec?.n} due=${r3.due} idle=${idleMs} rec=${JSON.stringify(stProbe._split5SpawnerContactProbe)}`
+      );
+    }
+  }
+
 }
 
 console.log(
