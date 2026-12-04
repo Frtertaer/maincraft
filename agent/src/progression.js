@@ -31080,7 +31080,23 @@ export function split5LocateSpawner(bot, state, seeded = null) {
   if (state && typeof state === "object") {
     if (!usable && demoted?.position) {
       const p = demoted.position;
-      state._split5SpawnerDemoted = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() };
+      const px = Math.floor(p.x);
+      const py = Math.floor(p.y);
+      const pz = Math.floor(p.z);
+      const prev = state._split5SpawnerDemoted;
+      const same = !!(
+        prev &&
+        Math.floor(Number(prev.x)) === px &&
+        Math.floor(Number(prev.y)) === py &&
+        Math.floor(Number(prev.z)) === pz
+      );
+      const until = Number(prev?.until || 0);
+      const next = { x: px, y: py, z: pz, at: Date.now() };
+      if (same && until > Date.now()) {
+        next.until = until;
+        if (prev.reason) next.reason = prev.reason;
+      }
+      state._split5SpawnerDemoted = next;
     } else {
       delete state._split5SpawnerDemoted;
     }
@@ -32195,15 +32211,19 @@ async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, d
 }
 
 async function split5PerformCampNoContactDemote(bot, mcData, state, spawnerPos, rods, deadline) {
-  const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS, "camp-no-contact");
-  state._split5SpawnerDemoted = {
-    x: spawnerPos.x,
-    y: spawnerPos.y,
-    z: spawnerPos.z,
-    at: Number(demoted?.demotedAt || Date.now()),
-    until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS),
-    reason: "camp-no-contact",
-  };
+  const prev = state?._split5SpawnerDemoted;
+  const same = !!(prev && spawnerPos && split5UnreachKey(prev) === split5UnreachKey(spawnerPos));
+  if (!(same && Number(prev?.until || 0) > Date.now())) {
+    const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS, "camp-no-contact");
+    state._split5SpawnerDemoted = {
+      x: spawnerPos.x,
+      y: spawnerPos.y,
+      z: spawnerPos.z,
+      at: Number(demoted?.demotedAt || Date.now()),
+      until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS),
+      reason: "camp-no-contact",
+    };
+  }
   const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
   if (flank) return flank;
   return split5FarmResult("spawner camp no-contact demote", rods);
@@ -32787,6 +32807,22 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const exit = await split5CampDemoteExitAct(bot, mcData, state, demotedPos, blazes, Math.min(deadline, Date.now() + 1800)).catch(() => ({ done: false }));
         if (exit?.capped) return split5FarmResult("demoted spawner exit capped", rods);
         if (!exit?.done) return split5FarmResult(exit?.moved ? "demoted spawner shielded exit" : exit?.walled ? "demoted spawner exit walloff" : "demoted spawner shielded hold", rods);
+      } else {
+        const meExit = bot?.entity?.position;
+        const center = split5SpawnerCenter(demotedPos) || demotedPos;
+        const dH = meExit && center ? Math.hypot(meExit.x - center.x, meExit.z - center.z) : Infinity;
+        const liveBlaze = (blazes || []).some((b) => b?.position && b.isValid !== false);
+        if (dH < 12 && liveBlaze) {
+          const threatPos = split5NearBlazes(bot, blazes, 16)[0]?.position || center;
+          const outward = await split5ShieldForwardSpawnerRetreat(
+            bot,
+            threatPos,
+            demotedPos,
+            Math.min(deadline, Date.now() + 1050),
+            { spawnerPos: demotedPos, state }
+          ).catch(() => false);
+          if (outward) return split5FarmResult("demoted spawner cooldown flank", rods);
+        }
       }
     }
     return null;
@@ -33272,7 +33308,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) <= 4.5 && !split5LineOfSight(bot, meCamp, b.position))
           .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position))
       : [];
-    if (hiddenClose.length) {
+    if (hiddenClose.length && (split5ProximityBlazePack(bot, 4.5)?.list?.length || 0) < 3) {
       const opened = await split5OpenUnreachablePeephole(bot, mcData, state, hiddenClose[0].position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
       if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
     }
@@ -33630,9 +33666,37 @@ async function legacyBlazeShieldAbort(bot, blaze, reason) {
 // working ring is bent onto a deterministic flank ring around that anchor;
 // this keeps the sweep useful for finding another corridor without letting
 // one 60s goto carry the bot back into empty Nether.
-export function netherExploreCourseBend(pos, anchor, target, slot = 0) {
+export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null) {
   if (!pos || !anchor || !target) return target;
   if (![pos.x, pos.z, anchor.x, anchor.z, target.x, target.z].every(Number.isFinite)) return target;
+  const demoted = state?._split5SpawnerDemoted;
+  const demotedUntil = Number(demoted?.until || 0);
+  if (demoted && demotedUntil > Date.now() && Number.isFinite(Number(demoted.x)) && Number.isFinite(Number(demoted.z))) {
+    const cx = Math.floor(Number(demoted.x)) + 0.5;
+    const cz = Math.floor(Number(demoted.z)) + 0.5;
+    const dx = pos.x - cx;
+    const dz = pos.z - cz;
+    const dH = Math.hypot(dx, dz);
+    if (dH < 12) {
+      let ux = 1;
+      let uz = 0;
+      if (dH > 0.05) {
+        ux = dx / dH;
+        uz = dz / dH;
+      }
+      const turns = [0, Math.PI / 6, -Math.PI / 6, Math.PI / 3, -Math.PI / 3, Math.PI / 2, -Math.PI / 2];
+      const turn = turns[Math.abs(Math.floor(Number(slot) || 0)) % turns.length];
+      const rx = ux * Math.cos(turn) - uz * Math.sin(turn);
+      const rz = ux * Math.sin(turn) + uz * Math.cos(turn);
+      const step = 16;
+      return {
+        x: Math.floor(pos.x + rx * step),
+        y: Math.floor(Number.isFinite(pos.y) ? pos.y : 0),
+        z: Math.floor(pos.z + rz * step),
+        courseBent: true,
+      };
+    }
+  }
   const ax = Math.floor(anchor.x) + 0.5;
   const az = Math.floor(anchor.z) + 0.5;
   const curH = Math.hypot(pos.x - ax, pos.z - az);
@@ -34299,7 +34363,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const kk = Math.min(1, 48 / dd);
   const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
   const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
-  const exploreTarget = exploreAnchor ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k) : rawExploreTarget;
+  const exploreTarget = exploreAnchor ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state) : rawExploreTarget;
   if (/nether/i.test(dim) && netherExploreRouteHot(bot, exploreTarget)) {
     sw.k += 1;
     sw.tries = 0;

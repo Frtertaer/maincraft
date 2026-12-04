@@ -23358,6 +23358,173 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter165: no peephole into a hidden pack of >=3, no second camp-no-contact
+  // demote while until is live, and a close demoted explore course bends away.
+  {
+    const prog165 = await import("./progression.js");
+    const fort165 = await import("./nether-fortress.js");
+    const key165 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock165 = (name, pos) => ({
+      name,
+      type: name === "air" ? 0 : 1,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+      diggable: name !== "air",
+      canHarvest: () => name !== "air",
+    });
+    const mkBot165 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20 } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = {
+        username: "selftest",
+        entity: { id: 165000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: items[0] || null,
+        blockAt(p) {
+          const n = world.has(key165(p.x, p.y, p.z)) ? world.get(key165(p.x, p.y, p.z)) : "air";
+          return nblock165(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+        look: async () => {},
+        consume: async () => { hist.push("consume"); },
+        attack: async () => { hist.push("attack"); },
+        dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key165(b.position.x, b.position.y, b.position.z), "air"); },
+        digTime: () => 50, stopDigging() {}, swingArm() {}, chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist, _controls: controls,
+      };
+      return bot;
+    };
+    const wire165 = (bot) => {
+      const raw = bot.setControlState.bind(bot);
+      bot.setControlState = (k, v) => {
+        raw(k, v);
+        if (!v || !/^(forward|back|left|right)$/.test(k) || bot._stepQueued165) return;
+        bot._stepQueued165 = true;
+        setImmediate(() => {
+          bot._stepQueued165 = false;
+          const p = bot.entity?.position;
+          const look = bot._look;
+          if (!p || !look) return;
+          let fx = look.x - p.x;
+          let fz = look.z - p.z;
+          const fl = Math.hypot(fx, fz) || 1;
+          fx /= fl; fz /= fl;
+          let mx = 0;
+          let mz = 0;
+          if (bot._controls.forward) { mx += fx; mz += fz; }
+          if (bot._controls.back) { mx -= fx; mz -= fz; }
+          if (bot._controls.right) { mx += -fz; mz += fx; }
+          if (bot._controls.left) { mx -= -fz; mz -= fx; }
+          const ml = Math.hypot(mx, mz);
+          if (ml > 0.01) bot.entity.position = new Vec3(p.x + (mx / ml) * 0.45, p.y, p.z + (mz / ml) * 0.45);
+        });
+      };
+    };
+    const mc165 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wall165 = {};
+    for (let x = -1; x <= 5; x++) for (let z = -1; z <= 1; z++) wall165[key165(x, 47, z)] = "nether_bricks";
+    for (const y of [48, 49, 50]) wall165[key165(1, y, 0)] = "netherrack";
+    wall165[key165(3, 48, 0)] = "spawner";
+    const hide165 = (n, id0) => {
+      const bot = mkBot165(wall165, {
+        health: 20, food: 20, shield45: true,
+        items: [{ name: "stone_pickaxe", count: 1, type: 1 }],
+      });
+      for (let i = 0; i < n; i++) {
+        bot.entities[id0 + i] = {
+          id: id0 + i, name: "blaze", kind: "Hostile mobs", isValid: true,
+          position: new Vec3(2.15 + (i % 3) * 0.2, 48, 0.5),
+        };
+      }
+      return bot;
+    };
+    const bPack165 = hide165(6, 16510);
+    const bPair165 = hide165(2, 16530);
+    const stPack165 = { fortressContact: true };
+    const stPair165 = { fortressContact: true };
+    const outPack165 = await prog165.split5BlazeFarmStep(bPack165, mc165, stPack165, () => {}, { spawner: { x: 3, y: 48, z: 0 } });
+    const outPair165 = await prog165.split5BlazeFarmStep(bPair165, mc165, stPair165, () => {}, { spawner: { x: 3, y: 48, z: 0 } });
+    const dugPack165 = bPack165._hist.some((h) => String(h).startsWith("dig:"));
+    const dugPair165 = bPair165._hist.some((h) => String(h).startsWith("dig:"));
+    check(
+      "iter165 slot3: no peephole into a hidden pack of >=3; 1-2 hidden blazes still open",
+      outPack165?.message !== "blaze camp peephole" && !dugPack165 &&
+        outPair165?.message === "blaze camp peephole" && dugPair165,
+      `pack=${outPack165?.message} dugPack=${dugPack165} pair=${outPair165?.message} dugPair=${dugPair165} hist=${bPair165._hist.filter((h) => String(h).startsWith("dig:")).join(",")}`
+    );
+
+    const deck165 = {};
+    for (let x = -4; x <= 8; x++) for (let z = -3; z <= 3; z++) deck165[key165(x, 47, z)] = "nether_bricks";
+    deck165[key165(4, 48, 0)] = "spawner";
+    const bDem165 = mkBot165(deck165, {
+      health: 20, food: 20, shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+    });
+    wire165(bDem165);
+    bDem165.entities[16540] = { id: 16540, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.4, 48, 0.5) };
+    bDem165.entities[16541] = { id: 16541, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.7) };
+    fort165.approachDemoteTargetNow(bDem165, { x: 4, y: 48, z: 0 }, 90000, "camp-no-contact");
+    const rec165 = bDem165._approachLevelProgress?.["4,48,0"];
+    const until165 = Number(rec165?.demotedUntil || 0);
+    const count165 = Number(rec165?.demoteCount || 0);
+    const stDem165 = {
+      fortressContact: true,
+      _split5SpawnerDemoted: { x: 4, y: 48, z: 0, until: until165, reason: "camp-no-contact", at: Date.now() },
+      _split5CampDemoteExitCooldownUntil: Date.now() + 45000,
+      _split5DemoteRetreat: { key: "4,48,0", n: 0, steps: 8, startX: 0.5, startZ: 0.5, startedAt: Date.now(), done: true },
+    };
+    const dDem0165 = Math.hypot(0.5 - 4.5, 0.5 - 0.5);
+    const outDem165 = await prog165.split5BlazeFarmStep(bDem165, mc165, stDem165, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+    const dDem1165 = Math.hypot(bDem165.entity.position.x - 4.5, bDem165.entity.position.z - 0.5);
+    check(
+      "iter165 slot1: live demote skips a second camp-no-contact and cooldown flank stays off explore",
+      outDem165?.message === "demoted spawner cooldown flank" &&
+        dDem1165 > dDem0165 + 0.3 &&
+        Number(rec165?.demoteCount || 0) === count165 &&
+        Number(rec165?.demotedUntil || 0) === until165 &&
+        Number(stDem165._split5SpawnerDemoted?.until || 0) === until165 &&
+        !stDem165._split5CampDemoteExit &&
+        (stDem165._split5CampDemoteExitCooldownUntil || 0) > Date.now() + 20000 &&
+        !bDem165._hist.some((h) => String(h).startsWith("dig:") || String(h).startsWith("place")),
+      `msg=${outDem165?.message} d=${dDem0165.toFixed(2)}->${dDem1165.toFixed(2)} count=${rec165?.demoteCount} until=${stDem165._split5SpawnerDemoted?.until} exit=${JSON.stringify(stDem165._split5CampDemoteExit)} pos=${bDem165.entity.position}`
+    );
+
+    const pos165 = { x: 216.5, y: 57, z: -221.5 };
+    const anchor165 = { x: 220, y: 57, z: -221 };
+    const raw165 = { x: 218, y: 57, z: -220 };
+    const cx165 = Math.floor(anchor165.x) + 0.5;
+    const cz165 = Math.floor(anchor165.z) + 0.5;
+    const dClose165 = Math.hypot(pos165.x - cx165, pos165.z - cz165);
+    const plain165 = prog165.netherExploreCourseBend(pos165, anchor165, raw165, 0);
+    const stale165 = prog165.netherExploreCourseBend(pos165, anchor165, raw165, 0, {
+      _split5SpawnerDemoted: { x: 220, y: 57, z: -221, until: Date.now() - 5 },
+    });
+    const away165 = prog165.netherExploreCourseBend(pos165, anchor165, raw165, 0, {
+      _split5SpawnerDemoted: { x: 220, y: 57, z: -221, until: Date.now() + 60000, reason: "camp-no-contact" },
+    });
+    const dAway165 = Math.hypot((away165?.x ?? 0) - cx165, (away165?.z ?? 0) - cz165);
+    check(
+      "iter165 slot1: explore course bends away from a demoted spawner inside 12m",
+      dClose165 < 12 && dClose165 > 3 &&
+        plain165 === raw165 && stale165 === raw165 &&
+        away165?.courseBent === true && dAway165 > 12 && dAway165 > dClose165 + 8,
+      `d0=${dClose165.toFixed(2)} plain=${plain165 === raw165} stale=${stale165 === raw165} away=${JSON.stringify(away165)} dAway=${dAway165.toFixed(2)}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,
