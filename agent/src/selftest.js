@@ -22934,6 +22934,160 @@ const mkCtx = (world, over = {}) => ({
     }
   }
 
+  // iter162: cell-veto escalates, a stalled close pack stays in split5,
+  // demoted exit walloff caps with a cooldown, and low-hp magma breaks away.
+  {
+    const prog162 = await import("./progression.js");
+    const fort162 = await import("./nether-fortress.js");
+    const key162 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock162 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkBot162 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = () => "air" } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const bot = {
+        username: "selftest",
+        entity: { id: 162000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+        blockAt(p) {
+          const n = world.has(key162(p.x, p.y, p.z)) ? world.get(key162(p.x, p.y, p.z)) : fallback ? fallback(p) : "air";
+          return nblock162(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { hist.push(`${k}=${v}`); },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+        look: async () => {},
+        consume: async () => { hist.push("consume"); bot.food = Math.min(20, (bot.food ?? 0) + 6); },
+        dig: async () => {},
+        attack: async () => { hist.push("attack"); },
+        chat() {},
+        placeBlock: async (ref, face) => {
+          const cell = ref.position.plus(face);
+          world.set(key162(cell.x, cell.y, cell.z), bot.heldItem?.name || "netherrack");
+          hist.push("place");
+        },
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist,
+      };
+      return bot;
+    };
+    const mc162 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+    const bVeto162 = mkBot162({}, { health: 20, shield45: true });
+    bVeto162.entities[16201] = { id: 16201, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(12.5, 48, 0.5) };
+    bVeto162._lastFortressApproach = { x: 12, y: 48, z: 0, at: Date.now() };
+    const stVeto162 = { fortressContact: true };
+    const vetoMsg162 = { message: "blaze unreachable reason=cell-veto" };
+    const vetoOuts162 = [];
+    for (let i = 0; i < 3; i++) vetoOuts162.push(await prog162.split5BlazeUnreachableEscalation(bVeto162, mc162, stVeto162, vetoMsg162));
+    const stOther162 = { fortressContact: true };
+    const other162 = await prog162.split5BlazeUnreachableEscalation(bVeto162, mc162, stOther162, { message: "blaze unreachable reason=no-safe-step" });
+
+    const bPack162 = mkBot162({}, { health: 20, shield45: true });
+    const stall162 = {};
+    for (let i = 0; i < 3; i++) {
+      const id = 16210 + i;
+      bPack162.entities[id] = { id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.1 + i * 0.25, 48, 0.5) };
+      stall162[`blaze:${id}`] = { until: Date.now() + 60000, at: Date.now() };
+    }
+    const stPack162 = { fortressContact: true, _split5CloseStall: stall162 };
+    const outPack162 = await prog162.split5BlazeFarmStep(bPack162, mc162, stPack162, () => {});
+    check(
+      "iter162 slot3: cell-veto unreachable escalates and a stalled close pack does not drop to explore",
+      vetoOuts162[0] == null && vetoOuts162[1] == null &&
+        /^blaze unreachable (reposition|direction-cooldown|peephole)$/.test(vetoOuts162[2]?.message || "") &&
+        other162 == null &&
+        outPack162 != null &&
+        /^blaze close pack (outward|walloff|camp|shield)$/.test(outPack162?.message || ""),
+      `veto=${vetoOuts162.map((r) => r?.message || "null").join(",")} other=${other162?.message || "null"} pack=${outPack162?.message || "null"}`
+    );
+
+    const wDem162 = {};
+    // Floor only under the bot and the wall column, so retreat has no safe cell
+    // and the exit budget is spent on the capped walloff instead of a long step.
+    for (const [x, z] of [[0, 0], [1, 0], [2, 0], [4, 0], [3, 0]]) wDem162[key162(x, 47, z)] = "nether_bricks";
+    wDem162[key162(4, 48, 0)] = "spawner";
+    const bDem162 = mkBot162(wDem162, {
+      health: 16,
+      food: 20,
+      shield45: true,
+      items: [{ name: "netherrack", count: 16 }, { name: "stone_sword", count: 1 }],
+    });
+    bDem162.entities[16230] = { id: 16230, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.4, 48, 0.5) };
+    fort162.approachDemoteTargetNow(bDem162, { x: 4, y: 48, z: 0 }, 600000, "camp-no-contact");
+    const stDem162 = { fortressContact: true };
+    const demMsgs162 = [];
+    for (let i = 0; i < 5; i++) {
+      stDem162._split5DemoteRetreat = { key: "4,48,0", n: 0, steps: 8, startX: bDem162.entity.position.x, startZ: bDem162.entity.position.z, startedAt: Date.now(), done: true };
+      demMsgs162.push((await prog162.split5BlazeFarmStep(bDem162, mc162, stDem162, () => {}, { spawner: { x: 4, y: 48, z: 0 } }))?.message || "null");
+    }
+    const demWalls162 = demMsgs162.filter((m) => m === "demoted spawner exit walloff").length;
+    const demCapAt162 = demMsgs162.indexOf("demoted spawner exit capped");
+    check(
+      "iter162 slot2a: demoted exit walloff caps at three and the cooldown blocks the next walloff",
+      demWalls162 >= 1 && demWalls162 <= 3 &&
+        demCapAt162 >= 0 && demCapAt162 < 4 &&
+        demMsgs162[demCapAt162 + 1] === "null" &&
+        !stDem162._split5CampDemoteExit &&
+        (stDem162._split5CampDemoteExitCooldownUntil || 0) > Date.now() + 20000,
+      `msgs=${demMsgs162.join(",")} exit=${JSON.stringify(stDem162._split5CampDemoteExit)} cd=${stDem162._split5CampDemoteExitCooldownUntil}`
+    );
+
+    const wCube162 = {};
+    for (let x = -3; x <= 4; x++) for (let z = -3; z <= 3; z++) wCube162[key162(x, 47, z)] = "nether_bricks";
+    const bCube162 = mkBot162(wCube162, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 10,
+      food: 12,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 2 }],
+    });
+    const rawCtrl162 = bCube162.setControlState.bind(bCube162);
+    bCube162.setControlState = (k, v) => {
+      rawCtrl162(k, v);
+      if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+      const p = bCube162.entity.position;
+      const look = bCube162._look;
+      if (!p || !look) return;
+      let fx = look.x - p.x;
+      let fz = look.z - p.z;
+      const fl = Math.hypot(fx, fz) || 1;
+      fx /= fl; fz /= fl;
+      const sign = k === "back" || k === "left" ? -1 : 1;
+      const mx = (k === "left" || k === "right" ? -fz : fx) * sign;
+      const mz = (k === "left" || k === "right" ? fx : fz) * sign;
+      bCube162.entity.position = new Vec3(p.x + mx * 0.55, p.y, p.z + mz * 0.55);
+    };
+    bCube162.entities[16240] = { id: 16240, name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(2.1, 48, 0.5) };
+    const stCube162 = { fortressContact: true };
+    const startD162 = Math.hypot(0.5 - 2.1, 0.5 - 0.5);
+    const cubeMsgs162 = [];
+    for (let i = 0; i < 6; i++) cubeMsgs162.push((await prog162.split5BlazeFarmStep(bCube162, mc162, stCube162, () => {}))?.message || "null");
+    const endD162 = Math.hypot(bCube162.entity.position.x - 2.1, bCube162.entity.position.z - 0.5);
+    const cubeRec162 = stCube162._split5MeleeYield?.["id:16240"];
+    const carousel162 = cubeMsgs162.some((m) => /blaze yield melee-threat magma_cube|blaze melee-threat (counter|sidestep|release) magma_cube/.test(m));
+    const broke162 = cubeMsgs162.some((m) => m === "blaze melee-threat breakaway magma_cube") || endD162 > startD162 + 0.25;
+    const backed162 = (cubeRec162?.ignoreUntil || 0) > Date.now() + 10000 || (bCube162._attackBan?.get?.(16240) || 0) > Date.now() + 10000 || endD162 > startD162 + 1;
+    check(
+      "iter162 slot2b: low-hp magma_cube breaks away instead of a yield/release/sidestep carousel",
+      !carousel162 && broke162 && backed162,
+      `msgs=${cubeMsgs162.join(",")} d=${startD162.toFixed(2)}->${endD162.toFixed(2)} rec=${JSON.stringify(cubeRec162)} ban=${bCube162._attackBan?.get?.(16240) || 0}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,
