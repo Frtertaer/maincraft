@@ -439,6 +439,24 @@ export class CombatReflex {
     return base;
   }
 
+  _endermanAggro(entity, dist = Infinity) {
+    if (!entity?.position || dist > 8) return false;
+    if (dist <= 2.8) return true;
+    if (Date.now() - Number(this.bot?._lastHurtAt || 0) <= 3000) return true;
+    if (entity.angry === true || entity.aggressive === true || entity.isAggressive === true || entity.screaming === true) return true;
+    const target = entity.target ?? entity.attackTarget ?? entity.targetEntity;
+    const targetId = target?.id ?? target;
+    if (targetId != null && this.bot?.entity?.id != null && targetId === this.bot.entity.id) return true;
+    const me = this.bot?.entity?.position;
+    const v = entity.velocity;
+    const speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
+    if (!me || speed < 0.12) return false;
+    const dx = me.x - entity.position.x;
+    const dz = me.z - entity.position.z;
+    const hd = Math.hypot(dx, dz);
+    return hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.35;
+  }
+
   _pickBestThreat(options = {}) {
     const bot = this.bot;
     if (!bot?.entity) return null;
@@ -493,10 +511,10 @@ export class CombatReflex {
           continue;
         }
       }
-      // Enderman: never engage even armed — looking at it is the aggro
-      // trigger itself, and teleports+40hp beat any non-iron kit anyway.
-      // It still counts hostile for safe()/burrow, which pockets beat.
-      if (eName === "enderman") continue;
+      // A peaceful enderman is never engaged — looking at it is the aggro
+      // trigger itself. Once it is already close/attacking, however, ignoring
+      // it leaves the bot holding a blaze bailout while being killed.
+      if (eName === "enderman" && !this._endermanAggro(e, d)) continue;
       const score = this._threatScore(e, d);
       if (score > bestScore) {
         bestScore = score;
@@ -773,6 +791,7 @@ export class CombatReflex {
     if (name === "blaze" && this._blazeShieldThreat(target, dist)) return true;
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "piglin" && dist < 4.5) return true;
+    if (name === "enderman" && dist < 5 && this._endermanAggro(target, dist)) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     if (this._incomingProjectile(24)) return true;
@@ -2465,7 +2484,7 @@ export class CombatReflex {
 
     // Shield vs ranged / heavy melee. Ghast and skeleton within 12 raise the
     // off-hand shield and, under 10hp, are not pathed into.
-    const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute" || (this._inNether() && NETHER_SHIELD_MELEE.has(name));
+    const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute" || name === "enderman" || (this._inNether() && NETHER_SHIELD_MELEE.has(name));
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
     if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
       try {

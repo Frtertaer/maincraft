@@ -22221,6 +22221,165 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter157 batch-177 regressions: crowded cage camp must keep a working
+  // tempo, an attacking enderman is a melee threat, and legacy blaze heal
+  // must step out of fire and use real recovery food.
+  {
+    const key157 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock157 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkNetherBot157 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = null } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = {
+        username: "selftest",
+        entity: { id: 157000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: null,
+        blockAt(p) {
+          const n = world.has(key157(p.x, p.y, p.z)) ? world.get(key157(p.x, p.y, p.z)) : fallback ? fallback(p) : "air";
+          return nblock157(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+        clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); },
+        deactivateItem() { hist.push("deactivate"); },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+        look: async () => {},
+        consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+        dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key157(b.position.x, b.position.y, b.position.z), "air"); },
+        digTime: () => 100, attack: async () => { hist.push("attack"); }, chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist, _controls: controls,
+      };
+      return bot;
+    };
+    const wireStep157 = (bot) => {
+      const raw = bot.setControlState.bind(bot);
+      bot.setControlState = (k, v) => {
+        raw(k, v);
+        if (!v || !/^(forward|back|left|right)$/.test(k) || bot._stepQueued157) return;
+        bot._stepQueued157 = true;
+        setImmediate(() => {
+          bot._stepQueued157 = false;
+          const p = bot.entity.position;
+          const look = bot._look;
+          if (!p || !look) return;
+          let fx = look.x - p.x;
+          let fz = look.z - p.z;
+          const fl = Math.hypot(fx, fz) || 1;
+          fx /= fl; fz /= fl;
+          const rx = -fz;
+          const rz = fx;
+          let mx = 0;
+          let mz = 0;
+          if (bot._controls.forward) { mx += fx; mz += fz; }
+          if (bot._controls.back) { mx -= fx; mz -= fz; }
+          if (bot._controls.right) { mx += rx; mz += rz; }
+          if (bot._controls.left) { mx -= rx; mz -= rz; }
+          const ml = Math.hypot(mx, mz);
+          if (ml > 0.01) bot.entity.position = new Vec3(p.x + (mx / ml) * 0.58, p.y, p.z + (mz / ml) * 0.58);
+        });
+      };
+    };
+
+    // Slot 2+1 tempo: six visible cage blazes at 3.2-4.2m cannot produce an
+    // endless empty camp — the crowded-ring exception permits a bounded step-in.
+    const prog157 = await import("./progression.js");
+    const mc157 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wCamp157 = {};
+    for (let x = -2; x <= 7; x++) for (let z = -2; z <= 5; z++) wCamp157[key157(x, 47, z)] = "nether_bricks";
+    wCamp157[key157(4, 48, 3)] = "spawner";
+    const bCamp157 = mkNetherBot157(wCamp157, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bCamp157);
+    bCamp157.entities[15701] = { id: 15701, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.3, 48, 0.5) };
+    for (let i = 1; i < 6; i++) bCamp157.entities[15701 + i] = { id: 15701 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.4 + i * 0.12, 48, 1.0 + (i % 3) * 0.55) };
+    const stCamp157 = {
+      fortressContact: true,
+      _split5SpawnerContactProbe: { key: "4,48,3", n: 3, nextEscalationAt: Number.POSITIVE_INFINITY },
+      _split5CampNoContact: { key: "4,48,3", n: 11, firstAt: Date.now() - 4600, lastAt: Date.now() - 200, x: 0.5, y: 48, z: 0.5, progressAt: 0 },
+    };
+    const outCamp157 = await prog157.split5BlazeFarmStep(bCamp157, mc157, stCamp157, () => {}, { spawner: { x: 4, y: 48, z: 3 } });
+    const campSpawnerD157 = Math.hypot(bCamp157.entity.position.x - 4.5, bCamp157.entity.position.z - 3.5);
+    check(
+      "iter157 slots1+2: crowded hp20 camp breaks no-contact paralysis with a bounded step-in/peephole/rotation",
+      outCamp157?.message !== "camp blaze spawner" &&
+        /^(blaze shielded step-in|blaze camp no-contact step-in|blaze camp peephole|blaze camp perimeter (rotate|shift|clear))$/.test(outCamp157?.message || "") &&
+        bCamp157.entity.position.x > 0.55 &&
+        campSpawnerD157 >= 3.45,
+      `msg=${outCamp157?.message} pos=${bCamp157.entity.position} dSp=${campSpawnerD157.toFixed(2)} hist=${bCamp157._hist.join(",").slice(0,180)}`
+    );
+
+    // Slot 1: a peaceful far enderman is ignored, but a close/aggressive one
+    // is both a split5 melee yield and a shielded CombatReflex target.
+    const { CombatReflex: CombatReflex157 } = await import("./combat-reflex.js");
+    const bEnd157 = mkNetherBot157({}, { health: 20, shield45: true, fallback: () => "air" });
+    bEnd157.entities[15720] = { id: 15720, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 0.5), velocity: new Vec3(0, 0, 0) };
+    bEnd157.entities[15721] = { id: 15721, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+    const outEnd157 = await prog157.split5BlazeFarmStep(bEnd157, mc157, { fortressContact: true }, () => {}, { spawner: { x: 5, y: 48, z: 0 } });
+    delete bEnd157.entities[15721];
+    const reflex157 = new CombatReflex157({ bot: bEnd157, cfg: {}, log: () => {} });
+    const pickedClose157 = reflex157._pickBestThreat();
+    const shieldClose157 = reflex157._shouldBlock(bEnd157.entities[15720], 2.7);
+    const bPeace157 = mkNetherBot157({}, { health: 20, shield45: true, fallback: () => "air" });
+    bPeace157.entities[15722] = { id: 15722, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(7.8, 48, 0.5), velocity: new Vec3(0, 0, 0) };
+    const reflexPeace157 = new CombatReflex157({ bot: bPeace157, cfg: {}, log: () => {} });
+    const pickedPeace157 = reflexPeace157._pickBestThreat();
+    check(
+      "iter157 slot1: attacking close enderman is intercepted while a peaceful distant enderman stays peaceful",
+      outEnd157?.message === "blaze yield melee-threat enderman" &&
+        pickedClose157?.id === 15720 &&
+        shieldClose157 === true &&
+        pickedPeace157 == null,
+      `yield=${outEnd157?.message} pick=${pickedClose157?.id}/${shieldClose157} peace=${pickedPeace157?.id ?? "null"} hist=${bEnd157._hist.join(",").slice(0,140)}`
+    );
+
+    // Slot 3: legacy blaze heal leaves the fire cell first and eats generic
+    // recovery food at hp<=12 rather than repeating empty porkchop-only holds.
+    const fort157 = await import("./nether-fortress.js");
+    const wHeal157 = {};
+    for (let x = -3; x <= 5; x++) for (let z = -3; z <= 3; z++) wHeal157[key157(x, 47, z)] = "netherrack";
+    wHeal157[key157(0, 48, 0)] = "fire";
+    const bHeal157 = mkNetherBot157(wHeal157, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 9,
+      food: 18,
+      shield45: true,
+      items: [{ name: "bread", count: 2 }, { name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bHeal157);
+    bHeal157.entities[15740] = { id: 15740, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(6.5, 48, 0.5) };
+    const outHeal157 = await fort157.farmBlazeStep(bHeal157, mc157, { _scSpawner: { x: 30, y: 48, z: 0 } }, () => {});
+    const movedOffFire157 = Math.floor(bHeal157.entity.position.x) !== 0 || Math.floor(bHeal157.entity.position.z) !== 0;
+    check(
+      "iter157 slot3: blaze heal steps out of fire and eats available recovery food at hp9 food18",
+      outHeal157?.message === "blaze heal" &&
+        movedOffFire157 &&
+        bHeal157.food > 18 &&
+        bHeal157._hist.includes("consume"),
+      `msg=${outHeal157?.message} pos=${bHeal157.entity.position} food=${bHeal157.food} hist=${bHeal157._hist.join(",").slice(0,180)}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,

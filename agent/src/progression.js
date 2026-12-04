@@ -27697,6 +27697,28 @@ function split5PiglinBaby(bot, entity) {
   return false;
 }
 
+function split5AggressiveEnderman(bot, e, d = Infinity) {
+  if (!e?.position || d > 8) return false;
+  // A neutral enderman across the room is still strictly hands-off. It
+  // becomes melee work only when it is already close enough to strike, the
+  // bot has just been hurt, or its motion/state proves it is committing at
+  // the bot (teleport-chase velocity is often the only visible signal).
+  if (d <= 2.8) return true;
+  if (Date.now() - Number(bot?._lastHurtAt || 0) <= 3000) return true;
+  if (e.angry === true || e.aggressive === true || e.isAggressive === true || e.screaming === true) return true;
+  const target = e.target ?? e.attackTarget ?? e.targetEntity;
+  const targetId = target?.id ?? target;
+  if (targetId != null && bot?.entity?.id != null && targetId === bot.entity.id) return true;
+  const me = bot?.entity?.position;
+  const v = e.velocity;
+  const speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
+  if (!me || speed < 0.12) return false;
+  const dx = me.x - e.position.x;
+  const dz = me.z - e.position.z;
+  const hd = Math.hypot(dx, dz);
+  return hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.35;
+}
+
 function split5MeleeThreats(bot, maxDistance = 8) {
   const me = bot?.entity?.position;
   if (!me) return [];
@@ -27704,13 +27726,14 @@ function split5MeleeThreats(bot, maxDistance = 8) {
   for (const e of Object.values(bot.entities || {})) {
     if (!e?.position || e === bot.entity || e.isValid === false) continue;
     const name = mobName(e);
-    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton)$/.test(name)) continue;
+    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton|enderman)$/.test(name)) continue;
     if (name === "piglin") {
       if (split5PiglinBaby(bot, e)) continue;
       if (wearingGold(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) continue;
     }
     const d = dist3(me, e.position);
     if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
+    if (name === "enderman" && !split5AggressiveEnderman(bot, e, d)) continue;
     if (d > 2.2 && !split5LineOfSight(bot, me, e.position)) continue;
     out.push({ e, d, name });
   }
@@ -28939,6 +28962,37 @@ async function split5FireSidestep(bot, fire, threatPos, deadline = Infinity, spa
   return !!(moved && startCopy && end && dist3(startCopy, end) >= 0.35);
 }
 
+function split5BlazeStepInCellSafe(bot, spawnerPos, cell) {
+  if (!spawnerPos) return true;
+  const crowd = split5SpawnerCrowdCount(bot, spawnerPos);
+  if (crowd < 4) return split5SpawnerContactCellSafe(bot, spawnerPos, cell);
+  const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (!spawner) return split5SpawnerContactCellSafe(bot, spawnerPos, cell);
+  const spawnerD = dist3(center, spawner);
+  // The crowded-cage blanket veto is right for a chase, but it also made the
+  // shielded poke impossible from the 3.2-4.3m working ring. This narrow
+  // step-in exception keeps the hard 3.45m spawner boundary and every
+  // lava/void/dropSafe check, while still allowing one deliberate cell of
+  // closure along that boundary.
+  if (spawnerD < 3.45) return false;
+  const meCell = cell.from || bot?.entity?.position;
+  const fromCenter = meCell
+    ? { x: Math.floor(meCell.x) + 0.5, y: Math.floor(meCell.y), z: Math.floor(meCell.z) + 0.5 }
+    : null;
+  const fromD = fromCenter ? dist3(fromCenter, spawner) : spawnerD;
+  const spawnerY = Math.floor(spawnerPos.y);
+  const cellY = Math.floor(cell.y);
+  const fromY = cell.from ? Math.floor(cell.from.y) : cellY;
+  const horizontalD = split5HorizontalDistance(center, spawner);
+  if (cellY > spawnerY && horizontalD <= 5 && (cellY > fromY || !cell.from || spawnerD <= fromD + 0.05)) return false;
+  if (spawnerD < 4.25) {
+    const pack = split5CloseBlazePack(bot, 6);
+    if ((pack?.list?.length || 0) >= 2 && pack.spread > 120 && !split5BlazeBackpedalCell(bot, pack)) return false;
+  }
+  return true;
+}
+
 function split5BlazeStepInCell(bot, blaze, spawnerPos = null) {
   const me = bot?.entity?.position;
   if (!me || !blaze?.position) return null;
@@ -28967,11 +29021,13 @@ function split5BlazeStepInCell(bot, blaze, spawnerPos = null) {
       }
       if (occupied) continue;
       const contactCell = { x, y, z, from: { x: me.x, y: me.y, z: me.z }, target: blaze.position };
-      if (!split5SpawnerContactCellSafe(bot, spawnerPos, contactCell)) continue;
-      const gainHitbox = curHitbox - split5BlazeHitboxDistanceFrom(center, blaze, Number(bot?.entity?.eyeHeight ?? 1.62));
+      if (!split5BlazeStepInCellSafe(bot, spawnerPos, contactCell)) continue;
+      const endHitbox = split5BlazeHitboxDistanceFrom(center, blaze, Number(bot?.entity?.eyeHeight ?? 1.62));
+      const gainHitbox = curHitbox - endHitbox;
       const endD = dist3(center, blaze.position);
       const gain = curD - endD;
       if (gain < 0.35 || gainHitbox < 0.2) continue;
+      if (endHitbox > SPLIT5_BLAZE_POKE_HITBOX_REACH - 0.04 && gainHitbox < 0.5) continue;
       const spawnerPenalty = spawner ? Math.max(0, dist3(me, spawner) - dist3(center, spawner)) : 0;
       const score = gainHitbox * 2.8 + gain * 1.2 - spawnerPenalty * 2.2 - Math.abs(dy) * 0.65 - (dx && dz ? 0.25 : 0);
       if (!best || score > best.score) best = { x, y, z, score };
@@ -30984,6 +31040,7 @@ function split5SpawnerVantageScore(bot, state, rec, node, spawnerPos, blazes, st
   const now = Date.now();
   const key = `${node.x},${node.y},${node.z}`;
   if ((rec?.fails?.[key] || 0) > now) return null;
+  if (split5CampCellBanned(state, node.x, node.y, node.z)) return null;
   if (node.x === start.x && node.y === start.y && node.z === start.z) return null;
   const sx = Math.floor(spawnerPos.x) + 0.5;
   const sz = Math.floor(spawnerPos.z) + 0.5;
@@ -31557,6 +31614,57 @@ const SPLIT5_CONTACT_PROBE_LIMIT = 3;
 const SPLIT5_CONTACT_PROBE_MOVE_M = 3.25;
 const SPLIT5_CONTACT_PROBE_WINDOW_MS = 24000;
 const SPLIT5_CONTACT_ESCALATION_COOLDOWN_MS = 10000;
+const SPLIT5_CAMP_NO_CONTACT_LIMIT = 12;
+const SPLIT5_CAMP_NO_CONTACT_MS = 4500;
+const SPLIT5_CAMP_CELL_BAN_MS = 40000;
+
+function split5CampNoContactNote(bot, state, spawnerPos) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object" || !spawnerPos) return null;
+  const now = Date.now();
+  const key = split5UnreachKey(spawnerPos);
+  let rec = state._split5CampNoContact;
+  if (!rec || rec.key !== key || now - Number(rec.lastAt || 0) > 15000) {
+    rec = { key, n: 0, firstAt: now, lastAt: 0, x: me.x, y: me.y, z: me.z, progressAt: Number(state?._split5CombatProgressAt || 0) };
+    state._split5CampNoContact = rec;
+  }
+  const moved = dist3(me, rec) >= 1.1;
+  const progressed = Number(state?._split5CombatProgressAt || 0) !== Number(rec.progressAt || 0);
+  if (moved || progressed) {
+    rec.n = 0;
+    rec.firstAt = now;
+    rec.x = me.x;
+    rec.y = me.y;
+    rec.z = me.z;
+    rec.progressAt = Number(state?._split5CombatProgressAt || 0);
+  }
+  rec.n = Number(rec.n || 0) + 1;
+  rec.lastAt = now;
+  rec.due = rec.n >= SPLIT5_CAMP_NO_CONTACT_LIMIT || now - Number(rec.firstAt || now) >= SPLIT5_CAMP_NO_CONTACT_MS;
+  return rec;
+}
+
+function split5CampNoContactConsume(rec) {
+  if (!rec) return;
+  rec.n = 0;
+  rec.firstAt = Date.now();
+  rec.due = false;
+}
+
+function split5CampBanCurrentCell(bot, state) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object") return;
+  const box = state._split5CampCellBans || (state._split5CampCellBans = Object.create(null));
+  box[`${Math.floor(me.x)},${Math.floor(me.y)},${Math.floor(me.z)}`] = Date.now() + SPLIT5_CAMP_CELL_BAN_MS;
+}
+
+function split5CampCellBanned(state, x, y, z) {
+  const box = state?._split5CampCellBans;
+  if (!box || typeof box !== "object") return false;
+  const now = Date.now();
+  for (const [key, until] of Object.entries(box)) if (!(Number(until) > now)) delete box[key];
+  return Number(box[`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`] || 0) > now;
+}
 
 function split5SpawnerContactProbeRec(state, spawnerPos, create = false) {
   if (!state || typeof state !== "object" || !spawnerPos) return null;
@@ -32293,14 +32401,40 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       }
     }
     const meCamp = bot.entity?.position || me;
-    const hiddenClose = hpNow >= 18 && split5HasShield(bot) && meCamp && !split5DirectBlazeLos(bot)
+    const hiddenClose = hpNow >= 17 && split5HasShield(bot) && meCamp && !split5DirectBlazeLos(bot)
       ? blazes
-          .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) <= 3.2 && !split5LineOfSight(bot, meCamp, b.position))
+          .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) <= 4.5 && !split5LineOfSight(bot, meCamp, b.position))
           .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position))
       : [];
     if (hiddenClose.length) {
       const opened = await split5OpenUnreachablePeephole(bot, mcData, state, hiddenClose[0].position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
       if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
+    }
+    const campNoContact = split5CampNoContactNote(bot, state, spawner.position);
+    if (campNoContact?.due && hpNow >= 17 && split5HasShield(bot) && blazes.length) {
+      split5CampBanCurrentCell(bot, state);
+      split5CampNoContactConsume(campNoContact);
+      const contactBand = blazes
+        .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) >= 2.5 && dist3(meCamp, b.position) <= 4.5 && split5KillableBlaze(bot, b))
+        .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position));
+      const visibleTarget = contactBand.find((b) => split5LineOfSight(bot, meCamp, b.position)) || null;
+      const occludedTarget = contactBand.find((b) => !split5LineOfSight(bot, meCamp, b.position)) || null;
+      if (occludedTarget && (!visibleTarget || dist3(meCamp, occludedTarget.position) <= dist3(meCamp, visibleTarget.position) + 0.35)) {
+        const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
+        if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
+      }
+      if (visibleTarget) {
+        const steppedIn = await split5ShieldedBlazeStepIn(bot, visibleTarget, spawner.position, Math.min(deadline, Date.now() + 850)).catch(() => false);
+        if (steppedIn) return split5FarmResult("blaze camp no-contact step-in", rods);
+      }
+      if (occludedTarget) {
+        const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
+        if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
+      }
+      const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 5200), { dropSafe: true, avoidCrowd: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawner.position) }).catch(() => null);
+      if (vantage?.interrupted) return split5FarmResult("blaze camp perimeter guard", rods);
+      if (vantage?.cleared) return split5FarmResult("blaze camp perimeter clear", rods);
+      if (vantage?.moved) return split5FarmResult(vantage.reached ? "blaze camp perimeter rotate" : "blaze camp perimeter shift", rods);
     }
     return split5FarmResult(fire.fires > 0 ? (fire.dangerous ? "blaze fire danger hold" : "blaze fire blocks camp") : "camp blaze spawner", rods);
   }

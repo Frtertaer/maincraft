@@ -11064,7 +11064,9 @@ async function placeCanopy(bot, mcData, spawnerPos, deadline) {
 // Volley cover: face the threat and raise the off-hand shield — the block
 // stays up through the fireball flight. Best-effort; no shield, no hold.
 async function holdShield(bot, ent) {
-  if (bot.inventory?.slots?.[45]?.name !== "shield" || !ent?.position) return false;
+  if (!ent?.position) return false;
+  if (bot.inventory?.slots?.[45]?.name !== "shield") await equipBestShield(bot).catch(() => false);
+  if (bot.inventory?.slots?.[45]?.name !== "shield") return false;
   try {
     if (typeof bot.lookAt === "function") {
       const p = ent.position;
@@ -13699,6 +13701,47 @@ async function blazeLavaRetreatStep(bot, mcData, mem, awayFrom, deadline) {
   return false;
 }
 
+function legacyBlazeFireEscapeCell(bot, threatPos = null) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const x = fx + dx;
+      const y = fy + dy;
+      const z = fz + dz;
+      if (dx && dz) {
+        const c1 = blockAt(bot, fx + dx, fy, fz);
+        const c2 = blockAt(bot, fx, fy, fz + dz);
+        if ((c1 && !isAir(c1) && c1.boundingBox === "block") || (c2 && !isAir(c2) && c2.boundingBox === "block")) continue;
+      }
+      const floor = blockAt(bot, x, y - 1, z);
+      const feet = blockAt(bot, x, y, z);
+      const head = blockAt(bot, x, y + 1, z);
+      if (!standableFloor(floor) || hotKind(floor) || hotKind(feet) || hotKind(head)) continue;
+      if ((feet && !isAir(feet) && feet.boundingBox === "block") || (head && !isAir(head) && head.boundingBox === "block")) continue;
+      if (cellHazard(bot, x, y, z) || (dy < 0 && !dropSafe(bot, x, y, z))) continue;
+      const center = { x: x + 0.5, y, z: z + 0.5 };
+      const gain = threatPos ? dist3(center, threatPos) - dist3(me, threatPos) : 0;
+      const score = gain * 1.8 - Math.abs(dy) * 2.2 - (dx && dz ? 0.35 : 0);
+      if (!best || score > best.score) best = { x, y, z, score };
+    }
+  }
+  return best;
+}
+
+async function legacyBlazeFireEscape(bot, threatPos = null, deadline = Date.now() + 900) {
+  if (!isEntityOnFire(bot) && !isTouchingHot(bot) && !bot?.entity?.isInLava) return false;
+  const cell = legacyBlazeFireEscapeCell(bot, threatPos);
+  if (!cell) return false;
+  const left = Math.max(220, Math.min(700, deadline - Date.now()));
+  if (!(left >= 220)) return false;
+  return await controlStepToCell(bot, cell, { facePos: threatPos, timeoutMs: left, centerTolerance: 0.32 }).catch(() => false);
+}
+
 // hp 14-15 with a full food bar is safe travel time when the blaze cannot
 // currently reach the bot and the verified cage is still far away. The old
 // owner repeatedly shield-ate in place until a regen tick; this predicate is
@@ -13815,8 +13858,14 @@ export async function farmBlazeStep(bot, mcData, state, log) {
     if (nearBlaze && Number.isFinite(hp) && hp <= 15) {
       const healCourse = spawner || cachedSpawner || activeBlazeSpawnerGoal(bot, fmem, 96, { includeDemoted: true });
       if (legacyBlazeHealCanTravel(bot, nearBlaze, healCourse)) return null;
+      await legacyBlazeFireEscape(bot, nearBlaze.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
       await holdShield(bot, nearBlaze);
-      await eatCookedPorkchop(bot);
+      // The legacy hold used to try cooked_porkchop only; an emergency kit
+      // with bread/potato/any cooked meal therefore idled at hp<=12 until the
+      // next fireball. Generic recovery food is still behind the shield and
+      // never pre-empts close-contact defense.
+      if (Number(bot.health ?? hp) <= 12 && Number(bot.food ?? 20) <= 19) await eatNetherRecoveryFood(bot);
+      else await eatCookedPorkchop(bot);
       halt(bot);
       const n = rods();
       return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "blaze heal", n);
