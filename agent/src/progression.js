@@ -849,8 +849,19 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
       // and let real work run; a bite resets the counter.
       if (hasFood && (state?._healMissN || 0) < 2) {
         const before = bot.food ?? 0;
-        await ensureFed(bot, mcData, log, state).catch(() => {});
-        const ate = (bot.food ?? 0) > before;
+        const inFlight = bot?._eating || Number(bot?._eatBusyUntil || 0) > Date.now();
+        const criticalHeal = Number(bot?.health ?? 20) <= 8 && before <= 18;
+        if (criticalHeal && !inFlight) await executeAction(bot, { type: "eat" }, mcData).catch(() => ({}));
+        else await ensureFed(bot, mcData, log, state).catch(() => {});
+        let ate = (bot.food ?? 0) > before;
+        if (!ate && inFlight) {
+          await waitForEatInFlight(bot, before, 2200).catch(() => false);
+          ate = (bot.food ?? 0) > before;
+          if (!ate && !bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) {
+            await ensureFed(bot, mcData, log, state).catch(() => {});
+            ate = (bot.food ?? 0) > before;
+          }
+        }
         if (state) state._healMissN = ate ? 0 : (state._healMissN || 0) + 1;
         const blazePressure = /nether/i.test(String(bot.game?.dimension || "")) && Object.values(bot.entities || {}).some((e) => e?.position && e !== bot.entity && e.isValid !== false && mobName(e) === "blaze" && e.position.distanceTo(bot.entity.position) < 18);
         if (ate || !blazePressure) return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${ate ? "" : " nothing eaten"}` };
@@ -12579,6 +12590,16 @@ async function cookFoodStock(bot, mcData, log) {
     if (placedPos) await reclaimFurnace(bot, mcData, log, placedPos);
   }
   return cooked;
+}
+
+async function waitForEatInFlight(bot, foodBefore, timeoutMs = 2200) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if ((bot?.food ?? 0) > foodBefore) return true;
+    if (!bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) return false;
+    await sleep(90);
+  }
+  return (bot?.food ?? 0) > foodBefore;
 }
 
 export async function ensureFed(bot, mcData, log, state = null) {
@@ -28750,6 +28771,90 @@ async function split5DigOneExitFire(bot, state, threatPos, deadline) {
   return cleared;
 }
 
+function split5HotHazardScan(bot, radius = 2) {
+  const me = bot?.entity?.position;
+  if (!me) return [];
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  const out = [];
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dy = -1; dy <= 2; dy++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        const x = fx + dx;
+        const y = fy + dy;
+        const z = fz + dz;
+        const block = nfBlockAt(bot, x, y, z);
+        if (!nfHotKind(block)) continue;
+        const center = { x: x + 0.5, y: y + 0.5, z: z + 0.5 };
+        out.push({ x, y, z, center });
+      }
+    }
+  }
+  return out;
+}
+
+function split5NearestHotDistance(point, hotCells) {
+  let best = Infinity;
+  for (const hot of hotCells || []) best = Math.min(best, dist3(point, hot.center));
+  return best;
+}
+
+function split5BurningEscapeCell(bot, threatPos = null, avoid = null) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  const hot = split5HotHazardScan(bot, 2);
+  const cur = { x: me.x, y: me.y, z: me.z };
+  const curHot = split5NearestHotDistance(cur, hot);
+  const curThreat = threatPos ? dist3(me, threatPos) : 0;
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const x = fx + dx;
+      const y = fy + dy;
+      const z = fz + dz;
+      if (dx && dz && (!split5EmergencyCellSafe(bot, fx + dx, fy, fz) || !split5EmergencyCellSafe(bot, fx, fy, fz + dz))) continue;
+      if (!split5EmergencyCellSafe(bot, x, y, z) || !nfDropSafe(bot, x, y, z)) continue;
+      if (avoid && !split5BlazeRetreatRouteSafe(bot, me, { x, y, z }, avoid)) continue;
+      const center = { x: x + 0.5, y, z: z + 0.5 };
+      const endHot = split5NearestHotDistance(center, hot);
+      const hotGain = Number.isFinite(curHot) ? endHot - curHot : 0;
+      if (Number.isFinite(curHot) && hotGain < 0.22) continue;
+      if (hot.length && endHot < 1.55) continue;
+      const threatGain = threatPos ? dist3(center, threatPos) - curThreat : 0;
+      const score = hotGain * 4 + threatGain * 0.8 - Math.abs(dy) * 0.8 - (dx && dz ? 0.25 : 0);
+      if (!best || score > best.score) best = { x, y, z, score };
+    }
+  }
+  return best;
+}
+
+async function split5BurningStepOff(bot, threatPos, deadline = Infinity, avoid = null) {
+  const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+  if (!first) return false;
+  const hardEnd = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + SPLIT5_FIRE_STEP_MAX_MS);
+  let moved = false;
+  for (let step = 0; step < 2; step++) {
+    if (Date.now() > hardEnd - 220) break;
+    const cell = split5BurningEscapeCell(bot, threatPos, avoid);
+    if (!cell) break;
+    const left = hardEnd - Date.now();
+    const ok = await split5DirectStep(bot, cell, threatPos, {
+      timeoutMs: Math.max(200, Math.min(560, left - 80)),
+      shouldAbort: () => isTouchingHot(bot),
+    }).catch(() => false);
+    if (!ok) break;
+    moved = true;
+    const nowPos = bot?.entity?.position;
+    if (!nowPos || !split5HotHazardScan(bot, 2).some((h) => dist3(nowPos, h.center) < 1.8)) break;
+  }
+  const end = bot?.entity?.position;
+  return !!(moved && end && dist3(first, end) >= 0.35);
+}
+
 async function split5DirectStep(bot, cell, facePos = null, { timeoutMs = 1400, shouldAbort = null } = {}) {
   if (!bot?.entity?.position || !cell) return false;
   if (facePos) await split5AimShield(bot, facePos);
@@ -28993,12 +29098,13 @@ function split5BlazeStepInCellSafe(bot, spawnerPos, cell) {
   return true;
 }
 
-function split5BlazeStepInCell(bot, blaze, spawnerPos = null) {
+function split5BlazeStepInCell(bot, blaze, spawnerPos = null, opts = null) {
   const me = bot?.entity?.position;
   if (!me || !blaze?.position) return null;
   const curHitbox = split5BlazeHitboxDistance(bot, blaze);
   const curD = dist3(me, blaze.position);
-  if (!(curHitbox > SPLIT5_BLAZE_POKE_HITBOX_REACH) || !(curD <= 4.45)) return null;
+  const maxDistance = Number.isFinite(opts?.maxDistance) ? opts.maxDistance : 4.45;
+  if (!(curHitbox > SPLIT5_BLAZE_POKE_HITBOX_REACH) || !(curD <= maxDistance)) return null;
   const fx = Math.floor(me.x);
   const fy = Math.floor(me.y);
   const fz = Math.floor(me.z);
@@ -29036,8 +29142,8 @@ function split5BlazeStepInCell(bot, blaze, spawnerPos = null) {
   return best;
 }
 
-async function split5ShieldedBlazeStepIn(bot, blaze, spawnerPos, deadline = Infinity) {
-  const cell = split5BlazeStepInCell(bot, blaze, spawnerPos);
+async function split5ShieldedBlazeStepIn(bot, blaze, spawnerPos, deadline = Infinity, opts = null) {
+  const cell = split5BlazeStepInCell(bot, blaze, spawnerPos, opts);
   if (!cell || (Number.isFinite(deadline) && deadline - Date.now() < 260)) return false;
   const left = Number.isFinite(deadline) ? deadline - Date.now() : 620;
   const moved = await split5DirectStep(bot, cell, blaze.position, {
@@ -30014,10 +30120,17 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   await shieldUrgentPressure();
   let fireStep = false;
   const escapeFire = async () => {
-    if (!split5FeetFire(bot)) return false;
-    const criticalFireEscape = Number(bot?.health ?? 20) <= 12 || isEntityOnFire(bot);
+    const feetFire = split5FeetFire(bot);
+    const hpFire = Number(bot?.health ?? 20);
+    const burning = split5BotBurning(bot);
+    const hotEdge = hpFire <= 12 && split5HotHazardScan(bot, 2).length > 0;
+    const burningEdgeEscape = !feetFire && (burning || hotEdge) && (hpFire <= 12 || !split5BlazeEntities(bot, 6).length);
+    if (!feetFire && !burningEdgeEscape) return false;
+    const criticalFireEscape = hpFire <= 12 || isEntityOnFire(bot);
     if (!criticalFireEscape && (closeFireContact()?.position || (hurtDuringResponse() && split5BlazeEntities(bot, 6)[0]))) return false;
-    const escaped = await split5FireEscape(bot, threatPos, state, Math.min(responseDeadline, Date.now() + SPLIT5_FIRE_STEP_MAX_MS), retreatAvoid);
+    const escaped = feetFire
+      ? await split5FireEscape(bot, threatPos, state, Math.min(responseDeadline, Date.now() + SPLIT5_FIRE_STEP_MAX_MS), retreatAvoid)
+      : await split5BurningStepOff(bot, threatPos, Math.min(responseDeadline, Date.now() + SPLIT5_FIRE_STEP_MAX_MS), retreatAvoid);
     fireStep = fireStep || escaped;
     if (!escaped) {
       coverWanted = true;
@@ -30029,7 +30142,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (await split5CoverEat(bot, threatPos)) return true;
     return await split5UrgentBlazeEat(bot, threatPos);
   };
-  if (danger?.feetFire || split5FeetFire(bot)) await escapeFire();
+  await escapeFire();
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return { yieldMelee: meleeThreat, fireStep };
   if (closeFireContact()?.position && (fireStep || danger?.feetFire || split5FeetFire(bot))) coverWanted = true;
@@ -31617,6 +31730,12 @@ const SPLIT5_CONTACT_ESCALATION_COOLDOWN_MS = 10000;
 const SPLIT5_CAMP_NO_CONTACT_LIMIT = 12;
 const SPLIT5_CAMP_NO_CONTACT_MS = 4500;
 const SPLIT5_CAMP_CELL_BAN_MS = 40000;
+const SPLIT5_CAMP_WIDE_CONTACT_DIST = 7.2;
+const SPLIT5_CAMP_NO_CONTACT_DEMOTE_CYCLES = 4;
+const SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS = 90000;
+const SPLIT5_NO_BRICK_STAND_STALL_LIMIT = 8;
+const SPLIT5_NO_BRICK_STAND_TRANSIT_TRIES = 2;
+const SPLIT5_NO_BRICK_STAND_DEMOTE_MS = 120000;
 
 function split5CampNoContactNote(bot, state, spawnerPos) {
   const me = bot?.entity?.position;
@@ -31632,6 +31751,7 @@ function split5CampNoContactNote(bot, state, spawnerPos) {
   const progressed = Number(state?._split5CombatProgressAt || 0) !== Number(rec.progressAt || 0);
   if (moved || progressed) {
     rec.n = 0;
+    rec.cycles = 0;
     rec.firstAt = now;
     rec.x = me.x;
     rec.y = me.y;
@@ -31647,6 +31767,7 @@ function split5CampNoContactNote(bot, state, spawnerPos) {
 function split5CampNoContactConsume(rec) {
   if (!rec) return;
   rec.n = 0;
+  rec.cycles = Number(rec.cycles || 0) + 1;
   rec.firstAt = Date.now();
   rec.due = false;
 }
@@ -31664,6 +31785,222 @@ function split5CampCellBanned(state, x, y, z) {
   const now = Date.now();
   for (const [key, until] of Object.entries(box)) if (!(Number(until) > now)) delete box[key];
   return Number(box[`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`] || 0) > now;
+}
+
+function split5CampLocalCellSafe(bot, state, spawnerPos, blazes, x, y, z) {
+  if (!split5EmergencyCellSafe(bot, x, y, z) || !nfDropSafe(bot, x, y, z)) return false;
+  if (split5CampCellBanned(state, x, y, z)) return false;
+  const center = { x: x + 0.5, y, z: z + 0.5 };
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (spawner && dist3(center, spawner) < 3.45) return false;
+  for (const blaze of blazes || []) {
+    const p = blaze?.position;
+    if (p && Math.hypot(p.x - center.x, p.z - center.z) < 0.78 && Math.abs(p.y - center.y) < 2.2) return false;
+  }
+  return true;
+}
+
+function split5CampNearestBlazeDist(point, blazes) {
+  let best = Infinity;
+  for (const blaze of blazes || []) {
+    if (blaze?.position) best = Math.min(best, dist3(point, blaze.position));
+  }
+  return best;
+}
+
+function split5CampClosureCell(bot, state, spawnerPos, blazes) {
+  const me = bot?.entity?.position;
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (!me || !spawner) return null;
+  const curD = dist3(me, spawner);
+  if (curD <= 4.85) return null;
+  const shielded = split5HasShield(bot);
+  const minBlazeD = shielded ? 2.55 : 3.25;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const x = fx + dx;
+      const y = fy + dy;
+      const z = fz + dz;
+      if (dx && dz && (!split5EmergencyCellSafe(bot, fx + dx, fy, fz) || !split5EmergencyCellSafe(bot, fx, fy, fz + dz))) continue;
+      if (!split5CampLocalCellSafe(bot, state, spawnerPos, blazes, x, y, z)) continue;
+      const center = { x: x + 0.5, y, z: z + 0.5 };
+      const endD = dist3(center, spawner);
+      const gain = curD - endD;
+      if (gain < 0.32 || endD < 3.45) continue;
+      const nearestAfter = split5CampNearestBlazeDist(center, blazes);
+      if (nearestAfter < minBlazeD) continue;
+      const score = gain * 3 + Math.min(nearestAfter, 6) * 0.2 - Math.abs(dy) * 0.7 - (dx && dz ? 0.2 : 0);
+      if (!best || score > best.score) best = { x, y, z, score };
+    }
+  }
+  return best;
+}
+
+async function split5CampClosureStep(bot, state, spawnerPos, blazes, deadline) {
+  const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+  if (!first) return false;
+  const threatPos = split5NearBlazes(bot, blazes || [], 12)[0]?.position || spawnerPos;
+  let moved = false;
+  for (let step = 0; step < 2; step++) {
+    if (Number.isFinite(deadline) && deadline - Date.now() < 300) break;
+    const cell = split5CampClosureCell(bot, state, spawnerPos, blazes);
+    if (!cell) break;
+    const left = Number.isFinite(deadline) ? deadline - Date.now() : 620;
+    const ok = await split5DirectStep(bot, cell, threatPos, {
+      timeoutMs: Math.max(220, Math.min(620, left - 60)),
+      shouldAbort: () => isTouchingHot(bot),
+    }).catch(() => false);
+    if (!ok) break;
+    moved = true;
+    const spawner = split5SpawnerCenter(spawnerPos);
+    if (spawner && dist3(bot.entity.position, spawner) <= 5.05) break;
+  }
+  const end = bot?.entity?.position;
+  return !!(moved && end && dist3(first, end) >= 0.35);
+}
+
+function split5CampPerimeterCell(bot, state, spawnerPos, blazes, start, tangent) {
+  const me = bot?.entity?.position;
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (!me || !spawner || !tangent) return null;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  const shielded = split5HasShield(bot);
+  const minBlazeD = shielded ? 2.45 : 3.15;
+  const startD = dist3(start, spawner);
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [0, -1, 1]) {
+      const x = fx + dx;
+      const y = fy + dy;
+      const z = fz + dz;
+      if (dx && dz && (!split5EmergencyCellSafe(bot, fx + dx, fy, fz) || !split5EmergencyCellSafe(bot, fx, fy, fz + dz))) continue;
+      if (!split5CampLocalCellSafe(bot, state, spawnerPos, blazes, x, y, z)) continue;
+      const center = { x: x + 0.5, y, z: z + 0.5 };
+      const along = (center.x - start.x) * tangent.x + (center.z - start.z) * tangent.z;
+      if (along < 0.22) continue;
+      const endD = dist3(center, spawner);
+      if (endD < 3.55 || endD > 9.2 || Math.abs(endD - startD) > 1.8) continue;
+      const nearestAfter = split5CampNearestBlazeDist(center, blazes);
+      if (nearestAfter < minBlazeD) continue;
+      const score = along * 2.4 - Math.abs(endD - startD) * 0.45 + Math.min(nearestAfter, 6) * 0.16 - Math.abs(dy) * 0.75 - (dx && dz ? 0.15 : 0);
+      if (!best || score > best.score) best = { x, y, z, score };
+    }
+  }
+  return best;
+}
+
+async function split5CampPerimeterStep(bot, state, spawnerPos, blazes, deadline) {
+  const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (!first || !spawner) return false;
+  const rx0 = first.x - spawner.x;
+  const rz0 = first.z - spawner.z;
+  const rl = Math.hypot(rx0, rz0);
+  if (rl < 0.5) return false;
+  const threatPos = split5NearBlazes(bot, blazes || [], 12)[0]?.position || spawnerPos;
+  const sides = [1, -1].map((side) => {
+    const tangent = { x: (-rz0 / rl) * side, z: (rx0 / rl) * side };
+    const cell = split5CampPerimeterCell(bot, state, spawnerPos, blazes, first, tangent);
+    return { side, tangent, cell, score: cell?.score ?? -999 };
+  }).sort((a, b) => b.score - a.score);
+  const pick = sides[0];
+  if (!pick?.cell) return false;
+  let moved = false;
+  for (let step = 0; step < 3; step++) {
+    if (Number.isFinite(deadline) && deadline - Date.now() < 300) break;
+    const cell = split5CampPerimeterCell(bot, state, spawnerPos, blazes, first, pick.tangent);
+    if (!cell) break;
+    const left = Number.isFinite(deadline) ? deadline - Date.now() : 620;
+    const ok = await split5DirectStep(bot, cell, threatPos, {
+      timeoutMs: Math.max(220, Math.min(620, left - 60)),
+      shouldAbort: () => isTouchingHot(bot),
+    }).catch(() => false);
+    if (!ok) break;
+    moved = true;
+    const now = bot?.entity?.position;
+    if (now && dist3(first, now) >= 2) break;
+  }
+  const end = bot?.entity?.position;
+  return !!(moved && end && dist3(first, end) >= 0.35);
+}
+
+export function split5NoBrickStandNote(bot, state, spawnerPos) {
+  const me = bot?.entity?.position;
+  if (!me || !state || typeof state !== "object" || !spawnerPos) return null;
+  const now = Date.now();
+  const key = split5UnreachKey(spawnerPos);
+  let rec = state._split5NoBrickStand;
+  if (!rec || rec.key !== key || now - Number(rec.at || 0) > 30000 || dist3(me, rec) >= 2) {
+    rec = { key, n: 0, firstAt: now, at: 0, x: me.x, y: me.y, z: me.z, transitN: 0 };
+    state._split5NoBrickStand = rec;
+  }
+  rec.n = Number(rec.n || 0) + 1;
+  rec.at = now;
+  rec.x = me.x;
+  rec.y = me.y;
+  rec.z = me.z;
+  return rec;
+}
+
+function split5NoBrickStandClear(state) {
+  if (state && typeof state === "object") delete state._split5NoBrickStand;
+}
+
+function split5SpawnerTransitCellSafe(bot, spawnerPos, cell) {
+  const spawner = split5SpawnerCenter(spawnerPos);
+  if (!spawner || !cell) return true;
+  const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
+  const from = cell.from || bot?.entity?.position;
+  const fromCenter = from ? { x: Math.floor(from.x) + 0.5, y: Math.floor(from.y), z: Math.floor(from.z) + 0.5 } : center;
+  const endD = dist3(center, spawner);
+  const fromD = dist3(fromCenter, spawner);
+  if (endD >= fromD - 0.04) return false;
+  if (split5SpawnerCrowdCount(bot, spawnerPos) >= 4 && endD < 3.45) return false;
+  return true;
+}
+
+export async function split5NoBrickStandEscalate(bot, mcData, state, spawnerPos, rods, deadline, rec) {
+  if (!rec || (rec.n || 0) < SPLIT5_NO_BRICK_STAND_STALL_LIMIT) return null;
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const d = dist3(me, spawnerPos);
+  const dy = Math.abs((spawnerPos?.y ?? me.y) - me.y);
+  const farOrHigh = d > 10 || dy >= 3;
+  if (!farOrHigh && (rec.n || 0) < SPLIT5_NO_BRICK_STAND_STALL_LIMIT + 2) return null;
+  if ((rec.transitN || 0) < SPLIT5_NO_BRICK_STAND_TRANSIT_TRIES) {
+    rec.transitN = Number(rec.transitN || 0) + 1;
+    const transit = await split5BlazeFarmMicroStep(
+      bot,
+      mcData,
+      spawnerPos,
+      Math.min(deadline, Date.now() + 3600),
+      (cell) => split5SpawnerTransitCellSafe(bot, spawnerPos, cell)
+    ).catch(() => null);
+    if (transit?.moved) {
+      split5NoBrickStandClear(state);
+      return split5FarmResult("blaze spawner transit step", rods);
+    }
+    return null;
+  }
+  const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, SPLIT5_NO_BRICK_STAND_DEMOTE_MS, "no-brick-stand-stall");
+  state._split5SpawnerDemoted = {
+    x: spawnerPos.x,
+    y: spawnerPos.y,
+    z: spawnerPos.z,
+    at: Number(demoted?.demotedAt || Date.now()),
+    until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_NO_BRICK_STAND_DEMOTE_MS),
+    reason: "no-brick-stand-stall",
+  };
+  split5NoBrickStandClear(state);
+  const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
+  if (flank) return flank;
+  return split5FarmResult("spawner no-brick-stand-stall", rods);
 }
 
 function split5SpawnerContactProbeRec(state, spawnerPos, create = false) {
@@ -32288,7 +32625,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const closeLos = split5CloseBlazeLos(bot, 6);
       const closeRec = state._split5CloseLosStall;
       const closeGateN = closeLos && closeRec && Date.now() - (closeRec.at || 0) < 8000 ? closeRec.n || 0 : 0;
-      if (!moved && crowdCount < 4 && (!closeLos || closeGateN >= 2)) {
+      const crowdApproachHold = crowdCount >= 4 && d <= 10;
+      if (!moved && !crowdApproachHold && (!closeLos || closeGateN >= 2)) {
         // iter103: brick-only ring admission is a proof of an interior camp,
         // not the only safe way to reach one. Outside the brick shell the
         // generic verified hop may carve/bridge exactly one safe cell toward
@@ -32314,7 +32652,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const why = approachTried
         ? bot?._lastFortressApproach?.reason || "no-brick-stand"
         : closeLos ? "close-contact-reposition" : workingLevelCrowd ? "crowd-contact-hold" : "no-brick-stand";
-      return split5FarmResult(moved ? "approach blaze spawner" : `spawner approach refused reason=${why}`, rods);
+      if (moved) {
+        split5NoBrickStandClear(state);
+        return split5FarmResult("approach blaze spawner", rods);
+      }
+      if (why === "no-brick-stand") {
+        const noBrickRec = split5NoBrickStandNote(bot, state, spawner.position);
+        const escalated = await split5NoBrickStandEscalate(bot, mcData, state, spawner.position, rods, deadline, noBrickRec);
+        if (escalated) return escalated;
+      } else {
+        split5NoBrickStandClear(state);
+      }
+      return split5FarmResult(`spawner approach refused reason=${why}`, rods);
     }
     const hpNow = Number(bot.health ?? 20);
     const blazeLos = blazes.some((b) => b?.position && split5LineOfSight(bot, bot.entity.position, b.position));
@@ -32411,30 +32760,49 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
     }
     const campNoContact = split5CampNoContactNote(bot, state, spawner.position);
-    if (campNoContact?.due && hpNow >= 17 && split5HasShield(bot) && blazes.length) {
+    if (campNoContact?.due && hpNow >= 17 && blazes.length) {
       split5CampBanCurrentCell(bot, state);
       split5CampNoContactConsume(campNoContact);
+      const shieldedCamp = split5HasShield(bot);
       const contactBand = blazes
-        .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) >= 2.5 && dist3(meCamp, b.position) <= 4.5 && split5KillableBlaze(bot, b))
+        .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) >= 2.5 && dist3(meCamp, b.position) <= SPLIT5_CAMP_WIDE_CONTACT_DIST && split5KillableBlaze(bot, b))
         .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position));
       const visibleTarget = contactBand.find((b) => split5LineOfSight(bot, meCamp, b.position)) || null;
       const occludedTarget = contactBand.find((b) => !split5LineOfSight(bot, meCamp, b.position)) || null;
-      if (occludedTarget && (!visibleTarget || dist3(meCamp, occludedTarget.position) <= dist3(meCamp, visibleTarget.position) + 0.35)) {
+      if (shieldedCamp && occludedTarget && (!visibleTarget || dist3(meCamp, occludedTarget.position) <= dist3(meCamp, visibleTarget.position) + 0.35)) {
         const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
         if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
       }
-      if (visibleTarget) {
-        const steppedIn = await split5ShieldedBlazeStepIn(bot, visibleTarget, spawner.position, Math.min(deadline, Date.now() + 850)).catch(() => false);
+      if (shieldedCamp && visibleTarget) {
+        const steppedIn = await split5ShieldedBlazeStepIn(bot, visibleTarget, spawner.position, Math.min(deadline, Date.now() + 850), { maxDistance: SPLIT5_CAMP_WIDE_CONTACT_DIST }).catch(() => false);
         if (steppedIn) return split5FarmResult("blaze camp no-contact step-in", rods);
       }
-      if (occludedTarget) {
+      if (shieldedCamp && occludedTarget) {
         const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
         if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
       }
+      const closedIn = await split5CampClosureStep(bot, state, spawner.position, blazes, Math.min(deadline, Date.now() + 1500)).catch(() => false);
+      if (closedIn) return split5FarmResult("blaze camp no-contact step-in", rods);
+      const perimeterMoved = await split5CampPerimeterStep(bot, state, spawner.position, blazes, Math.min(deadline, Date.now() + 1900)).catch(() => false);
+      if (perimeterMoved) return split5FarmResult("blaze camp perimeter shift", rods);
       const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 5200), { dropSafe: true, avoidCrowd: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawner.position) }).catch(() => null);
       if (vantage?.interrupted) return split5FarmResult("blaze camp perimeter guard", rods);
       if (vantage?.cleared) return split5FarmResult("blaze camp perimeter clear", rods);
       if (vantage?.moved) return split5FarmResult(vantage.reached ? "blaze camp perimeter rotate" : "blaze camp perimeter shift", rods);
+      if ((campNoContact.cycles || 0) >= SPLIT5_CAMP_NO_CONTACT_DEMOTE_CYCLES) {
+        const demoted = nfApproachDemoteTargetNow(bot, spawner.position, SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS, "camp-no-contact");
+        state._split5SpawnerDemoted = {
+          x: spawner.position.x,
+          y: spawner.position.y,
+          z: spawner.position.z,
+          at: Number(demoted?.demotedAt || Date.now()),
+          until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS),
+          reason: "camp-no-contact",
+        };
+        const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
+        if (flank) return flank;
+        return split5FarmResult("spawner camp no-contact demote", rods);
+      }
     }
     return split5FarmResult(fire.fires > 0 ? (fire.dangerous ? "blaze fire danger hold" : "blaze fire blocks camp") : "camp blaze spawner", rods);
   }
@@ -32745,6 +33113,36 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0) {
     z: Math.floor(az + Math.sin(base + turn) * radius),
     courseBent: true,
   };
+}
+
+function netherExploreRouteHot(bot, target, maxScan = 16) {
+  const me = bot?.entity?.position;
+  if (!me || !target) return null;
+  const dx = target.x - me.x;
+  const dz = target.z - me.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 2) return null;
+  const scanLen = Math.min(len, maxScan);
+  const steps = Math.max(1, Math.ceil(scanLen / 1.2));
+  for (let i = 1; i <= steps; i++) {
+    const t = (i / steps) * (scanLen / len);
+    const x = Math.floor(me.x + dx * t);
+    const z = Math.floor(me.z + dz * t);
+    const y = Math.floor(me.y + ((target.y ?? me.y) - me.y) * t);
+    for (const oy of [0, 1]) {
+      const body = nfBlockAt(bot, x, y + oy, z);
+      if (nfHotKind(body)) return { x, y: y + oy, z, name: body?.name || "hot" };
+    }
+    const feet = nfBlockAt(bot, x, y, z);
+    if (!feet || nfIsAir(feet)) {
+      for (const oy of [1, 2, 3]) {
+        const below = nfBlockAt(bot, x, y - oy, z);
+        if (nfHotKind(below)) return { x, y: y - oy, z, name: below?.name || "hot" };
+        if (below && below.boundingBox === "block") break;
+      }
+    }
+  }
+  return null;
 }
 
 async function phaseNetherBlaze(bot, mcData, state, log) {
@@ -33364,6 +33762,11 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
   const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
   const exploreTarget = exploreAnchor ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k) : rawExploreTarget;
+  if (/nether/i.test(dim) && netherExploreRouteHot(bot, exploreTarget)) {
+    sw.k += 1;
+    sw.tries = 0;
+    return { ok: true, phase: "nether", message: "explore nether lava-veto", milestone: "NETHER_EXPLORE" };
+  }
   await executeAction(bot, { type: "goto", x: exploreTarget.x, y: exploreTarget.y, z: exploreTarget.z, range: 3, timeoutMs: exploreAnchor ? 18000 : 60000 }, mcData).catch(() => ({}));
   // fight back only true hostiles, nearest first — a blind swing opens on
   // neutral zombified_piglins and pulls the whole herd

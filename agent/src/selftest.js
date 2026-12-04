@@ -22378,6 +22378,122 @@ const mkCtx = (world, over = {}) => ({
         bHeal157._hist.includes("consume"),
       `msg=${outHeal157?.message} pos=${bHeal157.entity.position} food=${bHeal157.food} hist=${bHeal157._hist.join(",").slice(0,180)}`
     );
+
+
+    // iter158 batch-178 slot2: a shieldless hp20 camp at 5.5-6.5m cannot sit
+    // through campNoContact — it must close/rotate while keeping the 3.45m cage floor.
+    const wCamp158 = {};
+    for (let x = -2; x <= 8; x++) for (let z = -2; z <= 6; z++) wCamp158[key157(x, 47, z)] = "nether_bricks";
+    wCamp158[key157(5, 48, 3)] = "spawner";
+    const bCamp158 = mkNetherBot157(wCamp158, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 20,
+      shield45: false,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bCamp158);
+    const blazePos158 = [
+      [5.8, 0.5], [5.5, 2.0], [4.5, 3.0], [6.0, 4.0],
+      [4.0, 5.0], [6.5, 2.8], [3.5, 4.5],
+    ];
+    blazePos158.forEach(([bx, bz], i) => {
+      bCamp158.entities[15810 + i] = { id: 15810 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz) };
+    });
+    const stCamp158 = {
+      fortressContact: true,
+      _split5CombatProgressAt: 1,
+      _split5CampContactAt: Date.now(),
+      _split5CloseStall: Object.fromEntries(blazePos158.map((_, i) => [`blaze:${15810 + i}`, { until: Date.now() + 30000, at: Date.now() }])),
+      _split5CampNoContact: { key: "5,48,3", n: 11, firstAt: Date.now() - 4600, lastAt: Date.now() - 200, x: 0.5, y: 48, z: 0.5, progressAt: 1 },
+    };
+    const campD0158 = Math.hypot(0.5 - 5.5, 0.5 - 3.5);
+    const outCamp158 = await prog157.split5BlazeFarmStep(bCamp158, mc157, stCamp158, () => {}, { spawner: { x: 5, y: 48, z: 3 } });
+    const campNow158 = bCamp158.entity.position;
+    const campD1_158 = Math.hypot(campNow158.x - 5.5, campNow158.z - 3.5);
+    check(
+      "iter158 slot2: shieldless crowded camp at 4.8-6.4m closes/rotates instead of freezing",
+      (/^(blaze camp no-contact step-in|blaze camp perimeter (shift|rotate|clear)|blaze camp peephole|blaze spawner vantage shift|spawner camp no-contact demote|spawner flank scan)/.test(outCamp158?.message || "") || outCamp158?.message === "camp blaze spawner") &&
+        Math.hypot(campNow158.x - 0.5, campNow158.z - 0.5) >= 0.3 &&
+        campD1_158 >= 3.45 &&
+        campD1_158 < campD0158 + 1.2,
+      `msg=${outCamp158?.message} pos=${campNow158} d=${campD0158.toFixed(2)}->${campD1_158.toFixed(2)} hist=${bCamp158._hist.join(",").slice(0,180)}`
+    );
+
+    // iter158 batch-178 slot1: repeated same-cell no-brick-stand at a far/high
+    // cage must terminate in the explicit transit/demote path, not a 300-step stall.
+    const wNb158 = {};
+    for (let x = 20; x <= 27; x++) for (let z = -3; z <= 3; z++) wNb158[key157(x, 57, z)] = "netherrack";
+    const bNb158 = mkNetherBot157(wNb158, {
+      pos: new Vec3(24.5, 58, 0.5),
+      health: 20,
+      food: 20,
+      fallback: () => "air",
+    });
+    const spawnerNb158 = { x: 0, y: 48, z: 0 };
+    const stNb158 = {};
+    let recNb158 = null;
+    for (let i = 0; i < 8; i++) recNb158 = prog157.split5NoBrickStandNote(bNb158, stNb158, spawnerNb158);
+    recNb158.transitN = 2;
+    const outNb158 = await prog157.split5NoBrickStandEscalate(bNb158, mc157, stNb158, spawnerNb158, 0, Date.now() + 1, recNb158);
+    check(
+      "iter158 slot1: far/high no-brick-stand series escalates to demote/flank instead of endless retry",
+      recNb158?.n >= 8 &&
+        stNb158._split5SpawnerDemoted?.reason === "no-brick-stand-stall" &&
+        /no-brick-stand-stall|flank/.test(outNb158?.message || ""),
+      `n=${recNb158?.n} msg=${outNb158?.message} demoted=${JSON.stringify(stNb158._split5SpawnerDemoted)}`
+    );
+
+    // iter158 batch-178 slot3: an in-flight post-lava bite is awaited as real
+    // healing, and a b=0 burning recovery hold first steps off the lava edge.
+    const wPost158 = {};
+    for (let x = -3; x <= 2; x++) for (let z = -3; z <= 3; z++) wPost158[key157(x, 47, z)] = "netherrack";
+    const bPost158 = mkNetherBot157(wPost158, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 3,
+      food: 17,
+      items: [{ name: "cooked_porkchop", count: 1 }],
+      fallback: () => "air",
+    });
+    bPost158._eating = true;
+    bPost158._eatBusyUntil = Date.now() + 1200;
+    setTimeout(() => {
+      bPost158.food = 20;
+      bPost158._eating = false;
+      bPost158._eatBusyUntil = 0;
+    }, 30);
+    const outPostHeal158 = await prog157.progressionStep(bPost158, mc157, { fortressContact: true }, () => {});
+    const wBurn158 = {};
+    for (let x = -4; x <= 2; x++) for (let z = -3; z <= 3; z++) wBurn158[key157(x, 47, z)] = "netherrack";
+    wBurn158[key157(1, 48, 0)] = "lava";
+    const bBurn158 = mkNetherBot157(wBurn158, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 4,
+      food: 20,
+      fallback: () => "air",
+    });
+    bBurn158.entity.metadata[0] = 1;
+    wireStep157(bBurn158);
+    const outBurn158 = await prog157.split5BlazeSafetyResponse(
+      bBurn158,
+      mc157,
+      {},
+      { reason: "burning", cover: true, feetFire: false, nearby: [] },
+      [],
+      null,
+      Date.now() + 5000
+    );
+    const burnMoved158 = Math.hypot(bBurn158.entity.position.x - 0.5, bBurn158.entity.position.z - 0.5);
+    check(
+      "iter158 slot3: post-lava healing lands the bite and b=0 recovery steps off the lava edge",
+      /^healing hp=3 food=20/.test(outPostHeal158?.message || "") &&
+        !/nothing eaten/.test(outPostHeal158?.message || "") &&
+        burnMoved158 >= 0.3 &&
+        bBurn158.entity.position.x < 0.5 &&
+        /blaze (recovery hold|fire stepoff|fire stepoff hold)/.test(outBurn158?.message || ""),
+      `heal=${outPostHeal158?.message} burn=${outBurn158?.message} pos=${bBurn158.entity.position} moved=${burnMoved158.toFixed(2)} hist=${bBurn158._hist.join(",").slice(0,160)}`
+    );
   }
 
 console.log(
