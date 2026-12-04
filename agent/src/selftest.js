@@ -23199,6 +23199,165 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter164: vertical blaze cannot waive a same-cell walloff loop; a pinned
+  // pack then deep-retreats. Close-pack crossfire stays armed at <=2.5m.
+  // Poke reach opens to 2.6m only with an outward cell (iter117 box stays held).
+  {
+    const prog164 = await import("./progression.js");
+    const key164 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock164 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkBot164 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = () => "air" } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const bot = {
+        username: "selftest",
+        entity: { id: 164000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+        blockAt(p) {
+          const n = world.has(key164(p.x, p.y, p.z)) ? world.get(key164(p.x, p.y, p.z)) : fallback(p);
+          return nblock164(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { hist.push(`${k}=${v}`); },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+        look: async () => {},
+        consume: async () => { hist.push("consume"); },
+        attack: async () => { hist.push("attack"); },
+        dig: async () => {}, chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist,
+      };
+      return bot;
+    };
+    const stepAway164 = (bot) => {
+      const raw = bot.setControlState.bind(bot);
+      bot.setControlState = (k, v) => {
+        raw(k, v);
+        if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+        const p = bot.entity?.position;
+        const look = bot._look;
+        if (!p || !look) return;
+        let fx = look.x - p.x;
+        let fz = look.z - p.z;
+        const fl = Math.hypot(fx, fz) || 1;
+        fx /= fl; fz /= fl;
+        const sign = k === "back" || k === "left" ? -1 : 1;
+        const mx = (k === "left" || k === "right" ? -fz : fx) * sign;
+        const mz = (k === "left" || k === "right" ? fx : fz) * sign;
+        const nx = p.x + mx * 0.55;
+        const nz = p.z + mz * 0.55;
+        if (bot._world.get(key164(nx, 47, nz))) bot.entity.position = new Vec3(nx, p.y, nz);
+      };
+    };
+    const mc164 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const bridge164 = {};
+    for (let x = -8; x <= 6; x++) bridge164[key164(x, 47, 0)] = "nether_bricks";
+    const bLoop164 = mkBot164(bridge164, { health: 18, food: 20, shield45: true, items: [] });
+    stepAway164(bLoop164);
+    const now164 = Date.now();
+    bLoop164.entities[16401] = { id: 16401, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.0, 49.7, 0.5) };
+    for (let i = 0; i < 9; i++) {
+      bLoop164.entities[16410 + i] = { id: 16410 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8 + (i % 3) * 0.25, 48, 0.2 + Math.floor(i / 3) * 0.35) };
+    }
+    const stLoop164 = {
+      fortressContact: true,
+      _split5WalloffTrail: [3000, 2000, 1000].map((age) => ({ x: 0.5, y: 48, z: 0.5, hp: 18, at: now164 - age })),
+    };
+    const loopDanger164 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [bLoop164.entities[16401]], nearby: Object.values(bLoop164.entities) };
+    const outLoop164 = await prog164.split5BlazeSafetyResponse(bLoop164, mc164, stLoop164, loopDanger164, loopDanger164.nearby, { x: 5, y: 48, z: 0 }, Date.now() + 8000);
+    check(
+      "iter164 slot2 walloff loop ignores vertical override & unlocks deep-retreat",
+      outLoop164?.message === "blaze bailout deep-retreat" &&
+        bLoop164.entity.position.x < 0.5 &&
+        !bLoop164._hist.includes("place") &&
+        !bLoop164._hist.includes("attack"),
+      `msg=${outLoop164?.message} pos=${bLoop164.entity.position.x},${bLoop164.entity.position.z} hist=${bLoop164._hist.join(",").slice(0, 180)}`
+    );
+
+    const deck164 = {};
+    for (let x = -4; x <= 6; x++) for (let z = -3; z <= 3; z++) deck164[key164(x, 47, z)] = "nether_bricks";
+    deck164[key164(4, 49, 2)] = "spawner";
+    const bPack164 = mkBot164(deck164, {
+      health: 20,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+    });
+    stepAway164(bPack164);
+    [[2.7, 0.4], [2.9, 0.9], [2.5, 1.2]].forEach(([bx, bz], i) => {
+      bPack164.entities[16420 + i] = { id: 16420 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz) };
+    });
+    const stPack164 = { fortressContact: true, _split5Spawner: { x: 4, y: 49, z: 2 } };
+    const outPack164 = await prog164.split5BlazeFarmStep(bPack164, mc164, stPack164, () => {});
+    check(
+      "iter164 slot3 close-pack crossfire not zeroed at <=2.5m",
+      /^blaze bailout /.test(outPack164?.message || "") &&
+        !/melee/.test(outPack164?.message || "") &&
+        !bPack164._hist.includes("attack") &&
+        !((bPack164._split5BlazeMeleeUntil || 0) > Date.now()),
+      `msg=${outPack164?.message} meleeUntil=${bPack164._split5BlazeMeleeUntil || 0} hist=${bPack164._hist.join(",").slice(0, 180)}`
+    );
+
+    const open164 = {};
+    for (let x = -3; x <= 6; x++) for (let z = -2; z <= 2; z++) open164[key164(x, 47, z)] = "nether_bricks";
+    const bPoke164 = mkBot164(open164, {
+      health: 18,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+    });
+    const pokePack164 = [
+      { id: 16431, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5) },
+      { id: 16432, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.1, 48, 0.2) },
+      { id: 16433, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.3, 48, 0.9) },
+      { id: 16434, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.6, 48, 0.5) },
+    ];
+    for (const blaze of pokePack164) bPoke164.entities[blaze.id] = blaze;
+    const pokeDanger164 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [pokePack164[0]], nearby: pokePack164 };
+    const outPoke164 = await prog164.split5BlazeSafetyResponse(bPoke164, mc164, { fortressContact: true }, pokeDanger164, pokePack164, { x: 5, y: 48, z: 0 }, Date.now() + 8000);
+    const box164 = {
+      [key164(0, 47, 0)]: "nether_bricks",
+      [key164(1, 48, 0)]: "netherrack", [key164(1, 49, 0)]: "netherrack",
+      [key164(-1, 48, 0)]: "netherrack", [key164(-1, 49, 0)]: "netherrack",
+      [key164(0, 48, 1)]: "netherrack", [key164(0, 49, 1)]: "netherrack",
+      [key164(0, 48, -1)]: "netherrack", [key164(0, 49, -1)]: "netherrack",
+    };
+    const bBox164 = mkBot164(box164, {
+      health: 13,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+    });
+    bBox164.entities[16441] = { id: 16441, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.9, 48, 0.5) };
+    bBox164.entities[16442] = { id: 16442, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.1, 48, 0.5) };
+    const outBox164 = await prog164.split5BlazeFarmStep(bBox164, mc164, { fortressContact: true }, () => {});
+    const pokeD164 = Math.hypot(2.6 - 0.5, 0.5 - 0.5);
+    const boxAtk164 = bBox164._hist.some((h) => h === "attack" || String(h).startsWith("attack:"));
+    check(
+      "iter164 slot3 pinned poke 2.6m with outward while keeping iter117 intact",
+      pokeD164 > 1.9 && pokeD164 <= 2.6 &&
+        outPoke164?.message === "blaze bailout defensive-swing" &&
+        bPoke164._hist.includes("attack") &&
+        outBox164?.message === "blaze bailout held" &&
+        !boxAtk164,
+      `poke=${outPoke164?.message} d=${pokeD164.toFixed(2)} atk=${bPoke164._hist.includes("attack")} box=${outBox164?.message} boxAtk=${boxAtk164} hist=${bPoke164._hist.filter((h) => h === "attack" || h === "deactivate").join(",")}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,
