@@ -31947,18 +31947,49 @@ async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, d
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return { done: true };
   if (!split5CampDemoteDanger(bot, spawnerPos, blazes)) return { done: true };
+  const exitState = state?._split5CampDemoteExit || null;
+  const center = split5SpawnerCenter(spawnerPos) || spawnerPos;
+  const spawnerD = dist3(me, center);
+  const hp = Number(bot?.health ?? 20);
+  if (exitState) {
+    const walloffCount = Number(exitState.walloffCount || 0);
+    const age = Date.now() - Number(exitState.at || Date.now());
+    if (walloffCount >= 3 || (age > 10000 && hp >= 17 && spawnerD >= 7.5)) {
+      delete state._split5CampDemoteExit;
+      state._split5CampDemoteExitCooldownUntil = Date.now() + 45000;
+      return { done: true, capped: true };
+    }
+  }
   const nearest = split5NearBlazes(bot, blazes || split5BlazeEntities(bot, 16), 16)[0] || null;
   const threatPos = nearest?.position || spawnerPos;
   const avoid = { spawnerPos, state };
+  const noteProgress = () => {
+    if (!exitState) return;
+    exitState.walloffCount = 0;
+    const movedD = dist3(bot?.entity?.position || me, center);
+    exitState.bestSpawnerD = Math.max(Number(exitState.bestSpawnerD || 0), movedD);
+  };
   await split5AimShield(bot, threatPos, { force: true });
   const outward = await split5ShieldForwardSpawnerRetreat(bot, threatPos, spawnerPos, Math.min(deadline, Date.now() + 1050), avoid).catch(() => false);
-  if (outward) return { done: false, moved: true };
+  if (outward) { noteProgress(); return { done: false, moved: true }; }
   const deep = await split5DeepRetreat(bot, state, threatPos, Math.min(deadline, Date.now() + 1450), mcData, avoid).catch(() => false);
-  if (deep) return { done: false, moved: true };
+  if (deep) { noteProgress(); return { done: false, moved: true }; }
   const walled = nearest?.position
     ? await split5BlazeLosWall(bot, nearest.position, spawnerPos, state, Math.min(deadline, Date.now() + 900), { emergency: true }).catch(() => false)
     : false;
-  if (walled) return { done: false, walled: true };
+  if (walled) {
+    if (exitState) {
+      const ref = Number(exitState.bestSpawnerD || 0) > 0 ? Number(exitState.bestSpawnerD || 0) : spawnerD;
+      if (spawnerD >= ref + 1.5) {
+        exitState.walloffCount = 0;
+      } else {
+        exitState.walloffCount = (exitState.walloffCount || 0) + 1;
+        split5CampBanCurrentCell(bot, state);
+      }
+      exitState.bestSpawnerD = Math.max(ref, spawnerD);
+    }
+    return { done: false, walled: true };
+  }
   await split5AimShield(bot, threatPos, { force: true });
   return { done: false, moved: false };
 }
@@ -32714,7 +32745,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const recentTarget = recentHurt && !split5BlazeDirectionCooled(bot, state, recentHurt) && !split5BlazeCourseDistraction(bot, state, recentHurt, spawner) ? recentHurt : null;
   const target = split5ChooseFocusedBlaze(bot, state, actionableTargets) ||
     (!spawnerCloseCrowd || (recentTarget && split5BlazeHitboxDistance(bot, recentTarget) <= SPLIT5_BLAZE_POKE_HITBOX_REACH + 0.1) ? recentTarget : null);
-  if (target) {
+  const campExitActive = !!(spawner?.position && state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position));
+  if (target && !campExitActive) {
     const progressBeforeApproach = Number(state?._split5CombatProgressAt || 0);
     const targetD = dist3(me, target.position);
     const courseAnchor = split5BlazeCourseAnchor(state, spawner);
@@ -32816,6 +32848,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS),
             reason: "overhead-no-descent",
           };
+          if (overheadInfo?.rec) {
+            overheadInfo.rec.fails = 0;
+            overheadInfo.rec.lateral = 0;
+            overheadInfo.rec.at = Date.now();
+          }
           const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
           if (flank) return flank;
           return split5FarmResult("spawner overhead level-stall", rods);
@@ -33033,8 +33070,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       if (vantage?.cleared) return split5FarmResult("blaze camp perimeter clear", rods);
       if (vantage?.moved) return split5FarmResult(vantage.reached ? "blaze camp perimeter rotate" : "blaze camp perimeter shift", rods);
       if ((campNoContact.cycles || 0) >= SPLIT5_CAMP_NO_CONTACT_DEMOTE_CYCLES) {
-        if (split5CampDemoteDanger(bot, spawner.position, blazes)) {
-          state._split5CampDemoteExit = { key: campDemoteKey, at: Date.now() };
+        const exitCooldownUntil = Number(state?._split5CampDemoteExitCooldownUntil || 0);
+        if (split5CampDemoteDanger(bot, spawner.position, blazes) && Date.now() >= exitCooldownUntil) {
+          state._split5CampDemoteExit = { key: campDemoteKey, at: Date.now(), walloffCount: 0, bestSpawnerD: 0 };
           const exit = await split5CampDemoteExitAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 1800)).catch(() => ({ done: false }));
           if (!exit.done) {
             return split5FarmResult(exit.moved ? "spawner camp shielded exit" : exit.walled ? "spawner camp exit walloff" : "spawner camp shielded exit hold", rods);

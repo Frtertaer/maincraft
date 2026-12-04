@@ -22785,6 +22785,63 @@ const mkCtx = (world, over = {}) => ({
         shieldCount159 >= 2,
       `fire=${outFire159?.message} d=${fireD0159.toFixed(2)}->${fireD1159.toFixed(2)} held=${outHeld159?.message}@${heldMs159} x=${bHeld159.entity.position.x} craft=${outCraft159?.message} err=${stCraft159._split5ShieldCraftError || "-"} shields=${shieldCount159} inv=${JSON.stringify(bCraft159.inventory.items().map((i) => [i.name, i.count]))}`
     );
+
+    // iter160 slot3: a camp demote exit that keeps walling the same cell
+    // without gaining spawner distance must cap out into demote + cooldown,
+    // not reloop a fresh walloff cycle.
+    {
+      const wCap160 = {};
+      for (let x = -4; x <= 8; x++) for (let z = -4; z <= 7; z++) wCap160[key157(x, 47, z)] = "nether_bricks";
+      wCap160[key157(4, 48, 3)] = "spawner";
+      const bCap160 = mkNetherBot157(wCap160, {
+        pos: new Vec3(0.5, 48, 0.5),
+        health: 20,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      wireStep157(bCap160);
+      [[4.6, 2.6], [4.2, 3.7], [5.2, 3.4], [3.8, 4.3]].forEach(([bx, bz], i) => {
+        bCap160.entities[16010 + i] = { id: 16010 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz) };
+      });
+      const stCap160 = {
+        fortressContact: true,
+        _split5CombatProgressAt: 1,
+        _split5StepinBailoutAt: Date.now(),
+        _split5CampDemoteExit: { key: "4,48,3", at: Date.now() - 11000, walloffCount: 3, bestSpawnerD: 0 },
+      };
+      const outCap160 = await prog157.split5BlazeFarmStep(bCap160, mc157, stCap160, () => {}, { spawner: { x: 4, y: 48, z: 3 } });
+      check(
+        "iter160 slot3: capped camp demote exit walloff loop demotes and sets a re-entry cooldown",
+        !stCap160._split5CampDemoteExit &&
+          (stCap160._split5CampDemoteExitCooldownUntil || 0) > Date.now() &&
+          stCap160._split5SpawnerDemoted?.reason === "camp-no-contact" &&
+          /demote|flank/.test(outCap160?.message || ""),
+        `msg=${outCap160?.message} cooldown=${stCap160._split5CampDemoteExitCooldownUntil} demoted=${JSON.stringify(stCap160._split5SpawnerDemoted)}`
+      );
+    }
+
+    // iter160 slot1: after overhead-no-descent demotes, the stale overhead
+    // fails/lateral counters are cleared so a post-TTL re-entry cannot
+    // instantly re-demote on the next overhead probe.
+    {
+      const wOver160 = { [key157(0, 56, 0)]: "spawner", [key157(1, 56, 0)]: "nether_bricks" };
+      const bOver160 = mkNetherBot157(wOver160, { pos: new Vec3(0.5, 60, 0.5), health: 20, shield45: true, fallback: () => "air" });
+      const stOver160 = { fortressContact: true };
+      const overArgs160 = [mc157, stOver160, () => {}, { spawner: { x: 0, y: 56, z: 0 } }];
+      const overOne160 = await prog157.split5BlazeFarmStep(bOver160, ...overArgs160);
+      const overTwo160 = await prog157.split5BlazeFarmStep(bOver160, ...overArgs160);
+      check(
+        "iter160 slot1: overhead-no-descent demote resets stale fails/lateral counters",
+        overOne160?.message === "spawner overhead descent refused" &&
+          /^(spawner overhead level-stall|spawner flank scan|spawner flank breakout)/.test(overTwo160?.message || "") &&
+          stOver160._split5SpawnerDemoted?.reason === "overhead-no-descent" &&
+          (stOver160._split5SpawnerOverhead?.fails || 0) === 0 &&
+          (stOver160._split5SpawnerOverhead?.lateral || 0) === 0,
+        `one=${overOne160?.message} two=${overTwo160?.message} demoted=${JSON.stringify(stOver160._split5SpawnerDemoted)} rec=${JSON.stringify(stOver160._split5SpawnerOverhead)}`
+      );
+    }
   }
 
 console.log(
