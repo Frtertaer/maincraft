@@ -2,7 +2,7 @@
 // lava ocean (the y=29 deaths) is never a path. Covers are cobbled_deepslate
 // (ghast fireballs do not explode it), cobblestone if that is all we have,
 // then the rest of NETHER_BRIDGE_BLOCKS — gravel and soul_sand never.
-import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield, cheapestAdequatePickFromItems } from "./actions.js";
+import { executeAction, findBlockingEntity, sneakStepTo, equipBestShield, cheapestAdequatePickFromItems, consumeFood } from "./actions.js";
 import { fortressKind, spawnerEntityId, sitesLoad, armorPoints } from "./insurance.js";
 import { installNetherHazardWatcher } from "./nether-safety.js";
 import { activateShieldOnce, controlStepToCell, isEntityOnFire, isTouchingHot } from "./fire-utils.js";
@@ -879,7 +879,7 @@ function dropSafe(bot, x, y, z) {
 async function placeIntoCell(bot, item, px, py, pz) {
   if (!item || typeof bot.placeBlock !== "function") return false;
   const end = approachPlaceBudgetEnd(2200);
-  const eq = await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(end - Date.now()));
+  const eq = bot.heldItem?.name === item?.name ? { result: item } : await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(end - Date.now()));
   if (eq.timeout || eq.error) return false;
   for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
     if (Date.now() > end - 40) break;
@@ -4601,7 +4601,8 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   let foeNear = null;
   for (const e of Object.values(bot.entities || {})) {
     const nm = entName(e);
-    if (!/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || !e?.isValid || !e.position) continue;
+    const hostilePiglin = nm === "piglin" && Date.now() - (bot?._lastHurtAt || 0) <= 6000;
+    if (!(/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || hostilePiglin) || !e?.isValid || !e.position) continue;
     if (e.position.distanceTo(p) < 5) {
       foeNear = e;
       break;
@@ -4644,8 +4645,9 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
       /* controls gone */
     }
   }
-  if ((bot.food ?? 20) < 20 && (bot.health ?? 20) <= 16 && Date.now() < deadline - 3200) {
-    await eatCookedPorkchop(bot).catch(() => false);
+  const openRecoveryContact = foeNear?.position && foeNear.position.distanceTo(p) <= 2.2;
+  if ((bot.food ?? 20) < 20 && (bot.health ?? 20) <= 16 && !openRecoveryContact && Date.now() < deadline - 3200) {
+    await eatNetherRecoveryFood(bot).catch(() => false);
     halt(bot);
     try {
       bot.setControlState("sneak", true);
@@ -10717,6 +10719,31 @@ function swordItem(bot) {
   );
 }
 
+function netherRecoveryFood(bot) {
+  const items = invItems(bot);
+  return (
+    items.find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i?.name || "")) ||
+    items.find((i) => /^(apple|carrot|potato|melon_slice|sweet_berries|glow_berries)$/.test(i?.name || "")) ||
+    null
+  );
+}
+
+async function eatNetherRecoveryFood(bot) {
+  const food = netherRecoveryFood(bot);
+  if (!food || typeof bot.consume !== "function" || bot?._eating) return false;
+  const before = Number(bot.food ?? 0);
+  try {
+    bot.deactivateItem?.();
+  } catch {}
+  try {
+    if (typeof bot.equip === "function" && bot.heldItem?.name !== food.name) await bot.equip(food, "hand");
+    const r = await consumeFood(bot, food);
+    return r?.ok === true || Number(bot.food ?? before) > before;
+  } catch {
+    return false;
+  }
+}
+
 async function eatCookedPorkchop(bot) {
   const food = invItems(bot).find((i) => i?.name === "cooked_porkchop");
   if (!food || typeof bot.consume !== "function") return false;
@@ -12104,7 +12131,7 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
   if (!standableFloor(under)) return false;
   const end = approachPlaceBudgetEnd();
   const remaining = () => Math.max(0, end - Date.now());
-  const eq = await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(remaining()));
+  const eq = bot.heldItem?.name === item?.name ? { result: item } : await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(remaining()));
   if (eq.timeout || eq.error) return false;
   try {
     const facePoint = under.position?.offset
@@ -12149,7 +12176,7 @@ async function placeApproachBridge(bot, item, bx, by, bz, x, y, z) {
       ];
       const seen = new Set();
       for (const [ox, oy, oz] of offsets) {
-        if (remaining() < 80) break;
+        if (remaining() < 35) break;
         const rk = `${ox},${oy},${oz}`;
         if (seen.has(rk)) continue;
         seen.add(rk);

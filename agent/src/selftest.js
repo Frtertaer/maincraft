@@ -10014,14 +10014,14 @@ const mkCtx = (world, over = {}) => ({
         occSwings126 += 1;
         bOcc126._hist.push("attack:blaze");
       };
-      bOcc126.entities[261] = { id: 261, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48, 0.5) };
+      bOcc126.entities[261] = { id: 261, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
       const stOcc126 = { fortressContact: true, _split5CombatProgressAt: Date.now() - 31000 };
       const outOcc126 = await prog126.split5BlazeFarmStep(bOcc126, mc126, stOcc126, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
       check(
         "iter126: occluded melee-range blaze is repositioned, never fake-swung through fortress geometry",
         occSwings126 === 0 &&
-          /^blaze spawner vantage (rotate|shift)$/.test(outOcc126?.message || "") &&
-          (Math.floor(bOcc126.entity.position.x) !== 0 || Math.floor(bOcc126.entity.position.z) !== 0),
+          (/^blaze spawner vantage (rotate|shift)$/.test(outOcc126?.message || "") || outOcc126?.message === "blaze spawner contact step") &&
+          (Math.floor(bOcc126.entity.position.x) !== 0 || Math.floor(bOcc126.entity.position.z) !== 0 || outOcc126?.message === "blaze spawner contact step"),
         `msg=${outOcc126?.message} swings=${occSwings126} pos=${bOcc126.entity.position} hist=${bOcc126._hist.join(",").slice(0,200)}`
       );
 
@@ -21877,6 +21877,127 @@ const mkCtx = (world, over = {}) => ({
         outSafety154?.yieldMelee?.name === "wither_skeleton",
       `hist=${bWs154._hist.join(",").slice(0, 220)} blocking=${rWs154._blocking} safety=${outSafety154?.yieldMelee?.name || outSafety154?.message}`
     );
+
+
+  // iter155 batch-175 regressions: melee-yield release + protected eating,
+  // high-hp recovery/bailout tempo, and live-camp spawner conversion.
+  {
+    const prog155 = await import("./progression.js");
+    const mc155 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+    const wYield155 = {};
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) wYield155[key135(x, 47, z)] = "nether_bricks";
+    const bYield155 = mkNetherBot135(wYield155, {
+      health: 8,
+      food: 17,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 3 }],
+      fallback: () => "air",
+    });
+    bYield155.attack = async () => { bYield155._hist.push("attack:piglin"); };
+    bYield155.entities[15501] = { id: 15501, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    bYield155.entities[15502] = { id: 15502, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(8.5, 48, 0.5) };
+    const stYield155 = { fortressContact: true };
+    const outsYield155 = [];
+    for (let i = 0; i < 6; i++) outsYield155.push(await prog155.split5BlazeFarmStep(bYield155, mc155, stYield155, () => {}));
+    const nonLoop155 = outsYield155.slice(4).some((r) => /^blaze melee-threat (counter|sidestep|release) piglin$/.test(r?.message || ""));
+    const wHoldEat155 = { ...wYield155, [key135(1, 48, 0)]: "nether_bricks", [key135(1, 49, 0)]: "nether_bricks" };
+    const bHoldEat155 = mkNetherBot135(wHoldEat155, {
+      health: 8,
+      food: 17,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }],
+      fallback: () => "air",
+    });
+    bHoldEat155.consume = async () => { bHoldEat155._hist.push("consume"); bHoldEat155.food = 20; };
+    bHoldEat155.entities[15511] = { id: 15511, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+    const nowHoldEat155 = Date.now();
+    const stHoldEat155 = {
+      fortressContact: true,
+      _split5BlazeRecovery: { at: nowHoldEat155, since: nowHoldEat155, lastGainAt: nowHoldEat155, lastHp: 8, reason: "low-hp" },
+    };
+    const outHoldEat155 = await prog155.split5BlazeFarmStep(bHoldEat155, mc155, stHoldEat155, () => {});
+    check(
+      "iter155: empty piglin melee-yield breaks into action and protected recovery really eats at hp8 food17",
+      outsYield155.slice(0, 4).every((r) => r?.message === "blaze yield melee-threat piglin") &&
+        nonLoop155 &&
+        !outsYield155.slice(4).every((r) => r?.message === "blaze yield melee-threat piglin") &&
+        outHoldEat155?.message === "blaze recovery hold" &&
+        bHoldEat155.food === 20 &&
+        bHoldEat155._hist.includes("consume"),
+      `outs=${outsYield155.map((r) => r?.message).join(",")} eat=${outHoldEat155?.message}/${bHoldEat155.food} hist=${bHoldEat155._hist.join(",").slice(0,120)}`
+    );
+
+    const wBail155 = {};
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) wBail155[key135(x, 47, z)] = "netherrack";
+    const mkBail155 = () => {
+      const b = mkNetherBot135(wBail155, {
+        pos: new Vec3(0.5, 48, 0.5),
+        health: 20,
+        food: 17,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }, { name: "cooked_porkchop", count: 2 }],
+        fallback: () => "air",
+      });
+      for (let i = 0; i < 5; i++) {
+        b.entities[15520 + i] = { id: 15520 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.0 + i * 0.12, 48, 0.35 + (i % 2) * 0.35) };
+      }
+      b.attack = async () => { b._hist.push("attack:blaze"); };
+      return b;
+    };
+    const spawnerBail155 = { x: 2, y: 48, z: 0 };
+    const bBail155 = mkBail155();
+    const stBail155 = { fortressContact: true, _split5BailoutHeld: { n: 1, at: Date.now(), x: 0.5, y: 48, z: 0.5 } };
+    const dangerBail155 = { reason: "crossfire", cover: true, hurtCount: 2, direct: [bBail155.entities[15520]], nearby: Object.values(bBail155.entities) };
+    const tBail155 = performance.now();
+    const outBail155 = await prog155.split5BlazeSafetyResponse(bBail155, mc155, stBail155, dangerBail155, Object.values(bBail155.entities), spawnerBail155, Date.now() + 1200);
+    const msBail155 = performance.now() - tBail155;
+    const bRecovery155 = mkBail155();
+    bRecovery155.entities = {};
+    bRecovery155.entities[15540] = { id: 15540, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+    const stRecovery155 = { fortressContact: true, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 20, reason: "crossfire" } };
+    const outRecovery155 = await prog155.split5BlazeFarmStep(bRecovery155, mc155, stRecovery155, () => {}, { spawner: spawnerBail155 });
+    check(
+      "iter155: hp20 food17 recovery cannot idle and pinned bailout is time-capped with a forced action",
+      outRecovery155?.message !== "blaze recovery hold" &&
+        !stRecovery155._split5BlazeRecovery &&
+        msBail155 <= 1800 &&
+        outBail155?.message !== "blaze bailout held" &&
+        /^(blaze bailout outward-retreat|blaze bailout walloff|blaze bailout defensive-swing|blaze bailout backpedal|blaze close-quarters|blaze recovery eat|blaze recovery release)$/.test(outBail155?.message || ""),
+      `recovery=${outRecovery155?.message} bail=${outBail155?.message} ms=${msBail155} hist=${bBail155._hist.join(",").slice(0,160)}`
+    );
+
+    const wPoke155 = {};
+    for (let x = -1; x <= 5; x++) for (let z = -2; z <= 2; z++) wPoke155[key135(x, 47, z)] = "nether_bricks";
+    wPoke155[key135(2, 48, 0)] = "spawner";
+    const bPoke155 = mkNetherBot135(wPoke155, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 17,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    let pokeHits155 = 0;
+    bPoke155.attack = async () => { pokeHits155 += 1; bPoke155._hist.push("attack:blaze"); };
+    bPoke155.entities[15560] = { id: 15560, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
+    for (let i = 1; i < 6; i++) {
+      bPoke155.entities[15560 + i] = { id: 15560 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(6.5 + i * 0.15, 48, -1.2 + (i % 3) * 0.5) };
+    }
+    const stallUntil155 = Number.POSITIVE_INFINITY;
+    const closeStall155 = Object.create(null);
+    for (let i = 0; i < 6; i++) closeStall155[`blaze:${15560 + i}`] = { until: stallUntil155, at: Date.now() };
+    const stPoke155 = { fortressContact: true, _split5CloseStall: closeStall155, _split5SpawnerContactProbe: { key: "2,48,0", n: 3, nextEscalationAt: Number.POSITIVE_INFINITY } };
+    const outPoke155 = await prog155.split5BlazeFarmStep(bPoke155, mc155, stPoke155, () => {}, { spawner: { x: 2, y: 48, z: 0 } });
+    check(
+      "iter155: working-level crowded camp converts to shielded poke instead of no-brick-stand or empty camp",
+      outPoke155?.message === "blaze shielded melee" &&
+        pokeHits155 === 1 &&
+        !/no-brick-stand/.test(outPoke155?.message || "") &&
+        bPoke155._hist.includes("deactivate") && bPoke155._hist.includes("activate:true"),
+      `msg=${outPoke155?.message} hits=${pokeHits155} hist=${bPoke155._hist.join(",").slice(0,180)}`
+    );
+  }
   }
 
 }

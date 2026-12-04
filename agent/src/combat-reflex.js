@@ -168,6 +168,9 @@ const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobbles
 export class CombatReflex {
   constructor({ bot, cfg = {}, log = console.log }) {
     this.bot = bot;
+    try {
+      bot._combatReflexInstance = this;
+    } catch {}
     this.log = log;
     this.cfg = { ...DEFAULTS, ...(cfg.combat || {}) };
     this.running = false;
@@ -285,6 +288,15 @@ export class CombatReflex {
 
     this._onHurt = (entity) => {
       if (!this.running || this.mode === "off") return;
+      if (entity && entity !== this.bot.entity) {
+        try {
+          const name = this._mobName(entity);
+          if (entity.id != null && entity.id === this._lockedId) {
+            this.bot._combatReflexTargetHurtAt = Date.now();
+            this.bot._combatReflexTargetHurt = { id: entity.id, name };
+          }
+        } catch {}
+      }
       if (entity === this.bot.entity) {
         this._lastHurtAt = Date.now();
         try {
@@ -611,7 +623,19 @@ export class CombatReflex {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
-    if (this._inNether() && !opts.covered && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
+    const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
+    if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
+    if (this._inNether() && !opts.covered && criticalNetherEat) {
+      const openMelee = this._closeMeleeThreats(8).some((t) => {
+        if (!(t?.d <= 2.2)) return false;
+        try {
+          return hasLosTo(bot, t.e?.position || t.position);
+        } catch {
+          return true;
+        }
+      });
+      if (openMelee || this._closeVisibleBlaze(2.2) || this._incomingProjectile(12)) return false;
+    }
     if (bot._eating) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
