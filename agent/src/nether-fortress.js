@@ -13476,6 +13476,32 @@ const BLAZE_LAVA_REMOTE_PICKUP_MS = 1000;
 const BLAZE_LAVA_REMOTE_UNBLOCK_MAX = 1;
 const BLAZE_LAVA_REMOTE_UNBLOCK_COOLDOWN_MS = 45000;
 const BLAZE_LAVA_REMOTE_UNBLOCK_EPISODE_MS = 120000;
+const BLAZE_LAVA_REMOTE_ROUTE_MAX_EVENTS = 5;
+const BLAZE_LAVA_REMOTE_ROUTE_MAX_MS = 20000;
+const BLAZE_LAVA_REMOTE_ROUTE_COOLDOWN_MS = 60000;
+
+function blazeRemoteLavaRouteEpisode(mem, now = Date.now()) {
+  if (!mem) return null;
+  let rec = mem._blazeLavaRemoteRoute;
+  if (!rec || ((rec.coolUntil || 0) > 0 && now >= rec.coolUntil)) {
+    rec = mem._blazeLavaRemoteRoute = { n: 0, since: now, coolUntil: 0 };
+  }
+  return rec;
+}
+
+function blazeRemoteLavaRouteCapped(rec, now = Date.now()) {
+  if (!rec) return false;
+  if ((rec.coolUntil || 0) > now) return true;
+  return (rec.n || 0) >= BLAZE_LAVA_REMOTE_ROUTE_MAX_EVENTS || now - (rec.since || now) >= BLAZE_LAVA_REMOTE_ROUTE_MAX_MS;
+}
+
+function blazeRemoteLavaRouteNote(rec, now = Date.now()) {
+  if (!rec) return;
+  rec.n = (rec.n || 0) + 1;
+  if ((rec.n || 0) >= BLAZE_LAVA_REMOTE_ROUTE_MAX_EVENTS || now - (rec.since || now) >= BLAZE_LAVA_REMOTE_ROUTE_MAX_MS) {
+    rec.coolUntil = now + BLAZE_LAVA_REMOTE_ROUTE_COOLDOWN_MS;
+  }
+}
 
 function blazeRemoteLavaEpisode(mem, me, now = Date.now()) {
   if (!mem || !me) return null;
@@ -13575,20 +13601,24 @@ function blazeLavaRetreatEpisode(mem, me, awayFrom, now = Date.now()) {
   return rec;
 }
 
-function blazeLavaRetreatOpen(rec, me, now = Date.now()) {
+function blazeLavaRetreatOpen(rec, me, now = Date.now(), remote = false) {
   if (!rec || rec.done) return false;
-  if ((rec.steps || 0) >= BLAZE_LAVA_RETREAT_MAX_STEPS) return false;
-  if (Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z)) >= BLAZE_LAVA_RETREAT_MAX_TRAIL_M) return false;
+  const maxSteps = remote ? 2 : BLAZE_LAVA_RETREAT_MAX_STEPS;
+  const maxTrail = remote ? 5 : BLAZE_LAVA_RETREAT_MAX_TRAIL_M;
+  if ((rec.steps || 0) >= maxSteps) return false;
+  if (Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z)) >= maxTrail) return false;
   return now >= (rec.coolUntil || 0);
 }
 
-function blazeLavaRetreatNote(rec, me, now = Date.now()) {
+function blazeLavaRetreatNote(rec, me, now = Date.now(), remote = false) {
   if (!rec) return;
   rec.steps = (rec.steps || 0) + 1;
+  const maxSteps = remote ? 2 : BLAZE_LAVA_RETREAT_MAX_STEPS;
+  const maxTrail = remote ? 5 : BLAZE_LAVA_RETREAT_MAX_TRAIL_M;
   const trail = Math.hypot(me.x - (rec.startX ?? me.x), me.z - (rec.startZ ?? me.z));
-  if ((rec.steps || 0) >= BLAZE_LAVA_RETREAT_MAX_STEPS || trail >= BLAZE_LAVA_RETREAT_MAX_TRAIL_M) {
+  if ((rec.steps || 0) >= maxSteps || trail >= maxTrail) {
     rec.done = true;
-    rec.coolUntil = now + BLAZE_LAVA_RETREAT_COOLDOWN_MS;
+    rec.coolUntil = now + (remote ? BLAZE_LAVA_REMOTE_ROUTE_COOLDOWN_MS : BLAZE_LAVA_RETREAT_COOLDOWN_MS);
   }
 }
 
@@ -13723,6 +13753,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
   let remoteLavaHold = false;
   let remoteLavaRec = null;
   let remoteLavaUnblockRec = null;
+  let remoteLavaRouteRec = null;
   if (!spawner && !initialSafe.length && initialUnsafe.length) {
     const me0 = bot.entity.position;
     const approachRec0 = state?._blazeSpawnerApproach;
@@ -13737,14 +13768,20 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       const nowRemote = Date.now();
       remoteLavaRec = blazeRemoteLavaEpisode(fmem, me0, nowRemote);
       remoteLavaUnblockRec = blazeRemoteLavaUnblockEpisode(fmem, me0, nowRemote);
+      remoteLavaRouteRec = blazeRemoteLavaRouteEpisode(fmem, nowRemote);
       const cell0 = `${Math.floor(me0.x)},${Math.floor(me0.y)},${Math.floor(me0.z)}`;
       const legacyUnblockDue0 = !!fmem._blazeLavaEscape || (fmem._blazeLavaCell === cell0 && (fmem._blazeLavaN || 0) >= 3);
       if ((remoteLavaRec?.coolUntil || 0) > nowRemote) return null;
+      if (blazeRemoteLavaRouteCapped(remoteLavaRouteRec, nowRemote)) {
+        if (remoteLavaRouteRec) remoteLavaRouteRec.coolUntil = Math.max(remoteLavaRouteRec.coolUntil || 0, nowRemote + BLAZE_LAVA_REMOTE_ROUTE_COOLDOWN_MS);
+        return null;
+      }
       if (blazeRemoteLavaCapped(remoteLavaRec, nowRemote) && !legacyUnblockDue0) {
         blazeRemoteLavaCapNote(remoteLavaRec, nowRemote);
         return null;
       }
       remoteLavaRec.n = (remoteLavaRec.n || 0) + 1;
+      blazeRemoteLavaRouteNote(remoteLavaRouteRec, nowRemote);
     }
   }
   if (remoteLavaHold) deadline = Date.now() + BLAZE_LAVA_REMOTE_STEP_MS;
@@ -13837,6 +13874,7 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       fmem._blazeLavaAnchorKey = null;
       fmem._blazeLavaDescentCapped = false;
       fmem._blazeLavaPocket = null;
+      fmem._blazeLavaRemoteRoute = null;
     }
     // Lava / void blaze: never close the gap. A spawner camp already in
     // range can still stand; otherwise the step is the hold — shield up,
@@ -13862,13 +13900,13 @@ export async function farmBlazeStep(bot, mcData, state, log) {
         }
         const retreatAway = spawner || fmem._scSpawner || approachGoal || unsafe[0]?.position || null;
         const retreatRec = blazeLavaRetreatEpisode(fmem, me, retreatAway, nowLava);
-        if (!blazeLavaRetreatOpen(retreatRec, me, nowLava)) {
+        if (!blazeLavaRetreatOpen(retreatRec, me, nowLava, remoteLavaHold)) {
           retreatRec.done = true;
           if ((retreatRec.coolUntil || 0) <= nowLava) retreatRec.coolUntil = nowLava + BLAZE_LAVA_RETREAT_COOLDOWN_MS;
           return null;
         }
         const escaped = await blazeLavaRetreatStep(bot, mcData, fmem, retreatAway, deadline).catch(() => false);
-        blazeLavaRetreatNote(retreatRec, bot.entity?.position || me, Date.now());
+        blazeLavaRetreatNote(retreatRec, bot.entity?.position || me, Date.now(), remoteLavaHold);
         fmem._blazeLavaCell = null;
         fmem._blazeLavaN = 0;
         fmem._blazeLavaEscape = false;

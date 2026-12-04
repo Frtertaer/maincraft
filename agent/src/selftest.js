@@ -21578,7 +21578,7 @@ const mkCtx = (world, over = {}) => ({
       "iter151: close-blaze bailout is urgent-capped/shielded and crowd approach cannot climb the open spawner ledge",
       climbGate151 === false && calmGate151 === true && dropOut151 === true && dropIn151 === false &&
         urgentMs151 <= 2100 && bUrgent151._hist.includes("activate:true") &&
-        /urgentSince \+ 1500/.test(src151) && /hurtAbort/.test(src151) && /walloffAttempt/.test(src151) && /acceptCell: approachAcceptCell/.test(src151),
+        /urgentSince \+ 1000/.test(src151) && /hurtAbort/.test(src151) && /walloffAttempt/.test(src151) && /acceptCell: approachAcceptCell/.test(src151),
       `climb=${climbGate151} calm=${calmGate151} drop=${dropOut151}/${dropIn151} urgentMs=${urgentMs151} hist=${bUrgent151._hist.join(",").slice(0, 120)}`
     );
 
@@ -21603,6 +21603,7 @@ const mkCtx = (world, over = {}) => ({
 
     const wPoke151 = {
       [key135(0, 47, 0)]: "nether_bricks",
+      [key135(3, 47, 0)]: "nether_bricks",
       [key135(4, 47, 0)]: "nether_bricks",
       [key135(1, 48, 0)]: "spawner",
     };
@@ -21615,8 +21616,8 @@ const mkCtx = (world, over = {}) => ({
     });
     let pokeHits151 = 0;
     bPoke151.attack = async () => { pokeHits151 += 1; bPoke151._hist.push("attack:blaze"); };
-    bPoke151.entities[15141] = { id: 15141, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.2, 48, 0.5) };
-    const stPoke151 = { fortressContact: true, _unreachable: { "4,48,0": { fails: 4, bestDist: 0 } } };
+    bPoke151.entities[15141] = { id: 15141, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.8, 48, 0.5) };
+    const stPoke151 = { fortressContact: true, _unreachable: { "3,48,0": { fails: 4, bestDist: 0 } } };
     const outPoke151 = await prog151.split5BlazeFarmStep(
       bPoke151,
       { itemsByName: {}, blocksByName: {}, itemsById: {} },
@@ -22001,6 +22002,224 @@ const mkCtx = (world, over = {}) => ({
   }
 
 }
+
+  // iter156 batch-176 regressions: focused real-reach kills, low-hp bailout eating,
+  // and close-cage fire-danger/pinned escape lanes.
+  {
+    const key156 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock156 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkNetherBot156 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = null } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = {
+        username: "selftest",
+        entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: null,
+        blockAt(p) {
+          const n = world.has(key156(p.x, p.y, p.z)) ? world.get(key156(p.x, p.y, p.z)) : fallback ? fallback(p) : "air";
+          return nblock156(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+        clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); },
+        deactivateItem() { hist.push("deactivate"); },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+        look: async () => {}, consume: async () => { bot.food = Math.min(20, bot.food + 4); },
+        dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key156(b.position.x, b.position.y, b.position.z), "air"); },
+        digTime: () => 100, attack: async () => {}, chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist, _controls: controls,
+      };
+      return bot;
+    };
+    const prog156 = await import("./progression.js");
+    const mc156 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const wireStepMovement156 = (bot) => {
+      const rawSet156 = bot.setControlState.bind(bot);
+      bot.setControlState = (k, v) => {
+        rawSet156(k, v);
+        if (!v || !/^(forward|back|left|right)$/.test(k) || bot._stepMoveQueued156) return;
+        bot._stepMoveQueued156 = true;
+        setImmediate(() => {
+          bot._stepMoveQueued156 = false;
+          const p = bot.entity.position;
+          const look = bot._look;
+          if (!p || !look) return;
+          let fx = look.x - p.x;
+          let fz = look.z - p.z;
+          const fl = Math.hypot(fx, fz) || 1;
+          fx /= fl; fz /= fl;
+          const rx = -fz;
+          const rz = fx;
+          let mx = 0;
+          let mz = 0;
+          if (bot._controls.forward) { mx += fx; mz += fz; }
+          if (bot._controls.back) { mx -= fx; mz -= fz; }
+          if (bot._controls.right) { mx += rx; mz += rz; }
+          if (bot._controls.left) { mx -= rx; mz -= rz; }
+          const ml = Math.hypot(mx, mz);
+          if (ml > 0.01) bot.entity.position = new Vec3(p.x + (mx / ml) * 0.55, p.y, p.z + (mz / ml) * 0.55);
+        });
+      };
+    };
+
+    const wFocus156 = {};
+    for (let x = -1; x <= 5; x++) for (let z = -2; z <= 2; z++) wFocus156[key156(x, 47, z)] = "nether_bricks";
+    wFocus156[key156(2, 48, 0)] = "spawner";
+    const bFocus156 = mkNetherBot156(wFocus156, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 19,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const focusAttacks156 = [];
+    bFocus156.attack = async (e) => { focusAttacks156.push(e?.id); bFocus156._hist.push(`attack:${e?.id}`); };
+    bFocus156.entities[15600] = { id: 15600, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5) };
+    bFocus156.entities[15601] = { id: 15601, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.9, 48, 0.5) };
+    for (let i = 2; i < 6; i++) bFocus156.entities[15600 + i] = { id: 15600 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5 + i * 0.1, 48, -1.0 + (i % 3) * 0.5) };
+    const closeStall156 = Object.create(null);
+    for (let i = 0; i < 6; i++) closeStall156[`blaze:${15600 + i}`] = { until: Number.POSITIVE_INFINITY, at: Date.now() };
+    const stFocus156 = {
+      fortressContact: true,
+      _split5CloseStall: closeStall156,
+      _split5SpawnerContactProbe: { key: "2,48,0", n: 3, nextEscalationAt: Number.POSITIVE_INFINITY },
+      _split5FocusedBlazeId: "id:15601",
+      _split5BlazeEngage: { "blaze:15601": { hits: 1, swings: 1, futile: 0, at: Date.now() } },
+    };
+    const outFocus156 = await prog156.split5BlazeFarmStep(bFocus156, mc156, stFocus156, () => {}, { spawner: { x: 2, y: 48, z: 0 } });
+    const srcDir156 = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc156 = fs.readFileSync(path.join(srcDir156, "progression.js"), "utf8");
+    const fortSrc156 = fs.readFileSync(path.join(srcDir156, "nether-fortress.js"), "utf8");
+    check(
+      "iter156 slot1: crowded camp focus-fire uses the wounded in-reach blaze instead of spreading whiffs",
+      outFocus156?.message === "blaze shielded melee" &&
+        focusAttacks156.length === 1 &&
+        focusAttacks156[0] === 15601 &&
+        stFocus156._split5FocusedBlazeId === "id:15601" &&
+        /SPLIT5_BLAZE_POKE_HITBOX_REACH = 3\.15/.test(progSrc156) &&
+        /crowdedCampFight \? 1800 : 7500/.test(progSrc156) &&
+        /Date\.now\(\) \+ 1050/.test(progSrc156) &&
+        /BLAZE_LAVA_REMOTE_ROUTE_MAX_EVENTS = 5/.test(fortSrc156) &&
+        /blazeLavaRetreatOpen\(retreatRec, me, nowLava, remoteLavaHold\)/.test(fortSrc156),
+      `msg=${outFocus156?.message} attacks=${focusAttacks156.join(",")} focus=${stFocus156._split5FocusedBlazeId} hist=${bFocus156._hist.join(",").slice(0,160)}`
+    );
+
+    const wLow156 = {};
+    for (let x = -4; x <= 5; x++) for (let z = -3; z <= 3; z++) wLow156[key156(x, 47, z)] = "netherrack";
+    const bLow156 = mkNetherBot156(wLow156, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 8,
+      food: 17,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }],
+      fallback: () => "air",
+    });
+    wireStepMovement156(bLow156);
+    bLow156.consume = async () => { bLow156._hist.push("consume"); bLow156.food = 20; };
+    const lowPack156 = [];
+    for (let i = 0; i < 7; i++) {
+      const blaze = { id: 15620 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.2 + (i % 2) * 0.2, 48, -0.4 + i * 0.15) };
+      lowPack156.push(blaze);
+      bLow156.entities[blaze.id] = blaze;
+    }
+    const lowStart156 = { x: bLow156.entity.position.x, z: bLow156.entity.position.z };
+    const lowT156 = performance.now();
+    const outLow156 = await prog156.split5BlazeSafetyResponse(
+      bLow156,
+      mc156,
+      { fortressContact: true },
+      { reason: "crossfire", cover: true, hurtCount: 2, direct: [lowPack156[0]], nearby: lowPack156 },
+      lowPack156,
+      { x: 2, y: 48, z: 0 },
+      Date.now() + 5000
+    );
+    const lowMs156 = performance.now() - lowT156;
+    check(
+      "iter156 slot2: hp8 food17 close-pack bailout breaks out inside the hard cap and protected eating is not starved",
+      lowMs156 <= 1800 &&
+        outLow156?.message !== "blaze bailout held" &&
+        /^(blaze bailout outward-retreat|blaze bailout walloff|blaze bailout retreat|blaze bailout backpedal|blaze bailout eat)$/.test(outLow156?.message || "") &&
+        bLow156._hist.includes("consume") &&
+        bLow156.food === 20 &&
+        bLow156.entity.position.x < lowStart156.x,
+      `msg=${outLow156?.message} ms=${lowMs156} pos=${bLow156.entity.position} start=${lowStart156.x} food=${bLow156.food} hist=${bLow156._hist.join(",").slice(0,220)}`
+    );
+
+    const wFire156 = {};
+    for (let x = -4; x <= 6; x++) for (let z = -3; z <= 3; z++) wFire156[key156(x, 47, z)] = "nether_bricks";
+    wFire156[key156(2, 48, 0)] = "spawner";
+    const bFire156 = mkNetherBot156(wFire156, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 19,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStepMovement156(bFire156);
+    bFire156.entities[15650] = { id: 15650, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9, 48, 0.5) };
+    const fireStall156 = { "blaze:15650": { until: Number.POSITIVE_INFINITY, at: Date.now() } };
+    const stFire156 = {
+      fortressContact: true,
+      _split5CloseStall: fireStall156,
+      _split5FireParalysis: { n: 3, firstAt: Date.now() - 2100, lastAt: Date.now(), retryUntil: 0 },
+    };
+    const outFire156 = await prog156.split5BlazeFarmStep(bFire156, mc156, stFire156, () => {}, { spawner: { x: 2, y: 48, z: 0 } });
+
+    const bPin156 = mkNetherBot156(wFire156, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 19,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    const pinAttacks156 = [];
+    bPin156.attack = async (e) => { pinAttacks156.push(e?.id); bPin156._hist.push("attack:blaze"); };
+    const pinPack156 = [];
+    for (let i = 0; i < 5; i++) {
+      const blaze = { id: 15660 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.0 + i * 0.06, 48, 0.35 + (i % 2) * 0.25) };
+      pinPack156.push(blaze);
+      bPin156.entities[blaze.id] = blaze;
+    }
+    const pinStartX156 = bPin156.entity.position.x;
+    const pinT156 = performance.now();
+    const outPin156 = await prog156.split5BlazeSafetyResponse(
+      bPin156,
+      mc156,
+      { fortressContact: true },
+      { reason: "crossfire", cover: true, direct: [pinPack156[0]], nearby: pinPack156 },
+      pinPack156,
+      { x: 2, y: 48, z: 0 },
+      Date.now() + 5000
+    );
+    const pinMs156 = performance.now() - pinT156;
+    check(
+      "iter156 slot3: close-spawner fire danger exits outward and a first-contact b5 pin gets a capped forced lane",
+      outFire156?.message === "blaze fire danger outward-retreat" &&
+        bFire156.entity.position.x < 0.5 &&
+        pinMs156 <= 1800 &&
+        /^(blaze bailout defensive-swing|blaze bailout outward-retreat|blaze bailout walloff|blaze bailout backpedal)$/.test(outPin156?.message || "") &&
+        bPin156.entity.position.x <= pinStartX156 + 0.05 &&
+        (outPin156?.message !== "blaze bailout defensive-swing" || pinAttacks156.length === 1),
+      `fire=${outFire156?.message}@${bFire156.entity.position.x} pin=${outPin156?.message} ms=${pinMs156} attacks=${pinAttacks156.length} x=${bPin156.entity.position.x} hist=${bPin156._hist.join(",").slice(0,160)}`
+    );
+  }
 
 console.log(
   JSON.stringify({
