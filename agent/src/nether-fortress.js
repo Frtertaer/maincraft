@@ -11704,6 +11704,14 @@ function approachTargetDemoted(bot, target) {
   return (approachLevelRecord(bot, target)?.demotedUntil || 0) > Date.now();
 }
 
+function approachDemoteTargetNow(bot, target, ttlMs = APPROACH_CUMULATIVE_FAR_DEMOTE_MS, reason = "manual-level-stall") {
+  if (!bot?.entity?.position || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  approachNoteProgress(bot, target);
+  const rec = approachLevelRecord(bot, target);
+  if (!rec) return null;
+  return approachDemoteTarget(bot, target, rec, ttlMs, reason);
+}
+
 function approachNoteLavaBlocked(bot, target) {
   if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
   approachNoteProgress(bot, target);
@@ -14072,6 +14080,7 @@ export {
   approachResetCombatFailures,
   approachLevelStalled,
   approachTargetDemoted,
+  approachDemoteTargetNow,
   approachNoteTrail,
   approachTrailbackStep,
   placeIntoCell,

@@ -1280,6 +1280,8 @@ export class CombatReflex {
       if (blockItem && threatPos && bot.entity && now - (this._wallAt || 0) >= 1500) {
         this._wallAt = now;
         await this._threatWall(threatPos, blockItem);
+        this._faceThreat(threatPos);
+        await this._startBlock();
       }
     } catch {
       /* wall is best-effort */
@@ -1517,7 +1519,7 @@ export class CombatReflex {
     this._faceThreat(target.position);
     if (bot._eating && dist <= 4.5 && !this._meleeScreened(target.position)) bot._eating = false;
     await this._startBlock();
-    const critical = hp <= 12 || this._witherEffectActive();
+    const critical = hp <= 13 || this._witherEffectActive();
     const items = bot.inventory?.items?.() || [];
     const shielded = bot.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
     const barrierItem = NETHER_WALL_ORDER.map((name) => items.find((i) => i?.name === name)).find(Boolean) || null;
@@ -1526,6 +1528,8 @@ export class CombatReflex {
     if ((critical || !shielded) && !this._meleeScreened(target.position) && barrierItem && now - (this._wallAt || 0) >= 1500) {
       this._wallAt = now;
       await this._threatWall(target.position, barrierItem).catch(() => 0);
+      this._faceThreat(target.position);
+      await this._startBlock();
     }
     if (!shielded) {
       if (!bot._phaseMove && !this._defenseMoveActive(now)) {
@@ -1535,9 +1539,17 @@ export class CombatReflex {
       return true;
     }
     if (critical) {
+      let pinned = false;
       if (!bot._phaseMove && !this._defenseMoveActive(now)) {
         const moved = this._netherFrontStepAway(target.position);
+        pinned = !moved;
         if (!moved && dist <= 4.8) await this._netherHoldGround(target.position);
+      }
+      const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
+      if (pinned && dist <= this.cfg.meleeDistance && this._isArmed() && now - this._lastHitAt >= chargeMs) {
+        await this._meleeHit(target, { plain: true, reblock: true });
+        this._faceThreat(target.position);
+        await this._startBlock();
       }
       const screened = this._meleeScreened(target.position);
       if (screened && hp <= 14 && !bot._eating) {

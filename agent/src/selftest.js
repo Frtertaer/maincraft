@@ -21811,6 +21811,74 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter154 batch-174 regressions: passive close-shield ownership release,
+  // overhead spawner vertical-stall escape, and non-passive wither defense.
+  {
+    const prog154 = await import("./progression.js");
+    const { CombatReflex } = await import("./combat-reflex.js");
+    const bHold154 = mkNetherBot135({}, { pos: new Vec3(0.5, 48, 0.5), health: 20, shield45: true, fallback: () => "air" });
+    bHold154.entities[15401] = { id: 15401, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+    const stHold154 = { fortressContact: true, _split5CloseShieldHold: { key: "blaze:15401", n: 10, firstAt: Date.now() - 9000, x: 0.5, y: 48, z: 0.5, swings0: 0 } };
+    const outHold154 = await prog154.split5BlazeFarmStep(bHold154, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stHold154, () => {}, {});
+    check(
+      "iter154: close shield hold releases a non-actionable single blaze instead of parking at hp20",
+      outHold154 == null &&
+        (stHold154._blazeBad?.until || 0) > Date.now() &&
+        (stHold154._split5CloseShieldHold?.n || 0) === 0 &&
+        (bHold154._split5BlazeFarmUntil || 0) === 0,
+      `out=${outHold154?.message || "null"} bad=${JSON.stringify(stHold154._blazeBad)} hist=${bHold154._hist.join(",")}`
+    );
+
+    const wOver154 = { [key135(0, 56, 0)]: "spawner", [key135(1, 56, 0)]: "nether_bricks" };
+    const bOver154 = mkNetherBot135(wOver154, { pos: new Vec3(0.5, 60, 0.5), health: 20, shield45: true, fallback: () => "air" });
+    const stOver154 = { fortressContact: true };
+    const overArgs154 = [{ itemsByName: {}, blocksByName: {}, itemsById: {} }, stOver154, () => {}, { spawner: { x: 0, y: 56, z: 0 } }];
+    const overOne154 = await prog154.split5BlazeFarmStep(bOver154, ...overArgs154);
+    const overTwo154 = await prog154.split5BlazeFarmStep(bOver154, ...overArgs154);
+    check(
+      "iter154: overhead spawner trap escalates to descent-refusal/level-stall instead of one-block reposition ping-pong",
+      overOne154?.message === "spawner overhead descent refused" &&
+        /^(spawner overhead level-stall|spawner flank scan|spawner flank breakout)/.test(overTwo154?.message || "") &&
+        stOver154._split5SpawnerDemoted?.reason === "overhead-no-descent" &&
+        overOne154?.message !== "blaze spawner reposition" && overTwo154?.message !== "blaze spawner reposition",
+      `one=${overOne154?.message} two=${overTwo154?.message} demoted=${JSON.stringify(stOver154._split5SpawnerDemoted)}`
+    );
+
+    const bWs154 = mkNetherBot135({}, {
+      pos: new Vec3(0.5, 55, 0.5),
+      health: 13,
+      food: 18,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }],
+      fallback: () => "air",
+    });
+    bWs154._world.set(key135(0, 54, 0), "netherrack");
+    bWs154._world.set(key135(1, 54, 0), "netherrack");
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (!(z === 0 && (x === 0 || x === 1))) bWs154._world.set(key135(x, 54, z), "lava");
+    bWs154.placeBlock = async (ref, face) => {
+      bWs154._shieldUseActive = false;
+      bWs154.usingHeldItem = false;
+      const cell = ref.position.plus(face);
+      bWs154._world.set(key135(cell.x, cell.y, cell.z), "netherrack");
+      bWs154._hist.push("place:netherrack");
+    };
+    bWs154.attack = async () => { bWs154._hist.push("attack:wither_skeleton"); };
+    bWs154.entities[15431] = { id: 15431, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", height: 2.4, isValid: true, position: new Vec3(2.5, 55, 0.5) };
+    const rWs154 = new CombatReflex({ bot: bWs154, cfg: {}, log: () => {} });
+    await rWs154._witherSkeletonTactic(bWs154.entities[15431], 2.0, 13, Date.now());
+    const equipIx154 = bWs154._hist.indexOf("equip:netherrack");
+    const reblockIx154 = bWs154._hist.indexOf("activate:true", equipIx154 + 1);
+    const dangerWs154 = { reason: "crossfire", cover: true, direct: [], nearby: [] };
+    const outSafety154 = await prog154.split5BlazeSafetyResponse(bWs154, { itemsByName: {}, blocksByName: {}, itemsById: {} }, {}, dangerWs154, [], null, Date.now() + 1200);
+    check(
+      "iter154: hp13 wither contact reblocks after wall work, counterhits when pinned, and preempts blaze walloff",
+      bWs154._hist.includes("activate:true") && bWs154._hist.includes("attack:wither_skeleton") &&
+        equipIx154 >= 0 && reblockIx154 > equipIx154 && rWs154._blocking === true &&
+        outSafety154?.yieldMelee?.name === "wither_skeleton",
+      `hist=${bWs154._hist.join(",").slice(0, 220)} blocking=${rWs154._blocking} safety=${outSafety154?.yieldMelee?.name || outSafety154?.message}`
+    );
+  }
+
 }
 
 console.log(
