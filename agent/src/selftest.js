@@ -22842,6 +22842,96 @@ const mkCtx = (world, over = {}) => ({
         `one=${overOne160?.message} two=${overTwo160?.message} demoted=${JSON.stringify(stOver160._split5SpawnerDemoted)} rec=${JSON.stringify(stOver160._split5SpawnerOverhead)}`
       );
     }
+
+    // iter161 slot2a: the approach-blaze leg must not blindly rush a dense
+    // blaze cluster; the acceptCell crowd-stop vetoes cells that enter a
+    // >=3 cluster inside 4.8m while still allowing solo/pair closure.
+    {
+      const bCrowd161 = mkNetherBot157({}, { health: 20, shield45: true, fallback: () => "air" });
+      for (let i = 0; i < 6; i++) {
+        bCrowd161.entities[16100 + i] = { id: 16100 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9 + (i % 3) * 0.25, 48, 0.4 + Math.floor(i / 3) * 0.35) };
+      }
+      const crowdStop161 = prog157.split5BlazeApproachCrowdStop(bCrowd161, { x: 4, y: 48, z: 0 });
+      const bSolo161 = mkNetherBot157({}, { health: 20, shield45: true, fallback: () => "air" });
+      bSolo161.entities[16110] = { id: 16110, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.0, 48, 0.5) };
+      bSolo161.entities[16111] = { id: 16111, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.2, 48, 0.8) };
+      const soloStop161 = prog157.split5BlazeApproachCrowdStop(bSolo161, { x: 4, y: 48, z: 0 });
+      check(
+        "iter161 slot2a: approach blaze crowd-stop blocks a >=3 cluster cell but not a solo/pair cell",
+        crowdStop161 === true && soloStop161 === false,
+        `crowd=${crowdStop161} solo=${soloStop161}`
+      );
+    }
+
+    // iter161 slot2bc: a pinned hp10 close pack counterattacks instead of
+    // passive held, and a single LoS blaze at point-blank blocks open eating
+    // while a wall-hidden blaze still does not.
+    {
+      const wPin161 = { [key157(0, 47, 0)]: "nether_bricks" };
+      const bPin161 = mkNetherBot157(wPin161, {
+        pos: new Vec3(0.5, 48, 0.5),
+        health: 10,
+        food: 20,
+        shield45: true,
+        items: [{ name: "stone_sword", count: 1 }],
+        fallback: () => "air",
+      });
+      const pinPack161 = [
+        { id: 16120, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.2, 48, 0.5) },
+        { id: 16121, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.0, 48, 0.9) },
+        { id: 16122, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.3, 48, 0.1) },
+        { id: 16123, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.9, 48, 0.8) },
+      ];
+      for (const blaze of pinPack161) bPin161.entities[blaze.id] = blaze;
+      const pinDanger161 = { reason: "crossfire", cover: true, hurtCount: 1, direct: [pinPack161[0]], nearby: pinPack161 };
+      const outPin161 = await prog157.split5BlazeSafetyResponse(bPin161, mc157, { fortressContact: true }, pinDanger161, pinPack161, null, Date.now() + 5000);
+      const atkPin161 = bPin161._hist.indexOf("attack");
+      const shieldPin161 = bPin161._hist.findIndex((h, i) => h === "activate:true" && i > atkPin161);
+
+      const bEatLo161 = mkNetherBot157({}, { health: 8, food: 17, shield45: true, fallback: () => "air" });
+      bEatLo161.entities[16130] = { id: 16130, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5, 48, 0.5) };
+      const eatLo161 = prog157.split5ClosePackEatExposure(bEatLo161, null);
+      const bEatWall161 = mkNetherBot157({ [key157(1, 49, 0)]: "nether_bricks" }, { health: 8, food: 17, shield45: true, fallback: () => "air" });
+      bEatWall161.entities[16131] = { id: 16131, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5, 48, 0.5) };
+      const eatWall161 = prog157.split5ClosePackEatExposure(bEatWall161, null);
+
+      check(
+        "iter161 slot2bc: pinned hp10 close pack swings out of held and point-blank LoS blaze blocks open eat",
+        outPin161?.message === "blaze bailout defensive-swing" &&
+          atkPin161 >= 0 &&
+          shieldPin161 > atkPin161 &&
+          eatLo161 === true &&
+          eatWall161 === false,
+        `msg=${outPin161?.message} atk=${atkPin161} shield=${shieldPin161} eatLo=${eatLo161} eatWall=${eatWall161} hist=${bPin161._hist.join(",").slice(0,180)}`
+      );
+    }
+
+    // iter161 slot1a: the crowded-ring dense-spread veto no longer blocks a
+    // shielded step-in cell at hp>=18 inside the 3.45-4.25m spawner ring,
+    // while the hard sub-3.45m spawner boundary stays intact.
+    {
+      const bSafe161 = mkNetherBot157({}, { health: 20, shield45: true, fallback: () => "air" });
+      const safePack161 = [
+        new Vec3(4.0, 48, 0.5),
+        new Vec3(-3.0, 48, 0.5),
+        new Vec3(0.5, 48, 4.0),
+        new Vec3(0.5, 48, -3.0),
+        new Vec3(3.0, 48, 3.0),
+        new Vec3(-3.0, 48, -3.0),
+      ];
+      safePack161.forEach((p, i) => {
+        bSafe161.entities[16150 + i] = { id: 16150 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: p };
+      });
+      const ringCell161 = { x: 1, y: 48, z: 0, from: { x: 0.5, y: 48, z: 0.5 } };
+      const ringVerdict161 = prog157.split5BlazeStepInCellSafe(bSafe161, { x: 5, y: 48, z: 0 }, ringCell161);
+      const hardCell161 = { x: 3, y: 48, z: 0, from: { x: 0.5, y: 48, z: 0.5 } };
+      const hardVerdict161 = prog157.split5BlazeStepInCellSafe(bSafe161, { x: 5, y: 48, z: 0 }, hardCell161);
+      check(
+        "iter161 slot1a: hp20 crowded-ring step-in cell unblocked but sub-3.45m spawner boundary holds",
+        ringVerdict161 === true && hardVerdict161 === false,
+        `ring=${ringVerdict161} hard=${hardVerdict161}`
+      );
+    }
   }
 
 console.log(

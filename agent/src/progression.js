@@ -29166,7 +29166,7 @@ function split5StepinPackHysteresis(bot, state) {
   return (pack?.list?.length || 0) >= 6 ? pack : null;
 }
 
-function split5BlazeStepInCellSafe(bot, spawnerPos, cell) {
+export function split5BlazeStepInCellSafe(bot, spawnerPos, cell) {
   if (!spawnerPos) return true;
   const crowd = split5SpawnerCrowdCount(bot, spawnerPos);
   if (crowd < 4) return split5SpawnerContactCellSafe(bot, spawnerPos, cell);
@@ -29190,7 +29190,7 @@ function split5BlazeStepInCellSafe(bot, spawnerPos, cell) {
   const fromY = cell.from ? Math.floor(cell.from.y) : cellY;
   const horizontalD = split5HorizontalDistance(center, spawner);
   if (cellY > spawnerY && horizontalD <= 5 && (cellY > fromY || !cell.from || spawnerD <= fromD + 0.05)) return false;
-  if (spawnerD < 4.25) {
+  if (spawnerD < 4.25 && Number(bot?.health ?? 20) < 18) {
     const pack = split5CloseBlazePack(bot, 6);
     if ((pack?.list?.length || 0) >= 2 && pack.spread > 120 && !split5BlazeBackpedalCell(bot, pack)) return false;
   }
@@ -29866,6 +29866,15 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell) {
   return true;
 }
 
+export function split5BlazeApproachCrowdStop(bot, cell, { perimeter = 4.8, radius = 6, minPack = 3 } = {}) {
+  if (!bot?.entity?.position || !cell) return false;
+  const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
+  const near = split5BlazeEntities(bot, 12).filter((b) => b?.position && dist3(center, b.position) <= radius);
+  if ((near.length || 0) < minPack) return false;
+  const nearestD = near.reduce((m, b) => Math.min(m, dist3(center, b.position)), Infinity);
+  return nearestD <= perimeter;
+}
+
 export async function split5ShieldForwardBackpedal(bot, threatPos = null, deadline = Infinity, avoid = null) {
   const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
   if (!first) return false;
@@ -30025,9 +30034,11 @@ function split5BlazeEatWindow(bot) {
   return { open, direct, closeDirect, quiet, incoming, melee };
 }
 
-function split5ClosePackEatExposure(bot, state = null) {
+export function split5ClosePackEatExposure(bot, state = null) {
   const me = bot?.entity?.position;
   if (!me) return true;
+  const direct = split5DirectBlazeLos(bot);
+  if (direct?.position && dist3(me, direct.position) <= 2.4) return true;
   const pack = split5ProximityBlazePack(bot, 3.5);
   if (!pack || (pack.list?.length || 0) < 4) return false;
   if (pack.list.some((b) => split5LineOfSight(bot, me, b.position))) return true;
@@ -30447,10 +30458,10 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const forcedPinnedSeries = pinnedPack || lowHpPackLane || (passiveSeries >= 1 && packCountHeld >= 3 && nearestHeldD <= 2.8);
     if (forcedPinnedSeries) {
       const wallVectorPossible = nearestHeldD >= 0.45;
-      if (nearestHeldD <= 1.2 && Number(bot?.health ?? 20) >= 14) {
+      if (nearestHeldD <= 1.2 && Number(bot?.health ?? 20) >= 6) {
         const pokeTarget = split5BlazePokeCandidate(bot, state, packHeld.list, { maxDistance: 1.9, allowDropUnsafe: true });
         if (pokeTarget) {
-          const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 420), { minHp: 14, maxDistance: 1.9, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
+          const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 420), { minHp: 6, maxDistance: 1.9, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
           if (poke.swung) return { message: "blaze bailout defensive-swing", fireStep };
         }
       }
@@ -30474,10 +30485,10 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
           return { message: "blaze bailout outward-retreat", fireStep };
         }
       }
-      if (Number(bot?.health ?? 20) >= 14) {
+      if (Number(bot?.health ?? 20) >= 6) {
         const pokeTarget = split5BlazePokeCandidate(bot, state, packHeld.list, { maxDistance: 1.9, allowDropUnsafe: true });
         if (pokeTarget) {
-          const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 650), { minHp: 14, maxDistance: 1.9, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
+          const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 650), { minHp: 6, maxDistance: 1.9, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
           if (poke.swung) return { message: "blaze bailout defensive-swing", fireStep };
         }
       }
@@ -32777,7 +32788,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     }
     const startPos = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
     const startD = startPos ? dist3(startPos, target.position) : Infinity;
-    const approachAcceptCell = spawner?.position ? (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell) : null;
+    const approachAcceptCell = (cell) => {
+      if (split5BlazeApproachCrowdStop(bot, cell)) return false;
+      return spawner?.position ? split5SpawnerContactCellSafe(bot, spawner.position, cell) : true;
+    };
     const approachBudgetMs = distantTarget ? 3000 : 9000;
     const stepped = fight.occluded || Date.now() >= deadline - 500
       ? null
