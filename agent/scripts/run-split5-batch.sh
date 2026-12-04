@@ -6,17 +6,23 @@ set -euo pipefail
 
 ROOT=/workspace/maincraft
 SERVER="$ROOT/server"
-CHECKPOINT="${CHECKPOINT_DIR:-$ROOT/checkpoints/split4_diamond_pick}"
+CHECKPOINT="$ROOT/checkpoints/split5_fortress_found"
 PLAYER_UUID=53f927d4-9c5d-3cf4-a8de-133fd1b7468e
-EXPECTED_MD5=287ad1fbc5533d930cb6850856d4aadd
+EXPECTED_MD5=db0cb69281ac9a1be6c4451de3c817a6
+EXPECTED_CHECKPOINT_POS=184,72,-148
+EXPECTED_CHECKPOINT_WORLD=speedrun1_nether
 BASE_PORT=${BASE_PORT:-25565}
 BASE_RCON_PORT=${BASE_RCON_PORT:-35575}
 BASE_QUERY_PORT=${BASE_QUERY_PORT:-35675}
+SERIAL_BOOT=${SERIAL_BOOT:-1}
+POST_BOOT_SLEEP=${POST_BOOT_SLEEP:-5}
 STAGGER_SEC=${STAGGER_SEC:-25}
 READY_TIMEOUT_SEC=${READY_TIMEOUT_SEC:-240}
 STOP_TIMEOUT_SEC=${STOP_TIMEOUT_SEC:-20}
 RUN_SPLIT5_MS=${RUN_SPLIT5_MS:-1200000}
 RUN_MAX_DEATHS=${RUN_MAX_DEATHS:-1}
+PAPER_XMX=${PAPER_XMX:-2G}
+PAPER_XMS=${PAPER_XMS:-$PAPER_XMX}
 KEEP_TMP=${KEEP_TMP:-0}
 USE_TASKSET=${USE_TASKSET:-0}
 SEED_BOT_STATE=${SEED_BOT_STATE:-1}
@@ -31,7 +37,8 @@ Usage: bash agent/scripts/run-split5-batch.sh [--dry-run] [N]
 Runs N isolated split5 slots (default 3). Slot i listens on BASE_PORT+i-1
 (BASE_PORT default 25565). --dry-run prepares and validates the isolated slot
 layout plus the BATCH_DUMP template without starting Paper or Node.
-USEFUL_ENV: STAGGER_SEC=25 READY_TIMEOUT_SEC=240 RUN_SPLIT5_MS=1200000
+USEFUL_ENV: SERIAL_BOOT=1 POST_BOOT_SLEEP=5 STAGGER_SEC=25
+            READY_TIMEOUT_SEC=240 RUN_SPLIT5_MS=1200000 PAPER_XMX=2G
             RUN_MAX_DEATHS=1 KEEP_TMP=0 USE_TASKSET=0 BASE_PORT=25565
             SEED_BOT_STATE=1 (copy current small logs/*.json + clear-run.log
             into each isolated slot as identical initial memory)
@@ -84,6 +91,32 @@ if ! [[ "$STAGGER_SEC" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   echo "STAGGER_SEC must be a non-negative number" >&2
   exit 2
 fi
+if [ "$SERIAL_BOOT" != 0 ] && [ "$SERIAL_BOOT" != 1 ]; then
+  echo "SERIAL_BOOT must be 0 or 1" >&2
+  exit 2
+fi
+if ! [[ "$POST_BOOT_SLEEP" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "POST_BOOT_SLEEP must be a non-negative number" >&2
+  exit 2
+fi
+if ! [[ "$PAPER_XMS" =~ ^[0-9]+[mMgG]$ ]] || ! [[ "$PAPER_XMX" =~ ^[0-9]+[mMgG]$ ]]; then
+  echo "PAPER_XMS/PAPER_XMX must use a JVM size like 2048M or 2G" >&2
+  exit 2
+fi
+mem_size_mb() {
+  local size=$1 num unit
+  num=${size%[mMgG]}
+  unit=${size: -1}
+  if [[ "$unit" =~ [gG] ]]; then
+    printf '%s\n' $((num * 1024))
+  else
+    printf '%s\n' "$num"
+  fi
+}
+if [ "$(mem_size_mb "$PAPER_XMS")" -gt "$(mem_size_mb "$PAPER_XMX")" ]; then
+  echo "PAPER_XMS must not exceed PAPER_XMX" >&2
+  exit 2
+fi
 if ! [[ "$READY_TIMEOUT_SEC" =~ ^[0-9]+$ ]] || ! [[ "$STOP_TIMEOUT_SEC" =~ ^[0-9]+$ ]]; then
   echo "READY_TIMEOUT_SEC/STOP_TIMEOUT_SEC must be integers" >&2
   exit 2
@@ -92,7 +125,7 @@ fi
 cd "$ROOT"
 [ "$PWD" = "$ROOT" ] || { echo "bad root: $PWD" >&2; exit 2; }
 [ -d "$SERVER" ] || { echo "missing server dir" >&2; exit 2; }
-[ -d "$CHECKPOINT/speedrun1" ] || { echo "missing checkpoint worlds: $CHECKPOINT" >&2; exit 2; }
+[ -d "$CHECKPOINT/speedrun1" ] && [ -d "$CHECKPOINT/$EXPECTED_CHECKPOINT_WORLD" ] && [ -d "$CHECKPOINT/speedrun1_the_end" ] || { echo "missing checkpoint worlds: $CHECKPOINT" >&2; exit 2; }
 [ -d "$ROOT/agent/src" ] || { echo "missing agent/src" >&2; exit 2; }
 [ -d "$ROOT/agent/node_modules" ] || { echo "missing agent/node_modules" >&2; exit 2; }
 [ -f "$SERVER/paper.jar" ] || { echo "missing server/paper.jar" >&2; exit 2; }
@@ -124,6 +157,20 @@ PLAYERDATA_SRC="$CHECKPOINT/speedrun1/playerdata/$PLAYER_UUID.dat"
 CHECKPOINT_PLAYER_MD5=$(md5sum "$PLAYERDATA_SRC" | awk '{print $1}')
 if [ "$CHECKPOINT_PLAYER_MD5" != "$EXPECTED_MD5" ]; then
   echo "checkpoint playerdata md5 mismatch: $CHECKPOINT_PLAYER_MD5 != $EXPECTED_MD5" >&2
+  exit 5
+fi
+MD5_CLEAN="ok:$CHECKPOINT_PLAYER_MD5"
+CHECKPOINT_META="$CHECKPOINT/checkpoint.json"
+[ -f "$CHECKPOINT_META" ] || { echo "missing checkpoint metadata: $CHECKPOINT_META" >&2; exit 2; }
+CHECKPOINT_POS=$(python3 - "$CHECKPOINT_META" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f).get("pos", ""))
+PY
+)
+if [ "$CHECKPOINT_POS" != "$EXPECTED_CHECKPOINT_POS" ]; then
+  echo "checkpoint start mismatch: @$CHECKPOINT_POS != @$EXPECTED_CHECKPOINT_POS in $EXPECTED_CHECKPOINT_WORLD" >&2
   exit 5
 fi
 CHECKPOINT_TREE_MD5=$(python3 - "$CHECKPOINT" <<'PY'
@@ -314,14 +361,14 @@ if [ -e "$FIFO" ] && [ ! -p "$FIFO" ]; then rm -f "$FIFO"; fi
 [ -p "$FIFO" ] || mkfifo "$FIFO"
 if [ -n "${TASKSET_CPUS:-}" ] && command -v taskset >/dev/null 2>&1; then
   tail -f "$FIFO" | exec taskset -c "$TASKSET_CPUS" "$JAVA_BIN" \
-    -Xms2500M -Xmx2500M \
+    -Xms"$PAPER_XMS" -Xmx"$PAPER_XMX" \
     -XX:+UseG1GC -XX:MaxGCPauseMillis=100 \
     -Dpaper.playerconnection.keepalive=300 \
     -Dmc.lane.id="$LANE_ID" \
     -jar paper.jar --nogui
 else
   tail -f "$FIFO" | exec "$JAVA_BIN" \
-    -Xms2500M -Xmx2500M \
+    -Xms"$PAPER_XMS" -Xmx"$PAPER_XMX" \
     -XX:+UseG1GC -XX:MaxGCPauseMillis=100 \
     -Dpaper.playerconnection.keepalive=300 \
     -Dmc.lane.id="$LANE_ID" \
@@ -599,6 +646,8 @@ launch_server() {
     SLOT_SERVER_DIR="$srv" \
     SLOT_FIFO="$fifo" \
     JAVA_BIN="$JAVA_BIN" \
+    PAPER_XMS="$PAPER_XMS" \
+    PAPER_XMX="$PAPER_XMX" \
     LANE_ID="lane$slot" \
     TASKSET_CPUS="$cpus" \
     bash "$SERVER_TEMPLATE" >> "$console" 2>&1 &
@@ -620,6 +669,8 @@ launch_server() {
     printf 'server_started_epoch=%s\n' "$now"
     printf 'server_started_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'taskset_cpus=%s\n' "$cpus"
+    printf 'paper_xms=%s\n' "$PAPER_XMS"
+    printf 'paper_xmx=%s\n' "$PAPER_XMX"
   } > "$slotdir/server.meta"
   echo "slot $slot: server launching pid=$pid pgid=$pgid port=$port"
 }
@@ -688,6 +739,25 @@ mark_server_failed() {
   stop_group "${SERVER_PGIDS[$slot]:-}" "${SERVER_PIDS[$slot]:-}"
 }
 
+wait_server_boot() {
+  local slot=$1 now
+  while :; do
+    if server_ready "$slot"; then
+      return 0
+    fi
+    if ! group_alive "${SERVER_PGIDS[$slot]:-}"; then
+      mark_server_failed "$slot" "SERVER_EXITED_BEFORE_READY"
+      return 1
+    fi
+    now=$(date +%s)
+    if [ $((now - ${SERVER_LAUNCH_EPOCH[$slot]:-now})) -gt "$READY_TIMEOUT_SEC" ]; then
+      mark_server_failed "$slot" "SERVER_READY_TIMEOUT"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 meta_value() {
   local file=$1 key=$2
   awk -F= -v k="$key" '$1 == k { print substr($0, index($0, "=") + 1) }' "$file" 2>/dev/null | tail -1
@@ -734,7 +804,7 @@ generate_slot_dump() {
   if [ -f "$slotdir/agent/scripts/dump-run.mjs" ]; then
     if ! HEAD="$GIT_HEAD" \
       GIT_STATUS="$GIT_STATUS_AGENT" \
-      MD5_CLEAN="ok:$CHECKPOINT_PLAYER_MD5" \
+      MD5_CLEAN="$MD5_CLEAN" \
       BACKUP_DIR="isolated:$slotdir" \
       PAPER_PID="$paper_id" \
       DONE_LINE="$done_line" \
@@ -756,9 +826,10 @@ generate_slot_dump() {
 write_batch_dump() {
   UPTIME_AFTER=$(cat /proc/uptime 2>/dev/null || echo unknown)
   LOADAVG_AFTER=$(cat /proc/loadavg 2>/dev/null || echo unknown)
-  export BATCH_DIR BATCH_ID TMPROOT ROOT CHECKPOINT EXPECTED_MD5 CHECKPOINT_PLAYER_MD5 CHECKPOINT_TREE_MD5
-  export GIT_HEAD GIT_STATUS_AGENT N STAGGER_SEC NPROC_COUNT UPTIME_BEFORE UPTIME_AFTER LOADAVG_BEFORE LOADAVG_AFTER
-  export DRY_RUN BATCH_INTERRUPTED BASE_PORT RUN_SPLIT5_MS RUN_MAX_DEATHS READY_TIMEOUT_SEC SCRIPT_SHA256 JAVA_BIN NODE_BIN SEED_BOT_STATE
+  export BATCH_DIR BATCH_ID TMPROOT ROOT CHECKPOINT EXPECTED_MD5 CHECKPOINT_PLAYER_MD5 CHECKPOINT_TREE_MD5 MD5_CLEAN
+  export EXPECTED_CHECKPOINT_POS EXPECTED_CHECKPOINT_WORLD CHECKPOINT_POS
+  export GIT_HEAD GIT_STATUS_AGENT N SERIAL_BOOT POST_BOOT_SLEEP STAGGER_SEC NPROC_COUNT UPTIME_BEFORE UPTIME_AFTER LOADAVG_BEFORE LOADAVG_AFTER
+  export DRY_RUN BATCH_INTERRUPTED BASE_PORT RUN_SPLIT5_MS RUN_MAX_DEATHS READY_TIMEOUT_SEC SCRIPT_SHA256 JAVA_BIN NODE_BIN SEED_BOT_STATE PAPER_XMS PAPER_XMX
   python3 <<'PY'
 import datetime as dt
 import json
@@ -865,7 +936,8 @@ def compact_middle(lines, limit, first=None, last=None):
     return lines[:first] + [f"… {len(lines) - first - last} middle lines elided …"] + lines[-last:]
 
 step_re = re.compile(r"^\[(.*?)\] step=(\d+) phase=(\S+) ok=(\S+) msg=(.*?) hp=(\S+) food=(\S+) @([^ ]+) stuck=(\d+) deaths=(\d+)")
-stop_re = re.compile(r"\[harness\] STOP|\[harness\] run over|CLEAR_RUN_RESULT|SPLIT_5_TIMEOUT|DEATH_LIMIT|TIMEBOX|STALL_DETECTED")
+harness_stop_re = re.compile(r"\[harness\] STOP")
+clear_json_stop_re = re.compile(r"^=== CLEAR_RUN_JSON ===")
 opus_key_re = re.compile(r"advancement|warn|death|died|killed|slain|fell|burn|shot|joined|left|lost connection|logged in", re.I)
 
 def parse_ts(s):
@@ -873,6 +945,13 @@ def parse_ts(s):
         return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
     except Exception:
         return None
+
+def mc_log_seconds(line):
+    m = re.match(r"^\[(\d{2}):(\d{2}):(\d{2})\]", line)
+    if not m:
+        return None
+    h, minute, sec = (int(x) for x in m.groups())
+    return h * 3600 + minute * 60 + sec
 
 def top_statuses(lines, limit=10):
     entries = dedup(lines)
@@ -956,39 +1035,78 @@ for i in range(1, n + 1):
     blocks = first_int(combat.get("blocks")) or 0
     demote_lines = [line for line in clear_dedup if "[spawner-demote]" in line]
 
-    cant_lines = [line for line in latest.splitlines() if "Can't keep up!" in line]
+    latest_lines = latest.splitlines()
+    joined_s = None
+    for line in latest_lines:
+        if "joined the game" in line:
+            joined_s = mc_log_seconds(line)
+            break
+
+    cant_lines = [line for line in latest_lines if "Can't keep up!" in line]
     behind_vals = []
+    boot_cant_lines = []
+    steady_cant_lines = []
+    boot_behind_vals = []
+    steady_behind_vals = []
     for line in cant_lines:
-        behind_vals += [int(x) for x in re.findall(r"running\s+(\d+)ms", line, re.I)]
+        vals = [int(x) for x in re.findall(r"running\s+(\d+)ms", line, re.I)]
+        behind_vals += vals
+        line_s = mc_log_seconds(line)
+        if joined_s is not None and line_s is not None:
+            if line_s < joined_s - 43200:
+                line_s += 86400
+            elif line_s > joined_s + 43200:
+                line_s -= 86400
+        is_steady = joined_s is not None and line_s is not None and line_s > joined_s + 10
+        if is_steady:
+            steady_cant_lines.append(line)
+            steady_behind_vals += vals
+        else:
+            boot_cant_lines.append(line)
+            boot_behind_vals += vals
     cant = len(cant_lines)
     max_behind = max(behind_vals) if behind_vals else 0
+    boot_cant = len(boot_cant_lines)
+    steady_cant = len(steady_cant_lines)
+    boot_max_behind = max(boot_behind_vals) if boot_behind_vals else 0
+    steady_max_behind = max(steady_behind_vals) if steady_behind_vals else 0
 
     tps_reasons = []
     if lag_spikes is None:
         tps_reasons.append("lag?")
     elif lag_spikes != 0:
         tps_reasons.append(f"spikes={lag_spikes}")
-    if cant >= 5:
-        tps_reasons.append(f"cantu={cant}")
-    if max_behind >= 5000:
-        tps_reasons.append(f"behind={max_behind}ms")
+    steady_noisy = steady_cant >= 5 or steady_max_behind >= 5000
     if not latest.strip():
         tps_reasons.append("no-latest")
-    tps_status = "VALID" if not tps_reasons else "NOISY_TPS:" + ",".join(tps_reasons)
+    tps_status = "NOISY_TPS" if steady_noisy or tps_reasons else "VALID"
+    tps_details = []
+    if boot_cant:
+        tps_details.append(f"boot_cantu={boot_cant}/boot_max_ms={boot_max_behind}ms")
+    if steady_cant:
+        tps_details.append(f"steady_cantu={steady_cant}/steady_max_ms={steady_max_behind}ms")
+    tps_details = tps_reasons + tps_details
+    if tps_details:
+        tps_status += ":" + ",".join(tps_details)
 
-    done_s = first_int(botmeta.get("done_s"))
+    done_matches = re.findall(r"Done \((\d+(?:\.\d+)?)s\)!", latest)
+    done_s = done_matches[-1] if done_matches else None
     bot_rc = botmeta.get("bot_rc") or "unknown"
 
-    latest_lines = latest.splitlines()
     opus_all = [line for line in latest_lines if "OpusBot" in line]
     opus_key = [line for line in opus_all if opus_key_re.search(line)]
     opus = compact_middle([clip(x) for x in (opus_key or opus_all)], 12, 5, 5)
 
     stop_i = -1
     for idx in range(len(clear_dedup) - 1, -1, -1):
-        if stop_re.search(clear_dedup[idx]):
+        if harness_stop_re.search(clear_dedup[idx]):
             stop_i = idx
             break
+    if stop_i < 0:
+        for idx in range(len(clear_dedup) - 1, -1, -1):
+            if clear_json_stop_re.search(clear_dedup[idx]):
+                stop_i = idx
+                break
     if stop_i >= 0:
         last25_raw = clear_dedup[max(0, stop_i - 25): stop_i]
     else:
@@ -1020,7 +1138,7 @@ for i in range(1, n + 1):
         "outdir": outdir,
     })
 
-valid_slots = sum(1 for s in slots if s["tps_status"] == "VALID")
+valid_slots = sum(1 for s in slots if s["tps_status"].startswith("VALID"))
 pass5 = sum(1 for s in slots if s["pass5"])
 deaths_total = sum(int(s["deaths"] or 0) for s in slots)
 total_kills = sum(int(s["kills"] or 0) for s in slots)
@@ -1044,10 +1162,14 @@ else:
     add("git status -s agent/: (clean)")
 add(f"batch_script_sha256: {os.environ.get('SCRIPT_SHA256', 'unknown')}")
 add(f"N: {n}")
+add(f"SERIAL_BOOT: {os.environ.get('SERIAL_BOOT', '')}")
+add(f"POST_BOOT_SLEEP: {os.environ.get('POST_BOOT_SLEEP', '')}")
 add(f"STAGGER_SEC: {os.environ.get('STAGGER_SEC', '')}")
 add(f"BASE_PORT: {base_port}")
 add(f"RUN_SPLIT5_MS: {os.environ.get('RUN_SPLIT5_MS', '')}")
 add(f"RUN_MAX_DEATHS: {os.environ.get('RUN_MAX_DEATHS', '')}")
+add(f"PAPER_XMS: {os.environ.get('PAPER_XMS', '')}")
+add(f"PAPER_XMX: {os.environ.get('PAPER_XMX', '')}")
 add(f"SEED_BOT_STATE: {os.environ.get('SEED_BOT_STATE', '')}")
 add(f"READY_TIMEOUT_SEC: {os.environ.get('READY_TIMEOUT_SEC', '')}")
 add(f"nproc: {os.environ.get('NPROC_COUNT', 'unknown')}")
@@ -1056,6 +1178,8 @@ add(f"uptime_after: {os.environ.get('UPTIME_AFTER', 'unknown')}")
 add(f"loadavg_before: {os.environ.get('LOADAVG_BEFORE', 'unknown')}")
 add(f"loadavg_after: {os.environ.get('LOADAVG_AFTER', 'unknown')}")
 add(f"checkpoint: {os.environ.get('CHECKPOINT', '')}")
+add(f"checkpoint_start: @{os.environ.get('CHECKPOINT_POS', '')} in {os.environ.get('EXPECTED_CHECKPOINT_WORLD', '')} expected=@{os.environ.get('EXPECTED_CHECKPOINT_POS', '')}")
+add(f"MD5-CLEAN: {os.environ.get('MD5_CLEAN', '')} expected=ok:{os.environ.get('EXPECTED_MD5', '')} match={str(os.environ.get('MD5_CLEAN', '') == 'ok:' + os.environ.get('EXPECTED_MD5', '')).lower()}")
 add(f"checkpoint_playerdata_md5: {os.environ.get('CHECKPOINT_PLAYER_MD5', '')} expected={os.environ.get('EXPECTED_MD5', '')}")
 add(f"checkpoint_tree_md5: {os.environ.get('CHECKPOINT_TREE_MD5', '')}")
 add(f"dry_run: {str(dry).lower()}")
@@ -1170,12 +1294,25 @@ for slot in $(seq 1 "$N"); do
   prepare_slot "$slot"
 done
 
-for slot in $(seq 1 "$N"); do
-  launch_server "$slot"
-  if [ "$slot" -lt "$N" ] && [ "$STAGGER_SEC" != "0" ]; then
-    sleep "$STAGGER_SEC"
-  fi
-done
+if [ "$SERIAL_BOOT" = 1 ]; then
+  launch_server 1
+  for slot in $(seq 1 "$N"); do
+    if wait_server_boot "$slot"; then
+      launch_bot "$slot"
+    fi
+    if [ "$slot" -lt "$N" ]; then
+      [ "$POST_BOOT_SLEEP" = "0" ] || sleep "$POST_BOOT_SLEEP"
+      launch_server $((slot + 1))
+    fi
+  done
+else
+  for slot in $(seq 1 "$N"); do
+    launch_server "$slot"
+    if [ "$slot" -lt "$N" ] && [ "$STAGGER_SEC" != "0" ]; then
+      sleep "$STAGGER_SEC"
+    fi
+  done
+fi
 
 # Poll each lane independently: as soon as its own Paper prints Done and opens
 # its own port, start that lane's bot. A bad lane is marked failed without
