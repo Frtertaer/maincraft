@@ -2455,7 +2455,7 @@ const WEAPON_RANK = [
   "golden_sword", "wooden_sword", "golden_axe", "wooden_axe",
 ];
 const TOOL_MAX_USES = {
-  wooden: 59, golden: 32, stone: 131, iron: 250, diamond: 1561, netherite: 2031,
+  wooden: 59, golden: 32, stone: 131, iron: 250, diamond: 1561, netherite: 2031, shield: 336,
 };
 const WEAPON_RESERVE_USES = 48;
 
@@ -2488,7 +2488,9 @@ export async function equipBestWeapon(bot, requestedName) {
 }
 
 export async function equipBestShield(bot) {
-  const shield = bot.inventory.items().find((item) => item.name === "shield");
+  const shield = bot.inventory.items()
+    .filter((item) => item.name === "shield")
+    .sort((a, b) => toolRemainingUses(b) - toolRemainingUses(a))[0] || null;
   if (!shield) return null;
   try {
     await withTimeout(bot.equip(shield, "off-hand"), 6000, "equip timeout");
@@ -2522,10 +2524,10 @@ function holdingFood(bot, item) {
 // Eat animation is 1.6s. A weapon swap or shield raise cancels the use and
 // bot.consume() never settles — race 2.8s (unqualified setTimeout so
 // SELFTEST_FAST's global clamp still applies) and retry exactly once.
-function raceConsume(bot) {
+function raceConsume(bot, timeoutMs = 2800) {
   let timer;
   const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), 2800);
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
   const consumeP = Promise.resolve()
     .then(() => (typeof bot.consume === "function" ? bot.consume() : Promise.reject(new Error("no consume"))))
@@ -2537,18 +2539,21 @@ function raceConsume(bot) {
   }).finally(() => clearTimeout(timer));
 }
 
-export async function consumeFood(bot, item) {
+export async function consumeFood(bot, item, opts = null) {
   const foodBefore = bot.food;
   const name = item?.name || "food";
+  const consumeMs = Number.isFinite(opts?.consumeTimeoutMs) ? Math.max(300, opts.consumeTimeoutMs) : 2800;
+  const allowRetry = opts?.allowRetry !== false;
   bot._eating = true;
-  bot._eatBusyUntil = Date.now() + 4000;
+  bot._eatBusyUntil = Date.now() + Math.max(1200, consumeMs + 800);
   try {
     const before = bot.food;
-    await raceConsume(bot);
+    await raceConsume(bot, consumeMs);
     if (foodWentUp(before, bot.food)) {
       return { ok: true, foodBefore, foodAfter: bot.food, message: `ate ${name}` };
     }
     stopItemUse(bot);
+    if (!allowRetry) return { ok: false, foodBefore, foodAfter: bot.food, message: "eat timeout" };
     if (item && !holdingFood(bot, item)) {
       try {
         await withTimeout(bot.equip(item, "hand"), 4000, "equip timeout");
@@ -2557,7 +2562,7 @@ export async function consumeFood(bot, item) {
       }
     }
     const retryBefore = bot.food;
-    await raceConsume(bot);
+    await raceConsume(bot, consumeMs);
     if (foodWentUp(retryBefore, bot.food) || foodWentUp(foodBefore, bot.food)) {
       return { ok: true, foodBefore, foodAfter: bot.food, message: `ate ${name}` };
     }

@@ -22494,6 +22494,297 @@ const mkCtx = (world, over = {}) => ({
         /blaze (recovery hold|fire stepoff|fire stepoff hold)/.test(outBurn158?.message || ""),
       `heal=${outPostHeal158?.message} burn=${outBurn158?.message} pos=${bBurn158.entity.position} moved=${burnMoved158.toFixed(2)} hist=${bBurn158._hist.join(",").slice(0,160)}`
     );
+
+    // iter159 batch-179 slot1: a close camp-no-contact demote first owns a
+    // shielded outward exit; it may not fall through to explore/demote in place.
+    const wDem159 = {};
+    for (let x = -4; x <= 8; x++) for (let z = -4; z <= 7; z++) wDem159[key157(x, 47, z)] = "nether_bricks";
+    wDem159[key157(4, 48, 3)] = "spawner";
+    const bDem159 = mkNetherBot157(wDem159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bDem159);
+    [[4.6, 2.6], [4.2, 3.7], [5.2, 3.4], [3.8, 4.3]].forEach(([bx, bz], i) => {
+      bDem159.entities[15910 + i] = { id: 15910 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz) };
+    });
+    const stDem159 = {
+      fortressContact: true,
+      _split5CombatProgressAt: 1,
+      _split5StepinBailoutAt: Date.now(),
+      _split5CampDemoteExit: { key: "4,48,3", at: Date.now() },
+    };
+    const demD0159 = Math.hypot(0.5 - 4.5, 0.5 - 3.5);
+    const outDem159 = await prog157.split5BlazeFarmStep(bDem159, mc157, stDem159, () => {}, { spawner: { x: 4, y: 48, z: 3 } });
+    const demD1159 = Math.hypot(bDem159.entity.position.x - 4.5, bDem159.entity.position.z - 3.5);
+    check(
+      "iter159 slot1: close camp-no-contact demote keeps a shielded outward exit instead of naked explore",
+      /^spawner camp shielded exit/.test(outDem159?.message || "") &&
+        demD1159 > demD0159 + 0.2 &&
+        !stDem159._split5SpawnerDemoted &&
+        !/explore nether|spawner camp no-contact demote/.test(outDem159?.message || ""),
+      `msg=${outDem159?.message} d=${demD0159.toFixed(2)}->${demD1159.toFixed(2)} pos=${bDem159.entity.position} dem=${JSON.stringify(stDem159._split5SpawnerDemoted)} hist=${bDem159._hist.join(",").slice(0,180)}`
+    );
+
+    // iter159 batch-179 slot2: bailout→step-in has cooldown+pack hysteresis,
+    // and a dense point-blank pack cannot starve the bot in a multi-second open eat.
+    const wStep159 = {};
+    for (let x = -2; x <= 7; x++) for (let z = -3; z <= 5; z++) wStep159[key157(x, 47, z)] = "nether_bricks";
+    const bStep159 = mkNetherBot157(wStep159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bStep159);
+    const stepPack159 = [];
+    for (let i = 0; i < 6; i++) {
+      const blaze = { id: 15930 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.05 + i * 0.08, 48, 0.35 + (i % 3) * 0.45) };
+      stepPack159.push(blaze);
+      bStep159.entities[blaze.id] = blaze;
+    }
+    const stepStart159 = new Vec3(0.5, 48, 0.5);
+    const stepOpen159 = await prog157.split5ShieldedBlazeStepIn(bStep159, stepPack159[0], { x: 5, y: 48, z: 2 }, Date.now() + 1200, { state: {} });
+    bStep159.entity.position = stepStart159.clone ? stepStart159.clone() : new Vec3(0.5, 48, 0.5);
+    const stStep159 = { _split5StepinBailoutAt: Date.now() };
+    const stepCool159 = await prog157.split5ShieldedBlazeStepIn(bStep159, stepPack159[0], { x: 5, y: 48, z: 2 }, Date.now() + 1200, { state: stStep159 });
+    stStep159._split5StepinBailoutAt = Date.now() - 4100;
+    const stepHyst159 = await prog157.split5ShieldedBlazeStepIn(bStep159, stepPack159[0], { x: 5, y: 48, z: 2 }, Date.now() + 1200, { state: stStep159 });
+
+    const wEat159 = {};
+    wEat159[key157(0, 47, 0)] = "netherrack";
+    const bEat159 = mkNetherBot157(wEat159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 8,
+      food: 17,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 1 }],
+      fallback: () => "air",
+    });
+    const eatPack159 = [];
+    for (let i = 0; i < 4; i++) {
+      const blaze = { id: 15950 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.0 + (i % 2) * 0.25, 48, -0.2 + i * 0.35) };
+      eatPack159.push(blaze);
+      bEat159.entities[blaze.id] = blaze;
+    }
+    const eatT159 = performance.now();
+    const outEat159 = await prog157.split5BlazeSafetyResponse(
+      bEat159,
+      mc157,
+      { fortressContact: true },
+      { reason: "crossfire", cover: true, hurtCount: 1, direct: [eatPack159[0]], nearby: eatPack159 },
+      eatPack159,
+      null,
+      Date.now() + 5000
+    );
+    const eatMs159 = performance.now() - eatT159;
+    check(
+      "iter159 slot2: post-bailout step-in is cooled/hysteretic and exposed dense-pack eating is refused inside the cap",
+      stepOpen159 === true &&
+        stepCool159 === false &&
+        stepHyst159 === false &&
+        !bEat159._hist.includes("consume") &&
+        eatMs159 <= 1800 &&
+        /^(blaze bailout held|blaze bailout defensive-swing)$/.test(outEat159?.message || ""),
+      `open=${stepOpen159} cool=${stepCool159} hyst=${stepHyst159} eat=${outEat159?.message} ms=${eatMs159} food=${bEat159.food} hist=${bEat159._hist.join(",").slice(0,180)}`
+    );
+
+    // iter159 batch-179 slot3: extended close-spawner fire paralysis exits outward;
+    // repeated low-hp bailout must act inside the cap; a low shield is replaced only in a safe pocket.
+    const wFire159 = {};
+    for (let x = -4; x <= 8; x++) for (let z = -4; z <= 6; z++) wFire159[key157(x, 47, z)] = "nether_bricks";
+    wFire159[key157(4, 48, 1)] = "spawner";
+    const bFire159 = mkNetherBot157(wFire159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 19,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bFire159);
+    for (let i = 0; i < 4; i++) bFire159.entities[15970 + i] = { id: 15970 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0 + i * 0.25, 48, 0.9 + (i % 2) * 0.6) };
+    const stFire159 = {
+      fortressContact: true,
+      _split5FireParalysis: { n: 5, firstAt: Date.now() - 2100, lastAt: Date.now(), retryUntil: 0 },
+    };
+    const fireD0159 = Math.hypot(0.5 - 4.5, 0.5 - 1.5);
+    const outFire159 = await prog157.split5BlazeFarmStep(bFire159, mc157, stFire159, () => {}, { spawner: { x: 4, y: 48, z: 1 } });
+    const fireD1159 = Math.hypot(bFire159.entity.position.x - 4.5, bFire159.entity.position.z - 1.5);
+
+    const wHeld159 = {};
+    for (let x = -5; x <= 6; x++) for (let z = -3; z <= 4; z++) wHeld159[key157(x, 47, z)] = "nether_bricks";
+    const bHeld159 = mkNetherBot157(wHeld159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 6,
+      food: 17,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 1 }],
+      fallback: () => "air",
+    });
+    wireStep157(bHeld159);
+    const heldPack159 = [];
+    for (let i = 0; i < 6; i++) {
+      const blaze = { id: 15980 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.1 + (i % 2) * 0.2, 48, -0.3 + i * 0.35) };
+      heldPack159.push(blaze);
+      bHeld159.entities[blaze.id] = blaze;
+    }
+    const stHeld159 = { fortressContact: true, _split5BailoutHeld: { n: 1, at: Date.now(), x: 0.5, y: 48, z: 0.5 } };
+    const heldT159 = performance.now();
+    const outHeld159 = await prog157.split5BlazeSafetyResponse(
+      bHeld159,
+      mc157,
+      stHeld159,
+      { reason: "crossfire", cover: true, hurtCount: 2, direct: [heldPack159[0]], nearby: heldPack159 },
+      heldPack159,
+      { x: 4, y: 48, z: 0 },
+      Date.now() + 5000
+    );
+    const heldMs159 = performance.now() - heldT159;
+
+    const ids159 = { oak_planks: 5, crafting_table: 58, iron_ingot: 265, shield: 442 };
+    const mcCraft159 = { itemsByName: {}, blocksByName: {}, itemsById: {}, recipes: {} };
+    for (const [name, id] of Object.entries(ids159)) mcCraft159.itemsByName[name] = { id, name };
+    const wCraft159 = {};
+    for (let x = -2; x <= 3; x++) for (let z = -2; z <= 3; z++) wCraft159[key157(x, 47, z)] = "netherrack";
+    wCraft159[key157(1, 48, 0)] = "crafting_table";
+    const craftItems159 = [
+      { name: "iron_ingot", count: 1, type: ids159.iron_ingot, metadata: null },
+      { name: "oak_planks", count: 6, type: ids159.oak_planks, metadata: null },
+    ];
+    const bCraft159 = mkNetherBot157(wCraft159, {
+      pos: new Vec3(0.5, 48, 0.5),
+      health: 20,
+      food: 20,
+      shield45: true,
+      items: craftItems159,
+      fallback: () => "air",
+    });
+    craftItems159.forEach((it, i) => { bCraft159.inventory.slots[9 + i] = it; });
+    bCraft159.inventory.slots[45].durabilityUsed = 320;
+    bCraft159.inventory.slots[45].maxDurability = 336;
+    bCraft159.inventory.items = () => bCraft159.inventory.slots.slice(9, 45).filter(Boolean);
+    bCraft159.inventory.count = (type, meta = null) => bCraft159.inventory.slots.slice(9, 45).reduce((n, it) => n + (it?.type === type && (meta == null || it.metadata === meta) ? it.count || 0 : 0), 0);
+    bCraft159.findBlock = ({ matching, maxDistance = 16 } = {}) => {
+      const block = bCraft159.blockAt(new Vec3(1, 48, 0));
+      try {
+        return matching(block) && block.position.distanceTo(bCraft159.entity.position) <= maxDistance ? block : null;
+      } catch {
+        return null;
+      }
+    };
+    bCraft159.recipesFor = (itemId, _meta, _min, table) => {
+      const norm = (c) => (c == null ? null : typeof c === "object" ? c : { id: c });
+      return (mcCraft159.recipes[itemId] || []).map((r) => {
+        const inShape = r.inShape?.map((row) => row.map(norm));
+        const needsTable = (inShape?.length || 0) > 2 || (inShape || []).some((row) => row.length > 2);
+        return needsTable && !table ? null : { result: { id: itemId, count: r.result?.count ?? 1 }, inShape, ingredients: r.ingredients?.map(norm), requiresTable: needsTable };
+      }).filter(Boolean);
+    };
+    const addCraftStack159 = (item) => {
+      if (!item) return;
+      for (let i = 9; i < 45; i++) {
+        const s = bCraft159.inventory.slots[i];
+        if (s && s.type === item.type && s.count + item.count <= 64) { s.count += item.count; return; }
+      }
+      for (let i = 9; i < 45; i++) if (!bCraft159.inventory.slots[i]) { bCraft159.inventory.slots[i] = item; return; }
+    };
+    bCraft159.openBlock = async () => {
+      const grid = new Array(10).fill(null);
+      const win = { type: "minecraft:crafting_table", slots: new Array(46).fill(null), inventoryStart: 10, inventoryEnd: 46, selectedItem: null };
+      const map = (slot) => slot <= 9 ? { arr: grid, i: slot } : { arr: bCraft159.inventory.slots, i: slot - 1 };
+      const sync = () => {
+        for (let i = 0; i <= 9; i++) win.slots[i] = grid[i];
+        for (let i = 10; i < 46; i++) win.slots[i] = bCraft159.inventory.slots[i - 1];
+      };
+      const recompute = () => {
+        const r = (mcCraft159.recipes[ids159.shield] || [])[0];
+        let ok = !!r?.inShape;
+        for (let y = 0; ok && y < 3; y++) for (let x = 0; ok && x < 3; x++) {
+          const want = r.inShape[y][x];
+          const got = grid[1 + x + y * 3];
+          ok = want == null ? !got : got?.type === want;
+        }
+        grid[0] = ok ? { name: "shield", type: ids159.shield, count: 1, metadata: null } : null;
+        sync();
+      };
+      win.findInventoryItem = (id, meta = null) => {
+        for (let s = win.inventoryStart; s < win.inventoryEnd; s++) {
+          const it = win.slots[s];
+          if (it?.type === id && (meta == null || it.metadata === meta)) return { ...it, slot: s };
+        }
+        return null;
+      };
+      win.findItemRange = (start, end, id, meta = null) => {
+        for (let s = start; s < end; s++) {
+          const it = win.slots[s];
+          if (it?.type === id && (meta == null || it.metadata === meta)) return { ...it, slot: s };
+        }
+        return null;
+      };
+      win._map159 = map;
+      win._sync159 = sync;
+      win._recompute159 = recompute;
+      bCraft159.currentWindow = win;
+      recompute();
+      return win;
+    };
+    bCraft159.clickWindow = async (slot, button, mode) => {
+      const win = bCraft159.currentWindow;
+      const t = win._map159(slot);
+      const cell = t.arr[t.i];
+      if (mode === 1 && button === 0 && slot === 0 && cell?.name === "shield") {
+        for (let i = 1; i <= 9; i++) if (gridItemDec159(win, i)) {}
+        addCraftStack159(cell);
+        t.arr[t.i] = null;
+      } else if (mode === 0 && button === 0) {
+        if (!win.selectedItem) { win.selectedItem = cell || null; t.arr[t.i] = null; }
+        else if (!cell) { t.arr[t.i] = win.selectedItem; win.selectedItem = null; }
+        else { t.arr[t.i] = win.selectedItem; win.selectedItem = cell; }
+      } else if (mode === 0 && button === 1 && win.selectedItem && slot !== 0) {
+        if (!cell) t.arr[t.i] = { ...win.selectedItem, count: 1 };
+        else if (cell.type === win.selectedItem.type) cell.count += 1;
+        win.selectedItem.count -= 1;
+        if (win.selectedItem.count <= 0) win.selectedItem = null;
+      }
+      win._recompute159();
+    };
+    function gridItemDec159(win, i) {
+      const t = win._map159(i);
+      const s = t.arr[t.i];
+      if (!s) return false;
+      s.count -= 1;
+      if (s.count <= 0) t.arr[t.i] = null;
+      return true;
+    }
+    bCraft159.putSelectedItemRange = async (_start, _end, win) => {
+      if (win?.selectedItem) addCraftStack159(win.selectedItem);
+      if (win) win.selectedItem = null;
+      win?._sync159?.();
+    };
+    bCraft159._syncWindow = async (win) => win?._sync159?.();
+    bCraft159.closeWindow = (win) => { if (bCraft159.currentWindow === win) bCraft159.currentWindow = null; };
+    const stCraft159 = { fortressContact: true };
+    const outCraft159 = await prog157.split5BlazeFarmStep(bCraft159, mcCraft159, stCraft159, () => {}, { spawner: null });
+    const shieldCount159 = countItem(bCraft159, (i) => i?.name === "shield");
+    check(
+      "iter159 slot3: 3.6-4.5m fire paralysis exits outward, low-hp bailout acts in cap, low shield crafts a spare only in a safe pocket",
+      outFire159?.message === "blaze fire danger outward-retreat" &&
+        fireD1159 > fireD0159 + 0.2 &&
+        outHeld159?.message !== "blaze bailout held" &&
+        /^(blaze bailout outward-retreat|blaze bailout backpedal|blaze bailout retreat|blaze bailout walloff|blaze bailout eat)$/.test(outHeld159?.message || "") &&
+        heldMs159 <= 2200 &&
+        bHeld159.entity.position.x < 0.5 &&
+        outCraft159?.message === "blaze shield craft" &&
+        shieldCount159 >= 2,
+      `fire=${outFire159?.message} d=${fireD0159.toFixed(2)}->${fireD1159.toFixed(2)} held=${outHeld159?.message}@${heldMs159} x=${bHeld159.entity.position.x} craft=${outCraft159?.message} err=${stCraft159._split5ShieldCraftError || "-"} shields=${shieldCount159} inv=${JSON.stringify(bCraft159.inventory.items().map((i) => [i.name, i.count]))}`
+    );
   }
 
 console.log(
