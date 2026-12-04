@@ -23088,6 +23088,117 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter163 slot1: a pinned pair (b=2) must poke or step out, and a critical
+  // low-hp recovery bite must land when the blaze is not point-blank.
+  {
+    const prog163 = await import("./progression.js");
+    const key163 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock163 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkBot163 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, fallback = () => "air" } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const bot = {
+        username: "selftest",
+        entity: { id: 163000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+        blockAt(p) {
+          const n = world.has(key163(p.x, p.y, p.z)) ? world.get(key163(p.x, p.y, p.z)) : fallback(p);
+          return nblock163(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { hist.push(`${k}=${v}`); },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async () => {}, look: async () => {},
+        consume: async () => { hist.push("consume"); bot.food = Math.min(20, (bot.food ?? 0) + 6); },
+        attack: async () => { hist.push("attack"); },
+        dig: async () => {}, chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist,
+      };
+      return bot;
+    };
+    const mc163 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const floor163 = { [key163(0, 47, 0)]: "nether_bricks" };
+    const bPair163 = mkBot163(floor163, {
+      health: 10,
+      food: 20,
+      shield45: true,
+      items: [{ name: "stone_sword", count: 1 }],
+    });
+    bPair163.entities[16301] = { id: 16301, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.05, 48, 0.5) };
+    bPair163.entities[16302] = { id: 16302, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.35, 48, 0.9) };
+    const pairDanger163 = { reason: "low-hp", cover: true, hurtCount: 1, direct: [bPair163.entities[16301]], nearby: [bPair163.entities[16301], bPair163.entities[16302]] };
+    const outPair163 = await prog163.split5BlazeSafetyResponse(bPair163, mc163, { fortressContact: true }, pairDanger163, pairDanger163.nearby, null, Date.now() + 5000);
+    const atkPair163 = bPair163._hist.indexOf("attack");
+    const shieldPair163 = bPair163._hist.findIndex((h, i) => h === "activate:true" && i > atkPair163);
+    check(
+      "iter163 slot1: b=2 pinned bailout pokes or steps outward instead of passive held",
+      outPair163?.message !== "blaze bailout held" &&
+        /^(blaze bailout defensive-swing|blaze bailout outward-retreat|blaze bailout walloff|blaze bailout backpedal)$/.test(outPair163?.message || "") &&
+        (outPair163?.message !== "blaze bailout defensive-swing" || (atkPair163 >= 0 && shieldPair163 > atkPair163)),
+      `msg=${outPair163?.message} atk=${atkPair163} shield=${shieldPair163} hist=${bPair163._hist.join(",").slice(0,180)}`
+    );
+
+    const wEat163 = { ...floor163, [key163(1, 48, 0)]: "nether_bricks", [key163(1, 49, 0)]: "nether_bricks", [key163(1, 50, 0)]: "nether_bricks" };
+    const bEat163 = mkBot163(wEat163, {
+      health: 8,
+      food: 16,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }, { name: "stone_sword", count: 1 }],
+    });
+    bEat163._lastHurtAt = Date.now() - 80;
+    const eatPack163 = [
+      { id: 16311, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.6, 48, 0.5) },
+      { id: 16312, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.1, 48, 0.5) },
+    ];
+    for (const blaze of eatPack163) bEat163.entities[blaze.id] = blaze;
+    const eatDanger163 = { reason: "low-hp", cover: true, hurtCount: 1, direct: [eatPack163[0]], nearby: eatPack163 };
+    const outEat163 = await prog163.split5BlazeSafetyResponse(bEat163, mc163, { fortressContact: true }, eatDanger163, eatPack163, null, Date.now() + 5000);
+
+    const bPoint163 = mkBot163(floor163, {
+      health: 8,
+      food: 16,
+      shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }, { name: "stone_sword", count: 1 }],
+    });
+    bPoint163._lastHurtAt = Date.now() - 80;
+    bPoint163.entities[16321] = { id: 16321, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.6, 48, 0.5) };
+    const pointDanger163 = { reason: "low-hp", cover: true, hurtCount: 1, direct: [bPoint163.entities[16321]], nearby: [bPoint163.entities[16321]] };
+    const outPoint163 = await prog163.split5BlazeSafetyResponse(bPoint163, mc163, { fortressContact: true }, pointDanger163, pointDanger163.nearby, null, Date.now() + 5000);
+    const eatWall163 = prog163.split5ClosePackEatExposure(bEat163, null);
+    const eatPoint163 = prog163.split5ClosePackEatExposure(bPoint163, null);
+    const bDense163 = mkBot163({}, { health: 8, food: 16, shield45: true, fallback: () => "air" });
+    for (let i = 0; i < 4; i++) bDense163.entities[16330 + i] = { id: 16330 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.0 + (i % 2) * 0.25, 48, -0.2 + i * 0.35) };
+    const eatDense163 = prog163.split5ClosePackEatExposure(bDense163, null);
+    check(
+      "iter163 slot1: critical low-hp recovery eats off freshHurt when not point-blank, and point-blank LoS still blocks the bite",
+      bEat163._hist.includes("consume") &&
+        bEat163.food > 16 &&
+        /^(blaze recovery hold|blaze recovery eat|blaze bailout eat)$/.test(outEat163?.message || "") &&
+        eatWall163 === false &&
+        eatPoint163 === true &&
+        eatDense163 === true &&
+        !bPoint163._hist.includes("consume") &&
+        bPoint163.food === 16 &&
+        outPoint163?.message !== "blaze bailout eat" &&
+        outPoint163?.message !== "blaze recovery eat",
+      `eat=${outEat163?.message}/${bEat163.food} point=${outPoint163?.message}/${bPoint163.food} wall=${eatWall163} near=${eatPoint163} dense=${eatDense163} hist=${bEat163._hist.join(",").slice(0,140)}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,

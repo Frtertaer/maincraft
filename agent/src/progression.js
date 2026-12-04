@@ -30123,7 +30123,12 @@ function split5BlazeEatWindow(bot) {
   const melee = split5OpenMeleeContact(bot);
   const criticalFood = split5CriticalFoodNeed(bot);
   const freshHurt = !!hurtAt && Date.now() - hurtAt < 650;
-  const open = !split5FeetFire(bot) && !melee && !incoming && !freshHurt && (!direct || quiet || (criticalFood && !closeDirect));
+  const feetFire = split5FeetFire(bot);
+  const hp = Number(bot?.health ?? 20);
+  const food = Number(bot?.food ?? 20);
+  const packN = split5ProximityBlazePack(bot, 6)?.list?.length || 0;
+  const criticalBite = hp <= 10 && food <= 18 && packN <= 2 && !feetFire && !melee && !split5ClosePackEatExposure(bot);
+  const open = !feetFire && !melee && !incoming && (!freshHurt || criticalBite) && (!direct || quiet || (criticalFood && !closeDirect) || (criticalBite && directD > 2.4));
   return { open, direct, closeDirect, quiet, incoming, melee };
 }
 
@@ -30384,13 +30389,51 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (await split5CoverEat(bot, threatPos, { state })) return true;
     return await split5UrgentBlazeEat(bot, threatPos, { state });
   };
+  const criticalRecovery = () => Number(bot?.health ?? 20) <= 10 && Number(bot?.food ?? 20) <= 18;
+  const burningOrFreshBurn = () => {
+    const ent = bot?.entity;
+    const ticks = Number(ent?.fireTicks || 0);
+    let onFireFlag = ent?.onFire === true;
+    if (!onFireFlag && typeof ent?.onFire === "function") {
+      try { onFireFlag = ent.onFire() === true; } catch { onFireFlag = false; }
+    }
+    const burning = split5FeetFire(bot) || split5BotBurning(bot) || ticks > 0 || !!onFireFlag;
+    const reason = String(danger?.reason || "");
+    const dangerBurn = !!(danger?.feetFire || danger?.burning) || reason === "fire-cell" || reason === "burning" || reason === "ranged-burning";
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    const freshBurn = !!hurtAt && Date.now() - hurtAt < 900 && dangerBurn;
+    return burning || freshBurn;
+  };
+  const breakCriticalBurn = async (aimPos) => {
+    if (!criticalRecovery() || !burningOrFreshBurn()) return null;
+    if (await escapeFire()) return fireStep ? "blaze fire stepoff" : "blaze bailout retreat";
+    const aim = aimPos || threatPos;
+    if (aim && actionTime(160)) {
+      const walled = await walloffAttempt(bot, aim, spawnerPos || null, state, Math.min(responseDeadline, Date.now() + 420), { emergency: true });
+      if (walled) {
+        split5NoteBlazeWalloff(state, bot);
+        await escapeFire();
+        return "blaze bailout walloff";
+      }
+    }
+    if (spawnerPos && aim && actionTime(180)) {
+      const stepped = await guardedAttempt(() => split5ShieldForwardSpawnerRetreat(bot, aim, spawnerPos, Math.min(responseDeadline, Date.now() + 480), retreatAvoid));
+      if (stepped) return "blaze bailout outward-retreat";
+    }
+    return null;
+  };
   await escapeFire();
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return { yieldMelee: meleeThreat, fireStep };
   if (closeFireContact()?.position && (fireStep || danger?.feetFire || split5FeetFire(bot))) coverWanted = true;
   if (!coverWanted) return { message: fireStep ? "blaze fire stepoff" : "blaze fire hold", fireStep };
   if (!threatPos) {
-    await eatForRecovery();
+    if (await eatForRecovery()) return { message: "blaze recovery hold", fireStep };
+    const broke = await breakCriticalBurn(null);
+    if (broke) {
+      await eatForRecovery();
+      return { message: broke, fireStep };
+    }
     return { message: "blaze recovery hold", fireStep };
   }
   const meNow = bot.entity?.position;
@@ -30404,6 +30447,11 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (highHpFoodHold) {
       if (state?._split5BlazeRecovery) state._split5BlazeRecovery = null;
       return { message: "blaze recovery release", fireStep };
+    }
+    const broke = await breakCriticalBurn(threatPos);
+    if (broke) {
+      await eatForRecovery();
+      return { message: broke, fireStep };
     }
     return { message: "blaze recovery hold", fireStep };
   }
@@ -30437,9 +30485,15 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const me = bot?.entity?.position;
     const pack = split5ProximityBlazePack(bot, 6);
     if (!me || !spawnerPos || !pack?.nearest?.position) return null;
-    if (split5BlazeEntities(bot, 8).length < 3) return null;
     const nearestD = dist3(me, pack.nearest.position);
-    return nearestD <= 2.5 || Number(bot?.health ?? 20) <= 15 ? pack : null;
+    const count = split5BlazeEntities(bot, 8).length || 0;
+    if (count >= 3 && (nearestD <= 2.5 || Number(bot?.health ?? 20) <= 15)) return pack;
+    const hp = Number(bot?.health ?? 20);
+    const series = split5BlazeHeldSeries(state, bot);
+    // A first-contact pair inside 1m stays on the old held path (iter117). A
+    // pin past 1m, or a repeated held series, takes the outward/poke exit.
+    if (count === 2 && nearestD <= 2.2 && (series >= 2 || (hp <= 14 && nearestD > 1))) return pack;
+    return null;
   };
   let crowdOutwardTried = false;
   let crowdWallTried = false;
@@ -30548,7 +30602,8 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const nearestHeldD = packHeld?.nearest?.position ? dist3(bot.entity.position, packHeld.nearest.position) : Infinity;
     const pinnedPack = packCountHeld >= 4 && nearestHeldD <= 2.2;
     const lowHpPackLane = hpNow <= 12 && packCountHeld >= 3 && nearestHeldD <= 4.0;
-    const forcedPinnedSeries = pinnedPack || lowHpPackLane || (passiveSeries >= 1 && packCountHeld >= 3 && nearestHeldD <= 2.8);
+    const pairPinned = packCountHeld === 2 && nearestHeldD <= 2.2 && (passiveSeries >= 2 || (hpNow <= 14 && nearestHeldD > 1));
+    const forcedPinnedSeries = pinnedPack || lowHpPackLane || (passiveSeries >= 1 && packCountHeld >= 3 && nearestHeldD <= 2.8) || pairPinned;
     if (forcedPinnedSeries) {
       const wallVectorPossible = nearestHeldD >= 0.45;
       if (nearestHeldD <= 1.2 && Number(bot?.health ?? 20) >= 6) {
@@ -30583,6 +30638,16 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
         if (pokeTarget) {
           const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 650), { minHp: 6, maxDistance: 1.9, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
           if (poke.swung) return { message: "blaze bailout defensive-swing", fireStep };
+        }
+      }
+      if (pairPinned && nearestHeldD <= 2.2 && Number(bot?.health ?? 20) >= 6) {
+        const pokeTarget = split5BlazePokeCandidate(bot, state, packHeld.list, { maxDistance: 2.2, allowDropUnsafe: true });
+        if (pokeTarget) {
+          const poke = await split5ShieldedBlazePoke(bot, mcData, state, pokeTarget, Math.min(responseDeadline, Date.now() + 420), { minHp: 6, maxDistance: 2.2, allowPack: true, allowIncoming: true, allowDropUnsafe: true });
+          if (poke.swung) {
+            await split5ForceShieldUp(bot, pokeTarget.position || packHeld?.nearest?.position);
+            return { message: "blaze bailout defensive-swing", fireStep };
+          }
         }
       }
       const sideCell = split5EmergencyBlazeSidestepCell(bot, packHeld, spawnerPos || null);
@@ -30754,6 +30819,11 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (!moved && highHpFoodHold) {
       if (state?._split5BlazeRecovery) state._split5BlazeRecovery = null;
       return { message: "blaze recovery release", fireStep };
+    }
+    const broke = await breakCriticalBurn(threatPos);
+    if (broke) {
+      await eatForRecovery();
+      return { message: broke, fireStep };
     }
     return { message: moved ? "blaze bailout retreat" : "blaze recovery hold", fireStep };
   }
