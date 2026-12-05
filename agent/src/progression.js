@@ -30182,7 +30182,7 @@ export function split5ClosePackEatExposure(bot, state = null) {
   return !walled;
 }
 
-async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd) {
+async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd, emergency = false) {
   const initialLeft = hardEnd - Date.now();
   if (!food || initialLeft < 1450) return false;
   const foodBefore = bot.food ?? 0;
@@ -30200,7 +30200,7 @@ async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd) {
     const equipLeft = hardEnd - Date.now() - 1050;
     if (equipLeft < 160) return false;
     if (bot.heldItem?.name !== food.name) await pt(bot.equip(food, "hand"), Math.min(550, equipLeft), "blaze food equip");
-    if (hurtAbort() || !split5BlazeEatWindow(bot).open) return false;
+    if (hurtAbort() || (!emergency && !split5BlazeEatWindow(bot).open)) return false;
     const consumeMs = Math.min(1750, hardEnd - Date.now() - 80);
     if (consumeMs < 1350) return false;
     guard = setInterval(() => {
@@ -30245,14 +30245,39 @@ async function split5UrgentBlazeEat(bot, threatPos, opts = null) {
 
 async function split5CoverEat(bot, threatPos, opts = null) {
   if ((bot?.food ?? 20) >= 20 || bot?._eating || typeof bot?.consume !== "function") return false;
-  if (split5FeetFire(bot) || split5DirectBlazeLos(bot) || split5OpenMeleeContact(bot)) return false;
-  if (split5ClosePackEatExposure(bot, opts?.state)) return false;
-  const hardEnd = Date.now() + Math.max(1450, Math.min(2400, Number(opts?.maxMs || 2400)));
+  const hpEat = Number(bot?.health ?? 20);
+  const foodEat = Number(bot?.food ?? 20);
+  let emergencyLos = false;
+  if (!(hpEat <= 8 && foodEat < 20)) {
+    if (split5FeetFire(bot) || split5DirectBlazeLos(bot) || split5OpenMeleeContact(bot)) return false;
+    if (split5ClosePackEatExposure(bot, opts?.state)) return false;
+  } else {
+    if (split5FeetFire(bot) || split5OpenMeleeContact(bot)) return false;
+    if (split5ClosePackEatExposure(bot, opts?.state)) return false;
+    const directLos = split5DirectBlazeLos(bot);
+    const meEat = bot?.entity?.position;
+    const nearestEat = meEat ? split5BlazeEntities(bot, 24)[0]?.position : null;
+    const nearestEatD = meEat && nearestEat ? dist3(meEat, nearestEat) : Infinity;
+    const onFireFlag = bot?.onFire === true || (typeof bot?.onFire === "function" ? (() => { try { return bot.onFire() === true; } catch { return false; } })() : false);
+    const burningEat = onFireFlag || split5BotBurning(bot) || !!opts?.danger?.burning;
+    const farEmergency = !burningEat && !split5FeetFire(bot) && nearestEatD > 4.5 && !!split5CoverFoodItem(bot);
+    if (directLos && !farEmergency) return false;
+    emergencyLos = !!(farEmergency && directLos);
+  }
+  const nowEat = Date.now();
+  const optDeadline = Number(opts?.deadline);
+  const remEatMs = Number.isFinite(optDeadline) ? optDeadline - nowEat : Infinity;
+  if (emergencyLos && remEatMs < 350) return false;
+  const baseHardEnd = nowEat + Math.max(1450, Math.min(2400, Number(opts?.maxMs || 2400)));
+  const hardEnd = emergencyLos && Number.isFinite(optDeadline) ? Math.min(baseHardEnd, optDeadline) : baseHardEnd;
   let ateAny = false;
-  for (let bite = 0; bite < 5 && (bot?.food ?? 20) < 20; bite++) {
+  const biteCap = emergencyLos ? 1 : 5;
+  for (let bite = 0; bite < biteCap && (bot?.food ?? 20) < 20; bite++) {
     const food = split5CoverFoodItem(bot);
-    if (!food || split5FeetFire(bot) || split5DirectBlazeLos(bot) || split5OpenMeleeContact(bot) || split5ClosePackEatExposure(bot, opts?.state)) break;
-    const ate = await split5GuardedBlazeBite(bot, food, threatPos, hardEnd);
+    const losNow = split5DirectBlazeLos(bot);
+    if (!food || split5FeetFire(bot) || split5OpenMeleeContact(bot) || split5ClosePackEatExposure(bot, opts?.state)) break;
+    if (losNow && !(emergencyLos && bite === 0)) break;
+    const ate = await split5GuardedBlazeBite(bot, food, threatPos, hardEnd, emergencyLos && bite === 0);
     if (!ate) break;
     ateAny = true;
   }
@@ -30422,7 +30447,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     return escaped;
   };
   const eatForRecovery = async () => {
-    if (await split5CoverEat(bot, threatPos, { state })) return true;
+    if (await split5CoverEat(bot, threatPos, { state, danger, deadline: responseDeadline })) return true;
     return await split5UrgentBlazeEat(bot, threatPos, { state });
   };
   const criticalRecovery = () => Number(bot?.health ?? 20) <= 10 && Number(bot?.food ?? 20) <= 18;
@@ -30576,6 +30601,24 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const aimPos = pack?.nearest?.position || threatPos;
     return await guardedAttempt(() => split5ShieldForwardSpawnerRetreat(bot, aimPos, spawnerPos, Math.min(responseDeadline, Date.now() + ms), retreatAvoid));
   };
+  if (Number(bot?.health ?? hpNow) <= 8) {
+    const meFarLow = bot?.entity?.position;
+    const nearFarLow = meFarLow ? split5BlazeEntities(bot, 24)[0] : null;
+    const nearestFarD = meFarLow && nearFarLow?.position ? dist3(meFarLow, nearFarLow.position) : Infinity;
+    const hurtTrailFresh = Array.isArray(bot?._hurtTrail) && bot._hurtTrail.some((t) => Number.isFinite(Number(t)) && Date.now() - Number(t) < 2500);
+    const freshFarHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500 || hurtTrailFresh;
+    const remFar = responseDeadline - Date.now();
+    const deepFarBudget = Math.min(750, remFar - 550);
+    if (nearestFarD > 4.5 && freshFarHurt && deepFarBudget >= 350 && actionTime(500)) {
+      const deepFar = await deepRetreatAttempt(bot, state, nearFarLow?.position || threatPos, capDeadline(deepFarBudget), mcData, retreatAvoid);
+      if (deepFar) {
+        await escapeFire();
+        await split5ShieldToward(bot, nearFarLow?.position || threatPos);
+        await eatForRecovery();
+        return { message: "blaze bailout deep-retreat", fireStep };
+      }
+    }
+  }
   const distantFiringLane = !!(
     threatPos &&
     !closeBlaze?.position &&
@@ -33437,6 +33480,30 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (shelf) return split5FarmResult("demoted spawner cooldown flank", rods);
       }
     }
+    const nowDemote = Date.now();
+    const meThreat = bot?.entity?.position;
+    const liveThreat = (blazes || []).filter((b) => b?.position && b.isValid !== false && meThreat && dist3(meThreat, b.position) <= 16);
+    const hpThreat = Number(bot?.health ?? 20);
+    const freshThreat = nowDemote - Number(bot?._lastHurtAt || 0) < 2000;
+    const onFireThreat = bot?.onFire === true || (typeof bot?.onFire === "function" ? (() => { try { return bot.onFire() === true; } catch { return false; } })() : false);
+    const burningThreat = onFireThreat || split5BotBurning(bot);
+    if (liveThreat.length && (hpThreat <= 12 || burningThreat || freshThreat)) {
+      const danger = split5BlazeThreatScan(bot, state, liveThreat, { melee: false }) || {
+        reason: hpThreat <= 12 ? "low-hp" : burningThreat ? "burning" : "repeated-hurt",
+        cover: true,
+        feetFire: split5FeetFire(bot),
+        burning: burningThreat,
+        nearby: liveThreat,
+        direct: liveThreat,
+        hurtCount: freshThreat ? 1 : 0,
+      };
+      const safety = await split5BlazeSafetyResponse(bot, mcData, state, danger, liveThreat, demotedPos || null, deadline).catch(() => null);
+      if (safety?.yieldMelee) {
+        const yielded = await split5YieldMeleeThreat(bot, safety.yieldMelee, rods, state, mcData, deadline).catch(() => null);
+        if (yielded) return yielded;
+      }
+      if (safety) return split5FarmResult(safety?.message || "blaze recovery hold", rods);
+    }
     return null;
   }
   const shieldStatusNow = split5ShieldStatus(bot);
@@ -34848,7 +34915,13 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     if (Number(bot.health ?? 20) <= 15) return await legacyBlazeShieldAbort(bot, blaze, "hp");
     const hpBeforeFight = Number(bot.health ?? 20);
     const hurtAtFightStart = Number(bot?._lastHurtAt || 0);
-    const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: 20000, maxDistance: 32, fleeAtHealth: 15, abortOnHurt: true }, mcData);
+    const meAttack = bot?.entity?.position;
+    const liveBlaze12 = Object.values(bot?.entities || {}).filter((e) => {
+      if (!e?.position || e === bot?.entity || e.isValid === false || mobName(e) !== "blaze" || !meAttack) return false;
+      return Math.hypot(e.position.x - meAttack.x, e.position.y - meAttack.y, e.position.z - meAttack.z) <= 12;
+    }).length;
+    const attackMs = liveBlaze12 >= 1 ? 2500 : 20000;
+    const r = await executeAction(bot, { type: "attack", name: "blaze", maxDurationMs: attackMs, maxDistance: 32, fleeAtHealth: 15, abortOnHurt: true }, mcData);
     const hurtInFight =
       Number(bot.health ?? hpBeforeFight) <= 15 ||
       Number(bot.health ?? hpBeforeFight) < hpBeforeFight - 0.05 ||

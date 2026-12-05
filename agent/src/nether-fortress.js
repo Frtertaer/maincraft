@@ -13902,7 +13902,8 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       const n = rods();
       return farmDone(log, n >= 7 ? `blaze rods banked (${n})` : "wither screen", n);
     }
-    if (nearBlaze && Number.isFinite(hp) && hp <= 15) {
+    const healFreshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 1600;
+    if (nearBlaze && Number.isFinite(hp) && hp <= 15 && !(hp <= 8 || healFreshHurt)) {
       const healCourse = spawner || cachedSpawner || activeBlazeSpawnerGoal(bot, fmem, 96, { includeDemoted: true });
       if (legacyBlazeHealCanTravel(bot, nearBlaze, healCourse)) return null;
       await legacyBlazeFireEscape(bot, nearBlaze.position, Math.min(deadline, Date.now() + 900)).catch(() => false);

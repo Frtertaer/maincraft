@@ -25350,6 +25350,212 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter177: demoted null-fallthrough, passive blaze heal, legacy attack cap, far hp<=8 retreat/bite.
+{
+  const prog177 = await import("./progression.js");
+  const fort177 = await import("./nether-fortress.js");
+  const mc177 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key177 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const block177 = (name, p, extra = null) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|fire|lava|flowing_lava)$/.test(name) ? "empty" : "block",
+    diggable: true,
+    blockEntity: extra?.blockEntity || null,
+    getProperties: () => ({}),
+  });
+  const move177 = (bot, k, v) => {
+    if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+    const p = bot.entity?.position;
+    const face = bot._look;
+    if (!p || !face) return;
+    const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    let mx = 0;
+    let mz = 0;
+    if (k === "forward") { mx = fx; mz = fz; }
+    if (k === "back") { mx = -fx; mz = -fz; }
+    if (k === "right") { mx = rx; mz = rz; }
+    if (k === "left") { mx = -rx; mz = -rz; }
+    const ml = Math.hypot(mx, mz) || 1;
+    bot.entity.position = new Vec3(p.x + (mx / ml) * 0.3, p.y, p.z + (mz / ml) * 0.3);
+  };
+  const mk177 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], move = false, spawner = null } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 177000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const k = key177(p.x, p.y, p.z);
+        if (spawner && k === key177(spawner.x, spawner.y, spawner.z)) {
+          return block177("spawner", p, { blockEntity: { SpawnData: { entity: { id: "minecraft:blaze" } } } });
+        }
+        const name = world.has(k) ? world.get(k) : "air";
+        return block177(name, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); if (move) move177(bot, k, v); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food || 0) + 8); },
+      attack: async () => { hist.push("attack"); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); if (b?.position) world.set(key177(b.position.x, b.position.y, b.position.z), "air"); },
+      placeBlock: async (ref, face) => {
+        hist.push("place");
+        if (ref?.position && face) world.set(key177(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack");
+      },
+      chat() {},
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const floor177 = {};
+  for (let x = -8; x <= 16; x++) for (let z = -2; z <= 2; z++) floor177[key177(x, 47, z)] = "nether_bricks";
+  const demoteState177 = () => ({
+    fortressContact: true,
+    _split5SpawnerDemoted: { x: 40, y: 48, z: 0, until: Date.now() + 90000, reason: "no-safe-floor", at: Date.now() },
+    _split5DemoteRetreat: { key: "40,48,0", n: 0, steps: 8, startX: 0.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  });
+  const armDemote177 = (bot) => {
+    bot._approachLevelProgress = { "40,48,0": { demotedUntil: Date.now() + 90000, demoteReason: "no-safe-floor" } };
+  };
+  const demoteCall177 = async (health, hurtAge) => {
+    const b = mk177(floor177, {
+      health, food: 20, move: true, spawner: { x: 40, y: 48, z: 0 },
+      items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 12 }],
+    });
+    armDemote177(b);
+    b.entities[17701] = { id: 17701, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(12.5, 48, 0.5) };
+    if (hurtAge != null) {
+      b._lastHurtAt = Date.now() - hurtAge;
+      b._hurtTrail = [Date.now() - 1800, Date.now() - hurtAge];
+    }
+    const out = await prog177.split5BlazeFarmStep(b, mc177, demoteState177(), () => {}, { spawner: { x: 40, y: 48, z: 0 } });
+    return { msg: out?.message ?? null, shield: b._hist.some((h) => String(h).startsWith("activate")) };
+  };
+  const demoteLow177 = await demoteCall177(11, 400);
+  const demoteFresh177 = await demoteCall177(18, 500);
+  const demoteCalm177 = await demoteCall177(20, null);
+  check(
+    "iter177 demoted branch delegates to safety at hp<=12 or fresh hurt instead of null",
+    demoteLow177.msg != null && /blaze|shield|retreat|walloff|recovery|held/.test(String(demoteLow177.msg)) &&
+      demoteFresh177.msg != null &&
+      demoteCalm177.msg == null,
+    `hp11=${demoteLow177.msg} hp18=${demoteFresh177.msg} calm=${demoteCalm177.msg}`
+  );
+
+  const healCall177 = async (health, food, hurt) => {
+    const b = mk177({}, {
+      pos: new Vec3(0.5, 48, 0.5), health, food,
+      items: [{ name: "cooked_porkchop", count: 3 }, { name: "bread", count: 2 }, { name: "stone_sword", count: 1 }],
+    });
+    if (hurt) b._lastHurtAt = Date.now();
+    b.entities[17711] = { id: 17711, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(8.5, 48, 0.5) };
+    const out = await fort177.farmBlazeStep(b, mc177, {}, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+    return out?.message ?? null;
+  };
+  const heal8 = await healCall177(8, 18, false);
+  const healFresh = await healCall177(13, 20, true);
+  const heal9 = await healCall177(9, 18, false);
+  const heal13 = await healCall177(13, 20, false);
+  check(
+    "iter177 farmBlazeStep skips passive blaze heal at hp<=8 or fresh hurt while keeping hp=9/13",
+    heal8 !== "blaze heal" && healFresh !== "blaze heal" && heal9 === "blaze heal" && heal13 === "blaze heal",
+    `hp8=${heal8} fresh13=${healFresh} hp9=${heal9} hp13=${heal13}`
+  );
+
+  resetPhaseFloor();
+  const goals177 = [];
+  const atkBot = {
+    username: "selftest",
+    entity: { id: 177200, position: new Vec3(0.5, 64, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+    entities: {
+      17721: { id: 17721, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(6.5, 64, 0.5) },
+    },
+    health: 20, food: 20, oxygenLevel: 20,
+    game: { dimension: "the_nether" },
+    time: { timeOfDay: 1000 },
+    players: {},
+    inventory: {
+      items: () => [{ name: "stone_pickaxe", count: 1, maxDurability: 131 }, { name: "stone_sword", count: 1 }],
+      slots: new Array(46).fill(null),
+    },
+    heldItem: { name: "stone_sword", count: 1 },
+    blockAt(p) { return { name: "air", boundingBox: "empty", position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), diggable: true }; },
+    findBlock: () => null, findBlocks: () => [],
+    pathfinder: { goal: null, movements: {}, setGoal(g) { this.goal = g; if (g) goals177.push(g); }, setMovements() {}, isBuilding: () => false },
+    setControlState() {}, clearControlStates() {},
+    activateItem() {}, deactivateItem() {},
+    equip: async (it) => { atkBot.heldItem = it; return it; },
+    lookAt: async () => {}, look: async () => {},
+    consume: async () => {}, attack: async () => {}, dig: async () => {}, placeBlock: async () => {}, chat() {},
+  };
+  const atkState = { _detAt: { x: 0.5, z: 0.5 }, _detTick: 1, _detScanMs: Date.now(), _edgeScanAt: Date.now() };
+  const atkOut = await progressionStep(atkBot, mc177, atkState, () => {}).catch((e) => ({ message: `err ${e?.message || e}` }));
+  check(
+    "iter177 legacy blaze attack caps maxDurationMs to 2500 when blaze within 12m",
+    String(atkOut?.message || "").includes("fight blaze") && goals177.length > 0 && goals177.length < 40,
+    `msg=${atkOut?.message} goals=${goals177.length}`
+  );
+
+  const farCall177 = async ({ health, food, items, hurt, trail, blazeX, dangerHurt }) => {
+    const b = mk177(floor177, { health, food, items, move: true });
+    const now = Date.now();
+    if (hurt != null) b._lastHurtAt = now - hurt;
+    b._hurtTrail = trail ? trail.map((age) => now - age) : [];
+    const blaze = { id: 17731, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(blazeX, 48, 0.5) };
+    b.entities[blaze.id] = blaze;
+    const x0 = b.entity.position.x;
+    const out = await prog177.split5BlazeSafetyResponse(
+      b, mc177, { fortressContact: true },
+      { reason: "low-hp", cover: true, hurtCount: dangerHurt, direct: [blaze], nearby: [blaze] },
+      [blaze], null, Date.now() + 8000
+    );
+    const consumes = b._hist.filter((h) => h === "consume").length;
+    const consumeAt = b._hist.lastIndexOf("consume");
+    const shieldAfter = consumeAt >= 0 && b._hist.slice(consumeAt + 1).some((h) => String(h).startsWith("activate"));
+    return { msg: out?.message ?? null, x0, x1: b.entity.position.x, consumes, shieldAfter };
+  };
+  const farLow = await farCall177({
+    health: 7, food: 16, items: [{ name: "cooked_porkchop", count: 2 }, { name: "stone_sword", count: 1 }],
+    hurt: 400, trail: [400], blazeX: 10.5, dangerHurt: 2,
+  });
+  const farHp14 = await farCall177({
+    health: 14, food: 20, items: [{ name: "netherrack", count: 12 }, { name: "stone_sword", count: 1 }],
+    hurt: 500, trail: [2300, 500], blazeX: 14.5, dangerHurt: 2,
+  });
+  const farStale = await farCall177({
+    health: 7, food: 20, items: [{ name: "netherrack", count: 12 }, { name: "stone_sword", count: 1 }],
+    hurt: null, trail: [], blazeX: 14.5, dangerHurt: 2,
+  });
+  const packBot = mk177(floor177, { health: 7, food: 16, items: [{ name: "cooked_porkchop", count: 1 }] });
+  for (let i = 0; i < 4; i++) {
+    packBot.entities[17740 + i] = { id: 17740 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.3 + (i % 2) * 0.2, 48, 0.2 + i * 0.15) };
+  }
+  const exposure177 = prog177.split5ClosePackEatExposure(packBot, null);
+  check(
+    "iter177 far blaze at hp<=8 with fresh hurt prefers deep-retreat and allows emergency bite",
+    farLow.msg === "blaze bailout deep-retreat" && farLow.x1 < farLow.x0 - 0.7 && farLow.consumes === 1 && farLow.shieldAfter &&
+      farHp14.msg === "blaze bailout walloff" && farStale.msg === "blaze bailout walloff" && exposure177 === true,
+    `low=${farLow.msg} x=${farLow.x0.toFixed(2)}->${farLow.x1.toFixed(2)} eat=${farLow.consumes} shield=${farLow.shieldAfter} hp14=${farHp14.msg} stale=${farStale.msg} pack=${exposure177}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
