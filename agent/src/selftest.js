@@ -24893,6 +24893,115 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter174: roof stand cells stay banned after overhead-no-descent, and a
+// verified solid ledge is one step down. Air under y=60 still refuses.
+{
+  const prog174 = await import("./progression.js");
+  const key174 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock174 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|lava|fire|soul_fire)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+    getProperties: () => ({}),
+  });
+  const mkBot174 = (blocks, pos) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots },
+      heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) {
+        const n = world.has(key174(p.x, p.y, p.z)) ? world.get(key174(p.x, p.y, p.z)) : "air";
+        return nblock174(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem() { hist.push("activate"); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      dig: async (b) => { hist.push(`dig:${b?.name}`); },
+      digTime: () => 50, attack: async () => {}, chat() {}, stopDigging() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      listenerCount: () => 0,
+      _hist: hist,
+    };
+    return bot;
+  };
+  const standBlocks174 = {};
+  for (let x = -12; x <= 14; x++) for (let z = -12; z <= 14; z++) {
+    standBlocks174[key174(x, 59, z)] = "netherrack";
+    standBlocks174[key174(x, 56, z)] = "netherrack";
+  }
+  const spawner174 = { x: 0, y: 56, z: 0 };
+  const mkStand174 = () => {
+    const b = mkBot174(standBlocks174, new Vec3(6.5, 60, 0.5));
+    for (let i = 0; i < 4; i++) {
+      b.entities[17400 + i] = { id: 17400 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.2 + i * 0.2, 56, 0.4) };
+    }
+    return b;
+  };
+  const open174 = prog174.split5SpawnerStand(mkStand174(), spawner174);
+  const byState174 = prog174.split5SpawnerStand(mkStand174(), spawner174, { _split5OverheadDemotedKeys: { "0,56,0": 1 } });
+  const byRecBot174 = mkStand174();
+  byRecBot174._approachLevelProgress = { "0,56,0": { demoteCount: 1, demoteReason: "overhead-no-descent" } };
+  const byRec174 = prog174.split5SpawnerStand(byRecBot174, spawner174);
+  const otherBot174 = mkStand174();
+  otherBot174._approachLevelProgress = { "0,56,0": { demoteCount: 4, demoteReason: "camp-no-contact" } };
+  const other174 = prog174.split5SpawnerStand(otherBot174, spawner174);
+  const roofY174 = spawner174.y + 3;
+  check(
+    "iter174 split5SpawnerStand excludes y>=spawner.y+3 roof cells after overhead-no-descent demote",
+    open174?.y >= roofY174 &&
+      byState174 && byState174.y < roofY174 &&
+      byRec174 && byRec174.y < roofY174 &&
+      other174?.y >= roofY174,
+    `open=${JSON.stringify(open174)} state=${JSON.stringify(byState174)} rec=${JSON.stringify(byRec174)} other=${JSON.stringify(other174)}`
+  );
+
+  const mc174 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const ledgeBlocks174 = { "0,56,0": "spawner", "1,56,0": "nether_bricks" };
+  for (let x = 0; x <= 2; x++) for (let z = -1; z <= 1; z++) ledgeBlocks174[key174(x, 58, z)] = "netherrack";
+  const bLedge174 = mkBot174(ledgeBlocks174, new Vec3(0.5, 60, 0.5));
+  bLedge174.setControlState = (k, v) => {
+    bLedge174._hist.push(`${k}=${v}`);
+    if (v && /^(forward|back|left|right)$/.test(k) && bLedge174.entity.position.y > 59.2) {
+      bLedge174.entity.position = new Vec3(1.5, 59, 0.5);
+    }
+  };
+  const stLedge174 = { fortressContact: true };
+  const outLedge174 = await prog174.split5BlazeFarmStep(bLedge174, mc174, stLedge174, () => {}, { spawner: { x: 0, y: 56, z: 0 } });
+  const bAir174 = mkBot174({ "0,56,0": "spawner", "1,56,0": "nether_bricks" }, new Vec3(0.5, 60, 0.5));
+  const stAir174 = { fortressContact: true };
+  const airArgs174 = [mc174, stAir174, () => {}, { spawner: { x: 0, y: 56, z: 0 } }];
+  const airOne174 = await prog174.split5BlazeFarmStep(bAir174, ...airArgs174);
+  const airTwo174 = await prog174.split5BlazeFarmStep(bAir174, ...airArgs174);
+  check(
+    "iter174 overhead descent steps onto safe solid lower ledge while preserving air-drop refused contract",
+    outLedge174?.message === "spawner overhead ledge step" &&
+      bLedge174.entity.position.y < 59.5 &&
+      Math.floor(bLedge174.entity.position.x) === 1 &&
+      Math.floor(bLedge174.entity.position.z) === 0 &&
+      !bLedge174._hist.some((h) => String(h).startsWith("dig")) &&
+      airOne174?.message === "spawner overhead descent refused" &&
+      /^(spawner overhead level-stall|spawner flank scan|spawner flank breakout)/.test(airTwo174?.message || "") &&
+      stAir174._split5SpawnerDemoted?.reason === "overhead-no-descent" &&
+      (stAir174._split5SpawnerOverhead?.fails || 0) === 0 &&
+      (stAir174._split5SpawnerOverhead?.lateral || 0) === 0 &&
+      Number(stAir174._split5OverheadDemotedKeys?.["0,56,0"] || 0) >= 1,
+    `ledge=${outLedge174?.message} pos=${bLedge174.entity.position} air=${airOne174?.message}/${airTwo174?.message} demoted=${JSON.stringify(stAir174._split5SpawnerDemoted)} rec=${JSON.stringify(stAir174._split5SpawnerOverhead)} keys=${JSON.stringify(stAir174._split5OverheadDemotedKeys)}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

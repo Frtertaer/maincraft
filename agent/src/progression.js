@@ -31537,7 +31537,89 @@ function split5SpawnerOverheadInfo(bot, state, spawnerPos) {
   return { overhead, rec, hd, dy: me.y - spawnerPos.y };
 }
 
-export function split5SpawnerStand(bot, spawnerPos) {
+function split5OverheadRoofBanned(bot, state, spawnerPos) {
+  const key = split5UnreachKey(spawnerPos);
+  const noted = Number(state?._split5OverheadDemotedKeys?.[key] || 0);
+  if (Number.isFinite(noted) && noted >= 1) return true;
+  const rec = bot?._approachLevelProgress?.[key];
+  return Number(rec?.demoteCount || 0) >= 1 && String(rec?.demoteReason || "") === "overhead-no-descent";
+}
+
+function split5NoteOverheadNoDescent(state, spawnerPos) {
+  if (!state || typeof state !== "object" || !spawnerPos) return;
+  const key = split5UnreachKey(spawnerPos);
+  let box = state._split5OverheadDemotedKeys;
+  if (!box || typeof box !== "object") {
+    box = Object.create(null);
+    try { state._split5OverheadDemotedKeys = box; } catch { return; }
+  }
+  const prev = Number(box[key] || 0);
+  box[key] = (Number.isFinite(prev) ? prev : 0) + 1;
+}
+
+function split5OverheadBodyOpen(bot, x, y, z) {
+  const feet = nfBlockAt(bot, x, y, z);
+  const head = nfBlockAt(bot, x, y + 1, z);
+  if (nfHotKind(feet) || nfHotKind(head)) return false;
+  if (feet && !nfIsAir(feet) && feet.boundingBox === "block") return false;
+  if (head && !nfIsAir(head) && head.boundingBox === "block") return false;
+  return true;
+}
+
+// Existing ledge only: solid floor, cool cell and neighbors, dropSafe, two
+// blocks of body room. Same-column air is not a step and is never dug.
+function split5OverheadLedgeCellOk(bot, x, y, z) {
+  if (typeof bot?.blockAt !== "function") return false;
+  const floor = nfBlockAt(bot, x, y - 1, z);
+  if (!nfStandableFloor(floor) || nfHotKind(floor)) return false;
+  if (!split5OverheadBodyOpen(bot, x, y, z)) return false;
+  const center = { x: x + 0.5, y, z: z + 0.5 };
+  if (isTouchingFire(bot, center) || isTouchingHot(bot, center)) return false;
+  for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const oy of [-1, 0, 1]) {
+      if (nfHotKind(nfBlockAt(bot, x + ox, y + oy, z + oz))) return false;
+    }
+  }
+  return nfDropSafe(bot, x, y, z) === true;
+}
+
+function split5OverheadLedgeGoal(bot) {
+  const me = bot?.entity?.position;
+  if (!me || typeof bot?.blockAt !== "function") return null;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  for (const drop of [1, 2, 3]) {
+    const y = fy - drop;
+    if (!(y < me.y)) continue;
+    for (const [dx, dz] of dirs) {
+      const x = fx + dx;
+      const z = fz + dz;
+      if (dx && dz && (!split5OverheadBodyOpen(bot, fx + dx, fy, fz) || !split5OverheadBodyOpen(bot, fx, fy, fz + dz))) continue;
+      if (!split5OverheadLedgeCellOk(bot, x, y, z)) continue;
+      return { x, y, z };
+    }
+  }
+  return null;
+}
+
+async function split5OverheadLedgeStep(bot, deadline) {
+  const goal = split5OverheadLedgeGoal(bot);
+  if (!goal || !split5OverheadLedgeCellOk(bot, goal.x, goal.y, goal.z)) return false;
+  const me = bot?.entity?.position;
+  if (!me || !Number.isFinite(me.y)) return false;
+  const beforeY = me.y;
+  const budget = Number.isFinite(deadline) ? deadline - Date.now() : 900;
+  const timeoutMs = Math.max(220, Math.min(900, budget - 40));
+  if (!(timeoutMs >= 220)) return false;
+  const moved = await controlStepToCell(bot, goal, { timeoutMs }).catch(() => false);
+  const after = bot?.entity?.position;
+  if (!moved || !after || !(Number(after.y) < beforeY - 0.4)) return false;
+  return Math.floor(after.x) === goal.x && Math.floor(after.y) === goal.y && Math.floor(after.z) === goal.z;
+}
+
+export function split5SpawnerStand(bot, spawnerPos, state = null) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return null;
   const cx = Math.floor(spawnerPos.x) + 0.5;
@@ -31553,11 +31635,13 @@ export function split5SpawnerStand(bot, spawnerPos) {
     ...(battleFloor ? [meY, meY + 1, meY - 1] : []),
     spawnerY + 1,
   ])];
+  const roofBanned = split5OverheadRoofBanned(bot, state, spawnerPos);
   const crowded = split5SpawnerCrowdCount(bot, spawnerPos) >= 4;
   const pathOpts = split5SpawnerBattlePathOpts(bot, spawnerPos);
   for (const radius of crowded ? [6.2, 6.8, 5.6] : [3.2, 3.6, 2.8]) {
     for (const turn of [0, 0.5, -0.5, 1, -1, 1.65, -1.65, Math.PI]) {
       for (const y of ys) {
+        if (roofBanned && Number.isFinite(spawnerPos.y) && y >= spawnerPos.y + 3) continue;
         const x = Math.floor(cx + Math.cos(base + turn) * radius);
         const z = Math.floor(cz + Math.sin(base + turn) * radius);
         if (battleFloor && Math.abs(y - spawnerY) > 4) continue;
@@ -33591,6 +33675,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     if ((d > 4 || levelBad) && !crowdRubezh) {
       const overheadInfo = split5SpawnerOverheadInfo(bot, state, spawner.position);
       if (overheadInfo?.overhead) {
+        const ledgeDown = await split5OverheadLedgeStep(bot, deadline).catch(() => false);
+        if (ledgeDown) return split5FarmResult("spawner overhead ledge step", rods);
         const overheadThreat = split5CloseBlazeLos(bot, 8)?.position || spawner.position;
         const overheadY = bot.entity.position.y;
         const escaped = await split5ShieldForwardSpawnerRetreat(
@@ -33609,6 +33695,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         }
         if ((overheadInfo.rec.fails || 0) >= SPLIT5_SPAWNER_OVERHEAD_FAIL_LIMIT || (overheadInfo.rec.lateral || 0) >= 3) {
           const demoted = nfApproachDemoteTargetNow(bot, spawner.position, SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS, "overhead-no-descent");
+          split5NoteOverheadNoDescent(state, spawner.position);
           state._split5SpawnerDemoted = {
             x: spawner.position.x,
             y: spawner.position.y,
@@ -33628,7 +33715,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         }
         return split5FarmResult("spawner overhead descent refused", rods);
       }
-      const spot = split5SpawnerStand(bot, spawner.position);
+      const spot = split5SpawnerStand(bot, spawner.position, state);
       const shelfBypass = split5ShelfBypassWanted(bot, spawner.position);
       let moved = false;
       let approachTried = false;
