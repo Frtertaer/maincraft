@@ -30778,7 +30778,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const closeDeadline = responseDeadline;
     const walloffLoopPinned = split5BlazeWalloffLoop(bot, state, closeBlaze);
     const hpDeep = Number(bot?.health ?? hpNow);
-    const deepUnlocked = !pinnedClose || walloffLoopPinned || (hpDeep <= 8 && passiveSeries >= 2);
+    const deepUnlocked = !pinnedClose || walloffLoopPinned || (hpDeep <= 8 && passiveSeries >= 1);
     const deepRetreat = deepUnlocked && actionTime(500) ? await deepRetreatAttempt(bot, state, threatPos, capDeadline(1600), mcData, retreatAvoid) : false;
     if (deepRetreat) {
       await escapeFire();
@@ -32050,10 +32050,33 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
   let occluded = false;
   const me0 = bot?.entity?.position;
   const crowdedCampFight = !!(opts.spawnerPos && me0 && dist3(me0, opts.spawnerPos) <= 6 && split5SpawnerCrowdCount(bot, opts.spawnerPos) >= 4);
-  const end = Math.min(deadline, Date.now() + (crowdedCampFight ? 1800 : 7500));
+  const denseMeleePack = (targetPos) => {
+    const me = bot?.entity?.position;
+    if (!me) return { count: 0, nearestD: Infinity, nearest: null, list: [] };
+    const list = [];
+    for (const b of split5BlazeEntities(bot, 12)) {
+      const p = b?.position;
+      if (!p) continue;
+      if (dist3(me, p) <= 6 || (targetPos && dist3(targetPos, p) <= 6)) list.push(b);
+    }
+    let nearest = null;
+    let nearestD = Infinity;
+    for (const b of list) {
+      const p = b?.position;
+      if (!p) continue;
+      const dNear = dist3(me, p);
+      if (dNear < nearestD) {
+        nearestD = dNear;
+        nearest = b;
+      }
+    }
+    return { count: list.length, nearestD, nearest, list };
+  };
+  let end = Math.min(deadline, Date.now() + (crowdedCampFight ? 1800 : 7500));
+  if (!crowdedCampFight && denseMeleePack(blaze?.position).count >= 4) end = Math.min(end, Date.now() + 1400);
   split5NoteHpDrop(bot, state);
   const abortMelee = async (danger) => {
-    const safety = await split5BlazeSafetyResponse(bot, mcData, state, danger, danger?.nearby, null, Math.min(end, Date.now() + 5000));
+    const safety = await split5BlazeSafetyResponse(bot, mcData, state, danger, danger?.nearby, opts?.spawnerPos || null, Math.min(end, Date.now() + 5000));
     return { acted, swings, progress, aborted: danger?.reason || "danger", safety };
   };
   const closeBrawl = !!opts.closeBrawl;
@@ -32074,9 +32097,25 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     const me = bot.entity?.position;
     if (!me) break;
     let d = dist3(me, live.position);
+    const pack = denseMeleePack(live?.position);
+    const denseRush = !closeBrawl && pack.count >= 4;
+    if (denseRush && pack.nearestD <= 3.1) {
+      return await abortMelee({
+        reason: "crossfire",
+        cover: true,
+        nearby: pack.list,
+        direct: pack.nearest ? [pack.nearest] : [],
+        hp: Number(bot?.health ?? 20),
+      });
+    }
     if (d > 3.1) {
       const ground = split5BlazeChaseGoal(bot, live, opts.spawnerPos || null);
       if (!ground) break;
+      if (denseRush) {
+        const center = { x: Number(ground.x) + 0.5, y: Number.isFinite(Number(ground.y)) ? Number(ground.y) : me.y, z: Number(ground.z) + 0.5 };
+        const enters = (pack.list || []).some((b) => b?.position && dist3(center, b.position) < 3.1);
+        if (enters) break;
+      }
       const moved = await split5MoveTracked(bot, mcData, state, live.position, ground, 1.0, Math.min(end, Date.now() + 5000), true, closeBrawl ? scanStopDanger : null, split5SpawnerBattlePathOpts(bot, opts.spawnerPos || null));
       acted = true;
       if (!moved) {
@@ -32141,7 +32180,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
   return { acted, swings, progress, occluded };
 }
 
-async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {}) {
+export async function split5AttackBlaze(bot, mcData, state, blaze, deadline, opts = {}) {
   let ownership = null;
   let out = null;
   const mark = () => {

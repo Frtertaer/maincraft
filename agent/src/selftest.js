@@ -24132,6 +24132,196 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter169: a dense pack (>=4 within 6m) caps the melee budget and refuses the
+// sub-3.1m rush; abortMelee forwards spawnerPos; hp<=8 deep-retreats on the
+// first held repeat. Packs of <=3 and hp=13 / passiveSeries=0 stay put.
+{
+  const { EventEmitter } = await import("events");
+  const prog169 = await import("./progression.js");
+  const mc169 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const block169 = (name, pos) => ({
+    name,
+    boundingBox: name === "air" ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    getProperties: () => ({}),
+  });
+  const mkBot169 = (blocks, { pos, health = 20, food = 20, items = [], shield45 = true, move = false, teleportGoal = false } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    let rushD = Infinity;
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 169000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const key = `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        const n = world.has(key) ? world.get(key) : "air";
+        return block169(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          if (!teleportGoal) return;
+          const blaze = Object.values(bot.entities).find((e) => e?.name === "blaze" && e.position);
+          if (!blaze) return;
+          bot.entity.position = new Vec3(blaze.position.x - 0.9, blaze.position.y, blaze.position.z);
+          rushD = Math.hypot(bot.entity.position.x - blaze.position.x, bot.entity.position.z - blaze.position.z);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+        setMovements() {}, isBuilding: () => false,
+      },
+      setControlState(k, v) {
+        hist.push(`${k}=${v}`);
+        if (!move || !v || !/^(forward|back|left|right)$/.test(k)) return;
+        const p = bot.entity?.position;
+        const face = bot._look;
+        if (!p || !face) return;
+        const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+        const fx = -Math.sin(yaw);
+        const fz = -Math.cos(yaw);
+        const rx = Math.cos(yaw);
+        const rz = -Math.sin(yaw);
+        let mx = 0;
+        let mz = 0;
+        if (k === "forward") { mx = fx; mz = fz; }
+        if (k === "back") { mx = -fx; mz = -fz; }
+        if (k === "right") { mx = rx; mz = rz; }
+        if (k === "left") { mx = -rx; mz = -rz; }
+        const ml = Math.hypot(mx, mz) || 1;
+        bot.entity.position = new Vec3(p.x + (mx / ml) * 0.3, p.y, p.z + (mz / ml) * 0.3);
+      },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async () => { hist.push("attack"); },
+      dig: async () => false,
+      placeBlock: async () => { hist.push("place"); },
+      chat() {},
+      _hist: hist, _goals: goals, _rushD: () => rushD,
+    });
+    return bot;
+  };
+  const floor169 = (x0, x1, z0, z1) => {
+    const w = {};
+    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) w[`${x},47,${z}`] = "nether_bricks";
+    return w;
+  };
+  const seedPack169 = (bot, n, x, z0 = 0.5, spread = 0.15) => {
+    for (let i = 0; i < n; i++) {
+      bot.entities[16910 + i] = {
+        id: 16910 + i, name: "blaze", kind: "Hostile mobs", isValid: true,
+        position: new Vec3(x, 48, z0 + (i - (n - 1) / 2) * spread),
+      };
+    }
+    return bot.entities[16910];
+  };
+  const far169 = { x: 80, y: 48, z: 0 };
+  const rush169 = async (n) => {
+    const b = mkBot169(floor169(-2, 12, -3, 3), {
+      pos: new Vec3(0.5, 48, 0.5), health: 20, food: 20,
+      items: [{ name: "stone_sword", count: 1 }], teleportGoal: true,
+    });
+    const target = seedPack169(b, n, 5.7);
+    const d0 = Math.hypot(5.7 - 0.5, 0);
+    const t0 = performance.now();
+    const out = await prog169.split5AttackBlaze(b, mc169, { fortressContact: true }, target, Date.now() + 20000, { spawnerPos: far169 });
+    const d1 = Math.hypot(b.entity.position.x - 5.7, b.entity.position.z - 0.5);
+    return { d0, d1, rushD: b._rushD(), goals: b._goals.length, ms: performance.now() - t0, out };
+  };
+  const small169 = await rush169(3);
+  const dense169 = await rush169(7);
+  const src169 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "progression.js"), "utf8");
+  const atk169 = src169.slice(src169.indexOf("async function split5AttackBlazeInner"), src169.indexOf("export async function split5AttackBlaze"));
+  check(
+    "iter169 dense pack>=4 caps attack budget and stops <=3.1m rush",
+    small169.d0 > 4.5 && small169.goals >= 1 && small169.rushD <= 3.1 && small169.rushD > 0.5 &&
+      dense169.d0 > 4.5 && dense169.d1 >= 3.1 && dense169.goals === 0 && dense169.ms < 1500 &&
+      /crowdedCampFight \? 1800 : 7500/.test(atk169) &&
+      /!crowdedCampFight && denseMeleePack\(blaze\?\.position\)\.count >= 4/.test(atk169) &&
+      /Date\.now\(\) \+ 1400/.test(atk169),
+    `small d=${small169.d0.toFixed(2)} rush=${small169.rushD.toFixed(2)} goals=${small169.goals} dense d=${dense169.d0.toFixed(2)}->${dense169.d1.toFixed(2)} goals=${dense169.goals} ms=${dense169.ms.toFixed(0)}`
+  );
+
+  const diffWorld169 = floor169(-2, 6, -6, 6);
+  for (let z = -2; z <= 2; z++) {
+    diffWorld169[`-1,48,${z}`] = "nether_bricks";
+    diffWorld169[`-1,49,${z}`] = "nether_bricks";
+  }
+  const diffAttack169 = async (spawnerPos) => {
+    const b = mkBot169(diffWorld169, {
+      pos: new Vec3(0.5, 48, 0.5), health: 8, food: 20,
+      items: [{ name: "stone_sword", count: 1 }], move: true,
+    });
+    const target = seedPack169(b, 4, 2.4, 0.5, 0.15);
+    const out = await prog169.split5AttackBlaze(b, mc169, { fortressContact: true }, target, Date.now() + 8000, { spawnerPos });
+    return { out, x: b.entity.position.x, z: b.entity.position.z };
+  };
+  const withSpawner169 = await diffAttack169({ x: 0.5, y: 48, z: 8 });
+  const noSpawner169 = await diffAttack169(null);
+  check(
+    "iter169 abortMelee forwards opts.spawnerPos to safety",
+    withSpawner169.out?.aborted === "low-hp" &&
+      withSpawner169.out?.safety?.message === "blaze bailout outward-retreat" &&
+      withSpawner169.z < 0.5 - 0.6 &&
+      noSpawner169.out?.safety?.message !== "blaze bailout outward-retreat" &&
+      Math.abs(noSpawner169.x - 0.5) < 0.2 && Math.abs(noSpawner169.z - 0.5) < 0.2,
+    `with=${withSpawner169.out?.safety?.message}@${withSpawner169.x.toFixed(2)},${withSpawner169.z.toFixed(2)} null=${noSpawner169.out?.safety?.message}@${noSpawner169.x.toFixed(2)},${noSpawner169.z.toFixed(2)}`
+  );
+
+  const lane169 = {};
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 8; z++) lane169[`${x},47,${z}`] = "nether_bricks";
+  for (let z = 0; z <= 8; z++) {
+    lane169[`-1,48,${z}`] = "netherrack";
+    lane169[`1,48,${z}`] = "netherrack";
+  }
+  lane169["0,48,-1"] = "netherrack";
+  const deepCall169 = async (health, series) => {
+    const b = mkBot169(lane169, {
+      pos: new Vec3(0.5, 48, 0.5), health, food: 20, items: [], move: true,
+    });
+    const blazes = [
+      { id: 16931, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.8, 48, 0.5) },
+      { id: 16932, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9, 48, 0.2) },
+      { id: 16933, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9, 48, 0.8) },
+    ];
+    for (const blaze of blazes) b.entities[blaze.id] = blaze;
+    const state = { fortressContact: true };
+    if (series) state._split5BailoutHeld = { n: series, at: Date.now(), x: 0.5, y: 48, z: 0.5 };
+    const z0 = b.entity.position.z;
+    const out = await prog169.split5BlazeSafetyResponse(
+      b, mc169, state,
+      { reason: "low-hp", cover: true, hurtCount: 1, direct: blazes, nearby: blazes },
+      blazes, { x: 8, y: 48, z: 0 }, Date.now() + 8000
+    );
+    return { msg: out?.message, z0, z1: b.entity.position.z };
+  };
+  const deep81 = await deepCall169(8, 1);
+  const deep80 = await deepCall169(8, 0);
+  const deep131 = await deepCall169(13, 1);
+  check(
+    "iter169 deep-retreat unlocks at hp<=8 with passiveSeries>=1",
+    deep81.msg === "blaze bailout deep-retreat" && deep81.z1 > deep81.z0 + 0.7 &&
+      deep80.msg === "blaze bailout held" &&
+      deep131.msg === "blaze bailout held",
+    `hp8n1=${deep81.msg} z=${deep81.z0}->${deep81.z1} hp8n0=${deep80.msg} hp13n1=${deep131.msg}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
