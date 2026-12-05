@@ -24748,6 +24748,151 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter173: full-bar tail release, crossfire poke before abort, safe abort rod pickup, cooldown stays in farm.
+{
+  const prog173 = await import("./progression.js");
+  const mc173 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key173 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkBot173 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 173000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = world.has(key173(x, y, z)) ? world.get(key173(x, y, z)) : "air";
+        return { name, position: new Vec3(x, y, z), boundingBox: name === "air" ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => {}, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _world: world,
+    };
+    return bot;
+  };
+  const floor173 = {};
+  for (let x = -2; x <= 12; x++) for (let z = -2; z <= 4; z++) floor173[key173(x, 47, z)] = "nether_bricks";
+
+  const bTail173 = mkBot173(floor173, { health: 20, food: 20 });
+  let losOpen173 = true;
+  let goalN173 = 0;
+  bTail173.pathfinder.setGoal = () => {
+    goalN173 += 1;
+    if (goalN173 >= 2) losOpen173 = false;
+  };
+  const rawBlock173 = bTail173.blockAt.bind(bTail173);
+  bTail173.blockAt = (p) => {
+    if (!losOpen173 && Math.floor(p.x) === 3 && Math.floor(p.y) === 49 && Math.floor(p.z) === 0) {
+      return { name: "nether_bricks", position: new Vec3(3, 49, 0), boundingBox: "block", diggable: true, getProperties: () => ({}) };
+    }
+    return rawBlock173(p);
+  };
+  const blazeTail173 = { id: 17301, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(6.7, 48, 0.5), width: 0.6, height: 1.8 };
+  bTail173.entities[17301] = blazeTail173;
+  const nowTail173 = Date.now();
+  const stTail173 = {
+    fortressContact: true,
+    _split5BlazeRecovery: { at: nowTail173, since: nowTail173, lastGainAt: nowTail173, lastHp: 20, reason: "crossfire" },
+    _split5RecoveryEmptyHold: { n: 2, hp: 20, food: 20, at: nowTail173 },
+  };
+  const dangerTail173 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [blazeTail173], nearby: [blazeTail173] };
+  const outTail173 = await prog173.split5BlazeSafetyResponse(bTail173, mc173, stTail173, dangerTail173, [blazeTail173], null, Date.now() + 80);
+  check(
+    "iter173 tail !losNow full hp/food releases instead of recovery hold",
+    outTail173 == null &&
+      goalN173 >= 2 &&
+      !stTail173._split5BlazeRecovery &&
+      !stTail173._split5RecoveryEmptyHold &&
+      bTail173.health >= 18 && bTail173.food >= 18,
+    `out=${outTail173?.message || "null"} goals=${goalN173} rec=${!!stTail173._split5BlazeRecovery} hold=${JSON.stringify(stTail173._split5RecoveryEmptyHold)}`
+  );
+
+  const bPoke173 = mkBot173(floor173, { health: 20, food: 20 });
+  bPoke173.entities[17311] = { id: 17311, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), width: 0.6, height: 1.8 };
+  bPoke173.entities[17312] = { id: 17312, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 1.5), width: 0.6, height: 1.8 };
+  const stPoke173 = {
+    fortressContact: true,
+    _split5CampNoContact: { key: "9,48,9", n: 6, cycles: 2, firstAt: Date.now(), lastAt: Date.now(), x: 0.5, y: 48, z: 0.5 },
+  };
+  const posPoke173 = { x: bPoke173.entity.position.x, z: bPoke173.entity.position.z };
+  const outPoke173 = await prog173.split5AttackBlaze(bPoke173, mc173, stPoke173, bPoke173.entities[17311], Date.now() + 8000, { spawnerPos: { x: 80, y: 48, z: 0 } });
+  check(
+    "iter173 stationary poke runs before scan crossfire abort at hp>=18 los<=2",
+    outPoke173?.swings >= 1 && !outPoke173?.aborted &&
+      bPoke173._goals.length === 0 &&
+      bPoke173.entity.position.x === posPoke173.x && bPoke173.entity.position.z === posPoke173.z &&
+      bPoke173._hist.some((h) => h.startsWith("attack:")) &&
+      stPoke173._split5CampNoContact.n === 0,
+    `out=${JSON.stringify(outPoke173)} goals=${bPoke173._goals.length} pos=${bPoke173.entity.position.x},${bPoke173.entity.position.z} n=${stPoke173._split5CampNoContact.n} hist=${bPoke173._hist.filter((h) => h.startsWith("attack") || h.startsWith("activate") || h === "deactivate").join(",")}`
+  );
+
+  const bRod173 = mkBot173(floor173, { health: 20, food: 20 });
+  const blazeRod173 = { id: 17321, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(8.2, 48, 0.5), width: 0.6, height: 1.8 };
+  bRod173.entities[17321] = blazeRod173;
+  const origGoalRod173 = bRod173.pathfinder.setGoal.bind(bRod173.pathfinder);
+  bRod173.pathfinder.setGoal = (g) => {
+    origGoalRod173(g);
+    if (!g || bRod173.entities[17322]) return;
+    bRod173.entities[17322] = {
+      id: 17322, name: "item", isValid: true, position: new Vec3(0.7, 48, 0.5),
+      getDroppedItem: () => ({ name: "blaze_rod" }),
+    };
+    bRod173.entities[17323] = {
+      id: 17323, name: "small_fireball", isValid: true, position: new Vec3(0.5, 48, 4.2),
+      velocity: new Vec3(0, 0, 0),
+    };
+  };
+  const posRod173 = { x: bRod173.entity.position.x, z: bRod173.entity.position.z };
+  const outRod173 = await prog173.split5BlazeFarmStep(bRod173, mc173, { fortressContact: true }, () => {});
+  check(
+    "iter173 safe blaze_rod pickup runs before melee abort return",
+    /^blaze rod pickup/.test(outRod173?.message || "") &&
+      !/blaze melee abort/.test(outRod173?.message || "") &&
+      bRod173.health >= 16 &&
+      bRod173.entity.position.x === posRod173.x && bRod173.entity.position.z === posRod173.z,
+    `out=${outRod173?.message} hp=${bRod173.health} pos=${bRod173.entity.position.x},${bRod173.entity.position.z} hist=${bRod173._hist.filter((h) => h.startsWith("attack") || h.startsWith("equip")).join(",")}`
+  );
+
+  const bCd173 = mkBot173(floor173, { health: 20, food: 20 });
+  bCd173.entities[17331] = { id: 17331, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5), width: 0.6, height: 1.8 };
+  const stCd173 = {
+    fortressContact: true,
+    _split5BlazeDirCooldown: { x: 0.5, y: 48, z: 0.5, vx: 1, vz: 0, until: Date.now() + 20000, at: Date.now() },
+  };
+  const posCd173 = { x: bCd173.entity.position.x, z: bCd173.entity.position.z };
+  const outCd173 = await prog173.split5BlazeFarmStep(bCd173, mc173, stCd173, () => {});
+  check(
+    "iter173 active direction-cooldown at hp>=18 with blaze<=6m stays in farm instead of explore",
+    outCd173 != null &&
+      outCd173.phase === "blaze" &&
+      !/explore nether/.test(outCd173.message || "") &&
+      /^(blaze direction-cooldown shield|blaze shielded melee)$/.test(outCd173.message || "") &&
+      bCd173._goals.length === 0 &&
+      bCd173.entity.position.x === posCd173.x && bCd173.entity.position.z === posCd173.z &&
+      bCd173.health >= 18,
+    `out=${outCd173?.message} phase=${outCd173?.phase} goals=${bCd173._goals.length} pos=${bCd173.entity.position.x},${bCd173.entity.position.z}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

@@ -30906,7 +30906,18 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     }
   }
   if (!losNow()) {
-    const highHpFoodHold = Number(bot?.health ?? 20) >= 18 && Number(bot?.food ?? 20) <= 17;
+    const hpQuiet = Number(bot?.health ?? 20);
+    const foodQuiet = Number(bot?.food ?? 20);
+    // Same full-bar release as the early !losThreat gate: a restored bar with
+    // no fire has nothing to hold, so the farm can take the step.
+    if (!moved && hpQuiet >= 18 && foodQuiet >= 18 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+      if (state && typeof state === "object") {
+        state._split5BlazeRecovery = null;
+        state._split5RecoveryEmptyHold = null;
+      }
+      return null;
+    }
+    const highHpFoodHold = hpQuiet >= 18 && foodQuiet <= 17;
     if (await eatForRecovery()) return { message: highHpFoodHold ? "blaze recovery eat" : (moved ? "blaze bailout retreat" : "blaze recovery hold"), fireStep };
     if (!moved && highHpFoodHold) {
       if (state?._split5BlazeRecovery) state._split5BlazeRecovery = null;
@@ -32129,9 +32140,57 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     if (closeBrawl) return { acted, swings, progress, aborted: danger?.reason || "danger", closeBrawl: true };
     return await abortMelee(danger);
   };
+  const stationaryCrossfirePoke = async () => {
+    const hpCross = Number(bot?.health ?? 20);
+    const meCross = bot?.entity?.position;
+    const losBlazes = meCross
+      ? split5BlazeEntities(bot, 16).filter((b) => b?.position && b.isValid !== false && split5LineOfSight(bot, meCross, b.position))
+      : [];
+    let nearestLos = null;
+    let nearestLosD = Infinity;
+    let nearestLosHit = Infinity;
+    for (const b of losBlazes) {
+      const p = b?.position;
+      if (!meCross || !p) continue;
+      const dLos = dist3(meCross, p);
+      if (dLos < nearestLosD) {
+        nearestLosD = dLos;
+        nearestLos = b;
+        nearestLosHit = split5BlazeHitboxDistance(bot, b);
+      }
+    }
+    const stationaryOk = hpCross >= 18
+      && split5HasShield(bot)
+      && !split5FeetFire(bot)
+      && !split5BotBurning(bot)
+      && losBlazes.length > 0
+      && losBlazes.length <= 2
+      && nearestLos
+      && nearestLosHit <= 3.15;
+    if (!stationaryOk) return null;
+    // A healthy open peephole still belongs to the safety abort, which reports
+    // "blaze peephole melee". Stealing that crossfire here would look like a
+    // plain melee and reseal nothing.
+    if (split5PeepholeFightPreferred(bot, state, nearestLos?.position || null)) return null;
+    const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestLos, Math.min(end, Date.now() + 1200), {
+      minHp: 18,
+      allowPack: true,
+    });
+    if (poke?.swung !== true) return null;
+    const campRec = state?._split5CampNoContact;
+    if (campRec && typeof campRec === "object") campRec.n = 0;
+    swings += 1;
+    acted = true;
+    progress = true;
+    return { acted, swings, progress, occluded };
+  };
   while (Date.now() < end - 250 && swings < 6) {
     const danger = split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true });
     const stop = stoppingDanger(danger);
+    if (stop?.reason === "crossfire") {
+      const poked = await stationaryCrossfirePoke();
+      if (poked) return poked;
+    }
     if (stop) return await abortDanger(stop);
     if (split5MeleeThreats(bot, 8).length) break;
     const live = blaze.id != null ? bot.entities?.[blaze.id] || blaze : blaze;
@@ -33056,6 +33115,60 @@ export async function split5ApproachNoopEscalate(bot, mcData, state, spawnerPos,
   return split5FarmResult("blaze approach angle-cooldown", rods);
 }
 
+async function split5DirectionCooldownFarmHold(bot, mcData, state) {
+  const rec = state?._split5BlazeDirCooldown;
+  if (!rec || Number(rec.until || 0) <= Date.now()) return null;
+  const hp = Number(bot?.health ?? 20);
+  if (!(hp >= 18) || split5FeetFire(bot) || split5BotBurning(bot) || bot?.entity?.isInLava === true) return null;
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  let near = null;
+  let nearD = Infinity;
+  for (const b of split5BlazeEntities(bot, 6)) {
+    const p = b?.position;
+    if (!p || b.isValid === false) continue;
+    const d = dist3(me, p);
+    if (d <= 6 && d < nearD) {
+      nearD = d;
+      near = b;
+    }
+  }
+  if (!near?.position) return null;
+  const losBlazes = split5BlazeEntities(bot, 16).filter((b) => b?.position && b.isValid !== false && split5LineOfSight(bot, me, b.position));
+  let nearestLos = null;
+  let nearestLosD = Infinity;
+  let nearestLosHit = Infinity;
+  for (const b of losBlazes) {
+    const p = b?.position;
+    if (!p) continue;
+    const dLos = dist3(me, p);
+    if (dLos < nearestLosD) {
+      nearestLosD = dLos;
+      nearestLos = b;
+      nearestLosHit = split5BlazeHitboxDistance(bot, b);
+    }
+  }
+  if (
+    split5HasShield(bot) &&
+    losBlazes.length > 0 &&
+    losBlazes.length <= 2 &&
+    nearestLos &&
+    nearestLosHit <= 3.15
+  ) {
+    const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestLos, Date.now() + 1200, {
+      minHp: 18,
+      allowPack: true,
+    });
+    if (poke?.swung === true) {
+      const campRec = state?._split5CampNoContact;
+      if (campRec && typeof campRec === "object") campRec.n = 0;
+      return split5FarmResult("blaze shielded melee", countItem(bot, (i) => i?.name === "blaze_rod"));
+    }
+  }
+  if (near?.position) await split5AimShield(bot, near.position, { force: true });
+  return split5FarmResult("blaze direction-cooldown shield", countItem(bot, (i) => i?.name === "blaze_rod"));
+}
+
 // The post-contact farm owner. Returning null means there is no farm target
 // at all, so the ordinary fortress exploration legs may run; once a rod,
 // blaze, or validated spawner exists this function owns the step.
@@ -33275,7 +33388,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     if (safetyStep) return safetyStep;
   }
   const initialClose = split5CloseContactBlaze(bot, state, closeContactRange);
-  if (initialClose) {
+  // A direction-cooled close blaze is not a chase. Chasing it sets a goal on
+  // the same cell and then the step falls out to explore. The tail hold keeps
+  // pack outward/walloff ahead of a stationary shield.
+  if (initialClose && !split5BlazeDirectionCooled(bot, state, initialClose)) {
     const closeResult = await runCloseContact(initialClose, rods);
     if (closeResult) return closeResult;
   }
@@ -33360,6 +33476,29 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       if (fight.safety?.yieldMelee) {
         const yielded = await split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rods, state, mcData, deadline);
         if (yielded) return yielded;
+      }
+      const hpAbort = Number(bot?.health ?? 20);
+      const abortInLava = bot?.entity?.isInLava === true;
+      let abortLavaFeet = false;
+      if (!abortInLava && bot?.entity?.position && typeof bot?.blockAt === "function") {
+        try {
+          const ax = Math.floor(bot.entity.position.x);
+          const ay = Math.floor(bot.entity.position.y);
+          const az = Math.floor(bot.entity.position.z);
+          const feetN = bot.blockAt(new Vec3(ax, ay, az))?.name || "";
+          const belowN = bot.blockAt(new Vec3(ax, ay - 1, az))?.name || "";
+          abortLavaFeet = /^(lava|flowing_lava)$/.test(feetN) || /^(lava|flowing_lava)$/.test(belowN);
+        } catch {
+          abortLavaFeet = false;
+        }
+      }
+      const safeAbortPickup = hpAbort >= 16 && !split5FeetFire(bot) && !split5BotBurning(bot) && !abortInLava && !abortLavaFeet;
+      const abortRodNear = safeAbortPickup && split5RodDrops(bot, state, 24).some((hit) => split5DropName(hit?.e) === "blaze_rod");
+      if (abortRodNear) {
+        const abortPickup = await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3500));
+        rods = split5NoteDone(bot, state, log);
+        if ((abortPickup?.picked || 0) > 0) return split5FarmResult(`blaze rod pickup +${abortPickup.picked}`, rods);
+        if ((abortPickup?.tried || 0) > 0) return split5FarmResult("blaze rod pickup", rods);
       }
       return split5FarmResult(fight.safety?.message || `blaze melee abort ${fight.aborted}`, rods);
     }
@@ -33785,6 +33924,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         await split5AimShield(bot, threatPos, { force: true });
         return split5FarmResult("blaze close pack shield", rodsNow);
       }
+      const cooledHold = await split5DirectionCooldownFarmHold(bot, mcData, state);
+      if (cooledHold) return cooledHold;
       return null;
     }
     if (split5CloseShieldHoldDue(bot, state, passiveClose)) {
@@ -33796,11 +33937,15 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       });
       if (poke.swung) return split5FarmResult("blaze close shield counter", countItem(bot, (i) => i?.name === "blaze_rod"));
       split5IgnoreCloseShieldBlaze(bot, state, passiveClose);
+      const cooledCounterHold = await split5DirectionCooldownFarmHold(bot, mcData, state);
+      if (cooledCounterHold) return cooledCounterHold;
       return null;
     }
     await split5ShieldToward(bot, passiveClose.position);
     return split5FarmResult("blaze close shield hold", rodsNow);
   }
+  const cooledTailHold = await split5DirectionCooldownFarmHold(bot, mcData, state);
+  if (cooledTailHold) return cooledTailHold;
   return null;
 }
 
@@ -34774,6 +34919,8 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
         blazeDist: 6,
       }
     : null;
+  const dirCooldownHold = await split5DirectionCooldownFarmHold(bot, mcData, state).catch(() => null);
+  if (dirCooldownHold) return dirCooldownHold;
   await executeAction(bot, {
     type: "goto",
     x: exploreTarget.x,
