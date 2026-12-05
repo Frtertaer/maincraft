@@ -30480,6 +30480,15 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     await split5ShieldToward(bot, threatPos);
     const hpQuiet = Number(bot?.health ?? 20);
     const foodQuiet = Number(bot?.food ?? 20);
+    // Fully restored and out of the fire: recovery has nothing left to do.
+    // Clear the latch so the farm gate can hand this step to camp, reposition, or melee.
+    if (hpQuiet >= 18 && foodQuiet >= 18 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+      if (state && typeof state === "object") {
+        state._split5BlazeRecovery = null;
+        state._split5RecoveryEmptyHold = null;
+      }
+      return null;
+    }
     const meQuiet = bot?.entity?.position;
     const nearQuiet = split5BlazeEntities(bot, 24)[0]?.position;
     const nearQuietD = meQuiet && nearQuiet ? dist3(meQuiet, nearQuiet) : Infinity;
@@ -30508,7 +30517,10 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       state._split5RecoveryEmptyHold = { n: emptyHoldN, hp: hpQuiet, food: foodQuiet, at: Date.now() };
     }
     if (hpQuiet >= 12 && !split5BotBurning(bot) && !split5FeetFire(bot) && (noQuietFood || emptyHoldN >= 6)) {
-      if (state?._split5BlazeRecovery) state._split5BlazeRecovery = null;
+      const recoveryWasSet = !!state?._split5BlazeRecovery;
+      if (recoveryWasSet) state._split5BlazeRecovery = null;
+      if (state && typeof state === "object") state._split5RecoveryEmptyHold = null;
+      if (!recoveryWasSet && hpQuiet >= 18 && foodQuiet >= 18) return null;
       if (state && typeof state === "object") {
         state._split5BlazeRecoveryExit = { at: Date.now(), reason: noQuietFood ? "no-regen-food" : "no-hp-gain", hp: hpQuiet, food: foodQuiet };
       }
@@ -30630,8 +30642,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
         return { message: "blaze bailout outward-retreat", fireStep };
       }
     }
-    const emergencyLoopBypass = criticalHurtBurst || hpNow <= 12;
-    if ((criticalHurtBurst || pinnedCritical) && actionTime(240) && (pinnedCritical || emergencyLoopBypass || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
+    if ((criticalHurtBurst || pinnedCritical) && actionTime(240) && (pinnedCritical || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
       if (pinnedCritical) crowdWallTried = true;
       const walledCritical = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedCritical ? { emergency: true } : null);
       await split5ForceShieldUp(bot, threatPos);
@@ -30764,7 +30775,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
         return { message: "blaze bailout outward-retreat", fireStep };
       }
     }
-    if (pinnedClose && crowdOutwardTried && !crowdWallTried && actionTime(220)) {
+    if (pinnedClose && crowdOutwardTried && !crowdWallTried && actionTime(220) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
       crowdWallTried = true;
       const walledPinned = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, { emergency: true });
       await split5ShieldToward(bot, threatPos);
@@ -30801,7 +30812,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       return { message: "blaze bailout retreat", fireStep };
     }
     const emergencyScreen = pinnedClose || pocketShelter || hpNow <= 10 || (hpNow <= 12 && repeatedHurt);
-    if (emergencyScreen && actionTime(220) && (!pinnedClose || !crowdWallTried) && (pinnedClose || !split5BlazeWalloffLoop(bot, state, closeBlaze))) {
+    if (emergencyScreen && actionTime(220) && (!pinnedClose || !crowdWallTried) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
       const walledEmergency = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedClose ? { emergency: true } : null);
       await split5ShieldToward(bot, threatPos);
       if (walledEmergency) {
@@ -33091,6 +33102,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const yielded = await split5YieldMeleeThreat(bot, safety.yieldMelee, rodsNow, state, mcData, deadline);
       if (yielded) return yielded;
     }
+    if (!safety) return null;
     return split5FarmResult(safety?.message || "blaze recovery hold", rodsNow);
   };
   const runCloseContact = async (close, rodsNow) => {
@@ -33123,7 +33135,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const rodsAfter = split5NoteDone(bot, state, log);
     if (rodsAfter >= 7) return split5FarmResult(`blaze rods banked (${rodsAfter})`, rodsAfter);
     const scanAfter = scanBlazeDanger();
-    if (scanAfter.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanAfter, rodsAfter);
+    if (scanAfter.danger || split5BlazeRecoveryActive(bot, state)) {
+      const safetyStep = await runBlazeSafety(scanAfter, rodsAfter);
+      if (safetyStep) return safetyStep;
+    }
     if (fight.progress || fight.swings) {
       split5ClearBlazeCloseStall(state, close);
       return split5FarmResult(fight.swings ? `blaze melee rods=${rodsAfter}` : `blaze fight rods=${rodsAfter}`, rodsAfter);
@@ -33139,7 +33154,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       if (yielded) return yielded;
     }
     const scanNow = scanBlazeDanger();
-    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rodsNow);
+    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) {
+      const safetyStep = await runBlazeSafety(scanNow, rodsNow);
+      if (safetyStep) return safetyStep;
+    }
     return await runCloseContact(split5CloseContactBlaze(bot, state, closeContactRange), rodsNow);
   };
 
@@ -33148,7 +33166,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   // contact behind shield/cover. Once marked, recovery holds until hp>=17 and
   // the burn is out.
   let scan = scanBlazeDanger();
-  if (scan.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scan, rods);
+  if (scan.danger || split5BlazeRecoveryActive(bot, state)) {
+    const safetyStep = await runBlazeSafety(scan, rods);
+    if (safetyStep) return safetyStep;
+  }
   const initialClose = split5CloseContactBlaze(bot, state, closeContactRange);
   if (initialClose) {
     const closeResult = await runCloseContact(initialClose, rods);
@@ -33164,7 +33185,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     : { opened: 0, interrupted: false, threat: null, hurt: false };
   const wallBreachGuard = async (breach, rodsNow) => {
     const scanNow = scanBlazeDanger();
-    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanNow, rodsNow);
+    if (scanNow.danger || split5BlazeRecoveryActive(bot, state)) {
+      const safetyStep = await runBlazeSafety(scanNow, rodsNow);
+      if (safetyStep) return safetyStep;
+    }
     const close = split5CloseContactBlaze(bot, state, closeContactRange) || breach.threat;
     if (close) {
       const closeResult = await runCloseContact(close, rodsNow);
@@ -33189,7 +33213,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
 
   blazes = split5BlazeEntities(bot, 48);
   scan = scanBlazeDanger();
-  if (scan.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scan, rods);
+  if (scan.danger || split5BlazeRecoveryActive(bot, state)) {
+    const safetyStep = await runBlazeSafety(scan, rods);
+    if (safetyStep) return safetyStep;
+  }
 
   // (b/e) The first non-blacklisted blaze whose drop column is recoverable
   // is melee work. Registry consultation happens before target selection.
@@ -33237,7 +33264,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     rods = split5NoteDone(bot, state, log);
     if (rods >= 7) return split5FarmResult(`blaze rods banked (${rods})`, rods);
     scan = scanBlazeDanger();
-    if (scan.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scan, rods);
+    if (scan.danger || split5BlazeRecoveryActive(bot, state)) {
+      const safetyStep = await runBlazeSafety(scan, rods);
+      if (safetyStep) return safetyStep;
+    }
     // iter103: a selected blaze is not proof of an engageable blaze. When the
     // brick-only melee path made no swing and no progress, do not spend the
     // whole step budget parked on one cell. Use the guarded fortress approach
@@ -33464,7 +33494,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3000));
       rods = split5NoteDone(bot, state, log);
       const scanAfterContact = scanBlazeDanger();
-      if (scanAfterContact.danger || split5BlazeRecoveryActive(bot, state)) return await runBlazeSafety(scanAfterContact, rods);
+      if (scanAfterContact.danger || split5BlazeRecoveryActive(bot, state)) {
+        const safetyStep = await runBlazeSafety(scanAfterContact, rods);
+        if (safetyStep) return safetyStep;
+      }
       if (fight.progress || fight.swings) return split5FarmResult(fight.swings ? `blaze melee rods=${rods}` : `blaze fight rods=${rods}`, rods);
       const micro = await split5BlazeFarmMicroStep(
         bot,

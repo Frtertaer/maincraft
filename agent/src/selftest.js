@@ -24322,6 +24322,115 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter170: full hp/food with no blaze LoS leaves recovery instead of releasing
+// forever, and an hp<=12 emergency wall cannot ignore a confirmed same-cell loop.
+{
+  const prog170 = await import("./progression.js");
+  const mc170 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key170 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const block170 = (name, pos) => ({
+    name,
+    boundingBox: /air|lava|fire/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    diggable: true,
+  });
+  const mkBot170 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = true, move = false } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 170000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0] || null,
+      blockAt(p) {
+        const k = key170(p.x, p.y, p.z);
+        return block170(world.has(k) ? world.get(k) : "air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) {
+        hist.push(`${k}=${v}`);
+        if (!move || !v || !/^(forward|back|left|right)$/.test(k)) return;
+        const p = bot.entity.position;
+        const nx = Math.floor(p.x) - 1;
+        if (world.get(key170(nx, 47, Math.floor(p.z)))) bot.entity.position = new Vec3(nx + 0.5, p.y, p.z);
+      },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${!!off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async () => { hist.push("attack"); },
+      dig: async () => false,
+      placeBlock: async (ref, face) => {
+        hist.push("place");
+        world.set(key170(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack");
+      },
+      chat() {},
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+
+  const occluded170 = { [key170(0, 47, 0)]: "nether_bricks" };
+  for (const y of [48, 49, 50]) occluded170[key170(1, y, 0)] = "nether_bricks";
+  const bRel170 = mkBot170(occluded170, { health: 20, food: 20, items: [{ name: "stone_sword", count: 1 }] });
+  bRel170.entities[17001] = { id: 17001, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+  const nowRel170 = Date.now();
+  const stRel170 = {
+    fortressContact: true,
+    _split5BlazeRecovery: { at: nowRel170, since: nowRel170, lastGainAt: nowRel170, lastHp: 20, reason: "crossfire" },
+    _split5RecoveryEmptyHold: { n: 8, hp: 20, food: 20, at: nowRel170 - 500 },
+  };
+  const relNear170 = [bRel170.entities[17001]];
+  const dangerRel170 = { reason: "recovery", cover: true, hurtCount: 0, direct: [], nearby: relNear170, feetFire: false, burning: false };
+  const outRel170 = await prog170.split5BlazeSafetyResponse(bRel170, mc170, stRel170, dangerRel170, relNear170, null, Date.now() + 4000);
+  const outRelAgain170 = await prog170.split5BlazeSafetyResponse(bRel170, mc170, stRel170, dangerRel170, relNear170, null, Date.now() + 4000);
+  check(
+    "iter170 slot2 full hp/food no-los recovery clears state and returns null instead of release loop",
+    outRel170 == null &&
+      outRelAgain170 == null &&
+      !stRel170._split5BlazeRecovery &&
+      stRel170._split5RecoveryEmptyHold == null &&
+      !bRel170._hist.includes("consume"),
+    `msg=${outRel170?.message}/${outRelAgain170?.message} rec=${JSON.stringify(stRel170._split5BlazeRecovery)} hold=${JSON.stringify(stRel170._split5RecoveryEmptyHold)} hist=${bRel170._hist.join(",").slice(0, 160)}`
+  );
+
+  const lane170 = {};
+  for (let x = -8; x <= 16; x++) lane170[key170(x, 47, 0)] = "cobblestone";
+  const bWall170 = mkBot170(lane170, {
+    health: 12,
+    food: 20,
+    move: true,
+    items: [{ name: "netherrack", count: 16 }, { name: "stone_sword", count: 1 }],
+  });
+  const hurt170 = Date.now();
+  bWall170._lastHurtAt = hurt170 - 200;
+  bWall170._hurtTrail = [hurt170 - 800, hurt170 - 200];
+  bWall170.entities[17011] = { id: 17011, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(14.5, 48, 0.5) };
+  const stWall170 = {
+    fortressContact: true,
+    _split5WalloffTrail: [700, 1400, 2100].map((age) => ({ x: 0.5, y: 48, z: 0.5, hp: 14, at: hurt170 - age })),
+  };
+  const blaze170 = bWall170.entities[17011];
+  const dangerWall170 = { reason: "low-hp", cover: true, hurtCount: 2, direct: [blaze170], nearby: [blaze170] };
+  const outWall170 = await prog170.split5BlazeSafetyResponse(bWall170, mc170, stWall170, dangerWall170, [blaze170], null, Date.now() + 8000);
+  check(
+    "iter170 slot3 hp<=12 emergency walloff respects walloffLoop and skips 4th wall",
+    outWall170?.message === "blaze bailout deep-retreat" &&
+      !bWall170._hist.includes("place") &&
+      (stWall170._split5WalloffTrail?.length || 0) === 3 &&
+      Math.floor(bWall170.entity.position.x) < 0,
+    `msg=${outWall170?.message} pos=${bWall170.entity.position.x},${bWall170.entity.position.z} trail=${stWall170._split5WalloffTrail?.length} hist=${bWall170._hist.filter((h) => h === "place" || h.endsWith("=true")).join(",").slice(0, 180)}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
