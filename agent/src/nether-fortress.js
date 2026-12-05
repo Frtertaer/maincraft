@@ -11446,6 +11446,42 @@ function approachRebaseAfterDemote(rec, m, now) {
   rec.postDemoteBackoffN = 0;
 }
 
+// Close cum-no-work keeps 360s only when another cage is already known.
+// A single remembered key is a solo cage and caps at 120s. An empty box is
+// not itself a solo proof: iter131 never writes the box but loads two
+// spawner blocks, and that demote must stay >=300s. Far cages stay at 120s.
+function approachRememberedSpawnerCount(bot) {
+  const box = bot?._blazeSpawnerTargetKeys;
+  if (box && typeof box === "object") {
+    try {
+      const n = Object.keys(box).length;
+      if (n > 0) return n;
+    } catch { /* unreadable box */ }
+  }
+  const me = bot?.entity?.position;
+  const blockAt = bot?.blockAt;
+  if (!me || typeof blockAt !== "function") return 0;
+  const seen = new Set();
+  const y0 = Math.floor(me.y) - 16;
+  const y1 = Math.floor(me.y) + 8;
+  const x0 = Math.floor(me.x) - 24;
+  const x1 = Math.floor(me.x) + 24;
+  const z0 = Math.floor(me.z) - 24;
+  const z1 = Math.floor(me.z) + 24;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        let name = "";
+        try { name = blockAt({ x, y, z })?.name || ""; } catch { name = ""; }
+        if (!SPAWNER.test(name)) continue;
+        seen.add(`${x},${y},${z}`);
+        if (seen.size >= 2) return 2;
+      }
+    }
+  }
+  return seen.size;
+}
+
 function approachNoteCumulative(rec, m, now, active = true, bot = null, target = null) {
   if (!rec || !m) return rec;
   if (approachInWorkZone(m)) {
@@ -11508,7 +11544,9 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     const backedOut = rec.regressSince > 0 && now - rec.regressSince >= APPROACH_REGRESS_MS;
     if (budgetOut || backedOut) {
       const farNoWork = m.hd > APPROACH_CUMULATIVE_FAR_HD_M;
-      approachDemoteTarget(bot, target, rec, farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
+      let ttlMs = farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS;
+      if (budgetOut && !farNoWork && approachRememberedSpawnerCount(bot) < 2) ttlMs = APPROACH_CUMULATIVE_FAR_DEMOTE_MS;
+      approachDemoteTarget(bot, target, rec, ttlMs, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
       rec.quietSteps = 0;

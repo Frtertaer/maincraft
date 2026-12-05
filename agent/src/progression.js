@@ -31346,7 +31346,7 @@ function split5FlankCool(rec, pick, now, ms = SPLIT5_FORTRESS_FLANK_SLOT_COOLDOW
   rec.cellCool[pick.cellKey] = now + ms;
 }
 
-function split5FlankPick(bot, anchor, rec, me, now) {
+function split5FlankPick(bot, anchor, rec, me, now, accept = null) {
   rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
   rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
   for (const [key, until] of Object.entries(rec.cellCool)) if ((until || 0) <= now) delete rec.cellCool[key];
@@ -31358,6 +31358,7 @@ function split5FlankPick(bot, anchor, rec, me, now) {
     const cellKey = split5FlankCellKey(cand);
     if ((rec.slotCool[String(slot)] || 0) > now || (rec.cellCool[cellKey] || 0) > now) continue;
     if (Math.hypot(cand.x + 0.5 - me.x, cand.z + 0.5 - me.z) < 2.5) continue;
+    if (typeof accept === "function" && !accept(cand)) continue;
     return { cand, slot, cellKey };
   }
   return null;
@@ -31367,12 +31368,11 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const me = bot?.entity?.position;
   if (!me || !state || typeof state !== "object") return null;
   const now = Date.now();
+  // A live cooldown-flank ban owns the whole window. Resuming the ring scan
+  // as soon as the bot drifts 8m reopens the demoted-spawner ping-pong.
   const ringBan = state?._split5CooldownFlankRingBan;
-  if (ringBan && Number(ringBan.until || 0) > now) {
-    const bx = Number(ringBan.x);
-    const bz = Number(ringBan.z);
-    if (!Number.isFinite(bx) || !Number.isFinite(bz) || Math.hypot(me.x - bx, me.z - bz) < SPLIT5_FORTRESS_FLANK_STALL_RING_M) return null;
-  }
+  const ringBanUntil = typeof ringBan === "number" ? Number(ringBan) : Number(ringBan?.until || 0);
+  if (ringBanUntil > now) return null;
   const course = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
   let anchor = state._split5SpawnerDemoted || null;
   if (course?.demoted) anchor = course;
@@ -31419,13 +31419,40 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const osc = state._fortressCourseHoldOscillation;
   if (osc && now - (osc.at || 0) <= 3000 && rec.lastOscAt !== osc.at) return await breakout("oscillation-break", null, osc.at || now);
   if (split5FlankStagnant(rec, me, now)) return await breakout("stall-cap");
-  const pick = split5FlankPick(bot, anchor, rec, me, now);
+  const demoted = state?._split5SpawnerDemoted;
+  const demotedUntil = Number(demoted?.until || 0);
+  const demotedX = Number(demoted?.x);
+  const demotedZ = Number(demoted?.z);
+  const demotedLive = demotedUntil > now && Number.isFinite(demotedX) && Number.isFinite(demotedZ);
+  const exitCool = Number(state?._split5CampDemoteExitCooldownUntil || 0) > now;
+  const demotedDH = demotedLive ? nfDistH(me, demoted) : Infinity;
+  const avoidCloser = demotedLive && (exitCool || demotedDH < 24);
+  const dcx = demotedLive ? Math.floor(demotedX) + 0.5 : 0;
+  const dcz = demotedLive ? Math.floor(demotedZ) + 0.5 : 0;
+  const dox = me.x - dcx;
+  const doz = me.z - dcz;
+  const dod = Math.hypot(dox, doz);
+  const flankAway = (cand) => {
+    if (!avoidCloser) return true;
+    if (!(dod > 0.5) || !cand || !Number.isFinite(Number(cand.x)) || !Number.isFinite(Number(cand.z))) return false;
+    const gx = Number(cand.x) + 0.5 - me.x;
+    const gz = Number(cand.z) + 0.5 - me.z;
+    if (dox * gx + doz * gz <= 0) return false;
+    const gd = Math.hypot(Number(cand.x) + 0.5 - dcx, Number(cand.z) + 0.5 - dcz);
+    return gd + 0.05 >= dod;
+  };
+  const pick = split5FlankPick(bot, anchor, rec, me, now, flankAway);
   if (!pick) return await breakout("sectors-cooling");
   const stepped = await fortressApproach(bot, mcData, pick.cand, end).catch(() => null);
   const afterNow = Date.now();
   const afterPos = bot.entity?.position || me;
   split5FlankNotePosition(rec, afterPos, afterNow, anchor);
   const count = SPLIT5_FORTRESS_FLANK_TURNS.length;
+  if ((stepped === "went" || stepped === "near") && avoidCloser && nfDistH(afterPos, demoted) + 0.05 < demotedDH) {
+    split5FlankCool(rec, pick, afterNow);
+    rec.n = (pick.slot + 1) % count;
+    return null;
+  }
   if (stepped === "went" || stepped === "near") {
     rec.refusals = 0;
     rec.n = (pick.slot + 1) % count;
@@ -33562,7 +33589,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           .filter((b) => b?.position && b.isValid !== false && dist3(meCamp, b.position) <= 4.5 && !split5LineOfSight(bot, meCamp, b.position))
           .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position))
       : [];
-    if (hiddenClose.length && (split5ProximityBlazePack(bot, 4.5)?.list?.length || 0) < 3) {
+    if (hiddenClose.length && (split5ProximityBlazePack(bot, 7)?.list?.length || 0) < 3) {
       const opened = await split5OpenUnreachablePeephole(bot, mcData, state, hiddenClose[0].position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
       if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
     }
@@ -33578,7 +33605,12 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         .sort((a, b) => dist3(meCamp, a.position) - dist3(meCamp, b.position));
       const visibleTarget = contactBand.find((b) => split5LineOfSight(bot, meCamp, b.position)) || null;
       const occludedTarget = contactBand.find((b) => !split5LineOfSight(bot, meCamp, b.position)) || null;
-      if (shieldedCamp && occludedTarget && (!visibleTarget || dist3(meCamp, occludedTarget.position) <= dist3(meCamp, visibleTarget.position) + 0.35)) {
+      if (
+        shieldedCamp &&
+        occludedTarget &&
+        (split5ProximityBlazePack(bot, 7)?.list?.length || 0) < 3 &&
+        (!visibleTarget || dist3(meCamp, occludedTarget.position) <= dist3(meCamp, visibleTarget.position) + 0.35)
+      ) {
         const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
         if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
       }
@@ -33586,7 +33618,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const steppedIn = await split5ShieldedBlazeStepIn(bot, visibleTarget, spawner.position, Math.min(deadline, Date.now() + 850), { maxDistance: SPLIT5_CAMP_WIDE_CONTACT_DIST, state }).catch(() => false);
         if (steppedIn) return split5FarmResult("blaze camp no-contact step-in", rods);
       }
-      if (shieldedCamp && occludedTarget) {
+      if (shieldedCamp && occludedTarget && (split5ProximityBlazePack(bot, 7)?.list?.length || 0) < 3) {
         const opened = await split5OpenUnreachablePeephole(bot, mcData, state, occludedTarget.position, Math.min(deadline, Date.now() + 4200)).catch(() => 0);
         if (opened > 0) return split5FarmResult("blaze camp peephole", rods);
       }

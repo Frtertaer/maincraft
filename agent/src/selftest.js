@@ -24431,6 +24431,192 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter171: peephole stays shut for a 7m pack on every camp branch, a solo
+// cum-no-work cage demotes for 120s, and a demoted flank scan cannot step
+// back toward the cage while a cooldown ring ban is live.
+{
+  const { EventEmitter } = await import("events");
+  const prog171 = await import("./progression.js");
+  const fort171 = await import("./nether-fortress.js");
+  const key171 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const block171 = (name, pos) => ({
+    name,
+    type: name === "air" ? 0 : 1,
+    boundingBox: name === "air" ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    diggable: name !== "air",
+    canHarvest: () => name !== "air",
+  });
+  const mkCamp171 = (n, far = 0) => {
+    const world = new Map();
+    for (let x = -1; x <= 8; x++) for (let z = -1; z <= 1; z++) world.set(key171(x, 47, z), "nether_bricks");
+    for (const y of [48, 49, 50]) world.set(key171(1, y, 0), "netherrack");
+    world.set(key171(3, 48, 0), "spawner");
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const items = [{ name: "stone_pickaxe", count: 1, type: 1 }];
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 171100, position: new Vec3(0.5, 48, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0],
+      blockAt(p) {
+        const name = world.has(key171(p.x, p.y, p.z)) ? world.get(key171(p.x, p.y, p.z)) : "air";
+        return block171(name, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async () => { hist.push("attack"); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key171(b.position.x, b.position.y, b.position.z), "air"); },
+      digTime: () => 50, stopDigging() {}, swingArm() {}, chat() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist,
+    };
+    for (let i = 0; i < n; i++) {
+      bot.entities[17110 + i] = {
+        id: 17110 + i, name: "blaze", kind: "Hostile mobs", isValid: true,
+        position: new Vec3(2.15 + (i % 2) * 0.2, 48, 0.5),
+      };
+    }
+    for (let i = 0; i < far; i++) {
+      bot.entities[17140 + i] = {
+        id: 17140 + i, name: "blaze", kind: "Hostile mobs", isValid: true,
+        position: new Vec3(5.6 + i * 0.35, 48, 0.5),
+      };
+    }
+    return bot;
+  };
+  const mc171 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const sp171 = { x: 3, y: 48, z: 0 };
+  const campDue171 = () => {
+    const stamp = Date.now();
+    return {
+      fortressContact: true,
+      _split5CombatProgressAt: stamp,
+      _split5CampNoContact: { key: "3,48,0", n: 11, firstAt: stamp - 6000, lastAt: stamp, x: 0.5, y: 48, z: 0.5, progressAt: stamp },
+    };
+  };
+  const dug171 = (bot) => bot._hist.some((h) => String(h).startsWith("dig:"));
+  const pair171 = mkCamp171(2, 0);
+  const wide171 = mkCamp171(2, 2);
+  const band171 = mkCamp171(0, 3);
+  const bandPair171 = mkCamp171(0, 2);
+  const outPair171 = await prog171.split5BlazeFarmStep(pair171, mc171, { fortressContact: true }, () => {}, { spawner: sp171 });
+  const outWide171 = await prog171.split5BlazeFarmStep(wide171, mc171, { fortressContact: true }, () => {}, { spawner: sp171 });
+  const outBand171 = await prog171.split5BlazeFarmStep(band171, mc171, campDue171(), () => {}, { spawner: sp171 });
+  const outBandPair171 = await prog171.split5BlazeFarmStep(bandPair171, mc171, campDue171(), () => {}, { spawner: sp171 });
+  check(
+    "iter171 slot3 peephole blocked on all branches when >=3 blazes within 7m",
+    outPair171?.message === "blaze camp peephole" && dug171(pair171) &&
+      outWide171?.message !== "blaze camp peephole" && !dug171(wide171) &&
+      outBand171?.message !== "blaze camp peephole" && !dug171(band171) &&
+      outBandPair171?.message === "blaze camp peephole" && dug171(bandPair171),
+    `pair=${outPair171?.message}/${dug171(pair171)} wide=${outWide171?.message}/${dug171(wide171)} band=${outBand171?.message}/${dug171(band171)} bandPair=${outBandPair171?.message}/${dug171(bandPair171)}`
+  );
+
+  const target171 = { x: 0, y: 40, z: 0 };
+  const armCum171 = (keys) => {
+    const bot = {
+      entity: { position: new Vec3(12.5, 48, 0.5) },
+      blockAt() { return { name: "air", boundingBox: "empty" }; },
+    };
+    if (keys) bot._blazeSpawnerTargetKeys = keys;
+    fort171.approachNoteProgress(bot, target171);
+    const rec = bot._approachLevelProgress?.["0,40,0"];
+    if (rec) {
+      rec.cumMs = 104000;
+      rec.cumLastAt = Date.now() - 20000;
+    }
+    fort171.approachNoteProgress(bot, target171);
+    return { ttl: (rec?.demotedUntil || 0) - Date.now(), reason: rec?.demoteReason || "" };
+  };
+  const solo171 = armCum171({ "0,40,0": 1 });
+  const multi171 = armCum171({ "0,40,0": 1, "8,48,0": 1 });
+  const empty171 = armCum171(null);
+  check(
+    "iter171 slot1a single-spawner cum-no-work-zone uses 120s ttl while 2+ keeps 360s",
+    solo171.reason === "cum-no-work-zone" && solo171.ttl <= 120000 && solo171.ttl > 90000 &&
+      multi171.reason === "cum-no-work-zone" && multi171.ttl >= 300000 &&
+      empty171.reason === "cum-no-work-zone" && empty171.ttl <= 120000 && empty171.ttl > 90000,
+    `solo=${solo171.reason}/${solo171.ttl} multi=${multi171.reason}/${multi171.ttl} empty=${empty171.reason}/${empty171.ttl}`
+  );
+
+  const mkFlank171 = (pos) => {
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 171200, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots: new Array(46).fill(null) },
+      heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) {
+        const y = Math.floor(p.y);
+        const name = y === 47 && p.x >= -40 && p.x <= 90 && p.z >= -40 && p.z <= 90 ? "nether_bricks" : "air";
+        return { name, type: name === "air" ? 0 : 1, boundingBox: name === "air" ? "empty" : "block", position: new Vec3(Math.floor(p.x), y, Math.floor(p.z)), diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {},
+      activateItem() {}, deactivateItem() {},
+      equip: async () => null,
+      lookAt: async () => {}, look: async () => {},
+      dig: async () => {}, placeBlock: async () => {}, chat() {},
+    });
+    bot.pathfinder.setGoal = (g) => {
+      bot.pathfinder.goal = g;
+      if (!g || !bot.entity?.position) return;
+      const p = bot.entity.position;
+      const dx = Number(g.x) - p.x;
+      const dz = Number(g.z) - p.z;
+      const len = Math.hypot(dx, dz) || 1;
+      bot.entity.position = new Vec3(p.x + (dx / len) * 0.55, p.y, p.z + (dz / len) * 0.55);
+      bot.emit("goal_reached", g);
+    };
+    return bot;
+  };
+  const bBan171 = mkFlank171(new Vec3(30.5, 48, 0.5));
+  const stBan171 = {
+    fortressContact: { x: 0, y: 48, z: 0, at: Date.now() },
+    _split5SpawnerDemoted: { x: 0, y: 48, z: 0, at: Date.now() },
+    _split5CooldownFlankRingBan: { until: Date.now() + 8000, x: 0.5, z: 0.5 },
+  };
+  const outBan171 = await prog171.split5FortressFlankStep(bBan171, null, stBan171, Date.now() + 8000);
+  const bStep171 = mkFlank171(new Vec3(10.5, 48, 0.5));
+  const stStep171 = {
+    fortressContact: { x: 0, y: 48, z: 0, at: Date.now() },
+    _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact", at: Date.now() },
+    _split5CampDemoteExitCooldownUntil: Date.now() + 45000,
+  };
+  const dStep0171 = Math.hypot(10.5, 0.5);
+  const outStep171 = await prog171.split5FortressFlankStep(bStep171, null, stStep171, Date.now() + 8000);
+  const dStep1171 = Math.hypot(bStep171.entity.position.x, bStep171.entity.position.z);
+  const goal171 = bStep171.pathfinder?.goal;
+  const goalAway171 = !goal171 || (Number(goal171.x) + 0.5 - 10.5) > 0;
+  check(
+    "iter171 slot1b flank scan respects cooldown ring ban and avoids stepping closer to demoted spawner",
+    outBan171 == null &&
+      bBan171.entity.position.x === 30.5 &&
+      bBan171.entity.position.z === 0.5 &&
+      Math.hypot(30.5 - 0.5, 0) > 8 &&
+      dStep1171 + 0.02 >= dStep0171 &&
+      goalAway171 &&
+      (outStep171 == null || /spawner flank scan/.test(outStep171?.message || "")),
+    `ban=${outBan171?.message || "null"} pos=${bBan171.entity.position.x},${bBan171.entity.position.z} step=${outStep171?.message || "null"} d=${dStep0171.toFixed(2)}->${dStep1171.toFixed(2)} goal=${goal171 ? `${goal171.x},${goal171.z}` : "null"}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
