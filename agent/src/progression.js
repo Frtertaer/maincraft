@@ -32327,6 +32327,11 @@ async function split5PerformCampNoContactDemote(bot, mcData, state, spawnerPos, 
       reason: "camp-no-contact",
     };
   }
+  const campRec = state?._split5CampNoContact;
+  if (campRec && typeof campRec === "object") {
+    campRec.cycles = 0;
+    campRec.firstAt = 0;
+  }
   const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
   if (flank) return flank;
   return split5FarmResult("spawner camp no-contact demote", rods);
@@ -32961,7 +32966,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const center = split5SpawnerCenter(demotedPos) || demotedPos;
         const dH = meExit && center ? Math.hypot(meExit.x - center.x, meExit.z - center.z) : Infinity;
         const liveBlaze = (blazes || []).some((b) => b?.position && b.isValid !== false);
-        if (dH < 12 && liveBlaze) {
+        if (dH < 24 && liveBlaze) {
           const threatPos = split5NearBlazes(bot, blazes, 16)[0]?.position || center;
           const outward = await split5ShieldForwardSpawnerRetreat(
             bot,
@@ -33243,6 +33248,16 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   if (spawner?.position) {
     const earlyDemoteKey = split5UnreachKey(spawner.position);
     if (state?._split5CampDemoteExit?.key === earlyDemoteKey) {
+      const exitRec = state._split5CampDemoteExit;
+      const exitAt = Number(exitRec?.at);
+      const exitAge = Number.isFinite(exitAt) && exitAt > 0 ? Date.now() - exitAt : 0;
+      const approachUntil = Number(bot?._approachLevelProgress?.[earlyDemoteKey]?.demotedUntil || 0);
+      const demotedRec = state?._split5SpawnerDemoted;
+      const stateUntil = demotedRec && split5UnreachKey(demotedRec) === earlyDemoteKey ? Number(demotedRec.until || 0) : 0;
+      const livedUntil = Math.max(approachUntil, stateUntil);
+      if (exitAge > 10000 && livedUntil > 0 && livedUntil <= Date.now()) {
+        delete state._split5CampDemoteExit;
+      } else {
       const renewedContact = split5CampContactBlaze(bot, state, spawner.position, blazes);
       if (renewedContact) {
         delete state._split5CampDemoteExit;
@@ -33253,6 +33268,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         }
         delete state._split5CampDemoteExit;
         return await split5PerformCampNoContactDemote(bot, mcData, state, spawner.position, rods, deadline);
+      }
       }
     }
     const d = dist3(bot.entity.position, spawner.position);
@@ -33843,7 +33859,7 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = n
     const dx = pos.x - cx;
     const dz = pos.z - cz;
     const dH = Math.hypot(dx, dz);
-    if (dH < 12) {
+    if (dH < 28) {
       let ux = 1;
       let uz = 0;
       if (dH > 0.05) {
@@ -34535,7 +34551,27 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
     sw.tries = 0;
     return { ok: true, phase: "nether", message: "explore nether lava-veto", milestone: "NETHER_EXPLORE" };
   }
-  await executeAction(bot, { type: "goto", x: exploreTarget.x, y: exploreTarget.y, z: exploreTarget.z, range: 3, timeoutMs: exploreAnchor ? 18000 : 60000 }, mcData).catch(() => ({}));
+  const exploreDemoted = state?._split5SpawnerDemoted;
+  const exploreDemotedUntil = Number(exploreDemoted?.until || 0);
+  const exploreDemotedX = Number(exploreDemoted?.x);
+  const exploreDemotedZ = Number(exploreDemoted?.z);
+  const netherExploreGuard = exploreDemoted && exploreDemotedUntil > Date.now() && Number.isFinite(exploreDemotedX) && Number.isFinite(exploreDemotedZ)
+    ? {
+        demotedCenter: { x: Math.floor(exploreDemotedX) + 0.5, z: Math.floor(exploreDemotedZ) + 0.5 },
+        startHp: Number(bot?.health ?? 20),
+        maxHpDrop: 6,
+        blazeDist: 6,
+      }
+    : null;
+  await executeAction(bot, {
+    type: "goto",
+    x: exploreTarget.x,
+    y: exploreTarget.y,
+    z: exploreTarget.z,
+    range: 3,
+    timeoutMs: exploreAnchor ? 18000 : 60000,
+    ...(netherExploreGuard ? { netherExploreGuard } : {}),
+  }, mcData).catch(() => ({}));
   // fight back only true hostiles, nearest first — a blind swing opens on
   // neutral zombified_piglins and pulls the whole herd
   const threat = Object.values(bot.entities)

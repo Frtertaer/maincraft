@@ -23908,6 +23908,230 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter168: demoted explore bends at 22m, cooldown flank holds at 13m,
+// explore-nether goto aborts on hp drop or a closing blaze, and a stale
+// camp-no-contact exit cannot instantly re-demote after the TTL.
+{
+  const { EventEmitter } = await import("events");
+  const prog168 = await import("./progression.js");
+  const fort168 = await import("./nether-fortress.js");
+  const pos22 = { x: 22.5, y: 64, z: 0.5 };
+  const pos30 = { x: 30.5, y: 64, z: 0.5 };
+  const anchor168 = { x: 0, y: 64, z: 0 };
+  const raw168 = { x: 24, y: 64, z: 2 };
+  const live168 = { _split5SpawnerDemoted: { x: 0, y: 64, z: 0, until: Date.now() + 60000, reason: "camp-no-contact" } };
+  const stale168 = { _split5SpawnerDemoted: { x: 0, y: 64, z: 0, until: Date.now() - 5, reason: "camp-no-contact" } };
+  const cx168 = 0.5;
+  const cz168 = 0.5;
+  const d22 = Math.hypot(pos22.x - cx168, pos22.z - cz168);
+  const d30 = Math.hypot(pos30.x - cx168, pos30.z - cz168);
+  const plain168 = prog168.netherExploreCourseBend(pos22, anchor168, raw168, 0);
+  const expired168 = prog168.netherExploreCourseBend(pos22, anchor168, raw168, 0, stale168);
+  const away168 = prog168.netherExploreCourseBend(pos22, anchor168, raw168, 0, live168);
+  const far168 = prog168.netherExploreCourseBend(pos30, anchor168, raw168, 0, live168);
+  const dAway168 = Math.hypot((away168?.x ?? 0) - cx168, (away168?.z ?? 0) - cz168);
+
+  const block168 = (name, pos) => ({
+    name,
+    type: name === "air" ? 0 : 1,
+    boundingBox: name === "air" ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mkBot168 = (blocks, { pos, items = [], shield45 = false, health = 20, food = 20, move = null, floor = null } = {}) => {
+    const world = new Map(Object.entries(blocks || {}));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 168000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const key = `${x},${y},${z}`;
+        if (world.has(key)) return block168(world.get(key), p);
+        if (floor && floor(x, y, z)) return block168(floor(x, y, z), p);
+        return block168("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) {
+        controls[k] = v;
+        hist.push(`${k}=${v}`);
+        if (typeof move === "function") move(bot, k, v);
+      },
+      clearControlStates() { hist.push("clear"); },
+      activateItem() { hist.push("activate"); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async () => { hist.push("attack"); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); },
+      digTime: () => 50, stopDigging() {}, swingArm() {}, chat() {},
+      placeBlock: async () => { hist.push("place"); },
+      _hist: hist, _controls: controls,
+    });
+    return bot;
+  };
+  const move168 = (bot, k, v) => {
+    if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+    const p = bot.entity.position;
+    const face = bot._look;
+    if (!p || !face) return;
+    const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    let mx = 0;
+    let mz = 0;
+    if (k === "forward") { mx = fx; mz = fz; }
+    if (k === "back") { mx = -fx; mz = -fz; }
+    if (k === "right") { mx = rx; mz = rz; }
+    if (k === "left") { mx = -rx; mz = -rz; }
+    const ml = Math.hypot(mx, mz) || 1;
+    bot.entity.position = new Vec3(p.x + (mx / ml) * 0.34, p.y, p.z + (mz / ml) * 0.34);
+  };
+  const flank168 = { "0,48,0": "spawner" };
+  const bFlank168 = mkBot168(flank168, {
+    pos: new Vec3(13.5, 48, 0.5),
+    shield45: true,
+    items: [{ name: "stone_sword", count: 1 }],
+    move: move168,
+    floor: (x, y, z) => (y === 47 && x >= -2 && x <= 24 && z >= -4 && z <= 4 ? "nether_bricks" : null),
+  });
+  bFlank168.entities[16801] = { id: 16801, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(6.5, 48, 0.5) };
+  fort168.approachDemoteTargetNow(bFlank168, { x: 0, y: 48, z: 0 }, 90000, "camp-no-contact");
+  const stFlank168 = {
+    fortressContact: true,
+    _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact", at: Date.now() },
+    _split5CampDemoteExitCooldownUntil: Date.now() + 45000,
+    _split5DemoteRetreat: { key: "0,48,0", n: 0, steps: 8, startX: 13.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  };
+  const dFlank0168 = Math.hypot(13.5 - 0.5, 0.5 - 0.5);
+  const outFlank168 = await prog168.split5BlazeFarmStep(bFlank168, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stFlank168, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+  const dFlank1168 = Math.hypot(bFlank168.entity.position.x - 0.5, bFlank168.entity.position.z - 0.5);
+  check(
+    "iter168 bend steers away at dH=22 and cooldown flank holds at dH=13",
+    d22 > 12 && d22 < 28 && d30 >= 28 &&
+      plain168 === raw168 && expired168 === raw168 && far168 === raw168 &&
+      away168?.courseBent === true && dAway168 > d22 + 8 &&
+      dFlank0168 > 12 && dFlank0168 < 24 &&
+      outFlank168?.message === "demoted spawner cooldown flank" &&
+      dFlank1168 + 0.05 >= dFlank0168,
+    `d22=${d22.toFixed(2)} d30=${d30.toFixed(2)} away=${JSON.stringify(away168)} dAway=${dAway168.toFixed(2)} flank=${outFlank168?.message} d=${dFlank0168.toFixed(2)}->${dFlank1168.toFixed(2)} pos=${bFlank168.entity.position}`
+  );
+
+  const mkGoto168 = (pos, health, onSetGoal) => {
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 168100, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots: new Array(46).fill(null) },
+      heldItem: { name: "stone_sword", count: 1 },
+      registry: { blocksArray: [], blocksByName: {}, itemsByName: {} },
+      blockAt(p) {
+        const y = Math.floor(p.y);
+        const name = y <= 46 ? "nether_bricks" : "air";
+        return { name, position: new Vec3(Math.floor(p.x), y, Math.floor(p.z)), boundingBox: name === "air" ? "empty" : "block", getProperties: () => ({}), type: 1, metadata: 0 };
+      },
+      pathfinder: {
+        goal: null, movements: { _ours: true }, thinkTimeout: 2500, searchRadius: 48,
+        setGoal(g) { this.goal = g; if (onSetGoal) onSetGoal(bot, g); },
+        setMovements() {}, isBuilding: () => false,
+      },
+      setControlState() {}, clearControlStates() {},
+    });
+    return bot;
+  };
+  const guard168 = { demotedCenter: { x: 0.5, z: 0.5 }, startHp: 20, maxHpDrop: 6, blazeDist: 6 };
+  const mcGoto168 = { blocksByName: {}, itemsByName: {} };
+  const hpDrop168 = await executeAction(mkGoto168(new Vec3(4.5, 48, 0.5), 14, null), { type: "goto", x: 6, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard168 }, mcGoto168);
+  const hpSmall168 = await executeAction(mkGoto168(new Vec3(4.5, 48, 0.5), 15, null), { type: "goto", x: 6, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard168 }, mcGoto168);
+  const plainGoto168 = await executeAction(mkGoto168(new Vec3(4.5, 48, 0.5), 8, (bot) => {
+    bot.entity.position = new Vec3(2.5, 48, 0.5);
+    bot.entities[16821] = { id: 16821, name: "blaze", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+  }), { type: "goto", x: 6, y: 48, z: 0.5, range: 1, timeoutMs: 4000 }, mcGoto168);
+  const blazeGoto168 = await executeAction(mkGoto168(new Vec3(20.5, 48, 0.5), 20, (bot) => {
+    bot.entity.position = new Vec3(10.5, 48, 0.5);
+    bot.entities[16822] = { id: 16822, name: "blaze", isValid: true, position: new Vec3(12.2, 48, 0.5) };
+  }), { type: "goto", x: 18, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard168 }, mcGoto168);
+  const holdGoto168 = await executeAction(mkGoto168(new Vec3(20.5, 48, 0.5), 20, (bot) => {
+    bot.entities[16823] = { id: 16823, name: "blaze", isValid: true, position: new Vec3(18.5, 48, 0.5) };
+  }), { type: "goto", x: 18, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard168 }, mcGoto168);
+  check(
+    "iter168 goto netherExploreGuard aborts on hp drop>=6 or blaze<=6 toward demoted center",
+    hpDrop168?.ok === false && hpDrop168?.reason === "nether-hp-drop" &&
+      hpSmall168?.reason !== "nether-hp-drop" && hpSmall168?.reason !== "nether-demoted-approach" &&
+      plainGoto168?.reason !== "nether-hp-drop" && plainGoto168?.reason !== "nether-demoted-approach" &&
+      blazeGoto168?.ok === false && blazeGoto168?.reason === "nether-demoted-approach" &&
+      holdGoto168?.reason !== "nether-demoted-approach" && holdGoto168?.reason !== "nether-hp-drop",
+    `hp=${hpDrop168?.reason} small=${hpSmall168?.reason} plain=${plainGoto168?.reason} blaze=${blazeGoto168?.reason} hold=${holdGoto168?.reason}`
+  );
+
+  const camp168 = {};
+  for (let x = -2; x <= 8; x++) for (let z = -2; z <= 2; z++) camp168[`${x},47,${z}`] = "nether_bricks";
+  camp168["4,48,0"] = "spawner";
+  const bCamp168 = mkBot168(camp168, {
+    pos: new Vec3(0.5, 48, 0.5),
+    shield45: true,
+    items: [{ name: "stone_sword", count: 1 }],
+  });
+  const campKey168 = "4,48,0";
+  const stCamp168 = {
+    fortressContact: true,
+    _split5CampNoContact: { key: campKey168, n: 2, cycles: 5, firstAt: 111, lastAt: Date.now(), x: 0.5, y: 48, z: 0.5, progressAt: 0 },
+    _split5CampDemoteExit: { key: campKey168, at: Date.now() - 11000, walloffCount: 3, bestSpawnerD: 0 },
+    _split5DemoteRetreat: { key: campKey168, done: true, n: 0, steps: 8, startX: 0.5, startZ: 0.5, startedAt: Date.now() },
+    _split5FortressFlank: {
+      key: campKey168, n: 0, at: Date.now(), breakoutUntil: Date.now() + 120000,
+      stallX: 0.5, stallZ: 0.5, stallAt: Date.now(), stallBestD: 4,
+      successCount: 0, bestAnchorD: 4, refusals: 0,
+      slotCool: Object.create(null), cellCool: Object.create(null),
+    },
+  };
+  const outCamp168 = await prog168.split5BlazeFarmStep(bCamp168, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stCamp168, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+  const cycles168 = Number(stCamp168._split5CampNoContact?.cycles);
+  const firstAt168 = Number(stCamp168._split5CampNoContact?.firstAt);
+  const reason168 = stCamp168._split5SpawnerDemoted?.reason;
+  const recCamp168 = bCamp168._approachLevelProgress?.[campKey168];
+  let count168 = -1;
+  let until168 = 0;
+  let outStale168 = null;
+  if (recCamp168 && stCamp168._split5SpawnerDemoted) {
+    recCamp168.demotedUntil = Date.now() - 2000;
+    count168 = Number(recCamp168.demoteCount || 0);
+    until168 = Number(recCamp168.demotedUntil || 0);
+    stCamp168._split5SpawnerDemoted.until = until168;
+    stCamp168._split5CampDemoteExit = { key: campKey168, at: Date.now() - 20000, walloffCount: 3, bestSpawnerD: 4 };
+    outStale168 = await prog168.split5BlazeFarmStep(bCamp168, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stCamp168, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+  }
+  check(
+    "iter168 camp-no-contact resets stale cycles/exit after TTL expiry",
+    /demote|flank/.test(outCamp168?.message || "") &&
+      reason168 === "camp-no-contact" &&
+      cycles168 === 0 && firstAt168 === 0 &&
+      count168 > 0 &&
+      !stCamp168._split5CampDemoteExit &&
+      Number(recCamp168?.demoteCount || 0) === count168 &&
+      Number(recCamp168?.demotedUntil || 0) === until168 &&
+      !(Number(stCamp168._split5SpawnerDemoted?.until || 0) > Date.now()) &&
+      Number(stCamp168._split5CampNoContact?.cycles || 0) < 4,
+    `out=${outCamp168?.message} cycles=${cycles168} first=${firstAt168} reason=${reason168} stale=${outStale168?.message} exit=${JSON.stringify(stCamp168._split5CampDemoteExit)} count=${recCamp168?.demoteCount}/${count168} until=${recCamp168?.demotedUntil} demoted=${JSON.stringify(stCamp168._split5SpawnerDemoted)} camp=${JSON.stringify(stCamp168._split5CampNoContact)}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

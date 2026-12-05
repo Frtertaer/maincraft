@@ -446,7 +446,7 @@ export async function executeAction(bot, action, mcData) {
             return wetGoalRejected(bot, ask.x, ask.y, ask.z, "wet goal rejected (route)");
           }
         }
-        const w = await goto(bot, new goals.GoalNear(x, y, z, range), action.timeoutMs ?? 45000);
+        const w = await goto(bot, new goals.GoalNear(x, y, z, range), action.timeoutMs ?? 45000, action.netherExploreGuard);
         if (w?.ok === false) return w;
         bot._wetGoalRej = null; // a landed goal clears the repeat-reject streak
         return { ok: true, message: `went near ${Math.round(x)} ${Math.round(y)} ${Math.round(z)}` };
@@ -3578,9 +3578,21 @@ function setupMovements(bot, mcData) {
   bot.pathfinder.thinkTimeout = 2500;
 }
 
-async function goto(bot, goal, timeoutMs) {
+async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
   return new Promise((resolve, reject) => {
     const netherish = /nether/i.test(String(bot.game?.dimension || ""));
+    // Opt-in from explore nether only. Other gotos pass no guard and keep the old poll.
+    const guard = netherExploreGuard && typeof netherExploreGuard === "object" ? netherExploreGuard : null;
+    const guardStartHp = Number(guard?.startHp);
+    const guardMaxDrop = Number.isFinite(Number(guard?.maxHpDrop)) ? Number(guard.maxHpDrop) : 6;
+    const guardBlazeDist = Number.isFinite(Number(guard?.blazeDist)) ? Number(guard.blazeDist) : 6;
+    const guardCx = Number(guard?.demotedCenter?.x);
+    const guardCz = Number(guard?.demotedCenter?.z);
+    const guardHasCenter = Number.isFinite(guardCx) && Number.isFinite(guardCz);
+    const guardStartPos = bot?.entity?.position;
+    const guardStartDH = guardHasCenter && guardStartPos
+      ? Math.hypot(Number(guardStartPos.x) - guardCx, Number(guardStartPos.z) - guardCz)
+      : NaN;
     let done = false;
     let timer = null;
     let poll = null;
@@ -3646,6 +3658,34 @@ async function goto(bot, goal, timeoutMs) {
       gotoMarked = true;
       bot._netherGotoActive = (Number(bot._netherGotoActive) || 0) + 1;
     }
+    const abortExploreGuard = () => {
+      if (done || !guard) return false;
+      const hpNow = Number(bot?.health);
+      if (Number.isFinite(guardStartHp) && Number.isFinite(hpNow) && guardStartHp - hpNow >= guardMaxDrop) {
+        try { bot.pathfinder?.setGoal?.(null); } catch { /* pathfinder already down */ }
+        try { bot.clearControlStates?.(); } catch { /* entity gone */ }
+        finish(() => resolve({ ok: false, reason: "nether-hp-drop", message: "nether hp drop" }));
+        return true;
+      }
+      const me = bot?.entity?.position;
+      if (!me || !guardHasCenter || !Number.isFinite(guardStartDH)) return false;
+      const dH = Math.hypot(Number(me.x) - guardCx, Number(me.z) - guardCz);
+      if (!(dH < 14) || !(dH < guardStartDH - 0.05)) return false;
+      const blazeClose = Object.values(bot?.entities || {}).some((e) => {
+        if (!e?.position || e === bot.entity || e.isValid === false) return false;
+        const n = String(e?.name || "").toLowerCase().replace(/^minecraft:/, "");
+        if (n !== "blaze") return false;
+        const dx = Number(e.position.x) - Number(me.x);
+        const dy = Number(e.position.y) - Number(me.y);
+        const dz = Number(e.position.z) - Number(me.z);
+        return [dx, dy, dz].every(Number.isFinite) && Math.hypot(dx, dy, dz) <= guardBlazeDist;
+      });
+      if (!blazeClose) return false;
+      try { bot.pathfinder?.setGoal?.(null); } catch { /* pathfinder already down */ }
+      try { bot.clearControlStates?.(); } catch { /* entity gone */ }
+      finish(() => resolve({ ok: false, reason: "nether-demoted-approach", message: "nether demoted spawner approach" }));
+      return true;
+    };
     try {
       bot.pathfinder.setGoal(goal);
     } catch (err) {
@@ -3653,6 +3693,7 @@ async function goto(bot, goal, timeoutMs) {
       return;
     }
     poll = setInterval(() => {
+      if (abortExploreGuard()) return;
       // iter38 run-50: the per-tick hazard watcher pinned an abort — bail the
       // goto on the next poll instead of riding the move into the lava for
       // the rest of the step. The watcher already nulled the goal (which the
@@ -3804,6 +3845,7 @@ async function goto(bot, goal, timeoutMs) {
         /* air check is best-effort */
       }
     }, 250);
+    abortExploreGuard();
   });
 }
 
