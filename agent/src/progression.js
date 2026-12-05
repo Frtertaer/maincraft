@@ -31528,7 +31528,9 @@ function split5SpawnerOverheadInfo(bot, state, spawnerPos) {
     rec = state._split5SpawnerOverhead = { key, fails: 0, minY: me.y, at: now };
   }
   if (me.y < Number(rec.minY ?? me.y) - 0.5) {
-    rec.fails = 0;
+    const roofY = Number(spawnerPos?.y);
+    const stillOnRoof = Number.isFinite(roofY) && me.y >= roofY + 3;
+    if (!stillOnRoof) rec.fails = 0;
     rec.minY = me.y;
   } else {
     rec.minY = Math.min(Number(rec.minY ?? me.y), me.y);
@@ -32248,7 +32250,6 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
       && !split5FeetFire(bot)
       && !split5BotBurning(bot)
       && losBlazes.length > 0
-      && losBlazes.length <= 2
       && nearestLos
       && nearestLosHit <= 3.15;
     if (!stationaryOk) return null;
@@ -32309,7 +32310,6 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
         && !split5FeetFire(bot)
         && !split5BotBurning(bot)
         && losBlazes.length > 0
-        && losBlazes.length <= 2
         && nearestLos
         && nearestLosHit <= 3.15;
       if (stationaryOk) {
@@ -32448,7 +32448,26 @@ function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
   if (split5BotBurning(bot) || split5FeetFire(bot) || split5MeleeThreats(bot, 8).length) return null;
   if (dist3(me, spawnerPos) > 6) return null;
   const visiblePack = split5NearBlazes(bot, blazes, 12).filter((b) => split5LineOfSight(bot, me, b.position));
-  if (visiblePack.length >= 3) return null;
+  if (visiblePack.length >= 3) {
+    const hpPack = Number(bot?.health ?? 20);
+    let pokeBlaze = null;
+    let pokeHit = Infinity;
+    if (hpPack >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+      for (const b of visiblePack) {
+        if (!b?.position || b.isValid === false) continue;
+        if (split5BlazeDirectionCooled(bot, state, b) || !split5KillableBlaze(bot, b)) continue;
+        const hit = split5BlazeHitboxDistance(bot, b);
+        const centerD = dist3(me, b.position);
+        if (!(hit <= 3.15) || !(centerD <= 3.1) || !(hit < pokeHit)) continue;
+        pokeHit = hit;
+        pokeBlaze = b;
+      }
+    }
+    // Pack >= 3 is never a setGoal chase. A blaze already inside the in-place
+    // swing is returned for the stationary poke; otherwise null reaches the camp tail.
+    if (!pokeBlaze) return null;
+    return pokeBlaze;
+  }
   const closePack = split5CloseBlazePack(bot, 6);
   if (visiblePack.length >= 2 && (closePack?.list?.length || 0) >= 2 && closePack.spread > 120 && !split5BlazeBackpedalCell(bot, closePack)) return null;
   let best = null;
@@ -32494,16 +32513,31 @@ function split5CampNoContactNote(bot, state, spawnerPos) {
     rec = { key, n: 0, firstAt: now, lastAt: 0, x: me.x, y: me.y, z: me.z, progressAt: Number(state?._split5CombatProgressAt || 0) };
     state._split5CampNoContact = rec;
   }
-  const moved = dist3(me, rec) >= 1.1;
-  const progressed = Number(state?._split5CombatProgressAt || 0) !== Number(rec.progressAt || 0);
-  if (moved || progressed) {
+  const shift = dist3(me, rec);
+  const moved = shift >= 1.1;
+  const progressNow = Number(state?._split5CombatProgressAt || 0);
+  const progressed = progressNow !== Number(rec.progressAt || 0);
+  const pad = split5SpawnerCenter(spawnerPos) || spawnerPos;
+  const samePad = !!(pad && dist3(me, pad) <= 8 && Math.abs(Number(me.y) - Number(rec.y ?? me.y)) < 2);
+  const microShift = moved && shift < 4 && samePad;
+  if (progressed) {
     rec.n = 0;
     rec.cycles = 0;
     rec.firstAt = now;
     rec.x = me.x;
     rec.y = me.y;
     rec.z = me.z;
-    rec.progressAt = Number(state?._split5CombatProgressAt || 0);
+    rec.progressAt = progressNow;
+  } else if (moved && !microShift) {
+    rec.n = 0;
+    rec.firstAt = now;
+    rec.x = me.x;
+    rec.y = me.y;
+    rec.z = me.z;
+  } else if (microShift) {
+    rec.x = me.x;
+    rec.y = me.y;
+    rec.z = me.z;
   }
   rec.n = Number(rec.n || 0) + 1;
   rec.lastAt = now;
@@ -33621,7 +33655,21 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       return spawner?.position ? split5SpawnerContactCellSafe(bot, spawner.position, cell) : true;
     };
     const approachBudgetMs = distantTarget ? 3000 : 9000;
-    const stepped = fight.occluded || Date.now() >= deadline - 500
+    const meRoof = bot?.entity?.position;
+    const roofSpawner = spawner?.position;
+    const roofTarget = target?.position;
+    const roofY = Number(roofSpawner?.y) + 3;
+    const roofHd = (point) => Math.hypot(Number(point?.x) - (Math.floor(Number(roofSpawner?.x)) + 0.5), Number(point?.z) - (Math.floor(Number(roofSpawner?.z)) + 0.5));
+    const roofApproachBlocked = !!(
+      meRoof && roofSpawner && roofTarget &&
+      Number.isFinite(roofY) &&
+      Number(meRoof.y) >= roofY &&
+      Number(roofTarget.y) >= roofY &&
+      split5OverheadRoofBanned(bot, state, roofSpawner) &&
+      roofHd(meRoof) <= 6 &&
+      roofHd(roofTarget) <= 6
+    );
+    const stepped = fight.occluded || Date.now() >= deadline - 500 || roofApproachBlocked
       ? null
       : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + approachBudgetMs), { allowBlazeContact: true, acceptCell: approachAcceptCell }).catch(() => null);
     const contact = await contactAfterApproach(rods);
@@ -33917,7 +33965,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             nearest = b;
           }
         }
-        if (visible.length > 0 && visible.length <= 2 && nearest && nearestHit <= 3.15) {
+        if (visible.length > 0 && nearest && nearestHit <= 3.15) {
           const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearest, Math.min(deadline, Date.now() + 1500), {
             minHp: 18,
             allowPack: true,
@@ -34291,9 +34339,49 @@ async function legacyBlazeShieldAbort(bot, blaze, reason) {
 // working ring is bent onto a deterministic flank ring around that anchor;
 // this keeps the sweep useful for finding another corridor without letting
 // one 60s goto carry the bot back into empty Nether.
+function split5OverheadRoofSpots(state) {
+  const spots = [];
+  const keys = state?._split5OverheadDemotedKeys;
+  if (keys && typeof keys === "object") {
+    for (const key of Object.keys(keys)) {
+      if (!(Number(keys[key]) >= 1)) continue;
+      const parts = String(key).split(",");
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      if ([x, y, z].every(Number.isFinite)) spots.push({ x, y, z });
+    }
+  }
+  const demoted = state?._split5SpawnerDemoted;
+  if (demoted && String(demoted.reason || "") === "overhead-no-descent") {
+    const x = Number(demoted.x);
+    const y = Number(demoted.y);
+    const z = Number(demoted.z);
+    if ([x, y, z].every(Number.isFinite)) spots.push({ x, y, z });
+  }
+  return spots;
+}
+
+function split5AvoidOverheadRoofTarget(target, state) {
+  if (!target || !state) return target;
+  const ty = Number(target.y);
+  if (!Number.isFinite(ty)) return target;
+  for (const sp of split5OverheadRoofSpots(state)) {
+    const roof = Number(sp.y) + 3;
+    if (!(ty >= roof)) continue;
+    const hd = Math.hypot(Number(target.x) - (Math.floor(sp.x) + 0.5), Number(target.z) - (Math.floor(sp.z) + 0.5));
+    if (!(hd <= 6)) continue;
+    const next = { x: target.x, y: Math.floor(sp.y), z: target.z };
+    if (target.courseBent) next.courseBent = true;
+    return next;
+  }
+  return target;
+}
+
 export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null) {
   if (!pos || !anchor || !target) return target;
   if (![pos.x, pos.z, anchor.x, anchor.z, target.x, target.z].every(Number.isFinite)) return target;
+  const finish = (point) => split5AvoidOverheadRoofTarget(point, state);
   const demoted = state?._split5SpawnerDemoted;
   const demotedUntil = Number(demoted?.until || 0);
   if (demoted && demotedUntil > Date.now() && Number.isFinite(Number(demoted.x)) && Number.isFinite(Number(demoted.z))) {
@@ -34314,12 +34402,12 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = n
       const rx = ux * Math.cos(turn) - uz * Math.sin(turn);
       const rz = ux * Math.sin(turn) + uz * Math.cos(turn);
       const step = 16;
-      return {
+      return finish({
         x: Math.floor(pos.x + rx * step),
         y: Math.floor(Number.isFinite(pos.y) ? pos.y : 0),
         z: Math.floor(pos.z + rz * step),
         courseBent: true,
-      };
+      });
     }
   }
   const ax = Math.floor(anchor.x) + 0.5;
@@ -34327,19 +34415,19 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = n
   const curH = Math.hypot(pos.x - ax, pos.z - az);
   const targetH = Math.hypot(target.x - ax, target.z - az);
   const allowedH = Math.max(32, Math.min(40, curH + 10));
-  if (targetH <= allowedH) return target;
+  if (targetH <= allowedH) return finish(target);
   const dx = pos.x - ax;
   const dz = pos.z - az;
   const base = curH > 0.5 ? Math.atan2(dz, dx) : 0;
   const turns = [Math.PI / 2, -Math.PI / 2, Math.PI / 4, -Math.PI / 4, Math.PI * 0.75, -Math.PI * 0.75, Math.PI];
   const turn = turns[Math.abs(Math.floor(slot)) % turns.length];
   const radius = Math.max(24, Math.min(32, curH - 6));
-  return {
+  return finish({
     x: Math.floor(ax + Math.cos(base + turn) * radius),
     y: Math.floor(pos.y),
     z: Math.floor(az + Math.sin(base + turn) * radius),
     courseBent: true,
-  };
+  });
 }
 
 function netherExploreRouteHot(bot, target, maxScan = 16) {
@@ -34988,7 +35076,9 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const kk = Math.min(1, 48 / dd);
   const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
   const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
-  const exploreTarget = exploreAnchor ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state) : rawExploreTarget;
+  const exploreTarget = exploreAnchor
+    ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state)
+    : split5AvoidOverheadRoofTarget(rawExploreTarget, state);
   if (/nether/i.test(dim) && netherExploreRouteHot(bot, exploreTarget)) {
     sw.k += 1;
     sw.tries = 0;

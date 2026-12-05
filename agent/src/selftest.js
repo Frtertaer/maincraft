@@ -25002,6 +25002,150 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter175: hp>=18 stationary poke at los>=3 stays put; camp-no-contact cycles
+// survive a 1.5m shuffle; a roof bob keeps overhead fails and skips roof approach.
+{
+  const { EventEmitter } = await import("events");
+  const prog175 = await import("./progression.js");
+  const mc175 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key175 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkBot175 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, items = [{ name: "stone_sword", count: 1 }], teleport = false } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = new EventEmitter();
+    const on = bot.on.bind(bot);
+    const once = bot.once.bind(bot);
+    const removeListener = bot.removeListener.bind(bot);
+    const listenerCount = bot.listenerCount.bind(bot);
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 175000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const name = world.has(key175(p.x, p.y, p.z)) ? world.get(key175(p.x, p.y, p.z)) : "air";
+        return {
+          name,
+          position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+          boundingBox: name === "air" ? "empty" : "block",
+          diggable: name !== "air",
+          getProperties: () => ({}),
+        };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null,
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          if (!teleport) return;
+          bot.entity.position = new Vec3(Number(g.x) + 0.5, Number(g.y) || bot.entity.position.y, Number(g.z) + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+        setMovements() {}, isBuilding: () => false,
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async () => { hist.push("attack"); },
+      dig: async () => {}, digTime: () => 50, stopDigging() {}, chat() {},
+      on, once, removeListener, listenerCount,
+      _hist: hist, _goals: goals, _world: world,
+    });
+    return bot;
+  };
+  const floor175 = {};
+  for (let x = -2; x <= 6; x++) for (let z = -3; z <= 3; z++) floor175[key175(x, 47, z)] = "nether_bricks";
+  const seedPack175 = (bot, id0) => {
+    const spots = [[2.4, 0.5], [2.2, 1.7], [1.5, -1.2]];
+    spots.forEach(([x, z], i) => {
+      bot.entities[id0 + i] = { id: id0 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+    });
+    return bot.entities[id0];
+  };
+  const bHi175 = mkBot175(floor175, { pos: new Vec3(0.5, 48, 0.5), health: 20 });
+  const targetHi175 = seedPack175(bHi175, 17510);
+  const posHi175 = { x: bHi175.entity.position.x, z: bHi175.entity.position.z };
+  const outHi175 = await prog175.split5AttackBlaze(bHi175, mc175, { fortressContact: true }, targetHi175, Date.now() + 8000, { spawnerPos: { x: 80, y: 48, z: 0 } });
+  const bLo175 = mkBot175(floor175, { pos: new Vec3(0.5, 48, 0.5), health: 17 });
+  const targetLo175 = seedPack175(bLo175, 17520);
+  const outLo175 = await prog175.split5AttackBlaze(bLo175, mc175, { fortressContact: true }, targetLo175, Date.now() + 8000, { spawnerPos: { x: 80, y: 48, z: 0 } });
+  const shieldAfter175 = (bot) => {
+    const atk = bot._hist.lastIndexOf("attack");
+    return atk >= 0 && bot._hist.slice(atk + 1).some((h) => h === "activate:true");
+  };
+  check(
+    "iter175 stationary hp>=18 shielded poke fires at los>=3 with goals=0 while hp<18 still aborts",
+    outHi175?.swings >= 1 && !outHi175?.aborted &&
+      bHi175._goals.length === 0 &&
+      bHi175.entity.position.x === posHi175.x && bHi175.entity.position.z === posHi175.z &&
+      bHi175._hist.includes("attack") && shieldAfter175(bHi175) &&
+      !!outLo175?.aborted && !(outLo175?.swings >= 1) && !bLo175._hist.includes("attack"),
+    `hi=${JSON.stringify(outHi175)} goals=${bHi175._goals.length} lo=${JSON.stringify(outLo175)} loAtk=${bLo175._hist.includes("attack")}`
+  );
+
+  const camp175 = {};
+  for (let x = -1; x <= 4; x++) for (let z = -1; z <= 2; z++) camp175[key175(x, 47, z)] = "nether_bricks";
+  camp175[key175(0, 48, 0)] = "spawner";
+  camp175[key175(1, 48, 0)] = "nether_bricks";
+  const stamp175 = 175000;
+  const bCamp175 = mkBot175(camp175, { pos: new Vec3(2.0, 48, 0.5), items: [{ name: "stone_sword", count: 1 }] });
+  const stCamp175 = {
+    fortressContact: true,
+    _split5CombatProgressAt: stamp175,
+    _split5CampNoContact: { key: "0,48,0", n: 4, cycles: 3, firstAt: stamp175, lastAt: Date.now(), x: 0.5, y: 48, z: 0.5, progressAt: stamp175 },
+  };
+  const outCamp175 = await prog175.split5BlazeFarmStep(bCamp175, mc175, stCamp175, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+  check(
+    "iter175 camp-no-contact keeps cycles across 1.5m perimeter shuffle without swing",
+    outCamp175?.message === "camp blaze spawner" &&
+      !bCamp175._hist.includes("attack") &&
+      stCamp175._split5CampNoContact.cycles === 3 &&
+      stCamp175._split5CampNoContact.n === 5 &&
+      bCamp175._goals.length === 0,
+    `out=${outCamp175?.message} rec=${JSON.stringify(stCamp175._split5CampNoContact)} goals=${bCamp175._goals.length} hist=${bCamp175._hist.filter((h) => h === "attack" || String(h).startsWith("dig")).join(",")}`
+  );
+
+  const roof175 = { [key175(0, 56, 0)]: "spawner", [key175(1, 56, 0)]: "nether_bricks" };
+  const bBob175 = mkBot175(roof175, { pos: new Vec3(0.5, 60, 0.5), items: [] });
+  const stBob175 = {
+    fortressContact: true,
+    _split5SpawnerOverhead: { key: "0,56,0", fails: 1, minY: 61, at: Date.now() },
+  };
+  const outBob175 = await prog175.split5BlazeFarmStep(bBob175, mc175, stBob175, () => {}, { spawner: { x: 0, y: 56, z: 0 } });
+  const deck175 = {};
+  for (let x = -8; x <= 12; x++) for (let z = -4; z <= 4; z++) deck175[key175(x, 59, z)] = "netherrack";
+  deck175[key175(0, 56, 0)] = "spawner";
+  deck175[key175(1, 56, 0)] = "nether_bricks";
+  const bRoof175 = mkBot175(deck175, { pos: new Vec3(-2.5, 60, 0.5), items: [], teleport: true });
+  bRoof175.entities[17581] = { id: 17581, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 60, 0.5), width: 0.6, height: 1.8 };
+  const stRoof175 = { fortressContact: true, _split5OverheadDemotedKeys: { "0,56,0": 1 } };
+  const outRoof175 = await prog175.split5BlazeFarmStep(bRoof175, mc175, stRoof175, () => {}, { spawner: { x: 0, y: 56, z: 0 } });
+  const approach175 = bRoof175._lastFortressApproach;
+  check(
+    "iter175 overhead-demoted spawner keeps fails across 61->60 roof bob and skips roof approach blaze",
+    /^(spawner overhead level-stall|spawner flank scan|spawner flank breakout)/.test(outBob175?.message || "") &&
+      stBob175._split5SpawnerDemoted?.reason === "overhead-no-descent" &&
+      (stBob175._split5SpawnerOverhead?.fails || 0) === 0 &&
+      (stBob175._split5SpawnerOverhead?.lateral || 0) === 0 &&
+      Number(stBob175._split5OverheadDemotedKeys?.["0,56,0"] || 0) >= 1 &&
+      stRoof175._split5FocusedBlazeId === "id:17581" &&
+      outRoof175?.message !== "approach blaze" &&
+      !approach175 &&
+      bRoof175.entity.position.y >= 59,
+    `bob=${outBob175?.message} demoted=${JSON.stringify(stBob175._split5SpawnerDemoted)} rec=${JSON.stringify(stBob175._split5SpawnerOverhead)} roof=${outRoof175?.message} focus=${stRoof175._split5FocusedBlazeId} approach=${JSON.stringify(approach175)} pos=${bRoof175.entity.position}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
