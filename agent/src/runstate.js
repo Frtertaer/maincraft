@@ -24,7 +24,7 @@ export function loopPaceMs({ phase = "", message = "", moved = false, roofLeg = 
   if (roofLeg && moved) return 80;
   if (moved) return 120;
   const msg = String(message || "");
-  if (phase === "blaze" && /^(camp blaze spawner|blaze fire danger hold|blaze fire blocks camp)$/.test(msg)) return 200;
+  if (phase === "blaze" && /^(camp blaze spawner|blaze fire danger hold|blaze fire blocks camp|blaze bailout held)$/.test(msg)) return 200;
   if (phase === "wood" || phase === "stone") return 1200;
   return 800;
 }

@@ -23525,6 +23525,153 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  // iter166: pinned hp5 still pokes when the bite is closed, a repeated
+  // hp<=8 pin deep-retreats after the wall fails, bailout held paces at
+  // 200ms, and a no-LOS pack at >=4.5m may eat during recovery.
+  {
+    const prog166 = await import("./progression.js");
+    const { loopPaceMs } = await import("./runstate.js");
+    const key166 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nblock166 = (name, pos) => ({
+      name,
+      boundingBox: name === "air" ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    });
+    const mkBot166 = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, onFire = false, move = false } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = {
+        username: "selftest",
+        entity: { id: 166000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [onFire ? 1 : 0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots },
+        heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+        blockAt(p) {
+          const n = world.has(key166(p.x, p.y, p.z)) ? world.get(key166(p.x, p.y, p.z)) : "air";
+          return nblock166(n, p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) {
+          controls[k] = v;
+          hist.push(`${k}=${v}`);
+          if (!move || !v || !/^(forward|back|left|right)$/.test(k)) return;
+          const p = bot.entity?.position;
+          const face = bot._look;
+          if (!p || !face) return;
+          const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+          const fx = -Math.sin(yaw);
+          const fz = -Math.cos(yaw);
+          const rx = Math.cos(yaw);
+          const rz = -Math.sin(yaw);
+          let mx = 0;
+          let mz = 0;
+          if (k === "forward") { mx = fx; mz = fz; }
+          if (k === "back") { mx = -fx; mz = -fz; }
+          if (k === "right") { mx = rx; mz = rz; }
+          if (k === "left") { mx = -rx; mz = -rz; }
+          const ml = Math.hypot(mx, mz) || 1;
+          bot.entity.position = new Vec3(p.x + (mx / ml) * 0.3, p.y, p.z + (mz / ml) * 0.3);
+        },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+        look: async () => {},
+        consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 6); },
+        attack: async () => { hist.push("attack"); },
+        dig: async () => false,
+        chat() {},
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _world: world, _hist: hist, _controls: controls,
+      };
+      return bot;
+    };
+    const mc166 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const box166 = { [key166(0, 47, 0)]: "nether_bricks" };
+    for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) box166[key166(x, 48, z)] = "netherrack";
+    const bPoke166 = mkBot166(box166, {
+      health: 5, food: 20, shield45: true, onFire: true,
+      items: [{ name: "stone_sword", count: 1 }],
+    });
+    for (let i = 0; i < 9; i++) {
+      bPoke166.entities[16610 + i] = { id: 16610 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.15 + i * 0.08) };
+    }
+    const pokePack166 = Object.values(bPoke166.entities);
+    const stPoke166 = { fortressContact: true, _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5 } };
+    const pokeDanger166 = { reason: "low-hp", cover: true, hurtCount: 1, direct: pokePack166, nearby: pokePack166 };
+    const outPoke166 = await prog166.split5BlazeSafetyResponse(bPoke166, mc166, stPoke166, pokeDanger166, pokePack166, null, Date.now() + 8000);
+
+    const lane166 = {};
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 8; z++) lane166[key166(x, 47, z)] = "nether_bricks";
+    for (let z = 0; z <= 8; z++) {
+      lane166[key166(-1, 48, z)] = "netherrack";
+      lane166[key166(1, 48, z)] = "netherrack";
+    }
+    lane166[key166(0, 48, -1)] = "netherrack";
+    for (const x of [2, 3, 4]) lane166[key166(x, 49, 1)] = "nether_bricks";
+    const bDeep166 = mkBot166(lane166, { health: 7, food: 20, shield45: true, move: true, items: [] });
+    const deepPack166 = [
+      { id: 16631, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.8, 48, 0.5) },
+      { id: 16632, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9, 48, 0.2) },
+      { id: 16633, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.9, 48, 0.8) },
+    ];
+    for (const blaze of deepPack166) bDeep166.entities[blaze.id] = blaze;
+    const stDeep166 = { fortressContact: true, _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5 } };
+    const deepDanger166 = { reason: "low-hp", cover: true, hurtCount: 1, direct: deepPack166, nearby: deepPack166 };
+    const deepZ0 = bDeep166.entity.position.z;
+    const outDeep166 = await prog166.split5BlazeSafetyResponse(bDeep166, mc166, stDeep166, deepDanger166, deepPack166, { x: 8, y: 48, z: 0 }, Date.now() + 8000);
+    check(
+      "iter166 slot3 pinned poke floor hp5 + deep-retreat unlock at hp<=8",
+      outPoke166?.message === "blaze bailout defensive-swing" &&
+        bPoke166._hist.includes("attack") &&
+        outDeep166?.message === "blaze bailout deep-retreat" &&
+        bDeep166.entity.position.z > deepZ0 + 0.7,
+      `poke=${outPoke166?.message} atk=${bPoke166._hist.includes("attack")} deep=${outDeep166?.message} z=${deepZ0}->${bDeep166.entity.position.z} hist=${bDeep166._hist.filter((h) => h === "attack" || h === "place").join(",")}`
+    );
+
+    check(
+      "iter166 slot3 bailout held pace=200 while recovery hold stays 800",
+      loopPaceMs({ phase: "blaze", message: "blaze bailout held" }) === 200 &&
+        loopPaceMs({ phase: "blaze", message: "blaze bailout held", moved: false }) === 200 &&
+        loopPaceMs({ phase: "blaze", message: "blaze recovery hold" }) === 800 &&
+        loopPaceMs({ phase: "blaze", message: "blaze recovery hold", moved: false }) === 800,
+      "pace"
+    );
+
+    const eatWall166 = { [key166(0, 47, 0)]: "nether_bricks" };
+    for (const y of [48, 49, 50]) for (const z of [-1, 0, 1]) eatWall166[key166(1, y, z)] = "nether_bricks";
+    const bEat166 = mkBot166(eatWall166, {
+      health: 12, food: 16, shield45: true,
+      items: [{ name: "cooked_porkchop", count: 2 }, { name: "stone_sword", count: 1 }],
+    });
+    bEat166._lastHurtAt = Date.now() - 80;
+    const eatPack166 = [];
+    for (let i = 0; i < 6; i++) {
+      const blaze = { id: 16640 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.6, 48, 0.2 + i * 0.12) };
+      eatPack166.push(blaze);
+      bEat166.entities[blaze.id] = blaze;
+    }
+    const eatDanger166 = { reason: "low-hp", cover: true, hurtCount: 0, direct: [], nearby: eatPack166 };
+    const outEat166 = await prog166.split5BlazeSafetyResponse(bEat166, mc166, { fortressContact: true }, eatDanger166, eatPack166, null, Date.now() + 8000);
+    const eatNear166 = Math.hypot(5.6 - 0.5, 0.2 - 0.5);
+    check(
+      "iter166 slot1a no-los recovery hold eats at hp12 food16 pack=6@5.1m",
+      eatNear166 >= 4.5 && eatNear166 < 5.4 &&
+        outEat166?.message === "blaze recovery hold" &&
+        bEat166._hist.includes("consume") &&
+        bEat166.food > 16 &&
+        prog166.split5ClosePackEatExposure(bEat166, null) === false &&
+        !bEat166._hist.includes("attack"),
+      `msg=${outEat166?.message} food=${bEat166.food} d=${eatNear166.toFixed(2)} hist=${bEat166._hist.join(",").slice(0, 180)}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,
