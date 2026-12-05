@@ -29679,7 +29679,7 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
   if (!opts.allowPack && (split5CloseBlazePack(bot, 4.5)?.list?.length || 0) >= 2) return { swung: false, confirmed: false, reason: "pack" };
   const d = dist3(me, blaze.position);
   const hitboxD = split5BlazeHitboxDistance(bot, blaze);
-  if (!Number.isFinite(d) || d > (opts.maxDistance || 4.25) || hitboxD > (opts.hitboxReach ?? SPLIT5_BLAZE_POKE_HITBOX_REACH) || Math.abs(blaze.position.y - me.y) > 2.4) return { swung: false, confirmed: false, reason: "range" };
+  if (!Number.isFinite(d) || d > (opts.maxDistance || 4.25) || hitboxD > (opts?.hitboxReach ?? SPLIT5_BLAZE_POKE_HITBOX_REACH) || Math.abs(blaze.position.y - me.y) > 2.4) return { swung: false, confirmed: false, reason: "range" };
   if (!split5LineOfSight(bot, me, blaze.position)) return { swung: false, confirmed: false, reason: "occluded" };
   if (!opts.allowDropUnsafe && !split5KillableBlaze(bot, blaze)) return { swung: false, confirmed: false, reason: "drop-unsafe" };
   const weapon = await split5EnsureWeapon(bot, mcData);
@@ -30835,10 +30835,15 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const swung = soloClose ? await split5DefensiveBlazeSwing(bot, state, closeBlaze) : false;
     return { message: swung ? "blaze bailout defensive-swing" : "blaze bailout held", fireStep };
   }
-  if (peepholeDefenseReady || split5PeepholeFightPreferred(bot, state, threatPos)) {
+  const peepholeFightNow = split5PeepholeFightPreferred(bot, state, threatPos);
+  if (peepholeDefenseReady || peepholeFightNow) {
     const peepholeTarget = split5BlazePokeCandidate(bot, state, null, { maxDistance: 4.25 });
     if (peepholeTarget) {
-      const poke = await split5ShieldedBlazePoke(bot, mcData, state, peepholeTarget, responseDeadline, { allowPack: true });
+      const mePeep = bot?.entity?.position;
+      const centerD = mePeep && peepholeTarget?.position ? dist3(mePeep, peepholeTarget.position) : Infinity;
+      const pokeOpts = { allowPack: true };
+      if (peepholeFightNow && centerD <= 3.4) pokeOpts.hitboxReach = 3.4;
+      const poke = await split5ShieldedBlazePoke(bot, mcData, state, peepholeTarget, responseDeadline, pokeOpts);
       if (poke.swung) return { message: "blaze peephole melee", fireStep };
     }
     return { message: "blaze peephole shield hold", fireStep };
@@ -32138,12 +32143,52 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     const pack = denseMeleePack(live?.position);
     const denseRush = !closeBrawl && pack.count >= 4;
     if (denseRush && pack.nearestD <= 3.1) {
+      const hpDense = Number(bot?.health ?? 20);
+      const meDense = bot?.entity?.position;
+      const losBlazes = meDense
+        ? split5BlazeEntities(bot, 16).filter((b) => b?.position && b.isValid !== false && split5LineOfSight(bot, meDense, b.position))
+        : [];
+      let nearestLos = null;
+      let nearestLosD = Infinity;
+      let nearestLosHit = Infinity;
+      for (const b of losBlazes) {
+        const p = b?.position;
+        if (!meDense || !p) continue;
+        const dLos = dist3(meDense, p);
+        if (dLos < nearestLosD) {
+          nearestLosD = dLos;
+          nearestLos = b;
+          nearestLosHit = split5BlazeHitboxDistance(bot, b);
+        }
+      }
+      const stationaryOk = hpDense >= 18
+        && split5HasShield(bot)
+        && !split5FeetFire(bot)
+        && !split5BotBurning(bot)
+        && losBlazes.length > 0
+        && losBlazes.length <= 2
+        && nearestLos
+        && nearestLosHit <= 3.15;
+      if (stationaryOk) {
+        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestLos, Math.min(end, Date.now() + 1200), {
+          minHp: 18,
+          allowPack: true,
+        });
+        if (poke?.swung === true) {
+          const campRec = state?._split5CampNoContact;
+          if (campRec && typeof campRec === "object") campRec.n = 0;
+          swings += 1;
+          acted = true;
+          progress = true;
+          return { acted, swings, progress, occluded };
+        }
+      }
       return await abortMelee({
         reason: "crossfire",
         cover: true,
         nearby: pack.list,
         direct: pack.nearest ? [pack.nearest] : [],
-        hp: Number(bot?.health ?? 20),
+        hp: hpDense,
       });
     }
     if (d > 3.1) {
@@ -32890,7 +32935,39 @@ async function split5SpawnerContactEscalate(bot, mcData, state, spawnerPos, blaz
 
   const opened = await split5OpenSpawnerContactWall(bot, mcData, state, targetPos, Math.min(deadline, Date.now() + 4600));
   if (opened.interrupted) return split5FarmResult("blaze contact wall guard", rods);
-  if (opened.opened > 0) return split5FarmResult("blaze contact wall peephole", rods);
+  if (opened.opened > 0) {
+    const campRec = state?._split5CampNoContact;
+    if (campRec && typeof campRec === "object") campRec.n = 0;
+    const meOpen = bot?.entity?.position;
+    const hpOpen = Number(bot?.health ?? 20);
+    if (meOpen && hpOpen >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+      const visible = split5BlazeEntities(bot, 10).filter((b) => {
+        if (!b?.position || b.isValid === false) return false;
+        const dVis = dist3(meOpen, b.position);
+        return dVis <= 8 && split5LineOfSight(bot, meOpen, b.position);
+      });
+      let nearest = null;
+      let nearestHit = Infinity;
+      for (const b of visible) {
+        const hit = split5BlazeHitboxDistance(bot, b);
+        if (hit < nearestHit) {
+          nearestHit = hit;
+          nearest = b;
+        }
+      }
+      if (visible.length > 0 && visible.length <= 2 && nearest && nearestHit <= 3.15) {
+        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearest, Math.min(deadline, Date.now() + 1500), { minHp: 18 });
+        if (poke?.swung === true) {
+          if (campRec && typeof campRec === "object") {
+            campRec.n = 0;
+            campRec.cycles = 0;
+          }
+          return split5FarmResult("blaze shielded melee", rods);
+        }
+      }
+    }
+    return split5FarmResult("blaze contact wall peephole", rods);
+  }
 
   const me = bot?.entity?.position;
   const blazeD = me && targetBlaze?.position ? dist3(me, targetBlaze.position) : Infinity;
@@ -33597,6 +33674,36 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const performCampNoContactDemote = async () => split5PerformCampNoContactDemote(bot, mcData, state, spawner.position, rods, deadline);
     const campNoContact = split5CampNoContactNote(bot, state, spawner.position);
     if (campNoContact?.due && hpNow >= 17 && blazes.length) {
+      const mePoke = bot?.entity?.position;
+      const hpPoke = Number(bot?.health ?? 20);
+      if (mePoke && hpPoke >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+        const visible = split5BlazeEntities(bot, 10).filter((b) => {
+          if (!b?.position || b.isValid === false) return false;
+          const dVis = dist3(mePoke, b.position);
+          return dVis <= 8 && split5LineOfSight(bot, mePoke, b.position);
+        });
+        let nearest = null;
+        let nearestHit = Infinity;
+        for (const b of visible) {
+          const hit = split5BlazeHitboxDistance(bot, b);
+          if (hit < nearestHit) {
+            nearestHit = hit;
+            nearest = b;
+          }
+        }
+        if (visible.length > 0 && visible.length <= 2 && nearest && nearestHit <= 3.15) {
+          const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearest, Math.min(deadline, Date.now() + 1500), {
+            minHp: 18,
+            allowPack: true,
+          });
+          if (poke?.swung === true) {
+            campNoContact.n = 0;
+            campNoContact.cycles = 0;
+            rods = countItem(bot, (i) => i?.name === "blaze_rod");
+            return split5FarmResult("blaze shielded melee", rods);
+          }
+        }
+      }
       split5CampBanCurrentCell(bot, state);
       split5CampNoContactConsume(campNoContact);
       const shieldedCamp = split5HasShield(bot);

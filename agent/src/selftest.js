@@ -24617,6 +24617,137 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter172: stationary hp>=18 shielded poke before a dense-pack crossfire abort,
+// peephole reach 3.4, and a camp poke that clears the no-contact demote clock.
+{
+  const prog172 = await import("./progression.js");
+  const mc172 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key172 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkBot172 = (blocks, { pos, health = 20, items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 172000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = world.has(key172(x, y, z)) ? world.get(key172(x, y, z)) : "air";
+        return {
+          name,
+          position: new Vec3(x, y, z),
+          boundingBox: name === "air" ? "empty" : "block",
+          diggable: name !== "air",
+          getProperties: () => ({}),
+        };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async () => { hist.push("attack"); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key172(b.position.x, b.position.y, b.position.z), "air"); },
+      digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _world: world,
+    };
+    return bot;
+  };
+  const shieldAfterAttack172 = (bot) => {
+    const atk = bot._hist.lastIndexOf("attack");
+    return atk >= 0 && bot._hist.slice(atk + 1).some((h) => h === "activate:true");
+  };
+
+  const floor172 = {};
+  for (let x = -2; x <= 8; x++) for (let z = -2; z <= 6; z++) floor172[key172(x, 47, z)] = "nether_bricks";
+  for (let x = -1; x <= 6; x++) for (const y of [48, 49, 50]) floor172[key172(x, y, 2)] = "nether_bricks";
+  const bDense172 = mkBot172(floor172, { pos: new Vec3(0.5, 48, 0.5) });
+  bDense172.entities[17211] = { id: 17211, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.0, 48, 0.5), width: 0.6, height: 1.8 };
+  for (let i = 0; i < 4; i++) {
+    bDense172.entities[17220 + i] = {
+      id: 17220 + i, name: "blaze", kind: "Hostile mobs", isValid: true,
+      position: new Vec3(1.2 + i * 0.45, 48, 3.4), width: 0.6, height: 1.8,
+    };
+  }
+  const stDense172 = {
+    fortressContact: true,
+    _split5CampNoContact: { key: "9,48,9", n: 6, cycles: 2, firstAt: Date.now(), lastAt: Date.now(), x: 0.5, y: 48, z: 0.5 },
+  };
+  const posDense0172 = bDense172.entity.position;
+  const outDense172 = await prog172.split5AttackBlaze(bDense172, mc172, stDense172, bDense172.entities[17211], Date.now() + 8000, { spawnerPos: { x: 80, y: 48, z: 0 } });
+  check(
+    "iter172 dense pack hp>=18 visible<=2 stationary shielded poke before crossfire abort with goals=0",
+    outDense172?.swings >= 1 && !outDense172?.aborted &&
+      bDense172._goals.length === 0 &&
+      bDense172.entity.position.x === posDense0172.x && bDense172.entity.position.z === posDense0172.z &&
+      bDense172._hist.includes("attack") && shieldAfterAttack172(bDense172) &&
+      stDense172._split5CampNoContact.n === 0,
+    `out=${JSON.stringify(outDense172)} goals=${bDense172._goals.length} pos=${bDense172.entity.position.x},${bDense172.entity.position.z} n=${stDense172._split5CampNoContact.n} hist=${bDense172._hist.filter((h) => h === "attack" || h.startsWith("activate") || h === "deactivate").join(",")}`
+  );
+
+  const peep172 = {};
+  for (let x = -4; x <= 6; x++) for (let z = -3; z <= 3; z++) peep172[key172(x, 47, z)] = "nether_bricks";
+  peep172[key172(1, 48, 0)] = "netherrack";
+  const bPeep172 = mkBot172(peep172, { pos: new Vec3(0.5, 48, 0.5) });
+  const blazePeep172 = { id: 17231, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.85, 48, 0.5), width: 0.05, height: 1.8 };
+  bPeep172.entities[17231] = blazePeep172;
+  const stPeep172 = { fortressContact: true, _split5WallCells: { "1,48,0": { x: 1, y: 48, z: 0, at: Date.now() } } };
+  const dangerPeep172 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [blazePeep172], nearby: [blazePeep172] };
+  const posPeep0172 = { x: bPeep172.entity.position.x, z: bPeep172.entity.position.z };
+  const outPeep172 = await prog172.split5BlazeSafetyResponse(bPeep172, mc172, stPeep172, dangerPeep172, [blazePeep172], null, Date.now() + 8000);
+  check(
+    "iter172 peephole shield hold uses hitboxReach 3.4 at hp>=18 visible<=2",
+    outPeep172?.message === "blaze peephole melee" &&
+      bPeep172._goals.length === 0 &&
+      bPeep172.entity.position.x === posPeep0172.x && bPeep172.entity.position.z === posPeep0172.z &&
+      bPeep172._hist.includes("attack") && shieldAfterAttack172(bPeep172),
+    `out=${outPeep172?.message} goals=${bPeep172._goals.length} pos=${bPeep172.entity.position.x},${bPeep172.entity.position.z} hist=${bPeep172._hist.filter((h) => h === "attack" || h.startsWith("activate") || h === "deactivate").join(",")}`
+  );
+
+  const camp172 = {};
+  camp172[key172(0, 47, 0)] = "nether_bricks";
+  camp172[key172(3, 47, 0)] = "nether_bricks";
+  camp172[key172(-3, 47, 0)] = "nether_bricks";
+  camp172[key172(0, 48, 3)] = "spawner";
+  const bCamp172 = mkBot172(camp172, { pos: new Vec3(0.5, 48, 0.5) });
+  bCamp172.entities[17241] = { id: 17241, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5), width: 0.6, height: 1.8 };
+  bCamp172.entities[17242] = { id: 17242, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(-2.7, 48, 0.5), width: 0.6, height: 1.8 };
+  const stamp172 = Date.now();
+  const stCamp172 = {
+    fortressContact: true,
+    _split5CombatProgressAt: stamp172,
+    _split5CloseStall: {
+      "blaze:17241": { until: stamp172 + 60000, at: stamp172 },
+      "blaze:17242": { until: stamp172 + 60000, at: stamp172 },
+    },
+    _split5CampNoContact: { key: "0,48,3", n: 11, cycles: 3, firstAt: stamp172 - 6000, lastAt: stamp172, x: 0.5, y: 48, z: 0.5, progressAt: stamp172 },
+  };
+  const posCamp0172 = { x: bCamp172.entity.position.x, z: bCamp172.entity.position.z };
+  const outCamp172 = await prog172.split5BlazeFarmStep(bCamp172, mc172, stCamp172, () => {}, { spawner: { x: 0, y: 48, z: 3 } });
+  check(
+    "iter172 camp stationary poke resets camp-no-contact counter",
+    outCamp172?.message === "blaze shielded melee" &&
+      bCamp172._goals.length === 0 &&
+      bCamp172.entity.position.x === posCamp0172.x && bCamp172.entity.position.z === posCamp0172.z &&
+      bCamp172._hist.includes("attack") && shieldAfterAttack172(bCamp172) &&
+      stCamp172._split5CampNoContact.n === 0 && stCamp172._split5CampNoContact.cycles === 0,
+    `out=${outCamp172?.message} goals=${bCamp172._goals.length} pos=${bCamp172.entity.position.x},${bCamp172.entity.position.z} rec=${JSON.stringify(stCamp172._split5CampNoContact)} hist=${bCamp172._hist.filter((h) => h === "attack" || String(h).startsWith("dig:")).join(",")}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
