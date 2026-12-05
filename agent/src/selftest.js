@@ -23672,6 +23672,242 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+// iter167: flank scan breakout after six non-closing rings, a shelf cooldown
+// fallback that does not re-enter that ring, and recovery-hold food/cooldown.
+{
+  const { EventEmitter } = await import("events");
+  const prog167 = await import("./progression.js");
+  const fort167 = await import("./nether-fortress.js");
+  const block167 = (name, pos) => ({
+    name,
+    type: name === "air" ? 0 : 1,
+    boundingBox: name === "air" ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mkBot167 = (blocks, { pos, items = [], shield45 = false, health = 20, food = 20, move = null, floor = null } = {}) => {
+    const world = new Map(Object.entries(blocks || {}));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 167000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const key = `${x},${y},${z}`;
+        if (world.has(key)) return block167(world.get(key), p);
+        if (floor && floor(x, y, z)) return block167(floor(x, y, z), p);
+        return block167("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) {
+        controls[k] = v;
+        hist.push(`${k}=${v}`);
+        if (typeof move === "function") move(bot, k, v);
+      },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 4); },
+      attack: async () => { hist.push("attack"); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); },
+      digTime: () => 50, stopDigging() {}, swingArm() {}, chat() {},
+      placeBlock: async () => { hist.push("place"); },
+      _hist: hist, _controls: controls,
+    });
+    return bot;
+  };
+
+  const anchor167 = { x: 0, y: 48, z: 0, at: Date.now() };
+  const bScan167 = mkBot167({}, {
+    pos: new Vec3(30.5, 48, 0.5),
+    floor: (x, y, z) => (y === 47 && x >= -40 && x <= 90 && z >= -40 && z <= 90 ? "nether_bricks" : null),
+  });
+  bScan167.pathfinder.setGoal = (g) => {
+    bScan167.pathfinder.goal = g;
+    if (!g || !bScan167.entity?.position) return;
+    const p = bScan167.entity.position;
+    const gx = Number(g.x);
+    const gz = Number(g.z);
+    if (Number.isFinite(gx) && Number.isFinite(gz)) {
+      const dx = gx - p.x;
+      const dz = gz - p.z;
+      const len = Math.hypot(dx, dz) || 1;
+      bScan167.entity.position = new Vec3(p.x + (dx / len) * 0.55, p.y, p.z + (dz / len) * 0.55);
+    }
+    bScan167.emit("goal_reached", g);
+  };
+  const stScan167 = {
+    fortressContact: { x: 0, y: 48, z: 0, at: Date.now() },
+    _split5SpawnerDemoted: anchor167,
+    _split5DemoteRetreat: { key: "0,48,0", n: 0, steps: 8, startX: 30.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  };
+  const dScan0167 = Math.hypot(30.5 - 0.5, 0.5 - 0.5);
+  const outs167 = [];
+  for (let i = 0; i < 6; i++) outs167.push(await prog167.split5FortressFlankStep(bScan167, null, stScan167, Date.now() + 8000));
+  const again167 = await prog167.split5FortressFlankStep(bScan167, null, stScan167, Date.now() + 800);
+  const dScan1167 = Math.hypot(bScan167.entity.position.x - 0.5, bScan167.entity.position.z - 0.5);
+  const recScan167 = stScan167._split5FortressFlank;
+  const anchorStall167 = { x: 40, y: 48, z: 0, at: Date.now() };
+  const mkStall167 = (pos) => {
+    const b = mkBot167({}, { pos });
+    const state = {
+      fortressContact: { x: 40, y: 48, z: 0, at: Date.now() },
+      _split5SpawnerDemoted: anchorStall167,
+      _split5DemoteRetreat: { key: "40,48,0", done: true, n: 0, steps: 8, startX: pos.x, startZ: pos.z, startedAt: Date.now() },
+      _split5FortressFlank: {
+        key: "40,48,0", n: 0, at: Date.now(), refusals: 0,
+        stallX: 0.5, stallZ: 0.5, stallAt: Date.now() - 19000, stallBestD: 40,
+        successCount: 0, bestAnchorD: 40,
+        slotCool: Object.create(null), cellCool: Object.create(null),
+      },
+    };
+    return { b, state };
+  };
+  const ring167 = mkStall167(new Vec3(0.5, 48, 6.5));
+  const ringOut167 = await prog167.split5FortressFlankStep(ring167.b, null, ring167.state, Date.now() + 800);
+  const close167 = mkStall167(new Vec3(7.5, 48, 0.5));
+  const closeOut167 = await prog167.split5FortressFlankStep(close167.b, null, close167.state, Date.now() + 800);
+  check(
+    "iter167 slot1b flank breakout after 6 non-progressing scans + <8m stall filter",
+    outs167.slice(0, 5).every((r) => /spawner flank scan r=/.test(r?.message || "")) &&
+      outs167[5] == null &&
+      recScan167?.breakoutReason === "scan-noprogress" &&
+      (recScan167?.breakoutUntil || 0) > Date.now() &&
+      again167 == null &&
+      dScan1167 > dScan0167 - 2 &&
+      ringOut167 == null &&
+      ring167.state._split5FortressFlank?.breakoutReason === "stall-cap" &&
+      /spawner flank scan refused/.test(closeOut167?.message || "") &&
+      close167.state._split5FortressFlank?.breakoutReason !== "stall-cap",
+    `outs=${outs167.map((r) => r?.message || "null").join("|")} again=${again167?.message || "null"} d=${dScan0167.toFixed(2)}->${dScan1167.toFixed(2)} ring=${ringOut167?.message || "null"}/${ring167.state._split5FortressFlank?.breakoutReason} close=${closeOut167?.message || "null"}/${close167.state._split5FortressFlank?.breakoutReason}`
+  );
+
+  const key167 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const move167 = (bot, k, v) => {
+    if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+    const p = bot.entity.position;
+    const face = bot._look;
+    if (!p || !face) return;
+    const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    let mx = 0;
+    let mz = 0;
+    if (k === "forward") { mx = fx; mz = fz; }
+    if (k === "back") { mx = -fx; mz = -fz; }
+    if (k === "right") { mx = rx; mz = rz; }
+    if (k === "left") { mx = -rx; mz = -rz; }
+    const ml = Math.hypot(mx, mz) || 1;
+    bot.entity.position = new Vec3(p.x + (mx / ml) * 0.34, p.y, p.z + (mz / ml) * 0.34);
+  };
+  const shelf167 = {};
+  for (let x = 2; x <= 10; x++) for (let z = -3; z <= 3; z++) shelf167[key167(x, 47, z)] = "nether_bricks";
+  for (let x = 7; x <= 8; x++) for (let z = -3; z <= 3; z++) for (const y of [48, 49]) shelf167[key167(x, y, z)] = "netherrack";
+  shelf167[key167(0, 48, 0)] = "spawner";
+  shelf167[key167(0, 47, 0)] = "nether_bricks";
+  const bShelf167 = mkBot167(shelf167, { pos: new Vec3(6.5, 48, 0.5), shield45: true, items: [{ name: "stone_sword", count: 1 }], move: move167 });
+  bShelf167.entities[16701] = { id: 16701, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.5, 48, 0.5) };
+  fort167.approachDemoteTargetNow(bShelf167, { x: 0, y: 48, z: 0 }, 90000, "camp-no-contact");
+  const stShelf167 = {
+    fortressContact: true,
+    _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact", at: Date.now() },
+    _split5CampDemoteExitCooldownUntil: Date.now() + 45000,
+    _split5DemoteRetreat: { key: "0,48,0", n: 0, steps: 8, startX: 6.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  };
+  const mc167 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const dShelf0167 = Math.hypot(6.5 - 0.5, 0.5 - 0.5);
+  const outShelf167 = await prog167.split5BlazeFarmStep(bShelf167, mc167, stShelf167, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+  const dShelf1167 = Math.hypot(bShelf167.entity.position.x - 0.5, bShelf167.entity.position.z - 0.5);
+  const dugShelf167 = bShelf167._hist.some((h) => String(h).startsWith("dig:") || String(h).startsWith("place"));
+  const dead167 = { [key167(0, 47, 0)]: "nether_bricks", [key167(4, 47, 0)]: "nether_bricks", [key167(4, 48, 0)]: "spawner" };
+  const bDead167 = mkBot167(dead167, { pos: new Vec3(0.5, 48, 0.5), shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+  bDead167.entities[16702] = { id: 16702, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.2, 48, 0.5) };
+  fort167.approachDemoteTargetNow(bDead167, { x: 4, y: 48, z: 0 }, 90000, "camp-no-contact");
+  const stDead167 = {
+    fortressContact: true,
+    _split5SpawnerDemoted: { x: 4, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact", at: Date.now() },
+    _split5CampDemoteExitCooldownUntil: Date.now() + 45000,
+    _split5DemoteRetreat: { key: "4,48,0", n: 0, steps: 8, startX: 0.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  };
+  const outDead167 = await prog167.split5BlazeFarmStep(bDead167, mc167, stDead167, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+  const flankDead167 = await prog167.split5FortressFlankStep(bDead167, null, stDead167, Date.now() + 800);
+  const dugDead167 = bDead167._hist.some((h) => String(h).startsWith("dig:") || String(h).startsWith("place"));
+  check(
+    "iter167 slot2a cooldown flank fallback avoids ring-scan stall",
+    outShelf167?.message === "demoted spawner cooldown flank" &&
+      !/spawner flank scan/.test(outShelf167?.message || "") &&
+      dShelf1167 + 0.05 >= dShelf0167 &&
+      dShelf1167 < dShelf0167 + 0.6 &&
+      Math.hypot(bShelf167.entity.position.x - 6.5, bShelf167.entity.position.z - 0.5) >= 0.35 &&
+      !dugShelf167 &&
+      outDead167 == null &&
+      flankDead167 == null &&
+      (stDead167._split5CooldownFlankRingBan?.until || 0) > Date.now() &&
+      !dugDead167,
+    `shelf=${outShelf167?.message} d=${dShelf0167.toFixed(2)}->${dShelf1167.toFixed(2)} pos=${bShelf167.entity.position} dug=${dugShelf167} dead=${outDead167?.message || "null"} flank=${flankDead167?.message || "null"} ban=${JSON.stringify(stDead167._split5CooldownFlankRingBan)}`
+  );
+
+  const mkFood167 = (health, food, items) => mkBot167({ "0,47,0": "netherrack" }, { pos: new Vec3(0.5, 48, 0.5), health, food, items });
+  const raw167 = mkFood167(10, 12, [
+    { name: "rotten_flesh", count: 2 },
+    { name: "chicken", count: 2 },
+    { name: "spider_eye", count: 1 },
+    { name: "pufferfish", count: 1 },
+    { name: "poisonous_potato", count: 1 },
+    { name: "porkchop", count: 2 },
+  ]);
+  const stRaw167 = { _recoveryHold: { since: Date.now(), bestHp: 10, lastGainAt: Date.now() } };
+  await fort167.recoveryHoldStep(raw167, null, stRaw167, () => {}, Date.now() + 15000);
+  const hi167 = mkFood167(11, 12, [{ name: "porkchop", count: 2 }, { name: "rotten_flesh", count: 1 }]);
+  const stHi167 = { _recoveryHold: { since: Date.now(), bestHp: 11, lastGainAt: Date.now() } };
+  await fort167.recoveryHoldStep(hi167, null, stHi167, () => {}, Date.now() + 15000);
+  const cooked167 = mkFood167(8, 12, [{ name: "porkchop", count: 2 }, { name: "rotten_flesh", count: 1 }, { name: "cooked_porkchop", count: 1 }]);
+  await fort167.recoveryHoldStep(cooked167, null, {}, () => {}, Date.now() + 15000);
+  const bad167 = mkFood167(8, 12, [{ name: "rotten_flesh", count: 2 }, { name: "chicken", count: 1 }, { name: "spider_eye", count: 1 }, { name: "pufferfish", count: 1 }, { name: "poisonous_potato", count: 1 }]);
+  await fort167.recoveryHoldStep(bad167, null, {}, () => {}, Date.now() + 15000);
+  const stallBot167 = mkFood167(8, 20, []);
+  const stallSt167 = { _recoveryHold: { since: Date.now() - 13000, bestHp: 8, lastGainAt: Date.now() - 13000 } };
+  const stallOut167 = await fort167.recoveryHoldStep(stallBot167, null, stallSt167, () => {}, Date.now() + 5000);
+  const cd167 = Number(stallSt167._recoveryHoldCooldownUntil || 0);
+  const re167 = await fort167.recoveryHoldStep(stallBot167, null, stallSt167, () => {}, Date.now() + 5000);
+  const okBot167 = mkFood167(14, 20, [{ name: "cooked_porkchop", count: 1 }]);
+  const okSt167 = { _recoveryHold: { since: Date.now(), bestHp: 8, lastGainAt: Date.now() } };
+  const okOut167 = await fort167.recoveryHoldStep(okBot167, null, okSt167, () => {}, Date.now() + 5000);
+  check(
+    "iter167 slot2b netherRecoveryFood raw meat fallback at hp<=10 + stalled cooldown prevents instant re-arm",
+    raw167._hist.includes("equip:porkchop") &&
+      !raw167._hist.some((h) => /equip:(rotten_flesh|chicken|spider_eye|pufferfish|poisonous_potato)/.test(h)) &&
+      !hi167._hist.includes("equip:porkchop") &&
+      cooked167._hist.includes("equip:cooked_porkchop") &&
+      !cooked167._hist.includes("equip:porkchop") &&
+      !bad167._hist.some((h) => String(h).startsWith("equip:")) &&
+      stallOut167 == null &&
+      !stallSt167._recoveryHold &&
+      cd167 > Date.now() + 5000 &&
+      re167 == null &&
+      !stallSt167._recoveryHold &&
+      okOut167 == null &&
+      !okSt167._recoveryHold &&
+      !(Number(okSt167._recoveryHoldCooldownUntil || 0) > Date.now()),
+    `raw=${raw167._hist.filter((h) => String(h).startsWith("equip:")).join(",")} hi=${hi167._hist.filter((h) => String(h).startsWith("equip:")).join(",")} cooked=${cooked167._hist.filter((h) => String(h).startsWith("equip:")).join(",")} bad=${bad167._hist.filter((h) => String(h).startsWith("equip:")).join(",")} stall=${stallOut167?.message || "null"} cd=${cd167 - Date.now()} re=${re167?.message || "null"} ok=${okOut167?.message || "null"}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

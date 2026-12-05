@@ -31261,6 +31261,9 @@ const SPLIT5_FORTRESS_FLANK_TURNS = [Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, 
 const SPLIT5_FORTRESS_FLANK_REFUSAL_CAP = 6;
 const SPLIT5_FORTRESS_FLANK_STALL_MS = 18000;
 const SPLIT5_FORTRESS_FLANK_STALL_DIST_M = 4;
+const SPLIT5_FORTRESS_FLANK_STALL_RING_M = 8;
+const SPLIT5_FORTRESS_FLANK_PROGRESS_M = 2;
+const SPLIT5_FORTRESS_FLANK_NOPROGRESS_CAP = 6;
 const SPLIT5_FORTRESS_FLANK_SLOT_COOLDOWN_MS = 90000;
 const SPLIT5_FORTRESS_FLANK_BREAKOUT_MS = 45000;
 
@@ -31295,26 +31298,33 @@ function split5FlankCellKey(cand) {
   return `${Math.floor(cand.x)},${Math.floor(cand.y)},${Math.floor(cand.z)}`;
 }
 
-function split5FlankNotePosition(rec, pos, now) {
+function split5FlankNotePosition(rec, pos, now, anchor = null) {
   if (!rec || !pos) return;
+  const dH = anchor && Number.isFinite(Number(anchor.x)) && Number.isFinite(Number(anchor.z)) ? nfDistH(pos, anchor) : null;
   if (!Number.isFinite(rec.stallX) || !Number.isFinite(rec.stallZ)) {
     rec.stallX = pos.x;
     rec.stallZ = pos.z;
     rec.stallAt = now;
+    if (Number.isFinite(dH)) rec.stallBestD = dH;
     return;
   }
-  if (Math.hypot(pos.x - rec.stallX, pos.z - rec.stallZ) >= SPLIT5_FORTRESS_FLANK_STALL_DIST_M) {
-    rec.stallX = pos.x;
-    rec.stallZ = pos.z;
-    rec.stallAt = now;
-    rec.refusals = 0;
-  }
+  const moved = Math.hypot(pos.x - rec.stallX, pos.z - rec.stallZ);
+  const stallBest = Number(rec.stallBestD || 0);
+  const closed = Number.isFinite(dH) && stallBest > 0 && dH <= stallBest - SPLIT5_FORTRESS_FLANK_PROGRESS_M;
+  // Ring/tangential drift inside 8m is not progress. It must not refresh the
+  // 18s stall clock unless the anchor distance actually closed.
+  if (moved < SPLIT5_FORTRESS_FLANK_STALL_RING_M && !closed) return;
+  rec.stallX = pos.x;
+  rec.stallZ = pos.z;
+  rec.stallAt = now;
+  rec.refusals = 0;
+  if (Number.isFinite(dH)) rec.stallBestD = stallBest > 0 ? Math.min(stallBest, dH) : dH;
 }
 
 function split5FlankStagnant(rec, pos, now) {
   if (!rec || !pos) return false;
   return now - (rec.stallAt || rec.at || now) >= SPLIT5_FORTRESS_FLANK_STALL_MS &&
-    Math.hypot(pos.x - (rec.stallX ?? pos.x), pos.z - (rec.stallZ ?? pos.z)) < SPLIT5_FORTRESS_FLANK_STALL_DIST_M;
+    Math.hypot(pos.x - (rec.stallX ?? pos.x), pos.z - (rec.stallZ ?? pos.z)) < SPLIT5_FORTRESS_FLANK_STALL_RING_M;
 }
 
 function split5FlankCool(rec, pick, now, ms = SPLIT5_FORTRESS_FLANK_SLOT_COOLDOWN_MS) {
@@ -31346,6 +31356,12 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const me = bot?.entity?.position;
   if (!me || !state || typeof state !== "object") return null;
   const now = Date.now();
+  const ringBan = state?._split5CooldownFlankRingBan;
+  if (ringBan && Number(ringBan.until || 0) > now) {
+    const bx = Number(ringBan.x);
+    const bz = Number(ringBan.z);
+    if (!Number.isFinite(bx) || !Number.isFinite(bz) || Math.hypot(me.x - bx, me.z - bz) < SPLIT5_FORTRESS_FLANK_STALL_RING_M) return null;
+  }
   const course = state.fortressContact ? nfActiveBlazeSpawnerGoal(bot, state, 96, { includeDemoted: true }) : null;
   let anchor = state._split5SpawnerDemoted || null;
   if (course?.demoted) anchor = course;
@@ -31356,11 +31372,18 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const key = `${Math.floor(anchor.x)},${Math.floor(anchor.y ?? me.y)},${Math.floor(anchor.z)}`;
   let rec = state._split5FortressFlank;
   if (!rec || rec.key !== key || now - (rec.at || 0) > SPLIT5_FORTRESS_FLANK_EPISODE_MS) {
-    rec = state._split5FortressFlank = { key, n: 0, at: now, refusals: 0, stallX: me.x, stallZ: me.z, stallAt: now, slotCool: Object.create(null), cellCool: Object.create(null) };
+    rec = state._split5FortressFlank = {
+      key, n: 0, at: now, refusals: 0,
+      stallX: me.x, stallZ: me.z, stallAt: now, stallBestD: nfDistH(me, anchor),
+      successCount: 0, bestAnchorD: 0,
+      slotCool: Object.create(null), cellCool: Object.create(null),
+    };
   }
   rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
   rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
-  split5FlankNotePosition(rec, me, now);
+  rec.successCount = Number(rec.successCount || 0);
+  rec.bestAnchorD = Number(rec.bestAnchorD || 0);
+  split5FlankNotePosition(rec, me, now, anchor);
   const end = Math.min(Number.isFinite(deadline) ? deadline : now + 10000, now + 10000);
   const breakout = async (reason, pick = null, oscAt = 0) => {
     const breakNow = Date.now();
@@ -31372,6 +31395,7 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
     rec.stallX = breakPos.x;
     rec.stallZ = breakPos.z;
     rec.stallAt = breakNow;
+    rec.stallBestD = nfDistH(breakPos, anchor);
     const retreat = await split5RetreatFromDemotedSpawner(bot, mcData, state, anchor, end).catch(() => null);
     if (retreat) return { ok: true, phase: "blaze", message: "spawner flank breakout", milestone: "FORTRESS" };
     return null;
@@ -31389,15 +31413,44 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const stepped = await fortressApproach(bot, mcData, pick.cand, end).catch(() => null);
   const afterNow = Date.now();
   const afterPos = bot.entity?.position || me;
-  split5FlankNotePosition(rec, afterPos, afterNow);
+  split5FlankNotePosition(rec, afterPos, afterNow, anchor);
   const count = SPLIT5_FORTRESS_FLANK_TURNS.length;
   if (stepped === "went" || stepped === "near") {
     rec.refusals = 0;
     rec.n = (pick.slot + 1) % count;
+    const dH = nfDistH(afterPos, anchor);
+    if (!(Number(rec.bestAnchorD) > 0)) rec.bestAnchorD = dH;
+    const prevBest = Number(rec.bestAnchorD || 0);
+    const padX = Number(rec.padX);
+    const padZ = Number(rec.padZ);
+    const backOnPad = Number.isFinite(padX) && Number.isFinite(padZ) &&
+      Math.hypot((afterPos?.x ?? 0) - padX, (afterPos?.z ?? 0) - padZ) < 4 &&
+      (Number(rec.successCount) || 0) > 0;
+    const progressed = prevBest > 0 && dH <= prevBest - SPLIT5_FORTRESS_FLANK_PROGRESS_M && !backOnPad;
+    if (progressed) {
+      rec.successCount = 0;
+      rec.bestAnchorD = dH;
+      rec.padX = afterPos?.x;
+      rec.padZ = afterPos?.z;
+    } else {
+      rec.successCount = (Number(rec.successCount) || 0) + 1;
+      if (!Number.isFinite(padX) || !Number.isFinite(padZ)) {
+        rec.padX = afterPos?.x;
+        rec.padZ = afterPos?.z;
+      }
+    }
+    if ((Number(rec.successCount) || 0) >= SPLIT5_FORTRESS_FLANK_NOPROGRESS_CAP) {
+      rec.successCount = 0;
+      rec.bestAnchorD = 0;
+      rec.padX = null;
+      rec.padZ = null;
+      return await breakout("scan-noprogress", pick);
+    }
     return { ok: true, phase: "blaze", message: `spawner flank scan r=${Math.round(pick.cand.ringH)}`, milestone: "FORTRESS" };
   }
   if (stepped === "refused") {
     rec.refusals = (rec.refusals || 0) + 1;
+    rec.successCount = 0;
     split5FlankCool(rec, pick, afterNow);
   }
   rec.n = (pick.slot + 1) % count;
@@ -32294,6 +32347,52 @@ function split5CampCellBanned(state, x, y, z) {
   return Number(box[`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`] || 0) > now;
 }
 
+// Outward retreat can be walled on a narrow shelf. One cardinal step that
+// does not close on the spawner, still under lava/void/dropSafe, owns the
+// tick so explore does not resume the same ring scan.
+async function split5CooldownFlankShelfStep(bot, spawnerPos, threatPos, state, deadline) {
+  const me = bot?.entity?.position;
+  const center = split5SpawnerCenter(spawnerPos) || spawnerPos;
+  if (!me || !center) return false;
+  const fx = Math.floor(me.x);
+  const fy = Math.floor(me.y);
+  const fz = Math.floor(me.z);
+  const curH = Math.hypot(me.x - (center.x || 0), me.z - (center.z || 0));
+  const nearBlazes = split5BlazeEntities(bot, 8);
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const x = fx + dx;
+    const y = fy;
+    const z = fz + dz;
+    if (!split5EmergencyCellSafe(bot, x, y, z) || !nfDropSafe(bot, x, y, z)) continue;
+    if (split5CampCellBanned(state, x, y, z)) continue;
+    const cellCenter = { x: x + 0.5, y, z: z + 0.5 };
+    const endH = Math.hypot(cellCenter.x - (center.x || 0), cellCenter.z - (center.z || 0));
+    if (endH + 0.05 < curH) continue;
+    let occupied = false;
+    for (const blaze of nearBlazes) {
+      const p = blaze?.position;
+      if (p && Math.hypot(p.x - cellCenter.x, p.z - cellCenter.z) < 0.9 && Math.abs(p.y - cellCenter.y) < 2.2) occupied = true;
+    }
+    if (occupied) continue;
+    const gain = endH - curH;
+    if (!best || gain > best.gain) best = { x, y, z, gain };
+  }
+  if (!best) return false;
+  const left = Math.max(180, Math.min(700, (Number.isFinite(deadline) ? deadline : Date.now() + 700) - Date.now()));
+  const moved = await controlStepToCell(bot, best, {
+    facePos: threatPos || center,
+    timeoutMs: left,
+    centerTolerance: 0.48,
+  }).catch(() => false);
+  if (!moved) return false;
+  const end = bot?.entity?.position;
+  if (!end) return false;
+  const travel = Math.hypot(end.x - me.x, end.z - me.z);
+  const endH = Math.hypot(end.x - (center.x || 0), end.z - (center.z || 0));
+  return travel >= 0.35 && endH + 0.05 >= curH;
+}
+
 function split5CampLocalCellSafe(bot, state, spawnerPos, blazes, x, y, z) {
   if (!split5EmergencyCellSafe(bot, x, y, z) || !nfDropSafe(bot, x, y, z)) return false;
   if (split5CampCellBanned(state, x, y, z)) return false;
@@ -32872,6 +32971,23 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             { spawnerPos: demotedPos, state }
           ).catch(() => false);
           if (outward) return split5FarmResult("demoted spawner cooldown flank", rods);
+          const shelf = await split5CooldownFlankShelfStep(
+            bot,
+            demotedPos,
+            threatPos,
+            state,
+            Math.min(deadline, Date.now() + 900)
+          ).catch(() => false);
+          if (shelf) return split5FarmResult("demoted spawner cooldown flank", rods);
+          split5CampBanCurrentCell(bot, state);
+          if (state && typeof state === "object") {
+            const here = bot?.entity?.position;
+            state._split5CooldownFlankRingBan = {
+              until: Date.now() + 8000,
+              x: Number(here?.x ?? 0),
+              z: Number(here?.z ?? 0),
+            };
+          }
         }
       }
     }

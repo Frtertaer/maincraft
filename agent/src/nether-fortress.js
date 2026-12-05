@@ -4576,8 +4576,9 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   const burning = entityOnFire(bot);
   const postLava = !!(mem._postLavaAt && now - mem._postLavaAt < 20000);
   const needed = hpNow <= 8 || (burning && hpNow <= 12) || (postLava && hpNow <= 12);
-  let hold = mem._recoveryHold;
+  let hold = mem?._recoveryHold;
   if (!hold && !needed) return null;
+  if (!hold && Number(mem?._recoveryHoldCooldownUntil || 0) > now) return null;
   if (!hold) {
     hold = { since: now, bestHp: hpNow, lastGainAt: now };
     mem._recoveryHold = hold;
@@ -4666,6 +4667,7 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   const tooLong = Date.now() - hold.since > 25000;
   if (recovered || (!fireAfter && stalled) || tooLong) {
     mem._recoveryHold = null;
+    if (!recovered && mem) mem._recoveryHoldCooldownUntil = Date.now() + 10000;
     log?.(`[nether] recovery-hold ${recovered ? "done" : "timeout"} hp=${hpAfter | 0} fire=${fireAfter ? 1 : 0}`);
     return null;
   }
@@ -10721,11 +10723,13 @@ function swordItem(bot) {
 
 function netherRecoveryFood(bot) {
   const items = invItems(bot);
-  return (
+  const ready =
     items.find((i) => /^(cooked_|baked_potato|bread|golden_carrot|pumpkin_pie|mushroom_stew|beetroot_soup|rabbit_stew)/.test(i?.name || "")) ||
     items.find((i) => /^(apple|carrot|potato|melon_slice|sweet_berries|glow_berries)$/.test(i?.name || "")) ||
-    null
-  );
+    null;
+  if (ready) return ready;
+  if (Number(bot?.health ?? 20) > 10) return null;
+  return items.find((i) => /^(porkchop|beef|mutton|rabbit|cod|salmon)$/.test(i?.name || "")) || null;
 }
 
 async function eatNetherRecoveryFood(bot) {
