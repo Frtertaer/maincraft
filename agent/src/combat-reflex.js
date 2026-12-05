@@ -515,7 +515,9 @@ export class CombatReflex {
       // trigger itself. Once it is already close/attacking, however, ignoring
       // it leaves the bot holding a blaze bailout while being killed.
       if (eName === "enderman" && !this._endermanAggro(e, d)) continue;
-      const score = this._threatScore(e, d);
+      // iter178: a point-blank aggro enderman outranks a farther blaze (90) —
+      // it is the mob actually landing hits while the reflex farms.
+      const score = this._threatScore(e, d) + (eName === "enderman" && d <= 4 ? 60 : 0);
       if (score > bestScore) {
         bestScore = score;
         best = e;
@@ -2214,6 +2216,28 @@ export class CombatReflex {
       return;
     }
 
+    // iter178: an aggro enderman inside 4m takes the tick even while the
+    // passive split5 blaze farm-lock owns the current target — standing in
+    // the farm while it hits is a death. A peaceful enderman or a farm with
+    // no close aggro is untouched and still returns through the lock below.
+    if ((bot._split5BlazeFarmUntil || 0) > now && this._mobName(target) !== "enderman") {
+      let aggroEnderman = null;
+      let aggroD = 4;
+      for (const e of Object.values(bot.entities || {})) {
+        if (!e?.position || e === bot.entity || e.isValid === false) continue;
+        if (this._mobName(e) !== "enderman") continue;
+        const d = e.position.distanceTo(bot.entity.position);
+        if (!Number.isFinite(d) || d > aggroD) continue;
+        if (!this._endermanAggro(e, d)) continue;
+        aggroEnderman = e;
+        aggroD = d;
+      }
+      if (aggroEnderman) {
+        target = aggroEnderman;
+        this._lockedId = target.id;
+        this._stats.lastTarget = "enderman";
+      }
+    }
     const dist = target.position.distanceTo(bot.entity.position);
     const tName = this._mobName(target);
     if (Number.isFinite(dist) && dist <= 32) bot._combatReflexUntil = now + 400;

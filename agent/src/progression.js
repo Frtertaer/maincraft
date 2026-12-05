@@ -27943,6 +27943,36 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     if (noteFallbackCycle("sidestep") >= 2) armIgnore(14000);
     return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
   }
+  // iter178: an enderman hit at hp20 is -7 (20 -> 13), so at hp<=14 the first
+  // strike already landed — the passive yield (look y+1.2, wait five empty
+  // steps) is a death. Counter once while in reach, then break away shielded.
+  if (threatName === "enderman" && Number(bot?.health ?? 20) <= 14) {
+    try {
+      const me = bot?.entity?.position;
+      const d = me && entity?.position ? dist3(me, entity.position) : Infinity;
+      if (
+        entity?.position &&
+        me &&
+        d <= 3.4 &&
+        Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 &&
+        split5LineOfSight(bot, me, entity.position) &&
+        typeof bot.attack === "function"
+      ) {
+        const weapon = await split5EnsureWeapon(bot, mcData).catch(() => null);
+        if (weapon || bot.heldItem) {
+          if (weapon && bot.heldItem?.name !== weapon.name) await bot.equip?.(weapon, "hand");
+          deactivateShieldUse(bot);
+          await Promise.resolve(bot.attack(entity));
+          try {
+            bot._combatReflexHitAt = Date.now();
+            bot._combatReflexHitTarget = { id: entity.id, name: threat.name };
+          } catch {}
+        }
+      }
+    } catch {}
+    await breakAway();
+    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+  }
   if (!split5MeleeYieldAllowed(bot, state, threat)) {
     if (!allowFallback) return null;
     const cyclesBefore = Number(recNow()?.fallbackCycles || 0);

@@ -25556,6 +25556,147 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// --- iter178 batch-178 regressions: early safeGoto abort on real damage,
+// low-hp enderman breakaway instead of the passive yield, and point-blank
+// enderman aggro preempting the passive blaze farm-lock.
+{
+  const fort178 = await import("./nether-fortress.js");
+  const prog178 = await import("./progression.js");
+  const { CombatReflex: CombatReflex178 } = await import("./combat-reflex.js");
+  const key178 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock178 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+  });
+  const mk178 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = false, floorAt = null } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 178000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key178(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : floorAt ? floorAt(p) : "air";
+        return nblock178(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) { this.goal = g; if (g) goals.push(g); },
+      },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      dig: async () => {}, digTime: () => 100,
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); }, chat() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _controls: controls,
+    };
+    return bot;
+  };
+  const mc178 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const flat178 = (p) => (Math.floor(p.y) === 47 ? "netherrack" : "air");
+
+  // A: a hit during safeGoto (enderman -7 on a flank scan) cancels the walk
+  // at the watcher tick, well before the 8s pathfinder timeout.
+  {
+    const bAbort178 = mk178({}, { floorAt: flat178 });
+    const patchedSetTimeout178 = global.setTimeout;
+    let okAbort178 = true;
+    let goalAbort178 = null;
+    let msAbort178 = 0;
+    global.setTimeout = wallTimeout;
+    try {
+      const started178 = performance.now();
+      const pAbort178 = fort178.safeGoto(bAbort178, mc178, 4.5, 48, 0.5, 1, Date.now() + 8000);
+      bAbort178.health = 13;
+      okAbort178 = await pAbort178;
+      msAbort178 = performance.now() - started178;
+      goalAbort178 = bAbort178.pathfinder.goal;
+    } finally {
+      global.setTimeout = patchedSetTimeout178;
+    }
+    check(
+      "iter178: safeGoto aborts early when bot health drops below hp0",
+      bAbort178._goals.length === 1 && okAbort178 === false && goalAbort178 === null && msAbort178 < 2000,
+      `ok=${okAbort178} goal=${goalAbort178 ? "set" : "null"} ms=${Math.round(msAbort178)} hp=${bAbort178.health} goals=${bAbort178._goals.length} hist=${bAbort178._hist.join(",").slice(0, 120)}`
+    );
+  }
+
+  // B: the first enderman hit already took hp20 to 13 — at hp<=14 the yield
+  // carousel is replaced by a counter-swing plus a shielded breakaway, while
+  // hp>14 keeps the established yield.
+  {
+    const mkEnd178 = (health) => {
+      const b = mk178({}, { health, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[17820] = { id: 17820, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 0.5), velocity: new Vec3(0, 0, 0) };
+      b.entities[17821] = { id: 17821, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 48, 0.5) };
+      return b;
+    };
+    const bLow178 = mkEnd178(13);
+    const outLow178 = await prog178.split5BlazeFarmStep(bLow178, mc178, { fortressContact: true }, () => {}, { spawner: { x: 5, y: 48, z: 0 } });
+    const bHigh178 = mkEnd178(20);
+    const outHigh178 = await prog178.split5BlazeFarmStep(bHigh178, mc178, { fortressContact: true }, () => {}, { spawner: { x: 5, y: 48, z: 0 } });
+    check(
+      "iter178: melee-threat enderman at hp<=14 breaks away and swings, hp20 keeps the yield",
+      outLow178?.message === "blaze melee-threat breakaway enderman" &&
+        bLow178._hist.includes("attack:enderman") &&
+        bHigh178._hist.includes("deactivate") === false &&
+        outHigh178?.message === "blaze yield melee-threat enderman",
+      `low=${outLow178?.message} lowHist=${bLow178._hist.join(",").slice(0, 150)} high=${outHigh178?.message}`
+    );
+  }
+
+  // C: an aggro enderman inside 4m takes the locked blaze's tick during the
+  // passive farm-lock; a stationary peaceful enderman and a farm with no
+  // close aggro keep the old lock.
+  {
+    const mkFarm178 = (baseId, calm = false) => {
+      const b = mk178({}, { shield45: true, items: [{ name: "iron_sword", count: 1 }] });
+      b.entities[baseId] = { id: baseId, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+      b.entities[baseId + 1] = {
+        id: baseId + 1, name: "enderman", kind: "Hostile mobs", isValid: true,
+        position: new Vec3(3.5, 48, 0.5), velocity: new Vec3(0, 0, 0), angry: !calm,
+      };
+      b._split5BlazeFarmUntil = Date.now() + 6000;
+      const r = new CombatReflex178({ bot: b, cfg: {}, log: () => {} });
+      r._lockedId = baseId;
+      return { b, r, blazeId: baseId, endermanId: baseId + 1 };
+    };
+    const farm178 = mkFarm178(17830);
+    await farm178.r._tick();
+    const picked178 = farm178.r._pickBestThreat();
+    const calm178 = mkFarm178(17840, true);
+    await calm178.r._tick();
+    const calmPick178 = calm178.r._pickBestThreat();
+    check(
+      "iter178: combat-reflex bypasses blaze farm-lock for aggro enderman within 4m",
+      farm178.r._lockedId === farm178.endermanId &&
+        farm178.b._hist.includes("attack:enderman") &&
+        picked178?.id === farm178.endermanId &&
+        calm178.r._lockedId === calm178.blazeId &&
+        calmPick178?.id === calm178.blazeId &&
+        !calm178.b._hist.some((h) => String(h).startsWith("attack")),
+      `lock=${farm178.r._lockedId}/${farm178.endermanId} pick=${picked178?.id} hist=${farm178.b._hist.join(",").slice(0, 140)} calm=${calm178.r._lockedId}/${calmPick178?.id}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

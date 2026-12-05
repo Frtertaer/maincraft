@@ -2639,6 +2639,7 @@ async function settleInsideCell(bot, tx, ty, tz, timeoutMs = 900) {
 }
 
 async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
+  const hp0 = Number(bot?.health ?? 20);
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const iz = Math.floor(z);
@@ -2678,6 +2679,14 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
   const watch = setInterval(() => {
     const p = bot.entity?.position;
     if (!p) return;
+    // iter178: real damage during the step (an enderman -7 on a spawner
+    // flank scan) cancels the walk at once instead of riding the remaining
+    // 6-8s timeout blind.
+    if (typeof bot?.health === "number" && bot.health < hp0) {
+      aborted = true;
+      halt(bot);
+      return;
+    }
     if (p.y < fromY - 3.2 || bot.entity?.isInLava) {
       aborted = true;
       halt(bot);
@@ -2723,6 +2732,12 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
         /* best effort */
       }
     }
+  }
+  // iter178: the hit can land between the last watcher tick and the goal
+  // resolving (or while a short cliff step reports success) — still refuse.
+  if (typeof bot?.health === "number" && bot.health < hp0) {
+    aborted = true;
+    halt(bot);
   }
   if (aborted) return false;
   return r?.ok !== false;
