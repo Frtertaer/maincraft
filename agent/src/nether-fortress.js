@@ -11762,7 +11762,12 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
     } else {
-      approachDemoteTarget(bot, target, rec, APPROACH_DEMOTE_MS, reason || "unreachable");
+      // A repeat hard-refusal on the only known cage must not buy another
+      // full 180s. The first demote, and any world that already knows a
+      // second spawner, stay on APPROACH_DEMOTE_MS.
+      const repeatSoloHard = (rec?.demoteCount || 0) >= 1 && approachRememberedSpawnerCount(bot) < 2;
+      const hardTtl = repeatSoloHard ? 60000 : APPROACH_DEMOTE_MS;
+      approachDemoteTarget(bot, target, rec, hardTtl, reason || "unreachable");
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
     }

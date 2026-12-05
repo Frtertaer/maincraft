@@ -32898,13 +32898,36 @@ export async function split5NoBrickStandEscalate(bot, mcData, state, spawnerPos,
     }
     return null;
   }
-  const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, SPLIT5_NO_BRICK_STAND_DEMOTE_MS, "no-brick-stand-stall");
+  const repeatKey = split5UnreachKey(spawnerPos);
+  let knownSpawners = 0;
+  try {
+    const keyBox = bot?._blazeSpawnerTargetKeys;
+    if (keyBox && typeof keyBox === "object") knownSpawners = Object.keys(keyBox).length;
+  } catch { knownSpawners = 0; }
+  if (!(knownSpawners >= 2)) {
+    try {
+      const known = state?._split5SpawnerKnown;
+      if (known && typeof known === "object") knownSpawners = Math.max(knownSpawners, Object.keys(known).length);
+    } catch { /* unreadable known box */ }
+  }
+  const repeatBox = state && typeof state === "object"
+    ? (state._split5NoBrickStandDemotes || (state._split5NoBrickStandDemotes = Object.create(null)))
+    : null;
+  const approachRec = bot?._approachLevelProgress?.[repeatKey];
+  const priorNoBrick = Math.max(
+    Number(repeatBox?.[repeatKey] || 0),
+    String(approachRec?.demoteReason || "") === "no-brick-stand-stall" ? Number(approachRec?.demoteCount || 0) : 0,
+    Number(rec?.demoteCount || 0)
+  );
+  const noBrickTtl = priorNoBrick >= 1 && knownSpawners < 2 ? 45000 : SPLIT5_NO_BRICK_STAND_DEMOTE_MS;
+  if (repeatBox && repeatKey) repeatBox[repeatKey] = Number(repeatBox[repeatKey] || 0) + 1;
+  const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, noBrickTtl, "no-brick-stand-stall");
   state._split5SpawnerDemoted = {
     x: spawnerPos.x,
     y: spawnerPos.y,
     z: spawnerPos.z,
     at: Number(demoted?.demotedAt || Date.now()),
-    until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_NO_BRICK_STAND_DEMOTE_MS),
+    until: Number(demoted?.demotedUntil || Date.now() + noBrickTtl),
     reason: "no-brick-stand-stall",
   };
   split5NoBrickStandClear(state);
@@ -33330,6 +33353,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const retreat = await split5RetreatFromDemotedSpawner(bot, mcData, state, state?._split5SpawnerDemoted, deadline).catch(() => null);
     if (retreat) return split5FarmResult(retreat, rods);
     const demotedPos = state?._split5SpawnerDemoted;
+    let demotedCooldownFlanked = false;
     if (split5CampDemoteDanger(bot, demotedPos, blazes)) {
       const exitCooldownUntil = Number(state?._split5CampDemoteExitCooldownUntil || 0);
       if (Date.now() >= exitCooldownUntil) {
@@ -33347,6 +33371,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (exit?.capped) return split5FarmResult("demoted spawner exit capped", rods);
         if (!exit?.done) return split5FarmResult(exit?.moved ? "demoted spawner shielded exit" : exit?.walled ? "demoted spawner exit walloff" : "demoted spawner shielded hold", rods);
       } else {
+        demotedCooldownFlanked = true;
         const meExit = bot?.entity?.position;
         const center = split5SpawnerCenter(demotedPos) || demotedPos;
         const dH = meExit && center ? Math.hypot(meExit.x - center.x, meExit.z - center.z) : Infinity;
@@ -33379,6 +33404,37 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             };
           }
         }
+      }
+    }
+    // no-brick-stand-stall / no-safe-floor never arm the camp exit cooldown.
+    // Standing under that cage (dH<8) with blazes still up must flank outward
+    // instead of returning null into explore nether.
+    if (!demotedCooldownFlanked) {
+      const demotedUntil = Number(demotedPos?.until || 0);
+      const demoteKey = demotedPos ? split5UnreachKey(demotedPos) : "";
+      const approachUntil = Number(bot?._approachLevelProgress?.[demoteKey]?.demotedUntil || 0);
+      const meClose = bot?.entity?.position;
+      const center = split5SpawnerCenter(demotedPos) || demotedPos;
+      const closeDH = meClose && center ? Math.hypot(Number(meClose.x) - Number(center.x), Number(meClose.z) - Number(center.z)) : Infinity;
+      const liveCloseBlaze = (blazes || []).some((b) => b?.position && b.isValid !== false);
+      if ((demotedUntil > Date.now() || approachUntil > Date.now()) && closeDH < 8 && liveCloseBlaze) {
+        const threatPos = split5NearBlazes(bot, blazes, 16)[0]?.position || center;
+        const outward = await split5ShieldForwardSpawnerRetreat(
+          bot,
+          threatPos,
+          demotedPos,
+          Math.min(deadline, Date.now() + 1050),
+          { spawnerPos: demotedPos, state }
+        ).catch(() => false);
+        if (outward) return split5FarmResult("demoted spawner cooldown flank", rods);
+        const shelf = await split5CooldownFlankShelfStep(
+          bot,
+          demotedPos,
+          threatPos,
+          state,
+          Math.min(deadline, Date.now() + 900)
+        ).catch(() => false);
+        if (shelf) return split5FarmResult("demoted spawner cooldown flank", rods);
       }
     }
     return null;

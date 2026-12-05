@@ -25146,6 +25146,210 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter176: a repeat solo hard-refusal is 60s and a repeat solo no-brick-stand
+// stall is 45s; under a demoted cage at dH<8 the step flanks outward and an
+// explore goto that grows dH is not torn down.
+{
+  const { EventEmitter } = await import("events");
+  const fort176 = await import("./nether-fortress.js");
+  const prog176 = await import("./progression.js");
+  const mc176 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const hardSeries176 = (keys) => {
+    const bot = {
+      entity: { position: new Vec3(0.5, 48, 0.5) },
+      blockAt() { return { name: "air", boundingBox: "empty" }; },
+      _blazeSpawnerTargetKeys: keys,
+    };
+    const target = { x: 8, y: 48, z: 0 };
+    fort176.approachNoteProgress(bot, target);
+    const refuse = () => {
+      for (let i = 0; i < 6; i++) fort176.approachNoteAccessOutcome(bot, target, "refused", "path-unstandable;micro=no-safe-floor");
+    };
+    refuse();
+    const rec = bot._approachLevelProgress?.["8,48,0"];
+    const first = (Number(rec?.demotedUntil || 0) - Date.now());
+    if (rec) {
+      rec.demotedUntil = Date.now() - 5;
+      rec.rebasedAfterDemote = true;
+      rec.rebasedAt = Date.now() - 60000;
+      rec.hardFails = 0;
+      rec.firstHardFailAt = 0;
+      rec.postDemoteFastFails = 0;
+      rec.postDemoteLastRefusalAt = 0;
+    }
+    refuse();
+    return {
+      first,
+      second: Number(rec?.demotedUntil || 0) - Date.now(),
+      count: Number(rec?.demoteCount || 0),
+      reason: String(rec?.demoteReason || ""),
+    };
+  };
+  const soloHard176 = hardSeries176({ "80,70,0": 1 });
+  const multiHard176 = hardSeries176({ "80,70,0": 1, "90,70,0": 1 });
+  check(
+    "iter176 repeat solo hard-refusal demote caps ttl to 60s while first stays 180s",
+    /no-safe-floor/.test(soloHard176.reason) &&
+      soloHard176.count === 2 &&
+      soloHard176.first <= 180000 && soloHard176.first > 170000 &&
+      soloHard176.second <= 60000 && soloHard176.second > 50000 &&
+      multiHard176.count === 2 &&
+      multiHard176.first <= 180000 && multiHard176.first > 170000 &&
+      multiHard176.second <= 180000 && multiHard176.second > 170000,
+    `solo=${soloHard176.reason}/${soloHard176.count}/${Math.round(soloHard176.first)}/${Math.round(soloHard176.second)} multi=${multiHard176.count}/${Math.round(multiHard176.first)}/${Math.round(multiHard176.second)}`
+  );
+
+  const brickSpan176 = async (keys) => {
+    const bot = {
+      entity: { position: new Vec3(24.5, 58, 0.5) },
+      blockAt() { return { name: "air", boundingBox: "empty", position: new Vec3(0, 0, 0) }; },
+      inventory: { items: () => [], slots: new Array(46).fill(null) },
+      pathfinder: { setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {},
+      lookAt: async () => {}, look: async () => {},
+      _blazeSpawnerTargetKeys: keys,
+    };
+    const state = {};
+    const rec = { n: 8, transitN: 2 };
+    const spawner = { x: 0, y: 48, z: 0 };
+    await prog176.split5NoBrickStandEscalate(bot, mc176, state, spawner, 0, Date.now() + 1, rec);
+    const firstDem = state._split5SpawnerDemoted;
+    const first = Number(firstDem?.until || 0) - Number(firstDem?.at || 0);
+    await prog176.split5NoBrickStandEscalate(bot, mc176, state, spawner, 0, Date.now() + 1, rec);
+    const secondDem = state._split5SpawnerDemoted;
+    return {
+      first,
+      second: Number(secondDem?.until || 0) - Number(secondDem?.at || 0),
+      reason: String(secondDem?.reason || ""),
+    };
+  };
+  const soloBrick176 = await brickSpan176({ "80,70,0": 1 });
+  const multiBrick176 = await brickSpan176({ "80,70,0": 1, "90,70,0": 1 });
+  check(
+    "iter176 repeat solo no-brick-stand-stall caps ttl to 45s while first stays 120s",
+    soloBrick176.reason === "no-brick-stand-stall" &&
+      soloBrick176.first <= 120000 && soloBrick176.first > 110000 &&
+      soloBrick176.second <= 45000 && soloBrick176.second > 40000 &&
+      multiBrick176.reason === "no-brick-stand-stall" &&
+      multiBrick176.first <= 120000 && multiBrick176.first > 110000 &&
+      multiBrick176.second <= 120000 && multiBrick176.second > 110000,
+    `solo=${soloBrick176.reason}/${soloBrick176.first}/${soloBrick176.second} multi=${multiBrick176.reason}/${multiBrick176.first}/${multiBrick176.second}`
+  );
+
+  const key176 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world176 = {};
+  for (let x = -2; x <= 16; x++) for (let z = -4; z <= 4; z++) world176[key176(x, 47, z)] = "nether_bricks";
+  world176[key176(0, 68, 0)] = "nether_bricks";
+  world176[key176(0, 69, 0)] = "spawner";
+  const move176 = (bot, k, v) => {
+    if (!v || !/^(forward|back|left|right)$/.test(k)) return;
+    const p = bot.entity?.position;
+    const face = bot._look;
+    if (!p || !face) return;
+    const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    let mx = 0;
+    let mz = 0;
+    if (k === "forward") { mx = fx; mz = fz; }
+    if (k === "back") { mx = -fx; mz = -fz; }
+    if (k === "right") { mx = rx; mz = rz; }
+    if (k === "left") { mx = -rx; mz = -rz; }
+    const ml = Math.hypot(mx, mz) || 1;
+    bot.entity.position = new Vec3(p.x + (mx / ml) * 0.75, p.y, p.z + (mz / ml) * 0.75);
+  };
+  const slots176 = new Array(46).fill(null);
+  slots176[45] = { name: "shield", count: 1 };
+  const bFlank176 = {
+    username: "selftest",
+    entity: { id: 176000, position: new Vec3(6.5, 48, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+    entities: {
+      17601: { id: 17601, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5, 69, 0.5) },
+    },
+    health: 20, food: 20, oxygenLevel: 20,
+    game: { dimension: "the_nether" },
+    inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots: slots176 },
+    heldItem: { name: "stone_sword", count: 1 },
+    blockAt(p) {
+      const name = world176[key176(p.x, p.y, p.z)] || "air";
+      return {
+        name,
+        position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+        boundingBox: name === "air" ? "empty" : "block",
+        getProperties: () => ({}),
+      };
+    },
+    findBlock: () => null, findBlocks: () => [],
+    pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+    setControlState(k, v) { move176(bFlank176, k, v); },
+    clearControlStates() {},
+    activateItem() { bFlank176._shieldUseActive = true; },
+    deactivateItem() { bFlank176._shieldUseActive = false; },
+    equip: async () => null,
+    lookAt: async (p) => { bFlank176._look = { x: p?.x, y: p?.y, z: p?.z }; },
+    look: async () => {},
+    dig: async () => {}, placeBlock: async () => {}, chat() {},
+    on() { return bFlank176; }, once() { return bFlank176; }, removeListener() { return bFlank176; },
+  };
+  fort176.approachDemoteTargetNow(bFlank176, { x: 0, y: 69, z: 0 }, 90000, "no-safe-floor");
+  const stFlank176 = {
+    fortressContact: true,
+    _split5SpawnerDemoted: { x: 0, y: 69, z: 0, until: Date.now() + 90000, reason: "no-safe-floor", at: Date.now() },
+    _split5DemoteRetreat: { key: "0,69,0", n: 0, steps: 8, startX: 6.5, startZ: 0.5, startedAt: Date.now(), done: true },
+  };
+  const dFlank0176 = Math.hypot(6.5 - 0.5, 0.5 - 0.5);
+  const outFlank176 = await prog176.split5BlazeFarmStep(bFlank176, mc176, stFlank176, () => {}, { spawner: { x: 0, y: 69, z: 0 } });
+  const dFlank1176 = Math.hypot(bFlank176.entity.position.x - 0.5, bFlank176.entity.position.z - 0.5);
+  const mkGoto176 = (pos, onSetGoal) => {
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 176100, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots: new Array(46).fill(null) },
+      heldItem: { name: "stone_sword", count: 1 },
+      registry: { blocksArray: [], blocksByName: {}, itemsByName: {} },
+      blockAt(p) {
+        const name = Math.floor(p.y) <= 46 ? "nether_bricks" : "air";
+        return { name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: name === "air" ? "empty" : "block", getProperties: () => ({}), type: 1, metadata: 0 };
+      },
+      pathfinder: {
+        goal: null, movements: { _ours: true }, thinkTimeout: 2500, searchRadius: 48,
+        setGoal(g) { this.goal = g; if (onSetGoal) onSetGoal(bot, g); },
+        setMovements() {}, isBuilding: () => false,
+      },
+      setControlState() {}, clearControlStates() {},
+    });
+    return bot;
+  };
+  const guard176 = { demotedCenter: { x: 0.5, z: 0.5 }, startHp: 20, maxHpDrop: 6, blazeDist: 6 };
+  const outGrow176 = await executeAction(mkGoto176(new Vec3(4.5, 48, 0.5), (bot) => {
+    bot.entity.position = new Vec3(8.5, 48, 0.5);
+    bot.entities[17621] = { id: 17621, name: "blaze", isValid: true, position: new Vec3(9.2, 48, 0.5) };
+  }), { type: "goto", x: 14, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard176 }, mc176);
+  const outGoal176 = await executeAction(mkGoto176(new Vec3(4.5, 48, 0.5), (bot) => {
+    bot.entities[17622] = { id: 17622, name: "blaze", isValid: true, position: new Vec3(5.2, 48, 0.5) };
+  }), { type: "goto", x: 14, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard176 }, mc176);
+  const outClose176 = await executeAction(mkGoto176(new Vec3(8.5, 48, 0.5), (bot) => {
+    bot.entity.position = new Vec3(3.5, 48, 0.5);
+    bot.entities[17623] = { id: 17623, name: "blaze", isValid: true, position: new Vec3(4.2, 48, 0.5) };
+  }), { type: "goto", x: 16, y: 48, z: 0.5, range: 1, timeoutMs: 4000, netherExploreGuard: guard176 }, mc176);
+  check(
+    "iter176 demoted spawner at dH<8 flanks outward and netherExploreGuard allows outward dH growth",
+    dFlank0176 < 8 &&
+      outFlank176?.message === "demoted spawner cooldown flank" &&
+      dFlank1176 > dFlank0176 + 0.3 &&
+      !(Number(stFlank176._split5CampDemoteExitCooldownUntil || 0) > Date.now()) &&
+      outGrow176?.reason !== "nether-demoted-approach" && outGrow176?.reason !== "nether-hp-drop" &&
+      outGoal176?.reason !== "nether-demoted-approach" && outGoal176?.reason !== "nether-hp-drop" &&
+      outClose176?.ok === false && outClose176?.reason === "nether-demoted-approach",
+    `flank=${outFlank176?.message} d=${dFlank0176.toFixed(2)}->${dFlank1176.toFixed(2)} pos=${bFlank176.entity.position} dem=${JSON.stringify(stFlank176._split5SpawnerDemoted)} grow=${outGrow176?.reason} goal=${outGoal176?.reason} close=${outClose176?.reason}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

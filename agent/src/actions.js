@@ -3670,6 +3670,16 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       const me = bot?.entity?.position;
       if (!me || !guardHasCenter || !Number.isFinite(guardStartDH)) return false;
       const dH = Math.hypot(Number(me.x) - guardCx, Number(me.z) - guardCz);
+      const goalX = Number(goal?.x);
+      const goalZ = Number(goal?.z);
+      const goalDH = Number.isFinite(goalX) && Number.isFinite(goalZ)
+        ? Math.hypot(goalX - guardCx, goalZ - guardCz)
+        : NaN;
+      // Leaving the cage (dH grew, or the goal is farther and we have not
+      // closed) is not an approach. Closing inside 14m still aborts below.
+      const movingOut = dH > guardStartDH + 0.25
+        || (Number.isFinite(goalDH) && goalDH > dH && dH + 1e-3 >= guardStartDH);
+      if (movingOut) return false;
       if (!(dH < 14) || !(dH < guardStartDH - 0.05)) return false;
       const blazeClose = Object.values(bot?.entities || {}).some((e) => {
         if (!e?.position || e === bot.entity || e.isValid === false) return false;
