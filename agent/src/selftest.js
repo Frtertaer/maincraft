@@ -26718,6 +26718,180 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter186: unblock a walled, quiet hp<=8 cage bite, release a stalled recovery
+// hold, veto the unarmoured long lunge into a dense point-blank cage, fire the
+// emergency screen past crowdWallTried, and require real clutch displacement.
+{
+  const prog186 = await import("./progression.js");
+  const key186 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock186 = (name, pos) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    diggable: !/^(air|cave_air|void_air)$/.test(name),
+    getProperties: () => ({}),
+  });
+  const mk186 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = true, floorAt = null } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 186000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key186(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : floorAt ? floorAt(p) : "air";
+        return nblock186(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 6); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 100, stopDigging() {}, chat() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+      _hist: hist,
+    };
+    return bot;
+  };
+  // Own cover brick between bot and pack: the only thing that blocks los here.
+  const shieldWall186 = (size = 4) => {
+    const w = {};
+    for (let x = -size; x <= size; x++) for (let z = -size; z <= size; z++) w[key186(x, 47, z)] = "nether_bricks";
+    for (const y of [48, 49, 50]) for (const z of [-1, 0, 1]) w[key186(1, y, z)] = "nether_bricks";
+    return w;
+  };
+  const mkPack186 = (bot, n, dist) => {
+    for (let i = 0; i < n; i++) {
+      bot.entities[18600 + i] = { id: 18600 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + dist, 48, 0.2 + i * 0.15) };
+    }
+  };
+
+  // 1) iter186: walled no-LOS hp<=8 food<18 may bite (own _split5WallCells).
+  {
+    const wallCells = { [key186(1, 48, 0)]: { x: 1, y: 48, z: 0, at: Date.now() } };
+    const mkOpen186 = (hp, food) => {
+      const b = mk186(shieldWall186(), { health: hp, food, items: [{ name: "cooked_porkchop", count: 6 }] });
+      mkPack186(b, 4, 2.2);
+      return b;
+    };
+    const bOpen186 = mkOpen186(8, 16);
+    const bWalled186 = mkOpen186(8, 16);
+    const bFresh186 = mkOpen186(8, 16);
+    bFresh186._lastHurtAt = Date.now() - 200;
+    const bHot186 = mkOpen186(14, 16);
+    const expOpen186 = prog186.split5ClosePackEatExposure(bOpen186, null);
+    const expWalled186 = prog186.split5ClosePackEatExposure(bWalled186, { _split5WallCells: wallCells });
+    const expFresh186 = prog186.split5ClosePackEatExposure(bFresh186, { _split5WallCells: wallCells });
+    const expHot186 = prog186.split5ClosePackEatExposure(bHot186, { _split5WallCells: wallCells });
+    const bEat186 = mk186(shieldWall186(), { health: 7, food: 15, items: [{ name: "cooked_porkchop", count: 6 }] });
+    mkPack186(bEat186, 4, 2.2);
+    const outEat186 = await prog186.split5BlazeFarmStep(
+      bEat186,
+      { itemsByName: {}, blocksByName: {}, itemsById: {} },
+      { fortressContact: true, _split5WallCells: wallCells, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 7, reason: "low-hp" } },
+      () => {}
+    );
+    check(
+      "iter186 walled no-LOS hp<=8 food<18 bypasses close-pack eat exposure and allows urgent eat",
+      expOpen186 === true && expWalled186 === false && expFresh186 === true && expHot186 === true &&
+        bEat186._hist.includes("consume") &&
+        bEat186.food > 15 &&
+        /^(blaze recovery hold|blaze recovery eat|blaze bailout eat)$/.test(outEat186?.message || ""),
+      `open=${expOpen186} walled=${expWalled186} fresh=${expFresh186} hot=${expHot186} msg=${outEat186?.message} food=${bEat186.food} hist=${bEat186._hist.join(",").slice(0, 140)}`
+    );
+  }
+
+  // 2) iter186: six empty holds release the latch only while quiet and no-LOS.
+  {
+    const bQuiet186 = mk186(shieldWall186(), { health: 6, food: 16 });
+    mkPack186(bQuiet186, 6, 2.2);
+    const bHurt186 = mk186(shieldWall186(), { health: 6, food: 16 });
+    mkPack186(bHurt186, 6, 2.2);
+    bHurt186._hurtTrail = [Date.now() - 300];
+    const bLos186 = mk186({ ...shieldWall186(), [key186(1, 48, 0)]: "air", [key186(1, 49, 0)]: "air", [key186(1, 50, 0)]: "air" }, { health: 6, food: 16 });
+    mkPack186(bLos186, 6, 2.2);
+    const relQuiet186 = prog186.split5RecoveryStallRelease(bQuiet186, 6);
+    const relSoon186 = prog186.split5RecoveryStallRelease(bQuiet186, 5);
+    const relHurt186 = prog186.split5RecoveryStallRelease(bHurt186, 6);
+    const relLos186 = prog186.split5RecoveryStallRelease(bLos186, 6);
+    // a single-step hold must still be a plain hold (latched, no release)
+    const bOne186 = mk186(shieldWall186(), { health: 6, food: 16 });
+    mkPack186(bOne186, 6, 2.2);
+    const stOne186 = { fortressContact: true, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 6, reason: "low-hp" } };
+    const outOne186 = await prog186.split5BlazeFarmStep(bOne186, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stOne186, () => {});
+    check(
+      "iter186 empty recovery hold >=6 without fresh hurt and LOS releases latch while single-step hold stays intact",
+      relQuiet186 === true && relSoon186 === false && relHurt186 === false && relLos186 === false &&
+        outOne186?.message === "blaze recovery hold" &&
+        !!stOne186._split5BlazeRecovery &&
+        (stOne186._split5RecoveryEmptyHold?.n || 0) === 1,
+      `quiet=${relQuiet186} soon=${relSoon186} hurt=${relHurt186} los=${relLos186} msg=${outOne186?.message} rec=${!!stOne186._split5BlazeRecovery} n=${stOne186._split5RecoveryEmptyHold?.n}`
+    );
+  }
+
+  // 3) iter186: unarmoured long-range step into crowd>=4 at cellD<2.5 is vetoed.
+  {
+    const bOut186 = mk186({}, { health: 20, shield45: false, items: [{ name: "stone_sword", count: 1 }] });
+    for (let i = 0; i < 5; i++) {
+      bOut186.entities[18630 + i] = { id: 18630 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(9.8 + (i % 2) * 0.2, 48, 0.2 + i * 0.18) };
+    }
+    const spawner186 = { x: 8, y: 48, z: 0 };
+    const lungeCell186 = { x: 8, y: 48, z: 0 };
+    const ringCell186 = { x: 4, y: 48, z: 0 };
+    const vetoLunge186 = prog186.split5ClosePackCageVeto(bOut186, lungeCell186, spawner186);
+    const vetoRing186 = prog186.split5ClosePackCageVeto(bOut186, ringCell186, spawner186);
+    const bArmored186 = mk186({}, { health: 20, shield45: false, items: [{ name: "netherite_chestplate", count: 1 }] });
+    bArmored186.inventory.slots[6] = { name: "netherite_chestplate", count: 1 };
+    for (let i = 0; i < 5; i++) {
+      bArmored186.entities[18640 + i] = { id: 18640 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(9.8 + (i % 2) * 0.2, 48, 0.2 + i * 0.18) };
+    }
+    const vetoArmored186 = prog186.split5ClosePackCageVeto(bArmored186, lungeCell186, spawner186);
+    check(
+      "iter186 unarmored long-range step into crowd>=4 at cellD<2.5 from >4.5m is vetoed",
+      vetoLunge186 === true && vetoRing186 === false && vetoArmored186 === false,
+      `lunge=${vetoLunge186} ring=${vetoRing186} armored=${vetoArmored186}`
+    );
+  }
+
+  // 4) iter186: emergencyScreen fires past crowdWallTried at hp<=16 close pack.
+  {
+    const em186 = (o) => prog186.split5EmergencyScreenNow(o);
+    const bBoxed186 = mk186({}, { health: 14, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    for (let i = 0; i < 6; i++) {
+      bBoxed186.entities[18660 + i] = { id: 18660 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(1.1 + (i % 3) * 0.2, 48, 0.2 + Math.floor(i / 3) * 0.3) };
+    }
+    const stBoxed186 = { _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 14 } };
+    const outBoxed186 = await prog186.split5BlazeSafetyResponse(
+      bBoxed186, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stBoxed186,
+      { reason: "low-hp", cover: true, hurtCount: 1, direct: Object.values(bBoxed186.entities), nearby: Object.values(bBoxed186.entities) },
+      Object.values(bBoxed186.entities), null, Date.now() + 5000
+    );
+    const displaced186 = prog186.split5ClutchDisplaced({ x: 0.5, z: 0.5 }, { x: 0.5, z: 0.85 });
+    const still186 = prog186.split5ClutchDisplaced({ x: 0.5, z: 0.5 }, { x: 0.5, z: 0.5 });
+    const slid186 = prog186.split5ClutchDisplaced({ x: 0.5, z: 0.5 }, { x: 0.5, z: 0.7 });
+    check(
+      "iter186 emergencyScreen fires despite crowdWallTried at hp<=16 close-pack<=2.5m and clutch verifies displacement",
+      em186({ hpNow: 16, closePackCount: 2, closePackNearestD: 1.5 }) === true &&
+        em186({ hpNow: 16, closePackCount: 2, closePackNearestD: 1.5, pinnedClose: true }) === true &&
+        /^(blaze bailout walloff|blaze bailout clutch-break|blaze bailout backpedal|blaze bailout defensive-swing|blaze bailout outward-retreat|blaze bailout retreat|blaze bailout deep-retreat)$/.test(outBoxed186?.message || "") &&
+        displaced186 === true && still186 === false && slid186 === false,
+      `em=${em186({ hpNow: 16, closePackCount: 2, closePackNearestD: 1.5 })} msg=${outBoxed186?.message} moved=${displaced186} still=${still186} slid=${slid186} hist=${bBoxed186._hist.join(",").slice(0, 120)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

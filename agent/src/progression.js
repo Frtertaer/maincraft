@@ -30134,6 +30134,47 @@ export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
   return best;
 }
 
+// iter186: six consecutive empty recovery holds at any hp mean the cage bite is
+// unreachable (slot_3 sat at hp6/food16 for 383 steps). Release the latch, but
+// only while quiet (no hurt in the last 2s) and with no direct los — under open
+// fire or a fresh hurt the hold stays put and this returns false.
+export function split5RecoveryStallRelease(bot, emptyHoldN = 0) {
+  if (Number(emptyHoldN || 0) < 6) return false;
+  const now = Date.now();
+  const freshHurt = (Array.isArray(bot?._hurtTrail) ? bot._hurtTrail.some((t) => Number.isFinite(t) && now - t <= 2000) : false) ||
+    (Number(bot?._lastHurtAt || 0) > 0 && now - Number(bot._lastHurtAt) < 2000);
+  if (freshHurt) return false;
+  return !split5DirectBlazeLos(bot);
+}
+
+// iter186 slot_2: a clutch-break must prove real displacement — a 0.3s sprint
+// on a blocked cell can report success while the bot stands still.
+export function split5ClutchDisplaced(fromPos, toPos) {
+  if (!fromPos || !toPos) return false;
+  return Math.hypot(Number(toPos.x) - Number(fromPos.x), Number(toPos.z) - Number(fromPos.z)) >= 0.35;
+}
+
+// iter186 slot_2: the unarmoured long-range step into a dense cage (@209 ->
+// @218, 10.6m straight to 1.7m, b=6) is the held-box death. A cell that is
+// point-blank (cellD < 2.5m) and crowded (>=4 within 6m) may not be accepted
+// while the bot is still outside (nothing closer than 4.5m) and unarmoured.
+// iter157's bounded step-in sits on the >=3.45m ring and is never affected.
+export function split5ClosePackCageVeto(bot, cell, spawnerPos) {
+  if (!cell) return false;
+  const armored = armorPoints([5, 6, 7, 8].map((s) => bot?.inventory?.slots?.[s]).filter(Boolean)) > 0;
+  if (armored) return false;
+  const center = split5SpawnerCenter(spawnerPos);
+  const cellCenter = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
+  const cellD = center ? dist3(cellCenter, center) : Infinity;
+  if (!(cellD < 2.5)) return false;
+  const blazes = split5BlazeEntities(bot, 32);
+  const cellCrowd = blazes.filter((b) => b?.position && dist3(cellCenter, b.position) <= 6).length;
+  const mePos = bot?.entity?.position;
+  const nearest = blazes[0]?.position;
+  const curNearestD = mePos && nearest ? dist3(mePos, nearest) : Infinity;
+  return cellCrowd >= 4 && curNearestD > 4.5;
+}
+
 export function split5SpawnerCrowdList(bot, spawnerPos) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return [];
@@ -30407,14 +30448,30 @@ function split5BlazeEatWindow(bot) {
 export function split5ClosePackEatExposure(bot, state = null) {
   const me = bot?.entity?.position;
   if (!me) return true;
+  const now = Date.now();
+  const walled = split5WalloffTrail(state).some((r) => now - Number(r?.at || 0) < 6000 && dist3(me, r) <= 3.2);
   const direct = split5DirectBlazeLos(bot);
+  // iter186: a walled, quiet, critical-hp bot may bite from behind its own cover
+  // block instead of holding forever in the cage (slot_3: hp6 food16 with 6-7
+  // blazes inside 2.2m and deaths=0 for 383 steps). Own wall cells only, no
+  // direct los and no hurt in the last 2.5s — an open-lane pack at 2.2m or a
+  // fresh hurt (iter161/163/166 fixtures) keeps the original veto untouched.
+  if (!walled && Number(bot?.health ?? 20) <= 8 && Number(bot?.food ?? 20) < 18) {
+    const wallBox = state?._split5WallCells && typeof state._split5WallCells === "object" ? state._split5WallCells : null;
+    const ownWall = !!wallBox && Object.keys(wallBox).some((k) => {
+      const c = wallBox[k];
+      if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.z)) return false;
+      return dist3(me, c) <= 3.2;
+    });
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    const quiet = !hurtAt || now - hurtAt >= 2500;
+    if (ownWall && quiet && !direct) return false;
+  }
   if (direct?.position && dist3(me, direct.position) <= 2.4) return true;
   const pack = split5ProximityBlazePack(bot, 3.5);
   if (!pack || (pack.list?.length || 0) < 4) return false;
   if (pack.list.some((b) => split5LineOfSight(bot, me, b.position))) return true;
   if (pack.nearest?.position && dist3(me, pack.nearest.position) <= 2.4) return true;
-  const now = Date.now();
-  const walled = split5WalloffTrail(state).some((r) => now - Number(r?.at || 0) < 6000 && dist3(me, r) <= 3.2);
   return !walled;
 }
 
@@ -30497,7 +30554,10 @@ async function split5CoverEat(bot, threatPos, opts = null) {
     const onFireFlag = bot?.onFire === true || (typeof bot?.onFire === "function" ? (() => { try { return bot.onFire() === true; } catch { return false; } })() : false);
     const burningEat = onFireFlag || split5BotBurning(bot) || !!opts?.danger?.burning;
     const farEmergency = !burningEat && !split5FeetFire(bot) && nearestEatD > 4.5 && !!split5CoverFoodItem(bot);
-    if (directLos && !farEmergency) return false;
+    // iter186: a cage bite that split5ClosePackEatExposure already cleared behind
+    // our own wall must not be re-vetoed by the raw los blaze here.
+    const walledBite = !split5ClosePackEatExposure(bot, opts?.state);
+    if (directLos && !farEmergency && !walledBite) return false;
     emergencyLos = !!(farEmergency && directLos);
   }
   const nowEat = Date.now();
@@ -30626,6 +30686,25 @@ export async function split5BailoutHeldClutch(bot, mcData, state, spawnerPos, av
     bot.setControlState?.("sprint", false);
   } catch { /* controls are best-effort */ }
   await split5AimShield(bot, pack.nearest.position, { force: true });
+  // iter186 slot_2: at point-blank contact (<=1.2m) a "clutch-break" that never
+  // moved the bot is the held-box death (@218,56,-217 hp9 b=6@0.6m, step 351).
+  // Require real displacement there and try one free side cell before handing
+  // the step to the next fallback instead of masking a stationary hold.
+  if (nearestD <= 1.2) {
+    const afterPos = bot?.entity?.position;
+    const moved = split5ClutchDisplaced(me, afterPos);
+    if (!moved) {
+      const side = split5EmergencyBlazeSidestepCell(bot, pack, spawnerPos);
+      if (side) {
+        const stepped = await split5DirectStep(bot, side, pack.nearest.position, {
+          timeoutMs: Math.min(620, Math.max(220, deadline - Date.now() - 150)),
+        }).catch(() => false);
+        const outPos = bot?.entity?.position;
+        if (stepped && split5ClutchDisplaced(me, outPos)) return "blaze bailout clutch-break";
+      }
+      return null;
+    }
+  }
   return "blaze bailout clutch-break";
 }
 
@@ -30899,7 +30978,8 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       emptyHoldN = grewHold ? 0 : Number(prevHold?.n || 0) + 1;
       state._split5RecoveryEmptyHold = { n: emptyHoldN, hp: hpQuiet, food: foodQuiet, at: Date.now() };
     }
-    if (hpQuiet >= 12 && !split5BotBurning(bot) && !split5FeetFire(bot) && (noQuietFood || emptyHoldN >= 6)) {
+    const stalledRelease = split5RecoveryStallRelease(bot, emptyHoldN);
+    if ((hpQuiet >= 12 || stalledRelease) && !split5BotBurning(bot) && !split5FeetFire(bot) && (noQuietFood || emptyHoldN >= 6)) {
       const recoveryWasSet = !!state?._split5BlazeRecovery;
       if (recoveryWasSet) state._split5BlazeRecovery = null;
       if (state && typeof state === "object") state._split5RecoveryEmptyHold = null;
@@ -31213,7 +31293,11 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       return { message: "blaze bailout retreat", fireStep };
     }
     const emergencyScreen = split5EmergencyScreenNow({ hpNow, repeatedHurt, pinnedClose, pocketShelter, closePackCount, closePackNearestD });
-    if (emergencyScreen && actionTime(220) && (!pinnedClose || !crowdWallTried) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
+    // iter186: an ordinary walloff that failed in this same step must not veto
+    // the emergency screen — at hp<=16 with a pack inside 2.5m the last resort
+    // still has to try. The double-walloff loop guard stays.
+    const emergencyMustFire = hpNow <= 16 && closePackCount >= 2 && closePackNearestD <= 2.5;
+    if (emergencyScreen && actionTime(220) && (emergencyMustFire || !pinnedClose || !crowdWallTried) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
       const walledEmergency = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedClose ? { emergency: true } : null);
       await split5ShieldToward(bot, threatPos);
       if (walledEmergency) {
@@ -34333,11 +34417,15 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       ) {
         const armored = armorPoints([5, 6, 7, 8].map((s) => bot?.inventory?.slots?.[s]).filter(Boolean)) > 0;
         const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 4000;
+        const center = split5SpawnerCenter(spawner.position);
+        const cellCenter = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
+        const cellD = center ? dist3(cellCenter, center) : Infinity;
         if (!armored && freshHurt && (bot?._hurtTrail || []).some((t) => Date.now() - Number(t) < 2500)) {
-          const center = split5SpawnerCenter(spawner.position);
-          const cellD = center ? dist3({ x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 }, center) : Infinity;
           if (cellD < 4.5) return false;
         }
+        // iter186 slot_2: never run the unarmoured 9-block lunge into a
+        // point-blank crowded cell from outside.
+        if (split5ClosePackCageVeto(bot, cell, spawner.position)) return false;
       }
       return spawner?.position ? split5SpawnerContactCellSafe(bot, spawner.position, cell) : true;
     };
