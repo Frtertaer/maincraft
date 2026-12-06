@@ -25922,6 +25922,133 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter180: fractional enderman threshold/handoff, fresh-hurt non-enderman
+// counter, and the emergency safe-raw eat gate. Each case must FAIL on the
+// baseline with its own detail string rather than throw out of the suite.
+{
+  const prog180 = await import("./progression.js");
+  const key180 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock180 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mk180 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = false } = {}) => {
+    const world = new Map();
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 180000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key180(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : Math.floor(p.y) === 47 ? "netherrack" : "air";
+        return nblock180(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 8); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); }, chat() {},
+      dig: async () => false, digTime: () => 100, placeBlock: async () => { hist.push("place"); },
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _world: world, _hist: hist, _controls: controls,
+    };
+    return bot;
+  };
+  const mc180 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+  // A: fractional hp 14.4 stays in the enderman breakaway, and a +0.2 regen
+  // tick must not reset the breakaway loop (the next call still reaches handoff).
+  {
+    const bFrac180 = mk180({ health: 14.4, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    bFrac180.entities[18011] = { id: 18011, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), velocity: new Vec3(0, 0, 0), angry: true };
+    const stFrac180 = { fortressContact: true };
+    const farm180 = (b) => prog180.split5BlazeFarmStep(b, mc180, stFrac180, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    const outFracA180 = await farm180(bFrac180);
+    const recFrac180 = stFrac180._split5MeleeYield?.["id:18011"];
+    const breakNAfterA180 = Number(recFrac180?.breakN || 0);
+    bFrac180.health = 14.6;
+    const outFracB180 = await farm180(bFrac180);
+    check(
+      "iter180: enderman hp14.4 stays in breakaway and +0.2 regen does not reset the breakaway loop",
+      outFracA180?.message === "blaze melee-threat breakaway enderman" &&
+        bFrac180._hist.includes("attack:enderman") &&
+        breakNAfterA180 >= 1 &&
+        outFracB180?.message === "blaze melee-threat handoff enderman",
+      `a=${outFracA180?.message} n=${breakNAfterA180} b=${outFracB180?.message} rec=${JSON.stringify(recFrac180 || null)}`
+    );
+  }
+
+  // B: enderman at hp<=8 must keep the active breakaway + counter instead of
+  // handing off to a reflex that kites instead of finishing the enderman.
+  {
+    const bLow180 = mk180({ health: 7, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    bLow180.entities[18021] = { id: 18021, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), velocity: new Vec3(0, 0, 0), angry: true };
+    const stLow180 = { fortressContact: true };
+    const msgsLow180 = [];
+    for (let i = 0; i < 4; i++) msgsLow180.push((await prog180.split5BlazeFarmStep(bLow180, mc180, stLow180, () => {}, { spawner: { x: 6, y: 48, z: 0 } }))?.message || "null");
+    const recLow180 = stLow180._split5MeleeYield?.["id:18021"];
+    check(
+      "iter180: enderman at hp<=8 stays in breakaway+attack instead of a reflex handoff",
+      msgsLow180.every((m) => m === "blaze melee-threat breakaway enderman") &&
+        bLow180._hist.includes("attack:enderman") &&
+        !(Number(recLow180?.handoffUntil || 0) > Date.now()),
+      `msgs=${msgsLow180.join("|")} rec=${JSON.stringify(recLow180 || null)}`
+    );
+  }
+
+  // C: a non-enderman melee threat (piglin) with hp<=14.9 and a fresh hurt must
+  // counter immediately, skipping the five empty yields.
+  {
+    const bFresh180 = mk180({ health: 12, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    bFresh180._lastHurtAt = Date.now() - 500;
+    bFresh180.entities[18031] = { id: 18031, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    const stFresh180 = { fortressContact: true };
+    const outFresh180 = await prog180.split5BlazeFarmStep(bFresh180, mc180, stFresh180, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    check(
+      "iter180: fresh-hurt piglin at hp<=14.9 counters immediately without five empty yields",
+      outFresh180?.message === "blaze melee-threat counter piglin" &&
+        bFresh180._hist.includes("attack:piglin") &&
+        Number(stFresh180._split5SwingAt || 0) > 0,
+      `out=${outFresh180?.message} hist=${bFresh180._hist.join(",").slice(0, 160)} swing=${stFresh180._split5SwingAt}`
+    );
+  }
+
+  // D: at hp<=6 a safe raw ration is eaten even with a partial bar; raw chicken
+  // is still refused (SAFE_RAW invariant).
+  {
+    const bRaw180 = mk180({ health: 5, food: 16, items: [{ name: "beef", count: 2 }] });
+    const fedRaw180 = await prog180.ensureFed(bRaw180, mc180, () => {}, {});
+    const bChick180 = mk180({ health: 5, food: 16, items: [{ name: "chicken", count: 2 }] });
+    const fedChick180 = await prog180.ensureFed(bChick180, mc180, () => {}, {});
+    check(
+      "iter180: rawEatAllowed eats SAFE_RAW at hp<=6 food=16 and still refuses raw chicken",
+      fedRaw180?.ate === true &&
+        bRaw180.food > 16 &&
+        bRaw180._hist.includes("consume") &&
+        fedChick180?.ate === false &&
+        bChick180.food === 16 &&
+        !bChick180._hist.includes("consume"),
+      `raw=${JSON.stringify(fedRaw180)},${bRaw180.food} chick=${JSON.stringify(fedChick180)},${bChick180.food} hist=${bRaw180._hist.join(",")}|${bChick180._hist.join(",")}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

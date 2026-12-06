@@ -12022,6 +12022,10 @@ function rawEatAllowed(bot) {
   // for (run 144121: "healing" looped 50+ steps at food=2 hp=6 while a raw
   // mutton sat in the bag uneaten, because furnaceReady() was true and the
   // raw-eat gate demanded food===0)
+  // iter180: at critical hp a safe raw ration (no raw chicken / rotten flesh)
+  // must actually be eaten before the bar empties — hp5/food16 used to stand
+  // there printing "nothing eaten" because the gate demanded food<=4.
+  if (hp <= 6 && food < 20) return true;
   return food <= 4;
 }
 // smelts to a denser ration — raw meat plus baked potato and dried kelp
@@ -27858,7 +27862,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   const entity = threat?.e || threat;
   const threatName = threat?.name || entity?.name || "unknown";
   const allowFallback = opts?.allowFallback !== false;
-  const lowOrBurn = Number(bot?.health ?? 20) <= 14 || split5BotBurning(bot) || split5FeetFire(bot);
+  const lowOrBurn = Number(bot?.health ?? 20) <= 14.9 || split5BotBurning(bot) || split5FeetFire(bot);
   const box = split5MeleeYieldBox(bot, state);
   const yieldKey = split5MeleeYieldKey(threat);
   if (box && yieldKey && (!box[yieldKey] || typeof box[yieldKey] !== "object")) {
@@ -27877,7 +27881,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const prior = rec.breakAt ? { x: Number(rec.breakX), z: Number(rec.breakZ), at: Number(rec.breakAt), hp: Number(rec.breakHp ?? 0) } : null;
     const fresh = !!(prior && Date.now() - prior.at <= 6000);
     const moved = fresh && meP ? Math.hypot(Number(meP.x) - prior.x, Number(meP.z) - prior.z) : Infinity;
-    const hpRose = fresh ? Number(bot?.health ?? 20) > prior.hp + 0.05 : false;
+    const hpRose = fresh ? Number(bot?.health ?? 20) > prior.hp + 0.5 : false;
     rec.breakN = fresh && moved < 2.5 && !hpRose ? Number(rec.breakN || 0) + 1 : 1;
     rec.breakAt = Date.now();
     rec.breakX = meP?.x ?? 0;
@@ -27904,7 +27908,9 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       bot._combatInterruptTarget = threatName;
     } catch {}
   };
-  if (threatName === "enderman" && Number(recNow()?.handoffUntil || 0) > Date.now()) {
+  // iter180: below hp<=8 CombatReflex flees/kites instead of finishing the
+  // enderman, so an armed handoff lock must not swallow the active breakaway.
+  if (threatName === "enderman" && Number(bot?.health ?? 20) > 8 && Number(recNow()?.handoffUntil || 0) > Date.now()) {
     const id = entity?.id;
     if (id != null) {
       try {
@@ -27980,7 +27986,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // iter178: an enderman hit at hp20 is -7 (20 -> 13), so at hp<=14 the first
   // strike already landed — the passive yield (look y+1.2, wait five empty
   // steps) is a death. Counter once while in reach, then break away shielded.
-  if (threatName === "enderman" && Number(bot?.health ?? 20) <= 14) {
+  if (threatName === "enderman" && Number(bot?.health ?? 20) <= 14.9) {
     try {
       const me = bot?.entity?.position;
       const d = me && entity?.position ? dist3(me, entity.position) : Infinity;
@@ -28007,9 +28013,41 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     // Two breakaways that neither displace the bot nor restore hp mean the
     // square is a trap, not an escape: stop circling and let the reflex own
     // the enderman (it can counter-swing at a 4s cadence) while we burn out.
-    if (noteBreakawayLoop() >= 2) {
+    // iter180: at hp<=8 the reflex flees/kites instead of finishing, so keep
+    // the active breakaway + counter swing here rather than handing it off.
+    if (Number(bot?.health ?? 20) > 8 && noteBreakawayLoop() >= 2) {
       handoffToReflex(8000);
       return split5FarmResult(`blaze melee-threat handoff ${threatName}`, rods);
+    }
+    await breakAway();
+    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+  }
+  // iter180: a non-enderman melee threat (piglin etc.) that just landed a hit
+  // at low hp must be countered immediately (shield up) instead of burning the
+  // five empty yields. A mock without a fresh _lastHurtAt keeps the old yield.
+  const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+  if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
+    await split5AimShield(bot, threatPos, { force: true });
+    const meFresh = bot?.entity?.position;
+    const dFresh = meFresh && threatPos ? dist3(meFresh, threatPos) : Infinity;
+    const canCounterFresh = !!(entity?.position && meFresh && dFresh <= 3.4 && Math.abs((entity.position?.y ?? meFresh.y) - meFresh.y) <= 2.4 && split5LineOfSight(bot, meFresh, entity.position));
+    if (canCounterFresh && typeof bot.attack === "function") {
+      const weaponFresh = await split5EnsureWeapon(bot, mcData).catch(() => null);
+      if (weaponFresh || bot.heldItem) {
+        try {
+          if (weaponFresh && bot.heldItem?.name !== weaponFresh.name) await bot.equip?.(weaponFresh, "hand");
+          deactivateShieldUse(bot);
+          await Promise.resolve(bot.attack(entity));
+          if (state && typeof state === "object") state._split5SwingAt = Date.now();
+          try {
+            bot._combatReflexHitAt = Date.now();
+            bot._combatReflexHitTarget = { id: entity.id, name: threat.name };
+          } catch {}
+        } catch {}
+        await split5AimShield(bot, threatPos, { force: true });
+        noteFallbackCycle(split5MeleeYieldContactNow(bot, threat) ? "counter" : "counter-miss");
+        return split5FarmResult(`blaze melee-threat counter ${threatName}`, rods);
+      }
     }
     await breakAway();
     return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
@@ -28035,13 +28073,16 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
           if (weapon && bot.heldItem?.name !== weapon.name) await bot.equip?.(weapon, "hand");
           deactivateShieldUse(bot);
           await Promise.resolve(bot.attack(entity));
+          if (state && typeof state === "object") state._split5SwingAt = Date.now();
           try {
             bot._combatReflexHitAt = Date.now();
             bot._combatReflexHitTarget = { id: entity.id, name: threat.name };
           } catch {}
         } catch {}
         await split5AimShield(bot, threatPos, { force: true });
-        noteFallbackCycle("counter");
+        // iter180: an empty whiff must not book a successful counter — only a
+        // swing with the entity still in contact counts as progress.
+        noteFallbackCycle(split5MeleeYieldContactNow(bot, threat) ? "counter" : "counter-miss");
         return split5FarmResult(`blaze melee-threat counter ${threatName}`, rods);
       }
     }
@@ -33802,6 +33843,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     return scanOut;
   };
   const runBlazeSafety = async (scan, rodsNow) => {
+    // iter180: a close enderman beating on hp2..9 with no blaze inside 10m LOS
+    // must not be parked in a synthetic blaze recovery hold — hand the step to
+    // the melee yield (it counters/breaks away) before the recovery branch.
+    const closeEnderman = split5MeleeThreats(bot, 4.5).find((t) => t?.name === "enderman") || null;
+    if (closeEnderman && !split5CloseBlazeLos(bot, 10)) {
+      const yielded = await split5YieldMeleeThreat(bot, closeEnderman, rodsNow, state, mcData, deadline).catch(() => null);
+      if (yielded) return yielded;
+    }
     const danger = scan.danger || { reason: "recovery", cover: true, feetFire: split5FeetFire(bot), nearby: scan.nearby };
     const safety = await split5BlazeSafetyResponse(bot, mcData, state, danger, scan.nearby, spawner?.position || null, deadline);
     if (safety?.yieldMelee) {
