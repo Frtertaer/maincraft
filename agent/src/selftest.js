@@ -26148,6 +26148,107 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter182: a re-armed ignoreUntil must not freeze the bot out of a losing
+// fight (fresh-hurt counter / blaze safety) nor re-arm itself forever at calm
+// hp. Each case fails on the iter181 baseline with its own detail string.
+{
+  const prog182 = await import("./progression.js");
+  const mc182 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const nblock182 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mk182 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [{ name: "stone_sword", count: 1 }], shield45 = true } = {}) => {
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 182000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) { return nblock182(Math.floor(p.y) === 47 ? "netherrack" : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 8); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); }, chat() {},
+      dig: async () => false, digTime: () => 100, placeBlock: async () => { hist.push("place"); },
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist,
+    };
+    return bot;
+  };
+  const seed182 = { spawner: { x: 6, y: 48, z: 0 } };
+  const farm182 = (b, st) => prog182.split5BlazeFarmStep(b, mc182, st, () => {}, seed182);
+
+  // A: an active ignore with a fresh hit and the threat in reach falls through
+  // to the counter instead of the frozen breakaway.
+  {
+    const bA182 = mk182({ health: 12 });
+    bA182._lastHurtAt = Date.now() - 500;
+    bA182.entities[18211] = { id: 18211, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    bA182.entities[18212] = { id: 18212, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20, 48, 0.5) };
+    const stA182 = { fortressContact: true, _split5MeleeYield: { "id:18211": { n: 0, lastAt: 0, until: 0, confirmAt: 0, fallbackCycles: 0, ignoreUntil: Date.now() + 10000 } } };
+    const outA182 = await farm182(bA182, stA182);
+    check(
+      "iter182: active ignoreUntil falls through to counter on fresh hurt within melee reach",
+      outA182?.message === "blaze melee-threat counter piglin" && bA182._hist.includes("attack:piglin"),
+      `out=${outA182?.message} hist=${bA182._hist.join(",").slice(0, 160)}`
+    );
+  }
+
+  // B: the same active ignore, but the threat is out of reach and a blaze is
+  // pouring fire at hp<=10: drop the latch and let blaze safety own the step.
+  {
+    const bB182 = mk182({ health: 8 });
+    bB182._lastHurtAt = Date.now() - 500;
+    bB182.entities[18221] = { id: 18221, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+    bB182.entities[18222] = { id: 18222, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+    bB182.entities[18223] = { id: 18223, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20, 48, 0.5) };
+    const stB182 = { fortressContact: true, _split5MeleeYield: { "id:18221": { n: 0, lastAt: 0, until: 0, confirmAt: 0, fallbackCycles: 0, ignoreUntil: Date.now() + 10000 } } };
+    const outB182 = await farm182(bB182, stB182);
+    const recB182 = stB182._split5MeleeYield["id:18221"];
+    check(
+      "iter182: active ignoreUntil yields null to blaze safety when low-hp under blaze fire outside melee reach",
+      Number(recB182?.ignoreUntil || 0) === 0 &&
+        Number(recB182?.ignoreArms || 0) === 0 &&
+        outB182?.message !== "blaze yield melee-threat piglin",
+      `out=${outB182?.message} rec=${JSON.stringify(recB182 || null)}`
+    );
+  }
+
+  // C: at calm hp=20 with no fresh hit, repeated release cycles must not
+  // re-arm the 14s ignore (Slot 1 spun 16 cycles into STALL_DETECTED).
+  {
+    const bC182 = mk182({ health: 20 });
+    bC182.entities[18231] = { id: 18231, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+    bC182.entities[18232] = { id: 18232, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20, 48, 0.5) };
+    const stC182 = { fortressContact: true };
+    const msgsC182 = [];
+    for (let i = 0; i < 6; i++) msgsC182.push((await farm182(bC182, stC182))?.message || "null");
+    const recC182 = stC182._split5MeleeYield?.["id:18231"];
+    check(
+      "iter182: release at calm hp=20 does not infinitely re-arm ignoreUntil loop",
+      msgsC182[msgsC182.length - 1] === "blaze melee-threat release piglin" &&
+        Number(recC182?.ignoreArms || 0) === 0 &&
+        Number(recC182?.ignoreUntil || 0) === 0,
+      `msgs=${msgsC182.join("|")} rec=${JSON.stringify(recC182 || null)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

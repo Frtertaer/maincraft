@@ -27895,6 +27895,12 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     box[yieldKey] = { n: 0, lastAt: 0, until: 0, hp: null, hurtAt: 0, hitAt: 0, confirmAt: 0, fallbackCycles: 0, ignoreUntil: 0 };
   }
   const recNow = () => (box && yieldKey && box[yieldKey] && typeof box[yieldKey] === "object" ? box[yieldKey] : null);
+  // iter182: remember the hp seen on the previous yield pass so a re-armed
+  // ignore only refires while the threat is actually costing health.
+  const recEntry = recNow();
+  const hpEntry = Number(bot?.health ?? 20);
+  const falling = !!(recEntry && recEntry.hpEntry != null && hpEntry < Number(recEntry.hpEntry) - 0.4);
+  if (recEntry) recEntry.hpEntry = hpEntry;
   // iter179 slot_1: the hp<=14 enderman branch below counters once, then
   // breakAway()s — and did so for 8 straight steps inside the same 4x2 box
   // (@199..203,-234..-236) while hp fell 12 -> 6 to fire ticks. A breakaway
@@ -27969,6 +27975,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     if (rec) {
       rec.ignoreUntil = until;
       rec.fallbackCycles = 0;
+      rec.ignoreArms = Number(rec.ignoreArms || 0) + 1;
       rec.until = Math.max(Number(rec.until || 0), until);
     }
     const id = entity?.id;
@@ -28000,8 +28007,39 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   };
   if (Number(recNow()?.ignoreUntil || 0) > Date.now()) {
     if (!allowFallback && !(threatName === "magma_cube" && lowOrBurn)) return null;
-    await breakAway();
-    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+    // iter182: a freshly-armed ignore must not freeze the bot out of a fight it
+    // is losing. Under a falling hp with a fresh hit, let the melee reach
+    // counter (fall through to the fresh-hurt branch) and, when the threat is
+    // out of reach or a live blaze is pouring fire on us, drop the latch so
+    // runBlazeSafety can shield/extinguish/retreat.
+    const freshHurtNow = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+    if (Number(bot?.health ?? 20) <= 14.9 && freshHurtNow) {
+      const meNow = bot?.entity?.position;
+      const dNow = meNow && entity?.position ? dist3(meNow, entity.position) : Infinity;
+      const inReachNow = !!(
+        entity?.position &&
+        meNow &&
+        dNow <= 3.6 &&
+        Math.abs((entity.position?.y ?? meNow.y) - meNow.y) <= 2.4 &&
+        split5LineOfSight(bot, meNow, entity.position)
+      );
+      const blazeFireNow = Number(bot?.health ?? 20) <= 10 && split5BlazeEntities(bot, 12).length >= 1;
+      if ((!inReachNow || blazeFireNow) && threatName !== "enderman") {
+        // Drop the latch so runBlazeSafety (shield/extinguish/retreat) owns the
+        // step instead of a frozen breakaway the fire keeps eating through.
+        if (recNow()) recNow().ignoreUntil = 0;
+        return null;
+      }
+      if (inReachNow && !blazeFireNow) {
+        // fall through to the fresh-hurt counter below instead of breakAway().
+      } else {
+        await breakAway();
+        return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+      }
+    } else {
+      await breakAway();
+      return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+    }
   }
   // iter162: a low-hp or burning magma cube must not enter the yield carousel.
   if (threatName === "magma_cube" && lowOrBurn) {
@@ -28052,6 +28090,24 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // at low hp must be countered immediately (shield up) instead of burning the
   // five empty yields. A mock without a fresh _lastHurtAt keeps the old yield.
   const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+  // iter182: re-arming the 14s ignore is only legal while this threat is
+  // actually costing health. At calm hp (nothing falling, no fresh hit) a
+  // repeated release/sidestep cycle must let the caller go — otherwise the
+  // bot spins 93x breakaway / 64x yield / 16x release until STALL_DETECTED.
+  const calmCycle = !falling && !freshHurt;
+  const canRearm = !calmCycle && Number(recNow()?.ignoreArms || 0) < 2;
+  // iter182: a fresh hit from a threat that is out of melee reach while live
+  // blazes pour fire at low hp must not breakAway() into the fire — hand the
+  // step to runBlazeSafety (shield/extinguish/retreat) instead.
+  const blazeFireOutOfReach = () => {
+    if (threatName === "enderman") return false;
+    if (Number(bot?.health ?? 20) > 10) return false;
+    if (!split5BlazeEntities(bot, 12).length) return false;
+    const me = bot?.entity?.position;
+    const d = me && entity?.position ? dist3(me, entity.position) : Infinity;
+    const inReach = !!(entity?.position && me && d <= 3.6 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
+    return !inReach;
+  };
   if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
     await split5AimShield(bot, threatPos, { force: true });
     const meFresh = bot?.entity?.position;
@@ -28075,6 +28131,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
         return split5FarmResult(`blaze melee-threat counter ${threatName}`, rods);
       }
     }
+    if (blazeFireOutOfReach()) return null;
     await breakAway();
     return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
   }
@@ -28082,6 +28139,9 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     if (!allowFallback) return null;
     const cyclesBefore = Number(recNow()?.fallbackCycles || 0);
     if (lowOrBurn || cyclesBefore >= 2) {
+      // iter182: at calm hp a repeated fallback must not keep re-arming the
+      // 14s ignore (that spun Slot 1 into STALL_DETECTED). Let the caller go.
+      if (cyclesBefore >= 2 && !canRearm) return null;
       await breakAway();
       if (cyclesBefore >= 2) {
         armIgnore(14000);
@@ -28118,6 +28178,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       await split5AimShield(bot, threatPos, { force: true });
       if (moved) {
         if (noteFallbackCycle("sidestep") >= 2) {
+          if (!canRearm) return split5FarmResult(`blaze melee-threat sidestep ${threatName}`, rods);
           armIgnore(14000);
           return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
         }
@@ -28137,6 +28198,13 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       }
     } catch {}
     if (noteFallbackCycle("release") >= 2) {
+      // iter182: only re-arm the 14s ignore when this release cost real health
+      // and the arm budget is not spent; otherwise release the yield so the
+      // bot can walk back to the spawner instead of looping five minutes.
+      if (!canRearm) {
+        if (recNow()) recNow().fallbackCycles = 0;
+        return split5FarmResult(`blaze melee-threat release ${threatName}`, rods);
+      }
       armIgnore(14000);
       await breakAway();
       return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
