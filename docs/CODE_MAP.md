@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 71 · функций: 631 · рёбер вызова: 740
+Файлов: 79 · функций: 676 · рёбер вызова: 771
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -63,7 +63,7 @@
 |---|---|---|---|
 | `safeClone` | 10–16 |  |  |
 | `emit` | 21–28 |  |  |
-| `onMessage` | 30–40 |  | `index.ts:handler` |
+| `onMessage` | 30–40 |  |  |
 | `onDisconnect` | 42–45 |  |  |
 | `botSnapshot` | 49–105 | 1 |  |
 
@@ -537,7 +537,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `JsonStore.constructor` | 10–16 |  | `JsonStore.load` |
-| `JsonStore.load` | 18–31 | 1 |  |
+| `JsonStore.load` | 18–31 | 2 |  |
 | `JsonStore.get` | 33–35 |  |  |
 | `JsonStore.set` | 37–43 |  |  |
 | `JsonStore.update` | 45–47 |  |  |
@@ -613,13 +613,12 @@ _нет функций_
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
 | `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
 
-## app/src/preload/index.ts · 73 строк
+## app/src/preload/index.ts · 83 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `call` | 6–10 |  |  |
-| `on` | 63–69 |  |  |
-| `handler` | 64–66 | 1 |  |
+| `on` | 71–79 |  |  |
 
 ## app/src/renderer/src/App.tsx · 162 строк
 
@@ -646,28 +645,29 @@ _нет функций_
 | `buildRects` | 504–521 | 1 |  |
 | `Icon` | 525–557 |  | `buildRects` |
 
-## app/src/renderer/src/components/LogView.tsx · 62 строк
+## app/src/renderer/src/components/LogView.tsx · 81 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `tone` | 5–11 | 1 |  |
-| `clean` | 16–16 | 1 |  |
-| `LogView` | 23–61 |  | `clean`, `format.ts:formatClock`, `tone` |
+| `parse` | 24–38 | 2 |  |
+| `LogRow` | 40–51 |  | `format.ts:formatClock`, `parse` |
+| `LogView` | 53–80 |  | `parse` |
 
-## app/src/renderer/src/components/Pixel.tsx · 230 строк
+## app/src/renderer/src/components/Pixel.tsx · 261 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `shade` | 5–11 | 1 |  |
 | `hash` | 13–20 | 1 |  |
-| `PixelFace` | 37–80 |  | `hash`, `noise`, `shade` |
+| `PixelFace` | 37–85 |  | `faceBitmap`, `hash`, `noise`, `shade` |
 | `noise` | 50–53 | 1 |  |
-| `Sprite` | 89–104 |  |  |
-| `row` | 109–112 | 2 |  |
-| `Hearts` | 114–122 |  | `row` |
-| `Hunger` | 124–132 |  | `row` |
-| `PixelScene` | 147–229 |  | `rnd` |
-| `rnd` | 154–157 | 1 |  |
+| `faceBitmap` | 91–111 | 1 |  |
+| `Sprite` | 120–135 |  |  |
+| `row` | 140–143 | 2 |  |
+| `Hearts` | 145–153 |  | `row` |
+| `Hunger` | 155–163 |  | `row` |
+| `PixelScene` | 178–260 |  | `rnd` |
+| `rnd` | 185–188 | 1 |  |
 
 ## app/src/renderer/src/components/ui.tsx · 472 строк
 
@@ -704,21 +704,27 @@ _нет функций_
 | `formatClock` | 14–16 | 1 |  |
 | `formatTokens` | 18–22 | 1 |  |
 
-## app/src/renderer/src/lib/store.ts · 211 строк
+## app/src/renderer/src/lib/frame-batch.ts · 42 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `init` | 73–105 | 1 | `SpeechQueue.enqueue` |
-| `go` | 107–109 | 11 |  |
-| `toast` | 111–115 | 5 | `dismiss` |
-| `dismiss` | 117–119 | 2 |  |
-| `updateSettings` | 121–125 | 6 |  |
-| `reloadCharacters` | 127–130 | 1 |  |
-| `reloadCommands` | 132–134 |  |  |
-| `attempt` | 138–147 | 19 | `toast` |
-| `SpeechQueue.enqueue` | 155–163 | 1 | `SpeechQueue.next` |
-| `SpeechQueue.next` | 165–183 | 1 |  |
-| `isBotActive` | 188–190 | 6 |  |
+| `useFrameBatchedLog` | 13–41 | 2 | `jsonStore.ts:JsonStore.load` |
+
+## app/src/renderer/src/lib/store.ts · 241 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `init` | 75–135 | 1 | `SpeechQueue.enqueue` |
+| `go` | 137–139 | 11 |  |
+| `toast` | 141–145 | 5 | `dismiss` |
+| `dismiss` | 147–149 | 2 |  |
+| `updateSettings` | 151–155 | 6 |  |
+| `reloadCharacters` | 157–160 | 1 |  |
+| `reloadCommands` | 162–164 |  |  |
+| `attempt` | 168–177 | 19 | `toast` |
+| `SpeechQueue.enqueue` | 185–193 | 1 | `SpeechQueue.next` |
+| `SpeechQueue.next` | 195–213 | 1 |  |
+| `isBotActive` | 218–220 | 6 |  |
 
 ## app/src/renderer/src/main.tsx · 14 строк
 
@@ -760,7 +766,7 @@ _нет функций_
 | `create` | 309–321 | 1 | `store.ts:attempt`, `store.ts:go` |
 | `CommandsPage` | 342–383 |  | `store.ts:go` |
 
-## app/src/renderer/src/pages/Home.tsx · 361 строк
+## app/src/renderer/src/pages/Home.tsx · 363 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -770,16 +776,16 @@ _нет функций_
 | `RosterCard` | 135–182 |  | `store.ts:go`, `store.ts:isBotActive` |
 | `toggle` | 150–154 |  | `store.ts:attempt` |
 | `FeedLine` | 184–232 |  |  |
-| `Feed` | 234–318 |  | `sendMessage` |
-| `sendMessage` | 254–259 | 1 | `store.ts:attempt` |
-| `HomePage` | 320–360 |  | `store.ts:go`, `store.ts:isBotActive` |
+| `Feed` | 234–320 |  | `sendMessage` |
+| `sendMessage` | 256–261 | 1 | `store.ts:attempt` |
+| `HomePage` | 322–362 |  | `store.ts:go`, `store.ts:isBotActive` |
 
-## app/src/renderer/src/pages/Journal.tsx · 71 строк
+## app/src/renderer/src/pages/Journal.tsx · 60 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `useLogs` | 9–32 | 1 |  |
-| `JournalPage` | 34–70 |  | `store.ts:go`, `useLogs` |
+| `useLogs` | 10–21 | 1 | `frame-batch.ts:useFrameBatchedLog` |
+| `JournalPage` | 23–59 |  | `store.ts:go`, `useLogs` |
 
 ## app/src/renderer/src/pages/Onboarding.tsx · 271 строк
 
@@ -796,15 +802,15 @@ _нет функций_
 | `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
 | `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
 
-## app/src/renderer/src/pages/World.tsx · 288 строк
+## app/src/renderer/src/pages/World.tsx · 279 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `useServerLogs` | 8–20 | 1 |  |
-| `InstallPanel` | 29–72 |  | `format.ts:formatBytes`, `store.ts:attempt` |
-| `WorldPage` | 74–287 |  | `act`, `send`, `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings`, `useServerLogs` |
-| `act` | 97–101 | 1 | `store.ts:attempt` |
-| `send` | 103–108 | 1 | `store.ts:attempt` |
+| `useServerLogs` | 9–11 | 1 | `frame-batch.ts:useFrameBatchedLog` |
+| `InstallPanel` | 20–63 |  | `format.ts:formatBytes`, `store.ts:attempt` |
+| `WorldPage` | 65–278 |  | `act`, `send`, `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings`, `useServerLogs` |
+| `act` | 88–92 | 1 | `store.ts:attempt` |
+| `send` | 94–99 | 1 | `store.ts:attempt` |
 
 ## app/src/shared/catalog.ts · 206 строк
 
@@ -907,7 +913,7 @@ _нет функций_
 |---|---|---|---|
 | `percentile` | 7–16 | 1 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
-| `summarize` | 23–42 |  | `percentile` |
+| `summarize` | 23–42 | 3 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
 | `RunningStats.push` | 54–61 |  |  |
 | `RunningStats.variance` | 63–65 |  |  |
@@ -947,6 +953,84 @@ _нет функций_
 ## modules/core/test/core.test.mjs · 156 строк
 
 _нет функций_
+
+## modules/telemetry/src/frame-profiler.js · 155 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `FrameProfiler.constructor` | 23–29 |  | `FrameProfiler.reset` |
+| `FrameProfiler.reset` | 31–45 | 1 |  |
+| `FrameProfiler.beginFrame` | 48–59 |  |  |
+| `FrameProfiler.endFrame` | 62–72 |  |  |
+| `FrameProfiler.summary` | 75–92 |  | `pick`, `round`, `stats.js:summarize` |
+| `FrameProfiler.check` | 98–105 |  | `round`, `summary` |
+| `EventLoopMonitor.constructor` | 113–121 |  |  |
+| `EventLoopMonitor.start` | 123–135 |  |  |
+| `tick` | 126–133 |  |  |
+| `EventLoopMonitor.stop` | 137–140 |  |  |
+| `EventLoopMonitor.summary` | 142–145 |  | `round`, `stats.js:summarize` |
+| `pick` | 148–150 | 1 | `round` |
+| `round` | 152–154 | 4 |  |
+
+## modules/telemetry/src/index.js · 3 строк
+
+_нет функций_
+
+## modules/telemetry/src/pipeline.js · 189 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `RafBatcher.constructor` | 13–24 |  | `RafBatcher.flush` |
+| `RafBatcher.put` | 26–30 |  | `RafBatcher.arm` |
+| `RafBatcher.append` | 32–36 |  | `Interpolator.push`, `RafBatcher.arm` |
+| `RafBatcher.arm` | 38–42 | 2 |  |
+| `RafBatcher.flush` | 44–61 | 1 |  |
+| `encodeSnapshot` | 82–100 |  |  |
+| `decodeSnapshot` | 102–119 |  |  |
+| `Interpolator.constructor` | 126–135 |  |  |
+| `Interpolator.push` | 137–153 | 1 |  |
+| `Interpolator.sample` | 156–179 |  | `lerpAngle` |
+| `lerpAngle` | 183–188 | 1 |  |
+
+## modules/telemetry/test/telemetry.test.mjs · 119 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fakeClock` | 6–9 |  |  |
+
+## scripts/bench/app-mock.js · 198 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `now` | 8–8 | 2 |  |
+| `emit` | 10–13 | 1 |  |
+| `live` | 40–62 | 1 |  |
+| `botStatus` | 63–70 | 1 | `live`, `now` |
+| `ok` | 86–86 |  |  |
+| `on` | 118–123 |  |  |
+| `start` | 132–158 |  | `botStatus`, `emit`, `every`, `now`, `stop` |
+| `every` | 134–147 | 1 |  |
+| `stop` | 159–161 | 1 |  |
+| `begin` | 167–180 |  |  |
+| `loop` | 173–178 |  |  |
+| `end` | 181–184 |  |  |
+
+## scripts/bench/app-renderer-bench.mjs · 111 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 26–29 |  |  |
+| `r2` | 41–41 | 2 |  |
+| `cdpMetrics` | 43–46 | 1 |  |
+| `runScenario` | 48–72 | 1 | `busy`, `cdpMetrics`, `r2`, `stats.js:summarize` |
+| `busy` | 60–60 | 1 | `r2` |
+| `runBench` | 74–95 |  | `runScenario`, `serve.mjs:startStaticServer` |
+
+## scripts/bench/serve.mjs · 63 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startStaticServer` | 22–62 | 1 |  |
 
 ## scripts/check-invariants.mjs · 205 строк
 

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { RafBatcher } from '@modules/telemetry/src/index.js'
 import type {
   AppInfo,
   BotStatus,
@@ -53,6 +54,7 @@ interface AppState {
 }
 
 let toastSeq = 0
+const FEED_KEEP = 500
 let started = false
 
 export const useApp = create<AppState>((set, get) => ({
@@ -73,11 +75,39 @@ export const useApp = create<AppState>((set, get) => ({
   async init() {
     if (started) return
     started = true
-    api.on('server-status', (server) => set({ server }))
-    api.on('runtime-state', (runtime) => set({ runtime }))
-    api.on('install-progress', (p) => set((s) => ({ install: { ...s.install, [p.stage]: p } })))
-    api.on('bot-status', (b) => set((s) => ({ bots: { ...s.bots, [b.characterId]: b } })))
-    api.on('feed', (item) => set((s) => ({ feed: [...s.feed.slice(-499), item] })))
+    // Events are coalesced and applied once per animation frame: a burst of IPC messages
+    // costs one state update and one render instead of one per message.
+    const batcher = new RafBatcher<string, unknown, FeedItem>((keyed, list) => {
+      set((s) => {
+        const patch: Partial<AppState> = {}
+        let bots: Record<string, BotStatus> | null = null
+        let install: AppState['install'] | null = null
+        for (const [key, value] of keyed) {
+          if (key === 'server') patch.server = value as ServerStatus
+          else if (key === 'runtime') patch.runtime = value as RuntimeState
+          else if (key.startsWith('bot:')) {
+            bots ??= { ...s.bots }
+            bots[key.slice(4)] = value as BotStatus
+          } else if (key.startsWith('install:')) {
+            install ??= { ...s.install }
+            const p = value as InstallProgress
+            install[p.stage] = p
+          }
+        }
+        if (bots) patch.bots = bots
+        if (install) patch.install = install
+        if (list.length) {
+          const keep = FEED_KEEP - Math.min(list.length, FEED_KEEP)
+          patch.feed = [...s.feed.slice(s.feed.length - keep), ...list.slice(-FEED_KEEP)]
+        }
+        return patch
+      })
+    })
+    api.on('server-status', (server) => batcher.put('server', server))
+    api.on('runtime-state', (runtime) => batcher.put('runtime', runtime))
+    api.on('install-progress', (p) => batcher.put(`install:${p.stage}`, p))
+    api.on('bot-status', (b) => batcher.put(`bot:${b.characterId}`, b))
+    api.on('feed', (item) => batcher.append(item))
     api.on('speech', (e) => speech.enqueue(e.characterId, e.audio, e.mime))
 
     const [info, view, characters, commands, server, runtime, feed] = await Promise.all([

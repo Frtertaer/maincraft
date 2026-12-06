@@ -1,34 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { LogLine } from '@shared/types'
 import { Button } from '../components/ui'
 import { LogView } from '../components/LogView'
 import { PixelFace } from '../components/Pixel'
 import { Icon } from '../components/Icon'
 import { api, useApp } from '../lib/store'
+import { useFrameBatchedLog } from '../lib/frame-batch'
 
 function useLogs(source: string): LogLine[] {
-  const [lines, setLines] = useState<LogLine[]>([])
-  useEffect(() => {
-    let alive = true
-    setLines([])
-    if (source === 'server') {
-      void api.server.logs().then((l) => alive && setLines(l))
-      const off = api.on('server-log', (line) => setLines((prev) => [...prev.slice(-1999), line]))
-      return () => {
-        alive = false
-        off()
-      }
-    }
-    void api.bots.logs(source).then((l) => alive && setLines(l))
-    const off = api.on('bot-log', ({ characterId, line }) => {
-      if (characterId === source) setLines((prev) => [...prev.slice(-1999), line])
-    })
-    return () => {
-      alive = false
-      off()
-    }
-  }, [source])
-  return lines
+  return useFrameBatchedLog(
+    () => (source === 'server' ? api.server.logs() : api.bots.logs(source)),
+    (push) =>
+      source === 'server'
+        ? api.on('server-log', push)
+        : api.on('bot-log', ({ characterId, line }) => {
+            if (characterId === source) push(line)
+          }),
+    [source]
+  )
 }
 
 export function JournalPage({ source = 'server' }: { source?: string }) {

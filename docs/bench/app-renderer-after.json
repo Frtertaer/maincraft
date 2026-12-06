@@ -1,0 +1,108 @@
+{
+  "label": "after",
+  "seconds": 8,
+  "chromium": "158.0.8127.88",
+  "results": [
+    {
+      "scenario": "home: простой, без событий",
+      "frames": 480,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.66,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 6.49,
+        "script": 1.36,
+        "layout": 0,
+        "style": 0
+      },
+      "domMutationsPerSec": 0
+    },
+    {
+      "scenario": "home: лента 60/с + статусы 12/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 444.65,
+        "script": 88.55,
+        "layout": 58.09,
+        "style": 36.63
+      },
+      "domMutationsPerSec": 1064.63
+    },
+    {
+      "scenario": "world: лог сервера 200/с + статусы 12/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 346.67,
+        "script": 74.05,
+        "layout": 46.07,
+        "style": 6.06
+      },
+      "domMutationsPerSec": 1539
+    },
+    {
+      "scenario": "journal: лог сервера 200/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 366.28,
+        "script": 63.54,
+        "layout": 49.56,
+        "style": 6.42
+      },
+      "domMutationsPerSec": 519.5
+    }
+  ],
+  "consoleErrors": []
+}

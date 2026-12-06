@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Character, FeedItem } from '@shared/types'
 import { ROLE_INFO } from '@shared/persona'
 import { Button, Segmented, StatusDot, XpBar, Empty } from '../components/ui'
@@ -181,7 +181,7 @@ function RosterCard({ character }: { character: Character }) {
   )
 }
 
-function FeedLine({ item, characters }: { item: FeedItem; characters: Map<string, Character> }) {
+const FeedLine = memo(function FeedLine({ item, characters }: { item: FeedItem; characters: Map<string, Character> }) {
   const character = item.characterId ? characters.get(item.characterId) : undefined
   const time = new Date(item.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
   if (item.kind === 'say' || item.kind === 'chat') {
@@ -229,7 +229,7 @@ function FeedLine({ item, characters }: { item: FeedItem; characters: Map<string
       <time>{time}</time>
     </div>
   )
-}
+})
 
 function Feed() {
   const feed = useApp((s) => s.feed)
@@ -246,10 +246,12 @@ function Feed() {
   const selected = online.find((c) => c.id === target) ?? online[0]
   const items = filter === 'talk' ? feed.filter((i) => i.kind === 'say' || i.kind === 'chat') : feed
 
+  // Keyed by the newest item: once the feed is full (500 items) its length no longer changes.
+  const lastId = items.length ? items[items.length - 1].id : ''
   useEffect(() => {
     const el = listRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [items.length])
+  }, [lastId])
 
   const sendMessage = async () => {
     const body = text.trim()
