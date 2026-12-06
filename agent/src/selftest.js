@@ -26049,6 +26049,105 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter181: stationary crossfire poke keeps swinging into an incoming fireball,
+// the focus comparator prefers a wounded in-reach blaze, and an empty-calm
+// recovery latch clears at hp>=15.
+{
+  const prog181 = await import("./progression.js");
+  const mc181 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key181 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkBot181 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 181000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = world.has(key181(x, y, z)) ? world.get(key181(x, y, z)) : "air";
+        return { name, position: new Vec3(x, y, z), boundingBox: name === "air" ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => {}, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _world: world,
+    };
+    return bot;
+  };
+  const floor181 = {};
+  for (let x = -2; x <= 12; x++) for (let z = -2; z <= 4; z++) floor181[key181(x, 47, z)] = "nether_bricks";
+
+  const bPoke181 = mkBot181(floor181);
+  bPoke181.entities[18111] = { id: 18111, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), width: 0.6, height: 1.8 };
+  bPoke181.entities[18112] = { id: 18112, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 1.5), width: 0.6, height: 1.8 };
+  bPoke181.entities[18113] = { id: 18113, name: "small_fireball", kind: "Hostile mobs", isValid: true, position: new Vec3(4.5, 49, 0.5), velocity: new Vec3(-1, 0, 0) };
+  const stPoke181 = { fortressContact: true };
+  const outPoke181 = await prog181.split5AttackBlaze(bPoke181, mc181, stPoke181, bPoke181.entities[18111], Date.now() + 8000, { spawnerPos: { x: 80, y: 48, z: 0 } });
+  const hitRec181 = stPoke181._split5BlazeHits?.["18111"] || stPoke181._split5BlazeHits?.["18112"] || null;
+  check(
+    "iter181: stationary crossfire poke passes allowIncoming and swings at hp>=18 despite an incoming fireball",
+    outPoke181?.swings >= 1 &&
+      !outPoke181?.aborted &&
+      !!hitRec181 &&
+      bPoke181._hist.includes("attack:blaze"),
+    `out=${JSON.stringify(outPoke181)} hits=${JSON.stringify(stPoke181._split5BlazeHits || null)} hist=${bPoke181._hist.join(",").slice(0, 200)}`
+  );
+
+  const bFocus181 = mkBot181(floor181);
+  const healthy181 = { id: 18121, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, 0.5) };
+  const wounded181 = { id: 18122, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.9, 48, 0.5), health: 9 };
+  const stFocus181 = {};
+  const chosen181 = prog181.split5ChooseFocusedBlaze(bFocus181, stFocus181, [healthy181, wounded181]);
+  const stHit181 = { _split5BlazeHits: { "18131": { hits: 2, at: Date.now() } } };
+  const fresh181 = { id: 18132, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, 0.5) };
+  const hitTarget181 = { id: 18131, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.9, 48, 0.5) };
+  const chosenHit181 = prog181.split5ChooseFocusedBlaze(bFocus181, stHit181, [fresh181, hitTarget181]);
+  check(
+    "iter181: blaze focus comparator prefers already-hit/lower-hp target in pack",
+    chosen181?.id === 18122 &&
+      stFocus181._split5FocusedBlazeId === "id:18122" &&
+      chosenHit181?.id === 18131 &&
+      stHit181._split5FocusedBlazeId === "id:18131",
+    `chosen=${chosen181?.id}/${stFocus181._split5FocusedBlazeId} hit=${chosenHit181?.id}/${stHit181._split5FocusedBlazeId}`
+  );
+
+  const nowRec181 = Date.now();
+  const bClear181 = mkBot181(floor181, { health: 15, food: 20 });
+  const stClear181 = { _split5BlazeRecovery: { at: nowRec181, since: nowRec181, lastGainAt: nowRec181, lastHp: 15, reason: "low-hp" } };
+  const activeClear181 = prog181.split5BlazeRecoveryActive(bClear181, stClear181);
+  const bHold181 = mkBot181(floor181, { health: 15, food: 20 });
+  bHold181.entities[18141] = { id: 18141, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5), width: 0.6, height: 1.8 };
+  const stHold181 = { _split5BlazeRecovery: { at: nowRec181, since: nowRec181, lastGainAt: nowRec181, lastHp: 15, reason: "low-hp" } };
+  const activeHold181 = prog181.split5BlazeRecoveryActive(bHold181, stHold181);
+  check(
+    "iter181: blaze recovery latch clears at hp>=15 when b===0 while holding at b>=1",
+    activeClear181 === false &&
+      !stClear181._split5BlazeRecovery &&
+      stClear181._split5BlazeRecoveryExit?.reason === "no-blazes" &&
+      activeHold181 === true &&
+      !!stHold181._split5BlazeRecovery,
+    `clear=${activeClear181}/${JSON.stringify(stClear181._split5BlazeRecoveryExit)} hold=${activeHold181}/${JSON.stringify(stHold181._split5BlazeRecovery)}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

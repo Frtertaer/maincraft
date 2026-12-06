@@ -26295,6 +26295,26 @@ function split5BlazeFocusId(blaze) {
   return blaze?.id != null ? `id:${blaze.id}` : split5BlazeKey(blaze);
 }
 
+const SPLIT5_BLAZE_HIT_TTL_MS = 25000;
+
+function split5NoteBlazeHit(state, blaze, now = Date.now()) {
+  if (!state || typeof state !== "object" || blaze?.id == null) return;
+  if (!state._split5BlazeHits || typeof state._split5BlazeHits !== "object") state._split5BlazeHits = Object.create(null);
+  const key = String(blaze.id);
+  const prev = state._split5BlazeHits[key];
+  state._split5BlazeHits[key] = { hits: Number(prev?.hits || 0) + 1, at: now };
+  for (const k of Object.keys(state._split5BlazeHits)) {
+    if (now - Number(state._split5BlazeHits[k]?.at || 0) > SPLIT5_BLAZE_HIT_TTL_MS) delete state._split5BlazeHits[k];
+  }
+}
+
+function split5BlazeHitRec(state, blaze, now = Date.now()) {
+  if (blaze?.id == null) return null;
+  const rec = state?._split5BlazeHits?.[String(blaze.id)];
+  if (!rec) return null;
+  return now - Number(rec.at || 0) > SPLIT5_BLAZE_HIT_TTL_MS ? null : rec;
+}
+
 function split5BlazeHitboxDistanceFrom(me, blaze, eyeHeight = 1.62) {
   const p = blaze?.position;
   if (!me || !p) return Infinity;
@@ -26314,8 +26334,10 @@ function split5BlazeHitboxDistance(bot, blaze) {
 
 function split5BlazeTargetRank(state, blaze) {
   const rec = split5BlazeEngagementRec(state, blaze, false) || {};
+  const health = Number(blaze?.health);
   return {
     focused: state?._split5FocusedBlazeId === split5BlazeFocusId(blaze),
+    wounded: (Number.isFinite(health) && health < 19.95) || !!split5BlazeHitRec(state, blaze),
     hits: Number(rec.hits || 0),
     swings: Number(rec.swings || 0),
     futile: Number(rec.futile || 0),
@@ -26328,16 +26350,19 @@ function split5CompareBlazeTargets(state, bot) {
     const ra = split5BlazeTargetRank(state, a);
     const rb = split5BlazeTargetRank(state, b);
     if (ra.focused !== rb.focused) return ra.focused ? -1 : 1;
-    if (ra.hits !== rb.hits) return rb.hits - ra.hits;
-    if (ra.futile !== rb.futile) return ra.futile - rb.futile;
-    if (ra.swings !== rb.swings) return rb.swings - ra.swings;
     const da = me && a?.position ? dist3(me, a.position) : Infinity;
     const db = me && b?.position ? dist3(me, b.position) : Infinity;
+    if (Number.isFinite(da) && Number.isFinite(db) && Math.abs(da - db) <= 1.5 && ra.wounded !== rb.wounded) {
+      return ra.wounded ? -1 : 1;
+    }
+    if (ra.hits !== rb.hits) return rb.hits - ra.hits;
+    if (ra.futile !== rb.futile) return rb.futile - ra.futile;
+    if (ra.swings !== rb.swings) return rb.swings - ra.swings;
     return da - db;
   };
 }
 
-function split5ChooseFocusedBlaze(bot, state, blazes) {
+export function split5ChooseFocusedBlaze(bot, state, blazes) {
   const list = (blazes || []).filter((b) => b?.position && b.isValid !== false);
   if (!list.length) return null;
   const focusId = state?._split5FocusedBlazeId;
@@ -26471,6 +26496,7 @@ function split5NoteBlazeSwingOutcome(state, blaze, confirmed, bot = null) {
   if (!rec) return;
   rec.swings += 1;
   rec.at = Date.now();
+  split5NoteBlazeHit(state, blaze);
   if (state && typeof state === "object" && blaze) {
     state._split5FocusedBlazeId = split5BlazeFocusId(blaze);
     state._split5FocusedBlazeAt = Date.now();
@@ -28747,7 +28773,7 @@ function split5BlazeThreatScan(bot, state, blazes, { melee = false } = {}) {
   return null;
 }
 
-function split5BlazeRecoveryActive(bot, state) {
+export function split5BlazeRecoveryActive(bot, state) {
   const r = state?._split5BlazeRecovery;
   if (!r) return false;
   const now = Date.now();
@@ -28770,6 +28796,14 @@ function split5BlazeRecoveryActive(bot, state) {
   const touchingFire = split5FeetFire(bot);
   const noRegenFood = food < 18 && !split5CoverFoodItem(bot);
   const noHpGain = now - (r.lastGainAt || r.since || now) > 18000;
+  if (!burning && !touchingFire && hp >= 15 && !noRegenFood && !noHpGain) {
+    const freshHurt = now - Number(bot?._lastHurtAt || 0) < 2000;
+    if (!freshHurt && split5BlazeEntities(bot, 48).length === 0) {
+      state._split5BlazeRecovery = null;
+      state._split5BlazeRecoveryExit = { at: now, reason: "no-blazes", hp, food };
+      return false;
+    }
+  }
   if (!burning && !touchingFire && hp >= 15 && (noRegenFood || noHpGain)) {
     state._split5BlazeRecovery = null;
     state._split5BlazeRecoveryExit = { at: now, reason: noRegenFood ? "no-regen-food" : "no-hp-gain", hp, food };
@@ -32523,6 +32557,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestLos, Math.min(end, Date.now() + 1200), {
       minHp: 18,
       allowPack: true,
+      allowIncoming: true,
     });
     if (poke?.swung !== true) return null;
     const campRec = state?._split5CampNoContact;
