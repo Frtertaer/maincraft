@@ -30668,6 +30668,35 @@ function split5EmergencyBlazeSidestepCell(bot, pack, spawnerPos = null) {
   return best && best.score > -0.35 ? best : null;
 }
 
+// iter184: a crossfire entry whose only live blazes are behind the cover/stall
+// used to release into a null and surface as a bare "blaze melee abort
+// crossfire" — no swing, no shield, no movement. When a real pack sits inside
+// 4.5m at a healthy shielded bar, answer it: strike the nearest reachable LOS
+// blaze in place, otherwise keep the shield pointed at the pack for the step.
+async function split5CrossfireClosePackAnswer(bot, mcData, state, deadline) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const hp = Number(bot?.health ?? 20);
+  if (hp < 18 || !split5HasShield(bot) || split5FeetFire(bot) || split5BotBurning(bot)) return null;
+  const pack = split5ProximityBlazePack(bot, 4.5);
+  if (!pack?.nearest?.position) return null;
+  const reach = split5BlazeEntities(bot, 8)
+    .filter((b) => b?.position && b.isValid !== false
+      && split5LineOfSight(bot, me, b.position)
+      && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
+    .sort(split5CompareBlazeTargets(state, bot));
+  if (reach.length) {
+    const poke = await split5ShieldedBlazePoke(bot, mcData, state, reach[0], Math.min(deadline, Date.now() + 950), {
+      minHp: 18,
+      allowPack: true,
+      allowIncoming: true,
+    });
+    if (poke?.swung === true) return "blaze crossfire shielded poke";
+  }
+  await split5ShieldToward(bot, pack.nearest.position);
+  return "blaze crossfire shield hold";
+}
+
 async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
   const threats = (nearby?.length ? nearby : danger?.nearby) || [];
   const projectilePos = danger?.projectile?.position || danger?.incoming?.[0]?.position || null;
@@ -30826,6 +30855,13 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     await split5ShieldToward(bot, threatPos);
     const hpQuiet = Number(bot?.health ?? 20);
     const foodQuiet = Number(bot?.food ?? 20);
+    // iter184: a crossfire entry with a live close pack used to fall through to
+    // the full-bar release and become an empty "blaze melee abort crossfire"
+    // with no swing and no shield. Answer the pack instead of returning null.
+    if (danger?.reason === "crossfire") {
+      const crossAnswer = await split5CrossfireClosePackAnswer(bot, mcData, state, responseDeadline);
+      if (crossAnswer) return { message: crossAnswer, fireStep };
+    }
     // Fully restored and out of the fire: recovery has nothing left to do.
     // Clear the latch so the farm gate can hand this step to camp, reposition, or melee.
     if (hpQuiet >= 18 && foodQuiet >= 18 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
@@ -32641,8 +32677,13 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     if (!stationaryOk) return null;
     // A healthy open peephole still belongs to the safety abort, which reports
     // "blaze peephole melee". Stealing that crossfire here would look like a
-    // plain melee and reseal nothing.
-    if (split5PeepholeFightPreferred(bot, state, nearestLos?.position || null)) return null;
+    // plain melee and reseal nothing. iter184: only defer while the peephole can
+    // actually be struck right now — an open column with nothing inside 3.4m
+    // must not silence the in-place poke into a bare abort.
+    const peepholeStrike = meCross
+      ? losBlazes.find((b) => b?.position && dist3(meCross, b.position) <= 3.4 && split5BlazeHitboxDistance(bot, b) <= 3.4) || null
+      : null;
+    if (peepholeStrike && split5PeepholeFightPreferred(bot, state, peepholeStrike.position)) return null;
     const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestLos, Math.min(end, Date.now() + 1200), {
       minHp: 18,
       allowPack: true,
@@ -33245,8 +33286,39 @@ export function split5NoBrickStandNote(bot, state, spawnerPos) {
   return rec;
 }
 
-function split5NoBrickStandClear(state) {
+export function split5NoBrickStandClear(state) {
   if (state && typeof state === "object") delete state._split5NoBrickStand;
+}
+
+// iter184: a repeated same-cell no-brick-stand that already has a blaze inside
+// the stationary swing must poke instead of refusing again. The in-place
+// shielded poke re-checks range, hp, shield, fire and drop-safety, so an empty
+// or unsafe reach still falls through to the ordinary refusal.
+export async function split5NoBrickStandPoke(bot, mcData, state, deadline, rec) {
+  if ((rec?.n || 0) < 2) return false;
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  if (Number(bot?.health ?? 20) < 18) return false;
+  if (!split5HasShield(bot) || split5FeetFire(bot) || split5BotBurning(bot)) return false;
+  const reach = split5BlazeEntities(bot, 8)
+    .filter((b) => b?.position && b.isValid !== false
+      && split5LineOfSight(bot, me, b.position)
+      && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
+    .sort(split5CompareBlazeTargets(state, bot));
+  if (!reach.length) return false;
+  const poke = await split5ShieldedBlazePoke(bot, mcData, state, reach[0], Math.min(deadline, Date.now() + 1200), {
+    minHp: 18,
+    allowPack: true,
+    allowIncoming: true,
+  });
+  if (poke?.swung !== true) return false;
+  const campRec = state?._split5CampNoContact;
+  if (campRec && typeof campRec === "object") {
+    campRec.n = 0;
+    campRec.cycles = 0;
+  }
+  split5NoBrickStandClear(state);
+  return true;
 }
 
 // iter183: `spawner approach refused reason=close-contact-reposition` can repeat
@@ -34426,6 +34498,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       }
       if (why === "no-brick-stand") {
         const noBrickRec = split5NoBrickStandNote(bot, state, spawner.position);
+        const nbPoked = await split5NoBrickStandPoke(bot, mcData, state, deadline, noBrickRec);
+        if (nbPoked) {
+          rods = countItem(bot, (i) => i?.name === "blaze_rod");
+          return split5FarmResult("blaze shielded melee", rods);
+        }
         const escalated = await split5NoBrickStandEscalate(bot, mcData, state, spawner.position, rods, deadline, noBrickRec);
         if (escalated) return escalated;
       } else if (why === "close-contact-reposition" && split5CloseContactRepositionRepeat(state, rods, Number(bot?.health ?? 20)) >= 6) {
@@ -34625,6 +34702,39 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           delete state._split5CampDemoteExit;
         }
         return await performCampNoContactDemote();
+      }
+    }
+    // iter184: the camp tail used to sit silent on a spawner message while the
+    // pack stood inside the in-place swing. Fire one stationary shielded poke
+    // at a reachable LOS blaze before falling through to the camp message.
+    if (!(fire.fires > 0) && hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+      const meTail = bot?.entity?.position;
+      const tailReach = meTail
+        ? split5BlazeEntities(bot, 10).filter((b) => b?.position && b.isValid !== false
+            && dist3(meTail, b.position) <= 4.25
+            && Math.abs(b.position.y - meTail.y) <= 1.5
+            && split5LineOfSight(bot, meTail, b.position)
+            && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
+        : [];
+      const tailTarget = tailReach.length
+        ? tailReach.sort(split5CompareBlazeTargets(state, bot))[0] || null
+        : null;
+      if (tailTarget) {
+        const tailPoke = await split5ShieldedBlazePoke(bot, mcData, state, tailTarget, Math.min(deadline, Date.now() + 1200), {
+          minHp: 18,
+          allowPack: true,
+          allowIncoming: true,
+        });
+        if (tailPoke?.swung === true) {
+          const tailRec = state?._split5CampNoContact;
+          if (tailRec && typeof tailRec === "object") {
+            tailRec.n = 0;
+            tailRec.cycles = 0;
+          }
+          if (state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position)) delete state._split5CampDemoteExit;
+          rods = countItem(bot, (i) => i?.name === "blaze_rod");
+          return split5FarmResult("blaze shielded melee", rods);
+        }
       }
     }
     return split5FarmResult(fire.fires > 0 ? (fire.dangerous ? "blaze fire danger hold" : "blaze fire blocks camp") : "camp blaze spawner", rods);

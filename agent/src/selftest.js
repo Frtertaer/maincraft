@@ -26418,6 +26418,148 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter184: the camp tail must fire a stationary shielded poke at a blaze inside
+// the swing instead of sitting on the silent camp message; a crossfire entry
+// with a live close pack must answer (poke or shield hold) rather than dropping
+// to a bare null abort; and a repeated close no-brick-stand series must poke
+// before refusing.
+{
+  const prog184 = await import("./progression.js");
+  const mc184 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key184 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mk184 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, shield45 = true } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const items = [{ name: "stone_sword", count: 1 }];
+    const bot = {
+      username: "selftest",
+      entity: { id: 184000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0],
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = world.has(key184(x, y, z)) ? world.get(key184(x, y, z)) : "air";
+        return { name, position: new Vec3(x, y, z), boundingBox: name === "air" ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => {}, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _world: world,
+    };
+    return bot;
+  };
+  const atk184 = (bot) => bot._hist.filter((h) => String(h).startsWith("attack")).length;
+
+  // 1: camp tail fires the stationary shielded poke; a far pack keeps the camp message.
+  const tailFloor184 = {
+    [key184(2, 47, 0)]: "nether_bricks",
+    [key184(5, 47, 0)]: "nether_bricks",
+    [key184(0, 47, -2)]: "nether_bricks",
+    [key184(0, 48, 0)]: "spawner",
+  };
+  const seedTail184 = (bot, { near, far }) => {
+    bot.entities[18401] = { id: 18401, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(near, 48, 0.5), width: 0.6, height: 1.8 };
+    bot.entities[18402] = { id: 18402, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.2, 48, far), width: 0.6, height: 1.8 };
+  };
+  const tailState184 = (bot) => {
+    const t = Date.now();
+    return {
+      fortressContact: true,
+      _split5CombatProgressAt: t,
+      _split5Spawner: { x: 0, y: 48, z: 0 },
+      _split5CloseStall: {
+        "blaze:18401": { until: t + 120000, at: t },
+        "blaze:18402": { until: t + 120000, at: t },
+      },
+      _split5BlazeDirCooldown: { x: bot.entity.position.x, y: 48, z: 0.5, vx: 1, vz: 0, until: t + 30000, at: t },
+      _split5CampNoContact: { key: "0,48,0", n: 2, cycles: 3, firstAt: t, lastAt: t, x: bot.entity.position.x, y: 48, z: 0.5, progressAt: t },
+    };
+  };
+  const bTailHit184 = mk184(tailFloor184, { pos: new Vec3(2.5, 48, 0.5) });
+  seedTail184(bTailHit184, { near: 5.7, far: -2.0 });
+  const stTailHit184 = tailState184(bTailHit184);
+  const outTailHit184 = await prog184.split5BlazeFarmStep(bTailHit184, mc184, stTailHit184, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+  const bTailFar184 = mk184(tailFloor184, { pos: new Vec3(2.5, 48, 0.5) });
+  seedTail184(bTailFar184, { near: 14.0, far: -13.0 });
+  const stTailFar184 = tailState184(bTailFar184);
+  const outTailFar184 = await prog184.split5BlazeFarmStep(bTailFar184, mc184, stTailFar184, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+  check(
+    "iter184 camp tail executes stationary shielded poke when hp>=18 blaze in LOS hitbox<=3.15 while keeping camp msg otherwise",
+    outTailHit184?.message === "blaze shielded melee" &&
+      atk184(bTailHit184) === 1 &&
+      stTailHit184._split5CampNoContact.n === 0 &&
+      stTailHit184._split5CampNoContact.cycles === 0 &&
+      outTailFar184?.message === "camp blaze spawner" &&
+      atk184(bTailFar184) === 0 &&
+      stTailFar184._split5CampNoContact.n === 3,
+    `hit=${outTailHit184?.message}/atk${atk184(bTailHit184)}/n${stTailHit184._split5CampNoContact.n}/${stTailHit184._split5CampNoContact.cycles} far=${outTailFar184?.message}/atk${atk184(bTailFar184)}/n${stTailFar184._split5CampNoContact.n}`
+  );
+
+  // 2: a crossfire entry with a live close pack never drops to a bare null.
+  const fireFloor184 = {};
+  for (let x = -3; x <= 8; x++) for (let z = -3; z <= 3; z++) fireFloor184[key184(x, 47, z)] = "nether_bricks";
+  const blockedFloor184 = { ...fireFloor184, [key184(1, 48, 0)]: "netherrack", [key184(1, 49, 0)]: "netherrack" };
+  const bCrossBlock184 = mk184(blockedFloor184);
+  bCrossBlock184.entities[18411] = { id: 18411, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0, 48, 0.5), width: 0.6, height: 1.8 };
+  bCrossBlock184.entities[18412] = { id: 18412, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0, 48, 1.2), width: 0.6, height: 1.8 };
+  const dangerBlock184 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [bCrossBlock184.entities[18411]], nearby: [bCrossBlock184.entities[18411], bCrossBlock184.entities[18412]] };
+  const outCrossBlock184 = await prog184.split5BlazeSafetyResponse(bCrossBlock184, mc184, { fortressContact: true }, dangerBlock184, dangerBlock184.nearby, { x: 4, y: 48, z: 0 }, Date.now() + 4000);
+  const bCrossOpen184 = mk184(fireFloor184);
+  bCrossOpen184.entities[18421] = { id: 18421, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.4, 48, 0.5), width: 0.6, height: 1.8 };
+  bCrossOpen184.entities[18422] = { id: 18422, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 1.1), width: 0.6, height: 1.8 };
+  const dangerOpen184 = { reason: "crossfire", cover: true, hurtCount: 0, direct: [], nearby: [] };
+  const outCrossOpen184 = await prog184.split5BlazeSafetyResponse(bCrossOpen184, mc184, { fortressContact: true }, dangerOpen184, [], { x: 5, y: 48, z: 0 }, Date.now() + 4000);
+  check(
+    "iter184 crossfire safety with close pack does not drop to bare null abort and pokes when in reach",
+    outCrossBlock184?.message === "blaze crossfire shield hold" &&
+      outCrossBlock184 != null &&
+      outCrossOpen184?.message === "blaze crossfire shielded poke" &&
+      atk184(bCrossOpen184) === 1 &&
+      bCrossOpen184._hist.some((h) => String(h).startsWith("activate")),
+    `blocked=${outCrossBlock184?.message || "null"}/atk${atk184(bCrossBlock184)} open=${outCrossOpen184?.message || "null"}/atk${atk184(bCrossOpen184)}`
+  );
+
+  // 3: a repeated close no-brick-stand pokes before refusing; an empty or unsafe reach refuses.
+  const nbFloor184 = {};
+  for (let x = -2; x <= 8; x++) for (let z = -2; z <= 2; z++) nbFloor184[key184(x, 47, z)] = "nether_bricks";
+  const bNbHit184 = mk184(nbFloor184, { pos: new Vec3(6.5, 48, 0.5) });
+  bNbHit184.entities[18431] = { id: 18431, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0, 48, 0.5), width: 0.6, height: 1.8 };
+  const stNbHit184 = { _split5CampNoContact: { n: 5, cycles: 2 } };
+  const pokedNb184 = await prog184.split5NoBrickStandPoke(bNbHit184, mc184, stNbHit184, Date.now() + 5000, { n: 2 });
+  const bNbFar184 = mk184(nbFloor184, { pos: new Vec3(6.5, 48, 0.5) });
+  bNbFar184.entities[18441] = { id: 18441, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(11.0, 48, 0.5), width: 0.6, height: 1.8 };
+  const refusedNbFar184 = await prog184.split5NoBrickStandPoke(bNbFar184, mc184, {}, Date.now() + 5000, { n: 4 });
+  const bNbLow184 = mk184(nbFloor184, { pos: new Vec3(6.5, 48, 0.5), health: 17 });
+  bNbLow184.entities[18451] = { id: 18451, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0, 48, 0.5), width: 0.6, height: 1.8 };
+  const refusedNbLow184 = await prog184.split5NoBrickStandPoke(bNbLow184, mc184, {}, Date.now() + 5000, { n: 4 });
+  const firstNbSeries184 = await prog184.split5NoBrickStandPoke(bNbHit184, mc184, {}, Date.now() + 5000, { n: 1 });
+  check(
+    "iter184 repeated no-brick-stand at <=4.5m tries stationary shielded poke before refusing",
+    pokedNb184 === true &&
+      atk184(bNbHit184) === 1 &&
+      stNbHit184._split5CampNoContact.n === 0 &&
+      stNbHit184._split5CampNoContact.cycles === 0 &&
+      refusedNbFar184 === false && atk184(bNbFar184) === 0 &&
+      refusedNbLow184 === false && atk184(bNbLow184) === 0 &&
+      firstNbSeries184 === false,
+    `poked=${pokedNb184} atk=${atk184(bNbHit184)} n=${stNbHit184._split5CampNoContact.n}/${stNbHit184._split5CampNoContact.cycles} far=${refusedNbFar184}/${atk184(bNbFar184)} low=${refusedNbLow184}/${atk184(bNbLow184)} first=${firstNbSeries184}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,
