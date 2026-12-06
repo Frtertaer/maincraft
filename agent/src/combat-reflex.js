@@ -4,7 +4,7 @@
  */
 import pkgPathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
-import { isHostileMobName } from "./world.js";
+import { isHostileMobName, isAggroEnderman } from "./world.js";
 import { columnScan, hasLosTo, hotBlockName } from "./insurance.js";
 import {
   selectNearestCombatTarget,
@@ -299,6 +299,28 @@ export class CombatReflex {
       }
       if (entity === this.bot.entity) {
         this._lastHurtAt = Date.now();
+        // entityHurt does not name the attacker. A hurt tick with an enderman
+        // already in reach is the only attribution available, and it must
+        // outlive the generic 5s window: an enderman on a 4s cadence that
+        // teleports between swings otherwise reads as "peaceful" mid-fight
+        // (iter179 slot_1: killed while the scan still yielded to it).
+        try {
+          const me = this.bot?.entity?.position;
+          if (me) {
+            let hurtBy = null;
+            let hurtD = 6;
+            for (const e of Object.values(this.bot.entities || {})) {
+              if (!e?.position || e === this.bot.entity || e.isValid === false) continue;
+              if (this._mobName(e) !== "enderman") continue;
+              const d = e.position.distanceTo(me);
+              if (Number.isFinite(d) && d <= hurtD) {
+                hurtBy = e;
+                hurtD = d;
+              }
+            }
+            if (hurtBy) this.bot._lastMobHurt = { id: hurtBy.id, name: "enderman", at: this._lastHurtAt };
+          }
+        } catch { /* diagnostics only */ }
         try {
           this.bot._lastHurtAt = this._lastHurtAt;
           const trail = Array.isArray(this.bot._hurtTrail) ? this.bot._hurtTrail : [];
@@ -440,21 +462,10 @@ export class CombatReflex {
   }
 
   _endermanAggro(entity, dist = Infinity) {
-    if (!entity?.position || dist > 8) return false;
-    if (dist <= 2.8) return true;
-    if (Date.now() - Number(this.bot?._lastHurtAt || 0) <= 3000) return true;
-    if (entity.angry === true || entity.aggressive === true || entity.isAggressive === true || entity.screaming === true) return true;
-    const target = entity.target ?? entity.attackTarget ?? entity.targetEntity;
-    const targetId = target?.id ?? target;
-    if (targetId != null && this.bot?.entity?.id != null && targetId === this.bot.entity.id) return true;
-    const me = this.bot?.entity?.position;
-    const v = entity.velocity;
-    const speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
-    if (!me || speed < 0.12) return false;
-    const dx = me.x - entity.position.x;
-    const dz = me.z - entity.position.z;
-    const hd = Math.hypot(dx, dz);
-    return hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.35;
+    // Shared definition (world.js) — the split5 melee-yield scan and this
+    // reflex must agree, or the reflex ignores the enderman the scan is
+    // already yielding to (iter179 slot_1: burn loop while lastTarget=piglin).
+    return isAggroEnderman(this.bot, entity, dist, { maxDistance: 8, hurtWindowMs: 5000 });
   }
 
   _pickBestThreat(options = {}) {

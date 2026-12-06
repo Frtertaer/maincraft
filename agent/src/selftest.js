@@ -25697,6 +25697,231 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// --- iter179 batch-179 regressions: the melee-yield scan and CombatReflex
+// share one enderman definition, a repeated breakaway on one cell hands the
+// fight to the reflex, a second stationary `bailout held` forces a clutch
+// exit, and the approach<->reposition ping-pong is broken by a distance stall
+// detector while a solo overhead-no-descent demote stays short.
+{
+  const prog179 = await import("./progression.js");
+  const world179 = await import("./world.js");
+  const combat179 = await import("./combat-reflex.js");
+  const { CombatReflex: CombatReflex179 } = combat179;
+  // On baseline 9954a7b none of the iter179 helpers exist. Each sub-test must
+  // FAIL with its own detail string rather than throwing out of the suite.
+  const isAggroEnderman179 = typeof world179.isAggroEnderman === "function" ? world179.isAggroEnderman : null;
+  const fn179 = (name) => (typeof prog179[name] === "function" ? prog179[name] : null);
+  // a stub reflex whose enderman gate delegates nothing on baseline
+  const makeReflex179 = (b) => {
+    const r = new CombatReflex179({ bot: b, cfg: {}, log: () => {} });
+    return r;
+  };
+  const key179 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock179 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mk179 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = false, floorAt = null, move = false } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 179000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key179(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : floorAt ? floorAt(p) : "air";
+        return nblock179(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) { this.goal = g; if (g) goals.push(g); },
+      },
+      setControlState(k, v) {
+        controls[k] = v;
+        hist.push(`${k}=${v}`);
+        if (move && v && /^(forward|back|left|right)$/.test(k)) {
+          const p = bot.entity?.position;
+          const face = bot._look;
+          if (p && face) {
+            const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+            const fx = -Math.sin(yaw);
+            const fz = -Math.cos(yaw);
+            const rx = Math.cos(yaw);
+            const rz = -Math.sin(yaw);
+            let mxX = 0;
+            let mzZ = 0;
+            if (k === "forward") { mxX = fx; mzZ = fz; }
+            if (k === "back") { mxX = -fx; mzZ = -fz; }
+            if (k === "right") { mxX = rx; mzZ = rz; }
+            if (k === "left") { mxX = -rx; mzZ = -rz; }
+            const ml = Math.hypot(mxX, mzZ) || 1;
+            bot.entity.position = new Vec3(p.x + (mxX / ml) * 0.3, p.y, p.z + (mzZ / ml) * 0.3);
+          }
+        }
+      },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); }, chat() {},
+      dig: async () => false, digTime: () => 100,
+      placeBlock: async () => { hist.push("place"); },
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _world: world, _hist: hist, _goals: goals, _controls: controls,
+    };
+    return bot;
+  };
+  const mc179 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const flat179 = (p) => (Math.floor(p.y) === 47 ? "netherrack" : "air");
+
+  // A: the melee-yield scan and the reflex now read ONE enderman definition.
+  // A recently-hurt enderman in reach is aggro for both even after the
+  // generic 5s hurt window would otherwise read "peaceful".
+  {
+    const bShare179 = mk179({}, { floorAt: flat179 });
+    bShare179.entities[17910] = { id: 17910, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(5.2, 48, 0.5), velocity: new Vec3(0, 0, 0) };
+    const calmBefore179 = isAggroEnderman179 ? isAggroEnderman179(bShare179, bShare179.entities[17910], 4.7) : null;
+    bShare179._lastMobHurt = { id: 17910, name: "enderman", at: Date.now() - 4000 };
+    const scanAggro179 = isAggroEnderman179 ? isAggroEnderman179(bShare179, bShare179.entities[17910], 4.7, { maxDistance: 8, hurtWindowMs: 5000 }) : null;
+    const rShare179 = new CombatReflex179({ bot: bShare179, cfg: {}, log: () => {} });
+    const reflexAggro179 = typeof rShare179._endermanAggro === "function" ? rShare179._endermanAggro(bShare179.entities[17910], 4.7) : null;
+    check(
+      "iter179: melee-yield scan and CombatReflex share the enderman aggro definition",
+      calmBefore179 === false && scanAggro179 === true && reflexAggro179 === true,
+      `calm=${calmBefore179} scan=${scanAggro179} reflex=${reflexAggro179}`
+    );
+  }
+
+  // B: an enderman breakaway that never displaces the bot hands the fight to
+  // the reflex instead of circling forever in the same box at hp<=14.
+  {
+    const bLoop179 = mk179({}, { health: 12, shield45: true, items: [{ name: "stone_sword", count: 1 }], floorAt: flat179 });
+    bLoop179.entities[17920] = { id: 17920, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), velocity: new Vec3(0, 0, 0), angry: true };
+    const stLoop179 = { fortressContact: true };
+    const messages179 = [];
+    for (let i = 0; i < 4; i++) {
+      const out = await prog179.split5BlazeFarmStep(bLoop179, mc179, stLoop179, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+      messages179.push(out?.message || "");
+    }
+    const rec179 = stLoop179._split5MeleeYield?.["id:17920"];
+    check(
+      "iter179: a non-displacing enderman breakaway hands off to CombatReflex",
+      typeof fn179("split5NoteApproachStall") === "function" &&
+        messages179[0] === "blaze melee-threat breakaway enderman" &&
+        messages179.slice(1).includes("blaze melee-threat handoff enderman") &&
+        Number(rec179?.breakN || 0) === 0 &&
+        Number(rec179?.handoffUntil || 0) > Date.now(),
+      `msgs=${messages179.join("|")} rec=${JSON.stringify(rec179 || null)}`
+    );
+  }
+
+  // C: a second consecutive `bailout held` on one cell with the pack in
+  // contact must break the clutch, not loop the hold.
+  {
+    const wBox179 = { [key179(0, 47, 0)]: "nether_bricks" };
+    for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) if (!(x === 0 && z === 0)) wBox179[key179(x, 47, z)] = "nether_bricks";
+    const bHeld179 = mk179(wBox179, { pos: new Vec3(0.5, 48, 0.5), health: 10, food: 20, shield45: true, items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], move: true });
+    const heldPack179 = [];
+    for (let i = 0; i < 6; i++) {
+      const blaze = { id: 17930 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0 + (i % 3) * 0.25, 48, 0.2 + Math.floor(i / 3) * 0.35) };
+      heldPack179.push(blaze);
+      bHeld179.entities[blaze.id] = blaze;
+    }
+    const stHeld179 = { fortressContact: true, _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 16 } };
+    const heldOut179 = fn179("split5BailoutHeldClutch")
+      ? await fn179("split5BailoutHeldClutch")(bHeld179, mc179, stHeld179, { x: 5, y: 48, z: 0 }, null, Date.now() + 8000)
+      : "__missing__";
+    // single held (on the same cell) must NOT escalate
+    const bHeldSingle179 = mk179(wBox179, { pos: new Vec3(0.5, 48, 0.5), health: 10, food: 20, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    for (const blaze of heldPack179) bHeldSingle179.entities[blaze.id] = blaze;
+    const stHeldSingle179 = { fortressContact: true, _split5BailoutHeld: { n: 1, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 11 } };
+    const heldSingleOut179 = fn179("split5BailoutHeldClutch")
+      ? await fn179("split5BailoutHeldClutch")(bHeldSingle179, mc179, stHeldSingle179, { x: 5, y: 48, z: 0 }, null, Date.now() + 8000)
+      : "__missing__";
+    check(
+      "iter179: a second stationary bailout held at falling hp escalates the clutch",
+      heldOut179 === "blaze bailout clutch-break" &&
+        bHeld179._hist.some((h) => /^(back|forward|left|right|sprint)=(true|false)$/.test(String(h))) &&
+        heldSingleOut179 === null,
+      `clutch=${heldOut179} single=${heldSingleOut179} hist=${bHeld179._hist.join(",").slice(0, 160)}`
+    );
+  }
+
+  // D: the approach<->reposition ping-pong at ~6.5m must trip a distance-stall
+  // detector after 3 legs that never shave 1.5m and switch strategy.
+  {
+    const bStall179 = mk179({}, { health: 20, food: 20, shield45: true, items: [{ name: "stone_sword", count: 1 }] });
+    bStall179.entities[17940] = { id: 17940, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(7.0, 48, 0.5) };
+    const blazeStall179 = bStall179.entities[17940];
+    const stStall179 = { fortressContact: true };
+    // slot_3 shuffle: one cell back and forth around ~6.5m, never closing 1.5m
+    let nAtBreak179 = 0;
+    const noteStall179 = fn179("split5NoteApproachStall");
+    const breakStall179 = fn179("split5ApproachStallBreak");
+    for (let i = 0; i < 4; i++) {
+      bStall179.entity.position = new Vec3(i % 2 ? 0.5 : 1.5, 48, 0.5);
+      const rec = noteStall179 ? noteStall179(bStall179, stStall179, blazeStall179) : null;
+      nAtBreak179 = Number(rec?.n || 0);
+    }
+    const brokeStall179 = breakStall179
+      ? await breakStall179(bStall179, mc179, stStall179, { x: 7, y: 48, z: 0 }, blazeStall179, Date.now() + 8000)
+      : null;
+    // a real closure resets the counter instead of escalating
+    const stClose179 = { fortressContact: true };
+    for (const x of [1.5, 3.5, 5.5]) {
+      bStall179.entity.position = new Vec3(x, 48, 0.5);
+      if (noteStall179) noteStall179(bStall179, stClose179, blazeStall179);
+    }
+    const closedRec179 = stClose179._split5ApproachStall;
+    check(
+      "iter179: approach distance-stall detector breaks the reposition ping-pong",
+      nAtBreak179 >= 3 &&
+        brokeStall179?.message === "blaze approach stall-break" &&
+        Number(closedRec179?.n || 0) === 0,
+      `n=${nAtBreak179} msg=${brokeStall179?.message} closedN=${closedRec179?.n}`
+    );
+  }
+
+  // E: overhead-no-descent on the ONLY known spawner demotes with a short TTL
+  // (120s only pays off when a second spawner is in memory).
+  {
+    const wRoof179 = { [key179(0, 56, 0)]: "spawner", [key179(1, 56, 0)]: "nether_bricks" };
+    const bRoof179 = mk179(wRoof179, { pos: new Vec3(0.5, 60, 0.5), health: 20, food: 20, shield45: true, items: [{ name: "stone_pickaxe", count: 1 }] });
+    const stRoof179 = { fortressContact: true };
+    const roofArgs179 = [mc179, stRoof179, () => {}, { spawner: { x: 0, y: 56, z: 0 } }];
+    const roofOne179 = await prog179.split5BlazeFarmStep(bRoof179, ...roofArgs179);
+    await prog179.split5BlazeFarmStep(bRoof179, ...roofArgs179);
+    const demoted179 = stRoof179._split5SpawnerDemoted;
+    const ttl179 = Number(demoted179?.until || 0) - Number(demoted179?.at || 0);
+    // two known spawners keep the long TTL
+    const stRoofMulti179 = { _split5SpawnerKnown: { "0,56,0": { x: 0, y: 56, z: 0, at: Date.now() }, "40,56,40": { x: 40, y: 56, z: 40, at: Date.now() } } };
+    const countMulti179 = Object.keys(stRoofMulti179._split5SpawnerKnown).length;
+    check(
+      "iter179: solo overhead-no-descent demote uses a short ttl instead of 120s",
+      /^(spawner overhead descent refused|spawner overhead level-stall|spawner flank)/.test(roofOne179?.message || "") &&
+        demoted179?.reason === "overhead-no-descent" &&
+        ttl179 > 25000 && ttl179 <= 32000 &&
+        countMulti179 === 2,
+      `one=${roofOne179?.message} ttl=${ttl179} demoted=${JSON.stringify(demoted179 || null)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

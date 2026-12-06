@@ -44,6 +44,7 @@ import {
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
 import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
+import { isAggroEnderman } from "./world.js";
 
 const { goals } = pkgPathfinder;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27735,25 +27736,10 @@ function split5PiglinBaby(bot, entity) {
 }
 
 function split5AggressiveEnderman(bot, e, d = Infinity) {
-  if (!e?.position || d > 8) return false;
-  // A neutral enderman across the room is still strictly hands-off. It
-  // becomes melee work only when it is already close enough to strike, the
-  // bot has just been hurt, or its motion/state proves it is committing at
-  // the bot (teleport-chase velocity is often the only visible signal).
-  if (d <= 2.8) return true;
-  if (Date.now() - Number(bot?._lastHurtAt || 0) <= 3000) return true;
-  if (e.angry === true || e.aggressive === true || e.isAggressive === true || e.screaming === true) return true;
-  const target = e.target ?? e.attackTarget ?? e.targetEntity;
-  const targetId = target?.id ?? target;
-  if (targetId != null && bot?.entity?.id != null && targetId === bot.entity.id) return true;
-  const me = bot?.entity?.position;
-  const v = e.velocity;
-  const speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
-  if (!me || speed < 0.12) return false;
-  const dx = me.x - e.position.x;
-  const dz = me.z - e.position.z;
-  const hd = Math.hypot(dx, dz);
-  return hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.35;
+  // The definition lives in world.js so CombatReflex locks the same enderman
+  // this scan yields to (iter179: the two drifted apart — the reflex's 3s hurt
+  // window lapsed between hits while this scan still saw contact).
+  return isAggroEnderman(bot, e, d, { maxDistance: 8, hurtWindowMs: 5000 });
 }
 
 function split5MeleeThreats(bot, maxDistance = 8) {
@@ -27879,6 +27865,54 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     box[yieldKey] = { n: 0, lastAt: 0, until: 0, hp: null, hurtAt: 0, hitAt: 0, confirmAt: 0, fallbackCycles: 0, ignoreUntil: 0 };
   }
   const recNow = () => (box && yieldKey && box[yieldKey] && typeof box[yieldKey] === "object" ? box[yieldKey] : null);
+  // iter179 slot_1: the hp<=14 enderman branch below counters once, then
+  // breakAway()s — and did so for 8 straight steps inside the same 4x2 box
+  // (@199..203,-234..-236) while hp fell 12 -> 6 to fire ticks. A breakaway
+  // that does not actually displace the bot (or let hp recover) must not be
+  // repeated: hand the fight to CombatReflex instead of circling.
+  const noteBreakawayLoop = () => {
+    const rec = recNow();
+    if (!rec) return 0;
+    const meP = bot?.entity?.position;
+    const prior = rec.breakAt ? { x: Number(rec.breakX), z: Number(rec.breakZ), at: Number(rec.breakAt), hp: Number(rec.breakHp ?? 0) } : null;
+    const fresh = !!(prior && Date.now() - prior.at <= 6000);
+    const moved = fresh && meP ? Math.hypot(Number(meP.x) - prior.x, Number(meP.z) - prior.z) : Infinity;
+    const hpRose = fresh ? Number(bot?.health ?? 20) > prior.hp + 0.05 : false;
+    rec.breakN = fresh && moved < 2.5 && !hpRose ? Number(rec.breakN || 0) + 1 : 1;
+    rec.breakAt = Date.now();
+    rec.breakX = meP?.x ?? 0;
+    rec.breakZ = meP?.z ?? 0;
+    rec.breakHp = Number(bot?.health ?? 20);
+    return rec.breakN;
+  };
+  const handoffToReflex = (ms = 8000) => {
+    const rec = recNow();
+    if (rec) {
+      rec.handoffUntil = Date.now() + ms;
+      rec.breakN = 0;
+    }
+    // The reflex owns this enderman now — a yield-ban keyed on the same id
+    // would make its _pickBestThreat skip the very mob we are handing over.
+    const id = entity?.id;
+    if (id != null) {
+      try {
+        bot._attackBan?.delete?.(id);
+      } catch {}
+    }
+    try {
+      bot._combatInterruptUntil = Date.now() + 1500;
+      bot._combatInterruptTarget = threatName;
+    } catch {}
+  };
+  if (threatName === "enderman" && Number(recNow()?.handoffUntil || 0) > Date.now()) {
+    const id = entity?.id;
+    if (id != null) {
+      try {
+        bot._attackBan?.delete?.(id);
+      } catch {}
+    }
+    return null;
+  }
   const noteFallbackCycle = (kind) => {
     const rec = recNow();
     if (!rec) return 0;
@@ -27970,6 +28004,13 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
         }
       }
     } catch {}
+    // Two breakaways that neither displace the bot nor restore hp mean the
+    // square is a trap, not an escape: stop circling and let the reflex own
+    // the enderman (it can counter-swing at a 4s cadence) while we burn out.
+    if (noteBreakawayLoop() >= 2) {
+      handoffToReflex(8000);
+      return split5FarmResult(`blaze melee-threat handoff ${threatName}`, rods);
+    }
     await breakAway();
     return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
   }
@@ -30334,7 +30375,93 @@ function split5NoteBlazeHeldSeries(state, bot, message) {
     return;
   }
   const prior = split5BlazeHeldSeries(state, bot);
-  state._split5BailoutHeld = { n: prior + 1, at: now, x: me?.x ?? 0, y: me?.y ?? 0, z: me?.z ?? 0 };
+  state._split5BailoutHeld = { n: prior + 1, at: now, x: me?.x ?? 0, y: me?.y ?? 0, z: me?.z ?? 0, hp: Number(bot?.health ?? 20) };
+}
+
+// iter179 slot_2: `blaze bailout held` repeated on one cell (@222,57,-216,
+// b=6@1.3..3.9m) while hp ran 16 -> 1 in 10s. Every retreat primitive that
+// step returned false: deep-retreat is gated on nearestFarD > 4.5 (the pack
+// is ON the bot), backpedal/outward need a safe cell the own walloff sealed.
+// A second consecutive held with no displacement and hp falling (or hp<=12)
+// is a clutch, not a standoff — force the exit: dig the own walloff block
+// sealing the away-direction, then sprint out of the pack centroid.
+export async function split5BailoutHeldClutch(bot, mcData, state, spawnerPos, avoid, deadline) {
+  const heldN = split5BlazeHeldSeries(state, bot);
+  if (heldN < 2) return null;
+  const hp = Number(bot?.health ?? 20);
+  const rec = state?._split5BailoutHeld;
+  const falling = !!(rec && hp < Number(rec.hp ?? hp) - 0.05);
+  const hurtFresh = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const pack = split5ProximityBlazePack(bot, 6);
+  const nearestD = pack?.nearest?.position ? dist3(me, pack.nearest.position) : Infinity;
+  if (!pack?.nearest?.position || nearestD > 4.5) return null;
+  // Escalate on a real loss or a pack literally in reach. At hp<=12 with the
+  // pack still ~4m out in an open lane, deep-retreat/backpedal have room to
+  // work and must be tried first — the clutch is the boxed-in last resort.
+  if (!(falling || hurtFresh || (hp <= 12 && nearestD <= 3.5))) return null;
+  const centroid = pack.centroid || pack.nearest.position;
+  let ax = me.x - centroid.x;
+  let az = me.z - centroid.z;
+  const alen = Math.hypot(ax, az) || 1;
+  ax /= alen;
+  az /= alen;
+  // 1) Own walloff can be the thing holding the bot in. Only the cells this
+  //    run actually placed (recorded in _split5WallCells) are punched out —
+  //    never fortress brickwork that may be the only floor/ceiling here.
+  try {
+    const fx = Math.floor(me.x);
+    const fy = Math.floor(me.y);
+    const fz = Math.floor(me.z);
+    const wallBox = state?._split5WallCells && typeof state._split5WallCells === "object" ? state._split5WallCells : null;
+    let dug = false;
+    for (const dx of [-1, 0, 1]) {
+      for (const dz of [-1, 0, 1]) {
+        if (!dx && !dz) continue;
+        if (dx * ax + dz * az < 0.35) continue;
+        for (const dy of [0, 1]) {
+          const x = fx + dx;
+          const y = fy + dy;
+          const z = fz + dz;
+          if (!wallBox || !wallBox[`${x},${y},${z}`]) continue;
+          const b = nfBlockAt(bot, x, y, z);
+          if (!b || nfIsAir(b) || b.boundingBox !== "block" || nfHotKind(b)) continue;
+          if (Date.now() > deadline - 700) break;
+          await nfDigSolid(bot, mcData, x, y, z, Math.min(deadline, Date.now() + 700), false).catch(() => false);
+          delete wallBox[`${x},${y},${z}`];
+          dug = true;
+        }
+      }
+    }
+    if (dug && split5EmergencyCellSafe(bot, Math.floor(me.x) + Math.round(ax), Math.floor(me.y), Math.floor(me.z) + Math.round(az))) {
+      const cell = { x: Math.floor(me.x) + Math.round(ax), y: Math.floor(me.y), z: Math.floor(me.z) + Math.round(az) };
+      const stepped = await split5DirectStep(bot, cell, pack.nearest.position, { timeoutMs: Math.min(650, Math.max(220, deadline - Date.now() - 150)) }).catch(() => false);
+      if (stepped) {
+        const after = bot?.entity?.position;
+        if (after && Math.hypot(after.x - me.x, after.z - me.z) >= 0.35) return "blaze bailout clutch-break";
+      }
+    }
+  } catch { /* dig is best-effort */ }
+  // 2) No wall to dig: sprint out of the pack centroid. This bypasses the
+  //    deep-retreat gate precisely because the pack is already in contact.
+  const forced = spawnerPos
+    ? await split5ShieldForwardSpawnerRetreat(bot, pack.nearest.position, spawnerPos, Math.min(deadline, Date.now() + 900), avoid).catch(() => false)
+    : await split5ShieldForwardBackpedal(bot, pack.nearest.position, Math.min(deadline, Date.now() + 900), avoid).catch(() => false);
+  if (forced) return "blaze bailout clutch-break";
+  await split5AimShield(bot, pack.nearest.position, { force: true });
+  try {
+    bot.clearControlStates?.();
+    // Face the pack centroid so "back" carries the bot along the away-bearing.
+    bot.entity.yaw = Math.atan2(ax, az);
+    bot.setControlState?.("back", true);
+    bot.setControlState?.("sprint", true);
+    await new Promise((resolve) => setTimeout(resolve, Math.max(120, Math.min(320, deadline - Date.now() - 120))));
+    bot.setControlState?.("back", false);
+    bot.setControlState?.("sprint", false);
+  } catch { /* controls are best-effort */ }
+  await split5AimShield(bot, pack.nearest.position, { force: true });
+  return "blaze bailout clutch-break";
 }
 
 function split5EmergencyBlazeSidestepCell(bot, pack, spawnerPos = null) {
@@ -30903,6 +31030,13 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       return { message: "blaze bailout backpedal", fireStep };
     }
     if (await eatForRecovery()) return { message: "blaze bailout eat", fireStep };
+    const clutch = await split5BailoutHeldClutch(bot, mcData, state, spawnerPos, retreatAvoid, responseDeadline).catch(() => null);
+    if (clutch) {
+      await escapeFire();
+      await split5ShieldToward(bot, threatPos);
+      await eatForRecovery();
+      return { message: clutch, fireStep };
+    }
     await split5AimShield(bot, threatPos, { force: true });
     const soloClose = (split5CloseBlazePack(bot, 6)?.list?.length || 0) === 1;
     const swung = soloClose ? await split5DefensiveBlazeSwing(bot, state, closeBlaze) : false;
@@ -31588,6 +31722,21 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
 
 const SPLIT5_SPAWNER_OVERHEAD_FAIL_LIMIT = 2;
 const SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS = 120000;
+// iter179 slot_1/slot_3: on the ONLY known cage a 120s overhead-no-descent
+// demote hands the bot to `explore nether` with nothing to find — it burned
+// 5-6 minutes wandering. With a second spawner in memory the long TTL pays
+// off; solo it keeps the fortress anchor and retries the flank/descent soon.
+const SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS = 30000;
+
+function split5KnownSpawnerCount(state) {
+  const box = state?._split5SpawnerKnown;
+  if (!box || typeof box !== "object") return 0;
+  let n = 0;
+  for (const cand of Object.values(box)) {
+    if (cand && Number.isFinite(Number(cand.x)) && Number.isFinite(Number(cand.z))) n += 1;
+  }
+  return n;
+}
 
 function split5SpawnerOverheadInfo(bot, state, spawnerPos) {
   const me = bot?.entity?.position;
@@ -33280,6 +33429,75 @@ export function split5NoteApproachNoop(bot, state, blaze, startPos, progressBefo
   return rec;
 }
 
+// iter179 slot_3: `approach blaze` <-> `blaze approach reposition` ping-ponged
+// on @220,56,-211 <-> @221,56,-211 at a rock-steady 6.4-7.1m for 10 steps at
+// full hp. Each leg moved a cell, so the travel-based no-op counter reset and
+// the 1-block reposition looked like progress. Track distance-to-target over
+// an epoch instead: 3 legs that never shave >=1.5m off the closest approach
+// mean the geometry is wrong, not the step.
+export function split5NoteApproachStall(bot, state, blaze, distNow = null) {
+  if (!state || typeof state !== "object") return null;
+  const me = bot?.entity?.position;
+  const pos = blaze?.position;
+  if (!me || !pos) return null;
+  const now = Date.now();
+  const d = distNow == null ? dist3(me, pos) : distNow;
+  let rec = state._split5ApproachStall;
+  const key = split5BlazeKey(blaze);
+  // 20s epoch: the slot_3 ping-pong straddled ~15s at 1-3s/step, so a 9s
+  // window would reset the counter before it could ever reach the threshold.
+  const stale = !rec || rec.key !== key || now - Number(rec.firstAt || 0) > 20000;
+  if (stale) {
+    rec = state._split5ApproachStall = { key, firstAt: now, bestD: d, n: 0, x: me.x, y: me.y, z: me.z };
+    return rec;
+  }
+  if (d < Number(rec.bestD) - 1.5) {
+    rec.bestD = d;
+    rec.n = 0;
+  } else {
+    rec.n = Number(rec.n || 0) + 1;
+  }
+  rec.at = now;
+  rec.lastD = d;
+  rec.x = me.x;
+  rec.y = me.y;
+  rec.z = me.z;
+  return rec;
+}
+
+export async function split5ApproachStallBreak(bot, mcData, state, spawnerPos, blaze, deadline) {
+  const rec = state?._split5ApproachStall;
+  if (!rec || Number(rec.n || 0) < 3) return null;
+  if (!Number.isFinite(deadline) || Date.now() >= deadline - 700) return null;
+  if (!blaze?.position || Number(bot?.health ?? 20) < 16 || split5BotBurning(bot) || split5FeetFire(bot) || split5MeleeThreats(bot, 8).length) return null;
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  const rods = countItem(bot, (i) => i?.name === "blaze_rod");
+  const targetPos = blaze.position;
+  const d = dist3(me, targetPos);
+  const finish = (message) => {
+    rec.n = 0;
+    rec.firstAt = Date.now();
+    rec.bestD = bot?.entity?.position ? dist3(bot.entity.position, targetPos) : rec.bestD;
+    return split5FarmResult(message, rods);
+  };
+  if (d <= 4.25 && Math.abs(targetPos.y - me.y) <= 2.4 && split5LineOfSight(bot, me, targetPos)) {
+    const poke = await split5ShieldedBlazePoke(bot, mcData, state, blaze, Math.min(deadline, Date.now() + 1500)).catch(() => ({ swung: false }));
+    if (poke.swung) return finish("blaze shielded melee");
+  }
+  // Real deadlock resolution: open a line to the target instead of shuffling
+  // a block. A peephole/contact wall is the only deterministic way through a
+  // fortress corner the pathfinder keeps refusing.
+  const opened = await split5OpenSpawnerContactWall(bot, mcData, state, targetPos, Math.min(deadline, Date.now() + 3200)).catch(() => null);
+  if (opened?.interrupted) return finish("blaze contact wall guard");
+  if (opened?.opened > 0) return finish("blaze contact wall peephole");
+  const peep = await split5OpenUnreachablePeephole(bot, mcData, state, targetPos, Math.min(deadline, Date.now() + 2800)).catch(() => 0);
+  if (peep > 0) return finish("blaze unreachable peephole");
+  // Mark the angle dead for a while so the next leg stops re-entering it.
+  split5CooldownBlockedBlaze(bot, state, targetPos);
+  return finish("blaze approach stall-break");
+}
+
 export async function split5ApproachNoopEscalate(bot, mcData, state, spawnerPos, blaze, deadline) {
   const rec = state?._split5ApproachNoop;
   if (!rec || Number(rec.n || 0) < 3 || Date.now() < Number(rec.retryUntil || 0)) return null;
@@ -33805,6 +34023,24 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       }
       const outsideApproach = targetD > 4.25 || !(nearestBlazeD <= 4.5);
       if (outsideApproach && split5BlazeApproachCrowdStop(bot, cell)) return false;
+      // iter179 slot_2: a bot that was just cut into an unarmoured dense pack
+      // (b>=4 inside 6m) must not keep closing on the cage — that is the
+      // b=6@1.3..3.9m held-box death. Pull an edge blaze from range/cover and
+      // let the held-clutch own the moment the pack is already on top. A
+      // healthy unarmoured camp still gets its bounded step-in (iter157).
+      if (
+        spawner?.position &&
+        outsideApproach &&
+        split5SpawnerCrowdList(bot, spawner.position).length >= 4
+      ) {
+        const armored = armorPoints([5, 6, 7, 8].map((s) => bot?.inventory?.slots?.[s]).filter(Boolean)) > 0;
+        const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 4000;
+        if (!armored && freshHurt && (bot?._hurtTrail || []).some((t) => Date.now() - Number(t) < 2500)) {
+          const center = split5SpawnerCenter(spawner.position);
+          const cellD = center ? dist3({ x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 }, center) : Infinity;
+          if (cellD < 4.5) return false;
+        }
+      }
       return spawner?.position ? split5SpawnerContactCellSafe(bot, spawner.position, cell) : true;
     };
     const approachBudgetMs = distantTarget ? 3000 : 9000;
@@ -33830,6 +34066,12 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     split5NoteBlazeApproach(bot, state, target, startPos, startD, stepped === "went" || stepped === "near");
     if (stepped === "went" || stepped === "near") {
       split5NoteApproachNoop(bot, state, target, startPos, progressBeforeApproach);
+      // iter179 slot_3: the 1-block reposition loop never shaves distance, so
+      // it resets the travel-based no-op counter every other step. Check the
+      // distance-over-time stall first and break the deadlock for real.
+      split5NoteApproachStall(bot, state, target);
+      const stallBreak = await split5ApproachStallBreak(bot, mcData, state, spawner?.position || null, target, deadline);
+      if (stallBreak) return stallBreak;
       const escalated = await split5ApproachNoopEscalate(bot, mcData, state, spawner?.position || null, target, deadline);
       if (escalated) return escalated;
       return split5FarmResult("approach blaze", rods);
@@ -33895,14 +34137,17 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           overheadInfo.rec.fails = (overheadInfo.rec.fails || 0) + 1;
         }
         if ((overheadInfo.rec.fails || 0) >= SPLIT5_SPAWNER_OVERHEAD_FAIL_LIMIT || (overheadInfo.rec.lateral || 0) >= 3) {
-          const demoted = nfApproachDemoteTargetNow(bot, spawner.position, SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS, "overhead-no-descent");
+          const overheadTtl = split5KnownSpawnerCount(state) < 2
+            ? SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS
+            : SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS;
+          const demoted = nfApproachDemoteTargetNow(bot, spawner.position, overheadTtl, "overhead-no-descent");
           split5NoteOverheadNoDescent(state, spawner.position);
           state._split5SpawnerDemoted = {
             x: spawner.position.x,
             y: spawner.position.y,
             z: spawner.position.z,
             at: Number(demoted?.demotedAt || Date.now()),
-            until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS),
+            until: Number(demoted?.demotedUntil || Date.now() + overheadTtl),
             reason: "overhead-no-descent",
           };
           if (overheadInfo?.rec) {

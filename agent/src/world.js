@@ -122,6 +122,35 @@ export function isHostileMobName(name) {
   return HOSTILE_MOB_PATTERN.test(String(name || "").replaceAll(" ", "_"));
 }
 
+// One definition of "this enderman is already a problem" for both the split5
+// melee-yield scan and CombatReflex. A neutral enderman across the room stays
+// hands-off (looking at it is the aggro trigger); it becomes melee work only
+// when it can strike, when the bot was just hurt, when the reflex saw it land
+// a hit, or when its motion/target state proves it is committing.
+export function isAggroEnderman(bot, entity, dist = Infinity, opts = null) {
+  if (!entity?.position || !(dist <= (opts?.maxDistance ?? 8))) return false;
+  if (dist <= (opts?.contactDistance ?? 2.8)) return true;
+  const now = Date.now();
+  if (now - Number(bot?._lastHurtAt || 0) <= (opts?.hurtWindowMs ?? 5000)) return true;
+  // entityHurt does not name the attacker; a hurt event with an enderman in
+  // reach is the only attribution available. Keep it aggro well past the
+  // generic window so a teleporting/4s-cadence enderman stays a target.
+  const lastHurt = bot?._lastMobHurt;
+  if (lastHurt && lastHurt.id != null && entity.id != null && lastHurt.id === entity.id && now - Number(lastHurt.at || 0) <= (opts?.mobHurtWindowMs ?? 9000)) return true;
+  if (entity.angry === true || entity.aggressive === true || entity.isAggressive === true || entity.screaming === true) return true;
+  const target = entity.target ?? entity.attackTarget ?? entity.targetEntity;
+  const targetId = target?.id ?? target;
+  if (targetId != null && bot?.entity?.id != null && targetId === bot.entity.id) return true;
+  const me = bot?.entity?.position;
+  const v = entity.velocity;
+  const speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
+  if (!me || speed < 0.12) return false;
+  const dx = me.x - entity.position.x;
+  const dz = me.z - entity.position.z;
+  const hd = Math.hypot(dx, dz);
+  return hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.35;
+}
+
 function nearbyPlayers(bot, radius = 32) {
   return Object.values(bot.entities)
     .filter((entity) => entity?.position && entity.type === "player" && entity.username !== bot.username)
