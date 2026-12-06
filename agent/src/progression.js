@@ -30045,6 +30045,16 @@ function split5ProximityBlazePack(bot, maxDistance = 6) {
   return { list, nearest, position: nearest.position, centroid, spread: split5BlazeSpread(me, list, nearest.position) };
 }
 
+export function split5EmergencyScreenNow(o = null) {
+  const hp = Number(o?.hpNow ?? 20);
+  const count = Number(o?.closePackCount ?? 0);
+  const nearestD = Number(o?.closePackNearestD ?? Infinity);
+  if (o?.pinnedClose || o?.pocketShelter) return true;
+  if (hp <= 10) return true;
+  if (hp <= 12 && o?.repeatedHurt) return true;
+  return hp <= 16 && count >= 2 && nearestD <= 2.5;
+}
+
 export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
   const me = bot?.entity?.position;
   if (!me || !pack?.nearest?.position) return null;
@@ -30074,6 +30084,8 @@ export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
   const curNearest = dist3(me, pack.nearest.position);
   const curCentroid = dist3(me, pack.centroid);
   const curSpread = split5BlazeSpread(me, pack.list, pack.nearest.position);
+  const tightContact = curNearest <= 4.0;
+  const occupyR = tightContact ? 2.0 : 1.05;
   const cellOpen = (x, y, z) => split5EmergencyCellSafe(bot, x, y, z) && nfDropSafe(bot, x, y, z);
   let best = null;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
@@ -30088,9 +30100,18 @@ export function split5BlazeBackpedalCell(bot, pack, avoid = null) {
       let occupied = false;
       for (const blaze of pack.list || []) {
         const p = blaze?.position;
-        if (p && Math.hypot(p.x - center.x, p.z - center.z) < 1.05 && Math.abs(p.y - center.y) < 2.2) occupied = true;
+        if (!p) continue;
+        const hCell = Math.hypot(p.x - center.x, p.z - center.z);
+        if (Math.abs(p.y - center.y) >= 2.2) continue;
+        if (hCell >= occupyR) continue;
+        // A bubble the bot already stands in is not an extra blocker — only
+        // stepping deeper into it is. Otherwise a point-blank crossfire would
+        // starve every escape cell and fall through to a held.
+        if (tightContact && Math.hypot(p.x - me.x, p.z - me.z) < occupyR && hCell < Math.hypot(p.x - me.x, p.z - me.z) - 0.05) occupied = true;
+        else if (!(tightContact && Math.hypot(p.x - me.x, p.z - me.z) < occupyR)) occupied = true;
       }
       if (occupied) continue;
+      if (tightContact && dist3(center, pack.nearest.position) < curNearest + 0.15) continue;
       const dropEscape = !!(avoid?.spawnerPos && split5ElevatedSpawnerDropEscape(me, center, avoid.spawnerPos));
       let nearestGain = dist3(center, pack.nearest.position) - curNearest;
       let centroidGain = dist3(center, pack.centroid) - curCentroid;
@@ -30540,10 +30561,10 @@ export async function split5BailoutHeldClutch(bot, mcData, state, spawnerPos, av
   const pack = split5ProximityBlazePack(bot, 6);
   const nearestD = pack?.nearest?.position ? dist3(me, pack.nearest.position) : Infinity;
   if (!pack?.nearest?.position || nearestD > 4.5) return null;
-  // Escalate on a real loss or a pack literally in reach. At hp<=12 with the
+  // Escalate on a real loss or a pack literally in reach. At hp<=14 with the
   // pack still ~4m out in an open lane, deep-retreat/backpedal have room to
   // work and must be tried first — the clutch is the boxed-in last resort.
-  if (!(falling || hurtFresh || (hp <= 12 && nearestD <= 3.5))) return null;
+  if (!(hp <= 14 || falling || hurtFresh)) return null;
   const centroid = pack.centroid || pack.nearest.position;
   let ax = me.x - centroid.x;
   let az = me.z - centroid.z;
@@ -31154,7 +31175,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       await eatForRecovery();
       return { message: "blaze bailout retreat", fireStep };
     }
-    const emergencyScreen = pinnedClose || pocketShelter || hpNow <= 10 || (hpNow <= 12 && repeatedHurt);
+    const emergencyScreen = split5EmergencyScreenNow({ hpNow, repeatedHurt, pinnedClose, pocketShelter, closePackCount, closePackNearestD });
     if (emergencyScreen && actionTime(220) && (!pinnedClose || !crowdWallTried) && !split5BlazeWalloffLoop(bot, state, closeBlaze)) {
       const walledEmergency = await walloffAttempt(bot, threatPos, spawnerPos || null, state, responseDeadline, pinnedClose ? { emergency: true } : null);
       await split5ShieldToward(bot, threatPos);
@@ -33228,6 +33249,26 @@ function split5NoBrickStandClear(state) {
   if (state && typeof state === "object") delete state._split5NoBrickStand;
 }
 
+// iter183: `spawner approach refused reason=close-contact-reposition` can repeat
+// forever on one cell when neither the rod count nor hp ever moves. Count those
+// refusals in a 12s window; any rod/hp change restarts the streak.
+export function split5CloseContactRepositionRepeat(state, rods = 0, hp = 20, at = Date.now()) {
+  if (!state || typeof state !== "object") return 0;
+  const now = Number(at || Date.now());
+  const nRods = Number(rods ?? 0);
+  const nHp = Number(hp ?? 20);
+  const rec = state._split5CcrRepeat;
+  if (!rec || typeof rec !== "object" || now - Number(rec.at || 0) > 12000 || Number(rec.rods ?? nRods) !== nRods || Number(rec.hp ?? nHp) !== nHp) {
+    state._split5CcrRepeat = { n: 1, at: now, firstAt: now, rods: nRods, hp: nHp };
+    return 1;
+  }
+  rec.n = (rec.n || 0) + 1;
+  rec.at = now;
+  rec.rods = nRods;
+  rec.hp = nHp;
+  return rec.n;
+}
+
 function split5SpawnerTransitCellSafe(bot, spawnerPos, cell) {
   const spawner = split5SpawnerCenter(spawnerPos);
   if (!spawner || !cell) return true;
@@ -34387,6 +34428,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const noBrickRec = split5NoBrickStandNote(bot, state, spawner.position);
         const escalated = await split5NoBrickStandEscalate(bot, mcData, state, spawner.position, rods, deadline, noBrickRec);
         if (escalated) return escalated;
+      } else if (why === "close-contact-reposition" && split5CloseContactRepositionRepeat(state, rods, Number(bot?.health ?? 20)) >= 6) {
+        // iter183: the same refusal >=6x in 12s with rods/hp frozen is a stall,
+        // not a reposition — hand the step to the existing vantage/flank exits.
+        delete state._split5CcrRepeat;
+        const vantage = await split5SpawnerVantageAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 10000), { dropSafe: true, solidFloor: split5SpawnerBattleFloorAllowed(bot, spawner.position) }).catch(() => null);
+        if (state && typeof state === "object") state._split5SpawnerVantageLast = vantage;
+        if (vantage?.interrupted) return split5FarmResult("blaze spawner vantage guard", rods);
+        if (vantage?.cleared) return split5FarmResult("blaze spawner vantage clear", rods);
+        if (vantage?.moved) return split5FarmResult(vantage.reached ? "blaze spawner vantage rotate" : "blaze spawner vantage shift", rods);
+        const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
+        if (flank) return flank;
+        split5NoBrickStandClear(state);
       } else {
         split5NoBrickStandClear(state);
       }

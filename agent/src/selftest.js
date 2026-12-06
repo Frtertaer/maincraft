@@ -26249,6 +26249,175 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter183: the close-contact backpedal must not step into the near blaze, the
+// emergency screen/clutch must arm on a dense 0.6-1.8m pack, and a repeated
+// close-contact-reposition refusal must escalate instead of looping forever.
+{
+  const prog183 = await import("./progression.js");
+  const key183 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const floor183 = (p) => (Math.floor(p.y) === 47 ? "netherrack" : "air");
+  const nblock183 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mk183 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, items = [{ name: "stone_sword", count: 1 }], shield45 = true, blocks = null } = {}) => {
+    const world = blocks ? new Map(Object.entries(blocks)) : null;
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 183000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key183(p.x, p.y, p.z);
+        const n = world && world.has(k) ? world.get(k) : floor183(p);
+        return nblock183(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem() { bot._shieldUseActive = true; }, deactivateItem() { bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { bot.food = Math.min(20, Number(bot.food ?? 0) + 6); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); }, chat() {},
+      dig: async () => false, digTime: () => 100, placeBlock: async () => {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist,
+    };
+    return bot;
+  };
+  const pack183 = (bot, arr) => {
+    const list = arr.map(([x, z], i) => {
+      const e = { id: 18310 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z) };
+      bot.entities[e.id] = e;
+      return e;
+    });
+    list.sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
+    const c = { x: 0, y: 0, z: 0 };
+    for (const e of list) { c.x += e.position.x / list.length; c.y += e.position.y / list.length; c.z += e.position.z / list.length; }
+    const base = Math.atan2(list[0].position.z - bot.entity.position.z, list[0].position.x - bot.entity.position.x);
+    let sp = 0;
+    for (const e of list) {
+      let d = Math.atan2(e.position.z - bot.entity.position.z, e.position.x - bot.entity.position.x) - base;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d < -Math.PI) d += 2 * Math.PI;
+      sp = Math.max(sp, Math.abs(d));
+    }
+    return { list, nearest: list[0], centroid: c, spread: sp * 180 / Math.PI };
+  };
+
+  // A: a pack at 1.35m must reject the old spread-gain step INTO the pack
+  // (grid 1,48,1) and keep only cells that recede and do not newly enter a
+  // 2.0m bubble; a >4m pack still keeps its old pick.
+  {
+    const bNear183 = mk183({});
+    const packNear183 = pack183(bNear183, [[-0.84, 0.34], [2.16, 0.65], [-1.21, 0.12]]);
+    const meNear183 = bNear183.entity.position;
+    const curNear183 = meNear183.distanceTo(packNear183.nearest.position);
+    const cellNear183 = prog183.split5BlazeBackpedalCell(bNear183, packNear183, null);
+    const centerNear183 = cellNear183 ? { x: cellNear183.x + 0.5, y: cellNear183.y, z: cellNear183.z + 0.5 } : null;
+    const recedeOk183 = !centerNear183 || Math.hypot(
+      centerNear183.x - packNear183.nearest.position.x,
+      centerNear183.y - packNear183.nearest.position.y,
+      centerNear183.z - packNear183.nearest.position.z
+    ) >= curNear183 + 0.15;
+    const noNewBubble183 = !centerNear183 || packNear183.list.every((e) => {
+      const hCell = Math.hypot(e.position.x - centerNear183.x, e.position.z - centerNear183.z);
+      const hMe = Math.hypot(e.position.x - meNear183.x, e.position.z - meNear183.z);
+      if (Math.abs(e.position.y - centerNear183.y) >= 2.2 || hCell >= 2.0) return true;
+      return hMe < 2.0 && hCell >= hMe - 0.05;
+    });
+    const oldStep183 = cellNear183 && cellNear183.x === 1 && cellNear183.y === 48 && cellNear183.z === 1;
+    const bFar183 = mk183({});
+    const packFar183 = pack183(bFar183, [[2.96, -3.05], [-0.62, 4.85], [3.69, 4.23]]);
+    const curFar183 = bFar183.entity.position.distanceTo(packFar183.nearest.position);
+    const cellFar183 = prog183.split5BlazeBackpedalCell(bFar183, packFar183, null);
+    check(
+      "iter183: split5BlazeBackpedalCell rejects a close cell within 2.0m or one that does not recede at curNearest<=4",
+      curNear183 <= 4.0 && curFar183 > 4.0 &&
+        !oldStep183 && recedeOk183 && noNewBubble183 &&
+        !!cellFar183 && cellFar183.x === -1 && cellFar183.y === 48 && cellFar183.z === -1,
+      `near=${curNear183.toFixed(2)} cellNear=${JSON.stringify(cellNear183)} recede=${recedeOk183} bubble=${noNewBubble183} far=${curFar183.toFixed(2)} cellFar=${JSON.stringify(cellFar183)}`
+    );
+  }
+
+  // B: emergencyScreen arms at hp<=16 with a 2-strong pack inside 2.5m, and the
+  // clutch accepts hp<=14 but still needs a stationary repeat (single held stays
+  // a plain hold).
+  {
+    const em183 = (o) => prog183.split5EmergencyScreenNow(o);
+    const bClose183 = mk183({ health: 14 });
+    for (let i = 0; i < 6; i++) {
+      bClose183.entities[18330 + i] = { id: 18330 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0 + (i % 3) * 0.25, 48, 0.2 + Math.floor(i / 3) * 0.35) };
+    }
+    const stRepeat183 = { _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 14 } };
+    const heldRepeat183 = await prog183.split5BailoutHeldClutch(bClose183, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stRepeat183, { x: 5, y: 48, z: 0 }, null, Date.now() + 8000);
+    const bSingle183 = mk183({ health: 10 });
+    for (let i = 0; i < 6; i++) {
+      bSingle183.entities[18330 + i] = { id: 18330 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0 + (i % 3) * 0.25, 48, 0.2 + Math.floor(i / 3) * 0.35) };
+    }
+    const stSingle183 = { _split5BailoutHeld: { n: 1, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 10 } };
+    const heldSingle183 = await prog183.split5BailoutHeldClutch(bSingle183, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stSingle183, { x: 5, y: 48, z: 0 }, null, Date.now() + 8000);
+    check(
+      "iter183: emergencyScreen and clutch arm at hp<=16 close-pack<=2.5m and hp<=14 repeated held",
+      em183({ hpNow: 16, closePackCount: 2, closePackNearestD: 1.5 }) === true &&
+        em183({ hpNow: 16, closePackCount: 1, closePackNearestD: 1.5 }) === false &&
+        em183({ hpNow: 16, closePackCount: 2, closePackNearestD: 2.9 }) === false &&
+        em183({ hpNow: 10, closePackCount: 0, closePackNearestD: Infinity }) === true &&
+        em183({ hpNow: 12, repeatedHurt: true, closePackCount: 0, closePackNearestD: Infinity }) === true &&
+        em183({ hpNow: 20, closePackCount: 3, closePackNearestD: 1.2 }) === false &&
+        heldRepeat183 === "blaze bailout clutch-break" &&
+        heldSingle183 === null,
+      `em=${em183({ hpNow: 16, closePackCount: 2, closePackNearestD: 1.5 })} repeat=${heldRepeat183} single=${heldSingle183}`
+    );
+  }
+
+  // C: five identical close-contact refusals keep the legacy reason; the sixth
+  // inside 12s with rods/hp frozen escalates to the vantage/flank exits.
+  {
+    const repSt183 = {};
+    const seq183 = [];
+    for (let i = 0; i < 6; i++) seq183.push(prog183.split5CloseContactRepositionRepeat(repSt183, 0, 20, 5000000 + i * 1000));
+    const rodsReset183 = prog183.split5CloseContactRepositionRepeat(repSt183, 1, 20, 5060000);
+    const gapReset183 = prog183.split5CloseContactRepositionRepeat(repSt183, 1, 20, 5100000 + 13000);
+    const blocks183 = { [key183(0, 47, 0)]: "nether_bricks", [key183(5, 47, 0)]: "nether_bricks", [key183(5, 48, 0)]: "spawner" };
+    const mc183 = { itemsByName: {}, blocksByName: {} };
+    const seed183 = { spawner: { x: 5, y: 48, z: 0 } };
+    const bSeed183 = mk183({ blocks: blocks183 });
+    bSeed183.entities[301] = { id: 301, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5) };
+    const stSeed183 = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now() - 31000,
+      _split5CloseStall: { "blaze:301": { until: Date.now() + 10000, at: Date.now() } },
+      _split5CcrRepeat: { n: 5, at: Date.now(), firstAt: Date.now(), rods: 0, hp: 20 },
+    };
+    const firstSeed183 = await prog183.split5BlazeFarmStep(bSeed183, mc183, stSeed183, () => {}, seed183);
+    const bFresh183 = mk183({ blocks: blocks183 });
+    bFresh183.entities[301] = { id: 301, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5) };
+    const stFresh183 = { fortressContact: true, _split5CombatProgressAt: Date.now() - 31000, _split5CloseStall: { "blaze:301": { until: Date.now() + 10000, at: Date.now() } } };
+    const firstFresh183 = await prog183.split5BlazeFarmStep(bFresh183, mc183, stFresh183, () => {}, seed183);
+    check(
+      "iter183: repeated close-contact-reposition >=6 in 12s escalates to vantage/flank while first refusal stays unchanged",
+      seq183.join(",") === "1,2,3,4,5,6" &&
+        rodsReset183 === 1 && gapReset183 === 1 &&
+        /close-contact-reposition/.test(firstFresh183?.message || "") &&
+        /close-contact-reposition/.test(firstSeed183?.message || "") &&
+        stFresh183._split5CcrRepeat?.n === 1 &&
+        !!stSeed183._split5SpawnerVantageLast,
+      `seq=${seq183.join(",")} rods=${rodsReset183} gap=${gapReset183} fresh=${firstFresh183?.message} n=${stFresh183._split5CcrRepeat?.n} seed=${firstSeed183?.message} vantage=${JSON.stringify(stSeed183._split5SpawnerVantageLast || null)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
