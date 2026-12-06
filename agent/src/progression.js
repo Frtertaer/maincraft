@@ -26746,6 +26746,18 @@ function split5WallBox(state, create = false) {
   return state._split5WallCells;
 }
 
+// iter188: does the bot stand next to a cover block it placed itself?
+function split5OwnWallNear(bot, state, maxDist = 3.2) {
+  const me = bot?.entity?.position;
+  const box = split5WallBox(state);
+  if (!me || !box) return false;
+  return Object.keys(box).some((k) => {
+    const c = box[k];
+    if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.z)) return false;
+    return dist3(me, c) <= maxDist;
+  });
+}
+
 function split5RememberWallCell(state, x, y, z) {
   const box = split5WallBox(state, true);
   if (!box) return;
@@ -27834,6 +27846,21 @@ function split5MeleeThreats(bot, maxDistance = 8) {
     if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
     if (name === "enderman" && !split5AggressiveEnderman(bot, e, d)) continue;
     if (d > 2.2 && !split5LineOfSight(bot, me, e.position)) continue;
+    // iter188: a calm release already attack-banned this mob. Once that release
+    // has aged past the 2.5s grace (a real next step, not the same-step iter182
+    // fixture) and the mob is out of melee contact and quiet at healthy hp, skip
+    // it so it cannot re-seed the 5x yield -> release carousel on the same cell.
+    // A point-blank or hurting mob (hp<=14.9 or a hit in the last 2.5s) stays.
+    const calmBanAt = Number(bot?._split5CalmBanAt?.get?.(e.id) || 0);
+    if (
+      name !== "enderman" &&
+      d > 2.2 &&
+      Number(bot?.health ?? 20) > 14.9 &&
+      Date.now() - Number(bot?._lastHurtAt || 0) >= 2500 &&
+      calmBanAt > 0 &&
+      Date.now() - calmBanAt >= 2500 &&
+      Number(bot?._attackBan?.get?.(e.id) || 0) > Date.now()
+    ) continue;
     out.push({ e, d, name });
   }
   out.sort((a, b) => a.d - b.d);
@@ -28236,6 +28263,12 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       if (id != null) {
         bot._attackBan = bot._attackBan || new Map();
         bot._attackBan.set(id, Date.now() + 10000);
+        // iter188: remember a calm release so split5MeleeThreats can drop this
+        // same cell's distant threat once the release ages past the grace.
+        if (calmCycle && Number(bot?.health ?? 20) > 14.9) {
+          bot._split5CalmBanAt = bot._split5CalmBanAt || new Map();
+          bot._split5CalmBanAt.set(id, Date.now());
+        }
       }
       const reflex = bot._combatReflexInstance;
       if (reflex && (id == null || reflex._lockedId === id)) {
@@ -28248,6 +28281,13 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       // and the arm budget is not spent; otherwise release the yield so the
       // bot can walk back to the spawner instead of looping five minutes.
       if (!canRearm) {
+        // iter188: a calm release keeps its fallback count (iter182 fixture
+        // still sees the first "release"), and a repeated calm release gives
+        // the step back (null) instead of looping the same cell forever.
+        if (calmCycle && Number(bot?.health ?? 20) > 14.9) {
+          if (Number(recNow()?.fallbackCycles || 0) >= 3) return null;
+          return split5FarmResult(`blaze melee-threat release ${threatName}`, rods);
+        }
         if (recNow()) recNow().fallbackCycles = 0;
         return split5FarmResult(`blaze melee-threat release ${threatName}`, rods);
       }
@@ -30510,23 +30550,28 @@ export function split5ClosePackEatExposure(bot, state = null) {
   const now = Date.now();
   const walled = split5WalloffTrail(state).some((r) => now - Number(r?.at || 0) < 6000 && dist3(me, r) <= 3.2);
   const direct = split5DirectBlazeLos(bot);
-  // iter186: a walled, quiet, critical-hp bot may bite from behind its own cover
-  // block instead of holding forever in the cage (slot_3: hp6 food16 with 6-7
-  // blazes inside 2.2m and deaths=0 for 383 steps). Own wall cells only, no
-  // direct los and no hurt in the last 2.5s — an open-lane pack at 2.2m or a
-  // fresh hurt (iter161/163/166 fixtures) keeps the original veto untouched.
-  if (!walled && Number(bot?.health ?? 20) <= 8 && Number(bot?.food ?? 20) < 18) {
-    const wallBox = state?._split5WallCells && typeof state._split5WallCells === "object" ? state._split5WallCells : null;
-    const ownWall = !!wallBox && Object.keys(wallBox).some((k) => {
-      const c = wallBox[k];
-      if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.z)) return false;
-      return dist3(me, c) <= 3.2;
-    });
-    const hurtAt = Number(bot?._lastHurtAt || 0);
-    const quiet = !hurtAt || now - hurtAt >= 2500;
-    if (ownWall && quiet && !direct) return false;
-  }
-  if (direct?.position && dist3(me, direct.position) <= 2.4) return true;
+  // direct is the nearest blaze with real LOS (split5BlazeEntities is distance
+  // sorted), so "no close direct" means no blaze inside 2.4m can actually see
+  // us — any far LOS blaze >2.4m is out of bite reach.
+  const closeDirect = !!(direct?.position && dist3(me, direct.position) <= 2.4);
+  // iter186/iter188: a walled, quiet, critical-hp bot may bite from behind its
+  // own cover block instead of holding forever in the cage (slot_3: hp6 food16
+  // with 6-7 blazes inside 2.2m and deaths=0 for 383 steps). Own wall cells only,
+  // no close LOS and no hurt in the last 2.5s — an open-lane pack at 2.2m or a
+  // fresh hurt (iter161/163/166 fixtures) keeps the original veto untouched. The
+  // check also holds when _split5WalloffTrail is older than 6s: own cover + quiet
+  // is what matters, and the pack-nearest <=2.4m probe below must not veto a
+  // no-LOS bite behind it (iter188 @220,57,-213 b=6@2.3m).
+  const wallHurtAt = Number(bot?._lastHurtAt || 0);
+  const wallQuiet = !wallHurtAt || now - wallHurtAt >= 2500;
+  const walledCriticalBite =
+    Number(bot?.health ?? 20) <= 8 &&
+    Number(bot?.food ?? 20) < 18 &&
+    split5OwnWallNear(bot, state) &&
+    wallQuiet &&
+    !closeDirect;
+  if (walledCriticalBite) return false;
+  if (closeDirect) return true;
   const pack = split5ProximityBlazePack(bot, 3.5);
   if (!pack || (pack.list?.length || 0) < 4) return false;
   if (pack.list.some((b) => split5LineOfSight(bot, me, b.position))) return true;
@@ -30901,7 +30946,17 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     return Math.min(responseDeadline, Date.now() + ms);
   };
   if (coverWanted) {
-    split5MarkBlazeRecovery(state, danger?.reason || "danger");
+    // iter188: right after a stalled recovery release the latch must not be
+    // re-armed on the very next step (that undid the release and looped 5x
+    // hold again). While the release cooldown is live and there is neither a
+    // fresh hurt nor a direct LOS, leave _split5BlazeRecovery cleared so the
+    // step really eats / withdraws / farms.
+    const releaseHoldUntil = Number(state?._split5RecoveryReleaseUntil || 0);
+    const freshHurtNow = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+    const directLosNow = !!split5DirectBlazeLos(bot);
+    if (!(Date.now() < releaseHoldUntil && !freshHurtNow && !directLosNow)) {
+      split5MarkBlazeRecovery(state, danger?.reason || "danger");
+    }
     split5MarkBlazeBailout(state, danger?.reason || "danger");
     split5NoteBlazeBailoutPosition(state, bot);
     split5ResetSpawnerApproachCombat(bot, state);
@@ -31014,7 +31069,14 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const nearQuiet = split5BlazeEntities(bot, 24)[0]?.position;
     const nearQuietD = meQuiet && nearQuiet ? dist3(meQuiet, nearQuiet) : Infinity;
     const highHpFoodHold = hpQuiet >= 18 && foodQuiet <= 17;
-    const safeNoLosEat = hpQuiet <= 15 && foodQuiet < 18 && nearQuietD >= 4.5 && !!split5CoverFoodItem(bot) && !split5FeetFire(bot) && !split5OpenMeleeContact(bot) && !split5ClosePackEatExposure(bot, state);
+    // iter188: behind our own cover with no direct LOS and no fresh hurt, the
+    // safe no-LOS eat may bite with the nearest blaze as close as 2.0m instead
+    // of holding at 4.5m (a b=6 pack at 2.3m kept slot_3 in an empty hold while
+    // hp5/food17 starved). Open lanes and fresh hurt keep the 4.5m margin.
+    const eatHurtAt = Number(bot?._lastHurtAt || 0);
+    const eatQuiet = !eatHurtAt || Date.now() - eatHurtAt >= 2500;
+    const coverNoLosEat = nearQuietD >= 2.0 && split5OwnWallNear(bot, state) && !split5DirectBlazeLos(bot) && eatQuiet;
+    const safeNoLosEat = hpQuiet <= 15 && foodQuiet < 18 && (nearQuietD >= 4.5 || coverNoLosEat) && !!split5CoverFoodItem(bot) && !split5FeetFire(bot) && !split5OpenMeleeContact(bot) && !split5ClosePackEatExposure(bot, state);
     if (safeNoLosEat && await eatForRecovery()) {
       if (state && typeof state === "object") state._split5RecoveryEmptyHold = { n: 0, hp: Number(bot?.health ?? 20), food: Number(bot?.food ?? 20), at: Date.now() };
       return { message: highHpFoodHold ? "blaze recovery eat" : "blaze recovery hold", fireStep };
@@ -31042,6 +31104,12 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       const recoveryWasSet = !!state?._split5BlazeRecovery;
       if (recoveryWasSet) state._split5BlazeRecovery = null;
       if (state && typeof state === "object") state._split5RecoveryEmptyHold = null;
+      // iter188: a stalled release must stay released for 2s so the next step
+      // cannot immediately re-mark recovery and fall back into the same empty
+      // hold; the returned message is unchanged for the iter186 fixtures.
+      if (stalledRelease && state && typeof state === "object") {
+        state._split5RecoveryReleaseUntil = Date.now() + 2000;
+      }
       if (!recoveryWasSet && hpQuiet >= 18 && foodQuiet >= 18) return null;
       if (state && typeof state === "object") {
         state._split5BlazeRecoveryExit = { at: Date.now(), reason: noQuietFood ? "no-regen-food" : "no-hp-gain", hp: hpQuiet, food: foodQuiet };

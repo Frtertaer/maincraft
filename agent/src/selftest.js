@@ -27049,6 +27049,147 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter188: a walled, quiet hp<=8 bot really eats at b=2.3m and a stalled
+// recovery release stays released for 2s (no instant re-mark); a calm release
+// attack-ban drops a distant (>2.2m) threat from split5MeleeThreats while a
+// close one survives; a repeated calm release neither resets fallbackCycles
+// nor keeps looping (it hands the step back).
+{
+  const prog188 = await import("./progression.js");
+  const key188 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock188 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mk188 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = true } = {}) => {
+    const world = new Map(Object.entries(blocks || {}));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 188000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key188(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : (Math.floor(p.y) === 47 ? "netherrack" : "air");
+        return nblock188(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 6); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 100, stopDigging() {}, placeBlock: async () => { hist.push("place"); },
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+      _hist: hist,
+    };
+    return bot;
+  };
+  const wall188 = () => {
+    const w = {};
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) w[key188(x, 47, z)] = "netherrack";
+    for (const y of [48, 49, 50]) for (const z of [-1, 0, 1]) w[key188(1, y, z)] = "nether_bricks";
+    return w;
+  };
+  const mc188 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  // No wall-clock race: the suite scales Date.now 20x and clamps timers to
+  // <=12ms, so every case here returns a non-null farm step (no heavy fall
+  // through) and completes deterministically under that clock.
+  const run188 = (b, st) => prog188.split5BlazeFarmStep(b, mc188, st, () => {});
+
+  // 1) walled hp5 food17 b=6@2.3m eats; stalled release adds a 2s no-re-mark cooldown.
+  {
+    const wallCells188 = { [key188(1, 48, 0)]: { x: 1, y: 48, z: 0, at: Date.now() } };
+    const bEat188 = mk188(wall188(), { health: 5, food: 17, items: [{ name: "cooked_porkchop", count: 4 }] });
+    for (let i = 0; i < 6; i++) bEat188.entities[60000 + i] = { id: 60000 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.3 + i * 0.12, 48, -0.3 + i * 0.1) };
+    const exposure188 = prog188.split5ClosePackEatExposure(bEat188, { _split5WallCells: wallCells188 });
+    const stEat188 = { fortressContact: true, _split5WallCells: wallCells188, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 5, reason: "low-hp" } };
+    const outEat188 = await run188(bEat188, stEat188);
+
+    const bStall188 = mk188(wall188(), { health: 6, food: 16, items: [] });
+    for (let i = 0; i < 6; i++) bStall188.entities[61000 + i] = { id: 61000 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 0.2 + i * 0.12) };
+    const stStall188 = { fortressContact: true, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 6, reason: "low-hp" } };
+    let sawRelease188 = false;
+    for (let i = 0; i < 9; i++) {
+      const o = await run188(bStall188, stStall188);
+      if (o?.message === "blaze recovery release") sawRelease188 = true;
+    }
+    const cooldown188 = Number(stStall188._split5RecoveryReleaseUntil || 0) > Date.now();
+    check(
+      "iter188 walled quiet hp<=8 b=2.3m eats and stalled release holds a 2s no-re-mark cooldown",
+      exposure188 === false &&
+        outEat188?.message === "blaze recovery hold" &&
+        bEat188.food > 17 &&
+        bEat188._hist.includes("consume") &&
+        sawRelease188 &&
+        cooldown188 &&
+        !stStall188._split5BlazeRecovery,
+      `exp=${exposure188} eat=${outEat188?.message}/${bEat188.food}/${bEat188._hist.includes("consume")} rel=${sawRelease188} cool=${cooldown188} rec=${!!stStall188._split5BlazeRecovery}`
+    );
+  }
+
+  // 2) attack-banned distant calm threat is filtered; close / fresh-hurt / unmarked stay.
+  {
+    const mkBan188 = (dist, extra = {}) => {
+      const b = mk188({}, { health: 20, food: 20, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[2] = { id: 2, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(dist, 48, 0.5) };
+      b._attackBan = new Map([[2, Date.now() + 6000]]);
+      if (extra.calm) b._split5CalmBanAt = new Map([[2, Date.now() - 3000]]);
+      if (extra.hurt) b._lastHurtAt = Date.now() - 300;
+      return b;
+    };
+    const outDistant188 = await run188(mkBan188(5.5, { calm: true }), { fortressContact: true });
+    const outNoCalm188 = await run188(mkBan188(5.5), { fortressContact: true });
+    const outFresh188 = await run188(mkBan188(5.5, { calm: true, hurt: true }), { fortressContact: true });
+    const outClose188 = await run188(mkBan188(1.9, { calm: true }), { fortressContact: true });
+    check(
+      "iter188 attack-banned distant >2.2m calm threat is filtered from split5MeleeThreats while close/fresh stays",
+      (outDistant188?.message ?? null) === null &&
+        outNoCalm188?.message === "blaze yield melee-threat piglin" &&
+        outFresh188?.message === "blaze yield melee-threat piglin" &&
+        outClose188?.message === "blaze yield melee-threat piglin",
+      `distant=${outDistant188?.message ?? null} noCalm=${outNoCalm188?.message} fresh=${outFresh188?.message} close=${outClose188?.message}`
+    );
+  }
+
+  // 3) repeated calm release at hp=20 keeps fallbackCycles and exits null at fc>=3.
+  {
+    const mkRel188 = (fc) => {
+      const b = mk188({}, { health: 20, food: 20, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[3] = { id: 3, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(5.5, 48, 0.5) };
+      b.entities[4] = { id: 4, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20, 48, 0.5) };
+      const st = { fortressContact: true, _split5MeleeYield: { "id:3": { n: 4, lastAt: Date.now(), until: 0, hp: 20, hurtAt: 0, hitAt: 0, confirmAt: 0, fallbackCycles: fc, ignoreUntil: 0 } } };
+      return { b, st };
+    };
+    const rel1 = mkRel188(1);
+    const out1 = await run188(rel1.b, rel1.st);
+    const fc1 = rel1.st._split5MeleeYield["id:3"].fallbackCycles;
+    const rel3 = mkRel188(3);
+    const out3 = await run188(rel3.b, rel3.st);
+    const fc3 = rel3.st._split5MeleeYield["id:3"].fallbackCycles;
+    check(
+      "iter188 repeated calm release at hp=20 keeps fallbackCycles and exits null after calm release",
+      out1?.message === "blaze melee-threat release piglin" &&
+        fc1 === 2 &&
+        (out3?.message ?? null) !== "blaze melee-threat release piglin" &&
+        fc3 === 3,
+      `m1=${out1?.message} fc1=${fc1} m3=${out3?.message ?? null} fc3=${fc3}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
