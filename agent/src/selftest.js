@@ -26892,6 +26892,163 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter187: a calm passive yield must not re-arm the combat interrupt, the camp
+// tail / no-brick poke may swing across its own wall or a partial block at
+// dy<=1.2 while staying off for a solid wall or hp<18, and a crowd approach
+// hold must attempt one bounded action and report its honest reason.
+{
+  const prog187 = await import("./progression.js");
+  const key187 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mk187 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = true } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 187000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0] || null,
+      blockAt(p) {
+        const n = world.has(key187(p.x, p.y, p.z)) ? world.get(key187(p.x, p.y, p.z)) : "air";
+        return { name: n, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(n) ? "empty" : "block", diggable: true, canHarvest: () => true, getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _world: world,
+    };
+    return bot;
+  };
+  const mc187 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const atk187 = (bot) => bot._hist.filter((h) => String(h).startsWith("attack")).length;
+
+  // 1) calm passive yield at hp>14.9 with no fresh hurt does not re-arm the
+  //    interrupt; the same yield at hp<=14.9 still arms it.
+  {
+    const mkYield = (hp) => {
+      const b = mk187({ [key187(0, 47, 0)]: "nether_bricks" }, { health: hp, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[18711] = { id: 18711, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(3.3, 48, 0.5) };
+      return b;
+    };
+    const bCalm187 = mkYield(20);
+    const outCalm187 = await prog187.split5BlazeFarmStep(bCalm187, mc187, { fortressContact: true }, () => {});
+    const bLow187 = mkYield(14);
+    const outLow187 = await prog187.split5BlazeFarmStep(bLow187, mc187, { fortressContact: true }, () => {});
+    check(
+      "iter187 calm passive yield at hp>14.9 without fresh hurt does not re-arm _combatInterruptUntil",
+      outCalm187?.message === "blaze yield melee-threat piglin" &&
+        (bCalm187._combatInterruptUntil || 0) <= Date.now() &&
+        bCalm187._combatInterruptTarget === undefined &&
+        outLow187?.message === "blaze yield melee-threat piglin" &&
+        (bLow187._combatInterruptUntil || 0) > Date.now() &&
+        bLow187._combatInterruptTarget === "piglin",
+      `calm=${outCalm187?.message}/until=${bCalm187._combatInterruptUntil}/t=${bCalm187._combatInterruptTarget} low=${outLow187?.message}/until=${bLow187._combatInterruptUntil}/t=${bLow187._combatInterruptTarget}`
+    );
+  }
+
+  // 2) the no-brick station stationary poke and the camp tail accept an own
+  //    wall cell or a partial block at dy<=1.2, refuse a solid wall or hp<18.
+  {
+    const nbFloor187 = { [key187(2, 47, 0)]: "netherrack" };
+    const nbCase = async ({ cell = null, ownWall = false, hp = 20 } = {}) => {
+      const w = { ...nbFloor187 };
+      if (cell === "solid") { w[key187(1, 48, 0)] = "nether_bricks"; w[key187(1, 49, 0)] = "nether_bricks"; }
+      else if (cell) w[key187(1, 49, 0)] = cell;
+      const b = mk187(w, { health: hp, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[18721] = { id: 18721, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, 0.5), width: 0.6, height: 1.8 };
+      const st = { _split5CampNoContact: { n: 5, cycles: 2 } };
+      if (ownWall) st._split5WallCells = { "1,49,0": { x: 1, y: 49, z: 0, at: Date.now() } };
+      const poked = await prog187.split5NoBrickStandPoke(b, mc187, st, Date.now() + 5000, { n: 2 });
+      return { poked, atk: atk187(b) };
+    };
+    const nbOwn187 = await nbCase({ ownWall: true });
+    const nbFence187 = await nbCase({ cell: "nether_brick_fence" });
+    const nbSolid187 = await nbCase({ cell: "solid" });
+    const nbLow187 = await nbCase({ cell: "nether_brick_fence", hp: 17 });
+
+    const tailFloor187 = {};
+    for (let x = -2; x <= 12; x++) for (let z = -4; z <= 4; z++) tailFloor187[key187(x, 47, z)] = "nether_bricks";
+    tailFloor187[key187(0, 48, 0)] = "spawner";
+    const tailCase = async (extra = {}) => {
+      const b = mk187({ ...tailFloor187, ...extra }, { pos: new Vec3(2.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }] });
+      [[5.7, 0.5], [6.0, -0.6], [6.2, 0.8]].forEach(([x, z], i) => {
+        b.entities[18731 + i] = { id: 18731 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+      });
+      const t = Date.now();
+      const st = {
+        fortressContact: true,
+        _split5CombatProgressAt: t,
+        _split5Spawner: { x: 0, y: 48, z: 0 },
+        _split5CloseStall: Object.fromEntries([18731, 18732, 18733].map((id) => [`blaze:${id}`, { until: t + 120000, at: t }])),
+        _split5BlazeDirCooldown: { x: 2.5, y: 48, z: 0.5, vx: 1, vz: 0, until: t + 30000, at: t },
+        _split5CampNoContact: { key: "0,48,0", n: 2, cycles: 1, firstAt: t, lastAt: t, x: 2.5, y: 48, z: 0.5, progressAt: t },
+      };
+      const out = await prog187.split5BlazeFarmStep(b, mc187, st, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      return { out, atk: atk187(b) };
+    };
+    const tailFence187 = await tailCase({ [key187(4, 49, 0)]: "nether_brick_fence" });
+    const tailSolid187 = await tailCase({ [key187(4, 48, 0)]: "nether_bricks", [key187(4, 49, 0)]: "nether_bricks" });
+    check(
+      "iter187 camp tail and no-brick-stand poke allow hitbox<=3.15 at dy<=1.2 across own wall/partial block while staying off for solid wall or hp<18",
+      nbOwn187.poked === true && nbOwn187.atk === 1 &&
+        nbFence187.poked === true && nbFence187.atk === 1 &&
+        nbSolid187.poked === false && nbSolid187.atk === 0 &&
+        nbLow187.poked === false && nbLow187.atk === 0 &&
+        tailFence187.out?.message === "blaze shielded melee" && tailFence187.atk === 1 &&
+        tailSolid187.out?.message === "camp blaze spawner" && tailSolid187.atk === 0,
+      `own=${nbOwn187.poked}/${nbOwn187.atk} fence=${nbFence187.poked}/${nbFence187.atk} solid=${nbSolid187.poked}/${nbSolid187.atk} low=${nbLow187.poked}/${nbLow187.atk} tailFence=${tailFence187.out?.message}/${tailFence187.atk} tailSolid=${tailSolid187.out?.message}/${tailSolid187.atk}`
+    );
+  }
+
+  // 3) crowdApproachHold attempts one bounded action and never reports the
+  //    false "no-brick-stand" reason for a branch that skipped fortressApproach.
+  {
+    const crowdFloor187 = () => {
+      const w = {};
+      for (let x = -2; x <= 16; x++) for (let z = -5; z <= 5; z++) w[key187(x, 44, z)] = "netherrack";
+      w[key187(9, 48, 0)] = "spawner";
+      for (let z = -3; z <= 3; z++) for (const y of [48, 49]) w[key187(4, y, z)] = "nether_bricks";
+      return w;
+    };
+    const crowdRun = async ({ inReach = false } = {}) => {
+      const b = mk187(crowdFloor187(), { items: [{ name: "stone_sword", count: 1 }] });
+      const ps = [];
+      for (let i = 0; i < 5; i++) ps.push(new Vec3(6.5 + i * 0.25, 48, -1.0 + (i % 3) * 0.9));
+      if (inReach) ps.push(new Vec3(2.0, 48, 1.6));
+      ps.forEach((p, i) => { b.entities[18741 + i] = { id: 18741 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: p, width: 0.6, height: 1.8 }; });
+      const st = { fortressContact: true, _unreachable: {} };
+      for (const p of ps) st._unreachable[key187(p.x, p.y, p.z)] = { fails: 9, bestDist: Infinity };
+      if (inReach) st._split5CampContactAt = Date.now() - 1000;
+      const out = await prog187.split5BlazeFarmStep(b, mc187, st, () => {}, { spawner: { x: 9, y: 48, z: 0 } });
+      return { out, goals: b._goals.length, atk: atk187(b), nbRec: !!st._split5NoBrickStand };
+    };
+    const refuse187 = await crowdRun({ inReach: false });
+    const act187 = await crowdRun({ inReach: true });
+    check(
+      "iter187 crowdApproachHold attempts bounded micro/poke before refusing",
+      refuse187.out?.message === "spawner approach refused reason=crowd-approach-hold" &&
+        refuse187.goals === 0 && refuse187.nbRec === false && refuse187.atk === 0 &&
+        act187.atk >= 1 && act187.goals === 0,
+      `refuse=${refuse187.out?.message}/g${refuse187.goals}/atk${refuse187.atk}/nb${refuse187.nbRec} act=${act187.out?.message}/g${act187.goals}/atk${act187.atk}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

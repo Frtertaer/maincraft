@@ -27749,6 +27749,51 @@ function split5LineOfSight(bot, from, to) {
   return true;
 }
 
+// iter187: the voxel LoS ray only stops on a full "block" boundingBox, so a
+// half slab / stair / fence / own wall cell on the line reads as "occluded"
+// even though a melee swing really passes. Recover the first blocking cell so
+// the stationary poke can allow its own cover or a partial block — never a
+// solid two-block fortress wall.
+const SPLIT5_PARTIAL_LOS_NAME = /(_slab|_stairs|_fence|_fence_gate|_wall|_pane|_bars|_door|_trapdoor|carpet|snow_layer|chain|ladder|scaffolding|_button|_pressure_plate|_sign|torch|rail|vine|web)/;
+
+function split5FirstSolidLosCell(bot, from, to) {
+  if (!from || !to) return null;
+  const a = { x: from.x, y: from.y + 1.6, z: from.z };
+  const b = { x: to.x, y: to.y + 1.2, z: to.z };
+  const steps = Math.max(1, Math.ceil(dist3(a, b) * 2));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = a.x + (b.x - a.x) * t;
+    const y = a.y + (b.y - a.y) * t;
+    const z = a.z + (b.z - a.z) * t;
+    const hit = nfBlockAt(bot, x, y, z);
+    if (hit && !nfIsAir(hit) && hit.boundingBox === "block") {
+      return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), block: hit };
+    }
+  }
+  return null;
+}
+
+// A hitbox-range swing whose only obstruction is the bot's own wall cell or a
+// partial block (slab/step/fence/peephole cover) is legal only while the three
+// safety invariants hold: hp>=18 + shield + no fire, |dy|<=1.2, and no path
+// goal is driving a lunge (goals=0). Anything else keeps the original refusal.
+function split5PartialLosPokeOk(bot, state, blaze) {
+  const me = bot?.entity?.position;
+  const pos = blaze?.position;
+  if (!me || !pos) return false;
+  if (Number(bot?.health ?? 20) < 18) return false;
+  if (!split5HasShield(bot) || split5FeetFire(bot) || split5BotBurning(bot)) return false;
+  if (bot?.pathfinder?.goal != null) return false;
+  if (Math.abs((pos.y ?? 0) - (me.y ?? 0)) > 1.2) return false;
+  if (!(split5BlazeHitboxDistance(bot, blaze) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)) return false;
+  const hit = split5FirstSolidLosCell(bot, me, pos);
+  if (!hit) return false;
+  const wallBox = state?._split5WallCells && typeof state._split5WallCells === "object" ? state._split5WallCells : null;
+  if (wallBox && wallBox[`${hit.x},${hit.y},${hit.z}`]) return true;
+  return SPLIT5_PARTIAL_LOS_NAME.test(String(hit.block?.name || ""));
+}
+
 function split5BlazeEntities(bot, maxDistance = 48) {
   const me = bot?.entity?.position;
   if (!me) return [];
@@ -28212,11 +28257,20 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     }
     return split5FarmResult(`blaze melee-threat release ${threatName}`, rods);
   }
+  // iter187: a calm passive yield (nothing falling, no fresh hit) must not keep
+  // re-arming the 1.6s combat interrupt — fortressApproach then reads
+  // reason=combat-interrupt 90+ times in a row and the camp is never reached.
+  // A hurt, falling or low-hp yield keeps the original arm/refresh untouched.
+  const calmYield = calmCycle && Number(bot?.health ?? 20) > 14.9;
   try {
     bot.pathfinder?.setGoal?.(null);
     bot.stopDigging?.();
-    bot._combatInterruptUntil = Date.now() + 1600;
-    bot._combatInterruptTarget = threat.name;
+    if (!calmYield) {
+      bot._combatInterruptUntil = Date.now() + 1600;
+      bot._combatInterruptTarget = threat.name;
+    } else if ((bot._combatInterruptUntil || 0) > Date.now() && bot._combatInterruptTarget === threat.name) {
+      bot._combatInterruptUntil = 0;
+    }
   } catch {}
   await split5AimShield(bot, threatPos, { force: true });
   return split5FarmResult(`blaze yield melee-threat ${threatName}`, rods);
@@ -29895,7 +29949,12 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
   const d = dist3(me, blaze.position);
   const hitboxD = split5BlazeHitboxDistance(bot, blaze);
   if (!Number.isFinite(d) || d > (opts.maxDistance || 4.25) || hitboxD > (opts?.hitboxReach ?? SPLIT5_BLAZE_POKE_HITBOX_REACH) || Math.abs(blaze.position.y - me.y) > 2.4) return { swung: false, confirmed: false, reason: "range" };
-  if (!split5LineOfSight(bot, me, blaze.position)) return { swung: false, confirmed: false, reason: "occluded" };
+  if (!split5LineOfSight(bot, me, blaze.position)) {
+    // iter187: opt-in only — the caller already proved the blocking cell is its
+    // own wall or a partial block at safe hp/shield/dy. Everything else keeps
+    // the original occluded refusal.
+    if (!opts.allowPartialLos || !split5PartialLosPokeOk(bot, state, blaze)) return { swung: false, confirmed: false, reason: "occluded" };
+  }
   if (!opts.allowDropUnsafe && !split5KillableBlaze(bot, blaze)) return { swung: false, confirmed: false, reason: "drop-unsafe" };
   const weapon = await split5EnsureWeapon(bot, mcData);
   if (!weapon) return { swung: false, confirmed: false, reason: "no-weapon" };
@@ -33419,7 +33478,7 @@ export async function split5NoBrickStandPoke(bot, mcData, state, deadline, rec) 
   if (!split5HasShield(bot) || split5FeetFire(bot) || split5BotBurning(bot)) return false;
   const reach = split5BlazeEntities(bot, 8)
     .filter((b) => b?.position && b.isValid !== false
-      && split5LineOfSight(bot, me, b.position)
+      && (split5LineOfSight(bot, me, b.position) || split5PartialLosPokeOk(bot, state, b))
       && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
     .sort(split5CompareBlazeTargets(state, bot));
   if (!reach.length) return false;
@@ -33427,6 +33486,7 @@ export async function split5NoBrickStandPoke(bot, mcData, state, deadline, rec) 
     minHp: 18,
     allowPack: true,
     allowIncoming: true,
+    allowPartialLos: true,
   });
   if (poke?.swung !== true) return false;
   const campRec = state?._split5CampNoContact;
@@ -34612,12 +34672,46 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const workingLevelCrowd = crowdCount >= 1 && Math.abs(levelGap) <= 1 && dist3(bot.entity.position, spawner.position) <= 6;
       const why = approachTried
         ? bot?._lastFortressApproach?.reason || "no-brick-stand"
-        : closeLos ? "close-contact-reposition" : workingLevelCrowd ? "crowd-contact-hold" : "no-brick-stand";
+        : crowdApproachHold ? "crowd-approach-hold" : closeLos ? "close-contact-reposition" : workingLevelCrowd ? "crowd-contact-hold" : "no-brick-stand";
       if (moved) {
         split5NoBrickStandClear(state);
         return split5FarmResult("approach blaze spawner", rods);
       }
-      if (why === "no-brick-stand") {
+      const crowdHold = why === "crowd-approach-hold";
+      if (crowdHold) {
+        // iter187: a crowd hold must not silently refuse the whole approach and
+        // must not book a false "no-brick-stand". Try one bounded action — an
+        // in-place shielded poke at a visible in-reach blaze, or a micro-step
+        // whose destination the iter186 cage veto still approves — then refuse
+        // under the honest reason.
+        const hpCrowd = Number(bot?.health ?? 20);
+        if (hpCrowd >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && bot?.pathfinder?.goal == null) {
+          const crowdPoke = split5BlazePokeCandidate(bot, state, blazes, { maxDistance: 3.1 });
+          if (crowdPoke) {
+            const crowdHit = await split5ShieldedBlazePoke(bot, mcData, state, crowdPoke, Math.min(deadline, Date.now() + 1000), {
+              minHp: 18,
+              allowPack: true,
+              allowIncoming: true,
+            });
+            if (crowdHit?.swung === true) return split5FarmResult("blaze shielded melee", rods);
+          }
+        }
+        const crowdAccept = (cell) =>
+          !split5ClosePackCageVeto(bot, cell, spawner.position) &&
+          split5SpawnerContactCellSafe(bot, spawner.position, cell);
+        const crowdStep = await split5BlazeFarmMicroStep(
+          bot,
+          mcData,
+          spawner.position,
+          Math.min(deadline, Date.now() + 2400),
+          crowdAccept
+        ).catch(() => null);
+        if (crowdStep?.moved) {
+          const crowdContact = await contactAfterApproach(rods);
+          if (crowdContact) return crowdContact;
+          return split5FarmResult("blaze spawner crowd reposition", rods);
+        }
+      } else if (why === "no-brick-stand") {
         const noBrickRec = split5NoBrickStandNote(bot, state, spawner.position);
         const nbPoked = await split5NoBrickStandPoke(bot, mcData, state, deadline, noBrickRec);
         if (nbPoked) {
@@ -34834,7 +34928,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         ? split5BlazeEntities(bot, 10).filter((b) => b?.position && b.isValid !== false
             && dist3(meTail, b.position) <= 4.25
             && Math.abs(b.position.y - meTail.y) <= 1.5
-            && split5LineOfSight(bot, meTail, b.position)
+            && (split5LineOfSight(bot, meTail, b.position) || split5PartialLosPokeOk(bot, state, b))
             && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
         : [];
       const tailTarget = tailReach.length
@@ -34845,6 +34939,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           minHp: 18,
           allowPack: true,
           allowIncoming: true,
+          allowPartialLos: true,
         });
         if (tailPoke?.swung === true) {
           const tailRec = state?._split5CampNoContact;
