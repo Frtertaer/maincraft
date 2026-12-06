@@ -36,10 +36,10 @@
 ## План
 
 ### M0. Аудит и инфраструктура
-- [ ] M0.1 Аудит веток и приложения → `docs/CLOUD_ARCHITECTURE.md` (карта модулей, Bridge Protocol v1)
-- [ ] M0.2 `scripts/gen-code-map.mjs` (read-only, AST/regex) → `docs/CODE_MAP.md`
-- [ ] M0.3 `docs/INVARIANTS.md` + `scripts/check-invariants.mjs`
-- [ ] M0.4 `modules/` (ESM, 0 зависимостей): core (seeded RNG, vec3, ring buffer, pool, stats), `npm test`; коммит M0
+- [x] M0.1 Аудит веток и приложения → `docs/CLOUD_ARCHITECTURE.md` (карта модулей, Bridge Protocol v1)
+- [x] M0.2 `scripts/gen-code-map.mjs` (read-only, AST/regex) → `docs/CODE_MAP.md`
+- [x] M0.3 `docs/INVARIANTS.md` + `scripts/check-invariants.mjs`
+- [x] M0.4 `modules/` (ESM, 0 зависимостей): core (seeded RNG, vec3, ring buffer, pool, stats), `npm test`; коммит M0
 
 ### M1. 60 FPS без статтеров
 - [ ] M1.1 Профилирующий аудит рендера приложения (статический + замер в Chromium) → раздел в `docs/STREAM_60FPS_SETUP.md`
@@ -100,4 +100,9 @@
 
 ## Журнал
 
-- 2026-12-06 23:40 UTC: ветка создана от `d4b390e`, план записан.
+- 2026-12-06 23:25 UTC: ветка создана от `d4b390e`, план записан. Исходное состояние приложения:
+  `npm run typecheck` ok, `npm test` 19/19 (один холодный прогон упал без тестов, следующие 3/3 зелёные), `npm run build` ok.
+- 2026-12-06 23:55 UTC: **M0 закрыта.** `docs/CLOUD_ARCHITECTURE.md` (ветки, карта модулей, граница A/B, Bridge Protocol v1),
+  `scripts/gen-code-map.mjs` → `docs/CODE_MAP.md` (71 файл, 631 функция, 740 рёбер, 0.16 с; read-only проверен хешами),
+  `docs/INVARIANTS.md` + `scripts/check-invariants.mjs` (I1–I8 зелёные; негативные проверки ловят нарушения),
+  `modules/core` (RNG, vec3, ring buffer, pool, статистика, шина, fixed-step часы): тесты 11/11, scripts 3/3.

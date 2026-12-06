@@ -1,0 +1,13 @@
+{
+  "name": "@maincraft/modules",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Maincraft AI Director, Warden Killer, Chaos Director, Hardcore Governor, Character Engine — ESM, без runtime-зависимостей",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"*/test/*.test.mjs\""
+  }
+}

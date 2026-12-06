@@ -1,0 +1,989 @@
+# CODE_MAP
+
+> Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
+> Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
+
+Файлов: 71 · функций: 631 · рёбер вызова: 740
+
+Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
+(`файл:функция` — из другого файла).
+
+## agent/src/actions.js · 976 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `normalizeActionCount` | 31–35 | 4 |  |
+| `computeCraftPlan` | 38–49 | 1 | `normalizeActionCount` |
+| `selectNearestCombatTarget` | 52–75 | 1 | `distanceBetween`, `finiteNumber`, `normalizeEntityName` |
+| `normalizeEntityName` | 77–79 | 1 |  |
+| `executeAction` | 84–409 | 16 | `boundedCombat`, `computeCraftPlan`, `equipBestTool`, `faceVec`, `finiteNumber`, `formatPos`, `goto`, `isHatedFood`, `nearestPlayer`, `normalizeActionCount` +9 |
+| `faceVec` | 411–426 | 2 |  |
+| `nearestPlayer` | 428–440 | 1 |  |
+| `boundedCombat` | 442–498 | 1 | `distanceBetween`, `equipBestWeapon`, `finiteNumber`, `round1`, `selectNearestCombatTarget`, `sleep` |
+| `smeltItems` | 500–581 | 1 | `approachBlock`, `chooseFuel`, `findActionBlock`, `findInventoryItem`, `finiteNumber`, `fuelCapacity`, `itemNameMatches`, `normalizeActionCount`, `waitFor`, `withTimeout` |
+| `useHeldItem` | 583–599 | 1 | `findInventoryItem`, `finiteNumber`, `sleep`, `vecFromAction` |
+| `useWorldBlock` | 601–622 | 1 | `approachBlock`, `faceVec`, `findActionBlock`, `findInventoryItem`, `finiteNumber`, `formatPos`, `withTimeout` |
+| `sleepInBed` | 624–640 | 1 | `approachBlock`, `finiteNumber`, `formatPos`, `vecFromAction`, `withTimeout` |
+| `useContainer` | 642–691 | 1 | `approachBlock`, `findActionBlock`, `findInventoryItem`, `findNamedItem`, `finiteNumber`, `normalizeActionCount`, `summarizeItems`, `totalItemCount`, `withTimeout` |
+| `findActionBlock` | 693–706 | 3 | `itemNameMatches`, `vecFromAction` |
+| `approachBlock` | 708–711 | 4 | `distanceBetween`, `goto` |
+| `findInventoryItem` | 713–715 | 6 | `findNamedItem` |
+| `findNamedItem` | 717–724 | 2 |  |
+| `totalItemCount` | 726–730 | 1 |  |
+| `summarizeItems` | 732–736 | 1 |  |
+| `itemNameMatches` | 738–742 | 2 |  |
+| `fuelCapacity` | 744–749 | 2 |  |
+| `chooseFuel` | 751–763 | 1 | `findInventoryItem`, `fuelCapacity` |
+| `equipBestWeapon` | 765–774 | 7 | `findInventoryItem`, `weaponScore` |
+| `equipBestShield` | 776–785 | 3 |  |
+| `setFoodPreferences` | 791–794 | 2 |  |
+| `isHatedFood` | 796–798 | 1 |  |
+| `pickBestFood` | 800–808 | 3 | `pickBestFoodByQuality` |
+| `pickBestFoodByQuality` | 810–831 | 1 |  |
+| `weaponScore` | 833–836 | 1 |  |
+| `placementTarget` | 838–855 | 1 | `vecFromAction` |
+| `vecFromAction` | 857–864 | 4 |  |
+| `finiteNumber` | 866–870 | 9 |  |
+| `distanceBetween` | 872–876 | 3 |  |
+| `round1` | 878–880 | 1 |  |
+| `formatPos` | 882–884 | 3 |  |
+| `waitFor` | 886–893 | 1 | `sleep` |
+| `withTimeout` | 895–903 | 5 |  |
+| `equipBestTool` | 905–927 | 1 |  |
+| `setupMovements` | 929–934 | 5 |  |
+| `goto` | 936–969 | 2 | `finish`, `finiteNumber` |
+| `finish` | 941–949 | 3 |  |
+| `onReached` | 954–954 |  | `finish` |
+| `onPath` | 955–960 |  | `finish` |
+| `sleep` | 971–973 | 4 |  |
+
+## agent/src/app-bridge.js · 106 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `safeClone` | 10–16 |  |  |
+| `emit` | 21–28 |  |  |
+| `onMessage` | 30–40 |  | `index.ts:handler` |
+| `onDisconnect` | 42–45 |  |  |
+| `botSnapshot` | 49–105 | 1 |  |
+
+## agent/src/boss-bench.js · 359 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 26–28 | 3 |  |
+| `log` | 29–31 | 1 |  |
+| `cmd` | 32–35 | 2 | `sleep` |
+| `kitGives` | 37–69 | 1 |  |
+| `equipKit` | 71–82 | 1 | `cmd`, `kitGives`, `sleep` |
+| `findBoss` | 84–93 | 1 |  |
+| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `log`, `sleep` |
+| `onDeath` | 246–248 |  |  |
+
+## agent/src/boss-combat.js · 398 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `isBossMobName` | 14–20 | 6 |  |
+| `mobName` | 22–27 | 7 |  |
+| `equipBestBow` | 29–41 | 1 |  |
+| `hasArrows` | 43–45 | 1 |  |
+| `bossCombatTick` | 47–57 | 3 | `dragonTick`, `isBossMobName`, `mobName`, `wardenTick`, `witherTick` |
+| `sleep` | 59–61 | 4 |  |
+| `stickTp` | 64–79 | 3 |  |
+| `tryEat` | 81–96 | 3 | `actions.js:equipBestWeapon`, `actions.js:pickBestFood` |
+| `swing` | 98–112 | 3 | `actions.js:equipBestWeapon` |
+| `witherTick` | 115–176 | 1 | `actions.js:equipBestShield`, `stickTp`, `swing`, `tryEat` |
+| `wardenTick` | 180–227 | 1 | `hardKite`, `sleep`, `stickTp`, `swing`, `tryEat` |
+| `hardKite` | 229–248 | 1 |  |
+| `dragonTick` | 251–313 | 1 | `bedBomb`, `findNearest`, `hasArrows`, `mobName`, `shootAt`, `sleep`, `stickTp`, `swing`, `tryEat` |
+| `bedBomb` | 315–361 | 1 | `sleep` |
+| `shootAt` | 363–383 | 1 | `equipBestBow`, `sleep` |
+| `findNearest` | 385–397 | 1 |  |
+
+## agent/src/brain.js · 588 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizePlan` | 77–83 | 1 |  |
+| `usageTokenCount` | 85–91 | 1 |  |
+| `normalizeSay` | 94–100 | 2 |  |
+| `isSimilarSay` | 103–124 | 1 | `normalizeSay` |
+| `decideSayEmission` | 130–142 | 1 | `isSimilarSay` |
+| `Brain.constructor` | 145–187 |  | `configuredLimit` |
+| `Brain.getState` | 189–210 | 1 |  |
+| `Brain.setMode` | 212–216 |  |  |
+| `Brain.setGoal` | 218–220 | 1 |  |
+| `Brain.queueCommand` | 222–235 |  | `Brain._activateCommand` |
+| `Brain._activateCommand` | 237–241 | 2 |  |
+| `Brain.completeActiveCommand` | 243–248 | 1 | `Brain._activateCommand` |
+| `Brain._recordSay` | 250–256 | 1 | `normalizeSay` |
+| `Brain._emitSay` | 259–277 | 1 | `Brain._recordSay` |
+| `Brain.pause` | 279–287 | 1 | `Brain.setGoal` |
+| `Brain.resume` | 289–291 |  |  |
+| `Brain._budgetError` | 293–301 | 1 |  |
+| `Brain._pauseForBudget` | 303–315 | 1 | `Brain.pause` |
+| `Brain.start` | 317–331 |  | `loop` |
+| `loop` | 320–329 | 1 | `Brain.step` |
+| `Brain.stop` | 333–336 |  |  |
+| `Brain.step` | 338–580 | 2 | `Brain._budgetError`, `Brain._emitSay`, `Brain._pauseForBudget`, `Brain.completeActiveCommand`, `Brain.getState`, `actions.js:executeAction`, `decideSayEmission`, `llm.js:extractJsonObject`, `sanitizePlan`, `usageTokenCount` +2 |
+| `configuredLimit` | 583–587 | 1 |  |
+
+## agent/src/check-api.js · 32 строк
+
+_нет функций_
+
+## agent/src/clear-run.js · 284 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 32–40 | 1 |  |
+| `inventorySnapshot` | 42–67 | 1 | `progression.js:countItem` |
+| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
+| `sleep` | 276–278 | 1 |  |
+
+## agent/src/combat-bench.js · 329 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 52–54 | 3 |  |
+| `log` | 56–59 | 1 |  |
+| `chatCmd` | 61–64 | 1 | `sleep` |
+| `waitUntil` | 66–73 | 1 | `sleep` |
+| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `log`, `mobMatch`, `sleep`, `waitUntil` |
+| `onDeath` | 183–185 |  |  |
+| `mobMatch` | 200–210 | 1 |  |
+
+## agent/src/combat-reflex.js · 770 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `CombatReflex.constructor` | 136–168 |  |  |
+| `CombatReflex.getBossState` | 170–172 |  |  |
+| `CombatReflex.getStats` | 174–186 |  |  |
+| `CombatReflex.setMode` | 188–198 |  | `CombatReflex._clearMotion`, `CombatReflex._stopBlock` |
+| `CombatReflex.engage` | 200–208 | 1 | `CombatReflex._mobName`, `CombatReflex._pickBestThreat` |
+| `CombatReflex.start` | 210–249 |  | `CombatReflex._isHostile`, `CombatReflex._mobName`, `CombatReflex._tryEat`, `CombatReflex.engage`, `tick` |
+| `tick` | 233–247 | 1 | `CombatReflex._tick` |
+| `CombatReflex.stop` | 251–264 |  | `CombatReflex._clearMotion`, `CombatReflex._stopBlock` |
+| `CombatReflex._mobName` | 266–270 | 9 |  |
+| `CombatReflex._isHostile` | 272–296 | 3 | `CombatReflex._mobName`, `boss-combat.js:isBossMobName`, `world.js:isHostileMobName` |
+| `CombatReflex._threatScore` | 298–307 | 1 | `CombatReflex._isHostile`, `CombatReflex._mobName`, `boss-combat.js:isBossMobName` |
+| `CombatReflex._pickBestThreat` | 309–334 | 2 | `CombatReflex._isHostile`, `CombatReflex._mobName`, `CombatReflex._threatScore`, `boss-combat.js:isBossMobName` |
+| `CombatReflex._clearMotion` | 336–345 | 3 |  |
+| `CombatReflex._stopBlock` | 347–355 | 5 |  |
+| `CombatReflex._ensureGear` | 357–391 | 1 | `CombatReflex._mobName`, `actions.js:equipBestShield`, `actions.js:equipBestWeapon` |
+| `CombatReflex._tryEat` | 393–415 | 2 | `CombatReflex._clearMotion`, `CombatReflex._stopBlock`, `actions.js:equipBestWeapon`, `actions.js:pickBestFood` |
+| `CombatReflex._startBlock` | 417–439 | 2 | `actions.js:equipBestShield` |
+| `CombatReflex._shouldBlock` | 441–455 | 1 | `CombatReflex._mobName` |
+| `CombatReflex._kiteAway` | 457–480 | 1 |  |
+| `CombatReflex._strafeAround` | 482–498 | 1 |  |
+| `CombatReflex._splashWaterNear` | 500–522 | 1 | `actions.js:equipBestWeapon` |
+| `CombatReflex._meleeHit` | 524–574 | 1 | `CombatReflex._mobName`, `CombatReflex._startBlock`, `CombatReflex._stopBlock` |
+| `CombatReflex._tick` | 576–768 | 1 | `CombatReflex._ensureGear`, `CombatReflex._kiteAway`, `CombatReflex._meleeHit`, `CombatReflex._mobName`, `CombatReflex._pickBestThreat`, `CombatReflex._shouldBlock`, `CombatReflex._splashWaterNear`, `CombatReflex._startBlock`, `CombatReflex._stopBlock`, `CombatReflex._strafeAround` +3 |
+
+## agent/src/commands.js · 157 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `normalizeTrigger` | 6–14 | 2 |  |
+| `matchCustomCommand` | 20–37 | 1 | `normalizeTrigger` |
+| `parseCommand` | 39–141 | 3 | `matchCustomCommand`, `normalizeMode` |
+| `normalizeMode` | 143–150 | 1 |  |
+
+## agent/src/config.js · 649 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `isLoopbackHost` | 21–23 | 1 |  |
+| `loadJson` | 25–39 | 1 |  |
+| `objectAt` | 41–46 | 10 |  |
+| `stringAt` | 48–53 | 10 |  |
+| `boolAt` | 55–59 | 7 |  |
+| `numberAt` | 61–70 | 6 |  |
+| `expandPath` | 72–84 | 1 | `stringAt` |
+| `isPathInside` | 86–89 | 2 |  |
+| `normalizeApiConfig` | 91–219 | 1 | `boolAt`, `expandPath`, `isLoopbackHost`, `isPathInside`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeMinecraftConfig` | 221–257 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeAgentConfig` | 259–383 | 1 | `boolAt`, `foodList`, `numberAt`, `objectAt`, `stringAt` |
+| `foodList` | 311–319 | 1 | `stringAt` |
+| `normalizeVisionConfig` | 385–432 | 1 | `boolAt`, `isPathInside`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeViewerConfig` | 434–444 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeCombatConfig` | 446–511 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeScriptStep` | 520–536 | 1 | `objectAt`, `stringAt` |
+| `normalizeCommandsConfig` | 538–542 | 1 | `normalizeCustomCommands`, `objectAt` |
+| `normalizeCustomCommands` | 545–583 | 2 | `boolAt`, `commands.js:normalizeTrigger`, `normalizeScriptStep`, `objectAt`, `stringAt` |
+| `validateConfig` | 585–595 | 1 | `normalizeAgentConfig`, `normalizeApiConfig`, `normalizeCombatConfig`, `normalizeCommandsConfig`, `normalizeMinecraftConfig`, `normalizeViewerConfig`, `normalizeVisionConfig`, `objectAt` |
+| `loadApiKey` | 597–617 | 1 |  |
+| `resolveConfigPath` | 619–629 |  |  |
+| `loadConfig` | 631–648 | 5 | `loadApiKey`, `loadJson`, `validateConfig` |
+
+## agent/src/index.js · 763 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 21–25 | 10 | `llm.js:sanitizeForLog` |
+| `isController` | 27–31 | 1 |  |
+| `fillTemplate` | 34–40 | 1 |  |
+| `isChatAllowed` | 43–53 | 1 |  |
+| `reconnectDelay` | 55–61 | 1 |  |
+| `main` | 63–757 |  | `actions.js:setFoodPreferences`, `applyCommand`, `applyReconfigure`, `closeViewer`, `commands.js:parseCommand`, `config.js:loadConfig`, `connectBot`, `disconnectBot`, `finishProcess`, `handleAppMessage` +8 |
+| `closeViewer` | 96–102 | 3 | `log` |
+| `stopSession` | 104–109 | 3 | `closeViewer` |
+| `finishProcess` | 111–114 | 3 |  |
+| `scheduleReconnect` | 116–138 | 2 | `connectBot`, `finishProcess`, `log`, `reconnectDelay` |
+| `disconnectBot` | 140–150 | 3 |  |
+| `initializeSpawn` | 152–228 | 2 | `actions.js:setupMovements`, `closeViewer`, `local-viewer.js:startLocalViewer`, `log`, `pushStatus`, `vision.js:createVisionProvider` |
+| `pushStatus` | 201–205 | 1 | `app-bridge.js:botSnapshot` |
+| `handleIncoming` | 230–302 | 2 | `applyCommand`, `commands.js:parseCommand`, `isChatAllowed`, `isController`, `llm.js:sanitizeForLog`, `log` |
+| `applyCommand` | 304–468 | 3 | `actions.js:executeAction`, `llm.js:sanitizeForLog`, `log`, `runCustomCommand` |
+| `runCustomCommand` | 470–537 | 2 | `actions.js:executeAction`, `fillTemplate`, `llm.js:sanitizeForLog`, `log` |
+| `handleAppMessage` | 540–564 | 1 | `applyCommand`, `commands.js:parseCommand`, `llm.js:sanitizeForLog`, `log` |
+| `connectBot` | 566–649 | 2 | `disconnectBot`, `handleIncoming`, `initializeSpawn`, `log`, `scheduleReconnect`, `stopSession` |
+| `shutdown` | 651–663 | 1 | `disconnectBot`, `finishProcess`, `stopSession` |
+| `applyReconfigure` | 687–728 | 1 | `actions.js:setFoodPreferences`, `config.js:normalizeCustomCommands`, `ids`, `log`, `users` |
+| `ids` | 692–692 | 1 |  |
+| `users` | 697–698 | 1 |  |
+
+## agent/src/llm.js · 477 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizeForLog` | 4–12 | 8 |  |
+| `LlmError.constructor` | 15–21 |  | `sanitizeForLog` |
+| `ApiBudgetError.constructor` | 25–28 |  |  |
+| `sleep` | 31–33 |  |  |
+| `retryAfterMs` | 35–43 | 1 |  |
+| `providerErrorText` | 45–54 | 1 | `sanitizeForLog` |
+| `readTextLimited` | 56–101 | 1 |  |
+| `parseJsonObject` | 103–116 | 1 |  |
+| `modelIds` | 118–127 | 2 |  |
+| `usageTokens` | 129–141 | 1 |  |
+| `estimateContentTokens` | 143–156 | 1 |  |
+| `estimateRequestTokens` | 158–160 | 1 | `estimateContentTokens` |
+| `LlmClient.constructor` | 164–192 |  |  |
+| `LlmClient.getBudgetState` | 194–202 |  |  |
+| `LlmClient.assertWhoami` | 204–230 | 1 | `modelIds` |
+| `LlmClient.whoami` | 232–243 | 1 | `LlmClient.assertWhoami`, `LlmClient.headers`, `LlmClient.requestJson` |
+| `LlmClient.preflight` | 249–260 |  | `LlmClient.headers`, `LlmClient.requestJson`, `LlmClient.whoami`, `modelIds` |
+| `LlmClient.messages` | 268–327 | 1 | `LlmClient.headers`, `LlmClient.requestJson`, `LlmClient.reserveBudget`, `estimateRequestTokens`, `usageTokens` |
+| `LlmClient.messagesWithImage` | 330–354 |  | `LlmClient.messages` |
+| `LlmClient.headers` | 356–363 | 3 |  |
+| `LlmClient.reserveBudget` | 365–385 | 1 |  |
+| `LlmClient.requestJson` | 387–454 | 3 | `LlmClient.backoffMs`, `parseJsonObject`, `providerErrorText`, `readTextLimited`, `retryAfterMs` |
+| `LlmClient.backoffMs` | 456–460 | 1 |  |
+| `extractJsonObject` | 463–476 | 1 |  |
+
+## agent/src/local-viewer.js · 102 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startLocalViewer` | 18–101 | 1 |  |
+| `botPosition` | 63–68 |  |  |
+| `onError` | 86–86 |  |  |
+
+## agent/src/mantella/context.js · 97 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `timeGroupFromMinecraft` | 8–18 | 1 |  |
+| `trustLabel` | 20–26 | 1 |  |
+| `buildMantellaContext` | 31–77 | 1 | `timeGroupFromMinecraft`, `trustLabel`, `world.js:buildWorldState` |
+| `formatMantellaPromptBlock` | 80–96 | 1 |  |
+
+## agent/src/mantella/conversation.js · 195 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MantellaConversation.constructor` | 14–52 |  | `createWindowsSapiTts`, `voiceClient.js:createVoiceTts` |
+| `MantellaConversation.setLlm` | 54–56 |  |  |
+| `MantellaConversation.setTts` | 58–60 |  |  |
+| `MantellaConversation.setStt` | 62–64 |  |  |
+| `MantellaConversation.onPlayerChat` | 67–76 |  | `MantellaConversation.maybeSummarize` |
+| `MantellaConversation.maybeSummarize` | 78–100 | 1 |  |
+| `MantellaConversation.onCompanionSay` | 103–112 |  |  |
+| `MantellaConversation.listenMic` | 115–120 |  |  |
+| `MantellaConversation.noteWorldEvent` | 122–124 |  |  |
+| `MantellaConversation.buildPromptExtras` | 127–139 |  | `context.js:buildMantellaContext`, `context.js:formatMantellaPromptBlock` |
+| `MantellaConversation.listenOnce` | 142–150 |  |  |
+| `createWindowsSapiTts` | 157–194 | 1 | `windowsSapiTts` |
+| `windowsSapiTts` | 158–193 | 1 |  |
+
+## agent/src/mantella/memory.js · 155 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizeId` | 16–20 | 1 |  |
+| `MantellaMemory.constructor` | 23–32 |  | `sanitizeId` |
+| `MantellaMemory.loadSummary` | 35–42 | 3 |  |
+| `MantellaMemory.appendChat` | 45–58 | 1 | `MantellaMemory._trimChatFile` |
+| `MantellaMemory.loadRecentChat` | 61–82 | 2 |  |
+| `MantellaMemory.writeSummary` | 84–93 | 2 | `MantellaMemory.loadSummary` |
+| `MantellaMemory.rollSummary` | 98–116 | 2 | `MantellaMemory.loadRecentChat`, `MantellaMemory.loadSummary`, `MantellaMemory.writeSummary` |
+| `MantellaMemory.rollSummaryLlm` | 121–137 |  | `MantellaMemory.loadRecentChat`, `MantellaMemory.loadSummary`, `MantellaMemory.rollSummary`, `MantellaMemory.writeSummary`, `summarize.js:summarizeConversationWithLlm` |
+| `MantellaMemory.noteEvent` | 139–142 |  | `MantellaMemory.appendChat`, `MantellaMemory.rollSummary` |
+| `MantellaMemory._trimChatFile` | 144–153 | 1 |  |
+
+## agent/src/mantella/summarize.js · 48 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `summarizeConversationWithLlm` | 5–47 | 1 |  |
+
+## agent/src/mantella/voiceClient.js · 112 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `VoiceClient.constructor` | 7–12 |  |  |
+| `VoiceClient.health` | 14–31 | 1 |  |
+| `VoiceClient.ensure` | 33–37 | 2 | `VoiceClient.health` |
+| `VoiceClient.tts` | 43–66 | 1 | `VoiceClient.ensure` |
+| `VoiceClient.sttMic` | 69–92 |  | `VoiceClient.ensure` |
+| `createVoiceTts` | 96–111 | 1 | `speak` |
+| `speak` | 105–109 | 1 | `VoiceClient.tts` |
+
+## agent/src/progression.js · 1122 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `countItem` | 29–37 | 12 |  |
+| `hasAny` | 39–41 | 6 | `countItem` |
+| `detectPhase` | 43–90 | 2 | `boss-combat.js:mobName`, `countItem`, `hasAny` |
+| `progressionStep` | 95–142 | 1 | `boss-combat.js:bossCombatTick`, `boss-combat.js:isBossMobName`, `boss-combat.js:mobName`, `detectPhase`, `phaseDiamond`, `phaseDragon`, `phaseEyes`, `phaseIron`, `phaseNetherBlaze`, `phasePearls` +4 |
+| `plankNameFromLog` | 144–155 | 1 |  |
+| `hasPickaxe` | 157–159 | 2 |  |
+| `ensureCraft` | 161–163 | 8 | `actions.js:executeAction` |
+| `ensurePlanks` | 165–173 | 3 | `countItem`, `ensureCraft`, `plankNameFromLog` |
+| `ensureTable` | 175–274 | 4 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensurePlanks`, `sleep` |
+| `punchNearbyLogs` | 276–304 | 1 | `actions.js:executeAction` |
+| `phaseWood` | 306–384 | 1 | `countItem`, `ensureCraft`, `ensurePlanks`, `ensureTable`, `hasAny`, `hasPickaxe`, `punchNearbyLogs` |
+| `phaseStone` | 386–483 | 1 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensurePlanks`, `ensureTable`, `hasAny`, `hasPickaxe` |
+| `phaseIron` | 485–599 | 1 | `actions.js:equipBestWeapon`, `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensureTable`, `hasAny` |
+| `digStaircaseDown` | 602–628 | 1 | `actions.js:executeAction`, `sleep` |
+| `isDiggableStone` | 630–634 | 1 |  |
+| `digInReach` | 637–710 | 1 | `sleep` |
+| `stripMineTunnel` | 712–793 | 1 | `actions.js:executeAction`, `digInReach`, `isDiggableStone` |
+| `phaseDiamond` | 795–874 | 1 | `actions.js:executeAction`, `countItem`, `digStaircaseDown`, `ensureCraft`, `ensureTable`, `hasAny`, `stripMineTunnel` |
+| `phasePortal` | 876–943 | 1 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `hasAny`, `sleep` |
+| `phaseNetherBlaze` | 945–974 | 1 | `actions.js:executeAction`, `boss-combat.js:mobName` |
+| `phasePearls` | 976–1005 | 1 | `actions.js:executeAction`, `boss-combat.js:mobName`, `sleep` |
+| `phaseEyes` | 1007–1023 | 1 | `countItem`, `ensureCraft` |
+| `phaseStronghold` | 1025–1101 | 1 | `actions.js:executeAction`, `countItem`, `sleep` |
+| `phaseDragon` | 1103–1117 | 1 | `actions.js:executeAction`, `boss-combat.js:bossCombatTick`, `boss-combat.js:mobName` |
+| `sleep` | 1119–1121 | 6 |  |
+
+## agent/src/selftest.js · 509 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `check` | 32–39 |  | `log` |
+| `recipesFor` | 68–71 |  |  |
+| `craft` | 72–75 |  |  |
+| `clearControlStates` | 154–154 |  |  |
+| `chat` | 155–155 |  |  |
+| `messages` | 222–228 |  |  |
+| `log` | 237–237 | 1 |  |
+| `clearControlStates` | 250–250 |  |  |
+| `chat` | 251–251 |  |  |
+| `log` | 258–258 | 1 |  |
+| `log` | 275–275 | 1 |  |
+| `log` | 289–289 | 1 |  |
+| `raycast` | 312–321 |  |  |
+| `baseCfg` | 442–447 |  |  |
+
+## agent/src/vision-render.js · 255 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `getViewDirection` | 103–109 | 1 |  |
+| `blockColor` | 111–133 | 1 |  |
+| `shadeColor` | 135–151 | 1 |  |
+| `renderBotPov` | 157–254 | 1 | `blockColor`, `getViewDirection`, `shadeColor` |
+
+## agent/src/vision-smoke.js · 135 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 20–22 | 1 |  |
+| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `push`, `sleep`, `vision.js:createVisionProvider` |
+| `push` | 41–44 | 1 | `log` |
+| `sleep` | 127–129 | 1 |  |
+
+## agent/src/vision.js · 133 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `loadRenderer` | 7–10 | 1 |  |
+| `isInside` | 12–15 | 1 |  |
+| `samePath` | 17–21 | 1 |  |
+| `isJpeg` | 23–25 | 2 |  |
+| `createVisionProvider` | 38–132 | 2 | `fromFile`, `fromViewer`, `getFrame`, `getLastRender`, `setBot`, `writeDebugFrame` |
+| `writeDebugFrame` | 46–55 | 2 |  |
+| `fromViewer` | 57–86 | 2 | `isJpeg`, `loadRenderer`, `vision-render.js:renderBotPov`, `writeDebugFrame` |
+| `fromFile` | 88–110 | 2 | `isInside`, `isJpeg`, `samePath` |
+| `setBot` | 113–115 | 1 |  |
+| `getLastRender` | 116–118 | 1 |  |
+| `getFrame` | 119–130 | 1 | `fromFile`, `fromViewer` |
+
+## agent/src/world.js · 343 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `itemSummary` | 92–101 | 1 |  |
+| `spatialSnapshot` | 103–115 | 1 | `round1`, `roundedPosition` |
+| `isHazardBlockName` | 117–119 | 2 |  |
+| `isHostileMobName` | 121–123 | 2 |  |
+| `nearbyPlayers` | 125–137 | 1 | `canSee` |
+| `nearbyMobs` | 139–160 | 1 | `canSee`, `entityName`, `isHostileMobName` |
+| `nearbyDroppedItems` | 162–178 | 1 | `spatialSnapshot` |
+| `sampleBlocks` | 180–201 | 1 | `isInterestingBlockName` |
+| `nearbyBlockHazards` | 203–220 | 1 | `isHazardBlockName` |
+| `bodyBlocks` | 222–233 | 1 | `sample` |
+| `sample` | 224–227 | 1 | `roundedPosition` |
+| `buildWorldState` | 235–290 | 2 | `biomeHint`, `bodyBlocks`, `itemSummary`, `nearbyBlockHazards`, `nearbyDroppedItems`, `nearbyMobs`, `nearbyPlayers`, `round1`, `roundedPosition`, `sampleBlocks` |
+| `isInterestingBlockName` | 292–301 | 1 | `isHazardBlockName` |
+| `biomeHint` | 303–312 | 1 |  |
+| `entityName` | 314–316 | 1 |  |
+| `canSee` | 318–324 | 2 |  |
+| `roundedPosition` | 326–332 | 3 | `round1` |
+| `round1` | 334–336 | 3 |  |
+| `stateToText` | 338–340 | 1 |  |
+
+## app/src/main/index.ts · 343 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `send` | 33–35 | 1 |  |
+| `createWindow` | 37–74 |  |  |
+| `bootstrap` | 76–317 |  | `aiTest.ts:testAi`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send`, `settings` +1 |
+| `settings` | 91–91 | 3 |  |
+| `settingsView` | 108–112 | 1 | `settings` |
+| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `onStatus` |
+| `onStatus` | 157–165 | 1 | `cleanup` |
+| `cleanup` | 166–169 | 2 |  |
+
+## app/src/main/paths.ts · 54 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `appPaths` | 23–45 | 1 |  |
+| `agentDir` | 48–53 | 2 |  |
+
+## app/src/main/sanitize.ts · 165 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp` | 6–9 | 3 |  |
+| `str` | 10–10 | 4 |  |
+| `strList` | 11–12 | 2 |  |
+| `color` | 14–14 | 1 |  |
+| `deepMerge` | 16–26 | 4 |  |
+| `normalizeSettings` | 28–62 | 2 | `clamp`, `deepMerge`, `str` |
+| `applySettingsPatch` | 64–66 | 1 | `deepMerge`, `normalizeSettings` |
+| `normalizeCharacter` | 68–120 | 1 | `clamp`, `color`, `deepMerge`, `str`, `strList` |
+| `normalizeStep` | 122–135 |  | `str` |
+| `normalizeCommand` | 137–164 | 1 | `clamp`, `deepMerge`, `str`, `strList` |
+
+## app/src/main/services/agentConfig.ts · 114 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `buildAgentConfig` | 15–113 | 2 |  |
+
+## app/src/main/services/aiTest.ts · 73 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `explain` | 4–17 | 1 |  |
+| `testAi` | 20–72 | 1 | `explain` |
+
+## app/src/main/services/bots.ts · 343 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `friendlyError` | 34–48 | 2 |  |
+| `freePort` | 50–56 | 1 |  |
+| `BotManager.constructor` | 67–73 |  |  |
+| `BotManager.offline` | 75–77 | 2 |  |
+| `BotManager.status` | 79–81 | 2 | `BotManager.offline` |
+| `BotManager.statuses` | 83–85 |  | `BotManager.status` |
+| `BotManager.runningIds` | 87–89 | 2 |  |
+| `BotManager.isBotUsername` | 91–94 |  |  |
+| `BotManager.characterByUsername` | 96–102 |  |  |
+| `BotManager.logs` | 104–106 |  |  |
+| `BotManager.update` | 111–114 | 2 |  |
+| `BotManager.log` | 116–121 | 2 |  |
+| `BotManager.allocateViewerPort` | 123–129 | 1 | `freePort` |
+| `BotManager.start` | 131–215 |  | `BotManager.allocateViewerPort`, `BotManager.log`, `BotManager.offline`, `BotManager.onMessage`, `agentConfig.ts:buildAgentConfig`, `friendlyError`, `lines`, `paths.ts:agentDir` |
+| `lines` | 181–195 | 1 | `BotManager.log` |
+| `BotManager.onMessage` | 217–280 | 1 | `BotManager.update`, `friendlyError` |
+| `BotManager.stop` | 282–298 | 1 | `BotManager.send`, `BotManager.status`, `BotManager.update` |
+| `BotManager.stopAll` | 300–302 |  | `BotManager.runningIds`, `BotManager.stop` |
+| `BotManager.send` | 304–308 | 4 |  |
+| `BotManager.reconfigure` | 311–329 | 1 | `BotManager.send`, `agentConfig.ts:buildAgentConfig` |
+| `BotManager.reconfigureAll` | 331–333 |  | `BotManager.reconfigure`, `BotManager.runningIds` |
+| `BotManager.say` | 335–337 |  | `BotManager.send` |
+| `BotManager.command` | 339–341 |  | `BotManager.send` |
+
+## app/src/main/services/feed.ts · 23 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `push` | 11–17 |  |  |
+| `recent` | 19–21 |  |  |
+
+## app/src/main/services/jsonStore.ts · 49 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `JsonStore.constructor` | 10–16 |  | `JsonStore.load` |
+| `JsonStore.load` | 18–31 | 1 |  |
+| `JsonStore.get` | 33–35 |  |  |
+| `JsonStore.set` | 37–43 |  |  |
+| `JsonStore.update` | 45–47 |  |  |
+
+## app/src/main/services/net.ts · 79 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fetchJson` | 9–26 |  |  |
+| `downloadFile` | 35–78 | 2 |  |
+
+## app/src/main/services/runtime.ts · 251 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `osName` | 38–42 | 1 |  |
+| `archName` | 44–46 | 1 |  |
+| `isInside` | 48–51 | 1 |  |
+| `extractZip` | 54–82 | 1 | `isInside` |
+| `findJavaBinary` | 84–98 | 1 |  |
+| `RuntimeManager.constructor` | 103–108 |  |  |
+| `RuntimeManager.javaMarker` | 110–112 |  |  |
+| `RuntimeManager.paperMarker` | 114–116 |  |  |
+| `RuntimeManager.paperJar` | 118–120 |  |  |
+| `RuntimeManager.javaPath` | 122–129 | 2 |  |
+| `RuntimeManager.readPaper` | 131–138 | 2 |  |
+| `RuntimeManager.state` | 140–158 | 1 | `RuntimeManager.javaPath`, `RuntimeManager.readPaper` |
+| `RuntimeManager.progress` | 160–163 | 3 |  |
+| `RuntimeManager.install` | 165–185 |  | `RuntimeManager.installJava`, `RuntimeManager.installPaper`, `RuntimeManager.javaPath`, `RuntimeManager.progress`, `RuntimeManager.readPaper`, `RuntimeManager.state` |
+| `RuntimeManager.installJava` | 187–224 | 1 | `RuntimeManager.progress`, `archName`, `extractZip`, `findJavaBinary`, `net.ts:downloadFile`, `osName` |
+| `RuntimeManager.installPaper` | 226–249 | 1 | `RuntimeManager.progress`, `net.ts:downloadFile` |
+
+## app/src/main/services/secrets.ts · 47 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SecretStore.constructor` | 10–10 |  |  |
+| `SecretStore.encrypted` | 12–14 |  |  |
+| `SecretStore.has` | 16–18 |  |  |
+| `SecretStore.get` | 20–29 |  |  |
+| `SecretStore.set` | 31–45 |  |  |
+
+## app/src/main/services/server.ts · 301 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `managedProperties` | 13–34 | 1 |  |
+| `mergeProperties` | 36–48 | 1 |  |
+| `portInUse` | 50–61 | 1 | `done` |
+| `done` | 53–56 | 1 |  |
+| `ServerManager.constructor` | 84–92 |  | `index.ts:settings` |
+| `ServerManager.status` | 94–96 | 3 |  |
+| `ServerManager.recentLogs` | 98–100 |  |  |
+| `ServerManager.running` | 102–104 |  |  |
+| `ServerManager.setStatus` | 106–110 | 4 | `ServerManager.status` |
+| `ServerManager.pushLog` | 112–117 | 4 |  |
+| `ServerManager.refreshInstalled` | 119–125 |  | `ServerManager.setStatus` |
+| `ServerManager.writeConfig` | 127–133 | 1 | `managedProperties`, `mergeProperties` |
+| `ServerManager.start` | 135–211 |  | `ServerManager.pushLog`, `ServerManager.setStatus`, `ServerManager.status`, `ServerManager.writeConfig`, `onData`, `portInUse` |
+| `onData` | 178–191 | 1 | `ServerManager.parseLine`, `ServerManager.pushLog` |
+| `ServerManager.parseLine` | 213–249 | 1 | `ServerManager.setStatus` |
+| `ServerManager.send` | 251–257 | 1 | `ServerManager.pushLog` |
+| `ServerManager.stop` | 259–277 |  | `ServerManager.pushLog`, `ServerManager.setStatus`, `ServerManager.status` |
+| `ServerManager.backupWorld` | 279–291 | 1 | `ServerManager.send` |
+| `ServerManager.resetWorld` | 293–299 |  | `ServerManager.backupWorld` |
+
+## app/src/main/services/tts.ts · 72 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `escapeXml` | 5–7 | 1 |  |
+| `speakable` | 10–18 | 1 |  |
+| `TtsService.synth` | 28–33 |  | `TtsService.run` |
+| `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
+
+## app/src/preload/index.ts · 73 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `call` | 6–10 |  |  |
+| `on` | 63–69 |  |  |
+| `handler` | 64–66 | 1 |  |
+
+## app/src/renderer/src/App.tsx · 162 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Logo` | 23–38 |  |  |
+| `Toasts` | 40–53 |  | `store.ts:dismiss` |
+| `Sidebar` | 55–108 |  | `format.ts:plural`, `store.ts:go`, `store.ts:isBotActive` |
+| `Page` | 110–126 |  |  |
+| `App` | 128–161 |  | `store.ts:init` |
+
+## app/src/renderer/src/components/AiForm.tsx · 127 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `AiForm` | 13–126 |  | `pick` |
+| `pick` | 31–34 | 1 |  |
+| `test` | 36–46 |  |  |
+
+## app/src/renderer/src/components/Icon.tsx · 558 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `buildRects` | 504–521 | 1 |  |
+| `Icon` | 525–557 |  | `buildRects` |
+
+## app/src/renderer/src/components/LogView.tsx · 62 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `tone` | 5–11 | 1 |  |
+| `clean` | 16–16 | 1 |  |
+| `LogView` | 23–61 |  | `clean`, `format.ts:formatClock`, `tone` |
+
+## app/src/renderer/src/components/Pixel.tsx · 230 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `shade` | 5–11 | 1 |  |
+| `hash` | 13–20 | 1 |  |
+| `PixelFace` | 37–80 |  | `hash`, `noise`, `shade` |
+| `noise` | 50–53 | 1 |  |
+| `Sprite` | 89–104 |  |  |
+| `row` | 109–112 | 2 |  |
+| `Hearts` | 114–122 |  | `row` |
+| `Hunger` | 124–132 |  | `row` |
+| `PixelScene` | 147–229 |  | `rnd` |
+| `rnd` | 154–157 | 1 |  |
+
+## app/src/renderer/src/components/ui.tsx · 472 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Button` | 17–37 |  |  |
+| `IconButton` | 39–51 |  |  |
+| `Field` | 53–77 |  |  |
+| `TextInput` | 79–81 |  |  |
+| `TextArea` | 83–85 |  |  |
+| `Select` | 95–186 |  | `pick` |
+| `close` | 115–117 |  |  |
+| `pick` | 126–129 | 1 |  |
+| `Segmented` | 188–217 |  |  |
+| `Toggle` | 219–247 |  |  |
+| `Slider` | 249–287 |  |  |
+| `TagInput` | 289–361 |  | `add` |
+| `add` | 308–313 | 1 |  |
+| `Badge` | 363–370 |  |  |
+| `StatusDot` | 372–374 |  |  |
+| `XpBar` | 377–387 |  |  |
+| `Modal` | 389–424 |  |  |
+| `onKey` | 406–406 |  |  |
+| `Empty` | 426–437 |  |  |
+| `Section` | 439–452 |  |  |
+| `CopyText` | 454–471 |  |  |
+
+## app/src/renderer/src/lib/format.ts · 23 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `plural` | 1–7 | 1 |  |
+| `formatBytes` | 9–12 | 1 |  |
+| `formatClock` | 14–16 | 1 |  |
+| `formatTokens` | 18–22 | 1 |  |
+
+## app/src/renderer/src/lib/store.ts · 211 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `init` | 73–105 | 1 | `SpeechQueue.enqueue` |
+| `go` | 107–109 | 11 |  |
+| `toast` | 111–115 | 5 | `dismiss` |
+| `dismiss` | 117–119 | 2 |  |
+| `updateSettings` | 121–125 | 6 |  |
+| `reloadCharacters` | 127–130 | 1 |  |
+| `reloadCommands` | 132–134 |  |  |
+| `attempt` | 138–147 | 19 | `toast` |
+| `SpeechQueue.enqueue` | 155–163 | 1 | `SpeechQueue.next` |
+| `SpeechQueue.next` | 165–183 | 1 |  |
+| `isBotActive` | 188–190 | 6 |  |
+
+## app/src/renderer/src/main.tsx · 14 строк
+
+_нет функций_
+
+## app/src/renderer/src/pages/Characters.tsx · 539 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Swatches` | 21–43 |  |  |
+| `uniqueUsername` | 45–53 | 1 |  |
+| `TemplatePicker` | 55–95 |  | `create` |
+| `create` | 59–72 | 1 | `store.ts:attempt`, `store.ts:go`, `uniqueUsername` |
+| `LiveStrip` | 97–187 |  | `format.ts:formatTokens`, `store.ts:isBotActive` |
+| `toggle` | 104–108 |  | `store.ts:attempt` |
+| `CharacterEditor` | 189–492 |  | `setTrait`, `store.ts:isBotActive` |
+| `setTrait` | 207–207 | 1 |  |
+| `save` | 216–231 |  | `store.ts:attempt`, `store.ts:toast` |
+| `preview` | 233–238 |  | `store.ts:attempt` |
+| `remove` | 240–245 |  | `store.ts:attempt`, `store.ts:go` |
+| `randomLook` | 247–250 |  |  |
+| `CharactersPage` | 494–538 |  | `store.ts:go`, `store.ts:isBotActive` |
+
+## app/src/renderer/src/pages/Commands.tsx · 384 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `datalistFor` | 11–16 | 1 |  |
+| `Datalists` | 18–44 |  |  |
+| `StepEditor` | 46–105 |  | `datalistFor` |
+| `CommandEditor` | 107–304 |  | `insert`, `moveStep`, `updateStep` |
+| `insert` | 127–137 | 1 |  |
+| `updateStep` | 139–139 | 1 |  |
+| `moveStep` | 140–145 | 1 |  |
+| `save` | 147–154 |  | `store.ts:attempt`, `store.ts:toast` |
+| `remove` | 156–161 |  | `store.ts:attempt`, `store.ts:go` |
+| `test` | 163–166 |  | `store.ts:attempt` |
+| `NewCommand` | 306–340 |  | `create` |
+| `create` | 309–321 | 1 | `store.ts:attempt`, `store.ts:go` |
+| `CommandsPage` | 342–383 |  | `store.ts:go` |
+
+## app/src/renderer/src/pages/Home.tsx · 361 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `timeMood` | 9–14 | 1 |  |
+| `WorldHero` | 16–133 |  | `run`, `store.ts:go`, `timeMood` |
+| `run` | 35–39 | 1 | `store.ts:attempt` |
+| `RosterCard` | 135–182 |  | `store.ts:go`, `store.ts:isBotActive` |
+| `toggle` | 150–154 |  | `store.ts:attempt` |
+| `FeedLine` | 184–232 |  |  |
+| `Feed` | 234–318 |  | `sendMessage` |
+| `sendMessage` | 254–259 | 1 | `store.ts:attempt` |
+| `HomePage` | 320–360 |  | `store.ts:go`, `store.ts:isBotActive` |
+
+## app/src/renderer/src/pages/Journal.tsx · 71 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `useLogs` | 9–32 | 1 |  |
+| `JournalPage` | 34–70 |  | `store.ts:go`, `useLogs` |
+
+## app/src/renderer/src/pages/Onboarding.tsx · 271 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `next` | 45–68 |  | `store.ts:reloadCharacters`, `store.ts:updateSettings` |
+| `finish` | 70–81 |  | `store.ts:attempt`, `store.ts:updateSettings` |
+
+## app/src/renderer/src/pages/Settings.tsx · 139 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SettingsPage` | 8–138 |  | `store.ts:attempt`, `store.ts:updateSettings` |
+| `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
+| `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
+
+## app/src/renderer/src/pages/World.tsx · 288 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `useServerLogs` | 8–20 | 1 |  |
+| `InstallPanel` | 29–72 |  | `format.ts:formatBytes`, `store.ts:attempt` |
+| `WorldPage` | 74–287 |  | `act`, `send`, `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings`, `useServerLogs` |
+| `act` | 97–101 | 1 | `store.ts:attempt` |
+| `send` | 103–108 | 1 | `store.ts:attempt` |
+
+## app/src/shared/catalog.ts · 206 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `itemLabel` | 112–114 |  |  |
+| `describeStep` | 166–174 |  | `itemLabelIfKnown` |
+| `itemLabelIfKnown` | 176–178 | 1 |  |
+
+## app/src/shared/defaults.ts · 287 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `defaultSettings` | 32–63 |  |  |
+| `newId` | 65–68 | 2 |  |
+| `characterFromTemplate` | 192–197 |  | `newId` |
+| `commandFromTemplate` | 268–286 |  | `newId` |
+
+## app/src/shared/persona.ts · 103 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `level` | 64–68 | 1 |  |
+| `list` | 70–72 | 1 |  |
+| `foods` | 74–76 | 1 |  |
+| `composePersona` | 78–102 |  | `foods`, `level`, `list` |
+
+## app/src/shared/types.ts · 336 строк
+
+_нет функций_
+
+## modules/core/src/bus.js · 49 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `EventBus.constructor` | 6–11 |  |  |
+| `EventBus.on` | 13–18 |  |  |
+| `EventBus.publish` | 20–27 | 1 |  |
+| `EventBus.enqueue` | 30–36 |  |  |
+| `EventBus.flush` | 39–47 |  | `EventBus.publish` |
+
+## modules/core/src/clock.js · 35 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `FixedStepClock.constructor` | 6–12 |  |  |
+| `FixedStepClock.advance` | 18–33 |  | `brain.js:Brain.step` |
+
+## modules/core/src/index.js · 19 строк
+
+_нет функций_
+
+## modules/core/src/pool.js · 42 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ObjectPool.constructor` | 11–21 |  |  |
+| `ObjectPool.acquire` | 23–28 |  |  |
+| `ObjectPool.release` | 30–34 | 1 |  |
+| `ObjectPool.releaseAll` | 37–40 |  | `ObjectPool.release` |
+
+## modules/core/src/ring-buffer.js · 82 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `RingBuffer.constructor` | 6–13 |  |  |
+| `RingBuffer.push` | 15–21 |  |  |
+| `RingBuffer.at` | 24–27 |  |  |
+| `RingBuffer.last` | 29–31 |  | `at` |
+| `RingBuffer.clear` | 33–36 |  |  |
+| `RingBuffer.toArray` | 38–42 |  | `at` |
+| `NumberRing.constructor` | 51–58 |  |  |
+| `NumberRing.push` | 60–65 |  |  |
+| `NumberRing.at` | 67–69 |  |  |
+| `NumberRing.clear` | 71–74 |  |  |
+| `NumberRing.copyTo` | 77–80 |  | `at` |
+
+## modules/core/src/rng.js · 139 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hashSeed` | 8–30 | 3 |  |
+| `Rng.constructor` | 34–43 |  | `Rng.nextU32`, `hashSeed` |
+| `Rng.nextU32` | 45–54 | 3 |  |
+| `Rng.float` | 57–59 | 4 | `Rng.nextU32` |
+| `Rng.range` | 62–64 |  | `Rng.float` |
+| `Rng.int` | 67–75 | 3 | `Rng.nextU32` |
+| `Rng.chance` | 77–79 |  | `Rng.float` |
+| `Rng.pick` | 81–84 |  | `Rng.int` |
+| `Rng.weighted` | 87–98 |  | `Rng.float`, `Rng.int` |
+| `Rng.gaussian` | 101–113 |  | `Rng.float` |
+| `Rng.shuffle` | 115–123 |  | `Rng.int` |
+| `Rng.fork` | 126–128 |  | `hashSeed` |
+| `Rng.state` | 130–132 |  |  |
+| `rngFor` | 136–138 |  | `hashSeed` |
+
+## modules/core/src/stats.js · 211 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `percentile` | 7–16 | 1 | `isSorted` |
+| `isSorted` | 18–21 | 1 |  |
+| `summarize` | 23–42 |  | `percentile` |
+| `RunningStats.constructor` | 46–52 |  |  |
+| `RunningStats.push` | 54–61 |  |  |
+| `RunningStats.variance` | 63–65 |  |  |
+| `RunningStats.sd` | 67–69 |  |  |
+| `wilson` | 73–81 |  |  |
+| `gammaln` | 84–95 | 1 |  |
+| `gammaQ` | 98–132 | 1 | `gammaln` |
+| `chiSquarePValue` | 134–134 | 1 | `gammaQ` |
+| `chiSquareHomogeneity` | 140–157 |  | `chiSquarePValue` |
+| `ksTwoSample` | 160–178 |  | `kolmogorovQ` |
+| `kolmogorovQ` | 180–191 | 1 |  |
+| `Histogram.constructor` | 195–200 |  |  |
+| `Histogram.push` | 202–209 |  |  |
+
+## modules/core/src/vec3.js · 88 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `v3` | 6–6 |  |  |
+| `set` | 8–13 |  |  |
+| `copy` | 15–20 |  |  |
+| `add` | 22–27 |  |  |
+| `sub` | 29–34 |  |  |
+| `scale` | 36–41 | 1 |  |
+| `addScaled` | 44–49 |  |  |
+| `dot` | 51–51 |  |  |
+| `lenSq` | 52–52 | 1 |  |
+| `len` | 53–53 | 1 | `lenSq` |
+| `distSq` | 55–60 | 1 |  |
+| `dist` | 62–62 |  | `distSq` |
+| `hdist` | 65–69 |  |  |
+| `normalize` | 71–75 |  | `len`, `scale` |
+| `lerp` | 77–82 |  |  |
+| `yawTo` | 85–85 |  |  |
+| `clamp` | 87–87 |  |  |
+
+## modules/core/test/core.test.mjs · 156 строк
+
+_нет функций_
+
+## scripts/check-invariants.mjs · 205 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rel` | 34–34 |  |  |
+| `git` | 35–35 |  |  |
+| `walk` | 37–46 |  |  |
+| `isCode` | 48–48 |  |  |
+| `stripCommentsAndStrings` | 51–56 |  |  |
+| `check` | 59–59 |  |  |
+| `runChecks` | 180–194 |  |  |
+
+## scripts/gen-code-map.mjs · 495 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `maskSource` | 35–121 | 1 | `blank`, `scanRegex` |
+| `blank` | 38–40 | 1 |  |
+| `scanRegex` | 123–140 | 1 |  |
+| `lineStarts` | 142–146 | 1 |  |
+| `lineOf` | 148–157 | 2 |  |
+| `matchClose` | 159–170 | 1 |  |
+| `expressionEnd` | 173–184 | 1 |  |
+| `skipSpaces` | 186–189 | 2 |  |
+| `bodyAfterParams` | 192–212 | 1 | `skipSpaces` |
+| `parseImports` | 214–238 | 1 |  |
+| `analyzeFile` | 241–346 | 1 | `add`, `bodyAfterParams`, `expressionEnd`, `lineOf`, `lineStarts`, `maskSource`, `matchClose`, `ownerAt`, `parseImports`, `skipSpaces` |
+| `add` | 247–261 | 1 | `lineOf` |
+| `ownerAt` | 269–273 | 1 |  |
+| `walk` | 348–357 | 1 |  |
+| `resolveSpec` | 359–365 | 1 |  |
+| `buildMap` | 367–428 | 1 | `analyzeFile`, `rel`, `resolveSpec`, `walk` |
+| `rel` | 386–386 | 1 |  |
+| `renderMarkdown` | 430–460 | 1 |  |
+| `main` | 462–490 |  | `buildMap`, `renderMarkdown` |
+
+## scripts/test/gen-code-map.test.mjs · 64 строк
+
+_нет функций_
