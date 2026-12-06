@@ -31,6 +31,7 @@ import {
   approachLevelStalled as nfApproachLevelStalled,
   approachTargetDemoted as nfApproachTargetDemoted,
   approachDemoteTargetNow as nfApproachDemoteTargetNow,
+  approachRememberedSpawnerCount as nfApproachRememberedSpawnerCount,
   approachTrailbackStep as nfApproachTrailbackStep,
   activeBlazeSpawnerGoal as nfActiveBlazeSpawnerGoal,
   noteBlazeSpawnerTarget as nfNoteBlazeSpawnerTarget,
@@ -31700,13 +31701,18 @@ const SPLIT5_FORTRESS_FLANK_PROGRESS_M = 2;
 const SPLIT5_FORTRESS_FLANK_NOPROGRESS_CAP = 6;
 const SPLIT5_FORTRESS_FLANK_SLOT_COOLDOWN_MS = 90000;
 const SPLIT5_FORTRESS_FLANK_BREAKOUT_MS = 45000;
+// iter185: on the ONLY known cage a solo demoted-spawner flank must stay in a
+// 24m leash around it instead of the 28..40m ring that carried the bot 35m+
+// into empty Nether. A world with a second known spawner keeps the old radii.
+const SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M = 24;
+const SPLIT5_FORTRESS_FLANK_SOLO_TTL_BUFFER_MS = 8000;
 
 // Temporary demotion is a local routing problem, not a reason to resume the
 // portal sweep and lose the fortress. Pick a verified ring/flank cell around
 // the remembered cage: close enough that another corridor or facade can join
 // the structure, but never a fresh 80-90m beam into empty Nether. The y band
 // is anchored on the cage so the scan keeps the structure's working height.
-export function split5FortressFlankCandidate(bot, anchor, slot = 0) {
+export function split5FortressFlankCandidate(bot, anchor, slot = 0, maxRadius = 0) {
   const me = bot?.entity?.position;
   if (!me || !anchor || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.z)) return null;
   const cx = Math.floor(anchor.x) + 0.5;
@@ -31716,7 +31722,8 @@ export function split5FortressFlankCandidate(bot, anchor, slot = 0) {
   const dH = Math.hypot(dx, dz);
   const base = dH > 0.5 ? Math.atan2(dz, dx) : (slot % 4) * Math.PI / 2;
   const turns = SPLIT5_FORTRESS_FLANK_TURNS;
-  const radius = Math.max(SPLIT5_FORTRESS_FLANK_MIN_H, Math.min(SPLIT5_FORTRESS_FLANK_MAX_H - 8, dH + 8)) + (slot % 2) * 4;
+  let radius = Math.max(SPLIT5_FORTRESS_FLANK_MIN_H, Math.min(SPLIT5_FORTRESS_FLANK_MAX_H - 8, dH + 8)) + (slot % 2) * 4;
+  if (Number.isFinite(maxRadius) && maxRadius > 0) radius = Math.min(radius, Number(maxRadius));
   const angle = base + turns[Math.abs(slot) % turns.length];
   const ay = Number.isFinite(anchor.y) ? Math.floor(anchor.y) : Math.floor(me.y);
   const y = Math.max(ay - 4, Math.min(ay + 12, Math.floor(me.y)));
@@ -31769,14 +31776,14 @@ function split5FlankCool(rec, pick, now, ms = SPLIT5_FORTRESS_FLANK_SLOT_COOLDOW
   rec.cellCool[pick.cellKey] = now + ms;
 }
 
-function split5FlankPick(bot, anchor, rec, me, now, accept = null) {
+function split5FlankPick(bot, anchor, rec, me, now, accept = null, maxRadius = 0) {
   rec.slotCool = rec.slotCool && typeof rec.slotCool === "object" ? rec.slotCool : Object.create(null);
   rec.cellCool = rec.cellCool && typeof rec.cellCool === "object" ? rec.cellCool : Object.create(null);
   for (const [key, until] of Object.entries(rec.cellCool)) if ((until || 0) <= now) delete rec.cellCool[key];
   const count = SPLIT5_FORTRESS_FLANK_TURNS.length;
   for (let i = 0; i < count; i += 1) {
     const slot = ((rec.n || 0) + i) % count;
-    const cand = split5FortressFlankCandidate(bot, anchor, slot);
+    const cand = split5FortressFlankCandidate(bot, anchor, slot, maxRadius);
     if (!cand) continue;
     const cellKey = split5FlankCellKey(cand);
     if ((rec.slotCool[String(slot)] || 0) > now || (rec.cellCool[cellKey] || 0) > now) continue;
@@ -31803,9 +31810,18 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   const age = now - (anchor.at || 0);
   if (!course?.demoted && age > SPLIT5_FORTRESS_FLANK_EPISODE_MS) return null;
   if (!state.fortressContact && nfDistH(me, anchor) > 48) return null;
+  // iter185 solo leash: with only one known cage the demoted flank may not
+  // wander out past 24m, and the episode may not outlive the demote TTL.
+  const demotePos = state?._split5SpawnerDemoted;
+  const demoteUntil = Number(demotePos?.until || 0);
+  const soloDemoted = demoteUntil > now && nfApproachRememberedSpawnerCount(bot) < 2;
+  const episodeMs = soloDemoted
+    ? Math.min(SPLIT5_FORTRESS_FLANK_EPISODE_MS, Math.max(0, demoteUntil - now) + SPLIT5_FORTRESS_FLANK_SOLO_TTL_BUFFER_MS)
+    : SPLIT5_FORTRESS_FLANK_EPISODE_MS;
+  const scanRadius = soloDemoted ? SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M : 0;
   const key = `${Math.floor(anchor.x)},${Math.floor(anchor.y ?? me.y)},${Math.floor(anchor.z)}`;
   let rec = state._split5FortressFlank;
-  if (!rec || rec.key !== key || now - (rec.at || 0) > SPLIT5_FORTRESS_FLANK_EPISODE_MS) {
+  if (!rec || rec.key !== key || now - (rec.at || 0) > episodeMs) {
     rec = state._split5FortressFlank = {
       key, n: 0, at: now, refusals: 0,
       stallX: me.x, stallZ: me.z, stallAt: now, stallBestD: nfDistH(me, anchor),
@@ -31864,7 +31880,7 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
     const gd = Math.hypot(Number(cand.x) + 0.5 - dcx, Number(cand.z) + 0.5 - dcz);
     return gd + 0.05 >= dod;
   };
-  const pick = split5FlankPick(bot, anchor, rec, me, now, flankAway);
+  const pick = split5FlankPick(bot, anchor, rec, me, now, flankAway, scanRadius);
   if (!pick) return await breakout("sectors-cooling");
   const stepped = await fortressApproach(bot, mcData, pick.cand, end).catch(() => null);
   const afterNow = Date.now();
@@ -32927,6 +32943,11 @@ const SPLIT5_CAMP_CELL_BAN_MS = 40000;
 const SPLIT5_CAMP_WIDE_CONTACT_DIST = 7.2;
 const SPLIT5_CAMP_NO_CONTACT_DEMOTE_CYCLES = 4;
 const SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS = 90000;
+// iter185: a repeat solo camp-no-contact on the SAME cage must not buy another
+// full 90s. The first pass per key (and any world that already knows a second
+// spawner) keeps SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS; a repeat solo pass caps at
+// 45s, mirroring the iter176 repeat-solo no-brick-stand cap.
+const SPLIT5_CAMP_NO_CONTACT_REPEAT_SOLO_MS = 45000;
 const SPLIT5_NO_BRICK_STAND_STALL_LIMIT = 8;
 const SPLIT5_NO_BRICK_STAND_TRANSIT_TRIES = 2;
 const SPLIT5_NO_BRICK_STAND_DEMOTE_MS = 120000;
@@ -33044,13 +33065,25 @@ async function split5PerformCampNoContactDemote(bot, mcData, state, spawnerPos, 
   const prev = state?._split5SpawnerDemoted;
   const same = !!(prev && spawnerPos && split5UnreachKey(prev) === split5UnreachKey(spawnerPos));
   if (!(same && Number(prev?.until || 0) > Date.now())) {
-    const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS, "camp-no-contact");
+    const key = split5UnreachKey(spawnerPos);
+    const knownBefore = Number(state?._split5CampDemoteCount?.[key] || 0);
+    const solo = nfApproachRememberedSpawnerCount(bot) < 2;
+    // First pass per cage, and any world with >= 2 known spawners, keep the 90s
+    // camp-no-contact TTL. Only a repeat solo pass on the same cage caps at 45s.
+    const ttlMs = solo && knownBefore >= 1 ? SPLIT5_CAMP_NO_CONTACT_REPEAT_SOLO_MS : SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS;
+    const demoted = nfApproachDemoteTargetNow(bot, spawnerPos, ttlMs, "camp-no-contact");
+    if (state && typeof state === "object") {
+      const box = state._split5CampDemoteCount && typeof state._split5CampDemoteCount === "object"
+        ? state._split5CampDemoteCount
+        : (state._split5CampDemoteCount = Object.create(null));
+      box[key] = knownBefore + 1;
+    }
     state._split5SpawnerDemoted = {
       x: spawnerPos.x,
       y: spawnerPos.y,
       z: spawnerPos.z,
       at: Number(demoted?.demotedAt || Date.now()),
-      until: Number(demoted?.demotedUntil || Date.now() + SPLIT5_CAMP_NO_CONTACT_DEMOTE_MS),
+      until: Number(demoted?.demotedUntil || Date.now() + ttlMs),
       reason: "camp-no-contact",
     };
   }
@@ -35091,7 +35124,7 @@ function split5AvoidOverheadRoofTarget(target, state) {
   return target;
 }
 
-export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null) {
+function netherExploreCourseBendBase(pos, anchor, target, slot = 0, state = null) {
   if (!pos || !anchor || !target) return target;
   if (![pos.x, pos.z, anchor.x, anchor.z, target.x, target.z].every(Number.isFinite)) return target;
   const finish = (point) => split5AvoidOverheadRoofTarget(point, state);
@@ -35141,6 +35174,38 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = n
     z: Math.floor(az + Math.sin(base + turn) * radius),
     courseBent: true,
   });
+}
+
+// iter185 solo leash: with only ONE known cage a live demoted spawner owns the
+// explore goal. Any bent target further than 24m from that spawner is folded
+// back into the 14..24m ring (>=14m outward buffer off the ifrits) instead of
+// the old free 32..40m anchor bend. With a second known spawner in memory the
+// base bend is returned untouched.
+export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null, spawnerCount = null) {
+  const out = netherExploreCourseBendBase(pos, anchor, target, slot, state);
+  // Only an explicit solo count (<2) clamps; an unknown count (null) keeps the
+  // legacy bend so callers that do not pass it are unaffected.
+  if (spawnerCount == null || !(Number(spawnerCount) < 2)) return out;
+  const demoted = state?._split5SpawnerDemoted;
+  if (!(Number(demoted?.until || 0) > Date.now())) return out;
+  const cx = Math.floor(Number(demoted.x)) + 0.5;
+  const cz = Math.floor(Number(demoted.z)) + 0.5;
+  if (!Number.isFinite(cx) || !Number.isFinite(cz) || !out) return out;
+  const outH = Math.hypot(Number(out.x) - cx, Number(out.z) - cz);
+  if (!(outH > SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M)) return out;
+  let ux = Number(out.x) - cx;
+  let uz = Number(out.z) - cz;
+  const ul = Math.hypot(ux, uz) || 1;
+  ux /= ul;
+  uz /= ul;
+  const posH = Math.hypot(Number(pos.x) - cx, Number(pos.z) - cz);
+  const ring = Math.min(SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M, Math.max(14, posH > 0.5 ? posH : 16));
+  return split5AvoidOverheadRoofTarget({
+    x: Math.floor(cx + ux * ring),
+    y: Math.floor(Number.isFinite(Number(out.y)) ? Number(out.y) : 0),
+    z: Math.floor(cz + uz * ring),
+    courseBent: true,
+  }, state);
 }
 
 function netherExploreRouteHot(bot, target, maxScan = 16) {
@@ -35796,7 +35861,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
   const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
   const exploreTarget = exploreAnchor
-    ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state)
+    ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state, nfApproachRememberedSpawnerCount(bot))
     : split5AvoidOverheadRoofTarget(rawExploreTarget, state);
   if (/nether/i.test(dim) && netherExploreRouteHot(bot, exploreTarget)) {
     sw.k += 1;

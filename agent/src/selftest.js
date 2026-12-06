@@ -26560,6 +26560,164 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter185: on the ONLY known cage a repeat solo cum-no-work-zone caps its TTL
+// at 50s (the first pass keeps the iter171 120s-solo contract), a repeat solo
+// camp-no-contact caps at 45s (the first pass stays 90s), and a live solo
+// demoted spawner leashes the flank/explore target back inside 24m.
+{
+  const prog185 = await import("./progression.js");
+  const fort185 = await import("./nether-fortress.js");
+
+  // 1: repeat solo cum-no-work-zone caps ttl to 50s while the first obeys iter171.
+  {
+    const target185 = { x: 0, y: 40, z: 0 };
+    const mkCum185 = (keys) => {
+      const bot = {
+        entity: { position: new Vec3(12.5, 48, 0.5) },
+        blockAt() { return { name: "air", boundingBox: "empty" }; },
+      };
+      if (keys) bot._blazeSpawnerTargetKeys = keys;
+      fort185.approachNoteProgress(bot, target185);
+      const rec = bot._approachLevelProgress?.["0,40,0"];
+      if (rec) {
+        rec.cumMs = 104000;
+        rec.cumLastAt = Date.now() - 20000;
+      }
+      fort185.approachNoteProgress(bot, target185);
+      return { bot, rec };
+    };
+    const soloFirst185 = mkCum185({ "0,40,0": 1 });
+    const soloFirstTtl185 = (soloFirst185.rec?.demotedUntil || 0) - Date.now();
+    const multiFirst185 = mkCum185({ "0,40,0": 1, "8,48,0": 1 });
+    const multiFirstTtl185 = (multiFirst185.rec?.demotedUntil || 0) - Date.now();
+    const rec2 = soloFirst185.rec;
+    if (rec2) {
+      rec2.demotedUntil = Date.now() - 5;
+      rec2.rebasedAfterDemote = true;
+      rec2.rebasedAt = Date.now() - 60000;
+      rec2.cumMs = 104000;
+      rec2.cumLastAt = Date.now() - 20000;
+    }
+    fort185.approachNoteProgress(soloFirst185.bot, target185);
+    const soloRepeatTtl185 = (rec2?.demotedUntil || 0) - Date.now();
+    check(
+      "iter185 repeat solo cum-no-work-zone caps ttl to 50s while first obeys iter171 contract",
+      soloFirst185.rec?.demoteReason === "cum-no-work-zone" &&
+        soloFirstTtl185 > 90000 && soloFirstTtl185 <= 120000 &&
+        multiFirstTtl185 >= 300000 &&
+        (rec2?.demoteCount || 0) >= 2 &&
+        soloRepeatTtl185 > 40000 && soloRepeatTtl185 <= 50000,
+      `first=${soloFirst185.rec?.demoteReason}/${Math.round(soloFirstTtl185)} multi=${Math.round(multiFirstTtl185)} repeat=${Math.round(soloRepeatTtl185)} count=${rec2?.demoteCount}`
+    );
+  }
+
+  // 2: repeat solo camp-no-contact caps ttl to 45s while the first stays 90s.
+  {
+    const key185 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const floor185 = {};
+    for (let x = -2; x <= 8; x++) for (let z = -2; z <= 2; z++) floor185[key185(x, 47, z)] = "nether_bricks";
+    floor185[key185(4, 48, 0)] = "spawner";
+    const hist185 = [];
+    const slots185 = new Array(46).fill(null);
+    slots185[45] = { name: "shield", count: 1 };
+    const items185 = [{ name: "stone_sword", count: 1 }];
+    const bCamp185 = {
+      username: "selftest",
+      entity: { id: 185000, position: new Vec3(0.5, 48, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items185.slice(), slots: slots185 },
+      heldItem: items185[0],
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = floor185[key185(x, y, z)] || "air";
+        return { name, position: new Vec3(x, y, z), boundingBox: name === "air" ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist185.push(`${k}=${v}`); },
+      clearControlStates() { hist185.push("clear"); },
+      activateItem(off) { hist185.push(`activate:${off}`); bCamp185.usingHeldItem = true; },
+      deactivateItem() { hist185.push("deactivate"); bCamp185.usingHeldItem = false; },
+      equip: async (it) => { bCamp185.heldItem = it; return it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async () => { hist185.push("attack"); },
+      dig: async () => {}, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bCamp185; }, once() { return bCamp185; }, removeListener() { return bCamp185; },
+      _hist: hist185,
+    };
+    const stCamp185 = { fortressContact: true };
+    const noLog185 = () => {};
+    // A capped camp demote exit on the same key falls through to
+    // split5PerformCampNoContactDemote — the same closure the live farm uses.
+    const invokeDemote185 = async () => {
+      const t = Date.now();
+      // Expire/clear any live demote on the key so the camp branch reaches the
+      // closure again (a live _split5SpawnerDemoted suppresses the farm first),
+      // and drop the approach-level demote so locateSpawner does not rebuild it.
+      delete stCamp185._split5SpawnerDemoted;
+      bCamp185._approachLevelProgress = Object.create(null);
+      bCamp185.entity.position = new Vec3(0.5, 48, 0.5);
+      stCamp185._split5CombatProgressAt = t;
+      stCamp185._split5StepinBailoutAt = t;
+      stCamp185._split5CampDemoteExit = { key: "4,48,0", at: t - 11000, walloffCount: 3, bestSpawnerD: 0 };
+      stCamp185._split5DemoteRetreat = { key: "4,48,0", n: 0, steps: 8, startX: 0.5, startZ: 0.5, startedAt: t, done: true };
+      stCamp185._split5FortressFlank = { key: "4,48,0", n: 0, at: t, breakoutUntil: t + 120000, stallX: 0.5, stallZ: 0.5, stallAt: t, stallBestD: 4, successCount: 0, bestAnchorD: 4, refusals: 0, slotCool: Object.create(null), cellCool: Object.create(null) };
+      stCamp185._split5CampDemoteExitCooldownUntil = 0;
+      stCamp185._split5CampNoContact = { key: "4,48,0", n: 3, cycles: 4, firstAt: t - 6000, lastAt: t, x: 0.5, y: 48, z: 0.5, progressAt: 0 };
+      return prog185.split5BlazeFarmStep(bCamp185, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stCamp185, noLog185, { spawner: { x: 4, y: 48, z: 0 } });
+    };
+    await invokeDemote185();
+    const firstDem185 = stCamp185._split5SpawnerDemoted;
+    const firstTtl185 = Number(firstDem185?.until || 0) - Number(firstDem185?.at || 0);
+    await invokeDemote185();
+    const secondDem185 = stCamp185._split5SpawnerDemoted;
+    const secondTtl185 = Number(secondDem185?.until || 0) - Number(secondDem185?.at || 0);
+    check(
+      "iter185 repeat solo camp-no-contact caps ttl to 45s while first stays 90s",
+      firstDem185?.reason === "camp-no-contact" &&
+        firstTtl185 > 85000 && firstTtl185 <= 90000 &&
+        secondDem185?.reason === "camp-no-contact" &&
+        secondTtl185 > 40000 && secondTtl185 <= 45000,
+      `first=${Math.round(firstTtl185)} second=${Math.round(secondTtl185)} reason=${secondDem185?.reason} counts=${JSON.stringify(stCamp185._split5CampDemoteCount || null)}`
+    );
+  }
+
+  // 3: solo demoted spawner clamps the flank candidate and explore target to 24m.
+  {
+    const anchor185 = { x: 0, y: 48, z: 0 };
+    const soloKeys185 = { "0,48,0": 1 };
+    const multiKeys185 = { "0,48,0": 1, "80,48,0": 1 };
+    const flankBot185 = { entity: { position: new Vec3(30.5, 48, 0.5) } };
+    const soloCand185 = prog185.split5FortressFlankCandidate(flankBot185, anchor185, 0, 24);
+    const freeCand185 = prog185.split5FortressFlankCandidate(flankBot185, anchor185, 0);
+    const candH185 = (c) => (c ? Math.hypot(c.x + 0.5 - 0.5, c.z + 0.5 - 0.5) : Infinity);
+    const soloCandH185 = candH185(soloCand185);
+    const freeCandH185 = freeCand185 ? candH185(freeCand185) : 0;
+    const live185 = { _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact" } };
+    const pos185 = { x: 20.5, y: 48, z: 0.5 };
+    const anchorE185 = { x: 0, y: 48, z: 0 };
+    const raw185 = { x: 60, y: 48, z: 2 };
+    const soloExplore185 = prog185.netherExploreCourseBend(pos185, anchorE185, raw185, 0, live185, 1);
+    const multiExplore185 = prog185.netherExploreCourseBend(pos185, anchorE185, raw185, 0, live185, 2);
+    const hd185 = (p) => (p ? Math.hypot(Number(p.x) - 0.5, Number(p.z) - 0.5) : Infinity);
+    const soloExploreH185 = hd185(soloExplore185);
+    const multiExploreH185 = multiExplore185 ? hd185(multiExplore185) : 0;
+    const soloCount185 = fort185.approachRememberedSpawnerCount({ _blazeSpawnerTargetKeys: soloKeys185 });
+    const multiCount185 = fort185.approachRememberedSpawnerCount({ _blazeSpawnerTargetKeys: multiKeys185 });
+    check(
+      "iter185 solo demoted spawner clamps flank/explore target leash within 24m",
+      soloCount185 < 2 && multiCount185 >= 2 &&
+        soloCand185 != null && soloCandH185 <= 24.5 &&
+        freeCandH185 > soloCandH185 + 2 &&
+        soloExplore185?.courseBent === true && soloExploreH185 <= 24.5 && soloExploreH185 >= 13.5 &&
+        multiExploreH185 > 24.5,
+      `cand=${soloCandH185.toFixed(1)}/${freeCandH185.toFixed(1)} explore=${soloExploreH185.toFixed(1)}/${multiExploreH185.toFixed(1)} counts=${soloCount185}/${multiCount185}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

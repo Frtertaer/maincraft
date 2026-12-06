@@ -11340,6 +11340,13 @@ const APPROACH_CUMULATIVE_BUDGET_MS = 105000;
 const APPROACH_CUMULATIVE_GAP_MS = 30000;
 const APPROACH_CUMULATIVE_DEMOTE_MS = 360000;
 const APPROACH_CUMULATIVE_FAR_DEMOTE_MS = 120000;
+// iter185: a solo (single known cage) cum-no-work-zone must not keep paying a
+// full 120s before the retry. The first solo close-zone pass stays inside the
+// iter171 contract (>90s, <=120s) at 95s; a repeat pass on the same key is a
+// proven no-work cage and caps at 50s. Worlds that already know a second
+// spawner keep the 360s/120s ladder untouched.
+const APPROACH_CUMULATIVE_SOLO_FIRST_MS = 95000;
+const APPROACH_CUMULATIVE_SOLO_REPEAT_MS = 50000;
 const APPROACH_CUMULATIVE_FAR_HD_M = 24;
 const APPROACH_POST_DEMOTE_ANGLE_GRACE_MS = 20000;
 const APPROACH_POST_DEMOTE_FAST_REFUSAL_MS = 1500;
@@ -11560,7 +11567,18 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     if (budgetOut || backedOut) {
       const farNoWork = m.hd > APPROACH_CUMULATIVE_FAR_HD_M;
       let ttlMs = farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS;
-      if (budgetOut && !farNoWork && approachRememberedSpawnerCount(bot) < 2) ttlMs = APPROACH_CUMULATIVE_FAR_DEMOTE_MS;
+      if (budgetOut && !farNoWork) {
+        const spawnerCount = approachRememberedSpawnerCount(bot);
+        if (spawnerCount < 2) {
+          // A close no-work zone on the only known cage: the first pass keeps
+          // the iter171 120s-solo contract (95s), a repeat pass on the same key
+          // is a proven dead cage and caps at 50s instead of another full pass.
+          // A world that already knows a second spawner keeps the 360s ladder.
+          ttlMs = (rec?.demoteCount || 0) >= 1
+            ? APPROACH_CUMULATIVE_SOLO_REPEAT_MS
+            : APPROACH_CUMULATIVE_SOLO_FIRST_MS;
+        }
+      }
       approachDemoteTarget(bot, target, rec, ttlMs, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
       rec.hardFails = 0;
       rec.firstHardFailAt = 0;
@@ -14258,6 +14276,7 @@ export {
   approachLevelStalled,
   approachTargetDemoted,
   approachDemoteTargetNow,
+  approachRememberedSpawnerCount,
   approachNoteTrail,
   approachTrailbackStep,
   placeIntoCell,
