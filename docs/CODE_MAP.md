@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 87 · функций: 723 · рёбер вызова: 817
+Файлов: 101 · функций: 912 · рёбер вызова: 1061
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1070,11 +1070,270 @@ _нет функций_
 | `fakeClock` | 6–9 |  |  |
 | `run` | 51–58 |  |  |
 
+## modules/warden-killer/src/arena.js · 342 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `smooth` | 17–19 | 1 |  |
+| `valueNoise` | 22–40 | 1 | `smooth` |
+| `fillBox` | 42–44 | 1 |  |
+| `generateArena` | 51–57 | 1 | `tryGenerate` |
+| `tryGenerate` | 59–316 | 1 | `col`, `fillBox`, `footprintFree`, `inside`, `mark`, `maxFloor`, `minCeil`, `spawnWarden`, `valueNoise` |
+| `col` | 82–82 | 6 |  |
+| `inside` | 99–99 | 2 | `col` |
+| `footprintFree` | 120–123 | 1 | `col`, `inside` |
+| `mark` | 124–126 | 1 | `col` |
+| `maxFloor` | 127–131 | 1 | `col` |
+| `minCeil` | 132–136 | 1 | `col` |
+| `spawnWarden` | 319–341 | 1 |  |
+
+## modules/warden-killer/src/ballistics.js · 130 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `yawTo` | 11–13 | 1 |  |
+| `heightAtRange` | 19–38 | 2 |  |
+| `solvePitch` | 44–61 | 1 | `f`, `heightAtRange` |
+| `f` | 47–50 | 1 | `heightAtRange` |
+| `traceShot` | 67–89 | 1 | `voxel.js:segmentBoxT` |
+| `aimAt` | 95–129 |  | `solvePitch`, `traceShot`, `yawTo` |
+
+## modules/warden-killer/src/body.js · 246 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Body.constructor` | 16–32 |  |  |
+| `Body.box` | 34–36 | 3 | `voxel.js:entityBox` |
+| `Body.supported` | 39–42 |  | `Body.box` |
+| `Body.collideMove` | 45–65 | 1 | `Body.box` |
+| `Body.move` | 71–122 | 1 | `Body.backOffFromEdge`, `Body.collideMove` |
+| `Body.backOffFromEdge` | 125–150 | 1 | `Body.box`, `noSupport` |
+| `noSupport` | 129–130 | 1 |  |
+| `Body.tickPlayer` | 158–198 | 1 | `Body.integrate` |
+| `Body.tickMob` | 204–223 |  | `Body.integrate` |
+| `Body.integrate` | 226–239 | 2 | `Body.move` |
+| `Body.tickPassive` | 242–244 |  | `Body.tickPlayer` |
+
+## modules/warden-killer/src/loadout.js · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeLoadout` | 13–77 | 1 |  |
+
+## modules/warden-killer/src/mechanics.js · 300 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `bowPower` | 168–171 | 1 |  |
+| `arrowDamage` | 174–179 | 1 |  |
+| `scaleByDifficulty` | 184–188 | 1 |  |
+| `damageAfterArmor` | 191–195 | 1 |  |
+| `damageAfterEnchantments` | 198–200 | 1 |  |
+| `damageAfterResistance` | 203–206 | 1 |  |
+| `fallDamage` | 209–211 | 1 |  |
+| `regenInterval` | 246–248 | 1 |  |
+| `breakTicks` | 264–273 | 2 |  |
+| `closerThan` | 276–281 | 3 |  |
+
+## modules/warden-killer/src/nav.js · 328 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MinHeap.constructor` | 27–30 |  |  |
+| `MinHeap.size` | 32–34 |  |  |
+| `MinHeap.push` | 36–51 | 4 |  |
+| `MinHeap.pop` | 53–75 | 2 |  |
+| `NavGraph.constructor` | 87–99 |  |  |
+| `NavGraph.idx` | 101–103 | 2 |  |
+| `NavGraph.coords` | 105–111 | 4 |  |
+| `NavGraph.clear` | 114–118 | 3 |  |
+| `NavGraph.standable` | 120–122 | 2 | `NavGraph.clear` |
+| `NavGraph.neighbors` | 125–158 | 3 | `NavGraph.clear`, `NavGraph.coords`, `NavGraph.idx`, `NavGraph.standable` |
+| `NavGraph.nodeAt` | 161–171 |  | `NavGraph.clear`, `NavGraph.idx`, `NavGraph.standable` |
+| `NavGraph.reachable` | 174–192 |  | `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.path` | 200–270 |  | `MinHeap.pop`, `MinHeap.push`, `NavGraph.coords`, `NavGraph.neighbors`, `hfun` |
+| `hfun` | 214–220 | 1 | `NavGraph.coords` |
+| `NavGraph.dijkstra` | 276–303 |  | `MinHeap.pop`, `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.pathFromParents` | 306–313 |  | `MinHeap.push` |
+| `NavGraph.pathLength` | 316–326 |  | `NavGraph.coords` |
+
+## modules/warden-killer/src/planner.js · 326 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SiteAnalysis.constructor` | 35–50 |  |  |
+| `SiteAnalysis.step` | 53–60 | 1 |  |
+| `SiteAnalysis.finish` | 62–64 |  | `SiteAnalysis.step` |
+| `SiteAnalysis.col` | 66–68 | 2 |  |
+| `SiteAnalysis.safeAt` | 71–78 |  | `SiteAnalysis.col` |
+| `SiteAnalysis.safePillarTop` | 81–92 |  | `SiteAnalysis.col` |
+| `SiteAnalysis.isWardenCell` | 94–96 |  |  |
+| `mineTicks` | 194–198 |  | `mechanics.js:breakTicks` |
+| `SiteAnalysis.pathTo` | 255–257 |  |  |
+| `dijkstraGen` | 261–325 |  | `pop`, `push` |
+| `push` | 271–284 | 1 |  |
+| `pop` | 285–305 | 1 |  |
+
+## modules/warden-killer/src/player.js · 233 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `PlayerState.constructor` | 53–70 |  |  |
+| `PlayerState.knockbackResistance` | 72–74 |  |  |
+| `PlayerState.hasEffect` | 76–78 |  |  |
+| `PlayerState.effectAmp` | 80–83 | 1 |  |
+| `PlayerState.addEffect` | 86–96 | 2 | `PlayerState.heal` |
+| `PlayerState.heal` | 98–103 | 2 |  |
+| `PlayerState.addExhaustion` | 105–107 | 2 |  |
+| `PlayerState.canEat` | 110–114 |  |  |
+| `PlayerState.consume` | 117–124 |  | `PlayerState.addEffect` |
+| `PlayerState.hurt` | 130–185 | 1 | `PlayerState.addEffect`, `PlayerState.addExhaustion`, `PlayerState.effectAmp`, `mechanics.js:damageAfterArmor`, `mechanics.js:damageAfterEnchantments`, `mechanics.js:damageAfterResistance`, `mechanics.js:scaleByDifficulty` |
+| `PlayerState.tick` | 188–231 |  | `PlayerState.addExhaustion`, `PlayerState.heal`, `PlayerState.hurt`, `mechanics.js:regenInterval` |
+
+## modules/warden-killer/src/projectiles.js · 131 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `triangle` | 13–15 | 1 |  |
+| `shootVelocity` | 18–22 | 2 | `triangle` |
+| `lookVector` | 25–29 | 2 |  |
+| `Projectile.constructor` | 38–55 |  |  |
+| `Projectile.step` | 62–123 |  | `voxel.js:segmentBoxT` |
+| `Projectile.damage` | 126–129 |  | `mechanics.js:arrowDamage` |
+
+## modules/warden-killer/src/sim.js · 582 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `pointBlockDist` | 29–34 | 1 |  |
+| `Episode.constructor` | 44–122 |  | `Episode.box`, `Episode.targetable`, `Episode.x`, `Episode.y`, `Episode.z`, `arena.js:generateArena`, `eyeY`, `loadout.js:makeLoadout` |
+| `Episode.x` | 102–104 | 1 |  |
+| `Episode.y` | 105–107 | 1 |  |
+| `Episode.z` | 108–110 | 1 |  |
+| `Episode.eyeY` | 111–113 |  | `eyeY` |
+| `Episode.box` | 114–116 | 3 | `Episode.playerBox` |
+| `Episode.targetable` | 117–119 | 1 |  |
+| `Episode.eyeY` | 124–126 |  |  |
+| `Episode.playerBox` | 128–131 | 2 | `voxel.js:entityBox` |
+| `Episode.lineOfSight` | 134–136 |  |  |
+| `Episode.logEvent` | 138–142 | 4 |  |
+| `Episode.knockback` | 145–158 | 2 |  |
+| `Episode.wardenMelee` | 160–170 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenSonicBoom` | 172–183 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenDarkness` | 185–192 |  |  |
+| `Episode.emit` | 195–202 | 5 | `eyeY` |
+| `Episode.canReach` | 205–207 | 2 | `eyeY`, `pointBlockDist` |
+| `Episode.canTargetBlock` | 210–232 | 1 | `eyeY` |
+| `Episode.tryPlace` | 234–275 | 1 | `Episode.box`, `Episode.canReach`, `Episode.emit`, `Episode.playerBox`, `eyeY`, `voxel.js:boxesIntersect` |
+| `Episode.stepDig` | 277–312 | 1 | `Episode.canReach`, `Episode.canTargetBlock`, `Episode.emit`, `mechanics.js:breakTicks` |
+| `Episode.stepUse` | 314–367 | 1 | `Episode.emit`, `eyeY`, `mechanics.js:bowPower`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.throwSnowball` | 369–387 | 1 | `eyeY`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.stepMovement` | 389–427 | 1 | `Episode.emit`, `Episode.logEvent`, `mechanics.js:fallDamage` |
+| `Episode.stepProjectiles` | 429–456 | 1 | `Episode.box`, `Episode.emit`, `Episode.logEvent`, `Episode.step` |
+| `Episode.observe` | 459–492 | 1 | `eyeY` |
+| `Episode.step` | 495–514 | 2 | `Episode.finish`, `Episode.stepDig`, `Episode.stepMovement`, `Episode.stepProjectiles`, `Episode.stepUse`, `Episode.throwSnowball`, `Episode.tryPlace` |
+| `Episode.finish` | 516–519 | 1 |  |
+| `runEpisode` | 526–542 |  | `Episode.observe`, `Episode.step`, `app-mock.js:now`, `summarize` |
+| `summarize` | 544–581 | 1 | `q` |
+| `q` | 551–551 | 1 |  |
+
+## modules/warden-killer/src/vibrations.js · 111 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `VibrationListener.constructor` | 34–41 |  |  |
+| `VibrationListener.offer` | 47–82 |  |  |
+| `VibrationListener.tick` | 88–103 |  |  |
+| `VibrationListener.clear` | 105–109 |  |  |
+
+## modules/warden-killer/src/voxel.js · 259 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `World.constructor` | 32–38 |  |  |
+| `World.idx` | 40–42 | 1 |  |
+| `World.inBounds` | 44–46 | 1 |  |
+| `World.get` | 49–52 |  |  |
+| `World.set` | 54–61 |  | `World.idx`, `World.inBounds` |
+| `World.solid` | 63–65 | 4 |  |
+| `World.boxCollides` | 68–77 |  | `World.solid` |
+| `World.clip` | 83–114 |  | `World.layerSolid` |
+| `World.layerSolid` | 116–124 | 1 | `World.solid` |
+| `World.traverse` | 130–171 | 2 |  |
+| `World.raycastSolid` | 174–176 | 1 | `World.solid`, `World.traverse` |
+| `World.lineOfSight` | 179–181 |  | `World.raycastSolid` |
+| `World.vibrationOccluded` | 187–205 |  | `World.traverse` |
+| `hit` | 194–194 |  |  |
+| `World.floorBelow` | 208–211 |  | `World.solid` |
+| `World.clone` | 213–218 |  |  |
+| `entityBox` | 222–231 | 2 |  |
+| `boxesIntersect` | 233–235 | 2 |  |
+| `segmentBoxT` | 238–258 | 2 |  |
+
+## modules/warden-killer/src/warden.js · 674 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Warden.constructor` | 28–67 |  | `Warden.setMem` |
+| `Warden.setMem` | 70–73 | 13 |  |
+| `Warden.has` | 75–77 | 16 |  |
+| `Warden.get` | 79–81 |  |  |
+| `Warden.erase` | 83–86 | 8 |  |
+| `Warden.forget` | 88–95 | 1 |  |
+| `Warden.x` | 98–100 |  |  |
+| `Warden.y` | 102–104 |  |  |
+| `Warden.z` | 106–108 |  |  |
+| `Warden.eyeY` | 110–112 | 2 |  |
+| `Warden.box` | 114–116 | 1 |  |
+| `Warden.isDiggingOrEmerging` | 118–120 | 2 |  |
+| `Warden.isAngry` | 122–124 | 3 |  |
+| `Warden.canTarget` | 126–128 | 8 |  |
+| `Warden.hasTarget` | 130–132 | 1 | `Warden.has` |
+| `Warden.maxFallDistance` | 135–141 | 1 | `Warden.hasTarget` |
+| `Warden.inMeleeRange` | 144–149 | 1 | `Warden.box`, `voxel.js:boxesIntersect` |
+| `Warden.canSee` | 152–160 | 1 | `Warden.eyeY` |
+| `Warden.increaseAngerAt` | 163–170 | 4 | `Warden.canTarget`, `Warden.has`, `Warden.setMem` |
+| `Warden.tickAnger` | 172–176 | 1 | `Warden.canTarget` |
+| `Warden.setAttackTarget` | 178–184 | 2 | `Warden.erase`, `Warden.setMem` |
+| `Warden.setDisturbanceLocation` | 186–191 | 2 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
+| `Warden.eraseWalk` | 193–197 | 5 |  |
+| `Warden.onReceiveVibration` | 201–227 | 1 | `Warden.canTarget`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.isAngry`, `Warden.setDisturbanceLocation`, `Warden.setMem` |
+| `Warden.hurt` | 233–268 |  | `Warden.has`, `Warden.increaseAngerAt`, `Warden.isDiggingOrEmerging`, `Warden.setAttackTarget` |
+| `Warden.tick` | 271–284 |  | `Warden.forget`, `Warden.navigate`, `Warden.onReceiveVibration`, `Warden.runBrain`, `Warden.sense`, `Warden.tickAnger`, `Warden.updateActivity` |
+| `Warden.sense` | 287–301 | 1 | `Warden.erase`, `Warden.setMem` |
+| `Warden.startBehavior` | 303–338 | 2 | `Warden.eraseWalk`, `Warden.increaseAngerAt`, `Warden.setMem` |
+| `Warden.stopBehavior` | 340–374 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.setAttackTarget`, `Warden.setDisturbanceLocation`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.canStillUse` | 376–380 | 1 | `Warden.canTarget`, `Warden.has` |
+| `Warden.tickBehavior` | 382–399 | 1 | `Warden.canTarget`, `Warden.eyeY`, `Warden.has`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.runBrain` | 401–437 | 1 | `Warden.canStillUse`, `Warden.fightBehaviors`, `Warden.goToDisturbance`, `Warden.has`, `Warden.idleRunOne`, `Warden.setRoarTarget`, `Warden.startBehavior`, `Warden.stopBehavior`, `Warden.tickBehavior`, `Warden.tryToSniff` |
+| `Warden.setRoarTarget` | 439–445 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
+| `Warden.tryToSniff` | 447–455 | 1 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
+| `Warden.idleRunOne` | 458–474 | 1 | `Warden.has`, `Warden.randomLandPos` |
+| `Warden.randomLandPos` | 477–495 | 1 |  |
+| `Warden.goToDisturbance` | 497–510 | 1 | `Warden.has` |
+| `Warden.fightBehaviors` | 512–548 | 1 | `Warden.canSee`, `Warden.canTarget`, `Warden.erase`, `Warden.eraseWalk`, `Warden.has`, `Warden.inMeleeRange`, `Warden.isAngry`, `Warden.setMem`, `Warden.startBehavior`, `mechanics.js:closerThan` |
+| `Warden.updateActivity` | 550–565 | 1 | `Warden.erase`, `Warden.has` |
+| `Warden.walkTargetBlock` | 568–570 | 3 |  |
+| `Warden.reachedWalk` | 572–576 | 1 | `Warden.walkTargetBlock` |
+| `Warden.computePath` | 578–600 | 1 | `Warden.erase`, `Warden.has`, `Warden.maxFallDistance`, `Warden.setMem`, `Warden.walkTargetBlock` |
+| `Warden.navDone` | 602–604 | 1 |  |
+| `Warden.navigate` | 606–655 | 1 | `Warden.computePath`, `Warden.erase`, `Warden.eraseWalk`, `Warden.isDiggingOrEmerging`, `Warden.navDone`, `Warden.reachedWalk`, `Warden.walkTargetBlock` |
+| `Warden.observe` | 658–672 |  |  |
+
+## modules/warden-killer/test/physics.test.mjs · 134 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 7–11 |  |  |
+| `settle` | 13–15 | 1 |  |
+| `speedOver` | 17–22 |  |  |
+| `mk` | 26–30 |  | `settle` |
+
 ## scripts/bench/app-mock.js · 198 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `now` | 8–8 | 2 |  |
+| `now` | 8–8 | 3 |  |
 | `emit` | 10–13 | 1 |  |
 | `live` | 40–62 | 1 |  |
 | `botStatus` | 63–70 | 1 | `live`, `now` |
