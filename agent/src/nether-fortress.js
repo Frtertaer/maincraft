@@ -11531,7 +11531,19 @@ function approachResetCombatFailures(bot, target) {
 }
 
 function approachSuppressLocalSpawnerDemote(bot, target, metrics, reason) {
-  return APPROACH_SPAWNER_LOCAL_REFUSAL_RE.test(String(reason || "")) && approachSpawnerCombatZone(bot, target, metrics);
+  const why = String(reason || "");
+  if (!APPROACH_SPAWNER_LOCAL_REFUSAL_RE.test(why)) return false;
+  if (approachSpawnerCombatZone(bot, target, metrics)) return true;
+  // iter200: a no-safe-floor bridge/stand failure on the platform approach
+  // (12-16m out, y+4..5) is still local work for the remembered cage, not
+  // proof it is dead. Only bare no-safe-floor widens; sealed-wall, void/lava
+  // vetoes and the hard TTL path stay byte-for-byte.
+  if (!/no-safe-floor/.test(why)) return false;
+  const me = bot?.entity?.position;
+  if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return false;
+  if (!bot?._blazeSpawnerTargetKeys?.[approachTargetMemoryKey(bot, target)]) return false;
+  const m = metrics || approachTargetMetrics(me, target);
+  return !!m && m.hd <= 16 && m.dy <= 6;
 }
 
 function approachTargetMetrics(me, target) {

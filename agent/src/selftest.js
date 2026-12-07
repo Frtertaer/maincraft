@@ -28901,6 +28901,174 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter200: four surgical guards. (1) bridgeDeadBand widens to a 4.2m cell /
+// 6.0m from-band so a healthy shielded bot can take the 1-cell inward step at
+// 5.2m->4.0m while >=6.5m and <2.75m stay refused. (2) a crowd approach hold
+// lets a healthy bot >1.6m below the cage attempt the bounded step-up while the
+// same level keeps the pure hold. (3) a blacklisted known spawner within 8m of
+// a live >=3 pack at <=5.5m is retained instead of dropping to null. (4)
+// no-safe-floor absorbs to 16m/|dy|<=6 while distant demotes stay 180s.
+{
+  const prog200 = await import("./progression.js");
+  const fort200 = await import("./nether-fortress.js");
+  const { EventEmitter: Emitter200 } = await import("events");
+  const key200 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb200 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: name !== "air",
+    getProperties: () => ({}),
+    canHarvest: () => true,
+  });
+  const mk200 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], floor = null } = {}) => {
+    const world = new Map(Object.entries(blocks || {}));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [], goals = [], ctrl = {};
+    const bot = Object.assign(new Emitter200(), {
+      username: "selftest",
+      entity: { id: 200000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key200(p.x, p.y, p.z);
+        if (world.has(k)) return nb200(world.get(k), p);
+        if (floor) { const f = floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)); if (f) return nb200(f, p); }
+        return nb200("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; if (g) goals.push(g); } },
+      setControlState(k, v) { ctrl[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(ctrl)) ctrl[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, placeBlock: async () => { hist.push("place"); }, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _ctrl: ctrl,
+    });
+    return bot;
+  };
+  const mc200 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+  // (1) bridgeDeadBand accepts the 5.2m->4.0m inward cell while >=6.5m and <2.75m stay refused.
+  {
+    const floor200 = (x, y) => (y === 47 ? "nether_bricks" : null);
+    const spawner200 = { x: 0, y: 48, z: 0 };
+    const mkBand200 = (fromZ, blazeZ) => {
+      const b = mk200({}, { pos: new Vec3(0.5, 48, fromZ), floor: floor200 });
+      [[0.5, blazeZ], [1.2, blazeZ - 0.3], [-0.2, blazeZ], [0.5, blazeZ - 0.6]].forEach(([bx, bz], i) => {
+        b.entities[20001 + i] = { id: 20001 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.7, height: 1.8 };
+      });
+      return b;
+    };
+    const bBridge200 = mkBand200(5.7, 0.5);
+    const cell200 = { x: 0, y: 48, z: 4, from: { x: 0.5, y: 48, z: 5.7 } };
+    const bridge200 = prog200.split5SpawnerContactCellSafe(bBridge200, spawner200, cell200, { bridgeDeadBand: true });
+    const legacy200 = prog200.split5SpawnerContactCellSafe(bBridge200, spawner200, cell200);
+    const bFarBand200 = mkBand200(7.5, 1.0);
+    const farBand200 = prog200.split5SpawnerContactCellSafe(bFarBand200, spawner200, { x: 0, y: 48, z: 4, from: { x: 0.5, y: 48, z: 7.5 } }, { bridgeDeadBand: true });
+    const bPoint200 = mkBand200(5.5, 0.5);
+    const point200 = prog200.split5SpawnerContactCellSafe(bPoint200, spawner200, { x: 0, y: 48, z: 2, from: { x: 0.5, y: 48, z: 5.5 } }, { bridgeDeadBand: true });
+    const crowd200 = prog200.split5SpawnerCrowdCount(bBridge200, spawner200);
+    check(
+      "iter200 bridgeDeadBand accepts 1-cell inward step from 5.2m to 4.0m at hp=20 shield while still rejecting >=6.5m and <2.75m",
+      bridge200 === true && legacy200 === false && farBand200 === false && point200 === false && crowd200 >= 4,
+      `bridge=${bridge200} legacy=${legacy200} far=${farBand200} point=${point200} crowd=${crowd200}`
+    );
+  }
+
+  // (2) below-spawner crowd hold attempts the step-up; same level keeps the hold.
+  {
+    const crowdFloor200 = (up) => {
+      const w = {};
+      for (let x = -2; x <= 16; x++) for (let z = -5; z <= 5; z++) w[key200(x, up ? 53 : 44, z)] = "netherrack";
+      w[key200(9, up ? 56 : 48, 0)] = "spawner";
+      for (let z = -3; z <= 3; z++) for (const y of up ? [56, 57] : [48, 49]) w[key200(4, y, z)] = "nether_bricks";
+      return w;
+    };
+    const runCrowd200 = async (up) => {
+      const b = mk200(crowdFloor200(up), { pos: new Vec3(0.5, up ? 54 : 48, 0.5), items: [{ name: "stone_sword", count: 1 }] });
+      const by = up ? 56 : 48;
+      const ps = [];
+      for (let i = 0; i < 5; i++) ps.push(new Vec3(6.5 + i * 0.25, by, -1.0 + (i % 3) * 0.9));
+      ps.forEach((p, i) => { b.entities[20021 + i] = { id: 20021 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: p, width: 0.6, height: 1.8 }; });
+      const st = { fortressContact: true, _unreachable: {} };
+      for (const p of ps) st._unreachable[key200(p.x, p.y, p.z)] = { fails: 9, bestDist: Infinity };
+      const out = await prog200.split5BlazeFarmStep(b, mc200, st, () => {}, { spawner: { x: 9, y: by, z: 0 } });
+      return { msg: String(out?.message || ""), goals: b._goals.length, approach: b?._lastFortressApproach?.reason || null };
+    };
+    const same200 = await runCrowd200(false);
+    const up200 = await runCrowd200(true);
+    check(
+      "iter200 crowdApproachHold allows step-up fortressApproach when bot is below spawner dy>1.6 at hp=20 shield while same-level keeps crowd-approach-hold",
+      same200.msg === "spawner approach refused reason=crowd-approach-hold" && same200.goals === 0 &&
+        !/crowd-approach-hold/.test(up200.msg) && up200.approach != null,
+      `same=${same200.msg}/g${same200.goals} up=${up200.msg}/g${up200.goals}/approach${up200.approach}`
+    );
+  }
+
+  // (3) a close blacklisted spawner with a live pack is retained; a distant one stays null.
+  {
+    const spawner200 = { x: 0, y: 48, z: 0 };
+    const bLoc200 = mk200({}, { pos: new Vec3(0.5, 48, 3.5) });
+    bLoc200.blockAt = () => null;
+    [[0.5, 48, 1.0], [1.2, 48, 1.1], [-0.2, 48, 0.9]].forEach(([x, y, z], i) => {
+      bLoc200.entities[20011 + i] = { id: 20011 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z) };
+    });
+    const stNear200 = {
+      _split5Spawner: spawner200,
+      _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: Date.now() } },
+      _unreachable: { "0,48,0": { fails: 9, bestDist: Infinity } },
+    };
+    const near200 = prog200.split5LocateSpawner(bLoc200, stNear200);
+    const bLocFar200 = mk200({}, { pos: new Vec3(40.5, 48, 30.5) });
+    bLocFar200.blockAt = () => null;
+    const stFar200 = {
+      _split5Spawner: { x: 40, y: 48, z: 20 },
+      _split5SpawnerKnown: { "40,48,20": { x: 40, y: 48, z: 20, at: Date.now() } },
+      _unreachable: { "40,48,20": { fails: 9, bestDist: Infinity } },
+    };
+    const farLoc200 = prog200.split5LocateSpawner(bLocFar200, stFar200);
+    check(
+      "iter200 split5LocateSpawner retains blacklisted spawner within 8m when live blaze pack>=3 is within 5.5m while distant blacklisted stays null",
+      !!near200?.position && key200(near200.position.x, near200.position.y, near200.position.z) === "0,48,0" && farLoc200 == null,
+      `near=${near200?.position ? key200(near200.position.x, near200.position.y, near200.position.z) : "null"} far=${farLoc200 ? "spawner" : "null"}`
+    );
+  }
+
+  // (4) no-safe-floor absorbs within 16m/|dy|<=6; distant and dy>6 demote at 180s.
+  {
+    const runDemote200 = (target, keys) => {
+      const bot = {
+        entity: { position: new Vec3(0.5, 48, 0.5) },
+        blockAt() { return { name: "air", boundingBox: "empty" }; },
+        _blazeSpawnerTargetKeys: keys,
+      };
+      fort200.approachNoteProgress(bot, target);
+      for (let i = 0; i < 12; i++) fort200.approachNoteAccessOutcome(bot, target, "refused", "path-unstandable;micro=no-safe-floor");
+      const rec = bot._approachLevelProgress?.[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`];
+      return { until: Number(rec?.demotedUntil || 0), count: Number(rec?.demoteCount || 0), reason: String(rec?.demoteReason || "") };
+    };
+    const nearDem200 = runDemote200({ x: 14, y: 53, z: 0 }, { "14,53,0": 1 });
+    const farDem200 = runDemote200({ x: 20, y: 53, z: 0 }, { "20,53,0": 1 });
+    const highDem200 = runDemote200({ x: 14, y: 55, z: 0 }, { "14,55,0": 1 });
+    const farTtl200 = farDem200.until - Date.now();
+    check(
+      "iter200 approachSuppressLocalSpawnerDemote absorbs no-safe-floor within 16m |dy|<=6 while preserving distant/180s demote",
+      !(nearDem200.until > Date.now()) && nearDem200.count === 0 &&
+        farDem200.count >= 1 && farTtl200 > 170000 && farTtl200 <= 180000 &&
+        highDem200.count >= 1,
+      `near=${nearDem200.count}/${nearDem200.reason} far=${farDem200.count}/${Math.round(farTtl200)}/${farDem200.reason} high=${highDem200.count}/${Math.round(highDem200.until - Date.now())}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

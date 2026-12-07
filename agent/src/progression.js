@@ -30386,7 +30386,7 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell, opts = null)
   // inward step inside 5.5m, so a healthy shielded bot parked at 3.6-5.5m from
   // the nearest ifrit can neither poke (hit>3.15) nor step (accept refuses).
   // When the caller opts in (the camp contact step) allow ONE bounded inward
-  // cell that lands inside the swing (center<=3.6) but never point-blank: the
+  // cell that lands inside the swing (center<=4.2) but never point-blank: the
   // nearest blaze and the cage both stay >=2.75m, lava/void/dropSafe hold, and
   // a >=4 pack within 2.75m is still refused. Without the flag every existing
   // caller (selftest iter149 close=false / outward=true) is byte-identical.
@@ -30404,8 +30404,8 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell, opts = null)
         const cellNearest = nearestTo(center);
         const pointBlankPack = blazes.filter((b) => b?.position && dist3(center, b.position) <= 2.75).length;
         if (
-          fromNearest > 3.3 && fromNearest <= 5.5 &&
-          cellNearest >= 2.75 && cellNearest <= 3.6 &&
+          fromNearest > 3.3 && fromNearest <= 6.0 &&
+          cellNearest >= 2.75 && cellNearest <= 4.2 &&
           cellNearest < fromNearest - 0.15 &&
           pointBlankPack < 4 &&
           spawnerD >= 2.75
@@ -31954,7 +31954,20 @@ export function split5LocateSpawner(bot, state, seeded = null) {
       delete state._split5SpawnerDemoted;
     }
   }
-  return usable;
+  // iter200: the positional blacklist is approach/explore memory, not licence
+  // to eject a bot already in the camp fight. A blacklisted known cage within
+  // 8m with a live >=3 ifrit pack at <=5.5m keeps ownership; every far cage
+  // still stays null and blacklisted.
+  let closeBlacklisted = null;
+  if (!usable && !demoted) {
+    const nearBlazes = split5BlazeEntities(bot, 32);
+    closeBlacklisted = all.find((b) => {
+      if (!b?.position || !split5TargetBlacklisted(state, b.position)) return false;
+      if (!(dist3(me, b.position) <= 8.0)) return false;
+      return nearBlazes.filter((z) => z?.position && z.isValid !== false && dist3(z.position, b.position) <= 5.5).length >= 3;
+    }) || null;
+  }
+  return usable || closeBlacklisted;
 }
 
 export function split5DemotedSpawnerSuppressesFarm(state, usableSpawner = null) {
@@ -34934,6 +34947,27 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       return split5FarmResult("approach blaze", rods);
     }
     if (!spawner?.position) {
+      // iter200: a missing spawner that is only an active demote of the cage
+      // the bot still stands next to (<=8m, live >=3 pack at <=5.5m) must hand
+      // the step to the demoted-exit path instead of emitting a blind
+      // "blaze unreachable reason=cell-veto/direction-cooldown" every step.
+      const demotedPos = state?._split5SpawnerDemoted;
+      const demotedCenter = demotedPos ? (split5SpawnerCenter(demotedPos) || demotedPos) : null;
+      const demotedActive = !!demotedCenter && Number(demotedPos?.until || 0) > Date.now();
+      const demotedD = me && demotedCenter ? dist3(me, demotedCenter) : Infinity;
+      const demotedPack = demotedCenter
+        ? (blazes || []).filter((b) => b?.position && b.isValid !== false && dist3(b.position, demotedCenter) <= 5.5).length
+        : 0;
+      if (demotedActive && demotedD <= 8.0 && demotedPack >= 3) {
+        const demotedExit = await split5CampDemoteExitAct(bot, mcData, state, demotedPos, blazes, Math.min(deadline, Date.now() + 1800)).catch(() => ({ done: false }));
+        if (demotedExit?.capped) return split5FarmResult("demoted spawner exit capped", rods);
+        if (!demotedExit?.done) {
+          return split5FarmResult(
+            demotedExit?.moved ? "demoted spawner shielded exit" : demotedExit?.walled ? "demoted spawner exit walloff" : "demoted spawner shielded hold",
+            rods
+          );
+        }
+      }
       const why = bot?._lastFortressApproach?.reason || "unreachable";
       return split5FarmResult(`blaze unreachable reason=${why}`, rods);
     }
@@ -35071,7 +35105,20 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const closeRec = state._split5CloseLosStall;
       const closeGateN = closeLos && closeRec && Date.now() - (closeRec.at || 0) < 8000 ? closeRec.n || 0 : 0;
       const crowdApproachHold = crowdCount >= 4 && d <= 10;
-      if (!moved && !crowdApproachHold && (!closeLos || closeGateN >= 2)) {
+      // iter200: the crowd hold is a same-level guard. A bot standing >1.6m
+      // below the cage (Slot 2: y=54 under y=56) used to repeat the hold instead
+      // of climbing. A fully healthy, shielded, unburned bot may take the
+      // bounded approach step-up; the same-level relation stays a pure hold.
+      const belowSpawner = Number.isFinite(spawner?.position?.y) &&
+        Number.isFinite(bot?.entity?.position?.y) &&
+        spawner.position.y - bot.entity.position.y > 1.6;
+      const crowdStepUp = crowdApproachHold && belowSpawner &&
+        Number(bot?.health ?? 20) >= 18 &&
+        split5HasShield(bot) &&
+        !split5FeetFire(bot) &&
+        !split5BotBurning(bot) &&
+        Date.now() - Number(bot?._lastHurtAt || 0) >= 2500;
+      if (!moved && (!crowdApproachHold || crowdStepUp) && (!closeLos || closeGateN >= 2)) {
         // iter103: brick-only ring admission is a proof of an interior camp,
         // not the only safe way to reach one. Outside the brick shell the
         // generic verified hop may carve/bridge exactly one safe cell toward
