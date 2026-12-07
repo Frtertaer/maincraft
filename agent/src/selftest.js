@@ -27353,6 +27353,175 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter190: three surgical guards. (1) A healthy shielded bot whose nearest
+// visible ifrit sits in the 3.6-4.4m dead-band inside a >=3 pack must fire one
+// bounded bridgeDeadBand micro-step instead of the silent camp message. (2) A
+// repeat solo overhead-no-descent escalates the TTL to 75s and arms the roof
+// ban while the first stays 30s. (3) A large (>=10) far (>5m) pack keeps a
+// sticky approach target by id across steps until it dies / expires / drifts.
+{
+  const prog190 = await import("./progression.js");
+  const { EventEmitter } = await import("events");
+  const key190 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock190 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: name !== "air",
+    getProperties: () => ({}),
+    canHarvest: () => true,
+  });
+  const mk190 = ({ pos, health = 20, shield45 = true, blocks = {}, floor = null, items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+    const w = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = Object.assign(new EventEmitter(), {
+      username: "selftest",
+      entity: { id: 190000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key190(p.x, p.y, p.z);
+        if (w.has(k)) return nblock190(w.get(k), p);
+        if (floor && floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))) return nblock190(floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), p);
+        return nblock190("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          const gx = Number(g.x), gy = Number(g.y), gz = Number(g.z);
+          if ([gx, gy, gz].every(Number.isFinite)) bot.entity.position = new Vec3(gx + 0.5, gy, gz + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => {},
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 100, stopDigging() {}, placeBlock: async () => { hist.push("place"); },
+      listenerCount: () => 0,
+      _hist: hist, _goals: goals,
+    });
+    return bot;
+  };
+  const mc190 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const atk190 = (bot) => bot._hist.filter((h) => String(h).startsWith("attack")).length;
+
+  // 1) camp dead-band 3.6-4.4m with pack>=3 at hp20/shield fires a bounded
+  //    bridgeDeadBand micro-step (contact step) instead of the silent camp msg.
+  {
+    const floor190 = (x, y, z) => (y === 47 ? "nether_bricks" : (x === 0 && y === 48 && z === 0 ? "spawner" : null));
+    const mkDead = (health) => {
+      const b = mk190({ pos: new Vec3(0.5, 48, 4.5), health, floor: floor190 });
+      [[0.5, 0.25], [3.4, 0.5], [-2.6, 1.4], [0.6, -3.0]].forEach(([bx, bz], i) => {
+        b.entities[19001 + i] = { id: 19001 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.6, height: 1.8 };
+      });
+      return b;
+    };
+    const stDead = (b) => {
+      const t = Date.now();
+      return {
+        fortressContact: true,
+        _split5CombatProgressAt: t - 40000,
+        _split5Spawner: { x: 0, y: 48, z: 0 },
+        _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: t } },
+        _split5CloseStall: Object.fromEntries([19001, 19002, 19003, 19004].map((id) => [`blaze:${id}`, { until: t + 120000, at: t }])),
+        _split5BlazeDirCooldown: { x: b.entity.position.x, y: 48, z: b.entity.position.z, vx: 0, vz: 1, until: t + 30000, at: t },
+      };
+    };
+    const bDead = mkDead(20);
+    const outDead = await prog190.split5BlazeFarmStep(bDead, mc190, stDead(bDead), () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+    const deadMoved = Math.abs(bDead.entity.position.z - 4.5) >= 0.3 || Math.floor(bDead.entity.position.z) !== 4;
+    // hp<18 keeps the old silent camp behaviour (no micro-step, no goal).
+    const bLow = mkDead(17);
+    const outLow = await prog190.split5BlazeFarmStep(bLow, mc190, stDead(bLow), () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+    const lowStill = Math.abs(bLow.entity.position.z - 4.5) < 0.05;
+    check(
+      "iter190 camp dead-band 3.6-4.4m with pack>=3 and hp>=18 shield fires bounded bridgeDeadBand micro-step instead of silent camp",
+      outDead?.message === "blaze spawner contact step" &&
+        deadMoved &&
+        outLow?.message !== "blaze spawner contact step" &&
+        lowStill,
+      `dead=${outDead?.message} z=${bDead.entity.position.z.toFixed(2)} low=${outLow?.message} lowZ=${bLow.entity.position.z.toFixed(2)}`
+    );
+  }
+
+  // 2) repeat solo overhead-no-descent (count>=2 on the key) extends the TTL to
+  //    75s and arms the roof ban; the first (count 0/1) stays 30s.
+  {
+    const roofBlocks190 = { [key190(0, 56, 0)]: "spawner", [key190(1, 56, 0)]: "nether_bricks" };
+    const roofFloor190 = (x, y, z) => (y === 59 ? "netherrack" : null);
+    const runRoof190 = async (demotedCount) => {
+      const b = mk190({ pos: new Vec3(0.5, 60, 0.5), blocks: roofBlocks190, floor: roofFloor190, items: [{ name: "stone_pickaxe", count: 1 }] });
+      const st = { fortressContact: true, _split5SpawnerOverhead: { key: "0,56,0", fails: 1, minY: 61, at: Date.now() } };
+      if (demotedCount > 0) st._split5OverheadDemotedKeys = { "0,56,0": demotedCount };
+      const out = await prog190.split5BlazeFarmStep(b, mc190, st, () => {}, { spawner: { x: 0, y: 56, z: 0 } });
+      const dem = st._split5SpawnerDemoted;
+      return { out, st, ttl: dem ? Number(dem.until) - Number(dem.at) : null };
+    };
+    const first190 = await runRoof190(0);
+    const repeat190 = await runRoof190(2);
+    check(
+      "iter190 repeat solo overhead-no-descent count>=2 extends TTL to 75s while first stays 30s",
+      first190.ttl > 25000 && first190.ttl <= 32000 &&
+        repeat190.ttl > 70000 && repeat190.ttl <= 78000 &&
+        Number(repeat190.st._split5OverheadRoofBanUntil?.["0,56,0"] || 0) > Date.now(),
+      `first=${first190.ttl} repeat=${repeat190.ttl} ban=${JSON.stringify(repeat190.st._split5OverheadRoofBanUntil)}`
+    );
+  }
+
+  // 3) a large (>=10) far (>5m) pack keeps a sticky approach target by id across
+  //    steps while it stays alive; a dead id or an expired commit is dropped.
+  {
+    const packFloor190 = (x, y, z) => (y === 47 ? "nether_bricks" : null);
+    const mkSticky = (commit) => {
+      const b = mk190({ pos: new Vec3(0.5, 48, 0.5), floor: packFloor190 });
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2;
+        const r = 6.0 + (i % 3) * 1.2;
+        b.entities[19050 + i] = { id: 19050 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + Math.cos(ang) * r, 48, 0.5 + Math.sin(ang) * r), width: 0.6, height: 1.8 };
+      }
+      const st = { fortressContact: true, _split5CombatProgressAt: Date.now() };
+      if (commit) st._split5ApproachCommit = commit;
+      return { b, st };
+    };
+    const fresh190 = mkSticky(null);
+    await prog190.split5BlazeFarmStep(fresh190.b, mc190, fresh190.st, () => {}, {});
+    const freshCommit = fresh190.st._split5ApproachCommit;
+    const sticky190 = mkSticky({ id: "id:19055", at: Date.now() });
+    await prog190.split5BlazeFarmStep(sticky190.b, mc190, sticky190.st, () => {}, {});
+    const keptCommit = sticky190.st._split5ApproachCommit;
+    const dead190 = mkSticky({ id: "id:99999", at: Date.now() });
+    await prog190.split5BlazeFarmStep(dead190.b, mc190, dead190.st, () => {}, {});
+    const deadCommit = dead190.st._split5ApproachCommit;
+    const expired190 = mkSticky({ id: "id:19055", at: Date.now() - 9000 });
+    await prog190.split5BlazeFarmStep(expired190.b, mc190, expired190.st, () => {}, {});
+    const expiredCommit = expired190.st._split5ApproachCommit;
+    check(
+      "iter190 large pack b>=10 at >5m preserves sticky approach target across steps while target stays alive",
+      freshCommit?.id === "id:19053" &&
+        keptCommit?.id === "id:19055" &&
+        deadCommit && deadCommit.id !== "id:99999" &&
+        expiredCommit && expiredCommit.id !== undefined && Number(expiredCommit.at) > Date.now() - 8000,
+      `fresh=${freshCommit?.id} kept=${keptCommit?.id} dead=${deadCommit?.id} expired=${expiredCommit?.id}/${expiredCommit?.at}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

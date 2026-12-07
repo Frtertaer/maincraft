@@ -32234,6 +32234,11 @@ const SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS = 120000;
 // 5-6 minutes wandering. With a second spawner in memory the long TTL pays
 // off; solo it keeps the fortress anchor and retries the flank/descent soon.
 const SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS = 30000;
+// iter190: a SECOND solo overhead-no-descent on the same key exhausted the 30s
+// retry without ever clearing the roof, so the bot re-ran four identical
+// 30s cycles. Keep the first solo TTL at 30s (iter179 contract) and hand the
+// repeat one 75s window to actually walk around the roof.
+const SPLIT5_SPAWNER_OVERHEAD_SOLO_REPEAT_MS = 75000;
 
 function split5KnownSpawnerCount(state) {
   const box = state?._split5SpawnerKnown;
@@ -32270,6 +32275,10 @@ function split5SpawnerOverheadInfo(bot, state, spawnerPos) {
 
 function split5OverheadRoofBanned(bot, state, spawnerPos) {
   const key = split5UnreachKey(spawnerPos);
+  // iter190: the repeat solo demote arms a timed roof ban so the extended 75s
+  // window is actually protected before the counter note lands.
+  const until = Number(state?._split5OverheadRoofBanUntil?.[key] || 0);
+  if (Number.isFinite(until) && until > Date.now()) return true;
   const noted = Number(state?._split5OverheadDemotedKeys?.[key] || 0);
   if (Number.isFinite(noted) && noted >= 1) return true;
   const rec = bot?._approachLevelProgress?.[key];
@@ -34546,8 +34555,28 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     ? legalTargets.filter((b) => split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH + 0.1)
     : legalTargets;
   const recentTarget = recentHurt && !split5BlazeDirectionCooled(bot, state, recentHurt) && !split5BlazeCourseDistraction(bot, state, recentHurt, spawner) ? recentHurt : null;
-  const target = split5ChooseFocusedBlaze(bot, state, actionableTargets) ||
+  // iter190 slot_1: with a big pack (>=10 blazes) whose nearest is further than
+  // 5m, re-picking the approach focus every leg bounced the bot 8.3m <-> 6.0m
+  // for a whole step budget. Commit one entity by id for ~8s and keep it as
+  // long as it stays lawful (still in the filtered target set) and near the
+  // pack (within nearest+2.5m). Dying/cooling/flying away drops the commit.
+  const packNearestD = blazes.length ? dist3(me, blazes[0].position) : Infinity;
+  let committedTarget = null;
+  if (state && typeof state === "object") {
+    const commit = state._split5ApproachCommit;
+    if (commit && typeof commit === "object") {
+      const age = Date.now() - Number(commit.at || 0);
+      const still = age <= 8000 ? actionableTargets.find((b) => split5BlazeFocusId(b) === commit.id) : null;
+      if (still && still.position && dist3(me, still.position) <= packNearestD + 2.5) committedTarget = still;
+      else delete state._split5ApproachCommit;
+    }
+  }
+  const target = committedTarget ||
+    split5ChooseFocusedBlaze(bot, state, actionableTargets) ||
     (!spawnerCloseCrowd || (recentTarget && split5BlazeHitboxDistance(bot, recentTarget) <= SPLIT5_BLAZE_POKE_HITBOX_REACH + 0.1) ? recentTarget : null);
+  if (!committedTarget && target?.position && blazes.length >= 10 && packNearestD > 5.0 && state && typeof state === "object") {
+    state._split5ApproachCommit = { id: split5BlazeFocusId(target), at: Date.now() };
+  }
   const campExitActive = !!(spawner?.position && state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position));
   if (target && !campExitActive) {
     const progressBeforeApproach = Number(state?._split5CombatProgressAt || 0);
@@ -34737,11 +34766,21 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           overheadInfo.rec.fails = (overheadInfo.rec.fails || 0) + 1;
         }
         if ((overheadInfo.rec.fails || 0) >= SPLIT5_SPAWNER_OVERHEAD_FAIL_LIMIT || (overheadInfo.rec.lateral || 0) >= 3) {
+          const overheadKey = split5UnreachKey(spawner.position);
+          // iter190: repeat solo overhead-no-descent extends the window so the
+          // bot has time to actually clear the roof; the first one stays 30s.
+          const soloRepeat = Number(state?._split5OverheadDemotedKeys?.[overheadKey] || 0) >= 2;
           const overheadTtl = split5KnownSpawnerCount(state) < 2
-            ? SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS
+            ? (soloRepeat ? SPLIT5_SPAWNER_OVERHEAD_SOLO_REPEAT_MS : SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS)
             : SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS;
           const demoted = nfApproachDemoteTargetNow(bot, spawner.position, overheadTtl, "overhead-no-descent");
           split5NoteOverheadNoDescent(state, spawner.position);
+          if (soloRepeat && state && typeof state === "object") {
+            const banBox = state._split5OverheadRoofBanUntil && typeof state._split5OverheadRoofBanUntil === "object"
+              ? state._split5OverheadRoofBanUntil
+              : (state._split5OverheadRoofBanUntil = Object.create(null));
+            banBox[overheadKey] = Math.max(Number(banBox[overheadKey] || 0), Date.now() + overheadTtl);
+          }
           state._split5SpawnerDemoted = {
             x: spawner.position.x,
             y: spawner.position.y,
@@ -34960,9 +34999,35 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       campPack.spread > 120 &&
       !split5BlazeBackpedalCell(bot, campPack, spawner?.position ? { spawnerPos: spawner.position, state } : null)
     );
-    const campPokeTarget = hpNow >= 17 && split5HasShield(bot) && !campWidePinned
-      ? split5BlazePokeCandidate(bot, state, blazes, { maxDistance: 4.2 })
-      : null;
+    const campPokeTarget = campWidePinned
+      ? (() => {
+          // iter190: a wide, pinned pack used to blank the poke target even
+          // when one blaze sat in the 3.15-3.9m hitbox dead-band. A healthy,
+          // shielded, unburned bot with no fresh hurt gets one covered step-in
+          // swing — but only when the deterministic step cell passes the cage
+          // veto, the step-in safety (spawner >= 3.45m) and keeps >= 2.75m to
+          // the candidate, so no inward step into the pack can happen.
+          if (!(hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) return null;
+          if (Date.now() - Number(bot?._lastHurtAt || 0) < 2500) return null;
+          const mePinned = bot?.entity?.position;
+          if (!mePinned) return null;
+          const band = split5NearBlazes(bot, blazes, 8).filter((b) => {
+            if (!b?.position || b.isValid === false) return false;
+            if (!split5LineOfSight(bot, mePinned, b.position)) return false;
+            const hit = split5BlazeHitboxDistance(bot, b);
+            return hit > SPLIT5_BLAZE_POKE_HITBOX_REACH && hit <= 3.9;
+          });
+          const bandBlaze = band[0] || null;
+          if (!bandBlaze?.position) return null;
+          const bandCell = split5BlazeStepInCell(bot, bandBlaze, spawner.position, { state });
+          if (!bandCell) return null;
+          const bandCenter = { x: Math.floor(bandCell.x) + 0.5, y: Math.floor(bandCell.y), z: Math.floor(bandCell.z) + 0.5 };
+          if (split5ClosePackCageVeto(bot, bandCell, spawner.position)) return null;
+          if (!split5BlazeStepInCellSafe(bot, spawner.position, bandCell)) return null;
+          if (dist3(bandCenter, bandBlaze.position) < 2.75) return null;
+          return bandBlaze;
+        })()
+      : (hpNow >= 17 && split5HasShield(bot) ? split5BlazePokeCandidate(bot, state, blazes, { maxDistance: 4.2 }) : null);
     if (campPokeTarget) {
       const poke = await split5ShieldedBlazePoke(bot, mcData, state, campPokeTarget, Math.min(deadline, Date.now() + 1500), {
         minHp: 17,
@@ -35104,6 +35169,41 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           if (state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position)) delete state._split5CampDemoteExit;
           rods = countItem(bot, (i) => i?.name === "blaze_rod");
           return split5FarmResult("blaze shielded melee", rods);
+        }
+      }
+    }
+    // iter190: campContact returned null because the nearest visible ifrit sits
+    // in the 3.6-4.4m dead-band (hit 3.15-4.1m) and the pack is >= 3. A healthy
+    // shielded bot used to fall straight to the silent "camp blaze spawner".
+    // Fire one bounded bridgeDeadBand micro-step that lands inside the swing
+    // while the iter189 accept cell keeps nearest/spawner >= 2.75m and every
+    // lava/void/dropSafe veto + the < 2.5m cage veto intact.
+    {
+      const meDark = bot?.entity?.position;
+      const visiblePack = meDark && Array.isArray(blazes)
+        ? split5NearBlazes(bot, blazes, 12).filter((b) => split5LineOfSight(bot, meDark, b.position))
+        : [];
+      const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+      if (
+        meDark && visiblePack.length >= 3 &&
+        hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !freshHurt
+      ) {
+        const nearestDark = visiblePack[0] || null;
+        const darkCenterD = nearestDark?.position ? dist3(meDark, nearestDark.position) : Infinity;
+        const darkHit = nearestDark ? split5BlazeHitboxDistance(bot, nearestDark) : Infinity;
+        if (nearestDark?.position && darkCenterD > 3.6 && darkCenterD <= 4.4 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 4.1) {
+          const darkStep = await split5BlazeFarmMicroStep(
+            bot,
+            mcData,
+            nearestDark.position,
+            Math.min(deadline, Date.now() + 3500),
+            (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell, { bridgeDeadBand: true })
+          ).catch(() => null);
+          if (darkStep?.moved) {
+            const darkContact = await contactAfterApproach(rods);
+            if (darkContact) return darkContact;
+            return split5FarmResult("blaze spawner contact step", rods);
+          }
         }
       }
     }
