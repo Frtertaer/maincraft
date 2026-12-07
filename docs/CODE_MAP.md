@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 121 · функций: 1134 · рёбер вызова: 1311
+Файлов: 137 · функций: 1255 · рёбер вызова: 1431
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -48,13 +48,13 @@
 | `round1` | 878–880 | 1 |  |
 | `formatPos` | 882–884 | 3 |  |
 | `waitFor` | 886–893 | 1 | `sleep` |
-| `withTimeout` | 895–903 | 5 |  |
+| `withTimeout` | 895–903 | 5 | `llm.js:LlmClient.reject` |
 | `equipBestTool` | 905–927 | 1 |  |
 | `setupMovements` | 929–934 | 5 |  |
-| `goto` | 936–969 | 2 | `finish`, `finiteNumber` |
-| `finish` | 941–949 | 3 |  |
+| `goto` | 936–969 | 2 | `finish`, `finiteNumber`, `llm.js:LlmClient.reject` |
+| `finish` | 941–949 | 3 | `llm.test.mjs:fn` |
 | `onReached` | 954–954 |  | `finish` |
-| `onPath` | 955–960 |  | `finish` |
+| `onPath` | 955–960 |  | `finish`, `llm.js:LlmClient.reject` |
 | `sleep` | 971–973 | 4 |  |
 
 ## agent/src/app-bridge.js · 106 строк
@@ -77,7 +77,7 @@
 | `kitGives` | 37–69 | 1 |  |
 | `equipKit` | 71–82 | 1 | `cmd`, `kitGives`, `sleep` |
 | `findBoss` | 84–93 | 1 |  |
-| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `log`, `sleep` |
+| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `llm.js:LlmClient.reject`, `log`, `sleep` |
 | `onDeath` | 246–248 |  |  |
 
 ## agent/src/boss-combat.js · 398 строк
@@ -139,7 +139,7 @@ _нет функций_
 |---|---|---|---|
 | `log` | 32–40 | 1 |  |
 | `inventorySnapshot` | 42–67 | 1 | `progression.js:countItem` |
-| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
+| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `llm.js:LlmClient.reject`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
 | `sleep` | 276–278 | 1 |  |
 
 ## agent/src/combat-bench.js · 329 строк
@@ -150,7 +150,7 @@ _нет функций_
 | `log` | 56–59 | 1 |  |
 | `chatCmd` | 61–64 | 1 | `sleep` |
 | `waitUntil` | 66–73 | 1 | `sleep` |
-| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `log`, `mobMatch`, `sleep`, `waitUntil` |
+| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `llm.js:LlmClient.reject`, `log`, `mobMatch`, `sleep`, `waitUntil` |
 | `onDeath` | 183–185 |  |  |
 | `mobMatch` | 200–210 | 1 |  |
 
@@ -280,7 +280,7 @@ _нет функций_
 |---|---|---|---|
 | `startLocalViewer` | 18–101 | 1 |  |
 | `botPosition` | 63–68 |  |  |
-| `onError` | 86–86 |  |  |
+| `onError` | 86–86 |  | `llm.js:LlmClient.reject` |
 
 ## agent/src/mantella/context.js · 97 строк
 
@@ -405,7 +405,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `log` | 20–22 | 1 |  |
-| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `push`, `sleep`, `vision.js:createVisionProvider` |
+| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `llm.js:LlmClient.reject`, `push`, `sleep`, `vision.js:createVisionProvider` |
 | `push` | 41–44 | 1 | `log` |
 | `sleep` | 127–129 | 1 |  |
 
@@ -458,8 +458,8 @@ _нет функций_
 | `bootstrap` | 76–317 |  | `aiTest.ts:testAi`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send`, `settings` +1 |
 | `settings` | 91–91 | 3 |  |
 | `settingsView` | 108–112 | 1 | `settings` |
-| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `onStatus` |
-| `onStatus` | 157–165 | 1 | `cleanup` |
+| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `llm.js:LlmClient.reject`, `onStatus` |
+| `onStatus` | 157–165 | 1 | `cleanup`, `llm.js:LlmClient.reject` |
 | `cleanup` | 166–169 | 2 |  |
 
 ## app/src/main/paths.ts · 54 строк
@@ -540,7 +540,7 @@ _нет функций_
 | `JsonStore.load` | 18–31 | 2 |  |
 | `JsonStore.get` | 33–35 |  |  |
 | `JsonStore.set` | 37–43 |  |  |
-| `JsonStore.update` | 45–47 |  |  |
+| `JsonStore.update` | 45–47 |  | `llm.test.mjs:fn` |
 
 ## app/src/main/services/net.ts · 79 строк
 
@@ -556,7 +556,7 @@ _нет функций_
 | `osName` | 38–42 | 1 |  |
 | `archName` | 44–46 | 1 |  |
 | `isInside` | 48–51 | 1 |  |
-| `extractZip` | 54–82 | 1 | `isInside` |
+| `extractZip` | 54–82 | 1 | `isInside`, `llm.js:LlmClient.reject` |
 | `findJavaBinary` | 84–98 | 1 |  |
 | `RuntimeManager.constructor` | 103–108 |  |  |
 | `RuntimeManager.javaMarker` | 110–112 |  |  |
@@ -611,7 +611,7 @@ _нет функций_
 | `escapeXml` | 5–7 | 1 |  |
 | `speakable` | 10–18 | 1 |  |
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
-| `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
+| `TtsService.run` | 35–70 | 1 | `escapeXml`, `llm.js:LlmClient.reject`, `speakable` |
 
 ## app/src/preload/index.ts · 83 строк
 
@@ -721,7 +721,7 @@ _нет функций_
 | `updateSettings` | 151–155 | 6 |  |
 | `reloadCharacters` | 157–160 | 1 |  |
 | `reloadCommands` | 162–164 |  |  |
-| `attempt` | 168–177 | 19 | `toast` |
+| `attempt` | 168–177 | 19 | `llm.test.mjs:fn`, `toast` |
 | `SpeechQueue.enqueue` | 185–193 | 1 | `SpeechQueue.next` |
 | `SpeechQueue.next` | 195–213 | 1 |  |
 | `isBotActive` | 218–220 | 6 |  |
@@ -842,6 +842,196 @@ _нет функций_
 
 _нет функций_
 
+## modules/character-engine/src/emotion.js · 231 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 47–47 | 4 |  |
+| `baseline` | 50–60 | 1 | `clamp01` |
+| `impulse` | 69–167 | 1 | `add`, `clamp01`, `tacticTopic` |
+| `add` | 71–71 | 1 |  |
+| `tacticTopic` | 169–173 | 1 |  |
+| `EmotionState.constructor` | 180–184 |  | `EmotionState.setTraits` |
+| `EmotionState.setTraits` | 187–190 | 1 | `baseline` |
+| `EmotionState.apply` | 193–196 |  | `clamp01`, `impulse` |
+| `EmotionState.decay` | 199–205 |  |  |
+| `EmotionState.values` | 207–211 |  |  |
+| `EmotionState.dominant` | 214–225 |  |  |
+| `EmotionState.restore` | 227–229 |  | `clamp01` |
+
+## modules/character-engine/src/engine.js · 565 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `CharacterEngine.constructor` | 86–114 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.register` | 122–164 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `lines.js:sanitizeName`, `persona.js:makePersona` |
+| `CharacterEngine.unregister` | 166–172 | 1 |  |
+| `CharacterEngine.has` | 174–176 |  |  |
+| `CharacterEngine.observe` | 179–184 | 1 |  |
+| `CharacterEngine.context` | 187–192 |  |  |
+| `CharacterEngine.rename` | 195–203 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.setPlayer` | 205–209 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.mutate` | 212–222 | 1 | `CharacterEngine.better`, `persona.js:mutateTraits` |
+| `CharacterEngine.update` | 227–239 |  | `CharacterEngine.step` |
+| `CharacterEngine.step` | 241–296 | 1 | `CharacterEngine.applyContext`, `CharacterEngine.better`, `CharacterEngine.emit`, `CharacterEngine.situationOf`, `CharacterEngine.speak`, `CharacterEngine.talk`, `CharacterEngine.wantsToSpeak`, `intent.js:chooseIntent`, `modulate.js:personaState` |
+| `CharacterEngine.applyContext` | 298–318 | 1 |  |
+| `CharacterEngine.situationOf` | 320–330 | 1 |  |
+| `CharacterEngine.talk` | 333–335 | 2 |  |
+| `CharacterEngine.wantsToSpeak` | 338–343 | 1 | `CharacterEngine.talk`, `rng.js:hashSeed` |
+| `CharacterEngine.better` | 345–348 | 2 |  |
+| `CharacterEngine.speak` | 352–427 | 1 | `CharacterEngine.emit`, `done`, `lines.js:fallbackLine`, `prompt.js:buildUserPrompt` |
+| `done` | 395–419 | 1 | `CharacterEngine.emit`, `prompt.js:parseReply` |
+| `CharacterEngine.emit` | 429–467 | 3 | `persona.js:toAppCharacterFields` |
+| `CharacterEngine.snapshot` | 472–474 |  |  |
+| `CharacterEngine.stateOf` | 477–479 |  |  |
+| `CharacterEngine.drainUpdates` | 482–486 |  |  |
+| `CharacterEngine.card` | 489–506 |  |  |
+| `CharacterEngine.stats` | 508–517 |  | `stats.js:percentile` |
+| `CharacterEngine.exportEntity` | 521–535 | 1 | `CharacterEngine.toJSON` |
+| `CharacterEngine.importEntity` | 538–551 | 1 | `CharacterEngine.fromJSON`, `CharacterEngine.mutate`, `CharacterEngine.register`, `CharacterEngine.unregister` |
+| `CharacterEngine.toJSON` | 553–555 | 1 | `CharacterEngine.exportEntity` |
+| `CharacterEngine.fromJSON` | 557–563 | 1 | `CharacterEngine.importEntity` |
+
+## modules/character-engine/src/index.js · 15 строк
+
+_нет функций_
+
+## modules/character-engine/src/intent.js · 61 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `chooseIntent` | 36–60 | 1 |  |
+
+## modules/character-engine/src/lines.js · 317 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fill` | 206–208 | 1 |  |
+| `capFirst` | 210–210 | 1 |  |
+| `baseOfLine` | 215–219 | 2 |  |
+| `pickNoRepeat` | 221–230 | 1 | `baseOfLine`, `render` |
+| `fallbackLine` | 247–272 | 3 | `clip`, `pickNoRepeat`, `rng.js:hashSeed` |
+| `render` | 263–263 | 1 | `capFirst`, `fill` |
+| `clip` | 274–279 | 2 |  |
+| `cc` | 283–283 |  |  |
+| `sanitizeText` | 297–303 | 1 | `clip` |
+| `isSafeText` | 306–309 | 2 |  |
+| `sanitizeName` | 312–316 | 4 | `isSafeText` |
+
+## modules/character-engine/src/llm.js · 374 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `trimSlash` | 27–27 | 1 |  |
+| `buildRequest` | 30–79 | 1 | `trimSlash` |
+| `parseResponse` | 82–100 | 1 |  |
+| `LlmClient.constructor` | 112–154 |  |  |
+| `LlmClient.enabled` | 157–159 |  |  |
+| `LlmClient.ready` | 162–168 |  | `LlmClient.windowCount` |
+| `LlmClient.complete` | 174–218 |  | `LlmClient.acquire`, `LlmClient.admit`, `LlmClient.cacheGet`, `LlmClient.cacheSet`, `LlmClient.onFailure`, `LlmClient.onSuccess`, `LlmClient.reject`, `LlmClient.release`, `LlmClient.send`, `LlmClient.windowCount` +1 |
+| `LlmClient.send` | 220–251 | 1 | `buildRequest`, `parseResponse` |
+| `LlmClient.admit` | 256–266 | 1 |  |
+| `LlmClient.onSuccess` | 268–273 | 1 |  |
+| `LlmClient.onFailure` | 275–284 | 1 | `LlmClient.open` |
+| `LlmClient.open` | 286–290 | 1 |  |
+| `LlmClient.acquire` | 294–302 | 1 |  |
+| `LlmClient.release` | 305–309 | 1 |  |
+| `LlmClient.windowCount` | 311–315 | 2 |  |
+| `LlmClient.cacheGet` | 317–327 | 1 |  |
+| `LlmClient.cacheSet` | 329–333 | 1 |  |
+| `LlmClient.reject` | 335–338 | 13 |  |
+| `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
+| `clientFromEnv` | 362–373 |  |  |
+
+## modules/character-engine/src/memory.js · 143 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 8–8 | 1 |  |
+| `GrudgeMemory.constructor` | 21–25 |  |  |
+| `GrudgeMemory.record` | 28–67 |  | `ensure` |
+| `ensure` | 33–39 | 1 | `GrudgeMemory.evict` |
+| `GrudgeMemory.level` | 70–76 | 1 | `clamp01` |
+| `GrudgeMemory.top` | 79–90 |  | `GrudgeMemory.level` |
+| `GrudgeMemory.favoriteTactic` | 93–105 |  |  |
+| `GrudgeMemory.evict` | 108–120 | 2 |  |
+| `GrudgeMemory.toJSON` | 122–124 |  |  |
+| `GrudgeMemory.fromJSON` | 126–141 |  | `GrudgeMemory.evict` |
+
+## modules/character-engine/src/modulate.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp` | 11–11 | 2 |  |
+| `clamp01` | 12–12 | 1 | `clamp` |
+| `r4` | 13–13 | 1 |  |
+| `personaState` | 50–83 | 2 | `clamp`, `clamp01`, `r4` |
+
+## modules/character-engine/src/persona.js · 192 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 97–97 | 5 |  |
+| `archetypeOf` | 100–112 | 1 |  |
+| `makePersona` | 120–138 | 3 | `archetypeOf`, `clamp01`, `rng.js:hashSeed` |
+| `mutateTraits` | 141–148 | 1 | `clamp01` |
+| `pct` | 150–150 | 1 | `clamp01` |
+| `toAppCharacterFields` | 156–171 | 1 | `pct` |
+| `fromAppTraits` | 174–191 |  | `clamp01`, `r` |
+| `r` | 180–180 | 1 | `clamp01` |
+
+## modules/character-engine/src/prompt.js · 118 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `level` | 49–49 | 1 |  |
+| `buildUserPrompt` | 65–93 | 1 | `level` |
+| `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
+
+## modules/character-engine/test/engine.test.mjs · 289 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 14–31 |  |  |
+| `fakeLlm` | 108–118 |  | `complete` |
+| `complete` | 113–116 | 1 |  |
+| `flush` | 120–120 |  |  |
+| `complete` | 152–155 | 1 |  |
+
+## modules/character-engine/test/lines.test.mjs · 135 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `personasByArchetype` | 11–18 |  | `persona.js:makePersona` |
+| `byTactic` | 60–60 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
+
+## modules/character-engine/test/llm.test.mjs · 206 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clock` | 8–11 |  |  |
+| `mockFetch` | 14–22 |  |  |
+| `fn` | 16–19 | 5 |  |
+| `jsonRes` | 24–24 | 1 |  |
+| `anthropicOk` | 25–25 |  | `jsonRes` |
+
+## modules/character-engine/test/persona.test.mjs · 172 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `mean` | 17–17 | 1 |  |
+| `sample` | 35–35 |  | `persona.js:makePersona` |
+| `avg` | 38–38 |  | `mean` |
+
+## modules/character-engine/test/state.test.mjs · 89 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `avgTraits` | 9–9 |  |  |
+| `calmEmotions` | 10–10 |  |  |
+| `walk` | 23–28 |  |  |
+| `at` | 36–36 |  | `modulate.js:personaState` |
+
 ## modules/core/src/bus.js · 49 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -892,7 +1082,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `hashSeed` | 8–30 | 3 |  |
+| `hashSeed` | 8–30 | 7 |  |
 | `Rng.constructor` | 34–43 |  | `Rng.nextU32`, `hashSeed` |
 | `Rng.nextU32` | 45–54 | 3 |  |
 | `Rng.float` | 57–59 | 4 | `Rng.nextU32` |
@@ -911,7 +1101,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `percentile` | 7–16 | 1 | `isSorted` |
+| `percentile` | 7–16 | 3 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
 | `summarize` | 23–42 | 3 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
@@ -1619,13 +1809,13 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `now` | 8–8 | 3 |  |
-| `emit` | 10–13 | 1 |  |
+| `emit` | 10–13 | 1 | `llm.test.mjs:fn` |
 | `live` | 40–62 | 1 |  |
 | `botStatus` | 63–70 | 1 | `live`, `now` |
 | `ok` | 86–86 |  |  |
 | `on` | 118–123 |  |  |
 | `start` | 132–158 |  | `botStatus`, `emit`, `every`, `now`, `stop` |
-| `every` | 134–147 | 1 |  |
+| `every` | 134–147 | 1 | `llm.test.mjs:fn` |
 | `stop` | 159–161 | 1 |  |
 | `begin` | 167–180 |  |  |
 | `loop` | 173–178 |  |  |
@@ -1641,6 +1831,16 @@ _нет функций_
 | `runScenario` | 48–72 | 1 | `busy`, `cdpMetrics`, `r2`, `stats.js:summarize` |
 | `busy` | 60–60 | 1 | `r2` |
 | `runBench` | 74–95 |  | `runScenario`, `serve.mjs:startStaticServer` |
+
+## scripts/bench/character-engine.mjs · 228 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arg` | 29–32 | 2 |  |
+| `has` | 33–33 |  |  |
+| `scenario` | 40–61 | 1 |  |
+| `offline` | 63–160 |  | `arg`, `scenario` |
+| `live` | 162–210 |  | `arg` |
 
 ## scripts/bench/serve.mjs · 70 строк
 
