@@ -28081,6 +28081,186 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter195: split5PartialLosPokeOk must match the bot's own wall cell even when
+// the eye ray stops one cell off the recorded column (|dy| <= 2), while a
+// fortress brick with no wallBox entry still refuses.
+{
+  const prog195a = await import("./progression.js");
+  const key195a = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb195a = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk195a = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 195100, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key195a(p.x, p.y, p.z); return nb195a(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); world.set(key195a(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const probe195a = async (boxKeys, hp = 20) => {
+    const floor195a = {};
+    for (let x = -4; x <= 8; x++) for (let z = -4; z <= 4; z++) floor195a[key195a(x, 46, z)] = "nether_bricks";
+    const b = mk195a({ ...floor195a, [key195a(1, 48, 0)]: "nether_bricks" }, { pos: new Vec3(0.5, 47, 0.5), health: hp });
+    b.entities[195101] = { id: 195101, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 47, 0.5), width: 0.6, height: 1.8 };
+    const st = { fortressContact: true };
+    if (boxKeys) { st._split5WallCells = {}; for (const [x, y, z] of boxKeys) st._split5WallCells[key195a(x, y, z)] = { x, y, z, at: Date.now() }; }
+    const danger = { reason: "crossfire", cover: true, hurtCount: 0, direct: [b.entities[195101]], nearby: [b.entities[195101]] };
+    const out = await prog195a.split5BlazeSafetyResponse(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st, danger, [b.entities[195101]], { x: 5, y: 47, z: 0 }, Date.now() + 4000);
+    return { msg: out?.message || "null", atk: b._hist.filter((h) => String(h).startsWith("attack")).length };
+  };
+  const own195a = await probe195a([[1, 48, 0]]);
+  const above195a = await probe195a([[1, 49, 0]]);
+  const below195a = await probe195a([[1, 47, 0]]);
+  const far195a = await probe195a([[1, 50, 0]]);
+  const brick195a = await probe195a(null);
+  const col195a = await probe195a([[2, 48, 0]]);
+  const lowHp195a = await probe195a([[1, 49, 0]], 17);
+  const poke195a = (r) => r.msg === "blaze crossfire shielded poke" && r.atk === 1;
+  check(
+    "iter195 split5PartialLosPokeOk matches own wallBox column within |dy|<=2 while still rejecting fortress brick without wallBox",
+    poke195a(own195a) && poke195a(above195a) && poke195a(below195a) && poke195a(far195a) &&
+      brick195a.msg === "blaze crossfire shield hold" && brick195a.atk === 0 &&
+      col195a.msg === "blaze crossfire shield hold" && col195a.atk === 0 &&
+      lowHp195a.atk === 0,
+    `own=${own195a.msg}/${own195a.atk} above=${above195a.msg}/${above195a.atk} below=${below195a.msg}/${below195a.atk} far=${far195a.msg}/${far195a.atk} brick=${brick195a.msg}/${brick195a.atk} col=${col195a.msg}/${col195a.atk} lowHp=${lowHp195a.msg}/${lowHp195a.atk}`
+  );
+}
+
+// iter195: runCloseContact keeps the exact legacy crossfire abort on the first
+// repeat (n=1) but stops spinning at hp>=18 — from n>=2 it answers with the
+// own-wall/partial-LOS shielded poke (attack lands) and resets the counter.
+{
+  const prog195b = await import("./progression.js");
+  const key195b = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb195b = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk195b = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 195200, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key195b(p.x, p.y, p.z); return nb195b(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); world.set(key195b(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const floor195b = {};
+  for (let x = -10; x <= 12; x++) for (let z = -10; z <= 12; z++) floor195b[key195b(x, 47, z)] = "nether_bricks";
+  floor195b[key195b(4, 48, 0)] = "spawner";
+  floor195b[key195b(4, 49, 0)] = "nether_bricks";
+  floor195b[key195b(5, 48, 0)] = "nether_bricks";
+  const pairRun195b = async ({ health = 20 } = {}) => {
+    const b = mk195b(floor195b, { health });
+    b.entities[195201] = { id: 195201, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(3.1, 48, 0.5), width: 0.6, height: 1.8 };
+    b.entities[195202] = { id: 195202, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5, 48, 3.1), width: 0.6, height: 1.8 };
+    const st = { fortressContact: true };
+    const atk = () => b._hist.filter((h) => String(h).startsWith("attack")).length;
+    const msgs = [];
+    const ns = [];
+    for (let s = 0; s < 2; s++) {
+      st._split5SwingAt = Date.now();
+      const out = await prog195b.split5BlazeFarmStep(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st, () => {}, { spawner: new Vec3(4, 48, 0) });
+      st._split5SwingAt = Date.now();
+      msgs.push(out?.message || "null");
+      ns.push(Number(st._split5AbortCrossfireN || 0));
+      if (s === 0) msgs.push(`atk1=${atk()}`);
+    }
+    return { msgs, ns, atk: atk() };
+  };
+  const hi195b = await pairRun195b();
+  check(
+    "iter195 runCloseContact repeated abort crossfire at hp>=18 escalates on n>=2 instead of spinning while n=1 stays intact",
+    hi195b.msgs[0] === "blaze bailout held" && hi195b.msgs[1] === "atk1=0" &&
+      hi195b.ns[0] === 1 && hi195b.msgs[2] === "blaze crossfire shielded poke" && hi195b.atk === 1 && hi195b.ns[1] === 0,
+    `seq=${hi195b.msgs.join(",")} n=${hi195b.ns.join(",")} atk=${hi195b.atk}`
+  );
+}
+
+// iter195: at hp<18 the same close contact keeps the safe legacy path — the
+// repeat counter still tracks, but no escalation/poke is attempted.
+{
+  const prog195c = await import("./progression.js");
+  const key195c = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb195c = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk195c = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 195300, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key195c(p.x, p.y, p.z); return nb195c(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); world.set(key195c(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const floor195c = {};
+  for (let x = -12; x <= 14; x++) for (let z = -12; z <= 14; z++) floor195c[key195c(x, 47, z)] = "nether_bricks";
+  floor195c[key195c(4, 48, 0)] = "spawner";
+  floor195c[key195c(4, 49, 0)] = "nether_bricks";
+  floor195c[key195c(5, 48, 0)] = "nether_bricks";
+  const b195c = mk195c(floor195c, { health: 17 });
+  const mix195c = [[3.5, 48, 0.5], [0.5, 48, 5.5], [-5.0, 48, 0.5], [0.5, 48, -5.7], [5.5, 48, 5.0]];
+  mix195c.forEach(([x, y, z], i) => { b195c.entities[195301 + i] = { id: 195301 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 }; });
+  const st195c = { fortressContact: true, _split5AbortCrossfireN: 1, _split5AbortCrossfireAt: Date.now(), _split5AbortCrossfireCell: "0,48,0", _split5AbortCrossfireHurtAt: 0 };
+  const out195c = await prog195c.split5BlazeFarmStep(b195c, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st195c, () => {}, { spawner: new Vec3(4, 48, 0) });
+  const atk195c = b195c._hist.filter((h) => String(h).startsWith("attack")).length;
+  check(
+    "iter195 runCloseContact abort crossfire at hp<18 does not escalate",
+    Number(st195c._split5AbortCrossfireN || 0) >= 2 && atk195c === 0 && !/crossfire shielded (poke|step-off)/.test(String(out195c?.message || "")) && b195c.food >= 18,
+    `n=${st195c._split5AbortCrossfireN} atk=${atk195c} msg=${out195c?.message || "null"}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

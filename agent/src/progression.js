@@ -27802,7 +27802,15 @@ function split5PartialLosPokeOk(bot, state, blaze) {
   const hit = split5FirstSolidLosCell(bot, me, pos);
   if (!hit) return false;
   const wallBox = state?._split5WallCells && typeof state._split5WallCells === "object" ? state._split5WallCells : null;
-  if (wallBox && wallBox[`${hit.x},${hit.y},${hit.z}`]) return true;
+  // iter195: the 1.6m eye ray can stop one cell above/below the cell we
+  // recorded as our own, so match the same column within |dy| <= 2. This is
+  // strictly additive own-cell evidence: a foreign fortress brick is still
+  // rejected because it is not present in _split5WallCells.
+  if (wallBox) {
+    for (let dy = -2; dy <= 2; dy++) {
+      if (wallBox[`${hit.x},${hit.y + dy},${hit.z}`]) return true;
+    }
+  }
   return SPLIT5_PARTIAL_LOS_NAME.test(String(hit.block?.name || ""));
 }
 
@@ -34525,8 +34533,63 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const yielded = await split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rodsNow, state, mcData, deadline);
         if (yielded) return yielded;
       }
+      // iter195: a close contact that keeps aborting on "crossfire" at one cell
+      // used to return the bare message forever (11 empty steps in one place).
+      // Count repeats per cell/10s window: n=1 keeps the exact old return, and
+      // from n>=2 at a restored shielded bar we try an own-wall partial-LOS
+      // poke, then one safe shield cell-off, then hand the step back (null).
+      if (fight.aborted === "crossfire") {
+        const hpAb = Number(bot?.health ?? 20);
+        const foodAb = Number(bot?.food ?? 20);
+        const meAb = bot?.entity?.position;
+        const cellAb = meAb ? `${Math.floor(meAb.x)},${Math.floor(meAb.y)},${Math.floor(meAb.z)}` : "";
+        const hurtAb = Number(bot?._lastHurtAt || 0);
+        const stAb = state && typeof state === "object" ? state : null;
+        const prevAbAt = Number(stAb?._split5AbortCrossfireAt || 0);
+        const prevAbCell = stAb?._split5AbortCrossfireCell;
+        const prevAbHurt = Number(stAb?._split5AbortCrossfireHurtAt || 0);
+        let nAb = Number(stAb?._split5AbortCrossfireN || 0);
+        if (prevAbCell !== cellAb || !prevAbAt || Date.now() - prevAbAt > 10000 || hurtAb > prevAbHurt) nAb = 0;
+        nAb += 1;
+        if (stAb) {
+          stAb._split5AbortCrossfireN = nAb;
+          stAb._split5AbortCrossfireAt = Date.now();
+          stAb._split5AbortCrossfireCell = cellAb;
+          stAb._split5AbortCrossfireHurtAt = hurtAb;
+        }
+        if (nAb >= 2 && hpAb >= 18 && foodAb >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+          const packAb = split5ProximityBlazePack(bot, 4.5);
+          if (packAb?.nearest?.position) {
+            const reachAb = split5BlazeEntities(bot, 8)
+              .filter((b) => b?.position && b.isValid !== false
+                && (split5LineOfSight(bot, meAb, b.position) || split5PartialLosPokeOk(bot, state, b))
+                && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
+              .sort(split5CompareBlazeTargets(state, bot));
+            if (reachAb.length) {
+              const pokeAb = await split5ShieldedBlazePoke(bot, mcData, state, reachAb[0], Math.min(deadline, Date.now() + 950), {
+                minHp: 18,
+                allowPack: true,
+                allowIncoming: true,
+                allowPartialLos: true,
+              });
+              if (pokeAb?.swung === true) {
+                if (stAb) stAb._split5AbortCrossfireN = 0;
+                return split5FarmResult("blaze crossfire shielded poke", rodsNow);
+              }
+            }
+            if (split5BlazeBackpedalCell(bot, packAb)) {
+              const movedAb = await split5ShieldForwardBackpedal(bot, packAb.nearest.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
+              if (movedAb) return split5FarmResult("blaze crossfire shield step-off", rodsNow);
+            }
+          }
+          return null;
+        }
+      } else if (state && typeof state === "object") {
+        state._split5AbortCrossfireN = 0;
+      }
       return split5FarmResult(fight.safety?.message || `blaze melee abort ${fight.aborted}`, rodsNow);
     }
+    if (state && typeof state === "object") state._split5AbortCrossfireN = 0;
     await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3500));
     const rodsAfter = split5NoteDone(bot, state, log);
     if (rodsAfter >= 7) return split5FarmResult(`blaze rods banked (${rodsAfter})`, rodsAfter);
