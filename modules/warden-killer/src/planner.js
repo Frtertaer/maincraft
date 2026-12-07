@@ -20,8 +20,8 @@ import { MinHeap, NavGraph } from "./nav.js";
 import { BLOCKS, AIR } from "./voxel.js";
 
 export const SAFE_H = 15;
-/** Размер порций анализа: узлов BFS и Дейкстры, единиц работы кандидатов, кандидатов-тоннелей на проверку створа. */
-export const GRAIN = Object.freeze({ bfs: 250, dijkstra: 200, candidates: 150, lines: 5 });
+/** Размер порций анализа: узлов BFS и Дейкстры, единиц работы кандидатов, клеток R на распаковку координат. */
+export const GRAIN = Object.freeze({ bfs: 250, dijkstra: 200, candidates: 100, coords: 2000 });
 export const SAFE_V = 20;
 export const NONE = -32768;
 /** Сколько ближайших столбов каждой высоты оставлять в кандидатах. */
@@ -67,8 +67,10 @@ export class SiteAnalysis {
     this.wNav = new NavGraph(world, { height: 3, maxDrop: 64 });
     this.bNav = new NavGraph(world, { height: 2, maxDrop: 3 });
     this.bNav.ensureSearch();
-    this.rMark = new Uint8Array(n);
-    this.rQueue = new Int32Array(n); // очередь BFS R; её префикс rCount — rNodes в порядке обхода
+    this.wNav.ensureSearch(); // частичные A* Вардена при проверке столбов (спуск)
+    // fill — запись всех страниц до боя (иначе ОС отображает их по первым касаниям в тиках анализа)
+    this.rMark = new Uint8Array(n).fill(0);
+    this.rQueue = new Int32Array(n).fill(0); // очередь BFS R; её префикс rCount — rNodes в порядке обхода
     this.rCount = 0;
     this.nbIds = new Int32Array(8);
     this.nbCosts = new Float64Array(8);
@@ -80,8 +82,8 @@ export class SiteAnalysis {
     this.dj = {
       dist: new Float32Array(n).fill(Infinity),
       parent: new Int32Array(n).fill(-1),
-      closed: new Uint8Array(n),
-      order: new Int32Array(n),
+      closed: new Uint8Array(n).fill(0),
+      order: new Int32Array(n).fill(0),
       heap: new MinHeap(4096),
     };
     this.gen = this.run();
@@ -187,9 +189,9 @@ export class SiteAnalysis {
     // 5. кандидаты
     this.stage = "candidates";
     yield* this.collectCandidates();
-    // 6. створ тоннелей
-    this.stage = "lines";
-    yield* this.checkTunnelLines();
+    // 6. координаты R для проверки створа тоннелей (tunnelInLine — лениво, при выборе позиции)
+    this.stage = "coords";
+    yield* this.unpackR();
   }
 
   /** Порция BFS по R: узлы очереди с qi до первого кратного grain включительно. Возвращает следующий qi. */
@@ -241,48 +243,47 @@ export class SiteAnalysis {
     return k;
   }
 
-  /**
-   * Варден в бою идёт к узлу, ближайшему к клетке бота (частичный путь PathNavigation, эвристика — расстояние
-   * между центрами клеток). Стрелять вдоль тоннеля можно, только если ближайшая к его концу клетка R —
-   * устье (клетка, где стоял бот): тогда Варден встаёт ровно в створ. inLine = это условие (строго).
-   */
-  *checkTunnelLines() {
+  /** Координаты клеток R (rx, ry, rz) порциями по GRAIN.coords. */
+  *unpackR() {
     const n = this.rCount;
-    const rx = new Int16Array(n);
-    const ry = new Int16Array(n);
-    const rz = new Int16Array(n);
-    unpackCoords(this.rQueue, n, this.world.sx, this.world.sz, rx, ry, rz);
-    const st = { ci: 0, m: 0 };
-    while (this.linesChunk(st, rx, ry, rz, n)) yield Math.ceil((GRAIN.lines * n) / 700);
+    this.rx = new Int16Array(n);
+    this.ry = new Int16Array(n);
+    this.rz = new Int16Array(n);
+    for (let k = 0; k < n; k += GRAIN.coords) {
+      unpackCoords(this.rQueue, k, Math.min(n, k + GRAIN.coords), this.world.sx, this.world.sz, this.rx, this.ry, this.rz);
+      yield 60;
+    }
   }
 
-  /** Порция проверки створа: до GRAIN.lines тоннелей-кандидатов. true — есть ещё. */
-  linesChunk(st, rx, ry, rz, n) {
-    const cands = this.candidates;
-    const grain = GRAIN.lines;
-    while (st.ci < cands.length) {
-      const c = cands[st.ci++];
-      if (c.type !== "tunnel") continue;
-      c.inLine = false;
-      if (!c.wardenStand) continue;
-      const ex = c.x + c.dir[0] * c.L;
-      const ez = c.z + c.dir[1] * c.L;
-      const d0 = c.L * c.L;
-      let ok = true;
-      for (let k = 0; k < n; k++) {
-        const dx = rx[k] - ex;
-        const dy = ry[k] - c.y;
-        const dz = rz[k] - ez;
-        const d = dx * dx + dy * dy + dz * dz;
-        if (d <= d0 && !(rx[k] === c.x && ry[k] === c.y && rz[k] === c.z)) {
-          ok = false;
-          break;
-        }
+  /**
+   * Створ тоннеля c. Варден в бою идёт к узлу, ближайшему к клетке бота (частичный путь PathNavigation, эвристика —
+   * расстояние между центрами клеток). Стрелять вдоль тоннеля можно, только если ближайшая к его концу клетка R —
+   * устье (клетка, где стоял бот): тогда Варден встаёт ровно в створ. inLine = это условие (строго).
+   * Проход по всем R: считается лениво, только для тоннеля, вышедшего на первое место (результат — в c.inLine;
+   * у тоннелей, устье которых не в R, он известен сразу — false).
+   */
+  tunnelInLine(c) {
+    if (c.inLine !== null) return c.inLine;
+    const rx = this.rx;
+    const ry = this.ry;
+    const rz = this.rz;
+    const n = this.rCount;
+    const ex = c.x + c.dir[0] * c.L;
+    const ez = c.z + c.dir[1] * c.L;
+    const d0 = c.L * c.L;
+    let ok = true;
+    for (let k = 0; k < n; k++) {
+      const dx = rx[k] - ex;
+      const dy = ry[k] - c.y;
+      const dz = rz[k] - ez;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d <= d0 && !(rx[k] === c.x && ry[k] === c.y && rz[k] === c.z)) {
+        ok = false;
+        break;
       }
-      c.inLine = ok;
-      if (++st.m % grain === 0) return true;
     }
-    return false;
+    c.inLine = ok;
+    return ok;
   }
 
   *collectCandidates() {
@@ -290,7 +291,7 @@ export class SiteAnalysis {
     const limit = GRAIN.candidates * CAND_COST_DIV;
     for (;;) {
       const done = this.candChunk(st, limit);
-      if (st.cost >= limit) {
+      if (st.cost >= limit || (done && st.cost > 0)) {
         yield Math.ceil(st.cost / CAND_COST_DIV);
         st.cost = 0;
       }
@@ -392,7 +393,8 @@ export class SiteAnalysis {
             if (m0 === Infinity || m1 === Infinity) break;
             ticks += m0 + m1 + 10 + 5;
             if (L >= 2 && this.safeAt(tx, y, tz)) {
-              this.candidates.push({ type: "tunnel", stand: i, x, y, z, dir: [dx, dz], L, dist, prepTicks: ticks, noisy: 2 * L, blocks: 0, wardenStand: this.rMark[i] === 1 });
+              const wardenStand = this.rMark[i] === 1;
+              this.candidates.push({ type: "tunnel", stand: i, x, y, z, dir: [dx, dz], L, dist, prepTicks: ticks, noisy: 2 * L, blocks: 0, wardenStand, inLine: wardenStand ? null : false });
               break;
             }
           }
@@ -466,8 +468,8 @@ export function dijkstraChunk(st, chunk) {
 }
 
 /** Координаты узлов q[0..n) в три массива. */
-function unpackCoords(q, n, sx, sz, rx, ry, rz) {
-  for (let k = 0; k < n; k++) {
+function unpackCoords(q, k0, k1, sx, sz, rx, ry, rz) {
+  for (let k = k0; k < k1; k++) {
     const i = q[k];
     rx[k] = i % sx;
     rz[k] = Math.floor(i / sx) % sz;
@@ -584,13 +586,14 @@ export function allocDiskBuffers(n, rho) {
   const spans = diskSpans(rho);
   let W = 0;
   for (const v of spans) if (v > W) W = v;
+  const buf = () => new Int16Array(n).fill(0); // страницы записываются сразу (см. SiteAnalysis)
   const rowMax = [null];
-  const rowMin = [new Int16Array(n)];
+  const rowMin = [buf()];
   for (let wd = 1; wd <= W; wd++) {
-    rowMax.push(new Int16Array(n));
-    rowMin.push(new Int16Array(n));
+    rowMax.push(buf());
+    rowMin.push(buf());
   }
-  return { rowMax, rowMin, acc: new Int16Array(n), dMin: new Int16Array(n), dMax: new Int16Array(n) };
+  return { rowMax, rowMin, acc: buf(), dMin: buf(), dMax: buf() };
 }
 
 /** То же без генератора. */

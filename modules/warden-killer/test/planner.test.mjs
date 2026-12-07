@@ -158,7 +158,7 @@ test("Створ тоннеля (inLine): A* Вардена к концу тон
       const r = sa.wNav.path(ws, -1, { target: end, maxNodes: 1e7 });
       const last = sa.wNav.coords(r.path[r.path.length - 1], [0, 0, 0]);
       const atMouth = last[0] === c.x && last[1] === c.y && last[2] === c.z;
-      if (c.inLine) assert.ok(atMouth, `inLine, но Варден встал в ${last} вместо ${c.x},${c.y},${c.z}`);
+      if (sa.tunnelInLine(c)) assert.ok(atMouth, `inLine, но Варден встал в ${last} вместо ${c.x},${c.y},${c.z}`);
       checked++;
     }
   }

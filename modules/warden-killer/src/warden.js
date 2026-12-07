@@ -57,6 +57,7 @@ export class Warden {
     this.removed = false;
     this.dead = false;
     this.lastChargeTick = -1;
+    this.lastHeardTick = -1;
     this.stats = { pathCalls: 0, pathExpanded: 0, booms: 0, boomHits: 0, melees: 0, roars: 0, sniffs: 0, vibrations: 0, angerGained: 0, hurtBy: 0 };
     this.setMem("DIG_COOLDOWN", WARDEN.digCooldown);
     if (triggered) {
@@ -183,8 +184,13 @@ export class Warden {
     host.logEvent?.({ type: "target" });
   }
 
+  /**
+   * WardenAi.setDisturbanceLocation: только если Варден ни на кого не зол (getEntityAngryAt пуст) и без цели атаки;
+   * первым делом — setDigCooldown: любая принятая помеха откладывает закапывание на 1200 тиков.
+   */
   setDisturbanceLocation(pos) {
-    if (this.has("ROAR_TARGET") || this.has("ATTACK_TARGET")) return;
+    if (this.isAngry() || this.has("ATTACK_TARGET")) return;
+    if (this.has("DIG_COOLDOWN")) this.setMem("DIG_COOLDOWN", WARDEN.digCooldown);
     this.setMem("SNIFF_COOLDOWN", 100);
     this.setMem("DISTURBANCE_LOCATION", WARDEN.disturbanceExpiry, pos);
     this.eraseWalk();
@@ -201,6 +207,8 @@ export class Warden {
   onReceiveVibration(v, host) {
     const e = v.event;
     this.stats.vibrations++;
+    // broadcastEntityEvent(61): клиент видит щелчок щупалец — бот знает, что вибрация принята
+    this.lastHeardTick = host.tick;
     host.logEvent?.({ type: "vibration", event: e.type, distance: v.distance });
     let pos = [Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)];
     const p = host.player;
@@ -668,6 +676,7 @@ export class Warden {
       anger: this.clientAnger,
       health: this.health,
       chargeTick: this.lastChargeTick,
+      heardTick: this.lastHeardTick,
       alive: !this.dead && !this.removed,
     };
   }

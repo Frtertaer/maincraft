@@ -104,14 +104,17 @@ export class NavGraph {
     this.nbCosts = new Float64Array(8);
   }
 
-  /** Выделить массивы A* (≈ 6.5 МБ на арену 90×40×100), если ещё нет. */
+  /**
+   * Выделить массивы A* (≈ 6.5 МБ на арену 90×40×100), если ещё нет. Память сразу записывается (fill):
+   * страницы ОС отображаются здесь, а не первыми касаниями поиска в тиках боя.
+   */
   ensureSearch() {
     if (this.g) return;
     const n = this.world.sx * this.world.sy * this.world.sz;
-    this.g = new Float64Array(n);
-    this.parent = new Int32Array(n);
-    this.stamp = new Uint32Array(n);
-    this.closedStamp = new Uint32Array(n);
+    this.g = new Float64Array(n).fill(0);
+    this.parent = new Int32Array(n).fill(-1);
+    this.stamp = new Uint32Array(n).fill(0);
+    this.closedStamp = new Uint32Array(n).fill(0);
   }
 
   idx(x, y, z) {

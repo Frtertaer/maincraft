@@ -87,6 +87,7 @@ export class Episode {
       snowballHits: 0,
       blocksPlaced: { wool: 0, cobbled_deepslate: 0, deepslate_bricks: 0 },
       blocksBroken: 0,
+      mined: {},
       eaten: {},
       events: {},
       heardEvents: 0,
@@ -302,7 +303,10 @@ export class Episode {
     if (this.mining.progress >= this.mining.needed) {
       w.set(x, y, z, AIR);
       const drop = DROPS[b];
-      if (drop) this.inv[drop] = (this.inv[drop] ?? 0) + 1;
+      if (drop) {
+        this.inv[drop] = (this.inv[drop] ?? 0) + 1;
+        this.stats.mined[drop] = (this.stats.mined[drop] ?? 0) + 1;
+      }
       this.state.addExhaustion(0.005);
       this.stats.blocksBroken++;
       this.emit("block_destroy", x + 0.5, y + 0.5, z + 0.5, { affectedBlock: b });
@@ -541,16 +545,29 @@ export function runEpisode({ seed, tier, difficulty, maxTicks = 12000, makeContr
   return summarize(ep, ctl, times);
 }
 
+const total = (o) => Object.values(o).reduce((x, y) => x + y, 0);
+
+/**
+ * Сводка эпизода. Счётчики — числа (суммы); разбивки по источнику/предмету — в полях *By*.
+ * itemsUsed — чистый расход стартового набора по предметам (только убыль), itemsGained — чистый прирост
+ * (добыча при копании больше, чем потрачено); валовые траты — arrowsShot, snowballs, blocksPlaced, eaten.
+ */
 export function summarize(ep, ctl, times) {
   const s = ep.stats;
   const used = {};
-  for (const [k, v] of Object.entries(ep.loadout.items)) used[k] = v - (ep.inv[k] ?? 0);
+  const gained = {};
+  for (const k of new Set([...Object.keys(ep.loadout.items), ...Object.keys(ep.inv)])) {
+    const d = (ep.loadout.items[k] ?? 0) - (ep.inv[k] ?? 0);
+    if (d > 0) used[k] = d;
+    else if (d < 0) gained[k] = -d;
+  }
   let timing = null;
   if (times && times.length) {
     const sorted = Float64Array.from(times).sort();
     const q = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
     timing = { p50: q(0.5), p99: q(0.99), max: sorted[sorted.length - 1], mean: times.reduce((x, y) => x + y, 0) / times.length };
   }
+  const damageBySource = { ...ep.state.stats.damageTaken };
   return {
     seed: ep.seed,
     tier: ep.tier,
@@ -560,16 +577,21 @@ export function summarize(ep, ctl, times) {
     killTick: ep.outcome === OUTCOME.WIN ? ep.outcomeTick : null,
     hp: ep.state.health,
     lowestHp: ep.state.stats.lowestHealth,
-    damageTaken: ep.state.stats.damageTaken,
+    damageTaken: total(damageBySource),
+    damageBySource,
     totemsUsed: ep.state.stats.totemsUsed,
     wardenHp: ep.warden.health,
     arrowsShot: s.arrowsShot,
     arrowsHit: s.arrowsHit,
     snowballs: s.snowballs,
-    blocksPlaced: s.blocksPlaced,
+    blocksPlaced: total(s.blocksPlaced),
+    blocksPlacedByItem: { ...s.blocksPlaced },
     blocksBroken: s.blocksBroken,
-    eaten: s.eaten,
+    minedByItem: { ...s.mined },
+    eaten: total(s.eaten),
+    eatenByItem: { ...s.eaten },
     itemsUsed: used,
+    itemsGained: gained,
     boomsTaken: s.boomsTaken,
     meleeTaken: s.meleeTaken,
     fallDamage: s.fallDamage,

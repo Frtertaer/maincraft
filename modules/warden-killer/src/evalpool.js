@@ -7,27 +7,35 @@
 import { Worker } from "node:worker_threads";
 import { availableParallelism } from "node:os";
 
+/** Коды фаз контроллера в замере тиков (r.tickPhases[i] — индекс в этом списке; последний — прочее). */
+export const TIMING_PHASES = Object.freeze(["analyze", "verify", "goto", "build", "engage", "other"]);
+
 export class EvalPool {
   /**
    * @param {object} [o]
    * @param {number} [o.size] число воркеров (по умолчанию — число ядер)
    * @param {boolean} [o.timing] замер времени тиков (см. evalworker.js)
+   * @param {boolean} [o.fresh] новый воркер на каждый эпизод: эпизод — первый бой свежего процесса после прогрева
+   *   (как у живого бота), а не очередной в давно работающем
    * @param {number} [o.timeoutMs] предел времени эпизода, 0 — без предела
    */
-  constructor({ size = availableParallelism(), timing = false, timeoutMs = 0 } = {}) {
+  constructor({ size = availableParallelism(), timing = false, fresh = false, timeoutMs = 0 } = {}) {
     this.timing = timing;
+    this.fresh = fresh;
     this.timeoutMs = timeoutMs;
     this.workers = new Set();
     this.idle = [];
     this.queue = [];
     this.pending = new Map(); // id → {task, worker, timer}
     this.nextId = 0;
+    this.spawned = 0;
     this.closed = false;
     for (let i = 0; i < Math.max(1, size); i++) this.idle.push(this.spawn());
   }
 
   spawn() {
     const w = new Worker(new URL("./evalworker.js", import.meta.url), { workerData: { timing: this.timing } });
+    this.spawned++;
     w.currentId = -1;
     w.on("message", (m) => this.done(w, m));
     w.on("error", (e) => this.fail(w, e));
@@ -66,7 +74,12 @@ export class EvalPool {
     this.pending.delete(id);
     if (p.timer) clearTimeout(p.timer);
     w.currentId = -1;
-    this.idle.push(w);
+    if (this.fresh) {
+      this.workers.delete(w);
+      w.removeAllListeners("message");
+      w.terminate();
+      if (!this.closed) this.idle.push(this.spawn());
+    } else this.idle.push(w);
     p.task.resolve(r);
     this.pump();
   }

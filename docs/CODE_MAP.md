@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 111 · функций: 1015 · рёбер вызова: 1185
+Файлов: 116 · функций: 1060 · рёбер вызова: 1249
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1095,7 +1095,7 @@ _нет функций_
 | `heightAtRange` | 19–38 | 2 |  |
 | `solvePitch` | 45–62 | 1 | `f`, `heightAtRange` |
 | `f` | 48–51 | 1 | `heightAtRange` |
-| `traceShot` | 68–90 | 3 | `voxel.js:segmentBoxT` |
+| `traceShot` | 68–90 | 4 | `voxel.js:segmentBoxT` |
 | `aimAt` | 96–130 | 1 | `solvePitch`, `traceShot`, `yawTo` |
 
 ## modules/warden-killer/src/body.js · 246 строк
@@ -1114,75 +1114,91 @@ _нет функций_
 | `Body.integrate` | 226–239 | 2 | `Body.move` |
 | `Body.tickPassive` | 242–244 |  | `Body.tickPlayer` |
 
-## modules/warden-killer/src/controller.js · 868 строк
+## modules/warden-killer/src/controller.js · 1307 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `dist3` | 87–89 | 2 |  |
-| `WardenController.constructor` | 96–128 |  |  |
-| `WardenController.planSummary` | 130–139 |  |  |
-| `WardenController.tick` | 142–179 |  | `WardenController.shouldTrip`, `WardenController.startTrip`, `WardenController.tickAnalyze`, `WardenController.tickEngage`, `WardenController.tickGoto`, `WardenController.tickPillar`, `WardenController.tickTrip`, `WardenController.tickTunnel`, `WardenController.tickVerify` |
-| `WardenController.wardenBusy` | 181–183 | 5 |  |
-| `WardenController.hears` | 186–188 | 3 | `dist3` |
-| `WardenController.needStealth` | 190–194 | 5 | `WardenController.hears`, `WardenController.wardenBusy` |
-| `WardenController.siteCenter` | 197–201 | 2 |  |
-| `WardenController.tickAnalyze` | 204–208 | 1 | `WardenController.needStealth`, `WardenController.startVerify` |
-| `WardenController.startVerify` | 212–222 | 1 | `WardenController.score`, `WardenController.tickVerifyChecks` |
-| `WardenController.tickVerify` | 224–227 | 1 | `WardenController.needStealth`, `WardenController.tickVerifyChecks` |
-| `WardenController.tickVerifyChecks` | 234–267 | 2 | `WardenController.commit`, `WardenController.restNodes`, `WardenController.shootableFrom` |
-| `WardenController.restNodes` | 270–293 | 1 |  |
-| `WardenController.shootableFrom` | 296–306 | 1 | `shooting.js:arrowShot` |
-| `WardenController.commit` | 309–320 | 1 |  |
-| `WardenController.score` | 322–342 | 1 |  |
-| `WardenController.replan` | 344–350 | 1 |  |
-| `WardenController.tickGoto` | 353–363 | 1 | `WardenController.needStealth`, `WardenController.overlayPrep`, `WardenController.replan`, `WardenController.startBuild` |
-| `WardenController.startBuild` | 365–385 | 1 | `WardenController.startEngage` |
-| `WardenController.startEngage` | 387–390 | 3 |  |
-| `WardenController.blockItem` | 393–396 | 1 |  |
-| `WardenController.tickPillar` | 398–413 | 1 | `WardenController.blockItem`, `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
-| `WardenController.tickTunnel` | 415–431 | 1 | `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
-| `WardenController.overlayPrep` | 435–447 | 3 | `WardenController.siteCenter`, `WardenController.throwBeyond`, `WardenController.wardenBusy` |
-| `WardenController.throwBeyond` | 455–488 | 2 | `WardenController.hears`, `WardenController.siteCenter`, `dist3`, `shooting.js:planThrow`, `shooting.js:wardenBox` |
-| `WardenController.shouldTrip` | 496–508 | 1 | `WardenController.wardenBusy` |
-| `WardenController.startTrip` | 510–525 | 1 | `WardenController.standCellNear` |
-| `WardenController.tripBack` | 528–537 | 1 |  |
-| `WardenController.tickTrip` | 539–593 | 1 | `WardenController.needStealth`, `WardenController.throwBeyond`, `WardenController.tripBack` |
-| `WardenController.tryHeal` | 597–621 | 2 |  |
-| `WardenController.shoot` | 627–641 | 3 | `shooting.js:arrowShot` |
-| `WardenController.call` | 644–670 | 2 | `WardenController.hears`, `shooting.js:planThrow`, `shooting.js:wardenBox` |
-| `WardenController.tickEngage` | 672–684 | 1 | `WardenController.engagePillar`, `WardenController.engageTunnel`, `WardenController.shoot` |
-| `WardenController.engagePillar` | 686–719 | 1 | `WardenController.call`, `WardenController.shoot`, `WardenController.tryHeal`, `WardenController.wardenBusy`, `motion.js:steer` |
-| `WardenController.standCellNear` | 722–731 | 2 |  |
-| `WardenController.truncatePath` | 734–747 | 1 |  |
-| `WardenController.startRetreat` | 750–761 | 1 |  |
-| `WardenController.engageTunnel` | 768–861 | 1 | `WardenController.call`, `WardenController.needStealth`, `WardenController.shoot`, `WardenController.standCellNear`, `WardenController.startRetreat`, `WardenController.truncatePath`, `WardenController.tryHeal`, `WardenController.wardenBusy`, `motion.js:steer` |
-| `controllerFactory` | 865–867 |  |  |
+| `byScore` | 107–107 | 1 |  |
+| `throwVel` | 139–141 | 3 |  |
+| `dist3` | 143–145 | 2 |  |
+| `WardenController.constructor` | 152–204 |  |  |
+| `WardenController.planSummary` | 206–215 |  |  |
+| `WardenController.tick` | 218–261 |  | `WardenController.shouldTrip`, `WardenController.startTrip`, `WardenController.tickAnalyze`, `WardenController.tickEngage`, `WardenController.tickGoto`, `WardenController.tickPillar`, `WardenController.tickTrip`, `WardenController.tickTunnel`, `WardenController.tickVerify` |
+| `WardenController.wardenBusy` | 263–265 | 5 |  |
+| `WardenController.hears` | 268–270 | 5 | `dist3` |
+| `WardenController.needStealth` | 272–276 | 5 | `WardenController.hears`, `WardenController.wardenBusy` |
+| `WardenController.siteCenter` | 279–283 | 2 |  |
+| `WardenController.tickAnalyze` | 286–290 | 1 | `WardenController.needStealth`, `WardenController.startVerify` |
+| `WardenController.startVerify` | 297–303 | 1 | `WardenController.score` |
+| `WardenController.lineCheck` | 310–325 | 1 | `byScore` |
+| `WardenController.tickVerify` | 327–330 | 1 | `WardenController.needStealth`, `WardenController.tickVerifyChecks` |
+| `WardenController.tickVerifyChecks` | 337–388 | 1 | `WardenController.commit`, `WardenController.descentStep`, `WardenController.lineCheck`, `WardenController.scanBegin`, `WardenController.scanStep`, `WardenController.shootableFrom` |
+| `WardenController.scanBegin` | 395–406 | 2 |  |
+| `WardenController.scanStep` | 409–480 | 2 |  |
+| `WardenController.scanAll` | 483–487 | 2 | `WardenController.scanBegin`, `WardenController.scanStep` |
+| `WardenController.restNodes` | 490–492 | 1 | `WardenController.scanAll` |
+| `WardenController.descentStarts` | 495–497 |  | `WardenController.scanAll` |
+| `WardenController.descentStep` | 500–518 | 1 |  |
+| `WardenController.shootableFrom` | 521–531 | 1 | `shooting.js:arrowShot` |
+| `WardenController.commit` | 534–547 | 1 | `WardenController.restNodes` |
+| `WardenController.score` | 549–571 | 1 |  |
+| `WardenController.replan` | 573–579 | 1 |  |
+| `WardenController.tickGoto` | 582–592 | 1 | `WardenController.needStealth`, `WardenController.overlayPrep`, `WardenController.replan`, `WardenController.startBuild` |
+| `WardenController.startBuild` | 594–614 | 1 | `WardenController.startEngage` |
+| `WardenController.startEngage` | 616–619 | 3 |  |
+| `WardenController.blockItem` | 622–625 | 1 |  |
+| `WardenController.tickPillar` | 627–642 | 1 | `WardenController.blockItem`, `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
+| `WardenController.tickTunnel` | 644–660 | 1 | `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
+| `WardenController.overlayPrep` | 664–676 | 3 | `WardenController.siteCenter`, `WardenController.throwBeyond`, `WardenController.wardenBusy` |
+| `WardenController.throwBeyond` | 684–717 | 2 | `WardenController.hears`, `WardenController.siteCenter`, `dist3`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.shouldTrip` | 725–737 | 1 | `WardenController.wardenBusy` |
+| `WardenController.startTrip` | 739–754 | 1 | `WardenController.standCellNear` |
+| `WardenController.tripBack` | 757–766 | 1 |  |
+| `WardenController.tickTrip` | 768–822 | 1 | `WardenController.needStealth`, `WardenController.throwBeyond`, `WardenController.tripBack` |
+| `WardenController.tryHeal` | 826–850 | 2 |  |
+| `WardenController.wardenVel` | 857–862 | 1 |  |
+| `WardenController.shoot` | 864–878 | 3 | `WardenController.wardenVel`, `shooting.js:arrowShot` |
+| `WardenController.call` | 885–890 | 2 | `WardenController.callArrow`, `WardenController.callSnowball`, `WardenController.tickArrowCall` |
+| `WardenController.callSnowball` | 892–917 | 1 | `WardenController.hears`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.callArrow` | 924–943 | 1 | `WardenController.hears`, `WardenController.tickArrowCall`, `shooting.js:planThrow`, `shooting.js:wardenBox` |
+| `WardenController.tickArrowCall` | 945–960 | 4 |  |
+| `WardenController.tickEngage` | 962–974 | 1 | `WardenController.engagePillar`, `WardenController.engageTunnel`, `WardenController.shoot` |
+| `WardenController.engagePillar` | 976–1014 | 1 | `WardenController.call`, `WardenController.callToRest`, `WardenController.shoot`, `WardenController.tickArrowCall`, `WardenController.tryHeal`, `WardenController.wardenBusy`, `motion.js:steer` |
+| `WardenController.callToRest` | 1021–1048 | 1 | `WardenController.hears`, `WardenController.tickArrowCall`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.standCellNear` | 1051–1060 | 3 |  |
+| `WardenController.truncatePath` | 1063–1076 | 2 |  |
+| `WardenController.startRetreat` | 1079–1090 | 1 |  |
+| `WardenController.extendLure` | 1096–1117 | 1 | `WardenController.truncatePath` |
+| `WardenController.holdHostile` | 1123–1139 | 1 | `WardenController.beginAdvance`, `WardenController.standCellNear` |
+| `WardenController.beginAdvance` | 1142–1162 | 1 |  |
+| `WardenController.engageTunnel` | 1169–1300 | 1 | `WardenController.call`, `WardenController.extendLure`, `WardenController.holdHostile`, `WardenController.needStealth`, `WardenController.shoot`, `WardenController.standCellNear`, `WardenController.startRetreat`, `WardenController.truncatePath`, `WardenController.tryHeal`, `WardenController.wardenBusy` +1 |
+| `controllerFactory` | 1304–1306 |  |  |
 
-## modules/warden-killer/src/evalpool.js · 109 строк
+## modules/warden-killer/src/evalpool.js · 122 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `EvalPool.constructor` | 17–27 |  | `EvalPool.spawn` |
-| `EvalPool.spawn` | 29–36 | 4 | `EvalPool.done`, `EvalPool.fail` |
-| `EvalPool.run` | 39–49 |  | `EvalPool.pump` |
-| `EvalPool.pump` | 51–61 | 4 | `EvalPool.expire` |
-| `EvalPool.done` | 63–72 | 1 | `EvalPool.pump` |
-| `EvalPool.expire` | 74–87 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
-| `EvalPool.fail` | 89–101 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
-| `EvalPool.close` | 103–107 |  |  |
+| `EvalPool.constructor` | 22–34 |  | `EvalPool.spawn` |
+| `EvalPool.spawn` | 36–44 | 5 | `EvalPool.done`, `EvalPool.fail` |
+| `EvalPool.run` | 47–57 |  | `EvalPool.pump` |
+| `EvalPool.pump` | 59–69 | 4 | `EvalPool.expire` |
+| `EvalPool.done` | 71–85 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.expire` | 87–100 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.fail` | 102–114 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.close` | 116–120 |  |  |
 
-## modules/warden-killer/src/evalworker.js · 66 строк
+## modules/warden-killer/src/evalworker.js · 74 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `playEpisode` | 22–40 |  | `sim.js:summarize` |
+| `playEpisode` | 24–47 |  | `sim.js:summarize` |
 
 ## modules/warden-killer/src/learn.js · 228 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `episodeScore` | 25–38 | 2 |  |
-| `clampParams` | 41–50 | 1 |  |
+| `clampParams` | 41–50 | 3 |  |
 | `CEM.constructor` | 69–81 |  | `CEM.norm` |
 | `CEM.norm` | 83–86 | 2 |  |
 | `CEM.denorm` | 88–91 | 1 |  |
@@ -1195,7 +1211,7 @@ _нет функций_
 | `ReplayPool.record` | 151–156 | 1 |  |
 | `ReplayPool.take` | 158–160 | 1 |  |
 | `ReplayPool.size` | 162–164 |  |  |
-| `train` | 181–227 |  | `CEM.ask`, `CEM.params`, `CEM.tell`, `ReplayPool.add`, `ReplayPool.record`, `ReplayPool.take`, `episodeScore`, `learn.test.mjs:evaluate` |
+| `train` | 181–227 | 1 | `CEM.ask`, `CEM.params`, `CEM.tell`, `ReplayPool.add`, `ReplayPool.record`, `ReplayPool.take`, `episodeScore` |
 
 ## modules/warden-killer/src/loadout.js · 78 строк
 
@@ -1228,7 +1244,7 @@ _нет функций_
 | `PathFollower.near` | 40–45 | 1 |  |
 | `PathFollower.step` | 51–92 |  | `PathFollower.near`, `steer` |
 
-## modules/warden-killer/src/nav.js · 444 строк
+## modules/warden-killer/src/nav.js · 447 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1238,56 +1254,57 @@ _нет функций_
 | `MinHeap.push` | 41–55 | 6 | `MinHeap.grow` |
 | `MinHeap.pop` | 57–79 | 2 |  |
 | `NavGraph.constructor` | 91–105 |  |  |
-| `NavGraph.ensureSearch` | 108–115 | 1 |  |
-| `NavGraph.idx` | 117–119 | 2 |  |
-| `NavGraph.coords` | 121–127 | 1 |  |
-| `NavGraph.clear` | 130–134 |  |  |
-| `NavGraph.standable` | 136–138 | 2 | `clear` |
-| `NavGraph.expand` | 144–189 | 2 | `NavGraph.idx`, `NavGraph.standable`, `clear` |
-| `NavGraph.neighbors` | 192–197 | 2 | `NavGraph.expand` |
-| `NavGraph.nodeAt` | 200–210 |  | `NavGraph.idx`, `NavGraph.standable`, `clear` |
-| `NavGraph.reachable` | 213–231 |  | `MinHeap.push`, `NavGraph.neighbors` |
-| `NavGraph.path` | 239–244 |  |  |
-| `NavGraph.hdist` | 258–264 | 2 |  |
-| `NavGraph.searchBegin` | 270–309 |  | `MinHeap.push`, `NavGraph.ensureSearch`, `NavGraph.hdist`, `clear` |
-| `NavGraph.searchStep` | 315–336 |  | `MinHeap.pop`, `NavGraph.searchVisit` |
-| `NavGraph.searchVisit` | 339–375 | 1 | `MinHeap.push`, `NavGraph.expand`, `NavGraph.hdist` |
-| `NavGraph.searchEnd` | 378–386 |  | `MinHeap.push` |
-| `NavGraph.dijkstra` | 392–419 |  | `MinHeap.pop`, `MinHeap.push`, `NavGraph.neighbors` |
-| `NavGraph.pathFromParents` | 422–429 |  | `MinHeap.push` |
-| `NavGraph.pathLength` | 432–442 |  | `NavGraph.coords` |
+| `NavGraph.ensureSearch` | 111–118 | 1 |  |
+| `NavGraph.idx` | 120–122 | 2 |  |
+| `NavGraph.coords` | 124–130 | 1 |  |
+| `NavGraph.clear` | 133–137 |  |  |
+| `NavGraph.standable` | 139–141 | 2 | `clear` |
+| `NavGraph.expand` | 147–192 | 2 | `NavGraph.idx`, `NavGraph.standable`, `clear` |
+| `NavGraph.neighbors` | 195–200 | 2 | `NavGraph.expand` |
+| `NavGraph.nodeAt` | 203–213 |  | `NavGraph.idx`, `NavGraph.standable`, `clear` |
+| `NavGraph.reachable` | 216–234 |  | `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.path` | 242–247 |  |  |
+| `NavGraph.hdist` | 261–267 | 2 |  |
+| `NavGraph.searchBegin` | 273–312 |  | `MinHeap.push`, `NavGraph.ensureSearch`, `NavGraph.hdist`, `clear` |
+| `NavGraph.searchStep` | 318–339 |  | `MinHeap.pop`, `NavGraph.searchVisit` |
+| `NavGraph.searchVisit` | 342–378 | 1 | `MinHeap.push`, `NavGraph.expand`, `NavGraph.hdist` |
+| `NavGraph.searchEnd` | 381–389 |  | `MinHeap.push` |
+| `NavGraph.dijkstra` | 395–422 |  | `MinHeap.pop`, `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.pathFromParents` | 425–432 |  | `MinHeap.push` |
+| `NavGraph.pathLength` | 435–445 |  | `NavGraph.coords` |
 
-## modules/warden-killer/src/planner.js · 630 строк
+## modules/warden-killer/src/planner.js · 633 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `setCandCostDiv` | 31–33 |  |  |
-| `SiteAnalysis.constructor` | 48–88 |  | `allocDiskBuffers` |
-| `SiteAnalysis.step` | 94–104 | 1 |  |
-| `SiteAnalysis.finish` | 106–108 |  | `SiteAnalysis.step` |
-| `SiteAnalysis.col` | 110–112 | 2 |  |
-| `SiteAnalysis.safeAt` | 115–122 | 1 | `SiteAnalysis.col` |
-| `SiteAnalysis.safePillarTop` | 125–136 | 1 | `SiteAnalysis.col` |
-| `SiteAnalysis.isWardenCell` | 138–140 |  |  |
-| `SiteAnalysis.reachChunk` | 196–216 |  |  |
-| `SiteAnalysis.columnsChunk` | 219–242 |  |  |
-| `SiteAnalysis.linesChunk` | 260–286 |  |  |
-| `SiteAnalysis.candBegin` | 302–318 |  | `mechanics.js:breakTicks` |
-| `SiteAnalysis.candChunk` | 324–404 |  | `SiteAnalysis.safeAt`, `SiteAnalysis.safePillarTop` |
-| `SiteAnalysis.pathTo` | 407–409 |  |  |
-| `dijkstraGen` | 416–420 |  | `dijkstraBegin`, `dijkstraChunk` |
-| `dijkstraBegin` | 422–442 | 1 |  |
-| `dijkstraChunk` | 445–466 | 1 |  |
-| `unpackCoords` | 469–476 |  |  |
-| `diskSpans` | 484–499 | 2 |  |
-| `diskExtremaGen` | 507–535 | 1 | `allocDiskBuffers`, `diskAccumulate`, `diskFinish`, `diskInitMin`, `diskSpans`, `diskWiden` |
-| `diskInitMin` | 537–539 | 1 |  |
-| `diskWiden` | 542–560 | 1 |  |
-| `diskAccumulate` | 563–576 | 1 |  |
-| `diskFinish` | 578–580 | 1 |  |
-| `allocDiskBuffers` | 583–594 | 2 | `diskSpans` |
-| `diskExtrema` | 597–602 |  | `diskExtremaGen` |
-| `diskExtremaBrute` | 605–629 |  |  |
+| `SiteAnalysis.constructor` | 48–90 |  | `allocDiskBuffers` |
+| `SiteAnalysis.step` | 96–106 | 1 |  |
+| `SiteAnalysis.finish` | 108–110 |  | `SiteAnalysis.step` |
+| `SiteAnalysis.col` | 112–114 | 2 |  |
+| `SiteAnalysis.safeAt` | 117–124 | 1 | `SiteAnalysis.col` |
+| `SiteAnalysis.safePillarTop` | 127–138 | 1 | `SiteAnalysis.col` |
+| `SiteAnalysis.isWardenCell` | 140–142 |  |  |
+| `SiteAnalysis.reachChunk` | 198–218 |  |  |
+| `SiteAnalysis.columnsChunk` | 221–244 |  |  |
+| `SiteAnalysis.tunnelInLine` | 265–287 |  |  |
+| `SiteAnalysis.candBegin` | 303–319 |  | `mechanics.js:breakTicks` |
+| `SiteAnalysis.candChunk` | 325–406 |  | `SiteAnalysis.safeAt`, `SiteAnalysis.safePillarTop` |
+| `SiteAnalysis.pathTo` | 409–411 |  |  |
+| `dijkstraGen` | 418–422 |  | `dijkstraBegin`, `dijkstraChunk` |
+| `dijkstraBegin` | 424–444 | 1 |  |
+| `dijkstraChunk` | 447–468 | 1 |  |
+| `unpackCoords` | 471–478 |  |  |
+| `diskSpans` | 486–501 | 2 |  |
+| `diskExtremaGen` | 509–537 | 1 | `allocDiskBuffers`, `diskAccumulate`, `diskFinish`, `diskInitMin`, `diskSpans`, `diskWiden` |
+| `diskInitMin` | 539–541 | 1 |  |
+| `diskWiden` | 544–562 | 1 |  |
+| `diskAccumulate` | 565–578 | 1 |  |
+| `diskFinish` | 580–582 | 1 |  |
+| `allocDiskBuffers` | 585–597 | 2 | `buf`, `diskSpans` |
+| `buf` | 589–589 | 1 |  |
+| `diskExtrema` | 600–605 |  | `diskExtremaGen` |
+| `diskExtremaBrute` | 608–632 |  |  |
 
 ## modules/warden-killer/src/player.js · 233 строк
 
@@ -1311,56 +1328,59 @@ _нет функций_
 |---|---|---|---|
 | `triangle` | 13–15 | 1 |  |
 | `shootVelocity` | 18–22 | 2 | `triangle` |
-| `lookVector` | 25–29 | 4 |  |
+| `lookVector` | 25–29 | 5 |  |
 | `Projectile.constructor` | 38–55 |  |  |
 | `Projectile.step` | 62–123 |  | `voxel.js:segmentBoxT` |
 | `Projectile.damage` | 126–129 |  | `mechanics.js:arrowDamage` |
 
-## modules/warden-killer/src/shooting.js · 104 строк
+## modules/warden-killer/src/shooting.js · 141 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `wardenBox` | 16–18 | 3 | `voxel.js:entityBox` |
+| `wardenBox` | 16–18 | 5 | `voxel.js:entityBox` |
 | `traceArrow` | 20–24 | 1 | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
-| `arrowShot` | 31–65 | 2 | `ballistics.js:aimAt`, `traceArrow`, `wardenBox` |
-| `planThrow` | 73–103 | 2 | `ballistics.js:yawTo`, `tryPitch` |
-| `tryPitch` | 79–96 | 1 | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
+| `arrowShot` | 32–66 | 2 | `ballistics.js:aimAt`, `traceArrow`, `wardenBox` |
+| `planThrow` | 87–140 | 4 | `ballistics.js:yawTo`, `search`, `trace` |
+| `trace` | 94–104 | 2 | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
+| `tryPitch` | 107–112 | 1 | `trace` |
+| `search` | 113–119 | 1 | `tryPitch` |
 
-## modules/warden-killer/src/sim.js · 582 строк
+## modules/warden-killer/src/sim.js · 604 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `pointBlockDist` | 29–34 | 1 |  |
-| `Episode.constructor` | 44–122 |  | `Episode.box`, `Episode.targetable`, `Episode.x`, `Episode.y`, `Episode.z`, `arena.js:generateArena`, `eyeY`, `loadout.js:makeLoadout` |
-| `Episode.x` | 102–104 | 1 |  |
-| `Episode.y` | 105–107 | 1 |  |
-| `Episode.z` | 108–110 | 1 |  |
-| `Episode.eyeY` | 111–113 |  | `eyeY` |
-| `Episode.box` | 114–116 | 3 | `Episode.playerBox` |
-| `Episode.targetable` | 117–119 | 1 |  |
-| `Episode.eyeY` | 124–126 |  |  |
-| `Episode.playerBox` | 128–131 | 2 | `voxel.js:entityBox` |
-| `Episode.lineOfSight` | 134–136 |  |  |
-| `Episode.logEvent` | 138–142 | 4 |  |
-| `Episode.knockback` | 145–158 | 2 |  |
-| `Episode.wardenMelee` | 160–170 |  | `Episode.knockback`, `Episode.logEvent` |
-| `Episode.wardenSonicBoom` | 172–183 |  | `Episode.knockback`, `Episode.logEvent` |
-| `Episode.wardenDarkness` | 185–192 |  |  |
-| `Episode.emit` | 195–202 | 5 | `eyeY` |
-| `Episode.canReach` | 205–207 | 2 | `eyeY`, `pointBlockDist` |
-| `Episode.canTargetBlock` | 210–232 | 1 | `eyeY` |
-| `Episode.tryPlace` | 234–275 | 1 | `Episode.box`, `Episode.canReach`, `Episode.emit`, `Episode.playerBox`, `eyeY`, `voxel.js:boxesIntersect` |
-| `Episode.stepDig` | 277–312 | 1 | `Episode.canReach`, `Episode.canTargetBlock`, `Episode.emit`, `mechanics.js:breakTicks` |
-| `Episode.stepUse` | 314–367 | 1 | `Episode.emit`, `eyeY`, `mechanics.js:bowPower`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
-| `Episode.throwSnowball` | 369–387 | 1 | `eyeY`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
-| `Episode.stepMovement` | 389–427 | 1 | `Episode.emit`, `Episode.logEvent`, `mechanics.js:fallDamage` |
-| `Episode.stepProjectiles` | 429–456 | 1 | `Episode.box`, `Episode.emit`, `Episode.logEvent`, `Episode.step` |
-| `Episode.observe` | 459–492 | 1 | `eyeY` |
-| `Episode.step` | 495–514 | 2 | `Episode.finish`, `Episode.stepDig`, `Episode.stepMovement`, `Episode.stepProjectiles`, `Episode.stepUse`, `Episode.throwSnowball`, `Episode.tryPlace` |
-| `Episode.finish` | 516–519 | 1 |  |
-| `runEpisode` | 526–542 |  | `Episode.observe`, `Episode.step`, `app-mock.js:now`, `summarize` |
-| `summarize` | 544–581 | 2 | `q` |
-| `q` | 551–551 | 1 |  |
+| `Episode.constructor` | 44–123 |  | `Episode.box`, `Episode.targetable`, `Episode.x`, `Episode.y`, `Episode.z`, `arena.js:generateArena`, `eyeY`, `loadout.js:makeLoadout` |
+| `Episode.x` | 103–105 | 1 |  |
+| `Episode.y` | 106–108 | 1 |  |
+| `Episode.z` | 109–111 | 1 |  |
+| `Episode.eyeY` | 112–114 |  | `eyeY` |
+| `Episode.box` | 115–117 | 3 | `Episode.playerBox` |
+| `Episode.targetable` | 118–120 | 1 |  |
+| `Episode.eyeY` | 125–127 |  |  |
+| `Episode.playerBox` | 129–132 | 2 | `voxel.js:entityBox` |
+| `Episode.lineOfSight` | 135–137 |  |  |
+| `Episode.logEvent` | 139–143 | 4 |  |
+| `Episode.knockback` | 146–159 | 2 |  |
+| `Episode.wardenMelee` | 161–171 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenSonicBoom` | 173–184 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenDarkness` | 186–193 |  |  |
+| `Episode.emit` | 196–203 | 5 | `eyeY` |
+| `Episode.canReach` | 206–208 | 2 | `eyeY`, `pointBlockDist` |
+| `Episode.canTargetBlock` | 211–233 | 1 | `eyeY` |
+| `Episode.tryPlace` | 235–276 | 1 | `Episode.box`, `Episode.canReach`, `Episode.emit`, `Episode.playerBox`, `eyeY`, `voxel.js:boxesIntersect` |
+| `Episode.stepDig` | 278–316 | 1 | `Episode.canReach`, `Episode.canTargetBlock`, `Episode.emit`, `mechanics.js:breakTicks` |
+| `Episode.stepUse` | 318–371 | 1 | `Episode.emit`, `eyeY`, `mechanics.js:bowPower`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.throwSnowball` | 373–391 | 1 | `eyeY`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.stepMovement` | 393–431 | 1 | `Episode.emit`, `Episode.logEvent`, `mechanics.js:fallDamage` |
+| `Episode.stepProjectiles` | 433–460 | 1 | `Episode.box`, `Episode.emit`, `Episode.logEvent`, `Episode.step` |
+| `Episode.observe` | 463–496 | 1 | `eyeY` |
+| `Episode.step` | 499–518 | 2 | `Episode.finish`, `Episode.stepDig`, `Episode.stepMovement`, `Episode.stepProjectiles`, `Episode.stepUse`, `Episode.throwSnowball`, `Episode.tryPlace` |
+| `Episode.finish` | 520–523 | 1 |  |
+| `runEpisode` | 530–546 |  | `Episode.observe`, `Episode.step`, `app-mock.js:now`, `summarize` |
+| `total` | 548–548 | 1 |  |
+| `summarize` | 555–603 | 2 | `q`, `total` |
+| `q` | 567–567 | 1 |  |
 
 ## modules/warden-killer/src/vibrations.js · 111 строк
 
@@ -1395,55 +1415,55 @@ _нет функций_
 | `boxesIntersect` | 233–235 | 2 |  |
 | `segmentBoxT` | 238–258 | 2 |  |
 
-## modules/warden-killer/src/warden.js · 675 строк
+## modules/warden-killer/src/warden.js · 684 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `Warden.constructor` | 28–67 |  | `Warden.setMem` |
-| `Warden.setMem` | 70–73 | 13 |  |
-| `Warden.has` | 75–77 | 16 |  |
-| `Warden.get` | 79–81 |  |  |
-| `Warden.erase` | 83–86 | 8 |  |
-| `Warden.forget` | 88–95 | 1 |  |
-| `Warden.x` | 98–100 |  |  |
-| `Warden.y` | 102–104 |  |  |
-| `Warden.z` | 106–108 |  |  |
-| `Warden.eyeY` | 110–112 | 2 |  |
-| `Warden.box` | 114–116 | 1 |  |
-| `Warden.isDiggingOrEmerging` | 118–120 | 2 |  |
-| `Warden.isAngry` | 122–124 | 3 |  |
-| `Warden.canTarget` | 126–128 | 8 |  |
-| `Warden.hasTarget` | 130–132 | 1 | `Warden.has` |
-| `Warden.maxFallDistance` | 135–141 | 1 | `Warden.hasTarget` |
-| `Warden.inMeleeRange` | 144–149 | 1 | `Warden.box`, `voxel.js:boxesIntersect` |
-| `Warden.canSee` | 152–160 | 1 | `Warden.eyeY` |
-| `Warden.increaseAngerAt` | 163–170 | 4 | `Warden.canTarget`, `Warden.has`, `Warden.setMem` |
-| `Warden.tickAnger` | 172–176 | 1 | `Warden.canTarget` |
-| `Warden.setAttackTarget` | 178–184 | 2 | `Warden.erase`, `Warden.setMem` |
-| `Warden.setDisturbanceLocation` | 186–191 | 2 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
-| `Warden.eraseWalk` | 193–197 | 5 |  |
-| `Warden.onReceiveVibration` | 201–227 | 1 | `Warden.canTarget`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.isAngry`, `Warden.setDisturbanceLocation`, `Warden.setMem` |
-| `Warden.hurt` | 233–268 |  | `Warden.has`, `Warden.increaseAngerAt`, `Warden.isDiggingOrEmerging`, `Warden.setAttackTarget` |
-| `Warden.tick` | 271–284 |  | `Warden.forget`, `Warden.navigate`, `Warden.onReceiveVibration`, `Warden.runBrain`, `Warden.sense`, `Warden.tickAnger`, `Warden.updateActivity` |
-| `Warden.sense` | 287–301 | 1 | `Warden.erase`, `Warden.setMem` |
-| `Warden.startBehavior` | 303–338 | 2 | `Warden.eraseWalk`, `Warden.increaseAngerAt`, `Warden.setMem` |
-| `Warden.stopBehavior` | 340–374 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.setAttackTarget`, `Warden.setDisturbanceLocation`, `Warden.setMem`, `mechanics.js:closerThan` |
-| `Warden.canStillUse` | 376–380 | 1 | `Warden.canTarget`, `Warden.has` |
-| `Warden.tickBehavior` | 382–399 | 1 | `Warden.canTarget`, `Warden.eyeY`, `Warden.has`, `Warden.setMem`, `mechanics.js:closerThan` |
-| `Warden.runBrain` | 401–437 | 1 | `Warden.canStillUse`, `Warden.fightBehaviors`, `Warden.goToDisturbance`, `Warden.has`, `Warden.idleRunOne`, `Warden.setRoarTarget`, `Warden.startBehavior`, `Warden.stopBehavior`, `Warden.tickBehavior`, `Warden.tryToSniff` |
-| `Warden.setRoarTarget` | 439–445 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
-| `Warden.tryToSniff` | 447–455 | 1 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
-| `Warden.idleRunOne` | 458–474 | 1 | `Warden.has`, `Warden.randomLandPos` |
-| `Warden.randomLandPos` | 477–496 | 1 |  |
-| `Warden.goToDisturbance` | 498–511 | 1 | `Warden.has` |
-| `Warden.fightBehaviors` | 513–549 | 1 | `Warden.canSee`, `Warden.canTarget`, `Warden.erase`, `Warden.eraseWalk`, `Warden.has`, `Warden.inMeleeRange`, `Warden.isAngry`, `Warden.setMem`, `Warden.startBehavior`, `mechanics.js:closerThan` |
-| `Warden.updateActivity` | 551–566 | 1 | `Warden.erase`, `Warden.has` |
-| `Warden.walkTargetBlock` | 569–571 | 3 |  |
-| `Warden.reachedWalk` | 573–577 | 1 | `Warden.walkTargetBlock` |
-| `Warden.computePath` | 579–601 | 1 | `Warden.erase`, `Warden.has`, `Warden.maxFallDistance`, `Warden.setMem`, `Warden.walkTargetBlock` |
-| `Warden.navDone` | 603–605 | 1 |  |
-| `Warden.navigate` | 607–656 | 1 | `Warden.computePath`, `Warden.erase`, `Warden.eraseWalk`, `Warden.isDiggingOrEmerging`, `Warden.navDone`, `Warden.reachedWalk`, `Warden.walkTargetBlock` |
-| `Warden.observe` | 659–673 |  |  |
+| `Warden.constructor` | 28–68 |  | `Warden.setMem` |
+| `Warden.setMem` | 71–74 | 13 |  |
+| `Warden.has` | 76–78 | 16 |  |
+| `Warden.get` | 80–82 |  |  |
+| `Warden.erase` | 84–87 | 8 |  |
+| `Warden.forget` | 89–96 | 1 |  |
+| `Warden.x` | 99–101 |  |  |
+| `Warden.y` | 103–105 |  |  |
+| `Warden.z` | 107–109 |  |  |
+| `Warden.eyeY` | 111–113 | 2 |  |
+| `Warden.box` | 115–117 | 1 |  |
+| `Warden.isDiggingOrEmerging` | 119–121 | 2 |  |
+| `Warden.isAngry` | 123–125 | 4 |  |
+| `Warden.canTarget` | 127–129 | 8 |  |
+| `Warden.hasTarget` | 131–133 | 1 | `Warden.has` |
+| `Warden.maxFallDistance` | 136–142 | 1 | `Warden.hasTarget` |
+| `Warden.inMeleeRange` | 145–150 | 1 | `Warden.box`, `voxel.js:boxesIntersect` |
+| `Warden.canSee` | 153–161 | 1 | `Warden.eyeY` |
+| `Warden.increaseAngerAt` | 164–171 | 4 | `Warden.canTarget`, `Warden.has`, `Warden.setMem` |
+| `Warden.tickAnger` | 173–177 | 1 | `Warden.canTarget` |
+| `Warden.setAttackTarget` | 179–185 | 2 | `Warden.erase`, `Warden.setMem` |
+| `Warden.setDisturbanceLocation` | 191–197 | 2 | `Warden.eraseWalk`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
+| `Warden.eraseWalk` | 199–203 | 5 |  |
+| `Warden.onReceiveVibration` | 207–235 | 1 | `Warden.canTarget`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.isAngry`, `Warden.setDisturbanceLocation`, `Warden.setMem` |
+| `Warden.hurt` | 241–276 |  | `Warden.has`, `Warden.increaseAngerAt`, `Warden.isDiggingOrEmerging`, `Warden.setAttackTarget` |
+| `Warden.tick` | 279–292 |  | `Warden.forget`, `Warden.navigate`, `Warden.onReceiveVibration`, `Warden.runBrain`, `Warden.sense`, `Warden.tickAnger`, `Warden.updateActivity` |
+| `Warden.sense` | 295–309 | 1 | `Warden.erase`, `Warden.setMem` |
+| `Warden.startBehavior` | 311–346 | 2 | `Warden.eraseWalk`, `Warden.increaseAngerAt`, `Warden.setMem` |
+| `Warden.stopBehavior` | 348–382 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.setAttackTarget`, `Warden.setDisturbanceLocation`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.canStillUse` | 384–388 | 1 | `Warden.canTarget`, `Warden.has` |
+| `Warden.tickBehavior` | 390–407 | 1 | `Warden.canTarget`, `Warden.eyeY`, `Warden.has`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.runBrain` | 409–445 | 1 | `Warden.canStillUse`, `Warden.fightBehaviors`, `Warden.goToDisturbance`, `Warden.has`, `Warden.idleRunOne`, `Warden.setRoarTarget`, `Warden.startBehavior`, `Warden.stopBehavior`, `Warden.tickBehavior`, `Warden.tryToSniff` |
+| `Warden.setRoarTarget` | 447–453 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
+| `Warden.tryToSniff` | 455–463 | 1 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
+| `Warden.idleRunOne` | 466–482 | 1 | `Warden.has`, `Warden.randomLandPos` |
+| `Warden.randomLandPos` | 485–504 | 1 |  |
+| `Warden.goToDisturbance` | 506–519 | 1 | `Warden.has` |
+| `Warden.fightBehaviors` | 521–557 | 1 | `Warden.canSee`, `Warden.canTarget`, `Warden.erase`, `Warden.eraseWalk`, `Warden.has`, `Warden.inMeleeRange`, `Warden.isAngry`, `Warden.setMem`, `Warden.startBehavior`, `mechanics.js:closerThan` |
+| `Warden.updateActivity` | 559–574 | 1 | `Warden.erase`, `Warden.has` |
+| `Warden.walkTargetBlock` | 577–579 | 3 |  |
+| `Warden.reachedWalk` | 581–585 | 1 | `Warden.walkTargetBlock` |
+| `Warden.computePath` | 587–609 | 1 | `Warden.erase`, `Warden.has`, `Warden.maxFallDistance`, `Warden.setMem`, `Warden.walkTargetBlock` |
+| `Warden.navDone` | 611–613 | 1 |  |
+| `Warden.navigate` | 615–664 | 1 | `Warden.computePath`, `Warden.erase`, `Warden.eraseWalk`, `Warden.isDiggingOrEmerging`, `Warden.navDone`, `Warden.reachedWalk`, `Warden.walkTargetBlock` |
+| `Warden.observe` | 667–682 |  |  |
 
 ## modules/warden-killer/src/warmup.js · 31 строк
 
@@ -1451,7 +1471,22 @@ _нет функций_
 |---|---|---|---|
 | `warmup` | 18–30 |  |  |
 
-## modules/warden-killer/test/controller.test.mjs · 58 строк
+## modules/warden-killer/src/weights.js · 57 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseWeights` | 19–31 | 1 | `learn.js:clampParams` |
+| `makeWeights` | 34–36 | 1 | `learn.js:clampParams` |
+| `loadWeights` | 42–56 | 1 | `parseWeights` |
+
+## modules/warden-killer/test/controller.test.mjs · 118 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `shootable` | 66–66 |  |  |
+| `sum` | 95–95 |  |  |
+
+## modules/warden-killer/test/evalpool.test.mjs · 34 строк
 
 _нет функций_
 
@@ -1462,7 +1497,7 @@ _нет функций_
 | `f` | 10–10 |  |  |
 | `run` | 11–18 |  |  |
 | `win` | 37–37 |  | `learn.js:episodeScore` |
-| `evaluate` | 64–71 | 1 |  |
+| `evaluate` | 64–71 |  |  |
 
 ## modules/warden-killer/test/physics.test.mjs · 160 строк
 
@@ -1480,6 +1515,14 @@ _нет функций_
 | `analysis` | 10–14 |  |  |
 | `rInDisk` | 111–117 | 1 |  |
 | `safe` | 128–131 |  | `rInDisk` |
+
+## modules/warden-killer/test/warden.test.mjs · 87 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flatWorld` | 10–14 | 1 |  |
+| `flatArena` | 16–18 |  | `flatWorld` |
+| `land` | 74–80 |  | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
 
 ## scripts/bench/app-mock.js · 198 строк
 
@@ -1523,6 +1566,33 @@ _нет функций_
 | `cdpMetrics` | 34–37 | 1 |  |
 | `runStress` | 44–74 |  | `busy`, `cdpMetrics`, `serve.mjs:startStaticServer` |
 | `busy` | 62–62 | 1 |  |
+
+## scripts/bench/warden-train.mjs · 150 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 27–30 | 1 |  |
+| `summarizeRuns` | 33–55 | 1 | `mean`, `q` |
+| `q` | 38–38 | 1 |  |
+| `mean` | 39–39 | 1 |  |
+| `selectModel` | 58–60 | 1 |  |
+| `main` | 62–142 |  | `evaluate`, `learn.js:train`, `opt`, `selectModel`, `summarizeRuns`, `weights.js:makeWeights` |
+| `evaluate` | 76–79 | 1 |  |
+
+## scripts/bench/warden-validate.mjs · 235 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 26–29 | 1 |  |
+| `quantiles` | 44–48 | 2 |  |
+| `round` | 50–50 | 3 |  |
+| `outcomeStats` | 53–105 | 2 | `mean`, `quantiles`, `round`, `sum`, `totals` |
+| `sum` | 64–64 | 2 |  |
+| `mean` | 65–65 | 1 | `sum` |
+| `totals` | 66–70 | 1 |  |
+| `groupBy` | 107–116 | 1 | `outcomeStats` |
+| `timingStats` | 119–154 |  | `quantiles`, `round` |
+| `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
 ## scripts/check-invariants.mjs · 205 строк
 
