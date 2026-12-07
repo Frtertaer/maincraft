@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { blockType, simItem, enchantLevel, moveKeys, yawAlong, readLoadout, countInventory, WardenAdapter, META } from "../adapter/mineflayer.js";
 import { SimBot, runAdapterEpisode, WARDEN_ENTITY_ID } from "../adapter/simbot.js";
 import { Episode } from "../src/sim.js";
+import { WardenController } from "../src/controller.js";
 import { AIR, DEEPSLATE, BRICKS, WOOL, COBBLED, BEDROCK, SCULK, SHRIEKER } from "../src/voxel.js";
 import { loadWeights } from "../src/weights.js";
 
@@ -132,6 +133,20 @@ test("readLoadout: экипировка из предметов Mineflayer со�
     const ep = bot.ep.loadout;
     for (const k of ["tier", "armorName", "armor", "protection", "featherFalling", "bow", "pickaxe", "totems"]) assert.deepEqual(lo[k], ep[k], `${tier}: ${k}`);
     assert.deepEqual(lo.items, Object.fromEntries(Object.entries(ep.items).filter(([, n]) => n > 0)), tier);
+  }
+});
+
+test("Снимок по умолчанию вмещает арену: кандидатов позиций столько же, сколько у контроллера в симуляторе", () => {
+  for (const seed of ["dy457", "dy749"]) {
+    const bot = new SimBot({ seed });
+    const ep = bot.ep;
+    const ad = new WardenAdapter(bot, { warmupEpisodes: 0 }).start();
+    const direct = new WardenController(ep.observe(), {});
+    const finish = (sa) => {
+      for (let i = 0; i < 1e6 && !sa.done; i++) sa.step(1e9);
+      return sa.candidates.length;
+    };
+    assert.equal(finish(ad.ctl.sa), finish(direct.sa), seed);
   }
 });
 
@@ -351,6 +366,7 @@ test("Бой целиком через адаптер (SimBot): победы, б
     ["dev2", 0],
     ["dev3", 2],
     ["dev4", 2],
+    ["dy457", 0], // тоннель в скалу у края арены 107×106: снимок 96×48×96 его обрезал → тайм-аут
   ]) {
     const r = await runAdapterEpisode({ seed, params, lag });
     assert.equal(r.outcome, "win", `${seed} lag ${lag}: ${r.outcome} (${r.adapter.lastError})`);

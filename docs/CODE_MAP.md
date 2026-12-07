@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 121 · функций: 1133 · рёбер вызова: 1311
+Файлов: 121 · функций: 1134 · рёбер вызова: 1311
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1070,7 +1070,7 @@ _нет функций_
 | `fakeClock` | 6–9 |  |  |
 | `run` | 51–58 |  |  |
 
-## modules/warden-killer/adapter/mineflayer.js · 583 строк
+## modules/warden-killer/adapter/mineflayer.js · 584 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1083,22 +1083,22 @@ _нет функций_
 | `readLoadout` | 128–155 | 1 | `countInventory`, `enchantLevel` |
 | `yawAlong` | 158–160 | 1 |  |
 | `moveKeys` | 166–173 | 1 |  |
-| `WardenAdapter.constructor` | 195–224 |  | `WardenAdapter.blockUpdate`, `WardenAdapter.entityStatus`, `WardenAdapter.tick` |
-| `WardenAdapter.findWarden` | 226–234 | 1 |  |
-| `WardenAdapter.typeAt` | 237–248 | 1 | `blockType` |
-| `WardenAdapter.snapshot` | 251–302 | 1 | `WardenAdapter.typeAt` |
-| `WardenAdapter.start` | 305–319 |  | `WardenAdapter.findWarden`, `WardenAdapter.observe`, `WardenAdapter.snapshot`, `readLoadout`, `warmup.js:warmup` |
-| `WardenAdapter.stop` | 321–331 |  |  |
-| `WardenAdapter.entityStatus` | 333–337 | 1 |  |
-| `WardenAdapter.blockUpdate` | 339–350 | 1 | `blockType` |
-| `WardenAdapter.observe` | 352–408 | 2 | `countInventory` |
-| `WardenAdapter.tick` | 411–438 | 1 | `WardenAdapter.apply`, `WardenAdapter.observe` |
-| `WardenAdapter.hold` | 441–454 | 4 | `match` |
-| `match` | 443–443 | 1 | `simItem` |
-| `WardenAdapter.apply` | 456–489 | 1 | `WardenAdapter.applyDig`, `WardenAdapter.applyUse`, `WardenAdapter.hold`, `WardenAdapter.place`, `countInventory`, `moveKeys`, `yawAlong` |
-| `WardenAdapter.applyUse` | 492–528 | 1 | `WardenAdapter.hold`, `countInventory` |
-| `WardenAdapter.place` | 531–549 | 1 | `WardenAdapter.hold` |
-| `WardenAdapter.applyDig` | 552–581 | 1 | `WardenAdapter.hold` |
+| `WardenAdapter.constructor` | 196–225 |  | `WardenAdapter.blockUpdate`, `WardenAdapter.entityStatus`, `WardenAdapter.tick` |
+| `WardenAdapter.findWarden` | 227–235 | 1 |  |
+| `WardenAdapter.typeAt` | 238–249 | 1 | `blockType` |
+| `WardenAdapter.snapshot` | 252–303 | 1 | `WardenAdapter.typeAt` |
+| `WardenAdapter.start` | 306–320 |  | `WardenAdapter.findWarden`, `WardenAdapter.observe`, `WardenAdapter.snapshot`, `readLoadout`, `warmup.js:warmup` |
+| `WardenAdapter.stop` | 322–332 |  |  |
+| `WardenAdapter.entityStatus` | 334–338 | 1 |  |
+| `WardenAdapter.blockUpdate` | 340–351 | 1 | `blockType` |
+| `WardenAdapter.observe` | 353–409 | 2 | `countInventory` |
+| `WardenAdapter.tick` | 412–439 | 1 | `WardenAdapter.apply`, `WardenAdapter.observe` |
+| `WardenAdapter.hold` | 442–455 | 4 | `match` |
+| `match` | 444–444 | 1 | `simItem` |
+| `WardenAdapter.apply` | 457–490 | 1 | `WardenAdapter.applyDig`, `WardenAdapter.applyUse`, `WardenAdapter.hold`, `WardenAdapter.place`, `countInventory`, `moveKeys`, `yawAlong` |
+| `WardenAdapter.applyUse` | 493–529 | 1 | `WardenAdapter.hold`, `countInventory` |
+| `WardenAdapter.place` | 532–550 | 1 | `WardenAdapter.hold` |
+| `WardenAdapter.applyDig` | 553–582 | 1 | `WardenAdapter.hold` |
 
 ## modules/warden-killer/adapter/simbot.js · 479 строк
 
@@ -1554,19 +1554,20 @@ _нет функций_
 | `makeWeights` | 34–36 | 1 | `learn.js:clampParams` |
 | `loadWeights` | 42–56 | 1 | `parseWeights` |
 
-## modules/warden-killer/test/adapter.test.mjs · 366 строк
+## modules/warden-killer/test/adapter.test.mjs · 382 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `physicsDir` | 14–19 |  |  |
-| `angle` | 21–21 |  |  |
-| `scripted` | 24–31 |  |  |
-| `run` | 33–35 |  |  |
-| `toLocal` | 38–38 |  |  |
-| `placeCell` | 41–53 |  |  |
-| `potion` | 74–74 |  |  |
-| `enchants` | 98–100 |  |  |
-| `near` | 165–165 |  |  |
+| `physicsDir` | 15–20 |  |  |
+| `angle` | 22–22 |  |  |
+| `scripted` | 25–32 |  |  |
+| `run` | 34–36 |  |  |
+| `toLocal` | 39–39 |  |  |
+| `placeCell` | 42–54 |  |  |
+| `potion` | 75–75 |  |  |
+| `enchants` | 99–101 |  |  |
+| `finish` | 145–148 |  |  |
+| `near` | 180–180 |  |  |
 
 ## modules/warden-killer/test/controller.test.mjs · 118 строк
 

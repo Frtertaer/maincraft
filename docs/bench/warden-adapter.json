@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07T10:49:37.642Z",
+  "generatedAt": "2026-12-07T10:58:09.635Z",
   "pass": true,
   "problems": [],
   "seeds": {
@@ -11,166 +11,112 @@
   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
   "workers": 4,
   "node": "v22.23.5",
-  "seconds": 142.8,
+  "seconds": 148.1,
   "lags": [
     {
       "lag": 0,
       "pingMs": 0,
       "episodes": 500,
       "outcomes": {
-        "win": 498,
-        "timeout": 2
+        "win": 500
       },
-      "wins": 498,
-      "winrate": 0.996,
+      "wins": 500,
+      "winrate": 1,
       "adapterErrors": 0,
       "extraPlaces": 0,
       "killTicks": {
-        "p50": 1171,
-        "p90": 1660,
-        "max": 2706
+        "p50": 1181,
+        "p90": 1684,
+        "max": 2708
       },
       "direct": {
         "wins": 500,
-        "killP50": 1137
+        "killP50": 1139
       },
       "killDeltaVsDirect": {
-        "p10": -18,
-        "p50": 26,
-        "p90": 78
+        "p10": -15,
+        "p50": 31,
+        "p90": 81
       },
       "meanDamageTaken": 0,
       "perEpisodeCalls": {
-        "activateItem": 47.01,
+        "activateItem": 45.36,
         "placeBlock": 16.71,
-        "dig": 7.56,
-        "stopDigging": 0.02,
+        "dig": 7.57,
+        "stopDigging": 0.01,
         "equip": 0
       },
-      "failures": [
-        {
-          "seed": "val45",
-          "tier": "T2",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        },
-        {
-          "seed": "val463",
-          "tier": "T1",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        }
-      ]
+      "failures": []
     },
     {
       "lag": 2,
       "pingMs": 100,
       "episodes": 500,
       "outcomes": {
-        "win": 498,
-        "timeout": 2
+        "win": 500
       },
-      "wins": 498,
-      "winrate": 0.996,
+      "wins": 500,
+      "winrate": 1,
       "adapterErrors": 0,
       "extraPlaces": 0,
       "killTicks": {
-        "p50": 1188,
-        "p90": 1662,
-        "max": 2704
+        "p50": 1191,
+        "p90": 1674,
+        "max": 2707
       },
       "direct": {
         "wins": 500,
-        "killP50": 1137
+        "killP50": 1139
       },
       "killDeltaVsDirect": {
-        "p10": -16,
-        "p50": 31,
-        "p90": 79
+        "p10": -12,
+        "p50": 36,
+        "p90": 82
       },
       "meanDamageTaken": 0,
       "perEpisodeCalls": {
-        "activateItem": 45.52,
+        "activateItem": 45.59,
         "placeBlock": 16.71,
-        "dig": 7.56,
+        "dig": 7.57,
         "stopDigging": 0.02,
         "equip": 0
       },
-      "failures": [
-        {
-          "seed": "val45",
-          "tier": "T2",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        },
-        {
-          "seed": "val463",
-          "tier": "T1",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        }
-      ]
+      "failures": []
     },
     {
       "lag": 4,
       "pingMs": 200,
       "episodes": 500,
       "outcomes": {
-        "win": 498,
-        "timeout": 2
+        "win": 500
       },
-      "wins": 498,
-      "winrate": 0.996,
+      "wins": 500,
+      "winrate": 1,
       "adapterErrors": 0,
       "extraPlaces": 0,
       "killTicks": {
-        "p50": 1190,
-        "p90": 1671,
-        "max": 2706
+        "p50": 1195,
+        "p90": 1705,
+        "max": 5958
       },
       "direct": {
         "wins": 500,
-        "killP50": 1137
+        "killP50": 1139
       },
       "killDeltaVsDirect": {
-        "p10": -12,
-        "p50": 36,
-        "p90": 86
+        "p10": -7,
+        "p50": 38,
+        "p90": 95
       },
       "meanDamageTaken": 0,
       "perEpisodeCalls": {
-        "activateItem": 47.51,
+        "activateItem": 45.77,
         "placeBlock": 16.71,
-        "dig": 7.56,
-        "stopDigging": 0.01,
+        "dig": 7.57,
+        "stopDigging": 0.02,
         "equip": 0
       },
-      "failures": [
-        {
-          "seed": "val45",
-          "tier": "T2",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        },
-        {
-          "seed": "val463",
-          "tier": "T1",
-          "outcome": "timeout",
-          "plan": "tunnel",
-          "direct": "win",
-          "error": null
-        }
-      ]
+      "failures": []
     }
   ]
 }

@@ -187,12 +187,13 @@ export class WardenAdapter {
    * @param {object} bot бот Mineflayer (или совместимый мок)
    * @param {object} [o]
    * @param {object} [o.params] параметры тактики (веса — weights.js)
-   * @param {number[]} [o.size] размер снимка [sx, sy, sz]
+   * @param {number[]} [o.size] размер снимка [sx, sy, sz]: должен вмещать скалу, в которую копается тоннель, и
+   *   высоту столба — обрезанный снимок (за краем — бедрок) отсекает лучшие позиции (96×48×96 терял 0.2–0.4% боёв)
    * @param {number} [o.below] сколько блоков снимка ниже ног бота/Вардена
    * @param {number} [o.warmupEpisodes] прогрев JIT перед боем (эпизоды симулятора)
    * @param {object} [o.warden] сущность Вардена (по умолчанию — ближайшая)
    */
-  constructor(bot, { params = {}, size = [96, 48, 96], below = 12, warmupEpisodes = 3, warden = null } = {}) {
+  constructor(bot, { params = {}, size = [128, 64, 128], below = 12, warmupEpisodes = 3, warden = null } = {}) {
     this.bot = bot;
     this.params = params;
     this.size = size;
