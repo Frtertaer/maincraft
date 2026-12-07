@@ -31146,13 +31146,32 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       // cannot immediately re-mark recovery and fall back into the same empty
       // hold; the returned message is unchanged for the iter186 fixtures.
       if (stalledRelease && state && typeof state === "object") {
-        state._split5RecoveryReleaseUntil = Date.now() + 2000;
+        // iter191: with the food really gone there is no natural regen to wait
+        // for, so extend the release window and keep the stall counter alive
+        // instead of zeroing it (which restarted the empty-hold loop).
+        state._split5RecoveryReleaseUntil = Date.now() + (noQuietFood ? 5000 : 2000);
+        if (noQuietFood) state._split5RecoveryEmptyHold = { n: emptyHoldN, hp: hpQuiet, food: foodQuiet, at: Date.now() };
       }
       if (!recoveryWasSet && hpQuiet >= 18 && foodQuiet >= 18) return null;
       if (state && typeof state === "object") {
         state._split5BlazeRecoveryExit = { at: Date.now(), reason: noQuietFood ? "no-regen-food" : "no-hp-gain", hp: hpQuiet, food: foodQuiet };
       }
       return { message: "blaze recovery release", fireStep };
+    }
+    // iter191: during a live recovery-release cooldown a calm no-LOS step must
+    // not re-synthesize the same empty hold every ~900ms — hand the step back.
+    const releaseUntilHold = Number(state?._split5RecoveryReleaseUntil || 0);
+    const freshHurtHold =
+      (Array.isArray(bot?._hurtTrail) && bot._hurtTrail.some((t) => Number.isFinite(t) && Date.now() - t <= 2000)) ||
+      (Number(bot?._lastHurtAt || 0) > 0 && Date.now() - Number(bot._lastHurtAt) < 2500);
+    if (
+      Date.now() < releaseUntilHold &&
+      !freshHurtHold &&
+      !split5FeetFire(bot) &&
+      !split5BotBurning(bot) &&
+      !split5DirectBlazeLos(bot)
+    ) {
+      return null;
     }
     return { message: "blaze recovery hold", fireStep };
   }
@@ -31584,6 +31603,22 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     if (broke) {
       await eatForRecovery();
       return { message: broke, fireStep };
+    }
+    // iter191: same release-cooldown escape as the early !losThreat gate, so a
+    // !moved calm no-LOS step does not re-enter the empty recovery hold.
+    const releaseUntilHold2 = Number(state?._split5RecoveryReleaseUntil || 0);
+    const freshHurtHold2 =
+      (Array.isArray(bot?._hurtTrail) && bot._hurtTrail.some((t) => Number.isFinite(t) && Date.now() - t <= 2000)) ||
+      (Number(bot?._lastHurtAt || 0) > 0 && Date.now() - Number(bot._lastHurtAt) < 2500);
+    if (
+      !moved &&
+      Date.now() < releaseUntilHold2 &&
+      !freshHurtHold2 &&
+      !split5FeetFire(bot) &&
+      !split5BotBurning(bot) &&
+      !split5DirectBlazeLos(bot)
+    ) {
+      return null;
     }
     return { message: moved ? "blaze bailout retreat" : "blaze recovery hold", fireStep };
   }
@@ -34332,7 +34367,25 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     const freshThreat = nowDemote - Number(bot?._lastHurtAt || 0) < 2000;
     const onFireThreat = bot?.onFire === true || (typeof bot?.onFire === "function" ? (() => { try { return bot.onFire() === true; } catch { return false; } })() : false);
     const burningThreat = onFireThreat || split5BotBurning(bot);
-    if (liveThreat.length && (hpThreat <= 12 || burningThreat || freshThreat)) {
+    // iter191: hp<=12 with the food really gone (no natural regen), only a far
+    // blaze (>10m, no LOS within 16m) and no fire/fresh hurt is not worth a
+    // synthetic recovery hold — fall through to move/farm/explore instead.
+    const farCalmNoFoodBlaze = (() => {
+      if (!(hpThreat <= 12) || freshThreat || burningThreat || split5FeetFire(bot)) return false;
+      if (!(Number(bot?.food ?? 20) < 18) || split5CoverFoodItem(bot)) return false;
+      const q = meThreat;
+      if (!q) return false;
+      let nearestD = Infinity;
+      for (const b of blazes || []) {
+        const p = b?.position;
+        if (!p || b.isValid === false) continue;
+        const d = dist3(q, p);
+        if (d < nearestD) nearestD = d;
+        if (d <= 16 && split5LineOfSight(bot, q, p)) return false;
+      }
+      return nearestD > 10;
+    })();
+    if (liveThreat.length && !farCalmNoFoodBlaze && (hpThreat <= 12 || burningThreat || freshThreat)) {
       const danger = split5BlazeThreatScan(bot, state, liveThreat, { melee: false }) || {
         reason: hpThreat <= 12 ? "low-hp" : burningThreat ? "burning" : "repeated-hurt",
         cover: true,

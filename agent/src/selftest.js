@@ -27522,6 +27522,177 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter191: a live _split5RecoveryReleaseUntil must stop a calm no-LOS step from
+// re-synthesizing the empty recovery hold in BOTH hold exits, while fresh hurt
+// or a real direct LOS still defends; and hp<=12 with no cover food + a far
+// (>10m, no-LOS) blaze must not synthesize a recovery hold from the farm gate.
+{
+  const prog191 = await import("./progression.js");
+  const key191 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mc191 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const nb191 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mk191 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [] } = {}) => {
+    const world = new Map(Object.entries(blocks || {}));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 191000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /sword|axe/.test(i?.name || "")) || null,
+      blockAt(p) {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+        const name = world.has(key191(x, y, z)) ? world.get(key191(x, y, z)) : (y === 47 ? "nether_bricks" : "air");
+        return nb191(name, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; },
+      look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals,
+    };
+    return bot;
+  };
+  const wall191 = { [key191(1, 48, 0)]: "nether_bricks", [key191(1, 49, 0)]: "nether_bricks", [key191(1, 50, 0)]: "nether_bricks" };
+  const blaze191 = (bot, id, p) => { const e = { id, name: "blaze", kind: "Hostile mobs", isValid: true, position: p, width: 0.6, height: 1.8 }; bot.entities[id] = e; return e; };
+  const danger191 = (extra = {}) => ({ reason: "low-hp", cover: true, hurtCount: 0, direct: [], feetFire: false, burning: false, ...extra });
+
+  // 1) calm no-LOS: early !losThreat exit and tail !losNow exit both return null.
+  {
+    const bA = mk191(wall191, { health: 8, food: 16, items: [] });
+    const occA = blaze191(bA, 19101, new Vec3(4.5, 48, 0.5));
+    const stA = { fortressContact: true, _split5RecoveryReleaseUntil: Date.now() + 60000 };
+    const outA = await prog191.split5BlazeSafetyResponse(bA, mc191, stA, danger191({ nearby: [occA] }), [occA], null, Date.now() + 4000);
+
+    // Tail path: a bounded brick floor with a movement/placeBlock-capable bot so
+    // the retreat really progresses and the second goal occludes the threat; the
+    // first goal breaks nothing, so entry `losThreat` is set and the tail
+    // `!losNow` block is the one that must honour the release cooldown.
+    const floor191 = {};
+    for (let x = -2; x <= 12; x++) for (let z = -2; z <= 4; z++) floor191[key191(x, 47, z)] = "nether_bricks";
+    const mkTail191 = (worldMap) => {
+      const slots = new Array(46).fill(null);
+      slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const goals = [];
+      const bot = {
+        username: "selftest",
+        entity: { id: 191001, position: new Vec3(0.5, 48, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health: 17, food: 16, oxygenLevel: 20,
+        game: { dimension: "the_nether" },
+        inventory: { items: () => [], slots }, heldItem: null,
+        blockAt(p) { const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); const name = worldMap.has(key191(x, y, z)) ? worldMap.get(key191(x, y, z)) : "air"; return nb191(name, p); },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) goals.push(g); }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { hist.push(`${k}=${v}`); },
+        clearControlStates() { hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async () => {}, look: async () => {},
+        consume: async () => { hist.push("consume"); }, attack: async () => { hist.push("attack"); },
+        dig: async () => false, digTime: () => 50, stopDigging() {},
+        placeBlock: async (ref, face) => { hist.push("place"); worldMap.set(key191(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z), bot.heldItem?.name || "netherrack"); },
+        chat() {}, listenerCount: () => 0,
+        on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+        _hist: hist, _goals: goals,
+      };
+      return bot;
+    };
+    const bB = mkTail191(new Map(Object.entries(floor191)));
+    let losOpen191 = true;
+    let goalN191 = 0;
+    const rawBlock191 = bB.blockAt.bind(bB);
+    bB.pathfinder.setGoal = () => { goalN191 += 1; if (goalN191 >= 2) losOpen191 = false; };
+    bB.blockAt = (p) => {
+      if (!losOpen191 && Math.floor(p.x) === 3 && Math.floor(p.y) === 49 && Math.floor(p.z) === 0) return nb191("nether_bricks", new Vec3(3, 49, 0));
+      return rawBlock191(p);
+    };
+    const tail191 = blaze191(bB, 19102, new Vec3(6.7, 48, 0.5));
+    const stB = { fortressContact: true, _split5RecoveryReleaseUntil: Date.now() + 60000 };
+    const outB = await prog191.split5BlazeSafetyResponse(bB, mc191, stB, danger191({ reason: "crossfire", direct: [tail191], nearby: [tail191] }), [tail191], null, Date.now() + 4000);
+    check(
+      "iter191 active _split5RecoveryReleaseUntil returns null instead of re-entering recovery hold in both no-LOS paths when calm",
+      outA === null && outB === null &&
+        Number(stA._split5RecoveryReleaseUntil) > Date.now() &&
+        Number(stB._split5RecoveryReleaseUntil) > Date.now() &&
+        !bA._hist.includes("consume") && !bB._hist.includes("consume"),
+      `early=${outA} tail=${outB && outB.message} keepA=${Number(stA._split5RecoveryReleaseUntil) > Date.now()} keepB=${Number(stB._split5RecoveryReleaseUntil) > Date.now()}`
+    );
+  }
+
+  // 2) fresh hurt (recovery re-marked) and a real direct LOS both keep defending.
+  {
+    const bH = mk191(wall191, { health: 8, food: 16, items: [] });
+    const occH = blaze191(bH, 19111, new Vec3(4.5, 48, 0.5));
+    bH._lastHurtAt = Date.now() - 300;
+    const stH = { fortressContact: true, _split5RecoveryReleaseUntil: Date.now() + 60000 };
+    const outH = await prog191.split5BlazeSafetyResponse(bH, mc191, stH, danger191({ nearby: [occH], hurtCount: 1 }), [occH], null, Date.now() + 4000);
+
+    const bL = mk191(wall191, { health: 8, food: 16, items: [] });
+    const occL = blaze191(bL, 19121, new Vec3(4.5, 48, 0.5));
+    const losL = blaze191(bL, 19122, new Vec3(0.5, 48, 4.5));
+    const stL = { fortressContact: true, _split5RecoveryReleaseUntil: Date.now() + 60000 };
+    const outL = await prog191.split5BlazeSafetyResponse(bL, mc191, stL, danger191({ nearby: [occL] }), [occL], null, Date.now() + 4000);
+    check(
+      "iter191 active _split5RecoveryReleaseUntil still holds/defends on fresh hurt or direct LOS",
+      outH?.message === "blaze recovery hold" && !!stH._split5BlazeRecovery &&
+        outL != null && Boolean(losL?.position),
+      `hurt=${outH?.message}/${!!stH._split5BlazeRecovery} los=${outL?.message || outL}`
+    );
+  }
+
+  // 3) hp<=12, no cover food, far (>10m) no-LOS blaze, calm: no synthetic hold.
+  {
+    const mkFar = () => {
+      // A real validated spawner at the origin (demoted) keeps the farm in its
+      // demoted block; the far blaze at 12m is brick-occluded, so no LOS.
+      const blocks = {
+        [key191(0, 48, 0)]: "spawner",
+        [key191(36, 48, 0)]: "nether_bricks", [key191(36, 49, 0)]: "nether_bricks", [key191(36, 50, 0)]: "nether_bricks",
+      };
+      const b = mk191(blocks, { pos: new Vec3(30.5, 48, 0.5), health: 11, food: 16, items: [] });
+      blaze191(b, 19131, new Vec3(42.5, 48, 0.5));
+      const st = {
+        fortressContact: true,
+        _split5Spawner: { x: 0, y: 48, z: 0 },
+        _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: Date.now() } },
+        _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact", at: Date.now() },
+        _split5DemoteRetreat: { key: "0,48,0", done: true, n: 0, steps: 8, startX: 30.5, startZ: 0.5, startedAt: Date.now() },
+      };
+      b._approachLevelProgress = { "0,48,0": { demotedUntil: Date.now() + 90000, demoteReason: "camp-no-contact" } };
+      return { b, st };
+    };
+    const far = mkFar();
+    const outFar = await prog191.split5BlazeFarmStep(far.b, mc191, far.st, () => {});
+    check(
+      "iter191 hpThreat<=12 with no cover food food<18 and far blaze >10m no-LOS does not synthesize recovery hold",
+      (outFar === null || outFar?.message !== "blaze recovery hold") && !far.st._split5BlazeRecovery,
+      `out=${outFar && outFar.message} rec=${!!far.st._split5BlazeRecovery} dem=${!!far.st._split5SpawnerDemoted}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
