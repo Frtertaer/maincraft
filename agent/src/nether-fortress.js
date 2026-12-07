@@ -14111,6 +14111,15 @@ export async function farmBlazeStep(bot, mcData, state, log) {
       // shield, not the sword — attackBlaze owns the next spawn burst
       const volley = blazes.find((b) => dist3(bot.entity.position, b.position) <= 16);
       if (volley) await holdShield(bot, volley);
+    } else if (target && Number(bot?.health ?? 20) <= 15 && dist3(bot.entity.position, target?.position) <= 20) {
+      // iter192: at hp<=15 with a live mid-range blaze the farm used to fall
+      // through to blazeFarmNoteNoop -> null, handing explore a route with the
+      // shield down (the bot died ~6s later). A no-target pack (iter134) or a
+      // far/free roam (iter138 rowsNoop, iter153 travel) never reaches here, so
+      // hold the shield on the target and return a defensive step instead.
+      await holdShield(bot, target);
+      halt(bot);
+      return farmDone(log, "blaze low-hp shield hold", rods());
     }
     // A dead blaze with uncollected drops is NOT a banked rod — run the
     // pickup again after the swings before the count decides the return.

@@ -30895,6 +30895,11 @@ function split5EmergencyBlazeSidestepCell(bot, pack, spawnerPos = null) {
 // crossfire" — no swing, no shield, no movement. When a real pack sits inside
 // 4.5m at a healthy shielded bar, answer it: strike the nearest reachable LOS
 // blaze in place, otherwise keep the shield pointed at the pack for the step.
+// iter192: a 334-step crossfire hold exposed the flip side — with an empty
+// reach the shield stayed pointed forever. Keep the iter184 hold for the first
+// two steps, then at a fully restored shielded bar try one safe shield retreat
+// off the pack centroid, and if no cell is open return null so the caller's
+// full-bar release (campNoContact / peephole / perimeter shift) can fire.
 async function split5CrossfireClosePackAnswer(bot, mcData, state, deadline) {
   const me = bot?.entity?.position;
   if (!me) return null;
@@ -30902,9 +30907,17 @@ async function split5CrossfireClosePackAnswer(bot, mcData, state, deadline) {
   if (hp < 18 || !split5HasShield(bot) || split5FeetFire(bot) || split5BotBurning(bot)) return null;
   const pack = split5ProximityBlazePack(bot, 4.5);
   if (!pack?.nearest?.position) return null;
+  const holdSt = state && typeof state === "object" ? state : null;
+  const hurtAt = Number(bot?._lastHurtAt || 0);
+  const cellNow = `${Math.floor(me.x)},${Math.floor(me.y)},${Math.floor(me.z)}`;
+  const holdPrevAt = Number(holdSt?._split5CrossfireHoldAt || 0);
+  const holdPrevCell = holdSt?._split5CrossfireHoldCell;
+  const holdPrevHurt = Number(holdSt?._split5CrossfireHoldHurtAt || 0);
+  let holdN = Number(holdSt?._split5CrossfireHoldN || 0);
+  if (holdPrevCell !== cellNow || !holdPrevAt || Date.now() - holdPrevAt > 10000 || hurtAt > holdPrevHurt) holdN = 0;
   const reach = split5BlazeEntities(bot, 8)
     .filter((b) => b?.position && b.isValid !== false
-      && split5LineOfSight(bot, me, b.position)
+      && (split5LineOfSight(bot, me, b.position) || split5PartialLosPokeOk(bot, state, b))
       && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
     .sort(split5CompareBlazeTargets(state, bot));
   if (reach.length) {
@@ -30912,8 +30925,27 @@ async function split5CrossfireClosePackAnswer(bot, mcData, state, deadline) {
       minHp: 18,
       allowPack: true,
       allowIncoming: true,
+      allowPartialLos: true,
     });
-    if (poke?.swung === true) return "blaze crossfire shielded poke";
+    if (poke?.swung === true) {
+      if (holdSt) holdSt._split5CrossfireHoldN = 0;
+      return "blaze crossfire shielded poke";
+    }
+  }
+  holdN += 1;
+  if (holdSt) {
+    holdSt._split5CrossfireHoldN = holdN;
+    holdSt._split5CrossfireHoldAt = Date.now();
+    holdSt._split5CrossfireHoldCell = cellNow;
+    holdSt._split5CrossfireHoldHurtAt = hurtAt;
+  }
+  if (holdN >= 3 && Number(bot?.food ?? 20) >= 18 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+    const cell = split5BlazeBackpedalCell(bot, pack);
+    if (cell) {
+      const moved = await split5ShieldForwardBackpedal(bot, pack.nearest.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
+      if (moved) return "blaze crossfire shield step-off";
+    }
+    return null;
   }
   await split5ShieldToward(bot, pack.nearest.position);
   return "blaze crossfire shield hold";
