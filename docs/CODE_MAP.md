@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 137 · функций: 1255 · рёбер вызова: 1431
+Файлов: 158 · функций: 1549 · рёбер вызова: 1750
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -307,7 +307,7 @@ _нет функций_
 | `MantellaConversation.buildPromptExtras` | 127–139 |  | `context.js:buildMantellaContext`, `context.js:formatMantellaPromptBlock` |
 | `MantellaConversation.listenOnce` | 142–150 |  |  |
 | `createWindowsSapiTts` | 157–194 | 1 | `windowsSapiTts` |
-| `windowsSapiTts` | 158–193 | 1 | `evalpool.js:EvalPool.spawn` |
+| `windowsSapiTts` | 158–193 | 1 |  |
 
 ## agent/src/mantella/memory.js · 155 строк
 
@@ -842,6 +842,403 @@ _нет функций_
 
 _нет функций_
 
+## modules/ai-director/sim/arenas.js · 125 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arenaFor` | 13–18 | 1 |  |
+| `makeArena` | 25–124 | 2 | `free` |
+| `free` | 36–36 | 1 |  |
+
+## modules/ai-director/sim/bot.js · 444 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `visibleMobs` | 27–40 | 7 |  |
+| `aimArrow` | 46–66 | 1 | `ballistics.js:solvePitch` |
+| `face` | 68–70 | 7 |  |
+| `dirTo` | 72–77 | 6 |  |
+| `escapeDir` | 80–110 | 1 |  |
+| `Policy.constructor` | 113–118 |  |  |
+| `Policy.base` | 120–122 | 6 |  |
+| `Policy.wantsEat` | 125–130 | 6 |  |
+| `Policy.melee` | 133–146 | 6 | `face` |
+| `Policy.shoot` | 149–163 | 4 | `aimArrow`, `face` |
+| `Policy.bowTarget` | 166–175 | 4 |  |
+| `Policy.creeperThreat` | 177–180 | 2 |  |
+| `FightPolicy.act` | 185–215 |  | `Policy.base`, `Policy.creeperThreat`, `Policy.melee`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `PillarPolicy.act` | 220–259 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `MoatPolicy.act` | 264–287 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `DoorwayPolicy.act` | 292–325 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `inside`, `visibleMobs` |
+| `inside` | 298–298 | 1 |  |
+| `KitePolicy.act` | 330–363 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `escapeDir`, `visibleMobs` |
+| `ShieldPolicy.act` | 368–393 |  | `Policy.base`, `Policy.creeperThreat`, `Policy.melee`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `MixedPolicy.constructor` | 398–403 |  |  |
+| `MixedPolicy.act` | 405–424 |  | `act`, `visibleMobs` |
+| `makePolicy` | 438–442 | 2 |  |
+
+## modules/ai-director/sim/hunter.js · 211 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `cheeseEfficiency` | 27–27 | 1 |  |
+| `runSession` | 48–188 | 1 | `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy`, `cheeseEfficiency`, `persona.js:makePersona` |
+| `spawn` | 55–65 |  |  |
+| `runScenario` | 194–208 |  | `runSession` |
+
+## modules/ai-director/sim/world.js · 1200 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `tri` | 66–66 | 1 |  |
+| `Mob.constructor` | 69–94 |  |  |
+| `Bot.constructor` | 98–143 |  |  |
+| `Bot.shieldUp` | 145–147 |  |  |
+| `World.constructor` | 160–175 |  |  |
+| `World.spawn` | 180–191 |  | `World.passable`, `World.push` |
+| `World.emit` | 193–195 | 10 | `World.push` |
+| `World.noise` | 197–199 | 3 | `World.push` |
+| `World.passable` | 202–213 | 5 |  |
+| `World.blockedByBot` | 218–226 | 4 |  |
+| `World.moveEntity` | 232–278 | 1 | `World.settle`, `tryMove` |
+| `tryMove` | 240–265 | 2 | `World.blockedByBot`, `World.passable` |
+| `World.settle` | 281–309 | 8 | `World.emit`, `World.hurtBot`, `World.nextToColumn` |
+| `World.nextToColumn` | 311–324 | 1 |  |
+| `World.separateMobs` | 326–347 | 1 | `World.nudge` |
+| `World.nudge` | 349–356 | 1 | `World.blockedByBot`, `World.passable`, `World.settle` |
+| `World.push` | 362–381 | 9 | `World.blockedByBot`, `World.passable`, `World.settle` |
+| `World.shieldCovers` | 386–390 | 2 |  |
+| `World.hurtBot` | 393–438 | 7 | `World.emit`, `World.push`, `World.shieldCovers`, `mobs.js:afterArmor` |
+| `World.hurtMob` | 440–448 | 5 | `World.emit`, `World.killMob`, `mobs.js:afterArmor` |
+| `World.killMob` | 450–460 | 1 | `World.emit` |
+| `World.canMelee` | 465–475 | 1 | `mobs.js:eyeHeight`, `mobs.js:meleeReach` |
+| `World.mobMelee` | 477–488 | 1 | `World.canMelee`, `World.hurtBot`, `World.push` |
+| `World.mobShoot` | 494–525 | 1 | `World.launch`, `World.noise`, `mobs.js:eyeHeight`, `tri` |
+| `World.mobPotion` | 528–544 | 1 | `World.launch`, `mobs.js:eyeHeight` |
+| `World.mobExplode` | 550–575 | 1 | `World.emit`, `World.explode`, `mobs.js:eyeHeight` |
+| `World.exposure` | 578–592 | 1 |  |
+| `World.explode` | 600–647 | 1 | `World.emit`, `World.exposure`, `World.hurtBot`, `World.hurtMob`, `World.noise`, `World.push`, `World.settle`, `World.shieldCovers`, `mobs.js:explosionDamage` |
+| `World.launch` | 650–658 | 3 | `World.push` |
+| `World.stepProjectiles` | 661–690 | 1 | `World.blockT`, `World.firstBody`, `World.impact`, `World.push`, `World.splash` |
+| `World.blockT` | 693–703 | 1 |  |
+| `World.firstBody` | 706–726 | 1 | `segmentCylinder` |
+| `World.impact` | 729–749 | 1 | `World.hurtBot`, `World.hurtMob`, `World.splash`, `World.teleportRandom` |
+| `World.splash` | 752–774 | 2 | `World.applyPotion`, `World.emit`, `World.hurtMob`, `factor` |
+| `factor` | 754–758 | 1 |  |
+| `World.applyPotion` | 776–788 | 1 | `World.emit`, `World.hurtBot` |
+| `World.teleportRandom` | 791–806 | 2 | `World.emit` |
+| `World.mobAbility` | 816–876 | 1 | `World.blockedByBot`, `World.count`, `World.emit`, `World.settle` |
+| `World.count` | 878–880 | 1 |  |
+| `World.step` | 889–945 |  | `World.hurtMob`, `World.mobAbility`, `World.mobExplode`, `World.mobMelee`, `World.mobPotion`, `World.mobShoot`, `World.moveEntity`, `World.separateMobs`, `World.settle`, `World.stepBot` +5 |
+| `World.stepEffects` | 948–961 | 1 | `World.hurtBot` |
+| `World.stepBot` | 964–1067 | 1 | `World.hurtMob`, `World.inSwordReach`, `World.launch`, `World.moveBot`, `World.noise`, `World.push`, `World.settle` |
+| `World.moveBot` | 1070–1103 | 1 | `World.settle`, `tryMove` |
+| `blocked` | 1073–1082 | 1 |  |
+| `tryMove` | 1086–1098 | 2 | `World.passable`, `blocked` |
+| `World.inSwordReach` | 1106–1116 | 1 | `mobs.js:eyeHeight` |
+| `World.stepHunger` | 1122–1149 | 1 | `World.hurtBot` |
+| `World.view` | 1152–1154 |  |  |
+| `segmentCylinder` | 1161–1199 | 1 |  |
+
+## modules/ai-director/src/brain.js · 639 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `profileOf` | 32–38 | 1 |  |
+| `clamp01` | 40–40 | 1 |  |
+| `f` | 44–44 |  |  |
+| `approach` | 113–116 | 3 |  |
+| `strike` | 119–127 | 7 |  |
+| `rangedEngage` | 130–142 | 1 |  |
+| `creeperEngage` | 145–156 |  | `approach`, `breachExplode` |
+| `underPillar` | 168–175 | 1 |  |
+| `search` | 178–194 |  |  |
+| `flankSlot` | 197–204 | 2 |  |
+| `gotoFlank` | 206–210 |  | `flankSlot` |
+| `ambushPoint` | 213–224 |  |  |
+| `holdCover` | 238–248 | 1 |  |
+| `fallBack` | 251–257 |  | `holdCover` |
+| `feint` | 260–268 |  | `strike`, `underPillar` |
+| `rangedFocus` | 273–289 |  | `engageTick`, `rangedEngage` |
+| `tower` | 292–304 |  | `MobBrain.abilityBuf`, `approach`, `strike` |
+| `breach` | 307–333 |  | `MobBrain.abilityBuf`, `approach`, `engageTick`, `strike` |
+| `bridge` | 336–360 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `teleport` | 363–374 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `breachExplode` | 377–399 | 1 |  |
+| `zigzag` | 402–413 |  | `strike` |
+| `surround` | 416–421 |  | `flankSlot`, `strike` |
+| `syncStrike` | 424–430 |  | `engageTick` |
+| `engageTick` | 432–434 | 5 |  |
+| `MobBrain.constructor` | 476–523 |  | `profileOf` |
+| `MobBrain.abilityBuf` | 525–529 | 4 |  |
+| `MobBrain.features` | 532–579 | 1 | `clamp01`, `mobs.js:meleeReach` |
+| `MobBrain.think` | 582–604 |  | `MobBrain.features` |
+| `MobBrain.act` | 607–637 |  | `mobs.js:meleeReach` |
+
+## modules/ai-director/src/bt.js · 114 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Node.constructor` | 16–19 |  |  |
+| `Sequence.constructor` | 24–27 |  |  |
+| `Sequence.tick` | 29–35 |  | `tick` |
+| `Selector.constructor` | 40–43 |  |  |
+| `Selector.tick` | 45–51 |  | `tick` |
+| `Condition.constructor` | 56–59 |  |  |
+| `Condition.tick` | 61–63 |  |  |
+| `Action.constructor` | 68–71 |  |  |
+| `Action.tick` | 73–77 |  |  |
+| `Inverter.constructor` | 82–85 |  |  |
+| `Inverter.tick` | 87–90 |  | `tick` |
+| `Switch.constructor` | 95–100 |  |  |
+| `Switch.tick` | 102–105 |  | `tick` |
+| `seq` | 108–108 |  |  |
+| `sel` | 109–109 |  |  |
+| `cond` | 110–110 |  |  |
+| `act` | 111–111 | 3 |  |
+| `not` | 112–112 |  |  |
+| `sw` | 113–113 |  |  |
+
+## modules/ai-director/src/cheese.js · 381 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `counterCost` | 45–45 | 2 |  |
+| `sampleGamma` | 61–77 | 1 |  |
+| `sampleBeta` | 79–83 | 1 | `sampleGamma` |
+| `AntiCheeseMatrix.constructor` | 95–106 |  |  |
+| `AntiCheeseMatrix.cell` | 109–111 | 2 |  |
+| `AntiCheeseMatrix.mean` | 113–116 | 1 | `AntiCheeseMatrix.cell` |
+| `AntiCheeseMatrix.choose` | 125–141 |  | `counterCost`, `sampleBeta` |
+| `AntiCheeseMatrix.update` | 144–160 |  | `AntiCheeseMatrix.cell` |
+| `AntiCheeseMatrix.ranking` | 163–167 |  | `AntiCheeseMatrix.mean` |
+| `AntiCheeseMatrix.toJSON` | 169–176 |  |  |
+| `AntiCheeseMatrix.fromJSON` | 178–189 |  |  |
+| `flood` | 200–246 | 1 | `key` |
+| `key` | 206–206 | 2 |  |
+| `enclosure` | 252–256 | 1 | `flood` |
+| `CheeseDetector.constructor` | 267–279 |  |  |
+| `CheeseDetector.noteAttack` | 282–284 |  |  |
+| `CheeseDetector.noteShot` | 287–289 |  |  |
+| `CheeseDetector.update` | 298–379 |  | `enclosure` |
+
+## modules/ai-director/src/director.js · 943 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `AIDirector.constructor` | 73–109 |  |  |
+| `AIDirector.phase` | 113–115 |  |  |
+| `AIDirector.activeTactic` | 117–119 |  |  |
+| `AIDirector.persona` | 121–123 | 2 |  |
+| `AIDirector.hasLead` | 125–127 |  |  |
+| `AIDirector.leadPoint` | 130–137 |  |  |
+| `AIDirector.fieldFor` | 140–162 | 3 | `grid.js:flowField` |
+| `AIDirector.goalCell` | 168–177 | 2 | `grid.js:moveCost` |
+| `AIDirector.pathless` | 180–188 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
+| `AIDirector.enclosedTarget` | 191–194 |  |  |
+| `AIDirector.unawareShare` | 196–207 |  |  |
+| `AIDirector.setDir` | 209–215 | 4 |  |
+| `AIDirector.steerTo` | 218–234 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
+| `AIDirector.steerDirect` | 236–243 | 2 | `AIDirector.setDir` |
+| `AIDirector.steerAway` | 246–277 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
+| `AIDirector.strafe` | 280–286 |  | `AIDirector.setDir` |
+| `AIDirector.standable` | 288–291 | 5 |  |
+| `AIDirector.findCover` | 294–317 |  | `AIDirector.standable` |
+| `AIDirector.findFiringSpot` | 320–342 |  | `AIDirector.standable` |
+| `AIDirector.cellNear` | 345–367 |  | `AIDirector.standable` |
+| `AIDirector.wallToBreach` | 370–394 |  |  |
+| `AIDirector.call` | 397–411 |  | `AIDirector.emit` |
+| `AIDirector.register` | 416–428 | 1 |  |
+| `AIDirector.unregister` | 430–439 | 2 | `AIDirector.mobRecord` |
+| `AIDirector.mobRecord` | 441–444 | 2 |  |
+| `AIDirector.mobRecords` | 447–449 |  | `AIDirector.mobRecord` |
+| `AIDirector.actionCounts` | 452–456 |  |  |
+| `AIDirector.toPersona` | 458–460 | 6 | `AIDirector.emit` |
+| `AIDirector.emit` | 462–464 | 11 |  |
+| `AIDirector.tick` | 473–497 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.updateTrial` |
+| `AIDirector.syncMobs` | 499–509 | 1 | `AIDirector.unregister` |
+| `AIDirector.handleEvents` | 511–565 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.unregister` |
+| `AIDirector.perceive` | 568–597 | 1 | `AIDirector.persona`, `AIDirector.toPersona`, `memory.js:sense` |
+| `AIDirector.detect` | 600–619 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.macro` | 623–649 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
+| `AIDirector.aliveCost` | 651–655 | 3 |  |
+| `AIDirector.spawnPoint` | 658–686 | 2 | `AIDirector.standable` |
+| `AIDirector.nearFree` | 689–701 | 1 | `AIDirector.standable` |
+| `AIDirector.waveWeights` | 704–715 | 1 |  |
+| `AIDirector.pickKind` | 717–722 | 1 | `AIDirector.waveWeights` |
+| `AIDirector.doSpawn` | 724–733 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
+| `AIDirector.forceSpawn` | 740–744 |  | `AIDirector.doSpawn` |
+| `AIDirector.spawnWave` | 746–756 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
+| `AIDirector.returnNemesis` | 758–776 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
+| `AIDirector.promoted` | 778–782 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.counterMult` | 787–790 | 2 | `cheese.js:counterCost` |
+| `AIDirector.counterPossible` | 793–795 | 1 | `AIDirector.counterMult` |
+| `AIDirector.counterPlan` | 798–817 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
+| `AIDirector.prepareTrial` | 824–841 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
+| `AIDirector.startTrial` | 843–869 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
+| `AIDirector.updateTrial` | 871–919 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
+| `AIDirector.contextFor` | 922–935 |  |  |
+| `AIDirector.endSession` | 938–941 |  |  |
+
+## modules/ai-director/src/grid.js · 345 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Grid.constructor` | 35–44 |  |  |
+| `Grid.idx` | 46–48 | 5 |  |
+| `Grid.inside` | 50–52 | 4 |  |
+| `Grid.cellAt` | 54–58 | 2 | `Grid.idx`, `Grid.inside` |
+| `Grid.heightAt` | 60–63 |  | `Grid.cellAt` |
+| `Grid.standable` | 66–68 |  |  |
+| `Grid.breakable` | 71–74 | 2 |  |
+| `Grid.setTerrain` | 76–81 |  | `Grid.idx` |
+| `Grid.setStructure` | 84–90 |  | `Grid.idx` |
+| `Grid.setLiquid` | 92–95 |  | `Grid.idx` |
+| `Grid.placeBlock` | 98–104 |  |  |
+| `Grid.breakBlock` | 107–113 |  | `Grid.breakable` |
+| `Grid.clearStack` | 116–126 |  | `Grid.breakable` |
+| `Grid.los` | 133–172 |  | `Grid.inside` |
+| `Grid.wallAt` | 175–179 | 1 | `Grid.inside` |
+| `Grid.narrow` | 182–186 | 1 | `Grid.wallAt` |
+| `Grid.reachable` | 189–191 |  |  |
+| `flowField` | 202–248 | 2 | `costArray` |
+| `costArray` | 256–270 | 1 | `moveCost` |
+| `moveCost` | 273–290 | 4 | `Grid.narrow` |
+| `FlowCache.constructor` | 294–299 |  |  |
+| `FlowCache.get` | 301–314 |  | `flowField` |
+| `stepAlong` | 321–344 | 1 | `Grid.cellAt`, `Grid.idx`, `Grid.inside`, `moveCost` |
+
+## modules/ai-director/src/index.js · 16 строк
+
+_нет функций_
+
+## modules/ai-director/src/memory.js · 212 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SensoryMemory.constructor` | 29–43 |  |  |
+| `SensoryMemory.confidence` | 45–47 | 1 |  |
+| `SensoryMemory.known` | 49–51 |  | `SensoryMemory.confidence` |
+| `SensoryMemory.sight` | 54–67 | 1 |  |
+| `SensoryMemory.sound` | 70–80 | 1 |  |
+| `SensoryMemory.adopt` | 83–95 |  |  |
+| `SensoryMemory.copyFrom` | 97–108 |  |  |
+| `sense` | 121–148 | 1 | `SensoryMemory.sight`, `SensoryMemory.sound`, `mobs.js:eyeHeight` |
+| `MemoryMap.constructor` | 152–158 |  |  |
+| `MemoryMap.index` | 160–164 | 4 |  |
+| `MemoryMap.noteSighting` | 166–168 |  | `MemoryMap.index` |
+| `MemoryMap.noteDanger` | 170–172 |  | `MemoryMap.index` |
+| `MemoryMap.dangerAt` | 174–176 |  | `MemoryMap.index` |
+| `MemoryMap.heatAt` | 178–180 |  | `MemoryMap.index` |
+| `MemoryMap.decay` | 183–190 |  |  |
+| `MemoryMap.hottest` | 193–206 |  |  |
+| `MemoryMap.toJSON` | 208–210 |  |  |
+
+## modules/ai-director/src/menace.js · 95 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MenaceGauge.constructor` | 44–51 |  |  |
+| `MenaceGauge.update` | 62–89 |  |  |
+| `MenaceGauge.budget` | 91–93 |  |  |
+
+## modules/ai-director/src/mobs.js · 178 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `groundSpeed` | 16–19 | 1 |  |
+| `eyeHeight` | 108–108 | 6 |  |
+| `mobSpeed` | 138–142 | 1 | `groundSpeed` |
+| `meleeReach` | 145–147 | 3 |  |
+| `afterArmor` | 150–154 | 2 |  |
+| `explosionDamage` | 157–162 | 1 |  |
+| `breakTicks` | 165–168 |  |  |
+
+## modules/ai-director/src/nemesis.js · 212 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `NemesisMemory.constructor` | 27–34 |  |  |
+| `NemesisMemory.track` | 37–44 |  |  |
+| `NemesisMemory.onDamage` | 47–53 |  |  |
+| `NemesisMemory.onKill` | 56–65 |  | `NemesisMemory.promote` |
+| `NemesisMemory.onCounterSuccess` | 68–77 |  |  |
+| `NemesisMemory.onMobDied` | 80–95 |  |  |
+| `NemesisMemory.onMobLeft` | 98–108 | 1 |  |
+| `NemesisMemory.maybePromote` | 111–127 |  | `NemesisMemory.promote` |
+| `NemesisMemory.promote` | 129–166 | 2 |  |
+| `NemesisMemory.returnable` | 169–173 |  |  |
+| `NemesisMemory.boost` | 176–179 |  |  |
+| `NemesisMemory.nemesisOf` | 181–183 |  |  |
+| `NemesisMemory.record` | 185–187 |  |  |
+| `NemesisMemory.endSession` | 190–195 |  | `NemesisMemory.onMobLeft` |
+| `NemesisMemory.toJSON` | 197–199 |  |  |
+| `NemesisMemory.fromJSON` | 201–210 |  |  |
+
+## modules/ai-director/src/squad.js · 173 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Squad.constructor` | 26–37 |  |  |
+| `Squad.report` | 40–43 |  |  |
+| `Squad.broadcast` | 46–48 |  |  |
+| `Squad.update` | 54–98 |  | `Squad.updateSync`, `ang` |
+| `ang` | 74–80 | 1 |  |
+| `Squad.updateSync` | 100–119 | 1 |  |
+| `Squad.staging` | 121–123 |  |  |
+| `SquadManager.constructor` | 127–131 |  |  |
+| `SquadManager.create` | 133–137 |  |  |
+| `SquadManager.join` | 139–143 |  | `SquadManager.leave` |
+| `SquadManager.leave` | 145–155 | 1 |  |
+| `SquadManager.update` | 162–171 |  | `update` |
+
+## modules/ai-director/src/utility.js · 104 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 8–8 | 1 |  |
+| `consideration` | 34–38 |  |  |
+| `utilityAction` | 41–43 |  |  |
+| `scoreAction` | 46–60 | 1 | `clamp01` |
+| `UtilityReasoner.constructor` | 68–72 |  |  |
+| `UtilityReasoner.choose` | 81–95 |  | `scoreAction` |
+| `UtilityReasoner.lastScores` | 98–102 |  |  |
+
+## modules/ai-director/test/cheese.test.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `pick` | 63–66 |  |  |
+| `feed` | 79–86 |  |  |
+
+## modules/ai-director/test/core.test.mjs · 200 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `near` | 11–11 |  |  |
+| `ok` | 45–45 |  | `bt.js:act` |
+| `fail` | 46–46 |  | `bt.js:act` |
+| `run` | 47–47 |  | `bt.js:act` |
+
+## modules/ai-director/test/director.test.mjs · 129 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `strip` | 12–15 |  |  |
+| `drive` | 69–81 |  | `arenas.js:makeArena`, `bot.js:makePolicy` |
+| `share` | 86–86 |  |  |
+
+## modules/ai-director/test/grid.test.mjs · 125 строк
+
+_нет функций_
+
+## modules/ai-director/test/world.test.mjs · 258 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `world` | 8–11 |  |  |
+| `near` | 13–13 |  |  |
+
 ## modules/character-engine/src/emotion.js · 231 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -973,7 +1370,7 @@ _нет функций_
 |---|---|---|---|
 | `clamp01` | 97–97 | 5 |  |
 | `archetypeOf` | 100–112 | 1 |  |
-| `makePersona` | 120–138 | 3 | `archetypeOf`, `clamp01`, `rng.js:hashSeed` |
+| `makePersona` | 120–138 | 4 | `archetypeOf`, `clamp01`, `rng.js:hashSeed` |
 | `mutateTraits` | 141–148 | 1 | `clamp01` |
 | `pct` | 150–150 | 1 | `clamp01` |
 | `toAppCharacterFields` | 156–171 | 1 | `pct` |
@@ -1354,7 +1751,7 @@ _нет функций_
 |---|---|---|---|
 | `yawTo` | 11–13 | 2 |  |
 | `heightAtRange` | 19–38 | 2 |  |
-| `solvePitch` | 45–62 | 1 | `f`, `heightAtRange` |
+| `solvePitch` | 45–62 | 2 | `f`, `heightAtRange` |
 | `f` | 48–51 | 1 | `heightAtRange` |
 | `traceShot` | 68–90 | 4 | `voxel.js:segmentBoxT` |
 | `aimAt` | 96–130 | 1 | `solvePitch`, `traceShot`, `yawTo` |
@@ -1440,7 +1837,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `EvalPool.constructor` | 22–34 |  | `EvalPool.spawn` |
-| `EvalPool.spawn` | 36–44 | 5 | `EvalPool.done`, `EvalPool.fail` |
+| `EvalPool.spawn` | 36–44 | 4 | `EvalPool.done`, `EvalPool.fail` |
 | `EvalPool.run` | 47–57 |  | `EvalPool.pump` |
 | `EvalPool.pump` | 59–69 | 4 | `EvalPool.expire` |
 | `EvalPool.done` | 71–85 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
@@ -1888,7 +2285,7 @@ _нет функций_
 | `sum` | 64–64 | 2 |  |
 | `mean` | 65–65 | 1 | `sum` |
 | `totals` | 66–70 | 1 |  |
-| `groupBy` | 107–116 | 1 | `outcomeStats` |
+| `groupBy` | 107–116 | 1 | `cheese.js:key`, `outcomeStats` |
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
