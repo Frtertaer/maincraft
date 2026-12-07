@@ -485,8 +485,9 @@ export class Warden {
       const y = by + this.rng.int(-v, v);
       const z = bz + this.rng.int(-h, h);
       if (!this.world.inBounds(x, Math.max(0, y), z)) continue;
+      // RandomPos.moveUpOutOfSolid: вверх, пока твёрдо, но не выше границы мира (за ней get() — бедрок)
       let yy = Math.min(y, this.world.sy - 1);
-      while (yy > 0 && this.world.solid(x, yy, z)) yy++;
+      while (yy < this.world.sy && this.world.solid(x, yy, z)) yy++;
       if (yy >= this.world.sy) continue;
       const node = this.nav.nodeAt(x + 0.5, yy, z + 0.5);
       if (node >= 0) return this.nav.coords(node, [0, 0, 0]);

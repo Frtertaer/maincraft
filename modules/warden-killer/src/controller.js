@@ -3,6 +3,7 @@
  *
  * Фазы:
  *   analyze — анализ арены порциями (SiteAnalysis — генератор, бюджет в единицах работы, без часов);
+ *   verify  — кандидаты по оценке; для столбов — проверка выстрела по клеткам, где остановится Варден;
  *   goto    — путь к выбранной позиции: бег, пока Варден появляется или далеко; ближе stealthRadius —
  *             подкрадывание (шаги и приземления не слышны);
  *   build   — столб из шерсти (установка шерсти и приземление на неё не слышны) или тоннель 1×2 в скале;
@@ -12,7 +13,7 @@
  * Надстройки: отвлечение снежком (Варден идёт к месту падения, а не к позиции бота) и поддержание таймера
  * закапывания (снежок в радиусе 30 даёт +10 гнева и обновляет DIG_COOLDOWN).
  */
-import { WARDEN, SONIC_BOOM } from "./mechanics.js";
+import { PLAYER, WARDEN, SONIC_BOOM } from "./mechanics.js";
 import { SiteAnalysis } from "./planner.js";
 import { PathFollower, steer } from "./motion.js";
 import { arrowShot, planThrow, wardenBox } from "./shooting.js";
@@ -38,6 +39,7 @@ export const PARAM_SPACE = Object.freeze({
   lureDelay: [0, 200, 40],
   lureMaxDist: [8, 40, 26],
   callGap: [30, 200, 60],
+  tripMargin: [50, 500, 200],
   aimLead: [0, 1.5, 1],
   drawTicks: [20, 24, 20],
   minRobust: [0, 4, 3],
@@ -63,6 +65,24 @@ const HEAL_ORDER = ["potion_healing_2", "golden_apple", "enchanted_golden_apple"
 const FOOD_ORDER = ["golden_carrot", "steak", "bread"];
 const EAR = WARDEN.eyeHeight;
 const LISTEN = WARDEN.listenerRadius;
+/** Дальность обновления таймера закапывания: бот ближе 30 блоков к Вардену, когда тот слышит снаряд (с запасом). */
+const REFRESH_RANGE = WARDEN.projectileAngerDistance - 4;
+/** Скорость бега бота, блоков за тик (5.6 бл/с). */
+const SPRINT_PER_TICK = 0.28;
+/** Предел длительности вылазки, тиков. */
+const TRIP_MAX = 700;
+/** Проверка столбов перед выбором: проверок выстрела за тик, столбов всего, допуск «почти ближайших» клеток. */
+const VERIFY_CHECKS_PER_TICK = 3;
+const VERIFY_MAX = 24;
+const REST_TIE = 0.3;
+const REST_MAX = 6;
+/** Обход края столба без выстрела: начало (тиков без выстрела), время на точку, порядок сдвигов на 45°. */
+const EDGE_SEARCH_START = 40;
+const EDGE_DWELL = 25;
+const EDGE_ORDER = [0, 1, -1, 2, -2, 3, -3, 4];
+/** После стольких тиков без выстрела требование устойчивости к разбросу ослабляется до 1 и до 0 из 4. */
+const ROBUST_RELAX_1 = 150;
+const ROBUST_RELAX_2 = 400;
 
 function dist3(ax, ay, az, bx, by, bz) {
   return Math.hypot(ax - bx, ay - by, az - bz);
@@ -99,10 +119,12 @@ export class WardenController {
     this.lureWait = 0;
     this.lureGen = null;
     this.lurePath = null;
+    this.trip = null;
+    this.heardAt = -1;
     this.distractCursor = 0;
     this.offset = [0, 0];
     this.buildTicks = 0;
-    this.events = { chosenAt: -1, readyAt: -1, firstShotAt: -1, distractions: 0, calls: 0, refreshes: 0, replans: 0, shots: 0, excursions: 0 };
+    this.events = { chosenAt: -1, readyAt: -1, firstShotAt: -1, distractions: 0, calls: 0, refreshes: 0, replans: 0, shots: 0, excursions: 0, trips: 0, rejected: 0 };
   }
 
   planSummary() {
@@ -123,9 +145,23 @@ export class WardenController {
     this.lastAnger = w.anger;
     const a = {};
     if (!w.alive) return a;
+    if (this.trip) {
+      this.tickTrip(obs, a);
+      return a;
+    }
+    if (this.shouldTrip(obs)) {
+      this.startTrip(obs);
+      if (this.trip) {
+        this.tickTrip(obs, a);
+        return a;
+      }
+    }
     switch (this.phase) {
       case "analyze":
         this.tickAnalyze(obs, a);
+        break;
+      case "verify":
+        this.tickVerify(obs, a);
         break;
       case "goto":
         this.tickGoto(obs, a);
@@ -168,7 +204,119 @@ export class WardenController {
   tickAnalyze(obs, a) {
     this.sa.step(ANALYSIS_BUDGET);
     a.sneak = this.needStealth(obs);
-    if (this.sa.done) this.choose(obs);
+    if (this.sa.done) this.startVerify(obs);
+  }
+
+  // ---------- проверка столбов: будет ли Варден виден с вершины ----------
+  /** Кандидаты по возрастанию оценки; дальше по одному проверяются столбы (тоннели проверены створом). */
+  startVerify(obs) {
+    this.ranked = this.sa.candidates
+      .map((c, i) => [this.score(c, obs), i, c])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .map((x) => x[2]);
+    this.vi = 0;
+    this.vstate = null;
+    this.verified = 0;
+    this.phase = "verify";
+    this.tickVerifyChecks(obs);
+  }
+
+  tickVerify(obs, a) {
+    a.sneak = this.needStealth(obs);
+    this.tickVerifyChecks(obs);
+  }
+
+  /**
+   * Варден в бою идёт к узлу, ближайшему к клетке бота (частичный путь; та же метрика, что в A*): для столба —
+   * к ближайшим к вершине клеткам R (кроме колонны самого столба). Столб принимается, если по каждой такой
+   * клетке есть устойчивый выстрел с края вершины (до трёх точек края). Иначе — следующий кандидат.
+   */
+  tickVerifyChecks(obs) {
+    let checks = 0;
+    while (checks < VERIFY_CHECKS_PER_TICK) {
+      if (this.vi >= this.ranked.length || this.verified >= VERIFY_MAX) {
+        this.commit(this.ranked[0] ?? null, obs);
+        return;
+      }
+      const c = this.ranked[this.vi];
+      if (c.type !== "pillar") {
+        this.commit(c, obs);
+        return;
+      }
+      if (!this.vstate) {
+        this.vstate = { nodes: this.restNodes(c), k: 0, pos: 0 };
+        this.verified++;
+        checks++;
+        continue;
+      }
+      const V = this.vstate;
+      if (V.k >= V.nodes.length) {
+        this.commit(c, obs);
+        return;
+      }
+      checks++;
+      if (this.shootableFrom(c, V.nodes[V.k], V.pos)) {
+        V.k++;
+        V.pos = 0;
+      } else if (++V.pos >= 3) {
+        this.events.rejected++;
+        this.vi++;
+        this.vstate = null;
+      }
+    }
+  }
+
+  /** Клетки R, где остановится Варден у столба c: ближайшие к вершине (с допуском REST_TIE), до REST_MAX. */
+  restNodes(c) {
+    const sa = this.sa;
+    const tx = c.x + 0.5;
+    const ty = c.y + c.N;
+    const tz = c.z + 0.5;
+    const c3 = [0, 0, 0];
+    const near = [];
+    let best = Infinity;
+    for (let k = 0; k < sa.rNodes.length; k++) {
+      const i = sa.rNodes[k];
+      sa.wNav.coords(i, c3);
+      if (c3[0] === c.x && c3[2] === c.z && c3[1] >= c.y && c3[1] < c.y + c.N) continue; // колонна столба
+      const d = Math.sqrt((c3[0] + 0.5 - tx) ** 2 + (c3[1] - ty) ** 2 + (c3[2] + 0.5 - tz) ** 2);
+      if (d <= best + REST_TIE) {
+        near.push([d, i]);
+        if (d < best) best = d;
+      }
+    }
+    return near
+      .filter(([d]) => d <= best + REST_TIE)
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .slice(0, REST_MAX)
+      .map(([, i]) => i);
+  }
+
+  /** Есть ли с вершины столба c устойчивый выстрел по Вардену в клетке node: точка края k (к нему, ±45°). */
+  shootableFrom(c, node, k) {
+    const n = this.sa.wNav.coords(node, [0, 0, 0]);
+    const cx = c.x + 0.5;
+    const cz = c.z + 0.5;
+    const ang = Math.atan2(n[2] + 0.5 - cz, n[0] + 0.5 - cx) + [0, Math.PI / 4, -Math.PI / 4][k];
+    const ox = cx + Math.max(-0.72, Math.min(0.72, Math.cos(ang) * 1.02));
+    const oz = cz + Math.max(-0.72, Math.min(0.72, Math.sin(ang) * 1.02));
+    const oy = c.y + c.N + PLAYER.crouchEyeHeight - 0.1;
+    const w = { x: n[0] + 0.5, y: n[1], z: n[2] + 0.5, vx: 0, vz: 0 };
+    return !!arrowShot(this.world, ox, oy, oz, w, { lead: 0, minRobust: this.p.minRobust });
+  }
+
+  /** Зафиксировать выбор (null — кандидатов нет: бой с места). */
+  commit(best, obs) {
+    this.events.chosenAt = obs.tick;
+    this.ranked = null;
+    this.vstate = null;
+    if (!best) {
+      this.phase = "engage";
+      return;
+    }
+    this.plan = best;
+    this.follower = new PathFollower(this.sa.bNav, this.sa.pathTo(best.stand));
+    this.phase = "goto";
   }
 
   score(c, obs) {
@@ -191,26 +339,6 @@ export class WardenController {
     } else s += p.wSpot + 3000;
     if (ready > p.deadline) s += 300 + 2 * (ready - p.deadline);
     return s;
-  }
-
-  choose(obs) {
-    let best = null;
-    let bestS = Infinity;
-    for (const c of this.sa.candidates) {
-      const s = this.score(c, obs);
-      if (s < bestS) {
-        bestS = s;
-        best = c;
-      }
-    }
-    this.events.chosenAt = obs.tick;
-    if (!best) {
-      this.phase = "engage";
-      return;
-    }
-    this.plan = best;
-    this.follower = new PathFollower(this.sa.bNav, this.sa.pathTo(best.stand));
-    this.phase = "goto";
   }
 
   replan(obs) {
@@ -309,13 +437,27 @@ export class WardenController {
     const me = obs.me;
     const t = obs.tick;
     if (this.wardenBusy(w) || w.anger >= WARDEN.angerAngry || w.pose === "roaring") return;
-    if (!((me.inv.snowball ?? 0) > 0) || me.using || me.throwDelay > 0) return;
     if (t - this.lastThrowTick < this.p.distractGap) return;
-    const [sx, sy, sz] = this.siteCenter();
+    const [sx, , sz] = this.siteCenter();
     const dWS = Math.hypot(w.x - sx, w.z - sz);
     const refresh = t - this.angerUpTick > this.p.deadline && Math.hypot(w.x - me.x, w.z - me.z) < WARDEN.projectileAngerDistance - 1.5;
     if (dWS > this.p.distractRadius && !refresh) return;
-    // точка падения: за Варденом, от места работ. Один вариант броска за тик (бюджет), по кругу.
+    if (this.throwBeyond(obs, a) && refresh) this.events.refreshes++;
+    else if (a.throwSnowball) this.events.distractions++;
+  }
+
+  /**
+   * Снежок за Вардена, от места работ: падение слышно Вардену (радиус 16 от глаз), в него не попадаем.
+   * Слышимый снаряд владельца ближе 30 блоков: +10 гнева (обновляет таймер закапывания), а точка падения
+   * становится местом беспокойства — Варден уходит от места работ. Один вариант броска за тик (бюджет), по кругу.
+   * true — бросок выполнен в этом тике.
+   */
+  throwBeyond(obs, a) {
+    const w = obs.warden;
+    const me = obs.me;
+    if (!((me.inv.snowball ?? 0) > 0) || me.using || me.throwDelay > 0) return false;
+    const [sx, , sz] = this.siteCenter();
+    const dWS = Math.hypot(w.x - sx, w.z - sz);
     let ux = w.x - sx;
     let uz = w.z - sz;
     const ul = Math.hypot(ux, uz) || 1;
@@ -327,20 +469,127 @@ export class WardenController {
     const tx = w.x + (ux * c - uz * sn) * k;
     const tz = w.z + (ux * sn + uz * c) * k;
     const plan = planThrow(this.world, me.x, me.eyeY - 0.1, me.z, tx, w.y, tz, wardenBox(w));
-    if (!plan || plan.err > 3.5) return;
+    if (!plan || plan.err > 3.5) return false;
     const [lx, ly, lz] = plan.land;
-    if (!this.hears(w, lx, ly, lz, -1)) return;
-    if (Math.hypot(lx - sx, lz - sz) < dWS + 2) return;
+    if (!this.hears(w, lx, ly, lz, -1)) return false;
+    if (Math.hypot(lx - sx, lz - sz) < dWS + 2) return false;
     a.yaw = plan.yaw;
     a.pitch = plan.pitch;
     a.throwSnowball = true;
     a.sneak = true;
+    a.move = null;
     a.dig = null;
     a.place = null;
     a.use = null;
-    this.lastThrowTick = t;
-    if (refresh) this.events.refreshes++;
-    else this.events.distractions++;
+    this.lastThrowTick = obs.tick;
+    // когда Варден услышит падение: полёт + путь сигнала (VibrationSystem: floor(расстояния) тиков)
+    this.heardAt = obs.tick + plan.ticks + Math.floor(dist3(w.x, w.y + EAR, w.z, lx, ly, lz)) + 2;
+    return true;
+  }
+
+  // ---------- вылазка: обновить таймер закапывания издалека ----------
+  /**
+   * Варден закапывается через 1200 тиков без прироста гнева (WardenAi.setDigCooldown). Пока позиция готовится
+   * (путь или тоннель), бот следит за оценкой этого срока (последний видимый прирост гнева + 1200) и, если
+   * Варден дальше дальности обновления, заранее выходит к нему: бросок снежка из-за 30 блоков гнева не даёт.
+   */
+  shouldTrip(obs) {
+    if (!this.plan || (this.phase !== "goto" && this.phase !== "build")) return false;
+    if (this.phase === "build" && this.plan.type === "pillar" && this.pillar && this.pillar.k > 0) return false; // со столба не уйти
+    const w = obs.warden;
+    if (this.wardenBusy(w) || w.anger >= WARDEN.angerAngry || w.pose === "roaring") return false;
+    const me = obs.me;
+    if (!((me.inv.snowball ?? 0) > 0) || !me.onGround) return false;
+    const d = Math.hypot(w.x - me.x, w.z - me.z);
+    if (d < REFRESH_RANGE) return false;
+    const remaining = this.angerUpTick + WARDEN.digCooldown - obs.tick;
+    const tripTicks = ((d - REFRESH_RANGE + 4) / SPRINT_PER_TICK) * 1.5 + 40;
+    return remaining < tripTicks + this.p.tripMargin;
+  }
+
+  startTrip(obs) {
+    const nav = this.sa.bNav;
+    const me = obs.me;
+    const w = obs.warden;
+    const start = nav.nodeAt(me.x, me.y, me.z);
+    if (start < 0) return;
+    this.trip = {
+      stage: "plan",
+      t0: obs.tick,
+      gen: nav.pathGen(start, this.standCellNear(w.x, w.y, w.z), { target: [w.x, w.y, w.z], maxNodes: 4000 }, 250),
+      path: null,
+      follower: null,
+      tries: 0,
+    };
+    this.events.trips++;
+  }
+
+  /** Назад по пройденной части пути вылазки; если путь ещё не найден — вылазка отменяется. */
+  tripBack() {
+    const T = this.trip;
+    if (!T.path) {
+      this.trip = null;
+      return;
+    }
+    const back = T.path.slice(0, Math.min(T.path.length, T.follower.i + 1)).reverse();
+    T.follower = new PathFollower(this.sa.bNav, back);
+    T.stage = "back";
+  }
+
+  tickTrip(obs, a) {
+    const T = this.trip;
+    const me = obs.me;
+    const w = obs.warden;
+    const hostile = w.anger >= WARDEN.angerAngry || w.pose === "roaring";
+    if (T.stage !== "back" && (hostile || obs.tick - T.t0 > TRIP_MAX)) {
+      this.tripBack();
+      if (!this.trip) return;
+    }
+    const stealth = this.needStealth(obs);
+    if (T.stage === "plan") {
+      a.sneak = stealth;
+      const r = T.gen.next();
+      if (!r.done) return;
+      T.gen = null;
+      if (r.value.path.length < 2) {
+        this.trip = null;
+        return;
+      }
+      T.path = r.value.path;
+      T.follower = new PathFollower(this.sa.bNav, T.path);
+      T.stage = "go";
+    }
+    if (T.stage === "go") {
+      const d = Math.hypot(w.x - me.x, w.z - me.z);
+      if (d < REFRESH_RANGE + 1 && obs.tick - this.lastThrowTick >= 20 && this.throwBeyond(obs, a)) {
+        // гнев за снаряд считается, только если владелец ближе 30 блоков в момент, когда Варден услышал падение
+        this.events.refreshes++;
+        T.stage = "wait";
+        return;
+      }
+      const r = T.follower.step(me, { stealth, sprint: !stealth });
+      a.move = r.move;
+      a.jump = r.jump;
+      a.sneak = r.sneak || (!me.onGround && stealth);
+      a.sprint = r.sprint;
+      if (r.done || r.stuck) {
+        a.move = null;
+        if (++T.tries > 40) this.tripBack();
+      }
+      return;
+    }
+    if (T.stage === "wait") {
+      a.sneak = true;
+      if (obs.tick >= this.heardAt || Math.hypot(w.x - me.x, w.z - me.z) > REFRESH_RANGE + 2) this.tripBack();
+      return;
+    }
+    // back: к месту, откуда вышли; затем прежняя фаза продолжается с того же места
+    const r = T.follower.step(me, { stealth, sprint: !stealth });
+    a.move = r.move;
+    a.jump = r.jump;
+    a.sneak = r.sneak || (!me.onGround && stealth);
+    a.sprint = r.sprint;
+    if (r.done || r.stuck) this.trip = null;
   }
 
   // ---------- бой ----------
@@ -371,10 +620,14 @@ export class WardenController {
     return false;
   }
 
-  /** Стрельба, если есть чистый выстрел: натяжка, выпуск при полной. */
+  /**
+   * Стрельба, если есть чистый выстрел: натяжка, выпуск при полной. Чем дольше нет выстрела, тем меньше
+   * требуется устойчивости к разбросу (промах стоит стрелы, а звук её падения тоже держит гнев Вардена).
+   */
   shoot(obs, a) {
     const me = obs.me;
-    const sol = arrowShot(this.world, me.x, me.eyeY - 0.1, me.z, obs.warden, { lead: this.p.aimLead, minRobust: this.p.minRobust });
+    const minRobust = this.noShot > ROBUST_RELAX_2 ? 0 : this.noShot > ROBUST_RELAX_1 ? Math.min(1, this.p.minRobust) : this.p.minRobust;
+    const sol = arrowShot(this.world, me.x, me.eyeY - 0.1, me.z, obs.warden, { lead: this.p.aimLead, minRobust });
     if (!sol) return false;
     a.use = "bow";
     a.yaw = sol.yaw;
@@ -444,11 +697,18 @@ export class WardenController {
       return;
     }
     this.noShot++;
-    // встать на край со стороны Вардена: стрела уходит вниз мимо столба
+    // встать на край со стороны Вардена: стрела уходит вниз мимо столба. Если выстрела долго нет (Варден
+    // за выступом), обойти 8 точек края, начиная с ближайших к направлению на Вардена
     const ux = w.x - cx;
     const uz = w.z - cz;
     const ul = Math.hypot(ux, uz);
-    if (ul > 0.25) {
+    if (this.noShot > EDGE_SEARCH_START && ul > 0.25) {
+      const base = Math.round(Math.atan2(uz, ux) / (Math.PI / 4));
+      const k = Math.floor((this.noShot - EDGE_SEARCH_START) / EDGE_DWELL) % EDGE_ORDER.length;
+      const ang = ((base + EDGE_ORDER[k]) * Math.PI) / 4;
+      this.offset[0] = Math.max(-0.72, Math.min(0.72, Math.cos(ang) * 1.02));
+      this.offset[1] = Math.max(-0.72, Math.min(0.72, Math.sin(ang) * 1.02));
+    } else if (ul > 0.25) {
       this.offset[0] = Math.max(-0.72, Math.min(0.72, (ux / ul) * 0.75));
       this.offset[1] = Math.max(-0.72, Math.min(0.72, (uz / ul) * 0.75));
     }
@@ -586,10 +846,12 @@ export class WardenController {
       this.startRetreat();
       return;
     }
-    const r = this.follower.step(me, { stealth: true, sprint: false });
+    const stealth = this.needStealth(obs);
+    const r = this.follower.step(me, { stealth, sprint: !stealth });
     a.move = r.move;
     a.jump = r.jump;
-    a.sneak = r.sneak || !me.onGround;
+    a.sneak = r.sneak || (!me.onGround && stealth);
+    a.sprint = r.sprint;
     if (r.done || r.stuck) {
       a.move = null;
       this.lureWait++;

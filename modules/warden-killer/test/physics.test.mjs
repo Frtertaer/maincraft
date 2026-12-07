@@ -131,3 +131,29 @@ test("Навигация: подъём на блок требует места �
   assert.equal(new NavGraph(w2, { height: 2, maxDrop: 3 }).reachable(top).mark[w2.idx(10, 1, 2)], 0);
   assert.equal(new NavGraph(w2, { height: 3, maxDrop: 64 }).reachable(top).mark[w2.idx(10, 1, 2)], 1);
 });
+
+test("Прогулка Вардена (LandRandomPos): подъём из твёрдого ограничен верхом мира — нет зависания у сплошных стен", async () => {
+  // Регрессия: подъём шёл «пока твёрдо», а за верхом мира get() возвращает бедрок — бесконечный цикл.
+  const { Worker } = await import("node:worker_threads");
+  const code = `
+    import { parentPort } from "node:worker_threads";
+    import { World, AIR, DEEPSLATE } from ${JSON.stringify(new URL("../src/voxel.js", import.meta.url).href)};
+    import { Warden } from ${JSON.stringify(new URL("../src/warden.js", import.meta.url).href)};
+    import { Rng } from ${JSON.stringify(new URL("../../core/src/rng.js", import.meta.url).href)};
+    const w = new World(30, 12, 30);
+    for (let x = 0; x < 30; x++) for (let y = 0; y < 12; y++) for (let z = 0; z < 30; z++) w.set(x, y, z, DEEPSLATE);
+    for (let x = 13; x <= 16; x++) for (let z = 13; z <= 16; z++) for (let y = 1; y <= 4; y++) w.set(x, y, z, AIR);
+    const wd = new Warden(w, { x: 14.5, y: 1, z: 14.5, rng: new Rng("stroll"), id: 1, difficulty: "normal" });
+    let found = 0;
+    for (let i = 0; i < 3000; i++) if (wd.randomLandPos()) found++;
+    parentPort.postMessage(found);
+  `;
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(code)}`));
+  const res = await Promise.race([
+    new Promise((r) => worker.once("message", (m) => r({ ok: true, found: m }))),
+    new Promise((r) => setTimeout(() => r({ ok: false }), 8000)),
+  ]);
+  await worker.terminate();
+  assert.equal(res.ok, true, "randomLandPos не вернулся за 8 с");
+  assert.ok(res.found > 0, "в кармане есть куда пойти");
+});
