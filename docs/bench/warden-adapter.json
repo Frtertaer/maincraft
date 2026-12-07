@@ -1,0 +1,176 @@
+{
+  "generatedAt": "2026-12-07T10:49:37.642Z",
+  "pass": true,
+  "problems": [],
+  "seeds": {
+    "prefix": "val",
+    "from": 0,
+    "to": 499
+  },
+  "weights": "modules/warden-killer/weights/warden-tactics.json",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "workers": 4,
+  "node": "v22.23.5",
+  "seconds": 142.8,
+  "lags": [
+    {
+      "lag": 0,
+      "pingMs": 0,
+      "episodes": 500,
+      "outcomes": {
+        "win": 498,
+        "timeout": 2
+      },
+      "wins": 498,
+      "winrate": 0.996,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1171,
+        "p90": 1660,
+        "max": 2706
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1137
+      },
+      "killDeltaVsDirect": {
+        "p10": -18,
+        "p50": 26,
+        "p90": 78
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 47.01,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.02,
+        "equip": 0
+      },
+      "failures": [
+        {
+          "seed": "val45",
+          "tier": "T2",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        },
+        {
+          "seed": "val463",
+          "tier": "T1",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        }
+      ]
+    },
+    {
+      "lag": 2,
+      "pingMs": 100,
+      "episodes": 500,
+      "outcomes": {
+        "win": 498,
+        "timeout": 2
+      },
+      "wins": 498,
+      "winrate": 0.996,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1188,
+        "p90": 1662,
+        "max": 2704
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1137
+      },
+      "killDeltaVsDirect": {
+        "p10": -16,
+        "p50": 31,
+        "p90": 79
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 45.52,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.02,
+        "equip": 0
+      },
+      "failures": [
+        {
+          "seed": "val45",
+          "tier": "T2",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        },
+        {
+          "seed": "val463",
+          "tier": "T1",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        }
+      ]
+    },
+    {
+      "lag": 4,
+      "pingMs": 200,
+      "episodes": 500,
+      "outcomes": {
+        "win": 498,
+        "timeout": 2
+      },
+      "wins": 498,
+      "winrate": 0.996,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1190,
+        "p90": 1671,
+        "max": 2706
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1137
+      },
+      "killDeltaVsDirect": {
+        "p10": -12,
+        "p50": 36,
+        "p90": 86
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 47.51,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.01,
+        "equip": 0
+      },
+      "failures": [
+        {
+          "seed": "val45",
+          "tier": "T2",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        },
+        {
+          "seed": "val463",
+          "tier": "T1",
+          "outcome": "timeout",
+          "plan": "tunnel",
+          "direct": "win",
+          "error": null
+        }
+      ]
+    }
+  ]
+}

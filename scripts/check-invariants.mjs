@@ -24,6 +24,7 @@ export const SYSTEM_B_DIRS = [
   "modules/core/src",
   "modules/telemetry/src",
   "modules/warden-killer/src",
+  "modules/warden-killer/adapter",
   "modules/ai-director/src",
   "modules/hardcore-governor/src",
   "modules/chaos-director/src",

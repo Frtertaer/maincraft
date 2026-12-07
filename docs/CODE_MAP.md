@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 116 · функций: 1060 · рёбер вызова: 1249
+Файлов: 121 · функций: 1133 · рёбер вызова: 1311
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1070,6 +1070,77 @@ _нет функций_
 | `fakeClock` | 6–9 |  |  |
 | `run` | 51–58 |  |  |
 
+## modules/warden-killer/adapter/mineflayer.js · 583 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `blockType` | 56–70 | 2 |  |
+| `component` | 77–79 | 2 |  |
+| `simItem` | 82–89 | 2 | `component` |
+| `enchantLevel` | 95–110 | 1 | `component` |
+| `countInventory` | 116–125 | 4 | `add` |
+| `add` | 118–121 | 1 | `simItem` |
+| `readLoadout` | 128–155 | 1 | `countInventory`, `enchantLevel` |
+| `yawAlong` | 158–160 | 1 |  |
+| `moveKeys` | 166–173 | 1 |  |
+| `WardenAdapter.constructor` | 195–224 |  | `WardenAdapter.blockUpdate`, `WardenAdapter.entityStatus`, `WardenAdapter.tick` |
+| `WardenAdapter.findWarden` | 226–234 | 1 |  |
+| `WardenAdapter.typeAt` | 237–248 | 1 | `blockType` |
+| `WardenAdapter.snapshot` | 251–302 | 1 | `WardenAdapter.typeAt` |
+| `WardenAdapter.start` | 305–319 |  | `WardenAdapter.findWarden`, `WardenAdapter.observe`, `WardenAdapter.snapshot`, `readLoadout`, `warmup.js:warmup` |
+| `WardenAdapter.stop` | 321–331 |  |  |
+| `WardenAdapter.entityStatus` | 333–337 | 1 |  |
+| `WardenAdapter.blockUpdate` | 339–350 | 1 | `blockType` |
+| `WardenAdapter.observe` | 352–408 | 2 | `countInventory` |
+| `WardenAdapter.tick` | 411–438 | 1 | `WardenAdapter.apply`, `WardenAdapter.observe` |
+| `WardenAdapter.hold` | 441–454 | 4 | `match` |
+| `match` | 443–443 | 1 | `simItem` |
+| `WardenAdapter.apply` | 456–489 | 1 | `WardenAdapter.applyDig`, `WardenAdapter.applyUse`, `WardenAdapter.hold`, `WardenAdapter.place`, `countInventory`, `moveKeys`, `yawAlong` |
+| `WardenAdapter.applyUse` | 492–528 | 1 | `WardenAdapter.hold`, `countInventory` |
+| `WardenAdapter.place` | 531–549 | 1 | `WardenAdapter.hold` |
+| `WardenAdapter.applyDig` | 552–581 | 1 | `WardenAdapter.hold` |
+
+## modules/warden-killer/adapter/simbot.js · 479 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Vec3.constructor` | 45–49 |  |  |
+| `Vec3.distanceTo` | 50–52 |  |  |
+| `Vec3.plus` | 53–55 | 1 |  |
+| `Vec3.offset` | 56–58 |  |  |
+| `Vec3.floored` | 59–61 |  |  |
+| `Vec3.equals` | 62–64 |  |  |
+| `Vec3.toString` | 65–67 |  |  |
+| `stateOf` | 86–90 | 1 |  |
+| `item` | 92–94 | 1 |  |
+| `enchants` | 96–96 | 2 |  |
+| `SimBot.constructor` | 107–153 |  | `SimBot.columnLoaded`, `SimBot.pushWarden`, `SimBot.showWarden`, `SimBot.stateAt`, `SimBot.syncInventory`, `SimBot.syncPlayer`, `body.js:Body.tickPlayer` |
+| `SimBot.heldItem` | 155–157 |  |  |
+| `SimBot.columnLoaded` | 160–166 | 2 |  |
+| `SimBot.stateAt` | 168–176 | 2 | `SimBot.columnLoaded`, `stateOf` |
+| `SimBot.blockAt` | 178–182 | 1 | `SimBot.stateAt` |
+| `SimBot.setControlState` | 185–187 |  |  |
+| `SimBot.clearControlStates` | 189–191 |  |  |
+| `SimBot.look` | 193–199 |  |  |
+| `SimBot.setQuickBarSlot` | 201–203 |  |  |
+| `SimBot.equip` | 205–209 |  |  |
+| `SimBot.activateItem` | 211–220 |  |  |
+| `SimBot.deactivateItem` | 222–225 |  |  |
+| `SimBot._placeBlockWithOptions` | 227–234 |  | `Vec3.plus` |
+| `SimBot.dig` | 236–245 |  | `SimBot.stopDigging` |
+| `SimBot.stopDigging` | 247–253 | 1 |  |
+| `SimBot.tick` | 257–268 | 1 | `SimBot.action`, `SimBot.afterStep`, `SimBot.tickEquips` |
+| `SimBot.tickEquips` | 272–287 | 1 | `SimBot.syncInventory` |
+| `SimBot.action` | 290–313 | 1 |  |
+| `SimBot.afterStep` | 315–347 | 1 | `SimBot.blockAt`, `SimBot.pushWarden`, `SimBot.showWarden`, `SimBot.syncInventory`, `SimBot.syncPlayer` |
+| `SimBot.syncPlayer` | 349–364 | 2 |  |
+| `SimBot.syncInventory` | 367–402 | 3 | `SimBot.make`, `SimBot.makeKind`, `enchants` |
+| `SimBot.makeKind` | 404–410 | 1 | `SimBot.make`, `enchants` |
+| `SimBot.make` | 412–416 | 2 | `item` |
+| `SimBot.pushWarden` | 419–436 | 2 |  |
+| `SimBot.showWarden` | 439–461 | 2 |  |
+| `runAdapterEpisode` | 468–478 |  | `SimBot.tick`, `sim.js:summarize` |
+
 ## modules/warden-killer/src/arena.js · 342 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -1109,7 +1180,7 @@ _нет функций_
 | `Body.move` | 71–122 | 1 | `Body.backOffFromEdge`, `Body.collideMove` |
 | `Body.backOffFromEdge` | 125–150 | 1 | `Body.box`, `noSupport` |
 | `noSupport` | 129–130 | 1 |  |
-| `Body.tickPlayer` | 158–198 | 1 | `Body.integrate` |
+| `Body.tickPlayer` | 158–198 | 2 | `Body.integrate` |
 | `Body.tickMob` | 204–223 |  | `Body.integrate` |
 | `Body.integrate` | 226–239 | 2 | `Body.move` |
 | `Body.tickPassive` | 242–244 |  | `Body.tickPlayer` |
@@ -1192,6 +1263,10 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `playEpisode` | 24–47 |  | `sim.js:summarize` |
+
+## modules/warden-killer/src/index.js · 17 строк
+
+_нет функций_
 
 ## modules/warden-killer/src/learn.js · 228 строк
 
@@ -1379,7 +1454,7 @@ _нет функций_
 | `Episode.finish` | 520–523 | 1 |  |
 | `runEpisode` | 530–546 |  | `Episode.observe`, `Episode.step`, `app-mock.js:now`, `summarize` |
 | `total` | 548–548 | 1 |  |
-| `summarize` | 555–603 | 2 | `q`, `total` |
+| `summarize` | 555–603 | 3 | `q`, `total` |
 | `q` | 567–567 | 1 |  |
 
 ## modules/warden-killer/src/vibrations.js · 111 строк
@@ -1469,7 +1544,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `warmup` | 18–30 |  |  |
+| `warmup` | 18–30 | 1 |  |
 
 ## modules/warden-killer/src/weights.js · 57 строк
 
@@ -1478,6 +1553,20 @@ _нет функций_
 | `parseWeights` | 19–31 | 1 | `learn.js:clampParams` |
 | `makeWeights` | 34–36 | 1 | `learn.js:clampParams` |
 | `loadWeights` | 42–56 | 1 | `parseWeights` |
+
+## modules/warden-killer/test/adapter.test.mjs · 366 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `physicsDir` | 14–19 |  |  |
+| `angle` | 21–21 |  |  |
+| `scripted` | 24–31 |  |  |
+| `run` | 33–35 |  |  |
+| `toLocal` | 38–38 |  |  |
+| `placeCell` | 41–53 |  |  |
+| `potion` | 74–74 |  |  |
+| `enchants` | 98–100 |  |  |
+| `near` | 165–165 |  |  |
 
 ## modules/warden-killer/test/controller.test.mjs · 118 строк
 
@@ -1567,6 +1656,14 @@ _нет функций_
 | `runStress` | 44–74 |  | `busy`, `cdpMetrics`, `serve.mjs:startStaticServer` |
 | `busy` | 62–62 | 1 |  |
 
+## scripts/bench/warden-adapter.mjs · 172 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 56–59 |  |  |
+| `q` | 97–97 |  |  |
+| `mean` | 98–98 |  |  |
+
 ## scripts/bench/warden-train.mjs · 150 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -1594,17 +1691,17 @@ _нет функций_
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
-## scripts/check-invariants.mjs · 205 строк
+## scripts/check-invariants.mjs · 206 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rel` | 34–34 |  |  |
-| `git` | 35–35 |  |  |
-| `walk` | 37–46 |  |  |
-| `isCode` | 48–48 |  |  |
-| `stripCommentsAndStrings` | 51–56 |  |  |
-| `check` | 59–59 |  |  |
-| `runChecks` | 180–194 |  |  |
+| `rel` | 35–35 |  |  |
+| `git` | 36–36 |  |  |
+| `walk` | 38–47 |  |  |
+| `isCode` | 49–49 |  |  |
+| `stripCommentsAndStrings` | 52–57 |  |  |
+| `check` | 60–60 |  |  |
+| `runChecks` | 181–195 |  |  |
 
 ## scripts/gen-code-map.mjs · 495 строк
 
