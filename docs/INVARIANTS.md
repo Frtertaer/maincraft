@@ -22,7 +22,7 @@
 | ID | Утверждение | Почему | Проверка |
 |---|---|---|---|
 | I1 | `agent/src/progression.js`, `agent/src/combat-reflex.js`, `agent/src/nether-fortress.js`, `agent/src/selftest.js` не меняются относительно базы ветки | спидран-бот (Незер, дракон) разрабатывается в отдельном контуре; любое изменение здесь ломает его слияние | `check-invariants` I1 (`git diff merge-base..HEAD` + рабочее дерево) |
-| I2 | Модули Системы B (`core`, `telemetry`, `warden-killer`, `ai-director`, `hardcore-governor`, `chaos-director`) не импортируют LLM-слой, сетевые модули, `fetch`, `WebSocket` и не вызывают `Math.random` | тик ≤ 2 мс и воспроизводимость: сеть и LLM в тике дают фризы и недетерминизм | `check-invariants` I2 (статический анализ импортов и кода) |
+| I2 | Модули Системы B (`core`, `telemetry`, `warden-killer`, `ai-director`, `hardcore-governor`, `chaos-director/src`) не импортируют LLM-слой, сетевые модули, `fetch`, `WebSocket` и не вызывают `Math.random`. Живые подключения к площадкам донатов — отдельно, в `modules/chaos-director/net` | тик ≤ 2 мс и воспроизводимость: сеть и LLM в тике дают фризы и недетерминизм | `check-invariants` I2 (статический анализ импортов и кода) |
 | I3 | В `modules/`, `server-pack/`, `scripts/` нет TODO/FIXME/XXX/HACK | никаких заглушек в критических путях | `check-invariants` I3 |
 | I4 | `modules/` не имеет runtime-зависимостей | модули работают в Node, браузере, Web Worker и оверлее без сборки зависимостей | `check-invariants` I4 |
 | I5 | Тесты не содержат тривиальных проверок вида `assert(true)` и в каждом файле есть реальные проверки | тест, который всегда зелёный, хуже отсутствия теста | `check-invariants` I5 |

@@ -54,7 +54,8 @@ modules/                      ESM, Node ≥ 22 и браузер, 0 runtime-за
   warden-killer/              [B] симулятор Вардена 1.21, тактический контроллер, самообучение, WardenAdapter
   ai-director/                [B] Макро-Директор (Menace Gauge), микро-мозги мобов, anti-cheese, рой, nemesis
   hardcore-governor/          [B] оценка риска смерти, вето самоубийственных действий
-  chaos-director/             [B] шина донатов/чата, каталог воздействий, лимитер, цены, голосования
+  chaos-director/             [B] шина донатов/чата, каталог воздействий, лимитер, цены, голосования;
+                              net/ — живые клиенты DonationAlerts, Twitch EventSub, YouTube (сеть вне Системы B)
   character-engine/           [A] личности мобов/боссов (seed + entityId), эмоции, async LLM-адаптер, фолбэк
   stream-overlay/             browser source оверлей 60 FPS (читает bridge/telemetry)
 server-pack/                  Paper-плагин (Java) + мост WebSocket + Docker/конфиги + документация

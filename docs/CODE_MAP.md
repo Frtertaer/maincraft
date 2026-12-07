@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 159 · функций: 1597 · рёбер вызова: 1826
+Файлов: 177 · функций: 1709 · рёбер вызова: 1929
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -52,7 +52,7 @@
 | `equipBestTool` | 905–927 | 1 |  |
 | `setupMovements` | 929–934 | 5 |  |
 | `goto` | 936–969 | 2 | `finish`, `finiteNumber`, `llm.js:LlmClient.reject` |
-| `finish` | 941–949 | 3 | `llm.test.mjs:fn` |
+| `finish` | 941–949 | 3 |  |
 | `onReached` | 954–954 |  | `finish` |
 | `onPath` | 955–960 |  | `finish`, `llm.js:LlmClient.reject` |
 | `sleep` | 971–973 | 4 |  |
@@ -188,7 +188,7 @@ _нет функций_
 |---|---|---|---|
 | `normalizeTrigger` | 6–14 | 2 |  |
 | `matchCustomCommand` | 20–37 | 1 | `normalizeTrigger` |
-| `parseCommand` | 39–141 | 3 | `matchCustomCommand`, `normalizeMode` |
+| `parseCommand` | 39–141 | 5 | `matchCustomCommand`, `normalizeMode` |
 | `normalizeMode` | 143–150 | 1 |  |
 
 ## agent/src/config.js · 649 строк
@@ -335,10 +335,10 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `VoiceClient.constructor` | 7–12 |  |  |
-| `VoiceClient.health` | 14–31 | 1 |  |
+| `VoiceClient.health` | 14–31 | 1 | `adapters.test.mjs:fetch` |
 | `VoiceClient.ensure` | 33–37 | 2 | `VoiceClient.health` |
-| `VoiceClient.tts` | 43–66 | 1 | `VoiceClient.ensure` |
-| `VoiceClient.sttMic` | 69–92 |  | `VoiceClient.ensure` |
+| `VoiceClient.tts` | 43–66 | 1 | `VoiceClient.ensure`, `adapters.test.mjs:fetch` |
+| `VoiceClient.sttMic` | 69–92 |  | `VoiceClient.ensure`, `adapters.test.mjs:fetch` |
 | `createVoiceTts` | 96–111 | 1 | `speak` |
 | `speak` | 105–109 | 1 | `VoiceClient.tts` |
 
@@ -540,7 +540,7 @@ _нет функций_
 | `JsonStore.load` | 18–31 | 2 |  |
 | `JsonStore.get` | 33–35 |  |  |
 | `JsonStore.set` | 37–43 |  |  |
-| `JsonStore.update` | 45–47 |  | `llm.test.mjs:fn` |
+| `JsonStore.update` | 45–47 |  |  |
 
 ## app/src/main/services/net.ts · 79 строк
 
@@ -626,7 +626,7 @@ _нет функций_
 |---|---|---|---|
 | `Logo` | 23–38 |  |  |
 | `Toasts` | 40–53 |  | `store.ts:dismiss` |
-| `Sidebar` | 55–108 |  | `format.ts:plural`, `store.ts:go`, `store.ts:isBotActive` |
+| `Sidebar` | 55–108 |  | `format.ts:plural`, `store.ts:isBotActive` |
 | `Page` | 110–126 |  |  |
 | `App` | 128–161 |  | `store.ts:init` |
 
@@ -708,20 +708,20 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `useFrameBatchedLog` | 13–41 | 2 | `jsonStore.ts:JsonStore.load` |
+| `useFrameBatchedLog` | 13–41 | 2 | `jsonStore.ts:JsonStore.load`, `twitch.js:TwitchEventSubClient.subscribe` |
 
 ## app/src/renderer/src/lib/store.ts · 241 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `init` | 75–135 | 1 | `SpeechQueue.enqueue` |
-| `go` | 137–139 | 11 |  |
+| `go` | 137–139 |  |  |
 | `toast` | 141–145 | 5 | `dismiss` |
 | `dismiss` | 147–149 | 2 |  |
 | `updateSettings` | 151–155 | 6 |  |
 | `reloadCharacters` | 157–160 | 1 |  |
 | `reloadCommands` | 162–164 |  |  |
-| `attempt` | 168–177 | 19 | `llm.test.mjs:fn`, `toast` |
+| `attempt` | 168–177 | 19 | `toast` |
 | `SpeechQueue.enqueue` | 185–193 | 1 | `SpeechQueue.next` |
 | `SpeechQueue.next` | 195–213 | 1 |  |
 | `isBotActive` | 218–220 | 6 |  |
@@ -737,16 +737,16 @@ _нет функций_
 | `Swatches` | 21–43 |  |  |
 | `uniqueUsername` | 45–53 | 1 |  |
 | `TemplatePicker` | 55–95 |  | `create` |
-| `create` | 59–72 | 1 | `store.ts:attempt`, `store.ts:go`, `uniqueUsername` |
+| `create` | 59–72 | 1 | `store.ts:attempt`, `uniqueUsername` |
 | `LiveStrip` | 97–187 |  | `format.ts:formatTokens`, `store.ts:isBotActive` |
 | `toggle` | 104–108 |  | `store.ts:attempt` |
 | `CharacterEditor` | 189–492 |  | `setTrait`, `store.ts:isBotActive` |
 | `setTrait` | 207–207 | 1 |  |
 | `save` | 216–231 |  | `store.ts:attempt`, `store.ts:toast` |
 | `preview` | 233–238 |  | `store.ts:attempt` |
-| `remove` | 240–245 |  | `store.ts:attempt`, `store.ts:go` |
+| `remove` | 240–245 |  | `store.ts:attempt` |
 | `randomLook` | 247–250 |  |  |
-| `CharactersPage` | 494–538 |  | `store.ts:go`, `store.ts:isBotActive` |
+| `CharactersPage` | 494–538 |  | `store.ts:isBotActive` |
 
 ## app/src/renderer/src/pages/Commands.tsx · 384 строк
 
@@ -760,32 +760,32 @@ _нет функций_
 | `updateStep` | 139–139 | 1 |  |
 | `moveStep` | 140–145 | 1 |  |
 | `save` | 147–154 |  | `store.ts:attempt`, `store.ts:toast` |
-| `remove` | 156–161 |  | `store.ts:attempt`, `store.ts:go` |
+| `remove` | 156–161 |  | `store.ts:attempt` |
 | `test` | 163–166 |  | `store.ts:attempt` |
 | `NewCommand` | 306–340 |  | `create` |
-| `create` | 309–321 | 1 | `store.ts:attempt`, `store.ts:go` |
-| `CommandsPage` | 342–383 |  | `store.ts:go` |
+| `create` | 309–321 | 1 | `store.ts:attempt` |
+| `CommandsPage` | 342–383 |  |  |
 
 ## app/src/renderer/src/pages/Home.tsx · 363 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `timeMood` | 9–14 | 1 |  |
-| `WorldHero` | 16–133 |  | `run`, `store.ts:go`, `timeMood` |
+| `WorldHero` | 16–133 |  | `run`, `timeMood` |
 | `run` | 35–39 | 1 | `store.ts:attempt` |
-| `RosterCard` | 135–182 |  | `store.ts:go`, `store.ts:isBotActive` |
+| `RosterCard` | 135–182 |  | `store.ts:isBotActive` |
 | `toggle` | 150–154 |  | `store.ts:attempt` |
 | `FeedLine` | 184–232 |  |  |
 | `Feed` | 234–320 |  | `sendMessage` |
 | `sendMessage` | 256–261 | 1 | `store.ts:attempt` |
-| `HomePage` | 322–362 |  | `store.ts:go`, `store.ts:isBotActive` |
+| `HomePage` | 322–362 |  | `store.ts:isBotActive` |
 
 ## app/src/renderer/src/pages/Journal.tsx · 60 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `useLogs` | 10–21 | 1 | `frame-batch.ts:useFrameBatchedLog` |
-| `JournalPage` | 23–59 |  | `store.ts:go`, `useLogs` |
+| `JournalPage` | 23–59 |  | `useLogs` |
 
 ## app/src/renderer/src/pages/Onboarding.tsx · 271 строк
 
@@ -1241,6 +1241,207 @@ _нет функций_
 | `world` | 8–11 |  |  |
 | `near` | 13–13 |  |  |
 
+## modules/chaos-director/net/donationalerts.js · 88 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationAlertsClient.constructor` | 18–25 |  |  |
+| `DonationAlertsClient.request` | 27–34 | 1 |  |
+| `DonationAlertsClient.connect` | 37–82 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts`, `llm.js:LlmClient.reject` |
+| `DonationAlertsClient.close` | 84–86 |  |  |
+
+## modules/chaos-director/net/twitch.js · 103 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `TwitchEventSubClient.constructor` | 20–27 |  |  |
+| `TwitchEventSubClient.subscribe` | 29–43 | 2 |  |
+| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `llm.js:LlmClient.reject`, `twitch.js:parseTwitch` |
+| `TwitchEventSubClient.close` | 99–101 | 1 |  |
+
+## modules/chaos-director/net/youtube.js · 76 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `YouTubeChatPoller.constructor` | 19–27 |  |  |
+| `YouTubeChatPoller.url` | 29–34 | 1 |  |
+| `YouTubeChatPoller.poll` | 37–54 | 1 | `YouTubeChatPoller.url`, `youtube.js:parseYouTube` |
+| `YouTubeChatPoller.start` | 56–69 |  | `loop` |
+| `loop` | 58–67 | 1 | `YouTubeChatPoller.poll` |
+| `YouTubeChatPoller.stop` | 71–74 |  |  |
+
+## modules/chaos-director/src/adapters/donationalerts.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseDaTime` | 24–28 | 1 |  |
+| `parseDonationAlerts` | 38–59 | 1 | `events.js:normalize`, `parseDaTime` |
+
+## modules/chaos-director/src/adapters/twitch.js · 70 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `subUsd` | 29–29 | 1 |  |
+| `parseTwitch` | 38–69 | 1 | `events.js:normalize`, `subUsd` |
+
+## modules/chaos-director/src/adapters/youtube.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseYouTubeItem` | 24–53 | 1 | `events.js:normalize` |
+| `parseYouTube` | 56–59 | 1 | `parseYouTubeItem` |
+
+## modules/chaos-director/src/bus.js · 85 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ViewerBus.constructor` | 14–24 |  |  |
+| `ViewerBus.push` | 30–65 | 1 | `events.js:isPaid`, `events.js:normalize` |
+| `ViewerBus.depth` | 67–69 |  |  |
+| `ViewerBus.drain` | 72–83 |  | `ViewerBus.push` |
+
+## modules/chaos-director/src/catalog.js · 170 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fillBeat` | 154–156 | 1 |  |
+| `validateCatalog` | 159–169 |  |  |
+
+## modules/chaos-director/src/commands.js · 110 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `norm` | 16–16 | 2 |  |
+| `bare` | 17–17 | 1 | `norm` |
+| `lookup` | 53–56 | 1 |  |
+| `parseCommand` | 64–109 | 5 | `bare`, `lookup`, `norm` |
+
+## modules/chaos-director/src/director.js · 556 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ChaosDirector.constructor` | 57–82 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.ingest` | 87–91 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
+| `ChaosDirector.ingestChat` | 93–102 | 1 | `commands.js:parseCommand` |
+| `ChaosDirector.ingestPaid` | 104–149 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.chooseFreeform` | 152–164 | 1 |  |
+| `ChaosDirector.contribute` | 167–175 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
+| `ChaosDirector.firePool` | 178–196 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
+| `ChaosDirector.newOrder` | 200–230 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.resolveArgs` | 233–267 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.priority` | 270–273 | 1 |  |
+| `ChaosDirector.update` | 283–342 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
+| `ChaosDirector.defer` | 344–350 | 1 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.start` | 352–369 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.resolveArgs`, `ChaosDirector.startVote` |
+| `ChaosDirector.ack` | 372–407 |  | `ChaosDirector.downgrade`, `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
+| `ChaosDirector.downgrade` | 410–424 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.bestAffordable` | 427–434 | 2 |  |
+| `ChaosDirector.startVote` | 438–448 | 1 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot`, `ChaosDirector.voteOptions` |
+| `ChaosDirector.voteOptions` | 451–460 | 1 |  |
+| `ChaosDirector.finishVote` | 462–479 | 2 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot` |
+| `ChaosDirector.flush` | 484–487 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.finishVote`, `ChaosDirector.firePool` |
+| `ChaosDirector.finalize` | 489–493 | 3 |  |
+| `ChaosDirector.audit` | 496–508 |  |  |
+| `ChaosDirector.drainEvents` | 510–514 |  |  |
+| `ChaosDirector.emit` | 516–518 | 7 |  |
+| `ChaosDirector.emitOrder` | 520–541 | 8 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
+| `ChaosDirector.snapshot` | 543–554 | 3 |  |
+
+## modules/chaos-director/src/events.js · 89 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `cleanName` | 37–44 | 1 |  |
+| `cleanMessage` | 47–54 | 1 |  |
+| `valueOf` | 57–62 | 1 |  |
+| `normalize` | 70–86 | 8 | `cleanMessage`, `cleanName`, `valueOf` |
+| `isPaid` | 88–88 | 2 |  |
+
+## modules/chaos-director/src/index.js · 18 строк
+
+_нет функций_
+
+## modules/chaos-director/src/limiter.js · 179 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `decay` | 34–34 | 2 |  |
+| `ChaosLimiter.constructor` | 42–55 |  |  |
+| `ChaosLimiter.observe` | 58–72 |  | `ChaosLimiter.refill` |
+| `ChaosLimiter.refill` | 74–78 | 5 |  |
+| `ChaosLimiter.request` | 81–88 |  | `decay` |
+| `ChaosLimiter.demandOf` | 90–93 | 1 | `decay` |
+| `ChaosLimiter.price` | 96–101 | 1 | `ChaosLimiter.demandOf` |
+| `ChaosLimiter.prices` | 103–105 | 1 | `ChaosLimiter.price` |
+| `ChaosLimiter.cooldown` | 108–110 | 2 |  |
+| `ChaosLimiter.tokenCost` | 112–114 | 3 |  |
+| `ChaosLimiter.check` | 124–142 |  | `ChaosLimiter.cooldown`, `ChaosLimiter.no`, `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.no` | 144–146 | 1 |  |
+| `ChaosLimiter.commit` | 149–155 |  | `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.refund` | 158–161 |  | `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.hold` | 164–166 |  |  |
+| `ChaosLimiter.snapshot` | 168–177 |  | `ChaosLimiter.cooldown`, `ChaosLimiter.prices`, `ChaosLimiter.refill` |
+
+## modules/chaos-director/src/sim.js · 183 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `poisson` | 40–50 | 1 |  |
+| `StreamSimulator.constructor` | 67–90 |  |  |
+| `StreamSimulator.raidAt` | 92–95 | 1 |  |
+| `StreamSimulator.user` | 97–99 | 2 |  |
+| `StreamSimulator.amountRub` | 101–106 | 1 |  |
+| `StreamSimulator.message` | 108–114 | 1 |  |
+| `StreamSimulator.paid` | 116–145 | 1 | `StreamSimulator.amountRub`, `StreamSimulator.message`, `StreamSimulator.user`, `events.js:normalize` |
+| `StreamSimulator.chat` | 147–156 | 1 | `StreamSimulator.user`, `events.js:normalize` |
+| `StreamSimulator.advance` | 163–181 |  | `StreamSimulator.chat`, `StreamSimulator.paid`, `StreamSimulator.raidAt`, `poisson` |
+
+## modules/chaos-director/src/votes.js · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Vote.constructor` | 22–34 |  |  |
+| `Vote.open` | 36–38 | 1 |  |
+| `Vote.vote` | 48–60 |  | `Vote.open` |
+| `Vote.tally` | 62–66 | 2 |  |
+| `Vote.winner` | 69–78 |  | `Vote.milder`, `Vote.tally` |
+| `Vote.milder` | 80–86 | 1 |  |
+| `Vote.snapshot` | 88–96 |  | `Vote.tally` |
+
+## modules/chaos-director/test/adapters.test.mjs · 248 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flush` | 11–11 |  |  |
+| `fakeSocketClass` | 14–35 |  | `FakeSocket.close`, `FakeSocket.receive`, `FakeSocket.send` |
+| `FakeSocket.constructor` | 17–22 |  |  |
+| `FakeSocket.send` | 23–25 | 1 |  |
+| `FakeSocket.close` | 26–29 | 1 |  |
+| `FakeSocket.receive` | 30–32 | 1 |  |
+| `fakeFetch` | 38–49 |  |  |
+| `fn` | 40–47 |  |  |
+| `twitchMsg` | 128–131 |  |  |
+| `ytItem` | 195–195 |  |  |
+| `fetch` | 226–230 | 3 |  |
+
+## modules/chaos-director/test/director.test.mjs · 304 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `paid` | 13–14 |  | `events.js:normalize` |
+| `chat` | 15–15 |  | `events.js:normalize` |
+| `run` | 18–29 |  | `risk` |
+| `risky` | 147–147 |  |  |
+| `risk` | 162–162 | 1 |  |
+| `go` | 278–295 |  |  |
+
+## modules/chaos-director/test/stream.test.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ev` | 8–8 |  |  |
+| `run` | 90–95 |  |  |
+
 ## modules/character-engine/src/emotion.js · 231 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -1313,9 +1514,9 @@ _нет функций_
 | `render` | 263–263 | 1 | `capFirst`, `fill` |
 | `clip` | 274–279 | 2 |  |
 | `cc` | 283–283 |  |  |
-| `sanitizeText` | 297–303 | 1 | `clip` |
-| `isSafeText` | 306–309 | 2 |  |
-| `sanitizeName` | 312–316 | 4 | `isSafeText` |
+| `sanitizeText` | 297–303 | 3 | `clip` |
+| `isSafeText` | 306–309 | 4 |  |
+| `sanitizeName` | 312–316 | 6 | `isSafeText` |
 
 ## modules/character-engine/src/llm.js · 374 строк
 
@@ -1338,7 +1539,7 @@ _нет функций_
 | `LlmClient.windowCount` | 311–315 | 2 |  |
 | `LlmClient.cacheGet` | 317–327 | 1 |  |
 | `LlmClient.cacheSet` | 329–333 | 1 |  |
-| `LlmClient.reject` | 335–338 | 13 |  |
+| `LlmClient.reject` | 335–338 | 15 |  |
 | `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
 | `clientFromEnv` | 362–373 |  |  |
 
@@ -1410,7 +1611,7 @@ _нет функций_
 |---|---|---|---|
 | `clock` | 8–11 |  |  |
 | `mockFetch` | 14–22 |  |  |
-| `fn` | 16–19 | 5 |  |
+| `fn` | 16–19 |  |  |
 | `jsonRes` | 24–24 | 1 |  |
 | `anthropicOk` | 25–25 |  | `jsonRes` |
 
@@ -2208,13 +2409,13 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `now` | 8–8 | 3 |  |
-| `emit` | 10–13 | 1 | `llm.test.mjs:fn` |
+| `emit` | 10–13 | 1 |  |
 | `live` | 40–62 | 1 |  |
 | `botStatus` | 63–70 | 1 | `live`, `now` |
 | `ok` | 86–86 |  |  |
 | `on` | 118–123 |  |  |
 | `start` | 132–158 |  | `botStatus`, `emit`, `every`, `now`, `stop` |
-| `every` | 134–147 | 1 | `llm.test.mjs:fn` |
+| `every` | 134–147 | 1 |  |
 | `stop` | 159–161 | 1 |  |
 | `begin` | 167–180 |  |  |
 | `loop` | 173–178 |  |  |
