@@ -33450,9 +33450,14 @@ async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, d
   const avoid = { spawnerPos, state };
   const noteProgress = () => {
     if (!exitState) return;
-    exitState.walloffCount = 0;
+    // iter197: a tiny lateral/outward shuffle must not zero the walloff tally —
+    // otherwise three real walloffs never accumulate to the cap>=3 above and
+    // the exit spins ~86 steps on one cell. Reset only on a real >=1.5m gain
+    // away from the spawner; otherwise keep counting toward the cap.
     const movedD = dist3(bot?.entity?.position || me, center);
-    exitState.bestSpawnerD = Math.max(Number(exitState.bestSpawnerD || 0), movedD);
+    const bestD = Number(exitState.bestSpawnerD || 0);
+    if (movedD >= bestD + 1.5) exitState.walloffCount = 0;
+    exitState.bestSpawnerD = Math.max(bestD, movedD);
   };
   await split5AimShield(bot, threatPos, { force: true });
   const outward = await split5ShieldForwardSpawnerRetreat(bot, threatPos, spawnerPos, Math.min(deadline, Date.now() + 1050), avoid).catch(() => false);
@@ -34310,6 +34315,62 @@ async function split5DirectionCooldownFarmHold(bot, mcData, state) {
   return split5FarmResult("blaze direction-cooldown shield", countItem(bot, (i) => i?.name === "blaze_rod"));
 }
 
+// iter197: shared "crossfire abort" repeat guard. A close/camp contact that
+// keeps aborting on "crossfire" at one cell used to return the bare message
+// forever. Count repeats per cell/10s window: the first (n=1) keeps the exact
+// legacy return, and from n>=2 at a restored shielded bar we try an own-wall
+// partial-LOS poke, then one safe shield cell-off, then hand the step back.
+// Returns { escalated:false } when the caller must emit its legacy message, or
+// { escalated:true, out } where out is the action result or null (step back).
+async function split5AbortCrossfireEscalate(bot, mcData, state, rodsNow, deadline) {
+  const hpAb = Number(bot?.health ?? 20);
+  const foodAb = Number(bot?.food ?? 20);
+  const meAb = bot?.entity?.position;
+  const cellAb = meAb ? `${Math.floor(meAb.x)},${Math.floor(meAb.y)},${Math.floor(meAb.z)}` : "";
+  const hurtAb = Number(bot?._lastHurtAt || 0);
+  const stAb = state && typeof state === "object" ? state : null;
+  const prevAbAt = Number(stAb?._split5AbortCrossfireAt || 0);
+  const prevAbCell = stAb?._split5AbortCrossfireCell;
+  const prevAbHurt = Number(stAb?._split5AbortCrossfireHurtAt || 0);
+  let nAb = Number(stAb?._split5AbortCrossfireN || 0);
+  if (prevAbCell !== cellAb || !prevAbAt || Date.now() - prevAbAt > 10000 || hurtAb > prevAbHurt) nAb = 0;
+  nAb += 1;
+  if (stAb) {
+    stAb._split5AbortCrossfireN = nAb;
+    stAb._split5AbortCrossfireAt = Date.now();
+    stAb._split5AbortCrossfireCell = cellAb;
+    stAb._split5AbortCrossfireHurtAt = hurtAb;
+  }
+  if (!(nAb >= 2 && hpAb >= 18 && foodAb >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) {
+    return { escalated: false };
+  }
+  const packAb = split5ProximityBlazePack(bot, 4.5);
+  if (packAb?.nearest?.position) {
+    const reachAb = split5BlazeEntities(bot, 8)
+      .filter((b) => b?.position && b.isValid !== false
+        && (split5LineOfSight(bot, meAb, b.position) || split5PartialLosPokeOk(bot, state, b))
+        && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
+      .sort(split5CompareBlazeTargets(state, bot));
+    if (reachAb.length) {
+      const pokeAb = await split5ShieldedBlazePoke(bot, mcData, state, reachAb[0], Math.min(deadline, Date.now() + 950), {
+        minHp: 18,
+        allowPack: true,
+        allowIncoming: true,
+        allowPartialLos: true,
+      });
+      if (pokeAb?.swung === true) {
+        if (stAb) stAb._split5AbortCrossfireN = 0;
+        return { escalated: true, out: split5FarmResult("blaze crossfire shielded poke", rodsNow) };
+      }
+    }
+    if (split5BlazeBackpedalCell(bot, packAb)) {
+      const movedAb = await split5ShieldForwardBackpedal(bot, packAb.nearest.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
+      if (movedAb) return { escalated: true, out: split5FarmResult("blaze crossfire shield step-off", rodsNow) };
+    }
+  }
+  return { escalated: true, out: null };
+}
+
 // The post-contact farm owner. Returning null means there is no farm target
 // at all, so the ordinary fortress exploration legs may run; once a rod,
 // blaze, or validated spawner exists this function owns the step.
@@ -34581,57 +34642,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const yielded = await split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rodsNow, state, mcData, deadline);
         if (yielded) return yielded;
       }
-      // iter195: a close contact that keeps aborting on "crossfire" at one cell
-      // used to return the bare message forever (11 empty steps in one place).
-      // Count repeats per cell/10s window: n=1 keeps the exact old return, and
-      // from n>=2 at a restored shielded bar we try an own-wall partial-LOS
-      // poke, then one safe shield cell-off, then hand the step back (null).
+      // iter195/iter197: a close contact that keeps aborting on "crossfire" at
+      // one cell used to return the bare message forever (11 empty steps in one
+      // place). The shared guard keeps n=1 as the exact legacy return, and from
+      // n>=2 at a restored shielded bar tries an own-wall partial-LOS poke, then
+      // one safe shield cell-off, then hands the step back (null).
       if (fight.aborted === "crossfire") {
-        const hpAb = Number(bot?.health ?? 20);
-        const foodAb = Number(bot?.food ?? 20);
-        const meAb = bot?.entity?.position;
-        const cellAb = meAb ? `${Math.floor(meAb.x)},${Math.floor(meAb.y)},${Math.floor(meAb.z)}` : "";
-        const hurtAb = Number(bot?._lastHurtAt || 0);
-        const stAb = state && typeof state === "object" ? state : null;
-        const prevAbAt = Number(stAb?._split5AbortCrossfireAt || 0);
-        const prevAbCell = stAb?._split5AbortCrossfireCell;
-        const prevAbHurt = Number(stAb?._split5AbortCrossfireHurtAt || 0);
-        let nAb = Number(stAb?._split5AbortCrossfireN || 0);
-        if (prevAbCell !== cellAb || !prevAbAt || Date.now() - prevAbAt > 10000 || hurtAb > prevAbHurt) nAb = 0;
-        nAb += 1;
-        if (stAb) {
-          stAb._split5AbortCrossfireN = nAb;
-          stAb._split5AbortCrossfireAt = Date.now();
-          stAb._split5AbortCrossfireCell = cellAb;
-          stAb._split5AbortCrossfireHurtAt = hurtAb;
-        }
-        if (nAb >= 2 && hpAb >= 18 && foodAb >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
-          const packAb = split5ProximityBlazePack(bot, 4.5);
-          if (packAb?.nearest?.position) {
-            const reachAb = split5BlazeEntities(bot, 8)
-              .filter((b) => b?.position && b.isValid !== false
-                && (split5LineOfSight(bot, meAb, b.position) || split5PartialLosPokeOk(bot, state, b))
-                && split5BlazeHitboxDistance(bot, b) <= SPLIT5_BLAZE_POKE_HITBOX_REACH)
-              .sort(split5CompareBlazeTargets(state, bot));
-            if (reachAb.length) {
-              const pokeAb = await split5ShieldedBlazePoke(bot, mcData, state, reachAb[0], Math.min(deadline, Date.now() + 950), {
-                minHp: 18,
-                allowPack: true,
-                allowIncoming: true,
-                allowPartialLos: true,
-              });
-              if (pokeAb?.swung === true) {
-                if (stAb) stAb._split5AbortCrossfireN = 0;
-                return split5FarmResult("blaze crossfire shielded poke", rodsNow);
-              }
-            }
-            if (split5BlazeBackpedalCell(bot, packAb)) {
-              const movedAb = await split5ShieldForwardBackpedal(bot, packAb.nearest.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
-              if (movedAb) return split5FarmResult("blaze crossfire shield step-off", rodsNow);
-            }
-          }
-          return null;
-        }
+        const abGuard = await split5AbortCrossfireEscalate(bot, mcData, state, rodsNow, deadline);
+        if (abGuard.escalated) return abGuard.out;
       } else if (state && typeof state === "object") {
         state._split5AbortCrossfireN = 0;
       }
@@ -34965,7 +34983,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           const overheadKey = split5UnreachKey(spawner.position);
           // iter190: repeat solo overhead-no-descent extends the window so the
           // bot has time to actually clear the roof; the first one stays 30s.
-          const soloRepeat = Number(state?._split5OverheadDemotedKeys?.[overheadKey] || 0) >= 2;
+          // iter197: check the count BEFORE the increment below, so the first
+          // solo demote (prevCount 0) stays 30s and any prior demote (prevCount
+          // >=1) already earns the 75s repeat window instead of a second 30s.
+          const soloRepeat = Number(state?._split5OverheadDemotedKeys?.[overheadKey] || 0) >= 1;
           const overheadTtl = split5KnownSpawnerCount(state) < 2
             ? (soloRepeat ? SPLIT5_SPAWNER_OVERHEAD_SOLO_REPEAT_MS : SPLIT5_SPAWNER_OVERHEAD_SOLO_DEMOTE_MS)
             : SPLIT5_SPAWNER_OVERHEAD_DEMOTE_MS;
@@ -35085,9 +35106,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             if (crowdHit?.swung === true) return split5FarmResult("blaze shielded melee", rods);
           }
         }
+        const crowdHp = Number(bot?.health ?? 20);
+        const crowdBridge = crowdHp >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && Date.now() - Number(bot?._lastHurtAt || 0) >= 2500;
         const crowdAccept = (cell) =>
           !split5ClosePackCageVeto(bot, cell, spawner.position) &&
-          split5SpawnerContactCellSafe(bot, spawner.position, cell);
+          split5SpawnerContactCellSafe(bot, spawner.position, cell, crowdBridge ? { bridgeDeadBand: true } : null);
         const crowdStep = await split5BlazeFarmMicroStep(
           bot,
           mcData,
@@ -35151,8 +35174,26 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           const yielded = await split5YieldMeleeThreat(bot, fight.safety.yieldMelee, rods, state, mcData, deadline);
           if (yielded) return yielded;
         }
+        // iter197: a camp-contact that keeps aborting on "crossfire" spins the
+        // bare "blaze melee abort crossfire" message forever. Apply the same
+        // per-cell repeat guard as runCloseContact: n=1 is the exact legacy
+        // return, n>=2 at hp>=18 tries the shielded poke / cell-off and can hand
+        // the step back to the bridge/perimeter/camp tail via null.
+        if (fight.aborted === "crossfire") {
+          const abGuardCamp = await split5AbortCrossfireEscalate(bot, mcData, state, rods, deadline);
+          if (abGuardCamp.escalated) {
+            if (abGuardCamp.out) return abGuardCamp.out;
+            // Hand the step back. _split5CampContactAt stays fresh so the camp
+            // contact is suppressed for its 5.2s retry window while the bridge /
+            // perimeter / camp tail owns this step instead of re-aborting.
+            return null;
+          }
+        } else if (state && typeof state === "object") {
+          state._split5AbortCrossfireN = 0;
+        }
         return split5FarmResult(fight.safety?.message || `blaze melee abort ${fight.aborted}`, rods);
       }
+      if (state && typeof state === "object") state._split5AbortCrossfireN = 0;
       await split5PickupDrops(bot, mcData, state, Math.min(deadline, Date.now() + 3000));
       rods = split5NoteDone(bot, state, log);
       const scanAfterContact = scanBlazeDanger();
@@ -35387,7 +35428,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const nearestDark = visiblePack[0] || null;
         const darkCenterD = nearestDark?.position ? dist3(meDark, nearestDark.position) : Infinity;
         const darkHit = nearestDark ? split5BlazeHitboxDistance(bot, nearestDark) : Infinity;
-        if (nearestDark?.position && darkCenterD > 3.6 && darkCenterD <= 4.4 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 4.1) {
+        // iter197: widen the camp dead-band to 5.5m (hit ceiling 5.2m) so the
+        // 4.4-5.5m strip also reaches the bounded bridgeDeadBand micro-step.
+        if (nearestDark?.position && darkCenterD > 3.6 && darkCenterD <= 5.5 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 5.2) {
           const darkStep = await split5BlazeFarmMicroStep(
             bot,
             mcData,

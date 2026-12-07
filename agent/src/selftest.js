@@ -28457,6 +28457,216 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter197: five surgical camp/overhead guards. (1) a tiny camp-exit shuffle no
+// longer zeroes walloffCount, so three real walloffs still reach the cap>=3
+// exit (a real >=1.5m gain still resets it). (2) the camp-contact "crossfire"
+// abort shares the runCloseContact repeat guard: n=1 is the legacy return, n>=2
+// at hp>=18 escalates. (3) the SECOND solo overhead-no-descent (prevCount>=1)
+// earns 75s while the first stays 30s. (4) the camp dead-band widens to 5.5m
+// and crowdAccept opts into the bounded bridgeDeadBand step, without touching
+// iter187's 6.5m crowd-approach refuse. Self-contained mocks; the movement
+// mock teleports one bounded step per control burst so it stays clock-agnostic.
+{
+  const prog197 = await import("./progression.js");
+  const { EventEmitter } = await import("events");
+  const key197 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb197 = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mc197 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const mk197 = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [{ name: "stone_sword", count: 1 }], floor = null, teleport = false } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [], ctrl = {}, goals = [];
+    const bot = Object.assign(new EventEmitter(), {
+      username: "selftest",
+      entity: { id: 197000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key197(p.x, p.y, p.z);
+        if (world.has(k)) return nb197(world.get(k), p);
+        if (floor) { const f = floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)); if (f) return nb197(f, p); }
+        return nb197("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (g) goals.push(g);
+          if (!teleport || !g) return;
+          const gx = Number(g.x), gy = Number(g.y), gz = Number(g.z);
+          if ([gx, gy, gz].every(Number.isFinite)) bot.entity.position = new Vec3(gx + 0.5, gy, gz + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { ctrl[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(ctrl)) ctrl[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async (b) => { world.set(key197(b.position.x, b.position.y, b.position.z), "air"); return true; },
+      digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _ctrl: ctrl, _goals: goals, _look: null,
+    });
+    return bot;
+  };
+  const wire197 = (bot, step) => {
+    const raw = bot.setControlState.bind(bot);
+    bot.setControlState = (k, v) => {
+      raw(k, v);
+      if (!v || !/^(forward|back|left|right)$/.test(k) || bot._q197) return;
+      bot._q197 = true;
+      setImmediate(() => {
+        bot._q197 = false;
+        const p = bot.entity.position, look = bot._look;
+        if (!p || !look) return;
+        let fx = look.x - p.x, fz = look.z - p.z;
+        const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+        let mx = 0, mz = 0;
+        if (bot._ctrl.forward) { mx += fx; mz += fz; }
+        if (bot._ctrl.back) { mx -= fx; mz -= fz; }
+        if (bot._ctrl.right) { mx += -fz; mz += fx; }
+        if (bot._ctrl.left) { mx -= -fz; mz -= fx; }
+        const ml = Math.hypot(mx, mz);
+        if (ml > 0.01) bot.entity.position = new Vec3(p.x + (mx / ml) * step, p.y, p.z + (mz / ml) * step);
+      });
+    };
+  };
+
+  // (1) small camp-exit shuffle keeps walloffCount; a real gain resets; cap>=3 fires.
+  {
+    const blocks = {};
+    for (let x = -6; x <= 10; x++) for (let z = -6; z <= 10; z++) blocks[key197(x, 47, z)] = "nether_bricks";
+    blocks[key197(4, 48, 3)] = "spawner";
+    const runExit197 = async (walloffCount, bestSpawnerD) => {
+      const bot = mk197(blocks, { pos: new Vec3(0.5, 48, 0.5), health: 20, food: 20 });
+      wire197(bot, 0.4);
+      [[4.6, 48, 2.6], [4.2, 48, 3.7], [5.2, 48, 3.4], [3.8, 48, 4.3]].forEach(([x, y, z], i) => {
+        bot.entities[19710 + i] = { id: 19710 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z) };
+      });
+      const st = { fortressContact: true, _split5CombatProgressAt: 1, _split5StepinBailoutAt: Date.now(), _split5CampDemoteExit: { key: "4,48,3", at: Date.now(), walloffCount, bestSpawnerD } };
+      const out = await prog197.split5BlazeFarmStep(bot, mc197, st, () => {}, { spawner: { x: 4, y: 48, z: 3 } });
+      return { out, st };
+    };
+    const small = await runExit197(2, 8.0);   // moved ~2.6m but bestD=8 => gain < 1.5, keep count
+    const realGain = await runExit197(2, 5.0); // moved ~2.6m >= bestD+1.5 => reset count
+    const capped = await runExit197(3, 8.0);   // cap>=3 closes the exit
+    check(
+      "iter197 camp exit noteProgress small move does not reset walloffCount so cap>=3 fires",
+      small.out?.message === "spawner camp shielded exit" && small.st._split5CampDemoteExit?.walloffCount === 2 &&
+        realGain.st._split5CampDemoteExit?.walloffCount === 0 &&
+        !capped.st._split5CampDemoteExit && (capped.st._split5CampDemoteExitCooldownUntil || 0) > Date.now(),
+      `small=${small.out?.message}/w${small.st._split5CampDemoteExit?.walloffCount} real=${realGain.st._split5CampDemoteExit?.walloffCount} cap=${!!capped.st._split5CampDemoteExit}/cd${capped.st._split5CampDemoteExitCooldownUntil}`
+    );
+  }
+
+  // (2) camp-contact crossfire: n=1 legacy, n>=2 at hp>=18 escalates (null), hp<18 no poke.
+  {
+    const blocks = {};
+    for (let x = -12; x <= 14; x++) for (let z = -12; z <= 14; z++) blocks[key197(x, 47, z)] = "nether_bricks";
+    blocks[key197(4, 48, 0)] = "spawner";
+    const campBase = () => {
+      const t = Date.now();
+      return {
+        fortressContact: true, _split5CombatProgressAt: t - 40000,
+        _split5Spawner: { x: 4, y: 48, z: 0 }, _split5SpawnerKnown: { "4,48,0": { x: 4, y: 48, z: 0, at: t } },
+        _split5SpawnerIdle: { "4,48,0": { since: t - 30000, at: t - 30000 } },
+        _split5CloseStall: { "blaze:1": { until: t + 120000, at: t }, "blaze:2": { until: t + 120000, at: t } },
+        _split5CampContactAt: 0,
+      };
+    };
+    const campBot = (hp) => {
+      const b = mk197(blocks, { pos: new Vec3(2.5, 48, 0.5), health: hp });
+      [[5.9, 48, 2.2], [5.9, 48, -1.2]].forEach(([x, y, z], i) => {
+        b.entities[i + 1] = { id: i + 1, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 };
+      });
+      return b;
+    };
+    const seedAbort = (st, n) => Object.assign(st, { _split5AbortCrossfireN: n, _split5AbortCrossfireAt: Date.now(), _split5AbortCrossfireCell: "2,48,0", _split5AbortCrossfireHurtAt: 0 });
+    const first = campBot(20); const stFirst = campBase(); stFirst._split5SwingAt = Date.now();
+    const outFirst = await prog197.split5BlazeFarmStep(first, mc197, stFirst, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+    const second = campBot(20); const stSecond = campBase(); seedAbort(stSecond, 1); stSecond._split5SwingAt = Date.now();
+    const outSecond = await prog197.split5BlazeFarmStep(second, mc197, stSecond, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+    const low = campBot(17); const stLow = campBase(); seedAbort(stLow, 1); stLow._split5SwingAt = Date.now();
+    const outLow = await prog197.split5BlazeFarmStep(low, mc197, stLow, () => {}, { spawner: { x: 4, y: 48, z: 0 } });
+    check(
+      "iter197 camp-contact abort crossfire escalates on n>=2 at hp>=18 while n=1 stays legacy",
+      outFirst?.message === "blaze bailout held" && Number(stFirst._split5AbortCrossfireN || 0) === 1 && !!stFirst._split5CampContactAt &&
+        outSecond == null && Number(stSecond._split5AbortCrossfireN || 0) === 2 && !!stSecond._split5CampContactAt &&
+        !/crossfire shielded (poke|step-off)/.test(String(outLow?.message || "")) && low._hist.filter((h) => String(h).startsWith("attack")).length === 0,
+      `first=${outFirst?.message}/n${stFirst._split5AbortCrossfireN} second=${outSecond?.message || "null"}/n${stSecond._split5AbortCrossfireN} low=${outLow?.message || "null"}`
+    );
+  }
+
+  // (3) second solo overhead-no-descent (prevCount=1) gets 75s, first (0) stays 30s.
+  {
+    const runRoof197 = async (prevCount) => {
+      const blocks = { [key197(0, 56, 0)]: "spawner", [key197(1, 56, 0)]: "nether_bricks" };
+      const bot = mk197(blocks, { pos: new Vec3(0.5, 60, 0.5), items: [{ name: "stone_pickaxe", count: 1 }], floor: (x, y) => (y === 59 ? "netherrack" : null) });
+      const st = { fortressContact: true, _split5SpawnerOverhead: { key: "0,56,0", fails: 1, minY: 61, at: Date.now() } };
+      if (prevCount > 0) st._split5OverheadDemotedKeys = { "0,56,0": prevCount };
+      await prog197.split5BlazeFarmStep(bot, mc197, st, () => {}, { spawner: { x: 0, y: 56, z: 0 } });
+      const dem = st._split5SpawnerDemoted;
+      return dem ? Number(dem.until) - Number(dem.at) : null;
+    };
+    const first197 = await runRoof197(0);
+    const repeat197 = await runRoof197(1);
+    const repeat2 = await runRoof197(2);
+    check(
+      "iter197 second solo overhead-no-descent (prevCount=1) gets 75s TTL while first (prevCount=0) stays 30s",
+      first197 > 25000 && first197 <= 32000 && repeat197 > 70000 && repeat197 <= 78000 && repeat2 > 70000 && repeat2 <= 78000,
+      `first=${first197} repeat1=${repeat197} repeat2=${repeat2}`
+    );
+  }
+
+  // (4) camp dead-band 4.8-5.2m steps at hp>=18/shield; hp<18 holds; iter187 6.5m still refuses.
+  {
+    const bandFloor = (x, y, z) => (y === 47 ? "nether_bricks" : (x === 0 && y === 48 && z === 0 ? "spawner" : null));
+    const pack = [[0.5, 48, -1.8], [1.3, 48, -1.8], [-0.3, 48, -1.8], [0.5, 48, -2.2]];
+    const runBand197 = async (hp) => {
+      const bot = mk197({}, { pos: new Vec3(0.5, 48, 3.0), health: hp, floor: bandFloor, teleport: true });
+      pack.forEach(([x, y, z], i) => { bot.entities[19720 + i] = { id: 19720 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.7, height: 1.8 }; });
+      const t = Date.now();
+      const st = {
+        fortressContact: true, _split5CombatProgressAt: t - 1000,
+        _split5Spawner: { x: 0, y: 48, z: 0 }, _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: t } },
+        _split5CloseStall: Object.fromEntries(pack.map((_, i) => [`blaze:${19720 + i}`, { until: t + 120000, at: t }])),
+        _split5BlazeDirCooldown: { x: 0.5, y: 48, z: 3.0, vx: 0, vz: 1, until: t + 30000, at: t },
+      };
+      const out = await prog197.split5BlazeFarmStep(bot, mc197, st, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      return { out, z: bot.entity.position.z };
+    };
+    const hi = await runBand197(20);
+    const lo = await runBand197(17);
+    const crowdFloor = (x, y, z) => {
+      if (y === 44) return "netherrack";
+      if (x === 9 && y === 48 && z === 0) return "spawner";
+      if (x === 4 && (y === 48 || y === 49) && z >= -3 && z <= 3) return "nether_bricks";
+      return null;
+    };
+    const cBot = mk197({}, { pos: new Vec3(0.5, 48, 0.5), floor: crowdFloor, teleport: true, items: [{ name: "stone_sword", count: 1 }] });
+    const cp = [];
+    for (let i = 0; i < 5; i++) cp.push([6.5 + i * 0.25, -1.0 + (i % 3) * 0.9]);
+    cp.forEach(([x, z], i) => { cBot.entities[19741 + i] = { id: 19741 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 }; });
+    const cSt = { fortressContact: true, _unreachable: {} };
+    for (const [x, z] of cp) cSt._unreachable[key197(x, 48, z)] = { fails: 9, bestDist: Infinity };
+    const cOut = await prog197.split5BlazeFarmStep(cBot, mc197, cSt, () => {}, { spawner: { x: 9, y: 48, z: 0 } });
+    check(
+      "iter197 crowd-approach-hold and camp dead-band at 4.8-5.2m with hp>=18 shield take bounded bridgeDeadBand step without breaking iter187 at 6.5m",
+      hi.out?.message === "blaze spawner contact step" && hi.z >= 4.0 &&
+        lo.out?.message !== "blaze spawner contact step" && lo.z < 3.5 &&
+        cOut?.message === "spawner approach refused reason=crowd-approach-hold" && cBot._goals.length === 0 && cBot._hist.filter((h) => String(h).startsWith("attack")).length === 0,
+      `hi=${hi.out?.message}/z${hi.z.toFixed(2)} lo=${lo.out?.message}/z${lo.z.toFixed(2)} iter187=${cOut?.message}/g${cBot._goals.length}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
