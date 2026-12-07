@@ -27863,6 +27863,106 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter193: a calm, out-of-reach melee body must not keep re-arming the 1.4s
+// combat interrupt (fortressApproach then reads reason=combat-interrupt every
+// 40ms and the spawner is never reached). Any real contact state — low hp,
+// fresh hurt (<2500ms) or inside melee reach (<=3.15m) — still arms it.
+{
+  const { CombatReflex } = await import("./combat-reflex.js");
+  const nb193 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mk193 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 193000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots },
+      heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { return nb193("air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; goals.push(g); }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food) + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _controls: controls,
+    };
+    return bot;
+  };
+
+  // 1) calm distant piglin at hp=20: no interrupt arm.
+  {
+    const bCalm = mk193();
+    bCalm.entities[19311] = { id: 19311, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(6.5, 48, 0.5) };
+    const rCalm = new CombatReflex({ bot: bCalm, cfg: {}, log: () => {} });
+    await rCalm._tick();
+    check(
+      "iter193 calm distant piglin >3.15m at hp=20 without fresh hurt does not re-arm _combatInterruptUntil",
+      (bCalm._combatInterruptUntil || 0) <= Date.now() && bCalm._combatInterruptTarget === undefined,
+      `until=${bCalm._combatInterruptUntil} t=${bCalm._combatInterruptTarget} hist=${bCalm._hist.join(",").slice(0, 160)}`
+    );
+  }
+
+  // 2) close / low-hp / fresh-hurt still arm immediately.
+  {
+    const mkArm = ({ health = 20, dist = 2.0, hurtAge = 0 } = {}) => {
+      const b = mk193({ health });
+      b.entities[19321] = { id: 19321, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(0.5 + dist, 48, 0.5) };
+      if (hurtAge > 0) b._lastHurtAt = Date.now() - hurtAge;
+      return b;
+    };
+    const bClose = mkArm({ dist: 2.0 });
+    await new CombatReflex({ bot: bClose, cfg: {}, log: () => {} })._tick();
+    const bLow = mkArm({ health: 14, dist: 6.0 });
+    await new CombatReflex({ bot: bLow, cfg: {}, log: () => {} })._tick();
+    const bHurt = mkArm({ health: 20, dist: 6.0, hurtAge: 300 });
+    await new CombatReflex({ bot: bHurt, cfg: {}, log: () => {} })._tick();
+    check(
+      "iter193 close piglin <=3.15m or low hp<=14.9 or freshHurt still arms _combatInterruptUntil",
+      (bClose._combatInterruptUntil || 0) > Date.now() && bClose._combatInterruptTarget === "piglin" &&
+        (bLow._combatInterruptUntil || 0) > Date.now() && bLow._combatInterruptTarget === "piglin" &&
+        (bHurt._combatInterruptUntil || 0) > Date.now() && bHurt._combatInterruptTarget === "piglin",
+      `close=${bClose._combatInterruptUntil}/${bClose._combatInterruptTarget} low=${bLow._combatInterruptUntil}/${bLow._combatInterruptTarget} hurt=${bHurt._combatInterruptUntil}/${bHurt._combatInterruptTarget}`
+    );
+  }
+
+  // 3) attack-banned distant calm piglin: pathfinder goal (fortress approach)
+  // is left untouched, no interrupt armed, no _chaseGoal(null).
+  {
+    const bBan = mk193();
+    bBan.entities[19331] = { id: 19331, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(6.5, 48, 0.5) };
+    bBan._attackBan = new Map([[19331, Date.now() + 6000]]);
+    const sentinel = { x: 9, y: 48, z: 0 };
+    bBan.pathfinder.goal = sentinel;
+    await new CombatReflex({ bot: bBan, cfg: {}, log: () => {} })._tick();
+    check(
+      "iter193 attack-banned distant piglin at calm hp=20 does not interrupt fortress approach",
+      (bBan._combatInterruptUntil || 0) <= Date.now() &&
+        bBan._combatInterruptTarget === undefined &&
+        bBan.pathfinder.goal === sentinel &&
+        !bBan._goals.some((g) => g === null),
+      `until=${bBan._combatInterruptUntil} t=${bBan._combatInterruptTarget} goal=${JSON.stringify(bBan.pathfinder.goal)} goals=${bBan._goals.length} hist=${bBan._hist.join(",").slice(0, 120)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

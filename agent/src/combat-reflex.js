@@ -628,11 +628,37 @@ export class CombatReflex {
     return true;
   }
 
+  // A passive/out-of-reach melee body nearby must not steal the movement goal:
+  // only a real contact state — low hp, fresh hurt, or inside melee reach — may
+  // arm _combatInterruptUntil and halt a fortress/spawner approach every tick.
+  _meleeDefenseWanted(threat, now = Date.now()) {
+    const bot = this.bot;
+    if (!(Number(bot?.health ?? 20) > 14.9)) return true;
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    if (hurtAt > 0 && now - hurtAt < 2500) return true;
+    const d = this._threatDistance(threat);
+    const reach = Number(this.cfg?.meleeDistance) || 3.15;
+    return !(Number.isFinite(d) && d > reach);
+  }
+
+  _threatDistance(threat) {
+    if (Number.isFinite(threat?.d)) return threat.d;
+    const me = this.bot?.entity?.position;
+    const pos = threat?.e?.position || threat?.position;
+    if (!me || !pos) return NaN;
+    try {
+      return me.distanceTo(pos);
+    } catch {
+      return NaN;
+    }
+  }
+
   _noteMeleeDefense(threat, now) {
     const bot = this.bot;
     const e = threat?.e || threat;
     if (!e?.position) return;
     const name = threat?.name || this._mobName(e);
+    if (!this._meleeDefenseWanted(threat, now)) return;
     if (e.id != null && this._lockedId !== e.id) this._stats.engages += 1;
     if (e.id != null) this._lockedId = e.id;
     this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
