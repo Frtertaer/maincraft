@@ -1,0 +1,157 @@
+/**
+ * Чистая логика виджетов оверлея (без canvas): очередь донатов с анимацией, перенос текста,
+ * сглаживание значений. Тестируется в Node.
+ */
+
+/**
+ * Очередь донатов: на экране не больше maxVisible карточек, остальные ждут.
+ * Под нагрузкой очередь не растёт бесконечно и ничего не теряет:
+ *  - время показа сокращается пропорционально длине очереди (но не ниже minTtlMs);
+ *  - если ожидающих больше aggregateAbove, всё, кроме maxVisible самых крупных, сворачивается
+ *    в одну сводную карточку («+N донатов • сумма • крупнейший»).
+ * Инвариант: accounted + pendingCount() === pushed.
+ */
+export class DonationQueue {
+  constructor({ maxVisible = 5, ttlMs = 6000, minTtlMs = 1800, enterMs = 300, leaveMs = 350, aggregateAbove = 15 } = {}) {
+    this.maxVisible = maxVisible;
+    this.ttlMs = ttlMs;
+    this.minTtlMs = Math.min(minTtlMs, ttlMs);
+    this.enterMs = enterMs;
+    this.leaveMs = leaveMs;
+    this.aggregateAbove = Math.max(aggregateAbove, maxVisible + 1);
+    this.visible = []; // {donation, shownAt, ttl}
+    this.waiting = [];
+    this.pushed = 0; // донатов пришло
+    this.shown = 0; // карточек показано (сводная — одна карточка)
+    this.accounted = 0; // донатов отражено на экране (поштучно или в сводке)
+    this.summaries = 0;
+  }
+
+  push(donation) {
+    this.waiting.push(donation);
+    this.pushed++;
+  }
+
+  /** Сколько донатов ещё ждут показа (сводная карточка считается по числу донатов в ней). */
+  pendingCount() {
+    let n = 0;
+    for (const d of this.waiting) n += d.summary ? d.count : 1;
+    return n;
+  }
+
+  /** Продвигает время: убирает истёкшие карточки, показывает ожидающие, при перегрузке сворачивает очередь. */
+  update(now) {
+    for (let i = this.visible.length - 1; i >= 0; i--) {
+      const item = this.visible[i];
+      if (now - item.shownAt > item.ttl + this.leaveMs) this.visible.splice(i, 1);
+    }
+    while (this.visible.length < this.maxVisible && this.waiting.length) {
+      const donation = this.waiting.shift();
+      this.visible.push({ donation, shownAt: now, ttl: this.dwell() });
+      this.shown++;
+      this.accounted += donation.summary ? donation.count : 1;
+    }
+    if (this.waiting.length > this.aggregateAbove) this.aggregate();
+  }
+
+  /** Время показа карточки: чем длиннее очередь, тем короче, но не меньше minTtlMs. */
+  dwell() {
+    return Math.max(this.minTtlMs, this.ttlMs / (1 + this.waiting.length / this.maxVisible));
+  }
+
+  /** Оставить maxVisible самых крупных донатов поштучно, остальное свернуть в одну сводку в начале очереди. */
+  aggregate() {
+    const ranked = this.waiting
+      .map((d, i) => ({ d, i }))
+      .filter(({ d }) => !d.summary)
+      .sort((a, b) => b.d.amount - a.d.amount || a.i - b.i)
+      .slice(0, this.maxVisible);
+    const keep = new Set(ranked.map((r) => r.i));
+    const summary = { id: `sum:${this.summaries + 1}`, summary: true, count: 0, totals: {}, topViewer: "", topAmount: 0, topCurrency: "" };
+    const kept = [];
+    this.waiting.forEach((d, i) => {
+      if (keep.has(i)) kept.push(d);
+      else mergeIntoSummary(summary, d);
+    });
+    this.summaries++;
+    this.waiting = [summary, ...kept];
+  }
+
+  /** Состояние анимации карточки: появление (0→1), видимость, исчезновение (1→0). */
+  phase(item, now) {
+    const age = now - item.shownAt;
+    if (age < this.enterMs) return easeOutCubic(age / this.enterMs);
+    if (age > item.ttl) return 1 - easeOutCubic(Math.min(1, (age - item.ttl) / this.leaveMs));
+    return 1;
+  }
+}
+
+function mergeIntoSummary(summary, d) {
+  if (d.summary) {
+    summary.count += d.count;
+    for (const [cur, amount] of Object.entries(d.totals)) summary.totals[cur] = (summary.totals[cur] ?? 0) + amount;
+    if (d.topAmount > summary.topAmount) {
+      summary.topViewer = d.topViewer;
+      summary.topAmount = d.topAmount;
+      summary.topCurrency = d.topCurrency;
+    }
+    return;
+  }
+  summary.count++;
+  summary.totals[d.currency] = (summary.totals[d.currency] ?? 0) + d.amount;
+  if (d.amount > summary.topAmount) {
+    summary.topViewer = d.viewer;
+    summary.topAmount = d.amount;
+    summary.topCurrency = d.currency;
+  }
+}
+
+const CURRENCY_SIGNS = { RUB: "₽", USD: "$", EUR: "€", KZT: "₸", UAH: "₴" };
+
+/** «1 500 ₽» — сумма с разделителем разрядов и знаком валюты. */
+export function formatMoney(amount, currency) {
+  const n = Math.round(amount).toString().replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
+  return `${n} ${CURRENCY_SIGNS[currency] ?? currency}`;
+}
+
+export const easeOutCubic = (t) => 1 - (1 - t) ** 3;
+
+/**
+ * Перенос текста по ширине. measure(text) → ширина в пикселях.
+ * Возвращает не больше maxLines строк; последняя обрезается многоточием.
+ */
+export function wrapText(text, maxWidth, measure, maxLines = 3) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const candidate = line ? `${line} ${w}` : w;
+    if (measure(candidate) <= maxWidth || !line) {
+      line = candidate;
+    } else {
+      lines.push(line);
+      line = w;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length <= maxLines) return lines;
+  const kept = lines.slice(0, maxLines);
+  let last = kept[maxLines - 1];
+  while (last.length > 1 && measure(last + "…") > maxWidth) last = last.slice(0, -1).trimEnd();
+  kept[maxLines - 1] = last + "…";
+  return kept;
+}
+
+/** Экспоненциальное сглаживание с независимостью от частоты кадров. */
+export function smooth(current, target, dtMs, halfLifeMs = 120) {
+  const k = 1 - Math.pow(0.5, dtMs / halfLifeMs);
+  return current + (target - current) * k;
+}
+
+/** Фаза Директора по шкале угрозы (для подписи на оверлее). */
+export function menacePhase(menace) {
+  if (menace < 0.25) return "разведка";
+  if (menace < 0.6) return "давление";
+  if (menace < 0.85) return "пик ужаса";
+  return "пик ужаса!";
+}

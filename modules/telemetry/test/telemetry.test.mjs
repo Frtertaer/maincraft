@@ -45,6 +45,36 @@ test("FrameProfiler: ловит перерасход бюджета и фриз"
   assert.equal(problems.length, 2, problems.join("; "));
 });
 
+test("FrameProfiler.markGap: пауза скрытого источника не считается фризом и не роняет FPS", () => {
+  const clock = fakeClock();
+  const p = new FrameProfiler({ now: clock.now });
+  const run = (n) => {
+    for (let i = 0; i < n; i++) {
+      p.beginFrame(clock.now());
+      clock.advance(3);
+      p.endFrame();
+      clock.advance(1000 / 60 - 3);
+    }
+  };
+  run(300);
+  p.markGap();
+  clock.advance(5000); // источник был скрыт 5 с
+  run(300);
+  const s = p.summary();
+  assert.equal(s.gaps, 1);
+  assert.equal(s.freezes, 0);
+  assert.equal(s.dropped, 0);
+  assert.ok(Math.abs(s.fps - 60) < 0.05, `fps ${s.fps}`);
+  // без markGap та же пауза — фриз
+  const q = new FrameProfiler({ now: clock.now });
+  q.beginFrame(clock.now());
+  q.endFrame();
+  clock.advance(5000);
+  q.beginFrame(clock.now());
+  q.endFrame();
+  assert.equal(q.summary().freezes, 1);
+});
+
 test("EventLoopMonitor измеряет задержку таймера", () => {
   const clock = fakeClock();
   const queue = [];
@@ -86,6 +116,22 @@ test("RafBatcher: одно применение за кадр, последне�
   frames.shift()();
   assert.deepEqual(applied[1], { keyed: {}, list: ["c"] });
   assert.equal(b.flushes, 2);
+});
+
+test("RafBatcher.maxList: при остановленном rAF (свёрнутое окно) память ограничена, хвост сохраняется", () => {
+  let applied = null;
+  const b = new RafBatcher((_k, list) => (applied = list.slice()), { schedule: () => {}, maxList: 500 });
+  let maxLen = 0;
+  for (let i = 0; i < 100000; i++) {
+    b.append(i);
+    if (b.list.length > maxLen) maxLen = b.list.length;
+  }
+  assert.ok(maxLen < 1000, `список вырос до ${maxLen}`);
+  assert.equal(b.dropped + b.list.length, 100000);
+  b.flush();
+  assert.ok(applied.length >= 500);
+  assert.deepEqual(applied.slice(-500), Array.from({ length: 500 }, (_, i) => 99500 + i));
+  assert.throws(() => new RafBatcher(() => {}, { maxList: 0 }), RangeError);
 });
 
 test("Снапшот: упаковка и распаковка без потерь (в пределах float32)", () => {

@@ -8,11 +8,18 @@
 /**
  * Батчер обновлений: put(key, value) — побеждает последнее значение по ключу (статусы),
  * append(item) — накопление по порядку (ленты событий). apply(keyed, list) вызывается раз за кадр.
+ *
+ * maxList ограничивает память, когда кадры не идут (окно свёрнуто, вкладка скрыта — rAF стоит):
+ * хранятся как минимум последние maxList элементов (не больше 2·maxList), старые отбрасываются
+ * пачкой, поэтому append остаётся O(1) в среднем. Ставьте его равным тому, что UI всё равно держит.
  */
 export class RafBatcher {
-  constructor(apply, { schedule = (cb) => requestAnimationFrame(cb) } = {}) {
+  constructor(apply, { schedule = (cb) => requestAnimationFrame(cb), maxList = Infinity } = {}) {
+    if (!(maxList >= 1)) throw new RangeError("maxList должен быть ≥ 1");
     this.apply = apply;
     this.schedule = schedule;
+    this.maxList = maxList;
+    this.dropped = 0;
     this.keyed = new Map();
     this.spareKeyed = new Map();
     this.list = [];
@@ -32,6 +39,11 @@ export class RafBatcher {
   append(item) {
     this.list.push(item);
     this.items++;
+    if (this.list.length >= this.maxList * 2) {
+      const drop = this.list.length - this.maxList;
+      this.list.splice(0, drop);
+      this.dropped += drop;
+    }
     this.arm();
   }
 

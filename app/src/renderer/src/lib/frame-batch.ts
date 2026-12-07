@@ -27,7 +27,7 @@ export function useFrameBatchedLog(
         for (const line of incoming) next.push(line)
         return next.length > LOG_KEEP ? next.slice(-LOG_KEEP) : next
       })
-    })
+    }, { maxList: LOG_KEEP })
     void load().then((initial) => {
       if (alive) setLines((prev) => [...initial.slice(-LOG_KEEP), ...prev].slice(-LOG_KEEP))
     })

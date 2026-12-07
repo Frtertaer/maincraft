@@ -1,0 +1,10 @@
+# Paper 1.21 на Java 21+: ZGC с поколениями, паузы меньше миллисекунды.
+# Нужен запас памяти (куча на 20–30% больше, чем для G1) и свободные ядра CPU под параллельную сборку.
+# Включать, только если spark gc показывает паузы G1 дольше 50 мс.
+#   java -Xms12G -Xmx12G @stream-profiles/jvm/paper-zgc.flags -jar paper.jar --nogui
+# На Java 23+ сборщик с поколениями включён по умолчанию, флаг ZGenerational там устарел — удалите его.
+-XX:+UseZGC
+-XX:+ZGenerational
+-XX:+AlwaysPreTouch
+-XX:+DisableExplicitGC
+-XX:+PerfDisableSharedMem

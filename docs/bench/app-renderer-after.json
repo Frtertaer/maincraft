@@ -21,8 +21,8 @@
         "maxMs": 0
       },
       "mainThreadMsPerSec": {
-        "task": 6.49,
-        "script": 1.36,
+        "task": 7.58,
+        "script": 1.54,
         "layout": 0,
         "style": 0
       },
@@ -46,12 +46,12 @@
         "maxMs": 0
       },
       "mainThreadMsPerSec": {
-        "task": 444.65,
-        "script": 88.55,
-        "layout": 58.09,
-        "style": 36.63
+        "task": 471.05,
+        "script": 91.8,
+        "layout": 60.11,
+        "style": 41.48
       },
-      "domMutationsPerSec": 1064.63
+      "domMutationsPerSec": 1047
     },
     {
       "scenario": "world: лог сервера 200/с + статусы 12/с",
@@ -71,16 +71,16 @@
         "maxMs": 0
       },
       "mainThreadMsPerSec": {
-        "task": 346.67,
-        "script": 74.05,
-        "layout": 46.07,
-        "style": 6.06
+        "task": 393.09,
+        "script": 94.8,
+        "layout": 48.44,
+        "style": 7.06
       },
-      "domMutationsPerSec": 1539
+      "domMutationsPerSec": 1538.5
     },
     {
       "scenario": "journal: лог сервера 200/с",
-      "frames": 479,
+      "frames": 480,
       "fps": 60,
       "intervalMs": {
         "p50": 16.67,
@@ -96,12 +96,12 @@
         "maxMs": 0
       },
       "mainThreadMsPerSec": {
-        "task": 366.28,
-        "script": 63.54,
-        "layout": 49.56,
-        "style": 6.42
+        "task": 354.57,
+        "script": 69.61,
+        "layout": 45.46,
+        "style": 6.22
       },
-      "domMutationsPerSec": 519.5
+      "domMutationsPerSec": 520
     }
   ],
   "consoleErrors": []

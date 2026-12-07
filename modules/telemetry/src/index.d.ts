@@ -14,6 +14,7 @@ export interface FrameSummary {
   frames: number
   elapsedMs: number
   fps: number
+  gaps: number
   interval: PercentileSummary
   work: PercentileSummary
   overBudget: number
@@ -29,6 +30,7 @@ export declare class FrameProfiler {
   reset(): void
   beginFrame(ts?: number): void
   endFrame(): void
+  markGap(): void
   summary(): FrameSummary
   check(opts?: { p99WorkMs?: number; maxFreezes?: number; minFps?: number }): string[]
 }
@@ -41,12 +43,13 @@ export declare class EventLoopMonitor {
 }
 
 export declare class RafBatcher<K = string, V = unknown, I = unknown> {
-  constructor(apply: (keyed: Map<K, V>, list: I[]) => void, opts?: { schedule?: (cb: () => void) => unknown })
+  constructor(apply: (keyed: Map<K, V>, list: I[]) => void, opts?: { schedule?: (cb: () => void) => unknown; maxList?: number })
   put(key: K, value: V): void
   append(item: I): void
   flush(): void
   readonly flushes: number
   readonly items: number
+  readonly dropped: number
 }
 
 export interface SnapshotEntity {

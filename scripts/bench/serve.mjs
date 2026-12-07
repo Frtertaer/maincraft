@@ -18,8 +18,11 @@ const MIME = {
   ".ico": "image/x-icon",
 };
 
-/** mounts: { "/prefix": "/abs/dir" }. Возвращает { url, close }. */
-export async function startStaticServer(mounts) {
+/**
+ * mounts: { "/prefix": "/abs/dir" }. Возвращает { url, close }.
+ * port 0 — свободный порт (бенчмарки); фиксированный — для browser source в OBS.
+ */
+export async function startStaticServer(mounts, { port: listenPort = 0 } = {}) {
   const entries = Object.entries(mounts)
     .map(([prefix, dir]) => [prefix.endsWith("/") ? prefix : prefix + "/", resolve(dir)])
     .sort((a, b) => b[0].length - a[0].length);
@@ -47,7 +50,8 @@ export async function startStaticServer(mounts) {
       res.writeHead(200, {
         "content-type": MIME[extname(file)] || "application/octet-stream",
         "cache-control": "no-store",
-        // Для SharedArrayBuffer в бенчмарках пайплайна.
+        // Кросс-оригинальная изоляция: performance.now() с разрешением 5 мкс вместо 100 мкс —
+        // нужно для честного замера кадров, работа которых занимает доли миллисекунды.
         "cross-origin-opener-policy": "same-origin",
         "cross-origin-embedder-policy": "require-corp",
       });
@@ -56,7 +60,10 @@ export async function startStaticServer(mounts) {
       res.writeHead(404).end("not found");
     }
   });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  await new Promise((resolveListen, reject) => {
+    server.once("error", reject);
+    server.listen(listenPort, "127.0.0.1", resolveListen);
+  });
   const { port } = server.address();
   return { url: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(r)) };
 }

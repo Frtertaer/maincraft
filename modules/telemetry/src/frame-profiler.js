@@ -42,11 +42,29 @@ export class FrameProfiler {
     this.freezes = 0; // interval > 33.3
     this.worstIntervalMs = 0;
     this.worstWorkMs = 0;
+    this.gaps = 0; // разрывов (markGap)
+    this.gapFrom = null;
+    this.gapMs = 0; // время, выпавшее на разрывы (не входит в FPS)
+  }
+
+  /**
+   * Разрыв в потоке кадров, который не является статтером (вкладка/источник OBS был скрыт, rAF стоял):
+   * следующий интервал не учитывается.
+   */
+  markGap() {
+    if (this.lastFrameTs === null) return;
+    this.gapFrom = this.lastFrameTs;
+    this.lastFrameTs = null;
+    this.gaps++;
   }
 
   /** Вызывать в начале кадра с timestamp из requestAnimationFrame. */
   beginFrame(ts = this.now()) {
     if (this.startedAt === null) this.startedAt = ts;
+    if (this.gapFrom !== null) {
+      this.gapMs += ts - this.gapFrom;
+      this.gapFrom = null;
+    }
     if (this.lastFrameTs !== null) {
       const dt = ts - this.lastFrameTs;
       this.intervals.push(dt);
@@ -75,11 +93,12 @@ export class FrameProfiler {
   summary() {
     const interval = summarize(this.intervals.copyTo());
     const work = summarize(this.work.copyTo());
-    const elapsed = this.lastTs !== null && this.startedAt !== null ? this.lastTs - this.startedAt : 0;
+    const elapsed = this.lastTs !== null && this.startedAt !== null ? this.lastTs - this.startedAt - this.gapMs : 0;
     return {
       frames: this.frames,
       elapsedMs: elapsed,
-      fps: elapsed > 0 ? ((this.frames - 1) * 1000) / elapsed : 0,
+      fps: elapsed > 0 ? ((this.frames - 1 - this.gaps) * 1000) / elapsed : 0,
+      gaps: this.gaps,
       interval: pick(interval),
       work: pick(work),
       overBudget: this.overBudget,

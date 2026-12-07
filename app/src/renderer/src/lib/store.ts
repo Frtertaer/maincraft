@@ -102,7 +102,7 @@ export const useApp = create<AppState>((set, get) => ({
         }
         return patch
       })
-    })
+    }, { maxList: FEED_KEEP })
     api.on('server-status', (server) => batcher.put('server', server))
     api.on('runtime-state', (runtime) => batcher.put('runtime', runtime))
     api.on('install-progress', (p) => batcher.put(`install:${p.stage}`, p))

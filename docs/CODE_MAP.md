@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 79 · функций: 676 · рёбер вызова: 771
+Файлов: 87 · функций: 723 · рёбер вызова: 817
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -126,7 +126,7 @@
 | `Brain.start` | 317–331 |  | `loop` |
 | `loop` | 320–329 | 1 | `Brain.step` |
 | `Brain.stop` | 333–336 |  |  |
-| `Brain.step` | 338–580 | 2 | `Brain._budgetError`, `Brain._emitSay`, `Brain._pauseForBudget`, `Brain.completeActiveCommand`, `Brain.getState`, `actions.js:executeAction`, `decideSayEmission`, `llm.js:extractJsonObject`, `sanitizePlan`, `usageTokenCount` +2 |
+| `Brain.step` | 338–580 | 1 | `Brain._budgetError`, `Brain._emitSay`, `Brain._pauseForBudget`, `Brain.completeActiveCommand`, `Brain.getState`, `actions.js:executeAction`, `decideSayEmission`, `llm.js:extractJsonObject`, `sanitizePlan`, `usageTokenCount` +2 |
 | `configuredLimit` | 583–587 | 1 |  |
 
 ## agent/src/check-api.js · 32 строк
@@ -857,7 +857,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `FixedStepClock.constructor` | 6–12 |  |  |
-| `FixedStepClock.advance` | 18–33 |  | `brain.js:Brain.step` |
+| `FixedStepClock.advance` | 18–33 |  |  |
 
 ## modules/core/src/index.js · 19 строк
 
@@ -954,49 +954,121 @@ _нет функций_
 
 _нет функций_
 
-## modules/telemetry/src/frame-profiler.js · 155 строк
+## modules/stream-overlay/overlay-main.js · 129 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `frame` | 55–69 |  |  |
+
+## modules/stream-overlay/src/overlay-renderer.js · 382 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeCanvas` | 28–34 | 3 |  |
+| `CachedLayer.constructor` | 38–43 |  | `makeCanvas` |
+| `CachedLayer.ensure` | 45–52 | 6 |  |
+| `roundRect` | 55–63 | 2 |  |
+| `panel` | 65–72 | 5 | `roundRect` |
+| `OverlayRenderer.constructor` | 79–102 |  | `OverlayRenderer.makeMobSprite` |
+| `OverlayRenderer.makeMobSprite` | 104–115 | 1 | `makeCanvas` |
+| `OverlayRenderer.applyEvent` | 118–139 |  |  |
+| `OverlayRenderer.render` | 146–158 |  | `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar` |
+| `OverlayRenderer.drawHud` | 160–186 | 1 | `CachedLayer.ensure`, `bar`, `panel` |
+| `bar` | 167–177 | 1 |  |
+| `OverlayRenderer.drawMenace` | 188–208 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
+| `OverlayRenderer.drawRadar` | 210–267 | 1 | `CachedLayer.ensure` |
+| `OverlayRenderer.donationCard` | 269–302 | 1 | `makeCanvas`, `panel`, `widgets.js:formatMoney` |
+| `OverlayRenderer.drawDonations` | 304–324 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
+| `OverlayRenderer.drawCard` | 326–349 | 1 | `CachedLayer.ensure`, `panel`, `widgets.js:wrapText` |
+| `OverlayRenderer.drawLog` | 351–366 | 1 | `CachedLayer.ensure`, `panel` |
+| `OverlayRenderer.drawCounter` | 368–380 | 1 | `CachedLayer.ensure`, `panel` |
+
+## modules/stream-overlay/src/sim-worker.js · 30 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `step` | 23–29 |  | `pipeline.js:encodeSnapshot` |
+
+## modules/stream-overlay/src/stress-sim.js · 168 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `StressSim.constructor` | 35–46 |  | `StressSim.spawnMob` |
+| `StressSim.spawnMob` | 48–65 | 2 |  |
+| `StressSim.step` | 68–130 |  | `StressSim.makeDonation`, `StressSim.spawnMob`, `poisson` |
+| `StressSim.makeDonation` | 132–147 | 1 |  |
+| `StressSim.entities` | 150–154 |  |  |
+| `poisson` | 158–167 | 1 |  |
+
+## modules/stream-overlay/src/widgets.js · 158 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationQueue.constructor` | 15–28 |  |  |
+| `DonationQueue.push` | 30–33 | 3 |  |
+| `DonationQueue.pendingCount` | 36–40 |  |  |
+| `DonationQueue.update` | 43–55 |  | `DonationQueue.aggregate`, `DonationQueue.dwell`, `DonationQueue.push` |
+| `DonationQueue.dwell` | 58–60 | 1 |  |
+| `DonationQueue.aggregate` | 63–78 | 1 | `DonationQueue.push`, `mergeIntoSummary` |
+| `DonationQueue.phase` | 81–86 |  | `easeOutCubic` |
+| `mergeIntoSummary` | 89–107 | 1 |  |
+| `formatMoney` | 112–115 | 1 |  |
+| `easeOutCubic` | 117–117 | 1 |  |
+| `wrapText` | 123–143 | 1 | `DonationQueue.push`, `overlay.test.mjs:measure` |
+| `smooth` | 146–149 | 2 |  |
+| `menacePhase` | 152–157 | 1 |  |
+
+## modules/stream-overlay/test/overlay.test.mjs · 108 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `measure` | 91–91 | 1 |  |
+
+## modules/telemetry/src/frame-profiler.js · 174 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `FrameProfiler.constructor` | 23–29 |  | `FrameProfiler.reset` |
-| `FrameProfiler.reset` | 31–45 | 1 |  |
-| `FrameProfiler.beginFrame` | 48–59 |  |  |
-| `FrameProfiler.endFrame` | 62–72 |  |  |
-| `FrameProfiler.summary` | 75–92 |  | `pick`, `round`, `stats.js:summarize` |
-| `FrameProfiler.check` | 98–105 |  | `round`, `summary` |
-| `EventLoopMonitor.constructor` | 113–121 |  |  |
-| `EventLoopMonitor.start` | 123–135 |  |  |
-| `tick` | 126–133 |  |  |
-| `EventLoopMonitor.stop` | 137–140 |  |  |
-| `EventLoopMonitor.summary` | 142–145 |  | `round`, `stats.js:summarize` |
-| `pick` | 148–150 | 1 | `round` |
-| `round` | 152–154 | 4 |  |
+| `FrameProfiler.reset` | 31–48 | 1 |  |
+| `FrameProfiler.markGap` | 54–59 |  |  |
+| `FrameProfiler.beginFrame` | 62–77 |  |  |
+| `FrameProfiler.endFrame` | 80–90 |  |  |
+| `FrameProfiler.summary` | 93–111 |  | `pick`, `round`, `stats.js:summarize` |
+| `FrameProfiler.check` | 117–124 |  | `round`, `summary` |
+| `EventLoopMonitor.constructor` | 132–140 |  |  |
+| `EventLoopMonitor.start` | 142–154 |  |  |
+| `tick` | 145–152 |  |  |
+| `EventLoopMonitor.stop` | 156–159 |  |  |
+| `EventLoopMonitor.summary` | 161–164 |  | `round`, `stats.js:summarize` |
+| `pick` | 167–169 | 1 | `round` |
+| `round` | 171–173 | 4 |  |
 
 ## modules/telemetry/src/index.js · 3 строк
 
 _нет функций_
 
-## modules/telemetry/src/pipeline.js · 189 строк
+## modules/telemetry/src/pipeline.js · 201 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `RafBatcher.constructor` | 13–24 |  | `RafBatcher.flush` |
-| `RafBatcher.put` | 26–30 |  | `RafBatcher.arm` |
-| `RafBatcher.append` | 32–36 |  | `Interpolator.push`, `RafBatcher.arm` |
-| `RafBatcher.arm` | 38–42 | 2 |  |
-| `RafBatcher.flush` | 44–61 | 1 |  |
-| `encodeSnapshot` | 82–100 |  |  |
-| `decodeSnapshot` | 102–119 |  |  |
-| `Interpolator.constructor` | 126–135 |  |  |
-| `Interpolator.push` | 137–153 | 1 |  |
-| `Interpolator.sample` | 156–179 |  | `lerpAngle` |
-| `lerpAngle` | 183–188 | 1 |  |
+| `RafBatcher.constructor` | 17–31 |  | `RafBatcher.flush` |
+| `RafBatcher.put` | 33–37 |  | `RafBatcher.arm` |
+| `RafBatcher.append` | 39–48 |  | `Interpolator.push`, `RafBatcher.arm` |
+| `RafBatcher.arm` | 50–54 | 2 |  |
+| `RafBatcher.flush` | 56–73 | 1 |  |
+| `encodeSnapshot` | 94–112 | 1 |  |
+| `decodeSnapshot` | 114–131 |  |  |
+| `Interpolator.constructor` | 138–147 |  |  |
+| `Interpolator.push` | 149–165 | 1 |  |
+| `Interpolator.sample` | 168–191 |  | `lerpAngle` |
+| `lerpAngle` | 195–200 | 1 |  |
 
-## modules/telemetry/test/telemetry.test.mjs · 119 строк
+## modules/telemetry/test/telemetry.test.mjs · 165 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `fakeClock` | 6–9 |  |  |
+| `run` | 51–58 |  |  |
 
 ## scripts/bench/app-mock.js · 198 строк
 
@@ -1026,11 +1098,20 @@ _нет функций_
 | `busy` | 60–60 | 1 | `r2` |
 | `runBench` | 74–95 |  | `runScenario`, `serve.mjs:startStaticServer` |
 
-## scripts/bench/serve.mjs · 63 строк
+## scripts/bench/serve.mjs · 70 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startStaticServer` | 22–62 | 1 |  |
+| `startStaticServer` | 25–69 | 2 |  |
+
+## scripts/bench/stress-60fps.mjs · 102 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 26–29 |  |  |
+| `cdpMetrics` | 34–37 | 1 |  |
+| `runStress` | 44–74 |  | `busy`, `cdpMetrics`, `serve.mjs:startStaticServer` |
+| `busy` | 62–62 | 1 |  |
 
 ## scripts/check-invariants.mjs · 205 строк
 
@@ -1067,6 +1148,12 @@ _нет функций_
 | `rel` | 386–386 | 1 |  |
 | `renderMarkdown` | 430–460 | 1 |  |
 | `main` | 462–490 |  | `buildMap`, `renderMarkdown` |
+
+## scripts/serve-overlay.mjs · 30 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `stop` | 27–27 |  |  |
 
 ## scripts/test/gen-code-map.test.mjs · 64 строк
 
