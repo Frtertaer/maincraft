@@ -30984,7 +30984,7 @@ async function split5CrossfireClosePackAnswer(bot, mcData, state, deadline) {
     holdSt._split5CrossfireHoldCell = cellNow;
     holdSt._split5CrossfireHoldHurtAt = hurtAt;
   }
-  if (holdN >= 3 && Number(bot?.food ?? 20) >= 18 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
+  if (holdN >= 3 && Number(bot?.food ?? 20) >= 16 && !split5FeetFire(bot) && !split5BotBurning(bot)) {
     const cell = split5BlazeBackpedalCell(bot, pack);
     if (cell) {
       const moved = await split5ShieldForwardBackpedal(bot, pack.nearest.position, Math.min(deadline, Date.now() + 900)).catch(() => false);
@@ -34341,7 +34341,7 @@ async function split5AbortCrossfireEscalate(bot, mcData, state, rodsNow, deadlin
     stAb._split5AbortCrossfireCell = cellAb;
     stAb._split5AbortCrossfireHurtAt = hurtAb;
   }
-  if (!(nAb >= 2 && hpAb >= 18 && foodAb >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) {
+  if (!(nAb >= 2 && hpAb >= 18 && foodAb >= 16 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) {
     return { escalated: false };
   }
   const packAb = split5ProximityBlazePack(bot, 4.5);
@@ -34827,6 +34827,20 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         rods = split5NoteDone(bot, state, log);
         if ((abortPickup?.picked || 0) > 0) return split5FarmResult(`blaze rod pickup +${abortPickup.picked}`, rods);
         if ((abortPickup?.tried || 0) > 0) return split5FarmResult("blaze rod pickup", rods);
+      }
+      // iter199: the target-approach fight was the last crossfire abort site
+      // still returning the bare message unconditionally. Apply the same
+      // per-cell repeat guard: n=1 stays the exact legacy return, n>=2 at a
+      // restored shielded bar tries the shielded poke / cell-off, and a failed
+      // escalation hands the step back (null) instead of re-aborting 38x.
+      if (fight.aborted === "crossfire") {
+        const abGuardFight = await split5AbortCrossfireEscalate(bot, mcData, state, rods, deadline);
+        if (abGuardFight.escalated) {
+          if (abGuardFight.out) return abGuardFight.out;
+          return null;
+        }
+      } else if (state && typeof state === "object") {
+        state._split5AbortCrossfireN = 0;
       }
       return split5FarmResult(fight.safety?.message || `blaze melee abort ${fight.aborted}`, rods);
     }
