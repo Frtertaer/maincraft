@@ -35876,6 +35876,12 @@ export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = n
   const cx = Math.floor(Number(centerFrom?.x)) + 0.5;
   const cz = Math.floor(Number(centerFrom?.z)) + 0.5;
   if (!Number.isFinite(cx) || !Number.isFinite(cz) || !out) return out;
+  // iter198: an overhead demoted anchor (the bot fell into a Y=48 dead pocket
+  // under the Y=68 cage) does not leash explore into its inaccessible 24m
+  // ring — that clamp only circles a cage the bot cannot reach. A same-level
+  // anchor (dy<=8) or a missing y keeps the iter185/iter189 leash untouched.
+  const anchorDy = Number(centerFrom?.y) - Number(pos?.y);
+  if (Number.isFinite(anchorDy) && anchorDy > 8) return out;
   const outH = Math.hypot(Number(out.x) - cx, Number(out.z) - cz);
   if (!(outH > SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M)) return out;
   let ux = Number(out.x) - cx;

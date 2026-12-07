@@ -741,7 +741,23 @@ function activeBlazeSpawnerGoal(bot, mem, maxH = 96, opts = null) {
 // fortress approach sideways or cash its height into a lower corridor.
 function fortressCourseOwnsHorizon(bot, mem, pos) {
   if (!mem || !pos) return false;
-  if (activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: true })) return true;
+  const goal = activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: true });
+  if (goal) {
+    // iter198: an overhead demoted cage sitting >8 above the bot does not own
+    // the horizon — from the lower floor that cage is the dead end the hold
+    // would freeze on. A non-demoted or same-level (dy<=8) cage keeps the
+    // original ownership byte-for-byte.
+    const dy = Number(goal.y) - Number(bot?.entity?.position?.y);
+    const demoted =
+      goal.demoted === true ||
+      (Number(bot?._lastSpawnerDemote?.until || 0) > Date.now() &&
+        Math.hypot(Number(bot?._lastSpawnerDemote?.x) - goal.x, Number(bot?._lastSpawnerDemote?.z) - goal.z) <= 3) ||
+      (Number(mem._split5SpawnerDemoted?.until || 0) > Date.now() &&
+        Math.hypot(Number(mem._split5SpawnerDemoted?.x) - goal.x, Number(mem._split5SpawnerDemoted?.z) - goal.z) <= 3);
+    const live = demoted ? activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: false }) : goal;
+    if (!live && Number.isFinite(dy) && dy > 8) return false;
+    return true;
+  }
   const anchor = fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H);
   return !!(anchor && (mem.fortressContact || anchor.source !== "contact"));
 }
@@ -9901,16 +9917,27 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._sealedRise = null;
         mem._beamDeadStreak = null;
         if (fortressCourseOwnsHorizon(bot, mem, op)) {
-          mem._relocate = null;
+          // iter198: a REPEATED course hold on the very same cell is the
+          // overhead-yield dead end — the first hold still wins (byte-for-byte
+          // iter93/97/152/135 contracts), but from the 2nd one on the same
+          // cell the relocation/roof/bent hand-off below gets the step
+          // instead. The counter resets on a >3 block cell change.
+          const cellX = Math.floor(op.x);
+          const cellZ = Math.floor(op.z);
           const prevCourseOsc = mem._fortressCourseHoldOscillation;
-          mem._fortressCourseHoldOscillation = {
-            x: Math.floor(op.x),
-            z: Math.floor(op.z),
-            at: Date.now(),
-            n: (prevCourseOsc?.n || 0) + 1,
-          };
-          log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — fortress course hold`);
-          return null;
+          const sameCell =
+            prevCourseOsc &&
+            Date.now() - (prevCourseOsc.at || 0) < 90000 &&
+            Math.hypot(cellX - (prevCourseOsc.x ?? cellX), cellZ - (prevCourseOsc.z ?? cellZ)) <= 3;
+          const courseOscN = sameCell ? (prevCourseOsc.n || 1) + 1 : 1;
+          if (courseOscN < 2) {
+            mem._relocate = null;
+            mem._fortressCourseHoldOscillation = { x: cellX, z: cellZ, at: Date.now(), n: courseOscN };
+            log?.(`[nether] oscillation break @${cellX},${cellZ} — fortress course hold`);
+            return null;
+          }
+          mem._fortressCourseHoldOscillation = null;
+          log?.(`[nether] oscillation break @${cellX},${cellZ} — fortress course hold x${courseOscN} released`);
         }
         if (roofSearchOnly(mem, op.y, op)) {
           mem._roofMode = true;

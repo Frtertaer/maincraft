@@ -28667,6 +28667,104 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter198: an overhead (>8) demoted cage no longer owns the horizon, a repeated
+// "fortress course hold" on the same cell releases into relocation, and the
+// solo 24m explore leash skips an overhead (dy>8) demote anchor. The same-level
+// and first-hold paths stay byte-for-byte (iter93/97/135/152/185/189).
+{
+  const fort198 = await import("./nether-fortress.js");
+  const prog198 = await import("./progression.js");
+  const mk198 = (y, demotedKey = null) => {
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { position: new Vec3(0.5, y, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [], slots: new Array(46).fill(null) },
+      heldItem: null,
+      blockAt: (p) => ({ name: "air", boundingBox: "empty", position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), diggable: false, getProperties: () => ({}) }),
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem() {}, deactivateItem() {},
+      equip: async (it) => it, lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async () => {}, dig: async () => {}, digTime: () => 100, stopDigging() {}, chat() {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+      _hist: hist,
+    };
+    if (demotedKey) bot._approachLevelProgress = { [demotedKey]: { demotedUntil: Date.now() + 90000 } };
+    return bot;
+  };
+  const seedRing198 = (st) => {
+    st._oscRing = [];
+    for (let i = 0; i < 11; i++) st._oscRing.push({ x: 0.5, y: 48, z: 0.5 });
+  };
+
+  // (1) ownership: overhead demoted releases; same-level demoted and live keep.
+  {
+    const overBot198 = mk198(48, "0,68,0");
+    const overMem198 = { _split5Spawner: { x: 0, y: 68, z: 0 }, fortressContact: { x: 0, y: 48, z: 0 } };
+    const overOwn198 = fort198.fortressCourseOwnsHorizon(overBot198, overMem198, overBot198.entity.position);
+    const sameBot198 = mk198(48, "0,48,0");
+    const sameMem198 = { _split5Spawner: { x: 0, y: 48, z: 0 }, fortressContact: { x: 0, y: 48, z: 0 } };
+    const sameOwn198 = fort198.fortressCourseOwnsHorizon(sameBot198, sameMem198, sameBot198.entity.position);
+    const liveLate198 = mk198(48);
+    const lateBot198 = { entity: { position: new Vec3(0.5, 48, 0.5) } };
+    const goalOwn198 = fort198.activeBlazeSpawnerGoal(liveLate198, overMem198, 96, { includeDemoted: true });
+    const liveOwn198 = goalOwn198 ? fort198.fortressCourseOwnsHorizon(liveLate198, overMem198, lateBot198.entity.position) : false;
+    check(
+      "iter198 fortressCourseOwnsHorizon releases overhead demoted spawner dy>8 while keeping same-level demoted spawner",
+      overOwn198 === false && sameOwn198 === true && liveOwn198 === true,
+      `over=${overOwn198} same=${sameOwn198} live=${liveOwn198} goal=${JSON.stringify(goalOwn198)}`
+    );
+  }
+
+  // (2) repeated course hold on the same cell: count=1 holds, count>=2 escapes.
+  {
+    const runOsc198 = async (seedN) => {
+      const bot = mk198(48);
+      const st = { _split5Spawner: { x: 0, y: 48, z: 0 }, fortressContact: { x: 0, y: 48, z: 0 } };
+      if (seedN) st._fortressCourseHoldOscillation = { x: 0, z: 0, at: Date.now(), n: seedN };
+      seedRing198(st);
+      const logs = [];
+      const r = await fort198.netherHorizonStep(bot, null, st, (m) => logs.push(m)).catch((e) => logs.push(`err ${e?.message || e}`));
+      return { r, text: logs.join(" "), osc: st._fortressCourseHoldOscillation };
+    };
+    const first198 = await runOsc198(0);
+    const repeat198 = await runOsc198(1);
+    check(
+      "iter198 repeated fortress course hold oscillation on same cell escapes to relocate on count>=2 while count=1 still holds",
+      first198.r == null && first198.osc?.n === 1 &&
+        !/relocateColumn armed/.test(first198.text) && /fortress course hold$/.test(first198.text) &&
+        /fortress course hold x2 released/.test(repeat198.text) && /relocateColumn armed/.test(repeat198.text) &&
+        repeat198.osc == null && !/err /.test(repeat198.text),
+      `first=${JSON.stringify(first198.osc)}/${first198.text.slice(0, 90)} repeat=${JSON.stringify(repeat198.osc)}/${repeat198.text.slice(0, 110)}`
+    );
+  }
+
+  // (3) solo 24m clamp: overhead (dy>8) anchor skips the leash, same-level keeps it.
+  {
+    const hd198 = (p, ax, az) => (p ? Math.hypot(Number(p.x) + 0.5 - ax, Number(p.z) + 0.5 - az) : Infinity);
+    const pos198 = { x: 42.5, y: 48, z: 0.5 };
+    const anchor198 = { x: 0, y: 68, z: 0 };
+    const raw198 = { x: 60, y: 48, z: 2 };
+    const plain198 = prog198.netherExploreCourseBend(pos198, anchor198, raw198, 0);
+    const over198 = prog198.netherExploreCourseBend(pos198, anchor198, raw198, 0, { _split5SpawnerDemoted: { x: 0, y: 68, z: 0, until: Date.now() + 90000 } }, 1);
+    const same198 = prog198.netherExploreCourseBend(pos198, anchor198, raw198, 0, { _split5SpawnerDemoted: { x: 0, y: 48, z: 0, until: Date.now() + 90000 } }, 1);
+    const plainH198 = hd198(plain198, 0.5, 0.5);
+    const overH198 = hd198(over198, 0.5, 0.5);
+    const sameH198 = hd198(same198, 0.5, 0.5);
+    check(
+      "iter198 netherExploreCourseBend skips 24m solo-demote clamp when anchor is overhead dy>8 while keeping same-level 24m clamp",
+      plainH198 > 24.5 && overH198 === plainH198 && JSON.stringify(over198) === JSON.stringify(plain198) &&
+        same198?.courseBent === true && sameH198 <= 24.5 && sameH198 >= 13.5,
+      `plain=${plainH198.toFixed(1)} over=${overH198.toFixed(1)} same=${sameH198.toFixed(1)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
