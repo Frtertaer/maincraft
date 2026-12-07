@@ -39,10 +39,11 @@ export function heightAtRange(speed, pitchDeg, H, gravity, drag, maxTicks = 120)
 
 /**
  * Тангаж, при котором снаряд со скоростью speed проходит через точку (H по горизонтали, dy по вертикали).
- * Берётся настильная траектория (тангаж от −45° вниз). null — цель вне досягаемости.
+ * Берётся настильная траектория (тангаж от −45° вниз до 90°: при отвесном выстреле снаряд не уходит
+ * по горизонтали и считается ниже цели). null — цель вне досягаемости.
  */
 export function solvePitch(speed, H, dy, gravity, drag) {
-  let lo = 89; // вниз
+  let lo = 90; // вниз
   let hi = -45; // вверх, максимум дальности
   const f = (pitch) => {
     const r = heightAtRange(speed, pitch, H, gravity, drag);
