@@ -27518,8 +27518,12 @@ async function split5BlazeFarmMicroStep(bot, mcData, target, deadline, acceptCel
       if (aimBusy) return;
       const melee = split5MeleeThreats(bot, 8)[0] || null;
       if (melee) {
-        bot._combatInterruptUntil = Date.now() + 1400;
-        bot._combatInterruptTarget = melee.name;
+        if (split5MeleeContactWanted(bot, melee)) {
+          bot._combatInterruptUntil = Date.now() + 1400;
+          bot._combatInterruptTarget = melee.name;
+        } else if ((bot._combatInterruptUntil || 0) > Date.now() && bot._combatInterruptTarget === melee.name) {
+          bot._combatInterruptUntil = 0;
+        }
         aimBusy = true;
         Promise.resolve(split5AimShield(bot, melee.e?.position, { force: true }))
           .catch(() => {})
@@ -27693,8 +27697,12 @@ async function split5MoveTracked(bot, mcData, state, targetPos, goal, range, dea
         const danger = melee || (dangerPredicate ? dangerPredicate() : split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true }));
         if (!danger) return;
         if (melee) {
-          bot._combatInterruptUntil = Date.now() + 1400;
-          bot._combatInterruptTarget = melee.name;
+          if (split5MeleeContactWanted(bot, melee)) {
+            bot._combatInterruptUntil = Date.now() + 1400;
+            bot._combatInterruptTarget = melee.name;
+          } else if ((bot._combatInterruptUntil || 0) > Date.now() && bot._combatInterruptTarget === melee.name) {
+            bot._combatInterruptUntil = 0;
+          }
         }
         dangerAborted = true;
         try {
@@ -27852,7 +27860,11 @@ function split5MeleeThreats(bot, maxDistance = 8) {
     }
     const d = dist3(me, e.position);
     if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
-    if (name === "enderman" && !split5AggressiveEnderman(bot, e, d)) continue;
+    if (name === "enderman") {
+      if (!split5AggressiveEnderman(bot, e, d)) continue;
+      // iter196: never drag the bot into a live blaze pack to yield an enderman.
+      if ((split5ProximityBlazePack(bot, 3.0)?.list?.length || 0) >= 1) continue;
+    }
     if (d > 2.2 && !split5LineOfSight(bot, me, e.position)) continue;
     // iter188: a calm release already attack-banned this mob. Once that release
     // has aged past the 2.5s grace (a real next step, not the same-step iter182
@@ -27873,6 +27885,31 @@ function split5MeleeThreats(bot, maxDistance = 8) {
   }
   out.sort((a, b) => a.d - b.d);
   return out;
+}
+
+// iter196: same contact test CombatReflex uses (iter193) so a calm, out-of-reach
+// non-blaze melee body stops re-arming _combatInterruptUntil every step. A real
+// contact state — hp<=14.9, a hit in the last 2.5s, or inside melee reach
+// (<=3.15m) — keeps arming it. Drives microStep.mark and watchDanger; nether-
+// fortress.js mirrors this inline in approachInterruptHalt (no circular import).
+export function split5MeleeContactWanted(bot, threat, now = Date.now()) {
+  if (!(Number(bot?.health ?? 20) > 14.9)) return true;
+  const hurtAt = Number(bot?._lastHurtAt || 0);
+  if (hurtAt > 0 && now - hurtAt < 2500) return true;
+  const name = threat?.name || "";
+  if (name === "blaze") return true;
+  const d = Number.isFinite(threat?.d) ? threat.d : NaN;
+  return !(Number.isFinite(d) && d > 3.15);
+}
+
+// iter196: a body pinned point-blank (nearest <=2.2m) at hp1..3 used to
+// passive-hold until death because the 4/6 poke floor refused the swing. Inside
+// that true pin the floor drops to 1 so it can counter/knock back; every hp>=4
+// or non-pinned case keeps the unchanged 4/6 floor.
+export function split5PinnedPokeMinHp(hp, nearestD, eatClosedHeld) {
+  const emergencyPinned = Number(hp ?? 20) <= 3 && Number(nearestD) <= 2.2;
+  if (emergencyPinned) return 1;
+  return eatClosedHeld ? 4 : 6;
 }
 
 const SPLIT5_MELEE_YIELD_EMPTY_LIMIT = 5;
@@ -31391,7 +31428,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       const walloffLoopHeld = split5BlazeWalloffLoop(bot, state, closeBlaze);
       const widenPoke = outwardFree || walloffLoopHeld || hpHeld <= 12;
       const eatClosedHeld = split5ClosePackEatExposure(bot, state) || passiveSeries >= 2;
-      const pokeMinHp = eatClosedHeld ? 4 : 6;
+      const pokeMinHp = split5PinnedPokeMinHp(hpHeld, nearestHeldD, eatClosedHeld);
       const emergencyPoke = hpHeld <= 10 && (passiveSeries >= 1 || eatClosedHeld);
       const pokeReach = widenPoke ? 2.6 : 1.9;
       const pokeGate = widenPoke ? pokeReach : 1.2;
@@ -34510,7 +34547,18 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     return split5FarmResult(safety?.message || "blaze recovery hold", rodsNow);
   };
   const runCloseContact = async (close, rodsNow) => {
-    if (!close || Number(bot.health ?? 20) < 14) return null;
+    const hpEntry = Number(bot.health ?? 20);
+    if (!close || hpEntry < 14) return null;
+    // iter196: after a recovery-hold heal (hp 10 -> 16..17) the bot used to dive
+    // from the 3.2m poke ring back to 1.4m into a live pack. With >=2 blazes
+    // inside 6m and the pack still outside the 3.05m contact ring, wait for a
+    // restored hp>=18 bar. Point-blank contact (<=3.05m) keeps the legacy path.
+    if (hpEntry < 18) {
+      const packEntry = split5ProximityBlazePack(bot, 6);
+      const packCountEntry = packEntry?.list?.length || 0;
+      const nearestEntryD = packEntry?.nearest?.position ? dist3(bot.entity.position, packEntry.nearest.position) : Infinity;
+      if (packCountEntry >= 2 && nearestEntryD > 3.05) return null;
+    }
     await split5ShieldToward(bot, close.position);
     const closeCenterD = bot?.entity?.position && close?.position ? dist3(bot.entity.position, close.position) : Infinity;
     if (closeCenterD > 3.05 && closeCenterD <= 4.25 && Number(bot?.health ?? 20) >= 17 && split5HasShield(bot)) {

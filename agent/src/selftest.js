@@ -28261,6 +28261,202 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter196: runCloseContact gates pack re-entry at hp>=18. With >=2 blazes inside
+// 6m and the pack still outside the 3.05m contact ring, an hp17 body no longer
+// dives back in; hp>=18 still does, and a point-blank (<=3.05m) pack keeps the
+// legacy path.
+{
+  const prog196a = await import("./progression.js");
+  const key196a = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb196a = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk196a = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 196100, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key196a(p.x, p.y, p.z); return nb196a(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const floor196a = {};
+  for (let x = -14; x <= 16; x++) for (let z = -14; z <= 16; z++) floor196a[key196a(x, 47, z)] = "nether_bricks";
+  const entry196a = async ({ health, blazeA, blazeB }) => {
+    const b = mk196a(floor196a, { health });
+    b.entities[196101] = { id: 196101, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + blazeA[0], 48, 0.5 + blazeA[1]), width: 0.6, height: 1.8 };
+    b.entities[196102] = { id: 196102, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + blazeB[0], 48, 0.5 + blazeB[1]), width: 0.6, height: 1.8 };
+    const out = await prog196a.split5BlazeFarmStep(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { fortressContact: true }, () => {}, {});
+    return { msg: out?.message || "null", atk: b._hist.filter((h) => String(h).startsWith("attack")).length };
+  };
+  const hp17Pack196a = await entry196a({ health: 17, blazeA: [3.2, 0], blazeB: [0, 5.4] });
+  const hp18Pack196a = await entry196a({ health: 18, blazeA: [3.2, 0], blazeB: [0, 5.4] });
+  const hp17Pin196a = await entry196a({ health: 17, blazeA: [2.6, 0], blazeB: [-2.6, 0] });
+  check(
+    "iter196 runCloseContact blocks re-entry at hp=17 when blaze pack>=2 within 6m while allowing hp>=18",
+    hp17Pack196a.atk === 0 &&
+      hp18Pack196a.msg === "blaze shielded melee" && hp18Pack196a.atk === 1 &&
+      hp17Pin196a.msg === "blaze bailout held" && hp17Pin196a.atk === 0,
+    `hp17=${hp17Pack196a.msg}/${hp17Pack196a.atk} hp18=${hp18Pack196a.msg}/${hp18Pack196a.atk} pin=${hp17Pin196a.msg}/${hp17Pin196a.atk}`
+  );
+}
+
+// iter196: split5MeleeThreats skips an enderman when a live blaze is already
+// within 3.0m (yield must not drag the bot into the pack), while an enderman
+// with no close blaze stays a melee threat.
+{
+  const prog196b = await import("./progression.js");
+  const key196b = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb196b = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk196b = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 196200, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key196b(p.x, p.y, p.z); return nb196b(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const floor196b = {};
+  for (let x = -14; x <= 16; x++) for (let z = -14; z <= 16; z++) floor196b[key196b(x, 47, z)] = "nether_bricks";
+  const yield196b = async ({ blazeClose }) => {
+    const b = mk196b(floor196b, { health: 20, food: 20 });
+    b.entities[196201] = { id: 196201, name: "enderman", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + 2.7, 48, 0.5), velocity: new Vec3(0, 0, 0) };
+    if (blazeClose != null) b.entities[196202] = { id: 196202, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + blazeClose, 48, 0.5), width: 0.6, height: 1.8 };
+    const out = await prog196b.split5BlazeFarmStep(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { fortressContact: true }, () => {}, { spawner: new Vec3(9, 48, 0) });
+    return out?.message || "null";
+  };
+  const close196b = await yield196b({ blazeClose: 2.5 });
+  const noClose196b = await yield196b({ blazeClose: 4.5 });
+  const alone196b = await yield196b({ blazeClose: null });
+  check(
+    "iter196 split5MeleeThreats skips enderman when blaze is within 3.0m while keeping enderman without close blazes",
+    close196b !== "blaze yield melee-threat enderman" &&
+      noClose196b === "blaze yield melee-threat enderman" &&
+      alone196b === "blaze yield melee-threat enderman",
+    `close=${close196b} noClose=${noClose196b} alone=${alone196b}`
+  );
+}
+
+// iter196: the shared contact gate (drives microStep.mark/watchDanger) and
+// approachInterruptHalt skip arming _combatInterruptUntil on a calm distant
+// non-blaze melee body >3.15m at hp=20 without fresh hurt, while a close/low-hp/
+// fresh-hurt body still arms.
+{
+  const prog196c = await import("./progression.js");
+  const fort196c = await import("./nether-fortress.js");
+  const P196c = prog196c.split5MeleeContactWanted;
+  const thr196c = (name, d) => ({ name, d, e: { id: 196301, position: new Vec3(0.5 + d, 48, 0.5) } });
+  const calmDistant196c = P196c({ health: 20, _lastHurtAt: 0 }, thr196c("piglin", 3.2));
+  const close196c = P196c({ health: 20, _lastHurtAt: 0 }, thr196c("piglin", 2.5));
+  const lowHp196c = P196c({ health: 14, _lastHurtAt: 0 }, thr196c("piglin", 3.2));
+  const freshHurt196c = P196c({ health: 20, _lastHurtAt: Date.now() - 300 }, thr196c("piglin", 3.2));
+  const blazeFar196c = P196c({ health: 20, _lastHurtAt: 0 }, thr196c("blaze", 5.0));
+
+  const key196c = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb196c = (name, p) => ({ name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", diggable: name !== "air", getProperties: () => ({}) });
+  const mk196c = (blocks, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20 } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const bot = {
+      username: "selftest",
+      entity: { id: 196300, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) { const k = key196c(p.x, p.y, p.z); return nb196c(world.has(k) ? world.get(k) : "air", p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); },
+      chat() {}, listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _world: world,
+    };
+    return bot;
+  };
+  const approach196c = {};
+  for (let x = 0; x <= 6; x++) for (let z = -2; z <= 2; z++) approach196c[key196c(x, 47, z)] = "nether_bricks";
+  const halt196c = async ({ health, piglinX, hurtAge = 0 }) => {
+    const b = mk196c(approach196c, { health });
+    b.entities[196311] = { id: 196311, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(piglinX, 48, 0.5) };
+    if (hurtAge > 0) b._lastHurtAt = Date.now() - hurtAge;
+    await fort196c.fortressApproach(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 6, y: 48, z: 0 }, Date.now() + 1200);
+    return (b._combatInterruptUntil || 0) > Date.now();
+  };
+  const haltCalm196c = await halt196c({ health: 20, piglinX: 3.7 });
+  const haltClose196c = await halt196c({ health: 20, piglinX: 2.5 });
+  const haltLow196c = await halt196c({ health: 14, piglinX: 3.7 });
+  const haltHurt196c = await halt196c({ health: 20, piglinX: 3.7, hurtAge: 300 });
+  check(
+    "iter196 microStep/watchDanger/approachInterruptHalt skip arming _combatInterruptUntil on calm distant piglin >3.15m at hp=20 while arming close/low-hp",
+    calmDistant196c === false && close196c === true && lowHp196c === true && freshHurt196c === true && blazeFar196c === true &&
+      haltCalm196c === false && haltClose196c === true && haltLow196c === true && haltHurt196c === true,
+    `pred=${calmDistant196c}/${close196c}/${lowHp196c}/${freshHurt196c}/${blazeFar196c} halt=${haltCalm196c}/${haltClose196c}/${haltLow196c}/${haltHurt196c}`
+  );
+}
+
+// iter196: emergencyPinned lowers the pokeMinHp floor to 1 so a body pinned
+// point-blank (<=2.2m) at hp1..3 can defensive-swing out instead of holding to
+// death; a non-pinned pack at the same hp keeps the 4 floor (no swing), and
+// hp>=4 keeps the unchanged 4/6 floor. Asserted through the pure production
+// decision so it stays deterministic under the FAST clock.
+{
+  const prog196d = await import("./progression.js");
+  const floor196d = prog196d.split5PinnedPokeMinHp;
+  const floorOk196d =
+    floor196d(1, 1.2, false) === 1 && floor196d(2, 2.0, false) === 1 && floor196d(3, 2.2, false) === 1 &&
+    floor196d(3, 2.3, false) === 6 && floor196d(3, 2.3, true) === 4 &&
+    floor196d(4, 1.0, false) === 6 && floor196d(4, 1.0, true) === 4 &&
+    floor196d(20, 1.0, false) === 6 && floor196d(20, 1.0, true) === 4;
+  check(
+    "iter196 emergencyPinned lowers pokeMinHp floor to 1 while non-pinned keeps 4",
+    floorOk196d,
+    `pin1=${floor196d(1, 1.2, false)} pin3=${floor196d(3, 2.2, false)} nonPin3=${floor196d(3, 2.3, false)} nonPin4=${floor196d(4, 1.0, false)} nonPin20=${floor196d(20, 1.0, false)}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

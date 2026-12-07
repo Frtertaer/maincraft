@@ -12476,9 +12476,26 @@ function approachInterruptHalt(bot, reason) {
     bot.clearControlStates?.();
   } catch {}
   try {
-    if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
-    if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
-    if (reason === "melee-close") bot._combatInterruptTarget = approachCloseMeleeThreat(bot, 8) ? entName(approachCloseMeleeThreat(bot, 8)) : "melee";
+    // iter196: a calm, out-of-reach non-blaze melee body must not re-arm the
+    // interrupt (the 53x reason=combat-interrupt stall at b=0 hp=20). Mirror the
+    // iter193 CombatReflex contact test: hp>14.9, no hit in 2.5s and >3.15m away
+    // means no real contact, so arm only on real contact; otherwise clear stale.
+    const meleeNow = reason === "melee-close" ? approachCloseMeleeThreat(bot, 8) : null;
+    const meNow = bot?.entity?.position;
+    const meleeD = meleeNow?.position && meNow ? dist3(meNow, meleeNow.position) : NaN;
+    const hurtRecentNow = (() => {
+      const hurtAt = Number(bot?._lastHurtAt || 0);
+      return hurtAt > 0 && Date.now() - hurtAt < 2500;
+    })();
+    const meleeContact = !(Number(bot?.health ?? 20) > 14.9) || hurtRecentNow || !(Number.isFinite(meleeD) && meleeD > 3.15);
+    const armInterrupt = reason === "melee-close" ? meleeContact : true;
+    if (armInterrupt) {
+      if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
+      if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
+      if (reason === "melee-close") bot._combatInterruptTarget = meleeNow ? entName(meleeNow) : "melee";
+    } else if (reason === "melee-close" && meleeNow && (bot._combatInterruptUntil || 0) > Date.now() && bot._combatInterruptTarget === entName(meleeNow)) {
+      bot._combatInterruptUntil = 0;
+    }
   } catch {}
   if (!/^(hurt-interrupt|fire-interrupt|fireball-interrupt|blaze-close)$/.test(reason || "")) return;
   const shooter = approachCloseBlaze(bot, 32, 12);
