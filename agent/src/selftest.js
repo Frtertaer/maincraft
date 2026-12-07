@@ -27963,6 +27963,124 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter194: a defending/parked body must face nether ranged threats — a ghast
+// inside 32m, a blaze inside 20m or an inbound fireball inside 24m raises the
+// aimed shield even though none is inside the 5m swing ring. The melee
+// envelope (d<5) and the 4.2m swing gate are untouched, so the magma_cube
+// walloff and post-lava hold contracts stay exactly as they were.
+{
+  const fort194 = await import("./nether-fortress.js");
+  const mk194 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, shield45 = true, ents = {} } = {}) => {
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const world = new Map([["0,47,0", "netherrack"]]);
+    const block = (name, p) => ({
+      name,
+      position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+      boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    });
+    const bot = {
+      username: "selftest",
+      entity: { id: 194000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [], slots },
+      heldItem: null,
+      blockAt(p) {
+        const k = `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+        return block(world.get(k) || "air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; },
+      look: async () => {},
+      consume: async () => { bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, chat() {},
+      _hist: hist, _controls: controls,
+    };
+    for (const [k, v] of Object.entries(ents)) bot.entities[k] = v;
+    return bot;
+  };
+
+  // (1) the reflex sees the far ghast and the inbound fireball and raises the
+  // shield; a fireball outranks a farther ghast for the aim.
+  const bGhast = mk194({ ents: { 1: { id: 1, name: "ghast", isValid: true, position: new Vec3(20.5, 48, 0.5) } } });
+  const rGhast = await fort194.netherDefenseReflex(bGhast, null, {}, () => {}, Date.now() + 8000);
+  const bBall = mk194({
+    ents: {
+      2: { id: 2, name: "ghast", isValid: true, position: new Vec3(25.5, 48, 0.5) },
+      3: { id: 3, name: "small_fireball", isValid: true, position: new Vec3(15.5, 49, 0.5) },
+    },
+  });
+  const rBall = await fort194.netherDefenseReflex(bBall, null, {}, () => {}, Date.now() + 8000);
+  const bFar = mk194({ ents: { 4: { id: 4, name: "blaze", isValid: true, position: new Vec3(30.5, 48, 0.5) } } });
+  const rFar = await fort194.netherDefenseReflex(bFar, null, {}, () => {}, Date.now() + 8000);
+  check(
+    "iter194 netherDefenseReflex detects ghast at 20m and incoming fireball and raises shield",
+    rGhast === true && bGhast._hist.includes("activate:true") && (bGhast._look?.x || 0) > 19 &&
+      !bGhast._hist.some((h) => /^attack:/.test(h)) &&
+      rBall === true && bBall._hist.includes("activate:true") && (bBall._look?.x || 0) > 14 && (bBall._look?.x || 0) < 16 &&
+      rFar === false && !bFar._hist.includes("activate:true"),
+    `ghast=${rGhast}/${bGhast._look?.x} ball=${rBall}/${bBall._look?.x} far=${rFar} hist=${bFar._hist.join(",")}`
+  );
+
+  // (2) a hit taken while parked under a ghast, or an inbound fireball, drops
+  // the hold with a short cooldown; a far ghast that only sits there compresses
+  // the stall window to 5s instead of the calm 12s.
+  const now194 = Date.now();
+  const bDrop = mk194({ health: 10, ents: { 5: { id: 5, name: "ghast", isValid: true, position: new Vec3(20.5, 48, 0.5) } } });
+  const stDrop = { _recoveryHold: { since: now194 - 1000, bestHp: 12, lastGainAt: now194 - 1000 } };
+  const rDrop = await fort194.recoveryHoldStep(bDrop, null, stDrop, () => {}, now194 + 8000);
+  const cdDrop = Number(stDrop._recoveryHoldCooldownUntil || 0);
+  const bBall2 = mk194({ health: 12, ents: { 6: { id: 6, name: "small_fireball", isValid: true, position: new Vec3(15.5, 48, 0.5) } } });
+  const stBall2 = { _recoveryHold: { since: now194 - 1000, bestHp: 12, lastGainAt: now194 - 1000 } };
+  const rBall2 = await fort194.recoveryHoldStep(bBall2, null, stBall2, () => {}, now194 + 8000);
+  const cdBall2 = Number(stBall2._recoveryHoldCooldownUntil || 0);
+  const bStall = mk194({ health: 12, ents: { 7: { id: 7, name: "ghast", isValid: true, position: new Vec3(20.5, 48, 0.5) } } });
+  const stStall = { _recoveryHold: { since: now194 - 7000, bestHp: 12, lastGainAt: now194 - 7000 } };
+  const rStall = await fort194.recoveryHoldStep(bStall, null, stStall, () => {}, now194 + 8000);
+  const cdStall = Number(stStall._recoveryHoldCooldownUntil || 0);
+  check(
+    "iter194 recoveryHoldStep raises shield and bails out with cooldown when hp drops under ghast/fireball instead of standing frozen",
+    rDrop === null && !stDrop._recoveryHold && cdDrop > now194 + 3000 && cdDrop <= now194 + 6000 &&
+      bDrop._hist.includes("activate:true") && (bDrop._look?.x || 0) > 19 &&
+      rBall2 === null && !stBall2._recoveryHold && cdBall2 > now194 + 3000 && bBall2._hist.includes("activate:true") &&
+      rStall === null && !stStall._recoveryHold && cdStall > now194 + 9000 && bStall._hist.includes("activate:true"),
+    `drop=${rDrop}/${JSON.stringify(stDrop._recoveryHold)}/cd${cdDrop - now194} ball=${rBall2}/cd${cdBall2 - now194} stall=${rStall}/cd${cdStall - now194} hist=${bDrop._hist.join(",")}`
+  );
+
+  // (3) a calm post-lava hold with nothing in range keeps the 12s/25s window:
+  // it arms and returns a normal /recovery-hold/ step, does not time out at
+  // 6s, and only stalls past the 12s wall (with the usual 10s cooldown).
+  const bCalm = mk194({ health: 5, food: 20, shield45: false });
+  const stCalm = { _postLavaAt: Date.now() };
+  const rCalm = await fort194.recoveryHoldStep(bCalm, null, stCalm, () => {}, Date.now() + 8000);
+  const armed194 = !!stCalm._recoveryHold;
+  stCalm._recoveryHold.lastGainAt = Date.now() - 6000;
+  const rCalm6 = await fort194.recoveryHoldStep(bCalm, null, stCalm, () => {}, Date.now() + 8000);
+  const hold6 = !!stCalm._recoveryHold;
+  const cd6 = Number(stCalm._recoveryHoldCooldownUntil || 0);
+  stCalm._recoveryHold.lastGainAt = Date.now() - 13000;
+  const rCalm13 = await fort194.recoveryHoldStep(bCalm, null, stCalm, () => {}, Date.now() + 8000);
+  const hold13 = !!stCalm._recoveryHold;
+  const cd13 = Number(stCalm._recoveryHoldCooldownUntil || 0);
+  check(
+    "iter194 calm post-lava recoveryHoldStep without ranged threat keeps normal hold behavior",
+    armed194 && /recovery-hold/.test(String(rCalm?.message || "")) && !bCalm._hist.includes("activate:true") &&
+      /recovery-hold/.test(String(rCalm6?.message || "")) && hold6 && cd6 === 0 &&
+      rCalm13 === null && !hold13 && cd13 > Date.now() + 9000,
+    `arm=${armed194}/${JSON.stringify(rCalm?.message)} at6=${JSON.stringify(rCalm6?.message)}/hold${hold6}/cd${cd6} at13=${rCalm13}/hold${hold13}/cd${cd13 - Date.now()}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

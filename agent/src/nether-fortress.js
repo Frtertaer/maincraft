@@ -4495,20 +4495,56 @@ export async function netherDefenseReflex(bot, mcData, state, log, deadline) {
   const onFireCell = hotKind(blockAt(bot, x, y, z)) || hotKind(blockAt(bot, x, y - 1, z)) || hotKind(blockAt(bot, x, y + 1, z));
   let foe = null;
   let foeD = 99;
+  let ranged = null;
+  let rangedD = 99;
+  let fireball = null;
+  let fireballD = 99;
   for (const e of Object.values(bot.entities || {})) {
     const nm = entName(e);
-    if (!/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) || !e?.isValid) continue;
-    const d = e.position.distanceTo(pos);
-    if (d < 5 && d < foeD) {
+    if (!e?.isValid || !e.position) continue;
+    const d = dist3(pos, e.position);
+    // iter194: an inbound projectile is the leading threat — a fireball that
+    // lands before the check is exactly the "fixed target" death. Detect it
+    // inside 24m regardless of hp/melee state so the shield goes up.
+    if (/^(fireball|large_fireball|small_fireball)$/.test(nm)) {
+      if (d <= 24 && d < fireballD) {
+        fireball = e;
+        fireballD = d;
+      }
+      continue;
+    }
+    // The melee swing envelope is unchanged (d < 5, swing gated at foeD<=4.2).
+    if (/^(magma_cube|blaze|wither_skeleton|hoglin|zoglin|ghast|piglin_brute)$/.test(nm) && d < 5 && d < foeD) {
       foe = e;
       foeD = d;
     }
+    // Ranged watch: a ghast inside 32m or a blaze inside 20m earns an aimed
+    // shield even while it sits far outside the swing ring. Never a chase.
+    const rangedMax = nm === "ghast" ? 32 : nm === "blaze" ? 20 : 0;
+    if (rangedMax && d <= rangedMax && d < rangedD) {
+      ranged = e;
+      rangedD = d;
+    }
   }
-  if (!hpDrop && !onFireCell && !foe) return false;
+  // Priority: nearest inbound fireball -> melee foe in reach -> far ghast/blaze.
+  const threat = fireball || foe || ranged || null;
+  if (!hpDrop && !onFireCell && !threat) return false;
   // Swing first — interrupting the melee approach is what keeps the
   // knockback chain from starting. AltoClef never builds a wall before
   // swinging; the hit itself is the interrupt.
   if (foe && foeD <= 4.2) await swingAtHostile(bot, foe);
+  // Turn the shield toward whatever is actually hitting: a fireball/ghast/
+  // blaze outside the swing ring is never meleed, only faced.
+  if (threat?.position) {
+    try {
+      if (typeof bot.lookAt === "function") {
+        const tp = threat.position;
+        await bot.lookAt(new Vec3(tp.x, (Number(tp.y) || pos.y) + 0.6, tp.z), true);
+      }
+    } catch {
+      /* look optional */
+    }
+  }
   try {
     bot.setControlState("sneak", true);
   } catch {
@@ -4624,12 +4660,51 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
       break;
     }
   }
-  if (foeNear) {
+  // iter194: a parked recovery body is the easiest fireball target in the
+  // nether. A ghast (<=32m), a blaze (<=20m) or an inbound fireball (<=24m)
+  // keeps the shield aimed even when no melee body is inside 5m — the old
+  // scan only looked at the melee ring, so the hold ate fire standing still.
+  let rangedThreat = null;
+  let rangedD = 99;
+  let fireballThreat = null;
+  let fireballD = 99;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.isValid || !e.position) continue;
+    const nm = entName(e);
+    const d = dist3(p, e.position);
+    if (/^(fireball|large_fireball|small_fireball)$/.test(nm)) {
+      if (d <= 24 && d < fireballD) {
+        fireballThreat = e;
+        fireballD = d;
+      }
+      continue;
+    }
+    const rangedMax = nm === "ghast" ? 32 : nm === "blaze" ? 20 : 0;
+    if (rangedMax && d <= rangedMax && d < rangedD) {
+      rangedThreat = e;
+      rangedD = d;
+    }
+  }
+  const anyThreat = fireballThreat || foeNear || rangedThreat || null;
+  // Face the shield at whatever is throwing: never a fixed target.
+  if (anyThreat?.position) {
+    try {
+      if (typeof bot.lookAt === "function") {
+        const tp = anyThreat.position;
+        await bot.lookAt(new Vec3(tp.x, (Number(tp.y) || p.y) + 0.6, tp.z), true);
+      }
+    } catch {
+      /* look optional */
+    }
+  }
+  if (anyThreat) {
     try {
       if (bot.inventory?.slots?.[45]?.name === "shield") activateShieldOnce(bot, true);
     } catch {
       /* shield optional */
     }
+  }
+  if (foeNear) {
     // Recovery is never a freeze-frame under an active melee threat. A
     // cube in reach owns the step exactly as it does outside the hold:
     // swing/shield/retreat/wall first; eating resumes only once the threat
@@ -4638,6 +4713,21 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
       const wr = await magmaWallOff(bot, mcData, mem, log, deadline, foeNear).catch(() => null);
       if (wr) return wr;
     }
+  }
+  // iter194: a fresh hit during an armed hold that is already past its first
+  // tick (never the post-lava arming tick of :8793) or an inbound fireball
+  // means the parking spot is hot. Shield is already up above; drop the hold
+  // with a short cooldown so navigation can break the fire line instead of
+  // absorbing a second fireball in place.
+  const hurtSinceHold = Number(bot?._lastHurtAt || 0) > (hold.since || 0);
+  const damagedNow = hpNow < (hold.bestHp ?? hpNow) - 0.05 || hurtSinceHold;
+  if (damagedNow || fireballThreat) {
+    mem._recoveryHold = null;
+    mem._recoveryHoldCooldownUntil = Date.now() + 3500;
+    log?.(
+      `[nether] recovery-hold bail hp=${hpNow | 0} fire=${burning ? 1 : 0} threat=${fireballThreat ? "fireball" : anyThreat ? entName(anyThreat) : "-"}`
+    );
+    return null;
   }
   const fx = Math.floor(p.x);
   const fy = Math.floor(p.y);
@@ -4678,7 +4768,11 @@ async function recoveryHoldStep(bot, mcData, mem, log, deadline) {
   }
   const fireAfter = entityOnFire(bot);
   const recovered = !fireAfter && hpAfter >= 14;
-  const stalled = Date.now() - (hold.lastGainAt || hold.since) > 12000;
+  // iter194: under a live ranged threat that is not letting hp climb, 12s of
+  // parking is 12s of free fireballs — compress the stall escape to 5s. A
+  // calm post-lava hold with nothing in range keeps the 12s/25s window.
+  const stalledMs = anyThreat && hpAfter <= (hold.bestHp ?? hpAfter) ? 5000 : 12000;
+  const stalled = Date.now() - (hold.lastGainAt || hold.since) > stalledMs;
   const tooLong = Date.now() - hold.since > 25000;
   if (recovered || (!fireAfter && stalled) || tooLong) {
     mem._recoveryHold = null;
