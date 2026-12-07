@@ -37,15 +37,18 @@ export const cheeseEfficiency = (dealt, taken) => dealt / (1 + taken);
  * @param {object} [o.personas] сохранённые характеры немезид (personaKey → экспорт Системы A)
  * @param {boolean} [o.learn] обучение матрицы
  * @param {string} [o.personaSeed] сид генератора личностей (по умолчанию = seed)
+ * @param {boolean} [o.modulate] личности влияют на веса Utility AI (false — все мобы нейтральны: проверка, что
+ *   сид личностей меняет поведение только через числа Системы A)
  * @param {number} [o.ticks]
- * @param {boolean} [o.timing] замер времени тика Директора (и обновления Системы A — отдельно)
+ * @param {boolean} [o.timing] замер времени тика Директора (и обновления Системы A — отдельно): tickMs — длительности,
+ *   tickAt — моменты начала по performance.now() (для сопоставления с паузами GC), engineMs — обновления Системы A
  * @param {number} [o.stressMobs] стресс-тест: перед каждым тиком сцена пополняется до stressMobs мобов вне
  *   бюджета (forceSpawn, отрядами по 5), бот бессмертен — нагрузка на Директора постоянна весь прогон
  * @param {boolean} [o.logMobs] итоги каждого моба: черты личности и счётчики решений (для проверки связи
  *   «характер → поведение» и различия сидов)
  * @param {(tick: number, world: World, director: AIDirector) => void} [o.onTick]
  */
-export function runSession({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, ticks = SESSION_TICKS, timing = false, stressMobs = 0, logMobs = false, onTick = null }) {
+export function runSession({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, logMobs = false, onTick = null }) {
   const arena = makeArena(arenaFor(strategy), seed);
   const world = new World({ grid: arena.grid, seed: `${seed}:s${session}`, botStart: arena.botStart, immortal: stressMobs > 0 });
   let simMs = 0;
@@ -69,10 +72,12 @@ export function runSession({ strategy, seed, session = 1, matrix = null, nemesis
     spawn,
     matrix: matrix ? AntiCheeseMatrix.fromJSON(matrix, { learn }) : new AntiCheeseMatrix({ learn }),
     nemesis: nemesis ? NemesisMemory.fromJSON(nemesis) : new NemesisMemory(),
-    personaOf: (id) => {
-      const key = engineId.get(id);
-      return key ? (engine.snapshot().states[key] ?? null) : null;
-    },
+    personaOf: modulate
+      ? (id) => {
+          const key = engineId.get(id);
+          return key ? (engine.snapshot().states[key] ?? null) : null;
+        }
+      : null,
     maxAlive: Math.max(30, stressMobs),
   });
   const stressRng = stressMobs > 0 ? new Rng(`stress:${seed}:s${session}`) : null;
@@ -80,6 +85,7 @@ export function runSession({ strategy, seed, session = 1, matrix = null, nemesis
   let stressSquad = null;
   const policy = makePolicy(strategy, world, arena.meta);
   const times = timing ? new Float64Array(ticks) : null;
+  const starts = timing ? new Float64Array(ticks) : null;
   const engineTimes = timing ? [] : null;
   let maxAlive = 0;
   let aliveSum = 0;
@@ -98,7 +104,10 @@ export function runSession({ strategy, seed, session = 1, matrix = null, nemesis
       view.mobs = world.mobs;
     }
     let t0 = 0;
-    if (timing) t0 = performance.now();
+    if (timing) {
+      t0 = performance.now();
+      starts[t - 1] = t0;
+    }
     const out = dir.tick(view);
     if (timing) times[t - 1] = performance.now() - t0;
     orders = out.orders;
@@ -182,6 +191,7 @@ export function runSession({ strategy, seed, session = 1, matrix = null, nemesis
   }
   if (timing) {
     result.tickMs = Array.from(times.subarray(0, world.tick));
+    result.tickAt = Array.from(starts.subarray(0, world.tick));
     result.engineMs = engineTimes;
   }
   return result;

@@ -10,7 +10,7 @@ import { makePolicy, STRATEGIES } from "../sim/bot.js";
 import { runSession, runScenario } from "../sim/hunter.js";
 
 const strip = (r) => {
-  const { tickMs, engineMs, ...rest } = r;
+  const { tickMs, tickAt, engineMs, ...rest } = r;
   return JSON.stringify(rest);
 };
 
@@ -88,6 +88,18 @@ test("Личность (Система A) меняет поведение моз
   const b = drive(brute);
   assert.ok(share(a, ["retreat", "hold"]) > share(b, ["retreat", "hold"]) + 0.05, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
   assert.ok(share(b, ["attack", "chase"]) > share(a, ["attack", "chase"]) + 0.05);
+});
+
+test("Сид личностей меняет итог Системы B только через веса Utility AI: без модуляции итог тот же", () => {
+  // состояние Системы A (характеры немезид, черты в журнале мобов) от сида личностей зависит всегда — его не сравниваем
+  const systemB = (r) => {
+    const { personas, mobLog, tickMs, tickAt, engineMs, ...rest } = r;
+    return JSON.stringify(rest);
+  };
+  const run = (personaSeed, modulate) => systemB(runSession({ strategy: "fight", seed: "unit", personaSeed, modulate, ticks: 2400 }));
+  assert.equal(run("pa", false), run("pb", false));
+  assert.notEqual(run("pa", true), run("pb", true));
+  assert.equal(run("pa", true), run("pa", true));
 });
 
 test("Появление вне бюджета: лимит живых мобов, события между тиками уходят со следующим тиком", () => {

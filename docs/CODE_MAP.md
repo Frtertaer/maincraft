@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 158 · функций: 1549 · рёбер вызова: 1750
+Файлов: 159 · функций: 1597 · рёбер вызова: 1826
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -877,14 +877,14 @@ _нет функций_
 | `MixedPolicy.act` | 405–424 |  | `act`, `visibleMobs` |
 | `makePolicy` | 438–442 | 2 |  |
 
-## modules/ai-director/sim/hunter.js · 211 строк
+## modules/ai-director/sim/hunter.js · 221 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `cheeseEfficiency` | 27–27 | 1 |  |
-| `runSession` | 48–188 | 1 | `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy`, `cheeseEfficiency`, `persona.js:makePersona` |
-| `spawn` | 55–65 |  |  |
-| `runScenario` | 194–208 |  | `runSession` |
+| `runSession` | 51–198 | 4 | `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy`, `cheeseEfficiency`, `persona.js:makePersona` |
+| `spawn` | 58–68 |  |  |
+| `runScenario` | 204–218 |  | `runSession` |
 
 ## modules/ai-director/sim/world.js · 1200 строк
 
@@ -1220,13 +1220,15 @@ _нет функций_
 | `fail` | 46–46 |  | `bt.js:act` |
 | `run` | 47–47 |  | `bt.js:act` |
 
-## modules/ai-director/test/director.test.mjs · 129 строк
+## modules/ai-director/test/director.test.mjs · 141 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `strip` | 12–15 |  |  |
 | `drive` | 69–81 |  | `arenas.js:makeArena`, `bot.js:makePolicy` |
 | `share` | 86–86 |  |  |
+| `systemB` | 95–98 | 1 |  |
+| `run` | 99–99 |  | `hunter.js:runSession`, `systemB` |
 
 ## modules/ai-director/test/grid.test.mjs · 125 строк
 
@@ -1435,7 +1437,7 @@ _нет функций_
 |---|---|---|---|
 | `EventBus.constructor` | 6–11 |  |  |
 | `EventBus.on` | 13–18 |  |  |
-| `EventBus.publish` | 20–27 | 1 |  |
+| `EventBus.publish` | 20–27 | 1 | `director-hunter.mjs:h` |
 | `EventBus.enqueue` | 30–36 |  |  |
 | `EventBus.flush` | 39–47 |  | `EventBus.publish` |
 
@@ -2238,6 +2240,57 @@ _нет функций_
 | `scenario` | 40–61 | 1 |  |
 | `offline` | 63–160 |  | `arg`, `scenario` |
 | `live` | 162–210 |  | `arg` |
+
+## scripts/bench/director-hunter.mjs · 785 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha` | 74–74 | 3 |  |
+| `round` | 75–75 | 11 |  |
+| `mean` | 76–76 | 5 |  |
+| `sum` | 77–77 | 10 |  |
+| `workerMain` | 81–153 |  | `scenario`, `swap`, `timing` |
+| `systemB` | 84–84 | 1 |  |
+| `scenario` | 86–107 | 1 | `sha` |
+| `swap` | 108–118 | 1 | `h`, `run`, `slim` |
+| `run` | 109–109 | 1 | `hunter.js:runSession` |
+| `h` | 115–115 | 2 | `sha`, `systemB` |
+| `slim` | 116–116 | 1 |  |
+| `timing` | 119–142 | 1 | `hunter.js:runSession`, `round`, `sum` |
+| `Pool.constructor` | 159–169 |  | `Pool.spawn` |
+| `Pool.spawn` | 171–186 | 2 | `Pool.finish`, `Pool.pump` |
+| `Pool.run` | 188–196 | 1 | `Pool.pump` |
+| `Pool.pump` | 198–207 | 3 |  |
+| `Pool.finish` | 209–227 | 1 | `Pool.pump`, `Pool.spawn` |
+| `Pool.close` | 229–232 | 1 |  |
+| `erfc` | 238–245 | 1 |  |
+| `normalP` | 248–248 | 1 | `erfc` |
+| `signTest` | 251–263 | 2 | `sum` |
+| `ranks` | 265–275 | 1 |  |
+| `pearson` | 277–290 | 1 | `sum` |
+| `spearman` | 292–292 | 1 | `pearson`, `ranks` |
+| `fisherZ` | 294–294 | 1 |  |
+| `quantiles` | 296–299 | 1 | `q` |
+| `q` | 297–297 | 1 |  |
+| `share` | 303–306 | 1 | `sum` |
+| `armSummary` | 309–327 | 1 | `at`, `mean`, `round`, `sum` |
+| `at` | 310–310 | 1 | `f`, `mean`, `round` |
+| `pairedTests` | 330–375 |  | `late`, `mean`, `rew`, `round`, `signTest` |
+| `rew` | 331–331 | 1 |  |
+| `late` | 332–332 | 1 | `mean` |
+| `adaptation` | 377–414 | 1 | `armSummary`, `sum` |
+| `counterTable` | 417–461 | 1 | `cell`, `round`, `shareTop` |
+| `cell` | 418–418 | 1 |  |
+| `shareTop` | 445–448 | 1 | `round`, `sum` |
+| `matrixSummary` | 467–492 | 1 | `round`, `sum` |
+| `seedDifference` | 496–563 | 1 | `fisherZ`, `mean`, `normalP`, `round`, `share`, `signTest`, `spearman`, `sum` |
+| `timingStats` | 567–610 |  | `quantiles`, `r4`, `round`, `sum` |
+| `r4` | 584–584 | 1 | `round` |
+| `main` | 614–781 |  | `Pool.close`, `Pool.run`, `adaptation`, `counterTable`, `f`, `matrixSummary`, `opt`, `progress`, `round`, `seedDifference` +2 |
+| `opt` | 616–619 | 1 |  |
+| `progress` | 627–636 | 1 |  |
+| `slowSet` | 678–678 | 1 |  |
+| `f` | 746–746 | 2 |  |
 
 ## scripts/bench/serve.mjs · 70 строк
 
