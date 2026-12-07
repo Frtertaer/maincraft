@@ -30328,7 +30328,7 @@ function split5SpawnerBattlePathOpts(bot, spawnerPos) {
   return split5SpawnerBattleFloorAllowed(bot, spawnerPos) ? { solidFloor: true } : null;
 }
 
-export function split5SpawnerContactCellSafe(bot, spawnerPos, cell) {
+export function split5SpawnerContactCellSafe(bot, spawnerPos, cell, opts = null) {
   if (!spawnerPos || !cell) return true;
   const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
   const spawnerD = dist3(center, spawnerPos);
@@ -30337,6 +30337,44 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell) {
     ? { x: Math.floor(meCell.x) + 0.5, y: Math.floor(meCell.y), z: Math.floor(meCell.z) + 0.5 }
     : null;
   const fromD = fromCenter ? dist3(fromCenter, spawnerPos) : spawnerD;
+  // iter189: opt-in dead-band bridge. The crowd>=4 gate below vetoes every
+  // inward step inside 5.5m, so a healthy shielded bot parked at 3.6-5.5m from
+  // the nearest ifrit can neither poke (hit>3.15) nor step (accept refuses).
+  // When the caller opts in (the camp contact step) allow ONE bounded inward
+  // cell that lands inside the swing (center<=3.6) but never point-blank: the
+  // nearest blaze and the cage both stay >=2.75m, lava/void/dropSafe hold, and
+  // a >=4 pack within 2.75m is still refused. Without the flag every existing
+  // caller (selftest iter149 close=false / outward=true) is byte-identical.
+  if (opts?.bridgeDeadBand === true) {
+    const hp = Number(bot?.health ?? 20);
+    const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+    const mePos = cell.from || bot?.entity?.position;
+    // The dead-band exists only because the crowd>=4 gate below forbids inward
+    // motion inside 5.5m; without a crowd the ordinary path already walks in.
+    if (hp >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !freshHurt && mePos && split5SpawnerCrowdCount(bot, spawnerPos) >= 4) {
+      const blazes = split5BlazeEntities(bot, 12);
+      if (blazes.length) {
+        const nearestTo = (p) => blazes.reduce((m, b) => (b?.position ? Math.min(m, dist3(p, b.position)) : m), Infinity);
+        const fromNearest = nearestTo(mePos);
+        const cellNearest = nearestTo(center);
+        const pointBlankPack = blazes.filter((b) => b?.position && dist3(center, b.position) <= 2.75).length;
+        if (
+          fromNearest > 3.3 && fromNearest <= 5.5 &&
+          cellNearest >= 2.75 && cellNearest <= 3.6 &&
+          cellNearest < fromNearest - 0.15 &&
+          pointBlankPack < 4 &&
+          spawnerD >= 2.75
+        ) {
+          const fx = Math.floor(cell.x);
+          const fy = Math.floor(cell.y);
+          const fz = Math.floor(cell.z);
+          const feet = nfBlockAt(bot, fx, fy, fz);
+          const head = nfBlockAt(bot, fx, fy + 1, fz);
+          if (!nfHotKind(feet) && !nfHotKind(head) && nfDropSafe(bot, fx, fy, fz) === true) return true;
+        }
+      }
+    }
+  }
   if (split5SpawnerCrowdCount(bot, spawnerPos) >= 4) {
     const outwardEscape = !!(cell.from && spawnerD > fromD + 0.05);
     if (spawnerD < 3.45 && !outwardEscape) return false;
@@ -31787,10 +31825,17 @@ export function split5LocateSpawner(bot, state, seeded = null) {
         Math.floor(Number(prev.z)) === pz
       );
       const until = Number(prev?.until || 0);
+      const lastUntil = Number(bot?._lastSpawnerDemote?.until || 0);
+      const lastMatch = split5DemoteSameSpawner({ x: px, y: py, z: pz }, bot?._lastSpawnerDemote, 3);
       const next = { x: px, y: py, z: pz, at: Date.now() };
-      if (same && until > Date.now()) {
-        next.until = until;
-        if (prev.reason) next.reason = prev.reason;
+      const carried = Math.max(
+        same && until > Date.now() ? until : 0,
+        lastMatch && lastUntil > Date.now() ? lastUntil : 0
+      );
+      if (carried > Date.now()) {
+        next.until = carried;
+        if (prev?.reason) next.reason = prev.reason;
+        else if (lastMatch && bot?._lastSpawnerDemote?.reason) next.reason = bot._lastSpawnerDemote.reason;
       }
       state._split5SpawnerDemoted = next;
     } else {
@@ -31918,6 +31963,40 @@ const SPLIT5_FORTRESS_FLANK_BREAKOUT_MS = 45000;
 const SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M = 24;
 const SPLIT5_FORTRESS_FLANK_SOLO_TTL_BUFFER_MS = 8000;
 
+// iter189: the approach-level demote (bot._lastSpawnerDemote, written by
+// approachDemoteTarget) and the split5 camp demote (state._split5SpawnerDemoted)
+// are two views of the same TTL. A rebuilt state record can drop its `until`
+// while the approach record still owns a live demote, which left soloDemoted
+// false and let a single-cage flank/explore beam run out to r=36/40. Treat the
+// records as the same spawner when their coordinates agree within 3 blocks and
+// return the larger live TTL.
+function split5DemoteSameSpawner(a, b, tol = 3) {
+  if (!a || !b) return false;
+  const ax = Number(a.x);
+  const az = Number(a.z);
+  const bx = Number(b.x);
+  const bz = Number(b.z);
+  if (![ax, az, bx, bz].every(Number.isFinite)) return false;
+  if (Math.abs(ax - bx) > tol || Math.abs(az - bz) > tol) return false;
+  const ay = Number(a.y);
+  const by = Number(b.y);
+  if (Number.isFinite(ay) && Number.isFinite(by) && Math.abs(ay - by) > tol) return false;
+  return true;
+}
+
+function split5EffectiveSpawnerDemoteUntil(bot, state, anchor = null, now = Date.now()) {
+  const records = [state?._split5SpawnerDemoted, bot?._lastSpawnerDemote];
+  let best = 0;
+  for (const rec of records) {
+    if (!rec) continue;
+    const until = Number(rec.until || 0);
+    if (!(until > now)) continue;
+    if (anchor && !split5DemoteSameSpawner(anchor, rec, 3)) continue;
+    best = Math.max(best, until);
+  }
+  return best;
+}
+
 // Temporary demotion is a local routing problem, not a reason to resume the
 // portal sweep and lose the fortress. Pick a verified ring/flank cell around
 // the remembered cage: close enough that another corridor or facade can join
@@ -32023,8 +32102,9 @@ export async function split5FortressFlankStep(bot, mcData, state, deadline) {
   if (!state.fortressContact && nfDistH(me, anchor) > 48) return null;
   // iter185 solo leash: with only one known cage the demoted flank may not
   // wander out past 24m, and the episode may not outlive the demote TTL.
-  const demotePos = state?._split5SpawnerDemoted;
-  const demoteUntil = Number(demotePos?.until || 0);
+  // iter189: the TTL may live only on bot._lastSpawnerDemote after a state
+  // rebuild dropped `until`; the helper folds both views onto this anchor.
+  const demoteUntil = split5EffectiveSpawnerDemoteUntil(bot, state, anchor, now);
   const soloDemoted = demoteUntil > now && nfApproachRememberedSpawnerCount(bot) < 2;
   const episodeMs = soloDemoted
     ? Math.min(SPLIT5_FORTRESS_FLANK_EPISODE_MS, Math.max(0, demoteUntil - now) + SPLIT5_FORTRESS_FLANK_SOLO_TTL_BUFFER_MS)
@@ -33092,7 +33172,7 @@ const SPLIT5_CAMP_CONTACT_RETRY_MS = 5200;
 // The ordinary blacklist/cooldown remains authoritative first; this is the
 // controlled retry after 15s of zero confirmed progress, never a lava/void
 // chase and never a rush into a visible three-blaze pack.
-function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
+export function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos || !Array.isArray(blazes) || !blazes.length) return null;
   const now = Date.now();
@@ -33113,7 +33193,13 @@ function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
         if (split5BlazeDirectionCooled(bot, state, b) || !split5KillableBlaze(bot, b)) continue;
         const hit = split5BlazeHitboxDistance(bot, b);
         const centerD = dist3(me, b.position);
-        if (!(hit <= 3.15) || !(centerD <= 3.1) || !(hit < pokeHit)) continue;
+        // iter189: the physical swing gate is hit <= 3.15 (an ifrit hitbox has
+        // ~0.35m half-width, so a center at 3.2-3.5m is already inside the swing
+        // without stepping into the pack). A healthy, shielded, unburned bot with
+        // straight LOS keeps the loose 3.6m center ceiling instead of 3.1m.
+        const straight = Math.abs(Number(b.position.y) - Number(me.y)) <= 1.2 && split5LineOfSight(bot, me, b.position);
+        const centerCap = straight ? 3.6 : 3.1;
+        if (!(hit <= 3.15) || !(centerD <= centerCap) || !(hit < pokeHit)) continue;
         pokeHit = hit;
         pokeBlaze = b;
       }
@@ -34845,7 +34931,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         mcData,
         campContact.position,
         Math.min(deadline, Date.now() + 3500),
-        (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell)
+        (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell, { bridgeDeadBand: true })
       ).catch(() => null);
       if (micro?.moved) {
         const microContact = await contactAfterApproach(rods);
@@ -35432,15 +35518,24 @@ function netherExploreCourseBendBase(pos, anchor, target, slot = 0, state = null
 // back into the 14..24m ring (>=14m outward buffer off the ifrits) instead of
 // the old free 32..40m anchor bend. With a second known spawner in memory the
 // base bend is returned untouched.
-export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null, spawnerCount = null) {
+export function netherExploreCourseBend(pos, anchor, target, slot = 0, state = null, spawnerCount = null, bot = null) {
   const out = netherExploreCourseBendBase(pos, anchor, target, slot, state);
   // Only an explicit solo count (<2) clamps; an unknown count (null) keeps the
   // legacy bend so callers that do not pass it are unaffected.
   if (spawnerCount == null || !(Number(spawnerCount) < 2)) return out;
-  const demoted = state?._split5SpawnerDemoted;
-  if (!(Number(demoted?.until || 0) > Date.now())) return out;
-  const cx = Math.floor(Number(demoted.x)) + 0.5;
-  const cz = Math.floor(Number(demoted.z)) + 0.5;
+  // iter189: fold bot._lastSpawnerDemote onto the anchor. A rebuilt state record
+  // can drop its `until` while the approach record still owns a live demote;
+  // without this the solo explore beam ran out to the free 32..40m ring.
+  const stateDemoted = state?._split5SpawnerDemoted;
+  const effUntil = split5EffectiveSpawnerDemoteUntil(bot, state, anchor, Date.now());
+  if (!(effUntil > Date.now()) && !(Number(stateDemoted?.until || 0) > Date.now())) return out;
+  const centerFrom = Number.isFinite(Number(stateDemoted?.x)) && Number.isFinite(Number(stateDemoted?.z))
+    ? stateDemoted
+    : Number.isFinite(Number(bot?._lastSpawnerDemote?.x)) && Number.isFinite(Number(bot?._lastSpawnerDemote?.z))
+      ? bot._lastSpawnerDemote
+      : anchor;
+  const cx = Math.floor(Number(centerFrom?.x)) + 0.5;
+  const cz = Math.floor(Number(centerFrom?.z)) + 0.5;
   if (!Number.isFinite(cx) || !Number.isFinite(cz) || !out) return out;
   const outH = Math.hypot(Number(out.x) - cx, Number(out.z) - cz);
   if (!(outH > SPLIT5_FORTRESS_FLANK_SOLO_LEASH_M)) return out;
@@ -36112,7 +36207,7 @@ async function phaseNetherBlaze(bot, mcData, state, log) {
   const rawExploreTarget = { x: p.x + (t2.x - p.x) * kk, y: p.y, z: p.z + (t2.z - p.z) * kk };
   const exploreAnchor = spawnerCourse || (known && knownOnSpawnerCourse ? known : null) || split5CoursePoint(state.fortressContact) || null;
   const exploreTarget = exploreAnchor
-    ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state, nfApproachRememberedSpawnerCount(bot))
+    ? netherExploreCourseBend(p, exploreAnchor, rawExploreTarget, sw.k, state, nfApproachRememberedSpawnerCount(bot), bot)
     : split5AvoidOverheadRoofTarget(rawExploreTarget, state);
   if (/nether/i.test(dim) && netherExploreRouteHot(bot, exploreTarget)) {
     sw.k += 1;

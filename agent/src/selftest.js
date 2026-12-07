@@ -27190,6 +27190,169 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter189: a live approach demote (bot._lastSpawnerDemote) must fold onto the
+// solo 24m flank/explore leash even when the rebuilt state record dropped its
+// `until`; a healthy shielded camp pokes a blaze at centerD=3.45m whose hitbox
+// is <=3.15m; and the opt-in dead-band bridge steps a healthy crowd-parked bot
+// from 4.6m to a >=2.75m cell without touching the iter149 close=false contract.
+{
+  const prog189 = await import("./progression.js");
+  const { EventEmitter } = await import("events");
+  const key189 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nblock189 = (name, p) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    diggable: true,
+  });
+  const mkFlank189 = (pos) => {
+    const bot = new EventEmitter();
+    Object.assign(bot, {
+      username: "selftest",
+      entity: { id: 189200, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots: new Array(46).fill(null) },
+      heldItem: { name: "stone_sword", count: 1 },
+      blockAt(p) {
+        const y = Math.floor(p.y);
+        const name = y === 47 && p.x >= -60 && p.x <= 90 && p.z >= -60 && p.z <= 60 ? "nether_bricks" : "air";
+        return { name, type: name === "air" ? 0 : 1, boundingBox: name === "air" ? "empty" : "block", position: new Vec3(Math.floor(p.x), y, Math.floor(p.z)), diggable: name !== "air", getProperties: () => ({}) };
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {}, activateItem() {}, deactivateItem() {},
+      equip: async () => null, lookAt: async () => {}, look: async () => {}, dig: async () => {}, placeBlock: async () => {}, chat() {},
+    });
+    bot.pathfinder.setGoal = (g) => {
+      bot.pathfinder.goal = g;
+      if (!g || !bot.entity?.position) return;
+      const p = bot.entity.position;
+      const dx = Number(g.x) - p.x, dz = Number(g.z) - p.z;
+      const len = Math.hypot(dx, dz) || 1;
+      bot.entity.position = new Vec3(p.x + (dx / len) * 0.55, p.y, p.z + (dz / len) * 0.55);
+      bot.emit("goal_reached", g);
+    };
+    return bot;
+  };
+  const mk189 = ({ pos, health = 20, items = [], shield45 = true, floor = null, world = {} } = {}) => {
+    const w = new Map(Object.entries(world));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const bot = {
+      username: "selftest",
+      entity: { id: 189000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const k = key189(p.x, p.y, p.z);
+        if (w.has(k)) return nblock189(w.get(k), p);
+        if (floor && floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))) return nblock189(floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), p);
+        return nblock189("air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal() {}, setMovements() {}, isBuilding: () => false },
+      setControlState() {}, clearControlStates() {}, activateItem() {}, deactivateItem() {},
+      equip: async (it) => it, lookAt: async () => {}, look: async () => {}, consume: async () => {}, attack: async () => {},
+      dig: async () => false, digTime: () => 100, stopDigging() {}, placeBlock: async () => {},
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+    };
+    return bot;
+  };
+
+  // 1) flank and explore inherit bot._lastSpawnerDemote.until for the solo 24m leash.
+  {
+    const baselineFlank = mkFlank189(new Vec3(30.5, 48, 0.5));
+    const stBase = { fortressContact: { x: 0, y: 48, z: 0, at: Date.now() }, _split5SpawnerDemoted: { x: 0, y: 48, z: 0, at: Date.now() }, _split5DemoteRetreat: { key: "0,48,0", done: true, n: 0, steps: 8, startX: 30.5, startZ: 0.5, startedAt: Date.now() } };
+    const outBase = await prog189.split5FortressFlankStep(baselineFlank, null, stBase, Date.now() + 800);
+    const inheritedFlank = mkFlank189(new Vec3(30.5, 48, 0.5));
+    inheritedFlank._lastSpawnerDemote = { x: 0, y: 48, z: 0, until: Date.now() + 90000, reason: "camp-no-contact" };
+    const stInherit = { fortressContact: { x: 0, y: 48, z: 0, at: Date.now() }, _split5SpawnerDemoted: { x: 0, y: 48, z: 0, at: Date.now() }, _split5DemoteRetreat: { key: "0,48,0", done: true, n: 0, steps: 8, startX: 30.5, startZ: 0.5, startedAt: Date.now() } };
+    const outInherit = await prog189.split5FortressFlankStep(inheritedFlank, null, stInherit, Date.now() + 800);
+    const rBase = Number(/r=(\d+)/.exec(outBase?.message || "")?.[1] || 0);
+    const rInherit = Number(/r=(\d+)/.exec(outInherit?.message || "")?.[1] || 0);
+    const pos189 = { x: 20.5, y: 48, z: 0.5 };
+    const anchorE189 = { x: 0, y: 48, z: 0 };
+    const raw189 = { x: 30, y: 48, z: 0 };
+    const liveNoBot189 = { _split5SpawnerDemoted: { x: 0, y: 48, z: 0 } };
+    const liveBot189 = { _split5SpawnerDemoted: { x: 0, y: 48, z: 0 } };
+    const botE189 = { _lastSpawnerDemote: { x: 0, y: 48, z: 0, until: Date.now() + 90000 } };
+    const noBotExplore189 = prog189.netherExploreCourseBend(pos189, anchorE189, raw189, 0, liveNoBot189, 1);
+    const botExplore189 = prog189.netherExploreCourseBend(pos189, anchorE189, raw189, 0, liveBot189, 1, botE189);
+    const hd189 = (p) => (p ? Math.hypot(Number(p.x) - 0.5, Number(p.z) - 0.5) : Infinity);
+    check(
+      "iter189 flank and explore inherit bot._lastSpawnerDemote.until for solo 24m leash instead of r=36/40",
+      rBase >= 30 && rInherit > 0 && rInherit <= 24 &&
+        noBotExplore189?.courseBent !== true && hd189(noBotExplore189) > 24.5 &&
+        botExplore189?.courseBent === true && hd189(botExplore189) <= 24.5 && hd189(botExplore189) >= 13.5,
+      `flank r=${rBase}/${rInherit} explore=${hd189(noBotExplore189).toFixed(1)}/${hd189(botExplore189).toFixed(1)} bent=${noBotExplore189?.courseBent}/${botExplore189?.courseBent}`
+    );
+  }
+
+  // 2) camp contact pokes a blaze at centerD=3.45m when hitbox<=3.15m and hp>=18 with a shield.
+  {
+    const mkCamp189 = (centerD, hp = 20) => {
+      const floor = (x, y, z) => (y === 47 ? "netherrack" : null);
+      const b = mk189({ pos: new Vec3(0.5, 48, 0.5), health: hp, items: [{ name: "stone_sword", count: 1 }], floor });
+      // width 0.7 => 0.35m half-width: a center at 3.45m gives hitbox 3.10m.
+      [[centerD, 0.5], [centerD + 0.1, 1.1], [centerD + 0.15, -0.5]].forEach(([bx, bz], i) => {
+        b.entities[18901 + i] = { id: 18901 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + bx, 48, bz), width: 0.7, height: 1.8 };
+      });
+      const st = { _split5CombatProgressAt: Date.now() - 40000 };
+      return { b, st };
+    };
+    const near = mkCamp189(3.1);
+    const wide = mkCamp189(3.45);
+    const low = mkCamp189(3.45, 17);
+    const pNear = prog189.split5CampContactBlaze(near.b, near.st, { x: 0, y: 48, z: 0 }, Object.values(near.b.entities));
+    const pWide = prog189.split5CampContactBlaze(wide.b, wide.st, { x: 0, y: 48, z: 0 }, Object.values(wide.b.entities));
+    const pLow = prog189.split5CampContactBlaze(low.b, low.st, { x: 0, y: 48, z: 0 }, Object.values(low.b.entities));
+    check(
+      "iter189 split5CampContactBlaze pokes blaze at centerD=3.45m when hitbox<=3.15 and hp>=18 with shield",
+      !!pNear && !!pWide && pLow == null,
+      `near=${pNear ? "poke" : "null"} wide=${pWide ? "poke" : "null"} low=${pLow ? "poke" : "null"}`
+    );
+  }
+
+  // 3) the bounded inward contact step bridges the 3.6-4.9m dead-band to a
+  //    >=2.75m cell at hp>=18 without breaking the iter149 close=false path.
+  {
+    const spawner189 = { x: 0, y: 48, z: 0 };
+    const floor189 = (x, y, z) => (y === 47 && x >= -4 && x <= 6 && z >= -4 && z <= 8 ? "nether_bricks" : null);
+    const b = mk189({ pos: new Vec3(0.5, 48, 5.5), floor: floor189, items: [{ name: "stone_sword", count: 1 }] });
+    [[0.5, 0.5], [1.2, 0.2], [-0.2, 0.5], [0.5, 0.9]].forEach(([bx, bz], i) => {
+      b.entities[18911 + i] = { id: 18911 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.7, height: 1.8 };
+    });
+    const from189 = { x: 0.5, y: 48, z: 5.5 };
+    const cellBridge189 = { x: 0, y: 48, z: 4, from: from189 };
+    const cellPointBlank189 = { x: 0, y: 48, z: 3, from: from189 };
+    const legacy189 = prog189.split5SpawnerContactCellSafe(b, spawner189, cellBridge189);
+    const bridged189 = prog189.split5SpawnerContactCellSafe(b, spawner189, cellBridge189, { bridgeDeadBand: true });
+    const pointBlank189 = prog189.split5SpawnerContactCellSafe(b, spawner189, cellPointBlank189, { bridgeDeadBand: true });
+    const hpLow189 = mk189({ pos: new Vec3(0.5, 48, 5.5), health: 17, floor: floor189, items: [{ name: "stone_sword", count: 1 }] });
+    [[0.5, 0.5], [1.2, 0.2], [-0.2, 0.5], [0.5, 0.9]].forEach(([bx, bz], i) => {
+      hpLow189.entities[18921 + i] = { id: 18921 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.7, height: 1.8 };
+    });
+    const lowBridge189 = prog189.split5SpawnerContactCellSafe(hpLow189, spawner189, cellBridge189, { bridgeDeadBand: true });
+    // iter149 contract: without opt-in, crowd>=4 close cell still false / outward still true.
+    const crowd149 = mk189({ pos: new Vec3(-1, 48, 0), items: [{ name: "stone_sword", count: 1 }] });
+    [[1.2, 0.2], [-0.2, 1.0], [0.3, -0.6], [1.0, 1.0]].forEach(([bx, bz], i) => {
+      crowd149.entities[18931 + i] = { id: 18931 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.7, height: 1.8 };
+    });
+    const closeLegacy189 = prog189.split5SpawnerContactCellSafe(crowd149, spawner189, { x: 0, y: 48, z: 0, from: { x: -2, y: 48, z: 0 } });
+    const outwardLegacy189 = prog189.split5SpawnerContactCellSafe(crowd149, spawner189, { x: -3, y: 48, z: 0, from: { x: -2, y: 48, z: 0 } });
+    check(
+      "iter189 bounded inward contact step bridges 3.6-4.9m dead-band to >=2.75m at hp>=18 without breaking iter147 close=false",
+      legacy189 === false && bridged189 === true && pointBlank189 === false && lowBridge189 === false &&
+        prog189.split5SpawnerCrowdCount(crowd149, spawner189) >= 4 &&
+        closeLegacy189 === false && outwardLegacy189 === true,
+      `legacy=${legacy189} bridge=${bridged189} pb=${pointBlank189} low=${lowBridge189} crowd=${prog189.split5SpawnerCrowdCount(crowd149, spawner189)} close=${closeLegacy189} out=${outwardLegacy189}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
