@@ -1001,7 +1001,10 @@ export async function executeAction(bot, action, mcData) {
           .items()
           .filter((i) => bot.food < 20 && FOOD.test(i.name) && (!wanted || i.name === wanted));
         const food = foods[0];
-        if (!food) return { ok: false, message: "no food" };
+        if (!food) {
+          bot._lastEatFailureReason = { reason: "no-food", at: Date.now() };
+          return { ok: false, message: "no food" };
+        }
         // a pillar hop owns the hand mid-air — equipping food now makes its
         // place reject; eat resumes the tick the lift ends
         if (bot._placingTower) return { ok: false, message: "lift holds the hand" };
@@ -1009,7 +1012,8 @@ export async function executeAction(bot, action, mcData) {
         // cancels the first (mineflayer hard-cancels), and the two lanes
         // cancel each other forever: 20:33 run logged "ate" 7x while food
         // stayed 13. A shared busy flag serialises both callers.
-        if (bot._eating || (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil)) {
+        if (bot._eating || (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil) || (bot._eatingUntil && Date.now() < bot._eatingUntil)) {
+          bot._lastEatFailureReason = { reason: "busy", at: Date.now() };
           return { ok: true, message: "eat already in progress" };
         }
         // tag only a real eat, and hand the tag back afterwards — the prologue
@@ -1021,14 +1025,23 @@ export async function executeAction(bot, action, mcData) {
         // consume() and cancels the bite. consumeFood refreshes the same flags.
         bot._eating = true;
         bot._eatBusyUntil = Date.now() + 4000;
+        const eatGuardUntil = Date.now() + 4200;
+        bot._eatingUntil = eatGuardUntil;
         try {
           await withTimeout(bot.equip(food, "hand"), 8000, "equip timeout");
           const ate = await consumeFood(bot, food);
           if (ate.ok) return { ok: true, message: `ate ${food.name}` };
-          return { ok: false, message: "eat timeout" };
+          const reason = /^(equip-timeout|consume-cancelled|blocked-by-melee|no-food|busy)$/.test(String(ate?.reason || "")) ? ate.reason : "consume-cancelled";
+          bot._lastEatFailureReason = { reason, at: Date.now() };
+          return { ok: false, message: `eat timeout reason=${reason}` };
+        } catch (err) {
+          const reason = /equip timeout/i.test(String(err?.message || err)) ? "equip-timeout" : "consume-cancelled";
+          bot._lastEatFailureReason = { reason, at: Date.now() };
+          return { ok: false, message: `eat timeout reason=${reason}` };
         } finally {
           bot._eating = false;
           bot._eatBusyUntil = 0;
+          if (bot._eatingUntil === eatGuardUntil) bot._eatingUntil = 0;
           act(prevAct);
         }
       }
@@ -2546,6 +2559,18 @@ export async function consumeFood(bot, item, opts = null) {
   const allowRetry = opts?.allowRetry !== false;
   bot._eating = true;
   bot._eatBusyUntil = Date.now() + Math.max(1200, consumeMs + 800);
+  let eatGuardUntil = 0;
+  const armEatGuard = () => {
+    eatGuardUntil = Date.now() + Math.max(2200, consumeMs + 500);
+    bot._eatingUntil = eatGuardUntil;
+  };
+  const noteEatFailure = (reason) => {
+    try {
+      bot._lastEatFailureReason = { reason, at: Date.now() };
+    } catch {}
+    return reason;
+  };
+  armEatGuard();
   try {
     const before = bot.food;
     await raceConsume(bot, consumeMs);
@@ -2553,24 +2578,32 @@ export async function consumeFood(bot, item, opts = null) {
       return { ok: true, foodBefore, foodAfter: bot.food, message: `ate ${name}` };
     }
     stopItemUse(bot);
-    if (!allowRetry) return { ok: false, foodBefore, foodAfter: bot.food, message: "eat timeout" };
+    if (!allowRetry) {
+      const reason = noteEatFailure("consume-cancelled");
+      return { ok: false, reason, foodBefore, foodAfter: bot.food, message: "eat timeout" };
+    }
+    let reEquipFailed = false;
     if (item && !holdingFood(bot, item)) {
       try {
         await withTimeout(bot.equip(item, "hand"), 4000, "equip timeout");
       } catch {
+        reEquipFailed = true;
         /* second consume still runs; a failed re-equip fails the food check */
       }
     }
     const retryBefore = bot.food;
+    armEatGuard();
     await raceConsume(bot, consumeMs);
     if (foodWentUp(retryBefore, bot.food) || foodWentUp(foodBefore, bot.food)) {
       return { ok: true, foodBefore, foodAfter: bot.food, message: `ate ${name}` };
     }
     stopItemUse(bot);
-    return { ok: false, foodBefore, foodAfter: bot.food, message: "eat timeout" };
+    const reason = noteEatFailure(reEquipFailed ? "equip-timeout" : "consume-cancelled");
+    return { ok: false, reason, foodBefore, foodAfter: bot.food, message: "eat timeout" };
   } finally {
     bot._eating = false;
     bot._eatBusyUntil = 0;
+    if (bot._eatingUntil === eatGuardUntil) bot._eatingUntil = 0;
   }
 }
 

@@ -550,11 +550,17 @@ export class CombatReflex {
             }
             continue;
           }
-          if (d > 8) {
-            bot._attackBan = bot._attackBan || new Map();
-            bot._attackBan.set(e.id, Date.now() + 30000);
+          const hurtByThis = bot?._lastMobHurt?.id === e.id && Date.now() - Number(bot?._lastMobHurt?.at || 0) < 5000;
+          const freshHurt = hurtByThis || (d <= 3.5 && Date.now() - Number(bot?._lastHurtAt || 0) < 1600);
+          const activeMelee = eName === "magma_cube" || (eName === "piglin" && this._isHostile(e)) || hurtByThis;
+          const closeMeleeContact = NETHER_MELEE_THREATS.has(eName) && d <= 3.5 && dy <= 2.4 && (freshHurt || activeMelee);
+          if (!closeMeleeContact) {
+            if (d > 8) {
+              bot._attackBan = bot._attackBan || new Map();
+              bot._attackBan.set(e.id, Date.now() + 30000);
+            }
+            continue;
           }
-          continue;
         }
       }
       // A peaceful enderman is never engaged — looking at it is the aggro
@@ -615,13 +621,13 @@ export class CombatReflex {
   async _ensureGear(force = false, target = null) {
     const now = Date.now();
     if (this.bot._placingTower) return; // tower hop+place owns the hand
-    if (this.bot._eating || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
+    if (this._eatLockActive() || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
-      if (this.bot._eating) return;
+      if (this._eatLockActive()) return;
       await equipBestWeapon(this.bot);
-      if (this.bot._eating) return;
+      if (this._eatLockActive()) return;
       const name = target ? this._mobName(target) : "";
       // Enderman: do NOT wear pumpkin — it makes them ignore us and never close for melee.
       // Look-at-feet + water + aggressive chase instead.
@@ -634,16 +640,16 @@ export class CombatReflex {
         name === "piglin_brute" ||
         EXPLODER.has(name);
       if (needShield) {
-        if (!this.bot._eating) await equipBestShield(this.bot);
+        if (!this._eatLockActive()) await equipBestShield(this.bot);
       } else {
         const totem = this.bot.inventory.items().find((i) => i.name === "totem_of_undying");
         if (totem) {
           try {
-            if (!this.bot._eating) await this.bot.equip(totem, "off-hand");
+            if (!this._eatLockActive()) await this.bot.equip(totem, "off-hand");
           } catch {
-            if (!this.bot._eating) await equipBestShield(this.bot);
+            if (!this._eatLockActive()) await equipBestShield(this.bot);
           }
-        } else if (!this.bot._eating) {
+        } else if (!this._eatLockActive()) {
           await equipBestShield(this.bot);
         }
       }
@@ -652,13 +658,41 @@ export class CombatReflex {
     }
   }
 
-  _abortEatForMeleeDefense() {
+  _eatLockActive(now = Date.now()) {
     const bot = this.bot;
-    if (!bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) return false;
-    deactivateShieldUse(bot);
+    return !!(bot?._eating || Number(bot?._eatBusyUntil || 0) > now || Number(bot?._eatingUntil || 0) > now);
+  }
+
+  _clearEatLock() {
+    const bot = this.bot;
     try {
       bot._eating = false;
       bot._eatBusyUntil = 0;
+      bot._eatingUntil = 0;
+    } catch {}
+  }
+
+  _criticalEatInterrupt(threat, now = Date.now()) {
+    if (!this._eatLockActive(now)) return false;
+    const bot = this.bot;
+    const e = threat?.e || threat;
+    const hp = Number(bot?.health ?? 20);
+    const d = this._threatDistance(threat);
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    const freshHurt = hurtAt > 0 && now - hurtAt < 1600;
+    const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
+    return !!(Number.isFinite(d) && d <= 2.35 && (freshHurt || hurtByThis));
+  }
+
+  _abortEatForMeleeDefense(threat = null) {
+    const bot = this.bot;
+    if (!this._eatLockActive()) return false;
+    if (!this._criticalEatInterrupt(threat)) return false;
+    deactivateShieldUse(bot);
+    this._clearEatLock();
+    try {
+      bot._lastEatFailureReason = { reason: "blocked-by-melee", at: Date.now() };
     } catch {}
     return true;
   }
@@ -714,7 +748,7 @@ export class CombatReflex {
     } catch {}
     bot._combatInterruptUntil = now + 1400;
     bot._combatInterruptTarget = name;
-    this._abortEatForMeleeDefense();
+    this._abortEatForMeleeDefense(threat);
     this._faceThreat(e.position);
   }
 
@@ -735,7 +769,7 @@ export class CombatReflex {
       });
       if (openMelee || this._closeVisibleBlaze(2.2) || this._incomingProjectile(12)) return false;
     }
-    if (bot._eating) return false; // a second consume cancels the one in flight
+    if (this._eatLockActive(now)) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
     const hp = Number(bot.health);
@@ -756,6 +790,8 @@ export class CombatReflex {
     // flag the equip window too; consumeFood owns the flag through the bite
     bot._eating = true;
     bot._eatBusyUntil = Date.now() + 4000;
+    const eatGuardUntil = Date.now() + 4200;
+    bot._eatingUntil = eatGuardUntil;
     let ate = false;
     try {
       if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
@@ -768,11 +804,12 @@ export class CombatReflex {
     } finally {
       bot._eating = false;
       bot._eatBusyUntil = 0;
+      if (bot._eatingUntil === eatGuardUntil) bot._eatingUntil = 0;
     }
     if (!ate) return false;
     // weapon goes back only after _eating is cleared — equipping mid-bite
     // cancels the animation. Boss steps own the hotbar themselves.
-    if (!bot._eating) {
+    if (!this._eatLockActive()) {
       const locked = this._lockedId != null ? bot.entities[this._lockedId] : null;
       if (!locked || !isBossMobName(this._mobName(locked))) {
         try {
@@ -790,17 +827,17 @@ export class CombatReflex {
     const shieldActive = bot?._shieldUseActive === true && bot.usingHeldItem !== false;
     if (this._blocking && shieldActive) return;
     if (this._blocking && !shieldActive) this._blocking = false;
-    if (bot._eating) return; // off-hand shield raise cancels the eat
+    if (this._eatLockActive()) return; // off-hand shield raise cancels the eat
     const items = bot.inventory.items();
     const shield = bot.inventory.slots[45]?.name === "shield" ? bot.inventory.slots[45] : items.find((i) => i.name === "shield");
     if (!shield) return;
     const held = bot.heldItem?.name || "";
     try {
-      if (!bot._eating && bot.inventory.slots[45]?.name !== "shield") {
+      if (!this._eatLockActive() && bot.inventory.slots[45]?.name !== "shield") {
         const equipped = await equipBestShield(bot);
         if (!equipped && bot.inventory.slots[45]?.name !== "shield") return;
       }
-      if (bot._eating) return;
+      if (this._eatLockActive()) return;
       // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
       const raised = activateShieldOnce(bot, true);
@@ -814,7 +851,7 @@ export class CombatReflex {
       }
     } catch {
       try {
-        if (bot._eating) return;
+        if (this._eatLockActive()) return;
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
         const raised = activateShieldOnce(bot, false);
         if (raised) {
@@ -1322,7 +1359,7 @@ export class CombatReflex {
       void this._startBlock();
       return "moving";
     }
-    if (!bot._eating && (this._coverSteps || 0) < 2) {
+    if (!this._eatLockActive() && (this._coverSteps || 0) < 2) {
       let moved = false;
       if (!bot._phaseMove) moved = this._netherRetreatAway(threat);
       if (moved) {
@@ -1332,7 +1369,7 @@ export class CombatReflex {
         return "moving";
       }
     }
-    if (!bot._eating) await this._netherHoldGround(pos);
+    if (!this._eatLockActive()) await this._netherHoldGround(pos);
     return "covered";
   }
 
@@ -1641,7 +1678,7 @@ export class CombatReflex {
     bot._combatInterruptTarget = "wither_skeleton";
     this._chaseGoal(null);
     this._faceThreat(target.position);
-    if (bot._eating && dist <= 4.5 && !this._meleeScreened(target.position)) bot._eating = false;
+    if (this._eatLockActive() && dist <= 4.5 && !this._meleeScreened(target.position)) this._clearEatLock();
     await this._startBlock();
     const critical = hp <= 13 || this._witherEffectActive();
     const items = bot.inventory?.items?.() || [];
@@ -1676,7 +1713,7 @@ export class CombatReflex {
         await this._startBlock();
       }
       const screened = this._meleeScreened(target.position);
-      if (screened && hp <= 14 && !bot._eating) {
+      if (screened && hp <= 14 && !this._eatLockActive()) {
         const pork = (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null;
         await this._tryEat(true, pork, { covered: true });
         this._faceThreat(target.position);
@@ -1734,10 +1771,10 @@ export class CombatReflex {
     }
     void this._startBlock(); // raises the off-hand shield (activateItem(true))
     if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs) return;
-    if (bot._eating || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
+    if (this._eatLockActive() || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
     try {
       const sword = (bot.inventory?.items?.() || []).find((i) => i.name === "iron_sword");
-      if (sword && bot.heldItem?.name !== "iron_sword" && !bot._eating) {
+      if (sword && bot.heldItem?.name !== "iron_sword" && !this._eatLockActive()) {
         await Promise.resolve(bot.equip(sword, "hand")).catch(() => {});
       }
       if (this._blocking) {
@@ -1755,6 +1792,26 @@ export class CombatReflex {
     } catch {
       /* swing failed */
     }
+  }
+
+  // Low-hp cover still owns the retreat/wall decision (iter203), but a cube
+  // already inside contact reach cannot be answered with hits=0 forever. Spend
+  // one plain hop-gap swing and put the shield back immediately; no chase, no
+  // jump-crit, and never mid-bite.
+  async _magmaCloseCounter(target, dist, now) {
+    const bot = this.bot;
+    if (!target?.position || this._mobName(target) !== "magma_cube" || !this._inNether()) return false;
+    if (!Number.isFinite(dist) || dist > 3.8 || !this._isArmed()) return false;
+    this._faceThreat(target.position);
+    await this._startBlock();
+    if (this._eatLockActive(now) || dist > this.cfg.meleeDistance + 0.35 || !this._cubeHopGap(target)) return false;
+    const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
+    if (now - this._lastHitAt < chargeMs) return false;
+    const hitsBefore = this._stats.hits;
+    await this._meleeHit(target, { plain: true, reblock: true });
+    this._faceThreat(target.position);
+    await this._startBlock();
+    return this._stats.hits > hitsBefore;
   }
 
   // Magma-cube tactic picker at nether y>=MAGMA_TACTIC_Y: corridor cover
@@ -1991,10 +2048,10 @@ export class CombatReflex {
         bot.activateItem();
         this._stats.kites += 1;
       }
-      if (!bot._eating) await equipBestWeapon(bot);
+      if (!this._eatLockActive()) await equipBestWeapon(bot);
     } catch {
       try {
-        if (!bot._eating) await equipBestWeapon(bot);
+        if (!this._eatLockActive()) await equipBestWeapon(bot);
       } catch {
         /* ignore */
       }
@@ -2188,7 +2245,7 @@ export class CombatReflex {
             hp <= 14
               ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
               : null;
-          if (pork && !bot._eating) await this._tryEat(true, pork);
+          if (pork && !this._eatLockActive()) await this._tryEat(true, pork);
         } else if (hp > 12 && !this._witherEffectActive() && postMelee.d <= this.cfg.meleeDistance + 0.15 && this._isArmed()) {
           const hitsBefore = this._stats.hits;
           await this._meleeHit(postMelee.e, { plain: true });
@@ -2240,13 +2297,22 @@ export class CombatReflex {
         // own the pathfinder, but it must not suspend the low-hp magma
         // wall — the fatal cube fight happens exactly inside those moves.
         const coverState = await this._lowHpCover(coverFoe, now);
+        const coverName = this._mobName(coverFoe);
+        const freshCubeHit =
+          coverName === "magma_cube" &&
+          ((bot?._lastMobHurt?.id === coverFoe.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000) ||
+            (coverD <= 3.8 && now - Number(bot?._lastHurtAt || 0) < 1600));
+        if (coverName === "magma_cube" && coverD <= 3.8 && (coverState === "covered" || freshCubeHit)) {
+          const countered = await this._magmaCloseCounter(coverFoe, coverD, now);
+          if (countered) return;
+        }
         if (coverState === "moving") return;
         const pork =
           hp <= 14
             ? (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null
             : null;
         const blazeCover = this._mobName(coverFoe) === "blaze";
-        if (pork && !bot._eating && (!blazeCover || this._criticalBlazeEatWindow(hp, now))) {
+        if (pork && !this._eatLockActive() && (!blazeCover || this._criticalBlazeEatWindow(hp, now))) {
           await this._tryEat(true, pork, blazeCover ? { covered: true } : {});
         }
         void this._startBlock(); // shield back up for the next contact
@@ -2260,7 +2326,7 @@ export class CombatReflex {
     // While a boss is engaged the boss tick owns the hotbar — a
     // void-launched gear swap from this gap window lands mid-place
     // and stomps the held block (the "diamond_sword place" fails).
-    if (!bot._eating && !isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
+    if (!this._eatLockActive() && !isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
 
     let target = this._lockedId != null ? bot.entities[this._lockedId] : null;
     if (!target || target.isValid === false) {
@@ -2598,7 +2664,7 @@ export class CombatReflex {
     // its shield radius; every other heavy melee body keeps the 4.5m gate.
     const heavyMeleeClose = name === "enderman" ? dist <= 6.0 : dist < 4.5;
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
-    if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
+    if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !this._eatLockActive() && !/water/.test(bot.heldItem?.name || "")) {
       try {
         const raised = activateShieldOnce(bot, true);
         if (raised) {

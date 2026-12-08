@@ -30076,6 +30076,157 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter207: magma close contact keeps the iter203 _lowHpCover route but spends
+// a hop-gap counter; two stagnant breakaways escalate instead of spinning a
+// third empty retreat. Banned unreachable piglins cannot re-seed the yield
+// carousel, critical bites are atomic/diagnosed, and quiet no-LOS recovery eats.
+{
+  const prog207 = await import("./progression.js");
+  const { CombatReflex: CombatReflex207 } = await import("./combat-reflex.js");
+  const key207 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb207 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: !/^(air|cave_air|void_air)$/.test(name),
+    getProperties: () => ({}),
+  });
+  const mk207 = (blocks = {}, { pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield45 = true } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    if (shield45) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 207000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items.find((i) => /_sword|_axe/.test(i?.name || "")) || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {}, effectsByName: {} },
+      blockAt(p) {
+        const n = world.has(key207(p.x, p.y, p.z)) ? world.get(key207(p.x, p.y, p.z)) : (Math.floor(p.y) === 47 ? "nether_bricks" : "air");
+        return nb207(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food ?? 0) + 6); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); world.set(key207(b.position.x, b.position.y, b.position.z), "air"); },
+      digTime: () => 80, stopDigging() { hist.push("stopDigging"); }, placeBlock: async () => { hist.push("place"); }, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _controls: controls, _world: world,
+    };
+    return bot;
+  };
+  const mc207 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+
+  // 1) hp<=16 magma cover remains _lowHpCover, but contact produces a hop-gap
+  // swing; two no-gain progression breakaways escalate on the next step.
+  {
+    const bHop207 = mk207({}, { health: 15.5, food: 20, items: [{ name: "stone_sword", count: 1 }] });
+    bHop207.entities[20701] = { id: 20701, name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48, 0.5), height: 0.6, onGround: true, velocity: new Vec3(0, 0, 0) };
+    const reflex207 = new CombatReflex207({ bot: bHop207, cfg: {}, log: () => {} });
+    let coverCalls207 = 0;
+    reflex207._lowHpCover = async () => { coverCalls207 += 1; return "covered"; };
+    await reflex207._tick();
+    const hopOk207 = coverCalls207 === 1 && bHop207._hist.includes("attack:magma_cube") && bHop207._hist.filter((h) => h === "activate:true").length >= 1;
+
+    const bMagma207 = mk207({}, { health: 10, food: 12, items: [{ name: "stone_sword", count: 1 }] });
+    bMagma207.entities[20702] = { id: 20702, name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(2.1, 48, 0.5), height: 0.6, onGround: true, velocity: new Vec3(0, 0, 0) };
+    const stMagma207 = { fortressContact: true };
+    const magmaMsgs207 = [];
+    for (let i = 0; i < 3; i++) magmaMsgs207.push((await prog207.split5BlazeFarmStep(bMagma207, mc207, stMagma207, () => {}))?.message || "null");
+    check(
+      "iter207 magma hp<=16 keeps _lowHpCover with hop-gap swing and stagnant breakaways escalate",
+      hopOk207 &&
+        magmaMsgs207[0] === "blaze melee-threat breakaway magma_cube" &&
+        magmaMsgs207[1] === "blaze melee-threat breakaway magma_cube" &&
+        magmaMsgs207[2] === "blaze melee-threat counter magma_cube" &&
+        bMagma207._hist.includes("attack:magma_cube"),
+      `hop=${coverCalls207}/${bHop207._hist.join(",").slice(0, 160)} msgs=${magmaMsgs207.join("|")} stall=${stMagma207._split5MagmaBreakawayStallN} hist=${bMagma207._hist.join(",").slice(0, 160)}`
+    );
+  }
+
+  // 2) A fresh long attack-ban skips a distant quiet piglin instead of cycling
+  // yield/release; fresh close hurt still arms the defensive yield.
+  {
+    const mkPiglinCase207 = ({ hurt = false, dist = 5.5 }) => {
+      const b = mk207({}, { health: 20, food: 20, items: [{ name: "stone_sword", count: 1 }] });
+      b.entities[20711] = { id: 20711, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(0.5 + dist, 48, 0.5) };
+      b.entities[20712] = { id: 20712, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20.5, 48, 0.5) };
+      b._attackBan = new Map([[20711, Date.now() + 60000]]);
+      if (hurt) b._lastHurtAt = Date.now() - 300;
+      return b;
+    };
+    const bBan207 = mkPiglinCase207({});
+    const stBan207 = { fortressContact: true };
+    const banMsgs207 = [];
+    for (let i = 0; i < 4; i++) banMsgs207.push((await prog207.split5BlazeFarmStep(bBan207, mc207, stBan207, () => {}))?.message || "null");
+    const bHurt207 = mkPiglinCase207({ hurt: true, dist: 2.0 });
+    const outHurt207 = await prog207.split5BlazeFarmStep(bHurt207, mc207, { fortressContact: true }, () => {});
+    check(
+      "iter207 banned unreachable piglin breaks yield carousel while close fresh hurt still defends",
+      !banMsgs207.some((m) => /melee-threat piglin/.test(m)) &&
+        !stBan207._split5MeleeYield?.["id:20711"] &&
+        outHurt207?.message === "blaze yield melee-threat piglin" &&
+        (bHurt207._combatInterruptUntil || 0) > Date.now(),
+      `ban=${banMsgs207.join("|")} rec=${JSON.stringify(stBan207._split5MeleeYield || null)} hurt=${outHurt207?.message}/${bHurt207._combatInterruptUntil}`
+    );
+  }
+
+  // 3) hp9/food17 takes the critical direct-eat lane; the atomic stamp blocks
+  // reflex gear/shield swaps, and a cancelled consume keeps an explicit reason.
+  {
+    const bEat207 = mk207({}, { health: 9, food: 17, items: [{ name: "cooked_porkchop", count: 2 }] });
+    bEat207.consume = async () => { bEat207._hist.push("consume"); };
+    const outEat207 = await prog207.progressionStep(bEat207, mc207, { fortressContact: true }, () => {});
+    const bLock207 = mk207({}, { health: 20, food: 20, items: [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 1 }] });
+    bLock207.heldItem = { name: "cooked_porkchop", count: 1 };
+    bLock207._eatingUntil = Date.now() + 2200;
+    const reflexLock207 = new CombatReflex207({ bot: bLock207, cfg: {}, log: () => {} });
+    await reflexLock207._ensureGear(true);
+    await reflexLock207._startBlock();
+    const lockClean207 = !bLock207._hist.some((h) => h.startsWith("equip:") || h.startsWith("activate:"));
+    check(
+      "iter207 critical direct-eat is atomic and failed consume reports explicit reason",
+      bEat207._hist.filter((h) => h === "consume").length >= 1 &&
+        /^healing hp=9 food=17 nothing eaten reason=consume-cancelled/.test(outEat207?.message || "") &&
+        lockClean207,
+      `out=${outEat207?.message} eatHist=${bEat207._hist.join(",").slice(0, 180)} lockHist=${bLock207._hist.join(",").slice(0, 120)}`
+    );
+  }
+
+  // 4) hp15/food17 behind a no-LOS banned blaze is a quiet recovery bite, not
+  // a permanent recovery hold; there is no own-wall credit and no open contact.
+  {
+    const wall207 = {};
+    for (const y of [48, 49, 50]) wall207[key207(1, y, 0)] = "nether_bricks";
+    const bRec207 = mk207(wall207, { health: 15, food: 17, items: [{ name: "cooked_porkchop", count: 2 }] });
+    bRec207.entities[20721] = { id: 20721, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 0.5) };
+    bRec207._attackBan = new Map([[20721, Date.now() + 60000]]);
+    bRec207._lastHurtAt = Date.now() - 500;
+    const stRec207 = { fortressContact: true, _split5BlazeRecovery: { at: Date.now(), since: Date.now(), lastGainAt: Date.now(), lastHp: 15, reason: "low-hp" } };
+    const outRec207 = await prog207.split5BlazeFarmStep(bRec207, mc207, stRec207, () => {});
+    check(
+      "iter207 safeNoLosEat recovers hp15 food17 behind banned no-LOS contact",
+      bRec207._hist.includes("consume") &&
+        bRec207.food > 17 &&
+        /^(blaze recovery hold|blaze recovery eat)$/.test(outRec207?.message || "") &&
+        outRec207?.message !== "blaze recovery release",
+      `out=${outRec207?.message} food=${bRec207.food} hist=${bRec207._hist.join(",").slice(0, 180)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

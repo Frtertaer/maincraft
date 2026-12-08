@@ -852,22 +852,26 @@ export async function progressionStep(bot, mcData, state, log = () => {}) {
       // and let real work run; a bite resets the counter.
       if (hasFood && (state?._healMissN || 0) < 2) {
         const before = bot.food ?? 0;
-        const inFlight = bot?._eating || Number(bot?._eatBusyUntil || 0) > Date.now();
-        const criticalHeal = Number(bot?.health ?? 20) <= 8 && before <= 18;
+        const inFlight = bot?._eating || Number(bot?._eatBusyUntil || 0) > Date.now() || Number(bot?._eatingUntil || 0) > Date.now();
+        const hpHeal = Number(bot?.health ?? 20);
+        const criticalHeal = (hpHeal <= 10 || (hpHeal <= 12 && before <= 18)) && before <= 18;
         if (criticalHeal && !inFlight) await executeAction(bot, { type: "eat" }, mcData).catch(() => ({}));
         else await ensureFed(bot, mcData, log, state).catch(() => {});
         let ate = (bot.food ?? 0) > before;
         if (!ate && inFlight) {
           await waitForEatInFlight(bot, before, 2200).catch(() => false);
           ate = (bot.food ?? 0) > before;
-          if (!ate && !bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) {
+          if (!ate && !bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now()) && !(Number(bot?._eatingUntil || 0) > Date.now())) {
             await ensureFed(bot, mcData, log, state).catch(() => {});
             ate = (bot.food ?? 0) > before;
           }
         }
         if (state) state._healMissN = ate ? 0 : (state._healMissN || 0) + 1;
         const blazePressure = /nether/i.test(String(bot.game?.dimension || "")) && Object.values(bot.entities || {}).some((e) => e?.position && e !== bot.entity && e.isValid !== false && mobName(e) === "blaze" && e.position.distanceTo(bot.entity.position) < 18);
-        if (ate || !blazePressure) return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${ate ? "" : " nothing eaten"}` };
+        if (ate || !blazePressure) {
+          const missText = ate ? "" : ` nothing eaten reason=${eatFailureReasonText(bot)}`;
+          return { ok: true, phase, message: `healing hp=${Math.round(bot.health)} food=${bot.food}${missText}` };
+        }
       }
     }
     // A stone stair at food 3 is the starve-while-mining death. Eat or hunt
@@ -12603,10 +12607,19 @@ async function waitForEatInFlight(bot, foodBefore, timeoutMs = 2200) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
     if ((bot?.food ?? 0) > foodBefore) return true;
-    if (!bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now())) return false;
+    if (!bot?._eating && !(Number(bot?._eatBusyUntil || 0) > Date.now()) && !(Number(bot?._eatingUntil || 0) > Date.now())) return false;
     await sleep(90);
   }
   return (bot?.food ?? 0) > foodBefore;
+}
+
+function eatFailureReasonText(bot, fallback = "consume-cancelled") {
+  const rec = bot?._lastEatFailureReason;
+  const raw = typeof rec === "string" ? rec : rec?.reason;
+  const reason = String(raw || "").trim();
+  if (/^(no-food|busy|equip-timeout|consume-cancelled|blocked-by-melee)$/.test(reason)) return reason;
+  if (bot?._eating || Number(bot?._eatBusyUntil || 0) > Date.now() || Number(bot?._eatingUntil || 0) > Date.now()) return "busy";
+  return fallback;
 }
 
 export async function ensureFed(bot, mcData, log, state = null) {
@@ -27882,6 +27895,21 @@ function split5MeleeThreats(bot, maxDistance = 8) {
       Date.now() - calmBanAt >= 2500 &&
       Number(bot?._attackBan?.get?.(e.id) || 0) > Date.now()
     ) continue;
+    // iter207: the reflex's 30s no-LOS/60s zero-hit ban marks a body that is
+    // physically unreachable. At calm hp it must not re-seed a yield carousel
+    // merely because it is inside the 8m scan; close contact and fresh hurt
+    // stay defensive and are handled by split5YieldMeleeThreat below.
+    const combatBanLeft = Number(bot?._attackBan?.get?.(e.id) || 0) - Date.now();
+    const combatBanFresh = combatBanLeft > 30000;
+    const hurtByThis = bot?._lastMobHurt?.id === e.id && Date.now() - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    if (
+      name !== "enderman" &&
+      d > 3.2 &&
+      Number(bot?.health ?? 20) > 14.9 &&
+      Date.now() - Number(bot?._lastHurtAt || 0) >= 2500 &&
+      !hurtByThis &&
+      combatBanFresh
+    ) continue;
     out.push({ e, d, name });
   }
   out.sort((a, b) => a.d - b.d);
@@ -28124,7 +28152,38 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     } catch {}
     return moved;
   };
-  if (Number(recNow()?.ignoreUntil || 0) > Date.now()) {
+  const combatBanLeft = Number(bot?._attackBan?.get?.(entity?.id) || 0) - Date.now();
+  const combatBanFresh = combatBanLeft > 30000;
+  const hurtByBanned = entity?.id != null && bot?._lastMobHurt?.id === entity.id && Date.now() - Number(bot?._lastMobHurt?.at || 0) < 5000;
+  const freshHurtBanned = Date.now() - Number(bot?._lastHurtAt || 0) < 2500 || hurtByBanned;
+  if (
+    threatName === "piglin" &&
+    combatBanFresh &&
+    Number(bot?.health ?? 20) > 14.9 &&
+    !freshHurtBanned
+  ) {
+    const meBan = bot?.entity?.position;
+    const dBan = meBan && threatPos ? dist3(meBan, threatPos) : Infinity;
+    if (!(dBan <= 3.2)) return null;
+    await split5AimShield(bot, threatPos, { force: true });
+    const cellBan = split5MeleeBreakCell(bot, threatPos);
+    if (cellBan && (!Number.isFinite(deadline) || deadline - Date.now() > 320)) {
+      const movedBan = await split5DirectStep(bot, cellBan, threatPos, { timeoutMs: 520 }).catch(() => false);
+      await split5AimShield(bot, threatPos, { force: true });
+      if (movedBan) return split5FarmResult(`blaze melee-threat sidestep ${threatName}`, rods);
+    }
+    if (threatPos && split5LineOfSight(bot, meBan, threatPos)) {
+      const walledBan = await split5BlazeLosWall(bot, threatPos, null, state, Math.min(deadline, Date.now() + 520), { emergency: true, allowMelee: true }).catch(() => false);
+      if (walledBan) {
+        split5NoteBlazeWalloff(state, bot);
+        await split5AimShield(bot, threatPos, { force: true });
+        return split5FarmResult(`blaze melee-threat walloff ${threatName}`, rods);
+      }
+    }
+    return null;
+  }
+  const magmaStallEscalation = threatName === "magma_cube" && lowOrBurn && Number(state?._split5MagmaBreakawayStallN || 0) >= 2;
+  if (!magmaStallEscalation && Number(recNow()?.ignoreUntil || 0) > Date.now()) {
     if (!allowFallback && !(threatName === "magma_cube" && lowOrBurn)) return null;
     // iter182: a freshly-armed ignore must not freeze the bot out of a fight it
     // is losing. Under a falling hp with a fresh hit, let the melee reach
@@ -28162,9 +28221,74 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   }
   // iter162: a low-hp or burning magma cube must not enter the yield carousel.
   if (threatName === "magma_cube" && lowOrBurn) {
-    await breakAway();
-    if (noteFallbackCycle("sidestep") >= 2) armIgnore(14000);
-    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+    const stalledMagma = Number(state?._split5MagmaBreakawayStallN || 0) >= 2;
+    if (!stalledMagma) {
+      const meBefore = bot?.entity?.position;
+      const beforeD = meBefore && threatPos ? dist3(meBefore, threatPos) : Infinity;
+      const moved = await breakAway();
+      if (state && typeof state === "object") {
+        const meAfter = bot?.entity?.position;
+        const afterD = meAfter && threatPos ? dist3(meAfter, threatPos) : beforeD;
+        const cellKey = meAfter ? `${Math.floor(meAfter.x)},${Math.floor(meAfter.y)},${Math.floor(meAfter.z)}` : "";
+        const prev = state._split5MagmaBreakawayLast;
+        const gained = Number.isFinite(beforeD) && Number.isFinite(afterD) ? afterD - beforeD : 0;
+        const sameCell = !!(prev && prev.id === entity?.id && prev.cell === cellKey && !(afterD > Number(prev.d || 0) + 0.2));
+        const stagnant = !moved || gained < 0.2 || sameCell;
+        state._split5MagmaBreakawayStallN = stagnant ? Number(state._split5MagmaBreakawayStallN || 0) + 1 : 0;
+        state._split5MagmaBreakawayLast = { id: entity?.id, cell: cellKey, d: afterD, at: Date.now() };
+      }
+      if (noteFallbackCycle("sidestep") >= 2 && Number(state?._split5MagmaBreakawayStallN || 0) < 2) armIgnore(14000);
+      return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+    }
+    // iter207: two breakaways that neither gained distance nor left the cell
+    // proved the square is a trap. Do not spin a third empty retreat into the
+    // hop — answer shield-first with a counter, a lateral cell, or a wall.
+    let escalated = null;
+    const meNow = bot?.entity?.position;
+    const dNow = meNow && entity?.position ? dist3(meNow, entity.position) : Infinity;
+    await split5AimShield(bot, threatPos, { force: true });
+    if (
+      entity?.position && meNow && dNow <= 3.4 &&
+      Math.abs((entity.position?.y ?? meNow.y) - meNow.y) <= 2.4 &&
+      split5LineOfSight(bot, meNow, entity.position) &&
+      typeof bot.attack === "function"
+    ) {
+      const weapon = await split5EnsureWeapon(bot, mcData).catch(() => null);
+      if (weapon || bot.heldItem) {
+        try {
+          if (weapon && bot.heldItem?.name !== weapon.name) await bot.equip?.(weapon, "hand");
+          deactivateShieldUse(bot);
+          await Promise.resolve(bot.attack(entity));
+          if (state && typeof state === "object") state._split5SwingAt = Date.now();
+          bot._combatReflexHitAt = Date.now();
+          bot._combatReflexHitTarget = { id: entity.id, name: threat.name };
+          escalated = "counter";
+        } catch {}
+        await split5AimShield(bot, threatPos, { force: true });
+      }
+    }
+    if (!escalated) {
+      const cell = split5MeleeBreakCell(bot, threatPos);
+      if (cell && (!Number.isFinite(deadline) || deadline - Date.now() > 320)) {
+        const sideMoved = await split5DirectStep(bot, cell, threatPos, { timeoutMs: 520 }).catch(() => false);
+        await split5AimShield(bot, threatPos, { force: true });
+        if (sideMoved) escalated = "sidestep";
+      }
+    }
+    if (!escalated && threatPos && split5LineOfSight(bot, bot?.entity?.position, threatPos)) {
+      const walled = await split5BlazeLosWall(bot, threatPos, null, state, Math.min(deadline, Date.now() + 520), { emergency: true, allowMelee: true }).catch(() => false);
+      if (walled) {
+        split5NoteBlazeWalloff(state, bot);
+        await split5AimShield(bot, threatPos, { force: true });
+        escalated = "walloff";
+      }
+    }
+    if (escalated) {
+      if (state && typeof state === "object") state._split5MagmaBreakawayStallN = 0;
+      noteFallbackCycle(escalated === "counter" ? "counter" : "sidestep");
+      return split5FarmResult(`blaze melee-threat ${escalated} ${threatName}`, rods);
+    }
+    return null;
   }
   // iter178: an enderman hit at hp20 is -7 (20 -> 13), so at hp<=14 the first
   // strike already landed — the passive yield (look y+1.2, wait five empty
@@ -28718,7 +28842,7 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
   if (!me || !threatPos || typeof bot.placeBlock !== "function") return false;
   const hp0 = Number(bot?.health ?? 20);
   const hurtAt0 = Number(bot?._lastHurtAt || 0);
-  const meleeAbort = () => split5MeleeThreats(bot, 8).length > 0;
+  const meleeAbort = () => opts?.allowMelee === true ? false : split5MeleeThreats(bot, 8).length > 0;
   const hurtAbort = () => meleeAbort() || Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
   if (meleeAbort()) return false;
   const vx = threatPos.x - me.x;
@@ -30752,6 +30876,21 @@ function split5OpenMeleeContact(bot, maxDistance = 2.2) {
   });
 }
 
+function split5NoOpenCloseThreat(bot, maxDistance = 3.5) {
+  const me = bot?.entity?.position;
+  if (!me) return true;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const name = mobName(e);
+    if (!/^(blaze|piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton|enderman)$/.test(name)) continue;
+    const d = dist3(me, e.position);
+    if (!Number.isFinite(d) || d > maxDistance || Math.abs((e.position?.y ?? me.y) - me.y) > 2.4) continue;
+    if (!split5LineOfSight(bot, me, e.position)) continue;
+    return false;
+  }
+  return true;
+}
+
 function split5BlazeEatWindow(bot) {
   const me = bot?.entity?.position;
   if (!me) return { open: false, direct: null, closeDirect: false, quiet: false, incoming: 0, melee: true };
@@ -30771,7 +30910,8 @@ function split5BlazeEatWindow(bot) {
   const packFar = split5ProximityBlazePack(bot, 24);
   const nearestPackD = packFar?.nearest?.position ? dist3(me, packFar.nearest.position) : Infinity;
   const exposure = split5ClosePackEatExposure(bot);
-  const safeNoLosBite = hp <= 15 && food < 18 && !feetFire && !melee && !exposure && nearestPackD >= 4.5 && (!direct || directD >= 4.5);
+  const noOpenClose = split5NoOpenCloseThreat(bot, 3.5);
+  const safeNoLosBite = hp <= 15 && food < 18 && !feetFire && !melee && !exposure && noOpenClose && (nearestPackD >= 4.5 || noOpenClose) && (!direct || directD >= 4.5);
   const criticalBite = (hp <= 10 && food <= 18 && packN <= 2 && !feetFire && !melee && !exposure) || safeNoLosBite;
   const open = !feetFire && !melee && !incoming && (!freshHurt || criticalBite) && (!direct || quiet || (criticalFood && !closeDirect) || (criticalBite && directD > 2.4) || (safeNoLosBite && directD >= 4.5));
   return { open, direct, closeDirect, quiet, incoming, melee };
@@ -30839,6 +30979,8 @@ async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd, emergency =
           deactivateShieldUse(bot);
           bot._eating = false;
           bot._eatBusyUntil = 0;
+          bot._eatingUntil = 0;
+          bot._lastEatFailureReason = { reason: "blocked-by-melee", at: Date.now() };
         }
       } catch {}
     }, 70);
@@ -30851,6 +30993,7 @@ async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd, emergency =
     if (guard) clearInterval(guard);
     bot._eating = false;
     bot._eatBusyUntil = 0;
+    bot._eatingUntil = 0;
     deactivateShieldUse(bot);
   }
   await split5AimShield(bot, threatPos, { force: true });
@@ -30858,7 +31001,7 @@ async function split5GuardedBlazeBite(bot, food, threatPos, hardEnd, emergency =
 }
 
 async function split5UrgentBlazeEat(bot, threatPos, opts = null) {
-  if (!split5CriticalFoodNeed(bot) || bot?._eating || typeof bot?.consume !== "function") return false;
+  if (!split5CriticalFoodNeed(bot) || bot?._eating || Number(bot?._eatingUntil || 0) > Date.now() || typeof bot?.consume !== "function") return false;
   if (split5ClosePackEatExposure(bot, opts?.state)) return false;
   const hardEnd = Date.now() + Math.max(1450, Math.min(2400, Number(opts?.maxMs || 2400)));
   let ateAny = false;
@@ -30874,7 +31017,7 @@ async function split5UrgentBlazeEat(bot, threatPos, opts = null) {
 }
 
 async function split5CoverEat(bot, threatPos, opts = null) {
-  if ((bot?.food ?? 20) >= 20 || bot?._eating || typeof bot?.consume !== "function") return false;
+  if ((bot?.food ?? 20) >= 20 || bot?._eating || Number(bot?._eatingUntil || 0) > Date.now() || typeof bot?.consume !== "function") return false;
   const hpEat = Number(bot?.health ?? 20);
   const foodEat = Number(bot?.food ?? 20);
   let emergencyLos = false;
@@ -31472,7 +31615,8 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const eatHurtAt = Number(bot?._lastHurtAt || 0);
     const eatQuiet = !eatHurtAt || Date.now() - eatHurtAt >= 2500;
     const coverNoLosEat = nearQuietD >= 2.0 && split5OwnWallNear(bot, state) && !split5DirectBlazeLos(bot) && eatQuiet;
-    const safeNoLosEat = hpQuiet <= 15 && foodQuiet < 18 && (nearQuietD >= 4.5 || coverNoLosEat) && !!split5CoverFoodItem(bot) && !split5FeetFire(bot) && !split5OpenMeleeContact(bot) && !split5ClosePackEatExposure(bot, state);
+    const noOpenCloseQuiet = split5NoOpenCloseThreat(bot, 3.5);
+    const safeNoLosEat = hpQuiet <= 15 && foodQuiet < 18 && (nearQuietD >= 4.5 || coverNoLosEat || noOpenCloseQuiet) && !!split5CoverFoodItem(bot) && !split5FeetFire(bot) && !split5OpenMeleeContact(bot) && !split5ClosePackEatExposure(bot, state);
     if (safeNoLosEat && await eatForRecovery()) {
       if (state && typeof state === "object") state._split5RecoveryEmptyHold = { n: 0, hp: Number(bot?.health ?? 20), food: Number(bot?.food ?? 20), at: Date.now() };
       return { message: highHpFoodHold ? "blaze recovery eat" : "blaze recovery hold", fireStep };
