@@ -745,17 +745,50 @@ function fortressCourseOwnsHorizon(bot, mem, pos) {
   if (goal) {
     // iter198: an overhead demoted cage sitting >8 above the bot does not own
     // the horizon — from the lower floor that cage is the dead end the hold
-    // would freeze on. A non-demoted or same-level (dy<=8) cage keeps the
+    // would freeze on. A non-demoted or same-level (|dy|<=4) cage keeps the
     // original ownership byte-for-byte.
-    const dy = Number(goal.y) - Number(bot?.entity?.position?.y);
-    const demoted =
-      goal.demoted === true ||
+    const meY = Number(bot?.entity?.position?.y ?? pos.y);
+    const dy = Number(goal.y) - meY;
+    const horizontal = Number.isFinite(goal.dH)
+      ? Number(goal.dH)
+      : Math.hypot(Number(goal.x) + 0.5 - Number(bot?.entity?.position?.x ?? pos.x), Number(goal.z) + 0.5 - Number(bot?.entity?.position?.z ?? pos.z));
+    const goalDemoted = (g) =>
+      g?.demoted === true ||
       (Number(bot?._lastSpawnerDemote?.until || 0) > Date.now() &&
-        Math.hypot(Number(bot?._lastSpawnerDemote?.x) - goal.x, Number(bot?._lastSpawnerDemote?.z) - goal.z) <= 3) ||
+        Math.hypot(Number(bot?._lastSpawnerDemote?.x) - g.x, Number(bot?._lastSpawnerDemote?.z) - g.z) <= 3) ||
       (Number(mem._split5SpawnerDemoted?.until || 0) > Date.now() &&
-        Math.hypot(Number(mem._split5SpawnerDemoted?.x) - goal.x, Number(mem._split5SpawnerDemoted?.z) - goal.z) <= 3);
-    const live = demoted ? activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: false }) : goal;
-    if (!live && Number.isFinite(dy) && dy > 8) return false;
+        Math.hypot(Number(mem._split5SpawnerDemoted?.x) - g.x, Number(mem._split5SpawnerDemoted?.z) - g.z) <= 3);
+    const demoted = goalDemoted(goal);
+    const outsideTactical = horizontal > 28 || (Number.isFinite(dy) && Math.abs(dy) > 4);
+    if (demoted && outsideTactical) {
+      const replacement = activeBlazeSpawnerGoal(bot, mem, 96, { includeDemoted: false });
+      const sameGoal = !!(replacement && replacement.y === goal.y && Math.hypot(Number(replacement.x) - goal.x, Number(replacement.z) - goal.z) <= 3);
+      if (!replacement || sameGoal || goalDemoted(replacement)) return false;
+    }
+    const now = Date.now();
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    const hurtTrailFresh = Array.isArray(bot?._hurtTrail) && bot._hurtTrail.some((t) => Number.isFinite(Number(t)) && now - Number(t) < 4000);
+    const freshHurt = (hurtAt > 0 && now - hurtAt < 4000) || hurtTrailFresh;
+    let feetFire = false;
+    try {
+      const bp = bot?.entity?.position || pos;
+      const fx = Math.floor(bp.x);
+      const fy = Math.floor(bp.y);
+      const fz = Math.floor(bp.z);
+      feetFire = [0, -1, 1].some((oy) => /^(fire|soul_fire)$/.test(blockAt(bot, fx, fy + oy, fz)?.name || ""));
+    } catch {
+      feetFire = false;
+    }
+    const burning = entityOnFire(bot) || isEntityOnFire(bot) || isTouchingHot(bot) || feetFire;
+    const release = mem._fortressCourseHoldReleased;
+    const sameCellRelease = !!(
+      release &&
+      Number(release.n || 0) >= 2 &&
+      now - Number(release.at || 0) < 90000 &&
+      Math.floor(pos.x) === Number(release.x) &&
+      Math.floor(pos.z) === Number(release.z)
+    );
+    if (freshHurt || burning || sameCellRelease) return false;
     return true;
   }
   const anchor = fortressMemoryAnchor(mem, pos, FORTRESS_MEMORY_NEAR_H);
@@ -9916,6 +9949,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
         mem._oscRing = [];
         mem._sealedRise = null;
         mem._beamDeadStreak = null;
+        let releasedCourseHold = false;
         if (fortressCourseOwnsHorizon(bot, mem, op)) {
           // iter198: a REPEATED course hold on the very same cell is the
           // overhead-yield dead end — the first hold still wins (byte-for-byte
@@ -9937,6 +9971,8 @@ export async function netherHorizonStep(bot, mcData, state, log) {
             return null;
           }
           mem._fortressCourseHoldOscillation = null;
+          mem._fortressCourseHoldReleased = { x: cellX, z: cellZ, at: Date.now(), n: courseOscN };
+          releasedCourseHold = true;
           log?.(`[nether] oscillation break @${cellX},${cellZ} — fortress course hold x${courseOscN} released`);
         }
         if (roofSearchOnly(mem, op.y, op)) {
@@ -9960,7 +9996,7 @@ export async function netherHorizonStep(bot, mcData, state, log) {
           steerAway(bot, mem);
           log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — roof retarget`);
         } else {
-          mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })) }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
+          mem._relocate = { x0: op.x, z0: op.z, until: Date.now() + 360000, dir: null, fails: 0, rot: 0, escapeFrom: trapZonesActive(mem).map((z) => ({ x: z.x, z: z.z })), forceEscape: releasedCourseHold, releasedFromCourseHold: releasedCourseHold }; // iter43d: descent 15-25m + tunnel 30m at dig-speed never fit 90s — every cycle timed out and the rise legs yo-yoed the bot back up the same column
           log?.(`[nether] oscillation break @${Math.floor(op.x)},${Math.floor(op.z)} — relocateColumn armed`);
         }
       }
@@ -10074,7 +10110,8 @@ export async function netherHorizonStep(bot, mcData, state, log) {
   // Relocation-first owns the step before every other dispatch — roof
   // mode, sites and locks all wait for the fresh column. null falls
   // through when the traverse just completed or admitted defeat.
-  if (mem._relocate && fortressCourseOwnsHorizon(bot, mem, bot.entity?.position)) {
+  const relocationForced = !!(mem._relocate && (mem._relocate.forceEscape === true || mem._relocate.releasedFromCourseHold === true));
+  if (mem._relocate && !relocationForced && fortressCourseOwnsHorizon(bot, mem, bot.entity?.position)) {
     mem._relocate = null;
     mem._oscRing = [];
     log?.("[nether] fortress course hold — relocation cancelled");

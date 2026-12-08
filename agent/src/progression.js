@@ -30335,6 +30335,127 @@ export function split5ClosePackCageVeto(bot, cell, spawnerPos) {
   return cellCrowd >= 4 && curNearestD > 4.5;
 }
 
+export function split5BlazePackApproachPolicy(bot, targetPos, opts = {}) {
+  const me = bot?.entity?.position;
+  const target = targetPos?.position || targetPos;
+  const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+  const armor = armorPoints(worn);
+  const base = {
+    allowOpenChase: true,
+    minSafeDist: 0,
+    reason: "no-target",
+    armor,
+    packCount: 0,
+    nearestD: Infinity,
+    targetD: Infinity,
+    hasCoverLane: false,
+    peekReady: false,
+    nearestPos: null,
+  };
+  if (!me || !target || !Number.isFinite(Number(target.x)) || !Number.isFinite(Number(target.z))) return base;
+  const targetPoint = { x: Number(target.x), y: Number(target.y ?? me.y), z: Number(target.z) };
+  const targetD = dist3(me, targetPoint);
+  const packList = [];
+  let nearestD = Infinity;
+  let nearestPos = null;
+  for (const blaze of split5BlazeEntities(bot, 48)) {
+    const pos = blaze?.position;
+    if (!pos) continue;
+    const dBot = dist3(me, pos);
+    const dTarget = dist3(targetPoint, pos);
+    if (!(dBot <= 10 || dTarget <= 10)) continue;
+    packList.push(blaze);
+    if (dBot < nearestD) {
+      nearestD = dBot;
+      nearestPos = pos;
+    }
+  }
+  const packCount = packList.length;
+  if (packCount <= 2) {
+    return {
+      ...base,
+      reason: "loose-pack",
+      packCount,
+      nearestD,
+      targetD,
+      nearestPos,
+    };
+  }
+  const visibleLos = packList.filter((blaze) => blaze?.position && split5LineOfSight(bot, me, blaze.position));
+  const state = opts?.state && typeof opts.state === "object" ? opts.state : null;
+  const structuralPeek = !!(state && split5PeepholeFightPreferred(bot, state, targetPoint));
+  const explicitPeek = opts?.peekReady === true || opts?.hasCoverLane === true;
+  let singleLosNoCrossfire = visibleLos.length === 1;
+  if (visibleLos.length > 1) {
+    const bearings = visibleLos.map((blaze) => Math.atan2(blaze.position.z - me.z, blaze.position.x - me.x));
+    let widest = 0;
+    for (let i = 0; i < bearings.length; i++) {
+      for (let j = i + 1; j < bearings.length; j++) widest = Math.max(widest, split5AngleDelta(bearings[i], bearings[j]));
+    }
+    singleLosNoCrossfire = widest <= 0.7;
+  }
+  const hasCoverLane = explicitPeek || structuralPeek || singleLosNoCrossfire;
+  const peekReady = hasCoverLane;
+  const purpose = String(opts?.purpose || opts?.kind || "open-chase");
+  const retreatMove = /retreat|escape|backpedal/i.test(purpose);
+  const boundedStep = opts?.bridgeDeadBand === true || opts?.belowSpawner === true || /bridgeDeadBand|belowSpawner/i.test(purpose);
+  const hp = Number(bot?.health ?? 20);
+  const protectedStep = retreatMove || ((opts?.protective === true || boundedStep) && hp >= 18 && split5HasShield(bot));
+  const nearestContactD = Number.isFinite(nearestD) ? nearestD : targetD;
+  const closeContact = Math.min(targetD, nearestContactD) <= 3.6 ||
+    (targetD <= 3.8 && nearestContactD <= 3.8) ||
+    ((opts?.stationary === true || opts?.partialLosReady === true) && Math.min(targetD, nearestContactD) <= 3.6);
+  const nextRaw = opts?.nextPos || opts?.goal || opts?.candidate || null;
+  let enteringPerimeter = true;
+  if (nextRaw && Number.isFinite(Number(nextRaw.x)) && Number.isFinite(Number(nextRaw.z))) {
+    const next = { x: Number(nextRaw.x), y: Number(nextRaw.y ?? me.y), z: Number(nextRaw.z) };
+    const nextTargetD = dist3(next, targetPoint);
+    let nextNearestD = Infinity;
+    for (const blaze of packList) {
+      if (blaze?.position) nextNearestD = Math.min(nextNearestD, dist3(next, blaze.position));
+    }
+    if (!Number.isFinite(nextNearestD)) nextNearestD = nextTargetD;
+    const nowPerimeter = Math.min(targetD, nearestContactD);
+    const nextPerimeter = Math.min(nextTargetD, nextNearestD);
+    enteringPerimeter = nextPerimeter <= 6.2 && nextPerimeter < nowPerimeter + 0.05;
+  }
+  const out = {
+    ...base,
+    reason: "open-ok",
+    packCount,
+    nearestD,
+    targetD,
+    hasCoverLane,
+    peekReady,
+    nearestPos,
+  };
+  if (armor > 0) {
+    out.reason = "armored";
+    return out;
+  }
+  if (peekReady) {
+    out.reason = "cover-lane";
+    return out;
+  }
+  if (protectedStep) {
+    out.reason = "protective-step";
+    return out;
+  }
+  if (closeContact) {
+    out.reason = "close-contact";
+    return out;
+  }
+  const outsideContact = targetD > 3.8 || nearestContactD > 3.8;
+  if (outsideContact && enteringPerimeter) {
+    out.allowOpenChase = false;
+    out.minSafeDist = 6.5;
+    out.reason = "dense-pack-no-armor";
+  } else {
+    out.reason = "outside-perimeter";
+  }
+  return out;
+}
+
 export function split5SpawnerCrowdList(bot, spawnerPos) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return [];
@@ -31088,6 +31209,27 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     noteUrgentPressure();
     return Math.min(responseDeadline, Date.now() + ms);
   };
+  const noteBailoutHeldCell = () => {
+    const meHeld = bot?.entity?.position;
+    if (!state || typeof state !== "object" || !meHeld) return { n: 1, x: 0, z: 0 };
+    const now = Date.now();
+    const cellX = Math.floor(meHeld.x);
+    const cellZ = Math.floor(meHeld.z);
+    const prevCell = state._split5BailoutHeldCell;
+    const prevAt = Number(state._split5BailoutHeldAt || 0);
+    const sameCell = !!(
+      prevCell &&
+      Number(prevCell.x) === cellX &&
+      Number(prevCell.z) === cellZ &&
+      now - prevAt <= 8000 &&
+      Math.hypot(meHeld.x - Number(prevCell.px ?? meHeld.x), meHeld.z - Number(prevCell.pz ?? meHeld.z)) <= 1.5
+    );
+    const n = sameCell ? Math.max(1, Number(state._split5BailoutHeldSameCellN || 1)) + 1 : 1;
+    state._split5BailoutHeldCell = { x: cellX, z: cellZ, px: meHeld.x, pz: meHeld.z };
+    state._split5BailoutHeldSameCellN = n;
+    state._split5BailoutHeldAt = now;
+    return { n, x: cellX, z: cellZ };
+  };
   if (coverWanted) {
     // iter188: right after a stalled recovery release the latch must not be
     // re-armed on the very next step (that undid the release and looped 5x
@@ -31169,6 +31311,116 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       if (stepped) return "blaze bailout outward-retreat";
     }
     return null;
+  };
+  const finishBailoutHeld = async () => {
+    if (danger?.reason === "crossfire" && Number(state?._split5AbortCrossfireN || 0) >= 1) {
+      return { message: "blaze bailout held", fireStep };
+    }
+    const held = noteBailoutHeldCell();
+    if (held.n < 2) return { message: "blaze bailout held", fireStep };
+    const meHeld = bot?.entity?.position;
+    const packHeld = split5ProximityBlazePack(bot, 6);
+    const nearestHeld = packHeld?.nearest || null;
+    const nearestPos = nearestHeld?.position || threatPos;
+    const nearestD = meHeld && nearestPos ? dist3(meHeld, nearestPos) : Infinity;
+    const hpHeld = Number(bot?.health ?? 20);
+    const packCount = packHeld?.list?.length || 0;
+    if (!(nearestD <= 3.2 || hpHeld <= 14)) return { message: "blaze bailout held", fireStep };
+    const reasons = [];
+    if (split5FeetFire(bot) || split5BotBurning(bot) || danger?.feetFire || danger?.burning) {
+      if (await escapeFire()) return { message: fireStep ? "blaze fire stepoff" : "blaze bailout retreat", fireStep };
+      reasons.push("fire");
+    }
+    const hasBlocks = !!(nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false));
+    if (hasBlocks && nearestPos && meHeld && split5LineOfSight(bot, meHeld, nearestPos)) {
+      const walled = await walloffAttempt(bot, nearestPos, spawnerPos || null, state, Math.min(responseDeadline, Date.now() + 520), { emergency: true });
+      if (walled) {
+        split5NoteBlazeWalloff(state, bot);
+        await split5ForceShieldUp(bot, nearestPos);
+        return { message: "blaze bailout walloff", fireStep };
+      }
+      reasons.push("wall");
+    } else {
+      reasons.push(hasBlocks ? "los-blocked" : "no-blocks");
+    }
+    const relaxedEscapeCell = () => {
+      if (!meHeld || !nearestPos) return null;
+      const fx = Math.floor(meHeld.x);
+      const fy = Math.floor(meHeld.y);
+      const fz = Math.floor(meHeld.z);
+      const curD = dist3(meHeld, nearestPos);
+      const curAng = Math.atan2(nearestPos.z - meHeld.z, nearestPos.x - meHeld.x);
+      let best = null;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        for (const dy of [0, -1, 1]) {
+          const x = fx + dx;
+          const y = fy + dy;
+          const z = fz + dz;
+          if (dx && dz && (!split5EmergencyCellSafe(bot, fx + dx, fy, fz) || !split5EmergencyCellSafe(bot, fx, fy, fz + dz))) continue;
+          if (!split5EmergencyCellSafe(bot, x, y, z) || !nfDropSafe(bot, x, y, z)) continue;
+          if (retreatAvoid && !split5BlazeRetreatRouteSafe(bot, meHeld, { x, y, z }, retreatAvoid)) continue;
+          const center = { x: x + 0.5, y, z: z + 0.5 };
+          const gain = dist3(center, nearestPos) - curD;
+          const turn = split5AngleDelta(curAng, Math.atan2(nearestPos.z - center.z, nearestPos.x - center.x));
+          if (!(gain >= 0.25 || turn >= 0.35)) continue;
+          const score = gain * 2 + turn - Math.abs(dy) * 0.4 - (dx && dz ? 0.15 : 0);
+          if (!best || score > best.score) best = { x, y, z, score };
+        }
+      }
+      return best;
+    };
+    const sideCell = packHeld ? split5EmergencyBlazeSidestepCell(bot, packHeld, spawnerPos || null) || relaxedEscapeCell() : relaxedEscapeCell();
+    if (sideCell) {
+      const before = meHeld ? { x: meHeld.x, y: meHeld.y, z: meHeld.z } : null;
+      const movedSide = await split5DirectStep(bot, sideCell, nearestPos, {
+        timeoutMs: Math.max(220, Math.min(520, responseDeadline - Date.now() - 80)),
+        shouldAbort: split5BlazeRetreatAbortWatch(bot, retreatAvoid),
+      }).catch(() => false);
+      await split5ForceShieldUp(bot, nearestPos);
+      const after = bot?.entity?.position;
+      if (movedSide && before && after && Math.hypot(after.x - before.x, after.z - before.z) >= 0.2) {
+        return { message: "blaze bailout outward-retreat", fireStep };
+      }
+      reasons.push("cell-blocked");
+    } else {
+      reasons.push("no-cell");
+    }
+    if (nearestHeld?.position && nearestD <= 2.8) {
+      let swung = false;
+      if (split5LineOfSight(bot, bot.entity?.position, nearestHeld.position)) {
+        swung = await split5DefensiveBlazeSwing(bot, state, nearestHeld);
+      }
+      if (!swung) {
+        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestHeld, Math.min(responseDeadline, Date.now() + 420), {
+          minHp: 1,
+          maxDistance: 2.8,
+          allowPack: true,
+          allowIncoming: true,
+          allowDropUnsafe: true,
+          emergency: true,
+        });
+        swung = poke?.swung === true;
+      }
+      if (swung) {
+        await split5ForceShieldUp(bot, nearestHeld.position);
+        return { message: "blaze bailout defensive-swing", fireStep };
+      }
+      reasons.push("swing");
+    } else {
+      reasons.push("out-of-reach");
+    }
+    const nowDiag = Date.now();
+    if (state && typeof state === "object" && nowDiag - Number(state._split5BailoutDiagAt || 0) >= 2000) {
+      state._split5BailoutDiagAt = nowDiag;
+      const hpText = Number.isFinite(hpHeld) ? hpHeld.toFixed(0) : "?";
+      const nearestText = Number.isFinite(nearestD) ? nearestD.toFixed(1) : "inf";
+      const line = `[split5-bailout] held x${held.n} hp=${hpText} nearest=${nearestText} pack=${packCount} reasons=${reasons.join("+") || "none"}`;
+      state._split5BailoutDiag = line;
+      try {
+        if (typeof bot?._fortressDiagnosticLog === "function") bot._fortressDiagnosticLog(line);
+      } catch {}
+    }
+    return { message: "blaze bailout held", fireStep };
   };
   await escapeFire();
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
@@ -31622,7 +31874,8 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       await escapeFire();
       return { message: fireStep ? "blaze fire stepoff hold" : "blaze bailout held", fireStep };
     }
-    return { message: swung ? "blaze bailout defensive-swing" : "blaze bailout held", fireStep };
+    if (swung) return { message: "blaze bailout defensive-swing", fireStep };
+    return await finishBailoutHeld();
   }
   const peepholeFightNow = split5PeepholeFightPreferred(bot, state, threatPos);
   if (peepholeDefenseReady || peepholeFightNow) {
@@ -31781,7 +32034,8 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
   await escapeFire();
   if (await eatForRecovery()) return { message: "blaze bailout eat", fireStep };
   await split5ShieldToward(bot, threatPos);
-  return { message: fireStep ? "blaze fire stepoff hold" : "blaze bailout held", fireStep };
+  if (fireStep) return { message: "blaze fire stepoff hold", fireStep };
+  return await finishBailoutHeld();
 }
 
 export async function split5BlazeSafetyResponse(bot, mcData, state, danger, nearby, spawnerPos, deadline) {
@@ -33189,6 +33443,16 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     const me = bot.entity?.position;
     if (!me) break;
     let d = dist3(me, live.position);
+    const packPolicy = split5BlazePackApproachPolicy(bot, live.position, {
+      state,
+      spawnerPos: opts?.spawnerPos || null,
+      purpose: closeBrawl ? "close-brawl" : "open-chase",
+      stationary: d <= 3.6,
+    });
+    if (packPolicy.allowOpenChase === false) {
+      await split5AimShield(bot, packPolicy.nearestPos || live.position, { force: true });
+      return { acted, swings, progress, occluded, aborted: "pack-policy", policy: packPolicy };
+    }
     const pack = denseMeleePack(live?.position);
     const denseRush = !closeBrawl && pack.count >= 4;
     if (denseRush && pack.nearestD <= 3.1) {
@@ -34737,6 +35001,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       // place). The shared guard keeps n=1 as the exact legacy return, and from
       // n>=2 at a restored shielded bar tries an own-wall partial-LOS poke, then
       // one safe shield cell-off, then hands the step back (null).
+      if (fight.aborted === "pack-policy") {
+        split5NoteBlazeCloseStall(state, close);
+        await split5ShieldToward(bot, close.position);
+        return null;
+      }
       if (fight.aborted === "crossfire") {
         const abGuard = await split5AbortCrossfireEscalate(bot, mcData, state, rodsNow, deadline);
         if (abGuard.escalated) return abGuard.out;
@@ -34882,7 +35151,16 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     state._split5ApproachCommit = { id: split5BlazeFocusId(target), at: Date.now() };
   }
   const campExitActive = !!(spawner?.position && state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position));
-  if (target && !campExitActive) {
+  const targetPackPolicy = target?.position
+    ? split5BlazePackApproachPolicy(bot, target.position, {
+        state,
+        spawnerPos: spawner?.position || null,
+        purpose: "open-chase",
+      })
+    : null;
+  const targetPackBlocked = targetPackPolicy?.allowOpenChase === false;
+  if (targetPackBlocked) await split5ShieldToward(bot, targetPackPolicy?.nearestPos || target.position);
+  if (target && !campExitActive && !targetPackBlocked) {
     const progressBeforeApproach = Number(state?._split5CombatProgressAt || 0);
     const targetD = dist3(me, target.position);
     const courseAnchor = split5BlazeCourseAnchor(state, spawner);
@@ -35005,7 +35283,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       roofHd(meRoof) <= 6 &&
       roofHd(roofTarget) <= 6
     );
-    const stepped = fight.occluded || Date.now() >= deadline - 500 || roofApproachBlocked
+    const approachPackPolicy = split5BlazePackApproachPolicy(bot, target.position, {
+      state,
+      spawnerPos: spawner?.position || null,
+      purpose: "approach",
+    });
+    const packApproachBlocked = approachPackPolicy.allowOpenChase === false;
+    if (packApproachBlocked) await split5ShieldToward(bot, approachPackPolicy.nearestPos || target.position);
+    const stepped = packApproachBlocked || fight.occluded || Date.now() >= deadline - 500 || roofApproachBlocked
       ? null
       : await fortressApproach(bot, mcData, target.position, Math.min(deadline, Date.now() + approachBudgetMs), { allowBlazeContact: true, acceptCell: approachAcceptCell }).catch(() => null);
     const contact = await contactAfterApproach(rods);

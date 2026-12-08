@@ -29681,6 +29681,163 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter205: unified dense-pack approach policy, forced relocation ownership, and
+// repeated same-cell bailout escalation.
+{
+  const prog205 = await import("./progression.js");
+  const fort205 = await import("./nether-fortress.js");
+  const { EventEmitter: Emitter205 } = await import("events");
+  const mc205 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const nb205 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mk205 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, floor = null, items = [], armor = null } = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    if (armor) slots[5] = { name: armor, count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = Object.assign(new Emitter205(), {
+      username: "selftest",
+      entity: { id: 205000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const n = floor ? floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)) : null;
+        return nb205(n || "air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          const gx = Number(g.x), gy = Number(g.y), gz = Number(g.z);
+          if ([gx, gy, gz].every(Number.isFinite)) bot.entity.position = new Vec3(gx + 0.5, gy, gz + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => {}, attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, placeBlock: async () => { hist.push("place"); }, chat() {},
+      listenerCount: () => 0,
+      _hist: hist, _goals: goals, _look: null,
+    });
+    return bot;
+  };
+  const flat205 = (x, y) => (y === 47 ? "nether_bricks" : null);
+  const blaze205 = (id, x, z, y = 48) => ({ id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 });
+
+  {
+    const ownBot = mk205({ floor: flat205 });
+    const t205 = Date.now();
+    const distantMem = {
+      fortressContact: { x: 0, y: 48, z: 0 },
+      _split5Spawner: { x: 43, y: 42, z: 0 },
+      _split5SpawnerDemoted: { x: 43, y: 42, z: 0, at: t205, until: t205 + 90000 },
+    };
+    const lowerMem = {
+      fortressContact: { x: 0, y: 48, z: 0 },
+      _split5Spawner: { x: 3, y: 42, z: 0 },
+      _split5SpawnerDemoted: { x: 3, y: 42, z: 0, at: t205, until: t205 + 90000 },
+    };
+    const closeMem = { fortressContact: { x: 0, y: 48, z: 0 }, _split5Spawner: { x: 5, y: 48, z: 0 } };
+    const distantOwn = fort205.fortressCourseOwnsHorizon(ownBot, distantMem, ownBot.entity.position);
+    const lowerOwn = fort205.fortressCourseOwnsHorizon(ownBot, lowerMem, ownBot.entity.position);
+    const closeOwn = fort205.fortressCourseOwnsHorizon(ownBot, closeMem, ownBot.entity.position);
+    const runRelocate205 = async (forced) => {
+      const b = mk205({ floor: flat205 });
+      const mem = {
+        fortressContact: { x: 0, y: 48, z: 0 }, _split5Spawner: { x: 5, y: 48, z: 0 },
+        _relocate: { x0: 0.5, z0: 0.5, until: Date.now() + 3600000, dir: null, fails: 0, rot: 0, escapeFrom: [], forceEscape: forced, releasedFromCourseHold: forced },
+      };
+      const logs = [];
+      await fort205.netherHorizonStep(b, null, mem, (m) => logs.push(m)).catch((e) => logs.push(`err ${e?.message || e}`));
+      return { cancelled: /fortress course hold — relocation cancelled/.test(logs.join(" ")), logs: logs.join(" ") };
+    };
+    const forcedRelocate = await runRelocate205(true);
+    const normalRelocate = await runRelocate205(false);
+    check(
+      "iter205 fortressCourseOwnsHorizon releases distant/lower demoted spawner and keeps forced same-cell relocation while preserving close live hold",
+      distantOwn === false && lowerOwn === false && closeOwn === true &&
+        forcedRelocate.cancelled === false && normalRelocate.cancelled === true,
+      `distant=${distantOwn} lower=${lowerOwn} close=${closeOwn} forcedCancel=${forcedRelocate.cancelled} normalCancel=${normalRelocate.cancelled} forcedLog=${forcedRelocate.logs.slice(0, 80)}`
+    );
+  }
+
+  {
+    const widePack205 = [[10.5, 0.5], [9.5, 2.5], [9.5, -1.5], [5.5, 8.0], [5.5, -8.0], [11.5, 1.5]];
+    const policyBot205 = (count, opts = {}) => {
+      const b = mk205({ floor: flat205, armor: opts.armor || null, pos: opts.pos || new Vec3(0.5, 48, 0.5) });
+      const pick = count === 3 ? [0, 3, 4] : widePack205.map((_, i) => i).slice(0, count);
+      for (const i of pick) b.entities[20510 + i] = blaze205(20510 + i, widePack205[i][0], widePack205[i][1]);
+      return b;
+    };
+    const target205 = new Vec3(10.5, 48, 0.5);
+    const densePol = prog205.split5BlazePackApproachPolicy(policyBot205(3), target205, { state: {}, peekReady: false });
+    const loosePol = prog205.split5BlazePackApproachPolicy(policyBot205(2), target205, { state: {}, peekReady: false });
+    const armoredPol = prog205.split5BlazePackApproachPolicy(policyBot205(3, { armor: "iron_chestplate" }), target205, { state: {}, peekReady: false });
+    const closeBot205 = mk205({ floor: flat205 });
+    [[3.0, 0.5], [2.6, 1.4], [2.6, -0.4]].forEach(([x, z], i) => { closeBot205.entities[20530 + i] = blaze205(20530 + i, x, z); });
+    const closePol = prog205.split5BlazePackApproachPolicy(closeBot205, new Vec3(3.0, 48, 0.5), { state: {}, stationary: true, peekReady: false });
+    check(
+      "iter205 split5BlazePackApproachPolicy blocks dense unarmored open chase while allowing loose/armored/close-contact cases",
+      densePol.allowOpenChase === false && densePol.reason === "dense-pack-no-armor" && densePol.minSafeDist === 6.5 &&
+        loosePol.allowOpenChase === true && armoredPol.allowOpenChase === true && armoredPol.armor > 0 &&
+        closePol.allowOpenChase === true && closePol.reason === "close-contact",
+      `dense=${densePol.allowOpenChase}/${densePol.reason}/${densePol.packCount} loose=${loosePol.reason} arm=${armoredPol.reason}/${armoredPol.armor} close=${closePol.reason}/${closePol.targetD.toFixed(1)}`
+    );
+  }
+
+  {
+    const b = mk205({ floor: flat205, items: [{ name: "stone_sword", count: 1 }] });
+    [[10.5, 0.5], [9.5, 2.5], [9.5, -1.5], [5.5, 8.0], [5.5, -8.0], [11.5, 1.5]].forEach(([x, z], i) => {
+      b.entities[20540 + i] = blaze205(20540 + i, x, z);
+    });
+    const st = { fortressContact: true, _split5CombatProgressAt: Date.now() };
+    const out = await prog205.split5BlazeFarmStep(b, mc205, st, () => {}, {});
+    const nearestAfter = Math.min(...Object.values(b.entities).map((e) => Math.hypot(b.entity.position.x - e.position.x, b.entity.position.z - e.position.z)));
+    check(
+      "iter205 target branch respects pack approach policy instead of rushing 10m to 2m into six unarmored blazes",
+      out == null && nearestAfter > 7.5 && b._hist.filter((h) => String(h).startsWith("attack")).length === 0 && b._goals.length === 0,
+      `out=${out?.message ?? "null"} nearest=${nearestAfter.toFixed(2)} pos=${b.entity.position.x.toFixed(1)},${b.entity.position.z.toFixed(1)} goals=${b._goals.length} hist=${b._hist.join(",").slice(0, 100)}`
+    );
+  }
+
+  {
+    const itemsHeld205 = [];
+    const rim205 = (x, y, z) => (x === 0 && y === 47 && z === 0 ? "nether_bricks" : null);
+    const b = mk205({ floor: rim205, health: 5, items: itemsHeld205 });
+    const pack = [blaze205(20570, 3.2, 0.5), blaze205(20571, 0.5, 3.2), blaze205(20572, -2.2, 0.5)];
+    for (const blaze of pack) b.entities[blaze.id] = blaze;
+    const st = { fortressContact: true };
+    const danger = { reason: "low-hp", cover: true, hurtCount: 1, direct: pack, nearby: pack };
+    const first = await prog205.split5BlazeSafetyResponse(b, mc205, st, danger, pack, null, Date.now() + 4000);
+    const attacksFirst = b._hist.filter((h) => String(h).startsWith("attack:blaze")).length;
+    if (st._split5BailoutHeldCell) st._split5BailoutHeldAt = Date.now();
+    itemsHeld205.push({ name: "stone_sword", count: 1 });
+    const second = await prog205.split5BlazeSafetyResponse(b, mc205, st, danger, pack, null, Date.now() + 4000);
+    const attacks = b._hist.filter((h) => String(h).startsWith("attack:blaze")).length;
+    check(
+      "iter205 repeated same-cell bailout held escalates under dense close pack while first held stays legacy",
+      first?.message === "blaze bailout held" && attacksFirst === 0 &&
+        second?.message === "blaze bailout defensive-swing" && attacks > attacksFirst && Number(st._split5BailoutHeldSameCellN || 0) >= 2,
+      `first=${first?.message} second=${second?.message} n=${st._split5BailoutHeldSameCellN} attacks=${attacks} hist=${b._hist.join(",").slice(0, 140)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
