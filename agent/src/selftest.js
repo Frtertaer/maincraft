@@ -30673,6 +30673,220 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+{
+  const fort210 = await import("./nether-fortress.js");
+  const { CombatReflex } = await import("./combat-reflex.js");
+  const { EventEmitter } = await import("events");
+  const mc210 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key210 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb210 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|water|lava|flowing_water|flowing_lava|fire|soul_fire)$/.test(name) ? "empty" : "block",
+    diggable: true,
+    canHarvest: () => true,
+    type: /^(air|cave_air|void_air)$/.test(name) ? 0 : 1,
+  });
+  const mkW210 = () => {
+    const map = new Map();
+    return {
+      map,
+      set(x, y, z, n) { map.set(key210(x, y, z), n); },
+      del(x, y, z) { map.delete(key210(x, y, z)); },
+      nameAt(x, y, z) { return map.get(key210(x, y, z)) || "air"; },
+      blockAt(p) { return nb210(this.nameAt(p.x, p.y, p.z), p); },
+    };
+  };
+  const mkB210 = (w, pos, items = [], over = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = Object.assign(new EventEmitter(), {
+      username: "selftest210",
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.filter((it) => (it.count || 0) > 0), slots },
+      heldItem: items[0] || null,
+      blockAt(p) { return w.blockAt(p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null,
+        setGoal(g) {
+          this.goal = g;
+          if (g) {
+            bot.entity.position = new Vec3(Math.floor(g.x) + 0.5, g.y, Math.floor(g.z) + 0.5);
+            setImmediate(() => bot.emit("goal_reached", g));
+          }
+        },
+        setMovements() {}, isBuilding: () => false,
+      },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      stopDigging() {}, activateItem(off) { hist.push(`activate:${off || "main"}`); }, deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      async placeBlock(ref, face) {
+        hist.push("place");
+        if (bot._placeFail210) return;
+        w.set(ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z, bot.heldItem?.name || "netherrack");
+      },
+      async dig(b) { hist.push(`dig:${b?.name}`); w.set(b.position.x, b.position.y, b.position.z, "air"); },
+      digTime: () => 80,
+      async consume() { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      async attack(e) { hist.push(`attack:${e?.name || "?"}`); },
+      async lookAt(p) { bot._look = { x: p.x, y: p.y, z: p.z }; }, look() {}, chat() {},
+      _hist: hist,
+      _controls: controls,
+    });
+    Object.assign(bot, over);
+    return bot;
+  };
+  const target210 = { x: 20.5, y: 45, z: 0.5 };
+  const baseDeck210 = (w, shelf = true) => {
+    w.set(0, 51, 0, "nether_bricks");
+    if (shelf) for (let x = -2; x <= 4; x++) for (let z = -3; z <= 3; z++) w.set(x, 48, z, "netherrack");
+  };
+
+  {
+    const run210 = async (kind) => {
+      const w = mkW210();
+      baseDeck210(w);
+      if (kind !== "no-face" && kind !== "no-item") w.set(1, 49, 0, "nether_bricks");
+      if (kind === "drop-veto") w.set(2, 48, 0, "lava");
+      const items = kind === "no-item" ? [] : [{ name: "netherrack", count: 8 }];
+      const b = mkB210(w, new Vec3(0.5, 52, 0.5), items);
+      if (kind === "blocked") b._placeFail210 = true;
+      const out = await fort210.fortressFarDescentStep(b, mc210, target210, Date.now() + 2600, {});
+      return { out, b };
+    };
+    const noItem = await run210("no-item");
+    const dropVeto = await run210("drop-veto");
+    const noFace = await run210("no-face");
+    const blocked1 = await run210("blocked");
+    const blocked2 = await fort210.fortressFarDescentStep(blocked1.b, mc210, target210, Date.now() + 2600, {});
+    const blocked3 = await fort210.fortressFarDescentStep(blocked1.b, mc210, target210, Date.now() + 2600, {});
+    const mem = Object.values(blocked1.b._farDescentEdgeMemory || {}).filter((r) => /far-descent-blocked/.test(r.reason || ""));
+    check(
+      "iter210 far-descent differentiates place-no-face / drop-skirt-veto / no-item and caps same-edge memory repeats to <=2",
+      noItem.out?.reason === "far-descent-no-item" && dropVeto.out?.reason === "far-descent-drop-skirt-veto" &&
+        noFace.out?.reason === "far-descent-place-no-face" && blocked1.out?.reason === "far-descent-blocked" &&
+        blocked2?.reason === "far-descent-blocked" && blocked3?.reason === "far-descent-edge-memory" &&
+        mem.length > 0 && mem.every((r) => Number(r.failN || 0) <= 2),
+      `ni=${noItem.out?.reason} dv=${dropVeto.out?.reason} nf=${noFace.out?.reason} b=${blocked1.out?.reason},${blocked2?.reason},${blocked3?.reason} mem=${JSON.stringify(mem)} last=${JSON.stringify(blocked1.b._farDescentLast)}`
+    );
+  }
+
+  {
+    const w = mkW210();
+    baseDeck210(w);
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 4; z++) w.set(x, 51, z, "nether_bricks");
+    w.del(1, 51, 2);
+    w.set(1, 50, 2, "nether_bricks");
+    const b = mkB210(w, new Vec3(0.5, 52, 0.5), [{ name: "netherrack", count: 8 }]);
+    const out = await fort210.fortressFarDescentStep(b, mc210, target210, Date.now() + 5200, {});
+    const q = b.entity.position;
+    check(
+      "iter210 far-descent triggers safe same-y lateral stair scan after place-fail/edge-memory and finds natural dy=-1 passage while preserving iter208 tread-down fixture",
+      out?.moved === true && out?.reason === "far-descent-lateral-step-down" && Math.floor(q.x) === 1 && Math.floor(q.y) === 51 && Math.floor(q.z) === 2 && b._hist.filter((h) => h === "place").length === 0,
+      `out=${JSON.stringify(out)} pos=${q?.toString()} hist=${b._hist.join(",").slice(-180)} last=${JSON.stringify(b._farDescentLast)}`
+    );
+  }
+
+  {
+    const mkDig210 = (mode) => {
+      const w = mkW210();
+      baseDeck210(w, mode !== "void");
+      w.set(1, 51, 0, "nether_bricks");
+      w.set(1, 51, 1, "nether_bricks");
+      if (mode === "ok") w.set(1, 50, 0, "nether_bricks");
+      if (mode === "lava") w.set(1, 49, 0, "lava");
+      const b = mkB210(w, new Vec3(0.5, 52, 0.5), [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 8 }]);
+      return { w, b };
+    };
+    const okF = mkDig210("ok");
+    const okOut = await fort210.fortressFarDescentStep(okF.b, mc210, target210, Date.now() + 3600, {});
+    const lavaF = mkDig210("lava");
+    const lavaOut = await fort210.fortressFarDescentStep(lavaF.b, mc210, target210, Date.now() + 3600, {});
+    const voidF = mkDig210("void");
+    const voidOut = await fort210.fortressFarDescentStep(voidF.b, mc210, target210, Date.now() + 3600, {});
+    check(
+      "iter210 far-descent controlled 1-step dig-down removes single verified solid fortress-brick step (max drop<=2, 6-block lava/void clear) and refuses over lava or void",
+      okOut?.moved === true && okOut?.reason === "far-descent-dig-step" && okF.w.nameAt(1, 51, 0) === "air" &&
+        okF.b._hist.filter((h) => h.startsWith("dig:")).length === 1 &&
+        lavaOut?.moved !== true && lavaF.b._farDescentLast?.dig === "far-descent-dig-lava" && !lavaF.b._hist.some((h) => h.startsWith("dig:")) &&
+        voidOut?.moved !== true && voidF.b._farDescentLast?.dig === "far-descent-dig-void" && !voidF.b._hist.some((h) => h.startsWith("dig:")),
+      `ok=${JSON.stringify(okOut)} lava=${lavaOut?.reason}/${lavaF.b._farDescentLast?.dig} void=${voidOut?.reason}/${voidF.b._farDescentLast?.dig} hist=${okF.b._hist.join(",")}`
+    );
+  }
+
+  {
+    const w = mkW210();
+    w.set(0, 51, 0, "nether_bricks");
+    const b = mkB210(w, new Vec3(0.5, 52, 0.5), [{ name: "netherrack", count: 8 }]);
+    b.entities[2101] = { id: 2101, name: "wither_skeleton", kind: "Hostile mobs", isValid: true, position: new Vec3(9.5, 52, 0.5), width: 0.6, height: 2.4 };
+    b.pathfinder.goal = { x: 4, y: 52, z: 0 };
+    b.setControlState("forward", true);
+    const micro = await fort210.fortressMicroStep(b, mc210, { x: 5, y: 52, z: 0.5 }, Date.now() + 1800, {});
+    const fallLogs = [];
+    b.entity.position = new Vec3(0.5, 71, 0.5);
+    b.entity.onGround = true;
+    b.entity.velocity = new Vec3(0, 0, 0);
+    fort210.armFallArrest(b, mc210, {}, (m) => fallLogs.push(m));
+    b.emit("physicsTick");
+    b.entities[2101].position = new Vec3(4.5, 67, 0.5);
+    b.entity.onGround = false;
+    b.entity.velocity = new Vec3(0.31, -1.2, 0.12);
+    b.entity.position = new Vec3(0.5, 67.5, 0.5);
+    b.emit("physicsTick");
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const fallLine = fallLogs.join(" ");
+    check(
+      "iter210 threat-veto near >=3-block cliff halts controls/pathfinder goal and fall-arrest logs velocity and nearest threat",
+      micro?.moved !== true && micro?.reason === "threat-veto" && b.pathfinder.goal == null && b._hist.includes("clear") &&
+        b._hist.includes("sneak=true") && /fall-arrest/.test(fallLine) && /v=0\.31,-1\.20,0\.12/.test(fallLine) && /near=wither_skeleton@/.test(fallLine),
+      `micro=${JSON.stringify(micro)} edge=${JSON.stringify(b._fortressEdgeHalt)} hist=${b._hist.join(",").slice(-100)} fall=${fallLine.slice(-180)}`
+    );
+  }
+
+  {
+    const mkCombat210 = (hp, dx, burning = true) => {
+      const w = mkW210();
+      w.set(0, 47, 0, "nether_bricks");
+      const items = [{ name: "stone_sword", count: 1 }, { name: "cooked_porkchop", count: 4 }];
+      const b = mkB210(w, new Vec3(0.5, 48, 0.5), items);
+      b.health = hp;
+      b.food = 16;
+      b.entity.metadata[0] = burning ? 1 : 0;
+      b.entities[2201] = { id: 2201, name: "wither_skeleton", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + dx, 48, 0.5), width: 0.6, height: 2.4 };
+      b._w210 = w;
+      return b;
+    };
+    const spaced = mkCombat210(13, 3.05, true);
+    const rSpaced = new CombatReflex({ bot: spaced, cfg: {}, log: () => {} });
+    await rSpaced._tick();
+    const pinned = mkCombat210(12, 1.65, true);
+    const rPinned = new CombatReflex({ bot: pinned, cfg: {}, log: () => {} });
+    await rPinned._tick();
+    const calmClose = mkCombat210(13, 1.65, false);
+    const rCalm = new CombatReflex({ bot: calmClose, cfg: {}, log: () => {} });
+    await rCalm._tick();
+    const calmLow = mkCombat210(11, 1.65, false);
+    for (const [dx, dz] of [[-1, 0], [0, 1], [0, -1], [-1, 1], [-1, -1]]) calmLow._w210?.set?.(dx, 47, dz, "nether_bricks");
+    const rLow = new CombatReflex({ bot: calmLow, cfg: {}, log: () => {} });
+    await rLow._tick();
+    check(
+      "iter210 burning critical wither recovery triggers atomic eat when spaced/screened (>2.6m) and pinned knockback swing at hp<=12 while burning, preserving non-burning iter120 eats=0 and iter135 hp<=12 guard",
+      spaced._hist.includes("consume") && rSpaced._stats.eats === 1 && !spaced._hist.some((h) => h.startsWith("attack:")) &&
+        pinned._hist.includes("attack:wither_skeleton") && !pinned._hist.includes("consume") &&
+        !calmClose._hist.includes("consume") && calmClose.food === 16 &&
+        !calmLow._hist.includes("attack:wither_skeleton") && !calmLow._hist.includes("consume"),
+      `sp=${spaced._hist.join(",")} pin=${pinned._hist.join(",")} calm=${calmClose._hist.join(",")} low=${calmLow._hist.join(",")}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

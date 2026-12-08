@@ -925,20 +925,26 @@ function dropSafe(bot, x, y, z) {
 // executeAction's place refuses occupied cells, and a lava pocket is never
 // air. plugSeep and the pocket guard both spend through this. Returns true
 // once the target cell holds a non-hot solid.
-async function placeIntoCell(bot, item, px, py, pz) {
-  if (!item || typeof bot.placeBlock !== "function") return false;
+async function placeIntoCellDetailed(bot, item, px, py, pz) {
+  if (!item || typeof bot.placeBlock !== "function") return { ok: false, reason: !item ? "no-item" : "blocked" };
   const end = approachPlaceBudgetEnd(2200);
   const eq = bot.heldItem?.name === item?.name ? { result: item } : await approachTimed(() => bot.equip(item, "hand"), approachPlaceCallMs(end - Date.now()));
-  if (eq.timeout || eq.error) return false;
+  if (eq.timeout || eq.error) return { ok: false, reason: "blocked" };
+  let sawFace = false;
   for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
     if (Date.now() > end - 40) break;
     const ref = blockAt(bot, px + dx, py + dy, pz + dz);
     if (!ref || isAir(ref) || hotKind(ref) || ref.boundingBox !== "block") continue;
+    sawFace = true;
     await approachTimed(() => bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)), approachPlaceCallMs(end - Date.now()));
     const now = blockAt(bot, px, py, pz);
-    if (now && !isAir(now) && !hotKind(now)) return true;
+    if (now && !isAir(now) && !hotKind(now)) return { ok: true, reason: "placed" };
   }
-  return false;
+  return { ok: false, reason: sawFace ? "blocked" : "no-face" };
+}
+
+async function placeIntoCell(bot, item, px, py, pz) {
+  return (await placeIntoCellDetailed(bot, item, px, py, pz)).ok;
 }
 
 function bridgeStock(bot) {
@@ -2536,6 +2542,55 @@ function cliffExposedColumn(bot, x, y, z) {
     openAir++;
   }
   return openAir >= 3;
+}
+
+function fortressNearbyCliffEdge(bot, radius = 1.5) {
+  const p = bot?.entity?.position;
+  if (!p) return null;
+  const bx = Math.floor(p.x);
+  const by = Math.floor(p.y);
+  const bz = Math.floor(p.z);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      const x = bx + dx;
+      const z = bz + dz;
+      const hd = Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z);
+      if (!Number.isFinite(hd) || hd > radius + 0.05) continue;
+      if (cliffExposedColumn(bot, x, by, z)) return { x, y: by, z, hd };
+    }
+  }
+  return null;
+}
+
+function fortressHaltAtCliff(bot, reason = "edge-refusal") {
+  const edge = fortressNearbyCliffEdge(bot, 1.5);
+  if (!edge) return false;
+  const now = Date.now();
+  try {
+    bot._fortressEdgeHalt = { reason: String(reason || "edge-refusal").slice(0, 60), x: edge.x, y: edge.y, z: edge.z, at: now };
+  } catch {}
+  try {
+    bot.pathfinder?.setGoal?.(null);
+  } catch {}
+  try {
+    bot.clearControlStates?.();
+  } catch {}
+  if (now - Number(bot?._fortressEdgeSneakAt || 0) >= 300) {
+    try {
+      bot._fortressEdgeSneakAt = now;
+    } catch {}
+    try {
+      bot.setControlState?.("sneak", true);
+      const t = setTimeout(() => {
+        try {
+          bot.setControlState?.("sneak", false);
+        } catch {}
+      }, 520);
+      if (t?.unref) t.unref();
+    } catch {}
+  }
+  return true;
 }
 
 function diagonalCornerDetail(bot, fromPos, tx, ty, tz) {
@@ -9682,6 +9737,23 @@ async function committedVerticalRise(bot, mcData, state, log, deadline) {
 // clicks whatever solid face is in reach; over open void no face exists
 // and the halt+log is the honest deliverable). Skipped while a committed
 // descent owns the bot — its dig-down bites are intentional drops.
+function nearestFallThreat(bot, pos, maxDistance = 24) {
+  if (!pos) return null;
+  let best = null;
+  let bestD = maxDistance;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot?.entity || e.isValid === false) continue;
+    const nm = entName(e);
+    const hostile = e.kind === "Hostile mobs" || /^(blaze|ghast|wither_skeleton|skeleton|piglin|piglin_brute|hoglin|zoglin|magma_cube|zombified_piglin|enderman)$/.test(nm);
+    if (!hostile) continue;
+    const d = dist3(pos, e.position);
+    if (!Number.isFinite(d) || d > bestD) continue;
+    best = e;
+    bestD = d;
+  }
+  return best ? { e: best, d: bestD } : null;
+}
+
 function armFallArrest(bot, mcData, mem, log) {
   if (!bot || typeof bot.on !== "function" || mem._fallArrestOn) return;
   mem._fallArrestOn = true;
@@ -9724,7 +9796,12 @@ function armFallArrest(bot, mcData, mem, log) {
             mem._relocate._digCommit = null;
             mem._relocate._xzTrail = [];
           }
-          log?.(`[nether] fall-arrest dy=${dy.toFixed(1)} at ${bx},${by},${bz} shock=${shx.toFixed(1)},${shz.toFixed(1)}`);
+          const vx = Number.isFinite(e.velocity?.x) ? e.velocity.x : 0;
+          const vyv = Number.isFinite(e.velocity?.y) ? e.velocity.y : 0;
+          const vz = Number.isFinite(e.velocity?.z) ? e.velocity.z : 0;
+          const near = nearestFallThreat(bot, e.position);
+          const nearTxt = near ? `${entName(near.e) || "mob"}@${near.d.toFixed(1)}m` : "-";
+          log?.(`[nether] fall-arrest dy=${dy.toFixed(1)} at ${bx},${by},${bz} shock=${shx.toFixed(1)},${shz.toFixed(1)} v=${vx.toFixed(2)},${vyv.toFixed(2)},${vz.toFixed(2)} near=${nearTxt}`);
           let item = null;
           for (const it of invItems(bot)) {
             if (it && NETHER_BRIDGE_BLOCKS.includes(it.name)) {
@@ -12767,19 +12844,36 @@ function farDescentStore(bot, field, create = false) {
   return box;
 }
 
+function farDescentEdgeRecKey(targetKey, bx, by, bz, dir) {
+  return `${targetKey}|${Math.floor(bx)},${Math.floor(by)},${Math.floor(bz)}|${Math.sign(dir?.x || 0)},${Math.sign(dir?.z || 0)}`;
+}
+
+function farDescentSameEdge(rec, targetKey, bx, by, bz, dir) {
+  return !!rec && rec.targetKey === targetKey &&
+    Math.abs((rec.x ?? bx) - bx) <= 1 && Math.abs((rec.z ?? bz) - bz) <= 1 &&
+    Math.sign(rec.dirX || 0) === Math.sign(dir?.x || 0) && Math.sign(rec.dirZ || 0) === Math.sign(dir?.z || 0);
+}
+
 function farDescentNoteEdgeFailure(bot, target, bx, by, bz, dir = null, reason = "no-safe-floor") {
   const box = farDescentStore(bot, "_farDescentEdgeMemory", true);
   if (!box) return null;
   const now = Date.now();
-  const key = farDescentTargetKey(target);
-  const old = box[key];
-  const dx = Number(dir?.x || 0);
-  const dz = Number(dir?.z || 0);
-  const same = old && (old.seenUntil || 0) > now && Math.abs((old.x ?? bx) - bx) <= 1 && Math.abs((old.z ?? bz) - bz) <= 1 && Math.sign(old.dirX || 0) === Math.sign(dx) && Math.sign(old.dirZ || 0) === Math.sign(dz);
-  const failN = same ? Number(old.failN || 1) + 1 : 1;
-  const rec = box[key] = {
-    key, x: Math.floor(bx), y: Math.floor(by), z: Math.floor(bz),
-    dirX: dx, dirZ: dz, failN, at: now,
+  const targetKey = farDescentTargetKey(target);
+  let old = null;
+  let oldKey = null;
+  for (const [k, rec] of Object.entries(box)) {
+    if (!farDescentSameEdge(rec, targetKey, bx, by, bz, dir) || (rec.seenUntil || 0) <= now) continue;
+    old = rec;
+    oldKey = k;
+    break;
+  }
+  const failN = old ? Number(old.failN || 1) + 1 : 1;
+  const edgeKey = oldKey || farDescentEdgeRecKey(targetKey, bx, by, bz, dir);
+  const rec = box[edgeKey] = {
+    key: edgeKey,
+    targetKey,
+    x: Math.floor(bx), y: Math.floor(by), z: Math.floor(bz),
+    dirX: Number(dir?.x || 0), dirZ: Number(dir?.z || 0), failN, at: now,
     seenUntil: now + FAR_DESCENT_EDGE_SEEN_MS,
     until: failN >= 2 ? now + FAR_DESCENT_EDGE_TTL_MS : 0,
     reason: String(reason || "no-safe-floor").slice(0, 60),
@@ -12787,10 +12881,27 @@ function farDescentNoteEdgeFailure(bot, target, bx, by, bz, dir = null, reason =
   return rec;
 }
 
-function farDescentEdgeBlocks(rec, bx, by, bz, dir, now) {
-  if (!rec || !(Number(rec.until || 0) > now)) return false;
-  if (Math.abs((rec.x ?? bx) - bx) > 1 || Math.abs((rec.z ?? bz) - bz) > 1 || Math.abs((rec.y ?? by) - by) > 1) return false;
-  return Math.sign(rec.dirX || 0) === Math.sign(dir?.x || 0) && Math.sign(rec.dirZ || 0) === Math.sign(dir?.z || 0);
+function farDescentEdgeBlockRec(bot, target, bx, by, bz, dir, now = Date.now()) {
+  const targetKey = farDescentTargetKey(target);
+  const box = farDescentStore(bot, "_farDescentEdgeMemory", false);
+  if (!box) return null;
+  for (const rec of Object.values(box)) {
+    if (!rec || !(Number(rec.until || 0) > now)) continue;
+    if (Math.abs((rec.y ?? by) - by) > 1) continue;
+    if (farDescentSameEdge(rec, targetKey, bx, by, bz, dir)) return rec;
+  }
+  return null;
+}
+
+function farDescentClearEdgeMemory(bot, target) {
+  const targetKey = farDescentTargetKey(target);
+  const box = farDescentStore(bot, "_farDescentEdgeMemory", false);
+  if (!box) return;
+  for (const [k, rec] of Object.entries(box)) {
+    if (rec?.targetKey === targetKey) {
+      try { delete box[k]; } catch {}
+    }
+  }
 }
 
 function farDescentTreadAllowed(bot, target) {
@@ -12882,27 +12993,239 @@ function farDescentCandidates(me, target, bx, by, bz) {
 }
 
 async function farDescentTryTread(bot, mcData, x, y, z, bx, by, bz, target, deadline, opts = {}) {
-  if (opts?.moveOnly) return false;
-  if (!farDescentTreadAllowed(bot, target)) return false;
+  if (opts?.moveOnly) return { ok: false, reason: "far-descent-move-only" };
+  if (!farDescentTreadAllowed(bot, target)) return { ok: false, reason: "far-descent-tread-cap" };
   const floorX = x;
   const floorY = y - 1;
   const floorZ = z;
   const feet = blockAt(bot, x, y, z);
   const head = blockAt(bot, x, y + 1, z);
-  if (!isAir(feet) || !isAir(head)) return false;
-  if (hotKind(feet) || hotKind(head) || lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) return false;
-  if (!dropSafeAssumingFloor(bot, x, y, z, floorX, floorY, floorZ)) return false;
-  if (entityOverlapsCell(bot, floorX, floorY, floorZ)) return false;
+  if (!isAir(feet) || !isAir(head)) return { ok: false, reason: "far-descent-blocked" };
+  if (hotKind(feet) || hotKind(head) || lavaGoal(bot, x, y, z) || approachHotNeighbor(bot, x, y, z) || approachHotNeighbor(bot, x, y + 1, z)) return { ok: false, reason: "lava-veto" };
+  if (!dropSafeAssumingFloor(bot, x, y, z, floorX, floorY, floorZ)) return { ok: false, reason: "far-descent-drop-skirt-veto" };
+  if (entityOverlapsCell(bot, floorX, floorY, floorZ)) return { ok: false, reason: "far-descent-blocked" };
   const mat = approachBridgeItem(bot);
-  if (!mat) return false;
-  const placed = await placeIntoCell(bot, mat, floorX, floorY, floorZ).catch(() => false);
+  if (!mat) return { ok: false, reason: "far-descent-no-item" };
+  const placement = await placeIntoCellDetailed(bot, mat, floorX, floorY, floorZ).catch(() => ({ ok: false, reason: "blocked" }));
+  if (!placement.ok) {
+    return { ok: false, reason: placement.reason === "no-face" ? "far-descent-place-no-face" : placement.reason === "no-item" ? "far-descent-no-item" : "far-descent-blocked" };
+  }
   const tread = blockAt(bot, floorX, floorY, floorZ);
   const feetNow = blockAt(bot, x, y, z);
   const headNow = blockAt(bot, x, y + 1, z);
-  if (!(placed && standableFloor(tread) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z))) return false;
+  if (!(standableFloor(tread) && isAir(feetNow) && isAir(headNow) && !lavaGoal(bot, x, y, z) && dropSafe(bot, x, y, z))) return { ok: false, reason: "far-descent-blocked" };
   farDescentNoteTread(bot, target);
   approachMarkBridgeCell(bot, x, y, z);
+  return { ok: true, reason: "far-descent-tread-down" };
+}
+
+async function farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline) {
+  const stepEnd = Math.min(deadline, Date.now() + 2800);
+  await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+  let went = entityInsideCell(bot, x, y, z);
+  const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
+  if (!went && cardinal) {
+    await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
+    went = entityInsideCell(bot, x, y, z);
+  }
+  return went;
+}
+
+function farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, dy, dir, opts = {}) {
+  if (approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z)) return true;
+  if (typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy, dir })) return true;
+  return false;
+}
+
+function farDescentNaturalCandidate(bot, target, me, opts = {}) {
+  const bx = Math.floor(me.x);
+  const by = Math.floor(me.y);
+  const bz = Math.floor(me.z);
+  for (const cand of farDescentCandidates(me, target, bx, by, bz)) {
+    const { x, y, z, dir } = cand;
+    if (farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, -1, dir, opts)) continue;
+    if (!standableFloor(blockAt(bot, x, y - 1, z))) continue;
+    if (farDescentOpenCell(bot, x, y, z)) return cand;
+  }
+  return null;
+}
+
+function farDescentPerpendicularDirs(dir) {
+  const x = Math.sign(dir?.x || 0);
+  const z = Math.sign(dir?.z || 0);
+  if (x && z) return [{ x: -z, z: x }, { x: z, z: -x }];
+  if (x) return [{ x: 0, z: 1 }, { x: 0, z: -1 }];
+  if (z) return [{ x: 1, z: 0 }, { x: -1, z: 0 }];
+  return [{ x: 0, z: 1 }, { x: 0, z: -1 }, { x: 1, z: 0 }, { x: -1, z: 0 }];
+}
+
+function farDescentLateralCellSafe(bot, x, y, z, target, bx, by, bz, dir, opts = {}) {
+  if (farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, 0, dir, opts)) return false;
+  if (!farDescentOpenCell(bot, x, y, z)) return false;
+  if (approachCloseMeleeThreat(bot, 6) || approachCloseBlaze(bot, 6)) return false;
+  if (Math.abs(dir.x) && Math.abs(dir.z)) {
+    for (const [cx, cz] of [[bx + dir.x, bz], [bx, bz + dir.z]]) {
+      const feet = blockAt(bot, cx, y, cz);
+      const head = blockAt(bot, cx, y + 1, cz);
+      if (!isAir(feet) || !isAir(head) || hotKind(feet) || hotKind(head)) return false;
+    }
+  }
   return true;
+}
+
+async function farDescentLateralScan(bot, mcData, target, deadline, opts, edgeDir) {
+  let lateralMoves = 0;
+  let activeDir = null;
+  const seen = new Set();
+  const firstPos = bot?.entity?.position;
+  if (firstPos) seen.add(`${Math.floor(firstPos.x)},${Math.floor(firstPos.y)},${Math.floor(firstPos.z)}`);
+  for (let scanStep = 0; scanStep <= 3; scanStep++) {
+    const meNow = bot?.entity?.position;
+    if (!meNow || Date.now() > deadline - 650) break;
+    const bx = Math.floor(meNow.x);
+    const by = Math.floor(meNow.y);
+    const bz = Math.floor(meNow.z);
+    const natural = farDescentNaturalCandidate(bot, target, meNow, opts);
+    if (natural) {
+      const went = await farDescentMoveIntoCell(bot, mcData, natural.x, natural.y, natural.z, bx, by, bz, deadline).catch(() => false);
+      if (went) {
+        farDescentClearEdgeMemory(bot, target);
+        return approachNoteMove(bot, target, "far-descent-lateral-step-down");
+      }
+      approachNoteWalkFail(bot, natural.x, natural.y, natural.z);
+    }
+    if (scanStep >= 3) break;
+    const dirs = farDescentPerpendicularDirs(edgeDir).sort((a, b) => {
+      const aa = activeDir && Math.sign(a.x) === Math.sign(activeDir.x) && Math.sign(a.z) === Math.sign(activeDir.z) ? 0 : 1;
+      const bb = activeDir && Math.sign(b.x) === Math.sign(activeDir.x) && Math.sign(b.z) === Math.sign(activeDir.z) ? 0 : 1;
+      if (aa !== bb) return aa - bb;
+      const tx = Math.floor(target.x) + 0.5;
+      const tz = Math.floor(target.z) + 0.5;
+      const ahd = Math.hypot(bx + a.x + 0.5 - tx, bz + a.z + 0.5 - tz);
+      const bhd = Math.hypot(bx + b.x + 0.5 - tx, bz + b.z + 0.5 - tz);
+      return ahd - bhd;
+    });
+    let moved = false;
+    for (const dir of dirs) {
+      const x = bx + dir.x;
+      const z = bz + dir.z;
+      const key = `${x},${by},${z}`;
+      if (seen.has(key)) continue;
+      if (!farDescentLateralCellSafe(bot, x, by, z, target, bx, by, bz, dir, opts)) continue;
+      const went = await farDescentMoveIntoCell(bot, mcData, x, by, z, bx, by, bz, deadline).catch(() => false);
+      if (!went) {
+        approachNoteWalkFail(bot, x, by, z);
+        continue;
+      }
+      seen.add(key);
+      activeDir = dir;
+      lateralMoves += 1;
+      moved = true;
+      break;
+    }
+    if (!moved) break;
+  }
+  return { moved: false, reason: lateralMoves ? "far-descent-lateral-exhausted" : "far-descent-lateral-no-scan", lateralMoves };
+}
+
+function farDescentDigStepBlock(block) {
+  return !!(block && approachDiggable(block) && !SPAWNER.test(block.name || "") && !/^(obsidian|crying_obsidian|bedrock|barrier|lava|flowing_lava|fire|soul_fire)$/.test(block.name || ""));
+}
+
+function farDescentSolidMass(block) {
+  return !!(block && !isAir(block) && !hotKind(block) && block.boundingBox === "block");
+}
+
+function farDescentDigProof(bot, nx, by, nz) {
+  const upperFeet = blockAt(bot, nx, by, nz);
+  const upperHead = blockAt(bot, nx, by + 1, nz);
+  if (!isAir(upperFeet) || !isAir(upperHead)) return { ok: false, reason: "far-descent-dig-headroom" };
+  const step = blockAt(bot, nx, by - 1, nz);
+  if (!farDescentDigStepBlock(step)) return { ok: false, reason: "far-descent-dig-no-solid" };
+  if (lavaGoal(bot, nx, by - 1, nz) || approachHotNeighbor(bot, nx, by - 1, nz) || approachHotNeighbor(bot, nx, by, nz)) return { ok: false, reason: "far-descent-dig-lava" };
+  let floorY = null;
+  let open = 0;
+  for (let yy = by - 2; yy >= by - 7; yy--) {
+    const b = blockAt(bot, nx, yy, nz);
+    if (hotKind(b)) return { ok: false, reason: "far-descent-dig-lava" };
+    if (farDescentSolidMass(b)) {
+      floorY = yy;
+      break;
+    }
+    open += 1;
+    if (open > 2) return { ok: false, reason: "far-descent-dig-void" };
+  }
+  if (!Number.isFinite(floorY)) return { ok: false, reason: "far-descent-dig-void" };
+  let sideSolid = 0;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (farDescentSolidMass(blockAt(bot, nx + dx, by - 1, nz + dz))) sideSolid += 1;
+  }
+  if (sideSolid < 2) return { ok: false, reason: "far-descent-dig-no-support" };
+  const landingY = floorY + 1;
+  const drop = by - landingY;
+  if (!(drop >= 1 && drop <= 2)) return { ok: false, reason: "far-descent-dig-void" };
+  if (drop === 2) {
+    let exit = false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const lx = nx + dx;
+      const lz = nz + dz;
+      if (!farDescentSolidMass(blockAt(bot, lx, by - 2, lz))) continue;
+      if (!isAir(blockAt(bot, lx, by - 1, lz)) || !isAir(blockAt(bot, lx, by, lz))) continue;
+      if (lavaGoal(bot, lx, by - 1, lz) || !dropSafe(bot, lx, by - 1, lz)) continue;
+      exit = true;
+      break;
+    }
+    if (!exit) return { ok: false, reason: "far-descent-dig-no-exit" };
+  }
+  return { ok: true, floorY, landingY, drop };
+}
+
+function farDescentHasPick(bot) {
+  if (/_pickaxe$/.test(bot?.heldItem?.name || "")) return true;
+  return invItems(bot).some((i) => /_pickaxe$/.test(i?.name || "") && (i.count || 0) > 0);
+}
+
+function farDescentDigCooldown(bot, target) {
+  const rec = farDescentStore(bot, "_farDescentDigMemory", false)?.[farDescentTargetKey(target)];
+  return !!(rec && Number(rec.until || 0) > Date.now());
+}
+
+function farDescentNoteDig(bot, target, x, y, z) {
+  const box = farDescentStore(bot, "_farDescentDigMemory", true);
+  if (!box) return;
+  box[farDescentTargetKey(target)] = { x, y, z, at: Date.now(), until: Date.now() + 6000 };
+}
+
+async function farDescentTryDigStep(bot, mcData, target, deadline, opts = {}, interrupted = () => null) {
+  if (opts?.moveOnly) return { moved: false, reason: "far-descent-dig-move-only" };
+  const me = bot?.entity?.position;
+  if (!me) return { moved: false, reason: "far-descent-dig-no-position" };
+  const bx = Math.floor(me.x);
+  const by = Math.floor(me.y);
+  const bz = Math.floor(me.z);
+  if (approachCloseMeleeThreat(bot, 6) || approachCloseBlaze(bot, 6) || lavaGoal(bot, bx, by, bz)) return { moved: false, reason: "far-descent-dig-threat" };
+  if (!farDescentHasPick(bot)) return { moved: false, reason: "far-descent-dig-no-pick" };
+  if (farDescentDigCooldown(bot, target)) return { moved: false, reason: "far-descent-dig-cooldown" };
+  let firstRefusal = null;
+  for (const cand of farDescentCandidates(me, target, bx, by, bz)) {
+    const interrupt = interrupted();
+    if (interrupt) return { moved: false, reason: interrupt };
+    const nx = bx + cand.dir.x;
+    const nz = bz + cand.dir.z;
+    if (farDescentCellVetoed(bot, nx, by - 1, nz, target, bx, by, bz, -1, cand.dir, opts)) continue;
+    const proof = farDescentDigProof(bot, nx, by, nz);
+    if (!proof.ok) {
+      firstRefusal = firstRefusal || proof.reason;
+      continue;
+    }
+    const digEnd = Math.min(deadline, Date.now() + 3600);
+    if (Date.now() > digEnd - 1000) return { moved: false, reason: "far-descent-dig-no-time" };
+    const dug = await digSolid(bot, mcData, nx, by - 1, nz, digEnd, true, { noVacuum: true }).catch(() => false);
+    if (dug !== true) return { moved: false, reason: "far-descent-dig-failed" };
+    farDescentNoteDig(bot, target, nx, by - 1, nz);
+    return { moved: true, reason: "far-descent-dig-step", dig: true, x: nx, y: by - 1, z: nz };
+  }
+  return { moved: false, reason: firstRefusal || "far-descent-dig-no-step" };
 }
 
 async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, edgeNoted = false) {
@@ -12915,8 +13238,6 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
   if (!el) return { moved: false, reason: "far-descent-ineligible" };
   const { me, bx, by, bz } = el;
   const now = Date.now();
-  const key = farDescentTargetKey(target);
-  const edgeRec = farDescentStore(bot, "_farDescentEdgeMemory", false)?.[key] || null;
   let sawLava = false;
   let sawWall = false;
   let sawNoFloor = false;
@@ -12924,23 +13245,30 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
   let sawPlaceFail = false;
   let sawTreadCap = false;
   let sawEdgeMemory = false;
+  let firstPlaceFailReason = null;
+  let placeFailDir = null;
+  let edgeMemoryDir = null;
+  const notedEdges = new Set();
+  const noteEdge = (dir, reason) => {
+    const sig = `${Math.sign(dir?.x || 0)},${Math.sign(dir?.z || 0)}`;
+    if (notedEdges.has(sig)) return;
+    notedEdges.add(sig);
+    farDescentNoteEdgeFailure(bot, target, bx, by, bz, dir, reason);
+  };
   for (const cand of farDescentCandidates(me, target, bx, by, bz)) {
     const loopInterrupt = interrupted();
     if (loopInterrupt) return { moved: false, reason: loopInterrupt };
     const { x, y, z, dir } = cand;
-    if (farDescentEdgeBlocks(edgeRec, bx, by, bz, dir, now)) {
-      sawEdgeMemory = true;
-      continue;
-    }
-    if (approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z)) {
-      sawVeto = true;
-      continue;
-    }
-    if (typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy: -1, dir })) {
-      sawVeto = true;
-      continue;
-    }
     const floor = blockAt(bot, x, y - 1, z);
+    if (farDescentEdgeBlockRec(bot, target, bx, by, bz, dir, now) && !standableFloor(floor)) {
+      sawEdgeMemory = true;
+      edgeMemoryDir = edgeMemoryDir || dir;
+      continue;
+    }
+    if (farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, -1, dir, opts)) {
+      sawVeto = true;
+      continue;
+    }
     let ready = false;
     let tread = false;
     if (standableFloor(floor)) {
@@ -12953,43 +13281,60 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
         sawTreadCap = true;
         continue;
       }
-      tread = await farDescentTryTread(bot, mcData, x, y, z, bx, by, bz, target, deadline, opts);
-      if (tread) ready = true;
-      else sawPlaceFail = true;
+      const treadResult = await farDescentTryTread(bot, mcData, x, y, z, bx, by, bz, target, deadline, opts);
+      if (treadResult?.ok) {
+        ready = true;
+        tread = true;
+      } else if (treadResult?.reason === "lava-veto") {
+        sawLava = true;
+      } else if (treadResult?.reason === "far-descent-tread-cap") {
+        sawTreadCap = true;
+      } else {
+        sawPlaceFail = true;
+        firstPlaceFailReason = firstPlaceFailReason || treadResult?.reason || "far-descent-blocked";
+        placeFailDir = placeFailDir || dir;
+        if (treadResult?.reason !== "far-descent-move-only") noteEdge(dir, firstPlaceFailReason);
+      }
     }
     if (!ready) continue;
     const moveInterrupt = interrupted();
     if (moveInterrupt) return { moved: false, reason: moveInterrupt };
-    const stepEnd = Math.min(deadline, Date.now() + 2800);
-    await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
-    let went = entityInsideCell(bot, x, y, z);
-    const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
-    if (!went && cardinal) {
-      await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
-      went = entityInsideCell(bot, x, y, z);
-    }
+    const went = await farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline).catch(() => false);
     if (went) {
-      try { delete bot._farDescentEdgeMemory[key]; } catch {}
+      farDescentClearEdgeMemory(bot, target);
       return approachNoteMove(bot, target, tread ? "far-descent-tread-down" : "far-descent-step-down");
     }
     sawVeto = true;
     approachNoteWalkFail(bot, x, y, z);
   }
-  if (!edgeNoted && sawNoFloor) {
+  if (!edgeNoted && sawNoFloor && notedEdges.size === 0) {
     const primary = approachStepCandidates(me, target)[0] || { x: 0, z: 0 };
-    farDescentNoteEdgeFailure(bot, target, bx, by, bz, primary, "no-safe-floor");
+    noteEdge(primary, "no-safe-floor");
   }
-  return {
-    moved: false,
-    reason: sawLava ? "lava-veto"
-      : sawEdgeMemory ? "far-descent-edge-memory"
-      : sawTreadCap ? "far-descent-tread-cap"
-      : sawPlaceFail ? "far-descent-place-fail"
-      : sawVeto ? "cell-veto"
-      : sawWall ? "sealed-wall"
-      : sawNoFloor ? "no-safe-floor"
-      : "no-safe-step",
-  };
+  const scanDir = placeFailDir || edgeMemoryDir || approachStepCandidates(me, target)[0] || { x: 0, z: 0 };
+  let lateral = null;
+  if ((sawPlaceFail || sawEdgeMemory) && !interrupted() && Date.now() < deadline - 500) {
+    lateral = await farDescentLateralScan(bot, mcData, target, deadline, opts, scanDir).catch(() => ({ moved: false, reason: "far-descent-lateral-error" }));
+    if (lateral?.moved) return lateral;
+  }
+  let dig = null;
+  if ((sawNoFloor || sawPlaceFail || sawEdgeMemory || sawTreadCap) && !opts?.moveOnly && !interrupted() && Date.now() < deadline - 800) {
+    dig = await farDescentTryDigStep(bot, mcData, target, deadline, opts, interrupted).catch(() => ({ moved: false, reason: "far-descent-dig-error" }));
+    if (dig?.moved) return dig;
+  }
+  const reason = sawLava ? "lava-veto"
+    : sawEdgeMemory ? "far-descent-edge-memory"
+    : sawTreadCap ? "far-descent-tread-cap"
+    : firstPlaceFailReason ? firstPlaceFailReason
+    : sawPlaceFail ? "far-descent-blocked"
+    : sawVeto ? "cell-veto"
+    : sawWall ? "sealed-wall"
+    : sawNoFloor ? "no-safe-floor"
+    : "no-safe-step";
+  try {
+    bot._farDescentLast = { reason, place: firstPlaceFailReason, lateral: lateral?.reason || null, lateralMoves: lateral?.lateralMoves || 0, dig: dig?.reason || null, at: Date.now() };
+  } catch {}
+  return { moved: false, reason };
 }
 
 // Up to three independently re-vetted one-cell microsteps inside the same
@@ -13054,7 +13399,9 @@ async function fortressMicroStep(bot, mcData, target, deadline, opts = {}) {
     if (watcher.unref) watcher.unref();
   } catch {}
   try {
-    return await fortressMicroStepInner(bot, mcData, target, deadline, opts);
+    const micro = await fortressMicroStepInner(bot, mcData, target, deadline, opts);
+    if (!micro?.moved && /^(?:threat-veto|no-safe-floor|drop-veto)$/.test(micro?.reason || "")) fortressHaltAtCliff(bot, micro.reason);
+    return micro;
   } finally {
     if (watcher) clearInterval(watcher);
   }
@@ -13693,7 +14040,10 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   // run 101157: downhill legs land under the same 3x3 drop scan. This veto is
   // terminal for the raw leg — the microstep uses the same scan per cell and
   // cannot make a void column safer, so do not spend its budget here.
-  if (hy < my && !dropSafe(bot, hx, hy, hz)) return finish("refused", "drop-veto");
+  if (hy < my && !dropSafe(bot, hx, hy, hz)) {
+    fortressHaltAtCliff(bot, "drop-veto");
+    return finish("refused", "drop-veto");
+  }
   // A basalt pocket at the landing gets capped first when possible. If it
   // cannot be capped, the local microstep still gets one chance to bypass.
   // A remote pocket that cannot be plugged must not paralyse the approach
@@ -14876,6 +15226,8 @@ export {
   digSolid,
   safeGoto,
   fortressMicroStep,
+  fortressFarDescentStep,
+  armFallArrest,
   approachNoteProgress,
   approachNoteAccessOutcome,
   approachResetCombatFailures,

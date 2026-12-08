@@ -1927,6 +1927,42 @@ export class CombatReflex {
     return ok;
   }
 
+  async _burningCriticalMeleeRecovery(now) {
+    const bot = this.bot;
+    if (!this._inNether() || !this._burning()) return false;
+    const hp = Number(bot?.health ?? 20);
+    const food = Number(bot?.food ?? 20);
+    if (!(Number.isFinite(hp) && hp <= 15 && Number.isFinite(food) && food <= 18)) return false;
+    const foodItem = pickBestFood(bot);
+    if (!foodItem) return false;
+    const threat = this._closeMeleeThreats(8)[0] || null;
+    if (!threat?.e?.position) return false;
+    const target = threat.e;
+    const dist = this._threatDistance(threat);
+    if (!Number.isFinite(dist)) return false;
+    const screened = this._meleeScreened(target.position);
+    if (dist > 2.6 || screened) {
+      if (!this._eatLockActive(now)) await this._tryEat(true, foodItem, { covered: true });
+      return true;
+    }
+    const pinned = !this._anyRetreat(target.position);
+    if (this._mobName(target) === "wither_skeleton" && dist <= 2.8 && hp <= 13 && pinned && this._isArmed()) {
+      await this._startBlock();
+      if (this._burnWitherSwingId !== target.id) {
+        const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
+        if (now - this._lastHitAt >= chargeMs) {
+          const hitsBefore = this._stats.hits;
+          await this._meleeHit(target, { plain: true, reblock: true });
+          if (this._stats.hits > hitsBefore) this._burnWitherSwingId = target.id;
+        }
+      }
+      this._faceThreat(target.position);
+      await this._startBlock();
+      return true;
+    }
+    return false;
+  }
+
   // Burning outranks fighting: a graze ticks ~1hp/s for seconds and every
   // combat branch below moves blind (flee back-step, strafe, chase) —
   // sprinting on through the lava that lit it is how a survivable burn
@@ -1936,6 +1972,7 @@ export class CombatReflex {
     const bot = this.bot;
     if (!this._burning()) {
       this._burnHoldUntil = 0;
+      this._burnWitherSwingId = null;
       return false;
     }
     if (isTouchingHot(bot)) {
@@ -1945,6 +1982,7 @@ export class CombatReflex {
       if (!escaped) void this._startBlock();
       return true;
     }
+    if (await this._burningCriticalMeleeRecovery(now)) return true;
     if (now < (this._burnHoldUntil || 0)) return true;
     if ((bot._split5BlazeSafetyUntil || 0) > now) {
       if (this._blazeLosPressure()) void this._startBlock();
