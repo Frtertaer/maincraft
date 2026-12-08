@@ -1,0 +1,112 @@
+package maincraft.bridge.protocol;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Bridge Protocol v1: константы, роли и каналы. Зеркало modules/bridge/src/protocol.js — менять вместе,
+ * совместимость проверяет modules/bridge/conformance/conformance.mjs.
+ */
+public final class Protocol {
+    private Protocol() {}
+
+    public static final String PROTO = "mc-bridge/1";
+    public static final int VERSION = 1;
+
+    public static final int MAX_FRAME_BYTES = 64 * 1024;
+    public static final int RESUME_WINDOW = 2048;
+    public static final int KEYFRAME_EVERY_TICKS = 100;
+    public static final long BACKPRESSURE_BYTES = 256 * 1024;
+    public static final long TIMEOUT_MS = 15_000;
+    public static final long HELLO_TIMEOUT_MS = 5_000;
+    public static final long TOKEN_MAX_TTL_SEC = 24 * 3600;
+    public static final double CONTROL_PER_SEC = 2;
+    public static final long CONTROL_TIMEOUT_MS = 5_000;
+    public static final int REQUEST_ID_MAX = 64;
+    public static final int RECENT_REQUESTS = 256;
+    public static final int MAX_ERRORS = 10;
+
+    public static final int CLOSE_NORMAL = 1000;
+    public static final int CLOSE_GOING_AWAY = 1001;
+    public static final int CLOSE_PROTOCOL = 4400;
+    public static final int CLOSE_UNAUTHORIZED = 4401;
+    public static final int CLOSE_TIMEOUT = 4408;
+
+    public static final List<String> CHANNELS = List.of("world", "bot", "warden", "director", "persona", "chaos", "telemetry", "control");
+
+    /** Тип сообщения сервера → канал. */
+    public static final Map<String, String> SERVER_TYPES = Map.of(
+            "world.keyframe", "world",
+            "world.delta", "world",
+            "bot.status", "bot",
+            "warden.state", "warden",
+            "director.state", "director",
+            "persona.update", "persona",
+            "chaos.event", "chaos",
+            "telemetry.server", "telemetry",
+            "control.ack", "control");
+
+    public record Role(List<String> read, Set<String> write) {}
+
+    public static final Map<String, Role> ROLES = Map.of(
+            "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos"), Set.of()),
+            "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot")),
+            "tool", new Role(CHANNELS, Set.of()));
+
+    /** Канал сообщения сервера или null (сессия, batch). */
+    public static String channelOf(String t) {
+        return SERVER_TYPES.get(t);
+    }
+
+    /** Пересечение запрошенного с правом роли, в порядке CHANNELS; control — только тем, кто пишет. */
+    public static List<String> grantedChannels(String role, List<String> want) {
+        Role r = ROLES.get(role);
+        List<String> out = new ArrayList<>();
+        if (r == null) return out;
+        List<String> asked = want == null || want.isEmpty() ? r.read() : want;
+        for (String ch : CHANNELS) {
+            if (!asked.contains(ch) || !r.read().contains(ch)) continue;
+            if (ch.equals("control") && r.write().isEmpty()) continue;
+            out.add(ch);
+        }
+        return out;
+    }
+
+    public static boolean canWrite(String role, String t) {
+        Role r = ROLES.get(role);
+        return r != null && r.write().contains(t);
+    }
+
+    /** Байт в UTF-8 без аллокаций (как utf8Length в JS). */
+    public static int utf8Length(CharSequence s) {
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) n += 1;
+            else if (c < 0x800) n += 2;
+            else if (Character.isHighSurrogate(c) && i + 1 < s.length()) {
+                n += 4;
+                i++;
+            } else n += 3;
+        }
+        return n;
+    }
+
+    /** Тип сообщения: строчные латинские слова через одну точку. */
+    public static boolean validType(String t) {
+        if (t == null || t.isEmpty()) return false;
+        int dots = 0;
+        boolean prevDot = true;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '.') {
+                if (prevDot || ++dots > 1) return false;
+                prevDot = true;
+            } else if (c >= 'a' && c <= 'z') prevDot = false;
+            else return false;
+        }
+        return !prevDot;
+    }
+}

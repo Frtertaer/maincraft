@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 222 · функций: 2261 · рёбер вызова: 2493
+Файлов: 224 · функций: 2294 · рёбер вызова: 2536
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1268,7 +1268,7 @@ _нет функций_
 | `Probe.waitFor` | 86–94 | 1 | `sleep` |
 | `Probe.waitClosed` | 96–100 | 1 | `sleep` |
 | `Probe.close` | 102–108 | 1 |  |
-| `runConformance` | 118–209 |  | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `check`, `probe`, `sleep` |
+| `runConformance` | 118–209 | 1 | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `check`, `probe`, `sleep` |
 | `check` | 120–120 | 1 |  |
 | `probe` | 122–126 | 1 | `Probe.open` |
 
@@ -1358,7 +1358,7 @@ _нет функций_
 |---|---|---|---|
 | `checkSecret` | 16–20 | 2 |  |
 | `sign` | 22–24 | 2 |  |
-| `issueToken` | 31–39 |  | `checkSecret`, `sign` |
+| `issueToken` | 31–39 | 1 | `checkSecret`, `sign` |
 | `verifyToken` | 45–67 | 1 | `checkSecret`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 364 строк
@@ -1718,7 +1718,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 128–131 |  |  |
 | `ytItem` | 195–195 |  |  |
-| `fetch` | 226–230 | 3 |  |
+| `fetch` | 226–230 | 5 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 360 строк
 
@@ -1888,7 +1888,7 @@ _нет функций_
 | `pct` | 173–173 | 1 | `clamp01` |
 | `toAppCharacterFields` | 179–194 | 1 | `pct` |
 | `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
-| `r` | 203–203 | 2 | `clamp01` |
+| `r` | 203–203 | 3 | `clamp01` |
 
 ## modules/character-engine/src/prompt.js · 118 строк
 
@@ -3360,3 +3360,46 @@ _нет функций_
 ## scripts/test/gen-code-map.test.mjs · 64 строк
 
 _нет функций_
+
+## server-pack/scripts/fetch-paper.mjs · 68 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fetchPaper` | 25–57 | 1 | `adapters.test.mjs:fetch`, `digest` |
+| `digest` | 40–40 | 1 |  |
+| `opt` | 61–64 |  |  |
+
+## server-pack/scripts/paper-it.mjs · 710 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 53–53 | 4 |  |
+| `until` | 56–64 | 3 | `sleep` |
+| `freePort` | 66–75 | 1 |  |
+| `hdist` | 77–77 | 1 |  |
+| `viewAngle` | 83–91 | 1 |  |
+| `percentile` | 93–99 | 1 |  |
+| `Paper.constructor` | 104–109 |  |  |
+| `Paper.start` | 111–138 | 1 | `persona.js:r` |
+| `onLine` | 125–129 |  |  |
+| `Paper.command` | 140–142 | 3 |  |
+| `Paper.waitLine` | 144–153 | 2 | `until` |
+| `Paper.query` | 156–160 | 1 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 162–169 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 172–178 | 1 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 180–185 | 1 |  |
+| `prepareServer` | 187–229 | 1 | `sub` |
+| `sub` | 221–224 | 1 |  |
+| `connectBot` | 233–258 | 1 | `fail` |
+| `fail` | 238–243 | 1 |  |
+| `item` | 260–263 | 2 |  |
+| `hotbar` | 264–264 | 1 | `item` |
+| `sameItems` | 265–265 | 1 |  |
+| `countOf` | 266–266 | 1 |  |
+| `main` | 270–706 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `adapters.test.mjs:fetch`, `check`, `cmd`, `conformance.mjs:runConformance`, `connectBot` +18 |
+| `opt` | 272–275 | 1 |  |
+| `check` | 284–287 | 1 |  |
+| `waitFeed` | 372–372 | 1 | `until` |
+| `cmd` | 392–399 | 1 | `sleep` |
+| `invIs` | 506–506 | 1 |  |
+| `worst` | 673–673 | 1 |  |

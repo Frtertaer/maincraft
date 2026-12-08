@@ -1,0 +1,41 @@
+# MaincraftBridge — Bridge Protocol v1 (docs/SERVER_PACK.md)
+#
+# Секрет моста НЕ хранится здесь: переменная окружения MAINCRAFT_BRIDGE_SECRET (не меньше 32 байт).
+# Токены для приложения и OBS: node scripts/bridge-token.mjs --role overlay|app --ttl 12h
+
+bridge:
+  # 127.0.0.1 — только локально; наружу — через TLS-прокси (Caddy в docker-compose), клиенты по wss://
+  # переменная окружения MAINCRAFT_BRIDGE_HOST заменяет host (docker-compose ставит 0.0.0.0 внутри контейнера)
+  host: 127.0.0.1
+  port: 8765
+  path: /bridge
+  # Origin браузерных клиентов, которым можно подключаться; пусто — любые (защищает токен)
+  allowed-origins: []
+
+# Ник стримера (бота): воздействия хаоса бьют только по нему. Пусто — первый игрок онлайн: задайте ник, если на сервер
+# заходит кто-то ещё. Переменная окружения MAINCRAFT_STREAMER заменяет это значение; /bridge streamer <ник> — до перезапуска.
+streamer: ""
+
+world:
+  # радиус интереса вокруг стримера и сколько сущностей отдавать (ближайшие)
+  radius: 48
+  max-entities: 128
+  # раз в сколько тиков слать world.delta (1 = 20 Гц)
+  delta-every-ticks: 1
+
+chaos:
+  # сколько мобов хаоса (немезиды, всплески) может жить одновременно
+  max-alive: 6
+  # кольцо появления немезиды вокруг стримера, блоки
+  spawn-min: 14
+  spawn-max: 24
+  # желаемое расстояние в кольце (из подходящих точек берётся ближайшая к нему)
+  spawn-prefer: 18
+  # половина угла обзора, вне которого моб считается «вне взгляда», градусы
+  view-half-angle: 60
+  # предметы, которые проклятия не трогают
+  protected-items: [totem_of_undying, water_bucket, golden_apple, enchanted_golden_apple, ender_pearl, cobblestone, cobbled_deepslate]
+  # кто приходит волной на «всплеск угрозы» (не горят днём)
+  surge-kinds: [husk, spider]
+  # сид выбора точек появления (0 — от времени запуска)
+  seed: 0

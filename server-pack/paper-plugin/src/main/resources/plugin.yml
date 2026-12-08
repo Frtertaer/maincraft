@@ -1,0 +1,15 @@
+name: MaincraftBridge
+version: ${version}
+main: maincraft.bridge.MaincraftBridgePlugin
+api-version: '1.21'
+description: Мост Maincraft (Bridge Protocol v1) — мир, бот, Варден и хаос зрителей для приложения и оверлея
+authors: [maincraft]
+commands:
+  bridge:
+    description: Состояние моста (клиенты, сессии, тик) и выбор стримера
+    usage: /bridge [status|streamer <ник>]
+    permission: maincraft.bridge.admin
+permissions:
+  maincraft.bridge.admin:
+    description: Состояние моста
+    default: op
