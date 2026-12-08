@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 224 · функций: 2294 · рёбер вызова: 2536
+Файлов: 241 · функций: 2448 · рёбер вызова: 2676
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -449,25 +449,25 @@ _нет функций_
 | `round1` | 334–336 | 3 |  |
 | `stateToText` | 338–340 | 1 |  |
 
-## app/src/main/index.ts · 343 строк
+## app/src/main/index.ts · 364 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `send` | 33–35 | 1 |  |
-| `createWindow` | 37–74 |  |  |
-| `bootstrap` | 76–317 |  | `aiTest.ts:testAi`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send`, `settings` +1 |
-| `settings` | 91–91 | 3 |  |
-| `settingsView` | 108–112 | 1 | `settings` |
-| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `onStatus` |
-| `onStatus` | 157–165 | 1 | `cleanup` |
-| `cleanup` | 166–169 | 2 |  |
+| `send` | 34–36 | 1 |  |
+| `createWindow` | 38–75 |  |  |
+| `bootstrap` | 77–338 |  | `aiTest.ts:testAi`, `bridge.ts:normalizeBridgeUrl`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send` +2 |
+| `settings` | 92–92 | 3 |  |
+| `settingsView` | 119–123 | 1 | `settings` |
+| `ensureServerRunning` | 162–186 | 1 | `cleanup`, `onStatus` |
+| `onStatus` | 170–178 | 1 | `cleanup` |
+| `cleanup` | 179–182 | 2 |  |
 
-## app/src/main/paths.ts · 54 строк
+## app/src/main/paths.ts · 59 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `appPaths` | 23–45 | 1 |  |
-| `agentDir` | 48–53 | 2 |  |
+| `appPaths` | 26–50 | 1 |  |
+| `agentDir` | 53–58 | 2 |  |
 
 ## app/src/main/sanitize.ts · 165 строк
 
@@ -524,6 +524,30 @@ _нет функций_
 | `BotManager.reconfigureAll` | 331–333 |  | `BotManager.reconfigure`, `BotManager.runningIds` |
 | `BotManager.say` | 335–337 |  | `BotManager.send` |
 | `BotManager.command` | 339–341 |  | `BotManager.send` |
+
+## app/src/main/services/bridge.ts · 279 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `get` | 23–23 |  |  |
+| `normalizeBridgeUrl` | 40–54 | 2 |  |
+| `parseBridgeToken` | 62–75 | 3 |  |
+| `num` | 77–77 | 3 |  |
+| `BridgeService.constructor` | 89–95 |  |  |
+| `BridgeService.now` | 97–99 | 4 |  |
+| `BridgeService.claims` | 101–109 | 1 | `parseBridgeToken` |
+| `BridgeService.status` | 111–140 | 5 | `BridgeService.claims` |
+| `BridgeService.setUrl` | 142–146 | 1 | `BridgeService.status`, `normalizeBridgeUrl` |
+| `BridgeService.setToken` | 148–159 | 1 | `BridgeService.now`, `BridgeService.status`, `parseBridgeToken` |
+| `BridgeService.connect` | 161–187 |  | `BridgeService.now`, `BridgeService.onMessage`, `BridgeService.onState`, `BridgeService.status`, `BridgeService.stopClient`, `parseBridgeToken` |
+| `BridgeService.disconnect` | 189–195 |  | `BridgeService.emitStatus`, `BridgeService.status`, `BridgeService.stopClient` |
+| `BridgeService.chaos` | 197–214 |  |  |
+| `BridgeService.dispose` | 216–219 |  | `BridgeService.stopClient` |
+| `BridgeService.emitStatus` | 221–224 | 3 | `BridgeService.now`, `BridgeService.status` |
+| `BridgeService.stopClient` | 226–232 | 3 |  |
+| `BridgeService.onState` | 234–243 | 1 | `BridgeService.emitStatus`, `num` |
+| `BridgeService.onMessage` | 245–255 | 1 | `BridgeService.flush`, `num` |
+| `BridgeService.flush` | 258–277 | 1 | `BridgeService.emitStatus`, `BridgeService.now`, `num` |
 
 ## app/src/main/services/feed.ts · 23 строк
 
@@ -613,22 +637,22 @@ _нет функций_
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
 | `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
 
-## app/src/preload/index.ts · 83 строк
+## app/src/preload/index.ts · 91 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `call` | 6–10 |  |  |
-| `on` | 71–79 |  |  |
+| `on` | 79–87 |  |  |
 
-## app/src/renderer/src/App.tsx · 162 строк
+## app/src/renderer/src/App.tsx · 174 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `Logo` | 23–38 |  |  |
-| `Toasts` | 40–53 |  | `store.ts:dismiss` |
-| `Sidebar` | 55–108 |  | `format.ts:plural`, `store.ts:isBotActive` |
-| `Page` | 110–126 |  |  |
-| `App` | 128–161 |  | `store.ts:init` |
+| `Logo` | 29–44 |  |  |
+| `Toasts` | 46–59 |  | `store.ts:dismiss` |
+| `Sidebar` | 61–114 |  | `format.ts:plural`, `store.ts:isBotActive` |
+| `Page` | 116–138 |  |  |
+| `App` | 140–173 |  | `store.ts:init` |
 
 ## app/src/renderer/src/components/AiForm.tsx · 127 строк
 
@@ -638,12 +662,21 @@ _нет функций_
 | `pick` | 31–34 | 1 |  |
 | `test` | 36–46 |  |  |
 
-## app/src/renderer/src/components/Icon.tsx · 558 строк
+## app/src/renderer/src/components/FrameHud.tsx · 112 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `buildRects` | 504–521 | 1 |  |
-| `Icon` | 525–557 |  | `buildRects` |
+| `FrameHud` | 23–111 |  |  |
+| `onVis` | 44–46 |  |  |
+| `frame` | 51–83 |  | `y` |
+| `y` | 61–61 | 1 |  |
+
+## app/src/renderer/src/components/Icon.tsx · 594 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `buildRects` | 540–557 | 1 |  |
+| `Icon` | 561–593 |  | `buildRects` |
 
 ## app/src/renderer/src/components/LogView.tsx · 81 строк
 
@@ -668,6 +701,14 @@ _нет функций_
 | `Hunger` | 155–163 |  | `row` |
 | `PixelScene` | 178–260 |  | `rnd` |
 | `rnd` | 185–188 | 1 |  |
+
+## app/src/renderer/src/components/Radar.tsx · 155 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Radar` | 29–147 |  | `resize` |
+| `resize` | 41–47 | 1 |  |
+| `draw` | 52–139 |  |  |
 
 ## app/src/renderer/src/components/ui.tsx · 472 строк
 
@@ -710,23 +751,149 @@ _нет функций_
 |---|---|---|---|
 | `useFrameBatchedLog` | 13–41 | 2 | `jsonStore.ts:JsonStore.load`, `twitch.js:TwitchEventSubClient.subscribe` |
 
-## app/src/renderer/src/lib/store.ts · 241 строк
+## app/src/renderer/src/lib/store.ts · 244 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `init` | 75–135 | 1 | `SpeechQueue.enqueue` |
-| `go` | 137–139 |  |  |
-| `toast` | 141–145 | 5 | `dismiss` |
-| `dismiss` | 147–149 | 2 |  |
-| `updateSettings` | 151–155 | 6 |  |
-| `reloadCharacters` | 157–160 | 1 |  |
-| `reloadCommands` | 162–164 |  |  |
-| `attempt` | 168–177 | 19 | `toast` |
-| `SpeechQueue.enqueue` | 185–193 | 1 | `SpeechQueue.next` |
-| `SpeechQueue.next` | 195–213 | 1 |  |
-| `isBotActive` | 218–220 | 6 |  |
+| `init` | 78–138 | 1 | `SpeechQueue.enqueue` |
+| `go` | 140–142 |  |  |
+| `toast` | 144–148 | 5 | `dismiss` |
+| `dismiss` | 150–152 | 2 |  |
+| `updateSettings` | 154–158 | 6 |  |
+| `reloadCharacters` | 160–163 | 1 |  |
+| `reloadCommands` | 165–167 |  |  |
+| `attempt` | 171–180 | 22 | `toast` |
+| `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
+| `SpeechQueue.next` | 198–216 | 1 |  |
+| `isBotActive` | 221–223 | 6 |  |
 
-## app/src/renderer/src/main.tsx · 14 строк
+## app/src/renderer/src/live/arena.ts · 84 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Arena.setKinds` | 29–32 |  |  |
+| `Arena.kindIndex` | 35–43 | 1 | `Arena.push` |
+| `Arena.push` | 45–54 | 2 |  |
+| `Arena.pushBridge` | 57–66 |  | `Arena.kindIndex`, `Arena.push` |
+| `Arena.sample` | 69–72 |  |  |
+| `Arena.reset` | 74–79 |  |  |
+
+## app/src/renderer/src/live/model.ts · 469 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `emptyLive` | 169–193 | 3 |  |
+| `isObj` | 197–197 | 2 |  |
+| `num` | 198–198 | 5 |  |
+| `str` | 199–199 | 5 |  |
+| `list` | 200–200 | 1 | `str` |
+| `phaseTitle` | 202–204 | 2 |  |
+| `effectTitle` | 206–208 | 2 |  |
+| `pushCapped` | 210–213 | 3 |  |
+| `note` | 215–218 | 3 | `pushCapped` |
+| `upsertOrder` | 220–226 | 2 | `pushCapped` |
+| `persona` | 228–246 | 2 | `list`, `num`, `str` |
+| `applySandbox` | 251–272 |  | `num`, `phaseTitle`, `sandboxEvent` |
+| `sandboxEvent` | 274–371 | 1 | `effectTitle`, `isObj`, `note`, `num`, `persona`, `pushCapped`, `str`, `upsertOrder` |
+| `inventory` | 375–382 | 1 | `num`, `str` |
+| `applyBridge` | 387–461 |  | `effectTitle`, `inventory`, `isObj`, `note`, `num`, `persona`, `phaseTitle`, `str`, `upsertOrder` |
+| `withLog` | 464–468 | 1 | `note` |
+
+## app/src/renderer/src/live/sandbox-core.js · 62 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `createFeed` | 13–15 | 1 |  |
+| `donate` | 24–37 |  |  |
+| `frameOf` | 46–61 | 1 |  |
+
+## app/src/renderer/src/live/sandbox.worker.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clampSpeed` | 45–47 | 1 |  |
+| `start` | 49–57 |  | `clampSpeed`, `sandbox-core.js:createFeed`, `stop` |
+| `stop` | 59–63 | 1 |  |
+| `show` | 65–89 |  | `sandbox-core.js:frameOf` |
+
+## app/src/renderer/src/live/store.ts · 214 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hasBridge` | 55–55 | 3 |  |
+| `log` | 74–74 | 4 | `model.ts:withLog` |
+| `onWorker` | 76–95 | 1 | `log` |
+| `ensureWorker` | 97–105 | 1 | `onWorker` |
+| `hookBridge` | 107–124 | 3 | `hasBridge`, `log` |
+| `setMode` | 136–148 |  | `disconnect`, `hasBridge`, `hookBridge`, `model.ts:emptyLive`, `refreshLink`, `stop` |
+| `start` | 150–156 |  | `ensureWorker`, `model.ts:emptyLive` |
+| `stop` | 158–161 | 1 |  |
+| `pause` | 163–167 |  |  |
+| `setSpeed` | 169–172 |  |  |
+| `donate` | 174–179 |  | `log` |
+| `refreshLink` | 181–185 | 2 | `hasBridge`, `hookBridge` |
+| `saveUrl` | 187–189 | 1 |  |
+| `saveToken` | 191–193 | 1 |  |
+| `connect` | 195–201 |  | `hookBridge`, `model.ts:emptyLive` |
+| `disconnect` | 203–205 | 1 |  |
+| `chaos` | 207–211 |  | `log` |
+
+## app/src/renderer/src/live/warden-core.js · 183 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `weightsParams` | 17–21 | 2 |  |
+| `slim` | 30–48 | 1 |  |
+| `evaluateJob` | 51–53 | 1 | `slim` |
+| `cellCode` | 56–61 | 1 |  |
+| `Match.constructor` | 68–75 |  |  |
+| `Match.done` | 77–79 |  |  |
+| `Match.info` | 81–84 |  |  |
+| `Match.step` | 87–102 |  |  |
+| `Match.slice` | 105–115 |  | `cellCode` |
+| `Match.view` | 117–136 |  |  |
+| `Match.result` | 138–141 |  |  |
+| `summarizeRuns` | 145–163 | 1 | `mean` |
+| `mean` | 149–149 | 1 |  |
+| `trainSession` | 169–177 | 1 |  |
+| `validationSeeds` | 180–182 | 1 |  |
+
+## app/src/renderer/src/live/warden-eval.worker.js · 19 строк
+
+_нет функций_
+
+## app/src/renderer/src/live/warden-store.ts · 232 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `idleTrainer` | 143–143 |  |  |
+| `onMessage` | 146–182 | 1 |  |
+| `ensure` | 184–190 | 2 | `onMessage` |
+| `setSpeed` | 208–211 |  |  |
+| `startMatch` | 212–216 |  | `ensure` |
+| `stopMatch` | 217–220 |  |  |
+| `startTrain` | 222–226 |  | `ensure` |
+| `stopTrain` | 227–229 |  |  |
+
+## app/src/renderer/src/live/warden.worker.js · 195 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `post` | 19–19 | 3 |  |
+| `Pool.constructor` | 24–27 |  |  |
+| `Pool.map` | 30–68 | 1 | `feed` |
+| `feed` | 37–48 | 1 | `cancelled` |
+| `getPool` | 74–87 | 1 | `post` |
+| `yieldThread` | 89–89 | 1 |  |
+| `inline` | 91–100 | 1 | `cancelled`, `warden-core.js:evaluateJob`, `yieldThread` |
+| `clampSpeed` | 109–109 | 1 |  |
+| `stopMatch` | 111–115 | 1 |  |
+| `startMatch` | 117–135 |  | `clampSpeed`, `post`, `stopMatch`, `warden-core.js:weightsParams` |
+| `startTrain` | 141–178 |  | `Pool.map`, `evaluate`, `getPool`, `inline`, `post`, `warden-core.js:summarizeRuns`, `warden-core.js:trainSession`, `warden-core.js:validationSeeds`, `warden-core.js:weightsParams` |
+| `cancelled` | 144–144 | 2 |  |
+| `evaluate` | 146–146 | 1 |  |
+
+## app/src/renderer/src/main.tsx · 15 строк
 
 _нет функций_
 
@@ -766,6 +933,14 @@ _нет функций_
 | `create` | 309–321 | 1 | `store.ts:attempt` |
 | `CommandsPage` | 342–383 |  |  |
 
+## app/src/renderer/src/pages/Director.tsx · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MenaceChart` | 10–23 |  |  |
+| `PersonaCard` | 25–61 |  |  |
+| `DirectorPage` | 63–146 |  |  |
+
 ## app/src/renderer/src/pages/Home.tsx · 363 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -801,6 +976,42 @@ _нет функций_
 | `SettingsPage` | 8–138 |  | `store.ts:attempt`, `store.ts:updateSettings` |
 | `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
 | `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
+
+## app/src/renderer/src/pages/Stream.tsx · 580 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fmtTime` | 59–62 | 1 |  |
+| `ModeSwitch` | 64–77 |  | `store.ts:attempt` |
+| `SandboxControls` | 79–121 |  | `fmtTime` |
+| `LiveControls` | 123–191 |  | `bridge.ts:BridgeService.setToken`, `bridge.ts:BridgeService.setUrl`, `store.ts:attempt`, `store.ts:saveToken`, `store.ts:saveUrl` |
+| `Hud` | 193–250 |  |  |
+| `OrderRow` | 252–268 |  |  |
+| `DonationForm` | 270–319 |  | `send` |
+| `send` | 277–283 | 1 |  |
+| `LiveChaosForm` | 321–436 |  | `store.ts:attempt` |
+| `Feeds` | 438–525 |  |  |
+| `StreamPage` | 527–579 |  | `store.ts:refreshLink` |
+
+## app/src/renderer/src/pages/Warden.tsx · 423 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `lerp` | 25–25 | 1 |  |
+| `WardenArena` | 28–130 |  | `resize` |
+| `resize` | 42–48 | 1 |  |
+| `draw` | 52–122 |  | `lerp`, `px`, `pz` |
+| `px` | 85–85 | 1 |  |
+| `pz` | 86–86 | 1 |  |
+| `MatchHud` | 132–168 |  |  |
+| `Simulator` | 170–243 |  |  |
+| `TrainChart` | 245–263 |  | `line`, `x`, `y` |
+| `x` | 251–251 | 2 |  |
+| `y` | 252–252 | 2 |  |
+| `line` | 253–253 | 1 | `x`, `y` |
+| `ValTable` | 265–293 |  |  |
+| `Trainer` | 295–400 |  | `learn.js:train` |
+| `WardenPage` | 402–422 |  |  |
 
 ## app/src/renderer/src/pages/World.tsx · 279 строк
 
@@ -838,7 +1049,7 @@ _нет функций_
 | `foods` | 74–76 | 1 |  |
 | `composePersona` | 78–102 |  | `foods`, `level`, `list` |
 
-## app/src/shared/types.ts · 336 строк
+## app/src/shared/types.ts · 415 строк
 
 _нет функций_
 
@@ -1293,7 +1504,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `BridgeHub.constructor` | 44–79 |  | `app-mock.js:now` |
+| `BridgeHub.constructor` | 44–79 |  |  |
 | `BridgeHub.open` | 84–101 |  |  |
 | `BridgeHub.message` | 104–127 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
 | `BridgeHub.closed` | 130–140 | 2 |  |
@@ -1350,7 +1561,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startBridgeServer` | 19–37 |  | `app-mock.js:now`, `token.js:verifyToken` |
+| `startBridgeServer` | 19–37 |  | `token.js:verifyToken` |
 
 ## modules/bridge/src/token.js · 68 строк
 
@@ -2019,7 +2230,7 @@ _нет функций_
 |---|---|---|---|
 | `percentile` | 7–16 | 4 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
-| `summarize` | 23–42 | 3 | `percentile` |
+| `summarize` | 23–42 | 4 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
 | `RunningStats.push` | 54–61 |  |  |
 | `RunningStats.variance` | 63–65 |  |  |
@@ -2800,7 +3011,7 @@ _нет функций_
 | `ReplayPool.record` | 151–156 | 1 |  |
 | `ReplayPool.take` | 158–160 | 1 |  |
 | `ReplayPool.size` | 162–164 |  |  |
-| `train` | 181–227 | 1 | `CEM.ask`, `CEM.params`, `CEM.tell`, `ReplayPool.add`, `ReplayPool.record`, `ReplayPool.take`, `episodeScore` |
+| `train` | 181–227 | 2 | `CEM.ask`, `CEM.params`, `CEM.tell`, `ReplayPool.add`, `ReplayPool.record`, `ReplayPool.take`, `episodeScore` |
 
 ## modules/warden-killer/src/loadout.js · 78 строк
 
@@ -2966,7 +3177,7 @@ _нет функций_
 | `Episode.observe` | 463–496 | 1 | `eyeY` |
 | `Episode.step` | 499–518 | 2 | `Episode.finish`, `Episode.stepDig`, `Episode.stepMovement`, `Episode.stepProjectiles`, `Episode.stepUse`, `Episode.throwSnowball`, `Episode.tryPlace` |
 | `Episode.finish` | 520–523 | 1 |  |
-| `runEpisode` | 530–546 |  | `Episode.observe`, `Episode.step`, `app-mock.js:now`, `summarize` |
+| `runEpisode` | 530–546 |  | `Episode.observe`, `Episode.step`, `summarize` |
 | `total` | 548–548 | 1 |  |
 | `summarize` | 555–603 | 3 | `q`, `total` |
 | `q` | 567–567 | 1 |  |
@@ -3060,13 +3271,18 @@ _нет функций_
 |---|---|---|---|
 | `warmup` | 18–30 | 1 |  |
 
-## modules/warden-killer/src/weights.js · 57 строк
+## modules/warden-killer/src/weights-format.js · 32 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `parseWeights` | 19–31 | 1 | `learn.js:clampParams` |
-| `makeWeights` | 34–36 | 1 | `learn.js:clampParams` |
-| `loadWeights` | 42–56 | 1 | `parseWeights` |
+| `parseWeights` | 14–26 | 1 | `learn.js:clampParams` |
+| `makeWeights` | 29–31 |  | `learn.js:clampParams` |
+
+## modules/warden-killer/src/weights.js · 34 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `loadWeights` | 19–33 | 1 | `weights-format.js:parseWeights` |
 
 ## modules/warden-killer/test/adapter.test.mjs · 382 строк
 
@@ -3128,33 +3344,38 @@ _нет функций_
 | `flatArena` | 16–18 |  | `flatWorld` |
 | `land` | 74–80 |  | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
 
-## scripts/bench/app-mock.js · 198 строк
+## scripts/bench/app-mock.js · 236 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `now` | 8–8 | 5 |  |
-| `emit` | 10–13 | 1 |  |
+| `now` | 8–8 | 2 |  |
+| `emit` | 10–13 | 2 |  |
 | `live` | 40–62 | 1 |  |
 | `botStatus` | 63–70 | 1 | `live`, `now` |
 | `ok` | 86–86 |  |  |
-| `on` | 118–123 |  |  |
-| `start` | 132–158 |  | `botStatus`, `emit`, `every`, `now`, `stop` |
-| `every` | 134–147 | 1 |  |
-| `stop` | 159–161 | 1 |  |
-| `begin` | 167–180 |  |  |
-| `loop` | 173–178 |  |  |
-| `end` | 181–184 |  |  |
+| `setLink` | 90–94 |  | `emit` |
+| `bridgeBatch` | 107–122 | 1 |  |
+| `on` | 155–160 |  |  |
+| `start` | 169–196 |  | `botStatus`, `bridgeBatch`, `emit`, `every`, `now`, `stop` |
+| `every` | 171–184 | 1 |  |
+| `stop` | 197–199 | 1 |  |
+| `begin` | 205–218 |  |  |
+| `loop` | 211–216 |  |  |
+| `end` | 219–222 |  |  |
 
-## scripts/bench/app-renderer-bench.mjs · 111 строк
+## scripts/bench/app-renderer-bench.mjs · 147 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `opt` | 26–29 |  |  |
-| `r2` | 41–41 | 2 |  |
-| `cdpMetrics` | 43–46 | 1 |  |
-| `runScenario` | 48–72 | 1 | `busy`, `cdpMetrics`, `r2`, `stats.js:summarize` |
-| `busy` | 60–60 | 1 | `r2` |
-| `runBench` | 74–95 |  | `runScenario`, `serve.mjs:startStaticServer` |
+| `setup` | 44–48 | 1 |  |
+| `setup` | 55–62 | 1 |  |
+| `setup` | 68–72 | 1 |  |
+| `r2` | 76–76 | 2 |  |
+| `cdpMetrics` | 78–81 | 1 |  |
+| `runScenario` | 83–108 | 1 | `busy`, `cdpMetrics`, `r2`, `setup`, `stats.js:summarize` |
+| `busy` | 96–96 | 1 | `r2` |
+| `runBench` | 110–131 |  | `runScenario`, `serve.mjs:startStaticServer` |
 
 ## scripts/bench/chaos-stream.mjs · 432 строк
 
@@ -3291,7 +3512,7 @@ _нет функций_
 | `q` | 38–38 | 1 |  |
 | `mean` | 39–39 | 1 |  |
 | `selectModel` | 58–60 | 1 |  |
-| `main` | 62–142 |  | `evaluate`, `learn.js:train`, `opt`, `selectModel`, `summarizeRuns`, `weights.js:makeWeights` |
+| `main` | 62–142 |  | `evaluate`, `learn.js:train`, `opt`, `selectModel`, `summarizeRuns` |
 | `evaluate` | 76–79 | 1 |  |
 
 ## scripts/bench/warden-validate.mjs · 235 строк
@@ -3326,6 +3547,23 @@ _нет функций_
 | `stripCommentsAndStrings` | 52–57 |  |  |
 | `check` | 60–60 |  |  |
 | `runChecks` | 181–195 |  |  |
+
+## scripts/e2e/app-electron.mjs · 409 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 40–43 |  |  |
+| `r2` | 48–48 | 1 |  |
+| `check` | 50–54 | 1 |  |
+| `main` | 119–378 |  | `attr`, `check`, `field`, `input`, `nav`, `onConsole`, `r2`, `setRange`, `shot`, `stats.js:summarize` |
+| `onConsole` | 129–131 | 1 |  |
+| `shot` | 144–148 | 1 |  |
+| `nav` | 149–149 | 1 |  |
+| `field` | 150–150 | 3 |  |
+| `input` | 151–151 | 1 | `field` |
+| `setRange` | 152–153 | 1 | `field` |
+| `attr` | 159–159 | 1 |  |
+| `loop` | 189–199 |  |  |
 
 ## scripts/gen-code-map.mjs · 495 строк
 

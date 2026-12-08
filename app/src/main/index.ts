@@ -14,6 +14,7 @@ import { BotManager } from './services/bots'
 import { FeedService } from './services/feed'
 import { TtsService } from './services/tts'
 import { testAi } from './services/aiTest'
+import { BridgeService, normalizeBridgeUrl } from './services/bridge'
 import { applySettingsPatch, normalizeCharacter, normalizeCommand, normalizeSettings } from './sanitize'
 
 const TOTAL_MEM_MB = Math.round(totalmem() / 1024 / 1024)
@@ -104,6 +105,16 @@ function bootstrap(): void {
     feed
   )
   const tts = new TtsService()
+  const bridge = new BridgeService(
+    new JsonStore<{ url: string }>(paths.bridge, () => ({ url: '' }), (raw) => {
+      try {
+        return { url: normalizeBridgeUrl((raw as { url?: unknown } | null)?.url) }
+      } catch {
+        return { url: '' }
+      }
+    }),
+    new SecretStore(paths.bridgeToken)
+  )
 
   const settingsView = (): SettingsView => ({
     settings: settings(),
@@ -136,6 +147,8 @@ function bootstrap(): void {
     if (s.state === 'stopped' || s.state === 'crashed') void bots.stopAll()
   })
   bots.on('status', (s) => send('bot-status', s))
+  bridge.on('state', (s) => send('bridge-state', s))
+  bridge.on('batch', (b) => send('bridge-batch', b))
   bots.on('log', (characterId, line) => send('bot-log', { characterId, line }))
   bots.on('speech', (characterId, text) => {
     const c = characterStore.get().find((x) => x.id === characterId)
@@ -277,6 +290,13 @@ function bootstrap(): void {
 
     'feed.recent': () => feed.recent(),
 
+    'bridge.status': () => bridge.status(),
+    'bridge.setUrl': (url: string) => bridge.setUrl(url),
+    'bridge.setToken': (token: string | null) => bridge.setToken(token),
+    'bridge.connect': () => bridge.connect(),
+    'bridge.disconnect': () => bridge.disconnect(),
+    'bridge.chaos': (effect: string, params: Record<string, unknown>, amount?: number) => bridge.chaos(effect, params, amount),
+
     'voice.list': () => VOICES,
     'voice.preview': async (voice: string, rate: number, pitch: number, text: string) => {
       const audio = await tts.synth(String(text || 'Привет! Так звучит мой голос.'), voice, Number(rate) || 1, Number(pitch) || 0)
@@ -297,6 +317,7 @@ function bootstrap(): void {
   void server.refreshInstalled()
 
   app.on('before-quit', (event) => {
+    bridge.dispose()
     if (quitting) return
     const busy = bots.runningIds().length > 0 || server.status().state !== 'stopped'
     if (!busy || server.status().state === 'not-installed') return

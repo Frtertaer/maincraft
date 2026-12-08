@@ -85,6 +85,42 @@
   const serverLogs = Array.from({ length: 1500 }, (_, i) => ({ ts: now() - 100000 + i * 50, stream: "out", text: `[12:00:${String(i % 60).padStart(2, "0")} INFO]: стартовая строка ${i}` }));
   const ok = (v) => Promise.resolve(v);
 
+  // ---- мост VPS (main-процесс): статус и пакеты, как у BridgeService; поток — __flood.start({ bridgePerSec }) ----
+  let link = { state: "idle", url: "ws://127.0.0.1:8765/bridge", hasToken: true, tokenEncrypted: true, tokenRole: "app", tokenExpiresAt: now() + 3600000, info: null, sessionId: null, channels: [], stats: null };
+  const setLink = (patch) => {
+    link = { ...link, ...patch };
+    emit("bridge-state", link);
+    return link;
+  };
+  const bridge = {
+    status: () => ok(link),
+    setUrl: (url) => ok(setLink({ url })),
+    setToken: (token) => ok(setLink({ hasToken: token !== null })),
+    connect: () => {
+      setTimeout(() => setLink({ state: "open", info: "новая сессия", sessionId: "mock-session", channels: ["world", "bot", "warden", "chaos", "telemetry", "control"], stats: { connects: 1, reconnects: 0, resumed: 0, messages: 0, keyframes: 1, deltas: 0, errors: 0, rttMs: 12 } }), 30);
+      return ok(setLink({ state: "connecting", info: null }));
+    },
+    disconnect: () => ok(setLink({ state: "stopped" })),
+    chaos: () => ok({ requestId: `mock-${now()}`, ok: true, reason: null }),
+  };
+  let bridgeTick = 0;
+  const bridgeBatch = (mobs) => {
+    bridgeTick++;
+    const t = bridgeTick;
+    const entities = [{ id: 7, type: "player", x: Math.sin(t / 40) * 4, y: 64, z: Math.cos(t / 40) * 4, yaw: (t * 3) % 360, hp: 18, maxHp: 20, flags: 0 }];
+    for (let i = 0; i < mobs; i++) {
+      const a = (i / mobs) * Math.PI * 2 + t / 120;
+      const r = 6 + (i % 7) * 3;
+      entities.push({ id: 100 + i, type: ["zombie", "skeleton", "spider", "creeper", "witch"][i % 5], x: Math.cos(a) * r, y: 64, z: Math.sin(a) * r, yaw: (a * 180) / Math.PI, hp: 20, maxHp: 20, flags: i % 11 === 0 ? 1 : 0 });
+    }
+    const msgs = [];
+    if (t % 10 === 0) msgs.push({ t: "bot.status", tick: t, d: { username: "Streamer", entityId: 7, health: 18, maxHealth: 20, food: 17, inventory: [{ name: "cobblestone", count: 64 }], curses: [] } });
+    if (t % 5 === 0) msgs.push({ t: "warden.state", tick: t, d: { present: true, id: 55, anger: 40 + (t % 40), angerLevel: "agitated", pose: "sniff", dist: 12.5, hunting: false } });
+    if (t % 20 === 0) msgs.push({ t: "telemetry.server", tick: t, d: { tps: 20, mspt: { p50: 1.1, p95: 2.2, p99: 3.4 }, bridgeMs: { p99: 0.3 }, players: 1, entities: mobs + 1, clients: 1 } });
+    if (t % 40 === 0) msgs.push({ t: "chaos.event", tick: t, d: { id: `ev-${t}`, source: "donationalerts", effect: "taunt", viewer: `Зритель${t % 13}`, status: "executed", reason: null, target: { type: "zombie", name: null } } });
+    return { msgs, world: { tick: t, entities }, dropped: 0 };
+  };
+
   window.maincraft = {
     app: {
       info: () => ok({ version: "0.1.0", platform: "linux", dataDir: "/tmp/maincraft", totalMemMb: 16000, agentFound: true }),
@@ -115,6 +151,7 @@
     },
     feed: { recent: () => ok([]) },
     voice: { list: () => ok([]), preview: () => ok(undefined) },
+    bridge,
     on(event, listener) {
       let set = listeners.get(event);
       if (!set) listeners.set(event, (set = new Set()));
@@ -129,7 +166,7 @@
   const timers = [];
   window.__flood = {
     emitted: 0,
-    start({ feedPerSec = 0, serverLogPerSec = 0, botLogPerSec = 0, statusPerSec = 0 } = {}) {
+    start({ feedPerSec = 0, serverLogPerSec = 0, botLogPerSec = 0, statusPerSec = 0, bridgePerSec = 0, bridgeMobs = 60 } = {}) {
       this.stop();
       const every = (perSec, fn) => {
         if (!perSec) return;
@@ -155,6 +192,7 @@
         tickSeq++;
         emit("bot-status", botStatus(tickSeq % 6));
       });
+      every(bridgePerSec, () => emit("bridge-batch", bridgeBatch(bridgeMobs)));
     },
     stop() {
       while (timers.length) clearInterval(timers.pop());

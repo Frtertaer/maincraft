@@ -265,6 +265,72 @@ export interface AppInfo {
 
 export type Unsubscribe = () => void
 
+/** Live VPS Bridge: the app is a client of the server's bridge (role "app"); the token never leaves the main process. */
+export type BridgeLinkState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'unauthorized' | 'protocol_error' | 'stopped'
+
+export interface BridgeLinkStats {
+  connects: number
+  reconnects: number
+  resumed: number
+  messages: number
+  keyframes: number
+  deltas: number
+  errors: number
+  rttMs: number | null
+  acks: number
+  resent: number
+}
+
+export interface BridgeStatus {
+  state: BridgeLinkState
+  url: string
+  hasToken: boolean
+  /** False when the OS keychain is unavailable and the token is stored obfuscated only. */
+  tokenEncrypted: boolean
+  /** Claims of the stored token (not secret): role and expiry, ms Unix. */
+  tokenRole: string | null
+  tokenExpiresAt: number | null
+  /** Human-readable reason of the last state change (close code, retry delay). */
+  info: string | null
+  sessionId: string | null
+  channels: string[]
+  stats: BridgeLinkStats | null
+}
+
+/** An entity of the bridge world (type is the Minecraft entity type, e.g. "zombie"). */
+export interface BridgeEntity {
+  id: number
+  type: string
+  x: number
+  y: number
+  z: number
+  yaw: number
+  hp: number
+  maxHp: number
+  flags: number
+}
+
+/** A channel message from the server (bot.status, warden.state, chaos.event, telemetry.server, …). */
+export interface BridgeWireMessage {
+  t: string
+  tick: number
+  d: Record<string, unknown>
+}
+
+/** Messages of the last ~50 ms plus the world when it changed. */
+export interface BridgeBatch {
+  msgs: BridgeWireMessage[]
+  world: { tick: number; entities: BridgeEntity[] } | null
+  /** Messages dropped because the batch overflowed (the renderer shows it). */
+  dropped: number
+}
+
+export interface BridgeAck {
+  requestId: string
+  ok: boolean
+  reason: string | null
+}
+
 export interface MaincraftEvents {
   'server-status': ServerStatus
   'server-log': LogLine
@@ -274,6 +340,8 @@ export interface MaincraftEvents {
   'install-progress': InstallProgress
   'runtime-state': RuntimeState
   speech: SpeechEvent
+  'bridge-state': BridgeStatus
+  'bridge-batch': BridgeBatch
 }
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
@@ -330,6 +398,17 @@ export interface MaincraftApi {
   voice: {
     list(): Promise<VoiceInfo[]>
     preview(voice: string, rate: number, pitch: number, text: string): Promise<SpeechEvent>
+  }
+  bridge: {
+    status(): Promise<BridgeStatus>
+    /** wss://host/path, or ws:// to a loopback address (SSH tunnel). */
+    setUrl(url: string): Promise<BridgeStatus>
+    /** Stored encrypted in the main process; null removes it. Never returned to the UI. */
+    setToken(token: string | null): Promise<BridgeStatus>
+    connect(): Promise<BridgeStatus>
+    disconnect(): Promise<BridgeStatus>
+    /** control.chaos: an effect from the catalog; resolves with the server's ack. */
+    chaos(effect: string, params: Record<string, string | number>, amount?: number): Promise<BridgeAck>
   }
   on<E extends keyof MaincraftEvents>(event: E, listener: (payload: MaincraftEvents[E]) => void): Unsubscribe
 }

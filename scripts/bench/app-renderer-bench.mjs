@@ -36,6 +36,41 @@ export const SCENARIOS = [
   { name: "home: лента 60/с + статусы 12/с", nav: "Главная", flood: { feedPerSec: 60, statusPerSec: 12 } },
   { name: "world: лог сервера 200/с + статусы 12/с", nav: "Мир", flood: { serverLogPerSec: 200, statusPerSec: 12 } },
   { name: "journal: лог сервера 200/с", nav: "Журнал", flood: { serverLogPerSec: 200 } },
+  // M5: песочница в Web Worker ×8 (160 тиков/с), радар на canvas, ленты; Директор и личности из той же песочницы
+  {
+    name: "stream: песочница ×8 + радар + ленты",
+    nav: "Стрим",
+    flood: {},
+    async setup(page) {
+      await page.getByRole("radio", { name: "×8" }).first().click();
+      await page.getByRole("button", { name: "Запустить песочницу" }).click();
+      await page.waitForFunction(() => document.querySelector(".live-meta")?.getAttribute("data-run") === "running", null, { timeout: 20000 });
+    },
+  },
+  { name: "director: угроза, адаптация, личности (песочница ×8)", nav: "Директор", flood: {} },
+  {
+    name: "warden: бой ×8 + арена (песочница остановлена)",
+    nav: "Варден",
+    flood: {},
+    async setup(page) {
+      await page.locator("nav.nav").getByRole("button", { name: "Стрим" }).click();
+      await page.getByRole("button", { name: "Остановить" }).first().click();
+      await page.locator("nav.nav").getByRole("button", { name: "Варден" }).click();
+      await page.getByRole("radio", { name: "×8" }).first().click();
+      await page.getByRole("button", { name: "Начать бой" }).click();
+      await page.waitForFunction(() => Number(document.querySelector("[data-tick]")?.getAttribute("data-tick") ?? 0) > 0, null, { timeout: 20000 });
+    },
+  },
+  {
+    name: "live: мост 20 пакетов/с, 60 мобов на радаре",
+    nav: "Стрим",
+    flood: { bridgePerSec: 20, bridgeMobs: 60 },
+    async setup(page) {
+      await page.getByRole("radio", { name: "Live VPS" }).click();
+      await page.getByRole("button", { name: "Подключиться" }).click();
+      await page.waitForFunction(() => document.querySelector(".live-meta")?.getAttribute("data-state") === "open", null, { timeout: 10000 });
+    },
+  },
 ];
 
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -46,7 +81,8 @@ async function cdpMetrics(cdp) {
 }
 
 async function runScenario(page, cdp, sc) {
-  await page.getByRole("button", { name: sc.nav, exact: false }).first().click();
+  await page.locator("nav.nav").getByRole("button", { name: sc.nav, exact: false }).first().click();
+  if (sc.setup) await sc.setup(page);
   await page.waitForTimeout(600);
   await page.evaluate((flood) => window.__flood.start(flood), sc.flood);
   await page.waitForTimeout(1000); // прогрев: списки заполнились

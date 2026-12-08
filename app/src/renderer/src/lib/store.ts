@@ -20,6 +20,9 @@ export type Route =
   | { page: 'characters'; id?: string }
   | { page: 'commands'; id?: string }
   | { page: 'world' }
+  | { page: 'stream' }
+  | { page: 'director' }
+  | { page: 'warden' }
   | { page: 'journal'; source?: string }
   | { page: 'settings' }
 

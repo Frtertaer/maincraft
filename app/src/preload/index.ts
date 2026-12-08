@@ -68,6 +68,14 @@ const api: MaincraftApi = {
     list: () => call('voice.list'),
     preview: (voice, rate, pitch, text) => call('voice.preview', voice, rate, pitch, text)
   },
+  bridge: {
+    status: () => call('bridge.status'),
+    setUrl: (url) => call('bridge.setUrl', url),
+    setToken: (token) => call('bridge.setToken', token),
+    connect: () => call('bridge.connect'),
+    disconnect: () => call('bridge.disconnect'),
+    chaos: (effect, params, amount) => call('bridge.chaos', effect, params, amount)
+  },
   on(event, listener) {
     let set = listeners.get(event)
     if (!set) listeners.set(event, (set = new Set()))

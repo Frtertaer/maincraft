@@ -9,6 +9,9 @@ import { CommandsPage } from './pages/Commands'
 import { WorldPage } from './pages/World'
 import { JournalPage } from './pages/Journal'
 import { SettingsPage } from './pages/Settings'
+import { StreamPage } from './pages/Stream'
+import { DirectorPage } from './pages/Director'
+import { WardenPage } from './pages/Warden'
 import { Onboarding } from './pages/Onboarding'
 
 const NAV: Array<{ page: Route['page']; label: string; icon: IconName }> = [
@@ -16,6 +19,9 @@ const NAV: Array<{ page: Route['page']; label: string; icon: IconName }> = [
   { page: 'characters', label: 'Персонажи', icon: 'characters' },
   { page: 'commands', label: 'Команды', icon: 'commands' },
   { page: 'world', label: 'Мир', icon: 'world' },
+  { page: 'stream', label: 'Стрим', icon: 'stream' },
+  { page: 'director', label: 'Директор', icon: 'director' },
+  { page: 'warden', label: 'Варден', icon: 'warden' },
   { page: 'journal', label: 'Журнал', icon: 'journal' },
   { page: 'settings', label: 'Настройки', icon: 'settings' }
 ]
@@ -118,6 +124,12 @@ function Page() {
       return <CommandsPage selectedId={route.id} />
     case 'world':
       return <WorldPage />
+    case 'stream':
+      return <StreamPage />
+    case 'director':
+      return <DirectorPage />
+    case 'warden':
+      return <WardenPage />
     case 'journal':
       return <JournalPage source={route.source} />
     case 'settings':
