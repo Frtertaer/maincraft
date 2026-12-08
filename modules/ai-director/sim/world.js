@@ -12,7 +12,7 @@
  * Ресурсы бота тоже честные: стрелы, блоки, еда (голод, насыщение, истощение, регенерация FoodData), щит
  * с задержкой 5 тиков и отключением топором, отбрасывание. Стрелы и зелья летят по тикам с гравитацией
  * и сопротивлением воздуха и попадают в первое тело на пути (свои тоже). Эффекты зелий ведьмы: замедление,
- * яд (магия: мимо брони и щита), слабость, урон.
+ * яд (магия: мимо брони и щита), слабость, урон. Подкрадывание (act.sneak): ввод × 0.3, 1.3 блока/с, шаги без шума.
  */
 import { Rng } from "../../core/src/rng.js";
 import { SOLID, WATER, LAVA } from "../src/grid.js";
@@ -52,6 +52,15 @@ export const BOT = Object.freeze({
   steakSaturation: 12.8,
   placeCooldown: 4,
   pillarStepTicks: 7, // прыжок (0.42) и блок под себя в верхней точке
+});
+
+/**
+ * Еда: стейк (питательность 8, насыщение 12.8) и гнилая плоть (4 и 0.8; с вероятностью 0.8 — Голод I на 30 с,
+ * истощение 0.005 за тик) — её подкладывает проклятие хаоса.
+ */
+export const FOODS = Object.freeze({
+  steak: Object.freeze({ food: BOT.steakFood, saturation: BOT.steakSaturation, hunger: null }),
+  rotten_flesh: Object.freeze({ food: 4, saturation: 0.8, hunger: Object.freeze({ chance: 0.8, ticks: 600, exhaustion: 0.005 }) }),
 });
 
 /** Отбрасывание игрока ударом моба (LivingEntity.knockback 0.4): около двух блоков. */
@@ -121,10 +130,12 @@ export class Bot {
     this.placeCd = 0;
     this.pillarT = 0;
     this.sprinting = false;
+    this.sneaking = false;
     this.lastHurtTick = -1e9;
     this.lastHitBy = null;
     this.lastHitTick = -1e9;
-    this.effects = { slowness: 0, poison: 0, weakness: 0 };
+    this.effects = { slowness: 0, poison: 0, weakness: 0, hunger: 0 };
+    this.foodKind = "steak"; // что лежит в слоте еды (проклятие хаоса меняет на гнилую плоть)
     this.stats = {
       damageTaken: 0,
       damageDealt: 0,
@@ -958,6 +969,11 @@ export class World {
     }
     if (e.slowness > 0) e.slowness--;
     if (e.weakness > 0) e.weakness--;
+    // Голод (MobEffects.HUNGER I): истощение 0.005 за тик
+    if (e.hunger > 0) {
+      b.exhaustion += FOODS.rotten_flesh.hunger.exhaustion;
+      e.hunger--;
+    }
   }
 
   /** Действие бота: еда, щит, лук, меч, блоки, движение. */
@@ -978,8 +994,10 @@ export class World {
       if (b.eatT >= BOT.eatTicks) {
         b.eatT = 0;
         b.steaks--;
-        b.food = Math.min(20, b.food + BOT.steakFood);
-        b.saturation = Math.min(b.food, b.saturation + BOT.steakSaturation);
+        const f = FOODS[b.foodKind] ?? FOODS.steak;
+        b.food = Math.min(20, b.food + f.food);
+        b.saturation = Math.min(b.food, b.saturation + f.saturation);
+        if (f.hunger && this.rng.chance(f.hunger.chance)) b.effects.hunger = Math.max(b.effects.hunger, f.hunger.ticks);
         b.stats.steaksEaten++;
       }
     } else b.eatT = 0;
@@ -1050,10 +1068,13 @@ export class World {
     const x0 = b.x;
     const z0 = b.z;
     b.sprinting = false;
+    b.sneaking = !!a.sneak;
     if (a.move && !a.pillar) {
       const slow = b.eatT > 0 || b.drawT > 0 || b.blocking;
-      b.sprinting = !!a.sprint && !slow && b.food > 6;
+      b.sprinting = !!a.sprint && !slow && !b.sneaking && b.food > 6;
       let speed = slow ? PLAYER_SPEED.usingItem : b.sprinting ? PLAYER_SPEED.sprint : PLAYER_SPEED.walk;
+      // подкрадывание: ввод × 0.3 поверх всего остального (с предметом в руке — 0.2 × 0.3)
+      if (b.sneaking) speed *= PLAYER_SPEED.sneak / PLAYER_SPEED.walk;
       if (b.effects.slowness > 0) speed *= WITCH_POTIONS.slowness.speedMul;
       this.moveBot(a.move.x, a.move.z, speed);
     } else this.settle(b, null);
@@ -1063,7 +1084,7 @@ export class World {
     if (b.sprinting) {
       b.exhaustion += 0.1 * dist;
       this.noise(b.x, b.z, 8, "sprint");
-    } else if (dist > 0.05) this.noise(b.x, b.z, 4, "step");
+    } else if (dist > 0.05 && !b.sneaking) this.noise(b.x, b.z, 4, "step"); // крадущийся шагает беззвучно
   }
 
   /** Шаг бота: ступень 1 блок, вода (×0.45), мобы — препятствия (кроме тех, с кем уже пересёкся). */

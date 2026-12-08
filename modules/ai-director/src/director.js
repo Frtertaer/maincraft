@@ -734,13 +734,29 @@ export class AIDirector {
 
   /**
    * Появление вне бюджета (события хаоса, стресс-тест): моб в отряде squad (или в новом отряде с планом
-   * plan), точка — вне взгляда игрока, как у волн. Лимит живых мобов соблюдается.
+   * plan), точка — вне взгляда игрока, как у волн, или свободная клетка рядом с at (до 3 блоков), если хост
+   * выбрал место сам. Лимит живых мобов соблюдается.
    * @returns {MobBrain|null}
    */
-  forceSpawn(kind, { squad = null, plan = "assault", opts = {}, nemesisId = null } = {}) {
+  forceSpawn(kind, { squad = null, plan = "assault", opts = {}, nemesisId = null, at = null } = {}) {
     if (!MOBS[kind]) throw new Error(`AIDirector.forceSpawn: неизвестный вид ${kind}`);
     const sq = squad ?? this.squads.create(this.tickNo, plan);
-    return this.doSpawn(kind, opts, { squad: sq, nemesisId, now: this.tickNo });
+    return this.doSpawn(kind, opts, { squad: sq, nemesisId, now: this.tickNo }, at);
+  }
+
+  /**
+   * Всплеск угрозы от события хаоса (вне тика или в тике): шкала растёт, разведка переходит в давление.
+   * Событие phase уйдёт с ближайшим тиком, как у forceSpawn.
+   * @returns {{phase: string, menace: number, changed: boolean}}
+   */
+  surge(amount) {
+    const change = this.menace.surge(amount);
+    if (change) {
+      this.emit({ type: "phase", phase: change, menace: +this.menace.menace.toFixed(3) });
+      this.waveSquad = null;
+    }
+    this.emit({ type: "surge", amount, menace: +this.menace.menace.toFixed(3), phase: this.menace.phase });
+    return { phase: this.menace.phase, menace: this.menace.menace, changed: !!change };
   }
 
   spawnWave(now, b) {

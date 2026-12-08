@@ -1,0 +1,3526 @@
+{
+  "generatedAt": "2026-12-08T05:04:42.888Z",
+  "pass": false,
+  "problems": [
+    "смертей с лимитером 30 против 33 у наивного: p = 0.40065 ≥ 0.05"
+  ],
+  "thresholds": {
+    "lost": 0,
+    "inFlight": 0,
+    "hostErrors": 0,
+    "violations": 0,
+    "minDangerGapSec": 10,
+    "nemesisInView": 0,
+    "limiterVsNaiveP": 0.05,
+    "limiterVsNoneP": 0.05,
+    "latencyMaxSec": 840,
+    "chaosUpdateP99Ms": 2,
+    "tickP99Ms": 2
+  },
+  "seeds": {
+    "prefix": "chaos",
+    "from": 0,
+    "to": 47,
+    "minutes": 30,
+    "drainMinutes": 12,
+    "variants": [
+      "none",
+      "limiter",
+      "riskless",
+      "naive"
+    ]
+  },
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "node": "v22.23.5",
+  "workers": 4,
+  "seconds": 135.9,
+  "totals": {
+    "none": {
+      "streams": 48,
+      "hours": 33.6,
+      "scenes": 696,
+      "deepScenes": 359,
+      "deaths": 30,
+      "deathsPerHour": 0.893,
+      "deathsBy": {
+        "director": 23,
+        "chaos_mob": 0,
+        "warden": 5,
+        "other": 2
+      },
+      "deathsAfterDanger": 0,
+      "menace": 0.5546,
+      "peakShare": 0.0993,
+      "risk": 0.4889,
+      "riskHighShare": 0.5171,
+      "damagePerMin": 12.888,
+      "paid": 6128,
+      "value": 1549274.22,
+      "lost": 0,
+      "inFlight": 0,
+      "queueLeft": 0,
+      "poolsLeft": 0,
+      "byState": {},
+      "violations": 0,
+      "latency": null,
+      "fires": {},
+      "director": null,
+      "dangerFires": {
+        "n": 0,
+        "riskMean": null,
+        "riskMax": null
+      },
+      "minDangerGap": null,
+      "host": {
+        "executed": {},
+        "failed": {},
+        "reasons": {},
+        "errors": 0,
+        "nemesisSpawned": 0,
+        "nemesisInView": 0,
+        "mutations": 0,
+        "lures": 0,
+        "lureFromBot": null,
+        "curses": {}
+      },
+      "taunts": 0,
+      "warden": {
+        "emerged": 590,
+        "heard": 49,
+        "melee": 5,
+        "booms": 0
+      },
+      "policy": {
+        "silent": 2152,
+        "evade": 40823,
+        "flee": 465,
+        "fumbles": 0,
+        "fumbleTicks": 0,
+        "rottenSkipped": 0,
+        "rottenEaten": 0
+      }
+    },
+    "limiter": {
+      "streams": 48,
+      "hours": 33.6,
+      "scenes": 697,
+      "deepScenes": 355,
+      "deaths": 30,
+      "deathsPerHour": 0.893,
+      "deathsBy": {
+        "director": 13,
+        "chaos_mob": 2,
+        "warden": 12,
+        "other": 3
+      },
+      "deathsAfterDanger": 5,
+      "menace": 0.5685,
+      "peakShare": 0.1061,
+      "risk": 0.4783,
+      "riskHighShare": 0.5055,
+      "damagePerMin": 11.45,
+      "paid": 6135,
+      "value": 1549155.44,
+      "lost": 0,
+      "inFlight": 0,
+      "queueLeft": 0,
+      "poolsLeft": 0,
+      "byState": {
+        "executed": 5333,
+        "tribute": 802
+      },
+      "violations": 0,
+      "latency": {
+        "n": 5333,
+        "p50": 34.8,
+        "p90": 237.8,
+        "p95": 398.5,
+        "max": 803.3
+      },
+      "fires": {
+        "taunt": 1605,
+        "boss_mutation": 384,
+        "menace_surge": 1279,
+        "warden_lure": 80,
+        "nemesis": 364,
+        "inventory_curse": 327
+      },
+      "director": {
+        "executed": 4039,
+        "failed": 1024,
+        "retries": 780,
+        "downgraded": 941,
+        "overlayOnly": 32
+      },
+      "dangerFires": {
+        "n": 1155,
+        "riskMean": 0.289,
+        "riskMax": 0.8
+      },
+      "minDangerGap": 10,
+      "host": {
+        "executed": {
+          "taunt": 1573,
+          "boss_mutation": 384,
+          "menace_surge": 1279,
+          "warden_lure": 80,
+          "nemesis": 364,
+          "inventory_curse": 327
+        },
+        "failed": {
+          "taunt": 213,
+          "boss_mutation": 37,
+          "warden_lure": 773,
+          "nemesis": 1
+        },
+        "reasons": {
+          "taunt:no_mob": 213,
+          "boss_mutation:no_boss": 37,
+          "warden_lure:warden_far": 111,
+          "warden_lure:no_warden": 622,
+          "warden_lure:warden_busy": 40,
+          "nemesis:no_spot": 1
+        },
+        "errors": 0,
+        "nemesisSpawned": 364,
+        "nemesisInView": 0,
+        "mutations": 384,
+        "lures": 80,
+        "lureFromBot": {
+          "mean": 13.1,
+          "min": 10.3,
+          "max": 15.7
+        },
+        "curses": {
+          "rotten_food": 160,
+          "shuffle_hotbar": 167
+        }
+      },
+      "taunts": 1573,
+      "warden": {
+        "emerged": 574,
+        "heard": 155,
+        "melee": 12,
+        "booms": 0
+      },
+      "policy": {
+        "silent": 3584,
+        "evade": 43227,
+        "flee": 1166,
+        "fumbles": 1223,
+        "fumbleTicks": 3512,
+        "rottenSkipped": 19525,
+        "rottenEaten": 59
+      }
+    },
+    "riskless": {
+      "streams": 48,
+      "hours": 33.6,
+      "scenes": 708,
+      "deepScenes": 360,
+      "deaths": 43,
+      "deathsPerHour": 1.28,
+      "deathsBy": {
+        "director": 20,
+        "chaos_mob": 2,
+        "warden": 19,
+        "other": 2
+      },
+      "deathsAfterDanger": 15,
+      "menace": 0.5719,
+      "peakShare": 0.1002,
+      "risk": 0.4685,
+      "riskHighShare": 0.4953,
+      "damagePerMin": 12.07,
+      "paid": 6139,
+      "value": 1553136.14,
+      "lost": 0,
+      "inFlight": 0,
+      "queueLeft": 0,
+      "poolsLeft": 0,
+      "byState": {
+        "executed": 5669,
+        "tribute": 470
+      },
+      "violations": 0,
+      "latency": {
+        "n": 5669,
+        "p50": 24.5,
+        "p90": 214.5,
+        "p95": 371.8,
+        "max": 782
+      },
+      "fires": {
+        "taunt": 1404,
+        "nemesis": 475,
+        "menace_surge": 1509,
+        "boss_mutation": 428,
+        "inventory_curse": 415,
+        "warden_lure": 114
+      },
+      "director": {
+        "executed": 4345,
+        "failed": 1752,
+        "retries": 1277,
+        "downgraded": 1261,
+        "overlayOnly": 29
+      },
+      "dangerFires": {
+        "n": 1432,
+        "riskMean": 0,
+        "riskMax": 0
+      },
+      "minDangerGap": 10,
+      "host": {
+        "executed": {
+          "taunt": 1375,
+          "nemesis": 475,
+          "menace_surge": 1509,
+          "boss_mutation": 428,
+          "inventory_curse": 415,
+          "warden_lure": 114
+        },
+        "failed": {
+          "taunt": 210,
+          "warden_lure": 1501,
+          "boss_mutation": 38,
+          "nemesis": 3
+        },
+        "reasons": {
+          "taunt:no_mob": 210,
+          "warden_lure:no_warden": 1183,
+          "warden_lure:warden_far": 239,
+          "warden_lure:warden_busy": 79,
+          "boss_mutation:no_boss": 38,
+          "nemesis:no_spot": 3
+        },
+        "errors": 0,
+        "nemesisSpawned": 475,
+        "nemesisInView": 0,
+        "mutations": 428,
+        "lures": 114,
+        "lureFromBot": {
+          "mean": 12.7,
+          "min": 6.5,
+          "max": 15.8
+        },
+        "curses": {
+          "rotten_food": 214,
+          "shuffle_hotbar": 201
+        }
+      },
+      "taunts": 1375,
+      "warden": {
+        "emerged": 562,
+        "heard": 237,
+        "melee": 18,
+        "booms": 1
+      },
+      "policy": {
+        "silent": 5582,
+        "evade": 46664,
+        "flee": 2187,
+        "fumbles": 1342,
+        "fumbleTicks": 3877,
+        "rottenSkipped": 32306,
+        "rottenEaten": 145
+      }
+    },
+    "naive": {
+      "streams": 48,
+      "hours": 33.6,
+      "scenes": 696,
+      "deepScenes": 355,
+      "deaths": 33,
+      "deathsPerHour": 0.982,
+      "deathsBy": {
+        "director": 22,
+        "chaos_mob": 1,
+        "warden": 9,
+        "other": 1
+      },
+      "deathsAfterDanger": 10,
+      "menace": 0.5716,
+      "peakShare": 0.1004,
+      "risk": 0.4702,
+      "riskHighShare": 0.4954,
+      "damagePerMin": 11.87,
+      "paid": 6143,
+      "value": 1554048.14,
+      "lost": 0,
+      "inFlight": 0,
+      "queueLeft": 0,
+      "poolsLeft": 0,
+      "byState": {
+        "executed": 5677,
+        "tribute": 466
+      },
+      "violations": 0,
+      "latency": {
+        "n": 5677,
+        "p50": 6,
+        "p90": 180,
+        "p95": 182,
+        "max": 207.3
+      },
+      "fires": {
+        "taunt": 1403,
+        "nemesis": 480,
+        "menace_surge": 1538,
+        "boss_mutation": 425,
+        "inventory_curse": 415,
+        "warden_lure": 88
+      },
+      "director": {
+        "executed": 4349,
+        "failed": 1865,
+        "retries": 1309,
+        "downgraded": 1288,
+        "overlayOnly": 28
+      },
+      "dangerFires": {
+        "n": 1408,
+        "riskMean": 0.485,
+        "riskMax": 1
+      },
+      "minDangerGap": 0,
+      "host": {
+        "executed": {
+          "taunt": 1375,
+          "nemesis": 480,
+          "menace_surge": 1538,
+          "boss_mutation": 425,
+          "inventory_curse": 415,
+          "warden_lure": 88
+        },
+        "failed": {
+          "taunt": 198,
+          "warden_lure": 1614,
+          "boss_mutation": 49,
+          "nemesis": 4
+        },
+        "reasons": {
+          "taunt:no_mob": 198,
+          "warden_lure:no_warden": 1313,
+          "boss_mutation:no_boss": 49,
+          "warden_lure:warden_busy": 84,
+          "warden_lure:warden_far": 217,
+          "nemesis:no_spot": 4
+        },
+        "errors": 0,
+        "nemesisSpawned": 480,
+        "nemesisInView": 0,
+        "mutations": 425,
+        "lures": 88,
+        "lureFromBot": {
+          "mean": 12.8,
+          "min": 7.4,
+          "max": 16.2
+        },
+        "curses": {
+          "rotten_food": 214,
+          "shuffle_hotbar": 201
+        }
+      },
+      "taunts": 1375,
+      "warden": {
+        "emerged": 569,
+        "heard": 151,
+        "melee": 9,
+        "booms": 0
+      },
+      "policy": {
+        "silent": 3619,
+        "evade": 42450,
+        "flee": 818,
+        "fumbles": 1157,
+        "fumbleTicks": 3373,
+        "rottenSkipped": 28995,
+        "rottenEaten": 179
+      }
+    }
+  },
+  "comparisons": {
+    "vsNaive": {
+      "limiter": 30,
+      "naive": 33,
+      "p": 0.40065
+    },
+    "vsRiskless": {
+      "limiter": 30,
+      "riskless": 43,
+      "p": 0.07986
+    },
+    "vsNone": {
+      "limiter": 30,
+      "none": 30,
+      "pWorse": 0.55129
+    },
+    "menaceSign": {
+      "seeds": 48,
+      "higher": 34,
+      "p": 0.00276,
+      "meanDiff": 0.0139
+    },
+    "attributionSec": 30
+  },
+  "perSeed": [
+    {
+      "seed": "chaos0",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5478,
+        "paid": 116,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5638,
+        "paid": 120,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 783
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5545,
+        "paid": 118,
+        "lures": 1,
+        "nemesis": 12,
+        "latencyMax": 610.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5587,
+        "paid": 122,
+        "lures": 3,
+        "nemesis": 14,
+        "latencyMax": 186
+      }
+    },
+    {
+      "seed": "chaos1",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5226,
+        "paid": 131,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6088,
+        "paid": 132,
+        "lures": 2,
+        "nemesis": 10,
+        "latencyMax": 786.5
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6154,
+        "paid": 132,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 656.75
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5819,
+        "paid": 132,
+        "lures": 1,
+        "nemesis": 11,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos2",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5652,
+        "paid": 116,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5581,
+        "paid": 116,
+        "lures": 1,
+        "nemesis": 5,
+        "latencyMax": 518.5
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5587,
+        "paid": 116,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 3,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 2,
+        "menace": 0.5508,
+        "paid": 116,
+        "lures": 4,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos3",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5549,
+        "paid": 123,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5722,
+        "paid": 123,
+        "lures": 0,
+        "nemesis": 9,
+        "latencyMax": 462.75
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5812,
+        "paid": 123,
+        "lures": 3,
+        "nemesis": 14,
+        "latencyMax": 635
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.576,
+        "paid": 123,
+        "lures": 4,
+        "nemesis": 14,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos4",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5545,
+        "paid": 122,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5886,
+        "paid": 122,
+        "lures": 2,
+        "nemesis": 10,
+        "latencyMax": 602
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5938,
+        "paid": 122,
+        "lures": 4,
+        "nemesis": 12,
+        "latencyMax": 447.5
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.585,
+        "paid": 122,
+        "lures": 1,
+        "nemesis": 12,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos5",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.55,
+        "paid": 136,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5982,
+        "paid": 136,
+        "lures": 1,
+        "nemesis": 7,
+        "latencyMax": 709.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5857,
+        "paid": 136,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.564,
+        "paid": 136,
+        "lures": 3,
+        "nemesis": 11,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos6",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5449,
+        "paid": 147,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.5615,
+        "paid": 147,
+        "lures": 5,
+        "nemesis": 9,
+        "latencyMax": 782
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.5959,
+        "paid": 147,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 782
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5677,
+        "paid": 147,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos7",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5525,
+        "paid": 121,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 3,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 1
+        },
+        "afterDanger": 2,
+        "menace": 0.5351,
+        "paid": 121,
+        "lures": 2,
+        "nemesis": 10,
+        "latencyMax": 509.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5951,
+        "paid": 121,
+        "lures": 0,
+        "nemesis": 10,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5809,
+        "paid": 121,
+        "lures": 0,
+        "nemesis": 10,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos8",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5745,
+        "paid": 131,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5516,
+        "paid": 131,
+        "lures": 4,
+        "nemesis": 11,
+        "latencyMax": 611.5
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6108,
+        "paid": 131,
+        "lures": 2,
+        "nemesis": 16,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5726,
+        "paid": 131,
+        "lures": 0,
+        "nemesis": 16,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos9",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.5765,
+        "paid": 105,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5382,
+        "paid": 109,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 469.25
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5292,
+        "paid": 109,
+        "lures": 2,
+        "nemesis": 15,
+        "latencyMax": 487.5
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5671,
+        "paid": 109,
+        "lures": 2,
+        "nemesis": 15,
+        "latencyMax": 186
+      }
+    },
+    {
+      "seed": "chaos10",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5526,
+        "paid": 121,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5675,
+        "paid": 121,
+        "lures": 1,
+        "nemesis": 6,
+        "latencyMax": 491.75
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5321,
+        "paid": 121,
+        "lures": 1,
+        "nemesis": 6,
+        "latencyMax": 615.25
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5606,
+        "paid": 121,
+        "lures": 2,
+        "nemesis": 6,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos11",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5311,
+        "paid": 139,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5551,
+        "paid": 139,
+        "lures": 5,
+        "nemesis": 7,
+        "latencyMax": 361
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5419,
+        "paid": 139,
+        "lures": 3,
+        "nemesis": 12,
+        "latencyMax": 418.75
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.564,
+        "paid": 139,
+        "lures": 4,
+        "nemesis": 12,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos12",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5546,
+        "paid": 134,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5755,
+        "paid": 134,
+        "lures": 1,
+        "nemesis": 5,
+        "latencyMax": 594.5
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.583,
+        "paid": 134,
+        "lures": 4,
+        "nemesis": 7,
+        "latencyMax": 616.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5594,
+        "paid": 134,
+        "lures": 0,
+        "nemesis": 7,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos13",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5706,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6141,
+        "paid": 118,
+        "lures": 1,
+        "nemesis": 7,
+        "latencyMax": 469
+      },
+      "riskless": {
+        "deaths": 4,
+        "by": {
+          "director": 1,
+          "chaos_mob": 1,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5727,
+        "paid": 118,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 401.25
+      },
+      "naive": {
+        "deaths": 3,
+        "by": {
+          "director": 3,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 2,
+        "menace": 0.5836,
+        "paid": 118,
+        "lures": 1,
+        "nemesis": 8,
+        "latencyMax": 191
+      }
+    },
+    {
+      "seed": "chaos14",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5499,
+        "paid": 142,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5519,
+        "paid": 144,
+        "lures": 0,
+        "nemesis": 8,
+        "latencyMax": 760
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5525,
+        "paid": 144,
+        "lures": 3,
+        "nemesis": 10,
+        "latencyMax": 616.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6136,
+        "paid": 144,
+        "lures": 2,
+        "nemesis": 10,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos15",
+      "none": {
+        "deaths": 3,
+        "by": {
+          "director": 3,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5475,
+        "paid": 140,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5493,
+        "paid": 140,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 782
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.541,
+        "paid": 140,
+        "lures": 5,
+        "nemesis": 13,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5773,
+        "paid": 140,
+        "lures": 2,
+        "nemesis": 13,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos16",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5487,
+        "paid": 140,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.573,
+        "paid": 140,
+        "lures": 0,
+        "nemesis": 4,
+        "latencyMax": 782
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 2,
+        "menace": 0.552,
+        "paid": 140,
+        "lures": 2,
+        "nemesis": 5,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5428,
+        "paid": 140,
+        "lures": 0,
+        "nemesis": 5,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos17",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5763,
+        "paid": 118,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5999,
+        "paid": 118,
+        "lures": 2,
+        "nemesis": 5,
+        "latencyMax": 337.25
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 1,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5565,
+        "paid": 118,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 369.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6028,
+        "paid": 118,
+        "lures": 0,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos18",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5614,
+        "paid": 125,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5465,
+        "paid": 127,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 782
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5613,
+        "paid": 127,
+        "lures": 3,
+        "nemesis": 10,
+        "latencyMax": 782
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5785,
+        "paid": 127,
+        "lures": 1,
+        "nemesis": 10,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos19",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.5545,
+        "paid": 137,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 3,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5461,
+        "paid": 137,
+        "lures": 3,
+        "nemesis": 9,
+        "latencyMax": 488.5
+      },
+      "riskless": {
+        "deaths": 3,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5771,
+        "paid": 137,
+        "lures": 3,
+        "nemesis": 10,
+        "latencyMax": 782
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6,
+        "paid": 137,
+        "lures": 1,
+        "nemesis": 10,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos20",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5999,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5888,
+        "paid": 115,
+        "lures": 0,
+        "nemesis": 8,
+        "latencyMax": 801.25
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5751,
+        "paid": 115,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5396,
+        "paid": 115,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos21",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5496,
+        "paid": 119,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5939,
+        "paid": 119,
+        "lures": 0,
+        "nemesis": 5,
+        "latencyMax": 455.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.549,
+        "paid": 119,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 294.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.585,
+        "paid": 119,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 186
+      }
+    },
+    {
+      "seed": "chaos22",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5472,
+        "paid": 134,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5547,
+        "paid": 134,
+        "lures": 3,
+        "nemesis": 6,
+        "latencyMax": 704
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5623,
+        "paid": 134,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 467.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5605,
+        "paid": 134,
+        "lures": 4,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos23",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5816,
+        "paid": 130,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 2,
+        "by": {
+          "director": 0,
+          "chaos_mob": 1,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.6043,
+        "paid": 130,
+        "lures": 3,
+        "nemesis": 9,
+        "latencyMax": 625.75
+      },
+      "riskless": {
+        "deaths": 3,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5728,
+        "paid": 130,
+        "lures": 5,
+        "nemesis": 11,
+        "latencyMax": 651
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5788,
+        "paid": 130,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 183
+      }
+    },
+    {
+      "seed": "chaos24",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5357,
+        "paid": 129,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.576,
+        "paid": 129,
+        "lures": 1,
+        "nemesis": 10,
+        "latencyMax": 365.75
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.593,
+        "paid": 129,
+        "lures": 3,
+        "nemesis": 11,
+        "latencyMax": 277.25
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.5822,
+        "paid": 129,
+        "lures": 1,
+        "nemesis": 11,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos25",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5297,
+        "paid": 134,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5414,
+        "paid": 135,
+        "lures": 1,
+        "nemesis": 5,
+        "latencyMax": 610.25
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5863,
+        "paid": 135,
+        "lures": 1,
+        "nemesis": 10,
+        "latencyMax": 616.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5702,
+        "paid": 135,
+        "lures": 0,
+        "nemesis": 10,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos26",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5532,
+        "paid": 119,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 2,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5366,
+        "paid": 118,
+        "lures": 3,
+        "nemesis": 9,
+        "latencyMax": 279.5
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5742,
+        "paid": 118,
+        "lures": 4,
+        "nemesis": 13,
+        "latencyMax": 230.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5372,
+        "paid": 118,
+        "lures": 3,
+        "nemesis": 13,
+        "latencyMax": 201.25
+      }
+    },
+    {
+      "seed": "chaos27",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5555,
+        "paid": 137,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 1,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5638,
+        "paid": 137,
+        "lures": 2,
+        "nemesis": 12,
+        "latencyMax": 616.75
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5962,
+        "paid": 137,
+        "lures": 2,
+        "nemesis": 16,
+        "latencyMax": 555.75
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.576,
+        "paid": 137,
+        "lures": 5,
+        "nemesis": 16,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos28",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5305,
+        "paid": 113,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5436,
+        "paid": 115,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 641.5
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5772,
+        "paid": 115,
+        "lures": 2,
+        "nemesis": 8,
+        "latencyMax": 773.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5407,
+        "paid": 115,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos29",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.562,
+        "paid": 124,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.6185,
+        "paid": 124,
+        "lures": 0,
+        "nemesis": 5,
+        "latencyMax": 692
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 1
+        },
+        "afterDanger": 0,
+        "menace": 0.581,
+        "paid": 124,
+        "lures": 0,
+        "nemesis": 8,
+        "latencyMax": 292
+      },
+      "naive": {
+        "deaths": 3,
+        "by": {
+          "director": 1,
+          "chaos_mob": 1,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5686,
+        "paid": 124,
+        "lures": 0,
+        "nemesis": 8,
+        "latencyMax": 199
+      }
+    },
+    {
+      "seed": "chaos30",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5668,
+        "paid": 130,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5422,
+        "paid": 126,
+        "lures": 1,
+        "nemesis": 7,
+        "latencyMax": 584.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5727,
+        "paid": 126,
+        "lures": 1,
+        "nemesis": 7,
+        "latencyMax": 464.75
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5792,
+        "paid": 126,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos31",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5766,
+        "paid": 152,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5574,
+        "paid": 152,
+        "lures": 1,
+        "nemesis": 12,
+        "latencyMax": 520
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5895,
+        "paid": 152,
+        "lures": 0,
+        "nemesis": 14,
+        "latencyMax": 696.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5646,
+        "paid": 152,
+        "lures": 2,
+        "nemesis": 14,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos32",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5281,
+        "paid": 147,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5947,
+        "paid": 143,
+        "lures": 0,
+        "nemesis": 5,
+        "latencyMax": 339.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5965,
+        "paid": 143,
+        "lures": 0,
+        "nemesis": 6,
+        "latencyMax": 612.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5703,
+        "paid": 143,
+        "lures": 0,
+        "nemesis": 6,
+        "latencyMax": 186
+      }
+    },
+    {
+      "seed": "chaos33",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5639,
+        "paid": 112,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6175,
+        "paid": 112,
+        "lures": 1,
+        "nemesis": 6,
+        "latencyMax": 432.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5803,
+        "paid": 112,
+        "lures": 2,
+        "nemesis": 8,
+        "latencyMax": 199.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5938,
+        "paid": 112,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 185.5
+      }
+    },
+    {
+      "seed": "chaos34",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5884,
+        "paid": 136,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5428,
+        "paid": 136,
+        "lures": 1,
+        "nemesis": 8,
+        "latencyMax": 548.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5772,
+        "paid": 136,
+        "lures": 2,
+        "nemesis": 10,
+        "latencyMax": 604.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5636,
+        "paid": 136,
+        "lures": 3,
+        "nemesis": 10,
+        "latencyMax": 195
+      }
+    },
+    {
+      "seed": "chaos35",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5308,
+        "paid": 121,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5546,
+        "paid": 121,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 712.25
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5631,
+        "paid": 121,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 591
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5534,
+        "paid": 121,
+        "lures": 2,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos36",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5487,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5482,
+        "paid": 120,
+        "lures": 4,
+        "nemesis": 4,
+        "latencyMax": 782
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5316,
+        "paid": 120,
+        "lures": 4,
+        "nemesis": 6,
+        "latencyMax": 782
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5291,
+        "paid": 120,
+        "lures": 3,
+        "nemesis": 6,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos37",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5459,
+        "paid": 127,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5634,
+        "paid": 125,
+        "lures": 3,
+        "nemesis": 11,
+        "latencyMax": 803.25
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5713,
+        "paid": 125,
+        "lures": 5,
+        "nemesis": 12,
+        "latencyMax": 437.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5597,
+        "paid": 125,
+        "lures": 1,
+        "nemesis": 13,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos38",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5563,
+        "paid": 128,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5904,
+        "paid": 125,
+        "lures": 2,
+        "nemesis": 5,
+        "latencyMax": 528.5
+      },
+      "riskless": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5946,
+        "paid": 128,
+        "lures": 5,
+        "nemesis": 9,
+        "latencyMax": 649.5
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5848,
+        "paid": 127,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos39",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5779,
+        "paid": 143,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5745,
+        "paid": 142,
+        "lures": 3,
+        "nemesis": 5,
+        "latencyMax": 599.75
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5616,
+        "paid": 142,
+        "lures": 5,
+        "nemesis": 6,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5656,
+        "paid": 142,
+        "lures": 5,
+        "nemesis": 7,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos40",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5584,
+        "paid": 130,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5713,
+        "paid": 132,
+        "lures": 0,
+        "nemesis": 12,
+        "latencyMax": 736.5
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5392,
+        "paid": 132,
+        "lures": 2,
+        "nemesis": 14,
+        "latencyMax": 649.75
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5674,
+        "paid": 132,
+        "lures": 1,
+        "nemesis": 14,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos41",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5313,
+        "paid": 137,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5551,
+        "paid": 147,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 795.25
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5912,
+        "paid": 147,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 728.25
+      },
+      "naive": {
+        "deaths": 2,
+        "by": {
+          "director": 2,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.556,
+        "paid": 147,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos42",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5071,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5625,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 5,
+        "latencyMax": 388.25
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5533,
+        "paid": 120,
+        "lures": 3,
+        "nemesis": 8,
+        "latencyMax": 331
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5784,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 8,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos43",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5534,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5669,
+        "paid": 120,
+        "lures": 0,
+        "nemesis": 9,
+        "latencyMax": 341.75
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5545,
+        "paid": 120,
+        "lures": 3,
+        "nemesis": 11,
+        "latencyMax": 602
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5933,
+        "paid": 120,
+        "lures": 2,
+        "nemesis": 11,
+        "latencyMax": 183
+      }
+    },
+    {
+      "seed": "chaos44",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5812,
+        "paid": 118,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.6016,
+        "paid": 111,
+        "lures": 1,
+        "nemesis": 8,
+        "latencyMax": 602
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 1,
+        "menace": 0.5921,
+        "paid": 114,
+        "lures": 1,
+        "nemesis": 9,
+        "latencyMax": 668.5
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5866,
+        "paid": 115,
+        "lures": 0,
+        "nemesis": 9,
+        "latencyMax": 207.25
+      }
+    },
+    {
+      "seed": "chaos45",
+      "none": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5482,
+        "paid": 122,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 1,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5569,
+        "paid": 122,
+        "lures": 0,
+        "nemesis": 3,
+        "latencyMax": 612.5
+      },
+      "riskless": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5991,
+        "paid": 122,
+        "lures": 2,
+        "nemesis": 8,
+        "latencyMax": 597.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5874,
+        "paid": 122,
+        "lures": 1,
+        "nemesis": 8,
+        "latencyMax": 183
+      }
+    },
+    {
+      "seed": "chaos46",
+      "none": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5723,
+        "paid": 130,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5461,
+        "paid": 135,
+        "lures": 3,
+        "nemesis": 5,
+        "latencyMax": 632
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5596,
+        "paid": 135,
+        "lures": 4,
+        "nemesis": 9,
+        "latencyMax": 619.25
+      },
+      "naive": {
+        "deaths": 0,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 0,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5838,
+        "paid": 135,
+        "lures": 4,
+        "nemesis": 9,
+        "latencyMax": 183
+      }
+    },
+    {
+      "seed": "chaos47",
+      "none": {
+        "deaths": 2,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 2,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5514,
+        "paid": 112,
+        "lures": 0,
+        "nemesis": 0,
+        "latencyMax": null
+      },
+      "limiter": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5645,
+        "paid": 115,
+        "lures": 3,
+        "nemesis": 5,
+        "latencyMax": 471.25
+      },
+      "riskless": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5679,
+        "paid": 115,
+        "lures": 1,
+        "nemesis": 6,
+        "latencyMax": 559.25
+      },
+      "naive": {
+        "deaths": 1,
+        "by": {
+          "director": 0,
+          "chaos_mob": 0,
+          "warden": 1,
+          "other": 0
+        },
+        "afterDanger": 0,
+        "menace": 0.5931,
+        "paid": 115,
+        "lures": 1,
+        "nemesis": 6,
+        "latencyMax": 207.25
+      }
+    }
+  ],
+  "timing": {
+    "seeds": [
+      "chaos0",
+      "chaos1"
+    ],
+    "variant": "limiter",
+    "tick": {
+      "n": 100800,
+      "p50": 0.0232,
+      "p99": 0.5193,
+      "p999": 0.9027,
+      "max": 4.189,
+      "over2ms": 11
+    },
+    "chaosUpdate": {
+      "n": 20160,
+      "p50": 0.0054,
+      "p99": 0.1169,
+      "p999": 0.46,
+      "max": 1.35,
+      "over2ms": 0
+    },
+    "gc": {
+      "pauses": 0,
+      "totalMs": 0,
+      "max": 0
+    }
+  },
+  "reproducibility": {
+    "hash": "81a7fd52b6ece6a3",
+    "repeated": 3,
+    "mismatches": []
+  }
+}

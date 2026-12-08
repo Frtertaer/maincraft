@@ -12,6 +12,9 @@
  * Донат дешевле текущей цены идёт в копилку воздействия (цена копилки фиксируется при открытии).
  * Копилка ждёт не дольше poolMaxSec, заказ — не дольше maxWaitSec: дальше — лучшее доступное воздействие
  * или мягкая замена (класс опасности ≤ 1). Неудача хоста — повтор (до maxRetries), потом мягкая замена.
+ * Замена ждёт не дольше substituteWaitSec, потом становится насмешкой (класс 0, ворот риска нет). Так задержка
+ * доната ограничена: poolMaxSec + maxWaitSec + substituteWaitSec и секунды на исполнение — и для голосований
+ * (заказ победителя считает ожидание от заказа голосования).
  *
  * Хост (песочница, Paper-плагин через мост) исполняет действия:
  *   nemesis {kind, trait, name, donor, hpMul, grudge, hates} — моб вне взгляда бота, личность с чертой и обидой;
@@ -32,6 +35,7 @@ import { isPaid } from "./events.js";
 export const CHAOS = Object.freeze({
   poolMaxSec: 180,
   maxWaitSec: 600,
+  substituteWaitSec: 60,
   maxRetries: 2,
   retryAfterSec: 5,
   freeformMin: 50,
@@ -278,19 +282,23 @@ export class ChaosDirector {
    * @param {object} [ctx]
    * @param {number} [ctx.risk] риск смерти бота 0..1 (Hardcore Governor или песочница)
    * @param {number} [ctx.chaosAlive] живых мобов от зрителей
+   * @param {Object<string, number>} [ctx.projected] прогноз риска бота после воздействия по видам (хост знает,
+   *   куда придёт Варден на приманку); нет вида — нет прогноза
    * @returns {object[]} действия для хоста: {id, effect, args, donor, donors, value}
    */
-  update(t, { risk = 0, chaosAlive = 0 } = {}) {
+  update(t, { risk = 0, chaosAlive = 0, projected = null } = {}) {
     this.t = Math.max(this.t, t);
     this.limiter.observe(t, risk);
     for (const [effect, pool] of Object.entries(this.pools)) {
       if (t - pool.since >= this.p.poolMaxSec) this.firePool(effect, t, this.bestAffordable(pool.value, t));
     }
     if (this.vote && t >= this.vote.endAt) this.finishVote(t);
-    // ожидание и замена
+    // ожидание и замена: заказ — maxWaitSec от создания, замена — substituteWaitSec от замены, насмешка — без предела
     for (const id of this.queue) {
       const o = this.orders.get(id);
-      if ((o.status === "queued" || o.status === "deferred" || o.status === "hold") && t - o.createdAt >= this.p.maxWaitSec && this.catalog[o.effect].danger >= 2) this.downgrade(o, t, "wait");
+      if (o.effect === "taunt" || (o.status !== "queued" && o.status !== "deferred" && o.status !== "hold")) continue;
+      const limit = o.waitFrom == null ? this.p.maxWaitSec : this.p.substituteWaitSec;
+      if (t - (o.waitFrom ?? o.createdAt) >= limit) this.downgrade(o, t, "wait");
     }
     // старт: по приоритету, пока лимитер пускает
     const ready = this.queue
@@ -302,7 +310,7 @@ export class ChaosDirector {
         this.defer(o, "vote_running");
         continue;
       }
-      const ok = this.limiter.check(o.effect, t, { chaosAlive });
+      const ok = this.limiter.check(o.effect, t, { chaosAlive, projected: projected?.[o.effect] ?? null });
       if (!ok.ok) {
         this.defer(o, ok.reason);
         continue;
@@ -314,7 +322,7 @@ export class ChaosDirector {
     for (const id of this.queue) {
       const o = this.orders.get(id);
       if ((o.status !== "telegraph" && o.status !== "hold") || t < o.fireAt) continue;
-      if (this.limiter.hold(o.effect)) {
+      if (this.limiter.hold(o.effect, projected?.[o.effect] ?? null)) {
         if (o.status !== "hold") {
           o.status = "hold";
           this.stats.holds++;
@@ -417,6 +425,7 @@ export class ChaosDirector {
     o.tries = 0;
     o.status = "queued";
     o.notBefore = t;
+    o.waitFrom = t;
     o.reason = reason;
     for (const e of o.entries) e.state = "queued";
     this.stats.downgraded++;

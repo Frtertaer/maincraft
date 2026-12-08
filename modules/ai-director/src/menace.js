@@ -10,6 +10,10 @@
  * - передышка: новых мобов нет, мобы отходят и не атакуют; → разведка через 12 с, если m ≤ 0.3 и
  *   здоровье ≥ 60% (не дольше 35 с). Здоровье ≤ 25% включает передышку из любой фазы.
  * Бюджет: скорость накопления (цена мобов в секунду) и предел суммарной цены живых мобов.
+ *
+ * Всплеск (surge, событие хаоса от зрителей): m += amount. Разведка сразу переходит в давление — Директор
+ * стягивает силы. Пик и передышку всплеск не переключает: дальше решают те же правила (высокая угроза в пике
+ * сама включает передышку, в передышке бот отдыхает до её конца).
  */
 export const PHASES = Object.freeze(["scout", "pressure", "peak", "relief"]);
 
@@ -86,6 +90,21 @@ export class MenaceGauge {
       return next;
     }
     return null;
+  }
+
+  /**
+   * Всплеск угрозы извне (хаос): m += amount (не выше 1); из разведки — сразу давление.
+   * @returns {string|null} новая фаза при смене, иначе null
+   */
+  surge(amount) {
+    const a = Math.max(0, Number(amount) || 0);
+    this.menace = Math.min(1, this.menace + a);
+    this.peakMenace = Math.max(this.peakMenace, this.menace);
+    if (this.phase !== "scout") return null;
+    this.phase = "pressure";
+    this.phaseTime = 0;
+    this.history.push([+this.time.toFixed(2), "pressure"]);
+    return "pressure";
   }
 
   budget() {

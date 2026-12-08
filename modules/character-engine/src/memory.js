@@ -66,6 +66,27 @@ export class GrudgeMemory {
     o.last = t;
   }
 
+  /**
+   * Обида «с рождения» (немезида от зрителя): сумма весов подбирается так, чтобы уровень в момент t при
+   * мстительности v был не ниже level. Уже накопленная обида не уменьшается.
+   */
+  seed(by, level, t, v) {
+    if (by == null) return;
+    const l = clamp01(Number(level) || 0);
+    if (l <= 0) return;
+    const k = 0.5 + v;
+    const sum = -Math.log(1 - Math.min(l, 0.999)) / k;
+    let o = this.offenders.get(String(by));
+    if (!o) {
+      o = { sum: 0, damage: 0, hits: 0, kills: 0, insults: 0, last: t, tactics: {} };
+      this.offenders.set(String(by), o);
+      this.evict();
+    }
+    if (this.level(by, t, v) >= l) return;
+    o.sum = sum;
+    o.last = t;
+  }
+
   /** Обида на by в момент t при мстительности v. */
   level(by, t, v) {
     const o = this.offenders.get(String(by));

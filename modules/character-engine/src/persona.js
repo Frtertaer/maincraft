@@ -137,6 +137,29 @@ export function makePersona({ seed, entityId, kind = "zombie" }) {
   });
 }
 
+/**
+ * Личность с переопределёнными чертами (немезида от зрителя: черта из команды доната). Неизвестные черты
+ * отбрасываются, значения — в [0, 1]; архетип пересчитывается. Имя, темы и вид — прежние.
+ * @returns {object} новая замороженная личность (или та же, если переопределять нечего)
+ */
+export function withTraits(persona, overrides) {
+  const clean = cleanTraits(overrides);
+  if (!clean) return persona;
+  const traits = Object.freeze({ ...persona.traits, ...clean });
+  return Object.freeze({ ...persona, traits, archetype: archetypeOf(traits) });
+}
+
+/** Переопределения черт: только известные черты, числа в [0, 1] (4 знака); null — если ничего не осталось. */
+export function cleanTraits(overrides) {
+  if (!overrides || typeof overrides !== "object") return null;
+  const out = {};
+  for (const t of TRAITS) {
+    const v = Number(overrides[t]);
+    if (overrides[t] != null && Number.isFinite(v)) out[t] = +clamp01(v).toFixed(4);
+  }
+  return Object.keys(out).length ? Object.freeze(out) : null;
+}
+
 /** Черты, сдвинутые к пресету мутации с силой strength (0..1). */
 export function mutateTraits(traits, archetype, strength = 0.8) {
   const preset = MUTATION_PRESETS[archetype];

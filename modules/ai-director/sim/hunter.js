@@ -27,6 +27,209 @@ export const SESSION_TICKS = 3600;
 export const cheeseEfficiency = (dealt, taken) => dealt / (1 + taken);
 
 /**
+ * Пошаговая сессия «Охотник против бота»: та же связка мира, Директора и Системы A, что в runSession, но тик
+ * за тиком — для хостов, которые вмешиваются между тиками (песочница хаоса M4: события зрителей, Варден).
+ *
+ * Хуки:
+ * - policy(world, meta) — своя политика бота (обёртка над makePolicy), по умолчанию стратегия strategy;
+ * - spawn(kind, x, z, opts): opts.persona = {name, traits, grudge} — личность Системы A с переопределениями
+ *   (немезида от зрителя), opts.tag — метка моба.
+ */
+export class HunterSession {
+  /**
+   * @param {object} o параметры runSession (без onTick, logMobs) и policy
+   * @param {(world: World, meta: object) => {act: () => object}} [o.policy]
+   */
+  constructor({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, policy = null }) {
+    this.strategy = strategy;
+    this.seed = seed;
+    this.session = session;
+    this.learn = learn;
+    this.personaSeed = personaSeed;
+    this.ticks = ticks;
+    this.stressMobs = stressMobs;
+    const arena = makeArena(arenaFor(strategy), seed);
+    this.arena = arena;
+    const world = new World({ grid: arena.grid, seed: `${seed}:s${session}`, botStart: arena.botStart, immortal: stressMobs > 0 });
+    this.world = world;
+    this.simMs = 0;
+    this.engine = new CharacterEngine({ seed: personaSeed ?? seed, llm: null, now: () => this.simMs });
+    this.engineId = new Map(); // id моба мира → id сущности Системы A
+    this.savedPersonas = { ...personas };
+    const engine = this.engine;
+    const engineId = this.engineId;
+    this.dir = new AIDirector({
+      seed: `${seed}:s${session}`,
+      grid: arena.grid,
+      spawn: (kind, x, z, opts) => this.spawn(kind, x, z, opts),
+      matrix: matrix ? AntiCheeseMatrix.fromJSON(matrix, { learn }) : new AntiCheeseMatrix({ learn }),
+      nemesis: nemesis ? NemesisMemory.fromJSON(nemesis) : new NemesisMemory(),
+      personaOf: modulate
+        ? (id) => {
+            const key = engineId.get(id);
+            return key ? (engine.snapshot().states[key] ?? null) : null;
+          }
+        : null,
+      maxAlive: Math.max(30, stressMobs),
+    });
+    this.stressRng = stressMobs > 0 ? new Rng(`stress:${seed}:s${session}`) : null;
+    this.stressSquad = null;
+    this.policy = policy ? policy(world, arena.meta) : makePolicy(strategy, world, arena.meta);
+    this.timing = timing;
+    this.times = timing ? new Float64Array(ticks) : null;
+    this.starts = timing ? new Float64Array(ticks) : null;
+    this.engineTimes = timing ? [] : null;
+    this.t = 0;
+    this.maxAlive = 0;
+    this.aliveSum = 0;
+    this.deathTick = -1;
+    this.personaEvents = 0;
+    this.orders = new Map();
+  }
+
+  /** Появление моба: мир + личность Системы A (сохранённая немезида, переопределения или новая). */
+  spawn(kind, x, z, opts = {}) {
+    const m = this.world.spawn(kind, x, z, opts);
+    if (!m) return null;
+    const key = opts.personaKey ?? `s${this.session}:${m.id}`;
+    m.personaKey = key;
+    this.engineId.set(m.id, key);
+    const saved = opts.personaKey ? this.savedPersonas[opts.personaKey] : null;
+    if (saved) this.engine.importEntity({ ...saved, id: key });
+    else this.engine.register({ id: key, kind, ...(opts.persona ?? {}) });
+    return m;
+  }
+
+  /** Ключ сущности Системы A для моба мира (или null). */
+  personaKey(mobId) {
+    return this.engineId.get(mobId) ?? null;
+  }
+
+  /**
+   * Один тик: Директор видит итог прошлого тика → приказы; политика бота → действие; мир исполняет;
+   * раз в 5 тиков — шаг Системы A.
+   * @returns {boolean} жив ли бот после тика
+   */
+  step() {
+    const t = ++this.t;
+    const world = this.world;
+    const dir = this.dir;
+    const engine = this.engine;
+    const engineId = this.engineId;
+    const view = world.view();
+    const b = world.bot;
+    view.hint = { x: Math.floor(b.x / 16) * 16 + 8, z: Math.floor(b.z / 16) * 16 + 8, hpFrac: b.hp / 20 };
+    if (this.stressRng && t > 1) {
+      for (let k = 0; world.mobs.length < this.stressMobs && k < this.stressMobs; k++) {
+        if (!this.stressSquad || this.stressSquad.members.size >= 5 || !dir.squads.squads.has(this.stressSquad.id)) this.stressSquad = dir.squads.create(t);
+        if (!dir.forceSpawn(STRESS_KINDS[this.stressRng.int(0, STRESS_KINDS.length - 1)], { squad: this.stressSquad })) break;
+      }
+      view.mobs = world.mobs;
+    }
+    let t0 = 0;
+    if (this.timing) {
+      t0 = performance.now();
+      this.starts[t - 1] = t0;
+    }
+    const out = dir.tick(view);
+    if (this.timing) this.times[t - 1] = performance.now() - t0;
+    this.orders = out.orders;
+    for (const e of out.events) {
+      if (e.type === "persona") {
+        const key = engineId.get(e.id);
+        if (key) {
+          engine.observe(key, e.event, e.data);
+          this.personaEvents++;
+        }
+      } else if (e.type === "promoted") {
+        const key = engineId.get(e.id);
+        if (key) this.savedPersonas[key] = engine.exportEntity(key);
+      }
+    }
+    const act = b.alive ? this.policy.act() : {};
+    world.step(this.orders, act);
+    if (world.mobs.length > this.maxAlive) this.maxAlive = world.mobs.length;
+    this.aliveSum += world.mobs.length;
+    if (t % 5 === 0) {
+      this.simMs += 250;
+      const e0 = this.timing ? performance.now() : 0;
+      for (const m of world.mobs) {
+        const key = engineId.get(m.id);
+        const ctx = dir.contextFor(m.id);
+        if (key && ctx) engine.context(key, ctx);
+      }
+      for (const [id, key] of engineId) if (!world.byId.has(id) && engine.has(key)) engine.unregister(key);
+      engine.update(0.25);
+      engine.drainUpdates();
+      if (this.timing) this.engineTimes.push(performance.now() - e0);
+    }
+    if (!b.alive) {
+      this.deathTick = t;
+      return false;
+    }
+    return true;
+  }
+
+  /** Итог сессии (как у runSession). Вызывать один раз, после последнего тика. */
+  finish({ logMobs = false } = {}) {
+    const world = this.world;
+    const dir = this.dir;
+    const engine = this.engine;
+    // сохранить характеры живых немезид на сцене
+    for (const [id, key] of this.engineId) {
+      if (dir.nemesis.nemesisOf(id) && engine.has(key)) this.savedPersonas[key] = engine.exportEntity(key);
+    }
+    const ended = dir.endSession();
+    const s = world.bot.stats;
+    const actions = dir.actionCounts();
+    const result = {
+      strategy: this.strategy,
+      seed: this.seed,
+      session: this.session,
+      learn: this.learn,
+      ticks: world.tick,
+      died: this.deathTick >= 0,
+      deathTick: this.deathTick,
+      botHp: +world.bot.hp.toFixed(3),
+      dealt: +s.damageDealt.toFixed(3),
+      taken: +s.damageTaken.toFixed(3),
+      efficiency: +cheeseEfficiency(s.damageDealt, s.damageTaken).toFixed(4),
+      kills: s.kills,
+      killCost: +s.killCost.toFixed(2),
+      bot: { ...s, damageDealt: +s.damageDealt.toFixed(3), damageTaken: +s.damageTaken.toFixed(3), arrowsLeft: world.bot.arrows, blocksLeft: world.bot.blocks, steaksLeft: world.bot.steaks },
+      mobs: { spawned: world.mobStats.spawned, died: world.mobStats.died, byKind: world.mobStats.byKind, abilityUses: world.mobStats.abilityUses, maxAlive: this.maxAlive, meanAlive: +(this.aliveSum / Math.max(1, world.tick)).toFixed(2) },
+      director: {
+        trials: dir.trials,
+        cheese: dir.stats.cheese,
+        phases: dir.stats.phases,
+        phaseHistory: dir.menace.history,
+        promotions: dir.stats.promotions,
+        nemesisReturned: dir.stats.nemesisReturned,
+        calls: dir.stats.calls,
+        fieldsBuilt: dir.fieldsBuilt,
+        actions,
+      },
+      personaEvents: this.personaEvents,
+      matrix: ended.matrix,
+      nemesis: ended.nemesis,
+      personas: this.savedPersonas,
+    };
+    if (logMobs) {
+      const pseed = this.personaSeed ?? this.seed;
+      result.mobLog = dir.mobRecords().map((r) => ({ ...r, traits: r.personaKey ? makePersona({ seed: pseed, entityId: r.personaKey, kind: r.kind }).traits : null }));
+    }
+    if (this.timing) {
+      result.tickMs = Array.from(this.times.subarray(0, world.tick));
+      result.tickAt = Array.from(this.starts.subarray(0, world.tick));
+      result.engineMs = this.engineTimes;
+    }
+    return result;
+  }
+}
+
+const STRESS_KINDS = ["zombie", "zombie", "husk", "skeleton", "skeleton", "spider", "creeper", "pillager", "vindicator", "witch", "enderman", "drowned"];
+
+/**
  * Одна сессия.
  * @param {object} o
  * @param {string} o.strategy стратегия бота (sim/bot.js)
@@ -49,152 +252,13 @@ export const cheeseEfficiency = (dealt, taken) => dealt / (1 + taken);
  * @param {(tick: number, world: World, director: AIDirector) => void} [o.onTick]
  */
 export function runSession({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, logMobs = false, onTick = null }) {
-  const arena = makeArena(arenaFor(strategy), seed);
-  const world = new World({ grid: arena.grid, seed: `${seed}:s${session}`, botStart: arena.botStart, immortal: stressMobs > 0 });
-  let simMs = 0;
-  const engine = new CharacterEngine({ seed: personaSeed ?? seed, llm: null, now: () => simMs });
-  const engineId = new Map(); // id моба мира → id сущности Системы A
-  const savedPersonas = { ...personas };
-  const spawn = (kind, x, z, opts = {}) => {
-    const m = world.spawn(kind, x, z, opts);
-    if (!m) return null;
-    const key = opts.personaKey ?? `s${session}:${m.id}`;
-    m.personaKey = key;
-    engineId.set(m.id, key);
-    const saved = opts.personaKey ? savedPersonas[opts.personaKey] : null;
-    if (saved) engine.importEntity({ ...saved, id: key });
-    else engine.register({ id: key, kind });
-    return m;
-  };
-  const dir = new AIDirector({
-    seed: `${seed}:s${session}`,
-    grid: arena.grid,
-    spawn,
-    matrix: matrix ? AntiCheeseMatrix.fromJSON(matrix, { learn }) : new AntiCheeseMatrix({ learn }),
-    nemesis: nemesis ? NemesisMemory.fromJSON(nemesis) : new NemesisMemory(),
-    personaOf: modulate
-      ? (id) => {
-          const key = engineId.get(id);
-          return key ? (engine.snapshot().states[key] ?? null) : null;
-        }
-      : null,
-    maxAlive: Math.max(30, stressMobs),
-  });
-  const stressRng = stressMobs > 0 ? new Rng(`stress:${seed}:s${session}`) : null;
-  const STRESS_KINDS = ["zombie", "zombie", "husk", "skeleton", "skeleton", "spider", "creeper", "pillager", "vindicator", "witch", "enderman", "drowned"];
-  let stressSquad = null;
-  const policy = makePolicy(strategy, world, arena.meta);
-  const times = timing ? new Float64Array(ticks) : null;
-  const starts = timing ? new Float64Array(ticks) : null;
-  const engineTimes = timing ? [] : null;
-  let maxAlive = 0;
-  let aliveSum = 0;
-  let deathTick = -1;
-  let personaEvents = 0;
-  let orders = new Map();
+  const s = new HunterSession({ strategy, seed, session, matrix, nemesis, personas, learn, personaSeed, modulate, ticks, timing, stressMobs });
   for (let t = 1; t <= ticks; t++) {
-    const view = world.view();
-    const b = world.bot;
-    view.hint = { x: Math.floor(b.x / 16) * 16 + 8, z: Math.floor(b.z / 16) * 16 + 8, hpFrac: b.hp / 20 };
-    if (stressRng && t > 1) {
-      for (let k = 0; world.mobs.length < stressMobs && k < stressMobs; k++) {
-        if (!stressSquad || stressSquad.members.size >= 5 || !dir.squads.squads.has(stressSquad.id)) stressSquad = dir.squads.create(t);
-        if (!dir.forceSpawn(STRESS_KINDS[stressRng.int(0, STRESS_KINDS.length - 1)], { squad: stressSquad })) break;
-      }
-      view.mobs = world.mobs;
-    }
-    let t0 = 0;
-    if (timing) {
-      t0 = performance.now();
-      starts[t - 1] = t0;
-    }
-    const out = dir.tick(view);
-    if (timing) times[t - 1] = performance.now() - t0;
-    orders = out.orders;
-    for (const e of out.events) {
-      if (e.type === "persona") {
-        const key = engineId.get(e.id);
-        if (key) {
-          engine.observe(key, e.event, e.data);
-          personaEvents++;
-        }
-      } else if (e.type === "promoted") {
-        const key = engineId.get(e.id);
-        if (key) savedPersonas[key] = engine.exportEntity(key);
-      }
-    }
-    const act = b.alive ? policy.act() : {};
-    world.step(orders, act);
-    if (world.mobs.length > maxAlive) maxAlive = world.mobs.length;
-    aliveSum += world.mobs.length;
-    if (t % 5 === 0) {
-      simMs += 250;
-      const e0 = timing ? performance.now() : 0;
-      for (const m of world.mobs) {
-        const key = engineId.get(m.id);
-        const ctx = dir.contextFor(m.id);
-        if (key && ctx) engine.context(key, ctx);
-      }
-      for (const [id, key] of engineId) if (!world.byId.has(id) && engine.has(key)) engine.unregister(key);
-      engine.update(0.25);
-      engine.drainUpdates();
-      if (timing) engineTimes.push(performance.now() - e0);
-    }
-    if (onTick) onTick(t, world, dir);
-    if (!b.alive) {
-      deathTick = t;
-      break;
-    }
+    const alive = s.step();
+    if (onTick) onTick(t, s.world, s.dir);
+    if (!alive) break;
   }
-  // сохранить характеры живых немезид на сцене
-  for (const [id, key] of engineId) {
-    if (dir.nemesis.nemesisOf(id) && engine.has(key)) savedPersonas[key] = engine.exportEntity(key);
-  }
-  const ended = dir.endSession();
-  const s = world.bot.stats;
-  const actions = dir.actionCounts();
-  const result = {
-    strategy,
-    seed,
-    session,
-    learn,
-    ticks: world.tick,
-    died: deathTick >= 0,
-    deathTick,
-    botHp: +world.bot.hp.toFixed(3),
-    dealt: +s.damageDealt.toFixed(3),
-    taken: +s.damageTaken.toFixed(3),
-    efficiency: +cheeseEfficiency(s.damageDealt, s.damageTaken).toFixed(4),
-    kills: s.kills,
-    killCost: +s.killCost.toFixed(2),
-    bot: { ...s, damageDealt: +s.damageDealt.toFixed(3), damageTaken: +s.damageTaken.toFixed(3), arrowsLeft: world.bot.arrows, blocksLeft: world.bot.blocks, steaksLeft: world.bot.steaks },
-    mobs: { spawned: world.mobStats.spawned, died: world.mobStats.died, byKind: world.mobStats.byKind, abilityUses: world.mobStats.abilityUses, maxAlive, meanAlive: +(aliveSum / Math.max(1, world.tick)).toFixed(2) },
-    director: {
-      trials: dir.trials,
-      cheese: dir.stats.cheese,
-      phases: dir.stats.phases,
-      phaseHistory: dir.menace.history,
-      promotions: dir.stats.promotions,
-      nemesisReturned: dir.stats.nemesisReturned,
-      calls: dir.stats.calls,
-      fieldsBuilt: dir.fieldsBuilt,
-      actions,
-    },
-    personaEvents,
-    matrix: ended.matrix,
-    nemesis: ended.nemesis,
-    personas: savedPersonas,
-  };
-  if (logMobs) {
-    const pseed = personaSeed ?? seed;
-    result.mobLog = dir.mobRecords().map((r) => ({ ...r, traits: r.personaKey ? makePersona({ seed: pseed, entityId: r.personaKey, kind: r.kind }).traits : null }));
-  }
-  if (timing) {
-    result.tickMs = Array.from(times.subarray(0, world.tick));
-    result.tickAt = Array.from(starts.subarray(0, world.tick));
-    result.engineMs = engineTimes;
-  }
-  return result;
+  return s.finish({ logMobs });
 }
 
 /**

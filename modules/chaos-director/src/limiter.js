@@ -9,7 +9,9 @@
  *    класс 2 — 1, класс 3 — 2. Это общий потолок «урона от зрителей» в минуту.
  * 4. Ворота риска: воздействие класса d начинается, только если риск бота держится ниже riskGate[d]
  *    не меньше calmSec секунд подряд. Классы 0 (насмешка) и 1 (паника) почти не ограничены: напряжение растёт,
- *    а смертельное ждёт, пока бот выкрутится.
+ *    а смертельное ждёт, пока бот выкрутится. Если хост знает, каким станет риск после воздействия (прогноз:
+ *    приманка приведёт Вардена к точке рядом с ботом), прогноз тоже должен быть ниже ворот — и перед самым
+ *    срабатыванием ниже holdRisk: опасность, которая наступит через полминуты, видна уже сейчас.
  * 5. Цена растёт со спросом: base × min(priceMaxMul, 1 + α·D), где D — спрос на воздействие
  *    (сумма запросов в долях базовой цены с затуханием τ = demandTau); округление вверх до priceStep.
  */
@@ -119,9 +121,10 @@ export class ChaosLimiter {
    * @param {number} t
    * @param {object} [ctx]
    * @param {number} [ctx.chaosAlive] сколько мобов от зрителей живо (для немезид)
+   * @param {number|null} [ctx.projected] прогноз риска бота после воздействия (null — хост не прогнозирует)
    * @returns {{ok: boolean, reason?: string, wait?: number}} wait — оценка, через сколько секунд проверить снова
    */
-  check(effect, t, { chaosAlive = 0 } = {}) {
+  check(effect, t, { chaosAlive = 0, projected = null } = {}) {
     const e = this.catalog[effect];
     if (!e) return { ok: false, reason: "unknown" };
     this.refill(t);
@@ -134,6 +137,7 @@ export class ChaosLimiter {
       const calm = this.calmSince[d];
       if (calm === null) return this.no("risk", this.p.calmSec);
       if (t - calm < this.p.calmSec) return this.no("risk", this.p.calmSec - (t - calm));
+      if (projected != null && projected >= this.p.riskGate[d]) return this.no("projected", this.p.calmSec);
     }
     const cost = this.tokenCost(effect);
     if (this.tokens + 1e-9 < cost) return this.no("tokens", (cost - this.tokens) / this.p.refillPerSec);
@@ -160,9 +164,13 @@ export class ChaosLimiter {
     this.tokens = Math.min(this.p.bucketCap, this.tokens + this.tokenCost(effect));
   }
 
-  /** Держать ли воздействие перед самым срабатыванием (риск подскочил за время предупреждения). */
-  hold(effect) {
-    return this.catalog[effect].danger >= 2 && this.risk >= this.p.holdRisk;
+  /**
+   * Держать ли воздействие перед самым срабатыванием: риск (или прогноз хоста) подскочил за время предупреждения.
+   * @param {string} effect
+   * @param {number|null} [projected]
+   */
+  hold(effect, projected = null) {
+    return this.catalog[effect].danger >= 2 && Math.max(this.risk, projected ?? 0) >= this.p.holdRisk;
   }
 
   snapshot(t) {

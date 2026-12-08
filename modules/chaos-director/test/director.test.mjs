@@ -301,3 +301,59 @@ test("Детерминизм: тот же сид и поток — те же д�
   assert.equal(a.audit.lost, 0);
   assert.ok(a.acts.length > 20);
 });
+
+test("Прогноз риска хоста: ворота и удержание видят опасность, которая наступит после воздействия", () => {
+  const l = new ChaosLimiter();
+  l.observe(0, 0);
+  l.observe(5, 0);
+  assert.equal(l.check("warden_lure", 5, { projected: 0.2 }).ok, true);
+  assert.equal(l.check("warden_lure", 5, { projected: 0.9 }).reason, "projected");
+  assert.equal(l.check("warden_lure", 5, { projected: null }).ok, true, "нет прогноза — только текущий риск");
+  assert.equal(l.check("taunt", 5, { projected: 1 }).ok, true, "у класса 0 ворот нет");
+  assert.equal(l.hold("warden_lure", 0.85), true);
+  assert.equal(l.hold("warden_lure", 0.5), false);
+  assert.equal(l.hold("warden_lure"), false);
+  assert.equal(l.hold("menace_surge", 0.99), false, "класс 1 не удерживается");
+
+  // приманка ждёт, пока прогноз высок (Варден придёт слишком близко), и уходит, когда он ниже ворот
+  const cd = new ChaosDirector({ seed: "proj" });
+  cd.ingest(paid("!приманка"), 0.1);
+  const acts = [];
+  for (let t = 0.25; t <= 40; t += 0.25) {
+    for (const a of cd.update(t, { risk: 0, projected: { warden_lure: t < 15 ? 0.9 : 0.1 } })) {
+      acts.push({ ...a, t });
+      cd.ack(a.id, { ok: true });
+    }
+  }
+  assert.deepEqual(acts.map((a) => a.effect), ["warden_lure"]);
+  assert.ok(acts[0].t >= 15 + CATALOG.warden_lure.telegraph, `сработала в ${acts[0].t}`);
+  assert.ok(cd.stats.deferred.projected >= 1);
+
+  // прогноз подскочил за время предупреждения → удержание до спада
+  const cd2 = new ChaosDirector({ seed: "proj2" });
+  cd2.ingest(paid("!приманка"), 0.1);
+  let fired = null;
+  for (let t = 0.25; t <= 40; t += 0.25) {
+    for (const a of cd2.update(t, { risk: 0, projected: { warden_lure: t >= 4 && t < 20 ? 0.95 : 0.1 } })) {
+      fired = t;
+      cd2.ack(a.id, { ok: true });
+    }
+  }
+  assert.equal(cd2.stats.holds, 1);
+  assert.equal(fired, 20);
+});
+
+test("Замена ждёт не дольше substituteWaitSec, потом — насмешка: задержка доната ограничена", () => {
+  assert.equal(CHAOS.substituteWaitSec, 60);
+  const cd = new ChaosDirector({ seed: "sub", params: { maxWaitSec: 30, substituteWaitSec: 10 } });
+  cd.ingest(paid("!приманка"), 0.1);
+  // риск 0.9: закрыты и приманка (класс 3), и её замена — всплеск угрозы (класс 1, ворота 0.85)
+  const actions = run(cd, { to: 60, risk: () => 0.9 });
+  assert.deepEqual(actions.map((a) => a.effect), ["taunt"]);
+  assert.ok(actions[0].t >= 40.1 && actions[0].t <= 41, `насмешка в ${actions[0].t}`);
+  assert.equal(cd.stats.downgraded, 2);
+  const a = cd.audit();
+  assert.equal(a.lost, 0);
+  assert.equal(a.inFlight, 0);
+  assert.ok(cd.latencies[0] <= 30 + 10 + 1, `задержка ${cd.latencies[0]}`);
+});

@@ -15,7 +15,7 @@
  */
 import { Rng, hashSeed } from "../../core/src/rng.js";
 import { percentile } from "../../core/src/stats.js";
-import { makePersona, mutateTraits, MUTATION_PRESETS, ARCHETYPE_TITLES, toAppCharacterFields } from "./persona.js";
+import { makePersona, mutateTraits, withTraits, cleanTraits, MUTATION_PRESETS, ARCHETYPE_TITLES, toAppCharacterFields } from "./persona.js";
 import { EmotionState, EMOTION_TITLES } from "./emotion.js";
 import { GrudgeMemory } from "./memory.js";
 import { chooseIntent, INTENT_TITLES } from "./intent.js";
@@ -116,18 +116,25 @@ export class CharacterEngine {
   // ------------------------------------------------------------------ сущности
 
   /**
-   * @param {{id: string|number, kind?: string, name?: string}} e
+   * @param {object} e
+   * @param {string|number} e.id
+   * @param {string} [e.kind]
+   * @param {string} [e.name]
+   * @param {object} [e.traits] переопределение черт (немезида от зрителя: черта из доната), см. withTraits
+   * @param {{by: string, level: number}} [e.grudge] обида с рождения на by (уровень 0..1)
    * @returns {object} личность
    */
-  register({ id, kind = "zombie", name } = {}) {
+  register({ id, kind = "zombie", name, traits = null, grudge = null } = {}) {
     const key = String(id);
     const old = this.entities.get(key);
     if (old) return old.persona;
     if (this.entities.size >= this.maxEntities) throw new Error(`CharacterEngine: больше ${this.maxEntities} сущностей`);
-    const persona = makePersona({ seed: this.seed, entityId: key, kind });
+    const overrides = cleanTraits(traits);
+    const persona = withTraits(makePersona({ seed: this.seed, entityId: key, kind }), overrides);
     const ent = {
       id: key,
       persona,
+      overrides,
       name: sanitizeName(name) ?? persona.name,
       traits: persona.traits,
       archetype: persona.archetype,
@@ -158,6 +165,7 @@ export class CharacterEngine {
       gone: false,
     };
     ent.lastThought = fallbackLine({ persona, situation: "idle", player: this.player, n: 0 }).thought;
+    if (grudge) ent.memory.seed(grudge.by, grudge.level, this.t, persona.traits.vengefulness);
     this.entities.set(key, ent);
     this.observe(key, "spawn");
     return persona;
@@ -531,13 +539,14 @@ export class CharacterEngine {
       n: ent.n,
       lastLine: ent.lastLine,
       mutation: ent.mutation ? { archetype: ent.mutation.archetype, left: Math.max(0, ent.mutation.until - this.t), strength: ent.mutation.strength } : null,
+      ...(ent.overrides ? { traits: { ...ent.overrides } } : {}),
     };
   }
 
-  /** Восстанавливает сущность (личность заново из seed + id, остальное из записи). */
+  /** Восстанавливает сущность (личность заново из seed + id и переопределений черт, остальное из записи). */
   importEntity(rec) {
     this.unregister(rec.id);
-    this.register({ id: rec.id, kind: rec.kind, name: rec.name });
+    this.register({ id: rec.id, kind: rec.kind, name: rec.name, traits: rec.traits ?? null });
     const ent = this.entities.get(String(rec.id));
     ent.inbox.length = 0;
     ent.emotions.restore(rec.emotions);
