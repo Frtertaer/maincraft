@@ -30227,6 +30227,242 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+{
+  const v2m208 = await import("./nether-blaze-farm.js");
+  const fort208 = await import("./nether-fortress.js");
+  const { EventEmitter: EventEmitter208 } = await import("events");
+  const key208 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkWorld208 = () => {
+    const solid = new Map();
+    for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) solid.set(key208(x, 47, z), "nether_bricks");
+    solid.set(key208(0, 48, 0), "spawner");
+    return {
+      solid,
+      nameAt(x, y, z) { return this.solid.get(key208(x, y, z)) || "air"; },
+      set(x, y, z, n) { this.solid.set(key208(x, y, z), n); },
+    };
+  };
+  const nb208 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const blaze208 = (id, x, z, y = 48) => ({ id, name: "blaze", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 });
+  const addPack208 = (b) => [[1, 0.5, 0.5], [2, 1.2, 0.2], [3, -0.2, 0.3], [4, 0.5, -0.3]].forEach(([id, x, z]) => { b.entities[id] = blaze208(id, x, z); });
+  const mkV2Bot208 = (w, pos = new Vec3(-8.5, 48, 0.5), items = [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }]) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const b = {
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20,
+      inventory: { items: () => items, slots },
+      heldItem: items[0] || null,
+      game: { dimension: "the_nether" },
+      blockAt(p) { return nb208(w.nameAt(p.x, p.y, p.z), p); },
+      async placeBlock(ref, face) { hist.push("place"); const q = ref?.position, f = face || new Vec3(0, 1, 0); if (q) w.set(q.x + f.x, q.y + f.y, q.z + f.z, "netherrack"); },
+      async equip(it) { b.heldItem = it; hist.push("equip"); return it; },
+      async lookAt() {}, setControlState() {}, clearControlStates() {}, activateItem() {}, deactivateItem() {},
+      async attack(e) { hist.push(`attack:${e?.name || "?"}`); },
+      _hist: hist,
+    };
+    return b;
+  };
+  const los208 = (w, gate = null) => (from, to) => {
+    if (gate && !gate(from, to)) return { open: false, partial: false, block: { name: "nether_bricks" } };
+    const a = { x: from.x, y: from.y + 1.6, z: from.z };
+    const c = { x: to.x, y: to.y + 1.2, z: to.z };
+    const steps = Math.max(1, Math.ceil(Math.hypot(c.x - a.x, c.y - a.y, c.z - a.z) * 2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(a.x + (c.x - a.x) * t), y = Math.floor(a.y + (c.y - a.y) * t), z = Math.floor(a.z + (c.z - a.z) * t);
+      const n = w.nameAt(x, y, z);
+      if (n !== "air" && n !== "spawner" && y >= 48) return { open: false, partial: false, block: { name: n } };
+    }
+    return { open: true, partial: false, block: null };
+  };
+  const dropSafe208 = (w) => (bb, x, y, z) => {
+    for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+      let open = 0;
+      for (let dy = 1; dy <= 4; dy++) {
+        const n = w.nameAt(x + ox, y - dy, z + oz);
+        if (n === "lava") return false;
+        if (n !== "air") break;
+        open += 1;
+        if (open > 2) return false;
+      }
+    }
+    return true;
+  };
+  const v2Deps208 = (b, w, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+    hasShield: () => true,
+    feetFire: () => false,
+    botBurning: () => false,
+    losStatus: los208(w, over.losGate || null),
+    pathFloorOk: (bb, x, y, z) => w.nameAt(x, y - 1, z) !== "air",
+    openCell: (bb, x, y, z) => w.nameAt(x, y, z) === "air" && w.nameAt(x, y + 1, z) === "air",
+    pickBridgeItem: (bb) => bb.inventory.items().find((i) => i.name === "netherrack" && (i.count || 0) > 0) || null,
+    blockAt: (bb, x, y, z) => nb208(w.nameAt(x, y, z), { x, y, z }),
+    isAir: (x) => !x || /^(air|cave_air|void_air)$/.test(x.name || ""),
+    hotKind: (x) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(x?.name || "") ? "lava" : null,
+    dropSafe: dropSafe208(w),
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: () => ({ allowOpenChase: true, reason: "cover-lane" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }),
+    shieldedBlazePoke: async () => ({ swung: false }),
+    blazeLosWall: async () => true,
+    rodDrops: () => [],
+    pickupDrops: async () => ({ tried: 0, picked: 0 }),
+    demoteSpawner: () => {},
+    ...over,
+  });
+  const ctx208 = () => ({ spawnerPos: new Vec3(0, 48, 0), mcData: {}, deadline: Date.now() + 2500 });
+  const mkV2State208 = (phase, lane = null) => ({ _blazeFarmV2: { phase, spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: lane ? 1 : 0, probeN: 0, lastDiagAt: 0, lastStepAt: Date.now() } });
+
+  {
+    const w = mkWorld208();
+    const b = mkV2Bot208(w);
+    addPack208(b);
+    const scan = v2m208.scanBlazeFarmV2Lanes(b, {}, ctx208(), v2Deps208(b, w));
+    const lane = scan.lanes[0];
+    const bNoMat = mkV2Bot208(w, new Vec3(-8.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack208(bNoMat);
+    const noLane = v2m208.scanBlazeFarmV2Lanes(bNoMat, {}, ctx208(), v2Deps208(bNoMat, w));
+    check(
+      "iter208 v2 scanBlazeFarmV2Lanes finds constructive screenLane on exposed bridge (direct.open>3) with post-screen LOS<=1 and reports rejected breakdown on no-lane",
+      !!lane && lane.screenLane === true && lane.natural !== true && lane.losCount > 3 && Number(lane.postScreenOpen) <= 1 && Array.isArray(lane.screenCells) && lane.screenCells.length >= 1 && lane.screenCells.length <= 2 &&
+        noLane.lanes.length === 0 && ["standable", "blacklist", "tooClose", "exposed", "noMat", "noRetreat", "noPeek"].every((k) => Number.isFinite(noLane.rejected?.[k])) && (noLane.rejected.exposed + noLane.rejected.noMat) > 0,
+      `lane=${JSON.stringify(lane && { los: lane.losCount, post: lane.postScreenOpen, screen: lane.screenCells, natural: lane.natural })} noLane=${noLane.lanes.length} rej=${JSON.stringify(noLane.rejected)}`
+    );
+  }
+
+  {
+    const w = mkWorld208();
+    const b = mkV2Bot208(w);
+    addPack208(b);
+    let policyCalls = 0;
+    const deps = v2Deps208(b, w, {
+      packApproachPolicy: (...args) => { policyCalls += 1; return { allowOpenChase: true, reason: "cover-lane" }; },
+    });
+    const lane = v2m208.scanBlazeFarmV2Lanes(b, {}, ctx208(), deps).lanes[0];
+    b.entity.position = new Vec3(lane.coverCell.x + 0.5, lane.coverCell.y, lane.coverCell.z + 0.5);
+    const st = mkV2State208("PREPARE", lane);
+    const out = await v2m208.blazeFarmV2Step(b, st, ctx208(), deps);
+    const exactOk = out?.message === "blaze v2 prepare screen exact +2" && lane.screenBuilt === true && lane.screenCells.every((c) => w.nameAt(c.x, c.y, c.z) === "netherrack") && policyCalls > 0;
+    const wBad = mkWorld208();
+    const bBad = mkV2Bot208(wBad);
+    addPack208(bBad);
+    const laneBad = v2m208.scanBlazeFarmV2Lanes(bBad, {}, ctx208(), v2Deps208(bBad, wBad)).lanes[0];
+    wBad.set(laneBad.screenCells[0].x, laneBad.screenCells[0].y, laneBad.screenCells[0].z, "lava");
+    bBad.entity.position = new Vec3(laneBad.coverCell.x + 0.5, laneBad.coverCell.y, laneBad.coverCell.z + 0.5);
+    const stBad = mkV2State208("PREPARE", laneBad);
+    const badOut = await v2m208.blazeFarmV2Step(bBad, stBad, ctx208(), v2Deps208(bBad, wBad));
+    check(
+      "iter208 v2 PREPARE builds planned screenCells safely while respecting packApproachPolicy and lava/void vetoes",
+      exactOk && /^blaze v2 rotate lane reason=screen-/.test(badOut?.message || "") && !bBad._hist.includes("place"),
+      `out=${out?.message} policy=${policyCalls} cells=${lane.screenCells.map((c) => w.nameAt(c.x, c.y, c.z)).join(",")} bad=${badOut?.message} badHist=${bBad._hist.join(",")}`
+    );
+  }
+
+  {
+    const w = mkWorld208();
+    const b = mkV2Bot208(w, new Vec3(-4.5, 48, 0.5));
+    addPack208(b);
+    const gate = (from, to) => from.x > -4.4 && to.x <= 0.6;
+    const microMove = async (bb, mc, target, deadline, accept) => {
+      const x = Math.floor(target.x), y = Math.floor(target.y), z = Math.floor(target.z);
+      if (accept && !accept({ x, y, z })) return { moved: false, reason: "accept" };
+      bb.entity.position = new Vec3(x + 0.5, y, z + 0.5);
+      return { moved: true, reason: "step" };
+    };
+    const deps = v2Deps208(b, w, { losGate: gate, blazeFarmMicroStep: microMove });
+    const lane = {
+      key: "side208", angle: 180, coverCell: { x: -5, y: 48, z: 0 }, retreatCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -4, y: 48, z: 0 },
+      natural: true, screenLane: false, losCount: 0, nearest: 5, score: 1,
+    };
+    const st = mkV2State208("BAIT", lane);
+    st._blazeFarmV2.baitNoContactSince = Date.now() - 7100;
+    const out = await v2m208.blazeFarmV2Step(b, st, ctx208(), deps);
+    check(
+      "iter208 v2 BAIT performs shielded side-peek after 6-8s no-contact at los=0 before blacklisting lane",
+      /blaze v2 bait side-peek/.test(out?.message || "") && Object.keys(st._blazeFarmV2.laneBlacklist || {}).length === 0,
+      `out=${out?.message} pos=${b.entity.position.toString()} blacklist=${JSON.stringify(st._blazeFarmV2.laneBlacklist)}`
+    );
+  }
+
+  {
+    const w = mkWorld208();
+    const b = mkV2Bot208(w, new Vec3(-8.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack208(b);
+    const start = b.entity.position.clone();
+    const microProbe = async (bb, mc, target, deadline, accept) => {
+      const bx = Math.floor(bb.entity.position.x), by = Math.floor(bb.entity.position.y), bz = Math.floor(bb.entity.position.z);
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+        .map(([dx, dz]) => {
+          const x = bx + dx, z = bz + dz;
+          return { x, y: by, z, d: Math.hypot(x + 0.5 - target.x, z + 0.5 - target.z) };
+        })
+        .sort((a, c) => a.d - c.d);
+      for (const c of dirs) if (!accept || accept(c)) { bb.entity.position = new Vec3(c.x + 0.5, c.y, c.z + 0.5); return { moved: true, reason: "probe-step" }; }
+      return { moved: false, reason: "no-step" };
+    };
+    const deps = v2Deps208(b, w, { blazeFarmMicroStep: microProbe });
+    const st = mkV2State208("ROTATE_LANE", null);
+    const msgs = [];
+    for (let i = 0; i < 5; i++) msgs.push((await v2m208.blazeFarmV2Step(b, st, ctx208(), deps))?.message || "null");
+    check(
+      "iter208 v2 ROTATE_LANE performs physical probe step on no-viable-lane and demotes cleanly within bounded attempts instead of 70x scan<->rotate ping-pong",
+      msgs.slice(0, 3).every((m) => /rotate probe/.test(m)) && msgs.includes("blaze v2 rotate lane demote reason=v2-no-viable-lane") && !msgs.some((m) => m === "blaze v2 scan no-lane") && b.entity.position.distanceTo(start) > 0.5,
+      `msgs=${msgs.join("|")} pos=${b.entity.position.toString()} v2=${JSON.stringify(st._blazeFarmV2 || null)}`
+    );
+  }
+
+  {
+    const solid = new Map();
+    for (let z = -1; z <= 1; z++) solid.set(key208(0, 51, z), "nether_bricks");
+    solid.set(key208(0, 50, 0), "nether_bricks");
+    for (let x = -1; x <= 3; x++) for (let z = -1; z <= 1; z++) solid.set(key208(x, 48, z), "nether_bricks");
+    const hist = [];
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const b = Object.assign(new EventEmitter208(), {
+      entity: { position: new Vec3(0.5, 52, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "netherrack", count: 4 }], slots },
+      heldItem: { name: "netherrack", count: 4 },
+      blockAt(p) { return nb208(solid.get(key208(p.x, p.y, p.z)) || "air", p); },
+      pathfinder: {
+        goal: null, isBuilding: () => false, setMovements() {},
+        setGoal(g) { this.goal = g; if (g) { b.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); setImmediate(() => b.emit("goal_reached", g)); } },
+      },
+      setControlState() {}, clearControlStates() {}, stopDigging() {}, activateItem() {}, deactivateItem() {}, chat() {}, digTime: () => 50,
+      async equip(it) { return it; }, async lookAt() {}, async dig() { return false; },
+      async placeBlock(ref, face) { hist.push("place"); const q = ref.position, f = face || new Vec3(0, 1, 0); solid.set(key208(q.x + f.x, q.y + f.y, q.z + f.z), "netherrack"); },
+      _hist: hist,
+    });
+    b._approachVetoes = {};
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) b._approachVetoes[key208(dx, 52, dz)] = Date.now() + 60000;
+    const target = { x: 20, y: 48, z: 0 };
+    fort208.approachNoteProgress(b, target);
+    const rec = b._approachLevelProgress["20,48,0"];
+    rec.cumMs = 45000;
+    rec.cumLastAt = Date.now();
+    const out = await fort208.fortressApproach(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, target, Date.now() + 5000, { allowBlazeContact: true });
+    check(
+      "iter208 fortressApproach far-descent steps down dy=-1 on upper-deck no-safe-floor (hd 12..60, ty<my-2) and credits vertical closure against cum-no-work-zone while preserving iter200 180s distant fixture",
+      out === "went" && /far-descent=far-descent-tread-down/.test(b._lastFortressApproach?.reason || "") && Math.floor(b.entity.position.y) === 51 && rec.cumMs < 45000 && Number(rec.lastVerticalCreditAt || 0) > 0 && hist.filter((h) => h === "place").length === 1,
+      `out=${out} last=${JSON.stringify(b._lastFortressApproach)} pos=${b.entity.position.toString()} rec=${JSON.stringify({ cumMs: rec.cumMs, credit: rec.lastVerticalCreditAt, refDy: rec.budgetRefDy })} hist=${hist.join(",")}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
