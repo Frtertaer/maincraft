@@ -29500,6 +29500,187 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter204: three surgical camp/approach guards, deaths=0. (1) split5ApproachStallBreak
+// returns null and does NOT touch a seeded pathfinder goal when >=4 live ifrits sit
+// within 10m, while the iter179 single-blaze stall-break still finishes and clears
+// the goal. (2) the camp-tail dead-band takes a bounded inward step toward a covered
+// >=3 ifrit pack behind bars/wall at hp=20/shield while hp<18 holds. (3) the camp
+// demote exit cancels on a reachable partial-LOS ifrit at hp=20/shield but keeps the
+// exit->demote path when the only cover is a solid fortress brick (unreachable).
+{
+  const prog204 = await import("./progression.js");
+  const { EventEmitter: Emitter204 } = await import("events");
+  const nb204 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mc204 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const mk204 = ({ pos, health = 20, floor }) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = Object.assign(new Emitter204(), {
+      username: "selftest",
+      entity: { id: 204000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword" },
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const f = floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+        return nb204(f || "air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          const gx = Number(g.x), gy = Number(g.y), gz = Number(g.z);
+          if ([gx, gy, gz].every(Number.isFinite)) bot.entity.position = new Vec3(gx + 0.5, gy, gz + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); }, deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => {}, attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => true, digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _look: null,
+    });
+    return bot;
+  };
+  const wire204 = (bot, step) => {
+    const raw = bot.setControlState.bind(bot);
+    bot.setControlState = (k, v) => {
+      raw(k, v);
+      if (!v || !/^(forward|back|left|right)$/.test(k) || bot._q204) return;
+      bot._q204 = true;
+      setImmediate(() => {
+        bot._q204 = false;
+        const p = bot.entity.position, look = bot._look;
+        if (!p || !look) return;
+        let fx = look.x - p.x, fz = look.z - p.z;
+        const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+        const ml = Math.hypot(fx, fz);
+        if (ml > 0.01) bot.entity.position = new Vec3(p.x + (fx / ml) * step, p.y, p.z + (fz / ml) * step);
+      });
+    };
+  };
+  const flat204 = (x, y) => (y === 47 ? "netherrack" : null);
+
+  // (1) crowd-guard + goal reset in split5ApproachStallBreak.
+  {
+    const stallNote = prog204.split5NoteApproachStall;
+    const seed = (b, st, blaze, n) => {
+      for (let i = 0; i < n; i++) { b.entity.position = new Vec3(i % 2 ? 0.5 : 1.5, 48, 0.5); stallNote(b, st, blaze); }
+    };
+    const bCrowd = mk204({ pos: new Vec3(0.5, 48, 0.5), floor: flat204 });
+    bCrowd.entities[20410] = { id: 20410, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(7.0, 48, 0.5) };
+    const blazeCrowd = bCrowd.entities[20410];
+    const stCrowd = {};
+    seed(bCrowd, stCrowd, blazeCrowd, 4);
+    for (let i = 0; i < 4; i++) bCrowd.entities[20420 + i] = { id: 20420 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(8 + i * 0.3, 48, 2 + i * 0.2) };
+    const seededGoal = { x: 7, y: 48, z: 0 };
+    bCrowd.pathfinder.goal = seededGoal;
+    const outCrowd = await prog204.split5ApproachStallBreak(bCrowd, mc204, stCrowd, { x: 7, y: 48, z: 0 }, blazeCrowd, Date.now() + 8000);
+
+    const bSolo = mk204({ pos: new Vec3(0.5, 48, 0.5), floor: flat204 });
+    bSolo.entities[20430] = { id: 20430, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(7.0, 48, 0.5) };
+    const blazeSolo = bSolo.entities[20430];
+    const stSolo = {};
+    seed(bSolo, stSolo, blazeSolo, 4);
+    const nSolo = Number(stSolo._split5ApproachStall?.n || 0);
+    const soloSeeded = { x: 7, y: 48, z: 0 };
+    bSolo.pathfinder.goal = soloSeeded;
+    const outSolo = await prog204.split5ApproachStallBreak(bSolo, mc204, stSolo, { x: 7, y: 48, z: 0 }, blazeSolo, Date.now() + 8000);
+    check(
+      "iter204 split5ApproachStallBreak returns null on dense blaze crowd>=4 within 10m and clears pathfinder goal on finish while preserving iter179 1-blaze stall-break",
+      outCrowd === null && bCrowd.pathfinder.goal === seededGoal &&
+        nSolo >= 3 && outSolo?.message === "blaze approach stall-break" && bSolo.pathfinder.goal === null,
+      `crowd=${outCrowd === null ? "null" : "obj"} crowdGoalKept=${bCrowd.pathfinder.goal === seededGoal} nSolo=${nSolo} solo=${outSolo?.message} soloGoal=${bSolo.pathfinder.goal === null ? "null" : "kept"}`
+    );
+  }
+
+  // (2) camp-tail bridgeDeadBand for an occluded >=3 pack behind bars/wall.
+  {
+    const runDark204 = async (hp) => {
+      const floor = (x, y, z) => {
+        if (y === 47) return "nether_bricks";
+        if ((y === 48 || y === 49) && z === 2 && x >= -2 && x <= 2) return "nether_bricks";
+        if (x === 0 && y === 48 && z === 0) return "spawner";
+        return null;
+      };
+      const b = mk204({ pos: new Vec3(0.5, 48, 5.2), health: hp, floor });
+      wire204(b, 0.35);
+      const pack = [[0.5, 0], [0.5, 0.5], [1.2, 0.2], [-0.2, 0.3]];
+      pack.forEach(([x, z], i) => { b.entities[20440 + i] = { id: 20440 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 }; });
+      const t = Date.now();
+      const st = {
+        fortressContact: true, _split5CombatProgressAt: t - 1000,
+        _split5Spawner: { x: 0, y: 48, z: 0 }, _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: t } },
+        _split5CloseStall: Object.fromEntries(pack.map((_, i) => [`blaze:${20440 + i}`, { until: t + 120000, at: t }])),
+        _split5CampContactAt: t,
+      };
+      const out = await prog204.split5BlazeFarmStep(b, mc204, st, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      const spD = Math.hypot(b.entity.position.x - 0.5, b.entity.position.z - 0.5);
+      const nearTo = Math.min(...pack.map(([x, z]) => Math.hypot(b.entity.position.x - x, b.entity.position.z - z)));
+      return { msg: out?.message ?? null, spD, nearTo, z: b.entity.position.z };
+    };
+    const hiDark = await runDark204(20);
+    const loDark = await runDark204(17);
+    check(
+      "iter204 camp-tail bridgeDeadBand takes bounded inward step at 4.7m against occluded >=3 blaze pack behind bars/wall at hp=20 shield while refusing at hp<18",
+      hiDark.msg === "blaze spawner contact step" && hiDark.nearTo >= 2.75 && hiDark.spD >= 2.75 &&
+        loDark.msg === "camp blaze spawner" && Math.abs(loDark.z - 5.2) < 0.05,
+      `hi=${hiDark.msg}/n${hiDark.nearTo.toFixed(2)}/s${hiDark.spD.toFixed(2)} lo=${loDark.msg}/z${loDark.z.toFixed(2)}`
+    );
+  }
+
+  // (3) camp demote exit renewedContact over a reachable partial-LOS ifrit.
+  {
+    const runExit204 = async (coverName, hp) => {
+      const floor = (x, y, z) => {
+        if (y === 47) return "nether_bricks";
+        if (x === 0 && y === 48 && z === 0) return "spawner";
+        if (x === 0 && y === 49 && z === 2) return coverName;
+        return null;
+      };
+      const b = mk204({ pos: new Vec3(0.5, 48, 0.5), health: hp, floor });
+      [[0.5, 3.9], [5.5, 0.5], [-4.5, 0.5], [0.5, -4.5]].forEach(([x, z], i) => {
+        b.entities[20460 + i] = { id: 20460 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+      });
+      const t = Date.now();
+      const st = {
+        fortressContact: true, _split5CombatProgressAt: t,
+        _split5Spawner: { x: 0, y: 48, z: 0 }, _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: t } },
+        _split5CampContactAt: t,
+        _split5CampDemoteExit: { key: "0,48,0", at: t - 500, walloffCount: 0, bestSpawnerD: 0 },
+      };
+      const out = await prog204.split5BlazeFarmStep(b, mc204, st, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      const attacks = b._hist.filter((h) => String(h).startsWith("attack")).length;
+      return { msg: out?.message ?? null, exitLeft: !!st._split5CampDemoteExit, demoted: !!st._split5SpawnerDemoted, attacks };
+    };
+    const barsRanged = await runExit204("iron_bars", 20);
+    const barsLow = await runExit204("iron_bars", 17);
+    const brick = await runExit204("nether_bricks", 20);
+    check(
+      "iter204 camp demote exit renewedContact cancels exit on reachable partial-LOS blaze at hp=20 shield while preserving exit->demote when unreachable",
+      barsRanged.msg === "blaze shielded melee" && !barsRanged.exitLeft && !barsRanged.demoted && barsRanged.attacks >= 1 &&
+        barsLow.exitLeft && barsLow.attacks === 0 &&
+        brick.exitLeft && !brick.demoted && brick.attacks === 0 && !/explore nether|spawner camp no-contact demote/.test(String(brick.msg || "")),
+      `bars=${barsRanged.msg}/ex${barsRanged.exitLeft}/a${barsRanged.attacks} low=ex${barsLow.exitLeft}/a${barsLow.attacks} brick=${brick.msg}/ex${brick.exitLeft}/a${brick.attacks}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

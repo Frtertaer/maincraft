@@ -34257,10 +34257,29 @@ export async function split5ApproachStallBreak(bot, mcData, state, spawnerPos, b
   if (!blaze?.position || Number(bot?.health ?? 20) < 16 || split5BotBurning(bot) || split5FeetFire(bot) || split5MeleeThreats(bot, 8).length) return null;
   const me = bot?.entity?.position;
   if (!me) return null;
+  // iter204: a dense live ifrit crowd around the bot/spawner is a wall, not a
+  // stall to break through. Opening a peephole/walloff (or a b=7@1.5m lunge)
+  // into >=4 ifrits inside 10m only feeds the pack; hand the step back to the
+  // limited crowd-approach-hold instead of forcing a fresh angle.
+  const crowdNear = split5BlazeEntities(bot, 10);
+  const spawnerCrowd = spawnerPos ? split5SpawnerCrowdList(bot, spawnerPos) : [];
+  const crowdById = new Map();
+  for (const b of crowdNear) if (b?.position) crowdById.set(b.id ?? `${b.position.x},${b.position.y},${b.position.z}`, b);
+  for (const b of spawnerCrowd) {
+    if (!b?.position || dist3(me, b.position) > 10) continue;
+    const key = b.id ?? `${b.position.x},${b.position.y},${b.position.z}`;
+    if (!crowdById.has(key)) crowdById.set(key, b);
+  }
+  const crowdLive = [...crowdById.values()];
+  const nearestCrowdD = crowdLive.reduce((m, b) => (b?.position ? Math.min(m, dist3(me, b.position)) : m), Infinity);
+  if (crowdLive.length >= 4 && nearestCrowdD <= 10) return null;
   const rods = countItem(bot, (i) => i?.name === "blaze_rod");
   const targetPos = blaze.position;
   const d = dist3(me, targetPos);
   const finish = (message) => {
+    // iter204: a 9s goto left dangling by the foreground leg must not leak past
+    // the stall-break into the next decision — clear the pathfinder goal here.
+    try { bot?.pathfinder?.setGoal?.(null); } catch {}
     rec.n = 0;
     rec.firstAt = Date.now();
     rec.bestD = bot?.entity?.position ? dist3(bot.entity.position, targetPos) : rec.bestD;
@@ -35047,7 +35066,20 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         delete state._split5CampDemoteExit;
       } else {
       const renewedContact = split5CampContactBlaze(bot, state, spawner.position, blazes);
-      if (renewedContact) {
+      // iter204: split5CampContactBlaze blanks out when the only reachable ifrit
+      // is behind the cage bars / our own wall (no voxel LOS). Before falling into
+      // a blind second camp-no-contact demote, cancel the exit if a real covered
+      // target is already inside the poke reach under the same protective gate
+      // (hp>=18, shield, dry, no fresh hurt) and let the camp poke swing it.
+      const partialContact = renewedContact || (() => {
+        if (!(Number(bot?.health ?? 20) >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) return null;
+        if (Date.now() - Number(bot?._lastHurtAt || 0) < 2500) return null;
+        const meExit = bot?.entity?.position;
+        if (!meExit) return null;
+        return split5NearBlazes(bot, blazes, 4.2).find((b) =>
+          !split5LineOfSight(bot, meExit, b.position) && split5PartialLosPokeOk(bot, state, b)) || null;
+      })();
+      if (partialContact) {
         delete state._split5CampDemoteExit;
       } else {
         const exit = await split5CampDemoteExitAct(bot, mcData, state, spawner.position, blazes, Math.min(deadline, Date.now() + 1800)).catch(() => ({ done: false }));
@@ -35390,6 +35422,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
     // (hp>=18, shield, dry, no fresh hurt) let the covered target take the
     // in-place poke — split5PartialLosPokeOk still rejects any solid fortress
     // brick, so only bars/partial cover/our own wall qualify.
+    // iter204: lift the candidate ceiling to 4.2m to match campPokeBase's
+    // maxDistance: 4.2 — a covered ifrit at 3.8-4.2m is still inside the poke
+    // reach; split5PartialLosPokeOk keeps the hitbox<=3.15 / hp / shield /
+    // dry / brick-refusal invariants intact.
     const campPartialPoke = (() => {
       if (campPokeBase) return null;
       if (!(hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) return null;
@@ -35398,7 +35434,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       if (!mePartial) return null;
       return blazes.find((b) => b?.position && b.isValid !== false
         && !split5LineOfSight(bot, mePartial, b.position)
-        && dist3(mePartial, b.position) <= 3.8
+        && dist3(mePartial, b.position) <= 4.2
         && split5PartialLosPokeOk(bot, state, b)) || null;
     })();
     const campPokeTarget = campPokeBase || campPartialPoke;
@@ -35559,13 +35595,28 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         ? split5NearBlazes(bot, blazes, 12).filter((b) => split5LineOfSight(bot, meDark, b.position))
         : [];
       const freshHurt = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+      // iter204: the same dead-band step used to blank out when the whole pack
+      // stands behind the cage bars / our own wall, so the voxel ray reports
+      // < 3 visible ifrits even though a dense >= 3 pack is really camped at the
+      // spawner (<= 6.5m). Take the bounded shielded micro-step toward the
+      // nearest COVERED ifrit of that pack instead — the accept cell still runs
+      // the full cage veto, cellNearest/spawnerD >= 2.75m, pointBlankPack < 4 and
+      // every dropSafe/lava/void check.
+      const denseOccluded = meDark && Array.isArray(blazes) && visiblePack.length < 3
+        ? split5NearBlazes(bot, blazes, 12).filter((b) => !split5LineOfSight(bot, meDark, b.position))[0] || null
+        : null;
+      const spawnerDense = meDark && Array.isArray(blazes) && spawner?.position
+        ? blazes.filter((b) => b?.position && b.isValid !== false && dist3(b.position, spawner.position) <= 6.5).length
+        : 0;
+      const occludedPack = denseOccluded && spawnerDense >= 3 ? denseOccluded : null;
+      const nearestDark = visiblePack.length >= 3 ? visiblePack[0] || null : occludedPack;
+      const fromOccluded = visiblePack.length < 3 && !!occludedPack;
       if (
-        meDark && visiblePack.length >= 3 &&
+        meDark && nearestDark?.position &&
         hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !freshHurt
       ) {
-        const nearestDark = visiblePack[0] || null;
-        const darkCenterD = nearestDark?.position ? dist3(meDark, nearestDark.position) : Infinity;
-        const darkHit = nearestDark ? split5BlazeHitboxDistance(bot, nearestDark) : Infinity;
+        const darkCenterD = dist3(meDark, nearestDark.position);
+        const darkHit = split5BlazeHitboxDistance(bot, nearestDark);
         // iter197: widen the camp dead-band to 5.5m (hit ceiling 5.2m) so the
         // 4.4-5.5m strip also reaches the bounded bridgeDeadBand micro-step.
         // iter202: lower the floor to 2.9m — an ifrit at 2.9-3.6m whose covered
@@ -35575,8 +35626,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         // holds cellNearest/spawnerD >= 2.75m, pointBlankPack < 4, dropSafe and
         // hot checks, and the 2.9-3.6 strip additionally runs the cage veto
         // (the legacy 3.6-5.5 path stays byte-identical for iter190/iter197).
-        const darkLegacyBand = darkCenterD > 3.6;
-        if (nearestDark?.position && darkCenterD > 2.9 && darkCenterD <= 5.5 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 5.2) {
+        // iter204: a covered-pack target always runs the cage veto, never the
+        // legacy visible-only skip.
+        const darkLegacyBand = darkCenterD > 3.6 && !fromOccluded;
+        if (darkCenterD > 2.9 && darkCenterD <= 5.5 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 5.2) {
           const darkStep = await split5BlazeFarmMicroStep(
             bot,
             mcData,
