@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 207 · функций: 2132 · рёбер вызова: 2383
+Файлов: 222 · функций: 2261 · рёбер вызова: 2493
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -48,13 +48,13 @@
 | `round1` | 878–880 | 1 |  |
 | `formatPos` | 882–884 | 3 |  |
 | `waitFor` | 886–893 | 1 | `sleep` |
-| `withTimeout` | 895–903 | 5 | `llm.js:LlmClient.reject` |
+| `withTimeout` | 895–903 | 5 |  |
 | `equipBestTool` | 905–927 | 1 |  |
 | `setupMovements` | 929–934 | 5 |  |
-| `goto` | 936–969 | 2 | `finish`, `finiteNumber`, `llm.js:LlmClient.reject` |
+| `goto` | 936–969 | 2 | `finish`, `finiteNumber` |
 | `finish` | 941–949 | 3 |  |
 | `onReached` | 954–954 |  | `finish` |
-| `onPath` | 955–960 |  | `finish`, `llm.js:LlmClient.reject` |
+| `onPath` | 955–960 |  | `finish` |
 | `sleep` | 971–973 | 4 |  |
 
 ## agent/src/app-bridge.js · 106 строк
@@ -77,7 +77,7 @@
 | `kitGives` | 37–69 | 1 |  |
 | `equipKit` | 71–82 | 1 | `cmd`, `kitGives`, `sleep` |
 | `findBoss` | 84–93 | 1 |  |
-| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `llm.js:LlmClient.reject`, `log`, `sleep` |
+| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `log`, `sleep` |
 | `onDeath` | 246–248 |  |  |
 
 ## agent/src/boss-combat.js · 398 строк
@@ -139,7 +139,7 @@ _нет функций_
 |---|---|---|---|
 | `log` | 32–40 | 1 |  |
 | `inventorySnapshot` | 42–67 | 1 | `progression.js:countItem` |
-| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `llm.js:LlmClient.reject`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
+| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
 | `sleep` | 276–278 | 1 |  |
 
 ## agent/src/combat-bench.js · 329 строк
@@ -150,7 +150,7 @@ _нет функций_
 | `log` | 56–59 | 1 |  |
 | `chatCmd` | 61–64 | 1 | `sleep` |
 | `waitUntil` | 66–73 | 1 | `sleep` |
-| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `llm.js:LlmClient.reject`, `log`, `mobMatch`, `sleep`, `waitUntil` |
+| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `log`, `mobMatch`, `sleep`, `waitUntil` |
 | `onDeath` | 183–185 |  |  |
 | `mobMatch` | 200–210 | 1 |  |
 
@@ -280,7 +280,7 @@ _нет функций_
 |---|---|---|---|
 | `startLocalViewer` | 18–101 | 1 |  |
 | `botPosition` | 63–68 |  |  |
-| `onError` | 86–86 |  | `llm.js:LlmClient.reject` |
+| `onError` | 86–86 |  |  |
 
 ## agent/src/mantella/context.js · 97 строк
 
@@ -405,7 +405,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `log` | 20–22 | 1 |  |
-| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `llm.js:LlmClient.reject`, `push`, `sleep`, `vision.js:createVisionProvider` |
+| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `push`, `sleep`, `vision.js:createVisionProvider` |
 | `push` | 41–44 | 1 | `log` |
 | `sleep` | 127–129 | 1 |  |
 
@@ -458,8 +458,8 @@ _нет функций_
 | `bootstrap` | 76–317 |  | `aiTest.ts:testAi`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send`, `settings` +1 |
 | `settings` | 91–91 | 3 |  |
 | `settingsView` | 108–112 | 1 | `settings` |
-| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `llm.js:LlmClient.reject`, `onStatus` |
-| `onStatus` | 157–165 | 1 | `cleanup`, `llm.js:LlmClient.reject` |
+| `ensureServerRunning` | 149–173 | 1 | `cleanup`, `onStatus` |
+| `onStatus` | 157–165 | 1 | `cleanup` |
 | `cleanup` | 166–169 | 2 |  |
 
 ## app/src/main/paths.ts · 54 строк
@@ -556,7 +556,7 @@ _нет функций_
 | `osName` | 38–42 | 1 |  |
 | `archName` | 44–46 | 1 |  |
 | `isInside` | 48–51 | 1 |  |
-| `extractZip` | 54–82 | 1 | `isInside`, `llm.js:LlmClient.reject` |
+| `extractZip` | 54–82 | 1 | `isInside` |
 | `findJavaBinary` | 84–98 | 1 |  |
 | `RuntimeManager.constructor` | 103–108 |  |  |
 | `RuntimeManager.javaMarker` | 110–112 |  |  |
@@ -611,7 +611,7 @@ _нет функций_
 | `escapeXml` | 5–7 | 1 |  |
 | `speakable` | 10–18 | 1 |  |
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
-| `TtsService.run` | 35–70 | 1 | `escapeXml`, `llm.js:LlmClient.reject`, `speakable` |
+| `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
 
 ## app/src/preload/index.ts · 83 строк
 
@@ -1255,13 +1255,208 @@ _нет функций_
 | `world` | 8–11 |  |  |
 | `near` | 13–13 |  |  |
 
+## modules/bridge/conformance/conformance.mjs · 233 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 14–14 | 3 |  |
+| `Probe.constructor` | 18–28 |  |  |
+| `Probe.open` | 30–50 | 1 | `Probe.receive` |
+| `Probe.receive` | 52–76 | 1 | `protocol.js:decode`, `protocol.js:unpack`, `protocol.js:utf8Length` |
+| `Probe.send` | 78–80 | 2 |  |
+| `Probe.hello` | 82–84 | 1 | `Probe.send` |
+| `Probe.waitFor` | 86–94 | 1 | `sleep` |
+| `Probe.waitClosed` | 96–100 | 1 | `sleep` |
+| `Probe.close` | 102–108 | 1 |  |
+| `runConformance` | 118–209 |  | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `check`, `probe`, `sleep` |
+| `check` | 120–120 | 1 |  |
+| `probe` | 122–126 | 1 | `Probe.open` |
+
+## modules/bridge/src/client.js · 253 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `BridgeClient.constructor` | 29–56 |  |  |
+| `BridgeClient.setState` | 58–61 | 4 |  |
+| `BridgeClient.start` | 63–66 |  | `BridgeClient.connect` |
+| `BridgeClient.stop` | 68–84 |  | `BridgeClient.clearTimers`, `BridgeClient.setState` |
+| `BridgeClient.clearTimers` | 86–91 | 2 |  |
+| `BridgeClient.connect` | 93–119 | 2 | `BridgeClient.closed`, `BridgeClient.raw`, `BridgeClient.receive`, `BridgeClient.schedulePing`, `BridgeClient.setState` |
+| `BridgeClient.raw` | 121–125 | 4 |  |
+| `BridgeClient.schedulePing` | 127–147 | 1 | `BridgeClient.closed`, `BridgeClient.raw` |
+| `BridgeClient.receive` | 149–160 | 1 | `BridgeClient.handle`, `protocol.js:decode`, `protocol.js:unpack` |
+| `BridgeClient.handle` | 162–213 | 1 | `BridgeClient.raw`, `BridgeClient.setState` |
+| `BridgeClient.closed` | 215–236 | 2 | `BridgeClient.clearTimers`, `BridgeClient.connect`, `BridgeClient.setState` |
+| `BridgeClient.control` | 242–251 |  | `BridgeClient.raw` |
+
+## modules/bridge/src/hub.js · 453 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `BridgeHub.constructor` | 44–79 |  | `app-mock.js:now` |
+| `BridgeHub.open` | 84–101 |  |  |
+| `BridgeHub.message` | 104–127 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
+| `BridgeHub.closed` | 130–140 | 2 |  |
+| `BridgeHub.drop` | 142–146 | 4 | `BridgeHub.closed` |
+| `BridgeHub.hello` | 148–234 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
+| `BridgeHub.direct` | 239–242 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
+| `BridgeHub.error` | 244–249 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
+| `BridgeHub.publish` | 252–269 | 1 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
+| `BridgeHub.world` | 272–276 |  | `BridgeHub.publish` |
+| `BridgeHub.keyframeItems` | 279–286 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
+| `BridgeHub.flush` | 289–322 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
+| `BridgeHub.send` | 328–349 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
+| `out` | 334–340 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
+| `BridgeHub.write` | 351–355 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
+| `BridgeHub.control` | 359–402 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `finish`, `protocol.js:canWrite` |
+| `finish` | 387–392 | 1 | `BridgeHub.ack`, `normalizeResult` |
+| `BridgeHub.ack` | 405–409 | 3 | `BridgeHub.direct` |
+| `BridgeHub.sweep` | 414–432 |  | `BridgeHub.ack`, `BridgeHub.drop` |
+| `BridgeHub.summary` | 434–442 |  |  |
+| `normalizeResult` | 445–450 | 1 |  |
+
+## modules/bridge/src/index.js · 33 строк
+
+_нет функций_
+
+## modules/bridge/src/protocol.js · 302 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ProtocolError.constructor` | 67–70 |  |  |
+| `channelOf` | 76–78 | 1 |  |
+| `grantedChannels` | 81–92 | 1 |  |
+| `canWrite` | 94–96 | 1 |  |
+| `envelope` | 99–101 | 3 |  |
+| `encode` | 103–105 | 3 |  |
+| `encodeBatch` | 108–110 | 1 |  |
+| `utf8Length` | 113–125 | 5 |  |
+| `decode` | 131–147 | 5 |  |
+| `unpack` | 150–152 | 3 |  |
+| `q2` | 162–162 | 1 |  |
+| `q1` | 163–163 | 1 |  |
+| `quantizeEntity` | 166–178 | 1 | `q1`, `q2` |
+| `entityDelta` | 181–191 | 1 |  |
+| `WorldTracker.constructor` | 198–200 |  |  |
+| `WorldTracker.update` | 203–220 |  | `entityDelta`, `quantizeEntity` |
+| `WorldTracker.list` | 222–224 |  |  |
+| `splitKeyframe` | 231–249 | 1 | `utf8Length` |
+| `WorldState.constructor` | 256–263 |  |  |
+| `WorldState.applyKeyframe` | 265–283 |  |  |
+| `WorldState.applyDelta` | 285–296 |  |  |
+| `WorldState.list` | 298–300 |  |  |
+
+## modules/bridge/src/server.js · 42 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startBridgeServer` | 19–37 |  | `app-mock.js:now`, `token.js:verifyToken` |
+
+## modules/bridge/src/token.js · 68 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `checkSecret` | 16–20 | 2 |  |
+| `sign` | 22–24 | 2 |  |
+| `issueToken` | 31–39 |  | `checkSecret`, `sign` |
+| `verifyToken` | 45–67 | 1 | `checkSecret`, `sign` |
+
+## modules/bridge/src/ws-server.js · 364 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `acceptKey` | 16–18 | 1 |  |
+| `encodeFrame` | 25–50 | 2 |  |
+| `validCloseCode` | 53–55 | 2 |  |
+| `FrameParser.constructor` | 62–70 |  |  |
+| `FrameParser.push` | 72–82 | 3 | `FrameParser.parseOne` |
+| `FrameParser.fail` | 84–88 | 2 |  |
+| `FrameParser.parseOne` | 90–168 | 1 | `FrameParser.deliver`, `FrameParser.fail`, `FrameParser.push`, `validCloseCode` |
+| `FrameParser.deliver` | 170–184 | 1 | `FrameParser.fail` |
+| `WsConnection.constructor` | 196–228 |  | `FrameParser.push`, `WsConnection.finish`, `WsConnection.sendClose`, `WsConnection.writeFrame`, `close` |
+| `WsConnection.bufferedAmount` | 230–232 |  |  |
+| `WsConnection.writeFrame` | 234–241 | 3 | `encodeFrame` |
+| `WsConnection.send` | 243–246 |  | `WsConnection.writeFrame` |
+| `WsConnection.sendClose` | 248–255 | 2 | `WsConnection.writeFrame` |
+| `WsConnection.close` | 257–265 |  | `WsConnection.sendClose`, `validCloseCode` |
+| `WsConnection.finish` | 267–275 | 1 |  |
+| `validKey` | 279–282 | 1 |  |
+| `reject` | 284–286 | 1 |  |
+| `WsServer.constructor` | 293–316 |  | `WsServer.upgrade` |
+| `WsServer.upgrade` | 318–339 | 1 | `FrameParser.push`, `WsServer.refuse`, `acceptKey`, `validKey` |
+| `WsServer.refuse` | 341–344 | 1 | `reject` |
+| `WsServer.listen` | 346–356 |  |  |
+| `WsServer.close` | 358–362 |  | `close`, `persona.js:r` |
+
+## modules/bridge/test/client.test.mjs · 214 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 8–8 | 1 |  |
+| `until` | 9–15 |  | `sleep` |
+| `token` | 16–16 |  |  |
+| `worldAt` | 17–17 | 1 |  |
+| `serverTick` | 20–26 |  | `worldAt` |
+| `fakeTimers` | 119–145 |  | `run` |
+| `run` | 132–143 | 1 |  |
+| `DeadWS.constructor` | 151–155 |  |  |
+| `DeadWS.close` | 156–156 |  |  |
+| `DeadWS.send` | 157–157 |  |  |
+| `SilentWS.constructor` | 174–189 |  |  |
+| `SilentWS.send` | 190–192 |  |  |
+| `SilentWS.close` | 193–196 |  |  |
+
+## modules/bridge/test/conformance.test.mjs · 41 строк
+
+_нет функций_
+
+## modules/bridge/test/hub.test.mjs · 356 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `verify` | 7–7 |  |  |
+| `makeHub` | 9–14 |  |  |
+| `FakeConn.constructor` | 17–21 |  |  |
+| `FakeConn.send` | 22–26 |  |  |
+| `FakeConn.close` | 27–29 |  |  |
+| `FakeConn.take` | 31–35 | 2 | `protocol.js:decode`, `protocol.js:unpack` |
+| `connect` | 38–43 |  |  |
+| `send` | 45–45 |  |  |
+| `worldAt` | 48–48 | 1 |  |
+| `step` | 50–55 |  | `worldAt` |
+| `absorb` | 147–154 |  | `FakeConn.take` |
+| `pub` | 163–163 |  |  |
+| `acks` | 277–277 |  | `FakeConn.take` |
+
+## modules/bridge/test/protocol.test.mjs · 182 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `code` | 27–35 |  | `protocol.js:decode` |
+| `randomWorld` | 86–108 |  |  |
+
+## modules/bridge/test/token.test.mjs · 63 строк
+
+_нет функций_
+
+## modules/bridge/test/ws-server.test.mjs · 223 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseAll` | 9–23 | 1 |  |
+| `mask` | 25–25 |  |  |
+| `err` | 67–67 |  | `parseAll` |
+| `rawClient` | 94–125 |  | `ws-server.js:encodeFrame` |
+| `onData` | 102–110 |  |  |
+| `until` | 127–133 |  |  |
+
 ## modules/chaos-director/net/donationalerts.js · 88 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `DonationAlertsClient.constructor` | 18–25 |  |  |
 | `DonationAlertsClient.request` | 27–34 | 1 |  |
-| `DonationAlertsClient.connect` | 37–82 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts`, `llm.js:LlmClient.reject` |
+| `DonationAlertsClient.connect` | 37–82 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts` |
 | `DonationAlertsClient.close` | 84–86 |  |  |
 
 ## modules/chaos-director/net/twitch.js · 103 строк
@@ -1270,7 +1465,7 @@ _нет функций_
 |---|---|---|---|
 | `TwitchEventSubClient.constructor` | 20–27 |  |  |
 | `TwitchEventSubClient.subscribe` | 29–43 | 2 |  |
-| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `llm.js:LlmClient.reject`, `twitch.js:parseTwitch` |
+| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `twitch.js:parseTwitch` |
 | `TwitchEventSubClient.close` | 99–101 | 1 |  |
 
 ## modules/chaos-director/net/youtube.js · 76 строк
@@ -1651,7 +1846,7 @@ _нет функций_
 | `LlmClient.windowCount` | 311–315 | 2 |  |
 | `LlmClient.cacheGet` | 317–327 | 1 |  |
 | `LlmClient.cacheSet` | 329–333 | 1 |  |
-| `LlmClient.reject` | 335–338 | 16 |  |
+| `LlmClient.reject` | 335–338 | 1 |  |
 | `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
 | `clientFromEnv` | 362–373 |  |  |
 
@@ -1693,7 +1888,7 @@ _нет функций_
 | `pct` | 173–173 | 1 | `clamp01` |
 | `toAppCharacterFields` | 179–194 | 1 | `pct` |
 | `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
-| `r` | 203–203 | 1 | `clamp01` |
+| `r` | 203–203 | 2 | `clamp01` |
 
 ## modules/character-engine/src/prompt.js · 118 строк
 
@@ -1937,7 +2132,7 @@ _нет функций_
 | `HazardSimBot.clearControlStates` | 264–266 |  |  |
 | `HazardSimBot.look` | 268–273 |  |  |
 | `HazardSimBot.setQuickBarSlot` | 275–277 |  |  |
-| `HazardSimBot.equip` | 279–284 |  | `llm.js:LlmClient.reject` |
+| `HazardSimBot.equip` | 279–284 |  |  |
 | `HazardSimBot.attack` | 286–289 |  |  |
 | `HazardSimBot.activateItem` | 291–308 |  | `HazardSimBot.raycast` |
 | `HazardSimBot.deactivateItem` | 310–313 |  |  |
@@ -2937,7 +3132,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `now` | 8–8 | 3 |  |
+| `now` | 8–8 | 5 |  |
 | `emit` | 10–13 | 1 |  |
 | `live` | 40–62 | 1 |  |
 | `botStatus` | 63–70 | 1 | `live`, `now` |
@@ -3113,6 +3308,12 @@ _нет функций_
 | `groupBy` | 107–116 | 1 | `outcomeStats` |
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
+
+## scripts/bridge-token.mjs · 46 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 17–20 |  |  |
 
 ## scripts/check-invariants.mjs · 206 строк
 
