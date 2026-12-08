@@ -33355,10 +33355,24 @@ export function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
   const visiblePack = split5NearBlazes(bot, blazes, 12).filter((b) => split5LineOfSight(bot, me, b.position));
   if (visiblePack.length >= 3) {
     const hpPack = Number(bot?.health ?? 20);
+    const freshHurtPack = Date.now() - Number(bot?._lastHurtAt || 0) < 2500;
+    const shieldedPack = hpPack >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot);
+    // iter202: a close ifrit behind the cage bars or our own wall is occluded
+    // from the voxel ray, so a >=3 pack with only the covered nearest inside the
+    // swing used to burn ~17 silent "camp blaze spawner" ticks. Under the same
+    // protective gate, allow that partial-LOS target (own wall / slab / fence
+    // cover only, never a solid fortress brick) to take the in-place poke.
+    const partialPack = shieldedPack && !freshHurtPack
+      ? split5NearBlazes(bot, blazes, 12).filter((b) =>
+          b?.position && b.isValid !== false &&
+          !split5LineOfSight(bot, me, b.position) &&
+          split5PartialLosPokeOk(bot, state, b))
+      : [];
+    const pokePool = partialPack.length ? visiblePack.concat(partialPack) : visiblePack;
     let pokeBlaze = null;
     let pokeHit = Infinity;
-    if (hpPack >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot)) {
-      for (const b of visiblePack) {
+    if (shieldedPack) {
+      for (const b of pokePool) {
         if (!b?.position || b.isValid === false) continue;
         if (split5BlazeDirectionCooled(bot, state, b) || !split5KillableBlaze(bot, b)) continue;
         const hit = split5BlazeHitboxDistance(bot, b);
@@ -33368,7 +33382,9 @@ export function split5CampContactBlaze(bot, state, spawnerPos, blazes) {
         // without stepping into the pack). A healthy, shielded, unburned bot with
         // straight LOS keeps the loose 3.6m center ceiling instead of 3.1m.
         const straight = Math.abs(Number(b.position.y) - Number(me.y)) <= 1.2 && split5LineOfSight(bot, me, b.position);
-        const centerCap = straight ? 3.6 : 3.1;
+        // iter202: a covered target swings through its own wall/fence, so the
+        // non-straight 3.1m cap must not drop a hit<=3.15 target at 3.1-3.6m.
+        const centerCap = (straight || partialPack.includes(b)) ? 3.6 : 3.1;
         if (!(hit <= 3.15) || !(centerD <= centerCap) || !(hit < pokeHit)) continue;
         pokeHit = hit;
         pokeBlaze = b;
@@ -33461,11 +33477,17 @@ function split5CampNoContactNote(bot, state, spawnerPos) {
   return rec;
 }
 
+// iter202: consuming a due no-contact attempt must reset only the attempt
+// counter. Rewinding firstAt = now turned one failed contact into a fresh full
+// 4500ms window, so the camp could burn another ~21 silent 210ms
+// "camp blaze spawner" steps before the next poke. Keeping firstAt lets the
+// elapsed-time TTL keep ticking across attempts; the n=0 reset still debounces
+// the immediate re-poke, and a real tracked move/progress re-arms firstAt in
+// split5CampNoContactNote as before.
 function split5CampNoContactConsume(rec) {
   if (!rec) return;
   rec.n = 0;
   rec.cycles = Number(rec.cycles || 0) + 1;
-  rec.firstAt = Date.now();
   rec.due = false;
 }
 
@@ -35333,7 +35355,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       campPack.spread > 120 &&
       !split5BlazeBackpedalCell(bot, campPack, spawner?.position ? { spawnerPos: spawner.position, state } : null)
     );
-    const campPokeTarget = campWidePinned
+    const campPokeBase = campWidePinned
       ? (() => {
           // iter190: a wide, pinned pack used to blank the poke target even
           // when one blaze sat in the 3.15-3.9m hitbox dead-band. A healthy,
@@ -35362,12 +35384,31 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           return bandBlaze;
         })()
       : (hpNow >= 17 && split5HasShield(bot) ? split5BlazePokeCandidate(bot, state, blazes, { maxDistance: 4.2 }) : null);
+    // iter202: an ifrit at 3.1-3.8m behind the cage bars or our own wall is
+    // invisible to the voxel ray, so the camp poke used to blank out and leave
+    // 17 empty "camp blaze spawner" ticks. Under the same protective gate
+    // (hp>=18, shield, dry, no fresh hurt) let the covered target take the
+    // in-place poke — split5PartialLosPokeOk still rejects any solid fortress
+    // brick, so only bars/partial cover/our own wall qualify.
+    const campPartialPoke = (() => {
+      if (campPokeBase) return null;
+      if (!(hpNow >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot))) return null;
+      if (Date.now() - Number(bot?._lastHurtAt || 0) < 2500) return null;
+      const mePartial = bot?.entity?.position;
+      if (!mePartial) return null;
+      return blazes.find((b) => b?.position && b.isValid !== false
+        && !split5LineOfSight(bot, mePartial, b.position)
+        && dist3(mePartial, b.position) <= 3.8
+        && split5PartialLosPokeOk(bot, state, b)) || null;
+    })();
+    const campPokeTarget = campPokeBase || campPartialPoke;
     if (campPokeTarget) {
       const poke = await split5ShieldedBlazePoke(bot, mcData, state, campPokeTarget, Math.min(deadline, Date.now() + 1500), {
         minHp: 17,
         maxDistance: 4.2,
         allowPack: true,
         allowIncoming: true,
+        allowPartialLos: true,
       });
       if (poke.swung) {
         if (state?._split5CampDemoteExit?.key === split5UnreachKey(spawner.position)) delete state._split5CampDemoteExit;
@@ -35527,13 +35568,22 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const darkHit = nearestDark ? split5BlazeHitboxDistance(bot, nearestDark) : Infinity;
         // iter197: widen the camp dead-band to 5.5m (hit ceiling 5.2m) so the
         // 4.4-5.5m strip also reaches the bounded bridgeDeadBand micro-step.
-        if (nearestDark?.position && darkCenterD > 3.6 && darkCenterD <= 5.5 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 5.2) {
+        // iter202: lower the floor to 2.9m — an ifrit at 2.9-3.6m whose covered
+        // poke (fix in split5CampContactBlaze / campPokeTarget) did not land
+        // still gets the bounded step instead of the silent camp message. The
+        // new window keeps every lower barrier: the bridgeDeadBand accept cell
+        // holds cellNearest/spawnerD >= 2.75m, pointBlankPack < 4, dropSafe and
+        // hot checks, and the 2.9-3.6 strip additionally runs the cage veto
+        // (the legacy 3.6-5.5 path stays byte-identical for iter190/iter197).
+        const darkLegacyBand = darkCenterD > 3.6;
+        if (nearestDark?.position && darkCenterD > 2.9 && darkCenterD <= 5.5 && darkHit > SPLIT5_BLAZE_POKE_HITBOX_REACH && darkHit <= 5.2) {
           const darkStep = await split5BlazeFarmMicroStep(
             bot,
             mcData,
             nearestDark.position,
             Math.min(deadline, Date.now() + 3500),
-            (cell) => split5SpawnerContactCellSafe(bot, spawner.position, cell, { bridgeDeadBand: true })
+            (cell) => (darkLegacyBand || !split5ClosePackCageVeto(bot, cell, spawner.position))
+              && split5SpawnerContactCellSafe(bot, spawner.position, cell, { bridgeDeadBand: true })
           ).catch(() => null);
           if (darkStep?.moved) {
             const darkContact = await contactAfterApproach(rods);

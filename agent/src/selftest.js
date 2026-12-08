@@ -29173,6 +29173,198 @@ const mkCtx = (world, over = {}) => ({
   );
 }
 
+// iter202: four surgical camp/economy fixes. (1) split5CampContactBlaze and the
+// camp poke accept a partial-LOS ifrit behind bars/own wall at 3.1-3.6m under
+// hp>=18 + shield + dry + no-fresh-hurt, while a solid fortress brick still
+// refuses. (2) the camp dead-band floor drops to 2.9m for the bounded
+// bridgeDeadBand step, keeping the >=2.75m cell/spawner floors and hp<18 hold.
+// (3) split5CampNoContactConsume resets n/cycles without rewinding firstAt.
+// (4) clear-run inventorySnapshot reports food_items telemetry.
+{
+  const prog202 = await import("./progression.js");
+  const { EventEmitter } = await import("events");
+  const key202 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb202 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mc202 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const mk202 = ({ pos, health = 20, floor }) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = Object.assign(new EventEmitter(), {
+      username: "selftest",
+      entity: { id: 202000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "stone_sword", count: 1 }], slots }, heldItem: { name: "stone_sword" },
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) {
+        const f = floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+        return nb202(f || "air", p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          const gx = Number(g.x), gy = Number(g.y), gz = Number(g.z);
+          if ([gx, gy, gz].every(Number.isFinite)) bot.entity.position = new Vec3(gx + 0.5, gy, gz + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); },
+      deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => true, digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+      listenerCount: () => 0,
+      on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals, _look: null,
+    });
+    return bot;
+  };
+
+  // (1) partial-LOS camp contact: bars/own wall at 3.4m OK, solid brick refused.
+  {
+    const mkCell = (cell) => {
+      const b = mk202({ pos: new Vec3(0.5, 48, 0.5), floor: (x, y) => (y === 47 ? "netherrack" : null) });
+      const base = b.blockAt.bind(b);
+      b.blockAt = (p) => {
+        if (cell && Math.floor(p.x) === 0 && Math.floor(p.y) === 49 && Math.floor(p.z) === 2) return nb202(cell, p);
+        return base(p);
+      };
+      // nearest ifrit sits behind that cover at 3.4m; the rest of the pack is open.
+      [[0.5, 3.9], [4.5, 0.5], [-3.5, 0.5], [0.5, -3.5]].forEach(([bx, bz], i) => {
+        b.entities[20210 + i] = { id: 20210 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(bx, 48, bz), width: 0.6, height: 1.8 };
+      });
+      const st = { _split5CombatProgressAt: Date.now() - 40000 };
+      return { b, st };
+    };
+    const bars = mkCell("iron_bars");
+    const brick = mkCell("nether_bricks");
+    const pBars = prog202.split5CampContactBlaze(bars.b, bars.st, { x: 0, y: 48, z: 0 }, Object.values(bars.b.entities));
+    const pBrick = prog202.split5CampContactBlaze(brick.b, brick.st, { x: 0, y: 48, z: 0 }, Object.values(brick.b.entities));
+    check(
+      "iter202 split5CampContactBlaze allows partial-LOS target behind bars/own wall at 3.1-3.6m with hp=20 shield while rejecting solid fortress brick",
+      !!pBars && Math.abs(pBars.position.x - 0.5) < 1e-6 && Math.abs(pBars.position.z - 3.9) < 1e-6 && pBrick == null,
+      `bars=${pBars ? `${pBars.position.x},${pBars.position.z}` : "null"} brick=${pBrick ? `${pBrick.position.x},${pBrick.position.z}` : "null"}`
+    );
+  }
+
+  // (2) camp dead-band floor 2.9m: 3.5-3.6m steps at hp20, hp<18 holds, floors kept.
+  {
+    const blazes202 = [[0.5, 0.0], [0.5, 11.0], [-5.0, 8.0]];
+    const runBand202 = async (health, bz) => {
+      const floor = (x, y, zz) => (y === 47 ? "nether_bricks" : (x === 0 && y === 48 && zz === 0 ? "spawner" : null));
+      const b = mk202({ pos: new Vec3(0.5, 48, bz), health, floor });
+      blazes202.forEach(([x, z], i) => {
+        b.entities[20230 + i] = { id: 20230 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+      });
+      const t = Date.now();
+      const spawner = { x: 0, y: 48, z: 0 };
+      const st = {
+        fortressContact: true, _split5CombatProgressAt: t - 20000,
+        _split5Spawner: spawner, _split5SpawnerKnown: { "0,48,0": { x: 0, y: 48, z: 0, at: t } },
+        _split5CloseStall: Object.fromEntries([20230, 20231, 20232].map((id) => [`blaze:${id}`, { until: t + 120000, at: t }])),
+        _split5BlazeDirCooldown: { x: 0.5, y: 48, z: bz, vx: 0, vz: 1, until: t + 30000, at: t },
+        _split5CampContactAt: t,
+      };
+      const out = await prog202.split5BlazeFarmStep(b, mc202, st, () => {}, { spawner });
+      const nearTo = Math.min(...blazes202.map(([x, z]) => Math.hypot(b.entity.position.x - x, b.entity.position.z - z)));
+      const spD = Math.hypot(b.entity.position.x - 0.5, b.entity.position.z - 0.5);
+      return { msg: out?.message ?? null, nearTo, spD, z: b.entity.position.z };
+    };
+    const hi202 = await runBand202(20, 3.55);
+    const hiEdge202 = await runBand202(20, 3.6);
+    const lo202 = await runBand202(17, 3.55);
+    check(
+      "iter202 camp dead-band accepts 2.9-3.6m window at hp=20 shield while preserving >=2.75m and hp<18 guards",
+      hi202.msg === "blaze spawner contact step" && hi202.nearTo >= 2.75 && hi202.spD >= 2.75 &&
+        hiEdge202.msg === "blaze spawner contact step" && hiEdge202.nearTo >= 2.75 && hiEdge202.spD >= 2.75 &&
+        lo202.msg === "camp blaze spawner" && Math.abs(lo202.z - 3.55) < 0.05,
+      `hi=${hi202.msg}/n${hi202.nearTo.toFixed(2)}/s${hi202.spD.toFixed(2)} edge=${hiEdge202.msg}/n${hiEdge202.nearTo.toFixed(2)} lo=${lo202.msg}/z${lo202.z.toFixed(2)}`
+    );
+  }
+
+  // (3) consume resets n/cycles but keeps firstAt so the TTL keeps ticking.
+  {
+    const camp202 = {
+      [key202(0, 47, 0)]: "nether_bricks",
+      [key202(3, 47, 0)]: "nether_bricks",
+      [key202(-3, 47, 0)]: "nether_bricks",
+      [key202(0, 48, 3)]: "spawner",
+    };
+    const runConsume202 = async (n, cycles) => {
+      const b = mk202({ pos: new Vec3(0.5, 48, 0.5), health: 17, floor: (x, y, zz) => camp202[key202(x, y, zz)] || null });
+      [[0.5, 6.5], [-0.5, 6.5], [1.5, 6.5]].forEach(([x, z], i) => {
+        b.entities[20250 + i] = { id: 20250 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+      });
+      const t = Date.now();
+      const firstAt = t - 6000;
+      const st = {
+        fortressContact: true, _split5CombatProgressAt: t,
+        _split5CampNoContact: { key: "0,48,3", n, cycles, firstAt, lastAt: t, x: 0.5, y: 48, z: 0.5, progressAt: t },
+      };
+      const out = await prog202.split5BlazeFarmStep(b, mc202, st, () => {}, { spawner: { x: 0, y: 48, z: 3 } });
+      const rec = st._split5CampNoContact;
+      return { msg: out?.message ?? null, n: rec?.n, cycles: rec?.cycles, keptFirst: rec?.firstAt === firstAt };
+    };
+    const c11 = await runConsume202(11, 2);
+    const c4 = await runConsume202(4, 1);
+    check(
+      "iter202 split5CampNoContactConsume resets n without resetting firstAt",
+      c11.msg === "camp blaze spawner" && c11.n === 0 && c11.cycles === 3 && c11.keptFirst === true &&
+        c4.msg === "camp blaze spawner" && c4.n === 0 && c4.cycles === 2 && c4.keptFirst === true,
+      `c11=${JSON.stringify(c11)} c4=${JSON.stringify(c4)}`
+    );
+  }
+
+  // (4) clear-run inventorySnapshot reports food_items telemetry.
+  {
+    const crSrc202 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "clear-run.js"), "utf8");
+    const m202 = /function inventorySnapshot\s*\(/.exec(crSrc202);
+    const rest202 = m202 ? crSrc202.slice(m202.index + m202[0].length) : "";
+    const n202 = rest202.search(/\n(?:export )?(?:async )?function /);
+    const slice202 = m202 ? (n202 < 0 ? crSrc202.slice(m202.index) : crSrc202.slice(m202.index, m202.index + m202[0].length + n202)) : "";
+    const countItem202 = (bot, pred) => {
+      let c = 0;
+      for (const it of bot.inventory.items()) {
+        if (typeof pred === "string" ? (it.name === pred || it.name.includes(pred)) : pred(it)) c += it.count;
+      }
+      return c;
+    };
+    let snap202 = null;
+    let empty202 = null;
+    try {
+      const fn202 = new Function("countItem", `${slice202}\nreturn inventorySnapshot;`)(countItem202);
+      snap202 = fn202({
+        inventory: { items: () => [{ name: "bread", count: 3 }, { name: "cooked_beef", count: 2 }, { name: "iron_pickaxe", count: 1 }, { name: "stone", count: 9 }, { name: "rotten_flesh", count: 4 }] },
+        game: { dimension: "the_nether" }, health: 20, food: 18, entity: { position: { x: 1, y: 48, z: 2 } },
+      });
+      empty202 = fn202({ inventory: { items: () => [{ name: "stone", count: 1 }] }, game: {}, health: 20, food: 20, entity: null });
+    } catch {
+      snap202 = null;
+    }
+    check(
+      "iter202 clear-run inventorySnapshot reports food_items count accurately",
+      !!snap202 && snap202.food_items === 9 && snap202.iron_ingot === 0 && snap202.bestPick === "iron_pickaxe" &&
+        !!empty202 && empty202.food_items === 0,
+      `snap=${JSON.stringify(snap202)} emptyFood=${empty202?.food_items}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

@@ -169,6 +169,32 @@ function inventorySnapshot(bot) {
   ];
   const out = {};
   for (const k of keys) out[k] = countItem(bot, k);
+  // iter202: pure telemetry — a MILESTONE `inv=` line should show at a glance
+  // whether the bot still carries food, so a silent starvation is visible
+  // without cross-referencing the harness. Sums edible stacks only; no caller
+  // reads this field to make a decision.
+  const foodNames = new Set([
+    "cooked_porkchop",
+    "cooked_beef",
+    "cooked_mutton",
+    "cooked_chicken",
+    "bread",
+    "baked_potato",
+    "golden_carrot",
+    "cooked_cod",
+    "cooked_salmon",
+    "apple",
+    "porkchop",
+    "beef",
+    "mutton",
+    "chicken",
+    "rotten_flesh",
+    "melon_slice",
+    "sweet_berries",
+    "carrot",
+    "potato",
+  ]);
+  out.food_items = countItem(bot, (i) => foodNames.has(i?.name));
   // tools
   out.bestPick = bot.inventory.items().find((i) => i.name.includes("pickaxe"))?.name || null;
   out.bestSword = bot.inventory.items().find((i) => i.name.includes("sword"))?.name || null;
