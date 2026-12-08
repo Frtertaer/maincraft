@@ -29069,6 +29069,110 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter201: fortressApproach never rushes a long hop across a dense blaze pack.
+// A far approach (dh>7.5m, belowClimb false) with >=3 blazes within 8m of the
+// target is capped to stop ~7m short of the pack anchor; the below-spawner
+// climb (iter200 step-up) and loose packs keep the legacy Math.min(20, dh) hop.
+// A point-blank 3+ pack (nearest <=4.2m at hp20/shield) aborts the hop at once
+// with reason "pack-close" instead of walking to 1.4m.
+{
+  const fort201 = await import("./nether-fortress.js");
+  const { EventEmitter: Emitter201 } = await import("events");
+  const target201 = { x: 18, y: 48, z: 0 };
+  const bPack201 = { entity: { position: new Vec3(0.5, 48, 0.5) }, entities: {} };
+  [[16, 48, 0], [17, 48, 0.5], [18, 48, -0.5]].forEach(([x, y, z], i) => {
+    bPack201.entities[20100 + i] = { id: 20100 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z) };
+  });
+  const hopFar201 = fort201.approachPackHop(bPack201, target201, 17.5, false);
+  const hopClimb201 = fort201.approachPackHop(bPack201, target201, 8.5, true);
+  const bLoose201 = {
+    entity: { position: new Vec3(0.5, 48, 0.5) },
+    entities: {
+      20150: { id: 20150, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(16, 48, 0.5) },
+      20151: { id: 20151, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(17, 48, 0.5) },
+    },
+  };
+  const hopLoose201 = fort201.approachPackHop(bLoose201, target201, 17.5, false);
+  const slots201 = new Array(46).fill(null);
+  slots201[45] = { name: "shield", count: 1 };
+  const mk201 = (pos) => Object.assign(new Emitter201(), {
+    entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0] },
+    entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+    inventory: { items: () => [], slots: slots201 },
+    blockAt: (p) => ({ name: "air", boundingBox: "empty", position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), getProperties: () => ({}) }),
+    findBlock: () => null, findBlocks: () => [],
+    pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) { bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); setImmediate(() => bot.emit("goal_reached", g)); } }, setMovements() {}, isBuilding: () => false },
+    setControlState() {}, clearControlStates() {}, stopDigging() {}, dig: async () => false, digTime: () => 50,
+    placeBlock: async () => {}, activateItem() {}, deactivateItem() {}, equip: async (it) => it, lookAt: async () => {}, look() {}, chat() {},
+  });
+  const bot = mk201(new Vec3(0.5, 48, 0.5));
+  [[2.0, 48, 0.5], [2.4, 48, 1.2], [2.6, 48, -0.4]].forEach(([x, y, z], i) => {
+    bot.entities[20200 + i] = { id: 20200 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z) };
+  });
+  const res201 = await fort201.fortressApproach(bot, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 18, y: 48, z: 0 }, Date.now() + 1500, { allowBlazeContact: true });
+  check(
+    "iter201 fortressApproach stops short of dense blaze pack (>=3) from 18m and aborts mid-hop if pack closes <=4.2m while preserving iter200 below-spawner step-up",
+    hopFar201 >= 9 && hopFar201 <= 12 && hopFar201 < 17.5 &&
+      hopClimb201 === 8.5 &&
+      hopLoose201 === 17.5 &&
+      res201 === null &&
+      bot._lastFortressApproach?.reason === "pack-close" &&
+      bot._fortressApproachInterrupt?.reason === "pack-close" &&
+      Math.floor(bot.entity.position.x) === 0,
+    `far=${hopFar201} climb=${hopClimb201} loose=${hopLoose201} res=${JSON.stringify(res201)} reason=${bot._lastFortressApproach?.reason} pos=${bot.entity.position}`
+  );
+}
+
+// iter201: a critical pin (hp<=10 with a blaze <=2.5m) expands the shielded
+// forward-spawner retreat budget from 2 steps/1500ms to 4 steps/2200ms; hp=20
+// keeps the 2-step cap, and a loose blaze (>2.5m) keeps it too.
+{
+  const prog201b = await import("./progression.js");
+  const mk201b = (hp, blazePos) => {
+    const b = { entity: { position: new Vec3(0.5, 48, 0.5) }, entities: {}, health: hp, inventory: { items: () => [], slots: [] } };
+    b.blockAt = (p) => ({ name: "air", boundingBox: "empty", position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), getProperties: () => ({}) });
+    if (blazePos) b.entities[20160] = { id: 20160, name: "blaze", kind: "Hostile mobs", isValid: true, position: blazePos };
+    return b;
+  };
+  const crit201b = prog201b.split5ForwardSpawnerRetreatBudget(mk201b(10, new Vec3(2.4, 48, 0.5)));
+  const full201b = prog201b.split5ForwardSpawnerRetreatBudget(mk201b(20, new Vec3(2.4, 48, 0.5)));
+  const loose201b = prog201b.split5ForwardSpawnerRetreatBudget(mk201b(10, new Vec3(3.2, 48, 0.5)));
+  check(
+    "iter201 split5ShieldForwardSpawnerRetreat expands step budget beyond 2 when hp<=10 and nearest<=2.5m while keeping 2-step cap at hp=20",
+    crit201b.maxSteps === 4 && crit201b.budgetMs === 2200 &&
+      full201b.maxSteps === 2 && full201b.budgetMs === 1500 &&
+      loose201b.maxSteps === 2 && loose201b.budgetMs === 1500,
+    `crit=${JSON.stringify(crit201b)} full=${JSON.stringify(full201b)} loose=${JSON.stringify(loose201b)}`
+  );
+}
+
+// iter201: the last "bailout held" branch must step off fire first. feetFire at
+// hp<=14 (or actual burning) with no blaze packed within 1.2m routes through the
+// existing escapeFire(); a dry bot (feetFire/burning false) keeps the legacy
+// held branch untouched.
+{
+  const prog201c = await import("./progression.js");
+  const mk201c = ({ pos = new Vec3(0.5, 48, 0.5), hp = 20, metadata = [0], fire = false, blazeD = null } = {}) => {
+    const b = { entity: { position: pos, yaw: 0, pitch: 0, metadata }, entities: {}, health: hp, inventory: { items: () => [], slots: [] } };
+    b.blockAt = (p) => {
+      const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
+      const n = fire && fx === 0 && fy === 48 && fz === 0 ? "fire" : "air";
+      return { name: n, boundingBox: "empty", position: new Vec3(fx, fy, fz), getProperties: () => ({}) };
+    };
+    if (blazeD != null) b.entities[20170] = { id: 20170, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(0.5 + blazeD, 48, 0.5) };
+    return b;
+  };
+  const feetFire201c = prog201c.split5BailoutFireStep(mk201c({ hp: 12, fire: true }));
+  const burning201c = prog201c.split5BailoutFireStep(mk201c({ hp: 20, metadata: [1] }));
+  const dry201c = prog201c.split5BailoutFireStep(mk201c({ hp: 12, fire: false }));
+  const blocked201c = prog201c.split5BailoutFireStep(mk201c({ hp: 12, fire: true, blazeD: 1.0 }));
+  check(
+    "iter201 bailout held invokes fire escape when feetFire/burning at hp<=12 while keeping normal bailout held when not on fire",
+    feetFire201c === true && burning201c === true && dry201c === false && blocked201c === false,
+    `feetFire=${feetFire201c} burning=${burning201c} dry=${dry201c} blocked=${blocked201c}`
+  );
+}
+
 console.log(
   JSON.stringify({
     pass,

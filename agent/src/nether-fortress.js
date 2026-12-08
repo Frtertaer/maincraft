@@ -12214,6 +12214,74 @@ function approachCloseBlaze(bot, maxDistance = 6, maxDy = 4.5) {
   return best;
 }
 
+// iter201: a tight live blaze pack is a wall, not a doorway. Count the pack
+// around an arbitrary anchor (never a hardcoded seed/cell) so the approach can
+// stop at its perimeter instead of hopping straight into the middle of it.
+function approachDenseBlazePack(bot, anchor, maxDistance = 8, minCount = 3) {
+  const center = anchor || bot?.entity?.position;
+  if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.z)) return null;
+  let count = 0;
+  let nearest = null;
+  let nearestD = Infinity;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    if (entName(e) !== "blaze") continue;
+    const d = dist3(center, e.position);
+    if (!Number.isFinite(d) || d > maxDistance) continue;
+    if (Math.abs((e.position.y ?? center.y) - center.y) > 4) continue;
+    count += 1;
+    if (d < nearestD) {
+      nearestD = d;
+      nearest = e;
+    }
+  }
+  return count >= minCount ? { count, nearest, nearestD } : null;
+}
+
+// An hp<16 (or unarmored and unshielded) body cannot trade a point-blank pack
+// for distance, so the safe abort ring widens from 4.2m to 5.0m.
+function approachHasShield(bot) {
+  const slots = bot?.inventory?.slots || [];
+  if (slots?.[45]?.name === "shield") return true;
+  let items = [];
+  try {
+    items = bot?.inventory?.items?.() || [];
+  } catch {
+    items = [];
+  }
+  return items.some((i) => i?.name === "shield");
+}
+
+function approachPackCloseLimit(bot) {
+  const hp = Number(bot?.health ?? 20);
+  let items = [];
+  try {
+    items = bot?.inventory?.items?.() || [];
+  } catch {
+    items = [];
+  }
+  const shield = approachHasShield(bot);
+  let armor = 0;
+  try {
+    armor = armorPoints(items);
+  } catch {
+    armor = 0;
+  }
+  return hp < 16 || (armor <= 0 && !shield) ? 5.0 : 4.2;
+}
+
+// iter201: cap a far hop so it stops on a dense pack's perimeter ring (~7m
+// short of the anchor) instead of crossing to the cage centre. Pure so the
+// decision is testable without timing a live walk. A below-spawner climb (the
+// iter200 step-up) is exempt, as are close/loose-pack approaches.
+export function approachPackHop(bot, target, dh, belowClimb = false) {
+  const base = Math.min(20, dh);
+  if (belowClimb || !target || !(dh > 7.5)) return base;
+  const pack = approachDenseBlazePack(bot, target, 8, 3);
+  if (!pack) return base;
+  return Math.min(20, Math.max(0.5, dh - 7));
+}
+
 function wearingGoldArmor(bot) {
   const slots = bot?.inventory?.slots || [];
   return [5, 6, 7, 8].some((slot) => /^golden_(helmet|chestplate|leggings|boots)$/.test(slots[slot]?.name || ""));
@@ -12500,6 +12568,16 @@ function approachSeriesInterrupt(bot, hp0, opts = {}, hurtAt0 = 0) {
   if (Number.isFinite(hurtAt0) && lastHurtAt > hurtAt0) return "hurt-interrupt";
   if (Number.isFinite(hp0) && Number.isFinite(bot?.health) && bot.health < hp0) return "hurt-interrupt";
   if (!allowBlazeContact && approachCloseBlaze(bot, 6)) return "blaze-close";
+  // iter201: an explicit blaze-contact approach may still be told to own a
+  // spawner, but it must never run THROUGH a dense pack that closed to point
+  // blank mid-hop. A 3+ pack inside 6.5m with the nearest body at/below the
+  // hp/armor-scaled ring ends the hop here; split5's shielded crowd hold owns
+  // the rest. A lone blaze or a loose pair stays the legacy allow-contact path.
+  if (allowBlazeContact) {
+    const here = bot?.entity?.position;
+    const pack = here ? approachDenseBlazePack(bot, here, 6.5, 3) : null;
+    if (pack && pack.nearestD <= approachPackCloseLimit(bot)) return "pack-close";
+  }
   if (approachCloseMeleeThreat(bot, 8)) return "melee-close";
   return null;
 }
@@ -12527,7 +12605,11 @@ function approachInterruptHalt(bot, reason) {
       return hurtAt > 0 && Date.now() - hurtAt < 2500;
     })();
     const meleeContact = !(Number(bot?.health ?? 20) > 14.9) || hurtRecentNow || !(Number.isFinite(meleeD) && meleeD > 3.15);
-    const armInterrupt = reason === "melee-close" ? meleeContact : true;
+    // iter201: a "pack-close" abort is a boundary stop, not a CombatReflex
+    // interrupt — arming _combatInterruptUntil here would freeze the next
+    // approach tick. Halting (above) is enough; split5's shielded crowd hold
+    // takes ownership on the following step.
+    const armInterrupt = reason === "pack-close" ? false : reason === "melee-close" ? meleeContact : true;
     if (armInterrupt) {
       if ((bot._combatInterruptUntil || 0) < Date.now() + 500) bot._combatInterruptUntil = Date.now() + 1400;
       if (reason === "blaze-close") bot._combatInterruptTarget = "blaze";
@@ -13211,7 +13293,15 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   const verticalGap = Math.abs(my - ty);
   const closeVertical = verticalGap > 3 && dh <= 2.5;
   if (dh < 2.5 && Math.abs(my - ty) <= 2) return finish("near", "already-near");
-  const hop = Math.min(20, dh);
+  // iter201: a long hop must not land in the middle of a dense live pack. When
+  // the target carries a >=3 blaze pack and the bot is still well outside it
+  // (dh > 7.5m), cap the leg so it stops on the perimeter ring (~7m from the
+  // pack anchor) instead of the cage centre. split5 then owns the last metres
+  // with its shield/crowd hold. A below-spawner climb (the iter200 step-up) is
+  // exempt so that contract stays byte-for-byte, and loose packs keep the old
+  // Math.min(20, dh) leg.
+  const belowClimb = Number.isFinite(target.y) && ty - my > 1.6 && dh <= 12;
+  const hop = approachPackHop(bot, target, dh, belowClimb);
   const directFinal = hop >= dh - 0.5;
   // iter103: a horizontally close fortress sample far below the deck is not a
   // safe final leg. Keep the long hop at deck height first; if no ordinary

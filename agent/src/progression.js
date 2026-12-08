@@ -28884,6 +28884,22 @@ function split5BotBurning(bot) {
   return isEntityOnFire(bot) || isTouchingHot(bot);
 }
 
+// iter201: the last theoretical held branch must not sit still on a burning
+// cell. Actually-burning bodies always qualify; merely standing in a fire block
+// qualifies only at hp<=14 (the survivable-conservative rule). A blaze packed
+// within 1.2m of the body is the shield's job, not a step into it, so it hands
+// back to the legacy branch.
+export function split5BailoutFireStep(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  const hp = Number(bot?.health ?? 20);
+  const burning = isEntityOnFire(bot);
+  const feetFire = split5FeetFire(bot);
+  if (!burning && !(feetFire && hp <= 14)) return false;
+  const blocker = split5BlazeEntities(bot, 1.2).find((b) => b?.position && dist3(me, b.position) <= 1.2);
+  return !blocker;
+}
+
 function split5NoteHpDrop(bot, state) {
   const hp = Number(bot?.health ?? 20);
   if (!state || typeof state !== "object" || !Number.isFinite(hp)) return 0;
@@ -30550,13 +30566,25 @@ export function split5SpawnerOutwardRetreatCell(bot, spawnerPos, threatPos = nul
   return best;
 }
 
+// iter201: when hp<=10 and a blaze is already point blank (<=2.5m) a 2-step
+// capped retreat cannot break the pin. Pure budget decision so the critical
+// branch is testable without timing the control loop: 4 steps / 2200ms only for
+// that pin, otherwise the legacy 2 steps / 1500ms.
+export function split5ForwardSpawnerRetreatBudget(bot, first = bot?.entity?.position) {
+  const nearest = split5CloseBlazePack(bot, 6)?.nearest?.position;
+  const nearestD = first && nearest ? dist3(first, nearest) : Infinity;
+  const criticalPin = Number(bot?.health ?? 20) <= 10 && nearestD <= 2.5;
+  return criticalPin ? { maxSteps: 4, budgetMs: 2200 } : { maxSteps: 2, budgetMs: 1500 };
+}
+
 export async function split5ShieldForwardSpawnerRetreat(bot, threatPos, spawnerPos, deadline = Infinity, avoid = null) {
   const first = bot?.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
   if (!first || !spawnerPos) return false;
-  const hardEnd = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + 1500);
+  const { maxSteps, budgetMs } = split5ForwardSpawnerRetreatBudget(bot, first);
+  const hardEnd = Math.min(Number.isFinite(deadline) ? deadline : Infinity, Date.now() + budgetMs);
   const retreatAbort = split5BlazeRetreatAbortWatch(bot, avoid);
   let steps = 0;
-  for (; steps < 2; steps++) {
+  for (; steps < maxSteps; steps++) {
     const left = hardEnd - Date.now();
     if (left < 240 || retreatAbort()) break;
     const pack = split5CloseBlazePack(bot, 6);
@@ -31586,6 +31614,14 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     await split5AimShield(bot, threatPos, { force: true });
     const soloClose = (split5CloseBlazePack(bot, 6)?.list?.length || 0) === 1;
     const swung = soloClose ? await split5DefensiveBlazeSwing(bot, state, closeBlaze) : false;
+    if (!swung && split5BailoutFireStep(bot)) {
+      // iter201: receiving fire on the last theoretical branch used to return a
+      // bare "bailout held" atop a burning cell. Take the existing fire escape
+      // first when the pack is not already point blank; only a still-hot cell
+      // (escape failed) falls back to the old held message.
+      await escapeFire();
+      return { message: fireStep ? "blaze fire stepoff hold" : "blaze bailout held", fireStep };
+    }
     return { message: swung ? "blaze bailout defensive-swing" : "blaze bailout held", fireStep };
   }
   const peepholeFightNow = split5PeepholeFightPreferred(bot, state, threatPos);
