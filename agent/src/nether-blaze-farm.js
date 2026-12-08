@@ -656,9 +656,9 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
         };
         const direct = sightCounts(bot, coverCenter, pack, deps, false);
         const natural = direct.open <= 1;
-        const buildable = !natural && hasBuildMat && direct.open <= 3 && hd >= 6.0 && hd <= 8.7;
+        const buildable = !natural && hasBuildMat && direct.open <= 3 && hd >= 5.5 && hd <= 8.7;
         let screenPlan = null;
-        if (!natural && !buildable && hasBuildMat && hd >= 5.0 && hd <= 9.5) {
+        if (!natural && hasBuildMat && hd >= 5.0 && hd <= 9.5) {
           screenPlan = planScreenLane(bot, state, { x, y, z }, pack, spawnerPos, deps, reject);
         }
         if (!natural && !buildable && !screenPlan) {
@@ -897,6 +897,17 @@ function currentLaneNode(lane) {
   return nodes[idx] || null;
 }
 
+function resetLaneNodeTrack(lane) {
+  if (!lane) return;
+  lane.nodeTrackKey = null;
+  lane.nodeStartedAt = 0;
+  lane.nodeStartDist = NaN;
+  lane.nodeBestDist = NaN;
+  lane.nodeNoProgressN = 0;
+  lane.nodeProgressN = 0;
+  lane.nodeLastProgressAt = 0;
+}
+
 function applyLaneNode(lane, index = 0) {
   const nodes = laneNodeList(lane);
   if (!nodes.length) return null;
@@ -917,6 +928,7 @@ function applyLaneNode(lane, index = 0) {
   lane.actionablePeek = node.actionablePeek === true;
   lane.nearest = node.nearest ?? lane.nearest;
   lane.screenBuilt = node.screenBuilt === true;
+  resetLaneNodeTrack(lane);
   return node;
 }
 
@@ -971,6 +983,15 @@ function laneNodeIsStrike(lane, node) {
   return node?.kind === "strike" || lane?.nodeKind === "strike";
 }
 
+function strikeNodeArrived(me, node) {
+  if (!me || !node?.coverCell) return false;
+  const c = center(node.coverCell);
+  if (![me.x, me.y, me.z, c.x, c.y, c.z].every(finite)) return false;
+  if (Math.abs(Number(me.y) - Number(c.y)) > 0.5) return false;
+  if (Math.floor(me.x) === Math.floor(node.coverCell.x) && Math.floor(me.z) === Math.floor(node.coverCell.z)) return true;
+  return distH(me, c) <= 0.75;
+}
+
 function strikeEntryGate(bot, state, lane, node, pack, deps = {}, now = Date.now()) {
   const hp = Number(bot?.health ?? 20);
   const shield = typeof deps.hasShield === "function" ? deps.hasShield(bot) : false;
@@ -982,16 +1003,12 @@ function strikeEntryGate(bot, state, lane, node, pack, deps = {}, now = Date.now
   const nearest = nearestD(p, pack);
   if (!(nearest >= 2.75)) return { ok: false, reason: "too-close", postOpen: null, nearest };
   const screenCells = Array.isArray(node.screenCells) && node.screenCells.length ? node.screenCells : (Array.isArray(lane?.screenCells) ? lane.screenCells : null);
-  const built = node.screenBuilt === true || lane?.screenBuilt === true;
-  if (screenCells?.length && !built) {
-    const simulated = sightCountsWithScreen(bot, p, pack, deps, false, screenCells).open;
-    return { ok: false, reason: "screen-required", screenRequired: true, postOpen: simulated, nearest };
-  }
+  const hasScreenCells = Array.isArray(screenCells) && screenCells.length > 0;
+  const missingScreen = hasScreenCells && screenCells.some((cell) => !screenCellSolid(bot, cell, deps));
   const direct = sightCounts(bot, p, pack, deps, false).open;
-  const simulated = screenCells?.length ? sightCountsWithScreen(bot, p, pack, deps, false, screenCells).open : direct;
-  const effectiveOpen = screenCells?.length ? simulated : direct;
-  if (!(effectiveOpen <= 1)) return { ok: false, reason: "exposed", postOpen: effectiveOpen, nearest };
-  return { ok: true, reason: "ok", postOpen: effectiveOpen, nearest };
+  if (missingScreen) return { ok: false, reason: "screen-required", screenRequired: true, postOpen: direct, nearest, missingScreen: true };
+  if (!(direct <= 1)) return { ok: false, reason: "exposed", postOpen: direct, nearest };
+  return { ok: true, reason: "ok", postOpen: direct, nearest };
 }
 
 function selectLane(v2, lane, now) {
@@ -1328,7 +1345,9 @@ async function peekHitPhase(bot, state, v2, ctx, deps, activation) {
       transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, los: after.los, nearest: activation.nearest }, "post-hit-crossfire");
       await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-peek-hit-retreat" });
     }
-    return result("blaze v2 peek-hit poke");
+    const out = result("blaze v2 peek-hit poke");
+    out.combatProgress = true;
+    return out;
   }
   if (poke?.reason === "unsafe" || poke?.reason === "melee" || poke?.reason === "incoming") return result(`blaze v2 peek-hit cover reason=${poke.reason}`);
   transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, los: pressure.los, nearest: activation.nearest }, poke?.reason || "poke-refused");
@@ -1382,7 +1401,9 @@ async function collectPhase(bot, state, v2, ctx, deps, activation) {
     v2.lastProgressAt = Date.now();
     transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los }, "rod-collected");
     v2.laneStartedAt = Date.now();
-    return result(`blaze v2 collect rod +${pickup.picked}`);
+    const out = result(`blaze v2 collect rod +${pickup.picked}`);
+    out.combatProgress = true;
+    return out;
   }
   if ((pickup?.tried || 0) > 0) return result("blaze v2 collect rod");
   return result("blaze v2 collect hold");
@@ -1500,8 +1521,7 @@ function prepareBaitAdvance(bot, state, v2, ctx, deps, activation, lane, now) {
   }
   applyLaneNode(lane, nextIndex);
   lane.failN = 0;
-  lane.nodeTrackKey = null;
-  lane.nodeNoProgressN = 0;
+  resetLaneNodeTrack(lane);
   lane.sidePeek = null;
   lane.sidePeekDone = false;
   lane.baitAdvancedAt = now;
@@ -1816,19 +1836,39 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     }
     const cover = center(node.coverCell);
     const coverD = me ? dist3(me, cover) : Infinity;
+    const enteringStrike = laneNodeIsStrike(lane, node);
+    const arrived = enteringStrike ? strikeNodeArrived(me, node) : coverD <= 1.6;
     ensurePrepareTrack(lane, node, me, now);
     const timeoutMs = prepareTimeoutMs(lane);
-    if (((now - Number(lane.nodeStartedAt || now)) > timeoutMs || Number(lane.nodeNoProgressN || 0) >= 3) && coverD > 1.6) {
+    if (((now - Number(lane.nodeStartedAt || now)) > timeoutMs || Number(lane.nodeNoProgressN || 0) >= 3) && !arrived) {
       const stalled = Number(lane.nodeNoProgressN || 0) >= 3;
       blacklistLane(v2, now);
       const why = stalled ? "prepare-stall" : "prepare-timeout";
       transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, why);
       return result(`blaze v2 rotate lane reason=${why}`);
     }
-    if (coverD <= 1.6) {
+    if (enteringStrike) {
+      const gate = strikeEntryGate(bot, state, lane, node, activation.pack, deps, now);
+      if (gate.screenRequired) {
+        const screen = await buildPlannedScreen(bot, state, lane, activation.pack, ctx, deps);
+        if (screen.done) {
+          notePrepareProgress(lane, node, pos(bot?.entity?.position) || me, now, true);
+          return result(`blaze v2 prepare strike screen +${screen.placed}`);
+        }
+        blacklistLane(v2, now);
+        transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, `strike-screen-${screen.reason || "failed"}`);
+        return result(`blaze v2 rotate lane reason=strike-screen-${screen.reason || "failed"}`);
+      }
+      if (!gate.ok) {
+        blacklistLane(v2, now);
+        transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, `strike-${gate.reason || "unsafe"}`);
+        return result(`blaze v2 rotate lane reason=strike-${gate.reason || "unsafe"}`);
+      }
+    }
+    if (arrived) {
       notePrepareProgress(lane, node, me, now, true);
       const direct = sightCounts(bot, me, activation.pack, deps, false).open;
-      if (direct <= 1 || lane.screenBuilt) {
+      if (direct <= 1 || (!enteringStrike && lane.screenBuilt)) {
         const target = contactTarget(bot, state, activation.pack, deps);
         transition(v2, target ? BLAZE_V2_PHASE.PEEK_HIT : BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, los: direct, nearest: activation.nearest }, "cover-ready");
         return result("blaze v2 prepare ready");
@@ -1855,25 +1895,6 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
       blacklistLane(v2, now);
       transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, los: direct, nearest: activation.nearest }, "cover-exposed");
       return result("blaze v2 rotate lane reason=cover-exposed");
-    }
-    const enteringStrike = laneNodeIsStrike(lane, node);
-    if (enteringStrike) {
-      const gate = strikeEntryGate(bot, state, lane, node, activation.pack, deps, now);
-      if (gate.screenRequired) {
-        const screen = await buildPlannedScreen(bot, state, lane, activation.pack, ctx, deps);
-        if (screen.done) {
-          notePrepareProgress(lane, node, pos(bot?.entity?.position) || me, now, true);
-          return result(`blaze v2 prepare strike screen +${screen.placed}`);
-        }
-        blacklistLane(v2, now);
-        transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, `strike-screen-${screen.reason || "failed"}`);
-        return result(`blaze v2 rotate lane reason=strike-screen-${screen.reason || "failed"}`);
-      }
-      if (!gate.ok) {
-        blacklistLane(v2, now);
-        transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, `strike-${gate.reason || "unsafe"}`);
-        return result(`blaze v2 rotate lane reason=strike-${gate.reason || "unsafe"}`);
-      }
     }
     const micro = await microToCover(bot, state, lane, node.coverCell, activation.pack, ctx, deps, "prepare", {
       protective: true,

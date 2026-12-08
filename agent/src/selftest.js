@@ -31116,6 +31116,122 @@ const mkCtx = (world, over = {}) => ({
         (sixth === "spawner approach refused reason=crowd-approach-hold" || sixth === "blaze spawner crowd-hold flank") && seventh !== "spawner approach refused reason=crowd-approach-hold",
       `msgs=${msgs.join("|")} sixth=${sixth} seventh=${seventh} stall=${JSON.stringify(st._split5CrowdHoldStall || null)} demote=${JSON.stringify(demote || null)}`
     );
+
+  {
+    const w = mkW211();
+    const b = mkB211(w, { pos: new Vec3(-3.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(b);
+    const cells = [{ x: -3, y: 48, z: 2 }, { x: -3, y: 49, z: 2 }];
+    const strike = { kind: "strike", coverCell: { x: -4, y: 48, z: 0 }, peekCell: { x: -4, y: 48, z: 1 }, retreatCell: { x: -6, y: 48, z: 0 }, natural: false, screenCells: cells, postScreenOpen: 0, nearest: 3.2, hd: 4.0 };
+    const lane = { key: "gate211b", angle: 180, coverCell: strike.coverCell, peekCell: strike.peekCell, retreatCell: strike.retreatCell, nodes: [strike], nodeIndex: 0, nodeKind: "strike", screenCells: cells };
+    const st = mkV2State211("PREPARE", lane);
+    const placer = async (bb, mat, x, y, z) => { w.set(x, y, z, "netherrack"); return true; };
+    const dep = deps211(b, w, { placeIntoCell: placer });
+    const missing = await v2m211.blazeFarmV2Step(b, st, ctx211(), dep);
+    const exposed = await v2m211.blazeFarmV2Step(b, st, ctx211(), dep);
+    check(
+      "iter211b strikeEntryGate requires physically present screenCells and actual direct.open<=1 (blocks entry if cell missing or actual LOS>=2)",
+      missing?.message === "blaze v2 prepare strike screen +2" && exposed?.message === "blaze v2 rotate lane reason=strike-exposed" &&
+        lane.screenBuilt === true && cells.every((c) => w.nameAt(c.x, c.y, c.z) === "netherrack") && st._blazeFarmV2?.phase === "ROTATE_LANE",
+      `missing=${missing?.message} exposed=${exposed?.message} built=${lane.screenBuilt} phase=${st._blazeFarmV2?.phase}`
+    );
+  }
+
+  {
+    const w = mkW211();
+    const b = mkB211(w, { pos: new Vec3(-4.4, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(b);
+    const outer = { kind: "outer", coverCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -6, y: 48, z: 1 }, retreatCell: { x: -7, y: 48, z: 0 }, natural: true, postScreenOpen: 0, nearest: 5 };
+    const strike = { kind: "strike", coverCell: { x: -4, y: 48, z: 0 }, peekCell: { x: -4, y: 48, z: 1 }, retreatCell: { x: -6, y: 48, z: 0 }, natural: true, postScreenOpen: 0, nearest: 3.2, hd: 4.0 };
+    const lane = { key: "arrive211b", angle: 180, coverCell: outer.coverCell, peekCell: outer.peekCell, retreatCell: outer.retreatCell, nodes: [outer, strike], nodeIndex: 0, sidePeekDone: true, nodeTrackKey: "old", nodeStartedAt: 123, nodeStartDist: 99, nodeBestDist: 0.1, nodeNoProgressN: 2, nodeProgressN: 2 };
+    const st = mkV2State211("BAIT", lane, 7100);
+    st._blazeFarmV2.baitNoContactSince = Date.now() - 7100;
+    const jumpMicro = async (bb, mc, target, deadline, accept) => {
+      const cell = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+      if (accept && !accept(cell)) return { moved: false, reason: "veto" };
+      bb.entity.position = new Vec3(target.x, target.y, target.z);
+      return { moved: true, reason: "step" };
+    };
+    const dep = deps211(b, w, { losRule: (from, to) => to.x < 0, blazeFarmMicroStep: jumpMicro });
+    const advance = await v2m211.blazeFarmV2Step(b, st, ctx211(), dep);
+    const trackersReset = lane.nodeTrackKey == null && !Number.isFinite(Number(lane.nodeBestDist)) && !Number.isFinite(Number(lane.nodeStartDist)) &&
+      Number(lane.nodeStartedAt || 0) === 0 && Number(lane.nodeNoProgressN || 0) === 0;
+    const overlapStep = await v2m211.blazeFarmV2Step(b, st, ctx211(), dep);
+    const arrivedReady = await v2m211.blazeFarmV2Step(b, st, ctx211(), dep);
+    check(
+      "iter211b PREPARE on strikeNode runs strikeEntryGate before ready branch and requires actual coverCell arrival (<=0.75m), not 1.6m outer overlap, resetting node trackers on outer->strike and baitAdvance",
+      advance?.message === "blaze v2 bait advance -4,48,0" && trackersReset && overlapStep?.message === "blaze v2 prepare move -4,48,0" &&
+        arrivedReady?.message === "blaze v2 prepare ready" && st._blazeFarmV2?.phase === "PEEK_HIT",
+      `advance=${advance?.message} reset=${trackersReset} overlap=${overlapStep?.message} ready=${arrivedReady?.message} phase=${st._blazeFarmV2?.phase} track=${JSON.stringify({ k: lane.nodeTrackKey, best: lane.nodeBestDist, start: lane.nodeStartedAt, startDist: lane.nodeStartDist, n: lane.nodeNoProgressN })}`
+    );
+  }
+
+  {
+    const mkCrowdScene211b = ({ shield = false, items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+      const w = mkW211();
+      for (let z = -3; z <= 3; z++) for (const y of [48, 49]) w.set(4, y, z, "nether_bricks");
+      w.set(9, 48, 0, "spawner");
+      for (const [x, z] of [[-1, 0], [0, 1], [0, -1]]) for (const y of [48, 49]) w.set(x, y, z, "nether_bricks");
+      const b = mkB211(w, { pos: new Vec3(0.5, 48, 0.5), items, shield });
+      const ps = [];
+      for (let i = 0; i < 5; i++) ps.push(new Vec3(6.5 + i * 0.25, 48, -1.0 + (i % 3) * 0.9));
+      ps.forEach((p, i) => { b.entities[21160 + i] = { id: 21160 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: p, width: 0.6, height: 1.8 }; });
+      const st = { fortressContact: true, _unreachable: {} };
+      for (const p of ps) st._unreachable[key211(p.x, p.y, p.z)] = { fails: 9, bestDist: Infinity };
+      return { w, b, st, ps };
+    };
+    const stall211b = (pos, since, count) => ({ count, since, anchorKey: key211(pos.x, pos.y, pos.z), ax: pos.x, ay: pos.y, az: pos.z, spawnerKey: "9,48,0", lastPokeAt: 0, breakerN: 0, v2HandoffN: 0 });
+    const wireAutoStep211b = (bb) => {
+      const orig = bb.setControlState.bind(bb);
+      bb.setControlState = (k, v) => {
+        orig(k, v);
+        if (v === true && ["forward", "back", "left", "right"].includes(k) && bb._look) bb.entity.position = new Vec3(bb._look.x, Math.floor(bb._look.y), bb._look.z);
+      };
+    };
+    const mc = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const seed = { spawner: { x: 9, y: 48, z: 0 } };
+    const youngScene = mkCrowdScene211b();
+    wireAutoStep211b(youngScene.b);
+    youngScene.st._split5CrowdHoldStall = stall211b(youngScene.b.entity.position, Date.now(), 1);
+    const young = await prog211.split5BlazeFarmStep(youngScene.b, mc, youngScene.st, () => {}, seed);
+    youngScene.b.entity.position = new Vec3(0.5, 48, 0.5);
+    youngScene.st._split5CrowdHoldStall = stall211b(youngScene.b.entity.position, Date.now() - 19000, 6);
+    const aged = await prog211.split5BlazeFarmStep(youngScene.b, mc, youngScene.st, () => {}, seed);
+    const demote = youngScene.st._split5SpawnerDemoted;
+
+    const passiveScene = mkCrowdScene211b({ shield: true, items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    passiveScene.st._split5CrowdHoldStall = stall211b(passiveScene.b.entity.position, Date.now() - 5000, 2);
+    const nowPassive = Date.now();
+    const passiveLane = { key: "passive211b", angle: 0, coverCell: { x: 2, y: 48, z: 0 }, peekCell: { x: 2, y: 48, z: 1 }, retreatCell: { x: 1, y: 48, z: 0 }, natural: true };
+    passiveScene.st._blazeFarmV2 = { phase: "PREPARE", spawnerKey: "9,48,0", lane: passiveLane, laneBlacklist: {}, phaseAt: nowPassive, laneStartedAt: nowPassive, sessionStartedAt: nowPassive, lastProgressAt: nowPassive, hitsInLane: 0, lanesTried: 1, probeN: 0, probeRefuseN: 0, lastDiagAt: 0, lastStepAt: nowPassive };
+    const passive = await prog211.split5BlazeFarmStep(passiveScene.b, mc, passiveScene.st, () => {}, seed);
+    check(
+      "iter211b crowd-hold stall breaker fires before oscillating reposition return when age/count exceeded and is NOT cleared by non-contact V2 scan/prepare steps",
+      young?.message === "blaze spawner reposition" && aged?.message !== "blaze spawner reposition" && aged?.message !== "blaze spawner crowd reposition" &&
+        demote?.reason === "crowd-hold-stall" && demote.until - demote.at <= 46000 && !youngScene.st._split5CrowdHoldStall &&
+        /^blaze v2 prepare (?:move|hold)/.test(String(passive?.message || "")) && Number(passiveScene.st._split5CrowdHoldStall?.count || 0) === 2,
+      `young=${young?.message} aged=${aged?.message} demote=${JSON.stringify(demote || null)} passive=${passive?.message} stall=${JSON.stringify(passiveScene.st._split5CrowdHoldStall || null)}`
+    );
+  }
+
+  {
+    const w = mkW211();
+    for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) w.set(x, 47, z, "air");
+    w.set(5, 47, -3, "nether_bricks");
+    w.set(6, 47, -4, "nether_bricks");
+    w.set(0, 48, 0, "spawner");
+    const b = mkB211(w, { pos: new Vec3(8.5, 48, -3.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(b, [[-0.2, 0.3], [-0.4, -0.2], [0.5, 0.5], [1.2, 0.2]]);
+    const scan = v2m211.scanBlazeFarmV2Lanes(b, {}, ctx211(), deps211(b, w, { losRule: (from, to) => to.x < 0.4, dropSafe: () => false }));
+    const fallback = scan.lanes.find((lane) => lane.coverCell?.x === 5 && lane.coverCell?.z === -3);
+    const hd = fallback ? Math.hypot(fallback.coverCell.x, fallback.coverCell.z) : 0;
+    const exactTried = Number(scan.rejected?.screenNoPlan || 0) + Number(scan.rejected?.screenPostOpen || 0) + Number(scan.rejected?.screenNoRetreat || 0) + Number(scan.rejected?.screenNoPeek || 0);
+    check(
+      "iter211b narrow-bridge outer cell (5.5-6m, direct.open<=3, exact screen doesn't fit) falls back to legacy buildable instead of 0 lanes",
+      scan.lanes.length === 1 && !!fallback && fallback.buildable === true && fallback.screenLane !== true && fallback.losCount <= 3 && hd >= 5.5 && hd <= 6.0 && exactTried > 0,
+      `lanes=${scan.lanes.length} fallback=${JSON.stringify(fallback && { cover: fallback.coverCell, buildable: fallback.buildable, screenLane: fallback.screenLane, los: fallback.losCount, hd })} rej=${JSON.stringify(scan.rejected)}`
+    );
+  }
   }
 }
 

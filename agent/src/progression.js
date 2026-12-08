@@ -35271,6 +35271,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         standableFloor: nfStandableFloor,
         dropSafe: nfDropSafe,
         pickBridgeItem: nfPickBridgeItem,
+        placeIntoCell: nfPlaceIntoCell,
         fortressApproach,
         approachTargetDemoted: nfApproachTargetDemoted,
         demoteSpawner: (targetPos, ttlMs, reason) => {
@@ -35290,8 +35291,21 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const v2Out = v2Ctx && v2Deps
     ? await blazeFarmV2Step(bot, state, v2Ctx, v2Deps).catch(() => null)
     : null;
-  if (v2Out?.message && state && typeof state === "object") delete state._split5CrowdHoldStall;
-  if (v2Out?.message) return split5FarmResult(v2Out.message, rods);
+  if (v2Out?.message) {
+    const crowdRec = state?._split5CrowdHoldStall;
+    if (crowdRec && typeof crowdRec === "object") {
+      const spawnerKey = spawner?.position ? split5UnreachKey(spawner.position) : null;
+      const anchor = { x: Number(crowdRec.ax), y: Number(crowdRec.ay), z: Number(crowdRec.az) };
+      const meCrowd = bot?.entity?.position;
+      const anchorD = meCrowd && [anchor.x, anchor.y, anchor.z].every(Number.isFinite) ? dist3(meCrowd, anchor) : Infinity;
+      const message = String(v2Out.message || "");
+      const contact = v2Out.combatProgress === true || /(?:peek-hit poke|shielded melee|collect rod \+|blaze kill)/.test(message);
+      const demoted = !!(state?._split5SpawnerDemoted && split5UnreachKey(state._split5SpawnerDemoted) === crowdRec.spawnerKey);
+      const spawnerChanged = !!(spawnerKey && crowdRec.spawnerKey && crowdRec.spawnerKey !== spawnerKey);
+      if (contact || demoted || spawnerChanged || (Number.isFinite(anchorD) && anchorD > 3.5)) delete state._split5CrowdHoldStall;
+    }
+    return split5FarmResult(v2Out.message, rods);
+  }
 
   const wallTarget = drops[0]?.e?.position || spawner?.position || null;
   const openedWall = wallTarget
@@ -35706,7 +35720,107 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const crowdStallNoteHit = () => {
         if (state && typeof state === "object") delete state._split5CrowdHoldStall;
       };
+      const crowdStallLive = () => {
+        const rec = state?._split5CrowdHoldStall;
+        if (!rec || typeof rec !== "object") return null;
+        if (rec.spawnerKey !== crowdSpawnerKey) {
+          delete state._split5CrowdHoldStall;
+          return null;
+        }
+        const anchor = { x: Number(rec.ax), y: Number(rec.ay), z: Number(rec.az) };
+        const meCrowd = bot?.entity?.position;
+        if (!meCrowd || ![anchor.x, anchor.y, anchor.z].every(Number.isFinite)) return null;
+        if (dist3(meCrowd, anchor) > 3.5) {
+          delete state._split5CrowdHoldStall;
+          return null;
+        }
+        return rec;
+      };
+      const crowdStallAgeMs = (rec, now = Date.now()) => Math.max(0, now - Number(rec?.since || now));
+      const crowdStallRepositionExhausted = () => {
+        const rec = crowdStallLive();
+        if (!rec) return false;
+        const since = Number(rec.since || 0);
+        if (!Number.isFinite(since) || since <= 0) return false;
+        const lastContact = Math.max(Number(rec.lastPokeAt || 0), Number(rec.lastHitAt || 0), Number(rec.lastContactAt || 0));
+        return Number(rec.count || 0) >= 6 && crowdStallAgeMs(rec) >= 18000 && !(lastContact > since);
+      };
+      const crowdStallExit = async (crowdStall, crowdHoldMs, forceDemote = false) => {
+        const wornCrowd = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+        const armorCrowd = armorPoints(wornCrowd);
+        const handoffSafe = armorCrowd <= 0 && Number(bot?.health ?? 20) >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !!(nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false));
+        if (!Number(crowdStall.v2HandoffN || 0) && handoffSafe && v2Ctx && v2Deps) {
+          crowdStall.v2HandoffN = 1;
+          const handoff = await blazeFarmV2Step(bot, state, { ...v2Ctx, deadline: Math.min(deadline, Date.now() + 1800) }, v2Deps).catch(() => null);
+          if (handoff?.message) {
+            const handoffContact = handoff.combatProgress === true || /(?:peek-hit poke|shielded melee|collect rod \+|blaze kill)/.test(String(handoff.message || ""));
+            const handoffDemoted = !!(state?._split5SpawnerDemoted && split5UnreachKey(state._split5SpawnerDemoted) === crowdStall.spawnerKey);
+            if (handoffContact || handoffDemoted) crowdStallNoteHit();
+            return split5FarmResult(handoff.message, rods);
+          }
+        }
+        if (Number(crowdStall.breakerN || 0) < 2) {
+          crowdStall.breakerN = Number(crowdStall.breakerN || 0) + 1;
+          const packList = (blazes || []).filter((b) => b?.position && b.isValid !== false);
+          let nearestCrowd = null;
+          let nearestCrowdD = Infinity;
+          const centroidCrowd = { x: 0, y: 0, z: 0 };
+          for (const blaze of packList) {
+            centroidCrowd.x += blaze.position.x / Math.max(1, packList.length);
+            centroidCrowd.y += blaze.position.y / Math.max(1, packList.length);
+            centroidCrowd.z += blaze.position.z / Math.max(1, packList.length);
+            const bd = dist3(bot.entity.position, blaze.position);
+            if (bd < nearestCrowdD) {
+              nearestCrowdD = bd;
+              nearestCrowd = blaze;
+            }
+          }
+          const sideCell = nearestCrowd?.position
+            ? split5EmergencyBlazeSidestepCell(bot, { list: packList, nearest: nearestCrowd, centroid: packList.length ? centroidCrowd : null }, spawner.position)
+            : null;
+          if (sideCell && split5UnreachKey(sideCell) !== crowdStall.anchorKey && deadline - Date.now() > 260) {
+            const beforeSide = bot.entity.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+            const movedSide = await split5DirectStep(bot, sideCell, nearestCrowd.position, {
+              timeoutMs: Math.min(700, Math.max(220, deadline - Date.now() - 120)),
+              shouldAbort: split5BlazeRetreatAbortWatch(bot, null),
+            }).catch(() => false);
+            const afterSide = bot.entity.position;
+            if (movedSide && beforeSide && afterSide && dist3(beforeSide, afterSide) >= 0.2) {
+              crowdStallNoteMove();
+              return split5FarmResult("blaze spawner crowd-hold flank", rods);
+            }
+          }
+          if (deadline - Date.now() > 420) {
+            const peepholeBreak = await split5OpenWallPeephole(bot, mcData, state, spawner.position, Math.min(deadline, Date.now() + 1400)).catch(() => ({ opened: 0, interrupted: false }));
+            if ((peepholeBreak?.opened || 0) > 0) return split5FarmResult("blaze wall peephole", rods);
+          }
+        }
+        if (forceDemote || Number(crowdStall.breakerN || 0) >= 2 || crowdHoldMs >= 20000) {
+          const demoted = nfApproachDemoteTargetNow(bot, spawner.position, 45000, "crowd-hold-stall");
+          state._split5SpawnerDemoted = {
+            x: spawner.position.x,
+            y: spawner.position.y,
+            z: spawner.position.z,
+            at: Number(demoted?.demotedAt || Date.now()),
+            until: Number(demoted?.demotedUntil || Date.now() + 45000),
+            reason: "crowd-hold-stall",
+          };
+          delete state._split5CrowdHoldStall;
+          const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
+          if (flank) return flank;
+          return split5FarmResult("spawner demote reason=crowd-hold-stall", rods);
+        }
+        return null;
+      };
+      const crowdStallPreRepositionExit = async () => {
+        if (!crowdStallRepositionExhausted()) return null;
+        const rec = crowdStallLive();
+        if (!rec) return null;
+        return await crowdStallExit(rec, crowdStallAgeMs(rec), true);
+      };
       if (!moved && microHorizontal <= 12 && microVertical <= 4) {
+        const crowdExit = await crowdStallPreRepositionExit();
+        if (crowdExit) return crowdExit;
         const micro = await split5BlazeFarmMicroStep(
           bot,
           mcData,
@@ -35823,6 +35937,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const crowdAccept = (cell) =>
           !split5ClosePackCageVeto(bot, cell, spawner.position) &&
           split5SpawnerContactCellSafe(bot, spawner.position, cell, crowdBridge ? { bridgeDeadBand: true } : null);
+        const crowdExit = await crowdStallPreRepositionExit();
+        if (crowdExit) return crowdExit;
         const crowdStep = await split5BlazeFarmMicroStep(
           bot,
           mcData,
@@ -35840,65 +35956,8 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           return split5FarmResult("blaze spawner crowd reposition", rods);
         }
         if (crowdHoldCount >= 6 || crowdHoldMs >= 12000) {
-          const wornCrowd = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
-          const armorCrowd = armorPoints(wornCrowd);
-          const handoffSafe = armorCrowd <= 0 && Number(bot?.health ?? 20) >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !!(nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false));
-          if (!Number(crowdStall.v2HandoffN || 0) && handoffSafe && v2Ctx && v2Deps) {
-            crowdStall.v2HandoffN = 1;
-            const handoff = await blazeFarmV2Step(bot, state, { ...v2Ctx, deadline: Math.min(deadline, Date.now() + 1800) }, v2Deps).catch(() => null);
-            if (handoff?.message) return split5FarmResult(handoff.message, rods);
-          }
-          if (Number(crowdStall.breakerN || 0) < 2) {
-            crowdStall.breakerN = Number(crowdStall.breakerN || 0) + 1;
-            const packList = (blazes || []).filter((b) => b?.position && b.isValid !== false);
-            let nearestCrowd = null;
-            let nearestCrowdD = Infinity;
-            const centroidCrowd = { x: 0, y: 0, z: 0 };
-            for (const blaze of packList) {
-              centroidCrowd.x += blaze.position.x / Math.max(1, packList.length);
-              centroidCrowd.y += blaze.position.y / Math.max(1, packList.length);
-              centroidCrowd.z += blaze.position.z / Math.max(1, packList.length);
-              const bd = dist3(bot.entity.position, blaze.position);
-              if (bd < nearestCrowdD) {
-                nearestCrowdD = bd;
-                nearestCrowd = blaze;
-              }
-            }
-            const sideCell = nearestCrowd?.position
-              ? split5EmergencyBlazeSidestepCell(bot, { list: packList, nearest: nearestCrowd, centroid: packList.length ? centroidCrowd : null }, spawner.position)
-              : null;
-            if (sideCell && split5UnreachKey(sideCell) !== crowdStall.anchorKey && deadline - Date.now() > 260) {
-              const beforeSide = bot.entity.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
-              const movedSide = await split5DirectStep(bot, sideCell, nearestCrowd.position, {
-                timeoutMs: Math.min(700, Math.max(220, deadline - Date.now() - 120)),
-                shouldAbort: split5BlazeRetreatAbortWatch(bot, null),
-              }).catch(() => false);
-              const afterSide = bot.entity.position;
-              if (movedSide && beforeSide && afterSide && dist3(beforeSide, afterSide) >= 0.2) {
-                crowdStallNoteMove();
-                return split5FarmResult("blaze spawner crowd-hold flank", rods);
-              }
-            }
-            if (deadline - Date.now() > 420) {
-              const peepholeBreak = await split5OpenWallPeephole(bot, mcData, state, spawner.position, Math.min(deadline, Date.now() + 1400)).catch(() => ({ opened: 0, interrupted: false }));
-              if ((peepholeBreak?.opened || 0) > 0) return split5FarmResult("blaze wall peephole", rods);
-            }
-          }
-          if (Number(crowdStall.breakerN || 0) >= 2 || crowdHoldMs >= 20000) {
-            const demoted = nfApproachDemoteTargetNow(bot, spawner.position, 45000, "crowd-hold-stall");
-            state._split5SpawnerDemoted = {
-              x: spawner.position.x,
-              y: spawner.position.y,
-              z: spawner.position.z,
-              at: Number(demoted?.demotedAt || Date.now()),
-              until: Number(demoted?.demotedUntil || Date.now() + 45000),
-              reason: "crowd-hold-stall",
-            };
-            delete state._split5CrowdHoldStall;
-            const flank = await split5FortressFlankStep(bot, mcData, state, Math.min(deadline, Date.now() + 7000)).catch(() => null);
-            if (flank) return flank;
-            return split5FarmResult("spawner demote reason=crowd-hold-stall", rods);
-          }
+          const crowdExit = await crowdStallExit(crowdStall, crowdHoldMs, false);
+          if (crowdExit) return crowdExit;
         }
       } else if (why === "no-brick-stand") {
         const noBrickRec = split5NoBrickStandNote(bot, state, spawner.position);
