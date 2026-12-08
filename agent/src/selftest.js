@@ -29365,6 +29365,141 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+// iter203: an aggro enderman within 6m is defended on every path — the low-hp
+// cover reflex must not swallow the tick, the shield/heavy-melee radius widens
+// to 6m, and a no-LOS close aggro enderman still gets a shield response instead
+// of a silent drop. iter193's calm-piglin gate stays exactly as it was.
+{
+  const { CombatReflex } = await import("./combat-reflex.js");
+  const key203 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb203 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mk203 = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, blocks = {} } = {}) => {
+    const world = new Map(Object.entries(blocks));
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest",
+      entity: { id: 203000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+      entities: {}, health, food, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => [{ name: "iron_sword", count: 1 }], slots },
+      heldItem: { name: "iron_sword", count: 1 },
+      blockAt(p) {
+        const k = key203(p.x, p.y, p.z);
+        const n = world.has(k) ? world.get(k) : Math.floor(p.y) === 47 ? "netherrack" : "air";
+        return nb203(n, p);
+      },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      placeBlock: async () => { hist.push("place"); },
+      lookAt: async () => {}, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, bot.food + 4); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _controls: controls,
+    };
+    return bot;
+  };
+  const enderman203 = (id, x, extra = {}) => ({
+    id, name: "enderman", kind: "Hostile mobs", isValid: true,
+    position: new Vec3(x, 48, 0.5), velocity: new Vec3(0, 0, 0), ...extra,
+  });
+
+  // 1) hp<=16 with an aggro enderman at 3.6m: the tick is NOT yielded to
+  //    _lowHpCover and the shield goes up; without an aggro enderman (a
+  //    magma_cube inside 4m) the same tick still routes through _lowHpCover.
+  {
+    const bAggro = mk203({ health: 15.5 });
+    bAggro.entities[20311] = enderman203(20311, 3.6, { angry: true });
+    let coveredAggro = false;
+    const rAggro = new CombatReflex({ bot: bAggro, cfg: {}, log: () => {} });
+    const origCover = rAggro._lowHpCover.bind(rAggro);
+    rAggro._lowHpCover = async (...a) => { coveredAggro = true; return origCover(...a); };
+    await rAggro._tick();
+
+    const bCalm = mk203({ health: 15.5 });
+    bCalm.entities[20312] = { id: 20312, name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(3.5, 48, 0.5) };
+    let coveredCalm = false;
+    const rCalm = new CombatReflex({ bot: bCalm, cfg: {}, log: () => {} });
+    rCalm._lowHpCover = async () => { coveredCalm = true; return "covered"; };
+    await rCalm._tick();
+
+    check(
+      "iter203 combat-reflex does not yield to _lowHpCover at hp<=16 when aggro enderman is within 6m while still covering without aggro enderman",
+      coveredAggro === false &&
+        (bAggro._hist.includes("activate:true") || rAggro._blocking === true) &&
+        coveredCalm === true,
+      `aggroCover=${coveredAggro} blocking=${rAggro._blocking} hist=${bAggro._hist.slice(-8).join(",")} calmCover=${coveredCalm}`
+    );
+  }
+
+  // 2) _shouldBlock/heavyMelee raise the shield for an aggro enderman at 5.5m
+  //    and stay off at 6.5m; a peaceful enderman at 5.5m never raises it.
+  {
+    const bRange = mk203({ health: 20 });
+    const rRange = new CombatReflex({ bot: bRange, cfg: {}, log: () => {} });
+    const block55 = rRange._shouldBlock(enderman203(20321, 5.5, { angry: true }), 5.5);
+    const blockPeace = rRange._shouldBlock(enderman203(20322, 5.5), 5.5);
+    const block65 = rRange._shouldBlock(enderman203(20323, 6.5, { angry: true }), 6.5);
+
+    const runHeavy = async (x) => {
+      const b = mk203({ health: 20 });
+      b.entities[20331] = enderman203(20331, x, { angry: true });
+      const r = new CombatReflex({ bot: b, cfg: {}, log: () => {} });
+      r._lockedId = 20331;
+      r._shouldBlock = () => false; // isolate the heavyMelee gate
+      r._lastHitAt = Date.now();
+      await r._tick();
+      return b._hist.includes("activate:true");
+    };
+    const heavy55 = await runHeavy(5.5);
+    const heavy70 = await runHeavy(7.0);
+
+    check(
+      "iter203 _shouldBlock and heavyMelee raise shield for aggro enderman at 5.5m while staying off beyond 6.5m",
+      block55 === true && blockPeace === false && block65 === false && heavy55 === true && heavy70 === false,
+      `block55=${block55} peace=${blockPeace} block65=${block65} heavy55=${heavy55} heavy70=${heavy70}`
+    );
+  }
+
+  // 3) a close aggro enderman behind a wall (no LOS) is faced + shielded in
+  //    place instead of silently dropped; iter193's calm-piglin gate is intact.
+  {
+    const bWall = mk203({ health: 20, blocks: { "2,48,0": "netherrack", "2,49,0": "netherrack" } });
+    bWall.entities[20341] = enderman203(20341, 5.0, { angry: true });
+    const rWall = new CombatReflex({ bot: bWall, cfg: {}, log: () => {} });
+    const pickWall = rWall._pickBestThreat();
+
+    const bPig = mk203({ health: 20 });
+    const rPig = new CombatReflex({ bot: bPig, cfg: {}, log: () => {} });
+    const calmPigWanted = rPig._meleeDefenseWanted({ name: "piglin", d: 6.5, e: { position: new Vec3(6.5, 48, 0.5) } });
+    const aggroEndWanted = rPig._meleeDefenseWanted({ name: "enderman", d: 5.5, e: enderman203(20351, 5.5, { angry: true }) });
+
+    check(
+      "iter203 _pickBestThreat triggers melee defense/shield instead of silent drop for close aggro enderman without LOS while preserving iter193 calm piglin",
+      pickWall == null &&
+        (bWall._hist.includes("activate:true") || rWall._blocking === true) &&
+        calmPigWanted === false &&
+        aggroEndWanted === true,
+      `pick=${pickWall?.id ?? "null"} blocking=${rWall._blocking} hist=${bWall._hist.slice(-6).join(",")} calmPig=${calmPigWanted} aggroEnd=${aggroEndWanted}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

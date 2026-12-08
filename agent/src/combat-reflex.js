@@ -468,6 +468,29 @@ export class CombatReflex {
     return isAggroEnderman(this.bot, entity, dist, { maxDistance: 8, hurtWindowMs: 5000 });
   }
 
+  // iter203: the enderman is not in NETHER_MELEE_THREATS, so the low-hp cover
+  // scan and the pick gate must read it directly. Nearest already-aggro
+  // enderman (contact/fresh hurt/angry) within maxDistance at a matching
+  // height — a calm body at range does not count.
+  _closeAggroEnderman(maxDistance = 6, maxDy = 3.5) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = maxDistance;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "enderman") continue;
+      if (Math.abs(e.position.y - me.y) > maxDy) continue;
+      const d = e.position.distanceTo(me);
+      if (!Number.isFinite(d) || d > bestD) continue;
+      if (!this._endermanAggro(e, d)) continue;
+      best = e;
+      bestD = d;
+    }
+    return best;
+  }
+
   _pickBestThreat(options = {}) {
     const bot = this.bot;
     if (!bot?.entity) return null;
@@ -515,6 +538,18 @@ export class CombatReflex {
           /* if LOS check unsupported, keep the target */
         }
         if (!los || Math.abs(e.position.y - bot.entity.position.y) > 3.5) {
+          // iter203: a close, already-aggro enderman behind a broken LOS is
+          // not a safe drop — it teleports and lands -7 from behind. Face
+          // it and raise the shield in place (no chase through the wall)
+          // instead of walking the line with a silent continue.
+          const dy = Math.abs(e.position.y - bot.entity.position.y);
+          if (eName === "enderman" && d <= 6.5 && dy <= 3.5 && this._endermanAggro(e, d)) {
+            if (d <= 6.0) {
+              this._faceThreat(e.position);
+              void this._startBlock();
+            }
+            continue;
+          }
           if (d > 8) {
             bot._attackBan = bot._attackBan || new Map();
             bot._attackBan.set(e.id, Date.now() + 30000);
@@ -636,7 +671,14 @@ export class CombatReflex {
     if (!(Number(bot?.health ?? 20) > 14.9)) return true;
     const hurtAt = Number(bot?._lastHurtAt || 0);
     if (hurtAt > 0 && now - hurtAt < 2500) return true;
+    // iter203: an enderman is absent from NETHER_MELEE_THREATS, so at hp
+    // 15..20 with no fresh hurt the iter193 calm gate would drop it. Its
+    // -7 hit at 6m is contact enough to keep the defense armed; the calm
+    // piglin rule below is untouched.
+    const e = threat?.e || threat;
+    const name = threat?.name || this._mobName(e);
     const d = this._threatDistance(threat);
+    if (name === "enderman" && Number.isFinite(d) && d <= 6.0 && this._endermanAggro(e, d)) return true;
     const reach = Number(this.cfg?.meleeDistance) || 3.15;
     return !(Number.isFinite(d) && d > reach);
   }
@@ -830,7 +872,7 @@ export class CombatReflex {
     if (name === "blaze" && this._blazeShieldThreat(target, dist)) return true;
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "piglin" && dist < 4.5) return true;
-    if (name === "enderman" && dist < 5 && this._endermanAggro(target, dist)) return true;
+    if (name === "enderman" && dist <= 6.0 && this._endermanAggro(target, dist)) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     if (this._incomingProjectile(24)) return true;
@@ -2166,6 +2208,12 @@ export class CombatReflex {
     // out marks the recovery point). The lock keeps yielding the phase
     // moves; the melee legs below resume once hp climbs past the trigger.
     if (this._inNether() && hp <= 16) {
+      // iter203: an aggro enderman inside 6m is the mob landing hits right
+      // now. Yielding the tick to _lowHpCover (micro-retreat into rock) just
+      // turns our back on a teleporter that hits through the turn — hand the
+      // tick to the melee/shield path instead. Calm bodies, ifrits, piglins,
+      // lava and every other cover case are unchanged.
+      const coverAggroEnderman = this._closeAggroEnderman(6.0);
       let coverFoe = null;
       let coverD = 4;
       const soloPiglinFight =
@@ -2184,7 +2232,7 @@ export class CombatReflex {
           coverD = d;
         }
       }
-      if (coverFoe) {
+      if (coverFoe && !coverAggroEnderman) {
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
         this._chaseGoal(null);
         // a lava/drop-vetoed step into cover; a rim with no safe cell
@@ -2546,6 +2594,9 @@ export class CombatReflex {
     // Shield vs ranged / heavy melee. Ghast and skeleton within 12 raise the
     // off-hand shield and, under 10hp, are not pathed into.
     const heavyMelee = name === "vindicator" || name === "ravager" || name === "piglin_brute" || name === "enderman" || (this._inNether() && NETHER_SHIELD_MELEE.has(name));
+    // iter203: an enderman hits from up to 6m (teleport + reach) — widen only
+    // its shield radius; every other heavy melee body keeps the 4.5m gate.
+    const heavyMeleeClose = name === "enderman" ? dist <= 6.0 : dist < 4.5;
     const ghastOrSkel = (name === "ghast" || name === "skeleton") && dist <= 12;
     if (ghastOrSkel && bot.inventory?.slots?.[45]?.name === "shield" && !bot._eating && !/water/.test(bot.heldItem?.name || "")) {
       try {
@@ -2568,7 +2619,7 @@ export class CombatReflex {
       }
       return;
     }
-    if (this._shouldBlock(target, dist) || ghastOrSkel || (heavyMelee && dist < 4.5 && now - this._lastHitAt < 200)) {
+    if (this._shouldBlock(target, dist) || ghastOrSkel || (heavyMelee && heavyMeleeClose && now - this._lastHitAt < 200)) {
       if (!this._blocking) void this._startBlock();
       if (dist > this.cfg.meleeDistance && name !== "ghast") {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
