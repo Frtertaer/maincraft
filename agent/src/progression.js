@@ -27523,7 +27523,7 @@ function split5DropPickupGoal(bot, pos) {
   return best;
 }
 
-async function split5BlazeFarmMicroStep(bot, mcData, target, deadline, acceptCell = null) {
+async function split5BlazeFarmMicroStep(bot, mcData, target, deadline, acceptCell = null, stepOpts = null) {
   let ownership = null;
   let aimBusy = false;
   const mark = () => {
@@ -27562,7 +27562,8 @@ async function split5BlazeFarmMicroStep(bot, mcData, target, deadline, acceptCel
     if (ownership.unref) ownership.unref();
   } catch {}
   try {
-    return await nfFortressMicroStep(bot, mcData, target, deadline, { allowBlazeContact: true, moveOnly: true, acceptCell });
+    const protective = stepOpts && typeof stepOpts === "object" ? stepOpts : null;
+    return await nfFortressMicroStep(bot, mcData, target, deadline, { allowBlazeContact: true, moveOnly: true, acceptCell, ...(protective || {}) });
   } finally {
     if (ownership) clearInterval(ownership);
     try {

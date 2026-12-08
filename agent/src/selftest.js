@@ -30463,6 +30463,216 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter209: scoped V2 unfreeze. The protective flag is proven against the real
+// fortress microstep interrupt, while the tactical fixtures verify outward pack
+// escape, actionable screen-lane scoring, and direct side-peek conversion.
+{
+  const fort209 = await import("./nether-fortress.js");
+  const v2m209 = await import("./nether-blaze-farm.js");
+  const { EventEmitter: Emitter209 } = await import("events");
+  const key209 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb209 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const mkWorld209 = (westWall = false) => {
+    const solid = new Map();
+    for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) solid.set(key209(x, 47, z), "nether_bricks");
+    solid.set(key209(0, 48, 0), "spawner");
+    if (westWall) for (let z = -10; z <= 10; z++) for (const y of [48, 49]) solid.set(key209(-5, y, z), "nether_bricks");
+    return {
+      solid,
+      nameAt(x, y, z) { return this.solid.get(key209(x, y, z)) || "air"; },
+      set(x, y, z, n) { this.solid.set(key209(x, y, z), n); },
+    };
+  };
+  const los209 = (w, rule = null) => (from, to) => {
+    if (rule && !rule(from, to)) return { open: false, partial: false, block: nb209("nether_bricks", { x: -3, y: 49, z: Math.floor(from.z || 0) }) };
+    const a = { x: from.x, y: from.y + 1.6, z: from.z };
+    const c = { x: to.x, y: to.y + 1.2, z: to.z };
+    const steps = Math.max(1, Math.ceil(Math.hypot(c.x - a.x, c.y - a.y, c.z - a.z) * 2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(a.x + (c.x - a.x) * t), y = Math.floor(a.y + (c.y - a.y) * t), z = Math.floor(a.z + (c.z - a.z) * t);
+      const n = w.nameAt(x, y, z);
+      if (n !== "air" && n !== "spawner" && y >= 48) return { open: false, partial: false, block: nb209(n, { x, y, z }) };
+    }
+    return { open: true, partial: false, block: null };
+  };
+  const addPack209 = (b, edgeX = -0.2) => [[1, edgeX, 0.3], [2, 1.2, 0.2], [3, 0.5, 0.5], [4, 0.5, -0.3]]
+    .forEach(([id, x, z]) => { b.entities[id] = { id, name: "blaze", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 }; });
+  const mkV2Bot209 = (w, pos, items = [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }]) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    return {
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items, slots }, heldItem: items[0] || null,
+      blockAt(p) { return nb209(w.nameAt(p.x, p.y, p.z), p); },
+      async attack(e) { hist.push(`attack:${e?.id ?? e?.name ?? "?"}`); },
+      async lookAt() {}, setControlState() {}, clearControlStates() {}, activateItem() {}, deactivateItem() {},
+      _hist: hist,
+    };
+  };
+  const deps209 = (b, w, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+    hasShield: () => true,
+    feetFire: () => false,
+    botBurning: () => false,
+    losStatus: los209(w, over.losRule || null),
+    pathFloorOk: (bb, x, y, z) => w.nameAt(x, y - 1, z) !== "air",
+    openCell: (bb, x, y, z) => w.nameAt(x, y, z) === "air" && w.nameAt(x, y + 1, z) === "air",
+    pickBridgeItem: (bb) => bb.inventory.items().find((it) => it.name === "netherrack" && (it.count || 0) > 0) || null,
+    blockAt: (bb, x, y, z) => nb209(w.nameAt(x, y, z), { x, y, z }),
+    isAir: (x) => !x || /^(air|cave_air|void_air)$/.test(x.name || ""),
+    hotKind: (x) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(x?.name || "") ? "lava" : null,
+    dropSafe: () => true,
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: () => ({ allowOpenChase: true, reason: "cover-lane" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }),
+    shieldedBlazePoke: async () => ({ swung: false }),
+    rodDrops: () => [],
+    pickupDrops: async () => ({ tried: 0, picked: 0 }),
+    demoteSpawner: () => {},
+    ...over,
+  });
+  const ctx209 = () => ({ spawnerPos: new Vec3(0, 48, 0), mcData: { itemsByName: {}, blocksByName: {}, itemsById: {} }, deadline: Date.now() + 2500 });
+  const mkV2State209 = (phase, lane = null) => ({ _blazeFarmV2: { phase, spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: lane ? 1 : 0, probeN: 0, probeRefuseN: 0, lastDiagAt: 0, lastStepAt: Date.now() } });
+
+  {
+    const w = mkWorld209();
+    const mkFortBot209 = (hp) => {
+      const slots = new Array(46).fill(null);
+      slots[45] = { name: "shield", count: 1 };
+      const bot = Object.assign(new Emitter209(), {
+        entity: { position: new Vec3(0.5, 48, 0.5), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+        entities: {}, health: hp, food: 20, game: { dimension: "the_nether" },
+        inventory: { items: () => [], slots },
+        blockAt(p) { return nb209(w.nameAt(p.x, p.y, p.z), p); },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; if (g) { bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); setImmediate(() => bot.emit("goal_reached", g)); } }, setMovements() {}, isBuilding: () => false },
+        setControlState() {}, clearControlStates() {}, stopDigging() {}, dig: async () => false, digTime: () => 50,
+        placeBlock: async () => {}, activateItem() {}, deactivateItem() {}, equip: async (it) => it, lookAt: async () => {}, look() {}, chat() {},
+      });
+      [[3.8, 48, 0.5], [4.1, 48, 1], [3.6, 48, -0.2]].forEach(([x, y, z], i) => {
+        bot.entities[20900 + i] = { id: 20900 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z) };
+      });
+      return bot;
+    };
+    const run209 = async (hp, flag) => {
+      const b = mkFortBot209(hp);
+      const out = await fort209.fortressMicroStep(b, ctx209().mcData, { x: -0.5, y: 48, z: 0.5 }, Date.now() + 1800, {
+        allowBlazeContact: true,
+        moveOnly: true,
+        acceptCell: (c) => c.x === -1 && c.y === 48 && c.z === 0,
+        v2ProtectiveStep: flag,
+      });
+      return { out, x: Math.floor(b.entity.position.x), interrupt: b._fortressApproachInterrupt?.reason || null };
+    };
+    const shielded = await run209(20, true);
+    const noFlag = await run209(20, false);
+    const lowHp = await run209(17, true);
+    check(
+      "iter209 v2ProtectiveStep lets V2 execute shielded side-peek/outward step at nearest=3.3m (hp=20 shield) while preserving iter201 pack-close block without flag or at hp<18",
+      shielded.out?.moved === true && shielded.x === -1 && noFlag.out?.moved !== true && noFlag.out?.reason === "pack-close" && noFlag.interrupt === "pack-close" && lowHp.out?.moved !== true && lowHp.out?.reason === "pack-close",
+      `shielded=${JSON.stringify(shielded)} noFlag=${JSON.stringify(noFlag)} lowHp=${JSON.stringify(lowHp)}`
+    );
+  }
+
+  {
+    const w = mkWorld209();
+    const b = mkV2Bot209(w, new Vec3(-2.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack209(b);
+    b.entities[1].position.x = 0.5;
+    b.entities[3].position.x = 0.4;
+    const calls = [];
+    let microN = 0;
+    const micro = async (bb, mc, target, deadline, accept, stepOpts) => {
+      microN += 1;
+      calls.push({ x: target.x, z: target.z, escape: target.escape === true, stepOpts });
+      if (microN <= 2) return { moved: false, reason: "cell-veto" };
+      const bx = Math.floor(bb.entity.position.x), by = Math.floor(bb.entity.position.y), bz = Math.floor(bb.entity.position.z);
+      const cells = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+        .map(([dx, dz]) => ({ x: bx + dx, y: by, z: bz + dz, d: Math.hypot(bx + dx + 0.5 - target.x, bz + dz + 0.5 - target.z) }))
+        .sort((a, c) => a.d - c.d);
+      for (const cell of cells) {
+        if (!accept || accept(cell)) {
+          bb.entity.position = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5);
+          return { moved: true, reason: "step" };
+        }
+      }
+      return { moved: false, reason: "cell-veto" };
+    };
+    const st = mkV2State209("ROTATE_LANE", null);
+    const msgs = [];
+    for (let i = 0; i < 3; i++) msgs.push((await v2m209.blazeFarmV2Step(b, st, ctx209(), deps209(b, w, { blazeFarmMicroStep: micro })))?.message || "null");
+    check(
+      "iter209 V2 ROTATE_LANE inside dense pack (nearest=3.0m) chooses outward/tangential escape instead of ±120° cell-veto and does not count zero-move refusals as completed probes",
+      calls.length === 3 && calls.every((c) => c.escape === true && c.stepOpts?.v2ProtectiveStep === true && c.x < -2.5) &&
+        msgs.slice(0, 2).every((m) => /rotate probe hold/.test(m)) && /rotate probe escape/.test(msgs[2] || "") &&
+        st._blazeFarmV2?.probeN === 1 && Number(st._blazeFarmV2?.probeRefuseN || 0) === 0 && Math.floor(b.entity.position.x) <= -4,
+      `msgs=${msgs.join("|")} calls=${JSON.stringify(calls)} probeN=${st._blazeFarmV2?.probeN} pos=${b.entity.position.toString()}`
+    );
+  }
+
+  {
+    const w = mkWorld209(true);
+    const b = mkV2Bot209(w, new Vec3(8.5, 48, 0.5));
+    addPack209(b);
+    const losRule = (from, to) => !(from.x > -4.6 && from.x < -3.4 && Math.abs(from.z) <= 4 && to.x >= 0);
+    const scan = v2m209.scanBlazeFarmV2Lanes(b, {}, ctx209(), deps209(b, w, { losRule }));
+    const top = scan.lanes[0];
+    const passive = scan.lanes.find((lane) => lane.natural === true && lane.losCount === 0 && lane.actionablePeek === false);
+    const screenKeys = ["screenNoPlan", "screenPostOpen", "screenNoRetreat", "screenNoPeek"];
+    check(
+      "iter209 scanBlazeFarmV2Lanes ranks actionable screenLane above passive non-actionable natural los=0 cover and reports granular screen-* rejection counts",
+      !!top && top.screenLane === true && top.actionablePeek === true && !!passive && Number(passive.score) < Number(top.score) &&
+        screenKeys.every((k) => Number.isFinite(scan.rejected?.[k])) && screenKeys.reduce((n, k) => n + Number(scan.rejected?.[k] || 0), 0) > 0,
+      `top=${JSON.stringify(top && { cover: top.coverCell, screen: top.screenLane, action: top.actionablePeek, score: top.score })} passive=${JSON.stringify(passive && { cover: passive.coverCell, action: passive.actionablePeek, score: passive.score })} rej=${JSON.stringify(scan.rejected)}`
+    );
+  }
+
+  {
+    const w = mkWorld209();
+    const b = mkV2Bot209(w, new Vec3(-4.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack209(b);
+    const calls = [];
+    const micro = async (bb, mc, target, deadline, accept, stepOpts) => {
+      calls.push({ x: target.x, z: target.z, stepOpts });
+      const me = bb.entity.position;
+      const dx = Math.sign(Math.floor(target.x) - Math.floor(me.x));
+      const dz = dx ? 0 : Math.sign(Math.floor(target.z) - Math.floor(me.z));
+      if (!dx && !dz) return { moved: false, reason: "arrived" };
+      const cell = { x: Math.floor(me.x) + dx, y: Math.floor(me.y), z: Math.floor(me.z) + dz };
+      if (accept && !accept(cell)) return { moved: false, reason: "accept" };
+      bb.entity.position = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5);
+      return { moved: true, reason: "step" };
+    };
+    const lane = { key: "side209", angle: 180, coverCell: { x: -5, y: 48, z: 0 }, retreatCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -3, y: 48, z: 0 }, natural: true, screenLane: false, losCount: 0, nearest: 5, score: 1 };
+    const st = mkV2State209("BAIT", lane);
+    st._blazeFarmV2.baitNoContactSince = Date.now() - 7100;
+    const deps = deps209(b, w, {
+      losRule: (from, to) => from.x > -4.4 && to.x < 0,
+      blazeFarmMicroStep: micro,
+      shieldedBlazePoke: async (bb, mc, state, target) => { await bb.attack(target); return { swung: true, reason: "swung" }; },
+    });
+    const out = await v2m209.blazeFarmV2Step(b, st, ctx209(), deps);
+    check(
+      "iter209 V2 BAIT side-peek transitions directly into PEEK_HIT when isolated edge target enters reach instead of looping passive bait show",
+      out?.message === "blaze v2 peek-hit poke" && st._blazeFarmV2?.phase === "PEEK_HIT" && b._hist.includes("attack:1") && calls[0]?.stepOpts?.v2ProtectiveStep === true,
+      `out=${out?.message} phase=${st._blazeFarmV2?.phase} pos=${b.entity.position.toString()} hist=${b._hist.join(",")} calls=${JSON.stringify(calls)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

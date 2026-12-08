@@ -12643,6 +12643,27 @@ function microStepErrorReason(err) {
   return `microstep-error:${name}:${gist}`;
 }
 
+function approachV2ProtectiveStepReady(bot, opts = {}) {
+  if (opts?.v2ProtectiveStep !== true || typeof opts?.acceptCell !== "function") return false;
+  const hp = Number(bot?.health ?? 20);
+  if (!(hp >= 18) || !approachHasShield(bot)) return false;
+  if (isEntityOnFire(bot) || isTouchingHot(bot) || bot?.entity?.isInLava) return false;
+  const me = bot?.entity?.position;
+  if (me) {
+    const bx = Math.floor(me.x);
+    const by = Math.floor(me.y);
+    const bz = Math.floor(me.z);
+    for (const dy of [0, -1, 1]) {
+      if (/^(fire|soul_fire)$/.test(blockAt(bot, bx, by + dy, bz)?.name || "")) return false;
+    }
+  }
+  const now = Date.now();
+  const hurtAt = Number(bot?._lastHurtAt || 0);
+  if (hurtAt > 0 && now - hurtAt < 2500) return false;
+  if (Array.isArray(bot?._hurtTrail) && bot._hurtTrail.some((t) => Number.isFinite(Number(t)) && now - Number(t) < 2500)) return false;
+  return true;
+}
+
 function approachSeriesInterrupt(bot, hp0, opts = {}, hurtAt0 = 0) {
   const allowBlazeContact = opts?.allowBlazeContact === true;
   if ((bot?._combatInterruptUntil || 0) > Date.now()) {
@@ -12663,7 +12684,7 @@ function approachSeriesInterrupt(bot, hp0, opts = {}, hurtAt0 = 0) {
   if (allowBlazeContact) {
     const here = bot?.entity?.position;
     const pack = here ? approachDenseBlazePack(bot, here, 6.5, 3) : null;
-    if (pack && pack.nearestD <= approachPackCloseLimit(bot)) return "pack-close";
+    if (pack && pack.nearestD <= approachPackCloseLimit(bot) && !approachV2ProtectiveStepReady(bot, opts)) return "pack-close";
   }
   if (approachCloseMeleeThreat(bot, 8)) return "melee-close";
   return null;
