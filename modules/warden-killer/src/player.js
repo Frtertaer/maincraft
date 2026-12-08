@@ -23,6 +23,14 @@ export const DAMAGE_TYPES = Object.freeze({
   // fall: scaling when_caused_by_living_non_player, но причинителя нет → без масштаба; в no_knockback
   fall: { scaling: "when_caused_by_living_non_player", bypassesArmor: true, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0 },
   starve: { scaling: "never", bypassesArmor: true, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0 },
+  // опасности хардкора (песочница hardcore-governor): лава и огонь — тег is_fire, on_fire — в bypasses_armor
+  lava: { scaling: "when_caused_by_living_non_player", bypassesArmor: false, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0.1, fire: true },
+  in_fire: { scaling: "when_caused_by_living_non_player", bypassesArmor: false, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0.1, fire: true },
+  on_fire: { scaling: "when_caused_by_living_non_player", bypassesArmor: true, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0, fire: true },
+  // пустота: каждый тик, мимо окна неуязвимости (bypasses_cooldown), брони, зачарований и Сопротивления
+  out_of_world: { scaling: "never", bypassesArmor: true, bypassesEnchantments: true, bypassesResistance: true, bypassesCooldown: true, exhaustion: 0 },
+  explosion: { scaling: "always", bypassesArmor: false, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0.1 },
+  arrow: { scaling: "when_caused_by_living_non_player", bypassesArmor: false, bypassesEnchantments: false, bypassesResistance: false, exhaustion: 0.1 },
 });
 
 /** Эффекты еды и зелий (Foods, Potions 1.21.1). duration в тиках, amp — уровень − 1. */
@@ -134,8 +142,11 @@ export class PlayerState {
     const scales = t.scaling === "always" || (t.scaling === "when_caused_by_living_non_player" && source.causedByLivingNonPlayer);
     if (scales) amount = scaleByDifficulty(amount, this.difficulty);
     if (amount === 0) return { hurt: false, dealt: 0, totem: false };
+    if (t.fire && this.hasEffect("fire_resistance")) return { hurt: false, dealt: 0, totem: false };
     let applied;
-    if (this.invulnerableTime > PLAYER.invulnerableTicks / 2) {
+    if (t.bypassesCooldown) {
+      applied = amount;
+    } else if (this.invulnerableTime > PLAYER.invulnerableTicks / 2) {
       if (amount <= this.lastHurt) return { hurt: false, dealt: 0, totem: false };
       applied = amount - this.lastHurt;
       this.lastHurt = amount;

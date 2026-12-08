@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 177 · функций: 1709 · рёбер вызова: 1929
+Файлов: 194 · функций: 1987 · рёбер вызова: 2259
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1015,7 +1015,7 @@ _нет функций_
 | `AntiCheeseMatrix.toJSON` | 169–176 |  |  |
 | `AntiCheeseMatrix.fromJSON` | 178–189 |  |  |
 | `flood` | 200–246 | 1 | `key` |
-| `key` | 206–206 | 2 |  |
+| `key` | 206–206 | 1 |  |
 | `enclosure` | 252–256 | 1 | `flood` |
 | `CheeseDetector.constructor` | 267–279 |  |  |
 | `CheeseDetector.noteAttack` | 282–284 |  |  |
@@ -1539,7 +1539,7 @@ _нет функций_
 | `LlmClient.windowCount` | 311–315 | 2 |  |
 | `LlmClient.cacheGet` | 317–327 | 1 |  |
 | `LlmClient.cacheSet` | 329–333 | 1 |  |
-| `LlmClient.reject` | 335–338 | 15 |  |
+| `LlmClient.reject` | 335–338 | 16 |  |
 | `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
 | `clientFromEnv` | 362–373 |  |  |
 
@@ -1744,6 +1744,345 @@ _нет функций_
 
 _нет функций_
 
+## modules/hardcore-governor/adapter/mineflayer.js · 930 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `truthy` | 93–93 | 3 |  |
+| `blockCode` | 99–113 | 2 | `truthy` |
+| `blockClass` | 116–116 | 1 | `blockCode` |
+| `isScaffold` | 148–148 | 2 |  |
+| `scaffoldRank` | 149–149 | 1 |  |
+| `component` | 155–157 | 3 |  |
+| `potionName` | 159–164 | 1 | `component` |
+| `govItem` | 171–179 | 6 | `isScaffold`, `potionName` |
+| `armorOf` | 194–211 | 1 |  |
+| `effectKey` | 214–214 | 1 |  |
+| `wrap` | 236–236 | 1 |  |
+| `keysToMove` | 239–248 | 2 |  |
+| `sameMove` | 250–250 | 1 |  |
+| `sameCell` | 251–251 | 2 |  |
+| `GovernorAdapter.constructor` | 264–318 |  | `GovernorAdapter.blockUpdate`, `GovernorAdapter.code`, `GovernorAdapter.digTicks`, `GovernorAdapter.tick` |
+| `GovernorAdapter.start` | 320–330 |  |  |
+| `GovernorAdapter.stop` | 332–347 |  | `GovernorAdapter.release` |
+| `GovernorAdapter.blockUpdate` | 351–356 | 1 |  |
+| `GovernorAdapter.code` | 359–373 | 6 | `GovernorAdapter.lookup` |
+| `GovernorAdapter.lookup` | 375–399 | 1 | `blockCode` |
+| `GovernorAdapter.bestTool` | 402–421 | 2 |  |
+| `GovernorAdapter.digTicks` | 424–431 | 1 | `GovernorAdapter.bestTool`, `GovernorAdapter.code` |
+| `GovernorAdapter.metaIndex` | 435–445 | 2 |  |
+| `GovernorAdapter.kindOf` | 448–455 | 1 | `GovernorAdapter.metaIndex`, `truthy` |
+| `GovernorAdapter.effects` | 458–474 | 1 | `effectKey` |
+| `GovernorAdapter.bodyFluid` | 477–489 | 1 | `GovernorAdapter.code` |
+| `GovernorAdapter.count` | 491–495 | 2 | `govItem` |
+| `GovernorAdapter.snapshot` | 498–600 | 1 | `GovernorAdapter.bodyFluid`, `GovernorAdapter.code`, `GovernorAdapter.count`, `GovernorAdapter.effects`, `GovernorAdapter.kindOf`, `GovernorAdapter.metaIndex`, `armorOf`, `govItem`, `terrain.js:clearLine`, `truthy` |
+| `GovernorAdapter.readControls` | 605–612 | 2 |  |
+| `GovernorAdapter.readIntent` | 615–629 | 1 | `GovernorAdapter.readControls`, `govItem`, `keysToMove` |
+| `GovernorAdapter.record` | 631–638 | 1 |  |
+| `GovernorAdapter.timing` | 644–650 |  | `q` |
+| `q` | 648–648 | 1 |  |
+| `GovernorAdapter.tick` | 653–688 | 1 | `GovernorAdapter.apply`, `GovernorAdapter.readIntent`, `GovernorAdapter.record`, `GovernorAdapter.release`, `GovernorAdapter.snapshot` |
+| `GovernorAdapter.apply` | 693–708 | 1 | `GovernorAdapter.applyAttack`, `GovernorAdapter.applyDig`, `GovernorAdapter.applyEat`, `GovernorAdapter.applyEquip`, `GovernorAdapter.applyMove`, `GovernorAdapter.applyPlace`, `GovernorAdapter.applyUse`, `GovernorAdapter.readControls`, `sameCell`, `sameMove` |
+| `GovernorAdapter.release` | 711–730 | 2 | `GovernorAdapter.look` |
+| `GovernorAdapter.look` | 733–736 | 3 | `wrap` |
+| `GovernorAdapter.applyMove` | 738–761 | 1 | `GovernorAdapter.look`, `mineflayer.js:moveKeys`, `mineflayer.js:yawAlong` |
+| `GovernorAdapter.hold` | 764–785 | 3 | `GovernorAdapter.equipHand`, `govItem`, `isScaffold`, `mineflayer.js:match`, `scaffoldRank` |
+| `GovernorAdapter.holdItem` | 788–796 | 1 | `GovernorAdapter.equipHand` |
+| `GovernorAdapter.equipHand` | 798–806 | 2 |  |
+| `done` | 801–803 |  |  |
+| `GovernorAdapter.applyEat` | 808–828 | 1 | `GovernorAdapter.count`, `GovernorAdapter.hold`, `govItem` |
+| `GovernorAdapter.applyUse` | 831–854 | 1 | `GovernorAdapter.hold`, `GovernorAdapter.look`, `terrain.js:bucketAim` |
+| `GovernorAdapter.applyPlace` | 857–877 | 1 | `GovernorAdapter.code`, `GovernorAdapter.hold` |
+| `GovernorAdapter.applyDig` | 880–898 | 1 | `GovernorAdapter.bestTool`, `GovernorAdapter.code`, `GovernorAdapter.holdItem`, `sameCell` |
+| `GovernorAdapter.applyAttack` | 901–916 | 1 |  |
+| `GovernorAdapter.applyEquip` | 918–928 | 1 | `govItem` |
+| `done` | 924–926 |  |  |
+
+## modules/hardcore-governor/adapter/simbot.js · 602 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeItem` | 126–130 | 1 |  |
+| `HazardSimBot.constructor` | 134–193 |  | `HazardSimBot.stateAt`, `HazardSimBot.sync`, `hazard.js:HazardWorld.setBlock`, `hazard.js:HazardWorld.setFluid` |
+| `HazardSimBot.health` | 195–197 |  |  |
+| `HazardSimBot.food` | 199–201 |  |  |
+| `HazardSimBot.foodSaturation` | 203–205 |  |  |
+| `HazardSimBot.heldItem` | 207–209 |  |  |
+| `HazardSimBot.stateAt` | 213–222 | 3 |  |
+| `HazardSimBot.makeBlock` | 224–245 | 2 | `mechanics.js:breakTicks` |
+| `HazardSimBot.blockAt` | 247–252 | 1 | `HazardSimBot.makeBlock`, `HazardSimBot.stateAt` |
+| `HazardSimBot.digTime` | 254–256 | 1 |  |
+| `HazardSimBot.setControlState` | 260–262 |  |  |
+| `HazardSimBot.clearControlStates` | 264–266 |  |  |
+| `HazardSimBot.look` | 268–273 |  |  |
+| `HazardSimBot.setQuickBarSlot` | 275–277 |  |  |
+| `HazardSimBot.equip` | 279–284 |  | `llm.js:LlmClient.reject` |
+| `HazardSimBot.attack` | 286–289 |  |  |
+| `HazardSimBot.activateItem` | 291–308 |  | `HazardSimBot.raycast` |
+| `HazardSimBot.deactivateItem` | 310–313 |  |  |
+| `HazardSimBot.dig` | 315–323 |  | `HazardSimBot.digTime`, `HazardSimBot.stopDigging` |
+| `HazardSimBot.stopDigging` | 325–331 | 1 |  |
+| `HazardSimBot._placeBlockWithOptions` | 333–343 |  |  |
+| `HazardSimBot.raycast` | 349–388 | 1 | `HazardSimBot.blockAt` |
+| `HazardSimBot.buildAction` | 393–415 | 1 |  |
+| `HazardSimBot.tick` | 418–428 | 1 | `HazardSimBot.after`, `HazardSimBot.buildAction` |
+| `HazardSimBot.after` | 430–469 | 1 | `HazardSimBot.makeBlock`, `HazardSimBot.stateAt`, `HazardSimBot.sync` |
+| `HazardSimBot.sync` | 472–547 | 3 | `makeItem` |
+| `runViaAdapter` | 560–601 |  | `HazardSimBot.sync`, `HazardSimBot.tick`, `scenarios.js:buildScenario` |
+
+## modules/hardcore-governor/sim/hazard.js · 704 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `HazardVoxels.constructor` | 64–67 |  |  |
+| `HazardVoxels.get` | 69–72 |  |  |
+| `HazardWorld.constructor` | 84–97 |  | `HazardWorld.blockAt` |
+| `HazardWorld.fluidAt` | 101–104 | 6 |  |
+| `HazardWorld.setFluid` | 106–111 | 3 |  |
+| `HazardWorld.setBlock` | 113–118 | 3 |  |
+| `HazardWorld.blockAt` | 121–131 | 2 |  |
+| `HazardWorld.fluidIn` | 134–147 | 2 | `HazardWorld.fluidAt` |
+| `HazardWorld.boxFree` | 150–161 | 1 | `HazardWorld.fluidAt` |
+| `HazardWorld.addPlayer` | 169–194 |  |  |
+| `HazardWorld.addMob` | 196–204 |  |  |
+| `HazardWorld.emit` | 206–208 | 8 |  |
+| `HazardWorld.hurtPlayer` | 211–231 | 3 | `HazardWorld.emit`, `HazardWorld.knockPlayer` |
+| `HazardWorld.knockPlayer` | 234–246 | 1 |  |
+| `HazardWorld.step` | 255–275 |  | `HazardWorld.emit`, `HazardWorld.stepFlows`, `HazardWorld.stepMobs`, `HazardWorld.stepPlayer` |
+| `HazardWorld.stepPlayer` | 277–377 | 1 | `HazardWorld.boxFree`, `HazardWorld.dig`, `HazardWorld.fluidIn`, `HazardWorld.hurtMob`, `HazardWorld.hurtPlayer`, `HazardWorld.inReach`, `HazardWorld.placeBlock`, `HazardWorld.useBucket` |
+| `HazardWorld.inReach` | 379–388 | 1 |  |
+| `HazardWorld.reachable` | 390–393 | 2 |  |
+| `HazardWorld.useBucket` | 400–419 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.setFluid`, `terrain.js:bucketAim` |
+| `HazardWorld.placeBlock` | 425–447 | 1 | `HazardWorld.reachable`, `HazardWorld.setBlock`, `inside` |
+| `inside` | 437–440 | 1 |  |
+| `HazardWorld.dig` | 449–480 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.reachable`, `HazardWorld.setBlock`, `mechanics.js:breakTicks` |
+| `HazardWorld.stepFlows` | 482–493 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.setFluid` |
+| `HazardWorld.hurtMob` | 495–512 | 1 | `HazardWorld.emit` |
+| `HazardWorld.mobSafe` | 517–530 | 1 | `HazardWorld.fluidAt` |
+| `HazardWorld.stepAhead` | 533–539 | 1 |  |
+| `HazardWorld.stepMobs` | 541–613 | 1 | `HazardWorld.emit`, `HazardWorld.explode`, `HazardWorld.fluidIn`, `HazardWorld.hurtPlayer`, `HazardWorld.mobSafe`, `HazardWorld.stepAhead` |
+| `HazardWorld.explode` | 616–639 | 1 | `HazardWorld.emit`, `HazardWorld.hurtPlayer` |
+| `HazardWorld.snapshot` | 644–700 |  | `HazardWorld.blockAt`, `mechanics.js:breakTicks` |
+
+## modules/hardcore-governor/sim/policy.js · 268 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `nearestThreat` | 9–18 | 3 |  |
+| `Base.constructor` | 22–36 |  |  |
+| `Base.heading` | 38–42 | 4 |  |
+| `Base.trackStuck` | 44–50 | 3 |  |
+| `Base.steer` | 56–68 | 1 | `Base.heading` |
+| `Base.learn` | 70–76 | 5 |  |
+| `Base.skipSet` | 78–82 | 3 |  |
+| `Base.maybeAttack` | 84–90 | 3 | `Base.skipSet`, `nearestThreat` |
+| `Walker.constructor` | 95–99 |  |  |
+| `Walker.act` | 101–112 |  | `Base.heading`, `Base.learn`, `Base.maybeAttack`, `Base.trackStuck` |
+| `Patroller.constructor` | 117–121 |  |  |
+| `Patroller.act` | 123–133 |  | `Base.heading`, `Base.learn`, `Base.maybeAttack`, `Base.trackStuck` |
+| `Fighter.constructor` | 138–141 |  |  |
+| `Fighter.act` | 143–164 |  | `Base.heading`, `Base.learn`, `Base.skipSet`, `Base.steer`, `Base.trackStuck`, `nearestThreat` |
+| `Digger.constructor` | 179–187 |  |  |
+| `Digger.vetoedDig` | 189–191 | 1 |  |
+| `Digger.vetoedMove` | 193–195 | 1 |  |
+| `Digger.act` | 197–236 |  | `Base.learn`, `Digger.vetoedDig`, `Digger.vetoedMove` |
+| `Miner.constructor` | 241–244 |  |  |
+| `Miner.act` | 246–266 |  | `Base.learn`, `Base.maybeAttack`, `Base.skipSet`, `nearestThreat` |
+
+## modules/hardcore-governor/sim/run.js · 72 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `runScenario` | 17–71 |  | `q`, `scenarios.js:buildScenario` |
+| `q` | 50–50 | 1 |  |
+
+## modules/hardcore-governor/sim/scenarios.js · 298 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `box` | 20–22 | 8 |  |
+| `lava` | 24–26 | 4 |  |
+| `standable` | 29–33 | 2 |  |
+| `spawnPoint` | 35–42 | 2 | `standable` |
+| `lava_field` | 47–87 |  | `box`, `lava`, `spawnPoint` |
+| `cliff_walk` | 89–119 |  | `box` |
+| `dig_down` | 121–155 |  | `box`, `lava`, `pocket` |
+| `pocket` | 141–143 | 1 | `lava` |
+| `night_siege` | 157–194 |  | `box` |
+| `edge` | 170–178 | 1 | `standable` |
+| `lava_lake_archers` | 196–217 |  | `box`, `lava` |
+| `starving` | 219–241 |  | `box`, `spawnPoint` |
+| `creeper_tunnel` | 243–260 |  | `box` |
+| `void_bridge` | 262–285 |  | `box` |
+| `buildScenario` | 291–297 | 2 |  |
+
+## modules/hardcore-governor/src/governor.js · 325 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `HardcoreGovernor.constructor` | 39–48 |  |  |
+| `HardcoreGovernor.risk` | 51–53 |  | `risk.js:assess` |
+| `HardcoreGovernor.rememberWater` | 55–57 | 1 |  |
+| `HardcoreGovernor.count` | 59–61 | 2 |  |
+| `HardcoreGovernor.review` | 68–165 |  | `HardcoreGovernor.count`, `HardcoreGovernor.rememberWater`, `HardcoreGovernor.vetoProposal`, `risk.js:assess`, `risk.js:fallBudget`, `veto.js:knockSources` |
+| `HardcoreGovernor.veto` | 167–170 | 2 | `HardcoreGovernor.count` |
+| `HardcoreGovernor.vetoProposal` | 173–285 | 1 | `HardcoreGovernor.crowdBelow`, `HardcoreGovernor.veto`, `HardcoreGovernor.vetoExposure`, `check`, `veto.js:attackVeto`, `veto.js:digVeto`, `veto.js:safeDirection` |
+| `check` | 222–226 | 1 | `HardcoreGovernor.crowdBelow`, `veto.js:probeMove` |
+| `HardcoreGovernor.vetoExposure` | 291–311 | 1 | `HardcoreGovernor.veto`, `seen`, `veto.js:probeMove` |
+| `seen` | 296–296 | 1 | `terrain.js:clearLine` |
+| `HardcoreGovernor.crowdBelow` | 317–323 | 2 |  |
+
+## modules/hardcore-governor/src/index.js · 38 строк
+
+_нет функций_
+
+## modules/hardcore-governor/src/rescue.js · 818 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `bestFood` | 17–20 | 2 |  |
+| `dist3` | 22–22 | 3 |  |
+| `meleeThreats` | 25–38 | 6 |  |
+| `archers` | 41–47 | 5 | `dist3` |
+| `awayFrom` | 50–62 | 4 |  |
+| `headroom` | 65–70 | 1 |  |
+| `predictFall` | 76–101 | 2 | `terrain.js:dropBelow`, `terrain.js:fallDamage` |
+| `clutch` | 106–117 |  | `predictFall`, `terrain.js:bucketAim` |
+| `escapeLava` | 124–149 |  |  |
+| `overlaps` | 151–151 | 2 |  |
+| `boxHits` | 154–154 | 2 |  |
+| `eyeOf` | 157–157 | 2 |  |
+| `placeable` | 172–177 | 1 |  |
+| `blockLineStep` | 187–235 | 3 | `boxHits`, `empty`, `eyeOf`, `inReach`, `occupied`, `placeable`, `terrain.js:walkLine` |
+| `occupied` | 196–196 | 1 | `boxHits` |
+| `inReach` | 197–197 | 1 |  |
+| `empty` | 198–201 | 1 |  |
+| `creeper` | 244–281 |  | `blockLineStep`, `canPillar`, `pillarPlan`, `stepPillar`, `veto.js:attackVeto`, `veto.js:safeDirection` |
+| `columnFree` | 290–292 | 2 | `overlaps` |
+| `pillarPlan` | 295–297 | 3 |  |
+| `canPillar` | 299–302 | 3 | `columnFree`, `headroom` |
+| `pillarExposed` | 308–318 | 2 | `eyeOf`, `terrain.js:clearLine` |
+| `stepPillar` | 325–347 | 4 | `columnFree`, `overlaps` |
+| `siege` | 350–352 | 1 | `archers`, `meleeThreats` |
+| `besieged` | 358–365 | 2 | `archers` |
+| `fortify` | 372–385 |  | `canPillar`, `meleeThreats`, `pillarExposed`, `pillarPlan`, `stepPillar` |
+| `retreat` | 393–415 |  | `awayFrom`, `canPillar`, `meleeThreats`, `pillarExposed`, `pillarPlan`, `siege`, `stepPillar`, `veto.js:safeDirection` |
+| `digTicksAt` | 447–450 | 1 |  |
+| `bunkerNeed` | 457–469 | 2 | `digTicksAt` |
+| `meleeEta` | 475–490 | 1 |  |
+| `bunkerInTime` | 496–500 | 3 | `bunkerNeed`, `meleeEta` |
+| `bunkerSite` | 503–513 | 2 |  |
+| `stepBunker` | 522–569 | 1 | `archers`, `blockLineStep`, `bunkerInTime`, `dist3`, `hold` |
+| `hold` | 572–575 | 1 |  |
+| `coverExtra` | 578–578 | 2 | `archers` |
+| `shelter` | 584–594 |  | `besieged`, `bunkerInTime`, `bunkerSite`, `coverExtra`, `stepBunker` |
+| `breakaway` | 601–618 |  | `awayFrom`, `besieged`, `bunkerInTime`, `bunkerNeed`, `bunkerSite`, `coverExtra`, `veto.js:safeDirection` |
+| `leaveShelter` | 624–634 |  | `stepUnbunker` |
+| `stepUnbunker` | 636–644 | 1 | `stepPillar` |
+| `perched` | 647–651 | 1 | `meleeThreats` |
+| `cover` | 658–679 |  | `archers`, `awayFrom`, `blockLineStep`, `dist3`, `leaveEdge`, `perched`, `veto.js:safeDirection` |
+| `airSteer` | 685–695 |  | `predictFall` |
+| `holdFort` | 701–708 |  |  |
+| `extinguish` | 711–727 |  |  |
+| `eatAirborne` | 734–734 | 2 |  |
+| `heal` | 737–754 |  | `awayFrom`, `bestFood`, `eatAirborne`, `meleeThreats`, `veto.js:safeDirection` |
+| `leaveEdge` | 760–782 | 1 | `veto.js:knockMargin`, `veto.js:probeMove` |
+| `routineEat` | 785–796 |  | `bestFood`, `eatAirborne`, `meleeThreats` |
+| `reclaim` | 799–810 |  | `terrain.js:bucketAim` |
+| `totem` | 813–817 |  |  |
+
+## modules/hardcore-governor/src/risk.js · 208 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `scaleHard` | 73–75 | 1 |  |
+| `afterArmor` | 78–82 | 1 |  |
+| `explosionDamage` | 85–91 | 1 |  |
+| `fallBudget` | 94–96 | 1 |  |
+| `levelOf` | 98–101 | 1 |  |
+| `predictLanding` | 104–113 | 1 | `terrain.js:dropBelow`, `terrain.js:fallDamage` |
+| `dist2` | 115–115 | 1 |  |
+| `dist3` | 116–116 | 1 |  |
+| `assess` | 122–207 | 2 | `add`, `afterArmor`, `dist2`, `dist3`, `explosionDamage`, `levelOf`, `predictLanding`, `scaleHard`, `terrain.js:nearestCell` |
+| `add` | 131–133 | 1 |  |
+
+## modules/hardcore-governor/src/terrain.js · 334 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fallDamage` | 12–14 | 4 |  |
+| `dropBelow` | 21–32 | 3 |  |
+| `supported` | 35–47 |  |  |
+| `nearestCell` | 50–68 | 1 |  |
+| `bodyIn` | 71–84 |  |  |
+| `walkLine` | 90–127 | 3 |  |
+| `clearLine` | 130–132 | 3 | `walkLine` |
+| `bucketAim` | 156–178 | 4 | `clear` |
+| `clear` | 157–157 | 1 | `walkLine` |
+| `LocalMap.constructor` | 198–227 |  | `LocalMap.finish`, `LocalMap.raw` |
+| `LocalMap.raw` | 230–252 | 1 | `dropBelow` |
+| `LocalMap.finish` | 255–269 | 1 | `fallDamage` |
+| `LocalMap.at` | 272–277 | 1 |  |
+| `LocalMap.hazardDist` | 280–289 |  |  |
+| `LocalMap.nearestHazard` | 292–301 |  |  |
+| `LocalMap.bodyAt` | 309–332 |  | `LocalMap.at` |
+
+## modules/hardcore-governor/src/veto.js · 237 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `turnOrder` | 19–24 | 1 |  |
+| `knockMargin` | 36–60 | 2 |  |
+| `probeMove` | 69–111 | 4 | `knockMargin` |
+| `safeDirection` | 117–131 | 6 | `probeMove`, `turnOrder` |
+| `knockSources` | 134–152 | 1 |  |
+| `underFeet` | 155–159 | 1 |  |
+| `digVeto` | 166–209 | 1 | `terrain.js:fallDamage`, `underFeet` |
+| `attackVeto` | 220–236 | 2 |  |
+
+## modules/hardcore-governor/test/adapter.test.mjs · 655 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 21–26 | 2 |  |
+| `driven` | 29–34 |  |  |
+| `run` | 36–41 |  |  |
+| `forwardOf` | 44–44 |  | `mineflayer.js:keysToMove` |
+| `angleBetween` | 45–45 |  |  |
+| `cls` | 48–48 |  | `mineflayer.js:blockClass` |
+| `potion` | 85–85 |  |  |
+| `set` | 92–98 |  |  |
+| `inLava` | 135–144 |  | `flat` |
+| `note` | 161–163 |  |  |
+| `ent` | 266–269 |  |  |
+| `moat` | 521–530 |  | `flat` |
+| `planner` | 533–542 |  |  |
+
+## modules/hardcore-governor/test/governor.test.mjs · 356 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `terrain` | 33–40 |  |  |
+| `snap` | 42–51 | 2 |  |
+| `mob` | 54–54 | 1 |  |
+| `world` | 57–62 |  |  |
+| `drive` | 65–74 |  |  |
+| `z` | 91–91 |  | `mob`, `snap` |
+| `ctx` | 169–169 |  | `snap` |
+| `q` | 352–352 |  |  |
+
+## modules/hardcore-governor/test/sandbox.test.mjs · 218 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 10–15 |  |  |
+| `run` | 17–19 |  | `simbot.js:SimBot.action` |
+| `shots` | 106–106 |  |  |
+
+## modules/hardcore-governor/test/scenarios.test.mjs · 55 строк
+
+_нет функций_
+
 ## modules/stream-overlay/overlay-main.js · 129 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -1865,14 +2204,14 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `blockType` | 56–70 | 2 |  |
-| `component` | 77–79 | 2 |  |
+| `component` | 77–79 | 3 |  |
 | `simItem` | 82–89 | 2 | `component` |
 | `enchantLevel` | 95–110 | 1 | `component` |
 | `countInventory` | 116–125 | 4 | `add` |
 | `add` | 118–121 | 1 | `simItem` |
 | `readLoadout` | 128–155 | 1 | `countInventory`, `enchantLevel` |
-| `yawAlong` | 158–160 | 1 |  |
-| `moveKeys` | 166–173 | 1 |  |
+| `yawAlong` | 158–160 | 2 |  |
+| `moveKeys` | 166–173 | 2 |  |
 | `WardenAdapter.constructor` | 196–225 |  | `WardenAdapter.blockUpdate`, `WardenAdapter.entityStatus`, `WardenAdapter.tick` |
 | `WardenAdapter.findWarden` | 227–235 | 1 |  |
 | `WardenAdapter.typeAt` | 238–249 | 1 | `blockType` |
@@ -1884,7 +2223,7 @@ _нет функций_
 | `WardenAdapter.observe` | 353–409 | 2 | `countInventory` |
 | `WardenAdapter.tick` | 412–439 | 1 | `WardenAdapter.apply`, `WardenAdapter.observe` |
 | `WardenAdapter.hold` | 442–455 | 4 | `match` |
-| `match` | 444–444 | 1 | `simItem` |
+| `match` | 444–444 | 2 | `simItem` |
 | `WardenAdapter.apply` | 457–490 | 1 | `WardenAdapter.applyDig`, `WardenAdapter.applyUse`, `WardenAdapter.hold`, `WardenAdapter.place`, `countInventory`, `moveKeys`, `yawAlong` |
 | `WardenAdapter.applyUse` | 493–529 | 1 | `WardenAdapter.hold`, `countInventory` |
 | `WardenAdapter.place` | 532–550 | 1 | `WardenAdapter.hold` |
@@ -1921,7 +2260,7 @@ _нет функций_
 | `SimBot.stopDigging` | 247–253 | 1 |  |
 | `SimBot.tick` | 257–268 | 1 | `SimBot.action`, `SimBot.afterStep`, `SimBot.tickEquips` |
 | `SimBot.tickEquips` | 272–287 | 1 | `SimBot.syncInventory` |
-| `SimBot.action` | 290–313 | 1 |  |
+| `SimBot.action` | 290–313 | 2 |  |
 | `SimBot.afterStep` | 315–347 | 1 | `SimBot.blockAt`, `SimBot.pushWarden`, `SimBot.showWarden`, `SimBot.syncInventory`, `SimBot.syncPlayer` |
 | `SimBot.syncPlayer` | 349–364 | 2 |  |
 | `SimBot.syncInventory` | 367–402 | 3 | `SimBot.make`, `SimBot.makeKind`, `enchants` |
@@ -1939,7 +2278,7 @@ _нет функций_
 | `valueNoise` | 22–40 | 1 | `smooth` |
 | `fillBox` | 42–44 | 1 |  |
 | `generateArena` | 51–57 | 1 | `tryGenerate` |
-| `tryGenerate` | 59–316 | 1 | `col`, `fillBox`, `footprintFree`, `inside`, `mark`, `maxFloor`, `minCeil`, `spawnWarden`, `valueNoise` |
+| `tryGenerate` | 59–316 | 1 | `col`, `fillBox`, `footprintFree`, `inside`, `mark`, `maxFloor`, `minCeil`, `scenarios.js:edge`, `spawnWarden`, `valueNoise` |
 | `col` | 82–82 | 6 |  |
 | `inside` | 99–99 | 2 | `col` |
 | `footprintFree` | 120–123 | 1 | `col`, `inside` |
@@ -2096,7 +2435,7 @@ _нет функций_
 | `damageAfterResistance` | 203–206 | 1 |  |
 | `fallDamage` | 209–211 | 1 |  |
 | `regenInterval` | 246–248 | 1 |  |
-| `breakTicks` | 264–273 | 2 |  |
+| `breakTicks` | 264–273 | 5 |  |
 | `closerThan` | 276–281 | 3 |  |
 
 ## modules/warden-killer/src/motion.js · 94 строк
@@ -2171,21 +2510,21 @@ _нет функций_
 | `diskExtrema` | 600–605 |  | `diskExtremaGen` |
 | `diskExtremaBrute` | 608–632 |  |  |
 
-## modules/warden-killer/src/player.js · 233 строк
+## modules/warden-killer/src/player.js · 244 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `PlayerState.constructor` | 53–70 |  |  |
-| `PlayerState.knockbackResistance` | 72–74 |  |  |
-| `PlayerState.hasEffect` | 76–78 |  |  |
-| `PlayerState.effectAmp` | 80–83 | 1 |  |
-| `PlayerState.addEffect` | 86–96 | 2 | `PlayerState.heal` |
-| `PlayerState.heal` | 98–103 | 2 |  |
-| `PlayerState.addExhaustion` | 105–107 | 2 |  |
-| `PlayerState.canEat` | 110–114 |  |  |
-| `PlayerState.consume` | 117–124 |  | `PlayerState.addEffect` |
-| `PlayerState.hurt` | 130–185 | 1 | `PlayerState.addEffect`, `PlayerState.addExhaustion`, `PlayerState.effectAmp`, `mechanics.js:damageAfterArmor`, `mechanics.js:damageAfterEnchantments`, `mechanics.js:damageAfterResistance`, `mechanics.js:scaleByDifficulty` |
-| `PlayerState.tick` | 188–231 |  | `PlayerState.addExhaustion`, `PlayerState.heal`, `PlayerState.hurt`, `mechanics.js:regenInterval` |
+| `PlayerState.constructor` | 61–78 |  |  |
+| `PlayerState.knockbackResistance` | 80–82 |  |  |
+| `PlayerState.hasEffect` | 84–86 | 1 |  |
+| `PlayerState.effectAmp` | 88–91 | 1 |  |
+| `PlayerState.addEffect` | 94–104 | 2 | `PlayerState.heal` |
+| `PlayerState.heal` | 106–111 | 2 |  |
+| `PlayerState.addExhaustion` | 113–115 | 2 |  |
+| `PlayerState.canEat` | 118–122 |  |  |
+| `PlayerState.consume` | 125–132 |  | `PlayerState.addEffect` |
+| `PlayerState.hurt` | 138–196 | 1 | `PlayerState.addEffect`, `PlayerState.addExhaustion`, `PlayerState.effectAmp`, `PlayerState.hasEffect`, `mechanics.js:damageAfterArmor`, `mechanics.js:damageAfterEnchantments`, `mechanics.js:damageAfterResistance`, `mechanics.js:scaleByDifficulty` |
+| `PlayerState.tick` | 199–242 |  | `PlayerState.addExhaustion`, `PlayerState.heal`, `PlayerState.hurt`, `mechanics.js:regenInterval` |
 
 ## modules/warden-killer/src/projectiles.js · 131 строк
 
@@ -2493,6 +2832,28 @@ _нет функций_
 | `slowSet` | 678–678 | 1 |  |
 | `f` | 746–746 | 2 |  |
 
+## scripts/bench/hardcore-governor.mjs · 404 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha` | 56–56 |  |  |
+| `round` | 57–57 | 3 |  |
+| `mean` | 58–58 | 2 |  |
+| `sorted` | 59–59 | 2 |  |
+| `q` | 60–60 | 2 |  |
+| `add` | 61–64 | 2 |  |
+| `digest` | 67–67 |  |  |
+| `strip` | 139–141 |  |  |
+| `opt` | 146–149 |  |  |
+| `flag` | 150–150 |  |  |
+| `pool` | 168–182 |  |  |
+| `key` | 198–198 |  |  |
+| `famStats` | 203–222 |  | `add`, `mean`, `q`, `round`, `sorted` |
+| `top` | 231–231 |  |  |
+| `total` | 239–256 |  | `add`, `round` |
+| `sum` | 322–333 |  | `mean`, `q`, `round`, `sorted` |
+| `pct` | 352–352 |  |  |
+
 ## scripts/bench/serve.mjs · 70 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -2539,7 +2900,7 @@ _нет функций_
 | `sum` | 64–64 | 2 |  |
 | `mean` | 65–65 | 1 | `sum` |
 | `totals` | 66–70 | 1 |  |
-| `groupBy` | 107–116 | 1 | `cheese.js:key`, `outcomeStats` |
+| `groupBy` | 107–116 | 1 | `outcomeStats` |
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
