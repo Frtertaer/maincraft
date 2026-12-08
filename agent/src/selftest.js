@@ -30887,6 +30887,238 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+{
+  const v2m211 = await import("./nether-blaze-farm.js");
+  const prog211 = await import("./progression.js");
+  const key211 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb211 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    canHarvest: () => true,
+    getProperties: () => ({}),
+  });
+  const mkW211 = (westWall = false) => {
+    const solid = new Map();
+    for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) solid.set(key211(x, 47, z), "nether_bricks");
+    solid.set(key211(0, 48, 0), "spawner");
+    if (westWall) for (let z = -10; z <= 10; z++) for (const y of [48, 49]) solid.set(key211(-5, y, z), "nether_bricks");
+    return {
+      solid,
+      nameAt(x, y, z) { return this.solid.get(key211(x, y, z)) || "air"; },
+      set(x, y, z, n) { this.solid.set(key211(x, y, z), n); },
+    };
+  };
+  const mkB211 = (w, { pos = new Vec3(-7.5, 48, 0.5), items = [{ name: "stone_sword", count: 1 }], shield = true } = {}) => {
+    const slots = new Array(46).fill(null);
+    if (shield) slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = {
+      username: "selftest211",
+      entity: { id: 211000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) { return nb211(w.nameAt(p.x, p.y, p.z), p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; if (g) goals.push(g); } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {}, consume: async () => {},
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+      listenerCount: () => 0, on() { return bot; }, once() { return bot; }, removeListener() { return bot; },
+      _hist: hist, _goals: goals,
+    };
+    return bot;
+  };
+  const addPack211 = (b, positions = [[0.5, 0.5], [1.2, 0.5], [-0.2, 0.5], [0.5, -0.3]]) => positions.forEach(([x, z], i) => {
+    b.entities[21110 + i] = { id: 21110 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 };
+  });
+  const los211 = (w, rule = null) => (from, to) => {
+    if (rule && !rule(from, to)) return { open: false, partial: false, block: nb211("nether_bricks", { x: -3, y: 49, z: Math.floor(from.z || 0) }) };
+    const a = { x: from.x, y: from.y + 1.6, z: from.z };
+    const c = { x: to.x, y: to.y + 1.2, z: to.z };
+    const steps = Math.max(1, Math.ceil(Math.hypot(c.x - a.x, c.y - a.y, c.z - a.z) * 2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(a.x + (c.x - a.x) * t), y = Math.floor(a.y + (c.y - a.y) * t), z = Math.floor(a.z + (c.z - a.z) * t);
+      const n = w.nameAt(x, y, z);
+      if (n !== "air" && n !== "spawner" && y >= 48) return { open: false, partial: false, block: nb211(n, { x, y, z }) };
+    }
+    return { open: true, partial: false, block: null };
+  };
+  const deps211 = (b, w, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze"),
+    hasShield: (bb) => !!bb?.inventory?.slots?.[45],
+    feetFire: () => false, botBurning: () => false,
+    losStatus: los211(w, over.losRule || null),
+    pathFloorOk: (bb, x, y, z) => w.nameAt(x, y - 1, z) !== "air",
+    openCell: (bb, x, y, z) => w.nameAt(x, y, z) === "air" && w.nameAt(x, y + 1, z) === "air",
+    pickBridgeItem: (bb) => bb.inventory.items().find((it) => it.name === "netherrack" && (it.count || 0) > 0) || null,
+    blockAt: (bb, x, y, z) => nb211(w.nameAt(x, y, z), { x, y, z }),
+    isAir: (x) => !x || /^(air|cave_air|void_air)$/.test(x.name || ""),
+    hotKind: (x) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(x?.name || "") ? "lava" : null,
+    dropSafe: () => true,
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: () => ({ allowOpenChase: true, reason: "cover-lane" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }),
+    shieldedBlazePoke: async () => ({ swung: false }),
+    rodDrops: () => [], pickupDrops: async () => ({ tried: 0, picked: 0 }), demoteSpawner: () => {},
+    ...over,
+  });
+  const ctx211 = (log = () => {}) => ({ spawnerPos: new Vec3(0, 48, 0), mcData: { itemsByName: {}, blocksByName: {}, itemsById: {} }, deadline: Date.now() + 1800, log });
+  const mkV2State211 = (phase, lane = null, age = 0) => {
+    const now = Date.now();
+    return { _blazeFarmV2: { phase, spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: now, laneStartedAt: now - age, sessionStartedAt: now - age, lastProgressAt: now - age, hitsInLane: 0, lanesTried: lane ? 1 : 0, probeN: 0, probeRefuseN: 0, lastDiagAt: 0, lastStepAt: now } };
+  };
+
+  {
+    const w = mkW211();
+    const b = mkB211(w);
+    addPack211(b);
+    const logs = [];
+    const st = {};
+    const ctx = ctx211((line) => logs.push(line));
+    const out1 = await v2m211.blazeFarmV2Step(b, st, ctx, deps211(b, w));
+    const out2 = await v2m211.blazeFarmV2Step(b, st, ctx, deps211(b, w));
+    const line = logs[0] || "";
+    check(
+      "iter211 V2 inactive activation emits throttled diagnostic log with reason, shield/mat, pack, and scan rejected summary while still returning null",
+      out1 == null && out2 == null && logs.length === 1 &&
+        /^\[blaze-v2\] inactive reason=no-viable-lane pack=4 hd=\d+\.\d dy=0\.0 shield=1 mat=0 rej=stand:\d+,bl:\d+,close:\d+,exp:\d+,mat:[1-9]\d*/.test(line) && / near=noMat@/.test(line),
+      `out=${out1?.message ?? "null"}/${out2?.message ?? "null"} logs=${JSON.stringify(logs)}`
+    );
+  }
+
+  {
+    const w = mkW211(true);
+    const b = mkB211(w, { pos: new Vec3(8.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(b, [[-0.2, 0.3], [1.2, 0.2], [0.5, 0.5], [0.5, -0.3]]);
+    const losRule = (from, to) => !(from.x > -4.6 && from.x < -3.4 && Math.abs(from.z) <= 4 && to.x >= 0);
+    const scan = v2m211.scanBlazeFarmV2Lanes(b, {}, ctx211(), deps211(b, w, { losRule }));
+    const top = scan.lanes[0];
+    const strike = top?.nodes?.find((node) => node.kind === "strike");
+    const passive = scan.lanes.find((lane) => lane.natural === true && lane.losCount === 0 && lane.actionablePeek === false);
+    const unscreenedRush = scan.lanes.filter((lane) => {
+      const hd = Math.hypot(lane.coverCell.x + 0.5 - 0.5, lane.coverCell.z + 0.5 - 0.5);
+      return hd < 6 && lane.natural !== true && !(Array.isArray(lane.screenCells) && lane.screenCells.length && Number(lane.postScreenOpen) <= 1) && lane.losCount > 1;
+    });
+    check(
+      "iter211 V2 scanBlazeFarmV2Lanes builds staged outer->strike corridor (3.5-5.2m) with screenCells and postScreenOpen<=1, outscoring passive 9m cover, and refuses unscreened <6m rush",
+      !!top && top.strikeReady === true && Array.isArray(top.nodes) && top.nodes.length === 2 && !!strike &&
+        strike.hd >= 3.5 && strike.hd <= 5.2 && Array.isArray(strike.screenCells) && strike.screenCells.length >= 1 && strike.screenCells.length <= 2 && Number(strike.postScreenOpen) <= 1 &&
+        !!passive && Number(top.score) > Number(passive.score) && unscreenedRush.length === 0,
+      `top=${JSON.stringify(top && { cover: top.coverCell, score: top.score, nodes: top.nodes })} passive=${JSON.stringify(passive && { cover: passive.coverCell, score: passive.score })} rush=${unscreenedRush.length}`
+    );
+  }
+
+  {
+    const w = mkW211();
+    const bPing = mkB211(w, { pos: new Vec3(-3.5, 48, 1.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(bPing, [[0.5, 0.5], [1.2, 0.5], [-0.2, 0.5], [0.5, 0.5]]);
+    const lanePing = { key: "k", angle: 180, coverCell: { x: -7, y: 48, z: 0 }, peekCell: { x: -6, y: 48, z: 0 }, retreatCell: { x: -8, y: 48, z: 0 }, natural: true };
+    const stPing = mkV2State211("PREPARE", lanePing);
+    let pingN = 0;
+    const pingMicro = async (bb, mc, target, deadline, accept) => {
+      pingN += 1;
+      const z = pingN % 2 ? -0.5 : 1.5;
+      const cell = { x: Math.floor(bb.entity.position.x), y: 48, z: Math.floor(z) };
+      if (accept && !accept(cell)) return { moved: false, reason: "veto" };
+      bb.entity.position = new Vec3(-3.5, 48, z);
+      return { moved: true, reason: "step" };
+    };
+    const msgsPing = [];
+    for (let i = 0; i < 3; i++) msgsPing.push((await v2m211.blazeFarmV2Step(bPing, stPing, ctx211(), deps211(bPing, w, { losRule: () => false, blazeFarmMicroStep: pingMicro })))?.message || "null");
+
+    const bScale = mkB211(w, { pos: new Vec3(-3.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(bScale);
+    const laneScale = { key: "k", angle: 180, coverCell: { x: -7, y: 48, z: 0 }, peekCell: { x: -6, y: 48, z: 0 }, retreatCell: { x: -8, y: 48, z: 0 }, natural: true, nodeTrackKey: "k:0:-7,48,0", nodeStartedAt: Date.now() - 12000, nodeStartDist: 6, nodeBestDist: 6, nodeNoProgressN: 0, nodeProgressN: 0 };
+    const stScale = mkV2State211("PREPARE", laneScale);
+    const closeMicro = async (bb, mc, target, deadline, accept) => {
+      const cell = { x: Math.floor(bb.entity.position.x) - 1, y: 48, z: Math.floor(bb.entity.position.z) };
+      if (accept && !accept(cell)) return { moved: false, reason: "veto" };
+      bb.entity.position = new Vec3(cell.x + 0.5, 48, cell.z + 0.5);
+      return { moved: true, reason: "step" };
+    };
+    const outScale = await v2m211.blazeFarmV2Step(bScale, stScale, ctx211(), deps211(bScale, w, { losRule: () => false, blazeFarmMicroStep: closeMicro }));
+    check(
+      "iter211 V2 PREPARE fails fast on 2-3 non-progress ping-pong moves while scaling timeout for real forward progress",
+      msgsPing[2] === "blaze v2 rotate lane reason=prepare-stall" && Number(lanePing.nodeNoProgressN || 0) >= 3 && Object.keys(stPing._blazeFarmV2?.laneBlacklist || {}).length === 1 &&
+        outScale?.message === "blaze v2 prepare move -7,48,0" && Number(laneScale.nodeProgressN || 0) >= 1,
+      `ping=${msgsPing.join("|")}/n${lanePing.nodeNoProgressN} scale=${outScale?.message}/progress${laneScale.nodeProgressN}`
+    );
+  }
+
+  {
+    const w = mkW211();
+    const b = mkB211(w, { pos: new Vec3(-5.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    addPack211(b);
+    const outer = { kind: "outer", coverCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -6, y: 48, z: 1 }, retreatCell: { x: -7, y: 48, z: 0 }, natural: true, postScreenOpen: 0, nearest: 5 };
+    const strike = { kind: "strike", coverCell: { x: -4, y: 48, z: 0 }, peekCell: { x: -4, y: 48, z: 1 }, retreatCell: { x: -6, y: 48, z: 0 }, natural: false, screenCells: [{ x: -3, y: 48, z: 0 }, { x: -3, y: 49, z: 0 }], postScreenOpen: 1, nearest: 3.2, hd: 4.0 };
+    const lane = { key: "advance", angle: 180, coverCell: outer.coverCell, peekCell: outer.peekCell, retreatCell: outer.retreatCell, nodes: [outer, strike], nodeIndex: 0, sidePeekDone: true };
+    const st = mkV2State211("BAIT", lane, 7100);
+    st._blazeFarmV2.baitNoContactSince = Date.now() - 7100;
+    const out = await v2m211.blazeFarmV2Step(b, st, ctx211(), deps211(b, w, { losRule: () => false }));
+    check(
+      "iter211 V2 BAIT triggers shielded corridor advance toward strikeNode when blazes hover at 5-7m instead of looping 25s passive bait show",
+      out?.message === "blaze v2 bait advance -4,48,0" && st._blazeFarmV2?.phase === "PREPARE" && lane.nodeIndex === 1 && lane.coverCell?.x === -4 && Number(st._blazeFarmV2?.baitAdvanceN || 0) === 1,
+      `out=${out?.message} phase=${st._blazeFarmV2?.phase} node=${lane.nodeIndex}/${JSON.stringify(lane.coverCell)} advances=${st._blazeFarmV2?.baitAdvanceN}`
+    );
+  }
+
+  {
+    const w = mkW211();
+    for (let z = -3; z <= 3; z++) for (const y of [48, 49]) w.set(4, y, z, "nether_bricks");
+    w.set(9, 48, 0, "spawner");
+    const b = mkB211(w, { pos: new Vec3(0.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }], shield: false });
+    const ps = [];
+    for (let i = 0; i < 5; i++) ps.push(new Vec3(6.5 + i * 0.25, 48, -1.0 + (i % 3) * 0.9));
+    ps.forEach((p, i) => { b.entities[21141 + i] = { id: 21141 + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: p, width: 0.6, height: 1.8 }; });
+    const st = { fortressContact: true, _unreachable: {} };
+    for (const p of ps) st._unreachable[key211(p.x, p.y, p.z)] = { fails: 9, bestDist: Infinity };
+    const mc = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const seed = { spawner: { x: 9, y: 48, z: 0 } };
+    const resetNoise211 = () => {
+      const hold = st._split5CrowdHoldStall;
+      for (const k of Object.keys(st)) delete st[k];
+      st.fortressContact = true;
+      st._unreachable = {};
+      for (const p of ps) st._unreachable[key211(p.x, p.y, p.z)] = { fails: 9, bestDist: Infinity };
+      if (hold) st._split5CrowdHoldStall = hold;
+      delete b._approachLevelProgress;
+      delete b._lastFortressApproach;
+    };
+    const msgs = [];
+    for (let i = 0; i < 2; i++) {
+      msgs.push((await prog211.split5BlazeFarmStep(b, mc, st, () => {}, seed))?.message || "null");
+      resetNoise211();
+    }
+    const legacyEarly = msgs.every((m) => m === "spawner approach refused reason=crowd-approach-hold") && Number(st._split5CrowdHoldStall?.count || 0) === 2;
+    st._split5CrowdHoldStall.count = 5;
+    b.entity.position = new Vec3(0.5, 48, 1.5);
+    const sixth = (await prog211.split5BlazeFarmStep(b, mc, st, () => {}, seed))?.message || "null";
+    const oscillationKept = Number(st._split5CrowdHoldStall?.count || 0) === 6 && st._split5CrowdHoldStall?.anchorKey === "0,48,0";
+    resetNoise211();
+    b.entity.position = new Vec3(0.5, 48, 0.5);
+    const seventh = (await prog211.split5BlazeFarmStep(b, mc, st, () => {}, seed))?.message || "null";
+    const demote = st._split5SpawnerDemoted;
+    check(
+      "iter211 progression crowd-approach-hold stall breaker ignores 1-block reposition oscillation and escalates/demotes after >=6 holds while preserving legacy behavior for count<6",
+      legacyEarly && oscillationKept && demote?.reason === "crowd-hold-stall" && demote.until - demote.at <= 46000 && !st._split5CrowdHoldStall &&
+        (sixth === "spawner approach refused reason=crowd-approach-hold" || sixth === "blaze spawner crowd-hold flank") && seventh !== "spawner approach refused reason=crowd-approach-hold",
+      `msgs=${msgs.join("|")} sixth=${sixth} seventh=${seventh} stall=${JSON.stringify(st._split5CrowdHoldStall || null)} demote=${JSON.stringify(demote || null)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
