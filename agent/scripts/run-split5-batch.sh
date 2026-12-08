@@ -836,6 +836,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 from pathlib import Path
 
 batch = Path(os.environ["BATCH_DIR"])
@@ -934,6 +935,30 @@ def compact_middle(lines, limit, first=None, last=None):
     first = first if first is not None else limit // 2
     last = last if last is not None else limit - first
     return lines[:first] + [f"… {len(lines) - first - last} middle lines elided …"] + lines[-last:]
+
+def split5_metrics(outdir, deaths, slot):
+    copied_script = Path(os.environ.get("TMPROOT", "")) / f"slot_{slot}" / "agent" / "scripts" / "dump-split5-metrics.js"
+    root_script = Path(os.environ.get("ROOT", "")) / "agent" / "scripts" / "dump-split5-metrics.js"
+    script = copied_script if copied_script.is_file() else root_script
+    node = os.environ.get("NODE_BIN") or "node"
+    if not script.is_file():
+        return [f"split5 metrics unavailable: missing {script}"]
+    try:
+        cp = subprocess.run(
+            [node, str(script), str(outdir), str(deaths or 0)],
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        lines = cp.stdout.splitlines()
+        if cp.returncode != 0:
+            detail = (cp.stderr or "").strip().splitlines()
+            suffix = f": {clip(detail[-1], 120)}" if detail else ""
+            lines.append(f"split5 metrics rc={cp.returncode}{suffix}")
+        return lines or ["split5 metrics produced no output"]
+    except Exception as exc:
+        return [f"split5 metrics unavailable: {type(exc).__name__}: {clip(exc, 120)}"]
 
 step_re = re.compile(r"^\[(.*?)\] step=(\d+) phase=(\S+) ok=(\S+) msg=(.*?) hp=(\S+) food=(\S+) @([^ ]+) stuck=(\d+) deaths=(\d+)")
 harness_stop_re = re.compile(r"\[harness\] STOP")
@@ -1107,11 +1132,12 @@ for i in range(1, n + 1):
             if clear_json_stop_re.search(clear_dedup[idx]):
                 stop_i = idx
                 break
+    tail_count = 40 if int(deaths or 0) > 0 else 25
     if stop_i >= 0:
-        last25_raw = clear_dedup[max(0, stop_i - 25): stop_i]
+        last_tail_raw = clear_dedup[max(0, stop_i - tail_count): stop_i]
     else:
-        last25_raw = clear_dedup[-25:]
-    last25 = [clip(x) for x in last25_raw] if clear_dedup else []
+        last_tail_raw = clear_dedup[-tail_count:]
+    last_tail = [clip(x) for x in last_tail_raw] if clear_dedup else []
 
     slots.append({
         "slot": i,
@@ -1134,7 +1160,8 @@ for i in range(1, n + 1):
         "top": top_statuses(clear_lines, 10),
         "combat": combat,
         "opus": opus,
-        "last25": last25,
+        "last_tail": last_tail,
+        "tail_count": tail_count,
         "outdir": outdir,
     })
 
@@ -1215,6 +1242,8 @@ for s in slots:
     add("### top-10 step statuses: count + summed seconds")
     out.extend(s["top"] or ["no step lines found"])
     add("")
+    out.extend(split5_metrics(s["outdir"], s["deaths"], s["slot"]))
+    add("")
     add("### Spawner demotes")
     demotes = [clip(x) for x in compact_middle(s["demote_lines"], 12, 6, 6)]
     out.extend(demotes or ["no [spawner-demote] lines found"])
@@ -1229,8 +1258,8 @@ for s in slots:
     add("### server latest.log OpusBot lines (advancements/warns/death)")
     out.extend(s["opus"] or ["no OpusBot lines found"])
     add("")
-    add("### last 25 clear-run lines before stop")
-    out.extend(s["last25"] or ["no clear-run.log lines"])
+    add(f"### last {s['tail_count']} clear-run lines before stop")
+    out.extend(s["last_tail"] or ["no clear-run.log lines"])
     add("")
 
 dest = batch / "BATCH_DUMP.txt"
