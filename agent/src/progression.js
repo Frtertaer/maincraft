@@ -44,6 +44,7 @@ import {
   blazeFarmNoopActive as nfBlazeFarmNoopActive,
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
+import { blazeFarmV2Step } from "./nether-blaze-farm.js";
 import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
 import { isAggroEnderman } from "./world.js";
 
@@ -35065,6 +35066,80 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
 
   const pickWork = await ensureNetherPick(bot, mcData, state, log).catch(() => null);
   if (pickWork) return split5FarmResult(`nether pick — ${pickWork.message || "recraft"}`, rods);
+  const v2Out = spawner?.position
+    ? await blazeFarmV2Step(bot, state, {
+        mcData,
+        log,
+        deadline,
+        spawnerPos: spawner.position,
+        blazes,
+        rods,
+      }, {
+        armorPoints,
+        blazeEntities: split5BlazeEntities,
+        nearBlazes: split5NearBlazes,
+        spawnerCrowdList: split5SpawnerCrowdList,
+        lineOfSight: split5LineOfSight,
+        losStatus: (from, to) => {
+          if (split5LineOfSight(bot, from, to)) return { open: true, partial: false, block: null };
+          const hit = split5FirstSolidLosCell(bot, from, to);
+          if (!hit) return { open: false, partial: false, block: null };
+          const wallBox = split5WallBox(state, false);
+          let own = false;
+          if (wallBox) {
+            for (let dy = -2; dy <= 2; dy++) {
+              if (wallBox[`${hit.x},${hit.y + dy},${hit.z}`]) {
+                own = true;
+                break;
+              }
+            }
+          }
+          const partial = own || SPLIT5_PARTIAL_LOS_NAME.test(String(hit.block?.name || ""));
+          return { open: false, partial, block: hit.block || null };
+        },
+        hitboxDistance: split5BlazeHitboxDistance,
+        hasShield: split5HasShield,
+        feetFire: split5FeetFire,
+        botBurning: split5BotBurning,
+        meleeThreats: split5MeleeThreats,
+        packApproachPolicy: split5BlazePackApproachPolicy,
+        blazeFarmMicroStep: split5BlazeFarmMicroStep,
+        moveTracked: split5MoveTracked,
+        shieldedBlazePoke: split5ShieldedBlazePoke,
+        partialLosPokeOk: split5PartialLosPokeOk,
+        blazeLosWall: split5BlazeLosWall,
+        aimShield: split5AimShield,
+        shieldToward: split5ShieldToward,
+        rodDrops: split5RodDrops,
+        dropName: split5DropName,
+        pickupDrops: split5PickupDrops,
+        pathFloorOk: split5PathFloorOk,
+        openCell: split5OpenCell,
+        brickPath: split5BrickPath,
+        dropScan: split5DropScan,
+        blockAt: nfBlockAt,
+        isAir: nfIsAir,
+        hotKind: nfHotKind,
+        standableFloor: nfStandableFloor,
+        dropSafe: nfDropSafe,
+        pickBridgeItem: nfPickBridgeItem,
+        fortressApproach,
+        approachTargetDemoted: nfApproachTargetDemoted,
+        demoteSpawner: (targetPos, ttlMs, reason) => {
+          const demoted = nfApproachDemoteTargetNow(bot, targetPos, ttlMs, reason);
+          state._split5SpawnerDemoted = {
+            x: Math.floor(targetPos.x),
+            y: Math.floor(targetPos.y),
+            z: Math.floor(targetPos.z),
+            at: Number(demoted?.demotedAt || Date.now()),
+            until: Number(demoted?.demotedUntil || Date.now() + ttlMs),
+            reason,
+          };
+          return demoted;
+        },
+      }).catch(() => null)
+    : null;
+  if (v2Out?.message) return split5FarmResult(v2Out.message, rods);
 
   const wallTarget = drops[0]?.e?.position || spawner?.position || null;
   const openedWall = wallTarget

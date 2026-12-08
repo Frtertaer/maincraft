@@ -29838,6 +29838,244 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter206: V2 tactical blaze-farm state machine. The unit fixture injects small
+// deterministic deps; the integration fixture uses the real progression wiring.
+{
+  const v2mod = await import("./nether-blaze-farm.js");
+  const prog206 = await import("./progression.js");
+  const { EventEmitter: Emitter206 } = await import("events");
+  const mc206 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key206 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world206 = (walls = []) => {
+    const solid = new Map();
+    for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) solid.set(key206(x, 47, z), "nether_bricks");
+    solid.set(key206(0, 48, 0), "spawner");
+    for (const [x, y, z, name = "nether_bricks"] of walls) solid.set(key206(x, y, z), name);
+    return {
+      solid,
+      nameAt(x, y, z) { return this.solid.get(key206(x, y, z)) || "air"; },
+      set(x, y, z, name) { this.solid.set(key206(x, y, z), name); },
+    };
+  };
+  const wall206 = [];
+  for (const z of [-1, 0, 1]) for (const y of [48, 49]) {
+    wall206.push([-3, y, z]);
+    wall206.push([3, y, z]);
+  }
+  const nb206 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    getProperties: () => ({}),
+  });
+  const blaze206 = (id, x, z, y = 48) => ({ id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 });
+  const pack206 = (bot) => [[1, 0.5, 0.5], [2, 1.2, 0.2], [3, -0.2, 0.3], [4, 0.5, -0.3]].forEach(([id, x, z]) => { bot.entities[id] = blaze206(id, x, z); });
+  const mk206 = ({ pos = new Vec3(-8.5, 48, 0.5), health = 20, world = world206(wall206), items = [{ name: "stone_sword", count: 1 }] } = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const goals = [];
+    const bot = Object.assign(new Emitter206(), {
+      username: "selftest",
+      entity: { id: 206000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) { return nb206(world.nameAt(p.x, p.y, p.z), p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (!g) return;
+          goals.push(g);
+          if ([g.x, g.y, g.z].every(Number.isFinite)) bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5);
+          setImmediate(() => bot.emit("goal_reached", g));
+        },
+      },
+      setControlState(k, v) { hist.push(`${k}=${v}`); }, clearControlStates() { hist.push("clear"); },
+      activateItem() { hist.push("activate"); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; return it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => {
+        hist.push("place");
+        const p = ref?.position, f = face || new Vec3(0, 1, 0);
+        if (p) world.set(p.x + f.x, p.y + f.y, p.z + f.z, "netherrack");
+      },
+      chat() {}, listenerCount: () => 0, _hist: hist, _goals: goals,
+    });
+    return bot;
+  };
+  const los206 = (world) => (from, to) => {
+    const a = { x: from.x, y: from.y + 1.6, z: from.z }, b = { x: to.x, y: to.y + 1.2, z: to.z };
+    const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) * 2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(a.x + (b.x - a.x) * t), y = Math.floor(a.y + (b.y - a.y) * t), z = Math.floor(a.z + (b.z - a.z) * t);
+      const n = world.nameAt(x, y, z);
+      if (n !== "air" && n !== "spawner" && y >= 48) return { open: false, partial: false, block: { name: n } };
+    }
+    return { open: true, partial: false, block: null };
+  };
+  const deps206 = (bot, world, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (b, r) => Object.values(b.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bot.entity.position) <= r),
+    hasShield: (b) => !!b?.inventory?.slots?.[45],
+    feetFire: () => false, botBurning: () => false, meleeThreats: () => [],
+    losStatus: los206(world),
+    pathFloorOk: (b, x, y, z) => world.nameAt(x, y - 1, z) !== "air",
+    openCell: (b, x, y, z) => world.nameAt(x, y, z) === "air" && world.nameAt(x, y + 1, z) === "air",
+    pickBridgeItem: (b) => b.inventory.items().find((it) => it.name === "netherrack") || null,
+    hitboxDistance: (b, e) => Math.max(0, b.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: (b, target, opts = {}) => {
+      const p = opts.nextPos;
+      const nearest = p ? Math.min(...Object.values(bot.entities).filter((e) => e?.name === "blaze").map((e) => Math.hypot(p.x - e.position.x, p.z - e.position.z))) : Infinity;
+      return { allowOpenChase: !(nearest < 6.5 && opts.peekReady !== true), reason: nearest < 6.5 ? "dense-pack-no-armor" : "ok", minSafeDist: 6.5 };
+    },
+    blazeFarmMicroStep: async (b, mc, target, deadline, acceptCell) => {
+      const me = b.entity.position;
+      const dx = Math.sign(Math.floor(target.x) - Math.floor(me.x));
+      const dz = dx ? 0 : Math.sign(Math.floor(target.z) - Math.floor(me.z));
+      if (!dx && !dz) return { moved: false, reason: "arrived" };
+      const cell = { x: Math.floor(me.x) + dx, y: Math.floor(me.y), z: Math.floor(me.z) + dz };
+      if (acceptCell && !acceptCell(cell)) return { moved: false, reason: "cell-veto" };
+      b.entity.position = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5);
+      return { moved: true, reason: "step" };
+    },
+    shieldedBlazePoke: async (b, mc, st, target) => {
+      if (Number(b.health ?? 20) < 18) return { swung: false, reason: "hp" };
+      await b.attack(target);
+      return { swung: true, confirmed: false, reason: "swung" };
+    },
+    blazeLosWall: async () => true,
+    rodDrops: (b, st, r) => Object.values(b.entities || {}).filter((e) => e?.name === "item" && e.position && e.position.distanceTo(b.entity.position) <= r).map((e) => ({ e, d: e.position.distanceTo(b.entity.position) })),
+    dropName: (e) => e?.getDroppedItem?.()?.name || "",
+    pickupDrops: async () => ({ tried: 1, picked: 1 }),
+    demoteSpawner: (target, ttl, reason) => { deps206.lastDemote = { target, ttl, reason }; return { demoted: true }; },
+    ...over,
+  });
+
+  {
+    const w = world206(wall206);
+    const b = mk206({ world: w });
+    pack206(b);
+    const now = Date.now();
+    const st = { _blazeFarmV2: { laneBlacklist: { old: { until: now + 60000, angle: -166 } } } };
+    const scan = v2mod.scanBlazeFarmV2Lanes(b, st, { spawnerPos: new Vec3(0, 48, 0), now }, deps206(b, w));
+    const lane = scan.lanes[0];
+    const blackDelta = lane ? Math.abs((((lane.angle + 166 + 180) % 360) + 360) % 360 - 180) : 0;
+    check(
+      "iter206 v2 SCAN picks natural cover corner with retreat lane and ignores blacklisted sector",
+      scan.lanes.length > 0 && lane.natural === true && lane.losCount <= 1 && !!lane.retreatCell && blackDelta > 35,
+      `lanes=${scan.lanes.length} lane=${JSON.stringify(lane)} rejected=${JSON.stringify(scan.rejected)}`
+    );
+  }
+
+  {
+    const w = world206([]);
+    const b = mk206({ world: w, pos: new Vec3(-7.5, 48, 0.5), items: [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }] });
+    pack206(b);
+    const st = {};
+    const lane = { key: "13:48", angle: -160, coverCell: { x: -7, y: 48, z: 0 }, peekCell: { x: -6, y: 48, z: 0 }, retreatCell: { x: -8, y: 48, z: 0 }, buildable: true, natural: false, edgePos: { x: 0.5, y: 48, z: 0.5 } };
+    st._blazeFarmV2 = { phase: "PREPARE", spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: 1, lastDiagAt: 0, lastStepAt: Date.now() };
+    let walls = 0;
+    const deps = deps206(b, w, { blazeLosWall: async () => { walls += 1; return true; } });
+    const out = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, deps);
+    const nearest = Math.min(...Object.values(b.entities).filter((e) => e?.name === "blaze").map((e) => b.entity.position.distanceTo(e.position)));
+    check(
+      "iter206 v2 PREPARE uses screen at safe perimeter and never open-chases closer than 6.5m into dense pack",
+      out?.message === "blaze v2 prepare screen" && walls === 1 && nearest >= 6.5,
+      `out=${out?.message} walls=${walls} nearest=${nearest.toFixed(2)} pos=${b.entity.position.x.toFixed(1)},${b.entity.position.z.toFixed(1)}`
+    );
+  }
+
+  {
+    const w = world206(wall206);
+    const b = mk206({ world: w, pos: new Vec3(-3.5, 48, 0.5) });
+    pack206(b);
+    b.entities[1].position = new Vec3(-0.5, 48, 0.5);
+    const st = {};
+    st._blazeFarmV2 = { phase: "BAIT", spawnerKey: "0,48,0", lane: { key: "k", angle: 180, coverCell: { x: -3, y: 48, z: 0 }, peekCell: { x: -2, y: 48, z: 0 }, retreatCell: { x: -5, y: 48, z: 0 }, edgeTargetId: 1 }, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: 1, lastDiagAt: 0, lastStepAt: Date.now() };
+    const depsHit = deps206(b, w, { partialLosPokeOk: (bb, ss, e) => e?.id === 1 });
+    const out = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, depsHit);
+    const attacks1 = b._hist.filter((h) => h === "attack:blaze").length;
+    for (const z of [-1, 0, 1]) for (const y of [48, 49]) w.set(-3, y, z, "air");
+    const out2 = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, depsHit);
+    const attacks2 = b._hist.filter((h) => h === "attack:blaze").length;
+    b._lastHurtAt = Date.now();
+    const out3 = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, depsHit);
+    check(
+      "iter206 v2 BAIT -> PEEK_HIT shielded poke at <=3.8m and crossfire/fresh-hurt retreat without another swing",
+      out?.message === "blaze v2 peek-hit poke" && attacks1 === 1 && attacks2 === attacks1 && /peek-hit cover/.test(out2?.message || "") && out3 == null,
+      `out=${out?.message}/${out2?.message}/${out3?.message ?? "null"} attacks=${attacks1}->${attacks2} hits=${st._blazeFarmV2?.hitsInLane}`
+    );
+  }
+
+  {
+    const w = world206(wall206);
+    const b = mk206({ world: w, pos: new Vec3(-5.5, 48, 0.5) });
+    pack206(b);
+    b.entities[91] = { id: 91, name: "item", isValid: true, position: new Vec3(-4.5, 48, 0.5), getDroppedItem: () => ({ name: "blaze_rod", count: 1 }) };
+    const mkState = () => ({ _blazeFarmV2: { phase: "COLLECT", spawnerKey: "0,48,0", lane: { key: "k", angle: 180, coverCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -5, y: 48, z: 0 }, retreatCell: { x: -7, y: 48, z: 0 } }, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: 1, lastDiagAt: 0, lastStepAt: Date.now() } });
+    const st = mkState();
+    const out = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, deps206(b, w));
+    b.entities[91].position = new Vec3(0.7, 48, 0.4);
+    let pickupCalls = 0;
+    const st2 = mkState();
+    const out2 = await v2mod.blazeFarmV2Step(b, st2, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: Date.now() + 900 }, deps206(b, w, { pickupDrops: async () => { pickupCalls += 1; return { tried: 1, picked: 1 }; } }));
+    check(
+      "iter206 v2 COLLECT grabs safe rod but refuses suicide dive inside dense pack",
+      /^blaze v2 collect rod/.test(out?.message || "") && /collect hold/.test(out2?.message || "") && pickupCalls === 0,
+      `safe=${out?.message} unsafe=${out2?.message} pickupCalls=${pickupCalls}`
+    );
+  }
+
+  {
+    const w = world206(wall206);
+    const b = mk206({ world: w });
+    pack206(b);
+    const now = Date.now();
+    const st = { _blazeFarmV2: { phase: "BAIT", spawnerKey: "0,48,0", lane: { key: "bad", angle: 0, coverCell: { x: 7, y: 48, z: 0 }, peekCell: { x: 6, y: 48, z: 0 }, retreatCell: { x: 8, y: 48, z: 0 } }, laneBlacklist: {}, phaseAt: now, laneStartedAt: now - 26000, sessionStartedAt: now - 26000, lastProgressAt: now - 26000, hitsInLane: 0, lanesTried: 1, lastDiagAt: 0, lastStepAt: now } };
+    const out = await v2mod.blazeFarmV2Step(b, st, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: now + 900 }, deps206(b, w));
+    const newAngle = st._blazeFarmV2?.lane?.angle;
+    const demoteBot = mk206({ world: world206([]) });
+    pack206(demoteBot);
+    const st2 = { _blazeFarmV2: { phase: "ROTATE_LANE", spawnerKey: "0,48,0", lane: null, laneBlacklist: {}, phaseAt: now, laneStartedAt: 0, sessionStartedAt: now - 1000, lastProgressAt: now - 1000, hitsInLane: 0, lanesTried: 3, lastDiagAt: 0, lastStepAt: now } };
+    const out2 = await v2mod.blazeFarmV2Step(demoteBot, st2, { spawnerPos: new Vec3(0, 48, 0), mcData: mc206, deadline: now + 900 }, deps206(demoteBot, world206([])));
+    check(
+      "iter206 v2 ROTATE_LANE blacklists stalled sector and demotes only after >=3 failed lanes",
+      /rotate lane/.test(out?.message || "") && Object.keys(st._blazeFarmV2?.laneBlacklist || {}).length >= 1 && Number.isFinite(newAngle) && Math.abs(newAngle) > 60 && /demote reason=v2-no-viable-lane/.test(out2?.message || ""),
+      `rotate=${out?.message} angle=${newAngle} blacklist=${JSON.stringify(st._blazeFarmV2?.laneBlacklist)} demote=${out2?.message}`
+    );
+  }
+
+  {
+    const w = world206(wall206);
+    const farmCase = async (hp, count) => {
+      const b = mk206({ world: w, health: hp });
+      const coords = [[0.5, 0.5], [1.2, 0.2], [-0.2, 0.3], [0.5, -0.3]].slice(0, count);
+      coords.forEach(([x, z], i) => { b.entities[300 + i] = blaze206(300 + i, x, z); });
+      const st = { fortressContact: true, _split5Spawner: { x: 0, y: 48, z: 0 } };
+      return await prog206.split5BlazeFarmStep(b, mc206, st, () => {}, {});
+    };
+    const dense = await farmCase(20, 4);
+    const lowHp = await farmCase(17, 4);
+    const loose = await farmCase(20, 2);
+    check(
+      "iter206 integration dense armor=0 spawner pack delegates to V2, hp<18 yields, 1-2 blaze legacy remains",
+      /^blaze v2 /.test(dense?.message || "") && !/^blaze v2 /.test(lowHp?.message || "") && !/^blaze v2 /.test(loose?.message || ""),
+      `dense=${dense?.message ?? "null"} low=${lowHp?.message ?? "null"} loose=${loose?.message ?? "null"}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,
