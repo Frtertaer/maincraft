@@ -180,6 +180,18 @@ ChaosDirector.update(t, {risk, chaosAlive, projected})   4 раза в секу�
 поэтому длительность у всех вариантов одинаковая. Матрица анти-сыра, немезиды и их характеры переходят из сцены
 в сцену.
 
+**Пошаговый запуск (M4.2).** `ChaosStream` в `sim/stream.js` — тот же стрим по тикам 50 мс.
+`step()` продвигает песочницу на тик и выставляет события тика:
+- `chaosEvents` — события режиссёра хаоса;
+- `dirEvents` — события ИИ-Директора;
+- `fired` — вызовы хоста с результатом;
+- `risk` — риск по Governor;
+- `sceneStarted` и `sceneEnded` — начало и конец сцены.
+
+`runChaosStream()` — цикл `while (cs.step())` над ним. Итоги совпадают. Это проверяют тест `sandbox.test.mjs`
+и хеш итогов бенчмарка на сидах `dev0…15` (4 варианта, `d9dbe893da81aeca`), одинаковый до и после разбиения на тики. По тикам песочницу шагает оверлей:
+воркер ведёт стрим, а `SandboxFeed` переводит тик в события виджетов (`docs/STREAM_60FPS_SETUP.md`, раздел 4).
+
 Упрощения:
 - Варден не слышит и не трогает мобов Директора. В игре он злится и на них — упрощение в сторону опасности.
 - Приземление стрел бота Варден не слышит.
@@ -274,3 +286,6 @@ cd modules && node --test chaos-director/test/*.test.mjs
 node scripts/bench/chaos-stream.mjs                 # 240 сидов chaosb, ~10 минут на 4 ядрах
 node scripts/bench/chaos-stream.mjs --prefix dev --seeds 8 --timing 1 --json /tmp/dev.json   # быстрый прогон настройки
 ```
+
+Песочницу можно смотреть глазами: `node scripts/serve-overlay.mjs --port 17860`, затем в браузере или OBS открыть
+`http://127.0.0.1:17860/modules/stream-overlay/overlay.html?source=sandbox&speed=4&stats=1`.

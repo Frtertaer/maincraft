@@ -70,4 +70,6 @@ export declare class Interpolator {
   constructor(maxEntities?: number)
   push(snapshot: Float32Array): void
   sample(alpha: number): Float32Array
+  /** Забыть оба тика (новая сцена, переподключение): следующий push начнёт интерполяцию заново. */
+  reset(): void
 }

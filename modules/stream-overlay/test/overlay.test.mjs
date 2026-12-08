@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { StressSim, poisson } from "../src/stress-sim.js";
-import { DonationQueue, wrapText, smooth, menacePhase, formatMoney } from "../src/widgets.js";
+import { DonationQueue, wrapText, fitText, smooth, menacePhase, formatMoney } from "../src/widgets.js";
 import { Rng } from "../../core/src/rng.js";
 
 test("StressSim детерминирован и держит заданное число мобов", () => {
@@ -104,4 +104,22 @@ test("smooth не зависит от частоты кадров; фазы Ди
   assert.equal(menacePhase(0.1), "разведка");
   assert.equal(menacePhase(0.5), "давление");
   assert.equal(menacePhase(0.7), "пик ужаса");
+});
+
+test("fitText: строка по ширине или самая длинная с многоточием, за O(log n) замеров", () => {
+  let calls = 0;
+  const measure = (t) => {
+    calls++;
+    return t.length * 10; // моноширинный шрифт 10 px
+  };
+  assert.equal(fitText("короткая", 100, measure), "короткая");
+  calls = 0;
+  const long = "очень длинная строка ".repeat(20).trim(); // 419 символов
+  const cut = fitText(long, 205, measure);
+  const used = calls;
+  assert.ok(used <= 1 + Math.ceil(Math.log2(long.length)), `замеров ${used}`);
+  assert.equal(cut, "очень длинная строк…");
+  assert.ok(measure(cut) <= 205);
+  assert.ok(measure(long.slice(0, cut.length) + "…") > 205, "на символ длиннее — уже не влезает");
+  assert.equal(fitText("абв", 5, measure), "…", "даже один символ не влезает — только многоточие");
 });

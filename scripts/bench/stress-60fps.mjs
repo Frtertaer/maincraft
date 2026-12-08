@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 /**
- * Стресс-бенчмарк 60 FPS: оверлей (modules/stream-overlay) под нагрузкой — 20 активных мобов,
- * поток донатов со всплесками, живой HUD, карточки мобов и лог адаптаций. Headless Chromium.
+ * Стресс-бенчмарк 60 FPS: оверлей (modules/stream-overlay) под нагрузкой в headless Chromium.
  *
- * Сценарии: nominal — 20 мобов и 4 доната/с (+ всплеск 8 донатов каждые 10 с), как в задании;
- * heavy — 100 мобов и 20 донатов/с (запас ×5 по сущностям и донатам).
+ * Сценарии:
+ * - nominal — генератор нагрузки: 20 мобов и 4 доната/с (+ всплеск 8 донатов каждые 10 с), как в задании;
+ * - heavy — генератор нагрузки: 100 мобов и 20 донатов/с (запас ×5 по сущностям и донатам);
+ * - sandbox — живые события модулей: песочница хаоса в Web Worker (поток зрителей → ChaosDirector с лимитером →
+ *   мир охотника с ИИ-Директором, личностями Системы A без LLM и Варденом; риск Hardcore Governor) в реальном
+ *   времени. Перемотка к 19:53 стрима: в окно замера попадает рейд (×8 к донатам и чату с 20:00);
+ * - sandbox-x4 — та же песочница вчетверо быстрее реального времени, 12 донатов в минуту и рейд каждые 2 минуты
+ *   стрима: вчетверо чаще заказы, предупреждения, голосования, карточки и смены сцен.
  *
  * Пороги для каждого сценария (код 1 при нарушении): P99 времени работы кадра ≤ 16.67 мс,
  * 0 кадров > 33.3 мс (и по интервалу, и по работе), FPS ≥ 58, 0 long tasks, ни одного потерянного доната,
- * 0 ошибок консоли. Дополнительно — занятость главного потока по CDP (вся работа, включая растр canvas и композитинг).
+ * 0 ошибок консоли; донатов, пришедших от воркера, ровно столько, сколько попало в очередь оверлея. Для песочницы
+ * ещё: сквозная сверка — донатов и событий заказов отправлено воркером (с конца перемотки) = пришло на главный
+ * поток = применено виджетами; 0 потерянных и 0 задвоенных заказов на доске хаоса; замер не пустой — в окне
+ * были донаты и заказы. Дополнительно — занятость главного потока по CDP (вся работа, включая растр
+ * canvas и композитинг).
  *
- *   node scripts/bench/stress-60fps.mjs [--seconds 20] [--only nominal|heavy] [--json docs/bench/stress-60fps.json]
+ *   node scripts/bench/stress-60fps.mjs [--seconds 20] [--only nominal|heavy|sandbox|sandbox-x4] [--json docs/bench/stress-60fps.json]
  */
 import { createRequire } from "node:module";
 import { writeFileSync, mkdirSync } from "node:fs";
@@ -39,9 +48,24 @@ async function cdpMetrics(cdp) {
 export const SCENARIOS = [
   { name: "nominal", mobs: 20, dps: 4 },
   { name: "heavy", mobs: 100, dps: 20 },
+  { name: "sandbox", source: "sandbox", seed: "overlay", speed: 1, skip: 1193 },
+  { name: "sandbox-x4", source: "sandbox", seed: "overlay", speed: 4, skip: 300, dpm: 12, raid: 2 },
 ];
 
-export async function runStress({ seconds = SECONDS, mobs = 20, dps = 4 } = {}) {
+/** Параметры URL оверлея для сценария. */
+function overlayQuery(seconds, sc) {
+  const q = new URLSearchParams({ bench: String(seconds) });
+  if (sc.source === "sandbox") {
+    q.set("source", "sandbox");
+    for (const k of ["seed", "speed", "skip", "dpm", "raid"]) if (sc[k] !== undefined) q.set(k, String(sc[k]));
+  } else {
+    q.set("mobs", String(sc.mobs ?? 20));
+    q.set("dps", String(sc.dps ?? 4));
+  }
+  return q.toString();
+}
+
+export async function runStress({ seconds = SECONDS, ...sc } = {}) {
   const server = await startStaticServer({ "/modules": join(ROOT, "modules") });
   const browser = await chromium.launch();
   const errors = [];
@@ -51,8 +75,8 @@ export async function runStress({ seconds = SECONDS, mobs = 20, dps = 4 } = {}) 
     page.on("pageerror", (e) => errors.push(String(e)));
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Performance.enable");
-    await page.goto(`${server.url}/modules/stream-overlay/overlay.html?bench=${seconds}&mobs=${mobs}&dps=${dps}`);
-    await page.waitForFunction(() => window.__overlayMeasuring, null, { timeout: 30000, polling: 20 });
+    await page.goto(`${server.url}/modules/stream-overlay/overlay.html?${overlayQuery(seconds, sc)}`);
+    await page.waitForFunction(() => window.__overlayMeasuring, null, { timeout: 60000, polling: 20 });
     const m0 = await cdpMetrics(cdp);
     const t0 = Date.now();
     await page.waitForFunction(() => window.__overlayResult, null, { timeout: (seconds + 30) * 1000, polling: 20 });
@@ -66,6 +90,17 @@ export async function runStress({ seconds = SECONDS, mobs = 20, dps = 4 } = {}) 
     if (result.frame.fps < 58) problems.push(`FPS ${result.frame.fps.toFixed(2)} < 58`);
     if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
     if (result.donations.lost !== 0) problems.push(`потеряно донатов: ${result.donations.lost}`);
+    const pd = result.pipeline.donations;
+    if (pd.received !== pd.pushed) problems.push(`донатов пришло от воркера ${pd.received}, в очереди оверлея ${pd.pushed}`);
+    if (result.source === "sandbox") {
+      if (result.chaos.lost !== 0) problems.push(`потеряно заказов на доске: ${result.chaos.lost}`);
+      const pc = result.pipeline.chaos;
+      if (pd.sent !== pd.received) problems.push(`донатов отправлено воркером ${pd.sent}, пришло ${pd.received}`);
+      if (pc.sent !== pc.received || pc.received !== pc.applied) problems.push(`событий заказов отправлено ${pc.sent}, пришло ${pc.received}, применено ${pc.applied}`);
+      if (result.chaos.duplicates !== 0) problems.push(`задвоено событий заказов: ${result.chaos.duplicates}`);
+      if (!(result.feed?.donations > 0)) problems.push("в окне замера не было донатов");
+      if (!(result.chaos.seenInWindow > 0)) problems.push("в окне замера не было заказов хаоса");
+    }
     return { ...result, chromium: browser.version(), consoleErrors: errors, problems, pass: problems.length === 0 };
   } finally {
     await browser.close();
@@ -76,11 +111,13 @@ export async function runStress({ seconds = SECONDS, mobs = 20, dps = 4 } = {}) 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const runs = [];
   for (const sc of SCENARIOS.filter((x) => !ONLY || x.name === ONLY)) {
-    const r = { scenario: sc.name, ...(await runStress({ seconds: SECONDS, mobs: sc.mobs, dps: sc.dps })) };
+    const r = { scenario: sc.name, ...(await runStress({ seconds: SECONDS, ...sc })) };
     runs.push(r);
     const f = r.frame;
     const d = r.donations;
-    console.log(`[${sc.name}] ${r.mobs} мобов, донаты ${r.donationsPerSec}/с (+ всплески), ${r.seconds} с, Chromium ${r.chromium}`);
+    if (r.source === "sandbox") {
+      console.log(`[${sc.name}] песочница хаоса ×${r.speed}, перемотка ${r.skipped.skipped} тиков за ${r.skipped.skipMs} мс, ${r.seconds} с, Chromium ${r.chromium}`);
+    } else console.log(`[${sc.name}] ${r.mobs} мобов, донаты ${r.donationsPerSec}/с (+ всплески), ${r.seconds} с, Chromium ${r.chromium}`);
     console.log(`  кадров ${f.frames}, FPS ${f.fps.toFixed(2)}`);
     console.log(`  work:     P50 ${f.work.p50} | P95 ${f.work.p95} | P99 ${f.work.p99} | max ${f.work.max} мс; > 16.67: ${f.overBudget}, > 33.3: ${f.overFreeze}`);
     console.log(`  interval: P50 ${f.interval.p50} | P95 ${f.interval.p95} | P99 ${f.interval.p99} | max ${f.interval.max} мс; пропуски vsync: ${f.dropped}, > 33.3: ${f.freezes}`);
@@ -88,6 +125,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  главный поток, мс/с: всего ${r.mainThreadMsPerSec.task}, скрипт ${r.mainThreadMsPerSec.script}, layout ${r.mainThreadMsPerSec.layout}, style ${r.mainThreadMsPerSec.style}`);
     console.log(`  симуляция (Worker): тиков ${r.simTicks}, событий ${r.simEvents}, max тик ${r.simTickMsMax} мс`);
     console.log(`  донаты: пришло ${d.pushed}, отражено ${d.accounted}, ждут ${d.pending}, карточек ${d.cards}, сводок ${d.summaries}, потеряно ${d.lost}`);
+    console.log(`  сквозная сверка воркер → оверлей: ${JSON.stringify(r.pipeline)}`);
+    if (r.source === "sandbox") {
+      const c = r.chaos;
+      console.log(`  лента песочницы за окно: ${JSON.stringify(r.feed)}`);
+      console.log(`  доска хаоса: заказов ${c.seen} (за окно ${c.seenInWindow}), исполнено ${c.finished} (за окно ${c.finishedInWindow}), в работе ${c.active}, потеряно ${c.lost}, задвоено ${c.duplicates}; голосований за окно ${c.votesInWindow}`);
+      console.log(`  панели: ${JSON.stringify(r.panels)}`);
+    }
     console.log(`  перерисовок слоёв: ${JSON.stringify(r.layerRedraws)}`);
     console.log(r.pass ? "  PASS" : `  FAIL: ${r.problems.join("; ")}`);
   }

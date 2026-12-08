@@ -55,6 +55,7 @@ export class HunterSession {
     this.simMs = 0;
     this.engine = new CharacterEngine({ seed: personaSeed ?? seed, llm: null, now: () => this.simMs });
     this.engineId = new Map(); // id моба мира → id сущности Системы A
+    this.lastEvents = [];
     this.savedPersonas = { ...personas };
     const engine = this.engine;
     const engineId = this.engineId;
@@ -134,6 +135,7 @@ export class HunterSession {
     const out = dir.tick(view);
     if (this.timing) this.times[t - 1] = performance.now() - t0;
     this.orders = out.orders;
+    this.lastEvents = out.events; // события Директора этого тика (для показа: оверлей, журнал)
     for (const e of out.events) {
       if (e.type === "persona") {
         const key = engineId.get(e.id);

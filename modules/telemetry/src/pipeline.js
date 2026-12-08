@@ -164,6 +164,12 @@ export class Interpolator {
     this.hasCurr = true;
   }
 
+  /** Забыть историю: следующий снапшот показывается как есть, без интерполяции (новая сцена, телепорт). */
+  reset() {
+    this.hasPrev = false;
+    this.hasCurr = false;
+  }
+
   /** alpha ∈ [0, 1]: доля пути от предыдущего тика к текущему. */
   sample(alpha) {
     const out = this.out;

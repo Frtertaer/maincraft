@@ -142,6 +142,23 @@ export function wrapText(text, maxWidth, measure, maxLines = 3) {
   return kept;
 }
 
+/**
+ * Обрезать строку многоточием по ширине. measure(text) → ширина в пикселях.
+ * Длина ищется бинарным поиском: O(log n) замеров вместо O(n) при посимвольном укорачивании.
+ */
+export function fitText(text, maxWidth, measure) {
+  const s = String(text);
+  if (measure(s) <= maxWidth) return s;
+  let lo = 0;
+  let hi = s.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measure(s.slice(0, mid) + "…") <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return s.slice(0, lo).trimEnd() + "…";
+}
+
 /** Экспоненциальное сглаживание с независимостью от частоты кадров. */
 export function smooth(current, target, dtMs, halfLifeMs = 120) {
   const k = 1 - Math.pow(0.5, dtMs / halfLifeMs);

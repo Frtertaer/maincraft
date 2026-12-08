@@ -158,6 +158,19 @@ test("Interpolator: середина между тиками, новые сущ�
   assert.equal(it.sample(0.2), out);
 });
 
+test("Interpolator.reset: после новой сцены снапшот показывается как есть, без скольжения от старого мира", () => {
+  const it = new Interpolator(16);
+  it.push(encodeSnapshot(10, [{ id: 0, x: 100, y: 0, z: 100 }, { id: 7, x: 90, y: 0, z: 90 }]));
+  it.push(encodeSnapshot(11, [{ id: 0, x: 100, y: 0, z: 100 }, { id: 7, x: 91, y: 0, z: 90 }]));
+  it.reset();
+  assert.equal(decodeSnapshot(it.sample(0.5)).entities.length, 0, "после сброса до нового снапшота показывать нечего");
+  it.push(encodeSnapshot(12, [{ id: 0, x: 5, y: 0, z: 5 }, { id: 7, x: 20, y: 0, z: 3 }]));
+  const d = decodeSnapshot(it.sample(0.5));
+  assert.deepEqual(d.entities.map((e) => [e.id, e.x, e.z]), [[0, 5, 5], [7, 20, 3]]);
+  it.push(encodeSnapshot(13, [{ id: 0, x: 7, y: 0, z: 5 }, { id: 7, x: 20, y: 0, z: 3 }]));
+  assert.equal(decodeSnapshot(it.sample(0.5)).entities[0].x, 6, "дальше — обычная интерполяция");
+});
+
 test("lerpAngle идёт по кратчайшей дуге через ±π", () => {
   const v = lerpAngle(3.0, -3.0, 0.5);
   assert.ok(Math.abs(Math.abs(v) - Math.PI) < 0.01, `${v}`);

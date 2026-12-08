@@ -12,7 +12,7 @@ import { GridMirror, WardenBridge, WARDEN_BRIDGE } from "../sim/warden.js";
 import { StreamerPolicy, STREAMER } from "../sim/policy.js";
 import { hunterTerrain, riskSnapshot, botRisk, lureRisk } from "../sim/risk.js";
 import { ChaosHost, HOST, inView } from "../sim/host.js";
-import { runChaosStream, variantConfig, VARIANTS } from "../sim/stream.js";
+import { runChaosStream, ChaosStream, variantConfig, VARIANTS } from "../sim/stream.js";
 
 /** Поле 64×64 без препятствий, бот в (16.5, 32.5) смотрит на +x. */
 function field(seed = "sb") {
@@ -446,4 +446,54 @@ test("Стрим песочницы: ни одного потерянного д
   assert.equal(none.audit, undefined);
   assert.equal(none.dangerFires.length, 0);
   assert.deepEqual(none.scenes.map((s) => s.deep), a.scenes.slice(0, none.scenes.length).map((s) => s.deep), "сцены те же");
+});
+
+test("ChaosStream по тику: тот же итог, что у runChaosStream; что случилось на тике — открыто для показа", () => {
+  const o = { seed: "t-step", variant: "limiter", minutes: 4, drainMinutes: 3, keepEvents: true };
+  const whole = runChaosStream(o);
+  const cs = new ChaosStream(o);
+  let ticks = 0;
+  let scenes = 0;
+  let deaths = 0;
+  const events = [];
+  const fired = [];
+  const dirTypes = new Set();
+  while (cs.step()) {
+    ticks++;
+    if (cs.sceneStarted) {
+      scenes++;
+      assert.equal(cs.cur?.k ?? 1, 1, "сцена начинается на своём первом тике");
+    }
+    if (cs.tick % 5 !== 0) assert.equal(cs.chaosEvents.length, 0, "события режиссёра — только на его обновлениях");
+    events.push(...cs.chaosEvents);
+    fired.push(...cs.fired);
+    for (const e of cs.dirEvents) dirTypes.add(e.type);
+    if (cs.sceneEnded) {
+      assert.equal(cs.world, null, "между сценами мира нет");
+      if (cs.sceneEnded.died) deaths++;
+    } else {
+      assert.ok(cs.risk >= 0 && cs.risk <= 1);
+      assert.ok(cs.world && cs.session && cs.bridge);
+    }
+  }
+  assert.equal(cs.step(), false, "после конца стрима тиков нет");
+  assert.equal(ticks, whole.ticks);
+  assert.deepEqual(cs.result(), whole, "по тику — тот же стрим");
+  assert.equal(cs.result(), cs.result(), "итог считается один раз");
+  assert.equal(scenes, whole.scenes.length);
+  assert.equal(deaths, whole.deaths);
+  assert.deepEqual(events, whole.events, "события режиссёра по тикам = все события стрима");
+  // действия хоста за тики = ответы хоста в счётчиках режиссёра (насмешка «только на оверлее» хоста не вызывает)
+  const d = whole.director;
+  assert.equal(fired.length, d.executed + d.failed - d.overlayOnly);
+  assert.equal(fired.filter((f) => !f.result.ok).length, d.failed);
+  assert.ok(fired.some((f) => f.result.ok) && fired.every((f) => typeof f.result.ok === "boolean"));
+  assert.ok(dirTypes.has("spawn") && dirTypes.has("phase"), `события ИИ-Директора: ${[...dirTypes]}`);
+  // недоигранный стрим: итог закрывает текущую сцену без смерти
+  const part = new ChaosStream({ ...o, keepEvents: false });
+  for (let i = 0; i < 1000; i++) part.step();
+  const r = part.result();
+  assert.equal(r.ticks, 1000);
+  assert.equal(r.scenes.length, 1);
+  assert.equal(r.scenes[0].died, false);
 });

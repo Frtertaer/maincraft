@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 203 · функций: 2072 · рёбер вызова: 2335
+Файлов: 207 · функций: 2132 · рёбер вызова: 2383
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -877,18 +877,18 @@ _нет функций_
 | `MixedPolicy.act` | 405–424 |  | `act`, `visibleMobs` |
 | `makePolicy` | 438–442 | 3 |  |
 
-## modules/ai-director/sim/hunter.js · 285 строк
+## modules/ai-director/sim/hunter.js · 287 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `cheeseEfficiency` | 27–27 | 1 |  |
-| `HunterSession.constructor` | 43–88 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy` |
-| `HunterSession.spawn` | 91–101 | 1 |  |
-| `HunterSession.personaKey` | 104–106 |  |  |
-| `HunterSession.step` | 113–171 | 1 |  |
-| `HunterSession.finish` | 174–227 | 1 | `cheeseEfficiency`, `persona.js:makePersona` |
-| `runSession` | 254–262 | 4 | `HunterSession.finish`, `HunterSession.step` |
-| `runScenario` | 268–282 |  | `runSession` |
+| `HunterSession.constructor` | 43–89 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy` |
+| `HunterSession.spawn` | 92–102 | 1 |  |
+| `HunterSession.personaKey` | 105–107 |  |  |
+| `HunterSession.step` | 114–173 | 1 |  |
+| `HunterSession.finish` | 176–229 | 1 | `cheeseEfficiency`, `persona.js:makePersona` |
+| `runSession` | 256–264 | 4 | `HunterSession.finish`, `HunterSession.step` |
+| `runScenario` | 270–284 |  | `runSession` |
 
 ## modules/ai-director/sim/world.js · 1221 строк
 
@@ -1323,12 +1323,22 @@ _нет функций_
 | `botRisk` | 78–80 | 1 | `risk.js:assess`, `riskSnapshot` |
 | `lureRisk` | 88–97 | 1 | `risk.js:assess`, `riskSnapshot` |
 
-## modules/chaos-director/sim/stream.js · 256 строк
+## modules/chaos-director/sim/stream.js · 369 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `variantConfig` | 35–42 | 1 |  |
-| `runChaosStream` | 59–255 |  | `risk.js:botRisk`, `risk.js:hunterTerrain`, `risk.js:lureRisk`, `stats.js:percentile`, `variantConfig` |
+| `variantConfig` | 40–47 | 1 |  |
+| `ChaosStream.constructor` | 73–132 |  | `variantConfig` |
+| `ChaosStream.done` | 134–136 |  |  |
+| `ChaosStream.session` | 139–141 |  |  |
+| `ChaosStream.world` | 143–145 |  |  |
+| `ChaosStream.bridge` | 147–149 |  |  |
+| `ChaosStream.startScene` | 151–161 | 1 | `risk.js:hunterTerrain` |
+| `ChaosStream.step` | 167–216 | 1 | `ChaosStream.endScene`, `ChaosStream.startScene`, `ChaosStream.update`, `risk.js:botRisk` |
+| `ChaosStream.update` | 219–275 | 1 | `risk.js:lureRisk` |
+| `ChaosStream.endScene` | 277–313 | 2 |  |
+| `ChaosStream.result` | 316–357 | 1 | `ChaosStream.endScene`, `stats.js:percentile` |
+| `runChaosStream` | 364–368 |  | `ChaosStream.result`, `ChaosStream.step` |
 
 ## modules/chaos-director/sim/warden.js · 368 строк
 
@@ -1526,7 +1536,7 @@ _нет функций_
 | `risk` | 162–162 | 1 |  |
 | `go` | 278–295 |  |  |
 
-## modules/chaos-director/test/sandbox.test.mjs · 450 строк
+## modules/chaos-director/test/sandbox.test.mjs · 500 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1749,7 +1759,7 @@ _нет функций_
 |---|---|---|---|
 | `EventBus.constructor` | 6–11 |  |  |
 | `EventBus.on` | 13–18 |  |  |
-| `EventBus.publish` | 20–27 | 1 | `director-hunter.mjs:h` |
+| `EventBus.publish` | 20–27 | 1 |  |
 | `EventBus.enqueue` | 30–36 |  |  |
 | `EventBus.flush` | 39–47 |  | `EventBus.publish` |
 
@@ -2194,40 +2204,93 @@ _нет функций_
 
 _нет функций_
 
-## modules/stream-overlay/overlay-main.js · 129 строк
+## modules/stream-overlay/overlay-main.js · 199 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `frame` | 55–69 |  |  |
+| `num` | 25–28 |  |  |
+| `frame` | 99–113 |  |  |
+| `startBench` | 130–198 |  | `delta`, `sent` |
+| `sent` | 152–152 | 1 |  |
+| `delta` | 158–158 | 1 |  |
 
-## modules/stream-overlay/src/overlay-renderer.js · 382 строк
-
-| Функция | Строки | ← | Вызывает |
-|---|---|---|---|
-| `makeCanvas` | 28–34 | 3 |  |
-| `CachedLayer.constructor` | 38–43 |  | `makeCanvas` |
-| `CachedLayer.ensure` | 45–52 | 6 |  |
-| `roundRect` | 55–63 | 2 |  |
-| `panel` | 65–72 | 5 | `roundRect` |
-| `OverlayRenderer.constructor` | 79–102 |  | `OverlayRenderer.makeMobSprite` |
-| `OverlayRenderer.makeMobSprite` | 104–115 | 1 | `makeCanvas` |
-| `OverlayRenderer.applyEvent` | 118–139 |  |  |
-| `OverlayRenderer.render` | 146–158 |  | `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar` |
-| `OverlayRenderer.drawHud` | 160–186 | 1 | `CachedLayer.ensure`, `bar`, `panel` |
-| `bar` | 167–177 | 1 |  |
-| `OverlayRenderer.drawMenace` | 188–208 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
-| `OverlayRenderer.drawRadar` | 210–267 | 1 | `CachedLayer.ensure` |
-| `OverlayRenderer.donationCard` | 269–302 | 1 | `makeCanvas`, `panel`, `widgets.js:formatMoney` |
-| `OverlayRenderer.drawDonations` | 304–324 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
-| `OverlayRenderer.drawCard` | 326–349 | 1 | `CachedLayer.ensure`, `panel`, `widgets.js:wrapText` |
-| `OverlayRenderer.drawLog` | 351–366 | 1 | `CachedLayer.ensure`, `panel` |
-| `OverlayRenderer.drawCounter` | 368–380 | 1 | `CachedLayer.ensure`, `panel` |
-
-## modules/stream-overlay/src/sim-worker.js · 30 строк
+## modules/stream-overlay/src/boards.js · 224 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `step` | 23–29 |  | `pipeline.js:encodeSnapshot` |
+| `reasonTitle` | 29–29 | 1 |  |
+| `ChaosBoard.constructor` | 42–55 |  |  |
+| `ChaosBoard.lost` | 57–59 |  |  |
+| `ChaosBoard.apply` | 65–102 |  | `orderNumber` |
+| `ChaosBoard.applyPool` | 105–114 |  |  |
+| `ChaosBoard.syncPools` | 117–131 |  |  |
+| `ChaosBoard.update` | 134–138 |  |  |
+| `ChaosBoard.rows` | 141–144 |  |  |
+| `ChaosBoard.statusText` | 147–168 |  | `reasonTitle` |
+| `orderNumber` | 172–175 | 1 |  |
+| `VoteBoard.constructor` | 182–188 |  |  |
+| `VoteBoard.apply` | 191–208 |  |  |
+| `VoteBoard.update` | 210–215 |  |  |
+| `VoteBoard.left` | 218–222 |  |  |
+
+## modules/stream-overlay/src/overlay-renderer.js · 691 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeCanvas` | 49–55 | 4 |  |
+| `CachedLayer.constructor` | 59–64 |  | `makeCanvas` |
+| `CachedLayer.ensure` | 66–73 | 10 |  |
+| `roundRect` | 76–84 | 2 |  |
+| `panel` | 86–93 | 9 | `roundRect` |
+| `fit` | 96–96 | 8 | `widgets.js:fitText` |
+| `OverlayRenderer.constructor` | 105–143 |  | `OverlayRenderer.makeMobSprite`, `OverlayRenderer.setKinds`, `OverlayRenderer.warmFonts` |
+| `OverlayRenderer.warmFonts` | 146–156 | 1 | `makeCanvas` |
+| `OverlayRenderer.setKinds` | 159–162 | 1 | `OverlayRenderer.makeMobSprite` |
+| `OverlayRenderer.makeMobSprite` | 164–175 | 2 | `makeCanvas` |
+| `OverlayRenderer.applyEvent` | 182–228 |  |  |
+| `OverlayRenderer.render` | 235–251 |  | `OverlayRenderer.drawBoard`, `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar`, `OverlayRenderer.drawTaunt`, `OverlayRenderer.drawThreat` +1 |
+| `OverlayRenderer.drawHud` | 253–285 | 1 | `CachedLayer.ensure`, `bar`, `fit`, `panel` |
+| `bar` | 260–270 | 1 |  |
+| `OverlayRenderer.drawMenace` | 287–307 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
+| `OverlayRenderer.drawThreat` | 310–340 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:smooth` |
+| `OverlayRenderer.drawBoard` | 343–433 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `used`, `widgets.js:formatMoney` |
+| `used` | 358–358 | 1 |  |
+| `OverlayRenderer.drawVote` | 436–479 | 1 | `CachedLayer.ensure`, `panel` |
+| `OverlayRenderer.drawTaunt` | 482–501 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawRadar` | 503–560 | 1 | `CachedLayer.ensure`, `OverlayRenderer.ring` |
+| `OverlayRenderer.ring` | 562–568 | 1 |  |
+| `OverlayRenderer.donationCard` | 570–608 | 1 | `fit`, `makeCanvas`, `panel`, `widgets.js:formatMoney` |
+| `OverlayRenderer.drawDonations` | 610–630 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
+| `OverlayRenderer.drawCard` | 632–656 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:wrapText` |
+| `OverlayRenderer.drawLog` | 658–673 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawCounter` | 675–689 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+
+## modules/stream-overlay/src/sandbox-feed.js · 335 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `donationTitle` | 62–76 | 1 |  |
+| `SandboxFeed.constructor` | 83–93 |  |  |
+| `SandboxFeed.tick` | 95–97 |  |  |
+| `SandboxFeed.done` | 99–101 |  |  |
+| `SandboxFeed.sync` | 108–114 |  |  |
+| `SandboxFeed.step` | 120–143 |  | `SandboxFeed.cards`, `SandboxFeed.chaosEvent`, `SandboxFeed.directorEvent`, `SandboxFeed.hud`, `SandboxFeed.threat` |
+| `SandboxFeed.chaosEvent` | 145–182 | 1 | `SandboxFeed.personaLine`, `donationTitle` |
+| `SandboxFeed.directorEvent` | 184–207 | 1 |  |
+| `SandboxFeed.personaLine` | 210–219 | 1 | `SandboxFeed.card` |
+| `SandboxFeed.cards` | 222–242 | 1 | `SandboxFeed.card`, `SandboxFeed.pickFocus` |
+| `SandboxFeed.pickFocus` | 245–253 | 1 |  |
+| `SandboxFeed.card` | 255–275 | 2 |  |
+| `SandboxFeed.hud` | 277–295 | 1 |  |
+| `SandboxFeed.threat` | 297–307 | 1 |  |
+| `SandboxFeed.entities` | 313–333 |  |  |
+
+## modules/stream-overlay/src/sim-worker.js · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `start` | 29–43 |  |  |
+| `step` | 45–77 |  | `pipeline.js:encodeSnapshot` |
 
 ## modules/stream-overlay/src/stress-sim.js · 168 строк
 
@@ -2240,7 +2303,7 @@ _нет функций_
 | `StressSim.entities` | 150–154 |  |  |
 | `poisson` | 158–167 | 1 |  |
 
-## modules/stream-overlay/src/widgets.js · 158 строк
+## modules/stream-overlay/src/widgets.js · 175 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2252,17 +2315,32 @@ _нет функций_
 | `DonationQueue.aggregate` | 63–78 | 1 | `DonationQueue.push`, `mergeIntoSummary` |
 | `DonationQueue.phase` | 81–86 |  | `easeOutCubic` |
 | `mergeIntoSummary` | 89–107 | 1 |  |
-| `formatMoney` | 112–115 | 1 |  |
+| `formatMoney` | 112–115 | 2 |  |
 | `easeOutCubic` | 117–117 | 1 |  |
-| `wrapText` | 123–143 | 1 | `DonationQueue.push`, `overlay.test.mjs:measure` |
-| `smooth` | 146–149 | 2 |  |
-| `menacePhase` | 152–157 | 1 |  |
+| `wrapText` | 123–143 | 1 | `DonationQueue.push` |
+| `fitText` | 149–160 | 1 |  |
+| `smooth` | 163–166 | 3 |  |
+| `menacePhase` | 169–174 | 1 |  |
 
-## modules/stream-overlay/test/overlay.test.mjs · 108 строк
+## modules/stream-overlay/test/boards.test.mjs · 103 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `measure` | 91–91 | 1 |  |
+| `order` | 5–5 |  |  |
+
+## modules/stream-overlay/test/overlay.test.mjs · 126 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `measure` | 91–91 |  |  |
+| `measure` | 111–114 |  |  |
+
+## modules/stream-overlay/test/sandbox-feed.test.mjs · 163 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `runFeed` | 11–43 |  |  |
+| `h` | 143–143 |  |  |
 
 ## modules/telemetry/src/frame-profiler.js · 174 строк
 
@@ -2287,7 +2365,7 @@ _нет функций_
 
 _нет функций_
 
-## modules/telemetry/src/pipeline.js · 201 строк
+## modules/telemetry/src/pipeline.js · 207 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2300,10 +2378,11 @@ _нет функций_
 | `decodeSnapshot` | 114–131 |  |  |
 | `Interpolator.constructor` | 138–147 |  |  |
 | `Interpolator.push` | 149–165 | 1 |  |
-| `Interpolator.sample` | 168–191 |  | `lerpAngle` |
-| `lerpAngle` | 195–200 | 1 |  |
+| `Interpolator.reset` | 168–171 |  |  |
+| `Interpolator.sample` | 174–197 |  | `lerpAngle` |
+| `lerpAngle` | 201–206 | 1 |  |
 
-## modules/telemetry/test/telemetry.test.mjs · 165 строк
+## modules/telemetry/test/telemetry.test.mjs · 178 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2924,7 +3003,7 @@ _нет функций_
 | `scenario` | 86–107 | 1 | `sha` |
 | `swap` | 108–118 | 1 | `h`, `run`, `slim` |
 | `run` | 109–109 | 1 | `hunter.js:runSession` |
-| `h` | 115–115 | 2 | `sha`, `systemB` |
+| `h` | 115–115 | 1 | `sha`, `systemB` |
 | `slim` | 116–116 | 1 |  |
 | `timing` | 119–142 | 1 | `hunter.js:runSession`, `round`, `sum` |
 | `Pool.constructor` | 159–169 |  | `Pool.spawn` |
@@ -2990,14 +3069,15 @@ _нет функций_
 |---|---|---|---|
 | `startStaticServer` | 25–69 | 2 |  |
 
-## scripts/bench/stress-60fps.mjs · 102 строк
+## scripts/bench/stress-60fps.mjs · 146 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 26–29 |  |  |
-| `cdpMetrics` | 34–37 | 1 |  |
-| `runStress` | 44–74 |  | `busy`, `cdpMetrics`, `serve.mjs:startStaticServer` |
-| `busy` | 62–62 | 1 |  |
+| `opt` | 35–38 |  |  |
+| `cdpMetrics` | 43–46 | 1 |  |
+| `overlayQuery` | 56–66 | 1 |  |
+| `runStress` | 68–109 |  | `busy`, `cdpMetrics`, `overlayQuery`, `serve.mjs:startStaticServer` |
+| `busy` | 86–86 | 1 |  |
 
 ## scripts/bench/warden-adapter.mjs · 172 строк
 
