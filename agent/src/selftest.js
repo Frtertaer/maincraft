@@ -31532,6 +31532,222 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter213: contact-aware melee bans, pinned low-hp shield-hold, widened eat
+// reach, raw live rod pickup, honest zero-net micro progress, and bounded V2
+// zero-lane escalation.
+{
+  const { CombatReflex: CombatReflex213 } = await import("./combat-reflex.js");
+  const prog213 = await import("./progression.js");
+  const v2m213 = await import("./nether-blaze-farm.js");
+  const fort213 = await import("./nether-fortress.js");
+  const mc213 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key213 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb213 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|fire|soul_fire|lava|flowing_lava)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    canHarvest: () => true,
+    type: /^(air|cave_air|void_air)$/.test(name) ? 0 : 1,
+    getProperties: () => ({}),
+  });
+  const mkW213 = (floor = false) => {
+    const map = new Map();
+    return {
+      map,
+      set(x, y, z, n) { map.set(key213(x, y, z), n); },
+      nameAt(x, y, z) { return map.get(key213(x, y, z)) || (floor && Math.floor(y) === 47 ? "nether_bricks" : "air"); },
+      blockAt(p) { return nb213(this.nameAt(p.x, p.y, p.z), p); },
+    };
+  };
+  const mkB213 = (w, pos = new Vec3(0.5, 48, 0.5), items = [], over = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest213",
+      entity: { id: 213000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.filter((it) => (it.count || 0) > 0), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {}, entitiesByName: {} },
+      blockAt(p) { return w.blockAt(p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = 20; },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); return true; }, digTime: () => 50, stopDigging() {},
+      placeBlock: async (ref, face) => { hist.push("place"); const q = ref?.position, f = face || new Vec3(0, 1, 0); if (q) w.set(q.x + f.x, q.y + f.y, q.z + f.z, bot.heldItem?.name || "netherrack"); },
+      chat() {}, listenerCount: () => 0, _hist: hist, _controls: controls,
+    };
+    Object.assign(bot, over);
+    return bot;
+  };
+  const blaze213 = (id, x, z, y = 48) => ({ id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 });
+  const addPack213 = (b) => [[1, 0.5, 0.5], [2, 1.2, 0.2], [3, -0.2, 0.3], [4, 0.5, -0.3]].forEach(([id, x, z]) => { b.entities[id] = blaze213(id, x, z); });
+
+  {
+    const w = mkW213(true);
+    const b = mkB213(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    b.entities[501] = { id: 501, name: "zombie", kind: "Hostile mobs", isValid: true, position: new Vec3(2.7, 48, 0.5) };
+    const logs = [];
+    const r = new CombatReflex213({ bot: b, cfg: {}, log: (m) => logs.push(m) });
+    r._lockedId = 501;
+    r._engagedUntil = Date.now() + 8000;
+    r._hitWatchId = 501;
+    r._hitWatchAt = Date.now() - 11000;
+    r._hitWatchHits = 0;
+    await Promise.all(Array.from({ length: 6 }, () => r._tick()));
+    const b2 = mkB213(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    b2.entities[502] = { id: 502, name: "zombie", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48, 0.5) };
+    b2._attackBan = new Map([[502, Date.now() + 60000]]);
+    const r2 = new CombatReflex213({ bot: b2, cfg: {}, log: () => {} });
+    r2._hitWatchId = 502;
+    const picked = r2._pickBestThreat({ maxDistance: 8 });
+    check(
+      "iter213 combat-reflex hit-watch does not ban hostile melee in <=3.4m contact/freshHurt and pickBestThreat clears an active contact ban",
+      !(b._attackBan?.get(501) > Date.now()) && !logs.some((m) => /0 hits in 10s.*501/.test(m)) &&
+        picked?.id === 502 && !(b2._attackBan?.get(502) > Date.now()) && r2._hitWatchId !== 502,
+      `ban1=${b._attackBan?.get(501)} logs=${logs.join("|")} pick=${picked?.id} ban2=${b2._attackBan?.get(502)} watch=${r2._hitWatchId}`
+    );
+  }
+
+  {
+    const mkPinned = (name, hp) => {
+      const w = mkW213(false);
+      w.set(0, 47, 0, "nether_bricks");
+      const b = mkB213(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: hp, food: 20 });
+      b.entities[511] = { id: 511, name, type: "mob", kind: name === "piglin" ? "Neutral mobs" : "Hostile mobs", isValid: true, position: new Vec3(1.7, 48, 0.5) };
+      b.entities[519] = blaze213(519, 20.5, 0.5);
+      b._lastHurtAt = Date.now() - 250;
+      return { b, st: { fortressContact: true } };
+    };
+    const pig = mkPinned("piglin", 4);
+    const pigOut = await prog213.split5BlazeFarmStep(pig.b, mc213, pig.st, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    const ws = mkPinned("wither_skeleton", 4);
+    const wsOut = await prog213.split5BlazeFarmStep(ws.b, mc213, ws.st, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    check(
+      "iter213 pinned hp=4 armor=0 shielded piglin/wither_skeleton holds shield without counter, shield-drop, or fake breakaway",
+      pigOut?.message === "blaze melee-threat shield-hold piglin" && wsOut?.message === "blaze melee-threat shield-hold wither_skeleton" &&
+        !pig.b._hist.includes("attack:piglin") && !ws.b._hist.includes("attack:wither_skeleton") &&
+        !pig.b._hist.includes("deactivate") && !ws.b._hist.includes("deactivate") &&
+        pig.b._shieldUseActive === true && ws.b._shieldUseActive === true,
+      `pig=${pigOut?.message}/${pig.b._hist.join(",")} ws=${wsOut?.message}/${ws.b._hist.join(",")}`
+    );
+  }
+
+  {
+    const w = mkW213(true);
+    const b = mkB213(w, new Vec3(0.5, 48, 0.5), [{ name: "cooked_porkchop", count: 2 }], { health: 20, food: 18 });
+    b.entities[521] = { id: 521, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(3.7, 48, 0.5) };
+    b.entities[529] = blaze213(529, 20.5, 0.5);
+    b._attackBan = new Map([[521, Date.now() + 60000]]);
+    const out = await prog213.split5BlazeFarmStep(b, mc213, { fortressContact: true }, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    check(
+      "iter213 breakaway refuses shield-drop cover-eat while hostile melee is inside the real <=3.4m reach",
+      /blaze melee-threat (breakaway|shield-hold) wither_skeleton/.test(out?.message || "") && !b._hist.includes("consume") && !b._hist.includes("deactivate"),
+      `out=${out?.message} hist=${b._hist.join(",")}`
+    );
+  }
+
+  {
+    const lane213 = { key: "lane213", angle: 180, coverCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -5, y: 48, z: 0 }, retreatCell: { x: -7, y: 48, z: 0 }, natural: true };
+    const rod213 = (id, x, z) => ({ id, name: "item", isValid: true, position: new Vec3(x, 48, z), getDroppedItem: () => ({ name: "blaze_rod", count: 1 }) });
+    const mkV2B213 = (drop) => {
+      const b = mkB213(mkW213(true), new Vec3(-5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+      addPack213(b);
+      if (drop) b.entities[drop.id ?? "noid"] = drop;
+      return b;
+    };
+    const v2deps213 = (b, over = {}) => ({
+      armorPoints: () => 0,
+      blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+      hasShield: () => true, feetFire: () => false, botBurning: () => false, meleeThreats: () => [],
+      losStatus: () => ({ open: false, partial: false, block: null }), pathFloorOk: () => true, openCell: () => true,
+      pickBridgeItem: () => ({ name: "netherrack", count: 1 }), hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+      partialLosPokeOk: () => false, aimShield: async () => true, packApproachPolicy: () => ({ allowOpenChase: true, reason: "test" }),
+      blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }), shieldedBlazePoke: async () => ({ swung: false }), blazeLosWall: async () => true,
+      rodDrops: (bb, st, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "item" && e.position && e.position.distanceTo(bb.entity.position) <= r).map((e) => ({ e, d: e.position.distanceTo(bb.entity.position) })),
+      dropName: (e) => e?.getDroppedItem?.()?.name || "", demoteSpawner: () => {}, ...over,
+    });
+    const ctxV213 = () => ({ spawnerPos: new Vec3(0, 48, 0), mcData: mc213, deadline: Date.now() + 1200, log: () => {} });
+    const mkV2State213 = () => ({ _blazeFarmV2: { phase: "COLLECT", spawnerKey: "0,48,0", lane: lane213, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: 1, lastDiagAt: 0, lastStepAt: Date.now() } });
+    let rawArg = null;
+    let rawOpts = null;
+    const b = mkV2B213(rod213(531, -3.8, 0.5));
+    const livePickup = async (bb, mc, state, deadline, target, opts) => { rawArg = bb; rawOpts = opts; return { tried: 1, picked: 1 }; };
+    livePickup.supportsOnlyDropId = true;
+    const out = await v2m213.blazeFarmV2Step(b, mkV2State213(), ctxV213(), v2deps213(b, { pickupDrops: livePickup }));
+    let noidCalls = 0;
+    const noidDrop = rod213(null, -3.8, 0.5);
+    delete noidDrop.id;
+    const bNoid = mkV2B213(noidDrop);
+    const noidPickup = async () => { noidCalls += 1; return { tried: 1, picked: 1 }; };
+    noidPickup.supportsOnlyDropId = true;
+    const noidOut = await v2m213.blazeFarmV2Step(bNoid, mkV2State213(), ctxV213(), v2deps213(bNoid, { pickupDrops: noidPickup }));
+    check(
+      "iter213 pickupValidatedRodDrop uses the raw bot for supportsOnlyDropId and skips id-less validated drops",
+      out?.message === "blaze v2 collect rod +1" && rawArg === b && rawOpts?.onlyDropId === 531 && noidCalls === 0 && noidOut?.message === "blaze v2 collect hold",
+      `out=${out?.message} raw=${rawArg === b} opts=${JSON.stringify(rawOpts || null)} noid=${noidOut?.message}/${noidCalls}`
+    );
+  }
+
+  {
+    const b = mkB213(mkW213(true), new Vec3(0.5, 48, 0.5));
+    const target = { x: 8, y: 48, z: 0 };
+    fort213.approachNoteProgress(b, target);
+    const rec = b._approachLevelProgress?.["8,48,0"];
+    const refD = rec?.stallRefD;
+    const refDy = rec?.stallRefDy;
+    fort213.approachNoteAccessOutcome(b, target, "went", "goto-refused;micro=walk", {
+      noNetProgress: true, netMoved: 0, hdDelta: 0, dyDelta: 0, x: b.entity.position.x, y: b.entity.position.y, z: b.entity.position.z,
+    });
+    const quietAfterNoNet = rec?.quietSteps;
+    const refUnchanged = rec?.stallRefD === refD && rec?.stallRefDy === refDy;
+    fort213.approachNoteAccessOutcome(b, target, "went", "goto-refused;micro=walk", {
+      noNetProgress: false, netMoved: 0.8, hdDelta: 0.8, dyDelta: 0, x: b.entity.position.x + 0.8, y: b.entity.position.y, z: b.entity.position.z,
+    });
+    check(
+      "iter213 zero-net-displacement micro work does not reset approach quiet/stall progress accounting",
+      quietAfterNoNet >= 1 && refUnchanged && rec?.quietSteps === 0,
+      `quiet=${quietAfterNoNet}->${rec?.quietSteps} ref=${refD},${refDy}->${rec?.stallRefD},${rec?.stallRefDy}`
+    );
+  }
+
+  {
+    const b = mkB213(mkW213(false), new Vec3(-8.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack213(b);
+    const deps = {
+      armorPoints: () => 0,
+      blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+      hasShield: () => true, feetFire: () => false, botBurning: () => false, meleeThreats: () => [],
+      losStatus: () => ({ open: false, partial: false, block: null }), pathFloorOk: () => false, openCell: () => false,
+      pickBridgeItem: () => null, hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+      partialLosPokeOk: () => false, aimShield: async () => true, packApproachPolicy: () => ({ allowOpenChase: true, reason: "test" }),
+      blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }), shieldedBlazePoke: async () => ({ swung: false }), blazeLosWall: async () => true,
+      rodDrops: () => [], dropName: () => "", pickupDrops: async () => ({ tried: 0, picked: 0 }), demoteSpawner: () => {},
+    };
+    const ctx = { spawnerPos: new Vec3(0, 48, 0), mcData: mc213, deadline: Date.now() + 1000, log: () => {} };
+    const st = {};
+    const acts = [];
+    for (let i = 0; i < 3; i++) acts.push(v2m213.blazeFarmV2Activation(b, st, ctx, deps));
+    const stepped = await v2m213.blazeFarmV2Step(b, st, ctx, deps);
+    check(
+      "iter213 initial no-viable-lane stays inactive, then sustained dense-pack streak escalates into ROTATE_LANE",
+      acts[0]?.active === false && acts[0]?.reason === "no-viable-lane" && acts[2]?.active === false &&
+        st._blazeFarmV2?.phase === "ROTATE_LANE" && !!stepped?.message,
+      `acts=${acts.map((a) => `${a.active}:${a.reason}`).join(",")} phase=${st._blazeFarmV2?.phase} step=${stepped?.message}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

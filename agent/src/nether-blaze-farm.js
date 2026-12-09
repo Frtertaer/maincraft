@@ -799,7 +799,8 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const feetFire = typeof deps.feetFire === "function" ? deps.feetFire(bot) : false;
   const burning = typeof deps.botBurning === "function" ? deps.botBurning(bot) : false;
   if (!shield) return inactive({ active: false, reason: "no-shield", packCount: pack.length, denseCount, armor });
-  if (!(hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now))) return inactive({ active: false, reason: "unsafe", packCount: pack.length, denseCount, armor });
+  const hardSafe = hp >= 16 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
+  if (!hardSafe) return inactive({ active: false, reason: "unsafe", packCount: pack.length, denseCount, armor });
   const key = cellKey(spawnerPos);
   if (state?._split5CampDemoteExit?.key === key) return inactive({ active: false, reason: "camp-demote-exit", packCount: pack.length, denseCount, armor });
   const demoted = state?._split5SpawnerDemoted;
@@ -809,8 +810,23 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key;
   const needsScan = !existing || existing.phase === BLAZE_V2_PHASE.SCAN || existing.phase === BLAZE_V2_PHASE.ROTATE_LANE;
   const scan = needsScan ? scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps) : null;
-  if (!existing && !scan?.lanes?.length) return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
-  return { active: true, reason: "dense-pack", pack, packCount: pack.length, denseCount, armor, scan, spawnerKey: key };
+  const normalSafe = hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
+  if (!existing && !scan?.lanes?.length) {
+    let streak = state?._blazeV2NoLaneStreak && typeof state._blazeV2NoLaneStreak === "object" ? state._blazeV2NoLaneStreak : null;
+    if (!streak || streak.spawnerKey !== key) streak = { count: 0, since: now, spawnerKey: key };
+    streak.count = Number(streak.count || 0) + 1;
+    if (!Number.isFinite(streak.since) || streak.since <= 0) streak.since = now;
+    if (state && typeof state === "object") state._blazeV2NoLaneStreak = streak;
+    const denseSafe = denseCount >= 4 && armor <= 0 && shield && hardSafe;
+    const sustained = streak.count >= 4 || now - Number(streak.since || now) >= 8000;
+    const handoff = now - Number(state?._blazeV2NoLaneHandoffAt || 0) < 1500;
+    if (!(denseSafe && (sustained || handoff))) return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
+    if (state && typeof state === "object") delete state._blazeV2NoLaneStreak;
+  } else if (scan?.lanes?.length && state && typeof state === "object") {
+    delete state._blazeV2NoLaneStreak;
+  }
+  if (!normalSafe) return inactive({ active: false, reason: "unsafe", packCount: pack.length, denseCount, armor });
+  return { active: true, reason: scan?.lanes?.length ? "dense-pack" : "dense-pack-zero-lane-escalation", pack, packCount: pack.length, denseCount, armor, scan, spawnerKey: key };
 }
 
 function ensureV2State(state, spawnerPos, now) {
@@ -1486,7 +1502,8 @@ function botWithScopedEntities(bot, scopedEntities) {
     return new Proxy(bot, {
       get(target, key, receiver) {
         if (key === "entities") return scopedEntities;
-        return Reflect.get(target, key, receiver);
+        const val = Reflect.get(target, key, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
       },
     });
   } catch {
@@ -1496,11 +1513,16 @@ function botWithScopedEntities(bot, scopedEntities) {
 
 async function pickupValidatedRodDrop(bot, state, ctx, deps, rod) {
   const deadline = Math.min(Number(ctx.deadline || Date.now() + 2800), Date.now() + 2800);
-  const scoped = scopedItemEntities(bot?.entities, rod?.drop);
+  const validatedDrop = rod?.drop || null;
+  const onlyDropId = validatedDrop?.id;
+  if (onlyDropId == null) return { tried: 0, picked: 0, reason: "no-drop-id" };
+  const opts = { onlyDropId };
+  if (deps.pickupDrops?.supportsOnlyDropId === true) {
+    return await deps.pickupDrops(bot, ctx.mcData, state, deadline, validatedDrop, opts).catch(() => ({ tried: 0, picked: 0 }));
+  }
+  const scoped = scopedItemEntities(bot?.entities, validatedDrop);
   const pickupBot = scoped ? botWithScopedEntities(bot, scoped) : bot;
-  const onlyDropId = rod?.drop?.id;
-  const opts = onlyDropId == null ? undefined : { onlyDropId };
-  return await deps.pickupDrops(pickupBot, ctx.mcData, state, deadline, rod?.drop || null, opts).catch(() => ({ tried: 0, picked: 0 }));
+  return await deps.pickupDrops(pickupBot, ctx.mcData, state, deadline, validatedDrop, opts).catch(() => ({ tried: 0, picked: 0 }));
 }
 
 async function collectPhase(bot, state, v2, ctx, deps, activation, preflightRod = null) {

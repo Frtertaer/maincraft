@@ -163,6 +163,31 @@ const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
 const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
+const ATTACK_BAN_CONTACT_MELEE = new Set([
+  "piglin",
+  "piglin_brute",
+  "wither_skeleton",
+  "hoglin",
+  "zoglin",
+  "magma_cube",
+  "skeleton",
+  "stray",
+  "bogged",
+  "zombie",
+  "husk",
+  "zombie_villager",
+  "zombified_piglin",
+  "spider",
+  "cave_spider",
+  "enderman",
+  "vindicator",
+  "ravager",
+  "vex",
+  "silverfish",
+  "endermite",
+  "slime",
+  "warden",
+]);
 const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobblestone", "netherrack", "nether_bricks", "red_nether_bricks"];
 
 export class CombatReflex {
@@ -491,6 +516,33 @@ export class CombatReflex {
     return best;
   }
 
+  _attackBanContactWanted(e, d, now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!e?.position || !me || !Number.isFinite(d)) return false;
+    const name = this._mobName(e);
+    if (!ATTACK_BAN_CONTACT_MELEE.has(name)) return false;
+    const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    const freshHurt = hurtByThis || (now - Number(bot?._lastHurtAt || 0) < 2500);
+    if (name === "piglin" && !freshHurt) return false;
+    if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || hurtByThis)) return false;
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    return freshHurt || (d <= 3.4 && dy <= 2.0);
+  }
+
+  _clearAttackBanForContact(e, now = Date.now()) {
+    const bot = this.bot;
+    if (e?.id == null) return;
+    try {
+      bot._attackBan?.delete?.(e.id);
+    } catch {}
+    if (this._hitWatchId === e.id) {
+      this._hitWatchId = null;
+      this._hitWatchAt = now;
+      this._hitWatchHits = this._stats.hits;
+    }
+  }
+
   _pickBestThreat(options = {}) {
     const bot = this.bot;
     if (!bot?.entity) return null;
@@ -509,11 +561,15 @@ export class CombatReflex {
     const edgeHold = this._inNether() && this._edgeNear();
     let best = null;
     let bestScore = -Infinity;
+    const now = Date.now();
     for (const e of hostiles) {
       if (options.name && this._mobName(e) !== String(options.name).toLowerCase()) continue;
-      const banUntil = bot._attackBan?.get(e.id) || 0;
-      if (banUntil > Date.now()) continue;
       const d = e.position.distanceTo(bot.entity.position);
+      const banUntil = bot._attackBan?.get(e.id) || 0;
+      if (banUntil > now) {
+        if (!this._attackBanContactWanted(e, d, now)) continue;
+        this._clearAttackBanForContact(e, now);
+      }
       if (!Number.isFinite(d) || d > maxD) continue;
       const eName = this._mobName(e);
       if (edgeHold && EDGE_HOLD_MOBS.has(eName) && d > EDGE_HOLD_REACH) continue;
@@ -2560,35 +2616,40 @@ export class CombatReflex {
       this._hitWatchHits = this._stats.hits;
     }
     if (!isBossMobName(tName) && now - this._hitWatchAt > 10000 && this._stats.hits === this._hitWatchHits) {
-      if (split5BlazeOwnUntil > now - 1500) {
+      if (this._attackBanContactWanted(target, dist, now)) {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
-        void this._startBlock();
-        return;
-      }
-      bot._attackBan = bot._attackBan || new Map();
-      if ((bot._attackBan.get(target.id) || 0) > now) {
+      } else {
+        if (split5BlazeOwnUntil > now - 1500) {
+          this._hitWatchAt = now;
+          this._hitWatchHits = this._stats.hits;
+          void this._startBlock();
+          return;
+        }
+        bot._attackBan = bot._attackBan || new Map();
+        if ((bot._attackBan.get(target.id) || 0) > now) {
+          this._hitWatchId = null;
+          this._hitWatchAt = now;
+          this._hitWatchHits = this._stats.hits;
+          if (this._lockedId === target.id) this._lockedId = null;
+          this._engagedUntil = 0;
+          return;
+        }
+        bot._attackBan.set(target.id, now + 60000);
+        this._lockedId = null;
+        this._engagedUntil = 0;
+        // Overlapping 40ms ticks can already hold this same entity in a local
+        // variable. Reset the watch synchronously BEFORE the wall/kite awaits so
+        // those continuations see a fresh watch instead of logging the same ban
+        // once per tick (run 151: 65 copies in 2.6s).
         this._hitWatchId = null;
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
-        if (this._lockedId === target.id) this._lockedId = null;
-        this._engagedUntil = 0;
+        this.log(`[combat] 0 hits in 10s — ignore ${target.id} ${tName}`);
+        await dropLosWall(bot, target.position).catch(() => false);
+        this._kiteAway(target);
         return;
       }
-      bot._attackBan.set(target.id, now + 60000);
-      this._lockedId = null;
-      this._engagedUntil = 0;
-      // Overlapping 40ms ticks can already hold this same entity in a local
-      // variable. Reset the watch synchronously BEFORE the wall/kite awaits so
-      // those continuations see a fresh watch instead of logging the same ban
-      // once per tick (run 151: 65 copies in 2.6s).
-      this._hitWatchId = null;
-      this._hitWatchAt = now;
-      this._hitWatchHits = this._stats.hits;
-      this.log(`[combat] 0 hits in 10s — ignore ${target.id} ${tName}`);
-      await dropLosWall(bot, target.position).catch(() => false);
-      this._kiteAway(target);
-      return;
     }
 
     // Boss skills take over entirely

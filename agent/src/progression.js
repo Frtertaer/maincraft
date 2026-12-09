@@ -27981,7 +27981,7 @@ function split5MeleeYieldContactNow(bot, threat) {
   const pos = threat?.e?.position || threat?.position;
   if (!me || !pos) return false;
   const d = dist3(me, pos);
-  return d <= 2.2 && split5LineOfSight(bot, me, pos);
+  return d <= 3.4 && Math.abs(Number(pos.y) - Number(me.y)) <= 2.0;
 }
 
 function split5MeleeYieldAllowed(bot, state, threat) {
@@ -28142,17 +28142,29 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     } catch {}
     await split5AimShield(bot, threatPos, { force: true });
     let moved = false;
+    let retreatCommanded = false;
     const cell = split5MeleeBreakCell(bot, threatPos);
     if (cell && (!Number.isFinite(deadline) || deadline - Date.now() > 280)) {
+      retreatCommanded = true;
       moved = await split5DirectStep(bot, cell, threatPos, { timeoutMs: 520 }).catch(() => false);
     }
-    if (!moved && threatPos) moved = await split5ShieldForwardBackpedal(bot, threatPos, Math.min(deadline, Date.now() + 900)).catch(() => false);
+    if (!moved && !retreatCommanded && threatPos) moved = await split5ShieldForwardBackpedal(bot, threatPos, Math.min(deadline, Date.now() + 900)).catch(() => false);
     await split5AimShield(bot, threatPos, { force: true });
     try {
-      const canEat = (bot?.food ?? 20) < 20 && !split5FeetFire(bot) && !split5DirectBlazeLos(bot) && !split5OpenMeleeContact(bot) && !split5ClosePackEatExposure(bot, state);
+      const meEat = bot?.entity?.position;
+      const threatCovered = !!(meEat && threatPos && !split5LineOfSight(bot, meEat, threatPos));
+      const coverConfirmed = threatCovered || split5OwnWallNear(bot, state);
+      const hurtOrLow = Date.now() - Number(bot?._lastHurtAt || 0) < 2500 || Number(bot?.health ?? 20) <= 12;
+      const canEat =
+        (bot?.food ?? 20) < 20 &&
+        !split5FeetFire(bot) &&
+        !split5DirectBlazeLos(bot) &&
+        !split5OpenMeleeContact(bot, 3.4) &&
+        !(hurtOrLow && !coverConfirmed) &&
+        !split5ClosePackEatExposure(bot, state);
       if (canEat) await split5CoverEat(bot, threatPos, { state }).catch(() => false);
     } catch {}
-    return moved;
+    return moved || retreatCommanded;
   };
   const combatBanLeft = Number(bot?._attackBan?.get?.(entity?.id) || 0) - Date.now();
   const combatBanFresh = combatBanLeft > 30000;
@@ -28356,22 +28368,38 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // A raised shield is armor at hp<=12: never spend it on a trade when an
   // unpinned melee body still leaves a breakaway cell. A truly pinned body
   // keeps the counterhit — that is the iter154/CombatReflex last resort.
-  const lowHpShieldDropGuard = () => {
+  const lowHpShieldedArmorless = () => {
     if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(threatName)) return false;
+    if (threatName === "piglin" && !freshHurt && !hurtByBanned && !combatBanFresh) return false;
     const hp = Number(bot?.health ?? 20);
     if (!(hp <= 12)) return false;
     if (!split5HasShield(bot)) return false;
     const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
     const armor = Number(armorPoints(worn) || 0);
-    if (!Number.isFinite(armor) || armor > 0) return false;
+    return Number.isFinite(armor) && armor <= 0;
+  };
+  const lowHpPinnedShieldHold = () => lowHpShieldedArmorless() && !split5MeleeBreakCell(bot, threatPos);
+  if (lowHpPinnedShieldHold()) {
+    await split5AimShield(bot, threatPos, { force: true });
+    if (threatPos && split5LineOfSight(bot, bot?.entity?.position, threatPos)) {
+      const walled = await split5BlazeLosWall(bot, threatPos, null, state, Math.min(deadline, Date.now() + 520), { emergency: true, allowMelee: true }).catch(() => false);
+      if (walled) split5NoteBlazeWalloff(state, bot);
+    }
+    await split5AimShield(bot, threatPos, { force: true });
+    return split5FarmResult(`blaze melee-threat shield-hold ${threatName}`, rods);
+  }
+  const lowHpShieldDropGuard = () => {
+    if (!lowHpShieldedArmorless()) return false;
     if (!split5MeleeBreakCell(bot, threatPos)) return false;
+    const hp = Number(bot?.health ?? 20);
     if (hp <= 10 || !freshHurt) return true;
     return shieldActiveAtEntry;
   };
   if (lowHpShieldDropGuard()) {
     await split5AimShield(bot, threatPos, { force: true });
-    await breakAway();
-    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+    const broke = await breakAway();
+    await split5AimShield(bot, threatPos, { force: true });
+    return split5FarmResult(`blaze melee-threat ${broke ? "breakaway" : "shield-hold"} ${threatName}`, rods);
   }
   if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
     await split5AimShield(bot, threatPos, { force: true });
@@ -28494,6 +28522,28 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // reason=combat-interrupt 90+ times in a row and the camp is never reached.
   // A hurt, falling or low-hp yield keeps the original arm/refresh untouched.
   const calmYield = calmCycle && Number(bot?.health ?? 20) > 14.9;
+  const contactYield = split5MeleeYieldContactNow(bot, threat);
+  const banUntilYield = Number(bot?._attackBan?.get?.(entity?.id) || 0);
+  const longCombatBanContact = contactYield && combatBanFresh && banUntilYield > Date.now();
+  if (longCombatBanContact) {
+    try {
+      bot._attackBan?.delete?.(entity?.id);
+    } catch {}
+    try {
+      const reflex = bot?._combatReflexInstance;
+      if (reflex && reflex._hitWatchId === entity?.id) {
+        reflex._hitWatchId = null;
+        reflex._hitWatchAt = Date.now();
+        reflex._hitWatchHits = reflex._stats?.hits || 0;
+      }
+    } catch {}
+  }
+  if (calmYield && longCombatBanContact) {
+    await split5AimShield(bot, threatPos, { force: true });
+    const brokeContact = await breakAway();
+    await split5AimShield(bot, threatPos, { force: true });
+    return split5FarmResult(`blaze melee-threat ${brokeContact ? "breakaway" : "shield-hold"} ${threatName}`, rods);
+  }
   try {
     bot.pathfinder?.setGoal?.(null);
     bot.stopDigging?.();
@@ -30889,7 +30939,7 @@ function split5CriticalFoodNeed(bot) {
 }
 
 
-function split5OpenMeleeContact(bot, maxDistance = 2.2) {
+function split5OpenMeleeContact(bot, maxDistance = 3.4) {
   const me = bot?.entity?.position;
   if (!me) return false;
   return split5MeleeThreats(bot, 8).some((t) => {
@@ -33453,6 +33503,7 @@ async function split5PickupDrops(bot, mcData, state, deadline, targetDrop = null
   }
   return { tried, picked, remaining: drops.length };
 }
+split5PickupDrops.supportsOnlyDropId = true;
 
 function split5CloseBrawlStop(danger) {
   if (!danger) return null;
@@ -35775,6 +35826,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const handoffSafe = armorCrowd <= 0 && Number(bot?.health ?? 20) >= 18 && split5HasShield(bot) && !split5FeetFire(bot) && !split5BotBurning(bot) && !!(nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false));
         if (!Number(crowdStall.v2HandoffN || 0) && handoffSafe && v2Ctx && v2Deps) {
           crowdStall.v2HandoffN = 1;
+          state._blazeV2NoLaneHandoffAt = Date.now();
           const handoff = await blazeFarmV2Step(bot, state, { ...v2Ctx, deadline: Math.min(deadline, Date.now() + 1800) }, v2Deps).catch(() => null);
           if (handoff?.message) {
             const handoffContact = handoff.combatProgress === true || /(?:peek-hit poke|shielded melee|collect rod \+|blaze kill)/.test(String(handoff.message || ""));
@@ -35885,10 +35937,27 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         // generic verified hop may carve/bridge exactly one safe cell toward
         // the cage. Only a second refusal counts against the target registry.
         approachTried = true;
+        const beforeStepPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
         const stepped = await fortressApproach(bot, mcData, spawner.position, Math.min(deadline, Date.now() + 9000), { preferDown: shelfBypass, allowBlazeContact: true, spawnerTarget: true }).catch(() => null);
         const contact = await contactAfterApproach(rods);
         if (contact) return contact;
-        moved = stepped === "went" || stepped === "near";
+        const afterStepPos = bot?.entity?.position;
+        const tx = Math.floor(spawner.position.x) + 0.5;
+        const ty = Number.isFinite(spawner.position.y) ? Math.floor(spawner.position.y) : Number(beforeStepPos?.y || 0);
+        const tz = Math.floor(spawner.position.z) + 0.5;
+        const netMoved = beforeStepPos && afterStepPos ? dist3(beforeStepPos, afterStepPos) : 0;
+        const beforeHd = beforeStepPos ? Math.hypot(beforeStepPos.x - tx, beforeStepPos.z - tz) : Infinity;
+        const afterHd = afterStepPos ? Math.hypot(afterStepPos.x - tx, afterStepPos.z - tz) : Infinity;
+        const beforeDy = beforeStepPos ? Math.abs(beforeStepPos.y - ty) : Infinity;
+        const afterDy = afterStepPos ? Math.abs(afterStepPos.y - ty) : Infinity;
+        const zeroNetProgress = stepped === "went" && netMoved < 0.35 && beforeHd - afterHd < 0.25 && beforeDy - afterDy < 0.25;
+        if (zeroNetProgress) {
+          try {
+            const last = bot?._lastFortressApproach;
+            if (last && !/(?:^|;)no-net-progress(?:$|;)/.test(String(last.reason || ""))) last.reason = `${last.reason || "approach"};no-net-progress`;
+          } catch {}
+        }
+        moved = !zeroNetProgress && (stepped === "went" || stepped === "near");
       }
       // A validated cage is persistent structural memory, not a disposable
       // entity target. Positional blacklisting here used to hand control to

@@ -11907,6 +11907,43 @@ function approach3DProgressed(rec, m) {
   return true;
 }
 
+function approachMicroNetEvidence(bot, target, result, reason, entryPos) {
+  if (result !== "went" || !/;micro=/.test(String(reason || "")) || /;far-descent=/.test(String(reason || ""))) return null;
+  const afterPos = bot?.entity?.position;
+  if (!entryPos || !afterPos || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
+  const beforeM = approachTargetMetrics(entryPos, target);
+  const afterM = approachTargetMetrics(afterPos, target);
+  if (!beforeM || !afterM) return null;
+  const netMoved = dist3(entryPos, afterPos);
+  const hdDelta = beforeM.hd - afterM.hd;
+  const dyDelta = Math.abs(beforeM.dy) - Math.abs(afterM.dy);
+  return {
+    netMoved,
+    hdDelta,
+    dyDelta,
+    x: afterPos.x,
+    y: afterPos.y,
+    z: afterPos.z,
+    noNetProgress: netMoved < 0.35 && hdDelta < 0.25 && dyDelta < 0.25,
+  };
+}
+
+function approachMicroOscillating(rec, m, target, evidence) {
+  if (!rec || !m || !target || !evidence) return false;
+  const pts = [];
+  for (const sample of (rec.samples || []).slice(-3)) {
+    if ([sample?.x, sample?.y, sample?.z].every(Number.isFinite)) pts.push({ x: Number(sample.x), y: Number(sample.y), z: Number(sample.z) });
+  }
+  if ([evidence.x, evidence.y, evidence.z].every(Number.isFinite)) pts.push({ x: Number(evidence.x), y: Number(evidence.y), z: Number(evidence.z) });
+  if (pts.length < 4) return false;
+  let widest = 0;
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) widest = Math.max(widest, dist3(pts[i], pts[j]));
+  if (!(widest <= 1.5)) return false;
+  const firstM = approachTargetMetrics(pts[0], target);
+  if (!firstM) return false;
+  return firstM.hd - m.hd < 0.25 && Math.abs(firstM.dy) - Math.abs(m.dy) < 0.25;
+}
+
 function approachNoteProgress(bot, target, active = true) {
   const me = bot?.entity?.position;
   if (!me || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -11995,7 +12032,7 @@ function approachLevelStalled(bot, target) {
   return approachLevelRecord(bot, target)?.stuck === true;
 }
 
-function approachNoteAccessOutcome(bot, target, result, reason) {
+function approachNoteAccessOutcome(bot, target, result, reason, microEvidence = null) {
   const me = bot?.entity?.position;
   const rec = approachLevelRecord(bot, target);
   if (!me || !rec || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
@@ -12023,7 +12060,8 @@ function approachNoteAccessOutcome(bot, target, result, reason) {
   const combatBusy = (bot?._combatInterruptUntil || 0) > now || (bot?._split5BlazeMeleeUntil || 0) > now;
   const approaching = m.hd > 5 || m.dy > 3;
   const closeVerticalDeadend = m.hd <= 2.5 && m.dy > 3;
-  const microBypassWork = result === "went" && /;micro=/.test(String(reason || "")) && !closeVerticalDeadend;
+  const microNoNetProgress = microEvidence?.noNetProgress === true || approachMicroOscillating(rec, m, target, microEvidence);
+  const microBypassWork = result === "went" && /;micro=/.test(String(reason || "")) && !closeVerticalDeadend && !microNoNetProgress;
   if (combatBusy && approaching) {
     // A real melee/heal interrupt is not quiet approach time; leaving the
     // wall clock running turned a short fight into a stale 45s stall after
@@ -13913,6 +13951,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
 //   null      — no position / no target
 export async function fortressApproach(bot, mcData, target, deadline, opts = {}) {
   const me = bot.entity?.position;
+  const entryPos = me ? { x: Number(me.x), y: Number(me.y), z: Number(me.z) } : null;
   const hp0 = Number(bot?.health);
   const hurtAt0 = Number(bot?._lastHurtAt || 0);
   let interruptWatch = null;
@@ -13922,15 +13961,29 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
       clearInterval(interruptWatch);
       interruptWatch = null;
     }
+    let outResult = result;
+    let outReason = reason;
+    let microEvidence = null;
     try {
-      if ((result === "went" || result === "near" || result === "refused") && target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
-        approachNoteAccessOutcome(bot, target, result, reason);
+      if (target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+        microEvidence = approachMicroNetEvidence(bot, target, result, reason, entryPos);
+        if (microEvidence) {
+          const afterM = approachTargetMetrics(bot?.entity?.position, target);
+          const rec = approachLevelRecord(bot, target);
+          if (microEvidence.noNetProgress === true || approachMicroOscillating(rec, afterM, target, microEvidence)) {
+            outResult = "refused";
+            outReason = /(?:^|;)no-net-progress(?:$|;)/.test(String(reason || "")) ? reason : `${reason};no-net-progress`;
+          }
+        }
+      }
+      if ((outResult === "went" || outResult === "near" || outResult === "refused") && target && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+        approachNoteAccessOutcome(bot, target, outResult, outReason, microEvidence);
       }
     } catch {}
     try {
       bot._lastFortressApproach = {
-        result,
-        reason,
+        result: outResult,
+        reason: outReason,
         x: target?.x != null ? Math.floor(target.x) : null,
         y: target?.y != null ? Math.floor(target.y) : null,
         z: target?.z != null ? Math.floor(target.z) : null,
@@ -13939,7 +13992,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     } catch {
       /* diagnostics only */
     }
-    return result;
+    return outResult;
   };
   const noteInterrupt = () => {
     const reason = approachSeriesInterrupt(bot, hp0, opts, hurtAt0);
