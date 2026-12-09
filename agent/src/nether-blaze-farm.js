@@ -1446,32 +1446,24 @@ function safeRodDrop(bot, state, pack, deps = {}, v2 = state?._blazeFarmV2) {
   return firstRefused;
 }
 
-function sameDropEntity(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.id != null && b.id != null && a.id === b.id) return true;
-  const pa = a.position;
-  const pb = b.position;
-  return !!(pa && pb && dist3(pa, pb) <= 0.75);
-}
-
 function itemDropEntity(e) {
   const name = String(e?.name || "").toLowerCase();
   return name === "item" || name === "item_entity";
 }
 
 function scopedItemEntities(entities, keepDrop) {
-  if (!entities || typeof entities !== "object" || !keepDrop) return null;
-  const keepKeys = new Set();
-  for (const key of Reflect.ownKeys(entities)) {
-    if (sameDropEntity(entities[key], keepDrop)) keepKeys.add(key);
-  }
+  const keepId = keepDrop?.id;
+  if (!entities || typeof entities !== "object" || keepId == null) return null;
   const visible = (key) => {
     const e = entities[key];
-    return !itemDropEntity(e) || keepKeys.has(key) || sameDropEntity(e, keepDrop);
+    return !itemDropEntity(e) || e?.id === keepId;
   };
   try {
     return new Proxy(entities, {
+      get(target, key, receiver) {
+        if (!visible(key)) return undefined;
+        return Reflect.get(target, key, receiver);
+      },
       ownKeys(target) {
         return Reflect.ownKeys(target).filter((key) => visible(key));
       },
@@ -1488,24 +1480,27 @@ function scopedItemEntities(entities, keepDrop) {
   }
 }
 
+function botWithScopedEntities(bot, scopedEntities) {
+  if (!bot || typeof bot !== "object" || !scopedEntities) return bot;
+  try {
+    return new Proxy(bot, {
+      get(target, key, receiver) {
+        if (key === "entities") return scopedEntities;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  } catch {
+    return bot;
+  }
+}
+
 async function pickupValidatedRodDrop(bot, state, ctx, deps, rod) {
   const deadline = Math.min(Number(ctx.deadline || Date.now() + 2800), Date.now() + 2800);
-  const entities = bot?.entities;
-  const scoped = scopedItemEntities(entities, rod?.drop);
-  let swapped = false;
-  if (scoped) {
-    try {
-      bot.entities = scoped;
-      swapped = true;
-    } catch {}
-  }
-  try {
-    return await deps.pickupDrops(bot, ctx.mcData, state, deadline, rod?.drop || null).catch(() => ({ tried: 0, picked: 0 }));
-  } finally {
-    if (swapped) {
-      try { bot.entities = entities; } catch {}
-    }
-  }
+  const scoped = scopedItemEntities(bot?.entities, rod?.drop);
+  const pickupBot = scoped ? botWithScopedEntities(bot, scoped) : bot;
+  const onlyDropId = rod?.drop?.id;
+  const opts = onlyDropId == null ? undefined : { onlyDropId };
+  return await deps.pickupDrops(pickupBot, ctx.mcData, state, deadline, rod?.drop || null, opts).catch(() => ({ tried: 0, picked: 0 }));
 }
 
 async function collectPhase(bot, state, v2, ctx, deps, activation, preflightRod = null) {

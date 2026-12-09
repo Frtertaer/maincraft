@@ -31484,6 +31484,51 @@ const mkCtx = (world, over = {}) => ({
         magmaOut?.message === "blaze melee-threat counter magma_cube" && magmaB._hist.includes("attack:magma_cube"),
       `low=${lowOut?.message}/${low.b._hist.join(",")} healthy=${healthyOut?.message}/${healthy.b._hist.join(",")} magma=${magmaOut?.message}/${magmaB._hist.join(",")}`
     );
+
+    {
+      const w = mkW212(true);
+      const b = mkB212(w, new Vec3(-5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+      addPack212(b);
+      const validated = rod212(9211, -3.8, 0.5);
+      b.entities[9211] = validated;
+      b.entities[9212] = { id: 9212, name: "item", isValid: true, position: new Vec3(-3.42, 48, 0.5), getDroppedItem: () => ({ name: "blaze_powder", count: 1 }) };
+      const liveEntities = b.entities;
+      let firstArg = null;
+      let targetDrop = null;
+      let optsSeen = null;
+      let visibleItems = "";
+      let stableDuringAwait = false;
+      const deps = v2Deps212(b, {
+        pickupDrops: async (bb, mc, state, deadline, target, opts) => {
+          firstArg = bb;
+          targetDrop = target;
+          optsSeen = opts;
+          await new Promise((resolve) => setImmediate(resolve));
+          stableDuringAwait = b.entities === liveEntities;
+          visibleItems = Object.values(bb.entities || {}).filter((e) => e?.name === "item").map((e) => String(e.id)).sort().join(",");
+          return { tried: 1, picked: 1 };
+        },
+      });
+      const out = await v2m212.blazeFarmV2Step(b, mkV2State212("BAIT", lane212), ctx212(() => {}), deps);
+      check(
+        "iter212b pickupValidatedRodDrop never mutates live bot.entities during await and filters strictly by validated drop id (rejecting adjacent item within 0.75m with different id)",
+        out?.message === "blaze v2 collect rod +1" && targetDrop === validated && optsSeen?.onlyDropId === 9211 && visibleItems === "9211" &&
+          stableDuringAwait && b.entities === liveEntities && firstArg && firstArg !== b && firstArg.entities !== liveEntities,
+        `out=${out?.message} target=${targetDrop?.id} opts=${JSON.stringify(optsSeen || null)} visible=${visibleItems} stable=${stableDuringAwait}/${b.entities === liveEntities} proxy=${firstArg !== b}`
+      );
+    }
+
+    {
+      const down = mkPiglinCase({ hp: 10, shieldUp: false });
+      const downOut = await prog212.split5BlazeFarmStep(down.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, down.st, () => {}, seed);
+      const retreatInput = down.b._hist.some((h) => /^(back|left|right|forward)=true$/.test(h));
+      check(
+        "iter212b lowHpShieldDropGuard fires even when shield is DOWN at entry (hp=10 armor=0 unpinned piglin), raises shield without counter-trade, and routes cleanly into breakaway/recovery",
+        downOut?.message === "blaze melee-threat breakaway piglin" && down.b._hist.includes("activate:true") && down.b._shieldUseActive === true &&
+          retreatInput && !down.b._hist.includes("attack:piglin") && !down.b._hist.includes("deactivate"),
+        `out=${downOut?.message} hist=${down.b._hist.join(",")} shield=${down.b._shieldUseActive}`
+      );
+    }
   }
 }
 

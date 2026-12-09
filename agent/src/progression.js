@@ -28032,7 +28032,7 @@ function split5MeleeBreakCell(bot, threatPos) {
 }
 
 async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = null, deadline = Infinity, opts = null) {
-  const shieldUpAtEntry = bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
+  const shieldActiveAtEntry = bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
   const threatPos = threat?.e?.position || threat?.position || null;
   const entity = threat?.e || threat;
   const threatName = threat?.name || entity?.name || "unknown";
@@ -28357,20 +28357,28 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // unpinned melee body still leaves a breakaway cell. A truly pinned body
   // keeps the counterhit — that is the iter154/CombatReflex last resort.
   const lowHpShieldDropGuard = () => {
-    if (!shieldUpAtEntry) return false;
     if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(threatName)) return false;
-    if (!(Number(bot?.health ?? 20) <= 12)) return false;
+    const hp = Number(bot?.health ?? 20);
+    if (!(hp <= 12)) return false;
+    if (!split5HasShield(bot)) return false;
     const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
     const armor = Number(armorPoints(worn) || 0);
     if (!Number.isFinite(armor) || armor > 0) return false;
-    return !!split5MeleeBreakCell(bot, threatPos);
+    if (!split5MeleeBreakCell(bot, threatPos)) return false;
+    if (hp <= 10 || !freshHurt) return true;
+    return shieldActiveAtEntry;
   };
+  if (lowHpShieldDropGuard()) {
+    await split5AimShield(bot, threatPos, { force: true });
+    await breakAway();
+    return split5FarmResult(`blaze melee-threat breakaway ${threatName}`, rods);
+  }
   if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
     await split5AimShield(bot, threatPos, { force: true });
     const meFresh = bot?.entity?.position;
     const dFresh = meFresh && threatPos ? dist3(meFresh, threatPos) : Infinity;
     const canCounterFresh = !!(entity?.position && meFresh && dFresh <= 3.4 && Math.abs((entity.position?.y ?? meFresh.y) - meFresh.y) <= 2.4 && split5LineOfSight(bot, meFresh, entity.position));
-    if (canCounterFresh && typeof bot.attack === "function" && !lowHpShieldDropGuard()) {
+    if (canCounterFresh && typeof bot.attack === "function") {
       const weaponFresh = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weaponFresh || bot.heldItem) {
         try {
@@ -28409,7 +28417,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const me = bot?.entity?.position;
     const d = me && threatPos ? dist3(me, threatPos) : Infinity;
     const canCounter = !!(entity?.position && me && d <= 3.4 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
-    if (canCounter && typeof bot.attack === "function" && !lowHpShieldDropGuard()) {
+    if (canCounter && typeof bot.attack === "function") {
       const weapon = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weapon || bot.heldItem) {
         try {
@@ -33333,8 +33341,11 @@ function split5FarmResult(message, rods) {
   return { ok: true, phase: "blaze", message, milestone: rods >= 7 ? "BLAZE_RODS" : "BLAZE_FIGHT" };
 }
 
-async function split5PickupDrops(bot, mcData, state, deadline) {
-  const drops = split5RodDrops(bot, state, 24).filter((hit) => !split5DropPickupCooled(state, hit?.e));
+async function split5PickupDrops(bot, mcData, state, deadline, targetDrop = null, opts = null) {
+  const onlyDropId = opts?.onlyDropId;
+  const drops = split5RodDrops(bot, state, 24)
+    .filter((hit) => onlyDropId == null || hit?.e?.id === onlyDropId)
+    .filter((hit) => !split5DropPickupCooled(state, hit?.e));
   const countDrops = () => countItem(bot, (i) => SPLIT5_ROD_DROP_RE.test(i?.name || ""));
   let tried = 0;
   let picked = 0;
