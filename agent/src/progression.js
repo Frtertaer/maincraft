@@ -33440,8 +33440,19 @@ async function split5SpawnerVantageAct(bot, mcData, state, spawnerPos, blazes, d
   return { moved: false, reason: dangerAbort ? "danger" : failed ? "move-refused" : "no-step" };
 }
 
+function split5ClearLocalHandoffNoProg(state) {
+  if (!state || typeof state !== "object") return;
+  delete state._split5LocalHandoffNoProg;
+  state._split5LocalHandoffNoProgN = 0;
+}
+
 function split5NoteDone(bot, state, log) {
   const rods = countItem(bot, (i) => i?.name === "blaze_rod");
+  if (state && typeof state === "object") {
+    const seenRods = Number(state._split5RodsSeen);
+    if (Number.isFinite(seenRods) && rods > seenRods) split5ClearLocalHandoffNoProg(state);
+    state._split5RodsSeen = rods;
+  }
   if (rods < 7) return rods;
   if (state && typeof state === "object") {
     state.split5BlazeDone = state.split5BlazeDone || { at: Date.now(), rods };
@@ -35867,6 +35878,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         }
         return split5FarmResult("spawner overhead descent refused", rods);
       }
+      const crowdSpawnerKey = split5UnreachKey(spawner.position);
+      const localHandoffNoProgN = (now = Date.now()) => {
+        const rec = state?._split5LocalHandoffNoProg;
+        return rec?.key === crowdSpawnerKey && now - Number(rec.at || 0) <= 45000 ? Number(rec.n || 0) : 0;
+      };
       const spot = split5SpawnerStand(bot, spawner.position, state);
       const shelfBypass = split5ShelfBypassWanted(bot, spawner.position);
       let moved = false;
@@ -35921,15 +35937,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           state._split5OccupiedStand = { key: split5UnreachKey(spawner.position), at: Date.now(), x: spot.x, y: spot.y, z: spot.z, moved: standMoved };
           log?.(`[blaze-farm] occupied-stand no-net-progress cell=${spot.x},${spot.y},${spot.z} moved=${standMoved.toFixed(2)}`);
         } else if (state?._split5OccupiedStand?.key === split5UnreachKey(spawner.position)) {
-          if (standMoved >= 0.35) state._split5LocalHandoffNoProgN = 0;
           delete state._split5OccupiedStand;
         }
+        if (moved === true && standMoved >= 0.35) split5ClearLocalHandoffNoProg(state);
       }
       const standContact = await contactAfterApproach(rods);
       if (standContact) return standContact;
       const microHorizontal = Math.hypot(spawner.position.x - bot.entity.position.x, spawner.position.z - bot.entity.position.z);
       const microVertical = Math.abs(spawner.position.y - bot.entity.position.y);
-      const crowdSpawnerKey = split5UnreachKey(spawner.position);
       const crowdStallNoteMove = () => {
         const rec = state?._split5CrowdHoldStall;
         if (!rec || typeof rec !== "object") return;
@@ -36045,7 +36060,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (!rec) return null;
         return await crowdStallExit(rec, crowdStallAgeMs(rec), true);
       };
-      if (standOccupied && !moved && v2Ctx && v2Deps && Number(state?._split5LocalHandoffNoProgN || 0) < 3) {
+      if (standOccupied && !moved && v2Ctx && v2Deps && localHandoffNoProgN() < 3) {
         const localScan = scanBlazeFarmV2Lanes(bot, state, v2Ctx, v2Deps);
         if ((localScan?.lanes || []).some((lane) => lane?.local === true)) {
           state._blazeV2NoLaneHandoffAt = Date.now();
@@ -36059,11 +36074,14 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             const handoffProgress = localV2.combatProgress === true || handoffMoved >= 0.35 || rodsAfterHandoff > rodsBeforeHandoff;
             if (localV2.combatProgress === true) crowdStallNoteHit();
             if (handoffProgress) {
-              if (state && typeof state === "object") state._split5LocalHandoffNoProgN = 0;
+              split5ClearLocalHandoffNoProg(state);
               return split5FarmResult(localV2.message, rods);
             }
-            const noProgN = Number(state?._split5LocalHandoffNoProgN || 0) + 1;
-            if (state && typeof state === "object") state._split5LocalHandoffNoProgN = noProgN;
+            const noProgN = localHandoffNoProgN() + 1;
+            if (state && typeof state === "object") {
+              state._split5LocalHandoffNoProg = { key: crowdSpawnerKey, n: noProgN, at: Date.now() };
+              state._split5LocalHandoffNoProgN = noProgN;
+            }
             if (noProgN < 3) return split5FarmResult(localV2.message, rods);
           }
         }
@@ -36132,6 +36150,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           } catch {}
         }
         moved = !zeroNetProgress && (stepped === "went" || stepped === "near");
+        if (moved) split5ClearLocalHandoffNoProg(state);
       }
       // A validated cage is persistent structural memory, not a disposable
       // entity target. Positional blacklisting here used to hand control to

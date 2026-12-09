@@ -32629,6 +32629,98 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const wLane = mkW215();
+    for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) if (!(x >= 1 && x <= 3 && z === 0)) wLane.del(x, 47, z);
+    const bLane = mkB215(wLane, new Vec3(3.5, 48, 0.5));
+    const packLane = putPack215(bLane, [blaze215(1, -0.4, 0.5), blaze215(2, -0.8, 0.1), blaze215(3, -0.2, -0.2), blaze215(4, -0.7, -0.5)]);
+    bLane.entities[991] = { id: 991, name: "zombified_piglin", type: "mob", isValid: true, position: new Vec3(3.2, 48, 0.5), width: 0.6, height: 1.8 };
+    const losLocal = (from, to) => {
+      const fx = Math.floor(from.x), fy = Math.floor(from.y), fz = Math.floor(from.z);
+      const target = Math.abs(Number(to.x) + 0.4) < 0.01 && Math.abs(Number(to.z) - 0.5) < 0.01;
+      return { open: false, partial: fy === 48 && fz === 0 && fx === 2 && target, block: nb215("iron_bars", { x: 1, y: 49, z: 0 }) };
+    };
+    const depsLocal = deps215(bLane, wLane, { losStatus: losLocal });
+    const scanLocal = v2m215.scanBlazeFarmV2Lanes(bLane, {}, ctx215(() => {}, { blazes: packLane }), depsLocal);
+    const coverLocal = { x: 2, y: 48, z: 0 };
+    const retreatLocal = { x: 3, y: 48, z: 0 };
+    const outerLocal = { kind: "outer", coverCell: coverLocal, peekCell: coverLocal, retreatCell: retreatLocal, edgeTargetId: 1, natural: true, losCount: 0, actionablePeek: true, nearest: 2.9 };
+    const laneLocal = { key: "stale-angle", angle: 180, coverCell: coverLocal, peekCell: coverLocal, retreatCell: retreatLocal, edgeTargetId: 1, natural: true, local: true, losCount: 0, actionablePeek: true, nearest: 2.9, travelDist: 1, botCell: retreatLocal, edgeStepCell: coverLocal, nodes: [outerLocal] };
+    const stLocal = { _split5CampDemoteExit: { key: "0,48,0" }, ...mkV2State215("PEEK_HIT", laneLocal) };
+    const outsLocal = [];
+    for (let i = 0; i < 3; i++) outsLocal.push((await v2m215.blazeFarmV2Step(bLane, stLocal, ctx215(() => {}, { blazes: packLane }), depsLocal))?.message || "null");
+
+    const wEmpty = mkW215(null);
+    const bEmpty = mkB215(wEmpty, new Vec3(3.5, 48, 0.5));
+    const packEmpty = putPack215(bEmpty);
+    let microEmpty = 0, demoteEmpty = 0;
+    const laneGone = { key: "gone", angle: 0, coverCell: coverLocal, peekCell: coverLocal, retreatCell: retreatLocal, local: true, botCell: retreatLocal, edgeStepCell: coverLocal, nodes: [outerLocal] };
+    const stEmpty = { _split5CampDemoteExit: { key: "0,48,0" }, ...mkV2State215("ROTATE_LANE", laneGone) };
+    const depsEmpty = deps215(bEmpty, wEmpty, {
+      blazeFarmMicroStep: async () => { microEmpty += 1; return { moved: false, reason: "probe-refused" }; },
+      demoteSpawner: () => { demoteEmpty += 1; },
+    });
+    const outEmpty = await v2m215.blazeFarmV2Step(bEmpty, stEmpty, ctx215(() => {}, { blazes: packEmpty }), depsEmpty);
+    check(
+      "iter215c local-override excludes failed lane in hasOtherLocal and rotatePhase exits with delete+backoff+null when no local lanes remain under override",
+      scanLocal.lanes.length === 1 && scanLocal.lanes[0]?.local === true && scanLocal.lanes[0]?.coverCell?.x === 2 && scanLocal.lanes[0]?.angle !== laneLocal.angle &&
+        /retreat-blocked/.test(outsLocal[0] || "") && /retreat-blocked/.test(outsLocal[1] || "") && outsLocal[2] === "null" &&
+        !stLocal._blazeFarmV2 && stLocal._blazeV2Backoff?.reason === "local-strict-reject" &&
+        outEmpty === null && !stEmpty._blazeFarmV2 && stEmpty._blazeV2Backoff?.reason === "local-override-no-lane" && microEmpty === 0 && demoteEmpty === 0,
+      `scan=${scanLocal.lanes.map((l) => `${l.key}:${l.coverCell?.x},${l.coverCell?.y},${l.coverCell?.z}:${l.angle}`).join("|")} outs=${outsLocal.join("|")} backoff=${JSON.stringify(stLocal._blazeV2Backoff || null)} empty=${outEmpty?.message || "null"}/${JSON.stringify(stEmpty._blazeV2Backoff || null)} micro=${microEmpty} demote=${demoteEmpty}`
+    );
+  }
+
+  {
+    const mcHand = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+    const mkHandoff = (rec, mode) => {
+      const w = mkW215();
+      for (const z of [-2, -1, 0, 2, 3]) for (const y of [49, 50]) w.set(3, y, z, "nether_bricks");
+      const b = mkB215(w, new Vec3(5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "iron_pickaxe", count: 1 }], true);
+      const pack = [blaze215(511, 0.2, 1.8), blaze215(512, 0.6, 0), blaze215(513, 0.9, -0.2), blaze215(514, 0.4, -0.4)];
+      const setPack = (on) => {
+        for (const blaze of pack) {
+          if (on) b.entities[blaze.id] = blaze;
+          else delete b.entities[blaze.id];
+        }
+      };
+      setPack(false);
+      b.pathfinder.setGoal = function (g) {
+        this.goal = g;
+        if (g) {
+          setPack(true);
+          const moveGoal = (mode === "stand" && g.x === 2 && g.y === 48 && g.z === 1) || (mode === "approach" && g.x === 0 && g.y === 48 && g.z === 0);
+          if (moveGoal) b.entity.position.x -= 0.6;
+          setImmediate(() => b.emit("goal_reached", g));
+        }
+      };
+      const st = { fortressContact: true, _split5CombatProgressAt: Date.now() };
+      if (rec) st._split5LocalHandoffNoProg = rec;
+      return { b, st };
+    };
+    const runHandoff = async (rec, mode) => {
+      const h = mkHandoff(rec, mode);
+      const out = await prog215.split5BlazeFarmStep(h.b, mcHand, h.st, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      return { ...h, out };
+    };
+    const scoped = await runHandoff({ key: "9,48,9", n: 3, at: Date.now() }, "none");
+    const approach = await runHandoff({ key: "0,48,0", n: 3, at: Date.now() }, "approach");
+    const stand = await runHandoff({ key: "0,48,0", n: 2, at: Date.now() }, "stand");
+    const wRod = mkW215();
+    wRod.del(0, 48, 0);
+    const bRod = mkB215(wRod, new Vec3(5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "blaze_rod", count: 1 }], true);
+    const stRod = { fortressContact: true, _split5RodsSeen: 0, _split5LocalHandoffNoProg: { key: "0,48,0", n: 2, at: Date.now() } };
+    const outRod = await prog215.split5BlazeFarmStep(bRod, mcHand, stRod, () => {}, {});
+    check(
+      "iter215c zero-progress local V2 handoff counter is scoped per spawner and resets on real movement/approach progress outside handoff",
+      /^blaze v2 /.test(scoped.out?.message || "") && scoped.st._split5LocalHandoffNoProg?.key === "0,48,0" && Number(scoped.st._split5LocalHandoffNoProg?.n || 0) === 1 &&
+        approach.out?.message === "approach blaze spawner" && !approach.st._split5LocalHandoffNoProg &&
+        stand.out?.message === "approach blaze spawner" && !stand.st._split5LocalHandoffNoProg &&
+        outRod === null && !stRod._split5LocalHandoffNoProg && Number(stRod._split5RodsSeen || 0) === 1,
+      `scoped=${scoped.out?.message}/${JSON.stringify(scoped.st._split5LocalHandoffNoProg || null)} approach=${approach.out?.message}/${JSON.stringify(approach.st._split5LocalHandoffNoProg || null)} stand=${stand.out?.message}/${JSON.stringify(stand.st._split5LocalHandoffNoProg || null)} rod=${outRod?.message || "null"}/${JSON.stringify(stRod._split5LocalHandoffNoProg || null)}/${stRod._split5RodsSeen}`
+    );
+  }
+
   }
 }
 

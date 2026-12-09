@@ -1831,11 +1831,12 @@ async function localPeekFailure(bot, state, v2, ctx, deps, activation, lane, rea
     recordLaneEdgeVeto(bot, state, ctx, lane, activation?.pack, "local-strict-reject", deps);
     const failAt = Date.now();
     const override = v2DemoteOverride(bot, state, ctx?.spawnerPos, deps, failAt);
+    const failedCoverKey = cellKey(v2?.lane?.coverCell || lane?.coverCell);
     blacklistLane(v2, failAt);
     let hasOtherLocal = false;
     if (override.active) {
       const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx?.spawnerPos, blazes: activation?.pack, now: failAt }, deps);
-      hasOtherLocal = !!(scan?.lanes || []).some(localLaneUsable);
+      hasOtherLocal = !!(scan?.lanes || []).some((l) => localLaneUsable(l) && cellKey(l?.coverCell) !== failedCoverKey);
     }
     if (override.active && !hasOtherLocal) {
       if (state && typeof state === "object") {
@@ -2528,10 +2529,18 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const inCloseRange = v2InCloseRange(meNow, spawnerC);
   const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx.spawnerPos, blazes: activation.pack, now }, deps);
   let lanes = scan.lanes || [];
-  if (v2DemoteOverride(bot, state, ctx.spawnerPos, deps, now).active) lanes = lanes.filter(localLaneUsable);
+  const override = v2DemoteOverride(bot, state, ctx.spawnerPos, deps, now);
+  if (override.active) lanes = lanes.filter(localLaneUsable);
   if (finite(v2.lastFailedAngle)) {
     const strict = lanes.filter((lane) => angleDiff(lane.angle, v2.lastFailedAngle) >= 60);
     if (strict.length) lanes = strict;
+  }
+  if (!lanes.length && override.active) {
+    if (state && typeof state === "object") {
+      delete state._blazeFarmV2;
+      state._blazeV2Backoff = { key: cellKey(ctx.spawnerPos), at: now, until: now + V2_FAR_BACKOFF_MS, reason: "local-override-no-lane" };
+    }
+    return null;
   }
   if (lanes.length) {
     selectLane(v2, lanes[0], now);
