@@ -32188,6 +32188,34 @@ const mkCtx = (world, over = {}) => ({
       `swing=${swingAccepted} null=${nullYawAccepted}/${nullYawRegistered} direct=${directSwingAccepted}/${directRegistered} reg=${awayRegistered} contact=${contactD}`
     );
   }
+
+  {
+    const run214b = async (hp, feetFire, z1, z2) => {
+      const w = mkW214();
+      w.set(1, 48, 0, "nether_bricks"); w.set(1, 49, 0, "nether_bricks");
+      const b = mkB214(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: hp });
+      const ev = [];
+      const baseLook = b.lookAt.bind(b);
+      const baseCtl = b.setControlState.bind(b);
+      b.lookAt = async (pos, force) => { ev.push({ t: "l", x: pos.x, z: pos.z }); return baseLook(pos, force); };
+      b.setControlState = (k, v) => { ev.push({ t: "c", k, v }); return baseCtl(k, v); };
+      const wither = { id: 1501, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(3.3, 48, 0.5), width: 0.7, height: 2.4 };
+      const blazes = [z1, z2].map((z, i) => ({ id: 1502 + i, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(0.7 + i * 0.5, 48, z), width: 0.6, height: 1.8 }));
+      b.entities[1501] = wither; b.entities[1502] = blazes[0]; b.entities[1503] = blazes[1];
+      await prog214.split5BlazeSafetyResponse(b, { itemsByName: {}, blocksByName: {} }, {}, { reason: "recovery", cover: true, feetFire, direct: [blazes[0]], nearby: blazes }, blazes, null, Date.now() + 1400).catch(() => null);
+      const at = ev.findIndex((e) => e.t === "c" && e.k === "sprint" && e.v === false);
+      return at < 0 ? [] : ev.slice(at, at + 20).filter((e) => e.t === "l");
+    };
+    const critLooks214b = await run214b(16, false, 5.0, 5.6);
+    const quickLooks214b = await run214b(18, true, 4.2, 4.8);
+    const meleeLocked214b = (looks) => looks.length > 0 && looks.every((p) => Math.abs(p.x - 3.3) < 0.05 && Math.abs(p.z - 0.5) < 0.05);
+    check(
+      "iter214b split5BlazeSafetyResponseInner quickBackpedal/criticalBackpedal locks shield aim on close melee mob (<=4.0m) with lockThreatAim instead of turning toward blaze",
+      meleeLocked214b(critLooks214b) && meleeLocked214b(quickLooks214b),
+      `crit=${JSON.stringify(critLooks214b)} quick=${JSON.stringify(quickLooks214b)}`
+    );
+  }
+
 }
 
 console.log(

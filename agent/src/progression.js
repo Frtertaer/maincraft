@@ -31467,7 +31467,10 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     }
   };
   const walloffAttempt = (...args) => guardedAttempt(() => split5BlazeLosWall(...args));
-  const backpedalAttempt = (...args) => guardedAttempt(() => split5ShieldForwardBackpedal(...args));
+  const backpedalAttempt = (botArg, aimPos, backpedalDeadline, avoid) => guardedAttempt(() => {
+    const meleeAim = currentMeleeAim();
+    return split5ShieldForwardBackpedal(botArg, meleeAim || aimPos, backpedalDeadline, avoid, meleeAim ? { lockThreatAim: true } : null);
+  });
   const deepRetreatAttempt = (...args) => guardedAttempt(() => split5DeepRetreat(...args));
   const retreatAttempt = (...args) => guardedAttempt(() => split5RetreatFrom(...args));
   const coverStepAttempt = (...args) => guardedAttempt(() => split5CoverStep(...args));
