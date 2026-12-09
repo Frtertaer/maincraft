@@ -32722,6 +32722,232 @@ const mkCtx = (world, over = {}) => ({
   }
 
   }
+// iter216: melee-over-blaze aim ownership, armorless wither shield priority,
+// pinned shield-hold, bailout-held convergence, and honest local-V2 scan diagnostics.
+{
+  const { CombatReflex: CombatReflex216 } = await import("./combat-reflex.js");
+  const prog216 = await import("./progression.js");
+  const v2m216 = await import("./nether-blaze-farm.js");
+  const mc216 = { itemsByName: {}, blocksByName: {}, itemsById: {} };
+  const key216 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb216 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|fire|soul_fire|lava|flowing_lava)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    canHarvest: () => true,
+    type: /^(air|cave_air|void_air)$/.test(name) ? 0 : 1,
+    getProperties: () => ({}),
+  });
+  const mkW216 = (floor = false) => {
+    const map = new Map();
+    return {
+      map,
+      set(x, y, z, n) { map.set(key216(x, y, z), n); },
+      nameAt(x, y, z) { return map.get(key216(x, y, z)) || (floor && Math.floor(y) === 47 ? "netherrack" : "air"); },
+      blockAt(p) { return nb216(this.nameAt(p.x, p.y, p.z), p); },
+    };
+  };
+  const mkB216 = (w, pos = new Vec3(0.5, 48, 0.5), items = [], over = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = {
+      username: "selftest216",
+      entity: { id: 216000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.filter((it) => (it.count || 0) > 0), slots }, heldItem: items.find((it) => /sword|axe/.test(it?.name || "")) || items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {}, entitiesByName: {} },
+      blockAt(p) { return w.blockAt(p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) {
+        controls[k] = v; hist.push(`${k}=${v}`);
+        if (bot._move216 && v && /^(back|forward|left|right)$/.test(k) && bot._look) {
+          const p = bot.entity.position;
+          const face = bot._look;
+          const yaw = Math.atan2(-(face.x - p.x), -(face.z - p.z));
+          const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+          const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+          let mx = 0, mz = 0;
+          if (k === "forward") { mx = fx; mz = fz; }
+          if (k === "back") { mx = -fx; mz = -fz; }
+          if (k === "right") { mx = rx; mz = rz; }
+          if (k === "left") { mx = -rx; mz = -rz; }
+          const len = Math.hypot(mx, mz) || 1;
+          bot.entity.position = new Vec3(p.x + mx / len * 0.35, p.y, p.z + mz / len * 0.35);
+        }
+      },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = 20; },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); return true; }, digTime: () => 50, stopDigging() {},
+      placeBlock: async () => { hist.push("place"); },
+      chat() {}, on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+      _hist: hist, _controls: controls,
+    };
+    Object.assign(bot, over);
+    return bot;
+  };
+  const blaze216 = (id, x, z, y = 48) => ({ id, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8, velocity: new Vec3(0, 0, 0) });
+
+  {
+    const w = mkW216(true);
+    const b = mkB216(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 15 });
+    const wither = { id: 21601, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.4, 48, 0.5), width: 0.7, height: 2.4, velocity: new Vec3(0, 0, 0) };
+    const blaze = blaze216(21602, -2.2, 0.5);
+    b.entities[21601] = wither; b.entities[21602] = blaze;
+    b._lastHurtAt = Date.now() - 180;
+    const logs = [];
+    const reflex = new CombatReflex216({ bot: b, cfg: {}, log: (m) => logs.push(m) });
+    const faces = [];
+    const origFace = reflex._faceThreat.bind(reflex);
+    reflex._faceThreat = (pos, owner = null) => { faces.push({ x: pos?.x, z: pos?.z, owner }); return origFace(pos, owner); };
+    await reflex._tick();
+    b._lastHurtAt = Date.now() - 100;
+    reflex._lastHurtAt = b._lastHurtAt;
+    const guard = reflex._lowHpWitherShieldGuard(wither, 15, 1.9) === true;
+    const hitsBefore = reflex._stats.hits;
+    await reflex._meleeHit(wither, { plain: true, reblock: true });
+    const noBlazeHijack = !faces.some((f) => Math.abs(Number(f.x) - Number(blaze.position.x)) < 0.05 && Math.abs(Number(f.z) - Number(blaze.position.z)) < 0.05);
+    const hurtLine = logs.find((m) => /^\[combat-hurt\] /.test(m)) || "";
+    const sf = new CombatReflex216({ bot: b, cfg: {}, log: () => {} });
+    sf._tickImpl = async () => { await new Promise((resolve) => setTimeout(resolve, 25)); return true; };
+    const firstTick = sf._tick();
+    const secondTick = await sf._tick();
+    await firstTick;
+    check(
+      "iter216 CombatReflex _tick single-flight and non-blaze melee contact blocks closeBlaze _faceThreat hijack, while hp<16 freshHurt wither enables shield-priority and emits combat-hurt telemetry",
+      secondTick === false && noBlazeHijack && guard && reflex._stats.hits === hitsBefore && !b._hist.includes("attack:wither_skeleton") &&
+        /hp=15\.0/.test(hurtLine) && /threat=wither_skeleton@/.test(hurtLine) && /shield=\d/.test(hurtLine) && /offhand=1/.test(hurtLine) && /yawOwner=/.test(hurtLine) && /yawDeltaDeg=/.test(hurtLine),
+      `sf=${secondTick} guard=${guard} faces=${JSON.stringify(faces)} hurt=${hurtLine} hist=${b._hist.join(",")}`
+    );
+  }
+
+  {
+    const w = mkW216(false);
+    w.set(0, 47, 0, "nether_bricks");
+    const b = mkB216(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], { health: 12, food: 20 });
+    b.entities[21611] = { id: 21611, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.7, 48, 0.5), width: 0.7, height: 2.4, velocity: new Vec3(0, 0, 0) };
+    b.entities[21612] = blaze216(21612, 20.5, 0.5);
+    b._lastHurtAt = Date.now() - 250;
+    const out = await prog216.split5BlazeFarmStep(b, mc216, { fortressContact: true }, () => {}, { spawner: { x: 6, y: 48, z: 0 } });
+    check(
+      "iter216 lowHpPinnedShieldHold at armor=0 hp<=12 with active close melee holds shield without pre-hold emergency wall drop",
+      out?.message === "blaze melee-threat shield-hold wither_skeleton" && !b._hist.includes("place") && !b._hist.includes("attack:wither_skeleton") && !b._hist.includes("deactivate") && b._shieldUseActive === true,
+      `out=${out?.message} hist=${b._hist.join(",")}`
+    );
+  }
+
+  {
+    const rim216 = (() => {
+      const w = mkW216(false);
+      w.set(0, 47, 0, "nether_bricks");
+      return w;
+    });
+    const danger216 = (pack) => ({ reason: "low-hp", cover: true, hurtCount: 1, direct: pack, nearby: pack });
+    const bPoke = mkB216(rim216(), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }], { health: 16, food: 20 });
+    const packPoke = [blaze216(21621, 2.0, 0.5)];
+    for (const blaze of packPoke) bPoke.entities[blaze.id] = blaze;
+    const stPoke = { fortressContact: true };
+    await prog216.split5BlazeSafetyResponse(bPoke, mc216, stPoke, danger216(packPoke), packPoke, null, Date.now() + 4000);
+    if (stPoke._split5BailoutHeldCell) stPoke._split5BailoutHeldAt = Date.now();
+    const secondPoke = await prog216.split5BlazeSafetyResponse(bPoke, mc216, stPoke, danger216(packPoke), packPoke, null, Date.now() + 4000);
+
+    const bWall = mkB216(rim216(), new Vec3(0.5, 48, 0.5), [{ name: "netherrack", count: 4 }], { health: 16, food: 20 });
+    const packWall = [blaze216(21622, 2.0, 0.5)];
+    for (const blaze of packWall) bWall.entities[blaze.id] = blaze;
+    const stWall = { fortressContact: true };
+    await prog216.split5BlazeSafetyResponse(bWall, mc216, stWall, danger216(packWall), packWall, null, Date.now() + 4000);
+    if (stWall._split5BailoutHeldCell) stWall._split5BailoutHeldAt = Date.now();
+    await prog216.split5BlazeSafetyResponse(bWall, mc216, stWall, danger216(packWall), packWall, null, Date.now() + 4000);
+    const diagWall = stWall._split5BailoutDiag || "";
+
+    const bClutch = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 16, food: 20 });
+    bClutch._move216 = true;
+    const packClutch = [blaze216(21631, 2.0, 0.5), blaze216(21632, 6.5, 2.5), blaze216(21633, -4.5, 6.5)];
+    for (const blaze of packClutch) bClutch.entities[blaze.id] = blaze;
+    const stClutch = { fortressContact: true, _split5BailoutHeld: { n: 2, at: Date.now(), x: 0.5, y: 48, z: 0.5, hp: 16 } };
+    const clutch = await prog216.split5BailoutHeldClutch(bClutch, mc216, stClutch, null, null, Date.now() + 1800);
+    check(
+      "iter216 finishBailoutHeld at held.n>=2 nearest<=2.2 runs emergency poke first with reserved budget (bypassing hp<17 gate), reports structured wall fail reason, and triggers early clutch on pack10>=3 at hp<=16",
+      secondPoke?.message === "blaze bailout defensive-swing" && bPoke._hist.includes("attack:blaze") &&
+        /wall:(?:place-fail|no-face|deadline|hot|foe-cell|own-cell|no-mat|melee-abort)/.test(diagWall) && /pack6=\d+ pack10=\d+/.test(diagWall) &&
+        clutch === "blaze bailout clutch-break",
+      `poke=${secondPoke?.message}/${bPoke._hist.join(",").slice(0,160)} diag=${diagWall} clutch=${clutch}/${bClutch._hist.join(",").slice(0,120)}`
+    );
+  }
+
+  const v2Deps216 = (b, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+    hasShield: () => true,
+    feetFire: () => false,
+    botBurning: () => false,
+    losStatus: () => ({ open: false, partial: false, block: null }),
+    pathFloorOk: () => true,
+    openCell: () => true,
+    dropSafe: () => true,
+    blockAt: (bb, x, y, z) => bb.blockAt(new Vec3(x, y, z)),
+    isAir: (x) => !x || /^(air|cave_air|void_air)$/.test(x.name || ""),
+    hotKind: () => null,
+    pickBridgeItem: () => null,
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: () => ({ allowOpenChase: true, reason: "test" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }),
+    shieldedBlazePoke: async () => ({ swung: false }),
+    rodDrops: () => [], pickupDrops: async () => ({ tried: 0, picked: 0 }), demoteSpawner: () => {},
+    ...over,
+  });
+
+  {
+    const b = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    const pack = [blaze216(21641, 6.0, 0.5), blaze216(21642, 6.4, 1.1), blaze216(21643, 6.3, -0.2)];
+    for (const blaze of pack) b.entities[blaze.id] = blaze;
+    const losRadius = (from, to) => {
+      const atPeek = Math.abs(Number(from.x) - 2.5) < 0.02 && Math.abs(Number(from.z) - 2.5) < 0.02;
+      const target = Math.abs(Number(to.x) - 6.0) < 0.02 && Math.abs(Number(to.z) - 0.5) < 0.02;
+      return { open: !!(atPeek && target), partial: false, block: null };
+    };
+    const scan = v2m216.scanBlazeFarmV2Lanes(b, {}, { spawnerPos: new Vec3(4, 48, 0), blazes: pack, now: Date.now() }, v2Deps216(b, { losStatus: losRadius }));
+    const local = (scan?.lanes || []).find((lane) => lane?.local === true && lane.coverCell?.x === 0 && lane.coverCell?.z === 0);
+    const peekDx = local ? Math.abs(Number(local.peekCell?.x) - 0) : 0;
+    const peekDz = local ? Math.abs(Number(local.peekCell?.z) - 0) : 0;
+    check(
+      "iter216 local V2 findLocalPeekCell finds radius-3 corner peek with protectivePathExists while keeping scan hit.d<=9.5 and cover open=0",
+      !!local && local.peekCell?.x === 2 && local.peekCell?.z === 2 && Math.hypot(peekDx, peekDz) > 2.5 && Math.hypot(peekDx, peekDz) <= 3.15 &&
+        Number(local.losCount) === 0 && local.actionablePeek === true && Number(local.nearest) >= 2.75,
+      `scan=${JSON.stringify(scan && { reason: scan.reason, lanes: scan.lanes.length, local: local && { cover: local.coverCell, peek: local.peekCell, los: local.losCount, nearest: local.nearest, actionable: local.actionablePeek }, rejected: scan.rejected })}`
+    );
+  }
+
+  {
+    const b = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    const pack = [blaze216(21651, 6.0, 0.5), blaze216(21652, 6.4, 1.1), blaze216(21653, 6.3, -0.2)];
+    for (const blaze of pack) b.entities[blaze.id] = blaze;
+    const scan = v2m216.scanBlazeFarmV2Lanes(b, {}, { spawnerPos: new Vec3(4, 48, 0), blazes: pack, now: Date.now() }, v2Deps216(b));
+    const keys = ["npStand", "npClose", "npVis", "npOpen", "npFar"];
+    const bFar = mkB216(mkW216(true), new Vec3(-12.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    for (const blaze of pack) bFar.entities[blaze.id] = blaze;
+    const directFar = v2m216.scanBlazeFarmV2Lanes(bFar, {}, { spawnerPos: new Vec3(0, 48, 0), blazes: pack, now: Date.now() }, v2Deps216(bFar));
+    const farLogs = [];
+    const actFar = v2m216.blazeFarmV2Activation(bFar, {}, { spawnerPos: new Vec3(0, 48, 0), blazes: pack, now: Date.now(), log: (m) => farLogs.push(m) }, v2Deps216(bFar));
+    check(
+      "iter216 V2 scanBlazeFarmV2Lanes reports granular noPeek sub-counters (npStand/npClose/npVis/npOpen/npFar) and logs outside-local-access beyond LOCAL_SCAN_HD",
+      keys.every((k) => Number.isFinite(scan?.rejected?.[k])) && Number(scan?.rejected?.noPeek || 0) > 0 && Number(scan?.rejected?.npVis || 0) > 0 &&
+        directFar?.access === "outside-local-access" && actFar?.active === false && farLogs.some((m) => /outside-local-access/.test(m)),
+      `rej=${JSON.stringify(scan?.rejected || null)} far=${directFar?.access}/${actFar?.reason} logs=${JSON.stringify(farLogs)}`
+    );
+  }
+
+  }
 }
 
 console.log(

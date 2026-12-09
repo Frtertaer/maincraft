@@ -28423,7 +28423,17 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   const lowHpPinnedShieldHold = () => lowHpShieldedArmorless() && !split5MeleeBreakCell(bot, threatPos);
   if (lowHpPinnedShieldHold()) {
     await split5AimShield(bot, threatPos, { force: true });
-    if (threatPos && split5LineOfSight(bot, bot?.entity?.position, threatPos)) {
+    const closeMeleeContact = () => {
+      const d = split5MeleeBodyContactDistance(bot, entity, 3.6, 2.2);
+      return Number.isFinite(d) && d <= 3.6;
+    };
+    const shieldConfirmedQuiet = () => {
+      const upAt = Number(bot?._split5ShieldUpAt || 0);
+      return upAt > 0 && Date.now() - upAt >= 250 && !closeMeleeContact();
+    };
+    // At armor=0/hp<=12 a close melee swing windup owns every tick: spending
+    // 520ms on a wall drops the very shield that is keeping the bot alive.
+    if (threatPos && split5LineOfSight(bot, bot?.entity?.position, threatPos) && (!closeMeleeContact() || shieldConfirmedQuiet())) {
       const walled = await split5BlazeLosWall(bot, threatPos, null, state, Math.min(deadline, Date.now() + 520), { emergency: true, allowMelee: true }).catch(() => false);
       if (walled) split5NoteBlazeWalloff(state, bot);
     }
@@ -28442,6 +28452,22 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const broke = await breakAway();
     await split5AimShield(bot, threatPos, { force: true });
     return split5FarmResult(`blaze melee-threat ${broke ? "breakaway" : "shield-hold"} ${threatName}`, rods);
+  }
+  const witherHurtAt = Number(bot?._lastHurtAt || 0);
+  const witherFreshHurt = witherHurtAt > 0 && Date.now() - witherHurtAt <= 4000;
+  const witherFreshArmorlessShield = (() => {
+    if (threatName !== "wither_skeleton" || !witherFreshHurt) return false;
+    const hp = Number(bot?.health ?? 20);
+    if (!(hp < 16) || !split5HasShield(bot)) return false;
+    const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+    const armor = Number(armorPoints(worn) || 0);
+    return Number.isFinite(armor) && armor <= 0;
+  })();
+  if (witherFreshArmorlessShield) {
+    await split5AimShield(bot, threatPos, { force: true });
+    const brokeWither = split5MeleeBreakCell(bot, threatPos) ? await breakAway() : false;
+    await split5AimShield(bot, threatPos, { force: true });
+    return split5FarmResult(`blaze melee-threat ${brokeWither ? "breakaway" : "shield-hold"} ${threatName}`, rods);
   }
   if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
     await split5AimShield(bot, threatPos, { force: true });
@@ -28959,29 +28985,44 @@ export function split5RetreatSpot(bot, threatPos, radii = [3, 4, 5, 2], coverOnl
 }
 
 async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = null, deadline = Infinity, opts = null) {
+  let lastFailReason = null;
+  const noteFail = (reason) => {
+    lastFailReason = reason;
+    try {
+      if (bot && typeof bot === "object") bot._lastBlazeWallFailReason = reason;
+    } catch {}
+    return false;
+  };
+  try {
+    if (bot && typeof bot === "object") bot._lastBlazeWallFailReason = null;
+  } catch {}
   const me = bot?.entity?.position;
-  if (!me || !threatPos || typeof bot.placeBlock !== "function") return false;
+  if (!me || !threatPos || typeof bot.placeBlock !== "function") return noteFail("no-face");
   const hp0 = Number(bot?.health ?? 20);
   const hurtAt0 = Number(bot?._lastHurtAt || 0);
   const meleeAbort = () => opts?.allowMelee === true ? false : split5MeleeThreats(bot, 8).length > 0;
   const hurtAbort = () => meleeAbort() || Number(bot?.health ?? hp0) < hp0 - 0.05 || Number(bot?._lastHurtAt || 0) > hurtAt0;
-  if (meleeAbort()) return false;
+  if (meleeAbort()) return noteFail("melee-abort");
   const vx = threatPos.x - me.x;
   const vz = threatPos.z - me.z;
   const vlen = Math.hypot(vx, vz);
-  if (vlen < 0.35) return false;
-  if (state && split5PeepholeFightPreferred(bot, state, threatPos)) return false;
+  if (vlen < 0.35) return noteFail("no-face");
+  if (state && split5PeepholeFightPreferred(bot, state, threatPos)) return noteFail("no-face");
   const ux = vx / vlen;
   const uz = vz / vlen;
   const f = me.floored();
   const highThreat = threatPos.y - me.y >= 1.5;
   const mat = nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false);
-  if (!mat) return false;
+  if (!mat) return noteFail("no-mat");
   const cells = new Map();
+  let sawOwnCell = false;
   const addCell = (x, z, score) => {
     x = Math.floor(x);
     z = Math.floor(z);
-    if (x === f.x && z === f.z) return;
+    if (x === f.x && z === f.z) {
+      sawOwnCell = true;
+      return;
+    }
     if (spawnerPos && Math.floor(spawnerPos.x) === x && Math.floor(spawnerPos.z) === z) return;
     const key = `${x},${z}`;
     if (!cells.has(key) || cells.get(key).score > score) cells.set(key, { x, z, score });
@@ -29009,11 +29050,20 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
     const b = nfBlockAt(bot, x, y, z);
     return !!(b && !nfIsAir(b) && b.boundingBox === "block" && !nfHotKind(b));
   };
+  const faceAvailable = (x, y, z) => {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      if (solidCell(x + dx, y + dy, z + dz)) return true;
+    }
+    return false;
+  };
   const placeWallCell = async (x, y, z) => {
     const left = deadline - Date.now();
-    if (left < 120 || hurtAbort()) return false;
+    if (left < 120) return noteFail("deadline");
+    if (hurtAbort()) return noteFail("melee-abort");
     const placed = await pt(nfPlaceIntoCell(bot, mat, x, y, z), Math.max(120, Math.min(700, left - 40)), "blaze-wall-place").catch(() => false);
-    return placed && !hurtAbort();
+    if (!placed) return noteFail(faceAvailable(x, y, z) ? "place-fail" : "no-face");
+    if (hurtAbort()) return noteFail("melee-abort");
+    return true;
   };
   const tryCanopy = async () => {
     if (!highThreat || Date.now() > deadline - 150 || hurtAbort()) return false;
@@ -29022,7 +29072,7 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
     const z = f.z;
     if (solidCell(x, y, z)) return true;
     const cur = nfBlockAt(bot, x, y, z);
-    if (nfHotKind(cur)) return false;
+    if (nfHotKind(cur)) return noteFail("hot");
     const placed = await placeWallCell(x, y, z);
     if (placed) split5RememberWallCell(state, x, y, z);
     return placed;
@@ -29044,9 +29094,19 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
   const levels = highThreat ? [0, 1, 2] : [0, 1];
   let newWallColumns = 0;
   for (const cell of ordered) {
-    if (Date.now() > deadline - 180 || hurtAbort()) break;
+    if (Date.now() > deadline - 180) {
+      noteFail("deadline");
+      break;
+    }
+    if (hurtAbort()) {
+      noteFail("melee-abort");
+      break;
+    }
     const colKey = `${cell.x},${cell.z}`;
-    if (blazeCells.has(colKey)) continue;
+    if (blazeCells.has(colKey)) {
+      noteFail("foe-cell");
+      continue;
+    }
     if (!criticalWallDefense && routeBefore && !split5DeepRetreatPlan(bot, state || {}, threatPos, 4, new Set([colKey]), wallRetreatAvoid)) continue;
     const reusedColumn = liveWallColumns.has(colKey);
     if (!criticalWallDefense && !reusedColumn && liveWallColumns.size + newWallColumns >= SPLIT5_WALL_COLUMN_LIMIT) continue;
@@ -29059,7 +29119,10 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
         continue;
       }
       const cur = nfBlockAt(bot, cell.x, y, cell.z);
-      if (nfHotKind(cur)) continue;
+      if (nfHotKind(cur)) {
+        noteFail("hot");
+        continue;
+      }
       if (await placeWallCell(cell.x, y, cell.z)) {
         filled += 1;
         placedHere = true;
@@ -29073,6 +29136,7 @@ async function split5BlazeLosWall(bot, threatPos, spawnerPos = null, state = nul
       if (!meNow || !split5LineOfSight(bot, meNow, threatPos)) return true;
     }
   }
+  if (!lastFailReason) noteFail(sawOwnCell ? "own-cell" : "no-face");
   return false;
 }
 
@@ -30200,17 +30264,43 @@ export async function split5DeepRetreat(bot, state, threatPos, deadline, mcData 
   return endD - startD >= 0.75 || (startLos && !endLos) || (!endLos && travel >= 1.2) || (!threatPos && travel >= 1.2);
 }
 
-async function split5DefensiveBlazeSwing(bot, state, blaze) {
+function split5BotInLava(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  if (bot?.entity?.isInLava === true) return true;
+  if (typeof bot?.blockAt !== "function") return false;
+  try {
+    const fx = Math.floor(me.x);
+    const fy = Math.floor(me.y);
+    const fz = Math.floor(me.z);
+    const feetN = bot.blockAt(new Vec3(fx, fy, fz))?.name || "";
+    const belowN = bot.blockAt(new Vec3(fx, fy - 1, fz))?.name || "";
+    return /^(lava|flowing_lava)$/.test(feetN) || /^(lava|flowing_lava)$/.test(belowN);
+  } catch {
+    return false;
+  }
+}
+
+async function split5DefensiveBlazeSwing(bot, state, blaze, opts = null) {
   const me = bot?.entity?.position;
   if (!me || !blaze?.position || typeof bot.attack !== "function") return false;
-  if (dist3(me, blaze.position) > 3.1 || !split5LineOfSight(bot, me, blaze.position)) return false;
-  if (Number(bot?.health ?? 20) < 17) return false;
-  const hurtAt = Number(bot?._lastHurtAt || 0);
-  if (hurtAt && Date.now() - hurtAt < 650) return false;
+  const emergency = opts?.emergency === true;
+  const maxDistance = Number(opts?.maxDistance ?? (emergency ? 2.8 : 3.1));
+  if (dist3(me, blaze.position) > maxDistance || !split5LineOfSight(bot, me, blaze.position)) return false;
+  if (emergency) {
+    if (Number(bot?.health ?? 20) < Number(opts?.minHp ?? 1)) return false;
+    if (!split5HasShield(bot)) return false;
+    if (!(split5BlazeHitboxDistance(bot, blaze) <= Number(opts?.hitboxReach ?? 3.15))) return false;
+    if (split5BotInLava(bot)) return false;
+  } else {
+    if (Number(bot?.health ?? 20) < 17) return false;
+    const hurtAt = Number(bot?._lastHurtAt || 0);
+    if (hurtAt && Date.now() - hurtAt < 650) return false;
+  }
   const weapon = split5BestWeapon(bot);
   if (!weapon) return false;
   const chargeMs = split5WeaponChargeMs(weapon);
-  if (Date.now() - Number(state?._split5SwingAt || 0) < chargeMs) return false;
+  if (!emergency && Date.now() - Number(state?._split5SwingAt || 0) < chargeMs) return false;
   try {
     if (bot.heldItem?.name !== weapon.name) await bot.equip?.(weapon, "hand");
   } catch {}
@@ -30288,6 +30378,7 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
     }
   }
   const emergencyPinned = opts?.emergency === true || (hpPoke <= 10 && split5BlazeHeldSeries(state, bot) >= 1);
+  if (opts?.emergency === true && !split5HasShield(bot)) return { swung: false, confirmed: false, reason: "no-shield" };
   if (hpPoke < (opts.minHp ?? 16) || inLava) return { swung: false, confirmed: false, reason: "unsafe" };
   if ((split5BotBurning(bot) || split5FeetFire(bot)) && !(emergencyPinned && !inLava && !split5FeetFire(bot))) return { swung: false, confirmed: false, reason: "unsafe" };
   if (split5MeleeThreats(bot, 8).length) return { swung: false, confirmed: false, reason: "melee" };
@@ -31232,12 +31323,15 @@ export async function split5BailoutHeldClutch(bot, mcData, state, spawnerPos, av
   const me = bot?.entity?.position;
   if (!me) return null;
   const pack = split5ProximityBlazePack(bot, 6);
+  const pack10 = split5ProximityBlazePack(bot, 10);
+  const pack10Count = pack10?.list?.length || 0;
   const nearestD = pack?.nearest?.position ? dist3(me, pack.nearest.position) : Infinity;
   if (!pack?.nearest?.position || nearestD > 4.5) return null;
+  const convergingPack = nearestD <= 2.2 && pack10Count >= 3 && hp <= 16;
   // Escalate on a real loss or a pack literally in reach. At hp<=14 with the
   // pack still ~4m out in an open lane, deep-retreat/backpedal have room to
   // work and must be tried first — the clutch is the boxed-in last resort.
-  if (!(hp <= 14 || falling || hurtFresh)) return null;
+  if (!(hp <= 14 || falling || hurtFresh || convergingPack)) return null;
   const centroid = pack.centroid || pack.nearest.position;
   let ax = me.x - centroid.x;
   let az = me.z - centroid.z;
@@ -31606,21 +31700,71 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     const nearestD = meHeld && nearestPos ? dist3(meHeld, nearestPos) : Infinity;
     const hpHeld = Number(bot?.health ?? 20);
     const packCount = packHeld?.list?.length || 0;
+    const pack10Count = split5ProximityBlazePack(bot, 10)?.list?.length || 0;
     if (!(nearestD <= 3.2 || hpHeld <= 14)) return { message: "blaze bailout held", fireStep };
     const reasons = [];
     if (split5FeetFire(bot) || split5BotBurning(bot) || danger?.feetFire || danger?.burning) {
       if (await escapeFire()) return { message: fireStep ? "blaze fire stepoff" : "blaze bailout retreat", fireStep };
       reasons.push("fire");
     }
+    const emergencyPokeContact = held.n >= 2 && !!nearestHeld?.position && nearestD <= 2.2;
+    if (emergencyPokeContact) {
+      // The first 450-500ms of a pinned held bailout are reserved for the
+      // counter-hit. Wall building and sidesteps may only spend what remains;
+      // otherwise wall placement + a blocked cell starve the swing forever.
+      const emergencyDeadline = Date.now() + 480;
+      let swung = false;
+      let pokeReason = "unavailable";
+      await split5ForceShieldUp(bot, currentMeleeAim() || nearestHeld.position);
+      if (split5LineOfSight(bot, bot.entity?.position, nearestHeld.position)) {
+        swung = await split5DefensiveBlazeSwing(bot, state, nearestHeld, {
+          minHp: 1,
+          maxDistance: 2.8,
+          hitboxReach: 3.15,
+          emergency: true,
+        });
+      }
+      if (!swung) {
+        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestHeld, emergencyDeadline, {
+          minHp: 1,
+          maxDistance: 2.8,
+          hitboxReach: 3.15,
+          allowPack: true,
+          allowIncoming: true,
+          allowDropUnsafe: true,
+          emergency: true,
+        });
+        swung = poke?.swung === true;
+        pokeReason = poke?.reason || (swung ? "swung" : "fail");
+      } else {
+        pokeReason = "swung";
+      }
+      if (swung) {
+        await split5ForceShieldUp(bot, currentMeleeAim() || nearestHeld.position);
+        return { message: "blaze bailout defensive-swing", fireStep };
+      }
+      reasons.push(`poke:${pokeReason}`);
+      if (pack10Count >= 3 && hpHeld <= 16) {
+        const earlyClutch = await split5BailoutHeldClutch(bot, mcData, state, spawnerPos, retreatAvoid, responseDeadline).catch(() => null);
+        if (earlyClutch) {
+          await split5ForceShieldUp(bot, currentMeleeAim() || nearestPos);
+          return { message: earlyClutch, fireStep };
+        }
+      }
+    }
     const hasBlocks = !!(nfPickBridgeItem(bot, true) || nfPickBridgeItem(bot, false));
     if (hasBlocks && nearestPos && meHeld && split5LineOfSight(bot, meHeld, nearestPos)) {
+      try {
+        if (bot && typeof bot === "object") bot._lastBlazeWallFailReason = null;
+      } catch {}
       const walled = await walloffAttempt(bot, nearestPos, spawnerPos || null, state, Math.min(responseDeadline, Date.now() + 520), { emergency: true });
       if (walled) {
         split5NoteBlazeWalloff(state, bot);
         await split5ForceShieldUp(bot, currentMeleeAim() || nearestPos);
         return { message: "blaze bailout walloff", fireStep };
       }
-      reasons.push("wall");
+      const wallReason = typeof bot?._lastBlazeWallFailReason === "string" && bot._lastBlazeWallFailReason ? bot._lastBlazeWallFailReason : "unknown";
+      reasons.push(`wall:${wallReason}`);
     } else {
       reasons.push(hasBlocks ? "los-blocked" : "no-blocks");
     }
@@ -31666,7 +31810,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     } else {
       reasons.push("no-cell");
     }
-    if (nearestHeld?.position && nearestD <= 2.8) {
+    if (!emergencyPokeContact && nearestHeld?.position && nearestD <= 2.8) {
       let swung = false;
       if (split5LineOfSight(bot, bot.entity?.position, nearestHeld.position)) {
         swung = await split5DefensiveBlazeSwing(bot, state, nearestHeld);
@@ -31687,7 +31831,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
         return { message: "blaze bailout defensive-swing", fireStep };
       }
       reasons.push("swing");
-    } else {
+    } else if (!emergencyPokeContact) {
       reasons.push("out-of-reach");
     }
     const nowDiag = Date.now();
@@ -31695,7 +31839,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       state._split5BailoutDiagAt = nowDiag;
       const hpText = Number.isFinite(hpHeld) ? hpHeld.toFixed(0) : "?";
       const nearestText = Number.isFinite(nearestD) ? nearestD.toFixed(1) : "inf";
-      const line = `[split5-bailout] held x${held.n} hp=${hpText} nearest=${nearestText} pack=${packCount} reasons=${reasons.join("+") || "none"}`;
+      const line = `[split5-bailout] held x${held.n} hp=${hpText} nearest=${nearestText} pack6=${packCount} pack10=${pack10Count} reasons=${reasons.join("+") || "none"}`;
       state._split5BailoutDiag = line;
       try {
         if (typeof bot?._fortressDiagnosticLog === "function") bot._fortressDiagnosticLog(line);
@@ -36062,6 +36206,17 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       };
       if (standOccupied && !moved && v2Ctx && v2Deps && localHandoffNoProgN() < 3) {
         const localScan = scanBlazeFarmV2Lanes(bot, state, v2Ctx, v2Deps);
+        if (localScan?.access === "outside-local-access") {
+          const nowAccess = Date.now();
+          if (nowAccess - Number(state?._split5V2OutsideAccessLogAt || 0) >= 5000) {
+            if (state && typeof state === "object") state._split5V2OutsideAccessLogAt = nowAccess;
+            const sx = Math.floor(Number(spawner?.position?.x)) + 0.5;
+            const sz = Math.floor(Number(spawner?.position?.z)) + 0.5;
+            const meAccess = bot?.entity?.position;
+            const hdAccess = meAccess && Number.isFinite(sx) && Number.isFinite(sz) ? Math.hypot(Number(meAccess.x) - sx, Number(meAccess.z) - sz) : NaN;
+            log?.(`[blaze-v2] outside-local-access crowd-hold hd=${Number.isFinite(hdAccess) ? hdAccess.toFixed(1) : "?"} reason=${localScan?.reason || "unknown"}`);
+          }
+        }
         if ((localScan?.lanes || []).some((lane) => lane?.local === true)) {
           state._blazeV2NoLaneHandoffAt = Date.now();
           const beforeHandoffPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;

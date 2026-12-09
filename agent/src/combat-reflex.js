@@ -164,6 +164,7 @@ const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
 const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
+const NON_BLAZE_CONTACT_MELEE = new Set(["wither_skeleton", "piglin_brute", "hoglin", "zoglin", "magma_cube"]);
 const ATTACK_BAN_CONTACT_MELEE = new Set([
   "piglin",
   "piglin_brute",
@@ -245,6 +246,11 @@ export class CombatReflex {
     this._onHurt = null;
     this._onEntitySwingArm = null;
     this._lastHurtAt = 0;
+    this._tickInFlight = false;
+    this._lastYawOwner = "none";
+    this._lastYawDeltaDeg = 0;
+    this._shieldUpAt = 0;
+    this._lastCombatHurtLogAt = 0;
     this._bossState = { allowStickTp: false };
   }
 
@@ -373,6 +379,7 @@ export class CombatReflex {
           while (trail.length > 16) trail.shift();
           this.bot._hurtTrail = trail;
         } catch { /* diagnostics only */ }
+        this._logCombatHurt(this._lastHurtAt);
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
@@ -432,6 +439,55 @@ export class CombatReflex {
     } catch {
       /* ignore */
     }
+  }
+
+  _nonBlazeMeleeContact(maxDistance = 4.0, maxDy = 2.2, now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || !this._inNether()) return null;
+    let best = null;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      const piglinAggro = name === "piglin" && (this._isHostile(e) || this._aggroPiglinContact(e, e.position.distanceTo(me), now));
+      if (!(NON_BLAZE_CONTACT_MELEE.has(name) || piglinAggro)) continue;
+      const d = e.position.distanceTo(me);
+      const dy = Math.abs(Number(e.position.y) - Number(me.y));
+      if (!Number.isFinite(d) || d > maxDistance || dy > maxDy) continue;
+      if (!best || d < best.d) best = { e, d, name };
+    }
+    return best;
+  }
+
+  _logCombatHurt(now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || now - Number(this._lastCombatHurtLogAt || 0) < 800) return false;
+    let threat = null;
+    let threatD = Infinity;
+    for (const e of Object.values(bot?.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      const hostile = this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze";
+      if (!hostile) continue;
+      const d = e.position.distanceTo(me);
+      if (!Number.isFinite(d) || d > 10 || d >= threatD) continue;
+      threat = { e, name, d };
+      threatD = d;
+    }
+    if (!threat) return false;
+    this._lastCombatHurtLogAt = now;
+    const num = (v, digits = 1) => Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : "?";
+    const hp = Number(bot?.health);
+    const shield = bot?._shieldUseActive === true ? 1 : 0;
+    const offhand = bot?.inventory?.slots?.[45]?.name === "shield" ? 1 : 0;
+    const using = bot?.usingHeldItem === true ? 1 : 0;
+    const blk = this._blocking === true ? 1 : 0;
+    const upAgeMs = Number.isFinite(Number(this._shieldUpAt)) && Number(this._shieldUpAt) > 0 ? Math.max(0, now - Number(this._shieldUpAt)) : 0;
+    const yawDeltaDeg = Number.isFinite(Number(this._lastYawDeltaDeg)) ? Number(this._lastYawDeltaDeg).toFixed(1) : "0.0";
+    const owner = String(this._lastYawOwner || "none").replace(/[^a-z0-9_:-]/gi, "_").slice(0, 32);
+    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
+    return true;
   }
 
   _mobName(entity) {
@@ -777,7 +833,11 @@ export class CombatReflex {
   _lowHpWitherShieldGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
     const bot = this.bot;
     const me = bot?.entity?.position;
-    if (!target?.position || !me || !(Number(hp) <= 13)) return false;
+    if (!target?.position || !me) return false;
+    const hpN = Number(hp);
+    const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
+    const freshHurt = hurtAt > 0 && Date.now() - hurtAt <= 4000;
+    if (!(hpN <= 13 || (hpN < 16 && freshHurt))) return false;
     const d = Number.isFinite(dist) ? dist : target.position.distanceTo(me);
     if (!Number.isFinite(d) || d > 3.6 || Math.abs(Number(target.position.y) - Number(me.y)) > 2.2) return false;
     const items = bot.inventory?.items?.() || [];
@@ -833,6 +893,7 @@ export class CombatReflex {
     deactivateShieldUse(this.bot);
     this._blocking = false;
     this._blockSince = 0;
+    this._shieldUpAt = 0;
   }
 
   _defenseMoveActive(now = Date.now()) {
@@ -970,7 +1031,7 @@ export class CombatReflex {
     bot._combatInterruptUntil = now + 1400;
     bot._combatInterruptTarget = name;
     this._abortEatForMeleeDefense(threat);
-    this._faceThreat(e.position);
+    this._faceThreat(e.position, name);
   }
 
   async _tryEat(force = false, want = null, opts = {}) {
@@ -1046,8 +1107,14 @@ export class CombatReflex {
   async _startBlock() {
     const bot = this.bot;
     const shieldActive = bot?._shieldUseActive === true && bot.usingHeldItem !== false;
-    if (this._blocking && shieldActive) return;
-    if (this._blocking && !shieldActive) this._blocking = false;
+    if (this._blocking && shieldActive) {
+      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = Date.now();
+      return;
+    }
+    if (this._blocking && !shieldActive) {
+      this._blocking = false;
+      this._shieldUpAt = 0;
+    }
     if (this._eatLockActive()) return; // off-hand shield raise cancels the eat
     const items = bot.inventory.items();
     const shield = bot.inventory.slots[45]?.name === "shield" ? bot.inventory.slots[45] : items.find((i) => i.name === "shield");
@@ -1085,6 +1152,9 @@ export class CombatReflex {
       } catch {
         /* no shield */
       }
+    }
+    if (this._blocking && bot?._shieldUseActive === true && bot.usingHeldItem !== false) {
+      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = Date.now();
     }
   }
 
@@ -1501,13 +1571,31 @@ export class CombatReflex {
     return out;
   }
 
-  _faceThreat(pos) {
+  _faceThreat(pos, owner = null) {
     const bot = this.bot;
     const me = bot?.entity?.position;
     if (!me || !pos) return 0;
     const yaw = Math.atan2(-(pos.x - me.x), -(pos.z - me.z));
+    const prevYaw = Number(bot?.entity?.yaw);
     try {
       bot.entity.yaw = yaw;
+    } catch {}
+    try {
+      const delta = Math.atan2(Math.sin(yaw - prevYaw), Math.cos(yaw - prevYaw)) * 180 / Math.PI;
+      this._lastYawDeltaDeg = Number.isFinite(delta) ? Number(delta.toFixed(1)) : 0;
+      let ownerName = owner;
+      if (!ownerName) {
+        let bestOwnerD = 0.9;
+        for (const e of Object.values(bot?.entities || {})) {
+          if (!e?.position || e === bot.entity || e.isValid === false) continue;
+          const ed = Math.hypot(Number(e.position.x) - Number(pos.x), Number(e.position.y) - Number(pos.y), Number(e.position.z) - Number(pos.z));
+          if (Number.isFinite(ed) && ed <= bestOwnerD) {
+            bestOwnerD = ed;
+            ownerName = this._mobName(e);
+          }
+        }
+      }
+      this._lastYawOwner = ownerName || "pos";
     } catch {}
     try {
       const looked = bot.look?.(yaw, 0, true);
@@ -1933,8 +2021,10 @@ export class CombatReflex {
         const moved = this._netherFrontStepAway(target.position);
         pinned = !moved;
         if (!moved && dist <= 4.8) {
-          if (shieldHoldGuard) await this._startBlock();
-          else await this._netherHoldGround(target.position);
+          if (shieldHoldGuard) {
+            this._faceThreat(target.position);
+            await this._startBlock();
+          } else await this._netherHoldGround(target.position);
         }
       }
       const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
@@ -1957,6 +2047,7 @@ export class CombatReflex {
         const moved = this._netherFrontStepAway(target.position);
         if (!moved) await this._netherHoldGround(target.position);
       }
+      this._faceThreat(target.position);
       await this._startBlock();
       return true;
     }
@@ -2410,6 +2501,16 @@ export class CombatReflex {
   }
 
   async _tick() {
+    if (this._tickInFlight) return false;
+    this._tickInFlight = true;
+    try {
+      return await this._tickImpl();
+    } finally {
+      this._tickInFlight = false;
+    }
+  }
+
+  async _tickImpl() {
     if (this.mode === "off" || !this.cfg.enabled) return;
     const bot = this.bot;
     if (!bot?.entity || bot.health == null) return;
@@ -2434,15 +2535,17 @@ export class CombatReflex {
     this._pruneAggroPiglins(now);
     const hp = Number(bot.health);
     if (hp > 16) this._coverSteps = 0;
+    if (Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) > 0 && now - Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) <= 4000) this._logCombatHurt(now);
 
     // On fire beats every combat branch: they all move blind (flee
     // back-step, strafe, chase), and fire ticks keep inviting them via
     // entityHurt — retreat from the heat, then stand it out.
     if (await this._burnTick(now)) return;
 
+    const contactMelee = this._nonBlazeMeleeContact(4.0, 2.2, now);
     const closeBlaze = this._inNether() ? this._closestBlaze(6) : null;
-    if (closeBlaze) {
-      this._faceThreat(closeBlaze.position);
+    if (closeBlaze && !contactMelee) {
+      this._faceThreat(closeBlaze.position, "blaze");
       void this._startBlock();
     }
 
@@ -2637,8 +2740,8 @@ export class CombatReflex {
     }
 
     if (!target) {
-      if (closeBlaze) {
-        this._faceThreat(closeBlaze.position);
+      if (closeBlaze && !contactMelee) {
+        this._faceThreat(closeBlaze.position, "blaze");
         await this._startBlock();
       } else {
         this._stopBlock();
@@ -2705,7 +2808,7 @@ export class CombatReflex {
         bot._combatInterruptTarget = tName;
       }
       if (tName === "blaze" && this._inNether()) {
-        this._faceThreat(target.position);
+        if (!contactMelee) this._faceThreat(target.position, "blaze");
         void this._startBlock();
       } else {
         void this._startBlock();
@@ -2728,11 +2831,11 @@ export class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       }
-      if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
+      if (!contactMelee && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
       if (this._criticalBlazeEatWindow(hp, now)) {
         const ate = await this._tryEat(true, null, { covered: true });
         if (ate) {
-          if (this._blazeShieldThreat(target, dist)) this._faceThreat(target.position);
+          if (!contactMelee && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
           await this._startBlock();
           return;
         }
@@ -2985,7 +3088,7 @@ export class CombatReflex {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
       const inbound = this._incomingProjectile(24);
-      if (this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position);
+      if (!contactMelee && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
     } else if (!(heavyMelee && dist <= this.cfg.meleeDistance)) {
       this._stopBlock();
     }
