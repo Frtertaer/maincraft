@@ -30,6 +30,7 @@ import {
   approachResetCombatFailures as nfApproachResetCombatFailures,
   approachLevelStalled as nfApproachLevelStalled,
   approachTargetDemoted as nfApproachTargetDemoted,
+  approachProgressExemptReason as nfApproachProgressExemptReason,
   approachDemoteTargetNow as nfApproachDemoteTargetNow,
   approachRememberedSpawnerCount as nfApproachRememberedSpawnerCount,
   approachTrailbackStep as nfApproachTrailbackStep,
@@ -27984,6 +27985,31 @@ function split5MeleeYieldContactNow(bot, threat) {
   return d <= 3.4 && Math.abs(Number(pos.y) - Number(me.y)) <= 2.0;
 }
 
+function split5MeleeBodyContactDistance(bot, threat = null, maxDistance = 3.4) {
+  const me = bot?.entity?.position;
+  if (!me) return Infinity;
+  let best = Infinity;
+  const consider = (e, alreadyThreat = false) => {
+    const pos = e?.position;
+    if (!pos || e === bot.entity || e.isValid === false) return;
+    const name = mobName(e);
+    if (!alreadyThreat) {
+      if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton|enderman)$/.test(name)) return;
+      if (name === "piglin") {
+        if (split5PiglinBaby(bot, e)) return;
+        if (wearingGold(bot) && Date.now() - (bot?._lastHurtAt || 0) > 6000) return;
+      }
+      if (name === "enderman" && !split5AggressiveEnderman(bot, e, dist3(me, pos))) return;
+    }
+    const d = dist3(me, pos);
+    if (!Number.isFinite(d) || d > maxDistance || Math.abs(Number(pos.y) - Number(me.y)) > 2.0) return;
+    best = Math.min(best, d);
+  };
+  consider(threat?.e || threat, true);
+  for (const e of Object.values(bot?.entities || {})) consider(e, false);
+  return best;
+}
+
 function split5MeleeYieldAllowed(bot, state, threat) {
   const box = split5MeleeYieldBox(bot, state);
   if (!box) return true;
@@ -28142,29 +28168,35 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     } catch {}
     await split5AimShield(bot, threatPos, { force: true });
     let moved = false;
-    let retreatCommanded = false;
+    const beforeStep = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
     const cell = split5MeleeBreakCell(bot, threatPos);
     if (cell && (!Number.isFinite(deadline) || deadline - Date.now() > 280)) {
-      retreatCommanded = true;
-      moved = await split5DirectStep(bot, cell, threatPos, { timeoutMs: 520 }).catch(() => false);
+      const stepped = await split5DirectStep(bot, cell, threatPos, { timeoutMs: 520 }).catch(() => false);
+      const afterStep = bot?.entity?.position;
+      moved = !!(stepped && beforeStep && afterStep && dist3(beforeStep, afterStep) >= 0.2);
     }
-    if (!moved && !retreatCommanded && threatPos) moved = await split5ShieldForwardBackpedal(bot, threatPos, Math.min(deadline, Date.now() + 900)).catch(() => false);
+    if (!moved && threatPos) {
+      const backpedalMoved = await split5ShieldForwardBackpedal(bot, threatPos, Math.min(deadline, Date.now() + 1400)).catch(() => false);
+      moved = backpedalMoved === true;
+    }
     await split5AimShield(bot, threatPos, { force: true });
     try {
       const meEat = bot?.entity?.position;
       const threatCovered = !!(meEat && threatPos && !split5LineOfSight(bot, meEat, threatPos));
       const coverConfirmed = threatCovered || split5OwnWallNear(bot, state);
       const hurtOrLow = Date.now() - Number(bot?._lastHurtAt || 0) < 2500 || Number(bot?.health ?? 20) <= 12;
+      const closeMeleeBodyD = split5MeleeBodyContactDistance(bot, entity, 3.4);
       const canEat =
         (bot?.food ?? 20) < 20 &&
         !split5FeetFire(bot) &&
         !split5DirectBlazeLos(bot) &&
         !split5OpenMeleeContact(bot, 3.4) &&
+        !(closeMeleeBodyD <= 3.4) &&
         !(hurtOrLow && !coverConfirmed) &&
         !split5ClosePackEatExposure(bot, state);
-      if (canEat) await split5CoverEat(bot, threatPos, { state }).catch(() => false);
+      if (canEat) await split5CoverEat(bot, threatPos, { state, meleeEntity: entity }).catch(() => false);
     } catch {}
-    return moved || retreatCommanded;
+    return moved;
   };
   const combatBanLeft = Number(bot?._attackBan?.get?.(entity?.id) || 0) - Date.now();
   const combatBanFresh = combatBanLeft > 30000;
@@ -28523,6 +28555,13 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // A hurt, falling or low-hp yield keeps the original arm/refresh untouched.
   const calmYield = calmCycle && Number(bot?.health ?? 20) > 14.9;
   const contactYield = split5MeleeYieldContactNow(bot, threat);
+  const meYield = bot?.entity?.position;
+  const dYield = meYield && threatPos ? dist3(meYield, threatPos) : Infinity;
+  const reflexPiglinContact = threatName === "piglin" && bot?._combatReflexInstance?._aggroPiglinContact?.(entity, dYield, Date.now()) === true;
+  const activeContactYield = contactYield && (
+    /^(piglin_brute|wither_skeleton|hoglin|zoglin|magma_cube|skeleton)$/.test(threatName) ||
+    (threatName === "piglin" && (freshHurt || hurtByBanned || reflexPiglinContact))
+  );
   const banUntilYield = Number(bot?._attackBan?.get?.(entity?.id) || 0);
   const longCombatBanContact = contactYield && combatBanFresh && banUntilYield > Date.now();
   if (longCombatBanContact) {
@@ -28538,7 +28577,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
       }
     } catch {}
   }
-  if (calmYield && longCombatBanContact) {
+  if (calmYield && (longCombatBanContact || activeContactYield)) {
     await split5AimShield(bot, threatPos, { force: true });
     const brokeContact = await breakAway();
     await split5AimShield(bot, threatPos, { force: true });
@@ -30802,22 +30841,28 @@ export async function split5ShieldForwardBackpedal(bot, threatPos = null, deadli
     ? { ...avoid, context: avoid.context || split5BlazeRetreatContext(bot, avoid.spawnerPos || null) }
     : null;
   let steps = 0;
+  let commanded = false;
   for (; steps < 2; steps++) {
     const left = hardEnd - Date.now();
     if (left < 240 || retreatAbort()) break;
     const pack = split5CloseBlazePack(bot, 6);
-    if (!pack?.nearest?.position) break;
-    const cell = split5BlazeBackpedalCell(bot, pack, avoidCtx);
-    if (!cell) break;
-    const aimPos = pack.nearest.position || threatPos;
+    const aimPos = pack?.nearest?.position || threatPos;
+    const cell = pack?.nearest?.position
+      ? split5BlazeBackpedalCell(bot, pack, avoidCtx)
+      : (threatPos ? split5MeleeBreakCell(bot, threatPos) : null);
+    if (!cell || !aimPos) break;
     await split5AimShield(bot, aimPos, { force: true });
     const timeoutMs = Math.max(180, Math.min(620, hardEnd - Date.now() - 100));
+    commanded = true;
     const moved = await controlStepToCell(bot, cell, { facePos: aimPos, timeoutMs, centerTolerance: 0.32, shouldAbort: retreatAbort }).catch(() => false);
     await split5AimShield(bot, aimPos, { force: true });
     if (!moved) break;
   }
   const end = bot?.entity?.position;
   const travel = end ? Math.hypot(end.x - first.x, end.z - first.z) : 0;
+  try {
+    bot._split5LastShieldBackpedal = { at: Date.now(), steps, commanded, travel };
+  } catch {}
   return steps > 0 && travel >= 0.35;
 }
 
@@ -31090,6 +31135,7 @@ async function split5UrgentBlazeEat(bot, threatPos, opts = null) {
 
 async function split5CoverEat(bot, threatPos, opts = null) {
   if ((bot?.food ?? 20) >= 20 || bot?._eating || Number(bot?._eatingUntil || 0) > Date.now() || typeof bot?.consume !== "function") return false;
+  if (split5MeleeBodyContactDistance(bot, opts?.meleeEntity || null, 3.4) <= 3.4) return false;
   const hpEat = Number(bot?.health ?? 20);
   const foodEat = Number(bot?.food ?? 20);
   let emergencyLos = false;
@@ -35950,7 +35996,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const afterHd = afterStepPos ? Math.hypot(afterStepPos.x - tx, afterStepPos.z - tz) : Infinity;
         const beforeDy = beforeStepPos ? Math.abs(beforeStepPos.y - ty) : Infinity;
         const afterDy = afterStepPos ? Math.abs(afterStepPos.y - ty) : Infinity;
-        const zeroNetProgress = stepped === "went" && netMoved < 0.35 && beforeHd - afterHd < 0.25 && beforeDy - afterDy < 0.25;
+        const zeroNetProgress = (stepped === "went" || stepped === "near") && !nfApproachProgressExemptReason(bot?._lastFortressApproach?.reason) && netMoved < 0.35 && beforeHd - afterHd < 0.25 && beforeDy - afterDy < 0.25;
         if (zeroNetProgress) {
           try {
             const last = bot?._lastFortressApproach;

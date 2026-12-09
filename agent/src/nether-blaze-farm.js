@@ -807,7 +807,7 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   if (demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
   if (typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos)) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
   if (now - Number(state?._split5CampContactAt || 0) < CONTACT_RETRY_MS) return inactive({ active: false, reason: "camp-contact-cooldown", packCount: pack.length, denseCount, armor });
-  const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key;
+  const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key ? state._blazeFarmV2 : null;
   const needsScan = !existing || existing.phase === BLAZE_V2_PHASE.SCAN || existing.phase === BLAZE_V2_PHASE.ROTATE_LANE;
   const scan = needsScan ? scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps) : null;
   const normalSafe = hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
@@ -1439,6 +1439,10 @@ function safeRodDrop(bot, state, pack, deps = {}, v2 = state?._blazeFarmV2) {
   for (const hit of drops) {
     const e = hit?.e;
     if (!e?.position || rodDropName(deps, e) !== "blaze_rod") continue;
+    if (e?.id == null) {
+      noteRodDropCooldown(v2, e, now);
+      continue;
+    }
     const d = dist3(me, e.position);
     if (!(d <= 8)) continue;
     let nearestToRod = Infinity;
@@ -1544,6 +1548,11 @@ async function collectPhase(bot, state, v2, ctx, deps, activation, preflightRod 
     const out = result(`blaze v2 collect rod +${pickup.picked}`);
     out.combatProgress = true;
     return out;
+  }
+  if (pickup?.reason === "no-drop-id") {
+    noteRodDropCooldown(v2, rod.drop, Date.now());
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los, botPackD: rod.botPackD ?? botPackD, rodPackD: rod.rodPackD ?? rod.nearestToRod }, "no-drop-id");
+    return result("blaze v2 collect hold reason=no-drop-id");
   }
   if ((pickup?.tried || 0) > 0) return result("blaze v2 collect rod");
   return result("blaze v2 collect hold");

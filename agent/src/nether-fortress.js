@@ -11907,8 +11907,16 @@ function approach3DProgressed(rec, m) {
   return true;
 }
 
+export function approachProgressExemptReason(reason) {
+  const why = String(reason || "");
+  if (!why) return false;
+  if (/;far-descent=/.test(why)) return true;
+  return /(?:^|[;+=])(?:carve-1x2|carve-step-up|carve-step-down|stair-step-up|bridge-gap|bridge-skirt)(?:[;+]|$)/.test(why);
+}
+
 function approachMicroNetEvidence(bot, target, result, reason, entryPos) {
-  if (result !== "went" || !/;micro=/.test(String(reason || "")) || /;far-descent=/.test(String(reason || ""))) return null;
+  if (result !== "went" && result !== "near") return null;
+  if (result === "went" && (!/;micro=/.test(String(reason || "")) || approachProgressExemptReason(reason))) return null;
   const afterPos = bot?.entity?.position;
   if (!entryPos || !afterPos || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
   const beforeM = approachTargetMetrics(entryPos, target);
@@ -11934,14 +11942,34 @@ function approachMicroOscillating(rec, m, target, evidence) {
   for (const sample of (rec.samples || []).slice(-3)) {
     if ([sample?.x, sample?.y, sample?.z].every(Number.isFinite)) pts.push({ x: Number(sample.x), y: Number(sample.y), z: Number(sample.z) });
   }
-  if ([evidence.x, evidence.y, evidence.z].every(Number.isFinite)) pts.push({ x: Number(evidence.x), y: Number(evidence.y), z: Number(evidence.z) });
-  if (pts.length < 4) return false;
+  const current = [evidence.x, evidence.y, evidence.z].every(Number.isFinite)
+    ? { x: Number(evidence.x), y: Number(evidence.y), z: Number(evidence.z) }
+    : null;
+  if (current) pts.push(current);
+  if (pts.length < 4 || !current) return false;
   let widest = 0;
   for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) widest = Math.max(widest, dist3(pts[i], pts[j]));
   if (!(widest <= 1.5)) return false;
+  const earlier = pts.slice(0, -1);
+  if (earlier.length && dist3(earlier[earlier.length - 1], current) <= 0.05) earlier.pop();
+  if (earlier.length) earlier.pop(); // the immediately previous step is naturally close; a revisit must reach an older point
+  const revisit = earlier.some((row) => dist3(row, current) <= 0.9);
+  if (!revisit) return false;
+  let reversed = false;
+  for (let i = 2; i < pts.length; i++) {
+    const ax = pts[i - 1].x - pts[i - 2].x;
+    const az = pts[i - 1].z - pts[i - 2].z;
+    const bx = pts[i].x - pts[i - 1].x;
+    const bz = pts[i].z - pts[i - 1].z;
+    if (ax * bx + az * bz < -0.01) {
+      reversed = true;
+      break;
+    }
+  }
+  if (!reversed) return false;
   const firstM = approachTargetMetrics(pts[0], target);
   if (!firstM) return false;
-  return firstM.hd - m.hd < 0.25 && Math.abs(firstM.dy) - Math.abs(m.dy) < 0.25;
+  return firstM.hd - m.hd < 0.25 && firstM.dy - m.dy < 0.25;
 }
 
 function approachNoteProgress(bot, target, active = true) {
@@ -12049,11 +12077,14 @@ function approachNoteAccessOutcome(bot, target, result, reason, microEvidence = 
   }
   approachNoteCumulative(rec, m, now, true, bot, target);
   if (result === "near") {
-    rec.hardFails = 0;
-    rec.firstHardFailAt = 0;
-    rec.quietSteps = 0;
-    rec.firstQuietAt = 0;
-    if (rec.demoteReason !== "cum-no-work-zone" && rec.demoteReason !== "net-negative-regress") rec.demotedUntil = 0;
+    const stationaryNear = microEvidence?.noNetProgress === true;
+    if (!stationaryNear) {
+      rec.hardFails = 0;
+      rec.firstHardFailAt = 0;
+      rec.quietSteps = 0;
+      rec.firstQuietAt = 0;
+      if (rec.demoteReason !== "cum-no-work-zone" && rec.demoteReason !== "net-negative-regress") rec.demotedUntil = 0;
+    }
     rec.at = now;
     return rec;
   }
@@ -13970,7 +14001,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
         if (microEvidence) {
           const afterM = approachTargetMetrics(bot?.entity?.position, target);
           const rec = approachLevelRecord(bot, target);
-          if (microEvidence.noNetProgress === true || approachMicroOscillating(rec, afterM, target, microEvidence)) {
+          if (result === "went" && (microEvidence.noNetProgress === true || approachMicroOscillating(rec, afterM, target, microEvidence))) {
             outResult = "refused";
             outReason = /(?:^|;)no-net-progress(?:$|;)/.test(String(reason || "")) ? reason : `${reason};no-net-progress`;
           }

@@ -189,6 +189,9 @@ const ATTACK_BAN_CONTACT_MELEE = new Set([
   "warden",
 ]);
 const NETHER_WALL_ORDER = ["cobbled_deepslate", "basalt", "blackstone", "cobblestone", "netherrack", "nether_bricks", "red_nether_bricks"];
+const AGGRO_PIGLIN_CONTACT_D = 4.5;
+const AGGRO_PIGLIN_CLEAR_D = 6.5;
+const AGGRO_PIGLIN_IDLE_MS = 12000;
 
 export class CombatReflex {
   constructor({ bot, cfg = {}, log = console.log }) {
@@ -220,6 +223,8 @@ export class CombatReflex {
     this._cubeBusy = false;
     this._cubeCoverUntil = 0;
     this._magmaSneakOff = null;
+    this._aggroPiglins = new Map();
+    this._piglinSwingAt = new Map();
     this._stats = {
       ticks: 0,
       hits: 0,
@@ -237,6 +242,7 @@ export class CombatReflex {
     this.mode = this.cfg.mode || "auto";
     this._onEntityGone = null;
     this._onHurt = null;
+    this._onEntitySwingArm = null;
     this._lastHurtAt = 0;
     this._bossState = { allowStickTp: false };
   }
@@ -344,6 +350,18 @@ export class CombatReflex {
               }
             }
             if (hurtBy) this.bot._lastMobHurt = { id: hurtBy.id, name: "enderman", at: this._lastHurtAt };
+            let pigHurt = null;
+            let pigD = AGGRO_PIGLIN_CONTACT_D;
+            for (const e of Object.values(this.bot.entities || {})) {
+              if (!e?.position || e === this.bot.entity || e.isValid === false) continue;
+              if (this._mobName(e) !== "piglin") continue;
+              const d = e.position.distanceTo(me);
+              const dy = Math.abs(Number(e.position.y) - Number(me.y));
+              if (!Number.isFinite(d) || d > pigD || dy > 2.4) continue;
+              pigHurt = e;
+              pigD = d;
+            }
+            if (pigHurt) this._noteAggroPiglin(pigHurt, this._lastHurtAt, "hurt");
           }
         } catch { /* diagnostics only */ }
         try {
@@ -362,7 +380,16 @@ export class CombatReflex {
     };
     this.bot.on("entityHurt", this._onHurt);
 
+    this._onEntitySwingArm = (entity) => {
+      if (!this.running || this.mode === "off") return;
+      this._notePiglinSwingArm(entity);
+    };
+    this.bot.on("entitySwingArm", this._onEntitySwingArm);
+
     this._onEntityGone = (entity) => {
+      try {
+        if (entity?.id != null) this._aggroPiglins?.delete?.(entity.id);
+      } catch {}
       if (!entity || entity.id !== this._lockedId) return;
       if (this._isHostile(entity)) {
         this._stats.kills += 1;
@@ -395,6 +422,7 @@ export class CombatReflex {
     if (this._timer) clearTimeout(this._timer);
     this._timer = null;
     if (this._onHurt) this.bot.removeListener("entityHurt", this._onHurt);
+    if (this._onEntitySwingArm) this.bot.removeListener("entitySwingArm", this._onEntitySwingArm);
     if (this._onEntityGone) this.bot.removeListener("entityGone", this._onEntityGone);
     this._stopBlock();
     this._clearMotion();
@@ -516,6 +544,95 @@ export class CombatReflex {
     return best;
   }
 
+  _aggroPiglinBox() {
+    if (!(this._aggroPiglins instanceof Map)) this._aggroPiglins = new Map();
+    return this._aggroPiglins;
+  }
+
+  _notePiglinSwingArm(entity, now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!entity?.position || !me || entity.id == null || this._mobName(entity) !== "piglin" || this._piglinBaby(entity)) return false;
+    const d = entity.position.distanceTo(me);
+    const dy = Math.abs(Number(entity.position.y) - Number(me.y));
+    if (!Number.isFinite(d) || d > 3.4 || dy > 2.4) return false;
+    if (!(this._piglinSwingAt instanceof Map)) this._piglinSwingAt = new Map();
+    this._piglinSwingAt.set(entity.id, now);
+    for (const [id, at] of this._piglinSwingAt) {
+      if (now - Number(at || 0) > 4000) this._piglinSwingAt.delete(id);
+    }
+    return this._noteAggroPiglin(entity, now, "shield-block");
+  }
+
+  _noteAggroPiglin(e, now = Date.now(), reason = "contact") {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!e?.position || !me || e.id == null || this._mobName(e) !== "piglin" || this._piglinBaby(e)) return false;
+    const d = e.position.distanceTo(me);
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    if (!Number.isFinite(d) || d > AGGRO_PIGLIN_CONTACT_D || dy > 2.4) return false;
+    const hurtByThis = bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    const provenShieldBlock = reason === "shield-block";
+    if (!(hurtByThis || provenShieldBlock || this._isHostile(e) || e.kind === "Hostile mobs" || this._piglinProvoked(e))) return false;
+    const box = this._aggroPiglinBox();
+    const rec = box.get(e.id) || { firstAt: now };
+    rec.at = now;
+    rec.contactAt = now;
+    rec.reason = String(reason || "contact").slice(0, 32);
+    box.set(e.id, rec);
+    while (box.size > 12) {
+      let oldestId = null;
+      let oldestAt = Infinity;
+      for (const [id, row] of box) {
+        const at = Number(row?.contactAt || row?.at || 0);
+        if (at < oldestAt) {
+          oldestAt = at;
+          oldestId = id;
+        }
+      }
+      if (oldestId == null) break;
+      box.delete(oldestId);
+    }
+    return true;
+  }
+
+  _pruneAggroPiglins(now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    const box = this._aggroPiglinBox();
+    if (!me) {
+      box.clear();
+      return;
+    }
+    const byId = new Map();
+    for (const ent of Object.values(bot?.entities || {})) {
+      if (ent?.id != null) byId.set(ent.id, ent);
+    }
+    for (const [id, rec] of box) {
+      const ent = byId.get(id) || null;
+      const gone = !ent?.position || ent.isValid === false;
+      const d = !gone ? ent.position.distanceTo(me) : Infinity;
+      const dy = !gone ? Math.abs(Number(ent.position.y) - Number(me.y)) : Infinity;
+      if (gone || !Number.isFinite(d) || d > AGGRO_PIGLIN_CLEAR_D || now - Number(rec?.contactAt || rec?.at || 0) > AGGRO_PIGLIN_IDLE_MS) {
+        box.delete(id);
+        continue;
+      }
+      if (d <= AGGRO_PIGLIN_CONTACT_D && dy <= 2.4) {
+        rec.at = now;
+        rec.contactAt = now;
+      }
+    }
+  }
+
+  _aggroPiglinContact(e, d, now = Date.now()) {
+    const me = this.bot?.entity?.position;
+    if (!e?.position || !me || e.id == null || this._mobName(e) !== "piglin") return false;
+    this._pruneAggroPiglins(now);
+    if (!this._aggroPiglinBox().has(e.id)) return false;
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    return d <= 3.4 && dy <= 2.0;
+  }
+
   _attackBanContactWanted(e, d, now = Date.now()) {
     const bot = this.bot;
     const me = bot?.entity?.position;
@@ -524,9 +641,12 @@ export class CombatReflex {
     if (!ATTACK_BAN_CONTACT_MELEE.has(name)) return false;
     const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
     const freshHurt = hurtByThis || (now - Number(bot?._lastHurtAt || 0) < 2500);
-    if (name === "piglin" && !freshHurt) return false;
-    if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || hurtByThis)) return false;
+    const persistentPiglin = name === "piglin" && this._aggroPiglinContact(e, d, now);
+    if (name === "piglin" && freshHurt) this._noteAggroPiglin(e, now, hurtByThis ? "mob-hurt" : "fresh-hurt");
+    if (name === "piglin" && !freshHurt && !persistentPiglin) return false;
+    if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || hurtByThis || persistentPiglin)) return false;
     const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    if (name === "piglin") return freshHurt || persistentPiglin;
     return freshHurt || (d <= 3.4 && dy <= 2.0);
   }
 
@@ -2247,6 +2367,7 @@ export class CombatReflex {
     }
 
     const now = Date.now();
+    this._pruneAggroPiglins(now);
     const hp = Number(bot.health);
     if (hp > 16) this._coverSteps = 0;
 
@@ -2485,6 +2606,16 @@ export class CombatReflex {
     }
     const dist = target.position.distanceTo(bot.entity.position);
     const tName = this._mobName(target);
+    if (tName === "piglin" && dist <= AGGRO_PIGLIN_CONTACT_D) {
+      const hurtByTarget = target.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+      const dy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
+      const closeContact = dist <= 3.4 && dy <= 2.4;
+      const swingAt = target.id != null ? Number(this._piglinSwingAt?.get?.(target.id) || 0) : 0;
+      const swungPointBlank = closeContact && swingAt > 0 && now - swingAt < 2500;
+      if (hurtByTarget || (closeContact && (this._piglinProvoked(target) || swungPointBlank))) {
+        this._noteAggroPiglin(target, now, hurtByTarget ? "mob-hurt" : "shield-block");
+      }
+    }
     if (Number.isFinite(dist) && dist <= 32) bot._combatReflexUntil = now + 400;
     if (this._inNether() && tName === "piglin" && dist <= 8) this._faceThreat(target.position);
     // A close active Nether melee threat owns the next instant even if a
