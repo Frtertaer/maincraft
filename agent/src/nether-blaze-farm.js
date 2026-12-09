@@ -22,6 +22,9 @@ const DEMOTE_TTL_MS = 52000;
 const CONTACT_RETRY_MS = 5200;
 const ROTATE_PROBE_MAX = 3;
 const ROTATE_NO_LANE_MS = 15000;
+const V2_CLOSE_ACCESS_HD = 9.0;
+const V2_CLOSE_ACCESS_DY = 2.0;
+const V2_FAR_BACKOFF_MS = 9000;
 const ROD_REFUSAL_COOLDOWN_MS = 6000;
 
 function finite(n) {
@@ -201,21 +204,25 @@ function sightCountsWithScreen(bot, from, pack, deps = {}, includePartial = fals
   return { open, reachable, visible, count: includePartial ? reachable : open };
 }
 
-function cellStandable(bot, x, y, z, deps = {}) {
-  if (![x, y, z].every(finite)) return false;
-  if (typeof deps.pathFloorOk === "function" && !deps.pathFloorOk(bot, x, y, z, { solidFloor: true })) return false;
-  if (typeof deps.openCell === "function" && !deps.openCell(bot, x, y, z)) return false;
+function cellStandableRejection(bot, x, y, z, deps = {}) {
+  if (![x, y, z].every(finite)) return "stFl";
+  if (typeof deps.pathFloorOk === "function" && !deps.pathFloorOk(bot, x, y, z, { solidFloor: true })) return "stFl";
+  if (typeof deps.openCell === "function" && !deps.openCell(bot, x, y, z)) return "stOp";
   if (typeof deps.blockAt === "function") {
     const isAir = deps.isAir || ((b) => !b || /^(air|cave_air|void_air)$/.test(b.name || ""));
     const hotKind = deps.hotKind || (() => null);
     const floor = deps.blockAt(bot, x, y - 1, z);
     const feet = deps.blockAt(bot, x, y, z);
     const head = deps.blockAt(bot, x, y + 1, z);
-    if (hotKind(floor) || hotKind(feet) || hotKind(head)) return false;
-    if (!floor || isAir(floor) || floor.boundingBox !== "block") return false;
-    if ((feet && !isAir(feet) && feet.boundingBox === "block") || (head && !isAir(head) && head.boundingBox === "block")) return false;
+    if (hotKind(floor) || hotKind(feet) || hotKind(head)) return "stHot";
+    if (!floor || isAir(floor) || floor.boundingBox !== "block") return "stFl";
+    if ((feet && !isAir(feet) && feet.boundingBox === "block") || (head && !isAir(head) && head.boundingBox === "block")) return "stOp";
   }
-  return true;
+  return null;
+}
+
+function cellStandable(bot, x, y, z, deps = {}) {
+  return cellStandableRejection(bot, x, y, z, deps) == null;
 }
 
 function ownWallCell(state, x, y, z) {
@@ -367,8 +374,8 @@ function screenOverlapsXZ(screenCells, cell) {
 }
 
 function planScreenLane(bot, state, cover, pack, spawnerPos, deps = {}, rejectScreen = null) {
-  const note = (why) => {
-    if (typeof rejectScreen === "function") rejectScreen(why);
+  const note = (why, sub = null) => {
+    if (typeof rejectScreen === "function") rejectScreen(why, sub);
   };
   if (!screenBuildItem(bot, deps) || typeof deps.blockAt !== "function") {
     note("screenNoPlan");
@@ -387,16 +394,16 @@ function planScreenLane(bot, state, cover, pack, spawnerPos, deps = {}, rejectSc
       { x: col.x, y: sy, z: col.z },
       { x: col.x, y: sy + 1, z: col.z },
     ];
-    if (cells.some((cell) => screenOverlapsXZ([cell], cover) || screenOverlapsXZ([cell], spawnerPos))) { note("screenNoPlan"); continue; }
-    if (cells.some((cell) => screenCellEntityBlocked(bot, pack, cell.x, cell.y, cell.z))) { note("screenNoPlan"); continue; }
-    if (cells.some((cell) => !screenCellPlanSafe(bot, cell, deps))) { note("screenNoPlan"); continue; }
+    if (cells.some((cell) => screenOverlapsXZ([cell], cover) || screenOverlapsXZ([cell], spawnerPos))) { note("screenNoPlan", "spOvl"); continue; }
+    if (cells.some((cell) => screenCellEntityBlocked(bot, pack, cell.x, cell.y, cell.z))) { note("screenNoPlan", "spEnt"); continue; }
+    if (cells.some((cell) => !screenCellPlanSafe(bot, cell, deps))) { note("screenNoPlan", "spSafe"); continue; }
     const postOpen = sightCountsWithScreen(bot, coverCenter, pack, deps, false, cells).open;
-    if (postOpen > 2) { note("screenPostOpen"); continue; }
+    if (postOpen > 2) { note("screenPostOpen", "spOpen"); continue; }
     const retreatCell = findRetreatCell(bot, state, cover, pack, deps, cells);
-    if (!retreatCell || screenOverlapsXZ(cells, retreatCell)) { note("screenNoRetreat"); continue; }
+    if (!retreatCell || screenOverlapsXZ(cells, retreatCell)) { note("screenNoRetreat", "spRet"); continue; }
     const peekCell = findPeekCell(bot, state, cover, pack, deps, cells);
-    if (!peekCell || screenOverlapsXZ(cells, peekCell)) { note("screenNoPeek"); continue; }
-    if (!(postOpen <= 1 || postOpen <= 2)) { note("screenPostOpen"); continue; }
+    if (!peekCell || screenOverlapsXZ(cells, peekCell)) { note("screenNoPeek", "spPeek"); continue; }
+    if (!(postOpen <= 1 || postOpen <= 2)) { note("screenPostOpen", "spOpen"); continue; }
     const score = (2 - postOpen) * 2.5 - col.score * 0.25;
     if (!best || score > best.score) best = { screenCells: cells, postOpen, retreatCell, peekCell, score };
   }
@@ -417,12 +424,22 @@ function emptyRejected() {
     screenPostOpen: 0,
     screenNoRetreat: 0,
     screenNoPeek: 0,
+    stFl: 0,
+    stOp: 0,
+    stHot: 0,
+    stDs: 0,
+    spOvl: 0,
+    spEnt: 0,
+    spSafe: 0,
+    spOpen: 0,
+    spRet: 0,
+    spPeek: 0,
   };
 }
 
 function rejectionSummary(rejected = {}) {
   const n = (key) => Number(rejected?.[key] || 0);
-  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")}`;
+  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")},stFl:${n("stFl")},stOp:${n("stOp")},stHot:${n("stHot")},stDs:${n("stDs")},spOvl:${n("spOvl")},spEnt:${n("spEnt")},spSafe:${n("spSafe")},spOpen:${n("spOpen")},spRet:${n("spRet")},spPeek:${n("spPeek")}`;
 }
 
 function scanTelemetryLine(scan, tag) {
@@ -481,13 +498,14 @@ function strikeRetreatSafe(bot, state, strike, retreatCell, pack, spawnerPos, de
 }
 
 function planStrikeNode(bot, state, cell, pack, spawnerPos, deps = {}, reject = null) {
-  const note = (why) => {
-    if (typeof reject === "function") reject(why);
+  const note = (why, sub = null) => {
+    if (typeof reject === "function") reject(why, sub);
   };
   const hd = strikeNodeHd(cell, spawnerPos);
   if (!(hd >= 3.5 && hd <= 5.2)) return null;
-  if (!cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) {
-    note("standable");
+  const standWhy = cellStandableRejection(bot, cell.x, cell.y, cell.z, deps);
+  if (standWhy || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) {
+    note("standable", standWhy || "stDs");
     return null;
   }
   const p = center(cell);
@@ -617,7 +635,10 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
   const seen = new Set();
   const rejected = emptyRejected();
   const nearMisses = [];
-  const reject = (why) => { rejected[why] = Number(rejected[why] || 0) + 1; };
+  const reject = (why, sub = null) => {
+    rejected[why] = Number(rejected[why] || 0) + 1;
+    if (sub) rejected[sub] = Number(rejected[sub] || 0) + 1;
+  };
   const strikeNodes = scanStrikeNodes(bot, state, spawnerPos, pack, deps, reject);
   for (const radius of [5.5, 7, 8.5, 10]) {
     for (let step = 0; step < 16; step++) {
@@ -638,7 +659,8 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
         if (Math.abs(dy) > 2) continue;
         const laneAngle = angleDeg({ x: sx + 0.5, z: sz + 0.5 }, coverCenter);
         if (v2 && laneBlacklisted(v2, laneAngle, now)) { reject("blacklist"); continue; }
-        if (!cellStandable(bot, x, y, z, deps)) { reject("standable"); continue; }
+        const standWhy = cellStandableRejection(bot, x, y, z, deps);
+        if (standWhy) { reject("standable", standWhy); continue; }
         const nearest = nearestD(coverCenter, pack);
         if (!(nearest >= 3.5)) { reject("tooClose"); continue; }
         const travel = dist3(me, coverCenter);
@@ -779,6 +801,13 @@ function noteV2Inactive(bot, state, ctx, deps, out, spawnerPos, me, sc, pack, sh
   return out;
 }
 
+function v2InCloseRange(me, sc) {
+  if (!me || !sc) return false;
+  const hd = distH(me, sc);
+  const dy = Math.abs(Number(me.y) - Number(sc.y));
+  return hd <= V2_CLOSE_ACCESS_HD && dy <= V2_CLOSE_ACCESS_DY;
+}
+
 export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const now = Number(ctx.now || Date.now());
   const me = pos(bot?.entity?.position);
@@ -802,15 +831,21 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const hardSafe = hp >= 16 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
   if (!hardSafe) return inactive({ active: false, reason: "unsafe", packCount: pack.length, denseCount, armor });
   const key = cellKey(spawnerPos);
+  const backoff = state?._blazeV2Backoff;
+  if (backoff && typeof backoff === "object" && backoff.key === key && Number(backoff.until || 0) > now) {
+    return inactive({ active: false, reason: "v2-backoff", packCount: pack.length, denseCount, armor });
+  }
   if (state?._split5CampDemoteExit?.key === key) return inactive({ active: false, reason: "camp-demote-exit", packCount: pack.length, denseCount, armor });
   const demoted = state?._split5SpawnerDemoted;
   if (demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
   if (typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos)) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
   if (now - Number(state?._split5CampContactAt || 0) < CONTACT_RETRY_MS) return inactive({ active: false, reason: "camp-contact-cooldown", packCount: pack.length, denseCount, armor });
   const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key ? state._blazeFarmV2 : null;
+  const inCloseRange = v2InCloseRange(me, sc);
   const needsScan = !existing || existing.phase === BLAZE_V2_PHASE.SCAN || existing.phase === BLAZE_V2_PHASE.ROTATE_LANE;
   const scan = needsScan ? scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps) : null;
   const normalSafe = hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
+  if (!scan?.lanes?.length && !inCloseRange && !existing) return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
   if (!existing && !scan?.lanes?.length) {
     let streak = state?._blazeV2NoLaneStreak && typeof state._blazeV2NoLaneStreak === "object" ? state._blazeV2NoLaneStreak : null;
     if (!streak || streak.spawnerKey !== key) streak = { count: 0, since: now, spawnerKey: key };
@@ -1895,6 +1930,10 @@ async function rotateProbeStep(bot, state, v2, ctx, deps, pack) {
 
 async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rotate") {
   const now = Date.now();
+  const meNow = pos(bot?.entity?.position);
+  const spawnerC = spawnerCenter(ctx.spawnerPos);
+  const closeRangeNow = () => v2InCloseRange(pos(bot?.entity?.position), spawnerC);
+  const inCloseRange = v2InCloseRange(meNow, spawnerC);
   const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx.spawnerPos, blazes: activation.pack, now }, deps);
   let lanes = scan.lanes || [];
   if (finite(v2.lastFailedAngle)) {
@@ -1913,31 +1952,56 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const noLaneMs = now - Number(v2.noLaneSince || now);
   const probeN = Number(v2.probeN || 0);
   const probeRefuseN = Number(v2.probeRefuseN || 0);
-  if (Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || probeRefuseN >= 3 || noLaneMs >= ROTATE_NO_LANE_MS || activeMs >= DEMOTE_IDLE_MS || noProgressMs >= DEMOTE_IDLE_MS) {
-    if (typeof deps.demoteSpawner === "function") deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane");
+  const finishNoLane = () => {
     if (state && typeof state === "object") delete state._blazeFarmV2;
+    if (!closeRangeNow()) {
+      if (state && typeof state === "object") state._blazeV2Backoff = { key: cellKey(ctx.spawnerPos), at: now, until: now + V2_FAR_BACKOFF_MS, reason: "v2-no-viable-lane" };
+      return null;
+    }
+    if (typeof deps.demoteSpawner === "function") deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane");
     return result("blaze v2 rotate lane demote reason=v2-no-viable-lane");
+  };
+  if (!inCloseRange || Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || probeRefuseN >= 3 || noLaneMs >= ROTATE_NO_LANE_MS || activeMs >= DEMOTE_IDLE_MS || noProgressMs >= DEMOTE_IDLE_MS) {
+    return finishNoLane();
   }
   const beforePos = pos(bot?.entity?.position);
+  const beforeSector = beforePos && spawnerC ? sectorKey(angleDeg(spawnerC, beforePos)) : null;
+  if (!v2.probeVisitedSectors || typeof v2.probeVisitedSectors !== "object") v2.probeVisitedSectors = Object.create(null);
+  if (beforeSector && !v2.probeVisitedSectors[beforeSector]) v2.probeVisitedSectors[beforeSector] = 1;
   const probe = await rotateProbeStep(bot, state, v2, ctx, deps, activation.pack);
   const afterPos = pos(bot?.entity?.position);
   const moved = !!(probe?.moved && beforePos && afterPos && dist3(beforePos, afterPos) >= 0.4);
   v2.lastProbeAt = now;
   if (probe?.target) v2.lastProbeTarget = { x: Number(probe.target.x), y: Number(probe.target.y), z: Number(probe.target.z), angle: Number(probe.target.angle || 0), escape: probe.escape === true, at: now };
   if (moved) {
-    v2.probeN = probeN + 1;
-    v2.probeRefuseN = 0;
-    v2.lastProgressAt = now;
-    return result(probe?.escape ? `blaze v2 rotate probe escape ${fmtCell(probe.target)}` : `blaze v2 rotate probe ${fmtCell(probe.target)}`);
+    const beforeHd = beforePos && spawnerC ? distH(beforePos, spawnerC) : Infinity;
+    const afterHd = afterPos && spawnerC ? distH(afterPos, spawnerC) : Infinity;
+    const sector = afterPos && spawnerC ? sectorKey(angleDeg(spawnerC, afterPos)) : null;
+    if (!v2.probeVisitedSectors || typeof v2.probeVisitedSectors !== "object") v2.probeVisitedSectors = Object.create(null);
+    const visits = sector ? Number(v2.probeVisitedSectors[sector] || 0) : 0;
+    const bestHd = finite(v2.probeBestHd) ? Number(v2.probeBestHd) : beforeHd;
+    const hdImproved = afterHd < Math.min(beforeHd, bestHd) - 0.15;
+    if (sector) v2.probeVisitedSectors[sector] = visits + 1;
+    if (afterHd < bestHd - 0.15) v2.probeBestHd = afterHd;
+    else if (!finite(v2.probeBestHd)) v2.probeBestHd = beforeHd;
+    const pingPong = visits > 0 && !hdImproved;
+    if (!pingPong) {
+      v2.probeN = probeN + 1;
+      v2.probeRefuseN = 0;
+      v2.lastProgressAt = now;
+      return result(probe?.escape ? `blaze v2 rotate probe escape ${fmtCell(probe.target)}` : `blaze v2 rotate probe ${fmtCell(probe.target)}`);
+    }
+    v2.probePingPongN = Number(v2.probePingPongN || 0) + 1;
+    v2.probeRefuseN = probeRefuseN + 1;
+    if (v2.probeRefuseN >= 3) return finishNoLane();
+    return result("blaze v2 rotate probe hold reason=ping-pong");
   }
   const reasonText = String(probe?.reason || "no-step");
   const safetyHold = /^(pack-close|combat-interrupt|fire-interrupt|fireball-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(reasonText);
   const nextRefuseN = safetyHold ? probeRefuseN : probeRefuseN + 1;
   v2.probeRefuseN = nextRefuseN;
   if (nextRefuseN >= 3) {
-    if (typeof deps.demoteSpawner === "function") deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane");
-    if (state && typeof state === "object") delete state._blazeFarmV2;
-    return result("blaze v2 rotate lane demote reason=v2-no-viable-lane");
+    return finishNoLane();
   }
   return result(`blaze v2 rotate probe hold reason=${reasonText}`);
 }

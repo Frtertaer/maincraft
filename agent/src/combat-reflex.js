@@ -5,12 +5,13 @@
 import pkgPathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { isHostileMobName, isAggroEnderman } from "./world.js";
-import { columnScan, hasLosTo, hotBlockName } from "./insurance.js";
+import { columnScan, hasLosTo, hotBlockName, armorPoints } from "./insurance.js";
 import {
   selectNearestCombatTarget,
   equipBestWeapon,
   equipBestShield,
   pickBestFood,
+  huntWeaponDamage,
   dropLosWall,
   consumeFood,
 } from "./actions.js";
@@ -556,6 +557,18 @@ export class CombatReflex {
     const d = entity.position.distanceTo(me);
     const dy = Math.abs(Number(entity.position.y) - Number(me.y));
     if (!Number.isFinite(d) || d > 3.4 || dy > 2.4) return false;
+    const hurtByThis = bot?._lastMobHurt?.id === entity.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    const hasYaw = entity.yaw != null && Number.isFinite(Number(entity.yaw));
+    const dx = me.x - entity.position.x;
+    const dz = me.z - entity.position.z;
+    const dh = Math.hypot(dx, dz);
+    if (hasYaw && dh > 1e-4) {
+      const yaw = Number(entity.yaw);
+      const cosAngle = (-Math.sin(yaw)) * (dx / dh) + (-Math.cos(yaw)) * (dz / dh);
+      if (!(cosAngle >= 0.45)) return false;
+    } else if (!(entity.id === this._lockedId || this._piglinProvoked(entity) || hurtByThis || this._blocking)) {
+      return false;
+    }
     if (!(this._piglinSwingAt instanceof Map)) this._piglinSwingAt = new Map();
     this._piglinSwingAt.set(entity.id, now);
     for (const [id, at] of this._piglinSwingAt) {
@@ -759,6 +772,38 @@ export class CombatReflex {
     // any real weapon — a stone sword still wins a knockback trade vs a
     // creeper; bare hands lose it (underground deaths)
     return items.some((i) => /_sword|_axe|trident|bow|crossbow/.test(i.name));
+  }
+
+  _lowHpWitherShieldGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!target?.position || !me || !(Number(hp) <= 13)) return false;
+    const d = Number.isFinite(dist) ? dist : target.position.distanceTo(me);
+    if (!Number.isFinite(d) || d > 3.6 || Math.abs(Number(target.position.y) - Number(me.y)) > 2.2) return false;
+    const items = bot.inventory?.items?.() || [];
+    const shielded = bot.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
+    if (!shielded) return false;
+    const worn = [5, 6, 7, 8].map((slot) => bot.inventory?.slots?.[slot]).filter(Boolean);
+    return Number(armorPoints(worn) || 0) <= 0;
+  }
+
+  _witherFinishConfirmed(target) {
+    const hp = Number(target?.health ?? target?.hp);
+    if (!Number.isFinite(hp) || hp <= 0) return false;
+    const items = this.bot?.inventory?.items?.() || [];
+    const weapon = this.bot?.heldItem?.name || items.find((i) => /_sword|_axe|trident/.test(i?.name || ""))?.name || "";
+    return huntWeaponDamage(weapon) >= hp;
+  }
+
+  _witherLegacyPinnedWallException(target, hp = Number(this.bot?.health ?? 20)) {
+    if (!target?.position || this._anyRetreat(target.position) || this._witherEffectActive()) return false;
+    return !this._burning() && Number(hp) === 13;
+  }
+
+  _witherLegacyPinnedSwingException(target, hp = Number(this.bot?.health ?? 20)) {
+    if (this._witherLegacyPinnedWallException(target, hp)) return true;
+    if (!target?.position || this._anyRetreat(target.position) || this._witherEffectActive()) return false;
+    return this._burning() && Number(hp) === 12;
   }
 
   // iron+ weaponry or real armor — the line where an overmatched mob stops
@@ -1860,9 +1905,16 @@ export class CombatReflex {
     const items = bot.inventory?.items?.() || [];
     const shielded = bot.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
     const barrierItem = NETHER_WALL_ORDER.map((name) => items.find((i) => i?.name === name)).find(Boolean) || null;
+    const lowHpShieldGuard = this._lowHpWitherShieldGuard(target, hp, dist);
+    const finishConfirmed = this._witherFinishConfirmed(target);
+    const legacyPinnedWall = lowHpShieldGuard && this._witherLegacyPinnedWallException(target, hp);
+    const legacyPinnedSwing = lowHpShieldGuard && this._witherLegacyPinnedSwingException(target, hp);
+    const shieldHoldGuard = lowHpShieldGuard && !finishConfirmed && !legacyPinnedWall;
     // A shieldless or critical contact must manufacture the 2-high choke
     // while it backs off — standing in the open is the run-155 death loop.
-    if ((critical || !shielded) && !this._meleeScreened(target.position) && barrierItem && now - (this._wallAt || 0) >= 1500) {
+    // An unarmoured hp<=13 shielded contact with a real retreat must not spend
+    // the raised shield on that placement; the pinned last-resort below stays legacy.
+    if ((critical || !shielded) && !shieldHoldGuard && !this._meleeScreened(target.position) && barrierItem && now - (this._wallAt || 0) >= 1500) {
       this._wallAt = now;
       await this._threatWall(target.position, barrierItem).catch(() => 0);
       this._faceThreat(target.position);
@@ -1880,10 +1932,13 @@ export class CombatReflex {
       if (!bot._phaseMove && !this._defenseMoveActive(now)) {
         const moved = this._netherFrontStepAway(target.position);
         pinned = !moved;
-        if (!moved && dist <= 4.8) await this._netherHoldGround(target.position);
+        if (!moved && dist <= 4.8) {
+          if (shieldHoldGuard) await this._startBlock();
+          else await this._netherHoldGround(target.position);
+        }
       }
       const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
-      if (pinned && dist <= this.cfg.meleeDistance && this._isArmed() && now - this._lastHitAt >= chargeMs) {
+      if (pinned && dist <= this.cfg.meleeDistance && this._isArmed() && now - this._lastHitAt >= chargeMs && (!lowHpShieldGuard || finishConfirmed || legacyPinnedSwing)) {
         await this._meleeHit(target, { plain: true, reblock: true });
         this._faceThreat(target.position);
         await this._startBlock();
@@ -2289,6 +2344,15 @@ export class CombatReflex {
     // sprint-reset — both are momentum moves that belong to open ground,
     // never to a lava rim the knockback line crosses.
     const plain = !!opts.plain;
+    if (
+      name === "wither_skeleton" &&
+      this._lowHpWitherShieldGuard(target, Number(bot?.health ?? 20), null) &&
+      !this._witherFinishConfirmed(target) &&
+      !this._witherLegacyPinnedSwingException(target, Number(bot?.health ?? 20))
+    ) {
+      await this._startBlock();
+      return false;
+    }
     // Vindicator / raiders: shorter cooldown if diamond+ gear present
     let cd = this.cfg.cooldownMs;
     if (name === "vindicator" || name === "ravager") cd = Math.min(cd, 480);

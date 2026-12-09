@@ -31967,6 +31967,227 @@ const mkCtx = (world, over = {}) => ({
       `plain=${plainOut?.message}/${plainCalls}/${stPlain._blazeFarmV2?.phase} mutable=${mutableOut?.message}/${mutableCalls}/${stMutable._blazeFarmV2?.phase} reads=${idReads}`
     );
   }
+
+}
+
+{
+  const prog214 = await import("./progression.js");
+  const v2m214 = await import("./nether-blaze-farm.js");
+  const { CombatReflex } = await import("./combat-reflex.js");
+  const { EventEmitter } = await import("events");
+  const key214 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const mkW214 = (solid = true) => {
+    const map = new Map();
+    if (solid) for (let x = -20; x <= 20; x++) for (let z = -20; z <= 20; z++) map.set(key214(x, 47, z), "netherrack");
+    return {
+      map,
+      set(x, y, z, n) { map.set(key214(x, y, z), n); },
+      blockAt(p) {
+        const name = map.get(key214(p.x, p.y, p.z)) || "air";
+        return { name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: name === "air" ? "empty" : "block", diggable: true };
+      },
+    };
+  };
+  const mkB214 = (w, pos, items = [], over = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const looks = [];
+    const bot = Object.assign(new EventEmitter(), {
+      username: "selftest214",
+      entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.filter((it) => (it.count || 0) > 0), slots },
+      heldItem: items[0] || null,
+      blockAt(p) { return w.blockAt(p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      stopDigging() {}, activateItem(off) { hist.push(`activate:${off === true ? "true" : off || "main"}`); bot._shieldUseActive = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      async placeBlock() { hist.push("place"); },
+      async dig() { hist.push("dig"); }, digTime: () => 80,
+      async consume() { hist.push("consume"); },
+      async attack(e) { hist.push(`attack:${e?.name || "?"}`); },
+      async lookAt(p) { looks.push({ x: p.x, y: p.y, z: p.z }); bot._look = { x: p.x, y: p.y, z: p.z }; },
+      look() {}, chat() {}, _hist: hist, _looks: looks,
+    });
+    Object.assign(bot, over);
+    return bot;
+  };
+
+  {
+    const wLock = mkW214();
+    const bLock = mkB214(wLock, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    const witherLock = { id: 1401, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.3, 48, 0.5), width: 0.7, height: 2.4 };
+    const blazeLock = { id: 1402, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(-1.5, 48, 0.5), width: 0.6, height: 1.8 };
+    bLock.entities[1401] = witherLock; bLock.entities[1402] = blazeLock;
+    await prog214.split5ShieldForwardBackpedal(bLock, witherLock.position, Date.now() + 450, null, { lockThreatAim: true }).catch(() => false);
+    const lockLook = bLock._looks[0] || null;
+
+    const wRec = mkW214();
+    wRec.set(1, 48, 0, "nether_bricks"); wRec.set(1, 49, 0, "nether_bricks");
+    const bRec = mkB214(wRec, new Vec3(0.5, 48, 0.5), [{ name: "cooked_porkchop", count: 2 }], { health: 12 });
+    const witherRec = { id: 1403, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.8, 48, 0.5), width: 0.7, height: 2.4 };
+    const blazeRec = { id: 1404, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(8.5, 48, 0.5), width: 0.6, height: 1.8 };
+    bRec.entities[1403] = witherRec; bRec.entities[1404] = blazeRec;
+    await prog214.split5BlazeSafetyResponse(bRec, { itemsByName: {}, blocksByName: {} }, {}, { reason: "recovery", cover: true, direct: [blazeRec], nearby: [blazeRec] }, null, Date.now() + 700).catch(() => null);
+    const recLook = bRec._looks[0] || null;
+    check(
+      "iter214 melee lockThreatAim keeps shield on close wither despite near blaze, and recovery hold prefers non-blaze melee body <=4.0m over blaze",
+      !!lockLook && Math.abs(lockLook.x - 2.3) < 0.05 && !!recLook && Math.abs(recLook.x - 2.8) < 0.05,
+      `lock=${JSON.stringify(lockLook)} rec=${JSON.stringify(recLook)}`
+    );
+  }
+
+  {
+    const wLow = mkW214();
+    const bLow = mkB214(wLow, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], { health: 12 });
+    const targetLow = { id: 1411, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), width: 0.7, height: 2.4 };
+    bLow.entities[1411] = targetLow;
+    const reflexLow = new CombatReflex({ bot: bLow, cfg: {}, log: () => {} });
+    reflexLow._blocking = true; bLow._shieldUseActive = true;
+    await reflexLow._witherSkeletonTactic(targetLow, 2.1, 12, Date.now());
+    await reflexLow._meleeHit(targetLow, { plain: true, reblock: true });
+    const openGuardOk = !bLow._hist.includes("deactivate") && !bLow._hist.includes("attack:wither_skeleton") && !bLow._hist.includes("equip:netherrack") && !bLow._hist.includes("place") && bLow._shieldUseActive === true;
+
+    const wPin = mkW214(false);
+    wPin.set(0, 47, 0, "netherrack");
+    wPin.set(1, 47, 0, "netherrack");
+    const bPin = mkB214(wPin, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 8 }], { health: 12 });
+    const targetPin = { id: 1412, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.6, 48, 0.5), width: 0.7, height: 2.4 };
+    bPin.entities[1412] = targetPin;
+    const reflexPin = new CombatReflex({ bot: bPin, cfg: {}, log: () => {} });
+    reflexPin._blocking = true; bPin._shieldUseActive = true;
+    const pinRetreatOpen = reflexPin._anyRetreat(targetPin.position);
+    await reflexPin._witherSkeletonTactic(targetPin, 2.1, 12, Date.now());
+    await reflexPin._meleeHit(targetPin, { plain: true, reblock: true });
+    const pinnedGuardOk = pinRetreatOpen === false && !bPin._hist.includes("deactivate") && !bPin._hist.includes("attack:wither_skeleton") && !bPin._hist.includes("equip:netherrack") && !bPin._hist.includes("place") && bPin._shieldUseActive === true;
+    check(
+      "iter214 CombatReflex low-hp armorless shielded wither contact does not drop shield for melee swing or wall-off, including pinned retreatOpen=false",
+      openGuardOk && pinnedGuardOk,
+      `open=${bLow._hist.join(",")} pin=${bPin._hist.join(",")} retreatOpen=${pinRetreatOpen}`
+    );
+  }
+
+  {
+    const spawner214 = new Vec3(0, 48, 0);
+    const mkV2Bot214 = (x) => mkB214(mkW214(), new Vec3(x, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20, food: 20 });
+    const pack214 = [1, 2, 3, 4].map((id) => ({ id: 1420 + id, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5 + id * 0.2, 48, 0.5), width: 0.6, height: 1.8 }));
+    const v2Deps214 = (over = {}) => ({
+      blazeEntities: () => pack214,
+      nearBlazes: () => pack214,
+      spawnerCrowdList: () => pack214,
+      hasShield: () => true,
+      isBlazeSpawner: () => true,
+      blockAt: (bot, x, y, z) => bot.blockAt(new Vec3(x, y, z)),
+      pathFloorOk: () => true,
+      openCell: () => true,
+      naturalLos: () => true,
+      directLos: () => true,
+      dropSafe: () => true,
+      wallMats: () => [],
+      controlStepToCell: async () => true,
+      gotoCell: async () => true,
+      ...over,
+    });
+    const v2Ctx214 = (log = () => {}) => ({ spawnerPos: spawner214, blazes: pack214, now: Date.now(), deadline: Date.now() + 900, log, rods: 0 });
+
+    const bFar = mkV2Bot214(-12.5); for (const p of pack214) bFar.entities[p.id] = p;
+    const stFar = {};
+    for (let i = 0; i < 3; i++) v2m214.blazeFarmV2Activation(bFar, stFar, v2Ctx214(), v2Deps214());
+    const farStep = await v2m214.blazeFarmV2Step(bFar, stFar, v2Ctx214(), v2Deps214());
+    const farZeroOk = !stFar._blazeV2NoLaneStreak && !stFar._blazeFarmV2 && farStep == null;
+
+    const bClose = mkV2Bot214(-8.5); for (const p of pack214) bClose.entities[p.id] = p;
+    const stClose = {};
+    for (let i = 0; i < 3; i++) v2m214.blazeFarmV2Activation(bClose, stClose, v2Ctx214(), v2Deps214());
+    let closeStep = await v2m214.blazeFarmV2Step(bClose, stClose, v2Ctx214(), v2Deps214());
+    if (!/rotate/.test(closeStep?.message || "")) closeStep = await v2m214.blazeFarmV2Step(bClose, stClose, v2Ctx214(), v2Deps214());
+    const closeProbeOk = stClose._blazeFarmV2?.phase === "ROTATE_LANE" && /rotate/.test(closeStep?.message || "");
+
+    let demotes214 = 0;
+    const bRot = mkV2Bot214(-12.5); for (const p of pack214) bRot.entities[p.id] = p;
+    const stRot = { _blazeFarmV2: { spawnerKey: "0,48,0", phase: "ROTATE_LANE", lane: null, lanesTried: 1, probeN: 3, probeRefuseN: 0, noLaneSince: Date.now() - 1000, sessionStartedAt: Date.now() - 1000, lastProgressAt: Date.now(), lastRotateAt: 0 } };
+    const rotStep = await v2m214.blazeFarmV2Step(bRot, stRot, v2Ctx214(), v2Deps214({ demoteSpawner: () => { demotes214++; } }));
+    const backoffOk = rotStep == null && !stRot._blazeFarmV2 && demotes214 === 0 && Number(stRot._blazeV2Backoff?.until || 0) - Number(stRot._blazeV2Backoff?.at || 0) >= 8000;
+
+    const bPing = mkV2Bot214(-6.5); for (const p of pack214) bPing.entities[p.id] = p;
+    const stPing = { _blazeFarmV2: { spawnerKey: "0,48,0", phase: "ROTATE_LANE", lane: null, probeN: 0, probeRefuseN: 0, noLaneSince: Date.now() - 1000, sessionStartedAt: Date.now() - 1000, lastProgressAt: Date.now(), lastRotateAt: 0 } };
+    const pingPositions = [new Vec3(0.5, 48, -6.5), new Vec3(-6.5, 48, 0.5)];
+    let pingMoves = 0;
+    let pingDemotes = 0;
+    const pingDeps = v2Deps214({
+      pathFloorOk: () => false,
+      openCell: () => false,
+      demoteSpawner: () => { pingDemotes++; },
+      blazeFarmMicroStep: async (bot) => {
+        bot.entity.position = pingPositions[Math.min(pingMoves++, pingPositions.length - 1)];
+        return { moved: true, reason: "test-step" };
+      },
+    });
+    const pingStep1 = await v2m214.blazeFarmV2Step(bPing, stPing, v2Ctx214(), pingDeps);
+    const pingStep2 = await v2m214.blazeFarmV2Step(bPing, stPing, v2Ctx214(), pingDeps);
+    const pingPongOk = /rotate probe/.test(pingStep1?.message || "") && !/ping-pong/.test(pingStep1?.message || "") && /ping-pong/.test(pingStep2?.message || "") && Number(stPing._blazeFarmV2?.probePingPongN || 0) === 1 && pingDemotes === 0;
+    check(
+      "iter214 V2 zero-lane far hd=12-16 does not streak/ROTATE/demote, close hd<=9 can probe, stale lanesTried far exits via V2 backoff, and A-B-A probe is ping-pong",
+      farZeroOk && closeProbeOk && backoffOk && pingPongOk,
+      `far=${stFar._blazeV2NoLaneStreak}/${!!stFar._blazeFarmV2}/${farStep?.message} close=${stClose._blazeFarmV2?.phase}/${closeStep?.message} rot=${rotStep?.message}/${demotes214}/${JSON.stringify(stRot._blazeV2Backoff || null)} ping=${pingStep1?.message}/${pingStep2?.message}/${stPing._blazeFarmV2?.probePingPongN}/${pingDemotes}`
+    );
+  }
+
+  {
+    const bScan = mkB214(mkW214(), new Vec3(-8.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    const packScan = [1, 2, 3, 4].map((id) => ({ id: 1430 + id, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.5 + id * 0.2, 48, 0.5), width: 0.6, height: 1.8 }));
+    for (const blaze of packScan) bScan.entities[blaze.id] = blaze;
+    const scanOut = v2m214.scanBlazeFarmV2Lanes(bScan, {}, { spawnerPos: new Vec3(0, 48, 0), blazes: packScan, now: Date.now() }, {
+      blazeEntities: () => packScan,
+      blockAt: (bot, x, y, z) => bot.blockAt(new Vec3(x, y, z)),
+      pathFloorOk: () => false,
+      openCell: () => false,
+      naturalLos: () => true,
+      directLos: () => true,
+      dropSafe: () => true,
+      wallMats: () => [],
+    });
+    const keys214 = ["stFl", "stOp", "stHot", "stDs", "spOvl", "spEnt", "spSafe", "spOpen", "spRet", "spPeek"];
+    check(
+      "iter214 V2 scan reports granular stand stFl/stOp/stHot/stDs and screenNoPlan sub-counters without weakening dropSafe",
+      !!scanOut?.rejected && keys214.every((k) => Number.isFinite(scanOut.rejected[k])) && scanOut.rejected.stFl > 0 && scanOut.rejected.standable > 0,
+      `rej=${JSON.stringify(scanOut?.rejected || null)}`
+    );
+  }
+
+  {
+    const bPig = mkB214(mkW214(), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    const pigAway = { id: 1441, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.5, 48, 0.5), yaw: -Math.PI / 2, width: 0.6, height: 1.95 };
+    bPig.entities[1441] = pigAway;
+    const reflexPig = new CombatReflex({ bot: bPig, cfg: {}, log: () => {} });
+    const swingAccepted = reflexPig._notePiglinSwingArm(pigAway);
+    const awayRegistered = reflexPig._aggroPiglins instanceof Map && reflexPig._aggroPiglins.has(1441);
+
+    const pigNullYaw = { id: 1443, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(0.5, 48, 1.5), yaw: null, width: 0.6, height: 1.95 };
+    const nullYawAccepted = reflexPig._notePiglinSwingArm(pigNullYaw);
+    const nullYawRegistered = reflexPig._aggroPiglins instanceof Map && reflexPig._aggroPiglins.has(1443);
+    const pigDirect = { id: 1444, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.3, 50, 0.5), yaw: Math.PI / 2, width: 0.6, height: 1.95 };
+    const directSwingAccepted = reflexPig._notePiglinSwingArm(pigDirect);
+    const directRegistered = reflexPig._aggroPiglins instanceof Map && reflexPig._aggroPiglins.has(1444);
+
+    const bGold = mkB214(mkW214(), new Vec3(0.5, 48, 0.5), []);
+    bGold.inventory.slots[5] = { name: "golden_helmet", count: 1 };
+    bGold._lastHurtAt = 0;
+    const pigAggro = { id: 1442, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(2.2, 48, 0.5), width: 0.6, height: 1.95 };
+    bGold.entities[1442] = pigAggro;
+    bGold._combatReflexInstance = { _aggroPiglinContact: () => true };
+    const contactD = prog214.split5MeleeBodyContactDistance(bGold, null, 3.4);
+    check(
+      "iter214 piglin P1: facing-away/yaw-null swings are not shield-block aggro, direct dy=2.0 dh=0.8 swing passes, and registered aggro survives wearingGold filtering",
+      swingAccepted === false && awayRegistered === false && nullYawAccepted === false && nullYawRegistered === false && directSwingAccepted === true && directRegistered === true && Number.isFinite(contactD) && contactD <= 3.4,
+      `swing=${swingAccepted} null=${nullYawAccepted}/${nullYawRegistered} direct=${directSwingAccepted}/${directRegistered} reg=${awayRegistered} contact=${contactD}`
+    );
+  }
 }
 
 console.log(
