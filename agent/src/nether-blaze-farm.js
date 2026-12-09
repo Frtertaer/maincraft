@@ -22,6 +22,7 @@ const DEMOTE_TTL_MS = 52000;
 const CONTACT_RETRY_MS = 5200;
 const ROTATE_PROBE_MAX = 3;
 const ROTATE_NO_LANE_MS = 15000;
+const ROD_REFUSAL_COOLDOWN_MS = 6000;
 
 function finite(n) {
   return Number.isFinite(Number(n));
@@ -842,7 +843,9 @@ function v2Log(ctx, v2, oldPhase, newPhase, metrics = {}, reason = "") {
   if (oldPhase === newPhase && now - Number(v2.lastDiagAt || 0) < 2000) return;
   v2.lastDiagAt = now;
   const lane = v2?.lane?.coverCell ? fmtCell(v2.lane.coverCell) : "none";
-  ctx?.log?.(`[blaze-v2] ${oldPhase || "?"}->${newPhase || "?"} pack=${metrics.packCount ?? "?"} los=${metrics.los ?? "?"} nearest=${fmtM(metrics.nearest)}m lane=${lane} tried=${v2.lanesTried || 0} reason=${reason || metrics.reason || "phase"}`);
+  const metricM = (v) => (v == null ? NaN : Number(v));
+  const rodPair = metrics.botPackD != null || metrics.rodPackD != null ? ` botPackD=${fmtM(metricM(metrics.botPackD))}m rodPackD=${fmtM(metricM(metrics.rodPackD))}m` : "";
+  ctx?.log?.(`[blaze-v2] ${oldPhase || "?"}->${newPhase || "?"} pack=${metrics.packCount ?? "?"} los=${metrics.los ?? "?"} nearest=${fmtM(metrics.nearest)}m lane=${lane} tried=${v2.lanesTried || 0}${rodPair} reason=${reason || metrics.reason || "phase"}`);
 }
 
 function logScanTelemetry(ctx, v2, scan, tag) {
@@ -1363,12 +1366,60 @@ function rodDropName(deps, entity) {
   }
 }
 
-function safeRodDrop(bot, state, pack, deps = {}) {
+function rodDropKey(drop) {
+  if (!drop) return "drop:none";
+  if (drop.id != null) return `drop:${drop.id}`;
+  const p = drop.position || {};
+  const x = Number.isFinite(Number(p.x)) ? Math.floor(Number(p.x)) : 0;
+  const y = Number.isFinite(Number(p.y)) ? Math.floor(Number(p.y)) : 0;
+  const z = Number.isFinite(Number(p.z)) ? Math.floor(Number(p.z)) : 0;
+  return `drop-cell:${x},${y},${z}`;
+}
+
+function rodDropCooldownBox(v2, create = false) {
+  if (!v2 || typeof v2 !== "object") return null;
+  if (!v2.rodDropCooldowns || typeof v2.rodDropCooldowns !== "object") {
+    if (!create) return null;
+    v2.rodDropCooldowns = Object.create(null);
+  }
+  return v2.rodDropCooldowns;
+}
+
+function rodDropCooldownLive(v2, key, now = Date.now()) {
+  const box = rodDropCooldownBox(v2, false);
+  const rec = box?.[key];
+  if (!rec) return null;
+  if (!(Number(rec.until || 0) > now)) {
+    try { delete box[key]; } catch {}
+    return null;
+  }
+  return rec;
+}
+
+function noteRodDropCooldown(v2, drop, now = Date.now()) {
+  const box = rodDropCooldownBox(v2, true);
+  if (!box) return null;
+  const key = rodDropKey(drop);
+  const rec = box[key] = { until: now + ROD_REFUSAL_COOLDOWN_MS, at: now };
+  return { key, rec };
+}
+
+function clearRodDropCooldown(v2, key) {
+  const box = rodDropCooldownBox(v2, false);
+  if (!box || !key) return;
+  try { delete box[key]; } catch {}
+}
+
+function safeRodDrop(bot, state, pack, deps = {}, v2 = state?._blazeFarmV2) {
   const me = bot?.entity?.position;
   if (!me || typeof deps.rodDrops !== "function") return null;
   const hp = Number(bot?.health ?? 20);
   if (hp < 16) return null;
+  const now = Date.now();
   const drops = deps.rodDrops(bot, state, 8) || [];
+  const packCount = Array.isArray(pack) ? pack.length : 0;
+  const botPackD = nearestD(me, pack);
+  let firstRefused = null;
   for (const hit of drops) {
     const e = hit?.e;
     if (!e?.position || rodDropName(deps, e) !== "blaze_rod") continue;
@@ -1376,30 +1427,102 @@ function safeRodDrop(bot, state, pack, deps = {}) {
     if (!(d <= 8)) continue;
     let nearestToRod = Infinity;
     for (const blaze of pack || []) if (validBlaze(blaze)) nearestToRod = Math.min(nearestToRod, dist3(e.position, blaze.position));
-    if ((pack?.length || 0) >= 3 && nearestToRod < 3.0) return { refused: true, drop: e, nearestToRod };
+    const key = rodDropKey(e);
+    if (rodDropCooldownLive(v2, key, now)) {
+      if (packCount < 3 || nearestToRod >= 3.2) clearRodDropCooldown(v2, key);
+      else continue;
+    }
+    if (packCount >= 3 && nearestToRod < 3.0) {
+      const noted = noteRodDropCooldown(v2, e, now);
+      if (!firstRefused) firstRefused = { refused: true, drop: e, nearestToRod, rodPackD: nearestToRod, botPackD, cooldownUntil: Number(noted?.rec?.until || 0) };
+      continue;
+    }
     if (!(nearestToRod >= 3.2)) continue;
     const mid = { x: me.x + (e.position.x - me.x) * 0.5, y: me.y + (e.position.y - me.y) * 0.5, z: me.z + (e.position.z - me.z) * 0.5 };
     const midLos = sightCounts(bot, mid, pack, deps, false).open;
     const endLos = sightCounts(bot, e.position, pack, deps, false).open;
-    if (Math.max(midLos, endLos) <= 1 || nearestToRod >= 4.2) return { drop: e, d, nearestToRod, los: Math.max(midLos, endLos) };
+    if (Math.max(midLos, endLos) <= 1 || nearestToRod >= 4.2) return { drop: e, d, nearestToRod, rodPackD: nearestToRod, botPackD, los: Math.max(midLos, endLos) };
   }
-  return null;
+  return firstRefused;
 }
 
-async function collectPhase(bot, state, v2, ctx, deps, activation) {
-  const rod = safeRodDrop(bot, state, activation.pack, deps);
+function sameDropEntity(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.id != null && b.id != null && a.id === b.id) return true;
+  const pa = a.position;
+  const pb = b.position;
+  return !!(pa && pb && dist3(pa, pb) <= 0.75);
+}
+
+function itemDropEntity(e) {
+  const name = String(e?.name || "").toLowerCase();
+  return name === "item" || name === "item_entity";
+}
+
+function scopedItemEntities(entities, keepDrop) {
+  if (!entities || typeof entities !== "object" || !keepDrop) return null;
+  const keepKeys = new Set();
+  for (const key of Reflect.ownKeys(entities)) {
+    if (sameDropEntity(entities[key], keepDrop)) keepKeys.add(key);
+  }
+  const visible = (key) => {
+    const e = entities[key];
+    return !itemDropEntity(e) || keepKeys.has(key) || sameDropEntity(e, keepDrop);
+  };
+  try {
+    return new Proxy(entities, {
+      ownKeys(target) {
+        return Reflect.ownKeys(target).filter((key) => visible(key));
+      },
+      getOwnPropertyDescriptor(target, key) {
+        if (!visible(key)) return undefined;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      has(target, key) {
+        return visible(key) && Reflect.has(target, key);
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function pickupValidatedRodDrop(bot, state, ctx, deps, rod) {
+  const deadline = Math.min(Number(ctx.deadline || Date.now() + 2800), Date.now() + 2800);
+  const entities = bot?.entities;
+  const scoped = scopedItemEntities(entities, rod?.drop);
+  let swapped = false;
+  if (scoped) {
+    try {
+      bot.entities = scoped;
+      swapped = true;
+    } catch {}
+  }
+  try {
+    return await deps.pickupDrops(bot, ctx.mcData, state, deadline, rod?.drop || null).catch(() => ({ tried: 0, picked: 0 }));
+  } finally {
+    if (swapped) {
+      try { bot.entities = entities; } catch {}
+    }
+  }
+}
+
+async function collectPhase(bot, state, v2, ctx, deps, activation, preflightRod = null) {
+  const rod = preflightRod || safeRodDrop(bot, state, activation.pack, deps, v2);
+  const botPackD = nearestD(bot?.entity?.position, activation.pack);
   if (rod?.refused) {
-    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: rod.nearestToRod, los: "?" }, "rod-inside-pack");
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: rod.nearestToRod, los: "?", botPackD: rod.botPackD ?? botPackD, rodPackD: rod.rodPackD ?? rod.nearestToRod }, "rod-inside-pack");
     return result("blaze v2 collect hold reason=rod-inside-pack");
   }
   if (!rod?.drop || typeof deps.pickupDrops !== "function") {
-    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "no-safe-rod");
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?", botPackD, rodPackD: null }, "no-safe-rod");
     return result("blaze v2 collect hold");
   }
-  const pickup = await deps.pickupDrops(bot, ctx.mcData, state, Math.min(Number(ctx.deadline || Date.now() + 2800), Date.now() + 2800)).catch(() => ({ tried: 0, picked: 0 }));
+  const pickup = await pickupValidatedRodDrop(bot, state, ctx, deps, rod);
   if ((pickup?.picked || 0) > 0) {
     v2.lastProgressAt = Date.now();
-    transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los }, "rod-collected");
+    transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los, botPackD: rod.botPackD ?? botPackD, rodPackD: rod.rodPackD ?? rod.nearestToRod }, "rod-collected");
     v2.laneStartedAt = Date.now();
     const out = result(`blaze v2 collect rod +${pickup.picked}`);
     out.combatProgress = true;
@@ -1800,10 +1923,15 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
   const now = Date.now();
   const v2 = ensureV2State(state, ctx.spawnerPos, now);
   activation.nearest = nearestD(bot?.entity?.position, activation.pack);
-  const rod = safeRodDrop(bot, state, activation.pack, deps);
-  if (rod?.drop && v2.phase !== BLAZE_V2_PHASE.COLLECT) transition(v2, BLAZE_V2_PHASE.COLLECT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los }, "safe-rod");
+  const rod = safeRodDrop(bot, state, activation.pack, deps, v2);
+  const lane = v2.lane;
+  if (v2.phase !== BLAZE_V2_PHASE.SCAN && v2.phase !== BLAZE_V2_PHASE.ROTATE_LANE && !lane?.coverCell) {
+    transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "lane-lost");
+    return result("blaze v2 scan lane-lost");
+  }
+  if (rod?.drop && !rod.refused && v2.phase !== BLAZE_V2_PHASE.COLLECT) transition(v2, BLAZE_V2_PHASE.COLLECT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: rod.los, botPackD: rod.botPackD, rodPackD: rod.rodPackD }, "safe-rod");
 
-  if (v2.phase === BLAZE_V2_PHASE.COLLECT) return await collectPhase(bot, state, v2, ctx, deps, activation);
+  if (v2.phase === BLAZE_V2_PHASE.COLLECT) return await collectPhase(bot, state, v2, ctx, deps, activation, rod);
 
   if (v2.phase === BLAZE_V2_PHASE.ROTATE_LANE) return await rotatePhase(bot, state, v2, ctx, deps, activation, "lane-rotate");
 
@@ -1818,12 +1946,6 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     selectLane(v2, scan.lanes[0], now);
     transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, los: scan.lanes[0].losCount, nearest: scan.lanes[0].nearest }, "lane-selected");
     return result(`blaze v2 scan lane=${fmtCell(scan.lanes[0].coverCell)} pack=${activation.denseCount} los=${scan.lanes[0].losCount}`);
-  }
-
-  const lane = v2.lane;
-  if (!lane?.coverCell) {
-    transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "lane-lost");
-    return result("blaze v2 scan lane-lost");
   }
 
   if (v2.phase === BLAZE_V2_PHASE.PREPARE) {

@@ -31235,6 +31235,258 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+// iter212: refused rods cannot bounce V2 into COLLECT, far descent can use
+// verified fallback lanes past stale walk memory, and a raised low-hp shield is
+// never spent on an unpinned melee trade.
+{
+  const v2m212 = await import("./nether-blaze-farm.js");
+  const fort212 = await import("./nether-fortress.js");
+  const prog212 = await import("./progression.js");
+  const { EventEmitter: Emitter212 } = await import("events");
+  const key212 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb212 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air|lava|flowing_lava|fire|soul_fire)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    canHarvest: () => true,
+    type: /^(air|cave_air|void_air)$/.test(name) ? 0 : 1,
+    getProperties: () => ({}),
+  });
+  const mkW212 = (floor = false) => {
+    const map = new Map();
+    return {
+      map,
+      set(x, y, z, n) { map.set(key212(x, y, z), n); },
+      del(x, y, z) { map.delete(key212(x, y, z)); },
+      nameAt(x, y, z) { return map.get(key212(x, y, z)) || (floor && Math.floor(y) === 47 ? "netherrack" : "air"); },
+      blockAt(p) { return nb212(this.nameAt(p.x, p.y, p.z), p); },
+    };
+  };
+  const mkB212 = (w, pos, items = [], over = {}) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const controls = {};
+    const bot = Object.assign(new Emitter212(), {
+      username: "selftest212",
+      entity: { id: 212000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20, game: { dimension: "the_nether" },
+      inventory: { items: () => items.filter((it) => (it.count || 0) > 0), slots }, heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {}, entitiesByName: {} },
+      blockAt(p) { return w.blockAt(p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: {
+        goal: null, movements: { _ours: true }, isBuilding: () => false, setMovements() {},
+        setGoal(g) {
+          this.goal = g;
+          if (g) {
+            bot.entity.position = new Vec3(Math.floor(g.x) + 0.5, g.y, Math.floor(g.z) + 0.5);
+            setImmediate(() => bot.emit("goal_reached", g));
+          }
+        },
+      },
+      setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+      clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+      activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+      deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+      equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+      lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+      consume: async () => { hist.push("consume"); bot.food = Math.min(20, Number(bot.food || 0) + 6); },
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async (b) => { hist.push(`dig:${b?.name}`); w.set(b.position.x, b.position.y, b.position.z, "air"); return true; },
+      digTime: () => 60, stopDigging() { hist.push("stopDigging"); },
+      placeBlock: async (ref, face) => { hist.push("place"); const q = ref.position, f = face || new Vec3(0, 1, 0); w.set(q.x + f.x, q.y + f.y, q.z + f.z, bot.heldItem?.name || "netherrack"); },
+      chat() {}, listenerCount: () => 0, _hist: hist, _controls: controls,
+    });
+    Object.assign(bot, over);
+    return bot;
+  };
+  const addPack212 = (b) => [[1, 0.5, 0.5], [2, 1.2, 0.2], [3, -0.2, 0.3], [4, 0.5, -0.3]]
+    .forEach(([id, x, z]) => { b.entities[id] = { id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8 }; });
+  const rod212 = (id, x, z) => ({ id, name: "item", isValid: true, position: new Vec3(x, 48, z), getDroppedItem: () => ({ name: "blaze_rod", count: 1 }) });
+  const lane212 = { key: "lane212", angle: 180, coverCell: { x: -6, y: 48, z: 0 }, peekCell: { x: -5, y: 48, z: 0 }, retreatCell: { x: -7, y: 48, z: 0 }, natural: true };
+  const mkV2State212 = (phase, lane = lane212) => ({ _blazeFarmV2: { phase, spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: lane ? 1 : 0, probeN: 0, probeRefuseN: 0, lastDiagAt: 0, lastStepAt: Date.now() } });
+  const v2Deps212 = (b, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+    hasShield: () => true, feetFire: () => false, botBurning: () => false, meleeThreats: () => [],
+    losStatus: () => ({ open: false, partial: false, block: null }),
+    pathFloorOk: () => true, openCell: () => true, pickBridgeItem: () => ({ name: "netherrack", count: 1 }),
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false, aimShield: async () => true, packApproachPolicy: () => ({ allowOpenChase: true, reason: "test" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }), shieldedBlazePoke: async () => ({ swung: false }), blazeLosWall: async () => true,
+    rodDrops: (bb, st, r) => Object.values(bb.entities || {}).filter((e) => e?.name === "item" && e.position && e.position.distanceTo(bb.entity.position) <= r).map((e) => ({ e, d: e.position.distanceTo(bb.entity.position) })),
+    dropName: (e) => e?.getDroppedItem?.()?.name || "", pickupDrops: async () => ({ tried: 0, picked: 0 }), demoteSpawner: () => {},
+    ...over,
+  });
+  const ctx212 = (log) => ({ spawnerPos: new Vec3(0, 48, 0), mcData: { itemsByName: {}, blocksByName: {}, itemsById: {} }, deadline: Date.now() + 1400, log });
+
+  {
+    const w = mkW212(true);
+    const b = mkB212(w, new Vec3(-5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack212(b);
+    b.entities[9121] = rod212(9121, 0.7, 0.4);
+    const logs = [];
+    let pickups = 0;
+    const st = mkV2State212("BAIT", null);
+    const deps = v2Deps212(b, { pickupDrops: async () => { pickups += 1; return { tried: 1, picked: 0 }; } });
+    const first = await v2m212.blazeFarmV2Step(b, st, ctx212((m) => logs.push(m)), deps);
+    const phaseAfterFirst = st._blazeFarmV2?.phase;
+    const cool = st._blazeFarmV2?.rodDropCooldowns?.["drop:9121"];
+    st._blazeFarmV2.phase = "COLLECT";
+    st._blazeFarmV2.lane = lane212;
+    const second = await v2m212.blazeFarmV2Step(b, st, ctx212((m) => logs.push(m)), deps);
+    check(
+      "iter212 V2 does NOT enter COLLECT on safeRodDrop refused:true (rod-inside-pack), applies per-drop cooldown, and falls through to lane-lost -> SCAN when lane=null",
+      first?.message === "blaze v2 scan lane-lost" && phaseAfterFirst === "SCAN" && pickups === 0 &&
+        Number(cool?.until || 0) > Date.now() && second?.message === "blaze v2 collect hold" && pickups === 0 &&
+        !logs.some((m) => /rod-inside-pack/.test(m)),
+      `first=${first?.message}/${phaseAfterFirst} second=${second?.message} pickups=${pickups} cool=${JSON.stringify(cool || null)} logs=${logs.join("|")}`
+    );
+  }
+
+  {
+    const w = mkW212(true);
+    const b = mkB212(w, new Vec3(-5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack212(b);
+    const unsafe = rod212(9121, 0.7, 0.4);
+    const safe = rod212(9122, -3.8, 0.5);
+    b.entities[9121] = unsafe;
+    b.entities[9122] = safe;
+    const logs = [];
+    let targetDrop = null;
+    let visibleItems = "";
+    const st = mkV2State212("BAIT", lane212);
+    const deps = v2Deps212(b, {
+      pickupDrops: async (bb, mc, state, deadline, target) => {
+        targetDrop = target;
+        visibleItems = Object.values(bb.entities || {}).filter((e) => e?.name === "item").map((e) => String(e.id)).sort().join(",");
+        return { tried: 1, picked: 1 };
+      },
+    });
+    const out = await v2m212.blazeFarmV2Step(b, st, ctx212((m) => logs.push(m)), deps);
+    const collectLine = logs.find((m) => /->COLLECT/.test(m) && /safe-rod/.test(m)) || "";
+    const pairRe = /botPackD=\d+\.\dm rodPackD=\d+\.\dm/;
+    const wr = mkW212(true);
+    const br = mkB212(wr, new Vec3(-5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    addPack212(br);
+    br.entities[9123] = rod212(9123, 0.7, 0.4);
+    const refusedLogs = [];
+    const refused = await v2m212.blazeFarmV2Step(br, mkV2State212("COLLECT", lane212), ctx212((m) => refusedLogs.push(m)), v2Deps212(br));
+    const refusedLine = refusedLogs.find((m) => /rod-inside-pack/.test(m)) || "";
+    check(
+      "iter212 V2 COLLECT logs both botPackD and rodPackD and passes validated safe drop entity rather than nearest unsafe drop inside pack",
+      out?.message === "blaze v2 collect rod +1" && targetDrop === safe && visibleItems === "9122" &&
+        pairRe.test(collectLine) && pairRe.test(refusedLine) && refused?.message === "blaze v2 collect hold reason=rod-inside-pack",
+      `out=${out?.message} target=${targetDrop?.id} visible=${visibleItems} collect=${collectLine} refused=${refused?.message}/${refusedLine}`
+    );
+  }
+
+  const targetFar212 = { x: 20.5, y: 45, z: 0.5 };
+  const baseDeck212 = (w) => {
+    w.set(0, 51, 0, "nether_bricks");
+    for (let x = -2; x <= 4; x++) for (let z = -3; z <= 3; z++) w.set(x, 48, z, "netherrack");
+  };
+  const vetoNeighborhood212 = (b) => {
+    b._approachVetoes = {};
+    for (const y of [51, 52, 53]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) b._approachVetoes[key212(dx, y, dz)] = Date.now() + 60000;
+  };
+
+  {
+    const w = mkW212();
+    baseDeck212(w);
+    const b = mkB212(w, new Vec3(0.5, 52, 0.5), [{ name: "netherrack", count: 8 }]);
+    vetoNeighborhood212(b);
+    const out = await fort212.fortressApproach(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, { x: 20, y: 48, z: 0 }, Date.now() + 5000, { allowBlazeContact: true });
+    const reason = b._lastFortressApproach?.reason || "";
+    const wt = mkW212();
+    baseDeck212(wt);
+    wt.set(1, 49, 0, "nether_bricks");
+    const bt = mkB212(wt, new Vec3(0.5, 52, 0.5), [{ name: "netherrack", count: 8 }]);
+    const tread = await fort212.fortressFarDescentStep(bt, { itemsByName: {}, blocksByName: {}, itemsById: {} }, targetFar212, Date.now() + 2600, {});
+    const runDemote = (target, keys) => {
+      const bot = { entity: { position: new Vec3(0.5, 48, 0.5) }, blockAt() { return { name: "air", boundingBox: "empty" }; }, _blazeSpawnerTargetKeys: keys };
+      fort212.approachNoteProgress(bot, target);
+      for (let i = 0; i < 12; i++) fort212.approachNoteAccessOutcome(bot, target, "refused", "path-unstandable;micro=no-safe-floor");
+      return bot._approachLevelProgress?.[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`] || {};
+    };
+    const nearDem = runDemote({ x: 14, y: 53, z: 0 }, { "14,53,0": 1 });
+    const farDem = runDemote({ x: 20, y: 53, z: 0 }, { "20,53,0": 1 });
+    const farTtl = Number(farDem.demotedUntil || 0) - Date.now();
+    check(
+      "iter212 far-descent triggers on eligible micro=no-safe-step (hd 12-60, ty < my-2) and preserves iter208 tread-down and iter200 demote contracts",
+      out === "refused" && /micro=no-safe-step/.test(reason) && /far-descent=/.test(reason) && /lat=/.test(reason) && /dig=/.test(reason) &&
+        tread?.moved === true && tread?.reason === "far-descent-tread-down" &&
+        !(Number(nearDem.demotedUntil || 0) > Date.now()) && Number(farDem.demoteCount || 0) >= 1 && farTtl > 170000 && farTtl <= 180000,
+      `out=${out} reason=${reason} tread=${JSON.stringify(tread)} near=${JSON.stringify(nearDem)} far=${JSON.stringify(farDem)}/${Math.round(farTtl)}`
+    );
+  }
+
+  {
+    const mkDig = (lava = false) => {
+      const w = mkW212();
+      baseDeck212(w);
+      w.set(1, 51, 0, "nether_bricks");
+      w.set(1, 51, 1, "nether_bricks");
+      if (!lava) w.set(1, 50, 0, "nether_bricks");
+      else w.set(1, 49, 0, "lava");
+      const b = mkB212(w, new Vec3(0.5, 52, 0.5), [{ name: "diamond_pickaxe", count: 1 }, { name: "netherrack", count: 8 }]);
+      return { w, b };
+    };
+    const memory = mkDig(false);
+    memory.b._approachVetoes = {};
+    for (const y of [51, 52]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) memory.b._approachVetoes[key212(dx, y, dz)] = Date.now() + 60000;
+    const memOut = await fort212.fortressFarDescentStep(memory.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, targetFar212, Date.now() + 3600, {});
+    const hard = mkDig(false);
+    hard.b._approachVetoes = { ...memory.b._approachVetoes };
+    const hardOut = await fort212.fortressFarDescentStep(hard.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, targetFar212, Date.now() + 3600, { acceptCell: () => false });
+    const lava = mkDig(true);
+    const lavaOut = await fort212.fortressFarDescentStep(lava.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, targetFar212, Date.now() + 3600, {});
+    check(
+      "iter212 far-descent distinguishes soft memory-veto from hard acceptCell veto: memory-veto-only escalates to lateral scan / verified solid dig-step while hard acceptCell/lava/void veto still blocks",
+      memOut?.moved === true && memOut?.reason === "far-descent-dig-step" && memory.b._hist.some((h) => h.startsWith("dig:")) &&
+        hardOut?.moved !== true && hardOut?.reason === "cell-veto" && hard.b._farDescentLast?.dig === "far-descent-dig-no-step" && !hard.b._hist.some((h) => h.startsWith("dig:")) &&
+        lavaOut?.moved !== true && lava.b._farDescentLast?.dig === "far-descent-dig-lava" && !lava.b._hist.some((h) => h.startsWith("dig:")),
+      `mem=${JSON.stringify(memOut)} hard=${hardOut?.reason}/${hard.b._farDescentLast?.dig}/${hard.b._hist.join(",")} lava=${lavaOut?.reason}/${lava.b._farDescentLast?.dig}`
+    );
+  }
+
+  {
+    const mkPiglinCase = ({ hp = 12, shieldUp = true, yieldUntil = 0 } = {}) => {
+      const w = mkW212(true);
+      const b = mkB212(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: hp, food: 20 });
+      b.entities[9921] = { id: 9921, name: "piglin", type: "mob", kind: "Neutral mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+      b.entities[9929] = { id: 9929, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(20.5, 48, 0.5) };
+      b._lastHurtAt = Date.now() - 400;
+      b._shieldUseActive = shieldUp;
+      b.usingHeldItem = shieldUp;
+      const st = { fortressContact: true };
+      if (yieldUntil) st._split5MeleeYield = { "id:9921": { n: 0, lastAt: 0, until: yieldUntil, confirmAt: 0, fallbackCycles: 0, ignoreUntil: 0 } };
+      return { b, st };
+    };
+    const seed = { spawner: { x: 6, y: 48, z: 0 } };
+    const low = mkPiglinCase({ hp: 12, shieldUp: true });
+    const lowOut = await prog212.split5BlazeFarmStep(low.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, low.st, () => {}, seed);
+    const healthy = mkPiglinCase({ hp: 20, shieldUp: false, yieldUntil: Date.now() + 5000 });
+    delete healthy.b._lastHurtAt;
+    const healthyOut = await prog212.split5BlazeFarmStep(healthy.b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, healthy.st, () => {}, seed);
+    const magmaW = mkW212(true);
+    const magmaB = mkB212(magmaW, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 10, food: 12 });
+    magmaB.entities[9922] = { id: 9922, name: "magma_cube", kind: "Hostile mobs", isValid: true, position: new Vec3(2.1, 48, 0.5), height: 0.6, onGround: true, velocity: new Vec3(0, 0, 0) };
+    const magmaSt = { fortressContact: true, _split5MagmaBreakawayStallN: 2 };
+    const magmaOut = await prog212.split5BlazeFarmStep(magmaB, { itemsByName: {}, blocksByName: {}, itemsById: {} }, magmaSt, () => {}, seed);
+    check(
+      "iter212 progression blaze melee-threat counter refuses shield-drop trade against piglin at hp<=12 (armor=0, unpinned) and keeps shield up for recovery/breakaway while preserving healthy counter and iter207 magma/breakaway",
+      lowOut?.message === "blaze melee-threat breakaway piglin" && !low.b._hist.includes("attack:piglin") && !low.b._hist.includes("deactivate") && low.b._shieldUseActive === true &&
+        healthyOut?.message === "blaze melee-threat counter piglin" && healthy.b._hist.includes("attack:piglin") &&
+        magmaOut?.message === "blaze melee-threat counter magma_cube" && magmaB._hist.includes("attack:magma_cube"),
+      `low=${lowOut?.message}/${low.b._hist.join(",")} healthy=${healthyOut?.message}/${healthy.b._hist.join(",")} magma=${magmaOut?.message}/${magmaB._hist.join(",")}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

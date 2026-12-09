@@ -13031,10 +13031,18 @@ async function farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline
   return went;
 }
 
+function farDescentCellVetoDetail(bot, x, y, z, target, bx, by, bz, dy, dir, opts = {}) {
+  const memory = !!(approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z));
+  const accept = !!(typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy, dir }));
+  return { memory, accept, vetoed: memory || accept };
+}
+
 function farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, dy, dir, opts = {}) {
-  if (approachCellVetoed(bot, x, y, z) || approachWalkFailVetoed(bot, x, y, z)) return true;
-  if (typeof opts?.acceptCell === "function" && !opts.acceptCell({ x, y, z, from: { x: bx, y: by, z: bz }, target, dy, dir })) return true;
-  return false;
+  return farDescentCellVetoDetail(bot, x, y, z, target, bx, by, bz, dy, dir, opts).vetoed;
+}
+
+function farDescentCellHardVetoed(bot, x, y, z, target, bx, by, bz, dy, dir, opts = {}) {
+  return farDescentCellVetoDetail(bot, x, y, z, target, bx, by, bz, dy, dir, opts).accept;
 }
 
 function farDescentNaturalCandidate(bot, target, me, opts = {}) {
@@ -13212,7 +13220,7 @@ async function farDescentTryDigStep(bot, mcData, target, deadline, opts = {}, in
     if (interrupt) return { moved: false, reason: interrupt };
     const nx = bx + cand.dir.x;
     const nz = bz + cand.dir.z;
-    if (farDescentCellVetoed(bot, nx, by - 1, nz, target, bx, by, bz, -1, cand.dir, opts)) continue;
+    if (farDescentCellHardVetoed(bot, nx, by - 1, nz, target, bx, by, bz, -1, cand.dir, opts)) continue;
     const proof = farDescentDigProof(bot, nx, by, nz);
     if (!proof.ok) {
       firstRefusal = firstRefusal || proof.reason;
@@ -13242,6 +13250,7 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
   let sawWall = false;
   let sawNoFloor = false;
   let sawVeto = false;
+  let sawMemoryVeto = false;
   let sawPlaceFail = false;
   let sawTreadCap = false;
   let sawEdgeMemory = false;
@@ -13265,8 +13274,10 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
       edgeMemoryDir = edgeMemoryDir || dir;
       continue;
     }
-    if (farDescentCellVetoed(bot, x, y, z, target, bx, by, bz, -1, dir, opts)) {
-      sawVeto = true;
+    const veto = farDescentCellVetoDetail(bot, x, y, z, target, bx, by, bz, -1, dir, opts);
+    if (veto.vetoed) {
+      if (veto.memory) sawMemoryVeto = true;
+      if (veto.accept) sawVeto = true;
       continue;
     }
     let ready = false;
@@ -13313,12 +13324,12 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
   }
   const scanDir = placeFailDir || edgeMemoryDir || approachStepCandidates(me, target)[0] || { x: 0, z: 0 };
   let lateral = null;
-  if ((sawPlaceFail || sawEdgeMemory) && !interrupted() && Date.now() < deadline - 500) {
+  if ((sawPlaceFail || sawEdgeMemory || sawMemoryVeto) && !interrupted() && Date.now() < deadline - 500) {
     lateral = await farDescentLateralScan(bot, mcData, target, deadline, opts, scanDir).catch(() => ({ moved: false, reason: "far-descent-lateral-error" }));
     if (lateral?.moved) return lateral;
   }
   let dig = null;
-  if ((sawNoFloor || sawPlaceFail || sawEdgeMemory || sawTreadCap) && !opts?.moveOnly && !interrupted() && Date.now() < deadline - 800) {
+  if ((sawNoFloor || sawPlaceFail || sawEdgeMemory || sawTreadCap || sawMemoryVeto) && !opts?.moveOnly && !interrupted() && Date.now() < deadline - 800) {
     dig = await farDescentTryDigStep(bot, mcData, target, deadline, opts, interrupted).catch(() => ({ moved: false, reason: "far-descent-dig-error" }));
     if (dig?.moved) return dig;
   }
@@ -13334,7 +13345,7 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
   try {
     bot._farDescentLast = { reason, place: firstPlaceFailReason, lateral: lateral?.reason || null, lateralMoves: lateral?.lateralMoves || 0, dig: dig?.reason || null, at: Date.now() };
   } catch {}
-  return { moved: false, reason };
+  return { moved: false, reason, lateralReason: lateral?.reason || null, lateralMoves: lateral?.lateralMoves || 0, digReason: dig?.reason || null };
 }
 
 // Up to three independently re-vetted one-cell microsteps inside the same
@@ -14019,7 +14030,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
       return finish(null, noteInterrupt() || micro.reason);
     }
     if (interruptSeen) return finish(null, interruptSeen);
-    if (!micro?.moved && /^(?:no-safe-floor|sealed-wall)$/.test(micro?.reason || "") && farDescentEligible(bot, target, opts)) {
+    if (!micro?.moved && /^(?:no-safe-floor|sealed-wall|no-safe-step|cell-veto)$/.test(micro?.reason || "") && farDescentEligible(bot, target, opts)) {
       const primary = approachStepCandidates(me, target)[0] || { x: 0, z: 0 };
       farDescentNoteEdgeFailure(bot, target, Math.floor(me.x), Math.floor(me.y), Math.floor(me.z), primary, micro.reason);
       const descent = await fortressFarDescentStep(bot, mcData, target, Math.min(end, Date.now() + 4200), opts, true).catch(() => ({ moved: false, reason: "far-descent-error" }));
@@ -14027,7 +14038,12 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
       if (/^(combat-interrupt|fire-interrupt|fireball-interrupt|hurt-interrupt|blaze-close|melee-close|pack-close)$/.test(descent?.reason || "")) {
         return finish(null, noteInterrupt() || descent.reason);
       }
-      return finish("refused", `${reason};micro=${micro.reason};far-descent=${descent?.reason || "no-step"}`);
+      const farReason = descent?.reason || "no-step";
+      const farSub = [
+        descent?.lateralReason ? `lat=${descent.lateralReason}` : null,
+        descent?.digReason ? `dig=${descent.digReason}` : null,
+      ].filter(Boolean).join(" ");
+      return finish("refused", `${reason};micro=${micro.reason};far-descent=${farReason}${farSub ? ` ${farSub}` : ""}`);
     }
     return finish("refused", `${reason};micro=${micro?.reason || "no-step"}`);
   };

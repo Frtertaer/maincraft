@@ -28032,6 +28032,7 @@ function split5MeleeBreakCell(bot, threatPos) {
 }
 
 async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = null, deadline = Infinity, opts = null) {
+  const shieldUpAtEntry = bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
   const threatPos = threat?.e?.position || threat?.position || null;
   const entity = threat?.e || threat;
   const threatName = threat?.name || entity?.name || "unknown";
@@ -28352,12 +28353,24 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const inReach = !!(entity?.position && me && d <= 3.6 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
     return !inReach;
   };
+  // A raised shield is armor at hp<=12: never spend it on a trade when an
+  // unpinned melee body still leaves a breakaway cell. A truly pinned body
+  // keeps the counterhit — that is the iter154/CombatReflex last resort.
+  const lowHpShieldDropGuard = () => {
+    if (!shieldUpAtEntry) return false;
+    if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(threatName)) return false;
+    if (!(Number(bot?.health ?? 20) <= 12)) return false;
+    const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+    const armor = Number(armorPoints(worn) || 0);
+    if (!Number.isFinite(armor) || armor > 0) return false;
+    return !!split5MeleeBreakCell(bot, threatPos);
+  };
   if (threatName !== "enderman" && freshHurt && Number(bot?.health ?? 20) <= 14.9) {
     await split5AimShield(bot, threatPos, { force: true });
     const meFresh = bot?.entity?.position;
     const dFresh = meFresh && threatPos ? dist3(meFresh, threatPos) : Infinity;
     const canCounterFresh = !!(entity?.position && meFresh && dFresh <= 3.4 && Math.abs((entity.position?.y ?? meFresh.y) - meFresh.y) <= 2.4 && split5LineOfSight(bot, meFresh, entity.position));
-    if (canCounterFresh && typeof bot.attack === "function") {
+    if (canCounterFresh && typeof bot.attack === "function" && !lowHpShieldDropGuard()) {
       const weaponFresh = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weaponFresh || bot.heldItem) {
         try {
@@ -28396,7 +28409,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const me = bot?.entity?.position;
     const d = me && threatPos ? dist3(me, threatPos) : Infinity;
     const canCounter = !!(entity?.position && me && d <= 3.4 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
-    if (canCounter && typeof bot.attack === "function") {
+    if (canCounter && typeof bot.attack === "function" && !lowHpShieldDropGuard()) {
       const weapon = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weapon || bot.heldItem) {
         try {
