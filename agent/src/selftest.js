@@ -32456,6 +32456,179 @@ const mkCtx = (world, over = {}) => ({
       travel < 0.35 && out?.message !== "approach blaze spawner" && !!st._split5OccupiedStand && Number(st._split5SpawnerFail?.n || 0) >= 1,
       `out=${out?.message || "null"} travel=${travel.toFixed(2)} occ=${JSON.stringify(st._split5OccupiedStand || null)} fail=${JSON.stringify(st._split5SpawnerFail || null)}`
     );
+  {
+    const wOv = mkW215(null);
+    for (let x = 1; x <= 5; x++) for (let z = -2; z <= 2; z++) wOv.set(x, 44, z, "nether_bricks");
+    const bOv = mkB215(wOv, new Vec3(3.5, 45, 0.5));
+    const packOv = putPack215(bOv);
+    const gateOv = (from, to) => !(Math.floor(from.x) === 3 && Math.floor(from.y) === 45 && Math.floor(from.z) === 0) && to.x < 0.5;
+    const depsOv = deps215(bOv, wOv, { losGate: gateOv });
+    const stOv = { _split5CampDemoteExit: { key: "0,48,0" } };
+    const actOv = v2m215.blazeFarmV2Activation(bOv, stOv, ctx215(() => {}, { blazes: packOv }), depsOv);
+    const stNonLocal = {
+      _split5CampDemoteExit: { key: "0,48,0" },
+      _blazeFarmV2: { phase: "BAIT", spawnerKey: "0,48,0", lane: { local: false, coverCell: { x: -6, y: 48, z: 0 } }, laneBlacklist: {}, lastStepAt: Date.now() },
+    };
+    const actNonLocal = v2m215.blazeFarmV2Activation(bOv, stNonLocal, ctx215(() => {}, { blazes: packOv }), depsOv);
+
+    const wStrict = mkW215();
+    for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) if (!(x >= 1 && x <= 3 && z === 0)) wStrict.del(x, 47, z);
+    const bStrict = mkB215(wStrict, new Vec3(3.5, 48, 0.5));
+    const packStrict = putPack215(bStrict);
+    const depsStrict = deps215(bStrict, wStrict, {
+      losStatus: (from, to) => ({ open: Math.floor(from.x) >= 2 && Math.floor(from.z) === 0 && Number(to.x) < 0.5, partial: false, block: null }),
+      shieldedBlazePoke: async () => ({ swung: false, reason: "never" }),
+    });
+    const coverStrict = { x: 2, y: 48, z: 0 };
+    const peekStrict = { x: 3, y: 48, z: 0 };
+    const retreatStrict = { x: 1, y: 48, z: 0 };
+    const outerStrict = { kind: "outer", coverCell: coverStrict, peekCell: peekStrict, retreatCell: retreatStrict, edgeTargetId: 1, natural: true, losCount: 0, actionablePeek: true, nearest: 3.2 };
+    const laneStrict = { key: "local215b", angle: 0, coverCell: coverStrict, peekCell: peekStrict, retreatCell: retreatStrict, edgeTargetId: 1, natural: true, local: true, losCount: 0, actionablePeek: true, nearest: 3.2, travelDist: 1, botCell: coverStrict, nodes: [outerStrict] };
+    const stStrict = { _split5CampDemoteExit: { key: "0,48,0" }, ...mkV2State215("PEEK_HIT", laneStrict) };
+    const strictOuts = [];
+    for (let i = 0; i < 3; i++) strictOuts.push((await v2m215.blazeFarmV2Step(bStrict, stStrict, ctx215(() => {}, { blazes: packStrict }), depsStrict))?.message || "null");
+    const strictVetoes = Object.values(stStrict._blazeV2EdgeVeto || {});
+    check(
+      "iter215b local-override binds strictly to local lane and breaks BAIT<->PEEK_HIT loop after bounded strict rejects (rotates/exits to camp-exit)",
+      actOv?.active === true && (actOv.scan?.lanes || []).length > 0 && (actOv.scan?.lanes || []).every((lane) => lane.local === true) &&
+        actNonLocal?.active === false && actNonLocal?.reason === "camp-demote-exit" &&
+        /reason=cover-open/.test(strictOuts[0] || "") && /reason=cover-open/.test(strictOuts[1] || "") && strictOuts[2] === "null" &&
+        !stStrict._blazeFarmV2 && stStrict._blazeV2Backoff?.reason === "local-strict-reject" && strictVetoes.some((rec) => rec.reason === "local-strict-reject"),
+      `act=${actOv?.active}/${actOv?.reason}/${(actOv.scan?.lanes || []).map((l) => l.local)} non=${actNonLocal?.active}/${actNonLocal?.reason} outs=${strictOuts.join("|")} backoff=${JSON.stringify(stStrict._blazeV2Backoff || null)} veto=${JSON.stringify(strictVetoes.map((r) => r.reason))}`
+    );
+  }
+
+  {
+    const wOpen = mkW215();
+    const bOpen = mkB215(wOpen);
+    const packOpen = putPack215(bOpen);
+    const scanOpen = v2m215.scanBlazeFarmV2Lanes(bOpen, {}, ctx215(() => {}, { blazes: packOpen }), deps215(bOpen, wOpen, {
+      losGate: (from, to) => to.x < 0.5,
+      packApproachPolicy: () => ({ allowOpenChase: false, reason: "test-refusal" }),
+    }));
+
+    const wVerify = mkW215();
+    wVerify.del(2, 47, 0);
+    wVerify.set(3, 49, -1, "nether_bricks");
+    const itemsVerify = [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 64 }];
+    const bVerify = mkB215(wVerify, new Vec3(3.5, 48, 0.5), itemsVerify);
+    const packVerify = putPack215(bVerify);
+    const coverVerify = { x: 3, y: 48, z: 0 };
+    const peekVerify = { x: 4, y: 48, z: 0 };
+    const retreatVerify = { x: 2, y: 48, z: 0 };
+    const screenCellsVerify = [{ x: 3, y: 49, z: -1 }];
+    const outerVerify = { kind: "outer", coverCell: coverVerify, peekCell: peekVerify, retreatCell: retreatVerify, edgeTargetId: 1, natural: false, screenLane: true, screenCells: screenCellsVerify, losCount: 4, actionablePeek: true, nearest: 3.2 };
+    const laneVerify = { key: "verify215b", angle: 0, coverCell: coverVerify, peekCell: peekVerify, retreatCell: retreatVerify, edgeTargetId: 1, natural: false, screenLane: true, screenCells: screenCellsVerify, local: false, losCount: 4, actionablePeek: true, nearest: 3.2, travelDist: 2, botCell: { x: 5, y: 48, z: 0 }, edgeStepCell: { x: 4, y: 48, z: 0 }, nodes: [outerVerify] };
+    const stVerify = mkV2State215("PREPARE", laneVerify);
+    const outVerify = await v2m215.blazeFarmV2Step(bVerify, stVerify, ctx215(() => {}, { blazes: packVerify }), deps215(bVerify, wVerify));
+    const verifyVetoes = Object.values(stVerify._blazeV2EdgeVeto || {});
+    check(
+      "iter215b firstStepFeasible rejects open same-level cover when moveAccept refuses all standable steps, and screen verify-fail records persistent edge-veto",
+      scanOpen.lanes.every((lane) => lane?.botCell && lane?.coverCell && lane.botCell.x === lane.coverCell.x && lane.botCell.y === lane.coverCell.y && lane.botCell.z === lane.coverCell.z) &&
+        Number(scanOpen.rejected?.noEdge || 0) > 0 && outVerify?.message === "blaze v2 rotate lane reason=screen-verify-fail" && verifyVetoes.some((rec) => rec.reason === "screen-verify-fail"),
+      `scanLanes=${scanOpen.lanes.length} noEdge=${scanOpen.rejected?.noEdge} rej=${JSON.stringify(scanOpen.rejected)} out=${outVerify?.message} veto=${JSON.stringify(verifyVetoes.map((r) => r.reason))}`
+    );
+  }
+
+  {
+    const mkActualPack = (b) => putPack215(b, [
+      blaze215(1, 0.2, 0.5),
+      blaze215(2, 0.8, 3.0),
+      blaze215(3, 0.5, 3.2),
+      blaze215(4, 0.9, 3.4),
+    ]);
+    const losActual = (from, to) => {
+      const inPeek = Math.floor(from.x) === 3 && Math.floor(from.y) === 48 && Math.floor(from.z) === 0;
+      return { open: !!(inPeek && (Number(to.x) < 0.5 || (Number(from.x) > 3.7 && Number(to.x) < 1.0))), partial: false, block: null };
+    };
+    const mkActualLane = () => {
+      const coverCell = { x: 2, y: 48, z: 0 };
+      const peekCell = { x: 3, y: 48, z: 0 };
+      const retreatCell = { x: 1, y: 48, z: 0 };
+      const outer = { kind: "outer", coverCell, peekCell, retreatCell, edgeTargetId: 1, natural: true, losCount: 0, actionablePeek: true, nearest: 3.2 };
+      return { key: "actual215b", angle: 0, coverCell, peekCell, retreatCell, edgeTargetId: 1, natural: true, local: true, losCount: 0, actionablePeek: true, nearest: 3.2, travelDist: 1, botCell: coverCell, nodes: [outer] };
+    };
+    const wA = mkW215();
+    const bA = mkB215(wA, new Vec3(3.9, 48, 0.5));
+    const packA = mkActualPack(bA);
+    let pokeA = 0;
+    const depsA = deps215(bA, wA, { losStatus: losActual, shieldedBlazePoke: async () => { pokeA += 1; return { swung: true, confirmed: true }; } });
+    const stA = mkV2State215("PEEK_HIT", mkActualLane());
+    const outA = await v2m215.blazeFarmV2Step(bA, stA, ctx215(() => {}, { blazes: packA }), depsA);
+
+    const wH = mkW215();
+    const bH = mkB215(wH, new Vec3(3.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], true);
+    const packH = mkActualPack(bH);
+    let pokeH = 0;
+    const depsH = deps215(bH, wH, {
+      losStatus: losActual,
+      shieldedBlazePoke: async (bb, mc, st, target) => {
+        pokeH += 1;
+        bb.emit("entityHurt", target);
+        return { swung: true };
+      },
+    });
+    const stH = mkV2State215("PEEK_HIT", mkActualLane());
+    const outH = await v2m215.blazeFarmV2Step(bH, stH, ctx215(() => {}, { blazes: packH }), depsH);
+    const teleH = stH._blazeFarmV2?.lastLocalPoke;
+    check(
+      "iter215b localPeekHitPhase re-checks LOS from actual bot position (aborts if 2nd LOS opens off-center) and confirms non-lethal hit via entityHurt listener with cleanup",
+      pokeA === 0 && /actual-second-los/.test(outA?.message || "") &&
+        pokeH === 1 && outH?.combatProgress === true && teleH?.hitConfirmed === true && teleH?.hurtSeen === true && bH.listenerCount("entityHurt") === 0,
+      `abort=${outA?.message}/poke${pokeA} hit=${outH?.message}/${outH?.combatProgress}/poke${pokeH} tele=${JSON.stringify(teleH)} listeners=${bH.listenerCount("entityHurt")}`
+    );
+  }
+
+  {
+    const wCap = mkW215();
+    const bCap = mkB215(wCap, new Vec3(-6.9, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "iron_pickaxe", count: 1 }], true);
+    bCap.pathfinder.setGoal = function (g) {
+      this.goal = g;
+      if (g) setImmediate(() => bCap.emit("goal_reached", g));
+    };
+    const stCap = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now(),
+      _split5CampDemoteExit: { key: "0,48,0", at: Date.now() - 11000, walloffCount: 3, bestSpawnerD: 8 },
+      _blazeV2LastEdge: { spawnerKey: "0,48,0", fromCell: { x: -8, y: 48, z: 0 }, coverCell: { x: -5, y: 48, z: 0 }, stepCell: { x: -7, y: 48, z: 0 }, at: Date.now() },
+    };
+    await prog215.split5BlazeFarmStep(bCap, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stCap, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+    const originalVetoKey = "0,48,0|-8,48,0->-5,48,0";
+
+    const wHand = mkW215();
+    for (const z of [-2, -1, 0, 2, 3]) for (const y of [49, 50]) wHand.set(3, y, z, "nether_bricks");
+    const bHand = mkB215(wHand, new Vec3(5.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "iron_pickaxe", count: 1 }], true);
+    const packHand = [blaze215(511, 0.2, 1.8), blaze215(512, 0.6, 0), blaze215(513, 0.9, -0.2), blaze215(514, 0.4, -0.4)];
+    const setPackHand = (on) => {
+      for (const blaze of packHand) {
+        if (on) bHand.entities[blaze.id] = blaze;
+        else delete bHand.entities[blaze.id];
+      }
+    };
+    setPackHand(false);
+    bHand.pathfinder.setGoal = function (g) {
+      this.goal = g;
+      if (g) {
+        setPackHand(true);
+        setImmediate(() => bHand.emit("goal_reached", g));
+      }
+    };
+    const stHand = { fortressContact: true, _split5CombatProgressAt: Date.now() };
+    const handOuts = [];
+    for (let i = 0; i < 3; i++) {
+      setPackHand(false);
+      const outHand = await prog215.split5BlazeFarmStep(bHand, { itemsByName: {}, blocksByName: {}, itemsById: {} }, stHand, () => {}, { spawner: { x: 0, y: 48, z: 0 } });
+      handOuts.push(outHand?.message || "null");
+    }
+    check(
+      "iter215b exit-capped preserves original lastEdge.fromCell->coverCell veto after 1-block shift, and zero-progress local V2 handoff caps out to crowd-hold/exit",
+      !!stCap._blazeV2EdgeVeto?.[originalVetoKey] && stCap._blazeV2EdgeVeto[originalVetoKey].reason === "exit-capped" &&
+        /^blaze v2 /.test(handOuts[0] || "") && /^blaze v2 /.test(handOuts[1] || "") && !/^blaze v2 /.test(handOuts[2] || "") &&
+        Number(stHand._split5LocalHandoffNoProgN || 0) >= 3 && /crowd|demote|refused|reposition/.test(handOuts[2] || ""),
+      `veto=${JSON.stringify(stCap._blazeV2EdgeVeto || null)} outs=${handOuts.join("|")} noProg=${stHand._split5LocalHandoffNoProgN} occ=${JSON.stringify(stHand._split5OccupiedStand || null)} v2=${JSON.stringify(stHand._blazeFarmV2?.phase || null)}`
+    );
+  }
+
   }
 }
 

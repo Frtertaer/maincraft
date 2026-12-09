@@ -31,6 +31,7 @@ const LOCAL_SCAN_HD = 9.5;
 const LOCAL_SCAN_MIN_DY = -3.5;
 const LOCAL_SCAN_MAX_DY = 1.5;
 const LOCAL_ACTIVATE_MAX_DY = 2.0;
+const LOCAL_STRICT_BACKOFF_MS = 2500;
 
 function finite(n) {
   return Number.isFinite(Number(n));
@@ -663,7 +664,7 @@ function edgeGeometrySig(bot, fromCell, coverCell, deps = {}) {
   const parts = [];
   for (const cell of cells) {
     for (const dy of [-1, 0, 1]) {
-      const blk = deps.blockAt(bot, cell.x, cell.y + dy, cell.z);
+      const blk = typeof deps.blockAt === "function" ? deps.blockAt(bot, cell.x, cell.y + dy, cell.z) : null;
       parts.push(`${cell.x},${cell.y + dy},${cell.z}:${blk && !blockIsAir(deps, blk) ? (blk.name || "solid") : "-"}`);
     }
   }
@@ -731,14 +732,6 @@ function firstStepFeasible(bot, meCell, coverCell, pack, spawnerPos, deps = {}, 
   const startD = dist3(fromC, coverC);
   if (!(startD > 0.05)) return { feasible: true, sameCell: true, step: cover };
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-  let openLevelN = 0;
-  let firstOpen = null;
-  for (const [dx, dz] of dirs) {
-    const cell = { x: from.x + dx, y: from.y, z: from.z + dz };
-    if (!cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) continue;
-    openLevelN += 1;
-    if (!firstOpen) firstOpen = cell;
-  }
   const dyPref = Math.sign(cover.y - from.y);
   const dys = [...new Set([0, dyPref, -dyPref, 1, -1])].filter((dy) => Math.abs(dy) <= 1);
   let standableN = 0;
@@ -767,16 +760,14 @@ function firstStepFeasible(bot, meCell, coverCell, pack, spawnerPos, deps = {}, 
           targetCell: cover,
         })(cell);
       } catch {
-        accepted = true;
+        accepted = typeof deps.blockAt !== "function";
       }
       if (accepted) return { feasible: true, step: cell, standableN };
       acceptN += 1;
       if (!bestRejected) bestRejected = cell;
     }
   }
-  const openSameLevelCompat = cover.y === from.y && openLevelN >= 6 && firstOpen;
-  if (openSameLevelCompat) return { feasible: true, step: bestRejected || firstOpen, openCompat: true, standableN, acceptN };
-  return { feasible: false, reason: standableN ? "moveAccept" : "standable", step: bestRejected || firstOpen, standableN, acceptN };
+  return { feasible: false, reason: standableN ? "moveAccept" : "standable", step: bestRejected, standableN, acceptN };
 }
 
 function rememberLaneEdge(state, spawnerPos, lane) {
@@ -1131,6 +1122,24 @@ function v2InLocalAccess(me, sc) {
   return hd <= LOCAL_SCAN_HD && dy >= LOCAL_SCAN_MIN_DY && dy <= LOCAL_ACTIVATE_MAX_DY;
 }
 
+function v2DemoteOverride(bot, state, spawnerPos, deps = {}, now = Date.now()) {
+  const key = spawnerPos ? cellKey(spawnerPos) : null;
+  const demoted = state?._split5SpawnerDemoted;
+  const campExitActive = !!(key && state?._split5CampDemoteExit?.key === key);
+  const demotedActive = !!(key && demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now);
+  const approachDemotedActive = typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos);
+  return { active: !!(campExitActive || demotedActive || approachDemotedActive), campExitActive, demotedActive, approachDemotedActive, key };
+}
+
+function localLaneUsable(lane) {
+  return !!(lane?.local === true && lane?.coverCell && (lane.edgeStepCell || sameMoveCell(lane.botCell, lane.coverCell)));
+}
+
+function localOverrideScan(scan) {
+  if (!scan || typeof scan !== "object") return scan;
+  return { ...scan, lanes: (scan.lanes || []).filter(localLaneUsable) };
+}
+
 export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const now = Number(ctx.now || Date.now());
   const me = pos(bot?.entity?.position);
@@ -1158,24 +1167,25 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   if (backoff && typeof backoff === "object" && backoff.key === key && Number(backoff.until || 0) > now) {
     return inactive({ active: false, reason: "v2-backoff", packCount: pack.length, denseCount, armor });
   }
-  const demoted = state?._split5SpawnerDemoted;
-  const campExitActive = state?._split5CampDemoteExit?.key === key;
-  const demotedActive = !!(demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now);
-  const approachDemotedActive = typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos);
+  const override = v2DemoteOverride(bot, state, spawnerPos, deps, now);
+  const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key ? state._blazeFarmV2 : null;
+  const existingLocal = existing?.lane?.local === true;
+  const existingNonLocal = !!(existing?.lane && existing.lane.local !== true);
   const inLocalAccess = v2InLocalAccess(me, sc);
   let overrideScan = null;
-  if ((campExitActive || demotedActive || approachDemotedActive) && inLocalAccess) {
+  if (override.active && (inLocalAccess || existingLocal)) {
     overrideScan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps);
   }
-  const localOverride = !!(overrideScan?.lanes || []).some((lane) => lane?.local === true);
-  if (campExitActive && !localOverride) return inactive({ active: false, reason: "camp-demote-exit", packCount: pack.length, denseCount, armor, scan: overrideScan });
-  if (demotedActive && !localOverride) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor, scan: overrideScan });
-  if (approachDemotedActive && !localOverride) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor, scan: overrideScan });
+  const localOverride = !!(overrideScan?.lanes || []).some(localLaneUsable);
+  if (override.active && (existingNonLocal || (!existingLocal && !localOverride))) {
+    const why = override.campExitActive ? "camp-demote-exit" : "demoted";
+    return inactive({ active: false, reason: why, packCount: pack.length, denseCount, armor, scan: overrideScan });
+  }
   if (now - Number(state?._split5CampContactAt || 0) < CONTACT_RETRY_MS) return inactive({ active: false, reason: "camp-contact-cooldown", packCount: pack.length, denseCount, armor });
-  const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key ? state._blazeFarmV2 : null;
   const inCloseRange = v2InCloseRange(me, sc);
   const needsScan = !existing || existing.phase === BLAZE_V2_PHASE.SCAN || existing.phase === BLAZE_V2_PHASE.ROTATE_LANE;
-  const scan = needsScan ? (overrideScan || scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps)) : overrideScan;
+  let scan = needsScan ? (overrideScan || scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps)) : overrideScan;
+  if (override.active) scan = localOverrideScan(scan);
   const normalSafe = hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
   if (!existing && inLocalAccess && !inCloseRange && !(scan?.lanes || []).some((lane) => lane?.local === true)) {
     return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
@@ -1409,6 +1419,7 @@ function selectLane(v2, lane, now) {
   v2.probeN = 0;
   v2.noLaneSince = 0;
   v2.baitNoContactSince = 0;
+  v2.localStrictRejectN = 0;
 }
 
 function blacklistLane(v2, now) {
@@ -1738,11 +1749,21 @@ function nonBlazeMeleeNear(bot, deps = {}, maxD = 4.0) {
 
 function retreatCellFree(bot, cell, pack, deps = {}) {
   if (!cell || !cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) return false;
+  const entityBlocked = (e, height = 1.8) => {
+    const p = e?.position;
+    if (!p || e?.isValid === false) return false;
+    const overlapY = Number(p.y) < Number(cell.y) + 1 && Number(p.y) + Number(e?.height || height) > Number(cell.y);
+    return overlapY && Math.floor(p.x) === Math.floor(cell.x) && Math.floor(p.z) === Math.floor(cell.z);
+  };
   for (const blaze of pack || []) {
     if (!validBlaze(blaze)) continue;
-    const p = blaze.position;
-    const overlapY = Number(p.y) < Number(cell.y) + 1 && Number(p.y) + Number(blaze.height || 1.8) > Number(cell.y);
-    if (Math.floor(p.x) === Math.floor(cell.x) && Math.floor(p.z) === Math.floor(cell.z) && overlapY) return false;
+    if (entityBlocked(blaze)) return false;
+  }
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e || e.name === "blaze" || e === bot?.entity) continue;
+    const kind = String(e.name || e.mobType || "").toLowerCase();
+    if (!kind || /^(item|fireball|small_fireball|experience_orb|xp_orb|arrow|spectral_arrow|snowball|egg|ender_pearl|potion|falling_block|primed_tnt|tnt)$/.test(kind)) continue;
+    if (entityBlocked(e)) return false;
   }
   return true;
 }
@@ -1796,6 +1817,40 @@ function strictLocal1v1(bot, state, lane, pack, deps = {}, now = Date.now()) {
   return { ok: true, reason: "ok", target: targetInfo.target, open: targetInfo.open };
 }
 
+function localStrictTransientReason(reason) {
+  return /^(melee|unsafe|fire|fresh-hurt|incoming|recharge)$/.test(String(reason || ""));
+}
+
+async function localPeekFailure(bot, state, v2, ctx, deps, activation, lane, reason, threatPos = null) {
+  const why = String(reason || "strict-reject");
+  const aim = threatPos || laneThreatPos(lane, activation?.pack);
+  if (aim && typeof deps.aimShield === "function") await deps.aimShield(bot, aim, { force: true }).catch(() => false);
+  if (lane?.coverCell) await microToCover(bot, state, lane, lane.coverCell, activation?.pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+  if (!localStrictTransientReason(why)) v2.localStrictRejectN = Number(v2.localStrictRejectN || 0) + 1;
+  if (Number(v2.localStrictRejectN || 0) >= 3) {
+    recordLaneEdgeVeto(bot, state, ctx, lane, activation?.pack, "local-strict-reject", deps);
+    const failAt = Date.now();
+    const override = v2DemoteOverride(bot, state, ctx?.spawnerPos, deps, failAt);
+    blacklistLane(v2, failAt);
+    let hasOtherLocal = false;
+    if (override.active) {
+      const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx?.spawnerPos, blazes: activation?.pack, now: failAt }, deps);
+      hasOtherLocal = !!(scan?.lanes || []).some(localLaneUsable);
+    }
+    if (override.active && !hasOtherLocal) {
+      if (state && typeof state === "object") {
+        delete state._blazeFarmV2;
+        state._blazeV2Backoff = { key: override.key || cellKey(ctx?.spawnerPos), at: failAt, until: failAt + LOCAL_STRICT_BACKOFF_MS, reason: "local-strict-reject" };
+      }
+      return null;
+    }
+    transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation?.packCount, nearest: activation?.nearest, los: "?" }, "local-strict-reject");
+    return result("blaze v2 rotate lane reason=local-strict-reject");
+  }
+  transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation?.packCount, nearest: activation?.nearest }, why);
+  return result(`blaze v2 peek-hit cover reason=${why}`);
+}
+
 async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
   const pack = activation.pack;
   const lane = v2.lane;
@@ -1805,51 +1860,72 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
     return result("blaze v2 peek-hit cover reason=local-lane-lost");
   }
   const pre = strictLocal1v1(bot, state, lane, pack, deps, now);
-  if (!pre.ok) {
-    if (pre.melee?.e?.position && typeof deps.aimShield === "function") await deps.aimShield(bot, pre.melee.e.position, { force: true }).catch(() => false);
-    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
-    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, pre.reason);
-    return result(`blaze v2 peek-hit cover reason=${pre.reason}`);
-  }
+  if (!pre.ok) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, pre.reason, pre.melee?.e?.position || null);
   const me = pos(bot?.entity?.position);
   const peekC = center(lane.peekCell);
   if (!me || dist3(me, peekC) > 0.95) {
     const micro = await microToCover(bot, state, lane, lane.peekCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-peek", sidePeek: true });
     if (micro?.moved) return result("blaze v2 local peek");
-    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
-    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "peek-unreachable");
-    return result(`blaze v2 peek-hit cover reason=${micro?.reason || "peek-unreachable"}`);
+    return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, micro?.reason || "peek-unreachable");
   }
   const strictNow = strictLocal1v1(bot, state, lane, pack, deps, Date.now());
   const contact = strictNow.target ? contactTarget(bot, state, pack, deps) : null;
   const sameContact = !!(strictNow.target && contact && (strictNow.target.id == null || contact.id === strictNow.target.id));
   if (!strictNow.ok || !sameContact) {
     const why = strictNow.ok ? "target-lost" : strictNow.reason;
-    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
-    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, why);
-    return result(`blaze v2 peek-hit cover reason=${why}`);
+    return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, why);
   }
   const target = strictNow.target;
   const targetId = target?.id ?? lane.edgeTargetId ?? null;
+  const meNow = pos(bot?.entity?.position);
+  const actualScreenCells = lane.screenBuilt === true && Array.isArray(lane.screenCells) ? lane.screenCells : null;
+  const actualSight = meNow ? sightCountsWithScreen(bot, meNow, pack, deps, true, actualScreenCells) : { open: 99, visible: [] };
+  const actualVisible = Array.isArray(actualSight.visible) ? actualSight.visible.filter((hit) => validBlaze(hit?.blaze)) : [];
+  const targetVisible = actualVisible.filter((hit) => {
+    const blaze = hit?.blaze;
+    if (target?.id != null) return blaze?.id === target.id;
+    if (targetId != null) return blaze?.id === targetId;
+    return blaze === target;
+  });
+  if (!meNow) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, "no-position", target?.position || null);
+  if (Number(actualSight.open || 0) > 1) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, "actual-second-los", target?.position || null);
+  if (actualVisible.length !== 1 || targetVisible.length !== 1) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, "actual-target-mismatch", target?.position || null);
+  if (!retreatCellFree(bot, lane?.retreatCell, pack, deps)) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, "retreat-blocked", target?.position || null);
   const rodsBefore = countRodsNow(bot, deps);
   const hpBefore = Number(target?.health ?? target?.hp ?? NaN);
   const deadline = Math.min(Number(ctx.deadline || Date.now() + 1000), Date.now() + 1000);
-  const poke = await deps.shieldedBlazePoke(bot, ctx.mcData, state, target, deadline, {
-    minHp: 16,
-    maxDistance: 4.0,
-    hitboxReach: 3.4,
-    allowPack: true,
-    allowIncoming: false,
-    allowPartialLos: true,
-  }).catch(() => ({ swung: false, confirmed: false, reason: "error" }));
+  const hurtId = target?.id ?? null;
+  let hurtSeen = false;
+  const onHurt = (e) => {
+    if (hurtId != null && e?.id === hurtId) hurtSeen = true;
+  };
+  const listening = typeof bot?.on === "function";
+  if (listening) bot.on("entityHurt", onHurt);
+  let poke;
+  try {
+    poke = await deps.shieldedBlazePoke(bot, ctx.mcData, state, target, deadline, {
+      minHp: 16,
+      maxDistance: 4.0,
+      hitboxReach: 3.4,
+      allowPack: true,
+      allowIncoming: false,
+      allowPartialLos: true,
+    }).catch(() => ({ swung: false, confirmed: false, reason: "error" }));
+  } finally {
+    if (listening) {
+      if (typeof bot.removeListener === "function") bot.removeListener("entityHurt", onHurt);
+      else if (typeof bot.off === "function") bot.off("entityHurt", onHurt);
+    }
+  }
   if (target?.position && typeof deps.aimShield === "function") await deps.aimShield(bot, target.position, { force: true }).catch(() => false);
   const live = targetId != null ? bot?.entities?.[targetId] : target;
   const gone = targetId != null && (!live || live.isValid === false);
   const hpAfter = Number(live?.health ?? live?.hp ?? target?.health ?? target?.hp ?? NaN);
   const swung = poke?.swung === true;
-  const hitConfirmed = !!(poke?.hitConfirmed === true || poke?.confirmed === true || gone || (Number.isFinite(hpBefore) && Number.isFinite(hpAfter) && hpAfter < hpBefore));
+  const hitConfirmed = !!(hurtSeen || poke?.hitConfirmed === true || poke?.confirmed === true || gone || (Number.isFinite(hpBefore) && Number.isFinite(hpAfter) && hpAfter < hpBefore));
   const dRods = countRodsNow(bot, deps) - rodsBefore;
-  v2.lastLocalPoke = { targetId, swung, hitConfirmed, dRods, at: Date.now() };
+  if (hitConfirmed || dRods > 0) v2.localStrictRejectN = 0;
+  v2.lastLocalPoke = { targetId, swung, hitConfirmed, dRods, hurtSeen, at: Date.now() };
   ctx?.log?.(`[blaze-v2] local-hit from=${fmtCell(lane.coverCell)} goal=${fmtCell(lane.peekCell)} to=${fmtCell(target?.position)} targetId=${targetId ?? "none"} swung=${swung ? 1 : 0} hit=${hitConfirmed ? 1 : 0} dRods=${dRods}`);
   await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
   if (swung) {
@@ -1869,8 +1945,7 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
     out.combatProgress = hitConfirmed || dRods > 0;
     return out;
   }
-  transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, poke?.reason || "poke-refused");
-  return result(`blaze v2 peek-hit cover reason=${poke?.reason || "refused"}`);
+  return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, poke?.reason || "poke-refused", target?.position || null);
 }
 
 async function peekHitPhase(bot, state, v2, ctx, deps, activation) {
@@ -2453,6 +2528,7 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const inCloseRange = v2InCloseRange(meNow, spawnerC);
   const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx.spawnerPos, blazes: activation.pack, now }, deps);
   let lanes = scan.lanes || [];
+  if (v2DemoteOverride(bot, state, ctx.spawnerPos, deps, now).active) lanes = lanes.filter(localLaneUsable);
   if (finite(v2.lastFailedAngle)) {
     const strict = lanes.filter((lane) => angleDiff(lane.angle, v2.lastFailedAngle) >= 60);
     if (strict.length) lanes = strict;
@@ -2587,6 +2663,7 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
           notePrepareProgress(lane, node, pos(bot?.entity?.position) || me, now, true);
           return result(`blaze v2 prepare strike screen +${screen.placed}`);
         }
+        if (screen.reason === "verify-fail") recordLaneEdgeVeto(bot, state, ctx, lane, activation.pack, "screen-verify-fail", deps);
         blacklistLane(v2, now);
         transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, `strike-screen-${screen.reason || "failed"}`);
         return result(`blaze v2 rotate lane reason=strike-screen-${screen.reason || "failed"}`);
@@ -2611,6 +2688,7 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
           notePrepareProgress(lane, node, pos(bot?.entity?.position) || me, now, true);
           return result(`blaze v2 prepare screen exact +${screen.placed}`);
         }
+        if (screen.reason === "verify-fail") recordLaneEdgeVeto(bot, state, ctx, lane, activation.pack, "screen-verify-fail", deps);
         blacklistLane(v2, now);
         transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, los: direct, nearest: activation.nearest }, `screen-${screen.reason || "failed"}`);
         return result(`blaze v2 rotate lane reason=screen-${screen.reason || "failed"}`);

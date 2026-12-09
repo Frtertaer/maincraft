@@ -34058,17 +34058,28 @@ function split5CellFloorPos(p) {
 
 function split5NoteCurrentV2EdgeVeto(bot, state, spawnerPos, packCount = 0) {
   const key = spawnerPos ? split5UnreachKey(spawnerPos) : null;
-  const last = state?._blazeV2LastEdge && typeof state._blazeV2LastEdge === "object" ? state._blazeV2LastEdge : null;
+  const lastRaw = state?._blazeV2LastEdge && typeof state._blazeV2LastEdge === "object" ? state._blazeV2LastEdge : null;
+  const last = lastRaw?.spawnerKey === key ? lastRaw : null;
   const lane = state?._blazeFarmV2?.lane && typeof state._blazeFarmV2.lane === "object" ? state._blazeFarmV2.lane : null;
-  const cover = split5CellFloorPos(lane?.coverCell || (last?.spawnerKey === key ? last.coverCell : null));
-  const from = split5CellFloorPos(bot?.entity?.position) || split5CellFloorPos(last?.fromCell);
+  const lastFrom = split5CellFloorPos(last?.fromCell);
+  const lastCover = split5CellFloorPos(last?.coverCell);
+  const laneCover = split5CellFloorPos(lane?.coverCell);
+  const curCell = split5CellFloorPos(bot?.entity?.position);
+  const cover = lastCover || laneCover;
+  const from = lastFrom || curCell;
   if (!cover || !from) return null;
-  return noteBlazeV2EdgeVeto(bot, state, spawnerPos, from, cover, "exit-capped", packCount, {
+  const deps = {
     blockAt: nfBlockAt,
     isAir: nfIsAir,
     hotKind: nfHotKind,
     dropSafe: nfDropSafe,
-  }, lane?.edgeStepCell || last?.stepCell || cover);
+  };
+  const stepCell = lane?.edgeStepCell || last?.stepCell || cover;
+  const primary = noteBlazeV2EdgeVeto(bot, state, spawnerPos, from, cover, "exit-capped", packCount, deps, stepCell);
+  if (lastFrom && lastCover && curCell && split5UnreachKey(curCell) !== split5UnreachKey(lastFrom)) {
+    noteBlazeV2EdgeVeto(bot, state, spawnerPos, curCell, lastCover, "exit-capped", packCount, deps, stepCell);
+  }
+  return primary;
 }
 
 async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, deadline) {
@@ -35910,6 +35921,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           state._split5OccupiedStand = { key: split5UnreachKey(spawner.position), at: Date.now(), x: spot.x, y: spot.y, z: spot.z, moved: standMoved };
           log?.(`[blaze-farm] occupied-stand no-net-progress cell=${spot.x},${spot.y},${spot.z} moved=${standMoved.toFixed(2)}`);
         } else if (state?._split5OccupiedStand?.key === split5UnreachKey(spawner.position)) {
+          if (standMoved >= 0.35) state._split5LocalHandoffNoProgN = 0;
           delete state._split5OccupiedStand;
         }
       }
@@ -36033,14 +36045,26 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (!rec) return null;
         return await crowdStallExit(rec, crowdStallAgeMs(rec), true);
       };
-      if (standOccupied && !moved && v2Ctx && v2Deps) {
+      if (standOccupied && !moved && v2Ctx && v2Deps && Number(state?._split5LocalHandoffNoProgN || 0) < 3) {
         const localScan = scanBlazeFarmV2Lanes(bot, state, v2Ctx, v2Deps);
         if ((localScan?.lanes || []).some((lane) => lane?.local === true)) {
           state._blazeV2NoLaneHandoffAt = Date.now();
+          const beforeHandoffPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
+          const rodsBeforeHandoff = countItem(bot, (i) => i?.name === "blaze_rod");
           const localV2 = await blazeFarmV2Step(bot, state, { ...v2Ctx, deadline: Math.min(deadline, Date.now() + 1800) }, v2Deps).catch(() => null);
           if (localV2?.message) {
-            if (localV2.combatProgress === true || /(?:peek-hit poke|shielded melee|collect rod \+|blaze kill)/.test(String(localV2.message || ""))) crowdStallNoteHit();
-            return split5FarmResult(localV2.message, rods);
+            const afterHandoffPos = bot?.entity?.position;
+            const handoffMoved = beforeHandoffPos && afterHandoffPos ? dist3(beforeHandoffPos, afterHandoffPos) : 0;
+            const rodsAfterHandoff = countItem(bot, (i) => i?.name === "blaze_rod");
+            const handoffProgress = localV2.combatProgress === true || handoffMoved >= 0.35 || rodsAfterHandoff > rodsBeforeHandoff;
+            if (localV2.combatProgress === true) crowdStallNoteHit();
+            if (handoffProgress) {
+              if (state && typeof state === "object") state._split5LocalHandoffNoProgN = 0;
+              return split5FarmResult(localV2.message, rods);
+            }
+            const noProgN = Number(state?._split5LocalHandoffNoProgN || 0) + 1;
+            if (state && typeof state === "object") state._split5LocalHandoffNoProgN = noProgN;
+            if (noProgN < 3) return split5FarmResult(localV2.message, rods);
           }
         }
       }
