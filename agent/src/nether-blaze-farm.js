@@ -26,6 +26,11 @@ const V2_CLOSE_ACCESS_HD = 9.0;
 const V2_CLOSE_ACCESS_DY = 2.0;
 const V2_FAR_BACKOFF_MS = 9000;
 const ROD_REFUSAL_COOLDOWN_MS = 6000;
+const EDGE_VETO_TTL_MS = 150000;
+const LOCAL_SCAN_HD = 9.5;
+const LOCAL_SCAN_MIN_DY = -3.5;
+const LOCAL_SCAN_MAX_DY = 1.5;
+const LOCAL_ACTIVATE_MAX_DY = 2.0;
 
 function finite(n) {
   return Number.isFinite(Number(n));
@@ -434,12 +439,14 @@ function emptyRejected() {
     spOpen: 0,
     spRet: 0,
     spPeek: 0,
+    noEdge: 0,
+    edgeMem: 0,
   };
 }
 
 function rejectionSummary(rejected = {}) {
   const n = (key) => Number(rejected?.[key] || 0);
-  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")},stFl:${n("stFl")},stOp:${n("stOp")},stHot:${n("stHot")},stDs:${n("stDs")},spOvl:${n("spOvl")},spEnt:${n("spEnt")},spSafe:${n("spSafe")},spOpen:${n("spOpen")},spRet:${n("spRet")},spPeek:${n("spPeek")}`;
+  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")},stFl:${n("stFl")},stOp:${n("stOp")},stHot:${n("stHot")},stDs:${n("stDs")},spOvl:${n("spOvl")},spEnt:${n("spEnt")},spSafe:${n("spSafe")},spOpen:${n("spOpen")},spRet:${n("spRet")},spPeek:${n("spPeek")},noEdge:${n("noEdge")},edgeMem:${n("edgeMem")}`;
 }
 
 function scanTelemetryLine(scan, tag) {
@@ -617,6 +624,182 @@ function laneBlacklisted(v2, angle, now) {
   return false;
 }
 
+function cellOfPos(p) {
+  const v = pos(p);
+  return v ? { x: Math.floor(v.x), y: Math.floor(v.y), z: Math.floor(v.z) } : null;
+}
+
+function edgeVetoKey(spawnerPos, fromCell, coverCell) {
+  if (!spawnerPos || !fromCell || !coverCell) return null;
+  return `${cellKey(spawnerPos)}|${cellKey(fromCell)}->${cellKey(coverCell)}`;
+}
+
+function edgeVetoBox(state, create = false) {
+  if (!state || typeof state !== "object") return null;
+  if (!state._blazeV2EdgeVeto || typeof state._blazeV2EdgeVeto !== "object") {
+    if (!create) return null;
+    state._blazeV2EdgeVeto = Object.create(null);
+  }
+  return state._blazeV2EdgeVeto;
+}
+
+function edgeGeometrySig(bot, fromCell, coverCell, deps = {}) {
+  if (!fromCell || !coverCell || typeof deps.blockAt !== "function") return null;
+  const a = center(fromCell);
+  const b = center(coverCell);
+  const steps = Math.max(1, Math.ceil(distH(a, b)));
+  const seen = new Set();
+  const cells = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = Math.floor(a.x + (b.x - a.x) * t);
+    const y = Math.round(a.y + (b.y - a.y) * t);
+    const z = Math.floor(a.z + (b.z - a.z) * t);
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cells.push({ x, y, z });
+  }
+  const parts = [];
+  for (const cell of cells) {
+    for (const dy of [-1, 0, 1]) {
+      const blk = deps.blockAt(bot, cell.x, cell.y + dy, cell.z);
+      parts.push(`${cell.x},${cell.y + dy},${cell.z}:${blk && !blockIsAir(deps, blk) ? (blk.name || "solid") : "-"}`);
+    }
+  }
+  return parts.join(";");
+}
+
+export function noteBlazeV2EdgeVeto(bot, state, spawnerPos, fromCell, coverCell, reason = "edge", packCount = 0, deps = {}, stepCell = null) {
+  const from = cellOfPos(fromCell);
+  const cover = cellOfPos(coverCell);
+  const key = edgeVetoKey(spawnerPos, from, cover);
+  const box = edgeVetoBox(state, true);
+  if (!key || !box) return null;
+  const now = Date.now();
+  const rec = {
+    reason: String(reason || "edge"),
+    at: now,
+    until: now + EDGE_VETO_TTL_MS,
+    packCount: Math.max(0, Number(packCount) || 0),
+    botCell: from,
+    stepCell: stepCell ? cellOfPos(stepCell) : null,
+    geom: edgeGeometrySig(bot, from, cover, deps),
+  };
+  box[key] = rec;
+  return rec;
+}
+
+function pruneEdgeVetoes(state, now = Date.now()) {
+  const box = edgeVetoBox(state, false);
+  if (!box) return;
+  for (const [key, rec] of Object.entries(box)) {
+    if (!(Number(rec?.until || 0) > now)) delete box[key];
+  }
+}
+
+function liveEdgeVeto(bot, state, spawnerPos, fromCell, coverCell, pack, deps = {}, now = Date.now()) {
+  pruneEdgeVetoes(state, now);
+  const box = edgeVetoBox(state, false);
+  const from = cellOfPos(fromCell);
+  const cover = cellOfPos(coverCell);
+  const key = edgeVetoKey(spawnerPos, from, cover);
+  const rec = key ? box?.[key] : null;
+  if (!rec) return null;
+  const packNow = Array.isArray(pack) ? pack.length : 0;
+  if (Number.isFinite(Number(rec.packCount)) && packNow <= Number(rec.packCount) - 2) {
+    delete box[key];
+    return null;
+  }
+  const geom = edgeGeometrySig(bot, from, cover, deps);
+  if (geom && rec.geom && geom !== rec.geom) {
+    delete box[key];
+    return null;
+  }
+  return rec;
+}
+
+function firstStepFeasible(bot, meCell, coverCell, pack, spawnerPos, deps = {}, laneLike = null) {
+  const from = cellOfPos(meCell);
+  const cover = cellOfPos(coverCell);
+  if (!from || !cover) return { feasible: false, reason: "no-position" };
+  if (sameMoveCell(from, cover)) return { feasible: true, sameCell: true, step: cover };
+  const startSupported = cellStandable(bot, from.x, from.y, from.z, deps) && v2CellDropSafe(bot, from.x, from.y, from.z, deps);
+  if (!startSupported) return { feasible: true, syntheticStart: true, step: null };
+  const fromC = center(from);
+  const coverC = center(cover);
+  const startD = dist3(fromC, coverC);
+  if (!(startD > 0.05)) return { feasible: true, sameCell: true, step: cover };
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  let openLevelN = 0;
+  let firstOpen = null;
+  for (const [dx, dz] of dirs) {
+    const cell = { x: from.x + dx, y: from.y, z: from.z + dz };
+    if (!cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) continue;
+    openLevelN += 1;
+    if (!firstOpen) firstOpen = cell;
+  }
+  const dyPref = Math.sign(cover.y - from.y);
+  const dys = [...new Set([0, dyPref, -dyPref, 1, -1])].filter((dy) => Math.abs(dy) <= 1);
+  let standableN = 0;
+  let acceptN = 0;
+  let bestRejected = null;
+  for (const [dx, dz] of dirs) {
+    for (const dy of dys) {
+      const cell = { x: from.x + dx, y: from.y + dy, z: from.z + dz };
+      const pc = center(cell);
+      if (!(dist3(pc, coverC) < startD - 0.05)) continue;
+      if (!cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) continue;
+      standableN += 1;
+      const probeLane = {
+        coverCell: cover,
+        retreatCell: laneLike?.retreatCell || cover,
+        peekCell: laneLike?.peekCell || null,
+        natural: laneLike?.natural === true,
+        screenBuilt: laneLike?.screenBuilt === true,
+        screenCells: Array.isArray(laneLike?.screenCells) ? laneLike.screenCells : null,
+      };
+      let accepted = false;
+      try {
+        accepted = moveAccept(bot, null, probeLane, pack, deps, {
+          protective: true,
+          purpose: "v2-covered-prepare",
+          targetCell: cover,
+        })(cell);
+      } catch {
+        accepted = true;
+      }
+      if (accepted) return { feasible: true, step: cell, standableN };
+      acceptN += 1;
+      if (!bestRejected) bestRejected = cell;
+    }
+  }
+  const openSameLevelCompat = cover.y === from.y && openLevelN >= 6 && firstOpen;
+  if (openSameLevelCompat) return { feasible: true, step: bestRejected || firstOpen, openCompat: true, standableN, acceptN };
+  return { feasible: false, reason: standableN ? "moveAccept" : "standable", step: bestRejected || firstOpen, standableN, acceptN };
+}
+
+function rememberLaneEdge(state, spawnerPos, lane) {
+  if (!state || typeof state !== "object" || !spawnerPos || !lane?.coverCell) return;
+  state._blazeV2LastEdge = {
+    spawnerKey: cellKey(spawnerPos),
+    fromCell: cellOfPos(lane.botCell),
+    coverCell: cellOfPos(lane.coverCell),
+    peekCell: cellOfPos(lane.peekCell),
+    stepCell: cellOfPos(lane.edgeStepCell),
+    at: Date.now(),
+  };
+}
+
+function recordLaneEdgeVeto(bot, state, ctx, lane, pack, reason, deps = {}) {
+  const cover = cellOfPos(lane?.coverCell);
+  const from = cellOfPos(lane?.botCell) || cellOfPos(bot?.entity?.position);
+  if (!cover || !from) return null;
+  const rec = noteBlazeV2EdgeVeto(bot, state, ctx?.spawnerPos, from, cover, reason, Array.isArray(pack) ? pack.length : 0, deps, lane?.edgeStepCell);
+  if (rec) ctx?.log?.(`[blaze-v2] edge-veto from=${fmtCell(from)} goal=${fmtCell(cover)} to=${fmtCell(lane?.edgeStepCell || cover)} reason=${rec.reason}`);
+  return rec;
+}
+
 export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
   const me = pos(bot?.entity?.position);
   const spawnerPos = pos(ctx.spawnerPos);
@@ -626,6 +809,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
   const denseCount = densePackCount(pack);
   if (denseCount < 3) return { lanes: [], packCount: pack.length, denseCount, nearest: nearestD(me, pack), reason: "loose-pack", rejected: emptyRejected(), nearMisses: [] };
   const v2 = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" ? state._blazeFarmV2 : null;
+  const meCell = cellOfPos(me);
   const sx = Math.floor(spawnerPos.x);
   const sy = Math.floor(spawnerPos.y);
   const sz = Math.floor(spawnerPos.z);
@@ -699,6 +883,25 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
         const effectiveOpen = screenPlan ? screenPlan.postOpen : direct.open;
         const actionablePeek = peekActionable(bot, state, cover, peekCell, pack, deps, screenCells);
         const strikeNode = pickStrikeNodeForLane(bot, cover, laneAngle, strikeNodes, deps);
+        const edgeDraft = {
+          coverCell: cover,
+          peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          retreatCell,
+          natural,
+          screenLane: !!screenPlan,
+          screenCells,
+        };
+        if (liveEdgeVeto(bot, state, spawnerPos, meCell, cover, pack, deps, now)) {
+          reject("edgeMem");
+          noteNear("edgeMem", { open: direct.open, postOpen: screenPlan?.postOpen });
+          continue;
+        }
+        const edge = firstStepFeasible(bot, meCell, cover, pack, spawnerPos, deps, edgeDraft);
+        if (!edge.feasible) {
+          reject("noEdge");
+          noteNear("noEdge", { open: direct.open, postOpen: screenPlan?.postOpen });
+          continue;
+        }
         const sameLevel = Math.abs(y - sy) <= 1 ? 1 : 0;
         const baseScore = actionablePeek
           ? (natural ? 8 : screenPlan ? 4.2 : 3)
@@ -745,9 +948,122 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           actionablePeek,
           nearest,
           travelDist: travel,
+          local: false,
+          botCell: meCell,
+          edgeStepCell: edge.step || null,
           strikeReady: !!strikeNode,
           strikeNode: strikeNode || null,
           nodes: strikeNode ? [outerNode, strikeNode] : [outerNode],
+          score,
+        });
+      }
+    }
+  }
+  const scanCenter = spawnerCenter(spawnerPos);
+  const localDy = scanCenter ? Number(me.y) - Number(scanCenter.y) : Infinity;
+  if (scanCenter && meCell && distH(me, scanCenter) <= LOCAL_SCAN_HD && localDy >= LOCAL_SCAN_MIN_DY && localDy <= LOCAL_SCAN_MAX_DY) {
+    const localSeen = new Set();
+    const offsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]];
+    for (const [dx, dz] of offsets) {
+      for (const dyLocal of [0, -1, 1]) {
+        const x = meCell.x + dx;
+        const y = meCell.y + dyLocal;
+        const z = meCell.z + dz;
+        const key = `${x},${y},${z}`;
+        if (localSeen.has(key)) continue;
+        localSeen.add(key);
+        const cover = { x, y, z };
+        const coverCenter = center(cover);
+        const hd = distH(coverCenter, scanCenter);
+        const laneAngle = angleDeg(scanCenter, coverCenter);
+        if (v2 && laneBlacklisted(v2, laneAngle, now)) { reject("blacklist"); continue; }
+        const standWhy = cellStandableRejection(bot, x, y, z, deps);
+        if (standWhy || !v2CellDropSafe(bot, x, y, z, deps)) { reject("standable", standWhy || "stDs"); continue; }
+        const nearest = nearestD(coverCenter, pack);
+        if (!(nearest >= 2.75)) { reject("tooClose"); continue; }
+        const direct = sightCounts(bot, coverCenter, pack, deps, false);
+        const natural = direct.open <= 1;
+        let screenPlan = null;
+        if (!natural && hasBuildMat) screenPlan = planScreenLane(bot, state, cover, pack, spawnerPos, deps, reject);
+        const sealedCover = natural ? direct.open === 0 : !!(screenPlan && Number(screenPlan.postOpen) === 0);
+        if (!sealedCover) {
+          reject(hasBuildMat ? "exposed" : "noMat");
+          continue;
+        }
+        const screenCells = screenPlan?.screenCells || null;
+        const retreatCell = screenPlan?.retreatCell || findRetreatCell(bot, state, cover, pack, deps, screenCells);
+        if (!retreatCell || !cellStandable(bot, retreatCell.x, retreatCell.y, retreatCell.z, deps) || !v2CellDropSafe(bot, retreatCell.x, retreatCell.y, retreatCell.z, deps)) {
+          reject("noRetreat");
+          continue;
+        }
+        const peekCell = screenPlan?.peekCell || findPeekCell(bot, state, cover, pack, deps, screenCells);
+        if (!peekCell) { reject("noPeek"); continue; }
+        const edgeDraft = { coverCell: cover, peekCell, retreatCell, natural, screenLane: !!screenPlan, screenCells };
+        if (liveEdgeVeto(bot, state, spawnerPos, meCell, cover, pack, deps, now)) { reject("edgeMem"); continue; }
+        const edge = firstStepFeasible(bot, meCell, cover, pack, spawnerPos, deps, edgeDraft);
+        if (!edge.feasible) { reject("noEdge"); continue; }
+        const effectiveOpen = screenPlan ? screenPlan.postOpen : direct.open;
+        const actionablePeek = peekActionable(bot, state, cover, peekCell, pack, deps, screenCells);
+        const sameLevel = Math.abs(y - sy) <= 1 ? 1 : 0;
+        const travel = dist3(me, coverCenter);
+        const baseScore = actionablePeek
+          ? (natural ? 8 : 4.2)
+          : (screenPlan ? 2.45 : natural ? 1.0 : 1.5);
+        const score =
+          baseScore +
+          (2 - Math.min(effectiveOpen, 2)) * 1.7 +
+          Math.min(nearest, 7) * 0.35 +
+          sameLevel * 1.2 +
+          0.9 -
+          travel * 0.08 -
+          Math.abs(y - sy) * 0.35;
+        const outerNode = {
+          kind: "outer",
+          coverCell: cover,
+          peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          retreatCell,
+          edgeTargetId: peekCell.edgeTarget?.id ?? null,
+          edgePos: peekCell.edgeTarget?.position ? { x: peekCell.edgeTarget.position.x, y: peekCell.edgeTarget.position.y, z: peekCell.edgeTarget.position.z } : null,
+          natural,
+          screenLane: !!screenPlan,
+          screenCells,
+          postScreenOpen: screenPlan ? screenPlan.postOpen : null,
+          losCount: direct.open,
+          actionablePeek,
+          nearest,
+          hd,
+        };
+        const existing = lanes.find((lane) => sameMoveCell(lane.coverCell, cover));
+        if (existing) {
+          existing.local = true;
+          existing.score = Number(existing.score || 0) + 0.9;
+          if (!existing.botCell) existing.botCell = meCell;
+          if (!existing.edgeStepCell) existing.edgeStepCell = edge.step || null;
+          continue;
+        }
+        lanes.push({
+          key: `L${sectorKey(laneAngle)}:${y}`,
+          angle: laneAngle,
+          coverCell: cover,
+          peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          retreatCell,
+          edgeTargetId: outerNode.edgeTargetId,
+          edgePos: outerNode.edgePos,
+          buildable: false,
+          natural,
+          screenLane: !!screenPlan,
+          screenCells,
+          postScreenOpen: screenPlan ? screenPlan.postOpen : null,
+          losCount: direct.open,
+          actionablePeek,
+          nearest,
+          travelDist: travel,
+          local: true,
+          botCell: meCell,
+          edgeStepCell: edge.step || null,
+          strikeReady: false,
+          strikeNode: null,
+          nodes: [outerNode],
           score,
         });
       }
@@ -808,6 +1124,13 @@ function v2InCloseRange(me, sc) {
   return hd <= V2_CLOSE_ACCESS_HD && dy <= V2_CLOSE_ACCESS_DY;
 }
 
+function v2InLocalAccess(me, sc) {
+  if (!me || !sc) return false;
+  const hd = distH(me, sc);
+  const dy = Number(me.y) - Number(sc.y);
+  return hd <= LOCAL_SCAN_HD && dy >= LOCAL_SCAN_MIN_DY && dy <= LOCAL_ACTIVATE_MAX_DY;
+}
+
 export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   const now = Number(ctx.now || Date.now());
   const me = pos(bot?.entity?.position);
@@ -835,16 +1158,28 @@ export function blazeFarmV2Activation(bot, state, ctx = {}, deps = {}) {
   if (backoff && typeof backoff === "object" && backoff.key === key && Number(backoff.until || 0) > now) {
     return inactive({ active: false, reason: "v2-backoff", packCount: pack.length, denseCount, armor });
   }
-  if (state?._split5CampDemoteExit?.key === key) return inactive({ active: false, reason: "camp-demote-exit", packCount: pack.length, denseCount, armor });
   const demoted = state?._split5SpawnerDemoted;
-  if (demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
-  if (typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos)) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor });
+  const campExitActive = state?._split5CampDemoteExit?.key === key;
+  const demotedActive = !!(demoted && cellKey(demoted) === key && Number(demoted.until || 0) > now);
+  const approachDemotedActive = typeof deps.approachTargetDemoted === "function" && deps.approachTargetDemoted(bot, spawnerPos);
+  const inLocalAccess = v2InLocalAccess(me, sc);
+  let overrideScan = null;
+  if ((campExitActive || demotedActive || approachDemotedActive) && inLocalAccess) {
+    overrideScan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps);
+  }
+  const localOverride = !!(overrideScan?.lanes || []).some((lane) => lane?.local === true);
+  if (campExitActive && !localOverride) return inactive({ active: false, reason: "camp-demote-exit", packCount: pack.length, denseCount, armor, scan: overrideScan });
+  if (demotedActive && !localOverride) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor, scan: overrideScan });
+  if (approachDemotedActive && !localOverride) return inactive({ active: false, reason: "demoted", packCount: pack.length, denseCount, armor, scan: overrideScan });
   if (now - Number(state?._split5CampContactAt || 0) < CONTACT_RETRY_MS) return inactive({ active: false, reason: "camp-contact-cooldown", packCount: pack.length, denseCount, armor });
   const existing = state?._blazeFarmV2 && typeof state._blazeFarmV2 === "object" && state._blazeFarmV2.spawnerKey === key ? state._blazeFarmV2 : null;
   const inCloseRange = v2InCloseRange(me, sc);
   const needsScan = !existing || existing.phase === BLAZE_V2_PHASE.SCAN || existing.phase === BLAZE_V2_PHASE.ROTATE_LANE;
-  const scan = needsScan ? scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps) : null;
+  const scan = needsScan ? (overrideScan || scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos, blazes: pack, now }, deps)) : overrideScan;
   const normalSafe = hp >= 18 && food >= 16 && !feetFire && !burning && !freshHurt(bot, now);
+  if (!existing && inLocalAccess && !inCloseRange && !(scan?.lanes || []).some((lane) => lane?.local === true)) {
+    return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
+  }
   if (!scan?.lanes?.length && !inCloseRange && !existing) return inactive({ active: false, reason: "no-viable-lane", packCount: pack.length, denseCount, armor, scan });
   if (!existing && !scan?.lanes?.length) {
     let streak = state?._blazeV2NoLaneStreak && typeof state._blazeV2NoLaneStreak === "object" ? state._blazeV2NoLaneStreak : null;
@@ -1353,13 +1688,195 @@ async function buildPlannedScreen(bot, state, lane, pack, ctx, deps = {}) {
     rememberScreenCell(state, cell);
     placed += 1;
   }
+  const missingAfter = cells.some((cell) => !screenCellSolid(bot, cell, deps));
+  const retreatCell = lane?.retreatCell || null;
+  const retreatOpen = !retreatCell || (
+    cellStandable(bot, retreatCell.x, retreatCell.y, retreatCell.z, deps) &&
+    v2CellDropSafe(bot, retreatCell.x, retreatCell.y, retreatCell.z, deps)
+  );
+  if (missingAfter || !retreatOpen) return { done: false, reason: "verify-fail", placed };
   markLaneScreenBuilt(lane);
   return { done: true, reason: "built", placed };
+}
+
+function countRodsNow(bot, deps = {}) {
+  if (typeof deps.countRods === "function") return Number(deps.countRods(bot) || 0);
+  let n = 0;
+  for (const item of bot?.inventory?.items?.() || []) if (item?.name === "blaze_rod") n += Number(item.count || 0);
+  return n;
+}
+
+function localWeapon(bot) {
+  const re = /(?:_sword|_axe)$/;
+  if (re.test(bot?.heldItem?.name || "")) return bot.heldItem;
+  return (bot?.inventory?.items?.() || []).find((item) => re.test(item?.name || "") && Number(item.count || 0) > 0) || null;
+}
+
+function weaponChargeMsLocal(deps, weapon) {
+  if (typeof deps.weaponChargeMs === "function") return Number(deps.weaponChargeMs(weapon) || 625);
+  const name = typeof weapon === "string" ? weapon : weapon?.name || "";
+  if (/_sword$/.test(name)) return 625;
+  if (/^(wooden|stone)_axe$/.test(name)) return 1250;
+  if (/^iron_axe$/.test(name)) return 1111;
+  if (/^(golden|diamond|netherite)_axe$/.test(name)) return 1000;
+  return 625;
+}
+
+function nonBlazeMeleeNear(bot, deps = {}, maxD = 4.0) {
+  if (typeof deps.meleeThreats !== "function") return null;
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  for (const threat of deps.meleeThreats(bot, maxD + 0.5) || []) {
+    const e = threat?.e || threat;
+    const name = threat?.name || e?.name || "";
+    if (!e?.position || name === "blaze") continue;
+    const d = Number.isFinite(Number(threat?.d)) ? Number(threat.d) : dist3(me, e.position);
+    if (d <= maxD) return { e, d, name };
+  }
+  return null;
+}
+
+function retreatCellFree(bot, cell, pack, deps = {}) {
+  if (!cell || !cellStandable(bot, cell.x, cell.y, cell.z, deps) || !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps)) return false;
+  for (const blaze of pack || []) {
+    if (!validBlaze(blaze)) continue;
+    const p = blaze.position;
+    const overlapY = Number(p.y) < Number(cell.y) + 1 && Number(p.y) + Number(blaze.height || 1.8) > Number(cell.y);
+    if (Math.floor(p.x) === Math.floor(cell.x) && Math.floor(p.z) === Math.floor(cell.z) && overlapY) return false;
+  }
+  return true;
+}
+
+function localCoverOpen(bot, lane, pack, deps = {}) {
+  if (!lane?.coverCell) return 99;
+  const from = center(lane.coverCell);
+  return lane.screenBuilt === true && Array.isArray(lane.screenCells) && lane.screenCells.length
+    ? sightCountsWithScreen(bot, from, pack, deps, false, lane.screenCells).open
+    : sightCounts(bot, from, pack, deps, false).open;
+}
+
+function localPeekTarget(bot, state, lane, pack, deps = {}) {
+  if (!lane?.peekCell) return { target: null, reason: "no-peek", open: 99 };
+  const screenCells = lane.screenBuilt === true && Array.isArray(lane.screenCells) ? lane.screenCells : null;
+  const from = center(lane.peekCell);
+  const sight = sightCountsWithScreen(bot, from, pack, deps, true, screenCells);
+  if (sight.open > 1) return { target: null, reason: "second-los", open: sight.open };
+  const candidates = [];
+  for (const hit of sight.visible || []) {
+    const blaze = hit?.blaze;
+    if (!validBlaze(blaze)) continue;
+    const centerD = Number(hit.d ?? dist3(from, blaze.position));
+    const hitboxD = centerD - 0.35;
+    if (!(centerD <= 4.0) || !(hitboxD <= 3.4) || Math.abs(Number(blaze.position.y) - Number(from.y)) > 2.4) continue;
+    candidates.push(blaze);
+  }
+  if (candidates.length !== 1) return { target: null, reason: candidates.length ? "target-count" : "no-target", open: sight.open };
+  const target = candidates[0];
+  if (lane.edgeTargetId != null && target.id != null && target.id !== lane.edgeTargetId) return { target: null, reason: "target-mismatch", open: sight.open };
+  return { target, reason: "ok", open: sight.open };
+}
+
+function strictLocal1v1(bot, state, lane, pack, deps = {}, now = Date.now()) {
+  const hp = Number(bot?.health ?? 20);
+  const food = Number(bot?.food ?? 20);
+  const melee = nonBlazeMeleeNear(bot, deps, 4.0);
+  if (melee) return { ok: false, reason: "melee", melee };
+  if (!(hp >= 16) || !(food >= 16)) return { ok: false, reason: "unsafe" };
+  if ((typeof deps.feetFire === "function" && deps.feetFire(bot)) || (typeof deps.botBurning === "function" && deps.botBurning(bot))) return { ok: false, reason: "fire" };
+  if (freshHurt(bot, now)) return { ok: false, reason: "fresh-hurt" };
+  if (typeof deps.immediateFireballs === "function" && (deps.immediateFireballs(bot, 10) || []).length) return { ok: false, reason: "incoming" };
+  if (localCoverOpen(bot, lane, pack, deps) !== 0) return { ok: false, reason: "cover-open" };
+  if (!retreatCellFree(bot, lane?.retreatCell, pack, deps)) return { ok: false, reason: "retreat-blocked" };
+  const weapon = localWeapon(bot);
+  if (!weapon) return { ok: false, reason: "no-weapon" };
+  const chargeMs = weaponChargeMsLocal(deps, weapon);
+  if (now - Number(state?._split5SwingAt || 0) < chargeMs) return { ok: false, reason: "recharge" };
+  const targetInfo = localPeekTarget(bot, state, lane, pack, deps);
+  if (!targetInfo.target) return { ok: false, reason: targetInfo.reason || "no-target", open: targetInfo.open };
+  return { ok: true, reason: "ok", target: targetInfo.target, open: targetInfo.open };
+}
+
+async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
+  const pack = activation.pack;
+  const lane = v2.lane;
+  const now = Date.now();
+  if (!lane?.coverCell || !lane?.peekCell || typeof deps.shieldedBlazePoke !== "function") {
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "local-lane-lost");
+    return result("blaze v2 peek-hit cover reason=local-lane-lost");
+  }
+  const pre = strictLocal1v1(bot, state, lane, pack, deps, now);
+  if (!pre.ok) {
+    if (pre.melee?.e?.position && typeof deps.aimShield === "function") await deps.aimShield(bot, pre.melee.e.position, { force: true }).catch(() => false);
+    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, pre.reason);
+    return result(`blaze v2 peek-hit cover reason=${pre.reason}`);
+  }
+  const me = pos(bot?.entity?.position);
+  const peekC = center(lane.peekCell);
+  if (!me || dist3(me, peekC) > 0.95) {
+    const micro = await microToCover(bot, state, lane, lane.peekCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-peek", sidePeek: true });
+    if (micro?.moved) return result("blaze v2 local peek");
+    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "peek-unreachable");
+    return result(`blaze v2 peek-hit cover reason=${micro?.reason || "peek-unreachable"}`);
+  }
+  const strictNow = strictLocal1v1(bot, state, lane, pack, deps, Date.now());
+  const contact = strictNow.target ? contactTarget(bot, state, pack, deps) : null;
+  const sameContact = !!(strictNow.target && contact && (strictNow.target.id == null || contact.id === strictNow.target.id));
+  if (!strictNow.ok || !sameContact) {
+    const why = strictNow.ok ? "target-lost" : strictNow.reason;
+    await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, why);
+    return result(`blaze v2 peek-hit cover reason=${why}`);
+  }
+  const target = strictNow.target;
+  const targetId = target?.id ?? lane.edgeTargetId ?? null;
+  const rodsBefore = countRodsNow(bot, deps);
+  const hpBefore = Number(target?.health ?? target?.hp ?? NaN);
+  const deadline = Math.min(Number(ctx.deadline || Date.now() + 1000), Date.now() + 1000);
+  const poke = await deps.shieldedBlazePoke(bot, ctx.mcData, state, target, deadline, {
+    minHp: 16,
+    maxDistance: 4.0,
+    hitboxReach: 3.4,
+    allowPack: true,
+    allowIncoming: false,
+    allowPartialLos: true,
+  }).catch(() => ({ swung: false, confirmed: false, reason: "error" }));
+  if (target?.position && typeof deps.aimShield === "function") await deps.aimShield(bot, target.position, { force: true }).catch(() => false);
+  const live = targetId != null ? bot?.entities?.[targetId] : target;
+  const gone = targetId != null && (!live || live.isValid === false);
+  const hpAfter = Number(live?.health ?? live?.hp ?? target?.health ?? target?.hp ?? NaN);
+  const swung = poke?.swung === true;
+  const hitConfirmed = !!(poke?.hitConfirmed === true || poke?.confirmed === true || gone || (Number.isFinite(hpBefore) && Number.isFinite(hpAfter) && hpAfter < hpBefore));
+  const dRods = countRodsNow(bot, deps) - rodsBefore;
+  v2.lastLocalPoke = { targetId, swung, hitConfirmed, dRods, at: Date.now() };
+  ctx?.log?.(`[blaze-v2] local-hit from=${fmtCell(lane.coverCell)} goal=${fmtCell(lane.peekCell)} to=${fmtCell(target?.position)} targetId=${targetId ?? "none"} swung=${swung ? 1 : 0} hit=${hitConfirmed ? 1 : 0} dRods=${dRods}`);
+  await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+  if (swung) {
+    v2.lastProgressAt = Date.now();
+    v2.baitAdvanceN = 0;
+    v2.swingsInLane = Number(v2.swingsInLane || 0) + 1;
+    if (hitConfirmed) {
+      v2.hitsInLane = Number(v2.hitsInLane || 0) + 1;
+      const campRec = state?._split5CampNoContact;
+      if (campRec && typeof campRec === "object") {
+        campRec.n = 0;
+        campRec.cycles = 0;
+      }
+    }
+    transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "local-hit-cover");
+    const out = result("blaze v2 peek-hit poke");
+    out.combatProgress = hitConfirmed || dRods > 0;
+    return out;
+  }
+  transition(v2, BLAZE_V2_PHASE.BAIT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, poke?.reason || "poke-refused");
+  return result(`blaze v2 peek-hit cover reason=${poke?.reason || "refused"}`);
 }
 
 async function peekHitPhase(bot, state, v2, ctx, deps, activation) {
   const pack = activation.pack;
   const lane = v2.lane;
+  if (lane?.local === true) return await localPeekHitPhase(bot, state, v2, ctx, deps, activation);
   const target = contactTarget(bot, state, pack, deps);
   const pressure = pressureNow(bot, state, pack, deps);
   if (!target) {
@@ -1942,6 +2459,7 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   }
   if (lanes.length) {
     selectLane(v2, lanes[0], now);
+    rememberLaneEdge(state, ctx.spawnerPos, v2.lane);
     transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, los: lanes[0].losCount, nearest: lanes[0].nearest }, reason);
     return result(`blaze v2 rotate lane ${fmtCell(lanes[0].coverCell)}`);
   }
@@ -2034,6 +2552,7 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
       return result("blaze v2 scan no-lane");
     }
     selectLane(v2, scan.lanes[0], now);
+    rememberLaneEdge(state, ctx.spawnerPos, v2.lane);
     transition(v2, BLAZE_V2_PHASE.PREPARE, ctx, { packCount: activation.packCount, los: scan.lanes[0].losCount, nearest: scan.lanes[0].nearest }, "lane-selected");
     return result(`blaze v2 scan lane=${fmtCell(scan.lanes[0].coverCell)} pack=${activation.denseCount} los=${scan.lanes[0].losCount}`);
   }
@@ -2054,6 +2573,7 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     const timeoutMs = prepareTimeoutMs(lane);
     if (((now - Number(lane.nodeStartedAt || now)) > timeoutMs || Number(lane.nodeNoProgressN || 0) >= 3) && !arrived) {
       const stalled = Number(lane.nodeNoProgressN || 0) >= 3;
+      if (stalled) recordLaneEdgeVeto(bot, state, ctx, lane, activation.pack, "prepare-stall", deps);
       blacklistLane(v2, now);
       const why = stalled ? "prepare-stall" : "prepare-timeout";
       transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, why);
@@ -2117,8 +2637,10 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     const progress = notePrepareProgress(lane, node, afterMe, now, false);
     if (micro?.moved && Number(progress.noProgressN || 0) < 3) return result(`blaze v2 prepare move ${fmtCell(node.coverCell)}`);
     lane.failN = Number(lane.failN || 0) + (micro?.moved ? 0 : 1);
+    if (!micro?.moved && /cell-veto/.test(String(micro?.reason || ""))) recordLaneEdgeVeto(bot, state, ctx, lane, activation.pack, "cell-veto", deps);
     if (Number(progress.noProgressN || 0) >= 3 || lane.failN >= 2) {
       const stalled = Number(progress.noProgressN || 0) >= 3;
+      recordLaneEdgeVeto(bot, state, ctx, lane, activation.pack, stalled ? "prepare-stall" : "prepare-no-path", deps);
       blacklistLane(v2, now);
       const why = stalled ? "prepare-stall" : (micro?.reason || "prepare-no-path");
       transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, why);
@@ -2129,10 +2651,11 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
 
   if (v2.phase === BLAZE_V2_PHASE.BAIT) {
     const target = contactTarget(bot, state, activation.pack, deps);
-    if (target) {
+    const localTarget = lane?.local === true ? localPeekTarget(bot, state, lane, activation.pack, deps).target : null;
+    if (target || localTarget) {
       lane.lastContactAt = now;
       v2.baitAdvanceN = 0;
-      transition(v2, BLAZE_V2_PHASE.PEEK_HIT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "contact-window");
+      transition(v2, BLAZE_V2_PHASE.PEEK_HIT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, localTarget && !target ? "local-contact-window" : "contact-window");
       return await peekHitPhase(bot, state, v2, ctx, deps, activation);
     }
     const pressure = pressureNow(bot, state, activation.pack, deps);

@@ -32218,6 +32218,247 @@ const mkCtx = (world, over = {}) => ({
 
 }
 
+
+{
+  const v2m215 = await import("./nether-blaze-farm.js");
+  const prog215 = await import("./progression.js");
+  const { EventEmitter: Emitter215 } = await import("events");
+  const key215 = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const nb215 = (name, p) => ({
+    name,
+    position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    diggable: name !== "air",
+    canHarvest: () => true,
+    getProperties: () => ({}),
+  });
+  const mkW215 = (floorY = 47) => {
+    const solid = new Map();
+    if (floorY != null) for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) solid.set(key215(x, floorY, z), "nether_bricks");
+    solid.set(key215(0, 48, 0), "spawner");
+    return {
+      solid,
+      nameAt(x, y, z) { return this.solid.get(key215(x, y, z)) || "air"; },
+      set(x, y, z, n) { this.solid.set(key215(x, y, z), n); },
+      del(x, y, z) { this.solid.delete(key215(x, y, z)); },
+    };
+  };
+  const mkB215 = (w, pos = new Vec3(-8.5, 48, 0.5), items = [{ name: "stone_sword", count: 1 }], emitter = false) => {
+    const slots = new Array(46).fill(null);
+    slots[45] = { name: "shield", count: 1 };
+    const hist = [];
+    const base = {
+      username: "selftest215",
+      entity: { id: 215000, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+      entities: {}, health: 20, food: 20, oxygenLevel: 20,
+      game: { dimension: "the_nether" },
+      inventory: { items: () => items.slice(), slots },
+      heldItem: items[0] || null,
+      registry: { blocksByName: {}, blocksArray: [], itemsByName: {} },
+      blockAt(p) { return nb215(w.nameAt(p.x, p.y, p.z), p); },
+      findBlock: () => null, findBlocks: () => [],
+      pathfinder: { goal: null, isBuilding: () => false, setMovements() {}, setGoal(g) { this.goal = g; } },
+      setControlState(k, v) { hist.push(`${k}=${v}`); },
+      clearControlStates() { hist.push("clear"); },
+      activateItem() { hist.push("activate"); }, deactivateItem() { hist.push("deactivate"); },
+      equip: async (it) => { base.heldItem = it; return it; },
+      lookAt: async () => {}, look: async () => {}, consume: async () => {},
+      attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+      dig: async () => false, digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+      _hist: hist,
+    };
+    return emitter ? Object.assign(new Emitter215(), base) : base;
+  };
+  const blaze215 = (id, x, z, y = 48) => ({ id, name: "blaze", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8 });
+  const pack215 = () => [blaze215(1, 0.2, 0.5), blaze215(2, 0.8, 0.4), blaze215(3, 0.5, -0.2), blaze215(4, 0.9, -0.6)];
+  const putPack215 = (b, pack = pack215()) => {
+    for (const blaze of pack) b.entities[blaze.id] = blaze;
+    return pack;
+  };
+  const los215 = (w, gate = null) => (from, to) => {
+    if (gate && !gate(from, to)) return { open: false, partial: false, block: nb215("nether_bricks", { x: Math.floor(from.x), y: Math.floor(from.y) + 1, z: Math.floor(from.z) }) };
+    const a = { x: from.x, y: from.y + 1.6, z: from.z };
+    const c = { x: to.x, y: to.y + 1.2, z: to.z };
+    const steps = Math.max(1, Math.ceil(Math.hypot(c.x - a.x, c.y - a.y, c.z - a.z) * 2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = Math.floor(a.x + (c.x - a.x) * t), y = Math.floor(a.y + (c.y - a.y) * t), z = Math.floor(a.z + (c.z - a.z) * t);
+      const n = w.nameAt(x, y, z);
+      if (n !== "air" && n !== "spawner" && y >= 48) return { open: false, partial: false, block: nb215(n, { x, y, z }) };
+    }
+    return { open: true, partial: false, block: null };
+  };
+  const deps215 = (b, w, over = {}) => ({
+    armorPoints: () => 0,
+    blazeEntities: (bb, r = 48) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze" && e.position && e.position.distanceTo(bb.entity.position) <= r),
+    hasShield: () => true,
+    feetFire: () => false,
+    botBurning: () => false,
+    losStatus: los215(w, over.losGate || null),
+    pathFloorOk: (bb, x, y, z) => w.nameAt(x, y - 1, z) !== "air",
+    openCell: (bb, x, y, z) => w.nameAt(x, y, z) === "air" && w.nameAt(x, y + 1, z) === "air",
+    pickBridgeItem: (bb) => bb.inventory.items().find((i) => i.name === "netherrack" && (i.count || 0) > 0) || null,
+    blockAt: (bb, x, y, z) => nb215(w.nameAt(x, y, z), { x, y, z }),
+    isAir: (x) => !x || /^(air|cave_air|void_air)$/.test(x.name || ""),
+    hotKind: (x) => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(x?.name || "") ? "lava" : null,
+    dropSafe: () => true,
+    hitboxDistance: (bb, e) => Math.max(0, bb.entity.position.distanceTo(e.position) - 0.35),
+    partialLosPokeOk: () => false,
+    aimShield: async () => true,
+    packApproachPolicy: () => ({ allowOpenChase: true, reason: "cover-lane" }),
+    blazeFarmMicroStep: async () => ({ moved: false, reason: "no-step" }),
+    shieldedBlazePoke: async () => ({ swung: false }),
+    meleeThreats: () => [],
+    immediateFireballs: () => [],
+    weaponChargeMs: () => 0,
+    countRods: () => 0,
+    rodDrops: () => [],
+    pickupDrops: async () => ({ tried: 0, picked: 0 }),
+    demoteSpawner: () => {},
+    ...over,
+  });
+  const ctx215 = (log = () => {}, extra = {}) => ({ spawnerPos: new Vec3(0, 48, 0), mcData: { itemsByName: {}, blocksByName: {}, itemsById: {} }, deadline: Date.now() + 1800, log, ...extra });
+  const mkV2State215 = (phase, lane = null) => ({ _blazeFarmV2: { phase, spawnerKey: "0,48,0", lane, laneBlacklist: {}, phaseAt: Date.now(), laneStartedAt: Date.now(), sessionStartedAt: Date.now(), lastProgressAt: Date.now(), hitsInLane: 0, lanesTried: lane ? 1 : 0, probeN: 0, lastDiagAt: 0, lastStepAt: Date.now() } });
+
+  {
+    const w = mkW215();
+    for (let x = -10; x <= -8; x++) for (let z = -1; z <= 1; z++) if (!(x === -9 && z === 0)) w.del(x, 47, z);
+    const b = mkB215(w);
+    const pack = putPack215(b);
+    const scan = v2m215.scanBlazeFarmV2Lanes(b, {}, ctx215(() => {}, { blazes: pack }), deps215(b, w, { losGate: (from, to) => to.x < 0.5 }));
+    const unreachable = scan.lanes.some((lane) => !(lane.coverCell?.x === -9 && lane.coverCell?.z === 0));
+    check(
+      "iter215 V2 SCAN rejects unreachable cover whose first step from bot fails moveAccept/standable as noEdge",
+      Number(scan.rejected?.noEdge || 0) > 0 && !unreachable,
+      `noEdge=${scan.rejected?.noEdge} lanes=${JSON.stringify(scan.lanes.map((l) => l.coverCell).slice(0, 5))} rej=${JSON.stringify(scan.rejected)}`
+    );
+  }
+
+  {
+    const w = mkW215(null);
+    for (let x = 1; x <= 5; x++) for (let z = -2; z <= 2; z++) w.set(x, 44, z, "nether_bricks");
+    w.set(0, 48, 0, "spawner");
+    const b = mkB215(w, new Vec3(3.5, 45, 0.5));
+    const pack = putPack215(b);
+    const gate = (from, to) => !(Math.floor(from.x) === 3 && Math.floor(from.y) === 45 && Math.floor(from.z) === 0) && to.x < 0.5;
+    const deps = deps215(b, w, { losGate: gate });
+    const scan = v2m215.scanBlazeFarmV2Lanes(b, {}, ctx215(() => {}, { blazes: pack }), deps);
+    const local = scan.lanes.find((lane) => lane.local === true && lane.coverCell?.x === 3 && lane.coverCell?.y === 45 && lane.coverCell?.z === 0);
+    const act = v2m215.blazeFarmV2Activation(b, {}, ctx215(() => {}, { blazes: pack }), deps);
+    const wf = mkW215();
+    const farB = mkB215(wf, new Vec3(9.9, 48, 0.5));
+    const farPack = putPack215(farB);
+    const farAct = v2m215.blazeFarmV2Activation(farB, { _blazeV2NoLaneHandoffAt: Date.now() }, ctx215(() => {}, { blazes: farPack }), deps215(farB, wf));
+    const nearB = mkB215(wf, new Vec3(8.5, 48, 0.5));
+    const nearPack = putPack215(nearB);
+    const nearAct = v2m215.blazeFarmV2Activation(nearB, { _blazeV2NoLaneHandoffAt: Date.now() }, ctx215(() => {}, { blazes: nearPack }), deps215(nearB, wf));
+    check(
+      "iter215 V2 SCAN and activation support local-floor lane at dy=-3 while far zero-lane escalation remains gated to hd<=9,dy<=2",
+      !!local && act?.active === true && farAct?.active === false && nearAct?.active === true && nearAct?.reason === "dense-pack-zero-lane-escalation",
+      `local=${JSON.stringify(local && { cover: local.coverCell, peek: local.peekCell })} act=${act?.active}/${act?.reason} far=${farAct?.active}/${farAct?.reason} near=${nearAct?.active}/${nearAct?.reason}`
+    );
+  }
+
+  {
+    const mkStrict = async (mode = "base") => {
+      const w = mkW215();
+      const b = mkB215(w, new Vec3(3.5, 48, 0.5));
+      const pack = putPack215(b);
+      let rods = 0, pokeCalls = 0, pokeOpts = null;
+      const incoming = mode === "incoming" ? [{ id: 991, position: new Vec3(4.5, 49, 0.5) }] : [];
+      const melee = mode === "melee" ? [{ e: { name: "piglin", position: new Vec3(4.2, 48, 0.5) }, d: 1.2, name: "piglin" }] : [];
+      const openLimit = mode === "second" ? 1.0 : 0.5;
+      const gate = (from, to) => !(Math.floor(from.x) === 2 && Math.floor(from.y) === 48 && Math.floor(from.z) === 0) && to.x < openLimit;
+      const deps = deps215(b, w, {
+        losGate: gate,
+        countRods: () => rods,
+        immediateFireballs: () => incoming,
+        meleeThreats: () => melee,
+        shieldedBlazePoke: async (bb, mc, st, target, deadline, opts) => {
+          pokeCalls += 1;
+          pokeOpts = opts;
+          rods += 1;
+          return { swung: true, confirmed: true };
+        },
+      });
+      const coverCell = { x: 2, y: 48, z: 0 };
+      const peekCell = { x: 3, y: 48, z: 0 };
+      const retreatCell = { x: 1, y: 48, z: 0 };
+      const outer = { kind: "outer", coverCell, peekCell, retreatCell, edgeTargetId: 1, natural: true, losCount: 0, actionablePeek: true, nearest: 3.2 };
+      const lane = { key: "local215", angle: 0, coverCell, peekCell, retreatCell, edgeTargetId: 1, natural: true, local: true, losCount: 0, actionablePeek: true, nearest: 3.2, travelDist: 1, botCell: coverCell, nodes: [outer] };
+      const st = mkV2State215("PEEK_HIT", lane);
+      const logs = [];
+      const out = await v2m215.blazeFarmV2Step(b, st, ctx215((m) => logs.push(m), { blazes: pack }), deps);
+      return { out, st, logs, pokeCalls, pokeOpts };
+    };
+    const base = await mkStrict("base");
+    const second = await mkStrict("second");
+    const incoming = await mkStrict("incoming");
+    const melee = await mkStrict("melee");
+    const tele = base.st._blazeFarmV2?.lastLocalPoke;
+    const hitLog = base.logs.find((m) => /local-hit/.test(m));
+    check(
+      "iter215 V2 local PEEK_HIT enforces strict 1v1 aborts and separates swung hitConfirmed and dRods",
+      base.out?.message === "blaze v2 peek-hit poke" && base.pokeCalls === 1 && base.pokeOpts?.allowIncoming === false &&
+        tele?.swung === true && tele?.hitConfirmed === true && tele?.dRods === 1 &&
+        /targetId=1/.test(hitLog || "") && /swung=1/.test(hitLog || "") && /hit=1/.test(hitLog || "") && /dRods=1/.test(hitLog || "") &&
+        second.pokeCalls === 0 && /reason=second-los/.test(second.out?.message || "") &&
+        incoming.pokeCalls === 0 && /reason=incoming/.test(incoming.out?.message || "") &&
+        melee.pokeCalls === 0 && /reason=melee/.test(melee.out?.message || ""),
+      `base=${base.out?.message}/${JSON.stringify(tele)}/${hitLog} aborts=${second.out?.message}|${incoming.out?.message}|${melee.out?.message} calls=${base.pokeCalls},${second.pokeCalls},${incoming.pokeCalls},${melee.pokeCalls}`
+    );
+  }
+
+  {
+    const w = mkW215();
+    const b = mkB215(w);
+    const pack = putPack215(b);
+    const deps = deps215(b, w, { losGate: (from, to) => to.x < 0.5 });
+    const st = {};
+    const cover = { x: -6, y: 48, z: -3 };
+    const rec = v2m215.noteBlazeV2EdgeVeto(b, st, new Vec3(0, 48, 0), { x: -9, y: 48, z: 0 }, cover, "exit-capped", pack.length, deps, { x: -7, y: 48, z: 0 });
+    delete st._blazeFarmV2;
+    st._split5SpawnerDemoted = { x: 0, y: 48, z: 0, until: Date.now() + 52000, reason: "test-demote" };
+    const scanMem = v2m215.scanBlazeFarmV2Lanes(b, st, ctx215(() => {}, { blazes: pack }), deps);
+    const stillPicked = scanMem.lanes.some((lane) => lane.coverCell?.x === cover.x && lane.coverCell?.y === cover.y && lane.coverCell?.z === cover.z);
+    rec.until = Date.now() - 1;
+    const scanExpired = v2m215.scanBlazeFarmV2Lanes(b, st, ctx215(() => {}, { blazes: pack }), deps);
+    check(
+      "iter215 persistent state._blazeV2EdgeVeto survives V2 demote/session delete and expires only with its TTL",
+      !!st._blazeV2EdgeVeto && Number(scanMem.rejected?.edgeMem || 0) > 0 && !stillPicked && Number(scanExpired.rejected?.edgeMem || 0) === 0,
+      `mem=${scanMem.rejected?.edgeMem} expired=${scanExpired.rejected?.edgeMem} picked=${stillPicked} veto=${JSON.stringify(st._blazeV2EdgeVeto)}`
+    );
+  }
+
+  {
+    const w = mkW215();
+    w.del(0, 48, 0);
+    w.set(0, 50, 0, "spawner");
+    const items = [{ name: "stone_sword", count: 1 }, { name: "iron_pickaxe", count: 1 }];
+    const b = mkB215(w, new Vec3(3.5, 48, 0.5), items, true);
+    b.entities[2159] = blaze215(2159, -6, -6, 50);
+    b.pathfinder.setGoal = function (g) {
+      this.goal = g;
+      if (g) setImmediate(() => b.emit("goal_reached", g));
+    };
+    const st = {
+      fortressContact: true,
+      _split5CombatProgressAt: Date.now(),
+      _split5Spawner: { x: 0, y: 50, z: 0 },
+      _unreachable: { [key215(-6, 50, -6)]: { fails: 9, bestDist: Infinity } },
+    };
+    const before = { x: b.entity.position.x, y: b.entity.position.y, z: b.entity.position.z };
+    const out = await prog215.split5BlazeFarmStep(b, { itemsByName: {}, blocksByName: {}, itemsById: {} }, st, () => {}, { spawner: { x: 0, y: 50, z: 0 } });
+    const after = b.entity.position;
+    const travel = Math.hypot(after.x - before.x, after.y - before.y, after.z - before.z);
+    check(
+      "iter215 progression occupied-stand went with <0.35m travel does not loop approach blaze spawner and falls through to bounded refusal or handoff",
+      travel < 0.35 && out?.message !== "approach blaze spawner" && !!st._split5OccupiedStand && Number(st._split5SpawnerFail?.n || 0) >= 1,
+      `out=${out?.message || "null"} travel=${travel.toFixed(2)} occ=${JSON.stringify(st._split5OccupiedStand || null)} fail=${JSON.stringify(st._split5SpawnerFail || null)}`
+    );
+  }
+}
+
 console.log(
   JSON.stringify({
     pass,

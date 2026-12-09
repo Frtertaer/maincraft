@@ -45,7 +45,7 @@ import {
   blazeFarmNoopActive as nfBlazeFarmNoopActive,
 } from "./nether-fortress.js";
 import { endermanRoofStep, barterPocketStep, returnToOverworld, pearlStockReady } from "./nether-pearls.js";
-import { blazeFarmV2Step } from "./nether-blaze-farm.js";
+import { blazeFarmV2Step, scanBlazeFarmV2Lanes, noteBlazeV2EdgeVeto } from "./nether-blaze-farm.js";
 import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
 import { isAggroEnderman } from "./world.js";
 
@@ -34050,6 +34050,27 @@ function split5CampDemoteDanger(bot, spawnerPos, blazes) {
   return spawnerD <= 12 || closeBlaze;
 }
 
+function split5CellFloorPos(p) {
+  return p && [p.x, p.y, p.z].every((v) => Number.isFinite(Number(v)))
+    ? { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) }
+    : null;
+}
+
+function split5NoteCurrentV2EdgeVeto(bot, state, spawnerPos, packCount = 0) {
+  const key = spawnerPos ? split5UnreachKey(spawnerPos) : null;
+  const last = state?._blazeV2LastEdge && typeof state._blazeV2LastEdge === "object" ? state._blazeV2LastEdge : null;
+  const lane = state?._blazeFarmV2?.lane && typeof state._blazeFarmV2.lane === "object" ? state._blazeFarmV2.lane : null;
+  const cover = split5CellFloorPos(lane?.coverCell || (last?.spawnerKey === key ? last.coverCell : null));
+  const from = split5CellFloorPos(bot?.entity?.position) || split5CellFloorPos(last?.fromCell);
+  if (!cover || !from) return null;
+  return noteBlazeV2EdgeVeto(bot, state, spawnerPos, from, cover, "exit-capped", packCount, {
+    blockAt: nfBlockAt,
+    isAir: nfIsAir,
+    hotKind: nfHotKind,
+    dropSafe: nfDropSafe,
+  }, lane?.edgeStepCell || last?.stepCell || cover);
+}
+
 async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, deadline) {
   const me = bot?.entity?.position;
   if (!me || !spawnerPos) return { done: true };
@@ -34062,6 +34083,16 @@ async function split5CampDemoteExitAct(bot, mcData, state, spawnerPos, blazes, d
     const walloffCount = Number(exitState.walloffCount || 0);
     const age = Date.now() - Number(exitState.at || Date.now());
     if (walloffCount >= 3 || (age > 10000 && hp >= 17 && spawnerD >= 7.5)) {
+      const pressed = spawnerD <= 8 && spawnerD < Number(exitState.bestSpawnerD || spawnerD) + 1.5;
+      if (pressed) {
+        split5NoteCurrentV2EdgeVeto(bot, state, spawnerPos, Array.isArray(blazes) ? blazes.length : 0);
+        const backed = await nfApproachTrailbackStep(bot, mcData, spawnerPos, Math.min(deadline, Date.now() + 1200)).catch(() => false);
+        if (backed) {
+          delete state._split5CampDemoteExit;
+          state._split5CampDemoteExitCooldownUntil = Date.now() + 45000;
+          return { done: false, moved: true, capped: true, trailback: true };
+        }
+      }
       delete state._split5CampDemoteExit;
       state._split5CampDemoteExitCooldownUntil = Date.now() + 45000;
       return { done: true, capped: true };
@@ -35396,6 +35427,9 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         moveTracked: split5MoveTracked,
         shieldedBlazePoke: split5ShieldedBlazePoke,
         partialLosPokeOk: split5PartialLosPokeOk,
+        weaponChargeMs: split5WeaponChargeMs,
+        countRods: (bb) => countItem(bb, (i) => i?.name === "blaze_rod"),
+        immediateFireballs: split5ImmediateFireballs,
         blazeLosWall: split5BlazeLosWall,
         aimShield: split5AimShield,
         shieldToward: split5ShieldToward,
@@ -35826,19 +35860,58 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
       const shelfBypass = split5ShelfBypassWanted(bot, spawner.position);
       let moved = false;
       let approachTried = false;
+      let standOccupied = false;
       if (spot && !shelfBypass) {
-        moved = await split5MoveTracked(
-          bot,
-          mcData,
-          state,
-          spawner.position,
-          spot,
-          0.8,
-          Math.min(deadline, Date.now() + 9000),
-          true,
-          () => split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true }) || split5CloseBlazeLos(bot, 6),
-          split5SpawnerBattlePathOpts(bot, spawner.position)
-        );
+        const beforeStandPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
+        let standWork = false;
+        const origDig = typeof bot?.dig === "function" ? bot.dig : null;
+        const origPlace = typeof bot?.placeBlock === "function" ? bot.placeBlock : null;
+        const rawDig = origDig ? origDig.bind(bot) : null;
+        const rawPlace = origPlace ? origPlace.bind(bot) : null;
+        if (rawDig) bot.dig = async (...args) => {
+          const out = await rawDig(...args);
+          if (out !== false) standWork = true;
+          return out;
+        };
+        if (rawPlace) bot.placeBlock = async (...args) => {
+          const out = await rawPlace(...args);
+          if (out !== false) standWork = true;
+          return out;
+        };
+        try {
+          moved = await split5MoveTracked(
+            bot,
+            mcData,
+            state,
+            spawner.position,
+            spot,
+            0.8,
+            Math.min(deadline, Date.now() + 9000),
+            true,
+            () => split5BlazeThreatScan(bot, state, split5BlazeEntities(bot, 48), { melee: true }) || split5CloseBlazeLos(bot, 6),
+            split5SpawnerBattlePathOpts(bot, spawner.position)
+          );
+        } finally {
+          if (origDig) bot.dig = origDig;
+          if (origPlace) bot.placeBlock = origPlace;
+        }
+        const afterStandPos = bot?.entity?.position;
+        const standMoved = beforeStandPos && afterStandPos ? dist3(beforeStandPos, afterStandPos) : 0;
+        const standTx = Math.floor(spawner.position.x) + 0.5;
+        const standTy = Math.floor(spawner.position.y);
+        const standTz = Math.floor(spawner.position.z) + 0.5;
+        const beforeHd = beforeStandPos ? Math.hypot(beforeStandPos.x - standTx, beforeStandPos.z - standTz) : Infinity;
+        const afterHd = afterStandPos ? Math.hypot(afterStandPos.x - standTx, afterStandPos.z - standTz) : Infinity;
+        const beforeDy = beforeStandPos ? Math.abs(beforeStandPos.y - standTy) : Infinity;
+        const afterDy = afterStandPos ? Math.abs(afterStandPos.y - standTy) : Infinity;
+        standOccupied = moved === true && standMoved < 0.35 && beforeHd - afterHd < 0.25 && beforeDy - afterDy < 0.25 && !standWork;
+        if (standOccupied) {
+          moved = false;
+          state._split5OccupiedStand = { key: split5UnreachKey(spawner.position), at: Date.now(), x: spot.x, y: spot.y, z: spot.z, moved: standMoved };
+          log?.(`[blaze-farm] occupied-stand no-net-progress cell=${spot.x},${spot.y},${spot.z} moved=${standMoved.toFixed(2)}`);
+        } else if (state?._split5OccupiedStand?.key === split5UnreachKey(spawner.position)) {
+          delete state._split5OccupiedStand;
+        }
       }
       const standContact = await contactAfterApproach(rods);
       if (standContact) return standContact;
@@ -35960,6 +36033,17 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         if (!rec) return null;
         return await crowdStallExit(rec, crowdStallAgeMs(rec), true);
       };
+      if (standOccupied && !moved && v2Ctx && v2Deps) {
+        const localScan = scanBlazeFarmV2Lanes(bot, state, v2Ctx, v2Deps);
+        if ((localScan?.lanes || []).some((lane) => lane?.local === true)) {
+          state._blazeV2NoLaneHandoffAt = Date.now();
+          const localV2 = await blazeFarmV2Step(bot, state, { ...v2Ctx, deadline: Math.min(deadline, Date.now() + 1800) }, v2Deps).catch(() => null);
+          if (localV2?.message) {
+            if (localV2.combatProgress === true || /(?:peek-hit poke|shielded melee|collect rod \+|blaze kill)/.test(String(localV2.message || ""))) crowdStallNoteHit();
+            return split5FarmResult(localV2.message, rods);
+          }
+        }
+      }
       if (!moved && microHorizontal <= 12 && microVertical <= 4) {
         const crowdExit = await crowdStallPreRepositionExit();
         if (crowdExit) return crowdExit;
