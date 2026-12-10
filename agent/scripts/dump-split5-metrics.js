@@ -246,8 +246,10 @@ function firstPositiveRodMs(lines) {
 }
 
 function parseDemote(line) {
-  const m = String(line).match(/^\[(.*?)\] \[spawner-demote\] target=(-?\d+),(-?\d+),(-?\d+) reason=(.*?)\s+ttl=([^\s]+)/);
+  const m = String(line).match(/^\[(.*?)\] \[spawner-demote\] target=(-?\d+),(-?\d+),(-?\d+) reason=(.*?)\s+ttl=([^\s]+)(.*)$/);
   if (!m) return null;
+  const extra = {};
+  for (const kv of String(m[7] || "").matchAll(/([a-zA-Z0-9_]+)=([^\s]+)/g)) extra[kv[1]] = kv[2];
   return {
     ts: parseIsoMs(m[1]),
     iso: m[1],
@@ -256,6 +258,11 @@ function parseDemote(line) {
     z: Number(m[4]),
     reason: m[5] || "?",
     ttl: m[6] || "?",
+    scope: extra.scope || "spawner",
+    bestD3: Number.isFinite(Number(extra.bestD3)) ? Number(extra.bestD3) : null,
+    curD3: Number.isFinite(Number(extra.curD3)) ? Number(extra.curD3) : null,
+    regressAgeMs: Number.isFinite(Number(extra.regressAgeMs)) ? Number(extra.regressAgeMs) : null,
+    altSpawner: extra.altSpawner === "1" ? 1 : 0,
   };
 }
 

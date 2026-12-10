@@ -266,12 +266,52 @@ export class CombatReflex {
     if (!bot || typeof bot !== "object") return;
     let rec = bot._combatReflexShieldInterrupts;
     if (!rec || typeof rec !== "object") {
-      rec = { attackAt: 0, placeAt: 0, consumeAt: 0 };
+      rec = { attackAt: 0, placeAt: 0, consumeAt: 0, slot: null };
       try {
         bot._combatReflexShieldInterrupts = rec;
       } catch {
         return;
       }
+    }
+    const origEquip = bot.equip;
+    if (typeof origEquip === "function" && origEquip._combatReflexShieldWrapped !== true) {
+      const wrappedEquip = function (...args) {
+        const prevSlot = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
+        const itemName = String(args[0]?.name || args[0] || "unknown");
+        const caller = String(args[2] || args[1]?.caller || "equip").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 40);
+        const note = () => {
+          try {
+            rec.slot = {
+              prevSlot,
+              nextSlot: Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null,
+              itemName: itemName.slice(0, 40),
+              caller,
+              at: Date.now(),
+            };
+          } catch {}
+        };
+        let out;
+        try {
+          out = origEquip.apply(this, args);
+        } catch (err) {
+          note();
+          throw err;
+        }
+        if (out && typeof out.then === "function") {
+          return out.then((value) => {
+            note();
+            return value;
+          }, (err) => {
+            note();
+            throw err;
+          });
+        }
+        note();
+        return out;
+      };
+      wrappedEquip._combatReflexShieldWrapped = true;
+      wrappedEquip._combatReflexShieldOriginal = origEquip;
+      try { bot.equip = wrappedEquip; } catch {}
     }
     for (const [method, kind] of [["attack", "attack"], ["placeBlock", "place"], ["consume", "consume"]]) {
       const orig = bot[method];
@@ -280,6 +320,7 @@ export class CombatReflex {
         const mark = () => {
           try {
             rec[`${kind}At`] = Date.now();
+            rec[`${kind}Caller`] = String(args?.[2] || args?.[1]?.caller || args?.[0]?.caller || kind).replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 40);
           } catch {}
         };
         if (kind !== "place") {
@@ -628,7 +669,11 @@ export class CombatReflex {
     const yawDeltaDeg = Number.isFinite(Number(this._lastYawDeltaDeg)) ? Number(this._lastYawDeltaDeg).toFixed(1) : "0.0";
     const owner = String(this._lastYawOwner || "none").replace(/[^a-z0-9_:-]/gi, "_").slice(0, 32);
     const dropReason = String(this._shieldDropReason || "none").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32);
-    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
+    const slotRec = bot?._combatReflexShieldInterrupts?.slot || null;
+    const slotDiag = dropReason === "slotChange"
+      ? ` prevSlot=${slotRec?.prevSlot ?? "?"} nextSlot=${slotRec?.nextSlot ?? (Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : "?")} item=${String(slotRec?.itemName || bot?.heldItem?.name || "?").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)} caller=${String(slotRec?.caller || "unknown").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)}`
+      : "";
+    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason}${slotDiag} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
     return true;
   }
 
@@ -1382,6 +1427,7 @@ export class CombatReflex {
   }
 
   async _tryEat(force = false, want = null, opts = {}) {
+    if (this._blazeSwarmPinActive()) return false;
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
@@ -1495,7 +1541,7 @@ export class CombatReflex {
       this._blockSince = raisedAt;
     };
     try {
-      if (!this._eatLockActive() && bot.inventory.slots[45]?.name !== "shield") {
+      if (!this._eatLockActive() && !this._blazeSwarmPinActive() && bot.inventory.slots[45]?.name !== "shield") {
         const equipped = await equipBestShield(bot);
         if (!equipped && bot.inventory.slots[45]?.name !== "shield") return;
       }
@@ -2833,10 +2879,39 @@ export class CombatReflex {
     return 0;
   }
 
+  _blazeSwarmPinInfo() {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return { active: false, pack6: 0, nearest: null, nearestD: Infinity };
+    let pack6 = 0;
+    let nearest = null;
+    let nearestD = Infinity;
+    for (const e of Object.values(bot?.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "blaze") continue;
+      const d = e.position.distanceTo(me);
+      if (!Number.isFinite(d) || d > 6) continue;
+      pack6 += 1;
+      if (d < nearestD) {
+        nearestD = d;
+        nearest = e;
+      }
+    }
+    return { active: pack6 >= 3 && nearestD <= 1.5, pack6, nearest, nearestD };
+  }
+
+  _blazeSwarmPinActive() {
+    return this._blazeSwarmPinInfo().active === true;
+  }
+
   async _meleeHit(target, opts = {}) {
     const bot = this.bot;
     const now = Date.now();
     const name = this._mobName(target);
+    if (this._blazeSwarmPinActive()) {
+      await this._startBlock();
+      return false;
+    }
     // iter38 rim contract: a plain swing skips the jump-crit hop and the
     // sprint-reset — both are momentum moves that belong to open ground,
     // never to a lava rim the knockback line crosses.
@@ -2949,6 +3024,17 @@ export class CombatReflex {
     // back-step, strafe, chase), and fire ticks keep inviting them via
     // entityHurt — retreat from the heat, then stand it out.
     if (await this._burnTick(now)) return;
+
+    const swarmPin = this._blazeSwarmPinInfo();
+    if (swarmPin.active) {
+      this._lockedId = null;
+      this._engagedUntil = 0;
+      try { bot.pathfinder?.setGoal?.(null); } catch {}
+      try { bot.clearControlStates?.(); } catch {}
+      if (swarmPin.nearest?.position) this._faceThreat(swarmPin.nearest.position, "blaze-swarm-pin");
+      await this._startBlock();
+      return true;
+    }
 
     const closeBlaze = this._inNether() ? this._closestBlaze(6) : null;
     const liveContactAtEntry = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());

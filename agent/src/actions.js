@@ -446,7 +446,16 @@ export async function executeAction(bot, action, mcData) {
             return wetGoalRejected(bot, ask.x, ask.y, ask.z, "wet goal rejected (route)");
           }
         }
-        const w = await goto(bot, new goals.GoalNear(x, y, z, range), action.timeoutMs ?? 45000, action.netherExploreGuard);
+        const gotoGoal = new goals.GoalNear(x, y, z, range);
+        const controlledSpawnerApproach = action.blazePackControlledSpawnerApproach === true;
+        gotoGoal.blazePackControlledSpawnerApproach = controlledSpawnerApproach;
+        if (controlledSpawnerApproach) {
+          const mePos = bot?.entity?.position;
+          const goalD = mePos ? Math.hypot(Number(x) - Number(mePos.x), Number(y) - Number(mePos.y), Number(z) - Number(mePos.z)) : Infinity;
+          gotoGoal.blazePackGuardExactStep = action.blazePackGuardExactStep === true || goalD <= 1.9;
+          gotoGoal.blazePackGuardContactStep = action.blazePackGuardContactStep === true;
+        }
+        const w = await goto(bot, gotoGoal, action.timeoutMs ?? 45000, action.netherExploreGuard);
         if (w?.ok === false) return w;
         bot._wetGoalRej = null; // a landed goal clears the repeat-reject streak
         return { ok: true, message: `went near ${Math.round(x)} ${Math.round(y)} ${Math.round(z)}` };
@@ -457,6 +466,8 @@ export async function executeAction(bot, action, mcData) {
         const player = name ? bot.players[name]?.entity : nearestPlayer(bot);
         if (!player) return { ok: false, message: `player not found: ${name || "?"}` };
         const dist = Number(action.distance ?? 3);
+        const followVeto = cancelBlazePackMove(bot, null, player?.position || null);
+        if (followVeto) return { ok: false, reason: "blaze-pack-guard", message: `blaze pack guard b24=${followVeto.b24}` };
         bot.pathfinder.setGoal(new goals.GoalFollow(player, dist), true);
         return { ok: true, message: `following ${player.username || name}` };
       }
@@ -1237,6 +1248,170 @@ function nearestPlayer(bot) {
   return best;
 }
 
+// Shared live blaze-pack movement guard (iter218). The count is intentionally
+// read from the live entity table at every decision point: an expired spawner
+// demote must never resurrect permission to walk into a dense pack.
+export function blazeLivePackSnapshot(bot, radius = 24) {
+  const me = bot?.entity?.position;
+  if (!me) return { count: 0, nearest: null, nearestD: Infinity, core: null, coreD: Infinity, list: [] };
+  const list = [];
+  let nearest = null;
+  let nearestD = Infinity;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false) continue;
+    const name = String(e?.name || e?.displayName || "").toLowerCase().replace(/^minecraft:/, "");
+    if (name !== "blaze") continue;
+    const d = Math.hypot(Number(e.position.x) - Number(me.x), Number(e.position.y) - Number(me.y), Number(e.position.z) - Number(me.z));
+    if (!Number.isFinite(d) || d > radius) continue;
+    list.push(e);
+    if (d < nearestD) {
+      nearestD = d;
+      nearest = e;
+    }
+  }
+  let core = null;
+  let coreD = Infinity;
+  if (list.length) {
+    const cx = list.reduce((n, e) => n + Number(e.position.x || 0), 0) / list.length;
+    const cy = list.reduce((n, e) => n + Number(e.position.y || 0), 0) / list.length;
+    const cz = list.reduce((n, e) => n + Number(e.position.z || 0), 0) / list.length;
+    core = { x: cx, y: cy, z: cz };
+    coreD = Math.hypot(cx - Number(me.x), cy - Number(me.y), cz - Number(me.z));
+  }
+  return { count: list.length, nearest, nearestD, core, coreD, list };
+}
+
+export function blazeLivePackMoveVeto(bot, destPos = null, opts = null) {
+  const snap = blazeLivePackSnapshot(bot, 24);
+  if (snap.count < 4 || !snap.nearest?.position) return null;
+  const dest = destPos && [destPos.x, destPos.y, destPos.z].every((v) => Number.isFinite(Number(v)))
+    ? { x: Number(destPos.x), y: Number(destPos.y), z: Number(destPos.z) }
+    : null;
+  if (!dest) return null;
+  const np = snap.nearest.position;
+  const destNearestD = Math.hypot(dest.x - Number(np.x), dest.y - Number(np.y), dest.z - Number(np.z));
+  const destCoreD = snap.core ? Math.hypot(dest.x - snap.core.x, dest.y - snap.core.y, dest.z - snap.core.z) : Infinity;
+  const deepens = destNearestD < snap.nearestD - 0.05 || destCoreD < snap.coreD - 0.05;
+  const controlled = opts?.controlledSpawnerApproach === true;
+  if (controlled) {
+    // A long controlled spawner approach goal can legitimately point at the
+    // cage centre: the live tracker in goto() judges the walked step instead.
+    // Exact one-cell moves are static and normally stay outside the 6.5m near
+    // zone; the bridgeDeadBand contact exception still hard-caps at 2.75m.
+    if (opts?.exactStep !== true) return null;
+    if (opts?.contactStep === true) {
+      return deepens && destNearestD < 2.75
+        ? {
+            reason: "pack-deepen",
+            b24: snap.count,
+            nearest: snap.nearestD,
+            destNearest: destNearestD,
+            coreD: snap.coreD,
+            destCore: destCoreD,
+            controlled: true,
+          }
+        : null;
+    }
+    const curClose = snap.nearestD <= 6.5;
+    const destClose = destNearestD <= 6.5;
+    if ((!curClose && destClose) || (curClose && deepens)) {
+      return {
+        reason: !curClose && destClose ? "pack-close-entry" : "pack-deepen",
+        b24: snap.count,
+        nearest: snap.nearestD,
+        destNearest: destNearestD,
+        coreD: snap.coreD,
+        destCore: destCoreD,
+        controlled: true,
+      };
+    }
+    return null;
+  }
+  const curOccupied = snap.nearestD <= 4.5 || snap.coreD <= 4.0;
+  const destOccupied = destNearestD <= 4.5 || destCoreD <= 4.0;
+  if ((destOccupied && !curOccupied) || (snap.nearestD <= 6.5 && deepens)) {
+    return {
+      reason: destOccupied && !curOccupied ? "pack-zone" : "pack-deepen",
+      b24: snap.count,
+      nearest: snap.nearestD,
+      destNearest: destNearestD,
+      coreD: snap.coreD,
+      destCore: destCoreD,
+    };
+  }
+  return null;
+}
+
+function blazeLivePackControlledTickVeto(bot, track, opts = null) {
+  const snap = blazeLivePackSnapshot(bot, 24);
+  if (snap.count < 4 || !snap.nearest?.position) {
+    track.armed = false;
+    track.inside = false;
+    return null;
+  }
+  const contactStep = opts?.contactStep === true;
+  const inside = contactStep ? snap.nearestD < 2.75 : snap.nearestD <= 6.5;
+  if (!inside) {
+    track.armed = true;
+    track.inside = false;
+    track.nearest = snap.nearestD;
+    track.coreD = snap.coreD;
+    return null;
+  }
+  if (!track.armed) {
+    // A pack can spawn/aggro around an already committed controlled approach.
+    // That first observation is the reference; motion after it may leave or
+    // hold, but never deepen into the pack.
+    track.armed = true;
+    track.inside = true;
+    track.nearest = snap.nearestD;
+    track.coreD = snap.coreD;
+    return null;
+  }
+  if (!track.inside) {
+    return {
+      reason: "pack-close-entry",
+      b24: snap.count,
+      nearest: snap.nearestD,
+      coreD: snap.coreD,
+      controlled: true,
+    };
+  }
+  const deepens = snap.nearestD < track.nearest - 0.05 || snap.coreD < track.coreD - 0.05;
+  if (deepens) {
+    return {
+      reason: "pack-deepen",
+      b24: snap.count,
+      nearest: snap.nearestD,
+      coreD: snap.coreD,
+      controlled: true,
+    };
+  }
+  track.nearest = snap.nearestD;
+  track.coreD = snap.coreD;
+  return null;
+}
+
+function blazePackGoalPoint(goal) {
+  if (!goal) return null;
+  const x = Number(goal.x);
+  const y = Number(goal.y);
+  const z = Number(goal.z);
+  return [x, y, z].every(Number.isFinite) ? { x, y, z } : null;
+}
+
+function cancelBlazePackMotion(bot) {
+  try { bot.pathfinder?.setGoal?.(null); } catch { /* pathfinder best-effort */ }
+  try { bot.clearControlStates?.(); } catch { /* controls best-effort */ }
+}
+
+function cancelBlazePackMove(bot, goal, destPos = null) {
+  const veto = blazeLivePackMoveVeto(bot, destPos || blazePackGoalPoint(goal));
+  if (!veto) return null;
+  cancelBlazePackMotion(bot);
+  return veto;
+}
+
 async function boundedCombat(bot, action) {
   // prey hunts legitimately pass 48-60m (food field reach) — the old 32 cap
   // made every chicken past 32m "no safe target nearby" while starving
@@ -1363,9 +1538,17 @@ async function boundedCombat(bot, action) {
             bot.pathfinder.setGoal(new goals.GoalNear(ip.x, ip.y, ip.z, 1.5), true);
           }
         } else {
+          const followVeto = cancelBlazePackMove(bot, null, target?.position || null);
+          if (followVeto) {
+            return { ok: false, message: `blaze pack guard b24=${followVeto.b24} nearest=${round1(followVeto.nearest)}` };
+          }
           bot.pathfinder.setGoal(new goals.GoalFollow(target, 2.4), true);
         }
         await sleep(150);
+        const afterFollowVeto = cancelBlazePackMove(bot, null, target?.position || null);
+        if (afterFollowVeto) {
+          return { ok: false, message: `blaze pack guard b24=${afterFollowVeto.b24} nearest=${round1(afterFollowVeto.nearest)}` };
+        }
         continue;
       }
 
@@ -3691,6 +3874,26 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       gotoMarked = true;
       bot._netherGotoActive = (Number(bot._netherGotoActive) || 0) + 1;
     }
+    const controlledSpawnerApproach = goal?.blazePackControlledSpawnerApproach === true;
+    const packGuardOpts = controlledSpawnerApproach
+      ? { controlledSpawnerApproach: true, exactStep: goal?.blazePackGuardExactStep === true, contactStep: goal?.blazePackGuardContactStep === true }
+      : null;
+    const controlledPackTrack = { armed: false, inside: false, nearest: Infinity, coreD: Infinity };
+    const initialPackVeto = blazeLivePackMoveVeto(bot, blazePackGoalPoint(goal), packGuardOpts);
+    if (initialPackVeto) {
+      finish(() => resolve({ ok: false, reason: "blaze-pack-guard", message: `blaze pack guard b24=${initialPackVeto.b24} nearest=${round1(initialPackVeto.nearest)}` }));
+      return;
+    }
+    const abortBlazePackGuard = () => {
+      if (done) return false;
+      const veto = controlledSpawnerApproach
+        ? blazeLivePackControlledTickVeto(bot, controlledPackTrack, { contactStep: goal?.blazePackGuardContactStep === true })
+        : blazeLivePackMoveVeto(bot, blazePackGoalPoint(goal));
+      if (!veto) return false;
+      cancelBlazePackMotion(bot);
+      finish(() => resolve({ ok: false, reason: "blaze-pack-guard", message: `blaze pack guard b24=${veto.b24} nearest=${round1(veto.nearest)}` }));
+      return true;
+    };
     const abortExploreGuard = () => {
       if (done || !guard) return false;
       const hpNow = Number(bot?.health);
@@ -3736,6 +3939,7 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       return;
     }
     poll = setInterval(() => {
+      if (abortBlazePackGuard()) return;
       if (abortExploreGuard()) return;
       // iter38 run-50: the per-tick hazard watcher pinned an abort — bail the
       // goto on the next poll instead of riding the move into the lava for

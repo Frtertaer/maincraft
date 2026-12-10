@@ -2742,7 +2742,13 @@ async function settleInsideCell(bot, tx, ty, tz, timeoutMs = 900) {
   return settled;
 }
 
-async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
+function blazePackControlledMoveOpts(opts = null) {
+  return opts?.spawnerTarget === true || opts?.blazePackControlledSpawnerApproach === true
+    ? { blazePackControlledSpawnerApproach: true }
+    : null;
+}
+
+async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true, moveOpts = null) {
   const hp0 = Number(bot?.health ?? 20);
   const ix = Math.floor(x);
   const iy = Math.floor(y);
@@ -2821,6 +2827,7 @@ async function safeGoto(bot, mcData, x, y, z, range, deadline, open = true) {
             z: iz,
             range,
             timeoutMs: Math.max(1000, Math.min(12000, left)),
+            ...(moveOpts?.blazePackControlledSpawnerApproach === true ? { blazePackControlledSpawnerApproach: true } : {}),
           },
           mcData
         ).catch(() => ({ ok: false }));
@@ -11582,6 +11589,7 @@ const APPROACH_CUMULATIVE_FAR_DEMOTE_MS = 120000;
 // spawner keep the 360s/120s ladder untouched.
 const APPROACH_CUMULATIVE_SOLO_FIRST_MS = 95000;
 const APPROACH_CUMULATIVE_SOLO_REPEAT_MS = 50000;
+const APPROACH_CUMULATIVE_SOLO_REGRESS_MS = 45000;
 const APPROACH_CUMULATIVE_FAR_HD_M = 24;
 const APPROACH_POST_DEMOTE_ANGLE_GRACE_MS = 20000;
 const APPROACH_POST_DEMOTE_FAST_REFUSAL_MS = 1500;
@@ -11864,9 +11872,11 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     if (budgetOut || backedOut) {
       const farNoWork = m.hd > APPROACH_CUMULATIVE_FAR_HD_M;
       let ttlMs = farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS;
-      if (budgetOut && !farNoWork) {
+      if ((budgetOut || backedOut) && !farNoWork) {
         const spawnerCount = approachRememberedSpawnerCount(bot);
-        if (spawnerCount < 2) {
+        if (backedOut && spawnerCount < 2) {
+          ttlMs = APPROACH_CUMULATIVE_SOLO_REGRESS_MS;
+        } else if (budgetOut && spawnerCount < 2) {
           // A close no-work zone on the only known cage: the first pass keeps
           // the iter171 120s-solo contract (95s), a repeat pass on the same key
           // is a proven dead cage and caps at 50s instead of another full pass.
@@ -12039,7 +12049,13 @@ function approachDemoteTarget(bot, target, rec, ttlMs, reason) {
       const z = Math.floor(target.z);
       const ttl = Math.max(1, Math.ceil((rec.demotedUntil - now) / 1000));
       const cleanReason = rec.demoteReason.replace(/\s+/g, ";");
-      const line = `[spawner-demote] target=${x},${y},${z} reason=${cleanReason} ttl=${ttl}s`;
+      const curM = bot?.entity?.position ? approachTargetMetrics(bot.entity.position, target) : null;
+      const bestD3 = Number.isFinite(Number(rec.bestD3)) ? Number(rec.bestD3).toFixed(1) : "?";
+      const curD3 = Number.isFinite(Number(curM?.d3)) ? Number(curM.d3).toFixed(1) : "?";
+      const regressAgeMs = Number.isFinite(Number(rec.regressSince)) && Number(rec.regressSince) > 0 ? Math.max(0, now - Number(rec.regressSince)) : 0;
+      const altSpawner = approachRememberedSpawnerCount(bot) > 1 ? 1 : 0;
+      const scope = /sector|edge|lane/.test(cleanReason) ? "sector" : "spawner";
+      const line = `[spawner-demote] target=${x},${y},${z} reason=${cleanReason} ttl=${ttl}s scope=${scope} bestD3=${bestD3} curD3=${curD3} regressAgeMs=${regressAgeMs} altSpawner=${altSpawner}`;
       try {
         bot._lastSpawnerDemote = { x, y, z, reason: rec.demoteReason, until: rec.demotedUntil, at: now };
       } catch {}
@@ -13088,9 +13104,9 @@ async function farDescentTryTread(bot, mcData, x, y, z, bx, by, bz, target, dead
   return { ok: true, reason: "far-descent-tread-down" };
 }
 
-async function farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline) {
+async function farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline, opts = {}) {
   const stepEnd = Math.min(deadline, Date.now() + 2800);
-  await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+  await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true, blazePackControlledMoveOpts(opts)).catch(() => false);
   let went = entityInsideCell(bot, x, y, z);
   const cardinal = Math.abs(x - bx) + Math.abs(z - bz) === 1;
   if (!went && cardinal) {
@@ -13164,7 +13180,7 @@ async function farDescentLateralScan(bot, mcData, target, deadline, opts, edgeDi
     const bz = Math.floor(meNow.z);
     const natural = farDescentNaturalCandidate(bot, target, meNow, opts);
     if (natural) {
-      const went = await farDescentMoveIntoCell(bot, mcData, natural.x, natural.y, natural.z, bx, by, bz, deadline).catch(() => false);
+      const went = await farDescentMoveIntoCell(bot, mcData, natural.x, natural.y, natural.z, bx, by, bz, deadline, opts).catch(() => false);
       if (went) {
         farDescentClearEdgeMemory(bot, target);
         return approachNoteMove(bot, target, "far-descent-lateral-step-down");
@@ -13189,7 +13205,7 @@ async function farDescentLateralScan(bot, mcData, target, deadline, opts, edgeDi
       const key = `${x},${by},${z}`;
       if (seen.has(key)) continue;
       if (!farDescentLateralCellSafe(bot, x, by, z, target, bx, by, bz, dir, opts)) continue;
-      const went = await farDescentMoveIntoCell(bot, mcData, x, by, z, bx, by, bz, deadline).catch(() => false);
+      const went = await farDescentMoveIntoCell(bot, mcData, x, by, z, bx, by, bz, deadline, opts).catch(() => false);
       if (!went) {
         approachNoteWalkFail(bot, x, by, z);
         continue;
@@ -13379,7 +13395,7 @@ async function fortressFarDescentStep(bot, mcData, target, deadline, opts = {}, 
     if (!ready) continue;
     const moveInterrupt = interrupted();
     if (moveInterrupt) return { moved: false, reason: moveInterrupt };
-    const went = await farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline).catch(() => false);
+    const went = await farDescentMoveIntoCell(bot, mcData, x, y, z, bx, by, bz, deadline, opts).catch(() => false);
     if (went) {
       farDescentClearEdgeMemory(bot, target);
       return approachNoteMove(bot, target, tread ? "far-descent-tread-down" : "far-descent-step-down");
@@ -13500,6 +13516,8 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
   const bz = Math.floor(me.z);
   const ty = Number.isFinite(target.y) ? Math.floor(target.y) : by;
   const horizontalD = Number.isFinite(target.x) && Number.isFinite(target.z) ? Math.hypot(target.x - me.x, target.z - me.z) : Infinity;
+  const packMoveOpts = blazePackControlledMoveOpts(opts);
+  const safeStepGoto = (x, y, z, range, stepEnd, open = true) => safeGoto(bot, mcData, x, y, z, range, stepEnd, open, packMoveOpts);
   let dyPref = ty < by - 1 ? [0, -1, 1] : ty > by + 1 ? [0, 1, -1] : [0, -1, 1];
   // Close to a cage/target above the bore, vertical closure is no longer a
   // last resort. Twelve horizontal meters keeps long approaches moving
@@ -13585,6 +13603,8 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
       const y = by + dy;
       const z = bz + dir.z;
       if (Math.abs(y - by) > 1) continue;
+      const exactCell = opts?.exactTargetCell;
+      if (exactCell && [exactCell.x, exactCell.y, exactCell.z].every(Number.isFinite) && (Math.floor(exactCell.x) !== x || Math.floor(exactCell.y) !== y || Math.floor(exactCell.z) !== z)) continue;
       // Vertical discipline: descent toward a same/upper target is only the
       // far fallback pass after level/up candidates fail, and never below the
       // six-block shelf under that target. Close work still cannot drift down.
@@ -13662,7 +13682,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
             }
           }
         }
-        await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+        await safeStepGoto(x, y, z, 0.35, stepEnd, true).catch(() => false);
         let went = entityInsideCell(bot, x, y, z);
         const moveInterrupt = interrupted();
         if (moveInterrupt && !went) return { moved: false, reason: moveInterrupt };
@@ -13740,7 +13760,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
               continue;
             }
           }
-          let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+          let went = await safeStepGoto(x, y, z, 0.35, stepEnd, true).catch(() => false);
           const carveMoveInterrupt = interrupted();
           if (carveMoveInterrupt && !went) return { moved: false, reason: carveMoveInterrupt };
           // A cardinal one-cell tunnel step does not need a fresh pathfinder
@@ -13820,7 +13840,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
                 approachNoteCellVeto(bot, x, y, z, 10000);
                 continue;
               }
-              let went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+              let went = await safeStepGoto(x, y, z, 0.35, stepEnd, true).catch(() => false);
               if (!went) {
                 const headroom = await approachOpenStepUpHeadroom(bot, mcData, bx, by, bz, x, y, z, stepEnd).catch(() => false);
                 const capNow = blockAt(bot, x, y + 2, z);
@@ -13940,7 +13960,7 @@ async function fortressMicroStepInner(bot, mcData, target, deadline, opts = {}) 
             // is safer than asking the generic pathfinder to path onto a
             // one-wide deck it commonly marks as an exposed edge.
             went = await sneakStep(bot, x, y, z, stepEnd).catch(() => false);
-            if (!went) went = await safeGoto(bot, mcData, x, y, z, 0.35, stepEnd, true).catch(() => false);
+            if (!went) went = await safeStepGoto(x, y, z, 0.35, stepEnd, true).catch(() => false);
           } finally {
             try { bot.setControlState?.("sneak", false); } catch { /* best effort */ }
           }
@@ -14091,6 +14111,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
   // Math.min(20, dh) leg.
   const belowClimb = Number.isFinite(target.y) && ty - my > 1.6 && dh <= 12;
   const hop = approachPackHop(bot, target, dh, belowClimb);
+  const packMoveOpts = blazePackControlledMoveOpts(opts);
   const directFinal = hop >= dh - 0.5;
   // iter103: a horizontally close fortress sample far below the deck is not a
   // safe final leg. Keep the long hop at deck height first; if no ordinary
@@ -14166,7 +14187,7 @@ export async function fortressApproach(bot, mcData, target, deadline, opts = {})
     }
   }
   if (!pathStandable(bot, mx, my, mz, hx, hy, hz)) return await microFallback("path-unstandable");
-  const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg);
+  const went = await safeGoto(bot, mcData, hx, hy, hz, finalLeg ? 2 : 1, end, !finalLeg, packMoveOpts);
   if (!went) return await microFallback("goto-refused");
   const after = bot.entity?.position;
   const travel = after ? Math.hypot(after.x - startX, after.y - startY, after.z - startZ) : 0;

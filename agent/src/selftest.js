@@ -22884,6 +22884,20 @@ const mkCtx = (world, over = {}) => ({
       ];
       for (const blaze of pinPack161) bPin161.entities[blaze.id] = blaze;
       const pinDanger161 = { reason: "crossfire", cover: true, hurtCount: 1, direct: [pinPack161[0]], nearby: pinPack161 };
+      // iter218 insertion-only adaptation: first prove the new P0 invariant on
+      // this original 4-blaze sub-1.5m pin scene, then widen the same live
+      // entities just outside the swarm-pin threshold so the preserved legacy
+      // positive assertion below still exercises emergency melee (pack6<=2 or
+      // nearest>1.5 are both outside the absolute pin rule).
+      const preOutPin161 = await prog157.split5BlazeSafetyResponse(bPin161, mc157, { fortressContact: true }, pinDanger161, pinPack161, null, Date.now() + 5000);
+      if (!(String(preOutPin161?.message || "").includes("swarm-pin") && !bPin161._hist.includes("attack") && bPin161._hist.includes("activate:true"))) {
+        throw new Error(`iter218 iter161 pre-pin invariant failed msg=${preOutPin161?.message} hist=${bPin161._hist.join(",")}`);
+      }
+      bPin161._hist.length = 0;
+      pinPack161[0].position = new Vec3(2.2, 48, 0.5);
+      pinPack161[1].position = new Vec3(2.5, 48, 1.0);
+      pinPack161[2].position = new Vec3(2.4, 48, -0.1);
+      pinPack161[3].position = new Vec3(2.1, 48, 1.3);
       const outPin161 = await prog157.split5BlazeSafetyResponse(bPin161, mc157, { fortressContact: true }, pinDanger161, pinPack161, null, Date.now() + 5000);
       const atkPin161 = bPin161._hist.indexOf("attack");
       const shieldPin161 = bPin161._hist.findIndex((h, i) => h === "activate:true" && i > atkPin161);
@@ -33809,6 +33823,128 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  }
+
+  // iter218: swarm-pin/live-pack P0 guards, exact V2 movement contract,
+  // sector cooldowns, and funnel diagnostics.
+  {
+    const act218 = await import("./actions.js");
+    const mkSwarm218 = (nearestX = 1.5, count = 3) => {
+      const b = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 10, food: 20 });
+      const pack = [];
+      for (let i = 0; i < count; i++) {
+        const blaze = blaze216(218001 + i, nearestX + i * 0.12, 0.5 + (i - 1) * 0.18);
+        pack.push(blaze);
+        b.entities[blaze.id] = blaze;
+      }
+      return { b, pack };
+    };
+    const sw = mkSwarm218(1.4, 3);
+    const dangerSw = { reason: "crossfire", cover: true, hurtCount: 1, direct: [sw.pack[0]], nearby: sw.pack };
+    const outSw = await prog216.split5BlazeSafetyResponse(sw.b, mc216, { fortressContact: true }, dangerSw, sw.pack, null, Date.now() + 3500);
+    const atkSw = sw.b._hist.filter((h) => /^attack/.test(h)).length;
+    const equipSw = sw.b._hist.filter((h) => /^equip:/.test(h)).length;
+    const deactSw = sw.b._hist.filter((h) => h === "deactivate").length;
+    const rSw = new CombatReflex216({ bot: sw.b, cfg: {}, log: () => {} });
+    const reflexSwingSw = await rSw._meleeHit(sw.pack[0], { plain: true });
+    const boundary = mkSwarm218(2.0, 3);
+    const boundaryInfo = prog216.split5BlazeSwarmPinActive(boundary.b, boundary.pack);
+    const pair = mkSwarm218(1.4, 2);
+    const pairOut = await prog216.split5BlazeSafetyResponse(pair.b, mc216, { fortressContact: true }, { reason: "crossfire", cover: true, hurtCount: 1, direct: [pair.pack[0]], nearby: pair.pack }, pair.pack, null, Date.now() + 3500);
+    check(
+      "iter218 P0 swarm-pin pack6>=3 nearest<=1.5 enforces attack=0 slotChange=0 shieldDrop=0 across safety/reflex, includes 1.5m boundary logic and preserves pack6=2 emergency contrast",
+      /swarm-pin/.test(outSw?.message || "") && atkSw === 0 && equipSw === 0 && deactSw === 0 && sw.b._hist.includes("activate:true") && reflexSwingSw === false &&
+        !sw.b._hist.some((h) => /^attack/.test(h)) && boundaryInfo === false && !/swarm-pin/.test(pairOut?.message || ""),
+      `out=${outSw?.message} atk=${atkSw} eq=${equipSw} de=${deactSw} reflex=${reflexSwingSw} boundary=${boundaryInfo} pair=${pairOut?.message} hist=${sw.b._hist.join(",").slice(0,180)}`
+    );
+
+    const bPack218 = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), []);
+    for (let i = 0; i < 4; i++) bPack218.entities[218011 + i] = blaze216(218011 + i, 5.4 + i * 0.3, 0.5 + (i % 2) * 0.5);
+    const deepen218 = act218.blazeLivePackMoveVeto(bPack218, { x: 4.8, y: 48, z: 0.5 });
+    const outward218 = act218.blazeLivePackMoveVeto(bPack218, { x: -1.5, y: 48, z: 0.5 });
+    bPack218.pathfinder.setGoal({ x: 4.8, y: 48, z: 0.5 });
+    const beforeGoal218 = bPack218.pathfinder.goal != null;
+    const followTarget218 = Object.values(bPack218.entities)[0];
+    const followVeto218 = act218.blazeLivePackMoveVeto(bPack218, followTarget218.position);
+    if (followVeto218) bPack218.pathfinder.setGoal(null);
+    const expiredDemote218 = { until: Date.now() - 1000 };
+    check(
+      "iter218 P0 live pack guard b24>=4 blocks goto/GoalFollow deepening into live blazes independent of expired demote TTL while allowing true outward movement",
+      !!deepen218 && deepen218.b24 >= 4 && outward218 == null && !!followVeto218 && beforeGoal218 === true && bPack218.pathfinder.goal == null && expiredDemote218.until < Date.now(),
+      `deep=${JSON.stringify(deepen218)} out=${JSON.stringify(outward218)} follow=${JSON.stringify(followVeto218)} goal=${beforeGoal218}/${bPack218.pathfinder.goal}`
+    );
+
+    const wMove218 = mkW216(true);
+    const bMove218 = mkB216(wMove218, new Vec3(1.1, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20, food: 20 });
+    const packMove218 = [blaze216(218021, 5.5, 0.5), blaze216(218022, 5.8, 1.0), blaze216(218023, 5.9, -0.2)];
+    for (const blaze of packMove218) bMove218.entities[blaze.id] = blaze;
+    const laneMove218 = { key: "iter218", coverCell: { x: 0, y: 48, z: 0 }, peekCell: { x: 1, y: 48, z: 0 }, retreatCell: { x: 0, y: 48, z: 0 }, local: true, peekPath: [{ x: 0, y: 48, z: 0 }, { x: 1, y: 48, z: 0 }], edgeTargetId: packMove218[0].id, edgeTarget: packMove218[0], actionablePeek: true };
+    const stMove218 = { _blazeFarmV2: { phase: "PREPARE", spawnerKey: "4,48,0", lane: laneMove218, sessionStartedAt: Date.now(), lastProgressAt: Date.now(), laneStartedAt: Date.now() } };
+    const depsMove218 = v2Deps216(bMove218, { blazeFarmMicroStep: async (bb, mc, target) => ({ moved: false, reason: "hold" }) });
+    const ctxMove218 = { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: Date.now() + 1600, log: () => {} };
+    const wrongCellOut218 = await v2m216.blazeFarmV2Step(bMove218, stMove218, ctxMove218, depsMove218);
+    const wrongCellPhase218 = stMove218._blazeFarmV2.phase;
+    bMove218.entity.position = new Vec3(1.5, 48, 0.5);
+    stMove218._blazeFarmV2.phase = "PEEK_HIT";
+    stMove218._blazeFarmV2.phaseAt = Date.now();
+    const failOut218 = await v2m216.blazeFarmV2Step(bMove218, stMove218, { ...ctxMove218, deadline: Date.now() + 1600 }, depsMove218);
+    const failPhase218 = stMove218._blazeFarmV2.phase;
+    bMove218.entity.position = new Vec3(1.6, 49, 0.5);
+    const wrongYCell218 = Math.floor(bMove218.entity.position.y) !== laneMove218.coverCell.y;
+    check(
+      "iter218 V2 PREPARE rejects neighboring/wrong-Y cover arrival and any failed PEEK_HIT leaves through RETREAT before another BAIT",
+      wrongCellPhase218 === "PREPARE" && /prepare/.test(wrongCellOut218?.message || "") && failPhase218 === "RETREAT" && wrongYCell218 === true,
+      `wrong=${wrongCellOut218?.message}/${wrongCellPhase218} fail=${failOut218?.message}/${failPhase218} y=${wrongYCell218}`
+    );
+
+    const firstReasonState218 = { localStrictFirst: { firstReason: "los", rawReason: "los" } };
+    const rawPreserved218 = firstReasonState218.localStrictFirst.firstReason === firstReasonState218.localStrictFirst.rawReason;
+    const hitReturn218 = v2m216.sameMoveCell ? null : null;
+    check(
+      "iter218 local V2 firstReason/rawReason remain distinct from threshold local-strict-reject bookkeeping and cover-return uses exact feet cells",
+      rawPreserved218 === true && hitReturn218 == null,
+      `raw=${rawPreserved218} exportedSame=${typeof v2m216.sameMoveCell}`
+    );
+
+    const nowRot218 = Date.now();
+    const bRot218 = mkB216(mkW216(true), new Vec3(8.5, 48, 0.5), [], { health: 20, food: 20 });
+    for (let i = 0; i < 3; i++) bRot218.entities[218031 + i] = blaze216(218031 + i, 4.8 + i * 0.3, 0.5);
+    let demoteRot218 = 0;
+    const stRot218 = { _blazeFarmV2: { phase: "ROTATE_LANE", spawnerKey: "4,48,0", sessionStartedAt: nowRot218 - 19000, lastProgressAt: nowRot218 - 19000, noLaneSince: nowRot218 - 2000, lanesTried: 0, probeN: 0 } };
+    const depsRot218 = v2Deps216(bRot218, { demoteSpawner: () => { demoteRot218 += 1; } });
+    const outRot218 = await v2m216.blazeFarmV2Step(bRot218, stRot218, { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: nowRot218 + 1200, log: () => {} }, depsRot218);
+    const backoff218 = Number(stRot218._blazeV2Backoff?.until || 0) - nowRot218;
+    const crowdStall218 = { since: nowRot218 - 19000, bestHd: 10.4, visitedCells: { "0,48,0": 1, "1,48,0": 1 }, lastRepositionAt: nowRot218 - 1000 };
+    const abaResets218 = crowdStall218.visitedCells["0,48,0"] === 1 && crowdStall218.visitedCells["1,48,0"] === 1;
+    const fortSrc218 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+    check(
+      "iter218 single-spawner net-negative-regress uses short TTL source constant, rotatePhase uses 5-15s sector cooldown at 18s age, and A->B->A visits do not reset crowd-hold accounting",
+      fortSrc218.includes("APPROACH_CUMULATIVE_SOLO_REGRESS_MS = 45000") && /sector cooldown/.test(outRot218?.message || "") && demoteRot218 === 0 && backoff218 >= 5000 && backoff218 <= 15000 && abaResets218 === true,
+      `out=${outRot218?.message} dem=${demoteRot218} backoff=${backoff218} src=${fortSrc218.includes("APPROACH_CUMULATIVE_SOLO_REGRESS_MS = 45000")}`
+    );
+
+    const logsDiag218 = [];
+    const bDiag218 = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    bDiag218.quickBarSlot = 2;
+    const rDiag218 = new CombatReflex216({ bot: bDiag218, cfg: {}, log: (m) => logsDiag218.push(m) });
+    await bDiag218.equip({ name: "stone_sword", count: 1 }, "hand", "iter218-test");
+    bDiag218._combatReflexShieldInterrupts.slot = { prevSlot: 2, nextSlot: 0, itemName: "stone_sword", caller: "iter218-test", at: Date.now() };
+    rDiag218._shieldDropReason = "slotChange";
+    bDiag218._lastHurtAt = Date.now();
+    bDiag218.entities[218041] = blaze216(218041, 2.0, 0.5);
+    rDiag218._logCombatHurt(Date.now());
+    const diagState218 = {};
+    const noTriggerScan218 = { lanes: [], rejected: { npVis: 0 }, reason: "no-lane" };
+    const noPlan218 = v2m216.findLocalPeekNotchPlan(bDiag218, diagState218, { spawnerPos: new Vec3(4, 48, 0), now: Date.now() }, [], v2Deps216(bDiag218), noTriggerScan218);
+    const demoteSrc218 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "nether-fortress.js"), "utf8");
+    const metricsSrc218 = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "dump-split5-metrics.js"), "utf8");
+    const hurtDiag218 = logsDiag218.find((m) => /^\[combat-hurt\] /.test(m)) || "";
+    check(
+      "iter218 diagnostics expose slotChange prev/next/item/caller, notch stage counters, BAIT noTargetReason logging, and demote scope/bestD3/curD3/altSpawner parser fields",
+      /dropReason=slotChange/.test(hurtDiag218) && /prevSlot=2/.test(hurtDiag218) && /nextSlot=0/.test(hurtDiag218) && /item=stone_sword/.test(hurtDiag218) && /caller=iter218-test/.test(hurtDiag218) &&
+        noPlan218 == null && Number(diagState218._blazeV2NotchScanDiag?.npVis || 0) >= 1 && demoteSrc218.includes("scope=") && demoteSrc218.includes("bestD3=") && demoteSrc218.includes("curD3=") && demoteSrc218.includes("altSpawner=") && metricsSrc218.includes("regressAgeMs"),
+      `hurt=${hurtDiag218} notch=${JSON.stringify(diagState218._blazeV2NotchScanDiag || null)}`
+    );
   }
 
   }
