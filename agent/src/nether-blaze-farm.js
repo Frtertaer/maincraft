@@ -1403,6 +1403,26 @@ function result(message) {
   return { ok: true, phase: "blaze", message, milestone: "BLAZE_FIGHT" };
 }
 
+function applyRetreatNext(state, v2, ctx, activation, now = Date.now()) {
+  const next = v2?.retreatNext;
+  if (!next) return null;
+  const reason = v2.retreatNextReason || "local-strict-reject";
+  const key = v2.retreatNextKey || cellKey(ctx?.spawnerPos);
+  delete v2.retreatNext;
+  delete v2.retreatNextReason;
+  delete v2.retreatNextKey;
+  blacklistLane(v2, now);
+  if (next === "backoff") {
+    if (state && typeof state === "object") {
+      delete state._blazeFarmV2;
+      state._blazeV2Backoff = { key, at: now, until: now + LOCAL_STRICT_BACKOFF_MS, reason };
+    }
+    return { out: null };
+  }
+  transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation?.packCount, nearest: activation?.nearest, los: "?" }, reason);
+  return { out: result(`blaze v2 rotate lane reason=${reason}`) };
+}
+
 function synthLaneNode(lane) {
   if (!lane?.coverCell) return null;
   return {
@@ -2693,21 +2713,31 @@ async function localPeekFailure(bot, state, v2, ctx, deps, activation, lane, rea
     const failAt = Date.now();
     const override = v2DemoteOverride(bot, state, ctx?.spawnerPos, deps, failAt);
     const failedCoverKey = cellKey(v2?.lane?.coverCell || lane?.coverCell);
-    blacklistLane(v2, failAt);
     let hasOtherLocal = false;
     if (override.active) {
       const scan = scanBlazeFarmV2Lanes(bot, state, { ...ctx, spawnerPos: ctx?.spawnerPos, blazes: activation?.pack, now: failAt }, deps);
       hasOtherLocal = !!(scan?.lanes || []).some((l) => localLaneUsable(l) && cellKey(l?.coverCell) !== failedCoverKey);
     }
-    if (override.active && !hasOtherLocal) {
+    const first = v2.localStrictFirst;
+    if (first) ctx?.log?.(`[blaze-v2] local-strict firstReason=${first.firstReason} rawReason=${first.rawReason} cur=${first.curCell} next=${first.nextCell} actual=${first.actualCell} b24=${first.b24} pack6=${first.pack6} nearest=${fmtM(first.nearest)}`);
+    const backoffWanted = override.active && !hasOtherLocal;
+    const meCellNow = cellOfPos(bot?.entity?.position);
+    const inCover = !!(meCellNow && lane?.coverCell && sameMoveCell(meCellNow, lane.coverCell));
+    if (!inCover && lane?.coverCell) {
+      v2.retreatNext = backoffWanted ? "backoff" : "ROTATE_LANE";
+      v2.retreatNextReason = "local-strict-reject";
+      v2.retreatNextKey = override.key || cellKey(ctx?.spawnerPos);
+      transition(v2, BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation?.packCount, nearest: activation?.nearest }, "local-strict-reject");
+      return result(`blaze v2 peek-hit cover reason=${why}`);
+    }
+    blacklistLane(v2, failAt);
+    if (backoffWanted) {
       if (state && typeof state === "object") {
         delete state._blazeFarmV2;
         state._blazeV2Backoff = { key: override.key || cellKey(ctx?.spawnerPos), at: failAt, until: failAt + LOCAL_STRICT_BACKOFF_MS, reason: "local-strict-reject" };
       }
       return null;
     }
-    const first = v2.localStrictFirst;
-    if (first) ctx?.log?.(`[blaze-v2] local-strict firstReason=${first.firstReason} rawReason=${first.rawReason} cur=${first.curCell} next=${first.nextCell} actual=${first.actualCell} b24=${first.b24} pack6=${first.pack6} nearest=${fmtM(first.nearest)}`);
     transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation?.packCount, nearest: activation?.nearest, los: "?" }, "local-strict-reject");
     return result("blaze v2 rotate lane reason=local-strict-reject");
   }
@@ -3438,7 +3468,6 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const noLaneMs = now - Number(v2.noLaneSince || now);
   const probeN = Number(v2.probeN || 0);
   const probeRefuseN = Number(v2.probeRefuseN || 0);
-  const cooledSectorN = v2ActiveSectorCooldownCount(state, ctx.spawnerPos, now);
   const noteProbeSectorFailure = (sector, why = "probe-refused") => {
     if (!sector) return null;
     if (!v2.probeSectorFail || typeof v2.probeSectorFail !== "object") v2.probeSectorFail = Object.create(null);
@@ -3456,7 +3485,8 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
       return null;
     }
     const visitedN = Object.keys(v2.probeVisitedSectors || {}).length;
-    const exhausted = Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || visitedN >= 3 || cooledSectorN >= 3;
+    const cooledNow = v2ActiveSectorCooldownCount(state, ctx.spawnerPos, Date.now());
+    const exhausted = Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || visitedN >= 3 || cooledNow >= 3;
     if (!exhausted) {
       if (state && typeof state === "object") state._blazeV2Backoff = { key: cellKey(ctx.spawnerPos), at: now, until: now + V2_SECTOR_COOLDOWN_MS, reason: "sector-cooldown" };
       return result("blaze v2 sector cooldown reason=v2-no-viable-lane");
@@ -3510,7 +3540,8 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const nextRefuseN = safetyHold ? probeRefuseN : probeRefuseN + 1;
   v2.probeRefuseN = nextRefuseN;
   if (!safetyHold) {
-    const failSector = beforeSector || probe?.target?.sector || null;
+    const probeSector = probe?.target?.sector || (probe?.target && spawnerC ? sectorKey(angleDeg(spawnerC, probe.target)) : null);
+    const failSector = probeSector || beforeSector;
     const cooled = noteProbeSectorFailure(failSector, reasonText);
     if (cooled) {
       if (sectorFanExhausted()) return finishNoLane();
@@ -3571,15 +3602,19 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     const returned = !!(meAfter && coverCell && sameMoveCell(cellOfPos(meAfter), coverCell));
     if (returned && shieldOk === true) {
       v2.retreatAttempts = 0;
+      const deferred = applyRetreatNext(state, v2, ctx, activation, Date.now());
+      if (deferred) return deferred.out;
       transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-cover");
       return result("blaze v2 retreat cover");
     }
     if (returned && shieldOk === false && bot?._shieldUseActive === true && bot?.usingHeldItem === false && v2.retreatAttempts >= 2) {
       v2.retreatAttempts = 0;
+      const deferred = applyRetreatNext(state, v2, ctx, activation, Date.now());
+      if (deferred) return deferred.out;
       transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-using-held-flake");
       return result("blaze v2 retreat cover");
     }
-    if (!returned && retreatLane?.local === true && v2.localStrictFirst) {
+    if (!returned && retreatLane?.local === true && v2.localStrictFirst && !v2.retreatNext) {
       v2.localStrictRejectN = Number(v2.localStrictRejectN || 0) + 1;
       if (v2.localStrictRejectN >= 3) {
         recordLaneEdgeVeto(bot, state, ctx, retreatLane, activation?.pack, "local-strict-reject", deps);
@@ -3600,6 +3635,8 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     }
     if (v2.retreatAttempts >= 4 || retreatAgeMs >= 5000) {
       v2.retreatAttempts = 0;
+      const deferred = applyRetreatNext(state, v2, ctx, activation, now);
+      if (deferred) return deferred.out;
       const override = v2DemoteOverride(bot, state, ctx.spawnerPos, deps, now);
       transition(v2, override.active ? BLAZE_V2_PHASE.SCAN : BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-timeout");
       return result("blaze v2 retreat timeout");

@@ -34155,6 +34155,208 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+
+  // iter218c: final pre-batch micro-fix regressions. The behavior checks use
+  // compact local mocks; source probes only pin down the exact race-sensitive
+  // call ordering that cannot be observed reliably under SELFTEST_FAST time.
+  {
+    const act218c = await import("./actions.js");
+    const prog218c = await import("./progression.js");
+    const v2m218c = await import("./nether-blaze-farm.js");
+    const { CombatReflex: CombatReflex218c } = await import("./combat-reflex.js");
+    const { EventEmitter: Emitter218c } = await import("events");
+    const srcDir218c = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc218c = fs.readFileSync(path.join(srcDir218c, "progression.js"), "utf8");
+    const farmSrc218c = fs.readFileSync(path.join(srcDir218c, "nether-blaze-farm.js"), "utf8");
+    const key218c = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const block218c = (name, p) => ({ name, position: p, boundingBox: /^(air|cave_air|void_air|fire|soul_fire)$/.test(name) ? "empty" : "block", diggable: true, canHarvest: () => true, type: 1 });
+    const blaze218c = (id, x, z, y = 48) => ({ id, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, y, z), width: 0.6, height: 1.8, velocity: new Vec3(0, 0, 0) });
+    const mkBot218c = ({ pos = new Vec3(0.5, 48, 0.5), health = 20, food = 20, items = [], shield = true, floor = null } = {}) => {
+      const slots = new Array(46).fill(null);
+      if (shield) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = Object.assign(new Emitter218c(), {
+        username: "selftest218c",
+        entity: { id: 218900, position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62, isInLava: false },
+        entities: {}, health, food, oxygenLevel: 20, game: { dimension: "the_nether" },
+        inventory: { items: () => items.slice(), slots }, heldItem: items[0] || null,
+        blockAt(p) {
+          const n = floor ? floor(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)) : (Math.floor(p.y) === 47 ? "nether_bricks" : "air");
+          return block218c(n || "air", p);
+        },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, path: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+        clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); bot._shieldUseActive = true; bot.usingHeldItem = true; },
+        deactivateItem() { hist.push("deactivate"); bot._shieldUseActive = false; bot.usingHeldItem = false; },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        lookAt: async (p) => { bot._look = { x: p?.x, y: p?.y, z: p?.z }; }, look: async () => {},
+        attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+        consume: async () => {}, dig: async () => false, digTime: () => 50, stopDigging() {}, placeBlock: async () => {}, chat() {},
+        _hist: hist, _controls: controls,
+      });
+      return bot;
+    };
+    const addPack218c = (bot, rows, startId = 218910) => {
+      const pack = rows.map(([x, z, y], i) => blaze218c(startId + i, x, z, y ?? 48));
+      for (const blaze of pack) bot.entities[blaze.id] = blaze;
+      return pack;
+    };
+
+    const bRoute218c = mkBot218c();
+    addPack218c(bRoute218c, [[6.5, 0.5], [6.8, 0.8], [7.0, 0.2], [7.2, 0.5]], 218920);
+    bRoute218c.pathfinder.path = [
+      { x: -2, y: 48, z: 0.5 },
+      { x: -2, y: 48, z: 3 },
+      { x: 1, y: 48, z: 3 },
+      { x: 1, y: 48, z: 0.8 },
+      { x: 4, y: 48, z: 0.8 },
+    ];
+    const uFirst218c = act218c.blazeLivePackMoveVeto(bRoute218c, { x: 9, y: 48, z: 0.5 }, { controlledSpawnerApproach: true });
+    bRoute218c.pathfinder.pathCursor = 3;
+    const uCursor218c = act218c.blazeLivePackMoveVeto(bRoute218c, { x: 9, y: 48, z: 0.5 }, { controlledSpawnerApproach: true });
+    bRoute218c.pathfinder.path = null;
+    bRoute218c.pathfinder.pathCursor = 0;
+    const prePath218c = act218c.blazeLivePackMoveVeto(bRoute218c, { x: 9, y: 48, z: 0.5 }, { controlledSpawnerApproach: true });
+    const bContact218c = mkBot218c();
+    addPack218c(bContact218c, [[2.6, 0.5], [4.0, 0.7], [5.0, 0.3]], 218930);
+    const contact218c = act218c.blazeLivePackMoveVeto(bContact218c, { x: 2.8, y: 48, z: 0.5 }, {
+      controlledSpawnerApproach: true,
+      exactStep: true,
+      contactStep: true,
+      routePoints: [{ x: 2.8, y: 48, z: 0.5 }],
+    });
+    check(
+      "iter218c blazePackRoutePoints uses path cursor edge on U-detour and does not veto safe detour before path exists at b24=4 nearest=6m, and bridgeDeadBand contact abort <=2.75m at b24=3 blocks fallback goto while allowing timeout fallback with live <=2.75m check",
+      uFirst218c == null && !!uCursor218c && prePath218c == null && !!contact218c && contact218c.reason === "pack-contact" &&
+        progSrc218c.includes("!bridgeStepAbortReason && split5EmergencyCellSafe") && progSrc218c.includes("blazePackGuardContactStep: true"),
+      `u=${JSON.stringify(uFirst218c)}/${JSON.stringify(uCursor218c)} pre=${JSON.stringify(prePath218c)} contact=${JSON.stringify(contact218c)}`
+    );
+
+    const bMelee218c = mkBot218c({ items: [{ name: "stone_sword", count: 1 }], shield: true });
+    const meleePack218c = addPack218c(bMelee218c, [[2.4, 0.5], [2.7, 0.7], [8.2, 0.5]], 218940);
+    const oldLook218c = bMelee218c.lookAt.bind(bMelee218c);
+    bMelee218c.lookAt = async (p) => {
+      const out = await oldLook218c(p);
+      meleePack218c[0].position.x = 1.05;
+      meleePack218c[1].position.x = 1.15;
+      meleePack218c[2].position.x = 1.25;
+      return out;
+    };
+    bMelee218c._shieldUseActive = true;
+    bMelee218c.usingHeldItem = true;
+    const reflex218c = new CombatReflex218c({ bot: bMelee218c, cfg: {}, log: () => {} });
+    reflex218c._blocking = true;
+    const meleeOut218c = await reflex218c._meleeHit(meleePack218c[0], { plain: true, reblock: true });
+    const meleeAtk218c = bMelee218c._hist.filter((h) => /^attack/.test(h)).length;
+    const meleeDrops218c = bMelee218c._hist.filter((h) => h === "deactivate").length;
+    const swingSync218c = progSrc218c.includes("if (split5BlazeSwarmPinActive(bot)) {\n    await split5SwarmPinPostAwaitVeto(bot, blaze.position);\n    return false;\n  }\n  let landed = false;");
+    const pokeSync218c = progSrc218c.includes("if (split5BlazeSwarmPinActive(bot)) {\n    await split5SwarmPinPostAwaitVeto(bot, blaze.position);\n    return { swung: false, confirmed: false, reason: \"swarm-pin\" };\n  }\n  const hurtWitness");
+    const innerSync218c = progSrc218c.includes("if (split5BlazeSwarmPinActive(bot)) {\n      const aborted = await swarmAbort();");
+    const freshEscape218c = progSrc218c.includes("await escapeFire();\n  const swarmEntry = await split5SwarmPinHold(bot, split5BlazeEntities(bot, 6)");
+    check(
+      "iter218c _meleeHit delays _stopBlock until after await lookAt + sync veto, swing/poke/attackInner check bot.entities synchronously with zero intervening await on pass path, and post-escapeFire swarm-pin refreshes bot.entities",
+      meleeOut218c === false && meleeAtk218c === 0 && meleeDrops218c === 0 && swingSync218c && pokeSync218c && innerSync218c && freshEscape218c,
+      `out=${meleeOut218c} atk=${meleeAtk218c} drop=${meleeDrops218c} sync=${swingSync218c}/${pokeSync218c}/${innerSync218c} fresh=${freshEscape218c}`
+    );
+
+    const mkStrict218c = ({ override = false, moveInRetreat = true, attempts = 0 } = {}) => {
+      const b = mkBot218c({ pos: new Vec3(1.5, 48, 0.5), items: [] });
+      const pack = addPack218c(b, [[4.2, 0.5], [4.5, 0.8], [4.7, 0.2]], 218950);
+      const now = Date.now();
+      const lane = { key: "Lstrict218c", angle: 0, coverCell: { x: 0, y: 48, z: 0 }, peekCell: { x: 1, y: 48, z: 0 }, retreatCell: { x: 0, y: 48, z: 0 }, local: true, edgeTarget: pack[0], edgePos: pack[0].position };
+      const st = { _blazeFarmV2: { phase: "PEEK_HIT", spawnerKey: "4,48,0", lane, localStrictRejectN: 2, retreatAttempts: attempts, laneBlacklist: Object.create(null), phaseAt: now, sessionStartedAt: now, lastProgressAt: now, lastStepAt: now } };
+      const deps = {
+        blockAt: (bb, x, y, z) => bb.blockAt(new Vec3(x, y, z)),
+        isAir: (block) => !block || /^(air|cave_air|void_air)$/.test(block.name || ""),
+        hotKind: () => null,
+        dropSafe: () => true,
+        losStatus: () => ({ open: 99, partial: false, block: null }),
+        countItem: () => 0,
+        hasShield: () => true,
+        armorPoints: () => 0,
+        meleeThreats: () => [],
+        immediateFireballs: () => [],
+        feetFire: () => false,
+        botBurning: () => false,
+        blazeEntities: (bb) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze"),
+        aimShield: async (bb) => { bb._shieldUseActive = true; bb.usingHeldItem = true; return true; },
+        shieldedBlazePoke: async () => ({ swung: false, confirmed: false, reason: "no-weapon" }),
+        packApproachPolicy: () => ({ allowOpenChase: true }),
+        blazeFarmMicroStep: async (bb, mc, target) => {
+          if (moveInRetreat && st._blazeFarmV2?.phase === "RETREAT") {
+            bb.entity.position = new Vec3(Math.floor(target.x) + 0.5, Math.floor(target.y), Math.floor(target.z) + 0.5);
+            return { moved: true, reason: "step" };
+          }
+          return { moved: false, reason: "hold" };
+        },
+        ...(override ? { approachTargetDemoted: () => true } : {}),
+      };
+      const ctx = { spawnerPos: new Vec3(4, 48, 0), mcData: { itemsByName: {}, blocksByName: {} }, deadline: Date.now() + 2200, log: () => {} };
+      return { b, st, deps, ctx, step: () => v2m218c.blazeFarmV2Step(b, st, ctx, deps) };
+    };
+    const strictRot218c = mkStrict218c();
+    const strictFirstRot218c = await strictRot218c.step();
+    const deferredRot218c = strictRot218c.st._blazeFarmV2?.retreatNext;
+    const strictSecondRot218c = await strictRot218c.step();
+    const strictBack218c = mkStrict218c({ override: true });
+    await strictBack218c.step();
+    const deferredBack218c = strictBack218c.st._blazeFarmV2?.retreatNext;
+    const strictBackOut218c = await strictBack218c.step();
+    const strictTimeout218c = mkStrict218c({ moveInRetreat: false, attempts: 3 });
+    await strictTimeout218c.step();
+    strictTimeout218c.st._blazeFarmV2.retreatAttempts = 3;
+    const strictTimeoutOut218c = await strictTimeout218c.step();
+    check(
+      "iter218c local-strict-reject off-cover preserves lane and routes through RETREAT (4 tries / 5s cap) before applying deferred ROTATE_LANE/backoff",
+      strictFirstRot218c?.message?.includes("peek-hit cover") && deferredRot218c === "ROTATE_LANE" &&
+        strictSecondRot218c?.message === "blaze v2 rotate lane reason=local-strict-reject" && strictRot218c.st._blazeFarmV2?.phase === "ROTATE_LANE" && !strictRot218c.st._blazeFarmV2?.retreatNext &&
+        deferredBack218c === "backoff" && strictBackOut218c == null && !strictBack218c.st._blazeFarmV2 && strictBack218c.st._blazeV2Backoff?.reason === "local-strict-reject" &&
+        strictTimeoutOut218c?.message === "blaze v2 rotate lane reason=local-strict-reject" && strictTimeout218c.st._blazeFarmV2?.phase === "ROTATE_LANE",
+      `rot=${strictFirstRot218c?.message}/${deferredRot218c}->${strictSecondRot218c?.message}/${strictRot218c.st._blazeFarmV2?.phase} back=${deferredBack218c}->${strictBackOut218c}/${strictBack218c.st._blazeV2Backoff?.reason} timeout=${strictTimeoutOut218c?.message}/${strictTimeout218c.st._blazeFarmV2?.phase}`
+    );
+
+    const bProbe218c = mkBot218c({ pos: new Vec3(9.5, 48, 0.5) });
+    addPack218c(bProbe218c, [[4.2, 0.5], [4.5, 0.8], [4.7, 0.2]], 218970);
+    const nowProbe218c = Date.now();
+    const spawnerKey218c = "4,48,0";
+    const targetSector218c = "2";
+    const stProbe218c = {
+      _blazeV2SectorCooldown: {
+        [`${spawnerKey218c}|6`]: { spawnerKey: spawnerKey218c, sector: "6", at: nowProbe218c, until: nowProbe218c + 9000, reason: "seed" },
+        [`${spawnerKey218c}|7`]: { spawnerKey: spawnerKey218c, sector: "7", at: nowProbe218c, until: nowProbe218c + 9000, reason: "seed" },
+      },
+      _blazeFarmV2: { phase: "ROTATE_LANE", spawnerKey: spawnerKey218c, sessionStartedAt: nowProbe218c, lastProgressAt: nowProbe218c, noLaneSince: 0, lanesTried: 0, probeN: 0, probeRefuseN: 0, probeSectorFail: { [targetSector218c]: 2 }, laneBlacklist: Object.create(null) },
+    };
+    let demoteProbe218c = 0;
+    let probeTarget218c = null;
+    const depsProbe218c = {
+      blockAt: (bb, x, y, z) => bb.blockAt(new Vec3(x, y, z)),
+      isAir: (block) => !block || /^(air|cave_air|void_air)$/.test(block.name || ""),
+      hotKind: () => null,
+      dropSafe: () => true,
+      losStatus: () => ({ open: 99, partial: false, block: null }),
+      countItem: () => 0,
+      hasShield: () => true,
+      armorPoints: () => 0,
+      blazeEntities: (bb) => Object.values(bb.entities || {}).filter((e) => e?.name === "blaze"),
+      blazeFarmMicroStep: async (bb, mc, target) => { probeTarget218c = target; return { moved: false, reason: "probe-refused" }; },
+      demoteSpawner: () => { demoteProbe218c += 1; },
+    };
+    const probeOut218c = await v2m218c.blazeFarmV2Step(bProbe218c, stProbe218c, { spawnerPos: new Vec3(4, 48, 0), mcData: { itemsByName: {}, blocksByName: {} }, deadline: nowProbe218c + 2200, log: () => {} }, depsProbe218c);
+    const probeKeys218c = Object.keys(stProbe218c._blazeV2SectorCooldown || {});
+    const crowdGate218c = progSrc218c.includes("if (dyInV2Window) rec.bestHd = Math.min(bestHd, hdCrowd);") && progSrc218c.includes("dyLiveInV2Window ? hdLive : Infinity");
+    check(
+      "iter218c rotate probe cooldown keys by target.sector and finishNoLane recounts active cooldowns after recording, and crowd-hold tracks/initializes bestHd strictly inside dy in [-3,+1]",
+      probeTarget218c?.sector === targetSector218c && probeKeys218c.includes(`${spawnerKey218c}|${targetSector218c}`) && !probeKeys218c.includes(`${spawnerKey218c}|0`) &&
+        demoteProbe218c === 1 && probeOut218c?.message === "blaze v2 rotate lane demote reason=v2-no-viable-lane" && crowdGate218c,
+      `target=${JSON.stringify(probeTarget218c)} keys=${probeKeys218c.join("|")} dem=${demoteProbe218c} out=${probeOut218c?.message} crowd=${crowdGate218c}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,

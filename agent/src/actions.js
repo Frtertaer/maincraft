@@ -1327,8 +1327,9 @@ function blazePackRoutePoints(bot, destPos = null, opts = null) {
     out.push(p);
   };
   const explicitPath = bot?.pathfinder?.path;
+  const livePath = bot?._blazePackRouteLivePath;
   const capturedPath = bot?._blazePackRoutePath;
-  const rawPath = explicitPath || capturedPath;
+  const rawPath = explicitPath || livePath || capturedPath;
   const rawNodes = Array.isArray(rawPath) ? rawPath : Array.isArray(rawPath?.nodes) ? rawPath.nodes : Array.isArray(rawPath?.path) ? rawPath.path : [];
   const nodes = [];
   for (const node of rawNodes) {
@@ -1336,36 +1337,41 @@ function blazePackRoutePoints(bot, destPos = null, opts = null) {
     if (p) nodes.push(p);
   }
   if (nodes.length) {
-    let nearestIx = -1;
-    let nearestNodeD = Infinity;
-    for (let i = 0; i < nodes.length; i++) {
-      const d = Math.hypot(nodes[i].x - Number(me.x), nodes[i].y - Number(me.y), nodes[i].z - Number(me.z));
-      if (d < nearestNodeD) {
-        nearestNodeD = d;
-        nearestIx = i;
-      }
-    }
-    if (nearestIx >= 0) {
-      // The captured path_update array still contains nodes already walked
-      // past. Do not judge the backward node as the next edge: once the bot
-      // has crossed it toward the following node, the forward edge is the one
-      // that matters. This is what lets a same-snapshot outward retreat pass.
-      let startIx = nearestIx;
-      if (nearestIx + 1 < nodes.length) {
-        const a = nodes[nearestIx];
-        const b = nodes[nearestIx + 1];
+    const hintedCursor = Number(bot?.pathfinder?.pathCursor ?? bot?.pathfinder?.pathIndex ?? rawPath?.cursor ?? rawPath?.index);
+    let startIx = Number.isFinite(hintedCursor)
+      ? Math.max(0, Math.min(nodes.length, Math.floor(hintedCursor)))
+      : rawPath === capturedPath
+        ? Math.max(0, Math.min(nodes.length, Math.floor(Number(bot?._blazePackRouteCursor) || 0)))
+        : 0;
+    // The captured path_update array still contains nodes already walked
+    // past. Do not judge the backward node as the next edge: once the bot
+    // has crossed it toward the following node, the forward edge is the one
+    // that matters. This is what lets a same-snapshot outward retreat pass.
+    for (let step = 0; step < 3 && startIx < nodes.length; step++) {
+      const a = nodes[startIx];
+      const reached = Math.abs(Number(a.x) - Number(me.x)) <= 0.35
+        && Math.abs(Number(a.z) - Number(me.z)) <= 0.35
+        && Math.abs(Number(a.y) - Number(me.y)) < 1;
+      let advance = reached;
+      if (!advance && startIx + 1 < nodes.length) {
+        const b = nodes[startIx + 1];
         const vx = Number(b.x) - Number(a.x);
         const vz = Number(b.z) - Number(a.z);
-        const len = Math.hypot(vx, vz);
-        if (len > 0.01) {
-          const along = ((Number(me.x) - Number(a.x)) * vx + (Number(me.z) - Number(a.z)) * vz) / (len * len);
-          if (along > 0.2 || nearestNodeD <= 0.32) startIx = nearestIx + 1;
+        const len2 = vx * vx + vz * vz;
+        if (len2 > 0.0001) {
+          const along = ((Number(me.x) - Number(a.x)) * vx + (Number(me.z) - Number(a.z)) * vz) / len2;
+          const dA = Math.hypot(Number(a.x) - Number(me.x), Number(a.y) - Number(me.y), Number(a.z) - Number(me.z));
+          const dB = Math.hypot(Number(b.x) - Number(me.x), Number(b.y) - Number(me.y), Number(b.z) - Number(me.z));
+          advance = along > 0.55 && dB < dA - 0.05;
         }
-      } else if (nearestNodeD <= 0.4) {
-        startIx = nearestIx + 1;
       }
-      for (let i = startIx; i < nodes.length && out.length < maxAhead; i++) push(nodes[i]);
+      if (!advance) break;
+      startIx += 1;
     }
+    if (rawPath === capturedPath) {
+      try { bot._blazePackRouteCursor = startIx; } catch {}
+    }
+    for (let i = startIx; i < nodes.length && out.length < maxAhead; i++) push(nodes[i]);
   }
   if (!out.length) {
     let dx = 0;
@@ -1389,11 +1395,6 @@ function blazePackRoutePoints(bot, destPos = null, opts = null) {
         dz = fz * forward + rz * strafe;
       }
     }
-    const dest = blazePackFinitePoint(destPos);
-    if (!(Math.hypot(dx, dz) > 0.01) && dest) {
-      dx = dest.x - Number(me.x);
-      dz = dest.z - Number(me.z);
-    }
     const len = Math.hypot(dx, dz);
     if (len > 0.01) {
       push({
@@ -1408,9 +1409,10 @@ function blazePackRoutePoints(bot, destPos = null, opts = null) {
 
 export function blazeLivePackMoveVeto(bot, destPos = null, opts = null) {
   const snap = blazeLivePackSnapshot(bot, 24);
-  if (snap.count < 4 || !snap.nearest?.position) return null;
-  const dest = blazePackFinitePoint(destPos);
   const controlled = opts?.controlledSpawnerApproach === true;
+  const contactStep = controlled && opts?.contactStep === true;
+  if ((!contactStep && snap.count < 4) || !snap.nearest?.position) return null;
+  const dest = blazePackFinitePoint(destPos);
   const routePoints = Array.isArray(opts?.routePoints)
     ? opts.routePoints.map(blazePackFinitePoint).filter(Boolean)
     : blazePackRoutePoints(bot, dest, { controlledSpawnerApproach: controlled, maxAhead: controlled ? 1 : 8 });
@@ -1438,7 +1440,7 @@ export function blazeLivePackMoveVeto(bot, destPos = null, opts = null) {
       // entity snapshot. Contact steps remain hard-capped at 2.75m.
       if (opts?.exactStep !== true && candidates.indexOf(candidate) > 0) continue;
       if (opts?.contactStep === true) {
-        if (destNearestD <= 2.75) {
+        if (snap.nearestD <= 2.75 || destNearestD <= 2.75) {
           return {
             reason: "pack-contact",
             b24: snap.count,
@@ -1484,12 +1486,12 @@ export function blazeLivePackMoveVeto(bot, destPos = null, opts = null) {
 
 function blazeLivePackControlledTickVeto(bot, track, opts = null) {
   const snap = blazeLivePackSnapshot(bot, 24);
-  if (snap.count < 4 || !snap.nearest?.position) {
+  const contactStep = opts?.contactStep === true;
+  if ((!contactStep && snap.count < 4) || !snap.nearest?.position) {
     track.armed = false;
     track.inside = false;
     return null;
   }
-  const contactStep = opts?.contactStep === true;
   const nextPos = blazePackFinitePoint(opts?.nextPos) || blazePackRoutePoints(bot, opts?.destPos || null, { controlledSpawnerApproach: true, maxAhead: 1 })[0] || null;
   track.armed = true;
   track.inside = contactStep ? snap.nearestD <= 2.75 : snap.nearestD <= 6.5;
@@ -1557,6 +1559,8 @@ export function installBlazePackMoveGuard(bot) {
   bot.on("path_update", (result) => {
     try {
       const nodes = Array.isArray(result?.path) ? result.path : [];
+      bot._blazePackRouteLivePath = Array.isArray(result?.path) ? result.path : null;
+      bot._blazePackRouteCursor = 0;
       bot._blazePackRoutePath = nodes.map((node) => {
         const p = blazePackPathNodePoint(node);
         return p ? { x: p.x, y: p.y, z: p.z } : null;
@@ -1566,7 +1570,11 @@ export function installBlazePackMoveGuard(bot) {
     }
   });
   bot.on("path_reset", () => {
-    try { bot._blazePackRoutePath = []; } catch {}
+    try {
+      bot._blazePackRoutePath = [];
+      bot._blazePackRouteLivePath = null;
+      bot._blazePackRouteCursor = 0;
+    } catch {}
   });
   bot.on("physicsTick", () => {
     try {
@@ -3993,6 +4001,7 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
     let done = false;
     let timer = null;
     let poll = null;
+    let packTick = null;
     let sneakHeld = false;
     let gotoMarked = false;
     const setSneak = (v) => {
@@ -4017,6 +4026,10 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       setSneak(false);
       bot.removeListener?.("goal_reached", onReached);
       bot.removeListener?.("path_update", onPath);
+      if (packTick) {
+        bot.removeListener?.("physicsTick", packTick);
+        packTick = null;
+      }
       fn();
     };
     timer = setTimeout(() => {
@@ -4078,6 +4091,12 @@ async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       finish(() => resolve({ ok: false, reason: "blaze-pack-guard", message: `blaze pack guard b24=${veto.b24} nearest=${round1(veto.nearest)}` }));
       return true;
     };
+    if (typeof bot.on === "function") {
+      packTick = () => {
+        abortBlazePackGuard();
+      };
+      bot.on("physicsTick", packTick);
+    }
     const abortExploreGuard = () => {
       if (done || !guard) return false;
       const hpNow = Number(bot?.health);

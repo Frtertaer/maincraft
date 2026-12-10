@@ -2953,7 +2953,6 @@ export class CombatReflex {
     cd = Math.max(cd, this._weaponChargeMs());
     if (now - this._lastHitAt < cd) return;
     if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return false;
-    this._stopBlock();
 
     const aimY = Math.max(0.4, (target.height || 1.6) * 0.55);
     // enderman: look at feet only (pumpkin also helps)
@@ -2980,7 +2979,22 @@ export class CombatReflex {
       } else {
         await bot.lookAt(aim, true);
       }
-      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return false;
+      if (this._blazeSwarmPinActive()) {
+        await this._swarmPinPostAwaitVeto();
+        return false;
+      }
+      const hpAfterAim = Number(bot?.health ?? 20);
+      const finishAfterAim = this._witherFinishConfirmed(target);
+      const lowHpAfterAim =
+        this._lowHpNetherMeleeShieldGuard(target, hpAfterAim, null) &&
+        !finishAfterAim &&
+        !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpAfterAim));
+      const dropEdgeAfterAim = this._dropEdgeKnockbackGuard(target, hpAfterAim, null) && !finishAfterAim;
+      if (lowHpAfterAim || dropEdgeAfterAim) {
+        await this._startBlock();
+        return false;
+      }
+      this._stopBlock();
       await Promise.resolve(bot.attack(target));
       if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", true);

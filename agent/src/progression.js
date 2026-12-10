@@ -30513,7 +30513,10 @@ async function split5DefensiveBlazeSwing(bot, state, blaze, opts = null) {
     if (Number.isFinite(opts?.deadline) && Date.now() >= Number(opts.deadline)) return false;
     if (split5MeleeBodyContactDistance(bot, null, 3.6, 2.2) <= 3.6) return false;
   }
-  if (await split5SwarmPinPostAwaitVeto(bot, blaze.position)) return false;
+  if (split5BlazeSwarmPinActive(bot)) {
+    await split5SwarmPinPostAwaitVeto(bot, blaze.position);
+    return false;
+  }
   let landed = false;
   try {
     deactivateShieldUse(bot);
@@ -30624,7 +30627,10 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
     if (Number.isFinite(deadline) && Date.now() >= deadline) return { swung: false, confirmed: false, reason: "deadline" };
     if (split5MeleeBodyContactDistance(bot, null, 3.6, 2.2) <= 3.6) return { swung: false, confirmed: false, reason: "melee" };
   }
-  if (await split5SwarmPinPostAwaitVeto(bot, blaze.position)) return { swung: false, confirmed: false, reason: "swarm-pin" };
+  if (split5BlazeSwarmPinActive(bot)) {
+    await split5SwarmPinPostAwaitVeto(bot, blaze.position);
+    return { swung: false, confirmed: false, reason: "swarm-pin" };
+  }
   const hurtWitness = split5EntityHurtWitness(bot, blaze, 160);
   let landed = false;
   try {
@@ -31144,8 +31150,12 @@ export function split5SpawnerContactCellSafe(bot, spawnerPos, cell, opts = null)
 }
 
 function split5BridgeDeadBandLiveAbort(bot, spawnerPos, cell) {
+  const mark = (reason) => {
+    try { bot._split5BridgeDeadBandAbortReason = reason; } catch {}
+    return true;
+  };
   const me = bot?.entity?.position;
-  if (!me || !cell) return true;
+  if (!me || !cell) return mark("no-position");
   const center = { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
   let nearestMe = Infinity;
   let nearestCell = Infinity;
@@ -31155,9 +31165,9 @@ function split5BridgeDeadBandLiveAbort(bot, spawnerPos, cell) {
     nearestMe = Math.min(nearestMe, dist3(me, bp));
     nearestCell = Math.min(nearestCell, dist3(center, bp));
   }
-  if (nearestMe <= 2.75 || nearestCell <= 2.75) return true;
+  if (nearestMe <= 2.75 || nearestCell <= 2.75) return mark("contact");
   const liveCell = { ...cell, from: me };
-  return !split5SpawnerContactCellSafe(bot, spawnerPos, liveCell, { bridgeDeadBand: true });
+  return split5SpawnerContactCellSafe(bot, spawnerPos, liveCell, { bridgeDeadBand: true }) ? false : mark("cell-unsafe");
 }
 
 export function split5BlazeApproachCrowdStop(bot, cell, { perimeter = 4.8, radius = 6, minPack = 3 } = {}) {
@@ -32098,7 +32108,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     return { message: "blaze bailout held", fireStep };
   };
   await escapeFire();
-  const swarmEntry = await split5SwarmPinHold(bot, threats, spawnerPos, responseDeadline);
+  const swarmEntry = await split5SwarmPinHold(bot, split5BlazeEntities(bot, 6), spawnerPos, responseDeadline);
   if (swarmEntry) return { ...swarmEntry, fireStep };
   const meleeThreat = split5MeleeThreats(bot, 8)[0] || null;
   if (meleeThreat) return { yieldMelee: meleeThreat, fireStep };
@@ -34038,7 +34048,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
   };
   const weapon = await split5EnsureWeapon(bot, mcData);
   if (!weapon) return { acted: false, swings: 0, reason: "no-weapon" };
-  {
+  if (split5BlazeSwarmPinActive(bot)) {
     const aborted = await swarmAbort();
     if (aborted) return aborted;
   }
@@ -34047,7 +34057,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
   } catch {
     /* the swing itself is the verdict */
   }
-  {
+  if (split5BlazeSwarmPinActive(bot)) {
     const aborted = await swarmAbort();
     if (aborted) return aborted;
   }
@@ -34267,7 +34277,7 @@ async function split5AttackBlazeInner(bot, mcData, state, blaze, deadline, opts 
     }
     const dangerBeforeHit = scanStopDanger();
     if (dangerBeforeHit) return await abortDanger(dangerBeforeHit);
-    {
+    if (split5BlazeSwarmPinActive(bot)) {
       const aborted = await swarmAbort();
       if (aborted) return { ...aborted, acted, swings, progress, occluded };
     }
@@ -36384,11 +36394,11 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
         const hdCrowd = scCrowd ? Math.hypot(Number(meCrowd.x) - Number(scCrowd.x), Number(meCrowd.z) - Number(scCrowd.z)) : Infinity;
         const dyCrowd = spawner?.position ? Number(meCrowd.y) - Math.floor(Number(spawner.position.y)) : Infinity;
         const dyInV2Window = dyCrowd >= -3 && dyCrowd <= 1;
-        const bestHd = Number.isFinite(Number(rec.bestHd)) ? Number(rec.bestHd) : hdCrowd;
+        const bestHd = Number.isFinite(Number(rec.bestHd)) ? Number(rec.bestHd) : (dyInV2Window ? hdCrowd : Infinity);
         const cellVisitKey = `${Math.floor(Number(meCrowd.x))},${Math.floor(Number(meCrowd.y))},${Math.floor(Number(meCrowd.z))}`;
         if (!rec.visitedCells || typeof rec.visitedCells !== "object") rec.visitedCells = Object.create(null);
         rec.visitedCells[cellVisitKey] = Number(rec.visitedCells[cellVisitKey] || 0) + 1;
-        rec.bestHd = Math.min(bestHd, hdCrowd);
+        if (dyInV2Window) rec.bestHd = Math.min(bestHd, hdCrowd);
         if (dist3(meCrowd, anchor) > 3.5 && hdCrowd <= 10.5 && dyInV2Window && hdCrowd < bestHd - 0.25) delete state._split5CrowdHoldStall;
         else rec.lastRepositionAt = Date.now();
       };
@@ -36410,7 +36420,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
           const hdLive = scLive ? Math.hypot(Number(meCrowd.x) - Number(scLive.x), Number(meCrowd.z) - Number(scLive.z)) : Infinity;
           const dyLive = spawner?.position ? Number(meCrowd.y) - Math.floor(Number(spawner.position.y)) : Infinity;
           const dyLiveInV2Window = dyLive >= -3 && dyLive <= 1;
-          const bestLive = Number.isFinite(Number(rec.bestHd)) ? Number(rec.bestHd) : hdLive;
+          const bestLive = Number.isFinite(Number(rec.bestHd)) ? Number(rec.bestHd) : (dyLiveInV2Window ? hdLive : Infinity);
           if (!(hdLive <= 10.5 && dyLiveInV2Window && hdLive < bestLive - 0.25)) return rec;
           delete state._split5CrowdHoldStall;
           return null;
@@ -37078,8 +37088,10 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
             const az = ax === 0 ? Math.sign(vz) : 0;
             const cand = meCellDark ? { x: meCellDark.x + ax, y: meCellDark.y, z: meCellDark.z + az, from: meDark } : null;
             if (cand && (darkLegacyBand || !split5ClosePackCageVeto(bot, cand, spawner.position)) && split5SpawnerContactCellSafe(bot, spawner.position, cand, { bridgeDeadBand: true })) {
+              try { delete bot._split5BridgeDeadBandAbortReason; } catch {}
               darkMoved = await split5DirectStep(bot, cand, nearestDark.position, { timeoutMs: 420, shouldAbort: () => split5BridgeDeadBandLiveAbort(bot, spawner.position, cand) }).catch(() => false);
-              if (!darkMoved && split5EmergencyCellSafe(bot, cand.x, cand.y, cand.z)) {
+              const bridgeStepAbortReason = bot?._split5BridgeDeadBandAbortReason || null;
+              if (!darkMoved && !bridgeStepAbortReason && split5EmergencyCellSafe(bot, cand.x, cand.y, cand.z)) {
                 const gout = await executeAction(bot, { type: "goto", x: cand.x, y: cand.y, z: cand.z, range: 0, timeoutMs: 650, blazePackControlledSpawnerApproach: true, blazePackGuardContactStep: true }, mcData).catch(() => null);
                 darkMoved = gout?.ok !== false;
               }
