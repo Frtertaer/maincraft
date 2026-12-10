@@ -258,6 +258,81 @@ export class CombatReflex {
     this._lastCombatHurtLogAt = 0;
     this._lastLoggedHurtAt = 0;
     this._bossState = { allowStickTp: false };
+    this._installShieldInterruptObservers();
+  }
+
+  _installShieldInterruptObservers() {
+    const bot = this.bot;
+    if (!bot || typeof bot !== "object") return;
+    let rec = bot._combatReflexShieldInterrupts;
+    if (!rec || typeof rec !== "object") {
+      rec = { attackAt: 0, placeAt: 0, consumeAt: 0 };
+      try {
+        bot._combatReflexShieldInterrupts = rec;
+      } catch {
+        return;
+      }
+    }
+    for (const [method, kind] of [["attack", "attack"], ["placeBlock", "place"], ["consume", "consume"]]) {
+      const orig = bot[method];
+      if (typeof orig !== "function" || orig._combatReflexShieldWrapped === true) continue;
+      const wrapped = function (...args) {
+        try {
+          rec[`${kind}At`] = Date.now();
+        } catch {}
+        return orig.apply(this, args);
+      };
+      wrapped._combatReflexShieldWrapped = true;
+      wrapped._combatReflexShieldOriginal = orig;
+      try {
+        bot[method] = wrapped;
+      } catch {}
+    }
+  }
+
+  _resetShieldReadiness(reason = "interrupted") {
+    this._shieldUpAt = 0;
+    this._blockSince = 0;
+    this._shieldDropReason = String(reason || "interrupted");
+  }
+
+  _shieldActionInterruptAt() {
+    const bot = this.bot;
+    const rec = bot?._combatReflexShieldInterrupts;
+    const attackAt = Math.max(
+      Number(rec?.attackAt || 0),
+      Number(bot?._lastAttackAt || 0),
+      Number(bot?._lastBotAttackAt || 0)
+    );
+    const placeAt = Math.max(
+      Number(rec?.placeAt || 0),
+      Number(bot?._lastPlaceAt || 0),
+      Number(bot?._lastPlaceBlockAt || 0),
+      Number(bot?._lastBlockPlaceAt || 0)
+    );
+    const consumeAt = Math.max(Number(rec?.consumeAt || 0), Number(bot?._lastConsumeAt || 0), Number(bot?._lastEatAt || 0));
+    return { attackAt, placeAt, consumeAt };
+  }
+
+  _confirmedShieldInterruption(now = Date.now()) {
+    const bot = this.bot;
+    const qbs = Number(bot?.quickBarSlot);
+    if (Number.isFinite(qbs) && Number.isFinite(Number(this._shieldQbs)) && qbs !== Number(this._shieldQbs)) return "slotChange";
+    if (this._shieldCooldownActive(now)) return "cooldown";
+    const raiseAt = Math.max(Number(this._shieldUpAt || 0), Number(this._blockSince || 0));
+    const recentAfterRaise = (at, windowMs = 2500) => {
+      const t = Number(at || 0);
+      return Number.isFinite(t) && t > 0 && now - t <= windowMs && (!(raiseAt > 0) || t > raiseAt);
+    };
+    const actionAt = this._shieldActionInterruptAt();
+    if (this._eatLockActive(now) || recentAfterRaise(actionAt.consumeAt)) return "eat";
+    if (recentAfterRaise(actionAt.placeAt)) return "placeBlock";
+    if (recentAfterRaise(actionAt.attackAt)) return "attack";
+    if (bot?.usingHeldItem === false) {
+      const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
+      if (recentAfterRaise(hurtAt)) return "freshHurt";
+    }
+    return null;
   }
 
   getBossState() {
@@ -728,6 +803,7 @@ export class CombatReflex {
     if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || hurtByThis || persistentPiglin)) return false;
     const dy = Math.abs(Number(e.position.y) - Number(me.y));
     if (name === "piglin") return freshHurt || persistentPiglin;
+    if (name === "wither_skeleton") return freshHurt || this._witherInContact(e, d);
     return freshHurt || (d <= 3.4 && dy <= 2.0);
   }
 
@@ -744,6 +820,22 @@ export class CombatReflex {
     const hurtByThis = target?.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
     const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
     return hurtByThis || (hurtAt > 0 && now - hurtAt < 2500);
+  }
+
+  _witherInContact(target, dist = null) {
+    const me = this.bot?.entity?.position;
+    if (!target?.position || !me) return false;
+    let d = Number(dist);
+    if (!Number.isFinite(d)) {
+      try {
+        d = target.position.distanceTo(me);
+      } catch {
+        d = NaN;
+      }
+    }
+    if (!Number.isFinite(d)) return false;
+    const dy = Math.abs(Number(target.position.y) - Number(me.y));
+    return d <= 3.4 && dy <= 2.0;
   }
 
   _witherHitProgress(target, now = Date.now()) {
@@ -1057,6 +1149,14 @@ export class CombatReflex {
     const bot = this.bot;
     const serverUp = bot?._shieldUseActive === true;
     const usingFalse = bot?.usingHeldItem === false;
+    if (this._shieldDropReason === "stopBlock" && usingFalse) {
+      return { active: false, serverUp, usingFalse, reason: "stopBlock", spurious: false };
+    }
+    const confirmed = this._blocking ? this._confirmedShieldInterruption(now) : null;
+    if (confirmed) {
+      this._resetShieldReadiness(confirmed);
+      return { active: false, serverUp, usingFalse, reason: confirmed, spurious: false };
+    }
     if (!serverUp) return { active: false, serverUp, usingFalse, reason: this._shieldDropReason === "stopBlock" ? "stopBlock" : "none", spurious: false };
     if (!usingFalse) {
       this._shieldDropReason = "none";
@@ -1064,12 +1164,9 @@ export class CombatReflex {
       if (Number.isFinite(qbs)) this._shieldQbs = qbs;
       return { active: true, serverUp, usingFalse, reason: "none", spurious: false };
     }
-    let reason = "entityStatusFalse";
-    const qbs = Number(bot?.quickBarSlot);
-    if (Number.isFinite(qbs) && Number.isFinite(Number(this._shieldQbs)) && qbs !== Number(this._shieldQbs)) reason = "slotChange";
-    else if (this._shieldCooldownActive(now)) reason = "cooldown";
+    const reason = "entityStatusFalse";
     this._shieldDropReason = reason;
-    return { active: false, serverUp, usingFalse, reason, spurious: reason === "entityStatusFalse" };
+    return { active: false, serverUp, usingFalse, reason, spurious: true };
   }
 
   _shieldReady(now = Date.now()) {
@@ -1087,9 +1184,7 @@ export class CombatReflex {
     if (!this._blocking) return;
     deactivateShieldUse(this.bot);
     this._blocking = false;
-    this._blockSince = 0;
-    this._shieldUpAt = 0;
-    this._shieldDropReason = "stopBlock";
+    this._resetShieldReadiness("stopBlock");
     this._lastShieldStopAt = Date.now();
   }
 
@@ -1326,14 +1421,19 @@ export class CombatReflex {
         return;
       }
       this._blocking = false;
-      this._blockSince = 0;
-      this._shieldUpAt = 0;
+      this._resetShieldReadiness(dropState.reason && dropState.reason !== "none" ? dropState.reason : "serverDown");
     }
     if (this._eatLockActive()) return; // off-hand shield raise cancels the eat
     const items = bot.inventory.items();
     const shield = bot.inventory.slots[45]?.name === "shield" ? bot.inventory.slots[45] : items.find((i) => i.name === "shield");
     if (!shield) return;
     const held = bot.heldItem?.name || "";
+    const stampRaise = () => {
+      const raisedAt = Date.now();
+      this._lastShieldRaiseAt = raisedAt;
+      this._shieldUpAt = raisedAt;
+      this._blockSince = raisedAt;
+    };
     try {
       if (!this._eatLockActive() && bot.inventory.slots[45]?.name !== "shield") {
         const equipped = await equipBestShield(bot);
@@ -1344,12 +1444,11 @@ export class CombatReflex {
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
       const raised = activateShieldOnce(bot, true);
       if (raised) {
-        this._lastShieldRaiseAt = now;
-        if (!this._blocking) this._blockSince = now;
+        stampRaise();
         this._blocking = true;
         this._stats.blocks += 1;
       } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-        if (!this._blocking) this._blockSince = now;
+        if (!(Number(this._blockSince) > 0)) this._blockSince = Date.now();
         this._blocking = true;
       }
     } catch {
@@ -1358,11 +1457,10 @@ export class CombatReflex {
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
         const raised = activateShieldOnce(bot, false);
         if (raised) {
-          this._lastShieldRaiseAt = now;
-          if (!this._blocking) this._blockSince = now;
+          stampRaise();
           this._blocking = true;
         } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-          if (!this._blocking) this._blockSince = now;
+          if (!(Number(this._blockSince) > 0)) this._blockSince = Date.now();
           this._blocking = true;
         }
       } catch {
@@ -1370,7 +1468,6 @@ export class CombatReflex {
       }
     }
     if (this._blocking && bot?._shieldUseActive === true && bot.usingHeldItem !== false) {
-      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = now;
       const qbs = Number(bot?.quickBarSlot);
       if (Number.isFinite(qbs)) this._shieldQbs = qbs;
       this._shieldDropReason = "none";
@@ -2210,7 +2307,7 @@ export class CombatReflex {
       return false;
     }
     const freshHurt = this._witherFreshHurt(target, now);
-    if ((dist > 3.6 || dy > 2.0) && !freshHurt) {
+    if (!this._witherInContact(target, dist) && !freshHurt) {
       this._releaseWitherNonContact(target, dist, hp, now);
       if (this._lockedId === target.id) this._lockedId = null;
       if (bot?._combatInterruptTarget === "wither_skeleton") bot._combatInterruptUntil = 0;
@@ -3038,7 +3135,7 @@ export class CombatReflex {
     const split5PassiveFarmBlaze = tName === "blaze" && !split5CooperativeBlaze && (bot._split5BlazeFarmUntil || 0) > now;
     const closeInterruptRange = tName === "blaze" ? 6 : 5;
     const targetDy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
-    const witherNonContactNav = tName === "wither_skeleton" && (dist > 3.6 || targetDy > 2.0) && !this._witherFreshHurt(target, now);
+    const witherNonContactNav = tName === "wither_skeleton" && !this._witherInContact(target, dist) && !this._witherFreshHurt(target, now);
     if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName) && !witherNonContactNav) {
       if (!split5CooperativeBlaze) {
         try {

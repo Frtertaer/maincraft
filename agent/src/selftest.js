@@ -33413,6 +33413,196 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+  // iter217b: post-activation shield timestamps, confirmed-interruption recovery,
+  // hp13/drop-edge yield guards, unified wither contact, and hardened notch execution.
+  {
+    const bSb = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "shield", count: 1 }]);
+    bSb.inventory.slots[45] = null;
+    bSb.quickBarSlot = 0;
+    let rSb = null;
+    let activateN = 0;
+    let upDuringActivate = null;
+    const origActivateSb = bSb.activateItem;
+    bSb.activateItem = (off) => {
+      if (off === true) {
+        activateN += 1;
+        upDuringActivate = rSb ? rSb._shieldUpAt : null;
+      }
+      origActivateSb(off);
+    };
+    rSb = new CombatReflex216({ bot: bSb, cfg: {}, log: () => {} });
+    await rSb._startBlock();
+    const upSb = Number(rSb._shieldUpAt || 0);
+    const stampedSame = upSb > 0 && rSb._blockSince === upSb;
+    const warm120 = rSb._shieldReady(upSb + 120);
+    const warm250 = rSb._shieldReady(upSb + 250);
+    bSb.quickBarSlot = 1;
+    bSb.usingHeldItem = false;
+    const dropSb = rSb._shieldDropState(Date.now());
+    const resetConfirmed = dropSb.reason === "slotChange" && rSb._shieldUpAt === 0 && rSb._blockSince === 0;
+    const callsBeforeReraise = activateN;
+    await rSb._startBlock();
+    const immediateReraise = activateN === callsBeforeReraise + 1 && rSb._shieldUpAt > 0;
+    const bLegacy = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    bLegacy._shieldUseActive = true;
+    bLegacy.usingHeldItem = true;
+    const rLegacy = new CombatReflex216({ bot: bLegacy, cfg: {}, log: () => {} });
+    const tLegacy = Date.now();
+    rLegacy._blocking = true;
+    rLegacy._blockSince = tLegacy;
+    const legacy120 = rLegacy._shieldReady(tLegacy + 120);
+    check(
+      "iter217b _startBlock stamps _shieldUpAt after async equip/activate (250ms warmup), resets readiness on confirmed interruption without 450ms delay, and keeps 120ms only for pre-set legacy state",
+      stampedSame === true && upDuringActivate === 0 && warm120 === false && warm250 === true &&
+        resetConfirmed === true && immediateReraise === true && legacy120 === true,
+      `up=${upSb}/${rSb._blockSince} during=${upDuringActivate} warm=${warm120}/${warm250} drop=${dropSb.reason} reset=${resetConfirmed} re=${activateN}/${callsBeforeReraise} legacy=${legacy120}`
+    );
+  }
+
+  {
+    const wYieldB = mkW216(false);
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) wYieldB.set(x, 47, z, "nether_bricks");
+    for (const [x, z] of [[-1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1]]) {
+      wYieldB.set(x, 48, z, "nether_bricks");
+      wYieldB.set(x, 49, z, "nether_bricks");
+    }
+    const bHp13 = mkB216(wYieldB, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 13, food: 20 });
+    bHp13._lastHurtAt = Date.now() - 3000;
+    bHp13.entities[217201] = { id: 217201, name: "piglin", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    bHp13.entities[217202] = blaze216(217202, 8.5, 0.5);
+    const outHp13 = await prog216.split5BlazeFarmStep(bHp13, mc216, { fortressContact: true }, () => {});
+    const wDropB = mkW216(false);
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) if (!(x === -1 && z === 0)) wDropB.set(x, 47, z, "nether_bricks");
+    const bDropB = mkB216(wDropB, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 14, food: 20 });
+    bDropB._lastHurtAt = Date.now() - 120;
+    bDropB.entities[217203] = { id: 217203, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    bDropB.entities[217204] = blaze216(217204, 8.5, 0.5);
+    const outDropB = await prog216.split5BlazeFarmStep(bDropB, mc216, { fortressContact: true }, () => {});
+    check(
+      "iter217b progression yield holds shield against piglin at hp=13 armor=0 after freshHurt expiry and blocks counter-hit near >=4-block drop edge",
+      outHp13?.message === "blaze melee-threat shield-hold piglin" && bHp13._hist.includes("activate:true") &&
+        outDropB?.message === "blaze melee-threat shield-hold piglin_brute" && !bDropB._hist.includes("attack:piglin_brute") && !bDropB._hist.includes("deactivate"),
+      `hp13=${outHp13?.message}/${bHp13._hist.join(",").slice(0,100)} drop=${outDropB?.message}/${bDropB._hist.join(",").slice(0,140)}`
+    );
+  }
+
+  {
+    const bWc = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20 });
+    const logsWc = [];
+    const rWc = new CombatReflex216({ bot: bWc, cfg: {}, log: (m) => logsWc.push(m) });
+    const witherWc = { id: 217221, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(4.0, 48, 0.5), width: 0.7, height: 2.4, velocity: new Vec3(0, 0, 0) };
+    bWc.entities[217221] = witherWc;
+    const nowWc = Date.now();
+    const predWc = rWc._witherInContact(witherWc, 3.5) === false && rWc._witherInContact(witherWc, 3.4) === true;
+    rWc._witherNoProgress = { id: 217221, since: nowWc - 1000 };
+    bWc._combatInterruptUntil = 0;
+    const stallTick = await rWc._witherSkeletonTactic(witherWc, 3.5, 20, nowWc);
+    const timerKept = rWc._witherNoProgress?.id === 217221 && Number(rWc._witherNoProgress?.since) === nowWc - 1000;
+    const noRearm = rWc._lockedId == null && !(bWc._combatInterruptUntil > nowWc);
+    rWc._witherNoProgress = { id: 217221, since: nowWc - 4100 };
+    const releaseOut = await rWc._witherSkeletonTactic(witherWc, 3.5, 20, nowWc + 20);
+    const banned = Number(bWc._attackBan?.get(217221) || 0) > nowWc;
+    const ban35 = rWc._attackBanNonContact(witherWc, 3.5, nowWc + 30) === true;
+    const ban34 = rWc._attackBanNonContact(witherWc, 3.4, nowWc + 30) === false;
+    check(
+      "iter217b CombatReflex uses unified wither contact predicate (d<=3.4, |dy|<=2): at d=3.5 without freshHurt stall timer ticks, interrupt does not re-arm, and release bans cleanly",
+      predWc === true && stallTick === false && timerKept === true && noRearm === true && releaseOut === false && banned === true && ban35 === true && ban34 === true &&
+        logsWc.some((m) => /wither non-contact stall -> ban 217221/.test(m)),
+      `pred=${predWc} tick=${stallTick} kept=${timerKept} rearm=${noRearm} rel=${releaseOut}/${banned} ban=${ban35}/${ban34} logs=${logsWc.join("|")}`
+    );
+  }
+
+  const runNotchFixture217b = async ({ nullVerify = false, digFail = false, spawnerOnly = false, oneBlock = false } = {}) => {
+    const w = mkW216(false);
+    for (let x = -1; x <= 5; x++) for (let z = -1; z <= 2; z++) w.set(x, 47, z, "nether_bricks");
+    w.set(2, 48, 0, "nether_bricks");
+    w.set(2, 49, 0, "nether_bricks");
+    const b = mkB216(w, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "diamond_pickaxe", count: 1 }], { health: 20, food: 20 });
+    const pack = [blaze216(217231, 5.2, 0.3)];
+    b.entities[217231] = pack[0];
+    const digs = [];
+    const logs = [];
+    let shieldN = 0;
+    let digCalled = false;
+    const losStatus = (from, to) => {
+      const atPeek = Math.floor(Number(from?.x)) === 1 && Math.floor(Number(from?.z)) === 0;
+      const eyeOpen = w.nameAt(2, 49, 0) === "air";
+      const targetOpen = spawnerOnly ? Number(to?.x) < 4.8 : Number(to?.x) > 4;
+      return { open: !!(atPeek && eyeOpen && targetOpen), partial: false, block: null };
+    };
+    const deps = v2Deps216(b, {
+      losStatus,
+      aimShield: async (bb) => { shieldN += 1; bb._shieldUseActive = true; bb.usingHeldItem = true; return true; },
+      blazeFarmMicroStep: async (bb, mc, target) => { bb.entity.position = new Vec3(target.x, target.y, target.z); return { moved: true, reason: "step" }; },
+      digSolid: async (bb, mc, x, y, z) => { digs.push(`${x},${y},${z}`); digCalled = true; if (!digFail && !nullVerify) w.set(x, y, z, "air"); return !digFail; },
+      blockAt: (bb, x, y, z) => (nullVerify && digCalled && x === 2 && y === 49 && z === 0 ? null : bb.blockAt(new Vec3(x, y, z))),
+    });
+    const eye = { x: 2, y: 49, z: 0, kind: "eye" };
+    const feet = { x: 2, y: 48, z: 0, kind: "feet" };
+    const plan = { coverCell: { x: 0, y: 48, z: 0 }, peekCell: { x: 1, y: 48, z: 0 }, notchCol: { x: 2, y: 48, z: 0 }, blocks: oneBlock ? [eye] : [eye, feet], peekPath: null, retreatCell: { x: 0, y: 48, z: 0 }, edgeTarget: pack[0] };
+    const st = {};
+    const ctx = { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: Date.now() + 3000, log: (m) => logs.push(m) };
+    const out = await v2m216.executeLocalPeekNotch(b, st, ctx, pack, deps, plan);
+    return { out, st, w, b, digs, logs, shieldN: () => shieldN, shieldCount: shieldN, plan };
+  };
+
+  {
+    const okN = await runNotchFixture217b();
+    const nullN = await runNotchFixture217b({ nullVerify: true });
+    const simF = mkNotchFixture217("ok");
+    simF.pack.forEach((blaze, ix) => { blaze.position.z = 2.5 + ix * 0.2; });
+    const ctxSim = { spawnerPos: new Vec3(5, 48, 0), now: Date.now(), mcData: mc216 };
+    const simPlan = v2m216.findLocalPeekNotchPlan(simF.b, {}, ctxSim, simF.pack, v2Deps216(simF.b), notchScan217);
+    check(
+      "iter217b executeLocalPeekNotch re-checks live open===0 before 2nd block of 1x2, requires loaded non-null air block (verify-null fails safely), requires 1<=open<=2 in sim and post-dig, and always raises shield + verifies coverCell return",
+      okN.out?.ok === true && okN.out.blocks === 1 && okN.digs.join("|") === "2,49,0" && okN.w.nameAt(2, 48, 0) === "nether_bricks" &&
+        okN.out.coverReturn === true && Math.floor(okN.b.entity.position.x) === 0 && okN.shieldCount >= 2 && okN.logs.some((m) => /ret=1/.test(m)) &&
+        nullN.out?.ok === false && nullN.out.reason === "verify-null" && nullN.out.blocks === 0 && nullN.digs.join("|") === "2,49,0" &&
+        Object.keys(nullN.st._blazeV2NotchVeto || {}).includes("4,48,0|blk:2,49,0") && nullN.out.coverReturn === true && simPlan == null,
+      `ok=${JSON.stringify({ ok: okN.out?.ok, reason: okN.out.reason, blocks: okN.out.blocks, ret: okN.out.coverReturn })} digs=${okN.digs.join("|")} null=${nullN.out?.reason}/${nullN.digs.join("|")}/${Object.keys(nullN.st._blazeV2NotchVeto || {}).join("|")} sim=${JSON.stringify(simPlan)} logs=${okN.logs.concat(nullN.logs).join("|")}`
+    );
+  }
+
+  {
+    const digFailN = await runNotchFixture217b({ digFail: true });
+    const losClosedN = await runNotchFixture217b({ spawnerOnly: true, oneBlock: true });
+    const digKeys = Object.keys(digFailN.st._blazeV2NotchVeto || {});
+    const losKeys = Object.keys(losClosedN.st._blazeV2NotchVeto || {});
+    const baseF = mkNotchFixture217("ok");
+    const ctxV = { spawnerPos: new Vec3(5, 48, 0), now: Date.now(), mcData: mc216 };
+    const basePlan = v2m216.findLocalPeekNotchPlan(baseF.b, {}, ctxV, baseF.pack, v2Deps216(baseF.b), notchScan217);
+    const spawnerV = "5,48,0";
+    const baseCol = basePlan ? key216(basePlan.notchCol.x, basePlan.notchCol.y, basePlan.notchCol.z) : "";
+    const baseCover = basePlan ? key216(basePlan.coverCell.x, basePlan.coverCell.y, basePlan.coverCell.z) : "";
+    const colVeto = `${spawnerV}|col:${baseCol}`;
+    const blkVeto = `${spawnerV}|blk:3,49,0`;
+    const usesBaseCol = (plan) => !!(plan && key216(plan.notchCol.x, plan.notchCol.y, plan.notchCol.z) === baseCol);
+    const usesBasePair = (plan) => !!(plan && usesBaseCol(plan) && key216(plan.coverCell.x, plan.coverCell.y, plan.coverCell.z) === baseCover);
+    const stCol = { _blazeV2NotchVeto: { [colVeto]: { reason: "los-closed", at: Date.now(), until: Date.now() + 60000 } } };
+    const fCol = mkNotchFixture217("ok");
+    const planCol = v2m216.findLocalPeekNotchPlan(fCol.b, stCol, ctxV, fCol.pack, v2Deps216(fCol.b), notchScan217);
+    const stBlk = { _blazeV2NotchVeto: { [blkVeto]: { reason: "dig-failed", at: Date.now(), until: Date.now() + 60000 } } };
+    const fBlk = mkNotchFixture217("ok");
+    const planBlk = v2m216.findLocalPeekNotchPlan(fBlk.b, stBlk, ctxV, fBlk.pack, v2Deps216(fBlk.b), notchScan217);
+    const foreignMove = `${spawnerV}|0,48,0|${baseCol}`;
+    const stMoveForeign = { _blazeV2NotchVeto: { [foreignMove]: { reason: "move-failed", at: Date.now(), until: Date.now() + 60000 } } };
+    const fMoveForeign = mkNotchFixture217("ok");
+    const planMoveForeign = v2m216.findLocalPeekNotchPlan(fMoveForeign.b, stMoveForeign, ctxV, fMoveForeign.pack, v2Deps216(fMoveForeign.b), notchScan217);
+    const exactMove = `${spawnerV}|${baseCover}|${baseCol}`;
+    const stMoveExact = { _blazeV2NotchVeto: { [exactMove]: { reason: "move-failed", at: Date.now(), until: Date.now() + 60000 } } };
+    const fMoveExact = mkNotchFixture217("ok");
+    const planMoveExact = v2m216.findLocalPeekNotchPlan(fMoveExact.b, stMoveExact, ctxV, fMoveExact.pack, v2Deps216(fMoveExact.b), notchScan217);
+    check(
+      "iter217b notch dig-failed/los-closed veto is keyed by block/column (blocking retries from adjacent coverCell) while move-failed remains cover-scoped",
+      digFailN.out?.reason === "dig-failed" && digKeys.includes("4,48,0|blk:2,49,0") &&
+        losClosedN.out?.reason === "los-closed" && losKeys.includes("4,48,0|col:2,48,0") &&
+        !!basePlan && !usesBaseCol(planCol) && !(planBlk && (planBlk.blocks || []).some((cell) => key216(cell.x, cell.y, cell.z) === "3,49,0")) &&
+        usesBasePair(planMoveForeign) && !usesBasePair(planMoveExact),
+      `dig=${digFailN.out?.reason}/${digKeys.join("|")} los=${losClosedN.out?.reason}/${losKeys.join("|")} base=${JSON.stringify(basePlan && { cover: basePlan.coverCell, col: basePlan.notchCol })} col=${JSON.stringify(planCol)} blk=${JSON.stringify(planBlk)} mf=${JSON.stringify(planMoveForeign)} me=${JSON.stringify(planMoveExact)}`
+    );
+  }
+
   }
 
   }

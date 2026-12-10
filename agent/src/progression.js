@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood, toolRemainingUses, cheapestAdequatePick } from "./actions.js";
+import { executeAction, equipBestWeapon, equipBestShield, huntPassive, isLavaSource, routeWet, floodZoneHit, consumeFood, toolRemainingUses, cheapestAdequatePick, huntWeaponDamage } from "./actions.js";
 import { act, bump, getAct, getCounters } from "./runstate.js";
 import { stepStale } from "./stepctl.js";
 import { bossCombatTick, crystalClearTick, isBossMobName, mobName, hasBow, hasArrows, equipBestBow } from "./boss-combat.js";
@@ -28067,6 +28067,62 @@ function split5MeleeBreakCell(bot, threatPos) {
   return best && (best.gain > 0.05 || best.score > 0.7) ? best : null;
 }
 
+function split5DropOpenAtLeast4(bot, x, y, z) {
+  if (![x, y, z].every(Number.isFinite) || typeof bot?.blockAt !== "function") return false;
+  for (let dy = 1; dy <= 4; dy++) {
+    let b = null;
+    try {
+      b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y) - dy, Math.floor(z)));
+    } catch {
+      return false;
+    }
+    if (!b) return false;
+    if (b.boundingBox === "block" && !/^(air|cave_air|void_air)$/.test(String(b.name || ""))) return false;
+  }
+  return true;
+}
+
+function split5DropEdgeKnockbackGuard(bot, threatPos, threatName) {
+  const me = bot?.entity?.position;
+  if (!me || !threatPos || !(Number(bot?.health ?? 20) < 18)) return false;
+  if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(String(threatName || ""))) return false;
+  const d = dist3(me, threatPos);
+  const dy = Math.abs(Number(threatPos.y) - Number(me.y));
+  if (!Number.isFinite(d) || d > 3.6 || dy > 2.2) return false;
+  if (!split5HasShield(bot)) return false;
+  const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+  if (!(Number(armorPoints(worn) || 0) <= 0)) return false;
+  const p = me.floored ? me.floored() : { x: Math.floor(me.x), y: Math.floor(me.y), z: Math.floor(me.z) };
+  const tx = Number(threatPos.x) - Number(me.x);
+  const tz = Number(threatPos.z) - Number(me.z);
+  const len = Math.hypot(tx, tz) || 1;
+  let supportedNear = 0;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      if (!split5DropOpenAtLeast4(bot, p.x + dx, p.y, p.z + dz)) supportedNear += 1;
+    }
+  }
+  if (supportedNear < 2) return false;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      const toward = (dx * tx + dz * tz) / len;
+      if (toward > 0.15) continue;
+      if (split5DropOpenAtLeast4(bot, p.x + dx, p.y, p.z + dz)) return true;
+    }
+  }
+  return false;
+}
+
+function split5MeleeFinishConfirmed(bot, entity) {
+  const hp = Number(entity?.health ?? entity?.hp);
+  if (!Number.isFinite(hp) || hp <= 0) return false;
+  const items = bot?.inventory?.items?.() || [];
+  const weapon = bot?.heldItem?.name || items.find((i) => /_sword|_axe|trident/.test(i?.name || ""))?.name || "";
+  return huntWeaponDamage(weapon) >= hp;
+}
+
 async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = null, deadline = Infinity, opts = null) {
   const shieldActiveAtEntry = bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
   const threatPos = threat?.e?.position || threat?.position || null;
@@ -28407,13 +28463,15 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const inReach = !!(entity?.position && me && d <= 3.6 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
     return !inReach;
   };
-  // A raised shield is armor at hp<=12: never spend it on a trade when an
+  // A raised shield is armor at hp<=13: never spend it on a trade when an
   // unpinned melee body still leaves a breakaway cell. A truly pinned body
   // keeps the counterhit — that is the iter154/CombatReflex last resort.
   const lowHpShieldedArmorless = () => {
     if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(threatName)) return false;
     const hp = Number(bot?.health ?? 20);
-    if (!(hp <= 12)) return false;
+    if (!(hp <= 13)) return false;
+    const hurtEvidence = Number(bot?._lastHurtAt || 0) > 0 || hurtByBanned || combatBanFresh;
+    if (threatName === "wither_skeleton" && hp > 12 && !hurtEvidence) return false;
     if (!split5HasShield(bot)) return false;
     const meLow = bot?.entity?.position;
     const dLow = meLow && threatPos ? dist3(meLow, threatPos) : Infinity;
@@ -28430,8 +28488,9 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     return Number.isFinite(armor) && armor <= 0;
   };
   const lowHpPinnedShieldHold = () => lowHpShieldedArmorless() && !split5MeleeBreakCell(bot, threatPos);
+  const dropEdgeCounterBlocked = () => split5DropEdgeKnockbackGuard(bot, threatPos, threatName) && !split5MeleeFinishConfirmed(bot, entity);
   if (lowHpPinnedShieldHold()) {
-    // At armor=0/hp<=12 a close melee swing windup owns every tick: spending
+    // At armor=0/hp<=13 a close melee swing windup owns every tick: spending
     // 520ms on a wall drops the very shield that is keeping the bot alive.
     await split5AimShield(bot, threatPos, { force: true });
     return split5FarmResult(`blaze melee-threat shield-hold ${threatName}`, rods);
@@ -28470,6 +28529,10 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const meFresh = bot?.entity?.position;
     const dFresh = meFresh && threatPos ? dist3(meFresh, threatPos) : Infinity;
     const canCounterFresh = !!(entity?.position && meFresh && dFresh <= 3.4 && Math.abs((entity.position?.y ?? meFresh.y) - meFresh.y) <= 2.4 && split5LineOfSight(bot, meFresh, entity.position));
+    if (canCounterFresh && dropEdgeCounterBlocked()) {
+      await split5AimShield(bot, threatPos, { force: true });
+      return split5FarmResult(`blaze melee-threat shield-hold ${threatName}`, rods);
+    }
     if (canCounterFresh && typeof bot.attack === "function") {
       const weaponFresh = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weaponFresh || bot.heldItem) {
@@ -28509,6 +28572,10 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     const me = bot?.entity?.position;
     const d = me && threatPos ? dist3(me, threatPos) : Infinity;
     const canCounter = !!(entity?.position && me && d <= 3.4 && Math.abs((entity.position?.y ?? me.y) - me.y) <= 2.4 && split5LineOfSight(bot, me, entity.position));
+    if (canCounter && dropEdgeCounterBlocked()) {
+      await split5AimShield(bot, threatPos, { force: true });
+      return split5FarmResult(`blaze melee-threat shield-hold ${threatName}`, rods);
+    }
     if (canCounter && typeof bot.attack === "function") {
       const weapon = await split5EnsureWeapon(bot, mcData).catch(() => null);
       if (weapon || bot.heldItem) {
