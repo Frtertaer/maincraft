@@ -36,6 +36,8 @@ import {
   phaseRank,
   foodNutrition,
 } from "./insurance.js";
+import { createUtilityPlanner } from "./planner/goal-planner.js";
+import { equipArmorPreservingGold } from "./stages/nether/equipment.js";
 
 const pathfinder = pkgPathfinder.pathfinder || pkgPathfinder.default?.pathfinder || pkgPathfinder;
 const collectPlugin = pkgCollect.plugin || pkgCollect.default?.plugin || pkgCollect.default || pkgCollect;
@@ -307,6 +309,9 @@ async function main() {
   // keepalive and used to kill every run as CONNECTION_LOST. connect() can
   // re-attach a fresh bot while splits, milestones and the ledger persist.
   const state = { phase: "wood", milestones: [], boss: { allowStickTp: false }, _strat: seeded };
+  const utilityPlanner =
+    process.env.CLEAR_PLANNER === "utility" ? createUtilityPlanner({ progressionStep, detectPhase, log }) : null;
+  let connectionGeneration = 0;
   let bot = null;
   let combat = null;
   let mcData = null;
@@ -393,6 +398,7 @@ async function main() {
       }
       connectionDead = true;
       fireConnLost();
+      utilityPlanner?.handleDisconnect();
       try {
         cancelSteps(nb);
       } catch {
@@ -409,6 +415,7 @@ async function main() {
       }
       connectionDead = true;
       fireConnLost();
+      utilityPlanner?.handleDisconnect();
       try {
         cancelSteps(nb);
       } catch {
@@ -431,6 +438,8 @@ async function main() {
     combat.setMode("auto");
     combat.start();
     state.combat = combat;
+    connectionGeneration += 1;
+    utilityPlanner?.attach({ bot: nb, mcData, state, combat, generation: connectionGeneration, phase: state.phase });
     installStepGuards(nb);
     // Same drowning reflex as the other runner. A food hunt stays inside one
     // step, so the governor never sees the lake until the bot is already dead.
@@ -900,7 +909,7 @@ async function main() {
       Date.now() - (state._govArmorT || 0) > 30000
     ) {
       state._govArmorT = Date.now();
-      await equipAllArmor(bot).catch(() => {});
+      await (utilityPlanner ? equipArmorPreservingGold(bot) : equipAllArmor(bot)).catch(() => {});
     }
     // justDied still has the corpse to consider. A 96-block relocate
     // here walks the naked respawn away from the drops, then back.
@@ -1337,7 +1346,9 @@ async function main() {
     }
     let step = { ok: false, phase: phaseBefore, message: "no step" };
     let stepTimer;
-    const work = runStep(bot, () => progressionStep(bot, mcData, state, log));
+    const work = runStep(bot, () =>
+      utilityPlanner ? utilityPlanner.step({ phase: phaseBefore }) : progressionStep(bot, mcData, state, log)
+    );
     // pre-step anchor: the pace below compares `sp` against this to tell a
     // step that actually moved (fast-next) from an idle no-op.
     const stepFrom = bot.entity?.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
@@ -1351,6 +1362,7 @@ async function main() {
         connLost(),
         new Promise((_, reject) => {
           stepTimer = setTimeout(() => {
+            utilityPlanner?.control?.abort?.("step-budget");
             cancelSteps(bot);
             reject(new Error("step budget 100s"));
           }, 100000);
@@ -1426,7 +1438,7 @@ async function main() {
 
     // stuck → Opus one step (rate-limit; diamond strip can legitimately take many steps)
     const stuckThresh = phaseAfter === "diamond" || phaseAfter === "portal" || phaseAfter === "nether" ? 20 : 12;
-    if (samePhaseSteps >= stuckThresh && brain && llmOk) {
+    if (samePhaseSteps >= stuckThresh && brain && llmOk && (!utilityPlanner || !state.plannerModuleOwned)) {
       log("STUCK — Opus brain.step()");
       act("brainStep");
       try {

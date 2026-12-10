@@ -1,0 +1,316 @@
+import { MotionControl } from "./control.js";
+import { LegacyAdapter } from "./legacy.js";
+import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
+import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, yielded } from "./stage.js";
+import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
+
+function normalizeEstimate(raw) {
+  if (Number.isFinite(raw)) return { deficit: raw, cost: 1, utility: raw, goal: null };
+  const r = raw && typeof raw === "object" ? raw : {};
+  const deficit = Number.isFinite(Number(r.deficit)) ? Number(r.deficit) : 0;
+  const cost = Math.max(0.001, Number.isFinite(Number(r.cost)) ? Number(r.cost) : 1);
+  const utility = Number.isFinite(Number(r.utility)) ? Number(r.utility) : deficit / cost;
+  return { ...r, deficit, cost, utility };
+}
+
+/**
+ * Small utility/goal planner. It scores deficit reduction per unit time,
+ * keeps the incumbent on close scores (hysteresis), cool downs repeatedly
+ * rejected routes, and treats the legacy progression ladder as exactly one
+ * fallback candidate — never as a second concurrent owner.
+ */
+export class UtilityGoalPlanner {
+  constructor({
+    modules = [],
+    legacyAdapter = null,
+    control = null,
+    fireTracker = null,
+    detectPhase = null,
+    log = () => {},
+    hysteresis = 0.12,
+    cooldownMs = 45000,
+    now = Date.now,
+  } = {}) {
+    this.modules = [];
+    for (const module of modules) this.register(module);
+    this.legacyAdapter = legacyAdapter;
+    this.control = control || new MotionControl({ now });
+    this.fireTracker = fireTracker || new FireResistanceTracker({ now });
+    this.detectPhase = detectPhase;
+    this.log = log;
+    this.hysteresis = Math.max(0, Number(hysteresis) || 0);
+    this.cooldownMs = Math.max(1000, Number(cooldownMs) || 45000);
+    this.now = now;
+    this.bot = null;
+    this.mcData = null;
+    this.state = null;
+    this.combat = null;
+    this.lastModuleId = null;
+    this.lastModuleAt = 0;
+    this.lastEstimate = null;
+    this._routeFailures = new Map();
+    this._routeCooldowns = new Map();
+  }
+
+  register(module) {
+    if (!module?.id || typeof module.step !== "function") throw new Error("planner module needs id and step()");
+    this.modules.push(module);
+    return module;
+  }
+
+  attach({ bot, mcData, state, combat, generation = null, log = null } = {}) {
+    if (bot) this.bot = bot;
+    if (mcData) this.mcData = mcData;
+    if (state) this.state = state;
+    if (combat) this.combat = combat;
+    if (log) this.log = log;
+    if (generation != null) this.control.setGeneration(Number(generation));
+    if (this.bot) this.fireTracker.attach(this.bot);
+    if (this.combat && typeof this.combat.setOwnershipControl === "function") {
+      this.combat.setOwnershipControl(this.control);
+    }
+    return this;
+  }
+
+  handleDisconnect() {
+    this.control.abort("connection-lost");
+    this.fireTracker.reconnect();
+    this._lastSnapshotHp = null;
+    if (this.combat && typeof this.combat.releaseFight === "function") {
+      try {
+        this.combat.releaseFight();
+      } catch {
+        /* combat may already be down with the socket */
+      }
+    }
+  }
+
+  snapshot(bot = this.bot, state = this.state) {
+    return collectSnapshot(bot, state, { fireTracker: this.fireTracker });
+  }
+
+  _phase(bot, state) {
+    try {
+      if (typeof this.detectPhase === "function") return this.detectPhase(bot);
+    } catch {
+      /* fall back to state below */
+    }
+    return state?.phase || bot?._plannerPhase || "wood";
+  }
+
+  _emergencyReason(snapshot) {
+    if (!snapshot) return null;
+    if (snapshot.lava?.feet || snapshot.lava?.head) return "lava-contact";
+    if (snapshot.oxygenLevel != null && snapshot.oxygenLevel <= 4) return "low-air";
+    if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
+    if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
+    const contact = snapshot.criticalContact;
+    if (contact && (contact.distance <= 1.2 || contact.name !== "blaze")) return `critical-contact:${contact.name}`;
+    return null;
+  }
+
+  async _emergencyStep(bot, reason) {
+    const token = this.control.acquire("planner:emergency");
+    if (!token) return yielded(`emergency ${reason} — owner busy`, { phase: this._phase(bot, this.state) });
+    try {
+      this.control.assertOwner(token);
+      try {
+        bot.pathfinder?.setGoal?.(null);
+      } catch {
+        /* pathfinder may not be ready */
+      }
+      try {
+        bot.clearControlStates?.();
+      } catch {
+        /* controls may be absent in a mock */
+      }
+      if (/lava|air/.test(reason)) {
+        try {
+          bot.setControlState?.("jump", true);
+        } catch {
+          /* best-effort swim reflex */
+        }
+      }
+      return yielded(`emergency ${reason}`, { phase: this._phase(bot, this.state) });
+    } finally {
+      this.control.release(token);
+    }
+  }
+
+  _routeKey(module, result) {
+    const reason = result?.reason || result?.route || result?.message || "blocked";
+    return `${module.id}:${String(reason).slice(0, 80)}`;
+  }
+
+  _cooldownActive(module, now) {
+    for (const [key, until] of this._routeCooldowns.entries()) {
+      if (until <= now) {
+        this._routeCooldowns.delete(key);
+        this._routeFailures.delete(key);
+      }
+    }
+    const prefix = `${module.id}:`;
+    for (const [key, until] of this._routeCooldowns.entries()) {
+      if (key.startsWith(prefix) && until > now) return key;
+    }
+    return null;
+  }
+
+  _noteResult(module, result, now) {
+    if (result?.status !== STAGE_STATUS.BLOCKED) {
+      for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
+      return;
+    }
+    const key = this._routeKey(module, result);
+    const n = (this._routeFailures.get(key) || 0) + 1;
+    this._routeFailures.set(key, n);
+    if (n >= 2) {
+      this._routeCooldowns.set(key, now + this.cooldownMs);
+      this.log?.(`[planner] route cooldown ${key} after ${n} refusals`);
+    }
+  }
+
+  _estimate(module, ctx) {
+    try {
+      if (typeof module.estimate === "function") return normalizeEstimate(module.estimate(ctx.snapshot, ctx));
+      if (typeof module.utility === "function") return normalizeEstimate(module.utility(ctx.snapshot, ctx));
+    } catch (err) {
+      return { deficit: 0, cost: 1, utility: 0, goal: null, error: err?.message || String(err) };
+    }
+    return { deficit: 1, cost: 1, utility: 1, goal: null };
+  }
+
+  _choose(candidates) {
+    if (!candidates.length) return null;
+    const sorted = [...candidates].sort((a, b) => b.estimate.utility - a.estimate.utility);
+    const best = sorted[0];
+    const incumbent = candidates.find((c) => c.module.id === this.lastModuleId);
+    if (incumbent && incumbent.module.id !== best.module.id && incumbent.estimate.utility + this.hysteresis >= best.estimate.utility) {
+      return incumbent;
+    }
+    return best;
+  }
+
+  async _legacyStep(bot, mcData, state, log) {
+    if (!this.legacyAdapter) return { ok: false, phase: this._phase(bot, state), message: "no legacy adapter" };
+    return await this.legacyAdapter.step(bot, mcData, state, log);
+  }
+
+  async step(bot = this.bot, mcData = this.mcData, state = this.state, log = this.log) {
+    // Integrations may call step() after attach(), or pass a small options
+    // object such as { phase }. Treat that object as a hint, never as a bot.
+    if (bot && !bot.entity && !bot.inventory && this.bot) {
+      bot = this.bot;
+      mcData = this.mcData;
+      state = this.state;
+      log = this.log;
+    }
+    if (!bot?.entity) return { ok: false, phase: state?.phase || "wood", message: "planner has no entity" };
+    if (this.bot !== bot || this.state !== state || this.mcData !== mcData) {
+      this.attach({ bot, mcData, state, combat: state?.combat || this.combat, log });
+    }
+    const phase = this._phase(bot, state);
+    const snapshot = collectSnapshot(bot, state, { fireTracker: this.fireTracker });
+    const emergency = this._emergencyReason(snapshot);
+    this._lastSnapshotHp = snapshot.hp;
+    if (emergency) {
+      const result = await this._emergencyStep(bot, emergency);
+      return toProgressionResult(result, phase);
+    }
+
+    const baseCtx = {
+      planner: this,
+      bot,
+      control: this.control,
+      fireTracker: this.fireTracker,
+      legacyAdapter: this.legacyAdapter,
+      combat: state?.combat || this.combat,
+      mcData,
+      state,
+      log,
+      phase,
+      snapshot,
+      refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: this.fireTracker }),
+      now: this.now(),
+    };
+
+    const now = this.now();
+    const candidates = [];
+    const coolingDown = [];
+    for (const module of this.modules) {
+      let runnable = false;
+      let moduleDone = false;
+      try {
+        moduleDone = module.isDone(baseCtx) === true;
+        runnable = !moduleDone && module.canRun(baseCtx) === true;
+      } catch {
+        runnable = false;
+      }
+      if (!runnable) continue;
+      if (this._cooldownActive(module, now)) {
+        coolingDown.push(module);
+        continue;
+      }
+      candidates.push({ module, estimate: this._estimate(module, baseCtx) });
+    }
+
+    const chosen = this._choose(candidates.filter((c) => c.estimate.utility > 0 || c.estimate.deficit > 0));
+    if (!chosen && coolingDown.length) {
+      // A migrated module owns its goal even while one route is cooling down.
+      // Cooling down must never reopen the old naked progression.js farm path.
+      const result = yielded(`${coolingDown[0].id} route cooldown — holding migrated scope`, { phase });
+      return toProgressionResult(result, phase);
+    }
+    if (!chosen) {
+      const legacy = await this._legacyStep(bot, mcData, state, log);
+      if (state) state.plannerModuleOwned = false;
+      this.lastModuleId = null;
+      this.lastEstimate = null;
+      return legacy;
+    }
+
+    const owner = `planner:${chosen.module.id}`;
+    const token = this.control.acquire(owner);
+    if (!token) {
+      return toProgressionResult(yielded(`${chosen.module.id} waiting for movement owner`, { phase }), phase);
+    }
+    let result;
+    try {
+      this.control.assertOwner(token);
+      const stepCtx = { ...baseCtx, token, module: chosen.module, estimate: chosen.estimate };
+      result = normalizeStageResult(await chosen.module.step(bot, stepCtx), `${chosen.module.id} empty step`);
+      this.control.assertOwner(token);
+    } catch (err) {
+      result = stageResult(STAGE_STATUS.BLOCKED, `${chosen.module.id} crash: ${err?.message || err}`, {
+        phase,
+        reason: "crash",
+      });
+    } finally {
+      this.control.release(token);
+    }
+
+    this._noteResult(chosen.module, result, now);
+    if (state) state.plannerModuleOwned = true;
+    this.lastModuleId = chosen.module.id;
+    this.lastModuleAt = now;
+    this.lastEstimate = chosen.estimate;
+    return toProgressionResult({ phase, ...result }, phase);
+  }
+
+  /** True while a migrated module is the incumbent; used to keep the old LLM brain out of its body window. */
+  shouldSuppressBrain(maxAgeMs = 30000) {
+    return !!this.lastModuleId && this.now() - this.lastModuleAt <= maxAgeMs;
+  }
+}
+
+export function createUtilityPlanner({ progressionStep, detectPhase = null, log = () => {}, modules = null, ...opts } = {}) {
+  const legacyAdapter = new LegacyAdapter(progressionStep);
+  const plannerModules = modules || [createNetherExpeditionStage()];
+  return new UtilityGoalPlanner({
+    modules: plannerModules,
+    legacyAdapter,
+    detectPhase,
+    log,
+    ...opts,
+  });
+}

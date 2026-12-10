@@ -138,6 +138,12 @@ export class RunHarness {
     this.serverDir = process.env.MC_SERVER_DIR || path.join(REPO, "server");
     this.worldName = process.env.MC_WORLD_NAME || "speedrun1";
     this.noCheckpoint = process.env.RUN_NO_CHECKPOINT === "1";
+    this.runTarget = String(process.env.RUN_TARGET || "").toLowerCase() || null;
+    this.targetMetrics = {
+      preparationMs: null,
+      fortressSearchMs: null,
+      firstPreparedFightToSevenMs: null,
+    };
 
     this.bot = null;
     this.state = null;
@@ -904,6 +910,10 @@ export class RunHarness {
         if (this._count(bot, "blaze_rod") >= 7) {
           s.split5_blaze_rods.passedAt = elapsed;
           this.event("split", `SPLIT_5 passed ${fmtClock(elapsed)}`);
+          this._updateSplit5TargetMetrics(elapsed);
+          if (this.runTarget === "split5" && this.deaths === 0 && !this.stopReason) {
+            this._stop("TARGET_REACHED");
+          }
         } else if (elapsed - this._netherEntryElapsed > this.split5Ms) {
           this._stop("SPLIT_5_TIMEOUT");
         }
@@ -1569,6 +1579,24 @@ export class RunHarness {
     }
   }
 
+  _updateSplit5TargetMetrics(elapsed) {
+    const entryElapsed = this.splits?.split4_nether_entry?.passedAt;
+    if (entryElapsed != null) this.targetMetrics.preparationMs = Math.max(0, entryElapsed);
+    const entryWall = entryElapsed != null ? this.t0 + entryElapsed : null;
+    const fortressAt =
+      Number(this.state?.plannerMetrics?.fortressFoundAt || 0) ||
+      Number(this.state?.fortressContact?.at || this.state?.fortressContact?.t || 0) ||
+      null;
+    if (entryWall != null && fortressAt) this.targetMetrics.fortressSearchMs = Math.max(0, fortressAt - entryWall);
+    const firstFightAt = Number(this.state?.plannerMetrics?.firstPreparedFightAt || 0) || null;
+    if (firstFightAt) this.targetMetrics.firstPreparedFightToSevenMs = Math.max(0, Date.now() - firstFightAt);
+    this.event(
+      "target_metrics",
+      `prep=${this.targetMetrics.preparationMs != null ? fmtClock(this.targetMetrics.preparationMs) : "?"} fortress=${this.targetMetrics.fortressSearchMs != null ? fmtClock(this.targetMetrics.fortressSearchMs) : "?"} fight7=${this.targetMetrics.firstPreparedFightToSevenMs != null ? fmtClock(this.targetMetrics.firstPreparedFightToSevenMs) : "?"}`
+    );
+    return this.targetMetrics;
+  }
+
   finalizeReason({ clear, connectionDead } = {}) {
     if (this.stopReason) return this.stopReason;
     if (clear) return "CLEAR";
@@ -1628,6 +1656,13 @@ export class RunHarness {
       `- SWE root cause (engineer notes): _to be filled in after review_`,
     ];
 
+    const targetMetricRows =
+      this.runTarget === "split5"
+        ? `\n| split5_preparation | ${this.targetMetrics.preparationMs != null ? fmtClock(this.targetMetrics.preparationMs) : "—"} |` +
+          `\n| split5_fortress_search | ${this.targetMetrics.fortressSearchMs != null ? fmtClock(this.targetMetrics.fortressSearchMs) : "—"} |` +
+          `\n| split5_first_fight_to_7_rods | ${this.targetMetrics.firstPreparedFightToSevenMs != null ? fmtClock(this.targetMetrics.firstPreparedFightToSevenMs) : "—"} |`
+        : "";
+
     const md = `# Benchmark Run — ${runId}
 
 ## Summary
@@ -1649,7 +1684,7 @@ export class RunHarness {
 | food | ${food} |
 | food_bank | ${this.bot ? this._foodPts(bot) : "?"} (cooked ${this.bot ? this._cookedPts(bot) : "?"}) |
 | llmOk | ${ctx.llmOk === true} |
-| checkpoint | ${this.checkpointInfo ? `saved -> checkpoints/${this.checkpointInfo.tag}` : "not reached"} |
+| checkpoint | ${this.checkpointInfo ? `saved -> checkpoints/${this.checkpointInfo.tag}` : "not reached"} |${targetMetricRows}
 
 ### Inventory (final)
 ${inv.length ? inv.map((i) => `- ${i}`).join("\n") : "_empty_"}
@@ -1728,6 +1763,8 @@ ${autoAnalysis.join("\n")}
         return `wall cap ${(this.wallCapMs / 60000).toFixed(0)}m reached under active-clock mode — host parks consumed the real-time budget`;
       case "CLEAR":
         return "dragon clear achieved";
+      case "TARGET_REACHED":
+        return `RUN_TARGET ${this.runTarget || "target"} reached with deaths=${this.deaths}`;
       case "CONNECTION_LOST":
         return "connection ended/kicked";
       default:

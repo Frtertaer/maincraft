@@ -489,9 +489,63 @@ export class CombatReflex {
     }
   }
 
+  setOwnershipControl(control) {
+    this._ownershipControl = control || null;
+    return this;
+  }
+
+  _clearPreparedFight() {
+    this._fightOwnerToken = null;
+    this._fightOwnerControl = null;
+    this._fightTargetId = null;
+  }
+
+  fightOwner() {
+    return this._fightOwnerToken || null;
+  }
+
+  assertFightOwner(token = this._fightOwnerToken) {
+    if (!token || token !== this._fightOwnerToken) throw new Error("no prepared fight owner");
+    const control = this._fightOwnerControl || this._ownershipControl;
+    if (!control) throw new Error("prepared fight has no ownership control");
+    return control.assertOwner(token);
+  }
+
+  validateFightOwner() {
+    try {
+      this.assertFightOwner();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  releaseFight(token = null) {
+    if (!this._fightOwnerToken) return false;
+    if (token && token !== this._fightOwnerToken) return false;
+    const targetId = this._fightTargetId;
+    this._clearPreparedFight();
+    if (targetId != null && this._lockedId === targetId) {
+      this._lockedId = null;
+      this._engagedUntil = 0;
+    }
+    return true;
+  }
+
   engage(options = {}) {
     const target = options.entity || this._pickBestThreat(options);
     if (!target) return false;
+    const ownerToken = options.ownerToken || options.owner || null;
+    const ownerControl = options.control || this._ownershipControl || null;
+    const prepared = ownerToken != null || options.prepared === true;
+    if (prepared) {
+      if (!ownerToken || !ownerControl || !ownerControl.isOwner(ownerToken)) return false;
+      this._fightOwnerToken = ownerToken;
+      this._fightOwnerControl = ownerControl;
+      this._fightTargetId = target.id ?? null;
+    } else if (this._fightTargetId != null && target.id !== this._fightTargetId) {
+      this._clearPreparedFight();
+    }
     this._lockedId = target.id;
     this._engagedUntil = Date.now() + (options.holdMs ?? this.cfg.holdMsAfterHit);
     this._stats.engages += 1;
