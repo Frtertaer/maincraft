@@ -28412,10 +28412,19 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   // keeps the counterhit — that is the iter154/CombatReflex last resort.
   const lowHpShieldedArmorless = () => {
     if (!/^(piglin|piglin_brute|wither_skeleton|hoglin|zoglin)$/.test(threatName)) return false;
-    if (threatName === "piglin" && !freshHurt && !hurtByBanned && !combatBanFresh) return false;
     const hp = Number(bot?.health ?? 20);
     if (!(hp <= 12)) return false;
     if (!split5HasShield(bot)) return false;
+    const meLow = bot?.entity?.position;
+    const dLow = meLow && threatPos ? dist3(meLow, threatPos) : Infinity;
+    const dyLow = meLow && threatPos ? Math.abs(Number(threatPos.y) - Number(meLow.y)) : Infinity;
+    if (!(dLow <= 3.6 && dyLow <= 2.4)) return false;
+    if (threatName === "piglin") {
+      const reflex = bot?._combatReflexInstance;
+      const aggroContact = reflex?._aggroPiglinContact?.(entity, dLow, Date.now()) === true || reflex?._piglinProvoked?.(entity) === true;
+      const declaredAngry = entity?.angry === true || entity?.aggressive === true || entity?.kind === "Hostile mobs";
+      if (!(freshHurt || hurtByBanned || combatBanFresh || aggroContact || declaredAngry)) return false;
+    }
     const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
     const armor = Number(armorPoints(worn) || 0);
     return Number.isFinite(armor) && armor <= 0;
@@ -35569,6 +35578,7 @@ async function split5BlazeFarmStepInner(bot, mcData, state, log, seed = {}) {
   const v2Deps = v2Ctx
     ? {
         armorPoints,
+        digSolid: nfDigSolid,
         blazeEntities: split5BlazeEntities,
         nearBlazes: split5NearBlazes,
         spawnerCrowdList: split5SpawnerCrowdList,

@@ -33242,6 +33242,177 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+  // iter217: generalized Nether-melee shield guards, 250ms shield readiness,
+  // non-contact wither deadlock release, and guarded local V2 peek-notches.
+  {
+    const wGuard = mkW216(true);
+    const bGuard = mkB216(wGuard, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 13 });
+    const rGuard = new CombatReflex216({ bot: bGuard, cfg: {}, log: () => {} });
+    const melee217 = (id, name, x = 2.4) => ({ id, name, type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, 0.5), width: 0.7, height: 1.9, velocity: new Vec3(0, 0, 0) });
+    const names217 = ["piglin", "piglin_brute", "hoglin", "zoglin", "wither_skeleton"];
+    const generalized = names217.every((name, ix) => rGuard._lowHpNetherMeleeShieldGuard(melee217(217001 + ix, name), 13, 2.2) === true) &&
+      names217.every((name, ix) => rGuard._lowHpNetherMeleeShieldGuard(melee217(217011 + ix, name), 14, 2.2) === (name === "wither_skeleton" ? false : false)) &&
+      rGuard._lowHpWitherShieldGuard(melee217(217021, "wither_skeleton"), 13, 2.2) === true;
+    const wEdge = mkW216(false);
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) if (!(x === -1 && z === 0)) wEdge.set(x, 47, z, "nether_bricks");
+    const bEdge = mkB216(wEdge, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 17 });
+    const rEdge = new CombatReflex216({ bot: bEdge, cfg: {}, log: () => {} });
+    const bruteEdge = melee217(217031, "piglin_brute", 2.1);
+    const dropGuard = rEdge._dropEdgeKnockbackGuard(bruteEdge, 17, 1.8) === true && rEdge._dropEdgeKnockbackGuard(bruteEdge, 18, 1.8) === false;
+    const wYield217 = mkW216(false);
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) wYield217.set(x, 47, z, "nether_bricks");
+    for (const [x, z] of [[-1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1]]) {
+      wYield217.set(x, 48, z, "nether_bricks");
+      wYield217.set(x, 49, z, "nether_bricks");
+    }
+    const bYield217 = mkB216(wYield217, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 12, food: 20 });
+    bYield217.entities[217041] = { id: 217041, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.9, 48, 0.5) };
+    bYield217.entities[217042] = { id: 217042, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(8.5, 48, 0.5) };
+    const outYield217 = await prog216.split5BlazeFarmStep(bYield217, mc216, { fortressContact: true }, () => {});
+    check(
+      "iter217 low-HP armorless shield guard covers piglin/hoglin/brute/zoglin at hp<=13 dist<=3.6 (and progression holds shield past 2500ms freshHurt expiry) plus drop-edge guard blocks melee trade near >=4-block drop",
+      generalized === true && dropGuard === true && outYield217?.message === "blaze melee-threat shield-hold piglin_brute" && bYield217._hist.includes("activate:true"),
+      `guard=${generalized} drop=${dropGuard} prog=${outYield217?.message} hist=${bYield217._hist.join(",").slice(0,140)}`
+    );
+  }
+
+  {
+    const bWarm = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    bWarm.quickBarSlot = 0;
+    const logsWarm = [];
+    const rWarm = new CombatReflex216({ bot: bWarm, cfg: {}, log: (m) => logsWarm.push(m) });
+    const t0 = Date.now();
+    bWarm._shieldUseActive = true;
+    bWarm.usingHeldItem = true;
+    rWarm._blocking = true;
+    rWarm._blockSince = t0;
+    rWarm._shieldUpAt = t0;
+    const warm64 = rWarm._shieldReady(t0 + 64);
+    const warm251 = rWarm._shieldReady(t0 + 251);
+    bWarm.usingHeldItem = false;
+    await rWarm._startBlock();
+    const spuriousKept = rWarm._shieldUpAt === t0 && rWarm._blocking === true;
+    rWarm._shieldDropReason = "stopBlock";
+    bWarm._shieldUseActive = false;
+    bWarm.usingHeldItem = false;
+    bWarm._lastHurtAt = Date.now();
+    bWarm.entities[217051] = { id: 217051, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, 0.5) };
+    rWarm._logCombatHurt(Date.now());
+    check(
+      "iter217 CombatReflex enforces 250ms shield-ready warmup, ignores spurious entity_status usingHeldItem=false without resetting _shieldUpAt, and logs dropReason in [combat-hurt]",
+      warm64 === false && warm251 === true && spuriousKept === true && logsWarm.some((m) => /\[combat-hurt\].*dropReason=stopBlock/.test(m)),
+      `warm=${warm64}/${warm251} kept=${spuriousKept} up=${rWarm._shieldUpAt}/${t0} logs=${logsWarm.join("|")}`
+    );
+  }
+
+  {
+    const bBan = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20 });
+    const logsBan = [];
+    const rBan = new CombatReflex216({ bot: bBan, cfg: {}, log: (m) => logsBan.push(m) });
+    const witherBan = { id: 217061, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(4.3, 48, 0.5), width: 0.7, height: 2.4, velocity: new Vec3(0, 0, 0) };
+    bBan.entities[217061] = witherBan;
+    const nowBan = Date.now();
+    bBan._attackBan = new Map([[217061, nowBan + 10000]]);
+    const closeFiltered = (rBan._closeMeleeThreats(8) || []).every((e) => e.id !== 217061);
+    const bannedOut = await rBan._witherSkeletonTactic(witherBan, 3.8, 20, nowBan);
+    bBan._attackBan.delete(217061);
+    rBan._witherNoProgress = { id: 217061, since: nowBan - 4100 };
+    rBan._lockedId = 217061;
+    bBan._combatInterruptUntil = nowBan + 341000;
+    bBan._combatInterruptTarget = "wither_skeleton";
+    const stallOut = await rBan._witherSkeletonTactic(witherBan, 3.8, 20, nowBan + 4200);
+    const banUntil = Number(bBan._attackBan?.get(217061) || 0);
+    witherBan.position = new Vec3(3.4, 48, 0.5);
+    const contactIgnored = rBan._attackBanNonContact(witherBan, 2.9, nowBan + 4300) === false;
+    check(
+      "iter217 CombatReflex honours _attackBan in _closeMeleeThreats/_witherSkeletonTactic when non-contact without freshHurt and releases stalled non-contact wither (>3.15m for >=4s at hp>=16) without 341s combat-interrupt lock",
+      closeFiltered === true && bannedOut === false && stallOut === false && banUntil > nowBan + 10000 && banUntil <= nowBan + 19200 &&
+        rBan._lockedId == null && !(bBan._combatInterruptUntil > nowBan + 4200) && contactIgnored === true && logsBan.some((m) => /wither non-contact stall -> ban 217061/.test(m)),
+      `close=${closeFiltered} out=${bannedOut}/${stallOut} ban=${banUntil - nowBan} lock=${rBan._lockedId} int=${bBan._combatInterruptUntil} logs=${logsBan.join("|")}`
+    );
+  }
+
+  const mkNotchFixture217 = (mode = "ok") => {
+    const w = mkW216(false);
+    for (let x = -1; x <= 7; x++) for (let z = -1; z <= 3; z++) w.set(x, 47, z, "nether_bricks");
+    w.set(3, 48, 2, "nether_bricks");
+    w.set(3, 49, 2, "nether_bricks");
+    w.set(4, 48, -1, "nether_bricks");
+    w.set(4, 49, -1, "nether_bricks");
+    w.set(3, 48, 0, "nether_bricks");
+    w.set(3, 49, 0, mode === "spawner" ? "spawner" : mode === "obsidian" ? "obsidian" : "nether_bricks");
+    if (mode === "spawner" || mode === "obsidian") w.set(3, 49, 2, mode === "spawner" ? "spawner" : "obsidian");
+    if (mode === "lava") {
+      w.set(4, 49, 0, "lava");
+      w.set(4, 49, 2, "lava");
+    }
+    const b = mkB216(w, new Vec3(0.5, 48, 3.5), [{ name: "stone_sword", count: 1 }, { name: "diamond_pickaxe", count: 1 }], { health: 20, food: 20 });
+    const pack = [blaze216(217101, 6.2, 0.5), blaze216(217102, 6.5, 0.8), blaze216(217103, 6.6, -2.0)];
+    for (const blaze of pack) b.entities[blaze.id] = blaze;
+    return { w, b, pack };
+  };
+  const notchScan217 = { lanes: [], rejected: { npVis: 1 }, reason: "no-lane", access: "local", nearMisses: [] };
+
+  {
+    const okF = mkNotchFixture217("ok");
+    const depsN = v2Deps216(okF.b);
+    const stN = {};
+    const ctxN = { spawnerPos: new Vec3(5, 48, 0), now: Date.now(), mcData: mc216 };
+    const plan = v2m216.findLocalPeekNotchPlan(okF.b, stN, ctxN, okF.pack, depsN, notchScan217);
+    const lavaF = mkNotchFixture217("lava");
+    const lavaPlan = v2m216.findLocalPeekNotchPlan(lavaF.b, {}, ctxN, lavaF.pack, v2Deps216(lavaF.b), notchScan217);
+    const spawnerF = mkNotchFixture217("spawner");
+    const spawnerPlan = v2m216.findLocalPeekNotchPlan(spawnerF.b, {}, ctxN, spawnerF.pack, v2Deps216(spawnerF.b), notchScan217);
+    const wrongScan = { lanes: [], rejected: { npVis: 0 }, reason: "no-lane" };
+    const noTrigger = v2m216.findLocalPeekNotchPlan(okF.b, stN, ctxN, okF.pack, depsN, wrongScan);
+    check(
+      "iter217 V2 findLocalPeekNotchPlan triggers only on npVis>0 with 0 lanes, prefers 1-block eye-level notch keeping cover open=0 and peek open<=2, and rejects lava-adjacent/spawner/non-whitelist blocks",
+      !!plan && plan.blocks?.length === 1 && plan.blocks[0]?.y === plan.peekCell?.y + 1 && plan.coverCell && plan.peekCell && noTrigger == null &&
+        lavaPlan == null && spawnerPlan == null,
+      `plan=${JSON.stringify(plan && { cover: plan.coverCell, peek: plan.peekCell, col: plan.notchCol, blocks: plan.blocks })} lava=${JSON.stringify(lavaPlan)} spawner=${JSON.stringify(spawnerPlan)} no=${JSON.stringify(noTrigger)}`
+    );
+  }
+
+  {
+    const okE = mkNotchFixture217("ok");
+    const logsN = [];
+    const digsN = [];
+    let demotedN = 0;
+    const ctxE = { spawnerPos: new Vec3(5, 48, 0), now: Date.now(), mcData: mc216, deadline: Date.now() + 5000, log: (m) => logsN.push(m) };
+    const notchLos217 = (w) => (from, to) => {
+      const opened = w.nameAt(3, 49, 0) === "air";
+      const atPeek = Math.floor(Number(from?.x)) === 2 && Math.floor(Number(from?.z)) === 0;
+      const visibleTarget = Number(to?.z) > -1;
+      return { open: !!(opened && atPeek && visibleTarget), partial: false, block: null };
+    };
+    const depsBase = {
+      aimShield: async (bb) => { bb._shieldUseActive = true; bb.usingHeldItem = true; return true; },
+      blazeFarmMicroStep: async (bb, mc, target) => { bb.entity.position = new Vec3(target.x, target.y, target.z); return { moved: true, reason: "step" }; },
+      digSolid: async (bb, mc, x, y, z) => { digsN.push(`${x},${y},${z}`); okE.w.set(x, y, z, "air"); return true; },
+      demoteSpawner: () => { demotedN += 1; },
+    };
+    const depsE = v2Deps216(okE.b, { ...depsBase, losStatus: notchLos217(okE.w) });
+    const stE = {};
+    const planE = v2m216.findLocalPeekNotchPlan(okE.b, stE, ctxE, okE.pack, depsE, notchScan217);
+    const outE = await v2m216.executeLocalPeekNotch(okE.b, stE, ctxE, okE.pack, depsE, planE);
+    const refuseF = mkNotchFixture217("ok");
+    const logsR = [];
+    const ctxR = { ...ctxE, log: (m) => logsR.push(m) };
+    const depsR = v2Deps216(refuseF.b, { ...depsBase, losStatus: notchLos217(refuseF.w), digSolid: async () => false, demoteSpawner: () => { demotedN += 1; } });
+    const stR = {};
+    const planR = v2m216.findLocalPeekNotchPlan(refuseF.b, stR, ctxR, refuseF.pack, depsR, notchScan217);
+    const outR = await v2m216.executeLocalPeekNotch(refuseF.b, stR, ctxR, refuseF.pack, depsR, planR);
+    const vetoKeys = Object.keys(stR._blazeV2NotchVeto || {});
+    check(
+      "iter217 V2 executeLocalPeekNotch digs guarded eye-level notch via deps.digSolid, immediately rescans into a viable local lane, and vetoes only the failed notch column on refusal without demoting spawner",
+      !!planE && outE?.ok === true && digsN.length === 1 && okE.w.nameAt(3, 49, 0) === "air" && (outE.scan?.lanes || []).length > 0 &&
+        outR?.ok === false && vetoKeys.length === 1 && demotedN === 0 &&
+        logsN.some((m) => /\[blaze-v2\] notch .*blocks=1 ok=1/.test(m)) && logsR.some((m) => /\[blaze-v2\] notch .*ok=0 reason=/.test(m)),
+      `out=${JSON.stringify(outE && { ok: outE.ok, reason: outE.reason, lanes: outE.scan?.lanes?.length })} digs=${digsN.join("|")} refuse=${JSON.stringify(outR)} veto=${vetoKeys.join("|")} demote=${demotedN} logs=${logsN.concat(logsR).join("|")}`
+    );
+  }
+
   }
 
   }

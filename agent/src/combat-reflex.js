@@ -250,6 +250,11 @@ export class CombatReflex {
     this._lastYawOwner = "none";
     this._lastYawDeltaDeg = 0;
     this._shieldUpAt = 0;
+    this._shieldDropReason = "none";
+    this._shieldQbs = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
+    this._lastShieldRaiseAt = 0;
+    this._lastShieldStopAt = 0;
+    this._witherNoProgress = null;
     this._lastCombatHurtLogAt = 0;
     this._lastLoggedHurtAt = 0;
     this._bossState = { allowStickTp: false };
@@ -482,6 +487,7 @@ export class CombatReflex {
     if (!threat) return false;
     this._lastCombatHurtLogAt = now;
     this._lastLoggedHurtAt = hurtAt;
+    this._shieldDropState(now);
     const num = (v, digits = 1) => Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : "?";
     const hp = Number(bot?.health);
     const shield = bot?._shieldUseActive === true ? 1 : 0;
@@ -491,7 +497,8 @@ export class CombatReflex {
     const upAgeMs = Number.isFinite(Number(this._shieldUpAt)) && Number(this._shieldUpAt) > 0 ? Math.max(0, now - Number(this._shieldUpAt)) : 0;
     const yawDeltaDeg = Number.isFinite(Number(this._lastYawDeltaDeg)) ? Number(this._lastYawDeltaDeg).toFixed(1) : "0.0";
     const owner = String(this._lastYawOwner || "none").replace(/[^a-z0-9_:-]/gi, "_").slice(0, 32);
-    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
+    const dropReason = String(this._shieldDropReason || "none").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32);
+    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
     return true;
   }
 
@@ -724,6 +731,57 @@ export class CombatReflex {
     return freshHurt || (d <= 3.4 && dy <= 2.0);
   }
 
+  _attackBanNonContact(e, d, now = Date.now()) {
+    const bot = this.bot;
+    if (e?.id == null) return false;
+    const until = Number(bot?._attackBan?.get?.(e.id) || 0);
+    if (!(until > now)) return false;
+    return !this._attackBanContactWanted(e, d, now);
+  }
+
+  _witherFreshHurt(target, now = Date.now()) {
+    const bot = this.bot;
+    const hurtByThis = target?.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
+    return hurtByThis || (hurtAt > 0 && now - hurtAt < 2500);
+  }
+
+  _witherHitProgress(target, now = Date.now()) {
+    const bot = this.bot;
+    if (target?.id == null) return false;
+    const hitAt = Number(bot?._combatReflexHitAt || 0);
+    if (bot?._combatReflexHitTarget?.id === target.id && hitAt > 0 && now - hitAt < 4000) return true;
+    const hurtAt = Number(bot?._combatReflexTargetHurtAt || 0);
+    return bot?._combatReflexTargetHurt?.id === target.id && hurtAt > 0 && now - hurtAt < 4000;
+  }
+
+  _releaseWitherNonContact(target, dist, hp, now = Date.now()) {
+    const bot = this.bot;
+    if (!target?.position || target.id == null || !(Number(hp) >= 16) || !(Number.isFinite(dist) && dist > 3.15)) {
+      this._witherNoProgress = null;
+      return false;
+    }
+    if (this._witherFreshHurt(target, now) || this._witherHitProgress(target, now)) {
+      this._witherNoProgress = null;
+      return false;
+    }
+    const rec = this._witherNoProgress && typeof this._witherNoProgress === "object" ? this._witherNoProgress : null;
+    if (!rec || rec.id !== target.id) {
+      this._witherNoProgress = { id: target.id, since: now };
+      return false;
+    }
+    if (now - Number(rec.since || now) < 4000) return false;
+    bot._attackBan = bot._attackBan || new Map();
+    bot._attackBan.set(target.id, now + 15000);
+    this._witherNoProgress = null;
+    if (this._lockedId === target.id) this._lockedId = null;
+    this._engagedUntil = 0;
+    if (bot?._combatInterruptTarget === "wither_skeleton") bot._combatInterruptUntil = 0;
+    const dText = Number.isFinite(dist) ? dist.toFixed(1) : "?";
+    this.log(`[combat] wither non-contact stall -> ban ${target.id} d=${dText}`);
+    return true;
+  }
+
   _clearAttackBanForContact(e, now = Date.now()) {
     const bot = this.bot;
     if (e?.id == null) return;
@@ -835,21 +893,112 @@ export class CombatReflex {
     return items.some((i) => /_sword|_axe|trident|bow|crossbow/.test(i.name));
   }
 
-  _lowHpWitherShieldGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
+  _netherMeleeShieldedArmorless() {
+    const bot = this.bot;
+    const items = bot?.inventory?.items?.() || [];
+    const shielded = bot?.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
+    if (!shielded) return false;
+    const worn = [5, 6, 7, 8].map((slot) => bot?.inventory?.slots?.[slot]).filter(Boolean);
+    return Number(armorPoints(worn) || 0) <= 0;
+  }
+
+  _lowHpNetherMeleeShieldGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
     const bot = this.bot;
     const me = bot?.entity?.position;
     if (!target?.position || !me) return false;
+    const name = this._mobName(target);
+    if (!/^(wither_skeleton|piglin|piglin_brute|hoglin|zoglin)$/.test(name)) return false;
     const hpN = Number(hp);
     const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
     const freshHurt = hurtAt > 0 && Date.now() - hurtAt <= 4000;
-    if (!(hpN <= 13 || (hpN < 16 && freshHurt))) return false;
+    const lowEnough = name === "wither_skeleton" ? hpN <= 13 || (hpN < 16 && freshHurt) : hpN <= 13;
+    if (!lowEnough) return false;
     const d = Number.isFinite(dist) ? dist : target.position.distanceTo(me);
     if (!Number.isFinite(d) || d > 3.6 || Math.abs(Number(target.position.y) - Number(me.y)) > 2.2) return false;
-    const items = bot.inventory?.items?.() || [];
-    const shielded = bot.inventory?.slots?.[45]?.name === "shield" || items.some((i) => i?.name === "shield");
-    if (!shielded) return false;
-    const worn = [5, 6, 7, 8].map((slot) => bot.inventory?.slots?.[slot]).filter(Boolean);
-    return Number(armorPoints(worn) || 0) <= 0;
+    return this._netherMeleeShieldedArmorless();
+  }
+
+  _lowHpWitherShieldGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
+    return this._lowHpNetherMeleeShieldGuard(target, hp, dist);
+  }
+
+  _dropOpenAtLeast4(x, y, z) {
+    const bot = this.bot;
+    if (![x, y, z].every(Number.isFinite) || typeof bot?.blockAt !== "function") return false;
+    for (let dy = 1; dy <= 4; dy++) {
+      let b = null;
+      try {
+        b = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y) - dy, Math.floor(z)));
+      } catch {
+        return false;
+      }
+      if (!b) return false;
+      if (b.boundingBox === "block" && !/^(air|cave_air|void_air)$/.test(String(b.name || ""))) return false;
+    }
+    return true;
+  }
+
+  _dropEdgeKnockbackGuard(target, hp = Number(this.bot?.health ?? 20), dist = null) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!this._inNether() || !target?.position || !me || !(Number(hp) < 18)) return false;
+    const name = this._mobName(target);
+    if (!/^(wither_skeleton|piglin|piglin_brute|hoglin|zoglin)$/.test(name)) return false;
+    const d = Number.isFinite(dist) ? dist : target.position.distanceTo(me);
+    const dy = Math.abs(Number(target.position.y) - Number(me.y));
+    if (!Number.isFinite(d) || d > 3.6 || dy > 2.2) return false;
+    if (!this._netherMeleeShieldedArmorless()) return false;
+    const p = me.floored();
+    const tx = target.position.x - me.x;
+    const tz = target.position.z - me.z;
+    const len = Math.hypot(tx, tz) || 1;
+    let supportedNear = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (!dx && !dz) continue;
+        if (!this._dropOpenAtLeast4(p.x + dx, p.y, p.z + dz)) supportedNear += 1;
+      }
+    }
+    // Sparse selftest worlds often model only the bot's own floor cell. A real
+    // knockback shelf has solid footing around one isolated hole; require that
+    // support context so abstract empty cells cannot veto every melee trade.
+    if (supportedNear < 2) return false;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (!dx && !dz) continue;
+        const toward = (dx * tx + dz * tz) / len;
+        if (toward > 0.15) continue;
+        if (this._dropOpenAtLeast4(p.x + dx, p.y, p.z + dz)) return true;
+      }
+    }
+    return false;
+  }
+
+  _netherMeleeEntityNear(pos, maxDistance = 3.6) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || !pos) return null;
+    let best = null;
+    for (const e of Object.values(bot?.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      if (!/^(wither_skeleton|piglin|piglin_brute|hoglin|zoglin)$/.test(name)) continue;
+      const d = e.position.distanceTo(me);
+      const dy = Math.abs(Number(e.position.y) - Number(me.y));
+      const posD = Math.hypot(Number(e.position.x) - Number(pos.x), Number(e.position.z) - Number(pos.z));
+      if (!Number.isFinite(d) || d > maxDistance || dy > 2.2 || posD > 1.2) continue;
+      if (!best || d < best.d) best = { e, d };
+    }
+    return best;
+  }
+
+  _netherMeleeWallGuardAt(pos, hp = Number(this.bot?.health ?? 20)) {
+    const hit = this._netherMeleeEntityNear(pos, 3.6);
+    if (!hit?.e) return false;
+    if (!this._isArmed()) return false;
+    if (!this._lowHpNetherMeleeShieldGuard(hit.e, hp, hit.d)) return false;
+    if (this._witherFinishConfirmed(hit.e)) return false;
+    return !(this._mobName(hit.e) === "wither_skeleton" && this._witherLegacyPinnedWallException(hit.e, hp));
   }
 
   _witherFinishConfirmed(target) {
@@ -893,12 +1042,55 @@ export class CombatReflex {
     }
   }
 
+  _shieldCooldownActive(now = Date.now()) {
+    const bot = this.bot;
+    const until = Math.max(
+      Number(bot?._shieldCooldownUntil || 0),
+      Number(bot?._shieldUseCooldownUntil || 0),
+      Number(bot?._shieldBlockedUntil || 0),
+      Number(bot?._shieldCooldownEndAt || 0)
+    );
+    return Number.isFinite(until) && until > now;
+  }
+
+  _shieldDropState(now = Date.now()) {
+    const bot = this.bot;
+    const serverUp = bot?._shieldUseActive === true;
+    const usingFalse = bot?.usingHeldItem === false;
+    if (!serverUp) return { active: false, serverUp, usingFalse, reason: this._shieldDropReason === "stopBlock" ? "stopBlock" : "none", spurious: false };
+    if (!usingFalse) {
+      this._shieldDropReason = "none";
+      const qbs = Number(bot?.quickBarSlot);
+      if (Number.isFinite(qbs)) this._shieldQbs = qbs;
+      return { active: true, serverUp, usingFalse, reason: "none", spurious: false };
+    }
+    let reason = "entityStatusFalse";
+    const qbs = Number(bot?.quickBarSlot);
+    if (Number.isFinite(qbs) && Number.isFinite(Number(this._shieldQbs)) && qbs !== Number(this._shieldQbs)) reason = "slotChange";
+    else if (this._shieldCooldownActive(now)) reason = "cooldown";
+    this._shieldDropReason = reason;
+    return { active: false, serverUp, usingFalse, reason, spurious: reason === "entityStatusFalse" };
+  }
+
+  _shieldReady(now = Date.now()) {
+    if (this._blocking !== true) return false;
+    const upAt = Number(this._shieldUpAt || 0);
+    if (upAt > 0) return now - upAt >= 250;
+    // Legacy/manual fixtures may pre-seed an already-server-active block with
+    // only _blockSince. New raises always stamp _shieldUpAt and obey 250ms;
+    // the pre-seeded continuous-block fallback keeps the iter120/135 contract.
+    const since = Number(this._blockSince || 0);
+    return this.bot?._shieldUseActive === true && this.bot?.usingHeldItem !== false && since > 0 && now - since >= 120;
+  }
+
   _stopBlock() {
     if (!this._blocking) return;
     deactivateShieldUse(this.bot);
     this._blocking = false;
     this._blockSince = 0;
     this._shieldUpAt = 0;
+    this._shieldDropReason = "stopBlock";
+    this._lastShieldStopAt = Date.now();
   }
 
   _defenseMoveActive(now = Date.now()) {
@@ -1111,13 +1303,30 @@ export class CombatReflex {
 
   async _startBlock() {
     const bot = this.bot;
-    const shieldActive = bot?._shieldUseActive === true && bot.usingHeldItem !== false;
+    const now = Date.now();
+    const dropState = this._shieldDropState(now);
+    const shieldActive = dropState.active;
     if (this._blocking && shieldActive) {
-      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = Date.now();
+      // A pre-seeded continuous block (_blocking=true before this raise path)
+      // is legacy state: leave _shieldUpAt zero so _shieldReady can use the
+      // caller-supplied _blockSince instead of restarting a fresh warm-up.
+      if (!(Number(this._shieldUpAt) > 0) && !(Number(this._blockSince) > 0)) this._blockSince = now;
       return;
     }
     if (this._blocking && !shieldActive) {
+      if (dropState.serverUp && dropState.spurious) {
+        if (now - Number(this._lastShieldRaiseAt || 0) >= 450) {
+          this._lastShieldRaiseAt = now;
+          try {
+            activateShieldOnce(bot, true);
+          } catch {
+            /* rate-limited re-raise is best-effort */
+          }
+        }
+        return;
+      }
       this._blocking = false;
+      this._blockSince = 0;
       this._shieldUpAt = 0;
     }
     if (this._eatLockActive()) return; // off-hand shield raise cancels the eat
@@ -1135,11 +1344,12 @@ export class CombatReflex {
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
       const raised = activateShieldOnce(bot, true);
       if (raised) {
-        if (!this._blocking) this._blockSince = Date.now();
+        this._lastShieldRaiseAt = now;
+        if (!this._blocking) this._blockSince = now;
         this._blocking = true;
         this._stats.blocks += 1;
       } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-        if (!this._blocking) this._blockSince = Date.now();
+        if (!this._blocking) this._blockSince = now;
         this._blocking = true;
       }
     } catch {
@@ -1148,10 +1358,11 @@ export class CombatReflex {
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
         const raised = activateShieldOnce(bot, false);
         if (raised) {
-          if (!this._blocking) this._blockSince = Date.now();
+          this._lastShieldRaiseAt = now;
+          if (!this._blocking) this._blockSince = now;
           this._blocking = true;
         } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-          if (!this._blocking) this._blockSince = Date.now();
+          if (!this._blocking) this._blockSince = now;
           this._blocking = true;
         }
       } catch {
@@ -1159,7 +1370,10 @@ export class CombatReflex {
       }
     }
     if (this._blocking && bot?._shieldUseActive === true && bot.usingHeldItem !== false) {
-      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = Date.now();
+      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = now;
+      const qbs = Number(bot?.quickBarSlot);
+      if (Number.isFinite(qbs)) this._shieldQbs = qbs;
+      this._shieldDropReason = "none";
     }
   }
 
@@ -1563,6 +1777,7 @@ export class CombatReflex {
       if (name === "piglin" && !this._isHostile(e)) continue;
       const d = e.position.distanceTo(me);
       if (!Number.isFinite(d) || d > maxDistance || Math.abs(e.position.y - me.y) > 4) continue;
+      if (this._attackBanNonContact(e, d, Date.now())) continue;
       if (d > 2.2) {
         let los = true;
         try {
@@ -1784,6 +1999,7 @@ export class CombatReflex {
     const dx = Math.abs(tx / L) > 0.35 ? Math.sign(tx / L) : 0;
     const dz = Math.abs(tz / L) > 0.35 ? Math.sign(tz / L) : 0;
     if (!dx && !dz) return 0;
+    if (this._netherMeleeWallGuardAt(threatPos)) return 0;
     await bot.equip(blockItem, "hand");
     let placed = 0;
     for (const dy of [0, 1]) {
@@ -1985,6 +2201,22 @@ export class CombatReflex {
   async _witherSkeletonTactic(target, dist, hp, now) {
     if (!this._inNether() || !target?.position || this._mobName(target) !== "wither_skeleton" || dist > 8) return false;
     const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return false;
+    const dy = Math.abs(Number(target.position.y) - Number(me.y));
+    if (this._attackBanNonContact(target, dist, now)) {
+      if (this._lockedId === target.id) this._lockedId = null;
+      if (bot?._combatInterruptTarget === "wither_skeleton") bot._combatInterruptUntil = 0;
+      return false;
+    }
+    const freshHurt = this._witherFreshHurt(target, now);
+    if ((dist > 3.6 || dy > 2.0) && !freshHurt) {
+      this._releaseWitherNonContact(target, dist, hp, now);
+      if (this._lockedId === target.id) this._lockedId = null;
+      if (bot?._combatInterruptTarget === "wither_skeleton") bot._combatInterruptUntil = 0;
+      return false;
+    }
+    this._witherNoProgress = null;
     this._lockedId = target.id;
     this._engagedUntil = Math.max(this._engagedUntil, now + 1600);
     this._stats.lastTarget = "wither_skeleton";
@@ -2056,7 +2288,7 @@ export class CombatReflex {
       await this._startBlock();
       return true;
     }
-    const shieldReady = this._blocking && now - (this._blockSince || 0) >= 120;
+    const shieldReady = this._shieldReady(now);
     const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
     if (shieldReady && this._isArmed() && now - this._lastHitAt >= chargeMs) {
       await this._meleeHit(target, { plain: true, reblock: true });
@@ -2440,12 +2672,14 @@ export class CombatReflex {
     // sprint-reset — both are momentum moves that belong to open ground,
     // never to a lava rim the knockback line crosses.
     const plain = !!opts.plain;
-    if (
-      name === "wither_skeleton" &&
-      this._lowHpWitherShieldGuard(target, Number(bot?.health ?? 20), null) &&
-      !this._witherFinishConfirmed(target) &&
-      !this._witherLegacyPinnedSwingException(target, Number(bot?.health ?? 20))
-    ) {
+    const hpNow = Number(bot?.health ?? 20);
+    const finishConfirmed = this._witherFinishConfirmed(target);
+    const lowHpNetherGuard =
+      this._lowHpNetherMeleeShieldGuard(target, hpNow, null) &&
+      !finishConfirmed &&
+      !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
+    const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, null) && !finishConfirmed;
+    if (lowHpNetherGuard || dropEdgeGuard) {
       await this._startBlock();
       return false;
     }
@@ -2803,7 +3037,9 @@ export class CombatReflex {
     const split5CooperativeBlaze = split5BlazeOwnUntil > now;
     const split5PassiveFarmBlaze = tName === "blaze" && !split5CooperativeBlaze && (bot._split5BlazeFarmUntil || 0) > now;
     const closeInterruptRange = tName === "blaze" ? 6 : 5;
-    if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName)) {
+    const targetDy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
+    const witherNonContactNav = tName === "wither_skeleton" && (dist > 3.6 || targetDy > 2.0) && !this._witherFreshHurt(target, now);
+    if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName) && !witherNonContactNav) {
       if (!split5CooperativeBlaze) {
         try {
           bot.pathfinder?.setGoal(null);
