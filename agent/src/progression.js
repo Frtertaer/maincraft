@@ -28115,12 +28115,23 @@ function split5DropEdgeKnockbackGuard(bot, threatPos, threatName) {
   return false;
 }
 
-function split5MeleeFinishConfirmed(bot, entity) {
+function split5MeleeFinishConfirmed(bot, entity, state = null, now = Date.now()) {
   const hp = Number(entity?.health ?? entity?.hp);
   if (!Number.isFinite(hp) || hp <= 0) return false;
-  const items = bot?.inventory?.items?.() || [];
-  const weapon = bot?.heldItem?.name || items.find((i) => /_sword|_axe|trident/.test(i?.name || ""))?.name || "";
-  return huntWeaponDamage(weapon) >= hp;
+  const weaponItem = split5BestWeapon(bot) || bot?.heldItem || null;
+  const weapon = weaponItem?.name || "";
+  if (!/_sword$|_axe$|trident/.test(weapon)) return false;
+  const weaponCooldownMs = split5WeaponChargeMs(weapon);
+  const lastSwing = Math.max(
+    Number(state?._split5SwingAt || 0),
+    Number(bot?._split5SwingAt || 0),
+    Number(bot?._combatReflexHitAt || 0),
+    Number(bot?._lastAttackAt || 0),
+    Number(bot?._lastBotAttackAt || 0)
+  );
+  if (lastSwing > 0 && now - lastSwing < weaponCooldownMs) return false;
+  const effectiveDmg = huntWeaponDamage(weapon);
+  return hp <= effectiveDmg * 0.65 - 0.5;
 }
 
 async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = null, deadline = Infinity, opts = null) {
@@ -28488,7 +28499,7 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
     return Number.isFinite(armor) && armor <= 0;
   };
   const lowHpPinnedShieldHold = () => lowHpShieldedArmorless() && !split5MeleeBreakCell(bot, threatPos);
-  const dropEdgeCounterBlocked = () => split5DropEdgeKnockbackGuard(bot, threatPos, threatName) && !split5MeleeFinishConfirmed(bot, entity);
+  const dropEdgeCounterBlocked = () => split5DropEdgeKnockbackGuard(bot, threatPos, threatName) && !split5MeleeFinishConfirmed(bot, entity, state);
   if (lowHpPinnedShieldHold()) {
     // At armor=0/hp<=13 a close melee swing windup owns every tick: spending
     // 520ms on a wall drops the very shield that is keeping the bot alive.

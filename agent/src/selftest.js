@@ -33603,6 +33603,154 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+  {
+    const bAdopt = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }]);
+    bAdopt.quickBarSlot = 0;
+    bAdopt._shieldUseActive = true;
+    bAdopt.usingHeldItem = true;
+    bAdopt.placeBlock = async () => { throw new Error("refused before interact"); };
+    const rAdopt = new CombatReflex216({ bot: bAdopt, cfg: {}, log: () => {} });
+    await rAdopt._startBlock();
+    const upAdopt = Number(rAdopt._shieldUpAt || 0);
+    const adoptStamped = upAdopt > 0 && Number(rAdopt._blockSince || 0) === upAdopt;
+    const adopt120 = rAdopt._shieldReady(upAdopt + 120);
+    const adopt250 = rAdopt._shieldReady(upAdopt + 250);
+    await bAdopt.placeBlock(null, new Vec3(0, 1, 0)).catch(() => {});
+    const rejectNotStamped = Number(bAdopt._combatReflexShieldInterrupts?.placeAt || 0) === 0;
+    rAdopt._shieldDropState(upAdopt + 100);
+    const rejectKept = rAdopt._shieldUpAt === upAdopt && rAdopt._blockSince === upAdopt;
+    const hurtC = upAdopt + 20;
+    bAdopt._lastHurtAt = hurtC;
+    rAdopt._lastHurtAt = hurtC;
+    bAdopt.entity.onFire = true;
+    bAdopt.usingHeldItem = false;
+    rAdopt._shieldDropState(hurtC + 10);
+    const fireKept = rAdopt._shieldUpAt === upAdopt && rAdopt._blockSince === upAdopt;
+    bAdopt.entity.onFire = false;
+    bAdopt.entities[217301] = { id: 217301, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.0, 48, 0.5) };
+    rAdopt._shieldDropState(hurtC + 20);
+    const physicalReset = rAdopt._shieldUpAt === 0 && rAdopt._blockSince === 0;
+    check(
+      "iter217c adopting already-active shield stamps both _blockSince and _shieldUpAt (250ms warmup), and rejected placeBlock / pure fire-tick usingHeldItem=false do not spuriously reset shield readiness",
+      adoptStamped === true && adopt120 === false && adopt250 === true && rejectNotStamped === true && rejectKept === true && fireKept === true && physicalReset === true,
+      `up=${upAdopt}/${rAdopt._blockSince} warm=${adopt120}/${adopt250} placeAt=${bAdopt._combatReflexShieldInterrupts?.placeAt} kept=${rejectKept}/${fireKept} reset=${physicalReset}`
+    );
+  }
+
+  {
+    const finishCase217c = async (targetHp, swingAt = 0) => {
+      const w = mkW216(false);
+      for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) if (!(x === -1 && z === 0)) w.set(x, 47, z, "nether_bricks");
+      const b = mkB216(w, new Vec3(0.5, 48, 0.5), [{ name: "iron_sword", count: 1 }], { health: 14, food: 20 });
+      b._lastHurtAt = Date.now() - 120;
+      b.entities[217311] = { id: 217311, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(1.9, 48, 0.5), health: targetHp, width: 0.7, height: 1.9, velocity: new Vec3(0, 0, 0) };
+      b.entities[217312] = blaze216(217312, 8.5, 0.5);
+      const st = { fortressContact: true };
+      if (swingAt > 0) st._split5SwingAt = swingAt;
+      const out = await prog216.split5BlazeFarmStep(b, mc216, st, () => {});
+      return { out, b };
+    };
+    const chargedLow = await finishCase217c(3.0, 0);
+    const recharging = await finishCase217c(3.0, Date.now());
+    const armorMargined = await finishCase217c(3.5, 0);
+    const directCase217c = async (edgeWorld, hp) => {
+      const w = mkW216(false);
+      if (edgeWorld) {
+        for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) if (!(x === -1 && z === 0)) w.set(x, 47, z, "nether_bricks");
+      } else {
+        for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) w.set(x, 47, z, "nether_bricks");
+      }
+      const b = mkB216(w, new Vec3(0.5, 48, 0.5), [{ name: "iron_sword", count: 1 }], { health: hp, food: 20 });
+      const r = new CombatReflex216({ bot: b, cfg: {}, log: () => {} });
+      const target = { id: edgeWorld ? 217321 : 217322, name: "piglin_brute", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.1, 48, 0.5), width: 0.7, height: 1.9, velocity: new Vec3(0, 0, 0), onGround: true };
+      b.entities[target.id] = target;
+      await r._magmaEdgeHold(target, 1.6, hp, Date.now());
+      return b;
+    };
+    const directDrop = await directCase217c(true, 17);
+    const directLow = await directCase217c(false, 13);
+    const bControl = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "iron_sword", count: 1 }], { health: 20, food: 20 });
+    const rControl = new CombatReflex216({ bot: bControl, cfg: {}, log: () => {} });
+    const magmaControl = { id: 217323, name: "magma_cube", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(2.1, 48, 0.5), height: 0.6, velocity: new Vec3(0, 0, 0), onGround: true };
+    await rControl._magmaEdgeHold(magmaControl, 1.6, 20, Date.now());
+    check(
+      "iter217c finishConfirmed requires full weapon recharge and conservative armor-margined HP, and direct counter-hit at combat-reflex obeys _lowHpNetherMeleeShieldGuard and _dropEdgeKnockbackGuard",
+      chargedLow.out?.message === "blaze melee-threat counter piglin_brute" && chargedLow.b._hist.includes("attack:piglin_brute") &&
+        recharging.out?.message === "blaze melee-threat shield-hold piglin_brute" && !recharging.b._hist.includes("attack:piglin_brute") &&
+        armorMargined.out?.message === "blaze melee-threat shield-hold piglin_brute" && !armorMargined.b._hist.includes("attack:piglin_brute") &&
+        !directDrop._hist.includes("attack:piglin_brute") && !directLow._hist.includes("attack:piglin_brute") && bControl._hist.includes("attack:magma_cube"),
+      `charged=${chargedLow.out?.message}/${chargedLow.b._hist.join(",").slice(0,100)} recharge=${recharging.out?.message} armor=${armorMargined.out?.message} direct=${directDrop._hist.join(",")}/${directLow._hist.join(",")} control=${bControl._hist.join(",")}`
+    );
+  }
+
+  {
+    const wKb = mkW216(false);
+    for (let x = -1; x <= 5; x++) for (let z = -1; z <= 2; z++) wKb.set(x, 47, z, "nether_bricks");
+    wKb.set(2, 48, 0, "nether_bricks");
+    wKb.set(2, 49, 0, "nether_bricks");
+    const bKb = mkB216(wKb, new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "diamond_pickaxe", count: 1 }], { health: 20, food: 20 });
+    const packKb = [blaze216(217331, 5.2, 0.3), blaze216(217332, 5.6, 0.8), blaze216(217333, 5.8, -0.4)];
+    for (const blaze of packKb) bKb.entities[blaze.id] = blaze;
+    const logsKb = [];
+    let digDoneKb = false;
+    let armKnockKb = false;
+    let knockUsedKb = false;
+    const depsKb = v2Deps216(bKb, {
+      losStatus: () => ({ open: false, partial: false, block: null }),
+      aimShield: async (bb) => {
+        bb._shieldUseActive = true;
+        bb.usingHeldItem = true;
+        if (armKnockKb && !knockUsedKb) {
+          knockUsedKb = true;
+          armKnockKb = false;
+          bb.entity.position = new Vec3(1.4, 48, 0.5);
+        }
+        return true;
+      },
+      blazeFarmMicroStep: async (bb, mc, target) => {
+        bb.entity.position = new Vec3(target.x, target.y, target.z);
+        if (digDoneKb && Math.floor(target.x) === 0) armKnockKb = true;
+        return { moved: true, reason: "step" };
+      },
+      digSolid: async (bb, mc, x, y, z) => { digDoneKb = true; wKb.set(x, y, z, "air"); return true; },
+    });
+    const stKb = { _blazeFarmV2: { phase: "SCAN", spawnerKey: "4,48,0" } };
+    const ctxKb = { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: Date.now() + 3000, log: (m) => logsKb.push(m) };
+    const planKb = { coverCell: { x: 0, y: 48, z: 0 }, peekCell: { x: 1, y: 48, z: 0 }, notchCol: { x: 2, y: 48, z: 0 }, blocks: [{ x: 2, y: 49, z: 0, kind: "eye" }], peekPath: null, retreatCell: { x: 0, y: 48, z: 0 }, edgeTarget: packKb[0] };
+    const outKb = await v2m216.executeLocalPeekNotch(bKb, stKb, ctxKb, packKb, depsKb, planKb);
+    const phaseKb = stKb._blazeFarmV2?.phase;
+    const strandedX = Math.floor(Number(bKb.entity.position.x));
+    const retreatOut = await v2m216.blazeFarmV2Step(bKb, stKb, { ...ctxKb, now: Date.now(), deadline: Date.now() + 1800 }, depsKb);
+    check(
+      "iter217c executeLocalPeekNotch secureExit re-checks feet cell after final await (knockback during await yields ok=0 ret=0 and RETREAT phase instead of stranded peekCell)",
+      outKb?.ok === false && outKb?.reason === "return-failed" && outKb?.coverReturn === false && phaseKb === "RETREAT" && strandedX === 1 &&
+        logsKb.some((m) => /ret=0/.test(m)) && retreatOut?.message === "blaze v2 retreat cover" && stKb._blazeFarmV2?.phase === "SCAN" && Math.floor(Number(bKb.entity.position.x)) === 0,
+      `out=${JSON.stringify(outKb && { ok: outKb.ok, reason: outKb.reason, ret: outKb.coverReturn })} phase=${phaseKb}/${stKb._blazeFarmV2?.phase} x=${strandedX}/${bKb.entity.position.x} retreat=${retreatOut?.message} logs=${logsKb.join("|")}`
+    );
+  }
+
+  {
+    const losBothC = await runNotchFixture217b({ spawnerOnly: true });
+    const losKeysC = Object.keys(losBothC.st._blazeV2NotchVeto || {});
+    const baseFC = mkNotchFixture217("ok");
+    const ctxVC = { spawnerPos: new Vec3(5, 48, 0), now: Date.now(), mcData: mc216 };
+    const basePlanC = v2m216.findLocalPeekNotchPlan(baseFC.b, {}, ctxVC, baseFC.pack, v2Deps216(baseFC.b), notchScan217);
+    const spawnerVC = "5,48,0";
+    const baseBlkKeysC = (basePlanC?.blocks || []).map((cell) => `${spawnerVC}|blk:${key216(cell.x, cell.y, cell.z)}`);
+    const vetoBoxC = Object.create(null);
+    for (const key of baseBlkKeysC) vetoBoxC[key] = { reason: "los-closed", at: Date.now(), until: Date.now() + 60000 };
+    const reF = mkNotchFixture217("ok");
+    const repickC = v2m216.findLocalPeekNotchPlan(reF.b, { _blazeV2NotchVeto: vetoBoxC }, ctxVC, reF.pack, v2Deps216(reF.b), notchScan217);
+    const reusedC = !!(repickC && (repickC.blocks || []).some((cell) => baseBlkKeysC.includes(`${spawnerVC}|blk:${key216(cell.x, cell.y, cell.z)}`)));
+    check(
+      "iter217c notch los-closed records block-coordinate blk: veto for all plan.blocks so an adjacent cover at different Y cannot re-pick the same physical block as eye/feet",
+      losBothC.out?.reason === "los-closed" && losKeysC.includes("4,48,0|col:2,48,0") && losKeysC.includes("4,48,0|blk:2,49,0") && losKeysC.includes("4,48,0|blk:2,48,0") &&
+        !!basePlanC && baseBlkKeysC.length > 0 && reusedC === false,
+      `los=${losBothC.out?.reason}/${losKeysC.join("|")} digs=${losBothC.digs.join("|")} base=${JSON.stringify(basePlanC && { cover: basePlanC.coverCell, peek: basePlanC.peekCell, blocks: basePlanC.blocks })} repick=${JSON.stringify(repickC && { cover: repickC.coverCell, peek: repickC.peekCell, blocks: repickC.blocks })}`
+    );
+  }
+
   }
 
   }

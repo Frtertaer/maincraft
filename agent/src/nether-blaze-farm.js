@@ -7,6 +7,7 @@ export const BLAZE_V2_PHASE = Object.freeze({
   PEEK_HIT: "PEEK_HIT",
   COLLECT: "COLLECT",
   ROTATE_LANE: "ROTATE_LANE",
+  RETREAT: "RETREAT",
 });
 
 const LANE_TTL_MS = 60000;
@@ -1821,16 +1822,31 @@ function notchBlockScopedVeto(reason) {
 
 function noteNotchVeto(state, spawnerPos, coverCell, notchCol, reason = "refused", now = Date.now(), blockPos = null) {
   const why = String(reason || "refused");
-  let key = null;
+  const keys = [];
+  const pushKey = (key) => {
+    if (key && !keys.includes(key)) keys.push(key);
+  };
   if (notchBlockScopedVeto(why)) {
-    key = blockPos && !/^(los-closed|cover-exposed)$/.test(why) ? notchBlockVetoKey(spawnerPos, blockPos) : notchColumnVetoKey(spawnerPos, notchCol);
+    if (why === "los-closed") {
+      pushKey(notchColumnVetoKey(spawnerPos, notchCol));
+      const cells = Array.isArray(blockPos) ? blockPos : blockPos ? [blockPos] : [];
+      for (const cell of cells) pushKey(notchBlockVetoKey(spawnerPos, cell));
+    } else if (blockPos && why !== "cover-exposed") {
+      pushKey(notchBlockVetoKey(spawnerPos, blockPos));
+    } else {
+      pushKey(notchColumnVetoKey(spawnerPos, notchCol));
+    }
   } else {
-    key = notchCoverVetoKey(spawnerPos, coverCell, notchCol);
+    pushKey(notchCoverVetoKey(spawnerPos, coverCell, notchCol));
   }
   const box = notchVetoBox(state, true);
-  if (!key || !box) return null;
-  box[key] = { reason: why.slice(0, 48), at: now, until: now + NOTCH_VETO_TTL_MS };
-  return box[key];
+  if (!keys.length || !box) return null;
+  let first = null;
+  for (const key of keys) {
+    box[key] = { reason: why.slice(0, 48), at: now, until: now + NOTCH_VETO_TTL_MS };
+    if (!first) first = box[key];
+  }
+  return first;
 }
 
 function notchBlockAt(bot, deps, x, y, z) {
@@ -1969,13 +1985,14 @@ export function findLocalPeekNotchPlan(bot, state, ctx = {}, packInput = null, d
             const notchCol = { x: peekCell.x + ox, y: peekCell.y, z: peekCell.z + oz };
             const eyeBlock = { x: notchCol.x, y: peekCell.y + 1, z: notchCol.z };
             const feetBlock = { x: notchCol.x, y: peekCell.y, z: notchCol.z };
-            if (notchVetoed(state, spawnerPos, cover, notchCol, now, [eyeBlock, feetBlock])) continue;
+            if (notchVetoed(state, spawnerPos, cover, notchCol, now)) continue;
+            const eyeVetoed = notchVetoed(state, spawnerPos, cover, notchCol, now, [eyeBlock]);
             if (!notchWhitelistBlock(bot, deps, eyeBlock.x, eyeBlock.y, eyeBlock.z)) continue;
             const feetNow = notchBlockAt(bot, deps, feetBlock.x, feetBlock.y, feetBlock.z);
             const eyeOmit = new Set([notchOmitKey(eyeBlock.x, eyeBlock.y, eyeBlock.z)]);
             const eyeSides = notchDigSidesClear(bot, deps, [eyeBlock]);
             const eyeLowerSolid = notchBlockSolid(feetNow, deps) && !blockHot(deps, feetNow);
-            if (eyeSides && eyeLowerSolid) {
+            if (!eyeVetoed && eyeSides && eyeLowerSolid) {
               const simPeek = notchSightSim(bot, peekCenter, pack, deps, eyeOmit);
               const simCover = notchSightSim(bot, coverCenter, pack, deps, eyeOmit);
               if (simCover.open === 0 && simPeek.open >= 1 && simPeek.open <= 2) {
@@ -1986,9 +2003,11 @@ export function findLocalPeekNotchPlan(bot, state, ctx = {}, packInput = null, d
               }
               if ((simPeek.visible || []).length > 0) continue;
             }
+            if (eyeVetoed) continue;
             if (!notchWhitelistBlock(bot, deps, feetBlock.x, feetBlock.y, feetBlock.z)) continue;
             if (!notchDrySolidFloor(bot, deps, feetBlock.x, feetBlock.y, feetBlock.z)) continue;
             const both = [eyeBlock, feetBlock];
+            if (notchVetoed(state, spawnerPos, cover, notchCol, now, both)) continue;
             if (!notchDigSidesClear(bot, deps, both)) continue;
             const omit = new Set(both.map((cell) => notchOmitKey(cell.x, cell.y, cell.z)));
             const simPeek2 = notchSightSim(bot, peekCenter, pack, deps, omit);
@@ -2089,11 +2108,22 @@ export async function executeLocalPeekNotch(bot, state, ctx = {}, packInput = nu
   let exitAttempted = false;
   let coverReturned = null;
   const threatPos = () => plan?.edgeTarget?.position || centroid(pack) || pos(ctx?.spawnerPos);
+  const shieldActive = () => bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
   const raiseShield = async () => {
     const threat = threatPos();
-    if (threat && typeof deps?.aimShield === "function") await deps.aimShield(bot, threat, { force: true }).catch(() => false);
+    if (!threat || typeof deps?.aimShield !== "function") return shieldActive();
+    const raised = await deps.aimShield(bot, threat, { force: true }).catch(() => false);
+    return raised === true || shieldActive();
   };
   const inCover = () => !!(cover && sameMoveCell(cellOfPos(bot?.entity?.position), cover));
+  const noteRetreatNeeded = () => {
+    const v2 = state?._blazeFarmV2;
+    if (!v2 || typeof v2 !== "object") return;
+    v2.phase = "RETREAT";
+    v2.phaseAt = Date.now();
+    if (lane) v2.lane = { ...lane };
+    v2.retreatReason = "notch-return";
+  };
   const secureExit = async () => {
     if (!cover) return false;
     if (exitAttempted) return coverReturned === true;
@@ -2109,8 +2139,11 @@ export async function executeLocalPeekNotch(bot, state, ctx = {}, packInput = nu
       await notchMoveToCell(bot, state, lane, cover, pack, ctx, deps).catch(() => ({ ok: false }));
       returned = inCover();
     }
-    await raiseShield();
-    coverReturned = returned === true;
+    const shieldOk = await raiseShield();
+    const meAfter = pos(bot?.entity?.position);
+    returned = !!(meAfter && sameMoveCell(cellOfPos(meAfter), cover));
+    coverReturned = returned === true && shieldOk === true;
+    if (!coverReturned) noteRetreatNeeded();
     return coverReturned;
   };
   const finish = async (ok, reason, extra = {}) => {
@@ -2130,7 +2163,7 @@ export async function executeLocalPeekNotch(bot, state, ctx = {}, packInput = nu
     return { ok: finalOk, reason: finalReason, blocks: Number(extra.dug || 0), scan: extra.scan || null, lane: extra.lane || null, coverReturn: ret === true };
   };
   const refuse = async (reason, blockPos = null) => {
-    if (cover && col) noteNotchVeto(state, ctx?.spawnerPos, cover, col, reason, Date.now(), blockPos);
+    if (cover && col) noteNotchVeto(state, ctx?.spawnerPos, cover, col, reason, Date.now(), reason === "los-closed" ? blocks : blockPos);
     return await finish(false, reason);
   };
   if (!notchCellFinite(cover) || !notchCellFinite(peek) || !notchCellFinite(col) || !blocks.length || blocks.length > 2) return await finish(false, "bad-plan");
@@ -3346,6 +3379,40 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
   if (v2.phase === BLAZE_V2_PHASE.COLLECT) return await collectPhase(bot, state, v2, ctx, deps, activation, rod);
 
   if (v2.phase === BLAZE_V2_PHASE.ROTATE_LANE) return await rotatePhase(bot, state, v2, ctx, deps, activation, "lane-rotate");
+
+  if (v2.phase === BLAZE_V2_PHASE.RETREAT) {
+    const retreatLane = v2.lane && typeof v2.lane === "object" ? v2.lane : null;
+    const targetCell = retreatLane?.coverCell || retreatLane?.retreatCell || null;
+    if (!targetCell) {
+      transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-no-cover");
+      return result("blaze v2 scan retreat-no-cover");
+    }
+    const coverCell = cellOfPos(targetCell);
+    const inRetreatCover = () => {
+      const meNow = pos(bot?.entity?.position);
+      return !!(meNow && coverCell && sameMoveCell(cellOfPos(meNow), coverCell));
+    };
+    const shieldActive = () => bot?._shieldUseActive === true && bot?.usingHeldItem !== false;
+    const raiseRetreatShield = async () => {
+      const threat = laneThreatPos(retreatLane, activation.pack) || pos(ctx?.spawnerPos);
+      if (!threat || typeof deps?.aimShield !== "function") return shieldActive();
+      const raised = await deps.aimShield(bot, threat, { force: true }).catch(() => false);
+      return raised === true || shieldActive();
+    };
+    await raiseRetreatShield();
+    if (!inRetreatCover() && retreatLane) {
+      if (retreatLane.peekPath) await followPeekPath(bot, state, retreatLane, activation.pack, ctx, deps, "in").catch(() => null);
+      if (!inRetreatCover()) await notchMoveToCell(bot, state, retreatLane, coverCell, activation.pack, ctx, deps).catch(() => ({ ok: false }));
+    }
+    const shieldOk = await raiseRetreatShield();
+    const meAfter = pos(bot?.entity?.position);
+    const returned = !!(meAfter && coverCell && sameMoveCell(cellOfPos(meAfter), coverCell));
+    if (returned && shieldOk === true) {
+      transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-cover");
+      return result("blaze v2 retreat cover");
+    }
+    return result("blaze v2 retreat hold");
+  }
 
   if (v2.phase === BLAZE_V2_PHASE.SCAN) {
     const scan = activation.scan || scanBlazeFarmV2Lanes(bot, state, { ...ctx, blazes: activation.pack, now }, deps);

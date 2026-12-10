@@ -277,10 +277,40 @@ export class CombatReflex {
       const orig = bot[method];
       if (typeof orig !== "function" || orig._combatReflexShieldWrapped === true) continue;
       const wrapped = function (...args) {
+        const mark = () => {
+          try {
+            rec[`${kind}At`] = Date.now();
+          } catch {}
+        };
+        if (kind !== "place") {
+          mark();
+          return orig.apply(this, args);
+        }
+        const shieldWasActive = bot?._shieldUseActive === true;
+        const markConfirmed = (completed) => {
+          if (completed === true || (shieldWasActive && bot?._shieldUseActive !== true)) mark();
+        };
+        let out;
         try {
-          rec[`${kind}At`] = Date.now();
-        } catch {}
-        return orig.apply(this, args);
+          out = orig.apply(this, args);
+        } catch (err) {
+          markConfirmed(false);
+          throw err;
+        }
+        if (out && typeof out.then === "function") {
+          return out.then(
+            (value) => {
+              markConfirmed(true);
+              return value;
+            },
+            (err) => {
+              markConfirmed(false);
+              throw err;
+            }
+          );
+        }
+        markConfirmed(true);
+        return out;
       };
       wrapped._combatReflexShieldWrapped = true;
       wrapped._combatReflexShieldOriginal = orig;
@@ -329,10 +359,35 @@ export class CombatReflex {
     if (recentAfterRaise(actionAt.placeAt)) return "placeBlock";
     if (recentAfterRaise(actionAt.attackAt)) return "attack";
     if (bot?.usingHeldItem === false) {
+      if (bot?._shieldUseActive !== true) return "useStopped";
       const hurtAt = Math.max(Number(bot?._lastHurtAt || 0), Number(this._lastHurtAt || 0));
-      if (recentAfterRaise(hurtAt)) return "freshHurt";
+      if (recentAfterRaise(hurtAt)) {
+        const contact = this._hostileContactWithin(4.5);
+        const fireTick = bot?.entity?.onFire === true || this._burning() === true;
+        const mobHurtAt = Number(bot?._lastMobHurt?.at || 0);
+        const attributed = !!(contact?.e?.id != null && bot?._lastMobHurt?.id === contact.e.id && recentAfterRaise(mobHurtAt));
+        if (contact && (!fireTick || attributed)) return "freshHurt";
+      }
     }
     return null;
+  }
+
+  _hostileContactWithin(maxDistance = 4.5) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    for (const e of Object.values(bot?.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      const hostile = this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze";
+      if (!hostile) continue;
+      const d = e.position.distanceTo(me);
+      const dy = Math.abs(Number(e.position.y) - Number(me.y));
+      if (!Number.isFinite(d) || d > maxDistance || dy > 3.0) continue;
+      if (!best || d < best.d) best = { e, d, name };
+    }
+    return best;
   }
 
   getBossState() {
@@ -1401,6 +1456,11 @@ export class CombatReflex {
     const now = Date.now();
     const dropState = this._shieldDropState(now);
     const shieldActive = dropState.active;
+    const stampLiveAdoption = () => {
+      const adoptedAt = Date.now();
+      if (!(Number(this._blockSince) > 0)) this._blockSince = adoptedAt;
+      if (!(Number(this._shieldUpAt) > 0)) this._shieldUpAt = Number(this._blockSince) || adoptedAt;
+    };
     if (this._blocking && shieldActive) {
       // A pre-seeded continuous block (_blocking=true before this raise path)
       // is legacy state: leave _shieldUpAt zero so _shieldReady can use the
@@ -1448,7 +1508,7 @@ export class CombatReflex {
         this._blocking = true;
         this._stats.blocks += 1;
       } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-        if (!(Number(this._blockSince) > 0)) this._blockSince = Date.now();
+        stampLiveAdoption();
         this._blocking = true;
       }
     } catch {
@@ -1460,7 +1520,7 @@ export class CombatReflex {
           stampRaise();
           this._blocking = true;
         } else if (bot._shieldUseActive === true && bot.usingHeldItem !== false) {
-          if (!(Number(this._blockSince) > 0)) this._blockSince = Date.now();
+          stampLiveAdoption();
           this._blocking = true;
         }
       } catch {
@@ -2428,6 +2488,18 @@ export class CombatReflex {
     void this._startBlock(); // raises the off-hand shield (activateItem(true))
     if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs) return;
     if (this._eatLockActive() || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
+    const hpNow = Number(bot?.health ?? hp ?? 20);
+    const name = this._mobName(target);
+    const finishConfirmed = this._witherFinishConfirmed(target);
+    const lowHpNetherGuard =
+      this._lowHpNetherMeleeShieldGuard(target, hpNow, dist) &&
+      !finishConfirmed &&
+      !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
+    const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, dist) && !finishConfirmed;
+    if (lowHpNetherGuard || dropEdgeGuard) {
+      await this._startBlock();
+      return;
+    }
     try {
       const sword = (bot.inventory?.items?.() || []).find((i) => i.name === "iron_sword");
       if (sword && bot.heldItem?.name !== "iron_sword" && !this._eatLockActive()) {
