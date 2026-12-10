@@ -83,7 +83,37 @@ function angleDiff(a, b) {
 }
 
 function sectorKey(angle) {
-  return String(Math.round(((angle % 360) + 360) % 360 / 15));
+  return String(Math.floor((((angle % 360) + 360) % 360) / 45));
+}
+
+function v2SectorCooldownKey(spawnerPos, sector) {
+  return `${cellKey(spawnerPos)}|${String(sector ?? "?")}`;
+}
+
+function v2SectorCooldownActive(state, spawnerPos, sector, now = Date.now()) {
+  if (!state || typeof state !== "object" || !sector) return null;
+  const key = v2SectorCooldownKey(spawnerPos, sector);
+  const rec = state._blazeV2SectorCooldown?.[key];
+  return rec && Number(rec.until || 0) > now ? rec : null;
+}
+
+function v2NoteSectorCooldown(state, spawnerPos, sector, now = Date.now(), reason = "probe-refused") {
+  if (!state || typeof state !== "object" || !sector) return null;
+  if (!state._blazeV2SectorCooldown || typeof state._blazeV2SectorCooldown !== "object") state._blazeV2SectorCooldown = Object.create(null);
+  const key = v2SectorCooldownKey(spawnerPos, sector);
+  const rec = { spawnerKey: cellKey(spawnerPos), sector: String(sector), at: now, until: now + V2_SECTOR_COOLDOWN_MS, reason };
+  state._blazeV2SectorCooldown[key] = rec;
+  return rec;
+}
+
+function v2ActiveSectorCooldownCount(state, spawnerPos, now = Date.now()) {
+  const spawnerKey = cellKey(spawnerPos);
+  const prefix = `${spawnerKey}|`;
+  let n = 0;
+  for (const [key, rec] of Object.entries(state?._blazeV2SectorCooldown || {})) {
+    if (key.startsWith(prefix) && Number(rec?.until || 0) > now) n += 1;
+  }
+  return n;
 }
 
 function fmtCell(cell) {
@@ -2019,6 +2049,8 @@ export function findLocalPeekNotchPlan(bot, state, ctx = {}, packInput = null, d
             if (!eyeVetoed && eyeSides && eyeLowerSolid) {
               const simPeek = notchSightSim(bot, peekCenter, pack, deps, eyeOmit);
               const simCover = notchSightSim(bot, coverCenter, pack, deps, eyeOmit);
+              if (simCover.open !== 0) stageDiag.simCover += 1;
+              if (simPeek.open < 1 || simPeek.open > 2) stageDiag.simPeek += 1;
               if (simCover.open === 0 && simPeek.open >= 1 && simPeek.open <= 2) {
                 const score = 12 + simPeek.open * 0.35 + Math.min(nearestD(peekCenter, pack), 7) * 0.2 - dist3(me, peekCenter) * 0.05 - Math.abs(dyPeek) * 0.2;
                 if (!best || score > best.score) {
@@ -2036,6 +2068,8 @@ export function findLocalPeekNotchPlan(bot, state, ctx = {}, packInput = null, d
             const omit = new Set(both.map((cell) => notchOmitKey(cell.x, cell.y, cell.z)));
             const simPeek2 = notchSightSim(bot, peekCenter, pack, deps, omit);
             const simCover2 = notchSightSim(bot, coverCenter, pack, deps, omit);
+            if (simCover2.open !== 0) stageDiag.simCover += 1;
+            if (simPeek2.open < 1 || simPeek2.open > 2) stageDiag.simPeek += 1;
             if (!(simCover2.open === 0 && simPeek2.open >= 1 && simPeek2.open <= 2)) continue;
             const score2 = 7 + simPeek2.open * 0.35 + Math.min(nearestD(peekCenter, pack), 7) * 0.2 - dist3(me, peekCenter) * 0.05 - Math.abs(dyPeek) * 0.2;
             if (!best || score2 > best.score) {
@@ -2382,8 +2416,7 @@ function localPeekPathCellSafe(bot, lane, cell, pack, deps = {}) {
   if (!(nearestD(p, pack) >= 2.75)) return false;
   const screenCells = lane?.screenBuilt === true && Array.isArray(lane?.screenCells) ? lane.screenCells : null;
   const sight = screenCells ? sightCountsWithScreen(bot, p, pack, deps, false, screenCells) : sightCounts(bot, p, pack, deps, false);
-  const maxOpen = lane?.peekCell && sameMoveCell(cell, lane.peekCell) ? 2 : 1;
-  return sight.open <= maxOpen;
+  return sight.open <= 1;
 }
 
 function localPeekPathStepSafe(bot, lane, fromCell, cell, pack, deps = {}) {
@@ -2391,37 +2424,54 @@ function localPeekPathStepSafe(bot, lane, fromCell, cell, pack, deps = {}) {
   return localPeekPathCellSafe(bot, lane, cell, pack, deps);
 }
 
-async function followPeekPath(bot, state, lane, pack, ctx, deps, direction = "out") {
-  let path = lanePeekPathCells(lane);
-  if (!path) return { moved: false, arrived: false, reason: "no-peek-path" };
+function orientPeekPathTowardGoal(path, meCell, goalCell) {
+  if (!Array.isArray(path) || !meCell || !goalCell) return null;
+  const meIdx = path.findIndex((cell) => sameMoveCell(cell, meCell));
+  const goalIdx = path.findIndex((cell) => sameMoveCell(cell, goalCell));
+  if (meIdx < 0 || goalIdx < 0) return null;
+  if (goalIdx >= meIdx) return path.slice(meIdx);
+  return path.slice(0, meIdx + 1).reverse();
+}
+
+export async function followPeekPath(bot, state, lane, pack, ctx, deps, direction = "out") {
+  const originalPath = lanePeekPathCells(lane);
+  if (!originalPath) return { moved: false, arrived: false, reason: "no-peek-path" };
   const outbound = direction !== "back" && direction !== "in";
-  const goal = outbound ? path[path.length - 1] : path[0];
+  const goal = cellOfPos(outbound ? (lane?.peekCell || originalPath[originalPath.length - 1]) : (lane?.coverCell || originalPath[0]));
+  if (!goal) return { moved: false, arrived: false, reason: "no-peek-goal" };
+  let activePath = null;
   let movedAny = false;
-  for (let guard = 0; guard < path.length + 2; guard++) {
+  for (let guard = 0; guard < 12; guard++) {
     const me = pos(bot?.entity?.position);
     if (!me) return { moved: movedAny, arrived: false, reason: "no-position" };
     const meCell = cellOfPos(me);
     if (sameMoveCell(meCell, goal)) {
-      const a = path[0];
-      const b = path[path.length - 1];
+      const a = originalPath[0];
+      const b = originalPath[originalPath.length - 1];
       const forwardOk = findProtectivePath(bot, a, b, pack, deps, { local: true, screenCells: lane?.screenCells || null });
       const reverseOk = findProtectivePath(bot, b, a, pack, deps, { local: true, screenCells: lane?.screenCells || null });
       if (!forwardOk || !reverseOk) return { moved: movedAny, arrived: false, reason: "path-verify" };
       return { moved: movedAny, arrived: true };
     }
-    let idx = peekPathNearestIndex(path, me);
-    if (idx < 0) {
-      const replanned = findProtectivePath(bot, meCell, goal, pack, deps, { local: true, screenCells: lane?.screenCells || null });
-      if (!Array.isArray(replanned) || replanned.length < 2) return { moved: movedAny, arrived: false, reason: "off-path" };
-      lane.peekPath = cloneCellPath(replanned);
-      path = replanned;
-      idx = peekPathNearestIndex(path, me);
+    let idx = activePath ? peekPathNearestIndex(activePath, me) : -1;
+    if (!activePath || idx < 0 || !sameMoveCell(activePath[activePath.length - 1], goal)) {
+      activePath = orientPeekPathTowardGoal(originalPath, meCell, goal);
+      if (!activePath) {
+        const replanned = findProtectivePath(bot, meCell, goal, pack, deps, { local: true, screenCells: lane?.screenCells || null });
+        if (!Array.isArray(replanned) || replanned.length < 2) return { moved: movedAny, arrived: false, reason: "off-path" };
+        activePath = cloneCellPath(replanned);
+        // A replanned route is already ordered meCell -> goal. Always execute
+        // it forward from index 0; reversing the orientation here used to make
+        // cell 0 both the current cell and the terminal cell ("path-end").
+        idx = sameMoveCell(activePath[0], meCell) ? 0 : peekPathNearestIndex(activePath, me);
+      } else {
+        idx = peekPathNearestIndex(activePath, me);
+      }
       if (idx < 0) return { moved: movedAny, arrived: false, reason: "off-path" };
     }
-    const nextIdx = outbound ? Math.min(idx + 1, path.length - 1) : Math.max(idx - 1, 0);
-    const next = path[nextIdx];
-    if (!next || sameMoveCell(next, path[idx])) return { moved: movedAny, arrived: false, reason: "path-end" };
-    if (!localPeekPathStepSafe(bot, lane, path[idx], next, pack, deps)) return { moved: movedAny, arrived: false, reason: "step-veto" };
+    const next = activePath[idx + 1];
+    if (!next || sameMoveCell(next, activePath[idx])) return { moved: movedAny, arrived: false, reason: "path-end" };
+    if (!localPeekPathStepSafe(bot, lane, activePath[idx], next, pack, deps)) return { moved: movedAny, arrived: false, reason: "step-veto" };
     const before = { x: me.x, y: me.y, z: me.z };
     const micro = await microToCover(bot, state, lane, next, pack, ctx, deps, "peek-hit", {
       protective: true,
@@ -2661,9 +2711,7 @@ async function localPeekFailure(bot, state, v2, ctx, deps, activation, lane, rea
     transition(v2, BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation?.packCount, nearest: activation?.nearest, los: "?" }, "local-strict-reject");
     return result("blaze v2 rotate lane reason=local-strict-reject");
   }
-  const meAfterFail = pos(bot?.entity?.position);
-  const backInCover = !!(meAfterFail && lane?.coverCell && sameMoveCell(cellOfPos(meAfterFail), lane.coverCell));
-  transition(v2, backInCover ? BLAZE_V2_PHASE.BAIT : BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation?.packCount, nearest: activation?.nearest }, why);
+  transition(v2, BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation?.packCount, nearest: activation?.nearest }, why);
   return result(`blaze v2 peek-hit cover reason=${why}`);
 }
 
@@ -2763,9 +2811,7 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
         campRec.cycles = 0;
       }
     }
-    const meHit = pos(bot?.entity?.position);
-    const hitInCover = !!(meHit && lane?.coverCell && sameMoveCell(cellOfPos(meHit), lane.coverCell));
-    transition(v2, hitInCover ? BLAZE_V2_PHASE.BAIT : BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "local-hit-cover");
+    transition(v2, BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation.packCount, nearest: activation.nearest }, "local-hit-cover");
     const out = result("blaze v2 peek-hit poke");
     out.combatProgress = hitConfirmed || dRods > 0;
     return out;
@@ -3205,23 +3251,32 @@ async function baitSidePeekStep(bot, state, v2, ctx, deps, activation, lane, now
   return result(`blaze v2 bait side-peek hold reason=${micro?.reason || "no-step"}`);
 }
 
-function rotateProbeTarget(bot, v2, ctx = {}) {
+function rotateProbeTarget(bot, v2, ctx = {}, state = null, now = Date.now()) {
   const me = pos(bot?.entity?.position);
   const sc = spawnerCenter(ctx.spawnerPos);
   if (!me || !sc) return null;
-  const n = Number(v2?.probeN || 0) + Number(v2?.probeRefuseN || 0);
+  const n0 = Number(v2?.probeN || 0) + Number(v2?.probeRefuseN || 0);
   const curAngle = angleDeg(sc, me);
-  const targetAngle = curAngle + (n % 2 === 0 ? 120 : -120);
   const radiusNow = distH(me, sc);
-  const radius = Math.max(6.5, Math.min(10, n % 3 === 1 ? 10 : radiusNow < 7.5 ? 8.5 : 6.8));
-  const rad = targetAngle * Math.PI / 180;
-  return {
-    x: sc.x + Math.cos(rad) * radius,
-    y: me.y,
-    z: sc.z + Math.sin(rad) * radius,
-    angle: targetAngle,
-    radius,
-  };
+  const shifts = [120, -120, 90, -90, 45, -45, 180, 0];
+  for (let attempt = 0; attempt < shifts.length; attempt++) {
+    const n = n0 + attempt;
+    const shift = shifts[((n % shifts.length) + shifts.length) % shifts.length];
+    const targetAngle = curAngle + shift;
+    const sector = sectorKey(targetAngle);
+    if (v2SectorCooldownActive(state, ctx.spawnerPos, sector, now)) continue;
+    const radius = Math.max(6.5, Math.min(10, n % 3 === 1 ? 10 : radiusNow < 7.5 ? 8.5 : 6.8));
+    const rad = targetAngle * Math.PI / 180;
+    return {
+      x: sc.x + Math.cos(rad) * radius,
+      y: me.y,
+      z: sc.z + Math.sin(rad) * radius,
+      angle: targetAngle,
+      radius,
+      sector,
+    };
+  }
+  return null;
 }
 
 function rotateEscapeTarget(bot, state, pack, deps, startPos) {
@@ -3315,8 +3370,8 @@ async function rotateProbeStep(bot, state, v2, ctx, deps, pack) {
   const botNearest = nearestD(me, pack);
   const escape = botNearest < 4.5 ? rotateEscapeTarget(bot, state, pack, deps, me) : null;
   if (botNearest < 4.5 && !escape) return { moved: false, reason: "no-outward-escape", escape: true };
-  const target = escape || rotateProbeTarget(bot, v2, ctx);
-  if (!target) return { moved: false, reason: "no-position" };
+  const target = escape || rotateProbeTarget(bot, v2, ctx, state, Date.now());
+  if (!target) return { moved: false, reason: "sector-cooldown" };
   const threat = centroid(pack) || spawnerCenter(ctx.spawnerPos);
   if (threat && typeof deps.aimShield === "function") await deps.aimShield(bot, threat, { force: true }).catch(() => false);
   const deadline = Math.min(Number(ctx.deadline || Date.now() + 2400), Date.now() + 2400);
@@ -3383,6 +3438,17 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
   const noLaneMs = now - Number(v2.noLaneSince || now);
   const probeN = Number(v2.probeN || 0);
   const probeRefuseN = Number(v2.probeRefuseN || 0);
+  const cooledSectorN = v2ActiveSectorCooldownCount(state, ctx.spawnerPos, now);
+  const noteProbeSectorFailure = (sector, why = "probe-refused") => {
+    if (!sector) return null;
+    if (!v2.probeSectorFail || typeof v2.probeSectorFail !== "object") v2.probeSectorFail = Object.create(null);
+    const n = Number(v2.probeSectorFail[sector] || 0) + 1;
+    v2.probeSectorFail[sector] = n;
+    if (n < 3) return null;
+    delete v2.probeSectorFail[sector];
+    return v2NoteSectorCooldown(state, ctx.spawnerPos, sector, now, why);
+  };
+  const sectorFanExhausted = () => Object.keys(v2.probeVisitedSectors || {}).length >= 3 || v2ActiveSectorCooldownCount(state, ctx.spawnerPos, Date.now()) >= 3;
   const finishNoLane = () => {
     if (state && typeof state === "object") delete state._blazeFarmV2;
     if (!closeRangeNow()) {
@@ -3390,15 +3456,15 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
       return null;
     }
     const visitedN = Object.keys(v2.probeVisitedSectors || {}).length;
-    const exhausted = Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || probeRefuseN >= 3 || visitedN >= 3;
+    const exhausted = Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || visitedN >= 3 || cooledSectorN >= 3;
     if (!exhausted) {
       if (state && typeof state === "object") state._blazeV2Backoff = { key: cellKey(ctx.spawnerPos), at: now, until: now + V2_SECTOR_COOLDOWN_MS, reason: "sector-cooldown" };
       return result("blaze v2 sector cooldown reason=v2-no-viable-lane");
     }
-    if (typeof deps.demoteSpawner === "function") deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane");
+    if (typeof deps.demoteSpawner === "function") deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane", "spawner");
     return result("blaze v2 rotate lane demote reason=v2-no-viable-lane");
   };
-  if (!inCloseRange || Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || probeRefuseN >= 3 || noLaneMs >= ROTATE_NO_LANE_MS || activeMs >= DEMOTE_IDLE_MS || noProgressMs >= DEMOTE_IDLE_MS) {
+  if (!inCloseRange || Number(v2.lanesTried || 0) >= 3 || probeN >= ROTATE_PROBE_MAX || noLaneMs >= ROTATE_NO_LANE_MS || activeMs >= DEMOTE_IDLE_MS || noProgressMs >= DEMOTE_IDLE_MS) {
     return finishNoLane();
   }
   const beforePos = pos(bot?.entity?.position);
@@ -3430,15 +3496,26 @@ async function rotatePhase(bot, state, v2, ctx, deps, activation, reason = "rota
     }
     v2.probePingPongN = Number(v2.probePingPongN || 0) + 1;
     v2.probeRefuseN = probeRefuseN + 1;
-    if (v2.probeRefuseN >= 3) return finishNoLane();
+    {
+      const cooled = noteProbeSectorFailure(sector || beforeSector, "ping-pong");
+      if (cooled) {
+        if (sectorFanExhausted()) return finishNoLane();
+        return result("blaze v2 sector cooldown reason=ping-pong");
+      }
+    }
     return result("blaze v2 rotate probe hold reason=ping-pong");
   }
   const reasonText = String(probe?.reason || "no-step");
-  const safetyHold = /^(pack-close|combat-interrupt|fire-interrupt|fireball-interrupt|hurt-interrupt|blaze-close|melee-close)$/.test(reasonText);
+  const safetyHold = /^(pack-close|combat-interrupt|fire-interrupt|fireball-interrupt|hurt-interrupt|blaze-close|melee-close|sector-cooldown)$/.test(reasonText);
   const nextRefuseN = safetyHold ? probeRefuseN : probeRefuseN + 1;
   v2.probeRefuseN = nextRefuseN;
-  if (nextRefuseN >= 3) {
-    return finishNoLane();
+  if (!safetyHold) {
+    const failSector = beforeSector || probe?.target?.sector || null;
+    const cooled = noteProbeSectorFailure(failSector, reasonText);
+    if (cooled) {
+      if (sectorFanExhausted()) return finishNoLane();
+      return result(`blaze v2 sector cooldown reason=${reasonText}`);
+    }
   }
   return result(`blaze v2 rotate probe hold reason=${reasonText}`);
 }
@@ -3646,7 +3723,8 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
   if (v2.phase === BLAZE_V2_PHASE.BAIT) {
     const meBait0 = pos(bot?.entity?.position);
     const baitInCover = !!(meBait0 && lane?.coverCell && sameMoveCell(cellOfPos(meBait0), lane.coverCell));
-    if (lane?.local === true && !baitInCover) {
+    const exactBaitCoverRequired = lane?.local === true || !!lane?.peekPath;
+    if (exactBaitCoverRequired && !baitInCover) {
       transition(v2, BLAZE_V2_PHASE.RETREAT, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "bait-off-cover");
       return result("blaze v2 retreat off-cover");
     }

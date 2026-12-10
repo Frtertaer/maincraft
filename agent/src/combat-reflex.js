@@ -281,9 +281,11 @@ export class CombatReflex {
         const caller = String(args[2] || args[1]?.caller || "equip").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 40);
         const note = () => {
           try {
+            const nextSlot = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
+            if (prevSlot == null || nextSlot == null || nextSlot === prevSlot) return;
             rec.slot = {
               prevSlot,
-              nextSlot: Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null,
+              nextSlot,
               itemName: itemName.slice(0, 40),
               caller,
               at: Date.now(),
@@ -669,9 +671,17 @@ export class CombatReflex {
     const yawDeltaDeg = Number.isFinite(Number(this._lastYawDeltaDeg)) ? Number(this._lastYawDeltaDeg).toFixed(1) : "0.0";
     const owner = String(this._lastYawOwner || "none").replace(/[^a-z0-9_:-]/gi, "_").slice(0, 32);
     const dropReason = String(this._shieldDropReason || "none").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32);
-    const slotRec = bot?._combatReflexShieldInterrupts?.slot || null;
-    const slotDiag = dropReason === "slotChange"
-      ? ` prevSlot=${slotRec?.prevSlot ?? "?"} nextSlot=${slotRec?.nextSlot ?? (Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : "?")} item=${String(slotRec?.itemName || bot?.heldItem?.name || "?").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)} caller=${String(slotRec?.caller || "unknown").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)}`
+    const rawSlotRec = bot?._combatReflexShieldInterrupts?.slot || null;
+    const qbsNow = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
+    const slotAt = Number(rawSlotRec?.at || 0);
+    const slotFresh = Number.isFinite(slotAt) && slotAt > 0 && slotAt <= now + 100 && now - slotAt <= 2500;
+    const slotMatches = !!rawSlotRec && (
+      (qbsNow != null && Number(rawSlotRec.nextSlot) === qbsNow) ||
+      (Number.isFinite(Number(this._shieldQbs)) && Number(rawSlotRec.prevSlot) === Number(this._shieldQbs))
+    );
+    const slotRec = dropReason === "slotChange" && slotFresh && slotMatches ? rawSlotRec : null;
+    const slotDiag = dropReason === "slotChange" && slotRec
+      ? ` prevSlot=${slotRec?.prevSlot ?? "?"} nextSlot=${slotRec?.nextSlot ?? (qbsNow ?? "?")} item=${String(slotRec?.itemName || bot?.heldItem?.name || "?").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)} caller=${String(slotRec?.caller || "unknown").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)}`
       : "";
     this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason}${slotDiag} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
     return true;
@@ -2547,10 +2557,12 @@ export class CombatReflex {
       return;
     }
     try {
+      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
       const sword = (bot.inventory?.items?.() || []).find((i) => i.name === "iron_sword");
-      if (sword && bot.heldItem?.name !== "iron_sword" && !this._eatLockActive()) {
+      if (sword && bot.heldItem?.name !== "iron_sword" && !this._eatLockActive() && !this._blazeSwarmPinActive()) {
         await Promise.resolve(bot.equip(sword, "hand")).catch(() => {});
       }
+      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
       if (this._blocking) {
         try {
           bot.deactivateItem();
@@ -2559,6 +2571,7 @@ export class CombatReflex {
         }
         this._blocking = false;
       }
+      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
       await Promise.resolve(bot.attack(target));
       this._lastHitAt = now;
       this._stats.hits += 1;
@@ -2904,6 +2917,13 @@ export class CombatReflex {
     return this._blazeSwarmPinInfo().active === true;
   }
 
+  async _swarmPinPostAwaitVeto() {
+    const pin = this._blazeSwarmPinInfo();
+    if (!pin.active) return null;
+    await this._startBlock();
+    return pin;
+  }
+
   async _meleeHit(target, opts = {}) {
     const bot = this.bot;
     const now = Date.now();
@@ -2932,6 +2952,7 @@ export class CombatReflex {
     if (name === "vindicator" || name === "ravager") cd = Math.min(cd, 480);
     cd = Math.max(cd, this._weaponChargeMs());
     if (now - this._lastHitAt < cd) return;
+    if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return false;
     this._stopBlock();
 
     const aimY = Math.max(0.4, (target.height || 1.6) * 0.55);
@@ -2959,6 +2980,7 @@ export class CombatReflex {
       } else {
         await bot.lookAt(aim, true);
       }
+      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return false;
       await Promise.resolve(bot.attack(target));
       if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", true);

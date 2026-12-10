@@ -33950,6 +33950,211 @@ const mkCtx = (world, over = {}) => ({
   }
 }
 
+
+  // iter218b: pre-batch review regressions. These are append-only checks for
+  // the live-pack edge veto, post-await swarm-pin veto, V2 peek-path return,
+  // sector/dy bookkeeping, and diagnostic fidelity.
+  {
+    const act218b = await import("./actions.js");
+    const prog218b = await import("./progression.js");
+    const v2m218b = await import("./nether-blaze-farm.js");
+    const fort218b = await import("./nether-fortress.js");
+    const { CombatReflex: CombatReflex218b } = await import("./combat-reflex.js");
+    const srcDir218b = path.dirname(fileURLToPath(import.meta.url));
+    const progSrc218b = fs.readFileSync(path.join(srcDir218b, "progression.js"), "utf8");
+    const farmSrc218b = fs.readFileSync(path.join(srcDir218b, "nether-blaze-farm.js"), "utf8");
+    const fortSrc218b = fs.readFileSync(path.join(srcDir218b, "nether-fortress.js"), "utf8");
+    const combatSrc218b = fs.readFileSync(path.join(srcDir218b, "combat-reflex.js"), "utf8");
+    const floorFallback218b = (p) => Math.floor(Number(p.y)) === 47 ? "nether_bricks" : "air";
+    const addPack218b = (b, positions, startId = 218500) => {
+      const pack = positions.map(([x, z], i) => ({ id: startId + i, name: "blaze", kind: "Hostile mobs", isValid: true, position: new Vec3(x, 48, z), width: 0.6, height: 1.8, velocity: new Vec3(0, 0, 0) }));
+      for (const blaze of pack) b.entities[blaze.id] = blaze;
+      return pack;
+    };
+
+    const nKey218b = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const nBlock218b = (name, p) => ({ name, position: p, boundingBox: /^(air|cave_air|void_air|fire|soul_fire)$/.test(name) ? "empty" : "block", diggable: true, canHarvest: () => true, type: 1 });
+    const mkNetherBot = (blocks, { pos = new Vec3(0.5, 48, 0.5), items = [], shield45 = false, health = 20, food = 20, dimension = "the_nether", fallback = null } = {}) => {
+      const world = new Map(Object.entries(blocks));
+      const slots = new Array(46).fill(null);
+      if (shield45) slots[45] = { name: "shield", count: 1 };
+      const hist = [];
+      const controls = {};
+      const bot = {
+        username: "selftest218b",
+        entity: { position: pos, yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0), metadata: [0], eyeHeight: 1.62 },
+        entities: {}, health, food, oxygenLevel: 20, game: { dimension },
+        inventory: { items: () => items.slice(), slots }, heldItem: null,
+        blockAt(p) { const n = world.has(nKey218b(p.x, p.y, p.z)) ? world.get(nKey218b(p.x, p.y, p.z)) : fallback ? fallback(p) : "air"; return nBlock218b(n, p); },
+        findBlock: () => null, findBlocks: () => [],
+        pathfinder: { goal: null, setGoal(g) { this.goal = g; }, setMovements() {}, isBuilding: () => false },
+        setControlState(k, v) { controls[k] = v; hist.push(`${k}=${v}`); },
+        clearControlStates() { for (const k of Object.keys(controls)) controls[k] = false; hist.push("clear"); },
+        activateItem(off) { hist.push(`activate:${off}`); },
+        deactivateItem() { hist.push("deactivate"); },
+        equip: async (it) => { bot.heldItem = it; hist.push(`equip:${it?.name}`); return it; },
+        placeBlock: async () => { hist.push("place"); },
+        lookAt: async (p) => { bot._look = { x: p.x, y: p.y, z: p.z }; }, look: async () => {},
+        consume: async () => { bot.food = Math.min(20, bot.food + 4); },
+        dig: async (b) => { hist.push(`dig:${b?.name}`); return true; }, digTime: () => 100, stopDigging() {},
+        attack: async (e) => { hist.push(`attack:${e?.name || "?"}`); },
+        chat() {}, on() { return bot; }, once() { return bot; }, removeListener() { return bot; }, listenerCount: () => 0,
+        _world: world, _hist: hist, _controls: controls,
+      };
+      return bot;
+    };
+
+    const bEdge218b = mkNetherBot({}, { pos: new Vec3(0.5, 48, 0.5), fallback: floorFallback218b });
+    addPack218b(bEdge218b, [[5.0, 0.5], [5.4, 0.8], [5.6, 0.2], [5.8, 0.5]]);
+    bEdge218b.pathfinder.path = [{ x: 1.5, y: 48, z: 0.5 }, { x: 4.5, y: 48, z: 0.5 }];
+    const crossEdge218b = act218b.blazeLivePackMoveVeto(bEdge218b, { x: 10, y: 48, z: 0.5 });
+    bEdge218b.pathfinder.path = [{ x: -0.5, y: 48, z: 0.5 }];
+    const outwardEdge218b = act218b.blazeLivePackMoveVeto(bEdge218b, { x: -1.5, y: 48, z: 0.5 });
+    const sameSnapIn218b = act218b.blazeLivePackMoveVeto(bEdge218b, { x: 4.2, y: 48, z: 0.5 }, { controlledSpawnerApproach: true, exactStep: true, routePoints: [{ x: 4.2, y: 48, z: 0.5 }] });
+    const sameSnapOut218b = act218b.blazeLivePackMoveVeto(bEdge218b, { x: -0.5, y: 48, z: 0.5 }, { controlledSpawnerApproach: true, exactStep: true, routePoints: [{ x: -0.5, y: 48, z: 0.5 }] });
+    check(
+      "iter218b live-pack guard checks the next route edge per tick in goto/GoalFollow, allows same-snapshot outward retreat, and wires bridgeDeadBand live abort",
+      !!crossEdge218b && outwardEdge218b == null && !!sameSnapIn218b && sameSnapOut218b == null &&
+        progSrc218b.includes("split5BridgeDeadBandLiveAbort") && progSrc218b.includes("shouldAbort: () => split5BridgeDeadBandLiveAbort"),
+      `cross=${JSON.stringify(crossEdge218b)} out=${JSON.stringify(outwardEdge218b)} same=${JSON.stringify(sameSnapIn218b)}/${JSON.stringify(sameSnapOut218b)}`
+    );
+
+    const pinFixture218b = (mode) => {
+      const b = mkNetherBot({}, { pos: new Vec3(0.5, 48, 0.5), health: 20, food: 20, shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: floorFallback218b });
+      b.heldItem = { name: "stone_sword", count: 1 };
+      const pack = addPack218b(b, [[3.2, 0.5], [3.4, 0.7], [3.5, 0.3]], 218510);
+      let attacks = 0;
+      let equipsAfterPin = 0;
+      b.attack = async (e) => { attacks += 1; b._hist.push(`attack:${e?.name || "?"}`); };
+      const pinNow = () => pack.filter((blaze) => blaze.position.distanceTo(b.entity.position) <= 6).length >= 3 && Math.min(...pack.map((blaze) => blaze.position.distanceTo(b.entity.position))) <= 1.5;
+      const movePin = () => { for (let i = 0; i < pack.length; i++) pack[i].position.x = 1.05 + i * 0.08; };
+      const oldLook = b.lookAt.bind(b);
+      b.lookAt = async (p) => { const r = await oldLook(p); if (mode === "look") movePin(); return r; };
+      const oldEquip = b.equip.bind(b);
+      b.equip = async (item, slot, caller) => {
+        const wasPin = pinNow();
+        const r = await oldEquip(item, slot, caller);
+        if (mode === "equip") movePin();
+        if (wasPin) equipsAfterPin += 1;
+        return r;
+      };
+      return { b, pack, attacks: () => attacks, equipsAfterPin: () => equipsAfterPin };
+    };
+    const reflexCase218b = pinFixture218b("look");
+    const reflex218b = new CombatReflex218b({ bot: reflexCase218b.b, cfg: {}, log: () => {} });
+    const reflexOut218b = await reflex218b._meleeHit(reflexCase218b.pack[0], { plain: true, reblock: true });
+    const attackCase218b = pinFixture218b("equip");
+    const attackOut218b = await prog218b.split5AttackBlaze(attackCase218b.b, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, attackCase218b.pack[0], Date.now() + 1800, {});
+    const bRun218b = mkNetherBot({}, { pos: new Vec3(0.5, 48, 0.5), health: 10, food: 20, shield45: true, items: [{ name: "stone_sword", count: 1 }], fallback: floorFallback218b });
+    const runPack218b = addPack218b(bRun218b, [[1.05, 0.5], [1.15, 0.7], [1.2, 0.3]], 218520);
+    const baseRunSet218b = bRun218b.setControlState.bind(bRun218b);
+    bRun218b.setControlState = (k, v) => {
+      baseRunSet218b(k, v);
+      if (["forward", "back", "left", "right"].includes(k) && v && bRun218b._look) {
+        const lx = bRun218b._look.x - bRun218b.entity.position.x;
+        const lz = bRun218b._look.z - bRun218b.entity.position.z;
+        const yaw = Math.atan2(-lx, -lz);
+        const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        const sign = k === "forward" ? 1 : k === "back" ? -1 : 0;
+        const side = k === "right" ? 1 : k === "left" ? -1 : 0;
+        bRun218b.entity.position.x += (fx * sign + rx * side) * 0.55;
+        bRun218b.entity.position.z += (fz * sign + rz * side) * 0.55;
+      }
+    };
+    const runOut218b = await prog218b.split5BlazeSafetyResponse(bRun218b, { itemsByName: {}, blocksByName: {} }, { fortressContact: true }, { reason: "crossfire", cover: true, hurtCount: 1, direct: [runPack218b[0]], nearby: runPack218b }, runPack218b, { x: 3, y: 48, z: 0 }, Date.now() + 2500);
+    const runAtk218b = bRun218b._hist.filter((h) => /^attack/.test(h)).length;
+    const runDrops218b = bRun218b._hist.filter((h) => h === "deactivate").length;
+    check(
+      "iter218b post-await swarm-pin veto stops hits/slot changes in _meleeHit and split5AttackBlazeInner, while pack6>=3 keeps shielded open-dry retreat and escapeFire priority",
+      reflexOut218b === false && reflexCase218b.attacks() === 0 && attackCase218b.attacks() === 0 && attackCase218b.equipsAfterPin() === 0 &&
+        /swarm-pin/.test(String(attackOut218b?.aborted || attackOut218b?.reason || attackOut218b?.message || "")) &&
+        /swarm-pin/.test(runOut218b?.message || "") && bRun218b.entity.position.x < 0.5 && runAtk218b === 0 && runDrops218b === 0 &&
+        progSrc218b.includes("await escapeFire();\n  const swarmEntry") && progSrc218b.includes("!split5BlazeSwarmPinActive(bot) && (closeFireContact()"),
+      `reflex=${reflexOut218b}/${reflexCase218b.attacks()} inner=${JSON.stringify(attackOut218b && { aborted: attackOut218b.aborted, reason: attackOut218b.reason, message: attackOut218b.message })}/${attackCase218b.attacks()}/${attackCase218b.equipsAfterPin()} run=${runOut218b?.message}@${bRun218b.entity.position.x.toFixed(2)}/${runAtk218b}/${runDrops218b}`
+    );
+
+    const bPath218b = mkNetherBot({}, { pos: new Vec3(1.5, 48, 1.5), fallback: floorFallback218b });
+    const pathPack218b = addPack218b(bPath218b, [[8.0, 0.5], [8.3, 0.8], [8.5, 0.2]], 218530);
+    const originalPeekPath218b = [{ x: 0, y: 48, z: 0 }, { x: 1, y: 48, z: 0 }, { x: 2, y: 48, z: 0 }];
+    const originalPeekJson218b = JSON.stringify(originalPeekPath218b);
+    const lanePath218b = { coverCell: { x: 0, y: 48, z: 0 }, peekCell: { x: 2, y: 48, z: 0 }, retreatCell: { x: 0, y: 48, z: 0 }, peekPath: originalPeekPath218b };
+    const depsPath218b = {
+      blockAt: (bb, x, y, z) => bb.blockAt(new Vec3(x, y, z)),
+      isAir: (bb) => !bb || /^(air|cave_air|void_air)$/.test(bb.name || ""),
+      hotKind: () => null,
+      dropSafe: () => true,
+      losStatus: () => ({ open: 0, partial: false, block: null }),
+      countItem: () => 0,
+      blazeFarmMicroStep: async (bb, mc, target) => {
+        bb.entity.position = new Vec3(Math.floor(target.x) + 0.5, Math.floor(target.y), Math.floor(target.z) + 0.5);
+        return { moved: true, reason: "step" };
+      },
+    };
+    const backPath218b = await v2m218b.followPeekPath(bPath218b, {}, lanePath218b, pathPack218b, { spawnerPos: new Vec3(4, 48, 0) }, depsPath218b, "back");
+    check(
+      "iter218b followPeekPath preserves lane.peekPath, walks recalculated return forward with open<=1/y+2 edges, and PEEK_HIT hit/refusal route through RETREAT before BAIT",
+      backPath218b?.arrived === true && JSON.stringify(lanePath218b.peekPath) === originalPeekJson218b && Math.floor(bPath218b.entity.position.x) === 0 && Math.floor(bPath218b.entity.position.z) === 0 &&
+        farmSrc218b.includes("protectiveEdgeClear(bot, fromCell, cell, deps)") && farmSrc218b.includes("return sight.open <= 1") &&
+        !farmSrc218b.includes("hitInCover ? BLAZE_V2_PHASE.BAIT") && !farmSrc218b.includes("backInCover ? BLAZE_V2_PHASE.BAIT") && farmSrc218b.includes("exactBaitCoverRequired"),
+      `back=${JSON.stringify(backPath218b)} pos=${bPath218b.entity.position.x},${bPath218b.entity.position.z} path=${JSON.stringify(lanePath218b.peekPath)}`
+    );
+
+    const now218b = Date.now();
+    const bSector218b = mkNetherBot({}, { pos: new Vec3(8.5, 48, 0.5), health: 20, food: 20, shield45: true, fallback: floorFallback218b });
+    addPack218b(bSector218b, [[4.8, 0.5], [5.0, 0.7], [5.2, 0.3]], 218540);
+    let demoteSector218b = 0;
+    const stSector218b = { _blazeFarmV2: { phase: "ROTATE_LANE", spawnerKey: "4,48,0", sessionStartedAt: now218b, lastProgressAt: now218b, noLaneSince: 0, lanesTried: 0, probeN: 0, probeRefuseN: 0 } };
+    const depsSector218b = {
+      blockAt: (bb, x, y, z) => bb.blockAt(new Vec3(x, y, z)),
+      isAir: (bb) => !bb || /^(air|cave_air|void_air)$/.test(bb.name || ""),
+      hotKind: () => null,
+      dropSafe: () => true,
+      losStatus: () => ({ open: 0, partial: false, block: null }),
+      countItem: () => 0,
+      hasShield: () => true,
+      blazeFarmMicroStep: async () => ({ moved: false, reason: "probe-refused" }),
+      demoteSpawner: () => { demoteSector218b += 1; },
+    };
+    const sectorCtx218b = { spawnerPos: new Vec3(4, 48, 0), mcData: { itemsByName: {}, blocksByName: {} }, deadline: now218b + 2500, log: () => {} };
+    const sectorOuts218b = [];
+    for (let i = 0; i < 3; i++) sectorOuts218b.push((await v2m218b.blazeFarmV2Step(bSector218b, stSector218b, { ...sectorCtx218b, deadline: Date.now() + 2500 }, depsSector218b))?.message || "null");
+    const sectorKeys218b = Object.keys(stSector218b._blazeV2SectorCooldown || {});
+    const bTtl218b = { entity: { position: new Vec3(30.5, 48, 0.5) }, _blazeSpawnerTargetKeys: { "0,48,0": 1 } };
+    const targetTtl218b = { x: 0, y: 48, z: 0 };
+    let recTtl218b = fort218b.approachNoteProgress(bTtl218b, targetTtl218b, true);
+    if (recTtl218b) {
+      recTtl218b.bestD3 = 10;
+      recTtl218b.bestH = 5;
+      recTtl218b.regressSince = 1;
+      recTtl218b.regressRefD3 = 30;
+      recTtl218b = fort218b.approachNoteProgress(bTtl218b, targetTtl218b, true);
+    }
+    const ttl218b = Number(recTtl218b?.demotedUntil || 0) - Date.now();
+    check(
+      "iter218b sector cooldown keys spawner+sector without whole-spawner demote, solo backedOut caps <=45s at hd>24, and crowd-hold uses dy[-3,+1]/visitedCells",
+      sectorKeys218b.some((k) => k.startsWith("4,48,0|")) && demoteSector218b === 0 && !!stSector218b._blazeFarmV2 && /sector cooldown/.test(sectorOuts218b[2] || "") &&
+        ttl218b > 40000 && ttl218b <= 45000 && progSrc218b.includes("dyInV2Window") && progSrc218b.includes("crowdStall?.visitedCells"),
+      `outs=${sectorOuts218b.join("|")} keys=${sectorKeys218b.join("|")} dem=${demoteSector218b} ttl=${ttl218b} v2=${!!stSector218b._blazeFarmV2}`
+    );
+
+    const bSlot218b = mkNetherBot({}, { shield45: true, fallback: floorFallback218b });
+    bSlot218b.quickBarSlot = 0;
+    const genuineSlot218b = { prevSlot: 2, nextSlot: 0, itemName: "stone_sword", caller: "real-swing", at: Date.now() };
+    bSlot218b._combatReflexShieldInterrupts = { slot: genuineSlot218b };
+    bSlot218b.equip = async () => { throw new Error("equip refused"); };
+    new CombatReflex218b({ bot: bSlot218b, cfg: {}, log: () => {} });
+    await bSlot218b.equip({ name: "iron_sword", count: 1 }, "hand", "failing-equip").catch(() => null);
+    const simCoverCount218b = (farmSrc218b.match(/stageDiag\.simCover \+= 1/g) || []).length;
+    const simPeekCount218b = (farmSrc218b.match(/stageDiag\.simPeek \+= 1/g) || []).length;
+    check(
+      "iter218b failed equip preserves real slotChange diagnostics, notch sim rejections increment counters, and v2-no-viable-lane demote emits explicit scope=spawner",
+      bSlot218b._combatReflexShieldInterrupts.slot === genuineSlot218b && combatSrc218b.includes("slotFresh") && simCoverCount218b >= 2 && simPeekCount218b >= 2 &&
+        fortSrc218b.includes('demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane", "spawner")') === false &&
+        farmSrc218b.includes('deps.demoteSpawner(ctx.spawnerPos, DEMOTE_TTL_MS, "v2-no-viable-lane", "spawner")') && fortSrc218b.includes('scope = "spawner"'),
+      `same=${bSlot218b._combatReflexShieldInterrupts.slot === genuineSlot218b} sim=${simCoverCount218b}/${simPeekCount218b}`
+    );
+  }
+
 console.log(
   JSON.stringify({
     pass,

@@ -11607,7 +11607,7 @@ const FAR_DESCENT_EDGE_SEEN_MS = 180000;
 const FAR_DESCENT_TREAD_CAP_MS = 90000;
 const FAR_DESCENT_MAX_D3_ROLLBACK = 1.5;
 const APPROACH_REGRESS_D3 = 8;
-const APPROACH_REGRESS_MS = 20000;
+const APPROACH_REGRESS_MS = 15000;
 const APPROACH_REGRESS_RETURN_M = 1.5;
 // A validated cage whose fight is already in contact range must not lose
 // split5 ownership to a local one-cell placement/refusal failure. The zone
@@ -11872,11 +11872,9 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
     if (budgetOut || backedOut) {
       const farNoWork = m.hd > APPROACH_CUMULATIVE_FAR_HD_M;
       let ttlMs = farNoWork ? APPROACH_CUMULATIVE_FAR_DEMOTE_MS : APPROACH_CUMULATIVE_DEMOTE_MS;
-      if ((budgetOut || backedOut) && !farNoWork) {
-        const spawnerCount = approachRememberedSpawnerCount(bot);
-        if (backedOut && spawnerCount < 2) {
-          ttlMs = APPROACH_CUMULATIVE_SOLO_REGRESS_MS;
-        } else if (budgetOut && spawnerCount < 2) {
+      const spawnerCount = approachRememberedSpawnerCount(bot);
+      if (budgetOut) {
+        if (!farNoWork && spawnerCount < 2) {
           // A close no-work zone on the only known cage: the first pass keeps
           // the iter171 120s-solo contract (95s), a repeat pass on the same key
           // is a proven dead cage and caps at 50s instead of another full pass.
@@ -11885,6 +11883,8 @@ function approachNoteCumulative(rec, m, now, active = true, bot = null, target =
             ? APPROACH_CUMULATIVE_SOLO_REPEAT_MS
             : APPROACH_CUMULATIVE_SOLO_FIRST_MS;
         }
+      } else if (backedOut && spawnerCount < 2) {
+        ttlMs = APPROACH_CUMULATIVE_SOLO_REGRESS_MS;
       }
       approachDemoteTarget(bot, target, rec, ttlMs, budgetOut ? "cum-no-work-zone" : "net-negative-regress");
       rec.hardFails = 0;
@@ -12032,7 +12032,7 @@ function approachNoteProgress(bot, target, active = true) {
   return rec;
 }
 
-function approachDemoteTarget(bot, target, rec, ttlMs, reason) {
+function approachDemoteTarget(bot, target, rec, ttlMs, reason, scope = "spawner") {
   if (!rec || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return rec;
   const now = Date.now();
   const wasActive = (rec.demotedUntil || 0) > now;
@@ -12054,8 +12054,8 @@ function approachDemoteTarget(bot, target, rec, ttlMs, reason) {
       const curD3 = Number.isFinite(Number(curM?.d3)) ? Number(curM.d3).toFixed(1) : "?";
       const regressAgeMs = Number.isFinite(Number(rec.regressSince)) && Number(rec.regressSince) > 0 ? Math.max(0, now - Number(rec.regressSince)) : 0;
       const altSpawner = approachRememberedSpawnerCount(bot) > 1 ? 1 : 0;
-      const scope = /sector|edge|lane/.test(cleanReason) ? "sector" : "spawner";
-      const line = `[spawner-demote] target=${x},${y},${z} reason=${cleanReason} ttl=${ttl}s scope=${scope} bestD3=${bestD3} curD3=${curD3} regressAgeMs=${regressAgeMs} altSpawner=${altSpawner}`;
+      const cleanScope = String(scope || "spawner").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 24);
+      const line = `[spawner-demote] target=${x},${y},${z} reason=${cleanReason} ttl=${ttl}s scope=${cleanScope} bestD3=${bestD3} curD3=${curD3} regressAgeMs=${regressAgeMs} altSpawner=${altSpawner}`;
       try {
         bot._lastSpawnerDemote = { x, y, z, reason: rec.demoteReason, until: rec.demotedUntil, at: now };
       } catch {}
@@ -12195,12 +12195,12 @@ function approachTargetDemoted(bot, target) {
   return (approachLevelRecord(bot, target)?.demotedUntil || 0) > Date.now();
 }
 
-function approachDemoteTargetNow(bot, target, ttlMs = APPROACH_CUMULATIVE_FAR_DEMOTE_MS, reason = "manual-level-stall") {
+function approachDemoteTargetNow(bot, target, ttlMs = APPROACH_CUMULATIVE_FAR_DEMOTE_MS, reason = "manual-level-stall", scope = "spawner") {
   if (!bot?.entity?.position || !target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) return null;
   approachNoteProgress(bot, target);
   const rec = approachLevelRecord(bot, target);
   if (!rec) return null;
-  return approachDemoteTarget(bot, target, rec, ttlMs, reason);
+  return approachDemoteTarget(bot, target, rec, ttlMs, reason, scope);
 }
 
 function approachNoteLavaBlocked(bot, target) {
