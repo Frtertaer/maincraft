@@ -1760,7 +1760,8 @@ function moveAccept(bot, state, lane, pack, deps = {}, opts = {}) {
     const retreatTarget = !!(lane?.retreatCell && sameMoveCell(lane.retreatCell, cell));
     const increases = nearest > botNearest + 0.03;
     const coveredReturn = (coverReturn || coverTarget || retreatTarget) && direct <= 1;
-    const protectiveSidePeek = opts?.protective === true && opts?.sidePeek === true && nearest >= 2.75;
+    const verifiedPathEdge = opts?.verifiedPathEdge === true && sameMoveCell(cell, opts?.targetCell);
+    const protectiveSidePeek = opts?.protective === true && opts?.sidePeek === true && verifiedPathEdge && nearest >= 2.75;
     if (nearest < 3.2 && !increases && !coveredReturn && !protectiveSidePeek) return false;
     let contactAt = null;
     if (opts?.protective === true) {
@@ -1773,7 +1774,7 @@ function moveAccept(bot, state, lane, pack, deps = {}, opts = {}) {
       contactAt = contactTarget(bot, state, pack, deps, { fromPos: p, maxCenterD: 3.8 });
       const decreases = nearest < botNearest - 0.03;
       if (decreases) {
-        const sidePeekOk = opts?.sidePeek === true && nearest >= 2.75 && (direct <= 1 || !!contactAt) && peekReturnReady(bot, lane, deps);
+        const sidePeekOk = opts?.sidePeek === true && nearest >= (verifiedPathEdge ? 2.75 : 3.2) && (direct <= 1 || !!contactAt) && peekReturnReady(bot, lane, deps);
         const corridorTarget = opts?.targetCell ? center(opts.targetCell) : lane?.coverCell ? center(lane.coverCell) : null;
         const targetGain = !!(corridorTarget && me && dist3(p, corridorTarget) < dist3(me, corridorTarget) - 0.05);
         const corridorOk = opts?.innerStrike === true && targetGain && nearest >= 2.75 && (direct <= 1 || !!contactAt);
@@ -1824,17 +1825,8 @@ function lanePeekPathCells(lane) {
 
 function peekPathNearestIndex(path, me) {
   if (!Array.isArray(path) || !me) return -1;
-  let best = -1;
-  let bestD = Infinity;
-  for (let i = 0; i < path.length; i++) {
-    const d = dist3(me, center(path[i]));
-    if (!Number.isFinite(d)) continue;
-    if (d < bestD) {
-      best = i;
-      bestD = d;
-    }
-  }
-  return bestD <= 1.35 ? best : -1;
+  const meCell = cellOfPos(me);
+  return path.findIndex((cell) => sameMoveCell(cell, meCell));
 }
 
 function localPeekPathCellSafe(bot, lane, cell, pack, deps = {}) {
@@ -1866,7 +1858,7 @@ async function followPeekPath(bot, state, lane, pack, ctx, deps, direction = "ou
     const me = pos(bot?.entity?.position);
     if (!me) return { moved: movedAny, arrived: false, reason: "no-position" };
     const meCell = cellOfPos(me);
-    if (dist3(me, center(goal)) <= 0.95 || sameMoveCell(meCell, goal)) return { moved: movedAny, arrived: true };
+    if (sameMoveCell(meCell, goal)) return { moved: movedAny, arrived: true };
     const idx = peekPathNearestIndex(path, me);
     if (idx < 0) return { moved: movedAny, arrived: false, reason: "off-path" };
     const nextIdx = outbound ? Math.min(idx + 1, path.length - 1) : Math.max(idx - 1, 0);
@@ -1878,6 +1870,7 @@ async function followPeekPath(bot, state, lane, pack, ctx, deps, direction = "ou
       protective: true,
       purpose: outbound ? "v2-local-peek" : "v2-local-retreat",
       sidePeek: outbound,
+      verifiedPathEdge: true,
     });
     if (!micro?.moved) return { moved: movedAny, arrived: false, reason: micro?.reason || "step-refused" };
     movedAny = true;
@@ -2109,8 +2102,7 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
   const pre = strictLocal1v1(bot, state, lane, pack, deps, now);
   if (!pre.ok) return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, pre.reason, pre.melee?.e?.position || null);
   const me = pos(bot?.entity?.position);
-  const peekC = center(lane.peekCell);
-  if (!me || dist3(me, peekC) > 0.95) {
+  if (!me || !sameMoveCell(cellOfPos(me), lane.peekCell)) {
     if (lanePeekPathCells(lane)) {
       const pathMove = await followPeekPath(bot, state, lane, pack, ctx, deps, "out");
       if (!pathMove?.arrived) {

@@ -30291,6 +30291,10 @@ async function split5DefensiveBlazeSwing(bot, state, blaze, opts = null) {
   try {
     if (bot.heldItem?.name !== weapon.name) await bot.equip?.(weapon, "hand");
   } catch {}
+  if (emergency) {
+    if (Number.isFinite(opts?.deadline) && Date.now() >= Number(opts.deadline)) return false;
+    if (split5MeleeBodyContactDistance(bot, null, 3.6, 2.2) <= 3.6) return false;
+  }
   let landed = false;
   try {
     deactivateShieldUse(bot);
@@ -30393,6 +30397,10 @@ async function split5ShieldedBlazePoke(bot, mcData, state, blaze, deadline = Inf
     const aim = typeof blaze.position.offset === "function" ? blaze.position.offset(0, 1.2, 0) : new Vec3(blaze.position.x, blaze.position.y + 1.2, blaze.position.z);
     if (typeof bot.lookAt === "function") await bot.lookAt(aim, true);
   } catch {}
+  if (opts?.emergency === true) {
+    if (Number.isFinite(deadline) && Date.now() >= deadline) return { swung: false, confirmed: false, reason: "deadline" };
+    if (split5MeleeBodyContactDistance(bot, null, 3.6, 2.2) <= 3.6) return { swung: false, confirmed: false, reason: "melee" };
+  }
   const hurtWitness = split5EntityHurtWitness(bot, blaze, 160);
   let landed = false;
   try {
@@ -31710,7 +31718,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       // The first 450-500ms of a pinned held bailout are reserved for the
       // counter-hit. Wall building and sidesteps may only spend what remains;
       // otherwise wall placement + a blocked cell starve the swing forever.
-      const emergencyDeadline = Date.now() + 480;
+      const pokeDeadline = Math.min(deadline, Date.now() + 480);
       let swung = false;
       let pokeReason = "unavailable";
       await split5ForceShieldUp(bot, currentMeleeAim() || nearestHeld.position);
@@ -31720,10 +31728,11 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
           maxDistance: 2.8,
           hitboxReach: 3.15,
           emergency: true,
+          deadline: pokeDeadline,
         });
       }
       if (!swung) {
-        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestHeld, emergencyDeadline, {
+        const poke = await split5ShieldedBlazePoke(bot, mcData, state, nearestHeld, pokeDeadline, {
           minHp: 1,
           maxDistance: 2.8,
           hitboxReach: 3.15,

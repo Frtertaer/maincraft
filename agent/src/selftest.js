@@ -33116,6 +33116,132 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+
+  {
+    const melee216c = (id) => ({ id, name: "wither_skeleton", type: "mob", kind: "Hostile mobs", isValid: true, position: new Vec3(-1.2, 48, 0.5), width: 0.7, height: 2.4, velocity: new Vec3(0, 0, 0) });
+    const pin216c = () => {
+      const w = mkW216(false);
+      w.set(0, 47, 0, "nether_bricks");
+      return w;
+    };
+    const setup216c = (id) => {
+      const b = mkB216(pin216c(), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }, { name: "netherrack", count: 4 }], { health: 16, food: 20 });
+      const pack = [blaze216(id, 2.0, 0.5)];
+      for (const blaze of pack) b.entities[blaze.id] = blaze;
+      return { b, pack, st: { fortressContact: true }, danger: { reason: "low-hp", cover: true, hurtCount: 1, direct: pack, nearby: pack } };
+    };
+    const prime216c = async (fx) => {
+      await prog216.split5BlazeSafetyResponse(fx.b, mc216, fx.st, fx.danger, fx.pack, null, Date.now() + 4000);
+      if (fx.st._split5BailoutHeldCell) fx.st._split5BailoutHeldAt = Date.now();
+    };
+    const fm = setup216c(21701);
+    await prime216c(fm);
+    const rawEquipMelee = fm.b.equip.bind(fm.b);
+    fm.b.equip = async (it, dest) => {
+      const out = await rawEquipMelee(it, dest);
+      if (it?.name === "stone_sword") fm.b.entities[21702] = melee216c(21702);
+      return out;
+    };
+    const outMelee = await prog216.split5BlazeSafetyResponse(fm.b, mc216, fm.st, fm.danger, fm.pack, null, Date.now() + 4000);
+
+    const ft = setup216c(21703);
+    await prime216c(ft);
+    const realNow216c = Date.now;
+    let extra216c = 0;
+    const rawEquipTime = ft.b.equip.bind(ft.b);
+    ft.b.equip = async (it, dest) => {
+      const out = await rawEquipTime(it, dest);
+      if (it?.name === "stone_sword") extra216c += 500;
+      return out;
+    };
+    let outTime = null;
+    Date.now = () => realNow216c() + extra216c;
+    try {
+      outTime = await prog216.split5BlazeSafetyResponse(ft.b, mc216, ft.st, ft.danger, ft.pack, null, Date.now() + 4000);
+    } finally {
+      Date.now = realNow216c;
+    }
+    const diagMelee = fm.st._split5BailoutDiag || "";
+    const diagTime = ft.st._split5BailoutDiag || "";
+    check(
+      "iter216c emergency blaze swing/poke shares reserved 480ms deadline and aborts if non-blaze melee enters <=3.6m or deadline expires during shield/equip await",
+      /poke:melee/.test(diagMelee) && /poke:deadline/.test(diagTime) &&
+        !fm.b._hist.includes("attack:blaze") && !ft.b._hist.includes("attack:blaze") &&
+        !fm.b._hist.includes("deactivate") && !ft.b._hist.includes("deactivate") && fm.b._shieldUseActive === true && ft.b._shieldUseActive === true,
+      `melee=${outMelee?.message}/${diagMelee}/${fm.b._hist.join(",")} time=${outTime?.message}/${diagTime}/${ft.b._hist.join(",")}`
+    );
+  }
+
+  {
+    const lane216c = (peekX, withPath, local = true) => {
+      const cover = { x: 0, y: 48, z: 0 };
+      const peek = { x: peekX, y: 48, z: 0 };
+      const retreat = { x: -1, y: 48, z: 0 };
+      const peekPath = withPath ? Array.from({ length: peekX + 1 }, (_, x) => ({ x, y: 48, z: 0 })) : null;
+      const node = { kind: "outer", coverCell: cover, peekCell: peek, peekPath, retreatCell: retreat, edgeTargetId: 21721, natural: true, losCount: 0, actionablePeek: true, nearest: 5 };
+      return { key: "iter216c", angle: 0, coverCell: cover, peekCell: peek, peekPath, retreatCell: retreat, edgeTargetId: 21721, natural: true, local, losCount: 0, actionablePeek: true, nearest: 5, travelDist: 0, botCell: cover, nodes: [node] };
+    };
+    const st216c = (lane, phase) => {
+      const now = Date.now();
+      return { now, st: { _blazeFarmV2: { phase, spawnerKey: "4,48,0", lane, laneBlacklist: {}, phaseAt: now, laneStartedAt: now, sessionStartedAt: now, lastProgressAt: now, hitsInLane: 0, lanesTried: 1, probeN: 0, lastDiagAt: 0, lastStepAt: now, baitNoContactSince: now } } };
+    };
+    const fixture216c = (packX, peekX, micro) => {
+      const b = mkB216(mkW216(true), new Vec3(0.5, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20, food: 20 });
+      const pack = [blaze216(21721, packX, 0.5), blaze216(21722, packX + 0.4, 0.8), blaze216(21723, packX + 0.5, 0.2)];
+      for (const blaze of pack) b.entities[blaze.id] = blaze;
+      const losStatus = (from, to) => ({ open: !!(to && Math.floor(from.x) === peekX && Math.floor(from.z) === 0 && Math.abs(Number(to.x) - packX) < 0.05), partial: false, block: null });
+      return { b, deps: v2Deps216(b, { losStatus, blazeFarmMicroStep: micro, shieldedBlazePoke: async () => ({ swung: true, confirmed: true }) }) };
+    };
+    const runPath216c = async (packX, peekX, scripted) => {
+      const calls = [];
+      const coverBefore = [];
+      let partialStep = scripted;
+      let shortCover = scripted;
+      const fx = fixture216c(packX, peekX, async (bb, mc, target, deadline, accept) => {
+        const cell = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+        const ok = !accept || accept(cell);
+        calls.push(`${target.x},${target.y},${target.z}:${ok ? 1 : 0}`);
+        if (!ok) return { moved: false, reason: "accept" };
+        if (Math.abs(target.x - 0.5) < 0.01) coverBefore.push(Number(bb.entity.position.x.toFixed(2)));
+        let p = new Vec3(target.x, target.y, target.z);
+        if (partialStep && Math.abs(target.x - 1.5) < 0.01) {
+          partialStep = false;
+          p = new Vec3(0.9, target.y, target.z);
+        } else if (shortCover && Math.abs(target.x - 0.5) < 0.01) {
+          shortCover = false;
+          p = new Vec3(1.1, target.y, target.z);
+        }
+        bb.entity.position = p;
+        return { moved: true };
+      });
+      const lane = lane216c(peekX, true);
+      const { now, st } = st216c(lane, "PEEK_HIT");
+      const out = await v2m216.blazeFarmV2Step(fx.b, st, { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: now + 4000, log: () => {} }, fx.deps);
+      return { out, calls, coverBefore, b: fx.b };
+    };
+    const feet = await runPath216c(6.4, 3, true);
+    const verified = await runPath216c(5.3, 2, false);
+    const directCalls = [];
+    const directFx = fixture216c(5.3, 2, async (bb, mc, target, deadline, accept) => {
+      const cell = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+      const ok = !accept || accept(cell);
+      directCalls.push(`${target.x},${target.y},${target.z}:${ok ? 1 : 0}`);
+      if (ok) bb.entity.position = new Vec3(target.x, target.y, target.z);
+      return { moved: ok, reason: ok ? "step" : "accept" };
+    });
+    const directLane = lane216c(2, false, false);
+    const directState = st216c(directLane, "BAIT");
+    const outDirect = await v2m216.blazeFarmV2Step(directFx.b, directState.st, { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: directState.now + 4000, log: () => {} }, directFx.deps);
+    const wantFeet = ["1.5,48,0.5:1", "1.5,48,0.5:1", "2.5,48,0.5:1", "3.5,48,0.5:1", "2.5,48,0.5:1", "1.5,48,0.5:1", "0.5,48,0.5:1", "0.5,48,0.5:1"];
+    check(
+      "iter216c followPeekPath requires feet-cell arrival (rejects x=1.10 for cover x=0) before advancing/finishing return, and 2.75m relaxation applies only to verified peekPath edges (not direct sidePeek)",
+      feet.out?.message === "blaze v2 peek-hit poke" && feet.calls.join("|") === wantFeet.join("|") && feet.coverBefore.length === 2 && feet.coverBefore[1] === 1.1 &&
+        verified.out?.message === "blaze v2 peek-hit poke" && verified.calls.includes("2.5,48,0.5:1") &&
+        directCalls.includes("2.5,48,0.5:0") && !directCalls.includes("2.5,48,0.5:1") && Math.abs(directFx.b.entity.position.x - 0.5) < 0.01,
+      `feet=${feet.out?.message}/${feet.calls.join("|")}/cover=${feet.coverBefore.join("|")} verified=${verified.out?.message}/${verified.calls.join("|")} direct=${outDirect?.message}/${directCalls.join("|")}/x=${directFx.b.entity.position.x}`
+    );
+  }
+
   }
 
   }
