@@ -1,0 +1,266 @@
+{
+  "generatedAt": "2026-12-08T17:05:01.423Z",
+  "pass": true,
+  "problems": [],
+  "seeds": {
+    "prefix": "val",
+    "count": 500
+  },
+  "weights": {
+    "source": "modules/warden-killer/weights/warden-tactics.json",
+    "model": "best",
+    "generatedAt": "2026-12-07T10:29:34.721Z",
+    "ignoredKeys": []
+  },
+  "params": {
+    "marginH": 0.386,
+    "marginV": 0.373,
+    "stealthRadius": 19.537,
+    "wTravel": 1.066,
+    "wPrep": 0.833,
+    "wNoise": 238.85,
+    "noiseRadius": 19.81,
+    "wNear": 103.192,
+    "wPillar": 138.351,
+    "wTunnel": 44.686,
+    "wSpot": -94.681,
+    "deadline": 1023,
+    "distractRadius": 20.105,
+    "distractGap": 139,
+    "healAt": 8,
+    "eatFoodBelow": 18,
+    "lureDelay": 29,
+    "lureMaxDist": 22.241,
+    "callGap": 54,
+    "tripMargin": 72.223,
+    "aimLead": 0.824,
+    "drawTicks": 20,
+    "minRobust": 3
+  },
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "workers": 4,
+  "node": "v22.23.5",
+  "seconds": 18.7,
+  "episodes": 500,
+  "outcomes": {
+    "win": 500
+  },
+  "wins": 500,
+  "winrate": 1,
+  "crashes": 0,
+  "killTime": {
+    "ticks": {
+      "p50": 1139,
+      "p90": 1616,
+      "p99": 2468,
+      "max": 2573,
+      "mean": 1225.6
+    },
+    "seconds": {
+      "p50": 57,
+      "p90": 80.8,
+      "p99": 123.4,
+      "max": 128.7
+    }
+  },
+  "damage": {
+    "meanTaken": 0,
+    "maxTaken": 0,
+    "minLowestHp": 20,
+    "episodesWithDamage": 0,
+    "meanSonicBooms": 0,
+    "meanMelee": 0,
+    "totemsUsed": 0,
+    "bySource": {}
+  },
+  "resources": {
+    "meanArrowsShot": 37.32,
+    "arrowHitRate": 0.987,
+    "meanSnowballs": 0.96,
+    "meanBlocksPlaced": 16.71,
+    "meanBlocksBroken": 7.55,
+    "meanEaten": 0,
+    "itemsUsedTotal": {
+      "arrow": 13472,
+      "snowball": 481,
+      "wool": 8357
+    },
+    "itemsGainedTotal": {
+      "cobbled_deepslate": 3776
+    },
+    "blocksPlacedTotal": {
+      "wool": 8357
+    },
+    "eatenTotal": {}
+  },
+  "byTier": {
+    "T0": {
+      "episodes": 151,
+      "wins": 151,
+      "winrate": 1,
+      "killP50": 1375,
+      "killP90": 2272,
+      "meanDamageTaken": 0
+    },
+    "T1": {
+      "episodes": 169,
+      "wins": 169,
+      "winrate": 1,
+      "killP50": 1118,
+      "killP90": 1554,
+      "meanDamageTaken": 0
+    },
+    "T2": {
+      "episodes": 180,
+      "wins": 180,
+      "winrate": 1,
+      "killP50": 937,
+      "killP90": 1336,
+      "meanDamageTaken": 0
+    }
+  },
+  "byDifficulty": {
+    "hard": {
+      "episodes": 252,
+      "wins": 252,
+      "winrate": 1,
+      "killP50": 1154,
+      "killP90": 1600,
+      "meanDamageTaken": 0
+    },
+    "normal": {
+      "episodes": 248,
+      "wins": 248,
+      "winrate": 1,
+      "killP50": 1128,
+      "killP90": 1656,
+      "meanDamageTaken": 0
+    }
+  },
+  "byPlan": {
+    "pillar": {
+      "episodes": 382,
+      "wins": 382,
+      "winrate": 1,
+      "killP50": 1054,
+      "killP90": 1380,
+      "meanDamageTaken": 0
+    },
+    "tunnel": {
+      "episodes": 118,
+      "wins": 118,
+      "winrate": 1,
+      "killP50": 1501,
+      "killP90": 2347,
+      "meanDamageTaken": 0
+    }
+  },
+  "failures": [],
+  "timing": {
+    "gcExposed": true,
+    "seconds": 40.1,
+    "episodes": 60,
+    "ticks": 74948,
+    "msPerTick": {
+      "p50": 0.0093,
+      "p99": 0.7849,
+      "p999": 2.2194,
+      "max": 10.0718,
+      "mean": 0.0328
+    },
+    "over2ms": {
+      "count": 81,
+      "share": 0.001081,
+      "withGc": 64,
+      "worst": [
+        {
+          "ms": 10.072,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 9.502,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 9.398,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 9.301,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 8.855,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 8.468,
+          "phase": "verify",
+          "gc": true
+        },
+        {
+          "ms": 8.006,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 7.773,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 7.741,
+          "phase": "engage",
+          "gc": true
+        },
+        {
+          "ms": 7.33,
+          "phase": "engage",
+          "gc": true
+        }
+      ]
+    },
+    "phases": {
+      "analyze": {
+        "ticks": 1417,
+        "p50": 0.6037,
+        "p99": 3.0633,
+        "max": 5.6166,
+        "over2ms": 37
+      },
+      "verify": {
+        "ticks": 378,
+        "p50": 0.8562,
+        "p99": 5.0497,
+        "max": 8.4676,
+        "over2ms": 14
+      },
+      "goto": {
+        "ticks": 2352,
+        "p50": 0.0011,
+        "p99": 0.0298,
+        "max": 3.7218,
+        "over2ms": 1
+      },
+      "build": {
+        "ticks": 15902,
+        "p50": 0.0009,
+        "p99": 0.0115,
+        "max": 3.1789,
+        "over2ms": 1
+      },
+      "engage": {
+        "ticks": 54899,
+        "p50": 0.0106,
+        "p99": 0.1377,
+        "max": 10.0718,
+        "over2ms": 28
+      }
+    }
+  }
+}

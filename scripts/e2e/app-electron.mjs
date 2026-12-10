@@ -16,11 +16,8 @@
  *     control.chaos доходит до сервера с очищенными параметрами и возвращается с ack; отказ сервера виден в журнале.
  *  5. Ни одной ошибки консоли рендерера и воркеров, ни одной необработанной ошибки главного процесса.
  */
-import { createRequire } from "node:module";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { startBridgeServer, issueToken } from "../../modules/bridge/src/server.js";
 import { summarize } from "../../modules/core/src/stats.js";
@@ -28,35 +25,14 @@ import { runEpisode } from "../../modules/warden-killer/src/sim.js";
 import { controllerFactory } from "../../modules/warden-killer/src/controller.js";
 import { parseWeights } from "../../modules/warden-killer/src/weights-format.js";
 import { TPS } from "../../modules/warden-killer/src/mechanics.js";
+import { ROOT, r2, cliArgs, assertBuilt, makeChecks, launchApp, ui, connectLive, finish } from "./electron-harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { _electron } = require("playwright");
-
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const APP = join(ROOT, "app");
-const ELECTRON = join(APP, "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : "electron");
-
-const args = process.argv.slice(2);
-const opt = (name, def) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 ? args[i + 1] : def;
-};
-const JSON_OUT = opt("json", null);
-const SHOTS = opt("shots", null);
+const { opt } = cliArgs();
+const JSON_OUT = opt("json");
+const SHOTS = opt("shots");
 const FPS_SECONDS = Number(opt("fps-seconds", "6"));
-
-const r2 = (x) => Math.round(x * 100) / 100;
-const checks = [];
-function check(name, ok, detail = "") {
-  checks.push({ name, ok: Boolean(ok), detail });
-  console.log(`${ok ? "✓" : "✗"} ${name}${detail ? ` — ${detail}` : ""}`);
-  return Boolean(ok);
-}
-
-if (!existsSync(join(APP, "out", "main", "index.js")) || !existsSync(join(APP, "out", "renderer", "index.html"))) {
-  console.error("нет app/out: выполните npm run build в app/");
-  process.exit(2);
-}
+const { checks, check } = makeChecks();
+assertBuilt();
 
 // ---------- Live: сервер моста с потоком как у плагина Paper ----------
 const SECRET = randomBytes(32).toString("hex"); // только на время прогона
@@ -106,57 +82,16 @@ const ref = runEpisode({ seed: "val0", makeController: controllerFactory(shipped
 const refKillSec = ref.outcome === "win" ? +(ref.killTick / TPS).toFixed(1) : null;
 
 // ---------- приложение ----------
-const home = mkdtempSync(join(tmpdir(), "maincraft-e2e-"));
-writeFileSync(join(home, "settings.json"), JSON.stringify({ onboarded: true, playerName: "Tester" }));
-const env = { ...process.env, MAINCRAFT_HOME: home };
-for (const k of ["NODE_OPTIONS", "ELECTRON_RENDERER_URL", "ELECTRON_RUN_AS_NODE"]) delete env[k];
-
-const report = { startedAt: new Date().toISOString(), electron: null, chromium: null, fps: null, frameHud: null, stream: null, director: null, warden: null, live: null, consoleErrors: [], mainErrors: [], checks };
-const errors = report.consoleErrors;
-const mainLog = [];
-let app = null;
+const report = { startedAt: new Date().toISOString(), electron: null, chromium: null, fps: null, frameHud: null, stream: null, director: null, warden: null, live: null };
+let launched = null;
 
 async function main() {
-  app = await _electron.launch({ executablePath: ELECTRON, args: ["--no-sandbox", APP], env, cwd: APP, timeout: 60_000 });
-  const proc = app.process();
-  proc.stdout?.on("data", (b) => mainLog.push(String(b)));
-  proc.stderr?.on("data", (b) => mainLog.push(String(b)));
-  const versions = await app.evaluate(() => ({ electron: process.versions.electron, chrome: process.versions.chrome }));
-  report.electron = versions.electron;
-  report.chromium = versions.chrome;
-
-  const win = await app.firstWindow();
-  const onConsole = (where) => (m) => {
-    if (m.type() === "error") errors.push(`[${where}] ${m.text()}`);
-  };
-  win.on("console", onConsole("renderer"));
-  win.on("pageerror", (e) => errors.push(`[pageerror] ${e}`));
-  win.on("worker", (w) => w.on("console", onConsole(`worker ${w.url().split("/").pop()}`)));
-  await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    w.setSize(1600, 1000);
-    w.center();
-    w.show();
-    w.focus();
-  });
-  await win.waitForSelector("nav.nav", { timeout: 30_000 });
-
-  const shot = async (name) => {
-    if (!SHOTS) return;
-    mkdirSync(SHOTS, { recursive: true });
-    await win.screenshot({ path: join(SHOTS, `${name}.png`) });
-  };
-  const nav = (label) => win.locator("nav.nav").getByRole("button", { name: label }).first().click();
-  const field = (label) => win.locator(".field", { has: win.locator(".field-label", { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
-  const input = (label) => field(label).locator("input").first();
-  const setRange = (label, value) =>
-    field(label)
-      .locator('input[type="range"]')
-      .evaluate((el, v) => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, String(v));
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-      }, value);
-  const attr = (sel, name) => win.evaluate(([s, n]) => document.querySelector(s)?.getAttribute(n) ?? null, [sel, name]);
+  launched = await launchApp();
+  const { win } = launched;
+  report.electron = launched.versions.electron;
+  report.chromium = launched.versions.chrome;
+  const u = ui(win, SHOTS);
+  const { nav, field, input, setRange, attr, shot } = u;
 
   // ---------- 1. Стрим: песочница ×8 ----------
   await nav("Стрим");
@@ -310,28 +245,9 @@ async function main() {
   await shot("warden-trained");
 
   // ---------- 4. Live VPS ----------
-  await nav("Стрим");
-  await win.getByRole("radio", { name: "Live VPS" }).click();
-  await field("Адрес моста").locator("input").fill(srv.url);
-  await field("Адрес моста").getByRole("button", { name: "Сохранить" }).click();
-  await field("Токен роли app").locator("input").fill(appToken);
-  await field("Токен роли app").getByRole("button", { name: "Сохранить" }).click();
-  await win.waitForFunction(() => document.querySelector(".field-hint")?.textContent?.includes("роль app") || [...document.querySelectorAll(".field-hint")].some((h) => h.textContent?.includes("роль app")), null, { timeout: 10_000 });
-  // поле токена очищается после сохранения; токен не должен остаться ни в разметке, ни в значениях полей
-  await win.waitForFunction(() => {
-    const f = [...document.querySelectorAll(".field")].find((x) => x.querySelector(".field-label")?.textContent === "Токен роли app");
-    return f?.querySelector("input")?.value === "";
-  }, null, { timeout: 5_000 }).catch(() => {});
-  const tokenLeft = await win.evaluate((t) => document.documentElement.outerHTML.includes(t) || [...document.querySelectorAll("input, textarea")].some((el) => el.value.includes(t)), appToken);
-  check("токен не возвращается в интерфейс", !tokenLeft);
-  await win.getByRole("button", { name: "Подключиться" }).click();
-  let opened = true;
-  try {
-    await win.waitForFunction(() => document.querySelector(".live-meta")?.getAttribute("data-state") === "open", null, { timeout: 15_000 });
-  } catch {
-    opened = false;
-  }
-  check("мост: соединение open", opened, (await win.locator(".live-meta").first().innerText()).replace(/\s+/g, " "));
+  const link = await connectLive(win, u, { url: srv.url, token: appToken });
+  check("токен не возвращается в интерфейс", !link.tokenLeft);
+  check("мост: соединение open", link.opened, link.meta);
   await win.waitForFunction((n) => Number(document.querySelector("canvas.radar")?.dataset.count ?? 0) >= n, MOBS + 2, { timeout: 10_000 }).catch(() => {});
   const radarLive = Number(await attr("canvas.radar", "data-count"));
   check("радар показывает мир сервера", radarLive === MOBS + 2, `${radarLive} из ${MOBS + 2} сущностей`);
@@ -373,36 +289,19 @@ async function main() {
   await win.waitForFunction(() => document.querySelector(".live-meta")?.getAttribute("data-state") === "stopped", null, { timeout: 10_000 }).catch(() => {});
   check("мост: отключение по кнопке", (await attr(".live-meta", "data-state")) === "stopped");
 
-  // ---------- 5. ошибки ----------
+  // ---------- 5. ошибки: в finish() ----------
   await win.waitForTimeout(500);
 }
 
-let failed = false;
+let aborted = null;
 try {
   await main();
 } catch (e) {
-  failed = true;
+  aborted = e;
   console.error("сценарий прерван:", e?.stack ?? e);
-  checks.push({ name: "сценарий выполнен до конца", ok: false, detail: String(e?.message ?? e).split("\n")[0] });
 } finally {
   clearInterval(liveTimer);
-  await app?.close().catch(() => {});
+  await launched?.close();
   await srv.close().catch(() => {});
-  rmSync(home, { recursive: true, force: true });
 }
-
-// главный процесс: необработанные ошибки JS (шум GPU/Xvfb и предупреждения Chromium — не ошибки приложения)
-const mainText = mainLog.join("");
-report.mainErrors = mainText.split("\n").filter((l) => /Uncaught|Unhandled|TypeError|ReferenceError|SyntaxError|\[main\].*error/i.test(l));
-check("консоль рендерера и воркеров без ошибок", errors.length === 0, errors.slice(0, 5).join(" | "));
-check("главный процесс без необработанных ошибок", report.mainErrors.length === 0, report.mainErrors.slice(0, 3).join(" | "));
-
-const bad = checks.filter((c) => !c.ok);
-report.passed = checks.length - bad.length;
-report.failed = bad.length;
-console.log(`\nИтог: ${report.passed}/${checks.length} проверок${bad.length ? `, провалено: ${bad.map((c) => c.name).join("; ")}` : ""}`);
-if (JSON_OUT) {
-  mkdirSync(dirname(resolve(JSON_OUT)), { recursive: true });
-  writeFileSync(resolve(JSON_OUT), JSON.stringify(report, null, 2) + "\n");
-}
-process.exit(failed || bad.length ? 1 : 0);
+process.exit(finish({ checks, check, report, launched, aborted, jsonOut: JSON_OUT }));

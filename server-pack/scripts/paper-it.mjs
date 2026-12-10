@@ -705,5 +705,10 @@ async function main() {
   return report;
 }
 
-const report = await main();
-process.exitCode = report?.pass ? 0 : 1;
+// Сервер, сборка и бот — общие с другими сквозными тестами (scripts/e2e/app-paper.mjs: приложение против плагина)
+export { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT };
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const report = await main();
+  process.exitCode = report?.pass ? 0 : 1;
+}

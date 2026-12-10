@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 241 · функций: 2448 · рёбер вызова: 2676
+Файлов: 243 · функций: 2457 · рёбер вызова: 2687
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1569,7 +1569,7 @@ _нет функций_
 |---|---|---|---|
 | `checkSecret` | 16–20 | 2 |  |
 | `sign` | 22–24 | 2 |  |
-| `issueToken` | 31–39 | 1 | `checkSecret`, `sign` |
+| `issueToken` | 31–39 | 2 | `checkSecret`, `sign` |
 | `verifyToken` | 45–67 | 1 | `checkSecret`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 364 строк
@@ -3548,22 +3548,41 @@ _нет функций_
 | `check` | 60–60 |  |  |
 | `runChecks` | 181–195 |  |  |
 
-## scripts/e2e/app-electron.mjs · 409 строк
+## scripts/e2e/app-electron.mjs · 308 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 40–43 |  |  |
-| `r2` | 48–48 | 1 |  |
-| `check` | 50–54 | 1 |  |
-| `main` | 119–378 |  | `attr`, `check`, `field`, `input`, `nav`, `onConsole`, `r2`, `setRange`, `shot`, `stats.js:summarize` |
-| `onConsole` | 129–131 | 1 |  |
-| `shot` | 144–148 | 1 |  |
-| `nav` | 149–149 | 1 |  |
-| `field` | 150–150 | 3 |  |
-| `input` | 151–151 | 1 | `field` |
-| `setRange` | 152–153 | 1 | `field` |
-| `attr` | 159–159 | 1 |  |
-| `loop` | 189–199 |  |  |
+| `main` | 88–294 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:shot`, `electron-harness.mjs:ui`, `stats.js:summarize` |
+| `loop` | 124–134 |  |  |
+
+## scripts/e2e/app-paper.mjs · 190 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `botView` | 66–74 | 1 |  |
+| `main` | 76–169 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:ui`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `token.js:issueToken` |
+
+## scripts/e2e/electron-harness.mjs · 180 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `r2` | 19–19 | 1 |  |
+| `cliArgs` | 21–27 |  |  |
+| `opt` | 22–25 |  |  |
+| `assertBuilt` | 29–34 |  |  |
+| `makeChecks` | 37–45 |  |  |
+| `check` | 39–43 | 1 |  |
+| `launchApp` | 48–89 | 2 | `close`, `onConsole` |
+| `onConsole` | 60–62 | 1 |  |
+| `close` | 84–87 | 1 |  |
+| `ui` | 92–118 | 2 | `choose`, `field`, `shot` |
+| `esc` | 93–93 | 1 |  |
+| `field` | 94–94 | 2 | `esc` |
+| `choose` | 106–109 | 1 | `field` |
+| `shot` | 112–116 | 2 |  |
+| `connectLive` | 121–145 | 2 |  |
+| `sendChaos` | 148–158 | 1 |  |
+| `finish` | 161–179 |  | `check` |
 
 ## scripts/gen-code-map.mjs · 495 строк
 
@@ -3607,12 +3626,12 @@ _нет функций_
 | `digest` | 40–40 | 1 |  |
 | `opt` | 61–64 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 710 строк
+## server-pack/scripts/paper-it.mjs · 715 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 53–53 | 4 |  |
-| `until` | 56–64 | 3 | `sleep` |
+| `sleep` | 53–53 | 5 |  |
+| `until` | 56–64 | 4 | `sleep` |
 | `freePort` | 66–75 | 1 |  |
 | `hdist` | 77–77 | 1 |  |
 | `viewAngle` | 83–91 | 1 |  |
@@ -3628,7 +3647,7 @@ _нет функций_
 | `pluginJar` | 180–185 | 1 |  |
 | `prepareServer` | 187–229 | 1 | `sub` |
 | `sub` | 221–224 | 1 |  |
-| `connectBot` | 233–258 | 1 | `fail` |
+| `connectBot` | 233–258 | 2 | `fail` |
 | `fail` | 238–243 | 1 |  |
 | `item` | 260–263 | 2 |  |
 | `hotbar` | 264–264 | 1 | `item` |
