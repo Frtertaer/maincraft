@@ -50,6 +50,16 @@ function center(cell) {
   return { x: Math.floor(cell.x) + 0.5, y: Math.floor(cell.y), z: Math.floor(cell.z) + 0.5 };
 }
 
+function cloneCellPath(path) {
+  if (!Array.isArray(path)) return null;
+  const out = [];
+  for (const cell of path) {
+    if (!cell || ![cell.x, cell.y, cell.z].every(finite)) continue;
+    out.push({ x: Math.floor(cell.x), y: Math.floor(cell.y), z: Math.floor(cell.z) });
+  }
+  return out.length ? out : null;
+}
+
 function dist3(a, b) {
   if (!a || !b) return Infinity;
   return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z));
@@ -294,16 +304,13 @@ function findPeekCell(bot, state, cover, pack, deps = {}, screenCells = null, pe
   const cx = Math.floor(cover.x);
   const cy = Math.floor(cover.y);
   const cz = Math.floor(cover.z);
+  const maxDist = 9.5;
   for (const [dx, dz] of peekCandidateOffsets(radius)) {
     for (const dy of [0, -1, 1]) cells.push({ x: cx + dx, y: cy + dy, z: cz + dz, hd: Math.hypot(dx, dz) });
   }
   let best = null;
   for (const cell of cells) {
     if (!cellStandable(bot, cell.x, cell.y, cell.z, deps) || (requireProtectivePath && !v2CellDropSafe(bot, cell.x, cell.y, cell.z, deps))) {
-      notePeekReject(peekReject, "npStand");
-      continue;
-    }
-    if (requireProtectivePath && cell.hd > 1.5 && !protectivePathExists(bot, cover, cell, pack, deps)) {
       notePeekReject(peekReject, "npStand");
       continue;
     }
@@ -321,18 +328,35 @@ function findPeekCell(bot, state, cover, pack, deps = {}, screenCells = null, pe
       notePeekReject(peekReject, "npOpen");
       continue;
     }
-    let anyInRange = false;
     let cellHit = false;
+    let cellScore = Infinity;
+    let cellTarget = null;
+    let cellPartial = false;
     for (const hit of sight.visible) {
-      if (!(hit.d <= 9.5)) continue;
-      anyInRange = true;
+      if (!(hit.d <= maxDist)) continue;
       cellHit = true;
       const others = sight.visible.filter((v) => v.blaze !== hit.blaze).length;
       const score = hit.d * 0.7 + others * 2.0 + sight.open * 0.8 + Math.abs(cell.y - cy) * 0.4 - (hit.status.partial ? 0.25 : 0)
         - (sight.open === 1 ? 0.35 : 0) - Math.max(0, 8 - hit.d) * 0.04;
-      if (!best || score < best.score) best = { x: cell.x, y: cell.y, z: cell.z, score, edgeTarget: hit.blaze, losCount: sight.open, partial: !!hit.status.partial };
+      if (score < cellScore) {
+        cellScore = score;
+        cellTarget = hit.blaze;
+        cellPartial = !!hit.status.partial;
+      }
     }
-    if (!cellHit) notePeekReject(peekReject, anyInRange ? "npFar" : "npFar");
+    if (!cellHit) {
+      notePeekReject(peekReject, "npFar");
+      continue;
+    }
+    let peekPath = null;
+    if (requireProtectivePath && cell.hd > 1.5) {
+      peekPath = findProtectivePath(bot, cover, cell, pack, deps, { local: requireProtectivePath === true && radius >= 3, screenCells });
+      if (!peekPath) {
+        notePeekReject(peekReject, "npPath");
+        continue;
+      }
+    }
+    if (!best || cellScore < best.score) best = { x: cell.x, y: cell.y, z: cell.z, score: cellScore, edgeTarget: cellTarget, losCount: sight.open, partial: cellPartial, peekPath };
   }
   return best;
 }
@@ -481,6 +505,7 @@ function emptyRejected() {
     npVis: 0,
     npOpen: 0,
     npFar: 0,
+    npPath: 0,
     screenNoPlan: 0,
     screenPostOpen: 0,
     screenNoRetreat: 0,
@@ -502,7 +527,7 @@ function emptyRejected() {
 
 function rejectionSummary(rejected = {}) {
   const n = (key) => Number(rejected?.[key] || 0);
-  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},npStand:${n("npStand")},npClose:${n("npClose")},npVis:${n("npVis")},npOpen:${n("npOpen")},npFar:${n("npFar")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")},stFl:${n("stFl")},stOp:${n("stOp")},stHot:${n("stHot")},stDs:${n("stDs")},spOvl:${n("spOvl")},spEnt:${n("spEnt")},spSafe:${n("spSafe")},spOpen:${n("spOpen")},spRet:${n("spRet")},spPeek:${n("spPeek")},noEdge:${n("noEdge")},edgeMem:${n("edgeMem")}`;
+  return `rej=stand:${n("standable")},bl:${n("blacklist")},close:${n("tooClose")},exp:${n("exposed")},mat:${n("noMat")},ret:${n("noRetreat")},peek:${n("noPeek")},npStand:${n("npStand")},npClose:${n("npClose")},npVis:${n("npVis")},npOpen:${n("npOpen")},npFar:${n("npFar")},npPath:${n("npPath")},sPlan:${n("screenNoPlan")},sOpen:${n("screenPostOpen")},sRet:${n("screenNoRetreat")},sPeek:${n("screenNoPeek")},stFl:${n("stFl")},stOp:${n("stOp")},stHot:${n("stHot")},stDs:${n("stDs")},spOvl:${n("spOvl")},spEnt:${n("spEnt")},spSafe:${n("spSafe")},spOpen:${n("spOpen")},spRet:${n("spRet")},spPeek:${n("spPeek")},noEdge:${n("noEdge")},edgeMem:${n("edgeMem")}`;
 }
 
 function scanTelemetryLine(scan, tag) {
@@ -929,6 +954,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
         if (!retreatCell) { reject("noRetreat"); noteNear("noRetreat", { open: direct.open, postOpen: screenPlan?.postOpen }); continue; }
         const peekCell = screenPlan?.peekCell || findPeekCell(bot, state, cover, pack, deps, screenCells, rejectPeekSub);
         if (!peekCell) { reject("noPeek"); noteNear("noPeek", { open: direct.open, postOpen: screenPlan?.postOpen }); continue; }
+        const peekPath = cloneCellPath(peekCell.peekPath);
         const effectiveOpen = screenPlan ? screenPlan.postOpen : direct.open;
         const actionablePeek = peekActionable(bot, state, cover, peekCell, pack, deps, screenCells);
         const strikeNode = pickStrikeNodeForLane(bot, cover, laneAngle, strikeNodes, deps);
@@ -968,6 +994,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           kind: "outer",
           coverCell: { x, y, z },
           peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          peekPath,
           retreatCell,
           edgeTargetId: peekCell.edgeTarget?.id ?? null,
           edgePos: peekCell.edgeTarget?.position ? { x: peekCell.edgeTarget.position.x, y: peekCell.edgeTarget.position.y, z: peekCell.edgeTarget.position.z } : null,
@@ -985,6 +1012,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           angle: laneAngle,
           coverCell: cover,
           peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          peekPath,
           retreatCell,
           edgeTargetId: outerNode.edgeTargetId,
           edgePos: outerNode.edgePos,
@@ -1047,6 +1075,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
         }
         const peekCell = screenPlan?.peekCell || findLocalPeekCell(bot, state, cover, pack, deps, screenCells, rejectPeekSub);
         if (!peekCell) { reject("noPeek"); continue; }
+        const peekPath = cloneCellPath(peekCell.peekPath);
         const edgeDraft = { coverCell: cover, peekCell, retreatCell, natural, screenLane: !!screenPlan, screenCells };
         if (liveEdgeVeto(bot, state, spawnerPos, meCell, cover, pack, deps, now)) { reject("edgeMem"); continue; }
         const edge = firstStepFeasible(bot, meCell, cover, pack, spawnerPos, deps, edgeDraft);
@@ -1070,6 +1099,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           kind: "outer",
           coverCell: cover,
           peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          peekPath,
           retreatCell,
           edgeTargetId: peekCell.edgeTarget?.id ?? null,
           edgePos: peekCell.edgeTarget?.position ? { x: peekCell.edgeTarget.position.x, y: peekCell.edgeTarget.position.y, z: peekCell.edgeTarget.position.z } : null,
@@ -1088,6 +1118,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           existing.score = Number(existing.score || 0) + 0.9;
           if (!existing.botCell) existing.botCell = meCell;
           if (!existing.edgeStepCell) existing.edgeStepCell = edge.step || null;
+          if (!existing.peekPath && peekPath && sameMoveCell(existing.peekCell, peekCell)) existing.peekPath = peekPath;
           continue;
         }
         lanes.push({
@@ -1095,6 +1126,7 @@ export function scanBlazeFarmV2Lanes(bot, state, ctx = {}, deps = {}) {
           angle: laneAngle,
           coverCell: cover,
           peekCell: { x: peekCell.x, y: peekCell.y, z: peekCell.z },
+          peekPath,
           retreatCell,
           edgeTargetId: outerNode.edgeTargetId,
           edgePos: outerNode.edgePos,
@@ -1377,6 +1409,7 @@ function applyLaneNode(lane, index = 0) {
   lane.nodeKind = node.kind || (idx > 0 ? "strike" : "outer");
   lane.coverCell = { x: Math.floor(node.coverCell.x), y: Math.floor(node.coverCell.y), z: Math.floor(node.coverCell.z) };
   lane.peekCell = node.peekCell ? { x: Math.floor(node.peekCell.x), y: Math.floor(node.peekCell.y), z: Math.floor(node.peekCell.z) } : null;
+  if (Array.isArray(node.peekPath)) lane.peekPath = cloneCellPath(node.peekPath);
   lane.retreatCell = node.retreatCell ? { x: Math.floor(node.retreatCell.x), y: Math.floor(node.retreatCell.y), z: Math.floor(node.retreatCell.z) } : null;
   lane.edgeTargetId = node.edgeTargetId ?? null;
   lane.edgePos = node.edgePos ? { x: node.edgePos.x, y: node.edgePos.y, z: node.edgePos.z } : null;
@@ -1554,47 +1587,110 @@ function pressureNow(bot, state, pack, deps = {}) {
   return { pressure: false, reason: "ok", los };
 }
 
-function protectivePathExists(bot, fromCell, toCell, packOrDeps = {}, maybeDeps = {}) {
-  if (!fromCell || !toCell) return false;
-  const hasPack = Array.isArray(packOrDeps);
-  const pack = hasPack ? packOrDeps : null;
-  const deps = hasPack ? (maybeDeps || {}) : (packOrDeps || {});
+function protectiveSolidBlock(deps, block) {
+  return !!(block && !blockIsAir(deps, block) && block.boundingBox === "block");
+}
+
+function protectiveCeilingOpen(bot, x, y, z, deps = {}) {
+  if (typeof deps?.blockAt !== "function") return true;
+  if (![x, y, z].every(finite)) return false;
+  try {
+    return !protectiveSolidBlock(deps, deps.blockAt(bot, x, y, z));
+  } catch {
+    return false;
+  }
+}
+
+function protectiveEdgeClear(bot, a, b, deps = {}) {
+  if (!a || !b) return false;
+  const ax = Math.floor(a.x);
+  const ay = Math.floor(a.y);
+  const az = Math.floor(a.z);
+  const bx = Math.floor(b.x);
+  const by = Math.floor(b.y);
+  const bz = Math.floor(b.z);
+  if (![ax, ay, az, bx, by, bz].every(finite)) return false;
+  if (Math.abs(bx - ax) + Math.abs(bz - az) !== 1 || Math.abs(by - ay) > 1) return false;
+  if (by === ay + 1 && !protectiveCeilingOpen(bot, ax, ay + 2, az, deps)) return false;
+  if (by === ay - 1 && !protectiveCeilingOpen(bot, bx, by + 2, bz, deps)) return false;
+  return true;
+}
+
+export function findProtectivePath(bot, fromCell, toCell, pack = null, deps = {}, opts = {}) {
+  if (!fromCell || !toCell) return null;
   const fx = Math.floor(fromCell.x);
   const fy = Math.floor(fromCell.y);
   const fz = Math.floor(fromCell.z);
   const tx = Math.floor(toCell.x);
   const ty = Math.floor(toCell.y);
   const tz = Math.floor(toCell.z);
-  if (![fx, fy, fz, tx, ty, tz].every(finite) || Math.abs(ty - fy) > 1) return false;
-  const pathCellOk = (x, y, z) => {
-    if (!cellStandable(bot, x, y, z, deps) || (hasPack && !v2CellDropSafe(bot, x, y, z, deps))) return false;
+  if (![fx, fy, fz, tx, ty, tz].every(finite) || Math.abs(ty - fy) > 1) return null;
+  const local = opts?.local === true;
+  const hasPack = Array.isArray(pack);
+  const screenCells = Array.isArray(opts?.screenCells) ? opts.screenCells : null;
+  const pathCellOk = (x, y, z, intermediate = false) => {
+    if (!cellStandable(bot, x, y, z, deps) || ((hasPack || local) && !v2CellDropSafe(bot, x, y, z, deps))) return false;
     if (!pack?.length) return true;
     const p = { x: x + 0.5, y, z: z + 0.5 };
     if (!(nearestD(p, pack) >= 2.75)) return false;
-    return sightCounts(bot, p, pack, deps, false).open <= 2;
+    const sight = screenCells ? sightCountsWithScreen(bot, p, pack, deps, false, screenCells) : sightCounts(bot, p, pack, deps, false);
+    return sight.open <= (local && intermediate ? 1 : 2);
   };
-  if (!pathCellOk(fx, fy, fz) || !pathCellOk(tx, ty, tz)) return false;
-  if (fx === tx && fz === tz) return true;
+  if (!pathCellOk(fx, fy, fz) || !pathCellOk(tx, ty, tz)) return null;
+  const startKey = `${fx},${fy},${fz}`;
+  const targetKey = `${tx},${ty},${tz}`;
+  if (startKey === targetKey) return [{ x: fx, y: fy, z: fz }];
   const manhattan = Math.abs(tx - fx) + Math.abs(tz - fz);
-  const maxSteps = Math.min(hasPack ? 6 : 4, manhattan + 1);
-  const queue = [{ x: fx, z: fz, n: 0 }];
-  const seen = new Set([`${fx},${fz}`]);
-  while (queue.length) {
+  if (manhattan <= 0) return null;
+  const maxSteps = Math.min(hasPack || local ? 6 : 4, manhattan + 1);
+  const minY = Math.min(fy, ty) - 1;
+  const maxY = Math.max(fy, ty) + 1;
+  const start = { x: fx, y: fy, z: fz, n: 0 };
+  const queue = [start];
+  const parents = new Map([[startKey, null]]);
+  const nodes = new Map([[startKey, start]]);
+  let foundKey = null;
+  while (queue.length && !foundKey) {
     const cur = queue.shift();
     if (cur.n >= maxSteps) continue;
+    const curKey = `${cur.x},${cur.y},${cur.z}`;
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = cur.x + dx;
-      const nz = cur.z + dz;
-      if (nx === tx && nz === tz) return true;
-      const key = `${nx},${nz}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (Math.abs(nx - fx) + Math.abs(nz - fz) > manhattan + 1) continue;
-      if (!pathCellOk(nx, fy, nz)) continue;
-      queue.push({ x: nx, z: nz, n: cur.n + 1 });
+      for (const dy of [0, -1, 1]) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const nz = cur.z + dz;
+        if (ny < minY || ny > maxY) continue;
+        if (Math.abs(nx - fx) + Math.abs(nz - fz) > manhattan + 1) continue;
+        const key = `${nx},${ny},${nz}`;
+        if (parents.has(key)) continue;
+        const next = { x: nx, y: ny, z: nz, n: cur.n + 1 };
+        if (!protectiveEdgeClear(bot, cur, next, deps) || !pathCellOk(nx, ny, nz, key !== targetKey)) continue;
+        parents.set(key, curKey);
+        nodes.set(key, next);
+        if (key === targetKey) {
+          foundKey = key;
+          break;
+        }
+        queue.push(next);
+      }
+      if (foundKey) break;
     }
   }
-  return false;
+  if (!foundKey) return null;
+  const out = [];
+  for (let key = foundKey; key; key = parents.get(key)) {
+    const node = nodes.get(key);
+    if (!node) return null;
+    out.unshift({ x: node.x, y: node.y, z: node.z });
+  }
+  return out.length ? out : null;
+}
+
+function protectivePathExists(bot, fromCell, toCell, packOrDeps = {}, maybeDeps = {}, opts = {}) {
+  const hasPack = Array.isArray(packOrDeps);
+  const pack = hasPack ? packOrDeps : null;
+  const deps = hasPack ? (maybeDeps || {}) : (packOrDeps || {});
+  return !!findProtectivePath(bot, fromCell, toCell, pack, deps, opts);
 }
 
 function strikeHitActionable(bot, state, hit) {
@@ -1664,7 +1760,8 @@ function moveAccept(bot, state, lane, pack, deps = {}, opts = {}) {
     const retreatTarget = !!(lane?.retreatCell && sameMoveCell(lane.retreatCell, cell));
     const increases = nearest > botNearest + 0.03;
     const coveredReturn = (coverReturn || coverTarget || retreatTarget) && direct <= 1;
-    if (nearest < 3.2 && !increases && !coveredReturn) return false;
+    const protectiveSidePeek = opts?.protective === true && opts?.sidePeek === true && nearest >= 2.75;
+    if (nearest < 3.2 && !increases && !coveredReturn && !protectiveSidePeek) return false;
     let contactAt = null;
     if (opts?.protective === true) {
       const x = Math.floor(cell.x);
@@ -1715,6 +1812,84 @@ async function microToCover(bot, state, lane, targetCell, pack, ctx, deps, phase
     moveAccept(bot, state, lane, pack, deps, opts),
     opts.protective === true ? { v2ProtectiveStep: true } : null
   ).catch(() => ({ moved: false, reason: `${phaseName}-refused` }));
+}
+
+function lanePeekPathCells(lane) {
+  const path = cloneCellPath(lane?.peekPath);
+  if (!path || path.length < 2) return null;
+  if (lane?.coverCell && !sameMoveCell(path[0], lane.coverCell)) return null;
+  if (lane?.peekCell && !sameMoveCell(path[path.length - 1], lane.peekCell)) return null;
+  return path;
+}
+
+function peekPathNearestIndex(path, me) {
+  if (!Array.isArray(path) || !me) return -1;
+  let best = -1;
+  let bestD = Infinity;
+  for (let i = 0; i < path.length; i++) {
+    const d = dist3(me, center(path[i]));
+    if (!Number.isFinite(d)) continue;
+    if (d < bestD) {
+      best = i;
+      bestD = d;
+    }
+  }
+  return bestD <= 1.35 ? best : -1;
+}
+
+function localPeekPathCellSafe(bot, lane, cell, pack, deps = {}) {
+  if (!cell || ![cell.x, cell.y, cell.z].every(finite)) return false;
+  const x = Math.floor(cell.x);
+  const y = Math.floor(cell.y);
+  const z = Math.floor(cell.z);
+  if (!cellStandable(bot, x, y, z, deps) || !v2CellDropSafe(bot, x, y, z, deps)) return false;
+  const p = center(cell);
+  if (!(nearestD(p, pack) >= 2.75)) return false;
+  const screenCells = lane?.screenBuilt === true && Array.isArray(lane?.screenCells) ? lane.screenCells : null;
+  const sight = screenCells ? sightCountsWithScreen(bot, p, pack, deps, false, screenCells) : sightCounts(bot, p, pack, deps, false);
+  const maxOpen = lane?.peekCell && sameMoveCell(cell, lane.peekCell) ? 2 : 1;
+  return sight.open <= maxOpen;
+}
+
+function localPeekPathStepSafe(bot, lane, fromCell, cell, pack, deps = {}) {
+  if (!protectiveEdgeClear(bot, fromCell, cell, deps)) return false;
+  return localPeekPathCellSafe(bot, lane, cell, pack, deps);
+}
+
+async function followPeekPath(bot, state, lane, pack, ctx, deps, direction = "out") {
+  const path = lanePeekPathCells(lane);
+  if (!path) return { moved: false, arrived: false, reason: "no-peek-path" };
+  const outbound = direction !== "back";
+  const goal = outbound ? path[path.length - 1] : path[0];
+  let movedAny = false;
+  for (let guard = 0; guard < path.length + 2; guard++) {
+    const me = pos(bot?.entity?.position);
+    if (!me) return { moved: movedAny, arrived: false, reason: "no-position" };
+    const meCell = cellOfPos(me);
+    if (dist3(me, center(goal)) <= 0.95 || sameMoveCell(meCell, goal)) return { moved: movedAny, arrived: true };
+    const idx = peekPathNearestIndex(path, me);
+    if (idx < 0) return { moved: movedAny, arrived: false, reason: "off-path" };
+    const nextIdx = outbound ? Math.min(idx + 1, path.length - 1) : Math.max(idx - 1, 0);
+    const next = path[nextIdx];
+    if (!next || sameMoveCell(next, path[idx])) return { moved: movedAny, arrived: false, reason: "path-end" };
+    if (!localPeekPathStepSafe(bot, lane, path[idx], next, pack, deps)) return { moved: movedAny, arrived: false, reason: "step-veto" };
+    const before = { x: me.x, y: me.y, z: me.z };
+    const micro = await microToCover(bot, state, lane, next, pack, ctx, deps, "peek-hit", {
+      protective: true,
+      purpose: outbound ? "v2-local-peek" : "v2-local-retreat",
+      sidePeek: outbound,
+    });
+    if (!micro?.moved) return { moved: movedAny, arrived: false, reason: micro?.reason || "step-refused" };
+    movedAny = true;
+    const after = pos(bot?.entity?.position);
+    if (after && dist3(before, after) < 0.02) return { moved: true, arrived: false, reason: "no-progress" };
+  }
+  return { moved: movedAny, arrived: false, reason: "path-incomplete" };
+}
+
+async function retreatAlongLocalPeek(bot, state, lane, pack, ctx, deps) {
+  if (lanePeekPathCells(lane)) return await followPeekPath(bot, state, lane, pack, ctx, deps, "back");
+  return await microToCover(bot, state, lane, lane?.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
 }
 
 function screenCellSolid(bot, cell, deps = {}) {
@@ -1896,7 +2071,7 @@ async function localPeekFailure(bot, state, v2, ctx, deps, activation, lane, rea
   const why = String(reason || "strict-reject");
   const aim = threatPos || laneThreatPos(lane, activation?.pack);
   if (aim && typeof deps.aimShield === "function") await deps.aimShield(bot, aim, { force: true }).catch(() => false);
-  if (lane?.coverCell) await microToCover(bot, state, lane, lane.coverCell, activation?.pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+  if (lane?.coverCell) await retreatAlongLocalPeek(bot, state, lane, activation?.pack, ctx, deps);
   if (!localStrictTransientReason(why)) v2.localStrictRejectN = Number(v2.localStrictRejectN || 0) + 1;
   if (Number(v2.localStrictRejectN || 0) >= 3) {
     recordLaneEdgeVeto(bot, state, ctx, lane, activation?.pack, "local-strict-reject", deps);
@@ -1936,9 +2111,17 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
   const me = pos(bot?.entity?.position);
   const peekC = center(lane.peekCell);
   if (!me || dist3(me, peekC) > 0.95) {
-    const micro = await microToCover(bot, state, lane, lane.peekCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-peek", sidePeek: true });
-    if (micro?.moved) return result("blaze v2 local peek");
-    return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, micro?.reason || "peek-unreachable");
+    if (lanePeekPathCells(lane)) {
+      const pathMove = await followPeekPath(bot, state, lane, pack, ctx, deps, "out");
+      if (!pathMove?.arrived) {
+        if (pathMove?.moved) return result("blaze v2 local peek");
+        return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, pathMove?.reason || "peek-unreachable");
+      }
+    } else {
+      const micro = await microToCover(bot, state, lane, lane.peekCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-peek", sidePeek: true });
+      if (micro?.moved) return result("blaze v2 local peek");
+      return await localPeekFailure(bot, state, v2, ctx, deps, activation, lane, micro?.reason || "peek-unreachable");
+    }
   }
   const strictNow = strictLocal1v1(bot, state, lane, pack, deps, Date.now());
   const contact = strictNow.target ? contactTarget(bot, state, pack, deps) : null;
@@ -1999,7 +2182,7 @@ async function localPeekHitPhase(bot, state, v2, ctx, deps, activation) {
   if (hitConfirmed || dRods > 0) v2.localStrictRejectN = 0;
   v2.lastLocalPoke = { targetId, swung, hitConfirmed, dRods, hurtSeen, at: Date.now() };
   ctx?.log?.(`[blaze-v2] local-hit from=${fmtCell(lane.coverCell)} goal=${fmtCell(lane.peekCell)} to=${fmtCell(target?.position)} targetId=${targetId ?? "none"} swung=${swung ? 1 : 0} hit=${hitConfirmed ? 1 : 0} dRods=${dRods}`);
-  await microToCover(bot, state, lane, lane.coverCell, pack, ctx, deps, "peek-hit", { protective: true, purpose: "v2-local-retreat" });
+  await retreatAlongLocalPeek(bot, state, lane, pack, ctx, deps);
   if (swung) {
     v2.lastProgressAt = Date.now();
     v2.baitAdvanceN = 0;

@@ -251,6 +251,7 @@ export class CombatReflex {
     this._lastYawDeltaDeg = 0;
     this._shieldUpAt = 0;
     this._lastCombatHurtLogAt = 0;
+    this._lastLoggedHurtAt = 0;
     this._bossState = { allowStickTp: false };
   }
 
@@ -449,11 +450,12 @@ export class CombatReflex {
     for (const e of Object.values(bot.entities || {})) {
       if (!e?.position || e === bot.entity || e.isValid === false) continue;
       const name = this._mobName(e);
-      const piglinAggro = name === "piglin" && (this._isHostile(e) || this._aggroPiglinContact(e, e.position.distanceTo(me), now));
-      if (!(NON_BLAZE_CONTACT_MELEE.has(name) || piglinAggro)) continue;
       const d = e.position.distanceTo(me);
       const dy = Math.abs(Number(e.position.y) - Number(me.y));
       if (!Number.isFinite(d) || d > maxDistance || dy > maxDy) continue;
+      const piglinAggro = name === "piglin" && (this._isHostile(e) || this._aggroPiglinContact(e, d, now));
+      const endermanAggro = name === "enderman" && isAggroEnderman(bot, e, d);
+      if (!(NON_BLAZE_CONTACT_MELEE.has(name) || piglinAggro || endermanAggro)) continue;
       if (!best || d < best.d) best = { e, d, name };
     }
     return best;
@@ -462,7 +464,9 @@ export class CombatReflex {
   _logCombatHurt(now = Date.now()) {
     const bot = this.bot;
     const me = bot?.entity?.position;
-    if (!me || now - Number(this._lastCombatHurtLogAt || 0) < 800) return false;
+    const hurtAt = Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0));
+    if (!me || !(hurtAt > 0) || Number(this._lastLoggedHurtAt || 0) === hurtAt) return false;
+    if (now - Number(this._lastCombatHurtLogAt || 0) < 800) return false;
     let threat = null;
     let threatD = Infinity;
     for (const e of Object.values(bot?.entities || {})) {
@@ -477,6 +481,7 @@ export class CombatReflex {
     }
     if (!threat) return false;
     this._lastCombatHurtLogAt = now;
+    this._lastLoggedHurtAt = hurtAt;
     const num = (v, digits = 1) => Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : "?";
     const hp = Number(bot?.health);
     const shield = bot?._shieldUseActive === true ? 1 : 0;
@@ -2542,9 +2547,9 @@ export class CombatReflex {
     // entityHurt — retreat from the heat, then stand it out.
     if (await this._burnTick(now)) return;
 
-    const contactMelee = this._nonBlazeMeleeContact(4.0, 2.2, now);
     const closeBlaze = this._inNether() ? this._closestBlaze(6) : null;
-    if (closeBlaze && !contactMelee) {
+    const liveContactAtEntry = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+    if (closeBlaze && !liveContactAtEntry) {
       this._faceThreat(closeBlaze.position, "blaze");
       void this._startBlock();
     }
@@ -2740,7 +2745,11 @@ export class CombatReflex {
     }
 
     if (!target) {
-      if (closeBlaze && !contactMelee) {
+      const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+      if (liveContact?.e?.position) {
+        this._faceThreat(liveContact.e.position, liveContact.name);
+        await this._startBlock();
+      } else if (closeBlaze) {
         this._faceThreat(closeBlaze.position, "blaze");
         await this._startBlock();
       } else {
@@ -2808,7 +2817,8 @@ export class CombatReflex {
         bot._combatInterruptTarget = tName;
       }
       if (tName === "blaze" && this._inNether()) {
-        if (!contactMelee) this._faceThreat(target.position, "blaze");
+        const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+        if (!liveContact) this._faceThreat(target.position, "blaze");
         void this._startBlock();
       } else {
         void this._startBlock();
@@ -2831,11 +2841,13 @@ export class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       }
-      if (!contactMelee && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
+      const liveContactBeforeEat = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+      if (!liveContactBeforeEat && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
       if (this._criticalBlazeEatWindow(hp, now)) {
         const ate = await this._tryEat(true, null, { covered: true });
         if (ate) {
-          if (!contactMelee && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
+          const liveContactAfterEat = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+          if (!liveContactAfterEat && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
           await this._startBlock();
           return;
         }
@@ -3088,7 +3100,8 @@ export class CombatReflex {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
       const inbound = this._incomingProjectile(24);
-      if (!contactMelee && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
+      const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
+      if (!liveContact && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
     } else if (!(heavyMelee && dist <= this.cfg.meleeDistance)) {
       this._stopBlock();
     }

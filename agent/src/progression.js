@@ -28422,21 +28422,8 @@ async function split5YieldMeleeThreat(bot, threat, rods, state = null, mcData = 
   };
   const lowHpPinnedShieldHold = () => lowHpShieldedArmorless() && !split5MeleeBreakCell(bot, threatPos);
   if (lowHpPinnedShieldHold()) {
-    await split5AimShield(bot, threatPos, { force: true });
-    const closeMeleeContact = () => {
-      const d = split5MeleeBodyContactDistance(bot, entity, 3.6, 2.2);
-      return Number.isFinite(d) && d <= 3.6;
-    };
-    const shieldConfirmedQuiet = () => {
-      const upAt = Number(bot?._split5ShieldUpAt || 0);
-      return upAt > 0 && Date.now() - upAt >= 250 && !closeMeleeContact();
-    };
     // At armor=0/hp<=12 a close melee swing windup owns every tick: spending
     // 520ms on a wall drops the very shield that is keeping the bot alive.
-    if (threatPos && split5LineOfSight(bot, bot?.entity?.position, threatPos) && (!closeMeleeContact() || shieldConfirmedQuiet())) {
-      const walled = await split5BlazeLosWall(bot, threatPos, null, state, Math.min(deadline, Date.now() + 520), { emergency: true, allowMelee: true }).catch(() => false);
-      if (walled) split5NoteBlazeWalloff(state, bot);
-    }
     await split5AimShield(bot, threatPos, { force: true });
     return split5FarmResult(`blaze melee-threat shield-hold ${threatName}`, rods);
   }
@@ -31708,6 +31695,17 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
       reasons.push("fire");
     }
     const emergencyPokeContact = held.n >= 2 && !!nearestHeld?.position && nearestD <= 2.2;
+    const closeNonBlazeMelee = (() => {
+      const match = split5MeleeBodyContactMatch(bot, null, 3.6, 2.2);
+      const e = match?.e || null;
+      const d = Number(match?.d);
+      if (!e?.position || !Number.isFinite(d) || d > 3.6) return null;
+      return { e, d, name: mobName(e) };
+    })();
+    if (emergencyPokeContact && closeNonBlazeMelee) {
+      await split5ForceShieldUp(bot, closeNonBlazeMelee.e.position);
+      return { yieldMelee: closeNonBlazeMelee, fireStep };
+    }
     if (emergencyPokeContact) {
       // The first 450-500ms of a pinned held bailout are reserved for the
       // counter-hit. Wall building and sidesteps may only spend what remains;
@@ -31810,7 +31808,7 @@ async function split5BlazeSafetyResponseInner(bot, mcData, state, danger, nearby
     } else {
       reasons.push("no-cell");
     }
-    if (!emergencyPokeContact && nearestHeld?.position && nearestD <= 2.8) {
+    if (!emergencyPokeContact && !closeNonBlazeMelee && nearestHeld?.position && nearestD <= 2.8) {
       let swung = false;
       if (split5LineOfSight(bot, bot.entity?.position, nearestHeld.position)) {
         swung = await split5DefensiveBlazeSwing(bot, state, nearestHeld);
