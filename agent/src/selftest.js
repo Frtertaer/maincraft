@@ -33751,6 +33751,64 @@ const mkCtx = (world, over = {}) => ({
     );
   }
 
+  {
+    const mkRetreatCase217d = ({ x = 1.5, ageMs = 0, attempts = 0, shieldMode = "ok", override = false, local = false } = {}) => {
+      const now217d = Date.now();
+      const b = mkB216(mkW216(true), new Vec3(x, 48, 0.5), [{ name: "stone_sword", count: 1 }], { health: 20, food: 20 });
+      const pack = [blaze216(217401, 6.0, 0.5), blaze216(217402, 6.4, 1.0), blaze216(217403, 6.3, -0.2)];
+      for (const blaze of pack) b.entities[blaze.id] = blaze;
+      const st = {
+        _blazeFarmV2: {
+          phase: "RETREAT",
+          spawnerKey: "4,48,0",
+          lane: { coverCell: { x: 0, y: 48, z: 0 }, retreatCell: { x: 0, y: 48, z: 0 }, local, edgeTarget: pack[0] },
+          phaseAt: now217d - ageMs,
+          retreatAttempts: attempts,
+          laneBlacklist: Object.create(null),
+          sessionStartedAt: now217d - ageMs,
+          lastProgressAt: now217d - ageMs,
+          lastStepAt: now217d - ageMs,
+        },
+      };
+      const deps = v2Deps216(b, {
+        aimShield: async (bb) => {
+          bb._shieldUseActive = true;
+          bb.usingHeldItem = shieldMode !== "flake";
+          return shieldMode !== "flake";
+        },
+        ...(override ? { approachTargetDemoted: () => true } : {}),
+      });
+      const ctx = { spawnerPos: new Vec3(4, 48, 0), mcData: mc216, deadline: Date.now() + 1200, log: () => {} };
+      return { b, st, deps, ctx, step: () => v2m216.blazeFarmV2Step(b, st, ctx, deps) };
+    };
+    const stuck = mkRetreatCase217d();
+    const stuckEarly = [];
+    for (let i = 0; i < 3; i++) stuckEarly.push((await stuck.step())?.message);
+    const stuckAttemptsAfter3 = stuck.st._blazeFarmV2?.retreatAttempts;
+    const stuckTimeout = await stuck.step();
+    const aged = mkRetreatCase217d({ ageMs: 5100 });
+    const agedOut = await aged.step();
+    const overrideCase = mkRetreatCase217d({ attempts: 3, override: true, local: true });
+    const overrideOut = await overrideCase.step();
+    const flake = mkRetreatCase217d({ x: 0.5, shieldMode: "flake" });
+    flake.b._shieldUseActive = true;
+    flake.b.usingHeldItem = false;
+    const flakeFirst = await flake.step();
+    const flakeSecond = await flake.step();
+    const success = mkRetreatCase217d({ x: 0.5, attempts: 3 });
+    const successOut = await success.step();
+    check(
+      "iter217d BLAZE_V2_PHASE.RETREAT exits boundedly to ROTATE_LANE after 4 failed attempts or 5s timeout instead of looping blaze v2 retreat hold forever.",
+      stuckEarly.every((m) => m === "blaze v2 retreat hold") && stuckAttemptsAfter3 === 3 &&
+        stuckTimeout?.message === "blaze v2 retreat timeout" && stuck.st._blazeFarmV2?.phase === "ROTATE_LANE" && stuck.st._blazeFarmV2?.retreatAttempts === 0 &&
+        agedOut?.message === "blaze v2 retreat timeout" && aged.st._blazeFarmV2?.phase === "ROTATE_LANE" &&
+        overrideOut?.message === "blaze v2 retreat timeout" && overrideCase.st._blazeFarmV2?.phase === "SCAN" &&
+        flakeFirst?.message === "blaze v2 retreat hold" && flakeSecond?.message === "blaze v2 retreat cover" && flake.st._blazeFarmV2?.phase === "SCAN" &&
+        successOut?.message === "blaze v2 retreat cover" && success.st._blazeFarmV2?.phase === "SCAN" && success.st._blazeFarmV2?.retreatAttempts === 0,
+      `stuck=${stuckEarly.join("|")}->${stuckTimeout?.message}/${stuck.st._blazeFarmV2?.phase}/${stuck.st._blazeFarmV2?.retreatAttempts} aged=${agedOut?.message}/${aged.st._blazeFarmV2?.phase} override=${overrideOut?.message}/${overrideCase.st._blazeFarmV2?.phase} flake=${flakeFirst?.message}->${flakeSecond?.message}/${flake.st._blazeFarmV2?.phase} success=${successOut?.message}/${success.st._blazeFarmV2?.phase}/${success.st._blazeFarmV2?.retreatAttempts}`
+    );
+  }
+
   }
 
   }

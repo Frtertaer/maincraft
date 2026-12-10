@@ -2121,6 +2121,7 @@ export async function executeLocalPeekNotch(bot, state, ctx = {}, packInput = nu
     if (!v2 || typeof v2 !== "object") return;
     v2.phase = "RETREAT";
     v2.phaseAt = Date.now();
+    v2.retreatAttempts = 0;
     if (lane) v2.lane = { ...lane };
     v2.retreatReason = "notch-return";
   };
@@ -3381,6 +3382,8 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
   if (v2.phase === BLAZE_V2_PHASE.ROTATE_LANE) return await rotatePhase(bot, state, v2, ctx, deps, activation, "lane-rotate");
 
   if (v2.phase === BLAZE_V2_PHASE.RETREAT) {
+    v2.retreatAttempts = Number(v2.retreatAttempts || 0) + 1;
+    const retreatAgeMs = now - Number(v2.phaseAt || now);
     const retreatLane = v2.lane && typeof v2.lane === "object" ? v2.lane : null;
     const targetCell = retreatLane?.coverCell || retreatLane?.retreatCell || null;
     if (!targetCell) {
@@ -3408,8 +3411,20 @@ export async function blazeFarmV2Step(bot, state, ctx = {}, deps = {}) {
     const meAfter = pos(bot?.entity?.position);
     const returned = !!(meAfter && coverCell && sameMoveCell(cellOfPos(meAfter), coverCell));
     if (returned && shieldOk === true) {
+      v2.retreatAttempts = 0;
       transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-cover");
       return result("blaze v2 retreat cover");
+    }
+    if (returned && shieldOk === false && bot?._shieldUseActive === true && bot?.usingHeldItem === false && v2.retreatAttempts >= 2) {
+      v2.retreatAttempts = 0;
+      transition(v2, BLAZE_V2_PHASE.SCAN, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-using-held-flake");
+      return result("blaze v2 retreat cover");
+    }
+    if (v2.retreatAttempts >= 4 || retreatAgeMs >= 5000) {
+      v2.retreatAttempts = 0;
+      const override = v2DemoteOverride(bot, state, ctx.spawnerPos, deps, now);
+      transition(v2, override.active ? BLAZE_V2_PHASE.SCAN : BLAZE_V2_PHASE.ROTATE_LANE, ctx, { packCount: activation.packCount, nearest: activation.nearest, los: "?" }, "retreat-timeout");
+      return result("blaze v2 retreat timeout");
     }
     return result("blaze v2 retreat hold");
   }
