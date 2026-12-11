@@ -274,11 +274,12 @@ const IRON_TUNNEL_MIN_Y = 14;
 const IRON_TUNNEL_MAX_Y = 24;
 const IRON_TUNNEL_TARGET_Y = 16;
 const IRON_TUNNEL_DESCENT_DONE_Y = 20;
-const IRON_TUNNEL_CELLS_PER_STEP = 5;
+const IRON_TUNNEL_CELLS_PER_STEP = 16;
 const IRON_DESCEND_CELLS_PER_STEP = 4;
-const JUNK_DROP_SLOT_THRESHOLD = 28;
-const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|cobbled_deepslate)$/;
+const JUNK_DROP_SLOT_THRESHOLD = 26;
+const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
 const COBBLESTONE_KEEP = 64;
+const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
 
@@ -511,7 +512,7 @@ function ironTunnelMemory(state) {
   holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
   let tunnel = holder.memory.ironTunnel;
   if (!tunnel || typeof tunnel !== "object") {
-    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y };
+    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {} };
     holder.memory.ironTunnel = tunnel;
   }
   const rawDir = Number(tunnel.dirIndex);
@@ -519,12 +520,105 @@ function ironTunnelMemory(state) {
   tunnel.distance = Math.max(0, Number(tunnel.distance) || 0);
   tunnel.rotations = Math.max(0, Number(tunnel.rotations) || 0);
   tunnel.targetY = IRON_TUNNEL_TARGET_Y;
+  tunnel.visited = tunnel.visited && typeof tunnel.visited === "object" && !Array.isArray(tunnel.visited) ? tunnel.visited : {};
+  tunnel.caveBlocked = tunnel.caveBlocked && typeof tunnel.caveBlocked === "object" && !Array.isArray(tunnel.caveBlocked) ? tunnel.caveBlocked : {};
   return tunnel;
 }
 
 function rotateIronTunnel(tunnel) {
   tunnel.dirIndex = (tunnel.dirIndex + 1) % IRON_TUNNEL_DIRECTIONS.length;
   tunnel.rotations = (tunnel.rotations || 0) + 1;
+}
+
+function tunnelCellVisitKey(pos) {
+  const x = Math.floor(Number(pos?.x));
+  const z = Math.floor(Number(pos?.z));
+  return [x, z].every(Number.isFinite) ? `cell:${x},${z}` : null;
+}
+
+function markIronTunnelVisited(tunnel, pos, dir = null) {
+  const x = Math.floor(Number(pos?.x));
+  const z = Math.floor(Number(pos?.z));
+  if (![x, z].every(Number.isFinite)) return;
+  const cellKey = tunnelCellVisitKey(pos);
+  if (!cellKey) return;
+  tunnel.visited[cellKey] = 1;
+  tunnel.visited[`chunk:${Math.floor(x / 16)},${Math.floor(z / 16)}`] = 1;
+  if (dir) {
+    const axis = dir.dx ? "ew" : "ns";
+    const fixed = dir.dx ? z : x;
+    const along = dir.dx ? x : z;
+    tunnel.visited[`corridor:${axis}:${fixed}:${Math.floor(along / 16)}`] = 1;
+  }
+}
+
+function ironTunnelCellVisited(tunnel, pos) {
+  const key = tunnelCellVisitKey(pos);
+  return !!(key && tunnel.visited?.[key]);
+}
+
+function caveTargetKey(pos) {
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  return [x, y, z].every(Number.isFinite) ? `${x},${y},${z}` : null;
+}
+
+function caveAirOpenness(bot, pos) {
+  let open = 0;
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        if (!dx && !dy && !dz) continue;
+        const neighbor = blockAt(bot, pos.x + dx, pos.y + dy, pos.z + dz);
+        if (neighbor && isAirBlock(neighbor)) open += 1;
+      }
+    }
+  }
+  return open;
+}
+
+function caveCavityBlockMatches(bot, me, blockedTargets, tunnelMemory, block) {
+  if (!block || !isAirBlock(block)) return false;
+  const p = block.position;
+  const x = Math.floor(Number(p?.x));
+  const y = Math.floor(Number(p?.y));
+  const z = Math.floor(Number(p?.z));
+  if (![x, y, z].every(Number.isFinite) || y >= 48) return false;
+  const key = caveTargetKey({ x, y, z });
+  if (key && blockedTargets?.[key]) return false;
+  if (tunnelMemory && ironTunnelCellVisited(tunnelMemory, { x, z })) return false;
+  if (me && Math.hypot(x - me.x, y - me.y, z - me.z) < 4) return false;
+  return caveAirOpenness(bot, { x, y, z }) >= 7;
+}
+
+function findOpenCaveCavity(bot, maxDistance = 16, blockedTargets = {}, tunnelMemory = null) {
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (typeof bot?.findBlocks === "function") {
+    let positions = [];
+    try {
+      positions = bot.findBlocks({
+        matching: (block) => !!block && isAirBlock(block),
+        maxDistance,
+        count: 512,
+      }) || [];
+    } catch {
+      positions = [];
+    }
+    for (const pos of positions) {
+      const block = blockAt(bot, pos.x, pos.y, pos.z);
+      if (caveCavityBlockMatches(bot, me, blockedTargets, tunnelMemory, block)) return block;
+    }
+  }
+  if (typeof bot?.findBlock !== "function") return null;
+  try {
+    return bot.findBlock({
+      matching: (block) => caveCavityBlockMatches(bot, me, blockedTargets, tunnelMemory, block),
+      maxDistance,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function tunnelCellCheck(bot, foot) {
@@ -591,9 +685,12 @@ async function digTunnelTarget(bot, ctx, foot) {
   return { ok: true, dug };
 }
 
-async function tryIronTunnelCell(bot, ctx, dir, cur, descending) {
+async function tryIronTunnelCell(bot, ctx, dir, cur, descending, memory) {
   const foot = { x: cur.x + dir.dx, y: cur.y - (descending ? 1 : 0), z: cur.z + dir.dz };
   if (foot.y < IRON_TUNNEL_MIN_Y) return { ok: false, rotate: false, reason: "iron-band-too-deep", message: "iron tunnel would leave the 14..24 band" };
+  if (ironTunnelCellVisited(memory, foot)) {
+    return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}` };
+  }
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message };
   const dug = await digTunnelTarget(bot, ctx, foot);
@@ -607,16 +704,18 @@ async function driveIronTunnel(bot, ctx, me, descending) {
   const memory = ironTunnelMemory(ctx.state || {});
   const maxCells = descending ? IRON_DESCEND_CELLS_PER_STEP : IRON_TUNNEL_CELLS_PER_STEP;
   const cur = { x: me.x, y: me.y, z: me.z };
+  markIronTunnelVisited(memory, cur);
   let advanced = 0;
   let dug = 0;
   let rotations = 0;
   let lastFailure = null;
+  let interruptedOre = null;
 
   while (advanced < maxCells) {
     let cellAdvanced = false;
     for (let attempt = 0; attempt < IRON_TUNNEL_DIRECTIONS.length; attempt += 1) {
       const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
-      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, descending);
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, descending, memory);
       if (trial.ok) {
         cur.x = trial.foot.x;
         cur.y = trial.foot.y;
@@ -624,6 +723,7 @@ async function driveIronTunnel(bot, ctx, me, descending) {
         advanced += 1;
         dug += trial.dug || 0;
         memory.distance = (memory.distance || 0) + 1;
+        markIronTunnelVisited(memory, trial.foot, dir);
         cellAdvanced = true;
         break;
       }
@@ -634,8 +734,14 @@ async function driveIronTunnel(bot, ctx, me, descending) {
       rotations += 1;
     }
     if (!cellAdvanced) break;
+    if (advanced % 4 === 0) {
+      interruptedOre = findSafeIronOre(bot, 32);
+      if (interruptedOre?.position) break;
+    }
     if (junkDropPlan(bot).length) break;
   }
+
+  if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
 
   const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
   const reason = descending ? "descend-iron-band" : "tunnel-iron-band";
@@ -658,6 +764,29 @@ async function driveIronTunnel(bot, ctx, me, descending) {
   return blocked(`iron tunnel unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe direction"}`, { reason: "no-safe-iron-tunnel" });
 }
 
+async function seekOpenCaveStep(bot, ctx, memory) {
+  const cavity = findOpenCaveCavity(bot, 16, memory.caveBlocked, memory);
+  if (!cavity?.position) return null;
+  const pos = cavity.position;
+  const key = caveTargetKey(pos);
+  const moved = await runEquipmentAction(bot, ctx, {
+    type: "goto",
+    x: pos.x,
+    y: pos.y,
+    z: pos.z,
+    range: 2,
+    timeoutMs: 15000,
+  });
+  if (!moved?.ok) {
+    if (key) memory.caveBlocked[key] = 1;
+    return null;
+  }
+  return acted(`moving to open cave cavity ${pos.x},${pos.y},${pos.z}`, {
+    phase: "nether_prep",
+    reason: "seek-cave-iron",
+  });
+}
+
 async function ironTunnelBandStep(bot, ctx) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
@@ -665,6 +794,10 @@ async function ironTunnelBandStep(bot, ctx) {
   const memory = ironTunnelMemory(ctx.state || {});
   if (me.y > IRON_TUNNEL_MAX_Y) memory.descending = true;
   if (me.y <= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
+  if (memory.descending !== true) {
+    const cave = await seekOpenCaveStep(bot, ctx, memory);
+    if (cave) return cave;
+  }
   return await driveIronTunnel(bot, ctx, me, memory.descending === true);
 }
 
@@ -691,6 +824,16 @@ function junkDropPlan(bot) {
       excess -= count;
     }
   }
+  const flint = items.filter((item) => normalizeName(item?.name) === "flint");
+  let flintExcess = flint.reduce((sum, item) => sum + (Number(item?.count) || 0), 0) - FLINT_KEEP;
+  for (const stack of flint) {
+    if (flintExcess <= 0) break;
+    const count = Math.min(Math.max(0, Number(stack?.count) || 0), flintExcess);
+    if (count > 0) {
+      plan.push({ type: "drop", item: "flint", count });
+      flintExcess -= count;
+    }
+  }
   return plan;
 }
 
@@ -713,6 +856,22 @@ async function dropJunkIfNeeded(bot, ctx) {
 
 function hasIronTunnelPick(bot) {
   return inventoryItems(bot).some((item) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(normalizeName(item?.name)));
+}
+
+async function equipCraftedArmorPiece(bot, ctx, itemName) {
+  const kind = normalizeName(itemName).split("_")[1];
+  const dest = ARMOR_SLOT[kind];
+  if (!dest) return false;
+  const carried = inventoryItems(bot).find((item) => normalizeName(item?.name) === normalizeName(itemName));
+  if (!carried) return false;
+  try {
+    await controlled(ctx.control, ctx.token, async () => {
+      await bot.equip(carried, dest);
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function craftShieldOrReport(bot, ctx) {
@@ -745,9 +904,11 @@ async function overworldIronArmorStep(bot, ctx) {
   const piece = craftableArmorPiece(bot, snapshot);
   if (piece && ctx.mcData?.itemsByName?.[piece.name]) {
     const crafted = await craftEquipmentItem(bot, ctx, piece.name, 1);
-    return crafted?.ok
-      ? acted(`crafted ${piece.name}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" })
-      : blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
+    if (crafted?.ok) {
+      const equipped = await equipCraftedArmorPiece(bot, ctx, piece.name);
+      return acted(`crafted ${piece.name}${equipped ? "; equipped" : ""}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" });
+    }
+    return blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
   }
 
   const smelt = await smeltIronIfPossible(bot, ctx, deficit);
@@ -827,9 +988,11 @@ export async function equipmentStep(bot, ctx) {
     const piece = craftableArmorPiece(bot, snapshot);
     if (piece && mcData?.itemsByName?.[piece.name]) {
       const crafted = await craftEquipmentItem(bot, ctx, piece.name, 1);
-      return crafted?.ok
-        ? acted(`crafted ${piece.name}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" })
-        : blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
+      if (crafted?.ok) {
+        const equipped = await equipCraftedArmorPiece(bot, ctx, piece.name);
+        return acted(`crafted ${piece.name}${equipped ? "; equipped" : ""}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" });
+      }
+      return blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
     }
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
       const ore = findSafeGoldOre(bot, 32);
@@ -849,15 +1012,15 @@ export async function equipmentStep(bot, ctx) {
   const ironSupply = await overworldIronArmorStep(bot, ctx);
   if (ironSupply) return ironSupply;
 
+  if (!before.coreReady) {
+    return waiting(`holding overworld armor preparation armor=${before.armor} missing=${before.coreMissing.join("+") || "none"}`, {
+      phase: "nether_prep",
+      reason: "armor-prep-hold",
+    });
+  }
+
   if (ctx.legacyAdapter) {
-    // Before the 3/4-metal + shield + food core is complete the legacy
-    // adapter is a supply worker only. Its portal scanner is masked so a
-    // resupply call cannot cross dimensions with an underprepared kit.
-    const legacyBot = before.coreReady ? bot : portalSuppressedBot(bot);
-    const legacy = await ctx.legacyAdapter.step(legacyBot, mcData, state, log);
-    if (!before.coreReady && isNetherDimension(bot?.game?.dimension)) {
-      return blocked("legacy supply entered the nether before core kit readiness", { reason: "premature-portal" });
-    }
+    const legacy = await ctx.legacyAdapter.step(bot, mcData, state, log);
     return legacyStageResult(legacy);
   }
   return waiting(`waiting for expedition kit ${before.missing.join("+")}`, { phase: "nether_prep", reason: "kit-waiting" });

@@ -1,6 +1,6 @@
-import { defineStage, acted, blocked, done } from "../../planner/stage.js";
+import { defineStage, acted, blocked, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension } from "../../planner/snapshot.js";
-import { equipmentDeficits, equipmentStep, needsOverworldResupply, portalSuppressedBot } from "./equipment.js";
+import { equipmentDeficits, equipmentStep, needsOverworldResupply } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, travelStep } from "./travel.js";
 import { blazeStep } from "./blazes.js";
@@ -47,8 +47,13 @@ function dist(a, b) {
 async function legacyStepAsStage(bot, ctx) {
   if (!ctx.legacyAdapter) return blocked("legacy adapter unavailable for overworld preparation", { reason: "legacy-missing" });
   const deficits = equipmentDeficits(ctx.snapshot);
-  const delegatedBot = deficits.coreReady ? bot : portalSuppressedBot(bot);
-  return legacyAsStage(await ctx.legacyAdapter.step(delegatedBot, ctx.mcData, ctx.state, ctx.log));
+  if (!deficits.coreReady) {
+    return waiting(`overworld armor preparation held by expedition: ${deficits.coreMissing.join("+") || "armor"}`, {
+      phase: "nether_prep",
+      reason: "armor-prep-hold",
+    });
+  }
+  return legacyAsStage(await ctx.legacyAdapter.step(bot, ctx.mcData, ctx.state, ctx.log));
 }
 
 /**
@@ -66,7 +71,9 @@ export function createNetherExpeditionStage() {
       const phase = String(ctx?.phase || ctx?.state?.phase || "");
       if (isNetherDimension(ctx?.snapshot?.dimension)) return true;
       if (["portal", "nether", "blaze"].includes(phase)) return true;
-      if (String(ctx?.snapshot?.dimension || "").includes("overworld") && split3SurfaceKit(ctx?.snapshot)) return true;
+      const overworld = String(ctx?.snapshot?.dimension || "").includes("overworld");
+      if (overworld && ["food_armor", "diamond"].includes(phase) && !equipmentDeficits(ctx?.snapshot).coreReady) return true;
+      if (overworld && split3SurfaceKit(ctx?.snapshot)) return true;
       const rods = countExact(ctx?.snapshot || {}, "blaze_rod");
       return rods > 0 || !!ctx?.state?.fortressContact;
     },

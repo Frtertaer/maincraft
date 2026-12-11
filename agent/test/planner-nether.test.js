@@ -554,6 +554,7 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   assert.equal(smelt?.input, "raw_iron");
   assert.equal(smelt?.fuel, "coal");
   assert.ok(actions.some((a) => a.type === "craft" && a.item === "iron_boots"), "iron armor craft issued");
+  assert.ok(results.some((r) => /crafted iron_boots; equipped/.test(r.message)), "crafted boots are equipped in the same step");
   assert.equal(bot.inventory.slots[8]?.name, "iron_boots", "crafted boots are worn by the equipment pass");
   assert.equal(countInventory(bot, "furnace"), 1, "temporary furnace is reclaimed after the smelt");
   assert.ok(results.every((r) => r.status !== "blocked"), `unexpected blocked result: ${results.map((r) => r.message).join(" | ")}`);
@@ -597,7 +598,7 @@ test("iron scouting mines visible ore with mine-iron-ore reason and refuses deep
   assert.equal(deep.actions.length, 0, "no tunnel dig is issued below the iron band");
 });
 
-test("Y=20 iron strip-tunnel advances 4-6m in one direction with concrete reason and memory", async () => {
+test("Y=20 iron strip-tunnel advances 16m in one direction with concrete reason and memory", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
@@ -611,26 +612,26 @@ test("Y=20 iron strip-tunnel advances 4-6m in one direction with concrete reason
   assert.equal(run.result.reason, "tunnel-iron-band");
   assert.notEqual(run.result.reason, "none");
   const moves = run.actions.filter((action) => action.type === "goto");
-  assert.equal(moves.length, 5, `expected one 5m tunnel burst, got ${moves.length} moves`);
+  assert.equal(moves.length, 16, `expected one 16m tunnel burst, got ${moves.length} moves`);
   assert.deepEqual(
     moves.map((action) => [action.x, action.y, action.z]),
-    [[0, 20, -1], [0, 20, -2], [0, 20, -3], [0, 20, -4], [0, 20, -5]],
+    Array.from({ length: 16 }, (_, i) => [0, 20, -(i + 1)]),
     "initial N/S/E/W direction stays straight instead of orbiting back to the start"
   );
   assert.equal(moves.some((action) => action.x === 0 && action.z === 0), false, "tunnel never returns to the start cell");
   assert.equal(state.memory?.ironTunnel?.dirIndex, 0);
-  assert.equal(state.memory?.ironTunnel?.distance, 5);
-  assert.equal(bot.entity.position.z, -5, "mock movement really leaves the origin");
+  assert.equal(state.memory?.ironTunnel?.distance, 16);
+  assert.equal(bot.entity.position.z, -16, "mock movement really leaves the origin");
 
   const second = await runEquipmentWithActions(bot, state);
   const secondMoves = second.actions.filter((action) => action.type === "goto");
   assert.deepEqual(
     secondMoves.map((action) => [action.x, action.y, action.z]),
-    [[0, 20, -6], [0, 20, -7], [0, 20, -8], [0, 20, -9], [0, 20, -10]],
+    Array.from({ length: 16 }, (_, i) => [0, 20, -(17 + i)]),
     "the next planner beat continues the same strip instead of walking back"
   );
-  assert.equal(state.memory?.ironTunnel?.distance, 10);
-  assert.equal(bot.entity.position.z, -10);
+  assert.equal(state.memory?.ironTunnel?.distance, 32);
+  assert.equal(bot.entity.position.z, -32);
 });
 
 test("iron band descent above Y=24 walks a forward staircase with descend-iron-band reason", async () => {
@@ -687,22 +688,148 @@ test("iron strip-tunnel rotates 90 degrees only when lava blocks the face", asyn
   assert.equal(run.result.status, "acted");
   assert.equal(run.result.reason, "tunnel-iron-band");
   assert.equal(state.memory?.ironTunnel?.dirIndex, 1, "lava ahead rotates N -> E by 90 degrees");
-  assert.equal(state.memory?.ironTunnel?.distance, 5);
+  assert.equal(state.memory?.ironTunnel?.distance, 16);
   const moves = run.actions.filter((action) => action.type === "goto");
-  assert.equal(moves.length, 5);
+  assert.equal(moves.length, 16);
   assert.ok(moves.every((action) => action.z === 0 && action.x >= 1), `after rotation tunnel must advance east: ${JSON.stringify(moves)}`);
   assert.equal(run.actions.some((action) => action.z < 0), false, "no block is dug into the lava-bearing northern face");
 });
 
-test("drop-junk at 28 occupied slots removes granite and cobblestone excess but protects kit", async () => {
+test("iron strip-tunnel scans every 4m and immediately mines newly visible iron ore", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const ore = { name: "deepslate_iron_ore", boundingBox: "block", position: new Vec3(4, 20, -4) };
+  bot.findBlock = (opts = {}) => (bot.entity.position.z <= -4 && (!opts.matching || opts.matching(ore)) ? ore : null);
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "mine-iron-ore");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.deepEqual(
+    moves.map((action) => [action.x, action.y, action.z]),
+    [[0, 20, -1], [0, 20, -2], [0, 20, -3], [0, 20, -4]],
+    "the 4-block ore scan interrupts the long tunnel burst immediately"
+  );
+  assert.equal(state.memory?.ironTunnel?.distance, 4);
+  assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 4 && action.y === 20 && action.z === -4), "interrupted tunnel mines the detected ore block");
+});
+
+test("iron strip-tunnel never rotates 180 back into a visited corridor", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const state = {};
+  await runEquipmentWithActions(bot, state);
+  assert.equal(bot.entity.position.z, -16);
+
+  bot.blockAt = (pos) => {
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    const northFace = pos.x === 0 && pos.z === -17 && (pos.y === 20 || pos.y === 21);
+    const eastFace = pos.x === 1 && pos.z === -16 && (pos.y === 20 || pos.y === 21);
+    if (northFace || eastFace) return { ...cell, name: "lava", boundingBox: "empty" };
+    return cell;
+  };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 3, "N -> E -> S is rejected as visited, leaving the 90-degree W exit");
+  assert.equal(state.memory?.ironTunnel?.rotations, 3);
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 16);
+  assert.ok(moves.every((action) => action.z === -16 && action.x < 0), `must turn west rather than back north/south along the visited line: ${JSON.stringify(moves)}`);
+  assert.equal(moves.some((action) => action.z > -16), false, "no movement re-enters the already mined north-south corridor");
+});
+
+test("open cave cavity below Y=48 is preferred before a blind iron tunnel", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const center = new Vec3(6, 20, 0);
+  bot.blockAt = (pos) => {
+    const inBubble = Math.abs(Math.floor(pos.x) - center.x) <= 1 && Math.abs(Math.floor(pos.y) - center.y) <= 1 && Math.abs(Math.floor(pos.z) - center.z) <= 1;
+    return inBubble
+      ? { name: "air", boundingBox: "empty", position: pos }
+      : { name: "stone", boundingBox: "block", position: pos };
+  };
+  bot.findBlocks = (opts = {}) => (opts.matching?.({ name: "air", boundingBox: "empty", position: center }) ? [center] : []);
+  bot.findBlock = (opts = {}) => {
+    const cavity = { name: "air", boundingBox: "empty", position: center };
+    return opts.matching?.(cavity) ? cavity : null;
+  };
+  const run = await runEquipmentWithActions(bot, {});
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "seek-cave-iron");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].x, 6);
+  assert.equal(moves[0].range, 2);
+  assert.equal(run.actions.some((action) => action.type === "mine"), false, "cave priority happens before blind tunnel digging");
+});
+
+test("diamond-phase overworld armor prep below 14 armor points never delegates to legacy", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [],
+  });
+  let legacyCalls = 0;
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy phaseDiamond step" };
+    },
+    detectPhase: () => "diamond",
+    log: () => {},
+  });
+  const state = { phase: "diamond" };
+  assert.equal(collectSnapshot(bot, state).armor.points < 14, true);
+  planner.attach({ bot, mcData: { itemsByName: {} }, state, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(legacyCalls, 0, "expedition must hold armor preparation instead of reopening phaseDiamond");
+  assert.equal(state.plannerModuleOwned, true);
+  assert.equal(out.status, "blocked");
+  assert.match(out.message, /iron armor short|stone-or-better pickaxe/);
+  assert.equal(out.message.includes("legacy phaseDiamond step"), false);
+});
+
+test("drop-junk at 26 occupied slots batch-removes all junk and protects kit", async () => {
+  const junkNames = [
+    "granite", "diorite", "andesite", "tuff", "dirt", "gravel", "sand", "clay_ball",
+    "cobbled_deepslate", "raw_copper", "wheat_seeds", "rotten_flesh",
+  ];
   const inventory = [
     item("iron_pickaxe"),
     item("bucket"),
     item("cooked_porkchop", 3),
-    item("raw_iron", 2),
+    item("iron_ingot", 2),
+    item("oak_planks", 4),
+    item("stick", 8),
+    item("coal", 2),
+    item("crafting_table"),
+    item("furnace"),
+    item("flint_and_steel"),
     item("cobblestone", 64),
     item("cobblestone", 6),
-    ...Array.from({ length: 22 }, () => item("granite", 1)),
+    item("flint", 12),
+    ...junkNames.map((name) => item(name, 1)),
+    item("granite", 1),
+    item("dirt", 1),
+    item("sand", 1),
   ];
   const bot = makeBot({
     dimension: "minecraft:overworld",
@@ -710,6 +837,7 @@ test("drop-junk at 28 occupied slots removes granite and cobblestone excess but 
     offhand: item("shield"),
     inventory,
   });
+  assert.equal(bot.inventory.items().length, 28);
   const run = await runEquipmentWithActions(bot, {}, async (action) => {
     if (action.type === "drop") removeInventoryCount(bot, action.item, action.count);
     if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
@@ -721,14 +849,31 @@ test("drop-junk at 28 occupied slots removes granite and cobblestone excess but 
   assert.notEqual(run.result.reason, "none");
   const drops = run.actions.filter((action) => action.type === "drop");
   const dropped = (name) => drops.filter((action) => action.item === name).reduce((sum, action) => sum + action.count, 0);
-  assert.equal(dropped("granite"), 22);
+  assert.equal(drops.length, 17, "all junk stacks and excesses are dropped in this one planner step");
+  assert.equal(dropped("granite"), 2);
+  assert.equal(dropped("dirt"), 2);
+  assert.equal(dropped("sand"), 2);
+  for (const name of junkNames) assert.equal(countInventory(bot, name), 0, `${name} must be fully dropped`);
   assert.equal(dropped("cobblestone"), 6, "only cobblestone above the protected 64-piece stack is dropped");
-  assert.equal(countInventory(bot, "granite"), 0);
+  assert.equal(dropped("flint"), 10, "only flint above the protected 2 pieces is dropped");
   assert.equal(countInventory(bot, "cobblestone"), 64);
-  assert.equal(countInventory(bot, "iron_pickaxe"), 1);
-  assert.equal(countInventory(bot, "raw_iron"), 2);
-  assert.equal(countInventory(bot, "cooked_porkchop"), 3);
-  assert.equal(drops.some((action) => /pickaxe|raw_iron|porkchop|bucket|shield/.test(action.item)), false);
+  assert.equal(countInventory(bot, "flint"), 2);
+  assert.ok(bot.inventory.items().length <= 18, `batch drop must leave at most 18 occupied slots, got ${bot.inventory.items().length}`);
+  for (const [name, expected] of [
+    ["iron_pickaxe", 1],
+    ["bucket", 1],
+    ["cooked_porkchop", 3],
+    ["iron_ingot", 2],
+    ["oak_planks", 4],
+    ["stick", 8],
+    ["coal", 2],
+    ["crafting_table", 1],
+    ["furnace", 1],
+    ["flint_and_steel", 1],
+  ]) {
+    assert.equal(countInventory(bot, name), expected, `${name} is protected kit`);
+  }
+  assert.equal(drops.some((action) => /pickaxe|iron_ingot|porkchop|bucket|shield|planks|stick|coal|crafting_table|furnace|flint_and_steel/.test(action.item)), false);
 });
 
 test("blaze admission requires worn kit plus confirmed effect, not merely a bottle", () => {
