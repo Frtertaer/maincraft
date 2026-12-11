@@ -15,6 +15,7 @@ import {
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
 import { equipArmorPreservingGold, equipmentStep, portalSuppressedBot } from "../src/stages/nether/equipment.js";
+import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
 import { CombatReflex } from "../src/combat-reflex.js";
@@ -157,6 +158,39 @@ function plannerCtx(bot, state, control, token, tracker, extra = {}) {
     minFireResistanceTicks: 100,
     ...extra,
   };
+}
+
+function countInventory(bot, name) {
+  return bot.inventory.items().reduce((sum, it) => sum + (it.name === name ? it.count || 0 : 0), 0);
+}
+
+function removeInventoryCount(bot, name, count) {
+  let left = count;
+  for (let slot = 9; slot < 45 && left > 0; slot += 1) {
+    const it = bot.inventory.slots[slot];
+    if (!it || it.name !== name) continue;
+    const take = Math.min(left, it.count || 0);
+    it.count -= take;
+    left -= take;
+    if (it.count <= 0) bot.inventory.slots[slot] = null;
+  }
+  return count - left;
+}
+
+function addInventoryCount(bot, name, count) {
+  for (let slot = 9; slot < 45; slot += 1) {
+    const it = bot.inventory.slots[slot];
+    if (it?.name === name) {
+      it.count += count;
+      return;
+    }
+  }
+  for (let slot = 9; slot < 45; slot += 1) {
+    if (!bot.inventory.slots[slot]) {
+      bot.inventory.slots[slot] = { ...item(name, count), slot };
+      return;
+    }
+  }
 }
 
 function emitFireResistance(bot, duration = 9600) {
@@ -380,6 +414,181 @@ test("legacy fallback is exactly one call per unmigrated goal; blocked migrated 
   assert.equal(legacyCalls, 1, "repeated blocked route enters cooldown without reopening legacy");
   assert.equal(cooled.status, "yielded");
   assert.match(cooled.message, /cooldown/);
+});
+
+test("split3_surface_ready uses direct overworld iron smelting/armor crafting without legacy", async () => {
+  let worldFurnace = null;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("iron_ingot", 1),
+      item("raw_iron", 3),
+      item("cobblestone", 8),
+      item("coal", 2),
+    ],
+  });
+  bot.findBlock = (opts = {}) => {
+    if (!worldFurnace) return null;
+    const furnace = { name: "furnace", boundingBox: "block", position: worldFurnace };
+    return !opts.matching || opts.matching(furnace) ? furnace : null;
+  };
+  bot.blockAt = (pos) => {
+    if (
+      worldFurnace &&
+      Math.floor(pos.x) === worldFurnace.x &&
+      Math.floor(pos.y) === worldFurnace.y &&
+      Math.floor(pos.z) === worldFurnace.z
+    ) {
+      return { name: "furnace", boundingBox: "block", position: worldFurnace };
+    }
+    return { name: "stone", boundingBox: "block", position: pos };
+  };
+  const equipDest = { head: 5, torso: 6, legs: 7, feet: 8, "off-hand": 45 };
+  bot.equip = async (equipItem, dest) => {
+    bot.equips = bot.equips || [];
+    bot.equips.push({ item: equipItem, dest });
+    const destSlot = equipDest[dest];
+    const srcSlot = bot.inventory.slots.findIndex(
+      (it, idx) => it && it.name === equipItem.name && ![5, 6, 7, 8, 45].includes(idx)
+    );
+    if (srcSlot >= 0 && destSlot != null) {
+      const src = bot.inventory.slots[srcSlot];
+      if ((src.count || 1) > 1) src.count -= 1;
+      else bot.inventory.slots[srcSlot] = null;
+      bot.inventory.slots[destSlot] = { ...equipItem, count: 1, slot: destSlot };
+    }
+    return true;
+  };
+
+  const actions = [];
+  const armorCosts = { iron_chestplate: 8, iron_leggings: 7, iron_boots: 4 };
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    const spend = (name, count) => removeInventoryCount(bot, name, count) === count;
+    if (action.type === "craft") {
+      if (action.item === "furnace") {
+        if (!spend("cobblestone", 8)) return { ok: false, message: "mock missing cobblestone" };
+        addInventoryCount(bot, "furnace", 1);
+      } else if (armorCosts[action.item]) {
+        if (!spend("iron_ingot", armorCosts[action.item])) return { ok: false, message: `mock missing iron for ${action.item}` };
+        addInventoryCount(bot, action.item, 1);
+      }
+      return { ok: true, message: `crafted ${action.item}` };
+    }
+    if (action.type === "place" && action.item === "furnace") {
+      if (!spend("furnace", 1)) return { ok: false, message: "mock missing furnace" };
+      worldFurnace = new Vec3(1, 64, 0);
+      return { ok: true, message: "placed furnace" };
+    }
+    if (action.type === "smelt") {
+      const n = Math.min(action.count, countInventory(bot, action.input));
+      if (n < 1) return { ok: false, message: `mock missing ${action.input}` };
+      removeInventoryCount(bot, action.input, n);
+      addInventoryCount(bot, "iron_ingot", n);
+      return { ok: true, message: `smelted ${action.input} -> iron_ingot x${n}` };
+    }
+    if (action.type === "dig" && worldFurnace && action.x === worldFurnace.x && action.y === worldFurnace.y && action.z === worldFurnace.z) {
+      worldFurnace = null;
+      addInventoryCount(bot, "furnace", 1);
+      return { ok: true, message: "reclaimed furnace" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const mcData = {
+    itemsByName: Object.fromEntries(
+      ["furnace", "iron_chestplate", "iron_leggings", "iron_boots", "shield", "crafting_table"].map((name, idx) => [name, { id: 900 + idx }])
+    ),
+  };
+  const expedition = createNetherExpeditionStage();
+  const injectedExpedition = {
+    ...expedition,
+    step: async (stageBot, ctx) => await expedition.step(stageBot, { ...ctx, executeAction }),
+  };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy diamond step" };
+    },
+    detectPhase: () => "diamond",
+    log: (line) => logs.push(line),
+    modules: [injectedExpedition],
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData, state, generation: 1 });
+
+  const results = [];
+  for (let i = 0; i < 3; i += 1) results.push(await planner.step());
+
+  assert.equal(legacyCalls, 0, "split3 iron armor resupply must not reopen the legacy diamond ladder");
+  assert.ok(actions.some((a) => a.type === "craft" && a.item === "furnace"), "furnace craft issued");
+  assert.ok(actions.some((a) => a.type === "place" && a.item === "furnace"), "furnace placement issued");
+  const smelt = actions.find((a) => a.type === "smelt");
+  assert.equal(smelt?.input, "raw_iron");
+  assert.equal(smelt?.fuel, "coal");
+  assert.ok(actions.some((a) => a.type === "craft" && a.item === "iron_boots"), "iron armor craft issued");
+  assert.equal(bot.inventory.slots[8]?.name, "iron_boots", "crafted boots are worn by the equipment pass");
+  assert.equal(countInventory(bot, "furnace"), 1, "temporary furnace is reclaimed after the smelt");
+  assert.ok(results.every((r) => r.status !== "blocked"), `unexpected blocked result: ${results.map((r) => r.message).join(" | ")}`);
+  assert.ok(
+    logs.some((line) => /\[planner\] goal=armor_shield_food stage=nether\.expedition status=acted reason=none/.test(line)),
+    `missing compact planner transition log: ${logs.join(" | ")}`
+  );
+});
+
+test("iron scouting mines visible ore, stays in the 16..40 band, and refuses deep diamond-level probing", async () => {
+  const makeScoutBot = (position) =>
+    makeBot({
+      dimension: "minecraft:overworld",
+      position,
+      offhand: item("shield"),
+      inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    });
+  const stepWith = async (bot) => {
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire("test");
+    const tracker = new FireResistanceTracker().attach(bot);
+    const actions = [];
+    const result = await equipmentStep(
+      bot,
+      plannerCtx(bot, {}, control, token, tracker, {
+        executeAction: async (_bot, action) => {
+          actions.push(action);
+          return { ok: true, message: `${action.type} ok` };
+        },
+      })
+    );
+    control.release(token);
+    return { result, actions };
+  };
+
+  const oreBot = makeScoutBot([0, 24, 0]);
+  const ore = { name: "iron_ore", boundingBox: "block", position: new Vec3(4, 24, 0) };
+  oreBot.findBlock = (opts = {}) => (opts.matching?.(ore) ? ore : null);
+  const visible = await stepWith(oreBot);
+  assert.equal(visible.result.status, "acted");
+  assert.equal(visible.actions[0]?.type, "mine");
+  assert.equal(visible.actions[0]?.x, 4);
+  assert.equal(visible.actions[0]?.y, 24);
+
+  const bandBot = makeScoutBot([0, 24, 0]);
+  const band = await stepWith(bandBot);
+  assert.equal(band.result.status, "acted");
+  assert.equal(band.actions[0]?.type, "mine");
+  assert.ok(band.actions[0].y >= 16 && band.actions[0].y <= 40, `probe dig outside iron band: y=${band.actions[0].y}`);
+
+  const deepBot = makeScoutBot([0, 12, 0]);
+  const deep = await stepWith(deepBot);
+  assert.equal(deep.result.status, "blocked");
+  assert.equal(deep.result.reason, "iron-band-too-deep");
+  assert.equal(deep.actions.length, 0, "no probe dig is issued below the iron band");
 });
 
 test("blaze admission requires worn kit plus confirmed effect, not merely a bottle", () => {

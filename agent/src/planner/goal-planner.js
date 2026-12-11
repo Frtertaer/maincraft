@@ -50,6 +50,8 @@ export class UtilityGoalPlanner {
     this.lastEstimate = null;
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
+    this._plannerLogKey = null;
+    this._plannerLogAt = null;
   }
 
   register(module) {
@@ -207,6 +209,26 @@ export class UtilityGoalPlanner {
     return best;
   }
 
+  _compactPlannerField(value, fallback = "none") {
+    const text = String(value ?? fallback).trim().replace(/\s+/g, "_");
+    return (text || fallback).slice(0, 80);
+  }
+
+  _logPlannerTransition({ goal, stage, status, reason }, now = this.now()) {
+    const compact = {
+      goal: this._compactPlannerField(goal, "unlabeled"),
+      stage: this._compactPlannerField(stage, "unknown"),
+      status: this._compactPlannerField(status, "unknown"),
+      reason: this._compactPlannerField(reason, "none"),
+    };
+    const key = `${compact.goal}|${compact.stage}`;
+    const due = this._plannerLogAt == null || now - this._plannerLogAt >= 10000;
+    if (key === this._plannerLogKey && !due) return;
+    this._plannerLogKey = key;
+    this._plannerLogAt = now;
+    this.log?.(`[planner] goal=${compact.goal} stage=${compact.stage} status=${compact.status} reason=${compact.reason}`);
+  }
+
   async _legacyStep(bot, mcData, state, log) {
     if (!this.legacyAdapter) return { ok: false, phase: this._phase(bot, state), message: "no legacy adapter" };
     return await this.legacyAdapter.step(bot, mcData, state, log);
@@ -252,6 +274,7 @@ export class UtilityGoalPlanner {
     this._lastSnapshotHp = snapshot.hp;
     if (emergency) {
       const result = await this._emergencyStep(bot, emergency);
+      this._logPlannerTransition({ goal: "emergency", stage: "planner.emergency", status: result.status, reason: emergency });
       return toProgressionResult(result, phase);
     }
 
@@ -272,6 +295,7 @@ export class UtilityGoalPlanner {
       // A migrated module owns its goal even while one route is cooling down.
       // Cooling down must never reopen the old naked progression.js farm path.
       const result = yielded(`${coolingDown[0].id} route cooldown — holding migrated scope`, { phase });
+      this._logPlannerTransition({ goal: "route-cooldown", stage: coolingDown[0].id, status: result.status, reason: "route-cooldown" }, now);
       return toProgressionResult(result, phase);
     }
     if (!chosen) {
@@ -279,6 +303,7 @@ export class UtilityGoalPlanner {
       if (state) state.plannerModuleOwned = false;
       this.lastModuleId = null;
       this.lastEstimate = null;
+      this._logPlannerTransition({ goal: "legacy", stage: "legacy", status: legacy?.ok === false ? "blocked" : "acted", reason: "fallback" }, now);
       return legacy;
     }
 
@@ -304,6 +329,15 @@ export class UtilityGoalPlanner {
     }
 
     this._noteResult(chosen.module, result, now);
+    this._logPlannerTransition(
+      {
+        goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",
+        stage: chosen.module.id,
+        status: result.status,
+        reason: result.reason || "none",
+      },
+      now
+    );
     if (state) state.plannerModuleOwned = true;
     this.lastModuleId = chosen.module.id;
     this.lastModuleAt = now;

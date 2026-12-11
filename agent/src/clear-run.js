@@ -309,8 +309,9 @@ async function main() {
   // keepalive and used to kill every run as CONNECTION_LOST. connect() can
   // re-attach a fresh bot while splits, milestones and the ledger persist.
   const state = { phase: "wood", milestones: [], boss: { allowStickTp: false }, _strat: seeded };
-  const utilityPlanner =
-    process.env.CLEAR_PLANNER === "utility" ? createUtilityPlanner({ progressionStep, detectPhase, log }) : null;
+  const useUtilityPlanner = process.env.CLEAR_PLANNER === "utility";
+  log(`[planner] mode=${useUtilityPlanner ? "utility" : "legacy"} target=${process.env.RUN_TARGET || "full"}`);
+  const utilityPlanner = useUtilityPlanner ? createUtilityPlanner({ progressionStep, detectPhase, log }) : null;
   let connectionGeneration = 0;
   let bot = null;
   let combat = null;

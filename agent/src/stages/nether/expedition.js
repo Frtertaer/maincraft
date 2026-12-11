@@ -5,6 +5,18 @@ import { barterComplete, barterStep } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, travelStep } from "./travel.js";
 import { blazeStep } from "./blazes.js";
 
+function countAny(snapshot, names) {
+  return names.reduce((sum, name) => sum + (countExact(snapshot, name) || 0), 0);
+}
+
+function split3SurfaceKit(snapshot) {
+  return (
+    countAny(snapshot, ["iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"]) > 0 &&
+    countExact(snapshot, "shield") > 0 &&
+    countAny(snapshot, ["bucket", "water_bucket", "lava_bucket", "milk_bucket"]) > 0
+  );
+}
+
 function legacyAsStage(result) {
   return result?.ok
     ? acted(result.message || "legacy overworld/portal step", { milestone: result.milestone, telemetry: result.telemetry })
@@ -54,6 +66,7 @@ export function createNetherExpeditionStage() {
       const phase = String(ctx?.phase || ctx?.state?.phase || "");
       if (isNetherDimension(ctx?.snapshot?.dimension)) return true;
       if (["portal", "nether", "blaze"].includes(phase)) return true;
+      if (String(ctx?.snapshot?.dimension || "").includes("overworld") && split3SurfaceKit(ctx?.snapshot)) return true;
       const rods = countExact(ctx?.snapshot || {}, "blaze_rod");
       return rods > 0 || !!ctx?.state?.fortressContact;
     },

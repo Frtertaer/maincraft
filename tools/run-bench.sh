@@ -138,7 +138,7 @@ CLRLOG="$LOGS/clear-run.log"
 tmux kill-session -t bench 2>/dev/null
 # tmux new-session inherits the SERVER's env, not ours — pass vars inline.
 tmux new-session -d -s bench -c "$AGENT" \
-  "RUN_MAX_MS=$RUN_MAX_MS RUN_ACTIVE_CLOCK=${RUN_ACTIVE_CLOCK:-0} RUN_WALL_CAP_MS=${RUN_WALL_CAP_MS:-0} MC_SERVER_DIR='$SERVER' MC_WORLD_NAME='$WORLD' RUN_REPORTS_DIR='$REPORTS' RUN_CHECKPOINTS_DIR='$ROOT/checkpoints' node --max-old-space-size=8192 src/clear-run.js 2>&1 | tee $LOGS/bench-lastrun.log"
+  "RUN_MAX_MS=$RUN_MAX_MS RUN_ACTIVE_CLOCK=${RUN_ACTIVE_CLOCK:-0} RUN_WALL_CAP_MS=${RUN_WALL_CAP_MS:-0} CLEAR_PLANNER='${CLEAR_PLANNER:-}' RUN_TARGET='${RUN_TARGET:-full}' MC_SERVER_DIR='$SERVER' MC_WORLD_NAME='$WORLD' RUN_REPORTS_DIR='$REPORTS' RUN_CHECKPOINTS_DIR='$ROOT/checkpoints' node --max-old-space-size=8192 src/clear-run.js 2>&1 | tee $LOGS/bench-lastrun.log"
 echo "[bench] bot running (tmux: bench) — waiting for split/timebox stop..."
 
 # Liveness watchdog on the run log, not a wall deadline: host parks freeze
