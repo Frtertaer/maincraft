@@ -280,6 +280,13 @@ const IRON_RELOCATE_MIN_Y = 8;
 const IRON_RELOCATE_MAX_Y = 44;
 const IRON_RELOCATE_CELLS = 5;
 const IRON_TRAIL_LIMIT = 96;
+const IRON_CAVE_ZONE_RADIUS = 12;
+const IRON_CAVE_COOLDOWN_MS = 30000;
+const IRON_CAVE_MIN_TARGET_DISTANCE = 6;
+const IRON_CAVE_MEMORY_LIMIT = 128;
+const IRON_VEIN_RADIUS = 4;
+const IRON_VEIN_MAX_BLOCKS = 8;
+const IRON_DROP_VACUUM_RADIUS = 8;
 const JUNK_DROP_COOLDOWN_MS = 15000;
 const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
@@ -429,7 +436,117 @@ export function findSafeIronOre(bot, maxDistance = 32) {
   return findSafeOre(bot, IRON_ORE_RE, maxDistance);
 }
 
+function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_MAX_BLOCKS) {
+  const origin = {
+    x: Math.floor(Number(ore?.position?.x)),
+    y: Math.floor(Number(ore?.position?.y)),
+    z: Math.floor(Number(ore?.position?.z)),
+  };
+  if (![origin.x, origin.y, origin.z].every(Number.isFinite)) return [];
+  const originKey = caveTargetKey(origin);
+  const seen = new Set([originKey]);
+  const queue = [{ ...origin }];
+  const vein = [];
+  while (queue.length && vein.length < limit) {
+    const cur = queue.shift();
+    if (Math.hypot(cur.x - origin.x, cur.y - origin.y, cur.z - origin.z) > radius + 0.001) continue;
+    const block = blockAt(bot, cur.x, cur.y, cur.z);
+    if (!block || !IRON_ORE_RE.test(normalizeName(block.name))) continue;
+    if (safeOreCell(bot, block)) vein.push(block);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          if (!dx && !dy && !dz) continue;
+          const next = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz };
+          if (Math.hypot(next.x - origin.x, next.y - origin.y, next.z - origin.z) > radius + 0.001) continue;
+          const key = caveTargetKey(next);
+          if (!key || seen.has(key)) continue;
+          const neighbor = blockAt(bot, next.x, next.y, next.z);
+          if (!neighbor || !IRON_ORE_RE.test(normalizeName(neighbor.name))) continue;
+          seen.add(key);
+          queue.push(next);
+        }
+      }
+    }
+  }
+  return vein;
+}
+
+function rawIronDropTargets(bot, origin, maxDistance = IRON_DROP_VACUUM_RADIUS) {
+  const me = bot?.entity?.position;
+  const out = [];
+  const seen = new Set();
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity || entity === bot?.entity || entity.isValid === false || typeof entity.getDroppedItem !== "function") continue;
+    let dropped = null;
+    try {
+      dropped = entity.getDroppedItem();
+    } catch {
+      continue;
+    }
+    if (normalizeName(dropped?.name) !== "raw_iron") continue;
+    const pos = flooredEntityPosition(entity.position);
+    if (!pos) continue;
+    if (origin && Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) > maxDistance) continue;
+    const key = caveTargetKey(pos);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const distance = me ? Math.hypot(pos.x - me.x, pos.y - me.y, pos.z - me.z) : 0;
+    out.push({ ...pos, distance });
+  }
+  return out.sort((a, b) => a.distance - b.distance).slice(0, IRON_VEIN_MAX_BLOCKS);
+}
+
+async function vacuumRawIronDrops(bot, ctx, origin) {
+  let reached = 0;
+  for (const target of rawIronDropTargets(bot, origin)) {
+    const moved = await runEquipmentAction(bot, ctx, {
+      type: "goto",
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      range: 1,
+      timeoutMs: 5000,
+    });
+    if (moved?.ok) reached += 1;
+  }
+  return reached;
+}
+
+async function mineIronOreVeinStep(bot, ctx, ore) {
+  const vein = findIronOreVein(bot, ore);
+  const targets = (vein.length ? vein : [ore]).filter((block) => block?.position).slice(0, IRON_VEIN_MAX_BLOCKS);
+  let mined = 0;
+  let failure = null;
+  for (const target of targets) {
+    const dug = await runEquipmentAction(bot, ctx, {
+      type: "mine",
+      x: target.position.x,
+      y: target.position.y,
+      z: target.position.z,
+      timeoutMs: 12000,
+    });
+    if (!dug?.ok) {
+      failure = dug?.message || "no route";
+      break;
+    }
+    mined += 1;
+  }
+  if (!mined) {
+    return blocked(`iron-ore dig failed: ${failure || "no route"}`, { reason: "iron-ore-unreachable" });
+  }
+  const pickups = await vacuumRawIronDrops(bot, ctx, ore.position);
+  const veinText = targets.length > 1 ? ` vein=${mined}/${targets.length}` : "";
+  const pickupText = pickups ? ` raw_iron_pickups=${pickups}` : "";
+  const failureText = failure ? `; remaining vein blocked: ${failure}` : "";
+  return acted(`mining iron-ore at ${ore.position.x},${ore.position.y},${ore.position.z}${veinText}${pickupText}${failureText}`, {
+    phase: "nether_prep",
+    reason: "mine-iron-ore",
+  });
+}
+
 async function mineOreStep(bot, ctx, ore, label) {
+  if (label === "iron-ore") return await mineIronOreVeinStep(bot, ctx, ore);
   const dug = await runEquipmentAction(bot, ctx, {
     type: "mine",
     x: ore.position.x,
@@ -518,7 +635,7 @@ function ironTunnelMemory(state) {
   holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
   let tunnel = holder.memory.ironTunnel;
   if (!tunnel || typeof tunnel !== "object") {
-    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {}, trail: [], lastDirIndex: null, junkDrop: null };
+    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {}, visitedCaves: {}, caveCooldownUntil: 0, lastCaveSeek: null, trail: [], lastDirIndex: null, junkDrop: null };
     holder.memory.ironTunnel = tunnel;
   }
   const rawDir = Number(tunnel.dirIndex);
@@ -532,6 +649,18 @@ function ironTunnelMemory(state) {
   tunnel.targetY = IRON_TUNNEL_TARGET_Y;
   tunnel.visited = tunnel.visited && typeof tunnel.visited === "object" && !Array.isArray(tunnel.visited) ? tunnel.visited : {};
   tunnel.caveBlocked = tunnel.caveBlocked && typeof tunnel.caveBlocked === "object" && !Array.isArray(tunnel.caveBlocked) ? tunnel.caveBlocked : {};
+  if (Array.isArray(tunnel.visitedCaves)) {
+    const normalizedCaves = {};
+    for (const point of tunnel.visitedCaves) {
+      const key = caveTargetKey(point);
+      if (key) normalizedCaves[key] = { x: Math.floor(Number(point?.x)), y: Math.floor(Number(point?.y)), z: Math.floor(Number(point?.z)), at: Math.max(0, Number(point?.at) || 0) };
+    }
+    tunnel.visitedCaves = normalizedCaves;
+  } else {
+    tunnel.visitedCaves = tunnel.visitedCaves && typeof tunnel.visitedCaves === "object" ? tunnel.visitedCaves : {};
+  }
+  tunnel.caveCooldownUntil = Math.max(0, Number(tunnel.caveCooldownUntil) || 0);
+  tunnel.lastCaveSeek = tunnel.lastCaveSeek && typeof tunnel.lastCaveSeek === "object" && !Array.isArray(tunnel.lastCaveSeek) ? tunnel.lastCaveSeek : null;
   tunnel.trail = Array.isArray(tunnel.trail)
     ? tunnel.trail
         .map((p) => ({ x: Math.floor(Number(p?.x)), y: Math.floor(Number(p?.y)), z: Math.floor(Number(p?.z)) }))
@@ -659,6 +788,70 @@ function caveTargetKey(pos) {
   return [x, y, z].every(Number.isFinite) ? `${x},${y},${z}` : null;
 }
 
+function equipmentNow(ctx) {
+  const value = Number(ctx?.now);
+  return Number.isFinite(value) && value > 0 ? value : Date.now();
+}
+
+function caveEntryPoint(key, value) {
+  const source = value && typeof value === "object" ? value : {};
+  let x = Math.floor(Number(source.x));
+  let y = Math.floor(Number(source.y));
+  let z = Math.floor(Number(source.z));
+  if (![x, y, z].every(Number.isFinite) && typeof key === "string") {
+    const parts = key.split(",").map((part) => Number(part));
+    if (parts.length === 3 && parts.every(Number.isFinite)) [x, y, z] = parts;
+  }
+  if (![x, y, z].every(Number.isFinite)) return null;
+  return { x, y, z, at: Math.max(0, Number(source.at) || 0) };
+}
+
+function visitedCaveEntries(tunnel) {
+  const source = tunnel?.visitedCaves;
+  if (Array.isArray(source)) return source.map((value, index) => caveEntryPoint(null, value) || caveEntryPoint(String(index), value)).filter(Boolean);
+  if (!source || typeof source !== "object") return [];
+  return Object.entries(source).map(([key, value]) => caveEntryPoint(key, value)).filter(Boolean);
+}
+
+function noteVisitedCave(tunnel, pos, at) {
+  const key = caveTargetKey(pos);
+  if (!key) return null;
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  if (!tunnel.visitedCaves || typeof tunnel.visitedCaves !== "object" || Array.isArray(tunnel.visitedCaves)) tunnel.visitedCaves = {};
+  const point = { x, y, z, at: Math.max(0, Number(at) || 0) };
+  tunnel.visitedCaves[key] = point;
+  const entries = Object.entries(tunnel.visitedCaves);
+  if (entries.length > IRON_CAVE_MEMORY_LIMIT) {
+    entries
+      .sort((a, b) => (Number(a[1]?.at) || 0) - (Number(b[1]?.at) || 0))
+      .slice(0, entries.length - IRON_CAVE_MEMORY_LIMIT)
+      .forEach(([oldKey]) => delete tunnel.visitedCaves[oldKey]);
+  }
+  return point;
+}
+
+function caveZoneVisited(tunnel, pos) {
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  if (![x, y, z].every(Number.isFinite)) return false;
+  return visitedCaveEntries(tunnel).some((point) =>
+    Math.hypot(x - point.x, y - point.y, z - point.z) <= IRON_CAVE_ZONE_RADIUS
+  );
+}
+
+function traversedTunnelZoneVisited(tunnel, pos) {
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  if (![x, y, z].every(Number.isFinite)) return false;
+  return (Array.isArray(tunnel?.trail) ? tunnel.trail : []).some((point) =>
+    Math.hypot(x - point.x, y - point.y, z - point.z) <= IRON_CAVE_ZONE_RADIUS
+  );
+}
+
 function caveAirOpenness(bot, pos) {
   let open = 0;
   for (let dx = -1; dx <= 1; dx += 1) {
@@ -683,7 +876,9 @@ function caveCavityBlockMatches(bot, me, blockedTargets, tunnelMemory, block) {
   const key = caveTargetKey({ x, y, z });
   if (key && blockedTargets?.[key]) return false;
   if (tunnelMemory && ironTunnelCellVisited(tunnelMemory, { x, z })) return false;
-  if (me && Math.hypot(x - me.x, y - me.y, z - me.z) < 4) return false;
+  if (tunnelMemory && caveZoneVisited(tunnelMemory, { x, y, z })) return false;
+  if (tunnelMemory && traversedTunnelZoneVisited(tunnelMemory, { x, y, z })) return false;
+  if (me && Math.hypot(x - me.x, y - me.y, z - me.z) < IRON_CAVE_MIN_TARGET_DISTANCE) return false;
   return caveAirOpenness(bot, { x, y, z }) >= 7;
 }
 
@@ -1128,6 +1323,8 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
 }
 
 async function seekOpenCaveStep(bot, ctx, memory) {
+  const now = equipmentNow(ctx);
+  if (now < memory.caveCooldownUntil) return null;
   const cavity = findOpenCaveCavity(bot, 16, memory.caveBlocked, memory);
   if (!cavity?.position) return null;
   const pos = cavity.position;
@@ -1140,11 +1337,18 @@ async function seekOpenCaveStep(bot, ctx, memory) {
     range: 2,
     timeoutMs: 15000,
   });
+  const finishedAt = Math.max(equipmentNow(ctx), Date.now());
   if (!moved?.ok) {
     if (key) memory.caveBlocked[key] = 1;
+    memory.lastCaveSeek = { x: pos.x, y: pos.y, z: pos.z, at: finishedAt, unreachable: true, empty: false };
     return null;
   }
-  return acted(`moving to open cave cavity ${pos.x},${pos.y},${pos.z}`, {
+  noteVisitedCave(memory, pos, finishedAt);
+  const ore = findSafeIronOre(bot, 32);
+  const empty = !ore?.position;
+  memory.lastCaveSeek = { x: pos.x, y: pos.y, z: pos.z, at: finishedAt, unreachable: false, empty };
+  if (empty) memory.caveCooldownUntil = Math.max(memory.caveCooldownUntil || 0, finishedAt + IRON_CAVE_COOLDOWN_MS);
+  return acted(`moving to open cave cavity ${pos.x},${pos.y},${pos.z}${empty ? "; empty, tunneling next" : ""}`, {
     phase: "nether_prep",
     reason: "seek-cave-iron",
   });
@@ -1216,8 +1420,7 @@ function junkDropPlan(bot) {
 }
 
 function junkDropNow(ctx) {
-  const value = Number(ctx?.now);
-  return Number.isFinite(value) && value > 0 ? value : Date.now();
+  return equipmentNow(ctx);
 }
 
 function junkDropCooldownActive(bot, memory, now) {

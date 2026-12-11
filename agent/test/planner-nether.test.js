@@ -994,6 +994,180 @@ test("open cave cavity below Y=48 is preferred before a blind iron tunnel", asyn
   assert.equal(run.actions.some((action) => action.type === "mine"), false, "cave priority happens before blind tunnel digging");
 });
 
+test("cave air inside the 12m zone of an already driven tunnel is not reselected", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const center = new Vec3(6, 20, 0);
+  bot.blockAt = (pos) => {
+    const inBubble = Math.abs(Math.floor(pos.x) - center.x) <= 1 && Math.abs(Math.floor(pos.y) - center.y) <= 1 && Math.abs(Math.floor(pos.z) - center.z) <= 1;
+    return inBubble
+      ? { name: "air", boundingBox: "empty", position: pos }
+      : { name: "stone", boundingBox: "block", position: pos };
+  };
+  bot.findBlocks = (opts = {}) => (opts.matching?.({ name: "air", boundingBox: "empty", position: center }) ? [center] : []);
+  bot.findBlock = (opts = {}) => {
+    const cavity = { name: "air", boundingBox: "empty", position: center };
+    return opts.matching?.(cavity) ? cavity : null;
+  };
+  const state = { memory: { ironTunnel: { trail: [{ x: 0, y: 20, z: 0 }] } } };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.equal(run.actions.some((action) => action.type === "goto" && action.x === center.x && action.z === center.z), false);
+});
+
+test("empty cave seek blacklists the cavity zone and the next beat tunnels instead of ping-ponging", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [170, 18, 121],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const caveCells = new Set();
+  for (let x = 169; x <= 171; x += 1) {
+    for (let y = 17; y <= 20; y += 1) {
+      for (let z = 115; z <= 120; z += 1) caveCells.add(keyOf(x, y, z));
+    }
+  }
+  const blockFor = (pos) => {
+    const key = keyOf(pos.x, pos.y, pos.z);
+    const air = caveCells.has(key);
+    return {
+      name: air ? "air" : "stone",
+      boundingBox: air ? "empty" : "block",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    };
+  };
+  bot.blockAt = (pos) => blockFor(pos);
+  const cavePositions = [new Vec3(170, 17, 120), new Vec3(170, 18, 115)];
+  const visiblePositions = (opts = {}) => {
+    const maxDistance = Number(opts.maxDistance) || 16;
+    return cavePositions
+      .filter((pos) => bot.entity.position.distanceTo(pos.offset(0.5, 0.5, 0.5)) <= maxDistance + 0.001)
+      .sort((a, b) => bot.entity.position.distanceTo(a.offset(0.5, 0.5, 0.5)) - bot.entity.position.distanceTo(b.offset(0.5, 0.5, 0.5)))
+      .filter((pos) => !opts.matching || opts.matching(blockFor(pos)))
+      .slice(0, Number(opts.count) || 512);
+  };
+  bot.findBlocks = (opts = {}) => visiblePositions(opts);
+  bot.findBlock = (opts = {}) => {
+    const first = visiblePositions(opts)[0];
+    return first ? blockFor(first) : null;
+  };
+
+  const state = {};
+  const first = await runEquipmentWithActions(bot, state);
+  assert.equal(first.result.status, "acted");
+  assert.equal(first.result.reason, "seek-cave-iron");
+  assert.deepEqual(
+    first.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    [[170, 18, 115]],
+    "the first seek chooses the far end of the cave rather than a point within 6m"
+  );
+  const visited = Object.values(state.memory?.ironTunnel?.visitedCaves || {});
+  assert.ok(
+    visited.some((p) => p.x === 170 && p.y === 18 && p.z === 115),
+    `seek target must be recorded in visitedCaves: ${JSON.stringify(state.memory?.ironTunnel)}`
+  );
+  assert.ok(
+    Number(state.memory.ironTunnel.caveCooldownUntil) - Number(state.memory.ironTunnel.lastCaveSeek?.at) >= 30000,
+    "an arrived-but-empty cave seek starts a >=30s cooldown"
+  );
+  const zoneState = JSON.parse(JSON.stringify(state));
+
+  const second = await runEquipmentWithActions(bot, state);
+  assert.equal(second.result.status, "acted");
+  assert.equal(second.result.reason, "tunnel-iron-band");
+  const moves = second.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 16, "the cooldown beat is spent on one full 16m tunnel burst");
+  assert.ok(moves.every((action) => action.z <= 114), `must not ping-pong back to @170,17/18,120/116: ${JSON.stringify(moves)}`);
+  assert.equal(moves.some((action) => action.x === 170 && action.z === 120), false);
+  assert.equal(moves.some((action) => action.x === 170 && action.z === 116 && action.y === 17), false);
+
+  zoneState.memory.ironTunnel.caveCooldownUntil = 0;
+  bot.entity.position = new Vec3(170, 18, 115);
+  const zoneProbe = await runEquipmentWithActions(bot, zoneState);
+  assert.equal(zoneProbe.result.reason, "tunnel-iron-band", "the 12m visited-cave zone alone blocks @170,18,115/@170,17,120 even with no cooldown");
+  assert.equal(zoneProbe.actions.some((action) => action.type === "goto" && action.x === 170 && action.z === 120), false);
+});
+
+test("iron ore vein mining digs all adjacent cluster blocks and vacuums raw iron in one step", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const orePositions = [
+    new Vec3(4, 20, 0),
+    new Vec3(5, 20, 0),
+    new Vec3(5, 21, 0),
+  ];
+  const world = new Map(orePositions.map((pos) => [keyOf(pos.x, pos.y, pos.z), "iron_ore"]));
+  const blockFor = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = world.get(keyOf(x, y, z)) || "stone";
+    return { name, boundingBox: name === "air" ? "empty" : "block", position: new Vec3(x, y, z) };
+  };
+  bot.blockAt = (pos) => blockFor(pos);
+  bot.findBlock = (opts = {}) => {
+    const maxDistance = Number(opts.maxDistance) || 32;
+    const hit = orePositions
+      .map((pos) => blockFor(pos))
+      .filter((block) => block.name !== "air" && bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= maxDistance + 0.001)
+      .filter((block) => !opts.matching || opts.matching(block))
+      .sort((a, b) => bot.entity.position.distanceTo(a.position.offset(0.5, 0.5, 0.5)) - bot.entity.position.distanceTo(b.position.offset(0.5, 0.5, 0.5)))[0];
+    return hit || null;
+  };
+
+  let dropId = 0;
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "mine") {
+      const key = keyOf(action.x, action.y, action.z);
+      if (world.get(key) !== "iron_ore") return { ok: false, message: `not ore: ${key}` };
+      world.set(key, "air");
+      dropId += 1;
+      bot.entities[`iron-drop-${dropId}`] = {
+        position: new Vec3(action.x + 0.5, action.y, action.z + 0.5),
+        isValid: true,
+        getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+      };
+      return { ok: true, message: "mined" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      for (const [id, entity] of Object.entries(bot.entities)) {
+        if (typeof entity.getDroppedItem !== "function") continue;
+        if (entity.position.distanceTo(bot.entity.position) <= 1.6) {
+          addInventoryCount(bot, "raw_iron", entity.getDroppedItem().count || 1);
+          delete bot.entities[id];
+        }
+      }
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "mine-iron-ore");
+  const oreMines = run.actions.filter((action) => action.type === "mine" && action.x >= 4);
+  assert.equal(oreMines.length, 3, `the whole 3-block vein must be mined in one step: ${JSON.stringify(oreMines)}`);
+  assert.deepEqual(
+    new Set(oreMines.map((action) => keyOf(action.x, action.y, action.z))),
+    new Set(orePositions.map((pos) => keyOf(pos.x, pos.y, pos.z)))
+  );
+  assert.equal(orePositions.every((pos) => world.get(keyOf(pos.x, pos.y, pos.z)) === "air"), true, "no part of the vein is left in the wall");
+  assert.equal(countInventory(bot, "raw_iron"), 3, "the step walks over and collects every raw_iron drop");
+});
+
 test("diamond-phase overworld armor prep below 14 armor points never delegates to legacy", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
