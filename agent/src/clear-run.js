@@ -141,11 +141,24 @@ const MAX_MS = Number(process.env.CLEAR_MAX_MS || 120 * 60 * 1000); // 120 min d
 // that mentions a counted condition lands in the diagnostic counters.
 let _harness = null;
 
+function stdoutTargetsLogFile() {
+  try {
+    const stdoutStat = fs.fstatSync(1);
+    if (!stdoutStat.isFile()) return false;
+    const logStat = fs.statSync(LOG_PATH);
+    return stdoutStat.dev === logStat.dev && stdoutStat.ino === logStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+const STDOUT_IS_LOG_FILE = stdoutTargetsLogFile();
+
 function log(...a) {
   const line = `[${new Date().toISOString()}] ${a.join(" ")}`;
   console.log(line);
   try {
-    fs.appendFileSync(LOG_PATH, line + "\n");
+    if (!STDOUT_IS_LOG_FILE) fs.appendFileSync(LOG_PATH, line + "\n");
   } catch {
     /* ignore */
   }

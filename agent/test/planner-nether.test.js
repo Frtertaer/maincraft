@@ -42,6 +42,10 @@ function potionItem(name, potion, count = 1) {
   });
 }
 
+function normalizeTestName(name) {
+  return String(name || "").replace(/^minecraft:/, "");
+}
+
 function makeBot({
   position = [0, 64, 0],
   dimension = "minecraft:the_nether",
@@ -105,6 +109,18 @@ function makeBot({
   bot.toss = async (type, metadata, count) => {
     bot.tosses = bot.tosses || [];
     bot.tosses.push({ type, metadata, count });
+  };
+  bot.tossStack = async (stack) => {
+    bot.tossStacks = bot.tossStacks || [];
+    bot.tossStacks.push(stack);
+    const slot = bot.inventory.slots[stack?.slot];
+    if (slot && normalizeTestName(slot.name) === normalizeTestName(stack?.name)) bot.inventory.slots[stack.slot] = null;
+  };
+  bot.look = async (yaw, pitch, force) => {
+    bot.looks = bot.looks || [];
+    bot.looks.push({ yaw, pitch, force });
+    bot.entity.yaw = yaw;
+    bot.entity.pitch = pitch;
   };
   bot.equip = async (equipItem, dest) => {
     bot.equips = bot.equips || [];
@@ -436,6 +452,66 @@ test("legacy fallback is exactly one call per unmigrated goal; blocked migrated 
   assert.match(cooled.message, /cooldown/);
 });
 
+test("solo route cooldown is capped at a short backoff and writes a strategy-change hint", async () => {
+  let clock = 10000;
+  let moduleCalls = 0;
+  let legacyCalls = 0;
+  const soloModule = {
+    id: "test.solo",
+    goals: ["solo_goal"],
+    canRun: () => true,
+    isDone: () => false,
+    estimate: () => ({ deficit: 1, cost: 1, utility: 1, goal: "solo_goal" }),
+    step: async () => {
+      moduleCalls += 1;
+      return { status: "blocked", message: "iron tunnel unavailable: no safe direction", reason: "no-safe-iron-tunnel" };
+    },
+  };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy must stay closed" };
+    },
+    detectPhase: () => "diamond",
+    modules: [soloModule],
+    now: () => clock,
+    log: () => {},
+  });
+  const bot = makeBot({ dimension: "minecraft:overworld" });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: {}, state, generation: 1 });
+
+  const first = await planner.step();
+  assert.equal(first.status, "blocked");
+  clock += 1;
+  const second = await planner.step();
+  assert.equal(second.status, "blocked");
+  assert.equal(moduleCalls, 2);
+  const hint = state.memory?.routeStrategyHint;
+  assert.ok(hint, "solo cooldown must write a memory hint instead of freezing the only goal");
+  assert.equal(hint.action, "change-strategy-or-level");
+  assert.equal(hint.changeLevel, true);
+  assert.ok(hint.backoffMs <= 5000, `solo route cooldown backoff must be <=5s, got ${hint.backoffMs}`);
+
+  clock += 1;
+  const cooled = await planner.step();
+  assert.equal(cooled.status, "yielded");
+  assert.match(cooled.message, /cooldown/);
+  assert.equal(moduleCalls, 2);
+  assert.equal(legacyCalls, 0);
+
+  clock = hint.at + hint.backoffMs - 1;
+  const stillCooling = await planner.step();
+  assert.equal(stillCooling.status, "yielded");
+  assert.equal(moduleCalls, 2);
+
+  clock = hint.at + hint.backoffMs;
+  const retried = await planner.step();
+  assert.equal(retried.status, "blocked", "the sole goal is retried as soon as the short backoff expires");
+  assert.equal(moduleCalls, 3);
+  assert.equal(legacyCalls, 0);
+});
+
 test("split3_surface_ready uses direct overworld iron smelting/armor crafting without legacy", async () => {
   let worldFurnace = null;
   const bot = makeBot({
@@ -634,7 +710,7 @@ test("Y=20 iron strip-tunnel advances 16m in one direction with concrete reason 
   assert.equal(bot.entity.position.z, -32);
 });
 
-test("iron band descent above Y=24 walks a forward staircase with descend-iron-band reason", async () => {
+test("iron band descent above Y=24 walks a 4-6 step forward staircase toward Y=16", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
@@ -649,25 +725,75 @@ test("iron band descent above Y=24 walks a forward staircase with descend-iron-b
   const moves = run.actions.filter((action) => action.type === "goto");
   assert.deepEqual(
     moves.map((action) => [action.x, action.y, action.z]),
-    [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
-    "descent moves forward and downward, never back to the origin"
+    [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4], [0, 25, -5], [0, 24, -6]],
+    "one descent beat now commits a six-step staircase instead of spending a planner beat per step"
   );
-  assert.equal(moves.length, 4);
-  assert.equal(bot.entity.position.y, 26);
-  assert.equal(state.memory?.ironTunnel?.distance, 4);
+  assert.equal(bot.entity.position.y, 24);
+  assert.equal(state.memory?.ironTunnel?.distance, 6);
 
-  await runEquipmentWithActions(bot, state);
-  const third = await runEquipmentWithActions(bot, state);
-  assert.equal(third.result.reason, "descend-iron-band", "a descent started above Y=24 continues into the 16..20 target band");
+  const second = await runEquipmentWithActions(bot, state);
+  assert.equal(second.result.reason, "descend-iron-band");
   assert.equal(bot.entity.position.y, 18);
+  assert.equal(second.actions.filter((action) => action.type === "goto").length, 6);
+
+  const third = await runEquipmentWithActions(bot, state);
+  assert.equal(third.result.reason, "descend-iron-band", "descent continues only until the Y=16 target");
+  assert.equal(bot.entity.position.y, 16);
   assert.deepEqual(
     third.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
-    [[0, 21, -9], [0, 20, -10], [0, 19, -11], [0, 18, -12]]
+    [[0, 17, -13], [0, 16, -14]],
+    "the final descent burst stops at Y=16 instead of overshooting the iron band"
   );
 
   const horizontal = await runEquipmentWithActions(bot, state);
   assert.equal(horizontal.result.reason, "tunnel-iron-band");
-  assert.ok(horizontal.actions.filter((action) => action.type === "goto").every((action) => action.y === 18));
+  assert.ok(horizontal.actions.filter((action) => action.type === "goto").every((action) => action.y === 16));
+});
+
+test("iron band descent rotates 90 degrees immediately when water blocks the staircase face", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    if (pos.x === 0 && pos.z === -1 && (pos.y === 29 || pos.y === 30)) return { ...cell, name: "water", boundingBox: "empty" };
+    return cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "descend-iron-band");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 1, "water ahead rotates the descent N -> E by 90 degrees");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 6);
+  assert.ok(moves.every((action) => action.z === 0 && action.x >= 1), `descent must continue east, not through water: ${JSON.stringify(moves)}`);
+  assert.deepEqual(moves.map((action) => action.y), [29, 28, 27, 26, 25, 24]);
+});
+
+test("iron band descent scans every stair and stops immediately for visible iron ore", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const ore = { name: "iron_ore", boundingBox: "block", position: new Vec3(2, 28, -2) };
+  bot.findBlock = (opts = {}) => (bot.entity.position.z <= -2 && (!opts.matching || opts.matching(ore)) ? ore : null);
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "mine-iron-ore");
+  assert.deepEqual(
+    run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    [[0, 29, -1], [0, 28, -2]],
+    "the per-stair ore scan interrupts descent as soon as ore becomes visible"
+  );
+  assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 28 && action.z === -2));
 });
 
 test("iron strip-tunnel rotates 90 degrees only when lava blocks the face", async () => {
@@ -749,6 +875,95 @@ test("iron strip-tunnel never rotates 180 back into a visited corridor", async (
   assert.equal(moves.some((action) => action.z > -16), false, "no movement re-enters the already mined north-south corridor");
 });
 
+test("visited-only iron tunnel dead-end resets local visited and leaves through a non-reverse direction", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 24, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const visited = {};
+  for (const [x, z] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) visited[`cell:${x},24,${z}`] = 1;
+  const state = {
+    memory: {
+      ironTunnel: {
+        dirIndex: 0,
+        lastDirIndex: 0,
+        distance: 32,
+        rotations: 0,
+        visited,
+        caveBlocked: {},
+        trail: [{ x: 0, y: 24, z: 0 }],
+      },
+    },
+  };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.equal(state.memory.ironTunnel.visitedResets, 1, "the visited-only dead-end is recovered locally instead of becoming no-safe-iron-tunnel");
+  assert.equal(state.memory.ironTunnel.dirIndex, 1, "N was the previous forward direction and S is reverse, so the reset chooses the fresh 90-degree east exit");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length > 0);
+  assert.ok(moves.every((action) => action.z === 0 && action.x > 0), `must leave through the fresh east corridor: ${JSON.stringify(moves)}`);
+});
+
+test("physically blocked iron tunnel dead-end relocates 4-6 blocks down instead of yielding no-safe-iron-tunnel", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 24, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    const horizontalFloorHole = y === 23 && ((x === 0 && Math.abs(z) === 1) || (z === 0 && Math.abs(x) === 1));
+    if (horizontalFloorHole) return { ...cell, name: "air", boundingBox: "empty" };
+    return cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "relocate-iron-band");
+  assert.notEqual(run.result.reason, "no-safe-iron-tunnel");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 5, "relocation performs a bounded 4..6 block vertical escape in one step");
+  assert.deepEqual(moves.map((action) => action.y), [23, 22, 21, 20, 19]);
+  assert.equal(bot.entity.position.y, 19);
+});
+
+test("water-blocked iron tunnel dead-end uses a safe vertical relocation shaft", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 24, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    const adjacent = (x === 0 && Math.abs(z) === 1) || (z === 0 && Math.abs(x) === 1);
+    if (adjacent && (y === 24 || y === 25)) return { ...cell, name: "water", boundingBox: "empty" };
+    return cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "relocate-iron-band");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 5);
+  assert.deepEqual(moves.map((action) => [action.x, action.y, action.z]), [[0, 23, 0], [0, 22, 0], [0, 21, 0], [0, 20, 0], [0, 19, 0]]);
+  assert.equal(bot.entity.position.y, 19);
+  assert.equal(state.memory.ironTunnel.dirIndex, 1, "the vertical escape turns the next horizontal probe by 90 degrees");
+});
+
 test("open cave cavity below Y=48 is preferred before a blind iron tunnel", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
@@ -807,7 +1022,7 @@ test("diamond-phase overworld armor prep below 14 armor points never delegates t
   assert.equal(out.message.includes("legacy phaseDiamond step"), false);
 });
 
-test("drop-junk at 26 occupied slots batch-removes all junk and protects kit", async () => {
+test("drop-junk batch-removes all junk behind the bot and cooldown prevents repick loops", async () => {
   const junkNames = [
     "granite", "diorite", "andesite", "tuff", "dirt", "gravel", "sand", "clay_ball",
     "cobbled_deepslate", "raw_copper", "wheat_seeds", "rotten_flesh",
@@ -837,25 +1052,30 @@ test("drop-junk at 26 occupied slots batch-removes all junk and protects kit", a
     offhand: item("shield"),
     inventory,
   });
+  bot.toss = async (type, metadata, count) => {
+    bot.tosses = bot.tosses || [];
+    bot.tosses.push({ type, metadata, count });
+    const source = bot.inventory.items().find((it) => it.type === type);
+    if (!source) throw new Error(`mock missing tossed type ${type}`);
+    removeInventoryCount(bot, source.name, count);
+  };
   assert.equal(bot.inventory.items().length, 28);
-  const run = await runEquipmentWithActions(bot, {}, async (action) => {
-    if (action.type === "drop") removeInventoryCount(bot, action.item, action.count);
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state, async (action) => {
     if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
     return { ok: true, message: `${action.type} ok` };
   });
 
   assert.equal(run.result.status, "acted");
   assert.equal(run.result.reason, "drop-junk");
-  assert.notEqual(run.result.reason, "none");
-  const drops = run.actions.filter((action) => action.type === "drop");
-  const dropped = (name) => drops.filter((action) => action.item === name).reduce((sum, action) => sum + action.count, 0);
-  assert.equal(drops.length, 17, "all junk stacks and excesses are dropped in this one planner step");
-  assert.equal(dropped("granite"), 2);
-  assert.equal(dropped("dirt"), 2);
-  assert.equal(dropped("sand"), 2);
+  assert.equal(bot.tossStacks.length, 15, "every full junk stack is tossed exactly once inside the same planner step");
+  assert.equal(bot.tosses.length, 2, "cobblestone and flint excesses are aggregated into one toss per material");
+  assert.equal(bot.tosses.find((t) => t.count === 6)?.count, 6, "only cobblestone above the protected 64 pieces is tossed");
+  assert.equal(bot.tosses.find((t) => t.count === 10)?.count, 10, "only flint above the protected two pieces is tossed");
+  assert.ok(bot.looks.length >= 1, "drop batch turns before throwing");
+  assert.equal(bot.looks[0].pitch, 0.15);
+  assert.ok(Math.abs(Math.abs(bot.looks[0].yaw) - Math.PI) < 0.001, `drop looks opposite the initial north tunnel direction, got yaw ${bot.looks[0].yaw}`);
   for (const name of junkNames) assert.equal(countInventory(bot, name), 0, `${name} must be fully dropped`);
-  assert.equal(dropped("cobblestone"), 6, "only cobblestone above the protected 64-piece stack is dropped");
-  assert.equal(dropped("flint"), 10, "only flint above the protected 2 pieces is dropped");
   assert.equal(countInventory(bot, "cobblestone"), 64);
   assert.equal(countInventory(bot, "flint"), 2);
   assert.ok(bot.inventory.items().length <= 18, `batch drop must leave at most 18 occupied slots, got ${bot.inventory.items().length}`);
@@ -873,7 +1093,30 @@ test("drop-junk at 26 occupied slots batch-removes all junk and protects kit", a
   ]) {
     assert.equal(countInventory(bot, name), expected, `${name} is protected kit`);
   }
-  assert.equal(drops.some((action) => /pickaxe|iron_ingot|porkchop|bucket|shield|planks|stick|coal|crafting_table|furnace|flint_and_steel/.test(action.item)), false);
+
+  for (const name of junkNames) addInventoryCount(bot, name, 1);
+  addInventoryCount(bot, "granite", 1);
+  addInventoryCount(bot, "dirt", 1);
+  addInventoryCount(bot, "cobblestone", 5);
+  addInventoryCount(bot, "oak_log", 1);
+  assert.ok(bot.inventory.items().length >= 26, `restocked inventory must cross the junk threshold, got ${bot.inventory.items().length}`);
+  const stackDrops = bot.tossStacks.length;
+  const aggregateTosses = bot.tosses.length;
+  const suppressed = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  assert.equal(suppressed.result.reason, "tunnel-iron-band", "freshly dropped junk must not trigger another immediate drop in the same cramped cell");
+  assert.equal(bot.tossStacks.length, stackDrops, "cooldown suppresses a same-cell second junk shower");
+  assert.equal(bot.tosses.length, aggregateTosses);
+  assert.ok(bot.entity.position.distanceTo(new Vec3(0, 20, 0)) >= 4, "the suppressed beat is spent moving away from the tossed pile");
+
+  const afterMovement = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  assert.equal(afterMovement.result.reason, "drop-junk", "once the bot is at least 4m away, a genuinely re-acquired junk load may be dropped again");
+  assert.ok(bot.tossStacks.length > stackDrops || bot.tosses.length > aggregateTosses);
 });
 
 test("blaze admission requires worn kit plus confirmed effect, not merely a bottle", () => {

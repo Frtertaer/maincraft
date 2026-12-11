@@ -4,6 +4,8 @@ import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
 import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, yielded } from "./stage.js";
 import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
 
+const SOLO_ROUTE_BACKOFF_MS = 5000;
+
 function normalizeEstimate(raw) {
   if (Number.isFinite(raw)) return { deficit: raw, cost: 1, utility: raw, goal: null };
   const r = raw && typeof raw === "object" ? raw : {};
@@ -50,6 +52,7 @@ export class UtilityGoalPlanner {
     this.lastEstimate = null;
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
+    this._routeCooldownMeta = new Map();
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -157,6 +160,7 @@ export class UtilityGoalPlanner {
       if (until <= now) {
         this._routeCooldowns.delete(key);
         this._routeFailures.delete(key);
+        this._routeCooldownMeta.delete(key);
       }
     }
     const prefix = `${module.id}:`;
@@ -166,7 +170,7 @@ export class UtilityGoalPlanner {
     return null;
   }
 
-  _noteResult(module, result, now) {
+  _noteResult(module, result, now, { alternativeCount = 0, state = null } = {}) {
     if (result?.status !== STAGE_STATUS.BLOCKED) {
       for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
       return;
@@ -175,8 +179,22 @@ export class UtilityGoalPlanner {
     const n = (this._routeFailures.get(key) || 0) + 1;
     this._routeFailures.set(key, n);
     if (n >= 2) {
-      this._routeCooldowns.set(key, now + this.cooldownMs);
-      this.log?.(`[planner] route cooldown ${key} after ${n} refusals`);
+      const soloBackoff = alternativeCount === 0;
+      const cooldownMs = soloBackoff ? Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS) : this.cooldownMs;
+      this._routeCooldowns.set(key, now + cooldownMs);
+      this._routeCooldownMeta.set(key, { since: now, ms: cooldownMs, solo: soloBackoff });
+      if (soloBackoff && state && typeof state === "object") {
+        state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+        state.memory.routeStrategyHint = {
+          module: module.id,
+          reason: result?.reason || result?.route || "blocked",
+          action: "change-strategy-or-level",
+          changeLevel: true,
+          at: now,
+          backoffMs: cooldownMs,
+        };
+      }
+      this.log?.(`[planner] route cooldown ${key} after ${n} refusals backoff=${cooldownMs}ms`);
     }
   }
 
@@ -291,8 +309,9 @@ export class UtilityGoalPlanner {
     const coolingDown = [];
     for (const module of this.modules) {
       if (!this._moduleRunnable(module, baseCtx)) continue;
-      if (this._cooldownActive(module, now)) {
-        coolingDown.push(module);
+      const activeRouteKey = this._cooldownActive(module, now);
+      if (activeRouteKey) {
+        coolingDown.push({ module, key: activeRouteKey });
         continue;
       }
       candidates.push({ module, estimate: this._estimate(module, baseCtx) });
@@ -302,8 +321,16 @@ export class UtilityGoalPlanner {
     if (!chosen && coolingDown.length) {
       // A migrated module owns its goal even while one route is cooling down.
       // Cooling down must never reopen the old naked progression.js farm path.
-      const result = yielded(`${coolingDown[0].id} route cooldown — holding migrated scope`, { phase });
-      this._logPlannerTransition({ goal: "route-cooldown", stage: coolingDown[0].id, status: result.status, reason: "route-cooldown" }, now);
+      const first = coolingDown[0];
+      const until = this._routeCooldowns.get(first.key);
+      const meta = this._routeCooldownMeta.get(first.key);
+      if (Number.isFinite(until) && meta?.solo !== true) {
+        const since = Number.isFinite(meta?.since) ? meta.since : now;
+        const soloUntil = since + Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS);
+        if (until > soloUntil) this._routeCooldowns.set(first.key, soloUntil);
+      }
+      const result = yielded(`${first.module.id} route cooldown — holding migrated scope`, { phase });
+      this._logPlannerTransition({ goal: "route-cooldown", stage: first.module.id, status: result.status, reason: "route-cooldown" }, now);
       return toProgressionResult(result, phase);
     }
     if (!chosen) {
@@ -336,7 +363,10 @@ export class UtilityGoalPlanner {
       this.control.release(token);
     }
 
-    this._noteResult(chosen.module, result, now);
+    const positiveAlternativeCount = candidates.filter(
+      (candidate) => candidate.module.id !== chosen.module.id && (candidate.estimate.utility > 0 || candidate.estimate.deficit > 0)
+    ).length;
+    this._noteResult(chosen.module, result, now, { alternativeCount: positiveAlternativeCount, state });
     this._logPlannerTransition(
       {
         goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",

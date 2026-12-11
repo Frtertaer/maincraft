@@ -273,9 +273,15 @@ const IRON_TUNNEL_DIRECTIONS = [
 const IRON_TUNNEL_MIN_Y = 14;
 const IRON_TUNNEL_MAX_Y = 24;
 const IRON_TUNNEL_TARGET_Y = 16;
-const IRON_TUNNEL_DESCENT_DONE_Y = 20;
+const IRON_TUNNEL_DESCENT_DONE_Y = 16;
 const IRON_TUNNEL_CELLS_PER_STEP = 16;
-const IRON_DESCEND_CELLS_PER_STEP = 4;
+const IRON_DESCEND_CELLS_PER_STEP = 6;
+const IRON_RELOCATE_MIN_Y = 8;
+const IRON_RELOCATE_MAX_Y = 44;
+const IRON_RELOCATE_CELLS = 5;
+const IRON_TRAIL_LIMIT = 96;
+const JUNK_DROP_COOLDOWN_MS = 15000;
+const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
 const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
 const COBBLESTONE_KEEP = 64;
@@ -512,16 +518,27 @@ function ironTunnelMemory(state) {
   holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
   let tunnel = holder.memory.ironTunnel;
   if (!tunnel || typeof tunnel !== "object") {
-    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {} };
+    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {}, trail: [], lastDirIndex: null, junkDrop: null };
     holder.memory.ironTunnel = tunnel;
   }
   const rawDir = Number(tunnel.dirIndex);
   tunnel.dirIndex = Number.isFinite(rawDir) ? ((Math.floor(rawDir) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length : 0;
+  const rawLastDir = Number(tunnel.lastDirIndex);
+  tunnel.lastDirIndex = tunnel.lastDirIndex != null && Number.isFinite(rawLastDir)
+    ? ((Math.floor(rawLastDir) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length
+    : null;
   tunnel.distance = Math.max(0, Number(tunnel.distance) || 0);
   tunnel.rotations = Math.max(0, Number(tunnel.rotations) || 0);
   tunnel.targetY = IRON_TUNNEL_TARGET_Y;
   tunnel.visited = tunnel.visited && typeof tunnel.visited === "object" && !Array.isArray(tunnel.visited) ? tunnel.visited : {};
   tunnel.caveBlocked = tunnel.caveBlocked && typeof tunnel.caveBlocked === "object" && !Array.isArray(tunnel.caveBlocked) ? tunnel.caveBlocked : {};
+  tunnel.trail = Array.isArray(tunnel.trail)
+    ? tunnel.trail
+        .map((p) => ({ x: Math.floor(Number(p?.x)), y: Math.floor(Number(p?.y)), z: Math.floor(Number(p?.z)) }))
+        .filter((p) => [p.x, p.y, p.z].every(Number.isFinite))
+        .slice(-IRON_TRAIL_LIMIT)
+    : [];
+  tunnel.junkDrop = tunnel.junkDrop && typeof tunnel.junkDrop === "object" && !Array.isArray(tunnel.junkDrop) ? tunnel.junkDrop : null;
   return tunnel;
 }
 
@@ -530,10 +547,35 @@ function rotateIronTunnel(tunnel) {
   tunnel.rotations = (tunnel.rotations || 0) + 1;
 }
 
+function reverseIronDirection(index) {
+  return Number.isFinite(index) ? (index + 2) % IRON_TUNNEL_DIRECTIONS.length : null;
+}
+
+function orderedIronDirections(startIndex = 0) {
+  const start = ((Math.floor(Number(startIndex)) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length;
+  return IRON_TUNNEL_DIRECTIONS.map((_, offset) => (start + offset) % IRON_TUNNEL_DIRECTIONS.length);
+}
+
 function tunnelCellVisitKey(pos) {
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  if ([x, y, z].every(Number.isFinite)) return `cell:${x},${y},${z}`;
+  return [x, z].every(Number.isFinite) ? `cell:${x},${z}` : null;
+}
+
+function legacyTunnelCellVisitKey(pos) {
   const x = Math.floor(Number(pos?.x));
   const z = Math.floor(Number(pos?.z));
   return [x, z].every(Number.isFinite) ? `cell:${x},${z}` : null;
+}
+
+function tunnelCellKeyParts(key) {
+  if (!String(key || "").startsWith("cell:")) return null;
+  const parts = String(key).slice(5).split(",").map((part) => Number(part));
+  if (parts.length === 2 && parts.every(Number.isFinite)) return { x: parts[0], y: null, z: parts[1], legacy: true };
+  if (parts.length === 3 && parts.every(Number.isFinite)) return { x: parts[0], y: parts[1], z: parts[2], legacy: false };
+  return null;
 }
 
 function markIronTunnelVisited(tunnel, pos, dir = null) {
@@ -553,8 +595,61 @@ function markIronTunnelVisited(tunnel, pos, dir = null) {
 }
 
 function ironTunnelCellVisited(tunnel, pos) {
-  const key = tunnelCellVisitKey(pos);
-  return !!(key && tunnel.visited?.[key]);
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  if (![x, z].every(Number.isFinite)) return false;
+  const visited = tunnel.visited || {};
+  if (visited[legacyTunnelCellVisitKey({ x, z })]) return true;
+  if (Number.isFinite(y)) return !!visited[`cell:${x},${y},${z}`];
+  for (const key of Object.keys(visited)) {
+    const parts = tunnelCellKeyParts(key);
+    if (parts && !parts.legacy && parts.x === x && parts.z === z) return true;
+  }
+  return false;
+}
+
+function clearIronTunnelVisitedNear(tunnel, center, radius = 8) {
+  const cx = Math.floor(Number(center?.x));
+  const cy = Math.floor(Number(center?.y));
+  const cz = Math.floor(Number(center?.z));
+  if (![cx, cz].every(Number.isFinite)) return 0;
+  let cleared = 0;
+  for (const key of Object.keys(tunnel.visited || {})) {
+    const parts = tunnelCellKeyParts(key);
+    if (!parts) continue;
+    const nearXZ = Math.abs(parts.x - cx) <= radius && Math.abs(parts.z - cz) <= radius;
+    const nearY = parts.y == null || !Number.isFinite(cy) || Math.abs(parts.y - cy) <= radius;
+    if (nearXZ && nearY) {
+      delete tunnel.visited[key];
+      cleared += 1;
+    }
+  }
+  return cleared;
+}
+
+function sameTrailPoint(a, b) {
+  return a && b && a.x === b.x && a.y === b.y && a.z === b.z;
+}
+
+function noteIronTunnelTrail(tunnel, pos) {
+  const point = {
+    x: Math.floor(Number(pos?.x)),
+    y: Math.floor(Number(pos?.y)),
+    z: Math.floor(Number(pos?.z)),
+  };
+  if (![point.x, point.y, point.z].every(Number.isFinite)) return;
+  tunnel.trail = Array.isArray(tunnel.trail) ? tunnel.trail : [];
+  const last = tunnel.trail[tunnel.trail.length - 1];
+  if (sameTrailPoint(last, point)) return;
+  for (let i = tunnel.trail.length - 2; i >= 0; i -= 1) {
+    if (sameTrailPoint(tunnel.trail[i], point)) {
+      tunnel.trail = tunnel.trail.slice(0, i + 1);
+      return;
+    }
+  }
+  tunnel.trail.push(point);
+  if (tunnel.trail.length > IRON_TRAIL_LIMIT) tunnel.trail = tunnel.trail.slice(-IRON_TRAIL_LIMIT);
 }
 
 function caveTargetKey(pos) {
@@ -685,37 +780,84 @@ async function digTunnelTarget(bot, ctx, foot) {
   return { ok: true, dug };
 }
 
-async function tryIronTunnelCell(bot, ctx, dir, cur, descending, memory) {
-  const foot = { x: cur.x + dir.dx, y: cur.y - (descending ? 1 : 0), z: cur.z + dir.dz };
-  if (foot.y < IRON_TUNNEL_MIN_Y) return { ok: false, rotate: false, reason: "iron-band-too-deep", message: "iron tunnel would leave the 14..24 band" };
-  if (ironTunnelCellVisited(memory, foot)) {
-    return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}` };
+function ironTunnelFoot(dir, cur, vertical = 0) {
+  return { x: cur.x + dir.dx, y: cur.y + vertical, z: cur.z + dir.dz };
+}
+
+async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options = {}) {
+  const foot = ironTunnelFoot(dir, cur, vertical);
+  const minY = Number.isFinite(Number(options.minY)) ? Number(options.minY) : IRON_TUNNEL_MIN_Y;
+  const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : Infinity;
+  if (foot.y < minY) return { ok: false, rotate: false, reason: "iron-band-too-deep", message: "iron tunnel would leave the safe descent floor", foot };
+  if (foot.y > maxY) return { ok: false, rotate: false, reason: "iron-band-too-high", message: "iron tunnel would leave the safe relocation ceiling", foot };
+  if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
+    return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}`, foot };
   }
   const check = tunnelCellCheck(bot, foot);
-  if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message };
+  if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
   const dug = await digTunnelTarget(bot, ctx, foot);
-  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed" };
+  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", foot };
   const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 });
-  if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug };
+  if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug, foot };
   return { ok: true, foot, dug: dug.dug };
 }
 
-async function driveIronTunnel(bot, ctx, me, descending) {
-  const memory = ironTunnelMemory(ctx.state || {});
-  const maxCells = descending ? IRON_DESCEND_CELLS_PER_STEP : IRON_TUNNEL_CELLS_PER_STEP;
-  const cur = { x: me.x, y: me.y, z: me.z };
-  markIronTunnelVisited(memory, cur);
+function preferredNonReverseDirection(candidates, memory) {
+  if (!candidates.length) return null;
+  const reverse = memory.lastDirIndex != null ? reverseIronDirection(memory.lastDirIndex) : null;
+  const fresh = candidates.find((index) => index !== reverse && index !== memory.lastDirIndex);
+  if (fresh != null) return fresh;
+  const nonReverse = candidates.find((index) => index !== reverse);
+  return nonReverse ?? candidates[0] ?? null;
+}
+
+function chooseVisitedResetCandidate(bot, cur, vertical, memory, failures, options = {}) {
+  const visitedOnly = [];
+  for (const failure of failures || []) {
+    if (failure?.reason !== "visited-corridor") continue;
+    if (!visitedOnly.includes(failure.dirIndex)) visitedOnly.push(failure.dirIndex);
+  }
+  if (!visitedOnly.length) return null;
+  const reverse = memory.lastDirIndex != null ? reverseIronDirection(memory.lastDirIndex) : null;
+  const novel = visitedOnly.filter((index) => index !== reverse && index !== memory.lastDirIndex);
+  const ordered = [...novel, ...visitedOnly.filter((index) => !novel.includes(index) && index !== reverse)];
+  const minY = Number.isFinite(Number(options.minY)) ? Number(options.minY) : IRON_TUNNEL_MIN_Y;
+  const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : Infinity;
+  for (const dirIndex of ordered) {
+    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+    const foot = ironTunnelFoot(dir, cur, vertical);
+    if (foot.y < minY || foot.y > maxY) continue;
+    if (tunnelCellCheck(bot, foot).safe) return dirIndex;
+  }
+  return null;
+}
+
+function relocationSafeDirections(bot, cur, vertical) {
+  const safe = [];
+  for (let dirIndex = 0; dirIndex < IRON_TUNNEL_DIRECTIONS.length; dirIndex += 1) {
+    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+    const foot = ironTunnelFoot(dir, cur, vertical);
+    if (foot.y < IRON_RELOCATE_MIN_Y || foot.y > IRON_RELOCATE_MAX_Y) continue;
+    if (tunnelCellCheck(bot, foot).safe) safe.push(dirIndex);
+  }
+  return safe;
+}
+
+async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shift) {
+  const cur = { x: start.x, y: start.y, z: start.z };
   let advanced = 0;
   let dug = 0;
-  let rotations = 0;
-  let lastFailure = null;
-  let interruptedOre = null;
+  let failures = 0;
 
-  while (advanced < maxCells) {
-    let cellAdvanced = false;
-    for (let attempt = 0; attempt < IRON_TUNNEL_DIRECTIONS.length; attempt += 1) {
-      const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
-      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, descending, memory);
+  while (advanced < shift) {
+    let moved = false;
+    for (const dirIndex of orderedIronDirections(memory.dirIndex)) {
+      const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, {
+        ignoreVisited: true,
+        minY: IRON_RELOCATE_MIN_Y,
+        maxY: IRON_RELOCATE_MAX_Y,
+      });
       if (trial.ok) {
         cur.x = trial.foot.x;
         cur.y = trial.foot.y;
@@ -723,30 +865,251 @@ async function driveIronTunnel(bot, ctx, me, descending) {
         advanced += 1;
         dug += trial.dug || 0;
         memory.distance = (memory.distance || 0) + 1;
+        memory.dirIndex = dirIndex;
+        memory.lastDirIndex = dirIndex;
         markIronTunnelVisited(memory, trial.foot, dir);
+        noteIronTunnelTrail(memory, trial.foot);
+        moved = true;
+        break;
+      }
+      dug += trial.dug || 0;
+      failures += 1;
+    }
+    if (!moved) break;
+    const ore = findSafeIronOre(bot, 32);
+    if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
+    if (junkDropDue(bot, ctx)) break;
+  }
+
+  if (advanced <= 0) return null;
+  memory.relocatedBelowBand = cur.y < IRON_TUNNEL_MIN_Y;
+  const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
+  return acted(`relocated iron band ${vertical < 0 ? "down" : "up"} ${dir.name} +${advanced}m y=${cur.y} dug=${dug}${failures ? ` probes=${failures}` : ""}`, {
+    phase: "nether_prep",
+    reason: "relocate-iron-band",
+  });
+}
+
+async function relocateIronBandByHeight(bot, ctx, cur, memory) {
+  const verticalOrder = cur.y > IRON_TUNNEL_TARGET_Y ? [-1, 1] : [1, -1];
+  for (const vertical of verticalOrder) {
+    const available = vertical < 0 ? cur.y - IRON_RELOCATE_MIN_Y : IRON_RELOCATE_MAX_Y - cur.y;
+    const shift = Math.min(IRON_RELOCATE_CELLS, available);
+    if (shift < 4) continue;
+    const safeDirections = relocationSafeDirections(bot, cur, vertical);
+    if (!safeDirections.length) continue;
+    const chosen = preferredNonReverseDirection(safeDirections, memory);
+    if (chosen == null) continue;
+    memory.dirIndex = chosen;
+    const relocated = await driveIronHeightRelocation(bot, ctx, cur, memory, vertical, shift);
+    if (relocated) return relocated;
+  }
+  return null;
+}
+
+function columnDescentPlanSafe(bot, cur, shift) {
+  const x = Math.floor(Number(cur?.x));
+  const y = Math.floor(Number(cur?.y));
+  const z = Math.floor(Number(cur?.z));
+  if (![x, y, z].every(Number.isFinite) || shift < 1) return false;
+  for (let depth = 1; depth <= shift; depth += 1) {
+    const cy = y - depth;
+    const block = blockAt(bot, x, cy, z);
+    if (!block) return false;
+    const name = normalizeName(block.name);
+    if (isAirBlock(block) || PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) return false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const side = blockAt(bot, x + dx, cy, z + dz);
+      if (!side || PROBE_UNSAFE_RE.test(normalizeName(side.name))) return false;
+    }
+  }
+  const floor = blockAt(bot, x, y - shift - 1, z);
+  if (!floor || isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const side = blockAt(bot, x + dx, y - shift - 1, z + dz);
+    if (!side || PROBE_UNSAFE_RE.test(normalizeName(side.name))) return false;
+  }
+  return true;
+}
+
+async function relocateIronColumnDown(bot, ctx, start, memory) {
+  const available = start.y - IRON_RELOCATE_MIN_Y;
+  const shift = Math.min(IRON_RELOCATE_CELLS, available);
+  if (shift < 4 || !columnDescentPlanSafe(bot, start, shift)) return null;
+  const cur = { x: start.x, y: start.y, z: start.z };
+  let advanced = 0;
+  let dug = 0;
+  while (advanced < shift) {
+    const target = { x: cur.x, y: cur.y - 1, z: cur.z };
+    if (!columnDescentPlanSafe(bot, cur, 1)) break;
+    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: target.x, y: target.y, z: target.z, timeoutMs: 12000, noVacuum: true });
+    if (!mined?.ok) break;
+    dug += 1;
+    const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 0, timeoutMs: 8000 });
+    if (!moved?.ok) break;
+    cur.y = target.y;
+    advanced += 1;
+    memory.distance = (memory.distance || 0) + 1;
+    markIronTunnelVisited(memory, cur);
+    noteIronTunnelTrail(memory, cur);
+    if (junkDropDue(bot, ctx)) break;
+  }
+  if (!advanced) return null;
+  const baseDirection = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
+  memory.dirIndex = (baseDirection + 1) % IRON_TUNNEL_DIRECTIONS.length;
+  memory.relocatedBelowBand = cur.y < IRON_TUNNEL_MIN_Y;
+  return acted(`relocated iron band down shaft +${advanced}m y=${cur.y} dug=${dug}; turned ${IRON_TUNNEL_DIRECTIONS[memory.dirIndex].name}`, {
+    phase: "nether_prep",
+    reason: "relocate-iron-band",
+  });
+}
+
+function retreatCellSafe(bot, pos) {
+  const foot = blockAt(bot, pos.x, pos.y, pos.z);
+  const head = blockAt(bot, pos.x, pos.y + 1, pos.z);
+  const floor = blockAt(bot, pos.x, pos.y - 1, pos.z);
+  if (!foot || !head || !floor) return false;
+  if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name)) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  return !isAirBlock(floor);
+}
+
+async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
+  const trail = Array.isArray(memory.trail) ? memory.trail : [];
+  let currentIndex = -1;
+  for (let i = trail.length - 1; i >= 0; i -= 1) {
+    if (sameTrailPoint(trail[i], cur)) {
+      currentIndex = i;
+      break;
+    }
+  }
+  if (currentIndex < 1) return null;
+  const maxSteps = Math.min(10, currentIndex);
+  let moved = 0;
+  let endIndex = currentIndex;
+  for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
+    const target = trail[index];
+    if (!retreatCellSafe(bot, target)) break;
+    const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 0, timeoutMs: 8000 });
+    if (!step?.ok) break;
+    moved += 1;
+    endIndex = index;
+  }
+  if (!moved) return null;
+
+  memory.trail = trail.slice(0, endIndex + 1);
+  const end = memory.trail[endIndex] || cur;
+  const baseDirection = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
+  const perpendicular = [(baseDirection + 1) % IRON_TUNNEL_DIRECTIONS.length, (baseDirection + 3) % IRON_TUNNEL_DIRECTIONS.length];
+  let chosen = perpendicular[0];
+  for (const dirIndex of perpendicular) {
+    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+    if (tunnelCellCheck(bot, { x: end.x + dir.dx, y: end.y, z: end.z + dir.dz }).safe) {
+      chosen = dirIndex;
+      break;
+    }
+  }
+  memory.dirIndex = chosen;
+  clearIronTunnelVisitedNear(memory, end, 4);
+  memory.relocatedBelowBand = end.y < IRON_TUNNEL_MIN_Y;
+  const dir = IRON_TUNNEL_DIRECTIONS[chosen];
+  return acted(`relocated iron band back ${moved}m to ${end.x},${end.y},${end.z}; turned ${dir.name}`, {
+    phase: "nether_prep",
+    reason: "relocate-iron-band",
+  });
+}
+
+async function relocateIronTunnelDeadEnd(bot, ctx, cur, memory) {
+  const height = await relocateIronBandByHeight(bot, ctx, cur, memory);
+  if (height) return height;
+  const shaft = await relocateIronColumnDown(bot, ctx, cur, memory);
+  if (shaft) return shaft;
+  return await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+}
+
+async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
+  const memory = ironTunnelMemory(ctx.state || {});
+  const vertical = Number.isFinite(Number(options.vertical)) ? Math.sign(Number(options.vertical)) : descending ? -1 : 0;
+  const maxCells = Math.max(1, Number(options.maxCells) || (descending ? IRON_DESCEND_CELLS_PER_STEP : IRON_TUNNEL_CELLS_PER_STEP));
+  const reason = options.reason || (descending ? "descend-iron-band" : "tunnel-iron-band");
+  const cur = { x: me.x, y: me.y, z: me.z };
+  markIronTunnelVisited(memory, cur);
+  noteIronTunnelTrail(memory, cur);
+  let advanced = 0;
+  let dug = 0;
+  let rotations = 0;
+  let lastFailure = null;
+  let deadEndFailures = null;
+  let interruptedOre = null;
+
+  while (advanced < maxCells) {
+    if (descending && vertical < 0 && cur.y <= IRON_TUNNEL_DESCENT_DONE_Y) break;
+    let cellAdvanced = false;
+    const failures = [];
+    for (let attempt = 0; attempt < IRON_TUNNEL_DIRECTIONS.length; attempt += 1) {
+      const dirIndex = memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length;
+      const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, {
+        ignoreVisited: options.ignoreVisited === true,
+        minY: options.minY,
+        maxY: options.maxY,
+      });
+      if (trial.ok) {
+        cur.x = trial.foot.x;
+        cur.y = trial.foot.y;
+        cur.z = trial.foot.z;
+        advanced += 1;
+        dug += trial.dug || 0;
+        memory.distance = (memory.distance || 0) + 1;
+        memory.lastDirIndex = dirIndex;
+        markIronTunnelVisited(memory, trial.foot, dir);
+        noteIronTunnelTrail(memory, trial.foot);
         cellAdvanced = true;
         break;
       }
       dug += trial.dug || 0;
       lastFailure = trial;
+      failures.push({ ...trial, dirIndex, dir });
       if (!trial.rotate) break;
       rotateIronTunnel(memory);
       rotations += 1;
     }
-    if (!cellAdvanced) break;
-    if (advanced % 4 === 0) {
-      interruptedOre = findSafeIronOre(bot, 32);
-      if (interruptedOre?.position) break;
+    if (!cellAdvanced) {
+      deadEndFailures = failures;
+      break;
     }
-    if (junkDropPlan(bot).length) break;
+    interruptedOre = findSafeIronOre(bot, 32);
+    if (interruptedOre?.position) break;
+    if (junkDropDue(bot, ctx)) break;
   }
 
   if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
 
+  const rotationDeadEnd =
+    advanced === 0 &&
+    dug === 0 &&
+    Array.isArray(deadEndFailures) &&
+    deadEndFailures.length === IRON_TUNNEL_DIRECTIONS.length &&
+    deadEndFailures.every((failure) => failure.rotate);
+  if (rotationDeadEnd) {
+    if (!options.visitedResetDone) {
+      const resetDirIndex = chooseVisitedResetCandidate(bot, { x: me.x, y: me.y, z: me.z }, vertical, memory, deadEndFailures, options);
+      if (resetDirIndex != null) {
+        const cleared = clearIronTunnelVisitedNear(memory, { x: me.x, y: me.y, z: me.z }, 10);
+        memory.dirIndex = resetDirIndex;
+        memory.visitedResets = (memory.visitedResets || 0) + 1;
+        memory.lastVisitedReset = { x: me.x, y: me.y, z: me.z, cleared };
+        return await driveIronTunnel(bot, ctx, me, descending, { ...options, visitedResetDone: true });
+      }
+    }
+    if (!options.relocationAttempted) {
+      const relocated = await relocateIronTunnelDeadEnd(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
+      if (relocated) return relocated;
+    }
+  }
+
   const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
-  const reason = descending ? "descend-iron-band" : "tunnel-iron-band";
   if (advanced > 0) {
-    const mode = descending ? "descending" : "tunneling";
+    const mode = options.mode || (descending ? "descending" : "tunneling");
     return acted(`${mode} iron band ${dir.name} +${advanced}m y=${cur.y} dug=${dug} distance=${memory.distance}${rotations ? ` rotations=${rotations}` : ""}`, {
       phase: "nether_prep",
       reason,
@@ -790,8 +1153,22 @@ async function seekOpenCaveStep(bot, ctx, memory) {
 async function ironTunnelBandStep(bot, ctx) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
-  if (me.y < IRON_TUNNEL_MIN_Y) return blocked("iron scout unavailable: below the 14..24 iron band", { reason: "iron-band-too-deep" });
   const memory = ironTunnelMemory(ctx.state || {});
+  if (me.y >= IRON_TUNNEL_MIN_Y) delete memory.relocatedBelowBand;
+  if (me.y < IRON_TUNNEL_MIN_Y) {
+    if (memory.relocatedBelowBand !== true || me.y < IRON_RELOCATE_MIN_Y) {
+      return blocked("iron scout unavailable: below the 14..24 iron band", { reason: "iron-band-too-deep" });
+    }
+    return await driveIronTunnel(bot, ctx, me, false, { minY: IRON_RELOCATE_MIN_Y, mode: "relocation tunneling" });
+  }
+  const routeHint = ctx.state?.memory?.routeStrategyHint;
+  if (routeHint?.action === "change-strategy-or-level") {
+    const baseDirection = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
+    memory.dirIndex = (baseDirection + 1) % IRON_TUNNEL_DIRECTIONS.length;
+    memory.routeHintAppliedAt = routeHint.at || Date.now();
+    clearIronTunnelVisitedNear(memory, me, 10);
+    delete ctx.state.memory.routeStrategyHint;
+  }
   if (me.y > IRON_TUNNEL_MAX_Y) memory.descending = true;
   if (me.y <= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
   if (memory.descending !== true) {
@@ -809,46 +1186,154 @@ function junkDropPlan(bot) {
   if (occupiedInventorySlots(bot) < JUNK_DROP_SLOT_THRESHOLD) return [];
   const items = inventoryItems(bot);
   const plan = [];
+  const groups = new Map();
+  const groupFor = (name) => {
+    if (!groups.has(name)) groups.set(name, { type: "drop", item: name, count: 0, itemType: null, stacks: [], excessOnly: false });
+    return groups.get(name);
+  };
   for (const item of items) {
     const name = normalizeName(item?.name);
     const count = Math.max(0, Number(item?.count) || 0);
-    if (count > 0 && JUNK_DROP_ALL_RE.test(name)) plan.push({ type: "drop", item: name, count });
+    if (!count || !JUNK_DROP_ALL_RE.test(name)) continue;
+    const entry = groupFor(name);
+    entry.count += count;
+    entry.itemType = entry.itemType ?? item.type;
+    entry.stacks.push(item);
   }
-  const cobble = items.filter((item) => normalizeName(item?.name) === "cobblestone");
-  let excess = cobble.reduce((sum, item) => sum + (Number(item?.count) || 0), 0) - COBBLESTONE_KEEP;
-  for (const stack of cobble) {
-    if (excess <= 0) break;
-    const count = Math.min(Math.max(0, Number(stack?.count) || 0), excess);
-    if (count > 0) {
-      plan.push({ type: "drop", item: "cobblestone", count });
-      excess -= count;
-    }
-  }
-  const flint = items.filter((item) => normalizeName(item?.name) === "flint");
-  let flintExcess = flint.reduce((sum, item) => sum + (Number(item?.count) || 0), 0) - FLINT_KEEP;
-  for (const stack of flint) {
-    if (flintExcess <= 0) break;
-    const count = Math.min(Math.max(0, Number(stack?.count) || 0), flintExcess);
-    if (count > 0) {
-      plan.push({ type: "drop", item: "flint", count });
-      flintExcess -= count;
-    }
+  plan.push(...[...groups.values()].filter((entry) => entry.count > 0));
+
+  const excessEntry = (name, keep) => {
+    const stacks = items.filter((item) => normalizeName(item?.name) === name && (Number(item?.count) || 0) > 0);
+    const total = stacks.reduce((sum, item) => sum + (Number(item?.count) || 0), 0);
+    const excess = total - keep;
+    if (excess <= 0 || !stacks.length) return null;
+    return { type: "drop", item: name, count: excess, itemType: stacks[0]?.type, stacks, excessOnly: true };
+  };
+  for (const entry of [excessEntry("cobblestone", COBBLESTONE_KEEP), excessEntry("flint", FLINT_KEEP)]) {
+    if (entry) plan.push(entry);
   }
   return plan;
+}
+
+function junkDropNow(ctx) {
+  const value = Number(ctx?.now);
+  return Number.isFinite(value) && value > 0 ? value : Date.now();
+}
+
+function junkDropCooldownActive(bot, memory, now) {
+  const last = memory?.junkDrop;
+  if (!last || !Number.isFinite(Number(last.at))) return false;
+  if (now - Number(last.at) >= JUNK_DROP_COOLDOWN_MS) return false;
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return true;
+  const separation = Math.hypot(me.x - (Number(last.x) || 0), me.y - (Number(last.y) || 0), me.z - (Number(last.z) || 0));
+  return separation < JUNK_DROP_MIN_DISTANCE;
+}
+
+function junkDropDue(bot, ctx) {
+  if (!junkDropPlan(bot).length) return false;
+  const memory = ironTunnelMemory(ctx.state || {});
+  return !junkDropCooldownActive(bot, memory, junkDropNow(ctx));
+}
+
+function junkThrowCellOpen(bot, me, dir) {
+  const foot = blockAt(bot, me.x + dir.dx, me.y, me.z + dir.dz);
+  const head = blockAt(bot, me.x + dir.dx, me.y + 1, me.z + dir.dz);
+  if (!foot || !head) return false;
+  if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name))) return false;
+  return isAirBlock(foot) && isAirBlock(head);
+}
+
+function junkThrowVector(bot, memory, me) {
+  const forwardIndex = memory?.dirIndex || 0;
+  const backwardIndex = reverseIronDirection(forwardIndex) ?? 2;
+  const perpendicular = [(forwardIndex + 1) % IRON_TUNNEL_DIRECTIONS.length, (forwardIndex + 3) % IRON_TUNNEL_DIRECTIONS.length];
+  const order = [backwardIndex, ...perpendicular, forwardIndex];
+  for (const dirIndex of order) {
+    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+    if (junkThrowCellOpen(bot, me, dir)) return { ...dir, index: dirIndex };
+  }
+  const backward = IRON_TUNNEL_DIRECTIONS[backwardIndex];
+  return { ...backward, index: backwardIndex };
+}
+
+async function aimJunkDropBackward(bot, ctx, memory, me) {
+  const vector = junkThrowVector(bot, memory, me);
+  const yaw = Math.atan2(-vector.dx, -vector.dz);
+  const pitch = 0.15;
+  await controlled(ctx.control, ctx.token, async () => {
+    if (typeof bot.look === "function") {
+      await bot.look(yaw, pitch, false);
+      return;
+    }
+    if (typeof bot.lookAt === "function") {
+      const pos = bot.entity?.position;
+      const eyeHeight = Number(bot.entity?.eyeHeight) || 1.62;
+      const distance = 3;
+      const target = new Vec3(
+        (Number(pos?.x) || me.x) + vector.dx * distance,
+        (Number(pos?.y) || me.y) + eyeHeight + Math.tan(pitch) * distance,
+        (Number(pos?.z) || me.z) + vector.dz * distance
+      );
+      await bot.lookAt(target, false);
+    }
+  });
+  return vector;
+}
+
+async function tossJunkEntry(bot, ctx, entry) {
+  const errors = [];
+  if (!entry.excessOnly && typeof bot.tossStack === "function" && entry.stacks.length) {
+    let tossedStacks = 0;
+    for (const stack of entry.stacks) {
+      try {
+        await controlled(ctx.control, ctx.token, async () => {
+          await bot.tossStack(stack);
+        });
+        tossedStacks += Math.max(0, Number(stack?.count) || 0);
+      } catch (err) {
+        errors.push(err?.message || String(err));
+      }
+    }
+    if (tossedStacks >= entry.count) return { ok: true };
+  }
+  if (typeof bot.toss === "function") {
+    try {
+      await controlled(ctx.control, ctx.token, async () => {
+        await bot.toss(entry.itemType, null, entry.count);
+      });
+      return { ok: true };
+    } catch (err) {
+      errors.push(err?.message || String(err));
+    }
+  }
+  const fallback = await runEquipmentAction(bot, ctx, { type: "drop", item: entry.item, count: entry.count });
+  if (fallback?.ok) return { ok: true };
+  errors.push(fallback?.message || "drop failed");
+  return { ok: false, message: errors.filter(Boolean).join("; ") || "drop failed" };
 }
 
 async function dropJunkIfNeeded(bot, ctx) {
   const plan = junkDropPlan(bot);
   if (!plan.length) return null;
+  const memory = ironTunnelMemory(ctx.state || {});
+  const now = junkDropNow(ctx);
+  if (junkDropCooldownActive(bot, memory, now)) return null;
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return blocked("junk drop failed: no position", { reason: "drop-junk-failed" });
+  const thrownToward = await aimJunkDropBackward(bot, ctx, memory, me).catch((err) => ({ error: err?.message || String(err) }));
+  if (thrownToward?.error) return blocked(`junk drop aim failed: ${thrownToward.error}`, { reason: "drop-junk-failed" });
+
   const dropped = [];
   const failed = [];
-  for (const action of plan) {
-    const result = await runEquipmentAction(bot, ctx, action);
-    if (result?.ok) dropped.push(`${action.item}x${action.count}`);
-    else failed.push(`${action.item}:${result?.message || "drop failed"}`);
+  for (const entry of plan) {
+    const result = await tossJunkEntry(bot, ctx, entry);
+    if (result?.ok) dropped.push(`${entry.item}x${entry.count}`);
+    else failed.push(`${entry.item}:${result?.message || "drop failed"}`);
   }
   if (!dropped.length) return blocked(`junk drop failed: ${failed.join("; ") || "no result"}`, { reason: "drop-junk-failed" });
-  return acted(`dropped tunnel junk ${dropped.join("+")}${failed.length ? `; failed ${failed.join(";")}` : ""}`, {
+  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z };
+  return acted(`dropped tunnel junk ${dropped.join("+")} toward ${thrownToward.name}${failed.length ? `; failed ${failed.join(";")}` : ""}`, {
     phase: "nether_prep",
     reason: "drop-junk",
   });
