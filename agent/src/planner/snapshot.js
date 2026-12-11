@@ -1,12 +1,80 @@
 import { Vec3 } from "vec3";
 import { armorPoints, foodNutrition } from "../insurance.js";
 
-export const FIRE_RESISTANCE_EFFECT_ID = 12;
-export const FIRE_RESISTANCE_POTION_IDS = new Set([12, 13]); // fire_resistance, long_fire_resistance in the 1.21.x registry order
-export const WATER_POTION_IDS = new Set([1]);
+// Paper 1.21.1 registry defaults. Do not shift these by one: 12 is
+// water_breathing, while fire_resistance is 11 (long variant potion id 12,
+// plain potion id 11, plain water potion id 0).
+export const FIRE_RESISTANCE_EFFECT_ID = 11;
+export const FIRE_RESISTANCE_POTION_IDS = new Set([11, 12]);
+export const WATER_POTION_IDS = new Set([0]);
 
 export function normalizeName(value) {
   return String(value || "").toLowerCase().replace(/^minecraft:/, "").replaceAll(" ", "_");
+}
+
+export function normalizeRegistryName(value) {
+  return String(value || "")
+    .replace(/^minecraft:/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replaceAll(" ", "_")
+    .replaceAll("-", "_");
+}
+
+function numeric(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function registryEntries(mcData, kind) {
+  if (!mcData || typeof mcData !== "object") return [];
+  const out = [];
+  const push = (key, value) => {
+    if (value == null) return;
+    out.push({ key, value });
+  };
+  const walk = (source) => {
+    if (!source) return;
+    if (Array.isArray(source)) source.forEach((value, i) => push(value?.name ?? i, value));
+    else if (source instanceof Map) for (const [key, value] of source.entries()) push(key, value);
+    else if (typeof source === "object") for (const [key, value] of Object.entries(source)) push(key, value);
+  };
+  walk(mcData[`${kind}sByName`]);
+  walk(mcData[`${kind}s`]);
+  walk(mcData[`${kind}sArray`]);
+  const registries = mcData.registries;
+  if (registries && typeof registries === "object") {
+    for (const key of [kind, `${kind}s`, `minecraft:${kind}`, `minecraft:${kind}s`]) walk(registries[key]);
+  }
+  return out;
+}
+
+function resolveRegistryId(mcData, kind, canonicalName) {
+  const wanted = normalizeRegistryName(canonicalName);
+  for (const { key, value } of registryEntries(mcData, kind)) {
+    const keyName = normalizeRegistryName(key);
+    const valueName = normalizeRegistryName(value?.name ?? value?.displayName ?? value?.id ?? value);
+    if (keyName !== wanted && valueName !== wanted) continue;
+    const id = numeric(value?.id ?? value?.value ?? value);
+    if (id != null) return id;
+    const keyId = numeric(key);
+    if (keyId != null) return keyId;
+  }
+  return null;
+}
+
+export function fireResistanceRegistryIds(mcData) {
+  const effect = resolveRegistryId(mcData, "effect", "fire_resistance") ?? FIRE_RESISTANCE_EFFECT_ID;
+  const plain = resolveRegistryId(mcData, "potion", "fire_resistance");
+  const long = resolveRegistryId(mcData, "potion", "long_fire_resistance");
+  const water = resolveRegistryId(mcData, "potion", "water");
+  return {
+    effect,
+    potions: new Set([plain, long].filter((id) => id != null)).size
+      ? new Set([plain, long].filter((id) => id != null))
+      : new Set(FIRE_RESISTANCE_POTION_IDS),
+    water: new Set(water != null ? [water] : WATER_POTION_IDS),
+  };
 }
 
 export function dimensionName(botOrDimension) {
@@ -190,34 +258,34 @@ export function parsePotionContents(item) {
   return out;
 }
 
-export function isFireResistanceEffectId(id) {
-  if (Number.isFinite(Number(id)) && Number(id) === FIRE_RESISTANCE_EFFECT_ID) return true;
-  return normalizeName(id) === "fire_resistance";
+export function isFireResistanceEffectId(id, mcData = null) {
+  if (Number.isFinite(Number(id)) && Number(id) === fireResistanceRegistryIds(mcData).effect) return true;
+  return normalizeRegistryName(id) === "fire_resistance";
 }
 
-export function isFireResistancePotion(item) {
+export function isFireResistancePotion(item, mcData = null) {
   const name = normalizeName(item?.name);
   if (!/^(potion|splash_potion|lingering_potion)$/.test(name)) return false;
   const contents = parsePotionContents(item);
-  if (contents.customEffects.some((effect) => isFireResistanceEffectId(effect.id))) return true;
+  if (contents.customEffects.some((effect) => isFireResistanceEffectId(effect.id, mcData))) return true;
   if (contents.potion === "fire_resistance" || contents.potion === "long_fire_resistance") return true;
-  return contents.potionId != null && FIRE_RESISTANCE_POTION_IDS.has(contents.potionId);
+  return contents.potionId != null && fireResistanceRegistryIds(mcData).potions.has(contents.potionId);
 }
 
-export function isPlainWaterPotion(item) {
+export function isPlainWaterPotion(item, mcData = null) {
   const name = normalizeName(item?.name);
   if (!/^(potion|splash_potion|lingering_potion)$/.test(name)) return false;
   const contents = parsePotionContents(item);
   if (contents.customEffects.length) return false;
-  return contents.potion === "water" || (contents.potionId != null && WATER_POTION_IDS.has(contents.potionId));
+  return contents.potion === "water" || (contents.potionId != null && fireResistanceRegistryIds(mcData).water.has(contents.potionId));
 }
 
-export function fireResistancePotions(bot) {
+export function fireResistancePotions(bot, mcData = null) {
   const drinkable = [];
   const splash = [];
   const lingering = [];
   for (const item of carriedItems(bot)) {
-    if (!isFireResistancePotion(item)) continue;
+    if (!isFireResistancePotion(item, mcData)) continue;
     const name = normalizeName(item.name);
     if (name === "potion") drinkable.push(item);
     else if (name === "splash_potion") splash.push(item);
@@ -232,20 +300,27 @@ export function fireResistancePotions(bot) {
  * own entityEffect event was observed by this tracker.
  */
 export class FireResistanceTracker {
-  constructor({ now = Date.now } = {}) {
+  constructor({ now = Date.now, mcData = null } = {}) {
     this.now = now;
+    this.mcData = mcData;
     this.effect = null;
     this.bot = null;
     this._offs = [];
   }
 
+  setMcData(mcData) {
+    this.mcData = mcData || null;
+    return this;
+  }
+
   attach(bot) {
     if (!bot || this.bot === bot) return this;
-    this.clear();
+    this.detach();
+    if (!this.mcData && (bot?.registry || bot?.mcData)) this.mcData = bot.registry || bot.mcData;
     this.bot = bot;
     const onEffect = (entity, effect) => this.noteEffect(bot, entity, effect);
     const onEnd = (entity, effect) => this.noteEffectEnd(bot, entity, effect);
-    const onGone = () => this.clear();
+    const onGone = () => this.detach();
     bot.on?.("entityEffect", onEffect);
     bot.on?.("entityEffectEnd", onEnd);
     bot.once?.("end", onGone);
@@ -276,7 +351,10 @@ export class FireResistanceTracker {
   }
 
   reconnect() {
-    this.clear();
+    // A reconnect always means a fresh mineflayer object. Leaving listeners on
+    // the dead object lets its late packets overwrite the new connection's
+    // tracker state, so reconnect is a detach, not merely an effect reset.
+    this.detach();
   }
 
   _isBotEntity(bot, entity) {
@@ -287,7 +365,7 @@ export class FireResistanceTracker {
   }
 
   noteEffect(bot, entity, effect) {
-    if (!this._isBotEntity(bot, entity) || !isFireResistanceEffectId(effect?.id)) return false;
+    if (!this._isBotEntity(bot, entity) || !isFireResistanceEffectId(effect?.id, this.mcData)) return false;
     const duration = Number(effect.duration);
     const at = this.now();
     if (!Number.isFinite(duration) || duration === 0) return false;
@@ -302,7 +380,7 @@ export class FireResistanceTracker {
   }
 
   noteEffectEnd(bot, entity, effect) {
-    if (!this._isBotEntity(bot, entity) || !isFireResistanceEffectId(effect?.id)) return false;
+    if (!this._isBotEntity(bot, entity) || !isFireResistanceEffectId(effect?.id, this.mcData)) return false;
     this.effect = null;
     return true;
   }
@@ -393,7 +471,28 @@ function collectThreats(bot) {
     if (!/^(blaze|piglin|piglin_brute|ghast|wither_skeleton|hoglin|zoglin|magma_cube)$/.test(name)) continue;
     const d = dist(me, entity.position);
     if (!Number.isFinite(d) || d > 48) continue;
-    threats.push({ id: entity.id ?? null, name, distance: d, position: posOf(entity.position) });
+    const metadataFlag = (...fragments) => {
+      const hay = [];
+      for (const [key, value] of Object.entries(entity.metadata || {})) {
+        hay.push([String(key).toLowerCase(), value]);
+      }
+      if (Array.isArray(entity.metadata)) entity.metadata.forEach((value, key) => hay.push([String(key), value]));
+      for (const [key, raw] of hay) {
+        const value = raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
+        if (value !== true && value !== 1) continue;
+        if (fragments.some((fragment) => key.includes(fragment))) return true;
+      }
+      return false;
+    };
+    threats.push({
+      id: entity.id ?? null,
+      name,
+      distance: d,
+      position: posOf(entity.position),
+      angry: entity.angry === true || entity.isAngry === true || entity.aggressive === true || metadataFlag("angry", "aggress", "target"),
+      targeted: entity.target === bot.entity || entity.targetId === bot.entity?.id || entity.attackTarget === bot.entity,
+      metadata: entity.metadata,
+    });
   }
   threats.sort((a, b) => a.distance - b.distance);
   return threats;
@@ -402,7 +501,8 @@ function collectThreats(bot) {
 export function collectSnapshot(bot, state = {}, options = {}) {
   const counts = inventoryCounts(bot);
   const worn = wornArmor(bot);
-  const firePotions = fireResistancePotions(bot);
+  const mcData = options.mcData || bot?.registry || bot?.mcData || null;
+  const firePotions = fireResistancePotions(bot, mcData);
   const tracker = options.fireTracker || options.tracker || null;
   const dim = dimensionName(bot);
   const me = posOf(bot?.entity?.position);

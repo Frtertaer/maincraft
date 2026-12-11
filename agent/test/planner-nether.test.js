@@ -8,13 +8,15 @@ import { createUtilityPlanner } from "../src/planner/goal-planner.js";
 import {
   collectSnapshot,
   FireResistanceTracker,
+  fireResistanceRegistryIds,
+  isFireResistanceEffectId,
   isFireResistancePotion,
   isPlainWaterPotion,
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
-import { equipArmorPreservingGold } from "../src/stages/nether/equipment.js";
-import { barterComplete, barterStep } from "../src/stages/nether/barter.js";
-import { blazeAdmission, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
+import { equipArmorPreservingGold, equipmentStep, portalSuppressedBot } from "../src/stages/nether/equipment.js";
+import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
+import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
 import { CombatReflex } from "../src/combat-reflex.js";
 
 let nextType = 1;
@@ -312,6 +314,8 @@ test("reconnect mid-barter invalidates the transaction and never blindly throws 
   assert.equal(result.status, "yielded");
   assert.match(result.message, /no blind ingot/);
   assert.equal(bot.tosses.length, 1, "no blind second ingot after reconnect");
+  assert.ok(state._plannerBarter, "pending transaction survives reconnect for world-state verification");
+  assert.equal(state._plannerBarter.reconnects, 1);
 
   // Even after the reconnect hold, an unclaimed ingot entity is proof that the
   // first offer is still unresolved; the stage waits instead of double-spending.
@@ -389,4 +393,229 @@ test("blaze admission requires worn kit plus confirmed effect, not merely a bott
   assert.equal(snap.fireResistance.bottles, 1);
   assert.equal(blazeAdmission(snap, { minFireResistanceTicks: 100 }).ok, false);
   assert.ok(blazeAdmission(snap, { minFireResistanceTicks: 100 }).reasons.includes("fire-resistance"));
+});
+
+
+function numericPotionItem(name, potionId, count = 1) {
+  return item(name, count, {
+    components: [{ type: "potion_contents", data: { potion: potionId } }],
+  });
+}
+
+const MC_1211_REGISTRY = {
+  effectsByName: {
+    fireResistance: { id: 11 },
+    waterBreathing: { id: 12 },
+  },
+  potionsByName: {
+    water: { id: 0 },
+    fireResistance: { id: 11 },
+    longFireResistance: { id: 12 },
+    waterBreathing: { id: 13 },
+  },
+};
+
+test("Paper 1.21.1 numeric registry ids: effect 11 not 12, water 0, fire potions 11/12", () => {
+  assert.equal(isFireResistanceEffectId(11, MC_1211_REGISTRY), true);
+  assert.equal(isFireResistanceEffectId(12, MC_1211_REGISTRY), false, "12 is water breathing on 1.21.1");
+  assert.equal(isFireResistancePotion(numericPotionItem("potion", 11), MC_1211_REGISTRY), true);
+  assert.equal(isFireResistancePotion(numericPotionItem("splash_potion", 12), MC_1211_REGISTRY), true);
+  assert.equal(isPlainWaterPotion(numericPotionItem("potion", 0), MC_1211_REGISTRY), true);
+  assert.equal(isFireResistancePotion(numericPotionItem("potion", 0), MC_1211_REGISTRY), false);
+
+  const ids = fireResistanceRegistryIds(MC_1211_REGISTRY);
+  assert.equal(ids.effect, 11);
+  assert.deepEqual([...ids.potions].sort((a, b) => a - b), [11, 12]);
+  assert.deepEqual([...ids.water], [0]);
+
+  const older = {
+    effectsByName: { fire_resistance: { id: 12 }, water_breathing: { id: 13 } },
+    potionsByName: { water: { id: 1 }, fire_resistance: { id: 12 }, long_fire_resistance: { id: 13 } },
+  };
+  assert.equal(fireResistanceRegistryIds(older).effect, 12);
+  assert.equal(isFireResistanceEffectId(12, older), true);
+  assert.equal(isFireResistancePotion(numericPotionItem("potion", 13), older), true);
+  assert.equal(isPlainWaterPotion(numericPotionItem("potion", 1), older), true);
+
+  const bot = makeBot({ inventory: [numericPotionItem("potion", 11), numericPotionItem("potion", 0)] });
+  const snap = collectSnapshot(bot, {}, { fireTracker: new FireResistanceTracker({ mcData: MC_1211_REGISTRY }), mcData: MC_1211_REGISTRY });
+  assert.equal(snap.fireResistance.bottles, 1);
+});
+
+test("nine gold nuggets trigger exactly one gold ingot craft before helmet work", async () => {
+  const bot = makeBot({ inventory: [item("gold_nugget", 9), item("cooked_beef", 2)] });
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const calls = [];
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, state, control, token, tracker, {
+      mcData: { itemsByName: { gold_ingot: { id: 500 } } },
+      executeAction: async (_bot, action) => {
+        calls.push(action);
+        return { ok: true, message: "crafted" };
+      },
+    })
+  );
+  assert.equal(result.status, "acted");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].type, "craft");
+  assert.equal(calls[0].item, "gold_ingot");
+});
+
+test("golden helmet overrides a worn diamond helmet in the nether kit", async () => {
+  const bot = makeBot({
+    armor: { head: item("diamond_helmet"), torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    inventory: [item("golden_helmet"), item("cooked_beef", 2)],
+  });
+  await equipArmorPreservingGold(bot);
+  assert.ok((bot.equips || []).some((x) => x.item.name === "golden_helmet" && x.dest === "head"));
+});
+
+test("calm piglin with worn gold helmet is not an emergency contact; aggressive piglin is", () => {
+  const calm = { id: 21, name: "piglin", position: new Vec3(1, 64, 0), isValid: true, type: "mob", metadata: {} };
+  const bot = makeBot({ armor: preparedArmor(), entities: { 21: calm } });
+  const planner = createUtilityPlanner({ progressionStep: async () => ({ ok: true }), detectPhase: () => "nether" });
+  let snap = collectSnapshot(bot, {}, { fireTracker: new FireResistanceTracker().attach(bot) });
+  assert.equal(planner._emergencyReason(snap), null);
+
+  calm.angry = true;
+  snap = collectSnapshot(bot, {}, { fireTracker: new FireResistanceTracker().attach(bot) });
+  assert.match(String(planner._emergencyReason(snap) || ""), /critical-contact:piglin/);
+});
+
+test("fire tracker detach removes old-connection listeners on reconnect", () => {
+  const oldBot = makeBot();
+  const newBot = makeBot();
+  const tracker = new FireResistanceTracker().attach(oldBot);
+  assert.equal(oldBot.listenerCount("entityEffect"), 1);
+  tracker.attach(newBot);
+  assert.equal(oldBot.listenerCount("entityEffect"), 0);
+  assert.equal(oldBot.listenerCount("entityEffectEnd"), 0);
+  assert.equal(newBot.listenerCount("entityEffect"), 1);
+
+  emitFireResistance(oldBot);
+  assert.equal(tracker.active(), false, "late packets from the dead bot cannot revive the effect");
+  emitFireResistance(newBot);
+  assert.equal(tracker.active(), true);
+  tracker.reconnect();
+  assert.equal(newBot.listenerCount("entityEffect"), 0);
+});
+
+test("1..2399 remaining fire-resistance ticks without a spare bottle keep barter incomplete", () => {
+  const base = { inventory: { exact: { ender_pearl: 12 } }, fireResistance: { bottles: 0, effectTicks: 2399 } };
+  assert.equal(fireResistanceSecured(base), false);
+  assert.equal(barterComplete(base), false);
+  assert.equal(fireResistanceSecured({ ...base, fireResistance: { bottles: 0, effectTicks: 2400 } }), true);
+  assert.equal(fireResistanceSecured({ ...base, fireResistance: { bottles: 1, effectTicks: 100 } }), true);
+});
+
+test("numeric piglin metadata baby flag rejects piglin children", () => {
+  const piglin = { name: "piglin", metadata: { 17: true } };
+  assert.equal(isAdultPiglin(piglin), false);
+  piglin.metadata[17] = false;
+  assert.equal(isAdultPiglin(piglin), true);
+});
+
+test("prepared blaze fight releases the exact token and invalid ownership stops combat ticks", async () => {
+  const blaze = { id: 44, name: "blaze", position: new Vec3(4, 64, 0), isValid: true, type: "mob" };
+  const bot = makeBot({
+    armor: preparedArmor(),
+    offhand: item("shield"),
+    inventory: preparedInventory(),
+    entities: { 44: blaze },
+  });
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  emitFireResistance(bot);
+  const releases = [];
+  const combat = {
+    engage(options) {
+      if (!options.control?.isOwner(options.ownerToken)) return false;
+      delete bot.entities[44]; // death/despawn before the first monitor tick
+      return true;
+    },
+    releaseFight(released) {
+      releases.push(released);
+    },
+  };
+  const result = await blazeStep(bot, plannerCtx(bot, state, control, token, tracker, { combat, preparedFightHoldMs: 80 }));
+  assert.equal(result.status, "waiting");
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0], token);
+  assert.equal(state._plannerBlazeFight ?? null, null);
+
+  const reflex = new CombatReflex({ bot, cfg: {}, log: () => {} });
+  reflex.setOwnershipControl(control);
+  assert.equal(control.isOwner(token), true);
+  assert.equal(reflex.engage({ entity: blaze, ownerToken: token, control, prepared: true }), true);
+  assert.equal(reflex.validateFightOwner(), true);
+  control.release(token);
+  assert.equal(await reflex._tickImpl(), false);
+  assert.equal(reflex.fightOwner(), null);
+  assert.equal(bot.attacks || 0, 0);
+});
+
+
+test("blaze floor admission rejects a solid block sheltered under lava", () => {
+  const bot = makeBot();
+  bot.blockAt = (pos) => {
+    if (pos.y === 63) return { name: "lava", boundingBox: "empty", position: pos };
+    if (pos.y === 62) return { name: "netherrack", boundingBox: "block", position: pos };
+    return { name: "air", boundingBox: "empty", position: pos };
+  };
+  assert.equal(blazeOverAccessibleFloor(bot, { position: new Vec3(0, 64, 0) }), false);
+  bot.blockAt = (pos) => {
+    if (pos.y === 63) return { name: "netherrack", boundingBox: "block", position: pos };
+    return { name: "air", boundingBox: "empty", position: pos };
+  };
+  assert.equal(blazeOverAccessibleFloor(bot, { position: new Vec3(0, 64, 0) }), true);
+});
+
+
+test("plannerModuleOwned is true before a migrated module await and during its first emergency", async () => {
+  const bot = makeBot({ dimension: "minecraft:the_nether" });
+  const state = { phase: "nether" };
+  let seenInsideAwait = null;
+  const module = {
+    id: "test.migrated",
+    canRun: () => true,
+    isDone: () => false,
+    estimate: () => ({ deficit: 1, cost: 1, utility: 1 }),
+    async step() {
+      seenInsideAwait = state.plannerModuleOwned;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { status: "waiting", message: "hold" };
+    },
+  };
+  const planner = createUtilityPlanner({ progressionStep: async () => ({ ok: false }), detectPhase: () => "nether", modules: [module] });
+  planner.attach({ bot, mcData: {}, state, generation: 1 });
+  await planner.step();
+  assert.equal(seenInsideAwait, true);
+  assert.equal(state.plannerModuleOwned, true);
+
+  bot.health = 4;
+  module.step = async () => {
+    throw new Error("must not run during emergency");
+  };
+  const emergency = await planner.step();
+  assert.match(String(emergency.message || ""), /emergency/);
+  assert.equal(state.plannerModuleOwned, true, "first migrated-scope emergency remains planner-owned");
+});
+
+test("portalSuppressedBot hides portal blocks from legacy supply while the core kit is incomplete", () => {
+  const portalBlock = { name: "nether_portal", boundingBox: "empty", position: new Vec3(0, 64, 0) };
+  const bot = makeBot({ dimension: "minecraft:overworld" });
+  bot.findBlock = () => portalBlock;
+  bot.findBlocks = () => [portalBlock.position];
+  bot.blockAt = () => portalBlock;
+  const masked = portalSuppressedBot(bot);
+  assert.equal(masked.findBlock({}), null);
+  assert.equal(masked.findBlocks({}).length, 0);
+  assert.equal(masked.blockAt(new Vec3(0, 64, 0)).name, "air");
+  assert.equal(bot.findBlock({}), portalBlock, "the underlying bot/world object is not mutated");
 });

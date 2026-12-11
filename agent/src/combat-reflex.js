@@ -455,6 +455,7 @@ export class CombatReflex {
   // (_phaseMove), so reflex chasing can't stomp staircases/collects. Melee
   // hits, creeper kiting and low-hp flees still run: they don't chase.
   _chaseGoal(goal) {
+    if (!this._preparedMutationValid()) return;
     if (this.bot._phaseMove) return;
     try {
       this.bot.pathfinder.setGoal(goal, true);
@@ -520,6 +521,20 @@ export class CombatReflex {
     }
   }
 
+  _preparedMutationValid() {
+    if (!this._fightOwnerToken) return true;
+    if (this.validateFightOwner()) return true;
+    // Ownership lapses are terminal for the prepared engagement: clear the
+    // fight lane instead of continuing it as an unowned kill-aura target.
+    const targetId = this._fightTargetId;
+    this._clearPreparedFight();
+    if (targetId != null && this._lockedId === targetId) {
+      this._lockedId = null;
+      this._engagedUntil = 0;
+    }
+    return false;
+  }
+
   releaseFight(token = null) {
     if (!this._fightOwnerToken) return false;
     if (token && token !== this._fightOwnerToken) return false;
@@ -539,7 +554,10 @@ export class CombatReflex {
     const ownerControl = options.control || this._ownershipControl || null;
     const prepared = ownerToken != null || options.prepared === true;
     if (prepared) {
-      if (!ownerToken || !ownerControl || !ownerControl.isOwner(ownerToken)) return false;
+      if (!ownerToken || !ownerControl || !ownerControl.isOwner(ownerToken)) {
+        if (ownerToken && ownerToken === this._fightOwnerToken) this._clearPreparedFight();
+        return false;
+      }
       this._fightOwnerToken = ownerToken;
       this._fightOwnerControl = ownerControl;
       this._fightTargetId = target.id ?? null;
@@ -1357,6 +1375,7 @@ export class CombatReflex {
   }
 
   async _ensureGear(force = false, target = null) {
+    if (!this._preparedMutationValid()) return;
     const now = Date.now();
     if (this.bot._placingTower) return; // tower hop+place owns the hand
     if (this._eatLockActive() || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
@@ -1365,6 +1384,7 @@ export class CombatReflex {
     try {
       if (this._eatLockActive()) return;
       await equipBestWeapon(this.bot);
+      if (!this._preparedMutationValid()) return;
       if (this._eatLockActive()) return;
       const name = target ? this._mobName(target) : "";
       // Enderman: do NOT wear pumpkin — it makes them ignore us and never close for melee.
@@ -1491,6 +1511,7 @@ export class CombatReflex {
   }
 
   async _tryEat(force = false, want = null, opts = {}) {
+    if (!this._preparedMutationValid()) return false;
     if (this._blazeSwarmPinActive()) return false;
     const bot = this.bot;
     const now = Date.now();
@@ -1535,6 +1556,7 @@ export class CombatReflex {
     try {
       if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
       await bot.equip(item, "hand");
+      if (!this._preparedMutationValid()) return false;
       const res = await consumeFood(bot, item);
       ate = res?.ok === true;
       if (ate) this._stats.eats += 1;
@@ -1562,6 +1584,7 @@ export class CombatReflex {
   }
 
   async _startBlock() {
+    if (!this._preparedMutationValid()) return;
     const bot = this.bot;
     const now = Date.now();
     const dropState = this._shieldDropState(now);
@@ -1583,6 +1606,7 @@ export class CombatReflex {
         if (now - Number(this._lastShieldRaiseAt || 0) >= 450) {
           this._lastShieldRaiseAt = now;
           try {
+            if (!this._preparedMutationValid()) return;
             activateShieldOnce(bot, true);
           } catch {
             /* rate-limited re-raise is best-effort */
@@ -1607,11 +1631,13 @@ export class CombatReflex {
     try {
       if (!this._eatLockActive() && !this._blazeSwarmPinActive() && bot.inventory.slots[45]?.name !== "shield") {
         const equipped = await equipBestShield(bot);
+        if (!this._preparedMutationValid()) return;
         if (!equipped && bot.inventory.slots[45]?.name !== "shield") return;
       }
       if (this._eatLockActive()) return;
       // off-hand only. Main-hand use would pour or take the pick/sword off the bar.
       if (/water/.test(held) || /water/.test(bot.inventory.slots[45]?.name || "")) return;
+      if (!this._preparedMutationValid()) return;
       const raised = activateShieldOnce(bot, true);
       if (raised) {
         stampRaise();
@@ -1625,6 +1651,7 @@ export class CombatReflex {
       try {
         if (this._eatLockActive()) return;
         if (/pickaxe|_sword|water/.test(bot.heldItem?.name || held)) return;
+        if (!this._preparedMutationValid()) return;
         const raised = activateShieldOnce(bot, false);
         if (raised) {
           stampRaise();
@@ -2979,6 +3006,7 @@ export class CombatReflex {
   }
 
   async _meleeHit(target, opts = {}) {
+    if (!this._preparedMutationValid()) return false;
     const bot = this.bot;
     const now = Date.now();
     const name = this._mobName(target);
@@ -3048,8 +3076,11 @@ export class CombatReflex {
         await this._startBlock();
         return false;
       }
+      if (!this._preparedMutationValid()) return false;
       this._stopBlock();
+      if (!this._preparedMutationValid()) return false;
       await Promise.resolve(bot.attack(target));
+      if (!this._preparedMutationValid()) return false;
       if (!plain && this.cfg.sprintHit) {
         bot.setControlState("sprint", true);
       }
@@ -3087,6 +3118,11 @@ export class CombatReflex {
     if (this.mode === "off" || !this.cfg.enabled) return;
     const bot = this.bot;
     if (!bot?.entity || bot.health == null) return;
+
+    // A prepared fight is valid only while the stage still owns the exact
+    // planner token. Validate on every combat tick, before any target scan or
+    // mutation; once invalid, the prepared lane is released immediately.
+    if (!this._preparedMutationValid()) return false;
 
     // A boss tick is mid-await (climb/eat/shoot take seconds) — let it own
     // the bot exclusively or we'd stomp its gear and control states.

@@ -3,8 +3,8 @@ import { executeAction } from "../../actions.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { EXPEDITION_MIN_ARMOR_POINTS } from "./equipment.js";
-import { ensureShelterPoint, retreatToShelter } from "./travel.js";
+import { EXPEDITION_MIN_ARMOR_POINTS, strongArmorPiecesWorn } from "./equipment.js";
+import { ensureShelterPoint, retreatToShelter, scoutStep } from "./travel.js";
 
 export const MIN_BLAZE_FIRE_RESISTANCE_TICKS = 2400; // two minutes: fight window plus the walk back to cover
 export const MIN_BLAZE_HP = 14;
@@ -50,7 +50,13 @@ function hazardName(name) {
   return /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/.test(normalizeName(name));
 }
 
-/** A flying blaze still needs a real floor in its column that the bot can use. */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** A flying blaze still needs a real floor in its column that the bot can use.
+ * Any lava/fire in the column poisons the floor below it — a solid block under
+ * lava is not support, it is a lava rim with extra steps. */
 export function blazeOverAccessibleFloor(bot, blaze) {
   const p = posOf(blaze?.position);
   if (!p) return false;
@@ -58,10 +64,32 @@ export function blazeOverAccessibleFloor(bot, blaze) {
   for (let dy = 1; dy <= 5; dy++) {
     const block = blockAt(bot, p.x, p.y - dy, p.z);
     if (!block) continue;
-    if (block.boundingBox === "block" && !hazardName(block.name)) return true;
-    if (block.boundingBox === "block") return false;
+    if (hazardName(block.name)) return false;
+    if (block.boundingBox === "block") return true;
   }
   return false;
+}
+
+export function safeFloorUnder(bot, pos, maxDrop = 5) {
+  const p = posOf(pos);
+  if (!p) return false;
+  if (typeof bot?.blockAt !== "function") return true;
+  for (let dy = 1; dy <= maxDrop; dy++) {
+    const block = blockAt(bot, p.x, p.y - dy, p.z);
+    if (!block) continue;
+    if (hazardName(block.name)) return false;
+    if (block.boundingBox === "block") return true;
+  }
+  return false;
+}
+
+/** Per-tick admission + immediate environment guard used by approach/fight. */
+export function blazeApproachSafety(bot, snapshot, opts = {}) {
+  const admission = blazeAdmission(snapshot, opts);
+  if (!admission.ok) return { ok: false, kind: "admission", admission };
+  if (snapshot?.lava?.feet || snapshot?.lava?.head || snapshot?.lava?.below) return { ok: false, kind: "lava", admission };
+  if (!safeFloorUnder(bot, bot?.entity?.position)) return { ok: false, kind: "floor", admission };
+  return { ok: true, admission };
 }
 
 export function blazeTargets(bot, maxDistance = 28) {
@@ -83,7 +111,7 @@ export function blazeTargets(bot, maxDistance = 28) {
 /** Hard prepared-fight admission. A bottle in the bag is intentionally absent from this gate. */
 export function blazeAdmission(snapshot, { minFireResistanceTicks = MIN_BLAZE_FIRE_RESISTANCE_TICKS } = {}) {
   const reasons = [];
-  if ((Number(snapshot?.armor?.points) || 0) < EXPEDITION_MIN_ARMOR_POINTS) reasons.push("armor");
+  if ((Number(snapshot?.armor?.points) || 0) < EXPEDITION_MIN_ARMOR_POINTS || strongArmorPiecesWorn(snapshot) < 3) reasons.push("armor");
   if (snapshot?.armor?.hasGoldHelmet !== true) reasons.push("gold-helmet");
   if (snapshot?.armor?.shieldOffhand !== true) reasons.push("shield");
   const ticks = Number(snapshot?.fireResistance?.effectTicks) || 0;
@@ -162,7 +190,7 @@ function clearFightState(state) {
 export function releasePreparedFight(ctx) {
   const combat = ctx.combat || ctx.state?.combat;
   try {
-    combat?.releaseFight?.();
+    combat?.releaseFight?.(ctx.token);
   } catch {
     /* release is best-effort */
   }
@@ -203,14 +231,23 @@ async function drinkFireResistance(bot, ctx) {
   if (drinkable) {
     await controlled(ctx.control, ctx.token, async () => {
       await bot.equip(drinkable, "hand");
+    });
+    ctx.control?.assertOwner?.(ctx.token);
+    await controlled(ctx.control, ctx.token, async () => {
+      ctx.control?.assertOwner?.(ctx.token);
       await bot.consume();
     });
     return waiting("drinking fire resistance — waiting for effect confirmation", { phase: "blaze" });
   }
   await controlled(ctx.control, ctx.token, async () => {
     await bot.equip(splash, "hand");
+  });
+  ctx.control?.assertOwner?.(ctx.token);
+  await controlled(ctx.control, ctx.token, async () => {
     const p = bot.entity?.position;
+    ctx.control?.assertOwner?.(ctx.token);
     if (p && typeof bot.lookAt === "function") await bot.lookAt(new Vec3(p.x, p.y, p.z), true);
+    ctx.control?.assertOwner?.(ctx.token);
     await bot.activateItem();
   });
   return waiting("splash fire resistance thrown — waiting for effect confirmation", { phase: "blaze" });
@@ -219,11 +256,84 @@ async function drinkFireResistance(bot, ctx) {
 async function admissionFailure(bot, ctx, admission, reason = "admission") {
   releasePreparedFight(ctx);
   const drinkable = (ctx.snapshot?.fireResistance?.bottles || 0) > 0 && admissionExceptFire(ctx.snapshot, { minFireResistanceTicks: ctx.minFireResistanceTicks });
-  if (drinkable) {
+  const shelter = ensureShelterPoint(bot, ctx.state || {});
+  const atShelter = !!(shelter && bot?.entity?.position && dist(bot.entity.position, shelter) <= 2.2);
+  // Mid-approach/mid-fight potion drinking in place is precisely the unsafe
+  // behaviour this stage exists to remove. First cancel and regain verified
+  // shelter; the next precheck may drink there.
+  if (drinkable && atShelter && reason === "precheck") {
     const drinking = await drinkFireResistance(bot, ctx).catch(() => null);
     if (drinking) return drinking;
   }
   return await retreatToShelter(bot, ctx, `${reason}:${admission.reasons.join("+") || "unknown"}`);
+}
+
+async function guardedGoto(bot, ctx, target, opts) {
+  let violation = null;
+  const check = () => {
+    if (violation) return true;
+    try {
+      ctx.control?.assertOwner?.(ctx.token);
+    } catch (err) {
+      violation = { ok: false, kind: "ownership", admission: { ok: false, reasons: ["ownership"] }, error: err, snapshot: ctx.snapshot };
+    }
+    const fresh = ctx.refreshSnapshot ? ctx.refreshSnapshot() : ctx.snapshot;
+    if (!violation) {
+      const safety = blazeApproachSafety(bot, fresh, opts);
+      if (safety.ok) return false;
+      violation = { ...safety, snapshot: fresh };
+    }
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* cancellation best-effort */
+    }
+    try {
+      bot.clearControlStates?.();
+    } catch {
+      /* cancellation best-effort */
+    }
+    return true;
+  };
+  if (check()) return { ok: false, violation };
+  const onTick = () => check();
+  const interval = setInterval(() => check(), 50);
+  interval.unref?.();
+  bot?.on?.("physicsTick", onTick);
+  try {
+    const result = await controlled(ctx.control, ctx.token, async () =>
+      executeAction(
+        bot,
+        { type: "goto", x: target.position.x, y: target.position.y, z: target.position.z, range: 5, timeoutMs: 10000 },
+        ctx.mcData
+      ).catch((err) => ({ ok: false, message: err?.message || err }))
+    );
+    if (violation) return { ok: false, violation };
+    if (check()) return { ok: false, violation };
+    return result || { ok: false };
+  } finally {
+    clearInterval(interval);
+    bot?.off?.("physicsTick", onTick);
+  }
+}
+
+async function monitorPreparedFight(bot, ctx, fight, targetEntity, opts, holdMs) {
+  const deadline = Date.now() + holdMs;
+  while (Date.now() < deadline) {
+    ctx.control?.assertOwner?.(ctx.token);
+    const fresh = ctx.refreshSnapshot ? ctx.refreshSnapshot() : ctx.snapshot;
+    const safety = blazeApproachSafety(bot, fresh, opts);
+    if (!safety.ok) return { type: "admission", safety, snapshot: fresh };
+    const rodsNow = countRods(bot);
+    if (rodsNow > fight.rodsBefore) return { type: "rod", rodsNow };
+    const target = fightTarget(bot, fight);
+    if (!target || target.isValid === false || !target.position) {
+      const pickup = await confirmBlazeRodPickup(bot, ctx, fight.rodsBefore, 12);
+      return { type: pickup.confirmed ? "rod" : "gone", pickup, rodsNow: pickup.after };
+    }
+    await sleep(40);
+  }
+  return { type: "timeout" };
 }
 
 /**
@@ -274,17 +384,15 @@ export async function blazeStep(bot, ctx) {
   }
 
   const target = blazeTargets(bot, 28)[0] || null;
-  if (!target?.position) return waiting("no reachable blaze over accessible floor", { phase: "blaze" });
+  if (!target?.position) return scoutStep(bot, ctx, { key: "_plannerBlazeScout", label: "blaze", radius: 16, timeoutMs: 7000 });
   const me = bot.entity?.position;
   const distance = dist(me, target.position);
   if (distance > BLAZE_ENGAGE_RANGE) {
-    const approached = await controlled(ctx.control, ctx.token, async () =>
-      executeAction(
-        bot,
-        { type: "goto", x: target.position.x, y: target.position.y, z: target.position.z, range: 5, timeoutMs: 10000 },
-        ctx.mcData
-      ).catch((err) => ({ ok: false, message: err?.message || err }))
-    );
+    const approached = await guardedGoto(bot, ctx, target, opts);
+    if (approached?.violation) {
+      if (approached.violation.kind === "ownership") return yielded("blaze approach cancelled — ownership invalidated", { phase: "blaze", reason: "ownership" });
+      return await admissionFailure(bot, { ...ctx, snapshot: approached.violation.snapshot || ctx.snapshot }, approached.violation.admission, `approach-${approached.violation.kind || "guard"}`);
+    }
     if (!approached?.ok) return blocked(`blaze approach failed: ${approached?.message || "no route"}`, { reason: "blaze-route" });
   }
 
@@ -314,5 +422,28 @@ export async function blazeStep(bot, ctx) {
   };
   state.plannerMetrics = state.plannerMetrics || {};
   if (!state.plannerMetrics.firstPreparedFightAt) state.plannerMetrics.firstPreparedFightAt = Date.now();
-  return acted(`prepared blaze engage rods=${rodsBefore}`, { phase: "blaze", milestone: "BLAZE_FIGHT", telemetry: `rods=${rodsBefore}` });
+  const holdMs = Number(ctx.preparedFightHoldMs) || 5000;
+  let outcome = null;
+  try {
+    outcome = await monitorPreparedFight(bot, ctx, state._plannerBlazeFight, target, opts, holdMs);
+  } catch (err) {
+    releasePreparedFight(ctx);
+    return yielded(`prepared fight interrupted: ${err?.message || err}`, { phase: "blaze", reason: "fight-interrupted" });
+  } finally {
+    try {
+      combat.releaseFight?.(ctx.token);
+    } catch {
+      /* release is idempotent/best-effort */
+    }
+  }
+  if (outcome?.type === "admission") {
+    return await admissionFailure(bot, { ...ctx, snapshot: outcome.snapshot || ctx.snapshot }, outcome.safety.admission, `fight-${outcome.safety.kind || "guard"}`);
+  }
+  clearFightState(state);
+  if (outcome?.type === "rod") {
+    const after = Number(outcome.rodsNow ?? outcome.pickup?.after ?? countRods(bot));
+    return acted(`blaze rod confirmed rods=${after}`, { phase: "blaze", milestone: "BLAZE_ROD", telemetry: `rods=${after}` });
+  }
+  if (outcome?.type === "gone") return waiting("blaze gone — no rod drop confirmed", { phase: "blaze", telemetry: `rods=${countRods(bot)}` });
+  return yielded("time-bounded prepared fight released for reassessment", { phase: "blaze", reason: "fight-timeout", telemetry: `rods=${countRods(bot)}` });
 }

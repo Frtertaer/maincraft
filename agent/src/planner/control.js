@@ -163,6 +163,8 @@ export class MotionControl {
       });
     };
     return {
+      assert: () => this.assertOwner(token),
+      validate: () => this.isOwner(token),
       attack: (...args) => call("attack", ...args),
       equip: (...args) => call("equip", ...args),
       toss: (...args) => call("toss", ...args),
@@ -180,7 +182,9 @@ export class MotionControl {
       },
       setGoal: (...args) => {
         this.assertOwner(token);
-        return bot?.pathfinder?.setGoal?.(...args);
+        const result = bot?.pathfinder?.setGoal?.(...args);
+        this.assertOwner(token);
+        return result;
       },
     };
   }

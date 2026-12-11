@@ -126,12 +126,76 @@ function explorationTarget(bot, state, snapshot) {
   };
 }
 
-function noteExplorationResult(state, target, ok) {
-  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 });
-  if (ok) return;
+function advanceCourse(course) {
   course.slot = (course.slot || 0) + 1;
   if (course.slot % 8 === 0) course.ring = (course.ring || 0) + 1;
-  state._plannerTravelLastFail = { x: target?.x, y: target?.y, z: target?.z, at: Date.now() };
+}
+
+function noteExplorationResult(state, target, ok) {
+  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 });
+  // Success advances too: once a ring point has been reached, repeating that
+  // same point proves nothing and can pin the search in a one-block dead end.
+  advanceCourse(course);
+  const rec = { x: target?.x, y: target?.y, z: target?.z, at: Date.now(), ok: ok === true };
+  if (ok) state._plannerTravelLastReach = rec;
+  else state._plannerTravelLastFail = rec;
+}
+
+export function nearestSafePassableCell(bot, pos, radius = 3) {
+  const center = posOf(pos);
+  if (!center || typeof bot?.blockAt !== "function") return null;
+  const out = [];
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        if (!dx && !dy && !dz) continue;
+        const cand = { x: Math.floor(center.x) + dx + 0.5, y: Math.floor(center.y) + dy, z: Math.floor(center.z) + dz + 0.5 };
+        if (!standableAt(bot, cand)) continue;
+        out.push({ ...cand, d: Math.hypot(dx, dy, dz) });
+      }
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out[0] || null;
+}
+
+/** Bounded deterministic scout move used when a piglin/blaze scan is empty. */
+export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label = "target", radius = 18, timeoutMs = 7000 } = {}) {
+  const state = ctx.state || {};
+  const me = posOf(bot?.entity?.position);
+  if (!me) return blocked(`no position for ${label} scouting`, { reason: "no-position" });
+  const course = state[key] && typeof state[key] === "object" ? state[key] : (state[key] = { slot: 0, ring: 0 });
+  const angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
+  const r = radius + (course.ring % 3) * 8;
+  const target = {
+    x: Math.round(me.x + Math.cos(angle) * r),
+    y: Math.round(me.y),
+    z: Math.round(me.z + Math.sin(angle) * r),
+  };
+  const result = await controlled(ctx.control, ctx.token, async () =>
+    executeAction(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
+  );
+  advanceCourse(course);
+  if (!result?.ok) return blocked(`${label} scout route failed: ${result?.message || "no route"}`, { reason: `${label}-scout` });
+  return acted(`scouting for ${label} bearing ${course.slot}`, { phase: label });
+}
+
+function insidePortalColumn(bot) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return false;
+  for (const dy of [0, 1, -1]) {
+    if (normalizeName(blockAt(bot, me.x, me.y + dy, me.z)?.name) === "nether_portal") return true;
+  }
+  return false;
+}
+
+async function waitForDimensionFlip(bot, fromDimension, timeoutMs = 7000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (dimensionName(bot) !== dimensionName(fromDimension)) return true;
+    await sleep(100);
+  }
+  return dimensionName(bot) !== dimensionName(fromDimension);
 }
 
 export function ensureShelterPoint(bot, state) {
@@ -167,15 +231,24 @@ export async function retreatToShelter(bot, ctx, reason = "retreat") {
 }
 
 async function resupplyThroughPortal(bot, ctx, portal, missingText) {
+  const fromDimension = dimensionName(bot);
+  // A portal block is a column, not an adjacent waypoint: range>=1 beside it
+  // does not transfer. Aim at its centre and verify occupancy before waiting
+  // for the dimension packet.
+  const centre = { x: Math.floor(portal.x) + 0.5, y: Math.floor(portal.y), z: Math.floor(portal.z) + 0.5 };
   const result = await controlled(ctx.control, ctx.token, async () =>
-    executeAction(bot, { type: "goto", x: portal.x, y: portal.y, z: portal.z, range: 1, timeoutMs: 30000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
+    executeAction(bot, { type: "goto", x: centre.x, y: centre.y, z: centre.z, range: 0.4, timeoutMs: 30000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
   );
   if (!result?.ok) return blocked(`resupply portal route failed: ${result?.message || "no route"}`, { reason: "portal-route" });
-  const me = posOf(bot?.entity?.position);
-  if (me && dist(me, portal) <= 2.5 && isNetherDimension(ctx.snapshot?.dimension)) {
-    await sleep(4300);
+  if (!insidePortalColumn(bot)) {
+    const second = await controlled(ctx.control, ctx.token, async () =>
+      executeAction(bot, { type: "goto", x: centre.x, y: centre.y, z: centre.z, range: 0, timeoutMs: 8000 }, ctx.mcData).catch(() => ({ ok: false }))
+    );
+    if (!second?.ok || !insidePortalColumn(bot)) return waiting("return portal reached but portal column not occupied yet", { phase: "nether_resupply" });
   }
-  return acted(`returning to overworld for ${missingText}`, { phase: "nether_resupply", milestone: "EXPEDITION_RESUPPLY" });
+  const flipped = await waitForDimensionFlip(bot, fromDimension, Number(ctx.portalFlipTimeoutMs) || 7000);
+  if (!flipped) return waiting("inside return portal — waiting for dimension flip", { phase: "nether_resupply" });
+  return acted(`returned to overworld for ${missingText}`, { phase: "nether_resupply", milestone: "EXPEDITION_RESUPPLY" });
 }
 
 /**
@@ -213,11 +286,13 @@ export async function travelStep(bot, ctx, mode = "auto") {
     const me = posOf(bot?.entity?.position);
     const d = dist(me, target);
     if (d > 7) {
+      let approach = target;
       if (!standableAt(bot, target)) {
-        return blocked("confirmed fortress target is not standable", { reason: "fortress-target-unsafe" });
+        approach = nearestSafePassableCell(bot, target, 4);
+        if (!approach) return blocked("confirmed fortress target is solid nether_bricks with no safe adjacent cell", { reason: "fortress-target-unsafe" });
       }
       const result = await controlled(ctx.control, ctx.token, async () =>
-        executeAction(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 5, timeoutMs: 36000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
+        executeAction(bot, { type: "goto", x: approach.x, y: approach.y, z: approach.z, range: 5, timeoutMs: 36000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
       );
       if (!result?.ok) return blocked(`fortress route failed: ${result?.message || "no route"}`, { reason: "fortress-route" });
       return acted(`travelling to fortress ${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`, { phase: "travel" });

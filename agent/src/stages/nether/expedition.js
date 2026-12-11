@@ -1,6 +1,6 @@
 import { defineStage, acted, blocked, done } from "../../planner/stage.js";
 import { countExact, isNetherDimension } from "../../planner/snapshot.js";
-import { equipmentDeficits, equipmentStep, needsOverworldResupply } from "./equipment.js";
+import { equipmentDeficits, equipmentStep, needsOverworldResupply, portalSuppressedBot } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, travelStep } from "./travel.js";
 import { blazeStep } from "./blazes.js";
@@ -34,7 +34,9 @@ function dist(a, b) {
 
 async function legacyStepAsStage(bot, ctx) {
   if (!ctx.legacyAdapter) return blocked("legacy adapter unavailable for overworld preparation", { reason: "legacy-missing" });
-  return legacyAsStage(await ctx.legacyAdapter.step(bot, ctx.mcData, ctx.state, ctx.log));
+  const deficits = equipmentDeficits(ctx.snapshot);
+  const delegatedBot = deficits.coreReady ? bot : portalSuppressedBot(bot);
+  return legacyAsStage(await ctx.legacyAdapter.step(delegatedBot, ctx.mcData, ctx.state, ctx.log));
 }
 
 /**
@@ -111,7 +113,13 @@ export function createNetherExpeditionStage() {
         return { phase: "barter", ...barter };
       }
 
+      // Fortress-search timing starts when the expedition first accepts the
+      // fortress goal, not when travel happens to execute a long goto. If the
+      // fortress is already known within 7 blocks, stamp found-at as well so
+      // a skipped travelStep still produces a complete (possibly zero) split.
+      if (!state.plannerMetrics.fortressGoalAcceptedAt) state.plannerMetrics.fortressGoalAcceptedAt = Date.now();
       const fortress = knownFortressTarget(bot, state, snapshot);
+      if (fortress && !state.plannerMetrics.fortressFoundAt) state.plannerMetrics.fortressFoundAt = Date.now();
       const me = posOf(bot?.entity?.position);
       if (!fortress || dist(me, fortress) > 7) {
         const travel = await travelStep(bot, ctx, "fortress");

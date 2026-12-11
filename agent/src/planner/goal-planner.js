@@ -65,6 +65,7 @@ export class UtilityGoalPlanner {
     if (combat) this.combat = combat;
     if (log) this.log = log;
     if (generation != null) this.control.setGeneration(Number(generation));
+    if (mcData && typeof this.fireTracker.setMcData === "function") this.fireTracker.setMcData(mcData);
     if (this.bot) this.fireTracker.attach(this.bot);
     if (this.combat && typeof this.combat.setOwnershipControl === "function") {
       this.combat.setOwnershipControl(this.control);
@@ -86,7 +87,7 @@ export class UtilityGoalPlanner {
   }
 
   snapshot(bot = this.bot, state = this.state) {
-    return collectSnapshot(bot, state, { fireTracker: this.fireTracker });
+    return collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData: this.mcData });
   }
 
   _phase(bot, state) {
@@ -105,7 +106,14 @@ export class UtilityGoalPlanner {
     if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
     if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
     const contact = snapshot.criticalContact;
-    if (contact && (contact.distance <= 1.2 || contact.name !== "blaze")) return `critical-contact:${contact.name}`;
+    const calmPiglin =
+      contact?.name === "piglin" &&
+      snapshot.armor?.hasGoldHelmet === true &&
+      contact.angry !== true &&
+      contact.hostile !== true &&
+      contact.aggressive !== true &&
+      contact.targeted !== true;
+    if (contact && !calmPiglin && (contact.distance <= 1.2 || contact.name !== "blaze")) return `critical-contact:${contact.name}`;
     return null;
   }
 
@@ -170,6 +178,14 @@ export class UtilityGoalPlanner {
     }
   }
 
+  _moduleRunnable(module, ctx) {
+    try {
+      return module.isDone(ctx) !== true && module.canRun(ctx) === true;
+    } catch {
+      return false;
+    }
+  }
+
   _estimate(module, ctx) {
     try {
       if (typeof module.estimate === "function") return normalizeEstimate(module.estimate(ctx.snapshot, ctx));
@@ -210,14 +226,7 @@ export class UtilityGoalPlanner {
       this.attach({ bot, mcData, state, combat: state?.combat || this.combat, log });
     }
     const phase = this._phase(bot, state);
-    const snapshot = collectSnapshot(bot, state, { fireTracker: this.fireTracker });
-    const emergency = this._emergencyReason(snapshot);
-    this._lastSnapshotHp = snapshot.hp;
-    if (emergency) {
-      const result = await this._emergencyStep(bot, emergency);
-      return toProgressionResult(result, phase);
-    }
-
+    const snapshot = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
     const baseCtx = {
       planner: this,
       bot,
@@ -230,23 +239,27 @@ export class UtilityGoalPlanner {
       log,
       phase,
       snapshot,
-      refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: this.fireTracker }),
+      refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData }),
       now: this.now(),
     };
+
+    // Ownership is a property of the migrated goal scope, not of a finished
+    // module await. Compute it before emergency handling and before the module
+    // await so the first emergency/timeout cannot fall through to brain.step().
+    if (state) state.plannerModuleOwned = this.modules.some((module) => this._moduleRunnable(module, baseCtx));
+
+    const emergency = this._emergencyReason(snapshot);
+    this._lastSnapshotHp = snapshot.hp;
+    if (emergency) {
+      const result = await this._emergencyStep(bot, emergency);
+      return toProgressionResult(result, phase);
+    }
 
     const now = this.now();
     const candidates = [];
     const coolingDown = [];
     for (const module of this.modules) {
-      let runnable = false;
-      let moduleDone = false;
-      try {
-        moduleDone = module.isDone(baseCtx) === true;
-        runnable = !moduleDone && module.canRun(baseCtx) === true;
-      } catch {
-        runnable = false;
-      }
-      if (!runnable) continue;
+      if (!this._moduleRunnable(module, baseCtx)) continue;
       if (this._cooldownActive(module, now)) {
         coolingDown.push(module);
         continue;
@@ -277,6 +290,7 @@ export class UtilityGoalPlanner {
     let result;
     try {
       this.control.assertOwner(token);
+      if (state) state.plannerModuleOwned = true;
       const stepCtx = { ...baseCtx, token, module: chosen.module, estimate: chosen.estimate };
       result = normalizeStageResult(await chosen.module.step(bot, stepCtx), `${chosen.module.id} empty step`);
       this.control.assertOwner(token);

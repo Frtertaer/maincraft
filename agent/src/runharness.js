@@ -1587,7 +1587,8 @@ export class RunHarness {
       Number(this.state?.plannerMetrics?.fortressFoundAt || 0) ||
       Number(this.state?.fortressContact?.at || this.state?.fortressContact?.t || 0) ||
       null;
-    if (entryWall != null && fortressAt) this.targetMetrics.fortressSearchMs = Math.max(0, fortressAt - entryWall);
+    const fortressGoalAt = Number(this.state?.plannerMetrics?.fortressGoalAcceptedAt || 0) || entryWall;
+    if (fortressGoalAt != null && fortressAt) this.targetMetrics.fortressSearchMs = Math.max(0, fortressAt - fortressGoalAt);
     const firstFightAt = Number(this.state?.plannerMetrics?.firstPreparedFightAt || 0) || null;
     if (firstFightAt) this.targetMetrics.firstPreparedFightToSevenMs = Math.max(0, Date.now() - firstFightAt);
     this.event(

@@ -4,7 +4,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 
-export const EXPEDITION_MIN_ARMOR_POINTS = 14;
+export const EXPEDITION_MIN_ARMOR_POINTS = 13;
 export const EXPEDITION_MIN_FOOD_POINTS = 16;
 export const GOLD_HELMET_INGOT_COST = 5;
 
@@ -56,11 +56,23 @@ function count(snapshot, bot, name) {
 }
 
 /** Equipment facts used by every expedition sub-step. */
+function strongArmorPieceName(name) {
+  return /^(iron|diamond|netherite)_(helmet|chestplate|leggings|boots)$/.test(normalizeName(name));
+}
+
+export function strongArmorPiecesWorn(snapshot) {
+  const slots = snapshot?.armor?.slots || {};
+  return [slots.head, slots.torso, slots.legs, slots.feet].filter((piece) => strongArmorPieceName(piece?.name)).length;
+}
+
 export function equipmentDeficits(snapshot) {
   const missing = [];
   const armor = Number(snapshot?.armor?.points) || 0;
+  const strongPieces = strongArmorPiecesWorn(snapshot);
   const foodPoints = Number(snapshot?.inventory?.foodPoints) || 0;
-  if (armor < EXPEDITION_MIN_ARMOR_POINTS) missing.push("armor");
+  // Nether entry needs a real three-of-four metal kit, not three armor
+  // points padded out by leather. Diamond/netherite count as iron-or-better.
+  if (armor < EXPEDITION_MIN_ARMOR_POINTS || strongPieces < 3) missing.push("armor");
   if (snapshot?.armor?.shieldOffhand !== true) missing.push("shield");
   if (foodPoints < EXPEDITION_MIN_FOOD_POINTS) missing.push("food");
   const coreMissing = [...missing];
@@ -71,6 +83,7 @@ export function equipmentDeficits(snapshot) {
     ready: missing.length === 0,
     coreReady: coreMissing.length === 0,
     armor,
+    strongPieces,
     foodPoints,
   };
 }
@@ -104,7 +117,9 @@ export async function equipArmorPreservingGold(bot, control = null, token = null
     const current = slots[slotIndex[dest]];
     if (current && normalizeName(current.name) === normalizeName(chosen.name)) continue;
     if (dest !== "head" && current && itemPoints(current) >= itemPoints(chosen)) continue;
-    if (dest === "head" && current && normalizeName(current.name) !== "golden_helmet" && itemPoints(current) > itemPoints(chosen)) continue;
+    // In the Nether the golden helmet is a piglin-admission device, not a
+    // downgrade to be avoided: it overrides even diamond/netherite helmets.
+    if (dest === "head" && current && normalizeName(current.name) !== "golden_helmet" && normalizeName(chosen.name) !== "golden_helmet" && itemPoints(current) > itemPoints(chosen)) continue;
     await controlled(control, token, async () => {
       await bot.equip(chosen, dest);
     });
@@ -181,6 +196,62 @@ function legacyStageResult(result) {
     : blocked(result?.message || "legacy supply step failed");
 }
 
+/** Hide nether_portal blocks from a legacy supply delegate until the core kit
+ * is complete. The legacy phase machine may otherwise run its portal-entering
+ * branch as a side effect of an overworld resupply call. */
+export function portalSuppressedBot(bot) {
+  if (!bot) return bot;
+  return new Proxy(bot, {
+    get(target, prop, receiver) {
+      if (prop === "findBlock") {
+        return (opts = {}) => {
+          const hit = target.findBlock?.(opts);
+          return normalizeName(hit?.name) === "nether_portal" ? null : hit;
+        };
+      }
+      if (prop === "findBlocks") {
+        return (opts = {}) => {
+          const hits = target.findBlocks?.(opts) || [];
+          return hits.filter((pos) => {
+            try {
+              return normalizeName(target.blockAt?.(pos)?.name) !== "nether_portal";
+            } catch {
+              return true;
+            }
+          });
+        };
+      }
+      if (prop === "blockAt") {
+        return (...args) => {
+          const block = target.blockAt?.(...args);
+          if (normalizeName(block?.name) !== "nether_portal") return block;
+          return { ...block, name: "air", boundingBox: "empty" };
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      target[prop] = value;
+      return true;
+    },
+  });
+}
+
+export function goldIngotsCraftableFromNuggets(snapshot, bot) {
+  return Math.floor(count(snapshot, bot, "gold_nugget") / 9);
+}
+
+export async function craftGoldIngotFromNuggets(bot, ctx) {
+  if (goldIngotsCraftableFromNuggets(ctx.snapshot, bot) < 1) return null;
+  if (!ctx.mcData?.itemsByName?.gold_ingot) return null;
+  const exec = ctx.executeAction || executeAction;
+  const crafted = await controlled(ctx.control, ctx.token, async () =>
+    exec(bot, { type: "craft", item: "gold_ingot", count: 1 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
+  );
+  return crafted?.ok ? crafted : null;
+}
+
 /**
  * One equipment/supply beat. It first uses what is already carried, then
  * crafts the cheapest missing prepared-kit piece, and only then delegates the
@@ -211,6 +282,10 @@ export async function equipmentStep(bot, ctx) {
   }
 
   const missingGold = snapshot?.armor?.hasGoldHelmet !== true && !hasCarried(bot, "golden_helmet");
+  if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
+    const nuggetCraft = await craftGoldIngotFromNuggets(bot, ctx);
+    if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets", { phase: "nether_prep", milestone: "GOLD_NUGGET_SMELT" });
+  }
   if (missingGold && count(snapshot, bot, "gold_ingot") >= GOLD_HELMET_INGOT_COST && mcData?.itemsByName?.golden_helmet) {
     const crafted = await controlled(control, token, async () =>
       executeAction(bot, { type: "craft", item: "golden_helmet", count: 1 }, mcData).catch((err) => ({ ok: false, message: err?.message || err }))
@@ -250,7 +325,14 @@ export async function equipmentStep(bot, ctx) {
   }
 
   if (ctx.legacyAdapter) {
-    const legacy = await ctx.legacyAdapter.step(bot, mcData, state, log);
+    // Before the 3/4-metal + shield + food core is complete the legacy
+    // adapter is a supply worker only. Its portal scanner is masked so a
+    // resupply call cannot cross dimensions with an underprepared kit.
+    const legacyBot = before.coreReady ? bot : portalSuppressedBot(bot);
+    const legacy = await ctx.legacyAdapter.step(legacyBot, mcData, state, log);
+    if (!before.coreReady && isNetherDimension(bot?.game?.dimension)) {
+      return blocked("legacy supply entered the nether before core kit readiness", { reason: "premature-portal" });
+    }
     return legacyStageResult(legacy);
   }
   return waiting(`waiting for expedition kit ${before.missing.join("+")}`, { phase: "nether_prep" });
@@ -258,5 +340,5 @@ export async function equipmentStep(bot, ctx) {
 
 export function needsOverworldResupply(snapshot) {
   const d = equipmentDeficits(snapshot);
-  return isNetherDimension(snapshot?.dimension) && (d.armor < EXPEDITION_MIN_ARMOR_POINTS || d.foodPoints < EXPEDITION_MIN_FOOD_POINTS || snapshot?.armor?.shieldOffhand !== true);
+  return isNetherDimension(snapshot?.dimension) && d.coreMissing.length > 0;
 }
