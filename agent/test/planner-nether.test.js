@@ -14,7 +14,7 @@ import {
   isPlainWaterPotion,
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
-import { equipArmorPreservingGold, equipmentStep, portalSuppressedBot } from "../src/stages/nether/equipment.js";
+import { equipArmorPreservingGold, equipmentStep, findSafeIronOre, portalSuppressedBot } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
@@ -647,6 +647,155 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   );
 });
 
+test("missing tunnel pickaxe is crafted from cobblestone and sticks without legacy", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("bucket"), item("cooked_beef", 2), item("cobblestone", 20), item("birch_log", 5), item("stick", 3)],
+  });
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const actions = [];
+  let legacyCalls = 0;
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, {}, control, token, tracker, {
+      executeAction: async (_bot, action) => {
+        actions.push(action);
+        if (action.type === "craft" && action.item === "stone_pickaxe") {
+          if (removeInventoryCount(bot, "cobblestone", 3) !== 3 || removeInventoryCount(bot, "stick", 2) !== 2) {
+            return { ok: false, message: "mock missing stone pick materials" };
+          }
+          addInventoryCount(bot, "stone_pickaxe", 1);
+        }
+        return { ok: true, message: `${action.type} ok` };
+      },
+      legacyAdapter: {
+        async step() {
+          legacyCalls += 1;
+          return { ok: true, phase: "diamond", message: "legacy must stay closed" };
+        },
+      },
+    })
+  );
+  control.release(token);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "craft-pickaxe");
+  assert.ok(actions.some((action) => action.type === "craft" && action.item === "stone_pickaxe"));
+  assert.equal(countInventory(bot, "stone_pickaxe"), 1);
+  assert.equal(legacyCalls, 0);
+});
+
+test("armor_shield_food route cooldown never falls through to legacy phaseDiamond", async () => {
+  let legacyCalls = 0;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("cooked_beef", 2)],
+  });
+  const state = { phase: "diamond" };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy phaseDiamond leak" };
+    },
+    detectPhase: () => "diamond",
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state, generation: 1 });
+
+  const first = await planner.step();
+  const second = await planner.step();
+  const cooling = await planner.step();
+
+  assert.equal(first.status, "blocked");
+  assert.equal(second.status, "blocked");
+  assert.match(first.message, /iron armor short|stone-or-better pickaxe/);
+  assert.equal(cooling.status, "yielded");
+  assert.match(cooling.message, /route cooldown/);
+  assert.equal(legacyCalls, 0);
+  assert.equal(state.plannerModuleOwned, true);
+});
+
+test("iron smelting waits for a useful batch, cooks up to seven, and reclaims the furnace", async () => {
+  let worldFurnace = null;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 7), item("cobblestone", 8), item("coal", 1)],
+  });
+  bot.findBlock = (opts = {}) => {
+    if (!worldFurnace) return null;
+    const furnace = { name: "furnace", boundingBox: "block", position: worldFurnace };
+    return !opts.matching || opts.matching(furnace) ? furnace : null;
+  };
+  bot.blockAt = (pos) =>
+    worldFurnace && Math.floor(pos.x) === worldFurnace.x && Math.floor(pos.y) === worldFurnace.y && Math.floor(pos.z) === worldFurnace.z
+      ? { name: "furnace", boundingBox: "block", position: worldFurnace }
+      : { name: "stone", boundingBox: "block", position: pos };
+  const state = {};
+  const executeAction = async (action) => {
+    if (action.type === "craft" && action.item === "furnace") {
+      if (removeInventoryCount(bot, "cobblestone", 8) !== 8) return { ok: false, message: "missing cobblestone" };
+      addInventoryCount(bot, "furnace", 1);
+      return { ok: true };
+    }
+    if (action.type === "place" && action.item === "furnace") {
+      if (removeInventoryCount(bot, "furnace", 1) !== 1) return { ok: false, message: "missing furnace" };
+      worldFurnace = new Vec3(1, 20, 0);
+      return { ok: true };
+    }
+    if (action.type === "smelt") {
+      const n = Math.min(action.count, countInventory(bot, action.input));
+      removeInventoryCount(bot, action.input, n);
+      addInventoryCount(bot, "iron_ingot", n);
+      return { ok: true, message: `smelted x${n}` };
+    }
+    if (action.type === "dig" && worldFurnace) {
+      worldFurnace = null;
+      addInventoryCount(bot, "furnace", 1);
+      return { ok: true };
+    }
+    return { ok: true };
+  };
+
+  const placed = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(placed.result.reason, "craft-furnace");
+  const smelted = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(smelted.result.status, "acted");
+  assert.equal(smelted.result.reason, "smelt-iron");
+  const smelt = smelted.actions.find((action) => action.type === "smelt");
+  assert.equal(smelt.count, 7, "seven raw iron should cook in one step-sized batch, not one ore per planner beat");
+  assert.ok(smelt.timeoutMs < 100000, "the batch must stay inside the harness step budget");
+  assert.equal(countInventory(bot, "iron_ingot"), 7);
+  assert.equal(countInventory(bot, "furnace"), 1, "successful smelts reclaim the temporary furnace");
+});
+
+test("iron ore scan survives mineflayer palette prefiltering", () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe")],
+  });
+  const orePos = new Vec3(2, 20, 0);
+  bot.blockAt = (pos) =>
+    Math.floor(pos.x) === orePos.x && Math.floor(pos.y) === orePos.y && Math.floor(pos.z) === orePos.z
+      ? { name: "iron_ore", boundingBox: "block", position: orePos }
+      : { name: "stone", boundingBox: "block", position: pos };
+  bot.findBlocks = (opts = {}) => {
+    const paletteOnlyBlock = { name: "iron_ore" };
+    return opts.matching?.(paletteOnlyBlock) ? [orePos] : [];
+  };
+  bot.findBlock = () => null;
+
+  assert.equal(findSafeIronOre(bot, 32)?.position?.x, 2, "positionless palette probes must not make iron ore invisible");
+});
+
 test("iron scouting mines visible ore before the Y-band guard and ascends from Y=6", async () => {
   const makeScoutBot = (position) =>
     makeBot({
@@ -772,6 +921,10 @@ test("Y=20 iron strip-tunnel advances 16m in one direction with concrete reason 
   assert.notEqual(run.result.reason, "none");
   const moves = run.actions.filter((action) => action.type === "goto");
   assert.equal(moves.length, 16, `expected one 16m tunnel burst, got ${moves.length} moves`);
+  assert.ok(
+    moves.every((action) => action.range >= 0.7 && action.timeoutMs <= 3500),
+    `adjacent tunnel steps must use reachable centered movement with a short timeout: ${JSON.stringify(moves)}`
+  );
   assert.deepEqual(
     moves.map((action) => [action.x, action.y, action.z]),
     Array.from({ length: 16 }, (_, i) => [0, 20, -(i + 1)]),
@@ -857,7 +1010,7 @@ test("iron band descent rotates 90 degrees immediately when water blocks the sta
   assert.deepEqual(moves.map((action) => action.y), [29, 28, 27, 26, 25, 24]);
 });
 
-test("iron band descent scans every stair and stops immediately for visible iron ore", async () => {
+test("iron band descent scans on the four-cell cadence and stops for visible iron ore", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
@@ -873,8 +1026,8 @@ test("iron band descent scans every stair and stops immediately for visible iron
   assert.equal(run.result.reason, "mine-iron-ore");
   assert.deepEqual(
     run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
-    [[0, 29, -1], [0, 28, -2]],
-    "the per-stair ore scan interrupts descent as soon as ore becomes visible"
+    [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
+    "the four-cell ore scan interrupts descent on the next scan boundary"
   );
   assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 28 && action.z === -2));
 });

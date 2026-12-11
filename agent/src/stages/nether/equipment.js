@@ -292,6 +292,11 @@ const IRON_CAVE_MEMORY_LIMIT = 128;
 const IRON_VEIN_RADIUS = 4;
 const IRON_VEIN_MAX_BLOCKS = 8;
 const IRON_DROP_VACUUM_RADIUS = 8;
+const IRON_ORE_SCAN_CELLS = 4;
+const IRON_TUNNEL_STEP_RANGE = 0.75;
+const IRON_TUNNEL_STEP_TIMEOUT_MS = 3500;
+const IRON_TUNNEL_PICK_MIN_USES = 8;
+const IRON_SMELT_BATCH_MAX = 7;
 const JUNK_DROP_COOLDOWN_MS = 15000;
 const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
@@ -408,13 +413,13 @@ async function ensureFurnace(bot, ctx) {
 
 function rawIronInput(snapshot, bot) {
   let total = 0;
-  let first = null;
+  let best = null;
   for (const name of RAW_IRON_INPUTS) {
     const n = count(snapshot, bot, name);
     total += n;
-    if (!first && n > 0) first = { name, count: n };
+    if (n > 0 && n > (best?.count || 0)) best = { name, count: n };
   }
-  return { ...(first || { name: "raw_iron", count: 0 }), total };
+  return { ...(best || { name: "raw_iron", count: 0 }), total };
 }
 
 function directIronFuel(bot, ctx) {
@@ -425,13 +430,39 @@ function directIronFuel(bot, ctx) {
   return ironFuelPick(items, reserve);
 }
 
+function oreExposedOrClose(bot, block) {
+  const p = block?.position;
+  if (!p) return false;
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    if (isAirBlock(blockAt(bot, p.x + dx, p.y + dy, p.z + dz))) return true;
+  }
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  const distance = Math.hypot(p.x + 0.5 - me.x, p.y + 0.5 - me.y, p.z + 0.5 - me.z);
+  return distance <= 6.5;
+}
+
+function validSafeOre(bot, re, block) {
+  return !!block?.position && re.test(normalizeName(block?.name)) && safeOreCell(bot, block) && oreExposedOrClose(bot, block);
+}
+
 function findSafeOre(bot, re, maxDistance = 32) {
+  const looseMatcher = (block) => re.test(normalizeName(block?.name));
+  const validate = (hit) => (validSafeOre(bot, re, hit) ? hit : null);
+  try {
+    if (typeof bot?.findBlocks === "function") {
+      const positions = bot.findBlocks({ matching: looseMatcher, maxDistance, count: 32 }) || [];
+      for (const pos of positions) {
+        const hit = blockAt(bot, pos.x, pos.y, pos.z);
+        if (validate(hit)) return hit;
+      }
+    }
+  } catch {
+  }
   if (typeof bot?.findBlock !== "function") return null;
   try {
-    return bot.findBlock({
-      matching: (block) => re.test(normalizeName(block?.name)) && safeOreCell(bot, block),
-      maxDistance,
-    });
+    const hit = bot.findBlock({ matching: looseMatcher, maxDistance });
+    return validate(hit);
   } catch {
     return null;
   }
@@ -565,11 +596,12 @@ async function mineOreStep(bot, ctx, ore, label) {
     : blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
-async function smeltIronIfPossible(bot, ctx, deficit) {
+async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1) {
   const snapshot = ctx.snapshot;
   const input = rawIronInput(snapshot, bot);
   const ingots = count(snapshot, bot, "iron_ingot");
   if (input.total < 1 || ingots >= deficit) return null;
+  if (input.total < 4 && ingots + input.total < nextCost) return null;
   const fuel = directIronFuel(bot, ctx);
   if (!fuel) return { unmet: "fuel" };
   const furnace = await ensureFurnace(bot, ctx);
@@ -584,7 +616,7 @@ async function smeltIronIfPossible(bot, ctx, deficit) {
     });
   }
   const fuelSmelts = Math.max(1, Math.floor((fuel.cap || 0) * (fuel.count || 0) + 1e-9));
-  const batch = Math.max(1, Math.min(input.count, deficit - ingots, 4, fuelSmelts));
+  const batch = Math.max(1, Math.min(input.count, deficit - ingots, IRON_SMELT_BATCH_MAX, fuelSmelts));
   const pos = furnace.block?.position;
   const action = {
     type: "smelt",
@@ -599,7 +631,7 @@ async function smeltIronIfPossible(bot, ctx, deficit) {
   let reclaimed = false;
   const temporary = ctx.state?._plannerTemporaryFurnace;
   const temporaryAtPos = !!(pos && temporary && temporary.x === pos.x && temporary.y === pos.y && temporary.z === pos.z);
-  if ((furnace.placed || temporaryAtPos) && pos) {
+  if (smelted?.ok && (furnace.placed || temporaryAtPos) && pos) {
     const dig = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 10000 });
     reclaimed = dig?.ok === true;
     if (reclaimed && temporaryAtPos) delete ctx.state._plannerTemporaryFurnace;
@@ -611,7 +643,7 @@ async function smeltIronIfPossible(bot, ctx, deficit) {
       milestone: "EXPEDITION_IRON_SMELT",
     });
   }
-  return blocked(`iron smelt failed: ${smelted?.message || "no result"}`, { reason: "iron-smelt-failed" });
+  return blocked(`iron smelt failed: ${smelted?.message || "no result"}; furnace left in place for resume`, { reason: "iron-smelt-failed" });
 }
 
 function isAirBlock(block) {
@@ -984,6 +1016,50 @@ function ironTunnelFoot(dir, cur, vertical = 0) {
   return { x: cur.x + dir.dx, y: cur.y + vertical, z: cur.z + dir.dz };
 }
 
+async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
+  const directFlatStep = vertical === 0 && bot?._client && typeof bot.setControlState === "function" && typeof bot.look === "function";
+  if (directFlatStep) {
+    const centerX = foot.x + 0.5;
+    const centerZ = foot.z + 0.5;
+    const closeEnough = () => {
+      const pos = bot.entity?.position;
+      return !!pos && Math.hypot(pos.x - centerX, pos.z - centerZ) <= 0.38 && Math.abs(pos.y - foot.y) <= 0.35;
+    };
+    if (!closeEnough()) {
+      const yaw = Math.atan2(-dir.dx, -dir.dz);
+      const direct = await controlled(ctx.control, ctx.token, async () => {
+        try {
+          await bot.look(yaw, 0, false);
+          bot.setControlState("forward", true);
+          bot.setControlState("sprint", true);
+          const end = Date.now() + 700;
+          while (!closeEnough() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 40));
+          return closeEnough();
+        } catch {
+          return false;
+        } finally {
+          try {
+            bot.setControlState("forward", false);
+            bot.setControlState("sprint", false);
+          } catch {
+          }
+        }
+      });
+      if (direct) return { ok: true, direct: true };
+    } else {
+      return { ok: true, direct: true };
+    }
+  }
+  return await runEquipmentAction(bot, ctx, {
+    type: "goto",
+    x: foot.x,
+    y: foot.y,
+    z: foot.z,
+    range: IRON_TUNNEL_STEP_RANGE,
+    timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+  });
+}
+
 async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options = {}) {
   const foot = ironTunnelFoot(dir, cur, vertical);
   const minY = Number.isFinite(Number(options.minY)) ? Number(options.minY) : IRON_TUNNEL_MIN_Y;
@@ -997,7 +1073,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
   const dug = await digTunnelTarget(bot, ctx, foot);
   if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", foot };
-  const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 });
+  const moved = await moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical);
   if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug, foot };
   return { ok: true, foot, dug: dug.dug };
 }
@@ -1144,7 +1220,7 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
     const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: target.x, y: target.y, z: target.z, timeoutMs: 12000, noVacuum: true });
     if (!mined?.ok) break;
     dug += 1;
-    const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 0, timeoutMs: 8000 });
+    const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
     if (!moved?.ok) break;
     cur.y = target.y;
     advanced += 1;
@@ -1188,7 +1264,7 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
     const target = trail[index];
     if (target.y < IRON_RELOCATE_MIN_Y || target.y > IRON_RELOCATE_MAX_Y) break;
     if (!retreatCellSafe(bot, target)) break;
-    const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 0, timeoutMs: 8000 });
+    const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
     if (!step?.ok) break;
     moved += 1;
     endIndex = index;
@@ -1275,8 +1351,10 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       deadEndFailures = failures;
       break;
     }
-    interruptedOre = findSafeIronOre(bot, 32);
-    if (interruptedOre?.position) break;
+    if (advanced % IRON_ORE_SCAN_CELLS === 0) {
+      interruptedOre = findSafeIronOre(bot, 32);
+      if (interruptedOre?.position) break;
+    }
     if (junkDropDue(bot, ctx)) break;
   }
 
@@ -1483,7 +1561,7 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
         }
         placed += 1;
       }
-      const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 });
+      const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
       if (!moved?.ok) {
         lastFailure = { reason: "move-failed", message: moved?.message || "ascent move failed" };
         continue;
@@ -1738,8 +1816,54 @@ async function dropJunkIfNeeded(bot, ctx) {
   });
 }
 
+const PICK_MAX_USES = { stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
+
+function pickRemainingUses(item) {
+  const name = normalizeName(item?.name);
+  const max = Number(item?.maxDurability) || PICK_MAX_USES[name] || 131;
+  if (item?.durabilityUsed != null) return Math.max(0, max - Number(item.durabilityUsed));
+  if (item?.durability != null) return Number(item.durability);
+  return max;
+}
+
+function carriedTunnelPicks(bot) {
+  return inventoryItems(bot).filter((item) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(normalizeName(item?.name)));
+}
+
+function bestTunnelPickUses(bot) {
+  return carriedTunnelPicks(bot).reduce((best, item) => Math.max(best, pickRemainingUses(item)), 0);
+}
+
 function hasIronTunnelPick(bot) {
-  return inventoryItems(bot).some((item) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(normalizeName(item?.name)));
+  return carriedTunnelPicks(bot).length > 0;
+}
+
+function stonePickCraftPossible(bot) {
+  const cobble = countAny(null, bot, COBBLE_INPUTS);
+  const wood = countInventoryRegex(bot, /_planks$/) >= 2 || !!plankCraftFromLog(bot) || countExact(bot, "stick") >= 2;
+  return cobble >= 3 && wood;
+}
+
+async function ensureStonePickaxeStep(bot, ctx) {
+  if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= IRON_TUNNEL_PICK_MIN_USES) return null;
+  if (!stonePickCraftPossible(bot)) return null;
+  if (countExact(bot, "stick") < 2) {
+    if (countInventoryRegex(bot, /_planks$/) < 2) {
+      const plankName = plankCraftFromLog(bot);
+      if (!plankName) return null;
+      const planks = await craftEquipmentItem(bot, ctx, plankName, 4);
+      if (!planks?.ok) return blocked(`stone pick plank craft failed: ${planks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+    }
+    if (countInventoryRegex(bot, /_planks$/) >= 2) {
+      const sticks = await craftEquipmentItem(bot, ctx, "stick", 2);
+      if (!sticks?.ok) return blocked(`stone pick stick craft failed: ${sticks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+    }
+  }
+  if (countExact(bot, "stick") < 2) return null;
+  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1);
+  return crafted?.ok
+    ? acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" })
+    : blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
 }
 
 async function equipCraftedArmorPiece(bot, ctx, itemName) {
@@ -1795,12 +1919,16 @@ async function overworldIronArmorStep(bot, ctx) {
     return blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
   }
 
-  const smelt = await smeltIronIfPossible(bot, ctx, deficit);
+  const nextCost = needsShield ? 1 : Math.min(...missingPieces.map((entry) => entry.cost));
+  const smelt = await smeltIronIfPossible(bot, ctx, deficit, nextCost);
   if (smelt && !smelt.unmet) return smelt;
   if (smelt?.unmet === "fuel") {
     const coal = findSafeOre(bot, COAL_ORE_RE, 32);
     if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
   }
+
+  const pickaxe = await ensureStonePickaxeStep(bot, ctx);
+  if (pickaxe) return pickaxe;
 
   const ore = findSafeIronOre(bot, 32);
   if (ore?.position) {

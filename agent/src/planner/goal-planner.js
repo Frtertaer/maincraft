@@ -330,6 +330,9 @@ export class UtilityGoalPlanner {
         if (until > soloUntil) this._routeCooldowns.set(first.key, soloUntil);
       }
       const result = yielded(`${first.module.id} route cooldown — holding migrated scope`, { phase });
+      if (state) state.plannerModuleOwned = true;
+      this.lastModuleId = first.module.id;
+      this.lastModuleAt = now;
       this._logPlannerTransition({ goal: "route-cooldown", stage: first.module.id, status: result.status, reason: "route-cooldown" }, now);
       return toProgressionResult(result, phase);
     }
