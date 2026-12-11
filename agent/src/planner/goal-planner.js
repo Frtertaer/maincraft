@@ -214,6 +214,14 @@ export class UtilityGoalPlanner {
     return (text || fallback).slice(0, 80);
   }
 
+  _plannerResultReason(result) {
+    if (result?.reason) return result.reason;
+    if (result?.route) return result.route;
+    if (result?.milestone) return result.milestone;
+    if (result?.status === STAGE_STATUS.ACTED) return result?.message || "acted";
+    return "none";
+  }
+
   _logPlannerTransition({ goal, stage, status, reason }, now = this.now()) {
     const compact = {
       goal: this._compactPlannerField(goal, "unlabeled"),
@@ -221,7 +229,7 @@ export class UtilityGoalPlanner {
       status: this._compactPlannerField(status, "unknown"),
       reason: this._compactPlannerField(reason, "none"),
     };
-    const key = `${compact.goal}|${compact.stage}`;
+    const key = `${compact.goal}|${compact.stage}|${compact.status}|${compact.reason}`;
     const due = this._plannerLogAt == null || now - this._plannerLogAt >= 10000;
     if (key === this._plannerLogKey && !due) return;
     this._plannerLogKey = key;
@@ -334,7 +342,7 @@ export class UtilityGoalPlanner {
         goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",
         stage: chosen.module.id,
         status: result.status,
-        reason: result.reason || "none",
+        reason: this._plannerResultReason(result),
       },
       now
     );

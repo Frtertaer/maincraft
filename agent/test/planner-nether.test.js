@@ -197,6 +197,26 @@ function emitFireResistance(bot, duration = 9600) {
   bot.emit("entityEffect", bot.entity, { id: "fire_resistance", amplifier: 0, duration });
 }
 
+async function runEquipmentWithActions(bot, state = {}, executeAction = null) {
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const actions = [];
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, state, control, token, tracker, {
+      executeAction: async (_bot, action) => {
+        actions.push(action);
+        if (executeAction) return await executeAction(action);
+        if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+        return { ok: true, message: `${action.type} ok` };
+      },
+    })
+  );
+  control.release(token);
+  return { result, actions };
+}
+
 test("armor in the backpack does not count as worn armor", () => {
   const naked = makeBot({ inventory: [item("iron_chestplate"), item("iron_leggings"), item("iron_boots")] });
   assert.equal(wornArmorPoints(naked), 0);
@@ -525,7 +545,7 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   planner.attach({ bot, mcData, state, generation: 1 });
 
   const results = [];
-  for (let i = 0; i < 3; i += 1) results.push(await planner.step());
+  for (let i = 0; i < 4; i += 1) results.push(await planner.step());
 
   assert.equal(legacyCalls, 0, "split3 iron armor resupply must not reopen the legacy diamond ladder");
   assert.ok(actions.some((a) => a.type === "craft" && a.item === "furnace"), "furnace craft issued");
@@ -537,13 +557,20 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   assert.equal(bot.inventory.slots[8]?.name, "iron_boots", "crafted boots are worn by the equipment pass");
   assert.equal(countInventory(bot, "furnace"), 1, "temporary furnace is reclaimed after the smelt");
   assert.ok(results.every((r) => r.status !== "blocked"), `unexpected blocked result: ${results.map((r) => r.message).join(" | ")}`);
-  assert.ok(
-    logs.some((line) => /\[planner\] goal=armor_shield_food stage=nether\.expedition status=acted reason=none/.test(line)),
-    `missing compact planner transition log: ${logs.join(" | ")}`
+  for (const reason of ["craft-furnace", "smelt-iron", "craft-armor"]) {
+    assert.ok(
+      logs.some((line) => new RegExp(`\\[planner\\] goal=armor_shield_food stage=nether\\.expedition status=acted reason=${reason}`).test(line)),
+      `missing planner reason=${reason} transition log: ${logs.join(" | ")}`
+    );
+  }
+  assert.equal(
+    logs.some((line) => /\[planner\].*status=acted reason=none/.test(line)),
+    false,
+    `acted planner transition must never log reason=none: ${logs.join(" | ")}`
   );
 });
 
-test("iron scouting mines visible ore, stays in the 16..40 band, and refuses deep diamond-level probing", async () => {
+test("iron scouting mines visible ore with mine-iron-ore reason and refuses deep digging", async () => {
   const makeScoutBot = (position) =>
     makeBot({
       dimension: "minecraft:overworld",
@@ -551,44 +578,157 @@ test("iron scouting mines visible ore, stays in the 16..40 band, and refuses dee
       offhand: item("shield"),
       inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
     });
-  const stepWith = async (bot) => {
-    const control = new MotionControl({ generation: 1 });
-    const token = control.acquire("test");
-    const tracker = new FireResistanceTracker().attach(bot);
-    const actions = [];
-    const result = await equipmentStep(
-      bot,
-      plannerCtx(bot, {}, control, token, tracker, {
-        executeAction: async (_bot, action) => {
-          actions.push(action);
-          return { ok: true, message: `${action.type} ok` };
-        },
-      })
-    );
-    control.release(token);
-    return { result, actions };
-  };
 
   const oreBot = makeScoutBot([0, 24, 0]);
   const ore = { name: "iron_ore", boundingBox: "block", position: new Vec3(4, 24, 0) };
   oreBot.findBlock = (opts = {}) => (opts.matching?.(ore) ? ore : null);
-  const visible = await stepWith(oreBot);
+  const visible = await runEquipmentWithActions(oreBot);
   assert.equal(visible.result.status, "acted");
+  assert.equal(visible.result.reason, "mine-iron-ore");
+  assert.notEqual(visible.result.reason, "none");
   assert.equal(visible.actions[0]?.type, "mine");
   assert.equal(visible.actions[0]?.x, 4);
   assert.equal(visible.actions[0]?.y, 24);
 
-  const bandBot = makeScoutBot([0, 24, 0]);
-  const band = await stepWith(bandBot);
-  assert.equal(band.result.status, "acted");
-  assert.equal(band.actions[0]?.type, "mine");
-  assert.ok(band.actions[0].y >= 16 && band.actions[0].y <= 40, `probe dig outside iron band: y=${band.actions[0].y}`);
-
   const deepBot = makeScoutBot([0, 12, 0]);
-  const deep = await stepWith(deepBot);
+  const deep = await runEquipmentWithActions(deepBot);
   assert.equal(deep.result.status, "blocked");
   assert.equal(deep.result.reason, "iron-band-too-deep");
-  assert.equal(deep.actions.length, 0, "no probe dig is issued below the iron band");
+  assert.equal(deep.actions.length, 0, "no tunnel dig is issued below the iron band");
+});
+
+test("Y=20 iron strip-tunnel advances 4-6m in one direction with concrete reason and memory", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.notEqual(run.result.reason, "none");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 5, `expected one 5m tunnel burst, got ${moves.length} moves`);
+  assert.deepEqual(
+    moves.map((action) => [action.x, action.y, action.z]),
+    [[0, 20, -1], [0, 20, -2], [0, 20, -3], [0, 20, -4], [0, 20, -5]],
+    "initial N/S/E/W direction stays straight instead of orbiting back to the start"
+  );
+  assert.equal(moves.some((action) => action.x === 0 && action.z === 0), false, "tunnel never returns to the start cell");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 0);
+  assert.equal(state.memory?.ironTunnel?.distance, 5);
+  assert.equal(bot.entity.position.z, -5, "mock movement really leaves the origin");
+
+  const second = await runEquipmentWithActions(bot, state);
+  const secondMoves = second.actions.filter((action) => action.type === "goto");
+  assert.deepEqual(
+    secondMoves.map((action) => [action.x, action.y, action.z]),
+    [[0, 20, -6], [0, 20, -7], [0, 20, -8], [0, 20, -9], [0, 20, -10]],
+    "the next planner beat continues the same strip instead of walking back"
+  );
+  assert.equal(state.memory?.ironTunnel?.distance, 10);
+  assert.equal(bot.entity.position.z, -10);
+});
+
+test("iron band descent above Y=24 walks a forward staircase with descend-iron-band reason", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "descend-iron-band");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.deepEqual(
+    moves.map((action) => [action.x, action.y, action.z]),
+    [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
+    "descent moves forward and downward, never back to the origin"
+  );
+  assert.equal(moves.length, 4);
+  assert.equal(bot.entity.position.y, 26);
+  assert.equal(state.memory?.ironTunnel?.distance, 4);
+
+  await runEquipmentWithActions(bot, state);
+  const third = await runEquipmentWithActions(bot, state);
+  assert.equal(third.result.reason, "descend-iron-band", "a descent started above Y=24 continues into the 16..20 target band");
+  assert.equal(bot.entity.position.y, 18);
+  assert.deepEqual(
+    third.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    [[0, 21, -9], [0, 20, -10], [0, 19, -11], [0, 18, -12]]
+  );
+
+  const horizontal = await runEquipmentWithActions(bot, state);
+  assert.equal(horizontal.result.reason, "tunnel-iron-band");
+  assert.ok(horizontal.actions.filter((action) => action.type === "goto").every((action) => action.y === 18));
+});
+
+test("iron strip-tunnel rotates 90 degrees only when lava blocks the face", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    if (pos.x === 0 && pos.z === -2 && (pos.y === 20 || pos.y === 21)) return { ...cell, name: "lava", boundingBox: "empty" };
+    return cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 1, "lava ahead rotates N -> E by 90 degrees");
+  assert.equal(state.memory?.ironTunnel?.distance, 5);
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 5);
+  assert.ok(moves.every((action) => action.z === 0 && action.x >= 1), `after rotation tunnel must advance east: ${JSON.stringify(moves)}`);
+  assert.equal(run.actions.some((action) => action.z < 0), false, "no block is dug into the lava-bearing northern face");
+});
+
+test("drop-junk at 28 occupied slots removes granite and cobblestone excess but protects kit", async () => {
+  const inventory = [
+    item("iron_pickaxe"),
+    item("bucket"),
+    item("cooked_porkchop", 3),
+    item("raw_iron", 2),
+    item("cobblestone", 64),
+    item("cobblestone", 6),
+    ...Array.from({ length: 22 }, () => item("granite", 1)),
+  ];
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory,
+  });
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "drop") removeInventoryCount(bot, action.item, action.count);
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "drop-junk");
+  assert.notEqual(run.result.reason, "none");
+  const drops = run.actions.filter((action) => action.type === "drop");
+  const dropped = (name) => drops.filter((action) => action.item === name).reduce((sum, action) => sum + action.count, 0);
+  assert.equal(dropped("granite"), 22);
+  assert.equal(dropped("cobblestone"), 6, "only cobblestone above the protected 64-piece stack is dropped");
+  assert.equal(countInventory(bot, "granite"), 0);
+  assert.equal(countInventory(bot, "cobblestone"), 64);
+  assert.equal(countInventory(bot, "iron_pickaxe"), 1);
+  assert.equal(countInventory(bot, "raw_iron"), 2);
+  assert.equal(countInventory(bot, "cooked_porkchop"), 3);
+  assert.equal(drops.some((action) => /pickaxe|raw_iron|porkchop|bucket|shield/.test(action.item)), false);
 });
 
 test("blaze admission requires worn kit plus confirmed effect, not merely a bottle", () => {

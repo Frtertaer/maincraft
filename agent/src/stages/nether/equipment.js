@@ -199,8 +199,8 @@ export function findSafeGoldOre(bot, maxDistance = 32) {
 
 function legacyStageResult(result) {
   return result?.ok
-    ? acted(result.message || "legacy supply step", { milestone: result.milestone, telemetry: result.telemetry })
-    : blocked(result?.message || "legacy supply step failed");
+    ? acted(result.message || "legacy supply step", { reason: "legacy-supply", milestone: result.milestone, telemetry: result.telemetry })
+    : blocked(result?.message || "legacy supply step failed", { reason: "legacy-supply-failed" });
 }
 
 /** Hide nether_portal blocks from a legacy supply delegate until the core kit
@@ -264,8 +264,21 @@ const COBBLE_INPUTS = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const FURNACE_BLOCK_RE = /^(furnace|blast_furnace|smoker)$/;
 const IRON_ORE_RE = /^(iron_ore|deepslate_iron_ore)$/;
 const COAL_ORE_RE = /^(coal_ore|deepslate_coal_ore)$/;
-const IRON_PROBE_DIRECTIONS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-const IRON_PROBE_MAX_STEPS = 12;
+const IRON_TUNNEL_DIRECTIONS = [
+  { name: "N", dx: 0, dz: -1 },
+  { name: "E", dx: 1, dz: 0 },
+  { name: "S", dx: 0, dz: 1 },
+  { name: "W", dx: -1, dz: 0 },
+];
+const IRON_TUNNEL_MIN_Y = 14;
+const IRON_TUNNEL_MAX_Y = 24;
+const IRON_TUNNEL_TARGET_Y = 16;
+const IRON_TUNNEL_DESCENT_DONE_Y = 20;
+const IRON_TUNNEL_CELLS_PER_STEP = 5;
+const IRON_DESCEND_CELLS_PER_STEP = 4;
+const JUNK_DROP_SLOT_THRESHOLD = 28;
+const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|cobbled_deepslate)$/;
+const COBBLESTONE_KEEP = 64;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
 
@@ -346,8 +359,9 @@ function cobbleCount(snapshot, bot) {
 
 async function ensureFurnace(bot, ctx) {
   const existing = findPlacedBlock(bot, FURNACE_BLOCK_RE, 24);
-  if (existing) return { ok: true, block: existing, placed: false };
+  if (existing) return { ok: true, block: existing, placed: false, crafted: false };
   let furnaceCarried = countExact(bot, "furnace") > 0;
+  let craftedNow = false;
   if (!furnaceCarried) {
     if (cobbleCount(ctx.snapshot, bot) < 8) {
       return { ok: false, reason: "cobble-shortage", message: "need 8 cobblestone for furnace" };
@@ -357,6 +371,7 @@ async function ensureFurnace(bot, ctx) {
       return { ok: false, reason: "furnace-craft-failed", message: crafted?.message || "furnace craft failed" };
     }
     furnaceCarried = true;
+    craftedNow = true;
   }
   if (!furnaceCarried) {
     return { ok: false, reason: "furnace-missing", message: "furnace did not enter inventory" };
@@ -365,7 +380,11 @@ async function ensureFurnace(bot, ctx) {
   if (!placed?.ok) {
     return { ok: false, reason: "furnace-place-failed", message: placed?.message || "furnace placement failed" };
   }
-  return { ok: true, block: findPlacedBlock(bot, FURNACE_BLOCK_RE, 10), placed: true };
+  const block = findPlacedBlock(bot, FURNACE_BLOCK_RE, 10);
+  if (block?.position && ctx.state && typeof ctx.state === "object") {
+    ctx.state._plannerTemporaryFurnace = { x: block.position.x, y: block.position.y, z: block.position.z };
+  }
+  return { ok: true, block, placed: true, crafted: craftedNow };
 }
 
 function rawIronInput(snapshot, bot) {
@@ -411,8 +430,9 @@ async function mineOreStep(bot, ctx, ore, label) {
     z: ore.position.z,
     timeoutMs: 12000,
   });
+  const reason = label === "iron-ore" ? "mine-iron-ore" : label === "coal-ore" ? "mine-coal-ore" : `mine-${label}`;
   return dug?.ok
-    ? acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}`, { phase: "nether_prep" })
+    ? acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}`, { phase: "nether_prep", reason })
     : blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
@@ -428,6 +448,12 @@ async function smeltIronIfPossible(bot, ctx, deficit) {
     if (furnace.reason === "cobble-shortage") return { unmet: "cobble", message: furnace.message };
     return blocked(`furnace unavailable: ${furnace.message || furnace.reason}`, { reason: furnace.reason || "furnace-unavailable" });
   }
+  if (furnace.placed) {
+    return acted(`${furnace.crafted ? "crafted" : "placed"} furnace for iron smelting`, {
+      phase: "nether_prep",
+      reason: "craft-furnace",
+    });
+  }
   const fuelSmelts = Math.max(1, Math.floor((fuel.cap || 0) * (fuel.count || 0) + 1e-9));
   const batch = Math.max(1, Math.min(input.count, deficit - ingots, 4, fuelSmelts));
   const pos = furnace.block?.position;
@@ -442,13 +468,17 @@ async function smeltIronIfPossible(bot, ctx, deficit) {
   if (pos) Object.assign(action, { x: pos.x, y: pos.y, z: pos.z });
   const smelted = await runEquipmentAction(bot, ctx, action);
   let reclaimed = false;
-  if (furnace.placed && pos) {
+  const temporary = ctx.state?._plannerTemporaryFurnace;
+  const temporaryAtPos = !!(pos && temporary && temporary.x === pos.x && temporary.y === pos.y && temporary.z === pos.z);
+  if ((furnace.placed || temporaryAtPos) && pos) {
     const dig = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 10000 });
     reclaimed = dig?.ok === true;
+    if (reclaimed && temporaryAtPos) delete ctx.state._plannerTemporaryFurnace;
   }
   if (smelted?.ok) {
     return acted(`${smelted.message || `smelted ${input.name}`}${reclaimed ? "; furnace reclaimed" : ""}`, {
       phase: "nether_prep",
+      reason: "smelt-iron",
       milestone: "EXPEDITION_IRON_SMELT",
     });
   }
@@ -459,123 +489,236 @@ function isAirBlock(block) {
   return !block || ["air", "cave_air", "void_air"].includes(normalizeName(block.name));
 }
 
-function probeCellSafe(bot, pos) {
-  const checks = [
-    [pos.x, pos.y, pos.z],
-    [pos.x, pos.y - 1, pos.z],
-    [pos.x, pos.y + 1, pos.z],
-    [pos.x + 1, pos.y, pos.z],
-    [pos.x - 1, pos.y, pos.z],
-    [pos.x, pos.y, pos.z + 1],
-    [pos.x, pos.y, pos.z - 1],
-  ];
-  for (const [x, y, z] of checks) {
-    if (PROBE_UNSAFE_RE.test(normalizeName(blockAt(bot, x, y, z)?.name))) return false;
+function flooredEntityPosition(pos) {
+  if (!pos) return null;
+  if (typeof pos.floored === "function") return pos.floored();
+  const x = Math.floor(Number(pos.x));
+  const y = Math.floor(Number(pos.y));
+  const z = Math.floor(Number(pos.z));
+  return [x, y, z].every(Number.isFinite) ? { x, y, z } : null;
+}
+
+function tunnelHazardReason(name) {
+  const normalized = normalizeName(name);
+  if (/lava/.test(normalized)) return "lava";
+  if (/water/.test(normalized)) return "water";
+  if (/^(fire|soul_fire)$/.test(normalized)) return "fire";
+  return normalized || "hazard";
+}
+
+function ironTunnelMemory(state) {
+  const holder = state && typeof state === "object" ? state : {};
+  holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
+  let tunnel = holder.memory.ironTunnel;
+  if (!tunnel || typeof tunnel !== "object") {
+    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y };
+    holder.memory.ironTunnel = tunnel;
   }
-  const block = blockAt(bot, pos.x, pos.y, pos.z);
-  return !!block && !PROBE_NO_DIG_RE.test(normalizeName(block.name));
+  const rawDir = Number(tunnel.dirIndex);
+  tunnel.dirIndex = Number.isFinite(rawDir) ? ((Math.floor(rawDir) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length : 0;
+  tunnel.distance = Math.max(0, Number(tunnel.distance) || 0);
+  tunnel.rotations = Math.max(0, Number(tunnel.rotations) || 0);
+  tunnel.targetY = IRON_TUNNEL_TARGET_Y;
+  return tunnel;
 }
 
-function probeStateFor(state, me) {
-  let probe = state._plannerIronProbe;
-  const expired = !probe || probe.expiresAt < Date.now() || Math.hypot(me.x - probe.originX, me.z - probe.originZ) > 48;
-  if (expired) {
-    const serial = state._plannerIronProbeSerial || 0;
-    probe = {
-      dir: serial % IRON_PROBE_DIRECTIONS.length,
-      steps: 0,
-      rotations: 0,
-      originX: me.x,
-      originZ: me.z,
-      expiresAt: Date.now() + 180000,
-    };
-    state._plannerIronProbeSerial = serial + 1;
-    state._plannerIronProbe = probe;
+function rotateIronTunnel(tunnel) {
+  tunnel.dirIndex = (tunnel.dirIndex + 1) % IRON_TUNNEL_DIRECTIONS.length;
+  tunnel.rotations = (tunnel.rotations || 0) + 1;
+}
+
+function tunnelCellCheck(bot, foot) {
+  const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+  const floor = { x: foot.x, y: foot.y - 1, z: foot.z };
+  const blocks = {};
+  for (const [key, cell] of [["foot", foot], ["head", head], ["floor", floor]]) {
+    const block = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!block) return { safe: false, reason: "unloaded", message: `unloaded tunnel cell ${cell.x},${cell.y},${cell.z}` };
+    blocks[key] = block;
+    const name = normalizeName(block.name);
+    if (PROBE_UNSAFE_RE.test(name)) {
+      const reason = tunnelHazardReason(name);
+      return { safe: false, reason, message: `${reason} in tunnel cell ${cell.x},${cell.y},${cell.z}` };
+    }
   }
-  return probe;
+  if (isAirBlock(blocks.floor)) {
+    return { safe: false, reason: "open-drop", message: `open drop ahead at ${foot.x},${foot.y},${foot.z}` };
+  }
+  const ceiling = blockAt(bot, foot.x, foot.y + 2, foot.z);
+  if (!ceiling) return { safe: false, reason: "unloaded", message: `unloaded tunnel ceiling ${foot.x},${foot.y + 2},${foot.z}` };
+  const ceilingName = normalizeName(ceiling.name);
+  if (PROBE_UNSAFE_RE.test(ceilingName)) {
+    const reason = tunnelHazardReason(ceilingName);
+    return { safe: false, reason, message: `${reason} above tunnel cell ${foot.x},${foot.y},${foot.z}` };
+  }
+  for (const [key, cell] of [["foot", foot], ["head", head]]) {
+    const block = blocks[key];
+    if (!isAirBlock(block) && PROBE_NO_DIG_RE.test(normalizeName(block.name))) {
+      return { safe: false, reason: "no-dig", message: `impassable ${normalizeName(block.name)} at ${cell.x},${cell.y},${cell.z}` };
+    }
+  }
+  for (const base of [foot, head]) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = base.x + dx;
+      const z = base.z + dz;
+      const side = blockAt(bot, x, base.y, z);
+      if (!side) return { safe: false, reason: "unloaded", message: `unloaded tunnel side ${x},${base.y},${z}` };
+      const name = normalizeName(side.name);
+      if (PROBE_UNSAFE_RE.test(name)) {
+        const reason = tunnelHazardReason(name);
+        return { safe: false, reason, message: `${reason} beside tunnel cell ${x},${base.y},${z}` };
+      }
+    }
+  }
+  return { safe: true };
 }
 
-function rotateIronProbe(probe) {
-  probe.dir = (probe.dir + 1) % IRON_PROBE_DIRECTIONS.length;
-  probe.steps = 0;
-  probe.rotations = (probe.rotations || 0) + 1;
+async function digTunnelTarget(bot, ctx, foot) {
+  let dug = 0;
+  const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+  for (const cell of [head, foot]) {
+    const block = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!block) return { ok: false, reason: "unloaded", message: `unloaded tunnel block ${cell.x},${cell.y},${cell.z}` };
+    if (isAirBlock(block)) continue;
+    const name = normalizeName(block.name);
+    if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
+      return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}` };
+    }
+    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 12000, noVacuum: true });
+    if (!mined?.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "tunnel dig failed" };
+    dug += 1;
+  }
+  return { ok: true, dug };
 }
 
-function ironProbeAction(bot, state) {
-  const pos = bot?.entity?.position;
-  if (!pos) return { reason: "no-position" };
-  const me = typeof pos.floored === "function"
-    ? pos.floored()
-    : { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
-  if (me.y < 16) return { reason: "iron-band-too-deep" };
-  const probe = probeStateFor(state, me);
-  for (let attempt = 0; attempt < IRON_PROBE_DIRECTIONS.length; attempt += 1) {
-    if ((probe.rotations || 0) >= IRON_PROBE_DIRECTIONS.length) return { reason: "no-safe-iron-probe" };
-    const [dx, dz] = IRON_PROBE_DIRECTIONS[probe.dir % IRON_PROBE_DIRECTIONS.length];
-    const descending = me.y > 24;
-    const footY = descending ? me.y - 1 : me.y;
-    if (footY < 16) return { reason: "iron-band-too-deep" };
-    const foot = { x: me.x + dx, y: footY, z: me.z + dz };
-    const head = { x: foot.x, y: foot.y + 1, z: foot.z };
-    let digTarget = null;
-    let rotate = false;
-    const digOrder = descending ? [head, foot] : [foot, head];
-    for (const cell of digOrder) {
-      const block = blockAt(bot, cell.x, cell.y, cell.z);
-      if (!block) {
-        rotate = true;
+async function tryIronTunnelCell(bot, ctx, dir, cur, descending) {
+  const foot = { x: cur.x + dir.dx, y: cur.y - (descending ? 1 : 0), z: cur.z + dir.dz };
+  if (foot.y < IRON_TUNNEL_MIN_Y) return { ok: false, rotate: false, reason: "iron-band-too-deep", message: "iron tunnel would leave the 14..24 band" };
+  const check = tunnelCellCheck(bot, foot);
+  if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message };
+  const dug = await digTunnelTarget(bot, ctx, foot);
+  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed" };
+  const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 });
+  if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug };
+  return { ok: true, foot, dug: dug.dug };
+}
+
+async function driveIronTunnel(bot, ctx, me, descending) {
+  const memory = ironTunnelMemory(ctx.state || {});
+  const maxCells = descending ? IRON_DESCEND_CELLS_PER_STEP : IRON_TUNNEL_CELLS_PER_STEP;
+  const cur = { x: me.x, y: me.y, z: me.z };
+  let advanced = 0;
+  let dug = 0;
+  let rotations = 0;
+  let lastFailure = null;
+
+  while (advanced < maxCells) {
+    let cellAdvanced = false;
+    for (let attempt = 0; attempt < IRON_TUNNEL_DIRECTIONS.length; attempt += 1) {
+      const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cur, descending);
+      if (trial.ok) {
+        cur.x = trial.foot.x;
+        cur.y = trial.foot.y;
+        cur.z = trial.foot.z;
+        advanced += 1;
+        dug += trial.dug || 0;
+        memory.distance = (memory.distance || 0) + 1;
+        cellAdvanced = true;
         break;
       }
-      if (!isAirBlock(block)) {
-        if (probeCellSafe(bot, cell)) digTarget = cell;
-        else rotate = true;
-        break;
-      }
+      dug += trial.dug || 0;
+      lastFailure = trial;
+      if (!trial.rotate) break;
+      rotateIronTunnel(memory);
+      rotations += 1;
     }
-    if (digTarget) {
-      return {
-        probe,
-        mode: "dig",
-        action: { type: "mine", x: digTarget.x, y: digTarget.y, z: digTarget.z, timeoutMs: 12000 },
-      };
-    }
-    if (rotate) {
-      rotateIronProbe(probe);
-      continue;
-    }
-    const floor = blockAt(bot, foot.x, foot.y - 1, foot.z);
-    if (!floor || isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) {
-      rotateIronProbe(probe);
-      continue;
-    }
-    return {
-      probe,
-      mode: "step",
-      action: { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 },
-    };
+    if (!cellAdvanced) break;
+    if (junkDropPlan(bot).length) break;
   }
-  return { reason: "no-safe-iron-probe" };
+
+  const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
+  const reason = descending ? "descend-iron-band" : "tunnel-iron-band";
+  if (advanced > 0) {
+    const mode = descending ? "descending" : "tunneling";
+    return acted(`${mode} iron band ${dir.name} +${advanced}m y=${cur.y} dug=${dug} distance=${memory.distance}${rotations ? ` rotations=${rotations}` : ""}`, {
+      phase: "nether_prep",
+      reason,
+    });
+  }
+  if (dug > 0) {
+    return acted(`iron band tunnel partially opened y=${cur.y} dug=${dug}`, { phase: "nether_prep", reason });
+  }
+  if (lastFailure && !lastFailure.rotate) {
+    return waiting(`iron tunnel ${descending ? "descent" : "advance"} failed: ${lastFailure.message || lastFailure.reason}`, {
+      phase: "nether_prep",
+      reason,
+    });
+  }
+  return blocked(`iron tunnel unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe direction"}`, { reason: "no-safe-iron-tunnel" });
 }
 
-function noteIronProbeResult(probe, ok) {
-  if (!probe) return;
-  if (ok) {
-    probe.steps = (probe.steps || 0) + 1;
-    probe.rotations = 0;
-    if (probe.steps >= IRON_PROBE_MAX_STEPS) rotateIronProbe(probe);
-  } else {
-    rotateIronProbe(probe);
-  }
+async function ironTunnelBandStep(bot, ctx) {
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
+  if (me.y < IRON_TUNNEL_MIN_Y) return blocked("iron scout unavailable: below the 14..24 iron band", { reason: "iron-band-too-deep" });
+  const memory = ironTunnelMemory(ctx.state || {});
+  if (me.y > IRON_TUNNEL_MAX_Y) memory.descending = true;
+  if (me.y <= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
+  return await driveIronTunnel(bot, ctx, me, memory.descending === true);
 }
 
-function hasIronProbePick(bot) {
+function occupiedInventorySlots(bot) {
+  return inventoryItems(bot).filter((item) => item?.name).length;
+}
+
+function junkDropPlan(bot) {
+  if (occupiedInventorySlots(bot) < JUNK_DROP_SLOT_THRESHOLD) return [];
+  const items = inventoryItems(bot);
+  const plan = [];
+  for (const item of items) {
+    const name = normalizeName(item?.name);
+    const count = Math.max(0, Number(item?.count) || 0);
+    if (count > 0 && JUNK_DROP_ALL_RE.test(name)) plan.push({ type: "drop", item: name, count });
+  }
+  const cobble = items.filter((item) => normalizeName(item?.name) === "cobblestone");
+  let excess = cobble.reduce((sum, item) => sum + (Number(item?.count) || 0), 0) - COBBLESTONE_KEEP;
+  for (const stack of cobble) {
+    if (excess <= 0) break;
+    const count = Math.min(Math.max(0, Number(stack?.count) || 0), excess);
+    if (count > 0) {
+      plan.push({ type: "drop", item: "cobblestone", count });
+      excess -= count;
+    }
+  }
+  return plan;
+}
+
+async function dropJunkIfNeeded(bot, ctx) {
+  const plan = junkDropPlan(bot);
+  if (!plan.length) return null;
+  const dropped = [];
+  const failed = [];
+  for (const action of plan) {
+    const result = await runEquipmentAction(bot, ctx, action);
+    if (result?.ok) dropped.push(`${action.item}x${action.count}`);
+    else failed.push(`${action.item}:${result?.message || "drop failed"}`);
+  }
+  if (!dropped.length) return blocked(`junk drop failed: ${failed.join("; ") || "no result"}`, { reason: "drop-junk-failed" });
+  return acted(`dropped tunnel junk ${dropped.join("+")}${failed.length ? `; failed ${failed.join(";")}` : ""}`, {
+    phase: "nether_prep",
+    reason: "drop-junk",
+  });
+}
+
+function hasIronTunnelPick(bot) {
   return inventoryItems(bot).some((item) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(normalizeName(item?.name)));
 }
 
 async function craftShieldOrReport(bot, ctx) {
   const crafted = await craftEquipmentItem(bot, ctx, "shield", 1);
   return crafted?.ok
-    ? acted("crafted shield", { phase: "nether_prep", milestone: "EXPEDITION_SHIELD" })
+    ? acted("crafted shield", { phase: "nether_prep", reason: "craft-shield", milestone: "EXPEDITION_SHIELD" })
     : blocked(`shield craft failed: ${crafted?.message || "no result"}`, { reason: "shield-craft-failed" });
 }
 
@@ -594,7 +737,7 @@ async function overworldIronArmorStep(bot, ctx) {
     if (plankName && ctx.mcData?.itemsByName?.[plankName]) {
       const crafted = await craftEquipmentItem(bot, ctx, plankName, Math.max(1, 6 - planks));
       return crafted?.ok
-        ? acted(`crafted ${plankName} for shield`, { phase: "nether_prep" })
+        ? acted(`crafted ${plankName} for shield`, { phase: "nether_prep", reason: "craft-shield-planks" })
         : blocked(`shield plank craft failed: ${crafted?.message || "no result"}`, { reason: "shield-plank-craft-failed" });
     }
   }
@@ -603,7 +746,7 @@ async function overworldIronArmorStep(bot, ctx) {
   if (piece && ctx.mcData?.itemsByName?.[piece.name]) {
     const crafted = await craftEquipmentItem(bot, ctx, piece.name, 1);
     return crafted?.ok
-      ? acted(`crafted ${piece.name}`, { phase: "nether_prep", milestone: "EXPEDITION_ARMOR" })
+      ? acted(`crafted ${piece.name}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" })
       : blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
   }
 
@@ -615,20 +758,18 @@ async function overworldIronArmorStep(bot, ctx) {
   }
 
   const ore = findSafeIronOre(bot, 32);
-  if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
+  if (ore?.position) {
+    const junkDrop = await dropJunkIfNeeded(bot, ctx);
+    if (junkDrop) return junkDrop;
+    return await mineOreStep(bot, ctx, ore, "iron-ore");
+  }
 
-  if (!hasIronProbePick(bot)) {
+  if (!hasIronTunnelPick(bot)) {
     return blocked("iron armor short and no stone-or-better pickaxe", { reason: "iron-pick-missing" });
   }
-  const plan = ironProbeAction(bot, ctx.state || {});
-  if (!plan?.action) {
-    return blocked(`iron scout unavailable: ${plan?.reason || "no-safe-iron-probe"}`, { reason: plan?.reason || "no-safe-iron-probe" });
-  }
-  const scouted = await runEquipmentAction(bot, ctx, plan.action);
-  noteIronProbeResult(plan.probe, scouted?.ok === true);
-  return scouted?.ok
-    ? acted(`scouting iron band y=${plan.action.y} (${plan.mode})`, { phase: "nether_prep" })
-    : waiting(`iron scout ${plan.mode} failed: ${scouted?.message || "no route"}`, { phase: "nether_prep" });
+  const junkDrop = await dropJunkIfNeeded(bot, ctx);
+  if (junkDrop) return junkDrop;
+  return await ironTunnelBandStep(bot, ctx);
 }
 
 /**
@@ -650,27 +791,27 @@ export async function equipmentStep(bot, ctx) {
   if (before.ready) {
     state.plannerMetrics = state.plannerMetrics || {};
     if (!state.plannerMetrics.preparationDoneAt) state.plannerMetrics.preparationDoneAt = Date.now();
-    return done(`equipment ready armor=${before.armor} food=${before.foodPoints}`);
+    return done(`equipment ready armor=${before.armor} food=${before.foodPoints}`, { reason: "equipment-ready" });
   }
 
   const armorEquip = await equipArmorPreservingGold(bot, control, token).catch(() => []);
   if (armorEquip.length) {
-    return acted(`equipped armor ${armorEquip.map((x) => x.item.name).join("+")}`, { phase: "nether_prep" });
+    return acted(`equipped armor ${armorEquip.map((x) => x.item.name).join("+")}`, { phase: "nether_prep", reason: "equip-armor" });
   }
   if (await equipShieldIfCarried(bot, snapshot, control, token).catch(() => false)) {
-    return acted("equipped shield", { phase: "nether_prep" });
+    return acted("equipped shield", { phase: "nether_prep", reason: "equip-shield" });
   }
 
   const missingGold = snapshot?.armor?.hasGoldHelmet !== true && !hasCarried(bot, "golden_helmet");
   if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
     const nuggetCraft = await craftGoldIngotFromNuggets(bot, ctx);
-    if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets", { phase: "nether_prep", milestone: "GOLD_NUGGET_SMELT" });
+    if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets", { phase: "nether_prep", reason: "craft-gold-ingot", milestone: "GOLD_NUGGET_SMELT" });
   }
   if (missingGold && count(snapshot, bot, "gold_ingot") >= GOLD_HELMET_INGOT_COST && mcData?.itemsByName?.golden_helmet) {
     const crafted = await controlled(control, token, async () =>
       executeAction(bot, { type: "craft", item: "golden_helmet", count: 1 }, mcData).catch((err) => ({ ok: false, message: err?.message || err }))
     );
-    if (crafted?.ok) return acted("crafted golden_helmet", { phase: "nether_prep", milestone: "GOLD_HELMET" });
+    if (crafted?.ok) return acted("crafted golden_helmet", { phase: "nether_prep", reason: "craft-gold-helmet", milestone: "GOLD_HELMET" });
   }
 
   const foodMissing = before.foodPoints < EXPEDITION_MIN_FOOD_POINTS;
@@ -678,7 +819,7 @@ export async function equipmentStep(bot, ctx) {
     const ate = await controlled(control, token, async () =>
       executeAction(bot, { type: "eat", timeoutMs: 8000 }, mcData).catch(() => ({ ok: false }))
     );
-    if (ate?.ok) return acted("ate expedition ration", { phase: "nether_prep" });
+    if (ate?.ok) return acted("ate expedition ration", { phase: "nether_prep", reason: "eat-ration" });
   }
 
   const inNether = isNetherDimension(snapshot?.dimension);
@@ -687,7 +828,7 @@ export async function equipmentStep(bot, ctx) {
     if (piece && mcData?.itemsByName?.[piece.name]) {
       const crafted = await craftEquipmentItem(bot, ctx, piece.name, 1);
       return crafted?.ok
-        ? acted(`crafted ${piece.name}`, { phase: "nether_prep", milestone: "EXPEDITION_ARMOR" })
+        ? acted(`crafted ${piece.name}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" })
         : blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
     }
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
@@ -696,7 +837,9 @@ export async function equipmentStep(bot, ctx) {
         const dug = await controlled(control, token, async () =>
           executeAction(bot, { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 12000 }, mcData).catch((err) => ({ ok: false, message: err?.message || err }))
         );
-        return dug?.ok ? acted("mining safe gold ore", { phase: "nether_prep" }) : blocked(`gold ore dig failed: ${dug?.message || "no route"}`);
+        return dug?.ok
+          ? acted("mining safe gold ore", { phase: "nether_prep", reason: "mine-gold-ore" })
+          : blocked(`gold ore dig failed: ${dug?.message || "no route"}`, { reason: "gold-ore-unreachable" });
       }
       return blocked("gold helmet missing and no safe gold ore", { reason: "gold-shortage" });
     }
@@ -717,7 +860,7 @@ export async function equipmentStep(bot, ctx) {
     }
     return legacyStageResult(legacy);
   }
-  return waiting(`waiting for expedition kit ${before.missing.join("+")}`, { phase: "nether_prep" });
+  return waiting(`waiting for expedition kit ${before.missing.join("+")}`, { phase: "nether_prep", reason: "kit-waiting" });
 }
 
 export function needsOverworldResupply(snapshot) {
