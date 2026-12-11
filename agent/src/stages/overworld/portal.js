@@ -5,7 +5,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { equipmentDeficits } from "../nether/equipment.js";
-import { ASCENT_DIRS, ascentClass, pillarPlan, scanEscapeRun } from "./ascent.js";
+import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid, pillarPlan, scanEscapeRun } from "./ascent.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -502,6 +502,47 @@ function noteAscentVisited(state, x, y, z) {
     for (const key of keys.slice(0, 256)) delete visited[key];
   }
 }
+function noteFloodedFace(state, x, y, z, dir) {
+  if (!state || typeof state !== "object") return;
+  const map = state._portalAscentFlooded && typeof state._portalAscentFlooded === "object"
+    ? state._portalAscentFlooded
+    : (state._portalAscentFlooded = Object.create(null));
+  const key = ascentVisitedKey(x, y, z);
+  map[key] = { dir: ((dir % 4) + 4) % 4, at: Date.now() };
+  const keys = Object.keys(map);
+  if (keys.length > 256) {
+    keys.sort((a, b) => map[a].at - map[b].at);
+    for (const key2 of keys.slice(0, 128)) delete map[key2];
+  }
+}
+function floodedFaceAt(state, x, y, z, dir) {
+  const hit = state?._portalAscentFlooded?.[ascentVisitedKey(x, y, z)];
+  return !!hit && Number(hit.dir) === (((dir % 4) + 4) % 4);
+}
+async function sealBreachCell(bot, ctx, cell, guard, within) {
+  if (typeof bot?.placeBlock !== "function") return false;
+  const item = inventoryItems(bot).find((it) => {
+    const name = normalizeName(it?.name);
+    return COBBLE_RE.test(name) || /^(andesite|diorite|granite|stone|dirt)$/.test(name);
+  });
+  if (!item) return false;
+  const read = ascentRead(bot);
+  for (const [fx, fy, fz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+    if (!within()) return false;
+    const ref = read(cell.x + fx, cell.y + fy, cell.z + fz);
+    if (!ref.solid || isAscentFluid(ref.name)) continue;
+    guard();
+    try {
+      await bot.equip?.(item, "hand");
+      await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
+      await bot.placeBlock(ref.block, new Vec3(-fx, -fy, -fz));
+      if (!isAscentFluid(read(cell.x, cell.y, cell.z).name)) return true;
+    } catch {
+      /* try the next solid face */
+    }
+  }
+  return false;
+}
 async function digAscentCell(bot, ctx, cell, guard, within) {
   if (!within()) return false;
   guard();
@@ -636,6 +677,16 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
       const head = cell(2);
       const above = cell(3);
       const turnAway = () => { dir += 1; };
+      if (floodedFaceAt(ctx.state, bx, feet.y, bz, dir)) { turnAway(); continue; }
+      // A dry face can still be the last wall in front of a side aquifer:
+      // breaking it floods the whole 1x2 stair, so refuse the direction and
+      // remember it for the next beat instead of re-opening the same pocket.
+      if (ascentLateralFluid(read, cx, feet.y + 1, cz, { x: bx, z: bz })) {
+        noteFloodedFace(ctx.state, bx, feet.y, bz, dir);
+        last = "lateral aquifer behind the stair face";
+        turnAway();
+        continue;
+      }
       const hardCell = [foot, head, above, cell(0)].some((b) => ascentClass(b.name) === "hard");
       if (hardCell || ascentClass(above.name) === "falling") { turnAway(); continue; }
       // Gravel/sand collapses into the freshly opened 1x2 face; dig it with a
@@ -663,6 +714,17 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         if (!dug?.ok && !open(blockAt(bot, cx, feet.y + dy, cz))) { opened = false; break; }
       }
       if (!opened) { turnAway(); continue; }
+      const breached = ascentClass(cell(1).name) === "hard" || ascentClass(cell(2).name) === "hard";
+      if (breached) {
+        noteFloodedFace(ctx.state, bx, feet.y, bz, dir);
+        await sealBreachCell(bot, ctx, { x: cx, y: feet.y + 2, z: cz }, guard, within);
+        if (ascentClass(cell(1).name) === "hard") {
+          await sealBreachCell(bot, ctx, { x: cx, y: feet.y + 1, z: cz }, guard, within);
+        }
+        last = "opened a lateral water pocket — sealed and turned away";
+        turnAway();
+        continue;
+      }
       const floor = cell(0);
       const under = cell(-1);
       if (open(floor.block)) {

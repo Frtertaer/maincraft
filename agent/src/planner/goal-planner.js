@@ -8,9 +8,15 @@ import { createOverworldPortalStage } from "../stages/overworld/portal.js";
 import { lavaEscape } from "../progression.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
+const LOW_AIR_BUDGET_MS = 11000;
+const LOW_AIR_DIG_MS = 2200;
+const LOW_AIR_DIG_CANDIDATES = 3;
+const LOW_AIR_REPEAT_M = 1.5;
+const LOW_AIR_RETREAT_RADIUS = 3;
 
 const WATER_BLOCK_RE = /water|bubble_column|kelp|seagrass/;
 const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
+const SEAL_BLOCK_RE = /^(cobblestone|cobbled_deepslate|blackstone|andesite|diorite|granite|stone|dirt)$/;
 const EMERGENCY_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|obsidian|infested_[a-z0-9_]+)$/;
 
 function emergencySleep(ms) {
@@ -37,6 +43,31 @@ function emergencyWater(block) {
   return WATER_BLOCK_RE.test(String(block?.name || ""));
 }
 
+// Water block-state levels 1..7 are flowing films whose real surface sits
+// below the top of the block; treating the whole cube as water kept low-air
+// firing forever at the surface of a 1-deep film. Source (0), falling (8)
+// and water columns with water above them fill the cube.
+function emergencyWaterTop(block) {
+  if (!block) return null;
+  const name = String(block?.name || "");
+  let props = null;
+  try {
+    props = typeof block?.getProperties === "function" ? block.getProperties() : block?.stateProperties || block?.properties;
+  } catch {
+    props = null;
+  }
+  if (!emergencyWater(block)) {
+    // Glow lichen/seagrass-style waterlogged cells still drown a head inside
+    // them even though the block id is not `water`.
+    const waterlogged = props?.waterlogged === true || props?.waterlogged === "true";
+    return waterlogged ? 1 : null;
+  }
+  if (/bubble_column|kelp|seagrass/.test(name)) return 1;
+  const level = Number(props?.level);
+  if (!Number.isFinite(level) || level <= 0 || level >= 8) return 1;
+  return (8 - level) / 9;
+}
+
 function emergencyAir(block) {
   return !!block && AIR_BLOCK_RE.test(String(block.name || ""));
 }
@@ -58,20 +89,25 @@ function dryEscapeCell(bot, cell) {
   return emergencyAir(foot) && emergencyAir(head) && emergencySolid(floor);
 }
 
-function findDryEscapeCell(bot) {
+function findDryEscapeCell(bot, extra = null) {
   const feet = emergencyFloorPoint(bot?.entity?.position);
   if (!feet) return null;
   const candidates = [];
-  for (let dx = -4; dx <= 4; dx += 1) {
-    for (let dz = -4; dz <= 4; dz += 1) {
+  for (let dx = -LOW_AIR_RETREAT_RADIUS; dx <= LOW_AIR_RETREAT_RADIUS; dx += 1) {
+    for (let dz = -LOW_AIR_RETREAT_RADIUS; dz <= LOW_AIR_RETREAT_RADIUS; dz += 1) {
       if (!dx && !dz) continue;
-      if (Math.hypot(dx, dz) > 4) continue;
-      for (const dy of [0, 1, 2, -1]) {
+      if (Math.hypot(dx, dz) > LOW_AIR_RETREAT_RADIUS) continue;
+      for (const dy of [0, 1, -1, 2, -2, -3]) {
         const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
         if (!dryEscapeCell(bot, cell)) continue;
         candidates.push({ ...cell, score: Math.hypot(dx, dz) + Math.abs(dy) * 0.7 - dy * 0.15 });
       }
     }
+  }
+  // The dry stair step the bot came from can sit one or two blocks further
+  // back than the blind scan; remember and prefer it while it stays dry.
+  if (extra && pointDistance(feet, extra) <= 8 && dryEscapeCell(bot, extra)) {
+    candidates.push({ x: extra.x, y: extra.y, z: extra.z, score: Math.hypot(extra.x - feet.x, extra.z - feet.z) + Math.abs(extra.y - feet.y) * 0.7 - 1 });
   }
   candidates.sort((a, b) => a.score - b.score);
   return candidates[0] || null;
@@ -107,6 +143,37 @@ function emergencyDigCandidates(bot) {
       const behind = emergencyBlockAt(bot, first.x + dx, first.y, first.z + dz);
       if (emergencyWater(behind) || /lava/.test(String(behind?.name || ""))) continue;
       out.push({ ...first, dx, dz, score: (dy === 1 ? 0 : dy === 2 ? 0.4 : 1) });
+    }
+  }
+  return out.sort((a, b) => a.score - b.score);
+}
+
+// A breach is a water cell next to the bot's tunnel that has a solid face to
+// place against. Sealing the source above the feet stops the flow instead of
+// letting the low-air escape dig deeper into the aquifer.
+function emergencySealCandidates(bot) {
+  const feet = emergencyFloorPoint(bot?.entity?.position);
+  if (!feet) return [];
+  const out = [];
+  const faces = [[0, -1, 0], [0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, 1, 0]];
+  for (let dy = 0; dy <= 2; dy += 1) {
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!dx && !dz && dy === 0) continue;
+      const x = feet.x + dx;
+      const y = feet.y + dy;
+      const z = feet.z + dz;
+      const wet = emergencyBlockAt(bot, x, y, z);
+      if (!emergencyWater(wet)) continue;
+      // Never fill the cell holding the bot's feet/head: that would shove a
+      // cobble into the hitbox instead of stopping the inflow.
+      if ((x === feet.x && z === feet.z && (y === feet.y || y === feet.y + 1))) continue;
+      for (const [fx, fy, fz] of faces) {
+        const ref = { x: x + fx, y: y + fy, z: z + fz };
+        if (!emergencySolid(emergencyBlockAt(bot, ref.x, ref.y, ref.z))) continue;
+        const source = emergencyWaterTop(wet) === 1 ? 0 : 2;
+        out.push({ x, y, z, ref, face: { x: -fx, y: -fy, z: -fz }, score: source + Math.abs(dy - 1) * 0.5 });
+        break;
+      }
     }
   }
   return out.sort((a, b) => a.score - b.score);
@@ -149,6 +216,7 @@ export class UtilityGoalPlanner {
     log = () => {},
     hysteresis = 0.12,
     cooldownMs = 45000,
+    lowAirBudgetMs = LOW_AIR_BUDGET_MS,
     now = Date.now,
   } = {}) {
     this.modules = [];
@@ -160,6 +228,7 @@ export class UtilityGoalPlanner {
     this.log = log;
     this.hysteresis = Math.max(0, Number(hysteresis) || 0);
     this.cooldownMs = Math.max(1000, Number(cooldownMs) || 45000);
+    this.lowAirBudgetMs = Math.max(500, Number(lowAirBudgetMs) || LOW_AIR_BUDGET_MS);
     this.now = now;
     this.bot = null;
     this.mcData = null;
@@ -168,6 +237,10 @@ export class UtilityGoalPlanner {
     this.lastModuleId = null;
     this.lastModuleAt = 0;
     this.lastEstimate = null;
+    this._lastDrySafe = null;
+    this._lowAirLast = null;
+    this._lowAirRepeats = 0;
+    this._lowAirDigShift = 0;
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
     this._routeCooldownMeta = new Map();
@@ -225,14 +298,40 @@ export class UtilityGoalPlanner {
   _headSubmerged(bot = this.bot) {
     const pos = bot?.entity?.position;
     if (!pos) return false;
-    const eye = emergencyBlockAt(bot, pos.x, pos.y + 1.62, pos.z);
-    return emergencyWater(eye);
+    const eyeY = Number(pos.y) + Number(bot?.entity?.eyeHeight ?? 1.62);
+    const x = Math.floor(Number(pos.x));
+    const y = Math.floor(eyeY);
+    const z = Math.floor(Number(pos.z));
+    const block = emergencyBlockAt(bot, x, y, z);
+    const top = emergencyWaterTop(block);
+    if (top == null) return false;
+    // A water block with water directly above it is a full column; a lone
+    // level 1..7 film only reaches partway up the cube.
+    if (emergencyWater(emergencyBlockAt(bot, x, y + 1, z))) return true;
+    return eyeY < y + top - 1e-4;
+  }
+
+  _noteDryFoot(bot = this.bot) {
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet || this._headSubmerged(bot)) return;
+    if (!emergencySolid(emergencyBlockAt(bot, feet.x, feet.y - 1, feet.z))) return;
+    this._lastDrySafe = { ...feet, at: Date.now() };
+  }
+
+  _noteLowAirAttempt(start) {
+    const same = !!start && !!this._lowAirLast && pointDistance(start, this._lowAirLast) < LOW_AIR_REPEAT_M;
+    this._lowAirRepeats = same ? this._lowAirRepeats + 1 : 0;
+    this._lowAirLast = start ? { x: Number(start.x), y: Number(start.y), z: Number(start.z) } : null;
+    if (this._lowAirRepeats > 0) this._lowAirDigShift += 1;
+    return this._lowAirRepeats;
   }
 
   _emergencyReason(snapshot, bot = this.bot) {
     if (!snapshot) return null;
     if (snapshot.lava?.feet || snapshot.lava?.head) return "lava-contact";
-    if ((snapshot.oxygenLevel != null && snapshot.oxygenLevel <= 4) || this._headSubmerged(bot)) return "low-air";
+    // oxygenLevel can stay stale at 2..4 after surfacing; only a head that is
+    // actually below the fluid surface is a low-air emergency.
+    if (this._headSubmerged(bot)) return "low-air";
     if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
     if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
     const contact = snapshot.criticalContact;
@@ -313,11 +412,21 @@ export class UtilityGoalPlanner {
     return pointDistance(start, endPos);
   }
 
-  async _digEmergencyAirPocket(bot, token) {
+  _remainingLowAirMs(t0) {
+    return Math.max(0, this.lowAirBudgetMs - (Date.now() - t0));
+  }
+
+  async _digEmergencyAirPocket(bot, token, t0, shift = 0) {
     if (typeof bot?.dig !== "function") return null;
-    for (const candidate of emergencyDigCandidates(bot).slice(0, 4)) {
+    const all = emergencyDigCandidates(bot);
+    if (!all.length) return null;
+    const ordered = [];
+    for (let i = 0; i < all.length; i += 1) ordered.push(all[(i + shift) % all.length]);
+    for (const candidate of ordered.slice(0, LOW_AIR_DIG_CANDIDATES)) {
       let dug = 0;
       for (let depth = 1; depth <= 2; depth += 1) {
+        const remaining = this._remainingLowAirMs(t0);
+        if (remaining < 500) return null;
         const cell = {
           x: candidate.x + candidate.dx * (depth - 1),
           y: candidate.y,
@@ -330,8 +439,16 @@ export class UtilityGoalPlanner {
         if (!emergencyDiggable(block)) break;
         try {
           this.control.assertOwner(token);
+          // Mineflayer's digTime divides by 5 for an eye in water and again
+          // for not being on the ground: without the best tool the 6.5s cap
+          // expired forever and the act burned 4x6.5s on one cell.
+          try {
+            if (typeof bot.tool?.equipForBlock === "function") await bot.tool.equipForBlock(block);
+          } catch {
+            /* digging still works bare-handed, just slower */
+          }
           await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
-          await boundedEmergencyPromise(bot.dig(block), 6500, "emergency air dig timeout");
+          await boundedEmergencyPromise(bot.dig(block), Math.min(LOW_AIR_DIG_MS, remaining), "emergency air dig timeout");
           dug += 1;
         } catch {
           try {
@@ -362,31 +479,91 @@ export class UtilityGoalPlanner {
     return null;
   }
 
-  async _activeLowAirEscape(bot, token) {
-    const startPos = bot?.entity?.position;
-    const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
-    const target = findDryEscapeCell(bot);
-    if (target) {
-      const steered = await this._steerEmergencyEscape(bot, token, target);
-      if (steered.close || steered.moved >= 0.2) {
-        return { ok: true, message: `swimming toward dry air ${target.x},${target.y},${target.z}`, shifted: steered.moved };
+  async _sealWaterBreach(bot, token, t0) {
+    if (typeof bot?.placeBlock !== "function" || !bot?.inventory?.items) return null;
+    const item = bot.inventory.items().find((it) => SEAL_BLOCK_RE.test(String(it?.name || "")));
+    if (!item) return null;
+    let placed = 0;
+    let first = null;
+    for (const cell of emergencySealCandidates(bot).slice(0, 2)) {
+      if (this._remainingLowAirMs(t0) < 900) break;
+      this.control.assertOwner(token);
+      // The previous placement may already have drained this cell.
+      if (!emergencyWater(emergencyBlockAt(bot, cell.x, cell.y, cell.z))) continue;
+      try {
+        await bot.equip?.(item, "hand");
+        const ref = emergencyBlockAt(bot, cell.ref.x, cell.ref.y, cell.ref.z);
+        if (!ref) continue;
+        await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
+        await boundedEmergencyPromise(
+          bot.placeBlock(ref, new Vec3(cell.face.x, cell.face.y, cell.face.z)),
+          Math.min(2600, this._remainingLowAirMs(t0)),
+          "emergency seal timeout",
+        );
+        const now = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+        if (now && !emergencyWater(now)) {
+          placed += 1;
+          first = first || { x: cell.x, y: cell.y, z: cell.z };
+        }
+      } catch {
+        try {
+          bot.stopDigging?.();
+        } catch {
+          /* no dig in flight */
+        }
       }
     }
+    return placed ? { ok: true, placed, ...first } : null;
+  }
 
-    if (openWaterColumn(bot)) {
-      const risen = await this._swimUpEmergency(bot, token);
-      if (risen >= 0.1 || !this._headSubmerged(bot)) return { ok: true, message: "swimming up toward air", shifted: risen };
+  async _activeLowAirEscape(bot, token) {
+    const t0 = Date.now();
+    const startPos = bot?.entity?.position;
+    const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
+    const repeats = this._noteLowAirAttempt(start);
+    const moved = () => Math.max(0, pointDistance(start, bot?.entity?.position));
+    const done = (message) => ({ ok: true, message, shifted: moved() });
+
+    // Two low-air acts that end on the same cell rotate the strategy order:
+    // a repeated dig into the same wall must not burn the whole air budget.
+    const retreat = async () => {
+      const target = findDryEscapeCell(bot, this._lastDrySafe);
+      if (!target) return null;
+      const steered = await this._steerEmergencyEscape(bot, token, target);
+      if (steered.close || steered.moved >= 0.2) {
+        return done(`retreated to dry air ${target.x},${target.y},${target.z}`);
+      }
+      return null;
+    };
+    const seal = async () => {
+      const sealed = await this._sealWaterBreach(bot, token, t0);
+      return sealed ? done(`sealed water breach at ${sealed.x ?? "?"},${sealed.y ?? "?"},${sealed.z ?? "?"}`) : null;
+    };
+    const dig = async () => {
+      const dug = await this._digEmergencyAirPocket(bot, token, t0, this._lowAirDigShift);
+      return dug?.ok ? done(`dug emergency air pocket at ${dug.x},${dug.y},${dug.z} dug=${dug.dug || 1}`) : null;
+    };
+    const swimOpen = async () => {
+      if (!openWaterColumn(bot) || this._remainingLowAirMs(t0) < 700) return null;
+      const risen = await this._swimUpEmergency(bot, token, Math.min(620, this._remainingLowAirMs(t0)));
+      return risen >= 0.1 || !this._headSubmerged(bot) ? done("swimming up toward air") : null;
+    };
+    const swimForce = async () => {
+      if (this._remainingLowAirMs(t0) < 500) return null;
+      const remaining = Math.min(420, this._remainingLowAirMs(t0));
+      const risen = await this._swimUpEmergency(bot, token, remaining);
+      const shifted = Math.max(risen, moved());
+      return shifted >= 0.1 || !this._headSubmerged(bot) ? done("forcing upward swim for air") : null;
+    };
+    const order = repeats > 0
+      ? [seal, dig, retreat, swimOpen, swimForce]
+      : [retreat, seal, swimOpen, dig, swimForce];
+    for (const strategy of order) {
+      if (this._remainingLowAirMs(t0) < 400) break;
+      const result = await strategy();
+      if (result) return result;
     }
-
-    const dug = await this._digEmergencyAirPocket(bot, token);
-    if (dug?.ok) {
-      const shift = pointDistance(start, bot?.entity?.position);
-      return { ok: true, message: `dug emergency air pocket at ${dug.x},${dug.y},${dug.z} dug=${dug.dug || 1}`, shifted: shift };
-    }
-
-    const risen = await this._swimUpEmergency(bot, token, 420);
-    const shifted = Math.max(risen, pointDistance(start, bot?.entity?.position));
-    if (shifted >= 0.1 || !this._headSubmerged(bot)) return { ok: true, message: "forcing upward swim for air", shifted };
+    const shifted = moved();
     return { ok: false, message: "no dry air route; continuing upward swim", shifted };
   }
 
@@ -580,6 +757,7 @@ export class UtilityGoalPlanner {
     if (state) state.plannerModuleOwned = this.modules.some((module) => this._moduleRunnable(module, baseCtx));
 
     const emergency = this._emergencyReason(snapshot, bot);
+    this._noteDryFoot(bot);
     this._lastSnapshotHp = snapshot.hp;
     if (emergency) {
       const result = await this._emergencyStep(bot, emergency);

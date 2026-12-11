@@ -17,6 +17,7 @@ import {
 import { equipArmorPreservingGold, equipmentStep, findSafeIronOre, portalSuppressedBot } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
 import { createOverworldPortalStage } from "../src/stages/overworld/portal.js";
+import { ascentLateralFluid, scanEscapeRun } from "../src/stages/overworld/ascent.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
 import { CombatReflex } from "../src/combat-reflex.js";
@@ -2034,6 +2035,201 @@ test("low-air emergency actively swims toward air and returns acted instead of y
   assert.ok(logs.some((line) => /goal=emergency stage=planner\.emergency status=acted reason=low-air/.test(line)), logs.join(" | "));
 });
 
+test("stale oxygenLevel at 2 does not trigger low-air while the head is dry", async () => {
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 64, 0], oxygenLevel: 2 });
+  bot.blockAt = (pos) => {
+    const y = Math.floor(pos.y);
+    return {
+      name: y <= 63 ? "stone" : "air",
+      boundingBox: y <= 63 ? "block" : "empty",
+      position: new Vec3(Math.floor(pos.x), y, Math.floor(pos.z)),
+    };
+  };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, message: "legacy ran" };
+    },
+    modules: [],
+    log: (line) => logs.push(line),
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(legacyCalls, 1, "dry head falls through to the normal goal/legacy path");
+  assert.doesNotMatch(String(out.message || ""), /low-air/);
+  assert.equal(logs.some((line) => /reason=low-air/.test(line)), false, logs.join(" | "));
+});
+
+test("low-air uses the real fluid surface: a level-1 film is dry above 65.778", () => {
+  const planner = createUtilityPlanner({ progressionStep: async () => ({ ok: true }), modules: [] });
+  const film = (level) => ({
+    name: "water",
+    boundingBox: "empty",
+    getProperties: () => ({ level: String(level) }),
+    position: new Vec3(0, 65, 0),
+  });
+  const bot = makeBot({ position: [0, 64.2, 0] });
+  const world = (block) => (pos) => {
+    const y = Math.floor(pos.y);
+    if (y === 65 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0) return block;
+    return {
+      name: y <= 64 ? "stone" : "air",
+      boundingBox: y <= 64 ? "block" : "empty",
+      position: new Vec3(Math.floor(pos.x), y, Math.floor(pos.z)),
+    };
+  };
+  bot.blockAt = world(film(1));
+  assert.equal(planner._headSubmerged(bot), false, "eye 65.82 sits above the 65.778 film surface");
+
+  bot.entity.position = new Vec3(0, 64, 0);
+  assert.equal(planner._headSubmerged(bot), true, "eye 65.62 sits below the 65.778 film surface");
+
+  bot.blockAt = world(film(0));
+  bot.entity.position = new Vec3(0, 64.2, 0);
+  assert.equal(planner._headSubmerged(bot), true, "a source block fills the whole cube");
+});
+
+test("low-air escape is hard-bounded instead of burning four 6.5s dig timeouts", async () => {
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 41, 0] });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const wet = x === 0 && z === 0 && (y === 41 || y === 42);
+    return {
+      name: wet ? "water" : "stone",
+      boundingBox: wet ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  let digs = 0;
+  bot.dig = () => {
+    digs += 1;
+    return new Promise(() => {});
+  };
+  let legacyCalls = 0;
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, message: "legacy must not run" };
+    },
+    modules: [],
+    lowAirBudgetMs: 900,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+
+  const t0 = Date.now();
+  const out = await planner.step();
+  const elapsed = Date.now() - t0;
+
+  assert.equal(out.status, "acted");
+  assert.equal(out.reason, "low-air-escape");
+  assert.ok(elapsed < 1800, `low-air act must respect its budget, took ${elapsed}ms`);
+  assert.ok(digs >= 1 && digs <= 2, `one bounded dig pass instead of 4x6.5s, dug=${digs}`);
+  assert.equal(legacyCalls, 0, "the emergency owns the beat");
+});
+
+test("low-air seals the lateral water source instead of digging the same wall forever", async () => {
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 41, 0] });
+  const world = new Map();
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const stone = (x, y, z) => ({ name: "stone", boundingBox: "block", position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)) });
+  const water = (x, y, z, level) => ({
+    name: "water",
+    boundingBox: "empty",
+    getProperties: () => ({ level: String(level) }),
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+  });
+  // Forensic shape: falling water at the feet, a level-0 source one block west
+  // at head level, solid dirt/andesite floor and ceiling, no dry cell nearby.
+  world.set(keyOf(0, 41, 0), water(0, 41, 0, 8));
+  world.set(keyOf(0, 42, 0), water(0, 42, 0, 0));
+  world.set(keyOf(-1, 42, 0), water(-1, 42, 0, 0));
+  world.set(keyOf(-1, 41, 0), stone(-1, 41, 0));
+  bot.blockAt = (pos) => world.get(keyOf(pos.x, pos.y, pos.z)) || stone(pos.x, pos.y, pos.z);
+  bot.inventory.slots[9] = { ...item("cobblestone", 16), slot: 9 };
+  const seals = [];
+  bot.placeBlock = async (ref, face) => {
+    const target = [ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z];
+    seals.push(target);
+    world.set(keyOf(...target), stone(...target));
+  };
+  let digs = 0;
+  bot.dig = () => {
+    digs += 1;
+    return new Promise(() => {});
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 2000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("test");
+
+  try {
+    const out = await planner._activeLowAirEscape(bot, token);
+    assert.match(out.message, /sealed water breach/);
+    assert.ok(
+      seals.some(([x, y, z]) => x === -1 && y === 42 && z === 0),
+      `the source cell is cobbled over: ${JSON.stringify(seals)}`
+    );
+    assert.equal(normalizeTestName(world.get(keyOf(-1, 42, 0)).name), "stone");
+    assert.equal(digs, 0, "a sealed source beats digging blindly into the aquifer");
+  } finally {
+    control.release(token);
+  }
+});
+
+test("repeated low-air acts on the same cell rotate the dig wall instead of replaying it", async () => {
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 41, 0] });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const wet = x === 0 && z === 0 && (y === 41 || y === 42);
+    return {
+      name: wet ? "water" : "stone",
+      boundingBox: wet ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  const digs = [];
+  bot.dig = (block) => {
+    digs.push(`${block.position.x},${block.position.y},${block.position.z}`);
+    return new Promise(() => {});
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 900,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("test");
+
+  try {
+    const elapsed = [];
+    for (let i = 0; i < 3; i += 1) {
+      const t0 = Date.now();
+      await planner._activeLowAirEscape(bot, token);
+      elapsed.push(Date.now() - t0);
+    }
+    assert.ok(elapsed.every((ms) => ms < 1800), `every repeat stays bounded: ${elapsed}`);
+    assert.equal(planner._lowAirRepeats, 2, "two consecutive same-cell attempts are detected");
+    assert.equal(new Set(digs).size >= 3, true, `the wall rotates instead of cycling one cell: ${digs}`);
+  } finally {
+    control.release(token);
+  }
+});
+
 function overworldPortalKitBot(extraInventory = []) {
   return makeBot({
     dimension: "minecraft:overworld",
@@ -2534,6 +2730,59 @@ test("barricaded stair sides with a dry column above pillar up 4+ blocks instead
     false,
     "the blocked stair never walks sideways through the water at y=40..41"
   );
+});
+
+test("scanEscapeRun refuses to tunnel alongside a hidden lateral water cell", () => {
+  const read = (withWater) => (x, y, z) => {
+    if (withWater && x === 1 && y === 28 && z === -1) return { name: "water", solid: false };
+    return { name: "stone", solid: true };
+  };
+  const start = { x: 0, y: 27, z: 0 };
+
+  assert.equal(ascentLateralFluid(read(true), 1, 27, 0, start), true);
+  assert.equal(ascentLateralFluid(read(false), 1, 27, 0, start), false);
+  assert.equal(scanEscapeRun(read(true), start, [1, 0], 8).length, 0, "the aquifer-adjacent run is refused");
+  assert.equal(scanEscapeRun(read(false), start, [1, 0], 8).length, 8, "the dry control still tunnels");
+});
+
+test("surface ascent turns the stair when a water pocket sits behind the next face side wall", async () => {
+  const { bot, actions, executeAction } = blockedAscentRun({ water: [[2, 28, 0]] });
+  const state = {};
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const moves = actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 6);
+  assert.deepEqual([moves[0].x, moves[0].y, moves[0].z], [0.5, 28, 1.5], "the lateral aquifer rotates the stair south");
+  assert.ok(moves.every((action) => action.x === 0.5 && action.z >= 1.5), `the climb keeps the turned direction: ${JSON.stringify(moves)}`);
+  assert.equal(
+    actions.some((action) => action.type === "dig" && Math.floor(action.x) === 1 && Math.floor(action.z) === 0),
+    false,
+    "the east side wall in front of the aquifer is never breached"
+  );
+  assert.equal(state._portalAscentFlooded?.["0,27,0"]?.dir, 0, "the refused east face is blacklisted for the next beat");
+});
+
+test("water that appears in a freshly dug ascent cell seals the breach and blacklists the direction", async () => {
+  const { bot, actions, executeAction, wet } = blockedAscentRun({ water: [] });
+  const wrapped = async (b, action) => {
+    if (action.type === "dig" && action.x === 1 && action.z === 0 && (action.y === 28 || action.y === 29)) {
+      wet.add(`${action.x},${action.y},${action.z}`);
+      return { ok: true, message: "dug into a lateral water pocket" };
+    }
+    return executeAction(b, action);
+  };
+  const state = {};
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, wrapped);
+
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const moves = actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 6);
+  assert.ok(moves.every((action) => !(Math.floor(action.x) === 1 && Math.floor(action.z) === 0)), "the flooded east face is never walked");
+  assert.deepEqual([moves[0].x, moves[0].y, moves[0].z], [0.5, 28, 1.5]);
+  assert.equal(state._portalAscentFlooded?.["0,27,0"]?.dir, 0, "the breached direction is remembered");
 });
 
 test("a genuinely sealed ascent cell returns blocked instead of spamming fake acted", async () => {
