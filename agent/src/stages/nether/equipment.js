@@ -197,12 +197,6 @@ export function findSafeGoldOre(bot, maxDistance = 32) {
   }
 }
 
-function legacyStageResult(result) {
-  return result?.ok
-    ? acted(result.message || "legacy supply step", { reason: "legacy-supply", milestone: result.milestone, telemetry: result.telemetry })
-    : blocked(result?.message || "legacy supply step failed", { reason: "legacy-supply-failed" });
-}
-
 /** Hide nether_portal blocks from a legacy supply delegate until the core kit
  * is complete. The legacy phase machine may otherwise run its portal-entering
  * branch as a side effect of an overworld resupply call. */
@@ -2397,7 +2391,10 @@ export async function equipmentStep(bot, ctx) {
   }
   if (missingGold && count(snapshot, bot, "gold_ingot") >= GOLD_HELMET_INGOT_COST && mcData?.itemsByName?.golden_helmet) {
     const crafted = await craftEquipmentItem(bot, ctx, "golden_helmet", 1);
-    if (crafted?.ok) return acted("crafted golden_helmet", { phase: "nether_prep", reason: "craft-gold-helmet", milestone: "GOLD_HELMET" });
+    if (crafted?.ok) {
+      const equipped = await equipCraftedArmorPiece(bot, ctx, "golden_helmet");
+      return acted(`crafted golden_helmet${equipped ? "; equipped" : ""}`, { phase: "nether_prep", reason: "craft-gold-helmet", milestone: "GOLD_HELMET" });
+    }
     const relocated = relocateCraftStage(crafted);
     if (relocated) return relocated;
   }
@@ -2446,11 +2443,14 @@ export async function equipmentStep(bot, ctx) {
     });
   }
 
-  if (ctx.legacyAdapter) {
-    const legacy = await ctx.legacyAdapter.step(bot, mcData, state, log);
-    return legacyStageResult(legacy);
-  }
-  return waiting(`waiting for expedition kit ${before.missing.join("+")}`, { phase: "nether_prep", reason: "kit-waiting" });
+  // Once the core overworld kit is complete there is no remaining legacy
+  // supply work here: overworld.portal owns entry, and missing gold is a
+  // Nether-side equipment goal. In particular this path must never reopen
+  // phaseDiamond merely because golden_helmet is absent.
+  return waiting(`core kit ready; enter_nether before remaining gold work (${before.missing.join("+") || "none"})`, {
+    phase: "portal",
+    reason: "enter-nether-next",
+  });
 }
 
 export function needsOverworldResupply(snapshot) {

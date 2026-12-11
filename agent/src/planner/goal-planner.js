@@ -4,6 +4,8 @@ import { LegacyAdapter } from "./legacy.js";
 import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
 import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, acted, yielded } from "./stage.js";
 import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
+import { createOverworldPortalStage } from "../stages/overworld/portal.js";
+import { lavaEscape } from "../progression.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
 
@@ -411,7 +413,14 @@ export class UtilityGoalPlanner {
           reason: "low-air-escape",
         });
       }
-      if (/lava|air/.test(reason)) {
+      if (reason === "lava-contact") {
+        const escaped = await lavaEscape(bot, this.mcData, this.log, this.state).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+        return acted(`emergency lava-contact — ${escaped?.message || (escaped?.ok ? "out of lava" : "still in lava")}`, {
+          phase: this._phase(bot, this.state),
+          reason: "lava-escape",
+        });
+      }
+      if (/air/.test(reason)) {
         try {
           bot.setControlState?.("jump", true);
         } catch {
@@ -575,7 +584,9 @@ export class UtilityGoalPlanner {
     if (emergency) {
       const result = await this._emergencyStep(bot, emergency);
       this._logPlannerTransition({ goal: "emergency", stage: "planner.emergency", status: result.status, reason: emergency });
-      return toProgressionResult(result, phase);
+      const emergencyResult = toProgressionResult(result, phase);
+      if (result.reason != null) emergencyResult.reason = result.reason;
+      return emergencyResult;
     }
 
     const now = this.now();
@@ -657,7 +668,9 @@ export class UtilityGoalPlanner {
     this.lastModuleId = chosen.module.id;
     this.lastModuleAt = now;
     this.lastEstimate = chosen.estimate;
-    return toProgressionResult({ phase, ...result }, phase);
+    const progressionResult = toProgressionResult({ phase, ...result }, phase);
+    if (result.reason != null) progressionResult.reason = result.reason;
+    return progressionResult;
   }
 
   /** True while a migrated module is the incumbent; used to keep the old LLM brain out of its body window. */
@@ -668,7 +681,7 @@ export class UtilityGoalPlanner {
 
 export function createUtilityPlanner({ progressionStep, detectPhase = null, log = () => {}, modules = null, ...opts } = {}) {
   const legacyAdapter = new LegacyAdapter(progressionStep);
-  const plannerModules = modules || [createNetherExpeditionStage()];
+  const plannerModules = modules || [createOverworldPortalStage(), createNetherExpeditionStage()];
   return new UtilityGoalPlanner({
     modules: plannerModules,
     legacyAdapter,

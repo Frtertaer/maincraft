@@ -1,4 +1,4 @@
-import { defineStage, acted, blocked, done, waiting } from "../../planner/stage.js";
+import { defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension } from "../../planner/snapshot.js";
 import { equipmentDeficits, equipmentStep, needsOverworldResupply } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
@@ -17,10 +17,12 @@ function split3SurfaceKit(snapshot) {
   );
 }
 
-function legacyAsStage(result) {
-  return result?.ok
-    ? acted(result.message || "legacy overworld/portal step", { milestone: result.milestone, telemetry: result.telemetry })
-    : blocked(result?.message || "legacy overworld/portal step failed", { reason: "legacy-supply" });
+function goldHelmetPrepAvailable(snapshot) {
+  if (snapshot?.armor?.hasGoldHelmet === true) return false;
+  return (
+    countExact(snapshot, "golden_helmet") > 0 ||
+    countExact(snapshot, "gold_ingot") + Math.floor((countExact(snapshot, "gold_nugget") || 0) / 9) >= 5
+  );
 }
 
 function posOf(value) {
@@ -44,23 +46,11 @@ function dist(a, b) {
   return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z));
 }
 
-async function legacyStepAsStage(bot, ctx) {
-  if (!ctx.legacyAdapter) return blocked("legacy adapter unavailable for overworld preparation", { reason: "legacy-missing" });
-  const deficits = equipmentDeficits(ctx.snapshot);
-  if (!deficits.coreReady) {
-    return waiting(`overworld armor preparation held by expedition: ${deficits.coreMissing.join("+") || "armor"}`, {
-      phase: "nether_prep",
-      reason: "armor-prep-hold",
-    });
-  }
-  return legacyAsStage(await ctx.legacyAdapter.step(bot, ctx.mcData, ctx.state, ctx.log));
-}
-
 /**
  * Milestone-1 prepared Nether expedition. This is deliberately a stage, not
  * a copy of progression.js: it sequences the migrated concerns (kit, gold
- * helmet, conservative barter, travel, prepared blaze fight) and uses the
- * sole legacy adapter only for still-unmigrated overworld/portal supply work.
+ * helmet, conservative barter, travel, prepared blaze fight). Overworld
+ * portal entry is owned by overworld.portal, not by the legacy supply ladder.
  */
 export function createNetherExpeditionStage() {
   return defineStage({
@@ -82,6 +72,15 @@ export function createNetherExpeditionStage() {
       if ((countExact(snapshot, "blaze_rod") || 0) >= 7) return { deficit: 0, cost: 1, utility: 0, goal: "done" };
       const eq = equipmentDeficits(snapshot);
       if (!eq.coreReady) return { deficit: 10, cost: 180, utility: 10 / 180, goal: "armor_shield_food" };
+      const inNether = isNetherDimension(snapshot?.dimension);
+      // In the overworld the gold helmet is only an immediate convenience
+      // craft when its materials are already aboard. Without them the direct
+      // overworld.portal stage owns enter_nether; gold ore/nuggets are a
+      // Nether-side expedition concern, never a legacy phaseDiamond detour.
+      if (!inNether) {
+        if (goldHelmetPrepAvailable(snapshot)) return { deficit: 5, cost: 20, utility: 0.25, goal: "gold_helmet" };
+        return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
+      }
       if (!snapshot?.armor?.hasGoldHelmet) return { deficit: 8, cost: 90, utility: 8 / 90, goal: "gold_helmet" };
       if (!barterComplete(snapshot)) return { deficit: 7, cost: 150, utility: 7 / 150, goal: "fire_resistance_barter" };
       const rods = countExact(snapshot, "blaze_rod") || 0;
@@ -105,7 +104,8 @@ export function createNetherExpeditionStage() {
       }
 
       const initialDeficits = equipmentDeficits(snapshot);
-      if (!initialDeficits.ready) {
+      const overworldGoldPrep = !inNether && goldHelmetPrepAvailable(snapshot);
+      if (!initialDeficits.ready && (!initialDeficits.coreReady || inNether || overworldGoldPrep)) {
         const equipment = await equipmentStep(bot, ctx);
         if (equipment.status === "blocked" && inNether) {
           return await travelStep(bot, ctx, "resupply");
@@ -113,12 +113,14 @@ export function createNetherExpeditionStage() {
         return { phase: "nether_prep", ...equipment };
       }
 
-      // Fully prepared but still outside: the portal/overworld ladder is the
-      // unmigrated part of Milestone 1. This is the sole legacy call in this
-      // planner step and it happens before any Nether combat goal exists.
+      // Core-ready overworld preparation ends here. overworld.portal owns the
+      // enter_nether goal directly; a missing gold helmet is mined/crafted in
+      // the Nether and must never reopen progression.js phaseDiamond supply.
       if (!inNether) {
-        const legacy = await legacyStepAsStage(bot, ctx);
-        return { phase: ctx.phase || "portal", ...legacy };
+        return waiting("core kit ready — enter_nether is owned by overworld.portal", {
+          phase: "portal",
+          reason: "enter-nether-next",
+        });
       }
 
       if (needsOverworldResupply(snapshot)) {

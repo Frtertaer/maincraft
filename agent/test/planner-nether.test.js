@@ -16,6 +16,7 @@ import {
 } from "../src/planner/snapshot.js";
 import { equipArmorPreservingGold, equipmentStep, findSafeIronOre, portalSuppressedBot } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
+import { createOverworldPortalStage } from "../src/stages/overworld/portal.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
 import { CombatReflex } from "../src/combat-reflex.js";
@@ -2031,4 +2032,322 @@ test("low-air emergency actively swims toward air and returns acted instead of y
   assert.ok(controlWrites.some(([name, value]) => name === "forward" && value === true), "forward steering toward dry air is engaged");
   assert.equal(legacyCalls, 0);
   assert.ok(logs.some((line) => /goal=emergency stage=planner\.emergency status=acted reason=low-air/.test(line)), logs.join(" | "));
+});
+
+function overworldPortalKitBot(extraInventory = []) {
+  return makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("cobblestone", 24),
+      item("cooked_beef", 2),
+      ...extraInventory,
+    ],
+  });
+}
+
+function portalTestMcData() {
+  return {
+    itemsByName: { flint_and_steel: { id: 940 }, bucket: { id: 941 }, golden_helmet: { id: 942 } },
+    blocksByName: {
+      cobblestone: { boundingBox: "block" },
+      cobbled_deepslate: { boundingBox: "block" },
+      dirt: { boundingBox: "block" },
+      obsidian: { boundingBox: "block" },
+    },
+  };
+}
+
+async function runPortalStageStep(stage, bot, state, executeAction, extraCtx = {}) {
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("portal-test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  try {
+    return await stage.step(
+      bot,
+      plannerCtx(bot, state, control, token, tracker, {
+        executeAction,
+        mcData: portalTestMcData(),
+        ...extraCtx,
+      })
+    );
+  } finally {
+    control.release(token);
+  }
+}
+
+function installPortalWorld(bot) {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const overrides = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava|nether_portal)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: /^(water|lava)$/.test(name) ? { level: 0 } : {},
+    skyLight: 15,
+  });
+  const setBlock = (x, y, z, name) => overrides.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const hit = overrides.get(keyOf(x, y, z));
+    if (hit) return hit;
+    if (y === 63) return makeBlock("stone", x, y, z);
+    return makeBlock("air", x, y, z);
+  };
+  const scan = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    const out = [];
+    for (const block of overrides.values()) {
+      if (block.position.distanceTo(me) > maxDistance) continue;
+      if (opts.matching && !opts.matching(block)) continue;
+      out.push(block.position);
+      if (out.length >= (opts.count || 64)) break;
+    }
+    return out;
+  };
+  bot.findBlocks = (opts = {}) => scan(opts);
+  bot.findBlock = (opts = {}) => {
+    const first = scan({ ...opts, count: 1 })[0];
+    return first ? bot.blockAt(first) : null;
+  };
+  return { setBlock, overrides };
+}
+
+test("core-ready overworld chooses enter_nether, never gold_helmet legacy phaseDiamond (crash x1 regression)", async () => {
+  const bot = overworldPortalKitBot();
+  installPortalWorld(bot);
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const portal = createOverworldPortalStage({ castPortalLavaMold: async () => ({ ok: true, message: "cast must not start without lava" }) });
+  const injectedPortal = { ...portal, step: async (stageBot, ctx) => await portal.step(stageBot, { ...ctx, executeAction }) };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy phaseDiamond step" };
+    },
+    detectPhase: () => "diamond",
+    modules: [injectedPortal, createNetherExpeditionStage()],
+    log: (line) => logs.push(line),
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(out.status, "acted");
+  assert.equal(out.reason, "seek-lava-pool");
+  assert.equal(planner.lastEstimate?.goal, "enter_nether");
+  assert.notEqual(planner.lastEstimate?.goal, "gold_helmet");
+  assert.equal(legacyCalls, 0, "gold shortage must never reopen watchdog-prone legacy phaseDiamond");
+  assert.equal(state.plannerModuleOwned, true);
+  assert.ok(logs.some((line) => /goal=enter_nether stage=overworld\.portal/.test(line)), logs.join(" | "));
+  assert.ok(actions.some((action) => action.type === "goto"));
+});
+
+test("five overworld gold ingots craft and equip the helmet before portal entry", async () => {
+  const bot = overworldPortalKitBot([item("gold_ingot", 5)]);
+  installPortalWorld(bot);
+  const executeAction = async (_bot, action) => {
+    if (action.type === "craft" && action.item === "golden_helmet") {
+      removeInventoryCount(bot, "gold_ingot", 5);
+      addInventoryCount(bot, "golden_helmet", 1);
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const expedition = createNetherExpeditionStage();
+  const injectedExpedition = { ...expedition, step: async (stageBot, ctx) => await expedition.step(stageBot, { ...ctx, executeAction }) };
+  let legacyCalls = 0;
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy must stay closed" };
+    },
+    detectPhase: () => "diamond",
+    modules: [createOverworldPortalStage(), injectedExpedition],
+    log: () => {},
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(planner.lastEstimate?.goal, "gold_helmet");
+  assert.equal(out.reason, "craft-gold-helmet");
+  assert.match(out.message, /crafted golden_helmet; equipped/);
+  assert.ok((bot.equips || []).some((entry) => entry.item.name === "golden_helmet" && entry.dest === "head"));
+  assert.equal(legacyCalls, 0);
+});
+
+test("portal stage enters an already burning nether_portal", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  world.setBlock(0, 64, 0, "nether_portal");
+  world.setBlock(0, 65, 0, "nether_portal");
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+  const stage = createOverworldPortalStage();
+  setTimeout(() => {
+    bot.game.dimension = "minecraft:the_nether";
+  }, 180);
+
+  const result = await runPortalStageStep(stage, bot, {}, executeAction);
+
+  assert.equal(result.status, "done");
+  assert.equal(result.reason, "enter-nether-portal");
+  assert.equal(result.milestone, "PORTAL");
+  assert.equal(bot.game.dimension, "minecraft:the_nether");
+});
+
+test("portal stage builds and lights a 4x5 frame from ten obsidian without a diamond pick", async () => {
+  const bot = overworldPortalKitBot([item("obsidian", 10)]);
+  const world = installPortalWorld(bot);
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    if (action.type === "place") {
+      if (removeInventoryCount(bot, action.item, 1) !== 1) return { ok: false, message: `missing ${action.item}` };
+      world.setBlock(action.x, action.y, action.z, action.item);
+    }
+    if (action.type === "use_block" && action.item === "flint_and_steel") {
+      world.setBlock(action.x, action.y + 1, action.z, "nether_portal");
+      bot.game.dimension = "minecraft:the_nether";
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.status, "done");
+  assert.equal(result.reason, "build-obsidian-portal");
+  assert.equal(actions.filter((action) => action.type === "place" && action.item === "obsidian").length, 10);
+  assert.ok(actions.some((action) => action.type === "use_block" && action.item === "flint_and_steel"));
+  assert.equal(countInventory(bot, "diamond_pickaxe"), 0);
+});
+
+test("lava pool plus water and empty buckets starts direct cast-lava-portal", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, state) => {
+      castCalls += 1;
+      assert.equal(countInventory(bot, "diamond_pickaxe"), 0);
+      assert.equal(state != null, true);
+      return { ok: true, message: "casting frame" };
+    },
+  });
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, {}, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "cast-lava-portal");
+  assert.equal(castCalls, 1);
+});
+
+test("without lava the seek-lava-pool scout advances through fresh zones instead of ping-ponging", async () => {
+  const bot = overworldPortalKitBot();
+  installPortalWorld(bot);
+  const targets = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      targets.push(`${Math.round(action.x)},${Math.round(action.z)}`);
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const stage = createOverworldPortalStage();
+  const state = {};
+
+  const first = await runPortalStageStep(stage, bot, state, executeAction);
+  const firstPos = bot.entity.position.clone();
+  const second = await runPortalStageStep(stage, bot, state, executeAction);
+
+  assert.equal(first.reason, "seek-lava-pool");
+  assert.equal(second.reason, "seek-lava-pool");
+  assert.ok(targets.length >= 2);
+  assert.notEqual(targets[0], targets[1]);
+  assert.notEqual(bot.entity.position.distanceTo(firstPos), 0);
+  assert.ok(Object.keys(state._portalLavaCourse?.visited || {}).length >= 2);
+});
+
+test("portal stage relights a complete unlit obsidian frame before building or casting", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  // Ring of a 4x5 x-oriented frame whose bottom row is at y=64. Corners are
+  // ordinary scaffolding, exactly as the builder leaves them.
+  for (const x of [3, 4]) world.setBlock(x, 64, 0, "obsidian");
+  for (const y of [65, 66, 67]) {
+    world.setBlock(2, y, 0, "obsidian");
+    world.setBlock(5, y, 0, "obsidian");
+  }
+  for (const x of [3, 4]) world.setBlock(x, 68, 0, "obsidian");
+  for (const [x, y] of [[2, 64], [5, 64], [2, 68], [5, 68]]) world.setBlock(x, y, 0, "cobblestone");
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "use_block" && action.item === "flint_and_steel") {
+      world.setBlock(action.x, action.y + 1, action.z, "nether_portal");
+      bot.game.dimension = "minecraft:the_nether";
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.status, "done");
+  assert.equal(result.reason, "light-portal");
+  assert.equal(actions.filter((action) => action.type === "place").length, 0);
+  assert.ok(actions.some((action) => action.type === "use_block"));
+});
+
+test("planner lava-contact emergency actively self-douses instead of yielding", async () => {
+  const bot = makeBot({ dimension: "minecraft:overworld", inventory: [item("water_bucket")] });
+  bot.entity.isInLava = true;
+  let lavaOn = true;
+  bot.blockAt = (pos) => ({
+    name: lavaOn && Math.floor(pos.y) >= 64 ? "lava" : Math.floor(pos.y) >= 64 ? "air" : "stone",
+    boundingBox: Math.floor(pos.y) >= 64 ? "empty" : "block",
+    position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+  });
+  bot.activateItem = () => {
+    bot.activations = (bot.activations || 0) + 1;
+    bot.entity.isInLava = false;
+    lavaOn = false;
+  };
+  let legacyCalls = 0;
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, message: "legacy must not run" };
+    },
+    modules: [],
+    log: () => {},
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: { itemsByName: {} }, state, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(out.status, "acted");
+  assert.equal(out.reason, "lava-escape");
+  assert.match(out.message, /lava-contact/);
+  assert.ok((bot.activations || 0) >= 1);
+  assert.equal(legacyCalls, 0);
 });
