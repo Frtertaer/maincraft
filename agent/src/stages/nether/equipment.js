@@ -276,10 +276,15 @@ const IRON_TUNNEL_TARGET_Y = 16;
 const IRON_TUNNEL_DESCENT_DONE_Y = 16;
 const IRON_TUNNEL_CELLS_PER_STEP = 16;
 const IRON_DESCEND_CELLS_PER_STEP = 6;
-const IRON_RELOCATE_MIN_Y = 8;
-const IRON_RELOCATE_MAX_Y = 44;
+const IRON_RELOCATE_MIN_Y = 14;
+const IRON_RELOCATE_MAX_Y = 32;
 const IRON_RELOCATE_CELLS = 5;
+const IRON_RELOCATE_PREFER_UP_MAX_Y = 18;
+const IRON_ASCEND_TARGET_Y = 18;
+const IRON_ASCEND_CELLS_PER_STEP = 6;
 const IRON_TRAIL_LIMIT = 96;
+const IRON_CAVE_MIN_Y = 12;
+const IRON_CAVE_MAX_Y = 44;
 const IRON_CAVE_ZONE_RADIUS = 12;
 const IRON_CAVE_COOLDOWN_MS = 30000;
 const IRON_CAVE_MIN_TARGET_DISTANCE = 6;
@@ -872,7 +877,7 @@ function caveCavityBlockMatches(bot, me, blockedTargets, tunnelMemory, block) {
   const x = Math.floor(Number(p?.x));
   const y = Math.floor(Number(p?.y));
   const z = Math.floor(Number(p?.z));
-  if (![x, y, z].every(Number.isFinite) || y >= 48) return false;
+  if (![x, y, z].every(Number.isFinite) || y < IRON_CAVE_MIN_Y || y > IRON_CAVE_MAX_Y) return false;
   const key = caveTargetKey({ x, y, z });
   if (key && blockedTargets?.[key]) return false;
   if (tunnelMemory && ironTunnelCellVisited(tunnelMemory, { x, z })) return false;
@@ -983,7 +988,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   const foot = ironTunnelFoot(dir, cur, vertical);
   const minY = Number.isFinite(Number(options.minY)) ? Number(options.minY) : IRON_TUNNEL_MIN_Y;
   const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : Infinity;
-  if (foot.y < minY) return { ok: false, rotate: false, reason: "iron-band-too-deep", message: "iron tunnel would leave the safe descent floor", foot };
+  if (foot.y < minY) return { ok: false, rotate: false, reason: "iron-band-floor", message: "iron tunnel would leave the safe descent floor", foot };
   if (foot.y > maxY) return { ok: false, rotate: false, reason: "iron-band-too-high", message: "iron tunnel would leave the safe relocation ceiling", foot };
   if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
     return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}`, foot };
@@ -1077,7 +1082,6 @@ async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shif
   }
 
   if (advanced <= 0) return null;
-  memory.relocatedBelowBand = cur.y < IRON_TUNNEL_MIN_Y;
   const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
   return acted(`relocated iron band ${vertical < 0 ? "down" : "up"} ${dir.name} +${advanced}m y=${cur.y} dug=${dug}${failures ? ` probes=${failures}` : ""}`, {
     phase: "nether_prep",
@@ -1086,7 +1090,7 @@ async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shif
 }
 
 async function relocateIronBandByHeight(bot, ctx, cur, memory) {
-  const verticalOrder = cur.y > IRON_TUNNEL_TARGET_Y ? [-1, 1] : [1, -1];
+  const verticalOrder = cur.y > IRON_RELOCATE_PREFER_UP_MAX_Y ? [-1, 1] : [1, -1];
   for (const vertical of verticalOrder) {
     const available = vertical < 0 ? cur.y - IRON_RELOCATE_MIN_Y : IRON_RELOCATE_MAX_Y - cur.y;
     const shift = Math.min(IRON_RELOCATE_CELLS, available);
@@ -1152,7 +1156,6 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   if (!advanced) return null;
   const baseDirection = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
   memory.dirIndex = (baseDirection + 1) % IRON_TUNNEL_DIRECTIONS.length;
-  memory.relocatedBelowBand = cur.y < IRON_TUNNEL_MIN_Y;
   return acted(`relocated iron band down shaft +${advanced}m y=${cur.y} dug=${dug}; turned ${IRON_TUNNEL_DIRECTIONS[memory.dirIndex].name}`, {
     phase: "nether_prep",
     reason: "relocate-iron-band",
@@ -1183,6 +1186,7 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
     const target = trail[index];
+    if (target.y < IRON_RELOCATE_MIN_Y || target.y > IRON_RELOCATE_MAX_Y) break;
     if (!retreatCellSafe(bot, target)) break;
     const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 0, timeoutMs: 8000 });
     if (!step?.ok) break;
@@ -1205,7 +1209,6 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
   }
   memory.dirIndex = chosen;
   clearIronTunnelVisitedNear(memory, end, 4);
-  memory.relocatedBelowBand = end.y < IRON_TUNNEL_MIN_Y;
   const dir = IRON_TUNNEL_DIRECTIONS[chosen];
   return acted(`relocated iron band back ${moved}m to ${end.x},${end.y},${end.z}; turned ${dir.name}`, {
     phase: "nether_prep",
@@ -1322,6 +1325,203 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   return blocked(`iron tunnel unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe direction"}`, { reason: "no-safe-iron-tunnel" });
 }
 
+function ascendSupportItem(bot) {
+  for (const name of COBBLE_INPUTS) {
+    const carried = inventoryItems(bot).find((item) => normalizeName(item?.name) === name && (Number(item?.count) || 0) > 0);
+    if (carried) return name;
+  }
+  return null;
+}
+
+function ascendReferenceSolid(block) {
+  return !!block && !isAirBlock(block) && !PROBE_UNSAFE_RE.test(normalizeName(block.name));
+}
+
+function ascendSupportPlacement(bot, pos, item) {
+  const faces = [
+    { face: "top", dx: 0, dy: 1, dz: 0 },
+    { face: "north", dx: 0, dy: 0, dz: -1 },
+    { face: "south", dx: 0, dy: 0, dz: 1 },
+    { face: "east", dx: 1, dy: 0, dz: 0 },
+    { face: "west", dx: -1, dy: 0, dz: 0 },
+  ];
+  for (const direction of faces) {
+    const reference = blockAt(bot, pos.x - direction.dx, pos.y - direction.dy, pos.z - direction.dz);
+    if (!ascendReferenceSolid(reference)) continue;
+    return { type: "place", item, x: pos.x, y: pos.y, z: pos.z, face: direction.face, timeoutMs: 8000 };
+  }
+  return null;
+}
+
+function ascendOverheadCheck(bot, cur) {
+  const overhead = blockAt(bot, cur.x, cur.y + 2, cur.z);
+  if (!overhead) return { safe: false, reason: "unloaded", message: `unloaded ascent overhead ${cur.x},${cur.y + 2},${cur.z}` };
+  const name = normalizeName(overhead.name);
+  if (PROBE_UNSAFE_RE.test(name)) {
+    const reason = tunnelHazardReason(name);
+    return { safe: false, reason, message: `${reason} above ascent cell ${cur.x},${cur.y + 2},${cur.z}` };
+  }
+  return { safe: true };
+}
+
+function ascendCellPlan(bot, foot, supportItem) {
+  const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+  const floor = { x: foot.x, y: foot.y - 1, z: foot.z };
+  let dig = 0;
+  for (const [key, cell] of [["foot", foot], ["head", head]]) {
+    const block = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!block) return { ok: false, reason: "unloaded", message: `unloaded ascent cell ${cell.x},${cell.y},${cell.z}` };
+    const name = normalizeName(block.name);
+    if (PROBE_UNSAFE_RE.test(name)) {
+      const reason = tunnelHazardReason(name);
+      return { ok: false, reason, message: `${reason} in ascent cell ${cell.x},${cell.y},${cell.z}` };
+    }
+    if (!isAirBlock(block)) {
+      if (PROBE_NO_DIG_RE.test(name)) return { ok: false, reason: "no-dig", message: `impassable ${name} at ${cell.x},${cell.y},${cell.z}` };
+      dig += 1;
+    }
+  }
+  const floorBlock = blockAt(bot, floor.x, floor.y, floor.z);
+  if (!floorBlock) return { ok: false, reason: "unloaded", message: `unloaded ascent floor ${floor.x},${floor.y},${floor.z}` };
+  const floorName = normalizeName(floorBlock.name);
+  if (PROBE_UNSAFE_RE.test(floorName)) {
+    const reason = tunnelHazardReason(floorName);
+    return { ok: false, reason, message: `${reason} under ascent cell ${floor.x},${floor.y},${floor.z}` };
+  }
+  let place = null;
+  if (isAirBlock(floorBlock)) {
+    if (!supportItem) return { ok: false, reason: "no-support", message: "no cobble support for ascent void" };
+    place = ascendSupportPlacement(bot, floor, supportItem);
+    if (!place) return { ok: false, reason: "no-support-reference", message: `no solid face for ascent support ${floor.x},${floor.y},${floor.z}` };
+  }
+  const ceiling = blockAt(bot, foot.x, foot.y + 2, foot.z);
+  if (!ceiling) return { ok: false, reason: "unloaded", message: `unloaded ascent ceiling ${foot.x},${foot.y + 2},${foot.z}` };
+  const ceilingName = normalizeName(ceiling.name);
+  if (PROBE_UNSAFE_RE.test(ceilingName)) {
+    const reason = tunnelHazardReason(ceilingName);
+    return { ok: false, reason, message: `${reason} above ascent cell ${foot.x},${foot.y + 2},${foot.z}` };
+  }
+  for (const base of [foot, head]) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = base.x + dx;
+      const z = base.z + dz;
+      const side = blockAt(bot, x, base.y, z);
+      if (!side) return { ok: false, reason: "unloaded", message: `unloaded ascent side ${x},${base.y},${z}` };
+      const name = normalizeName(side.name);
+      if (PROBE_UNSAFE_RE.test(name)) {
+        const reason = tunnelHazardReason(name);
+        return { ok: false, reason, message: `${reason} beside ascent cell ${x},${base.y},${z}` };
+      }
+    }
+  }
+  return { ok: true, dig, place };
+}
+
+async function openAscendCell(bot, ctx, foot) {
+  const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+  let dug = 0;
+  for (const cell of [head, foot]) {
+    const block = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!block) return { ok: false, reason: "unloaded", message: `unloaded ascent block ${cell.x},${cell.y},${cell.z}`, dug };
+    if (isAirBlock(block)) continue;
+    const name = normalizeName(block.name);
+    if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
+      return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}`, dug };
+    }
+    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 12000, noVacuum: true });
+    if (!mined?.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "ascent dig failed", dug };
+    dug += 1;
+  }
+  return { ok: true, dug };
+}
+
+async function ascendIronBandStep(bot, ctx, me, memory) {
+  const firstOre = findSafeIronOre(bot, 32);
+  if (firstOre?.position) return await mineOreStep(bot, ctx, firstOre, "iron-ore");
+  const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, IRON_ASCEND_TARGET_Y - me.y));
+  if (shift < 1) return null;
+  const cur = { x: me.x, y: me.y, z: me.z };
+  markIronTunnelVisited(memory, cur);
+  noteIronTunnelTrail(memory, cur);
+  let advanced = 0;
+  let dug = 0;
+  let placed = 0;
+  let lastFailure = null;
+  let interruptedOre = null;
+
+  while (advanced < shift) {
+    const overhead = ascendOverheadCheck(bot, cur);
+    if (!overhead.safe) {
+      lastFailure = overhead;
+      break;
+    }
+    let movedStep = false;
+    const candidates = [];
+    for (const dirIndex of orderedIronDirections(memory.dirIndex)) {
+      const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+      const foot = ironTunnelFoot(dir, cur, 1);
+      const plan = ascendCellPlan(bot, foot, ascendSupportItem(bot));
+      if (!plan.ok) {
+        lastFailure = plan;
+        continue;
+      }
+      candidates.push({ dirIndex, dir, foot, plan, cost: (plan.dig || 0) + (plan.place ? 1 : 0) });
+    }
+    candidates.sort((a, b) => a.cost - b.cost);
+    for (const { dirIndex, dir, foot, plan } of candidates) {
+      const opened = await openAscendCell(bot, ctx, foot);
+      dug += opened.dug || 0;
+      if (!opened.ok) {
+        lastFailure = opened;
+        continue;
+      }
+      if (plan.place) {
+        const support = await runEquipmentAction(bot, ctx, plan.place);
+        if (!support?.ok) {
+          lastFailure = { reason: "place-failed", message: support?.message || "ascent support placement failed" };
+          continue;
+        }
+        placed += 1;
+      }
+      const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: 0, timeoutMs: 8000 });
+      if (!moved?.ok) {
+        lastFailure = { reason: "move-failed", message: moved?.message || "ascent move failed" };
+        continue;
+      }
+      cur.x = foot.x;
+      cur.y = foot.y;
+      cur.z = foot.z;
+      advanced += 1;
+      memory.distance = (memory.distance || 0) + 1;
+      memory.dirIndex = dirIndex;
+      memory.lastDirIndex = dirIndex;
+      markIronTunnelVisited(memory, foot, dir);
+      noteIronTunnelTrail(memory, foot);
+      movedStep = true;
+      break;
+    }
+    if (!movedStep) break;
+    interruptedOre = findSafeIronOre(bot, 32);
+    if (interruptedOre?.position) break;
+    if (junkDropDue(bot, ctx)) break;
+  }
+
+  if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
+  if (advanced > 0) {
+      if (cur.y >= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
+    const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
+    return acted(`ascending iron band ${dir.name} +${advanced}m y=${cur.y} dug=${dug}${placed ? ` supports=${placed}` : ""}`, {
+      phase: "nether_prep",
+      reason: "ascend-iron-band",
+    });
+  }
+  rotateIronTunnel(memory);
+  return waiting(`iron band ascent unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe upward direction"}`, {
+    phase: "nether_prep",
+    reason: "ascend-iron-band",
+  });
+}
+
 async function seekOpenCaveStep(bot, ctx, memory) {
   const now = equipmentNow(ctx);
   if (now < memory.caveCooldownUntil) return null;
@@ -1358,12 +1558,8 @@ async function ironTunnelBandStep(bot, ctx) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
   const memory = ironTunnelMemory(ctx.state || {});
-  if (me.y >= IRON_TUNNEL_MIN_Y) delete memory.relocatedBelowBand;
   if (me.y < IRON_TUNNEL_MIN_Y) {
-    if (memory.relocatedBelowBand !== true || me.y < IRON_RELOCATE_MIN_Y) {
-      return blocked("iron scout unavailable: below the 14..24 iron band", { reason: "iron-band-too-deep" });
-    }
-    return await driveIronTunnel(bot, ctx, me, false, { minY: IRON_RELOCATE_MIN_Y, mode: "relocation tunneling" });
+    return await ascendIronBandStep(bot, ctx, me, memory);
   }
   const routeHint = ctx.state?.memory?.routeStrategyHint;
   if (routeHint?.action === "change-strategy-or-level") {

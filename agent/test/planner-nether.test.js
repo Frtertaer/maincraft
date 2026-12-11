@@ -647,13 +647,13 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   );
 });
 
-test("iron scouting mines visible ore with mine-iron-ore reason and refuses deep digging", async () => {
+test("iron scouting mines visible ore before the Y-band guard and ascends from Y=6", async () => {
   const makeScoutBot = (position) =>
     makeBot({
       dimension: "minecraft:overworld",
       position,
       offhand: item("shield"),
-      inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+      inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
     });
 
   const oreBot = makeScoutBot([0, 24, 0]);
@@ -667,11 +667,94 @@ test("iron scouting mines visible ore with mine-iron-ore reason and refuses deep
   assert.equal(visible.actions[0]?.x, 4);
   assert.equal(visible.actions[0]?.y, 24);
 
-  const deepBot = makeScoutBot([0, 12, 0]);
-  const deep = await runEquipmentWithActions(deepBot);
-  assert.equal(deep.result.status, "blocked");
-  assert.equal(deep.result.reason, "iron-band-too-deep");
-  assert.equal(deep.actions.length, 0, "no tunnel dig is issued below the iron band");
+  const lowOreBot = makeScoutBot([0, 6, 0]);
+  const lowOre = { name: "iron_ore", boundingBox: "block", position: new Vec3(4, 6, 0) };
+  lowOreBot.findBlock = (opts = {}) => (opts.matching?.(lowOre) ? lowOre : null);
+  const lowVisible = await runEquipmentWithActions(lowOreBot);
+  assert.equal(lowVisible.result.status, "acted");
+  assert.equal(lowVisible.result.reason, "mine-iron-ore", "visible low-Y ore is mined before any ascent or depth guard");
+  assert.equal(lowVisible.actions[0]?.type, "mine");
+  assert.equal(lowVisible.actions[0]?.x, 4);
+  assert.equal(lowVisible.actions[0]?.y, 6);
+  assert.equal(lowVisible.actions.some((action) => action.type === "goto" && action.y > 6), false, "ore mining is not deferred until after climbing");
+
+  const deepBot = makeScoutBot([0, 6, 0]);
+  const deepState = {};
+  const deep = await runEquipmentWithActions(deepBot, deepState);
+  assert.equal(deep.result.status, "acted");
+  assert.equal(deep.result.reason, "ascend-iron-band");
+  assert.notEqual(deep.result.reason, "iron-band-too-deep");
+  const moves = deep.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 6, "one ascent beat commits a six-stair burst");
+  assert.deepEqual(
+    moves.map((action) => [action.x, action.y, action.z]),
+    Array.from({ length: 6 }, (_, i) => [0, 7 + i, -(i + 1)]),
+    "ascent climbs a forward 1x2 staircase toward the Y=16..20 work band"
+  );
+  assert.equal(deep.actions.some((action) => action.type === "mine" && action.y <= 6), false, "ascent never digs downward into the diamond shaft");
+  assert.equal(deepBot.entity.position.y, 12);
+
+  const deepSecond = await runEquipmentWithActions(deepBot, deepState);
+  assert.equal(deepSecond.result.status, "acted");
+  assert.equal(deepSecond.result.reason, "ascend-iron-band");
+  assert.deepEqual(
+    deepSecond.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    Array.from({ length: 6 }, (_, i) => [0, 13 + i, -(7 + i)]),
+    "the second batched ascent lands inside the Y=16..20 work band instead of freezing below it"
+  );
+  assert.equal(deepBot.entity.position.y, 18);
+});
+
+test("ascend-iron-band places cobble supports under open upward steps", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 6, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const stairVoid = x === 0 && z < 0 && z >= -6 && y >= -z + 5 && y <= -z + 7;
+    return stairVoid
+      ? { name: "air", boundingBox: "empty", position: pos }
+      : { name: "stone", boundingBox: "block", position: pos };
+  };
+  const run = await runEquipmentWithActions(bot, {});
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "ascend-iron-band");
+  const supports = run.actions.filter((action) => action.type === "place");
+  assert.deepEqual(
+    supports.map((action) => [action.item, action.x, action.y, action.z, action.face]),
+    Array.from({ length: 6 }, (_, i) => ["cobblestone", 0, 6 + i, -(i + 1), "top"]),
+    "every open stair floor gets a cobblestone support before the bot steps up"
+  );
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 6);
+  assert.equal(bot.entity.position.y, 12);
+});
+
+test("ascend-iron-band scans every upward stair and interrupts for visible ore", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 6, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+  });
+  const ore = { name: "deepslate_iron_ore", boundingBox: "block", position: new Vec3(2, 9, -3) };
+  bot.findBlock = (opts = {}) => (bot.entity.position.z <= -3 && (!opts.matching || opts.matching(ore)) ? ore : null);
+  const run = await runEquipmentWithActions(bot, {});
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "mine-iron-ore");
+  assert.deepEqual(
+    run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    [[0, 7, -1], [0, 8, -2], [0, 9, -3]],
+    "the per-stair ore scan stops the ascent immediately"
+  );
+  assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 9 && action.z === -3));
 });
 
 test("Y=20 iron strip-tunnel advances 16m in one direction with concrete reason and memory", async () => {
@@ -964,7 +1047,34 @@ test("water-blocked iron tunnel dead-end uses a safe vertical relocation shaft",
   assert.equal(state.memory.ironTunnel.dirIndex, 1, "the vertical escape turns the next horizontal probe by 90 degrees");
 });
 
-test("open cave cavity below Y=48 is preferred before a blind iron tunnel", async () => {
+test("Y=18 physically blocked iron relocation prefers the upward 4-6 block escape", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 18, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const cell = { name: "stone", boundingBox: "block", position: pos };
+    const horizontalFloorHole = y === 17 && ((x === 0 && Math.abs(z) === 1) || (z === 0 && Math.abs(x) === 1));
+    if (horizontalFloorHole) return { ...cell, name: "air", boundingBox: "empty" };
+    return cell;
+  };
+  const run = await runEquipmentWithActions(bot, {});
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "relocate-iron-band");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 5);
+  assert.deepEqual(moves.map((action) => action.y), [19, 20, 21, 22, 23], "at Y<=18 relocation tries the upward escape before any downward shaft");
+  assert.equal(moves.every((action) => action.y >= 14), true, "relocation never targets cells below Y=14");
+  assert.equal(bot.entity.position.y, 23);
+});
+
+test("open cave cavity inside Y=12..44 is preferred before a blind iron tunnel", async () => {
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
@@ -992,6 +1102,41 @@ test("open cave cavity below Y=48 is preferred before a blind iron tunnel", asyn
   assert.equal(moves[0].x, 6);
   assert.equal(moves[0].range, 2);
   assert.equal(run.actions.some((action) => action.type === "mine"), false, "cave priority happens before blind tunnel digging");
+});
+
+test("seek-cave-iron rejects cavities below Y=12 but accepts the inclusive boundary", async () => {
+  const makeCaveBot = (center) => {
+    const bot = makeBot({
+      dimension: "minecraft:overworld",
+      position: [0, 20, 0],
+      offhand: item("shield"),
+      inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    });
+    bot.blockAt = (pos) => {
+      const inBubble = Math.abs(Math.floor(pos.x) - center.x) <= 1 && Math.abs(Math.floor(pos.y) - center.y) <= 1 && Math.abs(Math.floor(pos.z) - center.z) <= 1;
+      return inBubble
+        ? { name: "air", boundingBox: "empty", position: pos }
+        : { name: "stone", boundingBox: "block", position: pos };
+    };
+    bot.findBlocks = (opts = {}) => (opts.matching?.({ name: "air", boundingBox: "empty", position: center }) ? [center] : []);
+    bot.findBlock = (opts = {}) => {
+      const cavity = { name: "air", boundingBox: "empty", position: center };
+      return opts.matching?.(cavity) ? cavity : null;
+    };
+    return bot;
+  };
+
+  const lowCenter = new Vec3(6, 6, 0);
+  const low = await runEquipmentWithActions(makeCaveBot(lowCenter), {});
+  assert.notEqual(low.result.reason, "seek-cave-iron", "the Y=6 trap cavity that caused the stall is no longer a seek target");
+  assert.equal(low.result.reason, "tunnel-iron-band");
+  assert.equal(low.actions.some((action) => action.type === "goto" && action.x === lowCenter.x && action.y === lowCenter.y && action.z === lowCenter.z), false);
+
+  const boundaryCenter = new Vec3(6, 12, 0);
+  const boundary = await runEquipmentWithActions(makeCaveBot(boundaryCenter), {});
+  assert.equal(boundary.result.status, "acted");
+  assert.equal(boundary.result.reason, "seek-cave-iron", "Y=12 remains inside the allowed cave corridor");
+  assert.ok(boundary.actions.some((action) => action.type === "goto" && action.x === boundaryCenter.x && action.y === boundaryCenter.y && action.z === boundaryCenter.z));
 });
 
 test("cave air inside the 12m zone of an already driven tunnel is not reselected", async () => {
