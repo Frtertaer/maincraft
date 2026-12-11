@@ -2351,3 +2351,246 @@ test("planner lava-contact emergency actively self-douses instead of yielding", 
   assert.ok((bot.activations || 0) >= 1);
   assert.equal(legacyCalls, 0);
 });
+
+function undergroundLadderRun({ position = [0, 18, 0], waterAbove = null } = {}) {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position,
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("cobblestone", 32),
+      item("cooked_beef", 4),
+    ],
+  });
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const air = new Set([keyOf(...position)]);
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    skyLight: 0,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    if (air.has(keyOf(x, y, z))) return makeBlock("air", x, y, z);
+    if (waterAbove && x === waterAbove[0] && y === waterAbove[1] && z === waterAbove[2]) return makeBlock("water", x, y, z);
+    return makeBlock("stone", x, y, z);
+  };
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "dig") {
+      air.add(keyOf(action.x, action.y, action.z));
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "place") {
+      air.delete(keyOf(action.x, action.y, action.z));
+      return { ok: true, message: "placed" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  return { bot, actions, executeAction };
+}
+
+test("surface-for-lava-cast climbs one bounded 8-step stair batch instead of burning 35s stairway budgets", async () => {
+  const { bot, actions, executeAction } = undergroundLadderRun();
+  const state = {};
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const moves = actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 8, "one planner beat commits the full 6-10 step ascent batch");
+  assert.ok(moves.every((action) => action.timeoutMs <= 5000), `stair moves need a short pathfinder budget: ${JSON.stringify(moves)}`);
+  assert.deepEqual(moves.map((action) => action.y), [19, 20, 21, 22, 23, 24, 25, 26], "every step really gains one block of height");
+  assert.equal(bot.entity.position.y, 26, "the batch leaves the bot eight blocks higher, not spinning on the first cells");
+  assert.ok(actions.filter((action) => action.type === "dig").length >= 14, "the 1x2 staircase clears body and head cells");
+  assert.match(result.message, /y=18->26/);
+  assert.ok(state._portalNightWorkUntil > Date.now(), "the active surface errand claims the night so the burrow hold cannot starve it");
+});
+
+test("surface-for-lava-cast turns the stair 90 degrees when water sits above the next cell", async () => {
+  const { bot, actions, executeAction } = undergroundLadderRun({ waterAbove: [1, 21, 0] });
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const moves = actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 6);
+  assert.deepEqual([moves[0].x, moves[0].y, moves[0].z], [0.5, 19, 1.5], "the water-capped east face rotates the stair south");
+  assert.ok(moves.every((action) => action.x === 0.5 && action.z >= 1.5), `the climb must keep the turned direction: ${JSON.stringify(moves)}`);
+  assert.equal(actions.some((action) => action.type === "dig" && Math.floor(action.x) === 1 && Math.floor(action.z) === 0), false);
+});
+
+test("3x3 furnace craft reclaims the self-placed crafting_table instead of leaving it in the shaft", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const setBlock = (x, y, z, name) => world.set(keyOf(x, y, z), { name, boundingBox: "block", position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)) });
+  let worldTable = null;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 37, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+  });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    const y = Math.floor(pos.y);
+    return { name: y <= 35 ? "stone" : "air", boundingBox: y <= 35 ? "block" : "empty", position: new Vec3(Math.floor(pos.x), y, Math.floor(pos.z)) };
+  };
+  bot.findBlock = (opts = {}) => (worldTable && (!opts.matching || opts.matching(worldTable)) ? worldTable : null);
+  bot.recipesFor = (id, metadata, count, table) => (table ? [{ result: { id, count: 1 }, ingredients: [], inShape: [] }] : []);
+  bot.craft = async (recipe, repetitions, table) => {
+    if (!table) throw new Error("missing table");
+    if (removeInventoryCount(bot, "cobblestone", 8) !== 8) throw new Error("missing cobblestone");
+    addInventoryCount(bot, "furnace", 1);
+  };
+  const actions = [];
+  const executeAction = async (action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "furnace") {
+      return worldTable ? { ok: true, message: "crafted by action fallback" } : { ok: false, message: "no recipe for furnace (need crafting_table in world for 3x3)" };
+    }
+    if (action.type === "place" && action.item === "crafting_table") {
+      removeInventoryCount(bot, "crafting_table", 1);
+      worldTable = { name: "crafting_table", boundingBox: "block", position: new Vec3(action.x, action.y, action.z) };
+      setBlock(action.x, action.y, action.z, "crafting_table");
+      return { ok: true, message: "placed crafting_table" };
+    }
+    if (action.type === "dig" && worldTable && action.x === worldTable.position.x && action.y === worldTable.position.y && action.z === worldTable.position.z) {
+      worldTable = null;
+      world.delete(keyOf(action.x, action.y, action.z));
+      addInventoryCount(bot, "crafting_table", 1);
+      return { ok: true, message: "reclaimed crafting_table" };
+    }
+    if (action.type === "place" && action.item === "furnace") {
+      removeInventoryCount(bot, "furnace", 1);
+      setBlock(action.x, action.y, action.z, "furnace");
+      return { ok: true, message: "placed furnace" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, {}, control, token, tracker, {
+      mcData: { itemsByName: { furnace: { id: 910 }, crafting_table: { id: 911 } } },
+      executeAction: async (_bot, action) => await executeAction(action),
+    })
+  );
+  control.release(token);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "craft-furnace");
+  const placed = actions.find((action) => action.type === "place" && action.item === "crafting_table");
+  assert.ok(placed, "the carried bench is placed for the 3x3 craft");
+  assert.ok(
+    actions.some((action) => action.type === "dig" && action.x === placed.x && action.y === placed.y && action.z === placed.z),
+    "the self-placed bench is dug back after the craft"
+  );
+  assert.equal(countInventory(bot, "crafting_table"), 2, "both benches stay in the bag for the Nether");
+  assert.equal(worldTable, null);
+});
+
+function smeltFuelBot({ coal = 0 } = {}) {
+  const furnacePos = new Vec3(1, 20, 0);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("raw_iron", 4),
+      item("oak_log", 1),
+      item("cobblestone", 8),
+      ...(coal ? [item("coal", coal)] : []),
+    ],
+  });
+  bot.blockAt = (pos) =>
+    Math.floor(pos.x) === 1 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0
+      ? { name: "furnace", boundingBox: "block", position: furnacePos }
+      : { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  bot.findBlock = (opts = {}) => {
+    const furnace = { name: "furnace", boundingBox: "block", position: furnacePos };
+    return !opts.matching || opts.matching(furnace) ? furnace : null;
+  };
+  bot.findBlocks = () => [];
+  const actions = [];
+  const executeAction = async (action) => {
+    actions.push(action);
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+  return { bot, actions, executeAction };
+}
+
+test("iron smelt prefers coal and keeps the last log when no crafting_table is carried", async () => {
+  const { bot, executeAction } = smeltFuelBot({ coal: 2 });
+  const run = await runEquipmentWithActions(bot, {}, executeAction);
+  assert.equal(run.result.reason, "smelt-iron");
+  const smelt = run.actions.find((action) => action.type === "smelt");
+  assert.equal(smelt?.fuel, "coal");
+  assert.equal(countInventory(bot, "oak_log"), 1, "coal fuel must not spend the bench wood");
+});
+
+test("portal entry crafts a missing crafting_table from the last log before crossing", async () => {
+  const bot = overworldPortalKitBot([item("oak_log", 1)]);
+  const world = installPortalWorld(bot);
+  world.setBlock(0, 64, 0, "nether_portal");
+  world.setBlock(0, 65, 0, "nether_portal");
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "oak_planks") {
+      removeInventoryCount(bot, "oak_log", 1);
+      addInventoryCount(bot, "oak_planks", 4);
+      return { ok: true, message: "crafted oak_planks" };
+    }
+    if (action.type === "craft" && action.item === "crafting_table") {
+      removeInventoryCount(bot, "oak_planks", 4);
+      addInventoryCount(bot, "crafting_table", 1);
+      setTimeout(() => {
+        bot.game.dimension = "minecraft:the_nether";
+      }, 30);
+      return { ok: true, message: "crafted crafting_table" };
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.status, "done");
+  assert.equal(countInventory(bot, "crafting_table"), 1);
+  assert.ok(actions.some((action) => action.type === "craft" && action.item === "crafting_table"));
+  assert.match(result.message, /crafted crafting_table for the nether/);
+});
+
+test("iron smelt never burns the only log while a crafting_table is missing", async () => {
+  const { bot, executeAction } = smeltFuelBot();
+  const run = await runEquipmentWithActions(bot, {}, executeAction);
+  assert.equal(run.actions.some((action) => action.type === "smelt"), false, "the last log is reserved for a crafting_table");
+  assert.equal(countInventory(bot, "oak_log"), 1);
+  assert.notEqual(run.result.reason, "smelt-iron");
+});

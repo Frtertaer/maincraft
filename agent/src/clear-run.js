@@ -966,7 +966,12 @@ async function main() {
     // out on the surface — underground the dark is free work time. With
     // portalPrepReady the shelter branch is skipped and the loop falls
     // through to progressionStep (phaseDiamond's descent legs to -52).
-    const nightWork = night && portalPrepReady(bot, state);
+    // run_20261211_164744: the portal stage's own errand (surface ladder →
+    // cast) must keep the night too — its climb began in daylight, night
+    // fell before the bot surfaced, and the burrow hold then starved the
+    // planner for 6 minutes.
+    const portalErrandNight = Date.now() < (Number(state._portalNightWorkUntil) || 0);
+    const nightWork = night && (portalPrepReady(bot, state) || portalErrandNight);
     // High risk on the obsidian sheet used to enter the night burrow, which
     // hops 22 blocks and walks into the lake. The frame stays and builds.
     // Mining the poured sheet is the portal. A mob crowd used to flip this
@@ -1107,9 +1112,8 @@ async function main() {
     const utilityNightPlannerWork =
       useUtilityPlanner &&
       state.plannerModuleOwned === true &&
-      night &&
       detectPhase(bot) === "diamond" &&
-      portalPrepReady(bot, state);
+      nightWork;
     if (utilityNightPlannerWork && Date.now() - (state._utilityNightBypassLogAt || 0) > 60000) {
       state._utilityNightBypassLogAt = Date.now();
       log("[gov] utility planner owns portal-ready night — burrow phaseDiamond bypass suppressed");

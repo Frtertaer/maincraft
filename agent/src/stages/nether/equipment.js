@@ -748,6 +748,18 @@ async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock
   return { ok: true, message: `crafted ${itemName}: +${after - before} (have ${after})` };
 }
 
+// A bench we placed ourselves must come back to the bag: the shaft otherwise
+// keeps one table per 3x3 craft and the Nether entry has none.
+async function reclaimCraftingTable(bot, ctx, tableBlock) {
+  const pos = tableBlock?.position;
+  if (!pos) return false;
+  const block = blockAt(bot, pos.x, pos.y, pos.z);
+  if (normalizeName(block?.name) !== "crafting_table") return false;
+  const before = countExact(bot, "crafting_table");
+  const dug = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 9000 });
+  return !!dug?.ok && countExact(bot, "crafting_table") > before;
+}
+
 async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
   const first = await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
   if (first?.ok) return first;
@@ -761,7 +773,10 @@ async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
     };
   }
   const crafted = await craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableReady.block);
-  if (crafted?.ok) return crafted;
+  if (crafted?.ok) {
+    const reclaimed = tableReady.placed === true && (await reclaimCraftingTable(bot, ctx, tableReady.block));
+    return reclaimed ? { ...crafted, message: `${crafted.message}; crafting_table reclaimed` } : crafted;
+  }
   return { ...crafted, message: crafted?.message || first?.message || "craft failed" };
 }
 
@@ -832,10 +847,19 @@ function rawIronInput(snapshot, bot) {
 }
 
 function directIronFuel(bot, ctx) {
-  const items = carriedItems(bot);
+  const items = carriedItems(bot).map((item) => ({ ...item }));
   const reserve = { planks: 0, sticks: 0 };
   if (shieldStillMissing(bot, ctx?.snapshot)) reserve.planks += 6;
-  if (!findPlacedBlock(bot, /^crafting_table$/, 16) && countExact(bot, "crafting_table") < 1) reserve.planks += 4;
+  const tableAboard = countExact(bot, "crafting_table") > 0;
+  if (!tableAboard) {
+    const plankCount = items.reduce((sum, item) => sum + (/_planks$/.test(normalizeName(item.name)) ? Number(item.count) || 0 : 0), 0);
+    if (plankCount >= 4) reserve.planks += 4;
+    else {
+      // coal/charcoal are picked first; a log is the last table's worth of wood
+      const log = items.find((item) => /(?:_log|_wood)$/.test(normalizeName(item.name)) && (Number(item.count) || 0) > 0);
+      if (log) log.count -= 1;
+    }
+  }
   return ironFuelPick(items, reserve);
 }
 

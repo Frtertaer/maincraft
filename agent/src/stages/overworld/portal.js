@@ -1,6 +1,6 @@
 import { Vec3 } from "vec3";
 import { executeAction, isLavaSource, isWaterSource } from "../../actions.js";
-import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCells, portalScaffoldName, siteRecord, stairwayUp } from "../../progression.js";
+import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCells, portalScaffoldName, siteRecord } from "../../progression.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
@@ -10,6 +10,15 @@ const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 const UNBREAKABLE_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest)$/;
 const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
+const PLANK_RE = /_planks$/;
+const LOG_RE = /(?:_log|_wood)$/;
+const ASCENT_DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+const ASCENT_BATCH = 8;
+const ASCENT_BUDGET_MS = 20000;
+const ASCENT_MOVE_MS = 3000;
+const ASCENT_DIG_MS = 4000;
+const ASCENT_HAZARD_RE = /^(lava|flowing_lava|water|flowing_water|bubble_column|fire|soul_fire|magma_block|gravel|sand|suspicious_sand|suspicious_gravel)$/;
+const NIGHT_WORK_MS = 6 * 60 * 1000;
 const FRAME = portalFrameCells();
 const RING_SET = new Set(FRAME.ring);
 const INTERIOR_SET = new Set(FRAME.interior);
@@ -439,6 +448,123 @@ function banPool(state, pool, ms = 60000) {
   state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   state._portalPoolBans[pool.key] = Date.now() + ms;
 }
+function holdNightWork(ctx) {
+  if (ctx?.state && typeof ctx.state === "object") ctx.state._portalNightWorkUntil = Date.now() + NIGHT_WORK_MS;
+}
+function clearNightWork(ctx) {
+  if (ctx?.state && typeof ctx.state === "object") ctx.state._portalNightWorkUntil = 0;
+}
+function skyExit(bot, feet) {
+  const above = blockAt(bot, feet.x, feet.y + 2, feet.z);
+  if (Number(above?.skyLight) >= 15) return true;
+  if (feet.y < 62) return false;
+  for (let dy = 2; dy <= 5; dy += 1) {
+    if (!open(blockAt(bot, feet.x, feet.y + dy, feet.z))) return false;
+  }
+  return true;
+}
+// Lava-cast surfacing used to call the 35s stairwayUp once per planner beat and
+// gain 2-4 blocks: five beats burned 200s and the night still caught the bot
+// underground. This is a bounded 1x2 staircase instead: one batch of ASCENT_BATCH
+// steps, a hard ASCENT_BUDGET_MS wall, a short pathfinder budget per step, 90deg
+// turns on fluid/gravel/blocked faces and cobble supports over voids.
+async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
+  const t0 = Date.now();
+  const start = posOf(bot?.entity?.position);
+  if (!start) return { ok: false, message: "no position" };
+  const scaffold = portalScaffoldName(inventoryItems(bot), bot?.registry?.blocksByName || ctx.mcData?.blocksByName || {});
+  const guard = () => ctx.control?.assertOwner?.(ctx.token);
+  const within = () => Date.now() - t0 <= ASCENT_BUDGET_MS;
+  let dir = Math.max(0, Number(ctx.state?._portalAscentDir) || 0);
+  let rise = 0;
+  let last = "stair blocked";
+  for (let step = 0; step < maxSteps && within(); step += 1) {
+    guard();
+    const feet = posOf(bot?.entity?.position);
+    if (!feet) return { ok: false, rise, message: "no position" };
+    if (skyExit(bot, feet)) {
+      if (ctx.state) ctx.state._portalAscentDir = dir % 4;
+      return { ok: true, rise, message: `surface y=${Math.floor(feet.y)}` };
+    }
+    const bx = Math.floor(feet.x);
+    const bz = Math.floor(feet.z);
+    let moved = false;
+    for (let turn = 0; turn < 4 && !moved && within(); turn += 1) {
+      const [dx, dz] = ASCENT_DIRS[dir % 4];
+      const cell = (dy) => blockAt(bot, bx + dx, feet.y + dy, bz + dz);
+      const foot = cell(1);
+      const head = cell(2);
+      const above = cell(3);
+      const floor = cell(0);
+      const under = cell(-1);
+      const badCell = [above, floor, foot, head].some((b) => {
+        const name = normalizeName(b?.name);
+        return ASCENT_HAZARD_RE.test(name) || UNBREAKABLE_RE.test(name) || name === "obsidian";
+      });
+      const turnAway = () => { dir += 1; };
+      if (badCell) { turnAway(); continue; }
+      let opened = true;
+      for (const target of [head, foot]) {
+        if (!within()) { opened = false; break; }
+        guard();
+        if (open(target)) continue;
+        const dug = await runAction(bot, ctx, { type: "dig", x: target.position.x, y: target.position.y, z: target.position.z, timeoutMs: ASCENT_DIG_MS });
+        if (!dug?.ok && !open(blockAt(bot, target.position.x, target.position.y, target.position.z))) { opened = false; break; }
+      }
+      if (!opened) { turnAway(); continue; }
+      if (open(floor)) {
+        const item = scaffold || (countAny(bot, COBBLE_RE) > 0 ? "cobblestone" : null);
+        if (!item || open(under) || FLUID_RE.test(normalizeName(under?.name))) { turnAway(); continue; }
+        if (!within()) break;
+        guard();
+        const placed = await runAction(bot, ctx, { type: "place", item, x: bx + dx, y: feet.y, z: bz + dz, face: "top" });
+        if (!placed?.ok && open(blockAt(bot, bx + dx, feet.y, bz + dz))) { turnAway(); continue; }
+      }
+      if (!within()) break;
+      guard();
+      const walked = await runAction(bot, ctx, {
+        type: "goto", x: bx + dx + 0.5, y: feet.y + 1, z: bz + dz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
+      });
+      const after = posOf(bot?.entity?.position);
+      if (after && after.y >= feet.y + 0.8) rise += 1;
+      else { last = walked?.message || "stair move failed"; turnAway(); continue; }
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  if (ctx.state) ctx.state._portalAscentDir = dir % 4;
+  const y = Math.floor(posOf(bot?.entity?.position)?.y ?? start.y);
+  return { ok: rise > 0, rise, message: rise > 0 ? `climbed ${rise}m to y=${y}` : last };
+}
+function plankSource(bot) {
+  const pools = {};
+  for (const it of inventoryItems(bot)) {
+    const name = normalizeName(it.name);
+    const n = Number(it.count) || 0;
+    if (PLANK_RE.test(name)) pools[name] = (pools[name] || 0) + n;
+    else if (LOG_RE.test(name)) {
+      const planks = `${name.replace(LOG_RE, "")}_planks`;
+      pools[planks] = (pools[planks] || 0) + n * 4;
+    }
+  }
+  return Object.entries(pools).sort((a, b) => b[1] - a[1])[0] || null;
+}
+// Nether entry with no bench strands every nugget→ingot and golden_helmet craft.
+async function ensureNetherCraftingTable(bot, ctx) {
+  if (exactCount(bot, "crafting_table") > 0) return null;
+  const source = plankSource(bot);
+  if (!source) return null;
+  const [plankName, available] = source;
+  if (available < 4) return null;
+  const have = exactCount(bot, plankName);
+  if (have < 4) {
+    const planks = await runAction(bot, ctx, { type: "craft", item: plankName, count: 4 - have });
+    if (!planks?.ok && exactCount(bot, plankName) < 4) return null;
+  }
+  if (exactCount(bot, plankName) < 4) return null;
+  const table = await runAction(bot, ctx, { type: "craft", item: "crafting_table", count: 1 });
+  return table?.ok ? "crafted crafting_table for the nether" : null;
+}
 async function enterAfterLight(bot, ctx, lit, reason) {
   const p = posOf(lit);
   if (p) {
@@ -448,8 +574,12 @@ async function enterAfterLight(bot, ctx, lit, reason) {
       /* memory is best-effort */
     }
   }
+  const tableNote = await ensureNetherCraftingTable(bot, ctx);
   const entered = await enterLitPortal(bot, ctx);
-  if (entered.ok) return done("entered the_nether", { phase: "portal", milestone: "PORTAL", reason });
+  if (entered.ok) {
+    clearNightWork(ctx);
+    return done(`entered the_nether${tableNote ? `; ${tableNote}` : ""}`, { phase: "portal", milestone: "PORTAL", reason });
+  }
   return acted(`portal lit; entry pending: ${entered.message || "still overworld"}`, { phase: "portal", reason });
 }
 async function tryLavaCast(bot, ctx, pool) {
@@ -463,9 +593,22 @@ async function tryLavaCast(bot, ctx, pool) {
     return acted(`approaching lava pool ${Math.round(pool.pos.x)},${Math.round(pool.pos.y)},${Math.round(pool.pos.z)} (${pool.count} sources)`, { reason: "seek-lava-pool" });
   }
   if (moldBlockedUnderground(bot)) {
-    const up = await stairwayUp(bot, ctx.mcData, 5, ctx.log).catch((err) => ({ ok: false, message: err?.message || String(err) }));
-    return acted(`deep lava located; climbing to a safe open casting site (${up?.message || "stairway"})`, { reason: "surface-for-lava-cast" });
+    // Casting needs a 24m pool and the mold's own site init declines this tick
+    // below y=50. Re-probe inside the 32m casting radius before spending a
+    // climb on a pool the frame can no longer scoop.
+    const near = lavaPoolNear(bot, ctx.state, 32);
+    const approachKey = near ? `${Math.round(near.pos.x)},${Math.round(near.pos.z)}` : null;
+    if (near && dist(me, near.pos) > 24 && ctx.state?._portalPoolApproachKey !== approachKey) {
+      if (ctx.state) ctx.state._portalPoolApproachKey = approachKey;
+      await runAction(bot, ctx, { type: "goto", x: near.pos.x, y: near.pos.y, z: near.pos.z, range: 6, timeoutMs: 12000 });
+      return acted(`holding the ${near.count}-source pool inside casting range`, { reason: "seek-lava-pool" });
+    }
+    holdNightWork(ctx);
+    const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
+    const after = Math.floor(posOf(bot?.entity?.position)?.y ?? me.y);
+    return acted(`surfacing for lava cast y=${Math.floor(me.y)}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
+  holdNightWork(ctx);
   const cast = await (ctx.castPortalLavaMold || progressionCastPortalLavaMold)(bot, ctx.mcData, ctx.state, ctx.log).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (!cast) {
     banPool(ctx.state, pool);
@@ -514,11 +657,11 @@ async function seekLavaStep(bot, ctx) {
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava scouting", { reason: "no-position" });
   if (moldBlockedUnderground(bot)) {
+    holdNightWork(ctx);
     const before = Math.floor(me.y);
-    const up = await stairwayUp(bot, ctx.mcData, 6, ctx.log).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+    const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
     const after = Math.floor(posOf(bot?.entity?.position)?.y ?? before);
-    const detail = up?.ok ? "open sky reached" : up?.message || `climbed ${after - before}m`;
-    return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${detail}`, { reason: "surface-for-lava-cast" });
+    return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
   const target = nextScoutTarget(bot, state);
   const result = await runAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 4, timeoutMs: 22000 });
@@ -549,9 +692,11 @@ export function createOverworldPortalStage(deps = {}) {
       const stepCtx = { ...ctx, castPortalLavaMold: castPortal };
       const litAlready = findPortalBlock(bot, 48);
       if (litAlready) {
+        const tableNote = await ensureNetherCraftingTable(bot, stepCtx);
         const entered = await enterLitPortal(bot, stepCtx);
+        if (entered.ok) clearNightWork(stepCtx);
         return entered.ok
-          ? done("entered the_nether", { phase: "portal", milestone: "PORTAL", reason: "enter-nether-portal" })
+          ? done(`entered the_nether${tableNote ? `; ${tableNote}` : ""}`, { phase: "portal", milestone: "PORTAL", reason: "enter-nether-portal" })
           : acted(`entering lit portal: ${entered.message || "still overworld"}`, { phase: "portal", reason: "enter-nether-portal" });
       }
       const frame = scanObsidianFrame(bot, 24);
