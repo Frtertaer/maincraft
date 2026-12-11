@@ -1104,6 +1104,16 @@ async function main() {
     // into a zombie (death at 153,68,-299). Night is the burrow until dawn.
     // Three open sprints at the same shooter never broke line of sight and
     // never reached food. One progression step is allowed to look for it.
+    const utilityNightPlannerWork =
+      useUtilityPlanner &&
+      state.plannerModuleOwned === true &&
+      night &&
+      detectPhase(bot) === "diamond" &&
+      portalPrepReady(bot, state);
+    if (utilityNightPlannerWork && Date.now() - (state._utilityNightBypassLogAt || 0) > 60000) {
+      state._utilityNightBypassLogAt = Date.now();
+      log("[gov] utility planner owns portal-ready night — burrow phaseDiamond bypass suppressed");
+    }
     if (leaveHole && !night) {
       const here = bot.entity.position;
       const hole = state._holePos;
@@ -1124,7 +1134,7 @@ async function main() {
     } else if ((state._shooterFlees || 0) >= 3 && !night) {
       log(`[gov] shooter loop x${state._shooterFlees} — one step to look for food`);
       state._shooterFlees = 0;
-    } else if (!leaveHole && !sheetFrame() && !netherOrEnd() && (state.justDied || (night && !nightWork) || high || (hurt && foeNear()) || jevHold)) {
+    } else if (!utilityNightPlannerWork && !leaveHole && !sheetFrame() && !netherOrEnd() && (state.justDied || (night && !nightWork) || high || (hurt && foeNear()) || jevHold)) {
       const lastDeath = state._deathPts?.[state._deathPts.length - 1];
       if (
         state.justDied &&

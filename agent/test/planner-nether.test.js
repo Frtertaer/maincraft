@@ -1828,3 +1828,207 @@ test("portalSuppressedBot hides portal blocks from legacy supply while the core 
   assert.equal(masked.blockAt(new Vec3(0, 64, 0)).name, "air");
   assert.equal(bot.findBlock({}), portalBlock, "the underlying bot/world object is not mutated");
 });
+
+test("3x3 furnace craft places a carried crafting_table and uses that confirmed table block", async () => {
+  const world = new Map();
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const setBlock = (x, y, z, name) => {
+    world.set(keyOf(x, y, z), { name, boundingBox: name === "air" || name === "water" ? "empty" : "block", position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)) });
+  };
+  let worldTable = null;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 37, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+  });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    if (Math.floor(pos.y) <= 35) return { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+    return { name: "air", boundingBox: "empty", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  };
+  bot.findBlock = (opts = {}) => {
+    const entries = [];
+    if (worldTable) entries.push(worldTable);
+    for (const block of entries) {
+      if (!opts.matching || opts.matching(block)) return block;
+    }
+    return null;
+  };
+  const recipeCalls = [];
+  const craftCalls = [];
+  bot.recipesFor = (id, metadata, count, table) => {
+    recipeCalls.push({ id, count, tablePos: table?.position ? { x: table.position.x, y: table.position.y, z: table.position.z } : null });
+    return table ? [{ result: { id, count: 1 }, ingredients: [], inShape: [] }] : [];
+  };
+  bot.craft = async (recipe, repetitions, table) => {
+    craftCalls.push({ repetitions, tablePos: table?.position ? { x: table.position.x, y: table.position.y, z: table.position.z } : null });
+    if (!table) throw new Error("missing table");
+    if (removeInventoryCount(bot, "cobblestone", 8) !== 8) throw new Error("missing cobblestone");
+    addInventoryCount(bot, "furnace", 1);
+  };
+
+  const actions = [];
+  const executeAction = async (action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "furnace") {
+      return worldTable ? { ok: true, message: "crafted by action fallback" } : { ok: false, message: "no recipe for furnace (need crafting_table in world for 3x3)" };
+    }
+    if (action.type === "place" && action.item === "crafting_table") {
+      if (removeInventoryCount(bot, "crafting_table", 1) !== 1) return { ok: false, message: "missing crafting_table" };
+      worldTable = { name: "crafting_table", boundingBox: "block", position: new Vec3(action.x, action.y, action.z) };
+      setBlock(action.x, action.y, action.z, "crafting_table");
+      return { ok: true, message: "placed crafting_table" };
+    }
+    if (action.type === "place" && action.item === "furnace") {
+      if (removeInventoryCount(bot, "furnace", 1) !== 1) return { ok: false, message: "missing furnace" };
+      setBlock(action.x, action.y, action.z, "furnace");
+      return { ok: true, message: "placed furnace" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const mcData = { itemsByName: { furnace: { id: 910 }, crafting_table: { id: 911 } } };
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, {}, control, token, tracker, {
+      mcData,
+      executeAction: async (_bot, action) => await executeAction(action),
+    })
+  );
+  control.release(token);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "craft-furnace");
+  assert.ok(actions.some((action) => action.type === "place" && action.item === "crafting_table"), "carried table is placed in the world");
+  assert.ok(worldTable, "table placement is confirmed");
+  assert.equal(recipeCalls.length, 1, "recipesFor is called with the confirmed table");
+  assert.deepEqual(recipeCalls[0].tablePos, { x: worldTable.position.x, y: worldTable.position.y, z: worldTable.position.z });
+  assert.equal(craftCalls.length, 1, "bot.craft receives the same table block");
+  assert.deepEqual(craftCalls[0].tablePos, recipeCalls[0].tablePos);
+  assert.equal(countInventory(bot, "crafting_table"), 1);
+  assert.ok(!/furnace-craft-failed/.test(result.message));
+});
+
+test("unplaceable wet craft cell relocates instead of looping furnace-craft-failed", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const overrides = new Map();
+  const put = (x, y, z, name, boundingBox = null) => {
+    overrides.set(keyOf(x, y, z), {
+      name,
+      boundingBox: boundingBox || (name === "stone" ? "block" : "empty"),
+      position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    });
+  };
+  for (let x = -2; x <= 2; x += 1) {
+    for (let z = -2; z <= 2; z += 1) {
+      for (let y = 36; y <= 39; y += 1) put(x, y, z, "water");
+    }
+  }
+  put(5, 37, 0, "stone", "block");
+  put(5, 38, 0, "air");
+  put(5, 39, 0, "air");
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 37, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+  });
+  bot.blockAt = (pos) => {
+    const hit = overrides.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    return { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  };
+  const actions = [];
+  const executeAction = async (action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "furnace") return { ok: false, message: "no recipe for furnace (need crafting_table in world for 3x3)" };
+    if (action.type === "place" && action.item === "crafting_table") return { ok: false, message: "no safe placement target; provide x,y,z" };
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const result = await equipmentStep(
+    bot,
+    plannerCtx(bot, {}, control, token, tracker, {
+      mcData: { itemsByName: { furnace: { id: 910 }, crafting_table: { id: 911 } } },
+      executeAction: async (_bot, action) => await executeAction(action),
+    })
+  );
+  control.release(token);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "relocate-for-craft");
+  assert.match(result.message, /relocate-for-craft/);
+  assert.equal(actions.filter((action) => action.type === "craft" && action.item === "furnace").length, 1, "the failed 3x3 craft is not retried on the same wet cell");
+  assert.ok(actions.some((action) => action.type === "goto" && action.allowWet === true), "forced relocation uses a wet escape goto");
+  assert.ok(Math.hypot(bot.entity.position.x - 0, bot.entity.position.z - 0) >= 4, "bot actually leaves the failed craft cell");
+  assert.ok(!/furnace-craft-failed/.test(result.message));
+});
+
+test("low-air emergency actively swims toward air and returns acted instead of yielded", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const overrides = new Map();
+  const put = (x, y, z, name, boundingBox = null) => {
+    overrides.set(keyOf(x, y, z), {
+      name,
+      boundingBox: boundingBox || (name === "stone" ? "block" : "empty"),
+      position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    });
+  };
+  for (let y = 37; y <= 44; y += 1) put(0, y, 0, "water");
+  put(0, 45, 0, "stone", "block");
+  put(2, 36, 0, "stone", "block");
+  put(2, 37, 0, "air");
+  put(2, 38, 0, "air");
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 37, 0], oxygenLevel: 2 });
+  bot.blockAt = (pos) => {
+    const hit = overrides.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    return { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  };
+  const controlWrites = [];
+  bot.setControlState = (name, value) => {
+    controlWrites.push([name, value]);
+    if (name === "forward" && value) bot.entity.position.x += 2.2;
+    if (name === "jump" && value) bot.entity.position.y += 0.05;
+  };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, message: "legacy must not run" };
+    },
+    detectPhase: () => "diamond",
+    modules: [],
+    log: (line) => logs.push(line),
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: { itemsByName: {} }, state, generation: 1 });
+
+  const out = await planner.step();
+
+  assert.equal(out.status, "acted");
+  assert.match(out.message, /emergency low-air/);
+  assert.notEqual(out.status, "yielded");
+  assert.ok(bot.entity.position.x > 1, "active escape produces real horizontal displacement");
+  assert.ok(controlWrites.some(([name, value]) => name === "jump" && value === true), "jump/swim control is engaged");
+  assert.ok(controlWrites.some(([name, value]) => name === "forward" && value === true), "forward steering toward dry air is engaged");
+  assert.equal(legacyCalls, 0);
+  assert.ok(logs.some((line) => /goal=emergency stage=planner\.emergency status=acted reason=low-air/.test(line)), logs.join(" | "));
+});

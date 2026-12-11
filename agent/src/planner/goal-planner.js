@@ -1,10 +1,126 @@
+import { Vec3 } from "vec3";
 import { MotionControl } from "./control.js";
 import { LegacyAdapter } from "./legacy.js";
 import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
-import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, yielded } from "./stage.js";
+import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, acted, yielded } from "./stage.js";
 import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
+
+const WATER_BLOCK_RE = /water|bubble_column|kelp|seagrass/;
+const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
+const EMERGENCY_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|obsidian|infested_[a-z0-9_]+)$/;
+
+function emergencySleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function emergencyFloorPoint(pos) {
+  if (!pos) return null;
+  const x = Math.floor(Number(pos.x));
+  const y = Math.floor(Number(pos.y));
+  const z = Math.floor(Number(pos.z));
+  return [x, y, z].every(Number.isFinite) ? { x, y, z } : null;
+}
+
+function emergencyBlockAt(bot, x, y, z) {
+  try {
+    return bot?.blockAt?.(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) || null;
+  } catch {
+    return null;
+  }
+}
+
+function emergencyWater(block) {
+  return WATER_BLOCK_RE.test(String(block?.name || ""));
+}
+
+function emergencyAir(block) {
+  return !!block && AIR_BLOCK_RE.test(String(block.name || ""));
+}
+
+function emergencySolid(block) {
+  const name = String(block?.name || "");
+  return !!block && block.boundingBox === "block" && !emergencyWater(block) && !/lava|fire|magma/.test(name);
+}
+
+function pointDistance(a, b) {
+  if (!a || !b) return 0;
+  return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z));
+}
+
+function dryEscapeCell(bot, cell) {
+  const foot = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+  const head = emergencyBlockAt(bot, cell.x, cell.y + 1, cell.z);
+  const floor = emergencyBlockAt(bot, cell.x, cell.y - 1, cell.z);
+  return emergencyAir(foot) && emergencyAir(head) && emergencySolid(floor);
+}
+
+function findDryEscapeCell(bot) {
+  const feet = emergencyFloorPoint(bot?.entity?.position);
+  if (!feet) return null;
+  const candidates = [];
+  for (let dx = -4; dx <= 4; dx += 1) {
+    for (let dz = -4; dz <= 4; dz += 1) {
+      if (!dx && !dz) continue;
+      if (Math.hypot(dx, dz) > 4) continue;
+      for (const dy of [0, 1, 2, -1]) {
+        const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+        if (!dryEscapeCell(bot, cell)) continue;
+        candidates.push({ ...cell, score: Math.hypot(dx, dz) + Math.abs(dy) * 0.7 - dy * 0.15 });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates[0] || null;
+}
+
+function openWaterColumn(bot) {
+  const feet = emergencyFloorPoint(bot?.entity?.position);
+  if (!feet) return false;
+  for (let dy = 1; dy <= 8; dy += 1) {
+    const block = emergencyBlockAt(bot, feet.x, feet.y + dy, feet.z);
+    if (!block) return false;
+    if (emergencyWater(block)) continue;
+    if (emergencyAir(block)) return true;
+    return false;
+  }
+  return false;
+}
+
+function emergencyDiggable(block) {
+  const name = String(block?.name || "");
+  return !!block && block.boundingBox === "block" && !emergencyWater(block) && !/lava|fire|magma/.test(name) && !EMERGENCY_NO_DIG_RE.test(name);
+}
+
+function emergencyDigCandidates(bot) {
+  const feet = emergencyFloorPoint(bot?.entity?.position);
+  if (!feet) return [];
+  const out = [];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [1, 2, 0]) {
+      const first = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+      const block = emergencyBlockAt(bot, first.x, first.y, first.z);
+      if (!emergencyDiggable(block)) continue;
+      const behind = emergencyBlockAt(bot, first.x + dx, first.y, first.z + dz);
+      if (emergencyWater(behind) || /lava/.test(String(behind?.name || ""))) continue;
+      out.push({ ...first, dx, dz, score: (dy === 1 ? 0 : dy === 2 ? 0.4 : 1) });
+    }
+  }
+  return out.sort((a, b) => a.score - b.score);
+}
+
+function boundedEmergencyPromise(promise, timeoutMs, message) {
+  const wrapped = Promise.resolve(promise);
+  wrapped.catch(() => {});
+  let timer = null;
+  return Promise.race([
+    wrapped,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 function normalizeEstimate(raw) {
   if (Number.isFinite(raw)) return { deficit: raw, cost: 1, utility: raw, goal: null };
@@ -104,10 +220,17 @@ export class UtilityGoalPlanner {
     return state?.phase || bot?._plannerPhase || "wood";
   }
 
-  _emergencyReason(snapshot) {
+  _headSubmerged(bot = this.bot) {
+    const pos = bot?.entity?.position;
+    if (!pos) return false;
+    const eye = emergencyBlockAt(bot, pos.x, pos.y + 1.62, pos.z);
+    return emergencyWater(eye);
+  }
+
+  _emergencyReason(snapshot, bot = this.bot) {
     if (!snapshot) return null;
     if (snapshot.lava?.feet || snapshot.lava?.head) return "lava-contact";
-    if (snapshot.oxygenLevel != null && snapshot.oxygenLevel <= 4) return "low-air";
+    if ((snapshot.oxygenLevel != null && snapshot.oxygenLevel <= 4) || this._headSubmerged(bot)) return "low-air";
     if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
     if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
     const contact = snapshot.criticalContact;
@@ -120,6 +243,149 @@ export class UtilityGoalPlanner {
       contact.targeted !== true;
     if (contact && !calmPiglin && (contact.distance <= 1.2 || contact.name !== "blaze")) return `critical-contact:${contact.name}`;
     return null;
+  }
+
+  async _steerEmergencyEscape(bot, token, target, ms = 720) {
+    const pos = bot?.entity?.position;
+    if (!pos || !target) return { moved: 0, close: false };
+    const start = { x: pos.x, y: pos.y, z: pos.z };
+    const center = { x: target.x + 0.5, y: target.y, z: target.z + 0.5 };
+    const closeEnough = () => {
+      const now = bot?.entity?.position;
+      return !!now && Math.hypot(now.x - center.x, now.z - center.z) <= 0.85 && Math.abs(now.y - center.y) <= 1.35;
+    };
+    if (!closeEnough()) {
+      const dx = center.x - pos.x;
+      const dz = center.z - pos.z;
+      const yaw = Math.atan2(-dx, -dz);
+      try {
+        await bot.look?.(yaw, 0, false);
+      } catch {
+        /* best-effort steering */
+      }
+      try {
+        bot.setControlState?.("jump", true);
+        bot.setControlState?.("forward", true);
+        bot.setControlState?.("sprint", true);
+        const end = Date.now() + ms;
+        while (!closeEnough() && Date.now() < end) {
+          this.control.assertOwner(token);
+          await emergencySleep(60);
+        }
+      } finally {
+        try {
+          bot.setControlState?.("forward", false);
+          bot.setControlState?.("sprint", false);
+          bot.setControlState?.("jump", false);
+        } catch {
+          /* controls may be absent in a mock */
+        }
+      }
+    }
+    const endPos = bot?.entity?.position;
+    this.control.assertOwner(token);
+    return { moved: pointDistance(start, endPos), close: closeEnough() };
+  }
+
+  async _swimUpEmergency(bot, token, ms = 620) {
+    const startPos = bot?.entity?.position;
+    const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
+    try {
+      if (bot.entity?.yaw != null) await bot.look?.(bot.entity.yaw, Math.PI / 2, true).catch(() => {});
+      bot.setControlState?.("jump", true);
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        this.control.assertOwner(token);
+        if (!this._headSubmerged(bot)) break;
+        await emergencySleep(60);
+      }
+    } finally {
+      try {
+        bot.setControlState?.("jump", false);
+      } catch {
+        /* controls may be absent in a mock */
+      }
+    }
+    const endPos = bot?.entity?.position;
+    this.control.assertOwner(token);
+    return pointDistance(start, endPos);
+  }
+
+  async _digEmergencyAirPocket(bot, token) {
+    if (typeof bot?.dig !== "function") return null;
+    for (const candidate of emergencyDigCandidates(bot).slice(0, 4)) {
+      let dug = 0;
+      for (let depth = 1; depth <= 2; depth += 1) {
+        const cell = {
+          x: candidate.x + candidate.dx * (depth - 1),
+          y: candidate.y,
+          z: candidate.z + candidate.dz * (depth - 1),
+        };
+        const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+        if (emergencyAir(block) && !emergencyWater(block)) {
+          return { ok: true, x: cell.x, y: cell.y, z: cell.z, dug, connected: true };
+        }
+        if (!emergencyDiggable(block)) break;
+        try {
+          this.control.assertOwner(token);
+          await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
+          await boundedEmergencyPromise(bot.dig(block), 6500, "emergency air dig timeout");
+          dug += 1;
+        } catch {
+          try {
+            bot.stopDigging?.();
+          } catch {
+            /* no dig in flight */
+          }
+          break;
+        } finally {
+          try {
+            bot.stopDigging?.();
+          } catch {
+            /* no dig in flight */
+          }
+        }
+        const opened = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+        if (emergencyAir(opened) && !emergencyWater(opened)) {
+          this.control.assertOwner(token);
+          return { ok: true, x: cell.x, y: cell.y, z: cell.z, dug };
+        }
+        const beyond = emergencyBlockAt(bot, cell.x + candidate.dx, cell.y, cell.z + candidate.dz);
+        if (emergencyAir(beyond) && !emergencyWater(beyond)) {
+          this.control.assertOwner(token);
+          return { ok: true, x: cell.x, y: cell.y, z: cell.z, dug, connected: true };
+        }
+      }
+    }
+    return null;
+  }
+
+  async _activeLowAirEscape(bot, token) {
+    const startPos = bot?.entity?.position;
+    const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
+    const target = findDryEscapeCell(bot);
+    if (target) {
+      const steered = await this._steerEmergencyEscape(bot, token, target);
+      if (steered.close || steered.moved >= 0.2) {
+        return { ok: true, message: `swimming toward dry air ${target.x},${target.y},${target.z}`, shifted: steered.moved };
+      }
+    }
+
+    if (openWaterColumn(bot)) {
+      const risen = await this._swimUpEmergency(bot, token);
+      if (risen >= 0.1 || !this._headSubmerged(bot)) return { ok: true, message: "swimming up toward air", shifted: risen };
+    }
+
+    const dug = await this._digEmergencyAirPocket(bot, token);
+    if (dug?.ok) {
+      const shift = pointDistance(start, bot?.entity?.position);
+      return { ok: true, message: `dug emergency air pocket at ${dug.x},${dug.y},${dug.z} dug=${dug.dug || 1}`, shifted: shift };
+    }
+
+    const risen = await this._swimUpEmergency(bot, token, 420);
+    const shifted = Math.max(risen, pointDistance(start, bot?.entity?.position));
+    if (shifted >= 0.1 || !this._headSubmerged(bot)) return { ok: true, message: "forcing upward swim for air", shifted };
+    return { ok: false, message: "no dry air route; continuing upward swim", shifted };
   }
 
   async _emergencyStep(bot, reason) {
@@ -136,6 +402,14 @@ export class UtilityGoalPlanner {
         bot.clearControlStates?.();
       } catch {
         /* controls may be absent in a mock */
+      }
+      if (reason === "low-air") {
+        const escape = await this._activeLowAirEscape(bot, token);
+        const moved = Number.isFinite(escape?.shifted) ? ` moved=${escape.shifted.toFixed(1)}` : "";
+        return acted(`emergency low-air — ${escape?.message || "active water escape"}${moved}`, {
+          phase: this._phase(bot, this.state),
+          reason: "low-air-escape",
+        });
       }
       if (/lava|air/.test(reason)) {
         try {
@@ -296,7 +570,7 @@ export class UtilityGoalPlanner {
     // await so the first emergency/timeout cannot fall through to brain.step().
     if (state) state.plannerModuleOwned = this.modules.some((module) => this._moduleRunnable(module, baseCtx));
 
-    const emergency = this._emergencyReason(snapshot);
+    const emergency = this._emergencyReason(snapshot, bot);
     this._lastSnapshotHp = snapshot.hp;
     if (emergency) {
       const result = await this._emergencyStep(bot, emergency);

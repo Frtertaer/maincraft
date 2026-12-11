@@ -347,34 +347,433 @@ function findPlacedBlock(bot, re, maxDistance = 16) {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function craftPosKey(pos) {
+  const x = Math.floor(Number(pos?.x));
+  const y = Math.floor(Number(pos?.y));
+  const z = Math.floor(Number(pos?.z));
+  return [x, y, z].every(Number.isFinite) ? `${x},${y},${z}` : "unknown";
+}
+
+function craftPlacementMemory(bot, ctx) {
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  if (state) {
+    state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+    state.memory.craftPlacement = state.memory.craftPlacement && typeof state.memory.craftPlacement === "object" ? state.memory.craftPlacement : {};
+    const memory = state.memory.craftPlacement;
+    memory.failures = memory.failures && typeof memory.failures === "object" && !Array.isArray(memory.failures) ? memory.failures : {};
+    memory.dirIndex = Math.max(0, Number(memory.dirIndex) || 0);
+    return memory;
+  }
+  bot._craftPlacementMemory = bot._craftPlacementMemory && typeof bot._craftPlacementMemory === "object" ? bot._craftPlacementMemory : { failures: {}, dirIndex: 0 };
+  bot._craftPlacementMemory.failures = bot._craftPlacementMemory.failures && typeof bot._craftPlacementMemory.failures === "object" ? bot._craftPlacementMemory.failures : {};
+  return bot._craftPlacementMemory;
+}
+
+function isWaterCraftBlock(block) {
+  return /^(water|flowing_water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(normalizeName(block?.name));
+}
+
+function isSolidCraftSupport(block) {
+  const name = normalizeName(block?.name);
+  return (
+    !!block &&
+    !isAirBlock(block) &&
+    !isWaterCraftBlock(block) &&
+    block.boundingBox === "block" &&
+    !/^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(name)
+  );
+}
+
+function blockCenterDistance(bot, block) {
+  const me = bot?.entity?.position;
+  const p = block?.position;
+  if (!me || !p) return Infinity;
+  return Math.hypot(p.x + 0.5 - me.x, p.y + 0.5 - me.y, p.z + 0.5 - me.z);
+}
+
+function blockAtPosition(bot, pos) {
+  return pos ? blockAt(bot, pos.x, pos.y, pos.z) : null;
+}
+
+function sameCraftPosition(a, b) {
+  return !!a && !!b && Math.floor(a.x) === Math.floor(b.x) && Math.floor(a.y) === Math.floor(b.y) && Math.floor(a.z) === Math.floor(b.z);
+}
+
+async function confirmPlacedBlock(bot, itemName, target = null) {
+  const wanted = normalizeName(itemName);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (target) {
+      const exact = blockAtPosition(bot, target);
+      if (normalizeName(exact?.name) === wanted) return exact;
+    }
+    const found = findPlacedBlock(bot, new RegExp(`^${wanted}$`), 6);
+    if (found?.position && (!target || blockCenterDistance({ entity: { position: { x: target.x, y: target.y, z: target.z } } }, found) <= 6)) {
+      return blockAtPosition(bot, found.position) || found;
+    }
+    if (attempt < 2) await sleep(90);
+  }
+  return null;
+}
+
+function supportedCraftPlacementCandidates(bot, { includeWater = false } = {}) {
+  const feet = flooredEntityPosition(bot?.entity?.position);
+  if (!feet) return [];
+  const candidates = [];
+  for (let dx = -2; dx <= 2; dx += 1) {
+    for (let dz = -2; dz <= 2; dz += 1) {
+      if (!dx && !dz) continue;
+      for (const dy of [0, -1, 1, -2]) {
+        const target = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+        const cell = blockAtPosition(bot, target);
+        const wet = isWaterCraftBlock(cell);
+        if (!isAirBlock(cell) && !(includeWater && wet)) continue;
+        const below = blockAt(bot, target.x, target.y - 1, target.z);
+        if (!isSolidCraftSupport(below)) continue;
+        const horizontal = Math.hypot(dx, dz);
+        candidates.push({ ...target, wet, score: horizontal + Math.abs(dy) * 0.35 + (wet ? 3 : 0) });
+      }
+    }
+  }
+  return candidates.sort((a, b) => a.score - b.score);
+}
+
+async function directPlaceSupportedBlock(bot, ctx, itemName, target) {
+  const carried = inventoryItems(bot).find((entry) => normalizeName(entry?.name) === normalizeName(itemName));
+  const reference = blockAt(bot, target.x, target.y - 1, target.z);
+  if (!carried || !reference?.position || typeof bot?.placeBlock !== "function") {
+    return { ok: false, message: `cannot directly place ${itemName}: missing item or support` };
+  }
+  try {
+    await controlled(ctx.control, ctx.token, async () => {
+      await bot.equip(carried, "hand");
+      if (normalizeName(bot.heldItem?.name) !== normalizeName(itemName)) {
+        await sleep(120);
+        if (normalizeName(bot.heldItem?.name) !== normalizeName(itemName)) await bot.equip(carried, "hand");
+      }
+      await bot.lookAt?.(reference.position.offset(0.5, 1, 0.5), true).catch(() => {});
+      await boundedCraftPromise(bot.placeBlock(reference, new Vec3(0, 1, 0)), 6000, `${itemName} direct placement timeout`);
+    });
+  } catch (err) {
+    return { ok: false, message: err?.message || String(err) };
+  }
+  const confirmed = await confirmPlacedBlock(bot, itemName, target);
+  return confirmed
+    ? { ok: true, block: confirmed, message: `directly placed ${itemName} at ${target.x},${target.y},${target.z}` }
+    : { ok: false, message: `${itemName} direct placement was not confirmed` };
+}
+
+async function tryPlaceSupportedBlock(bot, ctx, itemName, candidates, maxAttempts = 2) {
+  let attempts = 0;
+  let lastMessage = "no solid support";
+  for (const target of candidates.slice(0, maxAttempts)) {
+    attempts += 1;
+    if (target.wet) {
+      const direct = await directPlaceSupportedBlock(bot, ctx, itemName, target);
+      lastMessage = direct?.message || "underwater placement failed";
+      if (direct?.ok) return { ok: true, block: direct.block, target, attempts, message: direct.message };
+      continue;
+    }
+    const placed = await runEquipmentAction(bot, ctx, { type: "place", item: itemName, x: target.x, y: target.y, z: target.z, face: "top" });
+    lastMessage = placed?.message || "placement failed";
+    if (!placed?.ok) continue;
+    const confirmed = await confirmPlacedBlock(bot, itemName, target);
+    if (confirmed) return { ok: true, block: confirmed, target, attempts, message: placed.message };
+    lastMessage = `${itemName} placement was not confirmed in the world`;
+  }
+  return { ok: false, attempts, message: lastMessage };
+}
+
+function craftNicheDiggable(block) {
+  const name = normalizeName(block?.name);
+  return !!block && !isAirBlock(block) && !isWaterCraftBlock(block) && !PROBE_UNSAFE_RE.test(name) && !PROBE_NO_DIG_RE.test(name);
+}
+
+async function digCraftTableNiche(bot, ctx) {
+  const feet = flooredEntityPosition(bot?.entity?.position);
+  if (!feet) return null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+    const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+    const footBlock = blockAtPosition(bot, foot);
+    const headBlock = blockAtPosition(bot, head);
+    if (!footBlock || !headBlock) continue;
+    if (!craftNicheDiggable(footBlock) && !isAirBlock(footBlock)) continue;
+    if (!craftNicheDiggable(headBlock) && !isAirBlock(headBlock)) continue;
+    if (!craftNicheDiggable(footBlock) && !craftNicheDiggable(headBlock)) continue;
+    const below = blockAt(bot, foot.x, foot.y - 1, foot.z);
+    if (!isSolidCraftSupport(below)) continue;
+    const dug = await digTunnelTarget(bot, ctx, foot);
+    if (!dug?.ok) continue;
+    const opened = blockAtPosition(bot, foot);
+    const openedHead = blockAtPosition(bot, head);
+    if (isAirBlock(opened) && isAirBlock(openedHead)) return { ...foot, niche: true };
+  }
+  return null;
+}
+
+function dryCraftStandCell(bot, cell) {
+  const foot = blockAtPosition(bot, cell);
+  const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
+  const floor = blockAt(bot, cell.x, cell.y - 1, cell.z);
+  return isAirBlock(foot) && isAirBlock(head) && isSolidCraftSupport(floor);
+}
+
+function findCraftRelocationCell(bot, memory) {
+  const feet = flooredEntityPosition(bot?.entity?.position);
+  if (!feet) return null;
+  const directions = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const rotated = [...directions.slice(memory.dirIndex % directions.length), ...directions.slice(0, memory.dirIndex % directions.length)];
+  const candidates = [];
+  for (const distance of [4, 5, 6]) {
+    for (const [dx, dz] of rotated) {
+      for (const dy of [1, 0, 2, -1]) {
+        const cell = { x: feet.x + dx * distance, y: feet.y + dy, z: feet.z + dz * distance };
+        if (!dryCraftStandCell(bot, cell)) continue;
+        candidates.push({ ...cell, score: distance + Math.abs(dy) * 1.5 + (dy < 0 ? 4 : 0) });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates[0] || null;
+}
+
+async function relocateForCraft(bot, ctx, memory, why = "craft cell unusable") {
+  const feet = flooredEntityPosition(bot?.entity?.position);
+  if (!feet) return { ok: false, message: "no entity position" };
+  const directions = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const dir = directions[memory.dirIndex % directions.length];
+  memory.dirIndex = (memory.dirIndex + 1) % directions.length;
+  const safe = findCraftRelocationCell(bot, memory);
+  const target = safe || { x: feet.x + dir[0] * 5, y: feet.y + 1, z: feet.z + dir[1] * 5, blind: true };
+  const start = bot?.entity?.position;
+  const moved = await runEquipmentAction(bot, ctx, {
+    type: "goto",
+    x: target.x + 0.5,
+    y: target.y,
+    z: target.z + 0.5,
+    range: 1,
+    timeoutMs: 9000,
+    allowWet: true,
+  });
+  if (!moved?.ok) return { ok: false, message: moved?.message || "relocate move failed", target };
+  const end = bot?.entity?.position;
+  const shifted = start && end ? Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z) : 0;
+  if (shifted < 1 && !target.blind) return { ok: false, message: "relocate produced no movement", target };
+  return {
+    ok: true,
+    target,
+    shifted,
+    message: `${why} — relocate-for-craft ${Math.max(1, Math.round(shifted))}m toward ${target.x},${target.y},${target.z}`,
+  };
+}
+
+async function placeUtilityBlock(bot, ctx, itemName, { niche = false } = {}) {
+  const candidates = supportedCraftPlacementCandidates(bot);
+  let result = await tryPlaceSupportedBlock(bot, ctx, itemName, candidates);
+  let nicheTarget = null;
+  if (!result.ok && niche) {
+    nicheTarget = await digCraftTableNiche(bot, ctx);
+    if (nicheTarget) result = await tryPlaceSupportedBlock(bot, ctx, itemName, [nicheTarget], 1);
+  }
+  if (!result.ok && result.attempts === 0) {
+    const memory = craftPlacementMemory(bot, ctx);
+    if (!findCraftRelocationCell(bot, memory)) {
+      const wetCandidates = supportedCraftPlacementCandidates(bot, { includeWater: true }).filter((target) => target.wet);
+      if (wetCandidates.length) result = await tryPlaceSupportedBlock(bot, ctx, itemName, wetCandidates, 1);
+    }
+  }
+  if (!result.ok && result.attempts === 0) {
+    const placed = await runEquipmentAction(bot, ctx, { type: "place", item: itemName, face: "top" });
+    result.attempts = 1;
+    result.message = placed?.message || result.message;
+    if (placed?.ok) {
+      const confirmed = await confirmPlacedBlock(bot, itemName, null);
+      if (confirmed) return { ok: true, block: confirmed, attempts: result.attempts, message: placed.message };
+      result.message = `${itemName} placement was not confirmed in the world`;
+    }
+  }
+  return {
+    ...result,
+    candidateCount: candidates.length,
+    environmentBlocked: candidates.length === 0 && !nicheTarget,
+  };
+}
+
+
+function craftTableKey(pos) {
+  return pos ? `${Math.floor(Number(pos.x))},${Math.floor(Number(pos.y))},${Math.floor(Number(pos.z))}` : null;
+}
+
+function badCraftTables(bot) {
+  if (!(bot._badTables instanceof Set)) bot._badTables = new Set();
+  return bot._badTables;
+}
+
+function findWorldCraftingTable(bot, maxDistance = 16) {
+  const bad = badCraftTables(bot);
+  const matcher = (block) =>
+    block?.name === "crafting_table" &&
+    !(block.position && bad.has(craftTableKey(block.position)));
+  try {
+    if (typeof bot?.findBlock === "function") return bot.findBlock({ matching: matcher, maxDistance }) || null;
+  } catch {
+    /* fall through to the generic scan */
+  }
+  const found = findPlacedBlock(bot, /^crafting_table$/, maxDistance);
+  return found?.position && bad.has(craftTableKey(found.position)) ? null : found;
+}
+
 async function ensureCraftingTable(bot, ctx) {
-  if (findPlacedBlock(bot, /^crafting_table$/, 16)) return true;
+  let table = findWorldCraftingTable(bot, 16);
+  if (table?.position) {
+    table = blockAtPosition(bot, table.position) || table;
+    if (blockCenterDistance(bot, table) > 3) {
+      const approached = await runEquipmentAction(bot, ctx, {
+        type: "goto",
+        x: table.position.x + 0.5,
+        y: table.position.y,
+        z: table.position.z + 0.5,
+        range: 2,
+        timeoutMs: 9000,
+        allowWet: true,
+      });
+      const close = findWorldCraftingTable(bot, 4);
+      if (close?.position) table = blockAtPosition(bot, close.position) || close;
+      if ((!approached?.ok || blockCenterDistance(bot, table) > 3.2) && approached?.ok === false) {
+        badCraftTables(bot).add(craftTableKey(table.position));
+      }
+    }
+    if (blockCenterDistance(bot, table) <= 3.2) return { ok: true, block: table, placed: false };
+  }
+
   let tableCarried = countExact(bot, "crafting_table") > 0;
   if (!tableCarried) {
     if (countInventoryRegex(bot, /_planks$/) < 4) {
       const plankName = plankCraftFromLog(bot);
-      if (!plankName) return false;
+      if (!plankName) return { ok: false, reason: "crafting-table-missing", message: "need planks for crafting_table" };
       const needed = Math.max(1, 4 - countInventoryRegex(bot, /_planks$/));
       const planks = await runEquipmentAction(bot, ctx, { type: "craft", item: plankName, count: needed });
-      if (!planks?.ok) return false;
+      if (!planks?.ok) return { ok: false, reason: "crafting-table-missing", message: planks?.message || "plank craft failed" };
     }
     if (countInventoryRegex(bot, /_planks$/) >= 4) {
-      const table = await runEquipmentAction(bot, ctx, { type: "craft", item: "crafting_table", count: 1 });
-      if (!table?.ok) return false;
+      const tableCraft = await runEquipmentAction(bot, ctx, { type: "craft", item: "crafting_table", count: 1 });
+      if (!tableCraft?.ok) return { ok: false, reason: "crafting-table-missing", message: tableCraft?.message || "crafting_table craft failed" };
       tableCarried = true;
     }
   }
-  if (!tableCarried) return false;
-  const placed = await runEquipmentAction(bot, ctx, { type: "place", item: "crafting_table", face: "top" });
-  return placed?.ok === true;
+  if (!tableCarried) return { ok: false, reason: "crafting-table-missing", message: "no crafting_table in inventory" };
+
+  const memory = craftPlacementMemory(bot, ctx);
+  const feetKey = craftPosKey(bot?.entity?.position);
+  const placed = await placeUtilityBlock(bot, ctx, "crafting_table", { niche: true });
+  if (placed.ok) {
+    delete memory.failures[feetKey];
+    return { ok: true, block: placed.block, placed: true };
+  }
+
+  const environmentalRefusals = placed.environmentBlocked ? 2 : 0;
+  const refusals = Math.max(placed.attempts || 0, environmentalRefusals, 1);
+  memory.failures[feetKey] = (memory.failures[feetKey] || 0) + refusals;
+  if (memory.failures[feetKey] >= 2) {
+    const relocated = await relocateForCraft(bot, ctx, memory, `crafting_table placement failed (${placed.message || "no solid support"})`);
+    if (relocated.ok) {
+      delete memory.failures[feetKey];
+      return { ok: false, reason: "relocate-for-craft", message: relocated.message, relocated: true, target: relocated.target };
+    }
+    return {
+      ok: false,
+      reason: "crafting-table-place-failed",
+      message: `${placed.message || "crafting_table placement failed"}; relocate failed: ${relocated.message || "no route"}`,
+    };
+  }
+  return { ok: false, reason: "crafting-table-place-failed", message: placed.message || "crafting_table placement failed" };
+}
+
+function craftRecipeFits(bot, recipe) {
+  if (typeof bot?.inventory?.count !== "function") return true;
+  const need = {};
+  const add = (ing) => {
+    if (ing && ing.id != null && ing.id !== -1) need[ing.id] = (need[ing.id] || 0) + 1;
+  };
+  if (recipe?.inShape) recipe.inShape.forEach((row) => row.forEach(add));
+  if (recipe?.ingredients) recipe.ingredients.forEach(add);
+  return Object.entries(need).every(([id, n]) => bot.inventory.count(+id, null) >= n);
+}
+
+function boundedCraftPromise(promise, timeoutMs, message) {
+  const wrapped = Promise.resolve(promise);
+  wrapped.catch(() => {});
+  let timer = null;
+  return Promise.race([
+    wrapped,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock) {
+  const table = tableBlock?.position ? blockAtPosition(bot, tableBlock.position) || tableBlock : null;
+  const item = ctx.mcData?.itemsByName?.[itemName];
+  if (!table || !item || typeof bot.recipesFor !== "function" || typeof bot.craft !== "function") {
+    return await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
+  }
+  const recipes = bot.recipesFor(item.id, null, countNeeded, table) || [];
+  if (!recipes.length) return { ok: false, message: `no craftable recipe for ${itemName} at confirmed crafting_table` };
+  const recipe = recipes.find((candidate) => craftRecipeFits(bot, candidate)) || recipes[0];
+  const outputPerCraft = Math.max(1, Number(recipe?.result?.count) || 1);
+  const repetitions = Math.max(1, Math.ceil(countNeeded / outputPerCraft));
+  const before = countExact(bot, itemName);
+  try {
+    await controlled(ctx.control, ctx.token, async () => {
+      await boundedCraftPromise(bot.craft(recipe, repetitions, table), 15000, `craft ${itemName} timeout`);
+    });
+  } catch (err) {
+    return { ok: false, message: err?.message || String(err) };
+  }
+  let after = before;
+  for (let i = 0; i < 15 && after <= before; i += 1) {
+    await sleep(100);
+    after = countExact(bot, itemName);
+  }
+  if (after <= before) return { ok: false, message: `craft ${itemName} did not increase inventory at confirmed crafting_table` };
+  return { ok: true, message: `crafted ${itemName}: +${after - before} (have ${after})` };
 }
 
 async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
   const first = await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
   if (first?.ok) return first;
-  const tableReady = await ensureCraftingTable(bot, ctx).catch(() => false);
-  if (!tableReady) return first;
-  return await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
+  const tableReady = await ensureCraftingTable(bot, ctx).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  if (!tableReady?.ok) {
+    if (tableReady?.reason === "relocate-for-craft") return { ok: false, ...tableReady };
+    return {
+      ok: false,
+      reason: tableReady?.reason || "crafting-table-unavailable",
+      message: tableReady?.message || first?.message || "crafting_table unavailable",
+    };
+  }
+  const crafted = await craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableReady.block);
+  if (crafted?.ok) return crafted;
+  return { ...crafted, message: crafted?.message || first?.message || "craft failed" };
+}
+
+function relocateCraftStage(crafted) {
+  if (crafted?.reason !== "relocate-for-craft" || crafted?.relocated !== true) return null;
+  return acted(crafted.message || "relocated for 3x3 craft", { phase: "nether_prep", reason: "relocate-for-craft" });
 }
 
 function cobbleCount(snapshot, bot) {
@@ -392,7 +791,12 @@ async function ensureFurnace(bot, ctx) {
     }
     const crafted = await craftEquipmentItem(bot, ctx, "furnace", 1);
     if (!crafted?.ok) {
-      return { ok: false, reason: "furnace-craft-failed", message: crafted?.message || "furnace craft failed" };
+      return {
+        ok: false,
+        reason: crafted?.reason || "furnace-craft-failed",
+        message: crafted?.message || "furnace craft failed",
+        relocated: crafted?.relocated === true,
+      };
     }
     furnaceCarried = true;
     craftedNow = true;
@@ -400,11 +804,22 @@ async function ensureFurnace(bot, ctx) {
   if (!furnaceCarried) {
     return { ok: false, reason: "furnace-missing", message: "furnace did not enter inventory" };
   }
-  const placed = await runEquipmentAction(bot, ctx, { type: "place", item: "furnace", face: "top" });
+  const placed = await placeUtilityBlock(bot, ctx, "furnace");
   if (!placed?.ok) {
+    const memory = craftPlacementMemory(bot, ctx);
+    const feetKey = craftPosKey(bot?.entity?.position);
+    const environmentalRefusals = placed.environmentBlocked ? 2 : 0;
+    memory.failures[feetKey] = (memory.failures[feetKey] || 0) + Math.max(placed.attempts || 0, environmentalRefusals, 1);
+    if (memory.failures[feetKey] >= 2) {
+      const relocated = await relocateForCraft(bot, ctx, memory, `furnace placement failed (${placed.message || "no solid support"})`);
+      if (relocated.ok) {
+        delete memory.failures[feetKey];
+        return { ok: false, reason: "relocate-for-craft", message: relocated.message, relocated: true, target: relocated.target };
+      }
+    }
     return { ok: false, reason: "furnace-place-failed", message: placed?.message || "furnace placement failed" };
   }
-  const block = findPlacedBlock(bot, FURNACE_BLOCK_RE, 10);
+  const block = placed.block || findPlacedBlock(bot, FURNACE_BLOCK_RE, 10);
   if (block?.position && ctx.state && typeof ctx.state === "object") {
     ctx.state._plannerTemporaryFurnace = { x: block.position.x, y: block.position.y, z: block.position.z };
   }
@@ -607,6 +1022,9 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1) {
   const furnace = await ensureFurnace(bot, ctx);
   if (!furnace.ok) {
     if (furnace.reason === "cobble-shortage") return { unmet: "cobble", message: furnace.message };
+    if (furnace.reason === "relocate-for-craft" && furnace.relocated) {
+      return acted(furnace.message || "relocated for furnace craft", { phase: "nether_prep", reason: "relocate-for-craft" });
+    }
     return blocked(`furnace unavailable: ${furnace.message || furnace.reason}`, { reason: furnace.reason || "furnace-unavailable" });
   }
   if (furnace.placed) {
@@ -1852,18 +2270,17 @@ async function ensureStonePickaxeStep(bot, ctx) {
       const plankName = plankCraftFromLog(bot);
       if (!plankName) return null;
       const planks = await craftEquipmentItem(bot, ctx, plankName, 4);
-      if (!planks?.ok) return blocked(`stone pick plank craft failed: ${planks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+      if (!planks?.ok) return relocateCraftStage(planks) || blocked(`stone pick plank craft failed: ${planks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
     }
     if (countInventoryRegex(bot, /_planks$/) >= 2) {
       const sticks = await craftEquipmentItem(bot, ctx, "stick", 2);
-      if (!sticks?.ok) return blocked(`stone pick stick craft failed: ${sticks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+      if (!sticks?.ok) return relocateCraftStage(sticks) || blocked(`stone pick stick craft failed: ${sticks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
     }
   }
   if (countExact(bot, "stick") < 2) return null;
   const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1);
-  return crafted?.ok
-    ? acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" })
-    : blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+  if (crafted?.ok) return acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" });
+  return relocateCraftStage(crafted) || blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
 }
 
 async function equipCraftedArmorPiece(bot, ctx, itemName) {
@@ -1884,9 +2301,8 @@ async function equipCraftedArmorPiece(bot, ctx, itemName) {
 
 async function craftShieldOrReport(bot, ctx) {
   const crafted = await craftEquipmentItem(bot, ctx, "shield", 1);
-  return crafted?.ok
-    ? acted("crafted shield", { phase: "nether_prep", reason: "craft-shield", milestone: "EXPEDITION_SHIELD" })
-    : blocked(`shield craft failed: ${crafted?.message || "no result"}`, { reason: "shield-craft-failed" });
+  if (crafted?.ok) return acted("crafted shield", { phase: "nether_prep", reason: "craft-shield", milestone: "EXPEDITION_SHIELD" });
+  return relocateCraftStage(crafted) || blocked(`shield craft failed: ${crafted?.message || "no result"}`, { reason: "shield-craft-failed" });
 }
 
 async function overworldIronArmorStep(bot, ctx) {
@@ -1903,9 +2319,8 @@ async function overworldIronArmorStep(bot, ctx) {
     const plankName = plankCraftFromLog(bot);
     if (plankName && ctx.mcData?.itemsByName?.[plankName]) {
       const crafted = await craftEquipmentItem(bot, ctx, plankName, Math.max(1, 6 - planks));
-      return crafted?.ok
-        ? acted(`crafted ${plankName} for shield`, { phase: "nether_prep", reason: "craft-shield-planks" })
-        : blocked(`shield plank craft failed: ${crafted?.message || "no result"}`, { reason: "shield-plank-craft-failed" });
+      if (crafted?.ok) return acted(`crafted ${plankName} for shield`, { phase: "nether_prep", reason: "craft-shield-planks" });
+      return relocateCraftStage(crafted) || blocked(`shield plank craft failed: ${crafted?.message || "no result"}`, { reason: "shield-plank-craft-failed" });
     }
   }
 
@@ -1916,7 +2331,7 @@ async function overworldIronArmorStep(bot, ctx) {
       const equipped = await equipCraftedArmorPiece(bot, ctx, piece.name);
       return acted(`crafted ${piece.name}${equipped ? "; equipped" : ""}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" });
     }
-    return blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
+    return relocateCraftStage(crafted) || blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
   }
 
   const nextCost = needsShield ? 1 : Math.min(...missingPieces.map((entry) => entry.cost));
@@ -1981,10 +2396,10 @@ export async function equipmentStep(bot, ctx) {
     if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets", { phase: "nether_prep", reason: "craft-gold-ingot", milestone: "GOLD_NUGGET_SMELT" });
   }
   if (missingGold && count(snapshot, bot, "gold_ingot") >= GOLD_HELMET_INGOT_COST && mcData?.itemsByName?.golden_helmet) {
-    const crafted = await controlled(control, token, async () =>
-      executeAction(bot, { type: "craft", item: "golden_helmet", count: 1 }, mcData).catch((err) => ({ ok: false, message: err?.message || err }))
-    );
+    const crafted = await craftEquipmentItem(bot, ctx, "golden_helmet", 1);
     if (crafted?.ok) return acted("crafted golden_helmet", { phase: "nether_prep", reason: "craft-gold-helmet", milestone: "GOLD_HELMET" });
+    const relocated = relocateCraftStage(crafted);
+    if (relocated) return relocated;
   }
 
   const foodMissing = before.foodPoints < EXPEDITION_MIN_FOOD_POINTS;
@@ -2004,7 +2419,7 @@ export async function equipmentStep(bot, ctx) {
         const equipped = await equipCraftedArmorPiece(bot, ctx, piece.name);
         return acted(`crafted ${piece.name}${equipped ? "; equipped" : ""}`, { phase: "nether_prep", reason: "craft-armor", milestone: "EXPEDITION_ARMOR" });
       }
-      return blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
+      return relocateCraftStage(crafted) || blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
     }
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
       const ore = findSafeGoldOre(bot, 32);
