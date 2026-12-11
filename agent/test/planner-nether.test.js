@@ -2433,6 +2433,128 @@ test("surface-for-lava-cast turns the stair 90 degrees when water sits above the
   assert.equal(actions.some((action) => action.type === "dig" && Math.floor(action.x) === 1 && Math.floor(action.z) === 0), false);
 });
 
+function blockedAscentRun({ position = [0, 27, 0], water = [], cobble = 32 } = {}) {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position,
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("cobblestone", cobble),
+      item("cooked_beef", 4),
+    ],
+  });
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const air = new Set([keyOf(...position), keyOf(position[0], position[1] + 1, position[2])]);
+  const wet = new Set(water.map(([x, y, z]) => keyOf(x, y, z)));
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava|flowing_water|flowing_lava)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    skyLight: 0,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    if (wet.has(key)) return makeBlock("water", x, y, z);
+    if (air.has(key)) return makeBlock("air", x, y, z);
+    return makeBlock("stone", x, y, z);
+  };
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "dig") {
+      air.add(keyOf(action.x, action.y, action.z));
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "place") {
+      air.delete(keyOf(action.x, action.y, action.z));
+      const me = bot.entity.position;
+      if (Math.floor(me.x) === action.x && Math.floor(me.y) === action.y && Math.floor(me.z) === action.z) {
+        bot.entity.position = new Vec3(me.x, me.y + 1, me.z);
+      }
+      return { ok: true, message: "placed" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  return { bot, actions, executeAction, air, wet };
+}
+
+test("all four Y=27 stair faces capped by an aquifer trigger a horizontal escape and the climb resumes", async () => {
+  const water = [];
+  for (let x = -2; x <= 6; x += 1) for (let z = -2; z <= 2; z += 1) water.push([x, 30, z]);
+  for (const [x, z] of [[-1, 0], [0, -1], [0, 1]]) {
+    water.push([x, 27, z]);
+    water.push([x, 28, z]);
+  }
+  const { bot, actions, executeAction } = blockedAscentRun({ water });
+  const state = {};
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const moves = actions.filter((action) => action.type === "goto");
+  const lateral = moves.filter((action) => Math.abs(action.y - 27) < 0.2);
+  assert.ok(lateral.length >= 6, `aquifer-capped stair must tunnel 6+ horizontal blocks: ${JSON.stringify(lateral)}`);
+  assert.deepEqual(lateral.map((action) => Math.floor(action.x)), Array.from({ length: lateral.length }, (_, i) => i + 1));
+  assert.ok(bot.entity.position.y > 27, `the same beat must resume climbing after the escape, y=${bot.entity.position.y}`);
+  assert.equal(moves.some((action) => Math.floor(action.x) === 0 && Math.floor(action.z) === 0 && action.y === 27), false, "never repeats a goto onto the dead-end cell");
+});
+
+test("barricaded stair sides with a dry column above pillar up 4+ blocks instead of looping", async () => {
+  const water = [];
+  for (const y of [40, 41]) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) water.push([dx, y, dz]);
+  }
+  const { bot, actions, executeAction } = blockedAscentRun({ position: [0, 40, 0], water });
+  const state = {};
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "surface-for-lava-cast");
+  const placed = actions.filter((action) => action.type === "place");
+  assert.ok(placed.length >= 4, `pillar-up must place a 4+ block cobble column: ${JSON.stringify(placed)}`);
+  assert.ok(placed.every((action) => action.item === "cobblestone" && action.x === 0 && action.z === 0));
+  assert.ok(bot.entity.position.y >= 44, `pillar-up must gain height, y=${bot.entity.position.y}`);
+  assert.equal(
+    actions.some((action) => action.type === "goto" && action.y <= 41),
+    false,
+    "the blocked stair never walks sideways through the water at y=40..41"
+  );
+});
+
+test("a genuinely sealed ascent cell returns blocked instead of spamming fake acted", async () => {
+  const water = [];
+  for (let x = -2; x <= 2; x += 1) for (let z = -2; z <= 2; z += 1) {
+    water.push([x, 29, z]);
+    water.push([x, 30, z]);
+  }
+  const { bot, actions, executeAction } = blockedAscentRun({ water });
+  const state = {};
+  const stage = createOverworldPortalStage();
+
+  const results = [];
+  for (let beat = 0; beat < 10; beat += 1) results.push(await runPortalStageStep(stage, bot, state, executeAction));
+
+  assert.ok(results.every((result) => result.status === "blocked"), `no fake acted on a zero-progress cell: ${results.map((r) => r.status)}`);
+  assert.ok(results.every((result) => result.reason === "surface-ascent-blocked"));
+  assert.equal(actions.filter((action) => action.type === "goto").length, 0, "the sealed cell has nowhere to walk");
+  assert.equal(bot.entity.position.y, 27);
+});
+
 test("3x3 furnace craft reclaims the self-placed crafting_table instead of leaving it in the shaft", async () => {
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   const world = new Map();
