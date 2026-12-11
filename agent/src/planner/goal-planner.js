@@ -679,6 +679,26 @@ export class UtilityGoalPlanner {
   }
 }
 
+/**
+ * True when the utility planner owns the underground armor_shield_food stage.
+ * The bot is already below the surface working the iron band, so the legacy
+ * night burrow (and its phaseDiamond descent legs) has nothing to protect.
+ * Run 180726 sealed at hp=13 because clear-run's bypass was gated on
+ * portalPrepReady (hp>=16); burrowForNight's own looser portalReady gate then
+ * ran four phaseDiamond legs, 308.8s of the run, while the bot was mining at
+ * Y=-7..-27.
+ */
+export function utilityOwnsUndergroundPrep(planner, { useUtilityPlanner = false, state = null, phase = null, bot = null } = {}) {
+  if (!useUtilityPlanner) return false;
+  if (state?.plannerModuleOwned !== true) return false;
+  if (String(phase || "") !== "diamond") return false;
+  if (planner?.lastModuleId !== "nether.expedition") return false;
+  const goal = String(planner?.lastEstimate?.goal || "");
+  if (goal && goal !== "armor_shield_food") return false;
+  const y = Number(bot?.entity?.position?.y);
+  return Number.isFinite(y) && y < 55;
+}
+
 export function createUtilityPlanner({ progressionStep, detectPhase = null, log = () => {}, modules = null, ...opts } = {}) {
   const legacyAdapter = new LegacyAdapter(progressionStep);
   const plannerModules = modules || [createOverworldPortalStage(), createNetherExpeditionStage()];

@@ -2,7 +2,7 @@ import { Vec3 } from "vec3";
 import { executeAction } from "../../actions.js";
 import { armorPoints, ironFuelPick } from "../../insurance.js";
 import { controlled } from "../../planner/control.js";
-import { acted, blocked, done, waiting } from "../../planner/stage.js";
+import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 
 export const EXPEDITION_MIN_ARMOR_POINTS = 13;
@@ -286,6 +286,10 @@ const IRON_CAVE_MEMORY_LIMIT = 128;
 const IRON_VEIN_RADIUS = 4;
 const IRON_VEIN_MAX_BLOCKS = 8;
 const IRON_DROP_VACUUM_RADIUS = 8;
+const IRON_ORE_BLACKLIST_RADIUS = 4;
+const IRON_ORE_BLACKLIST_TTL_MS = 300000;
+const IRON_ORE_BLACKLIST_MAX = 512;
+const IRON_ORE_MAX_ATTEMPTS_PER_STEP = 3;
 const IRON_ORE_SCAN_CELLS = 4;
 const IRON_TUNNEL_STEP_RANGE = 0.75;
 const IRON_TUNNEL_STEP_TIMEOUT_MS = 3500;
@@ -901,8 +905,144 @@ function findSafeOre(bot, re, maxDistance = 32) {
   }
 }
 
-export function findSafeIronOre(bot, maxDistance = 32) {
-  return findSafeOre(bot, IRON_ORE_RE, maxDistance);
+function unreachableIronOreMemory(state) {
+  const holder = state && typeof state === "object" ? state : {};
+  holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
+  const existing = holder.memory.unreachableIronOres;
+  const memory = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
+  holder.memory.unreachableIronOres = memory;
+  return memory;
+}
+
+function pruneUnreachableIronOres(memory, now = Date.now()) {
+  for (const key of Object.keys(memory)) {
+    if (!(Number(memory[key]) > now)) delete memory[key];
+  }
+  return memory;
+}
+
+function ironOreBlacklisted(memory, position) {
+  const key = caveTargetKey(position);
+  if (!key || !memory) return false;
+  const until = Number(memory[key]) || 0;
+  if (until > Date.now()) return true;
+  if (key in memory) delete memory[key];
+  return false;
+}
+
+function collectIronVeinCells(bot, ore, radius = IRON_ORE_BLACKLIST_RADIUS) {
+  const origin = {
+    x: Math.floor(Number(ore?.position?.x)),
+    y: Math.floor(Number(ore?.position?.y)),
+    z: Math.floor(Number(ore?.position?.z)),
+  };
+  if (![origin.x, origin.y, origin.z].every(Number.isFinite)) return [];
+  const originKey = caveTargetKey(origin);
+  const seen = new Set([originKey]);
+  const queue = [{ ...origin }];
+  const cells = [];
+  while (queue.length && cells.length < IRON_ORE_BLACKLIST_MAX) {
+    const cur = queue.shift();
+    if (Math.hypot(cur.x - origin.x, cur.y - origin.y, cur.z - origin.z) > radius + 0.001) continue;
+    const block = blockAt(bot, cur.x, cur.y, cur.z);
+    if (!block || !IRON_ORE_RE.test(normalizeName(block.name))) continue;
+    cells.push({ x: cur.x, y: cur.y, z: cur.z });
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          if (!dx && !dy && !dz) continue;
+          const next = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz };
+          if (Math.hypot(next.x - origin.x, next.y - origin.y, next.z - origin.z) > radius + 0.001) continue;
+          const key = caveTargetKey(next);
+          if (!key || seen.has(key)) continue;
+          const neighbor = blockAt(bot, next.x, next.y, next.z);
+          if (!neighbor || !IRON_ORE_RE.test(normalizeName(neighbor.name))) continue;
+          seen.add(key);
+          queue.push(next);
+        }
+      }
+    }
+  }
+  return cells;
+}
+
+function blacklistIronOreVein(bot, state, ore) {
+  const memory = unreachableIronOreMemory(state);
+  const now = Date.now();
+  const cells = collectIronVeinCells(bot, ore);
+  if (!cells.length && caveTargetKey(ore?.position)) {
+    cells.push({ x: Math.floor(Number(ore.position.x)), y: Math.floor(Number(ore.position.y)), z: Math.floor(Number(ore.position.z)) });
+  }
+  const until = now + IRON_ORE_BLACKLIST_TTL_MS;
+  for (const cell of cells) {
+    const key = caveTargetKey(cell);
+    if (key) memory[key] = until;
+  }
+  pruneUnreachableIronOres(memory, now);
+  const keys = Object.keys(memory);
+  if (keys.length > IRON_ORE_BLACKLIST_MAX) {
+    keys.sort((a, b) => (Number(memory[a]) || 0) - (Number(memory[b]) || 0));
+    for (const key of keys.slice(0, keys.length - IRON_ORE_BLACKLIST_MAX)) delete memory[key];
+  }
+  return cells.length;
+}
+
+// Far ore below Y=10 sits in the dark cave shelves the night descent falls
+// through (run 180726 mined at Y=2 over a 25-block shaft and died to fall
+// damage). Keep deep ore local; distant scans belong in the Y>=12 work band
+// with a small vertical step from the bot.
+function ironOreDepthOk(bot, block) {
+  const p = block?.position;
+  const me = bot?.entity?.position;
+  if (!p || !me) return false;
+  const distance = Math.hypot(Number(p.x) + 0.5 - Number(me.x), Number(p.y) + 0.5 - Number(me.y), Number(p.z) + 0.5 - Number(me.z));
+  return Number(p.y) >= 10 || distance <= 5;
+}
+
+function ironOreChoiceScore(bot, block) {
+  const p = block.position;
+  const me = bot.entity.position;
+  const distance = Math.hypot(Number(p.x) + 0.5 - Number(me.x), Number(p.y) + 0.5 - Number(me.y), Number(p.z) + 0.5 - Number(me.z));
+  const dy = Math.abs(Number(p.y) + 0.5 - Number(me.y));
+  let score = distance;
+  if (Number(p.y) >= 12 && dy <= 6) score -= 2.5;
+  else if (Number(p.y) < 12) score += 4;
+  if (dy > 6) score += 4;
+  return score;
+}
+
+export function findSafeIronOre(bot, maxDistance = 32, state = null) {
+  const memory = state ? pruneUnreachableIronOres(unreachableIronOreMemory(state)) : null;
+  const seen = new Set();
+  const candidates = [];
+  const accept = (hit) => {
+    if (!hit?.position) return;
+    const key = caveTargetKey(hit.position);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    if (memory && ironOreBlacklisted(memory, hit.position)) return;
+    if (!validSafeOre(bot, IRON_ORE_RE, hit)) return;
+    if (!ironOreDepthOk(bot, hit)) return;
+    candidates.push(hit);
+  };
+  try {
+    if (typeof bot?.findBlocks === "function") {
+      const positions = bot.findBlocks({ matching: (block) => IRON_ORE_RE.test(normalizeName(block?.name)), maxDistance, count: 32 }) || [];
+      for (const pos of positions) accept(blockAt(bot, pos.x, pos.y, pos.z));
+    }
+  } catch {
+  }
+  if (!candidates.length && typeof bot?.findBlock === "function") {
+    try {
+      accept(bot.findBlock({ matching: (block) => IRON_ORE_RE.test(normalizeName(block?.name)), maxDistance }));
+    } catch {
+      return null;
+    }
+  }
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  candidates.sort((a, b) => ironOreChoiceScore(bot, a) - ironOreChoiceScore(bot, b));
+  return candidates[0];
 }
 
 function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_MAX_BLOCKS) {
@@ -982,12 +1122,58 @@ async function vacuumRawIronDrops(bot, ctx, origin) {
   return reached;
 }
 
+function hostileVeinThreat(bot) {
+  const me = bot?.entity?.position;
+  if (!me) return null;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity || entity === bot?.entity || !entity.position) continue;
+    const name = normalizeName(entity.name);
+    if (!name) continue;
+    const distance = entity.position.distanceTo(me);
+    if (!Number.isFinite(distance)) continue;
+    if (/creeper/.test(name) && distance <= 8) return `creeper ${distance.toFixed(1)}m`;
+    if (/skeleton|zombie|spider|stray|husk|drowned/.test(name) && distance <= 6) return `${name} ${distance.toFixed(1)}m`;
+  }
+  return null;
+}
+
+function fallHazardUnderFeet(bot) {
+  const feet = bot?.entity?.position;
+  if (!feet || typeof bot?.blockAt !== "function") return null;
+  const x = Math.floor(Number(feet.x));
+  const y = Math.floor(Number(feet.y));
+  const z = Math.floor(Number(feet.z));
+  if (![x, y, z].every(Number.isFinite)) return null;
+  const support = blockAt(bot, x, y - 1, z);
+  if (support && /^(lava|flowing_lava|magma_block|fire|soul_fire)$/.test(normalizeName(support.name))) return "lava under feet";
+  let voidBlocks = 0;
+  for (let dy = 1; dy <= 3; dy += 1) {
+    const below = blockAt(bot, x, y - dy, z);
+    if (below && /^(air|cave_air|void_air)$/.test(normalizeName(below.name))) voidBlocks += 1;
+  }
+  return voidBlocks >= 3 ? `${voidBlocks}-block drop under feet` : null;
+}
+
+function veinMiningThreat(bot, ctx, hpAtStart) {
+  if (ctx?.control && ctx?.token && !ctx.control.isOwner(ctx.token)) return "movement ownership lost";
+  const hp = Number(bot?.health ?? 20);
+  if (hp < hpAtStart) return `hp ${hp}/${hpAtStart}`;
+  const hostile = hostileVeinThreat(bot);
+  if (hostile) return hostile;
+  return fallHazardUnderFeet(bot);
+}
+
 async function mineIronOreVeinStep(bot, ctx, ore) {
   const vein = findIronOreVein(bot, ore);
   const targets = (vein.length ? vein : [ore]).filter((block) => block?.position).slice(0, IRON_VEIN_MAX_BLOCKS);
   let mined = 0;
   let failure = null;
+  const hpAtStart = Number(bot?.health ?? 20);
   for (const target of targets) {
+    const threat = veinMiningThreat(bot, ctx, hpAtStart);
+    if (threat) {
+      return yielded(`iron-ore vein mining aborted — ${threat}`, { phase: "nether_prep", reason: "vein-mining-aborted" });
+    }
     const dug = await runEquipmentAction(bot, ctx, {
       type: "mine",
       x: target.position.x,
@@ -1000,6 +1186,12 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
       break;
     }
     mined += 1;
+  }
+  if (failure) blacklistIronOreVein(bot, ctx?.state, ore);
+  // A superseded/aborted dig is combat preemption, not a bad vein: record
+  // the vein and hand the tick back to the reflex instead of mining blind.
+  if (failure && /superseded|aborted/i.test(String(failure))) {
+    return yielded(`iron-ore vein mining aborted — ${failure}`, { phase: "nether_prep", reason: "vein-mining-aborted" });
   }
   if (!mined) {
     return blocked(`iron-ore dig failed: ${failure || "no route"}`, { reason: "iron-ore-unreachable" });
@@ -1588,7 +1780,7 @@ async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shif
       failures += 1;
     }
     if (!moved) break;
-    const ore = findSafeIronOre(bot, 32);
+    const ore = findSafeIronOre(bot, 32, ctx.state);
     if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
     if (junkDropDue(bot, ctx)) break;
   }
@@ -1788,7 +1980,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       break;
     }
     if (advanced % IRON_ORE_SCAN_CELLS === 0) {
-      interruptedOre = findSafeIronOre(bot, 32);
+      interruptedOre = findSafeIronOre(bot, 32, ctx.state);
       if (interruptedOre?.position) break;
     }
     if (junkDropDue(bot, ctx)) break;
@@ -1950,7 +2142,7 @@ async function openAscendCell(bot, ctx, foot) {
 }
 
 async function ascendIronBandStep(bot, ctx, me, memory) {
-  const firstOre = findSafeIronOre(bot, 32);
+  const firstOre = findSafeIronOre(bot, 32, ctx.state);
   if (firstOre?.position) return await mineOreStep(bot, ctx, firstOre, "iron-ore");
   const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, IRON_ASCEND_TARGET_Y - me.y));
   if (shift < 1) return null;
@@ -2015,7 +2207,7 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
       break;
     }
     if (!movedStep) break;
-    interruptedOre = findSafeIronOre(bot, 32);
+    interruptedOre = findSafeIronOre(bot, 32, ctx.state);
     if (interruptedOre?.position) break;
     if (junkDropDue(bot, ctx)) break;
   }
@@ -2058,7 +2250,7 @@ async function seekOpenCaveStep(bot, ctx, memory) {
     return null;
   }
   noteVisitedCave(memory, pos, finishedAt);
-  const ore = findSafeIronOre(bot, 32);
+  const ore = findSafeIronOre(bot, 32, ctx.state);
   const empty = !ore?.position;
   memory.lastCaveSeek = { x: pos.x, y: pos.y, z: pos.z, at: finishedAt, unreachable: false, empty };
   if (empty) memory.caveCooldownUntil = Math.max(memory.caveCooldownUntil || 0, finishedAt + IRON_CAVE_COOLDOWN_MS);
@@ -2363,11 +2555,19 @@ async function overworldIronArmorStep(bot, ctx) {
   const pickaxe = await ensureStonePickaxeStep(bot, ctx);
   if (pickaxe) return pickaxe;
 
-  const ore = findSafeIronOre(bot, 32);
+  let ore = findSafeIronOre(bot, 32, ctx.state);
   if (ore?.position) {
     const junkDrop = await dropJunkIfNeeded(bot, ctx);
     if (junkDrop) return junkDrop;
-    return await mineOreStep(bot, ctx, ore, "iron-ore");
+    let lastMine = null;
+    for (let attempt = 0; ore?.position && attempt < IRON_ORE_MAX_ATTEMPTS_PER_STEP; attempt += 1) {
+      lastMine = await mineOreStep(bot, ctx, ore, "iron-ore");
+      // The failed vein is blacklisted in mineIronOreVeinStep. Retry a fresh
+      // reachable vein in this same step; only cool down when none remains.
+      if (lastMine.status !== "blocked") return lastMine;
+      ore = findSafeIronOre(bot, 32, ctx.state);
+    }
+    if (!hasIronTunnelPick(bot) && lastMine) return lastMine;
   }
 
   if (!hasIronTunnelPick(bot)) {

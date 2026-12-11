@@ -36,7 +36,7 @@ import {
   phaseRank,
   foodNutrition,
 } from "./insurance.js";
-import { createUtilityPlanner } from "./planner/goal-planner.js";
+import { createUtilityPlanner, utilityOwnsUndergroundPrep } from "./planner/goal-planner.js";
 import { equipArmorPreservingGold } from "./stages/nether/equipment.js";
 
 const pathfinder = pkgPathfinder.pathfinder || pkgPathfinder.default?.pathfinder || pkgPathfinder;
@@ -1109,11 +1109,14 @@ async function main() {
     // into a zombie (death at 153,68,-299). Night is the burrow until dawn.
     // Three open sprints at the same shooter never broke line of sight and
     // never reached food. One progression step is allowed to look for it.
+    const utilityPhase = detectPhase(bot);
+    // Underground armor supply is already safe from the surface night: never
+    // hand the tick to burrowForNight (its portal-ready branch runs legacy
+    // phaseDiamond descent legs), even when portalPrepReady is false because
+    // the bot is wounded. Run 180726 leaked 308.8s of phaseDiamond this way.
     const utilityNightPlannerWork =
-      useUtilityPlanner &&
-      state.plannerModuleOwned === true &&
-      detectPhase(bot) === "diamond" &&
-      nightWork;
+      utilityOwnsUndergroundPrep(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
+      (useUtilityPlanner && state.plannerModuleOwned === true && utilityPhase === "diamond" && nightWork);
     if (utilityNightPlannerWork && Date.now() - (state._utilityNightBypassLogAt || 0) > 60000) {
       state._utilityNightBypassLogAt = Date.now();
       log("[gov] utility planner owns portal-ready night — burrow phaseDiamond bypass suppressed");

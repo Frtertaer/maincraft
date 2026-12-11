@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 
 import { MotionControl } from "../src/planner/control.js";
-import { createUtilityPlanner } from "../src/planner/goal-planner.js";
+import { createUtilityPlanner, utilityOwnsUndergroundPrep } from "../src/planner/goal-planner.js";
 import {
   collectSnapshot,
   FireResistanceTracker,
@@ -2593,4 +2593,196 @@ test("iron smelt never burns the only log while a crafting_table is missing", as
   assert.equal(run.actions.some((action) => action.type === "smelt"), false, "the last log is reserved for a crafting_table");
   assert.equal(countInventory(bot, "oak_log"), 1);
   assert.notEqual(run.result.reason, "smelt-iron");
+});
+
+function installIronOreWorld(bot, orePositions) {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map(orePositions.map((pos) => [keyOf(pos.x, pos.y, pos.z), "iron_ore"]));
+  const blockFor = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = world.get(keyOf(x, y, z)) || "stone";
+    return { name, boundingBox: name === "air" ? "empty" : "block", position: new Vec3(x, y, z) };
+  };
+  bot.blockAt = (pos) => blockFor(pos);
+  bot.findBlocks = (opts = {}) => {
+    const maxDistance = Number(opts.maxDistance) || 32;
+    return orePositions
+      .map((pos) => blockFor(pos))
+      .filter((block) => block.name !== "air")
+      .filter((block) => bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= maxDistance + 0.001)
+      .filter((block) => !opts.matching || opts.matching(block))
+      .map((block) => block.position);
+  };
+  bot.findBlock = (opts = {}) => {
+    const hit = bot.findBlocks(opts)[0];
+    return hit ? blockFor(hit) : null;
+  };
+  return { world, keyOf, blockFor };
+}
+
+test("a failed iron vein is blacklisted for five minutes and the same step tries the next vein", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  const first = new Vec3(4, 20, 0);
+  const second = new Vec3(-6, 20, 0);
+  installIronOreWorld(bot, [first, second]);
+  const state = {};
+  const mines = [];
+  const run = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "mine") {
+      mines.push([action.x, action.y, action.z]);
+      if (mines.length === 1) return { ok: false, message: "path to dig: pathfinder timeout" };
+      return { ok: true, message: "mined" };
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "mine-iron-ore");
+  assert.match(run.result.message, /-6,20,0/, "the step must mine the fresh vein instead of re-selecting the failed one");
+  assert.deepEqual(mines, [[4, 20, 0], [-6, 20, 0]]);
+  const memory = state.memory.unreachableIronOres;
+  assert.ok(memory["4,20,0"] > Date.now() + 290000, "the failed vein must stay blacklisted for at least five minutes");
+  assert.equal(findSafeIronOre(bot, 32, state)?.position?.x, -6);
+  assert.equal(findSafeIronOre(bot, 32, {})?.position?.x, 4, "the blacklist is per-run state, not a global");
+});
+
+test("an unreachable vein with no fresh ore tunnels in the same step instead of returning iron-ore-unreachable", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  installIronOreWorld(bot, [new Vec3(4, 20, 0)]);
+  const state = {};
+  let oreMines = 0;
+  const run = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "mine") {
+      if (action.x === 4) {
+        oreMines += 1;
+        return { ok: false, message: "path to dig: pathfinder timeout" };
+      }
+      return { ok: true, message: "tunnel cell mined" };
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(oreMines, 1, "the unreachable vein is not retried behind the planner's cooldown");
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "tunnel-iron-band");
+  assert.notEqual(run.result.reason, "iron-ore-unreachable");
+  assert.equal(state.memory.unreachableIronOres["4,20,0"] > Date.now(), true);
+});
+
+test("findSafeIronOre refuses a distant Y=4 vein but still allows deep ore within five blocks", async () => {
+  const deepBot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 8, 0],
+    inventory: [item("iron_pickaxe")],
+  });
+  const deep = new Vec3(5, 4, 0);
+  installIronOreWorld(deepBot, [deep]);
+  assert.equal(findSafeIronOre(deepBot, 32, {}), null, "a 6.4m Y=4 vein over the cave shelf must not pull the bot down");
+
+  const nearBot = makeBot({ dimension: "minecraft:overworld", position: [0, 6, 0], inventory: [item("iron_pickaxe")] });
+  installIronOreWorld(nearBot, [new Vec3(3, 6, 0)]);
+  assert.equal(findSafeIronOre(nearBot, 32, {})?.position?.x, 3, "ore next to the bot stays minable at any Y");
+});
+
+test("mine-iron-ore aborts the vein as soon as a hostile closes in", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
+  let mines = 0;
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "mine") {
+      mines += 1;
+      bot.entities.zombie1 = { name: "zombie", position: new Vec3(2, 20, 0), isValid: true };
+      return { ok: true, message: "mined" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(mines, 1, "the vein loop must stop after the block mined before the zombie appeared");
+  assert.equal(run.result.status, "yielded");
+  assert.equal(run.result.reason, "vein-mining-aborted");
+  assert.match(run.result.message, /zombie/);
+});
+
+test("mine-iron-ore aborts the vein when hp drops mid-vein", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
+  let mines = 0;
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "mine") {
+      mines += 1;
+      bot.health = 13;
+      return { ok: true, message: "mined" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(mines, 1);
+  assert.equal(run.result.status, "yielded");
+  assert.equal(run.result.reason, "vein-mining-aborted");
+  assert.match(run.result.message, /hp 13\/20/);
+});
+
+test("a superseded dig blacklists the vein and aborts instead of mining blind", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  installIronOreWorld(bot, [new Vec3(4, 20, 0)]);
+  const state = {};
+  let mines = 0;
+  const run = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "mine") {
+      mines += 1;
+      return { ok: false, message: "path to dig: goal superseded" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(mines, 1, "goal superseded must not be retried in the same tick");
+  assert.equal(run.result.status, "yielded");
+  assert.equal(run.result.reason, "vein-mining-aborted");
+  assert.equal(state.memory.unreachableIronOres["4,20,0"] > Date.now(), true);
+});
+
+test("utility ownership of the underground armor stage suppresses the legacy night burrow", () => {
+  const planner = { lastModuleId: "nether.expedition", lastEstimate: { goal: "armor_shield_food" } };
+  const underground = makeBot({ position: [0, 20, 0] });
+  const surface = makeBot({ position: [0, 64, 0] });
+  const base = { useUtilityPlanner: true, state: { plannerModuleOwned: true }, phase: "diamond" };
+
+  assert.equal(utilityOwnsUndergroundPrep(planner, { ...base, bot: underground }), true);
+  assert.equal(utilityOwnsUndergroundPrep(planner, { ...base, bot: surface }), false, "surface nights still burrow");
+  assert.equal(utilityOwnsUndergroundPrep(planner, { ...base, useUtilityPlanner: false, bot: underground }), false);
+  assert.equal(utilityOwnsUndergroundPrep(planner, { ...base, state: { plannerModuleOwned: false }, bot: underground }), false);
+  assert.equal(utilityOwnsUndergroundPrep(planner, { ...base, phase: "nether", bot: underground }), false);
+  assert.equal(
+    utilityOwnsUndergroundPrep({ lastModuleId: "overworld.portal", lastEstimate: { goal: "enter_nether" } }, { ...base, bot: underground }),
+    false
+  );
 });
