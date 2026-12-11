@@ -14,7 +14,7 @@ import {
   isPlainWaterPotion,
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
-import { equipArmorPreservingGold, equipmentStep, findSafeIronOre, portalSuppressedBot } from "../src/stages/nether/equipment.js";
+import { equipArmorPreservingGold, equipmentStep, findSafeIronOre, pickaxeForBlock, portalSuppressedBot } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
 import { createOverworldPortalStage } from "../src/stages/overworld/portal.js";
 import { ascentLateralFluid, scanEscapeRun } from "../src/stages/overworld/ascent.js";
@@ -2481,6 +2481,205 @@ test("without lava the seek-lava-pool scout advances through fresh zones instead
   assert.notEqual(targets[0], targets[1]);
   assert.notEqual(bot.entity.position.distanceTo(firstPos), 0);
   assert.ok(Object.keys(state._portalLavaCourse?.visited || {}).length >= 2);
+});
+
+test("stone and iron ore always spend the stone pickaxe, leaving the iron pick for the nether", () => {
+  const stone = item("stone_pickaxe", 1, { durabilityUsed: 90 });
+  const iron = item("iron_pickaxe", 1, { durabilityUsed: 20 });
+  const diamond = item("diamond_pickaxe", 1, { durabilityUsed: 0 });
+  const bag = [stone, iron, diamond];
+  for (const block of ["stone", "cobblestone", "deepslate", "andesite", "diorite", "granite", "tuff", "coal_ore", "iron_ore", "nether_gold_ore"]) {
+    assert.equal(pickaxeForBlock(bag, block)?.name, "stone_pickaxe", `${block} must not spend the iron pick`);
+  }
+  assert.equal(pickaxeForBlock(bag, "gold_ore")?.name, "iron_pickaxe");
+  assert.equal(pickaxeForBlock(bag, "redstone_ore")?.name, "iron_pickaxe");
+  assert.equal(pickaxeForBlock(bag, "diamond_ore")?.name, "iron_pickaxe");
+  assert.equal(pickaxeForBlock(bag, "obsidian")?.name, "diamond_pickaxe");
+  assert.equal(pickaxeForBlock([stone], "gold_ore"), null, "a stone pick cannot harvest gold ore");
+});
+
+test("a worn stone pick is recrafted from carried cobble and sticks before the ascent", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 125 }),
+      item("cobblestone", 8),
+      item("stick", 4),
+      item("crafting_table", 1),
+    ],
+  });
+  installPortalWorld(bot);
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "stone_pickaxe") {
+      addInventoryCount(bot, "stone_pickaxe", 1);
+      return { ok: true, message: "crafted stone_pickaxe" };
+    }
+    if (action.type === "craft" && action.item === "stick") {
+      addInventoryCount(bot, "stick", 4);
+      return { ok: true, message: "crafted stick" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.reason, "craft-pickaxe");
+  assert.match(result.message, /crafted stone_pickaxe/);
+  assert.ok(countInventory(bot, "stone_pickaxe") >= 2, "a fresh pick joins the worn one");
+  assert.ok(actions.some((action) => action.type === "craft" && action.item === "stone_pickaxe"));
+});
+
+function lakeShoreDeadEndRun({ withPick = true } = {}) {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const inventory = [
+    item("cobblestone", 32),
+    item("water_bucket"),
+    item("flint_and_steel"),
+    item("cooked_beef", 4),
+  ];
+  if (withPick) inventory.unshift(item("stone_pickaxe"), item("iron_pickaxe"));
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [135, 49, 109], inventory });
+  const changed = new Map();
+  const cave = new Set();
+  for (let x = 135; x <= 155; x += 1) {
+    cave.add(keyOf(x, 49, 109));
+    cave.add(keyOf(x, 50, 109));
+  }
+  // Real chunk column at 135,109: air 49-50, stone 51-58, dirt 59-61,
+  // a one-deep lake sheet at 62, open sky 63+.
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: name === "water" ? { level: 0 } : {},
+    skyLight: name === "air" && y >= 63 ? 15 : 0,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    if (changed.has(key)) return changed.get(key);
+    const onLakeColumn = z === 109 && x >= 135 && x <= 139;
+    if (cave.has(key)) return makeBlock("air", x, y, z);
+    if (y <= 48) return makeBlock("stone", x, y, z);
+    if (y >= 63) return makeBlock("air", x, y, z);
+    if (onLakeColumn && y === 62) return makeBlock("water", x, y, z);
+    if (onLakeColumn && y >= 59 && y <= 61) return makeBlock("dirt", x, y, z);
+    return makeBlock("stone", x, y, z);
+  };
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "dig") {
+      changed.set(keyOf(action.x, action.y, action.z), makeBlock("air", action.x, action.y, action.z));
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "place") {
+      changed.set(keyOf(action.x, action.y, action.z), makeBlock(action.item || "cobblestone", action.x, action.y, action.z));
+      const me = bot.entity.position;
+      if (Math.floor(me.x) === action.x && Math.floor(me.y) === action.y && Math.floor(me.z) === action.z) {
+        bot.entity.position = new Vec3(me.x, me.y + 1, me.z);
+      }
+      return { ok: true, message: "placed" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  return { bot, actions, executeAction };
+}
+
+test("the real y=49 lake-shore dead-end climbs out instead of looping on pillar-up refused", async () => {
+  const { bot, actions, executeAction } = lakeShoreDeadEndRun({ withPick: true });
+  const state = {};
+  const stage = createOverworldPortalStage();
+  const results = [];
+  for (let beat = 0; beat < 6 && bot.entity.position.y < 62; beat += 1) {
+    results.push(await runPortalStageStep(stage, bot, state, executeAction));
+  }
+
+  assert.ok(results.length >= 1);
+  assert.equal(
+    results.some((result) => result.reason === "surface-ascent-blocked"),
+    false,
+    `the y=49 cell must not park in surface-ascent-blocked: ${JSON.stringify(results.map((r) => [r.reason, r.message]))}`
+  );
+  assert.ok(bot.entity.position.y >= 62, `the ascent reaches the lake surface, y=${bot.entity.position.y}`);
+  assert.ok(
+    actions.some((action) =>
+      action.type === "dig" &&
+      Math.abs(action.x - 135) <= 6 &&
+      Math.abs(action.z - 109) <= 3 &&
+      action.y >= 51 && action.y <= 61
+    ),
+    "the stone pick clears the stone/dirt cap instead of failing a 4s bare-hand dig"
+  );
+  assert.ok(
+    actions.some((action) => action.type === "equip" && action.item === "stone_pickaxe"),
+    "the ascent seats the stone pick before touching the stone column"
+  );
+  assert.equal(
+    actions.some((action) => action.type === "equip" && action.item === "iron_pickaxe"),
+    false,
+    "the iron pickaxe is never spent on the stone ascent"
+  );
+});
+
+test("a pickless y=49 dead-end repositions through the open cave instead of bare-hand stone digs", async () => {
+  const { bot, actions, executeAction } = lakeShoreDeadEndRun({ withPick: false });
+  const state = {};
+  const stage = createOverworldPortalStage();
+  const positions = [];
+  const results = [];
+  for (let beat = 0; beat < 5; beat += 1) {
+    positions.push(`${Math.floor(bot.entity.position.x)},${Math.floor(bot.entity.position.z)}`);
+    results.push(await runPortalStageStep(stage, bot, state, executeAction));
+  }
+
+  assert.equal(
+    actions.some((action) => action.type === "dig" && Math.floor(action.y) >= 51),
+    false,
+    `no pick means no 4s stone digs: ${JSON.stringify(actions.filter((a) => a.type === "dig"))}`
+  );
+  assert.equal(results.every((result) => result.reason !== "surface-ascent-blocked"), true, JSON.stringify(results.map((r) => r.reason)));
+  assert.ok(new Set(positions).size >= 2, `the bot leaves the parking cell: ${positions.join(" | ")}`);
+});
+
+test("a failed lava-scout bearing rotates the target and is blacklisted instead of repeating 19 times", async () => {
+  const bot = overworldPortalKitBot();
+  installPortalWorld(bot);
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push(action);
+      return { ok: false, message: "pathfinder timeout" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const stage = createOverworldPortalStage();
+  const state = {};
+  const results = [];
+  for (let beat = 0; beat < 9; beat += 1) results.push(await runPortalStageStep(stage, bot, state, executeAction));
+
+  const targets = gotos.map((action) => `${action.x},${action.z}`);
+  assert.ok(targets.length >= 6, `the scout keeps trying new azimuths: ${targets}`);
+  assert.equal(new Set(targets).size, targets.length, `no failed target is retried: ${targets}`);
+  assert.ok(gotos.every((action) => action.timeoutMs <= 12000), `short bounded hops: ${JSON.stringify(gotos.map((g) => g.timeoutMs))}`);
+  for (const action of gotos) {
+    // Integer bearing rounding can shave ~0.7m off a diagonal 12m step.
+    const step = Math.hypot(action.x, action.z);
+    assert.ok(step >= 11 && step <= 19, `12-18m nominal surface step, got ${step.toFixed(1)}`);
+  }
+  assert.ok(Object.keys(state._portalLavaCourse?.failed || {}).length >= 6, "the failed bearing/target is blacklisted");
+  assert.ok(results.every((result) => result.reason === "seek-lava-pool" || result.reason === "no-path"), JSON.stringify(results.map((r) => [r.reason, r.status])));
 });
 
 test("portal stage relights a complete unlit obsidian frame before building or casting", async () => {

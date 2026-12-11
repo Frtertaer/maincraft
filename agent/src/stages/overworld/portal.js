@@ -4,8 +4,8 @@ import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, i
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { equipmentDeficits } from "../nether/equipment.js";
-import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid, pillarPlan, scanEscapeRun } from "./ascent.js";
+import { equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe } from "../nether/equipment.js";
+import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, waterRouteAbove } from "./ascent.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -19,11 +19,16 @@ const ASCENT_MOVE_MS = 3000;
 const ASCENT_DIG_MS = 4000;
 const ASCENT_FALL_PAUSE_MS = 650;
 const ASCENT_ESCAPE_MIN = 6;
-const ASCENT_ESCAPE_MAX = 10;
+const ASCENT_ESCAPE_RETRY_MIN = 2;
+const ASCENT_ESCAPE_MAX = 16;
 const ASCENT_PILLAR_MIN = 4;
 const ASCENT_PILLAR_MAX = 8;
 const ASCENT_PILLAR_COBBLE = 8;
 const ASCENT_JUMP_MS = 240;
+const SCOUT_STEP_MIN = 12;
+const SCOUT_STEP_MAX = 18;
+const SCOUT_TIMEOUT_MS = 11000;
+const SCOUT_FAIL_TTL_MS = 90000;
 const NIGHT_WORK_MS = 6 * 60 * 1000;
 const FRAME = portalFrameCells();
 const RING_SET = new Set(FRAME.ring);
@@ -461,6 +466,9 @@ function clearNightWork(ctx) {
   if (ctx?.state && typeof ctx.state === "object") ctx.state._portalNightWorkUntil = 0;
 }
 function skyExit(bot, feet) {
+  if (!feet) return false;
+  const head = blockAt(bot, feet.x, feet.y + 1, feet.z);
+  if (!head || head.boundingBox === "block" || FLUID_RE.test(normalizeName(head?.name))) return false;
   const above = blockAt(bot, feet.x, feet.y + 2, feet.z);
   if (Number(above?.skyLight) >= 15) return true;
   if (feet.y < 62) return false;
@@ -468,6 +476,16 @@ function skyExit(bot, feet) {
     if (!open(blockAt(bot, feet.x, feet.y + dy, feet.z))) return false;
   }
   return true;
+}
+// At/above the sea-level open layer a tree or overhang is not a cave: the
+// scout can walk out from under it. Below y=62 the bot must actually see sky
+// above its head before 12-18m surface hops make sense.
+function needsSurfaceAscent(bot, feet) {
+  if (!feet) return false;
+  const y = Math.floor(feet.y);
+  if (y >= 62) return false;
+  if (y < 50) return true;
+  return !skyExit(bot, feet);
 }
 // Lava-cast surfacing used to call the 35s stairwayUp once per planner beat and
 // gain 2-4 blocks: five beats burned 200s and the night still caught the bot
@@ -500,6 +518,39 @@ function noteAscentVisited(state, x, y, z) {
   if (keys.length > 512) {
     keys.sort((a, b) => visited[a] - visited[b]);
     for (const key of keys.slice(0, 256)) delete visited[key];
+  }
+}
+function clearAscentVisitedNear(state, x, y, z, radius = 3) {
+  const visited = state?._portalAscentVisited;
+  if (!visited || typeof visited !== "object") return 0;
+  let cleared = 0;
+  for (const key of Object.keys(visited)) {
+    const [kx, ky, kz] = key.split(",").map(Number);
+    if (![kx, ky, kz].every(Number.isFinite)) continue;
+    if (Math.abs(kx - Math.floor(x)) > radius || Math.abs(ky - Math.floor(y)) > radius || Math.abs(kz - Math.floor(z)) > radius) continue;
+    delete visited[key];
+    cleared += 1;
+  }
+  return cleared;
+}
+function inventoryPickUses(bot) {
+  try {
+    return ascentPickUses(bot?.inventory?.items?.() || []);
+  } catch {
+    return 0;
+  }
+}
+// mineflayer-pathfinder canDig tunnelled through the y=50 rock while the bot
+// was only scouting for lava and silently spent both picks. Scout/ascent gotos
+// are pre-dug, so the pathfinder never needs to break another block.
+async function withoutPathDigging(bot, run) {
+  const movements = bot?.pathfinder?.movements;
+  const previous = movements?.canDig;
+  if (movements) movements.canDig = false;
+  try {
+    return await run();
+  } finally {
+    if (movements && previous !== undefined) movements.canDig = previous;
   }
 }
 function noteFloodedFace(state, x, y, z, dir) {
@@ -549,10 +600,13 @@ async function digAscentCell(bot, ctx, cell, guard, within) {
   const dug = await runAction(bot, ctx, { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: ASCENT_DIG_MS });
   return dug?.ok === true || open(blockAt(bot, cell.x, cell.y, cell.z));
 }
-function chooseEscape(bot, state, feet, dir) {
+function chooseEscape(bot, state, feet, dir, opts = {}) {
   const read = ascentRead(bot);
   const visited = state?._portalAscentVisited && typeof state._portalAscentVisited === "object" ? state._portalAscentVisited : {};
   const last = Number(state?._portalAscentEscapeDir);
+  const hasPick = opts.hasPick !== false;
+  const minLen = Number.isFinite(Number(opts.minLen)) ? Number(opts.minLen) : ASCENT_ESCAPE_MIN;
+  const maxLen = Number.isFinite(Number(opts.maxLen)) ? Number(opts.maxLen) : ASCENT_ESCAPE_MAX;
   const order = [];
   if (Number.isInteger(last)) order.push(((last % 4) + 4) % 4);
   for (let turn = 0; turn < 4; turn += 1) order.push((dir + turn) % 4);
@@ -561,8 +615,8 @@ function chooseEscape(bot, state, feet, dir) {
   for (const d of order) {
     if (seen.has(d)) continue;
     seen.add(d);
-    const cells = scanEscapeRun(read, feet, ASCENT_DIRS[d], ASCENT_ESCAPE_MAX);
-    if (cells.length < ASCENT_ESCAPE_MIN) continue;
+    const cells = scanEscapeRun(read, feet, ASCENT_DIRS[d], maxLen, { hasPick });
+    if (cells.length < minLen) continue;
     const firstVisited = !!visited[ascentVisitedKey(cells[0].x, feet.y, cells[0].z)];
     const reverse = Number.isInteger(last) && d === (last + 2) % 4;
     const score = cells.length * 2 - (firstVisited ? 50 : 0) - (reverse ? 1 : 0);
@@ -570,9 +624,10 @@ function chooseEscape(bot, state, feet, dir) {
   }
   return best;
 }
-async function escapeHorizontally(bot, ctx, feet, guard, within, dir) {
-  const plan = chooseEscape(bot, ctx.state, feet, dir);
+async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {}) {
+  const plan = chooseEscape(bot, ctx.state, feet, dir, opts);
   if (!plan) return { moved: 0, message: "no dry horizontal escape" };
+  const hasPick = opts.hasPick !== false;
   const read = ascentRead(bot);
   let moved = 0;
   for (const cell of plan.cells) {
@@ -582,10 +637,12 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir) {
     const floor = read(cell.x, cell.y - 1, cell.z);
     if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") break;
     if (ascentClass(floor.name) === "hard" || !floor.solid) break;
+    if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) break;
     let falling = false;
     let dug = true;
     for (const [dy, b] of [[1, foot], [2, head]]) {
       if (open(b.block)) continue;
+      if (!hasPick && ascentDigNeedsPick(b.name)) { dug = false; break; }
       if (!(await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within))) { dug = false; break; }
       if (ascentClass(b.name) === "falling") falling = true;
     }
@@ -596,9 +653,9 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir) {
     if (ascentClass(foot2.name) !== "plain" || ascentClass(head2.name) !== "plain") break;
     if (!within()) break;
     guard();
-    const walked = await runAction(bot, ctx, {
+    const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
       type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
-    });
+    }));
     const after = posOf(bot?.entity?.position);
     if (!after || Math.abs(after.y - cell.y) > 1.2 || Math.hypot(after.x - (cell.x + 0.5), after.z - (cell.z + 0.5)) > 1.2) break;
     moved += 1;
@@ -611,9 +668,13 @@ async function pillarUp(bot, ctx, feet, guard, within) {
   const cobble = ["cobblestone", "cobbled_deepslate", "blackstone"].find((name) => exactCount(bot, name) > 0);
   if (!cobble || countAny(bot, COBBLE_RE) < ASCENT_PILLAR_COBBLE) return { rise: 0, message: "pillar needs 8 cobble" };
   const read = ascentRead(bot);
-  const height = Math.min(ASCENT_PILLAR_MAX, pillarPlan(read, feet, ASCENT_PILLAR_MAX));
-  if (height < ASCENT_PILLAR_MIN) return { rise: 0, message: `pillar blocked above (${height} safe)` };
+  const hasPick = inventoryPickUses(bot) > 0;
+  const height = Math.min(ASCENT_PILLAR_MAX, pillarPlan(read, feet, ASCENT_PILLAR_MAX, { hasPick, allowWater: true }));
+  if (height < ASCENT_PILLAR_MIN) {
+    return { rise: 0, message: `pillar blocked above (${height} safe${hasPick ? "" : ", no pick"})` };
+  }
   let rise = 0;
+  let blockedByPick = false;
   for (let lift = 0; lift < height; lift += 1) {
     if (!within()) break;
     const at = posOf(bot?.entity?.position);
@@ -621,10 +682,13 @@ async function pillarUp(bot, ctx, feet, guard, within) {
     const fx = Math.floor(at.x);
     const fy = Math.floor(at.y);
     const fz = Math.floor(at.z);
+    const headNow = read(fx, fy + 1, fz);
+    if (Number(headNow.block?.skyLight) >= 15 && ascentClass(headNow.name) !== "hard") break;
     if (read(fx, fy + 1, fz).solid) break;
     const ceiling = read(fx, fy + 2, fz);
     if (ceiling.solid) {
       if (ascentClass(ceiling.name) !== "plain") break;
+      if (!hasPick && ascentDigNeedsPick(ceiling.name)) { blockedByPick = true; break; }
       if (!(await digAscentCell(bot, ctx, { x: fx, y: fy + 2, z: fz }, guard, within))) break;
     }
     if (!within()) break;
@@ -641,7 +705,57 @@ async function pillarUp(bot, ctx, feet, guard, within) {
     if (!after || after.y < fy + 0.8) break;
     rise += 1;
   }
-  return { rise, message: rise > 0 ? `pillar-up ${rise}m` : "pillar-up refused" };
+  if (rise > 0) return { rise, message: `pillar-up ${rise}m` };
+  if (blockedByPick) return { rise: 0, message: "pillar-up refused: stone ceiling needs a pick" };
+  return { rise, message: "pillar-up refused" };
+}
+async function swimUpOpenWater(bot, ctx, feet, guard, within) {
+  const read = ascentRead(bot);
+  const head = read(feet.x, feet.y + 1, feet.z);
+  if (!isAscentFluid(head.name)) return { rise: 0, message: "head is not in water" };
+  const route = waterRouteAbove(read, feet, 16, 14);
+  if (!route || route.water < 1) return { rise: 0, message: "no sky-open water column" };
+  if (Number(bot?.oxygenLevel ?? 20) <= 4) return { rise: 0, message: "not enough air for the water column" };
+  guard();
+  try {
+    bot.setControlState?.("jump", true);
+    await sleep(1800);
+  } finally {
+    try { bot.setControlState?.("jump", false); } catch { /* controls may be absent in a mock */ }
+  }
+  const after = posOf(bot?.entity?.position);
+  const rise = after ? Math.max(0, Math.floor(after.y) - Math.floor(feet.y)) : 0;
+  return { rise, message: rise > 0 ? `swam ${rise}m up the open water column` : "swim-up refused" };
+}
+async function hopSideways(bot, ctx, feet, guard, within, dir) {
+  const read = ascentRead(bot);
+  for (let turn = 0; turn < 8; turn += 1) {
+    const d = (dir + turn) % 4;
+    const [dx, dz] = ASCENT_DIRS[d];
+    for (const distance of [8, 12]) {
+      if (!within()) return { moved: 0, message: "hop budget spent" };
+      const cx = Math.floor(feet.x) + dx * distance;
+      const cz = Math.floor(feet.z) + dz * distance;
+      const foot = read(cx, feet.y, cz);
+      const head = read(cx, feet.y + 1, cz);
+      const floor = read(cx, feet.y - 1, cz);
+      if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") continue;
+      if (isAscentFluid(foot.name) || isAscentFluid(head.name)) continue;
+      if (foot.solid || head.solid) continue;
+      if (!floor.solid || ascentClass(floor.name) === "hard") continue;
+      guard();
+      await withoutPathDigging(bot, () => runAction(bot, ctx, {
+        type: "goto", x: cx + 0.5, y: feet.y, z: cz + 0.5, range: 2, timeoutMs: 6000,
+      }));
+      const after = posOf(bot?.entity?.position);
+      const moved = after ? Math.hypot(after.x - feet.x, after.z - feet.z) : 0;
+      if (moved >= 2) {
+        noteAscentVisited(ctx.state, after.x, after.y, after.z);
+        return { moved, message: `repositioned ${Math.round(moved)}m off the ascent dead-end` };
+      }
+    }
+  }
+  return { moved: 0, message: "no lateral retreat" };
 }
 async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
   const t0 = Date.now();
@@ -655,10 +769,15 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
   let rise = 0;
   let escaped = 0;
   let last = "stair blocked";
+  let hasPick = inventoryPickUses(bot) > 0;
   let usedEscape = false;
   let usedPillar = false;
+  let usedWater = false;
+  let widened = false;
+  let hopped = false;
   for (let step = 0; step < maxSteps && within(); step += 1) {
     guard();
+    hasPick = inventoryPickUses(bot) > 0;
     const feet = posOf(bot?.entity?.position);
     if (!feet) break;
     if (skyExit(bot, feet)) {
@@ -689,6 +808,14 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
       }
       const hardCell = [foot, head, above, cell(0)].some((b) => ascentClass(b.name) === "hard");
       if (hardCell || ascentClass(above.name) === "falling") { turnAway(); continue; }
+      // A pickless bot never spends the 4s budget on a stone face. Dirt,
+      // sand and gravel still count as progress; stone requires retreating to
+      // an open cave or a water route.
+      if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) {
+        last = "stair face needs a pick";
+        turnAway();
+        continue;
+      }
       // Gravel/sand collapses into the freshly opened 1x2 face; dig it with a
       // pause long enough for the column to settle, then re-read the face.
       if (ascentClass(foot.name) === "falling" || ascentClass(head.name) === "falling") {
@@ -709,6 +836,7 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         const b = cell(dy);
         if (open(b.block)) continue;
         if (ascentClass(b.name) === "hard") { opened = false; break; }
+        if (!hasPick && ascentDigNeedsPick(b.name)) { opened = false; last = "stair face needs a pick"; break; }
         guard();
         const dug = await runAction(bot, ctx, { type: "dig", x: cx, y: feet.y + dy, z: cz, timeoutMs: ASCENT_DIG_MS });
         if (!dug?.ok && !open(blockAt(bot, cx, feet.y + dy, cz))) { opened = false; break; }
@@ -737,9 +865,9 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
       }
       if (!within()) break;
       guard();
-      const walked = await runAction(bot, ctx, {
+      const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
         type: "goto", x: cx + 0.5, y: feet.y + 1, z: cz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
-      });
+      }));
       const after = posOf(bot?.entity?.position);
       if (after && after.y >= feet.y + 0.8) rise += 1;
       else { last = walked?.message || "stair move failed"; turnAway(); continue; }
@@ -748,7 +876,7 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
     if (moved) continue;
     if (!usedEscape) {
       usedEscape = true;
-      const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir);
+      const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick });
       last = escape.message;
       if (escape.moved > 0) { escaped += escape.moved; continue; }
     }
@@ -757,6 +885,31 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
       const pillar = await pillarUp(bot, ctx, feet, guard, within);
       last = pillar.message || last;
       if (pillar.rise > 0) { rise += pillar.rise; continue; }
+    }
+    if (!usedWater) {
+      usedWater = true;
+      const swim = await swimUpOpenWater(bot, ctx, feet, guard, within);
+      last = swim.message || last;
+      if (swim.rise > 0) { rise += swim.rise; continue; }
+    }
+    if (!widened) {
+      widened = true;
+      clearAscentVisitedNear(ctx.state, feet.x, feet.y, feet.z, 3);
+      const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir, {
+        hasPick,
+        minLen: ASCENT_ESCAPE_RETRY_MIN,
+        maxLen: ASCENT_ESCAPE_MAX,
+      });
+      last = escape.message || last;
+      dir += 2;
+      if (escape.moved > 0) { escaped += escape.moved; continue; }
+      continue;
+    }
+    if (!hopped) {
+      hopped = true;
+      const hop = await hopSideways(bot, ctx, feet, guard, within, dir);
+      last = hop.message || last;
+      if (hop.moved > 0) { escaped += hop.moved; continue; }
     }
     break;
   }
@@ -810,6 +963,11 @@ async function enterAfterLight(bot, ctx, lit, reason) {
       /* memory is best-effort */
     }
   }
+  const pick = await ensurePortalPickaxe(bot, ctx, {
+    onSurface: skyExit(bot, posOf(bot?.entity?.position)),
+    require: true,
+  });
+  if (pick) return pick;
   const tableNote = await ensureNetherCraftingTable(bot, ctx);
   const entered = await enterLitPortal(bot, ctx);
   if (entered.ok) {
@@ -819,20 +977,25 @@ async function enterAfterLight(bot, ctx, lit, reason) {
   return acted(`portal lit; entry pending: ${entered.message || "still overworld"}`, { phase: "portal", reason });
 }
 async function tryLavaCast(bot, ctx, pool) {
+  const me = posOf(bot?.entity?.position);
+  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: skyExit(bot, me) });
+  if (pick) return pick;
   const prep = await prepareCastKit(bot, ctx);
   if (prep.result) return prep.result;
   if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
   if (!footingSafe(bot)) return waiting("moving off unsafe footing before lava casting", { reason: "cast-unsafe-footing" });
-  const me = posOf(bot?.entity?.position);
   if (dist(me, pool.pos) > 28) {
     const before = dist(me, pool.pos);
-    const route = await runAction(bot, ctx, { type: "goto", x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, range: 8, timeoutMs: 24000 });
+    await equipCheapestPickaxe(bot, ctx);
+    const route = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, range: 8, timeoutMs: 14000,
+    }));
     const after = dist(posOf(bot?.entity?.position), pool.pos);
     const gained = Number.isFinite(before) && Number.isFinite(after) ? before - after : 0;
     if (gained < 1) return blocked(`lava pool approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
     return acted(`approaching lava pool ${Math.round(pool.pos.x)},${Math.round(pool.pos.y)},${Math.round(pool.pos.z)} (${pool.count} sources)`, { reason: "seek-lava-pool" });
   }
-  if (moldBlockedUnderground(bot)) {
+  if (needsSurfaceAscent(bot, me)) {
     // Casting needs a 24m pool and the mold's own site init declines this tick
     // below y=50. Re-probe inside the 32m casting radius before spending a
     // climb on a pool the frame can no longer scoop.
@@ -841,7 +1004,10 @@ async function tryLavaCast(bot, ctx, pool) {
     if (near && dist(me, near.pos) > 24 && ctx.state?._portalPoolApproachKey !== approachKey) {
       if (ctx.state) ctx.state._portalPoolApproachKey = approachKey;
       const before = dist(me, near.pos);
-      const route = await runAction(bot, ctx, { type: "goto", x: near.pos.x, y: near.pos.y, z: near.pos.z, range: 6, timeoutMs: 12000 });
+      await equipCheapestPickaxe(bot, ctx);
+      const route = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+        type: "goto", x: near.pos.x, y: near.pos.y, z: near.pos.z, range: 6, timeoutMs: 10000,
+      }));
       const after = dist(posOf(bot?.entity?.position), near.pos);
       if (!(before - after >= 1)) return blocked(`pool hold approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
       return acted(`holding the ${near.count}-source pool inside casting range`, { reason: "seek-lava-pool" });
@@ -866,46 +1032,93 @@ async function tryLavaCast(bot, ctx, pool) {
   return acted(`lava portal cast: ${cast.message || "working"}`, { phase: "portal", reason: "cast-lava-portal" });
 }
 function portalCourse(state, me) {
-  state._portalLavaCourse = state._portalLavaCourse && typeof state._portalLavaCourse === "object" ? state._portalLavaCourse : { anchor: null, ring: 0, slot: 0, visited: Object.create(null) };
+  state._portalLavaCourse = state._portalLavaCourse && typeof state._portalLavaCourse === "object"
+    ? state._portalLavaCourse
+    : { anchor: null, ring: 0, slot: 0, visited: Object.create(null), failed: Object.create(null) };
   const course = state._portalLavaCourse;
   course.visited = course.visited && typeof course.visited === "object" ? course.visited : Object.create(null);
+  course.failed = course.failed && typeof course.failed === "object" ? course.failed : Object.create(null);
   if (!course.anchor || dist(course.anchor, me) > 180) course.anchor = { x: Math.round(me.x), y: Math.round(me.y), z: Math.round(me.z) };
   return course;
 }
+function scoutTargetKey(target) {
+  return `${target.x},${target.y},${target.z}`;
+}
+function pruneScoutFailures(course, now) {
+  for (const key of Object.keys(course.failed)) {
+    if (!(Number(course.failed[key]) > now)) delete course.failed[key];
+  }
+}
+function scoutBanned(course, target, now) {
+  const exact = Number(course.failed[`t:${scoutTargetKey(target)}`]) || 0;
+  const bearing = Number(course.failed[`b:${target.bearing}`]) || 0;
+  return exact > now || bearing > now;
+}
+function noteScoutFailure(course, target, now = Date.now()) {
+  if (!course || !target) return;
+  course.failed[`t:${scoutTargetKey(target)}`] = now + SCOUT_FAIL_TTL_MS;
+  // A timed-out bearing is a bad azimuth, not a bad cell: skip it for a while
+  // so eight pathfinder timeouts do not repeat the same 22s walk 19 times.
+  course.failed[`b:${target.bearing}`] = now + Math.min(45000, SCOUT_FAIL_TTL_MS);
+}
+// Short surface hops (12-18m) instead of 24-72m walks at the cave's y: long
+// same-level goals timed out 19/19 times at @135,49,109 and never explored.
 function nextScoutTarget(bot, state) {
   const me = posOf(bot?.entity?.position);
   if (!me) return null;
   const course = portalCourse(state, me);
-  for (let tries = 0; tries < 32; tries += 1) {
-    const radius = 24 + (course.ring % 4) * 16;
-    const angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
+  const now = Date.now();
+  pruneScoutFailures(course, now);
+  for (let tries = 0; tries < 24; tries += 1) {
+    const bearing = course.slot % 8;
+    const step = Math.min(SCOUT_STEP_MAX, SCOUT_STEP_MIN + (course.slot % 3) * 3);
+    const angle = bearing * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
     const target = {
-      x: Math.round(course.anchor.x + Math.cos(angle) * radius),
+      x: Math.round(me.x + Math.cos(angle) * step),
       y: Math.round(me.y),
-      z: Math.round(course.anchor.z + Math.sin(angle) * radius),
+      z: Math.round(me.z + Math.sin(angle) * step),
       slot: course.slot,
       ring: course.ring,
+      bearing,
+      step,
     };
     course.slot += 1;
     if (course.slot % 8 === 0) course.ring += 1;
-    const key = `${Math.floor(target.x / 16)},${Math.floor(target.z / 16)}`;
-    if (course.visited[key]) continue;
-    course.visited[key] = Date.now();
+    if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
+    const foot = blockAt(bot, target.x, target.y, target.z);
+    const head = blockAt(bot, target.x, target.y + 1, target.z);
+    if (!foot || !head) continue;
+    const footName = normalizeName(foot.name);
+    const headName = normalizeName(head.name);
+    if (FLUID_RE.test(footName) || FLUID_RE.test(headName) || HOT_RE.test(footName) || HOT_RE.test(headName)) continue;
+    if (foot.boundingBox === "block" && head.boundingBox === "block") continue;
+    if (!open(head) && !AIR_RE.test(headName)) continue;
+    course.visited[scoutTargetKey(target)] = now;
     return target;
   }
-  course.anchor = { x: Math.round(me.x), y: Math.round(me.y), z: Math.round(me.z) };
-  course.visited = Object.create(null);
-  course.ring = 0;
-  course.slot = 1;
-  return { x: Math.round(me.x + 24), y: Math.round(me.y), z: Math.round(me.z), slot: 0, ring: 0 };
+  // Every bearing is cooling down: clear the azimuth bans but keep exact
+  // failed cells out, then widen to the next ring.
+  for (const key of Object.keys(course.failed)) {
+    if (key.startsWith("b:")) delete course.failed[key];
+  }
+  course.ring += 1;
+  course.slot = (course.ring % 2) ? 1 : 0;
+  const fallback = { x: Math.round(me.x + SCOUT_STEP_MIN), y: Math.round(me.y), z: Math.round(me.z), slot: course.slot, ring: course.ring, bearing: 0, step: SCOUT_STEP_MIN };
+  if (course.visited[scoutTargetKey(fallback)] || scoutBanned(course, fallback, now)) return null;
+  course.visited[scoutTargetKey(fallback)] = now;
+  return fallback;
 }
 async function seekLavaStep(bot, ctx) {
   const state = ctx.state || {};
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava scouting", { reason: "no-position" });
-  if (moldBlockedUnderground(bot)) {
+  // moldBlockedUnderground trusts y>=50, but the cave at @135,49..54 has no
+  // sky. Gate the scout on a real sky exit or the bot pathfinds inside rock.
+  if (needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
     const before = Math.floor(me.y);
+    const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: false });
+    if (pick) return pick;
     const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
     const afterPos = posOf(bot?.entity?.position);
     const after = Math.floor(afterPos?.y ?? before);
@@ -914,13 +1127,22 @@ async function seekLavaStep(bot, ctx) {
     }
     return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
+  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: true });
+  if (pick) return pick;
   const target = nextScoutTarget(bot, state);
-  const result = await runAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: 4, timeoutMs: 22000 });
+  if (!target) return blocked("no reachable lava scout bearing", { reason: "seek-lava-pool" });
+  await equipCheapestPickaxe(bot, ctx);
+  const result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+    type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
+  }));
   const afterScout = posOf(bot?.entity?.position);
   const moved = afterScout ? Math.hypot(afterScout.x - me.x, afterScout.z - me.z) >= 1 : false;
-  if (!result?.ok && !moved) return blocked(`lava scout route blocked: ${result?.message || "no route"}`, { reason: "seek-lava-pool" });
+  if (!result?.ok && !moved) {
+    noteScoutFailure(portalCourse(state, me), target);
+    return blocked(`lava scout route blocked: ${result?.message || "no route"}`, { reason: "seek-lava-pool" });
+  }
   const suffix = result?.ok ? "" : ` route=${result?.message || "no route"}`;
-  return acted(`seeking lava pool bearing=${target.slot} ring=${target.ring} target=${target.x},${target.z}${suffix}`, { reason: "seek-lava-pool" });
+  return acted(`seeking lava pool bearing=${target.bearing} ring=${target.ring} target=${target.x},${target.z} step=${target.step}${suffix}`, { reason: "seek-lava-pool" });
 }
 /** Direct overworld Nether-entry stage: reuse, relight/build, or lava-cast a portal. */
 export function createOverworldPortalStage(deps = {}) {
@@ -946,6 +1168,11 @@ export function createOverworldPortalStage(deps = {}) {
       const stepCtx = { ...ctx, castPortalLavaMold: castPortal };
       const litAlready = findPortalBlock(bot, 48);
       if (litAlready) {
+        const pick = await ensurePortalPickaxe(bot, stepCtx, {
+          onSurface: skyExit(bot, posOf(bot?.entity?.position)),
+          require: true,
+        });
+        if (pick) return pick;
         const tableNote = await ensureNetherCraftingTable(bot, stepCtx);
         const entered = await enterLitPortal(bot, stepCtx);
         if (entered.ok) clearNightWork(stepCtx);
@@ -976,6 +1203,10 @@ export function createOverworldPortalStage(deps = {}) {
         const casted = await tryLavaCast(bot, stepCtx, pool);
         if (casted) return casted;
       }
+      const pick = await ensurePortalPickaxe(bot, stepCtx, {
+        onSurface: skyExit(bot, posOf(bot?.entity?.position)),
+      });
+      if (pick) return pick;
       const prep = await prepareCastKit(bot, stepCtx);
       if (prep.result) return prep.result;
       return await seekLavaStep(bot, stepCtx);

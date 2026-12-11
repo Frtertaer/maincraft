@@ -2444,7 +2444,11 @@ async function dropJunkIfNeeded(bot, ctx) {
   });
 }
 
-const PICK_MAX_USES = { stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
+const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
+const EQUIP_PICK_ANY_RE = /^(wooden|golden|stone|iron|diamond|netherite)_pickaxe$/;
+const EQUIP_PICK_TIER = { wooden: 0, golden: 0, stone: 1, iron: 2, diamond: 3, netherite: 4 };
+const EQUIP_PICK_COST_RANK = { stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 5 };
+const PORTAL_PICK_MIN_USES = 16;
 
 function pickRemainingUses(item) {
   const name = normalizeName(item?.name);
@@ -2458,6 +2462,10 @@ function carriedTunnelPicks(bot) {
   return inventoryItems(bot).filter((item) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(normalizeName(item?.name)));
 }
 
+export function carriedPickaxes(bot) {
+  return inventoryItems(bot).filter((item) => EQUIP_PICK_ANY_RE.test(normalizeName(item?.name)));
+}
+
 function bestTunnelPickUses(bot) {
   return carriedTunnelPicks(bot).reduce((best, item) => Math.max(best, pickRemainingUses(item)), 0);
 }
@@ -2466,14 +2474,131 @@ function hasIronTunnelPick(bot) {
   return carriedTunnelPicks(bot).length > 0;
 }
 
+function requiredPickTierForBlock(blockOrName) {
+  const name = String(typeof blockOrName === "string" ? blockOrName : blockOrName?.name || "").replace(/^minecraft:/, "");
+  if (/^(obsidian|crying_obsidian|ancient_debris|respawn_anchor)$/.test(name)) return 3;
+  if (/^(?:deepslate_)?(?:diamond|emerald|gold|redstone)_ore$/.test(name)) return 2;
+  if (/^(?:deepslate_)?(?:coal|iron|copper|lapis)_ore$/.test(name)) return 1;
+  return 0;
+}
+
+// Ordinary rock must never spend the iron pick: the stone pick keeps the
+// nether kit alive for obsidian/nether_gold_ore, while gold/redstone/diamond
+// ore still escalates to iron. Pure helper so the policy is testable.
+export function pickaxeForBlock(items, blockOrName) {
+  const need = requiredPickTierForBlock(blockOrName);
+  const picks = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const name = normalizeName(item?.name);
+    if (!EQUIP_PICK_ANY_RE.test(name)) continue;
+    if (pickRemainingUses(item) <= 0) continue;
+    const tier = EQUIP_PICK_TIER[name.split("_")[0]] ?? -1;
+    if (tier < need) continue;
+    picks.push(item);
+  }
+  picks.sort((a, b) =>
+    (EQUIP_PICK_COST_RANK[normalizeName(a.name)] ?? 90) - (EQUIP_PICK_COST_RANK[normalizeName(b.name)] ?? 90) ||
+    (Number(b.durabilityUsed) || 0) - (Number(a.durabilityUsed) || 0)
+  );
+  return picks[0] || null;
+}
+
+export async function equipCheapestPickForBlock(bot, ctx, blockOrName) {
+  const pick = pickaxeForBlock(inventoryItems(bot), blockOrName);
+  if (!pick) return null;
+  if (normalizeName(bot?.heldItem?.name) === normalizeName(pick.name)) return pick;
+  await runEquipmentAction(bot, ctx, { type: "equip", item: pick.name, destination: "hand" });
+  return pick;
+}
+
+export async function equipCheapestPickaxe(bot, ctx) {
+  return equipCheapestPickForBlock(bot, ctx, "stone");
+}
+
 function stonePickCraftPossible(bot) {
   const cobble = countAny(null, bot, COBBLE_INPUTS);
   const wood = countInventoryRegex(bot, /_planks$/) >= 2 || !!plankCraftFromLog(bot) || countExact(bot, "stick") >= 2;
   return cobble >= 3 && wood;
 }
 
-async function ensureStonePickaxeStep(bot, ctx) {
-  if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= IRON_TUNNEL_PICK_MIN_USES) return null;
+// A missing pick underground must not try to punch stone with a fist: the 4s
+// ascent budget expires every time. On the surface with a stone_axe, two or
+// three logs are the raw material for a fresh pick.
+async function gatherSurfaceLogs(bot, ctx, count = 3) {
+  if (typeof bot?.findBlocks !== "function") return null;
+  const me = bot?.entity?.position;
+  let hits = [];
+  try {
+    hits = bot.findBlocks({
+      matching: (block) => /(?:_log|_wood)$/.test(normalizeName(block?.name)),
+      maxDistance: 24,
+      count: 12,
+    }) || [];
+  } catch {
+    return null;
+  }
+  const positions = hits
+    .map((hit) => hit?.position || hit)
+    .filter((p) => p && [p.x, p.y, p.z].every((v) => Number.isFinite(Number(v))))
+    .sort((a, b) => {
+      const da = me ? Math.hypot(a.x - me.x, a.y - me.y, a.z - me.z) : 0;
+      const db = me ? Math.hypot(b.x - me.x, b.y - me.y, b.z - me.z) : 0;
+      return da - db;
+    });
+  for (const p of positions) {
+    const block = blockAt(bot, p.x, p.y, p.z);
+    const logName = normalizeName(block?.name);
+    if (!/(?:_log|_wood)$/.test(logName)) continue;
+    const gathered = await runEquipmentAction(bot, ctx, {
+      type: "collect",
+      block: logName,
+      count,
+      maxDistance: 24,
+      timeoutMs: 24000,
+    });
+    if (gathered?.ok) {
+      return acted(`chopped ${logName} for a stone pick`, { phase: "nether_prep", reason: "gather-pick-wood" });
+    }
+  }
+  return null;
+}
+
+// Portal/ascent gate: leave with a working pick, or craft one from carried
+// cobble+wood before the climb. `require` is set right before a nether entry;
+// underground without materials it returns null so the ascent can still use
+// open caves/soft blocks instead of failing outright.
+export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require = false, minUses = PORTAL_PICK_MIN_USES } = {}) {
+  const y = Number(bot?.entity?.position?.y);
+  const depth = Number.isFinite(y) ? Math.max(0, 64 - y) : 0;
+  const need = Math.max(minUses, Math.min(120, depth * 2 + 8));
+  const picks = carriedPickaxes(bot);
+  const working = picks.filter((item) => pickRemainingUses(item) > 0);
+  const uses = working.reduce((best, item) => Math.max(best, pickRemainingUses(item)), 0);
+  if (working.length && uses >= need) {
+    await equipCheapestPickForBlock(bot, ctx, "stone");
+    return null;
+  }
+  if (stonePickCraftPossible(bot)) {
+    const crafted = await ensureStonePickaxeStep(bot, ctx, need);
+    if (crafted && crafted.status !== "blocked") {
+      await equipCheapestPickaxe(bot, ctx);
+      return crafted;
+    }
+    if (crafted?.status === "blocked" && !working.length && require) return crafted;
+  }
+  if (!working.length && onSurface) {
+    const gathered = await gatherSurfaceLogs(bot, ctx, 3);
+    if (gathered) return gathered;
+  }
+  if (require && !working.length) {
+    return blocked("no pickaxe for the nether and no wood to craft one", { reason: "pick-missing" });
+  }
+  if (working.length) await equipCheapestPickaxe(bot, ctx);
+  return null;
+}
+
+async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES) {
+  if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) return null;
   if (!stonePickCraftPossible(bot)) return null;
   if (countExact(bot, "stick") < 2) {
     if (countInventoryRegex(bot, /_planks$/) < 2) {
