@@ -43,6 +43,7 @@ import {
   nextScoutTarget,
   skyExit,
 } from "../src/stages/overworld/portal.js";
+import { moldCellSupport, moldPadOrigins, moldPortalInsideFrame, moldSiteBanned } from "../src/stages/overworld/lava-mold.js";
 import { ascentLateralFluid, scanEscapeRun } from "../src/stages/overworld/ascent.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
@@ -5963,4 +5964,283 @@ test("m1w a buried +3 diagonal vein is stair-approached on the stone pick under 
   assert.equal(sealed.reason, "coal-ore-unreachable");
   assert.match(String(sealed.message), /cannot reach the dig target with canDig=false/);
   assert.ok(state.memory.unreachableIronOres["12,20,0"] > Date.now() + 290000, "one refusal blacklists the whole vein");
+});
+
+test("m1x run #4 scaffold 3,0 at 114,65,180 had no reference face; the pad prep grounds it and the cast advances", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(113, 65, 179);
+  // server/speedrun1 at the failed plane (z=180): the shore steps down under
+  // x=112..114, so the corner cell is air on all six sides and the ground sits
+  // at y=63 — exactly the cell that reported "scaffold 3,0 failed".
+  world.setBlock(113, 64, 179, "grass_block");
+  world.setBlock(111, 64, 180, "grass_block");
+  world.setBlock(111, 65, 180, "short_grass");
+  world.setBlock(112, 63, 180, "grass_block");
+  world.setBlock(113, 63, 180, "grass_block");
+  world.setBlock(114, 63, 180, "grass_block");
+  world.setBlock(114, 64, 180, "short_grass");
+  for (let i = 0; i < 10; i += 1) world.setBlock(104 + (i % 3), 63, 184 + Math.floor(i / 3), "lava");
+  // the shared world helper models every non-fluid name as a full cube; a
+  // plant is not a facing the mould can place against
+  const worldBlock = bot.blockAt;
+  bot.blockAt = (pos) => {
+    const b = worldBlock(pos);
+    return b?.name === "short_grass" ? { ...b, boundingBox: "empty" } : b;
+  };
+
+  assert.equal(moldCellSupport(bot, 114, 65, 180), "bare", "run #4's corner had no face to place against");
+  assert.equal(moldCellSupport(bot, 111, 65, 180), "ref", "the first corner leans on the grass below it");
+
+  const site = { ox: 111, oy: 65, oz: 180 };
+  const casts = [];
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      casts.push({ x: _bot.entity.position.x, y: _bot.entity.position.y, z: _bot.entity.position.z });
+      let m = moldState._lavaMold;
+      if (!m) {
+        m = {
+          ...site,
+          k: 1,
+          ax: 113,
+          az: 179,
+          front: -1,
+          px: 105,
+          py: 63,
+          pz: 185,
+          order: [],
+          steps: [
+            { t: "place", x: 0, y: 0 },
+            { t: "place", x: 3, y: 0 },
+            ...Array.from({ length: 10 }, (_, i) => ({ t: "cast", x: i % 2 ? 0 : 3, y: 1 })),
+            { t: "finish" },
+          ],
+          i: 0,
+          tries: 0,
+          wet: [],
+          pit: 0,
+        };
+        moldState._lavaMold = m;
+      }
+      const step = m.steps[m.i];
+      const C = new Vec3(m.ox + (step.x || 0), m.oy + (step.y || 0), m.oz);
+      if (_bot.blockAt(C)?.boundingBox === "block") {
+        m.i += 1;
+        m.tries = 0;
+        return { ok: true, message: "corner already solid" };
+      }
+      const faces = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      const ref = faces.find(([dx, dy, dz]) => _bot.blockAt(C.offset(dx, dy, dz))?.boundingBox === "block");
+      if (!ref) {
+        m.tries += 1;
+        return { ok: true, message: `scaffold ${step.x},${step.y} failed` };
+      }
+      world.setBlock(C.x, C.y, C.z, "cobblestone");
+      m.i += 1;
+      m.tries = 0;
+      return { ok: true, message: `placed scaffold ${step.x},${step.y}` };
+    },
+  });
+  const places = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "place") {
+      places.push({ x: action.x, y: action.y, z: action.z });
+      const below = bot.blockAt(new Vec3(action.x, action.y - 1, action.z));
+      if (action.face !== "top" || below?.boundingBox !== "block") return { ok: false, message: "no reference below" };
+      world.setBlock(action.x, action.y, action.z, action.item);
+      return { ok: true, message: `placed ${action.item}` };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const state = {};
+  const prep = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(prep.status, "acted", prep.message);
+  assert.equal(prep.reason, "cast-lava-portal-prep");
+  assert.ok(places.some((p) => p.x === 114 && p.y === 64 && p.z === 180), "the bare corner is grounded in the frame floor row");
+  assert.equal(moldCellSupport(bot, 114, 65, 180), "ref", "the corner now has the face the mould places against");
+  assert.equal(casts.length, 0, "the prep beat never spends the 60s cast budget on a doomed plane");
+
+  const cast = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(cast.status, "acted", cast.message);
+  assert.equal(cast.reason, "cast-lava-portal");
+  assert.equal(casts.length, 1);
+  assert.ok(state._lavaMold.i > 0, `the scaffold step advances the mould past i=0: i=${state._lavaMold?.i}`);
+});
+
+test("m1x two scaffold refusals at i<=1 ban the mould plane, reset the site and move to another dry pad", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(10, 64, 10);
+  for (let i = 0; i < 10; i += 1) world.setBlock(2 + (i % 3), 63, 10 + Math.floor(i / 3), "lava");
+  const state = {
+    _lavaMold: {
+      ox: 8,
+      oy: 64,
+      oz: 10,
+      k: 0,
+      ax: 10,
+      az: 10,
+      front: 1,
+      px: 3,
+      py: 63,
+      pz: 11,
+      order: [[1, 0], [2, 0]],
+      steps: Array.from({ length: 10 }, () => ({ t: "cast" })),
+      i: 0,
+      tries: 2,
+      wet: [],
+      pit: 0,
+    },
+  };
+  const feet = [];
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot) => {
+      feet.push({ x: _bot.entity.position.x, y: _bot.entity.position.y, z: _bot.entity.position.z });
+      return { ok: true, message: "scaffold 0,0 failed" };
+    },
+  });
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const first = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(first.status, "waiting", first.message);
+  assert.equal(state._moldScaffoldFail.n, 1);
+  assert.equal(moldSiteBanned(state, { ox: 8, oy: 64, oz: 10 }), false, "one refusal is not a dead site");
+  assert.ok(state._lavaMold, "the plane gets its second chance");
+
+  const second = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(second.status, "acted", second.message);
+  assert.equal(second.reason, "cast-lava-portal-resite");
+  assert.ok(state._moldSiteBans["8,64,10"] > Date.now() + 290000, "the refused plane is banned for five minutes");
+  assert.equal(state._lavaMold, undefined, "the stuck mould is dropped instead of re-sited onto the same wall");
+  assert.equal(moldSiteBanned(state, { ox: 8, oy: 64, oz: 10 }), true);
+  const moved = Math.hypot(bot.entity.position.x - 10, bot.entity.position.z - 10);
+  assert.ok(moved >= 2, `the bot left the refused stance: moved ${moved.toFixed(2)}`);
+  for (const origin of moldPadOrigins(bot)) {
+    assert.equal(moldSiteBanned(state, origin), false, `the new stance re-picks an unbanned plane ${JSON.stringify(origin)}`);
+  }
+  assert.equal(feet.length, 2, "the refusal is not repeated 23 times on one plane");
+
+  const third = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(third.status, "waiting", third.message);
+  assert.equal(feet.length, 3, "the next cast runs from the relocated stance");
+  assert.ok(
+    Math.hypot(feet[2].x - feet[0].x, feet[2].z - feet[0].z) >= 2,
+    `the alternative pad is a different stance: ${JSON.stringify(feet)}`
+  );
+});
+
+test("m1x the lava-mold adapter carries i:0 through the draft proxy to a lit nether_portal inside the frame", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(10, 64, 10);
+  world.setBlock(13, 63, 10, "air");
+  world.setBlock(13, 62, 10, "stone");
+  for (let i = 0; i < 10; i += 1) world.setBlock(6 + (i % 3), 63, 16 + Math.floor(i / 3), "lava");
+  const steps = [
+    { t: "place", x: 0, y: 0 },
+    { t: "place", x: 3, y: 0 },
+    ...Array.from({ length: 10 }, (_, i) => ({ t: "cast", x: i % 2 ? 0 : 3, y: 1 + (i % 3) })),
+    { t: "finish" },
+  ];
+  const state = {
+    _lavaMold: {
+      ox: 10,
+      oy: 64,
+      oz: 10,
+      k: 0,
+      ax: 10,
+      az: 10,
+      front: 1,
+      px: 7,
+      py: 63,
+      pz: 17,
+      order: [[1, 0], [2, 0]],
+      steps,
+      i: 0,
+      tries: 4,
+      wet: [],
+      pit: 0,
+    },
+  };
+  const castStates = [];
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      const m = moldState._lavaMold;
+      castStates.push({ i: m.i, tries: m.tries });
+      m.tries = 5;
+      while (m.i < m.steps.length) {
+        const step = m.steps[m.i];
+        if (step.t === "place") {
+          const C = new Vec3(m.ox + step.x, m.oy + step.y, m.oz);
+          const faces = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+          const ref = faces.find(([dx, dy, dz]) => _bot.blockAt(C.offset(dx, dy, dz))?.boundingBox === "block");
+          assert.ok(ref, `scaffold ${step.x},${step.y} has a reference face`);
+          world.setBlock(C.x, C.y, C.z, "cobblestone");
+          m.i += 1;
+          m.tries = 0;
+          continue;
+        }
+        if (step.t === "cast") {
+          world.setBlock(m.ox + step.x, m.oy + step.y, m.oz, "obsidian");
+          m.i += 1;
+          m.tries = 0;
+          m.wet = [{ x: m.ox + 1, y: m.oy - 1, z: m.oz + 1 }];
+          m.pit = (Number(m.pit) || 0) + 1;
+          continue;
+        }
+        for (let x = m.ox + 1; x <= m.ox + 2; x += 1) {
+          for (let y = m.oy + 1; y <= m.oy + 3; y += 1) world.setBlock(x, y, m.oz, "nether_portal");
+        }
+        m.i += 1;
+        m.pit = 2;
+        m.tries = 1;
+        bot.game.dimension = "minecraft:the_nether";
+        return { ok: true, lit: { position: new Vec3(m.ox + 1, m.oy + 1, m.oz) }, message: "final cell poured" };
+      }
+      return { ok: true, message: "working" };
+    },
+  });
+  const places = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "place") {
+      places.push({ x: action.x, y: action.y, z: action.z, face: action.face });
+      const below = bot.blockAt(new Vec3(action.x, action.y - 1, action.z));
+      if (action.face !== "top" || below?.boundingBox !== "block") return { ok: false, message: "no reference below" };
+      world.setBlock(action.x, action.y, action.z, action.item);
+      return { ok: true, message: `placed ${action.item}` };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const prep = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(prep.status, "acted", prep.message);
+  assert.equal(prep.reason, "cast-lava-portal-prep");
+  assert.ok(places.some((p) => p.x === 13 && p.y === 63 && p.z === 10), "the +x corner is grounded before the first cast");
+  assert.equal(moldCellSupport(bot, 13, 64, 10), "ref");
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(result.status, "done", `the lit frame inside the cast geometry must be confirmed: ${result.status}:${result.reason}`);
+  assert.equal(result.reason, "cast-lava-portal");
+  assert.deepEqual(castStates, [{ i: 0, tries: 4 }], "the adapter starts from the live i:0 draft");
+  assert.equal(state._lavaMold.i, steps.length, "the whole 0..finish run commits through the draft proxy");
+  assert.equal(state._lavaMold.wet.length, 1, "the cap source is recorded");
+  assert.equal(state._lavaMold.pit, 2, "the temp doorway floors are counted");
+  assert.equal(state._lavaMold.tries, 1, "the last tries value survives the commit");
+  assert.equal(moldPortalInsideFrame(bot, state._lavaMold), true, "nether_portal sits in the frame's INTERIOR_SET cells");
+  assert.equal(bot.game.dimension, "minecraft:the_nether");
 });

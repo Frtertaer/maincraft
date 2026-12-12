@@ -8,10 +8,15 @@ import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePort
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
 import {
+  banMoldSite,
   findAccessibleLavaPools,
   installMoldScaffoldGuard,
   LAVA_LAKE_MIN_SOURCES,
+  moldPadOrigins,
+  moldPadPlan,
   moldPortalInsideFrame,
+  moldSiteBanned,
+  moldSiteKey,
   projectSurfaceStand,
   remainingMoldCasts,
   safeSurfaceScoutCell,
@@ -55,6 +60,14 @@ const MOLD_CAST_BUDGET_MS = 60000;
 export const PORTAL_ENTRY_BUDGET_MS = 20000;
 const PORTAL_STABLE_NETHER_MS = 2000;
 const MOLD_DECLINE_RESITE_AFTER = 3;
+// Two scaffold refusals on one plane are enough: the mould spends its own six
+// tries before re-siting, and a re-site only re-picks the same wall because
+// the score never saw the missing reference face.
+const MOLD_SITE_FAIL_LIMIT = 2;
+const MOLD_PAD_MOVE_MIN = 3;
+const MOLD_PAD_MOVE_MAX = 8;
+const MOLD_PAD_POOL_REACH = 14;
+const MOLD_PAD_FILL_LIMIT = 6;
 const FRAME = portalFrameCells();
 const RING_SET = new Set(FRAME.ring);
 const INTERIOR_SET = new Set(FRAME.interior);
@@ -1070,6 +1083,150 @@ function moldPoolKey(mold) {
   if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
   return `${Math.round(x / 8)},${Math.round(z / 8)}`;
 }
+function moldOrigin(mold) {
+  if (!mold || typeof mold !== "object") return null;
+  const ox = Math.floor(Number(mold.ox));
+  const oy = Math.floor(Number(mold.oy));
+  const oz = Math.floor(Number(mold.oz));
+  return [ox, oy, oz].every(Number.isFinite) ? { ox, oy, oz } : null;
+}
+async function groundMoldCell(bot, ctx, cell, item) {
+  if (blockAt(bot, cell.x, cell.y, cell.z)?.boundingBox === "block") return true;
+  const placed = await runAction(bot, ctx, { type: "place", item, x: cell.x, y: cell.y, z: cell.z, face: "top" });
+  if (placed?.ok || blockAt(bot, cell.x, cell.y, cell.z)?.boundingBox === "block") return true;
+  // a plant or a fluid body makes the stock action refuse the cell; the raw
+  // placement replaces it, exactly like the mould's own fallback
+  const direct = await placeCubeDirect(bot, ctx, item, cell);
+  return direct || blockAt(bot, cell.x, cell.y, cell.z)?.boundingBox === "block";
+}
+// A bad plane is not a bad lake. moldSiteInit re-derives the wall from the
+// bot's feet, so the only way off a refused plane is to stand elsewhere: a dry
+// standable cell by the same shore whose four candidate planes are all out of
+// the ban and structurally fixable.
+async function chooseMoldPad(bot, ctx, state, pool) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return null;
+  const cells = [];
+  for (let dx = -MOLD_PAD_MOVE_MAX; dx <= MOLD_PAD_MOVE_MAX; dx += 1) {
+    for (let dz = -MOLD_PAD_MOVE_MAX; dz <= MOLD_PAD_MOVE_MAX; dz += 1) {
+      const flat = Math.hypot(dx, dz);
+      if (flat < MOLD_PAD_MOVE_MIN || flat > MOLD_PAD_MOVE_MAX) continue;
+      for (const dy of [0, -1, 1]) {
+        const cell = { x: Math.floor(me.x) + dx, y: Math.floor(me.y) + dy, z: Math.floor(me.z) + dz };
+        if (!approachStandable(bot, cell)) continue;
+        if (pool && Math.hypot(cell.x - pool.pos.x, cell.z - pool.pos.z) > MOLD_PAD_POOL_REACH) continue;
+        const origins = moldPadOrigins({ x: cell.x, y: cell.y, z: cell.z });
+        if (!origins.length) continue;
+        if (origins.some((o) => moldSiteBanned(state, o))) continue;
+        if (origins.some((o) => !moldPadPlan(bot, o).ok)) continue;
+        cells.push({ ...cell, d: flat });
+      }
+    }
+  }
+  cells.sort((a, b) => a.d - b.d);
+  for (const cell of cells.slice(0, 3)) {
+    await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.7, timeoutMs: 6000,
+    }));
+    const after = posOf(bot?.entity?.position);
+    if (after && Math.hypot(after.x - me.x, after.z - me.z) >= 2) return cell;
+  }
+  return null;
+}
+// The mould only picks a site when state._lavaMold is empty, and its own scan
+// never checks whether the bottom corners have a face to place against. Ground
+// those two corners first — the frame floor row is a cell the mould already
+// fills for its ring pours, so nothing about the lit shape changes.
+async function ensureMoldPad(bot, ctx, mold, pool) {
+  const state = ctx.state || {};
+  const origin = moldOrigin(mold);
+  if (mold && (!origin || (Number(mold.i) || 0) > 1)) return null;
+  const scaffold = portalScaffoldName(inventoryItems(bot), bot?.registry?.blocksByName || ctx.mcData?.blocksByName || {});
+  if (!scaffold) return null;
+  if (mold) {
+    const plan = moldPadPlan(bot, origin);
+    if (!plan.ok) {
+      const key = banMoldSite(state, origin);
+      delete state._lavaMold;
+      state._moldScaffoldFail = null;
+      const moved = await chooseMoldPad(bot, ctx, state, pool);
+      if (moved) {
+        return acted(`lava portal cast: site ${key} cannot hold its scaffold (${plan.bad[0]?.why || "no face"}) — banned 5 min, moved to ${moved.x},${moved.y},${moved.z}`, {
+          phase: "portal",
+          reason: "cast-lava-portal-resite",
+        });
+      }
+      return blocked(`lava portal cast: site ${key} cannot hold its scaffold (${plan.bad[0]?.why || "no face"}) — banned, no dry pad in reach`, {
+        phase: "portal",
+        reason: "cast-lava-portal-resite",
+      });
+    }
+    if (!plan.fills.length) return null;
+    let grounded = 0;
+    for (const cell of plan.fills) {
+      if (!(await groundMoldCell(bot, ctx, cell, scaffold))) {
+        return blocked(`lava portal cast: cannot ground the mould corner above ${cell.x},${cell.y},${cell.z}`, {
+          phase: "portal",
+          reason: "cast-lava-portal-resite",
+        });
+      }
+      grounded += 1;
+    }
+    return acted(`lava portal cast: grounded ${grounded} mould corner(s) at ${origin.ox},${origin.oy},${origin.oz}`, {
+      phase: "portal",
+      reason: "cast-lava-portal-prep",
+    });
+  }
+  const origins = moldPadOrigins(bot).filter((o) => !moldSiteBanned(state, o));
+  if (!origins.length) {
+    const moved = await chooseMoldPad(bot, ctx, state, pool);
+    if (moved) {
+      return acted(`lava portal cast: every mould plane off this stance is banned — moved to ${moved.x},${moved.y},${moved.z}`, {
+        phase: "portal",
+        reason: "cast-lava-portal-resite",
+      });
+    }
+    return blocked("lava portal cast: every mould plane off this stance is banned and no dry pad is in reach", {
+      phase: "portal",
+      reason: "cast-lava-portal-resite",
+    });
+  }
+  let grounded = 0;
+  for (const originOffer of origins) {
+    const plan = moldPadPlan(bot, originOffer);
+    if (!plan.ok) continue;
+    for (const cell of plan.fills.slice(0, MOLD_PAD_FILL_LIMIT)) {
+      if (!(await groundMoldCell(bot, ctx, cell, scaffold))) continue;
+      grounded += 1;
+    }
+  }
+  if (!grounded) return null;
+  return acted(`lava portal cast: grounded ${grounded} mould corner(s) for the shore pad`, {
+    phase: "portal",
+    reason: "cast-lava-portal-prep",
+  });
+}
+// A scaffold refusal that changes nothing is dead-site evidence, not progress.
+// Count it per plane and hand back the origin once the limit is reached.
+function noteMoldScaffoldFailure(state, moldBefore, cast, afterMold) {
+  const beforeI = Number(moldBefore?.i) || 0;
+  const afterI = Number(afterMold?.i) || 0;
+  // "scaffold X,Y failed" is the corner place refusal; the mould's own
+  // re-site after six tries names the same cell and counts the same way.
+  const refused = /scaffold \d+,\d+ failed|re-siting \(cell \d+,\d+ resisted\)/.test(String(cast?.message || ""));
+  const origin = moldOrigin(moldBefore);
+  if (!origin || !refused || beforeI > 1 || afterI > 1) {
+    state._moldScaffoldFail = null;
+    return null;
+  }
+  const key = moldSiteKey(origin);
+  const prev = state._moldScaffoldFail;
+  // a re-site means the mould itself already spent six tries on this plane
+  const resite = /re-siting \(cell \d+,\d+ resisted\)/.test(String(cast?.message || ""));
+  const n = resite ? MOLD_SITE_FAIL_LIMIT : prev?.key === key ? Number(prev.n) + 1 : 1;
+  state._moldScaffoldFail = { key, n };
+  return n >= MOLD_SITE_FAIL_LIMIT ? origin : null;
+}
 async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, beforePos }) {
   const state = ctx.state || {};
   if (!cast) {
@@ -1113,12 +1270,32 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     }
     return await enterAfterLight(bot, ctx, lit, "cast-lava-portal");
   }
+  const afterMold = state._lavaMold;
+  // A plane whose bottom corner refuses the scaffold twice is dead: the mould
+  // would re-site onto the same wall (its score never checks the reference
+  // face), so ban it and move to another dry stance by the same shore.
+  const refusedSite = noteMoldScaffoldFailure(state, moldBefore, cast, afterMold);
+  if (refusedSite) {
+    const key = banMoldSite(state, refusedSite);
+    delete state._lavaMold;
+    state._moldScaffoldFail = null;
+    const moved = await chooseMoldPad(bot, ctx, state, pool);
+    if (moved) {
+      return acted(
+        `lava portal cast: site ${key} refused its scaffold ${MOLD_SITE_FAIL_LIMIT}x — banned 5 min, moved to ${moved.x},${moved.y},${moved.z}`,
+        { phase: "portal", reason: "cast-lava-portal-resite" }
+      );
+    }
+    return blocked(`lava portal cast: site ${key} refused its scaffold ${MOLD_SITE_FAIL_LIMIT}x — banned, no dry pad in reach`, {
+      phase: "portal",
+      reason: "cast-lava-portal-resite",
+    });
+  }
   if (cast.ok === false || cast.timeout || cast.cancelled) {
     if (!active) banPool(state, pool);
     const why = cast.message || (cast.cancelled ? "control ownership changed" : "no result");
     return blocked(`lava portal cast failed: ${why}`, { phase: "portal", reason: "cast-lava-portal-failed" });
   }
-  const afterMold = state._lavaMold;
   const beforeI = Number(moldBefore?.i) || 0;
   const afterI = Number(afterMold?.i) || 0;
   const beforeWet = Number(moldBefore?.wet) || 0;
@@ -1135,6 +1312,7 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     (!!moldBefore && !afterMold);
   if (progressed) {
     state._lavaMoldDeclines = 0;
+    state._moldScaffoldFail = null;
     return acted(`lava portal cast: ${cast.message || "working"}`, { phase: "portal", reason: "cast-lava-portal" });
   }
   return waiting(`lava portal cast reported no progress: ${cast.message || "working"}`, {
@@ -2112,6 +2290,8 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
         pauseUntil: pausedUntil,
       });
     }
+    const pad = await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool);
+    if (pad) return pad;
     const beforeMold = moldSnapshot(activeMold(ctx.state));
     const beforePos = posOf(bot?.entity?.position);
     const cast = await castWithinBudget(bot, ctx);
@@ -2138,6 +2318,8 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
   }
   const contract = castKitStatus(bot);
   if (!contract.ready) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
+  const pad = await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool);
+  if (pad) return pad;
   const beforeMold = moldSnapshot(activeMold(ctx.state));
   const beforePos = posOf(bot?.entity?.position);
   const cast = await castWithinBudget(bot, ctx);

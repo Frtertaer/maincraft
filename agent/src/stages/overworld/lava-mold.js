@@ -316,3 +316,132 @@ export async function withMoldScaffoldGuard(bot, run) {
 export function scoutSectorKey(target) {
   return `${target?.step ?? 0}:${target?.bearing ?? 0}:${target?.ring ?? 0}`;
 }
+
+// The mould's first two steps place the bottom corners with a junk cube, and
+// placeBlock needs a solid reference face on one of the six sides. Run #4's
+// corner (114,65,180) had air on all six sides with the ground two blocks
+// down, so "scaffold 3,0 failed" repeated until the site was abandoned.
+const MOLD_PAD_DIRS = [[2, 0], [-2, 1], [0, 2], [0, -2]];
+const MOLD_PAD_CORNERS = [0, 3];
+const NEIGHBOUR_FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+
+export const MOLD_SITE_BAN_MS = 5 * 60 * 1000;
+export const MOLD_SITE_BAN_RADIUS = 2;
+
+function solidDry(block) {
+  if (!block) return false;
+  const name = normalizeName(block.name);
+  if (FLUID_RE.test(name) || HOT_RE.test(name)) return false;
+  return block.boundingBox === "block";
+}
+
+// "solid" (step is already free), "ref" (a cube can be placed against a face;
+// a fluid with a face still takes the raw placement the mould falls back to),
+// "fluid" (fluid body with no face), "bare" (nothing to lean on), "unknown".
+export function moldCellSupport(bot, x, y, z) {
+  const b = blockAt(bot, x, y, z);
+  if (!b) return "unknown";
+  if (solidDry(b)) return "solid";
+  for (const [dx, dy, dz] of NEIGHBOUR_FACES) {
+    if (solidDry(blockAt(bot, x + dx, y + dy, z + dz))) return "ref";
+  }
+  return FLUID_RE.test(normalizeName(b.name)) ? "fluid" : "bare";
+}
+
+// The four wall planes moldSiteInit probes off the bot's own feet. Accepts a
+// bot or a bare position so a candidate stance can be scored before walking.
+export function moldPadOrigins(source) {
+  const raw = source?.entity?.position || source?.position || source;
+  const bx = Math.floor(Number(raw?.x));
+  const by = Math.floor(Number(raw?.y));
+  const bz = Math.floor(Number(raw?.z));
+  if (![bx, by, bz].every(Number.isFinite)) return [];
+  return MOLD_PAD_DIRS.map(([dx, dz], k) => ({ ox: bx + dx, oy: by, oz: bz + dz, k }));
+}
+
+// What must be added before the first ring cast can start. Only the bottom
+// corners are planned: the top corners and the temporary doorway floors lean
+// on the ring piece below them by the time their own step runs.
+export function moldPadPlan(bot, origin) {
+  const ox = Math.floor(Number(origin?.ox));
+  const oy = Math.floor(Number(origin?.oy));
+  const oz = Math.floor(Number(origin?.oz));
+  if (![ox, oy, oz].every(Number.isFinite)) return { ok: false, fills: [], bad: [{ why: "no origin" }] };
+  const fills = [];
+  const bad = [];
+  for (const corner of MOLD_PAD_CORNERS) {
+    const x = ox + corner;
+    const y = oy;
+    const z = oz;
+    const support = moldCellSupport(bot, x, y, z);
+    if (support === "solid" || support === "ref") continue;
+    if (support === "unknown") {
+      bad.push({ x, y, z, why: "unloaded" });
+      continue;
+    }
+    if (support === "fluid") {
+      bad.push({ x, y, z, why: "corner is fluid with no face" });
+      continue;
+    }
+    const below = moldCellSupport(bot, x, y - 1, z);
+    if (below === "ref") {
+      // the frame floor row is the mould's own pour plug, never a ring cell
+      fills.push({ x, y: y - 1, z });
+      continue;
+    }
+    bad.push({ x, y, z, why: `no placeable ground below (${below})` });
+  }
+  return { ok: bad.length === 0, fills, bad };
+}
+
+export function moldSiteKey(mold) {
+  const ox = Math.floor(Number(mold?.ox));
+  const oy = Math.floor(Number(mold?.oy));
+  const oz = Math.floor(Number(mold?.oz));
+  return [ox, oy, oz].every(Number.isFinite) ? `${ox},${oy},${oz}` : null;
+}
+
+function liveMoldSiteBans(state) {
+  const bans = state?._moldSiteBans && typeof state._moldSiteBans === "object" ? state._moldSiteBans : {};
+  const now = Date.now();
+  const out = [];
+  for (const [key, until] of Object.entries(bans)) {
+    if (!(Number(until) > now)) {
+      delete bans[key];
+      continue;
+    }
+    const [x, y, z] = key.split(",").map(Number);
+    if (![x, y, z].every(Number.isFinite)) continue;
+    out.push({ x, y, z, key });
+  }
+  return out;
+}
+
+// A plane the mould refused twice is dead for five minutes. The ban covers a
+// two-block radius because the next site is re-derived from the feet, and a
+// one-block nudge would otherwise re-pick the same broken wall.
+export function moldSiteBanned(state, origin) {
+  const ox = Number(origin?.ox);
+  const oy = Number(origin?.oy);
+  const oz = Number(origin?.oz);
+  if (![ox, oy, oz].every(Number.isFinite)) return false;
+  return liveMoldSiteBans(state).some(
+    (site) =>
+      Math.abs(site.x - Math.floor(ox)) <= MOLD_SITE_BAN_RADIUS &&
+      Math.abs(site.z - Math.floor(oz)) <= MOLD_SITE_BAN_RADIUS &&
+      Math.abs(site.y - Math.floor(oy)) <= 1
+  );
+}
+
+export function banMoldSite(state, origin, ms = MOLD_SITE_BAN_MS) {
+  const ox = Math.floor(Number(origin?.ox));
+  const oy = Math.floor(Number(origin?.oy));
+  const oz = Math.floor(Number(origin?.oz));
+  if (![ox, oy, oz].every(Number.isFinite)) return null;
+  const key = `${ox},${oy},${oz}`;
+  if (state && typeof state === "object") {
+    state._moldSiteBans = state._moldSiteBans && typeof state._moldSiteBans === "object" ? state._moldSiteBans : {};
+    state._moldSiteBans[key] = Date.now() + Math.max(1000, Number(ms) || MOLD_SITE_BAN_MS);
+  }
+  return key;
+}
