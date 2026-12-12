@@ -2751,6 +2751,124 @@ test("a failed lava-scout bearing rotates the target and is blacklisted instead 
   assert.ok(results.every((result) => result.reason === "seek-lava-pool" || result.reason === "no-path"), JSON.stringify(results.map((r) => [r.reason, r.status])));
 });
 
+function run6BankCavePoolWorld() {
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(170, 63, 147);
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  // server/speedrun1 r.0.0.mca: 18 lava sources in the cave at y=28..29 under
+  // the hill. assessShore() reports a "dry shore" at y=30 because a cave floor
+  // also passes surfaceStandable(); the hill surface above it is at y=70.
+  const lava = [
+    "183,28,168", "181,29,163", "183,29,163", "184,29,163", "182,29,164", "183,29,164",
+    "184,29,164", "180,29,165", "181,29,165", "182,29,165", "183,29,165", "180,29,166",
+    "182,29,166", "183,29,166", "180,29,168", "181,29,168", "182,29,168", "183,29,168",
+  ].map((key) => key.split(",").map(Number));
+  const lavaSet = new Set(lava.map(([x, y, z]) => keyOf(x, y, z)));
+  const caveAir = new Set();
+  for (let x = 179; x <= 186; x += 1) {
+    for (let z = 161; z <= 169; z += 1) {
+      for (let y = 30; y <= 36; y += 1) caveAir.add(keyOf(x, y, z));
+    }
+  }
+  const makeBlock = (name, x, y, z, skyLight = 15) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: /^(water|lava)$/.test(name) ? { level: 0 } : {},
+    skyLight,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    if (lavaSet.has(key)) return makeBlock("lava", x, y, z, 0);
+    if (caveAir.has(key)) return makeBlock("air", x, y, z, 0);
+    if (x >= 179 && x <= 186 && z >= 161 && z <= 169 && y === 29) {
+      return makeBlock(x === 184 && z === 166 ? "obsidian" : "netherrack", x, y, z, 0);
+    }
+    // Run #6 bank: dry grass at y=62 east of the river, water at y=62 west.
+    if (y === 62) return x <= 168 ? makeBlock("water", x, y, z) : makeBlock("grass_block", x, y, z);
+    if (y >= 63) return makeBlock("air", x, y, z);
+    if (y >= 59 && y <= 61) return makeBlock("dirt", x, y, z);
+    return makeBlock("stone", x, y, z);
+  };
+  bot.findBlocks = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    return lava
+      .map(([x, y, z]) => new Vec3(x, y, z))
+      .filter((p) => p.distanceTo(me) <= maxDistance)
+      .filter((p) => !opts.matching || opts.matching(bot.blockAt(p)))
+      .slice(0, opts.count || 64);
+  };
+  bot.findBlock = () => null;
+  return { bot, lava };
+}
+
+test("m1z run #6 @170,63,147 cave shore is rejected and the scout leaves the bank dry with no iron wear", async () => {
+  const { bot } = run6BankCavePoolWorld();
+  const state = {};
+  const actions = [];
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "goto") {
+      gotos.push(action);
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const stage = createOverworldPortalStage();
+  const results = [];
+  for (let beat = 0; beat < 3; beat += 1) results.push(await runPortalStageStep(stage, bot, state, executeAction));
+
+  assert.equal(results.every((result) => result.status === "acted"), true, JSON.stringify(results.map((r) => [r.status, r.reason, r.message])));
+  assert.equal(results.every((result) => result.reason === "seek-lava-pool"), true);
+  assert.equal(gotos.length >= 3, true, `the scout keeps walking: ${JSON.stringify(gotos)}`);
+  assert.equal(
+    gotos.some((action) => action.y < 40),
+    false,
+    `the canDig=false approach never targets the y=29 cave: ${JSON.stringify(gotos.map((g) => [g.x, g.y, g.z]))}`
+  );
+  assert.equal(state._portalPoolChoice, undefined, "the underground lake is filtered before a pool choice is recorded");
+  assert.equal(new Set(gotos.map((action) => `${action.x},${action.z}`)).size, gotos.length, "every beat walks a fresh bearing");
+  assert.equal(actions.some((action) => action.type === "dig"), false, "surface scouting never digs");
+  assert.equal(actions.some((action) => action.type === "equip" && action.item === "iron_pickaxe"), false, "the iron pick is never seated");
+  assert.equal(countInventory(bot, "iron_pickaxe"), 1, "the reserved iron pickaxe stays unused");
+});
+
+test("m1z a wet surface-pool approach bans the pool and rotates onto a dry scout bearing in the same beat", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 16; i += 1) world.setBlock(30 + (i % 4), 63, -1 + Math.floor(i / 4), "lava");
+  const state = {};
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push(action);
+      // actions.js refuses the straight line before pathfinding; the scout
+      // hops are dry and land.
+      if (action.x >= 25) return { ok: false, message: "wet goal rejected (route)" };
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const stage = createOverworldPortalStage();
+  const results = [];
+  for (let beat = 0; beat < 4; beat += 1) results.push(await runPortalStageStep(stage, bot, state, executeAction));
+
+  assert.equal(results[0].status, "acted", JSON.stringify(results.map((r) => [r.status, r.reason, r.message])));
+  assert.equal(results[0].reason, "seek-lava-pool");
+  assert.match(results[0].message, /reconnoitred lava sector/);
+  assert.equal(results.some((result) => /lava pool approach blocked/.test(result.message || "")), false, "the refused approach is not repeated");
+  assert.equal(Object.keys(state._portalPoolBans || {}).length >= 1, true, "the refused pool is banned so the next beat scouts");
+  assert.equal(gotos.length >= 2, true, `the same beat retries a scout goto: ${JSON.stringify(gotos)}`);
+  assert.equal(gotos[1].x < 25, true, `the fallback leaves the lake heading: ${JSON.stringify(gotos.map((g) => [g.x, g.z]))}`);
+  assert.equal(gotos.slice(1).some((action) => action.x >= 25), false, "no later beat re-issues the dead shore");
+  assert.equal(new Set(gotos.slice(1).map((action) => `${action.x},${action.z}`)).size, gotos.length - 1, "every scout hop is a new bearing");
+});
+
 test("portal stage relights a complete unlit obsidian frame before building or casting", async () => {
   const bot = overworldPortalKitBot();
   const world = installPortalWorld(bot);

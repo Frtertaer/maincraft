@@ -26,6 +26,7 @@ import { cancelSteps } from "../../stepctl.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
+const CANOPY_RE = /^(.*_leaves|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
 const UNBREAKABLE_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest)$/;
 const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
 const PLANK_RE = /_planks$/;
@@ -876,12 +877,37 @@ async function prepareCastKit(bot, ctx) {
   for (const item of contract.missing) if (!missing.includes(item)) missing.push(item);
   return { ready: missing.length === 0, missing };
 }
+// `surfaceStandable` accepts a cave floor too, so an underground lava lake
+// reports a dry "shore" the canDig=false approach can never walk to. Run #6
+// sat on @170,63,147 retrying the shore of a 17-source lake at y=29 under the
+// hill. A reachable shore needs its own column open to the sky; a canopy
+// (leaves/logs) is not a cave roof.
+function shoreUnderSky(bot, shore) {
+  if (!shore) return false;
+  const x = Math.floor(shore.x);
+  const y = Math.floor(shore.y);
+  const z = Math.floor(shore.z);
+  for (let dy = 2; dy <= 48; dy += 1) {
+    const b = blockAt(bot, x, y + dy, z);
+    if (!b) return false;
+    const name = normalizeName(b.name);
+    if (FLUID_RE.test(name)) return false;
+    if (AIR_RE.test(name)) {
+      if (Number(b.skyLight) >= 15) return true;
+      continue;
+    }
+    if (CANOPY_RE.test(name)) continue;
+    return false;
+  }
+  return false;
+}
 function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN_SOURCES, ignoreBans = false } = {}) {
   const bans = state?._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   const now = Date.now();
   const pools = findAccessibleLavaPools(bot, { maxDistance, minSources });
   for (const pool of pools) {
     if (!ignoreBans && Number(bans[pool.key]) > now) continue;
+    if (!ignoreBans && !shoreUnderSky(bot, pool.shore || pool.pos)) continue;
     if (state && typeof state === "object") {
       state._portalPoolChoice = {
         x: pool.pos.x,
@@ -2310,7 +2336,13 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
     }));
     const after = dist(posOf(bot?.entity?.position), goal);
     const gained = Number.isFinite(before) && Number.isFinite(after) ? before - after : 0;
-    if (gained < 1) return blocked(`lava pool approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
+    if (gained < 1) {
+      // An approach actions.js refuses (wet route / no path) is not repeated:
+      // drop this pool and spend the same beat on a fresh scout bearing, or
+      // the stage re-issues one dead goto until the stall detector fires.
+      banPool(ctx.state, pool);
+      return await seekLavaStep(bot, ctx);
+    }
     return acted(
       `approaching accessible lava shore ${goal.x},${goal.y},${goal.z} (${pool.accessible}/${pool.count} sources scoopable)`,
       { reason: "seek-lava-pool" }
