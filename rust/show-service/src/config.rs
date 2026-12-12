@@ -1,0 +1,214 @@
+//! Настройки из окружения (файл .env + переменные процесса), как `modules/show-service/src/config.js`.
+//! Ошибки называют переменную, но не значение.
+
+use std::path::PathBuf;
+
+use crate::env::Env;
+use crate::protocol::Role;
+use crate::token::{secret_ok, MIN_SECRET_BYTES};
+
+pub const SERVICE_NAME: &str = "maincraft-show";
+/// Версия протокола сервиса для клиентов: как у Node (`0.1.0`), чтобы сайт и проверки не различали реализации.
+pub const SERVICE_VERSION: &str = "0.1.0";
+pub const API_PREFIX: &str = "/api/v1";
+pub const BRIDGE_PATH: &str = "/api/v1/bridge";
+
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UpstreamCfg {
+    pub url: String,
+    pub token: Option<String>,
+    pub secret: Option<String>,
+    pub token_ttl_sec: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub api_secret: String,
+    pub upstream: UpstreamCfg,
+    pub cors: Vec<String>,
+    pub ws_origins: Option<Vec<String>>,
+    pub events_keep: usize,
+    pub rest_control_per_sec: f64,
+    pub static_root: PathBuf,
+    /// Кто переключает режим: app (как в Node) или только operator.
+    pub mode_role: Role,
+    /// Файл долгих ключей оверлея (только чтение, отзыв — удалить строку).
+    pub overlay_keys_file: Option<PathBuf>,
+}
+
+fn int(env: &Env, name: &str, def: i64, min: i64, max: i64) -> Result<i64, ConfigError> {
+    match env.get(name).map(|s| s.as_str()) {
+        None | Some("") => Ok(def),
+        Some(raw) => {
+            let t = raw.trim();
+            let n = t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64));
+            match n {
+                Some(n) if n >= min && n <= max => Ok(n),
+                _ => Err(ConfigError(format!("{name}: целое от {min} до {max}"))),
+            }
+        }
+    }
+}
+
+pub fn flag(env: &Env, name: &str, def: bool) -> Result<bool, ConfigError> {
+    match env.get(name).map(|s| s.as_str()) {
+        None | Some("") => Ok(def),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(ConfigError(format!("{name}: 1 или 0"))),
+        },
+    }
+}
+
+fn list(raw: Option<&String>) -> Option<Vec<String>> {
+    let items: Vec<String> = raw?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if items.is_empty() {
+        None
+    } else {
+        Some(items)
+    }
+}
+
+fn ws_url_ok(u: &str) -> bool {
+    let rest = match u.strip_prefix("ws://").or_else(|| u.strip_prefix("wss://")) {
+        Some(r) => r,
+        None => return false,
+    };
+    match rest.find('/') {
+        Some(p) if p > 0 => !rest[..p].chars().any(char::is_whitespace) && !rest[p..].chars().any(char::is_whitespace),
+        _ => false,
+    }
+}
+
+/// Корень статики (modules/ с оверлеем): SHOW_STATIC_ROOT, иначе ./modules, рядом с бинарником или в репозитории.
+fn static_root(env: &Env) -> Result<PathBuf, ConfigError> {
+    if let Some(p) = env.get("SHOW_STATIC_ROOT").filter(|s| !s.is_empty()) {
+        let pb = PathBuf::from(p);
+        if !pb.join("stream-overlay").is_dir() {
+            return Err(ConfigError("SHOW_STATIC_ROOT: каталог modules/ с stream-overlay/".into()));
+        }
+        return pb.canonicalize().map_err(|_| ConfigError("SHOW_STATIC_ROOT: каталог не читается".into()));
+    }
+    let mut candidates = vec![PathBuf::from("modules")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("modules"));
+            candidates.push(dir.join("../share/maincraft-show/modules"));
+            candidates.push(dir.join("../../../modules"));
+            candidates.push(dir.join("../../../../modules"));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules"));
+    for c in candidates {
+        if c.join("stream-overlay").is_dir() {
+            if let Ok(p) = c.canonicalize() {
+                return Ok(p);
+            }
+        }
+    }
+    // без оверлея сервис всё равно работает: /m/… отдаст 404
+    Ok(PathBuf::from("modules"))
+}
+
+pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
+    let api_secret = env.get("SHOW_API_SECRET").cloned().unwrap_or_default();
+    if !secret_ok(&api_secret) {
+        return Err(ConfigError(format!("SHOW_API_SECRET: нужен секрет от {MIN_SECRET_BYTES} байт (maincraft-show gen-secret)")));
+    }
+    let url = env.get("SHOW_BRIDGE_URL").cloned().unwrap_or_default();
+    if !ws_url_ok(&url) {
+        return Err(ConfigError("SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8765/bridge".into()));
+    }
+    let token = env.get("SHOW_BRIDGE_TOKEN").filter(|s| !s.is_empty()).cloned();
+    let bridge_secret = env.get("MAINCRAFT_BRIDGE_SECRET").filter(|s| !s.is_empty()).cloned();
+    if token.is_none() && bridge_secret.is_none() {
+        return Err(ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли app) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)".into()));
+    }
+    if let Some(bs) = &bridge_secret {
+        if !secret_ok(bs) {
+            return Err(ConfigError(format!("MAINCRAFT_BRIDGE_SECRET: секрет от {MIN_SECRET_BYTES} байт")));
+        }
+        if *bs == api_secret {
+            return Err(ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина".into()));
+        }
+    }
+    if flag(env, "SHOW_DIRECTOR", false)? {
+        return Err(ConfigError(
+            "SHOW_DIRECTOR=1: ИИ-Директор сервиса в Rust-версии ещё не перенесён; запустите его Node-сервисом (scripts/show-service.mjs) или оставьте SHOW_DIRECTOR=0".into(),
+        ));
+    }
+    if flag(env, "SHOW_DONATIONS", false)? {
+        return Err(ConfigError(
+            "SHOW_DONATIONS=1: очередь донатов в Rust-версии ещё не перенесена; запустите её Node-сервисом (scripts/show-service.mjs) или оставьте SHOW_DONATIONS=0".into(),
+        ));
+    }
+    let mode_role = match env.get("SHOW_MODE_ROLE").map(|s| s.as_str()) {
+        None | Some("") | Some("app") => Role::App,
+        Some("operator") => Role::Operator,
+        _ => return Err(ConfigError("SHOW_MODE_ROLE: app или operator".into())),
+    };
+    let overlay_keys_file = env.get("SHOW_OVERLAY_KEYS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+    Ok(Config {
+        host: env.get("SHOW_HTTP_HOST").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "127.0.0.1".into()),
+        port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535)? as u16,
+        api_secret,
+        upstream: UpstreamCfg { url, token, secret: bridge_secret, token_ttl_sec: 12 * 3600 },
+        cors: list(env.get("SHOW_CORS_ORIGINS")).unwrap_or_else(|| vec!["*".into()]),
+        ws_origins: list(env.get("SHOW_WS_ORIGINS")),
+        events_keep: int(env, "SHOW_EVENTS_KEEP", 500, 10, 10_000)? as usize,
+        rest_control_per_sec: 2.0,
+        static_root: static_root(env)?,
+        mode_role,
+        overlay_keys_file,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Env {
+        let mut e = Env::new();
+        e.insert("SHOW_API_SECRET".into(), "a".repeat(40));
+        e.insert("SHOW_BRIDGE_URL".into(), "ws://127.0.0.1:8765/bridge".into());
+        e.insert("MAINCRAFT_BRIDGE_SECRET".into(), "b".repeat(40));
+        e
+    }
+
+    #[test]
+    fn defaults_and_errors() {
+        let c = config_from_env(&base()).unwrap();
+        assert_eq!(c.port, 8790);
+        assert_eq!(c.host, "127.0.0.1");
+        assert_eq!(c.cors, vec!["*"]);
+        assert_eq!(c.mode_role, Role::App);
+        let mut e = base();
+        e.insert("MAINCRAFT_BRIDGE_SECRET".into(), "a".repeat(40));
+        let err = config_from_env(&e).unwrap_err().0;
+        assert!(err.contains("различаться") && !err.contains(&"a".repeat(40)));
+        let mut e = base();
+        e.insert("SHOW_HTTP_PORT".into(), "99999".into());
+        assert!(config_from_env(&e).unwrap_err().0.starts_with("SHOW_HTTP_PORT"));
+        let mut e = base();
+        e.insert("SHOW_BRIDGE_URL".into(), "http://x/".into());
+        assert!(config_from_env(&e).is_err());
+        let mut e = base();
+        e.remove("MAINCRAFT_BRIDGE_SECRET");
+        assert!(config_from_env(&e).is_err());
+        let mut e = base();
+        e.insert("SHOW_MODE_ROLE".into(), "operator".into());
+        assert_eq!(config_from_env(&e).unwrap().mode_role, Role::Operator);
+    }
+}

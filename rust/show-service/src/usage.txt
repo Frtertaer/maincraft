@@ -1,0 +1,11 @@
+maincraft-show — show-сервис Maincraft (Rust): мост к плагину Paper, REST + WebSocket API v1, оверлей OBS
+
+  maincraft-show [serve] [--env <файл .env>] [--host 127.0.0.1] [--port 8790]
+      запустить сервис; настройки — переменные окружения (docs/WEB_API.md, rust/README.md)
+  maincraft-show token --role overlay|app|tool|operator [--ttl 12h] [--sub имя]
+                       [--secret-env SHOW_API_SECRET] [--env <файл>] [--overlay-url http://127.0.0.1:8790]
+      токен API (срок до 24 ч); с --overlay-url — готовый адрес оверлея для OBS
+  maincraft-show overlay-key --name obs [--file <SHOW_OVERLAY_KEYS_FILE>] [--overlay-url http://…]
+      долгий ключ оверлея (только чтение): адрес в OBS не меняется; отзыв — удалить строку из файла
+  maincraft-show gen-secret
+      новый секрет (48 случайных байт, base64url)
