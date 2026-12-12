@@ -301,12 +301,13 @@ export class SiteAnalysis {
 
   /** Состояние перебора кандидатов: курсор по botOrder, счётчик операций, кэш времени добычи по id блока. */
   candBegin() {
+    // без кирки (живой бот с чужим инвентарём) камень ломается рукой: ×100 вместо ×30 — тоннель почти не выбирается
     const pk = this.loadout.pickaxe;
-    const pkSpeed = PICKAXE_SPEED[pk.tier];
+    const pkSpeed = pk ? (PICKAXE_SPEED[pk.tier] ?? 1) : 0;
     const mine = new Float64Array(BLOCKS.length);
     for (let b = 0; b < BLOCKS.length; b++) {
       const p = BLOCKS[b];
-      mine[b] = !p.solid || p.hardness < 0 ? Infinity : p.pickaxe ? breakTicks(p.hardness, pkSpeed, pk.efficiency) : Math.ceil(30 * p.hardness);
+      mine[b] = !p.solid || p.hardness < 0 ? Infinity : p.pickaxe ? (pk ? breakTicks(p.hardness, pkSpeed, pk.efficiency) : Math.ceil(100 * p.hardness)) : Math.ceil(30 * p.hardness);
     }
     this.pillarsPerN.fill(0);
     return {

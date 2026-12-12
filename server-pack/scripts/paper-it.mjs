@@ -33,7 +33,12 @@
  *      там, где просили, флаг 16 в world.*; move — моб доходит до точки; engage — бьёт стримера (bot_hurt в ack);
  *      clear; без кадров orphan-seconds — мобы убраны; переход в clean убирает моба Директора;
  *   9. нагрузка: 40 мобов вокруг стримера 60 с — время моста за тик (бюджет p99 < 2 мс), TPS, поток world.delta;
- *  10. телеметрия, исполнение воздействий ≤ 25 мс после прогрева, /bridge; чистая остановка (клиентам 1001).
+ *  10. телеметрия, исполнение воздействий ≤ 25 мс после прогрева, /bridge;
+ *  11. Варден: арена сида val83 из симулятора (бот сверяет её клетка в клетку), снаряжение сида (зелья видны —
+ *      patchMinecraftData), Варден как из вопилки (поза EMERGING), бой — WardenTactic (modules/warden-killer/tactic);
+ *      тот же сид на той же арене в симуляторе через SimBot: план и площадка совпадают, длительность ±25 %,
+ *      победа без смерти, тик тактики p99 < 2 мс; сервер (warden.state) видел злого Вардена (warden-live.mjs);
+ *      чистая остановка (клиентам 1001).
  * Код выхода 0 — все проверки прошли.
  */
 import { spawn } from "node:child_process";
@@ -49,11 +54,16 @@ import { fetchPaper } from "./fetch-paper.mjs";
 import { runConformance } from "../../modules/bridge/conformance/conformance.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
+import { patchMinecraftData } from "../../modules/warden-killer/adapter/protocol-fix.js";
+import { WARDEN } from "../../modules/warden-killer/tactic/index.js";
+import { runLiveFight } from "./warden-live.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = "1.21.1";
 const BUILD = 133;
 const BOT = "MaincraftIT";
+/** Сид арены Вардена (фаза 11): T2, hard, столб — бой ~45 с (docs/bench/m12/warden-live.json). */
+const WARDEN_SEED = "val83";
 const SEED = 20261208;
 const FLAG = { CHAOS: 2, NEMESIS: 4, HUNTING: 8 };
 const SLOT = { MAIN0: 9, HOTBAR0: 36 }; // окно инвентаря игрока: 9–35 основной, 36–44 хотбар
@@ -246,7 +256,10 @@ function prepareServer(dir, { mcPort, bridgePort, plugin, levelType = "minecraft
 // ---------------------------------------------------------------------------------------------- бот
 
 function connectBot(port, obs) {
-  const mineflayer = createRequire(join(ROOT, "agent/package.json"))("mineflayer");
+  const req = createRequire(join(ROOT, "agent/package.json"));
+  // minecraft-data описывает potion_contents 1.21.1 полем из 1.21.2: без правки бот не видит зелья (adapter/protocol-fix.js)
+  patchMinecraftData(req("minecraft-data"), VERSION);
+  const mineflayer = req("mineflayer");
   return new Promise((res, rej) => {
     const bot = mineflayer.createBot({ host: "127.0.0.1", port, username: BOT, auth: "offline", version: VERSION, hideErrors: true, logErrors: false });
     let done = false;
@@ -843,6 +856,34 @@ async function main() {
     const worst = (k) => series.reduce((a, b) => (b[k] > (a?.[k] ?? -1) ? b : a), null);
     metrics.worstWindow = { bridge: worst("bridgeP99"), mspt: worst("msptP99") };
     metrics.series = series;
+
+    // ---------------------------------------------------------------- 11. Варден: тактика модуля против симулятора
+    const wf = await runLiveFight({ server, bot, seed: WARDEN_SEED, origin: [1000, 0, 1000], feed });
+    const WL = wf.live;
+    const WD = wf.divergence;
+    metrics.warden = {
+      seed: wf.seed,
+      tier: wf.tier,
+      arena: { size: wf.build.size, commands: wf.build.commands, ms: wf.build.ms, cells: wf.compare.cells },
+      live: { outcome: WL.outcome, ticks: WL.ticks, wallS: WL.wallS, plan: WL.plan.type, site: WL.plan.site, hits: WL.hits, arrows: WL.arrowsSeen, damage: WL.damageTaken, p99: WL.timing.p99 },
+      sim: { outcome: wf.sim.outcome, ticks: wf.sim.ticks, plan: wf.sim.plan.type, site: wf.sim.plan.site, hits: wf.sim.arrowsHit, arrows: wf.sim.arrowsShot, damage: wf.sim.damageTaken },
+      killRatio: WD.killRatio,
+      firstAngry: WD.firstAngry,
+    };
+    check("Варден: арена симулятора построена без ошибок, бот видит её клетка в клетку", wf.build.errors.length === 0 && wf.compare.mismatches === 0 && wf.compare.unloaded === 0, {
+      errors: wf.build.errors.slice(0, 3),
+      compare: wf.compare,
+    });
+    check("Варден: снаряжение сида у бота полностью, зелья видны (patchMinecraftData)", wf.potionWire === true && wf.loadoutDiff.length === 0, { potionWire: wf.potionWire, diff: wf.loadoutDiff });
+    check("Варден: вылезает как из вопилки — бот видит позу EMERGING", wf.emergingSeen && (WL.poses.emerging ?? 0) >= 100, WL.poses);
+    check("Варден: план тот же, что в симуляторе на той же арене (тип и площадка)", WD.samePlanType && WD.samePlanSite, { live: WL.plan.site, sim: wf.sim.plan.site });
+    check("Варден: победа, бот жив", WL.outcome === "win" && WL.botHp > 0, { outcome: WL.outcome, reason: WL.reason, botHp: WL.botHp });
+    check("Варден: длительность боя в пределах ±25 % симулятора", WD.killRatio !== null && Math.abs(WD.killRatio - 1) <= 0.25, WD.killTicks);
+    check("Варден: тик тактики p99 < 2 мс, ошибок адаптера и отказов bot.dig() нет", WL.timing.p99 < 2 && WL.adapter.errors === 0 && WL.adapter.digFails === 0, { timing: WL.timing, adapter: WL.adapter });
+    check("Варден: сервер (warden.state) видел того же Вардена злым", WL.serverWardenStates > 0 && WL.serverMaxAnger >= WARDEN.angerAngry, {
+      states: WL.serverWardenStates,
+      maxAnger: WL.serverMaxAnger,
+    });
 
     const pluginWarn = server.lines.filter((l) => (/\[MaincraftBridge\]/.test(l.line) && /\b(WARN|ERROR)\b/.test(l.line)) || /at maincraft\.bridge\./.test(l.line));
     check("в логе сервера нет предупреждений и исключений плагина", pluginWarn.length === 0, pluginWarn.slice(0, 5).map((l) => l.line));

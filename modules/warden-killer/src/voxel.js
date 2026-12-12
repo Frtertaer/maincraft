@@ -219,6 +219,39 @@ export class World {
 }
 
 /** AABB сущности по позиции ног (центр по x/z). */
+/** Расстояние от точки до AABB клетки (bx, by, bz). */
+export function pointBlockDist(px, py, pz, bx, by, bz) {
+  const dx = Math.max(bx - px, 0, px - (bx + 1));
+  const dy = Math.max(by - py, 0, py - (by + 1));
+  const dz = Math.max(bz - pz, 0, pz - (bz + 1));
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+const FACES = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+];
+
+/**
+ * Видна ли клетка из глаз (ex, ey, ez): хотя бы к одной открытой грани отрезок не пересекает другие твёрдые
+ * клетки — клиент может навести на неё прицел. Общая проверка симулятора (копание) и адаптера Mineflayer.
+ */
+export function blockTargetable(world, ex, ey, ez, bx, by, bz) {
+  for (const [fx, fy, fz] of FACES) {
+    if (world.solid(bx + fx, by + fy, bz + fz)) continue;
+    const px = bx + 0.5 + fx * 0.499;
+    const py = by + 0.5 + fy * 0.499;
+    const pz = bz + 0.5 + fz * 0.499;
+    const hit = world.traverse(ex, ey, ez, px, py, pz, (x, y, z) => !(x === bx && y === by && z === bz) && world.solid(x, y, z));
+    if (!hit) return true;
+  }
+  return false;
+}
+
 export function entityBox(x, y, z, width, height, out = {}) {
   const h = width / 2;
   out.minX = x - h;

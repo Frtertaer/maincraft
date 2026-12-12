@@ -255,7 +255,7 @@ export const BLOCK_HARDNESS = Object.freeze({
   sculk: 0.2,
 });
 
-export const PICKAXE_SPEED = Object.freeze({ iron: 6, diamond: 8, netherite: 9 });
+export const PICKAXE_SPEED = Object.freeze({ wooden: 2, stone: 4, iron: 6, diamond: 8, netherite: 9, golden: 12 }); // Tiers.*.speed
 
 /**
  * Время ломания блока в тиках (кирка по камню): урон за тик = speed / hardness / 30 (или /100 без нужного

@@ -47,6 +47,21 @@ export const PARAM_SPACE = Object.freeze({
 
 export const DEFAULT_PARAMS = Object.freeze(Object.fromEntries(Object.entries(PARAM_SPACE).map(([k, v]) => [k, v[2]])));
 
+/** Параметры, которые по смыслу целые (тики, счётчики). */
+const INTEGER_PARAMS = new Set(["deadline", "distractGap", "lureDelay", "callGap", "drawTicks", "minRobust", "healAt", "eatFoodBelow"]);
+
+/** Привести параметры к диапазонам PARAM_SPACE (и к целым, где нужно). */
+export function clampParams(p, space = PARAM_SPACE) {
+  const out = {};
+  for (const [k, [lo, hi]] of Object.entries(space)) {
+    let v = Math.min(hi, Math.max(lo, p[k] ?? DEFAULT_PARAMS[k]));
+    if (INTEGER_PARAMS.has(k)) v = Math.round(v);
+    else v = Math.round(v * 1000) / 1000;
+    out[k] = v;
+  }
+  return out;
+}
+
 /** Бюджет анализа арены на тик, единиц работы SiteAnalysis (≈ мкс на прогретом V8). */
 export const ANALYSIS_BUDGET = 300;
 
@@ -627,6 +642,8 @@ export class WardenController {
   tickPillar(obs, a) {
     const me = obs.me;
     const P = this.pillar;
+    // верхний блок пропал (сервер отклонил установку и вернул воздух) — ставить заново
+    while (P.k > 0 && !this.world.solid(P.x, P.y0 + P.k - 1, P.z)) P.k--;
     while (P.k < P.N && this.world.solid(P.x, P.y0 + P.k, P.z)) P.k++;
     a.sneak = true;
     a.pitch = 90;
@@ -644,6 +661,14 @@ export class WardenController {
   tickTunnel(obs, a) {
     const me = obs.me;
     const T = this.tunnel;
+    // уже сломанный блок снова твёрдый (сервер отклонил ломание и вернул блок) — копать с него
+    for (let i = 0; i < T.next; i++) {
+      const b = T.blocks[i];
+      if (this.world.solid(b[0], b[1], b[2])) {
+        T.next = i;
+        break;
+      }
+    }
     while (T.next < T.blocks.length && !this.world.solid(...T.blocks[T.next])) T.next++;
     a.sneak = true;
     if (T.next >= T.blocks.length) {

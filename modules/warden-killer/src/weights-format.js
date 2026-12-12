@@ -2,8 +2,7 @@
  * Формат весов тактики без Node: разбор и сборка. Его берут и Node (weights.js — загрузка файла), и браузер
  * (Web Worker тренера в приложении).
  */
-import { PARAM_SPACE, DEFAULT_PARAMS } from "./controller.js";
-import { clampParams } from "./learn.js";
+import { PARAM_SPACE, DEFAULT_PARAMS, clampParams } from "./controller.js";
 
 export const WEIGHTS_FORMAT = "warden-tactics/1";
 

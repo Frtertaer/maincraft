@@ -11,7 +11,9 @@
  *   _placeBlockWithOptions(ref, face): блок из руки в клетку ref + face; без предмета в руке — ошибка;
  *   dig(block): ломание до разрушения (промис выполняется, когда клетка стала воздухом), stopDigging — отмена;
  *   equip(item, "hand"): предмет переносится в выбранную ячейку хотбара за EQUIP_TICKS тиков;
- *   события: blockUpdate(old, new) по изменённым клеткам, _client entity_status 61/62 (щупальца, заряд удара).
+ *   события: blockUpdate(old, new) по изменённым клеткам, _client entity_status 61/62 (щупальца, заряд удара);
+ *     как у Mineflayer: entityDead (Варден убит — entity_status 3), entityGone (Варден закопался — удалён),
+ *     death (бот погиб). Эпизод окончен — последнее состояние Вардена показывается сразу, без задержки lag.
  * Мировые координаты = координаты симулятора + offset (отрицательные — проверка округлений и чанков); Варден
  * (позиция, метаданные, события) виден с задержкой lag тиков, как при пинге. Тик: physicsTick → микрозадачи
  * адаптера (выпуск, бросок, установка) → шаг эпизода → состояние бота, инвентарь, события.
@@ -103,10 +105,11 @@ export class SimBot extends EventEmitter {
    * @param {number} [o.lag] задержка Вардена (позиция, метаданные, события), тиков
    * @param {number[]} [o.offset] сдвиг мира симулятора в мировых координатах
    * @param {(ep: Episode) => void} [o.setup] правка эпизода до первого тика (сценарии тестов)
+   * @param {boolean} [o.wardenTriggered] false — Варден сразу стоит (как после /summon)
    */
-  constructor({ seed, tier, difficulty, maxTicks = 12000, lag = 0, offset = [-1234, -40, 2345], setup = null } = {}) {
+  constructor({ seed, tier, difficulty, maxTicks = 12000, lag = 0, offset = [-1234, -40, 2345], setup = null, wardenTriggered = true } = {}) {
     super();
-    const ep = new Episode({ seed, tier, difficulty, maxTicks });
+    const ep = new Episode({ seed, tier, difficulty, maxTicks, wardenTriggered });
     this.ep = ep;
     setup?.(ep);
     this.lag = lag;
@@ -146,6 +149,7 @@ export class SimBot extends EventEmitter {
     this.shown = null;
     this.calls = { activate: [], place: [], dig: 0, stopDigging: 0, equip: 0, extraPlaces: 0, lookTicks: 0 };
     this.tickNo = 0;
+    this.isAlive = true;
     this.syncPlayer();
     this.syncInventory();
     this.pushWarden();
@@ -263,6 +267,11 @@ export class SimBot extends EventEmitter {
     this.changes.length = 0;
     this.ep.step(a);
     this.afterStep(a);
+    if (this.ep.outcome && this.wHist.length > 1) {
+      // эпизод окончен: подписчики (WardenTactic) видят исход в этом же тике — дальше тиков не будет
+      this.wHist = [this.wHist[this.wHist.length - 1]];
+      this.showWarden(true);
+    }
     this.tickNo++;
     return !this.ep.outcome;
   }
@@ -337,6 +346,10 @@ export class SimBot extends EventEmitter {
     }
     this.syncPlayer();
     this.syncInventory();
+    if (ep.state.dead && this.isAlive) {
+      this.isAlive = false;
+      this.emit("death");
+    }
     const [ox, oy, oz] = this.off;
     for (const [x, y, z, old] of this.changes) {
       const pos = new Vec3(x + ox, y + oy, z + oz);
@@ -451,11 +464,19 @@ export class SimBot extends EventEmitter {
     W.metadata[6] = POSE_IDS[s.pose] ?? 0;
     W.metadata[9] = s.health;
     W.metadata[16] = s.anger;
+    if (!events || !prev) {
+      if (s.removed && W.isValid) {
+        W.isValid = false;
+        delete this.entities[WARDEN_ENTITY_ID];
+      }
+      return;
+    }
+    if (s.health <= 0 && prev.health > 0) this.emit("entityDead", W);
     if (s.removed && W.isValid) {
       W.isValid = false;
       delete this.entities[WARDEN_ENTITY_ID];
+      this.emit("entityGone", W);
     }
-    if (!events || !prev) return;
     if (s.heard !== prev.heard) this._client.emit("entity_status", { entityId: WARDEN_ENTITY_ID, entityStatus: 61 });
     if (s.charge !== prev.charge) this._client.emit("entity_status", { entityId: WARDEN_ENTITY_ID, entityStatus: 62 });
   }
@@ -467,7 +488,7 @@ export class SimBot extends EventEmitter {
  */
 export async function runAdapterEpisode({ seed, tier, difficulty, maxTicks = 12000, lag = 0, params = {}, adapter = {}, setup = null }) {
   const bot = new SimBot({ seed, tier, difficulty, maxTicks, lag, setup });
-  const ad = new WardenAdapter(bot, { warmupEpisodes: 0, ...adapter, params });
+  const ad = new WardenAdapter(bot, { ...adapter, params });
   ad.start();
   while (await bot.tick());
   ad.stop();

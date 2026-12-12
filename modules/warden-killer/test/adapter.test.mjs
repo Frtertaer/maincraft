@@ -24,7 +24,7 @@ const angle = (a, b) => Math.abs(Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[
 /** Адаптер на SimBot со сценарием вместо контроллера: script(obs, t) → действие. */
 function scripted(script, opts) {
   const bot = new SimBot(opts);
-  const ad = new WardenAdapter(bot, { warmupEpisodes: 0 });
+  const ad = new WardenAdapter(bot);
   ad.start();
   let t = 0;
   ad.ctl = { tick: (obs) => script(obs, t++) };
@@ -140,7 +140,7 @@ test("Снимок по умолчанию вмещает арену: канди
   for (const seed of ["dy457", "dy749"]) {
     const bot = new SimBot({ seed });
     const ep = bot.ep;
-    const ad = new WardenAdapter(bot, { warmupEpisodes: 0 }).start();
+    const ad = new WardenAdapter(bot).start();
     const direct = new WardenController(ep.observe(), {});
     const finish = (sa) => {
       for (let i = 0; i < 1e6 && !sa.done; i++) sa.step(1e9);
@@ -153,7 +153,7 @@ test("Снимок по умолчанию вмещает арену: канди
 test("Снимок мира и наблюдение адаптера совпадают с симулятором (сдвиг координат, классы блоков, поза, инвентарь)", () => {
   const bot = new SimBot({ seed: "dev5", tier: "T2" });
   const ep = bot.ep;
-  const ad = new WardenAdapter(bot, { warmupEpisodes: 0 }).start();
+  const ad = new WardenAdapter(bot).start();
   const w = ad.world;
   const [ox, oy, oz] = ad.origin;
   const [fx, fy, fz] = bot.off;
@@ -196,7 +196,7 @@ test("Снимок мира и наблюдение адаптера совпа�
 
 test("Варден жив, пока сущность есть, валидна и здоровье > 0; события 61/62 — время щупалец и заряда", () => {
   const bot = new SimBot({ seed: "dev6" });
-  const ad = new WardenAdapter(bot, { warmupEpisodes: 0 }).start();
+  const ad = new WardenAdapter(bot).start();
   const W = bot.warden;
   assert.equal(ad.observe().warden.alive, true);
   delete W.isValid; // мок без поля isValid

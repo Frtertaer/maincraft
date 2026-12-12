@@ -10,13 +10,13 @@
  *   в пуле воркеров на него не влияет (оценки собираются по индексам).
  */
 import { Rng } from "../../core/src/rng.js";
-import { PARAM_SPACE, DEFAULT_PARAMS } from "./controller.js";
+import { PARAM_SPACE, DEFAULT_PARAMS, clampParams } from "./controller.js";
+
+// приведение к диапазонам живёт рядом с PARAM_SPACE: загрузка весов в рантайме не тянет обучение
+export { clampParams };
 
 export const TRAIN_PREFIX = "train";
 export const VALIDATION_PREFIX = "val";
-
-/** Параметры, которые по смыслу целые (тики, счётчики). */
-const INTEGER_PARAMS = new Set(["deadline", "distractGap", "lureDelay", "callGap", "drawTicks", "minRobust", "healAt", "eatFoodBelow"]);
 
 /**
  * Оценка эпизода (больше — лучше). Победа: 600…1000 (быстрее, без урона, без тотемов, экономнее — выше),
@@ -35,18 +35,6 @@ export function episodeScore(r) {
   }
   if (r.outcome === "crash") return -1000;
   return 300 * Math.max(0, 1 - Math.max(0, r.wardenHp ?? 500) / 500);
-}
-
-/** Привести параметры к диапазонам PARAM_SPACE (и к целым, где нужно). */
-export function clampParams(p, space = PARAM_SPACE) {
-  const out = {};
-  for (const [k, [lo, hi]] of Object.entries(space)) {
-    let v = Math.min(hi, Math.max(lo, p[k] ?? DEFAULT_PARAMS[k]));
-    if (INTEGER_PARAMS.has(k)) v = Math.round(v);
-    else v = Math.round(v * 1000) / 1000;
-    out[k] = v;
-  }
-  return out;
 }
 
 /**

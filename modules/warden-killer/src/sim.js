@@ -14,7 +14,7 @@ import { Warden } from "./warden.js";
 import { Projectile, shootVelocity, lookVector } from "./projectiles.js";
 import { generateArena } from "./arena.js";
 import { makeLoadout, TIERS } from "./loadout.js";
-import { BLOCKS, AIR, WOOL, COBBLED, BRICKS, DEEPSLATE, entityBox, boxesIntersect } from "./voxel.js";
+import { BLOCKS, AIR, WOOL, COBBLED, BRICKS, DEEPSLATE, entityBox, boxesIntersect, pointBlockDist, blockTargetable } from "./voxel.js";
 
 export const OUTCOME = Object.freeze({ WIN: "win", DEATH: "death", TIMEOUT: "timeout", DUG: "dug" });
 
@@ -25,14 +25,6 @@ export const PLACEABLE = { wool: WOOL, cobbled_deepslate: COBBLED, deepslate_bri
 
 const FOOD_ITEMS = new Set(["steak", "bread", "golden_carrot", "golden_apple", "enchanted_golden_apple"]);
 
-/** Расстояние от точки до AABB блока. */
-function pointBlockDist(px, py, pz, bx, by, bz) {
-  const dx = Math.max(bx - px, 0, px - (bx + 1));
-  const dy = Math.max(by - py, 0, py - (by + 1));
-  const dz = Math.max(bz - pz, 0, pz - (bz + 1));
-  return Math.sqrt(dx * dx + dy * dy + dz * dz);
-}
-
 export class Episode {
   /**
    * @param {object} o
@@ -40,8 +32,10 @@ export class Episode {
    * @param {"T0"|"T1"|"T2"} [o.tier]
    * @param {"normal"|"hard"} [o.difficulty]
    * @param {number} [o.maxTicks]
+   * @param {boolean} [o.wardenTriggered] Варден появляется из-под земли (вопилка, по умолчанию); false — сразу стоит,
+   *   как после /summon на живом сервере (сравнение с живым боем: server-pack/scripts/warden-live.mjs)
    */
-  constructor({ seed, tier, difficulty, maxTicks = 12000, arena = null, recordLog = false } = {}) {
+  constructor({ seed, tier, difficulty, maxTicks = 12000, arena = null, recordLog = false, wardenTriggered = true } = {}) {
     this.seed = `${seed}`;
     const pick = new Rng(`setup:${this.seed}`);
     this.tier = tier ?? TIERS[pick.int(0, TIERS.length - 1)];
@@ -63,7 +57,7 @@ export class Episode {
     });
     this.inv = { ...this.loadout.items };
     const [wx, wy, wz] = this.arena.warden;
-    this.warden = new Warden(this.world, { x: wx, y: wy, z: wz, rng: new Rng(`warden:${this.seed}`), id: 1, difficulty: this.difficulty });
+    this.warden = new Warden(this.world, { x: wx, y: wy, z: wz, rng: new Rng(`warden:${this.seed}`), id: 1, difficulty: this.difficulty, triggered: wardenTriggered });
     this.projectiles = [];
     this.using = null;
     this.sneaking = false;
@@ -209,27 +203,7 @@ export class Episode {
 
   /** Видна ли клетка из глаз: хотя бы к одной открытой грани отрезок не пересекает другие твёрдые клетки. */
   canTargetBlock(bx, by, bz) {
-    const ex = this.body.x;
-    const ey = this.eyeY();
-    const ez = this.body.z;
-    const w = this.world;
-    const faces = [
-      [1, 0, 0],
-      [-1, 0, 0],
-      [0, 1, 0],
-      [0, -1, 0],
-      [0, 0, 1],
-      [0, 0, -1],
-    ];
-    for (const [fx, fy, fz] of faces) {
-      if (w.solid(bx + fx, by + fy, bz + fz)) continue;
-      const px = bx + 0.5 + fx * 0.499;
-      const py = by + 0.5 + fy * 0.499;
-      const pz = bz + 0.5 + fz * 0.499;
-      const hit = w.traverse(ex, ey, ez, px, py, pz, (x, y, z) => !(x === bx && y === by && z === bz) && w.solid(x, y, z));
-      if (!hit) return true;
-    }
-    return false;
+    return blockTargetable(this.world, this.body.x, this.eyeY(), this.body.z, bx, by, bz);
   }
 
   tryPlace(p) {
@@ -527,8 +501,8 @@ export class Episode {
  * Прогон эпизода с контроллером. makeController(obs0) → {tick(obs) → action}.
  * Возвращает сводку: исход, время, ресурсы, урон, производительность контроллера.
  */
-export function runEpisode({ seed, tier, difficulty, maxTicks = 12000, makeController, recordLog = false, timing = false }) {
-  const ep = new Episode({ seed, tier, difficulty, maxTicks, recordLog });
+export function runEpisode({ seed, tier, difficulty, maxTicks = 12000, makeController, recordLog = false, timing = false, wardenTriggered = true }) {
+  const ep = new Episode({ seed, tier, difficulty, maxTicks, recordLog, wardenTriggered });
   const ctl = makeController(ep.observe(), ep);
   const times = timing ? [] : null;
   const now = timing ? () => performance.now() : null;

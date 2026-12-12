@@ -5,7 +5,9 @@
  * (имя и форма — через bot.blockAt) и кешируется; дальше снимок держится по событиям blockUpdate.
  * Наблюдение — в формате симулятора (sim.js observe()) в локальных координатах снимка; действия контроллера
  * переводятся в управление Mineflayer. Тик — событие physicsTick (20 TPS): наблюдение → controller.tick →
- * действия; время тика контроллера копится в stats (бюджет Системы B < 2 мс).
+ * действия; время тика контроллера копится в stats и гистограмме (timing(); бюджет Системы B < 2 мс).
+ * Адаптер не тянет симулятор: прогрев JIT передаётся функцией (o.warmup), высокоуровневый вход для агента —
+ * ../tactic/index.js (WardenTactic).
  *
  * Соглашения (проверяются тестом на SimBot — моке Mineflayer поверх симулятора):
  *   взгляд: yaw Mineflayer = π − yaw°·π/180, pitch = −pitch°·π/180 (контроллер — в градусах Minecraft);
@@ -22,10 +24,10 @@
  *   метаданные 1.21.1: поза — индекс 6, здоровье — 9, гнев Вардена — 16; события сущности: 61 — щелчок
  *     щупалец (Варден принял вибрацию), 62 — заряд звукового удара.
  */
-import { World, AIR, DEEPSLATE, BRICKS, WOOL, COBBLED, BEDROCK, SCULK, SHRIEKER } from "../src/voxel.js";
+import { World, AIR, DEEPSLATE, BRICKS, WOOL, COBBLED, BEDROCK, SCULK, SHRIEKER, pointBlockDist, blockTargetable } from "../src/voxel.js";
 import { WardenController } from "../src/controller.js";
-import { warmup } from "../src/warmup.js";
 import { ARMOR_TIERS, PLAYER } from "../src/mechanics.js";
+import { enchantList, fixDigTime, itemComponent as component } from "./dig-fix.js";
 
 const DEG = Math.PI / 180;
 /** Индексы метаданных сущностей 1.21.1. */
@@ -33,10 +35,22 @@ export const META = Object.freeze({ pose: 6, health: 9, wardenAnger: 16 });
 /** Порядок Pose 1.21.1 → позы симулятора (остальные — "standing"). */
 const POSES = { 11: "roaring", 12: "sniffing", 13: "emerging", 14: "digging" };
 const POSE_NAMES = new Set(["roaring", "sniffing", "emerging", "digging"]);
+
+/** Поза Вардена по значению метаданных (порядковый номер Pose или имя): roaring, sniffing, emerging, digging, standing. */
+export function poseOf(v) {
+  if (typeof v === "string") {
+    const n = v.toLowerCase();
+    return POSE_NAMES.has(n) ? n : "standing";
+  }
+  return POSES[v] ?? "standing";
+}
 /** События сущности Вардена. */
 export const ENTITY_EVENT = Object.freeze({ tendrils: 61, sonicCharge: 62 });
 /** Порог проекции на «вперёд»/«влево» для WASD: sin 22.5° — восемь направлений. */
 const KEY_THRESHOLD = Math.sin(22.5 * DEG);
+/** Гистограмма времени тика контроллера: корзины по 10 мкс до 20 мс, последняя — всё дольше. */
+const HIST_BINS = 2000;
+const HIST_PER_MS = 100;
 
 const BRICK_NAMES = new Set([
   "deepslate_bricks",
@@ -73,11 +87,6 @@ const SIM_ITEMS = new Set(["arrow", "snowball", "cobbled_deepslate", "deepslate_
 /** Зелья симулятора по id реестра зелий 1.21.1 (potion_contents.potionId): 25 strong_healing, 33 strong_regeneration, 40/41 slow_falling. */
 export const POTION_IDS = Object.freeze({ 25: "potion_healing_2", 33: "potion_regeneration_2", 40: "potion_slow_falling", 41: "potion_slow_falling" });
 
-/** Компонент предмета 1.20.5+ по типу (prismarine-item: componentMap или массив components). */
-function component(item, type) {
-  return item.componentMap?.get?.(type) ?? item.components?.find?.((c) => c?.type === type) ?? null;
-}
-
 /** Имя предмета в инвентаре симулятора (null — бою не нужен). */
 export function simItem(item) {
   if (!item) return null;
@@ -90,22 +99,10 @@ export function simItem(item) {
 
 /**
  * Уровень зачарования name. 1.20.5+: компонент enchantments {enchantments: [{id, level}]}, имя — по реестру бота
- * (у ванильного сервера id по алфавиту, как в minecraft-data); иначе item.enchants [{name, lvl}].
+ * (у ванильного сервера id по алфавиту, как в minecraft-data); иначе item.enchants [{name, lvl}] (dig-fix.js).
  */
 export function enchantLevel(item, name, registry) {
-  if (!item) return 0;
-  const c = component(item, "enchantments");
-  let list = null;
-  if (c) list = (c.data?.enchantments ?? []).map((e) => ({ name: registry?.enchantments?.[e.id]?.name, lvl: e.level }));
-  else {
-    try {
-      list = item.enchants;
-    } catch {
-      list = null; // prismarine-item бросает на версиях без известного формата
-    }
-  }
-  if (!Array.isArray(list)) return 0;
-  for (const e of list) if (e.name === name || e.name === `minecraft:${name}`) return e.lvl ?? 0;
+  for (const e of enchantList(item, registry)) if (e.name === name || e.name === `minecraft:${name}`) return e.lvl ?? 0;
   return 0;
 }
 
@@ -124,7 +121,7 @@ export function countInventory(bot) {
   return inv;
 }
 
-/** Экипировка в формате loadout.js: лук, кирка, броня (слоты 5–8), тотемы, предметы. */
+/** Экипировка в формате loadout.js: лук, кирка (null — нет), броня (слоты 5–8), тотемы, предметы. */
 export function readLoadout(bot) {
   const reg = bot.registry;
   const items = bot.inventory.items();
@@ -148,7 +145,7 @@ export function readLoadout(bot) {
     protection: armorSlots.reduce((s, it) => s + enchantLevel(it, "protection", reg), 0),
     featherFalling: enchantLevel(armorSlots[3], "feather_falling", reg),
     bow: { power: enchantLevel(bow, "power", reg), infinity: enchantLevel(bow, "infinity", reg) > 0 },
-    pickaxe: pick ?? { tier: "wooden", efficiency: 0 },
+    pickaxe: pick, // null — кирки нет: планировщик считает камень рукой, адаптер не копает киркой
     totems,
     items: inv,
   };
@@ -190,15 +187,16 @@ export class WardenAdapter {
    * @param {number[]} [o.size] размер снимка [sx, sy, sz]: должен вмещать скалу, в которую копается тоннель, и
    *   высоту столба — обрезанный снимок (за краем — бедрок) отсекает лучшие позиции (96×48×96 терял 0.2–0.4% боёв)
    * @param {number} [o.below] сколько блоков снимка ниже ног бота/Вардена
-   * @param {number} [o.warmupEpisodes] прогрев JIT перед боем (эпизоды симулятора)
+   * @param {(params: object) => void} [o.warmup] прогрев JIT перед боем, синхронно в start() (например,
+   *   эпизоды симулятора: src/warmup.js); лучше прогреть заранее — WardenTactic.prepare()
    * @param {object} [o.warden] сущность Вардена (по умолчанию — ближайшая)
    */
-  constructor(bot, { params = {}, size = [128, 64, 128], below = 12, warmupEpisodes = 3, warden = null } = {}) {
+  constructor(bot, { params = {}, size = [128, 64, 128], below = 12, warmup = null, warden = null } = {}) {
     this.bot = bot;
     this.params = params;
     this.size = size;
     this.below = below;
-    this.warmupEpisodes = warmupEpisodes;
+    this.warmup = warmup;
     this.wardenEntity = warden;
     this.t = 0;
     this.ctl = null;
@@ -210,6 +208,7 @@ export class WardenAdapter {
     this.mining = null;
     this.placeDelay = 0;
     this.throwDelay = 0;
+    this.digDelay = 0; // destroyDelay ванильного клиента: 5 тиков между сломанными блоками (как sim.stepDig)
     this.duty = 0; // накопитель дельта-сигмы: доля тиков с нажатыми клавишами
     this.yawDeg = 0;
     this.pitchDeg = 0;
@@ -217,8 +216,11 @@ export class WardenAdapter {
     this.chargeTick = -1;
     this.wPrev = null;
     this.wVel = [0, 0, 0];
-    this.stats = { ticks: 0, totalMs: 0, maxMs: 0, over2ms: 0, errors: 0 };
+    this.stats = { ticks: 0, totalMs: 0, maxMs: 0, over2ms: 0, errors: 0, digFails: 0 };
+    this.hist = new Uint32Array(HIST_BINS + 1);
     this.lastError = null;
+    this.lastDigError = null; // последний отказ bot.dig() (кроме отмены "Digging aborted")
+    this.restoreDig = null; // откат fixDigTime
     this.onTick = () => this.tick();
     this.onStatus = (p) => this.entityStatus(p);
     this.onBlock = (oldB, newB) => this.blockUpdate(oldB, newB);
@@ -261,6 +263,7 @@ export class WardenAdapter {
     const V = p.constructor;
     const pos = new V(0, 0, 0);
     const loaded = new Map();
+    let unloaded = 0;
     for (let z = 0; z < sz; z++) {
       for (let x = 0; x < sx; x++) {
         const wx = ox + x;
@@ -270,6 +273,7 @@ export class WardenAdapter {
         if (ok === undefined) {
           ok = !bot.world.getColumnAt || !!bot.world.getColumnAt(new V(wx, 0, wz));
           loaded.set(ck, ok);
+          if (!ok) unloaded++;
         }
         for (let y = 0; y < sy; y++) {
           if (!ok) {
@@ -284,6 +288,7 @@ export class WardenAdapter {
       }
     }
     this.world = w;
+    this.snapshotInfo = { origin: [ox, oy, oz], size: [sx, sy, sz], chunks: loaded.size, unloadedChunks: unloaded };
     // визжащий датчик ближе всего к Вардену (у симулятора — место появления)
     let best = null;
     let bd = Infinity;
@@ -310,9 +315,10 @@ export class WardenAdapter {
     this.wardenEntity = W;
     this.snapshot(W.position);
     this.loadout = readLoadout(bot);
-    if (this.warmupEpisodes > 0) warmup({ episodes: this.warmupEpisodes, params: this.params });
+    if (typeof this.warmup === "function") this.warmup(this.params);
     if (typeof globalThis.gc === "function") globalThis.gc();
     this.ctl = new WardenController(this.observe(), this.params);
+    this.restoreDig = fixDigTime(bot); // зачарованная кирка на 1.20.5+ (dig-fix.js); снимается в stop()
     bot.on("physicsTick", this.onTick);
     bot.on("blockUpdate", this.onBlock);
     bot._client.on("entity_status", this.onStatus);
@@ -327,8 +333,40 @@ export class WardenAdapter {
     bot.clearControlStates();
     if (this.using) bot.deactivateItem();
     if (this.mining) bot.stopDigging();
+    this.restoreDig?.();
+    this.restoreDig = null;
     this.using = null;
     this.mining = null;
+  }
+
+  /**
+   * Та же сущность снова видна клиенту (вышла за дальность отслеживания сервера и вернулась — у Mineflayer это
+   * новый объект с тем же id): дальше наблюдение берётся с неё, скорость — заново.
+   */
+  rebindWarden(entity) {
+    this.wardenEntity = entity;
+    this.wPrev = null;
+    this.wVel = [0, 0, 0];
+  }
+
+  /**
+   * Время тика контроллера: квантили по гистограмме (верхняя граница корзины 10 мкс), максимум и среднее точно.
+   * @returns {{n:number, p50:number|null, p99:number|null, p999:number|null, max:number, mean:number|null, over2ms:number}}
+   */
+  timing() {
+    const s = this.stats;
+    const n = s.ticks;
+    const q = (p) => {
+      if (!n) return null;
+      const need = Math.ceil(p * n);
+      let acc = 0;
+      for (let i = 0; i <= HIST_BINS; i++) {
+        acc += this.hist[i];
+        if (acc >= need) return i === HIST_BINS ? s.maxMs : Math.min(s.maxMs, (i + 1) / HIST_PER_MS);
+      }
+      return s.maxMs;
+    };
+    return { n, p50: q(0.5), p99: q(0.99), p999: q(0.999), max: s.maxMs, mean: n ? s.totalMs / n : null, over2ms: s.over2ms };
   }
 
   entityStatus(p) {
@@ -394,7 +432,7 @@ export class WardenAdapter {
         vx: this.wVel[0],
         vy: this.wVel[1],
         vz: this.wVel[2],
-        pose: typeof pose === "string" && POSE_NAMES.has(pose.toLowerCase()) ? pose.toLowerCase() : (POSES[pose] ?? "standing"),
+        pose: poseOf(pose),
         anger: md[META.wardenAnger] ?? 0,
         health: md[META.health] ?? 500,
         chargeTick: this.chargeTick,
@@ -429,6 +467,7 @@ export class WardenAdapter {
       s.totalMs += ms;
       if (ms > s.maxMs) s.maxMs = ms;
       if (ms > 2) s.over2ms++;
+      this.hist[Math.min(HIST_BINS, Math.floor(ms * HIST_PER_MS))]++;
       this.apply(a);
     } catch (err) {
       this.stats.errors++;
@@ -456,6 +495,7 @@ export class WardenAdapter {
 
   apply(a) {
     const bot = this.bot;
+    const sneakPrev = !!bot.controlState?.sneak; // копание проверяет досягаемость до шага движения, как sim.step
     if (a.yaw !== undefined) this.yawDeg = a.yaw;
     if (a.pitch !== undefined) this.pitchDeg = a.pitch;
     const mv = a.move;
@@ -486,7 +526,7 @@ export class WardenAdapter {
       });
     }
     if (a.place && this.placeDelay === 0 && !this.using) this.place(a.place);
-    this.applyDig(a.dig);
+    this.applyDig(a.dig, sneakPrev);
   }
 
   /** Использование: лук (натяжка, отпускание), еда и зелья (держать до конца, как sim.stepUse). */
@@ -549,11 +589,43 @@ export class WardenAdapter {
     }
   }
 
-  /** Копание: новая цель — начать (кирка в руке, без поворота головы), снятая цель или использование — остановить. */
-  applyDig(d) {
+  /**
+   * Клетка (локальные координаты снимка) в досягаемости и видна из глаз бота — как sim.canReach + canTargetBlock
+   * (глаза: присед на земле — 1.27, иначе 1.62, как Episode.eyeY).
+   */
+  canDig(x, y, z, sneaking = !!this.bot.controlState?.sneak) {
+    const e = this.bot.entity;
+    const p = e.position;
+    const [ox, oy, oz] = this.origin;
+    const ex = p.x - ox;
+    const ez = p.z - oz;
+    const ey = p.y - oy + (sneaking && e.onGround ? PLAYER.crouchEyeHeight : PLAYER.eyeHeight);
+    return pointBlockDist(ex, ey, ez, x, y, z) <= PLAYER.blockReach && blockTargetable(this.world, ex, ey, ez, x, y, z);
+  }
+
+  /**
+   * Копание — по правилам sim.stepDig: 5 тиков после сломанного блока (destroyDelay ванильного клиента; у Mineflayer
+   * его нет), цель в досягаемости (4.5 от глаз до блока) и видна из глаз; иначе копание не идёт. Без этого быстрая
+   * кирка (незерит, эффективность V: 3 тика на сланец) уходила вперёд бота: сервер отклонял далёкие блоки («too far»)
+   * и возвращал их, а тоннель контроллера считался готовым. Новая цель — начать (кирка в руке, без поворота головы),
+   * снятая цель или использование — остановить.
+   */
+  applyDig(d, sneaking = !!this.bot.controlState?.sneak) {
     const bot = this.bot;
+    if (this.digDelay > 0) {
+      this.digDelay--;
+      return;
+    }
     if (!d || this.using) {
       // как sim.stepDig: использование предмета прерывает копание
+      if (this.mining) {
+        bot.stopDigging();
+        this.mining = null;
+      }
+      return;
+    }
+    if (!this.canDig(d.x, d.y, d.z, sneaking)) {
+      // как sim.stepDig: вне досягаемости или не видно — прогресс сброшен
       if (this.mining) {
         bot.stopDigging();
         this.mining = null;
@@ -574,9 +646,15 @@ export class WardenAdapter {
     bot.dig(block, "ignore").then(
       () => {
         if (this.mining && this.mining.x === d.x && this.mining.y === d.y && this.mining.z === d.z) this.mining = null;
+        this.digDelay = PLAYER.breakDelay;
       },
-      () => {
+      (err) => {
         if (this.mining && this.mining.x === d.x && this.mining.y === d.y && this.mining.z === d.z) this.mining = null;
+        // отмена (stopDigging) — штатно; остальное (TypeError в digTime, Infinity) — копание не идёт: в статистику
+        if (!/aborted/i.test(String(err?.message ?? err))) {
+          this.stats.digFails++;
+          this.lastDigError = err;
+        }
       },
     );
   }

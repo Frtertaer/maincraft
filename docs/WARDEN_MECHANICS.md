@@ -190,15 +190,21 @@ p50 0.0099 мс, p99 0.84 мс, p999 2.39 мс, максимум 8.44 мс. Ти
 
 ## 7. Адаптер Mineflayer (`adapter/mineflayer.js`)
 
-```js
-import { WardenAdapter } from "../modules/warden-killer/adapter/mineflayer.js";
-import { loadWeights } from "../modules/warden-killer/src/weights.js";
+Агенту нужен не адаптер, а фасад `tactic/index.js` (`WardenTactic`: проверка снаряжения, прогрев, исход боя,
+пауза своих контроллеров; подключение — `docs/WARDEN_AGENT_INTEGRATION.md`). Адаптер напрямую:
 
-const ad = new WardenAdapter(bot, { params: loadWeights()?.params }); // bot — mineflayer 4.x, 1.21.1
-ad.start();   // Варден рядом: снимок мира, прогрев JIT, контроллер, подписка на physicsTick
-// ... бой идёт сам; ad.stats — время тиков контроллера, ad.lastError — последняя ошибка
+```js
+import { WardenAdapter, loadWeights } from "../modules/warden-killer/tactic/index.js";
+import { warmup } from "../modules/warden-killer/tactic/testing.js";
+
+const ad = new WardenAdapter(bot, { params: loadWeights()?.params, warmup }); // bot — mineflayer 4.x, 1.21.1
+ad.start();   // Варден рядом: снимок мира, прогрев (если передан), контроллер, подписка на physicsTick
+// ... бой идёт сам; ad.timing() — p50/p99/p999 тика, ad.stats.errors / digFails, ad.lastError
 ad.stop();
 ```
+
+Прогрев JIT (`src/warmup.js`, три эпизода симулятора) адаптер больше не импортирует: он внедряется функцией
+`warmup`, поэтому рантайм боя не тянет симулятор (граф импортов `tactic/index.js` проверяется тестом).
 
 Что делает адаптер:
 - **Мир**: снимок 128×64×128 вокруг бота и Вардена (арена древнего города бывает до 107×106 блоков, и скала
@@ -215,9 +221,21 @@ ad.stop();
 - **Выстрел, бросок, установка**: пакет уходит после пакета позиции и взгляда этого тика (`queueMicrotask`:
   Mineflayer шлёт позицию сразу после обработчиков `physicsTick`); предмет берётся в руку в той же микрозадаче,
   поэтому снежок и блок в одном тике не путают руку.
-- **Копание**: `bot.dig(block, "ignore")` без поворота головы; кирка в руке каждый тик.
+- **Копание**: `bot.dig(block, "ignore")` без поворота головы; кирка в руке каждый тик. Правила — как в
+  `sim.stepDig`: цель в досягаемости (4.5 блока от глаз до блока) и видна из глаз, 5 тиков между сломанными
+  блоками (destroyDelay ванильного клиента; у Mineflayer его нет). Без них быстрая кирка (незерит,
+  эффективность V — 3 тика на глубинный сланец) уходила вперёд бота: сервер отклонял далёкие блоки
+  («too far») и возвращал их, а контроллер считал тоннель готовым (найдено живым боем `val0`). Контроллер теперь
+  и сам возвращается к блоку тоннеля, который снова стал твёрдым, и ставит заново пропавший верх столба.
+  Отказы `bot.dig()` (кроме отмены) считаются в `ad.stats.digFails`.
+- **Зачарованный инструмент на 1.20.5+**: `item.enchants` в prismarine-item 1.18 отдаёт сырые данные компонента
+  вместо `[{name, lvl}]`, и `bot.digTime` Mineflayer падает (TypeError) — `bot.dig()` отказывает до пакета
+  START_DIGGING. Адаптер на время боя ставит `fixDigTime(bot)` (`adapter/dig-fix.js`: тот же расчёт с
+  нормализованными зачарованиями) и снимает в `stop()`.
 - **Предметы 1.21.1**: зачарования — компонент `enchantments` ({id, level}, имя по `bot.registry`),
   зелья — `potion_contents.potionId` (25 сильное лечение, 33 сильная регенерация, 40/41 медленное падение).
+  Зелья клиент видит только с `patchMinecraftData` до `createBot` (`adapter/protocol-fix.js`): minecraft-data
+  описывает `potion_contents` 1.21.1 полем `customName` из 1.21.2, и пакеты с зельями теряются (найдено живым тестом).
 
 Проверка без сервера: `adapter/simbot.js` — бот с интерфейсом Mineflayer поверх эпизода симулятора
 (поведение `look`, `equip`, `dig`, `_placeBlockWithOptions`, событий и физики Mineflayer 4.37 и prismarine-physics).
@@ -238,8 +256,10 @@ ad.stop();
 Регрессионный тест сравнивает число мест у адаптера и у прямого контроллера на `dy457` и `dy749`
 и проводит бой `dy457` через адаптер.
 
-Ограничения: живой сервер и сеть не проверены (в облаке их нет); адаптер не подключён к `agent/src`
-(файлы спидран-бота не трогаем; подключение — веха M5).
+Живой сервер: тот же код (`WardenTactic` → адаптер) проверен боями с настоящим Варденом на Paper 1.21.1-133
+на аренах симулятора — `server-pack/scripts/warden-live.mjs` и фаза 11 `paper-it.mjs`; результаты и расхождения
+с симулятором — `docs/WARDEN_AGENT_INTEGRATION.md`, раздел 10. Сеть — только loopback (пинг 0; задержки 2 и 4 тика
+проверены на моке выше). К `agent/src` модуль не подключён: файлы агента не трогаем, порядок подключения — там же.
 
 ## 8. Известные отказы
 
