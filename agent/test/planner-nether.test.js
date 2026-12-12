@@ -5518,3 +5518,178 @@ test("m1u R3 coal then iron smelt then armour craft burns no wood and keeps the 
   assert.equal(Number(iron.durabilityUsed) || 0, 0, "the reserved iron pick is untouched");
   assert.equal(actions.some((action) => action.type === "dig" || action.type === "mine"), false, "no rock cut at all");
 });
+
+test("m1v death @140,38,103: a gravel head cell is a suffocating emergency above critical-hp and digs the body out", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const put = (x, y, z, name, boundingBox) =>
+    world.set(keyOf(x, y, z), { name, boundingBox, position: new Vec3(x, y, z) });
+  // server/speedrun1 chunk: feet 140,38,103 and head 140,39,103 are both
+  // gravel with the collapsed column air above at 140,40,103.
+  put(140, 37, 103, "gravel", "block");
+  put(140, 38, 103, "gravel", "block");
+  put(140, 39, 103, "gravel", "block");
+  put(140, 40, 103, "air", "empty");
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [140, 38, 103], health: 3 });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    return { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  };
+  const digs = [];
+  bot.dig = async (block) => {
+    digs.push({ x: block.position.x, y: block.position.y, z: block.position.z });
+    world.set(keyOf(block.position.x, block.position.y, block.position.z), {
+      name: "air",
+      boundingBox: "empty",
+      position: block.position,
+    });
+  };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, message: "legacy must not run" };
+    },
+    modules: [],
+    log: (line) => logs.push(line),
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: { itemsByName: {} }, state, generation: 1 });
+
+  const snap = planner.snapshot(bot, state);
+  assert.equal(planner._emergencyReason(snap), "suffocating", "in-wall suffocation outranks critical-hp");
+
+  const out = await planner.step();
+
+  assert.equal(out.status, "acted");
+  assert.equal(out.reason, "suffocating-escape");
+  assert.deepEqual(digs[0], { x: 140, y: 39, z: 103 }, "the head cell is broken first");
+  assert.deepEqual(digs[1], { x: 140, y: 38, z: 103 }, "the solid feet cell is broken too");
+  assert.equal(planner._suffocating(bot), false);
+  assert.equal(legacyCalls, 0, "the emergency owns the beat");
+  assert.ok(
+    logs.some((line) => /goal=emergency stage=planner\.emergency status=acted reason=suffocating/.test(line)),
+    logs.join(" | ")
+  );
+});
+
+test("m1v water seal never plugs the bot's feet/head cell and keeps it breathing", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const stone = (x, y, z) => ({ name: "stone", boundingBox: "block", position: new Vec3(x, y, z) });
+  const water = (x, y, z) => ({
+    name: "water",
+    boundingBox: "empty",
+    getProperties: () => ({ level: "0" }),
+    position: new Vec3(x, y, z),
+  });
+  // Forensic shape of the m1v escape: the bot stands in a flooding pocket and
+  // the only pluggable breach is the source cell beside it.
+  world.set(keyOf(-1, 41, 0), water(-1, 41, 0));
+  world.set(keyOf(-1, 42, 0), water(-1, 42, 0));
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0.5, 41, 0.5],
+    inventory: [item("cobblestone", 16)],
+  });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    if (hit) return hit;
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    return y >= 41 && y <= 42
+      ? { name: "air", boundingBox: "empty", position: new Vec3(x, y, z) }
+      : stone(x, y, z);
+  };
+  const seals = [];
+  bot.placeBlock = async (ref, face) => {
+    const target = [ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z];
+    seals.push(target);
+    world.set(keyOf(...target), stone(...target));
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 2000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m1v-seal");
+
+  try {
+    const out = await planner._sealWaterBreach(bot, token, Date.now());
+    assert.ok(out?.placed >= 1, "the lateral source is still sealed");
+    assert.equal(
+      seals.some(([x, y, z]) => x === 0 && y === 41 && z === 0),
+      false,
+      `never cobble the cell holding the bot's feet: ${JSON.stringify(seals)}`
+    );
+    assert.equal(seals.some(([x, y, z]) => x === 0 && y === 42 && z === 0), false, "never cobble the head cell");
+    assert.equal(normalizeTestName(bot.blockAt(new Vec3(0, 42, 0)).name), "air", "the bot is left with air at head height");
+    assert.ok(seals.some(([x, y, z]) => x === -1 && y === 41 && z === 0), `the outside breach is sealed: ${JSON.stringify(seals)}`);
+  } finally {
+    control.release(token);
+  }
+});
+
+test("m1v iron descent refuses a step whose curY+2 ceiling is an aquifer", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const cell = { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+    // Water sits one cell above the three-cell descent column: removing the
+    // upper clearance cell floods the step from the ceiling.
+    if (pos.x === 0 && pos.z === -1 && pos.y === 32) return { ...cell, name: "water", boundingBox: "empty" };
+    return cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "descend-iron-band");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 1, "the aquifer ceiling rotates the descent N -> E");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 6);
+  assert.ok(moves.every((action) => action.z === 0 && action.x >= 1), `descent must go east: ${JSON.stringify(moves)}`);
+  assert.equal(
+    run.actions.some((action) => (action.type === "mine" || action.type === "dig") && action.x === 0 && action.z === -1),
+    false,
+    "the wet descent column is never carved"
+  );
+});
+
+test("m1v iron descent refuses a gravel column that buried the bot at 140,38,103", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const cell = { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+    const falling = pos.x === 0 && pos.z === -1 && (pos.y === 29 || pos.y === 30 || pos.y === 31);
+    return falling ? { ...cell, name: "gravel" } : cell;
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted");
+  assert.equal(run.result.reason, "descend-iron-band");
+  assert.equal(state.memory?.ironTunnel?.dirIndex, 1, "the falling-block column rotates the descent N -> E");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.equal(moves.length, 6);
+  assert.ok(moves.every((action) => action.z === 0 && action.x >= 1), `descent must go east: ${JSON.stringify(moves)}`);
+  assert.equal(
+    run.actions.some((action) => (action.type === "mine" || action.type === "dig") && action.x === 0 && action.z === -1),
+    false,
+    "gravel is never carved as a descent step"
+  );
+});

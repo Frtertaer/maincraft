@@ -16,6 +16,9 @@ const LOW_AIR_RETREAT_RADIUS = 3;
 
 const WATER_BLOCK_RE = /water|bubble_column|kelp|seagrass/;
 const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
+// A full collision box does not always mean suffocation: glass, leaves, ice
+// and the other translucent solids hold the player without hurting it.
+const SUFFOCATION_SAFE_RE = /glass|leaves|ice|slime_block|honey_block|scaffolding|^(barrier|light(_[0-9]+)?|air|cave_air|void_air|water|bubble_column|kelp|seagrass|fire|soul_fire)$/;
 const SEAL_BLOCK_RE = /^(cobblestone|cobbled_deepslate|blackstone|andesite|diorite|granite|stone|dirt)$/;
 const EMERGENCY_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|obsidian|infested_[a-z0-9_]+)$/;
 
@@ -76,6 +79,15 @@ function emergencySolid(block) {
   const name = String(block?.name || "");
   return !!block && block.boundingBox === "block" && !emergencyWater(block) && !/lava|fire|magma/.test(name);
 }
+
+function emergencySuffocatingBlock(block) {
+  if (!block) return false;
+  const name = String(block.name || "").replace(/^minecraft:/, "");
+  if (SUFFOCATION_SAFE_RE.test(name)) return false;
+  return block.boundingBox === "block";
+}
+
+const FALLING_HEAD_RE = /^(gravel|sand|red_sand|suspicious_gravel|suspicious_sand|concrete_powder)$/;
 
 const EMERGENCY_HOSTILE_RE = /^(zombie|zombified_piglin|piglin|piglin_brute|skeleton|wither_skeleton|stray|husk|drowned|creeper|spider|cave_spider|witch|pillager|vindicator|blaze|ghast|magma_cube|hoglin|zoglin|silverfish|enderman)$/;
 
@@ -339,6 +351,19 @@ export class UtilityGoalPlanner {
     return eyeY < y + top - 1e-4;
   }
 
+  _suffocating(bot = this.bot) {
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet) return false;
+    const block = emergencyBlockAt(bot, feet.x, feet.y + 1, feet.z);
+    if (!emergencySuffocatingBlock(block)) return false;
+    // A fresh gravel/sand head is never legitimate; anything else must be
+    // corroborated by the health bar moving, so a stale world read at full hp
+    // (or a mock that fills every cell with stone) cannot fake a burial.
+    if (FALLING_HEAD_RE.test(String(block.name || "").replace(/^minecraft:/, ""))) return true;
+    const hp = Number(bot?.health);
+    return Number.isFinite(hp) && hp < 20;
+  }
+
   _noteDryFoot(bot = this.bot) {
     const feet = emergencyFloorPoint(bot?.entity?.position);
     if (!feet || this._headSubmerged(bot)) return;
@@ -357,6 +382,10 @@ export class UtilityGoalPlanner {
   _emergencyReason(snapshot, bot = this.bot) {
     if (!snapshot) return null;
     if (snapshot.lava?.feet || snapshot.lava?.head) return "lava-contact";
+    // A solid block in the head cell is in-wall suffocation: ~2 hp/s with no
+    // knockback and no way for the pathfinder to move out. It outranks
+    // low-air, damage-taken and every stage goal (death @140,38,103).
+    if (this._suffocating(bot)) return "suffocating";
     // oxygenLevel can stay stale at 2..4 after surfacing; only a head that is
     // actually below the fluid surface is a low-air emergency.
     if (this._headSubmerged(bot)) return "low-air";
@@ -598,6 +627,49 @@ export class UtilityGoalPlanner {
     return { ok: false, message: "no dry air route; continuing upward swim", shifted };
   }
 
+  async _breakBodyBlock(bot, token, cell) {
+    const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+    if (!emergencySuffocatingBlock(block)) return false;
+    this.control.assertOwner(token);
+    try {
+      await bot.tool?.equipForBlock?.(block);
+    } catch {
+      /* best-effort tool swap; a hand dig still frees the head */
+    }
+    try {
+      await Promise.resolve(bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true)).catch(() => {});
+      await boundedEmergencyPromise(bot.dig(block, true), 2600, "emergency suffocation dig timeout");
+      return true;
+    } catch {
+      return false;
+    } finally {
+      try {
+        bot.stopDigging?.();
+      } catch {
+        /* no dig in flight */
+      }
+    }
+  }
+
+  // Buried in a falling-block collapse: the only way out is to break the block
+  // the head sits in. Pathfinder cannot help (a body inside a solid cell has
+  // "no path"), and neither damage-taken nor critical-hp ever dug.
+  async _suffocatingEscape(bot, token) {
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet) return acted("emergency suffocating — no feet position", { reason: "suffocating-escape" });
+    const cleared = [];
+    for (const y of [feet.y + 1, feet.y]) {
+      const cell = { x: feet.x, y, z: feet.z };
+      if (!emergencySuffocatingBlock(emergencyBlockAt(bot, cell.x, cell.y, cell.z))) continue;
+      if (await this._breakBodyBlock(bot, token, cell)) cleared.push(`${cell.x},${cell.y},${cell.z}`);
+    }
+    const stuck = this._suffocating(bot);
+    const where = cleared.length ? ` at ${cleared.join(" + ")}` : "";
+    return acted(`emergency suffocating — broke ${cleared.length} body block(s)${where}${stuck ? " — head still solid" : ""}`, {
+      reason: "suffocating-escape",
+    });
+  }
+
   async _emergencyStep(bot, reason) {
     const token = this.control.acquire("planner:emergency");
     if (!token) return yielded(`emergency ${reason} — owner busy`, { phase: this._phase(bot, this.state) });
@@ -620,6 +692,10 @@ export class UtilityGoalPlanner {
           phase: this._phase(bot, this.state),
           reason: "low-air-escape",
         });
+      }
+      if (reason === "suffocating") {
+        const escape = await this._suffocatingEscape(bot, token);
+        return acted(escape.message, { phase: this._phase(bot, this.state), reason: "suffocating-escape" });
       }
       if (reason === "lava-contact") {
         const escaped = await lavaEscape(bot, this.mcData, this.log, this.state).catch((err) => ({ ok: false, message: err?.message || String(err) }));

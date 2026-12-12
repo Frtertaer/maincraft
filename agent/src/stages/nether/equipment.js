@@ -522,6 +522,9 @@ const COBBLESTONE_KEEP = 96;
 const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
+// A descent step carved under gravel/sand is a burial: the column above the
+// new void drops straight onto the bot (death @140,38,103).
+const FALLING_BLOCK_RE = /^(gravel|sand|red_sand|suspicious_gravel|suspicious_sand|concrete_powder)$/;
 
 async function runEquipmentAction(bot, ctx, action) {
   const exec = ctx.executeAction || executeAction;
@@ -1992,15 +1995,48 @@ function tunnelCellCheck(bot, foot) {
   return { safe: true };
 }
 
+function descentColumnHazard(bot, foot) {
+  // The step itself (curY-1 and curY) plus the upper clearance cell (curY+1)
+  // and the ceiling above it (curY+2, i.e. foot.y+3): that ceiling is the
+  // first block a vertical dig opens and nothing checked it before m1v.
+  const step = [
+    { x: foot.x, y: foot.y + 2, z: foot.z },
+    { x: foot.x, y: foot.y + 1, z: foot.z },
+    { x: foot.x, y: foot.y, z: foot.z },
+  ];
+  const ceiling = { x: foot.x, y: foot.y + 3, z: foot.z };
+  for (const cell of [ceiling, ...step]) {
+    const block = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!block) return { reason: "unloaded", message: `unloaded descent cell ${cell.x},${cell.y},${cell.z}` };
+    const name = normalizeName(block.name);
+    if (PROBE_UNSAFE_RE.test(name)) {
+      const reason = tunnelHazardReason(name);
+      return { reason, message: `${reason} in descent column ${cell.x},${cell.y},${cell.z}` };
+    }
+    if (FALLING_BLOCK_RE.test(name)) {
+      return { reason: "falling-block", message: `${name} would collapse into the descent step ${cell.x},${cell.y},${cell.z}` };
+    }
+  }
+  return null;
+}
+
 export async function digTunnelTarget(bot, ctx, foot, options = {}) {
   let dug = 0;
   const head = { x: foot.x, y: foot.y + 1, z: foot.z };
   const cells = [head, foot];
+  const vertical = Number(options.vertical) || 0;
   // A one-block descent is a pathfinder drop move: getMoveDropDown checks the
   // destination column's (curY+1, curY, curY-1) triple. With foot = curY-1 the
   // missing upper cell is foot.y+2; leaving it closed makes the descent fail
   // even though both body cells are open.
-  if (Number(options.vertical) < 0) cells.unshift({ x: foot.x, y: foot.y + 2, z: foot.z });
+  if (vertical < 0) {
+    cells.unshift({ x: foot.x, y: foot.y + 2, z: foot.z });
+    // Descending opens the ceiling of the whole 3-cell column, so water/lava
+    // one cell higher (curY+2) floods the step from above and gravel/sand in
+    // the column drops onto the bot. Refuse the direction instead of digging.
+    const hazard = descentColumnHazard(bot, foot);
+    if (hazard) return { ok: false, reason: hazard.reason, message: hazard.message };
+  }
   for (const cell of cells) {
     const block = blockAt(bot, cell.x, cell.y, cell.z);
     if (!block) return { ok: false, reason: "unloaded", message: `unloaded tunnel block ${cell.x},${cell.y},${cell.z}` };
@@ -2023,6 +2059,18 @@ function activatedReason(reason) {
 
 function ironTunnelFoot(dir, cur, vertical = 0) {
   return { x: cur.x + dir.dx, y: cur.y + vertical, z: cur.z + dir.dz };
+}
+
+function descentStepRefilled(bot, foot) {
+  // Only a fresh falling block turns a successfully carved step into a trap;
+  // a world read that never updated (mock/short race) must not fake one.
+  for (const y of [foot.y + 2, foot.y + 1, foot.y]) {
+    const block = blockAt(bot, foot.x, y, foot.z);
+    if (isAirBlock(block)) continue;
+    const name = normalizeName(block?.name);
+    if (FALLING_BLOCK_RE.test(name)) return name;
+  }
+  return null;
 }
 
 async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
@@ -2083,7 +2131,20 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
   const dug = await digTunnelTarget(bot, ctx, foot, { vertical });
-  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, foot };
+  if (!dug.ok) {
+    // Water/lava/gravel in the step is a direction problem, not a dead end:
+    // rotate 90 degrees and look for a dry, non-collapsing bearing.
+    const rotate = ["water", "lava", "fire", "falling-block"].includes(dug.reason);
+    return { ok: false, rotate, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, foot };
+  }
+  if (vertical < 0) {
+    // A stepped-in falling block can land between the dig and the move; never
+    // walk into a cell that is no longer open.
+    const refilled = descentStepRefilled(bot, foot);
+    if (refilled) {
+      return { ok: false, rotate: true, reason: "collapse", message: `${refilled} collapsed into descent step ${foot.x},${foot.y},${foot.z}`, dug: dug.dug, foot };
+    }
+  }
   const moved = await moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical);
   if (!moved?.ok) {
     // A move that fails twice along the same bearing is a blocked tunnel, not
