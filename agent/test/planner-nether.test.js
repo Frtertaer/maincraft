@@ -8613,3 +8613,225 @@ test("m2h critical oxygen @142,55,100: the m2g dry stair still ends the bit with
     control.release(token);
   }
 });
+
+// m2i regression 1 — run #15 (20261212_190918): one phantom at 1.1-1.8m was
+// read as "ranged defense" on every beat. Bearings 2,4,5,6,7,0,1,2,3,4 were
+// banned in 2.5 minutes while the bot never left the phantom's 16m bubble.
+// The defense must ban only the threat's own sector (<=2 adjacent rays, never
+// the away ray) and walk the dry away vector 20-26m instead of standing still.
+test("m2i run #15 phantom carousel bans only the threat sector and disengages dry", async () => {
+  const phantom = {
+    id: 91,
+    name: "phantom",
+    type: "mob",
+    kind: "Hostile mobs",
+    position: new Vec3(0, 66, -3),
+    isValid: true,
+  };
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entities[91] = phantom;
+  installPortalWorld(bot);
+  const gotos = [];
+  let stalled = true;
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      if (!stalled) bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const stage = createOverworldPortalStage();
+  const state = {};
+  const results = [];
+  for (let beat = 0; beat < 5; beat += 1) {
+    bot._lastHurtAt = Date.now();
+    results.push(await runPortalStageStep(stage, bot, state, executeAction));
+  }
+  const course = state._portalLavaCourse;
+  const banned = Object.keys(course.failed)
+    .filter((key) => key.startsWith("b:"))
+    .map((key) => Number(key.slice(2)));
+  assert.ok(banned.length > 0, "the phantom's own ray is banned");
+  assert.ok(banned.length <= 2, `one threat never cascades past two adjacent rays: ${JSON.stringify(banned)}`);
+  assert.ok(banned.every((bearing) => bearing === 5 || bearing === 6 || bearing === 7), `only the phantom sector is banned: ${JSON.stringify(banned)}`);
+  assert.equal(banned.includes(2), false, "the away bearing (south, 180 degrees off) is never banned");
+  assert.ok(
+    results.some((result) => /threat sector still banned/.test(result.message || "")),
+    JSON.stringify(results.map((result) => [result.status, result.message]))
+  );
+  assert.equal(bot.health, 20, "the phantom hits never turn into a death");
+
+  // Release the walk: the bot leaves the 16m trigger bubble on the away vector.
+  stalled = false;
+  bot._lastHurtAt = Date.now();
+  const out = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(out.status, "acted", out.message);
+  assert.match(out.message, /threat zone banned, dry disengage/, out.message);
+  const gap = Math.hypot(bot.entity.position.x - phantom.position.x, bot.entity.position.z - phantom.position.z);
+  assert.ok(gap > 22, `the dry disengage ends outside 22m: ${gap.toFixed(1)}`);
+  assert.equal(state._portalScout?.phase, "disengage");
+
+  // The next beat resumes the lava scout on the reverse ray, not blocked.
+  bot._lastHurtAt = 0;
+  const next = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(next.status, "acted", next.message);
+  assert.equal(next.reason, "seek-lava-pool");
+  assert.ok(gotos.length >= 2, JSON.stringify(gotos));
+  assert.equal(
+    relocatePinnedByPortalPipeline(
+      { lastModuleId: "overworld.portal", lastModuleAt: Date.now(), now: () => Date.now() },
+      { useUtilityPlanner: true, state: { plannerModuleOwned: true }, bot }
+    ),
+    true,
+    "RELOCATE +96 stays pinned by the live portal errand"
+  );
+});
+
+// m2i regression 2 — run #15 19:31: the last 59-use stone pick was climbing an
+// open ascent column at y=60 with 2 oak logs but no sticks/planks/table. The
+// 160-use stone-pick reserve forced a 3x3 craft, failed with "missing
+// ingredient" and returned blocked reason=craft-pickaxe-failed for the whole
+// enter_nether goal. The ascent-column gate must skip that supply craft and
+// keep the climb (and the untouched iron pickaxe) alive.
+test("m2i run #15 19:31 ascent with a working stone pick never blocks enter_nether on craft-pickaxe-failed", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [117, 60, 100],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings") },
+    offhand: item("shield"),
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 72 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 3 }),
+      item("oak_log", 2),
+      item("cobblestone", 64),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("coal", 5),
+      item("cooked_beef", 4),
+    ],
+  });
+  const world = installPortalWorld(bot);
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    if (y >= 68) {
+      return { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+    }
+    return { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 };
+  };
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "dig") {
+      world.setBlock(action.x, action.y, action.z, "air");
+      bot.blockAt = (pos) => {
+        const x = Math.floor(pos.x);
+        const y = Math.floor(pos.y);
+        const z = Math.floor(pos.z);
+        if (world.overrides.get(`${x},${y},${z}`)) return world.overrides.get(`${x},${y},${z}`);
+        if (y >= 68) return { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+        return { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 };
+      };
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "craft") {
+      return { ok: false, message: "Error: missing ingredient" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = { _portalAscentColumn: { x: 117, y: 68, z: 100 } };
+  const out = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.notEqual(out.reason, "craft-pickaxe-failed", out.message);
+  assert.equal(
+    out.status === "blocked" && out.reason === "craft-pickaxe-failed",
+    false,
+    `enter_nether is not parked on the pick craft: ${out.message}`
+  );
+  assert.equal(
+    actions.some((action) => action.type === "craft" && action.item === "stone_pickaxe"),
+    false,
+    "no 3x3 stone_pickaxe craft is requested with 59 uses left"
+  );
+  assert.match(out.message, /surfac/i, `the open ascent still climbs: ${out.message}`);
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 3, "the iron pickaxe keeps its 3 wear");
+  assert.equal(bot.inventory.items().find((it) => it.name === "stone_pickaxe").durabilityUsed, 72, "the 59-use stone pick is used, not replaced");
+});
+
+// m2i regression 3 — after the away-vector disengage, the scout keeps working:
+// the threat zone stays banned but a surface lava mirror outside it is still
+// found through poolMirrorUnderSky, approached in dry hops and cast.
+test("m2i after the threat-zone disengage the scout still finds and casts a surface lava mirror", async () => {
+  const phantom = {
+    id: 92,
+    name: "phantom",
+    type: "mob",
+    kind: "Hostile mobs",
+    position: new Vec3(30, 66, -54),
+    isValid: true,
+  };
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(30, 64, -52);
+  bot.entities[92] = phantom;
+  const world = installPortalWorld(bot);
+  // Same accepted open-sky 4x4 lava mirror as the m2e run #11 regression, now
+  // 52m south of the bot: outside the 48m pool scan until the disengage.
+  for (let i = 0; i < 16; i += 1) world.setBlock(30 + (i % 4), 63, Math.floor(i / 4), "lava");
+  for (let x = 28; x <= 34; x += 1) {
+    for (let z = -1; z <= 4; z += 1) {
+      if (x >= 30 && x <= 33 && z >= 0 && z <= 3) continue;
+      if (x === 29 && z === 0) continue;
+      world.setBlock(x, 64, z, "stone");
+    }
+  }
+  world.setBlock(29, 65, 0, "air");
+  world.setBlock(29, 66, 0, "air");
+  world.setBlock(29, 67, 0, "dirt");
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      castCalls += 1;
+      moldState._lavaMold = { i: 1, steps: [{ t: "cast" }, { t: "cast" }] };
+      return { ok: true, message: "casting frame" };
+    },
+  });
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  bot._lastHurtAt = Date.now();
+  const first = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.match(first.message || "", /threat zone banned, dry disengage/, first.message);
+  assert.ok(Math.hypot(bot.entity.position.x - phantom.position.x, bot.entity.position.z - phantom.position.z) > 22);
+  assert.equal(Object.keys(state._portalPoolBans || {}).length, 0, "the threat never bans a lava pool");
+
+  bot._lastHurtAt = 0;
+  const results = [];
+  for (let beat = 0; beat < 8 && castCalls === 0; beat += 1) {
+    results.push(await runPortalStageStep(stage, bot, state, executeAction));
+  }
+  assert.ok(state._portalPoolChoice, `the mirror is accepted after the disengage: ${JSON.stringify(results.map((r) => r.message))}`);
+  assert.ok((state._portalPoolChoice.accessible || 0) >= 10, "the lake still yields a scoopable shore");
+  assert.equal(castCalls >= 1, true, `the scout reaches the mirror and casts: ${JSON.stringify(results.map((r) => r.message))}`);
+  assert.ok(
+    gotos.some((goto) => goto.z > -30 && goto.z <= 4),
+    `the post-disengage route heads back toward the lake, not the phantom: ${JSON.stringify(gotos)}`
+  );
+  assert.equal(castCalls >= 1, true);
+});

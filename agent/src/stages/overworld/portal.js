@@ -6,6 +6,7 @@ import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
+import { isHostileMobName } from "../../world.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
 import {
   banMoldSite,
@@ -63,6 +64,23 @@ const SCOUT_ANCHOR_DRIFT = 24;
 const SCOUT_APPROACH_MAX = 20;
 const SCOUT_POOL_APPROACH_FAILS = 2;
 const SCOUT_HEADING_HOLD = 3;
+// m2i: a hurt with a phantom 1-2m away was read as "ranged defense" and each
+// beat banned one more azimuth (run #15: bearings 2,4,5,6,7,0,1,2,3,4 in 2.5
+// minutes) while the bot never left the phantom's trigger bubble. A defense
+// now owns the threat's spatial zone and a dry away vector, not the whole
+// compass.
+const SCOUT_THREAT_RADIUS = 20;
+const SCOUT_THREAT_ZONE_RADIUS = 19;
+const SCOUT_THREAT_ZONE_MS = 90000;
+const SCOUT_THREAT_BEARING_LIMIT = 2;
+const SCOUT_BEARING_CASCADE_LIMIT = 5;
+const SCOUT_RETREAT_MIN = 20;
+const SCOUT_RETREAT_MAX = 26;
+const SCOUT_RETREAT_KEEP_DIST = 22;
+const SCOUT_RETREAT_TIMEOUT_MS = 8000;
+const SCOUT_RETREAT_PROGRESS = 8;
+const SCOUT_RANGED_THREATS = new Set(["skeleton", "stray", "bogged", "pillager", "witch", "blaze", "ghast", "illusioner", "evoker"]);
+const SCOUT_UNREACHABLE_MELEE = new Set(["phantom"]);
 const NIGHT_WORK_MS = 6 * 60 * 1000;
 const CAST_KIT_COBBLE = 32;
 const MOLD_CAST_BUDGET_MS = 60000;
@@ -1659,6 +1677,13 @@ async function withoutPathDigging(bot, run) {
     if (movements && previous !== undefined) movements.canDig = previous;
   }
 }
+// m2i: a failed top-up craft is not a route closure when a working pick can
+// still finish the climb. Run #15 blocked enter_nether at y=60 with 59 uses
+// left because the 160-use reserve tried a 3x3 craft without a table.
+function absorbCraftPickaxeFailure(result, bot) {
+  if (result?.status !== "blocked" || result?.reason !== "craft-pickaxe-failed") return result;
+  return inventoryPickUses(bot) > 0 ? null : result;
+}
 function noteFloodedFace(state, x, y, z, dir) {
   if (!state || typeof state !== "object") return;
   const map = state._portalAscentFlooded && typeof state._portalAscentFlooded === "object"
@@ -2336,7 +2361,7 @@ export function moldSnapshot(mold) {
 async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava casting", { reason: "no-position" });
-  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: skyExit(bot, me) });
+  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: skyExit(bot, me), minUses: 1 });
   if (pick) return pick;
   // Surface first: a pool seen through rock is not a reachable casting site.
   // An ACTIVE mold is already poured at its chosen shore — even under a
@@ -2345,7 +2370,7 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
   if (!active && needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
     if (!ctx.state._portalAscentColumn) {
-      const stone = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
+      const stone = absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
       if (stone) return stone;
     }
     const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
@@ -2480,12 +2505,13 @@ function pruneScoutFailures(course, now) {
   for (const key of Object.keys(course.failed)) {
     if (!(Number(course.failed[key]) > now)) delete course.failed[key];
   }
+  pruneScoutThreats(course, now);
 }
 function scoutBanned(course, target, now) {
   const exact = Number(course.failed[`t:${scoutTargetKey(target)}`]) || 0;
   const bearing = Number(course.failed[`b:${target.bearing}`]) || 0;
   const sector = Number(course.failed[`s:${scoutSectorKey(target)}`]) || 0;
-  return exact > now || bearing > now || sector > now;
+  return exact > now || bearing > now || sector > now || scoutThreatBanned(course, target, now);
 }
 function trimScoutMemory(course) {
   for (const book of [course.visited, course.failed, course.sectors, course.hops]) {
@@ -2570,6 +2596,165 @@ function tridentDrownedNear(bot, radius = 14) {
   }
   return false;
 }
+function mobName(entity) {
+  return String(entity?.name || "").replace(/^minecraft:/, "").toLowerCase();
+}
+function holdsTrident(entity) {
+  const held = entity?.heldItem?.name || (Array.isArray(entity?.equipment) ? entity.equipment[0]?.name : "") || "";
+  return /(^|:)trident$/.test(String(held).toLowerCase());
+}
+function wetFeet(bot, position) {
+  const block = blockAt(bot, position?.x, position?.y, position?.z);
+  return FLUID_RE.test(normalizeName(block?.name));
+}
+// m2i: only a real ranged mob (skeleton/pillager/blaze/trident-drowned), an
+// unreachable flier (phantom) or a body off the scout's dry level justifies
+// leaving the lane. A zombie/spider at melee reach is the reflex's kill.
+function nearestScoutThreat(bot, radius = SCOUT_THREAT_RADIUS) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return null;
+  let best = null;
+  let defense = null;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot?.entity || e.isValid === false) continue;
+    const name = mobName(e);
+    const ranged = SCOUT_RANGED_THREATS.has(name) || (name === "drowned" && holdsTrident(e));
+    if (!(ranged || isHostileMobName(name) || e.kind === "Hostile mobs")) continue;
+    const d = dist(me, e.position);
+    if (!Number.isFinite(d) || d > radius) continue;
+    const info = {
+      id: e.id,
+      name,
+      position: { x: Number(e.position.x), y: Number(e.position.y), z: Number(e.position.z) },
+      d,
+      dy: Number(e.position.y) - Number(me.y),
+      ranged,
+      inWater: wetFeet(bot, e.position),
+      unreachable: SCOUT_UNREACHABLE_MELEE.has(name),
+    };
+    if (!best || d < best.d) best = info;
+    // A closer zombie must not hide a trident thrower 9m out: pick the nearest
+    // body that actually justifies a disengage before the plain nearest.
+    if (scoutThreatNeedsRetreat(bot, info) && (!defense || d < defense.d)) defense = info;
+  }
+  return defense || best;
+}
+function scoutThreatNeedsRetreat(bot, threat) {
+  if (!threat) return false;
+  const hp = Number(bot?.health ?? 20);
+  const dryLand = !threat.inWater && Math.abs(threat.dy) <= 3
+    && surfaceStandable(bot, Math.floor(threat.position.x), Math.floor(threat.position.y), Math.floor(threat.position.z));
+  if (threat.ranged) {
+    // A lone shooter on reachable dry land at <=8m and hp>=15 is a safe kill;
+    // everything else is a dry disengage instead of a standing firefight.
+    return !(hp >= 15 && threat.d <= 8 && dryLand);
+  }
+  if (threat.unreachable) return true;
+  return threat.inWater || Math.abs(threat.dy) > 3;
+}
+function scoutBearingTowards(from, to) {
+  const angle = Math.atan2(Number(to.z) - Number(from.z), Number(to.x) - Number(from.x));
+  return ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
+}
+function scoutAwayBearing(from, threat) {
+  return scoutBearingTowards(threat.position, from);
+}
+function scoutThreatZones(course) {
+  if (!course) return Object.create(null);
+  course.threats = course.threats && typeof course.threats === "object" ? course.threats : Object.create(null);
+  return course.threats;
+}
+function pruneScoutThreats(course, now) {
+  const threats = scoutThreatZones(course);
+  for (const key of Object.keys(threats)) {
+    if (!(Number(threats[key]?.until) > now)) delete threats[key];
+  }
+}
+function scoutThreatBanned(course, target, now) {
+  for (const zone of Object.values(scoutThreatZones(course))) {
+    if (!(Number(zone?.until) > now)) continue;
+    if (Math.hypot(Number(target.x) - Number(zone.x), Number(target.z) - Number(zone.z)) <= SCOUT_THREAT_ZONE_RADIUS) return true;
+  }
+  return false;
+}
+function noteScoutThreatZone(course, bot, threat, now = Date.now()) {
+  const me = posOf(bot?.entity?.position);
+  if (!course || !me || !threat?.position) return null;
+  const threats = scoutThreatZones(course);
+  const key = `${Math.round(threat.position.x)},${Math.round(threat.position.z)}`;
+  const prev = threats[key];
+  const banned = Array.isArray(prev?.banned) ? prev.banned.slice() : [];
+  const bearing = scoutBearingTowards(me, threat.position);
+  // Ban the threat's own sector only: its bearing and at most one adjacent
+  // ray. The away vector is >= 90 degrees off and is never blacklisted.
+  for (const ray of [bearing, (bearing + 1) % 8, (bearing + 7) % 8]) {
+    if (banned.length >= SCOUT_THREAT_BEARING_LIMIT) break;
+    if (banned.includes(ray)) continue;
+    course.failed[`b:${ray}`] = now + SCOUT_THREAT_ZONE_MS;
+    banned.push(ray);
+  }
+  threats[key] = { x: Math.round(threat.position.x), z: Math.round(threat.position.z), until: now + SCOUT_THREAT_ZONE_MS, banned, at: now };
+  trimScoutMemory(course);
+  return threats[key];
+}
+function scoutBannedBearingCount(course, now) {
+  let banned = 0;
+  for (let bearing = 0; bearing < 8; bearing += 1) {
+    if (Number(course?.failed?.[`b:${bearing}`]) > now) banned += 1;
+  }
+  return banned;
+}
+function farthestBearingFromThreats(course, bot, now = Date.now()) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return null;
+  const zones = Object.values(scoutThreatZones(course)).filter((zone) => Number(zone?.until) > now);
+  if (!zones.length) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (let bearing = 0; bearing < 8; bearing += 1) {
+    const angle = bearing * (Math.PI / 4);
+    const x = Number(me.x) + Math.cos(angle);
+    const z = Number(me.z) + Math.sin(angle);
+    let score = Infinity;
+    for (const zone of zones) score = Math.min(score, Math.hypot(x - Number(zone.x), z - Number(zone.z)));
+    if (score > bestScore) {
+      bestScore = score;
+      best = bearing;
+    }
+  }
+  return best;
+}
+function dryRetreatLane(bot, me, target) {
+  for (const t of [0.5, 0.8]) {
+    const x = Math.round(Number(me.x) + (Number(target.x) - Number(me.x)) * t);
+    const z = Math.round(Number(me.z) + (Number(target.z) - Number(me.z)) * t);
+    const y = projectSurfaceStand(bot, x, z, Math.max(Number(me.y) || 64, Number(target.y) || 64));
+    if (y == null || !surfaceStandable(bot, x, y, z)) return false;
+  }
+  return true;
+}
+function scoutRetreatTarget(bot, me, threat) {
+  if (!me || !threat?.position) return null;
+  const dx = Number(me.x) - Number(threat.position.x);
+  const dz = Number(me.z) - Number(threat.position.z);
+  const len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len;
+  const uz = dz / len;
+  const hint = Math.max(Number(me.y) || 64, 64);
+  for (const run of [SCOUT_RETREAT_MAX, 24, SCOUT_RETREAT_MIN]) {
+    for (const [ox, oz] of [[0, 0], [uz * 0.4, -ux * 0.4], [-uz * 0.4, ux * 0.4]]) {
+      const x = Math.round(Number(me.x) + ux * run + ox);
+      const z = Math.round(Number(me.z) + uz * run + oz);
+      const y = projectSurfaceStand(bot, x, z, hint);
+      if (y == null) continue;
+      if (Math.hypot(x - Number(threat.position.x), z - Number(threat.position.z)) < SCOUT_RETREAT_KEEP_DIST) continue;
+      if (!safeSurfaceScoutCell(bot, x, y, z)) continue;
+      if (!dryRetreatLane(bot, me, { x, y, z })) continue;
+      return { x, y, z };
+    }
+  }
+  return null;
+}
 // A bearing that produced a trident hit is a water ambush: keep it out of the
 // rotation for a minute so the eight walk attempts do not retrace it.
 function banScoutBearing(course, target, ms = 60000, now = Date.now()) {
@@ -2595,6 +2780,19 @@ export function nextScoutTarget(bot, state) {
   const course = portalCourse(state, me);
   const now = Date.now();
   pruneScoutFailures(course, now);
+  // m2i: once five of the eight azimuths are blacklisted, the local bans are
+  // no longer coverage — they are a carousel around one threat. Drop them and
+  // re-aim the course at the ray farthest from every live threat zone.
+  if (scoutBannedBearingCount(course, now) >= SCOUT_BEARING_CASCADE_LIMIT) {
+    const away = farthestBearingFromThreats(course, bot, now);
+    if (away != null) {
+      for (const key of Object.keys(course.failed)) {
+        if (key.startsWith("b:") || key.startsWith("s:")) delete course.failed[key];
+      }
+      course.heading = away;
+      course.stretch = 0;
+    }
+  }
   for (let pass = 0; pass < 2; pass += 1) {
     // Stay on the current heading; if a trident/timeout ban covers it, turn to
     // the nearest free azimuth instead of resetting the whole course.
@@ -2695,6 +2893,85 @@ function shortScoutHop(bot, me, target, course) {
   }
   return null;
 }
+async function scoutDisengageStep(bot, ctx, threat, { aborted = false } = {}) {
+  const state = ctx.state || {};
+  const me = posOf(bot?.entity?.position);
+  const course = me ? portalCourse(state, me) : null;
+  const label = `${threat.name}@${threat.d.toFixed(1)}m`;
+  const target = me ? scoutRetreatTarget(bot, me, threat) : null;
+  // The next scout beat continues outward on the reverse ray; the shield/yaw
+  // stay owned by the combat reflex while the dry walk runs.
+  if (course && me) {
+    course.heading = scoutAwayBearing(me, threat);
+    course.stretch = 0;
+  }
+  if (!target) {
+    state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "hot", threat: label, until: Date.now() + NIGHT_WORK_MS };
+    return waiting(`lava scout defense: ${label}${aborted ? " aborted the walk" : ""} — its sector is banned, no dry retreat cell in ${SCOUT_RETREAT_MIN}-${SCOUT_RETREAT_MAX}m`, {
+      reason: "seek-lava-pool-defense",
+      expectedWait: true,
+    });
+  }
+  if (course) course.anchor = { x: target.x, y: target.y, z: target.z };
+  await equipCheapestPickaxe(bot, ctx);
+  try {
+    await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: target.x, y: target.y, z: target.z, range: 2, timeoutMs: SCOUT_RETREAT_TIMEOUT_MS,
+    }));
+  } catch {
+    /* the reflex took the body; the post-check below owns the verdict */
+  }
+  const after = posOf(bot?.entity?.position) || me;
+  const moved = Math.hypot(Number(after.x) - Number(me.x), Number(after.z) - Number(me.z));
+  const gap = dist(after, threat.position);
+  if (gap >= SCOUT_RETREAT_KEEP_DIST || moved >= SCOUT_RETREAT_PROGRESS) {
+    state._portalScout = {
+      at: Date.now(),
+      phase: "disengage",
+      threat: label,
+      position: after,
+      moved: Math.round(moved),
+      until: Date.now() + NIGHT_WORK_MS,
+    };
+    return acted(
+      `lava scout defense: ${label}${aborted ? " aborted the walk" : ""} — threat zone banned, dry disengage ${Math.round(moved)}m to ${target.x},${target.y},${target.z} (${Math.round(gap)}m off)`,
+      { reason: "seek-lava-pool", threat: label }
+    );
+  }
+  state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "hot", threat: label, until: Date.now() + NIGHT_WORK_MS };
+  return waiting(`lava scout defense: ${label} — dry retreat stalled at ${Math.round(moved)}m (${Math.round(gap)}m off), threat sector still banned`, {
+    reason: "seek-lava-pool-defense",
+    expectedWait: true,
+  });
+}
+async function handleScoutDefense(bot, ctx, target, { aborted = false } = {}) {
+  const state = ctx.state || {};
+  const course = portalCourse(state, posOf(bot?.entity?.position));
+  const threat = nearestScoutThreat(bot);
+  if (threat) {
+    const label = `${threat.name}@${threat.d.toFixed(1)}m`;
+    if (scoutThreatNeedsRetreat(bot, threat)) {
+      noteScoutThreatZone(course, bot, threat);
+      return await scoutDisengageStep(bot, ctx, threat, { aborted });
+    }
+    // Reachable melee / safely killable ranged: the reflex owns the body and
+    // the compass keeps its bearings.
+    state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "hot", threat: label, until: Date.now() + NIGHT_WORK_MS };
+    return waiting(`lava scout holding for melee defense: ${label} — no bearing ban`, {
+      reason: "seek-lava-pool-defense",
+      expectedWait: true,
+    });
+  }
+  // A hit with no live thrower in range keeps the old single-ray ban so a
+  // trident volley from an unloaded mob is not walked into twice.
+  banScoutBearing(course, target);
+  turnScoutHeading(course, { failed: true });
+  state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "hot", until: Date.now() + NIGHT_WORK_MS };
+  return waiting(`lava scout ${aborted ? "aborted" : "interrupted"} by ranged defense: bearing=${target.bearing} banned 60s`, {
+    reason: "seek-lava-pool-defense",
+    expectedWait: true,
+  });
+}
 async function seekLavaStep(bot, ctx) {
   const state = ctx.state || {};
   const me = posOf(bot?.entity?.position);
@@ -2704,9 +2981,16 @@ async function seekLavaStep(bot, ctx) {
   if (needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
     const before = Math.floor(me.y);
-    const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: false });
+    const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: false, minUses: 1 });
     if (pick) return pick;
-    const stone = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
+    // m2i (run #15 19:31): the ascent column already owns the climb and a
+    // working 59-use stone pick could finish it, yet the 160-use reserve forced
+    // a 3x3 pick craft at y=60 with no sticks/planks/table and returned
+    // craft-pickaxe-failed, blocking enter_nether. Mirror runLavaMold's gate:
+    // an active ascent column with any working pick does not re-craft supply.
+    const stone = ctx.state?._portalAscentColumn && inventoryPickUses(bot) > 0
+      ? null
+      : absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
     if (stone) return stone;
     const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
     if (up.recovery) return up.recovery;
@@ -2725,7 +3009,7 @@ async function seekLavaStep(bot, ctx) {
     }
     return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
-  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: true });
+  const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: true, minUses: 1 });
   if (pick) return pick;
   let target = nextScoutTarget(bot, state);
   if (!target) target = nearestDryScoutCell(bot, me);
@@ -2734,6 +3018,14 @@ async function seekLavaStep(bot, ctx) {
   // Never start a walking beat while tridents are in the air: the shield
   // owns the bot until the thrower is dead or out of range.
   if (scoutRouteHot(bot, 3000)) {
+    // m2i: a hurt from a phantom 1-2m away used to park the scout in place for
+    // every beat while its bearing bans rotated the whole compass. If the
+    // threat cannot be safely killed on dry land, leave its bubble instead.
+    const threat = nearestScoutThreat(bot);
+    if (threat && scoutThreatNeedsRetreat(bot, threat)) {
+      noteScoutThreatZone(portalCourse(state, me), bot, threat);
+      return await scoutDisengageStep(bot, ctx, threat);
+    }
     return waiting(`lava scout holding for ranged defense (bearing=${target.bearing})`, {
       reason: "seek-lava-pool-defense",
       expectedWait: true,
@@ -2761,30 +3053,19 @@ async function seekLavaStep(bot, ctx) {
         type: "goto", x: goal.x, y: goal.y, z: goal.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
       }));
     } catch (err) {
-      // The combat reflex cancelled the step for a trident volley. Ban the
-      // water azimuth that walked into it and hand the beat back without a
-      // second goto in the same direction.
+      // The combat reflex cancelled the step for a trident volley. Ban only
+      // the live threat's sector and disengage away from it.
       if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) {
-        banScoutBearing(portalCourse(state, me), target);
-        turnScoutHeading(portalCourse(state, me), { failed: true });
-        return waiting(`lava scout aborted by ranged defense: bearing=${target.bearing} banned 60s`, {
-          reason: "seek-lava-pool-defense",
-          expectedWait: true,
-        });
+        return await handleScoutDefense(bot, ctx, target, { aborted: true });
       }
       throw err;
     }
   }
   // A hit landed (or a thrower appeared) during the walk: the bearing is a
-  // water ambush, not a scout route. Ban it and let the shield finish first.
+  // water ambush, not a scout route. Ban its sector and let the shield finish
+  // first; a dry disengage replaces standing inside the mob's trigger bubble.
   if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) {
-    banScoutBearing(portalCourse(state, me), target);
-    turnScoutHeading(portalCourse(state, me), { failed: true });
-    state._portalScout = { ...state._portalScout, at: Date.now(), phase: "hot", until: Date.now() + NIGHT_WORK_MS };
-    return waiting(`lava scout interrupted by ranged defense: bearing=${target.bearing} banned 60s`, {
-      reason: "seek-lava-pool-defense",
-      expectedWait: true,
-    });
+    return await handleScoutDefense(bot, ctx, target);
   }
   const afterScout = posOf(bot?.entity?.position);
   const movedDist = afterScout ? dist(afterScout, me) : 0;
