@@ -106,3 +106,29 @@ test("радар: стример — id 0 и тип player, виды по LIVE_K
   assert.equal(again, out, "массив переиспользуется");
   assert.equal(again.length, 2);
 });
+
+test("очередь донатов: путь заказа queued → telegraph → executed одной строкой; cancelled закрывает строку", () => {
+  const f = new BridgeFeed();
+  const board = new ChaosBoard();
+  const feed = (m) => {
+    for (const ev of f.apply(m)) if (ev.t === "chaos") board.apply(ev.order, 0);
+  };
+  const base = { source: "donation", effect: "nemesis", viewer: "Вася", donors: 1, amount: 600, title: "Немезида", danger: 3 };
+  feed(msg("chaos.event", { ...base, id: "dab12-o1", status: "queued" }));
+  feed(msg("chaos.event", { ...base, id: "dab12-o1", status: "telegraph", inSec: 6, text: "Вася призывает немезиду «Гриша»…" }));
+  assert.equal(board.active.size, 1, "заказ на доске, пока не исполнен");
+  feed(msg("chaos.event", { ...base, id: "dab12-o1", status: "executed", target: "Гриша", kind: "zombie" }));
+  assert.equal(board.active.size, 0);
+  feed(msg("chaos.event", { ...base, id: "dab12-o2", effect: "inventory_curse", status: "queued" }));
+  feed(msg("chaos.event", { ...base, id: "dab12-o2", effect: "inventory_curse", status: "cancelled", reason: "clean_mode" }));
+  feed(msg("chaos.event", { ...base, id: "dab12-o2", effect: "inventory_curse", status: "telegraph" }));
+  assert.equal(board.active.size, 0, "отменённый заказ не возвращается на доску");
+  assert.equal(board.finished, 2);
+  assert.equal(board.recent[0].text, "отменено: CLEAN RUN");
+});
+
+test("донаты: только оверлей (CLEAN RUN) — карточка с подписью сервиса", () => {
+  const f = new BridgeFeed();
+  const [ev] = f.apply(msg("donation.event", { id: "webhook:w1", viewer: "Оля", amount: 100, currency: "RUB", value: 100, title: "поддержка стрима · CLEAN RUN", effect: null, message: "", status: "overlay_only", reason: "clean_mode" }));
+  assert.deepEqual(ev.donation, { id: "webhook:w1", viewer: "Оля", amount: 100, currency: "RUB", title: "поддержка стрима · CLEAN RUN", message: "" });
+});

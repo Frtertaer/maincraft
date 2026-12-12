@@ -49,6 +49,16 @@ chaos:
   # сид выбора точек появления (0 — от времени запуска)
   seed: 0
 
+# Донаты. Очередь донатов живёт в show-сервисе (SHOW_DONATIONS=1): сюда приходят воздействия с source donation (а ещё
+# chat и vote — тоже от зрителей). Эти флаги — второй рубеж: сервер проверяет сам, не полагаясь на настройки сервиса.
+# Переменные окружения MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY и MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD сильнее этих значений;
+# /bridge donations [gameplay|text on|off] — до перезапуска. В CLEAN RUN воздействия отклоняются при любых флагах.
+donations:
+  # false — донаты не трогают игру: такие воздействия отклоняются (donations_off), донат остаётся только на оверлее
+  triggerGameplay: false
+  # false — текст доната и ник зрителя не попадают в мир: насмешка — нейтральной фразой, немезида — «Немезида»
+  showTextInWorld: false
+
 # ИИ-Директор (режим show): сам Директор живёт в show-сервисе (SHOW_DIRECTOR=1), сюда приходят его приказы
 # командой control.director. В clean команды отклоняются, а переход в clean убирает всех его мобов.
 director:

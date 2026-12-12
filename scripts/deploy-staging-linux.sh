@@ -416,8 +416,27 @@ BRIDGE_SECRET=$(old_secret MAINCRAFT_BRIDGE_SECRET)
 API_SECRET=$(old_secret SHOW_API_SECRET)
 [ -n "$BRIDGE_SECRET" ] || BRIDGE_SECRET=$(node "$ROOT/scripts/bridge-token.mjs" --gen-secret)
 [ -n "$API_SECRET" ] || API_SECRET=$(node "$ROOT/scripts/bridge-token.mjs" --gen-secret)
+# Свои строки владельца в paper.env и show.env (флаги донатов плагина MAINCRAFT_DONATIONS_*, донаты и DonationAlerts
+# сервиса, Директор — modules/show-service/.env.example) при обновлении сохраняются как есть: скрипт управляет только
+# своими ключами. Значения в вывод не попадают.
+keep_lines() { # keep_lines FILE 'KEY1|KEY2' — строки файла без управляемых ключей и заголовков скрипта
+  [ -f "$1" ] || return 0
+  grep -vE "^($2)=|^# (show-сервис staging|Paper staging)|^# — свои настройки" "$1" || true
+}
+kept() { # kept ИМЯ_ФАЙЛА "строки"
+  local n
+  n=$(printf '%s\n' "$2" | grep -cE '^[A-Z_][A-Z0-9_]*=' || true)
+  if [ "${n:-0}" -gt 0 ]; then note "$1: свои ключи сохранены ($n)"; fi
+}
+PAPER_KEEP=$(keep_lines "$PREFIX/paper.env" 'MAINCRAFT_BRIDGE_SECRET')
+SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT')
+kept paper.env "$PAPER_KEEP"
+kept show.env "$SHOW_KEEP"
 put_secret "$PREFIX/paper.env" <<EOF
+# Paper staging: окружение процесса сервера; секреты — только здесь, права 600
 MAINCRAFT_BRIDGE_SECRET=$BRIDGE_SECRET
+# — свои настройки (MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY, MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD, MAINCRAFT_STREAMER…) ниже: обновление их не трогает
+$PAPER_KEEP
 EOF
 put_secret "$PREFIX/show.env" <<EOF
 # show-сервис staging (docs/WEB_API.md); секреты — только здесь, права 600
@@ -426,8 +445,10 @@ MAINCRAFT_BRIDGE_SECRET=$BRIDGE_SECRET
 SHOW_BRIDGE_URL=ws://127.0.0.1:$BRIDGE_PORT/bridge
 SHOW_HTTP_HOST=$HTTP_HOST
 SHOW_HTTP_PORT=$HTTP_PORT
+# — свои настройки (донаты, DonationAlerts, Директор) ниже: обновление их не трогает
+$SHOW_KEEP
 EOF
-unset BRIDGE_SECRET API_SECRET
+unset BRIDGE_SECRET API_SECRET SHOW_KEEP PAPER_KEEP
 
 JAVA_ARGS="-Xms1G -Xmx$MEMORY -Dcom.mojang.eula.agree=true -DIReallyKnowWhatIAmDoingISwear=true -Dstdout.encoding=UTF-8 -jar $PAPER_NAME --nogui"
 if [ "$SYSTEMD" = 1 ]; then

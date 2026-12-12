@@ -91,6 +91,8 @@ test("Фильтр стрима: чистит разметку и управля
   assert.equal(sanitizeName("   "), null);
   assert.equal(sanitizeName("су" + "ка"), null);
   assert.equal(sanitizeName(null), null);
+  assert.equal(sanitizeName("vk.com/spam"), null, "ссылка не становится именем после чистки точек");
+  assert.equal(sanitizeName("@streamer"), null, "упоминание — тоже");
 });
 
 test("Промпт: карточка моба, ситуация и приём; без ключей и пустых значений", () => {

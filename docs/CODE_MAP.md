@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 265 · функций: 2708 · рёбер вызова: 2985
+Файлов: 277 · функций: 2824 · рёбер вызова: 3135
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1643,7 +1643,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startBridgeServer` | 20–39 | 3 | `token.js:verifyToken` |
+| `startBridgeServer` | 20–39 | 4 | `token.js:verifyToken` |
 
 ## modules/bridge/src/token.js · 68 строк
 
@@ -1651,7 +1651,7 @@ _нет функций_
 |---|---|---|---|
 | `checkSecret` | 16–20 | 2 |  |
 | `sign` | 22–24 | 2 |  |
-| `issueToken` | 31–39 | 6 | `checkSecret`, `sign` |
+| `issueToken` | 31–39 | 8 | `checkSecret`, `sign` |
 | `verifyToken` | 45–67 | 3 | `checkSecret`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 367 строк
@@ -1752,14 +1752,14 @@ _нет функций_
 | `onData` | 102–110 |  |  |
 | `until` | 127–133 |  |  |
 
-## modules/chaos-director/net/donationalerts.js · 88 строк
+## modules/chaos-director/net/donationalerts.js · 95 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `DonationAlertsClient.constructor` | 18–25 |  |  |
-| `DonationAlertsClient.request` | 27–34 | 1 |  |
-| `DonationAlertsClient.connect` | 37–82 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts` |
-| `DonationAlertsClient.close` | 84–86 |  |  |
+| `DonationAlertsClient.constructor` | 21–28 |  |  |
+| `DonationAlertsClient.request` | 30–37 | 1 |  |
+| `DonationAlertsClient.connect` | 40–89 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts` |
+| `DonationAlertsClient.close` | 91–93 |  |  |
 
 ## modules/chaos-director/net/twitch.js · 103 строк
 
@@ -1788,7 +1788,7 @@ _нет функций_
 | `inView` | 39–46 | 2 |  |
 | `ChaosHost.constructor` | 50–57 |  |  |
 | `ChaosHost.attach` | 60–64 |  |  |
-| `ChaosHost.chaosAlive` | 67–73 | 1 |  |
+| `ChaosHost.chaosAlive` | 67–73 |  |  |
 | `ChaosHost.isChaosMob` | 76–78 |  |  |
 | `ChaosHost.tick` | 81–88 |  |  |
 | `ChaosHost.execute` | 96–111 |  | `ChaosHost.run` |
@@ -1872,7 +1872,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `parseDaTime` | 24–28 | 1 |  |
+| `parseDaTime` | 24–28 | 2 |  |
 | `parseDonationAlerts` | 38–59 | 1 | `events.js:normalize`, `parseDaTime` |
 
 ## modules/chaos-director/src/adapters/twitch.js · 70 строк
@@ -1914,46 +1914,48 @@ _нет функций_
 | `lookup` | 53–56 | 1 |  |
 | `parseCommand` | 64–109 | 5 | `bare`, `lookup`, `norm` |
 
-## modules/chaos-director/src/director.js · 565 строк
+## modules/chaos-director/src/director.js · 604 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ChaosDirector.constructor` | 61–86 |  | `lines.js:sanitizeName` |
-| `ChaosDirector.ingest` | 91–95 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
-| `ChaosDirector.ingestChat` | 97–106 | 1 | `commands.js:parseCommand` |
-| `ChaosDirector.ingestPaid` | 108–153 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
-| `ChaosDirector.chooseFreeform` | 156–168 | 1 |  |
-| `ChaosDirector.contribute` | 171–179 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
-| `ChaosDirector.firePool` | 182–200 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
-| `ChaosDirector.newOrder` | 204–234 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.resolveArgs` | 237–271 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
-| `ChaosDirector.priority` | 274–277 | 1 |  |
-| `ChaosDirector.update` | 289–350 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
-| `ChaosDirector.defer` | 352–358 | 1 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.start` | 360–377 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.resolveArgs`, `ChaosDirector.startVote` |
-| `ChaosDirector.ack` | 380–415 |  | `ChaosDirector.downgrade`, `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
-| `ChaosDirector.downgrade` | 418–433 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.bestAffordable` | 436–443 | 2 |  |
-| `ChaosDirector.startVote` | 447–457 | 1 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot`, `ChaosDirector.voteOptions` |
-| `ChaosDirector.voteOptions` | 460–469 | 1 |  |
-| `ChaosDirector.finishVote` | 471–488 | 2 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot` |
-| `ChaosDirector.flush` | 493–496 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.finishVote`, `ChaosDirector.firePool` |
-| `ChaosDirector.finalize` | 498–502 | 3 |  |
-| `ChaosDirector.audit` | 505–517 |  |  |
-| `ChaosDirector.drainEvents` | 519–523 |  |  |
-| `ChaosDirector.emit` | 525–527 | 7 |  |
-| `ChaosDirector.emitOrder` | 529–550 | 8 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
-| `ChaosDirector.snapshot` | 552–563 | 3 |  |
+| `ChaosDirector.constructor` | 62–87 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.ingest` | 92–96 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
+| `ChaosDirector.ingestChat` | 98–107 | 1 | `commands.js:parseCommand` |
+| `ChaosDirector.ingestPaid` | 109–154 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.chooseFreeform` | 157–169 | 1 |  |
+| `ChaosDirector.contribute` | 172–180 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
+| `ChaosDirector.firePool` | 183–201 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
+| `ChaosDirector.newOrder` | 205–235 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.resolveArgs` | 238–272 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.priority` | 275–278 | 1 |  |
+| `ChaosDirector.update` | 290–351 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
+| `ChaosDirector.defer` | 353–359 | 1 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.start` | 361–378 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.resolveArgs`, `ChaosDirector.startVote` |
+| `ChaosDirector.ack` | 381–416 |  | `ChaosDirector.downgrade`, `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
+| `ChaosDirector.cancel` | 424–439 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
+| `ChaosDirector.cancelAll` | 442–454 |  | `ChaosDirector.cancel`, `ChaosDirector.emit`, `ChaosDirector.finalize` |
+| `ChaosDirector.downgrade` | 457–472 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.bestAffordable` | 475–482 | 2 |  |
+| `ChaosDirector.startVote` | 486–496 | 1 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot`, `ChaosDirector.voteOptions` |
+| `ChaosDirector.voteOptions` | 499–508 | 1 |  |
+| `ChaosDirector.finishVote` | 510–527 | 2 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot` |
+| `ChaosDirector.flush` | 532–535 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.finishVote`, `ChaosDirector.firePool` |
+| `ChaosDirector.finalize` | 537–541 | 5 |  |
+| `ChaosDirector.audit` | 544–556 |  |  |
+| `ChaosDirector.drainEvents` | 558–562 |  |  |
+| `ChaosDirector.emit` | 564–566 | 8 |  |
+| `ChaosDirector.emitOrder` | 568–589 | 9 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
+| `ChaosDirector.snapshot` | 591–602 | 3 |  |
 
-## modules/chaos-director/src/events.js · 89 строк
+## modules/chaos-director/src/events.js · 90 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `cleanName` | 37–44 | 1 |  |
-| `cleanMessage` | 47–54 | 1 |  |
-| `valueOf` | 57–62 | 1 |  |
-| `normalize` | 70–86 | 8 | `cleanMessage`, `cleanName`, `valueOf` |
-| `isPaid` | 88–88 | 2 |  |
+| `cleanName` | 38–45 | 1 |  |
+| `cleanMessage` | 48–55 | 1 |  |
+| `valueOf` | 58–63 | 1 |  |
+| `normalize` | 71–87 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
+| `isPaid` | 89–89 | 3 |  |
 
 ## modules/chaos-director/src/index.js · 18 строк
 
@@ -2020,15 +2022,15 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 128–131 |  |  |
 | `ytItem` | 195–195 |  |  |
-| `fetch` | 226–230 | 9 |  |
+| `fetch` | 226–230 | 13 |  |
 
-## modules/chaos-director/test/director.test.mjs · 360 строк
+## modules/chaos-director/test/director.test.mjs · 405 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `paid` | 13–14 |  | `events.js:normalize` |
 | `chat` | 15–15 |  | `events.js:normalize` |
-| `run` | 18–29 |  | `host.js:ChaosHost.chaosAlive`, `risk` |
+| `run` | 18–29 |  | `risk` |
 | `risky` | 147–147 |  |  |
 | `risk` | 162–162 | 1 |  |
 | `go` | 278–295 |  |  |
@@ -2111,7 +2113,7 @@ _нет функций_
 |---|---|---|---|
 | `chooseIntent` | 36–60 | 1 |  |
 
-## modules/character-engine/src/lines.js · 317 строк
+## modules/character-engine/src/lines.js · 321 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2123,9 +2125,9 @@ _нет функций_
 | `render` | 263–263 | 1 | `capFirst`, `fill` |
 | `clip` | 274–279 | 2 |  |
 | `cc` | 283–283 |  |  |
-| `sanitizeText` | 297–303 | 3 | `clip` |
-| `isSafeText` | 306–309 | 4 |  |
-| `sanitizeName` | 312–316 | 6 | `isSafeText` |
+| `sanitizeText` | 297–303 | 4 | `clip` |
+| `isSafeText` | 306–309 | 5 |  |
+| `sanitizeName` | 315–320 | 7 | `isSafeText` |
 
 ## modules/character-engine/src/llm.js · 374 строк
 
@@ -2190,7 +2192,7 @@ _нет функций_
 | `pct` | 173–173 | 1 | `clamp01` |
 | `toAppCharacterFields` | 179–194 | 1 | `pct` |
 | `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
-| `r` | 203–203 | 3 | `clamp01` |
+| `r` | 203–203 | 4 | `clamp01` |
 
 ## modules/character-engine/src/prompt.js · 118 строк
 
@@ -2200,17 +2202,17 @@ _нет функций_
 | `buildUserPrompt` | 65–93 | 1 | `level` |
 | `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
 
-## modules/character-engine/test/engine.test.mjs · 289 строк
+## modules/character-engine/test/engine.test.mjs · 291 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `run` | 14–31 |  |  |
 | `fakeLlm` | 108–118 |  | `complete` |
-| `complete` | 113–116 | 1 |  |
+| `complete` | 113–116 | 1 | `donation-host.test.mjs:reply` |
 | `flush` | 120–120 |  |  |
 | `complete` | 152–155 | 1 |  |
 
-## modules/character-engine/test/lines.test.mjs · 135 строк
+## modules/character-engine/test/lines.test.mjs · 137 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2361,6 +2363,83 @@ _нет функций_
 ## modules/core/test/core.test.mjs · 156 строк
 
 _нет функций_
+
+## modules/donations/src/antispam.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fold` | 24–24 | 2 |  |
+| `AntiSpam.constructor` | 28–34 |  |  |
+| `AntiSpam.no` | 36–39 | 1 |  |
+| `AntiSpam.gameplay` | 48–66 |  | `AntiSpam.no`, `fold` |
+| `AntiSpam.message` | 72–88 |  | `fold` |
+
+## modules/donations/src/da-live.js · 140 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationAlertsLive.constructor` | 31–49 |  |  |
+| `DonationAlertsLive.start` | 51–55 |  | `DonationAlertsLive.connect` |
+| `DonationAlertsLive.stop` | 57–65 |  | `DonationAlertsLive.setState` |
+| `DonationAlertsLive.setState` | 67–71 | 3 |  |
+| `DonationAlertsLive.connect` | 73–111 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.lost` | 114–127 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.status` | 129–138 |  |  |
+
+## modules/donations/src/emulator.js · 209 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `json` | 17–21 | 1 |  |
+| `readJson` | 23–40 | 1 |  |
+| `pad` | 42–42 | 1 |  |
+| `daTime` | 44–47 | 1 | `pad` |
+| `FakeDonationAlerts.constructor` | 57–76 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
+| `FakeDonationAlerts.start` | 78–84 |  |  |
+| `FakeDonationAlerts.close` | 86–88 | 1 |  |
+| `FakeDonationAlerts.failNext` | 91–93 |  |  |
+| `FakeDonationAlerts.request` | 95–126 | 1 | `json`, `readJson` |
+| `FakeDonationAlerts.connection` | 128–155 | 1 | `FakeDonationAlerts.close` |
+| `FakeDonationAlerts.donate` | 162–168 |  | `daTime` |
+| `FakeDonationAlerts.dropAll` | 171–174 |  |  |
+| `FakeDonationAlerts.subscribers` | 176–178 |  |  |
+| `sendWebhook` | 189–203 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
+| `emulatedId` | 206–208 | 1 |  |
+
+## modules/donations/src/filter.js · 67 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `squash` | 10–11 | 1 |  |
+| `parseBanwords` | 17–21 | 2 |  |
+| `TextFilter.constructor` | 29–33 |  | `parseBanwords` |
+| `TextFilter.banned` | 35–39 | 2 | `squash` |
+| `TextFilter.text` | 46–51 |  | `TextFilter.banned`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `TextFilter.nameOrNull` | 54–60 | 1 | `TextFilter.banned`, `lines.js:sanitizeName` |
+| `TextFilter.name` | 63–65 |  | `TextFilter.nameOrNull` |
+
+## modules/donations/src/index.js · 13 строк
+
+_нет функций_
+
+## modules/donations/src/webhook.js · 137 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `mac` | 37–39 | 2 |  |
+| `signWebhook` | 47–49 | 1 | `mac` |
+| `verifyWebhook` | 55–72 | 1 | `mac` |
+| `userOf` | 74–77 | 1 |  |
+| `tsOf` | 79–89 | 1 | `donationalerts.js:parseDaTime` |
+| `parseWebhookEvent` | 95–115 | 2 | `events.js:normalize`, `tsOf`, `userOf` |
+| `parseWebhook` | 123–136 | 2 | `parseWebhookEvent` |
+
+## modules/donations/test/donations.test.mjs · 291 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `until` | 14–21 |  |  |
+| `bad` | 84–84 |  | `webhook.js:parseWebhookEvent` |
 
 ## modules/hardcore-governor/adapter/mineflayer.js · 930 строк
 
@@ -2701,32 +2780,39 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/src/api.js · 235 строк
+## modules/show-service/src/api.js · 321 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `statusForAck` | 22–41 | 1 |  |
-| `send` | 43–53 | 2 |  |
-| `readBody` | 55–78 | 1 |  |
-| `apiHandler` | 91–234 | 1 | `control` |
-| `corsFor` | 95–107 | 1 |  |
-| `auth` | 109–117 | 2 | `token.js:verifyToken` |
-| `allow` | 119–128 | 1 |  |
-| `health` | 131–140 | 1 |  |
-| `state` | 142–157 | 1 |  |
-| `control` | 159–188 | 2 | `allow`, `auth`, `readBody`, `send`, `statusForAck` |
-| `handler` | 190–230 | 3 | `auth`, `control`, `corsFor`, `health`, `send`, `state` |
+| `statusForAck` | 29–48 | 1 |  |
+| `send` | 50–60 | 4 |  |
+| `readRaw` | 63–76 | 2 |  |
+| `readBody` | 79–90 | 2 | `readRaw` |
+| `apiHandler` | 104–320 | 1 | `control`, `emulate`, `webhook` |
+| `corsFor` | 109–121 | 1 |  |
+| `auth` | 123–131 | 3 | `token.js:verifyToken` |
+| `allow` | 133–142 | 2 |  |
+| `health` | 145–154 | 1 |  |
+| `state` | 156–171 | 1 |  |
+| `control` | 173–202 | 2 | `allow`, `auth`, `readBody`, `send`, `statusForAck` |
+| `hookAllow` | 204–211 | 1 |  |
+| `webhook` | 214–244 | 2 | `hookAllow`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
+| `emulate` | 247–267 | 2 | `allow`, `auth`, `readBody`, `send`, `webhook.js:parseWebhook`, `withIds` |
+| `withIds` | 261–261 | 1 | `emulator.js:emulatedId` |
+| `handler` | 269–316 | 3 | `auth`, `control`, `corsFor`, `emulate`, `health`, `send`, `state`, `webhook` |
 
-## modules/show-service/src/config.js · 119 строк
+## modules/show-service/src/config.js · 188 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `int` | 39–45 | 2 |  |
-| `flag` | 47–53 | 1 |  |
-| `list` | 55–62 | 1 |  |
-| `secretOk` | 64–66 | 1 |  |
-| `configFromEnv` | 72–93 |  | `directorFromEnv`, `int`, `list`, `secretOk` |
-| `directorFromEnv` | 95–118 | 1 | `flag`, `int`, `llm.js:clientFromEnv` |
+| `int` | 59–65 | 3 |  |
+| `flag` | 67–73 | 2 |  |
+| `list` | 75–82 | 1 |  |
+| `secretOk` | 84–86 | 2 |  |
+| `configFromEnv` | 92–114 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `secretOk` |
+| `ratesFromEnv` | 117–127 | 1 |  |
+| `donationsFromEnv` | 129–162 | 1 | `filter.js:parseBanwords`, `flag`, `int`, `ratesFromEnv`, `secretOk` |
+| `directorFromEnv` | 164–187 | 1 | `flag`, `int`, `llm.js:clientFromEnv` |
 
 ## modules/show-service/src/director-host.js · 291 строк
 
@@ -2750,12 +2836,45 @@ _нет функций_
 | `DirectorHost.state` | 263–266 | 3 |  |
 | `DirectorHost.status` | 269–289 |  | `DirectorHost.state`, `summary` |
 
+## modules/show-service/src/donation-host.js · 469 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `botRisk` | 61–75 | 1 |  |
+| `donationTitle` | 77–89 | 1 |  |
+| `bump` | 91–91 | 3 |  |
+| `intake` | 92–92 | 3 |  |
+| `DonationHost.constructor` | 108–145 |  | `DonationHost.accept`, `intake` |
+| `DonationHost.start` | 147–150 |  | `DonationHost.loop` |
+| `DonationHost.stop` | 152–156 |  |  |
+| `DonationHost.time` | 159–161 | 3 |  |
+| `DonationHost.pluginFlags` | 164–168 | 2 |  |
+| `DonationHost.gate` | 171–177 | 5 | `DonationHost.pluginFlags` |
+| `DonationHost.accept` | 187–209 | 1 | `DonationHost.drainBus`, `DonationHost.gate`, `DonationHost.loop`, `intake` |
+| `DonationHost.rejected` | 212–214 |  | `bump`, `intake` |
+| `DonationHost.drainBus` | 216–223 | 1 | `DonationHost.flushEvents`, `DonationHost.paid`, `DonationHost.time`, `events.js:isPaid` |
+| `DonationHost.paid` | 225–267 | 1 | `DonationHost.gate`, `DonationHost.publishDonation`, `bump` |
+| `DonationHost.loop` | 271–281 | 2 | `DonationHost.cancelAll`, `DonationHost.chaosAlive`, `DonationHost.flushEvents`, `DonationHost.gate`, `DonationHost.live`, `DonationHost.send`, `DonationHost.time`, `botRisk` |
+| `DonationHost.onMode` | 284–287 |  | `DonationHost.cancelAll`, `DonationHost.gate`, `DonationHost.live` |
+| `DonationHost.live` | 289–291 | 2 |  |
+| `DonationHost.cancelAll` | 293–297 | 2 | `DonationHost.flushEvents`, `DonationHost.time` |
+| `DonationHost.chaosAlive` | 299–305 | 1 |  |
+| `DonationHost.worldParams` | 308–324 | 1 |  |
+| `DonationHost.send` | 326–335 | 1 | `DonationHost.onAck`, `DonationHost.worldParams` |
+| `DonationHost.onAck` | 337–350 | 1 | `DonationHost.flushEvents`, `bump` |
+| `DonationHost.owns` | 353–357 |  |  |
+| `DonationHost.flushEvents` | 361–366 | 4 | `DonationHost.donationEvent`, `DonationHost.publishChaos`, `DonationHost.publishDonation` |
+| `DonationHost.donationEvent` | 368–386 | 1 | `donationTitle` |
+| `DonationHost.publishDonation` | 388–393 | 2 |  |
+| `DonationHost.publishChaos` | 395–431 | 1 |  |
+| `DonationHost.status` | 435–467 |  | `DonationHost.gate`, `DonationHost.pluginFlags` |
+
 ## modules/show-service/src/env.js · 66 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `parseEnv` | 15–53 | 1 |  |
-| `loadEnv` | 60–65 |  | `parseEnv` |
+| `loadEnv` | 60–65 | 1 | `parseEnv` |
 
 ## modules/show-service/src/events.js · 35 строк
 
@@ -2765,24 +2884,24 @@ _нет функций_
 | `EventLog.push` | 13–18 | 1 |  |
 | `EventLog.since` | 24–33 |  | `EventLog.push` |
 
-## modules/show-service/src/index.js · 12 строк
+## modules/show-service/src/index.js · 13 строк
 
 _нет функций_
 
-## modules/show-service/src/service.js · 201 строк
+## modules/show-service/src/service.js · 228 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 41–193 |  | `api.js:apiHandler`, `chaosForUpstream`, `close`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler`, `token.js:verifyToken` |
-| `flushSoon` | 68–72 | 2 |  |
-| `flush` | 73–81 | 1 |  |
-| `mirrorMode` | 83–90 | 1 |  |
-| `publish` | 126–130 |  | `flushSoon` |
-| `notFound` | 133–138 | 1 |  |
-| `extraState` | 139–139 |  |  |
-| `setExtraState` | 183–185 | 1 |  |
-| `close` | 186–191 | 1 |  |
-| `chaosForUpstream` | 196–200 | 1 |  |
+| `startShowService` | 44–220 |  | `api.js:apiHandler`, `chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` +1 |
+| `flushSoon` | 72–76 | 2 |  |
+| `flush` | 77–85 | 1 |  |
+| `mirrorMode` | 87–95 | 1 |  |
+| `publish` | 133–137 |  | `flushSoon` |
+| `notFound` | 140–145 | 1 |  |
+| `extraState` | 146–146 |  |  |
+| `setExtraState` | 209–211 | 1 |  |
+| `close` | 212–218 | 1 |  |
+| `chaosForUpstream` | 223–227 | 1 |  |
 
 ## modules/show-service/src/static.js · 85 строк
 
@@ -2792,7 +2911,7 @@ _нет функций_
 | `staticHandler` | 46–66 | 1 | `resolveStatic`, `serve` |
 | `serve` | 68–84 | 1 |  |
 
-## modules/show-service/src/upstream.js · 120 строк
+## modules/show-service/src/upstream.js · 121 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2804,10 +2923,10 @@ _нет функций_
 | `Upstream.state` | 83–85 |  |  |
 | `Upstream.world` | 87–89 |  |  |
 | `Upstream.open` | 91–93 |  |  |
-| `Upstream.control` | 99–104 |  |  |
-| `Upstream.status` | 107–118 |  |  |
+| `Upstream.control` | 100–105 |  |  |
+| `Upstream.status` | 108–119 |  |  |
 
-## modules/show-service/test/config.test.mjs · 115 строк
+## modules/show-service/test/config.test.mjs · 136 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2827,6 +2946,24 @@ _нет функций_
 | `tokens` | 157–160 | 1 |  |
 | `startPair` | 162–200 |  | `adapters.test.mjs:fetch`, `close`, `fakePaper`, `tokens`, `until` |
 | `close` | 193–198 | 2 |  |
+
+## modules/show-service/test/donation-host.test.mjs · 406 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `don` | 13–13 |  | `events.js:normalize` |
+| `fakeUpstream` | 15–30 | 1 | `control`, `setReply` |
+| `reply` | 17–17 | 2 |  |
+| `setReply` | 22–24 | 1 |  |
+| `control` | 25–28 | 1 | `reply` |
+| `makeHost` | 32–56 |  | `fakeUpstream` |
+| `step` | 46–51 | 1 |  |
+| `run` | 52–54 |  | `step` |
+| `sleep` | 250–250 | 1 |  |
+| `until` | 251–259 |  | `sleep` |
+| `fakePlugin` | 261–295 |  | `close`, `server.js:startBridgeServer` |
+| `close` | 290–293 | 1 |  |
+| `post` | 316–316 |  | `adapters.test.mjs:fetch` |
 
 ## modules/show-service/test/service.test.mjs · 293 строк
 
@@ -2870,23 +3007,23 @@ _нет функций_
 | `VoteBoard.update` | 210–215 |  |  |
 | `VoteBoard.left` | 218–222 |  |  |
 
-## modules/stream-overlay/src/bridge-feed.js · 293 строк
+## modules/stream-overlay/src/bridge-feed.js · 302 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `str` | 58–62 | 5 |  |
-| `num` | 64–66 | 1 |  |
-| `isObj` | 68–68 | 3 |  |
-| `listText` | 71–74 | 1 | `str` |
-| `detail` | 77–89 | 1 | `isObj`, `str` |
-| `targetOf` | 91–94 | 1 | `isObj`, `str` |
-| `BridgeFeed.constructor` | 97–107 |  |  |
-| `BridgeFeed.apply` | 115–208 |  | `BridgeFeed.chaos`, `BridgeFeed.hudEvent`, `BridgeFeed.modeEvent`, `isObj`, `listText`, `num`, `str` |
-| `BridgeFeed.chaos` | 210–249 | 1 | `BridgeFeed.closeOrder`, `detail`, `str`, `targetOf` |
-| `BridgeFeed.closeOrder` | 251–254 | 1 |  |
-| `BridgeFeed.modeEvent` | 256–260 | 1 |  |
-| `BridgeFeed.hudEvent` | 262–265 | 1 |  |
-| `BridgeFeed.entities` | 272–291 |  |  |
+| `str` | 62–66 | 5 |  |
+| `num` | 68–70 | 1 |  |
+| `isObj` | 72–72 | 3 |  |
+| `listText` | 75–78 | 1 | `str` |
+| `detail` | 81–93 | 1 | `isObj`, `str` |
+| `targetOf` | 95–98 | 1 | `isObj`, `str` |
+| `BridgeFeed.constructor` | 101–111 |  |  |
+| `BridgeFeed.apply` | 119–212 |  | `BridgeFeed.chaos`, `BridgeFeed.hudEvent`, `BridgeFeed.modeEvent`, `isObj`, `listText`, `num`, `str` |
+| `BridgeFeed.chaos` | 214–258 | 1 | `BridgeFeed.closeOrder`, `detail`, `str`, `targetOf` |
+| `BridgeFeed.closeOrder` | 260–263 | 1 |  |
+| `BridgeFeed.modeEvent` | 265–269 | 1 |  |
+| `BridgeFeed.hudEvent` | 271–274 | 1 |  |
+| `BridgeFeed.entities` | 281–300 |  |  |
 
 ## modules/stream-overlay/src/live-worker.js · 76 строк
 
@@ -2991,12 +3128,13 @@ _нет функций_
 |---|---|---|---|
 | `order` | 5–5 |  |  |
 
-## modules/stream-overlay/test/bridge-feed.test.mjs · 109 строк
+## modules/stream-overlay/test/bridge-feed.test.mjs · 135 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `msg` | 7–7 |  |  |
 | `feed` | 40–42 |  |  |
+| `feed` | 113–115 |  |  |
 
 ## modules/stream-overlay/test/overlay.test.mjs · 126 строк
 
@@ -3836,6 +3974,18 @@ _нет функций_
 | `check` | 63–63 |  |  |
 | `runChecks` | 185–199 |  |  |
 
+## scripts/donation-emulator.mjs · 145 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseArgs` | 31–43 | 1 |  |
+| `rng` | 46–55 | 1 |  |
+| `need` | 57–61 | 1 |  |
+| `donation` | 63–74 | 1 |  |
+| `emulate` | 77–89 | 1 | `adapters.test.mjs:fetch` |
+| `report` | 91–96 | 1 |  |
+| `main` | 98–134 |  | `donation`, `emulate`, `env.js:loadEnv`, `need`, `parseArgs`, `persona.js:r`, `report`, `rng`, `token.js:issueToken` |
+
 ## scripts/e2e/app-electron.mjs · 328 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -3914,6 +4064,12 @@ _нет функций_
 | `stamp` | 38–38 | 1 |  |
 | `stop` | 41–47 |  | `stamp` |
 
+## scripts/test/donation-emulator.test.mjs · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 14–18 |  |  |
+
 ## scripts/test/gen-code-map.test.mjs · 64 строк
 
 _нет функций_
@@ -3975,6 +4131,25 @@ _нет функций_
 | `check` | 647–650 | 3 |  |
 | `scene` | 680–690 | 1 | `check`, `runScene` |
 
+## server-pack/scripts/donations-e2e.mjs · 558 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `stat` | 44–49 | 1 | `q` |
+| `q` | 47–47 | 1 |  |
+| `main` | 51–550 |  | `api`, `check`, `donationEv`, `hotbar`, `lat`, `opt`, `paper-it.mjs:connectBot`, `paper-it.mjs:freePort`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar` +10 |
+| `opt` | 53–56 | 1 |  |
+| `check` | 66–69 | 1 |  |
+| `lat` | 71–71 | 2 |  |
+| `api` | 168–173 | 3 | `adapters.test.mjs:fetch` |
+| `state` | 174–174 | 1 | `api` |
+| `waitFeed` | 175–175 | 2 | `paper-it.mjs:until` |
+| `donationEv` | 176–176 | 2 | `waitFeed` |
+| `timedEv` | 178–182 | 1 | `donationEv`, `lat` |
+| `pluginStats` | 183–190 | 1 |  |
+| `sumMap` | 191–191 | 1 |  |
+| `hotbar` | 214–214 | 1 |  |
+
 ## server-pack/scripts/fetch-paper.mjs · 68 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -3987,9 +4162,9 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 61–61 | 11 |  |
-| `until` | 64–72 | 12 | `sleep` |
-| `freePort` | 74–83 | 2 |  |
+| `sleep` | 61–61 | 12 |  |
+| `until` | 64–72 | 14 | `sleep` |
+| `freePort` | 74–83 | 3 |  |
 | `hdist` | 85–85 | 1 |  |
 | `viewAngle` | 91–99 | 1 |  |
 | `percentile` | 101–107 | 1 |  |
@@ -4000,11 +4175,11 @@ _нет функций_
 | `Paper.waitLine` | 152–161 | 2 | `until` |
 | `Paper.query` | 164–168 | 1 | `Paper.command`, `Paper.waitLine` |
 | `Paper.stop` | 170–177 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 180–186 | 3 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 188–193 | 3 |  |
-| `prepareServer` | 199–244 | 2 | `sub` |
+| `paperBuild` | 180–186 | 4 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 188–193 | 4 |  |
+| `prepareServer` | 199–244 | 3 | `sub` |
 | `sub` | 235–238 | 1 |  |
-| `connectBot` | 248–273 | 3 | `fail` |
+| `connectBot` | 248–273 | 4 | `fail` |
 | `fail` | 253–258 | 1 |  |
 | `item` | 275–278 | 2 |  |
 | `hotbar` | 279–279 | 1 | `item` |

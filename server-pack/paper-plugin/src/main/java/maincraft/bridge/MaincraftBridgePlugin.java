@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import maincraft.bridge.chaos.ChaosConfig;
 import maincraft.bridge.chaos.ChaosHost;
+import maincraft.bridge.chaos.DonationPolicy;
 import maincraft.bridge.director.DirectorHost;
 import maincraft.bridge.hub.BridgeHub;
 import maincraft.bridge.hub.ControlHandler;
@@ -70,6 +71,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
     private WsServer server;
     private BridgeHub hub;
     private ChaosHost chaos;
+    private DonationPolicy donations;
     private DirectorHost director;
     private WorldSampler sampler;
     private BukkitTask task;
@@ -110,8 +112,13 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
                 prot.isEmpty() ? defaults.protectedItems() : Set.copyOf(prot),
                 surge.isEmpty() ? defaults.surgeKinds() : List.copyOf(surge),
                 seed != 0 ? seed : System.nanoTime());
+        // флаги донатов: переменные окружения сильнее config.yml (как MAINCRAFT_MODE)
+        donations = new DonationPolicy(
+                DonationPolicy.parseFlag(envOr("MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY", String.valueOf(c.getBoolean("donations.triggerGameplay", false))), false),
+                DonationPolicy.parseFlag(envOr("MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD", String.valueOf(c.getBoolean("donations.showTextInWorld", false))), false));
+        getLogger().info("донаты: в игру — " + (donations.triggerGameplay() ? "да" : "нет") + ", текст в мире — " + (donations.showTextInWorld() ? "да" : "нет"));
         chaos = new ChaosHost(cc, new ChaosHost.Keys(chaosKey, nemesisKey, new NamespacedKey(this, "mutation"), new NamespacedKey(this, "curse")),
-                sampler::streamer, this::publish, Bukkit::getCurrentTick, () -> hub != null && hub.isShow());
+                sampler::streamer, this::publish, Bukkit::getCurrentTick, () -> hub != null && hub.isShow(), donations);
 
         DirectorHost.Config dd = DirectorHost.Config.defaults();
         DirectorHost.Config dc = new DirectorHost.Config(
@@ -372,6 +379,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         d.addProperty("streamer", p == null ? null : p.getName());
         d.addProperty("mode", hub.mode());
         d.addProperty("director", director.alive());
+        d.add("donations", donations.toJson());
         publish("telemetry.server", d);
         refreshHealth();
     }
@@ -428,6 +436,22 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
             if (!r.ok()) sender.sendMessage(Component.text("режим: clean или show", NamedTextColor.RED));
             else sender.sendMessage(Component.text("режим: " + Protocol.modeLabel(hub.mode()) + (r.error() != null ? " (уборка: " + r.error() + ")" : ""),
                     "show".equals(hub.mode()) ? NamedTextColor.GOLD : NamedTextColor.GREEN));
+            return true;
+        }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("donations")) {
+            // /bridge donations [gameplay|text on|off] — до перезапуска, как /bridge mode
+            if (args.length >= 3) {
+                String which = args[1].toLowerCase(java.util.Locale.ROOT);
+                String raw = args[2].toLowerCase(java.util.Locale.ROOT);
+                boolean known = raw.equals("on") || raw.equals("off");
+                if (!known || !(which.equals("gameplay") || which.equals("text"))) {
+                    sender.sendMessage(Component.text("донаты: /bridge donations [gameplay|text on|off]", NamedTextColor.RED));
+                    return true;
+                }
+                if (which.equals("gameplay")) donations.setTriggerGameplay(raw.equals("on"));
+                else donations.setShowTextInWorld(raw.equals("on"));
+            }
+            sender.sendMessage(Component.text("донаты: " + donations.toJson(), NamedTextColor.AQUA));
             return true;
         }
         Player p = sampler.streamer();

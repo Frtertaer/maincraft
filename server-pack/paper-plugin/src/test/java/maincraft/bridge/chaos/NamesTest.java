@@ -30,6 +30,8 @@ class NamesTest {
         assertEquals("a".repeat(24), Names.sanitizeName("a".repeat(30)));
         assertNull(Names.sanitizeName("!!!"));
         assertNull(Names.sanitizeName("blyad сука"));
+        assertNull(Names.sanitizeName("vk.com/spam"), "ссылка не становится именем после чистки точек");
+        assertNull(Names.sanitizeName("@streamer"), "упоминание — тоже");
         assertEquals("Гроза", Names.name("Гроза", "donor"));
         assertEquals("donor", Names.name("@@@", "donor"));
         assertEquals("Немезида", Names.name(null, null));

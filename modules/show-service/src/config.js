@@ -21,11 +21,31 @@
  * | CE_LLM_PROVIDER … | none | LLM для реплик мобов (character-engine/src/llm.js): anthropic, openai, ollama |
  * | SHOW_LLM_TIMEOUT_MS | 4000 | таймаут запроса LLM |
  * | SHOW_LLM_DEADLINE_MS | 1500 | сколько реплика ждёт LLM; потом звучит детерминированный фолбэк |
+ * | SHOW_DONATIONS | 0 | 1 — очередь донатов в сервисе (вебхук, DonationAlerts, эмулятор) |
+ * | SHOW_DONATIONS_TRIGGER_GAMEPLAY | 0 | donations.triggerGameplay: 1 — донаты запускают воздействия в игре (только SHOW MODE) |
+ * | SHOW_DONATIONS_SHOW_TEXT_IN_WORLD | 0 | donations.showTextInWorld: 1 — текст и ник зрителя могут попасть в мир |
+ * | SHOW_DONATIONS_WEBHOOK_SECRET | — | секрет подписи вебхука (≥ 32 байт, свой); нет — вебхук выключен |
+ * | SHOW_DONATIONS_EMULATOR | 0 | 1 — POST /api/v1/donations/emulate (роль app): донаты без денег |
+ * | DONATIONALERTS_TOKEN | — | OAuth-токен стримера DonationAlerts; нет — DonationAlerts выключен |
+ * | DONATIONALERTS_API, DONATIONALERTS_SOCKET | официальные | адреса API и Centrifugo (для эмулятора) |
+ * | SHOW_DONATIONS_PER_VIEWER_PER_MIN | 3 | воздействий в игре от одного зрителя за минуту |
+ * | SHOW_DONATIONS_PER_MIN | 20 | воздействий в игре от всех донатов за минуту |
+ * | SHOW_DONATIONS_QUEUE_MAX | 12 | живых заказов в очереди; сверх — только оверлей |
+ * | SHOW_DONATIONS_MIN_RUB | 0 | донат дешевле — только оверлей |
+ * | SHOW_DONATIONS_TEXT_MIN_RUB | 0 | текст доната на оверлее — от этой суммы |
+ * | SHOW_DONATIONS_DUP_WINDOW_S | 120 | тот же текст от того же зрителя за это время скрыт |
+ * | SHOW_DONATIONS_BANWORDS | — | стоп-слова через запятую |
+ * | SHOW_DONATIONS_RATES | — | курсы к рублю поверх стандартных: USD=92,EUR=99 |
+ * | SHOW_DONATIONS_SEED | donations | сид режиссёра донатов |
+ * | SHOW_DONATIONS_BOT_NAME | MAINCRAFT_STREAMER или «бот» | имя бота в текстах воздействий |
  */
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { MIN_SECRET_BYTES } from "../../bridge/src/token.js";
 import { clientFromEnv } from "../../character-engine/src/llm.js";
+import { RATES } from "../../chaos-director/src/events.js";
+import { DA_API, DA_SOCKET } from "../../chaos-director/src/adapters/donationalerts.js";
+import { parseBanwords } from "../../donations/src/filter.js";
 
 export const SERVICE_NAME = "maincraft-show";
 export const SERVICE_VERSION = "0.1.0";
@@ -89,6 +109,55 @@ export function configFromEnv(env) {
     restControlPerSec: 2,
     staticRoot: MODULES_ROOT,
     director: directorFromEnv(env),
+    donations: donationsFromEnv(env, apiSecret, bridgeSecret),
+  };
+}
+
+/** "USD=92,EUR=99" → курсы поверх RATES; ошибка называет переменную. */
+function ratesFromEnv(raw) {
+  if (raw === undefined || raw === "") return { ...RATES };
+  const out = { ...RATES };
+  for (const part of String(raw).split(",")) {
+    const m = /^\s*([A-Za-z]{3,4})\s*=\s*([\d.]+)\s*$/.exec(part);
+    const v = m ? Number(m[2]) : NaN;
+    if (!m || !Number.isFinite(v) || v <= 0 || v > 1e6) throw new ConfigError("SHOW_DONATIONS_RATES: список вида USD=92,EUR=99");
+    out[m[1].toUpperCase()] = v;
+  }
+  return out;
+}
+
+function donationsFromEnv(env, apiSecret, bridgeSecret) {
+  const webhookSecret = env.SHOW_DONATIONS_WEBHOOK_SECRET || null;
+  if (webhookSecret && !secretOk(webhookSecret)) throw new ConfigError(`SHOW_DONATIONS_WEBHOOK_SECRET: секрет от ${MIN_SECRET_BYTES} байт`);
+  if (webhookSecret && (webhookSecret === apiSecret || webhookSecret === bridgeSecret)) {
+    throw new ConfigError("SHOW_DONATIONS_WEBHOOK_SECRET должен отличаться от SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET");
+  }
+  const daToken = env.DONATIONALERTS_TOKEN || null;
+  const api = env.DONATIONALERTS_API || DA_API;
+  const socketUrl = env.DONATIONALERTS_SOCKET || DA_SOCKET;
+  if (!/^https?:\/\/[^/\s]+\/\S*$/.test(api)) throw new ConfigError("DONATIONALERTS_API: адрес http(s)://…/api/v1");
+  if (!/^wss?:\/\/[^/\s]+\/\S*$/.test(socketUrl)) throw new ConfigError("DONATIONALERTS_SOCKET: адрес ws(s)://…");
+  const seed = env.SHOW_DONATIONS_SEED || "donations";
+  if (seed.length > 64) throw new ConfigError("SHOW_DONATIONS_SEED: не длиннее 64 символов");
+  return {
+    enabled: flag(env, "SHOW_DONATIONS", false),
+    triggerGameplay: flag(env, "SHOW_DONATIONS_TRIGGER_GAMEPLAY", false),
+    showTextInWorld: flag(env, "SHOW_DONATIONS_SHOW_TEXT_IN_WORLD", false),
+    webhookSecret,
+    emulator: flag(env, "SHOW_DONATIONS_EMULATOR", false),
+    da: daToken ? { token: daToken, api, socketUrl } : null,
+    seed,
+    botName: (env.SHOW_DONATIONS_BOT_NAME || env.MAINCRAFT_STREAMER || "бот").slice(0, 32),
+    antispam: {
+      perViewerPerMin: int(env, "SHOW_DONATIONS_PER_VIEWER_PER_MIN", 3, 1, 60),
+      perMin: int(env, "SHOW_DONATIONS_PER_MIN", 20, 1, 600),
+      queueMax: int(env, "SHOW_DONATIONS_QUEUE_MAX", 12, 1, 200),
+      minRub: int(env, "SHOW_DONATIONS_MIN_RUB", 0, 0, 1_000_000),
+      textMinRub: int(env, "SHOW_DONATIONS_TEXT_MIN_RUB", 0, 0, 1_000_000),
+      dupWindowSec: int(env, "SHOW_DONATIONS_DUP_WINDOW_S", 120, 0, 3600),
+    },
+    banwords: parseBanwords(env.SHOW_DONATIONS_BANWORDS),
+    rates: ratesFromEnv(env.SHOW_DONATIONS_RATES),
   };
 }
 

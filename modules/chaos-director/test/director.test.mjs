@@ -357,3 +357,48 @@ test("Замена ждёт не дольше substituteWaitSec, потом — 
   assert.equal(a.inFlight, 0);
   assert.ok(cd.latencies[0] <= 30 + 10 + 1, `задержка ${cd.latencies[0]}`);
 });
+
+test("Отмена: cancel и cancelAll — копилка, ожидание и исполнение; донаты не теряются, жетоны вернулись", () => {
+  const cd = new ChaosDirector({ seed: "cancel" });
+  cd.ingest(paid("!немезида Гриша", 600, "А"), 0); // заказ
+  cd.ingest(paid("!проклятие еда", 100, "Б"), 0); // копилка (цена 250)
+  cd.ingest(paid("!мутация берсерк", 400, "В"), 0); // заказ: ждёт паузу между опасными
+  const actions = [];
+  for (let t = 0.25; t <= 12 && !actions.length; t += 0.25) actions.push(...cd.update(t));
+  const nemesis = actions.find((a) => a.effect === "nemesis");
+  assert.ok(nemesis, "немезида после предупреждения ушла хосту");
+  assert.equal(cd.snapshot().queue.find((q) => q.effect === "boss_mutation").status, "deferred");
+  cd.drainEvents();
+  const tokens = cd.limiter.tokens;
+  // хост отказал окончательно — отмена одного заказа
+  assert.equal(cd.cancel(nemesis.id, "donations_off"), true);
+  assert.ok(cd.limiter.tokens > tokens, "жетоны опасности возвращены");
+  assert.equal(cd.cancel(nemesis.id, "donations_off"), false, "второй раз — нечего отменять");
+  assert.equal(cd.ack(nemesis.id, { ok: true }), false, "ack отменённого ничего не меняет");
+  // переход в CLEAN RUN — всё остальное
+  assert.equal(cd.cancelAll(cd.t + 0.5, "clean_mode"), 1, "в очереди оставалась мутация");
+  const ev = cd.drainEvents();
+  const cancelled = ev.filter((e) => e.t === "chaos" && e.status === "cancelled");
+  assert.deepEqual(cancelled.map((e) => [e.effect, e.reason]), [["nemesis", "donations_off"], ["boss_mutation", "clean_mode"]]);
+  assert.ok(ev.some((e) => e.t === "pool" && e.status === "cancelled" && e.effect === "inventory_curse"));
+  const audit = cd.audit();
+  assert.equal(audit.lost, 0);
+  assert.equal(audit.inFlight, 0);
+  assert.deepEqual(audit.byState, { cancelled: 3 });
+  assert.equal(cd.stats.cancelled, 3);
+  assert.deepEqual(cd.snapshot().queue, []);
+  assert.deepEqual(cd.snapshot().pools, {});
+  assert.ok(cd.log.some((l) => l.kind === "cancel" && l.reason === "clean_mode"));
+});
+
+test("Отмена: голосование и заказы в ожидании; cancelAll на пустом режиссёре", () => {
+  const cd = new ChaosDirector({ seed: "cancel-vote" });
+  assert.equal(cd.cancelAll(0, "clean_mode"), 0);
+  cd.ingest(paid("!голосование", 500, "А"), 0);
+  for (let t = 0.25; t <= 1; t += 0.25) cd.update(t);
+  assert.ok(cd.vote, "голосование идёт");
+  cd.cancelAll(1.5, "clean_mode");
+  assert.equal(cd.vote, null);
+  assert.equal(cd.audit().byState.cancelled, 1);
+  assert.equal(cd.audit().lost, 0);
+});

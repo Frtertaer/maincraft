@@ -10,13 +10,20 @@
  *   GET  /api/v1/events?after=&limit=&types=   последние события (хаос, донаты, режим, личности, связь)
  *   POST /api/v1/mode   {mode}                       → ack сервера
  *   POST /api/v1/chaos  {effect, params, amount?}    → ack сервера (только в SHOW MODE)
+ *   POST /api/v1/donations/webhook[/boosty]          подпись X-Maincraft-Signature вместо токена: донат(ы) в очередь
+ *   POST /api/v1/donations/emulate {user, amount, …} роль app, только с SHOW_DONATIONS_EMULATOR=1: донат без денег
  */
 import { verifyToken } from "../../bridge/src/token.js";
 import { MODES } from "../../bridge/src/protocol.js";
+import { verifyWebhook, parseWebhook, SIGNATURE_HEADER } from "../../donations/src/webhook.js";
+import { emulatedId } from "../../donations/src/emulator.js";
 import { API_PREFIX, SERVICE_NAME, SERVICE_VERSION } from "./config.js";
 
 const MAX_BODY = 16 * 1024;
 const CHAOS_SOURCES = new Set(["app", "site", "donation", "chat", "vote", "director"]);
+/** Вебхук донатов: общее ведро запросов (сервис за прокси — адрес клиента у всех один). */
+const WEBHOOK_PER_SEC = 20;
+const WEBHOOK_BURST = 40;
 
 /** Отказ команды → HTTP-статус: тело всегда ack как есть. */
 export function statusForAck(ack) {
@@ -52,7 +59,8 @@ function send(res, status, body, cors) {
   res.end(text);
 }
 
-function readBody(req) {
+/** Тело как есть (байты): вебхук подписывает именно их. */
+function readRaw(req) {
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;
@@ -62,19 +70,23 @@ function readBody(req) {
       if (size > MAX_BODY) over = true;
       else chunks.push(c);
     });
-    req.on("end", () => {
-      if (over) return resolve({ error: "too_big" });
-      const text = Buffer.concat(chunks).toString("utf8");
-      if (!text) return resolve({ value: {} });
-      try {
-        const v = JSON.parse(text);
-        resolve(v && typeof v === "object" && !Array.isArray(v) ? { value: v } : { error: "bad_json" });
-      } catch {
-        resolve({ error: "bad_json" });
-      }
-    });
+    req.on("end", () => resolve(over ? { error: "too_big" } : { buf: Buffer.concat(chunks) }));
     req.on("error", () => resolve({ error: "aborted" }));
   });
+}
+
+/** Тело JSON-объектом: {value} или {error: too_big | bad_json | aborted}. */
+async function readBody(req) {
+  const raw = await readRaw(req);
+  if (raw.error) return raw;
+  const text = raw.buf.toString("utf8");
+  if (!text) return { value: {} };
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" && !Array.isArray(v) ? { value: v } : { error: "bad_json" };
+  } catch {
+    return { error: "bad_json" };
+  }
 }
 
 /**
@@ -87,10 +99,12 @@ function readBody(req) {
  * @param {() => number} o.now
  * @param {number} o.startedAt
  * @param {() => object} [o.extra] дополнительные поля /state (очередь донатов, Директор сервиса)
+ * @param {import("./donation-host.js").DonationHost|null} [o.donations] очередь донатов (SHOW_DONATIONS=1)
  */
-export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}) }) {
+export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null }) {
   const buckets = new Map(); // токен (sub или роль) → {tokens, at}
-  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0 };
+  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0 };
+  const hook = { tokens: WEBHOOK_BURST, at: now() };
 
   const corsFor = (req) => {
     const origin = req.headers.origin;
@@ -99,7 +113,7 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     if (!allowAll && !cfg.cors.includes(origin)) return {};
     return {
       "access-control-allow-origin": allowAll ? "*" : origin,
-      "access-control-allow-headers": "authorization, content-type",
+      "access-control-allow-headers": "authorization, content-type, x-maincraft-signature",
       "access-control-allow-methods": "GET, POST, OPTIONS",
       "access-control-max-age": "600",
       ...(allowAll ? {} : { vary: "origin" }),
@@ -187,6 +201,71 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     send(res, statusForAck(ack), ack, cors);
   }
 
+  const hookAllow = () => {
+    const t = now();
+    hook.tokens = Math.min(WEBHOOK_BURST, hook.tokens + ((t - hook.at) / 1000) * WEBHOOK_PER_SEC);
+    hook.at = t;
+    if (hook.tokens < 1) return false;
+    hook.tokens -= 1;
+    return true;
+  };
+
+  /** Вебхук: подпись по байтам тела, потом разбор; ответ — сколько принято (обработка — сразу, в очереди). */
+  async function webhook(req, res, cors, preset) {
+    const via = preset === "boosty" ? "boosty" : "webhook";
+    if (!donations?.cfg.webhookSecret) return send(res, 404, { ok: false, reason: "webhook_off" }, cors);
+    stats.webhooks++;
+    if (!hookAllow()) {
+      stats.rateLimited++;
+      donations.rejected(via, "rate_limited");
+      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
+    }
+    const raw = await readRaw(req);
+    if (raw.error) return send(res, raw.error === "too_big" ? 413 : 400, { ok: false, reason: raw.error }, cors);
+    const v = verifyWebhook(donations.cfg.webhookSecret, req.headers[SIGNATURE_HEADER], raw.buf, Math.floor(now() / 1000));
+    if (!v.ok) {
+      donations.rejected(via, v.reason);
+      return send(res, 401, { ok: false, reason: v.reason }, cors);
+    }
+    let payload;
+    try {
+      payload = JSON.parse(raw.buf.toString("utf8"));
+    } catch {
+      donations.rejected(via, "bad_json");
+      return send(res, 400, { ok: false, reason: "bad_json" }, cors);
+    }
+    const { events: list, errors } = parseWebhook(payload, { preset, now: now(), rates: donations.cfg.rates });
+    if (!list.length) {
+      donations.rejected(via, errors[0]?.reason ?? "empty");
+      return send(res, 400, { ok: false, reason: "bad_request", errors }, cors);
+    }
+    const r = donations.accept(list, via);
+    send(res, 200, { ok: true, ...r, errors }, cors);
+  }
+
+  /** Эмулятор: донат без денег от владельца (роль app). id можно не давать. */
+  async function emulate(req, res, cors) {
+    if (!donations?.cfg.emulator) return send(res, 404, { ok: false, reason: "emulator_off" }, cors);
+    const a = auth(req, true);
+    if (!a.ok) {
+      stats.unauthorized++;
+      return send(res, a.status, { ok: false, reason: a.reason }, cors);
+    }
+    const body = await readBody(req);
+    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
+    if (!allow(a.key)) {
+      stats.rateLimited++;
+      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
+    }
+    const b = body.value;
+    const withIds = (e) => (e && typeof e === "object" && !Array.isArray(e) && e.id == null ? { ...e, id: emulatedId() } : e);
+    const payload = Array.isArray(b.events) ? { events: b.events.map(withIds) } : withIds(b);
+    const { events: list, errors } = parseWebhook(payload, { preset: "emulator", now: now(), rates: donations.cfg.rates });
+    if (!list.length) return send(res, 400, { ok: false, reason: "bad_request", errors }, cors);
+    const r = donations.accept(list, "emulator");
+    send(res, 200, { ok: true, ...r, ids: list.map((e) => `${e.source}:${e.id}`), errors }, cors);
+  }
+
   const handler = (req, res, url) => {
     if (!url.pathname.startsWith(API_PREFIX + "/")) return false;
     const path = url.pathname.slice(API_PREFIX.length);
@@ -217,6 +296,13 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
         const types = typesRaw ? new Set(typesRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null;
         send(res, 200, events.since(Number.isFinite(after) ? after : 0, { limit, types }), cors);
       }
+      return true;
+    }
+    if (req.method === "POST" && (path === "/donations/webhook" || path === "/donations/webhook/boosty" || path === "/donations/emulate")) {
+      const run = path === "/donations/emulate" ? emulate(req, res, cors) : webhook(req, res, cors, path.endsWith("/boosty") ? "boosty" : "generic");
+      run.catch(() => {
+        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
+      });
       return true;
     }
     if (req.method === "POST" && (path === "/mode" || path === "/chaos")) {

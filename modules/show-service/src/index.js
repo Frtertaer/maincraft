@@ -9,3 +9,4 @@ export { Upstream } from "./upstream.js";
 export { apiHandler, statusForAck } from "./api.js";
 export { staticHandler, resolveStatic, STATIC_PREFIX, OVERLAY_PAGE } from "./static.js";
 export { DirectorHost, DIRECTOR_HOST } from "./director-host.js";
+export { DonationHost, DONATION_HOST, SERVICE_CATALOG, FINAL_REASONS, REASON_TITLES, botRisk } from "./donation-host.js";

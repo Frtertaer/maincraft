@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "maincraft"
-version = "0.5.0"
+version = "0.6.0"
 
 val paperApi = "io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT"
 val paperLibs: String? = providers.gradleProperty("paperLibs").orNull

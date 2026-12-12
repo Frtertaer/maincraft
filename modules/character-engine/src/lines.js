@@ -308,9 +308,13 @@ export function isSafeText(text) {
   return !URL_RE.test(text) && !MENTION_RE.test(text) && !PROFANITY_RE.test(text) && !OUT_OF_ROLE_RE.test(text);
 }
 
-/** Имя от донатера: буквы, цифры, пробел, дефис, подчёркивание; до 24 символов; null, если нельзя. */
+/**
+ * Имя от донатера: буквы, цифры, пробел, дефис, подчёркивание; до 24 символов; null, если нельзя. Ссылка или
+ * упоминание в исходном тексте — сразу null: иначе «vk.com/x» после чистки точек и слэшей стал бы именем «vkcomx».
+ */
 export function sanitizeName(name, maxLen = 24) {
   if (typeof name !== "string") return null;
+  if (URL_RE.test(name) || MENTION_RE.test(name)) return null;
   const s = name.replace(INVISIBLE, "").replace(CONTROL, "").replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, " ").trim().slice(0, maxLen).trim();
   return s && isSafeText(s) ? s : null;
 }

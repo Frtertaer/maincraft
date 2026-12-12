@@ -1,10 +1,11 @@
 /**
  * Единая схема событий зрителей для Chaos Director. Все адаптеры (DonationAlerts, Twitch EventSub, YouTube Live
- * Chat) и оффлайн-симулятор потока выдают ViewerEvent; дальше по шине и в режиссёр идёт только он.
+ * Chat, вебхук донатов и его пресет Boosty — modules/donations) и оффлайн-симулятор потока выдают ViewerEvent;
+ * дальше по шине и в режиссёр идёт только он.
  *
  * ViewerEvent:
  * - id: строка, уникальная в пределах источника (дедупликация по source + id);
- * - source: "donationalerts" | "twitch" | "youtube" | "sim";
+ * - source: "donationalerts" | "twitch" | "youtube" | "boosty" | "webhook" | "sim";
  * - type: "donation" | "cheer" | "superchat" | "sub" | "chat";
  * - user: имя зрителя, очищенное: до 32 символов, без управляющих символов и разметки;
  * - amount, currency: сумма и валюта события (ISO-код или "BITS"); у чата 0 и "";
@@ -13,7 +14,7 @@
  * - ts: время события, мс Unix.
  */
 
-export const SOURCES = Object.freeze(["donationalerts", "twitch", "youtube", "sim"]);
+export const SOURCES = Object.freeze(["donationalerts", "twitch", "youtube", "boosty", "webhook", "sim"]);
 export const TYPES = Object.freeze(["donation", "cheer", "superchat", "sub", "chat"]);
 /** Платные события: их шина не теряет никогда. */
 export const PAID_TYPES = Object.freeze(["donation", "cheer", "superchat", "sub"]);

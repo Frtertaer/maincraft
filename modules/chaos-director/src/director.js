@@ -8,7 +8,8 @@
  *
  * Деньги не теряются: у каждого платного события ровно одна запись в бухгалтерии, она проходит состояния
  *   pooled → queued → telegraph → executing → executed
- * или сразу становится конечной: tribute (донат без команды дешевле freeformMin), voted (голос в голосовании).
+ * или сразу становится конечной: tribute (донат без команды дешевле freeformMin), voted (голос в голосовании),
+ * cancelled (хост отменил заказ без исполнения: сервер перешёл в CLEAN RUN, донаты выключены на сервере).
  * Донат дешевле текущей цены идёт в копилку воздействия (цена копилки фиксируется при открытии).
  * Копилка ждёт не дольше poolMaxSec, заказ — не дольше maxWaitSec: дальше — лучшее доступное воздействие
  * или мягкая замена (класс опасности ≤ 1). Неудача хоста — повтор (до maxRetries), потом мягкая замена.
@@ -45,7 +46,7 @@ export const CHAOS = Object.freeze({
   voteEverySec: 2,
 });
 
-const FINAL = new Set(["executed", "tribute", "voted"]);
+const FINAL = new Set(["executed", "tribute", "voted", "cancelled"]);
 const TRAITS = Object.keys(NEMESIS_KINDS);
 
 export class ChaosDirector {
@@ -80,9 +81,9 @@ export class ChaosDirector {
     this.started = new Map(); // зритель → [моменты начала его заказов]
     this.lastPricesAt = -Infinity;
     this.lastVoteAt = -Infinity;
-    this.log = []; // начала и срабатывания воздействий: {t, kind: "start"|"fire"|"done"|"fail"|"hold", effect, danger, order}
+    this.log = []; // начала и срабатывания воздействий: {t, kind: "start"|"fire"|"done"|"fail"|"hold"|"cancel", effect, danger, order}
     this.latencies = []; // секунды от доната до исполнения
-    this.stats = { paid: 0, value: 0, chat: 0, freeChatCommands: 0, votes: 0, tribute: 0, pooled: 0, orders: 0, executed: 0, downgraded: 0, failed: 0, retries: 0, holds: 0, overlayOnly: 0, deferred: {} };
+    this.stats = { paid: 0, value: 0, chat: 0, freeChatCommands: 0, votes: 0, tribute: 0, pooled: 0, orders: 0, executed: 0, downgraded: 0, failed: 0, retries: 0, holds: 0, overlayOnly: 0, cancelled: 0, deferred: {} };
   }
 
   // ------------------------------------------------------------------ вход
@@ -412,6 +413,44 @@ export class ChaosDirector {
     for (const e of o.entries) e.state = "queued";
     this.emitOrder(o, "retry", { reason });
     return true;
+  }
+
+  /**
+   * Отмена заказа без исполнения: хост не может и не должен его исполнять (CLEAN RUN, донаты выключены на сервере,
+   * сервер отказал окончательно). Донаты заказа — конечное состояние cancelled с причиной; жетоны опасности
+   * возвращаются, кулдаун остаётся (как при отказе хоста).
+   * @returns {boolean} был ли такой живой заказ
+   */
+  cancel(id, reason, t = this.t) {
+    const o = this.orders.get(id);
+    if (!o) return false;
+    this.t = Math.max(this.t, t);
+    if (o.status === "telegraph" || o.status === "hold" || o.status === "executing") this.limiter.refund(o.effect, t);
+    if (o.status === "voting" && this.vote?.order === o) this.vote = null;
+    o.status = "cancelled";
+    o.reason = reason;
+    for (const e of o.entries) this.finalize(e, "cancelled", t);
+    this.stats.cancelled += o.entries.length;
+    this.log.push({ t, kind: "cancel", effect: o.effect, danger: this.catalog[o.effect].danger, order: o.id, reason });
+    this.emitOrder(o, "cancelled", { reason });
+    this.orders.delete(id);
+    this.queue = this.queue.filter((x) => x !== id);
+    return true;
+  }
+
+  /** Отменить всё живое: копилки, очередь, предупреждения, голосование (переход в CLEAN RUN). @returns {number} заказов */
+  cancelAll(t, reason) {
+    this.t = Math.max(this.t, t);
+    for (const [effect, pool] of Object.entries(this.pools)) {
+      delete this.pools[effect];
+      for (const c of pool.contributors) this.finalize(c.entry, "cancelled", t);
+      this.stats.cancelled += pool.contributors.length;
+      this.emit({ t: "pool", effect, value: +pool.value.toFixed(2), price: pool.price, contributors: pool.contributors.length, status: "cancelled", reason });
+    }
+    const ids = [...this.queue];
+    for (const id of ids) this.cancel(id, reason, t);
+    this.vote = null;
+    return ids.length;
   }
 
   /** Мягкая замена: опасное → всплеск угрозы, остальное → насмешка. */

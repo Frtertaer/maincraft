@@ -95,10 +95,11 @@ export class Upstream {
   /**
    * Команда наверх. Без связи — сразу отказ upstream_down (очередь неподтверждённых команд клиента — для
    * переподключений, а не для простоя: пользователь сайта должен сразу узнать, что сервер недоступен).
+   * requestId — свой (очередь донатов узнаёт по нему chaos.event плагина на свои команды); нет — выдаст клиент.
    */
-  async control(t, d, { timeoutMs } = {}) {
+  async control(t, d, { timeoutMs, requestId } = {}) {
     if (!this.open) return { ok: false, reason: "upstream_down" };
-    const ack = await this.client.control(t, d, timeoutMs ? { timeoutMs } : {});
+    const ack = await this.client.control(t, d, { ...(timeoutMs ? { timeoutMs } : {}), ...(requestId ? { requestId } : {}) });
     const { requestId: _drop, ...rest } = ack ?? {};
     return rest;
   }

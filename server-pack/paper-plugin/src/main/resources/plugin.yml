@@ -7,7 +7,7 @@ authors: [maincraft]
 commands:
   bridge:
     description: Состояние моста (клиенты, сессии, тик), режим clean/show и выбор стримера
-    usage: /bridge [status|mode [clean|show]|streamer <ник>]
+    usage: /bridge [status|mode [clean|show]|donations [gameplay|text on|off]|streamer <ник>]
     permission: maincraft.bridge.admin
 permissions:
   maincraft.bridge.admin:

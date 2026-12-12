@@ -2,6 +2,9 @@
  * Живое подключение к DonationAlerts (сеть, вне Системы B): OAuth → WebSocket Centrifugo → подписка на канал донатов.
  * Разбор донатов — чистая функция parseDonationAlerts (src/adapters/donationalerts.js); здесь только протокол.
  * WebSocket и fetch передаются снаружи: в приложении — настоящие, в тестах — моки.
+ *
+ * Одно подключение — один объект: после закрытия сокета он не переподключается сам. Переподключение с паузой
+ * и счётчиками — DonationAlertsLive (modules/donations/src/da-live.js).
  */
 import { DA_API, DA_SOCKET, parseDonationAlerts } from "../src/adapters/donationalerts.js";
 
@@ -44,10 +47,14 @@ export class DonationAlertsClient {
       let step = 0;
       ws.onopen = () => ws.send(JSON.stringify({ params: { token: user.socket_connection_token }, id: 1 }));
       ws.onerror = (e) => {
-        this.onStatus("error", { message: String(e?.message ?? e) });
+        this.onStatus("error", { message: String(e?.message ?? "ошибка сокета") });
         if (step < 2) reject(new Error("DonationAlerts: ошибка сокета"));
       };
-      ws.onclose = () => this.onStatus("closed");
+      // сокет закрылся до подписки: промис обязан завершиться, иначе тот, кто ждёт connect(), ждёт вечно
+      ws.onclose = (e) => {
+        if (step < 2) reject(new Error(`DonationAlerts: сокет закрыт до подписки${typeof e?.code === "number" ? ` (код ${e.code})` : ""}`));
+        this.onStatus("closed", { code: typeof e?.code === "number" ? e.code : null });
+      };
       ws.onmessage = async (m) => {
         let msg;
         try {

@@ -220,7 +220,9 @@ test("Имя от донатера, мутация характера с воз�
   const p = e.register({ id: "boss", kind: "warden" });
   assert.equal(e.rename("boss", "  Вася_2000!!! "), true);
   assert.equal(e.card("boss").name, "Вася_2000");
-  assert.equal(e.rename("boss", "su" + "ка" + " " + "http://x"), true, "мусор вычищается до допустимого имени");
+  assert.equal(e.rename("boss", "Гр@ша!!" + " " + "(босс)"), true, "мусор вычищается до допустимого имени");
+  assert.equal(e.card("boss").name, "Грша босс");
+  assert.equal(e.rename("boss", "su" + "ка" + " " + "http://x"), false, "ссылка в имени — имя не принимается, а не чистится до «httpx»");
   assert.equal(e.rename("boss", "су" + "ка"), false);
   assert.equal(e.rename("нет", "Имя"), false);
   e.rename("boss", "Вася");

@@ -53,9 +53,11 @@ import java.util.function.Supplier;
  * песочницы (modules/chaos-director/sim/host.js); параметры клиента сервер не принимает на веру — проверяет и
  * ограничивает. Ни одно воздействие не наносит урон само.
  *
- * Отказы: unknown_effect (нет в каталоге), unsupported (vote_torture решается голосованием в приложении), offline
- * (стримера нет на сервере), peaceful (мирная сложность), capacity, no_spot, spawn_blocked, unknown_kind,
- * no_warden, warden_far, warden_busy, unknown_variant, unknown_archetype, no_boss, no_mob, host_error.
+ * Отказы: unknown_effect (нет в каталоге), unsupported (vote_torture решается голосованием в приложении), clean_mode,
+ * donations_off (воздействие от зрителей при выключенном donations.triggerGameplay), offline (стримера нет на сервере),
+ * peaceful (мирная сложность), capacity, no_spot, spawn_blocked, unknown_kind, no_warden, warden_far, warden_busy,
+ * unknown_variant, unknown_archetype, no_boss, no_mob, host_error. При выключенном donations.showTextInWorld текст
+ * и ники зрителей до мира не доходят (DonationPolicy).
  *
  * Только главный поток сервера.
  */
@@ -80,6 +82,7 @@ public final class ChaosHost {
     private final BiConsumer<String, JsonObject> publish;
     private final LongSupplier tick;
     private final java.util.function.BooleanSupplier show;
+    private final DonationPolicy donations;
     private final SplittableRandom rng;
     private final InventoryCurse curse;
     private final Mutations mutations;
@@ -98,15 +101,17 @@ public final class ChaosHost {
      * @param publish публикация сообщения потока (chaos.event) в мост
      * @param tick текущий тик сервера
      * @param show режим show сейчас: в clean воздействия не исполняются (второй рубеж после хаба)
+     * @param donations флаги donations.* (воздействия от зрителей)
      */
     public ChaosHost(ChaosConfig cfg, Keys keys, Supplier<Player> streamer, BiConsumer<String, JsonObject> publish, LongSupplier tick,
-                     java.util.function.BooleanSupplier show) {
+                     java.util.function.BooleanSupplier show, DonationPolicy donations) {
         this.cfg = cfg;
         this.keys = keys;
         this.streamer = streamer;
         this.publish = publish;
         this.tick = tick;
         this.show = show;
+        this.donations = donations;
         this.rng = new SplittableRandom(cfg.seed());
         Set<Material> prot = EnumSet.noneOf(Material.class);
         for (String id : cfg.protectedItems()) {
@@ -123,18 +128,22 @@ public final class ChaosHost {
     public CompletionStage<ControlResult> handle(JsonObject d, String role, String sessionId) {
         String requestId = Json.string(d.get("requestId"));
         String effect = Json.string(d.get("effect"));
+        String source = Json.string(d.get("source"));
         JsonObject params = d.has("params") && d.get("params").isJsonObject() ? d.getAsJsonObject("params") : new JsonObject();
         ControlResult r;
+        String refused = donations.refuse(source);
         if (effect == null || !CATALOG.contains(effect)) r = ControlResult.fail("unknown_effect");
         else if (effect.equals("vote_torture")) r = ControlResult.fail("unsupported");
         else if (!show.getAsBoolean()) r = ControlResult.fail("clean_mode");
+        else if (refused != null) r = ControlResult.fail(refused);
         else {
             Player p = streamer.get();
             if (p == null || !p.isOnline()) r = ControlResult.fail("offline");
             else {
                 long t0 = System.nanoTime();
                 try {
-                    r = run(effect, p, params);
+                    // в мир — параметры без текста и ников зрителей, если так велит donations.showTextInWorld
+                    r = run(effect, p, donations.worldParams(source, params));
                 } catch (RuntimeException e) {
                     errors++;
                     r = ControlResult.fail("host_error", e.getMessage() != null ? e.getMessage() : e.toString());
@@ -584,6 +593,7 @@ public final class ChaosHost {
         o.add("execMs", recent);
         o.addProperty("nemesisSpawned", nemesisSpawned);
         o.addProperty("nemesisInSight", nemesisInSight);
+        o.add("donations", donations.toJson());
         o.addProperty("mutations", mutations.size());
         o.addProperty("taunts", taunts.size());
         return o;

@@ -8,7 +8,8 @@
  * - director.state → hud (угроза и фаза Директора);
  * - warden.state → threat {risk, warden};
  * - chaos.event → chaos {order}: executed — заказ исполнен, failed — исполнен с пометкой отказа (на сервере
- *   отказ окончательный, строка не должна висеть на доске), ended — для длительных, без повторной строки;
+ *   отказ окончательный, строка не должна висеть на доске), cancelled — заказ очереди донатов отменён без
+ *   исполнения (CLEAN RUN, донаты выключены на сервере), ended — для длительных, без повторной строки;
  *   taunt с текстом — ещё и taunt {name, text, donor};
  * - persona.update → card {entityId, name, type, badge, emotion, loves, hates, thought};
  * - donation.event → donation {id, viewer, amount, currency, title, message} — каждый донат ровно раз;
@@ -54,6 +55,9 @@ const OTHER = KIND_INDEX.other;
 export const LIVE_FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8, director: 16 });
 
 const MAX_TEXT = 140;
+
+/** Причины отмены заказа очередью донатов (show-сервис) — подписи на доске. */
+const CANCEL_TITLES = Object.freeze({ clean_mode: "CLEAN RUN", donations_off: "донаты выключены на сервере", gameplay_off: "только оверлей", unknown_effect: "нет такого воздействия", unsupported: "не поддерживается" });
 
 function str(v, max = 60) {
   if (typeof v !== "string") return null;
@@ -242,6 +246,11 @@ export class BridgeFeed {
       this.closeOrder(id);
       this.counts.chaos++;
       out.push({ t: "chaos", order: { ...base, status: "done", text: `не вышло: ${base.reason ?? "отказ"}`, counterplay: "" } });
+    } else if (status === "cancelled") {
+      // очередь донатов отменила заказ без исполнения: строка закрывается, в игре ничего не было
+      this.closeOrder(id);
+      this.counts.chaos++;
+      out.push({ t: "chaos", order: { ...base, status: "done", text: `отменено: ${CANCEL_TITLES[base.reason] ?? base.reason ?? "без причины"}`, counterplay: "" } });
     } else if (status) {
       // промежуточные статусы (очередь донатов show-сервиса): queued, telegraph, deferred…
       out.push({ t: "chaos", order: { ...base, status, text: detail(effect, d) } });

@@ -172,10 +172,15 @@
 - [x] M10.4 `scripts/demo-director.sh`
 
 ### M11. Донаты
-- [ ] M11.1 Адаптеры: DonationAlerts, Boosty, вебхук с HMAC, эмулятор; `.env.example`
-- [ ] M11.2 Очередь, антиспам, фильтр; флаги `donations.triggerGameplay` и `donations.showTextInWorld` (в сервисе
-  и жёстко в плагине)
-- [ ] M11.3 Сквозной тест: вебхук → очередь → Paper (show) → оверлей; в clean ничего не происходит в игре
+- [x] M11.1 Адаптеры (`modules/donations`): вебхук с HMAC-SHA256 и окном 300 с, пресет Boosty (публичного API у
+  Boosty нет — `docs/WEB_API.md` §9.3), DonationAlerts вживую с переподключением, эмулятор (REST, двойник
+  DonationAlerts, `scripts/donation-emulator.mjs`); `modules/show-service/.env.example` (тест сверяет его с
+  `config.js`)
+- [x] M11.2 Очередь в show-сервисе (`DonationHost` → Chaos Director, Система B), антиспам, фильтр; флаги
+  `donations.triggerGameplay` и `donations.showTextInWorld` в сервисе и жёстко в плагине 0.6.0 (`DonationPolicy`);
+  выход из SHOW MODE отменяет очередь (`cancelled`); staging сохраняет свои строки `show.env` и `paper.env`
+- [x] M11.3 Сквозной тест на настоящем Paper (`server-pack/scripts/donations-e2e.mjs`): вебхук, Boosty,
+  DonationAlerts, эмулятор → очередь → Paper (show) → оверлей в Chromium; в clean — no-op. 51/51
 
 ### M12. Варден
 - [ ] M12.1 Тактика Вардена в переносимом модуле, тесты
@@ -237,6 +242,8 @@
 | M10: то же, 30 мобов, сид 8675309 | те же | PASS 29/29: TPS 20, MSPT p99 3.51–8.33 мс; время плагина за тик p99 до 5.26 мс (лес: пути pathfinder) | M10, `docs/bench/m10/director-stress-30.json` |
 | M10: LLM молчит | тик не ждёт, откат на фолбэк | 5 запросов, 5 тайм-аутов, предохранитель открыт; 60 реплик — все фолбэком; MSPT p99 5.48 мс против 4.67 без LLM, шаг p99 3 мс в обоих | M10 |
 | M10: `paper-it` (исполнитель Директора, 8b) | все проверки | 119/119: срез, появление, `move`, подпись, `engage` с `bot_hurt`, `clear`, брошенные мобы, clean | M10, `docs/bench/m10/paper-it.json` |
+| M11: донаты сквозь стек на настоящем Paper | все проверки; clean — no-op | PASS 51/51 за 50 с: вебхук → оверлей p50 3 мс (max 8, n 10); вебхук → насмешка в мире p50 48 мс (max 59); DonationAlerts → оверлей 1 мс; немезида из Boosty — 6.25 с (предупреждение 6 с); clean → отмена очереди 39 мс; 20 донатов: 20 на оверлее и на странице в Chromium, потерь 0 | M11, `docs/bench/m11/donations-e2e.json` |
+| M11: регресс на плагине 0.6.0 | все проверки | `paper-it` 119/119 (мост под 40 мобами p99 0.73 мс, TPS 20), `app-paper` 20/20 | M11, `docs/bench/m11/` |
 
 ## Журнал
 
@@ -581,3 +588,21 @@
     - ошибку ещё не запускавшейся проверки `paper-it`.
   - Итог: modules 347/347, JUnit 45/45, приложение 36/36 и `app-electron` 25/25, инварианты, `agent/` не тронут.
     Отчёт — раздел 10.4.
+- 2026-12-12 08:30 UTC: **M11 закрыт: донаты.**
+  - `modules/donations`: вебхук с подписью HMAC-SHA256 (окно 300 с, несколько подписей для смены секрета), пресет
+    Boosty, фильтр (мат, ссылки, стоп-слова), антиспам, DonationAlerts вживую с переподключением, двойник
+    DonationAlerts и эмулятор.
+  - Show-сервис: очередь донатов (`SHOW_DONATIONS=1`) поверх Chaos Director, REST `donations/webhook[/boosty]` и
+    `donations/emulate`, `donation.event` и путь заказа в `chaos.event`, состояние в `/api/v1/state`.
+  - Флаги `donations.triggerGameplay` и `donations.showTextInWorld` — в сервисе и жёстко в плагине 0.6.0
+    (`DonationPolicy`, `/bridge donations`). Ворота: show + оба флага + связь + антиспам, иначе `overlay_only`.
+    Выход из show отменяет очередь: отложенных воздействий не бывает.
+  - Живой сквозной тест на Paper — 51/51; `paper-it` 119/119 и `app-paper` 20/20 на 0.6.0; staging в контейнере:
+    обновление сохраняет свои строки `show.env` и `paper.env`.
+  - Нашли и исправили:
+    - ник «vk.com/spam» превращался в «vkcomspam»: ник со ссылкой или упоминанием теперь отклоняется (JS и Java);
+    - клиент DonationAlerts ждал вечно, если сокет закрывался до подписки;
+    - насмешка ждала шага очереди: вебхук → мир 254 → 48 мс;
+    - деплой staging перезаписывал `show.env` и `paper.env` целиком.
+  - Итог: modules 378/378, JUnit 49/49, `scripts/test` 4/4, приложение 36/36 + typecheck, инварианты I1–I8,
+    `agent/` не тронут. Отчёт — раздел 10.5.

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv, loadEnv, EnvError, configFromEnv, ConfigError, resolveStatic, MODULES_ROOT, EventLog } from "../src/index.js";
@@ -66,6 +66,27 @@ test("configFromEnv: секреты обязательны, длинные и р
   assert.deepEqual(lists.cors, ["https://a.example", "https://b.example"]);
   assert.deepEqual(lists.wsOrigins, ["https://a.example"]);
   assert.deepEqual(lists.http, { host: "0.0.0.0", port: 9000 });
+});
+
+test(".env.example: все переменные из таблицы config.js, секреты пустые; с заполненными секретами — значения по умолчанию", () => {
+  const dir = join(MODULES_ROOT, "show-service");
+  const example = parseEnv(readFileSync(join(dir, ".env.example"), "utf8"));
+  const table = readFileSync(join(dir, "src/config.js"), "utf8");
+  const documented = [...table.matchAll(/^ \* \| (.+?) \|/gm)]
+    .flatMap((m) => m[1].split(",").map((k) => k.replace(/…/g, "").trim()))
+    .filter((k) => /^[A-Z_][A-Z0-9_]*$/.test(k));
+  assert.ok(documented.length >= 35, `таблица разобрана: ${documented.length}`);
+  for (const k of documented) assert.ok(k in example, `${k} есть в .env.example`);
+  for (const k of ["SHOW_API_SECRET", "MAINCRAFT_BRIDGE_SECRET", "SHOW_BRIDGE_TOKEN", "SHOW_DONATIONS_WEBHOOK_SECRET", "DONATIONALERTS_TOKEN"]) {
+    assert.equal(example[k], "", `${k}: в примере пусто`);
+  }
+  // пример с секретами даёт то же, что умолчания: донаты, Директор и LLM выключены, донаты в игру не идут
+  const filled = configFromEnv({ ...example, SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2 });
+  const plain = configFromEnv({ SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: example.SHOW_BRIDGE_URL });
+  assert.deepEqual(filled, plain);
+  assert.equal(filled.donations.enabled, false);
+  assert.equal(filled.donations.triggerGameplay, false);
+  assert.equal(filled.donations.showTextInWorld, false);
 });
 
 test("статика: только файлы оверлея из modules/, без выхода за корень, тестов, скрытых файлов и чужих расширений", () => {

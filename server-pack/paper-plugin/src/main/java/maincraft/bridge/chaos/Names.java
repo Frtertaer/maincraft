@@ -60,9 +60,13 @@ public final class Names {
         return !URL.matcher(text).find() && !MENTION.matcher(text).find() && !PROFANITY.matcher(text).find() && !OUT_OF_ROLE.matcher(text).find();
     }
 
-    /** Имя: буквы, цифры, пробел, дефис, подчёркивание; до 24 символов; null — нельзя. */
+    /**
+     * Имя: буквы, цифры, пробел, дефис, подчёркивание; до 24 символов; null — нельзя. Ссылка или упоминание
+     * в исходном тексте — сразу null: иначе «vk.com/x» после чистки точек и слэшей стал бы именем «vkcomx».
+     */
     public static String sanitizeName(String name) {
         if (name == null) return null;
+        if (URL.matcher(name).find() || MENTION.matcher(name).find()) return null;
         String s = LEGACY.matcher(name).replaceAll("");
         s = INVISIBLE.matcher(s).replaceAll("");
         s = CONTROL.matcher(s).replaceAll("");

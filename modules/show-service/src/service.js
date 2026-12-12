@@ -12,6 +12,8 @@
  *   обработчиком, своим setMode хаб его не решает;
  * - control.chaos и control.director в CLEAN RUN отсекаются ещё здесь (clean_mode), наверху — второй раз.
  * Мир сверху (WorldState клиента) отдаётся вниз как есть: keyframe и delta строит хаб сервиса.
+ * Очередь донатов (SHOW_DONATIONS=1, donation-host.js) публикует donation.event и chaos.event своих заказов;
+ * chaos.event плагина на её команды вниз не идут — вместо них идут её события с id заказа.
  */
 import { BridgeHub } from "../../bridge/src/hub.js";
 import { WsServer } from "../../bridge/src/ws-server.js";
@@ -22,6 +24,7 @@ import { EventLog } from "./events.js";
 import { staticHandler } from "./static.js";
 import { apiHandler } from "./api.js";
 import { DirectorHost } from "./director-host.js";
+import { DonationHost } from "./donation-host.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
 
 /** Сообщения сверху, которые сервис пересылает вниз как есть. */
@@ -44,6 +47,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
   const last = {};
   let upstream = null;
   let director = null;
+  let donations = null;
 
   const hub = new BridgeHub({
     verify: (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)),
@@ -86,6 +90,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     if (r.data?.changed) {
       events.push("mode.state", hub.modeState());
       log(`режим плагина: ${hub.modeState().label} (${source})`);
+      donations?.onMode();
     }
   };
 
@@ -107,6 +112,8 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
           worldDirty = true;
           break;
         default:
+          // ответ плагина на команду очереди донатов: вниз уходит её собственное событие с id заказа
+          if (msg.t === "chaos.event" && donations?.owns(msg.d)) break;
           if (FORWARD.has(msg.t) && msg.d && typeof msg.d === "object") {
             last[msg.t] = msg.d;
             hub.publish(msg.t, msg.d);
@@ -137,7 +144,20 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     return true;
   };
   let extraState = () => ({});
-  const api = apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra: () => ({ ...(director ? { directorHost: director.status() } : {}), ...extraState() }) });
+  if (cfg.donations?.enabled) {
+    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
+  }
+  const api = apiHandler({
+    cfg,
+    hub,
+    upstream,
+    events,
+    last,
+    now,
+    startedAt,
+    donations,
+    extra: () => ({ ...(director ? { directorHost: director.status() } : {}), donations: donations ? donations.status() : { enabled: false }, ...extraState() }),
+  });
   const statics = staticHandler(cfg.staticRoot);
   const ws = new WsServer({
     host: cfg.http.host,
@@ -165,6 +185,11 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     director = new DirectorHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.director, log, now });
     director.start();
   }
+  if (donations) {
+    donations.start();
+    const c = cfg.donations;
+    log(`донаты: очередь включена; в игру — ${c.triggerGameplay ? "да (только SHOW MODE)" : "нет"}, текст в мире — ${c.showTextInWorld ? "да" : "нет"}; вебхук ${c.webhookSecret ? "есть" : "нет"}, DonationAlerts ${c.da ? "есть" : "нет"}, эмулятор ${c.emulator ? "есть" : "нет"}`);
+  }
   upstream.start();
   const httpUrl = `http://${addr.host.includes(":") ? `[${addr.host}]` : addr.host}:${addr.port}`;
   log(`show-сервис: ${httpUrl} (оверлей: ${httpUrl}/overlay?token=…, REST: ${httpUrl}/api/v1/health)`);
@@ -179,6 +204,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     api,
     publish,
     director,
+    donations,
     /** Доп. поля /api/v1/state от частей сервиса (очередь донатов, Директор). */
     setExtraState(fn) {
       extraState = fn;
@@ -186,6 +212,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     async close() {
       clearInterval(pump);
       director?.stop();
+      donations?.stop();
       upstream.stop();
       await ws.close();
     },
