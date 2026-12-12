@@ -8835,3 +8835,228 @@ test("m2i after the threat-zone disengage the scout still finds and casts a surf
   );
   assert.equal(castCalls >= 1, true);
 });
+
+// m2j regression 1 — run #16 stood 50.0m horizontal (51.7m 3D) from the loaded
+// 107,61,188 mirror while findAccessibleLavaPools scans only 48m (Paper
+// view-distance 8 = 128m, so its chunks were loaded). An 80m surface lake must
+// be read out of bot.world, walked down in short dry hops, and handed to the
+// near pool scan/cast without one giant goto.
+test("m2j a loaded 80m surface lava mirror is found by the far beacon and walked in 14-18m dry hops", async () => {
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  const world = installPortalWorld(bot);
+  for (let x = 4; x <= 7; x += 1) {
+    for (let z = 80; z <= 83; z += 1) world.setBlock(x, 63, z, "lava");
+  }
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      castCalls += 1;
+      moldState._lavaMold = { i: 1, steps: [{ t: "cast" }] };
+      return { ok: true, message: "casting frame" };
+    },
+  });
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z, from: bot.entity.position.clone() });
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  const results = [];
+  for (let beat = 0; beat < 10 && castCalls === 0; beat += 1) {
+    results.push(await runPortalStageStep(stage, bot, state, executeAction));
+  }
+  const lake = { x: 5.5, z: 81.5 };
+  const first = gotos[0];
+  assert.ok(first, `the far beacon starts walking: ${JSON.stringify(results.map((r) => r.message))}`);
+  assert.ok(
+    Math.hypot(first.x - lake.x, first.z - lake.z) > 60,
+    `the first beacon hop starts well outside the old 48m window: ${JSON.stringify(first)}`
+  );
+  assert.ok(
+    results.some((result) => /lava beacon/.test(result.message || "")),
+    `the far scan names the loaded mirror: ${JSON.stringify(results.map((r) => [r.status, r.message]))}`
+  );
+  for (const goto of gotos) {
+    const hop = Math.hypot(goto.x - goto.from.x, goto.z - goto.from.z);
+    assert.ok(hop > 0 && hop <= 21, `beacon/approach legs stay short (<=21m), got ${hop.toFixed(1)}`);
+  }
+  assert.equal(castCalls >= 1, true, `the walked-to lake reaches tryLavaCast: ${JSON.stringify(results.map((r) => r.message))}`);
+  assert.ok(state._portalPoolChoice, "the near 48m pool scan accepts the same loaded lake");
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(iron?.durabilityUsed ?? 0, 0, "the reserved iron pickaxe keeps zero wear");
+});
+
+// m2j regression 2 — m1z must hold on the far scan too: a cave mirror 80m out
+// with zero open sky and a single surface source are not beacons, even though
+// both are inside the 112m loaded-chunk window.
+test("m2j the far scan rejects an 80m cave mirror with zero open sky and a single surface source", async () => {
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 63, 0);
+  const makeBlock = (name, x, y, z, skyLight = 0) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: /^(water|lava)$/.test(name) ? { level: 0 } : {},
+    skyLight,
+  });
+  const cave = [];
+  const caveAir = new Set();
+  for (let x = 0; x <= 3; x += 1) {
+    for (let z = 76; z <= 79; z += 1) {
+      cave.push([x, 30, z]);
+      for (let y = 31; y <= 34; y += 1) caveAir.add(`${x},${y},${z}`);
+    }
+  }
+  const single = [30, 62, 60];
+  const lavaSet = new Set([...cave, single].map(([x, y, z]) => `${x},${y},${z}`));
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = `${x},${y},${z}`;
+    if (lavaSet.has(key)) return makeBlock("lava", x, y, z, 0);
+    if (caveAir.has(key)) return makeBlock("cave_air", x, y, z, 0);
+    if (y >= 63) return makeBlock("air", x, y, z, 15);
+    return makeBlock("stone", x, y, z, 0);
+  };
+  bot.findBlocks = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    return [...cave, single]
+      .map(([x, y, z]) => new Vec3(x, y, z))
+      .filter((p) => p.distanceTo(me) <= maxDistance)
+      .filter((p) => !opts.matching || opts.matching(bot.blockAt(p)))
+      .slice(0, opts.count || 64);
+  };
+  bot.findBlock = () => null;
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push(action);
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  const results = [];
+  for (let beat = 0; beat < 3; beat += 1) {
+    results.push(await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction));
+  }
+  assert.equal(Boolean(state._portalLavaBeacon), false, "the far scan never beacons a cave mirror or a trickle");
+  assert.equal(state._portalPoolChoice, undefined, "no surface pool is invented");
+  assert.equal(
+    results.some((result) => /lava beacon/.test(result.message || "")),
+    false,
+    JSON.stringify(results.map((r) => [r.status, r.message]))
+  );
+  assert.equal(gotos.length >= 3, true, `the scout keeps walking: ${JSON.stringify(gotos)}`);
+  assert.equal(
+    gotos.some((action) => action.y <= 45),
+    false,
+    `no goto dives to the y=30 cave: ${JSON.stringify(gotos.map((g) => [g.x, g.y, g.z]))}`
+  );
+  assert.equal(results.some((result) => /no reachable lava scout bearing/.test(result.message || "")), false);
+});
+
+// m2j regression 3 — run #16 @115,65,122: every 14-18m hop toward the river was
+// wet (11 no-path + 4 no-dry-short-hop beats), and after the trap the course
+// circled 25-35m over ground it had already walked. A narrow stream must be
+// flanked with a shortened/diagonal dry hop; two refused beats must flip the
+// scout onto the unvisited sector sweep instead of a boomerang.
+test("m2j a blocked dry hop flanks the stream and the stuck scout sweeps unvisited sectors", async () => {
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  const world = installPortalWorld(bot);
+  for (let x = -24; x <= 24; x += 1) {
+    for (let z = 10; z <= 20; z += 1) world.setBlock(x, 63, z, "water");
+  }
+  const gotos = [];
+  const logs = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z, from: bot.entity.position.clone() });
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {
+    _portalLavaCourse: { anchor: { x: 0, y: 64, z: 0 }, ring: 1, slot: 0, heading: 2, stretch: 0, visited: {}, failed: {}, sectors: {} },
+  };
+  const stage = createOverworldPortalStage();
+  const results = [];
+  for (let beat = 0; beat < 4; beat += 1) {
+    results.push(await runPortalStageStep(stage, bot, state, executeAction, { log: (line) => logs.push(line) }));
+  }
+  const first = gotos[0];
+  assert.ok(first, `the blocked direct hop still moves: ${JSON.stringify(results.map((r) => r.message))}`);
+  const firstHop = Math.hypot(first.x - first.from.x, first.z - first.from.z);
+  assert.ok(firstHop > 0 && firstHop <= 18, `the wet bank is flanked with a short dry hop, got ${firstHop.toFixed(1)}`);
+  assert.ok(
+    logs.some((line) => /flanking -?\d+° at \d+m/.test(line)),
+    `the obstacle fan is used instead of a straight wet hop: ${JSON.stringify(logs)}`
+  );
+  assert.equal(
+    bot.blockAt(new Vec3(first.x, first.y - 1, first.z)).name,
+    "stone",
+    `the flanking hop lands on dry ground: ${JSON.stringify(first)}`
+  );
+  assert.equal(
+    results.some((result) => /no dry short hop/.test(result.message || "")),
+    false,
+    JSON.stringify(results.map((r) => [r.status, r.message]))
+  );
+
+  // Part B: two refused beats at the exit — the sweep must commit to an
+  // unvisited base sector and mark it, not orbit the origin cell.
+  const bot2 = overworldPortalKitBot();
+  bot2.entity.position = new Vec3(0, 64, 0);
+  installPortalWorld(bot2);
+  const logs2 = [];
+  const gotos2 = [];
+  let refusals = 2;
+  const execute2 = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotos2.push({ x: action.x, y: action.y, z: action.z, from: bot2.entity.position.clone() });
+    if (refusals > 0) {
+      refusals -= 1;
+      return { ok: false, message: "no path" };
+    }
+    bot2.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  const state2 = {};
+  const results2 = [];
+  for (let beat = 0; beat < 4; beat += 1) {
+    results2.push(await runPortalStageStep(createOverworldPortalStage(), bot2, state2, execute2, { log: (line) => logs2.push(line) }));
+  }
+  assert.ok(
+    logs2.some((line) => /covering unvisited sector/.test(line)),
+    `the stuck scout sweeps a fresh sector: ${JSON.stringify(logs2)}`
+  );
+  assert.ok(
+    Object.keys(state2._portalLavaCourse?.cover || {}).length >= 2,
+    `the visited-cell map advances past the exit cell: ${JSON.stringify(state2._portalLavaCourse?.cover)}`
+  );
+  assert.ok(
+    Object.keys(state2._portalLavaCourse?.sweep || {}).length >= 1,
+    `an unvisited sector is marked covered: ${JSON.stringify(state2._portalLavaCourse?.sweep)}`
+  );
+  const origin = state2._portalLavaCourse?.origin || { x: 0, z: 0 };
+  const last = bot2.entity.position;
+  assert.ok(
+    Math.hypot(last.x - origin.x, last.z - origin.z) >= 18,
+    `the sweep leaves the exit cell instead of circling it: @${last.x},${last.z}`
+  );
+  assert.equal(
+    gotos2.length >= 3,
+    true,
+    `the refusals do not park the scout: ${JSON.stringify(results2.map((r) => [r.status, r.reason]))}`
+  );
+});
