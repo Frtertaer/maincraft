@@ -13,6 +13,16 @@ const LOW_AIR_DIG_MS = 2200;
 const LOW_AIR_DIG_CANDIDATES = 3;
 const LOW_AIR_REPEAT_M = 1.5;
 const LOW_AIR_RETREAT_RADIUS = 3;
+// m2h: a retreat target that ends with the head still wet is banned for the
+// next few low-air bits instead of being replayed forever (run #14 @133,61,106
+// returned ok=true for 133,63,107 six times while hp fell 20 -> 0).
+const LOW_AIR_WET_TARGET_BAN_MS = 45000;
+const LOW_AIR_CRITICAL_OXYGEN = 6;
+const LOW_AIR_CRITICAL_RETREAT_M = 2.5;
+// Dirt/grass/clay ceilings come out in well under the 2.2s low-air dig budget
+// bare-handed; never spend the expedition iron pickaxe on an emergency pocket.
+const EMERGENCY_SOFT_DIG_RE = /^(dirt|grass_block|coarse_dirt|rooted_dirt|dirt_path|farmland|podzol|mycelium|sand|red_sand|gravel|clay|moss_block|snow_block|soul_sand|soul_soil|mud|packed_mud|short_grass|tall_grass|fern|large_fern)$/;
+const EMERGENCY_CHEAP_PICK_RE = /^(wooden|stone|golden)_pickaxe$/;
 
 const WATER_BLOCK_RE = /water|bubble_column|kelp|seagrass/;
 const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
@@ -158,16 +168,18 @@ function dryEscapeCell(bot, cell) {
   return emergencyAir(foot) && emergencyAir(head) && emergencySolid(floor);
 }
 
-function findDryEscapeCell(bot, extra = null) {
+function findDryEscapeCell(bot, extra = null, skip = null, radius = LOW_AIR_RETREAT_RADIUS) {
   const feet = emergencyFloorPoint(bot?.entity?.position);
   if (!feet) return null;
   const candidates = [];
-  for (let dx = -LOW_AIR_RETREAT_RADIUS; dx <= LOW_AIR_RETREAT_RADIUS; dx += 1) {
-    for (let dz = -LOW_AIR_RETREAT_RADIUS; dz <= LOW_AIR_RETREAT_RADIUS; dz += 1) {
+  const limit = Math.max(1, Math.floor(radius));
+  for (let dx = -limit; dx <= limit; dx += 1) {
+    for (let dz = -limit; dz <= limit; dz += 1) {
       if (!dx && !dz) continue;
-      if (Math.hypot(dx, dz) > LOW_AIR_RETREAT_RADIUS) continue;
+      if (Math.hypot(dx, dz) > radius) continue;
       for (const dy of [0, 1, -1, 2, -2, -3]) {
         const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+        if (skip && skip(cell)) continue;
         if (!dryEscapeCell(bot, cell)) continue;
         candidates.push({ ...cell, score: Math.hypot(dx, dz) + Math.abs(dy) * 0.7 - dy * 0.15 });
       }
@@ -175,7 +187,7 @@ function findDryEscapeCell(bot, extra = null) {
   }
   // The dry stair step the bot came from can sit one or two blocks further
   // back than the blind scan; remember and prefer it while it stays dry.
-  if (extra && pointDistance(feet, extra) <= 8 && dryEscapeCell(bot, extra)) {
+  if (extra && !(skip && skip(extra)) && pointDistance(feet, extra) <= 8 && dryEscapeCell(bot, extra)) {
     candidates.push({ x: extra.x, y: extra.y, z: extra.z, score: Math.hypot(extra.x - feet.x, extra.z - feet.z) + Math.abs(extra.y - feet.y) * 0.7 - 1 });
   }
   candidates.sort((a, b) => a.score - b.score);
@@ -193,6 +205,35 @@ function openWaterColumn(bot) {
     return false;
   }
   return false;
+}
+
+// m2h: a surface pond reaches real sky above the bot's own column; a flooded
+// shaft or a cave pocket is capped by stone/clay one or two blocks above the
+// water. Only the sky column may demand a full surfacing on every swim bit;
+// the capped shaft keeps the m2g two-bit dry-stair switch.
+function openSkyColumn(bot) {
+  const feet = emergencyFloorPoint(bot?.entity?.position);
+  if (!feet) return false;
+  for (let dy = 1; dy <= 8; dy += 1) {
+    const block = emergencyBlockAt(bot, feet.x, feet.y + dy, feet.z);
+    if (!block) return false;
+    if (emergencyWater(block) || emergencyAir(block)) continue;
+    return false;
+  }
+  return true;
+}
+
+async function equipEmergencyDigTool(bot, block) {
+  const name = String(block?.name || "").replace(/^minecraft:/, "");
+  if (EMERGENCY_SOFT_DIG_RE.test(name)) return;
+  const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [];
+  const pick = items.find((it) => EMERGENCY_CHEAP_PICK_RE.test(String(it?.name || "").replace(/^minecraft:/, "")));
+  if (!pick || typeof bot.equip !== "function") return;
+  try {
+    await bot.equip(pick, "hand");
+  } catch {
+    /* a hand dig still counts toward the pocket */
+  }
 }
 
 function emergencyDiggable(block) {
@@ -316,6 +357,7 @@ export class UtilityGoalPlanner {
     this._lowAirRepeats = 0;
     this._lowAirNoRise = 0;
     this._lowAirDigShift = 0;
+    this._wetTargetBans = new Map();
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
     this._routeCooldownMeta = new Map();
@@ -423,6 +465,140 @@ export class UtilityGoalPlanner {
     this._lowAirLast = start ? { x: Number(start.x), y: Number(start.y), z: Number(start.z) } : null;
     if (this._lowAirRepeats > 0) this._lowAirDigShift += 1;
     return this._lowAirRepeats;
+  }
+
+  _wetTargetKey(target) {
+    return `${Math.floor(Number(target.x))},${Math.floor(Number(target.y))},${Math.floor(Number(target.z))}`;
+  }
+
+  _wetTargetBanned(target, now = this.now()) {
+    const key = this._wetTargetKey(target);
+    const until = this._wetTargetBans.get(key);
+    if (until == null) return false;
+    if (until > now) return true;
+    this._wetTargetBans.delete(key);
+    return false;
+  }
+
+  _banWetTarget(target) {
+    this._wetTargetBans.set(this._wetTargetKey(target), this.now() + LOW_AIR_WET_TARGET_BAN_MS);
+  }
+
+  _dryFooting(bot = this.bot) {
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet || this._headSubmerged(bot)) return false;
+    return emergencyAir(emergencyBlockAt(bot, feet.x, feet.y, feet.z))
+      && emergencySolid(emergencyBlockAt(bot, feet.x, feet.y - 1, feet.z));
+  }
+
+  // m2h: a solid cap directly above a water pocket (dirt/grass over the pond
+  // bank, stone/clay over a shaft) keeps the head in the last water cell even
+  // when the column above looks breathable. Open the cap from below, then bob
+  // into the freed air in the same beat. Hand first; never an iron pickaxe.
+  async _digEmergencyCeiling(bot, token, t0) {
+    if (typeof bot?.dig !== "function") return null;
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet || !this._headSubmerged(bot)) return null;
+    let capStart = null;
+    let capCount = 0;
+    let opened = false;
+    for (let y = feet.y + 1; y <= feet.y + 8; y += 1) {
+      const block = emergencyBlockAt(bot, feet.x, y, feet.z);
+      const name = String(block?.name || "").replace(/^minecraft:/, "");
+      if (!block) return null;
+      if (emergencyAir(block)) {
+        if (capStart == null) continue;
+        opened = true;
+        break;
+      }
+      if (emergencyWater(block)) {
+        if (capStart != null) return null;
+        continue;
+      }
+      if (/lava|fire|magma/.test(name) || FALLING_HEAD_RE.test(name)) return null;
+      if (!emergencyDiggable(block)) return null;
+      if (capStart == null) capStart = y;
+      capCount += 1;
+      if (capCount > 2) return null;
+    }
+    if (!opened || capStart == null) return null;
+    let dug = 0;
+    for (let i = 0; i < capCount; i += 1) {
+      if (this._remainingLowAirMs(t0) < 700) break;
+      const y = capStart + i;
+      const block = emergencyBlockAt(bot, feet.x, y, feet.z);
+      if (!emergencyDiggable(block)) break;
+      this.control.assertOwner(token);
+      try {
+        await equipEmergencyDigTool(bot, block);
+        await bot.lookAt?.(new Vec3(feet.x + 0.5, y + 0.5, feet.z + 0.5), true).catch(() => {});
+        await boundedEmergencyPromise(
+          bot.dig(block),
+          Math.min(LOW_AIR_DIG_MS, this._remainingLowAirMs(t0)),
+          "emergency ceiling dig timeout",
+        );
+        dug += 1;
+      } catch {
+        break;
+      } finally {
+        try {
+          bot.stopDigging?.();
+        } catch {
+          /* no dig in flight */
+        }
+      }
+      if (emergencySolid(emergencyBlockAt(bot, feet.x, y, feet.z))) break;
+    }
+    if (!dug) return null;
+    if (this._headSubmerged(bot) && this._remainingLowAirMs(t0) > 600) {
+      await this._swimUpEmergency(bot, token, Math.min(500, this._remainingLowAirMs(t0)));
+    }
+    if (this._headSubmerged(bot)) return null;
+    return { ok: true, x: feet.x, y: capStart, z: feet.z, dug, headDry: true };
+  }
+
+  // m2h: floating at the surface of a two-deep pond bobs forever because a
+  // released jump sinks straight back. Put one block under the feet (place it
+  // into the feet cell while jumping) so the bot stands with its head in air.
+  async _pillarEmergency(bot, token, t0) {
+    if (typeof bot?.placeBlock !== "function" || !bot?.inventory?.items) return null;
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet) return null;
+    if (!emergencyWater(emergencyBlockAt(bot, feet.x, feet.y, feet.z))) return null;
+    const support = emergencyBlockAt(bot, feet.x, feet.y - 1, feet.z);
+    if (!emergencySolid(support)) return null;
+    if (!emergencyAir(emergencyBlockAt(bot, feet.x, feet.y + 2, feet.z))) return null;
+    const item = bot.inventory.items().find((it) => SEAL_BLOCK_RE.test(String(it?.name || "")));
+    if (!item || this._remainingLowAirMs(t0) < 600) return null;
+    let placed = false;
+    this.control.assertOwner(token);
+    try {
+      await bot.equip?.(item, "hand");
+      bot.setControlState?.("jump", true);
+      await emergencySleep(120);
+      await bot.lookAt?.(new Vec3(feet.x + 0.5, feet.y + 0.5, feet.z + 0.5), true).catch(() => {});
+      await boundedEmergencyPromise(
+        bot.placeBlock(support, new Vec3(0, 1, 0)),
+        Math.min(900, this._remainingLowAirMs(t0)),
+        "emergency pillar timeout",
+      );
+      const now = emergencyBlockAt(bot, feet.x, feet.y, feet.z);
+      placed = !!now && !emergencyWater(now);
+    } catch {
+      placed = false;
+    } finally {
+      try {
+        bot.setControlState?.("jump", false);
+      } catch {
+        /* controls may be absent in a mock */
+      }
+    }
+    if (!placed) return null;
+    if (this._headSubmerged(bot) && this._remainingLowAirMs(t0) > 500) {
+      await this._swimUpEmergency(bot, token, Math.min(450, this._remainingLowAirMs(t0)));
+    }
+    if (this._headSubmerged(bot)) return null;
+    return { ok: true, x: feet.x, y: feet.y, z: feet.z, headDry: true };
   }
 
   _emergencyReason(snapshot, bot = this.bot) {
@@ -551,12 +727,10 @@ export class UtilityGoalPlanner {
           this.control.assertOwner(token);
           // Mineflayer's digTime divides by 5 for an eye in water and again
           // for not being on the ground: without the best tool the 6.5s cap
-          // expired forever and the act burned 4x6.5s on one cell.
-          try {
-            if (typeof bot.tool?.equipForBlock === "function") await bot.tool.equipForBlock(block);
-          } catch {
-            /* digging still works bare-handed, just slower */
-          }
+          // expired forever and the act burned 4x6.5s on one cell. m2h: the
+          // emergency only ever picks a cheap wooden/stone/golden pickaxe;
+          // dirt/grass/clay comes out bare-handed.
+          await equipEmergencyDigTool(bot, block);
           await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
           await boundedEmergencyPromise(bot.dig(block), Math.min(LOW_AIR_DIG_MS, remaining), "emergency air dig timeout");
           dug += 1;
@@ -643,12 +817,26 @@ export class UtilityGoalPlanner {
     // Two low-air acts that end on the same cell rotate the strategy order:
     // a repeated dig into the same wall must not burn the whole air budget.
     const retreat = async () => {
-      const target = findDryEscapeCell(bot, this._lastDrySafe);
+      const oxygen = Number(bot?.oxygenLevel);
+      const hp = Number(bot?.health);
+      // m2h: at oxygen<=6 or once drowning damage has started, a retreat to a
+      // bank 3-4m away cannot finish before another 2hp/s tick. Only a near
+      // dry step is worth steering; the cap/pillar/pocket get the same beat.
+      const critical = (Number.isFinite(oxygen) && oxygen <= LOW_AIR_CRITICAL_OXYGEN)
+        || (Number.isFinite(hp) && hp < 20);
+      const radius = critical ? LOW_AIR_CRITICAL_RETREAT_M : LOW_AIR_RETREAT_RADIUS;
+      const target = findDryEscapeCell(bot, this._lastDrySafe, (cell) => this._wetTargetBanned(cell), radius);
       if (!target) return null;
-      const steered = await this._steerEmergencyEscape(bot, token, target);
-      if (steered.close || steered.moved >= 0.2) {
+      await this._steerEmergencyEscape(bot, token, target);
+      if (!this._headSubmerged(bot)) {
         return done(`retreated to dry air ${target.x},${target.y},${target.z}`);
       }
+      // Run #14 @133,61,106: moved=0.7-0.8 under water made every retreat
+      // "ok=true", so retreat stayed first in the stalled order and dig/seal/
+      // swimForce never ran while hp fell 20 -> 0. A target that ends with the
+      // head still wet is banned and the same act falls through to the next
+      // escape instead of replaying it next tick.
+      this._banWetTarget(target);
       return null;
     };
     let sealedNow = null;
@@ -664,31 +852,54 @@ export class UtilityGoalPlanner {
       const dug = await this._digEmergencyAirPocket(bot, token, t0, this._lowAirDigShift);
       return dug?.ok ? done(`dug emergency air pocket at ${dug.x},${dug.y},${dug.z} dug=${dug.dug || 1}`) : null;
     };
+    const digCeiling = async () => {
+      const dug = await this._digEmergencyCeiling(bot, token, t0);
+      return dug?.ok ? done(`dug overhang air above ${dug.x},${dug.y},${dug.z} dug=${dug.dug}`) : null;
+    };
+    const pillar = async () => {
+      const secured = await this._pillarEmergency(bot, token, t0);
+      return secured?.ok ? done(`pillared out of water at ${secured.x},${secured.y},${secured.z}`) : null;
+    };
     const swimOpen = async () => {
       if (!openWaterColumn(bot) || this._remainingLowAirMs(t0) < 700) return null;
+      const strict = openSkyColumn(bot);
       const risen = await this._swimUpEmergency(bot, token, Math.min(620, this._remainingLowAirMs(t0)));
-      return risen >= 0.1 || !this._headSubmerged(bot) ? done("swimming up toward air") : null;
+      if (this._headSubmerged(bot)) {
+        // m2g @142,55,100: a capped shaft bobs 0.2-0.6m for two bits before
+        // the dry stair takes over. Open surface water may not claim the same
+        // submerged bob as a surfacing (run #14).
+        return !strict && risen >= 0.1 ? done("swimming up toward air") : null;
+      }
+      // The head is in air, but releasing jump sinks a surface swimmer back
+      // into the pond. Secure a stand in this same beat; if the pillar cannot
+      // be placed the breath still counts and the next bit retries.
+      if (strict && !this._dryFooting(bot)) {
+        const secured = await pillar();
+        if (secured) return secured;
+      }
+      return done("swimming up toward air");
     };
     const swimForce = async () => {
       if (this._remainingLowAirMs(t0) < 500) return null;
       const remaining = Math.min(420, this._remainingLowAirMs(t0));
-      const risen = await this._swimUpEmergency(bot, token, remaining);
-      const shifted = Math.max(risen, moved());
-      return shifted >= 0.1 || !this._headSubmerged(bot) ? done("forcing upward swim for air") : null;
+      await this._swimUpEmergency(bot, token, remaining);
+      return this._headSubmerged(bot) ? null : done("forcing upward swim for air");
     };
     // An open water column is the one guaranteed way out: swim it before any
     // block placement can close it (the death @158,14,87 lid).
     // m2g: after two low-air bits without a whole block of rise the column is
     // not an exit (run #13 @142,55,100: 0.2-0.6m bobs for 90s). A dry trail or
     // lateral air pocket now outranks the vertical swim.
+    // m2h: when the dry trail is unreachable, open the cap above the head and
+    // put a block under the feet inside the same emergency budget.
     const stalledVertical = (Number(this._lowAirNoRise) || 0) >= 2;
     const order = stalledVertical
-      ? [retreat, seal, dig, swimOpen, swimForce]
+      ? [retreat, digCeiling, dig, pillar, seal, swimOpen, swimForce]
       : openWaterColumn(bot)
-        ? [swimOpen, retreat, dig, seal, swimForce]
+        ? [swimOpen, retreat, digCeiling, dig, pillar, seal, swimForce]
         : repeats > 0
-          ? [seal, dig, retreat, swimOpen, swimForce]
-          : [retreat, seal, dig, swimOpen, swimForce];
+          ? [seal, digCeiling, dig, retreat, pillar, swimOpen, swimForce]
+          : [retreat, seal, digCeiling, dig, pillar, swimOpen, swimForce];
     for (const strategy of order) {
       if (this._remainingLowAirMs(t0) < 400) break;
       const result = await strategy();

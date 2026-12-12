@@ -8367,3 +8367,249 @@ test("m2g run #13 submerged @142,55,100 with hazard-banned 143,54,100 retreats t
     `the resumed descent never re-enters 142..143,54..56,100: ${JSON.stringify(descent)}`
   );
 });
+
+// m2h regression 1 — run #14 (20261212_182841): the coal errand walked the bot
+// into the shallow pond at 133,61,106. Retreat steered 0.7-0.9m under water to
+// the dry bank cell 133,63,107 and returned ok=true because only "moved" was
+// checked; retreat stayed first in the order while hp fell 20 -> 0 in 9s.
+test("m2h run #14 @133,61,106: the wet retreat is banned and the same act opens the overhang", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water)$/.test(name) ? "empty" : "block",
+    stateProperties: name === "water" ? { level: 0 } : {},
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+  });
+  const set = (x, y, z, name) => world.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  // Chunk replay: two-deep pond at 61-62, the bank cap directly over the head
+  // cell (63 dirt, 64 grass), open cave air at 65; the dry bank cell 133,63,107
+  // sits behind the lip and cannot be climbed by steering from the pond.
+  set(133, 61, 106, "water");
+  set(133, 62, 106, "water");
+  set(133, 63, 106, "dirt");
+  set(133, 64, 106, "grass_block");
+  for (let y = 65; y <= 70; y += 1) set(133, y, 106, "air");
+  set(133, 62, 107, "grass_block");
+  set(133, 63, 107, "air");
+  set(133, 64, 107, "air");
+  set(133, 65, 107, "air");
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [133.5, 61, 106.5],
+    inventory: [item("iron_pickaxe", 1, { durabilityUsed: 0 })],
+  });
+  bot.blockAt = (pos) => world.get(keyOf(pos.x, pos.y, pos.z)) || makeBlock("stone", pos.x, pos.y, pos.z);
+  const digs = [];
+  bot.dig = async (block) => {
+    const at = [Math.floor(block.position.x), Math.floor(block.position.y), Math.floor(block.position.z)];
+    digs.push(at);
+    world.set(keyOf(...at), makeBlock("air", ...at));
+    return true;
+  };
+  const steers = [];
+  bot.setControlState = (name, value) => {
+    if (name === "forward") {
+      if (value) {
+        bot.entity.position.z += 0.8;
+        steers.push(bot.entity.position.z);
+      } else {
+        bot.entity.position = new Vec3(133.5, 61, 106.5); // the current drags it back
+      }
+    }
+    if (name === "jump" && value) {
+      const feetY = Math.floor(bot.entity.position.y + 1e-6);
+      const ceiling = world.get(keyOf(133, feetY + 2, 106));
+      bot.entity.position.y += ceiling && !/^(air|water)$/.test(ceiling.name) ? 0.3 : 0.8;
+    }
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 4000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m2h-run14");
+
+  try {
+    const out = await planner._activeLowAirEscape(bot, token);
+
+    assert.equal(out.ok, true, out.message);
+    assert.doesNotMatch(String(out.message), /retreated to dry air 133,63,107/, out.message);
+    assert.match(String(out.message), /dug overhang air above 133,63,106/, out.message);
+    assert.ok(planner._wetTargetBans.has("133,63,107"), "the unreachable dry cell is banned after the wet retreat");
+    assert.equal(steers.length, 1, "only one retreat steering burst, no 133<->132 replay");
+    assert.ok(steers[0] > 106.5, "the retreat really moved ~0.8m under water before the post-check");
+    assert.deepEqual(digs, [[133, 63, 106], [133, 64, 106]], "the cap is opened from below in the same act");
+    assert.equal(planner._headSubmerged(bot), false, "the head is in air at the end of the same beat");
+    assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+    assert.equal(
+      (bot.equips || []).some((entry) => entry.item?.name === "iron_pickaxe"),
+      false,
+      "the emergency never equips the iron pickaxe"
+    );
+    assert.equal(bot.health, 20);
+  } finally {
+    control.release(token);
+  }
+});
+
+// m2h regression 2 — run #14 heartbeat: oxygen<=4, the cap one block over the
+// head cell, and a wet retreat that oscillates 133<->132. The critical beat
+// must ban the target and break the cap instead of steering the same two cells.
+test("m2h critical oxygen @133,61,104: no 133<->132 oscillating, the one-block overhang is opened", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water)$/.test(name) ? "empty" : "block",
+    stateProperties: name === "water" ? { level: 0 } : {},
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+  });
+  const set = (x, y, z, name) => world.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  set(133, 61, 104, "water");
+  set(133, 62, 104, "water");
+  set(133, 63, 104, "dirt");
+  for (let y = 64; y <= 70; y += 1) set(133, y, 104, "air");
+  // The only dry escape is 2.2m away, behind the lip; steering it under water
+  // moved the bot without surfacing (the run #14 oscillation).
+  set(134, 62, 106, "grass_block");
+  set(134, 63, 106, "air");
+  set(134, 64, 106, "air");
+  set(134, 65, 106, "air");
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [133.5, 61, 104.5],
+    health: 17,
+    oxygenLevel: 4,
+    inventory: [item("iron_pickaxe", 1, { durabilityUsed: 0 })],
+  });
+  bot.blockAt = (pos) => world.get(keyOf(pos.x, pos.y, pos.z)) || makeBlock("stone", pos.x, pos.y, pos.z);
+  const digs = [];
+  bot.dig = async (block) => {
+    const at = [Math.floor(block.position.x), Math.floor(block.position.y), Math.floor(block.position.z)];
+    digs.push(at);
+    world.set(keyOf(...at), makeBlock("air", ...at));
+    return true;
+  };
+  let steerBursts = 0;
+  bot.setControlState = (name, value) => {
+    if (name === "forward") {
+      if (value) {
+        steerBursts += 1;
+        bot.entity.position.z += 0.8;
+      } else {
+        bot.entity.position = new Vec3(133.5, 61, 104.5);
+      }
+    }
+    if (name === "jump" && value) {
+      const feetY = Math.floor(bot.entity.position.y + 1e-6);
+      const ceiling = world.get(keyOf(133, feetY + 2, 104));
+      bot.entity.position.y += ceiling && !/^(air|water)$/.test(ceiling.name) ? 0.3 : 0.8;
+    }
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 4000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m2h-critical");
+
+  try {
+    const out = await planner._activeLowAirEscape(bot, token);
+
+    assert.equal(out.ok, true, out.message);
+    assert.doesNotMatch(String(out.message), /retreated to dry air 134,63,106/, out.message);
+    assert.match(String(out.message), /dug overhang air above 133,63,104/, out.message);
+    assert.ok(planner._wetTargetBans.has("134,63,106"), "the wet retreat target is banned at critical oxygen");
+    assert.equal(steerBursts, 1, "the act steers the failed target once, never 133<->132 on repeat");
+    assert.deepEqual(digs, [[133, 63, 104]], "the one-block ceiling comes out in the same beat");
+    assert.equal(planner._headSubmerged(bot), false, "breathing is restored");
+    assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+    assert.equal(
+      (bot.equips || []).some((entry) => entry.item?.name === "iron_pickaxe"),
+      false,
+      "the overhang is never opened with the iron pickaxe"
+    );
+  } finally {
+    control.release(token);
+  }
+});
+
+// m2h regression 3 — m2g compatibility: the underground falling shaft at
+// 142,55,100 with critical oxygen still takes the near dry stair after two
+// no-rise bobs, now with the head-in-air post-check on the retreat itself.
+test("m2h critical oxygen @142,55,100: the m2g dry stair still ends the bit with the head in air", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water)$/.test(name) ? "empty" : "block",
+    stateProperties: name === "water" ? { level: 0 } : {},
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+  });
+  const set = (x, y, z, name) => world.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  set(142, 55, 100, "water");
+  set(142, 56, 100, "water");
+  set(142, 57, 100, "air");
+  set(142, 58, 100, "clay");
+  set(141, 55, 100, "stone");
+  set(141, 56, 100, "air");
+  set(141, 57, 100, "air");
+  set(140, 56, 100, "dirt");
+  set(140, 57, 100, "air");
+  set(140, 58, 100, "air");
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [142.5, 55, 100.5],
+    health: 16,
+    oxygenLevel: 4,
+    inventory: [item("iron_pickaxe", 1, { durabilityUsed: 0 })],
+  });
+  bot.blockAt = (pos) => world.get(keyOf(pos.x, pos.y, pos.z)) || makeBlock("stone", pos.x, pos.y, pos.z);
+  let digCalls = 0;
+  bot.dig = () => {
+    digCalls += 1;
+    return new Promise(() => {});
+  };
+  bot.setControlState = (name, value) => {
+    if (name === "jump" && value) bot.entity.position.y += 0.3;
+    if (name === "forward" && value) bot.entity.position = new Vec3(141.5, 56, 100.5);
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 2000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m2h-m2g");
+
+  try {
+    const messages = [];
+    const startedAt = Date.now();
+    for (let i = 0; i < 3; i += 1) {
+      const out = await planner._activeLowAirEscape(bot, token);
+      messages.push(out.message);
+      if (i < 2) bot.entity.position = new Vec3(142.5, 55, 100.5);
+    }
+    const elapsed = Date.now() - startedAt;
+
+    assert.match(messages[0], /swimming up toward air/, messages[0]);
+    assert.match(messages[1], /swimming up toward air/, messages[1]);
+    assert.equal(planner._lowAirNoRise, 2, "two consecutive bits never gained a whole Y block");
+    assert.match(messages[2], /retreated to dry air 141,56,100/, messages[2]);
+    assert.equal(planner._headSubmerged(bot), false, "the dry stair is a real air post-check");
+    assert.equal(digCalls, 0, "the near dry step needs no pocket dig");
+    assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+    assert.ok(elapsed < 5000, `the shaft must not reproduce the 90s bob, took ${elapsed}ms`);
+  } finally {
+    control.release(token);
+  }
+});
