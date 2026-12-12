@@ -1060,11 +1060,15 @@ test("iron band descent scans on the four-cell cadence and stops for visible iro
     [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
     "the four-cell ore scan interrupts descent on the next scan boundary"
   );
-  // M1: the ore at 4.5,28.5,-1.5 is farther than 4.2m, so the guarded dig
-  // first walks a canDig=false approach cell instead of letting actions.js
-  // pathfind with canDig=true.
-  assert.ok(descentMoves.length === 5, `one bounded approach move after the four descent steps: ${JSON.stringify(descentMoves)}`);
-  assert.ok(descentMoves[4][0] > 2.5 && descentMoves[4][1] === 28, "the approach stands beside the ore at y=28");
+  // m1u: the ore at 4.5,28.5,-1.5 is farther than 4.2m, so the guarded dig cuts
+  // a bounded 1x2 step tunnel with the stone pick and then takes one canDig=false
+  // step onto it; it never walks pathfinder into the solid carve cell.
+  assert.ok(descentMoves.length === 5, `one bounded approach step after the four descent steps: ${JSON.stringify(descentMoves)}`);
+  assert.equal(descentMoves[4][1], 26, "the step carve stays on the descent floor, one cell toward the ore");
+  assert.ok(
+    bot.entity.position.distanceTo(new Vec3(2.5, 28.5, -1.5)) <= 4.2,
+    `the approach ends inside dig reach of the ore: ${bot.entity.position}`
+  );
   assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 28 && action.z === -2));
 });
 
@@ -3262,13 +3266,14 @@ test("a failed iron vein is blacklisted for five minutes and the same step tries
   const first = new Vec3(4, 20, 0);
   const second = new Vec3(-6, 20, 0);
   installIronOreWorld(bot, [first, second]);
-  // The first vein's canDig=false approach walks the bot east; keep the
-  // second vein "exposed" (a real world would have a cave/air face) so the
-  // retry is about the blacklist, not about mock rock.
+  // The second vein's stance is a real 1x2 cave face and the approach walks to
+  // it with canDig=false, so the retry is about the blacklist, not about mock
+  // rock. m1u: the head cell must be open too — pathfinder is never asked to
+  // walk into a solid carve cell, so a stone head means "no reachable stance".
   const worldBlockAt = bot.blockAt;
   bot.blockAt = (pos) => {
-    if (Math.floor(pos.x) === -5 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0) {
-      return { name: "air", boundingBox: "empty", position: new Vec3(-5, 20, 0) };
+    if (Math.floor(pos.x) === -5 && Math.floor(pos.z) === 0 && (Math.floor(pos.y) === 20 || Math.floor(pos.y) === 21)) {
+      return { name: "air", boundingBox: "empty", position: new Vec3(-5, Math.floor(pos.y), 0) };
     }
     return worldBlockAt(pos);
   };
@@ -5247,4 +5252,269 @@ test("m1t M6/M7 a late cast cannot commit the mold and a late landing cannot pla
   assert.equal(latePlacements, 0, "the orphan landing stays blocked until it settles");
   assert.equal(entryState._portalLanded, undefined, "no late _portalLanded is ever written");
   control.release(token);
+});
+
+// m1u regression 1 — run 20261212_041234 ended at @104,32,74 with
+// "coal-ore dig failed: cannot reach the dig target with canDig=false" while the
+// seam sat one stone block away, and filed `goto: no path` for every direction.
+test("m1u R1 a coal seam behind rock is carved step by step on the stone pick and a sealed seam is refused at once", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+
+  const carveRun = async (oreX) => {
+    const bot = makeBot({
+      dimension: "minecraft:overworld",
+      position: [0, 20, 0],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+    });
+    bot.pathfinder = { movements: { canDig: true } };
+    const removed = new Set();
+    bot.blockAt = (pos) => {
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      const isAir = removed.has(keyOf(x, y, z));
+      const isOre = x === oreX && y === 20 && z === 0;
+      return {
+        name: isAir ? "air" : isOre ? "coal_ore" : "stone",
+        boundingBox: isAir ? "empty" : "block",
+        position: new Vec3(x, y, z),
+        skyLight: 0,
+      };
+    };
+    let held = bot.inventory.items().find((it) => it.name === "stone_pickaxe");
+    Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+    const digs = [];
+    bot.dig = async (block) => {
+      digs.push({ x: block.position.x, y: block.position.y, z: block.position.z, pick: held?.name || "none" });
+      if (held) held.durabilityUsed = (Number(held.durabilityUsed) || 0) + 1;
+      removed.add(keyOf(block.position.x, block.position.y, block.position.z));
+      return true;
+    };
+    bot.entities = {};
+    if (oreX === 5) {
+      bot.entities.coalDrop = {
+        name: "item",
+        isValid: true,
+        position: new Vec3(oreX, 20, 0),
+        getDroppedItem: () => ({ name: "coal" }),
+      };
+    }
+    const gotos = [];
+    const state = {};
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(`m1u-carve-${oreX}`);
+    const tracker = new FireResistanceTracker().attach(bot);
+    const ctx = plannerCtx(bot, state, control, token, tracker, {
+      executeAction: async (_b, action) => {
+        if (action.type === "goto") {
+          gotos.push([action.x, action.y, action.z]);
+          if (bot.pathfinder.movements.canDig !== false) throw new Error("approach goto enabled canDig");
+          bot.entity.position = new Vec3(action.x, action.y, action.z);
+          if (bot.entities.coalDrop && Math.hypot(action.x - oreX, action.z) <= 1.01) {
+            delete bot.entities.coalDrop;
+            addInventoryCount(bot, "coal", 1);
+          }
+          return { ok: true, message: "went" };
+        }
+        if (action.type === "equip") {
+          held = bot.inventory.items().find((it) => it.name === action.item) || held;
+          return { ok: !!held, message: "equipped" };
+        }
+        return { ok: true, message: `${action.type} ok` };
+      },
+    });
+    const out = await mineOreStep(bot, ctx, { position: new Vec3(oreX, 20, 0) }, "coal-ore");
+    control.release(token);
+    const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+    return { out, bot, state, gotos, digs, ironWear: Number(iron.durabilityUsed) || 0 };
+  };
+
+  const carved = await carveRun(5);
+  assert.equal(carved.out.status, "acted", carved.out.message);
+  assert.match(carved.out.message, /drops=1\(1\)/, "the carved pocket is walked onto and the coal is banked");
+  assert.equal(countInventory(carved.bot, "coal"), 1);
+  assert.ok(carved.digs.length >= 3, `the stone pick cuts the passage and the ore: ${JSON.stringify(carved.digs)}`);
+  assert.ok(carved.digs.every((dig) => dig.pick === "stone_pickaxe"), `every cut stays on the stone pick: ${JSON.stringify(carved.digs)}`);
+  assert.equal(carved.ironWear, 0, "the reserved iron pick never touches the approach rock");
+  assert.ok(carved.gotos.length <= 4, `the approach is bounded to the two step cells plus the drop: ${JSON.stringify(carved.gotos)}`);
+
+  const sealed = await carveRun(12);
+  assert.equal(sealed.out.status, "blocked");
+  assert.equal(sealed.out.reason, "coal-ore-unreachable");
+  assert.match(sealed.out.message, /cannot reach the dig target with canDig=false/);
+  assert.equal(sealed.gotos.length, 0, `no canDig=false goto is thrown at a sealed seam: ${JSON.stringify(sealed.gotos)}`);
+  assert.equal(sealed.digs.length, 0, "nothing is cut from outside reach");
+  assert.equal(sealed.ironWear, 0);
+  assert.ok(
+    sealed.state.memory.unreachableIronOres["12,20,0"] > Date.now() + 290000,
+    "the first refusal blacklists the whole vein for five minutes"
+  );
+});
+
+// m1u regression 2 — 42 coal_ore blocks were dug in 20261212_041234 and only 3
+// coal reached the bag, because the beat reported acted whenever the block
+// broke. 21 identical mine-coal-ore decisions followed on the same pile.
+test("m1u R2 a coal beat that breaks a block but banks no coal stops acting and refuses the vein", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const boot = (digFails = false) => {
+    const bot = makeBot({
+      dimension: "minecraft:overworld",
+      position: [0, 20, 0],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+    });
+    bot.pathfinder = { movements: { canDig: true } };
+    const removed = new Set();
+    const ores = new Set(["2,20,0", "3,20,0", "4,20,0"]);
+    bot.blockAt = (pos) => {
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      const isAir = removed.has(keyOf(x, y, z));
+      const isOre = ores.has(keyOf(x, y, z));
+      return {
+        name: isAir ? "air" : isOre ? "coal_ore" : "stone",
+        boundingBox: isAir ? "empty" : "block",
+        position: new Vec3(x, y, z),
+        skyLight: 0,
+      };
+    };
+    let held = bot.inventory.items().find((it) => it.name === "stone_pickaxe");
+    Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+    bot.dig = async (block) => {
+      if (digFails) throw new Error("dig refused");
+      removed.add(keyOf(block.position.x, block.position.y, block.position.z));
+      return true;
+    };
+    // The visible pile of coal nobody can walk onto: the exact shape that filed
+    // 206 `goto: no path` rejections in ten minutes.
+    bot.entities = {};
+    for (let i = 0; i < 8; i += 1) {
+      bot.entities[`coal-drop-${i}`] = {
+        name: "item",
+        isValid: true,
+        position: new Vec3(2 + i, 20, 1),
+        getDroppedItem: () => ({ name: "coal" }),
+      };
+    }
+    const gotos = [];
+    const state = {};
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(`m1u-dry-coal-${digFails ? "dig" : "vacuum"}`);
+    const tracker = new FireResistanceTracker().attach(bot);
+    const ctx = plannerCtx(bot, state, control, token, tracker, {
+      executeAction: async (_b, action) => {
+        if (action.type === "goto") {
+          gotos.push([action.x, action.y, action.z]);
+          return { ok: false, message: "no path" };
+        }
+        if (action.type === "equip") {
+          held = bot.inventory.items().find((it) => it.name === action.item) || held;
+          return { ok: !!held, message: "equipped" };
+        }
+        return { ok: true, message: `${action.type} ok` };
+      },
+    });
+    return { bot, state, gotos, ctx, control, token };
+  };
+
+  const dry = boot(false);
+  const first = await mineOreStep(dry.bot, dry.ctx, { position: new Vec3(2, 20, 0) }, "coal-ore");
+  assert.equal(first.status, "acted", "the first beat really broke a block");
+  assert.match(first.message, /drops=0\(0\)/, "and honestly reports that no coal was banked");
+  assert.ok(dry.gotos.length <= 1, `one bounded walk per beat instead of one per drop: ${dry.gotos.length}`);
+
+  const second = await mineOreStep(dry.bot, dry.ctx, { position: new Vec3(3, 20, 0) }, "coal-ore");
+  dry.control.release(dry.token);
+  assert.equal(second.status, "blocked", `the second dry beat must not keep acting: ${second.status}:${second.reason}`);
+  assert.equal(second.reason, "coal-ore-unreachable");
+  assert.match(second.message, /no drop reached the bag/);
+  assert.ok(dry.gotos.length <= 3, `two dry beats stay bounded: ${JSON.stringify(dry.gotos)}`);
+  const memory = dry.state.memory.unreachableIronOres;
+  assert.ok(
+    memory["4,20,0"] > Date.now() + 290000,
+    `the rest of the dry vein is blacklisted, not just the dug hole: ${JSON.stringify(memory)}`
+  );
+
+  const broken = boot(true);
+  const none = await mineOreStep(broken.bot, broken.ctx, { position: new Vec3(4, 20, 0) }, "coal-ore");
+  broken.control.release(broken.token);
+  assert.equal(none.status, "blocked", "zero blocks broken is never acted");
+  assert.equal(none.reason, "coal-ore-unreachable");
+  assert.ok(broken.state.memory.unreachableIronOres["4,20,0"] > Date.now(), "the vein is blacklisted on the first refusal");
+});
+
+// m1u regression 3 — the supply chain the run never reached: coal already in the
+// bag shortens the coal hunt, the batch smelts on coal (not the bench wood) and
+// the armour craft never spends the reserved iron pick on rock.
+test("m1u R3 coal then iron smelt then armour craft burns no wood and keeps the iron pick pristine", async () => {
+  const furnacePos = new Vec3(1, 20, 0);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("bucket"),
+      item("cooked_beef", 4),
+      item("raw_iron", 9),
+      item("coal", 5),
+      item("cobblestone", 8),
+      item("oak_log", 3),
+      item("oak_planks", 4),
+    ],
+  });
+  bot.blockAt = (pos) =>
+    Math.floor(pos.x) === 1 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0
+      ? { name: "furnace", boundingBox: "block", position: furnacePos }
+      : { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
+  bot.findBlock = (opts = {}) => {
+    const furnace = { name: "furnace", boundingBox: "block", position: furnacePos };
+    return !opts.matching || opts.matching(furnace) ? furnace : null;
+  };
+  bot.findBlocks = () => [];
+  const craftCost = { iron_chestplate: 8, iron_leggings: 7, iron_boots: 4, iron_helmet: 5 };
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1u-cycle");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const actions = [];
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    mcData: { itemsByName: { iron_chestplate: true, iron_leggings: true, iron_boots: true, iron_helmet: true } },
+    executeAction: async (_b, action) => {
+      actions.push(action);
+      if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+      if (action.type === "smelt") {
+        removeInventoryCount(bot, action.input, action.count);
+        removeInventoryCount(bot, action.fuel, 1);
+        addInventoryCount(bot, action.output, action.count);
+        return { ok: true, message: `smelted ${action.count} ${action.input}` };
+      }
+      if (action.type === "craft") {
+        const cost = craftCost[action.item];
+        if (cost) removeInventoryCount(bot, "iron_ingot", cost);
+        addInventoryCount(bot, action.item, action.count || 1);
+        return { ok: true, message: `crafted ${action.item}` };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const beats = [];
+  for (let i = 0; i < 2; i += 1) {
+    ctx.snapshot = collectSnapshot(bot, state, { fireTracker: tracker });
+    beats.push(await equipmentStep(bot, ctx));
+  }
+  control.release(token);
+
+  assert.equal(beats[0].reason, "smelt-iron", `${beats[0].status}:${beats[0].reason}`);
+  const smelt = actions.find((action) => action.type === "smelt");
+  assert.equal(smelt?.fuel, "coal", "iron is smelted on coal, never on the bench wood");
+  assert.equal(beats[1].reason, "craft-armor", `${beats[1].status}:${beats[1].reason}`);
+  assert.equal(countInventory(bot, "iron_chestplate"), 1, "the smelted batch becomes a worn armour piece");
+  assert.equal(countInventory(bot, "coal"), 4, "exactly one coal pays for the batch and the fifth stays in reserve");
+  assert.equal(countInventory(bot, "oak_log"), 3, "no log is burned");
+  assert.equal(countInventory(bot, "oak_planks"), 4, "no plank is burned");
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(iron.durabilityUsed) || 0, 0, "the reserved iron pick is untouched");
+  assert.equal(actions.some((action) => action.type === "dig" || action.type === "mine"), false, "no rock cut at all");
 });

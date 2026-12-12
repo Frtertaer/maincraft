@@ -489,6 +489,22 @@ const IRON_CAVE_MEMORY_LIMIT = 128;
 const IRON_VEIN_RADIUS = 4;
 const IRON_VEIN_MAX_BLOCKS = 8;
 const IRON_DROP_VACUUM_RADIUS = 8;
+// m1u: run 20261212_041234 filed 206 `goto: no path` rejections in 10 minutes.
+// Every coal beat re-walked every accumulated drop (42 ore blocks mined, 3 coal
+// banked), so the pile itself fed the storm. One drop gets a bounded walk; a
+// cell pathfinder cannot reach is remembered instead of retried.
+const DROP_VACUUM_MAX_ATTEMPTS = 4;
+const DROP_VACUUM_FAIL_TTL_MS = 120000;
+const DROP_VACUUM_FAIL_MAX = 128;
+// m1u: a coal vein one or two blocks behind rock is reached by a short 1x2 step
+// tunnel; anything farther belongs to the iron-band tunnel, never to a loop of
+// canDig=false gotos into rock.
+const APPROACH_TUNNEL_MAX_STEPS = 2;
+const APPROACH_TUNNEL_REACH_SLACK = 2.2;
+// m1u: two coal already carry a smelt batch, so reachable iron outranks the
+// hunt for the fifth coal; five (PORTAL_SUPPLY_MIN.coal) still ends coal work.
+const COAL_IRON_PREFERENCE_MIN = 2;
+const COAL_DRY_BEATS_BEFORE_REFUSE = 2;
 const IRON_ORE_BLACKLIST_RADIUS = 4;
 const IRON_ORE_BLACKLIST_TTL_MS = 300000;
 const IRON_ORE_BLACKLIST_MAX = 512;
@@ -1153,7 +1169,26 @@ function collectOreVeinCells(bot, ore, re = IRON_ORE_RE, radius = IRON_ORE_BLACK
   if (![origin.x, origin.y, origin.z].every(Number.isFinite)) return [];
   const originKey = caveTargetKey(origin);
   const seen = new Set([originKey]);
+  // m1u: the failing cell is usually already air — a beat that broke its block
+  // and then lost the drop bans a dug hole, and the old seed saw no ore at the
+  // origin and returned nothing, so the rest of the vein stayed selectable.
+  // Seed the 26 neighbours too, so the whole live vein inside the radius is
+  // booked either way.
   const queue = [{ ...origin }];
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        if (!dx && !dy && !dz) continue;
+        const next = { x: origin.x + dx, y: origin.y + dy, z: origin.z + dz };
+        const key = caveTargetKey(next);
+        if (!key || seen.has(key)) continue;
+        const block = blockAt(bot, next.x, next.y, next.z);
+        if (!block || !re.test(normalizeName(block.name))) continue;
+        seen.add(key);
+        queue.push(next);
+      }
+    }
+  }
   const cells = [];
   while (queue.length && cells.length < IRON_ORE_BLACKLIST_MAX) {
     const cur = queue.shift();
@@ -1348,13 +1383,49 @@ async function awaitDropSpawn(bot, origin, itemRe, before) {
   return targets;
 }
 
+// m1u: `no path` to a drop cell is final for the moment — remember it so the
+// next beat does not spend its walk budget on the same dead item.
+function failedDropCells(bot) {
+  if (!(bot._failedDropCells instanceof Map)) bot._failedDropCells = new Map();
+  return bot._failedDropCells;
+}
+
+function dropCellBlocked(bot, cell) {
+  const key = caveTargetKey(cell);
+  if (!key) return false;
+  const failed = failedDropCells(bot);
+  const until = Number(failed.get(key)) || 0;
+  if (until > Date.now()) return true;
+  if (failed.has(key)) failed.delete(key);
+  return false;
+}
+
+function noteFailedDropCell(bot, cell) {
+  const key = caveTargetKey(cell);
+  if (!key) return;
+  const failed = failedDropCells(bot);
+  failed.set(key, Date.now() + DROP_VACUUM_FAIL_TTL_MS);
+  if (failed.size > DROP_VACUUM_FAIL_MAX) {
+    const now = Date.now();
+    for (const [k, until] of failed) {
+      if (!(Number(until) > now)) failed.delete(k);
+    }
+  }
+}
+
 // Guarded drops stay on the ground until the bot really walks onto them:
 // the pre/post inventory delta proves the pickup, a bare goto success does not.
+// The walk is bounded: a growing pile of lost drops must not become one goto
+// per item per beat.
 async function vacuumDrops(bot, ctx, origin, itemRe) {
   const before = dropItemCount(bot, itemRe);
   let reached = 0;
   const targets = await awaitDropSpawn(bot, origin, itemRe, before);
+  let attempts = 0;
   for (const target of targets) {
+    if (attempts >= DROP_VACUUM_MAX_ATTEMPTS) break;
+    if (dropCellBlocked(bot, target)) continue;
+    attempts += 1;
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, {
         type: "goto",
@@ -1369,7 +1440,12 @@ async function vacuumDrops(bot, ctx, origin, itemRe) {
       reached += 1;
       const at = flooredEntityPosition(bot?.entity?.position);
       if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+      continue;
     }
+    // A failed walk ends this beat: retrying the remaining drops is exactly the
+    // 20261212_041234 storm (206 no-path gotos for 3 banked coal).
+    noteFailedDropCell(bot, target);
+    break;
   }
   const gained = Math.max(0, dropItemCount(bot, itemRe) - before);
   return { reached, gained };
@@ -1463,11 +1539,24 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   });
 }
 
+// m1u: run 20261212_041234 returned acted for 21 coal beats because the ore
+// block really broke, while the coal counter never moved past 3 — the block was
+// progress, the lost drop was not, and the coal gate stayed open forever. A
+// beat that breaks its block but cannot bank the drop gets one more chance;
+// after that the vein is refused so the run tunnels, smelts iron or moves on.
+function oreDropMisses(state) {
+  const holder = state && typeof state === "object" ? state : {};
+  const all = holder._oreDropMisses && typeof holder._oreDropMisses === "object" ? holder._oreDropMisses : {};
+  holder._oreDropMisses = all;
+  return all;
+}
+
 export async function mineOreStep(bot, ctx, ore, label) {
   if (label === "iron-ore") return await mineIronOreVeinStep(bot, ctx, ore);
+  const reason = label === "iron-ore" ? "mine-iron-ore" : label === "coal-ore" ? "mine-coal-ore" : `mine-${label}`;
+  const oreRe = label === "coal-ore" ? COAL_ORE_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_ORE_RE : null;
   const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
   if (dug.result) return dug.result;
-  const reason = label === "iron-ore" ? "mine-iron-ore" : label === "coal-ore" ? "mine-coal-ore" : `mine-${label}`;
   if (dug?.ok) {
     const at = flooredEntityPosition(bot?.entity?.position);
     if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
@@ -1476,9 +1565,21 @@ export async function mineOreStep(bot, ctx, ore, label) {
     const dropRe = label === "coal-ore" ? COAL_DROP_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_DROP_RE : null;
     const pickups = dropRe ? await vacuumDrops(bot, ctx, ore.position, dropRe) : null;
     const pickupText = pickups ? ` drops=${pickups.gained}(${pickups.reached})` : "";
+    if (dropRe) {
+      const misses = oreDropMisses(ctx?.state);
+      if (pickups.gained < 1) {
+        misses[label] = (Number(misses[label]) || 0) + 1;
+        if (misses[label] >= COAL_DRY_BEATS_BEFORE_REFUSE) {
+          delete misses[label];
+          if (oreRe) blacklistOreVein(bot, ctx?.state, ore, oreRe);
+          return blocked(`${label} broke a block but no drop reached the bag${pickupText}`, { reason: `${label}-unreachable` });
+        }
+      } else {
+        misses[label] = 0;
+      }
+    }
     return acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}${pickupText}`, { phase: "nether_prep", reason });
   }
-  const oreRe = label === "coal-ore" ? COAL_ORE_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_ORE_RE : null;
   if (oreRe) blacklistOreVein(bot, ctx?.state, ore, oreRe);
   return blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
@@ -2915,6 +3016,44 @@ function digStandCandidates(bot, target) {
   return out.sort((a, b) => a.d - b.d);
 }
 
+// m1u: run 20261212_041234 died on "cannot reach the dig target with
+// canDig=false" at @104,32,74 with the coal seam two stone blocks away. The old
+// carve loop could only cut cells that were already inside reach and first
+// asked pathfinder to walk into the solid cell, so a vein past 4.2m never
+// opened. The step tunnel cuts the blocking 1x2 (plus the third cell on an
+// upward step) with the stone pick and then makes exactly one canDig=false step
+// onto the freed cell.
+function approachStepCell(bot, target) {
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return null;
+  const dx = target.x - me.x;
+  const dz = target.z - me.z;
+  const dy = target.y - me.y;
+  if (!dx && !dz) return dy ? { x: me.x, y: me.y + Math.sign(dy), z: me.z, vertical: Math.sign(dy) } : null;
+  if (Math.abs(dx) >= Math.abs(dz)) return { x: me.x + Math.sign(dx), y: me.y, z: me.z, vertical: 0 };
+  return { x: me.x, y: me.y, z: me.z + Math.sign(dz), vertical: 0 };
+}
+
+async function carveApproachStep(bot, ctx, target) {
+  const step = approachStepCell(bot, target);
+  if (!step) return { ok: false, message: "no step toward the dig target" };
+  const cells = [step, { x: step.x, y: step.y + 1, z: step.z }];
+  if (step.vertical > 0) cells.push({ x: step.x, y: step.y + 2, z: step.z });
+  for (const c of cells) {
+    if (isAirBlock(blockAtPosition(bot, c))) continue;
+    // The cut itself must stay inside reach; an out-of-reach cell would drag
+    // actions.js into its own goto(canDig=true) and the reserved iron pick.
+    if (cellCenterDistance(bot, c) > MINE_REACH) return { ok: false, message: "step cell out of reach" };
+    const dug = await guardedDig(bot, ctx, c, { timeoutMs: 8000, skipApproach: true, noApproach: true, action: "dig" });
+    if (dug.result) return { ok: false, result: dug.result, message: dug.message };
+    if (!dug.ok && !isAirBlock(blockAtPosition(bot, c))) return { ok: false, message: dug.message || "step carve failed" };
+  }
+  const moved = await withoutPathDigging(bot, () =>
+    runEquipmentAction(bot, ctx, { type: "goto", x: step.x + 0.5, y: step.y, z: step.z + 0.5, range: 0.9, timeoutMs: 4000 })
+  );
+  return { ok: moved?.ok !== false, message: moved?.message || `stepped to ${step.x},${step.y},${step.z}` };
+}
+
 // actions.js silently starts its own goto with pathfinder canDig=true when the
 // target is farther than 4.2m — that pathfinder leg equips the reserved iron
 // pick. Reach the target first with canDig=false, carving the 1x2 stand cell
@@ -2934,6 +3073,20 @@ async function approachDigTarget(bot, ctx, cell) {
     );
     if (moved?.ok !== false && distance() <= MINE_REACH) return { ok: true, goto: true };
   }
+  // Bounded step tunnel: only a target that two cuts can bring inside reach
+  // gets a passage. Farther ore is the iron-band tunnel's job, so this never
+  // turns into a walk-and-fail loop.
+  if (distance() <= MINE_REACH + APPROACH_TUNNEL_REACH_SLACK) {
+    for (let i = 0; i < APPROACH_TUNNEL_MAX_STEPS; i += 1) {
+      const before = distance();
+      const step = await carveApproachStep(bot, ctx, target);
+      if (step.result) return { ok: false, result: step.result, message: step.message };
+      if (!step.ok) break;
+      if (distance() <= MINE_REACH) return { ok: true, carved: true };
+      // Two cuts that do not shorten the line are a wall, not a passage.
+      if (distance() > before - 0.5) break;
+    }
+  }
   const diggable = (b) =>
     !!b && !isAirBlock(b) && !PROBE_UNSAFE_RE.test(normalizeName(b.name)) && !PROBE_NO_DIG_RE.test(normalizeName(b.name));
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -2945,17 +3098,10 @@ async function approachDigTarget(bot, ctx, cell) {
     if (!footBlock || !headBlock || !floor) continue;
     if (floor.boundingBox !== "block" || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) continue;
     if (!diggable(footBlock) || !diggable(headBlock)) continue;
-    // m1t M1: the carve cells must be inside reach before they are dug, or
-    // the dig would re-enter actions.js' canDig=true goto. Step toward the
-    // cut with pathfinder canDig=false first; a real solid wall simply fails
-    // this move and the next direction / approach-failed branch runs.
-    if (blockCenterDistance(bot, { position: foot }) > MINE_REACH - 0.2) {
-      const step = await withoutPathDigging(bot, () =>
-        runEquipmentAction(bot, ctx, { type: "goto", x: foot.x + 0.5, y: foot.y, z: foot.z + 0.5, range: 1, timeoutMs: 5000 })
-      );
-      if (step?.ok === false) continue;
-      if (blockCenterDistance(bot, { position: foot }) > MINE_REACH + 0.001) continue;
-    }
+    // m1u: the carve cells are cut only when they are already inside reach.
+    // Walking pathfinder (canDig=false) into the solid cell was a guaranteed
+    // `no path` per direction; the step tunnel above owns a distant approach.
+    if (blockCenterDistance(bot, { position: foot }) > MINE_REACH - 0.2) continue;
     let cleared = true;
     for (const c of [head, foot]) {
       if (isAirBlock(blockAtPosition(bot, c))) continue;
@@ -2970,8 +3116,6 @@ async function approachDigTarget(bot, ctx, cell) {
       }
     }
     if (!cleared) continue;
-    // Already at a stand cell from the bounded carve step above — no second
-    // approach walk is needed.
     if (distance() <= MINE_REACH) return { ok: true, carved: true };
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, { type: "goto", x: foot.x + 0.5, y: foot.y, z: foot.z + 0.5, range: 1, timeoutMs: 6000 })
@@ -3307,8 +3451,14 @@ async function overworldIronArmorStep(bot, ctx) {
   // furnace and avoids one-ore/one-coal drip smelting.
   const coalStock = count(snapshot, bot, "coal") + count(snapshot, bot, "charcoal");
   if (coalStock < PORTAL_SUPPLY_MIN.coal) {
-    const coalOre = findSafeCoalOre(bot, 32, ctx.state);
-    if (coalOre?.position) return await mineOreStep(bot, ctx, coalOre, "coal-ore");
+    // m1u: two coal already carry a smelt batch. With reachable iron waiting,
+    // hunting the fifth coal must not own the prep — iron and its smelt go
+    // first, and coal work resumes only when the fuel really runs out.
+    const ironFirst = coalStock >= COAL_IRON_PREFERENCE_MIN && !!findSafeIronOre(bot, 32, ctx.state)?.position;
+    if (!ironFirst) {
+      const coalOre = findSafeCoalOre(bot, 32, ctx.state);
+      if (coalOre?.position) return await mineOreStep(bot, ctx, coalOre, "coal-ore");
+    }
   }
 
   const piece = craftableArmorPiece(bot, snapshot);
