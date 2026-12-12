@@ -6,7 +6,14 @@ import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid } from "../overworld/ascent.js";
 
-export const EXPEDITION_MIN_ARMOR_POINTS = 13;
+// m2f: the expedition kit is iron_chestplate + iron_leggings (8+7 ingots,
+// 6+5 = 11 armour points). Run #12 paid 4 ingots for iron_boots first (5
+// ingots banked -> boots at 10.6m), which left the chestplate for last and
+// turned the 15-ingot kit into 19 ingots, three smelts and a 12.3-minute
+// second trip. 11 points with two strong pieces can only be chest + legs
+// (every other two-piece metal combo is <= 8), so the boots are not required
+// and the feet slot stays free for golden_boots in the Nether.
+export const EXPEDITION_MIN_ARMOR_POINTS = 11;
 export const EXPEDITION_MIN_FOOD_POINTS = 16;
 export const GOLD_HELMET_INGOT_COST = 5;
 
@@ -15,7 +22,8 @@ export const GOLD_HELMET_INGOT_COST = 5;
 // re-inventing its own partial kit check.
 export const PORTAL_SUPPLY_MIN = Object.freeze({
   armor: EXPEDITION_MIN_ARMOR_POINTS,
-  strongArmorPieces: 3,
+  // m2f: 11 points + 2 strong pieces is exactly chestplate + leggings.
+  strongArmorPieces: 2,
   food: EXPEDITION_MIN_FOOD_POINTS,
   hp: 16,
   ironPickUses: 64,
@@ -99,9 +107,10 @@ export function equipmentDeficits(snapshot) {
   const armor = Number(snapshot?.armor?.points) || 0;
   const strongPieces = strongArmorPiecesWorn(snapshot);
   const foodPoints = Number(snapshot?.inventory?.foodPoints) || 0;
-  // Nether entry needs a real three-of-four metal kit, not three armor
-  // points padded out by leather. Diamond/netherite count as iron-or-better.
-  if (armor < EXPEDITION_MIN_ARMOR_POINTS || strongPieces < 3) missing.push("armor");
+  // Nether entry needs a real two-piece metal kit (chestplate + leggings),
+  // not armor points padded out by leather or boots. Diamond/netherite count
+  // as iron-or-better; m2f: 11 points is the chest+legs contract.
+  if (armor < EXPEDITION_MIN_ARMOR_POINTS || strongPieces < 2) missing.push("armor");
   if (snapshot?.armor?.shieldOffhand !== true) missing.push("shield");
   if (foodPoints < EXPEDITION_MIN_FOOD_POINTS) missing.push("food");
   const coreMissing = [...missing];
@@ -286,10 +295,13 @@ async function equipShieldIfCarried(bot, snapshot, control, token) {
 
 function missingIronArmorPieces(bot) {
   const slots = bot?.inventory?.slots || [];
+  // m2f: chestplate first, leggings second, boots never. Run #12 crafted the
+  // cheapest affordable piece every time (5 ingots -> boots at 10.6m, 7 ->
+  // leggings at 13.7m, 8 -> chestplate at 26.0m) because the list below held
+  // all three and `craftableArmorPiece` took the first one that fit.
   const pieces = [
     ["iron_chestplate", slots[6]],
     ["iron_leggings", slots[7]],
-    ["iron_boots", slots[8]],
   ];
   const missing = [];
   for (const [name, worn] of pieces) {
@@ -578,7 +590,10 @@ const COBBLESTONE_KEEP = 96;
 // m2c: the inline pass keeps the coarser 128 reserve; it runs inside the mine
 // beat and must not spend a planner bit or the loop pace on a drop.
 const INLINE_COBBLESTONE_KEEP = 128;
-const EXPEDITION_COAL_STOP = 3;
+// m2f: the 15-ingot kit needs 15 smelts; two coal are 16 (cap 8 each). Run #12
+// started with 2 coal, treated the old stop of 3 as a deficit and spent the
+// 00:04..00:29 and 02:58..03:03 windows on surface coal that lost both drops.
+const EXPEDITION_COAL_STOP = 2;
 const STONE_PICK_CRAFT_BATCH = 2;
 const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
@@ -1420,6 +1435,9 @@ function ironOreChoiceScore(bot, block) {
   const air = oreOpenFaces(bot, block);
   score -= Math.min(3, air) * 0.5;
   if (air === 0 && dy >= 3) score += 6;
+  // m2f: an ore that sits in or beside water is a 5x dig and a drifting drop.
+  // Prefer dry veins; a wet one stays selectable as the last resort.
+  if (oreWet(bot, block)) score += 8;
   return score;
 }
 
@@ -1610,12 +1628,68 @@ async function vacuumDrops(bot, ctx, origin, itemRe) {
   return { reached, gained };
 }
 
-async function vacuumRawIronDrops(bot, ctx, origin) {
-  return (await vacuumDrops(bot, ctx, origin, /^raw_iron$/)).reached;
+// m2f: run #12's 80 iron_ore cuts each took 4.55s against 0.77s for stone —
+// mineflayer multiplies digTime by 5 while the bot entity is in water — and
+// only 30 raw_iron ever reached the bag. A wet stand is both the 5x tax and
+// the reason the drop drifts away: never start an ore cut from one.
+function botWet(bot) {
+  if (bot?.entity?.isInWater === true) return true;
+  const at = flooredEntityPosition(bot?.entity?.position);
+  if (!at) return false;
+  return [0, 1].some((dy) => WATER_BLOCK_RE.test(normalizeName(blockAt(bot, at.x, at.y + dy, at.z)?.name)));
+}
+
+function oreWet(bot, block) {
+  const p = block?.position;
+  if (!p) return false;
+  for (const [dx, dy, dz] of [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    if (WATER_BLOCK_RE.test(normalizeName(blockAt(bot, p.x + dx, p.y + dy, p.z + dz)?.name))) return true;
+  }
+  return false;
+}
+
+// m2f: run #12 broke 80 iron_ore for 30 banked raw_iron (18 smelted + 12 in the
+// bag): the vein vacuum ran once, after the last block, and vacuumDrops ends
+// the beat on the first failed walk, so every drop left behind a pillar was
+// abandoned. Step onto the cell that was just broken — safeOreCell already
+// proved no lava under or beside the ore — and read the bag delta before the
+// next target is even considered. `before` is the count from before the cut,
+// so an automatic pickup counts as banked instead of as a miss.
+async function vacuumBrokenOreCell(bot, ctx, cell, itemRe, before) {
+  const target = { x: Math.floor(Number(cell?.x)), y: Math.floor(Number(cell?.y)), z: Math.floor(Number(cell?.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return { gained: 0, reached: 0 };
+  const banked = () => Math.max(0, dropItemCount(bot, itemRe) - before);
+  const near = (await awaitDropSpawn(bot, cell, itemRe, before)).filter(
+    (drop) => Math.hypot(drop.x - target.x, drop.y - target.y, drop.z - target.z) <= 4
+  );
+  if (banked() > 0) return { gained: banked(), reached: 0 };
+  if (!near.length || dropCellBlocked(bot, target)) return { gained: 0, reached: 0 };
+  if (digStandCellOpen(bot, target)) {
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: target.x + 0.5, y: target.y, z: target.z + 0.5, range: 0.7, timeoutMs: 4000 })
+    );
+    if (moved?.ok !== false && banked() > 0) return { gained: banked(), reached: 1 };
+  }
+  let reached = 0;
+  for (const drop of near.slice(0, DROP_VACUUM_MAX_ATTEMPTS)) {
+    if (dropCellBlocked(bot, drop)) continue;
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: drop.x, y: drop.y, z: drop.z, range: 1, timeoutMs: 4000 })
+    );
+    if (moved?.ok === false) {
+      noteFailedDropCell(bot, drop);
+      break;
+    }
+    reached += 1;
+    if (banked() > 0) break;
+  }
+  return { gained: banked(), reached };
 }
 
 const COAL_DROP_RE = /^coal$/;
 const GOLD_DROP_RE = /^(raw_gold|gold_nugget)$/;
+const IRON_DROP_RE = /^raw_iron$/;
+const WATER_BLOCK_RE = /^(water|flowing_water|bubble_column)$/;
 
 function hostileVeinThreat(bot) {
   const me = bot?.entity?.position;
@@ -1662,6 +1736,8 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   const vein = findIronOreVein(bot, ore);
   const targets = (vein.length ? vein : [ore]).filter((block) => block?.position).slice(0, IRON_VEIN_MAX_BLOCKS);
   let mined = 0;
+  let banked = 0;
+  let wetRefusal = null;
   let failure = null;
   const hpAtStart = Number(bot?.health ?? 20);
   for (const target of targets) {
@@ -1669,15 +1745,34 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     if (threat) {
       return yielded(`iron-ore vein mining aborted — ${threat}`, { phase: "nether_prep", reason: "vein-mining-aborted" });
     }
-    const dug = await guardedDig(bot, ctx, { x: target.position.x, y: target.position.y, z: target.position.z }, { timeoutMs: 12000 });
+    const beforeCut = dropItemCount(bot, IRON_DROP_RE);
+    const dug = await guardedDig(
+      bot,
+      ctx,
+      { x: target.position.x, y: target.position.y, z: target.position.z },
+      { timeoutMs: 12000, requireDryStand: true }
+    );
     if (dug.result) return dug.result;
     if (!dug.ok) {
+      if (dug.reason === "wet-stand") {
+        wetRefusal = dug.message;
+        break;
+      }
       failure = dug?.message || "no route";
       break;
     }
     mined += 1;
     const at = flooredEntityPosition(bot?.entity?.position);
     if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+    // m2f: bank this block's drop before the next target is considered.
+    const pickups = await vacuumBrokenOreCell(bot, ctx, target.position, IRON_DROP_RE, beforeCut);
+    banked += pickups.gained;
+  }
+  // A wet stand is the same 5x dig the tunnel already refuses to enter: drop
+  // the vein for the blacklist TTL and let the dry tunnel find another one.
+  if (wetRefusal) {
+    blacklistIronOreVein(bot, ctx?.state, ore);
+    return blocked(`iron-ore wet stand refused: ${wetRefusal}`, { phase: "nether_prep", reason: "iron-ore-wet" });
   }
   if (failure) blacklistIronOreVein(bot, ctx?.state, ore);
   // A superseded/aborted dig is combat preemption, not a bad vein: record
@@ -1688,10 +1783,26 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   if (!mined) {
     return blocked(`iron-ore dig failed: ${failure || "no route"}`, { reason: "iron-ore-unreachable" });
   }
-  const pickups = await vacuumRawIronDrops(bot, ctx, ore.position);
+  // m2f: the coal contract already refuses a vein after two dry beats; iron
+  // had no such stop, so run #12 kept breaking ore (80 blocks) whose drops it
+  // never banked (30 raw_iron). Same two-strike rule for iron.
+  const misses = oreDropMisses(ctx?.state);
+  if (banked < 1) {
+    misses["iron-ore"] = (Number(misses["iron-ore"]) || 0) + 1;
+    if (misses["iron-ore"] >= COAL_DRY_BEATS_BEFORE_REFUSE) {
+      delete misses["iron-ore"];
+      blacklistIronOreVein(bot, ctx?.state, ore);
+      return blocked(`iron-ore broke ${mined} block(s) but no raw_iron reached the bag`, {
+        phase: "nether_prep",
+        reason: "iron-ore-no-drop",
+      });
+    }
+  } else {
+    misses["iron-ore"] = 0;
+  }
   if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
   const veinText = targets.length > 1 ? ` vein=${mined}/${targets.length}` : "";
-  const pickupText = pickups ? ` raw_iron_pickups=${pickups}` : "";
+  const pickupText = ` raw_iron_pickups=${banked}/${mined}`;
   const failureText = failure ? `; remaining vein blocked: ${failure}` : "";
   return acted(`mining iron-ore at ${ore.position.x},${ore.position.y},${ore.position.z}${veinText}${pickupText}${failureText}`, {
     phase: "nether_prep",
@@ -3262,6 +3373,17 @@ function occupiedInventorySlots(bot) {
   return inventoryItems(bot).filter((item) => item?.name).length;
 }
 
+// m2f: a bag with no free slot cannot receive a crafted item. Run #12
+// @16:38:43 reported `craft stone_pickaxe did not increase inventory at
+// confirmed crafting_table` twice and then crafted it 3s later, immediately
+// after the junk toss that freed a slot (26s + 18s lost to the same heap).
+function inventoryFreeSlots(bot) {
+  const slots = bot?.inventory?.slots || [];
+  let free = 0;
+  for (let slot = 9; slot < 45; slot += 1) if (!slots[slot]) free += 1;
+  return free;
+}
+
 function junkDropPlan(bot) {
   if (occupiedInventorySlots(bot) < JUNK_DROP_SLOT_THRESHOLD) return [];
   const items = inventoryItems(bot);
@@ -3767,6 +3889,25 @@ async function approachDigTarget(bot, ctx, cell) {
   return { ok: false, message: "cannot reach the dig target with canDig=false" };
 }
 
+// m2f: a dry stand is the difference between a 0.77s ore cut and a 4.55s one
+// (run #12: all 80 iron_ore cuts carried the x5 in-water penalty). The stand
+// candidates already refuse water foot/head cells, so this only walks to one.
+async function stepToDryDigStand(bot, ctx, cell) {
+  const target = { x: Math.floor(Number(cell.x)), y: Math.floor(Number(cell.y)), z: Math.floor(Number(cell.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return { ok: false, message: "invalid dry-stand target" };
+  if (blockCenterDistance(bot, { position: target }) > MINE_REACH) {
+    return { ok: false, message: "wet stand and the ore is out of reach" };
+  }
+  for (const stand of digStandCandidates(bot, target).slice(0, 2)) {
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5, range: 0.9, timeoutMs: 4000 })
+    );
+    if (moved?.ok === false) continue;
+    if (!botWet(bot) && blockCenterDistance(bot, { position: target }) <= MINE_REACH) return { ok: true, stand };
+  }
+  return { ok: false, message: "no dry stand inside reach of the ore" };
+}
+
 /**
  * Single wrapped block-dig executor. Ordinary rock never spends the reserved
  * iron pick while a stone pick is usable or craftable; a worn stone pick stops
@@ -3799,6 +3940,15 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
       return { ok: false, reason: "approach-failed", dug: 0, message: approach.message || "dig target out of reach" };
     }
     block = blockAt(bot, cell.x, cell.y, cell.z) || block;
+  }
+  // m2f: an ore cut started from water pays the 5x digTime tax and its drop
+  // drifts with the current. Walk to a dry stand first; refuse the cut when
+  // there is none instead of burning 4.5s and the drop on it.
+  if (options.requireDryStand === true && botWet(bot)) {
+    const dry = await stepToDryDigStand(bot, ctx, cell);
+    if (!dry.ok) {
+      return { ok: false, reason: "wet-stand", wet: true, dug: 0, message: dry.message };
+    }
   }
   const ordinary = ORDINARY_DIG_RE.test(name);
   const skipRecraft = options.skipPickaxeRecraft === true;
@@ -4037,6 +4187,7 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   // run #9 all came from honest 131-use wear, but each visit re-placed and
   // reclaimed the table; batching halves that overhead.
   const batch = countAny(null, bot, COBBLE_INPUTS) >= 6 && countExact(bot, "stick") >= 4 ? STONE_PICK_CRAFT_BATCH : 1;
+  if (inventoryFreeSlots(bot) < 1) await dropJunkInline(bot, ctx);
   const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batch, craftOptions);
   if (crafted?.ok) return acted(`crafted stone_pickaxe${batch > 1 ? ` x${batch}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
   return relocateCraftStage(crafted) || blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
@@ -4095,9 +4246,10 @@ async function overworldIronArmorStep(bot, ctx) {
 
   // Coal beats a fresh iron dig: every smelt batch is sized from the fuel, so
   // stockpiling the smelt reserve first keeps the wood reserve out of the
-  // furnace and avoids one-ore/one-coal drip smelting. m2c: three coal already
-  // carry 24 smelts — the whole 19-ingot armor plus a buffer — so coal-ore
-  // hunting stops there instead of chasing the fifth drop through the band.
+  // furnace and avoids one-ore/one-coal drip smelting. m2f: the chestplate +
+  // leggings kit is 15 ingots = 15 smelts, so two coal (16) carry it; the old
+  // three-coal stop sent run #12 to the surface at 00:04 for a coal it could
+  // not bank. The iron cap is the same arithmetic: 8 + 7 = 15 ingots, never 19.
   const coalStock = count(snapshot, bot, "coal") + count(snapshot, bot, "charcoal");
   const coalStop = Math.min(PORTAL_SUPPLY_MIN.coal, EXPEDITION_COAL_STOP);
   if (coalStock < coalStop) {
@@ -4135,6 +4287,7 @@ async function overworldIronArmorStep(bot, ctx) {
   // m2c: once the raw iron aboard already covers every missing piece, another
   // vein is pure latency. Run #9 broke 61 ore for 19 ingots because the fuel
   // gate kept it in the band; the cap hands the beat to fuel/armor instead.
+  // m2f: the cap is now 15 (chestplate 8 + leggings 7).
   const ironCovered = rawIronInput(snapshot, bot).total + ingots >= deficit;
   let ore = ironCovered ? null : findSafeIronOre(bot, 32, ctx.state);
   if (ore?.position) {

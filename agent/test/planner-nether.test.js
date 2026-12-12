@@ -20,6 +20,7 @@ import {
   digTunnelTarget,
   directIronFuel,
   equipArmorPreservingGold,
+  equipmentDeficits,
   equipmentStep,
   findSafeCoalOre,
   findSafeGoldOre,
@@ -30,6 +31,7 @@ import {
   pickaxeForBlock,
   portalSupplyDeficits,
   portalSuppressedBot,
+  strongArmorPiecesWorn,
   supplyStairClimb,
 } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
@@ -553,8 +555,8 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
       item("iron_pickaxe"),
       item("bucket"),
       item("cooked_beef", 2),
-      item("iron_ingot", 1),
-      item("raw_iron", 3),
+      item("iron_ingot", 8),
+      item("raw_iron", 7),
       item("cobblestone", 8),
       item("coal", 2),
     ],
@@ -655,17 +657,20 @@ test("split3_surface_ready uses direct overworld iron smelting/armor crafting wi
   for (let i = 0; i < 4; i += 1) results.push(await planner.step());
 
   assert.equal(legacyCalls, 0, "split3 iron armor resupply must not reopen the legacy diamond ladder");
+  const armorCrafts = actions.filter((a) => a.type === "craft" && /^iron_(chestplate|leggings|boots)$/.test(a.item)).map((a) => a.item);
+  assert.deepEqual(armorCrafts, ["iron_chestplate", "iron_leggings"], "m2f: chestplate first, leggings second, boots never");
+  assert.equal(actions.some((a) => a.type === "craft" && a.item === "iron_boots"), false, "no 4 ingots are spent on boots");
   assert.ok(actions.some((a) => a.type === "craft" && a.item === "furnace"), "furnace craft issued");
   assert.ok(actions.some((a) => a.type === "place" && a.item === "furnace"), "furnace placement issued");
   const smelt = actions.find((a) => a.type === "smelt");
   assert.equal(smelt?.input, "raw_iron");
   assert.equal(smelt?.fuel, "coal");
-  assert.ok(actions.some((a) => a.type === "craft" && a.item === "iron_boots"), "iron armor craft issued");
-  assert.ok(results.some((r) => /crafted iron_boots; equipped/.test(r.message)), "crafted boots are equipped in the same step");
-  assert.equal(bot.inventory.slots[8]?.name, "iron_boots", "crafted boots are worn by the equipment pass");
+  assert.equal(smelt?.count, 7, "the second (and last) smelt is exactly the leggings batch");
+  assert.equal(bot.inventory.slots[6]?.name, "iron_chestplate", "crafted chestplate is worn by the equipment pass");
+  assert.equal(bot.inventory.slots[7]?.name, "iron_leggings", "crafted leggings are worn by the equipment pass");
   assert.equal(countInventory(bot, "furnace"), 1, "temporary furnace is reclaimed after the smelt");
   assert.ok(results.every((r) => r.status !== "blocked"), `unexpected blocked result: ${results.map((r) => r.message).join(" | ")}`);
-  for (const reason of ["craft-furnace", "smelt-iron", "craft-armor"]) {
+  for (const reason of ["craft-armor", "craft-furnace", "smelt-iron"]) {
     assert.ok(
       logs.some((line) => new RegExp(`\\[planner\\] goal=armor_shield_food stage=nether\\.expedition status=acted reason=${reason}`).test(line)),
       `missing planner reason=${reason} transition log: ${logs.join(" | ")}`
@@ -1887,7 +1892,7 @@ test("3x3 furnace craft places a carried crafting_table and uses that confirmed 
     dimension: "minecraft:overworld",
     position: [0, 37, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 8), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
   });
   bot.blockAt = (pos) => {
     const hit = world.get(keyOf(pos.x, pos.y, pos.z));
@@ -1987,7 +1992,7 @@ test("unplaceable wet craft cell relocates instead of looping furnace-craft-fail
     dimension: "minecraft:overworld",
     position: [0, 37, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 8), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
   });
   bot.blockAt = (pos) => {
     const hit = overrides.get(keyOf(pos.x, pos.y, pos.z));
@@ -3218,7 +3223,7 @@ test("3x3 furnace craft reclaims the self-placed crafting_table instead of leavi
     dimension: "minecraft:overworld",
     position: [0, 37, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 3), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2), item("raw_iron", 8), item("iron_ingot"), item("coal"), item("crafting_table", 2), item("cobblestone", 20)],
   });
   bot.blockAt = (pos) => {
     const hit = world.get(keyOf(pos.x, pos.y, pos.z));
@@ -6822,7 +6827,6 @@ test("m2a one coal is already a full 8-item batch: reachable iron outranks anoth
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
-    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings") },
     offhand: item("shield"),
     inventory: [
       item("iron_pickaxe"),
@@ -6891,9 +6895,9 @@ test("m2a one coal is already a full 8-item batch: reachable iron outranks anoth
   );
   const smelt = run.actions.find((action) => action.type === "smelt");
   assert.equal(smelt?.fuel, "coal");
-  assert.equal(smelt?.count, 4, "the batch is sized by the missing boots, not by a coal-reserve detour");
+  assert.equal(smelt?.count, 8, "the single coal pays for all eight raw iron; the 15-ingot kit never drip-smelts");
   assert.equal(countInventory(bot, "coal"), 0, "the single coal pays for the batch");
-  assert.equal(countInventory(bot, "raw_iron"), 4);
+  assert.equal(countInventory(bot, "raw_iron"), 0);
 });
 
 test("m2b trident-drowned @9.5m takes the yaw and shield, aborts the lava scout goto, and keeps blocking at hp 5.6", async () => {
@@ -7749,4 +7753,397 @@ test("m2e a cave lake under rock stays rejected even with an open-sky shore shaf
   assert.equal(gotos.some((action) => action.y < 40), false, `the scout never targets the y=28 cave: ${JSON.stringify(gotos.map((g) => [g.x, g.y, g.z]))}`);
   assert.equal(digs.length, 0, "surface scouting never digs");
   assert.equal(countInventory(bot, "iron_pickaxe"), 1, "the reserved iron pickaxe stays unused");
+});
+
+test("m2f the 15-iron kit is chestplate+leggings: 4-6 ingots never buy boots, 15 raw iron stops ore hunting, and 11 points hand the goal to overworld.portal", async () => {
+  // Run #12: 5 ingots -> iron_boots (10.6m), 7 -> leggings (13.7m), 8 ->
+  // chestplate (26.0m). 19 ingots, three smelts, and a 12.3-minute second trip
+  // for the last 8. m2f: chestplate (8) then leggings (7) = 15 ingots, 11 points.
+  const sixIngots = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("iron_ingot", 6),
+      item("coal", 2),
+      item("cobblestone", 64),
+      item("stick", 8),
+      item("crafting_table"),
+    ],
+  });
+  const cheap = [];
+  const sixRun = await runEquipmentWithActions(sixIngots, {}, async (action) => {
+    if (action.type === "craft") cheap.push(action.item);
+    if (action.type === "goto") sixIngots.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  assert.equal(cheap.includes("iron_boots"), false, `6 ingots must never become boots: ${cheap.join(",")}`);
+  assert.equal(cheap.includes("iron_helmet"), false, `6 ingots must never become a helmet: ${cheap.join(",")}`);
+  assert.equal(cheap.includes("iron_chestplate"), false, "six ingots cannot pay the 8-ingot chestplate");
+  assert.equal(cheap.includes("iron_leggings"), false, "six ingots cannot pay the 7-ingot leggings");
+  assert.notEqual(sixRun.result.reason, "craft-armor", "no cheap piece is crafted at 6 ingots");
+
+  // Run #12 broke 48 more ore in 13:42..26:00 while 15 raw iron would have been
+  // enough for the two missing-by-contract pieces. The cap must stop the hunt.
+  const capped = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    armor: { torso: item("iron_chestplate") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("raw_iron", 15),
+      item("coal", 2),
+      item("cobblestone", 64),
+      item("stick", 8),
+      item("crafting_table"),
+    ],
+  });
+  installIronOreWorld(capped, [new Vec3(2, 20, 0)]);
+  const cappedActions = [];
+  const cappedRun = await runEquipmentWithActions(capped, {}, async (action) => {
+    cappedActions.push(action);
+    if (action.type === "smelt") {
+      removeInventoryCount(capped, action.input, action.count);
+      addInventoryCount(capped, "iron_ingot", action.count);
+    }
+    if (action.type === "goto") capped.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  assert.equal(
+    cappedActions.some((a) => (a.type === "mine" || a.type === "dig") && a.x === 2 && a.y === 20 && a.z === 0),
+    false,
+    "15 raw iron already cover the 7-ingot leggings: the visible ore is not mined"
+  );
+  assert.notEqual(cappedRun.result.reason, "mine-iron-ore", "the iron cap ends the ore hunt");
+
+  // Exactly 15 iron, worn: armour 11 without the golden helmet, 13 with it.
+  const coreOnly = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings") },
+    offhand: item("shield"),
+    inventory: [item("cooked_beef", 2)],
+  });
+  const coreSnap = collectSnapshot(coreOnly, {});
+  const coreDeficits = equipmentDeficits(coreSnap);
+  assert.equal(coreDeficits.armor, 11, "chestplate 6 + leggings 5");
+  assert.equal(coreDeficits.strongPieces, 2, "two strong pieces are the contract");
+  assert.equal(strongArmorPiecesWorn(coreSnap), 2);
+  assert.equal(coreDeficits.missing.includes("armor"), false, "11 points closes the iron armour gate");
+  assert.equal(coreDeficits.coreReady, true, "the core kit (armor+shield+food) is ready without boots");
+
+  const ready = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: {
+      head: item("golden_helmet"),
+      torso: item("iron_chestplate"),
+      legs: item("iron_leggings"),
+    },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("cooked_beef", 2),
+      item("oak_log", 2),
+      item("stick", 4),
+      item("crafting_table"),
+      item("cobblestone", 64),
+      item("coal", 2),
+    ],
+  });
+  const readySnap = collectSnapshot(ready, {});
+  const deficits = equipmentDeficits(readySnap);
+  assert.equal(deficits.missing.includes("armor"), false, "11+ points closes the iron armour gate");
+  assert.equal(deficits.ready, true, `full kit must be ready: ${deficits.missing.join("+")}`);
+  assert.equal(portalSupplyDeficits(ready, readySnap).missing.includes("armor"), false, "portal supply accepts 11 points");
+  assert.equal(createNetherExpeditionStage().estimate(readySnap).goal, "enter_nether", "the expedition hands the goal to overworld.portal");
+
+  const readyRun = await runEquipmentWithActions(ready, {});
+  assert.equal(readyRun.result.status, "done");
+  assert.match(readyRun.result.message, /equipment ready armor=13/);
+  assert.equal(readyRun.actions.some((a) => a.type === "craft" || a.type === "mine"), false, "a ready kit spends no beat on armour or ore");
+});
+
+test("m2f run #12 mining: a wet stand is refused (5x cut, drifting drop), each broken ore banks its drop before the next target, and two dropless veins are blacklisted", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const ctxFor = (bot, state, executeAction, tag) => {
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(tag);
+    const tracker = new FireResistanceTracker().attach(bot);
+    return { ctx: plannerCtx(bot, state, control, token, tracker, { executeAction }), control, token };
+  };
+  const buildCorridorWorld = () => {
+    const world = new Map();
+    const put = (x, y, z, name) => world.set(keyOf(x, y, z), name);
+    for (let x = 0; x <= 6; x += 1) {
+      put(x, 20, 0, "air");
+      put(x, 21, 0, "air");
+      put(x, 19, 0, "stone");
+    }
+    put(0, 20, 0, "water");
+    put(0, 21, 0, "water");
+    put(3, 20, 0, "iron_ore");
+    return {
+      world,
+      blockAt: (pos) => {
+        const x = Math.floor(pos.x);
+        const y = Math.floor(pos.y);
+        const z = Math.floor(pos.z);
+        const name = world.get(keyOf(x, y, z)) ?? "stone";
+        return { name, boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", position: new Vec3(x, y, z) };
+      },
+    };
+  };
+
+  const installOreScan = (bot, map) => {
+    bot.findBlocks = (opts = {}) => {
+      const maxDistance = Number(opts.maxDistance ?? 32);
+      const out = [];
+      for (const key of map.keys()) {
+        if (map.get(key) !== "iron_ore") continue;
+        const [x, y, z] = key.split(",").map(Number);
+        const block = bot.blockAt(new Vec3(x, y, z));
+        if (block.position.distanceTo(bot.entity.position) > maxDistance) continue;
+        out.push(block.position);
+      }
+      return out;
+    };
+    bot.findBlock = (opts = {}) => {
+      const hit = bot.findBlocks(opts)[0];
+      return hit ? bot.blockAt(hit) : null;
+    };
+  };
+
+  // (1) A wet stand with a dry one beside the vein: step dry first, then cut.
+  const wetBot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("stone_pickaxe", 1, { durabilityUsed: 0 }), item("cooked_beef", 2)],
+  });
+  const wetWorld = buildCorridorWorld();
+  wetBot.blockAt = wetWorld.blockAt;
+  wetBot.entity.isInWater = true;
+  const wetMines = [];
+  const wetOrder = [];
+  const wetRun = ctxFor(wetBot, {}, async (_b, action) => {
+    if (action.type === "goto") {
+      wetBot.entity.position = new Vec3(action.x, action.y, action.z);
+      wetBot.entity.isInWater = wetWorld.world.get(keyOf(action.x, action.y, action.z)) === "water";
+      wetOrder.push(`goto:${action.x},${action.y},${action.z}`);
+      for (const [id, entity] of Object.entries(wetBot.entities)) {
+        if (typeof entity.getDroppedItem !== "function") continue;
+        if (entity.position.distanceTo(wetBot.entity.position) <= 1.6) {
+          addInventoryCount(wetBot, "raw_iron", entity.getDroppedItem().count || 1);
+          delete wetBot.entities[id];
+        }
+      }
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "mine") {
+      if (wetBot.entity.isInWater === true) wetMines.push({ ...action });
+      const key = keyOf(action.x, action.y, action.z);
+      if (wetWorld.world.get(key) !== "iron_ore") return { ok: false, message: `not ore: ${key}` };
+      wetWorld.world.set(key, "air");
+      wetBot.entities[`iron-drop-${key}`] = {
+        position: new Vec3(action.x + 0.5, action.y, action.z + 0.5),
+        isValid: true,
+        getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+      };
+      wetOrder.push(`mine:${action.x},${action.y},${action.z}`);
+      return { ok: true, message: "mined" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  }, "m2f-wet");
+  const wetResult = await mineOreStep(wetBot, wetRun.ctx, { position: new Vec3(3, 20, 0) }, "iron-ore");
+  wetRun.control.release(wetRun.token);
+  assert.equal(wetMines.length, 0, `no ore cut is started from water: ${JSON.stringify(wetMines)}`);
+  assert.match(wetOrder[0] || "", /^goto:/, `a dry stand is entered before the cut: ${wetOrder.join(" ")}`);
+  assert.ok(wetOrder.indexOf("mine:3,20,0") > 0, `walk dry, then cut: ${wetOrder.join(" ")}`);
+  assert.equal(countInventory(wetBot, "raw_iron"), 1, "the drop is walked onto and banked");
+  assert.match(wetResult.message, /raw_iron_pickups=1\/1/);
+  assert.equal(wetResult.reason, "mine-iron-ore");
+
+  // (2) A wet stand with no dry stand at all: refuse the cut, blacklist the vein.
+  const floodedBot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("stone_pickaxe", 1, { durabilityUsed: 0 }), item("cooked_beef", 2)],
+  });
+  const flooded = new Map();
+  for (let x = -2; x <= 8; x += 1) {
+    for (let y = 18; y <= 23; y += 1) {
+      for (let z = -2; z <= 2; z += 1) flooded.set(keyOf(x, y, z), "water");
+    }
+    flooded.set(keyOf(x, 17, 0), "stone");
+  }
+  flooded.set(keyOf(3, 20, 0), "iron_ore");
+  floodedBot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = flooded.get(keyOf(x, y, z)) ?? "stone";
+    return { name, boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", position: new Vec3(x, y, z) };
+  };
+  floodedBot.entity.isInWater = true;
+  installOreScan(floodedBot, flooded);
+  const floodedState = {};
+  assert.ok(findSafeIronOre(floodedBot, 32, floodedState)?.position, "the flooded vein is visible to the normal scan");
+  const floodedMines = [];
+  const floodedRun = ctxFor(floodedBot, floodedState, async (_b, action) => {
+    if (action.type === "mine" || action.type === "dig") floodedMines.push({ ...action });
+    if (action.type === "goto") floodedBot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  }, "m2f-flooded");
+  const floodedResult = await mineOreStep(floodedBot, floodedRun.ctx, { position: new Vec3(3, 20, 0) }, "iron-ore");
+  floodedRun.control.release(floodedRun.token);
+  assert.equal(floodedMines.length, 0, `a wet cut with no dry stand is refused: ${JSON.stringify(floodedMines)}`);
+  assert.equal(floodedResult.status, "blocked");
+  assert.equal(floodedResult.reason, "iron-ore-wet");
+  assert.equal(findSafeIronOre(floodedBot, 32, floodedState), null, "the wet vein is blacklisted for the TTL");
+
+  // (3) Two veins that break ore but bank nothing stop iron mining for the TTL
+  // (run #12: 80 broken / 30 banked and the hunt never stopped).
+  const dryBot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("stone_pickaxe", 1, { durabilityUsed: 0 }), item("cooked_beef", 2)],
+  });
+  const dry = new Map();
+  for (let x = 0; x <= 10; x += 1) {
+    dry.set(keyOf(x, 20, 0), "air");
+    dry.set(keyOf(x, 21, 0), "air");
+    dry.set(keyOf(x, 19, 0), "stone");
+  }
+  dry.set(keyOf(2, 20, 0), "iron_ore");
+  dry.set(keyOf(8, 20, 0), "iron_ore");
+  dryBot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = dry.get(keyOf(x, y, z)) ?? "stone";
+    return { name, boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", position: new Vec3(x, y, z) };
+  };
+  const dryState = {};
+  installOreScan(dryBot, dry);
+  const dryRun = ctxFor(dryBot, dryState, async (_b, action) => {
+    if (action.type === "mine") {
+      dry.set(keyOf(action.x, action.y, action.z), "air");
+      return { ok: true, message: "mined, no drop" };
+    }
+    if (action.type === "goto") dryBot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  }, "m2f-no-drop");
+  const noDropResult = await mineOreStep(dryBot, dryRun.ctx, { position: new Vec3(2, 20, 0) }, "iron-ore");
+  assert.equal(noDropResult.status, "acted", `${noDropResult.status}:${noDropResult.message}`);
+  assert.equal(noDropResult.reason, "mine-iron-ore");
+  assert.match(noDropResult.message, /raw_iron_pickups=0\/1/);
+  dryBot.entity.position = new Vec3(6, 20, 0);
+  const secondDryResult = await mineOreStep(dryBot, dryRun.ctx, { position: new Vec3(8, 20, 0) }, "iron-ore");
+  dryRun.control.release(dryRun.token);
+  assert.equal(secondDryResult.status, "blocked");
+  assert.equal(secondDryResult.reason, "iron-ore-no-drop");
+  assert.equal(findSafeIronOre(dryBot, 32, dryState), null, "the two-strike vein is blacklisted instead of mined forever");
+});
+
+test("m2f run #12 00:00..06:00: two banked coal are enough for the 15-ingot kit, so the surface coal hunt is skipped and the descent starts", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const buildSurface = () => {
+    const world = new Map();
+    for (let x = -2; x <= 4; x += 1) {
+      for (let z = -2; z <= 2; z += 1) {
+        world.set(keyOf(x, 61, z), "air");
+        world.set(keyOf(x, 62, z), "air");
+        world.set(keyOf(x, 60, z), "stone");
+      }
+    }
+    world.set(keyOf(3, 61, 0), "coal_ore");
+    return {
+      world,
+      blockAt: (pos) => {
+        const x = Math.floor(pos.x);
+        const y = Math.floor(pos.y);
+        const z = Math.floor(pos.z);
+        const name = world.get(keyOf(x, y, z)) ?? (y <= 60 ? "stone" : "air");
+        return { name, boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block", position: new Vec3(x, y, z) };
+      },
+    };
+  };
+  const makeSurfaceBot = (coal) => {
+    const bot = makeBot({
+      dimension: "minecraft:overworld",
+      position: [0, 61, 0],
+      offhand: item("shield"),
+      inventory: [
+        item("iron_pickaxe"),
+        item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+        item("bucket"),
+        item("cooked_beef", 2),
+        item("coal", coal),
+        item("cobblestone", 64),
+        item("stick", 8),
+        item("crafting_table"),
+      ],
+    });
+    const surface = buildSurface();
+    bot.blockAt = surface.blockAt;
+    bot.findBlocks = (opts = {}) => {
+      const maxDistance = Number(opts.maxDistance ?? 32);
+      const out = [];
+      for (const key of surface.world.keys()) {
+        const [x, y, z] = key.split(",").map(Number);
+        const block = surface.blockAt(new Vec3(x, y, z));
+        if (block.position.distanceTo(bot.entity.position) > maxDistance) continue;
+        if (opts.matching && !opts.matching(block)) continue;
+        out.push(block.position);
+        if (out.length >= (opts.count || 64)) break;
+      }
+      return out;
+    };
+    bot.findBlock = (opts = {}) => {
+      const hit = bot.findBlocks({ ...opts, count: 1 })[0];
+      return hit ? surface.blockAt(hit) : null;
+    };
+    return { bot, surface };
+  };
+  const runSurface = async ({ bot, surface }) => {
+    const dug = [];
+    const run = await runEquipmentWithActions(bot, {}, async (action) => {
+      if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+      if (action.type === "mine" || action.type === "dig") {
+        dug.push({ ...action });
+        surface.world.set(keyOf(action.x, action.y, action.z), "air");
+      }
+      return { ok: true, message: `${action.type} ok` };
+    });
+    return { ...run, dug };
+  };
+
+  const twoCoal = makeSurfaceBot(2);
+  assert.ok(findSafeCoalOre(twoCoal.bot, 32)?.position, "the surface coal ore is reachable — the old three-coal stop chased it");
+  const twoCoalRun = await runSurface(twoCoal);
+  assert.equal(
+    twoCoalRun.dug.some((action) => action.x === 3 && action.y === 61 && action.z === 0),
+    false,
+    "coal=2 is already the 15-ingot fuel budget: no surface coal detour"
+  );
+  assert.notEqual(twoCoalRun.result.reason, "mine-coal-ore", "the beat belongs to the descent, not the coal hunt");
+
+  const oneCoal = makeSurfaceBot(1);
+  const oneCoalRun = await runSurface(oneCoal);
+  assert.equal(oneCoalRun.result.reason, "mine-coal-ore", "coal=1 still buys the fuel reserve before descending");
 });
