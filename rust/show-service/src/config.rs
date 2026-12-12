@@ -45,6 +45,8 @@ pub struct Config {
     pub mode_role: Role,
     /// Файл долгих ключей оверлея (только чтение, отзыв — удалить строку).
     pub overlay_keys_file: Option<PathBuf>,
+    /// Выдача и отзыв ключей оверлея через REST (веб-панель, роль operator).
+    pub overlay_keys_manage: bool,
 }
 
 fn int(env: &Env, name: &str, def: i64, min: i64, max: i64) -> Result<i64, ConfigError> {
@@ -160,6 +162,10 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
         _ => return Err(ConfigError("SHOW_MODE_ROLE: app или operator".into())),
     };
     let overlay_keys_file = env.get("SHOW_OVERLAY_KEYS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let overlay_keys_manage = flag(env, "SHOW_OVERLAY_KEYS_MANAGE", false)?;
+    if overlay_keys_manage && overlay_keys_file.is_none() {
+        return Err(ConfigError("SHOW_OVERLAY_KEYS_MANAGE=1: нужен SHOW_OVERLAY_KEYS_FILE (файл, который сервису можно писать)".into()));
+    }
     Ok(Config {
         host: env.get("SHOW_HTTP_HOST").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "127.0.0.1".into()),
         port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535)? as u16,
@@ -172,6 +178,7 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
         static_root: static_root(env)?,
         mode_role,
         overlay_keys_file,
+        overlay_keys_manage,
     })
 }
 
@@ -210,5 +217,10 @@ mod tests {
         let mut e = base();
         e.insert("SHOW_MODE_ROLE".into(), "operator".into());
         assert_eq!(config_from_env(&e).unwrap().mode_role, Role::Operator);
+        let mut e = base();
+        e.insert("SHOW_OVERLAY_KEYS_MANAGE".into(), "1".into());
+        assert!(config_from_env(&e).unwrap_err().0.starts_with("SHOW_OVERLAY_KEYS_MANAGE"));
+        e.insert("SHOW_OVERLAY_KEYS_FILE".into(), "/tmp/k".into());
+        assert!(config_from_env(&e).unwrap().overlay_keys_manage);
     }
 }
