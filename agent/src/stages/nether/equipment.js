@@ -479,6 +479,13 @@ const IRON_RELOCATE_CELLS = 5;
 const IRON_RELOCATE_PREFER_UP_MAX_Y = 18;
 const IRON_ASCEND_TARGET_Y = 18;
 const IRON_ASCEND_CELLS_PER_STEP = 6;
+// m1y: run 20261212_081042 retried the same unreachable upward step for 26
+// beats. Two failed canDig=false gotos quarantine that stair for a minute; if
+// every upward stair is a hazard, the ascent retreats along the trail instead
+// of feeding route-cooldown in one spot.
+const ASCENT_MOVE_FAIL_LIMIT = 2;
+const ASCENT_MOVE_FAIL_COOLDOWN_MS = 60000;
+const ASCENT_ESCAPE_COOLDOWN_MS = 15000;
 const IRON_TRAIL_LIMIT = 96;
 const IRON_CAVE_MIN_Y = 12;
 const IRON_CAVE_MAX_Y = 44;
@@ -2073,6 +2080,14 @@ export async function digTunnelTarget(bot, ctx, foot, options = {}) {
   const head = { x: foot.x, y: foot.y + 1, z: foot.z };
   const cells = [head, foot];
   const vertical = Number(options.vertical) || 0;
+  // An upward tunnel step is a pathfinder jump: the body first rises through
+  // the cell above the CURRENT head (curY+2), so a solid roof there would make
+  // the canDig=false goto fail even after both destination cells are carved.
+  if (vertical > 0 && options.from) {
+    const headroom = await clearAscendHeadroom(bot, ctx, options.from);
+    if (!headroom.ok) return { ok: false, reason: headroom.reason, message: headroom.message, result: headroom.result };
+    dug += headroom.dug || 0;
+  }
   // A one-block descent is a pathfinder drop move: getMoveDropDown checks the
   // destination column's (curY+1, curY, curY-1) triple. With foot = curY-1 the
   // missing upper cell is foot.y+2; leaving it closed makes the descent fail
@@ -2178,12 +2193,12 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   }
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
-  const dug = await digTunnelTarget(bot, ctx, foot, { vertical });
+  const dug = await digTunnelTarget(bot, ctx, foot, { vertical, from: cur });
   if (!dug.ok) {
     // Water/lava/gravel in the step is a direction problem, not a dead end:
     // rotate 90 degrees and look for a dry, non-collapsing bearing.
-    const rotate = ["water", "lava", "fire", "falling-block"].includes(dug.reason);
-    return { ok: false, rotate, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, foot };
+    const rotate = ["water", "lava", "fire", "falling-block"].includes(dug.reason) || dug.reason === "no-dig";
+    return { ok: false, rotate, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, dug: dug.dug, foot };
   }
   if (vertical < 0) {
     // A stepped-in falling block can land between the dig and the move; never
@@ -2391,12 +2406,16 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
     }
   }
   if (currentIndex < 1) return null;
+  // A retreat walks cells the bot already stood on, so the safe-band floor
+  // must not trap it at y=13 (run 20261212_081042): never go below the current
+  // level, but do not refuse the escape from below IRON_RELOCATE_MIN_Y either.
+  const retreatFloorY = Math.min(IRON_RELOCATE_MIN_Y, Math.floor(Number(cur?.y)) || IRON_RELOCATE_MIN_Y);
   const maxSteps = Math.min(10, currentIndex);
   let moved = 0;
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
     const target = trail[index];
-    if (target.y < IRON_RELOCATE_MIN_Y || target.y > IRON_RELOCATE_MAX_Y) break;
+    if (target.y < retreatFloorY || target.y > IRON_RELOCATE_MAX_Y) break;
     if (!retreatCellSafe(bot, target)) break;
     const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
     if (!step?.ok) break;
@@ -2568,15 +2587,82 @@ function ascendSupportPlacement(bot, pos, item) {
   return null;
 }
 
-function ascendOverheadCheck(bot, cur) {
-  const overhead = blockAt(bot, cur.x, cur.y + 2, cur.z);
-  if (!overhead) return { safe: false, reason: "unloaded", message: `unloaded ascent overhead ${cur.x},${cur.y + 2},${cur.z}` };
-  const name = normalizeName(overhead.name);
-  if (PROBE_UNSAFE_RE.test(name)) {
-    const reason = tunnelHazardReason(name);
-    return { safe: false, reason, message: `${reason} above ascent cell ${cur.x},${cur.y + 2},${cur.z}` };
+// m1y: run 20261212_081042 froze at 191,13,104 with a stone roof at
+// (191,15,104). ascendCellPlan/openAscendCell only carved the destination
+// foot/head, but a +1 jump lifts the current head through curY+2 first, so
+// pathfinder answered "no path" for every otherwise-open bearing. The cell at
+// curY+2 (and the ceiling above it) is now part of the ascent contract.
+function ascendHeadroomPlan(bot, cur) {
+  const overhead = { x: cur.x, y: cur.y + 2, z: cur.z };
+  const ceiling = { x: cur.x, y: cur.y + 3, z: cur.z };
+  const overBlock = blockAt(bot, overhead.x, overhead.y, overhead.z);
+  if (!overBlock) return { ok: false, reason: "unloaded", message: `unloaded ascent headroom ${overhead.x},${overhead.y},${overhead.z}` };
+  const overName = normalizeName(overBlock.name);
+  if (PROBE_UNSAFE_RE.test(overName)) {
+    const reason = tunnelHazardReason(overName);
+    return { ok: false, reason, message: `${reason} in ascent headroom ${overhead.x},${overhead.y},${overhead.z}` };
   }
-  return { safe: true };
+  if (FALLING_BLOCK_RE.test(overName)) {
+    return { ok: false, reason: "falling-block", message: `${overName} in ascent headroom ${overhead.x},${overhead.y},${overhead.z}` };
+  }
+  const ceilBlock = blockAt(bot, ceiling.x, ceiling.y, ceiling.z);
+  if (!ceilBlock) return { ok: false, reason: "unloaded", message: `unloaded ascent ceiling ${ceiling.x},${ceiling.y},${ceiling.z}` };
+  const ceilName = normalizeName(ceilBlock.name);
+  if (PROBE_UNSAFE_RE.test(ceilName)) {
+    const reason = tunnelHazardReason(ceilName);
+    return { ok: false, reason, message: `${reason} above ascent headroom ${ceiling.x},${ceiling.y},${ceiling.z}` };
+  }
+  if (FALLING_BLOCK_RE.test(ceilName)) {
+    return { ok: false, reason: "falling-block", message: `${ceilName} would collapse into the ascent headroom ${ceiling.x},${ceiling.y},${ceiling.z}` };
+  }
+  if (isAirBlock(overBlock)) return { ok: true, dig: 0, cell: null };
+  if (PROBE_NO_DIG_RE.test(overName)) return { ok: false, reason: "no-dig", message: `impassable ${overName} at ${overhead.x},${overhead.y},${overhead.z}` };
+  return { ok: true, dig: 1, cell: overhead };
+}
+
+async function clearAscendHeadroom(bot, ctx, cur) {
+  const plan = ascendHeadroomPlan(bot, cur);
+  if (!plan.ok) return plan;
+  if (!plan.dig) return { ok: true, dug: 0 };
+  const mined = await guardedDig(bot, ctx, plan.cell, { timeoutMs: 12000 });
+  if (mined.result) return { ok: false, reason: activatedReason(mined.reason), message: mined.message, result: mined.result };
+  if (!mined.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "ascent headroom dig failed" };
+  return { ok: true, dug: mined.dug || 0 };
+}
+
+function ascentMoveFailures(memory) {
+  if (!memory.ascentMoveFailures || typeof memory.ascentMoveFailures !== "object" || Array.isArray(memory.ascentMoveFailures)) {
+    memory.ascentMoveFailures = {};
+  }
+  return memory.ascentMoveFailures;
+}
+
+function ascentCellQuarantined(memory, foot, now) {
+  const key = caveTargetKey(foot);
+  if (!key) return false;
+  const table = ascentMoveFailures(memory);
+  const entry = table[key];
+  if (!entry) return false;
+  const until = Number(entry.until) || 0;
+  if (until > now) return true;
+  // until === 0 is the first failure: keep it so a second one can quarantine.
+  if (until > 0) delete table[key];
+  return false;
+}
+
+function noteAscentMoveFailure(memory, foot, now) {
+  const key = caveTargetKey(foot);
+  if (!key) return;
+  const table = ascentMoveFailures(memory);
+  const entry = table[key] && typeof table[key] === "object" ? table[key] : { count: 0, until: 0 };
+  entry.count = (Number(entry.count) || 0) + 1;
+  entry.until = entry.count >= ASCENT_MOVE_FAIL_LIMIT ? now + ASCENT_MOVE_FAIL_COOLDOWN_MS : 0;
+  table[key] = entry;
+}
+
+function clearAscentMoveFailure(memory, foot) {
+  const key = caveTargetKey(foot);
+  if (key) delete ascentMoveFailures(memory)[key];
 }
 
 function ascendCellPlan(bot, foot, supportItem) {
@@ -2664,38 +2750,54 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
   let placed = 0;
   let lastFailure = null;
   let interruptedOre = null;
+  const failures = [];
 
   while (advanced < shift) {
-    const overhead = ascendOverheadCheck(bot, cur);
-    if (!overhead.safe) {
-      lastFailure = overhead;
+    const headroom = await clearAscendHeadroom(bot, ctx, cur);
+    if (!headroom.ok) {
+      if (headroom.result) return headroom.result;
+      lastFailure = headroom;
+      failures.push({ reason: headroom.reason, message: headroom.message, rotate: true });
       break;
     }
+    dug += headroom.dug || 0;
+    const now = equipmentNow(ctx);
     let movedStep = false;
+    let quarantined = 0;
     const candidates = [];
     for (const dirIndex of orderedIronDirections(memory.dirIndex)) {
       const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
       const foot = ironTunnelFoot(dir, cur, 1);
+      if (ascentCellQuarantined(memory, foot, now)) {
+        quarantined += 1;
+        continue;
+      }
       const plan = ascendCellPlan(bot, foot, ascendSupportItem(bot));
       if (!plan.ok) {
         lastFailure = plan;
+        failures.push({ reason: plan.reason, message: plan.message, rotate: true });
         continue;
       }
       candidates.push({ dirIndex, dir, foot, plan, cost: (plan.dig || 0) + (plan.place ? 1 : 0) });
     }
     candidates.sort((a, b) => a.cost - b.cost);
+    if (!candidates.length && quarantined > 0) {
+      failures.push({ reason: "move-failed", message: "every ascent stair is quarantined after failed moves", rotate: true });
+    }
     for (const { dirIndex, dir, foot, plan } of candidates) {
       const opened = await openAscendCell(bot, ctx, foot);
       dug += opened.dug || 0;
       if (!opened.ok) {
         if (opened.result) return opened.result;
         lastFailure = opened;
+        failures.push({ reason: opened.reason, message: opened.message, rotate: true });
         continue;
       }
       if (plan.place) {
         const support = await runEquipmentAction(bot, ctx, plan.place);
         if (!support?.ok) {
           lastFailure = { reason: "place-failed", message: support?.message || "ascent support placement failed" };
+          failures.push({ reason: "place-failed", message: lastFailure.message, rotate: false });
           continue;
         }
         placed += 1;
@@ -2705,8 +2807,11 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
       );
       if (!moved?.ok) {
         lastFailure = { reason: "move-failed", message: moved?.message || "ascent move failed" };
+        failures.push({ reason: "move-failed", message: lastFailure.message, rotate: true });
+        noteAscentMoveFailure(memory, foot, now);
         continue;
       }
+      clearAscentMoveFailure(memory, foot);
       cur.x = foot.x;
       cur.y = foot.y;
       cur.z = foot.z;
@@ -2735,6 +2840,18 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
     });
   }
   rotateIronTunnel(memory);
+  // m1y: four hazard/blocked bearings must not become one point of
+  // ascend→route-cooldown repetition: back out of the dead end first, then let
+  // the next beat look for a dry stair from the retreat cell.
+  const now = equipmentNow(ctx);
+  const escapeReason = failures.some((failure) =>
+    ["water", "lava", "fire", "falling-block", "no-dig", "move-failed"].includes(failure?.reason)
+  );
+  if (escapeReason && now >= (Number(memory.ascentEscapeUntil) || 0)) {
+    memory.ascentEscapeUntil = now + ASCENT_ESCAPE_COOLDOWN_MS;
+    const relocated = await relocateIronTunnelDeadEnd(bot, ctx, cur, memory);
+    if (relocated) return relocated;
+  }
   return waiting(`iron band ascent unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe upward direction"}`, {
     phase: "nether_prep",
     reason: "ascend-iron-band",

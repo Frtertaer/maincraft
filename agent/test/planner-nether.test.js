@@ -5966,6 +5966,174 @@ test("m1w a buried +3 diagonal vein is stair-approached on the stone pick under 
   assert.ok(state.memory.unreachableIronOres["12,20,0"] > Date.now() + 290000, "one refusal blacklists the whole vein");
 });
 
+// m1y regression 1 — run 20261212_081042 froze at @191,13,104: the region
+// chunk holds stone at (191,15,104) directly over the bot's head, while the N
+// and W +1 steps were open. ascendCellPlan/openAscendCell only carved the
+// destination foot/head, so every canDig=false jump answered "no path" for 26
+// beats (27 route cooldowns). The ascent must carve curY+2 before stepping.
+test("m1y ascend-iron-band clears the cell above the current head and really climbs from y=13 at 191,13,104", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  // Real tunnel air from the saved chunk around the final position.
+  const open = new Set([
+    keyOf(191, 13, 104), keyOf(191, 14, 104),
+    keyOf(191, 14, 103), keyOf(191, 15, 103),
+    keyOf(190, 14, 104), keyOf(190, 15, 104),
+  ]);
+  const dug = new Set();
+  const isOpen = (x, y, z) => open.has(keyOf(x, y, z)) || dug.has(keyOf(x, y, z));
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [191, 13, 104],
+    offhand: item("shield"),
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("cobblestone", 32), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const air = isOpen(x, y, z);
+    const name = x === 190 && y === 13 && z === 104 ? "cobblestone" : air ? "air" : "stone";
+    return { name, boundingBox: air ? "empty" : "block", position: pos };
+  };
+  bot.findBlock = () => null;
+  let noPath = 0;
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "goto") {
+      const cur = {
+        x: Math.floor(bot.entity.position.x),
+        y: Math.floor(bot.entity.position.y),
+        z: Math.floor(bot.entity.position.z),
+      };
+      // canDig=false physics: a +1 jump lifts the head through curY+2 first.
+      if (action.y > cur.y && !isOpen(cur.x, cur.y + 2, cur.z)) {
+        noPath += 1;
+        return { ok: false, message: "no path" };
+      }
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "mine" || action.type === "dig") {
+      dug.add(keyOf(action.x, action.y, action.z));
+      return { ok: true, message: "dug" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.status, "acted", run.result.message);
+  assert.equal(run.result.reason, "ascend-iron-band");
+  const headroom = run.actions.findIndex((action) => (action.type === "mine" || action.type === "dig") && action.x === 191 && action.y === 15 && action.z === 104);
+  const firstGoto = run.actions.findIndex((action) => action.type === "goto");
+  assert.ok(headroom >= 0, "the stone roof at (191,15,104) is carved");
+  assert.ok(headroom < firstGoto, "the headroom cut lands before the first upward goto");
+  assert.equal(noPath, 0, `no upward goto is thrown at the solid-roof geometry: ${JSON.stringify(run.actions)}`);
+  assert.ok(bot.entity.position.y >= 14, `the bot really leaves y=13: y=${bot.entity.position.y}`);
+  assert.equal((bot.equips || []).some((entry) => entry.item?.name === "iron_pickaxe"), false, "the reserved iron pick is never equipped on the ascent");
+});
+
+// m1y regression 2 — when every +1 bearing is a hazard (water/lava/gravel) the
+// ascent must back out along the trail instead of spinning ascend→route
+// cooldown in the same cell.
+test("m1y a hazard-blocked ascent at y=13 retreats along the trail instead of looping ascend-iron-band", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const air = new Set([
+    keyOf(191, 13, 104), keyOf(191, 14, 104), keyOf(191, 15, 104),
+    keyOf(191, 13, 106), keyOf(191, 14, 106),
+    keyOf(191, 13, 107), keyOf(191, 14, 107),
+  ]);
+  const water = new Set([
+    keyOf(191, 14, 103), keyOf(192, 14, 104), keyOf(191, 14, 105), keyOf(190, 14, 104),
+  ]);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [191, 13, 104],
+    offhand: item("shield"),
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("cobblestone", 32), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    const name = water.has(key) ? "water" : air.has(key) ? "air" : "stone";
+    return { name, boundingBox: name === "air" ? "empty" : "block", position: pos };
+  };
+  bot.findBlock = () => null;
+  const state = { memory: { ironTunnel: { trail: [{ x: 191, y: 13, z: 106 }, { x: 191, y: 13, z: 107 }] } } };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted", run.result.message);
+  assert.equal(run.result.reason, "relocate-iron-band");
+  assert.match(run.result.message, /back .*m to /);
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 2, `the retreat walks real trail cells: ${JSON.stringify(moves)}`);
+  assert.ok(moves.every((action) => action.y === 13), `no goto is thrown into a water/hazard step: ${JSON.stringify(moves)}`);
+  assert.deepEqual(
+    moves.map((action) => [action.x, action.y, action.z]),
+    [[191, 13, 107], [191, 13, 106]],
+    "the retreat follows the recorded trail backwards"
+  );
+});
+
+// m1y regression 3 — the exact goto-storm guard: after two failed canDig=false
+// steps onto the same stair, that stair is quarantined instead of being handed
+// to pathfinder again (the 20261212_081042 tail repeated three no-path gotos per
+// beat for four minutes).
+test("m1y an unreachable upward stair is quarantined after two failed gotos", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const air = new Set([
+    keyOf(10, 13, 10), keyOf(10, 14, 10), keyOf(10, 15, 10),
+    keyOf(9, 14, 10), keyOf(9, 15, 10),
+  ]);
+  const water = new Set([keyOf(11, 14, 10), keyOf(10, 14, 11), keyOf(10, 14, 9)]);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [10, 13, 10],
+    offhand: item("shield"),
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("cobblestone", 32), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    const name = water.has(key) ? "water" : air.has(key) ? "air" : "stone";
+    return { name, boundingBox: name === "air" ? "empty" : "block", position: pos };
+  };
+  bot.findBlock = () => null;
+  const state = { memory: { ironTunnel: { trail: [{ x: 10, y: 13, z: 10 }], ascentEscapeUntil: 10_000_000 } } };
+  const beat = async (now) => {
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(`m1y-quarantine-${now}`);
+    const tracker = new FireResistanceTracker().attach(bot);
+    const actions = [];
+    const ctx = plannerCtx(bot, state, control, token, tracker, {
+      now,
+      executeAction: async (_b, action) => {
+        actions.push(action);
+        if (action.type === "goto") return { ok: false, message: "no path" };
+        return { ok: true, message: `${action.type} ok` };
+      },
+    });
+    const result = await equipmentStep(bot, ctx);
+    control.release(token);
+    return { result, actions };
+  };
+
+  const first = await beat(1000);
+  assert.equal(first.result.status, "waiting", first.result.message);
+  assert.equal(first.result.reason, "ascend-iron-band");
+  assert.equal(first.actions.filter((action) => action.type === "goto").length, 1, "the first beat probes the single open stair once and never the water bearings");
+
+  const second = await beat(2000);
+  assert.equal(second.actions.filter((action) => action.type === "goto").length, 1, "the second failure happens exactly once");
+
+  const third = await beat(3000);
+  assert.equal(third.result.status, "waiting", "a quarantined stair never fakes acted");
+  assert.equal(third.result.reason, "ascend-iron-band");
+  assert.equal(third.actions.filter((action) => action.type === "goto").length, 0, "the quarantined stair is not retried at pathfinder");
+  assert.ok(state.memory.ironTunnel.ascentMoveFailures["9,14,10"].until > 3000, "the stair carries a cooldown instead of a fresh goto");
+});
+
 test("m1x run #4 scaffold 3,0 at 114,65,180 had no reference face; the pad prep grounds it and the cast advances", async () => {
   const bot = overworldPortalKitBot();
   const world = installPortalWorld(bot);
