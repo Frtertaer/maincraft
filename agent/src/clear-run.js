@@ -36,7 +36,7 @@ import {
   phaseRank,
   foodNutrition,
 } from "./insurance.js";
-import { createUtilityPlanner, utilityOwnsPortalPipeline, utilityOwnsUndergroundPrep } from "./planner/goal-planner.js";
+import { createUtilityPlanner, relocatePinnedByPortalPipeline, utilityOwnsPortalPipeline, utilityOwnsUndergroundPrep } from "./planner/goal-planner.js";
 import { equipArmorPreservingGold } from "./stages/nether/equipment.js";
 
 const pathfinder = pkgPathfinder.pathfinder || pkgPathfinder.default?.pathfinder || pkgPathfinder;
@@ -955,8 +955,10 @@ async function main() {
     // A live portal errand (armor/supply recovery, ascent, lava scout, cast,
     // light, entry) is pinned to its site: a +96m relocate throws away the
     // surveyed pool/shaft. Ownership expires on its own once the planner stops
-    // stepping, so a genuinely dead site can still be evacuated.
-    const utilitySurveyOwned = !defenseEmergency && utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: null, bot });
+    // stepping, so a genuinely dead site can still be evacuated. The relocate
+    // runs with combat OFF, so defenseEmergency must never unlock it — the
+    // emergency/combat-defense reflex below owns survival with combat ON.
+    const utilitySurveyOwned = relocatePinnedByPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: null, bot });
     if (!nightReloc && !utilitySurveyOwned && relocOpenSky && !state.justDied && (bot.health ?? 20) > 6 && gov && siteSpent(gov.strat, gov.phase, gov.site) && Date.now() - (state._govRelocT || 0) > 180000) {
       state._govRelocT = Date.now();
       strategyRecord(gov.strat, gov.phase, "default", gov.site, "fail");

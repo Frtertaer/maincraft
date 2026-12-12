@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { Vec3 } from "vec3";
 
 import { MotionControl } from "../src/planner/control.js";
-import { createUtilityPlanner, utilityOwnsPortalPipeline, utilityOwnsUndergroundPrep } from "../src/planner/goal-planner.js";
+import { createUtilityPlanner, relocatePinnedByPortalPipeline, utilityOwnsPortalPipeline, utilityOwnsUndergroundPrep } from "../src/planner/goal-planner.js";
 import {
   collectSnapshot,
   FireResistanceTracker,
@@ -37,6 +37,7 @@ import {
   createOverworldPortalStage,
   enterLitPortal,
   evaluateFrameSite,
+  moldSnapshot,
   needsSurfaceAscent,
   nextScoutTarget,
   skyExit,
@@ -4868,4 +4869,382 @@ test("m1s hp=6 with a zombie at 8m picks emergency over portal-supply waiting", 
   assert.equal(out.reason, "combat-defense", `wounded + hostile must preempt the portal pipeline: ${out.reason} ${out.message || ""}`);
   assert.ok(logs.some((line) => /goal=emergency stage=planner\.emergency/.test(line)), logs.join(" | "));
   assert.notEqual(out.reason, "portal-supply");
+});
+
+// ---------------------------------------------------------------------------
+// m1t surgical patch regressions
+// ---------------------------------------------------------------------------
+
+const m1tWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("m1t R1 utility ownership pins the +96 relocate at every HP, while hp=6 still yields combat-defense", async () => {
+  const bot = overworldPortalKitBot();
+  installPortalWorld(bot);
+  const state = { phase: "portal", plannerModuleOwned: true };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "portal", message: "legacy must stay closed" }),
+    detectPhase: () => "portal",
+    modules: [createOverworldPortalStage(), createNetherExpeditionStage()],
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+  planner.lastModuleId = "overworld.portal";
+  planner.lastEstimate = { goal: "enter_nether" };
+  planner.lastModuleAt = Date.now();
+
+  const zombie = { zombie1: { name: "zombie", position: new Vec3(0, 64, 8), isValid: true } };
+  const cases = [
+    [20, zombie, "hp=20 with a zombie at 8m"],
+    [10, {}, "hp=10 with no threat"],
+    [9, zombie, "hp=9 with a zombie at 8m"],
+    [6, zombie, "hp=6 with a zombie at 8m"],
+  ];
+  for (const [hp, entities, label] of cases) {
+    bot.health = hp;
+    bot.entities = entities;
+    planner.lastModuleAt = Date.now();
+    assert.equal(
+      relocatePinnedByPortalPipeline(planner, { useUtilityPlanner: true, state, phase: null, bot }),
+      true,
+      `the +96 combat-off relocate stays suppressed (${label})`
+    );
+  }
+
+  const out = await planner.step();
+
+  assert.equal(out.reason, "combat-defense", `hp=6 + zombie must run the emergency reflex, got ${out.reason} ${out.message || ""}`);
+  assert.notEqual(out.reason, "portal-supply");
+  assert.equal(relocatePinnedByPortalPipeline(planner, { useUtilityPlanner: true, state, phase: null, bot }), true);
+});
+
+test("m1t R2 moldSnapshot keeps the frame geometry and six interior portal cells verify immediately", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = {
+    _lavaMold: {
+      ox: 10,
+      oy: 64,
+      oz: 10,
+      k: 0,
+      ax: 9,
+      az: 10,
+      front: 1,
+      px: 11,
+      py: 63,
+      pz: 10,
+      order: [],
+      steps: Array.from({ length: 10 }, () => ({ t: "cast" })),
+      i: 2,
+      tries: 0,
+      wet: [],
+      pit: 0,
+    },
+  };
+  const snapshot = moldSnapshot(state._lavaMold);
+  assert.equal(snapshot.ox, 10, "the snapshot keeps ox");
+  assert.equal(snapshot.oy, 64, "the snapshot keeps oy");
+  assert.equal(snapshot.oz, 10, "the snapshot keeps oz");
+  assert.equal(snapshot.ax, 9, "the axis corner ax survives");
+  assert.equal(snapshot.az, 10, "the axis corner az survives");
+  assert.equal(snapshot.front, 1, "the casting front survives");
+
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      for (let x = 11; x <= 12; x += 1) {
+        for (let y = 65; y <= 67; y += 1) world.setBlock(x, y, 10, "nether_portal");
+      }
+      moldState._lavaMold.i = 10;
+      bot.game.dimension = "minecraft:the_nether";
+      return { ok: true, lit: { position: new Vec3(11, 65, 10) }, message: "final cell poured" };
+    },
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+
+  assert.equal(result.reason, "cast-lava-portal", `a lit frame inside the cast geometry must be confirmed: ${result.status}:${result.reason}`);
+  assert.notEqual(result.reason, "cast-lit-unverified");
+  assert.equal(result.status, "done");
+});
+
+test("m1t R3 the bounded 15s hurt pause never arms a route cooldown or hands the beat to supply recovery", async () => {
+  const bot = overworldPortalKitBot([item("lava_bucket"), item("iron_ingot", 3)]);
+  removeInventoryCount(bot, "bucket", 1);
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = {
+    _lavaMold: { i: 2, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) },
+    _lavaMoldPausedUntil: Date.now() + 15000,
+  };
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async () => {
+      castCalls += 1;
+      return { ok: true, message: "the pause must hold the cast" };
+    },
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+  const injected = { ...stage, step: async (b, c) => await stage.step(b, { ...c, executeAction }) };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "portal", message: "legacy must stay closed" }),
+    detectPhase: () => "portal",
+    modules: [injected, createNetherExpeditionStage()],
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+
+  const beats = [];
+  for (let i = 0; i < 4; i += 1) beats.push(await planner.step());
+
+  for (const [i, out] of beats.entries()) {
+    assert.equal(out.status, "waiting", `beat ${i} holds instead of running another module: ${out.status}:${out.reason}`);
+    assert.equal(out.reason, "cast-lava-portal-hurt");
+  }
+  assert.equal(planner.lastModuleId, "overworld.portal", "the hurt pause keeps the active mold incumbent");
+  assert.equal(castCalls, 0, "no cast runs during the declared pause");
+  const portalCooldowns = [...planner._routeCooldowns.keys()].filter((key) => key.startsWith("overworld.portal:"));
+  assert.deepEqual(portalCooldowns, [], "three waiting beats of the bounded pause arm no route cooldown");
+  assert.equal(countInventory(bot, "bucket"), 0, "no surplus bucket is crafted over the live mold");
+  assert.equal(countInventory(bot, "iron_ingot"), 3, "the three reserve ingots stay in the bag");
+});
+
+test("m1t M1 a far coal_ore dig with skipApproach stays on the stone pick and never runs goto(canDig=true)", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const target = { x: 6, y: 20, z: 0 };
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const removed = new Set();
+  const orePos = new Vec3(6, 20, 0);
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const solid = y <= 19 || keyOf(x, y, z) === keyOf(6, 20, 0);
+    const isAir = removed.has(keyOf(x, y, z));
+    return {
+      name: isAir ? "air" : solid ? (x === 6 && y === 20 && z === 0 ? "coal_ore" : "stone") : "air",
+      boundingBox: isAir || !solid ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  let held = bot.inventory.items().find((it) => it.name === "stone_pickaxe");
+  Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+  const digs = [];
+  bot.dig = async (block) => {
+    digs.push({ x: block.position.x, y: block.position.y, z: block.position.z, pick: held?.name || "none" });
+    if (held) held.durabilityUsed = (Number(held.durabilityUsed) || 0) + 1;
+    removed.add(keyOf(block.position.x, block.position.y, block.position.z));
+    return true;
+  };
+  const actions = [];
+  let canDigLeaks = 0;
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1t-far-coal");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      actions.push(action);
+      if (action.type === "goto") {
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "equip") {
+        held = bot.inventory.items().find((it) => it.name === action.item) || held;
+        return { ok: !!held, message: "equipped" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  assert.ok(bot.entity.position.distanceTo(orePos.offset(0.5, 0.5, 0.5)) > 4.2, "the vein starts outside direct reach");
+  const out = await guardedDig(bot, ctx, target, { skipApproach: true, timeoutMs: 2000 });
+  control.release(token);
+
+  assert.equal(out.ok, true, out.message);
+  assert.equal(out.dug, 1);
+  assert.equal(digs.length, 1, `one direct dig at the vein, got ${JSON.stringify(digs)}`);
+  assert.equal(digs[0].pick, "stone_pickaxe");
+  assert.equal(actions.some((action) => action.type === "mine" || action.type === "dig"), false, "no actions.js mine/dig at all");
+  assert.equal(canDigLeaks, 0, "the approach never enables pathfinder digging");
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(iron.durabilityUsed) || 0, 0, "the reserved iron pick is untouched");
+});
+
+test("m1t M2 a coal drop spawned ~120ms after the dig is still vacuumed", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  bot.entities = {};
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const removed = new Set();
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const isOre = x === 2 && y === 20 && z === 0;
+    const isAir = removed.has(keyOf(x, y, z));
+    return {
+      name: isAir ? "air" : isOre ? "coal_ore" : "stone",
+      boundingBox: isAir ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  let dropSpawned = false;
+  const gotos = [];
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1t-async-drop");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      if (action.type === "mine" || action.type === "dig") {
+        removed.add(keyOf(action.x, action.y, action.z));
+        setTimeout(() => {
+          bot.entities.drop1 = {
+            name: "item",
+            isValid: true,
+            position: new Vec3(2, 20, 0),
+            getDroppedItem: () => ({ name: "coal" }),
+          };
+          dropSpawned = true;
+        }, 120);
+        return { ok: true, message: "mined" };
+      }
+      if (action.type === "goto") {
+        gotos.push([action.x, action.y, action.z]);
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        if (bot.entities.drop1 && Math.hypot(action.x - 2, action.z) <= 1.01) {
+          bot.entities.drop1 = null;
+          addInventoryCount(bot, "coal", 1);
+        }
+        return { ok: true, message: "went" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const out = await mineOreStep(bot, ctx, { position: new Vec3(2, 20, 0) }, "coal-ore");
+  control.release(token);
+
+  assert.equal(dropSpawned, true, "the drop really appeared after the dig resolved");
+  assert.equal(out.status, "acted", out.message);
+  assert.match(out.message, /drops=1\(1\)/, `the async coal drop is vacuumed and proven by inventory gain: ${out.message}`);
+  assert.equal(countInventory(bot, "coal"), 1);
+  assert.ok(gotos.some(([x, , z]) => x === 2 && z === 0), "the bot walks onto the late drop");
+});
+
+test("m1t M6/M7 a late cast cannot commit the mold and a late landing cannot place or fake success", async () => {
+  // M6: the 60s (here: 150ms) budget discards the private mold draft.
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 0, tries: 0, wet: 0, pit: 0, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  let lateCastDone = false;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_b, _m, moldState) => {
+      await m1tWait(400);
+      moldState._lavaMold.tries = 99;
+      moldState._lavaMold.i = 7;
+      lateCastDone = true;
+      return { ok: true, message: "late cast" };
+    },
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction, { moldCastBudgetMs: 150 });
+
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "cast-lava-portal-failed");
+  assert.match(result.message, /budget|exceeded/);
+  assert.equal(state._lavaMold.tries, 0, "the timed-out cast cannot commit tries");
+  assert.equal(state._lavaMold.i, 0, "the timed-out cast cannot commit progress");
+  await m1tWait(450);
+  assert.equal(lateCastDone, true, "the orphan cast really finished after the budget");
+  assert.equal(state._lavaMold.tries, 0, "the late write lands only in the discarded draft");
+  assert.equal(state._lavaMold.i, 0);
+
+  // M7: the entry deadline cancels controls and blocks a late landing.
+  const entryBot = overworldPortalKitBot();
+  const entryWorld = installPortalWorld(entryBot);
+  entryBot.entity.position = new Vec3(10, 64, 10);
+  entryWorld.setBlock(10, 64, 10, "nether_portal");
+  entryWorld.setBlock(10, 65, 10, "nether_portal");
+  entryBot.pathfinder.movements = {
+    _ours: true,
+    canDig: true,
+    liquidCost: 1,
+    maxDropDown: 6,
+    getBlock: () => ({ physical: false }),
+    getMoveDiagonal: () => {},
+  };
+  entryBot.collectBlock = {
+    movements: {
+      liquidCost: 1,
+      allowParkour: true,
+      allowSprinting: true,
+      maxDropDown: 6,
+      getBlock: () => ({ physical: false }),
+      getMoveDiagonal: () => {},
+    },
+  };
+  const entryState = {};
+  let latePlacements = 0;
+  entryBot.placeBlock = async () => {
+    latePlacements += 1;
+    return true;
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1t-entry");
+  const tracker = new FireResistanceTracker().attach(entryBot);
+  const ctx = plannerCtx(entryBot, entryState, control, token, tracker, {
+    netherStableMs: 60,
+    portalEntryBudgetMs: 1400,
+    portalLandingSafe: async (_b, _m, landingState) => {
+      await m1tWait(1500);
+      landingState._portalLanded = true;
+      try {
+        await entryBot.placeBlock(new Vec3(10, 64, 11), new Vec3(0, 1, 0));
+      } catch {
+        /* the deadline guard refuses the late block */
+      }
+      return { ok: true, message: "late landing" };
+    },
+    executeAction: async () => ({ ok: true, message: "ok" }),
+  });
+  setTimeout(() => {
+    entryBot.game.dimension = "minecraft:the_nether";
+  }, 160);
+
+  const started = Date.now();
+  const entry = await enterLitPortal(entryBot, ctx);
+  const elapsed = Date.now() - started;
+
+  assert.equal(entry.ok, false, "a landing after the deadline is never a success");
+  assert.equal(entry.cancelled, true);
+  assert.ok(elapsed < 2000, `the entry stays inside its budget: ${elapsed}ms`);
+  assert.equal(entryState._portalLanded, undefined, "the deadline blocks the late landed flag");
+  assert.equal(latePlacements, 0, "the late landing cannot place blocks");
+  assert.equal(entryBot.pathfinder.movements._cornerVeto, true, "the corner veto is active right after the flip");
+  assert.equal(entryBot.collectBlock.movements._cornerVeto, true, "collectBlock gets the same corner veto");
+  assert.equal(entryBot.pathfinder.movements.liquidCost, 10000);
+  assert.equal(entryBot.collectBlock.movements.liquidCost, 10000);
+  assert.equal(entryBot.pathfinder.movements.allowParkour, false);
+  assert.equal(entryBot.pathfinder.movements.allowSprinting, false);
+  assert.equal(entryBot.pathfinder.movements.maxDropDown, 2);
+  assert.equal(entryBot.collectBlock.movements.maxDropDown, 2);
+
+  await m1tWait(900);
+  assert.equal(latePlacements, 0, "the orphan landing stays blocked until it settles");
+  assert.equal(entryState._portalLanded, undefined, "no late _portalLanded is ever written");
+  control.release(token);
 });

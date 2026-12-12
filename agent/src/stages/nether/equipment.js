@@ -611,6 +611,18 @@ function blockCenterDistance(bot, block) {
   return Math.hypot(p.x + 0.5 - me.x, p.y + 0.5 - me.y, p.z + 0.5 - me.z);
 }
 
+// Reach is measured against the requested cell, not block.position: a palette
+// probe (and a test double) may carry an unrelated position.
+function cellCenterDistance(bot, cell) {
+  const me = bot?.entity?.position;
+  if (!me || !cell) return Infinity;
+  const x = Math.floor(Number(cell.x));
+  const y = Math.floor(Number(cell.y));
+  const z = Math.floor(Number(cell.z));
+  if (![x, y, z].every(Number.isFinite)) return Infinity;
+  return Math.hypot(x + 0.5 - me.x, y + 0.5 - me.y, z + 0.5 - me.z);
+}
+
 function blockAtPosition(bot, pos) {
   return pos ? blockAt(bot, pos.x, pos.y, pos.z) : null;
 }
@@ -1319,12 +1331,30 @@ function dropItemCount(bot, itemRe) {
   );
 }
 
+// m1t M2: Paper may spawn the drop a tick (or a few events) after the dig
+// promise resolves. Reading the entity list once declared drops=0 while the
+// coal/gold nugget was still being created. Wait up to ~0.6s for either an
+// inventory gain or a nearby drop entity, then vacuum.
+const DROP_SPAWN_WAIT_MS = 550;
+const DROP_SPAWN_POLL_MS = 50;
+async function awaitDropSpawn(bot, origin, itemRe, before) {
+  const until = Date.now() + DROP_SPAWN_WAIT_MS;
+  let targets = dropTargets(bot, origin, itemRe);
+  while (!targets.length && Date.now() < until) {
+    await sleep(DROP_SPAWN_POLL_MS);
+    if (dropItemCount(bot, itemRe) > before) return [];
+    targets = dropTargets(bot, origin, itemRe);
+  }
+  return targets;
+}
+
 // Guarded drops stay on the ground until the bot really walks onto them:
 // the pre/post inventory delta proves the pickup, a bare goto success does not.
 async function vacuumDrops(bot, ctx, origin, itemRe) {
   const before = dropItemCount(bot, itemRe);
   let reached = 0;
-  for (const target of dropTargets(bot, origin, itemRe)) {
+  const targets = await awaitDropSpawn(bot, origin, itemRe, before);
+  for (const target of targets) {
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, {
         type: "goto",
@@ -2724,6 +2754,7 @@ async function dropJunkIfNeeded(bot, ctx) {
 const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
 const EQUIP_PICK_ANY_RE = /^(wooden|golden|stone|iron|diamond|netherite)_pickaxe$/;
 const ORDINARY_DIG_RE = /^(stone|deepslate|cobblestone|cobbled_deepslate|granite|andesite|diorite|tuff|netherrack|coal_ore|deepslate_coal_ore|iron_ore|deepslate_iron_ore|nether_gold_ore)$/;
+const ORE_VEIN_NAME_RE = /^(?:(?:deepslate_)?(?:coal|iron|copper|gold|redstone|lapis|diamond|emerald)_ore|nether_gold_ore|nether_quartz_ore|ancient_debris)$/;
 const EQUIP_PICK_TIER = { wooden: 0, golden: 0, stone: 1, iron: 2, diamond: 3, netherite: 4 };
 const EQUIP_PICK_COST_RANK = { stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 5 };
 const PORTAL_PICK_MIN_USES = 96;
@@ -2808,6 +2839,53 @@ function stonePickTotalUses(bot) {
 
 const MINE_REACH = 4.2;
 
+// m1t M1: actions.js starts its own goto(canDig=true) for any target farther
+// than 4.2m, and that pathfinder leg lets mineflayer-pathfinder equip the
+// reserved iron pick. A direct bot.dig with the already-seated stone pick
+// never enters that prologue, so the pickaxe lock really holds.
+async function digBlockDirect(bot, ctx, cell, block, options = {}) {
+  const budget = Math.max(500, Number(options.timeoutMs) || 12000);
+  let timedOut = false;
+  let timer = null;
+  const run = controlled(ctx.control, ctx.token, async () => {
+    const live = blockAt(bot, cell.x, cell.y, cell.z) || block;
+    if (isAirBlock(live)) return { ok: false, message: "block gone" };
+    const dig = Promise.resolve()
+      .then(() => bot.dig(live, true))
+      .then(() => "done")
+      .catch((err) => ({ error: err?.message || String(err) }));
+    const guard = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve("timeout");
+      }, budget);
+    });
+    let outcome;
+    try {
+      outcome = await Promise.race([dig, guard]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (outcome === "done") return { ok: true, message: `dug ${normalizeName(live.name)}` };
+    if (outcome === "timeout") return { ok: false, message: `dig ${normalizeName(live.name)} timed out after ${budget}ms` };
+    return { ok: false, message: outcome?.error || "dig failed" };
+  });
+  const result = await run.catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  if (timedOut) {
+    try {
+      bot.stopDigging?.();
+    } catch {
+      /* the watchdog already ended the dig */
+    }
+    try {
+      bot.clearControlStates?.();
+    } catch {
+      /* controls may be absent in a mock */
+    }
+  }
+  return result;
+}
+
 function digStandCellOpen(bot, cell) {
   const foot = blockAt(bot, cell.x, cell.y, cell.z);
   const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
@@ -2867,12 +2945,24 @@ async function approachDigTarget(bot, ctx, cell) {
     if (!footBlock || !headBlock || !floor) continue;
     if (floor.boundingBox !== "block" || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) continue;
     if (!diggable(footBlock) || !diggable(headBlock)) continue;
+    // m1t M1: the carve cells must be inside reach before they are dug, or
+    // the dig would re-enter actions.js' canDig=true goto. Step toward the
+    // cut with pathfinder canDig=false first; a real solid wall simply fails
+    // this move and the next direction / approach-failed branch runs.
+    if (blockCenterDistance(bot, { position: foot }) > MINE_REACH - 0.2) {
+      const step = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, { type: "goto", x: foot.x + 0.5, y: foot.y, z: foot.z + 0.5, range: 1, timeoutMs: 5000 })
+      );
+      if (step?.ok === false) continue;
+      if (blockCenterDistance(bot, { position: foot }) > MINE_REACH + 0.001) continue;
+    }
     let cleared = true;
     for (const c of [head, foot]) {
       if (isAirBlock(blockAtPosition(bot, c))) continue;
       // Action "dig" here: the approach cut is not the ore "mine" beat and
-      // must not be mistaken for it by metrics/tests.
-      const dug = await guardedDig(bot, ctx, c, { timeoutMs: 8000, skipApproach: true, action: "dig" });
+      // must not be mistaken for it by metrics/tests. noApproach keeps this
+      // cut from recursing into another approach step.
+      const dug = await guardedDig(bot, ctx, c, { timeoutMs: 8000, skipApproach: true, noApproach: true, action: "dig" });
       if (dug.result) return { ok: false, result: dug.result, message: dug.message };
       if (!dug.ok && !isAirBlock(blockAtPosition(bot, c))) {
         cleared = false;
@@ -2880,6 +2970,9 @@ async function approachDigTarget(bot, ctx, cell) {
       }
     }
     if (!cleared) continue;
+    // Already at a stand cell from the bounded carve step above — no second
+    // approach walk is needed.
+    if (distance() <= MINE_REACH) return { ok: true, carved: true };
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, { type: "goto", x: foot.x + 0.5, y: foot.y, z: foot.z + 0.5, range: 1, timeoutMs: 6000 })
     );
@@ -2895,15 +2988,31 @@ async function approachDigTarget(bot, ctx, cell) {
  * combat reflex cannot swap the pick for a sword mid-block.
  */
 export async function guardedDig(bot, ctx, cell, options = {}) {
-  const block = blockAt(bot, cell.x, cell.y, cell.z);
+  let block = blockAt(bot, cell.x, cell.y, cell.z);
   if (!block) return { ok: false, reason: "unloaded", dug: 0, message: "unloaded dig cell" };
   const name = normalizeName(block.name);
-  if (options.skipApproach !== true) {
+  // m1t M1: never hand actions.js a target that would trigger its internal
+  // goto(canDig=true) (that leg equips the reserved iron pick). The reach is
+  // measured against the block centre here, even under skipApproach, and the
+  // approach below always runs with pathfinder canDig=false.
+  if (cellCenterDistance(bot, cell) > MINE_REACH) {
+    if (options.noApproach === true) {
+      return {
+        ok: false,
+        reason: "approach-failed",
+        dug: 0,
+        message: `${name || "block"} out of reach and no stepwise approach is allowed here`,
+      };
+    }
     const approach = await approachDigTarget(bot, ctx, cell);
     if (approach.result) return { ok: false, reason: activatedReason(approach.result.reason), result: approach.result, dug: 0, message: approach.message };
     if (!approach.ok) {
+      if (options.skipApproach === true && ORE_VEIN_NAME_RE.test(name)) {
+        blacklistOreVein(bot, ctx?.state, { position: block.position }, new RegExp(`^${name}$`));
+      }
       return { ok: false, reason: "approach-failed", dug: 0, message: approach.message || "dig target out of reach" };
     }
+    block = blockAt(bot, cell.x, cell.y, cell.z) || block;
   }
   const ordinary = ORDINARY_DIG_RE.test(name);
   const skipRecraft = options.skipPickaxeRecraft === true;
@@ -3003,14 +3112,28 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   const hadLock = !!bot._toolLock;
   bot._toolLock = true;
   try {
-    const result = await runEquipmentAction(bot, ctx, {
-      type: options.action || "mine",
-      x: cell.x,
-      y: cell.y,
-      z: cell.z,
-      timeoutMs: options.timeoutMs || 12000,
-      noVacuum: options.noVacuum !== false,
-    });
+    let result;
+    if (typeof bot?.dig === "function") {
+      // The chosen pick must really be in hand before a direct dig: a failed
+      // equip that left the reserved iron pick seated would be the same leak.
+      const seated = bot?.heldItem || null;
+      if (!seated || normalizeName(seated.name) !== normalizeName(pick.name)) {
+        result = { ok: false, message: `equip failed: ${pick.name} is not in hand` };
+      } else {
+        result = await digBlockDirect(bot, ctx, cell, block, { timeoutMs: options.timeoutMs || 12000 });
+      }
+    } else {
+      // Test doubles without a bot.dig fall back to the action executor; the
+      // distance gate above already proved actions.js needs no internal goto.
+      result = await runEquipmentAction(bot, ctx, {
+        type: options.action || "mine",
+        x: cell.x,
+        y: cell.y,
+        z: cell.z,
+        timeoutMs: options.timeoutMs || 12000,
+        noVacuum: options.noVacuum !== false,
+      });
+    }
     const confirmed = result?.ok === true ? 1 : 0;
     if (metrics) metrics.confirmedDigs = (Number(metrics.confirmedDigs) || 0) + confirmed;
     ctx.log?.(`[dig] ${name} ok=${confirmed === 1} total=${metrics?.confirmedDigs ?? 0}`);

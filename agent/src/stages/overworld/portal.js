@@ -183,10 +183,40 @@ async function waitStableNether(bot, stableMs, deadline) {
   }
   return isNetherDimension(bot);
 }
+// m1t M7: the nether corner-cut veto from actions.js. A diagonal step sweeps
+// the two adjacent corner columns at foot level, and getMoveDiagonal never
+// consults maxDropDown — a void corner lets the hitbox slip over the lip.
+// Copied (not imported) because actions.js keeps it private; the same
+// per-instance guard is attached to pathfinder and collectBlock movements.
+function netherCornerVeto(movements) {
+  if (!movements || movements._cornerVeto) return;
+  if (typeof movements.getMoveDiagonal !== "function" || typeof movements.getBlock !== "function") return;
+  const orig = movements.getMoveDiagonal.bind(movements);
+  movements._cornerVeto = true;
+  movements.getMoveDiagonal = function (node, dir, neighbors) {
+    try {
+      // mirror getMoveDiagonal's own foot level: 1 when the landing cell
+      // is a solid step-up, else 0
+      const stepY = movements.getBlock(node, dir.x, 0, dir.z).physical ? 1 : 0;
+      for (const [cx, cz] of [[dir.x, 0], [0, dir.z]]) {
+        let open = 0;
+        for (let dy = stepY - 1; dy >= stepY - 3; dy--) {
+          const b = movements.getBlock(node, cx, dy, cz);
+          if (b?.physical) break; // floor inside 2 — corner is ride-over
+          open += 1; // air/liquid/unloaded all count as void below
+        }
+        if (open > 2) return; // >maxDropDown void under a corner — no cut
+      }
+    } catch {
+      /* a probing failure must not hang the A* — fall through to orig */
+    }
+    return orig(node, dir, neighbors);
+  };
+}
 // mineflayer keeps the overworld Movements instance across a dimension flip.
-// Re-apply the nether profile through bot.pathfinder (actions.setupMovements
-// itself is left untouched): lava priced as a wall, no parkour/sprint/free
-// motion, shallow drop budget.
+// Re-apply the complete nether profile through bot.pathfinder (actions.js
+// setupMovements is left untouched): lava priced as a wall, no
+// parkour/sprint/free motion, shallow drop budget and the corner veto.
 function installNetherMovementProfile(bot) {
   const movements = bot?.pathfinder?.movements;
   // A partial object must never advertise itself as our configured profile:
@@ -200,13 +230,14 @@ function installNetherMovementProfile(bot) {
       /* frozen mock movements still get the explicit nether floors below */
     }
     try {
-      movements.liquidCost = Math.max(10000, Number(movements.liquidCost) || 0);
-      movements.lavaCost = Math.max(10000, Number(movements.lavaCost) || 0);
+      movements.liquidCost = 10000;
+      movements.lavaCost = 10000;
       if ("maxDropDown" in movements) movements.maxDropDown = 2;
       movements.allowParkour = false;
       movements.allowSprinting = false;
       movements.allow1by1towers = false;
       movements.allowFreeMotion = false;
+      netherCornerVeto(movements);
       bot.pathfinder?.setMovements?.(movements);
     } catch {
       /* the explicit floors are best-effort; _ours is still cleared */
@@ -217,13 +248,42 @@ function installNetherMovementProfile(bot) {
     try {
       collectMovements.liquidCost = 10000;
       if ("lavaCost" in collectMovements) collectMovements.lavaCost = 10000;
+      if ("maxDropDown" in collectMovements) collectMovements.maxDropDown = 2;
       collectMovements.allowParkour = false;
       collectMovements.allowSprinting = false;
+      collectMovements.allow1by1towers = false;
+      collectMovements.allowFreeMotion = false;
+      netherCornerVeto(collectMovements);
     } catch {
       /* collectBlock may expose a frozen object in tests */
     }
   }
   return !!movements;
+}
+// m1t M7: once the entry deadline passes, the landing callback may still be
+// running. From then on it must neither place blocks nor write
+// state._portalLanded — a late "landed" would fake a safe crossing.
+function guardNetherLanding(bot, state, expired) {
+  const target = state && typeof state === "object" ? state : {};
+  const originalPlace = typeof bot?.placeBlock === "function" ? bot.placeBlock : null;
+  const view = new Proxy(target, {
+    set(obj, prop, value) {
+      if (prop === "_portalLanded" && expired()) return true;
+      return Reflect.set(obj, prop, value);
+    },
+  });
+  if (originalPlace) {
+    bot.placeBlock = function guardedPlaceBlock(...args) {
+      if (expired()) return Promise.reject(new Error("portal entry deadline exceeded"));
+      return originalPlace.apply(bot, args);
+    };
+  }
+  return {
+    state: view,
+    restore() {
+      if (originalPlace && bot.placeBlock !== originalPlace) bot.placeBlock = originalPlace;
+    },
+  };
 }
 function netherFootingSafe(bot) {
   const me = posOf(bot?.entity?.position);
@@ -278,6 +338,11 @@ export async function enterLitPortal(bot, ctx) {
   const budgetMs = Math.max(1000, Math.min(Number(ctx?.portalEntryBudgetMs) || PORTAL_ENTRY_BUDGET_MS, PORTAL_ENTRY_BUDGET_MS));
   const deadline = Date.now() + budgetMs;
   const left = () => deadline - Date.now();
+  // m1t M7: once the deadline fires the landing callback may still be alive.
+  // `cancelled` turns every later placement / _portalLanded write into a no-op
+  // and the first deadline hit also cancels the bot's controls.
+  let cancelled = false;
+  const expired = () => cancelled || left() <= 0;
   // Re-read the contract from the live bag: snapshot counts go stale the
   // moment the stage crafts the missing table/pick in this same beat.
   const liveSnapshot = ctx?.snapshot
@@ -356,11 +421,17 @@ export async function enterLitPortal(bot, ctx) {
   const stable = await waitStableNether(bot, Number(ctx?.netherStableMs ?? PORTAL_STABLE_NETHER_MS), deadline);
   if (!stable) return { ok: false, message: "the_nether flip was not stable — refusing to move blind" };
   installNetherMovementProfile(bot);
+  if (expired()) {
+    // The stable wait spent the whole budget: no landing, no memory write.
+    cancelled = true;
+    cancelSteps(bot);
+    return { ok: false, message: "portal entry deadline exceeded before landing" };
+  }
   // Only a real nether_portal block may be remembered as the return gate; the
   // bot's feet right after the flip are not portal coordinates.
   const portalHere = findPortalBlock(bot, 16);
   let remembered = null;
-  if (portalHere) {
+  if (portalHere && !expired()) {
     try {
       remembered = rememberNetherPortal(bot, ctx.state);
     } catch {
@@ -370,31 +441,50 @@ export async function enterLitPortal(bot, ctx) {
   const landingBudget = Math.max(0, Math.min(8000, left() - 300));
   let timer = null;
   const landingFn = ctx?.portalLandingSafe || portalLandingSafe;
-  const landing = landingBudget < 400
-    ? { ok: false, message: "portal landing budget spent" }
-    : await Promise.race([
-        Promise.resolve()
-          .then(() => landingFn(bot, ctx.mcData, ctx.state, ctx.log))
-          .catch((err) => ({ ok: false, message: err?.message || String(err) })),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ ok: false, timeout: true, message: "portal landing budget" }), landingBudget);
-        }),
-      ]).finally(() => clearTimeout(timer));
+  let landing;
+  if (landingBudget < 400) {
+    landing = { ok: false, message: "portal landing budget spent" };
+  } else {
+    const landingGuard = guardNetherLanding(bot, ctx.state, expired);
+    const landingPromise = Promise.resolve()
+      .then(() => landingFn(bot, ctx.mcData, landingGuard.state, ctx.log))
+      .catch((err) => ({ ok: false, message: err?.message || String(err) }))
+      // The orphan callback keeps the body blocked until it really settles;
+      // only then is the original placeBlock restored.
+      .finally(() => landingGuard.restore());
+    landing = await Promise.race([
+      landingPromise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => {
+          cancelled = true;
+          cancelSteps(bot);
+          resolve({ ok: false, timeout: true, message: "portal landing budget" });
+        }, landingBudget);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  if (expired() && !cancelled) {
+    cancelled = true;
+    cancelSteps(bot);
+  }
   try {
     bot.clearControlStates?.();
   } catch {
     /* controls may be absent */
   }
-  const footing = left() > 500 ? await stepToSafeNetherFooting(bot, ctx, deadline) : false;
-  if (landing?.ok !== true || footing !== true) {
+  const footing = !expired() && left() > 500 ? await stepToSafeNetherFooting(bot, ctx, deadline) : false;
+  if (expired() || landing?.ok !== true || footing !== true) {
     // A crossing without a confirmed landing is a pending beat, not a done
     // PORTAL milestone: the next step re-confirms the nether footing first.
     return {
       ok: false,
+      cancelled: expired(),
       remembered,
       landing,
       footing,
-      message: `portal crossed; landing ${landing?.ok ? "safe" : landing?.message || "pending"}; footing ${footing ? "safe" : "unverified"}`,
+      message: expired()
+        ? "portal entry deadline exceeded — landing cancelled"
+        : `portal crossed; landing ${landing?.ok ? "safe" : landing?.message || "pending"}; footing ${footing ? "safe" : "unverified"}`,
     };
   }
   return {
@@ -849,6 +939,64 @@ function controlHeld(ctx) {
     return false;
   }
 }
+// m1t M6: the stage budget cannot kill the cast promise. Hand it a private
+// draft of state._lavaMold through a proxy and commit that draft only while
+// the beat is still live; a late write after the 60s budget (or a hurt /
+// ownership cancel) lands in the discarded draft, so state._lavaMold.tries and
+// the frame shape cannot change after the timeout.
+function cloneMoldDraft(mold) {
+  if (!mold || typeof mold !== "object") return mold;
+  try {
+    return JSON.parse(JSON.stringify(mold));
+  } catch {
+    return { ...mold };
+  }
+}
+function isolateMoldState(state) {
+  const target = state && typeof state === "object" ? state : {};
+  let draft = cloneMoldDraft(target._lavaMold);
+  let deleted = !target._lavaMold;
+  let open = true;
+  const view = new Proxy(target, {
+    get(obj, prop, recv) {
+      if (prop === "_lavaMold") return deleted ? undefined : draft;
+      return Reflect.get(obj, prop, recv);
+    },
+    set(obj, prop, value) {
+      if (prop === "_lavaMold") {
+        if (open) {
+          draft = value;
+          deleted = false;
+        }
+        return true;
+      }
+      return Reflect.set(obj, prop, value);
+    },
+    deleteProperty(obj, prop) {
+      if (prop === "_lavaMold") {
+        if (open) {
+          draft = undefined;
+          deleted = true;
+        }
+        return true;
+      }
+      return Reflect.deleteProperty(obj, prop);
+    },
+  });
+  return {
+    state: view,
+    commit() {
+      if (!open) return false;
+      open = false;
+      if (deleted) delete target._lavaMold;
+      else target._lavaMold = draft;
+      return true;
+    },
+    discard() {
+      open = false;
+    },
+  };
+}
 async function castWithinBudget(bot, ctx) {
   if (!controlHeld(ctx)) return { ok: false, cancelled: true, message: "lava mold cancelled: control ownership changed" };
   const cast = ctx.castPortalLavaMold || progressionCastPortalLavaMold;
@@ -857,6 +1005,7 @@ async function castWithinBudget(bot, ctx) {
   let hurt = false;
   const hpAtStart = Number(bot?.health ?? 20);
   const scaffoldGuard = installMoldScaffoldGuard(bot);
+  const moldIsolation = isolateMoldState(ctx.state);
   // cast.hurt is reported only if the mold notices; low HP can also arrive
   // between its actions. Watch the live health and cancel the running step.
   const healthWatch = setInterval(() => {
@@ -866,7 +1015,7 @@ async function castWithinBudget(bot, ctx) {
     }
   }, 200);
   const run = Promise.resolve()
-    .then(() => cast(bot, ctx.mcData, ctx.state, ctx.log))
+    .then(() => cast(bot, ctx.mcData, moldIsolation.state, ctx.log))
     .catch((err) => ({ ok: false, message: err?.message || String(err) }));
   const timeout = new Promise((resolve) => {
     timer = setTimeout(
@@ -885,6 +1034,9 @@ async function castWithinBudget(bot, ctx) {
     scaffoldGuard.restore();
   }
   if (hurt) result = { ...(result || {}), ok: false, hurt: true, message: result?.message || "lava mold interrupted by damage" };
+  const live = !result?.timeout && !result?.cancelled && !hurt && controlHeld(ctx);
+  if (live) moldIsolation.commit();
+  else moldIsolation.discard();
   if (result?.timeout || result?.cancelled || hurt || !controlHeld(ctx)) {
     try {
       bot.pathfinder?.setGoal?.(null);
@@ -1895,9 +2047,13 @@ function activeMold(state) {
 }
 // Value snapshot: the cast mutates state._lavaMold in place, so holding the
 // live reference made every real i: 0 -> 4 beat look like "no progress".
-function moldSnapshot(mold) {
+// The frame geometry (ox/oy/oz/ax/az/front/k/px/pz and any future field)
+// must survive too: moldPortalInsideFrame reads the snapshot's ox/oy/oz, and
+// without them a portal lit inside this very frame read as unverified.
+export function moldSnapshot(mold) {
   if (!mold || typeof mold !== "object") return null;
   return {
+    ...mold,
     i: Number(mold.i) || 0,
     tries: Number(mold.tries) || 0,
     wet: Number(mold.wet) || 0,
@@ -1944,8 +2100,17 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
     if (missing.length) {
       return blocked(`active lava mold paused: ${missing.join("+")}`, { phase: "portal", reason: "cast-kit-missing" });
     }
-    if (Date.now() < (Number(ctx.state?._lavaMoldPausedUntil) || 0)) {
-      return waiting("lava mold holding for defense", { phase: "portal", reason: "cast-lava-portal-hurt" });
+    const pausedUntil = Number(ctx.state?._lavaMoldPausedUntil) || 0;
+    if (Date.now() < pausedUntil) {
+      // A declared, bounded hold: the planner must not read three beats of the
+      // 15s post-damage pause as a dead route (that armed a 45s cooldown and
+      // handed the next beat to nether.expedition / supply-bucket).
+      return waiting("lava mold holding for defense", {
+        phase: "portal",
+        reason: "cast-lava-portal-hurt",
+        expectedWait: true,
+        pauseUntil: pausedUntil,
+      });
     }
     const beforeMold = moldSnapshot(activeMold(ctx.state));
     const beforePos = posOf(bot?.entity?.position);

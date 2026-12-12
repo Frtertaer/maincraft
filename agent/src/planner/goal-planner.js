@@ -697,6 +697,15 @@ export class UtilityGoalPlanner {
   _noteResult(module, result, now, { alternativeCount = 0, state = null, bot = null } = {}) {
     if (result?.status !== STAGE_STATUS.BLOCKED) {
       if (result?.status === STAGE_STATUS.WAITING && bot) {
+        // m1t R3: a stage may declare a bounded hold (the 15s post-damage
+        // defense pause). Three honest beats of that pause are not a deadlock
+        // — never accumulate repeatWaitCount or arm a route cooldown over it,
+        // or the next beat falls through to another module.
+        const pauseUntil = Number(result?.pauseUntil) || 0;
+        if (result?.expectedWait === true && (!pauseUntil || now < pauseUntil)) {
+          this._lastWait = null;
+          return;
+        }
         // A repeated waiting beat on the same cell with an unchanged bag is a
         // deadlock dressed as a soft status. Keep the failure counter (and arm
         // the same backoff) instead of clearing it every tick.
@@ -974,6 +983,16 @@ export function utilityOwnsPortalPipeline(planner, { useUtilityPlanner = false, 
   const age = now - Number(planner?.lastModuleAt || 0);
   if (!(age >= 0 && age <= Math.max(1000, Number(maxAgeMs) || PIPELINE_OWNER_TTL_MS))) return false;
   return true;
+}
+
+/**
+ * m1t R1: the +96m daytime RELOCATE drives the bot for up to 40s with combat
+ * OFF, so a live portal errand pins it no matter how wounded the bot is.
+ * `defenseEmergency` only unlocks the emergency/combat-defense reflex (which
+ * keeps combat ON); it must never re-enable this trek.
+ */
+export function relocatePinnedByPortalPipeline(planner, ctx = {}) {
+  return utilityOwnsPortalPipeline(planner, ctx);
 }
 
 export function createUtilityPlanner({ progressionStep, detectPhase = null, log = () => {}, modules = null, ...opts } = {}) {
