@@ -1,0 +1,416 @@
+name: Linux CI
+
+# Полная проверка шоу-стека на Linux (M13): модули и инварианты, приложение, плагин (JUnit), живые прогоны на
+# изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, установка staging —
+# и оверлей 60 FPS в headless Chromium.
+#
+# Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566);
+# порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
+# владелец репозитория согласен с Minecraft EULA (https://aka.ms/MinecraftEULA). Секреты моста, API и вебхука
+# тесты генерируют сами; секретов репозитория workflow не использует.
+
+on:
+  push:
+    branches: ['feat/**']
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: '1.63.0'
+
+jobs:
+  modules:
+    name: Modules, scripts, invariants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # check-invariants: merge-base с origin/claude/funny-archimedes-bxf7zv
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer for adapter tests)
+        working-directory: agent
+        run: npm ci
+
+      - name: Invariants I1–I8 (agent/ unchanged, System B purity, no secrets, code map)
+        run: node scripts/check-invariants.mjs
+
+      - name: Modules — unit tests
+        working-directory: modules
+        run: npm test
+
+      - name: Scripts — tests (real mineflayer/prismarine libraries)
+        run: node --test scripts/test/*.test.mjs
+
+  app:
+    name: App — typecheck, unit tests, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        working-directory: app
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: app
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: app
+        run: npm test
+
+      - name: Build
+        working-directory: app
+        run: npm run build
+
+  plugin:
+    name: Paper plugin — JUnit and jar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and test (paper-api 1.21.1 from repo.papermc.io)
+        working-directory: server-pack/paper-plugin
+        run: ./gradlew build --no-daemon
+
+      - name: Upload plugin jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload JUnit reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-junit-reports
+          path: server-pack/paper-plugin/build/reports/tests/
+          retention-days: 14
+
+  paper-it:
+    name: Live Paper 1.21.1 — paper-it (both modes, Director, Warden fight)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: paper-it
+        run: node server-pack/scripts/paper-it.mjs --accept-eula --json "$RUNNER_TEMP/paper-it.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-it-report
+          path: ${{ runner.temp }}/paper-it.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  app-paper:
+    name: Live Paper 1.21.1 — app-paper (Electron app against the plugin)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            agent/package-lock.json
+            app/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: App — install and build
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Playwright (driver for Electron; no browser download)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: app-paper
+        run: xvfb-run -a node scripts/e2e/app-paper.mjs --accept-eula --json "$RUNNER_TEMP/app-paper.json" --shots "$RUNNER_TEMP/app-paper-shots"
+
+      - name: Upload report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-paper-report
+          path: |
+            ${{ runner.temp }}/app-paper.json
+            ${{ runner.temp }}/app-paper-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  donations-e2e:
+    name: Live Paper 1.21.1 — donations webhook → queue → plugin → overlay
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (overlay page)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: donations-e2e
+        run: node server-pack/scripts/donations-e2e.mjs --accept-eula --json "$RUNNER_TEMP/donations-e2e.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: donations-e2e-report
+          path: ${{ runner.temp }}/donations-e2e.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  director-stress:
+    name: Live Paper 1.21.1 — Director stress (quick, SHOW MODE)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: director-stress --quick (TPS ≥ 19.5, P99 MSPT < 35 ms, 20–30 mobs)
+        run: node server-pack/scripts/director-stress.mjs --accept-eula --quick --json "$RUNNER_TEMP/director-stress.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-stress-report
+          path: ${{ runner.temp }}/director-stress.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  overlay-bench:
+    name: Overlay 60 FPS in headless Chromium (OBS Browser Source size)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Playwright with Chromium
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+
+      - name: bench-linux-overlay
+        run: scripts/bench-linux-overlay.sh --seconds 20 --json "$RUNNER_TEMP/linux-overlay.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-overlay-report
+          path: ${{ runner.temp }}/linux-overlay.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  staging:
+    name: Staging install (no systemd) next to a stand-in for the production server
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Stand-in for the production server on 25565
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-standin"
+          cd "$RUNNER_TEMP/prod-standin"
+          nohup node -e 'require("node:net").createServer((s) => s.end()).listen(25565, "127.0.0.1")' > prod-standin.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/prod-standin.pid"
+          for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null && break; sleep 0.1; done
+
+      - name: Dry run (checks and plan only)
+        run: scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+
+      - name: Install and start (Paper on 25566, bridge, show service)
+        run: scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+
+      - name: Chain is up and 25565 is the same process
+        run: |
+          node -e 'fetch("http://127.0.0.1:8791/api/v1/health").then((r) => r.json()).then((j) => { console.log(j); process.exit(j.upstream === "open" ? 0 : 1); })'
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Stop staging
+        if: always()
+        run: |
+          [ -x "$RUNNER_TEMP/show-staging/stop.sh" ] && "$RUNNER_TEMP/show-staging/stop.sh" || true
+          kill "$(cat "$RUNNER_TEMP/prod-standin.pid")" 2>/dev/null || true
+
+      - name: Upload staging logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-logs
+          path: ${{ runner.temp }}/show-staging/logs/
+          if-no-files-found: ignore
+          retention-days: 14
