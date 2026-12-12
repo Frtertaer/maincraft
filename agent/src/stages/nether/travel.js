@@ -3,7 +3,7 @@ import { executeAction } from "../../actions.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { needsOverworldResupply } from "./equipment.js";
+import { EXPEDITION_MIN_ARMOR_POINTS, needsOverworldResupply } from "./equipment.js";
 
 const FORTRESS_BLOCK_RE = /^nether_brick/;
 const EXPLORER_RING = [56, 72, 88, 112];
@@ -268,7 +268,7 @@ export async function travelStep(bot, ctx, mode = "auto") {
     const portal = knownPortalTarget(bot, state, snapshot);
     if (!portal) return blocked("missing expedition supplies and no known return portal", { reason: "portal-missing" });
     const missing = [];
-    if ((snapshot?.armor?.points || 0) < 14) missing.push("iron");
+    if ((snapshot?.armor?.points || 0) < EXPEDITION_MIN_ARMOR_POINTS) missing.push("iron");
     if ((snapshot?.inventory?.foodPoints || 0) < 16) missing.push("food");
     if (!snapshot?.armor?.shieldOffhand) missing.push("shield");
     return await resupplyThroughPortal(bot, ctx, portal, missing.join("+") || "supplies");

@@ -319,13 +319,54 @@ function safeOreCell(bot, block) {
   return true;
 }
 
+const GOLD_ORE_RE = /^(nether_gold_ore|gold_ore|deepslate_gold_ore)$/;
+
+function hostileNearOre(bot, block, radius = 6) {
+  const p = block?.position;
+  const me = bot?.entity?.position;
+  if (!p) return false;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity?.position || entity === bot?.entity || entity.isValid === false) continue;
+    if (!/^(zombie|zombified_piglin|piglin|piglin_brute|skeleton|wither_skeleton|blaze|ghast|magma_cube|hoglin|zoglin)$/i.test(normalizeName(entity.name))) continue;
+    const from = me || p;
+    if (Math.hypot(entity.position.x - from.x, entity.position.y - from.y, entity.position.z - from.z) <= radius) return true;
+  }
+  return false;
+}
+
+// Nether gold sits in the same lava-shelf walls as iron. A palette entry has
+// no position, so the matcher may only inspect the name; every coordinate is
+// re-read as a real block and filtered through safeOreCell (lava above/side,
+// floor support, reachability, hostiles).
+function safeGoldOreCell(bot, block) {
+  const p = block?.position;
+  if (!p) return false;
+  if (!safeOreCell(bot, block)) return false;
+  const above = blockAt(bot, p.x, p.y + 1, p.z);
+  if (/^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(normalizeName(above?.name))) return false;
+  const floor = blockAt(bot, p.x, p.y - 1, p.z);
+  if (floor && floor.boundingBox !== "block") return false;
+  if (hostileNearOre(bot, block)) return false;
+  return oreExposedOrClose(bot, block);
+}
+
 export function findSafeGoldOre(bot, maxDistance = 32) {
+  const matcher = (block) => GOLD_ORE_RE.test(normalizeName(block?.name));
+  const accept = (hit) => (validSafeOre(bot, GOLD_ORE_RE, hit) && safeGoldOreCell(bot, hit) ? hit : null);
+  try {
+    if (typeof bot?.findBlocks === "function") {
+      const positions = bot.findBlocks({ matching: matcher, maxDistance, count: 32 }) || [];
+      for (const pos of positions) {
+        const hit = blockAt(bot, pos.x, pos.y, pos.z);
+        if (accept(hit)) return hit;
+      }
+    }
+  } catch {
+    /* fall through to findBlock */
+  }
   if (typeof bot?.findBlock !== "function") return null;
   try {
-    return bot.findBlock({
-      matching: (block) => /^(nether_gold_ore|gold_ore|deepslate_gold_ore)$/.test(normalizeName(block?.name)) && safeOreCell(bot, block),
-      maxDistance,
-    });
+    return accept(bot.findBlock({ matching: matcher, maxDistance }));
   } catch {
     return null;
   }
@@ -380,10 +421,10 @@ export function goldIngotsCraftableFromNuggets(snapshot, bot) {
 export async function craftGoldIngotFromNuggets(bot, ctx) {
   if (goldIngotsCraftableFromNuggets(ctx.snapshot, bot) < 1) return null;
   if (!ctx.mcData?.itemsByName?.gold_ingot) return null;
-  const exec = ctx.executeAction || executeAction;
-  const crafted = await controlled(ctx.control, ctx.token, async () =>
-    exec(bot, { type: "craft", item: "gold_ingot", count: 1 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
-  );
+  // 9 nuggets -> 1 ingot is a 3x3 recipe: the direct action only succeeds when
+  // a table is already in reach. craftEquipmentItem owns the confirmed world
+  // table placement and reclaims the carried table afterwards.
+  const crafted = await craftEquipmentItem(bot, ctx, "gold_ingot", 1);
   return crafted?.ok ? crafted : null;
 }
 
@@ -915,7 +956,7 @@ async function reclaimCraftingTable(bot, ctx, tableBlock) {
   return !!dug?.ok && countExact(bot, "crafting_table") > before;
 }
 
-async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
+export async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
   const first = await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
   if (first?.ok) return first;
   const tableReady = await ensureCraftingTable(bot, ctx).catch((err) => ({ ok: false, message: err?.message || String(err) }));

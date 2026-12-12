@@ -15,17 +15,20 @@ import {
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
 import {
+  craftGoldIngotFromNuggets,
   directIronFuel,
   equipArmorPreservingGold,
   equipmentStep,
+  findSafeGoldOre,
   findSafeIronOre,
   guardedDig,
+  needsOverworldResupply,
   pickaxeForBlock,
   portalSupplyDeficits,
   portalSuppressedBot,
 } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
-import { createOverworldPortalStage, needsSurfaceAscent, skyExit } from "../src/stages/overworld/portal.js";
+import { createOverworldPortalStage, enterLitPortal, evaluateFrameSite, needsSurfaceAscent, skyExit } from "../src/stages/overworld/portal.js";
 import { ascentLateralFluid, scanEscapeRun } from "../src/stages/overworld/ascent.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
@@ -83,6 +86,7 @@ function makeBot({
   }
   if (offhand) slots[45] = { ...offhand, slot: 45 };
 
+  bot.username = "selftest";
   bot.entity = {
     id: 0,
     position: new Vec3(...position),
@@ -2250,10 +2254,15 @@ function overworldPortalKitBot(extraInventory = []) {
     offhand: item("shield"),
     inventory: [
       item("iron_pickaxe"),
+      item("stone_pickaxe"),
       item("bucket"),
       item("water_bucket"),
       item("flint_and_steel"),
-      item("cobblestone", 24),
+      item("oak_log", 3),
+      item("stick", 4),
+      item("crafting_table"),
+      item("cobblestone", 64),
+      item("coal", 5),
       item("cooked_beef", 2),
       ...extraInventory,
     ],
@@ -2468,6 +2477,7 @@ test("lava pool plus water and empty buckets starts direct cast-lava-portal", as
       castCalls += 1;
       assert.equal(countInventory(bot, "diamond_pickaxe"), 0);
       assert.equal(state != null, true);
+      state._lavaMold = { i: 1, steps: [{ t: "place" }, { t: "cast" }] };
       return { ok: true, message: "casting frame" };
     },
   });
@@ -2559,6 +2569,7 @@ function lakeShoreDeadEndRun({ withPick = true } = {}) {
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   const inventory = [
     item("cobblestone", 32),
+    item("bucket"),
     item("water_bucket"),
     item("flint_and_steel"),
     item("cooked_beef", 4),
@@ -3149,6 +3160,7 @@ test("iron smelt prefers coal and keeps the last log when no crafting_table is c
 
 test("portal entry crafts a missing crafting_table from the last log before crossing", async () => {
   const bot = overworldPortalKitBot([item("oak_log", 1)]);
+  removeInventoryCount(bot, "crafting_table", 1);
   const world = installPortalWorld(bot);
   world.setBlock(0, 64, 0, "nether_portal");
   world.setBlock(0, 65, 0, "nether_portal");
@@ -3685,4 +3697,419 @@ test("m1q seven minutes of night surface scouting keep utility ownership over th
   planner.lastModuleId = "overworld.portal";
   clock += 151000;
   assert.equal(utilityOwnsPortalPipeline(planner, { useUtilityPlanner: true, state, bot }), false, "a stale owner expires so a dead site can still be evacuated");
+});
+
+test("m1r a ten-source lake keeps the active lava mold alive after the first scoop", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 1, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  let castCalls = 0;
+  let poolAtCast = null;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      castCalls += 1;
+      poolAtCast = moldState._portalPoolChoice;
+      moldState._lavaMold = { ...moldState._lavaMold, i: 2 };
+      return { ok: true, message: "scooped one more lava source" };
+    },
+  });
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "cast-lava-portal");
+  assert.equal(castCalls, 1);
+  assert.equal(state._lavaMold.i, 2, "the active mold keeps its cast progress");
+  assert.equal(poolAtCast?.minSources, 9, "after the first scoop the pool threshold follows the remaining ring cells");
+  assert.ok((state._portalPoolChoice?.accessible || 0) >= 9, "the ten-source lake still yields an accessible shore");
+  assert.equal(state._portalScout, undefined, "an active mold must never fall back to surface scouting");
+});
+
+test("m1r a complete obsidian ring with cobble/water in the doorway is cleared before lighting", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  const origin = { x: 10, y: 64, z: 10 };
+  const ring = [[1, 0], [2, 0], [0, 1], [0, 2], [0, 3], [3, 1], [3, 2], [3, 3], [1, 4], [2, 4]];
+  for (const [x, y] of ring) world.setBlock(origin.x, origin.y + y, origin.z + x, "obsidian");
+  world.setBlock(origin.x, origin.y + 1, origin.z + 1, "cobblestone");
+  world.setBlock(origin.x, origin.y + 2, origin.z + 2, "water");
+
+  const site = evaluateFrameSite(bot, origin, "z");
+  assert.equal(site.ringHave, 10);
+  assert.equal(site.complete, true);
+  assert.equal(site.readyToLight, false, "an occupied doorway is not ready for the lighter");
+  assert.equal(site.interior.length, 2, "both temporary interior cells are reported");
+
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "place") {
+      if (removeInventoryCount(bot, action.item, 1) !== 1) return { ok: false, message: `missing ${action.item}` };
+      world.setBlock(action.x, action.y, action.z, action.item);
+    }
+    if (action.type === "dig") {
+      world.setBlock(action.x, action.y, action.z, "air");
+    }
+    if (action.type === "use_block" && action.item === "flint_and_steel") {
+      world.setBlock(action.x, action.y + 1, action.z, "nether_portal");
+      bot.game.dimension = "minecraft:the_nether";
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.status, "done");
+  assert.equal(result.reason, "light-portal");
+  const cobbleDig = actions.findIndex((a) => a.type === "dig" && a.x === 10 && a.y === 65 && a.z === 11);
+  const waterPlace = actions.findIndex((a) => a.type === "place" && a.x === 10 && a.y === 66 && a.z === 12);
+  const waterDig = actions.findIndex((a) => a.type === "dig" && a.x === 10 && a.y === 66 && a.z === 12);
+  const light = actions.findIndex((a) => a.type === "use_block" && a.item === "flint_and_steel");
+  assert.ok(cobbleDig >= 0, "the temporary cobblestone support is dug out of the doorway");
+  assert.ok(waterPlace >= 0 && waterDig > waterPlace, "water is displaced with a cube and then dug back out");
+  assert.ok(light > cobbleDig && light > waterDig, "lighting happens only after both interior cells are clear");
+});
+
+test("m1r a failed lava cast is blocked and never becomes a fake acted progress", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async () => {
+      castCalls += 1;
+      return { ok: false, message: "mold refused: no scoopable source" };
+    },
+  });
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, {}, executeAction);
+
+  assert.equal(castCalls, 1);
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "cast-lava-portal-failed");
+  assert.match(result.message, /no scoopable source/);
+});
+
+test("m1r a missing bucket is crafted at a confirmed world table and the table returns to the bag", async () => {
+  const bot = overworldPortalKitBot([item("iron_ingot", 3)]);
+  removeInventoryCount(bot, "bucket", 1);
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  let worldTable = null;
+  let lastTablePos = null;
+  const recipeCalls = [];
+  const craftCalls = [];
+  bot.recipesFor = (id, _metadata, _count, table) => {
+    recipeCalls.push({ id, tablePos: table?.position ? { ...table.position } : null });
+    return table ? [{ result: { id, count: 1 }, ingredients: [], inShape: [] }] : [];
+  };
+  bot.craft = async (recipe, _repetitions, table) => {
+    craftCalls.push({ id: recipe.result.id, tablePos: table?.position ? { ...table.position } : null });
+    if (!table) throw new Error("missing table");
+    if (recipe.result.id === 941) {
+      if (removeInventoryCount(bot, "iron_ingot", 3) !== 3) throw new Error("missing iron_ingot");
+      addInventoryCount(bot, "bucket", 1);
+    }
+  };
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "bucket") {
+      return { ok: false, message: "3x3 bucket recipe needs a crafting_table in the world" };
+    }
+    if (action.type === "place" && action.item === "crafting_table") {
+      if (removeInventoryCount(bot, "crafting_table", 1) !== 1) return { ok: false, message: "missing crafting_table" };
+      world.setBlock(action.x, action.y, action.z, "crafting_table");
+      worldTable = { name: "crafting_table", position: new Vec3(action.x, action.y, action.z) };
+      lastTablePos = { x: action.x, y: action.y, z: action.z };
+      return { ok: true, message: "placed crafting_table" };
+    }
+    if (action.type === "dig" && worldTable && action.x === worldTable.position.x && action.y === worldTable.position.y && action.z === worldTable.position.z) {
+      world.setBlock(action.x, action.y, action.z, "air");
+      addInventoryCount(bot, "crafting_table", 1);
+      worldTable = null;
+      return { ok: true, message: "reclaimed crafting_table" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "craft-bucket");
+  assert.ok(actions.some((a) => a.type === "place" && a.item === "crafting_table"), "the carried table is placed in the world");
+  assert.equal(recipeCalls.length, 1);
+  assert.ok(recipeCalls[0].tablePos, "recipesFor receives the confirmed world table");
+  assert.deepEqual(craftCalls[0].tablePos, recipeCalls[0].tablePos, "bot.craft uses the same table block");
+  assert.equal(countInventory(bot, "bucket"), 1, "the crafted bucket joins the bag");
+  assert.equal(countInventory(bot, "crafting_table"), 1, "the table returns to the bag");
+  assert.equal(bot.blockAt(new Vec3(lastTablePos.x, lastTablePos.y, lastTablePos.z)).name, "air", "no table is left behind");
+});
+
+test("m1r an active lava mold never reruns prepareCastKit or recrafts buckets", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe"),
+      item("water_bucket"),
+      item("lava_bucket"),
+      item("flint_and_steel"),
+      item("cooked_beef", 2),
+      item("iron_ingot", 3),
+    ],
+  });
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 2, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      castCalls += 1;
+      moldState._lavaMold = { ...moldState._lavaMold, i: 3 };
+      return { ok: true, message: "cast step" };
+    },
+  });
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+
+  assert.equal(result.status, "acted");
+  assert.equal(result.reason, "cast-lava-portal");
+  assert.equal(castCalls, 1);
+  assert.equal(actions.filter((a) => a.type === "craft").length, 0, "an active mold must not craft a new bucket over itself");
+  assert.equal(actions.filter((a) => a.type === "collect").length, 0, "an active mold must not run the cobble gather pass");
+  assert.equal(countInventory(bot, "bucket"), 0, "the full lava_bucket is part of the live kit");
+});
+
+test("m1r enterLitPortal crosses in one bounded beat, remembers the return portal and lands safely", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(10, 64, 10);
+  world.setBlock(10, 64, 10, "nether_portal");
+  world.setBlock(10, 65, 10, "nether_portal");
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("entry-test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const controlStates = [];
+  bot.setControlState = (name, value) => controlStates.push({ name, value, nether: bot.game.dimension === "minecraft:the_nether" });
+  let landingCalls = 0;
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    netherStableMs: 60,
+    portalLandingSafe: async () => {
+      landingCalls += 1;
+      return { ok: true, message: "landing stub safe" };
+    },
+  });
+  setTimeout(() => {
+    bot.game.dimension = "minecraft:the_nether";
+  }, 160);
+
+  const started = Date.now();
+  const result = await enterLitPortal(bot, ctx);
+  const elapsed = Date.now() - started;
+  control.release(token);
+
+  assert.equal(result.ok, true);
+  assert.ok(elapsed < 20000, `portal entry exceeded the 20s budget: ${elapsed}ms`);
+  assert.equal(bot.game.dimension, "minecraft:the_nether");
+  assert.deepEqual(result.remembered, { x: 10, y: 64, z: 10 }, "the return portal is registered");
+  assert.equal(landingCalls, 1, "the landing check runs after the flip");
+  assert.equal(result.landing?.ok, true);
+  assert.equal(result.footing, true, "the bot stands on a verified solid nether floor");
+  assert.equal(controlStates.some((s) => s.name === "forward" && s.value === true), false, "no blind forward after teleportation");
+});
+
+test("m1r findSafeGoldOre scans palette blocks by name and filters hazards at blockAt(pos)", () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const bot = makeBot({ dimension: "minecraft:the_nether", position: [0, 64, 0] });
+  const overrides = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water|lava|flowing_lava|nether_portal)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: /^(water|lava)$/.test(name) ? { level: 0 } : {},
+  });
+  const setBlock = (x, y, z, name) => overrides.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const hit = overrides.get(keyOf(x, y, z));
+    if (hit) return hit;
+    if (y <= 63) return makeBlock("netherrack", x, y, z);
+    return makeBlock("air", x, y, z);
+  };
+  const scan = (opts = {}) => {
+    const out = [];
+    for (const block of overrides.values()) {
+      if (opts.matching && !opts.matching(block)) continue;
+      out.push(block.position);
+      if (out.length >= (opts.count || 64)) break;
+    }
+    return out;
+  };
+  bot.findBlocks = (opts = {}) => {
+    const paletteBlock = { name: "minecraft:nether_gold_ore", position: null, boundingBox: "block" };
+    assert.equal(opts.matching(paletteBlock), true, "the palette matcher sees only the block name");
+    return [new Vec3(2, 64, 2), new Vec3(5, 64, 5)];
+  };
+  bot.findBlock = () => null;
+  // Hazardous shelf: gold ore with lava directly above it.
+  setBlock(2, 64, 2, "nether_gold_ore");
+  setBlock(2, 65, 2, "lava");
+  setBlock(1, 64, 2, "netherrack");
+  setBlock(3, 64, 2, "netherrack");
+  setBlock(2, 64, 1, "netherrack");
+  setBlock(2, 64, 3, "netherrack");
+  // Safe shelf: gold ore exposed to an air cell, dry floor, no hostiles.
+  setBlock(5, 64, 5, "nether_gold_ore");
+  setBlock(6, 64, 5, "air");
+  setBlock(5, 64, 4, "netherrack");
+  setBlock(5, 64, 6, "netherrack");
+  setBlock(4, 64, 5, "netherrack");
+
+  const ore = findSafeGoldOre(bot, 32);
+  assert.equal(ore?.name, "nether_gold_ore");
+  assert.deepEqual({ x: ore.position.x, y: ore.position.y, z: ore.position.z }, { x: 5, y: 64, z: 5 });
+
+  setBlock(5, 65, 5, "lava");
+  assert.equal(findSafeGoldOre(bot, 32), null, "a lava-topped ore is rejected after blockAt(pos)");
+});
+
+test("m1r 54 nuggets craft six ingots, wear golden_helmet and keep one ingot for barter", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:the_nether",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [item("crafting_table"), item("gold_nugget", 54), item("cooked_beef", 2), item("iron_pickaxe"), item("stone_pickaxe")],
+  });
+  const world = installPortalWorld(bot);
+  let worldTable = null;
+  let lastTablePos = null;
+  const craftCalls = [];
+  bot.recipesFor = (id) => [{ result: { id, count: 1 }, ingredients: [], inShape: [] }];
+  bot.craft = async (recipe, _repetitions, table) => {
+    if (!table) throw new Error("missing table");
+    craftCalls.push(recipe.result.id);
+    if (recipe.result.id === 500) {
+      if (removeInventoryCount(bot, "gold_nugget", 9) !== 9) throw new Error("missing gold_nugget");
+      addInventoryCount(bot, "gold_ingot", 1);
+      return;
+    }
+    if (recipe.result.id === 942) {
+      if (removeInventoryCount(bot, "gold_ingot", 5) !== 5) throw new Error("missing gold_ingot");
+      addInventoryCount(bot, "golden_helmet", 1);
+      return;
+    }
+    throw new Error(`unexpected recipe ${recipe.result.id}`);
+  };
+  const executeAction = async (_bot, action) => {
+    if (action.type === "craft") return { ok: false, message: "a 3x3 recipe needs a crafting_table in the world" };
+    if (action.type === "place" && action.item === "crafting_table") {
+      if (removeInventoryCount(bot, "crafting_table", 1) !== 1) return { ok: false, message: "missing crafting_table" };
+      world.setBlock(action.x, action.y, action.z, "crafting_table");
+      worldTable = { name: "crafting_table", position: new Vec3(action.x, action.y, action.z) };
+      lastTablePos = { x: action.x, y: action.y, z: action.z };
+      return { ok: true, message: "placed crafting_table" };
+    }
+    if (action.type === "dig" && worldTable && action.x === worldTable.position.x && action.y === worldTable.position.y && action.z === worldTable.position.z) {
+      world.setBlock(action.x, action.y, action.z, "air");
+      addInventoryCount(bot, "crafting_table", 1);
+      worldTable = null;
+      return { ok: true, message: "reclaimed crafting_table" };
+    }
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("gold-test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const mcData = { itemsByName: { gold_ingot: { id: 500 }, golden_helmet: { id: 942 }, crafting_table: { id: 911 } } };
+  const state = {};
+  const results = [];
+  for (let i = 0; i < 8; i += 1) {
+    const ctx = plannerCtx(bot, state, control, token, tracker, {
+      mcData,
+      executeAction: async (stageBot, action) => await executeAction(stageBot, action),
+    });
+    results.push(await equipmentStep(bot, ctx));
+    if ((bot.equips || []).some((entry) => entry.item.name === "golden_helmet" && entry.dest === "head")) break;
+  }
+  const lastCtx = plannerCtx(bot, state, control, token, tracker, {
+    mcData,
+    executeAction: async (stageBot, action) => await executeAction(stageBot, action),
+  });
+  const barterIngot = await craftGoldIngotFromNuggets(bot, lastCtx);
+  control.release(token);
+
+  assert.ok(barterIngot?.ok, `the barter reserve ingot must craft: ${barterIngot?.message || "no result"}`);
+  assert.equal(craftCalls.filter((id) => id === 500).length, 6, "54 nuggets become six ingots");
+  assert.equal(craftCalls.filter((id) => id === 942).length, 1, "one golden_helmet is crafted");
+  assert.ok((bot.equips || []).some((entry) => entry.item.name === "golden_helmet" && entry.dest === "head"), "the helmet is worn");
+  assert.equal(countInventory(bot, "gold_nugget"), 0);
+  assert.equal(countInventory(bot, "gold_ingot"), 1, "one ingot stays for piglin barter");
+  assert.equal(countInventory(bot, "crafting_table"), 1, "the single table returns to the bag");
+  assert.equal(bot.blockAt(new Vec3(lastTablePos.x, lastTablePos.y, lastTablePos.z)).name, "air", "no table stays placed");
+  assert.ok(results.some((r) => r.reason === "craft-gold-helmet"), results.map((r) => `${r.status}:${r.reason}`).join(" | "));
+});
+
+test("m1r nether gold shortage with 13 armor points scouts locally instead of resupplying", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:the_nether",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("cooked_beef", 2),
+      item("iron_pickaxe"),
+      item("stone_pickaxe"),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("crafting_table"),
+      item("cobblestone", 64),
+      item("stick", 4),
+    ],
+  });
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  bot.pathfinder.setGoal = function setGoal(goal) {
+    bot.setGoalCalls.push(goal);
+    this.goal = goal;
+    if (goal) setImmediate(() => bot.emit("goal_reached", goal));
+  };
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("gold-shortage-test");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const snapshot = collectSnapshot(bot, state, { fireTracker: tracker });
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    executeAction: async (_bot, action) => ({ ok: true, message: `${action.type} ok` }),
+  });
+  assert.equal(snapshot.armor.points, 13, "three iron pieces are 13 points, not 14");
+  assert.equal(needsOverworldResupply(snapshot), false, "13 points is not a core-kit deficit");
+
+  const result = await createNetherExpeditionStage().step(bot, ctx);
+  control.release(token);
+
+  assert.equal(result.status, "acted", `expected a local scout, got ${result.status}:${result.reason || ""} ${result.message || ""}`);
+  assert.equal(result.phase, "gold", "the bot stays on the nether gold scout");
+  assert.notEqual(result.reason, "resupply");
+  assert.notEqual(result.reason, "portal-missing");
+  assert.equal(bot.game.dimension, "minecraft:the_nether", "no bounce back to the overworld");
+  assert.ok((state._plannerGoldScout?.slot || 0) >= 1, "the local scout course advanced");
 });

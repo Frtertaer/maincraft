@@ -317,7 +317,11 @@ export async function barterStep(bot, ctx) {
     if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets for barter", { phase: "barter" });
     const mined = await digVisibleGold(bot, ctx);
     if (mined) return mined;
-    return blocked("barter gold exhausted (helmet reserve protected)", { reason: "gold-shortage" });
+    // No visible ore is a Nether-local shortage, not an overworld supply
+    // failure: run one bounded safe scout before reporting the shortage.
+    const scout = await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
+    if (scout.status === "acted") return scout;
+    return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
   }
 
   const piglin = nearestCalmPiglin(bot, 18);

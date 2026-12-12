@@ -7,7 +7,7 @@ import {
   portalSupplyDeficits,
 } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
-import { knownFortressTarget, retreatToShelter, travelStep } from "./travel.js";
+import { knownFortressTarget, retreatToShelter, scoutStep, travelStep } from "./travel.js";
 import { blazeStep } from "./blazes.js";
 
 function countAny(snapshot, names) {
@@ -123,7 +123,15 @@ export function createNetherExpeditionStage() {
       if (overworldSupply || (!initialDeficits.ready && (!initialDeficits.coreReady || inNether || overworldGoldPrep))) {
         const equipment = await equipmentStep(bot, ctx);
         if (equipment.status === "blocked" && inNether) {
-          return await travelStep(bot, ctx, "resupply");
+          // Nether-local gold scarcity is not an overworld kit failure. Shop
+          // the nearby netherrack shelves first; only a real core deficit
+          // (armor/shield/food) may route the bot back through the portal.
+          if (/gold-shortage/.test(String(equipment.reason || ""))) {
+            return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
+          }
+          if (needsOverworldResupply(snapshot)) {
+            return await travelStep(bot, ctx, "resupply");
+          }
         }
         return { phase: "nether_prep", ...equipment };
       }
@@ -144,7 +152,9 @@ export function createNetherExpeditionStage() {
 
       if (!barterComplete(snapshot)) {
         const barter = await barterStep(bot, ctx);
-        if (barter.status === "blocked" && /gold-shortage|kit-shortage/.test(String(barter.reason || ""))) {
+        // gold-shortage already scouts the Nether inside barter.js; it must
+        // never bounce the bot to the overworld while the core kit is intact.
+        if (barter.status === "blocked" && /kit-shortage/.test(String(barter.reason || "")) && needsOverworldResupply(snapshot)) {
           return await travelStep(bot, ctx, "resupply");
         }
         return { phase: "barter", ...barter };

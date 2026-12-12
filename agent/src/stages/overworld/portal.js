@@ -1,11 +1,22 @@
 import { Vec3 } from "vec3";
-import { executeAction, isLavaSource, isWaterSource } from "../../actions.js";
+import { executeAction, isWaterSource } from "../../actions.js";
 import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCells, portalScaffoldName, siteRecord } from "../../progression.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
+import {
+  findAccessibleLavaPools,
+  LAVA_LAKE_MIN_SOURCES,
+  moldPortalInsideFrame,
+  projectSurfaceStand,
+  remainingMoldCasts,
+  safeSurfaceScoutCell,
+  scoutSectorKey,
+  withMoldScaffoldGuard,
+} from "./lava-mold.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -29,7 +40,15 @@ const SCOUT_STEP_MIN = 12;
 const SCOUT_STEP_MAX = 18;
 const SCOUT_TIMEOUT_MS = 11000;
 const SCOUT_FAIL_TTL_MS = 90000;
+const SCOUT_REACHED_RANGE = 3;
+const SCOUT_PROGRESS_MIN = 4;
+const SCOUT_MEMORY_LIMIT = 256;
 const NIGHT_WORK_MS = 6 * 60 * 1000;
+const CAST_KIT_COBBLE = 32;
+const MOLD_CAST_BUDGET_MS = 60000;
+export const PORTAL_ENTRY_BUDGET_MS = 20000;
+const PORTAL_STABLE_NETHER_MS = 2000;
+const MOLD_DECLINE_RESITE_AFTER = 3;
 const FRAME = portalFrameCells();
 const RING_SET = new Set(FRAME.ring);
 const INTERIOR_SET = new Set(FRAME.interior);
@@ -87,48 +106,165 @@ function portalPositions(bot, maxDistance = 48) {
   const one = posOf(findPortalBlock(bot, maxDistance));
   return one ? [one] : [];
 }
+// The block under the feet is the frame/floor, never the gate itself. The bot
+// is inside the gate only when its feet or head occupy a nether_portal cell;
+// counting dy=-1 made a bot standing on a portal block look "inside" and
+// skipped the actual step-in.
 function insidePortalColumn(bot) {
   const me = posOf(bot?.entity?.position);
-  return !!me && [0, 1, -1].some((dy) => normalizeName(blockAt(bot, me.x, me.y + dy, me.z)?.name) === "nether_portal");
+  return !!me && [0, 1].some((dy) => normalizeName(blockAt(bot, me.x, me.y + dy, me.z)?.name) === "nether_portal");
 }
-async function waitForNether(bot, timeoutMs, { requireColumn = false } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (isNetherDimension(bot)) return true;
-    if (requireColumn && !insidePortalColumn(bot)) return false;
-    await sleep(150);
+function approachStandable(bot, cell) {
+  const foot = blockAt(bot, cell.x, cell.y, cell.z);
+  const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
+  const below = blockAt(bot, cell.x, cell.y - 1, cell.z);
+  if (!foot || !head || !below) return false;
+  if (foot.boundingBox === "block" || FLUID_RE.test(normalizeName(foot.name)) || HOT_RE.test(normalizeName(foot.name))) return false;
+  if (head.boundingBox === "block" || FLUID_RE.test(normalizeName(head.name)) || HOT_RE.test(normalizeName(head.name))) return false;
+  if (below.boundingBox !== "block" || HOT_RE.test(normalizeName(below.name))) return false;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (HOT_RE.test(normalizeName(blockAt(bot, cell.x + dx, cell.y, cell.z + dz)?.name))) return false;
+  }
+  return true;
+}
+function portalApproachCells(bot, frame, me) {
+  const xs = frame.map((p) => p.x);
+  const ys = frame.map((p) => p.y);
+  const zs = frame.map((p) => p.z);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const minZ = Math.min(...zs);
+  const maxZ = Math.max(...zs);
+  const axis = maxX - minX >= maxZ - minZ ? "x" : "z";
+  const cells = [];
+  if (axis === "x") {
+    for (const z of [minZ - 1, maxZ + 1]) {
+      for (let x = minX; x <= maxX; x += 1) {
+        for (const y of [minY, minY + 1]) cells.push({ x, y, z });
+      }
+    }
+  } else {
+    for (const x of [minX - 1, maxX + 1]) {
+      for (let z = minZ; z <= maxZ; z += 1) {
+        for (const y of [minY, minY + 1]) cells.push({ x, y, z });
+      }
+    }
+  }
+  return cells
+    .filter((cell) => approachStandable(bot, cell))
+    .sort((a, b) => dist(me, a) - dist(me, b))
+    .slice(0, 4);
+}
+async function holdInPortal(bot, deadline) {
+  try {
+    bot.clearControlStates?.();
+  } catch {
+    /* controls may be absent in a mock */
+  }
+  while (Date.now() < deadline && !isNetherDimension(bot)) {
+    if (!insidePortalColumn(bot)) return false;
+    await sleep(100);
   }
   return isNetherDimension(bot);
 }
-async function driveIntoPortal(bot, ctx, center, dx, dz, close) {
-  const approach = { x: center.x + dx * 2.3, y: center.y - 1, z: center.z + dz * 2.3 };
-  await runAction(bot, ctx, { type: "goto", x: approach.x, y: approach.y, z: approach.z, range: 0.8, timeoutMs: close ? 5000 : 14000 });
-  try {
-    await bot.lookAt?.(new Vec3(center.x, center.y + 0.4, center.z), true);
-  } catch {
-    /* steering is best-effort */
+async function waitStableNether(bot, stableMs, deadline) {
+  if (!isNetherDimension(bot)) return false;
+  const end = Math.min(deadline, Date.now() + Math.max(0, stableMs));
+  while (Date.now() < end) {
+    await sleep(100);
+    if (!isNetherDimension(bot)) return false;
   }
+  return isNetherDimension(bot);
+}
+// mineflayer keeps the overworld Movements instance across a dimension flip.
+// Re-apply the nether profile through bot.pathfinder (actions.setupMovements
+// itself is left untouched): lava priced as a wall, no parkour/sprint/free
+// motion, shallow drop budget.
+function installNetherMovementProfile(bot) {
+  const movements = bot?.pathfinder?.movements;
+  if (!movements) return false;
   try {
-    bot.setControlState?.("jump", true);
-    bot.setControlState?.("forward", true);
-    const deadline = Date.now() + 1800;
-    while (Date.now() < deadline) {
-      const me = posOf(bot?.entity?.position);
-      if (!me || insidePortalColumn(bot) || dist(me, center) < 0.75) break;
-      await sleep(120);
-    }
-  } finally {
-    try {
-      bot.setControlState?.("jump", false);
-      bot.setControlState?.("forward", false);
-    } catch {
-      /* controls may be absent in a mock */
-    }
+    movements.liquidCost = Math.max(10000, Number(movements.liquidCost) || 0);
+    movements.lavaCost = Math.max(10000, Number(movements.lavaCost) || 0);
+    if ("maxDropDown" in movements) movements.maxDropDown = 2;
+    movements.allowParkour = false;
+    movements.allowSprinting = false;
+    movements.allow1by1towers = false;
+    movements.allowFreeMotion = false;
+    bot.pathfinder?.setMovements?.(movements);
+    return true;
+  } catch {
+    return false;
   }
 }
-/** Enter the nearest lit portal and confirm the real dimension flip. */
+function netherFootingSafe(bot) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return false;
+  const foot = blockAt(bot, me.x, me.y, me.z);
+  const head = blockAt(bot, me.x, me.y + 1, me.z);
+  const below = blockAt(bot, me.x, me.y - 1, me.z);
+  const openEnough = (b) => !b || b.boundingBox !== "block" || normalizeName(b.name) === "nether_portal";
+  return (
+    openEnough(foot) &&
+    openEnough(head) &&
+    below?.boundingBox === "block" &&
+    !HOT_RE.test(normalizeName(below.name)) &&
+    !HOT_RE.test(normalizeName(foot?.name)) &&
+    !HOT_RE.test(normalizeName(head?.name))
+  );
+}
+async function stepToSafeNetherFooting(bot, ctx, deadline) {
+  if (netherFootingSafe(bot)) return true;
+  const me = posOf(bot?.entity?.position);
+  if (!me) return false;
+  const cells = [];
+  for (let dx = -2; dx <= 2; dx += 1) {
+    for (let dz = -2; dz <= 2; dz += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        if (!dx && !dz && !dy) continue;
+        const cell = { x: Math.floor(me.x) + dx, y: Math.floor(me.y) + dy, z: Math.floor(me.z) + dz };
+        if (!approachStandable(bot, cell)) continue;
+        cells.push({ ...cell, d: Math.hypot(dx, dy, dz) });
+      }
+    }
+  }
+  cells.sort((a, b) => a.d - b.d);
+  for (const cell of cells.slice(0, 3)) {
+    const left = deadline - Date.now();
+    if (left < 1200) return false;
+    await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.7, timeoutMs: Math.min(3000, left - 500),
+    }));
+    if (netherFootingSafe(bot)) return true;
+  }
+  return netherFootingSafe(bot);
+}
+/**
+ * Enter the nearest lit portal and confirm the real dimension flip. One call
+ * is hard-bounded to 20s: the old four-side walk could burn 100s inside one
+ * clear-run step. The approach uses a verified standable cell beside the
+ * portal plane, never a blind control-state shove.
+ */
 export async function enterLitPortal(bot, ctx) {
   if (isNetherDimension(bot)) return { ok: true, message: "already in the_nether" };
+  const budgetMs = Math.max(1000, Math.min(Number(ctx?.portalEntryBudgetMs) || PORTAL_ENTRY_BUDGET_MS, PORTAL_ENTRY_BUDGET_MS));
+  const deadline = Date.now() + budgetMs;
+  const left = () => deadline - Date.now();
+  // Re-read the contract from the live bag: snapshot counts go stale the
+  // moment the stage crafts the missing table/pick in this same beat.
+  const liveSnapshot = ctx?.snapshot
+    ? { ...ctx.snapshot, inventory: { ...(ctx.snapshot.inventory || {}), exact: null, items: null } }
+    : null;
+  const supply = portalSupplyDeficits(bot, liveSnapshot);
+  if (!supply.ready) {
+    return {
+      ok: false,
+      reason: "supply-shortage",
+      missing: supply.missing,
+      message: `portal entry refuses an incomplete kit: ${supply.missing.join("+") || "unknown"}`,
+    };
+  }
   const me0 = posOf(bot?.entity?.position);
   const portals = portalPositions(bot, 48);
   if (!me0 || !portals.length) return { ok: false, message: "no lit portal" };
@@ -141,62 +277,93 @@ export async function enterLitPortal(bot, ctx) {
     /* memory is best-effort */
   }
   const center = { x: floor.x + 0.5, y: floor.y, z: floor.z + 0.5 };
-  if (dist(me0, center) > 2.2) {
-    await runAction(bot, ctx, { type: "goto", x: center.x, y: center.y, z: center.z, range: 0.8, timeoutMs: 12000 });
+  const frameBlocks = frame.length ? frame : [nearest];
+  let crossed = false;
+  if (insidePortalColumn(bot)) {
+    crossed = await holdInPortal(bot, Math.min(deadline, Date.now() + 7000));
   }
-  if (insidePortalColumn(bot)) await waitForNether(bot, 7000, { requireColumn: true });
-  const close = dist(posOf(bot?.entity?.position), center) <= 8;
-  for (const [dx, dz] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
-    if (isNetherDimension(bot)) break;
-    await driveIntoPortal(bot, ctx, center, dx, dz, close);
-    await waitForNether(bot, 6200);
-  }
-  const crossed = isNetherDimension(bot);
-  if (crossed) {
-    await bot.waitForChunksToLoad?.().catch(() => {});
-    await sleep(250);
-    // Materializing inside the twin can bounce the bot back on the teleport
-    // cooldown. Take one short step away from the portal column when possible.
-    const ret = findPortalBlock(bot, 3);
-    const me = posOf(bot?.entity?.position);
-    if (ret && me && insidePortalColumn(bot)) {
-      const rp = posOf(ret) || center;
-      let ax = me.x - (rp.x + 0.5);
-      let az = me.z - (rp.z + 0.5);
-      if (Math.hypot(ax, az) < 0.05) ax = 1;
-      const n = Math.hypot(ax, az) || 1;
-      ax /= n;
-      az /= n;
-      const ahead = blockAt(bot, me.x + Math.sign(ax), me.y, me.z + Math.sign(az));
-      const below = blockAt(bot, me.x + Math.sign(ax), me.y - 1, me.z + Math.sign(az));
-      if (!HOT_RE.test(normalizeName(ahead?.name)) && below?.boundingBox === "block") {
+  if (!crossed) {
+    const candidates = portalApproachCells(bot, frameBlocks, me0);
+    for (const cell of candidates.slice(0, 2)) {
+      if (left() < 3500) break;
+      const moved = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+        type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.7, timeoutMs: Math.min(6000, Math.max(1500, left() - 2500)),
+      }));
+      const after = posOf(bot?.entity?.position);
+      const arrived = after && dist(after, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }) <= 2.2;
+      if (!arrived && moved?.ok === false) continue;
+      try {
+        await bot.lookAt?.(new Vec3(center.x, center.y + 0.4, center.z), true);
+      } catch {
+        /* steering is best-effort */
+      }
+      try {
+        bot.setControlState?.("forward", true);
+        const pushUntil = Math.min(deadline, Date.now() + 2500);
+        while (Date.now() < pushUntil && !isNetherDimension(bot) && !insidePortalColumn(bot)) await sleep(100);
+      } finally {
         try {
-          await bot.lookAt?.(new Vec3(me.x + ax * 2, me.y, me.z + az * 2), true);
-          bot.setControlState?.("forward", true);
-          await sleep(350);
+          bot.setControlState?.("forward", false);
         } catch {
-          /* exit nudge is best-effort */
-        } finally {
-          try {
-            bot.setControlState?.("forward", false);
-          } catch {
-            /* controls may be absent */
-          }
+          /* controls may be absent in a mock */
         }
+      }
+      if (isNetherDimension(bot)) {
+        crossed = true;
+        break;
+      }
+      if (insidePortalColumn(bot)) {
+        crossed = await holdInPortal(bot, Math.min(deadline, Date.now() + 8000));
+        if (crossed) break;
       }
     }
   }
-  return { ok: crossed, message: crossed ? "portal crossed" : "portal entry: still overworld" };
+  if (!crossed) return { ok: false, message: "portal entry: still overworld within the 20s budget" };
+  await bot.waitForChunksToLoad?.().catch(() => {});
+  const stable = await waitStableNether(bot, Number(ctx?.netherStableMs ?? PORTAL_STABLE_NETHER_MS), deadline);
+  if (!stable) return { ok: false, message: "the_nether flip was not stable — refusing to move blind" };
+  installNetherMovementProfile(bot);
+  let remembered = null;
+  try {
+    remembered = rememberNetherPortal(bot, ctx.state);
+  } catch {
+    /* portal memory is best-effort */
+  }
+  const landingBudget = Math.max(800, Math.min(8000, left() - 300));
+  let timer = null;
+  const landingFn = ctx?.portalLandingSafe || portalLandingSafe;
+  const landing = await Promise.race([
+    Promise.resolve()
+      .then(() => landingFn(bot, ctx.mcData, ctx.state, ctx.log))
+      .catch((err) => ({ ok: false, message: err?.message || String(err) })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, timeout: true, message: "portal landing budget" }), landingBudget);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  try {
+    bot.clearControlStates?.();
+  } catch {
+    /* controls may be absent */
+  }
+  const footing = await stepToSafeNetherFooting(bot, ctx, deadline);
+  return {
+    ok: true,
+    remembered,
+    landing,
+    footing,
+    message: `portal crossed; landing ${landing?.ok ? "safe" : landing?.message || "pending"}${footing ? "" : "; footing unverified"}`,
+  };
 }
 function frameCell(origin, orient, x, y) {
   return orient === "z" ? { x: origin.x, y: origin.y + y, z: origin.z + x } : { x: origin.x + x, y: origin.y + y, z: origin.z };
 }
-function evaluateFrameSite(bot, origin, orient, me = null) {
+export function evaluateFrameSite(bot, origin, orient, me = null) {
   let ringHave = 0;
   let ringOpen = 0;
   let floorOpen = 0;
   const blockers = [];
   const floorGaps = [];
+  const interior = [];
   let fatal = 0;
   for (const [x, y, , kind] of FRAME.cells) {
     const p = frameCell(origin, orient, x, y);
@@ -206,14 +373,21 @@ function evaluateFrameSite(bot, origin, orient, me = null) {
     if (RING_SET.has(key)) {
       if (name === "obsidian") ringHave += 1;
       else if (open(b)) ringOpen += 1;
-      else if (FLUID_RE.test(name) || UNBREAKABLE_RE.test(name) || name === "obsidian") fatal += 1;
+      else if (FLUID_RE.test(name) || UNBREAKABLE_RE.test(name)) fatal += 1;
       else blockers.push(p);
-    } else if (INTERIOR_SET.has(key)) {
-      if (!open(b) && name !== "nether_portal") {
-        if (FLUID_RE.test(name) || UNBREAKABLE_RE.test(name)) fatal += 1;
-        else blockers.push(p);
-      }
     } else if (kind === "corner" && FLUID_RE.test(name)) fatal += 1;
+  }
+  // The doorway is 2x3 cells and none of them belong to FRAME.cells. Check
+  // all six explicitly: temporary cobble/water inside the opening must be
+  // cleared before the lighter is used, otherwise the frame cannot light.
+  for (const key of INTERIOR_SET) {
+    const [x, y] = key.split(",").map(Number);
+    const p = frameCell(origin, orient, x, y);
+    const b = blockAt(bot, p.x, p.y, p.z);
+    const name = normalizeName(b?.name);
+    if (open(b) || name === "nether_portal") continue;
+    if (UNBREAKABLE_RE.test(name)) fatal += 1;
+    else interior.push({ ...p, name: name || "unknown" });
   }
   for (let x = 0; x <= 3; x += 1) {
     const p = frameCell(origin, orient, x, -1);
@@ -239,7 +413,21 @@ function evaluateFrameSite(bot, origin, orient, me = null) {
   }
   const missing = Math.max(0, 10 - ringHave);
   const viable = fatal === 0 && blockers.length <= 10;
-  return { origin, orient, ringHave, ringOpen, missing, blockers, floorGaps, fatal, viable, botInside, complete: ringHave >= 10 };
+  return {
+    origin,
+    orient,
+    ringHave,
+    ringOpen,
+    missing,
+    blockers,
+    floorGaps,
+    interior,
+    fatal,
+    viable,
+    botInside,
+    complete: ringHave >= 10,
+    readyToLight: fatal === 0 && ringHave >= 10 && interior.length === 0,
+  };
 }
 function scanObsidianFrame(bot, maxDistance = 24) {
   let hits = [];
@@ -259,7 +447,7 @@ function scanObsidianFrame(bot, maxDistance = 24) {
         const origin = orient === "z" ? { x: p.x, y: p.y - y, z: p.z - x } : { x: p.x - x, y: p.y - y, z: p.z };
         const ev = evaluateFrameSite(bot, origin, orient, me);
         if (!ev.viable || ev.ringHave < 4) continue;
-        const score = ev.ringHave * 100 - ev.blockers.length * 15 - ev.floorGaps.length * 4 - dist(me, origin);
+        const score = ev.ringHave * 100 - ev.blockers.length * 15 - ev.interior.length * 18 - ev.floorGaps.length * 4 - dist(me, origin);
         if (!best || score > best.score) best = { ...ev, score };
       }
     }
@@ -304,9 +492,44 @@ async function placeFrameBlock(bot, ctx, item, p, face) {
   const placed = await runAction(bot, ctx, { type: "place", item, x: p.x, y: p.y, z: p.z, face });
   return placed?.ok === true || normalizeName(blockAt(bot, p.x, p.y, p.z)?.name) === normalizeName(item);
 }
+async function clearFrameInterior(bot, ctx, site) {
+  const cells = site?.interior || [];
+  if (!cells.length) return true;
+  const scaffold = portalScaffoldName(inventoryItems(bot), bot?.registry?.blocksByName || ctx.mcData?.blocksByName || {});
+  for (const cell of cells) {
+    let b = blockAt(bot, cell.x, cell.y, cell.z);
+    if (open(b) || normalizeName(b?.name) === "nether_portal") continue;
+    let name = normalizeName(b?.name);
+    if (UNBREAKABLE_RE.test(name)) return false;
+    if (FLUID_RE.test(name)) {
+      // A water cell cannot be dug. Displace it with a cube, then dig that
+      // cube back out so the doorway ends as air.
+      if (!scaffold) return false;
+      const placed = await placeFrameBlock(bot, ctx, scaffold, cell, "top");
+      if (!placed) return false;
+      b = blockAt(bot, cell.x, cell.y, cell.z);
+      name = normalizeName(b?.name);
+      if (FLUID_RE.test(name) || !b || b.boundingBox !== "block") return false;
+    }
+    const dug = await runAction(bot, ctx, { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 9000 });
+    if (!dug?.ok && !open(blockAt(bot, cell.x, cell.y, cell.z))) return false;
+  }
+  return true;
+}
+function interiorReady(bot, site) {
+  for (const key of INTERIOR_SET) {
+    const [x, y] = key.split(",").map(Number);
+    const p = frameCell(site.origin, site.orient, x, y);
+    const b = blockAt(bot, p.x, p.y, p.z);
+    if (!open(b) && normalizeName(b?.name) !== "nether_portal") return false;
+  }
+  return true;
+}
 async function lightFrame(bot, ctx, site) {
   const lighter = lighterName(bot);
   if (!lighter) return null;
+  // Never spark a doorway that still holds temporary supports or water.
+  if (!interiorReady(bot, site)) return null;
   const me = () => bot?.entity?.position?.floored?.() || posOf(bot?.entity?.position);
   const insideDoor = () => {
     const f = me();
@@ -350,6 +573,7 @@ async function buildObsidianPortal(bot, ctx, preferred = null) {
     const neededObsidian = Math.max(0, 10 - site.ringHave);
     if (exactCount(bot, "obsidian") < neededObsidian) continue;
     if (!(await digFrameBlockers(bot, ctx, site))) continue;
+    if (!(await clearFrameInterior(bot, ctx, site))) continue;
     for (const gap of site.floorGaps) {
       if (!scaffold) break;
       await placeFrameBlock(bot, ctx, scaffold, gap, "top");
@@ -375,6 +599,7 @@ async function buildObsidianPortal(bot, ctx, preferred = null) {
       if (isRing && normalizeName(blockAt(bot, p.x, p.y, p.z)?.name) === "obsidian") ringDone += 1;
     }
     if (ringDone < 10) continue;
+    if (!(await clearFrameInterior(bot, ctx, site))) continue;
     const lit = await lightFrame(bot, ctx, site);
     if (lit) return lit;
   }
@@ -391,27 +616,43 @@ async function ensureLighter(bot, ctx) {
 function findWaterSource(bot, maxDistance = 24) {
   try { return posOf((bot?.findBlocks?.({ matching: (b) => b && isWaterSource(b), maxDistance, count: 4 }) || [])[0]); } catch { return null; }
 }
+export function castKitStatus(bot) {
+  const missing = [];
+  if (exactCount(bot, "water_bucket") < 1) missing.push("water_bucket");
+  if (exactCount(bot, "bucket") < 1) missing.push("bucket");
+  if (!lighterName(bot)) missing.push("flint_and_steel");
+  if (countAny(bot, COBBLE_RE) < CAST_KIT_COBBLE) missing.push("cobblestone");
+  if (inventoryPickUses(bot) <= 0) missing.push("pickaxe");
+  return { ready: missing.length === 0, missing };
+}
 async function prepareCastKit(bot, ctx) {
   const light = await ensureLighter(bot, ctx);
   if (light.result) return { ready: false, result: light.result };
   const missing = [];
   if (!light.ready) missing.push(light.missing);
   const cobble = countAny(bot, COBBLE_RE);
-  if (cobble < 24) {
+  if (cobble < CAST_KIT_COBBLE) {
     const state = ctx.state || {};
     const now = Date.now();
     if (now >= (state._portalCobbleRetryAt || 0)) {
       state._portalCobbleRetryAt = now + 20000;
-      await runAction(bot, ctx, { type: "collect", block: "stone", count: Math.min(32, 24 - cobble + 4), maxDistance: 24, timeoutMs: 26000 });
-      return { ready: false, result: acted(`gathering cobblestone for the portal mold ${cobble}/24`, { reason: "collect-cobblestone" }) };
+      await runAction(bot, ctx, { type: "collect", block: "stone", count: Math.min(48, CAST_KIT_COBBLE - cobble + 8), maxDistance: 24, timeoutMs: 26000 });
+      return { ready: false, result: acted(`gathering cobblestone for the portal mold ${cobble}/${CAST_KIT_COBBLE}`, { reason: "collect-cobblestone" }) };
     }
     missing.push("cobblestone");
   }
-  if (exactCount(bot, "water_bucket") < 1) {
-    if (exactCount(bot, "bucket") < 1 && exactCount(bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
-      const crafted = await runAction(bot, ctx, { type: "craft", item: "bucket", count: 1 });
-      if (crafted?.ok) return { ready: false, result: acted("crafted a bucket for portal casting", { reason: "craft-bucket" }) };
+  // Both buckets are part of the contract before a new mold starts: one holds
+  // the water caps, the second runs the lava dips. A 3x3 bucket craft goes
+  // through the confirmed world table, never a bare inventory craft.
+  if (exactCount(bot, "bucket") < 1) {
+    if (exactCount(bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
+      const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
+      if (crafted?.ok) return { ready: false, result: acted("crafted a bucket at the confirmed crafting_table for portal casting", { reason: "craft-bucket" }) };
+      if (crafted?.relocated) return { ready: false, result: acted(crafted.message || "relocated for the bucket craft", { reason: "relocate-for-craft" }) };
     }
+    missing.push("bucket");
+  }
+  if (exactCount(bot, "water_bucket") < 1) {
     if (exactCount(bot, "bucket") >= 1) {
       const source = findWaterSource(bot, 24);
       if (source) {
@@ -425,26 +666,32 @@ async function prepareCastKit(bot, ctx) {
     }
     if (exactCount(bot, "water_bucket") < 1) missing.push("water_bucket");
   }
+  const contract = castKitStatus(bot);
+  for (const item of contract.missing) if (!missing.includes(item)) missing.push(item);
   return { ready: missing.length === 0, missing };
 }
-function lavaPoolNear(bot, state, maxDistance = 48) {
-  let hits = [];
-  try {
-    hits = bot?.findBlocks?.({ matching: (b) => b && isLavaSource(b), maxDistance, count: 64 }) || [];
-  } catch {
-    hits = [];
-  }
-  const positions = hits.map(posOf).filter(Boolean);
+function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN_SOURCES, ignoreBans = false } = {}) {
   const bans = state?._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   const now = Date.now();
-  let best = null;
-  for (const p of positions) {
-    const key = `${Math.round(p.x / 8)},${Math.round(p.z / 8)}`;
-    if ((bans[key] || 0) > now) continue;
-    const count = positions.filter((q) => dist(p, q) <= 6).length;
-    if (!best || count > best.count) best = { pos: p, count, key };
+  const pools = findAccessibleLavaPools(bot, { maxDistance, minSources });
+  for (const pool of pools) {
+    if (!ignoreBans && Number(bans[pool.key]) > now) continue;
+    if (state && typeof state === "object") {
+      state._portalPoolChoice = {
+        x: pool.pos.x,
+        y: pool.pos.y,
+        z: pool.pos.z,
+        count: pool.count,
+        accessible: pool.accessible,
+        shore: pool.shore,
+        minSources,
+        at: now,
+      };
+      state._portalOwnedUntil = now + NIGHT_WORK_MS;
+    }
+    return pool;
   }
-  return best && best.count >= 10 ? best : null;
+  return null;
 }
 function footingSafe(bot) {
   const me = posOf(bot?.entity?.position);
@@ -458,6 +705,157 @@ function banPool(state, pool, ms = 60000) {
   if (!state || !pool?.key) return;
   state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   state._portalPoolBans[pool.key] = Date.now() + ms;
+}
+// An unsafe casting stance must actually move: the old path returned waiting
+// and re-read the same lip forever.
+async function stepOffDanger(bot, ctx) {
+  const me = posOf(bot?.entity?.position);
+  if (!me || footingSafe(bot)) return null;
+  const cells = [];
+  for (let dx = -2; dx <= 2; dx += 1) {
+    for (let dz = -2; dz <= 2; dz += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        if (!dx && !dz && !dy) continue;
+        const cell = { x: Math.floor(me.x) + dx, y: Math.floor(me.y) + dy, z: Math.floor(me.z) + dz };
+        if (!approachStandable(bot, cell)) continue;
+        cells.push({ ...cell, d: Math.hypot(dx, dy, dz) });
+      }
+    }
+  }
+  cells.sort((a, b) => a.d - b.d);
+  for (const cell of cells.slice(0, 2)) {
+    const moved = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.7, timeoutMs: 5000,
+    }));
+    if (footingSafe(bot)) {
+      return acted(`stepped off unsafe lava-cast footing to ${cell.x},${cell.y},${cell.z}`, {
+        phase: "portal",
+        reason: "cast-unsafe-footing",
+      });
+    }
+    if (moved?.ok === false) break;
+  }
+  return waiting("unsafe casting footing and no verified dry step nearby", { phase: "portal", reason: "cast-unsafe-footing" });
+}
+function controlHeld(ctx) {
+  if (!ctx?.control?.assertOwner || !ctx?.token) return true;
+  try {
+    ctx.control.assertOwner(ctx.token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function castWithinBudget(bot, ctx) {
+  if (!controlHeld(ctx)) return { ok: false, cancelled: true, message: "lava mold cancelled: control ownership changed" };
+  const cast = ctx.castPortalLavaMold || progressionCastPortalLavaMold;
+  let timer = null;
+  const run = withMoldScaffoldGuard(bot, () =>
+    Promise.resolve()
+      .then(() => cast(bot, ctx.mcData, ctx.state, ctx.log))
+      .catch((err) => ({ ok: false, message: err?.message || String(err) }))
+  );
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, timeout: true, message: `lava mold exceeded the ${Math.round(MOLD_CAST_BUDGET_MS / 1000)}s stage budget` }), MOLD_CAST_BUDGET_MS);
+  });
+  const result = await Promise.race([run, timeout]).finally(() => clearTimeout(timer));
+  if (result?.timeout || result?.cancelled || !controlHeld(ctx)) {
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* no pathfinder */
+    }
+    try {
+      bot.clearControlStates?.();
+    } catch {
+      /* controls may be absent */
+    }
+    if (result && !result.cancelled) return { ...result, cancelled: !controlHeld(ctx) };
+  }
+  return result;
+}
+function activeMoldKitMissing(bot) {
+  const missing = [];
+  if (inventoryPickUses(bot) <= 0) missing.push("pickaxe");
+  const buckets = exactCount(bot, "bucket") + exactCount(bot, "water_bucket") + exactCount(bot, "lava_bucket");
+  if (buckets < 1) missing.push("bucket");
+  if (!lighterName(bot)) missing.push("flint_and_steel");
+  return missing;
+}
+function moldDeclineDiagnostic(bot) {
+  if (moldBlockedUnderground(bot)) return "still underground";
+  const missing = activeMoldKitMissing(bot);
+  if (missing.length) return `kit missing: ${missing.join("+")}`;
+  return "no scoopable source / water in cast reach";
+}
+function moldPoolKey(mold) {
+  const x = Number(mold?.px ?? mold?.ox);
+  const z = Number(mold?.pz ?? mold?.oz);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  return `${Math.round(x / 8)},${Math.round(z / 8)}`;
+}
+async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, beforePos }) {
+  const state = ctx.state || {};
+  if (!cast) {
+    if (!active) {
+      banPool(state, pool);
+      return null;
+    }
+    const why = moldDeclineDiagnostic(bot);
+    state._lavaMoldDeclines = (Number(state._lavaMoldDeclines) || 0) + 1;
+    if (state._lavaMoldDeclines >= MOLD_DECLINE_RESITE_AFTER) {
+      delete state._lavaMold;
+      state._lavaMoldDeclines = 0;
+      const key = pool?.key || moldPoolKey(moldBefore);
+      if (key) {
+        state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
+        state._portalPoolBans[key] = Date.now() + 60000;
+      }
+      return acted(`lava mold declined ${MOLD_DECLINE_RESITE_AFTER}x (${why}) — rotating the casting site`, {
+        phase: "portal",
+        reason: "cast-lava-portal-resite",
+      });
+    }
+    return waiting(`lava mold declined: ${why}`, { phase: "portal", reason: "cast-lava-portal-declined" });
+  }
+  if (cast.hurt) {
+    state._lavaMoldPausedUntil = Date.now() + 15000;
+    return blocked(`lava mold interrupted by damage: ${cast.message || "hurt"}`, {
+      phase: "portal",
+      reason: "cast-lava-portal-hurt",
+    });
+  }
+  const lit = cast.lit || cast.portal || (normalizeName(cast.name) === "nether_portal" ? cast : null);
+  if (lit) {
+    const litPos = posOf(lit);
+    const verified = moldBefore ? moldPortalInsideFrame(bot, moldBefore) : !!litPos && dist(litPos, posOf(bot?.entity?.position)) <= 12;
+    if (!verified) {
+      return blocked("lava mold reported a portal outside the target frame", {
+        phase: "portal",
+        reason: "cast-lit-unverified",
+      });
+    }
+    return await enterAfterLight(bot, ctx, lit, "cast-lava-portal");
+  }
+  if (cast.ok === false || cast.timeout || cast.cancelled) {
+    if (!active) banPool(state, pool);
+    const why = cast.message || (cast.cancelled ? "control ownership changed" : "no result");
+    return blocked(`lava portal cast failed: ${why}`, { phase: "portal", reason: "cast-lava-portal-failed" });
+  }
+  const afterMold = state._lavaMold;
+  const beforeI = Number(moldBefore?.i) || 0;
+  const afterI = Number(afterMold?.i) || 0;
+  const afterPos = posOf(bot?.entity?.position);
+  const moved = !!(beforePos && afterPos && dist(beforePos, afterPos) >= 0.5);
+  const progressed = afterMold !== moldBefore || afterI > beforeI || moved || (!!moldBefore && !afterMold);
+  if (progressed) {
+    state._lavaMoldDeclines = 0;
+    return acted(`lava portal cast: ${cast.message || "working"}`, { phase: "portal", reason: "cast-lava-portal" });
+  }
+  return waiting(`lava portal cast reported no progress: ${cast.message || "working"}`, {
+    phase: "portal",
+    reason: "cast-lava-portal-idle",
+  });
 }
 function holdNightWork(ctx) {
   if (ctx?.state && typeof ctx.state === "object") ctx.state._portalNightWorkUntil = Date.now() + NIGHT_WORK_MS;
@@ -1310,44 +1708,24 @@ async function enterAfterLight(bot, ctx, lit, reason) {
     clearNightWork(ctx);
     return done(`entered the_nether${tableNote ? `; ${tableNote}` : ""}`, { phase: "portal", milestone: "PORTAL", reason });
   }
-  return acted(`portal lit; entry pending: ${entered.message || "still overworld"}`, { phase: "portal", reason });
+  if (entered.reason === "supply-shortage") {
+    return blocked(`portal lit but entry refused: ${entered.message || "supply shortage"}`, {
+      phase: "portal",
+      reason: "portal-entry-supply",
+    });
+  }
+  return waiting(`portal lit; entry pending: ${entered.message || "still overworld"}`, { phase: "portal", reason });
 }
-async function tryLavaCast(bot, ctx, pool) {
+function activeMold(state) {
+  return state?._lavaMold && typeof state._lavaMold === "object" ? state._lavaMold : null;
+}
+async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
   const me = posOf(bot?.entity?.position);
+  if (!me) return blocked("no position for lava casting", { reason: "no-position" });
   const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: skyExit(bot, me) });
   if (pick) return pick;
-  const prep = await prepareCastKit(bot, ctx);
-  if (prep.result) return prep.result;
-  if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
-  if (!footingSafe(bot)) return waiting("moving off unsafe footing before lava casting", { reason: "cast-unsafe-footing" });
-  if (dist(me, pool.pos) > 28) {
-    const before = dist(me, pool.pos);
-    await equipCheapestPickaxe(bot, ctx);
-    const route = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-      type: "goto", x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, range: 8, timeoutMs: 14000,
-    }));
-    const after = dist(posOf(bot?.entity?.position), pool.pos);
-    const gained = Number.isFinite(before) && Number.isFinite(after) ? before - after : 0;
-    if (gained < 1) return blocked(`lava pool approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
-    return acted(`approaching lava pool ${Math.round(pool.pos.x)},${Math.round(pool.pos.y)},${Math.round(pool.pos.z)} (${pool.count} sources)`, { reason: "seek-lava-pool" });
-  }
+  // Surface first: a pool seen through rock is not a reachable casting site.
   if (needsSurfaceAscent(bot, me)) {
-    // Casting needs a 24m pool and the mold's own site init declines this tick
-    // below y=50. Re-probe inside the 32m casting radius before spending a
-    // climb on a pool the frame can no longer scoop.
-    const near = lavaPoolNear(bot, ctx.state, 32);
-    const approachKey = near ? `${Math.round(near.pos.x)},${Math.round(near.pos.z)}` : null;
-    if (near && dist(me, near.pos) > 24 && ctx.state?._portalPoolApproachKey !== approachKey) {
-      if (ctx.state) ctx.state._portalPoolApproachKey = approachKey;
-      const before = dist(me, near.pos);
-      await equipCheapestPickaxe(bot, ctx);
-      const route = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-        type: "goto", x: near.pos.x, y: near.pos.y, z: near.pos.z, range: 6, timeoutMs: 10000,
-      }));
-      const after = dist(posOf(bot?.entity?.position), near.pos);
-      if (!(before - after >= 1)) return blocked(`pool hold approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
-      return acted(`holding the ${near.count}-source pool inside casting range`, { reason: "seek-lava-pool" });
-    }
     holdNightWork(ctx);
     if (!ctx.state._portalAscentColumn) {
       const stone = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
@@ -1371,22 +1749,72 @@ async function tryLavaCast(bot, ctx, pool) {
     return acted(`surfacing for lava cast y=${Math.floor(me.y)}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
   holdNightWork(ctx);
-  const cast = await (ctx.castPortalLavaMold || progressionCastPortalLavaMold)(bot, ctx.mcData, ctx.state, ctx.log).catch((err) => ({ ok: false, message: err?.message || String(err) }));
-  if (!cast) {
-    banPool(ctx.state, pool);
-    return null;
+  const danger = await stepOffDanger(bot, ctx);
+  if (danger) return danger;
+  if (active) {
+    const missing = activeMoldKitMissing(bot);
+    if (missing.length) {
+      return blocked(`active lava mold paused: ${missing.join("+")}`, { phase: "portal", reason: "cast-kit-missing" });
+    }
+    if (Date.now() < (Number(ctx.state?._lavaMoldPausedUntil) || 0)) {
+      return waiting("lava mold holding for defense", { phase: "portal", reason: "cast-lava-portal-hurt" });
+    }
+    const beforeMold = activeMold(ctx.state);
+    const beforePos = posOf(bot?.entity?.position);
+    const cast = await castWithinBudget(bot, ctx);
+    return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: true, pool, beforePos });
   }
-  const lit = cast.lit || cast.portal || (normalizeName(cast.name) === "nether_portal" ? cast : null);
-  if (lit) return await enterAfterLight(bot, ctx, lit, "cast-lava-portal");
-  return acted(`lava portal cast: ${cast.message || "working"}`, { phase: "portal", reason: "cast-lava-portal" });
+  const prep = await prepareCastKit(bot, ctx);
+  if (prep.result) return prep.result;
+  if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
+  const nowPos = posOf(bot?.entity?.position);
+  if (pool && nowPos && dist(nowPos, pool.pos) > 28) {
+    const goal = pool.shore || pool.pos;
+    const before = dist(nowPos, goal);
+    await equipCheapestPickaxe(bot, ctx);
+    const route = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: goal.x, y: goal.y, z: goal.z, range: 4, timeoutMs: 14000,
+    }));
+    const after = dist(posOf(bot?.entity?.position), goal);
+    const gained = Number.isFinite(before) && Number.isFinite(after) ? before - after : 0;
+    if (gained < 1) return blocked(`lava pool approach blocked: ${route?.message || "no route"}`, { reason: "seek-lava-pool" });
+    return acted(
+      `approaching accessible lava shore ${goal.x},${goal.y},${goal.z} (${pool.accessible}/${pool.count} sources scoopable)`,
+      { reason: "seek-lava-pool" }
+    );
+  }
+  const contract = castKitStatus(bot);
+  if (!contract.ready) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
+  const beforeMold = activeMold(ctx.state);
+  const beforePos = posOf(bot?.entity?.position);
+  const cast = await castWithinBudget(bot, ctx);
+  return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: false, pool, beforePos });
+}
+async function tryLavaCast(bot, ctx, pool) {
+  return await runLavaMold(bot, ctx, pool, { active: false });
+}
+async function continueActiveMold(bot, ctx) {
+  const state = ctx.state || {};
+  const mold = activeMold(state);
+  const remaining = Math.max(1, Math.min(LAVA_LAKE_MIN_SOURCES, remainingMoldCasts(mold)));
+  const pool = lavaPoolNear(bot, state, 48, { minSources: remaining, ignoreBans: true });
+  state._portalMoldTelemetry = {
+    at: Date.now(),
+    i: Number(mold?.i) || 0,
+    steps: Array.isArray(mold?.steps) ? mold.steps.length : null,
+    remainingCasts: remaining,
+    pool: pool ? { x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.count, accessible: pool.accessible } : null,
+  };
+  return await runLavaMold(bot, ctx, pool, { active: true });
 }
 function portalCourse(state, me) {
   state._portalLavaCourse = state._portalLavaCourse && typeof state._portalLavaCourse === "object"
     ? state._portalLavaCourse
-    : { anchor: null, ring: 0, slot: 0, visited: Object.create(null), failed: Object.create(null) };
+    : { anchor: null, ring: 0, slot: 0, visited: Object.create(null), failed: Object.create(null), sectors: Object.create(null) };
   const course = state._portalLavaCourse;
   course.visited = course.visited && typeof course.visited === "object" ? course.visited : Object.create(null);
   course.failed = course.failed && typeof course.failed === "object" ? course.failed : Object.create(null);
+  course.sectors = course.sectors && typeof course.sectors === "object" ? course.sectors : Object.create(null);
   if (!course.anchor || dist(course.anchor, me) > 180) course.anchor = { x: Math.round(me.x), y: Math.round(me.y), z: Math.round(me.z) };
   return course;
 }
@@ -1401,7 +1829,17 @@ function pruneScoutFailures(course, now) {
 function scoutBanned(course, target, now) {
   const exact = Number(course.failed[`t:${scoutTargetKey(target)}`]) || 0;
   const bearing = Number(course.failed[`b:${target.bearing}`]) || 0;
-  return exact > now || bearing > now;
+  const sector = Number(course.failed[`s:${scoutSectorKey(target)}`]) || 0;
+  return exact > now || bearing > now || sector > now;
+}
+function trimScoutMemory(course) {
+  for (const book of [course.visited, course.failed, course.sectors]) {
+    if (!book || typeof book !== "object") continue;
+    const keys = Object.keys(book);
+    if (keys.length <= SCOUT_MEMORY_LIMIT) continue;
+    keys.sort((a, b) => (Number(book[a]) || 0) - (Number(book[b]) || 0));
+    for (const key of keys.slice(0, keys.length - SCOUT_MEMORY_LIMIT)) delete book[key];
+  }
 }
 function noteScoutFailure(course, target, now = Date.now()) {
   if (!course || !target) return;
@@ -1409,52 +1847,58 @@ function noteScoutFailure(course, target, now = Date.now()) {
   // A timed-out bearing is a bad azimuth, not a bad cell: skip it for a while
   // so eight pathfinder timeouts do not repeat the same 22s walk 19 times.
   course.failed[`b:${target.bearing}`] = now + Math.min(45000, SCOUT_FAIL_TTL_MS);
+  course.failed[`s:${scoutSectorKey(target)}`] = now + SCOUT_FAIL_TTL_MS;
+  trimScoutMemory(course);
 }
-// Short surface hops (12-18m) instead of 24-72m walks at the cave's y: long
-// same-level goals timed out 19/19 times at @135,49,109 and never explored.
+// A sector is explored only after the bot actually stood there. Reserving it
+// before the walk treated repeated one-metre dithering as coverage.
+function noteScoutReached(course, target, now = Date.now()) {
+  if (!course || !target) return;
+  course.visited[scoutTargetKey(target)] = now;
+  course.sectors[scoutSectorKey(target)] = now;
+  trimScoutMemory(course);
+}
+// Short surface hops (12-18m) around a fixed anchor. The Y is projected onto
+// the real surface column: the arena cave at y=49 has no sky, and a target
+// stamped at the cave level only drills at rock. A sector is not marked
+// visited here; seekLavaStep does that only after arrival.
 function nextScoutTarget(bot, state) {
   const me = posOf(bot?.entity?.position);
   if (!me) return null;
   const course = portalCourse(state, me);
   const now = Date.now();
   pruneScoutFailures(course, now);
-  for (let tries = 0; tries < 24; tries += 1) {
+  for (let tries = 0; tries < 32; tries += 1) {
     const bearing = course.slot % 8;
     const step = Math.min(SCOUT_STEP_MAX, SCOUT_STEP_MIN + (course.slot % 3) * 3);
     const angle = bearing * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
-    const target = {
-      x: Math.round(me.x + Math.cos(angle) * step),
-      y: Math.round(me.y),
-      z: Math.round(me.z + Math.sin(angle) * step),
-      slot: course.slot,
-      ring: course.ring,
-      bearing,
-      step,
-    };
+    const x = Math.round(course.anchor.x + Math.cos(angle) * step);
+    const z = Math.round(course.anchor.z + Math.sin(angle) * step);
+    const slot = course.slot;
+    const ring = course.ring;
     course.slot += 1;
     if (course.slot % 8 === 0) course.ring += 1;
+    const y = projectSurfaceStand(bot, x, z, Math.max(Number(course.anchor.y) || me.y, me.y));
+    if (y == null) continue;
+    const target = { x, y, z, slot, ring, bearing, step };
     if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
-    const foot = blockAt(bot, target.x, target.y, target.z);
-    const head = blockAt(bot, target.x, target.y + 1, target.z);
-    if (!foot || !head) continue;
-    const footName = normalizeName(foot.name);
-    const headName = normalizeName(head.name);
-    if (FLUID_RE.test(footName) || FLUID_RE.test(headName) || HOT_RE.test(footName) || HOT_RE.test(headName)) continue;
-    if (foot.boundingBox === "block" && head.boundingBox === "block") continue;
-    if (!open(head) && !AIR_RE.test(headName)) continue;
-    course.visited[scoutTargetKey(target)] = now;
+    if (!safeSurfaceScoutCell(bot, x, y, z)) continue;
     return target;
   }
   // Every bearing is cooling down: clear the azimuth bans but keep exact
   // failed cells out, then widen to the next ring.
   for (const key of Object.keys(course.failed)) {
-    if (key.startsWith("b:")) delete course.failed[key];
+    if (key.startsWith("b:") || key.startsWith("s:")) delete course.failed[key];
   }
   course.ring += 1;
   course.slot = (course.ring % 2) ? 1 : 0;
-  const fallback = { x: Math.round(me.x + SCOUT_STEP_MIN), y: Math.round(me.y), z: Math.round(me.z), slot: course.slot, ring: course.ring, bearing: 0, step: SCOUT_STEP_MIN };
+  const x = Math.round(course.anchor.x + SCOUT_STEP_MIN);
+  const z = Math.round(course.anchor.z);
+  const y = projectSurfaceStand(bot, x, z, Math.max(Number(course.anchor.y) || me.y, me.y));
+  if (y == null) return null;
+  const fallback = { x, y, z, slot: course.slot, ring: course.ring, bearing: 0, step: SCOUT_STEP_MIN };
   if (course.visited[scoutTargetKey(fallback)] || scoutBanned(course, fallback, now)) return null;
-  course.visited[scoutTargetKey(fallback)] = now;
+  if (!safeSurfaceScoutCell(bot, x, y, z)) return null;
   return fallback;
 }
 async function seekLavaStep(bot, ctx) {
@@ -1492,18 +1936,58 @@ async function seekLavaStep(bot, ctx) {
   const target = nextScoutTarget(bot, state);
   if (!target) return blocked("no reachable lava scout bearing", { reason: "seek-lava-pool" });
   holdNightWork(ctx);
+  const sector = scoutSectorKey(target);
+  state._portalScout = {
+    at: Date.now(),
+    phase: "moving",
+    anchor: { ...portalCourse(state, me).anchor },
+    target: { x: target.x, y: target.y, z: target.z },
+    bearing: target.bearing,
+    ring: target.ring,
+    sector,
+    until: Date.now() + NIGHT_WORK_MS,
+  };
   await equipCheapestPickaxe(bot, ctx);
   const result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
     type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
   }));
   const afterScout = posOf(bot?.entity?.position);
-  const moved = afterScout ? Math.hypot(afterScout.x - me.x, afterScout.z - me.z) >= 1 : false;
-  if (!result?.ok && !moved) {
-    noteScoutFailure(portalCourse(state, me), target);
-    return blocked(`lava scout route blocked: ${result?.message || "no route"}`, { reason: "seek-lava-pool" });
+  const movedDist = afterScout ? dist(afterScout, me) : 0;
+  const reached = !!afterScout && Math.hypot(afterScout.x - target.x, afterScout.z - target.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - target.y) <= 2;
+  if (reached) {
+    noteScoutReached(portalCourse(state, me), target);
+    state._portalScout = {
+      ...state._portalScout,
+      at: Date.now(),
+      phase: "reached",
+      position: { x: afterScout.x, y: afterScout.y, z: afterScout.z },
+      moved: Math.round(movedDist),
+      until: Date.now() + NIGHT_WORK_MS,
+    };
+    return acted(
+      `reconnoitred lava sector bearing=${target.bearing} ring=${target.ring} target=${target.x},${target.y},${target.z} step=${target.step}`,
+      { reason: "seek-lava-pool" }
+    );
   }
-  const suffix = result?.ok ? "" : ` route=${result?.message || "no route"}`;
-  return acted(`seeking lava pool bearing=${target.bearing} ring=${target.ring} target=${target.x},${target.z} step=${target.step}${suffix}`, { reason: "seek-lava-pool" });
+  // A one-metre shove is not exploration: only a real advance keeps the beat
+  // honest, and the sector stays unvisited until the bot actually stands on it.
+  if (movedDist >= SCOUT_PROGRESS_MIN) {
+    state._portalScout = {
+      ...state._portalScout,
+      at: Date.now(),
+      phase: "advanced",
+      position: afterScout ? { x: afterScout.x, y: afterScout.y, z: afterScout.z } : null,
+      moved: Math.round(movedDist),
+      until: Date.now() + NIGHT_WORK_MS,
+    };
+    return acted(
+      `lava scout advanced ${Math.round(movedDist)}m toward bearing=${target.bearing} ring=${target.ring} target=${target.x},${target.z}${result?.ok ? "" : ` route=${result?.message || "no route"}`}`,
+      { reason: "seek-lava-pool" }
+    );
+  }
+  noteScoutFailure(portalCourse(state, me), target);
+  state._portalScout = { ...state._portalScout, at: Date.now(), phase: "failed", moved: Math.round(movedDist), until: Date.now() + NIGHT_WORK_MS };
+  return blocked(`lava scout route blocked: ${result?.message || "no route"}`, { reason: "seek-lava-pool" });
 }
 /** Direct overworld Nether-entry stage: reuse, relight/build, or lava-cast a portal. */
 export function createOverworldPortalStage(deps = {}) {
@@ -1542,10 +2026,27 @@ export function createOverworldPortalStage(deps = {}) {
         const tableNote = await ensureNetherCraftingTable(bot, stepCtx);
         const entered = await enterLitPortal(bot, stepCtx);
         if (entered.ok) clearNightWork(stepCtx);
-        return entered.ok
-          ? done(`entered the_nether${tableNote ? `; ${tableNote}` : ""}`, { phase: "portal", milestone: "PORTAL", reason: "enter-nether-portal" })
-          : acted(`entering lit portal: ${entered.message || "still overworld"}`, { phase: "portal", reason: "enter-nether-portal" });
+        if (entered.ok) {
+          return done(`entered the_nether${tableNote ? `; ${tableNote}` : ""}`, {
+            phase: "portal",
+            milestone: "PORTAL",
+            reason: "enter-nether-portal",
+          });
+        }
+        if (entered.reason === "supply-shortage") {
+          return blocked(`lit portal entry refused: ${entered.message || "supply shortage"}`, {
+            phase: "portal",
+            reason: "portal-entry-supply",
+          });
+        }
+        return waiting(`entering lit portal: ${entered.message || "still overworld"}`, {
+          phase: "portal",
+          reason: "enter-nether-portal",
+        });
       }
+      // An active mold outranks reusing a half-built/complete frame and any new
+      // pool scan: the mould and its staged fluids are real world progress.
+      if (activeMold(ctx.state)) return await continueActiveMold(bot, stepCtx);
       const frame = scanObsidianFrame(bot, 24);
       const obsidian = exactCount(bot, "obsidian");
       if (frame && (frame.complete || obsidian >= frame.missing)) {
@@ -1569,12 +2070,15 @@ export function createOverworldPortalStage(deps = {}) {
         const casted = await tryLavaCast(bot, stepCtx, pool);
         if (casted) return casted;
       }
-      const pick = await ensurePortalPickaxe(bot, stepCtx, {
-        onSurface: skyExit(bot, posOf(bot?.entity?.position)),
-      });
+      const meSurface = posOf(bot?.entity?.position);
+      // The kit is a surface contract. Underground the ascent owns the beat;
+      // gathering/crafting here would spend the climb budget in the cave.
+      if (needsSurfaceAscent(bot, meSurface)) return await seekLavaStep(bot, stepCtx);
+      const pick = await ensurePortalPickaxe(bot, stepCtx, { onSurface: skyExit(bot, meSurface) });
       if (pick) return pick;
       const prep = await prepareCastKit(bot, stepCtx);
       if (prep.result) return prep.result;
+      if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
       return await seekLavaStep(bot, stepCtx);
     },
   });
