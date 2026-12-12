@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 290 · функций: 2931 · рёбер вызова: 3233
+Файлов: 290 · функций: 2932 · рёбер вызова: 3235
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4108,29 +4108,30 @@ _нет функций_
 | `main` | 99–227 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:ui`, `healthMode`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until` +2 |
 | `switchMode` | 128–132 | 1 | `electron-harness.mjs:switchServerMode`, `healthMode` |
 
-## scripts/e2e/electron-harness.mjs · 205 строк
+## scripts/e2e/electron-harness.mjs · 223 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `r2` | 19–19 | 1 |  |
-| `cliArgs` | 21–27 |  |  |
-| `opt` | 22–25 |  |  |
-| `assertBuilt` | 29–34 |  |  |
-| `makeChecks` | 37–45 |  |  |
-| `check` | 39–43 | 1 |  |
-| `launchApp` | 48–89 | 2 | `close`, `onConsole` |
-| `onConsole` | 60–62 | 1 |  |
-| `close` | 84–87 | 1 |  |
-| `ui` | 92–118 | 2 | `choose`, `field`, `shot` |
-| `esc` | 93–93 | 1 |  |
-| `field` | 94–94 | 2 | `esc` |
-| `choose` | 106–109 | 1 | `field` |
-| `shot` | 112–116 | 2 |  |
-| `connectLive` | 121–145 | 2 |  |
-| `sendChaos` | 148–158 | 1 |  |
-| `switchServerMode` | 165–174 | 2 | `serverModeShown` |
-| `serverModeShown` | 177–183 | 3 |  |
-| `finish` | 186–204 |  | `check` |
+| `electronBinary` | 24–29 | 2 |  |
+| `r2` | 31–31 | 1 |  |
+| `cliArgs` | 33–39 |  |  |
+| `opt` | 34–37 |  |  |
+| `assertBuilt` | 41–52 |  | `electronBinary` |
+| `makeChecks` | 55–63 |  |  |
+| `check` | 57–61 | 1 |  |
+| `launchApp` | 66–107 | 2 | `close`, `electronBinary`, `onConsole` |
+| `onConsole` | 78–80 | 1 |  |
+| `close` | 102–105 | 1 |  |
+| `ui` | 110–136 | 2 | `choose`, `field`, `shot` |
+| `esc` | 111–111 | 1 |  |
+| `field` | 112–112 | 2 | `esc` |
+| `choose` | 124–127 | 1 | `field` |
+| `shot` | 130–134 | 2 |  |
+| `connectLive` | 139–163 | 2 |  |
+| `sendChaos` | 166–176 | 1 |  |
+| `switchServerMode` | 183–192 | 2 | `serverModeShown` |
+| `serverModeShown` | 195–201 | 3 |  |
+| `finish` | 204–222 |  | `check` |
 
 ## scripts/gen-code-map.mjs · 495 строк
 
