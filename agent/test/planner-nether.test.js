@@ -16,19 +16,31 @@ import {
 } from "../src/planner/snapshot.js";
 import {
   craftGoldIngotFromNuggets,
+  digTunnelTarget,
   directIronFuel,
   equipArmorPreservingGold,
   equipmentStep,
+  findSafeCoalOre,
   findSafeGoldOre,
   findSafeIronOre,
   guardedDig,
+  mineOreStep,
   needsOverworldResupply,
   pickaxeForBlock,
   portalSupplyDeficits,
   portalSuppressedBot,
 } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
-import { createOverworldPortalStage, enterLitPortal, evaluateFrameSite, needsSurfaceAscent, skyExit } from "../src/stages/overworld/portal.js";
+import {
+  ascendToSurface,
+  clearFrameInterior,
+  createOverworldPortalStage,
+  enterLitPortal,
+  evaluateFrameSite,
+  needsSurfaceAscent,
+  nextScoutTarget,
+  skyExit,
+} from "../src/stages/overworld/portal.js";
 import { ascentLateralFluid, scanEscapeRun } from "../src/stages/overworld/ascent.js";
 import { barterComplete, barterStep, fireResistanceSecured, isAdultPiglin } from "../src/stages/nether/barter.js";
 import { blazeAdmission, blazeOverAccessibleFloor, blazeStep, confirmBlazeRodPickup } from "../src/stages/nether/blazes.js";
@@ -1041,11 +1053,17 @@ test("iron band descent scans on the four-cell cadence and stops for visible iro
 
   assert.equal(run.result.status, "acted");
   assert.equal(run.result.reason, "mine-iron-ore");
+  const descentMoves = run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]);
   assert.deepEqual(
-    run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]),
+    descentMoves.slice(0, 4),
     [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
     "the four-cell ore scan interrupts descent on the next scan boundary"
   );
+  // M1: the ore at 4.5,28.5,-1.5 is farther than 4.2m, so the guarded dig
+  // first walks a canDig=false approach cell instead of letting actions.js
+  // pathfind with canDig=true.
+  assert.ok(descentMoves.length === 5, `one bounded approach move after the four descent steps: ${JSON.stringify(descentMoves)}`);
+  assert.ok(descentMoves[4][0] > 2.5 && descentMoves[4][1] === 28, "the approach stands beside the ore at y=28");
   assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 28 && action.z === -2));
 });
 
@@ -1088,12 +1106,13 @@ test("iron strip-tunnel scans every 4m and immediately mines newly visible iron 
 
   assert.equal(run.result.status, "acted");
   assert.equal(run.result.reason, "mine-iron-ore");
-  const moves = run.actions.filter((action) => action.type === "goto");
+  const moves = run.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]);
   assert.deepEqual(
-    moves.map((action) => [action.x, action.y, action.z]),
+    moves.slice(0, 4),
     [[0, 20, -1], [0, 20, -2], [0, 20, -3], [0, 20, -4]],
     "the 4-block ore scan interrupts the long tunnel burst immediately"
   );
+  assert.ok(moves.length === 5, `one bounded canDig=false approach follows the tunnel: ${JSON.stringify(moves)}`);
   assert.equal(state.memory?.ironTunnel?.distance, 4);
   assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 4 && action.y === 20 && action.z === -4), "interrupted tunnel mines the detected ore block");
 });
@@ -2708,10 +2727,15 @@ test("a failed lava-scout bearing rotates the target and is blacklisted instead 
   assert.equal(new Set(targets).size, targets.length, `no failed target is retried: ${targets}`);
   assert.ok(gotos.every((action) => action.timeoutMs <= 12000), `short bounded hops: ${JSON.stringify(gotos.map((g) => g.timeoutMs))}`);
   for (const action of gotos) {
-    // Integer bearing rounding can shave ~0.7m off a diagonal 12m step.
+    // B4: targets land on 18/36/54/.../160m rings around the anchor
+    // (integer rounding shaves a fraction off diagonal bearings).
     const step = Math.hypot(action.x, action.z);
-    assert.ok(step >= 11 && step <= 19, `12-18m nominal surface step, got ${step.toFixed(1)}`);
+    assert.ok(step >= 17 && step <= 161, `expanding ring step (18..160m), got ${step.toFixed(1)}`);
   }
+  assert.ok(
+    gotos.some((action) => Math.hypot(action.x, action.z) > 18.5),
+    `exhausting the 18m ring widens the search instead of ending in an 18m disc: ${targets}`
+  );
   assert.ok(Object.keys(state._portalLavaCourse?.failed || {}).length >= 6, "the failed bearing/target is blacklisted");
   assert.ok(results.every((result) => result.reason === "seek-lava-pool" || result.reason === "no-path"), JSON.stringify(results.map((r) => [r.reason, r.status])));
 });
@@ -3237,6 +3261,16 @@ test("a failed iron vein is blacklisted for five minutes and the same step tries
   const first = new Vec3(4, 20, 0);
   const second = new Vec3(-6, 20, 0);
   installIronOreWorld(bot, [first, second]);
+  // The first vein's canDig=false approach walks the bot east; keep the
+  // second vein "exposed" (a real world would have a cave/air face) so the
+  // retry is about the blacklist, not about mock rock.
+  const worldBlockAt = bot.blockAt;
+  bot.blockAt = (pos) => {
+    if (Math.floor(pos.x) === -5 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0) {
+      return { name: "air", boundingBox: "empty", position: new Vec3(-5, 20, 0) };
+    }
+    return worldBlockAt(pos);
+  };
   const state = {};
   const mines = [];
   const run = await runEquipmentWithActions(bot, state, async (action) => {
@@ -3255,6 +3289,9 @@ test("a failed iron vein is blacklisted for five minutes and the same step tries
   assert.deepEqual(mines, [[4, 20, 0], [-6, 20, 0]]);
   const memory = state.memory.unreachableIronOres;
   assert.ok(memory["4,20,0"] > Date.now() + 290000, "the failed vein must stay blacklisted for at least five minutes");
+  // Selection is distance-weighted; measure both scans from the same origin
+  // so the blacklist itself is the only difference.
+  bot.entity.position = new Vec3(0, 20, 0);
   assert.equal(findSafeIronOre(bot, 32, state)?.position?.x, -6);
   assert.equal(findSafeIronOre(bot, 32, {})?.position?.x, 4, "the blacklist is per-run state, not a global");
 });
@@ -3313,6 +3350,7 @@ test("mine-iron-ore aborts the vein as soon as a hostile closes in", async () =>
   installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
   let mines = 0;
   const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
     if (action.type === "mine") {
       mines += 1;
       bot.entities.zombie1 = { name: "zombie", position: new Vec3(2, 20, 0), isValid: true };
@@ -3337,6 +3375,7 @@ test("mine-iron-ore aborts the vein when hp drops mid-vein", async () => {
   installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
   let mines = 0;
   const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
     if (action.type === "mine") {
       mines += 1;
       bot.health = 13;
@@ -3362,6 +3401,7 @@ test("a superseded dig blacklists the vein and aborts instead of mining blind", 
   const state = {};
   let mines = 0;
   const run = await runEquipmentWithActions(bot, state, async (action) => {
+    if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
     if (action.type === "mine") {
       mines += 1;
       return { ok: false, message: "path to dig: goal superseded" };
@@ -4112,4 +4152,720 @@ test("m1r nether gold shortage with 13 armor points scouts locally instead of re
   assert.notEqual(result.reason, "portal-missing");
   assert.equal(bot.game.dimension, "minecraft:the_nether", "no bounce back to the overworld");
   assert.ok((state._plannerGoldScout?.slot || 0) >= 1, "the local scout course advanced");
+});
+
+// ---------------------------------------------------------------------------
+// m1s surgical patch regressions
+// ---------------------------------------------------------------------------
+
+function m1sSurfaceWorldBot(position = [0, 64, 0], inventory = []) {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position,
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    if (y <= 69) return { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 };
+    return { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+  };
+  bot.findBlock = () => null;
+  bot.findBlocks = () => [];
+  return bot;
+}
+
+test("m1s B1/M1 a descent dig clears the pathfinder 3-cell drop column with canDig=false", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe")],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const solid = new Set([keyOf(0, 21, 0), keyOf(0, 20, 0), keyOf(0, 19, 0)]);
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const isSolid = solid.has(keyOf(x, y, z));
+    return {
+      name: isSolid ? "stone" : "air",
+      boundingBox: isSolid ? "block" : "empty",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-descent");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const digs = [];
+  let canDigLeaks = 0;
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      if (action.type === "goto") {
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "dig" || action.type === "mine") {
+        digs.push([action.x, action.y, action.z]);
+        solid.delete(keyOf(action.x, action.y, action.z));
+        return { ok: true, message: "dug" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const out = await digTunnelTarget(bot, ctx, { x: 0, y: 19, z: 0 }, { vertical: -1 });
+  control.release(token);
+
+  assert.equal(out.ok, true, out.message);
+  assert.deepEqual(
+    digs,
+    [[0, 21, 0], [0, 20, 0], [0, 19, 0]],
+    "the drop move needs the destination column curY+1, curY and curY-1 open; the old head+foot pair left the upper cell closed"
+  );
+  assert.equal(canDigLeaks, 0, "every descent move runs with pathfinder canDig=false");
+});
+
+test("m1s B1/M4 an ascent step clears the cell above the current head (curY+2) and cuts a stone approach", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 18, 0],
+    inventory: [item("iron_pickaxe"), item("cobblestone", 8)],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const air = new Set([keyOf(0, 18, 0), keyOf(0, 19, 0)]);
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const open = air.has(keyOf(x, y, z));
+    return {
+      name: open ? "air" : "stone",
+      boundingBox: open ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-ascent");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const digs = [];
+  let canDigLeaks = 0;
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      if (action.type === "goto") {
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "dig") {
+        digs.push([action.x, action.y, action.z]);
+        air.add(keyOf(action.x, action.y, action.z));
+        return { ok: true, message: "dug" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const out = await ascendToSurface(bot, ctx, 1);
+  control.release(token);
+
+  assert.equal(out.rise > 0 || out.ok, true, out.message);
+  assert.ok(
+    digs.some(([x, y, z]) => x === 0 && y === 20 && z === 0),
+    `the jump-up branch needs the current-column lid (curY+2) open: ${JSON.stringify(digs)}`
+  );
+  assert.equal(canDigLeaks, 0, "ascent movement never enables pathfinder digging");
+});
+
+test("m1s B2 a worn stone pick carves the 1x2 crafting niche without recursive recraft", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 120 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 1 }),
+      item("cobblestone", 8),
+      item("stick", 4),
+      item("oak_planks", 4),
+    ],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const overrides = new Map();
+  const pocket = new Set([keyOf(0, 20, 0), keyOf(0, 21, 0)]);
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    skyLight: 0,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    if (overrides.has(key)) return overrides.get(key);
+    if (pocket.has(key)) return makeBlock("air", x, y, z);
+    return makeBlock("stone", x, y, z);
+  };
+  let held = null;
+  Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+  let tablePlaced = false;
+  const digs = [];
+  const digPicks = [];
+  const crafts = [];
+  const executeAction = async (_b, action) => {
+    if (action.type === "equip") {
+      held = bot.inventory.items().find((it) => it.name === action.item) || null;
+      return { ok: !!held, message: "equipped" };
+    }
+    if (action.type === "dig" || action.type === "mine") {
+      digs.push([action.x, action.y, action.z]);
+      digPicks.push(held?.name || "none");
+      if (held) held.durabilityUsed = (Number(held.durabilityUsed) || 0) + 1;
+      pocket.add(keyOf(action.x, action.y, action.z));
+      overrides.delete(keyOf(action.x, action.y, action.z));
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "place" && action.item === "crafting_table") {
+      tablePlaced = true;
+      overrides.set(keyOf(action.x, action.y, action.z), makeBlock("crafting_table", action.x, action.y, action.z));
+      return { ok: true, message: "placed table" };
+    }
+    if (action.type === "craft" && action.item === "stone_pickaxe") {
+      if (!tablePlaced) return { ok: false, message: "no table in reach" };
+      removeInventoryCount(bot, "cobblestone", 3);
+      removeInventoryCount(bot, "stick", 2);
+      addInventoryCount(bot, "stone_pickaxe", 1);
+      crafts.push("stone_pickaxe");
+      return { ok: true, message: "crafted stone_pickaxe" };
+    }
+    if (action.type === "craft" && action.item === "crafting_table") {
+      removeInventoryCount(bot, "oak_planks", 4);
+      addInventoryCount(bot, "crafting_table", 1);
+      return { ok: true, message: "crafted crafting_table" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-niche");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, {}, control, token, tracker, { executeAction });
+
+  const out = await guardedDig(bot, ctx, { x: 2, y: 20, z: 0 });
+  control.release(token);
+
+  assert.equal(out.reason, "pick-recraft", `the worn pick must trigger one bounded recraft, got ${out.reason}:${out.message}`);
+  assert.equal(out.result?.status, "acted");
+  assert.equal(crafts.length, 1, "exactly one fresh stone pick is crafted");
+  assert.ok(tablePlaced, "the niche was opened and the crafting table placed");
+  assert.ok(digs.length >= 2, `the 2-block niche was dug with the worn pick: ${JSON.stringify(digs)}`);
+  assert.deepEqual([...new Set(digPicks)], ["stone_pickaxe"], "the niche never escalates to the reserved iron pick");
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(iron.durabilityUsed), 1, "the iron pick is untouched by the niche cut");
+  assert.ok(countInventory(bot, "stone_pickaxe") >= 1, "a usable stone pick remains aboard");
+});
+
+test("m1s B3 an active lava mold is admitted with both buckets filled and continues through the planner", async () => {
+  const bot = overworldPortalKitBot([item("lava_bucket"), item("iron_ingot", 3)]);
+  removeInventoryCount(bot, "bucket", 1);
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 2, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      castCalls += 1;
+      moldState._lavaMold = { ...moldState._lavaMold, i: 3 };
+      return { ok: true, message: "scooped one more source" };
+    },
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+  const injected = { ...stage, step: async (b, c) => await stage.step(b, { ...c, executeAction }) };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "portal", message: "legacy must stay closed" }),
+    detectPhase: () => "portal",
+    modules: [injected, createNetherExpeditionStage()],
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+
+  const snapshot = collectSnapshot(bot, state);
+  const deficits = portalSupplyDeficits(bot, snapshot);
+  assert.deepEqual(deficits.missing, ["bucket"], `the filled pair leaves only the empty bucket missing: ${deficits.missing}`);
+  assert.equal(stage.canRun({ snapshot, state }), true, "active mold admission ignores the temporarily filled buckets");
+
+  const out = await planner.step();
+
+  assert.equal(planner.lastEstimate?.goal, "enter_nether");
+  assert.equal(out.reason, "cast-lava-portal");
+  assert.equal(castCalls, 1);
+  assert.equal(state._lavaMold.i, 3, "the active mold keeps casting instead of re-entering supply recovery");
+  assert.equal(countInventory(bot, "bucket"), 0, "no empty bucket is crafted over the live cast");
+});
+
+test("m1s B3 an empty bucket is crafted from water_bucket + 3 ingots outside the water check", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe"),
+      item("stone_pickaxe"),
+      item("water_bucket"),
+      item("iron_ingot", 3),
+      item("oak_log", 3),
+      item("stick", 4),
+      item("crafting_table"),
+      item("cobblestone", 64),
+      item("flint_and_steel"),
+      item("coal", 5),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.findBlock = () => null;
+  bot.findBlocks = () => [];
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-bucket");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const actions = [];
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    mcData: { itemsByName: { bucket: { id: 941 }, crafting_table: { id: 942 }, iron_pickaxe: { id: 943 } } },
+    executeAction: async (_b, action) => {
+      actions.push(action);
+      if (action.type === "craft" && action.item === "bucket") {
+        if (removeInventoryCount(bot, "iron_ingot", 3) !== 3) return { ok: false, message: "missing iron" };
+        addInventoryCount(bot, "bucket", 1);
+        return { ok: true, message: "crafted bucket" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+  const result = await equipmentStep(bot, ctx);
+  control.release(token);
+
+  assert.equal(result.reason, "supply-bucket", `expected the independent bucket craft, got ${result.reason}:${result.message}`);
+  assert.equal(countInventory(bot, "bucket"), 1);
+  assert.equal(countInventory(bot, "iron_ingot"), 0);
+  assert.ok(actions.some((action) => action.type === "craft" && action.item === "bucket"));
+});
+
+test("m1s B3 logs craft planks and then a missing crafting_table", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("stone_pickaxe"),
+      item("stone_pickaxe"),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("oak_log", 6),
+      item("stick", 8),
+      item("cobblestone", 64),
+      item("coal", 5),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.findBlock = () => null;
+  bot.findBlocks = () => [];
+  const executeAction = async (action) => {
+    if (action.type === "craft" && action.item === "oak_planks") {
+      if (removeInventoryCount(bot, "oak_log", 1) !== 1) return { ok: false, message: "missing log" };
+      addInventoryCount(bot, "oak_planks", 4);
+      return { ok: true, message: "crafted planks" };
+    }
+    if (action.type === "craft" && action.item === "crafting_table") {
+      if (removeInventoryCount(bot, "oak_planks", 4) !== 4) return { ok: false, message: "missing planks" };
+      addInventoryCount(bot, "crafting_table", 1);
+      return { ok: true, message: "crafted table" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+
+  const first = await runEquipmentWithActions(bot, {}, executeAction);
+  assert.equal(first.result.reason, "craft-supply-planks", `planks are crafted from logs first: ${first.result.reason}:${first.result.message}`);
+  assert.equal(countInventory(bot, "oak_planks"), 4);
+
+  const second = await runEquipmentWithActions(bot, {}, executeAction);
+  assert.equal(second.result.reason, "craft-supply-table");
+  assert.equal(countInventory(bot, "crafting_table"), 1);
+});
+
+test("m1s B4 nextScoutTarget expands 18..160m rings instead of dying inside an 18m disc", () => {
+  const bot = m1sSurfaceWorldBot([86, 70, 113], []);
+  const state = {};
+  const radii = [];
+  for (let i = 0; i < 64; i += 1) {
+    const target = nextScoutTarget(bot, state);
+    assert.ok(target, `scout target ${i} must exist`);
+    radii.push(Math.hypot(target.x - 86, target.z - 113));
+  }
+
+  assert.ok(Math.max(...radii) > 60, `the rings reach beyond 60m: max=${Math.max(...radii).toFixed(1)}`);
+  for (const expected of [18, 36, 54, 72, 96, 120, 144, 160]) {
+    assert.ok(
+      radii.some((value) => Math.abs(value - expected) < 1.6),
+      `ring ${expected}m appears in the spiral: ${JSON.stringify(radii.map((r) => Math.round(r)))}`
+    );
+  }
+  assert.equal(radii.filter((value) => value <= 19).length, 8, "only the first ring is an 18m hop");
+  assert.equal(state._portalLavaCourse?.anchor?.x, 86);
+});
+
+test("m1s M1 guardedDig reaches the target with canDig=false before the ore mine", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe", 1, { durabilityUsed: 1 })],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const target = new Vec3(6, 20, 0);
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const isTarget = x === 6 && y === 20 && z === 0;
+    const solid = y <= 19 || isTarget;
+    return {
+      name: solid ? (isTarget ? "iron_ore" : "stone") : "air",
+      boundingBox: solid ? "block" : "empty",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-approach");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const actions = [];
+  const mineDistances = [];
+  let canDigLeaks = 0;
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      actions.push(action);
+      if (action.type === "goto") {
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "mine") {
+        mineDistances.push(bot.entity.position.distanceTo(target.offset(0.5, 0.5, 0.5)));
+        return { ok: true, message: "mined" };
+      }
+      if (action.type === "equip") {
+        bot.equipped = bot.equipped || [];
+        bot.equipped.push(action.item);
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const out = await guardedDig(bot, ctx, { x: target.x, y: target.y, z: target.z });
+  control.release(token);
+
+  assert.equal(out.ok, true, out.message);
+  const firstGoto = actions.findIndex((action) => action.type === "goto");
+  const firstMine = actions.findIndex((action) => action.type === "mine");
+  assert.ok(firstGoto >= 0, "a far target is approached explicitly");
+  assert.ok(firstMine > firstGoto, "the mine runs only after the approach");
+  assert.equal(canDigLeaks, 0, "the approach goto never enables pathfinder digging");
+  assert.ok(mineDistances.every((distance) => distance <= 4.2), `actions.js never needs its own goto: ${mineDistances}`);
+  assert.deepEqual([...new Set(bot.equipped || [])], ["stone_pickaxe"], "ordinary ore stays on the stone pick");
+});
+
+test("m1s M2 coal and nether gold drops are vacuumed after the guarded dig", async () => {
+  const runMine = async (oreName, dropName, gainedName, label, dimension = "minecraft:overworld") => {
+    const bot = makeBot({
+      dimension,
+      position: [0, 20, 0],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+    });
+    bot.pathfinder = { movements: { canDig: true } };
+    const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+    const removed = new Set();
+    bot.blockAt = (pos) => {
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      const isOre = x === 2 && y === 20 && z === 0;
+      const isAir = removed.has(keyOf(x, y, z));
+      return {
+        name: isAir ? "air" : isOre ? oreName : "stone",
+        boundingBox: isAir ? "empty" : "block",
+        position: new Vec3(x, y, z),
+        skyLight: 0,
+      };
+    };
+    let dropLive = true;
+    bot.entities = {
+      drop1: {
+        name: "item",
+        isValid: true,
+        position: new Vec3(2, 20, 0),
+        getDroppedItem: () => ({ name: dropName }),
+      },
+    };
+    const gotos = [];
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(`m1s-drop-${label}`);
+    const tracker = new FireResistanceTracker().attach(bot);
+    const ctx = plannerCtx(bot, {}, control, token, tracker, {
+      executeAction: async (_b, action) => {
+        if (action.type === "mine" || action.type === "dig") {
+          removed.add(keyOf(action.x, action.y, action.z));
+          return { ok: true, message: "mined" };
+        }
+        if (action.type === "goto") {
+          gotos.push([action.x, action.y, action.z]);
+          bot.entity.position = new Vec3(action.x, action.y, action.z);
+          if (dropLive && Math.hypot(action.x - 2, action.z) <= 1.01) {
+            dropLive = false;
+            bot.entities.drop1.isValid = false;
+            addInventoryCount(bot, gainedName, 1);
+          }
+          return { ok: true, message: "went" };
+        }
+        return { ok: true, message: `${action.type} ok` };
+      },
+    });
+    const out = await mineOreStep(bot, ctx, { position: new Vec3(2, 20, 0) }, label);
+    control.release(token);
+    return { out, bot, gotos, dropLive };
+  };
+
+  const coal = await runMine("coal_ore", "coal", "coal", "coal-ore");
+  assert.equal(coal.out.status, "acted", coal.out.message);
+  assert.match(coal.out.message, /drops=1\(1\)/, "the coal drop is picked up and proven by inventory gain");
+  assert.equal(countInventory(coal.bot, "coal"), 1);
+  assert.ok(coal.gotos.some(([x, , z]) => x === 2 && z === 0), "the bot walks onto the drop");
+  assert.equal(coal.dropLive, false);
+
+  const gold = await runMine("nether_gold_ore", "gold_nugget", "gold_nugget", "nether_gold_ore", "minecraft:the_nether");
+  assert.equal(gold.out.status, "acted", gold.out.message);
+  assert.match(gold.out.message, /drops=1\(1\)/);
+  assert.equal(countInventory(gold.bot, "gold_nugget"), 1);
+});
+
+test("m1s M3 failed coal and gold veins land in the five-minute blacklist", async () => {
+  const runFail = async (oreName, label) => {
+    const bot = makeBot({
+      dimension: "minecraft:the_nether",
+      position: [0, 20, 0],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+    });
+    bot.pathfinder = { movements: { canDig: true } };
+    const orePos = new Vec3(2, 20, 0);
+    bot.blockAt = (pos) => {
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      const isOre = x === 2 && y === 20 && z === 0;
+      return {
+        name: isOre ? oreName : "stone",
+        boundingBox: "block",
+        position: new Vec3(x, y, z),
+        skyLight: 0,
+      };
+    };
+    const state = {};
+    const control = new MotionControl({ generation: 1 });
+    const token = control.acquire(`m1s-fail-${label}`);
+    const tracker = new FireResistanceTracker().attach(bot);
+    const ctx = plannerCtx(bot, state, control, token, tracker, {
+      executeAction: async (_b, action) => {
+        if (action.type === "goto") {
+          bot.entity.position = new Vec3(action.x, action.y, action.z);
+          return { ok: true, message: "went" };
+        }
+        if (action.type === "mine") return { ok: false, message: "pathfinder timeout" };
+        return { ok: true, message: `${action.type} ok` };
+      },
+    });
+    const out = await mineOreStep(bot, ctx, { position: orePos }, label);
+    control.release(token);
+    return { out, state };
+  };
+
+  const coal = await runFail("coal_ore", "coal-ore");
+  assert.equal(coal.out.status, "blocked");
+  assert.ok(coal.state.memory.unreachableIronOres["2,20,0"] > Date.now() + 290000, "failed coal vein is blacklisted for 5 minutes");
+  assert.equal(findSafeCoalOre(makeBot({}), 32, coal.state), null);
+
+  const gold = await runFail("nether_gold_ore", "nether_gold_ore");
+  assert.equal(gold.out.status, "blocked");
+  assert.ok(gold.state.memory.unreachableIronOres["2,20,0"] > Date.now() + 290000, "failed gold vein is blacklisted for 5 minutes");
+});
+
+test("m1s M5 doorway water is displaced by a direct placeBlock when actions.js refuses", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    inventory: [item("cobblestone", 2)],
+  });
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const cells = new Map([
+    [keyOf(1, 65, 0), "water"],
+    [keyOf(0, 65, 0), "stone"],
+  ]);
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water)$/.test(name) ? "empty" : "block",
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+    stateProperties: name === "water" ? { level: 0 } : {},
+    skyLight: 15,
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    return makeBlock(cells.get(keyOf(x, y, z)) || "air", x, y, z);
+  };
+  let directPlacements = 0;
+  bot.placeBlock = async () => {
+    directPlacements += 1;
+    cells.set(keyOf(1, 65, 0), "cobblestone");
+    return true;
+  };
+  const actions = [];
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-water");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    mcData: portalTestMcData(),
+    executeAction: async (_b, action) => {
+      actions.push(action);
+      if (action.type === "place") return { ok: false, message: "placement target occupied by water" };
+      if (action.type === "dig") {
+        cells.set(keyOf(action.x, action.y, action.z), "air");
+        return { ok: true, message: "dug" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const cleared = await clearFrameInterior(bot, ctx, { interior: [{ x: 1, y: 65, z: 0, name: "water" }] });
+  control.release(token);
+
+  assert.equal(cleared, true, "the water cell must be really cleared");
+  assert.equal(directPlacements, 1, "a direct bot.placeBlock displaced the water after the action refused");
+  assert.equal(cells.get(keyOf(1, 65, 0)), "air", "the temporary cube is dug back out");
+  assert.equal(actions.some((action) => action.type === "place"), false, "water is never sent through the refusing place action");
+});
+
+test("m1s MINOR an in-place mold mutation i:0→4 is honest acted progress", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 0, tries: 0, wet: 0, pit: 0, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (_bot, _mcData, moldState) => {
+      moldState._lavaMold.i = 4;
+      return { ok: true, message: "poured four cells" };
+    },
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+
+  assert.equal(result.status, "acted", `an in-place i:0→4 must not look idle: ${result.status}:${result.reason}`);
+  assert.equal(result.reason, "cast-lava-portal");
+  assert.equal(state._lavaMold.i, 4);
+});
+
+test("m1s M6 cast timeout restores inventory.items immediately and cancels the step generation", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  for (let i = 0; i < 10; i += 1) world.setBlock(10 + (i % 3), 63, Math.floor(i / 3), "lava");
+  const state = { _lavaMold: { i: 0, tries: 0, wet: 0, pit: 0, steps: Array.from({ length: 10 }, () => ({ t: "cast" })) } };
+  const originalItems = bot.inventory.items;
+  bot._stepGen = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async () => new Promise(() => {}),
+  });
+  const executeAction = async (_b, action) => ({ ok: true, message: `${action.type} ok` });
+
+  const result = await runPortalStageStep(stage, bot, state, executeAction, { moldCastBudgetMs: 150 });
+
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "cast-lava-portal-failed");
+  assert.match(result.message, /budget|exceeded/);
+  assert.equal(bot.inventory.items, originalItems, "the stone-first inventory view is unhooked in the adapter finally");
+  assert.equal(bot._stepGen, 1, "the orphan cast is cancelled through the step generation");
+});
+
+test("m1s M7 portal entry never fakes success without a landing and resets the nether profile", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(10, 64, 10);
+  world.setBlock(10, 64, 10, "nether_portal");
+  world.setBlock(10, 65, 10, "nether_portal");
+  bot.pathfinder.movements = { _ours: true, canDig: true, liquidCost: 1 };
+  bot.collectBlock = { movements: { liquidCost: 1, allowParkour: true, allowSprinting: true } };
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1s-entry");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    netherStableMs: 60,
+    portalEntryBudgetMs: 3000,
+    portalLandingSafe: async () => ({ ok: false, message: "landing refused" }),
+    executeAction: async () => ({ ok: true, message: "ok" }),
+  });
+  setTimeout(() => {
+    bot.game.dimension = "minecraft:the_nether";
+    world.setBlock(10, 64, 10, "air");
+    world.setBlock(10, 65, 10, "air");
+  }, 160);
+
+  const started = Date.now();
+  const result = await enterLitPortal(bot, ctx);
+  const elapsed = Date.now() - started;
+  control.release(token);
+
+  assert.equal(result.ok, false, "an unconfirmed landing is a waiting beat, never ok:true");
+  assert.equal(result.landing?.ok, false);
+  assert.ok(elapsed < 5000, `portal entry stays inside its budget: ${elapsed}ms`);
+  assert.equal(state.netherPortalPos, undefined, "no fake nether gate is written without a real nether_portal block");
+  assert.notEqual(bot.pathfinder.movements._ours, true, "the partial profile does not claim ownership");
+  assert.equal(bot.pathfinder.movements.liquidCost, 10000);
+  assert.equal(bot.collectBlock.movements.liquidCost, 10000);
+  assert.equal(bot.collectBlock.movements.allowParkour, false);
+  assert.equal(bot.collectBlock.movements.allowSprinting, false);
+});
+
+test("m1s hp=6 with a zombie at 8m picks emergency over portal-supply waiting", async () => {
+  const bot = overworldPortalKitBot();
+  installPortalWorld(bot);
+  bot.health = 6;
+  bot.entities = { zombie1: { name: "zombie", position: new Vec3(0, 64, 8), isValid: true } };
+  const state = { phase: "portal", plannerModuleOwned: true };
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "portal", message: "legacy must stay closed" }),
+    detectPhase: () => "portal",
+    modules: [createOverworldPortalStage(), createNetherExpeditionStage()],
+    log: (line) => logs.push(line),
+  });
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+  planner.lastModuleId = "overworld.portal";
+  planner.lastEstimate = { goal: "enter_nether" };
+  planner.lastModuleAt = Date.now();
+
+  const out = await planner.step();
+
+  assert.equal(out.reason, "combat-defense", `wounded + hostile must preempt the portal pipeline: ${out.reason} ${out.message || ""}`);
+  assert.ok(logs.some((line) => /goal=emergency stage=planner\.emergency/.test(line)), logs.join(" | "));
+  assert.notEqual(out.reason, "portal-supply");
 });

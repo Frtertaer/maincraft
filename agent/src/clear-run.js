@@ -940,11 +940,23 @@ async function main() {
     const nightReloc = todReloc >= 12541 && todReloc <= 23458;
     const relocFeet = bot.entity?.position?.floored();
     const relocOpenSky = !!relocFeet && (bot.blockAt(relocFeet.offset(0, 1, 0))?.skyLight ?? 15) >= 4;
+    // Wounded with a hostile inside 10m is a defense emergency. Utility
+    // ownership only suppresses peaceful night work (burrow/phaseDiamond and
+    // the +96 relocate) — never the survival reflex.
+    const defenseEmergency =
+      (bot.health ?? 20) <= 10 ||
+      Object.values(bot.entities || {}).some(
+        (e) =>
+          e?.position &&
+          e !== bot.entity &&
+          /zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned|piglin|blaze|wither_skeleton|ghast|magma_cube|hoglin|zoglin/.test(String(e.name || "")) &&
+          e.position.distanceTo(bot.entity.position) <= 10
+      );
     // A live portal errand (armor/supply recovery, ascent, lava scout, cast,
     // light, entry) is pinned to its site: a +96m relocate throws away the
     // surveyed pool/shaft. Ownership expires on its own once the planner stops
     // stepping, so a genuinely dead site can still be evacuated.
-    const utilitySurveyOwned = utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: null, bot });
+    const utilitySurveyOwned = !defenseEmergency && utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: null, bot });
     if (!nightReloc && !utilitySurveyOwned && relocOpenSky && !state.justDied && (bot.health ?? 20) > 6 && gov && siteSpent(gov.strat, gov.phase, gov.site) && Date.now() - (state._govRelocT || 0) > 180000) {
       state._govRelocT = Date.now();
       strategyRecord(gov.strat, gov.phase, "default", gov.site, "fail");
@@ -1120,9 +1132,10 @@ async function main() {
     // phaseDiamond descent legs), even when portalPrepReady is false because
     // the bot is wounded. Run 180726 leaked 308.8s of phaseDiamond this way.
     const utilityNightPlannerWork =
-      utilityOwnsUndergroundPrep(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
-      utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
-      (useUtilityPlanner && state.plannerModuleOwned === true && utilityPhase === "diamond" && nightWork);
+      !defenseEmergency &&
+      (utilityOwnsUndergroundPrep(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
+        utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
+        (useUtilityPlanner && state.plannerModuleOwned === true && utilityPhase === "diamond" && nightWork));
     if (utilityNightPlannerWork && Date.now() - (state._utilityNightBypassLogAt || 0) > 60000) {
       state._utilityNightBypassLogAt = Date.now();
       log("[gov] utility planner owns portal-ready night — burrow phaseDiamond bypass suppressed");

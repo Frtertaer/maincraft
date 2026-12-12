@@ -77,6 +77,33 @@ function emergencySolid(block) {
   return !!block && block.boundingBox === "block" && !emergencyWater(block) && !/lava|fire|magma/.test(name);
 }
 
+const EMERGENCY_HOSTILE_RE = /^(zombie|zombified_piglin|piglin|piglin_brute|skeleton|wither_skeleton|stray|husk|drowned|creeper|spider|cave_spider|witch|pillager|vindicator|blaze|ghast|magma_cube|hoglin|zoglin|silverfish|enderman)$/;
+
+// A wounded bot beside a hostile needs defense even while a portal/equipment
+// stage is "working": hp<=10 with a mob inside 10m must win over any waiting
+// supply route.
+function emergencyHostileNear(bot, radius = 10) {
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity || entity === bot?.entity || !entity.position || entity.isValid === false) continue;
+    const name = String(entity.name || "").replace(/^minecraft:/, "").toLowerCase();
+    if (!EMERGENCY_HOSTILE_RE.test(name)) continue;
+    let distance = Infinity;
+    try {
+      distance = entity.position.distanceTo(me);
+    } catch {
+      distance = Math.hypot(
+        Number(entity.position.x) - Number(me.x),
+        Number(entity.position.y) - Number(me.y),
+        Number(entity.position.z) - Number(me.z)
+      );
+    }
+    if (Number.isFinite(distance) && distance <= radius) return true;
+  }
+  return false;
+}
+
 function pointDistance(a, b) {
   if (!a || !b) return 0;
   return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z));
@@ -244,6 +271,7 @@ export class UtilityGoalPlanner {
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
     this._routeCooldownMeta = new Map();
+    this._lastWait = null;
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -334,6 +362,9 @@ export class UtilityGoalPlanner {
     if (this._headSubmerged(bot)) return "low-air";
     if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
     if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
+    // hp=6 with a zombie at 8m inside an active portal errand is a defense
+    // emergency, not another portal-supply wait.
+    if (snapshot.hp > 0 && snapshot.hp <= 10 && emergencyHostileNear(bot, 10)) return "combat-defense";
     const contact = snapshot.criticalContact;
     const calmPiglin =
       contact?.name === "piglin" &&
@@ -604,7 +635,7 @@ export class UtilityGoalPlanner {
           /* best-effort swim reflex */
         }
       }
-      return yielded(`emergency ${reason}`, { phase: this._phase(bot, this.state) });
+      return yielded(`emergency ${reason}`, { phase: this._phase(bot, this.state), reason });
     } finally {
       this.control.release(token);
     }
@@ -630,32 +661,65 @@ export class UtilityGoalPlanner {
     return null;
   }
 
-  _noteResult(module, result, now, { alternativeCount = 0, state = null } = {}) {
+  _waitSignature(bot) {
+    const pos = bot?.entity?.position;
+    let items = "";
+    try {
+      items = (bot?.inventory?.items?.() || [])
+        .map((it) => `${String(it?.name || "").replace(/^minecraft:/, "")}:${Number(it?.count) || 0}`)
+        .sort()
+        .join("|");
+    } catch {
+      items = "";
+    }
+    return { x: Number(pos?.x) || 0, y: Number(pos?.y) || 0, z: Number(pos?.z) || 0, items };
+  }
+
+  _armRouteCooldown(module, result, key, now, { alternativeCount = 0, state = null } = {}) {
+    const soloBackoff = alternativeCount === 0;
+    const cooldownMs = soloBackoff ? Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS) : this.cooldownMs;
+    this._routeCooldowns.set(key, now + cooldownMs);
+    this._routeCooldownMeta.set(key, { since: now, ms: cooldownMs, solo: soloBackoff });
+    if (soloBackoff && state && typeof state === "object") {
+      state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+      state.memory.routeStrategyHint = {
+        module: module.id,
+        reason: result?.reason || result?.route || "blocked",
+        action: "change-strategy-or-level",
+        changeLevel: true,
+        at: now,
+        backoffMs: cooldownMs,
+      };
+    }
+    this.log?.(`[planner] route cooldown ${key} after ${this._routeFailures.get(key)} refusals backoff=${cooldownMs}ms`);
+  }
+
+  _noteResult(module, result, now, { alternativeCount = 0, state = null, bot = null } = {}) {
     if (result?.status !== STAGE_STATUS.BLOCKED) {
+      if (result?.status === STAGE_STATUS.WAITING && bot) {
+        // A repeated waiting beat on the same cell with an unchanged bag is a
+        // deadlock dressed as a soft status. Keep the failure counter (and arm
+        // the same backoff) instead of clearing it every tick.
+        const key = this._routeKey(module, result);
+        const sig = this._waitSignature(bot);
+        const prev = this._lastWait;
+        this._lastWait = { key, ...sig };
+        const sameRoute = !!prev && prev.key === key;
+        const moved = prev ? Math.hypot(sig.x - prev.x, sig.y - prev.y, sig.z - prev.z) : Infinity;
+        if (sameRoute && moved < 1.5 && sig.items === prev.items) {
+          const n = (this._routeFailures.get(key) || 0) + 1;
+          this._routeFailures.set(key, n);
+          if (n >= 2) this._armRouteCooldown(module, result, key, now, { alternativeCount, state });
+          return;
+        }
+      }
       for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
       return;
     }
     const key = this._routeKey(module, result);
     const n = (this._routeFailures.get(key) || 0) + 1;
     this._routeFailures.set(key, n);
-    if (n >= 2) {
-      const soloBackoff = alternativeCount === 0;
-      const cooldownMs = soloBackoff ? Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS) : this.cooldownMs;
-      this._routeCooldowns.set(key, now + cooldownMs);
-      this._routeCooldownMeta.set(key, { since: now, ms: cooldownMs, solo: soloBackoff });
-      if (soloBackoff && state && typeof state === "object") {
-        state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
-        state.memory.routeStrategyHint = {
-          module: module.id,
-          reason: result?.reason || result?.route || "blocked",
-          action: "change-strategy-or-level",
-          changeLevel: true,
-          at: now,
-          backoffMs: cooldownMs,
-        };
-      }
-      this.log?.(`[planner] route cooldown ${key} after ${n} refusals backoff=${cooldownMs}ms`);
-    }
+    if (n >= 2) this._armRouteCooldown(module, result, key, now, { alternativeCount, state });
   }
 
   _moduleRunnable(module, ctx) {
@@ -836,7 +900,7 @@ export class UtilityGoalPlanner {
     // being chosen: a 60-100s expedition step otherwise spends most of its
     // cooldown while still running and retries the same dead route instantly.
     const finishedAt = this.now();
-    this._noteResult(chosen.module, result, finishedAt, { alternativeCount: positiveAlternativeCount, state });
+    this._noteResult(chosen.module, result, finishedAt, { alternativeCount: positiveAlternativeCount, state, bot });
     this._logPlannerTransition(
       {
         goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",

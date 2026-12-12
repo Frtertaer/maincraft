@@ -285,20 +285,31 @@ function scaffoldRank(name) {
 
 // The mold's scaffold chooser takes the first junk cube in inventory order.
 // While stone is aboard, logs/planks must not be spent as frame corners: sort
-// the inventory view stone-first for the duration of one cast.
-export async function withMoldScaffoldGuard(bot, run) {
+// the inventory view stone-first for the duration of one cast. The caller owns
+// the lifetime so a stage-budget timeout can restore the view immediately even
+// while the cast promise is still pending.
+export function installMoldScaffoldGuard(bot) {
   const inventory = bot?.inventory;
   const original = inventory?.items;
-  if (typeof original !== "function") return await run();
+  if (typeof original !== "function") return { restore() {} };
   const patched = function itemsStoneFirst() {
     const items = original.call(inventory).slice();
     return items.sort((a, b) => scaffoldRank(normalizeName(a?.name)) - scaffoldRank(normalizeName(b?.name)));
   };
   inventory.items = patched;
+  return {
+    restore() {
+      if (inventory.items === patched) inventory.items = original;
+    },
+  };
+}
+
+export async function withMoldScaffoldGuard(bot, run) {
+  const guard = installMoldScaffoldGuard(bot);
   try {
     return await run();
   } finally {
-    if (inventory.items === patched) inventory.items = original;
+    guard.restore();
   }
 }
 

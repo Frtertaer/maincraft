@@ -350,15 +350,23 @@ function safeGoldOreCell(bot, block) {
   return oreExposedOrClose(bot, block);
 }
 
-export function findSafeGoldOre(bot, maxDistance = 32) {
-  const matcher = (block) => GOLD_ORE_RE.test(normalizeName(block?.name));
-  const accept = (hit) => (validSafeOre(bot, GOLD_ORE_RE, hit) && safeGoldOreCell(bot, hit) ? hit : null);
+// Failed coal/gold veins share the iron blacklist (state.memory.unreachableIronOres,
+// TTL 5 min) so a blocked vein in one beat cannot be re-picked every beat.
+function safeOreWithBlacklist(bot, re, maxDistance, state, accept) {
+  const memory = state ? pruneUnreachableIronOres(unreachableIronOreMemory(state)) : null;
+  const matcher = (block) => re.test(normalizeName(block?.name));
+  const take = (hit) => {
+    if (!hit?.position) return null;
+    if (memory && ironOreBlacklisted(memory, hit.position)) return null;
+    return accept(hit) ? hit : null;
+  };
   try {
     if (typeof bot?.findBlocks === "function") {
       const positions = bot.findBlocks({ matching: matcher, maxDistance, count: 32 }) || [];
       for (const pos of positions) {
         const hit = blockAt(bot, pos.x, pos.y, pos.z);
-        if (accept(hit)) return hit;
+        const accepted = take(hit);
+        if (accepted) return accepted;
       }
     }
   } catch {
@@ -366,10 +374,30 @@ export function findSafeGoldOre(bot, maxDistance = 32) {
   }
   if (typeof bot?.findBlock !== "function") return null;
   try {
-    return accept(bot.findBlock({ matching: matcher, maxDistance }));
+    return take(bot.findBlock({ matching: matcher, maxDistance }));
   } catch {
     return null;
   }
+}
+
+export function findSafeGoldOre(bot, maxDistance = 32, state = null) {
+  return safeOreWithBlacklist(
+    bot,
+    GOLD_ORE_RE,
+    maxDistance,
+    state,
+    (hit) => validSafeOre(bot, GOLD_ORE_RE, hit) && safeGoldOreCell(bot, hit)
+  );
+}
+
+export function findSafeCoalOre(bot, maxDistance = 32, state = null) {
+  return safeOreWithBlacklist(
+    bot,
+    COAL_ORE_RE,
+    maxDistance,
+    state,
+    (hit) => validSafeOre(bot, COAL_ORE_RE, hit) && safeOreCell(bot, hit)
+  );
 }
 
 /** Hide nether_portal blocks from a legacy supply delegate until the core kit
@@ -680,9 +708,19 @@ function craftNicheDiggable(block) {
   return !!block && !isAirBlock(block) && !isWaterCraftBlock(block) && !PROBE_UNSAFE_RE.test(name) && !PROBE_NO_DIG_RE.test(name);
 }
 
-async function digCraftTableNiche(bot, ctx) {
+async function digCraftTableNiche(bot, ctx, digOptions = null) {
   const feet = flooredEntityPosition(bot?.entity?.position);
   if (!feet) return null;
+  // The niche is exactly the 2 blocks guardedDig → ensureStonePickaxeStep →
+  // craftEquipmentItem → ensureCraftingTable came back to dig. Re-entering the
+  // recraft ladder here is the recursive deadlock: the remainder of the worn
+  // stone pick (1..12 uses) is enough for these 2 cells, so mark the nested
+  // dig and never recraft from inside it.
+  const nestedOptions = {
+    ...(digOptions || {}),
+    skipPickaxeRecraft: true,
+    depth: (Number(digOptions?.depth) || 0) + 1,
+  };
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
     const head = { x: foot.x, y: foot.y + 1, z: foot.z };
@@ -694,7 +732,7 @@ async function digCraftTableNiche(bot, ctx) {
     if (!craftNicheDiggable(footBlock) && !craftNicheDiggable(headBlock)) continue;
     const below = blockAt(bot, foot.x, foot.y - 1, foot.z);
     if (!isSolidCraftSupport(below)) continue;
-    const dug = await digTunnelTarget(bot, ctx, foot);
+    const dug = await digTunnelTarget(bot, ctx, foot, nestedOptions);
     if (!dug?.ok) continue;
     const opened = blockAtPosition(bot, foot);
     const openedHead = blockAtPosition(bot, head);
@@ -769,12 +807,12 @@ async function relocateForCraft(bot, ctx, memory, why = "craft cell unusable") {
   };
 }
 
-async function placeUtilityBlock(bot, ctx, itemName, { niche = false } = {}) {
+async function placeUtilityBlock(bot, ctx, itemName, { niche = false, digOptions = null } = {}) {
   const candidates = supportedCraftPlacementCandidates(bot);
   let result = await tryPlaceSupportedBlock(bot, ctx, itemName, candidates);
   let nicheTarget = null;
   if (!result.ok && niche) {
-    nicheTarget = await digCraftTableNiche(bot, ctx);
+    nicheTarget = await digCraftTableNiche(bot, ctx, digOptions);
     if (nicheTarget) result = await tryPlaceSupportedBlock(bot, ctx, itemName, [nicheTarget], 1);
   }
   if (!result.ok && result.attempts === 0) {
@@ -825,7 +863,7 @@ function findWorldCraftingTable(bot, maxDistance = 16) {
   return found?.position && bad.has(craftTableKey(found.position)) ? null : found;
 }
 
-async function ensureCraftingTable(bot, ctx) {
+async function ensureCraftingTable(bot, ctx, digOptions = null) {
   let table = findWorldCraftingTable(bot, 16);
   if (table?.position) {
     table = blockAtPosition(bot, table.position) || table;
@@ -869,7 +907,7 @@ async function ensureCraftingTable(bot, ctx) {
 
   const memory = craftPlacementMemory(bot, ctx);
   const feetKey = craftPosKey(bot?.entity?.position);
-  const placed = await placeUtilityBlock(bot, ctx, "crafting_table", { niche: true });
+  const placed = await placeUtilityBlock(bot, ctx, "crafting_table", { niche: true, digOptions });
   if (placed.ok) {
     delete memory.failures[feetKey];
     return { ok: true, block: placed.block, placed: true };
@@ -956,10 +994,10 @@ async function reclaimCraftingTable(bot, ctx, tableBlock) {
   return !!dug?.ok && countExact(bot, "crafting_table") > before;
 }
 
-export async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1) {
+export async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1, digOptions = null) {
   const first = await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
   if (first?.ok) return first;
-  const tableReady = await ensureCraftingTable(bot, ctx).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  const tableReady = await ensureCraftingTable(bot, ctx, digOptions).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (!tableReady?.ok) {
     if (tableReady?.reason === "relocate-for-craft") return { ok: false, ...tableReady };
     return {
@@ -1069,28 +1107,6 @@ function validSafeOre(bot, re, block) {
   return !!block?.position && re.test(normalizeName(block?.name)) && safeOreCell(bot, block) && oreExposedOrClose(bot, block);
 }
 
-function findSafeOre(bot, re, maxDistance = 32) {
-  const looseMatcher = (block) => re.test(normalizeName(block?.name));
-  const validate = (hit) => (validSafeOre(bot, re, hit) ? hit : null);
-  try {
-    if (typeof bot?.findBlocks === "function") {
-      const positions = bot.findBlocks({ matching: looseMatcher, maxDistance, count: 32 }) || [];
-      for (const pos of positions) {
-        const hit = blockAt(bot, pos.x, pos.y, pos.z);
-        if (validate(hit)) return hit;
-      }
-    }
-  } catch {
-  }
-  if (typeof bot?.findBlock !== "function") return null;
-  try {
-    const hit = bot.findBlock({ matching: looseMatcher, maxDistance });
-    return validate(hit);
-  } catch {
-    return null;
-  }
-}
-
 function unreachableIronOreMemory(state) {
   const holder = state && typeof state === "object" ? state : {};
   holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
@@ -1116,7 +1132,7 @@ function ironOreBlacklisted(memory, position) {
   return false;
 }
 
-function collectIronVeinCells(bot, ore, radius = IRON_ORE_BLACKLIST_RADIUS) {
+function collectOreVeinCells(bot, ore, re = IRON_ORE_RE, radius = IRON_ORE_BLACKLIST_RADIUS) {
   const origin = {
     x: Math.floor(Number(ore?.position?.x)),
     y: Math.floor(Number(ore?.position?.y)),
@@ -1131,7 +1147,7 @@ function collectIronVeinCells(bot, ore, radius = IRON_ORE_BLACKLIST_RADIUS) {
     const cur = queue.shift();
     if (Math.hypot(cur.x - origin.x, cur.y - origin.y, cur.z - origin.z) > radius + 0.001) continue;
     const block = blockAt(bot, cur.x, cur.y, cur.z);
-    if (!block || !IRON_ORE_RE.test(normalizeName(block.name))) continue;
+    if (!block || !re.test(normalizeName(block.name))) continue;
     cells.push({ x: cur.x, y: cur.y, z: cur.z });
     for (let dx = -1; dx <= 1; dx += 1) {
       for (let dy = -1; dy <= 1; dy += 1) {
@@ -1142,7 +1158,7 @@ function collectIronVeinCells(bot, ore, radius = IRON_ORE_BLACKLIST_RADIUS) {
           const key = caveTargetKey(next);
           if (!key || seen.has(key)) continue;
           const neighbor = blockAt(bot, next.x, next.y, next.z);
-          if (!neighbor || !IRON_ORE_RE.test(normalizeName(neighbor.name))) continue;
+          if (!neighbor || !re.test(normalizeName(neighbor.name))) continue;
           seen.add(key);
           queue.push(next);
         }
@@ -1152,10 +1168,10 @@ function collectIronVeinCells(bot, ore, radius = IRON_ORE_BLACKLIST_RADIUS) {
   return cells;
 }
 
-function blacklistIronOreVein(bot, state, ore) {
+function blacklistOreVein(bot, state, ore, re = IRON_ORE_RE) {
   const memory = unreachableIronOreMemory(state);
   const now = Date.now();
-  const cells = collectIronVeinCells(bot, ore);
+  const cells = collectOreVeinCells(bot, ore, re);
   if (!cells.length && caveTargetKey(ore?.position)) {
     cells.push({ x: Math.floor(Number(ore.position.x)), y: Math.floor(Number(ore.position.y)), z: Math.floor(Number(ore.position.z)) });
   }
@@ -1171,6 +1187,10 @@ function blacklistIronOreVein(bot, state, ore) {
     for (const key of keys.slice(0, keys.length - IRON_ORE_BLACKLIST_MAX)) delete memory[key];
   }
   return cells.length;
+}
+
+function blacklistIronOreVein(bot, state, ore) {
+  return blacklistOreVein(bot, state, ore, IRON_ORE_RE);
 }
 
 // Far ore below Y=10 sits in the dark cave shelves the night descent falls
@@ -1267,7 +1287,7 @@ function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_
   return vein;
 }
 
-function rawIronDropTargets(bot, origin, maxDistance = IRON_DROP_VACUUM_RADIUS) {
+function dropTargets(bot, origin, itemRe, maxDistance = IRON_DROP_VACUUM_RADIUS) {
   const me = bot?.entity?.position;
   const out = [];
   const seen = new Set();
@@ -1279,7 +1299,7 @@ function rawIronDropTargets(bot, origin, maxDistance = IRON_DROP_VACUUM_RADIUS) 
     } catch {
       continue;
     }
-    if (normalizeName(dropped?.name) !== "raw_iron") continue;
+    if (!itemRe.test(normalizeName(dropped?.name))) continue;
     const pos = flooredEntityPosition(entity.position);
     if (!pos) continue;
     if (origin && Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) > maxDistance) continue;
@@ -1292,9 +1312,19 @@ function rawIronDropTargets(bot, origin, maxDistance = IRON_DROP_VACUUM_RADIUS) 
   return out.sort((a, b) => a.distance - b.distance).slice(0, IRON_VEIN_MAX_BLOCKS);
 }
 
-async function vacuumRawIronDrops(bot, ctx, origin) {
+function dropItemCount(bot, itemRe) {
+  return inventoryItems(bot).reduce(
+    (sum, item) => sum + (itemRe.test(normalizeName(item?.name)) ? Number(item.count) || 0 : 0),
+    0
+  );
+}
+
+// Guarded drops stay on the ground until the bot really walks onto them:
+// the pre/post inventory delta proves the pickup, a bare goto success does not.
+async function vacuumDrops(bot, ctx, origin, itemRe) {
+  const before = dropItemCount(bot, itemRe);
   let reached = 0;
-  for (const target of rawIronDropTargets(bot, origin)) {
+  for (const target of dropTargets(bot, origin, itemRe)) {
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, {
         type: "goto",
@@ -1311,8 +1341,16 @@ async function vacuumRawIronDrops(bot, ctx, origin) {
       if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
     }
   }
-  return reached;
+  const gained = Math.max(0, dropItemCount(bot, itemRe) - before);
+  return { reached, gained };
 }
+
+async function vacuumRawIronDrops(bot, ctx, origin) {
+  return (await vacuumDrops(bot, ctx, origin, /^raw_iron$/)).reached;
+}
+
+const COAL_DROP_RE = /^coal$/;
+const GOLD_DROP_RE = /^(raw_gold|gold_nugget)$/;
 
 function hostileVeinThreat(bot) {
   const me = bot?.entity?.position;
@@ -1395,7 +1433,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   });
 }
 
-async function mineOreStep(bot, ctx, ore, label) {
+export async function mineOreStep(bot, ctx, ore, label) {
   if (label === "iron-ore") return await mineIronOreVeinStep(bot, ctx, ore);
   const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
   if (dug.result) return dug.result;
@@ -1403,8 +1441,15 @@ async function mineOreStep(bot, ctx, ore, label) {
   if (dug?.ok) {
     const at = flooredEntityPosition(bot?.entity?.position);
     if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
-    return acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}`, { phase: "nether_prep", reason });
+    // guardedDig mines with noVacuum: the dropped coal/gold sits inside the
+    // fresh 1x2 pocket and must be walked onto, exactly like raw iron.
+    const dropRe = label === "coal-ore" ? COAL_DROP_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_DROP_RE : null;
+    const pickups = dropRe ? await vacuumDrops(bot, ctx, ore.position, dropRe) : null;
+    const pickupText = pickups ? ` drops=${pickups.gained}(${pickups.reached})` : "";
+    return acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}${pickupText}`, { phase: "nether_prep", reason });
   }
+  const oreRe = label === "coal-ore" ? COAL_ORE_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_ORE_RE : null;
+  if (oreRe) blacklistOreVein(bot, ctx?.state, ore, oreRe);
   return blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
@@ -1816,10 +1861,16 @@ function tunnelCellCheck(bot, foot) {
   return { safe: true };
 }
 
-async function digTunnelTarget(bot, ctx, foot) {
+export async function digTunnelTarget(bot, ctx, foot, options = {}) {
   let dug = 0;
   const head = { x: foot.x, y: foot.y + 1, z: foot.z };
-  for (const cell of [head, foot]) {
+  const cells = [head, foot];
+  // A one-block descent is a pathfinder drop move: getMoveDropDown checks the
+  // destination column's (curY+1, curY, curY-1) triple. With foot = curY-1 the
+  // missing upper cell is foot.y+2; leaving it closed makes the descent fail
+  // even though both body cells are open.
+  if (Number(options.vertical) < 0) cells.unshift({ x: foot.x, y: foot.y + 2, z: foot.z });
+  for (const cell of cells) {
     const block = blockAt(bot, cell.x, cell.y, cell.z);
     if (!block) return { ok: false, reason: "unloaded", message: `unloaded tunnel block ${cell.x},${cell.y},${cell.z}` };
     if (isAirBlock(block)) continue;
@@ -1827,7 +1878,7 @@ async function digTunnelTarget(bot, ctx, foot) {
     if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
       return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}` };
     }
-    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000 });
+    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000, ...options });
     if (mined.result) return { ok: false, reason: activatedReason(mined.reason), message: mined.message, result: mined.result };
     if (!mined.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "tunnel dig failed" };
     dug += mined.dug || 0;
@@ -1900,10 +1951,21 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   }
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
-  const dug = await digTunnelTarget(bot, ctx, foot);
+  const dug = await digTunnelTarget(bot, ctx, foot, { vertical });
   if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, foot };
   const moved = await moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical);
-  if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug, foot };
+  if (!moved?.ok) {
+    // A move that fails twice along the same bearing is a blocked tunnel, not
+    // a bad tick: rotate instead of returning rotate:false and waiting forever
+    // on the identical cell.
+    memory.moveFailures = memory.moveFailures && typeof memory.moveFailures === "object" ? memory.moveFailures : {};
+    const dirKey = dir?.name || String(memory.dirIndex);
+    memory.moveFailures[dirKey] = (Number(memory.moveFailures[dirKey]) || 0) + 1;
+    const rotate = memory.moveFailures[dirKey] >= 2;
+    if (rotate) delete memory.moveFailures[dirKey];
+    return { ok: false, rotate, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug, foot };
+  }
+  if (memory.moveFailures && typeof memory.moveFailures === "object") delete memory.moveFailures[dir?.name || String(memory.dirIndex)];
   return { ok: true, foot, dug: dug.dug };
 }
 
@@ -2046,10 +2108,10 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   while (advanced < shift) {
     const target = { x: cur.x, y: cur.y - 1, z: cur.z };
     if (!columnDescentPlanSafe(bot, cur, 1)) break;
-    const mined = await guardedDig(bot, ctx, target, { timeoutMs: 12000 });
+    const mined = await digTunnelTarget(bot, ctx, target, { vertical: -1 });
     if (mined.result) return mined.result;
     if (!mined?.ok) break;
-    dug += 1;
+    dug += mined.dug || 1;
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS })
     );
@@ -2744,6 +2806,88 @@ function stonePickTotalUses(bot) {
   );
 }
 
+const MINE_REACH = 4.2;
+
+function digStandCellOpen(bot, cell) {
+  const foot = blockAt(bot, cell.x, cell.y, cell.z);
+  const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
+  const floor = blockAt(bot, cell.x, cell.y - 1, cell.z);
+  if (!foot || !head || !floor) return false;
+  if (foot.boundingBox === "block" || head.boundingBox === "block") return false;
+  if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name))) return false;
+  if (floor.boundingBox !== "block" || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  return true;
+}
+
+function digStandDistance(target, stand) {
+  return Math.hypot(target.x + 0.5 - (stand.x + 0.5), target.y + 0.5 - stand.y, target.z + 0.5 - (stand.z + 0.5));
+}
+
+function digStandCandidates(bot, target) {
+  const out = [];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const dy of [1, 0, -1, 2]) {
+      const cell = { x: target.x + dx, y: target.y + dy, z: target.z + dz };
+      if (!digStandCellOpen(bot, cell)) continue;
+      const d = digStandDistance(target, cell);
+      if (d > MINE_REACH - 0.25) continue;
+      out.push({ ...cell, d });
+    }
+  }
+  return out.sort((a, b) => a.d - b.d);
+}
+
+// actions.js silently starts its own goto with pathfinder canDig=true when the
+// target is farther than 4.2m — that pathfinder leg equips the reserved iron
+// pick. Reach the target first with canDig=false, carving the 1x2 stand cell
+// with guardedDig (stone pick) only when there is no open stance nearby.
+async function approachDigTarget(bot, ctx, cell) {
+  const target = {
+    x: Math.floor(Number(cell.x)),
+    y: Math.floor(Number(cell.y)),
+    z: Math.floor(Number(cell.z)),
+  };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return { ok: false, message: "invalid dig target" };
+  const distance = () => blockCenterDistance(bot, { position: target });
+  if (distance() <= MINE_REACH) return { ok: true, already: true };
+  for (const stand of digStandCandidates(bot, target).slice(0, 2)) {
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5, range: 1.2, timeoutMs: 6000 })
+    );
+    if (moved?.ok !== false && distance() <= MINE_REACH) return { ok: true, goto: true };
+  }
+  const diggable = (b) =>
+    !!b && !isAirBlock(b) && !PROBE_UNSAFE_RE.test(normalizeName(b.name)) && !PROBE_NO_DIG_RE.test(normalizeName(b.name));
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const foot = { x: target.x + dx, y: target.y, z: target.z + dz };
+    const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+    const floor = blockAt(bot, foot.x, foot.y - 1, foot.z);
+    const footBlock = blockAtPosition(bot, foot);
+    const headBlock = blockAtPosition(bot, head);
+    if (!footBlock || !headBlock || !floor) continue;
+    if (floor.boundingBox !== "block" || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) continue;
+    if (!diggable(footBlock) || !diggable(headBlock)) continue;
+    let cleared = true;
+    for (const c of [head, foot]) {
+      if (isAirBlock(blockAtPosition(bot, c))) continue;
+      // Action "dig" here: the approach cut is not the ore "mine" beat and
+      // must not be mistaken for it by metrics/tests.
+      const dug = await guardedDig(bot, ctx, c, { timeoutMs: 8000, skipApproach: true, action: "dig" });
+      if (dug.result) return { ok: false, result: dug.result, message: dug.message };
+      if (!dug.ok && !isAirBlock(blockAtPosition(bot, c))) {
+        cleared = false;
+        break;
+      }
+    }
+    if (!cleared) continue;
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: foot.x + 0.5, y: foot.y, z: foot.z + 0.5, range: 1, timeoutMs: 6000 })
+    );
+    if (moved?.ok !== false && distance() <= MINE_REACH) return { ok: true, carved: true };
+  }
+  return { ok: false, message: "cannot reach the dig target with canDig=false" };
+}
+
 /**
  * Single wrapped block-dig executor. Ordinary rock never spends the reserved
  * iron pick while a stone pick is usable or craftable; a worn stone pick stops
@@ -2754,12 +2898,36 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   const block = blockAt(bot, cell.x, cell.y, cell.z);
   if (!block) return { ok: false, reason: "unloaded", dug: 0, message: "unloaded dig cell" };
   const name = normalizeName(block.name);
+  if (options.skipApproach !== true) {
+    const approach = await approachDigTarget(bot, ctx, cell);
+    if (approach.result) return { ok: false, reason: activatedReason(approach.result.reason), result: approach.result, dug: 0, message: approach.message };
+    if (!approach.ok) {
+      return { ok: false, reason: "approach-failed", dug: 0, message: approach.message || "dig target out of reach" };
+    }
+  }
   const ordinary = ORDINARY_DIG_RE.test(name);
+  const skipRecraft = options.skipPickaxeRecraft === true;
   let pick = null;
   if (ordinary) {
     const stone = bestStonePick(bot);
-    if (!stone || pickRemainingUses(stone) <= 12) {
-      const crafted = await ensureStonePickaxeStep(bot, ctx, IRON_PICK_RESERVE_USES, { stoneOnly: true });
+    if (skipRecraft) {
+      // The craft-niche dig uses whatever stone pick is still aboard (the
+      // 1..12-use remainder covers the 2 niche cells) and only falls back to
+      // iron/diamond for exactly these cells instead of re-entering the
+      // ensureStonePickaxeStep → craft → niche cycle.
+      pick = stone && pickRemainingUses(stone) > 0 ? stone : pickaxeForBlock(inventoryItems(bot), name);
+      if (!pick) {
+        return {
+          ok: false,
+          reason: "stone-pick-missing",
+          result: blocked("no usable pickaxe even for the crafting-table niche", { reason: "stone-pick-missing" }),
+          dug: 0,
+          message: "no pickaxe for the crafting-table niche",
+        };
+      }
+    } else if (!stone || pickRemainingUses(stone) <= 12) {
+      const depth = Math.max(0, Number(options.depth) || 0);
+      const crafted = await ensureStonePickaxeStep(bot, ctx, IRON_PICK_RESERVE_USES, { stoneOnly: true, depth });
       if (crafted) {
         return { ok: false, reason: "pick-recraft", result: crafted, dug: 0, message: crafted.message || "stone pick recrafted" };
       }
@@ -2934,27 +3102,28 @@ export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require
   return null;
 }
 
-async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false } = {}) {
+async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false, depth = 0 } = {}) {
   if (stoneOnly) {
     if (stonePickTotalUses(bot) >= minUses) return null;
   } else if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) {
     return null;
   }
   if (!stonePickCraftPossible(bot)) return null;
+  const craftOptions = { depth: Math.max(0, Number(depth) || 0) + 1 };
   if (countExact(bot, "stick") < 2) {
     if (countInventoryRegex(bot, /_planks$/) < 2) {
       const plankName = plankCraftFromLog(bot);
       if (!plankName) return null;
-      const planks = await craftEquipmentItem(bot, ctx, plankName, 4);
+      const planks = await craftEquipmentItem(bot, ctx, plankName, 4, craftOptions);
       if (!planks?.ok) return relocateCraftStage(planks) || blocked(`stone pick plank craft failed: ${planks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
     }
     if (countInventoryRegex(bot, /_planks$/) >= 2) {
-      const sticks = await craftEquipmentItem(bot, ctx, "stick", 2);
+      const sticks = await craftEquipmentItem(bot, ctx, "stick", 2, craftOptions);
       if (!sticks?.ok) return relocateCraftStage(sticks) || blocked(`stone pick stick craft failed: ${sticks?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
     }
   }
   if (countExact(bot, "stick") < 2) return null;
-  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1);
+  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1, craftOptions);
   if (crafted?.ok) return acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" });
   return relocateCraftStage(crafted) || blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
 }
@@ -3015,7 +3184,7 @@ async function overworldIronArmorStep(bot, ctx) {
   // furnace and avoids one-ore/one-coal drip smelting.
   const coalStock = count(snapshot, bot, "coal") + count(snapshot, bot, "charcoal");
   if (coalStock < PORTAL_SUPPLY_MIN.coal) {
-    const coalOre = findSafeOre(bot, COAL_ORE_RE, 32);
+    const coalOre = findSafeCoalOre(bot, 32, ctx.state);
     if (coalOre?.position) return await mineOreStep(bot, ctx, coalOre, "coal-ore");
   }
 
@@ -3033,7 +3202,7 @@ async function overworldIronArmorStep(bot, ctx) {
   const smelt = await smeltIronIfPossible(bot, ctx, deficit, nextCost);
   if (smelt && !smelt.unmet) return smelt;
   if (smelt?.unmet === "fuel") {
-    const coal = findSafeOre(bot, COAL_ORE_RE, 32);
+    const coal = findSafeCoalOre(bot, 32, ctx.state);
     if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
   }
 
@@ -3063,14 +3232,75 @@ async function overworldIronArmorStep(bot, ctx) {
   return await ironTunnelBandStep(bot, ctx);
 }
 
+function findGravelForSupply(bot, maxDistance = 24) {
+  try {
+    const hit = bot?.findBlock?.({ matching: (block) => normalizeName(block?.name) === "gravel", maxDistance });
+    const raw = hit?.position || hit;
+    if (raw && [raw.x, raw.y, raw.z].every((v) => Number.isFinite(Number(v)))) {
+      return { x: Math.floor(Number(raw.x)), y: Math.floor(Number(raw.y)), z: Math.floor(Number(raw.z)) };
+    }
+  } catch {
+    /* gravel scan is best-effort */
+  }
+  return null;
+}
+
+// The wood reserve is a surface contract. Underground the recovery must climb
+// out (the portal stage owns the bounded ascent), never sit on supply-wood.
+async function ascendForSupply(bot, ctx) {
+  let ascendToSurface = null;
+  try {
+    ({ ascendToSurface } = await import("../overworld/portal.js"));
+  } catch {
+    return null;
+  }
+  if (typeof ascendToSurface !== "function") return null;
+  const up = await ascendToSurface(bot, ctx, 8);
+  if (up?.recovery) return up.recovery;
+  if (/^surface/.test(String(up?.message || ""))) {
+    return acted(`surfaced for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
+  }
+  if (up?.ok) return acted(`surfacing for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
+  return waiting(`surface ascent for the portal supply: ${up?.message || "in progress"}`, {
+    phase: "nether_prep",
+    reason: "supply-surface-ascent",
+  });
+}
+
+async function shiftForSupplyScout(bot, ctx, label) {
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return null;
+  const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const idx = Math.max(0, Number(state._supplyScoutDir) || 0) % dirs.length;
+  state._supplyScoutDir = (idx + 1) % dirs.length;
+  const [dx, dz] = dirs[idx];
+  const moved = await withoutPathDigging(bot, () =>
+    runEquipmentAction(bot, ctx, {
+      type: "goto",
+      x: me.x + dx * 12,
+      y: me.y,
+      z: me.z + dz * 12,
+      range: 3,
+      timeoutMs: 9000,
+      allowWet: true,
+    })
+  );
+  if (!moved?.ok) return null;
+  return acted(`shifted 12m to scout ${label}`, { phase: "nether_prep", reason: `supply-${label}-scout` });
+}
+
 /**
  * One bounded beat of overworld portal-supply recovery. It only uses materials
  * already in the world/inventory and reports `waiting` (never a fake done) until
- * the shared contract is satisfied.
+ * the shared contract is satisfied. Every deficit maps to real world work:
+ * tunneling/smelting for iron, a surface climb for wood, gravel digging for
+ * flint, and independent bucket/table crafts.
  */
 async function portalSupplyRecoveryStep(bot, ctx, supply) {
   if (!supply || supply.ready) return null;
   const snapshot = ctx.snapshot;
+  const onSurface = Number(bot?.entity?.position?.y) >= 55;
 
   if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
     const ingots = count(snapshot, bot, "iron_ingot");
@@ -3085,13 +3315,19 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
       const smelt = await smeltIronIfPossible(bot, ctx, 3, 3);
       if (smelt && !smelt.unmet) return smelt;
       if (smelt?.unmet === "fuel") {
-        const coal = findSafeOre(bot, COAL_ORE_RE, 32);
+        const coal = findSafeCoalOre(bot, 32, ctx.state);
         if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
       }
     }
     const ore = findSafeIronOre(bot, 32, ctx.state);
     if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
-    return waiting(`iron pick reserve ${supply.ironPickUses}/${IRON_PICK_RESERVE_USES} — no reachable iron yet`, {
+    // No visible vein is not a dead end: the iron band tunnel digs toward one,
+    // smelts and recrafts the reserve instead of waiting supply-iron-pickaxe.
+    if (hasIronTunnelPick(bot) || stonePickCraftPossible(bot)) {
+      const tunnel = await ironTunnelBandStep(bot, ctx);
+      if (tunnel) return tunnel;
+    }
+    return waiting(`iron pick reserve ${supply.ironPickUses}/${IRON_PICK_RESERVE_USES} — no pick to tunnel for iron yet`, {
       phase: "nether_prep",
       reason: "supply-iron-pickaxe",
     });
@@ -3100,6 +3336,10 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
   if (supply.stonePickUses < STONE_PICK_ASCENT_USES) {
     const crafted = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
     if (crafted) return crafted;
+    if (!stonePickCraftPossible(bot) && !onSurface) {
+      const up = await ascendForSupply(bot, ctx);
+      if (up) return up;
+    }
     if (supply.stonePickUses < STONE_PICK_NETHER_USES && !stonePickCraftPossible(bot)) {
       return waiting(`stone pick supply ${supply.stonePickUses}/${STONE_PICK_ASCENT_USES} — no wood/cobble`, {
         phase: "nether_prep",
@@ -3108,11 +3348,15 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     }
   }
 
-  const onSurface = Number(bot?.entity?.position?.y) >= 55;
   if (supply.woodUnits < PORTAL_SUPPLY_MIN.woodUnits) {
     if (onSurface) {
       const gathered = await gatherSurfaceLogs(bot, ctx, 3);
       if (gathered) return gathered;
+      const shifted = await shiftForSupplyScout(bot, ctx, "wood");
+      if (shifted) return shifted;
+    } else {
+      const up = await ascendForSupply(bot, ctx);
+      if (up) return up;
     }
     return waiting(`wood reserve ${supply.woodUnits}/${PORTAL_SUPPLY_MIN.woodUnits} planks-equivalent`, {
       phase: "nether_prep",
@@ -3136,11 +3380,26 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     }
   }
 
-  if (supply.craftingTables < PORTAL_SUPPLY_MIN.craftingTables && countInventoryRegex(bot, /_planks$/) >= 4) {
-    const crafted = await craftEquipmentItem(bot, ctx, "crafting_table", 1);
-    if (crafted?.ok) return acted("crafted a spare crafting_table for the nether", { phase: "nether_prep", reason: "craft-supply-table" });
-    const relocated = relocateCraftStage(crafted);
-    if (relocated) return relocated;
+  // A missing bench is craftable from logs even when the stick count is already
+  // satisfied: planks first, then the 3x3 crafting_table.
+  if (supply.craftingTables < PORTAL_SUPPLY_MIN.craftingTables) {
+    let planks = countInventoryRegex(bot, /_planks$/);
+    if (planks < 4) {
+      const plankName = plankCraftFromLog(bot);
+      if (plankName) {
+        const crafted = await craftEquipmentItem(bot, ctx, plankName, Math.max(1, 4 - planks));
+        if (crafted?.ok) return acted(`crafted ${plankName} for the missing crafting_table`, { phase: "nether_prep", reason: "craft-supply-planks" });
+        const relocated = relocateCraftStage(crafted);
+        if (relocated) return relocated;
+      }
+      planks = countInventoryRegex(bot, /_planks$/);
+    }
+    if (planks >= 4) {
+      const crafted = await craftEquipmentItem(bot, ctx, "crafting_table", 1);
+      if (crafted?.ok) return acted("crafted a spare crafting_table for the nether", { phase: "nether_prep", reason: "craft-supply-table" });
+      const relocated = relocateCraftStage(crafted);
+      if (relocated) return relocated;
+    }
   }
 
   if (supply.cobble < PORTAL_SUPPLY_MIN.cobblestone) {
@@ -3155,11 +3414,16 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     if (collected?.ok) return acted(`gathering cobblestone for the portal reserve ${supply.cobble}/${PORTAL_SUPPLY_MIN.cobblestone}`, { phase: "nether_prep", reason: "supply-cobblestone" });
   }
 
+  // Empty buckets are their own deficit: a carried water_bucket + 3 ingots must
+  // still yield the refill bucket even though the water check is satisfied.
+  if (supply.buckets < PORTAL_SUPPLY_MIN.buckets && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
+    const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
+    if (crafted?.ok) return acted("crafted a bucket for the portal supply", { phase: "nether_prep", reason: "supply-bucket" });
+    const relocated = relocateCraftStage(crafted);
+    if (relocated) return relocated;
+  }
+
   if (supply.waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets) {
-    if (supply.buckets < PORTAL_SUPPLY_MIN.buckets && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
-      const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
-      if (crafted?.ok) return acted("crafted a bucket for the portal supply", { phase: "nether_prep", reason: "supply-bucket" });
-    }
     if (countExact(bot, "bucket") >= 1) {
       const source = findWaterSourceForSupply(bot, 24);
       if (source) {
@@ -3179,9 +3443,31 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     }
   }
 
-  if (!supply.lighter && count(snapshot, bot, "flint") >= 1 && count(snapshot, bot, "iron_ingot") >= 1 && ctx.mcData?.itemsByName?.flint_and_steel) {
-    const crafted = await craftEquipmentItem(bot, ctx, "flint_and_steel", 1);
-    if (crafted?.ok) return acted("crafted flint_and_steel for the portal supply", { phase: "nether_prep", reason: "supply-lighter" });
+  if (!supply.lighter) {
+    if (count(snapshot, bot, "flint") >= 1 && count(snapshot, bot, "iron_ingot") >= 1 && ctx.mcData?.itemsByName?.flint_and_steel) {
+      const crafted = await craftEquipmentItem(bot, ctx, "flint_and_steel", 1);
+      if (crafted?.ok) return acted("crafted flint_and_steel for the portal supply", { phase: "nether_prep", reason: "supply-lighter" });
+      const relocated = relocateCraftStage(crafted);
+      if (relocated) return relocated;
+    } else if (count(snapshot, bot, "flint") < 1) {
+      // Flint comes from gravel. Dig up to three nearby gravel cubes; when the
+      // scan is empty, shift the scout and let the next beat rescan.
+      let dug = 0;
+      for (let i = 0; i < 3; i += 1) {
+        const gravel = findGravelForSupply(bot, 24);
+        if (!gravel) break;
+        const result = await withoutPathDigging(bot, () =>
+          runEquipmentAction(bot, ctx, { type: "dig", x: gravel.x, y: gravel.y, z: gravel.z, timeoutMs: 8000 })
+        );
+        if (!result?.ok) break;
+        dug += 1;
+      }
+      if (dug > 0) {
+        return acted(`dug ${dug} gravel for flint (flint=${count(snapshot, bot, "flint")})`, { phase: "nether_prep", reason: "supply-flint" });
+      }
+      const shifted = await shiftForSupplyScout(bot, ctx, "gravel");
+      if (shifted) return shifted;
+    }
   }
 
   return waiting(`portal supply incomplete: ${supply.missing.join("+") || "none"}`, {
@@ -3262,14 +3548,8 @@ export async function equipmentStep(bot, ctx) {
       return relocateCraftStage(crafted) || blocked(`${piece.name} craft failed: ${crafted?.message || "no result"}`, { reason: "armor-craft-failed" });
     }
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
-      const ore = findSafeGoldOre(bot, 32);
-      if (ore?.position) {
-        const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
-        if (dug.result) return dug.result;
-        return dug?.ok
-          ? acted("mining safe gold ore", { phase: "nether_prep", reason: "mine-gold-ore" })
-          : blocked(`gold ore dig failed: ${dug?.message || "no route"}`, { reason: "gold-ore-unreachable" });
-      }
+      const ore = findSafeGoldOre(bot, 32, ctx.state);
+      if (ore?.position) return await mineOreStep(bot, ctx, ore, "nether_gold_ore");
       return blocked("gold helmet missing and no safe gold ore", { reason: "gold-shortage" });
     }
     return blocked(`expedition kit incomplete: ${before.missing.join("+")}`, { reason: "kit-shortage" });
