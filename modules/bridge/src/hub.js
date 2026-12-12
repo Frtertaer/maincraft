@@ -427,8 +427,10 @@ export class BridgeHub {
       if (prev.done) this.ack(s, requestId, prev.result);
       return; // ещё исполняется — ack придёт, когда будет готов
     }
-    // режим переключает сам хаб; в clean команды, меняющие мир, не доходят ни до лимита, ни до обработчиков
-    if (t === "control.mode") return this.settleNow(s, requestId, this.setMode(d.mode, "control"));
+    // режим переключает сам хаб; в clean команды, меняющие мир, не доходят ни до лимита, ни до обработчиков.
+    // Если у control.mode есть обработчик (хаб — прокси show-сервиса), режим решает вышестоящий сервер: команда
+    // уходит обработчику, а свой режим хаб берёт из mode.state сверху (setMode с источником upstream).
+    if (t === "control.mode" && !this.controls["control.mode"]) return this.settleNow(s, requestId, this.setMode(d.mode, "control"));
     if (GATED.includes(t) && !this.isShow()) {
       this.stats.cleanRefused++;
       return this.settleNow(s, requestId, { ok: false, reason: "clean_mode" });

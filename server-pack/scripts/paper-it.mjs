@@ -319,6 +319,11 @@ async function main() {
     const done = listen && (await server.waitLine(/Done \(([\d.,]+)s\)!/, { timeoutMs: 240000 }));
     check("сервер запустился, плагин слушает мост", listen && done, server.lines.slice(-15).map((l) => l.line).join("\n"));
     if (!listen || !done) throw new Error("сервер не запустился");
+    // версия в plugin.yml = версия сборки (имя jar): в M9 нашёлся jar 0.5.0 с plugin.yml 0.4.0
+    const jarVersion = /^MaincraftBridge-(.+)\.jar$/.exec(basename(plugin))[1];
+    const enabling = server.lines.find((l) => /Enabling MaincraftBridge v(\S+)/.test(l.line));
+    const loadedVersion = enabling ? /Enabling MaincraftBridge v(\S+)/.exec(enabling.line)[1] : null;
+    check(`Paper загрузил плагин той же версии, что сборка (${jarVersion})`, loadedVersion === jarVersion, `в plugin.yml: ${loadedVersion}`);
     const url = listen.m[1];
     metrics.bootS = Math.round((Date.now() - t0) / 100) / 10;
     metrics.paperDoneS = Number(done.m[1].replace(",", "."));

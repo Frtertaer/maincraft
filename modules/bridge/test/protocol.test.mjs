@@ -66,7 +66,7 @@ test("utf8Length совпадает с Buffer.byteLength на случайных
 });
 
 test("роли: overlay только читает и без telemetry; app пишет control.*; tool читает всё без control", () => {
-  assert.deepEqual(grantedChannels("overlay"), ["world", "bot", "warden", "director", "persona", "chaos", "mode"]);
+  assert.deepEqual(grantedChannels("overlay"), ["world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"]);
   assert.deepEqual(grantedChannels("overlay", ["world", "telemetry", "control"]), ["world"]);
   assert.ok(grantedChannels("app").includes("control"));
   assert.ok(!grantedChannels("tool").includes("control"));
@@ -80,6 +80,7 @@ test("роли: overlay только читает и без telemetry; app пи�
   assert.equal(canWrite("overlay", "control.mode"), false);
   assert.equal(canWrite("tool", "control.mode"), false);
   assert.equal(channelOf("world.delta"), "world");
+  assert.equal(channelOf("donation.event"), "donation");
   assert.equal(channelOf("welcome"), null);
   assert.equal(channelOf("batch"), null);
   for (const r of Object.values(ROLES)) for (const ch of r.read) assert.ok(typeof ch === "string");

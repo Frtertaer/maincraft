@@ -1,0 +1,317 @@
+{
+  "generatedAt": "2026-12-12T05:27:18.279Z",
+  "node": "v22.23.5",
+  "pass": true,
+  "runs": [
+    {
+      "source": "live",
+      "seconds": 20,
+      "mobs": null,
+      "donationsPerSec": null,
+      "speed": 1,
+      "skipped": {
+        "skipped": 0,
+        "skipMs": 0
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.4,
+        "fps": 60.00280246617022,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.2,
+          "p95": 0.5,
+          "p99": 0.9,
+          "max": 2.4,
+          "mean": 0.19
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.8,
+        "worstWorkMs": 2.4
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 387,
+        "p50": 0.4,
+        "p95": 6.17,
+        "p99": 7,
+        "max": 7.8
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 191,
+      "simTickMsMax": 0.2,
+      "entities": 21,
+      "feed": {
+        "messages": 596,
+        "donations": 96,
+        "chaos": 9
+      },
+      "donations": {
+        "pushed": 103,
+        "accounted": 95,
+        "pending": 8,
+        "cards": 40,
+        "summaries": 4,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 10,
+        "finished": 10,
+        "active": 0,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 9,
+        "finishedInWindow": 9,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": 103,
+          "received": 103,
+          "pushed": 103
+        },
+        "chaos": {
+          "sent": 10,
+          "received": 10,
+          "applied": 10
+        }
+      },
+      "panels": {
+        "taunts": 2,
+        "cards": 4,
+        "threats": 22,
+        "scenes": 0
+      },
+      "layerRedraws": {
+        "hud": 45,
+        "menaceLabel": 3,
+        "threat": 22,
+        "board": 10,
+        "vote": 0,
+        "taunt": 2,
+        "card": 4,
+        "log": 0,
+        "counter": 2,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 201.65,
+        "script": 15.36,
+        "layout": 0,
+        "style": 0
+      },
+      "service": {
+        "nodeCpuPct": 4,
+        "eventLoopP99Ms": 1.36,
+        "eventLoopMaxMs": 9.96,
+        "relayMs": {
+          "samples": 10,
+          "p50": 0,
+          "p99": 1,
+          "max": 1
+        },
+        "clients": 2,
+        "upstreamReconnects": 0
+      },
+      "delivery": {
+        "donations": {
+          "published": 103,
+          "worker": 103
+        },
+        "chaos": {
+          "published": 11,
+          "worker": 11
+        },
+        "link": {
+          "state": "open",
+          "changes": [
+            {
+              "state": "connecting",
+              "code": null,
+              "at": 132
+            },
+            {
+              "state": "open",
+              "code": null,
+              "at": 137
+            }
+          ]
+        },
+        "worldEntities": 21
+      },
+      "scenario": "live-nominal",
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    },
+    {
+      "source": "live",
+      "seconds": 20,
+      "mobs": null,
+      "donationsPerSec": null,
+      "speed": 1,
+      "skipped": {
+        "skipped": 0,
+        "skipMs": 0
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.6,
+        "fps": 60.00220191566663,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.2,
+          "p95": 0.7,
+          "p99": 1.1,
+          "max": 1.8,
+          "mean": 0.27
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.8,
+        "worstWorkMs": 1.8
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 384,
+        "p50": 0.6,
+        "p95": 6.4,
+        "p99": 7.4,
+        "max": 9.5
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 529,
+      "simTickMsMax": 0.1,
+      "entities": 101,
+      "feed": {
+        "messages": 930,
+        "donations": 399,
+        "chaos": 40
+      },
+      "donations": {
+        "pushed": 438,
+        "accounted": 390,
+        "pending": 48,
+        "cards": 40,
+        "summaries": 39,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 43,
+        "finished": 43,
+        "active": 0,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 40,
+        "finishedInWindow": 40,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": 438,
+          "received": 438,
+          "pushed": 438
+        },
+        "chaos": {
+          "sent": 43,
+          "received": 43,
+          "applied": 43
+        }
+      },
+      "panels": {
+        "taunts": 7,
+        "cards": 4,
+        "threats": 22,
+        "scenes": 0
+      },
+      "layerRedraws": {
+        "hud": 45,
+        "menaceLabel": 3,
+        "threat": 22,
+        "board": 43,
+        "vote": 0,
+        "taunt": 7,
+        "card": 4,
+        "log": 0,
+        "counter": 2,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 245.68,
+        "script": 20.96,
+        "layout": 0,
+        "style": 0
+      },
+      "service": {
+        "nodeCpuPct": 4.2,
+        "eventLoopP99Ms": 1.57,
+        "eventLoopMaxMs": 3.01,
+        "relayMs": {
+          "samples": 40,
+          "p50": 1,
+          "p99": 2,
+          "max": 2
+        },
+        "clients": 2,
+        "upstreamReconnects": 0
+      },
+      "delivery": {
+        "donations": {
+          "published": 439,
+          "worker": 439
+        },
+        "chaos": {
+          "published": 43,
+          "worker": 43
+        },
+        "link": {
+          "state": "open",
+          "changes": [
+            {
+              "state": "connecting",
+              "code": null,
+              "at": 118
+            },
+            {
+              "state": "open",
+              "code": null,
+              "at": 120
+            }
+          ]
+        },
+        "worldEntities": 101
+      },
+      "scenario": "live-heavy",
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    }
+  ]
+}

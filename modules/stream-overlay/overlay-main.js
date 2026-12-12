@@ -3,7 +3,9 @@
  *   source=stress   — источник событий: встроенная симуляция нагрузки в Web Worker (по умолчанию)
  *   source=sandbox  — песочница хаоса в Web Worker: поток зрителей → ChaosDirector → мир охотника
  *                     (ИИ-Директор, личности Системы A без LLM, Варден), риск Hardcore Governor.
- *                     Живой мост к приложению и серверу — тот же формат событий (M5)
+ *   source=live     — живой мост (M9): клиент роли overlay в Web Worker к show-сервису (по умолчанию тот же
+ *                     адрес, путь /api/v1/bridge) или к плагину; token — токен роли overlay, bridge — свой адрес
+ *                     ws:// или wss://. Show-сервис отдаёт оверлей по /overlay?token=…
  *   mobs=20, dps=4  — число мобов и средняя частота донатов в секунду (для stress)
  *   seed=1          — сид симуляции или песочницы
  *   variant=limiter — режиссёр песочницы: limiter | riskless | naive | none
@@ -21,7 +23,7 @@ import { FrameProfiler, EventLoopMonitor, Interpolator, RafBatcher } from "../te
 
 const params = new URLSearchParams(location.search);
 const source = params.get("source") ?? "stress";
-if (source !== "stress" && source !== "sandbox") throw new Error(`неизвестный источник событий оверлея: ${source}`);
+if (source !== "stress" && source !== "sandbox" && source !== "live") throw new Error(`неизвестный источник событий оверлея: ${source}`);
 const num = (name, def) => {
   const v = params.get(name);
   return v === null || v === "" ? def : Number(v);
@@ -46,6 +48,7 @@ let ready = null;
 let feedCounts = null;
 let baseCounts = null;
 let frameNow = 0;
+let lastEntities = null; // сущностей в последнем снапшоте живого источника (бенчмарк сверяет с миром плагина)
 const received = { donation: 0, chaos: 0 }; // событий пришло от воркера (сквозная сверка с его счётчиками)
 
 // Батчер без собственного планирования: flush вызывается в начале каждого кадра.
@@ -53,8 +56,18 @@ const batcher = new RafBatcher((_keyed, list) => {
   for (const ev of list) renderer.applyEvent(ev, frameNow);
 }, { schedule: () => {} });
 
-const worker = new Worker(new URL("./src/sim-worker.js", import.meta.url), { type: "module" });
+const worker =
+  source === "live" ? new Worker(new URL("./src/live-worker.js", import.meta.url), { type: "module" }) : new Worker(new URL("./src/sim-worker.js", import.meta.url), { type: "module" });
+let link = source === "live" ? { state: "connecting", since: performance.now() } : null;
+const linkChanges = []; // история состояний связи живого источника (бенчмарк проверяет, что разрывов не было)
 worker.onmessage = ({ data }) => {
+  if (data.link) {
+    link = { ...data.link, since: performance.now() };
+    linkChanges.push({ state: link.state, code: link.code ?? null, at: Math.round(link.since) });
+    if (linkChanges.length > 50) linkChanges.shift();
+    window.__overlayLink = { state: link.state, changes: linkChanges };
+    return;
+  }
   if (data.ready) {
     renderer.setKinds(data.kinds);
     ready = { skipped: data.skipped, skipMs: data.skipMs };
@@ -68,9 +81,10 @@ worker.onmessage = ({ data }) => {
     lastSnapAt = performance.now();
     ticks++;
     if (data.simMs > simMsMax) simMsMax = data.simMs;
+    if (typeof data.n === "number") lastEntities = data.n;
     worker.postMessage({ recycle: data.snapshot }, [data.snapshot.buffer]);
   }
-  if (data.counts) feedCounts = data.counts;
+  if (data.counts) feedCounts = window.__overlayFeedCounts = data.counts;
   if (data.events) {
     events += data.events.length;
     for (const ev of data.events) {
@@ -79,7 +93,11 @@ worker.onmessage = ({ data }) => {
     }
   }
 };
-if (source === "sandbox") {
+if (source === "live") {
+  const token = params.get("token") ?? "";
+  const url = params.get("bridge") ?? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/bridge`;
+  worker.postMessage({ start: { url, token } });
+} else if (source === "sandbox") {
   const stream = {};
   if (params.has("dpm")) stream.donationsPerMin = num("dpm", 3);
   if (params.has("raid")) stream.raidEveryMin = num("raid", 20);
@@ -102,6 +120,13 @@ function frame(ts) {
   batcher.flush();
   const alpha = Math.min(1, Math.max(0, (frameNow - lastSnapAt) / 50));
   renderer.render(interp.sample(alpha), frameNow);
+  if (link && link.state !== "open" && frameNow - link.since > 2000) {
+    // связь с сервером потеряна дольше 2 с: зритель видит, что радар и HUD не обновляются
+    const ctx = renderer.ctx;
+    ctx.font = "700 18px sans-serif";
+    ctx.fillStyle = "#ff5252";
+    ctx.fillText(link.code === 4401 ? "оверлей: токен не принят" : "оверлей: нет связи с сервером", 24, 40);
+  }
   if (showStats) {
     const ctx = renderer.ctx;
     ctx.font = "600 14px monospace";
@@ -170,6 +195,7 @@ function startBench() {
         simTicks: ticks - t0.ticks,
         simEvents: events - t0.events,
         simTickMsMax: Math.round(simMsMax * 1000) / 1000,
+        entities: lastEntities,
         feed: delta(feedCounts, t0.counts),
         donations: {
           pushed: renderer.queue.pushed,

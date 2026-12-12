@@ -34,7 +34,7 @@ public final class Protocol {
     public static final int CLOSE_UNAUTHORIZED = 4401;
     public static final int CLOSE_TIMEOUT = 4408;
 
-    public static final List<String> CHANNELS = List.of("world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "control");
+    public static final List<String> CHANNELS = List.of("world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "donation", "control");
 
     /** Режимы сервера: clean — честный забег (только телеметрия и оверлей), show — шоу (Директор, воздействия, донаты). */
     public static final List<String> MODES = List.of("clean", "show");
@@ -44,22 +44,24 @@ public final class Protocol {
     public static final Set<String> GATED = Set.of("control.chaos", "control.director");
 
     /** Тип сообщения сервера → канал. */
-    public static final Map<String, String> SERVER_TYPES = Map.of(
-            "world.keyframe", "world",
-            "world.delta", "world",
-            "bot.status", "bot",
-            "warden.state", "warden",
-            "director.state", "director",
-            "persona.update", "persona",
-            "chaos.event", "chaos",
-            "telemetry.server", "telemetry",
-            "mode.state", "mode",
-            "control.ack", "control");
+    public static final Map<String, String> SERVER_TYPES = Map.ofEntries(
+            Map.entry("world.keyframe", "world"),
+            Map.entry("world.delta", "world"),
+            Map.entry("bot.status", "bot"),
+            Map.entry("warden.state", "warden"),
+            Map.entry("director.state", "director"),
+            Map.entry("persona.update", "persona"),
+            Map.entry("chaos.event", "chaos"),
+            Map.entry("telemetry.server", "telemetry"),
+            Map.entry("mode.state", "mode"),
+            // донаты публикует show-сервис (очередь донатов); плагин канал знает, но сам в него не пишет
+            Map.entry("donation.event", "donation"),
+            Map.entry("control.ack", "control"));
 
     public record Role(List<String> read, Set<String> write) {}
 
     public static final Map<String, Role> ROLES = Map.of(
-            "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode"), Set.of()),
+            "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"), Set.of()),
             "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot", "control.mode")),
             "tool", new Role(CHANNELS, Set.of()));
 

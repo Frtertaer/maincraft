@@ -441,3 +441,42 @@ test("режим: clean по умолчанию отсекает команды 
   assert.equal(hub.mode, "show");
   assert.throws(() => hub.initMode("party"), /clean или show/);
 });
+
+test("прокси режима: control.mode с обработчиком уходит наверх, свой режим хаб берёт из mode.state сверху", async () => {
+  const sent = [];
+  let release;
+  const { hub } = makeHub({
+    controls: {
+      "control.mode": (d) => {
+        sent.push(d.mode);
+        return new Promise((r) => (release = r));
+      },
+      "control.chaos": () => ({ ok: true }),
+    },
+  });
+  const acks = (conn) => conn.take().filter((m) => m.t === "control.ack").map((m) => m.d);
+  const app = connect(hub, "tok-app");
+  app.conn.take();
+  send(hub, app.client, "control.mode", { requestId: "p1", mode: "show" });
+  assert.deepEqual(sent, ["show"], "команда ушла обработчику, а не в setMode");
+  assert.equal(hub.mode, "clean", "до ответа сверху режим не меняется");
+  assert.deepEqual(acks(app.conn), []);
+  send(hub, app.client, "control.mode", { requestId: "p1", mode: "show" });
+  assert.deepEqual(sent, ["show"], "повтор requestId не уходит наверх второй раз");
+  // сверху пришёл mode.state — сервис зеркалит его в свой хаб
+  hub.setMode("show", "upstream");
+  release({ ok: true, data: { mode: "show", label: "SHOW MODE", changed: true } });
+  await new Promise((r) => setImmediate(r));
+  const [a] = acks(app.conn);
+  assert.equal(a.requestId, "p1");
+  assert.equal(a.ok, true);
+  assert.equal(a.data.mode, "show");
+  assert.equal(hub.mode, "show");
+  assert.equal(hub.modeState().source, "upstream");
+  // в show команды мира проходят к обработчикам; режим по-прежнему гейтит их локально
+  send(hub, app.client, "control.chaos", { requestId: "c1", effect: "taunt" });
+  assert.equal(acks(app.conn)[0].ok, true);
+  hub.setMode("clean", "upstream");
+  send(hub, app.client, "control.chaos", { requestId: "c2", effect: "taunt" });
+  assert.deepEqual(acks(app.conn), [{ requestId: "c2", ok: false, reason: "clean_mode" }]);
+});

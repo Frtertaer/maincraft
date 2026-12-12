@@ -104,7 +104,7 @@ test("неверный токен: клиент останавливается �
     const ov = new BridgeClient({ url: srv.url, token: token("overlay"), role: "overlay" });
     ov.start();
     await until(() => ov.state === "open", 3000, "overlay");
-    assert.deepEqual(ov.welcome.channels, ["world", "bot", "warden", "director", "persona", "chaos", "mode"]);
+    assert.deepEqual(ov.welcome.channels, ["world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"]);
     const ack = await ov.control("control.chaos", { effect: "nemesis" });
     assert.deepEqual({ ok: ack.ok, reason: ack.reason }, { ok: false, reason: "forbidden" });
     ov.stop();
@@ -211,4 +211,88 @@ test("тишина 15 с: ping каждые 5 с, затем клиент сам
   const hello = sockets[1].sent.find((m) => m.t === "hello");
   assert.deepEqual(hello.d.resume, { sessionId: "e-1", lastSeq: 17 });
   c.stop();
+});
+
+/** Сокет, который падает как WebSocket в Node 22 при отказе соединения: только error, без close, CONNECTING. */
+class ErrorOnlyWS {
+  static made = [];
+  constructor(url) {
+    this.url = url;
+    this.readyState = 0;
+    this.closes = 0;
+    ErrorOnlyWS.made.push(this);
+    setTimeout(() => this.onerror?.({ type: "error" }), 1);
+  }
+  close() {
+    this.closes++;
+  }
+  send() {
+    throw new Error("не открыт");
+  }
+}
+
+/** Сокет, который не открывается никогда (SYN в пустоту). */
+class SilentWS {
+  static made = [];
+  constructor(url) {
+    this.url = url;
+    this.readyState = 0;
+    this.closes = 0;
+    SilentWS.made.push(this);
+  }
+  close() {
+    this.closes++;
+  }
+  send() {}
+}
+
+test("отказ соединения только с error (Node 22 undici): клиент не зависает в connecting, а переподключается", async () => {
+  ErrorOnlyWS.made = [];
+  const states = [];
+  const c = new BridgeClient({ url: "ws://127.0.0.1:1/bridge", token: "x.y", WebSocketImpl: ErrorOnlyWS, limits: { backoffMinMs: 10, backoffMaxMs: 20 }, onState: (s, info) => states.push([s, info?.code ?? null]) });
+  c.start();
+  try {
+    await until(() => ErrorOnlyWS.made.length >= 3, 2000, "три попытки");
+    assert.ok(states.some(([s, code]) => s === "reconnecting" && code === 1006), JSON.stringify(states));
+    assert.ok(ErrorOnlyWS.made[0].closes >= 1, "брошенный сокет закрыт клиентом");
+    assert.equal(c.stats.reconnects >= 2, true);
+  } finally {
+    c.stop();
+  }
+});
+
+test("сокет не открылся за connectTimeoutMs — разрыв и новая попытка; позднее open у брошенного сокета его закрывает", async () => {
+  SilentWS.made = [];
+  const c = new BridgeClient({ url: "ws://10.255.255.1/bridge", token: "x.y", WebSocketImpl: SilentWS, limits: { connectTimeoutMs: 30, backoffMinMs: 10, backoffMaxMs: 10 } });
+  c.start();
+  try {
+    await until(() => SilentWS.made.length >= 2, 2000, "вторая попытка");
+    const first = SilentWS.made[0];
+    assert.ok(first.closes >= 1);
+    const before = first.closes;
+    first.readyState = 1;
+    first.onopen?.(); // соединение всё же открылось после таймаута: клиенту оно уже не нужно
+    assert.equal(first.closes, before + 1, "поздний сокет закрыт");
+    assert.notEqual(c.ws, first);
+  } finally {
+    c.stop();
+  }
+});
+
+test("клиент на глобальном WebSocket, запущенный раньше сервера, подключается, когда сервер поднялся", async () => {
+  const probe = await startBridgeServer({ secret: SECRET });
+  const port = probe.port;
+  await probe.close();
+  const c = new BridgeClient({ url: `ws://127.0.0.1:${port}/bridge`, token: token("overlay"), role: "overlay", limits: { backoffMinMs: 50, backoffMaxMs: 200 } });
+  c.start();
+  let srv = null;
+  try {
+    await until(() => c.stats.reconnects >= 1, 3000, "первый отказ");
+    assert.notEqual(c.state, "open");
+    srv = await startBridgeServer({ secret: SECRET, port });
+    await until(() => c.state === "open", 5000, "подключение после старта сервера");
+  } finally {
+    c.stop();
+    await srv?.close();
+  }
 });

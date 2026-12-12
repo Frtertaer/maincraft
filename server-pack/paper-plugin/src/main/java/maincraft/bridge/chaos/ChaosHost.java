@@ -164,6 +164,13 @@ public final class ChaosHost {
         ev.addProperty("status", r.ok() ? "executed" : "failed");
         ev.addProperty("reason", r.reason());
         ev.add("target", r.target());
+        // подробности для оверлея — только то, что сервер уже проверил и показал в мире
+        if (r.ok() && r.data() instanceof JsonObject data) {
+            for (String k : new String[] {"kind", "archetype", "text"}) {
+                if (data.has(k)) ev.add(k, data.get(k));
+            }
+        }
+        if (r.ok() && "inventory_curse".equals(effect)) ev.add("variant", r.target());
         publish.accept("chaos.event", ev);
     }
 

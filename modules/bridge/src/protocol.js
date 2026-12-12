@@ -17,6 +17,7 @@ export const LIMITS = Object.freeze({
   pingEveryMs: 5000,
   timeoutMs: 15000, // нет ни одного сообщения столько — разрыв
   helloTimeoutMs: 5000,
+  connectTimeoutMs: 10000, // клиент: сокет не открылся за столько — разрыв и переподключение
   backoffMinMs: 500,
   backoffMaxMs: 8000,
   tokenMaxTtlSec: 24 * 3600,
@@ -36,7 +37,7 @@ export const CLOSE = Object.freeze({
   timeout: 4408, // нет hello вовремя или клиент замолчал
 });
 
-export const CHANNELS = Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "control"]);
+export const CHANNELS = Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "donation", "control"]);
 
 /** Режимы сервера: clean — честный забег (только телеметрия и оверлей), show — шоу (Директор, воздействия, донаты). */
 export const MODES = Object.freeze(["clean", "show"]);
@@ -61,6 +62,7 @@ export const SERVER_TYPES = Object.freeze({
   "chaos.event": "chaos",
   "telemetry.server": "telemetry",
   "mode.state": "mode",
+  "donation.event": "donation", // донаты публикует show-сервис (очередь донатов), не плагин
   "control.ack": "control",
 });
 export const SESSION_TYPES = Object.freeze(["welcome", "pong", "error"]);
@@ -71,7 +73,7 @@ export const CLIENT_TYPES = Object.freeze(["hello", "ping", "control.chaos", "co
  * tool читает всё (диагностика, бенчмарки), ничего не отправляет.
  */
 export const ROLES = Object.freeze({
-  overlay: Object.freeze({ read: Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "mode"]), write: Object.freeze([]) }),
+  overlay: Object.freeze({ read: Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"]), write: Object.freeze([]) }),
   app: Object.freeze({ read: CHANNELS, write: Object.freeze(["control.chaos", "control.director", "control.bot", "control.mode"]) }),
   tool: Object.freeze({ read: CHANNELS, write: Object.freeze([]) }),
 });

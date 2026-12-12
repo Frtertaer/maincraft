@@ -6,6 +6,9 @@
  * - ping каждые 5 с; ни одного сообщения 15 с — соединение считается мёртвым.
  * - Переподключение с паузой 0.5 → 1 → 2 → 4 → 8 с (после welcome снова 0.5). 4401 и 4400 — не переподключаться:
  *   токен или протокол сами не исправятся.
+ * - Сокет не открылся за 10 с или упал с error без close — тоже разрыв с переподключением. WebSocket в Node 22
+ *   (undici) при отказе соединения шлёт только error и остаётся в CONNECTING: без этого клиент, запущенный раньше
+ *   сервера, навсегда остался бы в «connecting».
  * - control(t, d) → Promise ack. Неподтверждённые команды после переподключения уходят снова с тем же requestId:
  *   сервер не исполнит их дважды.
  *
@@ -47,6 +50,7 @@ export class BridgeClient {
     this.backoff = this.limits.backoffMinMs;
     this.reconnectTimer = null;
     this.pingTimer = null;
+    this.connectTimer = null;
     this.lastHeard = 0;
     this.pending = new Map(); // requestId → {t, d, resolve, timer}
     this.requestSeq = 0;
@@ -86,18 +90,33 @@ export class BridgeClient {
   clearTimers() {
     if (this.reconnectTimer) this.timers.clearTimeout(this.reconnectTimer);
     if (this.pingTimer) this.timers.clearTimeout(this.pingTimer);
+    if (this.connectTimer) this.timers.clearTimeout(this.connectTimer);
     this.reconnectTimer = null;
     this.pingTimer = null;
+    this.connectTimer = null;
   }
 
   connect() {
     if (this.stopped) return;
     this.stats.connects++;
     this.setState("connecting");
-    const ws = new this.WS(this.url);
+    let ws;
+    try {
+      ws = new this.WS(this.url);
+    } catch (e) {
+      this.ws = null;
+      this.closed(1006, String(e?.message ?? e).slice(0, 120));
+      return;
+    }
     this.ws = ws;
+    this.connectTimer = this.timers.setTimeout(() => {
+      this.connectTimer = null;
+      if (this.ws === ws && ws.readyState !== 1) this.dropSocket(ws, 1006, "connect_timeout");
+    }, this.limits.connectTimeoutMs);
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      if (this.connectTimer) this.timers.clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       this.lastHeard = this.now();
       const hello = { proto: PROTO, token: this.token };
       if (this.role) hello.role = this.role;
@@ -115,7 +134,34 @@ export class BridgeClient {
       this.ws = null;
       this.closed(ev?.code ?? 1006, ev?.reason ?? "");
     };
-    ws.onerror = () => {};
+    ws.onerror = () => {
+      // браузер после error всегда шлёт close (он и разорвёт соединение); undici при отказе — нет
+      this.timers.setTimeout(() => {
+        if (this.ws === ws && ws.readyState !== 1) this.dropSocket(ws, 1006, "network_error");
+      }, 0);
+    };
+  }
+
+  /** Бросить сокет, который не открылся или упал без close: поздние события его уже не касаются. */
+  dropSocket(ws, code, reason) {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    ws.onopen = () => {
+      try {
+        ws.close(CLOSE.normal);
+      } catch {
+        /* уже закрыт */
+      }
+    };
+    try {
+      ws.close(CLOSE.normal);
+    } catch {
+      /* CONNECTING у части реализаций не закрывается — onopen выше закроет, если всё же откроется */
+    }
+    this.closed(code, reason);
   }
 
   raw(t, d) {

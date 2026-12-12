@@ -133,6 +133,11 @@ cd server-pack/paper-plugin
 
 В манифесте jar стоит `paperweight-mappings-namespace: mojang`, поэтому Paper не перемаппит плагин при загрузке.
 
+Версия в `plugin.yml` подставляется из `build.gradle.kts` и объявлена входом задачи `processResources`. До M9 она
+входом не была, и после смены версии Gradle считал ресурсы актуальными: в `MaincraftBridge-0.5.0.jar` оставался
+`plugin.yml` с `version: 0.4.0`. Это нашла staging-установка; теперь `paper-it.mjs` сверяет версию, которую
+загрузил Paper, с именем jar.
+
 Если repo.papermc.io недоступен (так было в облаке), API берётся из библиотек той же сборки Paper:
 
 ```bash
@@ -164,6 +169,31 @@ gradle build -PpaperLibs=../.cache/paper-1.21.1-133/libraries
 3. После первого запуска задайте `streamer` в `plugins/MaincraftBridge/config.yml` и перезапустите сервер.
 4. Наружу мост открывайте только через TLS-прокси. Пример — `docker/Caddyfile`, только с `reverse_proxy 127.0.0.1:8765`
    вместо `paper:8765`. Сам мост говорит по `ws://` без шифрования.
+
+### Staging рядом с боевым сервером (M9)
+
+`scripts/deploy-staging-linux.sh` ставит рядом с боевым сервером отдельный стек для проверок и демо:
+- Paper 1.21.1-133 на порту 25566 со своим миром `world-staging`;
+- этот плагин с мостом на 8767;
+- show-сервис (оверлей OBS, REST и WebSocket для сайта, `docs/WEB_API.md`) на 8791.
+
+Всё ставится в `/opt/show-staging`. Порт 25565, каталог боевого сервера и его миры не трогаются:
+- до установки скрипт находит процесс на 25565 и его каталог;
+- он отказывается ставить staging внутрь этого каталога и на занятые порты;
+- после установки сверяет, что на 25565 слушает тот же процесс.
+
+```bash
+sudo scripts/deploy-staging-linux.sh --accept-eula --dry-run
+```
+
+```bash
+sudo scripts/deploy-staging-linux.sh --accept-eula --start
+```
+
+`--dry-run` только проверяет и показывает план и файлы, без секретов. Службы systemd (`show-staging-paper`,
+`show-staging-show`) работают от своего пользователя с `ProtectSystem=strict` и пишут только в `/opt/show-staging`.
+Без systemd (`--no-systemd`) скрипт кладёт в каталог `start.sh` и `stop.sh`. Повторный запуск обновляет плагин и
+сервис; мир и секреты сохраняются. Полный список параметров — `scripts/deploy-staging-linux.sh --help`.
 
 ## 5. Развёртывание на VPS (Docker)
 

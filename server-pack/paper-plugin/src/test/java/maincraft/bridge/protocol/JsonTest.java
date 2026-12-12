@@ -69,7 +69,7 @@ class JsonTest {
     @Test
     void protocolTablesMirrorProtocolJs() {
         assertEquals(List.of("world", "chaos"), Protocol.grantedChannels("overlay", List.of("world", "chaos", "telemetry")));
-        assertEquals(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode"), Protocol.grantedChannels("overlay", null));
+        assertEquals(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"), Protocol.grantedChannels("overlay", null));
         assertEquals(Protocol.CHANNELS, Protocol.grantedChannels("app", List.of()));
         assertEquals(List.of("telemetry"), Protocol.grantedChannels("tool", List.of("telemetry", "control")));
         java.util.ArrayList<String> odd = new java.util.ArrayList<>();
@@ -82,6 +82,7 @@ class JsonTest {
         assertFalse(Protocol.canWrite("overlay", "control.mode"));
         assertFalse(Protocol.canWrite("tool", "control.mode"));
         assertEquals("mode", Protocol.channelOf("mode.state"));
+        assertEquals("donation", Protocol.channelOf("donation.event"));
         assertEquals(List.of("clean", "show"), Protocol.MODES);
         assertEquals("clean", Protocol.MODE_DEFAULT);
         assertEquals("CLEAN RUN", Protocol.modeLabel("clean"));

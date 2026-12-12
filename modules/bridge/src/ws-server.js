@@ -288,9 +288,10 @@ function reject(socket, status, text, extra = "") {
 /**
  * HTTP-сервер с одним путём WebSocket и /health для проверок контейнера.
  * onConnection(conn, req) — после успешного рукопожатия.
+ * onRequest(req, res, url) — свои HTTP-маршруты (show-сервис: REST и статика); вернул true — запрос обработан.
  */
 export class WsServer {
-  constructor({ host = "127.0.0.1", port = 0, path = "/bridge", maxMessage = 64 * 1024, allowOrigins = null, health = null, onConnection }) {
+  constructor({ host = "127.0.0.1", port = 0, path = "/bridge", maxMessage = 64 * 1024, allowOrigins = null, health = null, onConnection, onRequest = null }) {
     this.host = host;
     this.port = port;
     this.path = path;
@@ -298,10 +299,12 @@ export class WsServer {
     this.allowOrigins = allowOrigins;
     this.health = health;
     this.onConnection = onConnection;
+    this.onRequest = onRequest;
     this.connections = new Set();
     this.rejected = 0;
     this.http = createServer((req, res) => {
       const url = new URL(req.url, "http://localhost");
+      if (this.onRequest && this.onRequest(req, res, url)) return;
       if (req.method === "GET" && url.pathname === "/health") {
         const body = JSON.stringify(this.health ? this.health() : { ok: true });
         res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });

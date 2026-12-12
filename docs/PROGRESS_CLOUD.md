@@ -153,12 +153,13 @@
 - [x] M8.4 Логи и тайминги в `CLOUD_DELIVERY_REPORT.md`, раздел 10.2; отчёты в `docs/bench/m8/`
 
 ### M9. Show-сервис: оверлей и API без GUI
-- [ ] M9.1 Сервис одной командой: клиент моста, REST и WS API, раздача оверлея; тесты
-- [ ] M9.2 Источник `live` в оверлее: события моста, индикатор режима
-- [ ] M9.3 `scripts/bench-linux-overlay.sh`: Chromium без окна, 60 FPS
-- [ ] M9.4 `scripts/deploy-staging-linux.sh`: `/opt/show-staging`, MC 25566, свои порты HTTP и WS, проверка, что
-  25565 цел, `--dry-run`
-- [ ] M9.5 `docs/WEB_API.md`
+- [x] M9.1 Сервис одной командой: клиент моста, REST и WS API, раздача оверлея; 11 тестов, conformance против
+  сервиса
+- [x] M9.2 Источник `live` в оверлее: события моста, индикатор режима; 7 тестов `bridge-feed`
+- [x] M9.3 `scripts/bench-linux-overlay.sh`: Chromium без окна, 60 FPS в обоих сценариях, доставка 1:1
+- [x] M9.4 `scripts/deploy-staging-linux.sh`: `/opt/show-staging`, MC 25566, свои порты HTTP и WS, проверка, что
+  25565 цел, `--dry-run`; прогон в контейнере с настоящим Paper и подставным слушателем на 25565
+- [x] M9.5 `docs/WEB_API.md`
 
 ### M10. Директор вживую (show)
 - [ ] M10.1 Директор (Система B) в воркере сервиса, намерения через `control.director`, исполнение в плагине на
@@ -541,3 +542,19 @@
     - `app-electron` — 25/25.
   - Тайминги — в отчёте, раздел 10.2: время моста p99 0.38–0.48 мс под 40 мобами, mspt p99 2.1–2.7 мс, TPS 20.
   - I1 теперь охватывает весь `agent/`; добавлен R9 о режиме clean.
+- 2026-12-12 05:40 UTC: **M9 закрыт: show-сервис на Linux без GUI.**
+  - `modules/show-service` и `scripts/show-service.mjs`: оверлей OBS по `/overlay?token=…`, REST `/api/v1` и WS
+    `/api/v1/bridge` для сайта. Мост плагина видит один клиент — сервис; секреты API и моста разные.
+  - Оверлей получил живой источник (`bridge-feed.js`, `live-worker.js`).
+  - `scripts/bench-linux-overlay.sh`: 60 FPS в headless Chromium, 20 и 100 мобов, доставка донатов и воздействий
+    1:1. `--url` меряет настоящий сервис.
+  - `scripts/deploy-staging-linux.sh`: прогон в контейнере с настоящим Paper 1.21.1 и подставным слушателем на
+    25565. Он нашёл три ошибки:
+    - в jar 0.5.0 лежал `plugin.yml` с версией 0.4.0;
+    - клиент моста зависал в `connecting`, если сервер поднимался позже (WebSocket в Node 22 шлёт `error` без
+      `close`);
+    - фильтр tar в самом скрипте.
+
+    Все исправлены, на первые две есть тесты.
+  - Итог: modules 336/336, JUnit 33/33, приложение 36/36, `paper-it` 106/106, `app-electron` 25/25. Отчёт —
+    раздел 10.3.

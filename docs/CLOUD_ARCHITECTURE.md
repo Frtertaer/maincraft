@@ -153,6 +153,7 @@ cross-origin isolation), UI берёт два последних тика и и�
 | `chaos.event` | S→C | событийно | `{id, source: "donation"/"chat"/"vote", effect, amount, viewer, status}` |
 | `telemetry.server` | S→C | 1 Гц | `{tps, mspt: {p50,p95,p99}, directorTickMs: {p50,p99}, players, entities}` |
 | `mode.state` | S→C | при смене | `{mode: "clean"/"show", label: "CLEAN RUN"/"SHOW MODE", since, source}` |
+| `donation.event` | S→C | событийно | `{id, viewer, amount, currency, message, title?, effect?}`; публикует show-сервис, не плагин (M9) |
 | `control.chaos` | C→S | ≤ 2/с | `{effect, params, requestId}` → ответ `control.ack {requestId, ok, reason}`; только в `show` |
 | `control.director` | C→S | редко | `{menaceBias, paused}`; только в `show` |
 | `control.mode` | C→S | редко | `{mode, requestId}` → `control.ack` с `data: {mode, label, since, source, changed}` |
@@ -254,6 +255,28 @@ cross-origin isolation), UI берёт два последних тика и и�
   - `unknown_effect` — нет такого воздействия;
   - `host_error` — исключение в хосте.
 - Неизвестный тип сообщения даёт `error {code}`, соединение остаётся открытым.
+
+**Клиент: отказ соединения (M9).**
+- Сокет не открылся за `connectTimeoutMs` (10 с) — разрыв 1006 и переподключение с паузой.
+- `error` без `close` тоже считается разрывом 1006. Так ведёт себя WebSocket в Node 22 (undici) при отказе
+  соединения: он остаётся в `CONNECTING`.
+- Без этих двух правил клиент, запущенный раньше сервера, навсегда оставался в `connecting`. Это нашла
+  staging-установка: show-сервис стартовал раньше моста Paper.
+- Брошенный сокет закрывается, даже если откроется позже.
+
+**Show-сервис (M9).** Третья реализация сервера моста, для зрителей и сайта (`modules/show-service`,
+`docs/WEB_API.md`):
+- наверх сервис — один клиент роли `app` плагина: токен выпускает сам из `MAINCRAFT_BRIDGE_SECRET` и продлевает
+  на половине срока;
+- вниз — свой хаб с токенами, подписанными `SHOW_API_SECRET`;
+- мир пересобирается у себя и раздаётся своими `keyframe` и `delta`;
+- `bot`, `warden`, `director`, `persona`, `chaos` и `telemetry` идут вниз как есть;
+- `donation.event` публикует сам сервис;
+- режим — зеркало `mode.state` плагина;
+- `control.mode` уходит плагину (у хаба для этого режим прокси: обработчик `control.mode` вместо своего
+  переключения);
+- `control.chaos` и `control.director` в `clean` отклоняются хабом сервиса и до плагина не доходят;
+- проверка совместимости — тот же `conformance.mjs`.
 
 ## 6. Что не входит в облачную работу
 

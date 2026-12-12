@@ -1,0 +1,234 @@
+/**
+ * REST API show-сервиса (/api/v1/…), полное описание — docs/WEB_API.md.
+ *
+ * Токены — те же HMAC-токены, что у моста, но подписанные SHOW_API_SECRET: роль overlay или tool читает, app
+ * управляет. Заголовок `Authorization: Bearer <токен>`; cookie не используются, поэтому CORS открыт по умолчанию
+ * (чужой сайт не получит токен сам). Тело — JSON до 16 КБ.
+ *
+ *   GET  /api/v1/health            без токена: жив ли сервис, мост плагина, режим
+ *   GET  /api/v1/state[?world=1]    режим, HUD стримера, Варден, Директор, телеметрия, сущности
+ *   GET  /api/v1/events?after=&limit=&types=   последние события (хаос, донаты, режим, личности, связь)
+ *   POST /api/v1/mode   {mode}                       → ack сервера
+ *   POST /api/v1/chaos  {effect, params, amount?}    → ack сервера (только в SHOW MODE)
+ */
+import { verifyToken } from "../../bridge/src/token.js";
+import { MODES } from "../../bridge/src/protocol.js";
+import { API_PREFIX, SERVICE_NAME, SERVICE_VERSION } from "./config.js";
+
+const MAX_BODY = 16 * 1024;
+const CHAOS_SOURCES = new Set(["app", "site", "donation", "chat", "vote", "director"]);
+
+/** Отказ команды → HTTP-статус: тело всегда ack как есть. */
+export function statusForAck(ack) {
+  if (ack.ok) return 200;
+  switch (ack.reason) {
+    case "bad_mode":
+    case "bad_request":
+      return 400;
+    case "forbidden":
+      return 403;
+    case "clean_mode":
+      return 409;
+    case "rate_limited":
+      return 429;
+    case "upstream_down":
+      return 503;
+    case "timeout":
+      return 504;
+    default:
+      return 422; // сервер разобрал команду и отказал: нет места, нет Вардена, неизвестное воздействие…
+  }
+}
+
+function send(res, status, body, cors) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...cors,
+  });
+  res.end(text);
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let over = false;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) over = true;
+      else chunks.push(c);
+    });
+    req.on("end", () => {
+      if (over) return resolve({ error: "too_big" });
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (!text) return resolve({ value: {} });
+      try {
+        const v = JSON.parse(text);
+        resolve(v && typeof v === "object" && !Array.isArray(v) ? { value: v } : { error: "bad_json" });
+      } catch {
+        resolve({ error: "bad_json" });
+      }
+    });
+    req.on("error", () => resolve({ error: "aborted" }));
+  });
+}
+
+/**
+ * @param {object} o
+ * @param {object} o.cfg конфиг сервиса
+ * @param {import("../../bridge/src/hub.js").BridgeHub} o.hub хаб для оверлея и сайта (режим, клиенты)
+ * @param {import("./upstream.js").Upstream} o.upstream
+ * @param {import("./events.js").EventLog} o.events
+ * @param {Record<string, object>} o.last последнее сообщение каждого типа сверху
+ * @param {() => number} o.now
+ * @param {number} o.startedAt
+ * @param {() => object} [o.extra] дополнительные поля /state (очередь донатов, Директор сервиса)
+ */
+export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}) }) {
+  const buckets = new Map(); // токен (sub или роль) → {tokens, at}
+  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0 };
+
+  const corsFor = (req) => {
+    const origin = req.headers.origin;
+    if (!origin) return {};
+    const allowAll = cfg.cors.includes("*");
+    if (!allowAll && !cfg.cors.includes(origin)) return {};
+    return {
+      "access-control-allow-origin": allowAll ? "*" : origin,
+      "access-control-allow-headers": "authorization, content-type",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-max-age": "600",
+      ...(allowAll ? {} : { vary: "origin" }),
+    };
+  };
+
+  const auth = (req, wantApp) => {
+    const h = req.headers.authorization ?? "";
+    const m = /^Bearer\s+(\S+)$/i.exec(h);
+    if (!m) return { ok: false, status: 401, reason: "no_token" };
+    const v = verifyToken(cfg.apiSecret, m[1], Math.floor(now() / 1000));
+    if (!v.ok) return { ok: false, status: 401, reason: v.reason };
+    if (wantApp && v.role !== "app") return { ok: false, status: 403, reason: "forbidden" };
+    return { ok: true, role: v.role, key: `${v.role}:${v.sub ?? ""}` };
+  };
+
+  const allow = (key) => {
+    const t = now();
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { tokens: cfg.restControlPerSec, at: t }));
+    b.tokens = Math.min(cfg.restControlPerSec, b.tokens + ((t - b.at) / 1000) * cfg.restControlPerSec);
+    b.at = t;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  };
+
+  // ok — вся цепочка жива (сервис и мост плагина); сам ответ 200, пока жив процесс: перезапуск сервиса плагин не вернёт
+  const health = () => ({
+    ok: upstream.status().state === "open",
+    live: true,
+    service: SERVICE_NAME,
+    version: SERVICE_VERSION,
+    uptimeS: Math.round((now() - startedAt) / 1000),
+    upstream: upstream.status().state,
+    mode: hub.modeState(),
+    clients: hub.clients.size,
+  });
+
+  const state = (withWorld) => {
+    const world = upstream.world;
+    const entities = world.ready ? [...world.entities.values()] : [];
+    return {
+      mode: hub.modeState(),
+      upstream: upstream.status(),
+      bot: last["bot.status"] ?? null,
+      warden: last["warden.state"] ?? null,
+      director: last["director.state"] ?? null,
+      telemetry: last["telemetry.server"] ?? null,
+      world: { ready: world.ready, tick: world.tick, count: entities.length, ...(withWorld ? { entities } : {}) },
+      events: { last: events.nextId - 1 },
+      clients: hub.clients.size,
+      ...extra(),
+    };
+  };
+
+  async function control(req, res, cors, kind) {
+    const a = auth(req, true);
+    if (!a.ok) {
+      stats.unauthorized++;
+      return send(res, a.status, { ok: false, reason: a.reason }, cors);
+    }
+    const body = await readBody(req);
+    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
+    const b = body.value;
+    if (kind === "chaos" && (typeof b.effect !== "string" || !b.effect)) return send(res, 400, { ok: false, reason: "bad_request" }, cors);
+    if (!allow(a.key)) {
+      stats.rateLimited++;
+      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
+    }
+    let ack;
+    if (kind === "mode") {
+      if (!MODES.includes(b.mode)) ack = { ok: false, reason: "bad_mode" };
+      else ack = await upstream.control("control.mode", { mode: b.mode });
+    } else {
+      // режим проверяется и здесь: в CLEAN RUN команда мира не уходит наверх вовсе
+      if (!hub.isShow()) ack = { ok: false, reason: "clean_mode" };
+      else {
+        const d = { effect: b.effect, params: b.params && typeof b.params === "object" && !Array.isArray(b.params) ? b.params : {}, source: CHAOS_SOURCES.has(b.source) ? b.source : "site" };
+        if (typeof b.amount === "number" && Number.isFinite(b.amount) && b.amount >= 0) d.amount = b.amount;
+        ack = await upstream.control("control.chaos", d);
+      }
+    }
+    stats.controls++;
+    send(res, statusForAck(ack), ack, cors);
+  }
+
+  const handler = (req, res, url) => {
+    if (!url.pathname.startsWith(API_PREFIX + "/")) return false;
+    const path = url.pathname.slice(API_PREFIX.length);
+    if (path === "/bridge") return false; // WebSocket: обрабатывает WsServer (на обычный GET — 426)
+    stats.requests++;
+    const cors = corsFor(req);
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, cors);
+      res.end();
+      return true;
+    }
+    if (req.method === "GET" && path === "/health") {
+      send(res, 200, health(), cors);
+      return true;
+    }
+    if (req.method === "GET" && (path === "/state" || path === "/events")) {
+      const a = auth(req, false);
+      if (!a.ok) {
+        stats.unauthorized++;
+        send(res, a.status, { ok: false, reason: a.reason }, cors);
+        return true;
+      }
+      if (path === "/state") send(res, 200, state(url.searchParams.get("world") === "1"), cors);
+      else {
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 100) || 100));
+        const typesRaw = url.searchParams.get("types");
+        const types = typesRaw ? new Set(typesRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null;
+        send(res, 200, events.since(Number.isFinite(after) ? after : 0, { limit, types }), cors);
+      }
+      return true;
+    }
+    if (req.method === "POST" && (path === "/mode" || path === "/chaos")) {
+      control(req, res, cors, path.slice(1)).catch(() => {
+        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
+      });
+      return true;
+    }
+    send(res, 404, { ok: false, reason: "not_found" }, cors);
+    return true;
+  };
+  handler.stats = stats;
+  handler.health = health;
+  return handler;
+}

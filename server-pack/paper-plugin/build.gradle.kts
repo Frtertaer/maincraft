@@ -52,7 +52,11 @@ tasks.test {
 }
 
 tasks.processResources {
-    filesMatching("plugin.yml") { expand("version" to project.version) }
+    // версия — вход задачи: без этого Gradle считал ресурсы актуальными после смены версии, и в jar 0.5.0
+    // оставался plugin.yml с version: 0.4.0 (найдено staging-установкой в M9)
+    val pluginVersion = project.version.toString()
+    inputs.property("version", pluginVersion)
+    filesMatching("plugin.yml") { expand("version" to pluginVersion) }
 }
 
 tasks.jar {
