@@ -314,6 +314,7 @@ export class UtilityGoalPlanner {
     this._lastDrySafe = null;
     this._lowAirLast = null;
     this._lowAirRepeats = 0;
+    this._lowAirNoRise = 0;
     this._lowAirDigShift = 0;
     this._routeFailures = new Map();
     this._routeCooldowns = new Map();
@@ -409,6 +410,16 @@ export class UtilityGoalPlanner {
   _noteLowAirAttempt(start) {
     const same = !!start && !!this._lowAirLast && pointDistance(start, this._lowAirLast) < LOW_AIR_REPEAT_M;
     this._lowAirRepeats = same ? this._lowAirRepeats + 1 : 0;
+    // m2g: swimOpen used to count any 0.1-0.6m bob as success. Run #13
+    // @142,55,100 repeated that for 90s while the waterfall dragged the bot
+    // back to the same feet block. Compare whole-block heights between
+    // consecutive low-air bits: two bits without a full block of rise mean the
+    // current owns the cell and vertical swim must yield to a real dry escape.
+    const y = start ? Math.floor(Number(start.y)) : null;
+    const previousY = this._lowAirLast ? Math.floor(Number(this._lowAirLast.y)) : null;
+    if (y != null && previousY != null && y > previousY) this._lowAirNoRise = 0;
+    else if (y != null && previousY != null) this._lowAirNoRise = (Number(this._lowAirNoRise) || 0) + 1;
+    else this._lowAirNoRise = 0;
     this._lowAirLast = start ? { x: Number(start.x), y: Number(start.y), z: Number(start.z) } : null;
     if (this._lowAirRepeats > 0) this._lowAirDigShift += 1;
     return this._lowAirRepeats;
@@ -667,11 +678,17 @@ export class UtilityGoalPlanner {
     };
     // An open water column is the one guaranteed way out: swim it before any
     // block placement can close it (the death @158,14,87 lid).
-    const order = openWaterColumn(bot)
-      ? [swimOpen, retreat, dig, seal, swimForce]
-      : repeats > 0
-        ? [seal, dig, retreat, swimOpen, swimForce]
-        : [retreat, seal, dig, swimOpen, swimForce];
+    // m2g: after two low-air bits without a whole block of rise the column is
+    // not an exit (run #13 @142,55,100: 0.2-0.6m bobs for 90s). A dry trail or
+    // lateral air pocket now outranks the vertical swim.
+    const stalledVertical = (Number(this._lowAirNoRise) || 0) >= 2;
+    const order = stalledVertical
+      ? [retreat, seal, dig, swimOpen, swimForce]
+      : openWaterColumn(bot)
+        ? [swimOpen, retreat, dig, seal, swimForce]
+        : repeats > 0
+          ? [seal, dig, retreat, swimOpen, swimForce]
+          : [retreat, seal, dig, swimOpen, swimForce];
     for (const strategy of order) {
       if (this._remainingLowAirMs(t0) < 400) break;
       const result = await strategy();

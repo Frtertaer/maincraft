@@ -8147,3 +8147,223 @@ test("m2f run #12 00:00..06:00: two banked coal are enough for the 15-ingot kit,
   const oneCoalRun = await runSurface(oneCoal);
   assert.equal(oneCoalRun.result.reason, "mine-coal-ore", "coal=1 still buys the fuel reserve before descending");
 });
+
+// m2g regression 1 — run #13 @142,55,100: the bot stood in a waterfall pocket
+// with air one block above, but the current dragged it back to y=55 every bit.
+// swimOpen reported done for each 0.2-0.6m bob, so the dry stair at 141,56,100
+// was never tried and the pocket burned 90+ seconds until STALL_DETECTED.
+test("m2g run #13 @142,55,100: two swim bobs without a block of rise switch to the dry stair", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const makeBlock = (name, x, y, z) => ({
+    name,
+    boundingBox: /^(air|cave_air|void_air|water)$/.test(name) ? "empty" : "block",
+    stateProperties: name === "water" ? { level: 0 } : {},
+    position: new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)),
+  });
+  const set = (x, y, z, name) => world.set(keyOf(x, y, z), makeBlock(name, x, y, z));
+  // Live chunk replay: falling/flowing water at feet/head, air at 57, clay roof
+  // at 58, dry staircase west 141,56/57 with stone/dirt floors below.
+  set(142, 55, 100, "water");
+  set(142, 56, 100, "water");
+  set(142, 57, 100, "air");
+  set(142, 58, 100, "clay");
+  set(141, 55, 100, "stone");
+  set(141, 56, 100, "air");
+  set(141, 57, 100, "air");
+  set(140, 56, 100, "dirt");
+  set(140, 57, 100, "air");
+  set(140, 58, 100, "air");
+  const bot = makeBot({ dimension: "minecraft:overworld", position: [142.5, 55, 100.5], oxygenLevel: 2 });
+  bot.blockAt = (pos) => world.get(keyOf(pos.x, pos.y, pos.z)) || makeBlock("stone", pos.x, pos.y, pos.z);
+  let digCalls = 0;
+  bot.dig = () => {
+    digCalls += 1;
+    return new Promise(() => {});
+  };
+  bot.setControlState = (name, value) => {
+    if (name === "jump" && value) bot.entity.position.y += 0.3;
+    if (name === "forward" && value) bot.entity.position = new Vec3(141.5, 56, 100.5);
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 2000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m2g-lowair");
+
+  try {
+    const messages = [];
+    const startedAt = Date.now();
+    for (let i = 0; i < 3; i += 1) {
+      const out = await planner._activeLowAirEscape(bot, token);
+      messages.push(out.message);
+      // The waterfall pulls the 0.3m bob back before the next planner bit.
+      if (i < 2) bot.entity.position = new Vec3(142.5, 55, 100.5);
+    }
+    const elapsed = Date.now() - startedAt;
+
+    assert.match(messages[0], /swimming up toward air/, messages[0]);
+    assert.match(messages[1], /swimming up toward air/, messages[1]);
+    assert.equal(planner._lowAirNoRise, 2, "two consecutive bits never gained a full Y block");
+    assert.match(messages[2], /retreated to dry air 141,56,100/, messages[2]);
+    assert.equal(planner._headSubmerged(bot), false, "the third bit ends on the dry stair");
+    assert.equal(digCalls, 0, "the dry escape never spends a pickaxe use");
+    assert.equal(bot.health, 20);
+    assert.ok(elapsed < 5000, `the pocket must not reproduce the 90s stall, took ${elapsed}ms`);
+  } finally {
+    control.release(token);
+  }
+});
+
+// m2g regression 2 — prevented breach: the descent step to (143,54,100) carves
+// the upper clearance cell (143,56,100), whose east face is the river source
+// (144,56,100). descaColumnHazard only checked the column, so run #13 removed
+// the face and the pocket flooded from head height before the bot stepped in.
+test("m2g run #13 descent @143,54,100: water beside the opened clearance cell rotates the staircase", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [142, 55, 100],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = x === 144 && y === 56 && z === 100 ? "water" : "stone";
+    return {
+      name,
+      boundingBox: name === "water" ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  const state = { memory: { ironTunnel: { dirIndex: 1 } } };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted", run.result.message);
+  assert.equal(run.result.reason, "descend-iron-band", run.result.message);
+  assert.equal(state.memory.ironTunnel.dirIndex, 2, "the river-side clearance rotates the descent E -> S");
+  const moves = run.actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 1);
+  assert.ok(
+    moves.every((action) => action.x === 142 && action.z >= 101),
+    `the descent must continue on the dry southern bearing: ${JSON.stringify(moves)}`
+  );
+  assert.equal(
+    run.actions.some((action) => (action.type === "dig" || action.type === "mine") && action.x === 143 && action.z === 100),
+    false,
+    "the clearance cell beside the river is never carved"
+  );
+  assert.equal(
+    run.actions.some((action) => (action.type === "dig" || action.type === "mine") && action.x >= 144),
+    false,
+    "no river face is opened"
+  );
+});
+
+// m2g regression 3 — recovery: run #13 stood in water at (142,55,100), all four
+// tunnel bearings were hazard-banned (143,54,100 among them), and the Y=14..32
+// corridor cap refused the dry staircase above. Surface relocation starts at
+// y=56, so every escape returned null and the beat looped no-safe-iron-tunnel.
+test("m2g run #13 submerged @142,55,100 with hazard-banned 143,54,100 retreats the dry trail and resumes the descent", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const waterCells = new Set([
+    keyOf(142, 55, 100), keyOf(142, 56, 100), keyOf(143, 55, 100), keyOf(143, 56, 100),
+  ]);
+  const airCells = new Set([
+    keyOf(141, 56, 100), keyOf(141, 57, 100), keyOf(140, 57, 100), keyOf(140, 58, 100),
+  ]);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [142, 55, 100],
+    offhand: item("shield"),
+    inventory: [item("iron_pickaxe", 1, { durabilityUsed: 0 }), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    const name = waterCells.has(key) ? "water" : airCells.has(key) ? "air" : "stone";
+    return {
+      name,
+      boundingBox: /^(air|water)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  const seals = [];
+  bot.equip = async (equipped) => {
+    bot.heldItem = equipped;
+    return true;
+  };
+  bot.placeBlock = async (ref, face) => {
+    const target = [
+      Math.floor(ref.position.x + face.x),
+      Math.floor(ref.position.y + face.y),
+      Math.floor(ref.position.z + face.z),
+    ];
+    seals.push(target);
+    return true;
+  };
+  const now = Date.now();
+  const state = {
+    memory: {
+      ironTunnel: {
+        dirIndex: 1,
+        lastDirIndex: null,
+        hazardCells: {
+          "142,54,99": now,
+          "143,54,100": now,
+          "142,54,101": now,
+          "141,54,100": now,
+        },
+        trail: [
+          { x: 140, y: 57, z: 100 },
+          { x: 141, y: 56, z: 100 },
+          { x: 142, y: 55, z: 100 },
+        ],
+        visited: {},
+      },
+    },
+  };
+  const run = await runEquipmentWithActions(bot, state);
+
+  assert.equal(run.result.status, "acted", run.result.message);
+  assert.equal(run.result.reason, "relocate-iron-band", run.result.message);
+  assert.match(run.result.message, /relocated iron band back 2m to 140,57,100/, run.result.message);
+  assert.doesNotMatch(run.result.message, /no-safe-iron-tunnel/);
+  assert.equal(Math.floor(bot.entity.position.x), 140);
+  assert.equal(Math.floor(bot.entity.position.y), 57);
+  assert.equal(Math.floor(bot.entity.position.z), 100);
+  assert.equal(
+    run.actions.some((action) => action.type === "dig" || action.type === "mine"),
+    false,
+    "the trail retreat and the behind seal never mine a block"
+  );
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+  assert.ok(
+    seals.some(([x, y, z]) => x === 142 && y === 56 && z === 100),
+    `the breached head cell behind the retreat is sealed: ${JSON.stringify(seals)}`
+  );
+  assert.equal(
+    seals.some(([x, y, z]) => (x === 140 && z === 100 && (y === 57 || y === 58)) || (x === 141 && z === 100 && (y === 56 || y === 57))),
+    false,
+    "the seal is never placed in the bot's new feet/head column"
+  );
+
+  const secondBot = bot;
+  const second = await runEquipmentWithActions(secondBot, state);
+  assert.equal(second.result.status, "acted", second.result.message);
+  assert.equal(second.result.reason, "descend-iron-band", second.result.message);
+  const descent = second.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]);
+  assert.ok(descent.length >= 1, `the descent resumes from the dry step: ${JSON.stringify(second.actions)}`);
+  assert.deepEqual(descent[0], [140, 56, 101], "the first step is the dry southern stair, not the flooded cell");
+  assert.ok(
+    descent.every(([x, y, z]) => !(x >= 142 && y >= 54 && y <= 56 && z >= 99 && z <= 101)),
+    `the resumed descent never re-enters 142..143,54..56,100: ${JSON.stringify(descent)}`
+  );
+});

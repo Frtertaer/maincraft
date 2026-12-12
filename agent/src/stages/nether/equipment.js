@@ -2311,7 +2311,7 @@ function tunnelCellCheck(bot, foot) {
   return { safe: true };
 }
 
-function descentColumnHazard(bot, foot) {
+function descentColumnHazard(bot, foot, from = null) {
   // The step itself (curY-1 and curY) plus the upper clearance cell (curY+1)
   // and the ceiling above it (curY+2, i.e. foot.y+3): that ceiling is the
   // first block a vertical dig opens and nothing checked it before m1v.
@@ -2331,6 +2331,27 @@ function descentColumnHazard(bot, foot) {
     }
     if (FALLING_BLOCK_RE.test(name)) {
       return { reason: "falling-block", message: `${name} would collapse into the descent step ${cell.x},${cell.y},${cell.z}` };
+    }
+  }
+  // m2g: a vertical descent also carves the upper clearance cell (foot.y+2),
+  // but only the column itself was checked. Run #13 @142,55,100 opened
+  // 143,56,100 while the river source at 144,56,100 sat against its east face;
+  // the water flooded the pocket from head height. Refuse a step whose opened
+  // clearance cell has a water/lava side instead of rotating into the aquifer.
+  // A straight-down step has clearance == the bot's current head cell, which is
+  // already open: removing it exposes no new face, so that case is skipped.
+  const clearance = { x: foot.x, y: foot.y + 2, z: foot.z };
+  const fromHead = from
+    ? { x: Math.floor(Number(from.x)), y: Math.floor(Number(from.y)) + 1, z: Math.floor(Number(from.z)) }
+    : null;
+  if (fromHead && clearance.x === fromHead.x && clearance.y === fromHead.y && clearance.z === fromHead.z) return null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const side = blockAt(bot, clearance.x + dx, clearance.y, clearance.z + dz);
+    if (!side) return { reason: "unloaded", message: `unloaded descent clearance side ${clearance.x + dx},${clearance.y},${clearance.z + dz}` };
+    const sideName = normalizeName(side.name);
+    if (PROBE_UNSAFE_RE.test(sideName)) {
+      const reason = tunnelHazardReason(sideName);
+      return { reason, message: `${reason} beside descent clearance cell ${clearance.x + dx},${clearance.y},${clearance.z + dz}` };
     }
   }
   return null;
@@ -2358,7 +2379,7 @@ export async function digTunnelTarget(bot, ctx, foot, options = {}) {
     // Descending opens the ceiling of the whole 3-cell column, so water/lava
     // one cell higher (curY+2) floods the step from above and gravel/sand in
     // the column drops onto the bot. Refuse the direction instead of digging.
-    const hazard = descentColumnHazard(bot, foot);
+    const hazard = descentColumnHazard(bot, foot, options.from);
     if (hazard) return { ok: false, reason: hazard.reason, message: hazard.message };
   }
   for (const cell of cells) {
@@ -2627,7 +2648,7 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   while (advanced < shift) {
     const target = { x: cur.x, y: cur.y - 1, z: cur.z };
     if (!columnDescentPlanSafe(bot, cur, 1)) break;
-    const mined = await digTunnelTarget(bot, ctx, target, { vertical: -1 });
+    const mined = await digTunnelTarget(bot, ctx, target, { vertical: -1, from: cur });
     if (mined.result) return mined.result;
     if (!mined?.ok) break;
     dug += mined.dug || 1;
@@ -2660,7 +2681,7 @@ function retreatCellSafe(bot, pos) {
   return !isAirBlock(floor);
 }
 
-async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
+async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
   const trail = Array.isArray(memory.trail) ? memory.trail : [];
   let currentIndex = -1;
   for (let i = trail.length - 1; i >= 0; i -= 1) {
@@ -2673,15 +2694,23 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
   // A retreat walks cells the bot already stood on, so the safe-band floor
   // must not trap it at y=13 (run 20261212_081042): never go below the current
   // level, but do not refuse the escape from below IRON_RELOCATE_MIN_Y either.
-  const retreatFloorY = Math.min(IRON_RELOCATE_MIN_Y, Math.floor(Number(cur?.y)) || IRON_RELOCATE_MIN_Y);
+  const retreatFloorY = Number.isFinite(Number(options.minY))
+    ? Number(options.minY)
+    : Math.min(IRON_RELOCATE_MIN_Y, Math.floor(Number(cur?.y)) || IRON_RELOCATE_MIN_Y);
+  // m2g: the band ceiling used to cap every retreat at y=32, so a flooded
+  // descent at y=55 could not walk back up its own dry trail. A wet escape
+  // passes a local maxY instead of relaxing the band invariant globally.
+  const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : IRON_RELOCATE_MAX_Y;
   const maxSteps = Math.min(10, currentIndex);
   let moved = 0;
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
     const target = trail[index];
-    if (target.y < retreatFloorY || target.y > IRON_RELOCATE_MAX_Y) break;
+    if (target.y < retreatFloorY || target.y > maxY) break;
     if (!retreatCellSafe(bot, target)) break;
-    const step = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
+    const step = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS })
+    );
     if (!step?.ok) break;
     moved += 1;
     endIndex = index;
@@ -2879,14 +2908,100 @@ async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
   return null;
 }
 
-async function relocateIronTunnelDeadEnd(bot, ctx, cur, memory) {
+async function relocateIronTunnelDeadEnd(bot, ctx, cur, memory, options = {}) {
   const height = await relocateIronBandByHeight(bot, ctx, cur, memory);
   if (height) return height;
   const shaft = await relocateIronColumnDown(bot, ctx, cur, memory);
   if (shaft) return shaft;
-  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory, options);
   if (corridor) return corridor;
   return await relocateIronTunnelBypass(bot, ctx, cur, memory);
+}
+
+const FLOOD_SEAL_FACES = {
+  top: { x: 0, y: 1, z: 0 },
+  north: { x: 0, y: 0, z: -1 },
+  south: { x: 0, y: 0, z: 1 },
+  east: { x: 1, y: 0, z: 0 },
+  west: { x: -1, y: 0, z: 0 },
+};
+
+function floodedAt(bot, pos) {
+  if (!pos) return false;
+  const wet = (block) => !!block && /^(water|flowing_water)$/.test(normalizeName(block.name));
+  return wet(blockAt(bot, pos.x, pos.y, pos.z)) || wet(blockAt(bot, pos.x, pos.y + 1, pos.z));
+}
+
+// m2g: once the bot is back on dry ground, plug the water cell it just left.
+// The seal is always behind/beside the new cell and never in the bot's own
+// feet/head column while it is still swimming.
+async function sealFloodedTrailBehind(bot, ctx, from) {
+  if (typeof bot?.placeBlock !== "function") return null;
+  const target = { x: Math.floor(Number(from?.x)), y: Math.floor(Number(from?.y)) + 1, z: Math.floor(Number(from?.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return null;
+  const wet = blockAt(bot, target.x, target.y, target.z);
+  if (!wet || !/^(water|flowing_water)$/.test(normalizeName(wet.name))) return null;
+  const here = flooredEntityPosition(bot?.entity?.position);
+  if (!here || (target.x === here.x && target.z === here.z)) return null;
+  const pos = bot.entity.position;
+  const reach = Math.hypot(target.x + 0.5 - pos.x, target.y + 0.5 - pos.y, target.z + 0.5 - pos.z);
+  if (reach > 4.2) return null;
+  const item = inventoryItems(bot).find((it) =>
+    /^(cobblestone|cobbled_deepslate|blackstone|dirt|stone)$/.test(normalizeName(it?.name)) && (Number(it?.count) || 0) > 0
+  );
+  if (!item) return null;
+  const placement = ascendSupportPlacement(bot, target, item.name);
+  const direction = placement ? FLOOD_SEAL_FACES[placement.face] : null;
+  if (!direction) return null;
+  const ref = blockAt(bot, target.x - direction.x, target.y - direction.y, target.z - direction.z);
+  if (!ref) return null;
+  return await controlled(ctx.control, ctx.token, async () => {
+    try {
+      await bot.equip?.(item, "hand");
+      await bot.lookAt?.(new Vec3(target.x + 0.5, target.y + 0.5, target.z + 0.5), true).catch(() => {});
+      await boundedCraftPromise(
+        bot.placeBlock(ref, new Vec3(direction.x, direction.y, direction.z)),
+        2600,
+        "flood trail seal timeout"
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: err?.message || String(err) };
+    }
+  });
+}
+
+// m2g: run #13 @142,55,100 stood in a waterfall at y=55. All four tunnel
+// bearings were water/hazard-banned, surface relocation starts at y=56, and
+// the corridor retreat was capped at the Y=14..32 band, so every escape
+// returned null and the planner looped `no-safe-iron-tunnel` until stall.
+// A wet descent may now walk its own dry trail above the band, seal the cell
+// it left and resume from that dry step.
+async function escapeFloodedTrail(bot, ctx, cur, memory) {
+  if (!floodedAt(bot, cur)) return null;
+  const now = equipmentNow(ctx);
+  if (now < (Number(memory.floodEscapeCooldownUntil) || 0)) return null;
+  memory.floodEscapeCooldownUntil = now + IRON_SURFACE_RELOCATE_COOLDOWN_MS;
+  const maxY = Math.floor(Number(cur.y)) + IRON_SURFACE_ESCAPE_CELLS;
+  const retreat = await relocateIronTunnelCorridor(bot, ctx, cur, memory, { minY: Math.floor(Number(cur.y)), maxY });
+  if (retreat) {
+    await sealFloodedTrailBehind(bot, ctx, cur).catch(() => null);
+    return retreat;
+  }
+  // Above the surface-relocation floor the existing m2d dry-stand/stair escape
+  // is the better route (runs #10/#12 shoreline pockets); only a descent below
+  // it needs the local upward carve here.
+  if (Math.floor(Number(cur.y)) >= IRON_SURFACE_RELOCATE_MIN_Y) return null;
+  const climbed = await ascendIronBandStep(bot, ctx, cur, memory, {
+    targetY: maxY,
+    reason: "relocate-iron-band",
+    label: "escaped flooded descent",
+  });
+  if (climbed) {
+    const at = flooredEntityPosition(bot?.entity?.position);
+    if (at && !floodedAt(bot, at)) await sealFloodedTrailBehind(bot, ctx, cur).catch(() => null);
+  }
+  return climbed;
 }
 
 async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
@@ -2957,6 +3072,17 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   if (lastToolResult) return lastToolResult;
   if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
 
+  if (Array.isArray(deadEndFailures) && deadEndFailures.length) {
+    noteIronTunnelHazardFailures(memory, deadEndFailures, equipmentNow(ctx));
+  }
+  const wet = floodedAt(bot, me);
+  if (advanced === 0 && wet) {
+    // m2g: never answer a submerged dead-end with no-safe-iron-tunnel. The dry
+    // trail above this pocket is the immediate exit (run #13 @142,55,100).
+    const flooded = await escapeFloodedTrail(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
+    if (flooded) return flooded;
+  }
+
   const rotationDeadEnd =
     advanced === 0 &&
     dug === 0 &&
@@ -2964,7 +3090,6 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     deadEndFailures.length === IRON_TUNNEL_DIRECTIONS.length &&
     deadEndFailures.every((failure) => failure.rotate);
   if (rotationDeadEnd) {
-    noteIronTunnelHazardFailures(memory, deadEndFailures, equipmentNow(ctx));
     const physicalDeadEnd = deadEndFailures.some((failure) =>
       ["water", "lava", "fire", "falling-block", "no-dig", "collapse", "hazard-banned"].includes(failure?.reason)
     );
@@ -2983,7 +3108,9 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       }
     }
     if (!options.relocationAttempted) {
-      const relocated = await relocateIronTunnelDeadEnd(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
+      const relocated = await relocateIronTunnelDeadEnd(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory, {
+        maxY: wet ? Math.floor(me.y) + IRON_SURFACE_ESCAPE_CELLS : undefined,
+      });
       if (relocated) return relocated;
     }
   }
