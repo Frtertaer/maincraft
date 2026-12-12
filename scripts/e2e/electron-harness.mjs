@@ -14,7 +14,19 @@ const { _electron } = require("playwright");
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const APP = join(ROOT, "app");
-const ELECTRON = join(APP, "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : "electron");
+let electronPath = null;
+
+/**
+ * Бинарник Electron из app/node_modules. С Electron 44 `npm install` его не скачивает (postinstall у пакета нет):
+ * скачивает первый require("electron") — он же отдаёт путь. Чистый `npm ci` в CI оставлял dist/ пустым, и прежний
+ * жёсткий путь dist/electron давал spawn ENOENT.
+ */
+function electronBinary() {
+  if (electronPath) return electronPath;
+  const path = createRequire(join(APP, "package.json"))("electron");
+  if (typeof path !== "string" || !existsSync(path)) throw new Error(`нет бинарника Electron (${path}): cd app && npx install-electron --no`);
+  return (electronPath = path);
+}
 
 export const r2 = (x) => Math.round(x * 100) / 100;
 
@@ -29,6 +41,12 @@ export function cliArgs(argv = process.argv.slice(2)) {
 export function assertBuilt() {
   if (!existsSync(join(APP, "out", "main", "index.js")) || !existsSync(join(APP, "out", "renderer", "index.html"))) {
     console.error("нет app/out: выполните npm run build в app/");
+    process.exit(2);
+  }
+  try {
+    electronBinary(); // скачать до запуска сервера, а не посреди сценария
+  } catch (e) {
+    console.error(e.message);
     process.exit(2);
   }
 }
@@ -50,7 +68,7 @@ export async function launchApp({ width = 1600, height = 1000 } = {}) {
   writeFileSync(join(home, "settings.json"), JSON.stringify({ onboarded: true, playerName: "Tester" }));
   const env = { ...process.env, MAINCRAFT_HOME: home };
   for (const k of ["NODE_OPTIONS", "ELECTRON_RENDERER_URL", "ELECTRON_RUN_AS_NODE"]) delete env[k];
-  const app = await _electron.launch({ executablePath: ELECTRON, args: ["--no-sandbox", APP], env, cwd: APP, timeout: 60_000 });
+  const app = await _electron.launch({ executablePath: electronBinary(), args: ["--no-sandbox", APP], env, cwd: APP, timeout: 60_000 });
   const mainLog = [];
   const errors = [];
   app.process().stdout?.on("data", (b) => mainLog.push(String(b)));
