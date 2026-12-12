@@ -195,9 +195,14 @@ function emergencySealCandidates(bot) {
   if (!feet) return [];
   const out = [];
   const faces = [[0, -1, 0], [0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, 1, 0]];
+  // Death @158,14,87: the only dry cell was the air at the top of the water
+  // column, and the bot cobbled the cell above its own head (158,16,87) while
+  // "sealing a breach". That turned the escape shaft into a lid. Never seal
+  // the bot's own column while it still leads upward to air.
+  const openColumn = openWaterColumn(bot);
   for (let dy = 0; dy <= 2; dy += 1) {
     for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      if (!dx && !dz && dy === 0) continue;
+      if (!dx && !dz && (dy === 0 || openColumn)) continue;
       const x = feet.x + dx;
       const y = feet.y + dy;
       const z = feet.z + dz;
@@ -573,7 +578,13 @@ export class UtilityGoalPlanner {
         }
       }
     }
-    return placed ? { ok: true, placed, ...first } : null;
+    if (!placed) return null;
+    // A placed seal only ends the emergency when it actually frees the head.
+    // Live 20261212_060921: every act returned "sealed water breach" while the
+    // head stayed in a source cell, so dig/swim never ran for 28s (15s of air
+    // plus 14s of drowning). Report the placement, but let the caller try the
+    // next strategy when the eye is still below the surface.
+    return { ok: true, placed, headDry: !this._headSubmerged(bot), ...first };
   }
 
   async _activeLowAirEscape(bot, token) {
@@ -595,9 +606,14 @@ export class UtilityGoalPlanner {
       }
       return null;
     };
+    let sealedNow = null;
     const seal = async () => {
       const sealed = await this._sealWaterBreach(bot, token, t0);
-      return sealed ? done(`sealed water breach at ${sealed.x ?? "?"},${sealed.y ?? "?"},${sealed.z ?? "?"}`) : null;
+      if (!sealed) return null;
+      sealedNow = `sealed water breach at ${sealed.x ?? "?"},${sealed.y ?? "?"},${sealed.z ?? "?"}`;
+      // Placing a block beside a source does not free the head; keep the act
+      // open so dig/swimForce still get their turn in this same budget.
+      return sealed.headDry ? done(sealedNow) : null;
     };
     const dig = async () => {
       const dug = await this._digEmergencyAirPocket(bot, token, t0, this._lowAirDigShift);
@@ -615,16 +631,24 @@ export class UtilityGoalPlanner {
       const shifted = Math.max(risen, moved());
       return shifted >= 0.1 || !this._headSubmerged(bot) ? done("forcing upward swim for air") : null;
     };
-    const order = repeats > 0
-      ? [seal, dig, retreat, swimOpen, swimForce]
-      : [retreat, seal, swimOpen, dig, swimForce];
+    // An open water column is the one guaranteed way out: swim it before any
+    // block placement can close it (the death @158,14,87 lid).
+    const order = openWaterColumn(bot)
+      ? [swimOpen, retreat, dig, seal, swimForce]
+      : repeats > 0
+        ? [seal, dig, retreat, swimOpen, swimForce]
+        : [retreat, seal, dig, swimOpen, swimForce];
     for (const strategy of order) {
       if (this._remainingLowAirMs(t0) < 400) break;
       const result = await strategy();
       if (result) return result;
     }
     const shifted = moved();
-    return { ok: false, message: "no dry air route; continuing upward swim", shifted };
+    return {
+      ok: false,
+      message: sealedNow ? `${sealedNow}; no dry air route yet` : "no dry air route; continuing upward swim",
+      shifted,
+    };
   }
 
   async _breakBodyBlock(bot, token, cell) {

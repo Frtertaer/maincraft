@@ -499,7 +499,7 @@ const DROP_VACUUM_FAIL_MAX = 128;
 // m1u: a coal vein one or two blocks behind rock is reached by a short 1x2 step
 // tunnel; anything farther belongs to the iron-band tunnel, never to a loop of
 // canDig=false gotos into rock.
-const APPROACH_TUNNEL_MAX_STEPS = 2;
+const APPROACH_TUNNEL_MAX_STEPS = 3;
 const APPROACH_TUNNEL_REACH_SLACK = 2.2;
 // m1u: two coal already carry a smelt batch, so reachable iron outranks the
 // hunt for the fifth coal; five (PORTAL_SUPPLY_MIN.coal) still ends coal work.
@@ -985,6 +985,38 @@ function boundedCraftPromise(promise, timeoutMs, message) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// A table craft moves its result out of slot 0 while the table window is
+// still open, so bot.inventory can stay stale until the next full resend.
+// Run 20261212_060921 declared "craft stone_pickaxe did not increase
+// inventory" at 06:16:32 and the retry crafted it 3s later from the same bag.
+// Reopen the table on the same block to force that resend before deciding.
+async function resyncCraftingTable(bot, table) {
+  if (!table?.position || typeof bot?.openBlock !== "function") return;
+  let win = null;
+  try {
+    if (bot.currentWindow && bot.currentWindow !== bot.inventory) {
+      try {
+        bot.closeWindow(bot.currentWindow);
+      } catch {
+        /* already closed */
+      }
+    }
+    win = await boundedCraftPromise(bot.openBlock(table), 6000, "craft resync open timeout");
+    if (win && typeof bot._syncWindow === "function") {
+      await boundedCraftPromise(bot._syncWindow(win), 5000, "craft resync timeout").catch(() => {});
+    }
+    await sleep(150);
+  } catch {
+    /* the inventory poll below still reads whatever the server sent */
+  } finally {
+    try {
+      if (win && win !== bot.inventory) bot.closeWindow(win);
+    } catch {
+      /* window may be gone with the socket */
+    }
+  }
+}
+
 async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock) {
   const table = tableBlock?.position ? blockAtPosition(bot, tableBlock.position) || tableBlock : null;
   const item = ctx.mcData?.itemsByName?.[itemName];
@@ -996,21 +1028,37 @@ async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock
   const recipe = recipes.find((candidate) => craftRecipeFits(bot, candidate)) || recipes[0];
   const outputPerCraft = Math.max(1, Number(recipe?.result?.count) || 1);
   const repetitions = Math.max(1, Math.ceil(countNeeded / outputPerCraft));
-  const before = countExact(bot, itemName);
-  try {
-    await controlled(ctx.control, ctx.token, async () => {
-      await boundedCraftPromise(bot.craft(recipe, repetitions, table), 15000, `craft ${itemName} timeout`);
-    });
-  } catch (err) {
-    return { ok: false, message: err?.message || String(err) };
+  const attempt = async () => {
+    const before = countExact(bot, itemName);
+    try {
+      await controlled(ctx.control, ctx.token, async () => {
+        await boundedCraftPromise(bot.craft(recipe, repetitions, table), 15000, `craft ${itemName} timeout`);
+      });
+    } catch (err) {
+      return { error: err?.message || String(err), before, after: before };
+    }
+    // Let the final click settle, then force the server-authoritative resend
+    // before the verdict; the old 15x100ms poll never recovered a lost slot.
+    await sleep(300);
+    await resyncCraftingTable(bot, table);
+    let after = countExact(bot, itemName);
+    for (let i = 0; i < 14 && after <= before; i += 1) {
+      await sleep(150);
+      after = countExact(bot, itemName);
+    }
+    return { before, after };
+  };
+  let result = await attempt();
+  if (!result.error && result.after <= result.before) {
+    // One fresh-window retry: a result swallowed by a stale updateSlot
+    // listener (the actions.js desync chain) must not become a hard failure.
+    await sleep(250);
+    await resyncCraftingTable(bot, table);
+    result = await attempt();
   }
-  let after = before;
-  for (let i = 0; i < 15 && after <= before; i += 1) {
-    await sleep(100);
-    after = countExact(bot, itemName);
-  }
-  if (after <= before) return { ok: false, message: `craft ${itemName} did not increase inventory at confirmed crafting_table` };
-  return { ok: true, message: `crafted ${itemName}: +${after - before} (have ${after})` };
+  if (result.error) return { ok: false, message: result.error };
+  if (result.after <= result.before) return { ok: false, message: `craft ${itemName} did not increase inventory at confirmed crafting_table` };
+  return { ok: true, message: `crafted ${itemName}: +${result.after - result.before} (have ${result.after})` };
 }
 
 // A bench we placed ourselves must come back to the bag: the shaft otherwise
@@ -3084,6 +3132,10 @@ function digStandCandidates(bot, target) {
 // opened. The step tunnel cuts the blocking 1x2 (plus the third cell on an
 // upward step) with the stone pick and then makes exactly one canDig=false step
 // onto the freed cell.
+// m1w: run 20261212_060921 refused six veins on Y=15..16 because the step was
+// always flat: the targeted ore sat +3/+4 above or -5 below the tunnel, so the
+// horizontal walk could never bring it inside 4.2m. Stair one block per step
+// toward the target (max 3 cuts) so vertical/diagonal veins close both gaps.
 function approachStepCell(bot, target) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return null;
@@ -3091,20 +3143,56 @@ function approachStepCell(bot, target) {
   const dz = target.z - me.z;
   const dy = target.y - me.y;
   if (!dx && !dz) return dy ? { x: me.x, y: me.y + Math.sign(dy), z: me.z, vertical: Math.sign(dy) } : null;
-  if (Math.abs(dx) >= Math.abs(dz)) return { x: me.x + Math.sign(dx), y: me.y, z: me.z, vertical: 0 };
-  return { x: me.x, y: me.y, z: me.z + Math.sign(dz), vertical: 0 };
+  const vertical = dy >= 1 ? 1 : dy <= -1 ? -1 : 0;
+  if (Math.abs(dx) >= Math.abs(dz)) {
+    return { x: me.x + Math.sign(dx), y: me.y + vertical, z: me.z, vertical };
+  }
+  return { x: me.x, y: me.y + vertical, z: me.z + Math.sign(dz), vertical };
+}
+
+// A step cut beside/under an aquifer floods the approach exactly like the
+// tunnel breach that fed the death @158,14,87. Check the cell and its open
+// faces (including the ceiling we are about to open) before the stone pick
+// touches them.
+function approachCellHazard(bot, cell) {
+  const own = blockAtPosition(bot, cell);
+  if (!own) return "unloaded approach cell";
+  if (PROBE_UNSAFE_RE.test(normalizeName(own.name))) {
+    return `${normalizeName(own.name)} in approach cell ${cell.x},${cell.y},${cell.z}`;
+  }
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+    const side = blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz);
+    if (!side) return "unloaded approach side";
+    const name = normalizeName(side.name);
+    if (PROBE_UNSAFE_RE.test(name)) return `${name} beside approach cell ${cell.x},${cell.y},${cell.z}`;
+    if (dy > 0 && FALLING_BLOCK_RE.test(name)) return `${name} above approach cell ${cell.x},${cell.y},${cell.z}`;
+  }
+  return null;
 }
 
 async function carveApproachStep(bot, ctx, target) {
   const step = approachStepCell(bot, target);
   if (!step) return { ok: false, message: "no step toward the dig target" };
+  const me = flooredEntityPosition(bot?.entity?.position);
   const cells = [step, { x: step.x, y: step.y + 1, z: step.z }];
-  if (step.vertical > 0) cells.push({ x: step.x, y: step.y + 2, z: step.z });
+  if (step.vertical > 0) {
+    // A jump onto the new stair needs the ceiling above the CURRENT head
+    // opened too (2-high corridors cannot step up) plus 3-cell clearance at
+    // the destination.
+    if (me) cells.push({ x: me.x, y: me.y + 2, z: me.z });
+    cells.push({ x: step.x, y: step.y + 2, z: step.z });
+  } else if (step.vertical < 0) {
+    // The pathfinder drop move checks the whole destination column
+    // (curY+1, curY, curY-1); open its top or the canDig=false step fails.
+    cells.push({ x: step.x, y: step.y + 2, z: step.z });
+  }
   for (const c of cells) {
     if (isAirBlock(blockAtPosition(bot, c))) continue;
     // The cut itself must stay inside reach; an out-of-reach cell would drag
     // actions.js into its own goto(canDig=true) and the reserved iron pick.
     if (cellCenterDistance(bot, c) > MINE_REACH) return { ok: false, message: "step cell out of reach" };
+    const hazard = approachCellHazard(bot, c);
+    if (hazard) return { ok: false, message: hazard };
     const dug = await guardedDig(bot, ctx, c, { timeoutMs: 8000, skipApproach: true, noApproach: true, action: "dig" });
     if (dug.result) return { ok: false, result: dug.result, message: dug.message };
     if (!dug.ok && !isAirBlock(blockAtPosition(bot, c))) return { ok: false, message: dug.message || "step carve failed" };

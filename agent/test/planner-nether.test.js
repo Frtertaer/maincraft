@@ -15,6 +15,7 @@ import {
   wornArmorPoints,
 } from "../src/planner/snapshot.js";
 import {
+  craftEquipmentItem,
   craftGoldIngotFromNuggets,
   digTunnelTarget,
   directIronFuel,
@@ -1064,7 +1065,9 @@ test("iron band descent scans on the four-cell cadence and stops for visible iro
   // a bounded 1x2 step tunnel with the stone pick and then takes one canDig=false
   // step onto it; it never walks pathfinder into the solid carve cell.
   assert.ok(descentMoves.length === 5, `one bounded approach step after the four descent steps: ${JSON.stringify(descentMoves)}`);
-  assert.equal(descentMoves[4][1], 26, "the step carve stays on the descent floor, one cell toward the ore");
+  // m1w: the ore is +2 above the descent floor, so the bounded step now
+  // stair-climbs one cell toward it instead of walking flat under the vein.
+  assert.equal(descentMoves[4][1], 27, "the step carve stairs one cell toward the +2 ore");
   assert.ok(
     bot.entity.position.distanceTo(new Vec3(2.5, 28.5, -1.5)) <= 4.2,
     `the approach ends inside dig reach of the ore: ${bot.entity.position}`
@@ -2173,7 +2176,7 @@ test("low-air escape is hard-bounded instead of burning four 6.5s dig timeouts",
   assert.equal(legacyCalls, 0, "the emergency owns the beat");
 });
 
-test("low-air seals the lateral water source instead of digging the same wall forever", async () => {
+test("m1w low-air seals the lateral source and still digs when the head stays wet", async () => {
   const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 41, 0] });
   const world = new Map();
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
@@ -2221,7 +2224,9 @@ test("low-air seals the lateral water source instead of digging the same wall fo
       `the source cell is cobbled over: ${JSON.stringify(seals)}`
     );
     assert.equal(normalizeTestName(world.get(keyOf(-1, 42, 0)).name), "stone");
-    assert.equal(digs, 0, "a sealed source beats digging blindly into the aquifer");
+    // 20261212_060921: the seal was treated as the whole escape and dig/swim
+    // never ran; the head stayed under a source cell until the bot drowned.
+    assert.ok(digs >= 1, "a still-submerged head must also get a real air-pocket dig");
   } finally {
     control.release(token);
   }
@@ -5692,4 +5697,270 @@ test("m1v iron descent refuses a gravel column that buried the bot at 140,38,103
     false,
     "gravel is never carved as a descent step"
   );
+});
+
+// m1w regression 1 — run 20261212_060921 drowned at 158,14,87 in a 1x1
+// flooded pocket. The only dry air was the top of its own water column
+// (158,17,87); at 06:21:42 "seal water breach" cobbled 158,16,87, lidded the
+// shaft, and the remaining 14s of damage had no way out.
+test("m1w drowning @158,14,87: swim the open column before sealing and never lid it", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const stone = (x, y, z) => ({ name: "stone", boundingBox: "block", position: new Vec3(x, y, z) });
+  const water = (x, y, z) => ({
+    name: "water",
+    boundingBox: "empty",
+    getProperties: () => ({ level: "0" }),
+    position: new Vec3(x, y, z),
+  });
+  const air = (x, y, z) => ({ name: "air", boundingBox: "empty", position: new Vec3(x, y, z) });
+  // Exact chunk state: sources at y=14..16, solid walls, cave air at y=17+.
+  for (let y = 14; y <= 16; y += 1) world.set(keyOf(158, y, 87), water(158, y, 87));
+  for (let y = 17; y <= 20; y += 1) world.set(keyOf(158, y, 87), air(158, y, 87));
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [158.5, 14, 87.5],
+    inventory: [item("cobblestone", 16)],
+  });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    return hit || stone(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+  };
+  const seals = [];
+  bot.placeBlock = async (ref, face) => {
+    seals.push([ref.position.x + face.x, ref.position.y + face.y, ref.position.z + face.z]);
+  };
+  let swims = 0;
+  bot.setControlState = (name, value) => {
+    if (name === "jump" && value) {
+      swims += 1;
+      bot.entity.position.y = 17;
+    }
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 4000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m1w-drown");
+
+  try {
+    const out = await planner._activeLowAirEscape(bot, token);
+    assert.equal(out.ok, true, out.message);
+    assert.match(String(out.message), /swimming up toward air/, "the open column is swum first");
+    assert.ok(swims >= 1, "jump keeps the bot rising");
+    assert.equal(planner._headSubmerged(bot), false, "the head reaches the cave air at y=17");
+    assert.equal(
+      seals.some(([x, z]) => x === 158 && z === 87),
+      false,
+      `the escape column is never cobbled shut: ${JSON.stringify(seals)}`
+    );
+  } finally {
+    control.release(token);
+  }
+});
+
+test("m1w closed flooded pocket: seal the wall and still dig a real air pocket", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const stone = (x, y, z) => ({ name: "stone", boundingBox: "block", position: new Vec3(x, y, z) });
+  const water = (x, y, z) => ({
+    name: "water",
+    boundingBox: "empty",
+    getProperties: () => ({ level: "0" }),
+    position: new Vec3(x, y, z),
+  });
+  // Head/feet are source cells, the ceiling is stone (cannot swim to sky), and
+  // the east wall hides a dry cavity one block past the cut.
+  world.set(keyOf(158, 14, 87), water(158, 14, 87));
+  world.set(keyOf(158, 15, 87), water(158, 15, 87));
+  world.set(keyOf(160, 15, 87), { name: "air", boundingBox: "empty", position: new Vec3(160, 15, 87) });
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [158.5, 14, 87.5],
+    inventory: [item("cobblestone", 16), item("stone_pickaxe")],
+  });
+  bot.blockAt = (pos) => {
+    const hit = world.get(keyOf(pos.x, pos.y, pos.z));
+    return hit || stone(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+  };
+  const digs = [];
+  bot.dig = async (block) => {
+    const at = [Math.floor(block.position.x), Math.floor(block.position.y), Math.floor(block.position.z)];
+    digs.push(at);
+    world.set(keyOf(...at), { name: "air", boundingBox: "empty", position: new Vec3(...at) });
+    return true;
+  };
+  const control = new MotionControl({ generation: 1 });
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true }),
+    modules: [],
+    control,
+    lowAirBudgetMs: 4000,
+  });
+  planner.attach({ bot, mcData: { itemsByName: {} }, state: { phase: "diamond" }, generation: 1 });
+  const token = control.acquire("m1w-pocket");
+
+  try {
+    const out = await planner._activeLowAirEscape(bot, token);
+    assert.equal(out.ok, true, out.message);
+    assert.match(String(out.message), /dug emergency air pocket/);
+    assert.ok(digs.some(([x, y, z]) => x === 159 && y === 15 && z === 87), `the head-level wall is cut: ${JSON.stringify(digs)}`);
+    assert.equal(bot.blockAt(new Vec3(159, 15, 87)).name, "air", "the opened cell is a real dry pocket to move into");
+  } finally {
+    control.release(token);
+  }
+});
+
+// m1w regression 2 — run 20261212_060921 failed "craft stone_pickaxe did not
+// increase inventory at confirmed crafting_table" at 06:16:32 and crafted the
+// same pick at 06:16:35 from the same bag: the result slot landed but the
+// inventory only resynced on the next table open.
+test("m1w stone_pickaxe craft at a confirmed table survives a stale result slot", async () => {
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("cobblestone", 8), item("stick", 4)],
+  });
+  const table = { name: "crafting_table", boundingBox: "block", position: new Vec3(1, 20, 0) };
+  bot.blockAt = (pos) => {
+    if (Math.floor(pos.x) === 1 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0) return table;
+    const solid = Math.floor(pos.y) <= 19;
+    return {
+      name: solid ? "stone" : "air",
+      boundingBox: solid ? "block" : "empty",
+      position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)),
+    };
+  };
+  bot.findBlock = ({ matching } = {}) => (!matching || matching(table) ? table : null);
+  bot.recipesFor = () => [{ result: { id: 901, count: 1 }, ingredients: [], inShape: [] }];
+  let pending = 0;
+  let crafts = 0;
+  bot.craft = async () => {
+    crafts += 1;
+    pending += 1; // result slot moved but the inventory packet is stale
+  };
+  let resyncs = 0;
+  bot.openBlock = async () => {
+    resyncs += 1;
+    if (pending > 0) {
+      addInventoryCount(bot, "stone_pickaxe", pending);
+      pending = 0;
+    }
+    return { type: "minecraft:crafting", slots: [], inventoryStart: 9, inventoryEnd: 45 };
+  };
+  bot.closeWindow = () => {};
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1w-craft");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    mcData: { itemsByName: { stone_pickaxe: { id: 901 } } },
+    executeAction: async () => ({ ok: false, message: "no table window yet" }),
+  });
+
+  try {
+    const out = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1);
+    assert.equal(out.ok, true, out.message);
+    assert.equal(countInventory(bot, "stone_pickaxe"), 1, "the pickaxe is counted after the resync");
+    assert.equal(crafts, 1, "the stale slot is recovered without a second craft");
+    assert.ok(resyncs >= 1, "the confirmed table is reopened to force the slot resend");
+  } finally {
+    control.release(token);
+  }
+});
+
+// m1w regression 3 — run 20261212_060921 refused six veins on Y=15..16 with
+// "cannot reach the dig target with canDig=false". Saved world: the targeted
+// ores sat +3/+4 above (or -5 below) the tunnel, fully buried; the old step
+// approach was flat and could never close the vertical gap.
+test("m1w a buried +3 diagonal vein is stair-approached on the stone pick under canDig=false", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe")],
+  });
+  bot.pathfinder = { movements: { canDig: true } };
+  const removed = new Set([keyOf(0, 20, 0), keyOf(0, 21, 0)]);
+  const target = { x: 2, y: 23, z: 0 };
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const isAir = removed.has(keyOf(x, y, z));
+    const isOre = x === target.x && y === target.y && z === target.z;
+    return {
+      name: isAir ? "air" : isOre ? "coal_ore" : "stone",
+      boundingBox: isAir ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  let held = bot.inventory.items().find((it) => it.name === "stone_pickaxe");
+  Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+  const digs = [];
+  bot.dig = async (block) => {
+    digs.push({ x: block.position.x, y: block.position.y, z: block.position.z, pick: held?.name || "none" });
+    if (held) held.durabilityUsed = (Number(held.durabilityUsed) || 0) + 1;
+    removed.add(keyOf(block.position.x, block.position.y, block.position.z));
+    return true;
+  };
+  bot.entities = {
+    coalDrop: {
+      name: "item",
+      isValid: true,
+      position: new Vec3(target.x, target.y, target.z),
+      getDroppedItem: () => ({ name: "coal" }),
+    },
+  };
+  const gotos = [];
+  let canDigLeaks = 0;
+  const state = {};
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m1w-vertical");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = plannerCtx(bot, state, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      if (action.type === "goto") {
+        gotos.push([action.x, action.y, action.z]);
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        if (bot.entities.coalDrop && Math.hypot(action.x - target.x, action.z - target.z) <= 1.01) {
+          delete bot.entities.coalDrop;
+          addInventoryCount(bot, "coal", 1);
+        }
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "equip") {
+        held = bot.inventory.items().find((it) => it.name === action.item) || held;
+        return { ok: !!held, message: "equipped" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  try {
+    const out = await mineOreStep(bot, ctx, { position: new Vec3(target.x, target.y, target.z) }, "coal-ore");
+    assert.equal(out.status, "acted", out.message);
+    assert.ok(bot.entity.position.y >= 21, `the stair climbs one block toward the +3 seam: ${bot.entity.position}`);
+    const mineDist = Math.hypot(target.x + 0.5 - bot.entity.position.x, target.y + 0.5 - bot.entity.position.y, target.z + 0.5 - bot.entity.position.z);
+    assert.ok(mineDist <= 4.2, `the +3 seam is inside dig reach after the stair: d=${mineDist.toFixed(2)}`);
+    assert.ok(digs.some((d) => d.x === target.x && d.y === target.y && d.z === target.z), "the ore is inside reach and mined");
+    assert.ok(digs.every((d) => d.pick === "stone_pickaxe"), `every cut stays on the stone pick: ${JSON.stringify(digs)}`);
+    assert.equal(Number(bot.inventory.items().find((it) => it.name === "iron_pickaxe")?.durabilityUsed) || 0, 0, "the reserved iron pick never touches the stair");
+    assert.equal(canDigLeaks, 0, "the stair goto never enables pathfinder digging");
+    assert.ok(gotos.length <= 4, `the stair is bounded: ${JSON.stringify(gotos)}`);
+  } finally {
+    control.release(token);
+  }
+
+  const sealed = await mineOreStep(bot, ctx, { position: new Vec3(12, 20, 0) }, "coal-ore");
+  assert.equal(sealed.status, "blocked");
+  assert.equal(sealed.reason, "coal-ore-unreachable");
+  assert.match(String(sealed.message), /cannot reach the dig target with canDig=false/);
+  assert.ok(state.memory.unreachableIronOres["12,20,0"] > Date.now() + 290000, "one refusal blacklists the whole vein");
 });
