@@ -6877,3 +6877,185 @@ test("m2a one coal is already a full 8-item batch: reachable iron outranks anoth
   assert.equal(countInventory(bot, "coal"), 0, "the single coal pays for the batch");
   assert.equal(countInventory(bot, "raw_iron"), 4);
 });
+
+test("m2b trident-drowned @9.5m takes the yaw and shield, aborts the lava scout goto, and keeps blocking at hp 5.6", async () => {
+  const drowned = {
+    id: 77,
+    name: "drowned",
+    type: "mob",
+    kind: "Hostile mobs",
+    position: new Vec3(114, 70, 152),
+    heldItem: item("trident"),
+    isValid: true,
+  };
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [106, 75, 149],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [item("cooked_beef", 4)],
+    entities: { 77: drowned },
+    health: 20,
+    food: 18,
+  });
+  bot.blockAt = (pos) => (pos.y < 75
+    ? { name: "stone", boundingBox: "block", position: pos }
+    : { name: "air", boundingBox: "empty", position: pos });
+  bot._phaseMove = { type: "goto", x: 95, y: 75, z: 139 };
+  let backSteps = 0;
+  bot.setControlState = (key, value) => {
+    if (key === "back" && value) backSteps += 1;
+  };
+  const reflex = new CombatReflex({ bot, cfg: { engageDistance: 20 }, log: () => {} });
+
+  await reflex._tickImpl();
+  assert.equal(reflex._lastYawOwner, "drowned", "yaw ownership taken by the trident-drowned");
+  assert.equal(reflex._blocking, true);
+  assert.equal(bot._shieldUseActive, true);
+  assert.equal(bot.usingHeldItem, true);
+  assert.ok(reflex._shieldUpAt > 0, "raise timestamp stamped for the 250ms shield warm-up");
+  assert.equal(bot._phaseMove, null, "seek-lava-pool goto cancelled");
+  assert.ok(bot.setGoalCalls.includes(null), "pathfinder goal cleared");
+  assert.equal(bot._combatInterruptTarget, "trident-drowned");
+  assert.equal(reflex.mode, "auto", "defense does not switch combat off");
+  assert.equal(
+    relocatePinnedByPortalPipeline(
+      { lastModuleId: "overworld.portal", lastModuleAt: Date.now(), now: () => Date.now() },
+      { useUtilityPlanner: true, state: { plannerModuleOwned: true }, bot }
+    ),
+    true,
+    "RELOCATE +96 stays pinned by the live portal errand"
+  );
+
+  // The second sample from run #8 (hp 5.6): the eat lane must not stop the
+  // block, and the shield is still up between throws.
+  bot.health = 5.6;
+  reflex._shieldUpAt = Date.now() - 400;
+  await reflex._tickImpl();
+  assert.equal(reflex._blocking, true);
+  assert.equal(bot.usingHeldItem, true);
+  assert.equal(bot.consumes ?? 0, 0, "no forced bite under trident fire");
+  assert.equal(reflex._stats.eats, 0);
+  assert.equal(reflex._shieldDropReason, "none");
+  assert.ok(Date.now() - reflex._shieldUpAt >= 250, "upAgeMs >= 250 at the second throw");
+
+  // A flying trident alone keeps the yaw and the block.
+  delete bot.entities[77];
+  reflex._lockedId = null;
+  bot.entities[99] = {
+    id: 99,
+    name: "trident",
+    type: "projectile",
+    position: new Vec3(106, 76, 141),
+    velocity: new Vec3(0, 0, 3),
+    isValid: true,
+  };
+  await reflex._tickImpl();
+  assert.equal(reflex._lastYawOwner, "trident");
+  assert.equal(reflex._blocking, true);
+  assert.equal(bot.usingHeldItem, true);
+  assert.equal(backSteps, 0, "no blind back-step instead of the shield");
+});
+
+test("m2b seek-lava-pool rejects a scouted water sector held by a drowned", () => {
+  const flatWorld = (pos) => (pos.y < 64
+    ? { name: "stone", boundingBox: "block", position: pos }
+    : { name: "air", boundingBox: "empty", position: pos });
+
+  const baseBot = makeBot({ dimension: "minecraft:overworld", position: [0, 64, 0] });
+  baseBot.blockAt = flatWorld;
+  const baseline = nextScoutTarget(baseBot, {});
+  assert.ok(baseline, "a flat dry world yields a scout target");
+
+  const drowned = {
+    id: 88,
+    name: "drowned",
+    type: "mob",
+    kind: "Hostile mobs",
+    position: new Vec3(20, 64, 2),
+    heldItem: item("trident"),
+    isValid: true,
+  };
+  const guardedBot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 64, 0],
+    entities: { 88: drowned },
+  });
+  guardedBot.blockAt = flatWorld;
+  const guarded = nextScoutTarget(guardedBot, {});
+  assert.ok(guarded);
+  assert.notDeepEqual(
+    { x: guarded.x, y: guarded.y, z: guarded.z },
+    { x: baseline.x, y: baseline.y, z: baseline.z },
+    "the cell beside the drowned is skipped"
+  );
+  assert.ok(Math.hypot(guarded.x - 20, guarded.z - 2) >= 16, "the next bearing stays outside the drowning radius");
+
+  // Water beside the baseline cell is rejected by the dry-shore rule even
+  // without a mob (the scout never targets a lake lip).
+  const wetBot = makeBot({ dimension: "minecraft:overworld", position: [0, 64, 0] });
+  wetBot.blockAt = (pos) => {
+    if (pos.x === baseline.x + 1 && pos.y === baseline.y && pos.z === baseline.z) {
+      return { name: "water", boundingBox: "empty", position: pos };
+    }
+    return flatWorld(pos);
+  };
+  const wet = nextScoutTarget(wetBot, {});
+  assert.ok(wet);
+  assert.notDeepEqual(
+    { x: wet.x, y: wet.y, z: wet.z },
+    { x: baseline.x, y: baseline.y, z: baseline.z },
+    "a water-adjacent cell is not a scout target"
+  );
+});
+
+test("m2b water-standing trident-drowned is a ranged threat and the hp-5.6 bite never drops the shield", async () => {
+  const drowned = {
+    id: 91,
+    name: "drowned",
+    type: "mob",
+    kind: "Hostile mobs",
+    position: new Vec3(114, 75, 152),
+    heldItem: item("trident"),
+    isValid: true,
+  };
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [106, 75, 149],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [item("cooked_beef", 4)],
+    entities: { 91: drowned },
+    health: 5.6,
+    food: 16,
+  });
+  bot.blockAt = (pos) => {
+    if (pos.x === 114 && pos.y === 75 && pos.z === 152) return { name: "water", boundingBox: "empty", position: pos };
+    if (pos.y < 75) return { name: "stone", boundingBox: "block", position: pos };
+    return { name: "air", boundingBox: "empty", position: pos };
+  };
+  let backSteps = 0;
+  bot.setControlState = (key, value) => {
+    if (key === "back" && value) backSteps += 1;
+  };
+  const reflex = new CombatReflex({ bot, cfg: { engageDistance: 20 }, log: () => {} });
+  assert.equal(reflex._isHostile(drowned), false, "the old water gate drops this drowned from the melee scan");
+  assert.equal(reflex._shouldBlock(drowned, 9.5), true, "the ranged lane still shields it");
+
+  await reflex._tickImpl();
+  assert.equal(reflex._lastYawOwner, "drowned");
+  assert.equal(reflex._blocking, true);
+  assert.equal(bot.usingHeldItem, true);
+  assert.equal(bot.consumes ?? 0, 0, "no forced bite at hp 5.6 while the trident is in range");
+  assert.equal(reflex._stats.eats, 0);
+
+  // Between two throws (400ms later) the block is still up: no slot change,
+  // no eat, and no stopBlock interruption was recorded.
+  reflex._shieldUpAt = Date.now() - 400;
+  await reflex._tickImpl();
+  assert.equal(reflex._blocking, true);
+  assert.equal(bot.usingHeldItem, true);
+  assert.equal(reflex._shieldDropReason, "none");
+  assert.ok(Date.now() - reflex._shieldUpAt >= 250);
+  assert.equal(backSteps, 0, "holding dry cover, not walking into the lake");
+});

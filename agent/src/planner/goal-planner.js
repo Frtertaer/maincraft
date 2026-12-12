@@ -116,6 +116,36 @@ function emergencyHostileNear(bot, radius = 10) {
   return false;
 }
 
+function isTridentDrownedEntity(entity) {
+  const name = String(entity?.name || "").replace(/^minecraft:/, "").toLowerCase();
+  if (name !== "drowned") return false;
+  const held = entity?.heldItem?.name
+    || (Array.isArray(entity?.equipment) ? entity.equipment[0]?.name : "")
+    || "";
+  return /(^|:)trident$/.test(String(held).toLowerCase());
+}
+
+function tridentDrownedNear(bot, radius = 14) {
+  const me = bot?.entity?.position;
+  if (!me) return false;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity || entity === bot?.entity || !entity.position || entity.isValid === false) continue;
+    if (!isTridentDrownedEntity(entity)) continue;
+    let distance = Infinity;
+    try {
+      distance = entity.position.distanceTo(me);
+    } catch {
+      distance = Math.hypot(
+        Number(entity.position.x) - Number(me.x),
+        Number(entity.position.y) - Number(me.y),
+        Number(entity.position.z) - Number(me.z)
+      );
+    }
+    if (Number.isFinite(distance) && distance <= radius) return true;
+  }
+  return false;
+}
+
 function pointDistance(a, b) {
   if (!a || !b) return 0;
   return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z));
@@ -396,6 +426,10 @@ export class UtilityGoalPlanner {
     if (this._headSubmerged(bot)) return "low-air";
     if (this._lastSnapshotHp != null && snapshot.hp > 0 && this._lastSnapshotHp - snapshot.hp >= 2) return "damage-taken";
     if (snapshot.hp > 0 && snapshot.hp <= 4.5) return "critical-hp";
+    // A trident-drowned inside 14m outranks any portal/scout beat at any hp:
+    // the reflex faces it behind the shield, and walking the trail turns the
+    // back on the next throw (run 20261212 @106,75,149: 20 -> 0.5 in 3.5s).
+    if (snapshot.hp > 0 && tridentDrownedNear(bot, 14)) return "combat-defense";
     // hp=6 with a zombie at 8m inside an active portal errand is a defense
     // emergency, not another portal-supply wait.
     if (snapshot.hp > 0 && snapshot.hp <= 10 && emergencyHostileNear(bot, 10)) return "combat-defense";

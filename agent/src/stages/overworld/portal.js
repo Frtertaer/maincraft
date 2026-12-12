@@ -2429,6 +2429,54 @@ function scoutRingRadius(ring) {
   const index = Math.max(0, Math.min(SCOUT_RING_RADII.length - 1, Math.floor(Number(ring) || 0)));
   return SCOUT_RING_RADII[index];
 }
+// A dry scout cell within 16m of a drowned is a water ambush: the pod that
+// spawned at the shore follows inland (run 20261212: the scout crossed the
+// lake at 127,61,153, then drowned chased 20+ blocks up the hill to
+// @106,75,149 and killed the bot with thrown tridents).
+const SCOUT_DROWNED_RADIUS = 16;
+function drownedNear(bot, cell, radius = SCOUT_DROWNED_RADIUS) {
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot?.entity || e.isValid === false) continue;
+    const name = String(e.name || "").replace(/^minecraft:/, "").toLowerCase();
+    if (name !== "drowned") continue;
+    let d = Infinity;
+    try {
+      d = e.position.distanceTo(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5));
+    } catch {
+      continue;
+    }
+    if (Number.isFinite(d) && d <= radius) return true;
+  }
+  return false;
+}
+function tridentDrownedNear(bot, radius = 14) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return false;
+  for (const e of Object.values(bot?.entities || {})) {
+    if (!e?.position || e === bot?.entity || e.isValid === false) continue;
+    const name = String(e.name || "").replace(/^minecraft:/, "").toLowerCase();
+    if (name !== "drowned") continue;
+    const held = e.heldItem?.name || (Array.isArray(e.equipment) ? e.equipment[0]?.name : "") || "";
+    if (!/(^|:)trident$/.test(String(held).toLowerCase())) continue;
+    const d = dist(me, e.position);
+    if (Number.isFinite(d) && d <= radius) return true;
+  }
+  return false;
+}
+// A bearing that produced a trident hit is a water ambush: keep it out of the
+// rotation for a minute so the eight walk attempts do not retrace it.
+function banScoutBearing(course, target, ms = 60000, now = Date.now()) {
+  if (!course || !target) return;
+  course.failed[`b:${target.bearing}`] = now + ms;
+  course.failed[`s:${scoutSectorKey(target)}`] = now + ms;
+  course.failed[`t:${scoutTargetKey(target)}`] = now + ms;
+  trimScoutMemory(course);
+}
+// A fresh hurt with no named attacker still means the scouting lane is hot.
+function scoutRouteHot(bot, sinceMs = 5000) {
+  if (tridentDrownedNear(bot, 14)) return true;
+  return Date.now() - Number(bot?._lastHurtAt || 0) <= sinceMs;
+}
 // Expanding rings (18, 36, 54, 72, 96, 120, 144, 160m) around the fixed
 // anchor, eight bearings per ring. The Y is projected onto the real surface
 // column: the arena cave at y=49 has no sky, and a target stamped at the cave
@@ -2456,6 +2504,7 @@ export function nextScoutTarget(bot, state) {
     const target = { x, y, z, slot, ring, bearing, step, radius: ringRadius, ringRadius };
     if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
     if (!safeSurfaceScoutCell(bot, x, y, z)) continue;
+    if (drownedNear(bot, target)) continue;
     return target;
   }
   // Every bearing is cooling down: clear the azimuth bans but keep exact
@@ -2473,6 +2522,7 @@ export function nextScoutTarget(bot, state) {
   const fallback = { x, y, z, slot: course.slot, ring: course.ring, bearing: 0, step: SCOUT_STEP_MIN, radius: ringRadius, ringRadius };
   if (course.visited[scoutTargetKey(fallback)] || scoutBanned(course, fallback, now)) return null;
   if (!safeSurfaceScoutCell(bot, x, y, z)) return null;
+  if (drownedNear(bot, fallback)) return null;
   return fallback;
 }
 async function seekLavaStep(bot, ctx) {
@@ -2510,6 +2560,14 @@ async function seekLavaStep(bot, ctx) {
   const target = nextScoutTarget(bot, state);
   if (!target) return blocked("no reachable lava scout bearing", { reason: "seek-lava-pool" });
   holdNightWork(ctx);
+  // Never start a walking beat while tridents are in the air: the shield
+  // owns the bot until the thrower is dead or out of range.
+  if (scoutRouteHot(bot, 3000)) {
+    return waiting(`lava scout holding for ranged defense (bearing=${target.bearing})`, {
+      reason: "seek-lava-pool-defense",
+      expectedWait: true,
+    });
+  }
   const sector = scoutSectorKey(target);
   state._portalScout = {
     at: Date.now(),
@@ -2522,9 +2580,35 @@ async function seekLavaStep(bot, ctx) {
     until: Date.now() + NIGHT_WORK_MS,
   };
   await equipCheapestPickaxe(bot, ctx);
-  const result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-    type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
-  }));
+  const hpBefore = Number(bot.health);
+  let result;
+  try {
+    result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
+    }));
+  } catch (err) {
+    // The combat reflex cancelled the step for a trident volley. Ban the
+    // water azimuth that walked into it and hand the beat back without a
+    // second goto in the same direction.
+    if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) {
+      banScoutBearing(portalCourse(state, me), target);
+      return waiting(`lava scout aborted by ranged defense: bearing=${target.bearing} banned 60s`, {
+        reason: "seek-lava-pool-defense",
+        expectedWait: true,
+      });
+    }
+    throw err;
+  }
+  // A hit landed (or a thrower appeared) during the walk: the bearing is a
+  // water ambush, not a scout route. Ban it and let the shield finish first.
+  if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) {
+    banScoutBearing(portalCourse(state, me), target);
+    state._portalScout = { ...state._portalScout, at: Date.now(), phase: "hot", until: Date.now() + NIGHT_WORK_MS };
+    return waiting(`lava scout interrupted by ranged defense: bearing=${target.bearing} banned 60s`, {
+      reason: "seek-lava-pool-defense",
+      expectedWait: true,
+    });
+  }
   const afterScout = posOf(bot?.entity?.position);
   const movedDist = afterScout ? dist(afterScout, me) : 0;
   const reached = !!afterScout && Math.hypot(afterScout.x - target.x, afterScout.z - target.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - target.y) <= 2;

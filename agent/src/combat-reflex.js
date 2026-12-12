@@ -17,6 +17,7 @@ import {
 } from "./actions.js";
 import { bossCombatTick, isBossMobName, mobName as bossMobName } from "./boss-combat.js";
 import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isDryStandableCell, isEntityOnFire, isTouchingFire, isTouchingHot, touchingFireBlocks } from "./fire-utils.js";
+import { cancelSteps } from "./stepctl.js";
 
 const { goals } = pkgPathfinder;
 
@@ -149,6 +150,16 @@ const RANGED = new Set([
 
 const EXPLODER = new Set(["creeper"]);
 
+// Drowned carrying a trident are a ranged threat: a thrown trident hits for
+// 8 from ~16m and Paper reports mob equipment to every tracking client. The
+// reflex used to treat only RANGED (skeleton/pillager/...) as ranged, while
+// _isHostile dropped every drowned standing in water, so a pod could shoot a
+// scouting bot down without a single shield tick (run 20261212 death
+// @106,75,149: engages=0, blocks=0, hp 20 -> 0.5 in 3.5s).
+const TRIDENT_REACT_RANGE = 16;
+const TRIDENT_HOLD_RANGE = 18;
+const TRIDENT_MARK_MS = 20000;
+
 /** Nether ledge rule (run 100458: 22.9s swinging at a magma_cube >3.2m out
  * over a rim): on an edge these are shield work only past melee reach — a
  * chase walks the rim and the swing can't land. */
@@ -254,6 +265,8 @@ export class CombatReflex {
     this._shieldQbs = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
     this._lastShieldRaiseAt = 0;
     this._lastShieldStopAt = 0;
+    this._rangedDrowned = new Map();
+    this._lastRangedAbortAt = 0;
     this._witherNoProgress = null;
     this._lastCombatHurtLogAt = 0;
     this._lastLoggedHurtAt = 0;
@@ -631,6 +644,18 @@ export class CombatReflex {
           this.bot._hurtTrail = trail;
         } catch { /* diagnostics only */ }
         this._logCombatHurt(this._lastHurtAt);
+        // A drowned hit from outside melee reach is a trident throw (or a
+        // pod of them). Mark the throwers, take the yaw and lock the shield
+        // up before engage() runs; the next ticks keep them covered.
+        const rangedDrowned = this._noteRangedDrownedHurt(this._lastHurtAt);
+        if (rangedDrowned) {
+          this._lockedId = rangedDrowned.id;
+          this._engagedUntil = Math.max(this._engagedUntil, Date.now() + 3000);
+          this._stats.lastTarget = "drowned";
+          this._faceThreat(rangedDrowned.position, "drowned");
+          void this._startBlock();
+          this._interruptPhaseForTrident("ranged-hurt");
+        }
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
@@ -835,6 +860,7 @@ export class CombatReflex {
     if (isBossMobName(name)) base += 200;
     if (EXPLODER.has(name) && dist < 6) base += 80;
     if (RANGED.has(name) && dist < 14) base += 25;
+    if (name === "drowned" && this._rangedDrownedEntity(entity) && dist <= TRIDENT_REACT_RANGE) base = Math.max(base, 78);
     // closer = more urgent
     base += Math.max(0, 20 - dist);
     return base;
@@ -1072,14 +1098,19 @@ export class CombatReflex {
   _pickBestThreat(options = {}) {
     const bot = this.bot;
     if (!bot?.entity) return null;
+    const now = Date.now();
     // Bosses: look farther
     let maxD = options.maxDistance ?? this.cfg.engageDistance;
     const anyBoss = Object.values(bot.entities || {}).some(
       (e) => e && e !== bot.entity && isBossMobName(this._mobName(e))
     );
     if (anyBoss) maxD = Math.max(maxD, 80);
+    // A trident-drowned is a ranged threat even while _isHostile refuses it
+    // for standing in water (the water check exists to stop chases, not to
+    // make the pod invisible).
     const hostiles = Object.values(bot.entities || {}).filter(
-      (e) => e && e.position && e !== bot.entity && (this._isHostile(e) || isBossMobName(this._mobName(e)))
+      (e) => e && e.position && e !== bot.entity
+        && (this._isHostile(e) || isBossMobName(this._mobName(e)) || this._rangedDrownedEntity(e, now))
     );
     // Nether ledge rule: on a rim, magma cubes and zombified piglins past
     // melee reach are never picked — the chase walks the edge. _tick holds
@@ -1087,7 +1118,6 @@ export class CombatReflex {
     const edgeHold = this._inNether() && this._edgeNear();
     let best = null;
     let bestScore = -Infinity;
-    const now = Date.now();
     for (const e of hostiles) {
       if (options.name && this._mobName(e) !== String(options.name).toLowerCase()) continue;
       const d = e.position.distanceTo(bot.entity.position);
@@ -1111,8 +1141,12 @@ export class CombatReflex {
       // stays ungated (foliage is a full cube — a cow under leaves is
       // still dinner).
       const bossMob = isBossMobName(eName);
+      const rangedDrowned = eName === "drowned" && this._rangedDrownedEntity(e, now);
       const trueHostile = bossMob || e.kind === "Hostile mobs" || isHostileMobName(eName) || this._isHostile(e);
-      if (!bossMob && trueHostile) {
+      // A trident flies over the crest: the off-level/no-LOS gate below is
+      // for melee chases, so it must not hide a ranged thrower (run #8's
+      // drowned sat ~5 blocks below the hilltop at 9.9m).
+      if (!bossMob && trueHostile && !rangedDrowned) {
         let los = true;
         try {
           los = hasLosTo(bot, e.position);
@@ -1516,6 +1550,10 @@ export class CombatReflex {
     const bot = this.bot;
     const now = Date.now();
     if (bot._placingTower) return false; // tower hop+place owns the hand
+    // Never trade the shield for a bite under trident fire: the consume takes
+    // ~2s and the next throw lands inside it (run #8 ate at hp 5.6 with a
+    // drowned at 9.5m; using went 1->0 before the killing trident).
+    if (bot.inventory?.slots?.[45]?.name === "shield" && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
     const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
     if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (this._inNether() && !opts.covered && criticalNetherEat) {
@@ -1671,6 +1709,146 @@ export class CombatReflex {
     }
   }
 
+  // --- trident-drowned ranged threat -------------------------------------
+  // A drowned's equipment slot 0 is the trident it can throw. It also
+  // qualifies after landing a hit from beyond trident melee reach, because a
+  // server may not ship equipment for every tracked mob.
+  _heldTrident(entity) {
+    const held = entity?.heldItem?.name
+      || (Array.isArray(entity?.equipment) ? entity.equipment[0]?.name : "")
+      || "";
+    return /(^|:)trident$/.test(String(held).toLowerCase());
+  }
+
+  _drownedInWater(entity) {
+    try {
+      const feet = this.bot?.blockAt?.(entity.position.floored());
+      return /water|kelp|seagrass|bubble/.test(String(feet?.name || ""));
+    } catch {
+      return false;
+    }
+  }
+
+  _rangedDrownedEntity(entity, now = Date.now()) {
+    if (this._mobName(entity) !== "drowned") return false;
+    if (this._heldTrident(entity)) return true;
+    return Number(this._rangedDrowned.get(entity?.id) || 0) > now;
+  }
+
+  // A hit from a drowned outside melee reach proves the thrower: keep the
+  // mark past the next throw (the trident cooldown is 1.5s) and mark every
+  // drowned in range, because a pod fires together.
+  _noteRangedDrownedHurt(now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = TRIDENT_REACT_RANGE;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "drowned") continue;
+      let d = Infinity;
+      try {
+        d = e.position.distanceTo(me);
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(d) || d > TRIDENT_REACT_RANGE) continue;
+      const horizontal = Math.hypot(e.position.x - me.x, e.position.z - me.z);
+      if (!this._heldTrident(e) && horizontal <= 4.5) continue;
+      try {
+        this._rangedDrowned.set(e.id, now + TRIDENT_MARK_MS);
+      } catch {}
+      if (d < bestD) {
+        best = e;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  _incomingTrident(maxDistance = TRIDENT_REACT_RANGE) {
+    const me = this.bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = maxDistance;
+    for (const e of Object.values(this.bot.entities || {})) {
+      if (!e?.position || e === this.bot.entity || e.isValid === false) continue;
+      if (this._mobName(e) !== "trident") continue;
+      const dx = me.x - e.position.x;
+      const dy = me.y + 1.0 - e.position.y;
+      const dz = me.z - e.position.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (!Number.isFinite(d) || d > bestD) continue;
+      const vx = Number(e.velocity?.x || 0);
+      const vy = Number(e.velocity?.y || 0);
+      const vz = Number(e.velocity?.z || 0);
+      const speed2 = vx * vx + vy * vy + vz * vz;
+      // A trident lying on the ground is loot, not a throw.
+      if (speed2 <= 0.01) continue;
+      const closing = dx * vx + dy * vy + dz * vz > 0;
+      if (!closing) continue;
+      best = e;
+      bestD = d;
+    }
+    return best;
+  }
+
+  // Nearest trident-drowned (or flying trident) inside the reaction range.
+  _rangedDrownedThreat(maxDistance = TRIDENT_REACT_RANGE, now = Date.now()) {
+    const me = this.bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    let bestD = maxDistance;
+    for (const e of Object.values(this.bot.entities || {})) {
+      if (!e?.position || e === this.bot.entity || e.isValid === false) continue;
+      if (!this._rangedDrownedEntity(e, now)) continue;
+      let d = Infinity;
+      try {
+        d = e.position.distanceTo(me);
+      } catch {
+        continue;
+      }
+      if (!Number.isFinite(d) || d > bestD) continue;
+      best = { e, position: e.position, d, name: "drowned" };
+      bestD = d;
+    }
+    if (best) return best;
+    const trident = this._incomingTrident(maxDistance);
+    return trident ? { e: trident, position: trident.position, d: trident.position.distanceTo(me), name: "trident" } : null;
+  }
+
+  // A trident-drowned holding position in water must not be chased: chasing
+  // walks the bot into the lake it throws from. Standing dry behind the
+  // shield is the correct move until it comes into melee reach.
+  _holdAgainstWaterDrowned(target, name, dist) {
+    if (name !== "drowned" || !this._rangedDrownedEntity(target)) return false;
+    if (!this._drownedInWater(target)) return false;
+    return dist > this.cfg.meleeDistance;
+  }
+
+  // Cancel the in-flight phase goto so scouting cannot turn the back on a
+  // trident volley. The step promise still resolves on its own timeout, but
+  // movement stops here immediately and this reflex owns the next ticks.
+  _interruptPhaseForTrident(reason = "ranged-drowned") {
+    const bot = this.bot;
+    if (!bot) return false;
+    const now = Date.now();
+    bot._combatInterruptUntil = Math.max(Number(bot._combatInterruptUntil || 0), now + 2200);
+    bot._combatInterruptTarget = "trident-drowned";
+    if (!bot._phaseMove || bot._phaseMove === "obsidian") return false;
+    if (now - Number(this._lastRangedAbortAt || 0) < 1500) return false;
+    this._lastRangedAbortAt = now;
+    try {
+      bot._phaseMove = null;
+    } catch {}
+    try {
+      cancelSteps(bot);
+    } catch {}
+    this.log(`[combat] abort phase move for ${reason}`);
+    return true;
+  }
+
   _incomingProjectile(maxDistance = 24) {
     const me = this.bot?.entity?.position;
     if (!me) return null;
@@ -1712,11 +1890,13 @@ export class CombatReflex {
     const name = this._mobName(target);
     if (name === "blaze" && this._blazeShieldThreat(target, dist)) return true;
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
+    if (name === "drowned" && this._rangedDrownedEntity(target) && dist <= TRIDENT_HOLD_RANGE) return true;
     if (name === "piglin" && dist < 4.5) return true;
     if (name === "enderman" && dist <= 6.0 && this._endermanAggro(target, dist)) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     if (this._incomingProjectile(24)) return true;
+    if (this._incomingTrident(TRIDENT_REACT_RANGE)) return true;
     // incoming arrows near bot
     for (const e of Object.values(this.bot.entities || {})) {
       if (!e?.position) continue;
@@ -3169,6 +3349,27 @@ export class CombatReflex {
       void this._startBlock();
     }
 
+    // Trident-drowned: a ranged threat that must take the yaw and the shield
+    // before the eat/flee lanes (a bite drops the block for ~2s). Face it,
+    // hold the block up between throws, and stop the scavenging goto.
+    const tridentThreat = this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now);
+    if (tridentThreat) {
+      bot._combatReflexUntil = now + 400;
+      const currentTarget = this._lockedId != null ? bot.entities[this._lockedId] : null;
+      if ((!currentTarget || currentTarget.isValid === false) && tridentThreat.name === "drowned" && tridentThreat.e?.id != null) {
+        this._lockedId = tridentThreat.e.id;
+        this._engagedUntil = Math.max(this._engagedUntil, now + 2000);
+        this._stats.lastTarget = "drowned";
+      }
+      // Never turn the head away from a mob already inside melee reach: the
+      // shield still goes up, and the melee lane keeps its own target.
+      const meleeContact = this._hostileContactWithin(4.5);
+      const otherMelee = meleeContact && meleeContact.e?.id !== tridentThreat.e?.id;
+      if (!otherMelee) this._faceThreat(tridentThreat.position, tridentThreat.name);
+      await this._startBlock();
+      this._interruptPhaseForTrident(`ranged-${tridentThreat.name}`);
+    }
+
     if (closeBlaze) bot._combatReflexUntil = now + 400;
 
     const closeMelee = this._closeMeleeThreats(8);
@@ -3368,7 +3569,16 @@ export class CombatReflex {
         this._faceThreat(closeBlaze.position, "blaze");
         await this._startBlock();
       } else {
-        this._stopBlock();
+        // A raised block is held to the wider keep-range: between two throws
+        // the thrower may drift past the reaction radius without the shield
+        // dropping.
+        const hold = this._rangedDrownedThreat(this._blocking ? TRIDENT_HOLD_RANGE : TRIDENT_REACT_RANGE, Date.now());
+        if (hold) {
+          this._faceThreat(hold.position, hold.name);
+          await this._startBlock();
+        } else {
+          this._stopBlock();
+        }
       }
       return;
     }
@@ -3713,7 +3923,7 @@ export class CombatReflex {
     }
     if (this._shouldBlock(target, dist) || ghastOrSkel || (heavyMelee && heavyMeleeClose && now - this._lastHitAt < 200)) {
       if (!this._blocking) void this._startBlock();
-      if (dist > this.cfg.meleeDistance && name !== "ghast") {
+      if (dist > this.cfg.meleeDistance && name !== "ghast" && !this._holdAgainstWaterDrowned(target, name, dist)) {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
       const inbound = this._incomingProjectile(24);
@@ -3787,6 +3997,13 @@ export class CombatReflex {
     // Piglin brute: always shield between swings
     if (name === "piglin_brute" && dist < 5) {
       if (now - this._lastHitAt > 100) void this._startBlock();
+    }
+
+    if (this._holdAgainstWaterDrowned(target, name, dist)) {
+      // Stay dry behind the block: its tridents are shield work, and a chase
+      // into the lake is the drowning trap, not a kill.
+      void this._startBlock();
+      return;
     }
 
     if (dist > this.cfg.meleeDistance) {
