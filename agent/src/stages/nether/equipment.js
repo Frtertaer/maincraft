@@ -1,5 +1,5 @@
 import { Vec3 } from "vec3";
-import { executeAction } from "../../actions.js";
+import { executeAction, isWaterSource } from "../../actions.js";
 import { armorPoints, ironFuelPick } from "../../insurance.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
@@ -8,6 +8,29 @@ import { carriedItems, countExact, isNetherDimension, normalizeName } from "../.
 export const EXPEDITION_MIN_ARMOR_POINTS = 13;
 export const EXPEDITION_MIN_FOOD_POINTS = 16;
 export const GOLD_HELMET_INGOT_COST = 5;
+
+// One shared portal/surface supply contract. Every stage that can hand the bot
+// to the surface (expedition, portal, ascent) reads these thresholds instead of
+// re-inventing its own partial kit check.
+export const PORTAL_SUPPLY_MIN = Object.freeze({
+  armor: EXPEDITION_MIN_ARMOR_POINTS,
+  strongArmorPieces: 3,
+  food: EXPEDITION_MIN_FOOD_POINTS,
+  hp: 16,
+  ironPickUses: 64,
+  stonePickNetherUses: 96,
+  stonePickAscentUses: 160,
+  woodUnits: 12,
+  sticks: 4,
+  craftingTables: 1,
+  cobblestone: 64,
+  waterBuckets: 1,
+  buckets: 1,
+  coal: 5,
+});
+export const STONE_PICK_NETHER_USES = PORTAL_SUPPLY_MIN.stonePickNetherUses;
+export const STONE_PICK_ASCENT_USES = PORTAL_SUPPLY_MIN.stonePickAscentUses;
+export const IRON_PICK_RESERVE_USES = PORTAL_SUPPLY_MIN.ironPickUses;
 
 const ARMOR_SLOT = { helmet: "head", chestplate: "torso", leggings: "legs", boots: "feet" };
 const ARMOR_COST = { chestplate: 8, leggings: 7, boots: 4, helmet: 5 };
@@ -92,6 +115,117 @@ export function equipmentDeficits(snapshot) {
 export function equipmentAdmission(snapshot) {
   const deficits = equipmentDeficits(snapshot);
   return { ok: deficits.ready, reasons: deficits.missing, deficits };
+}
+
+function supplyItems(bot, snapshot) {
+  const fromSnapshot = snapshot?.inventory?.items;
+  if (Array.isArray(fromSnapshot)) return fromSnapshot;
+  return carriedItems(bot);
+}
+
+function supplyItemCount(items, re) {
+  return items.reduce((sum, item) => sum + (re.test(normalizeName(item?.name)) ? Number(item.count) || 0 : 0), 0);
+}
+
+function supplyExact(bot, snapshot, name) {
+  return count(snapshot || null, bot, name);
+}
+
+function supplyPickUses(items, re) {
+  let best = 0;
+  for (const item of items) {
+    if (!re.test(normalizeName(item?.name))) continue;
+    best = Math.max(best, pickRemainingUses(item));
+  }
+  return best;
+}
+
+function supplyStonePickUses(items) {
+  return items.reduce(
+    (sum, item) => sum + (normalizeName(item?.name) === "stone_pickaxe" ? pickRemainingUses(item) : 0),
+    0
+  );
+}
+
+function lighterUsable(item) {
+  const name = normalizeName(item?.name);
+  if (name === "fire_charge") return true;
+  if (name !== "flint_and_steel") return false;
+  const max = Number(item?.maxDurability) || 64;
+  if (item?.durabilityUsed != null) return Math.max(0, max - Number(item.durabilityUsed)) > 0;
+  if (item?.durability != null) return Number(item.durability) > 0;
+  return true;
+}
+
+/**
+ * The single overworld → surface → portal resource contract. Read-only and
+ * snapshot-friendly: both planner admission (snapshot only) and stage recovery
+ * (live bot) use the same numbers. `ready` gates portal entry; `ascentReady`
+ * additionally demands the reserve stone pick for the climb.
+ */
+export function portalSupplyDeficits(bot, snapshot) {
+  const snap = snapshot || {};
+  const items = supplyItems(bot, snap);
+  const armor = Number(snap?.armor?.points) || 0;
+  const strongPieces = strongArmorPiecesWorn(snap);
+  const foodPoints = Number(snap?.inventory?.foodPoints) || 0;
+  const hp = Number(snap?.hp ?? bot?.health ?? 0);
+  const shield = snap?.armor?.shieldOffhand === true || supplyExact(bot, snap, "shield") > 0;
+  const logs = supplyItemCount(items, /(?:_log|_wood)$/);
+  const planks = supplyItemCount(items, /_planks$/);
+  const woodUnits = logs * 4 + planks;
+  const sticks = supplyItemCount(items, /^stick$/);
+  const craftingTables = supplyItemCount(items, /^crafting_table$/);
+  const cobble = items.reduce(
+    (sum, item) => sum + (COBBLE_INPUTS.includes(normalizeName(item?.name)) ? Number(item.count) || 0 : 0),
+    0
+  );
+  const waterBuckets = supplyExact(bot, snap, "water_bucket");
+  const buckets = supplyExact(bot, snap, "bucket");
+  const lighter = items.some((item) => lighterUsable(item));
+  const coal = supplyExact(bot, snap, "coal") + supplyExact(bot, snap, "charcoal");
+  const ironPickUses = supplyPickUses(items, /^(iron|diamond|netherite)_pickaxe$/);
+  const stonePickUses = supplyStonePickUses(items);
+
+  const missing = [];
+  const ascentMissing = [];
+  if (armor < PORTAL_SUPPLY_MIN.armor || strongPieces < PORTAL_SUPPLY_MIN.strongArmorPieces) missing.push("armor");
+  if (!shield) missing.push("shield");
+  if (foodPoints < PORTAL_SUPPLY_MIN.food) missing.push("food");
+  if (hp < PORTAL_SUPPLY_MIN.hp) missing.push("hp");
+  if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
+  if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickNetherUses) missing.push("stone_pickaxe");
+  else if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickAscentUses) ascentMissing.push("stone_pickaxe_reserve");
+  if (woodUnits < PORTAL_SUPPLY_MIN.woodUnits) missing.push("wood");
+  if (sticks < PORTAL_SUPPLY_MIN.sticks) missing.push("sticks");
+  if (craftingTables < PORTAL_SUPPLY_MIN.craftingTables) missing.push("crafting_table");
+  if (cobble < PORTAL_SUPPLY_MIN.cobblestone) missing.push("cobblestone");
+  if (waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets) missing.push("water_bucket");
+  if (buckets < PORTAL_SUPPLY_MIN.buckets) missing.push("bucket");
+  if (!lighter) missing.push("flint_and_steel");
+
+  return {
+    ready: missing.length === 0,
+    ascentReady: missing.length === 0 && ascentMissing.length === 0,
+    missing,
+    ascentMissing,
+    armor,
+    strongPieces,
+    foodPoints,
+    hp,
+    ironPickUses,
+    stonePickUses,
+    logs,
+    planks,
+    woodUnits,
+    sticks,
+    craftingTables,
+    cobble,
+    waterBuckets,
+    buckets,
+    lighter,
+    coal,
+  };
 }
 
 /**
@@ -294,12 +428,12 @@ const IRON_ORE_SCAN_CELLS = 4;
 const IRON_TUNNEL_STEP_RANGE = 0.75;
 const IRON_TUNNEL_STEP_TIMEOUT_MS = 3500;
 const IRON_TUNNEL_PICK_MIN_USES = 8;
-const IRON_SMELT_BATCH_MAX = 7;
+const IRON_SMELT_BATCH_MAX = 8;
 const JUNK_DROP_COOLDOWN_MS = 15000;
 const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
 const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
-const COBBLESTONE_KEEP = 64;
+const COBBLESTONE_KEEP = 96;
 const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
@@ -313,6 +447,21 @@ async function runEquipmentAction(bot, ctx, action) {
       return { ok: false, message: err?.message || String(err) };
     }
   });
+}
+
+// Pathfinder canDig is a footgun inside pre-dug tunnels: a failed node can
+// silently spend the reserved iron pick through a wall. Nested movement for
+// hauling, crafting-table approach and support placement always runs with it
+// off; callers restore the previous value.
+async function withoutPathDigging(bot, run) {
+  const movements = bot?.pathfinder?.movements;
+  const previous = movements?.canDig;
+  if (movements) movements.canDig = false;
+  try {
+    return await run();
+  } finally {
+    if (movements && previous !== undefined) movements.canDig = previous;
+  }
 }
 
 function countAny(snapshot, bot, names) {
@@ -640,15 +789,17 @@ async function ensureCraftingTable(bot, ctx) {
   if (table?.position) {
     table = blockAtPosition(bot, table.position) || table;
     if (blockCenterDistance(bot, table) > 3) {
-      const approached = await runEquipmentAction(bot, ctx, {
-        type: "goto",
-        x: table.position.x + 0.5,
-        y: table.position.y,
-        z: table.position.z + 0.5,
-        range: 2,
-        timeoutMs: 9000,
-        allowWet: true,
-      });
+      const approached = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, {
+          type: "goto",
+          x: table.position.x + 0.5,
+          y: table.position.y,
+          z: table.position.z + 0.5,
+          range: 2,
+          timeoutMs: 9000,
+          allowWet: true,
+        })
+      );
       const close = findWorldCraftingTable(bot, 4);
       if (close?.position) table = blockAtPosition(bot, close.position) || close;
       if ((!approached?.ok || blockCenterDistance(bot, table) > 3.2) && approached?.ok === false) {
@@ -850,21 +1001,15 @@ function rawIronInput(snapshot, bot) {
   return { ...(best || { name: "raw_iron", count: 0 }), total };
 }
 
-function directIronFuel(bot, ctx) {
-  const items = carriedItems(bot).map((item) => ({ ...item }));
-  const reserve = { planks: 0, sticks: 0 };
-  if (shieldStillMissing(bot, ctx?.snapshot)) reserve.planks += 6;
-  const tableAboard = countExact(bot, "crafting_table") > 0;
-  if (!tableAboard) {
-    const plankCount = items.reduce((sum, item) => sum + (/_planks$/.test(normalizeName(item.name)) ? Number(item.count) || 0 : 0), 0);
-    if (plankCount >= 4) reserve.planks += 4;
-    else {
-      // coal/charcoal are picked first; a log is the last table's worth of wood
-      const log = items.find((item) => /(?:_log|_wood)$/.test(normalizeName(item.name)) && (Number(item.count) || 0) > 0);
-      if (log) log.count -= 1;
-    }
-  }
-  return ironFuelPick(items, reserve);
+// Iron must never be smelted on the expedition's structural wood: logs, planks,
+// sticks and buckets are the surface/portal supply, not fuel. Only coal and
+// charcoal are allowed, so a missing fuel beat gathers coal instead of quietly
+// eating the crafting table's last log.
+export function directIronFuel(bot, ctx) {
+  const items = carriedItems(bot)
+    .filter((item) => /^(coal|charcoal)$/.test(normalizeName(item?.name)))
+    .map((item) => ({ ...item }));
+  return ironFuelPick(items, { planks: 0, sticks: 0 });
 }
 
 function oreExposedOrClose(bot, block) {
@@ -1109,15 +1254,21 @@ function rawIronDropTargets(bot, origin, maxDistance = IRON_DROP_VACUUM_RADIUS) 
 async function vacuumRawIronDrops(bot, ctx, origin) {
   let reached = 0;
   for (const target of rawIronDropTargets(bot, origin)) {
-    const moved = await runEquipmentAction(bot, ctx, {
-      type: "goto",
-      x: target.x,
-      y: target.y,
-      z: target.z,
-      range: 1,
-      timeoutMs: 5000,
-    });
-    if (moved?.ok) reached += 1;
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto",
+        x: target.x,
+        y: target.y,
+        z: target.z,
+        range: 1,
+        timeoutMs: 5000,
+      })
+    );
+    if (moved?.ok) {
+      reached += 1;
+      const at = flooredEntityPosition(bot?.entity?.position);
+      if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+    }
   }
   return reached;
 }
@@ -1174,18 +1325,15 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     if (threat) {
       return yielded(`iron-ore vein mining aborted — ${threat}`, { phase: "nether_prep", reason: "vein-mining-aborted" });
     }
-    const dug = await runEquipmentAction(bot, ctx, {
-      type: "mine",
-      x: target.position.x,
-      y: target.position.y,
-      z: target.position.z,
-      timeoutMs: 12000,
-    });
-    if (!dug?.ok) {
+    const dug = await guardedDig(bot, ctx, { x: target.position.x, y: target.position.y, z: target.position.z }, { timeoutMs: 12000 });
+    if (dug.result) return dug.result;
+    if (!dug.ok) {
       failure = dug?.message || "no route";
       break;
     }
     mined += 1;
+    const at = flooredEntityPosition(bot?.entity?.position);
+    if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
   }
   if (failure) blacklistIronOreVein(bot, ctx?.state, ore);
   // A superseded/aborted dig is combat preemption, not a bad vein: record
@@ -1208,17 +1356,15 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
 
 async function mineOreStep(bot, ctx, ore, label) {
   if (label === "iron-ore") return await mineIronOreVeinStep(bot, ctx, ore);
-  const dug = await runEquipmentAction(bot, ctx, {
-    type: "mine",
-    x: ore.position.x,
-    y: ore.position.y,
-    z: ore.position.z,
-    timeoutMs: 12000,
-  });
+  const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
+  if (dug.result) return dug.result;
   const reason = label === "iron-ore" ? "mine-iron-ore" : label === "coal-ore" ? "mine-coal-ore" : `mine-${label}`;
-  return dug?.ok
-    ? acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}`, { phase: "nether_prep", reason })
-    : blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
+  if (dug?.ok) {
+    const at = flooredEntityPosition(bot?.entity?.position);
+    if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+    return acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}`, { phase: "nether_prep", reason });
+  }
+  return blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
 async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1) {
@@ -1255,6 +1401,7 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1) {
     timeoutMs: batch * 11000 + 15000,
   };
   if (pos) Object.assign(action, { x: pos.x, y: pos.y, z: pos.z });
+  ctx.log?.(`[fuel] ${fuel.name} fuelSmelts=${fuelSmelts} batch=${batch} iron=${input.name}`);
   const smelted = await runEquipmentAction(bot, ctx, action);
   let reclaimed = false;
   const temporary = ctx.state?._plannerTemporaryFurnace;
@@ -1330,8 +1477,10 @@ function ironTunnelMemory(state) {
     ? tunnel.trail
         .map((p) => ({ x: Math.floor(Number(p?.x)), y: Math.floor(Number(p?.y)), z: Math.floor(Number(p?.z)) }))
         .filter((p) => [p.x, p.y, p.z].every(Number.isFinite))
-        .slice(-IRON_TRAIL_LIMIT)
     : [];
+  if (tunnel.trail.length > IRON_TRAIL_LIMIT) {
+    tunnel.trail = [tunnel.trail[0], ...tunnel.trail.slice(-(IRON_TRAIL_LIMIT - 1))];
+  }
   tunnel.junkDrop = tunnel.junkDrop && typeof tunnel.junkDrop === "object" && !Array.isArray(tunnel.junkDrop) ? tunnel.junkDrop : null;
   return tunnel;
 }
@@ -1443,7 +1592,11 @@ function noteIronTunnelTrail(tunnel, pos) {
     }
   }
   tunnel.trail.push(point);
-  if (tunnel.trail.length > IRON_TRAIL_LIMIT) tunnel.trail = tunnel.trail.slice(-IRON_TRAIL_LIMIT);
+  if (tunnel.trail.length > IRON_TRAIL_LIMIT) {
+    // The surface entry is the return anchor: never slice it away. Keep the
+    // oldest point plus the newest run instead of dropping the route's head.
+    tunnel.trail = [tunnel.trail[0], ...tunnel.trail.slice(-(IRON_TRAIL_LIMIT - 1))];
+  }
 }
 
 function caveTargetKey(pos) {
@@ -1633,11 +1786,16 @@ async function digTunnelTarget(bot, ctx, foot) {
     if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
       return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}` };
     }
-    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 12000, noVacuum: true });
-    if (!mined?.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "tunnel dig failed" };
-    dug += 1;
+    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000 });
+    if (mined.result) return { ok: false, reason: activatedReason(mined.reason), message: mined.message, result: mined.result };
+    if (!mined.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "tunnel dig failed" };
+    dug += mined.dug || 0;
   }
   return { ok: true, dug };
+}
+
+function activatedReason(reason) {
+  return reason === "pick-recraft" || reason === "stone-pick-missing" ? "tool-recovery" : reason || "dig-failed";
 }
 
 function ironTunnelFoot(dir, cur, vertical = 0) {
@@ -1678,14 +1836,16 @@ async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
       return { ok: true, direct: true };
     }
   }
-  return await runEquipmentAction(bot, ctx, {
-    type: "goto",
-    x: foot.x,
-    y: foot.y,
-    z: foot.z,
-    range: IRON_TUNNEL_STEP_RANGE,
-    timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
-  });
+  return await withoutPathDigging(bot, () =>
+    runEquipmentAction(bot, ctx, {
+      type: "goto",
+      x: foot.x,
+      y: foot.y,
+      z: foot.z,
+      range: IRON_TUNNEL_STEP_RANGE,
+      timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+    })
+  );
 }
 
 async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options = {}) {
@@ -1700,7 +1860,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
   const dug = await digTunnelTarget(bot, ctx, foot);
-  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", foot };
+  if (!dug.ok) return { ok: false, rotate: false, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, foot };
   const moved = await moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical);
   if (!moved?.ok) return { ok: false, rotate: false, reason: "move-failed", message: moved?.message || "tunnel move failed", dug: dug.dug, foot };
   return { ok: true, foot, dug: dug.dug };
@@ -1845,10 +2005,13 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   while (advanced < shift) {
     const target = { x: cur.x, y: cur.y - 1, z: cur.z };
     if (!columnDescentPlanSafe(bot, cur, 1)) break;
-    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: target.x, y: target.y, z: target.z, timeoutMs: 12000, noVacuum: true });
+    const mined = await guardedDig(bot, ctx, target, { timeoutMs: 12000 });
+    if (mined.result) return mined.result;
     if (!mined?.ok) break;
     dug += 1;
-    const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS })
+    );
     if (!moved?.ok) break;
     cur.y = target.y;
     advanced += 1;
@@ -1940,6 +2103,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   let dug = 0;
   let rotations = 0;
   let lastFailure = null;
+  let lastToolResult = null;
   let deadEndFailures = null;
   let interruptedOre = null;
 
@@ -1970,8 +2134,9 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       }
       dug += trial.dug || 0;
       lastFailure = trial;
+      if (trial.result) lastToolResult = trial.result;
       failures.push({ ...trial, dirIndex, dir });
-      if (!trial.rotate) break;
+      if (trial.result || !trial.rotate) break;
       rotateIronTunnel(memory);
       rotations += 1;
     }
@@ -1986,6 +2151,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     if (junkDropDue(bot, ctx)) break;
   }
 
+  if (lastToolResult) return lastToolResult;
   if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
 
   const rotationDeadEnd =
@@ -2134,9 +2300,10 @@ async function openAscendCell(bot, ctx, foot) {
     if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
       return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}`, dug };
     }
-    const mined = await runEquipmentAction(bot, ctx, { type: "mine", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 12000, noVacuum: true });
-    if (!mined?.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "ascent dig failed", dug };
-    dug += 1;
+    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000 });
+    if (mined.result) return { ok: false, reason: activatedReason(mined.reason), message: mined.message, result: mined.result, dug };
+    if (!mined.ok) return { ok: false, reason: "dig-failed", message: mined?.message || "ascent dig failed", dug };
+    dug += mined.dug || 0;
   }
   return { ok: true, dug };
 }
@@ -2178,6 +2345,7 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
       const opened = await openAscendCell(bot, ctx, foot);
       dug += opened.dug || 0;
       if (!opened.ok) {
+        if (opened.result) return opened.result;
         lastFailure = opened;
         continue;
       }
@@ -2189,7 +2357,9 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
         }
         placed += 1;
       }
-      const moved = await runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS });
+      const moved = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, { type: "goto", x: foot.x, y: foot.y, z: foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS })
+      );
       if (!moved?.ok) {
         lastFailure = { reason: "move-failed", message: moved?.message || "ascent move failed" };
         continue;
@@ -2235,14 +2405,16 @@ async function seekOpenCaveStep(bot, ctx, memory) {
   if (!cavity?.position) return null;
   const pos = cavity.position;
   const key = caveTargetKey(pos);
-  const moved = await runEquipmentAction(bot, ctx, {
-    type: "goto",
-    x: pos.x,
-    y: pos.y,
-    z: pos.z,
-    range: 2,
-    timeoutMs: 15000,
-  });
+  const moved = await withoutPathDigging(bot, () =>
+    runEquipmentAction(bot, ctx, {
+      type: "goto",
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      range: 2,
+      timeoutMs: 15000,
+    })
+  );
   const finishedAt = Math.max(equipmentNow(ctx), Date.now());
   if (!moved?.ok) {
     if (key) memory.caveBlocked[key] = 1;
@@ -2250,6 +2422,8 @@ async function seekOpenCaveStep(bot, ctx, memory) {
     return null;
   }
   noteVisitedCave(memory, pos, finishedAt);
+  const at = flooredEntityPosition(bot?.entity?.position);
+  if (at) noteIronTunnelTrail(memory, at);
   const ore = findSafeIronOre(bot, 32, ctx.state);
   const empty = !ore?.position;
   memory.lastCaveSeek = { x: pos.x, y: pos.y, z: pos.z, at: finishedAt, unreachable: false, empty };
@@ -2446,9 +2620,10 @@ async function dropJunkIfNeeded(bot, ctx) {
 
 const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
 const EQUIP_PICK_ANY_RE = /^(wooden|golden|stone|iron|diamond|netherite)_pickaxe$/;
+const ORDINARY_DIG_RE = /^(stone|deepslate|cobblestone|cobbled_deepslate|granite|andesite|diorite|tuff|netherrack|coal_ore|deepslate_coal_ore|iron_ore|deepslate_iron_ore|nether_gold_ore)$/;
 const EQUIP_PICK_TIER = { wooden: 0, golden: 0, stone: 1, iron: 2, diamond: 3, netherite: 4 };
 const EQUIP_PICK_COST_RANK = { stone_pickaxe: 0, wooden_pickaxe: 1, golden_pickaxe: 2, iron_pickaxe: 3, diamond_pickaxe: 4, netherite_pickaxe: 5 };
-const PORTAL_PICK_MIN_USES = 16;
+const PORTAL_PICK_MIN_USES = 96;
 
 function pickRemainingUses(item) {
   const name = normalizeName(item?.name);
@@ -2512,7 +2687,128 @@ export async function equipCheapestPickForBlock(bot, ctx, blockOrName) {
 }
 
 export async function equipCheapestPickaxe(bot, ctx) {
-  return equipCheapestPickForBlock(bot, ctx, "stone");
+  return await equipCheapestPickForBlock(bot, ctx, "stone");
+}
+
+function bestStonePick(bot) {
+  const picks = inventoryItems(bot).filter((item) => normalizeName(item?.name) === "stone_pickaxe");
+  picks.sort((a, b) => pickRemainingUses(b) - pickRemainingUses(a));
+  return picks[0] || null;
+}
+
+function stonePickTotalUses(bot) {
+  return inventoryItems(bot).reduce(
+    (sum, item) => sum + (normalizeName(item?.name) === "stone_pickaxe" ? pickRemainingUses(item) : 0),
+    0
+  );
+}
+
+/**
+ * Single wrapped block-dig executor. Ordinary rock never spends the reserved
+ * iron pick while a stone pick is usable or craftable; a worn stone pick stops
+ * the cut and crafts a replacement first. Every dig holds bot._toolLock so the
+ * combat reflex cannot swap the pick for a sword mid-block.
+ */
+export async function guardedDig(bot, ctx, cell, options = {}) {
+  const block = blockAt(bot, cell.x, cell.y, cell.z);
+  if (!block) return { ok: false, reason: "unloaded", dug: 0, message: "unloaded dig cell" };
+  const name = normalizeName(block.name);
+  const ordinary = ORDINARY_DIG_RE.test(name);
+  let pick = null;
+  if (ordinary) {
+    const stone = bestStonePick(bot);
+    if (!stone || pickRemainingUses(stone) <= 12) {
+      const crafted = await ensureStonePickaxeStep(bot, ctx, IRON_PICK_RESERVE_USES, { stoneOnly: true });
+      if (crafted) {
+        return { ok: false, reason: "pick-recraft", result: crafted, dug: 0, message: crafted.message || "stone pick recrafted" };
+      }
+      if (!stone) {
+        // No stone and no materials is the only case where the iron pick may
+        // touch ordinary rock; with materials present the craft above owns it.
+        pick = stonePickCraftPossible(bot) ? null : pickaxeForBlock(inventoryItems(bot), name);
+        if (!pick) {
+          return {
+            ok: false,
+            reason: "stone-pick-missing",
+            result: blocked("no stone pickaxe and no wood/cobble to craft one", { reason: "stone-pick-missing" }),
+            dug: 0,
+            message: "no stone pickaxe for ordinary rock",
+          };
+        }
+      } else {
+        pick = stone;
+      }
+    } else {
+      pick = stone;
+    }
+  } else {
+    pick = pickaxeForBlock(inventoryItems(bot), name);
+  }
+  if (!pick) {
+    return {
+      ok: false,
+      reason: "pick-missing",
+      result: blocked(`no pickaxe can harvest ${name || "this block"}`, { reason: "pick-missing" }),
+      dug: 0,
+      message: `no pickaxe for ${name || "block"}`,
+    };
+  }
+  const held = bot?.heldItem || null;
+  const heldUses = held ? pickRemainingUses(held) : 0;
+  if (!held || normalizeName(held.name) !== normalizeName(pick.name) || heldUses < pickRemainingUses(pick)) {
+    const equipped = await runEquipmentAction(bot, ctx, { type: "equip", item: pick.name, destination: "hand" });
+    // actions.js equips the first stack matching the name, which can be the
+    // worn pick when two stone picks are carried. Verify the exact item and
+    // equip the chosen slot directly if the name lookup picked the wrong one.
+    const now = bot?.heldItem || null;
+    const exact = now && normalizeName(now.name) === normalizeName(pick.name) && pickRemainingUses(now) >= pickRemainingUses(pick);
+    if (!exact && typeof bot?.equip === "function" && equipped?.ok !== false) {
+      try {
+        await controlled(ctx.control, ctx.token, async () => {
+          await bot.equip(pick, "hand");
+        });
+      } catch {
+        /* the name-based equip already ran */
+      }
+    }
+  }
+  if (typeof bot?.canHarvest === "function" && name) {
+    try {
+      if (!bot.canHarvest(block)) {
+        return {
+          ok: false,
+          reason: "cannot-harvest",
+          result: blocked(`${pick.name} cannot harvest ${name}`, { reason: "cannot-harvest" }),
+          dug: 0,
+          message: `${pick.name} cannot harvest ${name}`,
+        };
+      }
+    } catch {
+      /* canHarvest is an optional mineflayer helper */
+    }
+  }
+  ctx.log?.(`[tool] dig=${name} pick=${pick.name} uses=${pickRemainingUses(pick)} slot=${pick.slot ?? "?"}`);
+  const metrics = ctx?.state && typeof ctx.state === "object"
+    ? (ctx.state.plannerMetrics = ctx.state.plannerMetrics || {})
+    : null;
+  const hadLock = !!bot._toolLock;
+  bot._toolLock = true;
+  try {
+    const result = await runEquipmentAction(bot, ctx, {
+      type: options.action || "mine",
+      x: cell.x,
+      y: cell.y,
+      z: cell.z,
+      timeoutMs: options.timeoutMs || 12000,
+      noVacuum: options.noVacuum !== false,
+    });
+    const confirmed = result?.ok === true ? 1 : 0;
+    if (metrics) metrics.confirmedDigs = (Number(metrics.confirmedDigs) || 0) + confirmed;
+    ctx.log?.(`[dig] ${name} ok=${confirmed === 1} total=${metrics?.confirmedDigs ?? 0}`);
+    return { ...result, ok: confirmed === 1, dug: confirmed };
+  } finally {
+    bot._toolLock = hadLock;
+  }
 }
 
 function stonePickCraftPossible(bot) {
@@ -2597,8 +2893,12 @@ export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require
   return null;
 }
 
-async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES) {
-  if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) return null;
+async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false } = {}) {
+  if (stoneOnly) {
+    if (stonePickTotalUses(bot) >= minUses) return null;
+  } else if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) {
+    return null;
+  }
   if (!stonePickCraftPossible(bot)) return null;
   if (countExact(bot, "stick") < 2) {
     if (countInventoryRegex(bot, /_planks$/) < 2) {
@@ -2616,6 +2916,16 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1);
   if (crafted?.ok) return acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" });
   return relocateCraftStage(crafted) || blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+}
+
+/** Craft only stone picks up to a reserve. Used by the shared supply contract
+ * before any ascent; an iron pick alone never satisfies the stone reserve. */
+export async function ensureStonePickaxeSupply(bot, ctx, minUses = STONE_PICK_ASCENT_USES) {
+  return await ensureStonePickaxeStep(bot, ctx, minUses, { stoneOnly: true });
+}
+
+export function stonePickCraftMaterials(bot) {
+  return stonePickCraftPossible(bot);
 }
 
 async function equipCraftedArmorPiece(bot, ctx, itemName) {
@@ -2657,6 +2967,15 @@ async function overworldIronArmorStep(bot, ctx) {
       if (crafted?.ok) return acted(`crafted ${plankName} for shield`, { phase: "nether_prep", reason: "craft-shield-planks" });
       return relocateCraftStage(crafted) || blocked(`shield plank craft failed: ${crafted?.message || "no result"}`, { reason: "shield-plank-craft-failed" });
     }
+  }
+
+  // Coal beats a fresh iron dig: every smelt batch is sized from the fuel, so
+  // stockpiling at least five coal first keeps the wood reserve out of the
+  // furnace and avoids one-ore/one-coal drip smelting.
+  const coalStock = count(snapshot, bot, "coal") + count(snapshot, bot, "charcoal");
+  if (coalStock < PORTAL_SUPPLY_MIN.coal) {
+    const coalOre = findSafeOre(bot, COAL_ORE_RE, 32);
+    if (coalOre?.position) return await mineOreStep(bot, ctx, coalOre, "coal-ore");
   }
 
   const piece = craftableArmorPiece(bot, snapshot);
@@ -2704,13 +3023,145 @@ async function overworldIronArmorStep(bot, ctx) {
 }
 
 /**
- * One equipment/supply beat. It first uses what is already carried, then
- * crafts the cheapest missing prepared-kit piece. Overworld iron armor
- * resupply is owned by this stage — mining, smelting and armor/shield crafts
- * never delegate back into the legacy diamond ladder. Inside the Nether it
- * never opens the old blaze farm path: a hard lack of kit is reported as
- * blocked so the expedition can retreat/resupply instead.
+ * One bounded beat of overworld portal-supply recovery. It only uses materials
+ * already in the world/inventory and reports `waiting` (never a fake done) until
+ * the shared contract is satisfied.
  */
+async function portalSupplyRecoveryStep(bot, ctx, supply) {
+  if (!supply || supply.ready) return null;
+  const snapshot = ctx.snapshot;
+
+  if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
+    const ingots = count(snapshot, bot, "iron_ingot");
+    if (ingots >= 3 && ctx.mcData?.itemsByName?.iron_pickaxe) {
+      const crafted = await craftEquipmentItem(bot, ctx, "iron_pickaxe", 1);
+      if (crafted?.ok) return acted("crafted replacement iron_pickaxe for the nether reserve", { phase: "nether_prep", reason: "craft-iron-pickaxe" });
+      const relocated = relocateCraftStage(crafted);
+      if (relocated) return relocated;
+    }
+    const raw = rawIronInput(snapshot, bot);
+    if (raw.total > 0) {
+      const smelt = await smeltIronIfPossible(bot, ctx, 3, 3);
+      if (smelt && !smelt.unmet) return smelt;
+      if (smelt?.unmet === "fuel") {
+        const coal = findSafeOre(bot, COAL_ORE_RE, 32);
+        if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
+      }
+    }
+    const ore = findSafeIronOre(bot, 32, ctx.state);
+    if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
+    return waiting(`iron pick reserve ${supply.ironPickUses}/${IRON_PICK_RESERVE_USES} — no reachable iron yet`, {
+      phase: "nether_prep",
+      reason: "supply-iron-pickaxe",
+    });
+  }
+
+  if (supply.stonePickUses < STONE_PICK_ASCENT_USES) {
+    const crafted = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
+    if (crafted) return crafted;
+    if (supply.stonePickUses < STONE_PICK_NETHER_USES && !stonePickCraftPossible(bot)) {
+      return waiting(`stone pick supply ${supply.stonePickUses}/${STONE_PICK_ASCENT_USES} — no wood/cobble`, {
+        phase: "nether_prep",
+        reason: "supply-stone-pickaxe",
+      });
+    }
+  }
+
+  const onSurface = Number(bot?.entity?.position?.y) >= 55;
+  if (supply.woodUnits < PORTAL_SUPPLY_MIN.woodUnits) {
+    if (onSurface) {
+      const gathered = await gatherSurfaceLogs(bot, ctx, 3);
+      if (gathered) return gathered;
+    }
+    return waiting(`wood reserve ${supply.woodUnits}/${PORTAL_SUPPLY_MIN.woodUnits} planks-equivalent`, {
+      phase: "nether_prep",
+      reason: "supply-wood",
+    });
+  }
+
+  if (supply.sticks < PORTAL_SUPPLY_MIN.sticks) {
+    const planks = countInventoryRegex(bot, /_planks$/);
+    if (planks >= 2) {
+      const crafted = await craftEquipmentItem(bot, ctx, "stick", 4);
+      if (crafted?.ok) return acted("crafted sticks for the portal supply", { phase: "nether_prep", reason: "craft-supply-sticks" });
+      const relocated = relocateCraftStage(crafted);
+      if (relocated) return relocated;
+    } else {
+      const plankName = plankCraftFromLog(bot);
+      if (plankName) {
+        const crafted = await craftEquipmentItem(bot, ctx, plankName, 4);
+        if (crafted?.ok) return acted(`crafted ${plankName} for the portal supply`, { phase: "nether_prep", reason: "craft-supply-planks" });
+      }
+    }
+  }
+
+  if (supply.craftingTables < PORTAL_SUPPLY_MIN.craftingTables && countInventoryRegex(bot, /_planks$/) >= 4) {
+    const crafted = await craftEquipmentItem(bot, ctx, "crafting_table", 1);
+    if (crafted?.ok) return acted("crafted a spare crafting_table for the nether", { phase: "nether_prep", reason: "craft-supply-table" });
+    const relocated = relocateCraftStage(crafted);
+    if (relocated) return relocated;
+  }
+
+  if (supply.cobble < PORTAL_SUPPLY_MIN.cobblestone) {
+    const need = PORTAL_SUPPLY_MIN.cobblestone - supply.cobble + 8;
+    const collected = await runEquipmentAction(bot, ctx, {
+      type: "collect",
+      block: "stone",
+      count: Math.min(64, need),
+      maxDistance: 24,
+      timeoutMs: 26000,
+    });
+    if (collected?.ok) return acted(`gathering cobblestone for the portal reserve ${supply.cobble}/${PORTAL_SUPPLY_MIN.cobblestone}`, { phase: "nether_prep", reason: "supply-cobblestone" });
+  }
+
+  if (supply.waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets) {
+    if (supply.buckets < PORTAL_SUPPLY_MIN.buckets && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
+      const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
+      if (crafted?.ok) return acted("crafted a bucket for the portal supply", { phase: "nether_prep", reason: "supply-bucket" });
+    }
+    if (countExact(bot, "bucket") >= 1) {
+      const source = findWaterSourceForSupply(bot, 24);
+      if (source) {
+        const filled = await runEquipmentAction(bot, ctx, {
+          type: "use_block",
+          block: "water",
+          item: "bucket",
+          x: source.x,
+          y: source.y,
+          z: source.z,
+          maxDistance: 24,
+        });
+        if (filled?.ok || countExact(bot, "water_bucket") > 0) {
+          return acted("filled water_bucket for the portal supply", { phase: "nether_prep", reason: "supply-water-bucket" });
+        }
+      }
+    }
+  }
+
+  if (!supply.lighter && count(snapshot, bot, "flint") >= 1 && count(snapshot, bot, "iron_ingot") >= 1 && ctx.mcData?.itemsByName?.flint_and_steel) {
+    const crafted = await craftEquipmentItem(bot, ctx, "flint_and_steel", 1);
+    if (crafted?.ok) return acted("crafted flint_and_steel for the portal supply", { phase: "nether_prep", reason: "supply-lighter" });
+  }
+
+  return waiting(`portal supply incomplete: ${supply.missing.join("+") || "none"}`, {
+    phase: "nether_prep",
+    reason: "portal-supply",
+  });
+}
+
+function findWaterSourceForSupply(bot, maxDistance = 24) {
+  try {
+    const hit = bot?.findBlock?.({ matching: (block) => isWaterSource(block), maxDistance });
+    const raw = hit?.position || hit;
+    if (raw && [raw.x, raw.y, raw.z].every((v) => Number.isFinite(Number(v)))) {
+      return { x: Math.floor(Number(raw.x)), y: Math.floor(Number(raw.y)), z: Math.floor(Number(raw.z)) };
+    }
+  } catch {
+    /* water scan is best-effort */
+  }
+  return null;
+}
+
 export async function equipmentStep(bot, ctx) {
   const snapshot = ctx.snapshot;
   const control = ctx.control;
@@ -2719,7 +3170,9 @@ export async function equipmentStep(bot, ctx) {
   const mcData = ctx.mcData;
   const log = ctx.log;
   const before = equipmentDeficits(snapshot);
-  if (before.ready) {
+  const inNetherDim = isNetherDimension(snapshot?.dimension);
+  const supply = inNetherDim ? null : portalSupplyDeficits(bot, snapshot);
+  if (before.ready && (!supply || supply.ready)) {
     state.plannerMetrics = state.plannerMetrics || {};
     if (!state.plannerMetrics.preparationDoneAt) state.plannerMetrics.preparationDoneAt = Date.now();
     return done(`equipment ready armor=${before.armor} food=${before.foodPoints}`, { reason: "equipment-ready" });
@@ -2770,9 +3223,8 @@ export async function equipmentStep(bot, ctx) {
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
       const ore = findSafeGoldOre(bot, 32);
       if (ore?.position) {
-        const dug = await controlled(control, token, async () =>
-          executeAction(bot, { type: "dig", x: ore.position.x, y: ore.position.y, z: ore.position.z, timeoutMs: 12000 }, mcData).catch((err) => ({ ok: false, message: err?.message || err }))
-        );
+        const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
+        if (dug.result) return dug.result;
         return dug?.ok
           ? acted("mining safe gold ore", { phase: "nether_prep", reason: "mine-gold-ore" })
           : blocked(`gold ore dig failed: ${dug?.message || "no route"}`, { reason: "gold-ore-unreachable" });
@@ -2784,6 +3236,9 @@ export async function equipmentStep(bot, ctx) {
 
   const ironSupply = await overworldIronArmorStep(bot, ctx);
   if (ironSupply) return ironSupply;
+
+  const supplyRecovery = await portalSupplyRecoveryStep(bot, ctx, supply);
+  if (supplyRecovery) return supplyRecovery;
 
   if (!before.coreReady) {
     return waiting(`holding overworld armor preparation armor=${before.armor} missing=${before.coreMissing.join("+") || "none"}`, {

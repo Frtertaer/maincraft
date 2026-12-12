@@ -832,7 +832,11 @@ export class UtilityGoalPlanner {
     const positiveAlternativeCount = candidates.filter(
       (candidate) => candidate.module.id !== chosen.module.id && (candidate.estimate.utility > 0 || candidate.estimate.deficit > 0)
     ).length;
-    this._noteResult(chosen.module, result, now, { alternativeCount: positiveAlternativeCount, state });
+    // Backoff counts from the blocked route finishing, not from the module
+    // being chosen: a 60-100s expedition step otherwise spends most of its
+    // cooldown while still running and retries the same dead route instantly.
+    const finishedAt = this.now();
+    this._noteResult(chosen.module, result, finishedAt, { alternativeCount: positiveAlternativeCount, state });
     this._logPlannerTransition(
       {
         goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",
@@ -875,6 +879,37 @@ export function utilityOwnsUndergroundPrep(planner, { useUtilityPlanner = false,
   if (goal && goal !== "armor_shield_food") return false;
   const y = Number(bot?.entity?.position?.y);
   return Number.isFinite(y) && y < 55;
+}
+
+const PIPELINE_OWNER_TTL_MS = 150000;
+const PIPELINE_OVERWORLD_MODULES = new Set(["overworld.portal", "nether.expedition"]);
+const PIPELINE_SUPPLY_GOALS = new Set(["armor_shield_food", "gold_helmet"]);
+
+/**
+ * True while the utility planner owns any overworld portal-chain concern:
+ * armor/supply recovery (nether.expedition) → ascent → seek-lava-pool →
+ * cast-lava-portal → light-portal → enter-nether-portal (overworld.portal).
+ * The TTL is refreshed by every real planner step (including surface lava
+ * scouting and route-cooldown holds), so the legacy night burrow and the
+ * +96 RELOCATE maneuver stay out of a working portal errand. Emergencies are
+ * not gated here: the planner's own emergency step runs before any module and
+ * the governor's risk checks still own lava/drowning/critical HP.
+ */
+export function utilityOwnsPortalPipeline(planner, { useUtilityPlanner = false, state = null, phase = null, bot = null, maxAgeMs = PIPELINE_OWNER_TTL_MS } = {}) {
+  if (!useUtilityPlanner) return false;
+  if (state?.plannerModuleOwned !== true) return false;
+  const moduleId = String(planner?.lastModuleId || "");
+  if (!PIPELINE_OVERWORLD_MODULES.has(moduleId)) return false;
+  if (moduleId === "nether.expedition") {
+    const goal = String(planner?.lastEstimate?.goal || "");
+    if (goal && !PIPELINE_SUPPLY_GOALS.has(goal)) return false;
+  }
+  const dim = String(bot?.game?.dimension || bot?.dimension || "");
+  if (dim.includes("nether")) return false;
+  const now = typeof planner?.now === "function" ? planner.now() : Date.now();
+  const age = now - Number(planner?.lastModuleAt || 0);
+  if (!(age >= 0 && age <= Math.max(1000, Number(maxAgeMs) || PIPELINE_OWNER_TTL_MS))) return false;
+  return true;
 }
 
 export function createUtilityPlanner({ progressionStep, detectPhase = null, log = () => {}, modules = null, ...opts } = {}) {

@@ -36,7 +36,7 @@ import {
   phaseRank,
   foodNutrition,
 } from "./insurance.js";
-import { createUtilityPlanner, utilityOwnsUndergroundPrep } from "./planner/goal-planner.js";
+import { createUtilityPlanner, utilityOwnsPortalPipeline, utilityOwnsUndergroundPrep } from "./planner/goal-planner.js";
 import { equipArmorPreservingGold } from "./stages/nether/equipment.js";
 
 const pathfinder = pkgPathfinder.pathfinder || pkgPathfinder.default?.pathfinder || pkgPathfinder;
@@ -940,7 +940,12 @@ async function main() {
     const nightReloc = todReloc >= 12541 && todReloc <= 23458;
     const relocFeet = bot.entity?.position?.floored();
     const relocOpenSky = !!relocFeet && (bot.blockAt(relocFeet.offset(0, 1, 0))?.skyLight ?? 15) >= 4;
-    if (!nightReloc && relocOpenSky && !state.justDied && (bot.health ?? 20) > 6 && gov && siteSpent(gov.strat, gov.phase, gov.site) && Date.now() - (state._govRelocT || 0) > 180000) {
+    // A live portal errand (armor/supply recovery, ascent, lava scout, cast,
+    // light, entry) is pinned to its site: a +96m relocate throws away the
+    // surveyed pool/shaft. Ownership expires on its own once the planner stops
+    // stepping, so a genuinely dead site can still be evacuated.
+    const utilitySurveyOwned = utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: null, bot });
+    if (!nightReloc && !utilitySurveyOwned && relocOpenSky && !state.justDied && (bot.health ?? 20) > 6 && gov && siteSpent(gov.strat, gov.phase, gov.site) && Date.now() - (state._govRelocT || 0) > 180000) {
       state._govRelocT = Date.now();
       strategyRecord(gov.strat, gov.phase, "default", gov.site, "fail");
       strategySave(gov.strat);
@@ -1116,6 +1121,7 @@ async function main() {
     // the bot is wounded. Run 180726 leaked 308.8s of phaseDiamond this way.
     const utilityNightPlannerWork =
       utilityOwnsUndergroundPrep(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
+      utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
       (useUtilityPlanner && state.plannerModuleOwned === true && utilityPhase === "diamond" && nightWork);
     if (utilityNightPlannerWork && Date.now() - (state._utilityNightBypassLogAt || 0) > 60000) {
       state._utilityNightBypassLogAt = Date.now();

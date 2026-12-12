@@ -159,6 +159,103 @@ export function scanEscapeRun(read, start, [dx, dz], maxLen = 8, opts = {}) {
   return cells;
 }
 
+function approachCost(read, start, x, z, y) {
+  const sx = Math.floor(start.x);
+  const sz = Math.floor(start.z);
+  const dx = x - sx;
+  const dz = z - sz;
+  const steps = Math.max(Math.abs(dx), Math.abs(dz));
+  let cost = 0;
+  let prevX = sx;
+  let prevZ = sz;
+  for (let i = 1; i <= steps; i += 1) {
+    const nx = sx + Math.round((dx * i) / steps);
+    const nz = sz + Math.round((dz * i) / steps);
+    if (nx === prevX && nz === prevZ) continue;
+    prevX = nx;
+    prevZ = nz;
+    const foot = read(nx, y, nz);
+    const head = read(nx, y + 1, nz);
+    const floor = read(nx, y - 1, nz);
+    if (!foot.name || !head.name || !floor.name) return null;
+    if (isAscentFluid(foot.name) || isAscentFluid(head.name) || isAscentFluid(floor.name)) return null;
+    if (!floor.solid) return null;
+    if (foot.solid) cost += 1;
+    if (head.solid) cost += 1;
+  }
+  return cost;
+}
+
+function surfaceColumnCandidate(read, start, x, y, z, opts) {
+  const sx = Math.floor(start.x);
+  const sz = Math.floor(start.z);
+  const dist = Math.hypot(x - sx, z - sz);
+  if (dist > opts.radius) return null;
+  const foot = read(x, y, z);
+  const head = read(x, y + 1, z);
+  const floor = read(x, y - 1, z);
+  if (!foot.name || !head.name || !floor.name) return null;
+  if (!floor.solid || isAscentFluid(floor.name)) return null;
+  if (isAscentFluid(foot.name) || isAscentFluid(head.name)) return null;
+  if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") return null;
+  let hard = (foot.solid ? 1 : 0) + (head.solid ? 1 : 0);
+  let height = 0;
+  let sky = false;
+  for (let dy = 2; dy <= opts.maxHeight; dy += 1) {
+    const cell = read(x, y + dy, z);
+    if (!cell.name) return null;
+    if (isAscentFluid(cell.name)) return null;
+    if (ascentClass(cell.name) === "falling") return null;
+    if (ascentClass(cell.name) === "hard") return null;
+    for (const [dx, dz] of ASCENT_DIRS) {
+      const side = read(x + dx, y + dy, z + dz);
+      if (!side.name) return null;
+      if (isAscentFluid(side.name)) return null;
+    }
+    if (cell.solid) {
+      hard += 1;
+      if (hard > opts.maxHard) return null;
+    } else {
+      height = dy;
+      const light = Number(cell.block?.skyLight);
+      if (Number.isFinite(light) && light >= 15) {
+        sky = true;
+        break;
+      }
+    }
+  }
+  if (!sky) return null;
+  const approach = approachCost(read, start, x, z, y);
+  if (approach == null) return null;
+  return { x, y, z, dist, hard, approach, height, cost: hard * 2 + approach * 3 + dist * 0.4 };
+}
+
+// Scan neighboring columns for a verified dry exit instead of digging blindly
+// into the nearest ceiling: every head cell up to real sky must be loaded, free
+// of fluid/falling/hard blocks, and must not hide water or lava behind a side
+// wall; the base needs a solid dry floor and a dry approach line. The lowest
+// dig/approach estimate wins.
+export function surfaceColumnPlan(read, start, opts = {}) {
+  if (!read || !start) return null;
+  const radius = Math.max(1, Math.min(12, Number(opts.radius) || 8));
+  const maxHeight = Math.max(12, Math.min(128, Number(opts.maxHeight) || 64));
+  const maxHard = Math.max(1, Number(opts.maxHard) || 48);
+  const sx = Math.floor(start.x);
+  const sy = Math.floor(start.y);
+  const sz = Math.floor(start.z);
+  const settings = { radius, maxHeight, maxHard };
+  let best = null;
+  for (let dx = -radius; dx <= radius; dx += 1) {
+    for (let dz = -radius; dz <= radius; dz += 1) {
+      if (Math.hypot(dx, dz) > radius) continue;
+      const column = surfaceColumnCandidate(read, start, sx + dx, sy, sz + dz, settings);
+      if (!column) continue;
+      if (!best || column.cost < best.cost || (column.cost === best.cost && column.dist < best.dist)) best = column;
+    }
+  }
+  return best;
+}
+
 // Pillar-up opens the head cell of each lift. A lift is only safe when the
 // cell directly above that head cell cannot pour lava or drop gravel into the
 // new space. A water cap is allowed only while that water column reaches open

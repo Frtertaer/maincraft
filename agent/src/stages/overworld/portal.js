@@ -4,8 +4,8 @@ import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, i
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe } from "../nether/equipment.js";
-import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, waterRouteAbove } from "./ascent.js";
+import { equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -465,27 +465,174 @@ function holdNightWork(ctx) {
 function clearNightWork(ctx) {
   if (ctx?.state && typeof ctx.state === "object") ctx.state._portalNightWorkUntil = 0;
 }
-function skyExit(bot, feet) {
+const SKY_SCAN_MAX = 160;
+// A missing chunk is not sky. The surface is confirmed only by a continuous
+// loaded, dry air column above the head that reaches real sky light; a rock
+// ceiling, an unloaded chunk or a four-block cave pocket all return false.
+export function skyExit(bot, feet) {
   if (!feet) return false;
-  const head = blockAt(bot, feet.x, feet.y + 1, feet.z);
-  if (!head || head.boundingBox === "block" || FLUID_RE.test(normalizeName(head?.name))) return false;
-  const above = blockAt(bot, feet.x, feet.y + 2, feet.z);
-  if (Number(above?.skyLight) >= 15) return true;
-  if (feet.y < 62) return false;
-  for (let dy = 2; dy <= 5; dy += 1) {
-    if (!open(blockAt(bot, feet.x, feet.y + dy, feet.z))) return false;
-  }
-  return true;
-}
-// At/above the sea-level open layer a tree or overhang is not a cave: the
-// scout can walk out from under it. Below y=62 the bot must actually see sky
-// above its head before 12-18m surface hops make sense.
-function needsSurfaceAscent(bot, feet) {
-  if (!feet) return false;
+  const x = Math.floor(feet.x);
   const y = Math.floor(feet.y);
-  if (y >= 62) return false;
-  if (y < 50) return true;
+  const z = Math.floor(feet.z);
+  const foot = blockAt(bot, x, y, z);
+  const head = blockAt(bot, x, y + 1, z);
+  if (!foot || !head) return false;
+  if (foot.boundingBox === "block" || head.boundingBox === "block") return false;
+  if (FLUID_RE.test(normalizeName(head?.name))) return false;
+  for (let dy = 2; dy <= SKY_SCAN_MAX; dy += 1) {
+    const block = blockAt(bot, x, y + dy, z);
+    if (!block) return false;
+    const name = normalizeName(block.name);
+    if (FLUID_RE.test(name)) return false;
+    if (AIR_RE.test(name)) {
+      if (Number(block.skyLight) >= 15) return true;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+export function needsSurfaceAscent(bot, feet) {
+  if (!feet) return false;
   return !skyExit(bot, feet);
+}
+
+const ASCENT_PLAN_ORDER = ["trail", "column", "stair", "escape"];
+function ascentMemory(state) {
+  if (!state || typeof state !== "object") {
+    return { maxY: null, noProgress: 0, plan: "trail", planIndex: 0, exhausted: false, visitedEdges: {}, lastEdge: null, targetColumn: null, returnPathIndex: null };
+  }
+  const raw = state._portalAscentMemory;
+  const mem = raw && typeof raw === "object" ? raw : (state._portalAscentMemory = {});
+  mem.maxY = Number.isFinite(Number(mem.maxY)) ? Number(mem.maxY) : null;
+  mem.noProgress = Math.max(0, Number(mem.noProgress) || 0);
+  mem.planIndex = Number.isInteger(mem.planIndex) ? mem.planIndex : 0;
+  mem.plan = ASCENT_PLAN_ORDER[mem.planIndex] || "trail";
+  mem.exhausted = mem.exhausted === true;
+  mem.visitedEdges = mem.visitedEdges && typeof mem.visitedEdges === "object" ? mem.visitedEdges : {};
+  mem.lastEdge = mem.lastEdge && typeof mem.lastEdge === "object" ? mem.lastEdge : null;
+  mem.targetColumn = mem.targetColumn || null;
+  mem.returnPathIndex = Number.isInteger(mem.returnPathIndex) ? mem.returnPathIndex : null;
+  return mem;
+}
+function travelKey(pos) {
+  return `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
+}
+function ascentInventorySignature(bot) {
+  try {
+    const items = inventoryItems(bot)
+      .map((it) => `${normalizeName(it?.name)}:${Number(it?.count) || 0}`)
+      .sort();
+    const held = bot?.heldItem ? normalizeName(bot.heldItem.name) : "none";
+    return `${held}|${items.join("|")}`;
+  } catch {
+    return "unknown";
+  }
+}
+function reverseEdgeBlocked(state, from, to, signature) {
+  const last = ascentMemory(state).lastEdge;
+  if (!last) return false;
+  return (
+    last.from === travelKey(to) &&
+    last.to === travelKey(from) &&
+    Math.floor(Number(last.y)) === Math.floor(Number(from.y)) &&
+    last.sig === signature
+  );
+}
+function noteAscentEdge(state, from, to, signature) {
+  const mem = ascentMemory(state);
+  const edgeKey = `${travelKey(from)}>${travelKey(to)}`;
+  mem.visitedEdges[edgeKey] = Date.now();
+  const keys = Object.keys(mem.visitedEdges);
+  if (keys.length > 256) {
+    keys.sort((a, b) => (mem.visitedEdges[a] || 0) - (mem.visitedEdges[b] || 0));
+    for (const key of keys.slice(0, 128)) delete mem.visitedEdges[key];
+  }
+  mem.lastEdge = { from: travelKey(from), to: travelKey(to), y: from.y, sig: signature };
+}
+function noteConfirmedY(state, feet) {
+  if (!feet) return;
+  const mem = ascentMemory(state);
+  if (mem.maxY == null || feet.y > mem.maxY) mem.maxY = feet.y;
+}
+function ascendProgressed(result) {
+  return !!result && (result.rise > 0 || result.escaped > 0 || result.trailProgress > 0 || result.columnProgress > 0 || result.cleared > 0 || !!result.recovery);
+}
+function advanceAscentPlan(state) {
+  const mem = ascentMemory(state);
+  mem.planIndex += 1;
+  if (mem.planIndex >= ASCENT_PLAN_ORDER.length) {
+    mem.planIndex = ASCENT_PLAN_ORDER.length - 1;
+    mem.exhausted = true;
+  }
+  mem.plan = ASCENT_PLAN_ORDER[mem.planIndex];
+  mem.noProgress = 0;
+  return mem;
+}
+function trailPoints(state) {
+  const trail = state?.memory?.ironTunnel?.trail;
+  return Array.isArray(trail)
+    ? trail.filter((p) => p && [p.x, p.y, p.z].every((v) => Number.isFinite(Number(v))))
+    : [];
+}
+function nearestTrailIndex(points, feet, maxDistance = 2.5) {
+  let best = -1;
+  let bestD = Infinity;
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const d = Math.hypot(points[i].x - feet.x, (points[i].y - feet.y) * 0.75, points[i].z - feet.z);
+    if (d <= maxDistance && d < bestD) {
+      best = i;
+      bestD = d;
+    }
+  }
+  return best;
+}
+function trailCellWalkable(read, point) {
+  const foot = read(point.x, point.y, point.z);
+  const head = read(point.x, point.y + 1, point.z);
+  const floor = read(point.x, point.y - 1, point.z);
+  if (!foot.name || !head.name || !floor.name) return false;
+  if (isAscentFluid(foot.name) || isAscentFluid(head.name)) return false;
+  if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") return false;
+  return floor.solid;
+}
+// The descent trail is already driven and safe. Walking it backwards is the
+// first ascent choice; a short Y dip is allowed while the trail index strictly
+// decreases toward the recorded surface entry.
+async function walkTrailBackward(bot, ctx, feet, guard, within, maxSteps = 6) {
+  const points = trailPoints(ctx.state);
+  const index = nearestTrailIndex(points, feet);
+  const mem = ascentMemory(ctx.state);
+  mem.returnPathIndex = index;
+  if (index <= 0) return { moved: 0, index };
+  const read = ascentRead(bot);
+  const signature = ascentInventorySignature(bot);
+  let currentIndex = index;
+  let moved = 0;
+  let from = feet;
+  for (let i = index - 1; i >= 0 && moved < maxSteps && within(); i -= 1) {
+    const point = points[i];
+    if (!trailCellWalkable(read, point)) break;
+    if (reverseEdgeBlocked(ctx.state, from, point, signature)) break;
+    guard();
+    const walked = await withoutPathDigging(bot, () =>
+      runAction(bot, ctx, { type: "goto", x: point.x + 0.5, y: point.y, z: point.z + 0.5, range: 0.8, timeoutMs: ASCENT_MOVE_MS })
+    );
+    const after = posOf(bot?.entity?.position);
+    const reached =
+      after &&
+      Math.hypot(after.x - (point.x + 0.5), after.z - (point.z + 0.5)) <= 1.2 &&
+      Math.abs(after.y - point.y) <= 1.2;
+    if (walked?.ok === false || !reached) break;
+    noteAscentVisited(ctx.state, point.x, point.y, point.z);
+    noteConfirmedY(ctx.state, after);
+    noteAscentEdge(ctx.state, from, after, signature);
+    from = after;
+    currentIndex = i;
+    moved += 1;
+  }
+  mem.returnPathIndex = currentIndex;
+  return { moved, index: currentIndex };
 }
 // Lava-cast surfacing used to call the 35s stairwayUp once per planner beat and
 // gain 2-4 blocks: five beats burned 200s and the night still caught the bot
@@ -595,10 +742,13 @@ async function sealBreachCell(bot, ctx, cell, guard, within) {
   return false;
 }
 async function digAscentCell(bot, ctx, cell, guard, within) {
-  if (!within()) return false;
+  if (!within()) return { ok: false, dug: 0 };
   guard();
-  const dug = await runAction(bot, ctx, { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: ASCENT_DIG_MS });
-  return dug?.ok === true || open(blockAt(bot, cell.x, cell.y, cell.z));
+  // The ascent always used the "dig" action; guardedDig keeps that contract
+  // (equipment tunnel veins use their own "mine" default).
+  const dug = await guardedDig(bot, ctx, cell, { timeoutMs: ASCENT_DIG_MS, action: "dig" });
+  if (dug.result && ctx.state) ctx.state._portalToolRecovery = dug.result;
+  return { ok: dug.ok === true || open(blockAt(bot, cell.x, cell.y, cell.z)), dug: dug.dug || 0 };
 }
 function chooseEscape(bot, state, feet, dir, opts = {}) {
   const read = ascentRead(bot);
@@ -626,10 +776,13 @@ function chooseEscape(bot, state, feet, dir, opts = {}) {
 }
 async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {}) {
   const plan = chooseEscape(bot, ctx.state, feet, dir, opts);
-  if (!plan) return { moved: 0, message: "no dry horizontal escape" };
+  if (!plan) return { moved: 0, cleared: 0, message: "no dry horizontal escape" };
   const hasPick = opts.hasPick !== false;
   const read = ascentRead(bot);
+  const signature = ascentInventorySignature(bot);
   let moved = 0;
+  let cleared = 0;
+  let from = feet;
   for (const cell of plan.cells) {
     if (!within()) break;
     const foot = read(cell.x, cell.y, cell.z);
@@ -640,10 +793,14 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) break;
     let falling = false;
     let dug = true;
-    for (const [dy, b] of [[1, foot], [2, head]]) {
+    // 1x2 body cells only: the foot is dy=0, the head is dy=1. The old
+    // dy=1..2 offsets skipped the foot cell and dug the ceiling instead.
+    for (const [dy, b] of [[0, foot], [1, head]]) {
       if (open(b.block)) continue;
       if (!hasPick && ascentDigNeedsPick(b.name)) { dug = false; break; }
-      if (!(await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within))) { dug = false; break; }
+      const result = await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within);
+      cleared += result.dug || 0;
+      if (!result.ok) { dug = false; break; }
       if (ascentClass(b.name) === "falling") falling = true;
     }
     if (!dug) break;
@@ -652,17 +809,23 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     const head2 = read(cell.x, cell.y + 1, cell.z);
     if (ascentClass(foot2.name) !== "plain" || ascentClass(head2.name) !== "plain") break;
     if (!within()) break;
+    const target = { x: cell.x, y: cell.y, z: cell.z };
+    if (reverseEdgeBlocked(ctx.state, from, target, signature)) break;
     guard();
     const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
       type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
     }));
     const after = posOf(bot?.entity?.position);
-    if (!after || Math.abs(after.y - cell.y) > 1.2 || Math.hypot(after.x - (cell.x + 0.5), after.z - (cell.z + 0.5)) > 1.2) break;
+    const reached = after && Math.abs(after.y - cell.y) <= 1.2 && Math.hypot(after.x - (cell.x + 0.5), after.z - (cell.z + 0.5)) <= 1.2;
+    if (walked?.ok === false || !reached) break;
     moved += 1;
     noteAscentVisited(ctx.state, cell.x, cell.y, cell.z);
+    noteConfirmedY(ctx.state, after);
+    noteAscentEdge(ctx.state, from, after, signature);
+    from = after;
   }
   if (ctx.state && moved > 0) ctx.state._portalAscentEscapeDir = plan.dir;
-  return { moved, message: moved > 0 ? `escaped ${moved}m horizontally` : "horizontal escape blocked" };
+  return { moved, cleared, message: moved > 0 ? `escaped ${moved}m horizontally` : "horizontal escape blocked" };
 }
 async function pillarUp(bot, ctx, feet, guard, within) {
   const cobble = ["cobblestone", "cobbled_deepslate", "blackstone"].find((name) => exactCount(bot, name) > 0);
@@ -674,6 +837,7 @@ async function pillarUp(bot, ctx, feet, guard, within) {
     return { rise: 0, message: `pillar blocked above (${height} safe${hasPick ? "" : ", no pick"})` };
   }
   let rise = 0;
+  let cleared = 0;
   let blockedByPick = false;
   for (let lift = 0; lift < height; lift += 1) {
     if (!within()) break;
@@ -689,7 +853,9 @@ async function pillarUp(bot, ctx, feet, guard, within) {
     if (ceiling.solid) {
       if (ascentClass(ceiling.name) !== "plain") break;
       if (!hasPick && ascentDigNeedsPick(ceiling.name)) { blockedByPick = true; break; }
-      if (!(await digAscentCell(bot, ctx, { x: fx, y: fy + 2, z: fz }, guard, within))) break;
+      const dug = await digAscentCell(bot, ctx, { x: fx, y: fy + 2, z: fz }, guard, within);
+      cleared += dug.dug || 0;
+      if (!dug.ok) break;
     }
     if (!within()) break;
     guard();
@@ -705,9 +871,9 @@ async function pillarUp(bot, ctx, feet, guard, within) {
     if (!after || after.y < fy + 0.8) break;
     rise += 1;
   }
-  if (rise > 0) return { rise, message: `pillar-up ${rise}m` };
-  if (blockedByPick) return { rise: 0, message: "pillar-up refused: stone ceiling needs a pick" };
-  return { rise, message: "pillar-up refused" };
+  if (rise > 0) return { rise, cleared, message: `pillar-up ${rise}m` };
+  if (blockedByPick) return { rise: 0, cleared, message: "pillar-up refused: stone ceiling needs a pick" };
+  return { rise, cleared, message: "pillar-up refused" };
 }
 async function swimUpOpenWater(bot, ctx, feet, guard, within) {
   const read = ascentRead(bot);
@@ -757,6 +923,49 @@ async function hopSideways(bot, ctx, feet, guard, within, dir) {
   }
   return { moved: 0, message: "no lateral retreat" };
 }
+// Walk one already-open cell toward the verified exit column. This never digs:
+// the column plan owns the vertical cut, the staircase owns new terrain.
+async function walkColumnBase(bot, ctx, feet, column, guard, within) {
+  if (!column) return { moved: 0, columnProgress: 0, message: "no exit column" };
+  const bx = Math.floor(feet.x);
+  const bz = Math.floor(feet.z);
+  if (bx === column.x && bz === column.z) return { moved: 0, columnProgress: 0, atColumn: true, message: "on the exit column" };
+  if (!within()) return { moved: 0, columnProgress: 0, message: "column approach budget spent" };
+  const dx = column.x - bx;
+  const dz = column.z - bz;
+  const step = Math.abs(dx) >= Math.abs(dz) && dx !== 0 ? [Math.sign(dx), 0] : [0, Math.sign(dz)];
+  if (!step[0] && !step[1]) return { moved: 0, columnProgress: 0, message: "no column step" };
+  const nx = bx + step[0];
+  const nz = bz + step[1];
+  const read = ascentRead(bot);
+  const foot = read(nx, feet.y, nz);
+  const head = read(nx, feet.y + 1, nz);
+  const floor = read(nx, feet.y - 1, nz);
+  if (!foot.name || !head.name || !floor.name) return { moved: 0, columnProgress: 0, message: "column approach unloaded" };
+  if (isAscentFluid(foot.name) || isAscentFluid(head.name)) return { moved: 0, columnProgress: 0, message: "column approach wet" };
+  if (foot.solid || head.solid) return { moved: 0, columnProgress: 0, message: "column approach needs a dig" };
+  if (!floor.solid) return { moved: 0, columnProgress: 0, message: "column approach has no floor" };
+  const signature = ascentInventorySignature(bot);
+  const target = { x: nx, y: feet.y, z: nz };
+  if (reverseEdgeBlocked(ctx.state, feet, target, signature)) return { moved: 0, columnProgress: 0, message: "column approach reverse edge" };
+  guard();
+  const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+    type: "goto", x: nx + 0.5, y: feet.y, z: nz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
+  }));
+  const after = posOf(bot?.entity?.position);
+  const reached = after && Math.abs(after.y - feet.y) <= 1.2 && Math.hypot(after.x - (nx + 0.5), after.z - (nz + 0.5)) <= 1.2;
+  if (walked?.ok === false || !reached) return { moved: 0, columnProgress: 0, message: "column approach blocked" };
+  const before = Math.hypot(column.x - bx, column.z - bz);
+  const remaining = Math.hypot(column.x - Math.floor(after.x), column.z - Math.floor(after.z));
+  noteConfirmedY(ctx.state, after);
+  noteAscentEdge(ctx.state, feet, after, signature);
+  return {
+    moved: 1,
+    columnProgress: remaining < before ? 1 : 0,
+    atColumn: Math.floor(after.x) === column.x && Math.floor(after.z) === column.z,
+    message: `approached the exit column ${Math.round(remaining)}m`,
+  };
+}
 async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
   const t0 = Date.now();
   const start = posOf(bot?.entity?.position);
@@ -765,7 +974,50 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
   const guard = () => ctx.control?.assertOwner?.(ctx.token);
   const within = () => Date.now() - t0 <= ASCENT_BUDGET_MS;
   const read = ascentRead(bot);
+  const mem = ascentMemory(ctx.state);
+  noteConfirmedY(ctx.state, start);
+  if (skyExit(bot, start)) return { ok: true, rise: 0, escaped: 0, cleared: 0, trailProgress: 0, columnProgress: 0, moved: false, message: `surface y=${Math.floor(start.y)}` };
+  let trailProgress = 0;
+  let columnProgress = 0;
+  let cleared = 0;
+  if (mem.plan === "trail") {
+    const trail = await walkTrailBackward(bot, ctx, start, guard, within);
+    trailProgress += trail.moved;
+    if (trail.moved > 0) {
+      const at = posOf(bot?.entity?.position) || start;
+      mem.noProgress = 0;
+      return {
+        ok: true,
+        rise: 0,
+        escaped: 0,
+        cleared: 0,
+        trailProgress,
+        columnProgress: 0,
+        returnPathIndex: trail.index,
+        moved: true,
+        plan: mem.plan,
+        exhausted: false,
+        message: `returned ${trail.moved} trail steps to index ${trail.index} at y=${Math.floor(at.y)}`,
+      };
+    }
+  }
+  let column = ctx.state?._portalAscentColumn;
+  if (!column || Math.hypot(column.x - start.x, column.z - start.z) > 24) {
+    column = surfaceColumnPlan(read, start, { radius: 8 });
+    if (ctx.state) {
+      ctx.state._portalAscentColumn = column;
+      mem.targetColumn = column ? `${column.x},${column.y},${column.z}` : null;
+    }
+  }
   let dir = Math.max(0, Number(ctx.state?._portalAscentDir) || 0);
+  // Bias the staircase toward the verified dry exit column instead of digging
+  // blindly into the nearest ceiling.
+  if (column) {
+    const dx = Number(column.x) - Math.floor(start.x);
+    const dz = Number(column.z) - Math.floor(start.z);
+    if (Math.abs(dx) >= Math.abs(dz) && dx !== 0) dir = dx > 0 ? 0 : 2;
+    else if (dz !== 0) dir = dz > 0 ? 1 : 3;
+  }
   let rise = 0;
   let escaped = 0;
   let last = "stair blocked";
@@ -782,10 +1034,11 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
     if (!feet) break;
     if (skyExit(bot, feet)) {
       if (ctx.state) ctx.state._portalAscentDir = dir % 4;
-      return { ok: true, rise, escaped, moved: rise > 0 || escaped > 0, message: `surface y=${Math.floor(feet.y)}` };
+      return { ok: true, rise, escaped, cleared, trailProgress, columnProgress, moved: true, plan: mem.plan, exhausted: false, message: `surface y=${Math.floor(feet.y)}` };
     }
     const bx = Math.floor(feet.x);
     const bz = Math.floor(feet.z);
+    const signature = ascentInventorySignature(bot);
     let moved = false;
     for (let turn = 0; turn < 4 && !moved && within(); turn += 1) {
       const [dx, dz] = ASCENT_DIRS[dir % 4];
@@ -822,7 +1075,9 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         let fallingDug = true;
         for (const [dy, b] of [[1, foot], [2, head]]) {
           if (ascentClass(b.name) !== "falling") continue;
-          if (!(await digAscentCell(bot, ctx, { x: cx, y: feet.y + dy, z: cz }, guard, within))) { fallingDug = false; break; }
+          const result = await digAscentCell(bot, ctx, { x: cx, y: feet.y + dy, z: cz }, guard, within);
+          cleared += result.dug || 0;
+          if (!result.ok) { fallingDug = false; break; }
         }
         if (!fallingDug) { turnAway(); continue; }
         await sleep(ASCENT_FALL_PAUSE_MS);
@@ -831,15 +1086,18 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         if (ascentClass(foot2.name) !== "plain" || ascentClass(head2.name) !== "plain") { turnAway(); continue; }
       }
       let opened = true;
-      for (const dy of [2, 1]) {
+      // Clear the full 1x2 passage plus the third cell above the current head:
+      // mineflayer-pathfinder refuses a stair step unless that ceiling cell is
+      // open, and leaving it produced "stair move failed" loops.
+      for (const dy of [3, 2, 1]) {
         if (!within()) { opened = false; break; }
         const b = cell(dy);
         if (open(b.block)) continue;
         if (ascentClass(b.name) === "hard") { opened = false; break; }
         if (!hasPick && ascentDigNeedsPick(b.name)) { opened = false; last = "stair face needs a pick"; break; }
-        guard();
-        const dug = await runAction(bot, ctx, { type: "dig", x: cx, y: feet.y + dy, z: cz, timeoutMs: ASCENT_DIG_MS });
-        if (!dug?.ok && !open(blockAt(bot, cx, feet.y + dy, cz))) { opened = false; break; }
+        const result = await digAscentCell(bot, ctx, { x: cx, y: feet.y + dy, z: cz }, guard, within);
+        cleared += result.dug || 0;
+        if (!result.ok) { opened = false; break; }
       }
       if (!opened) { turnAway(); continue; }
       const breached = ascentClass(cell(1).name) === "hard" || ascentClass(cell(2).name) === "hard";
@@ -864,26 +1122,76 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         if (!placed?.ok && open(blockAt(bot, cx, feet.y, cz))) { turnAway(); continue; }
       }
       if (!within()) break;
+      const target = { x: cx, y: feet.y + 1, z: cz };
+      if (reverseEdgeBlocked(ctx.state, feet, target, signature)) {
+        last = "reverse A->B->A edge blocked";
+        turnAway();
+        continue;
+      }
       guard();
       const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
         type: "goto", x: cx + 0.5, y: feet.y + 1, z: cz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
       }));
       const after = posOf(bot?.entity?.position);
-      if (after && after.y >= feet.y + 0.8) rise += 1;
-      else { last = walked?.message || "stair move failed"; turnAway(); continue; }
+      const reached =
+        after &&
+        after.y >= feet.y + 0.8 &&
+        Math.hypot(after.x - (cx + 0.5), after.z - (cz + 0.5)) <= 1.2;
+      if (walked?.ok === false || !reached) { last = walked?.message || "stair move failed"; turnAway(); continue; }
+      rise += 1;
+      noteConfirmedY(ctx.state, after);
+      noteAscentEdge(ctx.state, feet, after, signature);
       moved = true;
     }
     if (moved) continue;
+    const toolRecovery = ctx.state?._portalToolRecovery;
+    if (toolRecovery) {
+      delete ctx.state._portalToolRecovery;
+      return {
+        ok: false,
+        rise,
+        escaped,
+        cleared,
+        trailProgress,
+        columnProgress,
+        recovery: toolRecovery,
+        moved: false,
+        plan: mem.plan,
+        exhausted: false,
+        message: toolRecovery.message || "tool recovery owns the ascent",
+      };
+    }
+    if (column) {
+      if (Math.floor(feet.x) === column.x && Math.floor(feet.z) === column.z) {
+        const pillar = await pillarUp(bot, ctx, feet, guard, within);
+        cleared += pillar.cleared || 0;
+        last = pillar.message || last;
+        if (pillar.rise > 0) {
+          rise += pillar.rise;
+          columnProgress += pillar.rise;
+          continue;
+        }
+      } else {
+        const columnStep = await walkColumnBase(bot, ctx, feet, column, guard, within);
+        last = columnStep.message || last;
+        if (columnStep.moved > 0) {
+          columnProgress += columnStep.columnProgress || 0;
+          continue;
+        }
+      }
+    }
     if (!usedEscape) {
       usedEscape = true;
       const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick });
       last = escape.message;
+      cleared += escape.cleared || 0;
       if (escape.moved > 0) { escaped += escape.moved; continue; }
     }
     if (!usedPillar) {
       usedPillar = true;
       const pillar = await pillarUp(bot, ctx, feet, guard, within);
       last = pillar.message || last;
+      cleared += pillar.cleared || 0;
       if (pillar.rise > 0) { rise += pillar.rise; continue; }
     }
     if (!usedWater) {
@@ -901,6 +1209,7 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
         maxLen: ASCENT_ESCAPE_MAX,
       });
       last = escape.message || last;
+      cleared += escape.cleared || 0;
       dir += 2;
       if (escape.moved > 0) { escaped += escape.moved; continue; }
       continue;
@@ -916,14 +1225,41 @@ async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH) {
   if (ctx.state) ctx.state._portalAscentDir = dir % 4;
   const end = posOf(bot?.entity?.position) || start;
   const y = Math.floor(end.y);
-  const horiz = Math.hypot(end.x - start.x, end.z - start.z);
-  const moved = rise > 0 || escaped > 0 || horiz >= 1;
-  const message = rise > 0 ? `climbed ${rise}m to y=${y}` : escaped > 0 ? `escaped ${escaped}m horizontally at y=${y}` : last;
-  return { ok: moved, rise, escaped, moved, message };
-}
-function ascentGained(before, after) {
-  if (!before || !after) return false;
-  return Math.floor(after.y) > Math.floor(before.y) || Math.hypot(after.x - before.x, after.z - before.z) >= 1;
+  const progressed = rise > 0 || escaped > 0 || trailProgress > 0 || columnProgress > 0 || cleared > 0;
+  if (progressed) {
+    mem.noProgress = 0;
+    mem.exhausted = false;
+  } else {
+    mem.noProgress += 1;
+    // Two stalled beats mean the current plan is wrong (blind stair, wrong
+    // column, blocked trail). Switch plan; only an exhausted plan list is a
+    // hard stop — never a fake "acted".
+    if (mem.noProgress >= 2 && !mem.exhausted) {
+      advanceAscentPlan(ctx.state);
+      last = `${last}; switching ascent plan to ${mem.plan}`;
+    }
+  }
+  const message = rise > 0
+    ? `climbed ${rise}m to y=${y}`
+    : columnProgress > 0
+      ? `exit column progress ${columnProgress} at y=${y}`
+      : trailProgress > 0
+        ? `trail return progress ${trailProgress} at y=${y}`
+        : escaped > 0
+          ? `escaped ${escaped}m horizontally at y=${y}`
+          : last;
+  return {
+    ok: progressed,
+    rise,
+    escaped,
+    cleared,
+    trailProgress,
+    columnProgress,
+    moved: progressed,
+    plan: mem.plan,
+    exhausted: mem.exhausted,
+    message,
+  };
 }
 function plankSource(bot) {
   const pools = {};
@@ -1013,10 +1349,23 @@ async function tryLavaCast(bot, ctx, pool) {
       return acted(`holding the ${near.count}-source pool inside casting range`, { reason: "seek-lava-pool" });
     }
     holdNightWork(ctx);
+    if (!ctx.state._portalAscentColumn) {
+      const stone = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
+      if (stone) return stone;
+    }
     const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
+    if (up.recovery) return up.recovery;
     const afterPos = posOf(bot?.entity?.position);
     const after = Math.floor(afterPos?.y ?? me.y);
-    if (!/^surface/.test(up.message) && !ascentGained(me, afterPos)) {
+    if (/^surface/.test(up.message)) {
+      return acted(`surfaced for lava cast y=${Math.floor(me.y)}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
+    }
+    if (!ascendProgressed(up)) {
+      if (inventoryPickUses(bot) <= 0 && !stonePickCraftMaterials(bot)) {
+        return waiting(`no pick and no wood/cobble — holding the open route at y=${Math.floor(me.y)}: ${up.message}`, {
+          reason: "surface-ascent-tool-shortage",
+        });
+      }
       return blocked(`surface ascent exhausted at y=${Math.floor(me.y)}: ${up.message}`, { reason: "surface-ascent-blocked" });
     }
     return acted(`surfacing for lava cast y=${Math.floor(me.y)}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
@@ -1119,10 +1468,21 @@ async function seekLavaStep(bot, ctx) {
     const before = Math.floor(me.y);
     const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: false });
     if (pick) return pick;
+    const stone = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
+    if (stone) return stone;
     const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
+    if (up.recovery) return up.recovery;
     const afterPos = posOf(bot?.entity?.position);
     const after = Math.floor(afterPos?.y ?? before);
-    if (!/^surface/.test(up.message) && !ascentGained(me, afterPos)) {
+    if (/^surface/.test(up.message)) {
+      return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
+    }
+    if (!ascendProgressed(up)) {
+      if (inventoryPickUses(bot) <= 0 && !stonePickCraftMaterials(bot)) {
+        return waiting(`no pick and no wood/cobble — holding the open route at y=${before}: ${up.message}`, {
+          reason: "surface-ascent-tool-shortage",
+        });
+      }
       return blocked(`surface ascent exhausted at y=${before}: ${up.message}`, { reason: "surface-ascent-blocked" });
     }
     return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
@@ -1131,6 +1491,7 @@ async function seekLavaStep(bot, ctx) {
   if (pick) return pick;
   const target = nextScoutTarget(bot, state);
   if (!target) return blocked("no reachable lava scout bearing", { reason: "seek-lava-pool" });
+  holdNightWork(ctx);
   await equipCheapestPickaxe(bot, ctx);
   const result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
     type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
@@ -1153,11 +1514,16 @@ export function createOverworldPortalStage(deps = {}) {
     canRun(ctx) {
       if (isNetherDimension(ctx?.snapshot?.dimension)) return false;
       if (!normalizeName(ctx?.snapshot?.dimension).includes("overworld")) return false;
-      return equipmentDeficits(ctx?.snapshot).coreReady === true;
+      if (equipmentDeficits(ctx?.snapshot).coreReady !== true) return false;
+      // Core armor is not enough to leave the overworld. While any supply item
+      // is short, nether.expedition owns the recovery so the portal path can
+      // never be admitted without a pick/wood/table/bucket/lighter contract.
+      return portalSupplyDeficits(null, ctx?.snapshot).ready === true;
     },
     estimate(snapshot) {
       if (isNetherDimension(snapshot?.dimension)) return { deficit: 0, cost: 1, utility: 0, goal: "done" };
       if (!equipmentDeficits(snapshot).coreReady) return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
+      if (!portalSupplyDeficits(null, snapshot).ready) return { deficit: 5, cost: 60, utility: 0.05, goal: "armor_shield_food" };
       return { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" };
     },
     isDone(ctx) {
