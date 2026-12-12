@@ -4,6 +4,7 @@ import { armorPoints, ironFuelPick } from "../../insurance.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
+import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid } from "../overworld/ascent.js";
 
 export const EXPEDITION_MIN_ARMOR_POINTS = 13;
 export const EXPEDITION_MIN_FOOD_POINTS = 16;
@@ -20,7 +21,11 @@ export const PORTAL_SUPPLY_MIN = Object.freeze({
   ironPickUses: 64,
   stonePickNetherUses: 96,
   stonePickAscentUses: 160,
-  woodUnits: 12,
+  // m2a: two logs (8 planks) already carry the whole remaining chain — a
+  // 4-plank bench, 2 planks of sticks and 2 spare. Run #7 held 2 logs + 2
+  // planks (10 units) yet climbed the shaft for a phantom 12-unit hoard and
+  // deadlocked at y=48. The surface trip is only for a real wood deficit.
+  woodUnits: 8,
   sticks: 4,
   craftingTables: 1,
   cobblestone: 64,
@@ -175,6 +180,11 @@ export function portalSupplyDeficits(bot, snapshot) {
   const planks = supplyItemCount(items, /_planks$/);
   const woodUnits = logs * 4 + planks;
   const sticks = supplyItemCount(items, /^stick$/);
+  // m2a: sticks are already-crafted planks (2 planks -> 4 sticks). Counting
+  // only logs+planks made the supplied sticks lower the reserve, so a bot that
+  // spent 2 planks on the required sticks fell below the wood gate and climbed
+  // for a phantom refill. Sticks keep their half-plank value here.
+  const woodEquiv = woodUnits + sticks * 0.5;
   const craftingTables = supplyItemCount(items, /^crafting_table$/);
   const cobble = items.reduce(
     (sum, item) => sum + (COBBLE_INPUTS.includes(normalizeName(item?.name)) ? Number(item.count) || 0 : 0),
@@ -196,7 +206,7 @@ export function portalSupplyDeficits(bot, snapshot) {
   if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
   if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickNetherUses) missing.push("stone_pickaxe");
   else if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickAscentUses) ascentMissing.push("stone_pickaxe_reserve");
-  if (woodUnits < PORTAL_SUPPLY_MIN.woodUnits) missing.push("wood");
+  if (woodEquiv < PORTAL_SUPPLY_MIN.woodUnits) missing.push("wood");
   if (sticks < PORTAL_SUPPLY_MIN.sticks) missing.push("sticks");
   if (craftingTables < PORTAL_SUPPLY_MIN.craftingTables) missing.push("crafting_table");
   if (cobble < PORTAL_SUPPLY_MIN.cobblestone) missing.push("cobblestone");
@@ -218,6 +228,7 @@ export function portalSupplyDeficits(bot, snapshot) {
     logs,
     planks,
     woodUnits,
+    woodEquiv,
     sticks,
     craftingTables,
     cobble,
@@ -508,9 +519,11 @@ const DROP_VACUUM_FAIL_MAX = 128;
 // canDig=false gotos into rock.
 const APPROACH_TUNNEL_MAX_STEPS = 3;
 const APPROACH_TUNNEL_REACH_SLACK = 2.2;
-// m1u: two coal already carry a smelt batch, so reachable iron outranks the
-// hunt for the fifth coal; five (PORTAL_SUPPLY_MIN.coal) still ends coal work.
-const COAL_IRON_PREFERENCE_MIN = 2;
+// m1u: reachable iron outranks the hunt for the five-coal reserve. m2a: one
+// coal is already a full batch (cap 8, IRON_SMELT_BATCH_MAX 8), so a single
+// banked coal must outrank another coal hunt instead of waiting for two —
+// Run #7 spent the 00:00..17:42 window chasing coal with iron ready.
+const COAL_IRON_PREFERENCE_MIN = 1;
 const COAL_DRY_BEATS_BEFORE_REFUSE = 2;
 const IRON_ORE_BLACKLIST_RADIUS = 4;
 const IRON_ORE_BLACKLIST_TTL_MS = 300000;
@@ -1076,8 +1089,32 @@ async function reclaimCraftingTable(bot, ctx, tableBlock) {
   const block = blockAt(bot, pos.x, pos.y, pos.z);
   if (normalizeName(block?.name) !== "crafting_table") return false;
   const before = countExact(bot, "crafting_table");
+  // m2a: a niche table is up to 3.2m away while item pickup is ~1.4m. Digging
+  // from there let the drop despawn (Run #7 lost three of four benches and
+  // re-crafted each from four planks). Step onto the bench cell first.
+  const me = bot?.entity?.position;
+  if (me && Math.hypot(me.x - (pos.x + 0.5), me.y - (pos.y + 0.5), me.z - (pos.z + 0.5)) > 1.4) {
+    await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto",
+        x: pos.x + 0.5,
+        y: pos.y,
+        z: pos.z + 0.5,
+        range: 0.8,
+        timeoutMs: 3000,
+        allowWet: true,
+      })
+    );
+  }
   const dug = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 9000 });
-  return !!dug?.ok && countExact(bot, "crafting_table") > before;
+  if (!dug?.ok) return false;
+  // Paper spawns the drop a tick or more after the dig promise resolves; the
+  // old immediate count read declared the table lost and re-crafted it.
+  for (let i = 0; i < 10; i += 1) {
+    if (countExact(bot, "crafting_table") > before) return true;
+    await sleep(120);
+  }
+  return false;
 }
 
 export async function craftEquipmentItem(bot, ctx, itemName, countNeeded = 1, digOptions = null) {
@@ -3784,8 +3821,171 @@ function findGravelForSupply(bot, maxDistance = 24) {
   return null;
 }
 
+const SUPPLY_CLIMB_LIFTS = 8;
+const SUPPLY_CLIMB_BUDGET_MS = 14000;
+const SUPPLY_CLIMB_MOVE_MS = 4500;
+const SUPPLY_CLIMB_BLOCKED_MS = 10 * 60 * 1000;
+const SUPPLY_CLIMB_FACES = ["east", "south", "west", "north"];
+
+function supplyClimbRead(bot) {
+  return (x, y, z) => {
+    const block = blockAt(bot, x, y, z);
+    const name = normalizeName(block?.name);
+    const solid = !!block && !/^(air|cave_air|void_air)$/.test(name) && block.boundingBox !== "empty";
+    return { name, block, solid };
+  };
+}
+
+function supplyClimbKey(pos) {
+  return pos ? `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}` : null;
+}
+
+function supplyClimbBlockedCells(state) {
+  const holder = state && typeof state === "object" ? state : {};
+  const all = holder._supplyAscentBlocked && typeof holder._supplyAscentBlocked === "object" ? holder._supplyAscentBlocked : {};
+  holder._supplyAscentBlocked = all;
+  const now = Date.now();
+  for (const key of Object.keys(all)) if (!(Number(all[key]) > now)) delete all[key];
+  return all;
+}
+
+/**
+ * m2a: a bounded 3-cell-clearance staircase for the pocket the portal ascent
+ * cannot solve. Run #7 sat at @40,48,114 for 35 supply beats: the 1x1 shaft has
+ * three air cells but no floor beside it, so the stair could not step, the
+ * escape could not walk, and pillarUp only ever placed into the bot's own feet
+ * cell after landing ("Server refused ... (40,48,114): the block is still
+ * air"). Here every lift bridges the missing floor, places the step on top and
+ * walks up with canDig=false. Only stone picks cut the three clearance cells;
+ * the reserved iron pickaxe never touches this rock.
+ */
+export async function supplyStairClimb(bot, ctx, maxLifts = SUPPLY_CLIMB_LIFTS) {
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const read = supplyClimbRead(bot);
+  const cobble = COBBLE_INPUTS.find((name) => countExact(bot, name) > 0);
+  if (!cobble || countAny(null, bot, COBBLE_INPUTS) < 4) {
+    return { rise: 0, cleared: 0, message: "supply stair needs cobble" };
+  }
+  const stone = bestStonePick(bot);
+  if (!stone || pickRemainingUses(stone) < 1) {
+    return { rise: 0, cleared: 0, message: "supply stair needs a stone pick (iron pick reserved)" };
+  }
+  const t0 = Date.now();
+  let dirIndex = Math.max(0, Number(state._supplyClimbDir) || 0) % ASCENT_DIRS.length;
+  let rise = 0;
+  let cleared = 0;
+  let attempts = 0;
+  for (let lift = 0; lift < maxLifts && Date.now() - t0 <= SUPPLY_CLIMB_BUDGET_MS; lift += 1) {
+    const pickNow = bestStonePick(bot);
+    if (!pickNow || pickRemainingUses(pickNow) < 1) break;
+    const at = flooredEntityPosition(bot?.entity?.position);
+    if (!at) break;
+    const sky = read(at.x, at.y + 1, at.z);
+    if (!sky.solid && Number(sky.block?.skyLight) >= 15) {
+      return { rise, cleared, attempts, surface: true, message: `surface y=${at.y}` };
+    }
+    let moved = false;
+    for (let turn = 0; turn < 4 && !moved; turn += 1) {
+      const dir = (dirIndex + turn) % ASCENT_DIRS.length;
+      const [dx, dz] = ASCENT_DIRS[dir];
+      const nx = at.x + dx;
+      const nz = at.z + dz;
+      attempts += 1;
+      const step = read(nx, at.y, nz);
+      const under = read(nx, at.y - 1, nz);
+      const body = read(nx, at.y + 1, nz);
+      const head = read(nx, at.y + 2, nz);
+      const aboveHead = read(nx, at.y + 3, nz);
+      if (!body.name || !head.name || !aboveHead.name || !under.name) continue;
+      if (ascentClass(step.name) === "hard" || ascentClass(step.name) === "falling" || isAscentFluid(step.name)) continue;
+      if (isAscentFluid(under.name) || ascentClass(under.name) === "falling" || ascentClass(under.name) === "hard") continue;
+      if ([body, head, aboveHead].some((cell) => ascentClass(cell.name) === "hard" || ascentClass(cell.name) === "falling" || isAscentFluid(cell.name))) continue;
+      if (ascentLateralFluid(read, nx, at.y + 1, nz, at)) continue;
+      // 3-cell clearance (curY, curY+1, curY+2 over the new feet). A lid above
+      // any cut cell must be dry plain rock: water/gravel above is an aquifer
+      // or a collapse, never a stair.
+      const digs = [];
+      let digSafe = true;
+      for (const cy of [at.y + 1, at.y + 2, at.y + 3]) {
+        const cell = read(nx, cy, nz);
+        if (!cell.solid) continue;
+        const lid = read(nx, cy + 1, nz);
+        if (isAscentFluid(lid.name) || ascentClass(lid.name) === "falling" || ascentClass(lid.name) === "hard") {
+          digSafe = false;
+          break;
+        }
+        if (ascentLateralFluid(read, nx, cy, nz, at)) {
+          digSafe = false;
+          break;
+        }
+        digs.push({ x: nx, y: cy, z: nz });
+      }
+      if (!digSafe) continue;
+      let dugAll = true;
+      for (const cell of digs) {
+        const dug = await guardedDig(bot, ctx, cell, { timeoutMs: 9000, skipPickaxeRecraft: true });
+        cleared += dug.dug || 0;
+        if (!dug.ok && read(cell.x, cell.y, cell.z).solid) {
+          dugAll = false;
+          break;
+        }
+      }
+      if (!dugAll) continue;
+      if (!read(nx, at.y - 1, nz).solid) {
+        const floorHere = read(at.x, at.y - 1, at.z);
+        if (!floorHere.solid) continue;
+        const bridged = await runEquipmentAction(bot, ctx, {
+          type: "place",
+          item: cobble,
+          x: nx,
+          y: at.y - 1,
+          z: nz,
+          face: SUPPLY_CLIMB_FACES[dir],
+        });
+        if (!bridged?.ok && !read(nx, at.y - 1, nz).solid) continue;
+        await sleep(120);
+      }
+      if (!read(nx, at.y, nz).solid) {
+        const stepped = await runEquipmentAction(bot, ctx, { type: "place", item: cobble, x: nx, y: at.y, z: nz, face: "top" });
+        if (!stepped?.ok && !read(nx, at.y, nz).solid) continue;
+      }
+      const walked = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, {
+          type: "goto",
+          x: nx + 0.5,
+          y: at.y + 1,
+          z: nz + 0.5,
+          range: 0.75,
+          timeoutMs: SUPPLY_CLIMB_MOVE_MS,
+        })
+      );
+      const after = flooredEntityPosition(bot?.entity?.position);
+      const reached = !!after && after.y >= at.y + 0.8 && Math.hypot(after.x - nx, after.z - nz) <= 1.35;
+      if (walked?.ok === false || !reached) continue;
+      rise += 1;
+      moved = true;
+      dirIndex = dir;
+      state._supplyClimbDir = dir;
+    }
+    if (!moved) break;
+  }
+  if (rise === 0) {
+    const key = supplyClimbKey(flooredEntityPosition(bot?.entity?.position));
+    if (key) supplyClimbBlockedCells(state)[key] = Date.now() + SUPPLY_CLIMB_BLOCKED_MS;
+  }
+  return {
+    rise,
+    cleared,
+    attempts,
+    message: rise > 0 ? `supply stair climbed ${rise}m to y=${Math.floor(Number(bot?.entity?.position?.y) || 0)}` : "supply stair blocked",
+  };
+}
+
 // The wood reserve is a surface contract. Underground the recovery must climb
-// out (the portal stage owns the bounded ascent), never sit on supply-wood.
+// out, never sit on supply-wood. The portal ascent owns the ordinary tunnel;
+// when it makes no progress at a cell (the Run #7 pocket), the local stair
+// owns the next beat and the cell is remembered so the same dead end is not
+// asked again and again.
 async function ascendForSupply(bot, ctx) {
   let ascendToSurface = null;
   try {
@@ -3794,15 +3994,33 @@ async function ascendForSupply(bot, ctx) {
     return null;
   }
   if (typeof ascendToSurface !== "function") return null;
-  const up = await ascendToSurface(bot, ctx, 8);
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const blocked = supplyClimbBlockedCells(state);
+  const key = supplyClimbKey(flooredEntityPosition(bot?.entity?.position));
+
+  // A blocked cell skips the portal ascent's 20s column/stair/pillar cycle:
+  // that cycle is exactly the 35-repeat loop, and the stair below already
+  // proved the heading cannot bridge out.
+  const up = key && blocked[key] ? null : await ascendToSurface(bot, ctx, 8);
   if (up?.recovery) return up.recovery;
   if (/^surface/.test(String(up?.message || ""))) {
     return acted(`surfaced for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
   }
-  if (up?.ok) return acted(`surfacing for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
-  return waiting(`surface ascent for the portal supply: ${up?.message || "in progress"}`, {
+  if (up?.ok) {
+    return acted(`surfacing for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
+  }
+
+  const climb = await supplyStairClimb(bot, ctx, SUPPLY_CLIMB_LIFTS);
+  if (climb.surface) {
+    return acted(`surfaced for the portal supply: ${climb.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
+  }
+  if (climb.rise > 0) {
+    return acted(`surfacing for the portal supply: ${climb.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
+  }
+  if (key) blocked[key] = Date.now() + SUPPLY_CLIMB_BLOCKED_MS;
+  return waiting(`surface ascent for the portal supply blocked: ${climb.message}${up?.message ? `; ${up.message}` : ""}`, {
     phase: "nether_prep",
-    reason: "supply-surface-ascent",
+    reason: "supply-ascent-blocked",
   });
 }
 
@@ -3887,7 +4105,8 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     }
   }
 
-  if (supply.woodUnits < PORTAL_SUPPLY_MIN.woodUnits) {
+  const woodEquiv = Number.isFinite(Number(supply.woodEquiv)) ? Number(supply.woodEquiv) : supply.woodUnits;
+  if (woodEquiv < PORTAL_SUPPLY_MIN.woodUnits) {
     if (onSurface) {
       const gathered = await gatherSurfaceLogs(bot, ctx, 3);
       if (gathered) return gathered;
@@ -3897,7 +4116,7 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
       const up = await ascendForSupply(bot, ctx);
       if (up) return up;
     }
-    return waiting(`wood reserve ${supply.woodUnits}/${PORTAL_SUPPLY_MIN.woodUnits} planks-equivalent`, {
+    return waiting(`wood reserve ${woodEquiv}/${PORTAL_SUPPLY_MIN.woodUnits} planks-equivalent`, {
       phase: "nether_prep",
       reason: "supply-wood",
     });

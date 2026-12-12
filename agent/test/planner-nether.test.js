@@ -30,6 +30,7 @@ import {
   pickaxeForBlock,
   portalSupplyDeficits,
   portalSuppressedBot,
+  supplyStairClimb,
 } from "../src/stages/nether/equipment.js";
 import { createNetherExpeditionStage } from "../src/stages/nether/expedition.js";
 import {
@@ -6529,4 +6530,350 @@ test("m1x the lava-mold adapter carries i:0 through the draft proxy to a lit net
   assert.equal(state._lavaMold.tries, 1, "the last tries value survives the commit");
   assert.equal(moldPortalInsideFrame(bot, state._lavaMold), true, "nether_portal sits in the frame's INTERIOR_SET cells");
   assert.equal(bot.game.dimension, "minecraft:the_nether");
+});
+
+// ---------------------------------------------------------------------------
+// m2a surgical patch regressions — Run #7: 35x supply-surface-ascent @40,48,114
+// ---------------------------------------------------------------------------
+
+function run7SupplyBot() {
+  // Exact checkpoint→final deltas: 2 birch logs + 2 planks + 3 sticks left,
+  // seven stone picks (277 uses), an untouched 235/250 iron pick and 3/4 iron.
+  const stoneDamage = [120, 8, 90, 119, 123, 91, 89];
+  return makeBot({
+    dimension: "minecraft:overworld",
+    position: [40, 48, 114],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe", 1, { durabilityUsed: 15 }),
+      ...stoneDamage.map((durabilityUsed) => item("stone_pickaxe", 1, { durabilityUsed })),
+      item("birch_log", 2),
+      item("birch_planks", 2),
+      item("stick", 3),
+      item("crafting_table"),
+      item("flint_and_steel"),
+      item("bucket"),
+      item("water_bucket"),
+      item("cobblestone", 64),
+      item("coal", 4),
+      item("cooked_porkchop", 15),
+      item("cooked_mutton"),
+    ],
+  });
+}
+
+test("m2a supply-surface-ascent @40,48,114 bridges the 1x1 shaft without self-placement, canDig=false and zero iron-pick wear", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const put = (x, y, z, name) => world.set(keyOf(x, y, z), name);
+  for (let x = 38; x <= 46; x += 1) {
+    for (let y = 44; y <= 58; y += 1) {
+      for (let z = 112; z <= 116; z += 1) put(x, y, z, "stone");
+    }
+  }
+  for (const [x, z] of [[39, 114], [40, 114], [41, 114]]) {
+    put(x, 48, z, "air");
+    put(x, 49, z, "air");
+    put(x, 50, z, "air");
+  }
+  put(40, 48, 113, "air");
+  put(40, 49, 113, "air");
+  put(40, 48, 115, "air");
+  put(40, 49, 115, "air");
+  // Run #7 chunk: only the bot's own cell has a floor (the cobble at y=47);
+  // both neighbouring y=47 cells are air, which is why the stair could not step.
+  put(39, 47, 114, "air");
+  put(41, 47, 114, "air");
+  put(40, 47, 114, "cobblestone");
+
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [40.5, 48, 114.5],
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item("cobblestone", 32),
+    ],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = world.get(keyOf(x, y, z)) || "stone";
+    return {
+      name,
+      boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  bot.pathfinder = { movements: { canDig: true } };
+  let held = null;
+  Object.defineProperty(bot, "heldItem", { get: () => held, configurable: true });
+  const control = new MotionControl({ generation: 1 });
+  const token = control.acquire("m2a-supply-climb");
+  const tracker = new FireResistanceTracker().attach(bot);
+  const placements = [];
+  const digPicks = [];
+  let canDigLeaks = 0;
+  let selfPlacements = 0;
+  const ctx = plannerCtx(bot, {}, control, token, tracker, {
+    executeAction: async (_b, action) => {
+      if (action.type === "equip") {
+        held = bot.inventory.items().find((it) => it.name === action.item) || null;
+        return { ok: !!held, message: held ? "equipped" : "missing" };
+      }
+      if (action.type === "goto") {
+        if (bot.pathfinder.movements.canDig !== false) canDigLeaks += 1;
+        const floor = bot.blockAt(new Vec3(action.x, action.y - 1, action.z));
+        if (floor?.boundingBox !== "block") return { ok: false, message: "no floor" };
+        bot.entity.position = new Vec3(action.x, action.y, action.z);
+        return { ok: true, message: "went" };
+      }
+      if (action.type === "dig" || action.type === "mine") {
+        digPicks.push(held?.name || "none");
+        if (held) held.durabilityUsed = (Number(held.durabilityUsed) || 0) + 1;
+        world.set(keyOf(action.x, action.y, action.z), "air");
+        return { ok: true, message: "dug" };
+      }
+      if (action.type === "place") {
+        const feet = bot.entity.position;
+        if (action.x === Math.floor(feet.x) && action.y === Math.floor(feet.y) && action.z === Math.floor(feet.z)) {
+          selfPlacements += 1;
+          return { ok: false, message: "server refused a placement in the bot's own feet cell" };
+        }
+        placements.push({ x: action.x, y: action.y, z: action.z, face: action.face });
+        world.set(keyOf(action.x, action.y, action.z), action.item);
+        removeInventoryCount(bot, action.item, 1);
+        return { ok: true, message: "placed" };
+      }
+      return { ok: true, message: `${action.type} ok` };
+    },
+  });
+
+  const result = await supplyStairClimb(bot, ctx, 2);
+  control.release(token);
+
+  assert.equal(result.rise, 2, result.message);
+  assert.equal(selfPlacements, 0, "the stair never places into the bot's own feet cell — that was the 35x pillar refusal");
+  assert.equal(canDigLeaks, 0, "every step walks with pathfinder canDig=false");
+  assert.ok(digPicks.length >= 1 && digPicks.every((name) => name === "stone_pickaxe"), `ascent rock is cut with the stone pick only: ${digPicks}`);
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(iron.durabilityUsed) || 0, 0, "the reserved iron pickaxe stays pristine");
+  assert.equal(Math.floor(bot.entity.position.y), 50, "two lifts from y=48 land on y=50");
+  assert.ok(
+    placements.some((p) => p.x === 41 && p.y === 47 && p.z === 114 && p.face === "east"),
+    `the missing floor is bridged east: ${JSON.stringify(placements)}`
+  );
+  assert.ok(
+    placements.some((p) => p.x === 41 && p.y === 48 && p.z === 114 && p.face === "top"),
+    `the step is placed on the bridge: ${JSON.stringify(placements)}`
+  );
+});
+
+test("m2a 3/4 armour + table + lighter + log=2 hands the goal to overworld.portal, never supply-surface-ascent", async () => {
+  const bot = run7SupplyBot();
+  installPortalWorld(bot);
+  const actions = [];
+  const executeAction = async (_bot, action) => {
+    actions.push(action);
+    if (action.type === "craft" && action.item === "stick") {
+      if (removeInventoryCount(bot, "birch_planks", 2) !== 2) return { ok: false, message: "no planks" };
+      addInventoryCount(bot, "stick", 4);
+      return { ok: true, message: "crafted stick" };
+    }
+    if (action.type === "craft" && /stone_pickaxe|crafting_table|_planks/.test(String(action.item))) {
+      return { ok: false, message: `unexpected wood/pick craft ${action.item}` };
+    }
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "dig" || action.type === "mine") return { ok: false, message: "unexpected dig" };
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const portal = createOverworldPortalStage();
+  const injectedPortal = { ...portal, step: async (stageBot, ctx) => await portal.step(stageBot, { ...ctx, executeAction }) };
+  const expedition = createNetherExpeditionStage();
+  const injectedExpedition = { ...expedition, step: async (stageBot, ctx) => await expedition.step(stageBot, { ...ctx, executeAction }) };
+  let legacyCalls = 0;
+  const logs = [];
+  const planner = createUtilityPlanner({
+    progressionStep: async () => {
+      legacyCalls += 1;
+      return { ok: true, phase: "diamond", message: "legacy must stay closed" };
+    },
+    detectPhase: () => "diamond",
+    modules: [injectedPortal, injectedExpedition],
+    log: (line) => logs.push(line),
+  });
+  const state = { phase: "diamond" };
+  planner.attach({ bot, mcData: portalTestMcData(), state, generation: 1 });
+
+  const beats = [await planner.step(), await planner.step()];
+
+  assert.equal(beats[0].reason, "craft-supply-sticks", `${beats[0].status}:${beats[0].reason}:${beats[0].message}`);
+  assert.notEqual(beats[0].reason, "supply-surface-ascent");
+  assert.notEqual(beats[1].reason, "supply-surface-ascent");
+  assert.equal(planner.lastModuleId, "overworld.portal", `Run #7 stayed in nether.expedition: ${logs.join(" | ")}`);
+  assert.equal(legacyCalls, 0);
+  assert.equal(countInventory(bot, "birch_log"), 2, "both logs stay for the Nether chain");
+  assert.equal(countInventory(bot, "birch_planks"), 0, "only the two carried planks pay for the sticks");
+  assert.equal(countInventory(bot, "stick"), 7);
+  assert.equal(countInventory(bot, "stone_pickaxe"), 7, "no pickaxe recraft");
+  assert.equal(actions.some((action) => action.type === "dig" || action.type === "mine"), false, "no shaft is dug for a phantom wood reserve");
+  assert.equal(portalSupplyDeficits(bot, collectSnapshot(bot, state)).ready, true, "supply is ready after the sticks craft");
+});
+
+test("m2a Run #7 wood/pick leak: a phantom 12-unit wood reserve must not re-craft picks or planks", async () => {
+  const bot = run7SupplyBot();
+  const stoneBefore = bot.inventory
+    .items()
+    .filter((it) => it.name === "stone_pickaxe")
+    .map((it) => Number(it.durabilityUsed) || 0);
+  const snapshot = collectSnapshot(bot, {});
+  const supply = portalSupplyDeficits(bot, snapshot);
+
+  assert.equal(supply.woodUnits, 10, "2 logs + 2 planks = 10 plank-units");
+  assert.equal(supply.woodEquiv, 11.5, "the 3 carried sticks keep their 1.5 plank value");
+  assert.equal(supply.missing.includes("wood"), false, "10 units already closes the 8-unit reserve");
+  assert.ok(supply.missing.includes("sticks"), "the real small deficit is the fourth stick");
+  assert.equal(supply.stonePickUses, 277, "seven summed stone picks satisfy the 160 ascent reserve");
+
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "craft" && action.item === "stick") {
+      removeInventoryCount(bot, "birch_planks", 2);
+      addInventoryCount(bot, "stick", 4);
+      return { ok: true, message: "crafted stick" };
+    }
+    return { ok: false, message: `unexpected ${action.type} ${action.item || ""}` };
+  });
+
+  assert.equal(run.result.reason, "craft-supply-sticks", `${run.result.status}:${run.result.reason}`);
+  assert.equal(run.actions.some((action) => action.type === "dig" || action.type === "mine"), false, "no tunnel/wood dig is queued");
+  assert.equal(run.actions.some((action) => action.type === "goto"), false, "no surface ascent is queued");
+  assert.deepEqual(
+    run.actions.filter((action) => action.type === "craft").map((action) => action.item),
+    ["stick"],
+    "no stone pickaxe, bench or plank is re-crafted"
+  );
+  assert.deepEqual(
+    bot.inventory
+      .items()
+      .filter((it) => it.name === "stone_pickaxe")
+      .map((it) => Number(it.durabilityUsed) || 0),
+    stoneBefore,
+    "all seven stone picks keep their exact wear"
+  );
+  const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(iron.durabilityUsed) || 0, 15, "the iron pickaxe is never spent");
+
+  const twoLogs = makeBot({ inventory: [item("birch_log", 2)] });
+  const twoLogSupply = portalSupplyDeficits(twoLogs, collectSnapshot(twoLogs, {}));
+  assert.equal(twoLogSupply.woodUnits, 8);
+  assert.equal(twoLogSupply.missing.includes("wood"), false, "two logs are the whole remaining chain");
+  // The exact trap: crafting the required sticks spends two planks, so a raw
+  // logs+planks count would fall to 6 and re-trigger the climb.
+  const afterSticks = makeBot({ inventory: [item("birch_log", 2), item("stick", 7)] });
+  const afterSticksSupply = portalSupplyDeficits(afterSticks, collectSnapshot(afterSticks, {}));
+  assert.equal(afterSticksSupply.woodUnits, 8);
+  assert.equal(afterSticksSupply.woodEquiv, 11.5);
+  assert.equal(afterSticksSupply.missing.includes("wood"), false, "the crafted sticks keep the wood reserve above the gate");
+  const oneLog = makeBot({ inventory: [item("birch_log", 1)] });
+  assert.equal(
+    portalSupplyDeficits(oneLog, collectSnapshot(oneLog, {})).missing.includes("wood"),
+    true,
+    "a real wood deficit still requests the surface"
+  );
+});
+
+test("m2a one coal is already a full 8-item batch: reachable iron outranks another coal hunt", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const world = new Map();
+  const put = (x, y, z, name) => world.set(keyOf(x, y, z), name);
+  put(0, 20, 0, "air");
+  put(0, 21, 0, "air");
+  put(0, 19, 0, "stone");
+  put(1, 20, 0, "furnace");
+  put(2, 20, 0, "iron_ore");
+  put(2, 21, 0, "air");
+  put(3, 20, 0, "coal_ore");
+  put(3, 21, 0, "air");
+
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    armor: { torso: item("iron_chestplate"), legs: item("iron_leggings") },
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("coal", 1),
+      item("raw_iron", 8),
+      item("bucket"),
+      item("water_bucket"),
+      item("flint_and_steel"),
+      item("stick", 4),
+      item("crafting_table"),
+      item("cobblestone", 64),
+      item("oak_log", 3),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = world.get(keyOf(x, y, z)) || "stone";
+    return {
+      name,
+      boundingBox: /^(air|cave_air|void_air)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+      skyLight: 0,
+    };
+  };
+  const scan = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    const out = [];
+    for (const key of world.keys()) {
+      const [x, y, z] = key.split(",").map(Number);
+      const block = bot.blockAt(new Vec3(x, y, z));
+      if (block.position.distanceTo(me) > maxDistance) continue;
+      if (opts.matching && !opts.matching(block)) continue;
+      out.push(block.position);
+      if (out.length >= (opts.count || 64)) break;
+    }
+    return out;
+  };
+  bot.findBlocks = (opts = {}) => scan(opts);
+  bot.findBlock = (opts = {}) => {
+    const first = scan({ ...opts, count: 1 })[0];
+    return first ? bot.blockAt(first) : null;
+  };
+
+  assert.equal(findSafeCoalOre(bot, 32)?.position?.x, 3, "the coal ore is reachable — the old rule would chase it");
+  assert.equal(findSafeIronOre(bot, 32)?.position?.x, 2, "the iron ore is reachable too");
+
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    if (action.type === "smelt") {
+      removeInventoryCount(bot, action.input, action.count);
+      removeInventoryCount(bot, action.fuel, 1);
+      addInventoryCount(bot, action.output, action.count);
+      return { ok: true, message: `smelted ${action.count} ${action.input}` };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.reason, "smelt-iron", `${run.result.status}:${run.result.reason}`);
+  assert.equal(
+    run.actions.some((action) => (action.type === "dig" || action.type === "mine") && action.x === 3 && action.y === 20 && action.z === 0),
+    false,
+    "one banked coal is a full batch: no detour to the coal ore"
+  );
+  const smelt = run.actions.find((action) => action.type === "smelt");
+  assert.equal(smelt?.fuel, "coal");
+  assert.equal(smelt?.count, 4, "the batch is sized by the missing boots, not by a coal-reserve detour");
+  assert.equal(countInventory(bot, "coal"), 0, "the single coal pays for the batch");
+  assert.equal(countInventory(bot, "raw_iron"), 4);
 });
