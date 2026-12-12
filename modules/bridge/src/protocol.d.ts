@@ -5,8 +5,8 @@ export declare const VERSION: number
 export declare const CHANNELS: readonly string[]
 export declare const LIMITS: Readonly<Record<string, number>>
 export declare const CLOSE: Readonly<{ normal: number; goingAway: number; protocol: number; unauthorized: number; timeout: number }>
-/** Флаги сущности: near 1, chaos 2, nemesis 4, hunting 8. */
-export declare const FLAGS: Readonly<{ near: number; chaos: number; nemesis: number; hunting: number }>
+/** Флаги сущности: near 1, chaos 2, nemesis 4, hunting 8, director 16. */
+export declare const FLAGS: Readonly<{ near: number; chaos: number; nemesis: number; hunting: number; director: number }>
 
 /** Сущность мира моста: тип — строка вида ("zombie", "warden", "player"). */
 export interface BridgeWorldEntity {

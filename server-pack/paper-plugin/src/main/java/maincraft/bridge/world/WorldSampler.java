@@ -34,21 +34,23 @@ import java.util.Map;
  *
  * Сущности: стример первым, остальные живые сущности по расстоянию, не больше maxEntities. Пометки как в оверлее:
  * near — ближе 3 блоков по горизонтали, chaos и nemesis — метки хоста хаоса, hunting — моб нацелен на стримера
- * (или Варден зол на него).
+ * (или Варден зол на него), director — моб ИИ-Директора.
  */
 public final class WorldSampler {
     private final double radius;
     private final int maxEntities;
     private final NamespacedKey chaosKey;
     private final NamespacedKey nemesisKey;
+    private final NamespacedKey directorKey;
     private volatile String streamerName;
 
-    public WorldSampler(double radius, int maxEntities, String streamerName, NamespacedKey chaosKey, NamespacedKey nemesisKey) {
+    public WorldSampler(double radius, int maxEntities, String streamerName, NamespacedKey chaosKey, NamespacedKey nemesisKey, NamespacedKey directorKey) {
         this.radius = radius;
         this.maxEntities = Math.max(1, maxEntities);
         this.streamerName = streamerName == null ? "" : streamerName.trim();
         this.chaosKey = chaosKey;
         this.nemesisKey = nemesisKey;
+        this.directorKey = directorKey;
     }
 
     public String streamerName() {
@@ -98,6 +100,7 @@ public final class WorldSampler {
             PersistentDataContainer pdc = le.getPersistentDataContainer();
             if (pdc.has(chaosKey, PersistentDataType.BYTE)) flags |= Entity.CHAOS;
             if (pdc.has(nemesisKey, PersistentDataType.BYTE)) flags |= Entity.NEMESIS;
+            if (pdc.has(directorKey, PersistentDataType.INTEGER)) flags |= Entity.DIRECTOR;
             if ((le instanceof Mob m && m.getTarget() == p) || (le instanceof Warden w && w.getEntityAngryAt() == p)) flags |= Entity.HUNTING;
             out.add(Entity.of(le.getEntityId(), le.getType().getKey().getKey(), l.getX(), l.getY(), l.getZ(), l.getYaw(), le.getHealth(),
                     maxHealth(le), flags));

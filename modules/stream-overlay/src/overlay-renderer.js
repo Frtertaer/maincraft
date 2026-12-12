@@ -45,6 +45,7 @@ const FLAG_NEAR = 1;
 const FLAG_CHAOS = 2;
 const FLAG_NEMESIS = 4;
 const FLAG_HUNTING = 8;
+const FLAG_DIRECTOR = 16; // моб живого Директора (SHOW MODE)
 
 function makeCanvas(w, h) {
   if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
@@ -557,6 +558,7 @@ export class OverlayRenderer {
       const flags = snapshot[o + 7] | 0;
       if (flags & FLAG_CHAOS) this.ring(ctx, cx + dx, cy + dz, 11, "#ffd54f");
       else if (flags & FLAG_NEMESIS) this.ring(ctx, cx + dx, cy + dz, 11, "#ce93d8");
+      else if (flags & FLAG_DIRECTOR) this.ring(ctx, cx + dx, cy + dz, 10, "#4fc3f7");
       if (flags & FLAG_HUNTING) this.ring(ctx, cx + dx, cy + dz, 15 + 3 * pulse, "#ff1744");
       if (flags & FLAG_NEAR) this.ring(ctx, cx + dx, cy + dz, 13, "#ff5252");
     }

@@ -21,6 +21,7 @@ import { Upstream } from "./upstream.js";
 import { EventLog } from "./events.js";
 import { staticHandler } from "./static.js";
 import { apiHandler } from "./api.js";
+import { DirectorHost } from "./director-host.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
 
 /** Сообщения сверху, которые сервис пересылает вниз как есть. */
@@ -42,6 +43,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
   const events = new EventLog(cfg.eventsKeep, now);
   const last = {};
   let upstream = null;
+  let director = null;
 
   const hub = new BridgeHub({
     verify: (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)),
@@ -50,7 +52,9 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     controls: {
       "control.mode": (d) => (MODES.includes(d.mode) ? upstream.control("control.mode", { mode: d.mode }) : { ok: false, reason: "bad_mode" }),
       "control.chaos": (d) => upstream.control("control.chaos", chaosForUpstream(d)),
+      // со своим Директором (SHOW_DIRECTOR=1) сервис — единственный, кто командует мобами Директора
       "control.director": (d) => {
+        if (director) return { ok: false, reason: "service_director" };
         const { requestId: _r, ...rest } = d;
         return upstream.control("control.director", rest);
       },
@@ -90,6 +94,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     now,
     WebSocketImpl,
     onMessage: (msg) => {
+      director?.onUpstream(msg);
       switch (msg.t) {
         case "welcome":
           mirrorMode(msg.d?.mode, "welcome");
@@ -132,7 +137,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     return true;
   };
   let extraState = () => ({});
-  const api = apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra: () => extraState() });
+  const api = apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra: () => ({ ...(director ? { directorHost: director.status() } : {}), ...extraState() }) });
   const statics = staticHandler(cfg.staticRoot);
   const ws = new WsServer({
     host: cfg.http.host,
@@ -156,6 +161,10 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     hub.sweep();
     flush();
   }, 100);
+  if (cfg.director?.enabled) {
+    director = new DirectorHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.director, log, now });
+    director.start();
+  }
   upstream.start();
   const httpUrl = `http://${addr.host.includes(":") ? `[${addr.host}]` : addr.host}:${addr.port}`;
   log(`show-сервис: ${httpUrl} (оверлей: ${httpUrl}/overlay?token=…, REST: ${httpUrl}/api/v1/health)`);
@@ -169,12 +178,14 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     events,
     api,
     publish,
+    director,
     /** Доп. поля /api/v1/state от частей сервиса (очередь донатов, Директор). */
     setExtraState(fn) {
       extraState = fn;
     },
     async close() {
       clearInterval(pump);
+      director?.stop();
       upstream.stop();
       await ws.close();
     },

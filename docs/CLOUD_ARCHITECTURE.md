@@ -144,18 +144,18 @@ cross-origin isolation), UI берёт два последних тика и и�
 
 | Тип | Направление | Частота | Нагрузка `d` |
 |---|---|---|---|
-| `world.keyframe` | S→C | при входе, каждые 5 с | все сущности в радиусе интереса: `[{id, type, x, y, z, yaw, hp, maxHp, flags}]` |
+| `world.keyframe` | S→C | при входе, каждые 5 с | все сущности в радиусе интереса: `[{id, type, x, y, z, yaw, hp, maxHp, flags}]`; `flags` — биты: 1 рядом со стримером, 2 моб хаоса, 4 немезида, 8 охотится, 16 моб Директора (M10) |
 | `world.delta` | S→C | ≤ 20 Гц | изменённые сущности (поля только изменившиеся), `gone: [id]` |
 | `bot.status` | S→C | 2 Гц | HP, голод, броня, инвентарь-сводка, режим, цель (как `botSnapshot`) |
 | `warden.state` | S→C | 20 Гц в бою | `{id, anger, angerTarget, pose: "idle"/"roar"/"sniff"/"emerge"/"dig"/"fight", boomCharge, darknessIn}` |
-| `director.state` | S→C | 4 Гц | `{menace, phase: "scout"/"pressure"/"peak"/"relief", squads: […], adaptations: […]}` |
-| `persona.update` | S→C | событийно | `{entityId, name, traits, likes, hates, emotion, thought, line}` (Система A) |
+| `director.state` | S→C | 4 Гц | `{menace, phase: "scout"/"pressure"/"peak"/"relief", alive, pending, squads, cheese, adaptations: [{tactic, counter, outcome, reward}], tickMs, terrain, labels, stress, stats}`; публикует Директор show-сервиса (M10) |
+| `persona.update` | S→C | событийно | `{entityId, name, type, badge, traits, likes, hates, emotion, intent, thought, line, source: "fallback"/"llm"/"card"}` (Система A); `entityId` — id сущности мира |
 | `chaos.event` | S→C | событийно | `{id, source: "donation"/"chat"/"vote", effect, amount, viewer, status}` |
-| `telemetry.server` | S→C | 1 Гц | `{tps, mspt: {p50,p95,p99}, directorTickMs: {p50,p99}, players, entities}` |
+| `telemetry.server` | S→C | 1 Гц | `{tps, mspt: {p50,p95,p99}, msptLast: [20 последних тиков, мс], bridgeMs: {p50,p95,p99}, players, entities, clients, streamer, mode, director: живых мобов Директора}` |
 | `mode.state` | S→C | при смене | `{mode: "clean"/"show", label: "CLEAN RUN"/"SHOW MODE", since, source}` |
 | `donation.event` | S→C | событийно | `{id, viewer, amount, currency, message, title?, effect?}`; публикует show-сервис, не плагин (M9) |
 | `control.chaos` | C→S | ≤ 2/с | `{effect, params, requestId}` → ответ `control.ack {requestId, ok, reason}`; только в `show` |
-| `control.director` | C→S | редко | `{menaceBias, paused}`; только в `show` |
+| `control.director` | C→S | 10 Гц | `{op: "frame"/"terrain"/"clear", …}` — приказы Директора show-сервиса плагину (§5.7); только в `show` |
 | `control.mode` | C→S | редко | `{mode, requestId}` → `control.ack` с `data: {mode, label, since, source, changed}` |
 | `control.bot` | C→S | редко | `{command}` из белого списка |
 
@@ -276,7 +276,51 @@ cross-origin isolation), UI берёт два последних тика и и�
 - `control.mode` уходит плагину (у хаба для этого режим прокси: обработчик `control.mode` вместо своего
   переключения);
 - `control.chaos` и `control.director` в `clean` отклоняются хабом сервиса и до плагина не доходят;
+- с Директором в сервисе (`SHOW_DIRECTOR=1`, §5.7) `control.director` снизу отклоняется с `service_director`:
+  мобами Директора командует только он;
 - проверка совместимости — тот же `conformance.mjs`.
+
+### 5.7 ИИ-Директор в SHOW MODE (M10)
+
+Директор (Система B, `modules/ai-director/live`) и личности мобов (Система A) живут в show-сервисе
+(`SHOW_DIRECTOR=1`), а не в плагине. Плагин — исполнитель: зовёт мобов, ведёт их ванильным ИИ и pathfinder Paper,
+отдаёт рельеф и события. Так весь интеллект — в одном JS-коде с симулятором, а главный поток сервера тратит на
+Директора доли миллисекунды за тик.
+
+```
+плагин (Paper, 20 TPS)                         show-сервис (Node)
+  мир моста 20 Гц ─────────────────────────────▶ LiveDirector.observe → step (20 Гц, по сетке времени)
+  control.director terrain ◀──── запрос среза ─┤   карта: срез 112×112 вокруг стримера
+    ChunkSnapshot (≤ 12 чанков за тик) → BFS     │
+    на async-потоке → ack: срез (base64) ──────▶ │   LiveTerrain → Grid симулятора
+  control.director frame ◀────────── кадр 10 Гц ┤   spawn ≤ 4, orders (только изменённые), despawn
+    появление, приказы, подписи → ack: id,       │
+    события mob_hurt/mob_died/bot_hurt ────────▶ │   applyAck → события Директору и Системе A
+                                                 └─▶ вниз: director.state 4 Гц, persona.update
+```
+
+- **Срез рельефа** (`op: "terrain"`, `{x0, z0, w, d}`, 8–128 блоков, стример внутри). Плагин снимает
+  `ChunkSnapshot` загруженных чанков на главном потоке (не больше `chunks-per-tick` за тик) и обходит в ширину
+  клетки, куда можно дойти от ног стримера (шаг вверх на 1 с запасом над головой, спуск до 3), на async-потоке.
+  Ответ: `{x0, z0, w, d, y, reached, cls, dy, chunks, mainMs, asyncMs}`; `cls` и `dy` — base64 по клетке:
+  класс (0 пол, 1 вода, 2 лава, 3 стена, 4 неизвестно) и высота пола относительно `y`. Листва, стволы, вода,
+  пещеры и обрывы — всё через один класс клетки и высоту. Срез обновляется раз в 10 с, при изменении блоков
+  в области (не чаще раза в 1.5 с) и когда стример отошёл от центра дальше 20 блоков (новая область — новый
+  AIDirector с той же матрицей контрмер и памятью немезид, мобы переезжают в него).
+- **Кадр** (`op: "frame"`): `spawn: [{did, kind, x, y, z}]` ≤ 8, `orders: [{id, mode, x?, y?, z?, speed?, label?}]`
+  ≤ 64, `despawn: [id]` ≤ 64, `labels`. `mode`: `engage` — цель стример, бой ванильным ИИ (атака, выстрел, взрыв);
+  `move` — идти к точке (путь строит Paper); `hold` — стоять. Ответ: `{spawned: [{did, id}], failed: [{did,
+  reason}], missing: [id], alive, events, dirty}`. Мобы помечены PDC `maincraft:director` (флаг 16 в мире), не
+  сохраняются в мир, без кадров дольше `orphan-seconds` убираются, при переходе в `clean` снимаются.
+- **Отказы** кадра и среза: `clean_mode`, `offline`, `too_many`, `bad_request`, `bad_size`, `out_of_area`, `busy`,
+  `unknown_op`; появления: `unknown_kind`, `peaceful`, `capacity`, `bad_point`, `too_far`, `no_spot`,
+  `spawn_blocked`.
+- **Цикл не ждёт плагин и LLM.** Кадров в полёте не больше трёх, ответы применяются, когда придут. Система A —
+  отдельным таймером 4 Гц; запрос к LLM асинхронный, к дедлайну (`SHOW_LLM_DEADLINE_MS`) без ответа звучит
+  детерминированный фолбэк.
+- **Что из симулятора живьём не исполняется:** способности ставить и ломать блоки (`ability`), точная скорость
+  и направление на каждый тик (плагин получает точку на 4 клетки вперёд, путь строит Paper). Подробности и замеры —
+  `CLOUD_DELIVERY_REPORT.md` §10.4.
 
 ## 6. Что не входит в облачную работу
 

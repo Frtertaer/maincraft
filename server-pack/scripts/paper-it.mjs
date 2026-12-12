@@ -29,6 +29,9 @@
  *      перемешанный хотбар (защищённый предмет на месте) и восстановление порядка;
  *      переход в clean посреди проклятия возвращает предметы сразу (ended, причина clean_mode);
  *   8. warden_lure — Варден (/summon) идёт к точке приманки;
+ *  8b. исполнитель Директора (control.director): срез рельефа плоского мира, появление моба с подписью — бот видит его
+ *      там, где просили, флаг 16 в world.*; move — моб доходит до точки; engage — бьёт стримера (bot_hurt в ack);
+ *      clear; без кадров orphan-seconds — мобы убраны; переход в clean убирает моба Директора;
  *   9. нагрузка: 40 мобов вокруг стримера 60 с — время моста за тик (бюджет p99 < 2 мс), TPS, поток world.delta;
  *  10. телеметрия, исполнение воздействий ≤ 25 мс после прогрева, /bridge; чистая остановка (клиентам 1001).
  * Код выхода 0 — все проверки прошли.
@@ -189,7 +192,12 @@ function pluginJar() {
   return join(libs, jars[0]);
 }
 
-function prepareServer(dir, { mcPort, bridgePort, plugin }) {
+/**
+ * Каталог изолированного сервера: server.properties (127.0.0.1, порт mcPort, offline-mode), плагин и его config.yml
+ * с портом моста bridgePort. Мир по умолчанию плоский; стресс Директора (director-stress.mjs) берёт обычный с сидом.
+ */
+function prepareServer(dir, { mcPort, bridgePort, plugin, levelType = "minecraft:flat", levelSeed = null, viewDistance = 6, motd = "maincraft paper-it", orphanSeconds = null }) {
+  if (mcPort === 25565 || bridgePort === 25565) throw new Error("порт 25565 — боевой сервер владельца: тестам он запрещён");
   mkdirSync(join(dir, "plugins/MaincraftBridge"), { recursive: true });
   mkdirSync(join(dir, "plugins/bStats"), { recursive: true });
   copyFileSync(plugin, join(dir, "plugins", basename(plugin)));
@@ -200,7 +208,8 @@ function prepareServer(dir, { mcPort, bridgePort, plugin }) {
       "online-mode=false",
       "server-ip=127.0.0.1",
       `server-port=${mcPort}`,
-      "level-type=minecraft\\:flat",
+      `level-type=${levelType.replace(":", "\\:")}`,
+      ...(levelSeed != null ? [`level-seed=${levelSeed}`] : []),
       "generate-structures=false",
       "difficulty=normal",
       "gamemode=survival",
@@ -211,13 +220,13 @@ function prepareServer(dir, { mcPort, bridgePort, plugin }) {
       "spawn-animals=false",
       "spawn-npcs=false",
       "allow-nether=false",
-      "view-distance=6",
-      "simulation-distance=6",
+      `view-distance=${viewDistance}`,
+      `simulation-distance=${viewDistance}`,
       "max-players=4",
       "enable-query=false",
       "enable-rcon=false",
       "enforce-secure-profile=false",
-      "motd=maincraft paper-it",
+      `motd=${motd}`,
       "",
     ].join("\n"),
   );
@@ -230,6 +239,7 @@ function prepareServer(dir, { mcPort, bridgePort, plugin }) {
   sub(/^ {2}port: \d+$/m, `  port: ${bridgePort}`);
   sub(/^streamer: ".*"$/m, `streamer: "${BOT}"`);
   sub(/^ {2}seed: \d+$/m, `  seed: ${SEED}`);
+  if (orphanSeconds != null) sub(/^ {2}orphan-seconds: \d+$/m, `  orphan-seconds: ${orphanSeconds}`);
   writeFileSync(join(dir, "plugins/MaincraftBridge/config.yml"), cfg);
 }
 
@@ -298,7 +308,7 @@ async function main() {
   let bridgePort = await freePort();
   while (bridgePort === mcPort) bridgePort = await freePort();
   const dir = mkdtempSync(join(tmpdir(), "maincraft-paper-it-"));
-  prepareServer(dir, { mcPort, bridgePort, plugin });
+  prepareServer(dir, { mcPort, bridgePort, plugin, orphanSeconds: 3 });
   const secret = randomBytes(48).toString("base64url");
   const server = new Paper(dir);
   process.on("exit", () => {
@@ -689,6 +699,82 @@ async function main() {
     server.command("kill @e[type=minecraft:warden]");
     const wGone = await waitFeed((m) => m.t === "warden.state" && m.d.present === false, 3000, feed.length);
     check("warden.state: Варден исчез — present false", wGone);
+
+    // ---------------------------------------------------------------- 8b. исполнитель Директора (control.director)
+    server.command("kill @e[type=!minecraft:player]");
+    server.command(`tp ${BOT} 0.5 -60 0.5 0 0`);
+    await sleep(700);
+    const dctl = (d) => app.control("control.director", d);
+    // как сервис: пустые кадры каждые 400 мс, пока ждём, — иначе через orphan-seconds (здесь 3 с) мобы уберутся
+    const withFrames = async (pred, ms) => {
+      const t = Date.now();
+      let r = null;
+      while (!(r = pred()) && Date.now() - t < ms) {
+        await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] });
+        r = await until(pred, 400, 50);
+        if (r) break;
+      }
+      return r || null;
+    };
+    const terr = await dctl({ op: "terrain", x0: -16, z0: -16, w: 32, d: 32 });
+    const td = terr.data ?? {};
+    const cls = td.cls ? Buffer.from(td.cls, "base64") : Buffer.alloc(0);
+    const dy = td.dy ? Buffer.from(td.dy, "base64") : Buffer.alloc(0);
+    metrics.directorTerrain = { reached: td.reached, chunks: td.chunks, mainMs: td.mainMs, asyncMs: td.asyncMs };
+    check(
+      "director terrain: срез 32×32 плоского мира — весь пол, всё достижимо, высота пола как у ног бота",
+      terr.ok && td.w === 32 && td.d === 32 && td.y === -60 && td.reached === 1024 && cls.length === 1024 && cls.every((c) => c === 0) && dy.every((v) => v === 0),
+      { reason: terr.reason, ...metrics.directorTerrain, y: td.y },
+    );
+    const fr1 = await dctl({ op: "frame", labels: true, spawn: [{ did: 1, kind: "husk", x: 12.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
+    const dz = fr1.data?.spawned?.[0];
+    check("director frame: кадавр (husk, днём не горит) появился, id сущности в ack", fr1.ok && dz?.did === 1 && Number.isInteger(dz.id) && fr1.data.alive === 1, fr1);
+    const zSeen = await until(() => dz && bot.entities[dz.id], 3000);
+    check("director: бот видит моба Директора там, где просили (±1.5)", zSeen && zSeen.name === "husk" && hdist(zSeen.position, { x: 12.5, z: 0.5 }) <= 1.5, zSeen?.position);
+    const zw = await until(() => dz && tool.world.entities.get(dz.id), 3000);
+    check("director: в world.* флаг 16 (моб Директора)", zw && (zw.flags & 16) === 16, zw);
+    const fr2 = await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "move", x: 12.5, y: -60, z: 9.5, speed: 1, label: "husk · обход" }], despawn: [] });
+    check("director frame: приказ move принят", fr2.ok && fr2.data.missing.length === 0, fr2);
+    const reached = await withFrames(() => {
+      const e = dz && bot.entities[dz.id];
+      return e && hdist(e.position, { x: 12.5, z: 9.5 }) <= 1.5;
+    }, 10000);
+    check("director move: моб дошёл до точки приказа (глазами бота)", reached, dz && bot.entities[dz.id]?.position);
+    const label = dz && bot.entities[dz.id]?.metadata?.[2];
+    check("director: подпись над мобом видна боту", label && JSON.stringify(label).includes("обход"), label);
+    await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "engage", label: "husk · в бой" }], despawn: [] });
+    const tHit = Date.now();
+    let hit = null;
+    while (!hit && Date.now() - tHit < 15000) {
+      await sleep(400);
+      const f = await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] });
+      hit = f.data?.events?.find((e) => e.type === "bot_hurt" && e.by === dz?.id) ?? null;
+    }
+    metrics.directorEngageMs = hit ? Date.now() - tHit : null;
+    check("director engage: моб пошёл на стримера и ударил — bot_hurt от него в ack кадра", hit && hit.via === "melee", { hit, ms: metrics.directorEngageMs });
+    const cl = await dctl({ op: "clear" });
+    const zGone = await until(() => dz && !bot.entities[dz.id], 3000);
+    check("director clear: моб убран, бот видит, как он исчез", cl.ok && cl.data.removed === 1 && zGone, cl);
+    const fr3 = await dctl({ op: "frame", labels: true, spawn: [{ did: 2, kind: "vindicator", x: -10.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
+    const ds = fr3.data?.spawned?.[0];
+    const sSeen = await until(() => ds && bot.entities[ds.id], 3000);
+    const tOrphan = Date.now();
+    const orphanGone = sSeen && (await until(() => !bot.entities[ds.id], 8000));
+    metrics.directorOrphanMs = orphanGone ? Date.now() - tOrphan : null;
+    check("director: без кадров 3 с (orphan-seconds) моб Директора убран", orphanGone && metrics.directorOrphanMs >= 2000, { ms: metrics.directorOrphanMs, frame: fr3 });
+    const fr4 = await dctl({ op: "frame", labels: true, spawn: [{ did: 3, kind: "spider", x: 0.5, y: -60, z: 12.5 }], orders: [], despawn: [] });
+    const dsp = fr4.data?.spawned?.[0];
+    const spSeen = await until(() => dsp && bot.entities[dsp.id], 3000);
+    const cleanSwitch = await app.control("control.mode", { mode: "clean" });
+    const spGone = spSeen && (await until(() => !bot.entities[dsp.id], 3000));
+    const refused = await dctl({ op: "frame", labels: true, spawn: [{ did: 4, kind: "zombie", x: 12.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
+    check("director: переход в clean убирает моба Директора, следующий кадр — clean_mode", cleanSwitch.ok && spGone && refused.ok === false && refused.reason === "clean_mode", { cleanSwitch, refused });
+    const ps = await server.query("bridge", /(\{.*"director":\{.*\})\s*$/, 5000);
+    const pst = ps ? JSON.parse(ps.m[1]).director : null;
+    metrics.directorPlugin = pst;
+    check("director: в /bridge счётчики Директора, ошибок нет", pst && pst.spawned >= 3 && pst.errors === 0 && pst.orphaned >= 1, pst);
+    const showAgain = await app.control("control.mode", { mode: "show" });
+    check("director: обратно в show", showAgain.ok, showAgain);
 
     // ---------------------------------------------------------------- 9. нагрузка: 40 мобов вокруг стримера, 60 с
     server.command(`tp ${BOT} 0.5 -60 0.5 0 0`);

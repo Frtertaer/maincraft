@@ -8,3 +8,4 @@ export { EventLog } from "./events.js";
 export { Upstream } from "./upstream.js";
 export { apiHandler, statusForAck } from "./api.js";
 export { staticHandler, resolveStatic, STATIC_PREFIX, OVERLAY_PAGE } from "./static.js";
+export { DirectorHost, DIRECTOR_HOST } from "./director-host.js";

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { arena, BOT_TYPE, F, HEADER, STRIDE } from '../live/arena'
 
 /** Флаги сущности снапшота (modules/bridge FLAGS, stream-overlay FLAGS). */
-const FLAG = { near: 1, chaos: 2, nemesis: 4, hunting: 8 }
+const FLAG = { near: 1, chaos: 2, nemesis: 4, hunting: 8, director: 16 }
 
 const KIND_COLOR: Record<string, string> = {
   zombie: '#7fbf5f',
@@ -134,6 +134,12 @@ export function Radar({ range = 24 }: { range?: number }) {
           ctx.arc(px, py, rad + 3, 0, Math.PI * 2)
           ctx.stroke()
           ctx.lineWidth = 1
+        } else if (flags & FLAG.director) {
+          // моб живого Директора (SHOW MODE): тонкое кольцо
+          ctx.strokeStyle = '#4fc3f7'
+          ctx.beginPath()
+          ctx.arc(px, py, rad + 2.5, 0, Math.PI * 2)
+          ctx.stroke()
         }
       }
     }

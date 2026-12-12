@@ -51,7 +51,7 @@ const KIND_INDEX = Object.freeze(Object.fromEntries(LIVE_KINDS.map((k, i) => [k,
 const OTHER = KIND_INDEX.other;
 
 /** Флаги сущности: те же биты, что у плагина (CHAOS 2, NEMESIS 4, HUNTING 8) и у песочницы (near 1). */
-export const LIVE_FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8 });
+export const LIVE_FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8, director: 16 });
 
 const MAX_TEXT = 140;
 

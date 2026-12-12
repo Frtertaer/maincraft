@@ -170,8 +170,8 @@ export function unpack(m) {
 // Сущности мира: {id, type, x, y, z, yaw, hp, maxHp, flags}. Координаты в блоках с 2 знаками, угол в градусах.
 
 export const ENTITY_FIELDS = Object.freeze(["type", "x", "y", "z", "yaw", "hp", "maxHp", "flags"]);
-/** Пометки сущности (как в снапшоте оверлея). */
-export const FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8 });
+/** Пометки сущности (как в снапшоте оверлея); director — моб живого Директора (control.director, M10). */
+export const FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8, director: 16 });
 
 // + 0 превращает -0 в 0: JSON всё равно отдаёт 0, и состояние сервера должно совпадать с клиентским
 const q2 = (v) => Math.round(v * 100) / 100 + 0;

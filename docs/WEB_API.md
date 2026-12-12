@@ -49,6 +49,29 @@ sudo scripts/deploy-staging-linux.sh --accept-eula --start
 | `SHOW_CORS_ORIGINS` | `*` | с каких сайтов браузер может звать REST, через запятую |
 | `SHOW_WS_ORIGINS` | любые | с каких сайтов браузер может открыть WebSocket, через запятую |
 | `SHOW_EVENTS_KEEP` | `500` | сколько последних событий хранит `/api/v1/events` (10–10000) |
+| `SHOW_DIRECTOR` | `0` | `1` — ИИ-Директор в сервисе: в SHOW MODE ведёт мобов командами `control.director` (раздел 4.1) |
+| `SHOW_DIRECTOR_SEED` | `show` | сид Директора и личностей мобов, до 64 символов |
+| `SHOW_DIRECTOR_LABELS` | `1` | подписи над мобами (дебаг-метки): вид · действие · контрмера · ★ немезида |
+| `SHOW_DIRECTOR_STRESS` | `0` | стресс: держать столько мобов (0–64); `0` — сколько и кого звать, решает Директор |
+| `SHOW_DIRECTOR_MAX_ALIVE` | `30` | предел мобов Директора (1–64); у плагина свой — `director.max-alive` |
+| `CE_LLM_PROVIDER` | `none` | LLM для реплик мобов (Система A): `none`, `anthropic`, `openai`, `ollama` |
+| `CE_LLM_BASE_URL`, `CE_LLM_MODEL` | по провайдеру | адрес API и модель |
+| `CE_LLM_KEY_ENV` | `OPUS_API_KEY` или `OPENAI_API_KEY` | имя переменной, в которой ключ; сам ключ в `.env` не пишите |
+| `SHOW_LLM_TIMEOUT_MS` | `4000` | тайм-аут запроса к LLM |
+| `SHOW_LLM_DEADLINE_MS` | `1500` | сколько реплика ждёт LLM; потом звучит фолбэк, а поздний ответ становится мыслью на карточке |
+
+Значения по умолчанию рассчитаны на быструю модель. Если модель отвечает дольше дедлайна, реплики звучат
+фолбэком. Если дольше тайм-аута, запросы считаются отказами, и после трёх подряд предохранитель на 30 с и дольше
+выключает LLM.
+
+Замер M10 на `claude-opus-5` через прокси (ответ 2.4–7.5 с), демо 90 с:
+
+| Тайм-аут / дедлайн | Запросов | Реплик LLM | Реплик фолбэком |
+|---|---|---|---|
+| 4000 / 1500 (по умолчанию) | 7 | 0 | 37 |
+| 12000 / 8000 | 25 | 21 | 22 |
+
+В обоих случаях TPS 20. Клиент LLM шлёт не больше 20 запросов в минуту, сверх лимита реплики идут фолбэком.
 
 `SHOW_API_SECRET` и `MAINCRAFT_BRIDGE_SECRET` обязаны различаться, иначе сервис не стартует. Иначе токен оверлея из
 адреса OBS открыл бы мост плагина. Новый секрет:
@@ -160,7 +183,27 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 
 `bot`, `warden`, `director` и `telemetry` — последние сообщения `bot.status`, `warden.state`, `director.state` и
 `telemetry.server` от плагина, поля как в протоколе (`docs/CLOUD_ARCHITECTURE.md` §5.3). Пока плагин их не
-присылал, они равны `null`. `flags` сущности — биты: 2 — моб хаоса, 4 — немезида, 8 — охотится на стримера.
+присылал, они равны `null`. `flags` сущности — биты: 2 — моб хаоса, 4 — немезида, 8 — охотится на стримера,
+16 — моб Директора.
+
+С `SHOW_DIRECTOR=1` в ответе ещё `directorHost` — состояние Директора сервиса:
+
+```json
+{
+  "enabled": true, "active": true, "seed": "show", "stress": 0, "labels": true,
+  "director": { "menace": 0.62, "phase": "pressure", "alive": 14, "pending": 0, "squads": 3, "cheese": null, "adaptations": [], "tickMs": { "p50": 0.24, "p99": 2.9, "max": 7.5 } },
+  "loopMs": { "p50": 1, "p99": 3, "max": 10, "n": 1200 },
+  "lateMs": { "p50": 0, "p99": 1, "max": 4, "n": 1200 },
+  "rttMs": { "p50": 23, "p99": 48.4, "max": 50, "n": 600 },
+  "counts": { "activations": 1, "frames": 600, "acked": 600, "failed": {}, "terrain": 6, "personas": 230, "lines": 41, "errors": 0 },
+  "engine": { "entities": 14, "lines": 41, "fallback": 41, "llmLines": 0, "llmLate": 0, "llmRequests": 0 },
+  "llm": null,
+  "lastError": null
+}
+```
+
+`director` — то же, что `director.state` (раздел 4.1); `loopMs` — время шага Директора, `lateMs` — насколько тик
+20 Гц позже срока, `rttMs` — кадр плагину и ответ; все за последние 60 с.
 
 ### GET /api/v1/events?after=&limit=&types=
 
@@ -293,8 +336,8 @@ JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-
 | `world` | `world.keyframe`, `world.delta` | мир плагина; сервис пересобирает его у себя | да | да |
 | `bot` | `bot.status` | плагин | да | да |
 | `warden` | `warden.state` | плагин | да | да |
-| `director` | `director.state` | плагин | да | да |
-| `persona` | `persona.update` | плагин | да | да |
+| `director` | `director.state` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
+| `persona` | `persona.update` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
 | `chaos` | `chaos.event` | плагин | да | да |
 | `mode` | `mode.state` | плагин; сервис зеркалит его режим | да | да |
 | `donation` | `donation.event` | сам сервис | да | да |
@@ -303,7 +346,8 @@ JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-
 Команды роли `app`:
 - `control.mode` уходит плагину, ack приходит от него;
 - `control.chaos` уходит плагину; в CLEAN RUN хаб сервиса отвечает `clean_mode` сам;
-- `control.director` уходит плагину; в CLEAN RUN отказ `clean_mode`.
+- `control.director` уходит плагину; в CLEAN RUN отказ `clean_mode`. С Директором в сервисе
+  (`SHOW_DIRECTOR=1`) — отказ `service_director`: мобами Директора командует только он.
 
 Источник воздействия проверяется по тому же белому списку, что в REST.
 
@@ -325,6 +369,34 @@ setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ v: 1, t: "ping
 
 Готовый клиент с переподключением, `resume` и миром — `modules/bridge/src/client.js`: ES-модуль без
 зависимостей, работает в браузере и Node.
+
+### 4.1 ИИ-Директор в сервисе (`SHOW_DIRECTOR=1`)
+
+Директор (Система B, `modules/ai-director/live`) и личности мобов (Система A) работают в процессе сервиса, плагин
+исполняет их приказы: зовёт мобов, ведёт их ванильным ИИ и pathfinder Paper, отдаёт срез рельефа и события. Протокол
+приказов — `docs/CLOUD_ARCHITECTURE.md` §5.7.
+
+- Директор включается только в SHOW MODE при живой связи с плагином и стримере на сервере. В CLEAN RUN или при
+  обрыве сцена сбрасывается, мобов снимает сам плагин; матрица контрмер и память немезид остаются до следующего show.
+- Цикл 20 Гц: мир моста → шаг Директора → кадр плагину (10 Гц) и запрос среза. Ответы плагина цикл не ждёт.
+- Система A — отдельным таймером 4 Гц. LLM асинхронная: к дедлайну без ответа звучит детерминированный фолбэк.
+  Зависший или медленный провайдер не задерживает ни цикл Директора, ни тик сервера (замер — стресс M10).
+
+Вниз:
+
+| Сообщение | Частота | Поля |
+|---|---|---|
+| `director.state` | 4 Гц | `menace` 0–1, `phase` (`scout`, `pressure`, `peak`, `relief`), `alive`, `pending` (ждут подтверждения плагина), `squads`, `cheese` (замеченный приём стримера или `null`), `adaptations` — последние 5 проб контрмер `{tactic, counter, outcome, reward}`, `tickMs`, `terrain`, `labels`, `stress`, `stats` |
+| `persona.update` | все реплики; карточки без реплики не чаще 4/с | `entityId` (id сущности мира), `name`, `type`, `badge` (архетип), `emotion`, `emotionTitle`, `intent`, `intentTitle`, `traits`, `likes`, `hates`, `fears`, `thought`, `line`, `source` (`fallback`, `llm`, `card`) |
+
+Подписи над мобами (`SHOW_DIRECTOR_LABELS=1`) — «вид · действие · контрмера ★»: красным — в бою, золотым — идёт
+к точке, серым — стоит. Видны в игре и в OBS; для чистой картинки — `SHOW_DIRECTOR_LABELS=0`.
+
+Плагин сам `director.state` и `persona.update` не публикует. Приложение (страницы «Директор» и «Стрим») видит
+живого Директора, если подключено не к плагину, а к сервису: адрес `wss://…/api/v1/bridge` и токен роли `app`,
+подписанный `SHOW_API_SECRET`. Мир, режим и воздействия идут через сервис так же.
+
+Демо одной командой (изолированный Paper, бот-стример, подписи): `scripts/demo-director.sh --accept-eula`.
 
 ## 5. Оверлей для OBS
 

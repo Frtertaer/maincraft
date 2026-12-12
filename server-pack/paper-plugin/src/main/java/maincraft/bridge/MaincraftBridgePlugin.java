@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import maincraft.bridge.chaos.ChaosConfig;
 import maincraft.bridge.chaos.ChaosHost;
+import maincraft.bridge.director.DirectorHost;
 import maincraft.bridge.hub.BridgeHub;
 import maincraft.bridge.hub.ControlHandler;
 import maincraft.bridge.protocol.Json;
@@ -69,6 +70,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
     private WsServer server;
     private BridgeHub hub;
     private ChaosHost chaos;
+    private DirectorHost director;
     private WorldSampler sampler;
     private BukkitTask task;
     private String url;
@@ -83,8 +85,9 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         FileConfiguration c = getConfig();
         NamespacedKey chaosKey = new NamespacedKey(this, "chaos");
         NamespacedKey nemesisKey = new NamespacedKey(this, "nemesis");
+        NamespacedKey directorKey = new NamespacedKey(this, "director");
         sampler = new WorldSampler(c.getDouble("world.radius", 48), c.getInt("world.max-entities", 128), envOr("MAINCRAFT_STREAMER", c.getString("streamer", "")),
-                chaosKey, nemesisKey);
+                chaosKey, nemesisKey, directorKey);
         deltaEvery = Math.max(1, c.getInt("world.delta-every-ticks", 1));
         Bukkit.getPluginManager().registerEvents(this, this);
 
@@ -110,7 +113,20 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         chaos = new ChaosHost(cc, new ChaosHost.Keys(chaosKey, nemesisKey, new NamespacedKey(this, "mutation"), new NamespacedKey(this, "curse")),
                 sampler::streamer, this::publish, Bukkit::getCurrentTick, () -> hub != null && hub.isShow());
 
-        Map<String, ControlHandler> controls = Map.of("control.chaos", chaos::handle);
+        DirectorHost.Config dd = DirectorHost.Config.defaults();
+        DirectorHost.Config dc = new DirectorHost.Config(
+                Math.max(1, Math.min(64, c.getInt("director.max-alive", dd.maxAlive()))),
+                Math.max(8, Math.min(96, c.getDouble("director.max-spawn-distance", dd.maxSpawnDistance()))),
+                Math.max(3, c.getInt("director.orphan-seconds", dd.orphanSeconds())),
+                Math.max(1, Math.min(64, c.getInt("director.chunks-per-tick", dd.chunksPerTick()))),
+                dd.maxTerrainDistance());
+        director = new DirectorHost(dc, directorKey, sampler::streamer, () -> hub != null && hub.isShow(), Bukkit::getCurrentTick, System::currentTimeMillis,
+                r -> Bukkit.getScheduler().runTaskAsynchronously(this, r));
+        Bukkit.getPluginManager().registerEvents(director, this);
+        int stale = director.sweepStale();
+        if (stale > 0) getLogger().info("убраны мобы Директора прошлого запуска: " + stale);
+
+        Map<String, ControlHandler> controls = Map.of("control.chaos", chaos::handle, "control.director", director::handle);
         hub = new BridgeHub(token -> Tokens.verify(secret, token, System.currentTimeMillis() / 1000), controls, System::currentTimeMillis,
                 null, 20, BridgeHub.Limits.defaults(), inbound::add);
         String[] startMode = startMode(c.getString("mode", Protocol.MODE_DEFAULT));
@@ -208,7 +224,9 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         h.sweep();
         double hubMs = (System.nanoTime() - t0) / 1e6;
         double chaosMs = chaos.warmup(Bukkit.getWorlds().get(0));
-        getLogger().info(String.format(java.util.Locale.ROOT, "прогрев: хаб %.1f мс (%d кадров), воздействия %.1f мс", hubMs, frames.size(), chaosMs));
+        double directorMs = director.warmup(Bukkit.getWorlds().get(0));
+        getLogger().info(String.format(java.util.Locale.ROOT, "прогрев: хаб %.1f мс (%d кадров), воздействия %.1f мс, срез рельефа %.1f мс", hubMs, frames.size(),
+                chaosMs, directorMs));
     }
 
     /** Режим при запуске: MAINCRAFT_MODE сильнее конфига; неизвестное значение — clean (безопасный режим). */
@@ -226,6 +244,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         refreshHealth();
         if (!"show".equals(mode)) {
             JsonObject removed = chaos.endAll("clean_mode");
+            removed.add("director", director.endAll("clean_mode").get("director"));
             getLogger().info("режим: CLEAN RUN (" + source + "), снято: " + removed);
         } else {
             getLogger().info("режим: SHOW MODE (" + source + ")");
@@ -236,6 +255,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
     public void onDisable() {
         if (task != null) task.cancel();
         if (chaos != null) chaos.shutdown();
+        if (director != null) director.endAll("shutdown");
         // читатели, ждущие места в очереди, не должны пережить плагин
         for (Semaphore s : permits.values()) s.release(INBOUND_PER_CONN);
         if (server != null) server.close();
@@ -306,6 +326,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
             if (p != null && n % 10 == 0) publish("bot.status", sampler.botStatus(p, chaos.cursesOf(p.getUniqueId())));
             wardenTick(p, n);
             chaos.tick();
+            director.tick();
         } catch (RuntimeException ex) {
             getLogger().log(Level.WARNING, "мост: ошибка снятия мира", ex);
         }
@@ -340,12 +361,17 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         JsonObject d = new JsonObject();
         d.add("tps", tpsNow());
         d.add("mspt", percentiles(ms));
+        // длительности последних 20 тиков (с прошлой телеметрии): по ним тесты считают точные перцентили за прогон
+        com.google.gson.JsonArray lastTicks = new com.google.gson.JsonArray();
+        for (double v : mspt.last(20)) lastTicks.add(Json.num(Math.round(v * 100) / 100.0));
+        d.add("msptLast", lastTicks);
         d.add("bridgeMs", percentiles(bs));
         d.addProperty("players", Bukkit.getOnlinePlayers().size());
         d.addProperty("entities", hub.worldSize());
         d.addProperty("clients", hub.clientCount());
         d.addProperty("streamer", p == null ? null : p.getName());
         d.addProperty("mode", hub.mode());
+        d.addProperty("director", director.alive());
         publish("telemetry.server", d);
         refreshHealth();
     }
@@ -411,6 +437,7 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         s.addProperty("streamer", p == null ? "(нет)" : p.getName());
         s.add("bridgeMs", percentiles(bs));
         s.add("chaos", chaos.stats());
+        s.add("director", director.stats());
         sender.sendMessage(Component.text(s.toString(), NamedTextColor.AQUA));
         return true;
     }

@@ -10,11 +10,11 @@ import org.bukkit.util.BoundingBox;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
 
-/** Terrain для SpotFinder на блоках мира Bukkit (только главный поток). */
-final class BukkitTerrain implements SpotFinder.Terrain {
+/** Terrain для SpotFinder на блоках мира Bukkit (только главный поток); точки появления мобов Директора — тоже. */
+public final class BukkitTerrain implements SpotFinder.Terrain {
     private final World world;
 
-    BukkitTerrain(World world) {
+    public BukkitTerrain(World world) {
         this.world = world;
     }
 

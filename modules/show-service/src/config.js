@@ -13,10 +13,19 @@
  * | SHOW_CORS_ORIGINS | * | откуда сайт может звать REST (через запятую) |
  * | SHOW_WS_ORIGINS | (любые) | откуда браузеры могут открыть WS (через запятую) |
  * | SHOW_EVENTS_KEEP | 500 | сколько последних событий отдаёт /api/v1/events |
+ * | SHOW_DIRECTOR | 0 | 1 — ИИ-Директор в сервисе (работает только в SHOW MODE) |
+ * | SHOW_DIRECTOR_SEED | show | сид Директора и личностей мобов |
+ * | SHOW_DIRECTOR_LABELS | 1 | подписи над мобами Директора: вид и действие (дебаг) |
+ * | SHOW_DIRECTOR_STRESS | 0 | стресс: держать на сцене столько мобов вне бюджета (0–64) |
+ * | SHOW_DIRECTOR_MAX_ALIVE | 30 | предел живых мобов Директора (1–64) |
+ * | CE_LLM_PROVIDER … | none | LLM для реплик мобов (character-engine/src/llm.js): anthropic, openai, ollama |
+ * | SHOW_LLM_TIMEOUT_MS | 4000 | таймаут запроса LLM |
+ * | SHOW_LLM_DEADLINE_MS | 1500 | сколько реплика ждёт LLM; потом звучит детерминированный фолбэк |
  */
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { MIN_SECRET_BYTES } from "../../bridge/src/token.js";
+import { clientFromEnv } from "../../character-engine/src/llm.js";
 
 export const SERVICE_NAME = "maincraft-show";
 export const SERVICE_VERSION = "0.1.0";
@@ -33,6 +42,14 @@ function int(env, name, def, min, max) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min || n > max) throw new ConfigError(`${name}: целое от ${min} до ${max}`);
   return n;
+}
+
+function flag(env, name, def) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return def;
+  if (/^(1|true|yes|on)$/i.test(raw)) return true;
+  if (/^(0|false|no|off)$/i.test(raw)) return false;
+  throw new ConfigError(`${name}: 1 или 0`);
 }
 
 function list(raw) {
@@ -71,5 +88,31 @@ export function configFromEnv(env) {
     eventsKeep: int(env, "SHOW_EVENTS_KEEP", 500, 10, 10_000),
     restControlPerSec: 2,
     staticRoot: MODULES_ROOT,
+    director: directorFromEnv(env),
+  };
+}
+
+function directorFromEnv(env) {
+  const enabled = flag(env, "SHOW_DIRECTOR", false);
+  const seed = env.SHOW_DIRECTOR_SEED || "show";
+  if (seed.length > 64) throw new ConfigError("SHOW_DIRECTOR_SEED: не длиннее 64 символов");
+  const llmTimeoutMs = int(env, "SHOW_LLM_TIMEOUT_MS", 4000, 200, 60_000);
+  const provider = env.CE_LLM_PROVIDER || "none";
+  let llm = null;
+  if (enabled && provider !== "none") {
+    try {
+      llm = clientFromEnv(env, { timeoutMs: llmTimeoutMs });
+    } catch (e) {
+      throw new ConfigError(`CE_LLM_*: ${e.message}`);
+    }
+  }
+  return {
+    enabled,
+    seed,
+    labels: flag(env, "SHOW_DIRECTOR_LABELS", true),
+    stressMobs: int(env, "SHOW_DIRECTOR_STRESS", 0, 0, 64),
+    maxAlive: int(env, "SHOW_DIRECTOR_MAX_ALIVE", 30, 1, 64),
+    llmDeadlineMs: int(env, "SHOW_LLM_DEADLINE_MS", 1500, 100, 60_000),
+    llm,
   };
 }

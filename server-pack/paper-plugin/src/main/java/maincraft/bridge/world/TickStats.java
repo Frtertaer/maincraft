@@ -33,6 +33,14 @@ public final class TickStats {
         return total;
     }
 
+    /** Последние n значений (не больше размера окна) в порядке поступления. */
+    public double[] last(int n) {
+        int k = Math.min(n, size);
+        double[] out = new double[k];
+        for (int i = 0; i < k; i++) out[i] = a[Math.floorMod(head - k + i, a.length)];
+        return out;
+    }
+
     public record Summary(int samples, double p50, double p95, double p99, double max) {}
 
     public Summary summary() {
