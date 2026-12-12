@@ -7059,3 +7059,221 @@ test("m2b water-standing trident-drowned is a ranged threat and the hp-5.6 bite 
   assert.ok(Date.now() - reflex._shieldUpAt >= 250);
   assert.equal(backSteps, 0, "holding dry cover, not walking into the lake");
 });
+
+test("m2c coal=3/covered iron stop ore hunting and the bench makes two picks in one visit", async () => {
+  // Run #9 mined 61 iron ore for 19 ingots while fuel was missing, and hunted
+  // the fifth coal across the band. With 3 coal (24 smelts) and 19 raw iron
+  // aboard the next beats belong to the furnace and the armor, not to ore.
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+      item("cobblestone", 24),
+      item("stick", 8),
+      item("coal", 3),
+      item("raw_iron", 19),
+      item("oak_log", 2),
+    ],
+  });
+  installIronOreWorld(bot, [new Vec3(4, 20, 0)]);
+  const oreBlockAt = bot.blockAt;
+  const oreFindBlock = bot.findBlock;
+  let furnace = null;
+  const furnaceBlock = () => ({ name: "furnace", boundingBox: "block", position: furnace });
+  bot.blockAt = (pos) =>
+    furnace && Math.floor(pos.x) === 1 && Math.floor(pos.y) === 20 && Math.floor(pos.z) === 0
+      ? furnaceBlock()
+      : oreBlockAt(pos);
+  bot.findBlock = (opts = {}) => {
+    if (furnace && (!opts.matching || opts.matching(furnaceBlock()))) return furnaceBlock();
+    return oreFindBlock(opts);
+  };
+  const executeAction = async (action) => {
+    const b = bot;
+    let out;
+    if (action.type === "craft" && action.item === "furnace") {
+      if (removeInventoryCount(b, "cobblestone", 8) !== 8) out = { ok: false, message: "missing cobblestone" };
+      else {
+        addInventoryCount(b, "furnace", 1);
+        out = { ok: true, message: "furnace crafted" };
+      }
+    } else if (action.type === "place" && action.item === "furnace") {
+      if (removeInventoryCount(b, "furnace", 1) !== 1) out = { ok: false, message: "missing furnace" };
+      else {
+        furnace = new Vec3(1, 20, 0);
+        out = { ok: true, message: "placed" };
+      }
+    } else if (action.type === "smelt") {
+      const n = Math.min(action.count, countInventory(b, action.input));
+      removeInventoryCount(b, action.input, n);
+      addInventoryCount(b, "iron_ingot", n);
+      out = { ok: true, message: `smelted x${n}` };
+    } else if (action.type === "dig" && furnace) {
+      furnace = null;
+      addInventoryCount(b, "furnace", 1);
+      out = { ok: true, message: "reclaimed" };
+    } else {
+      if (action.type === "goto") b.entity.position = new Vec3(action.x, action.y, action.z);
+      out = { ok: true, message: `${action.type} ok` };
+    }
+    return out;
+  };
+  const state = {};
+  const first = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(first.result.reason, "craft-furnace", JSON.stringify(first.actions));
+  assert.equal(first.actions.some((action) => action.type === "mine"), false, "coal 3 must not send the bot at the visible iron ore");
+  const second = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(second.result.reason, "smelt-iron");
+  assert.equal(second.actions.some((action) => action.type === "mine"), false, "19 raw iron already covers the three armor pieces");
+  assert.equal(second.actions.find((action) => action.type === "smelt")?.count, 8, "one 8-item batch stays inside the 100s step budget");
+  assert.equal(countInventory(bot, "oak_log"), 2, "no structural wood is burned as fuel");
+  const ironPick = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "the reserved iron pick never takes an ore cut");
+
+  // The tired stone pick (5 uses) triggers the bench; two picks are produced
+  // from the same visit instead of re-placing the table on the next beat.
+  const bench = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("iron_pickaxe"),
+      item("bucket"),
+      item("cooked_beef", 2),
+      item("stone_pickaxe", 1, { durabilityUsed: 126 }),
+      item("cobblestone", 12),
+      item("stick", 8),
+      item("coal", 3),
+    ],
+  });
+  const crafts = [];
+  const pickBeat = await runEquipmentWithActions(bench, {}, async (action) => {
+    const b = bench;
+    if (action.type === "craft" && action.item === "stone_pickaxe") {
+      crafts.push(action);
+      removeInventoryCount(b, "cobblestone", 3 * (action.count || 1));
+      removeInventoryCount(b, "stick", 2 * (action.count || 1));
+      addInventoryCount(b, "stone_pickaxe", action.count || 1);
+      return { ok: true, message: `crafted x${action.count}` };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  assert.equal(pickBeat.result.reason, "craft-pickaxe");
+  assert.equal(crafts.length, 1, "one bench request owns both picks");
+  assert.equal(crafts[0].count, 2, "the same visit crafts two stone_pickaxe");
+  assert.equal(countInventory(bench, "stone_pickaxe"), 3);
+  assert.equal(countInventory(bench, "cobblestone"), 6);
+  assert.equal(countInventory(bench, "stick"), 4);
+});
+
+test("m2c a due junk drop rides inside the vein beat instead of spending a planner bit", async () => {
+  const kit = [
+    item("iron_pickaxe"),
+    item("bucket"),
+    item("cooked_beef", 2),
+    item("stone_pickaxe", 1, { durabilityUsed: 0 }),
+    item("cobblestone", 96),
+    item("stick", 8),
+    item("crafting_table"),
+    item("flint_and_steel"),
+  ];
+  const junk = [];
+  const names = ["dirt", "granite", "andesite", "tuff", "gravel", "clay_ball", "diorite"];
+  for (let i = 0; i < 17; i += 1) junk.push(item(names[i % names.length], 1));
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 20, 0],
+    offhand: item("shield"),
+    inventory: [...kit, ...junk],
+  });
+  assert.equal(bot.inventory.items().length, 25, "one slot below the junk threshold");
+  const { world, keyOf } = installIronOreWorld(bot, [new Vec3(3, 20, 0)]);
+  const run = await runEquipmentWithActions(bot, {}, async (action) => {
+    const b = bot;
+    if (action.type === "mine") {
+      world.set(keyOf(action.x, action.y, action.z), "air");
+      addInventoryCount(b, "raw_iron", 1);
+      return { ok: true, message: "mined" };
+    }
+    if (action.type === "goto") b.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  assert.equal(run.result.reason, "mine-iron-ore", `${run.result.message} :: ${JSON.stringify(run.actions)}`);
+  assert.equal(countInventory(bot, "raw_iron"), 1);
+  assert.ok((bot.tossStacks || []).length >= 17, "the whole junk load is tossed in the same beat");
+  for (const name of names) assert.equal(countInventory(bot, name), 0, `${name} left the bag inline`);
+  assert.equal(countInventory(bot, "cobblestone"), 96, "the 128 inline reserve is untouched at 96 cobble");
+});
+
+test("m2c 95,71,137 canopy is surface and a blocked scout turns to the nearest azimuth in the same beat", async () => {
+  const canopy = makeBot({ dimension: "minecraft:overworld", position: [95, 71, 137] });
+  canopy.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    if (y <= 70) return { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 };
+    if (y >= 73 && y <= 75) return { name: "oak_leaves", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 2 };
+    return { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+  };
+  assert.equal(skyExit(canopy, canopy.entity.position), true, "a dry surface under leaves still reaches the sky");
+  assert.equal(needsSurfaceAscent(canopy, canopy.entity.position), false, "the 95,71,137 canopy must not trigger surface-for-lava-cast");
+  const roofed = makeBot({ dimension: "minecraft:overworld", position: [95, 71, 137] });
+  roofed.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const solid = y <= 70 || (y >= 73 && y <= 78);
+    return {
+      name: solid ? "stone" : "air",
+      boundingBox: solid ? "block" : "empty",
+      position: new Vec3(x, y, z),
+      skyLight: solid ? 0 : 15,
+    };
+  };
+  assert.equal(skyExit(roofed, roofed.entity.position), false, "rock overhead still means underground");
+  assert.equal(needsSurfaceAscent(roofed, roofed.entity.position), true);
+
+  const bot = m1sSurfaceWorldBot([95, 71, 137], [
+    item("iron_pickaxe"),
+    item("stone_pickaxe"),
+    item("bucket"),
+    item("water_bucket"),
+    item("flint_and_steel"),
+    item("oak_log", 3),
+    item("stick", 4),
+    item("crafting_table"),
+    item("cobblestone", 64),
+    item("coal", 5),
+    item("cooked_beef", 2),
+  ]);
+  const state = {
+    _portalLavaCourse: { anchor: { x: 95, y: 71, z: 137 }, ring: 5, slot: 0, visited: {}, failed: {}, sectors: {} },
+  };
+  const gotos = [];
+  const executeAction = async (b, action) => {
+    if (action.type === "equip") return { ok: true, message: "equipped" };
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotos.push({ x: action.x, z: action.z });
+    if (gotos.length === 1) return { ok: false, message: "no path" };
+    b.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+
+  assert.equal(result.reason, "seek-lava-pool");
+  assert.equal(result.status, "acted", `the rotated azimuth must produce progress: ${result.message}`);
+  assert.equal(gotos.length, 2, "one blocked bearing is followed by one fresh bearing, not a cooldown hold");
+  assert.notDeepEqual(gotos[0], gotos[1], "the retry turns to a different azimuth");
+  const firstRadius = Math.hypot(gotos[0].x - 95, gotos[0].z - 137);
+  const secondRadius = Math.hypot(gotos[1].x - 95, gotos[1].z - 137);
+  assert.ok(firstRadius > 60, `the blocked first target was the far ring: ${firstRadius.toFixed(1)}`);
+  assert.ok(secondRadius < 30, `the retry drops to the nearest ring: ${secondRadius.toFixed(1)}`);
+  assert.ok(Number(state._portalLavaCourse?.failed?.["b:0"]) > Date.now(), "the blocked bearing stays banned");
+  assert.equal(state._portalScoutDepth, 0, "the retry depth is reset after the beat");
+});

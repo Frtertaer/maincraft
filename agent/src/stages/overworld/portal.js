@@ -1378,6 +1378,10 @@ export function skyExit(bot, feet) {
       if (Number(block.skyLight) >= 15) return true;
       continue;
     }
+    // m2c: run #9 stood on the surface at 95,71,137 under a tree and the first
+    // leaf at y=73 read as a rock ceiling, so the stage kept "surfacing" to
+    // y=72. A canopy is not a roof (same rule as shoreUnderSky); rock still is.
+    if (CANOPY_RE.test(name)) continue;
     return false;
   }
   return false;
@@ -2645,6 +2649,24 @@ async function seekLavaStep(bot, ctx) {
   }
   noteScoutFailure(portalCourse(state, me), target);
   state._portalScout = { ...state._portalScout, at: Date.now(), phase: "failed", moved: Math.round(movedDist), until: Date.now() + NIGHT_WORK_MS };
+  // m2c: run #9 burned two refusals plus a 5s route cooldown on one azimuth at
+  // 95,71,137. A blocked surface route rotates to the nearest ring in this
+  // same beat instead; the retry depth keeps one failed walk from recursing.
+  const retryDepth = Number(state._portalScoutDepth) || 0;
+  if (retryDepth < 1) {
+    const course = portalCourse(state, me);
+    course.ring = 0;
+    const retry = nextScoutTarget(bot, state);
+    if (retry && retry.bearing !== target.bearing) {
+      state._portalScoutDepth = retryDepth + 1;
+      ctx.log?.(`[scout] bearing=${target.bearing} blocked — rotating to bearing=${retry.bearing} ring=0 in the same beat`);
+      try {
+        return await seekLavaStep(bot, ctx);
+      } finally {
+        state._portalScoutDepth = 0;
+      }
+    }
+  }
   return blocked(`lava scout route blocked: ${result?.message || "no route"}`, { reason: "seek-lava-pool" });
 }
 /** Direct overworld Nether-entry stage: reuse, relight/build, or lava-cast a portal. */

@@ -361,9 +361,18 @@ function safeGoldOreCell(bot, block) {
   return oreExposedOrClose(bot, block);
 }
 
+function exposedOreScore(bot, block) {
+  const p = block?.position;
+  const me = bot?.entity?.position;
+  if (!p || !me) return Infinity;
+  const distance = Math.hypot(Number(p.x) + 0.5 - Number(me.x), Number(p.y) + 0.5 - Number(me.y), Number(p.z) + 0.5 - Number(me.z));
+  const air = oreOpenFaces(bot, block);
+  return distance - Math.min(3, air) * 0.75 + (air === 0 ? 6 : 0);
+}
+
 // Failed coal/gold veins share the iron blacklist (state.memory.unreachableIronOres,
 // TTL 5 min) so a blocked vein in one beat cannot be re-picked every beat.
-function safeOreWithBlacklist(bot, re, maxDistance, state, accept) {
+function safeOreWithBlacklist(bot, re, maxDistance, state, accept, score = null) {
   const memory = state ? pruneUnreachableIronOres(unreachableIronOreMemory(state)) : null;
   const matcher = (block) => re.test(normalizeName(block?.name));
   const take = (hit) => {
@@ -371,24 +380,31 @@ function safeOreWithBlacklist(bot, re, maxDistance, state, accept) {
     if (memory && ironOreBlacklisted(memory, hit.position)) return null;
     return accept(hit) ? hit : null;
   };
+  const candidates = [];
   try {
     if (typeof bot?.findBlocks === "function") {
       const positions = bot.findBlocks({ matching: matcher, maxDistance, count: 32 }) || [];
       for (const pos of positions) {
         const hit = blockAt(bot, pos.x, pos.y, pos.z);
         const accepted = take(hit);
-        if (accepted) return accepted;
+        if (accepted) candidates.push(accepted);
       }
     }
   } catch {
     /* fall through to findBlock */
   }
-  if (typeof bot?.findBlock !== "function") return null;
-  try {
-    return take(bot.findBlock({ matching: matcher, maxDistance }));
-  } catch {
-    return null;
+  if (!candidates.length && typeof bot?.findBlock === "function") {
+    try {
+      const fallback = take(bot.findBlock({ matching: matcher, maxDistance }));
+      if (fallback) candidates.push(fallback);
+    } catch {
+      return null;
+    }
   }
+  if (!candidates.length) return null;
+  if (!score || candidates.length === 1) return candidates[0];
+  candidates.sort((a, b) => score(bot, a) - score(bot, b));
+  return candidates[0];
 }
 
 export function findSafeGoldOre(bot, maxDistance = 32, state = null) {
@@ -407,7 +423,8 @@ export function findSafeCoalOre(bot, maxDistance = 32, state = null) {
     COAL_ORE_RE,
     maxDistance,
     state,
-    (hit) => validSafeOre(bot, COAL_ORE_RE, hit) && safeOreCell(bot, hit)
+    (hit) => validSafeOre(bot, COAL_ORE_RE, hit) && safeOreCell(bot, hit),
+    exposedOreScore
   );
 }
 
@@ -539,6 +556,11 @@ const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
 const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
 const COBBLESTONE_KEEP = 96;
+// m2c: the inline pass keeps the coarser 128 reserve; it runs inside the mine
+// beat and must not spend a planner bit or the loop pace on a drop.
+const INLINE_COBBLESTONE_KEEP = 128;
+const EXPEDITION_COAL_STOP = 3;
+const STONE_PICK_CRAFT_BATCH = 2;
 const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
@@ -982,15 +1004,16 @@ async function ensureCraftingTable(bot, ctx, digOptions = null) {
   return { ok: false, reason: "crafting-table-place-failed", message: placed.message || "crafting_table placement failed" };
 }
 
-function craftRecipeFits(bot, recipe) {
+function craftRecipeFits(bot, recipe, repetitions = 1) {
   if (typeof bot?.inventory?.count !== "function") return true;
+  const n = Math.max(1, Number(repetitions) || 1);
   const need = {};
   const add = (ing) => {
     if (ing && ing.id != null && ing.id !== -1) need[ing.id] = (need[ing.id] || 0) + 1;
   };
   if (recipe?.inShape) recipe.inShape.forEach((row) => row.forEach(add));
   if (recipe?.ingredients) recipe.ingredients.forEach(add);
-  return Object.entries(need).every(([id, n]) => bot.inventory.count(+id, null) >= n);
+  return Object.entries(need).every(([id, count]) => bot.inventory.count(+id, null) >= count * n);
 }
 
 function boundedCraftPromise(promise, timeoutMs, message) {
@@ -1043,11 +1066,17 @@ async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock
   if (!table || !item || typeof bot.recipesFor !== "function" || typeof bot.craft !== "function") {
     return await runEquipmentAction(bot, ctx, { type: "craft", item: itemName, count: countNeeded });
   }
-  const recipes = bot.recipesFor(item.id, null, countNeeded, table) || [];
+  // m2c: minResultCount=1 so a batch request (two stone picks) still finds
+  // the one-output recipe; repetitions use the full countNeeded.
+  const recipes = bot.recipesFor(item.id, null, 1, table) || [];
   if (!recipes.length) return { ok: false, message: `no craftable recipe for ${itemName} at confirmed crafting_table` };
-  const recipe = recipes.find((candidate) => craftRecipeFits(bot, candidate)) || recipes[0];
-  const outputPerCraft = Math.max(1, Number(recipe?.result?.count) || 1);
-  const repetitions = Math.max(1, Math.ceil(countNeeded / outputPerCraft));
+  const options = recipes.map((candidate) => {
+    const outputPerCraft = Math.max(1, Number(candidate?.result?.count) || 1);
+    return { candidate, repetitions: Math.max(1, Math.ceil(countNeeded / outputPerCraft)) };
+  });
+  const chosen = options.find(({ candidate, repetitions }) => craftRecipeFits(bot, candidate, repetitions)) || options[0];
+  const recipe = chosen.candidate;
+  const repetitions = chosen.repetitions;
   const attempt = async () => {
     const before = countExact(bot, itemName);
     try {
@@ -1214,6 +1243,16 @@ export function directIronFuel(bot, ctx) {
   return ironFuelPick(items, { planks: 0, sticks: 0 });
 }
 
+function oreOpenFaces(bot, block) {
+  const p = block?.position;
+  if (!p) return 0;
+  let air = 0;
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    if (isAirBlock(blockAt(bot, p.x + dx, p.y + dy, p.z + dz))) air += 1;
+  }
+  return air;
+}
+
 function oreExposedOrClose(bot, block) {
   const p = block?.position;
   if (!p) return false;
@@ -1356,6 +1395,12 @@ function ironOreChoiceScore(bot, block) {
   if (Number(p.y) >= 12 && dy <= 6) score -= 2.5;
   else if (Number(p.y) < 12) score += 4;
   if (dy > 6) score += 4;
+  // m2c: distance alone sent run #9 into sealed pockets three blocks away
+  // (0/6 air, |dy| >= 3) instead of ore already open in the tunnel. An air
+  // face is a straight cut; a deeply sealed pocket means a blind approach.
+  const air = oreOpenFaces(bot, block);
+  score -= Math.min(3, air) * 0.5;
+  if (air === 0 && dy >= 3) score += 6;
   return score;
 }
 
@@ -1625,6 +1670,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     return blocked(`iron-ore dig failed: ${failure || "no route"}`, { reason: "iron-ore-unreachable" });
   }
   const pickups = await vacuumRawIronDrops(bot, ctx, ore.position);
+  if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
   const veinText = targets.length > 1 ? ` vein=${mined}/${targets.length}` : "";
   const pickupText = pickups ? ` raw_iron_pickups=${pickups}` : "";
   const failureText = failure ? `; remaining vein blocked: ${failure}` : "";
@@ -2506,6 +2552,12 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   let deadEndFailures = null;
   let interruptedOre = null;
 
+  // m2c: a due drop is handled once here, inside the bit, instead of breaking
+  // the tunnel for a separate planner beat (run #9: 16 drop-junk bits, four
+  // descend bits fragmented to 1.1s). The cooldown still prevents a second
+  // shower after the same toss.
+  if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
+
   while (advanced < maxCells) {
     if (descending && vertical < 0 && cur.y <= IRON_TUNNEL_DESCENT_DONE_Y) break;
     let cellAdvanced = false;
@@ -2547,7 +2599,6 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       interruptedOre = findSafeIronOre(bot, 32, ctx.state);
       if (interruptedOre?.position) break;
     }
-    if (junkDropDue(bot, ctx)) break;
   }
 
   if (lastToolResult) return lastToolResult;
@@ -3113,6 +3164,42 @@ async function dropJunkIfNeeded(bot, ctx) {
     phase: "nether_prep",
     reason: "drop-junk",
   });
+}
+
+// m2c: run #9 spent 16 separate planner bits on drop-junk because the tunnel
+// driver broke out for every due drop (four descend bits lasted 1.1s). The
+// toss itself is ~0.02s: run it inside the mine/tunnel beat and keep digging.
+function junkDropInlinePlan(bot) {
+  const plan = junkDropPlan(bot);
+  const excess = INLINE_COBBLESTONE_KEEP;
+  const cobble = inventoryItems(bot)
+    .filter((it) => normalizeName(it?.name) === "cobblestone")
+    .reduce((sum, it) => sum + (Number(it?.count) || 0), 0);
+  if (cobble <= excess) return plan;
+  if (plan.some((entry) => entry.item === "cobblestone")) return plan;
+  const stacks = inventoryItems(bot).filter((it) => normalizeName(it?.name) === "cobblestone");
+  return [...plan, { type: "drop", item: "cobblestone", count: cobble - excess, itemType: stacks[0]?.type, stacks, excessOnly: true }];
+}
+
+async function dropJunkInline(bot, ctx) {
+  const plan = junkDropInlinePlan(bot);
+  if (!plan.length) return false;
+  const memory = ironTunnelMemory(ctx.state || {});
+  const now = junkDropNow(ctx);
+  if (junkDropCooldownActive(bot, memory, now)) return false;
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return false;
+  const thrownToward = await aimJunkDropBackward(bot, ctx, memory, me).catch(() => null);
+  if (!thrownToward || thrownToward.error) return false;
+  let groups = 0;
+  for (const entry of plan) {
+    const result = await tossJunkEntry(bot, ctx, entry);
+    if (result?.ok) groups += 1;
+  }
+  if (!groups) return false;
+  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z };
+  ctx.log?.(`[junk] inline drop groups=${groups} toward=${thrownToward.name}`);
+  return true;
 }
 
 const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };
@@ -3693,8 +3780,13 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
     }
   }
   if (countExact(bot, "stick") < 2) return null;
-  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", 1, craftOptions);
-  if (crafted?.ok) return acted("crafted stone_pickaxe for iron tunneling", { phase: "nether_prep", reason: "craft-pickaxe" });
+  // m2c: a 0..12-use remainder already forced this visit, so spend the same
+  // bench trip on two picks when the bench can pay for them. Seven visits in
+  // run #9 all came from honest 131-use wear, but each visit re-placed and
+  // reclaimed the table; batching halves that overhead.
+  const batch = countAny(null, bot, COBBLE_INPUTS) >= 6 && countExact(bot, "stick") >= 4 ? STONE_PICK_CRAFT_BATCH : 1;
+  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batch, craftOptions);
+  if (crafted?.ok) return acted(`crafted stone_pickaxe${batch > 1 ? ` x${batch}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
   return relocateCraftStage(crafted) || blocked(`stone_pickaxe craft failed: ${crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
 }
 
@@ -3750,10 +3842,13 @@ async function overworldIronArmorStep(bot, ctx) {
   }
 
   // Coal beats a fresh iron dig: every smelt batch is sized from the fuel, so
-  // stockpiling at least five coal first keeps the wood reserve out of the
-  // furnace and avoids one-ore/one-coal drip smelting.
+  // stockpiling the smelt reserve first keeps the wood reserve out of the
+  // furnace and avoids one-ore/one-coal drip smelting. m2c: three coal already
+  // carry 24 smelts — the whole 19-ingot armor plus a buffer — so coal-ore
+  // hunting stops there instead of chasing the fifth drop through the band.
   const coalStock = count(snapshot, bot, "coal") + count(snapshot, bot, "charcoal");
-  if (coalStock < PORTAL_SUPPLY_MIN.coal) {
+  const coalStop = Math.min(PORTAL_SUPPLY_MIN.coal, EXPEDITION_COAL_STOP);
+  if (coalStock < coalStop) {
     // m1u: two coal already carry a smelt batch. With reachable iron waiting,
     // hunting the fifth coal must not own the prep — iron and its smelt go
     // first, and coal work resumes only when the fuel really runs out.
@@ -3777,7 +3872,7 @@ async function overworldIronArmorStep(bot, ctx) {
   const nextCost = needsShield ? 1 : Math.min(...missingPieces.map((entry) => entry.cost));
   const smelt = await smeltIronIfPossible(bot, ctx, deficit, nextCost);
   if (smelt && !smelt.unmet) return smelt;
-  if (smelt?.unmet === "fuel") {
+  if (smelt?.unmet === "fuel" && coalStock < coalStop) {
     const coal = findSafeCoalOre(bot, 32, ctx.state);
     if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
   }
@@ -3785,7 +3880,11 @@ async function overworldIronArmorStep(bot, ctx) {
   const pickaxe = await ensureStonePickaxeStep(bot, ctx);
   if (pickaxe) return pickaxe;
 
-  let ore = findSafeIronOre(bot, 32, ctx.state);
+  // m2c: once the raw iron aboard already covers every missing piece, another
+  // vein is pure latency. Run #9 broke 61 ore for 19 ingots because the fuel
+  // gate kept it in the band; the cap hands the beat to fuel/armor instead.
+  const ironCovered = rawIronInput(snapshot, bot).total + ingots >= deficit;
+  let ore = ironCovered ? null : findSafeIronOre(bot, 32, ctx.state);
   if (ore?.position) {
     const junkDrop = await dropJunkIfNeeded(bot, ctx);
     if (junkDrop) return junkDrop;
