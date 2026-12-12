@@ -162,6 +162,19 @@ describe('мост приложения против настоящего сер
     for (let i = 1; i < states.length; i++) expect(states[i].at - states[i - 1].at).toBeGreaterThanOrEqual(STATUS_MS - 60)
     expect(states[states.length - 1].s.stats!.messages).toBeGreaterThan(states[0].s.stats!.messages)
 
+    // режим сервера: по умолчанию CLEAN RUN, воздействия отклоняются до обработчика
+    expect(svc.status().serverMode).toMatchObject({ mode: 'clean', label: 'CLEAN RUN' })
+    const refusedClean = await svc.chaos('nemesis', { kind: 'zombie', donor: 'Зритель' })
+    expect(refusedClean).toMatchObject({ ok: false, reason: 'clean_mode' })
+    expect(executed).toHaveLength(0)
+    await expect(svc.setMode('party')).rejects.toThrow(/clean или show/)
+    const modeState = waitFor<BridgeBatch>(svc, 'batch', (b) => b.msgs.some((m) => m.t === 'mode.state'))
+    const toShow = await svc.setMode('show')
+    expect(toShow).toMatchObject({ ok: true, reason: null, mode: 'show', changed: true, error: null })
+    expect(svc.status().serverMode).toMatchObject({ mode: 'show', label: 'SHOW MODE', source: 'control' })
+    expect((await modeState).msgs.find((m) => m.t === 'mode.state')?.d).toMatchObject({ mode: 'show', label: 'SHOW MODE' })
+    expect(await svc.setMode('show')).toMatchObject({ ok: true, changed: false })
+
     const ok = await svc.chaos('nemesis', { kind: 'zombie', donor: 'Зритель', hpMul: 2, bad_key: 1, nested: { x: 1 } as never }, 300)
     expect(ok).toMatchObject({ ok: true, reason: null })
     expect(executed[0]).toMatchObject({ effect: 'nemesis', source: 'app', amount: 300, params: { kind: 'zombie', donor: 'Зритель', hpMul: 2 } })
@@ -172,8 +185,12 @@ describe('мост приложения против настоящего сер
     await expect(svc.chaos('vote_torture', {})).rejects.toThrow(/Неизвестное/)
     expect(CHAOS_EFFECTS).not.toContain('vote_torture')
 
+    expect(await svc.setMode('clean')).toMatchObject({ ok: true, mode: 'clean', changed: true })
+    expect(await svc.chaos('taunt', { text: 'x' })).toMatchObject({ ok: false, reason: 'clean_mode' })
+
     const closed = svc.disconnect()
     expect(closed.state).toBe('stopped')
+    expect(closed.serverMode).toBeNull()
     const n = batches.length
     await new Promise((r) => setTimeout(r, 300))
     expect(batches.length).toBe(n)

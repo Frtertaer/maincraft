@@ -69,7 +69,7 @@ class JsonTest {
     @Test
     void protocolTablesMirrorProtocolJs() {
         assertEquals(List.of("world", "chaos"), Protocol.grantedChannels("overlay", List.of("world", "chaos", "telemetry")));
-        assertEquals(List.of("world", "bot", "warden", "director", "persona", "chaos"), Protocol.grantedChannels("overlay", null));
+        assertEquals(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode"), Protocol.grantedChannels("overlay", null));
         assertEquals(Protocol.CHANNELS, Protocol.grantedChannels("app", List.of()));
         assertEquals(List.of("telemetry"), Protocol.grantedChannels("tool", List.of("telemetry", "control")));
         java.util.ArrayList<String> odd = new java.util.ArrayList<>();
@@ -78,6 +78,15 @@ class JsonTest {
         assertTrue(Protocol.canWrite("app", "control.chaos"));
         assertFalse(Protocol.canWrite("overlay", "control.chaos"));
         assertFalse(Protocol.canWrite("tool", "control.bot"));
+        assertTrue(Protocol.canWrite("app", "control.mode"));
+        assertFalse(Protocol.canWrite("overlay", "control.mode"));
+        assertFalse(Protocol.canWrite("tool", "control.mode"));
+        assertEquals("mode", Protocol.channelOf("mode.state"));
+        assertEquals(List.of("clean", "show"), Protocol.MODES);
+        assertEquals("clean", Protocol.MODE_DEFAULT);
+        assertEquals("CLEAN RUN", Protocol.modeLabel("clean"));
+        assertEquals("SHOW MODE", Protocol.modeLabel("show"));
+        assertEquals(java.util.Set.of("control.chaos", "control.director"), Protocol.GATED);
         assertEquals(5, Protocol.utf8Length("ab€"));
         assertEquals(6, Protocol.utf8Length("ж😀"));
         assertTrue(Protocol.validType("world.delta"));

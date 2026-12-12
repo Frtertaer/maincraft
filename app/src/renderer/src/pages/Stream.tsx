@@ -6,6 +6,7 @@ import { FrameHud } from '../components/FrameHud'
 import { attempt, useApp } from '../lib/store'
 import { SPEEDS, useLive, type LiveMode } from '../live/store'
 import type { OrderView } from '../live/model'
+import type { ServerModeName } from '@shared/types'
 
 const RUN_LABEL: Record<string, string> = { idle: 'остановлена', starting: 'запуск…', running: 'идёт', paused: 'пауза', ended: 'стрим закончился', error: 'ошибка' }
 const LINK_LABEL: Record<string, string> = {
@@ -120,6 +121,54 @@ function SandboxControls() {
   )
 }
 
+/** Server mode: CLEAN RUN (the server refuses every world-changing command) or SHOW MODE; switching asks to confirm. */
+function ServerModeBar() {
+  const link = useLive((s) => s.link)
+  const setServerMode = useLive((s) => s.setServerMode)
+  const [confirm, setConfirm] = useState<ServerModeName | null>(null)
+  const [busy, setBusy] = useState(false)
+  const sm = link?.serverMode ?? null
+  if (!link || link.state !== 'open' || !sm) return null
+  const target: ServerModeName = sm.mode === 'show' ? 'clean' : 'show'
+  const run = async (m: ServerModeName): Promise<void> => {
+    setBusy(true)
+    await attempt(
+      async () => {
+        const ack = await setServerMode(m)
+        if (!ack.ok) throw new Error(`Сервер отказал: ${ack.reason ?? 'без причины'}`)
+      },
+      m === 'show' ? 'Сервер в SHOW MODE' : 'Сервер в CLEAN RUN: всё от зрителей и Директора снято'
+    )
+    setBusy(false)
+    setConfirm(null)
+  }
+  return (
+    <div className={`server-mode is-${sm.mode}`} data-server-mode={sm.mode}>
+      <Badge tone={sm.mode === 'show' ? 'torch' : 'emerald'} dot>
+        {sm.label}
+      </Badge>
+      <span className="muted">
+        {sm.mode === 'show' ? 'Директор, воздействия и донаты включены' : 'честный забег: сервер отклоняет всё, что меняет мир'}
+        {sm.since ? ` · с ${new Date(sm.since).toLocaleTimeString('ru-RU')}` : ''}
+      </span>
+      {confirm ? (
+        <span className="server-mode-confirm">
+          <Button size="sm" variant="primary" busy={busy} onClick={() => run(confirm)}>
+            Подтвердить: {confirm === 'show' ? 'SHOW MODE' : 'CLEAN RUN'}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>
+            Отмена
+          </Button>
+        </span>
+      ) : (
+        <Button size="sm" onClick={() => setConfirm(target)}>
+          {target === 'show' ? 'Включить SHOW MODE' : 'Вернуть CLEAN RUN'}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function LiveControls() {
   const link = useLive((s) => s.link)
   const saveUrl = useLive((s) => s.saveUrl)
@@ -186,6 +235,7 @@ function LiveControls() {
         {link.info && ` — ${link.info}`}
         {link.stats && link.state === 'open' && ` · RTT ${link.stats.rttMs ?? '—'} мс · сообщений ${link.stats.messages} · переподключений ${link.stats.reconnects}`}
       </p>
+      <ServerModeBar />
     </div>
   )
 }
@@ -333,6 +383,7 @@ function LiveChaosForm() {
   const [rub, setRub] = useState(0)
   const [busy, setBusy] = useState(false)
   const open = link?.state === 'open'
+  const clean = open && link?.serverMode?.mode !== 'show'
   const params = useMemo((): Record<string, string | number> => {
     switch (effect) {
       case 'nemesis':
@@ -415,11 +466,12 @@ function LiveChaosForm() {
         <TextInput mono inputMode="numeric" value={String(rub)} onChange={(e) => setRub(Number(e.target.value.replace(/\D/g, '')) || 0)} />
       </Field>
       <p className="muted">{CATALOG[effect].beats.counterplay && `Контригра: ${CATALOG[effect].beats.counterplay}`}</p>
+      {clean && <p className="server-mode-note">CLEAN RUN: сервер отклоняет воздействия. Чтобы отправить, включи SHOW MODE в панели моста.</p>}
       <Button
         variant="primary"
         icon="bolt"
         busy={busy}
-        disabled={!open}
+        disabled={!open || clean}
         onClick={async () => {
           setBusy(true)
           await attempt(async () => {

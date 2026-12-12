@@ -30,6 +30,7 @@ test("клиент через настоящий сокет: мир сходит
   const executed = [];
   const srv = await startBridgeServer({
     secret: SECRET,
+    mode: "show",
     controls: {
       "control.chaos": (d) => {
         executed.push(d.requestId);
@@ -91,7 +92,7 @@ test("клиент через настоящий сокет: мир сходит
 });
 
 test("неверный токен: клиент останавливается и не долбит сервер; overlay не может управлять", async () => {
-  const srv = await startBridgeServer({ secret: SECRET, controls: { "control.chaos": () => ({ ok: true }) } });
+  const srv = await startBridgeServer({ secret: SECRET, mode: "show", controls: { "control.chaos": () => ({ ok: true }) } });
   try {
     const bad = new BridgeClient({ url: srv.url, token: issueToken("another-secret-0123456789-abcdefghijkl", { role: "app", exp: Math.floor(Date.now() / 1000) + 60 }) });
     bad.start();
@@ -103,7 +104,7 @@ test("неверный токен: клиент останавливается �
     const ov = new BridgeClient({ url: srv.url, token: token("overlay"), role: "overlay" });
     ov.start();
     await until(() => ov.state === "open", 3000, "overlay");
-    assert.deepEqual(ov.welcome.channels, ["world", "bot", "warden", "director", "persona", "chaos"]);
+    assert.deepEqual(ov.welcome.channels, ["world", "bot", "warden", "director", "persona", "chaos", "mode"]);
     const ack = await ov.control("control.chaos", { effect: "nemesis" });
     assert.deepEqual({ ok: ack.ok, reason: ack.reason }, { ok: false, reason: "forbidden" });
     ov.stop();

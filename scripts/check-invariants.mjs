@@ -19,6 +19,8 @@ export const PROTECTED_FILES = [
   "agent/src/nether-fortress.js",
   "agent/src/selftest.js",
 ];
+/** С M7 весь каталог агента неприкосновенен: `git diff -- agent/` пуст. */
+export const PROTECTED_DIRS = ["agent/"];
 /** Система B и общие модули тик-контура: без LLM, сети и Math.random. */
 export const SYSTEM_B_DIRS = [
   "modules/core/src",
@@ -59,7 +61,7 @@ function stripCommentsAndStrings(src) {
 const checks = [];
 const check = (id, title, fn) => checks.push({ id, title, fn });
 
-check("I1", "Файлы спидран-бота не изменены относительно базы", () => {
+check("I1", "Каталог agent/ (спидран-бот) не изменён относительно базы", () => {
   const problems = [];
   let mergeBase;
   try {
@@ -67,8 +69,9 @@ check("I1", "Файлы спидран-бота не изменены относ
   } catch {
     return [`не найдена база ${BASE} (git fetch origin ${BASE.replace(/^origin\//, "")})`];
   }
-  const committed = git("diff", "--name-only", `${mergeBase}..HEAD`, "--", ...PROTECTED_FILES).trim();
-  const working = git("status", "--porcelain", "--", ...PROTECTED_FILES).trim();
+  const paths = [...PROTECTED_FILES, ...PROTECTED_DIRS];
+  const committed = git("diff", "--name-only", `${mergeBase}..HEAD`, "--", ...paths).trim();
+  const working = git("status", "--porcelain", "--untracked-files=all", "--", ...paths).trim();
   if (committed) problems.push(`изменены в коммитах: ${committed.split("\n").join(", ")}`);
   if (working) problems.push(`изменены в рабочем дереве: ${working.split("\n").join(", ")}`);
   return problems;

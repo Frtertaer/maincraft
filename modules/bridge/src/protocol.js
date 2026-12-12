@@ -36,7 +36,19 @@ export const CLOSE = Object.freeze({
   timeout: 4408, // нет hello вовремя или клиент замолчал
 });
 
-export const CHANNELS = Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "control"]);
+export const CHANNELS = Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "control"]);
+
+/** Режимы сервера: clean — честный забег (только телеметрия и оверлей), show — шоу (Директор, воздействия, донаты). */
+export const MODES = Object.freeze(["clean", "show"]);
+/** По умолчанию clean: после перезапуска сервер ничего не меняет в мире, пока владелец не включит show. */
+export const MODE_DEFAULT = "clean";
+/** Команды, которые в clean отклоняются (clean_mode) до любого обработчика. */
+export const GATED = Object.freeze(["control.chaos", "control.director"]);
+
+/** Подпись режима для индикатора. */
+export function modeLabel(mode) {
+  return mode === "show" ? "SHOW MODE" : "CLEAN RUN";
+}
 
 /** Тип сообщения сервера → канал. Сообщения сессии (welcome, pong, error) приходят всем. */
 export const SERVER_TYPES = Object.freeze({
@@ -48,18 +60,19 @@ export const SERVER_TYPES = Object.freeze({
   "persona.update": "persona",
   "chaos.event": "chaos",
   "telemetry.server": "telemetry",
+  "mode.state": "mode",
   "control.ack": "control",
 });
 export const SESSION_TYPES = Object.freeze(["welcome", "pong", "error"]);
-export const CLIENT_TYPES = Object.freeze(["hello", "ping", "control.chaos", "control.director", "control.bot"]);
+export const CLIENT_TYPES = Object.freeze(["hello", "ping", "control.chaos", "control.director", "control.bot", "control.mode"]);
 
 /**
  * Роли: что можно читать и какие control.* отправлять. overlay только читает; app управляет;
  * tool читает всё (диагностика, бенчмарки), ничего не отправляет.
  */
 export const ROLES = Object.freeze({
-  overlay: Object.freeze({ read: Object.freeze(["world", "bot", "warden", "director", "persona", "chaos"]), write: Object.freeze([]) }),
-  app: Object.freeze({ read: CHANNELS, write: Object.freeze(["control.chaos", "control.director", "control.bot"]) }),
+  overlay: Object.freeze({ read: Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "mode"]), write: Object.freeze([]) }),
+  app: Object.freeze({ read: CHANNELS, write: Object.freeze(["control.chaos", "control.director", "control.bot", "control.mode"]) }),
   tool: Object.freeze({ read: CHANNELS, write: Object.freeze([]) }),
 });
 

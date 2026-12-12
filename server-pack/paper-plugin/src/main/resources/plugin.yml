@@ -6,8 +6,8 @@ description: Мост Maincraft (Bridge Protocol v1) — мир, бот, Вар�
 authors: [maincraft]
 commands:
   bridge:
-    description: Состояние моста (клиенты, сессии, тик) и выбор стримера
-    usage: /bridge [status|streamer <ник>]
+    description: Состояние моста (клиенты, сессии, тик), режим clean/show и выбор стримера
+    usage: /bridge [status|mode [clean|show]|streamer <ник>]
     permission: maincraft.bridge.admin
 permissions:
   maincraft.bridge.admin:

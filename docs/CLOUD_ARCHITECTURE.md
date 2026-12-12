@@ -132,7 +132,7 @@ cross-origin isolation), UI берёт два последних тика и и�
 ### 5.2 Рукопожатие и сессия
 
 1. Клиент → `hello` `{ proto: "mc-bridge/1", token, role: "app" | "overlay" | "tool", want: ["world","director",…], resume?: {sessionId, lastSeq} }`
-2. Сервер → `welcome` `{ sessionId, serverTime, tickRate: 20, channels, keyframeEvery: 100 }`, затем `world.keyframe`.
+2. Сервер → `welcome` `{ sessionId, serverTime, tickRate: 20, channels, keyframeEvery: 100, mode }`, затем `world.keyframe`.
 3. Пинг: `ping`/`pong` каждые 5 с; нет ответа 15 с → разрыв, клиент переподключается с backoff 0.5 → 8 с и `resume`.
 4. Сервер хранит последние 2048 сообщений на канал; `resume` с `lastSeq` в окне → досылка; иначе свежий keyframe.
 
@@ -152,8 +152,10 @@ cross-origin isolation), UI берёт два последних тика и и�
 | `persona.update` | S→C | событийно | `{entityId, name, traits, likes, hates, emotion, thought, line}` (Система A) |
 | `chaos.event` | S→C | событийно | `{id, source: "donation"/"chat"/"vote", effect, amount, viewer, status}` |
 | `telemetry.server` | S→C | 1 Гц | `{tps, mspt: {p50,p95,p99}, directorTickMs: {p50,p99}, players, entities}` |
-| `control.chaos` | C→S | ≤ 2/с | `{effect, params, requestId}` → ответ `control.ack {requestId, ok, reason}` |
-| `control.director` | C→S | редко | `{menaceBias, paused}` |
+| `mode.state` | S→C | при смене | `{mode: "clean"/"show", label: "CLEAN RUN"/"SHOW MODE", since, source}` |
+| `control.chaos` | C→S | ≤ 2/с | `{effect, params, requestId}` → ответ `control.ack {requestId, ok, reason}`; только в `show` |
+| `control.director` | C→S | редко | `{menaceBias, paused}`; только в `show` |
+| `control.mode` | C→S | редко | `{mode, requestId}` → `control.ack` с `data: {mode, label, since, source, changed}` |
 | `control.bot` | C→S | редко | `{command}` из белого списка |
 
 Координаты передаются в блоках (float, 2 знака). Углы в градусах. Имена полей в camelCase.
@@ -225,6 +227,18 @@ cross-origin isolation), UI берёт два последних тика и и�
 **Затор.** Если у клиента больше 256 KiB неотправленного, он не получает `world.delta`. Остальные каналы идут.
 Когда буфер разгрузился, приходит `keyframe`.
 
+**Режим сервера (M7).**
+- `clean` (CLEAN RUN, по умолчанию) — только телеметрия и оверлей; `show` (SHOW MODE) — Директор, воздействия
+  и донаты.
+- Хаб отклоняет `control.chaos` и `control.director` в `clean` с причиной `clean_mode`. Проверка идёт после проверки
+  роли и повтора `requestId`, но раньше лимитера и обработчиков: отказ в `clean` не тратит жетоны.
+- `control.mode` проходит в любом режиме, но только от роли `app`; неизвестный режим — `bad_mode`.
+- При смене режима публикуется `mode.state` (канал `mode` читают и оверлей, и приложение). Повтор того же режима
+  возвращает `changed: false` и ничего не публикует.
+- Режим при запуске — из конфигурации сервера (`MAINCRAFT_MODE` сильнее `mode` в `config.yml`). Смена через мост
+  не переживает перезапуск.
+- Хост при переходе в `clean` снимает всё внесённое зрителями и Директором (Paper: `ChaosHost.endAll`).
+
 **control.\*.**
 - `control.chaos` — не больше 2 в секунду на сессию (корзина жетонов ёмкостью 2).
 - Повтор `requestId` из последних 256 возвращает тот же `control.ack` и не исполняет команду снова.
@@ -233,6 +247,8 @@ cross-origin isolation), UI берёт два последних тика и и�
 - Хост не ответил за 5 с — `{ok: false, reason: "timeout"}`.
 - Ошибки:
   - `forbidden` — роль не может управлять;
+  - `clean_mode` — сервер в CLEAN RUN;
+  - `bad_mode` — `control.mode` с неизвестным режимом;
   - `rate_limited` — превышена частота;
   - `unsupported` — для типа нет обработчика;
   - `unknown_effect` — нет такого воздействия;

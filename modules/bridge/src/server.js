@@ -15,11 +15,13 @@ import { verifyToken } from "./token.js";
  * @param {object} [o.controls] обработчики control.*
  * @param {() => number} [o.now]
  * @param {object} [o.limits]
+ * @param {"clean" | "show"} [o.mode] режим при запуске, по умолчанию clean
  */
-export async function startBridgeServer({ secret, host = "127.0.0.1", port = 0, path = "/bridge", controls = {}, now = () => Date.now(), tickRate = 20, limits = {}, epoch } = {}) {
+export async function startBridgeServer({ secret, host = "127.0.0.1", port = 0, path = "/bridge", controls = {}, now = () => Date.now(), tickRate = 20, limits = {}, epoch, mode = "clean" } = {}) {
   // ранняя проверка секрета: слабый секрет — ошибка запуска, а не отказ каждому клиенту
   verifyToken(secret, "x.y");
   const hub = new BridgeHub({ verify: (token) => verifyToken(secret, token, Math.floor(now() / 1000)), controls, now, tickRate, limits, epoch });
+  hub.initMode(mode, "config");
   const ws = new WsServer({
     host,
     port,

@@ -13,7 +13,9 @@
  *     обучение CEM 1 × 4 × 2 и проверка обученных весов против весов модуля на 4 сидах val.
  *  4. Live VPS: сервер моста из modules/bridge с потоком как у плагина Paper; токен роли app выпускается здесь же
  *     со случайным секретом; адрес и токен вводятся через интерфейс; соединение open, радар показывает мир сервера,
- *     control.chaos доходит до сервера с очищенными параметрами и возвращается с ack; отказ сервера виден в журнале.
+ *     сервер стартует в CLEAN RUN (бейдж, отправка выключена), SHOW MODE включается из интерфейса в два шага;
+ *     control.chaos доходит до сервера с очищенными параметрами и возвращается с ack; отказ сервера виден в журнале;
+ *     возврат в CLEAN RUN из интерфейса — хаб в clean, отправка снова выключена.
  *  5. Ни одной ошибки консоли рендерера и воркеров, ни одной необработанной ошибки главного процесса.
  */
 import { readFileSync } from "node:fs";
@@ -25,7 +27,7 @@ import { runEpisode } from "../../modules/warden-killer/src/sim.js";
 import { controllerFactory } from "../../modules/warden-killer/src/controller.js";
 import { parseWeights } from "../../modules/warden-killer/src/weights-format.js";
 import { TPS } from "../../modules/warden-killer/src/mechanics.js";
-import { ROOT, r2, cliArgs, assertBuilt, makeChecks, launchApp, ui, connectLive, finish } from "./electron-harness.mjs";
+import { ROOT, r2, cliArgs, assertBuilt, makeChecks, launchApp, ui, connectLive, switchServerMode, serverModeShown, finish } from "./electron-harness.mjs";
 
 const { opt } = cliArgs();
 const JSON_OUT = opt("json");
@@ -259,6 +261,18 @@ async function main() {
     hudText.slice(0, 220)
   );
 
+  // режим: сервер стартует в CLEAN RUN, отправка выключена; SHOW MODE — из интерфейса в два шага
+  const sendBtn = win.getByRole("button", { name: "Отправить на сервер" });
+  await win.waitForFunction(() => document.querySelector(".server-mode")?.getAttribute("data-server-mode"), null, { timeout: 8_000 }).catch(() => {});
+  const start = await serverModeShown(win);
+  check(
+    "CLEAN RUN при подключении: бейдж, хаб в clean, отправка выключена с пояснением",
+    start.attr === "clean" && start.badge === "CLEAN RUN" && srv.hub.mode === "clean" && (await sendBtn.isDisabled()) && start.note.includes("SHOW MODE"),
+    `бейдж «${start.badge}», хаб ${srv.hub.mode}`
+  );
+  const toShow = await switchServerMode(win, "show");
+  check("SHOW MODE из интерфейса в два шага: бейдж, хаб в show, отправка включена", toShow.ok && srv.hub.mode === "show" && (await sendBtn.isEnabled()), `бейдж «${toShow.badge}», хаб ${srv.hub.mode}`);
+
   // команда хаоса: исполнено
   const donor = "E2E-Донатер";
   await input("Зритель").fill(donor);
@@ -284,6 +298,12 @@ async function main() {
   }
   check("отказ сервера (ack ok:false) виден в журнале", refused && executed.length === 2);
   await shot("stream-live");
+  const toClean = await switchServerMode(win, "clean");
+  check(
+    "CLEAN RUN из интерфейса: хаб в clean, отправка снова выключена",
+    toClean.ok && srv.hub.mode === "clean" && (await sendBtn.isDisabled()) && srv.hub.stats.modeChanges === 2,
+    `бейдж «${toClean.badge}», хаб ${srv.hub.mode}, смен режима ${srv.hub.stats.modeChanges}`
+  );
   report.live = { url: srv.url, radar: radarLive, executed: executed.length, clientsOnServer: srv.hub.clients.size };
   await win.getByRole("button", { name: "Отключиться" }).click();
   await win.waitForFunction(() => document.querySelector(".live-meta")?.getAttribute("data-state") === "stopped", null, { timeout: 10_000 }).catch(() => {});

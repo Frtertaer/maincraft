@@ -74,7 +74,8 @@ const api: MaincraftApi = {
     setToken: (token) => call('bridge.setToken', token),
     connect: () => call('bridge.connect'),
     disconnect: () => call('bridge.disconnect'),
-    chaos: (effect, params, amount) => call('bridge.chaos', effect, params, amount)
+    chaos: (effect, params, amount) => call('bridge.chaos', effect, params, amount),
+    setMode: (mode) => call('bridge.setMode', mode)
   },
   on(event, listener) {
     let set = listeners.get(event)

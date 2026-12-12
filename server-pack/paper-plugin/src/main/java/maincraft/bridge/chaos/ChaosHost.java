@@ -79,6 +79,7 @@ public final class ChaosHost {
     private final Supplier<Player> streamer;
     private final BiConsumer<String, JsonObject> publish;
     private final LongSupplier tick;
+    private final java.util.function.BooleanSupplier show;
     private final SplittableRandom rng;
     private final InventoryCurse curse;
     private final Mutations mutations;
@@ -96,13 +97,16 @@ public final class ChaosHost {
      * @param streamer стример сейчас (null — не на сервере)
      * @param publish публикация сообщения потока (chaos.event) в мост
      * @param tick текущий тик сервера
+     * @param show режим show сейчас: в clean воздействия не исполняются (второй рубеж после хаба)
      */
-    public ChaosHost(ChaosConfig cfg, Keys keys, Supplier<Player> streamer, BiConsumer<String, JsonObject> publish, LongSupplier tick) {
+    public ChaosHost(ChaosConfig cfg, Keys keys, Supplier<Player> streamer, BiConsumer<String, JsonObject> publish, LongSupplier tick,
+                     java.util.function.BooleanSupplier show) {
         this.cfg = cfg;
         this.keys = keys;
         this.streamer = streamer;
         this.publish = publish;
         this.tick = tick;
+        this.show = show;
         this.rng = new SplittableRandom(cfg.seed());
         Set<Material> prot = EnumSet.noneOf(Material.class);
         for (String id : cfg.protectedItems()) {
@@ -123,6 +127,7 @@ public final class ChaosHost {
         ControlResult r;
         if (effect == null || !CATALOG.contains(effect)) r = ControlResult.fail("unknown_effect");
         else if (effect.equals("vote_torture")) r = ControlResult.fail("unsupported");
+        else if (!show.getAsBoolean()) r = ControlResult.fail("clean_mode");
         else {
             Player p = streamer.get();
             if (p == null || !p.isOnline()) r = ControlResult.fail("offline");
@@ -485,6 +490,10 @@ public final class ChaosHost {
     }
 
     private void ended(String effect, String variant, String player) {
+        ended(effect, variant, player, null);
+    }
+
+    private void ended(String effect, String variant, String player, String reason) {
         JsonObject ev = new JsonObject();
         ev.add("id", null);
         ev.addProperty("source", "server");
@@ -493,7 +502,45 @@ public final class ChaosHost {
         ev.addProperty("viewer", (String) null);
         ev.addProperty("status", "ended");
         if (player != null) ev.addProperty("player", player);
+        if (reason != null) ev.addProperty("reason", reason);
         publish.accept("chaos.event", ev);
+    }
+
+    /**
+     * Убрать из мира всё, что внесли зрители и Директор (переход в clean): проклятия снимаются с возвратом предметов,
+     * мутации и надписи снимаются, мобы хаоса (метка PDC) исчезают. О каждом снятом длительном воздействии —
+     * chaos.event ended с причиной.
+     *
+     * @return сколько снято: {curses, mutations, labels, mobs}
+     */
+    public JsonObject endAll(String reason) {
+        int[] n = new int[2];
+        curse.endEveryone(Bukkit::getPlayer, (pl, variant) -> {
+            n[0]++;
+            ended("inventory_curse", variant, pl.getName(), reason);
+        });
+        mutations.endAll(Bukkit::getEntity, (id, archetype) -> {
+            n[1]++;
+            ended("boss_mutation", archetype, null, reason);
+        });
+        int labels = taunts.size();
+        for (TextDisplay t : taunts.keySet()) t.remove();
+        taunts.clear();
+        int mobs = 0;
+        for (World w : Bukkit.getWorlds()) {
+            for (LivingEntity e : w.getLivingEntities()) {
+                if (e.getPersistentDataContainer().has(keys.chaos(), PersistentDataType.BYTE)) {
+                    e.remove();
+                    mobs++;
+                }
+            }
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("curses", n[0]);
+        o.addProperty("mutations", n[1]);
+        o.addProperty("labels", labels);
+        o.addProperty("mobs", mobs);
+        return o;
     }
 
     /** Игрок вышел: проклятие снимается сразу (и следы прошлого запуска — при входе). */

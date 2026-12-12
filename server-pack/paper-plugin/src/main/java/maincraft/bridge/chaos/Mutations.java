@@ -120,8 +120,15 @@ final class Mutations {
 
     /** Снять эффекты мутации досрочно (остановка плагина). */
     void endAll(Function<UUID, Entity> lookup) {
-        for (Active a : active.values()) {
+        endAll(lookup, (id, archetype) -> {});
+    }
+
+    /** То же, с сообщением о каждой снятой мутации (моб, характер). */
+    void endAll(Function<UUID, Entity> lookup, java.util.function.BiConsumer<UUID, String> ended) {
+        for (Map.Entry<UUID, Active> e : new java.util.ArrayList<>(active.entrySet())) {
+            Active a = e.getValue();
             if (lookup.apply(a.mob) instanceof Mob m && m.isValid()) clear(m, a.archetype);
+            ended.accept(e.getKey(), a.archetype);
         }
         active.clear();
     }

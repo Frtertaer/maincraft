@@ -274,6 +274,7 @@ test("control: права ролей, частота, повтор requestId, а
       },
     },
   });
+  hub.initMode("show", "test"); // команды, меняющие мир, исполняются только в show
   const acks = (conn) => conn.take().filter((m) => m.t === "control.ack").map((m) => m.d);
   const ov = connect(hub, "tok-overlay");
   ov.conn.take();
@@ -352,4 +353,91 @@ test("испорченные сообщения: ответ error, после 10
   assert.equal(b.conn.closedWith.code, CLOSE.normal, "старое соединение закрыто");
   assert.equal(c.conn.take()[0].d.resumed, true);
   assert.equal(hub.clients.size, 1);
+});
+
+test("режим: clean по умолчанию отсекает команды мира до обработчиков; смена — только app, рассылка mode.state", () => {
+  const calls = [];
+  const { hub, clock } = makeHub({
+    controls: {
+      "control.chaos": (d) => (calls.push(`chaos:${d.requestId}`), { ok: true, target: "zombie#1" }),
+      "control.director": (d) => (calls.push(`director:${d.requestId}`), { ok: true }),
+    },
+  });
+  const changes = [];
+  hub.onMode((m, src) => changes.push(`${m}/${src}`));
+  const acks = (conn) => conn.take().filter((m) => m.t === "control.ack").map((m) => m.d);
+  const notWorld = (conn) => conn.take().filter((m) => !m.t.startsWith("world."));
+  assert.equal(hub.mode, "clean");
+  const ov = connect(hub, "tok-overlay");
+  const w = ov.conn.take()[0];
+  assert.equal(w.t, "welcome");
+  assert.equal(w.d.mode, "clean");
+  assert.ok(w.d.channels.includes("mode"), "оверлей читает канал mode");
+  const app = connect(hub, "tok-app");
+  assert.equal(app.conn.take()[0].d.mode, "clean");
+
+  send(hub, app.client, "control.chaos", { requestId: "c1", effect: "nemesis" });
+  send(hub, app.client, "control.director", { requestId: "d1", intents: [] });
+  send(hub, app.client, "control.chaos", { requestId: "c1", effect: "nemesis" });
+  assert.deepEqual(acks(app.conn), [
+    { requestId: "c1", ok: false, reason: "clean_mode" },
+    { requestId: "d1", ok: false, reason: "clean_mode" },
+    { requestId: "c1", ok: false, reason: "clean_mode" },
+  ]);
+  assert.deepEqual(calls, []);
+  assert.equal(hub.stats.cleanRefused, 2);
+  assert.equal(hub.stats.duplicates, 1);
+
+  send(hub, ov.client, "control.mode", { requestId: "o1", mode: "show" });
+  assert.deepEqual(acks(ov.conn), [{ requestId: "o1", ok: false, reason: "forbidden" }]);
+  send(hub, app.client, "control.mode", { requestId: "m0", mode: "party" });
+  assert.deepEqual(acks(app.conn), [{ requestId: "m0", ok: false, reason: "bad_mode" }]);
+  assert.equal(hub.mode, "clean");
+  assert.deepEqual(changes, []);
+
+  clock.advance(1500);
+  send(hub, app.client, "control.mode", { requestId: "m1", mode: "show" });
+  const [a1] = acks(app.conn);
+  assert.equal(a1.ok, true);
+  assert.deepEqual(a1.data, { mode: "show", label: "SHOW MODE", since: clock.now(), source: "control", changed: true });
+  assert.deepEqual(changes, ["show/control"]);
+  hub.flush();
+  const seen = notWorld(ov.conn);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].t, "mode.state");
+  assert.deepEqual(seen[0].d, { mode: "show", label: "SHOW MODE", since: clock.now(), source: "control" });
+  app.conn.take();
+
+  send(hub, app.client, "control.mode", { requestId: "m2", mode: "show" });
+  assert.equal(acks(app.conn)[0].data.changed, false);
+  hub.flush();
+  assert.deepEqual(notWorld(ov.conn), []);
+  assert.deepEqual(changes, ["show/control"]);
+
+  send(hub, app.client, "control.chaos", { requestId: "c2", effect: "nemesis" });
+  send(hub, app.client, "control.chaos", { requestId: "c1", effect: "nemesis" });
+  assert.deepEqual(acks(app.conn), [
+    { requestId: "c2", ok: true, reason: null, target: "zombie#1" },
+    { requestId: "c1", ok: false, reason: "clean_mode" },
+  ]);
+  assert.deepEqual(calls, ["chaos:c2"]);
+
+  assert.equal(hub.setMode("clean", "command").ok, true);
+  assert.deepEqual(changes, ["show/control", "clean/command"]);
+  send(hub, app.client, "control.director", { requestId: "d2", intents: [] });
+  assert.deepEqual(acks(app.conn), [{ requestId: "d2", ok: false, reason: "clean_mode" }]);
+  const sum = hub.summary();
+  assert.equal(sum.mode, "clean");
+  assert.equal(sum.cleanRefused, 3);
+  assert.equal(sum.modeChanges, 2);
+
+  hub.onMode(() => {
+    throw new Error("мир занят");
+  });
+  send(hub, app.client, "control.mode", { requestId: "m3", mode: "show" });
+  const [a3] = acks(app.conn);
+  assert.equal(a3.ok, true);
+  assert.equal(a3.error, "мир занят");
+  assert.equal(hub.mode, "show");
+  assert.throws(() => hub.initMode("party"), /clean или show/);
 });

@@ -296,6 +296,7 @@ function bootstrap(): void {
     'bridge.connect': () => bridge.connect(),
     'bridge.disconnect': () => bridge.disconnect(),
     'bridge.chaos': (effect: string, params: Record<string, unknown>, amount?: number) => bridge.chaos(effect, params, amount),
+    'bridge.setMode': (mode: string) => bridge.setMode(mode),
 
     'voice.list': () => VOICES,
     'voice.preview': async (voice: string, rate: number, pitch: number, text: string) => {

@@ -19,6 +19,10 @@ import {
   channelOf,
   grantedChannels,
   canWrite,
+  MODES,
+  MODE_DEFAULT,
+  GATED,
+  modeLabel,
   envelope,
   encode,
   encodeBatch,
@@ -75,7 +79,61 @@ export class BridgeHub {
       duplicates: 0,
       timeouts: 0,
       errors: 0,
+      cleanRefused: 0, // команды, отклонённые в clean
+      modeChanges: 0,
     };
+    this.mode_ = { mode: MODE_DEFAULT, since: now(), source: "default" };
+    this.modeListener = null;
+  }
+
+  // ------------------------------------------------------------------ режим clean | show
+
+  /** Режим при запуске (конфиг, окружение): без публикации и без слушателя. */
+  initMode(mode, source = "config") {
+    if (!MODES.includes(mode)) throw new TypeError(`режим: clean или show, а не ${mode}`);
+    this.mode_ = { mode, since: this.now(), source };
+  }
+
+  /** Слушатель смены режима (mode, source): зовётся после публикации mode.state. */
+  onMode(listener) {
+    this.modeListener = listener;
+  }
+
+  get mode() {
+    return this.mode_.mode;
+  }
+
+  isShow() {
+    return this.mode_.mode === "show";
+  }
+
+  /** {mode, label, since, source} — то же, что в mode.state. */
+  modeState() {
+    return { mode: this.mode_.mode, label: modeLabel(this.mode_.mode), since: this.mode_.since, source: this.mode_.source };
+  }
+
+  /**
+   * Сменить режим: публикует mode.state и зовёт слушателя (сервер при переходе в clean снимает всё внесённое
+   * зрителями и Директором). Тот же режим — ok, changed: false. Неизвестный — {ok: false, reason: "bad_mode"}.
+   */
+  setMode(mode, source = "control") {
+    if (!MODES.includes(mode)) return { ok: false, reason: "bad_mode" };
+    const changed = mode !== this.mode_.mode;
+    let error;
+    if (changed) {
+      this.mode_ = { mode, since: this.now(), source };
+      this.stats.modeChanges++;
+      this.publish("mode.state", this.modeState());
+      if (this.modeListener) {
+        try {
+          this.modeListener(mode, source);
+        } catch (e) {
+          this.stats.errors++;
+          error = String(e?.message ?? e); // режим сменён; ошибка уборки — в ack
+        }
+      }
+    }
+    return { ok: true, reason: null, data: { ...this.modeState(), changed }, ...(error !== undefined ? { error } : {}) };
   }
 
   // ------------------------------------------------------------------ транспорт
@@ -118,6 +176,7 @@ export class BridgeHub {
       case "control.chaos":
       case "control.director":
       case "control.bot":
+      case "control.mode":
         return this.control(client, m.t, m.d);
       case "hello":
         return this.error(client, "already_hello");
@@ -222,6 +281,7 @@ export class BridgeHub {
       tickRate: this.tickRate,
       keyframeEvery: this.limits.keyframeEveryTicks,
       role: auth.role,
+      mode: this.mode_.mode,
       channels: [...client.channels],
       resumed,
       missed,
@@ -367,6 +427,12 @@ export class BridgeHub {
       if (prev.done) this.ack(s, requestId, prev.result);
       return; // ещё исполняется — ack придёт, когда будет готов
     }
+    // режим переключает сам хаб; в clean команды, меняющие мир, не доходят ни до лимита, ни до обработчиков
+    if (t === "control.mode") return this.settleNow(s, requestId, this.setMode(d.mode, "control"));
+    if (GATED.includes(t) && !this.isShow()) {
+      this.stats.cleanRefused++;
+      return this.settleNow(s, requestId, { ok: false, reason: "clean_mode" });
+    }
     if (t === "control.chaos") {
       const now = this.now();
       const b = s.bucket;
@@ -380,9 +446,7 @@ export class BridgeHub {
     }
     const handler = this.controls[t];
     if (!handler) return this.ack(s, requestId, { ok: false, reason: "unsupported" });
-    const entry = { done: false, result: null, at: this.now(), t };
-    s.recent.set(requestId, entry);
-    if (s.recent.size > this.limits.recentRequests) s.recent.delete(s.recent.keys().next().value);
+    const entry = this.remember(s, requestId, t);
     this.stats.controls++;
     const finish = (res) => {
       if (entry.done) return;
@@ -399,6 +463,22 @@ export class BridgeHub {
     if (res && typeof res.then === "function") {
       res.then(finish, (e) => finish({ ok: false, reason: "host_error", error: String(e?.message ?? e) }));
     } else finish(res);
+  }
+
+  /** Запомнить requestId: повтор вернёт тот же ack и не исполнит команду снова. */
+  remember(s, requestId, t) {
+    const entry = { done: false, result: null, at: this.now(), t };
+    s.recent.set(requestId, entry);
+    if (s.recent.size > this.limits.recentRequests) s.recent.delete(s.recent.keys().next().value);
+    return entry;
+  }
+
+  /** Итог, известный сразу (режим, отказ clean_mode): запомнить и подтвердить. */
+  settleNow(s, requestId, res) {
+    const entry = this.remember(s, requestId, "control");
+    entry.done = true;
+    entry.result = normalizeResult(res);
+    this.ack(s, requestId, entry.result);
   }
 
   /** ack идёт текущему соединению сессии (после переподключения — новому). */
@@ -437,6 +517,7 @@ export class BridgeHub {
       sessions: this.sessions.size,
       seq: this.seq,
       entities: this.world_.entities.size,
+      mode: this.mode_.mode,
       ...this.stats,
     };
   }

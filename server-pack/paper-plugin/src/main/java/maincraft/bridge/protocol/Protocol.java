@@ -34,7 +34,14 @@ public final class Protocol {
     public static final int CLOSE_UNAUTHORIZED = 4401;
     public static final int CLOSE_TIMEOUT = 4408;
 
-    public static final List<String> CHANNELS = List.of("world", "bot", "warden", "director", "persona", "chaos", "telemetry", "control");
+    public static final List<String> CHANNELS = List.of("world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode", "control");
+
+    /** Режимы сервера: clean — честный забег (только телеметрия и оверлей), show — шоу (Директор, воздействия, донаты). */
+    public static final List<String> MODES = List.of("clean", "show");
+    /** Режим по умолчанию — clean: после любого перезапуска сервер ничего не меняет в мире, пока владелец не включит show. */
+    public static final String MODE_DEFAULT = "clean";
+    /** Команды, которые в clean отклоняются (clean_mode) до любого обработчика. */
+    public static final Set<String> GATED = Set.of("control.chaos", "control.director");
 
     /** Тип сообщения сервера → канал. */
     public static final Map<String, String> SERVER_TYPES = Map.of(
@@ -46,13 +53,14 @@ public final class Protocol {
             "persona.update", "persona",
             "chaos.event", "chaos",
             "telemetry.server", "telemetry",
+            "mode.state", "mode",
             "control.ack", "control");
 
     public record Role(List<String> read, Set<String> write) {}
 
     public static final Map<String, Role> ROLES = Map.of(
-            "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos"), Set.of()),
-            "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot")),
+            "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode"), Set.of()),
+            "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot", "control.mode")),
             "tool", new Role(CHANNELS, Set.of()));
 
     /** Канал сообщения сервера или null (сессия, batch). */
@@ -72,6 +80,11 @@ public final class Protocol {
             out.add(ch);
         }
         return out;
+    }
+
+    /** Подпись режима для индикатора (оверлей, приложение, /bridge). */
+    public static String modeLabel(String mode) {
+        return "show".equals(mode) ? "SHOW MODE" : "CLEAN RUN";
     }
 
     public static boolean canWrite(String role, String t) {

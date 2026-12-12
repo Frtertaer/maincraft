@@ -31,8 +31,9 @@ test("сервер моста на Node проходит проверку сов
     const r = await runConformance({ url: srv.url, tokens });
     const failed = r.checks.filter((c) => !c.ok);
     assert.deepEqual(failed, [], JSON.stringify(failed, null, 2));
-    assert.ok(r.checks.length >= 18, `проверок ${r.checks.length}`);
+    assert.ok(r.checks.length >= 25, `проверок ${r.checks.length}`);
     assert.equal(r.pass, true);
+    assert.equal(srv.hub.mode, "clean", "проверка вернула режим, с которым сервер стартовал");
   } finally {
     clearInterval(timer);
     await srv.close();

@@ -107,9 +107,18 @@ final class InventoryCurse {
     }
 
     void endEveryone(java.util.function.Function<UUID, Player> online) {
+        endEveryone(online, (p, variant) -> {});
+    }
+
+    /** Снять все проклятия у всех; ended — о каждом снятом (игрок, вариант). */
+    void endEveryone(java.util.function.Function<UUID, Player> online, java.util.function.BiConsumer<Player, String> ended) {
         for (UUID id : new ArrayList<>(active.keySet())) {
             Player p = online.apply(id);
-            if (p != null) endAll(p);
+            if (p == null) continue;
+            Map<String, Active> m = active.get(id);
+            List<String> variants = m == null ? List.of() : new ArrayList<>(m.keySet());
+            endAll(p);
+            for (String v : variants) ended.accept(p, v);
         }
         active.clear();
     }

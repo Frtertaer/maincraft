@@ -9,7 +9,7 @@
  * конверт каждого сообщения, seq и tick не убывают, кадр ≤ 64 KiB; ping → pong; overlay не управляет;
  * неизвестное воздействие и повтор requestId; ограничение частоты; resume после разрыва; телеметрия.
  */
-import { PROTO, LIMITS, CLOSE, ROLES, decode, unpack, utf8Length, WorldState } from "../src/protocol.js";
+import { PROTO, LIMITS, CLOSE, ROLES, MODES, decode, unpack, utf8Length, WorldState } from "../src/protocol.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -145,6 +145,8 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     const w = await ov.waitFor((m) => m.t === "welcome");
     check("overlay: welcome", w && typeof w.d.sessionId === "string" && w.d.tickRate === 20 && w.d.resumed === false && w.d.role === "overlay", JSON.stringify(w?.d));
     check("overlay: каналы только из разрешённых роли", w && w.d.channels.every((c) => ROLES.overlay.read.includes(c)) && !w.d.channels.includes("telemetry"), w?.d.channels);
+    const initialMode = w?.d.mode;
+    check("welcome: режим clean или show, оверлей читает канал mode", MODES.includes(initialMode) && w.d.channels.includes("mode"), JSON.stringify({ mode: initialMode, channels: w?.d.channels }));
     const kf = await ov.waitFor((m) => m.t === "world.keyframe", 3000);
     check("keyframe мира при входе", kf && Number.isInteger(kf.d.parts) && kf.d.part === 0 && Array.isArray(kf.d.entities), JSON.stringify(kf?.d)?.slice(0, 160));
     ov.send("ping", { id: 4242, ts: Date.now() });
@@ -157,11 +159,30 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     const err = await ov.waitFor((m) => m.t === "error", 2000);
     check("неизвестный тип → error, соединение живо", err && !ov.closed, JSON.stringify(err?.d));
 
-    // 3. app: неизвестное воздействие, повтор requestId, частота
+    // 3. app: режимы clean | show, неизвестное воздействие, повтор requestId, частота
     const app = await probe();
     app.hello(tokens.app, { role: "app" });
     const aw = await app.waitFor((m) => m.t === "welcome");
     check("app: welcome с каналом control", aw && aw.d.channels.includes("control"), aw?.d.channels);
+    const ackOf = (p, requestId, ms = 3000) => p.waitFor((m) => m.t === "control.ack" && m.d.requestId === requestId, ms);
+    app.send("control.mode", { requestId: "conf-m-0", mode: "clean" });
+    const m0 = await ackOf(app, "conf-m-0");
+    check("control.mode clean → ack ok", m0 && m0.d.ok === true && m0.d.data?.mode === "clean" && m0.d.data?.label === "CLEAN RUN", JSON.stringify(m0?.d));
+    app.send("control.chaos", { requestId: "conf-c-1", effect: "taunt", params: { text: "conformance" } });
+    app.send("control.director", { requestId: "conf-c-2", intents: [] });
+    const c1 = await ackOf(app, "conf-c-1");
+    const c2 = await ackOf(app, "conf-c-2");
+    check("clean: control.chaos и control.director → clean_mode", c1?.d.reason === "clean_mode" && c2?.d.reason === "clean_mode" && !c1.d.ok && !c2.d.ok, JSON.stringify([c1?.d, c2?.d]));
+    ov.send("control.mode", { requestId: "conf-ov-3", mode: "show" });
+    const ovMode = await ackOf(ov, "conf-ov-3", 2000);
+    check("overlay не переключает режим: forbidden", ovMode && ovMode.d.ok === false && ovMode.d.reason === "forbidden", JSON.stringify(ovMode?.d));
+    app.send("control.mode", { requestId: "conf-m-1", mode: "party" });
+    const mBad = await ackOf(app, "conf-m-1");
+    check("неизвестный режим → bad_mode", mBad && mBad.d.ok === false && mBad.d.reason === "bad_mode", JSON.stringify(mBad?.d));
+    app.send("control.mode", { requestId: "conf-m-2", mode: "show" });
+    const m2 = await ackOf(app, "conf-m-2");
+    const shown = await ov.waitFor((m) => m.t === "mode.state" && m.d.mode === "show", 3000);
+    check("control.mode show → ack и mode.state оверлею", m2?.d.ok === true && m2.d.data?.mode === "show" && m2.d.data?.label === "SHOW MODE" && shown?.d.label === "SHOW MODE", JSON.stringify([m2?.d, shown?.d]));
     app.send("control.chaos", { requestId: "conf-a-1", effect: probeEffect });
     const a1 = await app.waitFor((m) => m.t === "control.ack" && m.d.requestId === "conf-a-1", 3000);
     check("неизвестное воздействие → ack ok:false unknown_effect", a1 && a1.d.ok === false && a1.d.reason === "unknown_effect", JSON.stringify(a1?.d));
@@ -184,10 +205,17 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     const back = await probe();
     back.hello(tokens.app, { role: "app", resume: { sessionId, lastSeq } });
     const bw = await back.waitFor((m) => m.t === "welcome");
-    check("resume той же сессии: resumed true", bw && bw.d.resumed === true && bw.d.sessionId === sessionId, JSON.stringify(bw?.d));
+    check("resume той же сессии: resumed true", bw && bw.d.resumed === true && bw.d.sessionId === sessionId && bw.d.mode === "show", JSON.stringify(bw?.d));
     await sleep(500);
     const after = back.messages.filter((m) => m.t !== "welcome" && m.t !== "control.ack" && m.t !== "pong" && m.t !== "error");
     check("после resume только новые сообщения (seq > lastSeq)", after.every((m) => m.seq > lastSeq || m.t === "world.keyframe"), after.filter((m) => m.seq <= lastSeq && m.t !== "world.keyframe").map((m) => `${m.t}#${m.seq}`).join(","));
+
+    // режим, с которым сервер был до проверки
+    if (MODES.includes(initialMode)) {
+      back.send("control.mode", { requestId: "conf-m-3", mode: initialMode });
+      const m3 = await ackOf(back, "conf-m-3");
+      check("режим возвращён как был", m3?.d.ok === true && m3.d.data?.mode === initialMode, JSON.stringify(m3?.d));
+    }
 
     // 5. телеметрия для tool
     const tool = await probe();

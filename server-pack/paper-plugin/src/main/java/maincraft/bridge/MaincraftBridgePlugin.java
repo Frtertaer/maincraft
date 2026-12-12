@@ -2,6 +2,7 @@ package maincraft.bridge;
 
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import maincraft.bridge.chaos.ChaosConfig;
 import maincraft.bridge.chaos.ChaosHost;
 import maincraft.bridge.hub.BridgeHub;
@@ -107,11 +108,15 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
                 surge.isEmpty() ? defaults.surgeKinds() : List.copyOf(surge),
                 seed != 0 ? seed : System.nanoTime());
         chaos = new ChaosHost(cc, new ChaosHost.Keys(chaosKey, nemesisKey, new NamespacedKey(this, "mutation"), new NamespacedKey(this, "curse")),
-                sampler::streamer, this::publish, Bukkit::getCurrentTick);
+                sampler::streamer, this::publish, Bukkit::getCurrentTick, () -> hub != null && hub.isShow());
 
         Map<String, ControlHandler> controls = Map.of("control.chaos", chaos::handle);
         hub = new BridgeHub(token -> Tokens.verify(secret, token, System.currentTimeMillis() / 1000), controls, System::currentTimeMillis,
                 null, 20, BridgeHub.Limits.defaults(), inbound::add);
+        String[] startMode = startMode(c.getString("mode", Protocol.MODE_DEFAULT));
+        hub.initMode(startMode[0], startMode[1]);
+        hub.onMode(this::modeChanged);
+        getLogger().info("режим: " + Protocol.modeLabel(hub.mode()) + " (" + startMode[1] + ")");
         try {
             warmup(secret);
         } catch (RuntimeException e) {
@@ -204,6 +209,27 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         double hubMs = (System.nanoTime() - t0) / 1e6;
         double chaosMs = chaos.warmup(Bukkit.getWorlds().get(0));
         getLogger().info(String.format(java.util.Locale.ROOT, "прогрев: хаб %.1f мс (%d кадров), воздействия %.1f мс", hubMs, frames.size(), chaosMs));
+    }
+
+    /** Режим при запуске: MAINCRAFT_MODE сильнее конфига; неизвестное значение — clean (безопасный режим). */
+    private String[] startMode(String configured) {
+        String env = System.getenv("MAINCRAFT_MODE");
+        boolean fromEnv = env != null && !env.isBlank();
+        String raw = (fromEnv ? env : configured == null ? "" : configured).strip().toLowerCase(java.util.Locale.ROOT);
+        if (Protocol.MODES.contains(raw)) return new String[] {raw, fromEnv ? "env" : "config"};
+        getLogger().severe("режим «" + raw + "» неизвестен (clean или show) — включён clean");
+        return new String[] {Protocol.MODE_DEFAULT, "fallback"};
+    }
+
+    /** Смена режима (главный поток): в clean убрать всё, что внесли зрители и Директор. */
+    private void modeChanged(String mode, String source) {
+        refreshHealth();
+        if (!"show".equals(mode)) {
+            JsonObject removed = chaos.endAll("clean_mode");
+            getLogger().info("режим: CLEAN RUN (" + source + "), снято: " + removed);
+        } else {
+            getLogger().info("режим: SHOW MODE (" + source + ")");
+        }
     }
 
     @Override
@@ -312,21 +338,32 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         TickStats.Summary ms = mspt.summary();
         TickStats.Summary bs = bridgeMs.summary();
         JsonObject d = new JsonObject();
-        d.add("tps", Json.num(Math.round(Bukkit.getTPS()[0] * 100) / 100.0));
+        d.add("tps", tpsNow());
         d.add("mspt", percentiles(ms));
         d.add("bridgeMs", percentiles(bs));
         d.addProperty("players", Bukkit.getOnlinePlayers().size());
         d.addProperty("entities", hub.worldSize());
         d.addProperty("clients", hub.clientCount());
         d.addProperty("streamer", p == null ? null : p.getName());
+        d.addProperty("mode", hub.mode());
         publish("telemetry.server", d);
+        refreshHealth();
+    }
+
+    private static JsonPrimitive tpsNow() {
+        return Json.num(Math.round(Bukkit.getTPS()[0] * 100) / 100.0);
+    }
+
+    /** Снимок для /health: раз в секунду вместе с telemetry.server и сразу при смене режима. */
+    private void refreshHealth() {
         JsonObject h = new JsonObject();
         h.addProperty("ok", true);
         h.addProperty("proto", Protocol.PROTO);
         h.addProperty("clients", hub.clientCount());
         h.addProperty("seq", hub.seq());
         h.addProperty("tick", hub.tick);
-        h.add("tps", d.get("tps"));
+        h.add("tps", tpsNow());
+        h.addProperty("mode", hub.mode());
         health = h.toString();
     }
 
@@ -354,6 +391,17 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
         }
         if (hub == null) {
             sender.sendMessage(Component.text("мост не запущен: " + disabledReason, NamedTextColor.RED));
+            return true;
+        }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("mode")) {
+            if (args.length == 1) {
+                sender.sendMessage(Component.text("режим: " + Protocol.modeLabel(hub.mode()) + " " + hub.modeState(), NamedTextColor.AQUA));
+                return true;
+            }
+            maincraft.bridge.hub.ControlResult r = hub.setMode(args[1].toLowerCase(java.util.Locale.ROOT), "command");
+            if (!r.ok()) sender.sendMessage(Component.text("режим: clean или show", NamedTextColor.RED));
+            else sender.sendMessage(Component.text("режим: " + Protocol.modeLabel(hub.mode()) + (r.error() != null ? " (уборка: " + r.error() + ")" : ""),
+                    "show".equals(hub.mode()) ? NamedTextColor.GOLD : NamedTextColor.GREEN));
             return true;
         }
         Player p = sampler.streamer();

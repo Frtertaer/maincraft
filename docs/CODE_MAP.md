@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 243 · функций: 2457 · рёбер вызова: 2687
+Файлов: 243 · функций: 2479 · рёбер вызова: 2723
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -449,13 +449,13 @@ _нет функций_
 | `round1` | 334–336 | 3 |  |
 | `stateToText` | 338–340 | 1 |  |
 
-## app/src/main/index.ts · 364 строк
+## app/src/main/index.ts · 365 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `send` | 34–36 | 1 |  |
 | `createWindow` | 38–75 |  |  |
-| `bootstrap` | 77–338 |  | `aiTest.ts:testAi`, `bridge.ts:normalizeBridgeUrl`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send` +2 |
+| `bootstrap` | 77–339 |  | `aiTest.ts:testAi`, `bridge.ts:normalizeBridgeUrl`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send` +2 |
 | `settings` | 92–92 | 3 |  |
 | `settingsView` | 119–123 | 1 | `settings` |
 | `ensureServerRunning` | 162–186 | 1 | `cleanup`, `onStatus` |
@@ -525,29 +525,31 @@ _нет функций_
 | `BotManager.say` | 335–337 |  | `BotManager.send` |
 | `BotManager.command` | 339–341 |  | `BotManager.send` |
 
-## app/src/main/services/bridge.ts · 279 строк
+## app/src/main/services/bridge.ts · 332 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `get` | 23–23 |  |  |
-| `normalizeBridgeUrl` | 40–54 | 2 |  |
-| `parseBridgeToken` | 62–75 | 3 |  |
-| `num` | 77–77 | 3 |  |
-| `BridgeService.constructor` | 89–95 |  |  |
-| `BridgeService.now` | 97–99 | 4 |  |
-| `BridgeService.claims` | 101–109 | 1 | `parseBridgeToken` |
-| `BridgeService.status` | 111–140 | 5 | `BridgeService.claims` |
-| `BridgeService.setUrl` | 142–146 | 1 | `BridgeService.status`, `normalizeBridgeUrl` |
-| `BridgeService.setToken` | 148–159 | 1 | `BridgeService.now`, `BridgeService.status`, `parseBridgeToken` |
-| `BridgeService.connect` | 161–187 |  | `BridgeService.now`, `BridgeService.onMessage`, `BridgeService.onState`, `BridgeService.status`, `BridgeService.stopClient`, `parseBridgeToken` |
-| `BridgeService.disconnect` | 189–195 |  | `BridgeService.emitStatus`, `BridgeService.status`, `BridgeService.stopClient` |
-| `BridgeService.chaos` | 197–214 |  |  |
-| `BridgeService.dispose` | 216–219 |  | `BridgeService.stopClient` |
-| `BridgeService.emitStatus` | 221–224 | 3 | `BridgeService.now`, `BridgeService.status` |
-| `BridgeService.stopClient` | 226–232 | 3 |  |
-| `BridgeService.onState` | 234–243 | 1 | `BridgeService.emitStatus`, `num` |
-| `BridgeService.onMessage` | 245–255 | 1 | `BridgeService.flush`, `num` |
-| `BridgeService.flush` | 258–277 | 1 | `BridgeService.emitStatus`, `BridgeService.now`, `num` |
+| `normalizeBridgeUrl` | 42–56 | 2 |  |
+| `parseBridgeToken` | 64–77 | 3 |  |
+| `num` | 79–79 | 3 |  |
+| `readServerMode` | 82–92 | 3 |  |
+| `BridgeService.constructor` | 105–111 |  |  |
+| `BridgeService.now` | 113–115 | 4 |  |
+| `BridgeService.claims` | 117–125 | 1 | `parseBridgeToken` |
+| `BridgeService.status` | 127–157 | 5 | `BridgeService.claims` |
+| `BridgeService.setUrl` | 159–163 | 1 | `BridgeService.status`, `normalizeBridgeUrl` |
+| `BridgeService.setToken` | 165–176 | 1 | `BridgeService.now`, `BridgeService.status`, `parseBridgeToken` |
+| `BridgeService.connect` | 178–204 |  | `BridgeService.now`, `BridgeService.onMessage`, `BridgeService.onState`, `BridgeService.status`, `BridgeService.stopClient`, `parseBridgeToken` |
+| `BridgeService.disconnect` | 206–212 |  | `BridgeService.emitStatus`, `BridgeService.status`, `BridgeService.stopClient` |
+| `BridgeService.chaos` | 214–231 |  |  |
+| `BridgeService.setMode` | 234–253 |  | `BridgeService.emitStatus`, `readServerMode` |
+| `BridgeService.dispose` | 255–258 |  | `BridgeService.stopClient` |
+| `BridgeService.emitStatus` | 260–263 | 5 | `BridgeService.now`, `BridgeService.status` |
+| `BridgeService.stopClient` | 265–272 | 3 |  |
+| `BridgeService.onState` | 274–289 | 1 | `BridgeService.emitStatus`, `num`, `readServerMode` |
+| `BridgeService.onMessage` | 291–308 | 1 | `BridgeService.emitStatus`, `BridgeService.flush`, `num`, `readServerMode` |
+| `BridgeService.flush` | 311–330 | 1 | `BridgeService.emitStatus`, `BridgeService.now`, `num` |
 
 ## app/src/main/services/feed.ts · 23 строк
 
@@ -637,12 +639,12 @@ _нет функций_
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
 | `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
 
-## app/src/preload/index.ts · 91 строк
+## app/src/preload/index.ts · 92 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `call` | 6–10 |  |  |
-| `on` | 79–87 |  |  |
+| `on` | 80–88 |  |  |
 
 ## app/src/renderer/src/App.tsx · 174 строк
 
@@ -762,7 +764,7 @@ _нет функций_
 | `updateSettings` | 154–158 | 6 |  |
 | `reloadCharacters` | 160–163 | 1 |  |
 | `reloadCommands` | 165–167 |  |  |
-| `attempt` | 171–180 | 22 | `toast` |
+| `attempt` | 171–180 | 23 | `toast` |
 | `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
 | `SpeechQueue.next` | 198–216 | 1 |  |
 | `isBotActive` | 221–223 | 6 |  |
@@ -816,27 +818,28 @@ _нет функций_
 | `stop` | 59–63 | 1 |  |
 | `show` | 65–89 |  | `sandbox-core.js:frameOf` |
 
-## app/src/renderer/src/live/store.ts · 214 строк
+## app/src/renderer/src/live/store.ts · 225 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `hasBridge` | 55–55 | 3 |  |
-| `log` | 74–74 | 4 | `model.ts:withLog` |
-| `onWorker` | 76–95 | 1 | `log` |
-| `ensureWorker` | 97–105 | 1 | `onWorker` |
-| `hookBridge` | 107–124 | 3 | `hasBridge`, `log` |
-| `setMode` | 136–148 |  | `disconnect`, `hasBridge`, `hookBridge`, `model.ts:emptyLive`, `refreshLink`, `stop` |
-| `start` | 150–156 |  | `ensureWorker`, `model.ts:emptyLive` |
-| `stop` | 158–161 | 1 |  |
-| `pause` | 163–167 |  |  |
-| `setSpeed` | 169–172 |  |  |
-| `donate` | 174–179 |  | `log` |
-| `refreshLink` | 181–185 | 2 | `hasBridge`, `hookBridge` |
-| `saveUrl` | 187–189 | 1 |  |
-| `saveToken` | 191–193 | 1 |  |
-| `connect` | 195–201 |  | `hookBridge`, `model.ts:emptyLive` |
-| `disconnect` | 203–205 | 1 |  |
-| `chaos` | 207–211 |  | `log` |
+| `hasBridge` | 57–57 | 3 |  |
+| `log` | 76–76 | 5 | `model.ts:withLog` |
+| `onWorker` | 78–97 | 1 | `log` |
+| `ensureWorker` | 99–107 | 1 | `onWorker` |
+| `hookBridge` | 109–126 | 3 | `hasBridge`, `log` |
+| `setMode` | 138–150 | 1 | `disconnect`, `hasBridge`, `hookBridge`, `model.ts:emptyLive`, `refreshLink`, `stop` |
+| `start` | 152–158 |  | `ensureWorker`, `model.ts:emptyLive` |
+| `stop` | 160–163 | 1 |  |
+| `pause` | 165–169 |  |  |
+| `setSpeed` | 171–174 |  |  |
+| `donate` | 176–181 |  | `log` |
+| `refreshLink` | 183–187 | 2 | `hasBridge`, `hookBridge` |
+| `saveUrl` | 189–191 | 1 |  |
+| `saveToken` | 193–195 | 1 |  |
+| `connect` | 197–203 |  | `hookBridge`, `model.ts:emptyLive` |
+| `disconnect` | 205–207 | 1 |  |
+| `chaos` | 209–213 |  | `log` |
+| `setServerMode` | 215–222 | 1 | `log`, `setMode` |
 
 ## app/src/renderer/src/live/warden-core.js · 183 строк
 
@@ -977,21 +980,23 @@ _нет функций_
 | `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
 | `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
 
-## app/src/renderer/src/pages/Stream.tsx · 580 строк
+## app/src/renderer/src/pages/Stream.tsx · 632 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fmtTime` | 59–62 | 1 |  |
-| `ModeSwitch` | 64–77 |  | `store.ts:attempt` |
-| `SandboxControls` | 79–121 |  | `fmtTime` |
-| `LiveControls` | 123–191 |  | `bridge.ts:BridgeService.setToken`, `bridge.ts:BridgeService.setUrl`, `store.ts:attempt`, `store.ts:saveToken`, `store.ts:saveUrl` |
-| `Hud` | 193–250 |  |  |
-| `OrderRow` | 252–268 |  |  |
-| `DonationForm` | 270–319 |  | `send` |
-| `send` | 277–283 | 1 |  |
-| `LiveChaosForm` | 321–436 |  | `store.ts:attempt` |
-| `Feeds` | 438–525 |  |  |
-| `StreamPage` | 527–579 |  | `store.ts:refreshLink` |
+| `fmtTime` | 60–63 | 1 |  |
+| `ModeSwitch` | 65–78 |  | `store.ts:attempt` |
+| `SandboxControls` | 80–122 |  | `fmtTime` |
+| `ServerModeBar` | 125–170 |  | `run` |
+| `run` | 133–144 | 1 | `store.ts:attempt`, `store.ts:setServerMode` |
+| `LiveControls` | 172–241 |  | `bridge.ts:BridgeService.setToken`, `bridge.ts:BridgeService.setUrl`, `store.ts:attempt`, `store.ts:saveToken`, `store.ts:saveUrl` |
+| `Hud` | 243–300 |  |  |
+| `OrderRow` | 302–318 |  |  |
+| `DonationForm` | 320–369 |  | `send` |
+| `send` | 327–333 | 1 |  |
+| `LiveChaosForm` | 371–488 |  | `store.ts:attempt` |
+| `Feeds` | 490–577 |  |  |
+| `StreamPage` | 579–631 |  | `store.ts:refreshLink` |
 
 ## app/src/renderer/src/pages/Warden.tsx · 423 строк
 
@@ -1049,7 +1054,7 @@ _нет функций_
 | `foods` | 74–76 | 1 |  |
 | `composePersona` | 78–102 |  | `foods`, `level`, `list` |
 
-## app/src/shared/types.ts · 415 строк
+## app/src/shared/types.ts · 440 строк
 
 _нет функций_
 
@@ -1466,7 +1471,7 @@ _нет функций_
 | `world` | 8–11 |  |  |
 | `near` | 13–13 |  |  |
 
-## modules/bridge/conformance/conformance.mjs · 233 строк
+## modules/bridge/conformance/conformance.mjs · 261 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1476,12 +1481,13 @@ _нет функций_
 | `Probe.receive` | 52–76 | 1 | `protocol.js:decode`, `protocol.js:unpack`, `protocol.js:utf8Length` |
 | `Probe.send` | 78–80 | 2 |  |
 | `Probe.hello` | 82–84 | 1 | `Probe.send` |
-| `Probe.waitFor` | 86–94 | 1 | `sleep` |
+| `Probe.waitFor` | 86–94 | 2 | `sleep` |
 | `Probe.waitClosed` | 96–100 | 1 | `sleep` |
 | `Probe.close` | 102–108 | 1 |  |
-| `runConformance` | 118–209 | 1 | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `check`, `probe`, `sleep` |
+| `runConformance` | 118–237 | 1 | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `ackOf`, `check`, `probe`, `sleep` |
 | `check` | 120–120 | 1 |  |
 | `probe` | 122–126 | 1 | `Probe.open` |
+| `ackOf` | 167–167 | 1 | `Probe.waitFor` |
 
 ## modules/bridge/src/client.js · 253 строк
 
@@ -1500,68 +1506,77 @@ _нет функций_
 | `BridgeClient.closed` | 215–236 | 2 | `BridgeClient.clearTimers`, `BridgeClient.connect`, `BridgeClient.setState` |
 | `BridgeClient.control` | 242–251 |  | `BridgeClient.raw` |
 
-## modules/bridge/src/hub.js · 453 строк
+## modules/bridge/src/hub.js · 534 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `BridgeHub.constructor` | 44–79 |  |  |
-| `BridgeHub.open` | 84–101 |  |  |
-| `BridgeHub.message` | 104–127 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
-| `BridgeHub.closed` | 130–140 | 2 |  |
-| `BridgeHub.drop` | 142–146 | 4 | `BridgeHub.closed` |
-| `BridgeHub.hello` | 148–234 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
-| `BridgeHub.direct` | 239–242 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
-| `BridgeHub.error` | 244–249 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
-| `BridgeHub.publish` | 252–269 | 1 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
-| `BridgeHub.world` | 272–276 |  | `BridgeHub.publish` |
-| `BridgeHub.keyframeItems` | 279–286 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
-| `BridgeHub.flush` | 289–322 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
-| `BridgeHub.send` | 328–349 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
-| `out` | 334–340 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
-| `BridgeHub.write` | 351–355 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
-| `BridgeHub.control` | 359–402 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `finish`, `protocol.js:canWrite` |
-| `finish` | 387–392 | 1 | `BridgeHub.ack`, `normalizeResult` |
-| `BridgeHub.ack` | 405–409 | 3 | `BridgeHub.direct` |
-| `BridgeHub.sweep` | 414–432 |  | `BridgeHub.ack`, `BridgeHub.drop` |
-| `BridgeHub.summary` | 434–442 |  |  |
-| `normalizeResult` | 445–450 | 1 |  |
+| `BridgeHub.constructor` | 48–87 |  |  |
+| `BridgeHub.initMode` | 92–95 |  |  |
+| `BridgeHub.onMode` | 98–100 |  |  |
+| `BridgeHub.mode` | 102–104 |  |  |
+| `BridgeHub.isShow` | 106–108 | 1 |  |
+| `BridgeHub.modeState` | 111–113 | 1 | `protocol.js:modeLabel` |
+| `BridgeHub.setMode` | 119–137 | 1 | `BridgeHub.modeState`, `BridgeHub.publish` |
+| `BridgeHub.open` | 142–159 |  |  |
+| `BridgeHub.message` | 162–186 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
+| `BridgeHub.closed` | 189–199 | 2 |  |
+| `BridgeHub.drop` | 201–205 | 4 | `BridgeHub.closed` |
+| `BridgeHub.hello` | 207–294 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
+| `BridgeHub.direct` | 299–302 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
+| `BridgeHub.error` | 304–309 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
+| `BridgeHub.publish` | 312–329 | 2 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
+| `BridgeHub.world` | 332–336 |  | `BridgeHub.publish` |
+| `BridgeHub.keyframeItems` | 339–346 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
+| `BridgeHub.flush` | 349–382 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
+| `BridgeHub.send` | 388–409 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
+| `out` | 394–400 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
+| `BridgeHub.write` | 411–415 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
+| `BridgeHub.control` | 419–466 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `BridgeHub.isShow`, `BridgeHub.remember`, `BridgeHub.setMode`, `BridgeHub.settleNow`, `finish`, `protocol.js:canWrite` |
+| `finish` | 451–456 | 1 | `BridgeHub.ack`, `normalizeResult` |
+| `BridgeHub.remember` | 469–474 | 2 |  |
+| `BridgeHub.settleNow` | 477–482 | 1 | `BridgeHub.ack`, `BridgeHub.remember`, `normalizeResult` |
+| `BridgeHub.ack` | 485–489 | 4 | `BridgeHub.direct` |
+| `BridgeHub.sweep` | 494–512 |  | `BridgeHub.ack`, `BridgeHub.drop` |
+| `BridgeHub.summary` | 514–523 |  |  |
+| `normalizeResult` | 526–531 | 2 |  |
 
-## modules/bridge/src/index.js · 33 строк
+## modules/bridge/src/index.js · 37 строк
 
 _нет функций_
 
-## modules/bridge/src/protocol.js · 302 строк
+## modules/bridge/src/protocol.js · 315 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ProtocolError.constructor` | 67–70 |  |  |
-| `channelOf` | 76–78 | 1 |  |
-| `grantedChannels` | 81–92 | 1 |  |
-| `canWrite` | 94–96 | 1 |  |
-| `envelope` | 99–101 | 3 |  |
-| `encode` | 103–105 | 3 |  |
-| `encodeBatch` | 108–110 | 1 |  |
-| `utf8Length` | 113–125 | 5 |  |
-| `decode` | 131–147 | 5 |  |
-| `unpack` | 150–152 | 3 |  |
-| `q2` | 162–162 | 1 |  |
-| `q1` | 163–163 | 1 |  |
-| `quantizeEntity` | 166–178 | 1 | `q1`, `q2` |
-| `entityDelta` | 181–191 | 1 |  |
-| `WorldTracker.constructor` | 198–200 |  |  |
-| `WorldTracker.update` | 203–220 |  | `entityDelta`, `quantizeEntity` |
-| `WorldTracker.list` | 222–224 |  |  |
-| `splitKeyframe` | 231–249 | 1 | `utf8Length` |
-| `WorldState.constructor` | 256–263 |  |  |
-| `WorldState.applyKeyframe` | 265–283 |  |  |
-| `WorldState.applyDelta` | 285–296 |  |  |
-| `WorldState.list` | 298–300 |  |  |
+| `modeLabel` | 49–51 | 1 |  |
+| `ProtocolError.constructor` | 80–83 |  |  |
+| `channelOf` | 89–91 | 1 |  |
+| `grantedChannels` | 94–105 | 1 |  |
+| `canWrite` | 107–109 | 1 |  |
+| `envelope` | 112–114 | 3 |  |
+| `encode` | 116–118 | 3 |  |
+| `encodeBatch` | 121–123 | 1 |  |
+| `utf8Length` | 126–138 | 5 |  |
+| `decode` | 144–160 | 5 |  |
+| `unpack` | 163–165 | 3 |  |
+| `q2` | 175–175 | 1 |  |
+| `q1` | 176–176 | 1 |  |
+| `quantizeEntity` | 179–191 | 1 | `q1`, `q2` |
+| `entityDelta` | 194–204 | 1 |  |
+| `WorldTracker.constructor` | 211–213 |  |  |
+| `WorldTracker.update` | 216–233 |  | `entityDelta`, `quantizeEntity` |
+| `WorldTracker.list` | 235–237 |  |  |
+| `splitKeyframe` | 244–262 | 1 | `utf8Length` |
+| `WorldState.constructor` | 269–276 |  |  |
+| `WorldState.applyKeyframe` | 278–296 |  |  |
+| `WorldState.applyDelta` | 298–309 |  |  |
+| `WorldState.list` | 311–313 |  |  |
 
-## modules/bridge/src/server.js · 42 строк
+## modules/bridge/src/server.js · 44 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startBridgeServer` | 19–37 |  | `token.js:verifyToken` |
+| `startBridgeServer` | 20–39 |  | `token.js:verifyToken` |
 
 ## modules/bridge/src/token.js · 68 строк
 
@@ -1599,7 +1614,7 @@ _нет функций_
 | `WsServer.listen` | 346–356 |  |  |
 | `WsServer.close` | 358–362 |  | `close`, `persona.js:r` |
 
-## modules/bridge/test/client.test.mjs · 214 строк
+## modules/bridge/test/client.test.mjs · 215 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1608,20 +1623,20 @@ _нет функций_
 | `token` | 16–16 |  |  |
 | `worldAt` | 17–17 | 1 |  |
 | `serverTick` | 20–26 |  | `worldAt` |
-| `fakeTimers` | 119–145 |  | `run` |
-| `run` | 132–143 | 1 |  |
-| `DeadWS.constructor` | 151–155 |  |  |
-| `DeadWS.close` | 156–156 |  |  |
-| `DeadWS.send` | 157–157 |  |  |
-| `SilentWS.constructor` | 174–189 |  |  |
-| `SilentWS.send` | 190–192 |  |  |
-| `SilentWS.close` | 193–196 |  |  |
+| `fakeTimers` | 120–146 |  | `run` |
+| `run` | 133–144 | 1 |  |
+| `DeadWS.constructor` | 152–156 |  |  |
+| `DeadWS.close` | 157–157 |  |  |
+| `DeadWS.send` | 158–158 |  |  |
+| `SilentWS.constructor` | 175–190 |  |  |
+| `SilentWS.send` | 191–193 |  |  |
+| `SilentWS.close` | 194–197 |  |  |
 
-## modules/bridge/test/conformance.test.mjs · 41 строк
+## modules/bridge/test/conformance.test.mjs · 42 строк
 
 _нет функций_
 
-## modules/bridge/test/hub.test.mjs · 356 строк
+## modules/bridge/test/hub.test.mjs · 444 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1630,21 +1645,23 @@ _нет функций_
 | `FakeConn.constructor` | 17–21 |  |  |
 | `FakeConn.send` | 22–26 |  |  |
 | `FakeConn.close` | 27–29 |  |  |
-| `FakeConn.take` | 31–35 | 2 | `protocol.js:decode`, `protocol.js:unpack` |
+| `FakeConn.take` | 31–35 | 4 | `protocol.js:decode`, `protocol.js:unpack` |
 | `connect` | 38–43 |  |  |
 | `send` | 45–45 |  |  |
 | `worldAt` | 48–48 | 1 |  |
 | `step` | 50–55 |  | `worldAt` |
 | `absorb` | 147–154 |  | `FakeConn.take` |
 | `pub` | 163–163 |  |  |
-| `acks` | 277–277 |  | `FakeConn.take` |
+| `acks` | 278–278 |  | `FakeConn.take` |
+| `acks` | 368–368 |  | `FakeConn.take` |
+| `notWorld` | 369–369 |  | `FakeConn.take` |
 
-## modules/bridge/test/protocol.test.mjs · 182 строк
+## modules/bridge/test/protocol.test.mjs · 185 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `code` | 27–35 |  | `protocol.js:decode` |
-| `randomWorld` | 86–108 |  |  |
+| `randomWorld` | 89–111 |  |  |
 
 ## modules/bridge/test/token.test.mjs · 63 строк
 
@@ -1929,7 +1946,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 128–131 |  |  |
 | `ytItem` | 195–195 |  |  |
-| `fetch` | 226–230 | 5 |  |
+| `fetch` | 226–230 | 6 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 360 строк
 
@@ -2639,37 +2656,37 @@ _нет функций_
 | `VoteBoard.update` | 210–215 |  |  |
 | `VoteBoard.left` | 218–222 |  |  |
 
-## modules/stream-overlay/src/overlay-renderer.js · 691 строк
+## modules/stream-overlay/src/overlay-renderer.js · 710 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `makeCanvas` | 49–55 | 4 |  |
 | `CachedLayer.constructor` | 59–64 |  | `makeCanvas` |
 | `CachedLayer.ensure` | 66–73 | 10 |  |
-| `roundRect` | 76–84 | 2 |  |
+| `roundRect` | 76–84 | 3 |  |
 | `panel` | 86–93 | 9 | `roundRect` |
 | `fit` | 96–96 | 8 | `widgets.js:fitText` |
-| `OverlayRenderer.constructor` | 105–143 |  | `OverlayRenderer.makeMobSprite`, `OverlayRenderer.setKinds`, `OverlayRenderer.warmFonts` |
-| `OverlayRenderer.warmFonts` | 146–156 | 1 | `makeCanvas` |
-| `OverlayRenderer.setKinds` | 159–162 | 1 | `OverlayRenderer.makeMobSprite` |
-| `OverlayRenderer.makeMobSprite` | 164–175 | 2 | `makeCanvas` |
-| `OverlayRenderer.applyEvent` | 182–228 |  |  |
-| `OverlayRenderer.render` | 235–251 |  | `OverlayRenderer.drawBoard`, `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar`, `OverlayRenderer.drawTaunt`, `OverlayRenderer.drawThreat` +1 |
-| `OverlayRenderer.drawHud` | 253–285 | 1 | `CachedLayer.ensure`, `bar`, `fit`, `panel` |
-| `bar` | 260–270 | 1 |  |
-| `OverlayRenderer.drawMenace` | 287–307 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
-| `OverlayRenderer.drawThreat` | 310–340 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:smooth` |
-| `OverlayRenderer.drawBoard` | 343–433 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `used`, `widgets.js:formatMoney` |
-| `used` | 358–358 | 1 |  |
-| `OverlayRenderer.drawVote` | 436–479 | 1 | `CachedLayer.ensure`, `panel` |
-| `OverlayRenderer.drawTaunt` | 482–501 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
-| `OverlayRenderer.drawRadar` | 503–560 | 1 | `CachedLayer.ensure`, `OverlayRenderer.ring` |
-| `OverlayRenderer.ring` | 562–568 | 1 |  |
-| `OverlayRenderer.donationCard` | 570–608 | 1 | `fit`, `makeCanvas`, `panel`, `widgets.js:formatMoney` |
-| `OverlayRenderer.drawDonations` | 610–630 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
-| `OverlayRenderer.drawCard` | 632–656 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:wrapText` |
-| `OverlayRenderer.drawLog` | 658–673 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
-| `OverlayRenderer.drawCounter` | 675–689 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.constructor` | 105–144 |  | `OverlayRenderer.makeMobSprite`, `OverlayRenderer.setKinds`, `OverlayRenderer.warmFonts` |
+| `OverlayRenderer.warmFonts` | 147–157 | 1 | `makeCanvas` |
+| `OverlayRenderer.setKinds` | 160–163 | 1 | `OverlayRenderer.makeMobSprite` |
+| `OverlayRenderer.makeMobSprite` | 165–176 | 2 | `makeCanvas` |
+| `OverlayRenderer.applyEvent` | 183–232 |  |  |
+| `OverlayRenderer.render` | 239–255 |  | `OverlayRenderer.drawBoard`, `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar`, `OverlayRenderer.drawTaunt`, `OverlayRenderer.drawThreat` +1 |
+| `OverlayRenderer.drawHud` | 257–289 | 1 | `CachedLayer.ensure`, `bar`, `fit`, `panel` |
+| `bar` | 264–274 | 1 |  |
+| `OverlayRenderer.drawMenace` | 291–311 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
+| `OverlayRenderer.drawThreat` | 314–344 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:smooth` |
+| `OverlayRenderer.drawBoard` | 347–437 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `used`, `widgets.js:formatMoney` |
+| `used` | 362–362 | 1 |  |
+| `OverlayRenderer.drawVote` | 440–483 | 1 | `CachedLayer.ensure`, `panel` |
+| `OverlayRenderer.drawTaunt` | 486–505 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawRadar` | 507–564 | 1 | `CachedLayer.ensure`, `OverlayRenderer.ring` |
+| `OverlayRenderer.ring` | 566–572 | 1 |  |
+| `OverlayRenderer.donationCard` | 574–612 | 1 | `fit`, `makeCanvas`, `panel`, `widgets.js:formatMoney` |
+| `OverlayRenderer.drawDonations` | 614–634 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
+| `OverlayRenderer.drawCard` | 636–660 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:wrapText` |
+| `OverlayRenderer.drawLog` | 662–677 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawCounter` | 679–708 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `roundRect` |
 
 ## modules/stream-overlay/src/sandbox-feed.js · 335 строк
 
@@ -3536,33 +3553,35 @@ _нет функций_
 |---|---|---|---|
 | `opt` | 17–20 |  |  |
 
-## scripts/check-invariants.mjs · 206 строк
+## scripts/check-invariants.mjs · 209 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rel` | 35–35 |  |  |
-| `git` | 36–36 |  |  |
-| `walk` | 38–47 |  |  |
-| `isCode` | 49–49 |  |  |
-| `stripCommentsAndStrings` | 52–57 |  |  |
-| `check` | 60–60 |  |  |
-| `runChecks` | 181–195 |  |  |
+| `rel` | 37–37 |  |  |
+| `git` | 38–38 |  |  |
+| `walk` | 40–49 |  |  |
+| `isCode` | 51–51 |  |  |
+| `stripCommentsAndStrings` | 54–59 |  |  |
+| `check` | 62–62 |  |  |
+| `runChecks` | 184–198 |  |  |
 
-## scripts/e2e/app-electron.mjs · 308 строк
-
-| Функция | Строки | ← | Вызывает |
-|---|---|---|---|
-| `main` | 88–294 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:shot`, `electron-harness.mjs:ui`, `stats.js:summarize` |
-| `loop` | 124–134 |  |  |
-
-## scripts/e2e/app-paper.mjs · 190 строк
+## scripts/e2e/app-electron.mjs · 328 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `botView` | 66–74 | 1 |  |
-| `main` | 76–169 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:ui`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `main` | 90–314 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `stats.js:summarize` |
+| `loop` | 126–136 |  |  |
 
-## scripts/e2e/electron-harness.mjs · 180 строк
+## scripts/e2e/app-paper.mjs · 248 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `healthMode` | 73–86 | 2 | `adapters.test.mjs:fetch`, `paper-it.mjs:sleep` |
+| `botView` | 89–97 | 1 |  |
+| `main` | 99–227 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:ui`, `healthMode`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until` +2 |
+| `switchMode` | 128–132 | 1 | `electron-harness.mjs:switchServerMode`, `healthMode` |
+
+## scripts/e2e/electron-harness.mjs · 205 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3582,7 +3601,9 @@ _нет функций_
 | `shot` | 112–116 | 2 |  |
 | `connectLive` | 121–145 | 2 |  |
 | `sendChaos` | 148–158 | 1 |  |
-| `finish` | 161–179 |  | `check` |
+| `switchServerMode` | 165–174 | 2 | `serverModeShown` |
+| `serverModeShown` | 177–183 | 3 |  |
+| `finish` | 186–204 |  | `check` |
 
 ## scripts/gen-code-map.mjs · 495 строк
 
@@ -3626,37 +3647,38 @@ _нет функций_
 | `digest` | 40–40 | 1 |  |
 | `opt` | 61–64 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 715 строк
+## server-pack/scripts/paper-it.mjs · 794 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 53–53 | 5 |  |
-| `until` | 56–64 | 4 | `sleep` |
-| `freePort` | 66–75 | 1 |  |
-| `hdist` | 77–77 | 1 |  |
-| `viewAngle` | 83–91 | 1 |  |
-| `percentile` | 93–99 | 1 |  |
-| `Paper.constructor` | 104–109 |  |  |
-| `Paper.start` | 111–138 | 1 | `persona.js:r` |
-| `onLine` | 125–129 |  |  |
-| `Paper.command` | 140–142 | 3 |  |
-| `Paper.waitLine` | 144–153 | 2 | `until` |
-| `Paper.query` | 156–160 | 1 | `Paper.command`, `Paper.waitLine` |
-| `Paper.stop` | 162–169 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 172–178 | 1 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 180–185 | 1 |  |
-| `prepareServer` | 187–229 | 1 | `sub` |
-| `sub` | 221–224 | 1 |  |
-| `connectBot` | 233–258 | 2 | `fail` |
-| `fail` | 238–243 | 1 |  |
-| `item` | 260–263 | 2 |  |
-| `hotbar` | 264–264 | 1 | `item` |
-| `sameItems` | 265–265 | 1 |  |
-| `countOf` | 266–266 | 1 |  |
-| `main` | 270–706 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `adapters.test.mjs:fetch`, `check`, `cmd`, `conformance.mjs:runConformance`, `connectBot` +18 |
-| `opt` | 272–275 | 1 |  |
-| `check` | 284–287 | 1 |  |
-| `waitFeed` | 372–372 | 1 | `until` |
-| `cmd` | 392–399 | 1 | `sleep` |
-| `invIs` | 506–506 | 1 |  |
-| `worst` | 673–673 | 1 |  |
+| `sleep` | 58–58 | 6 |  |
+| `until` | 61–69 | 4 | `sleep` |
+| `freePort` | 71–80 | 1 |  |
+| `hdist` | 82–82 | 1 |  |
+| `viewAngle` | 88–96 | 1 |  |
+| `percentile` | 98–104 | 1 |  |
+| `Paper.constructor` | 109–114 |  |  |
+| `Paper.start` | 116–143 | 1 | `persona.js:r` |
+| `onLine` | 130–134 |  |  |
+| `Paper.command` | 145–147 | 3 |  |
+| `Paper.waitLine` | 149–158 | 2 | `until` |
+| `Paper.query` | 161–165 | 1 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 167–174 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 177–183 | 1 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 185–190 | 1 |  |
+| `prepareServer` | 192–234 | 1 | `sub` |
+| `sub` | 226–229 | 1 |  |
+| `connectBot` | 238–263 | 2 | `fail` |
+| `fail` | 243–248 | 1 |  |
+| `item` | 265–268 | 2 |  |
+| `hotbar` | 269–269 | 1 | `item` |
+| `sameItems` | 270–270 | 1 |  |
+| `countOf` | 271–271 | 1 |  |
+| `main` | 275–785 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `adapters.test.mjs:fetch`, `check`, `cmd`, `conformance.mjs:runConformance`, `connectBot` +19 |
+| `opt` | 277–280 | 1 |  |
+| `check` | 289–292 | 1 |  |
+| `waitFeed` | 377–377 | 1 | `until` |
+| `cmd` | 397–404 | 1 | `sleep` |
+| `invSnap` | 415–415 | 1 |  |
+| `invIs` | 574–574 | 1 |  |
+| `worst` | 752–752 | 1 |  |

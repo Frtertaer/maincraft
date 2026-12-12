@@ -157,6 +157,31 @@ export async function sendChaos(win, effect) {
   return { ok: line.includes("исполнено"), line };
 }
 
+/**
+ * Режим сервера из панели моста: кнопка «Включить SHOW MODE» / «Вернуть CLEAN RUN» → «Подтвердить: …».
+ * Возвращает момент подтверждения и то, что показывает интерфейс (бейдж и data-server-mode); сверять с сервером —
+ * в самом тесте (хаб или /health).
+ */
+export async function switchServerMode(win, target, { timeoutMs = 8_000 } = {}) {
+  const label = target === "show" ? "SHOW MODE" : "CLEAN RUN";
+  const bar = win.locator(".server-mode");
+  await bar.getByRole("button", { name: target === "show" ? "Включить SHOW MODE" : "Вернуть CLEAN RUN" }).click();
+  const at = Date.now();
+  await bar.getByRole("button", { name: `Подтвердить: ${label}` }).click();
+  await win.waitForFunction((m) => document.querySelector(".server-mode")?.getAttribute("data-server-mode") === m, target, { timeout: timeoutMs }).catch(() => {});
+  const shown = await serverModeShown(win);
+  return { at, ...shown, ok: shown.attr === target && shown.badge === label };
+}
+
+/** Что панель моста показывает о режиме сервера сейчас. */
+export async function serverModeShown(win) {
+  return win.evaluate(() => ({
+    attr: document.querySelector(".server-mode")?.getAttribute("data-server-mode") ?? null,
+    badge: (document.querySelector(".server-mode .badge")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+    note: (document.querySelector(".server-mode-note")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+  }));
+}
+
 /** Итог: печать, JSON-отчёт, код выхода. */
 export function finish({ checks, check, report, launched, aborted, jsonOut }) {
   if (launched) {

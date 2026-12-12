@@ -436,6 +436,7 @@ class BridgeHubTest {
         });
         Setup s = makeHub(controls, BridgeHub.Limits.defaults());
         BridgeHub hub = s.hub;
+        hub.initMode("show", "test"); // команды, меняющие мир, исполняются только в show
         Conn ov = connect(hub, "tok-overlay", "");
         ov.conn.take();
         send(hub, ov.client, "control.chaos", "{\"requestId\":\"o1\",\"effect\":\"nemesis\"}");
@@ -533,6 +534,111 @@ class BridgeHubTest {
             seq = m.get("seq").getAsLong();
         }
         assertEquals(30, tick);
+    }
+
+    @Test
+    void modeCleanByDefaultGatesWorldControlsSwitchIsBroadcastAndRemembered() {
+        List<String> calls = new ArrayList<>();
+        Map<String, ControlHandler> controls = new HashMap<>();
+        controls.put("control.chaos", (d, role, sid) -> {
+            calls.add("chaos:" + d.get("requestId").getAsString());
+            return ControlResult.ok("zombie#1").now();
+        });
+        controls.put("control.director", (d, role, sid) -> {
+            calls.add("director:" + d.get("requestId").getAsString());
+            return ControlResult.ok(null).now();
+        });
+        List<String> changes = new ArrayList<>();
+        Setup s = makeHub(controls, BridgeHub.Limits.defaults());
+        BridgeHub hub = s.hub;
+        hub.onMode((m, src) -> changes.add(m + "/" + src));
+        assertEquals("clean", hub.mode(), "по умолчанию clean");
+
+        Conn ov = connect(hub, "tok-overlay", "");
+        JsonObject w = ov.conn.take().get(0);
+        assertEquals("welcome", w.get("t").getAsString());
+        assertEquals("clean", w.getAsJsonObject("d").get("mode").getAsString());
+        assertTrue(w.getAsJsonObject("d").getAsJsonArray("channels").contains(new com.google.gson.JsonPrimitive("mode")), "оверлей читает канал mode");
+        Conn app = connect(hub, "tok-app", "");
+        assertEquals("clean", app.conn.take().get(0).getAsJsonObject("d").get("mode").getAsString());
+
+        // clean: до обработчиков не доходит ничего, повтор requestId — тот же ack
+        send(hub, app.client, "control.chaos", "{\"requestId\":\"c1\",\"effect\":\"nemesis\"}");
+        send(hub, app.client, "control.director", "{\"requestId\":\"d1\",\"intents\":[]}");
+        send(hub, app.client, "control.chaos", "{\"requestId\":\"c1\",\"effect\":\"nemesis\"}");
+        assertEquals(List.of(
+                "{\"requestId\":\"c1\",\"ok\":false,\"reason\":\"clean_mode\"}",
+                "{\"requestId\":\"d1\",\"ok\":false,\"reason\":\"clean_mode\"}",
+                "{\"requestId\":\"c1\",\"ok\":false,\"reason\":\"clean_mode\"}"), acks(app.conn));
+        assertEquals(List.of(), calls);
+        assertEquals(2, hub.stats.cleanRefused);
+        assertEquals(1, hub.stats.duplicates);
+
+        // переключать может только app; неизвестный режим — bad_mode
+        send(hub, ov.client, "control.mode", "{\"requestId\":\"o1\",\"mode\":\"show\"}");
+        assertEquals(List.of("{\"requestId\":\"o1\",\"ok\":false,\"reason\":\"forbidden\"}"), acks(ov.conn));
+        send(hub, app.client, "control.mode", "{\"requestId\":\"m0\",\"mode\":\"party\"}");
+        assertEquals(List.of("{\"requestId\":\"m0\",\"ok\":false,\"reason\":\"bad_mode\"}"), acks(app.conn));
+        assertEquals("clean", hub.mode());
+        assertEquals(List.of(), changes);
+
+        // в show: ack с состоянием, слушатель, mode.state всем с каналом mode
+        s.clock.t += 1500;
+        send(hub, app.client, "control.mode", "{\"requestId\":\"m1\",\"mode\":\"show\"}");
+        JsonObject ack = JsonParser.parseString(acks(app.conn).get(0)).getAsJsonObject();
+        assertTrue(ack.get("ok").getAsBoolean());
+        JsonObject data = ack.getAsJsonObject("data");
+        assertEquals("show", data.get("mode").getAsString());
+        assertEquals("SHOW MODE", data.get("label").getAsString());
+        assertEquals("control", data.get("source").getAsString());
+        assertEquals(s.clock.t, data.get("since").getAsLong());
+        assertTrue(data.get("changed").getAsBoolean());
+        assertEquals(List.of("show/control"), changes);
+        hub.flush();
+        List<JsonObject> seen = ov.conn.take().stream().filter(m -> !m.get("t").getAsString().startsWith("world.")).toList();
+        assertEquals(1, seen.size(), seen.toString());
+        assertEquals("mode.state", seen.get(0).get("t").getAsString());
+        assertEquals("show", seen.get(0).getAsJsonObject("d").get("mode").getAsString());
+        assertEquals("SHOW MODE", seen.get(0).getAsJsonObject("d").get("label").getAsString());
+        app.conn.take();
+
+        // тот же режим — ok, changed: false, без публикации и слушателя
+        send(hub, app.client, "control.mode", "{\"requestId\":\"m2\",\"mode\":\"show\"}");
+        assertFalse(JsonParser.parseString(acks(app.conn).get(0)).getAsJsonObject().getAsJsonObject("data").get("changed").getAsBoolean());
+        hub.flush();
+        assertEquals(List.of(), ov.conn.take().stream().filter(m -> !m.get("t").getAsString().startsWith("world.")).toList());
+        assertEquals(List.of("show/control"), changes);
+
+        // show: команды доходят до обработчиков; запомненный отказ c1 не исполняется повторно
+        send(hub, app.client, "control.chaos", "{\"requestId\":\"c2\",\"effect\":\"nemesis\"}");
+        send(hub, app.client, "control.chaos", "{\"requestId\":\"c1\",\"effect\":\"nemesis\"}");
+        assertEquals(List.of(
+                "{\"requestId\":\"c2\",\"ok\":true,\"reason\":null,\"target\":\"zombie#1\"}",
+                "{\"requestId\":\"c1\",\"ok\":false,\"reason\":\"clean_mode\"}"), acks(app.conn));
+        assertEquals(List.of("chaos:c2"), calls);
+
+        // обратно в clean командой сервера: слушатель зовётся (плагин убирает воздействия), команды снова отклоняются
+        ControlResult r = hub.setMode("clean", "command");
+        assertTrue(r.ok());
+        assertEquals(List.of("show/control", "clean/command"), changes);
+        send(hub, app.client, "control.director", "{\"requestId\":\"d2\",\"intents\":[]}");
+        assertEquals(List.of("{\"requestId\":\"d2\",\"ok\":false,\"reason\":\"clean_mode\"}"), acks(app.conn));
+        assertEquals(List.of("chaos:c2"), calls);
+        JsonObject sum = hub.summary();
+        assertEquals("clean", sum.get("mode").getAsString());
+        assertEquals(3, sum.get("cleanRefused").getAsLong());
+        assertEquals(2, sum.get("modeChanges").getAsLong());
+
+        // ошибка уборки не отменяет смену режима и видна в ack
+        hub.onMode((m, src) -> {
+            throw new IllegalStateException("мир занят");
+        });
+        send(hub, app.client, "control.mode", "{\"requestId\":\"m3\",\"mode\":\"show\"}");
+        JsonObject a3 = JsonParser.parseString(acks(app.conn).get(0)).getAsJsonObject();
+        assertTrue(a3.get("ok").getAsBoolean());
+        assertEquals("мир занят", a3.get("error").getAsString());
+        assertEquals("show", hub.mode());
+        assertThrows(IllegalArgumentException.class, () -> hub.initMode("party", "config"));
     }
 
     static List<String> acks(FakeConn conn) {

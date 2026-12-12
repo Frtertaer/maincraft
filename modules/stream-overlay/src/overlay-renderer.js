@@ -121,6 +121,7 @@ export class OverlayRenderer {
     this.taunt = null;
     this.tauntSeq = 0;
     this.scene = null;
+    this.serverMode = null; // "clean" | "show" | null (нет живого моста): плашка CLEAN RUN / SHOW MODE
     this.lastNow = 0;
     this.counts = { taunts: 0, cards: 0, threats: 0, scenes: 0 };
     this.layers = {
@@ -221,6 +222,9 @@ export class OverlayRenderer {
       case "scene":
         this.scene = { scene: ev.scene, deep: ev.deep };
         this.counts.scenes++;
+        break;
+      case "mode":
+        this.serverMode = ev.mode === "show" || ev.mode === "clean" ? ev.mode : null;
         break;
       default:
         break;
@@ -675,11 +679,26 @@ export class OverlayRenderer {
   drawCounter(ctx) {
     const h = this.hud;
     const sc = this.scene;
-    const layer = this.layers.counter.ensure(`${h.deaths}|${h.attempts}|${sc?.scene}|${sc?.deep}`, (c, w, ht) => {
+    const mode = this.serverMode;
+    const layer = this.layers.counter.ensure(`${h.deaths}|${h.attempts}|${sc?.scene}|${sc?.deep}|${mode}`, (c, w, ht) => {
       panel(c, 2, 2, w - 4, ht - 4);
+      let room = w - 44;
+      if (mode) {
+        // режим сервера: честный забег или шоу — зритель видит, вмешиваются ли в игру
+        const label = mode === "show" ? "SHOW MODE" : "CLEAN RUN";
+        c.font = `700 14px ${FONT}`;
+        const pw = Math.ceil(c.measureText(label).width) + 20;
+        const px = w - pw - 14;
+        roundRect(c, px, 14, pw, 24, 12);
+        c.fillStyle = mode === "show" ? "rgba(242, 165, 58, 0.25)" : "rgba(62, 207, 142, 0.22)";
+        c.fill();
+        c.fillStyle = mode === "show" ? "#ffc46e" : "#3ecf8e";
+        c.fillText(label, px + 10, 31);
+        room = px - 30;
+      }
       c.font = `700 26px ${FONT}`;
       c.fillStyle = "#fff";
-      c.fillText(`Смерти: ${h.deaths}`, 22, 40);
+      c.fillText(fit(c, `Смерти: ${h.deaths}`, room), 22, 40);
       c.font = `600 18px ${FONT}`;
       c.fillStyle = "rgba(255,255,255,0.75)";
       const scene = sc ? ` • сцена ${sc.scene}${sc.deep ? " • тьма" : ""}` : "";

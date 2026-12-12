@@ -295,6 +295,21 @@ export interface BridgeStatus {
   sessionId: string | null
   channels: string[]
   stats: BridgeLinkStats | null
+  /** Server mode while the link is open (welcome, then mode.state); null when not connected. */
+  serverMode: BridgeServerMode | null
+}
+
+/** clean — honest run: the server refuses every world-changing command; show — Director, effects, donations. */
+export type ServerModeName = 'clean' | 'show'
+
+export interface BridgeServerMode {
+  mode: ServerModeName
+  /** Indicator text: CLEAN RUN or SHOW MODE. */
+  label: string
+  /** When the server switched to it, ms Unix (null until a mode.state arrives). */
+  since: number | null
+  /** Who switched it: config, env, control, command, … */
+  source: string | null
 }
 
 /** An entity of the bridge world (type is the Minecraft entity type, e.g. "zombie"). */
@@ -329,6 +344,14 @@ export interface BridgeAck {
   requestId: string
   ok: boolean
   reason: string | null
+}
+
+export interface BridgeModeAck extends BridgeAck {
+  /** Mode after the command (null on refusal). */
+  mode: ServerModeName | null
+  changed: boolean
+  /** Cleanup error on the server (the mode is switched anyway). */
+  error: string | null
 }
 
 export interface MaincraftEvents {
@@ -409,6 +432,8 @@ export interface MaincraftApi {
     disconnect(): Promise<BridgeStatus>
     /** control.chaos: an effect from the catalog; resolves with the server's ack. */
     chaos(effect: string, params: Record<string, string | number>, amount?: number): Promise<BridgeAck>
+    /** control.mode: clean or show; switching to clean removes everything viewers and the Director added. */
+    setMode(mode: ServerModeName): Promise<BridgeModeAck>
   }
   on<E extends keyof MaincraftEvents>(event: E, listener: (payload: MaincraftEvents[E]) => void): Unsubscribe
 }

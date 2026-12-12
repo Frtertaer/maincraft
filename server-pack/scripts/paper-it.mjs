@@ -17,12 +17,17 @@
  *   1. conformance.mjs — тот же набор, что для моста на Node (отказы 4401/4400, роли, keyframe, ping, частота,
  *      повтор requestId, resume, телеметрия, конверты);
  *   2. world.* и bot.status совпадают с тем, что видит бот; /health;
+ *  2b. режим: сервер стартует в clean (welcome, /health, telemetry.server); в clean все 6 воздействий и
+ *      control.director → clean_mode, бот не видит ничего нового; control.mode show → mode.state;
  *   3. nemesis — в кольце 14–24 блока, вне взгляда бота, имя донатера, здоровье ×hpMul, флаги CHAOS|NEMESIS;
  *   4. boss_mutation — свечение видно боту, эффекты есть на сервере, моб охотится на стримера;
  *   5. taunt — строка в чате бота, надпись над мобом и её снятие через 4 с;
  *   6. menace_surge — бот видит ровно столько новых мобов, сколько в ack, все в кольце и вне взгляда;
+ *      /bridge mode clean посреди трёх немезид и мутации: бот видит, как немезиды исчезли, мутация снята
+ *      (ended, причина clean_mode), следующее воздействие отклоняется; обратно в show из приложения;
  *   7. inventory_curse — гнилая еда и возврат тех же предметов в те же слоты; снятие при выходе игрока;
  *      перемешанный хотбар (защищённый предмет на месте) и восстановление порядка;
+ *      переход в clean посреди проклятия возвращает предметы сразу (ended, причина clean_mode);
  *   8. warden_lure — Варден (/summon) идёт к точке приманки;
  *   9. нагрузка: 40 мобов вокруг стримера 60 с — время моста за тик (бюджет p99 < 2 мс), TPS, поток world.delta;
  *  10. телеметрия, исполнение воздействий ≤ 25 мс после прогрева, /bridge; чистая остановка (клиентам 1001).
@@ -398,6 +403,51 @@ async function main() {
       return a;
     };
 
+    // ---------------------------------------------------------------- 2b. режим clean (по умолчанию): мир не меняется
+    const telClean = await waitFeed((m) => m.t === "telemetry.server" && typeof m.d.mode === "string", 3000);
+    check(
+      "режим при запуске: clean в welcome (app, tool), /health и telemetry.server",
+      app.welcome?.mode === "clean" && tool.welcome?.mode === "clean" && health.body.mode === "clean" && telClean?.d.mode === "clean",
+      { app: app.welcome?.mode, tool: tool.welcome?.mode, health: health.body.mode, telemetry: telClean?.d.mode },
+    );
+    let tClean = Date.now();
+    let fromClean = feed.length;
+    const invSnap = () => JSON.stringify(bot.inventory.slots.map((it) => (it ? [it.name, it.count] : null)));
+    const invClean = invSnap();
+    const refusedClean = [];
+    for (const [effect, params] of [
+      ["nemesis", { kind: "vindicator", donor: "IT_Clean", name: "IT_Clean", hpMul: 2 }],
+      ["menace_surge", { amount: 0.3 }],
+      ["taunt", { text: "clean run?", donor: "IT_Clean" }],
+      ["boss_mutation", { archetype: "berserker", duration: 30 }],
+      ["inventory_curse", { variant: "shuffle_hotbar", duration: 10 }],
+      ["warden_lure", {}],
+    ]) {
+      const a = await cmd(effect, params);
+      refusedClean.push(`${effect}:${a.ok ? "ok" : a.reason}`);
+    }
+    check("clean: все 6 воздействий → clean_mode", refusedClean.every((r) => r.endsWith(":clean_mode")), refusedClean.join(", "));
+    const dirClean = await app.control("control.director", { intents: [{ id: bot.entity.id, intent: "rush" }] });
+    check("clean: control.director → clean_mode", dirClean.ok === false && dirClean.reason === "clean_mode", dirClean);
+    await sleep(1500);
+    const appeared = obs.spawns.filter((x) => x.at >= tClean && x.name !== "player");
+    const chatClean = obs.chat.filter((c) => c.at >= tClean);
+    check(
+      "clean: бот не видит новых сущностей, чат и инвентарь без изменений, chaos.event нет",
+      appeared.length === 0 && chatClean.length === 0 && invSnap() === invClean && !feed.slice(fromClean).some((x) => x.m.t === "chaos.event"),
+      { appeared: appeared.map((x) => x.name), chat: chatClean.map((c) => c.text), inv: invSnap() === invClean },
+    );
+    fromClean = feed.length;
+    const toShow = await app.control("control.mode", { mode: "show" });
+    const shown = await waitFeed((m) => m.t === "mode.state" && m.d.mode === "show", 3000, fromClean);
+    check(
+      "control.mode show: ack ok, mode.state всем (источник control)",
+      toShow.ok === true && toShow.data?.mode === "show" && toShow.data?.changed === true && shown?.d.label === "SHOW MODE" && shown?.d.source === "control",
+      { ack: toShow, state: shown?.d },
+    );
+    const telShow = await waitFeed((m) => m.t === "telemetry.server" && m.d.mode === "show", 3000, fromClean);
+    check("telemetry.server: mode show", telShow, telShow?.d);
+
     // ---------------------------------------------------------------- 3. nemesis
     let tCmd = Date.now();
     const nem = await cmd("nemesis", { kind: "vindicator", donor: "IT_Donor", hpMul: 2 });
@@ -493,6 +543,24 @@ async function main() {
       more.every((m) => m.ok && m.inSight === false && m.dist >= 13.25 && m.dist <= 24.75 && m.ang > VIEW_HALF_DEG - 0.5),
       more,
     );
+
+    // переход в clean командой консоли: всё, что внесли зрители, исчезает из мира сразу
+    const mut2 = await cmd("boss_mutation", { archetype: "stalker", duration: 120 });
+    const alive = obs.spawns.filter((x) => x.at >= tCmd && ["pillager", "spider", "enderman"].includes(x.name) && bot.entities[x.id]);
+    let fromMode = feed.length;
+    const tMode = Date.now();
+    server.command("bridge mode clean");
+    const toClean = await waitFeed((m) => m.t === "mode.state" && m.d.mode === "clean", 3000, fromMode);
+    const allGone = await until(() => alive.every((x) => obs.gone.some((g) => g.id === x.id && g.at >= tMode)), 3000);
+    const mutCleaned = await waitFeed((m) => m.t === "chaos.event" && m.d.status === "ended" && m.d.effect === "boss_mutation" && m.d.reason === "clean_mode", 3000, fromMode);
+    check("/bridge mode clean: mode.state CLEAN RUN, источник command", toClean?.d.label === "CLEAN RUN" && toClean?.d.source === "command", toClean?.d);
+    check("переход в clean: бот видит, как исчезли все 3 немезиды", mut2.ok && alive.length === 3 && allGone, { mutation: mut2.ok, alive: alive.map((x) => x.name), gone: obs.gone.filter((g) => g.at >= tMode).map((g) => g.name) });
+    check("переход в clean: мутация снята, chaos.event ended с причиной clean_mode", mutCleaned, mutCleaned?.d);
+    const afterClean = await cmd("nemesis", { kind: "zombie", name: "IT after clean" });
+    check("после перехода в clean воздействие снова отклоняется", afterClean.ok === false && afterClean.reason === "clean_mode", afterClean);
+    fromMode = feed.length;
+    const backShow = await app.control("control.mode", { mode: "show" });
+    check("обратно в show из приложения", backShow.ok && backShow.data?.mode === "show" && (await waitFeed((m) => m.t === "mode.state" && m.d.mode === "show", 3000, fromMode)), backShow);
     server.command("kill @e[type=!minecraft:player]");
     await sleep(500);
 
@@ -546,6 +614,17 @@ async function main() {
     check("rotten_food: выход игрока снимает проклятие — после входа снова хлеб", restored, item(bot, SLOT.HOTBAR0));
     const st3 = await waitFeed((m) => m.t === "bot.status" && m.d.entityId === bot.entity.id, 3000);
     check("после входа: bot.status снова идёт, проклятий нет", st3 && st3.d.curses.length === 0, st3?.d.curses);
+
+    // переход в clean посреди проклятия: еда возвращается сразу, без ожидания срока
+    const rot3 = await cmd("inventory_curse", { variant: "rotten_food", duration: 60 });
+    const rotten3 = await until(() => item(bot, SLOT.HOTBAR0)?.name === "rotten_flesh", 3000);
+    fromFeed = feed.length;
+    const cleanAck = await app.control("control.mode", { mode: "clean" });
+    const back3 = await until(() => item(bot, SLOT.HOTBAR0)?.name === "bread" && item(bot, SLOT.HOTBAR0)?.count === 4 && countOf(bot, "rotten_flesh") === 0, 3000);
+    const curseEnd = await waitFeed((m) => m.t === "chaos.event" && m.d.status === "ended" && m.d.effect === "inventory_curse" && m.d.reason === "clean_mode", 3000, fromFeed);
+    check("переход в clean посреди проклятия: хлеб ×4 вернулся сразу, ended с причиной clean_mode", rot3.ok && rotten3 && cleanAck.ok && back3 && curseEnd?.d.player === BOT, { rot3, cleanAck, end: curseEnd?.d });
+    const show3 = await app.control("control.mode", { mode: "show" });
+    check("и снова show", show3.ok && show3.data?.mode === "show", show3);
 
     // перемешанный хотбар
     server.command(`clear ${BOT}`);

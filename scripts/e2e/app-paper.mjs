@@ -10,14 +10,18 @@
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Согласие передаётся серверу флагом -Dcom.mojang.eula.agree=true, eula.txt не пишется.
  *
- * Проверки — по независимому наблюдению, где можно (бот сам видит сущности и чат):
+ * Проверки — по независимому наблюдению, где можно (бот сам видит сущности и чат, /health моста — режим сервера):
  *  1. соединение open; токена нет ни в разметке, ни в полях;
+ *  1b. сервер стартует в CLEAN RUN: бейдж в панели моста, /health mode clean, кнопка «Отправить на сервер» выключена
+ *      с пояснением; SHOW MODE включается из интерфейса в два шага (кнопка → «Подтвердить»), /health mode show;
  *  2. радар: стример и все живые сущности, которые бот видит в радиусе плагина (3 зомби и Варден без ИИ);
  *  3. HUD: здоровье и еда стримера, Варден рядом (поза, гнев, расстояние), телеметрия сервера (TPS, mspt);
  *  4. немезида из интерфейса: ack ok, бот видит появившегося поборника, в заказах «исполнено» с именем донатера,
  *     на радаре на одну сущность больше;
  *  5. насмешка из интерфейса: строка приходит в чат бота;
  *  6. Варден убран: HUD «не рядом» (warden.state present:false); приманка Вардена → отказ сервера no_warden в журнале;
+ *  6b. возврат в CLEAN RUN из интерфейса посреди немезиды: бот видит, как она исчезла, /health mode clean, кнопка
+ *      отправки снова выключена;
  *  7. отключение; 0 ошибок консоли рендерера и воркеров, 0 необработанных ошибок главного процесса.
  */
 import { randomBytes } from "node:crypto";
@@ -26,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT } from "../../server-pack/scripts/paper-it.mjs";
 import { issueToken } from "../../modules/bridge/src/token.js";
-import { cliArgs, assertBuilt, makeChecks, launchApp, ui, connectLive, sendChaos, finish } from "./electron-harness.mjs";
+import { cliArgs, assertBuilt, makeChecks, launchApp, ui, connectLive, sendChaos, switchServerMode, serverModeShown, finish } from "./electron-harness.mjs";
 
 const { opt, has } = cliArgs();
 if (!has("accept-eula")) {
@@ -61,6 +65,25 @@ process.on("exit", () => {
 const obs = { spawns: [], gone: [], chat: [] };
 let bot = null;
 let launched = null;
+
+/**
+ * Режим сервера по /health моста — независимо от того, что показывает интерфейс. С want ждёт до 2 с: плагин
+ * обновляет снимок /health на главном потоке.
+ */
+async function healthMode(want = null) {
+  const t0 = Date.now();
+  for (;;) {
+    let mode;
+    try {
+      const r = await fetch(`http://127.0.0.1:${bridgePort}/health`);
+      mode = (await r.json()).mode ?? null;
+    } catch (e) {
+      mode = `ошибка: ${e.message}`;
+    }
+    if (!want || mode === want || Date.now() - t0 > 2_000) return mode;
+    await sleep(100);
+  }
+}
 
 /** Живые сущности, которые бот видит в радиусе плагина, плюс сам стример — столько же должно быть на радаре. */
 function botView() {
@@ -101,12 +124,34 @@ async function main() {
   report.chromium = launched.versions.chrome;
   const u = ui(win, SHOTS);
 
+  /** Режим из интерфейса (два шага) и сверка с сервером по /health моста. */
+  async function switchMode(target) {
+    const r = await switchServerMode(win, target);
+    const health = await healthMode(target);
+    return { at: r.at, ok: r.ok && health === target, detail: `бейдж «${r.badge}», data-server-mode ${r.attr}, /health ${health}` };
+  }
+
   // 1. подключение через интерфейс
   const token = issueToken(secret, { role: "app", exp: Math.floor(Date.now() / 1000) + 3600 });
   const link = await connectLive(win, u, { url: listen.m[1], token });
   check("токен не возвращается в интерфейс", !link.tokenLeft);
   check("мост к настоящему плагину: соединение open", link.opened, link.meta);
   if (!link.opened) throw new Error("мост не открылся");
+
+  // 1b. CLEAN RUN при запуске → SHOW MODE из интерфейса
+  const sendBtn = win.getByRole("button", { name: "Отправить на сервер" });
+  await win.waitForFunction(() => document.querySelector(".server-mode")?.getAttribute("data-server-mode"), null, { timeout: 8_000 }).catch(() => {});
+  const start = await serverModeShown(win);
+  const startHealth = await healthMode();
+  check(
+    "CLEAN RUN при запуске: бейдж в панели моста, /health mode clean",
+    start.attr === "clean" && start.badge === "CLEAN RUN" && startHealth === "clean",
+    `бейдж «${start.badge}», /health ${startHealth}`
+  );
+  check("CLEAN RUN: отправка воздействий выключена, есть пояснение", (await sendBtn.isDisabled()) && start.note.includes("SHOW MODE"), start.note);
+  await u.shot("paper-clean");
+  const toShow = await switchMode("show");
+  check("SHOW MODE из интерфейса в два шага: бейдж, /health mode show, отправка включена", toShow.ok && (await sendBtn.isEnabled()), toShow.detail);
 
   // 2. радар = то, что видит бот
   const want = botView();
@@ -123,7 +168,7 @@ async function main() {
   const wardenDist = /гнев \d+ · ([\d.]+) бл\./.exec(hud);
   check(
     "HUD: здоровье и еда стримера как у бота, Варден рядом, телеметрия сервера",
-    hud.includes(`${health} / 20 · еда ${food}`) && wardenDist && Math.abs(Number(wardenDist[1]) - 12) < 1.5 && /TPS \d+(\.\d+)? · mspt p99 [\d.]+/.test(hud) && hud.includes(BOT),
+    hud.includes(`${health} / 20 · еда ${food}`) && wardenDist && Math.abs(Number(wardenDist[1]) - 12) < 1.5 && /TPS \d+(\.\d+)? · mspt p99 [\d.]+/.test(hud) && hud.toLowerCase().includes(BOT.toLowerCase()), // подпись ячейки — капителью (CSS)
     hud.slice(0, 240)
   );
   report.hud = hud;
@@ -160,6 +205,19 @@ async function main() {
   await u.choose("Воздействие (control.chaos)", /^Приманка для Вардена/);
   const lure = await sendChaos(win, "warden_lure");
   check("приманка без Вардена: отказ сервера no_warden в журнале", !lure.ok && lure.line.includes("no_warden"), lure.line);
+
+  // 6b. CLEAN RUN посреди немезиды: плагин снимает всё, что наслали зрители
+  await u.choose("Воздействие (control.chaos)", /^Немезида/);
+  await sleep(1_100); // насмешка и приманка только что потратили жетоны control.chaos (2 в секунду)
+  const nem2At = Date.now();
+  const nem2 = await sendChaos(win, "nemesis");
+  const nem2Mob = await until(() => obs.spawns.find((s) => s.at >= nem2At && s.name === "vindicator"), 5_000);
+  check("перед CLEAN RUN: немезида пришла (бот видит поборника)", nem2.ok && nem2Mob, nem2.line);
+  const toClean = await switchMode("clean");
+  const nem2Gone = nem2Mob && (await until(() => obs.gone.find((g) => g.id === nem2Mob.id && g.at >= toClean.at), 5_000));
+  check("CLEAN RUN из интерфейса: бейдж, /health mode clean", toClean.ok, toClean.detail);
+  check("CLEAN RUN: бот видит, как немезида исчезла; отправка снова выключена", nem2Gone && (await sendBtn.isDisabled()), nem2Gone ? `${nem2Mob.name} #${nem2Mob.id}` : "поборник остался");
+  await u.shot("paper-clean-again");
 
   // 7. отключение
   await win.getByRole("button", { name: "Отключиться" }).click();

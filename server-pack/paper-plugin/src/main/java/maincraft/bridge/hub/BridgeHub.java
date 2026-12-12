@@ -177,6 +177,15 @@ public final class BridgeHub {
         public long duplicates;
         public long timeouts;
         public long errors;
+        /** Команды, отклонённые в clean (clean_mode). */
+        public long cleanRefused;
+        public long modeChanges;
+    }
+
+    /** Слушатель смены режима: зовётся в главном потоке после публикации mode.state. */
+    @FunctionalInterface
+    public interface ModeListener {
+        void changed(String mode, String source);
     }
 
     private final Function<String, Tokens.Result> verify;
@@ -199,6 +208,10 @@ public final class BridgeHub {
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private long sessionSeq;
     public final Stats stats = new Stats();
+    private String mode = Protocol.MODE_DEFAULT;
+    private long modeSince;
+    private String modeSource = "default";
+    private ModeListener modeListener;
 
     /**
      * @param verify проверка токена (Tokens.verify с секретом сервера)
@@ -216,6 +229,69 @@ public final class BridgeHub {
         this.tickRate = tickRate;
         this.limits = limits;
         this.callbacks = callbacks;
+        this.modeSince = now.getAsLong();
+    }
+
+    // ------------------------------------------------------------------ режим clean | show
+
+    /** Режим при запуске (из конфига или окружения): без публикации и без слушателя. */
+    public void initMode(String m, String source) {
+        if (m == null || !Protocol.MODES.contains(m)) throw new IllegalArgumentException("режим: clean или show, а не " + m);
+        mode = m;
+        modeSource = source;
+        modeSince = now.getAsLong();
+    }
+
+    public void onMode(ModeListener listener) {
+        this.modeListener = listener;
+    }
+
+    public String mode() {
+        return mode;
+    }
+
+    public boolean isShow() {
+        return "show".equals(mode);
+    }
+
+    /** {mode, label, since, source} — то же, что в mode.state. */
+    public JsonObject modeState() {
+        JsonObject o = new JsonObject();
+        o.addProperty("mode", mode);
+        o.addProperty("label", Protocol.modeLabel(mode));
+        o.add("since", Json.num(modeSince));
+        o.addProperty("source", modeSource);
+        return o;
+    }
+
+    /**
+     * Сменить режим. Публикует mode.state (канал mode: оверлей, приложение, инструменты) и зовёт слушателя — плагин при
+     * переходе в clean снимает всё, что внесли зрители и Директор. Тот же режим — ok, changed: false.
+     *
+     * @param source кто сменил: control (команда app), command (/bridge mode), …
+     */
+    public ControlResult setMode(String m, String source) {
+        if (m == null || !Protocol.MODES.contains(m)) return ControlResult.fail("bad_mode");
+        boolean changed = !m.equals(mode);
+        String error = null;
+        if (changed) {
+            mode = m;
+            modeSince = now.getAsLong();
+            modeSource = source;
+            stats.modeChanges++;
+            publish("mode.state", modeState());
+            if (modeListener != null) {
+                try {
+                    modeListener.changed(m, source);
+                } catch (RuntimeException e) {
+                    stats.errors++;
+                    error = message(e); // режим сменён; ошибка уборки — в ack, чтобы её увидели
+                }
+            }
+        }
+        JsonObject data = modeState();
+        data.addProperty("changed", changed);
+        return new ControlResult(true, null, null, data, error);
     }
 
     // ------------------------------------------------------------------ транспорт
@@ -252,7 +328,7 @@ public final class BridgeHub {
                 d.add("serverTime", Json.num(now.getAsLong()));
                 direct(client, "pong", d);
             }
-            case "control.chaos", "control.director", "control.bot" -> control(client, m.t(), m.d());
+            case "control.chaos", "control.director", "control.bot", "control.mode" -> control(client, m.t(), m.d());
             case "hello" -> error(client, "already_hello");
             default -> error(client, "unknown_type");
         }
@@ -375,6 +451,7 @@ public final class BridgeHub {
         w.addProperty("tickRate", tickRate);
         w.addProperty("keyframeEvery", limits.keyframeEveryTicks());
         w.addProperty("role", auth.role());
+        w.addProperty("mode", mode);
         JsonArray chs = new JsonArray();
         for (String ch : client.channels) chs.add(ch);
         w.add("channels", chs);
@@ -549,6 +626,16 @@ public final class BridgeHub {
             if (prev.done) ack(s, requestId, prev.result);
             return; // ещё исполняется — ack придёт, когда будет готов
         }
+        // режим переключает сам хаб; в clean команды, меняющие мир, не доходят ни до лимита, ни до обработчиков
+        if (t.equals("control.mode")) {
+            finish(s, requestId, remember(s, requestId), setMode(Json.string(d.get("mode")), "control"));
+            return;
+        }
+        if (Protocol.GATED.contains(t) && !isShow()) {
+            stats.cleanRefused++;
+            finish(s, requestId, remember(s, requestId), ControlResult.fail("clean_mode"));
+            return;
+        }
         if (t.equals("control.chaos")) {
             long n = now.getAsLong();
             s.tokens = Math.min(limits.controlPerSec(), s.tokens + ((n - s.at) / 1000.0) * limits.controlPerSec());
@@ -565,13 +652,7 @@ public final class BridgeHub {
             ack(s, requestId, ControlResult.fail("unsupported"));
             return;
         }
-        Pending entry = new Pending(now.getAsLong());
-        s.recent.put(requestId, entry);
-        if (s.recent.size() > limits.recentRequests()) {
-            Iterator<String> it = s.recent.keySet().iterator();
-            it.next();
-            it.remove();
-        }
+        Pending entry = remember(s, requestId);
         stats.controls++;
         CompletionStage<ControlResult> res;
         try {
@@ -597,6 +678,18 @@ public final class BridgeHub {
         } else {
             res.whenComplete((r, e) -> callbacks.execute(() -> settle(s, requestId, entry, r, e)));
         }
+    }
+
+    /** Запомнить requestId: повтор вернёт тот же ack и не исполнит команду снова. */
+    private Pending remember(Session s, String requestId) {
+        Pending entry = new Pending(now.getAsLong());
+        s.recent.put(requestId, entry);
+        if (s.recent.size() > limits.recentRequests()) {
+            Iterator<String> it = s.recent.keySet().iterator();
+            it.next();
+            it.remove();
+        }
+        return entry;
     }
 
     private void settle(Session s, String requestId, Pending entry, ControlResult r, Throwable e) {
@@ -695,6 +788,9 @@ public final class BridgeHub {
         o.addProperty("duplicates", stats.duplicates);
         o.addProperty("timeouts", stats.timeouts);
         o.addProperty("errors", stats.errors);
+        o.addProperty("mode", mode);
+        o.addProperty("cleanRefused", stats.cleanRefused);
+        o.addProperty("modeChanges", stats.modeChanges);
         return o;
     }
 }

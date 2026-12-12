@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { BridgeClient, type BridgeClientState, type BridgeMessage } from '@modules/bridge/src/client.js'
-import type { BridgeAck, BridgeBatch, BridgeEntity, BridgeStatus, BridgeWireMessage } from '@shared/types'
+import type { BridgeAck, BridgeBatch, BridgeEntity, BridgeModeAck, BridgeServerMode, BridgeStatus, BridgeWireMessage, ServerModeName } from '@shared/types'
 
 /**
  * Live VPS Bridge in the main process: BridgeClient (role "app") to the server's bridge.
@@ -31,6 +31,8 @@ export const STATUS_MS = 1000
 export const MAX_BATCH = 512
 /** Effects the server runs (vote_torture is decided by the director, not by the server). */
 export const CHAOS_EFFECTS = Object.freeze(['taunt', 'menace_surge', 'inventory_curse', 'boss_mutation', 'warden_lure', 'nemesis'])
+
+export const SERVER_MODES: readonly ServerModeName[] = Object.freeze(['clean', 'show'])
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const TOKEN_RE = /^([A-Za-z0-9_-]{8,1024})\.([A-Za-z0-9_-]{43})$/
@@ -76,6 +78,19 @@ export function parseBridgeToken(raw: unknown): TokenClaims {
 
 const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 
+/** Server mode from welcome.mode or a mode.state payload; anything else — null. */
+export function readServerMode(raw: unknown, fallback: Partial<BridgeServerMode> = {}): BridgeServerMode | null {
+  const d = (raw && typeof raw === 'object' ? raw : { mode: raw }) as Record<string, unknown>
+  const mode = d.mode
+  if (mode !== 'clean' && mode !== 'show') return null
+  return {
+    mode,
+    label: mode === 'show' ? 'SHOW MODE' : 'CLEAN RUN',
+    since: typeof d.since === 'number' && Number.isFinite(d.since) ? d.since : (fallback.since ?? null),
+    source: typeof d.source === 'string' ? d.source.slice(0, 32) : (fallback.source ?? null)
+  }
+}
+
 export class BridgeService extends EventEmitter {
   private client: BridgeClient | null = null
   private state: BridgeStatus['state'] = 'idle'
@@ -85,6 +100,7 @@ export class BridgeService extends EventEmitter {
   private worldDirty = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private statusAt = 0
+  private serverMode: BridgeServerMode | null = null
 
   constructor(
     private readonly urls: UrlStore,
@@ -122,6 +138,7 @@ export class BridgeService extends EventEmitter {
       info: this.info,
       sessionId: c?.sessionId ?? null,
       channels: Array.isArray(c?.welcome?.channels) ? (c?.welcome?.channels as unknown[]).map(String) : [],
+      serverMode: c ? this.serverMode : null,
       stats: s
         ? {
             connects: s.connects,
@@ -213,6 +230,28 @@ export class BridgeService extends EventEmitter {
     return { requestId: String(ack.requestId), ok: Boolean(ack.ok), reason: ack.reason == null ? null : String(ack.reason) }
   }
 
+  /** control.mode: the server switches and announces mode.state to every client (overlay included). */
+  async setMode(mode: unknown): Promise<BridgeModeAck> {
+    const client = this.client
+    if (!client || this.state !== 'open') throw new Error('Мост не подключён')
+    const name = String(mode ?? '')
+    if (!SERVER_MODES.includes(name as ServerModeName)) throw new Error(`Режим: clean или show, а не «${name}»`)
+    const ack = await client.control('control.mode', { mode: name })
+    const data = readServerMode(ack.data)
+    if (ack.ok && data && this.client === client) {
+      this.serverMode = data
+      this.emitStatus()
+    }
+    return {
+      requestId: String(ack.requestId),
+      ok: Boolean(ack.ok),
+      reason: ack.reason == null ? null : String(ack.reason),
+      mode: data?.mode ?? null,
+      changed: Boolean((ack.data as Record<string, unknown> | undefined)?.changed),
+      error: typeof ack.error === 'string' ? ack.error : null
+    }
+  }
+
   dispose(): void {
     this.stopClient()
     this.removeAllListeners()
@@ -226,6 +265,7 @@ export class BridgeService extends EventEmitter {
   private stopClient(): void {
     const c = this.client
     this.client = null
+    this.serverMode = null
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     c?.stop()
@@ -233,6 +273,12 @@ export class BridgeService extends EventEmitter {
 
   private onState(state: BridgeClientState, info?: Record<string, unknown>): void {
     this.state = state
+    if (state === 'open') {
+      // welcome несёт только имя режима: время и источник остаются от прошлого, если режим тот же
+      const prev = this.serverMode
+      const m = readServerMode(this.client?.welcome?.mode)
+      this.serverMode = m ? (prev && prev.mode === m.mode ? { ...m, since: prev.since, source: prev.source } : m) : prev
+    }
     if (state === 'open') this.info = info?.resumed ? 'сессия продолжена (resume)' : 'новая сессия'
     else if (state === 'reconnecting') this.info = `разрыв ${num(info?.code, 1006)}: повтор через ${(num(info?.delay) / 1000).toFixed(1)} с`
     else if (state === 'unauthorized') this.info = 'сервер не принял токен (4401): проверь секрет и срок'
@@ -243,6 +289,13 @@ export class BridgeService extends EventEmitter {
   }
 
   private onMessage(msg: BridgeMessage): void {
+    if (msg.t === 'mode.state') {
+      const m = readServerMode(msg.d)
+      if (m) {
+        this.serverMode = m
+        this.emitStatus()
+      }
+    }
     if (msg.t === 'world.keyframe' || msg.t === 'world.delta') this.worldDirty = true
     else if (!SKIP.has(msg.t)) {
       this.outbox.push({ t: msg.t, tick: num(msg.tick), d: msg.d ?? {} })

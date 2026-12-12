@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { RafBatcher } from '@modules/telemetry/src/index.js'
-import type { BridgeAck, BridgeBatch, BridgeStatus } from '@shared/types'
+import type { BridgeAck, BridgeBatch, BridgeModeAck, BridgeStatus, ServerModeName } from '@shared/types'
 import { api } from '../lib/store'
 import { applyBridge, applySandbox, emptyLive, withLog, type LiveData, type SandboxFrame } from './model'
 import { arena } from './arena'
@@ -39,6 +39,8 @@ interface LiveState {
   connect(): Promise<void>
   disconnect(): Promise<void>
   chaos(effect: string, params: Record<string, string | number>, amount?: number): Promise<BridgeAck>
+  /** control.mode on the server: CLEAN RUN or SHOW MODE. */
+  setServerMode(mode: ServerModeName): Promise<BridgeModeAck>
 }
 
 type WorkerOut =
@@ -207,6 +209,15 @@ export const useLive = create<LiveState>((set, get) => {
     async chaos(effect, params, amount) {
       const ack = await api.bridge.chaos(effect, params, amount)
       log(ack.ok ? `control.chaos ${effect}: исполнено` : `control.chaos ${effect}: отказ — ${ack.reason ?? '?'}`, ack.ok ? 'good' : 'warn')
+      return ack
+    },
+
+    async setServerMode(mode) {
+      const ack = await api.bridge.setMode(mode)
+      const label = mode === 'show' ? 'SHOW MODE' : 'CLEAN RUN'
+      if (!ack.ok) log(`режим ${label}: отказ — ${ack.reason ?? '?'}`, 'warn')
+      else log(`режим сервера: ${label}${ack.changed ? '' : ' (уже был)'}${ack.error ? ` · уборка: ${ack.error}` : ''}`, mode === 'show' ? 'warn' : 'good')
+      set({ link: await api.bridge.status() })
       return ack
     }
   }
