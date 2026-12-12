@@ -7277,3 +7277,269 @@ test("m2c 95,71,137 canopy is surface and a blocked scout turns to the nearest a
   assert.ok(Number(state._portalLavaCourse?.failed?.["b:0"]) > Date.now(), "the blocked bearing stays banned");
   assert.equal(state._portalScoutDepth, 0, "the retry depth is reset after the beat");
 });
+
+// m2d regression 1 — run 20261212_140800 (Прогон #10) parked at @133,62,103:
+// the one-deep shoreline water cell made all four descent bearings unsafe, the
+// planner alternated no-safe-iron-tunnel with drop-junk for 4.4 minutes. The
+// dry ground is six blocks away; the fix must walk there with canDig=false and
+// zero iron-pick wear, then descend from the dry stand.
+test("m2d shoreline @133,62,103 relocates to a dry stand instead of parking in no-safe-iron-tunnel", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const waterCells = new Set([
+    keyOf(133, 62, 103), keyOf(133, 62, 102), keyOf(133, 62, 104), keyOf(132, 62, 103),
+    keyOf(133, 61, 102), keyOf(133, 61, 104), keyOf(132, 61, 103),
+  ]);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [133, 62, 103],
+    offhand: item("shield"),
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 40 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cobblestone", 32),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.pathfinder.movements = { canDig: true, liquidCost: 1 };
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = (() => {
+      if (waterCells.has(keyOf(x, y, z))) return "water";
+      if (x === 134 && z === 103 && y === 61) return "stone";
+      if (x === 134 && z === 103 && y === 62) return "dirt";
+      if (y <= 60) return "stone";
+      if (y === 61) return x >= 131 && x <= 133 && z >= 102 && z <= 104 ? "dirt" : "stone";
+      if (y === 62) return "grass_block";
+      return "air";
+    })();
+    return {
+      name,
+      boundingBox: /^(air|water|short_grass)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  bot.findBlock = () => null;
+  const gotos = [];
+  const digs = [];
+  let canDigDuringGoto = null;
+  let liquidCostDuringGoto = null;
+  const executeAction = async (action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      canDigDuringGoto = bot.pathfinder.movements.canDig;
+      liquidCostDuringGoto = bot.pathfinder.movements.liquidCost;
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "dig" || action.type === "mine") {
+      digs.push({ x: action.x, y: action.y, z: action.z });
+      return { ok: true, message: "dug" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state, executeAction);
+
+  assert.equal(run.result.status, "acted", `${run.result.message} :: ${JSON.stringify(run.actions)}`);
+  assert.equal(run.result.reason, "relocate-iron-band", `${run.result.message} :: ${JSON.stringify(run.actions)}`);
+  assert.match(run.result.message, /dry surface 127,63,103/, "the nearest radius-6 dry stand is chosen");
+  assert.equal(digs.length, 0, "the surface relocation never mines a block");
+  assert.ok(gotos.length >= 1);
+  assert.deepEqual(gotos[0], { x: 127, y: 63, z: 103 }, "the relocation walk lands on the dry grass stand");
+  assert.equal(canDigDuringGoto, false, "the relocation goto runs with pathfinder canDig=false");
+  assert.equal(liquidCostDuringGoto, 1000, "water is priced out of the walking route");
+  assert.equal(bot.pathfinder.movements.canDig, true, "the previous canDig is restored after the beat");
+  assert.equal(bot.pathfinder.movements.liquidCost, 1, "the previous liquidCost is restored after the beat");
+  assert.equal(Math.floor(bot.entity.position.x), 127);
+  assert.equal(Math.floor(bot.entity.position.y), 63);
+  assert.equal(Math.floor(bot.entity.position.z), 103);
+  assert.ok(state.memory.ironTunnel.hazardCells["133,61,102"] > 0, "the wet 133,61,102 bearing is banned");
+  assert.equal(state.memory.ironTunnel.surfaceRelocations, 1);
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0, "the iron pickaxe is never spent");
+
+  const second = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(second.result.status, "acted", second.result.message);
+  assert.equal(second.result.reason, "descend-iron-band", second.result.message);
+  const descent = second.actions.filter((action) => action.type === "goto").map((action) => [action.x, action.y, action.z]);
+  assert.ok(descent.length >= 1, `the descent starts from the dry stand: ${JSON.stringify(second.actions)}`);
+  assert.ok(descent[0][1] <= 62, `the first descent step leaves y=63: ${JSON.stringify(descent)}`);
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+});
+
+// m2d regression 2 — the exact run #10 pocket is roofed: y=64 is solid above the
+// bot, the east bank is a 1-2 block stair, and no canDig=false route exists to
+// the radius-6 dry ground. Two blocked dry-walks must fall through to a stone-pick
+// dry stair escape (no water dug, zero iron-pick wear), not to blocked/no-safe.
+test("m2d roofed shoreline pocket @133,62,103 carves a dry stair out when no walk route exists", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const waterCells = new Set([
+    keyOf(133, 62, 103), keyOf(133, 62, 102), keyOf(133, 62, 104), keyOf(132, 62, 103),
+    keyOf(133, 61, 102), keyOf(133, 61, 104), keyOf(132, 61, 103),
+  ]);
+  const solids = new Map([
+    [keyOf(133, 64, 103), "dirt"],
+    [keyOf(134, 61, 103), "stone"],
+    [keyOf(134, 62, 103), "dirt"],
+    [keyOf(134, 63, 103), "dirt"],
+    [keyOf(134, 64, 103), "dirt"],
+    [keyOf(134, 65, 103), "short_grass"],
+    [keyOf(135, 63, 103), "grass_block"],
+    [keyOf(136, 64, 103), "grass_block"],
+    [keyOf(137, 63, 103), "grass_block"],
+  ]);
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [133, 62, 103],
+    offhand: item("shield"),
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 40 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cobblestone", 32),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.pathfinder.movements = { canDig: true, liquidCost: 1 };
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = (() => {
+      if (waterCells.has(keyOf(x, y, z))) return "water";
+      const solid = solids.get(keyOf(x, y, z));
+      if (solid) return solid;
+      if (y <= 60) return "stone";
+      if (y === 61) return "dirt";
+      if (y === 62) return "grass_block";
+      return "air";
+    })();
+    return {
+      name,
+      boundingBox: /^(air|water|short_grass)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  bot.findBlock = () => null;
+  const gotos = [];
+  const digs = [];
+  const equips = [];
+  const executeAction = async (action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      if (Math.hypot(action.x - 133, action.z - 103) >= 5) return { ok: false, message: "no path" };
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "dig" || action.type === "mine") {
+      digs.push({ x: action.x, y: action.y, z: action.z });
+      return { ok: true, message: "dug" };
+    }
+    if (action.type === "equip") {
+      equips.push(action.item);
+      return { ok: true, message: "equipped" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state, executeAction);
+
+  assert.equal(run.result.status, "acted", `${run.result.message} :: ${JSON.stringify(run.actions)}`);
+  assert.equal(run.result.reason, "relocate-iron-band", run.result.message);
+  assert.match(run.result.message, /carved dry surface escape/, "the roofed pocket uses the dry stair escape");
+  assert.ok(bot.entity.position.y > 62, `the bot climbs out of the water pocket: y=${bot.entity.position.y}`);
+  assert.ok(digs.length >= 3, `the stone pick carves the dry stair: ${JSON.stringify(digs)}`);
+  assert.equal(digs.some((cell) => waterCells.has(keyOf(cell.x, cell.y, cell.z))), false, "no water cell is ever dug");
+  assert.equal(digs.some((cell) => cell.y <= 62), false, "the stair only opens cells above the water line");
+  assert.equal(equips.includes("iron_pickaxe"), false, "the surface escape never equips the iron pickaxe");
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+  assert.ok(state.memory.ironTunnel.surfaceRelocations >= 1);
+  const failedFarWalks = gotos.filter((goto) => Math.hypot(goto.x - 133, goto.z - 103) >= 5);
+  assert.ok(failedFarWalks.length >= 2, `the enclosed pocket rejects the dry-surface walks: ${JSON.stringify(gotos)}`);
+
+  const second = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(second.result.status, "acted", second.result.message);
+  assert.equal(second.result.reason, "descend-iron-band", second.result.message);
+  const descent = second.actions.filter((action) => action.type === "goto");
+  assert.ok(descent.length >= 1);
+  assert.ok(descent[0].y < bot.entity.position.y || descent.some((action) => action.y <= 64), `the descent resumes below the escape: ${JSON.stringify(descent)}`);
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+});
+
+// m2d regression 3 — an underground descent dead-end where all four y-1 cells
+// are gravel (falling-block refusal) has no vertical or corridor retreat left.
+// It must cut a dry horizontal bypass with the stone pick and descend from the
+// new cell instead of yielding no-safe-iron-tunnel.
+test("m2d underground gravel dead-end cuts a dry bypass and resumes the descent", async () => {
+  const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const gravelCells = new Set([
+    keyOf(0, 29, -1), keyOf(1, 29, 0), keyOf(0, 29, 1), keyOf(-1, 29, 0), keyOf(0, 29, 0),
+    keyOf(1, 29, 0), keyOf(2, 29, 0), keyOf(3, 29, 0), keyOf(4, 29, 0),
+  ]);
+  const airCells = new Set();
+  for (let x = -5; x <= 5; x += 1) {
+    for (let z = -5; z <= 5; z += 1) {
+      airCells.add(keyOf(x, 30, z));
+      airCells.add(keyOf(x, 31, z));
+    }
+  }
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 0],
+    offhand: item("shield"),
+    inventory: [
+      item("stone_pickaxe", 1, { durabilityUsed: 40 }),
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item("bucket"),
+      item("cobblestone", 32),
+      item("cooked_beef", 2),
+    ],
+  });
+  bot.pathfinder.movements = { canDig: true, liquidCost: 1 };
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const key = keyOf(x, y, z);
+    const name = airCells.has(key) ? "air" : gravelCells.has(key) ? "gravel" : "stone";
+    return {
+      name,
+      boundingBox: /^(air|water)$/.test(name) ? "empty" : "block",
+      position: new Vec3(x, y, z),
+    };
+  };
+  bot.findBlock = () => null;
+  const digs = [];
+  const executeAction = async (action) => {
+    if (action.type === "goto") {
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      return { ok: true, message: "went" };
+    }
+    if (action.type === "dig" || action.type === "mine") {
+      digs.push({ x: action.x, y: action.y, z: action.z });
+      return { ok: true, message: "dug" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {};
+  const run = await runEquipmentWithActions(bot, state, executeAction);
+
+  assert.equal(run.result.status, "acted", `${run.result.message} :: ${run.actions.length} actions`);
+  assert.equal(run.result.reason, "relocate-iron-band", run.result.message);
+  assert.match(run.result.message, /dry bypass E \+4m/, run.result.message);
+  assert.equal(run.actions.some((action) => action.type === "dig" || action.type === "mine"), false, "the dry bypass opens only air cells");
+  assert.deepEqual([Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)], [4, 30, 0]);
+  assert.ok(state.memory.ironTunnel.hazardCells["0,29,-1"] > 0, "the gravel descent face is banned");
+  assert.ok(state.memory.ironTunnel.hazardCells["1,29,0"] > 0);
+  assert.ok(state.memory.ironTunnel.bypassCooldownUntil > 0);
+
+  const second = await runEquipmentWithActions(bot, state, executeAction);
+  assert.equal(second.result.status, "acted", second.result.message);
+  assert.equal(second.result.reason, "descend-iron-band", second.result.message);
+  const moves = second.actions.filter((action) => action.type === "goto");
+  assert.ok(moves.length >= 1, `the descent resumes from the bypass end: ${JSON.stringify(second.actions)}`);
+  assert.ok(moves[0].y <= 29, `the first descending move leaves y=30: ${JSON.stringify(moves[0])}`);
+  assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
+});

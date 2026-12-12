@@ -507,6 +507,25 @@ const IRON_RELOCATE_CELLS = 5;
 const IRON_RELOCATE_PREFER_UP_MAX_Y = 18;
 const IRON_ASCEND_TARGET_Y = 18;
 const IRON_ASCEND_CELLS_PER_STEP = 6;
+// m2d: run #10 spent 4.4 minutes in a one-deep shoreline pocket at 133,62,103.
+// All four descent bearings were water; the east face was refused only because
+// the bot's own cell was wet, and the dead-end path had no dry-surface escape.
+const IRON_SURFACE_RELOCATE_MIN_Y = 56;
+const IRON_SURFACE_PREFERRED_Y = 64;
+const IRON_SURFACE_SCAN_MIN_RADIUS = 6;
+const IRON_SURFACE_SCAN_MAX_RADIUS = 24;
+const IRON_SURFACE_SCAN_UP = 12;
+const IRON_SURFACE_SCAN_DOWN = 3;
+const IRON_SURFACE_GOTO_TIMEOUT_MS = 15000;
+const IRON_SURFACE_GOTO_ATTEMPTS = 2;
+const IRON_SURFACE_BAN_TTL_MS = 120000;
+const IRON_SURFACE_BAN_MAX = 32;
+const IRON_SURFACE_RELOCATE_COOLDOWN_MS = 20000;
+const IRON_SURFACE_ESCAPE_CELLS = 3;
+const IRON_SURFACE_LIQUID_COST = 1000;
+const IRON_TUNNEL_BYPASS_CELLS = 4;
+const IRON_TUNNEL_HAZARD_TTL_MS = 120000;
+const IRON_TUNNEL_HAZARD_MAX = 64;
 // m1y: run 20261212_081042 retried the same unreachable upward step for 26
 // beats. Two failed canDig=false gotos quarantine that stair for a minute; if
 // every upward stair is a hazard, the ascent retreats along the trail instead
@@ -1805,7 +1824,11 @@ function ironTunnelMemory(state) {
   holder.memory = holder.memory && typeof holder.memory === "object" ? holder.memory : {};
   let tunnel = holder.memory.ironTunnel;
   if (!tunnel || typeof tunnel !== "object") {
-    tunnel = { dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {}, visitedCaves: {}, caveCooldownUntil: 0, lastCaveSeek: null, trail: [], lastDirIndex: null, junkDrop: null };
+    tunnel = {
+      dirIndex: 0, distance: 0, rotations: 0, targetY: IRON_TUNNEL_TARGET_Y, visited: {}, caveBlocked: {}, visitedCaves: {},
+      caveCooldownUntil: 0, lastCaveSeek: null, trail: [], lastDirIndex: null, junkDrop: null,
+      hazardCells: {}, surfaceBans: {}, surfaceRelocateCooldownUntil: 0, bypassCooldownUntil: 0,
+    };
     holder.memory.ironTunnel = tunnel;
   }
   const rawDir = Number(tunnel.dirIndex);
@@ -1840,6 +1863,10 @@ function ironTunnelMemory(state) {
     tunnel.trail = [tunnel.trail[0], ...tunnel.trail.slice(-(IRON_TRAIL_LIMIT - 1))];
   }
   tunnel.junkDrop = tunnel.junkDrop && typeof tunnel.junkDrop === "object" && !Array.isArray(tunnel.junkDrop) ? tunnel.junkDrop : null;
+  tunnel.hazardCells = tunnel.hazardCells && typeof tunnel.hazardCells === "object" && !Array.isArray(tunnel.hazardCells) ? tunnel.hazardCells : {};
+  tunnel.surfaceBans = tunnel.surfaceBans && typeof tunnel.surfaceBans === "object" && !Array.isArray(tunnel.surfaceBans) ? tunnel.surfaceBans : {};
+  tunnel.surfaceRelocateCooldownUntil = Math.max(0, Number(tunnel.surfaceRelocateCooldownUntil) || 0);
+  tunnel.bypassCooldownUntil = Math.max(0, Number(tunnel.bypassCooldownUntil) || 0);
   return tunnel;
 }
 
@@ -1855,6 +1882,46 @@ function reverseIronDirection(index) {
 function orderedIronDirections(startIndex = 0) {
   const start = ((Math.floor(Number(startIndex)) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length;
   return IRON_TUNNEL_DIRECTIONS.map((_, offset) => (start + offset) % IRON_TUNNEL_DIRECTIONS.length);
+}
+
+// m2d: a full four-bearing rotation used to hand the next planner beat the same
+// wet cell order, so @133,62,103 re-probed 133,61,102 every ~20s. A hazard cell
+// is remembered for two minutes; the ban only skips a known-bad probe, it never
+// relaxes a safety check or allows a dig.
+function ironTunnelHazardTable(memory) {
+  if (!memory.hazardCells || typeof memory.hazardCells !== "object" || Array.isArray(memory.hazardCells)) memory.hazardCells = {};
+  return memory.hazardCells;
+}
+
+function ironTunnelCellBanned(memory, foot, now) {
+  const key = caveTargetKey(foot);
+  if (!key) return false;
+  const table = ironTunnelHazardTable(memory);
+  const at = Number(table[key]) || 0;
+  if (!at) return false;
+  if (now - at < IRON_TUNNEL_HAZARD_TTL_MS) return true;
+  delete table[key];
+  return false;
+}
+
+function banIronTunnelHazardCell(memory, foot, now) {
+  const key = caveTargetKey(foot);
+  if (!key) return;
+  const table = ironTunnelHazardTable(memory);
+  table[key] = now;
+  const entries = Object.entries(table);
+  if (entries.length > IRON_TUNNEL_HAZARD_MAX) {
+    entries.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+    entries.slice(0, entries.length - IRON_TUNNEL_HAZARD_MAX).forEach(([oldKey]) => delete table[oldKey]);
+  }
+}
+
+function noteIronTunnelHazardFailures(memory, failures, now) {
+  for (const failure of failures || []) {
+    if (!failure?.foot) continue;
+    if (!["water", "lava", "fire", "falling-block", "no-dig", "collapse"].includes(failure.reason)) continue;
+    banIronTunnelHazardCell(memory, failure.foot, now);
+  }
 }
 
 function tunnelCellVisitKey(pos) {
@@ -2274,6 +2341,9 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
     return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}`, foot };
   }
+  if (ironTunnelCellBanned(memory, foot, equipmentNow(ctx))) {
+    return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
+  }
   const check = tunnelCellCheck(bot, foot);
   if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
   const dug = await digTunnelTarget(bot, ctx, foot, { vertical, from: cur });
@@ -2528,12 +2598,184 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory) {
   });
 }
 
+async function withoutPathWater(bot, run) {
+  const movements = bot?.pathfinder?.movements;
+  const hadLiquidCost = !!movements && Object.prototype.hasOwnProperty.call(movements, "liquidCost");
+  const previous = movements?.liquidCost;
+  if (movements) movements.liquidCost = IRON_SURFACE_LIQUID_COST;
+  try {
+    return await withoutPathDigging(bot, run);
+  } finally {
+    if (movements) {
+      if (hadLiquidCost) movements.liquidCost = previous;
+      else delete movements.liquidCost;
+    }
+  }
+}
+
+function ironSurfaceStand(bot, x, z, top, bottom) {
+  for (let y = top; y >= bottom; y -= 1) {
+    const foot = blockAt(bot, x, y, z);
+    const head = blockAt(bot, x, y + 1, z);
+    const floor = blockAt(bot, x, y - 1, z);
+    if (!foot || !head || !floor) return null;
+    const footName = normalizeName(foot.name);
+    const headName = normalizeName(head.name);
+    const floorName = normalizeName(floor.name);
+    if (isAirBlock(floor)) continue;
+    if (PROBE_UNSAFE_RE.test(floorName) || FALLING_BLOCK_RE.test(floorName)) continue;
+    const passable = (block, name) => isAirBlock(block) || /^(short_grass|tall_grass|fern|large_fern|dead_bush|vine)$/.test(name);
+    if (!passable(foot, footName) || !passable(head, headName)) continue;
+    return { x, y, z };
+  }
+  return null;
+}
+
+function ironSurfaceDescentSafe(bot, stand) {
+  for (const [dx, dz] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const foot = { x: stand.x + dx, y: stand.y - 1, z: stand.z + dz };
+    if (!tunnelCellCheck(bot, foot).safe) continue;
+    if (descentColumnHazard(bot, foot)) continue;
+    return true;
+  }
+  return false;
+}
+
+function scanIronSurfaceStands(bot, cur) {
+  const top = Math.floor(Number(cur.y)) + IRON_SURFACE_SCAN_UP;
+  const bottom = Math.floor(Number(cur.y)) - IRON_SURFACE_SCAN_DOWN;
+  const stands = [];
+  for (let dx = -IRON_SURFACE_SCAN_MAX_RADIUS; dx <= IRON_SURFACE_SCAN_MAX_RADIUS; dx += 1) {
+    for (let dz = -IRON_SURFACE_SCAN_MAX_RADIUS; dz <= IRON_SURFACE_SCAN_MAX_RADIUS; dz += 1) {
+      const distance = Math.hypot(dx, dz);
+      if (distance < IRON_SURFACE_SCAN_MIN_RADIUS || distance > IRON_SURFACE_SCAN_MAX_RADIUS) continue;
+      const stand = ironSurfaceStand(bot, cur.x + dx, cur.z + dz, top, bottom);
+      if (!stand) continue;
+      if (!ironSurfaceDescentSafe(bot, stand)) continue;
+      stands.push({ ...stand, distance });
+    }
+  }
+  stands.sort((a, b) =>
+    ((b.y >= IRON_SURFACE_PREFERRED_Y) - (a.y >= IRON_SURFACE_PREFERRED_Y)) || a.distance - b.distance
+  );
+  return stands;
+}
+
+function ironSurfaceTargetBanned(memory, target, now) {
+  const key = caveTargetKey(target);
+  if (!key) return false;
+  memory.surfaceBans = memory.surfaceBans && typeof memory.surfaceBans === "object" && !Array.isArray(memory.surfaceBans) ? memory.surfaceBans : {};
+  const at = Number(memory.surfaceBans[key]) || 0;
+  if (!at) return false;
+  if (now - at < IRON_SURFACE_BAN_TTL_MS) return true;
+  delete memory.surfaceBans[key];
+  return false;
+}
+
+function banIronSurfaceTarget(memory, target, now) {
+  const key = caveTargetKey(target);
+  if (!key) return;
+  memory.surfaceBans = memory.surfaceBans && typeof memory.surfaceBans === "object" && !Array.isArray(memory.surfaceBans) ? memory.surfaceBans : {};
+  memory.surfaceBans[key] = now;
+  const entries = Object.entries(memory.surfaceBans);
+  if (entries.length > IRON_SURFACE_BAN_MAX) {
+    entries.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+    entries.slice(0, entries.length - IRON_SURFACE_BAN_MAX).forEach(([oldKey]) => delete memory.surfaceBans[oldKey]);
+  }
+}
+
+async function relocateIronSurfaceDryLand(bot, ctx, cur, memory) {
+  if (Math.floor(Number(cur?.y)) < IRON_SURFACE_RELOCATE_MIN_Y) return null;
+  const now = equipmentNow(ctx);
+  if (now < (Number(memory.surfaceRelocateCooldownUntil) || 0)) return null;
+  const stands = scanIronSurfaceStands(bot, cur).filter((stand) => !ironSurfaceTargetBanned(memory, stand, now));
+  let attempts = 0;
+  for (const stand of stands) {
+    if (attempts >= IRON_SURFACE_GOTO_ATTEMPTS) break;
+    attempts += 1;
+    const moved = await withoutPathWater(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto", x: stand.x, y: stand.y, z: stand.z,
+        range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_SURFACE_GOTO_TIMEOUT_MS,
+      })
+    );
+    if (!moved?.ok) {
+      banIronSurfaceTarget(memory, stand, now);
+      continue;
+    }
+    memory.surfaceRelocations = (Number(memory.surfaceRelocations) || 0) + 1;
+    memory.lastSurfaceRelocation = { from: { x: cur.x, y: cur.y, z: cur.z }, to: { x: stand.x, y: stand.y, z: stand.z }, at: now };
+    memory.surfaceRelocateCooldownUntil = 0;
+    memory.moveFailures = {};
+    clearIronTunnelVisitedNear(memory, stand, 4);
+    noteIronTunnelTrail(memory, stand);
+    return acted(`relocated iron band to dry surface ${stand.x},${stand.y},${stand.z} d=${stand.distance.toFixed(1)}`, {
+      phase: "nether_prep",
+      reason: "relocate-iron-band",
+    });
+  }
+
+  // A roofed shoreline pocket (run #10 @133,62,103) has no canDig=false route to
+  // open ground. Climb out along a dry stair with the stone pick instead.
+  const escaped = await ascendIronBandStep(bot, ctx, cur, memory, {
+    targetY: cur.y + IRON_SURFACE_ESCAPE_CELLS,
+    reason: "relocate-iron-band",
+    label: "carved dry surface escape",
+  });
+  if (escaped?.status === "acted") {
+    memory.surfaceRelocations = (Number(memory.surfaceRelocations) || 0) + 1;
+    memory.surfaceRelocateCooldownUntil = 0;
+    return escaped;
+  }
+  memory.surfaceRelocateCooldownUntil = now + IRON_SURFACE_RELOCATE_COOLDOWN_MS;
+  return null;
+}
+
+async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
+  const now = equipmentNow(ctx);
+  if (now < (Number(memory.bypassCooldownUntil) || 0)) return null;
+  const baseDirection = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
+  const startDirection = (baseDirection + 1) % IRON_TUNNEL_DIRECTIONS.length;
+  for (const dirIndex of orderedIronDirections(startDirection)) {
+    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
+    const cell = { x: cur.x, y: cur.y, z: cur.z };
+    let moved = 0;
+    let dug = 0;
+    for (let step = 0; step < IRON_TUNNEL_BYPASS_CELLS; step += 1) {
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory, { ignoreVisited: true });
+      if (!trial.ok) break;
+      cell.x = trial.foot.x;
+      cell.y = trial.foot.y;
+      cell.z = trial.foot.z;
+      moved += 1;
+      dug += trial.dug || 0;
+      memory.distance = (Number(memory.distance) || 0) + 1;
+      markIronTunnelVisited(memory, trial.foot, dir);
+      noteIronTunnelTrail(memory, trial.foot);
+    }
+    if (!moved) continue;
+    memory.dirIndex = (dirIndex + 1) % IRON_TUNNEL_DIRECTIONS.length;
+    memory.lastDirIndex = dirIndex;
+    memory.moveFailures = {};
+    clearIronTunnelVisitedNear(memory, cell, 3);
+    memory.bypassCooldownUntil = now + IRON_SURFACE_RELOCATE_COOLDOWN_MS;
+    return acted(`relocated iron band dry bypass ${dir.name} +${moved}m to ${cell.x},${cell.y},${cell.z} dug=${dug}`, {
+      phase: "nether_prep",
+      reason: "relocate-iron-band",
+    });
+  }
+  memory.bypassCooldownUntil = now + IRON_SURFACE_RELOCATE_COOLDOWN_MS;
+  return null;
+}
+
 async function relocateIronTunnelDeadEnd(bot, ctx, cur, memory) {
   const height = await relocateIronBandByHeight(bot, ctx, cur, memory);
   if (height) return height;
   const shaft = await relocateIronColumnDown(bot, ctx, cur, memory);
   if (shaft) return shaft;
-  return await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+  if (corridor) return corridor;
+  return await relocateIronTunnelBypass(bot, ctx, cur, memory);
 }
 
 async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
@@ -2611,6 +2853,14 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     deadEndFailures.length === IRON_TUNNEL_DIRECTIONS.length &&
     deadEndFailures.every((failure) => failure.rotate);
   if (rotationDeadEnd) {
+    noteIronTunnelHazardFailures(memory, deadEndFailures, equipmentNow(ctx));
+    const physicalDeadEnd = deadEndFailures.some((failure) =>
+      ["water", "lava", "fire", "falling-block", "no-dig", "collapse", "hazard-banned"].includes(failure?.reason)
+    );
+    if (physicalDeadEnd && !options.surfaceRelocateDone) {
+      const surface = await relocateIronSurfaceDryLand(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
+      if (surface) return surface;
+    }
     if (!options.visitedResetDone) {
       const resetDirIndex = chooseVisitedResetCandidate(bot, { x: me.x, y: me.y, z: me.z }, vertical, memory, deadEndFailures, options);
       if (resetDirIndex != null) {
@@ -2618,7 +2868,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
         memory.dirIndex = resetDirIndex;
         memory.visitedResets = (memory.visitedResets || 0) + 1;
         memory.lastVisitedReset = { x: me.x, y: me.y, z: me.z, cleared };
-        return await driveIronTunnel(bot, ctx, me, descending, { ...options, visitedResetDone: true });
+        return await driveIronTunnel(bot, ctx, me, descending, { ...options, visitedResetDone: true, surfaceRelocateDone: true });
       }
     }
     if (!options.relocationAttempted) {
@@ -2825,10 +3075,11 @@ async function openAscendCell(bot, ctx, foot) {
   return { ok: true, dug };
 }
 
-async function ascendIronBandStep(bot, ctx, me, memory) {
+async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   const firstOre = findSafeIronOre(bot, 32, ctx.state);
   if (firstOre?.position) return await mineOreStep(bot, ctx, firstOre, "iron-ore");
-  const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, IRON_ASCEND_TARGET_Y - me.y));
+  const targetY = Number.isFinite(Number(options.targetY)) ? Number(options.targetY) : IRON_ASCEND_TARGET_Y;
+  const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, targetY - me.y));
   if (shift < 1) return null;
   const cur = { x: me.x, y: me.y, z: me.z };
   markIronTunnelVisited(memory, cur);
@@ -2922,9 +3173,10 @@ async function ascendIronBandStep(bot, ctx, me, memory) {
   if (advanced > 0) {
       if (cur.y >= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
     const dir = IRON_TUNNEL_DIRECTIONS[memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length];
-    return acted(`ascending iron band ${dir.name} +${advanced}m y=${cur.y} dug=${dug}${placed ? ` supports=${placed}` : ""}`, {
+    const label = options.label || "ascending iron band";
+    return acted(`${label} ${dir.name} +${advanced}m y=${cur.y} dug=${dug}${placed ? ` supports=${placed}` : ""}`, {
       phase: "nether_prep",
-      reason: "ascend-iron-band",
+      reason: options.reason || "ascend-iron-band",
     });
   }
   rotateIronTunnel(memory);
