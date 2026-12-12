@@ -1,0 +1,135 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseEnv, loadEnv, EnvError, configFromEnv, ConfigError, resolveStatic, MODULES_ROOT, EventLog } from "../src/index.js";
+
+const S1 = "config-test-secret-one-0123456789-abcdefgh";
+const S2 = "config-test-secret-two-0123456789-abcdefgh";
+const BASE = { SHOW_API_SECRET: S1, SHOW_BRIDGE_URL: "ws://127.0.0.1:8766/bridge", MAINCRAFT_BRIDGE_SECRET: S2 };
+
+test(".env: комментарии, export, кавычки, экранирование; ошибка называет строку, но не значение", () => {
+  const env = parseEnv(
+    [
+      "# комментарий",
+      "",
+      "A=1",
+      "export B = два ",
+      "C='в одинарных # не комментарий'",
+      'D="строка\\nвторая \\"q\\""',
+      "E=значение # хвост",
+      "F=",
+    ].join("\n"),
+  );
+  assert.deepEqual(env, { A: "1", B: "два", C: "в одинарных # не комментарий", D: 'строка\nвторая "q"', E: "значение", F: "" });
+  assert.throws(() => parseEnv("GOOD=1\nсекретное-значение-без-ключа"), (e) => e instanceof EnvError && /строка 2/.test(e.message) && !e.message.includes("секретное"));
+  assert.throws(() => parseEnv("1BAD=x"), EnvError);
+  assert.throws(() => parseEnv("Q='open"), /нет закрывающей кавычки у Q/);
+});
+
+test("loadEnv: окружение процесса сильнее файла", () => {
+  const dir = mkdtempSync(join(tmpdir(), "show-env-"));
+  try {
+    const f = join(dir, ".env");
+    writeFileSync(f, "X=file\nY=file\n");
+    assert.deepEqual(loadEnv(f, { Y: "proc", Z: "proc", U: undefined }), { X: "file", Y: "proc", Z: "proc" });
+    assert.deepEqual(loadEnv(null, { K: "v" }), { K: "v" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("configFromEnv: секреты обязательны, длинные и разные; адрес моста проверяется; ошибки без значений", () => {
+  const cfg = configFromEnv(BASE);
+  assert.equal(cfg.http.host, "127.0.0.1");
+  assert.equal(cfg.http.port, 8790);
+  assert.deepEqual(cfg.cors, ["*"]);
+  assert.equal(cfg.wsOrigins, null);
+  assert.equal(cfg.upstream.secret, S2);
+  assert.equal(cfg.eventsKeep, 500);
+  assert.equal(cfg.staticRoot, MODULES_ROOT);
+  const err = (env, re) => assert.throws(() => configFromEnv(env), (e) => e instanceof ConfigError && re.test(e.message) && !e.message.includes(S1) && !e.message.includes(S2));
+  err({ ...BASE, SHOW_API_SECRET: undefined }, /SHOW_API_SECRET/);
+  err({ ...BASE, SHOW_API_SECRET: "short" }, /SHOW_API_SECRET/);
+  err({ ...BASE, SHOW_BRIDGE_URL: "http://127.0.0.1:8766/bridge" }, /SHOW_BRIDGE_URL/);
+  err({ ...BASE, SHOW_BRIDGE_URL: "ws://host" }, /SHOW_BRIDGE_URL/);
+  err({ ...BASE, MAINCRAFT_BRIDGE_SECRET: undefined }, /SHOW_BRIDGE_TOKEN/);
+  err({ ...BASE, MAINCRAFT_BRIDGE_SECRET: "short" }, /MAINCRAFT_BRIDGE_SECRET/);
+  err({ ...BASE, MAINCRAFT_BRIDGE_SECRET: S1 }, /различаться/);
+  err({ ...BASE, SHOW_HTTP_PORT: "70000" }, /SHOW_HTTP_PORT/);
+  err({ ...BASE, SHOW_EVENTS_KEEP: "3" }, /SHOW_EVENTS_KEEP/);
+  const tokenOnly = configFromEnv({ ...BASE, MAINCRAFT_BRIDGE_SECRET: "", SHOW_BRIDGE_TOKEN: "x.y" });
+  assert.equal(tokenOnly.upstream.token, "x.y");
+  assert.equal(tokenOnly.upstream.secret, null);
+  const lists = configFromEnv({ ...BASE, SHOW_CORS_ORIGINS: "https://a.example, https://b.example", SHOW_WS_ORIGINS: "https://a.example", SHOW_HTTP_HOST: "0.0.0.0", SHOW_HTTP_PORT: "9000" });
+  assert.deepEqual(lists.cors, ["https://a.example", "https://b.example"]);
+  assert.deepEqual(lists.wsOrigins, ["https://a.example"]);
+  assert.deepEqual(lists.http, { host: "0.0.0.0", port: 9000 });
+});
+
+test(".env.example: все переменные из таблицы config.js, секреты пустые; с заполненными секретами — значения по умолчанию", () => {
+  const dir = join(MODULES_ROOT, "show-service");
+  const example = parseEnv(readFileSync(join(dir, ".env.example"), "utf8"));
+  const table = readFileSync(join(dir, "src/config.js"), "utf8");
+  const documented = [...table.matchAll(/^ \* \| (.+?) \|/gm)]
+    .flatMap((m) => m[1].split(",").map((k) => k.replace(/…/g, "").trim()))
+    .filter((k) => /^[A-Z_][A-Z0-9_]*$/.test(k));
+  assert.ok(documented.length >= 35, `таблица разобрана: ${documented.length}`);
+  for (const k of documented) assert.ok(k in example, `${k} есть в .env.example`);
+  for (const k of ["SHOW_API_SECRET", "MAINCRAFT_BRIDGE_SECRET", "SHOW_BRIDGE_TOKEN", "SHOW_DONATIONS_WEBHOOK_SECRET", "DONATIONALERTS_TOKEN"]) {
+    assert.equal(example[k], "", `${k}: в примере пусто`);
+  }
+  // пример с секретами даёт то же, что умолчания: донаты, Директор и LLM выключены, донаты в игру не идут
+  const filled = configFromEnv({ ...example, SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2 });
+  const plain = configFromEnv({ SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: example.SHOW_BRIDGE_URL });
+  assert.deepEqual(filled, plain);
+  assert.equal(filled.donations.enabled, false);
+  assert.equal(filled.donations.triggerGameplay, false);
+  assert.equal(filled.donations.showTextInWorld, false);
+});
+
+test("статика: только файлы оверлея из modules/, без выхода за корень, тестов, скрытых файлов и чужих расширений", () => {
+  const root = MODULES_ROOT;
+  assert.equal(resolveStatic(root, "/m/stream-overlay/overlay.html"), join(root, "stream-overlay/overlay.html"));
+  assert.equal(resolveStatic(root, "/m/bridge/src/client.js"), join(root, "bridge/src/client.js"));
+  for (const bad of [
+    "/m/../package.json",
+    "/m/%2e%2e/secret.js",
+    "/m/stream-overlay/../../x.js",
+    "/m/show-service/test/service.test.mjs",
+    "/m/node_modules/x/index.js",
+    "/m/.git/config.json",
+    "/m/stream-overlay//overlay.html",
+    "/m/stream-overlay\\..\\x.js",
+    "/m/show-service/src/env.ts",
+    "/m/x.sh",
+    "/m/%E0%A4%A",
+    "/m/",
+    "/other/overlay.html",
+  ])
+    assert.equal(resolveStatic(root, bad), null, bad);
+});
+
+test("журнал событий: кольцо, курсор after, фильтр типов и лимит", () => {
+  const log = new EventLog(5);
+  for (let i = 0; i < 8; i++) log.push(i % 2 ? "chaos.event" : "mode.state", { i });
+  const all = log.since(0);
+  assert.equal(all.events.length, 5, "держит последние 5");
+  assert.equal(all.oldest, 4);
+  assert.equal(all.last, 8);
+  assert.deepEqual(
+    all.events.map((e) => e.d.i),
+    [3, 4, 5, 6, 7],
+  );
+  assert.deepEqual(
+    log.since(6).events.map((e) => e.id),
+    [7, 8],
+  );
+  assert.deepEqual(
+    log.since(0, { types: new Set(["chaos.event"]) }).events.map((e) => e.d.i),
+    [3, 5, 7],
+  );
+  assert.equal(log.since(0, { limit: 2 }).events.length, 2);
+  assert.equal(log.since(8).events.length, 0);
+});

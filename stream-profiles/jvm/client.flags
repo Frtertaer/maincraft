@@ -1,0 +1,13 @@
+# Клиент Minecraft на стрим-машине: G1 с целевой паузой 50 мс (как у официального лаунчера), куча 4–6 ГБ.
+# Официальный лаунчер не читает файлы аргументов: скопируйте в поле «Аргументы JVM» одну строку:
+#   -Xms4G -Xmx4G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M -XX:+AlwaysPreTouch
+# Лаунчеры с поддержкой файлов аргументов (или прямой запуск java): @stream-profiles/jvm/client.flags
+-Xms4G
+-Xmx4G
+-XX:+UnlockExperimentalVMOptions
+-XX:+UseG1GC
+-XX:G1NewSizePercent=20
+-XX:G1ReservePercent=20
+-XX:MaxGCPauseMillis=50
+-XX:G1HeapRegionSize=32M
+-XX:+AlwaysPreTouch

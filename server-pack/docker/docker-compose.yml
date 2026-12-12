@@ -1,0 +1,55 @@
+# Paper + MaincraftBridge за Caddy (TLS для wss://). docs/SERVER_PACK.md, раздел «Развёртывание».
+#   cd server-pack/docker
+#   cp .env.example .env      # заполнить EULA, MAINCRAFT_BRIDGE_SECRET, BRIDGE_DOMAIN, MAINCRAFT_STREAMER; .env в git не попадает
+#   docker compose up -d --build
+name: maincraft
+
+services:
+  paper:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # локальное имя: образ собирается здесь (build выше) и никуда не публикуется — в нём сервер Mojang
+    image: maincraft/paper-bridge:0.6.0
+    restart: unless-stopped
+    environment:
+      EULA: ${EULA:-}
+      MAINCRAFT_BRIDGE_SECRET: ${MAINCRAFT_BRIDGE_SECRET:?нужен MAINCRAFT_BRIDGE_SECRET в .env}
+      # мост слушает все адреса контейнера, но порт 8765 не публикуется: к нему ходит только Caddy по внутренней сети compose
+      MAINCRAFT_BRIDGE_HOST: 0.0.0.0
+      MAINCRAFT_STREAMER: ${MAINCRAFT_STREAMER:-}
+      # флаги донатов плагина (пусто — из config.yml, там false): донаты в игру и текст/ник зрителя в мире
+      MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY: ${MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY:-}
+      MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD: ${MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD:-}
+      MEMORY: ${MEMORY:-4G}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    ports:
+      # Minecraft — только на 127.0.0.1 хоста: offline-mode (бот без аккаунта Microsoft) нельзя открывать в интернет
+      - "127.0.0.1:25565:25565"
+    volumes:
+      - paper-data:/data
+    # на SIGTERM entrypoint пишет в консоль stop (миры сохраняются, код 0); SIGTERM Java — через 80 с, SIGKILL — через 90
+    stop_grace_period: 90s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    # своя сеть, а не network_mode: service:paper — иначе после перезапуска упавшего paper Caddy остаётся
+    # в старом сетевом пространстве без сети и мост недоступен, пока Caddy не пересоздать (проверено)
+    environment:
+      BRIDGE_DOMAIN: ${BRIDGE_DOMAIN:?нужен BRIDGE_DOMAIN в .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    # здоровья paper не ждём: сертификат получается, пока грузится мир; до запуска моста Caddy отвечает 502
+    depends_on:
+      - paper
+
+volumes:
+  paper-data:
+  caddy-data:
+  caddy-config:

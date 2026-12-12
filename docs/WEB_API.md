@@ -1,0 +1,739 @@
+# WEB_API: REST и WebSocket show-сервиса
+
+Show-сервис — Node-процесс на Linux-сервере без GUI. Он подключается к мосту плагина Paper и раздаёт:
+- оверлей для OBS Browser Source;
+- REST и WebSocket для сайта и приложения;
+- очередь донатов: вебхук, Boosty, DonationAlerts, эмулятор (раздел 9).
+
+Код — `modules/show-service` (без зависимостей), запуск — `scripts/show-service.mjs`.
+
+```
+Paper 1.21.1 + MaincraftBridge ──ws://127.0.0.1:8765/bridge──► show-сервис (127.0.0.1:8790) ──► TLS-прокси (Caddy) ──► OBS, сайт, приложение
+            (секрет моста)                     (роль app, один клиент)      (секрет API)          https:// и wss://
+```
+
+Плагин видит одного клиента — сервис. Зрители, OBS и сайт подключаются к сервису, а не к плагину:
+- сотня вкладок сайта не нагружает главный поток Minecraft;
+- токены сайта и оверлея подписаны другим секретом и к мосту плагина не подходят.
+
+Версия API — `v1` (`/api/v1/…`), сервис — `maincraft-show 0.1.0`. В пределах `v1` поля только добавляются.
+
+## 1. Запуск
+
+```bash
+node scripts/show-service.mjs --env /etc/maincraft/show.env
+```
+
+Параметры `--host` и `--port` сильнее файла. Переменные процесса сильнее файла `--env`. SIGINT и SIGTERM
+останавливают сервис штатно: клиенты получают 1001, мост плагина закрывается. Ошибка конфигурации даёт код
+выхода 2 и называет переменную, но не печатает значение.
+
+Staging рядом с боевым сервером ставится одной командой:
+
+```bash
+sudo scripts/deploy-staging-linux.sh --accept-eula --start
+```
+
+Он ставит Paper на 25566, мост на 8767 и сервис на 8791 в `/opt/show-staging`. Порт 25565 не трогается: скрипт
+проверяет его до и после (раздел 8).
+
+### Настройки
+
+| Переменная | По умолчанию | Смысл |
+|---|---|---|
+| `SHOW_HTTP_HOST` | `127.0.0.1` | адрес HTTP и WS сервиса; наружу — через TLS-прокси |
+| `SHOW_HTTP_PORT` | `8790` | порт HTTP и WS |
+| `SHOW_API_SECRET` | — | секрет токенов API и оверлея, не меньше 32 байт; обязателен |
+| `SHOW_BRIDGE_URL` | — | мост плагина, например `ws://127.0.0.1:8765/bridge`; обязателен |
+| `MAINCRAFT_BRIDGE_SECRET` | — | секрет моста: сервис сам выпускает себе токен `app` и обновляет его на половине срока |
+| `SHOW_BRIDGE_TOKEN` | — | вместо секрета моста — готовый токен роли `app` (сервис его не продлевает) |
+| `SHOW_CORS_ORIGINS` | `*` | с каких сайтов браузер может звать REST, через запятую |
+| `SHOW_WS_ORIGINS` | любые | с каких сайтов браузер может открыть WebSocket, через запятую |
+| `SHOW_EVENTS_KEEP` | `500` | сколько последних событий хранит `/api/v1/events` (10–10000) |
+| `SHOW_DIRECTOR` | `0` | `1` — ИИ-Директор в сервисе: в SHOW MODE ведёт мобов командами `control.director` (раздел 4.1) |
+| `SHOW_DIRECTOR_SEED` | `show` | сид Директора и личностей мобов, до 64 символов |
+| `SHOW_DIRECTOR_LABELS` | `1` | подписи над мобами (дебаг-метки): вид · действие · контрмера · ★ немезида |
+| `SHOW_DIRECTOR_STRESS` | `0` | стресс: держать столько мобов (0–64); `0` — сколько и кого звать, решает Директор |
+| `SHOW_DIRECTOR_MAX_ALIVE` | `30` | предел мобов Директора (1–64); у плагина свой — `director.max-alive` |
+| `CE_LLM_PROVIDER` | `none` | LLM для реплик мобов (Система A): `none`, `anthropic`, `openai`, `ollama` |
+| `CE_LLM_BASE_URL`, `CE_LLM_MODEL` | по провайдеру | адрес API и модель |
+| `CE_LLM_KEY_ENV` | `OPUS_API_KEY` или `OPENAI_API_KEY` | имя переменной, в которой ключ; сам ключ в `.env` не пишите |
+| `SHOW_LLM_TIMEOUT_MS` | `4000` | тайм-аут запроса к LLM |
+| `SHOW_LLM_DEADLINE_MS` | `1500` | сколько реплика ждёт LLM; потом звучит фолбэк, а поздний ответ становится мыслью на карточке |
+| `SHOW_DONATIONS`, `SHOW_DONATIONS_*`, `DONATIONALERTS_*` | выключено | очередь донатов, флаги `donations.triggerGameplay` и `donations.showTextInWorld`, вебхук, DonationAlerts, эмулятор, антиспам — раздел 9 |
+
+Полный список переменных с пояснениями — `modules/show-service/.env.example` (тест сверяет его с таблицей в
+`config.js`).
+
+Значения по умолчанию рассчитаны на быструю модель. Если модель отвечает дольше дедлайна, реплики звучат
+фолбэком. Если дольше тайм-аута, запросы считаются отказами, и после трёх подряд предохранитель на 30 с и дольше
+выключает LLM.
+
+Замер M10 на `claude-opus-5` через прокси (ответ 2.4–7.5 с), демо 90 с:
+
+| Тайм-аут / дедлайн | Запросов | Реплик LLM | Реплик фолбэком |
+|---|---|---|---|
+| 4000 / 1500 (по умолчанию) | 7 | 0 | 37 |
+| 12000 / 8000 | 25 | 21 | 22 |
+
+В обоих случаях TPS 20. Клиент LLM шлёт не больше 20 запросов в минуту, сверх лимита реплики идут фолбэком.
+
+`SHOW_API_SECRET` и `MAINCRAFT_BRIDGE_SECRET` обязаны различаться, иначе сервис не стартует. Иначе токен оверлея из
+адреса OBS открыл бы мост плагина. Новый секрет:
+
+```bash
+node scripts/bridge-token.mjs --gen-secret
+```
+
+Файл `.env` держите с правами 600 и не коммитьте.
+
+### Снаружи: TLS-прокси
+
+Сервис слушает 127.0.0.1. Снаружи к нему ходят только через HTTPS. Пример для Caddy, где сертификат выпускается
+сам, а WebSocket проксируется без настроек:
+
+```
+show.example.com {
+	reverse_proxy 127.0.0.1:8790
+}
+```
+
+Без своего домена OBS можно подключить через туннель:
+
+```bash
+ssh -L 8790:127.0.0.1:8790 user@server
+```
+
+После этого в OBS указывают `http://127.0.0.1:8790/overlay?token=…`.
+
+## 2. Токены
+
+Формат и проверка те же, что у моста плагина (`docs/CLOUD_ARCHITECTURE.md` §5.6): HMAC-SHA256, срок не больше
+24 ч. Подпись — `SHOW_API_SECRET`.
+
+| Роль | REST | WebSocket | Кому |
+|---|---|---|---|
+| `overlay` | чтение: `/state`, `/events` | каналы оверлея, без команд | OBS, публичные виджеты сайта |
+| `tool` | чтение | все каналы, без команд | мониторинг, отладка |
+| `app` | чтение и `POST /mode`, `POST /chaos` | все каналы и `control.*` | бэкенд сайта, приложение стримера |
+
+Выпуск на сервере:
+
+```bash
+# адрес оверлея для OBS: только чтение
+SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 12h --sub obs \
+  --overlay-url https://show.example.com
+```
+
+```bash
+# токен управления для бэкенда сайта
+SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role app --ttl 24h --sub site
+```
+
+Токен `app` держите на сервере сайта. В браузер зрителей он попадать не должен: страница зрителя обращается к своему
+бэкенду, а бэкенд — к сервису. `sub` различает выданные токены: лимит частоты считается на пару роль+`sub`.
+
+## 3. REST
+
+Общие правила:
+- База — `/api/v1`. Ответы — JSON в UTF-8 с заголовком `cache-control: no-store`.
+- Токен передаётся в `Authorization: Bearer <токен>`. Cookie не используются, поэтому `SHOW_CORS_ORIGINS=*`
+  безопасен: чужой сайт не получит токен сам. Предзапрос `OPTIONS` отвечает 204.
+- Тело запроса — JSON-объект до 16 КБ.
+- Ответ команды — ack сервера как есть: `{ok: true, …}` или `{ok: false, reason}`. HTTP-статус выводится из `reason`,
+  см. таблицу кодов.
+
+### GET /api/v1/health
+
+Без токена. Ответ 200, пока жив процесс: перезапуск сервиса не поднимет упавший плагин. Поле `ok` показывает, что
+жива вся цепочка.
+
+```json
+{
+  "ok": true,
+  "live": true,
+  "service": "maincraft-show",
+  "version": "0.1.0",
+  "uptimeS": 3600,
+  "upstream": "open",
+  "mode": { "mode": "clean", "label": "CLEAN RUN", "since": 1797050000000, "source": "welcome" },
+  "clients": 3
+}
+```
+
+| Поле | Смысл |
+|---|---|
+| `ok` | `true`, когда мост плагина открыт (`upstream === "open"`) |
+| `upstream` | состояние моста плагина: `connecting`, `open`, `reconnecting`, `unauthorized`, `protocol_error`, `stopped` |
+| `mode` | режим сервера, как его сообщил плагин; до первой связи — `clean` с `source: "startup"` |
+| `clients` | подключено к WebSocket сервиса |
+
+### GET /api/v1/state[?world=1]
+
+Токен любой роли. Последнее известное состояние; с `world=1` в ответ добавляется список сущностей.
+
+```json
+{
+  "mode": { "mode": "show", "label": "SHOW MODE", "since": 1797050100000, "source": "control" },
+  "upstream": { "state": "open", "since": 1797050000000, "rttMs": 1, "reconnects": 0, "resumed": 0, "messages": 51234, "tokenExp": 1797093200 },
+  "bot": { "username": "Streamer", "entityId": 7, "health": 18, "maxHealth": 20, "food": 17, "inventory": [], "curses": [] },
+  "warden": null,
+  "director": null,
+  "telemetry": { "tps": 20, "mspt": { "p50": 1.9, "p95": 2.4, "p99": 3.1 }, "players": 1, "entities": 13, "mode": "show" },
+  "world": { "ready": true, "tick": 73112, "count": 13, "entities": [{ "id": 7, "type": "player", "x": 0.5, "y": 64, "z": -3.25, "yaw": 90, "hp": 18, "maxHp": 20, "flags": 0 }] },
+  "events": { "last": 42 },
+  "clients": 3
+}
+```
+
+`bot`, `warden`, `director` и `telemetry` — последние сообщения `bot.status`, `warden.state`, `director.state` и
+`telemetry.server` от плагина, поля как в протоколе (`docs/CLOUD_ARCHITECTURE.md` §5.3). Пока плагин их не
+присылал, они равны `null`. `flags` сущности — биты: 2 — моб хаоса, 4 — немезида, 8 — охотится на стримера,
+16 — моб Директора.
+
+С `SHOW_DIRECTOR=1` в ответе ещё `directorHost` — состояние Директора сервиса:
+
+```json
+{
+  "enabled": true, "active": true, "seed": "show", "stress": 0, "labels": true,
+  "director": { "menace": 0.62, "phase": "pressure", "alive": 14, "pending": 0, "squads": 3, "cheese": null, "adaptations": [], "tickMs": { "p50": 0.24, "p99": 2.9, "max": 7.5 } },
+  "loopMs": { "p50": 1, "p99": 3, "max": 10, "n": 1200 },
+  "lateMs": { "p50": 0, "p99": 1, "max": 4, "n": 1200 },
+  "rttMs": { "p50": 23, "p99": 48.4, "max": 50, "n": 600 },
+  "counts": { "activations": 1, "frames": 600, "acked": 600, "failed": {}, "terrain": 6, "personas": 230, "lines": 41, "errors": 0 },
+  "engine": { "entities": 14, "lines": 41, "fallback": 41, "llmLines": 0, "llmLate": 0, "llmRequests": 0 },
+  "llm": null,
+  "lastError": null
+}
+```
+
+`director` — то же, что `director.state` (раздел 4.1); `loopMs` — время шага Директора, `lateMs` — насколько тик
+20 Гц позже срока, `rttMs` — кадр плагину и ответ; все за последние 60 с.
+
+В ответе всегда есть `donations`: с `SHOW_DONATIONS=1` — состояние очереди донатов (раздел 9.6), иначе
+`{"enabled": false}`.
+
+### GET /api/v1/events?after=&limit=&types=
+
+Токен любой роли. Последние события сервиса для ленты на сайте. Опрос: передайте `after` = `last` из прошлого
+ответа, придут только новые события.
+
+| Параметр | По умолчанию | Смысл |
+|---|---|---|
+| `after` | `0` | вернуть события с `id > after` |
+| `limit` | `100` | не больше 200 |
+| `types` | все | типы через запятую, например `chaos.event,donation.event` |
+
+```json
+{
+  "events": [
+    { "id": 41, "at": 1797050101234, "t": "mode.state", "d": { "mode": "show", "label": "SHOW MODE", "since": 1797050101230, "source": "control" } },
+    { "id": 42, "at": 1797050102000, "t": "chaos.event", "d": { "id": "r-17", "source": "site", "effect": "taunt", "status": "executed", "viewer": "Ann", "text": "держись" } }
+  ],
+  "last": 42,
+  "oldest": 1
+}
+```
+
+Типы событий:
+- `chaos.event` — воздействие: `executed`, `failed` или `ended`; у заказов очереди донатов — весь путь заказа
+  (раздел 9.6);
+- `persona.update` — карточка моба (Система A);
+- `mode.state` — смена режима;
+- `service.link` — состояние моста плагина `{state, code}`;
+- `donation.event` — донат, ровно один раз на донат; его публикует сам сервис (раздел 9.6).
+
+Если `after` меньше `oldest - 1`, часть событий уже вытеснена из кольца.
+
+### POST /api/v1/mode
+
+Роль `app`. Тело — `{"mode": "clean"}` или `{"mode": "show"}`. Команда уходит плагину (`control.mode`). Ответ —
+его ack:
+
+```json
+{ "ok": true, "data": { "mode": "show", "label": "SHOW MODE", "since": 1797050101230, "source": "control", "changed": true } }
+```
+
+Повтор того же режима даёт `changed: false`. При переходе в `clean` плагин снимает всё, что внесли зрители и
+Директор. Смена режима не переживает перезапуск плагина: после него режим снова из `config.yml`.
+
+### POST /api/v1/chaos
+
+Роль `app`, только в SHOW MODE. Воздействие на мир через плагин (`control.chaos`).
+
+```json
+{ "effect": "nemesis", "params": { "donor": "Ann", "kind": "zombie" }, "amount": 300, "source": "site" }
+```
+
+| Поле | Смысл |
+|---|---|
+| `effect` | обязательно, см. таблицу ниже |
+| `params` | объект параметров воздействия; `donor` — ник зрителя для подписи |
+| `amount` | сумма доната (число ≥ 0), если воздействие оплачено; `menace_surge` берёт из неё силу волны |
+| `source` | `site` (по умолчанию), `app`, `donation`, `chat`, `vote`, `director`; иное заменяется на `site` |
+
+В CLEAN RUN сервис отвечает 409 `clean_mode` сам и команду плагину не передаёт.
+
+| `effect` | Что делает плагин | Отказы |
+|---|---|---|
+| `taunt` | реплика `params.text` в чат и надпись над ближайшим мобом на 4 с | — |
+| `nemesis` | моб `params.kind` в кольце 14–24 блока вне взгляда стримера, с ником зрителя | `capacity`, `no_spot`, `peaceful` |
+| `menace_surge` | волна из 1–4 мобов вне взгляда, сила — `amount` от 0.05 до 1 | `capacity`, `no_spot`, `peaceful` |
+| `warden_lure` | вибрация между стримером и Варденом: Варден идёт к ней | `no_warden`, `warden_far`, `warden_busy` |
+| `inventory_curse` | `params.variant`: `rotten_food` (еда гниёт на 45 с) или `shuffle_hotbar` | `unknown_variant` |
+| `boss_mutation` | характер «босса» на `params.duration` с: `params.archetype` — `berserker`, `stalker` или `food_hunter` | `no_boss`, `unknown_archetype` |
+
+Подробности — `docs/SERVER_PACK.md`. Исполненное воздействие приходит всем как `chaos.event` и попадает в
+`/events`.
+
+### Коды ответа
+
+| HTTP | `reason` | Когда |
+|---|---|---|
+| 200 | — | успешно; тело — данные или ack `{ok: true}` |
+| 204 | — | предзапрос CORS |
+| 400 | `bad_json`, `bad_request`, `bad_mode` | тело не JSON-объект, нет `effect`, неизвестный режим |
+| 401 | `no_token`, `malformed`, `too_long`, `bad_signature`, `expired`, `bad_role` | нет токена, токен испорчен, подписан чужим секретом или просрочен |
+| 401 | `no_signature`, `bad_signature`, `stale` | вебхук донатов: нет подписи, подпись не сошлась или старше 300 с |
+| 403 | `forbidden` | команда не от роли `app` |
+| 404 | `not_found`, `webhook_off`, `emulator_off` | нет такого пути; вебхук или эмулятор донатов выключен |
+| 409 | `clean_mode` | воздействие в CLEAN RUN |
+| 413 | `too_big` | тело больше 16 КБ |
+| 422 | `offline`, `unknown_effect`, `capacity`, `no_spot`, `no_warden`… | плагин разобрал команду и отказал (`offline` — стримера нет на сервере) |
+| 429 | `rate_limited` | больше 2 команд в секунду с одного токена (роль+`sub`) или у плагина |
+| 500 | `service_error` | ошибка сервиса |
+| 503 | `upstream_down` | мост плагина не открыт: команда не отправлялась |
+| 504 | `timeout` | плагин не ответил за 5 с |
+
+Повторять стоит при 429 (через секунду), 503 и 504. Остальные отказы окончательны.
+
+### Пример: бэкенд сайта
+
+```js
+const SHOW = "https://show.example.com/api/v1";
+const headers = { authorization: `Bearer ${process.env.SHOW_APP_TOKEN}`, "content-type": "application/json" };
+
+const health = await (await fetch(`${SHOW}/health`)).json();
+if (health.mode.mode === "show") {
+  const r = await fetch(`${SHOW}/chaos`, { method: "POST", headers, body: JSON.stringify({ effect: "taunt", params: { text: "привет!", donor: "Ann" } }) });
+  const ack = await r.json(); // {ok: true, target: …} или {ok: false, reason}
+}
+
+let after = 0;
+setInterval(async () => {
+  const r = await (await fetch(`${SHOW}/events?after=${after}&types=chaos.event,donation.event`, { headers })).json();
+  after = r.last;
+  for (const e of r.events) console.log(e.t, e.d);
+}, 2000);
+```
+
+## 4. WebSocket
+
+Путь — `/api/v1/bridge` (`wss://show.example.com/api/v1/bridge`). Протокол — Bridge Protocol v1, тот же, что у
+плагина (`docs/CLOUD_ARCHITECTURE.md` §5):
+- конверт `{v: 1, t, seq, tick, ts, d}` и `batch`;
+- рукопожатие `hello` → `welcome`;
+- `ping` и `pong`;
+- `resume` после разрыва;
+- `control.*` с `requestId` и `control.ack`;
+- коды закрытия 4400, 4401, 4408.
+
+Токены — роли сервиса, подписанные `SHOW_API_SECRET`. Сервис проходит ту же проверку совместимости, что плагин и
+JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-service/test/service.test.mjs`).
+
+| Канал | Сообщения | Откуда | `overlay` | `app`, `tool` |
+|---|---|---|---|---|
+| `world` | `world.keyframe`, `world.delta` | мир плагина; сервис пересобирает его у себя | да | да |
+| `bot` | `bot.status` | плагин | да | да |
+| `warden` | `warden.state` | плагин | да | да |
+| `director` | `director.state` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
+| `persona` | `persona.update` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
+| `chaos` | `chaos.event` | плагин; очередь донатов сервиса (путь заказа) | да | да |
+| `mode` | `mode.state` | плагин; сервис зеркалит его режим | да | да |
+| `donation` | `donation.event` | сам сервис | да | да |
+| `telemetry` | `telemetry.server` | плагин | — | да |
+
+Команды роли `app`:
+- `control.mode` уходит плагину, ack приходит от него;
+- `control.chaos` уходит плагину; в CLEAN RUN хаб сервиса отвечает `clean_mode` сам;
+- `control.director` уходит плагину; в CLEAN RUN отказ `clean_mode`. С Директором в сервисе
+  (`SHOW_DIRECTOR=1`) — отказ `service_director`: мобами Директора командует только он.
+
+Источник воздействия проверяется по тому же белому списку, что в REST.
+
+Минимальный клиент в браузере без библиотек:
+
+```js
+const ws = new WebSocket("wss://show.example.com/api/v1/bridge");
+ws.onopen = () => ws.send(JSON.stringify({ v: 1, t: "hello", d: { proto: "mc-bridge/1", token: OVERLAY_TOKEN, role: "overlay", want: ["mode", "chaos", "donation", "bot"] } }));
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  for (const x of m.t === "batch" ? m.d : [m]) {
+    if (x.t === "mode.state" || x.t === "welcome") showMode(x.d.mode);
+    if (x.t === "chaos.event" && x.d.status === "executed") showChaos(x.d);
+    if (x.t === "donation.event") showDonation(x.d);
+  }
+};
+setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ v: 1, t: "ping", d: { ts: Date.now() } })), 5000);
+```
+
+Готовый клиент с переподключением, `resume` и миром — `modules/bridge/src/client.js`: ES-модуль без
+зависимостей, работает в браузере и Node.
+
+### 4.1 ИИ-Директор в сервисе (`SHOW_DIRECTOR=1`)
+
+Директор (Система B, `modules/ai-director/live`) и личности мобов (Система A) работают в процессе сервиса, плагин
+исполняет их приказы: зовёт мобов, ведёт их ванильным ИИ и pathfinder Paper, отдаёт срез рельефа и события. Протокол
+приказов — `docs/CLOUD_ARCHITECTURE.md` §5.7.
+
+- Директор включается только в SHOW MODE при живой связи с плагином и стримере на сервере. В CLEAN RUN или при
+  обрыве сцена сбрасывается, мобов снимает сам плагин; матрица контрмер и память немезид остаются до следующего show.
+- Цикл 20 Гц: мир моста → шаг Директора → кадр плагину (10 Гц) и запрос среза. Ответы плагина цикл не ждёт.
+- Система A — отдельным таймером 4 Гц. LLM асинхронная: к дедлайну без ответа звучит детерминированный фолбэк.
+  Зависший или медленный провайдер не задерживает ни цикл Директора, ни тик сервера (замер — стресс M10).
+
+Вниз:
+
+| Сообщение | Частота | Поля |
+|---|---|---|
+| `director.state` | 4 Гц | `menace` 0–1, `phase` (`scout`, `pressure`, `peak`, `relief`), `alive`, `pending` (ждут подтверждения плагина), `squads`, `cheese` (замеченный приём стримера или `null`), `adaptations` — последние 5 проб контрмер `{tactic, counter, outcome, reward}`, `tickMs`, `terrain`, `labels`, `stress`, `stats` |
+| `persona.update` | все реплики; карточки без реплики не чаще 4/с | `entityId` (id сущности мира), `name`, `type`, `badge` (архетип), `emotion`, `emotionTitle`, `intent`, `intentTitle`, `traits`, `likes`, `hates`, `fears`, `thought`, `line`, `source` (`fallback`, `llm`, `card`) |
+
+Подписи над мобами (`SHOW_DIRECTOR_LABELS=1`) — «вид · действие · контрмера ★»: красным — в бою, золотым — идёт
+к точке, серым — стоит. Видны в игре и в OBS; для чистой картинки — `SHOW_DIRECTOR_LABELS=0`.
+
+Плагин сам `director.state` и `persona.update` не публикует. Приложение (страницы «Директор» и «Стрим») видит
+живого Директора, если подключено не к плагину, а к сервису: адрес `wss://…/api/v1/bridge` и токен роли `app`,
+подписанный `SHOW_API_SECRET`. Мир, режим и воздействия идут через сервис так же.
+
+Демо одной командой (изолированный Paper, бот-стример, подписи): `scripts/demo-director.sh --accept-eula`.
+
+## 5. Оверлей для OBS
+
+Адрес:
+
+```
+https://show.example.com/overlay?token=<токен overlay>
+```
+
+Он переадресует на `/m/stream-overlay/overlay.html?source=live&token=…`. Страница подключается к WebSocket того же
+сервиса. Сервис отдаёт статикой только модули оверлея из `modules/`, без тестов, скрытых файлов и выхода за корень.
+
+Настройки Browser Source:
+- размер 1920×1080;
+- FPS — «Custom», 60;
+- «Shutdown source when not visible» выключено.
+
+Параметр `stats=1` показывает FPS и P99 кадра в углу, для настройки сцены.
+
+Оверлей показывает:
+- радар мобов вокруг стримера;
+- HUD (здоровье, голод, угроза Директора и фаза);
+- Вардена;
+- доску воздействий и реплики;
+- карточки мобов;
+- очередь донатов;
+- плашку режима CLEAN RUN или SHOW MODE.
+
+Если связи нет дольше 2 с, оверлей пишет «оверлей: нет связи с сервером», а при отказе токена (4401) — «оверлей:
+токен не принят». Срок токена не больше 24 ч: перед стримом выпустите новый адрес.
+
+## 6. Бенчмарк 60 FPS на Linux без GUI
+
+```bash
+scripts/bench-linux-overlay.sh
+```
+
+Команда собирает цепочку: эмулятор моста плагина → show-сервис → оверлей по `/overlay?token=…` в headless Chromium,
+как его открывает OBS.
+
+Сценарии:
+- `live-nominal` — 20 мобов, 4 доната/с со всплесками, воздействие раз в 2 с;
+- `live-heavy` — 100 мобов, 20 донатов/с, 2 воздействия/с.
+
+Пороги:
+- P99 работы кадра ≤ 16.67 мс;
+- 0 кадров > 33.3 мс;
+- FPS ≥ 58;
+- 0 long tasks и 0 ошибок консоли;
+- связь не рвалась;
+- донатов и воздействий опубликовано столько же, сколько дошло до воркера оверлея и до виджетов;
+- на радаре все сущности мира;
+- ретрансляция плагин → сервис → клиент: P99 ≤ 250 мс.
+
+Нужны Node.js 22+ и Playwright с Chromium:
+
+```bash
+npm install -g playwright && npx playwright install --with-deps chromium
+```
+
+На настоящем сервисе тот же замер кадров без эмулятора:
+
+```bash
+scripts/bench-linux-overlay.sh --url "http://127.0.0.1:8790/overlay?token=…" --seconds 30
+```
+
+Результаты — `docs/CLOUD_DELIVERY_REPORT.md` §10.3, JSON — `docs/bench/m9/`.
+
+## 7. Безопасность
+
+- Два секрета: мост плагина знает только сервис, токены сайта и OBS подписаны секретом API. Третий, свой, —
+  у вебхука донатов (`SHOW_DONATIONS_WEBHOOK_SECRET`): сервис не стартует, если он совпадает с одним из первых двух.
+- Токен `overlay` в адресе OBS только читает. Команды — только `app`.
+- Вне localhost — только `https://` и `wss://` через TLS-прокси. Сам сервис TLS не делает.
+- Браузеры можно ограничить списком сайтов: `SHOW_WS_ORIGINS` для WebSocket, `SHOW_CORS_ORIGINS` для REST.
+- Лимиты:
+  - команды REST — 2 в секунду на токен;
+  - `control.chaos` — 2 в секунду на сессию у плагина;
+  - тело запроса — 16 КБ;
+  - кадр WebSocket — 64 КБ;
+  - вебхуки донатов — 20 в секунду (запас 40), пакет — до 20 донатов.
+- В логах сервиса нет секретов и токенов (в том числе токена DonationAlerts). Ошибки конфигурации называют
+  переменную, но не значение.
+- Деньги трогают игру, только если владелец сам включил `donations.triggerGameplay` и в сервисе, и в плагине;
+  текст и ники зрителей попадают в мир только с `donations.showTextInWorld` (раздел 9.1).
+- CLEAN RUN проверяется дважды:
+  - сервис не передаёт воздействия плагину в `clean`;
+  - плагин отклоняет их сам (`docs/INVARIANTS.md`, R9).
+
+## 8. Staging рядом с боевым сервером
+
+`scripts/deploy-staging-linux.sh` ставит отдельный стек и ничего не меняет в боевом:
+
+| | Боевой | Staging |
+|---|---|---|
+| Minecraft | 25565, свой каталог и миры | 25566, `/opt/show-staging/paper`, мир `world-staging` |
+| мост плагина | 8765 (по умолчанию) | 8767 |
+| show-сервис | — | 8791 |
+| службы | как настроено владельцем | `show-staging-paper`, `show-staging-show` (systemd) |
+
+Проверки до установки:
+- кто слушает 25565: PID и каталог процесса;
+- свободны ли порты staging;
+- не пересекается ли каталог staging с боевым;
+- место на диске, память, Java 21+, Node 22+;
+- SHA-256 сборки Paper 1.21.1-133.
+
+`--dry-run` выполняет только эти проверки и печатает план и файлы (без секретов).
+
+После установки скрипт сверяет, что на 25565 слушает тот же процесс, что и до: тот же PID и то же время старта.
+Если процесс сменился, код выхода 3.
+
+Службы staging работают с `ProtectSystem=strict` и `ReadWritePaths=/opt/show-staging`: писать вне своего каталога
+они не могут. Порт 25565 скрипт запрещает всегда. Каталог, который не пуст и не помечен как staging, не
+перезаписывается.
+
+Обновление (повторный запуск) сохраняет мир и секреты, а в `/opt/show-staging/show.env` и
+`/opt/show-staging/paper.env` — строки, которые владелец дописал сам: скрипт управляет только своими ключами
+(секреты, адреса и порты). Донаты на staging включаются так:
+- `show.env`: `SHOW_DONATIONS=1`, `SHOW_DONATIONS_TRIGGER_GAMEPLAY=1`, `SHOW_DONATIONS_WEBHOOK_SECRET=…`;
+- `paper.env`: `MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY=1` — переменная окружения сильнее `config.yml`, который
+  обновление перезаписывает поставочным.
+
+## 9. Донаты
+
+Очередь донатов работает в процессе сервиса (`SHOW_DONATIONS=1`, код — `modules/donations` и
+`modules/show-service/src/donation-host.js`):
+
+```
+вебхук (подпись HMAC) ─┐
+пресет Boosty ─────────┤                                                    ┌─► control.chaos ─► плагин ─► мир
+DonationAlerts ────────┼─► шина (дубли) ─► фильтр и антиспам ─► ворота ─────┤   (source "donation")
+эмулятор (роль app) ───┘                                                    └─► donation.event, chaos.event ─► оверлей, сайт, /events
+```
+
+Каждый донат ровно один раз попадает на оверлей (`donation.event`) и учитывается в `/api/v1/state`. В игру он
+идёт только через ворота, ниже. Дальше им распоряжается Chaos Director (Система B): цены, копилки, кулдауны,
+предупреждения, паузы при риске для стримера (`docs/CHAOS_DIRECTOR.md`). Голосования у очереди сервиса нет.
+
+### 9.1 Флаги и ворота
+
+| Флаг | Где | По умолчанию | Смысл |
+|---|---|---|---|
+| `donations.triggerGameplay` | сервис: `SHOW_DONATIONS_TRIGGER_GAMEPLAY`; плагин: `config.yml` или `MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY` | выключен | донаты запускают воздействия в игре |
+| `donations.showTextInWorld` | сервис: `SHOW_DONATIONS_SHOW_TEXT_IN_WORLD`; плагин: `config.yml` или `MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD` | выключен | текст доната и ник зрителя попадают в мир: чат, надпись над мобом, имя немезиды |
+
+В консоли сервера флаги плагина переключаются до перезапуска: `/bridge donations gameplay on|off` и
+`/bridge donations text on|off`. Плагин сообщает свои флаги в `telemetry.server.donations`, а сервис учитывает их
+в воротах.
+
+Донат трогает игру, только если выполнены все условия:
+1. сервер в SHOW MODE;
+2. `triggerGameplay` включён в сервисе и не выключен в плагине;
+3. связь с плагином есть;
+4. антиспам пропускает.
+
+Иначе донат получает статус `overlay_only` с причиной: он показан и учтён, но в мир не попадает ничего, и
+позже он тоже не сработает.
+
+| `reason` | Когда |
+|---|---|
+| `clean_mode` | CLEAN RUN |
+| `gameplay_off` | `SHOW_DONATIONS_TRIGGER_GAMEPLAY=0` |
+| `donations_off` | `triggerGameplay` выключен в плагине |
+| `upstream_down` | нет связи с плагином |
+| `below_min` | меньше `SHOW_DONATIONS_MIN_RUB` |
+| `queue_full` | в очереди `SHOW_DONATIONS_QUEUE_MAX` живых заказов |
+| `rate_viewer`, `rate_global` | больше `SHOW_DONATIONS_PER_VIEWER_PER_MIN` от зрителя или `SHOW_DONATIONS_PER_MIN` от всех за минуту |
+
+Переход в CLEAN RUN (или выключение донатов в плагине) отменяет всё живое в очереди:
+- заказы в ожидании, в предупреждении и в работе получают `chaos.event` со статусом `cancelled` и причиной;
+- копилки закрываются, их донаты учтены как `cancelled`;
+- жетоны опасности возвращаются, кулдауны остаются.
+
+Плагин проверяет флаги ещё раз. От источников `donation`, `chat` и `vote` при выключенном `triggerGameplay`
+приходит отказ `donations_off`. При выключенном `showTextInWorld` плагин снимает `text`, `name` и `donor`: насмешка
+звучит фразой «Зритель передаёт привет», немезида зовётся «Немезида». Команды владельца (`app`, `site`) и
+Директора это не трогает.
+
+### 9.2 Вебхук
+
+`POST /api/v1/donations/webhook` — свой формат. `POST /api/v1/donations/webhook/boosty` — тот же формат с
+источником `boosty`. Токен не нужен, вместо него подпись тела:
+
+```
+X-Maincraft-Signature: t=<unix-секунды>,v1=<hex HMAC-SHA256(SHOW_DONATIONS_WEBHOOK_SECRET, "<t>." + тело)>
+```
+
+- Подпись старше 300 с отклоняется (`stale`).
+- Подписей `v1=` может быть несколько: так меняют секрет без простоя.
+- Тело — один донат или `{"events": [...]}`, не больше 20 штук.
+
+| Поле | Обязательно | Смысл |
+|---|---|---|
+| `id` | да | `[A-Za-z0-9_.:-]{1,80}` или целое; повтор того же `id` не считается второй раз |
+| `type` | нет | `donation` (по умолчанию), `sub` или `subscription` |
+| `amount` | да | больше 0 и не больше 10⁷; число или строка (`"99,5"`) |
+| `currency` | нет | `RUB` по умолчанию; три буквы или `BITS` |
+| `user` | нет | ник: `user`, `username`, `name` или `user.name`; пусто — «Аноним» |
+| `message` | нет | текст доната; команды «!немезида Гриша», «!угроза», «!насмешка текст»… (`docs/CHAOS_DIRECTOR.md`) |
+| `ts`, `created_at` | нет | время доната |
+
+Ценность доната в рублях считает сервис по своим курсам (`SHOW_DONATIONS_RATES` поверх стандартных); поле `value`
+из тела не берётся.
+
+| HTTP | Тело | Когда |
+|---|---|---|
+| 200 | `{ok: true, accepted, duplicates, invalid, errors}` | принято (`errors` — номера отклонённых в пакете) |
+| 400 | `bad_json`, `bad_request` с `errors` | не JSON или ни одного годного доната |
+| 401 | `no_signature`, `bad_signature`, `stale` | подпись не сошлась |
+| 404 | `webhook_off` | `SHOW_DONATIONS_WEBHOOK_SECRET` не задан |
+| 413 | `too_big` | тело больше 16 КБ |
+| 429 | `rate_limited` | больше 20 вебхуков в секунду (запас 40) |
+
+Подпись из оболочки:
+
+```bash
+BODY='{"id":"d-1001","user":"Вася","amount":100,"message":"!насмешка привет"}'
+TS=$(date +%s)
+SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SHOW_DONATIONS_WEBHOOK_SECRET" -hex | sed 's/^.* //')
+curl -s -X POST http://127.0.0.1:8790/api/v1/donations/webhook -H "content-type: application/json" \
+  -H "x-maincraft-signature: t=$TS,v1=$SIG" --data "$BODY"
+```
+
+То же одной командой: `node scripts/donation-emulator.mjs webhook --env show.env --user Вася --amount 100 --message "!насмешка привет"`.
+
+### 9.3 Boosty
+
+У Boosty нет официального публичного API донатов и нет вебхуков. Это проверено 12.12.2026
+([crmindex.ru](https://crmindex.ru/services/boosty), [a2is.ru](https://a2is.ru/catalog/servisy-priyoma-donatov/boosty),
+[вопрос на Хабре](https://qna.habr.com/user/Alex_Python/comments), [статья на Хабре](https://habr.com/ru/amp/publications/832478)).
+
+Поэтому адаптер Boosty — пресет вебхука: посредник владельца шлёт подписанный донат на
+`/api/v1/donations/webhook/boosty`. Посредником может быть свой скрипт, сервис автоматизации или уведомления
+Boosty. Подписка — `type: "subscription"`.
+
+Ник и сумма проходят тот же фильтр и антиспам. Неофициальные клиенты Boosty в сервис не встроены: их протокол может
+поменяться без предупреждения.
+
+### 9.4 DonationAlerts
+
+`DONATIONALERTS_TOKEN` — OAuth-токен стримера со scope `oauth-user-show oauth-donation-subscribe`. Сервис:
+1. получает `socket_connection_token`;
+2. подключается к Centrifugo;
+3. подписывается на канал донатов.
+
+После обрыва сервис переподключается с паузой 1, 2, 4… до 60 с (±25 %). Подключение, которое не ответило за 15 с,
+обрывается. Состояние видно в `/api/v1/state` → `donations.adapters.donationalerts`: `state`, `connects`,
+`reconnects`, `received`, `lastError`. Токен там не показывается и в логи не пишется.
+
+Настоящий DonationAlerts из облачного контейнера недоступен. Протокол проверен на двойнике
+`FakeDonationAlerts` (`modules/donations/src/emulator.js`): REST API v1, Centrifugo, обрыв и переподключение.
+
+### 9.5 Эмулятор
+
+С `SHOW_DONATIONS_EMULATOR=1` донаты без денег принимает `POST /api/v1/donations/emulate` (только роль `app`,
+2 запроса в секунду на токен). Тело — как у вебхука, `id` можно не давать. Ответ — тот же, плюс `ids` (`sim:<id>`).
+
+```bash
+node scripts/donation-emulator.mjs emulate --env show.env --user Тест --amount 600 --message "!немезида Гриша"
+node scripts/donation-emulator.mjs burst --env show.env --count 10        # поток тестовых донатов
+node scripts/donation-emulator.mjs sign --env show.env --body '{"id":"x","amount":1}'   # заголовок для посредника
+```
+
+### 9.6 События для сайта и оверлея
+
+`donation.event` — ровно один на донат:
+
+```json
+{ "id": "webhook:d-1001", "viewer": "Вася", "amount": 100, "currency": "RUB", "value": 100, "title": "Насмешка",
+  "effect": "taunt", "message": "!насмешка привет", "status": "queued", "price": 50, "chosenBy": null,
+  "source": "webhook", "type": "donation" }
+```
+
+| `status` | Смысл |
+|---|---|
+| `queued` | заказ в очереди (`chosenBy: "director"` — донат без команды, воздействие выбрал режиссёр) |
+| `pooled` | взнос в копилку дорогого воздействия |
+| `tribute` | благодарность: без команды и дешевле 50 ₽ |
+| `overlay_only` | только оверлей, `reason` — из таблицы 9.1 |
+
+`message` — текст после фильтра мата, ссылок и стоп-слов. Скрытый текст приходит пустой строкой (а также повтор
+того же текста от того же зрителя и донат дешевле `SHOW_DONATIONS_TEXT_MIN_RUB`).
+
+`chaos.event` заказа: `{id: "<tag>-o<n>", source: "donation", effect, status, viewer, donors, amount, title, danger,
+reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на всём пути заказа; `tag` свой у каждого запуска
+сервиса.
+
+| `status` | Смысл |
+|---|---|
+| `queued` | в очереди |
+| `deferred` | ждёт: кулдаун, пауза между опасными, риск для стримера |
+| `telegraph` | предупреждение, `inSec` до срабатывания, `text` — анонс |
+| `hold` | срок вышел, но риск высок |
+| `executing` | команда ушла плагину |
+| `executed` | исполнено; `text`, `kind`, `spawned` — из ответа плагина: то, что на самом деле показано в мире |
+| `retry` | временный отказ плагина (`no_spot`, `no_mob`…), повтор через 5 с с новым `requestId` |
+| `downgraded` | замена на более мягкое после повторов или долгого ожидания |
+| `cancelled` | отменено без исполнения, `reason`: `clean_mode`, `donations_off` или окончательный отказ плагина |
+
+Сырые `chaos.event` плагина на команды очереди вниз не пересылаются: сервис публикует свою версию с `id` заказа.
+
+`/api/v1/state` → `donations`:
+
+```json
+{ "enabled": true, "triggerGameplay": true, "showTextInWorld": false, "gate": "open",
+  "plugin": { "triggerGameplay": true, "showTextInWorld": false },
+  "adapters": { "webhook": { "enabled": true, "accepted": 12, "duplicates": 1, "invalid": 0, "rejected": { "bad_signature": 1 } },
+                "boosty": { "enabled": true, "accepted": 2, "duplicates": 0, "invalid": 0, "rejected": {} },
+                "emulator": { "enabled": false, "accepted": 0, "duplicates": 0, "invalid": 0, "rejected": {} },
+                "donationalerts": { "enabled": true, "state": "subscribed", "connects": 2, "reconnects": 1, "received": 7, "lastError": null } },
+  "queue": [{ "id": "d3f2a1-o7", "effect": "nemesis", "status": "telegraph", "reason": null, "donor": "Оля", "waited": 2.5 }],
+  "pools": { "boss_mutation": { "value": 100, "price": 300, "contributors": 1 } },
+  "audit": { "received": 21, "final": 20, "inFlight": 1, "lost": 0, "byState": { "executed": 9, "tribute": 6, "overlay_only": 5 }, "value": 5120 },
+  "overlayOnly": { "count": 5, "value": 900, "byReason": { "clean_mode": 4, "rate_viewer": 1 } },
+  "antispam": {}, "filter": {}, "stats": {}, "recent": [] }
+```
+
+`audit.lost` — донаты, которые не дошли до конечного состояния и не в работе; должно быть 0.
+
+### 9.7 Проверка
+
+- Модульные тесты: `modules/donations/test`, `modules/show-service/test/donation-host.test.mjs`,
+  `scripts/test/donation-emulator.test.mjs`, JUnit `DonationPolicyTest`.
+- Сквозной тест на настоящем Paper 1.21.1: `node server-pack/scripts/donations-e2e.mjs --accept-eula`.
+  - Цепочка: вебхук, Boosty, DonationAlerts (двойник) и эмулятор → очередь → плагин в SHOW MODE → бот видит
+    насмешку, немезиду с именем из доната и всплеск угрозы → оверлей в Chromium.
+  - CLEAN RUN: no-op.
+  - Флаги плагина, отмена очереди при переходе в CLEAN RUN, антиспам, фильтр, подписи, 429, обрыв DonationAlerts.
+  - Итоги — `docs/CLOUD_DELIVERY_REPORT.md` §10.5.

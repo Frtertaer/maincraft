@@ -1,0 +1,958 @@
+/**
+ * Двухуровневый ИИ-Директор (Система B, чистая математика, цель < 2 мс на тик при 30 сущностях).
+ *
+ * Макро-уровень (раз в секунду): шкала угрозы и фазы (разведка → давление → пик → передышка), бюджет
+ * и состав волн, места появления вне взгляда игрока, распознавание сырных приёмов (раз в 10 тиков),
+ * испытания контрмер по Anti-Cheese Adaptation Matrix, повышение и возвращение немезид.
+ * Микро-уровень (каждый тик): органы чувств каждого моба → сенсорная память → Utility AI (раз в 5 тиков
+ * со сдвигом) → дерево поведения → приказ миру. Отряды делятся донесениями с задержкой.
+ *
+ * Что Директор знает об игроке: только то, что увидели и услышали его мобы (view.bot читается
+ * исключительно в органах чувств), плюс подсказки сервера: чанк игрока и его здоровье (view.hint) —
+ * их знает любой плагин. Карту блоков Директор знает (это сервер).
+ *
+ * Личность (Система A) приходит только числами: personaOf(id) → PersonaState (множители действий,
+ * пороги). Наружу Директор отдаёт события для Системы A и оверлея (persona-события по EVENT_TYPES).
+ */
+import { Rng } from "../../core/src/rng.js";
+import { MOBS } from "./mobs.js";
+import { flowField, stepAlong, PROFILES, UNREACHABLE, moveCost } from "./grid.js";
+import { MemoryMap, SensoryMemory, sense, SENSE } from "./memory.js";
+import { SquadManager } from "./squad.js";
+import { CheeseDetector, AntiCheeseMatrix, COUNTERS, counterCost, TACTIC_COUNTERS } from "./cheese.js";
+import { NemesisMemory } from "./nemesis.js";
+import { MenaceGauge, PHASE_BUDGET } from "./menace.js";
+import { MobBrain, NEUTRAL_PERSONA, BRAIN_ACTIONS } from "./brain.js";
+
+export const DIRECTOR = Object.freeze({
+  maxAlive: 30,
+  decideEvery: 5,
+  detectEvery: 10,
+  macroEvery: 20,
+  fieldCache: 64,
+  fieldBuildsPerTick: 3,
+  spawnRing: [14, 24],
+  spawnsPerSecond: 3,
+  trialWindow: 400,
+  trialMaxTicks: 900,
+  trialAbandon: 100,
+  musterMax: 600,
+  trialGap: 40,
+  trialDamage: 5,
+  callRange: 24,
+  callCooldown: 200,
+  exactGoalRange: 10,
+  nemesisReturnChance: 0.08,
+});
+
+/** Базовый состав волн по фазе (веса видов). */
+const WAVE_WEIGHTS = Object.freeze({
+  scout: { zombie: 3, spider: 2, skeleton: 1 },
+  pressure: { zombie: 4, husk: 1, skeleton: 2.5, spider: 2, creeper: 1.2, pillager: 0.8, vindicator: 0.6, witch: 0.5, enderman: 0.4, drowned: 0.3 },
+  peak: { zombie: 4, husk: 1, skeleton: 2.5, spider: 2, creeper: 1.2, pillager: 0.8, vindicator: 0.6, witch: 0.5, enderman: 0.4, drowned: 0.3 },
+  relief: {},
+});
+
+const PROFILE_KEYS = Object.keys(PROFILES);
+const PROFILE_INDEX = Object.fromEntries(PROFILE_KEYS.map((k, i) => [k, i]));
+
+const SQUAD_PLAN = Object.freeze({ surround: "surround", sync_strike: "sync", zigzag: "assault", siege: "assault" });
+
+export class AIDirector {
+  /**
+   * @param {object} o
+   * @param {string} o.seed сид Директора (случайность макро-уровня; личности — в Системе A)
+   * @param {import("./grid.js").Grid} o.grid карта
+   * @param {(kind: string, x: number, z: number, opts: object) => object|null} o.spawn появление моба
+   *   (сервер/симулятор), возвращает моба мира или null
+   * @param {AntiCheeseMatrix} [o.matrix] матрица (сохраняется между сессиями)
+   * @param {NemesisMemory} [o.nemesis] память немезид (сохраняется между сессиями)
+   * @param {(id: number) => object|null} [o.personaOf] PersonaState моба от Системы A
+   * @param {number} [o.maxAlive]
+   */
+  constructor({ seed, grid, spawn, matrix = new AntiCheeseMatrix(), nemesis = new NemesisMemory(), personaOf = null, maxAlive = DIRECTOR.maxAlive }) {
+    this.seed = String(seed);
+    this.grid = grid;
+    this.spawnFn = spawn;
+    this.matrix = matrix;
+    this.nemesis = nemesis;
+    this.personaOf = personaOf;
+    this.maxAlive = maxAlive;
+    this.rng = new Rng(`director:${seed}`);
+    this.trialRng = new Rng(`director-trials:${seed}`);
+    this.map = new MemoryMap(grid.w, grid.d);
+    this.squads = new SquadManager();
+    this.detector = new CheeseDetector(grid);
+    this.menace = new MenaceGauge();
+    this.brains = new Map(); // id → MobBrain
+    this.mobLog = []; // итоги ушедших мобов (mobRecord)
+    this.mobs = new Map(); // id → моб мира
+    this.intel = new SensoryMemory(); // свежайшее, что знают мобы (для макро-уровня)
+    this.fields = new Map();
+    this.fieldBuilds = 0;
+    this.fieldsBuilt = 0;
+    this.budget = 0;
+    this.damageSince = 0;
+    this.hint = null;
+    this.trial = null;
+    this.plan = null; // выбранная контрмера, на которую копится бюджет
+    this.trialCooldownUntil = 0;
+    this.trials = [];
+    this.lowHpNotified = -1e9;
+    this.waveSquad = null;
+    this.nextOffset = 0;
+    this.tickNo = 0;
+    this.out = { orders: new Map(), events: [] };
+    this.carry = []; // события вызовов между тиками (forceSpawn) — уйдут с ближайшим тиком
+    this.inTick = false;
+    this.stats = { spawned: {}, spawnedTotal: 0, nemesisReturned: 0, promotions: 0, calls: 0, actions: new Uint32Array(BRAIN_ACTIONS.length), cheese: {}, phases: {} };
+  }
+
+  // ------------------------------------------------------------------ доступ для мозгов
+
+  phase() {
+    return this.menace.phase;
+  }
+
+  activeTactic() {
+    return this.detector.active;
+  }
+
+  persona(id) {
+    return (this.personaOf && this.personaOf(id)) || NEUTRAL_PERSONA;
+  }
+
+  hasLead() {
+    return this.map.hottest() !== null || this.hint !== null;
+  }
+
+  /** Куда идти искать: самая горячая клетка карты памяти или чанк игрока со случайным смещением. */
+  leadPoint(brain) {
+    const hot = this.map.hottest();
+    const r = this.rng;
+    if (hot && r.chance(0.7)) return { x: hot.x + r.range(-3, 3), z: hot.z + r.range(-3, 3) };
+    if (this.hint) return { x: this.hint.x + r.range(-8, 8), z: this.hint.z + r.range(-8, 8) };
+    const m = this.mobs.get(brain.id);
+    return { x: m.x + r.range(-10, 10), z: m.z + r.range(-10, 10) };
+  }
+
+  /** Поле расстояний профиля до клетки (кеш по версии карты; не больше 4 построений за тик). */
+  fieldFor(profile, cell, build = true) {
+    const g = this.grid;
+    const key = (g.version * PROFILE_KEYS.length + PROFILE_INDEX[profile]) * g.n + cell;
+    const f = this.fields.get(key);
+    if (f) {
+      this.fields.delete(key);
+      this.fields.set(key, f);
+      return f;
+    }
+    if (!build || this.fieldBuilds >= DIRECTOR.fieldBuildsPerTick) return null;
+    this.fieldBuilds++;
+    this.fieldsBuilt++;
+    // массив вытесненного поля переиспользуется (без мусора для сборщика)
+    let spare = null;
+    while (this.fields.size >= DIRECTOR.fieldCache) {
+      const old = this.fields.keys().next().value;
+      spare = this.fields.get(old);
+      this.fields.delete(old);
+    }
+    const nf = flowField(g, [cell], PROFILES[profile], spare);
+    this.fields.set(key, nf);
+    return nf;
+  }
+
+  /**
+   * Клетка-цель поля: вблизи (≤ 10 блоков) — точная; издали — центр её квадрата 3×3, если там можно стоять
+   * (мобы, бегущие к одной цели издалека, делят одно поле; вблизи переходят на точное).
+   */
+  goalCell(profile, x, z, fromX, fromZ) {
+    const g = this.grid;
+    const exact = g.cellAt(x, z);
+    if (exact < 0 || Math.hypot(x - fromX, z - fromZ) <= DIRECTOR.exactGoalRange) return exact;
+    const cx = Math.floor(x / 3) * 3 + 1;
+    const cz = Math.floor(z / 3) * 3 + 1;
+    if (!g.inside(cx, cz)) return exact;
+    const j = g.idx(cx, cz);
+    return g.h[j] === 0 && !g.window[j] && moveCost(g, j, PROFILES[profile]) > 0 ? j : exact;
+  }
+
+  /** Цель недостижима пешком для профиля мозга (по уже построенному полю). */
+  pathless(brain, mob, mem) {
+    if (mem.tick < -1e8) return false;
+    const g = this.grid;
+    const goal = this.goalCell(brain.profile, mem.x, mem.z, mob.x, mob.z);
+    const here = g.cellAt(mob.x, mob.z);
+    if (goal < 0 || here < 0 || goal === here) return false;
+    const f = this.fieldFor(brain.profile, goal, false);
+    return !!f && f[here] === UNREACHABLE;
+  }
+
+  /** Игрок в комнате или на острове (внутренний обход не вышел наружу). */
+  enclosedTarget() {
+    const e = this.detector.encl;
+    return !!e && !e.innerEscaped && this.detector.enclVersion === this.grid.version;
+  }
+
+  unawareShare(sq, now, selfId) {
+    let n = 0;
+    let u = 0;
+    for (const id of sq.members) {
+      if (id === selfId) continue;
+      const b = this.brains.get(id);
+      if (!b) continue;
+      n++;
+      if (!b.mem.known(now)) u++;
+    }
+    return n ? u / n : 0;
+  }
+
+  setDir(o, brain, x, z, speed) {
+    const d = brain.dirBuf;
+    d.x = x;
+    d.z = z;
+    o.dir = d;
+    o.speedMul = speed;
+  }
+
+  /** Направление к точке по полю расстояний (вблизи и без поля — напрямую). */
+  steerTo(m, profile, x, z, o, speed) {
+    const g = this.grid;
+    const goal = this.goalCell(profile, x, z, m.x, m.z);
+    const here = g.cellAt(m.x, m.z);
+    const brain = this.brains.get(m.id);
+    if (goal >= 0 && here >= 0 && goal !== here) {
+      const f = this.fieldFor(profile, goal);
+      if (f && f[here] !== UNREACHABLE) {
+        const s = stepAlong(g, f, m.x, m.z, PROFILES[profile]);
+        if (s) {
+          this.setDir(o, brain, s.x, s.z, speed);
+          return true;
+        }
+      }
+    }
+    return this.steerDirect(m, x, z, o, speed);
+  }
+
+  steerDirect(m, x, z, o, speed) {
+    const dx = x - m.x;
+    const dz = z - m.z;
+    const L = Math.hypot(dx, dz);
+    if (L < 0.15) return false;
+    this.setDir(o, this.brains.get(m.id), dx / L, dz / L, speed);
+    return true;
+  }
+
+  /** Прочь от точки: вверх по полю расстояний до неё (обходя стены), без поля — напрямую. */
+  steerAway(m, profile, x, z, o, speed) {
+    const g = this.grid;
+    const goal = g.cellAt(x, z);
+    const here = g.cellAt(m.x, m.z);
+    const f = goal >= 0 ? this.fieldFor(profile, goal) : null;
+    if (f && here >= 0 && f[here] !== UNREACHABLE) {
+      const cx = here % g.w;
+      const cz = (here - cx) / g.w;
+      let best = f[here];
+      let bx = 0;
+      let bz = 0;
+      const p = PROFILES[profile];
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          if (!ox && !oz) continue;
+          if (!g.inside(cx + ox, cz + oz)) continue;
+          const j = g.idx(cx + ox, cz + oz);
+          if (f[j] === UNREACHABLE || f[j] <= best || moveCost(g, j, p) === 0) continue;
+          if (ox && oz && (moveCost(g, g.idx(cx + ox, cz), p) === 0 || moveCost(g, g.idx(cx, cz + oz), p) === 0)) continue;
+          best = f[j];
+          bx = cx + ox + 0.5 - m.x;
+          bz = cz + oz + 0.5 - m.z;
+        }
+      }
+      const L = Math.hypot(bx, bz);
+      if (L > 1e-6) {
+        this.setDir(o, this.brains.get(m.id), bx / L, bz / L, speed);
+        return true;
+      }
+    }
+    return this.steerDirect(m, 2 * m.x - x, 2 * m.z - z, o, speed);
+  }
+
+  /** Стрейф: поперёк направления на точку. */
+  strafe(m, x, z, o, sign, speed) {
+    const dx = x - m.x;
+    const dz = z - m.z;
+    const L = Math.hypot(dx, dz) || 1;
+    this.setDir(o, this.brains.get(m.id), (-dz / L) * sign, (dx / L) * sign, speed);
+    return true;
+  }
+
+  standable(j) {
+    const g = this.grid;
+    return j >= 0 && g.h[j] === 0 && !g.liquid[j] && !g.window[j];
+  }
+
+  /** Укрытие: точка без линии видимости от цели на дистанции [rMin, rMax], ближе к мобу. */
+  findCover(m, tx, ty, tz, rMin, rMax) {
+    const g = this.grid;
+    const r = this.rng;
+    let best = { x: m.x, z: m.z };
+    let bv = -Infinity;
+    const base = Math.atan2(m.z - tz, m.x - tx);
+    for (let k = 0; k < 12; k++) {
+      const a = base + (k - 5.5) * 0.35 + r.range(-0.1, 0.1);
+      const rad = rMin + (rMax - rMin) * ((k % 3) / 2);
+      const x = tx + Math.cos(a) * rad;
+      const z = tz + Math.sin(a) * rad;
+      const j = g.cellAt(x, z);
+      if (!this.standable(j)) continue;
+      const cx = (j % g.w) + 0.5;
+      const cz = Math.floor(j / g.w) + 0.5;
+      const hidden = !g.los(tx, ty + 1.62, tz, cx, 1.6, cz);
+      const v = (hidden ? 3 : 0) - Math.hypot(cx - m.x, cz - m.z) * 0.08 - this.map.dangerAt(cx, cz) * 0.3;
+      if (v > bv) {
+        bv = v;
+        best = { x: cx, z: cz };
+      }
+    }
+    return best;
+  }
+
+  /** Огневая позиция: на кольце [rMin, rMax] вокруг цели, с линией видимости, свой угол для каждого стрелка. */
+  findFiringSpot(m, tx, ty, tz, rMin, rMax, salt) {
+    const g = this.grid;
+    const own = Math.atan2(m.z - tz, m.x - tx) + ((salt % 5) - 2) * 0.5;
+    let best = null;
+    let bv = -Infinity;
+    for (let k = 0; k < 16; k++) {
+      const a = own + (k - 7.5) * 0.25;
+      const rad = rMin + (rMax - rMin) * ((k % 3) / 2);
+      const x = tx + Math.cos(a) * rad;
+      const z = tz + Math.sin(a) * rad;
+      const j = g.cellAt(x, z);
+      if (!this.standable(j)) continue;
+      const cx = (j % g.w) + 0.5;
+      const cz = Math.floor(j / g.w) + 0.5;
+      if (!g.los(cx, 1.6, cz, tx, ty + 1.62, tz)) continue;
+      const v = -Math.hypot(cx - m.x, cz - m.z) * 0.15 - Math.abs(k - 7.5) * 0.2;
+      if (v > bv) {
+        bv = v;
+        best = { x: cx, z: cz };
+      }
+    }
+    return best;
+  }
+
+  /** Свободная сухая клетка рядом с целью (для телепорта), ближайшая к (fx, fz). */
+  cellNear(tx, tz, fx, fz) {
+    const g = this.grid;
+    const tc = g.cellAt(tx, tz);
+    let best = -1;
+    let bv = Infinity;
+    for (let r = 1; r <= 2 && best < 0; r++) {
+      for (let ox = -r; ox <= r; ox++) {
+        for (let oz = -r; oz <= r; oz++) {
+          if (Math.max(Math.abs(ox), Math.abs(oz)) !== r) continue;
+          const j = g.cellAt(tx + ox, tz + oz);
+          if (j < 0 || j === tc || !this.standable(j)) continue;
+          const cx = (j % g.w) + 0.5;
+          const cz = Math.floor(j / g.w) + 0.5;
+          const d = Math.hypot(cx - fx, cz - fz);
+          if (d < bv) {
+            bv = d;
+            best = j;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Стена постройки для пролома: ломаемый столб ≥ 2 у цели (до 4 клеток), ближе к мобу и к цели. */
+  wallToBreach(brain, m, targetCell) {
+    const g = this.grid;
+    const bb = brain.bb;
+    if (bb.wall && bb.wall.version === g.version && g.h[bb.wall.cell] >= 2) return bb.wall.cell;
+    const tx = targetCell % g.w;
+    const tz = (targetCell - tx) / g.w;
+    let best = -1;
+    let bv = Infinity;
+    for (let oz = -4; oz <= 4; oz++) {
+      for (let ox = -4; ox <= 4; ox++) {
+        if (!g.inside(tx + ox, tz + oz)) continue;
+        const j = g.idx(tx + ox, tz + oz);
+        if (g.h[j] < 2 || g.breakable(j) <= 0) continue;
+        const cx = tx + ox + 0.5;
+        const cz = tz + oz + 0.5;
+        const v = Math.hypot(cx - m.x, cz - m.z) + 0.7 * Math.hypot(ox, oz);
+        if (v < bv) {
+          bv = v;
+          best = j;
+        }
+      }
+    }
+    bb.wall = best >= 0 ? { cell: best, version: g.version } : null;
+    return best;
+  }
+
+  /** Зов стаи: свежая память мозга мгновенно передаётся всем мобам в 24 блоках. */
+  call(brain, now) {
+    if (now < brain.callReadyAt) return false;
+    brain.callReadyAt = now + DIRECTOR.callCooldown;
+    const m = this.mobs.get(brain.id);
+    let told = 0;
+    for (const b of this.brains.values()) {
+      if (b === brain) continue;
+      const o = this.mobs.get(b.id);
+      if (Math.hypot(o.x - m.x, o.z - m.z) > DIRECTOR.callRange) continue;
+      if (b.mem.adopt(brain.mem, now, SENSE.sharedTau)) told++;
+    }
+    this.stats.calls++;
+    this.emit({ type: "call", id: brain.id, told });
+    return true;
+  }
+
+  // ------------------------------------------------------------------ регистрация мобов
+
+  /** Моб появился (по приказу Директора): мозг, отряд, учёт немезид. */
+  register(mob, { squad = null, counter = null, tactic = null, nemesisId = null, now = this.tickNo } = {}) {
+    const brain = new MobBrain(mob, { offset: this.nextOffset++ % DIRECTOR.decideEvery, now });
+    brain.counter = counter;
+    brain.tactic = tactic;
+    this.brains.set(mob.id, brain);
+    this.mobs.set(mob.id, mob);
+    if (squad) this.squads.join(mob.id, squad);
+    const personaKey = (nemesisId && this.nemesis.record(nemesisId)?.personaKey) || mob.personaKey || mob.id;
+    this.nemesis.track(mob.id, { kind: mob.kind, personaKey, nemesisId });
+    this.stats.spawned[mob.kind] = (this.stats.spawned[mob.kind] ?? 0) + 1;
+    this.stats.spawnedTotal++;
+    return brain;
+  }
+
+  unregister(id) {
+    const b = this.brains.get(id);
+    if (!b) return;
+    for (let i = 0; i < BRAIN_ACTIONS.length; i++) this.stats.actions[i] += b.counts[i];
+    this.mobLog.push(this.mobRecord(b));
+    this.brains.delete(id);
+    this.mobs.delete(id);
+    this.squads.leave(id);
+    if (this.trial) this.trial.units.delete(id);
+  }
+
+  mobRecord(b) {
+    const m = this.mobs.get(b.id);
+    return { id: b.id, kind: b.kind, personaKey: m?.personaKey ?? null, counts: Array.from(b.counts) };
+  }
+
+  /** Решения каждого моба сессии (погибшие и живые): вид, ключ личности, счётчики действий по BRAIN_ACTIONS. */
+  mobRecords() {
+    return [...this.mobLog, ...[...this.brains.values()].map((b) => this.mobRecord(b))];
+  }
+
+  /** Гистограмма выбранных действий (все мобы сессии, включая погибших). */
+  actionCounts() {
+    const c = Array.from(this.stats.actions);
+    for (const b of this.brains.values()) for (let i = 0; i < c.length; i++) c[i] += b.counts[i];
+    return Object.fromEntries(BRAIN_ACTIONS.map((a, i) => [a, c[i]]));
+  }
+
+  toPersona(id, event, data = {}) {
+    this.emit({ type: "persona", id, event, data });
+  }
+
+  emit(e) {
+    (this.inTick ? this.out.events : this.carry).push(e);
+  }
+
+  // ------------------------------------------------------------------ тик
+
+  /**
+   * Тик Директора.
+   * @param {object} view {tick, bot, mobs, noises, events, hint: {x, z, hpFrac}}
+   * @returns {{orders: Map<number, object>, events: object[]}}
+   */
+  tick(view) {
+    const now = view.tick;
+    this.tickNo = now;
+    this.fieldBuilds = 0;
+    const out = this.out;
+    out.orders.clear();
+    out.events = this.carry;
+    this.carry = [];
+    this.inTick = true;
+    if (view.hint) this.hint = view.hint;
+    this.handleEvents(view.events, now);
+    this.syncMobs(view.mobs);
+    this.perceive(view, now);
+    if (now % DIRECTOR.detectEvery === 0) this.detect(now);
+    if (now % DIRECTOR.macroEvery === 0) this.macro(now);
+    this.squads.update(now, this.mobs);
+    this.updateTrial(now);
+    for (const b of this.brains.values()) {
+      const m = this.mobs.get(b.id);
+      if ((now + b.offset) % DIRECTOR.decideEvery === 0) b.think(this, m, now, this.persona(b.id));
+      out.orders.set(b.id, b.act(this, m, now));
+    }
+    this.inTick = false;
+    return out;
+  }
+
+  syncMobs(list) {
+    if (list.length === this.mobs.size) return;
+    const live = new Set();
+    for (const m of list) live.add(m.id);
+    for (const id of [...this.brains.keys()]) {
+      if (!live.has(id)) {
+        this.nemesis.onMobLeft(id);
+        this.unregister(id);
+      }
+    }
+  }
+
+  handleEvents(events, now) {
+    for (const e of events) {
+      switch (e.type) {
+        case "mob_hurt": {
+          const b = this.brains.get(e.id);
+          const m = this.mobs.get(e.id);
+          if (!b || !m) break;
+          b.hurtTick = now;
+          if (e.byBot) {
+            this.toPersona(e.id, "hurt", { by: "player", hpFrac: +Math.max(0, m.hp / m.maxHp).toFixed(3), amount: e.amount });
+            if (e.via === "arrow") this.detector.noteShot(now);
+            this.map.noteDanger(m.x, m.z, e.amount / 20);
+          }
+          break;
+        }
+        case "mob_died": {
+          const sq = this.squads.of(e.id);
+          if (sq) for (const id of sq.members) if (id !== e.id) this.toPersona(id, "ally_died", { by: e.byBot ? "player" : null });
+          this.map.noteDanger(e.x, e.z, MOBS[e.kind].cost);
+          const r = this.nemesis.onMobDied(e.id);
+          if (r) this.emit({ type: "nemesis", ...r });
+          this.unregister(e.id);
+          break;
+        }
+        case "bot_hurt": {
+          this.damageSince += e.amount;
+          if (e.by == null) break;
+          const b = this.brains.get(e.by);
+          if (!b) break;
+          this.toPersona(e.by, "hit_target", { by: "player", amount: e.amount });
+          if (e.via === "melee" || e.via === "arrow") this.detector.noteAttack(now, false);
+          const inTrial = !!this.trial && this.trial.units.has(e.by);
+          this.nemesis.onDamage(e.by, e.amount, { counter: inTrial });
+          if (inTrial) this.trial.damage += e.amount;
+          break;
+        }
+        case "bot_blocked":
+          this.detector.noteAttack(now, true);
+          if (e.by != null && this.brains.has(e.by)) this.toPersona(e.by, "missed", { by: "player" });
+          break;
+        case "bot_died":
+          for (const id of this.brains.keys()) this.toPersona(id, "player_died", { by: "player" });
+          if (e.by != null) {
+            const r = this.nemesis.onKill(e.by, now);
+            if (r) this.promoted(e.by, r);
+          }
+          break;
+        case "bot_fell":
+          if (this.trial && e.drop >= 2) this.trial.fell = true;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  /** Органы чувств всех мобов, донесения в отряд, общая память и карта жара. */
+  perceive(view, now) {
+    const bot = view.bot;
+    const g = this.grid;
+    let sawThisTick = false;
+    for (const b of this.brains.values()) {
+      const m = this.mobs.get(b.id);
+      const persona = this.persona(b.id);
+      const res = sense(b.mem, m, bot, g, now, persona.senseBoost, view.noises);
+      const sq = this.squads.of(b.id);
+      if (res === "sight") {
+        sawThisTick = true;
+        if (sq) sq.report(b.mem, now);
+        if (b.mem.tick > this.intel.tick) this.intel.copyFrom(b.mem);
+      } else if (res === "hearing") {
+        if (sq) sq.report(b.mem, now);
+        if (now - b.lastHeard > 100) this.toPersona(b.id, "noise", { by: "player" });
+        b.lastHeard = now;
+        this.map.noteSighting(b.mem.x, b.mem.z, 0.02);
+        if (b.mem.tick > this.intel.tick && this.intel.source !== "sight") this.intel.copyFrom(b.mem);
+      }
+      if (b.mem.lostAt === now) this.toPersona(b.id, "player_hidden", { by: "player" });
+      if (sq) b.mem.adopt(sq.intel, now, SENSE.sharedTau);
+      // цель недосягаема для ближнего боя — повод для раздражения (не чаще раза в 10 с)
+      const spec = MOBS[m.kind];
+      const blocked = !!spec.melee && !spec.climber && b.mem.known(now) && b.mem.y - m.y >= spec.height - 0.1;
+      if (blocked && !b.wasBlocked) this.toPersona(b.id, "target_unreachable", { by: "player" });
+      b.wasBlocked = blocked;
+    }
+    if (sawThisTick) this.map.noteSighting(this.intel.x, this.intel.z, 0.05);
+  }
+
+  /** Распознавание приёмов (раз в 10 тиков). */
+  detect(now) {
+    const intel = this.intel.known(now) ? this.intel : null;
+    let nearest = Infinity;
+    if (intel) {
+      for (const b of this.brains.values()) {
+        const spec = MOBS[b.kind];
+        if (!spec.melee) continue;
+        const m = this.mobs.get(b.id);
+        const d = Math.hypot(m.x - intel.x, m.z - intel.z);
+        if (d < nearest) nearest = d;
+      }
+    }
+    const before = this.detector.active;
+    const active = this.detector.update(now, intel, nearest);
+    if (active && active !== before) {
+      this.stats.cheese[active] = (this.stats.cheese[active] ?? 0) + 1;
+      this.emit({ type: "cheese", tactic: active });
+      for (const b of this.brains.values()) if (b.mem.known(now)) this.toPersona(b.id, "cheese_detected", { by: "player", tactic: active });
+    }
+  }
+
+  // ------------------------------------------------------------------ макро-уровень
+
+  macro(now) {
+    const hint = this.hint ?? { hpFrac: 1 };
+    let near = 0;
+    const fresh = now - this.intel.tick <= 100;
+    if (fresh) {
+      for (const m of this.mobs.values()) if (Math.hypot(m.x - this.intel.x, m.z - this.intel.z) < 8) near++;
+    }
+    const change = this.menace.update(1, { damage: this.damageSince, hpFrac: hint.hpFrac ?? 1, near, found: fresh });
+    this.damageSince = 0;
+    const phase = this.menace.phase;
+    this.stats.phases[phase] = (this.stats.phases[phase] ?? 0) + 1;
+    if (change) {
+      this.emit({ type: "phase", phase: change, menace: +this.menace.menace.toFixed(3) });
+      if (change === "scout" || change === "relief") this.waveSquad = null;
+    }
+    const b = this.menace.budget();
+    this.budget = Math.min(b.maxCost, this.budget + b.rate);
+    // пока против распознанного приёма нет испытания, бюджет копится на отряд контрмеры
+    if (b.rate > 0 && !(this.detector.active && !this.trial)) this.spawnWave(now, b);
+    for (const p of this.nemesis.maybePromote(now)) this.promoted(p.mobId, p.record);
+    if ((phase === "pressure" || phase === "peak") && this.rng.chance(DIRECTOR.nemesisReturnChance)) this.returnNemesis(now, b);
+    if ((hint.hpFrac ?? 1) < 0.3 && now - this.lowHpNotified >= 200) {
+      this.lowHpNotified = now;
+      for (const br of this.brains.values()) if (br.mem.known(now)) this.toPersona(br.id, "player_low_hp", { by: "player" });
+    }
+    this.map.decay(1);
+  }
+
+  aliveCost() {
+    let c = 0;
+    for (const m of this.mobs.values()) c += MOBS[m.kind].cost;
+    return c;
+  }
+
+  /** Точка появления: кольцо 14–24 блока от последней известной точки (или чанка), вне взгляда игрока. */
+  spawnPoint(kind) {
+    const g = this.grid;
+    const r = this.rng;
+    const now = this.tickNo;
+    const anchor = now - this.intel.tick <= 200 ? this.intel : this.hint;
+    if (!anchor) return null;
+    const ay = anchor === this.intel ? this.intel.y : 0;
+    let best = null;
+    let bv = -Infinity;
+    const [r0, r1] = DIRECTOR.spawnRing;
+    for (let k = 0; k < 16; k++) {
+      const a = r.range(0, 2 * Math.PI);
+      const rad = r.range(r0, r1);
+      const x = anchor.x + Math.cos(a) * rad;
+      const z = anchor.z + Math.sin(a) * rad;
+      const j = g.cellAt(x, z);
+      if (!this.standable(j)) continue;
+      if (MOBS[kind].climber && g.narrow(j)) continue;
+      const cx = (j % g.w) + 0.5;
+      const cz = Math.floor(j / g.w) + 0.5;
+      const hidden = !g.los(anchor.x, ay + 1.62, anchor.z, cx, 1.6, cz);
+      const v = (hidden ? 2 : 0) - this.map.dangerAt(cx, cz) * 0.5 - Math.abs(rad - 18) * 0.05;
+      if (v > bv) {
+        bv = v;
+        best = { x: cx, z: cz };
+      }
+    }
+    return best;
+  }
+
+  /** Свободная клетка рядом с точкой сбора отряда (до 3 блоков). */
+  nearFree(at, kind) {
+    const g = this.grid;
+    for (let r = 0; r <= 3; r++) {
+      for (let k = 0; k < 8; k++) {
+        const a = this.rng.range(0, 2 * Math.PI);
+        const j = g.cellAt(at.x + Math.cos(a) * r, at.z + Math.sin(a) * r);
+        if (!this.standable(j) || (MOBS[kind].climber && g.narrow(j))) continue;
+        if ([...this.mobs.values()].some((m) => g.cellAt(m.x, m.z) === j)) continue;
+        return { x: (j % g.w) + 0.5, z: Math.floor(j / g.w) + 0.5 };
+      }
+    }
+    return null;
+  }
+
+  /** Состав волны: базовые веса фазы + сдвиг к видам контрмер, которые матрица считает успешными. */
+  waveWeights(phase) {
+    const w = { ...WAVE_WEIGHTS[phase] };
+    const t = this.detector.active;
+    if (t && phase !== "scout") {
+      for (const c of TACTIC_COUNTERS[t]) {
+        const bias = Math.max(0, this.matrix.mean(t, c) - 0.5) * 6;
+        if (bias <= 0) continue;
+        for (const k of COUNTERS[c].kinds) w[k] = (w[k] ?? 0) + bias / COUNTERS[c].kinds.length;
+      }
+    }
+    return w;
+  }
+
+  pickKind(phase) {
+    const w = this.waveWeights(phase);
+    const kinds = Object.keys(w).filter((k) => w[k] > 0);
+    if (!kinds.length) return null;
+    return kinds[this.rng.weighted(kinds.map((k) => w[k]))];
+  }
+
+  doSpawn(kind, opts, meta, at = null) {
+    if (this.mobs.size >= this.maxAlive) return null;
+    const p = at ? this.nearFree(at, kind) : this.spawnPoint(kind);
+    if (!p) return null;
+    const mob = this.spawnFn(kind, p.x, p.z, opts);
+    if (!mob) return null;
+    const brain = this.register(mob, meta);
+    this.emit({ type: "spawn", id: mob.id, kind, counter: meta.counter ?? null, nemesisId: meta.nemesisId ?? null });
+    return brain;
+  }
+
+  /**
+   * Появление вне бюджета (события хаоса, стресс-тест): моб в отряде squad (или в новом отряде с планом
+   * plan), точка — вне взгляда игрока, как у волн, или свободная клетка рядом с at (до 3 блоков), если хост
+   * выбрал место сам. Лимит живых мобов соблюдается.
+   * @returns {MobBrain|null}
+   */
+  forceSpawn(kind, { squad = null, plan = "assault", opts = {}, nemesisId = null, at = null } = {}) {
+    if (!MOBS[kind]) throw new Error(`AIDirector.forceSpawn: неизвестный вид ${kind}`);
+    const sq = squad ?? this.squads.create(this.tickNo, plan);
+    return this.doSpawn(kind, opts, { squad: sq, nemesisId, now: this.tickNo }, at);
+  }
+
+  /**
+   * Всплеск угрозы от события хаоса (вне тика или в тике): шкала растёт, разведка переходит в давление.
+   * Событие phase уйдёт с ближайшим тиком, как у forceSpawn.
+   * @returns {{phase: string, menace: number, changed: boolean}}
+   */
+  surge(amount) {
+    const change = this.menace.surge(amount);
+    if (change) {
+      this.emit({ type: "phase", phase: change, menace: +this.menace.menace.toFixed(3) });
+      this.waveSquad = null;
+    }
+    this.emit({ type: "surge", amount, menace: +this.menace.menace.toFixed(3), phase: this.menace.phase });
+    return { phase: this.menace.phase, menace: this.menace.menace, changed: !!change };
+  }
+
+  spawnWave(now, b) {
+    for (let n = 0; n < DIRECTOR.spawnsPerSecond; n++) {
+      const kind = this.pickKind(this.menace.phase);
+      if (!kind) return;
+      const cost = MOBS[kind].cost;
+      if (this.budget < cost || this.aliveCost() + cost > b.maxCost || this.mobs.size >= this.maxAlive) return;
+      if (!this.waveSquad || !this.squads.squads.has(this.waveSquad.id) || now - this.waveSquad.born > 400) this.waveSquad = this.squads.create(now);
+      if (!this.doSpawn(kind, {}, { squad: this.waveSquad, now })) return;
+      this.budget -= cost;
+    }
+  }
+
+  returnNemesis(now, b) {
+    const list = this.nemesis.returnable();
+    if (!list.length) return;
+    const r = list[0];
+    const boost = NemesisMemory.boost(r.level);
+    const cost = MOBS[r.kind].cost * boost.costMul;
+    if (this.budget < cost || this.aliveCost() + cost > b.maxCost) return;
+    const sq = this.squads.create(now);
+    const brain = this.doSpawn(r.kind, { hpMul: boost.hpMul, armorBonus: boost.armorBonus, tag: r.id, personaKey: r.personaKey }, { squad: sq, nemesisId: r.id, now });
+    if (!brain) return;
+    this.budget -= cost;
+    this.stats.nemesisReturned++;
+    if (r.counter && this.detector.active && TACTIC_COUNTERS[this.detector.active].includes(r.counter)) {
+      // немезида помнит, что сработало против этого приёма
+      brain.counter = r.counter;
+      brain.tactic = this.detector.active;
+    }
+    this.emit({ type: "nemesis_return", id: brain.id, nemesisId: r.id, level: r.level });
+  }
+
+  promoted(mobId, record) {
+    this.stats.promotions++;
+    this.emit({ type: "promoted", id: mobId, nemesisId: record.id, reason: record.reason });
+    this.toPersona(mobId, "promoted", { by: "player" });
+  }
+
+  // ------------------------------------------------------------------ испытания контрмер
+
+  /** Сила отряда: состав контрмеры × 1–3 по бюджету фазы (толпа прорывается сквозь стрельбу). */
+  counterMult(counter) {
+    const maxCost = Math.max(PHASE_BUDGET.pressure.maxCost, this.menace.budget().maxCost);
+    return Math.max(1, Math.min(3, Math.floor(maxCost / counterCost(counter) / 1.5)));
+  }
+
+  /** Контрмеру вообще можно собрать: отряд помещается в лимит живых мобов. */
+  counterPossible(counter) {
+    return COUNTERS[counter].kinds.length * this.counterMult(counter) <= this.maxAlive;
+  }
+
+  /** Готов ли отряд контрмеры: виды есть среди свободных мобов или хватает бюджета на недостающих. */
+  counterPlan(counter, now) {
+    const mult = this.counterMult(counter);
+    const need = [];
+    for (let k = 0; k < mult; k++) need.push(...COUNTERS[counter].kinds);
+    const units = [];
+    const free = [...this.brains.values()].filter((b) => !b.counter && !this.nemesis.nemesisOf(b.id));
+    for (let i = need.length - 1; i >= 0; i--) {
+      const k = need[i];
+      const idx = free.findIndex((b) => b.kind === k);
+      if (idx >= 0) {
+        units.push(free[idx]);
+        free.splice(idx, 1);
+        need.splice(i, 1);
+      }
+    }
+    const cost = need.reduce((s, k) => s + MOBS[k].cost, 0);
+    const b = this.menace.budget();
+    const ok = cost <= this.budget + 1e-9 && this.aliveCost() + cost <= b.maxCost + cost && this.mobs.size + need.length <= this.maxAlive;
+    return { ok, units, need, cost };
+  }
+
+  /**
+   * Выбор контрмеры и сбор отряда. Матрица выбирает среди всех контрмер приёма (не только тех, что можно
+   * собрать прямо сейчас — иначе дешёвые и уже стоящие на карте отряды вытесняли бы лучшие), затем Директор
+   * копит бюджет (волны приостановлены) и выпускает отряд целиком. Если сбор затянулся — выбор заново.
+   */
+  prepareTrial(now) {
+    const tactic = this.detector.active;
+    if (this.plan && (this.plan.tactic !== tactic || now - this.plan.since > DIRECTOR.musterMax)) this.plan = null;
+    if (!tactic) return;
+    if (!this.plan) {
+      const counter = this.matrix.choose(tactic, this.trialRng, (c) => this.counterPossible(c));
+      if (!counter) return;
+      this.plan = { tactic, counter, since: now };
+      this.emit({ type: "counter_plan", tactic, counter });
+    }
+    const p = this.menace.phase;
+    if (p !== "pressure" && p !== "peak") return;
+    const plan = this.counterPlan(this.plan.counter, now);
+    if (!plan.ok) return;
+    const counter = this.plan.counter;
+    this.plan = null;
+    this.startTrial(now, tactic, counter, plan);
+  }
+
+  startTrial(now, tactic, counter, plan) {
+    const sq = this.squads.create(now, SQUAD_PLAN[counter] ?? "assault");
+    sq.tactic = tactic;
+    sq.counter = counter;
+    const units = new Set();
+    for (const b of plan.units) {
+      this.squads.join(b.id, sq);
+      b.counter = counter;
+      b.tactic = tactic;
+      b.bb = {};
+      units.add(b.id);
+    }
+    // отряд контрмеры появляется вместе, в одной точке вне взгляда игрока, и идёт одной волной
+    const rally = plan.need.length ? this.spawnPoint(plan.need[0]) : null;
+    for (const k of plan.need) {
+      if (!rally) break;
+      const b = this.doSpawn(k, {}, { squad: sq, counter, tactic, now }, rally);
+      if (b) {
+        units.add(b.id);
+        this.budget -= MOBS[k].cost;
+      }
+    }
+    if (!units.size) return;
+    if (this.intel.known(now)) sq.broadcast(this.intel);
+    this.trial = { tactic, counter, start: now, engagedAt: -1, active: 0, units, damage: 0, offSince: -1, fell: false, squad: sq.id };
+    this.emit({ type: "counter_start", tactic, counter, units: [...units] });
+  }
+
+  updateTrial(now) {
+    const t = this.trial;
+    if (!t) {
+      if (now >= this.trialCooldownUntil && now % DIRECTOR.detectEvery === 0) this.prepareTrial(now);
+      return;
+    }
+    if (this.menace.phase !== "relief") t.active++;
+    if (t.engagedAt < 0) {
+      for (const id of t.units) {
+        const b = this.brains.get(id);
+        if (b && b.mem.known(now) && b.f.dist < 16) {
+          t.engagedAt = now;
+          t.active = 0;
+          break;
+        }
+      }
+    }
+    if (this.detector.active !== t.tactic) {
+      if (t.offSince < 0) t.offSince = now;
+    } else t.offSince = -1;
+    // приём сломан: игрока сбили со столба или он бросил приём под натиском отряда, который его ранил;
+    // если отряд не ранил игрока, испытание продолжается до гибели отряда или конца окна
+    const knocked = t.tactic === "pillar" && t.fell && t.engagedAt >= 0;
+    const abandoned = t.damage > 0 && (knocked || (t.engagedAt >= 0 && t.offSince >= 0 && now - t.offSince >= DIRECTOR.trialAbandon));
+    const wiped = t.units.size === 0;
+    const timeout = t.engagedAt >= 0 ? t.active >= DIRECTOR.trialWindow : t.active >= DIRECTOR.trialMaxTicks;
+    if (!(abandoned || wiped || timeout)) return;
+    let reward = Math.min(1, t.damage / DIRECTOR.trialDamage);
+    if (abandoned) reward = Math.max(reward, 0.8);
+    this.matrix.update(t.tactic, t.counter, reward);
+    const outcome = abandoned ? "abandoned" : wiped ? "wiped" : "timeout";
+    const rec = { tactic: t.tactic, counter: t.counter, start: t.start, end: now, damage: +t.damage.toFixed(3), reward: +reward.toFixed(3), fell: t.fell, outcome };
+    this.trials.push(rec);
+    for (const id of t.units) {
+      const b = this.brains.get(id);
+      if (!b) continue;
+      b.counter = null;
+      b.bb = {};
+      if (reward >= 0.5) {
+        this.toPersona(id, "counter_worked", { by: "player", tactic: t.tactic });
+        this.nemesis.onCounterSuccess(id, t.tactic, t.counter);
+      }
+    }
+    const sq = this.squads.squads.get(t.squad);
+    if (sq) sq.plan = "assault";
+    this.emit({ type: "counter_end", ...rec });
+    this.trial = null;
+    this.trialCooldownUntil = now + DIRECTOR.trialGap;
+  }
+
+  /** Контекст моба для Системы A (намерения, реплики). */
+  contextFor(id) {
+    const b = this.brains.get(id);
+    const m = this.mobs.get(id);
+    if (!b || !m) return null;
+    const sq = this.squads.of(id);
+    return {
+      targetKnown: b.mem.known(this.tickNo),
+      targetVisible: b.mem.seen,
+      allies: sq ? sq.members.size - 1 : 0,
+      hpFrac: +(m.hp / m.maxHp).toFixed(3),
+      phase: this.menace.phase,
+      cheese: this.detector.active,
+    };
+  }
+
+  /** Конец сессии: живые немезиды растут, состояние матрицы и немезид — для сохранения. */
+  endSession() {
+    this.nemesis.endSession();
+    return { matrix: this.matrix.toJSON(), nemesis: this.nemesis.toJSON() };
+  }
+}

@@ -1,0 +1,4367 @@
+# CODE_MAP
+
+> Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
+> Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
+
+Файлов: 290 · функций: 2932 · рёбер вызова: 3235
+
+Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
+(`файл:функция` — из другого файла).
+
+## agent/src/actions.js · 976 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `normalizeActionCount` | 31–35 | 4 |  |
+| `computeCraftPlan` | 38–49 | 1 | `normalizeActionCount` |
+| `selectNearestCombatTarget` | 52–75 | 1 | `distanceBetween`, `finiteNumber`, `normalizeEntityName` |
+| `normalizeEntityName` | 77–79 | 1 |  |
+| `executeAction` | 84–409 | 16 | `boundedCombat`, `computeCraftPlan`, `equipBestTool`, `faceVec`, `finiteNumber`, `formatPos`, `goto`, `isHatedFood`, `nearestPlayer`, `normalizeActionCount` +9 |
+| `faceVec` | 411–426 | 2 |  |
+| `nearestPlayer` | 428–440 | 1 |  |
+| `boundedCombat` | 442–498 | 1 | `distanceBetween`, `equipBestWeapon`, `finiteNumber`, `round1`, `selectNearestCombatTarget`, `sleep` |
+| `smeltItems` | 500–581 | 1 | `approachBlock`, `chooseFuel`, `findActionBlock`, `findInventoryItem`, `finiteNumber`, `fuelCapacity`, `itemNameMatches`, `normalizeActionCount`, `waitFor`, `withTimeout` |
+| `useHeldItem` | 583–599 | 1 | `findInventoryItem`, `finiteNumber`, `sleep`, `vecFromAction` |
+| `useWorldBlock` | 601–622 | 1 | `approachBlock`, `faceVec`, `findActionBlock`, `findInventoryItem`, `finiteNumber`, `formatPos`, `withTimeout` |
+| `sleepInBed` | 624–640 | 1 | `approachBlock`, `finiteNumber`, `formatPos`, `vecFromAction`, `withTimeout` |
+| `useContainer` | 642–691 | 1 | `approachBlock`, `findActionBlock`, `findInventoryItem`, `findNamedItem`, `finiteNumber`, `normalizeActionCount`, `summarizeItems`, `totalItemCount`, `withTimeout` |
+| `findActionBlock` | 693–706 | 3 | `itemNameMatches`, `vecFromAction` |
+| `approachBlock` | 708–711 | 4 | `distanceBetween`, `goto` |
+| `findInventoryItem` | 713–715 | 6 | `findNamedItem` |
+| `findNamedItem` | 717–724 | 2 |  |
+| `totalItemCount` | 726–730 | 1 |  |
+| `summarizeItems` | 732–736 | 1 |  |
+| `itemNameMatches` | 738–742 | 2 |  |
+| `fuelCapacity` | 744–749 | 2 |  |
+| `chooseFuel` | 751–763 | 1 | `findInventoryItem`, `fuelCapacity` |
+| `equipBestWeapon` | 765–774 | 7 | `findInventoryItem`, `weaponScore` |
+| `equipBestShield` | 776–785 | 3 |  |
+| `setFoodPreferences` | 791–794 | 2 |  |
+| `isHatedFood` | 796–798 | 1 |  |
+| `pickBestFood` | 800–808 | 3 | `pickBestFoodByQuality` |
+| `pickBestFoodByQuality` | 810–831 | 1 |  |
+| `weaponScore` | 833–836 | 1 |  |
+| `placementTarget` | 838–855 | 1 | `vecFromAction` |
+| `vecFromAction` | 857–864 | 4 |  |
+| `finiteNumber` | 866–870 | 9 |  |
+| `distanceBetween` | 872–876 | 3 |  |
+| `round1` | 878–880 | 1 |  |
+| `formatPos` | 882–884 | 3 |  |
+| `waitFor` | 886–893 | 1 | `sleep` |
+| `withTimeout` | 895–903 | 5 |  |
+| `equipBestTool` | 905–927 | 1 |  |
+| `setupMovements` | 929–934 | 5 |  |
+| `goto` | 936–969 | 2 | `finish`, `finiteNumber` |
+| `finish` | 941–949 | 3 |  |
+| `onReached` | 954–954 |  | `finish` |
+| `onPath` | 955–960 |  | `finish` |
+| `sleep` | 971–973 | 4 |  |
+
+## agent/src/app-bridge.js · 106 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `safeClone` | 10–16 |  |  |
+| `emit` | 21–28 |  |  |
+| `onMessage` | 30–40 |  | `api.js:handler` |
+| `onDisconnect` | 42–45 |  |  |
+| `botSnapshot` | 49–105 | 1 |  |
+
+## agent/src/boss-bench.js · 359 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 26–28 | 3 |  |
+| `log` | 29–31 | 1 |  |
+| `cmd` | 32–35 | 2 | `sleep` |
+| `kitGives` | 37–69 | 1 |  |
+| `equipKit` | 71–82 | 1 | `cmd`, `kitGives`, `sleep` |
+| `findBoss` | 84–93 | 1 |  |
+| `main` | 95–353 |  | `actions.js:setupMovements`, `cmd`, `config.js:loadConfig`, `equipKit`, `findBoss`, `log`, `sleep` |
+| `onDeath` | 246–248 |  |  |
+
+## agent/src/boss-combat.js · 398 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `isBossMobName` | 14–20 | 6 |  |
+| `mobName` | 22–27 | 7 |  |
+| `equipBestBow` | 29–41 | 1 |  |
+| `hasArrows` | 43–45 | 1 |  |
+| `bossCombatTick` | 47–57 | 3 | `dragonTick`, `isBossMobName`, `mobName`, `wardenTick`, `witherTick` |
+| `sleep` | 59–61 | 4 |  |
+| `stickTp` | 64–79 | 3 |  |
+| `tryEat` | 81–96 | 3 | `actions.js:equipBestWeapon`, `actions.js:pickBestFood` |
+| `swing` | 98–112 | 3 | `actions.js:equipBestWeapon` |
+| `witherTick` | 115–176 | 1 | `actions.js:equipBestShield`, `stickTp`, `swing`, `tryEat` |
+| `wardenTick` | 180–227 | 1 | `hardKite`, `sleep`, `stickTp`, `swing`, `tryEat` |
+| `hardKite` | 229–248 | 1 |  |
+| `dragonTick` | 251–313 | 1 | `bedBomb`, `findNearest`, `hasArrows`, `mobName`, `shootAt`, `sleep`, `stickTp`, `swing`, `tryEat` |
+| `bedBomb` | 315–361 | 1 | `sleep` |
+| `shootAt` | 363–383 | 1 | `equipBestBow`, `sleep` |
+| `findNearest` | 385–397 | 1 |  |
+
+## agent/src/brain.js · 588 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizePlan` | 77–83 | 1 |  |
+| `usageTokenCount` | 85–91 | 1 |  |
+| `normalizeSay` | 94–100 | 2 |  |
+| `isSimilarSay` | 103–124 | 1 | `normalizeSay` |
+| `decideSayEmission` | 130–142 | 1 | `isSimilarSay` |
+| `Brain.constructor` | 145–187 |  | `configuredLimit` |
+| `Brain.getState` | 189–210 | 1 |  |
+| `Brain.setMode` | 212–216 |  |  |
+| `Brain.setGoal` | 218–220 | 1 |  |
+| `Brain.queueCommand` | 222–235 |  | `Brain._activateCommand` |
+| `Brain._activateCommand` | 237–241 | 2 |  |
+| `Brain.completeActiveCommand` | 243–248 | 1 | `Brain._activateCommand` |
+| `Brain._recordSay` | 250–256 | 1 | `normalizeSay` |
+| `Brain._emitSay` | 259–277 | 1 | `Brain._recordSay` |
+| `Brain.pause` | 279–287 | 1 | `Brain.setGoal` |
+| `Brain.resume` | 289–291 |  |  |
+| `Brain._budgetError` | 293–301 | 1 |  |
+| `Brain._pauseForBudget` | 303–315 | 1 | `Brain.pause` |
+| `Brain.start` | 317–331 |  | `loop` |
+| `loop` | 320–329 | 1 | `Brain.step` |
+| `Brain.stop` | 333–336 |  |  |
+| `Brain.step` | 338–580 | 1 | `Brain._budgetError`, `Brain._emitSay`, `Brain._pauseForBudget`, `Brain.completeActiveCommand`, `Brain.getState`, `actions.js:executeAction`, `decideSayEmission`, `llm.js:extractJsonObject`, `sanitizePlan`, `usageTokenCount` +2 |
+| `configuredLimit` | 583–587 | 1 |  |
+
+## agent/src/check-api.js · 32 строк
+
+_нет функций_
+
+## agent/src/clear-run.js · 284 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 32–40 | 1 |  |
+| `inventorySnapshot` | 42–67 | 1 | `progression.js:countItem` |
+| `main` | 69–274 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `inventorySnapshot`, `log`, `progression.js:detectPhase`, `progression.js:progressionStep`, `sleep` |
+| `sleep` | 276–278 | 1 |  |
+
+## agent/src/combat-bench.js · 329 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 52–54 | 3 |  |
+| `log` | 56–59 | 1 |  |
+| `chatCmd` | 61–64 | 1 | `sleep` |
+| `waitUntil` | 66–73 | 1 | `sleep` |
+| `main` | 75–323 |  | `actions.js:setupMovements`, `chatCmd`, `config.js:loadConfig`, `log`, `mobMatch`, `sleep`, `waitUntil` |
+| `onDeath` | 183–185 |  |  |
+| `mobMatch` | 200–210 | 1 |  |
+
+## agent/src/combat-reflex.js · 770 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `CombatReflex.constructor` | 136–168 |  |  |
+| `CombatReflex.getBossState` | 170–172 |  |  |
+| `CombatReflex.getStats` | 174–186 |  |  |
+| `CombatReflex.setMode` | 188–198 |  | `CombatReflex._clearMotion`, `CombatReflex._stopBlock` |
+| `CombatReflex.engage` | 200–208 | 1 | `CombatReflex._mobName`, `CombatReflex._pickBestThreat` |
+| `CombatReflex.start` | 210–249 |  | `CombatReflex._isHostile`, `CombatReflex._mobName`, `CombatReflex._tryEat`, `CombatReflex.engage`, `tick` |
+| `tick` | 233–247 | 1 | `CombatReflex._tick` |
+| `CombatReflex.stop` | 251–264 |  | `CombatReflex._clearMotion`, `CombatReflex._stopBlock` |
+| `CombatReflex._mobName` | 266–270 | 9 |  |
+| `CombatReflex._isHostile` | 272–296 | 3 | `CombatReflex._mobName`, `boss-combat.js:isBossMobName`, `world.js:isHostileMobName` |
+| `CombatReflex._threatScore` | 298–307 | 1 | `CombatReflex._isHostile`, `CombatReflex._mobName`, `boss-combat.js:isBossMobName` |
+| `CombatReflex._pickBestThreat` | 309–334 | 2 | `CombatReflex._isHostile`, `CombatReflex._mobName`, `CombatReflex._threatScore`, `boss-combat.js:isBossMobName` |
+| `CombatReflex._clearMotion` | 336–345 | 3 |  |
+| `CombatReflex._stopBlock` | 347–355 | 5 |  |
+| `CombatReflex._ensureGear` | 357–391 | 1 | `CombatReflex._mobName`, `actions.js:equipBestShield`, `actions.js:equipBestWeapon` |
+| `CombatReflex._tryEat` | 393–415 | 2 | `CombatReflex._clearMotion`, `CombatReflex._stopBlock`, `actions.js:equipBestWeapon`, `actions.js:pickBestFood` |
+| `CombatReflex._startBlock` | 417–439 | 2 | `actions.js:equipBestShield` |
+| `CombatReflex._shouldBlock` | 441–455 | 1 | `CombatReflex._mobName` |
+| `CombatReflex._kiteAway` | 457–480 | 1 |  |
+| `CombatReflex._strafeAround` | 482–498 | 1 |  |
+| `CombatReflex._splashWaterNear` | 500–522 | 1 | `actions.js:equipBestWeapon` |
+| `CombatReflex._meleeHit` | 524–574 | 1 | `CombatReflex._mobName`, `CombatReflex._startBlock`, `CombatReflex._stopBlock` |
+| `CombatReflex._tick` | 576–768 | 1 | `CombatReflex._ensureGear`, `CombatReflex._kiteAway`, `CombatReflex._meleeHit`, `CombatReflex._mobName`, `CombatReflex._pickBestThreat`, `CombatReflex._shouldBlock`, `CombatReflex._splashWaterNear`, `CombatReflex._startBlock`, `CombatReflex._stopBlock`, `CombatReflex._strafeAround` +3 |
+
+## agent/src/commands.js · 157 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `normalizeTrigger` | 6–14 | 2 |  |
+| `matchCustomCommand` | 20–37 | 1 | `normalizeTrigger` |
+| `parseCommand` | 39–141 | 5 | `matchCustomCommand`, `normalizeMode` |
+| `normalizeMode` | 143–150 | 1 |  |
+
+## agent/src/config.js · 649 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `isLoopbackHost` | 21–23 | 1 |  |
+| `loadJson` | 25–39 | 1 |  |
+| `objectAt` | 41–46 | 10 |  |
+| `stringAt` | 48–53 | 10 |  |
+| `boolAt` | 55–59 | 7 |  |
+| `numberAt` | 61–70 | 6 |  |
+| `expandPath` | 72–84 | 1 | `stringAt` |
+| `isPathInside` | 86–89 | 2 |  |
+| `normalizeApiConfig` | 91–219 | 1 | `boolAt`, `expandPath`, `isLoopbackHost`, `isPathInside`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeMinecraftConfig` | 221–257 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeAgentConfig` | 259–383 | 1 | `boolAt`, `foodList`, `numberAt`, `objectAt`, `stringAt` |
+| `foodList` | 311–319 | 1 | `stringAt` |
+| `normalizeVisionConfig` | 385–432 | 1 | `boolAt`, `isPathInside`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeViewerConfig` | 434–444 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeCombatConfig` | 446–511 | 1 | `boolAt`, `numberAt`, `objectAt`, `stringAt` |
+| `normalizeScriptStep` | 520–536 | 1 | `objectAt`, `stringAt` |
+| `normalizeCommandsConfig` | 538–542 | 1 | `normalizeCustomCommands`, `objectAt` |
+| `normalizeCustomCommands` | 545–583 | 2 | `boolAt`, `commands.js:normalizeTrigger`, `normalizeScriptStep`, `objectAt`, `stringAt` |
+| `validateConfig` | 585–595 | 1 | `normalizeAgentConfig`, `normalizeApiConfig`, `normalizeCombatConfig`, `normalizeCommandsConfig`, `normalizeMinecraftConfig`, `normalizeViewerConfig`, `normalizeVisionConfig`, `objectAt` |
+| `loadApiKey` | 597–617 | 1 |  |
+| `resolveConfigPath` | 619–629 |  |  |
+| `loadConfig` | 631–648 | 5 | `loadApiKey`, `loadJson`, `validateConfig` |
+
+## agent/src/index.js · 763 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 21–25 | 10 | `llm.js:sanitizeForLog` |
+| `isController` | 27–31 | 1 |  |
+| `fillTemplate` | 34–40 | 1 |  |
+| `isChatAllowed` | 43–53 | 1 |  |
+| `reconnectDelay` | 55–61 | 1 |  |
+| `main` | 63–757 |  | `actions.js:setFoodPreferences`, `applyCommand`, `applyReconfigure`, `closeViewer`, `commands.js:parseCommand`, `config.js:loadConfig`, `connectBot`, `disconnectBot`, `finishProcess`, `handleAppMessage` +8 |
+| `closeViewer` | 96–102 | 3 | `log` |
+| `stopSession` | 104–109 | 3 | `closeViewer` |
+| `finishProcess` | 111–114 | 3 |  |
+| `scheduleReconnect` | 116–138 | 2 | `connectBot`, `finishProcess`, `log`, `reconnectDelay` |
+| `disconnectBot` | 140–150 | 3 |  |
+| `initializeSpawn` | 152–228 | 2 | `actions.js:setupMovements`, `closeViewer`, `local-viewer.js:startLocalViewer`, `log`, `pushStatus`, `vision.js:createVisionProvider` |
+| `pushStatus` | 201–205 | 1 | `app-bridge.js:botSnapshot` |
+| `handleIncoming` | 230–302 | 2 | `applyCommand`, `commands.js:parseCommand`, `isChatAllowed`, `isController`, `llm.js:sanitizeForLog`, `log` |
+| `applyCommand` | 304–468 | 3 | `actions.js:executeAction`, `llm.js:sanitizeForLog`, `log`, `runCustomCommand` |
+| `runCustomCommand` | 470–537 | 2 | `actions.js:executeAction`, `fillTemplate`, `llm.js:sanitizeForLog`, `log` |
+| `handleAppMessage` | 540–564 | 1 | `applyCommand`, `commands.js:parseCommand`, `llm.js:sanitizeForLog`, `log` |
+| `connectBot` | 566–649 | 2 | `disconnectBot`, `handleIncoming`, `initializeSpawn`, `log`, `scheduleReconnect`, `stopSession` |
+| `shutdown` | 651–663 | 1 | `disconnectBot`, `finishProcess`, `stopSession` |
+| `applyReconfigure` | 687–728 | 1 | `actions.js:setFoodPreferences`, `config.js:normalizeCustomCommands`, `ids`, `log`, `users` |
+| `ids` | 692–692 | 1 |  |
+| `users` | 697–698 | 1 |  |
+
+## agent/src/llm.js · 477 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizeForLog` | 4–12 | 8 |  |
+| `LlmError.constructor` | 15–21 |  | `sanitizeForLog` |
+| `ApiBudgetError.constructor` | 25–28 |  |  |
+| `sleep` | 31–33 |  |  |
+| `retryAfterMs` | 35–43 | 1 |  |
+| `providerErrorText` | 45–54 | 1 | `sanitizeForLog` |
+| `readTextLimited` | 56–101 | 1 |  |
+| `parseJsonObject` | 103–116 | 1 |  |
+| `modelIds` | 118–127 | 2 |  |
+| `usageTokens` | 129–141 | 1 |  |
+| `estimateContentTokens` | 143–156 | 1 |  |
+| `estimateRequestTokens` | 158–160 | 1 | `estimateContentTokens` |
+| `LlmClient.constructor` | 164–192 |  |  |
+| `LlmClient.getBudgetState` | 194–202 |  |  |
+| `LlmClient.assertWhoami` | 204–230 | 1 | `modelIds` |
+| `LlmClient.whoami` | 232–243 | 1 | `LlmClient.assertWhoami`, `LlmClient.headers`, `LlmClient.requestJson` |
+| `LlmClient.preflight` | 249–260 |  | `LlmClient.headers`, `LlmClient.requestJson`, `LlmClient.whoami`, `modelIds` |
+| `LlmClient.messages` | 268–327 | 1 | `LlmClient.headers`, `LlmClient.requestJson`, `LlmClient.reserveBudget`, `estimateRequestTokens`, `usageTokens` |
+| `LlmClient.messagesWithImage` | 330–354 |  | `LlmClient.messages` |
+| `LlmClient.headers` | 356–363 | 3 |  |
+| `LlmClient.reserveBudget` | 365–385 | 1 |  |
+| `LlmClient.requestJson` | 387–454 | 3 | `LlmClient.backoffMs`, `parseJsonObject`, `providerErrorText`, `readTextLimited`, `retryAfterMs` |
+| `LlmClient.backoffMs` | 456–460 | 1 |  |
+| `extractJsonObject` | 463–476 | 1 |  |
+
+## agent/src/local-viewer.js · 102 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startLocalViewer` | 18–101 | 1 |  |
+| `botPosition` | 63–68 |  |  |
+| `onError` | 86–86 |  |  |
+
+## agent/src/mantella/context.js · 97 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `timeGroupFromMinecraft` | 8–18 | 1 |  |
+| `trustLabel` | 20–26 | 1 |  |
+| `buildMantellaContext` | 31–77 | 1 | `timeGroupFromMinecraft`, `trustLabel`, `world.js:buildWorldState` |
+| `formatMantellaPromptBlock` | 80–96 | 1 |  |
+
+## agent/src/mantella/conversation.js · 195 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MantellaConversation.constructor` | 14–52 |  | `createWindowsSapiTts`, `voiceClient.js:createVoiceTts` |
+| `MantellaConversation.setLlm` | 54–56 |  |  |
+| `MantellaConversation.setTts` | 58–60 |  |  |
+| `MantellaConversation.setStt` | 62–64 |  |  |
+| `MantellaConversation.onPlayerChat` | 67–76 |  | `MantellaConversation.maybeSummarize` |
+| `MantellaConversation.maybeSummarize` | 78–100 | 1 |  |
+| `MantellaConversation.onCompanionSay` | 103–112 |  |  |
+| `MantellaConversation.listenMic` | 115–120 |  |  |
+| `MantellaConversation.noteWorldEvent` | 122–124 |  |  |
+| `MantellaConversation.buildPromptExtras` | 127–139 |  | `context.js:buildMantellaContext`, `context.js:formatMantellaPromptBlock` |
+| `MantellaConversation.listenOnce` | 142–150 |  |  |
+| `createWindowsSapiTts` | 157–194 | 1 | `windowsSapiTts` |
+| `windowsSapiTts` | 158–193 | 1 |  |
+
+## agent/src/mantella/memory.js · 155 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sanitizeId` | 16–20 | 1 |  |
+| `MantellaMemory.constructor` | 23–32 |  | `sanitizeId` |
+| `MantellaMemory.loadSummary` | 35–42 | 3 |  |
+| `MantellaMemory.appendChat` | 45–58 | 1 | `MantellaMemory._trimChatFile` |
+| `MantellaMemory.loadRecentChat` | 61–82 | 2 |  |
+| `MantellaMemory.writeSummary` | 84–93 | 2 | `MantellaMemory.loadSummary` |
+| `MantellaMemory.rollSummary` | 98–116 | 2 | `MantellaMemory.loadRecentChat`, `MantellaMemory.loadSummary`, `MantellaMemory.writeSummary` |
+| `MantellaMemory.rollSummaryLlm` | 121–137 |  | `MantellaMemory.loadRecentChat`, `MantellaMemory.loadSummary`, `MantellaMemory.rollSummary`, `MantellaMemory.writeSummary`, `summarize.js:summarizeConversationWithLlm` |
+| `MantellaMemory.noteEvent` | 139–142 |  | `MantellaMemory.appendChat`, `MantellaMemory.rollSummary` |
+| `MantellaMemory._trimChatFile` | 144–153 | 1 |  |
+
+## agent/src/mantella/summarize.js · 48 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `summarizeConversationWithLlm` | 5–47 | 1 |  |
+
+## agent/src/mantella/voiceClient.js · 112 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `VoiceClient.constructor` | 7–12 |  |  |
+| `VoiceClient.health` | 14–31 | 1 | `adapters.test.mjs:fetch` |
+| `VoiceClient.ensure` | 33–37 | 2 | `VoiceClient.health` |
+| `VoiceClient.tts` | 43–66 | 1 | `VoiceClient.ensure`, `adapters.test.mjs:fetch` |
+| `VoiceClient.sttMic` | 69–92 |  | `VoiceClient.ensure`, `adapters.test.mjs:fetch` |
+| `createVoiceTts` | 96–111 | 1 | `speak` |
+| `speak` | 105–109 | 1 | `VoiceClient.tts` |
+
+## agent/src/progression.js · 1122 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `countItem` | 29–37 | 12 |  |
+| `hasAny` | 39–41 | 6 | `countItem` |
+| `detectPhase` | 43–90 | 2 | `boss-combat.js:mobName`, `countItem`, `hasAny` |
+| `progressionStep` | 95–142 | 1 | `boss-combat.js:bossCombatTick`, `boss-combat.js:isBossMobName`, `boss-combat.js:mobName`, `detectPhase`, `phaseDiamond`, `phaseDragon`, `phaseEyes`, `phaseIron`, `phaseNetherBlaze`, `phasePearls` +4 |
+| `plankNameFromLog` | 144–155 | 1 |  |
+| `hasPickaxe` | 157–159 | 2 |  |
+| `ensureCraft` | 161–163 | 8 | `actions.js:executeAction` |
+| `ensurePlanks` | 165–173 | 3 | `countItem`, `ensureCraft`, `plankNameFromLog` |
+| `ensureTable` | 175–274 | 4 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensurePlanks`, `sleep` |
+| `punchNearbyLogs` | 276–304 | 1 | `actions.js:executeAction` |
+| `phaseWood` | 306–384 | 1 | `countItem`, `ensureCraft`, `ensurePlanks`, `ensureTable`, `hasAny`, `hasPickaxe`, `punchNearbyLogs` |
+| `phaseStone` | 386–483 | 1 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensurePlanks`, `ensureTable`, `hasAny`, `hasPickaxe` |
+| `phaseIron` | 485–599 | 1 | `actions.js:equipBestWeapon`, `actions.js:executeAction`, `countItem`, `ensureCraft`, `ensureTable`, `hasAny` |
+| `digStaircaseDown` | 602–628 | 1 | `actions.js:executeAction`, `sleep` |
+| `isDiggableStone` | 630–634 | 1 |  |
+| `digInReach` | 637–710 | 1 | `sleep` |
+| `stripMineTunnel` | 712–793 | 1 | `actions.js:executeAction`, `digInReach`, `isDiggableStone` |
+| `phaseDiamond` | 795–874 | 1 | `actions.js:executeAction`, `countItem`, `digStaircaseDown`, `ensureCraft`, `ensureTable`, `hasAny`, `stripMineTunnel` |
+| `phasePortal` | 876–943 | 1 | `actions.js:executeAction`, `countItem`, `ensureCraft`, `hasAny`, `sleep` |
+| `phaseNetherBlaze` | 945–974 | 1 | `actions.js:executeAction`, `boss-combat.js:mobName` |
+| `phasePearls` | 976–1005 | 1 | `actions.js:executeAction`, `boss-combat.js:mobName`, `sleep` |
+| `phaseEyes` | 1007–1023 | 1 | `countItem`, `ensureCraft` |
+| `phaseStronghold` | 1025–1101 | 1 | `actions.js:executeAction`, `countItem`, `sleep` |
+| `phaseDragon` | 1103–1117 | 1 | `actions.js:executeAction`, `boss-combat.js:bossCombatTick`, `boss-combat.js:mobName` |
+| `sleep` | 1119–1121 | 6 |  |
+
+## agent/src/selftest.js · 509 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `check` | 32–39 |  | `log` |
+| `recipesFor` | 68–71 |  |  |
+| `craft` | 72–75 |  |  |
+| `clearControlStates` | 154–154 |  |  |
+| `chat` | 155–155 |  |  |
+| `messages` | 222–228 |  |  |
+| `log` | 237–237 | 1 |  |
+| `clearControlStates` | 250–250 |  |  |
+| `chat` | 251–251 |  |  |
+| `log` | 258–258 | 1 |  |
+| `log` | 275–275 | 1 |  |
+| `log` | 289–289 | 1 |  |
+| `raycast` | 312–321 |  |  |
+| `baseCfg` | 442–447 |  |  |
+
+## agent/src/vision-render.js · 255 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `getViewDirection` | 103–109 | 1 |  |
+| `blockColor` | 111–133 | 1 |  |
+| `shadeColor` | 135–151 | 1 |  |
+| `renderBotPov` | 157–254 | 1 | `blockColor`, `getViewDirection`, `shadeColor` |
+
+## agent/src/vision-smoke.js · 135 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `log` | 20–22 | 1 |  |
+| `main` | 24–125 |  | `actions.js:setupMovements`, `config.js:loadConfig`, `push`, `sleep`, `vision.js:createVisionProvider` |
+| `push` | 41–44 | 1 | `log` |
+| `sleep` | 127–129 | 1 |  |
+
+## agent/src/vision.js · 133 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `loadRenderer` | 7–10 | 1 |  |
+| `isInside` | 12–15 | 1 |  |
+| `samePath` | 17–21 | 1 |  |
+| `isJpeg` | 23–25 | 2 |  |
+| `createVisionProvider` | 38–132 | 2 | `fromFile`, `fromViewer`, `getFrame`, `getLastRender`, `setBot`, `writeDebugFrame` |
+| `writeDebugFrame` | 46–55 | 2 |  |
+| `fromViewer` | 57–86 | 2 | `isJpeg`, `loadRenderer`, `vision-render.js:renderBotPov`, `writeDebugFrame` |
+| `fromFile` | 88–110 | 2 | `isInside`, `isJpeg`, `samePath` |
+| `setBot` | 113–115 | 1 |  |
+| `getLastRender` | 116–118 | 1 |  |
+| `getFrame` | 119–130 | 1 | `fromFile`, `fromViewer` |
+
+## agent/src/world.js · 343 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `itemSummary` | 92–101 | 1 |  |
+| `spatialSnapshot` | 103–115 | 1 | `round1`, `roundedPosition` |
+| `isHazardBlockName` | 117–119 | 2 |  |
+| `isHostileMobName` | 121–123 | 2 |  |
+| `nearbyPlayers` | 125–137 | 1 | `canSee` |
+| `nearbyMobs` | 139–160 | 1 | `canSee`, `entityName`, `isHostileMobName` |
+| `nearbyDroppedItems` | 162–178 | 1 | `spatialSnapshot` |
+| `sampleBlocks` | 180–201 | 1 | `isInterestingBlockName` |
+| `nearbyBlockHazards` | 203–220 | 1 | `isHazardBlockName` |
+| `bodyBlocks` | 222–233 | 1 | `sample` |
+| `sample` | 224–227 | 1 | `roundedPosition` |
+| `buildWorldState` | 235–290 | 2 | `biomeHint`, `bodyBlocks`, `itemSummary`, `nearbyBlockHazards`, `nearbyDroppedItems`, `nearbyMobs`, `nearbyPlayers`, `round1`, `roundedPosition`, `sampleBlocks` |
+| `isInterestingBlockName` | 292–301 | 1 | `isHazardBlockName` |
+| `biomeHint` | 303–312 | 1 |  |
+| `entityName` | 314–316 | 1 |  |
+| `canSee` | 318–324 | 2 |  |
+| `roundedPosition` | 326–332 | 3 | `round1` |
+| `round1` | 334–336 | 3 |  |
+| `stateToText` | 338–340 | 1 |  |
+
+## app/src/main/index.ts · 365 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `send` | 34–36 | 1 |  |
+| `createWindow` | 38–75 |  |  |
+| `bootstrap` | 77–339 |  | `aiTest.ts:testAi`, `bridge.ts:normalizeBridgeUrl`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send` +2 |
+| `settings` | 92–92 | 3 |  |
+| `settingsView` | 119–123 | 1 | `settings` |
+| `ensureServerRunning` | 162–186 | 1 | `cleanup`, `onStatus` |
+| `onStatus` | 170–178 | 1 | `cleanup` |
+| `cleanup` | 179–182 | 2 |  |
+
+## app/src/main/paths.ts · 59 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `appPaths` | 26–50 | 1 |  |
+| `agentDir` | 53–58 | 2 |  |
+
+## app/src/main/sanitize.ts · 165 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp` | 6–9 | 3 |  |
+| `str` | 10–10 | 4 |  |
+| `strList` | 11–12 | 2 |  |
+| `color` | 14–14 | 1 |  |
+| `deepMerge` | 16–26 | 4 |  |
+| `normalizeSettings` | 28–62 | 2 | `clamp`, `deepMerge`, `str` |
+| `applySettingsPatch` | 64–66 | 1 | `deepMerge`, `normalizeSettings` |
+| `normalizeCharacter` | 68–120 | 1 | `clamp`, `color`, `deepMerge`, `str`, `strList` |
+| `normalizeStep` | 122–135 |  | `str` |
+| `normalizeCommand` | 137–164 | 1 | `clamp`, `deepMerge`, `str`, `strList` |
+
+## app/src/main/services/agentConfig.ts · 114 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `buildAgentConfig` | 15–113 | 2 |  |
+
+## app/src/main/services/aiTest.ts · 73 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `explain` | 4–17 | 1 |  |
+| `testAi` | 20–72 | 1 | `explain` |
+
+## app/src/main/services/bots.ts · 343 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `friendlyError` | 34–48 | 2 |  |
+| `freePort` | 50–56 | 1 |  |
+| `BotManager.constructor` | 67–73 |  |  |
+| `BotManager.offline` | 75–77 | 2 |  |
+| `BotManager.status` | 79–81 | 2 | `BotManager.offline` |
+| `BotManager.statuses` | 83–85 |  | `BotManager.status` |
+| `BotManager.runningIds` | 87–89 | 2 |  |
+| `BotManager.isBotUsername` | 91–94 |  |  |
+| `BotManager.characterByUsername` | 96–102 |  |  |
+| `BotManager.logs` | 104–106 |  |  |
+| `BotManager.update` | 111–114 | 2 |  |
+| `BotManager.log` | 116–121 | 2 |  |
+| `BotManager.allocateViewerPort` | 123–129 | 1 | `freePort` |
+| `BotManager.start` | 131–215 |  | `BotManager.allocateViewerPort`, `BotManager.log`, `BotManager.offline`, `BotManager.onMessage`, `agentConfig.ts:buildAgentConfig`, `friendlyError`, `lines`, `paths.ts:agentDir` |
+| `lines` | 181–195 | 1 | `BotManager.log` |
+| `BotManager.onMessage` | 217–280 | 1 | `BotManager.update`, `friendlyError` |
+| `BotManager.stop` | 282–298 | 1 | `BotManager.send`, `BotManager.status`, `BotManager.update` |
+| `BotManager.stopAll` | 300–302 |  | `BotManager.runningIds`, `BotManager.stop` |
+| `BotManager.send` | 304–308 | 4 |  |
+| `BotManager.reconfigure` | 311–329 | 1 | `BotManager.send`, `agentConfig.ts:buildAgentConfig` |
+| `BotManager.reconfigureAll` | 331–333 |  | `BotManager.reconfigure`, `BotManager.runningIds` |
+| `BotManager.say` | 335–337 |  | `BotManager.send` |
+| `BotManager.command` | 339–341 |  | `BotManager.send` |
+
+## app/src/main/services/bridge.ts · 332 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `get` | 23–23 |  |  |
+| `normalizeBridgeUrl` | 42–56 | 2 |  |
+| `parseBridgeToken` | 64–77 | 3 |  |
+| `num` | 79–79 | 3 |  |
+| `readServerMode` | 82–92 | 3 |  |
+| `BridgeService.constructor` | 105–111 |  |  |
+| `BridgeService.now` | 113–115 | 4 |  |
+| `BridgeService.claims` | 117–125 | 1 | `parseBridgeToken` |
+| `BridgeService.status` | 127–157 | 5 | `BridgeService.claims` |
+| `BridgeService.setUrl` | 159–163 | 1 | `BridgeService.status`, `normalizeBridgeUrl` |
+| `BridgeService.setToken` | 165–176 | 1 | `BridgeService.now`, `BridgeService.status`, `parseBridgeToken` |
+| `BridgeService.connect` | 178–204 |  | `BridgeService.now`, `BridgeService.onMessage`, `BridgeService.onState`, `BridgeService.status`, `BridgeService.stopClient`, `parseBridgeToken` |
+| `BridgeService.disconnect` | 206–212 |  | `BridgeService.emitStatus`, `BridgeService.status`, `BridgeService.stopClient` |
+| `BridgeService.chaos` | 214–231 |  |  |
+| `BridgeService.setMode` | 234–253 |  | `BridgeService.emitStatus`, `readServerMode` |
+| `BridgeService.dispose` | 255–258 |  | `BridgeService.stopClient` |
+| `BridgeService.emitStatus` | 260–263 | 5 | `BridgeService.now`, `BridgeService.status` |
+| `BridgeService.stopClient` | 265–272 | 3 |  |
+| `BridgeService.onState` | 274–289 | 1 | `BridgeService.emitStatus`, `num`, `readServerMode` |
+| `BridgeService.onMessage` | 291–308 | 1 | `BridgeService.emitStatus`, `BridgeService.flush`, `num`, `readServerMode` |
+| `BridgeService.flush` | 311–330 | 1 | `BridgeService.emitStatus`, `BridgeService.now`, `num` |
+
+## app/src/main/services/feed.ts · 23 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `push` | 11–17 |  |  |
+| `recent` | 19–21 |  |  |
+
+## app/src/main/services/jsonStore.ts · 49 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `JsonStore.constructor` | 10–16 |  | `JsonStore.load` |
+| `JsonStore.load` | 18–31 | 1 |  |
+| `JsonStore.get` | 33–35 |  |  |
+| `JsonStore.set` | 37–43 |  |  |
+| `JsonStore.update` | 45–47 |  |  |
+
+## app/src/main/services/net.ts · 79 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fetchJson` | 9–26 |  |  |
+| `downloadFile` | 35–78 | 2 |  |
+
+## app/src/main/services/runtime.ts · 251 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `osName` | 38–42 | 1 |  |
+| `archName` | 44–46 | 1 |  |
+| `isInside` | 48–51 | 1 |  |
+| `extractZip` | 54–82 | 1 | `isInside` |
+| `findJavaBinary` | 84–98 | 1 |  |
+| `RuntimeManager.constructor` | 103–108 |  |  |
+| `RuntimeManager.javaMarker` | 110–112 |  |  |
+| `RuntimeManager.paperMarker` | 114–116 |  |  |
+| `RuntimeManager.paperJar` | 118–120 |  |  |
+| `RuntimeManager.javaPath` | 122–129 | 2 |  |
+| `RuntimeManager.readPaper` | 131–138 | 2 |  |
+| `RuntimeManager.state` | 140–158 | 1 | `RuntimeManager.javaPath`, `RuntimeManager.readPaper` |
+| `RuntimeManager.progress` | 160–163 | 3 |  |
+| `RuntimeManager.install` | 165–185 |  | `RuntimeManager.installJava`, `RuntimeManager.installPaper`, `RuntimeManager.javaPath`, `RuntimeManager.progress`, `RuntimeManager.readPaper`, `RuntimeManager.state` |
+| `RuntimeManager.installJava` | 187–224 | 1 | `RuntimeManager.progress`, `archName`, `extractZip`, `findJavaBinary`, `net.ts:downloadFile`, `osName` |
+| `RuntimeManager.installPaper` | 226–249 | 1 | `RuntimeManager.progress`, `net.ts:downloadFile` |
+
+## app/src/main/services/secrets.ts · 47 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SecretStore.constructor` | 10–10 |  |  |
+| `SecretStore.encrypted` | 12–14 |  |  |
+| `SecretStore.has` | 16–18 |  |  |
+| `SecretStore.get` | 20–29 |  |  |
+| `SecretStore.set` | 31–45 |  |  |
+
+## app/src/main/services/server.ts · 301 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `managedProperties` | 13–34 | 1 |  |
+| `mergeProperties` | 36–48 | 1 |  |
+| `portInUse` | 50–61 | 1 | `done` |
+| `done` | 53–56 | 1 |  |
+| `ServerManager.constructor` | 84–92 |  | `index.ts:settings` |
+| `ServerManager.status` | 94–96 | 3 |  |
+| `ServerManager.recentLogs` | 98–100 |  |  |
+| `ServerManager.running` | 102–104 |  |  |
+| `ServerManager.setStatus` | 106–110 | 4 | `ServerManager.status` |
+| `ServerManager.pushLog` | 112–117 | 4 |  |
+| `ServerManager.refreshInstalled` | 119–125 |  | `ServerManager.setStatus` |
+| `ServerManager.writeConfig` | 127–133 | 1 | `managedProperties`, `mergeProperties` |
+| `ServerManager.start` | 135–211 |  | `ServerManager.pushLog`, `ServerManager.setStatus`, `ServerManager.status`, `ServerManager.writeConfig`, `onData`, `portInUse` |
+| `onData` | 178–191 | 1 | `ServerManager.parseLine`, `ServerManager.pushLog` |
+| `ServerManager.parseLine` | 213–249 | 1 | `ServerManager.setStatus` |
+| `ServerManager.send` | 251–257 | 1 | `ServerManager.pushLog` |
+| `ServerManager.stop` | 259–277 |  | `ServerManager.pushLog`, `ServerManager.setStatus`, `ServerManager.status` |
+| `ServerManager.backupWorld` | 279–291 | 1 | `ServerManager.send` |
+| `ServerManager.resetWorld` | 293–299 |  | `ServerManager.backupWorld` |
+
+## app/src/main/services/tts.ts · 72 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `escapeXml` | 5–7 | 1 |  |
+| `speakable` | 10–18 | 1 |  |
+| `TtsService.synth` | 28–33 |  | `TtsService.run` |
+| `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
+
+## app/src/preload/index.ts · 92 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `call` | 6–10 |  |  |
+| `on` | 80–88 |  |  |
+
+## app/src/renderer/src/App.tsx · 174 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Logo` | 29–44 |  |  |
+| `Toasts` | 46–59 |  | `store.ts:dismiss` |
+| `Sidebar` | 61–114 |  | `format.ts:plural`, `store.ts:isBotActive` |
+| `Page` | 116–138 |  |  |
+| `App` | 140–173 |  | `store.ts:init` |
+
+## app/src/renderer/src/components/AiForm.tsx · 127 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `AiForm` | 13–126 |  | `pick` |
+| `pick` | 31–34 | 1 |  |
+| `test` | 36–46 |  |  |
+
+## app/src/renderer/src/components/FrameHud.tsx · 112 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `FrameHud` | 23–111 |  |  |
+| `onVis` | 44–46 |  |  |
+| `frame` | 51–83 |  | `y` |
+| `y` | 61–61 | 1 |  |
+
+## app/src/renderer/src/components/Icon.tsx · 594 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `buildRects` | 540–557 | 1 |  |
+| `Icon` | 561–593 |  | `buildRects` |
+
+## app/src/renderer/src/components/LogView.tsx · 81 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parse` | 24–38 | 2 |  |
+| `LogRow` | 40–51 |  | `format.ts:formatClock`, `parse` |
+| `LogView` | 53–80 |  | `parse` |
+
+## app/src/renderer/src/components/Pixel.tsx · 261 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `shade` | 5–11 | 1 |  |
+| `hash` | 13–20 | 1 |  |
+| `PixelFace` | 37–85 |  | `faceBitmap`, `hash`, `noise`, `shade` |
+| `noise` | 50–53 | 1 |  |
+| `faceBitmap` | 91–111 | 1 |  |
+| `Sprite` | 120–135 |  |  |
+| `row` | 140–143 | 2 |  |
+| `Hearts` | 145–153 |  | `row` |
+| `Hunger` | 155–163 |  | `row` |
+| `PixelScene` | 178–260 |  | `rnd` |
+| `rnd` | 185–188 | 1 |  |
+
+## app/src/renderer/src/components/Radar.tsx · 161 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Radar` | 29–153 |  | `resize` |
+| `resize` | 41–47 | 1 |  |
+| `draw` | 52–145 |  |  |
+
+## app/src/renderer/src/components/ui.tsx · 472 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Button` | 17–37 |  |  |
+| `IconButton` | 39–51 |  |  |
+| `Field` | 53–77 |  |  |
+| `TextInput` | 79–81 |  |  |
+| `TextArea` | 83–85 |  |  |
+| `Select` | 95–186 |  | `pick` |
+| `close` | 115–117 |  |  |
+| `pick` | 126–129 | 1 |  |
+| `Segmented` | 188–217 |  |  |
+| `Toggle` | 219–247 |  |  |
+| `Slider` | 249–287 |  |  |
+| `TagInput` | 289–361 |  | `add` |
+| `add` | 308–313 | 1 |  |
+| `Badge` | 363–370 |  |  |
+| `StatusDot` | 372–374 |  |  |
+| `XpBar` | 377–387 |  |  |
+| `Modal` | 389–424 |  |  |
+| `onKey` | 406–406 |  |  |
+| `Empty` | 426–437 |  |  |
+| `Section` | 439–452 |  |  |
+| `CopyText` | 454–471 |  |  |
+
+## app/src/renderer/src/lib/format.ts · 23 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `plural` | 1–7 | 1 |  |
+| `formatBytes` | 9–12 | 1 |  |
+| `formatClock` | 14–16 | 1 |  |
+| `formatTokens` | 18–22 | 1 |  |
+
+## app/src/renderer/src/lib/frame-batch.ts · 42 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `useFrameBatchedLog` | 13–41 | 2 | `twitch.js:TwitchEventSubClient.subscribe` |
+
+## app/src/renderer/src/lib/store.ts · 244 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `init` | 78–138 | 1 | `SpeechQueue.enqueue` |
+| `go` | 140–142 |  |  |
+| `toast` | 144–148 | 5 | `dismiss` |
+| `dismiss` | 150–152 | 2 |  |
+| `updateSettings` | 154–158 | 6 |  |
+| `reloadCharacters` | 160–163 | 1 |  |
+| `reloadCommands` | 165–167 |  |  |
+| `attempt` | 171–180 | 23 | `toast` |
+| `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
+| `SpeechQueue.next` | 198–216 | 1 |  |
+| `isBotActive` | 221–223 | 6 |  |
+
+## app/src/renderer/src/live/arena.ts · 84 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Arena.setKinds` | 29–32 |  |  |
+| `Arena.kindIndex` | 35–43 | 1 | `Arena.push` |
+| `Arena.push` | 45–54 | 2 |  |
+| `Arena.pushBridge` | 57–66 |  | `Arena.kindIndex`, `Arena.push` |
+| `Arena.sample` | 69–72 |  |  |
+| `Arena.reset` | 74–79 |  |  |
+
+## app/src/renderer/src/live/model.ts · 469 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `emptyLive` | 169–193 | 3 |  |
+| `isObj` | 197–197 | 2 |  |
+| `num` | 198–198 | 5 |  |
+| `str` | 199–199 | 5 |  |
+| `list` | 200–200 | 1 | `str` |
+| `phaseTitle` | 202–204 | 2 |  |
+| `effectTitle` | 206–208 | 2 |  |
+| `pushCapped` | 210–213 | 3 |  |
+| `note` | 215–218 | 3 | `pushCapped` |
+| `upsertOrder` | 220–226 | 2 | `pushCapped` |
+| `persona` | 228–246 | 2 | `list`, `num`, `str` |
+| `applySandbox` | 251–272 |  | `num`, `phaseTitle`, `sandboxEvent` |
+| `sandboxEvent` | 274–371 | 1 | `effectTitle`, `isObj`, `note`, `num`, `persona`, `pushCapped`, `str`, `upsertOrder` |
+| `inventory` | 375–382 | 1 | `num`, `str` |
+| `applyBridge` | 387–461 |  | `effectTitle`, `inventory`, `isObj`, `note`, `num`, `persona`, `phaseTitle`, `str`, `upsertOrder` |
+| `withLog` | 464–468 | 1 | `note` |
+
+## app/src/renderer/src/live/sandbox-core.js · 62 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `createFeed` | 13–15 | 1 |  |
+| `donate` | 24–37 |  |  |
+| `frameOf` | 46–61 | 1 |  |
+
+## app/src/renderer/src/live/sandbox.worker.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clampSpeed` | 45–47 | 1 |  |
+| `start` | 49–57 |  | `clampSpeed`, `sandbox-core.js:createFeed`, `stop` |
+| `stop` | 59–63 | 1 |  |
+| `show` | 65–89 |  | `sandbox-core.js:frameOf` |
+
+## app/src/renderer/src/live/store.ts · 225 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hasBridge` | 57–57 | 3 |  |
+| `log` | 76–76 | 5 | `model.ts:withLog` |
+| `onWorker` | 78–97 | 1 | `log` |
+| `ensureWorker` | 99–107 | 1 | `onWorker` |
+| `hookBridge` | 109–126 | 3 | `hasBridge`, `log` |
+| `setMode` | 138–150 | 1 | `disconnect`, `hasBridge`, `hookBridge`, `model.ts:emptyLive`, `refreshLink`, `stop` |
+| `start` | 152–158 |  | `ensureWorker`, `model.ts:emptyLive` |
+| `stop` | 160–163 | 1 |  |
+| `pause` | 165–169 |  |  |
+| `setSpeed` | 171–174 |  |  |
+| `donate` | 176–181 |  | `log` |
+| `refreshLink` | 183–187 | 2 | `hasBridge`, `hookBridge` |
+| `saveUrl` | 189–191 | 1 |  |
+| `saveToken` | 193–195 | 1 |  |
+| `connect` | 197–203 |  | `hookBridge`, `model.ts:emptyLive` |
+| `disconnect` | 205–207 | 1 |  |
+| `chaos` | 209–213 |  | `log` |
+| `setServerMode` | 215–222 | 1 | `log`, `setMode` |
+
+## app/src/renderer/src/live/warden-core.js · 183 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `weightsParams` | 17–21 | 2 |  |
+| `slim` | 30–48 | 1 |  |
+| `evaluateJob` | 51–53 | 1 | `slim` |
+| `cellCode` | 56–61 | 1 |  |
+| `Match.constructor` | 68–75 |  |  |
+| `Match.done` | 77–79 |  |  |
+| `Match.info` | 81–84 |  |  |
+| `Match.step` | 87–102 |  |  |
+| `Match.slice` | 105–115 |  | `cellCode` |
+| `Match.view` | 117–136 |  |  |
+| `Match.result` | 138–141 |  |  |
+| `summarizeRuns` | 145–163 | 1 | `mean` |
+| `mean` | 149–149 | 1 |  |
+| `trainSession` | 169–177 | 1 |  |
+| `validationSeeds` | 180–182 | 1 |  |
+
+## app/src/renderer/src/live/warden-eval.worker.js · 19 строк
+
+_нет функций_
+
+## app/src/renderer/src/live/warden-store.ts · 232 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `idleTrainer` | 143–143 |  |  |
+| `onMessage` | 146–182 | 1 |  |
+| `ensure` | 184–190 | 2 | `onMessage` |
+| `setSpeed` | 208–211 |  |  |
+| `startMatch` | 212–216 |  | `ensure` |
+| `stopMatch` | 217–220 |  |  |
+| `startTrain` | 222–226 |  | `ensure` |
+| `stopTrain` | 227–229 |  |  |
+
+## app/src/renderer/src/live/warden.worker.js · 195 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `post` | 19–19 | 3 |  |
+| `Pool.constructor` | 24–27 |  |  |
+| `Pool.map` | 30–68 | 1 | `feed` |
+| `feed` | 37–48 | 1 | `cancelled` |
+| `getPool` | 74–87 | 1 | `post` |
+| `yieldThread` | 89–89 | 1 |  |
+| `inline` | 91–100 | 1 | `cancelled`, `warden-core.js:evaluateJob`, `yieldThread` |
+| `clampSpeed` | 109–109 | 1 |  |
+| `stopMatch` | 111–115 | 1 |  |
+| `startMatch` | 117–135 |  | `clampSpeed`, `post`, `stopMatch`, `warden-core.js:weightsParams` |
+| `startTrain` | 141–178 |  | `Pool.map`, `evaluate`, `getPool`, `inline`, `post`, `warden-core.js:summarizeRuns`, `warden-core.js:trainSession`, `warden-core.js:validationSeeds`, `warden-core.js:weightsParams` |
+| `cancelled` | 144–144 | 2 |  |
+| `evaluate` | 146–146 | 1 |  |
+
+## app/src/renderer/src/main.tsx · 15 строк
+
+_нет функций_
+
+## app/src/renderer/src/pages/Characters.tsx · 539 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Swatches` | 21–43 |  |  |
+| `uniqueUsername` | 45–53 | 1 |  |
+| `TemplatePicker` | 55–95 |  | `create` |
+| `create` | 59–72 | 1 | `store.ts:attempt`, `uniqueUsername` |
+| `LiveStrip` | 97–187 |  | `format.ts:formatTokens`, `store.ts:isBotActive` |
+| `toggle` | 104–108 |  | `store.ts:attempt` |
+| `CharacterEditor` | 189–492 |  | `setTrait`, `store.ts:isBotActive` |
+| `setTrait` | 207–207 | 1 |  |
+| `save` | 216–231 |  | `store.ts:attempt`, `store.ts:toast` |
+| `preview` | 233–238 |  | `store.ts:attempt` |
+| `remove` | 240–245 |  | `store.ts:attempt` |
+| `randomLook` | 247–250 |  |  |
+| `CharactersPage` | 494–538 |  | `store.ts:isBotActive` |
+
+## app/src/renderer/src/pages/Commands.tsx · 384 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `datalistFor` | 11–16 | 1 |  |
+| `Datalists` | 18–44 |  |  |
+| `StepEditor` | 46–105 |  | `datalistFor` |
+| `CommandEditor` | 107–304 |  | `insert`, `moveStep`, `updateStep` |
+| `insert` | 127–137 | 1 |  |
+| `updateStep` | 139–139 | 1 |  |
+| `moveStep` | 140–145 | 1 |  |
+| `save` | 147–154 |  | `store.ts:attempt`, `store.ts:toast` |
+| `remove` | 156–161 |  | `store.ts:attempt` |
+| `test` | 163–166 |  | `store.ts:attempt` |
+| `NewCommand` | 306–340 |  | `create` |
+| `create` | 309–321 | 1 | `store.ts:attempt` |
+| `CommandsPage` | 342–383 |  |  |
+
+## app/src/renderer/src/pages/Director.tsx · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MenaceChart` | 10–23 |  |  |
+| `PersonaCard` | 25–61 |  |  |
+| `DirectorPage` | 63–146 |  |  |
+
+## app/src/renderer/src/pages/Home.tsx · 363 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `timeMood` | 9–14 | 1 |  |
+| `WorldHero` | 16–133 |  | `run`, `timeMood` |
+| `run` | 35–39 | 1 | `store.ts:attempt` |
+| `RosterCard` | 135–182 |  | `store.ts:isBotActive` |
+| `toggle` | 150–154 |  | `store.ts:attempt` |
+| `FeedLine` | 184–232 |  |  |
+| `Feed` | 234–320 |  | `sendMessage` |
+| `sendMessage` | 256–261 | 1 | `store.ts:attempt` |
+| `HomePage` | 322–362 |  | `store.ts:isBotActive` |
+
+## app/src/renderer/src/pages/Journal.tsx · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `useLogs` | 10–21 | 1 | `frame-batch.ts:useFrameBatchedLog` |
+| `JournalPage` | 23–59 |  | `useLogs` |
+
+## app/src/renderer/src/pages/Onboarding.tsx · 271 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `next` | 45–68 |  | `store.ts:reloadCharacters`, `store.ts:updateSettings` |
+| `finish` | 70–81 |  | `store.ts:attempt`, `store.ts:updateSettings` |
+
+## app/src/renderer/src/pages/Settings.tsx · 139 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SettingsPage` | 8–138 |  | `store.ts:attempt`, `store.ts:updateSettings` |
+| `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
+| `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
+
+## app/src/renderer/src/pages/Stream.tsx · 632 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fmtTime` | 60–63 | 1 |  |
+| `ModeSwitch` | 65–78 |  | `store.ts:attempt` |
+| `SandboxControls` | 80–122 |  | `fmtTime` |
+| `ServerModeBar` | 125–170 |  | `run` |
+| `run` | 133–144 | 1 | `store.ts:attempt`, `store.ts:setServerMode` |
+| `LiveControls` | 172–241 |  | `bridge.ts:BridgeService.setToken`, `bridge.ts:BridgeService.setUrl`, `store.ts:attempt`, `store.ts:saveToken`, `store.ts:saveUrl` |
+| `Hud` | 243–300 |  |  |
+| `OrderRow` | 302–318 |  |  |
+| `DonationForm` | 320–369 |  | `send` |
+| `send` | 327–333 | 1 |  |
+| `LiveChaosForm` | 371–488 |  | `store.ts:attempt` |
+| `Feeds` | 490–577 |  |  |
+| `StreamPage` | 579–631 |  | `store.ts:refreshLink` |
+
+## app/src/renderer/src/pages/Warden.tsx · 423 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `lerp` | 25–25 | 1 |  |
+| `WardenArena` | 28–130 |  | `resize` |
+| `resize` | 42–48 | 1 |  |
+| `draw` | 52–122 |  | `lerp`, `px`, `pz` |
+| `px` | 85–85 | 1 |  |
+| `pz` | 86–86 | 1 |  |
+| `MatchHud` | 132–168 |  |  |
+| `Simulator` | 170–243 |  |  |
+| `TrainChart` | 245–263 |  | `line`, `x`, `y` |
+| `x` | 251–251 | 2 |  |
+| `y` | 252–252 | 2 |  |
+| `line` | 253–253 | 1 | `x`, `y` |
+| `ValTable` | 265–293 |  |  |
+| `Trainer` | 295–400 |  | `learn.js:train` |
+| `WardenPage` | 402–422 |  |  |
+
+## app/src/renderer/src/pages/World.tsx · 279 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `useServerLogs` | 9–11 | 1 | `frame-batch.ts:useFrameBatchedLog` |
+| `InstallPanel` | 20–63 |  | `format.ts:formatBytes`, `store.ts:attempt` |
+| `WorldPage` | 65–278 |  | `act`, `send`, `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings`, `useServerLogs` |
+| `act` | 88–92 | 1 | `store.ts:attempt` |
+| `send` | 94–99 | 1 | `store.ts:attempt` |
+
+## app/src/shared/catalog.ts · 206 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `itemLabel` | 112–114 |  |  |
+| `describeStep` | 166–174 |  | `itemLabelIfKnown` |
+| `itemLabelIfKnown` | 176–178 | 1 |  |
+
+## app/src/shared/defaults.ts · 287 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `defaultSettings` | 32–63 |  |  |
+| `newId` | 65–68 | 2 |  |
+| `characterFromTemplate` | 192–197 |  | `newId` |
+| `commandFromTemplate` | 268–286 |  | `newId` |
+
+## app/src/shared/persona.ts · 103 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `level` | 64–68 | 1 |  |
+| `list` | 70–72 | 1 |  |
+| `foods` | 74–76 | 1 |  |
+| `composePersona` | 78–102 |  | `foods`, `level`, `list` |
+
+## app/src/shared/types.ts · 440 строк
+
+_нет функций_
+
+## modules/ai-director/live/live-director.js · 654 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `round2` | 78–78 | 3 |  |
+| `clamp` | 79–79 | 4 |  |
+| `LiveDirector.constructor` | 93–130 |  |  |
+| `LiveDirector.setTerrain` | 135–182 |  | `LiveDirector.drop`, `LiveDirector.personaState`, `LiveDirector.spawnProxy`, `LiveDirector.toGrid`, `terrain.js:decodeSlice` |
+| `LiveDirector.terrainRequest` | 185–201 | 1 | `centered` |
+| `centered` | 191–191 | 1 |  |
+| `LiveDirector.toGrid` | 205–210 | 2 | `clamp` |
+| `LiveDirector.observe` | 219–256 | 1 |  |
+| `LiveDirector.applyAck` | 259–281 |  | `LiveDirector.drop`, `LiveDirector.worldEvent` |
+| `LiveDirector.worldEvent` | 283–320 | 1 | `LiveDirector.forget`, `clamp` |
+| `LiveDirector.forget` | 323–332 | 2 |  |
+| `LiveDirector.drop` | 335–347 | 4 | `LiveDirector.forget` |
+| `LiveDirector.spawnProxy` | 352–384 | 1 | `round2` |
+| `LiveDirector.personaState` | 386–389 | 1 |  |
+| `LiveDirector.step` | 397–447 |  | `LiveDirector.buildFrame`, `LiveDirector.command`, `LiveDirector.directorEvent`, `LiveDirector.drop`, `LiveDirector.stressFill`, `LiveDirector.terrainRequest`, `LiveDirector.toGrid`, `clamp` |
+| `LiveDirector.stressFill` | 450–459 | 1 |  |
+| `LiveDirector.directorEvent` | 461–469 | 1 | `LiveDirector.observe` |
+| `LiveDirector.command` | 472–495 | 1 | `LiveDirector.label`, `LiveDirector.lookahead`, `clamp`, `round2` |
+| `LiveDirector.lookahead` | 498–511 | 1 | `brain.js:profileOf`, `grid.js:moveCost`, `round2` |
+| `LiveDirector.label` | 513–518 | 1 |  |
+| `LiveDirector.buildFrame` | 521–546 | 1 |  |
+| `LiveDirector.frameFailed` | 549–559 |  | `LiveDirector.drop` |
+| `LiveDirector.updatePersonas` | 567–600 |  | `card` |
+| `card` | 576–576 | 1 |  |
+| `LiveDirector.alive` | 604–608 | 1 |  |
+| `LiveDirector.state` | 611–629 |  | `LiveDirector.alive`, `stats.js:percentile` |
+| `LiveDirector.reset` | 632–652 |  |  |
+
+## modules/ai-director/live/terrain.js · 150 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fromBase64` | 20–25 | 1 |  |
+| `isInt` | 27–27 |  |  |
+| `decodeSlice` | 33–44 | 2 | `fromBase64` |
+| `LiveTerrain.constructor` | 48–58 |  | `LiveTerrain.load` |
+| `LiveTerrain.fromData` | 60–62 |  | `decodeSlice` |
+| `LiveTerrain.sameArea` | 65–67 | 1 |  |
+| `LiveTerrain.update` | 70–74 |  | `LiveTerrain.load`, `LiveTerrain.sameArea` |
+| `LiveTerrain.load` | 76–117 | 2 |  |
+| `LiveTerrain.cellAt` | 120–122 | 1 |  |
+| `LiveTerrain.inside` | 124–126 |  |  |
+| `LiveTerrain.center` | 129–131 |  |  |
+| `LiveTerrain.floorOf` | 134–136 |  |  |
+| `LiveTerrain.groundAt` | 139–143 | 1 | `LiveTerrain.cellAt` |
+| `LiveTerrain.relY` | 146–148 |  | `LiveTerrain.groundAt` |
+
+## modules/ai-director/sim/arenas.js · 125 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arenaFor` | 13–18 | 1 |  |
+| `makeArena` | 25–124 | 2 | `free` |
+| `free` | 36–36 | 1 |  |
+
+## modules/ai-director/sim/bot.js · 444 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `visibleMobs` | 27–40 | 7 |  |
+| `aimArrow` | 46–66 | 1 | `ballistics.js:solvePitch` |
+| `face` | 68–70 | 7 |  |
+| `dirTo` | 72–77 | 6 |  |
+| `escapeDir` | 80–110 | 1 |  |
+| `Policy.constructor` | 113–118 |  |  |
+| `Policy.base` | 120–122 | 6 |  |
+| `Policy.wantsEat` | 125–130 | 6 |  |
+| `Policy.melee` | 133–146 | 6 | `face` |
+| `Policy.shoot` | 149–163 | 4 | `aimArrow`, `face` |
+| `Policy.bowTarget` | 166–175 | 4 |  |
+| `Policy.creeperThreat` | 177–180 | 2 |  |
+| `FightPolicy.act` | 185–215 |  | `Policy.base`, `Policy.creeperThreat`, `Policy.melee`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `PillarPolicy.act` | 220–259 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `MoatPolicy.act` | 264–287 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `DoorwayPolicy.act` | 292–325 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `face`, `inside`, `visibleMobs` |
+| `inside` | 298–298 | 1 |  |
+| `KitePolicy.act` | 330–363 |  | `Policy.base`, `Policy.bowTarget`, `Policy.melee`, `Policy.shoot`, `Policy.wantsEat`, `dirTo`, `escapeDir`, `visibleMobs` |
+| `ShieldPolicy.act` | 368–393 |  | `Policy.base`, `Policy.creeperThreat`, `Policy.melee`, `Policy.wantsEat`, `dirTo`, `face`, `visibleMobs` |
+| `MixedPolicy.constructor` | 398–403 |  |  |
+| `MixedPolicy.act` | 405–424 |  | `act`, `visibleMobs` |
+| `makePolicy` | 438–442 | 3 |  |
+
+## modules/ai-director/sim/hunter.js · 287 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `cheeseEfficiency` | 27–27 | 1 |  |
+| `HunterSession.constructor` | 43–89 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy` |
+| `HunterSession.spawn` | 92–102 | 1 |  |
+| `HunterSession.personaKey` | 105–107 |  |  |
+| `HunterSession.step` | 114–173 | 1 |  |
+| `HunterSession.finish` | 176–229 | 1 | `cheeseEfficiency`, `persona.js:makePersona` |
+| `runSession` | 256–264 | 4 | `HunterSession.finish`, `HunterSession.step` |
+| `runScenario` | 270–284 |  | `runSession` |
+
+## modules/ai-director/sim/world.js · 1221 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `tri` | 75–75 | 1 |  |
+| `Mob.constructor` | 78–103 |  |  |
+| `Bot.constructor` | 107–154 |  |  |
+| `Bot.shieldUp` | 156–158 |  |  |
+| `World.constructor` | 171–186 |  |  |
+| `World.spawn` | 191–202 |  | `World.passable`, `World.push` |
+| `World.emit` | 204–206 | 10 | `World.push` |
+| `World.noise` | 208–210 | 3 | `World.push` |
+| `World.passable` | 213–224 | 5 |  |
+| `World.blockedByBot` | 229–237 | 4 |  |
+| `World.moveEntity` | 243–289 | 1 | `World.settle`, `tryMove` |
+| `tryMove` | 251–276 | 2 | `World.blockedByBot`, `World.passable` |
+| `World.settle` | 292–320 | 8 | `World.emit`, `World.hurtBot`, `World.nextToColumn` |
+| `World.nextToColumn` | 322–335 | 1 |  |
+| `World.separateMobs` | 337–358 | 1 | `World.nudge` |
+| `World.nudge` | 360–367 | 1 | `World.blockedByBot`, `World.passable`, `World.settle` |
+| `World.push` | 373–392 | 9 | `World.blockedByBot`, `World.passable`, `World.settle` |
+| `World.shieldCovers` | 397–401 | 2 |  |
+| `World.hurtBot` | 404–449 | 7 | `World.emit`, `World.push`, `World.shieldCovers`, `mobs.js:afterArmor` |
+| `World.hurtMob` | 451–459 | 5 | `World.emit`, `World.killMob`, `mobs.js:afterArmor` |
+| `World.killMob` | 461–471 | 1 | `World.emit` |
+| `World.canMelee` | 476–486 | 1 | `mobs.js:eyeHeight`, `mobs.js:meleeReach` |
+| `World.mobMelee` | 488–499 | 1 | `World.canMelee`, `World.hurtBot`, `World.push` |
+| `World.mobShoot` | 505–536 | 1 | `World.launch`, `World.noise`, `mobs.js:eyeHeight`, `tri` |
+| `World.mobPotion` | 539–555 | 1 | `World.launch`, `mobs.js:eyeHeight` |
+| `World.mobExplode` | 561–586 | 1 | `World.emit`, `World.explode`, `mobs.js:eyeHeight` |
+| `World.exposure` | 589–603 | 1 |  |
+| `World.explode` | 611–658 | 1 | `World.emit`, `World.exposure`, `World.hurtBot`, `World.hurtMob`, `World.noise`, `World.push`, `World.settle`, `World.shieldCovers`, `mobs.js:explosionDamage` |
+| `World.launch` | 661–669 | 3 | `World.push` |
+| `World.stepProjectiles` | 672–701 | 1 | `World.blockT`, `World.firstBody`, `World.impact`, `World.push`, `World.splash` |
+| `World.blockT` | 704–714 | 1 |  |
+| `World.firstBody` | 717–737 | 1 | `segmentCylinder` |
+| `World.impact` | 740–760 | 1 | `World.hurtBot`, `World.hurtMob`, `World.splash`, `World.teleportRandom` |
+| `World.splash` | 763–785 | 2 | `World.applyPotion`, `World.emit`, `World.hurtMob`, `factor` |
+| `factor` | 765–769 | 1 |  |
+| `World.applyPotion` | 787–799 | 1 | `World.emit`, `World.hurtBot` |
+| `World.teleportRandom` | 802–817 | 2 | `World.emit` |
+| `World.mobAbility` | 827–887 | 1 | `World.blockedByBot`, `World.count`, `World.emit`, `World.settle` |
+| `World.count` | 889–891 | 1 |  |
+| `World.step` | 900–956 |  | `World.hurtMob`, `World.mobAbility`, `World.mobExplode`, `World.mobMelee`, `World.mobPotion`, `World.mobShoot`, `World.moveEntity`, `World.separateMobs`, `World.settle`, `World.stepBot` +5 |
+| `World.stepEffects` | 959–977 | 1 | `World.hurtBot` |
+| `World.stepBot` | 980–1088 | 1 | `World.hurtMob`, `World.inSwordReach`, `World.launch`, `World.moveBot`, `World.noise`, `World.push`, `World.settle` |
+| `World.moveBot` | 1091–1124 | 1 | `World.settle`, `tryMove` |
+| `blocked` | 1094–1103 | 1 |  |
+| `tryMove` | 1107–1119 | 2 | `World.passable`, `blocked` |
+| `World.inSwordReach` | 1127–1137 | 1 | `mobs.js:eyeHeight` |
+| `World.stepHunger` | 1143–1170 | 1 | `World.hurtBot` |
+| `World.view` | 1173–1175 |  |  |
+| `segmentCylinder` | 1182–1220 | 1 |  |
+
+## modules/ai-director/src/brain.js · 639 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `profileOf` | 32–38 | 2 |  |
+| `clamp01` | 40–40 | 1 |  |
+| `f` | 44–44 |  |  |
+| `approach` | 113–116 | 3 |  |
+| `strike` | 119–127 | 7 |  |
+| `rangedEngage` | 130–142 | 1 |  |
+| `creeperEngage` | 145–156 |  | `approach`, `breachExplode` |
+| `underPillar` | 168–175 | 1 |  |
+| `search` | 178–194 |  |  |
+| `flankSlot` | 197–204 | 2 |  |
+| `gotoFlank` | 206–210 |  | `flankSlot` |
+| `ambushPoint` | 213–224 |  |  |
+| `holdCover` | 238–248 | 1 |  |
+| `fallBack` | 251–257 |  | `holdCover` |
+| `feint` | 260–268 |  | `strike`, `underPillar` |
+| `rangedFocus` | 273–289 |  | `engageTick`, `rangedEngage` |
+| `tower` | 292–304 |  | `MobBrain.abilityBuf`, `approach`, `strike` |
+| `breach` | 307–333 |  | `MobBrain.abilityBuf`, `approach`, `engageTick`, `strike` |
+| `bridge` | 336–360 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `teleport` | 363–374 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `breachExplode` | 377–399 | 1 |  |
+| `zigzag` | 402–413 |  | `strike` |
+| `surround` | 416–421 |  | `flankSlot`, `strike` |
+| `syncStrike` | 424–430 |  | `engageTick` |
+| `engageTick` | 432–434 | 5 |  |
+| `MobBrain.constructor` | 476–523 |  | `profileOf` |
+| `MobBrain.abilityBuf` | 525–529 | 4 |  |
+| `MobBrain.features` | 532–579 | 1 | `clamp01`, `mobs.js:meleeReach` |
+| `MobBrain.think` | 582–604 |  | `MobBrain.features` |
+| `MobBrain.act` | 607–637 |  | `mobs.js:meleeReach` |
+
+## modules/ai-director/src/bt.js · 114 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Node.constructor` | 16–19 |  |  |
+| `Sequence.constructor` | 24–27 |  |  |
+| `Sequence.tick` | 29–35 |  | `tick` |
+| `Selector.constructor` | 40–43 |  |  |
+| `Selector.tick` | 45–51 |  | `tick` |
+| `Condition.constructor` | 56–59 |  |  |
+| `Condition.tick` | 61–63 |  |  |
+| `Action.constructor` | 68–71 |  |  |
+| `Action.tick` | 73–77 |  |  |
+| `Inverter.constructor` | 82–85 |  |  |
+| `Inverter.tick` | 87–90 |  | `tick` |
+| `Switch.constructor` | 95–100 |  |  |
+| `Switch.tick` | 102–105 |  | `tick` |
+| `seq` | 108–108 |  |  |
+| `sel` | 109–109 |  |  |
+| `cond` | 110–110 |  |  |
+| `act` | 111–111 | 3 |  |
+| `not` | 112–112 |  |  |
+| `sw` | 113–113 |  |  |
+
+## modules/ai-director/src/cheese.js · 381 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `counterCost` | 45–45 | 2 |  |
+| `sampleGamma` | 61–77 | 1 |  |
+| `sampleBeta` | 79–83 | 1 | `sampleGamma` |
+| `AntiCheeseMatrix.constructor` | 95–106 |  |  |
+| `AntiCheeseMatrix.cell` | 109–111 | 2 |  |
+| `AntiCheeseMatrix.mean` | 113–116 | 1 | `AntiCheeseMatrix.cell` |
+| `AntiCheeseMatrix.choose` | 125–141 |  | `counterCost`, `sampleBeta` |
+| `AntiCheeseMatrix.update` | 144–160 |  | `AntiCheeseMatrix.cell` |
+| `AntiCheeseMatrix.ranking` | 163–167 |  | `AntiCheeseMatrix.mean` |
+| `AntiCheeseMatrix.toJSON` | 169–176 |  |  |
+| `AntiCheeseMatrix.fromJSON` | 178–189 |  |  |
+| `flood` | 200–246 | 1 | `key` |
+| `key` | 206–206 | 1 |  |
+| `enclosure` | 252–256 | 1 | `flood` |
+| `CheeseDetector.constructor` | 267–279 |  |  |
+| `CheeseDetector.noteAttack` | 282–284 |  |  |
+| `CheeseDetector.noteShot` | 287–289 |  |  |
+| `CheeseDetector.update` | 298–379 |  | `enclosure` |
+
+## modules/ai-director/src/director.js · 959 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `AIDirector.constructor` | 73–109 |  |  |
+| `AIDirector.phase` | 113–115 |  |  |
+| `AIDirector.activeTactic` | 117–119 |  |  |
+| `AIDirector.persona` | 121–123 | 2 |  |
+| `AIDirector.hasLead` | 125–127 |  |  |
+| `AIDirector.leadPoint` | 130–137 |  |  |
+| `AIDirector.fieldFor` | 140–162 | 3 | `grid.js:flowField` |
+| `AIDirector.goalCell` | 168–177 | 2 | `grid.js:moveCost` |
+| `AIDirector.pathless` | 180–188 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
+| `AIDirector.enclosedTarget` | 191–194 |  |  |
+| `AIDirector.unawareShare` | 196–207 |  |  |
+| `AIDirector.setDir` | 209–215 | 4 |  |
+| `AIDirector.steerTo` | 218–234 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
+| `AIDirector.steerDirect` | 236–243 | 2 | `AIDirector.setDir` |
+| `AIDirector.steerAway` | 246–277 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
+| `AIDirector.strafe` | 280–286 |  | `AIDirector.setDir` |
+| `AIDirector.standable` | 288–291 | 5 |  |
+| `AIDirector.findCover` | 294–317 |  | `AIDirector.standable` |
+| `AIDirector.findFiringSpot` | 320–342 |  | `AIDirector.standable` |
+| `AIDirector.cellNear` | 345–367 |  | `AIDirector.standable` |
+| `AIDirector.wallToBreach` | 370–394 |  |  |
+| `AIDirector.call` | 397–411 |  | `AIDirector.emit` |
+| `AIDirector.register` | 416–428 | 1 |  |
+| `AIDirector.unregister` | 430–439 | 2 | `AIDirector.mobRecord` |
+| `AIDirector.mobRecord` | 441–444 | 2 |  |
+| `AIDirector.mobRecords` | 447–449 |  | `AIDirector.mobRecord` |
+| `AIDirector.actionCounts` | 452–456 |  |  |
+| `AIDirector.toPersona` | 458–460 | 6 | `AIDirector.emit` |
+| `AIDirector.emit` | 462–464 | 12 |  |
+| `AIDirector.tick` | 473–497 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.updateTrial` |
+| `AIDirector.syncMobs` | 499–509 | 1 | `AIDirector.unregister` |
+| `AIDirector.handleEvents` | 511–565 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.unregister` |
+| `AIDirector.perceive` | 568–597 | 1 | `AIDirector.persona`, `AIDirector.toPersona`, `memory.js:sense` |
+| `AIDirector.detect` | 600–619 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.macro` | 623–649 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
+| `AIDirector.aliveCost` | 651–655 | 3 |  |
+| `AIDirector.spawnPoint` | 658–686 | 2 | `AIDirector.standable` |
+| `AIDirector.nearFree` | 689–701 | 1 | `AIDirector.standable` |
+| `AIDirector.waveWeights` | 704–715 | 1 |  |
+| `AIDirector.pickKind` | 717–722 | 1 | `AIDirector.waveWeights` |
+| `AIDirector.doSpawn` | 724–733 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
+| `AIDirector.forceSpawn` | 741–745 |  | `AIDirector.doSpawn` |
+| `AIDirector.surge` | 752–760 |  | `AIDirector.emit` |
+| `AIDirector.spawnWave` | 762–772 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
+| `AIDirector.returnNemesis` | 774–792 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
+| `AIDirector.promoted` | 794–798 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.counterMult` | 803–806 | 2 | `cheese.js:counterCost` |
+| `AIDirector.counterPossible` | 809–811 | 1 | `AIDirector.counterMult` |
+| `AIDirector.counterPlan` | 814–833 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
+| `AIDirector.prepareTrial` | 840–857 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
+| `AIDirector.startTrial` | 859–885 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
+| `AIDirector.updateTrial` | 887–935 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
+| `AIDirector.contextFor` | 938–951 |  |  |
+| `AIDirector.endSession` | 954–957 |  |  |
+
+## modules/ai-director/src/grid.js · 345 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Grid.constructor` | 35–44 |  |  |
+| `Grid.idx` | 46–48 | 5 |  |
+| `Grid.inside` | 50–52 | 4 |  |
+| `Grid.cellAt` | 54–58 | 2 | `Grid.idx`, `Grid.inside` |
+| `Grid.heightAt` | 60–63 |  | `Grid.cellAt` |
+| `Grid.standable` | 66–68 |  |  |
+| `Grid.breakable` | 71–74 | 2 |  |
+| `Grid.setTerrain` | 76–81 |  | `Grid.idx` |
+| `Grid.setStructure` | 84–90 |  | `Grid.idx` |
+| `Grid.setLiquid` | 92–95 |  | `Grid.idx` |
+| `Grid.placeBlock` | 98–104 |  |  |
+| `Grid.breakBlock` | 107–113 |  | `Grid.breakable` |
+| `Grid.clearStack` | 116–126 |  | `Grid.breakable` |
+| `Grid.los` | 133–172 |  | `Grid.inside` |
+| `Grid.wallAt` | 175–179 | 1 | `Grid.inside` |
+| `Grid.narrow` | 182–186 | 1 | `Grid.wallAt` |
+| `Grid.reachable` | 189–191 |  |  |
+| `flowField` | 202–248 | 2 | `costArray` |
+| `costArray` | 256–270 | 1 | `moveCost` |
+| `moveCost` | 273–290 | 5 | `Grid.narrow` |
+| `FlowCache.constructor` | 294–299 |  |  |
+| `FlowCache.get` | 301–314 |  | `flowField` |
+| `stepAlong` | 321–344 | 1 | `Grid.cellAt`, `Grid.idx`, `Grid.inside`, `moveCost` |
+
+## modules/ai-director/src/index.js · 16 строк
+
+_нет функций_
+
+## modules/ai-director/src/memory.js · 212 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `SensoryMemory.constructor` | 29–43 |  |  |
+| `SensoryMemory.confidence` | 45–47 | 1 |  |
+| `SensoryMemory.known` | 49–51 |  | `SensoryMemory.confidence` |
+| `SensoryMemory.sight` | 54–67 | 1 |  |
+| `SensoryMemory.sound` | 70–80 | 1 |  |
+| `SensoryMemory.adopt` | 83–95 |  |  |
+| `SensoryMemory.copyFrom` | 97–108 |  |  |
+| `sense` | 121–148 | 1 | `SensoryMemory.sight`, `SensoryMemory.sound`, `mobs.js:eyeHeight` |
+| `MemoryMap.constructor` | 152–158 |  |  |
+| `MemoryMap.index` | 160–164 | 4 |  |
+| `MemoryMap.noteSighting` | 166–168 |  | `MemoryMap.index` |
+| `MemoryMap.noteDanger` | 170–172 |  | `MemoryMap.index` |
+| `MemoryMap.dangerAt` | 174–176 |  | `MemoryMap.index` |
+| `MemoryMap.heatAt` | 178–180 |  | `MemoryMap.index` |
+| `MemoryMap.decay` | 183–190 |  |  |
+| `MemoryMap.hottest` | 193–206 |  |  |
+| `MemoryMap.toJSON` | 208–210 |  |  |
+
+## modules/ai-director/src/menace.js · 114 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MenaceGauge.constructor` | 48–55 |  |  |
+| `MenaceGauge.update` | 66–93 |  |  |
+| `MenaceGauge.surge` | 99–108 |  |  |
+| `MenaceGauge.budget` | 110–112 |  |  |
+
+## modules/ai-director/src/mobs.js · 180 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `groundSpeed` | 16–19 | 1 |  |
+| `eyeHeight` | 110–110 | 7 |  |
+| `mobSpeed` | 140–144 | 1 | `groundSpeed` |
+| `meleeReach` | 147–149 | 3 |  |
+| `afterArmor` | 152–156 | 2 |  |
+| `explosionDamage` | 159–164 | 1 |  |
+| `breakTicks` | 167–170 |  |  |
+
+## modules/ai-director/src/nemesis.js · 212 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `NemesisMemory.constructor` | 27–34 |  |  |
+| `NemesisMemory.track` | 37–44 |  |  |
+| `NemesisMemory.onDamage` | 47–53 |  |  |
+| `NemesisMemory.onKill` | 56–65 |  | `NemesisMemory.promote` |
+| `NemesisMemory.onCounterSuccess` | 68–77 |  |  |
+| `NemesisMemory.onMobDied` | 80–95 |  |  |
+| `NemesisMemory.onMobLeft` | 98–108 | 1 |  |
+| `NemesisMemory.maybePromote` | 111–127 |  | `NemesisMemory.promote` |
+| `NemesisMemory.promote` | 129–166 | 2 |  |
+| `NemesisMemory.returnable` | 169–173 |  |  |
+| `NemesisMemory.boost` | 176–179 |  |  |
+| `NemesisMemory.nemesisOf` | 181–183 |  |  |
+| `NemesisMemory.record` | 185–187 |  |  |
+| `NemesisMemory.endSession` | 190–195 |  | `NemesisMemory.onMobLeft` |
+| `NemesisMemory.toJSON` | 197–199 |  |  |
+| `NemesisMemory.fromJSON` | 201–210 |  |  |
+
+## modules/ai-director/src/squad.js · 173 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Squad.constructor` | 26–37 |  |  |
+| `Squad.report` | 40–43 |  |  |
+| `Squad.broadcast` | 46–48 |  |  |
+| `Squad.update` | 54–98 |  | `Squad.updateSync`, `ang` |
+| `ang` | 74–80 | 1 |  |
+| `Squad.updateSync` | 100–119 | 1 |  |
+| `Squad.staging` | 121–123 |  |  |
+| `SquadManager.constructor` | 127–131 |  |  |
+| `SquadManager.create` | 133–137 |  |  |
+| `SquadManager.join` | 139–143 |  | `SquadManager.leave` |
+| `SquadManager.leave` | 145–155 | 1 |  |
+| `SquadManager.update` | 162–171 |  | `update` |
+
+## modules/ai-director/src/utility.js · 104 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 8–8 | 1 |  |
+| `consideration` | 34–38 |  |  |
+| `utilityAction` | 41–43 |  |  |
+| `scoreAction` | 46–60 | 1 | `clamp01` |
+| `UtilityReasoner.constructor` | 68–72 |  |  |
+| `UtilityReasoner.choose` | 81–95 |  | `scoreAction` |
+| `UtilityReasoner.lastScores` | 98–102 |  |  |
+
+## modules/ai-director/test/chaos-hooks.test.mjs · 150 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `world` | 10–12 |  |  |
+| `near` | 14–14 |  |  |
+| `eat` | 48–50 |  |  |
+
+## modules/ai-director/test/cheese.test.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `pick` | 63–66 |  |  |
+| `feed` | 79–86 |  |  |
+
+## modules/ai-director/test/core.test.mjs · 200 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `near` | 11–11 |  |  |
+| `ok` | 45–45 |  | `bt.js:act` |
+| `fail` | 46–46 |  | `bt.js:act` |
+| `run` | 47–47 |  | `bt.js:act` |
+
+## modules/ai-director/test/director.test.mjs · 141 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `strip` | 12–15 |  |  |
+| `drive` | 69–81 |  | `arenas.js:makeArena`, `bot.js:makePolicy` |
+| `share` | 86–86 |  |  |
+| `systemB` | 95–98 | 1 |  |
+| `run` | 99–99 |  | `hunter.js:runSession`, `systemB` |
+
+## modules/ai-director/test/grid.test.mjs · 125 строк
+
+_нет функций_
+
+## modules/ai-director/test/live.test.mjs · 387 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `b64` | 11–11 | 1 |  |
+| `slice` | 14–29 | 1 | `adapter.test.mjs:cls`, `b64`, `director-stress.mjs:floor` |
+| `FakePaper.constructor` | 33–46 |  |  |
+| `FakePaper.entities` | 48–52 | 1 |  |
+| `FakePaper.frame` | 54–84 | 1 |  |
+| `FakePaper.step` | 86–120 | 1 |  |
+| `FakePaper.strike` | 123–134 |  |  |
+| `rig` | 138–163 |  | `FakePaper.entities`, `FakePaper.frame`, `FakePaper.step`, `terrainFor` |
+| `terrainFor` | 142–143 | 1 | `slice`, `wall` |
+| `wall` | 270–270 | 1 |  |
+
+## modules/ai-director/test/world.test.mjs · 258 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `world` | 8–11 |  |  |
+| `near` | 13–13 |  |  |
+
+## modules/bridge/conformance/conformance.mjs · 261 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 14–14 | 3 |  |
+| `Probe.constructor` | 18–28 |  |  |
+| `Probe.open` | 30–50 | 1 | `Probe.receive` |
+| `Probe.receive` | 52–76 | 1 | `protocol.js:decode`, `protocol.js:unpack`, `protocol.js:utf8Length` |
+| `Probe.send` | 78–80 | 2 |  |
+| `Probe.hello` | 82–84 | 1 | `Probe.send` |
+| `Probe.waitFor` | 86–94 | 2 | `sleep` |
+| `Probe.waitClosed` | 96–100 | 1 | `sleep` |
+| `Probe.close` | 102–108 | 1 |  |
+| `runConformance` | 118–237 | 1 | `Probe.close`, `Probe.hello`, `Probe.send`, `Probe.waitClosed`, `Probe.waitFor`, `ackOf`, `check`, `probe`, `sleep` |
+| `check` | 120–120 | 1 |  |
+| `probe` | 122–126 | 1 | `Probe.open` |
+| `ackOf` | 167–167 | 1 | `Probe.waitFor` |
+
+## modules/bridge/src/client.js · 299 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `BridgeClient.constructor` | 32–60 |  |  |
+| `BridgeClient.setState` | 62–65 | 4 |  |
+| `BridgeClient.start` | 67–70 |  | `BridgeClient.connect` |
+| `BridgeClient.stop` | 72–88 |  | `BridgeClient.clearTimers`, `BridgeClient.setState` |
+| `BridgeClient.clearTimers` | 90–97 | 2 |  |
+| `BridgeClient.connect` | 99–143 | 2 | `BridgeClient.closed`, `BridgeClient.dropSocket`, `BridgeClient.raw`, `BridgeClient.receive`, `BridgeClient.schedulePing`, `BridgeClient.setState` |
+| `BridgeClient.dropSocket` | 146–165 | 1 | `BridgeClient.closed` |
+| `BridgeClient.raw` | 167–171 | 4 |  |
+| `BridgeClient.schedulePing` | 173–193 | 1 | `BridgeClient.closed`, `BridgeClient.raw` |
+| `BridgeClient.receive` | 195–206 | 1 | `BridgeClient.handle`, `protocol.js:decode`, `protocol.js:unpack` |
+| `BridgeClient.handle` | 208–259 | 1 | `BridgeClient.raw`, `BridgeClient.setState` |
+| `BridgeClient.closed` | 261–282 | 3 | `BridgeClient.clearTimers`, `BridgeClient.connect`, `BridgeClient.setState` |
+| `BridgeClient.control` | 288–297 |  | `BridgeClient.raw` |
+
+## modules/bridge/src/hub.js · 536 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `BridgeHub.constructor` | 48–87 |  |  |
+| `BridgeHub.initMode` | 92–95 |  |  |
+| `BridgeHub.onMode` | 98–100 |  |  |
+| `BridgeHub.mode` | 102–104 |  |  |
+| `BridgeHub.isShow` | 106–108 | 1 |  |
+| `BridgeHub.modeState` | 111–113 | 1 | `protocol.js:modeLabel` |
+| `BridgeHub.setMode` | 119–137 | 1 | `BridgeHub.modeState`, `BridgeHub.publish` |
+| `BridgeHub.open` | 142–159 |  |  |
+| `BridgeHub.message` | 162–186 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
+| `BridgeHub.closed` | 189–199 | 2 |  |
+| `BridgeHub.drop` | 201–205 | 4 | `BridgeHub.closed` |
+| `BridgeHub.hello` | 207–294 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
+| `BridgeHub.direct` | 299–302 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
+| `BridgeHub.error` | 304–309 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
+| `BridgeHub.publish` | 312–329 | 2 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
+| `BridgeHub.world` | 332–336 |  | `BridgeHub.publish` |
+| `BridgeHub.keyframeItems` | 339–346 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
+| `BridgeHub.flush` | 349–382 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
+| `BridgeHub.send` | 388–409 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
+| `out` | 394–400 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
+| `BridgeHub.write` | 411–415 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
+| `BridgeHub.control` | 419–468 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `BridgeHub.isShow`, `BridgeHub.remember`, `BridgeHub.setMode`, `BridgeHub.settleNow`, `api.js:handler`, `finish`, `protocol.js:canWrite` |
+| `finish` | 453–458 | 1 | `BridgeHub.ack`, `normalizeResult` |
+| `BridgeHub.remember` | 471–476 | 2 |  |
+| `BridgeHub.settleNow` | 479–484 | 1 | `BridgeHub.ack`, `BridgeHub.remember`, `normalizeResult` |
+| `BridgeHub.ack` | 487–491 | 4 | `BridgeHub.direct` |
+| `BridgeHub.sweep` | 496–514 |  | `BridgeHub.ack`, `BridgeHub.drop` |
+| `BridgeHub.summary` | 516–525 |  |  |
+| `normalizeResult` | 528–533 | 2 |  |
+
+## modules/bridge/src/index.js · 37 строк
+
+_нет функций_
+
+## modules/bridge/src/protocol.js · 317 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `modeLabel` | 50–52 | 1 |  |
+| `ProtocolError.constructor` | 82–85 |  |  |
+| `channelOf` | 91–93 | 1 |  |
+| `grantedChannels` | 96–107 | 1 |  |
+| `canWrite` | 109–111 | 1 |  |
+| `envelope` | 114–116 | 3 |  |
+| `encode` | 118–120 | 3 |  |
+| `encodeBatch` | 123–125 | 1 |  |
+| `utf8Length` | 128–140 | 5 |  |
+| `decode` | 146–162 | 5 |  |
+| `unpack` | 165–167 | 3 |  |
+| `q2` | 177–177 | 1 |  |
+| `q1` | 178–178 | 1 |  |
+| `quantizeEntity` | 181–193 | 1 | `q1`, `q2` |
+| `entityDelta` | 196–206 | 1 |  |
+| `WorldTracker.constructor` | 213–215 |  |  |
+| `WorldTracker.update` | 218–235 |  | `entityDelta`, `quantizeEntity` |
+| `WorldTracker.list` | 237–239 |  |  |
+| `splitKeyframe` | 246–264 | 1 | `utf8Length` |
+| `WorldState.constructor` | 271–278 |  |  |
+| `WorldState.applyKeyframe` | 280–298 |  |  |
+| `WorldState.applyDelta` | 300–311 |  |  |
+| `WorldState.list` | 313–315 |  |  |
+
+## modules/bridge/src/server.js · 44 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startBridgeServer` | 20–39 | 4 | `token.js:verifyToken` |
+
+## modules/bridge/src/token.js · 68 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `checkSecret` | 16–20 | 2 |  |
+| `sign` | 22–24 | 2 |  |
+| `issueToken` | 31–39 | 9 | `checkSecret`, `sign` |
+| `verifyToken` | 45–67 | 3 | `checkSecret`, `sign` |
+
+## modules/bridge/src/ws-server.js · 367 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `acceptKey` | 16–18 | 1 |  |
+| `encodeFrame` | 25–50 | 2 |  |
+| `validCloseCode` | 53–55 | 2 |  |
+| `FrameParser.constructor` | 62–70 |  |  |
+| `FrameParser.push` | 72–82 | 3 | `FrameParser.parseOne` |
+| `FrameParser.fail` | 84–88 | 2 |  |
+| `FrameParser.parseOne` | 90–168 | 1 | `FrameParser.deliver`, `FrameParser.fail`, `FrameParser.push`, `validCloseCode` |
+| `FrameParser.deliver` | 170–184 | 1 | `FrameParser.fail` |
+| `WsConnection.constructor` | 196–228 |  | `FrameParser.push`, `WsConnection.finish`, `WsConnection.sendClose`, `WsConnection.writeFrame`, `close` |
+| `WsConnection.bufferedAmount` | 230–232 |  |  |
+| `WsConnection.writeFrame` | 234–241 | 3 | `encodeFrame` |
+| `WsConnection.send` | 243–246 |  | `WsConnection.writeFrame` |
+| `WsConnection.sendClose` | 248–255 | 2 | `WsConnection.writeFrame` |
+| `WsConnection.close` | 257–265 |  | `WsConnection.sendClose`, `validCloseCode` |
+| `WsConnection.finish` | 267–275 | 1 |  |
+| `validKey` | 279–282 | 1 |  |
+| `reject` | 284–286 | 1 |  |
+| `WsServer.constructor` | 294–319 |  | `WsServer.upgrade` |
+| `WsServer.upgrade` | 321–342 | 1 | `FrameParser.push`, `WsServer.refuse`, `acceptKey`, `validKey` |
+| `WsServer.refuse` | 344–347 | 1 | `reject` |
+| `WsServer.listen` | 349–359 |  |  |
+| `WsServer.close` | 361–365 |  | `close`, `persona.js:r` |
+
+## modules/bridge/test/client.test.mjs · 299 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 8–8 | 1 |  |
+| `until` | 9–15 |  | `sleep` |
+| `token` | 16–16 |  |  |
+| `worldAt` | 17–17 | 1 |  |
+| `serverTick` | 20–26 |  | `worldAt` |
+| `fakeTimers` | 120–146 |  | `run` |
+| `run` | 133–144 | 1 |  |
+| `DeadWS.constructor` | 152–156 |  |  |
+| `DeadWS.close` | 157–157 |  |  |
+| `DeadWS.send` | 158–158 |  |  |
+| `SilentWS.constructor` | 175–190 |  |  |
+| `SilentWS.send` | 191–193 |  |  |
+| `SilentWS.close` | 194–197 |  |  |
+| `ErrorOnlyWS.constructor` | 219–225 |  |  |
+| `ErrorOnlyWS.close` | 226–228 |  |  |
+| `ErrorOnlyWS.send` | 229–231 |  |  |
+| `SilentWS.constructor` | 237–242 |  |  |
+| `SilentWS.close` | 243–245 |  |  |
+| `SilentWS.send` | 246–246 |  |  |
+
+## modules/bridge/test/conformance.test.mjs · 42 строк
+
+_нет функций_
+
+## modules/bridge/test/hub.test.mjs · 483 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `verify` | 7–7 |  |  |
+| `makeHub` | 9–14 |  |  |
+| `FakeConn.constructor` | 17–21 |  |  |
+| `FakeConn.send` | 22–26 |  |  |
+| `FakeConn.close` | 27–29 |  |  |
+| `FakeConn.take` | 31–35 | 5 | `protocol.js:decode`, `protocol.js:unpack` |
+| `connect` | 38–43 |  |  |
+| `send` | 45–45 |  |  |
+| `worldAt` | 48–48 | 1 |  |
+| `step` | 50–55 |  | `worldAt` |
+| `absorb` | 147–154 |  | `FakeConn.take` |
+| `pub` | 163–163 |  |  |
+| `acks` | 278–278 |  | `FakeConn.take` |
+| `acks` | 368–368 |  | `FakeConn.take` |
+| `notWorld` | 369–369 |  | `FakeConn.take` |
+| `acks` | 457–457 |  | `FakeConn.take` |
+
+## modules/bridge/test/protocol.test.mjs · 186 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `code` | 27–35 |  | `protocol.js:decode` |
+| `randomWorld` | 90–112 |  |  |
+
+## modules/bridge/test/token.test.mjs · 63 строк
+
+_нет функций_
+
+## modules/bridge/test/ws-server.test.mjs · 223 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseAll` | 9–23 | 1 |  |
+| `mask` | 25–25 |  |  |
+| `err` | 67–67 |  | `parseAll` |
+| `rawClient` | 94–125 |  | `ws-server.js:encodeFrame` |
+| `onData` | 102–110 |  |  |
+| `until` | 127–133 |  |  |
+
+## modules/chaos-director/net/donationalerts.js · 95 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationAlertsClient.constructor` | 21–28 |  |  |
+| `DonationAlertsClient.request` | 30–37 | 1 |  |
+| `DonationAlertsClient.connect` | 40–89 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts` |
+| `DonationAlertsClient.close` | 91–93 |  |  |
+
+## modules/chaos-director/net/twitch.js · 103 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `TwitchEventSubClient.constructor` | 20–27 |  |  |
+| `TwitchEventSubClient.subscribe` | 29–43 | 2 |  |
+| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `twitch.js:parseTwitch` |
+| `TwitchEventSubClient.close` | 99–101 | 1 |  |
+
+## modules/chaos-director/net/youtube.js · 76 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `YouTubeChatPoller.constructor` | 19–27 |  |  |
+| `YouTubeChatPoller.url` | 29–34 | 1 |  |
+| `YouTubeChatPoller.poll` | 37–54 | 1 | `YouTubeChatPoller.url`, `youtube.js:parseYouTube` |
+| `YouTubeChatPoller.start` | 56–69 |  | `loop` |
+| `loop` | 58–67 | 1 | `YouTubeChatPoller.poll` |
+| `YouTubeChatPoller.stop` | 71–74 |  |  |
+
+## modules/chaos-director/sim/host.js · 261 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `inView` | 39–46 | 2 |  |
+| `ChaosHost.constructor` | 50–57 |  |  |
+| `ChaosHost.attach` | 60–64 |  |  |
+| `ChaosHost.chaosAlive` | 67–73 |  |  |
+| `ChaosHost.isChaosMob` | 76–78 |  |  |
+| `ChaosHost.tick` | 81–88 |  |  |
+| `ChaosHost.execute` | 96–111 |  | `ChaosHost.run` |
+| `ChaosHost.run` | 113–140 | 1 | `ChaosHost.inventoryCurse`, `ChaosHost.mutation`, `ChaosHost.nemesis`, `ChaosHost.taunt` |
+| `ChaosHost.nemesis` | 142–160 | 1 | `ChaosHost.nemesisSpot`, `inView` |
+| `ChaosHost.nemesisSpot` | 166–190 | 1 | `inView` |
+| `ChaosHost.inventoryCurse` | 192–207 | 1 |  |
+| `ChaosHost.boss` | 210–228 | 1 |  |
+| `ChaosHost.mutation` | 230–238 | 1 | `ChaosHost.boss` |
+| `ChaosHost.taunt` | 240–259 | 1 |  |
+
+## modules/chaos-director/sim/policy.js · 168 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `StreamerPolicy.constructor` | 45–55 |  | `bot.js:makePolicy` |
+| `StreamerPolicy.shuffle` | 58–63 |  |  |
+| `StreamerPolicy.act` | 65–77 |  | `StreamerPolicy.away`, `StreamerPolicy.curses` |
+| `StreamerPolicy.away` | 80–129 | 1 |  |
+| `StreamerPolicy.curses` | 132–166 | 1 |  |
+
+## modules/chaos-director/sim/risk.js · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hunterTerrain` | 21–33 | 1 | `blockAt` |
+| `blockAt` | 23–31 | 1 |  |
+| `riskSnapshot` | 43–75 | 2 | `mobs.js:eyeHeight` |
+| `botRisk` | 78–80 | 1 | `risk.js:assess`, `riskSnapshot` |
+| `lureRisk` | 88–97 | 1 | `risk.js:assess`, `riskSnapshot` |
+
+## modules/chaos-director/sim/stream.js · 369 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `variantConfig` | 40–47 | 1 |  |
+| `ChaosStream.constructor` | 73–132 |  | `variantConfig` |
+| `ChaosStream.done` | 134–136 |  |  |
+| `ChaosStream.session` | 139–141 |  |  |
+| `ChaosStream.world` | 143–145 |  |  |
+| `ChaosStream.bridge` | 147–149 |  |  |
+| `ChaosStream.startScene` | 151–161 | 1 | `risk.js:hunterTerrain` |
+| `ChaosStream.step` | 167–216 | 1 | `ChaosStream.endScene`, `ChaosStream.startScene`, `ChaosStream.update`, `risk.js:botRisk` |
+| `ChaosStream.update` | 219–275 | 1 | `risk.js:lureRisk` |
+| `ChaosStream.endScene` | 277–313 | 2 |  |
+| `ChaosStream.result` | 316–357 | 1 | `ChaosStream.endScene`, `stats.js:percentile` |
+| `runChaosStream` | 364–368 |  | `ChaosStream.result`, `ChaosStream.step` |
+
+## modules/chaos-director/sim/warden.js · 368 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `GridMirror.constructor` | 60–70 |  | `GridMirror.sync` |
+| `GridMirror.sync` | 73–96 | 2 |  |
+| `WardenBridge.constructor` | 110–145 |  | `WardenBridge.box`, `WardenBridge.eyeY`, `WardenBridge.targetable`, `WardenBridge.x`, `WardenBridge.y`, `WardenBridge.z` |
+| `WardenBridge.x` | 124–126 | 1 |  |
+| `WardenBridge.y` | 127–129 | 1 |  |
+| `WardenBridge.z` | 130–132 | 1 |  |
+| `WardenBridge.eyeY` | 133–135 | 4 |  |
+| `WardenBridge.box` | 136–138 | 1 | `voxel.js:entityBox` |
+| `WardenBridge.targetable` | 139–141 | 1 |  |
+| `WardenBridge.active` | 148–151 | 8 |  |
+| `WardenBridge.position` | 154–157 |  | `WardenBridge.active` |
+| `WardenBridge.hearDistance` | 160–165 |  | `WardenBridge.active`, `WardenBridge.eyeY` |
+| `WardenBridge.hunting` | 168–171 | 1 | `WardenBridge.active` |
+| `WardenBridge.lineOfSight` | 175–177 |  |  |
+| `WardenBridge.logEvent` | 179–182 |  |  |
+| `WardenBridge.wardenMelee` | 184–203 |  | `WardenBridge.afterHit` |
+| `WardenBridge.wardenSonicBoom` | 205–209 |  | `WardenBridge.afterHit` |
+| `WardenBridge.afterHit` | 211–222 | 2 |  |
+| `WardenBridge.wardenDarkness` | 224–227 |  |  |
+| `WardenBridge.offer` | 232–241 | 2 | `WardenBridge.active`, `WardenBridge.eyeY` |
+| `WardenBridge.collect` | 244–259 |  | `WardenBridge.offer` |
+| `WardenBridge.lure` | 270–282 |  | `WardenBridge.active`, `WardenBridge.lurePoint`, `WardenBridge.offer` |
+| `WardenBridge.lurePoint` | 289–314 | 1 | `WardenBridge.active`, `WardenBridge.eyeY` |
+| `WardenBridge.step` | 319–330 |  | `GridMirror.sync`, `WardenBridge.active`, `WardenBridge.emerge` |
+| `WardenBridge.emerge` | 333–359 | 1 |  |
+| `WardenBridge.snapshot` | 361–366 |  | `WardenBridge.active`, `WardenBridge.hunting` |
+
+## modules/chaos-director/src/adapters/donationalerts.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseDaTime` | 24–28 | 2 |  |
+| `parseDonationAlerts` | 38–59 | 1 | `events.js:normalize`, `parseDaTime` |
+
+## modules/chaos-director/src/adapters/twitch.js · 70 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `subUsd` | 29–29 | 1 |  |
+| `parseTwitch` | 38–69 | 1 | `events.js:normalize`, `subUsd` |
+
+## modules/chaos-director/src/adapters/youtube.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseYouTubeItem` | 24–53 | 1 | `events.js:normalize` |
+| `parseYouTube` | 56–59 | 1 | `parseYouTubeItem` |
+
+## modules/chaos-director/src/bus.js · 85 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ViewerBus.constructor` | 14–24 |  |  |
+| `ViewerBus.push` | 30–65 | 1 | `events.js:isPaid`, `events.js:normalize` |
+| `ViewerBus.depth` | 67–69 |  |  |
+| `ViewerBus.drain` | 72–83 |  | `ViewerBus.push` |
+
+## modules/chaos-director/src/catalog.js · 170 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fillBeat` | 154–156 | 1 |  |
+| `validateCatalog` | 159–169 |  |  |
+
+## modules/chaos-director/src/commands.js · 110 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `norm` | 16–16 | 2 |  |
+| `bare` | 17–17 | 1 | `norm` |
+| `lookup` | 53–56 | 1 |  |
+| `parseCommand` | 64–109 | 5 | `bare`, `lookup`, `norm` |
+
+## modules/chaos-director/src/director.js · 604 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ChaosDirector.constructor` | 62–87 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.ingest` | 92–96 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
+| `ChaosDirector.ingestChat` | 98–107 | 1 | `commands.js:parseCommand` |
+| `ChaosDirector.ingestPaid` | 109–154 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.chooseFreeform` | 157–169 | 1 |  |
+| `ChaosDirector.contribute` | 172–180 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
+| `ChaosDirector.firePool` | 183–201 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
+| `ChaosDirector.newOrder` | 205–235 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.resolveArgs` | 238–272 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.priority` | 275–278 | 1 |  |
+| `ChaosDirector.update` | 290–351 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
+| `ChaosDirector.defer` | 353–359 | 1 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.start` | 361–378 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.resolveArgs`, `ChaosDirector.startVote` |
+| `ChaosDirector.ack` | 381–416 |  | `ChaosDirector.downgrade`, `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
+| `ChaosDirector.cancel` | 424–439 | 1 | `ChaosDirector.emitOrder`, `ChaosDirector.finalize` |
+| `ChaosDirector.cancelAll` | 442–454 |  | `ChaosDirector.cancel`, `ChaosDirector.emit`, `ChaosDirector.finalize` |
+| `ChaosDirector.downgrade` | 457–472 | 2 | `ChaosDirector.emitOrder` |
+| `ChaosDirector.bestAffordable` | 475–482 | 2 |  |
+| `ChaosDirector.startVote` | 486–496 | 1 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot`, `ChaosDirector.voteOptions` |
+| `ChaosDirector.voteOptions` | 499–508 | 1 |  |
+| `ChaosDirector.finishVote` | 510–527 | 2 | `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.snapshot` |
+| `ChaosDirector.flush` | 532–535 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.finishVote`, `ChaosDirector.firePool` |
+| `ChaosDirector.finalize` | 537–541 | 5 |  |
+| `ChaosDirector.audit` | 544–556 |  |  |
+| `ChaosDirector.drainEvents` | 558–562 |  |  |
+| `ChaosDirector.emit` | 564–566 | 8 |  |
+| `ChaosDirector.emitOrder` | 568–589 | 9 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
+| `ChaosDirector.snapshot` | 591–602 | 3 |  |
+
+## modules/chaos-director/src/events.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `cleanName` | 38–45 | 1 |  |
+| `cleanMessage` | 48–55 | 1 |  |
+| `valueOf` | 58–63 | 1 |  |
+| `normalize` | 71–87 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
+| `isPaid` | 89–89 | 3 |  |
+
+## modules/chaos-director/src/index.js · 18 строк
+
+_нет функций_
+
+## modules/chaos-director/src/limiter.js · 187 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `decay` | 36–36 | 2 |  |
+| `ChaosLimiter.constructor` | 44–57 |  |  |
+| `ChaosLimiter.observe` | 60–74 |  | `ChaosLimiter.refill` |
+| `ChaosLimiter.refill` | 76–80 | 5 |  |
+| `ChaosLimiter.request` | 83–90 |  | `decay` |
+| `ChaosLimiter.demandOf` | 92–95 | 1 | `decay` |
+| `ChaosLimiter.price` | 98–103 | 1 | `ChaosLimiter.demandOf` |
+| `ChaosLimiter.prices` | 105–107 | 1 | `ChaosLimiter.price` |
+| `ChaosLimiter.cooldown` | 110–112 | 2 |  |
+| `ChaosLimiter.tokenCost` | 114–116 | 3 |  |
+| `ChaosLimiter.check` | 127–146 |  | `ChaosLimiter.cooldown`, `ChaosLimiter.no`, `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.no` | 148–150 | 1 |  |
+| `ChaosLimiter.commit` | 153–159 |  | `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.refund` | 162–165 |  | `ChaosLimiter.refill`, `ChaosLimiter.tokenCost` |
+| `ChaosLimiter.hold` | 172–174 |  |  |
+| `ChaosLimiter.snapshot` | 176–185 |  | `ChaosLimiter.cooldown`, `ChaosLimiter.prices`, `ChaosLimiter.refill` |
+
+## modules/chaos-director/src/sim.js · 183 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `poisson` | 40–50 | 1 |  |
+| `StreamSimulator.constructor` | 67–90 |  |  |
+| `StreamSimulator.raidAt` | 92–95 | 1 |  |
+| `StreamSimulator.user` | 97–99 | 2 |  |
+| `StreamSimulator.amountRub` | 101–106 | 1 |  |
+| `StreamSimulator.message` | 108–114 | 1 |  |
+| `StreamSimulator.paid` | 116–145 | 1 | `StreamSimulator.amountRub`, `StreamSimulator.message`, `StreamSimulator.user`, `events.js:normalize` |
+| `StreamSimulator.chat` | 147–156 | 1 | `StreamSimulator.user`, `events.js:normalize` |
+| `StreamSimulator.advance` | 163–181 |  | `StreamSimulator.chat`, `StreamSimulator.paid`, `StreamSimulator.raidAt`, `poisson` |
+
+## modules/chaos-director/src/votes.js · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Vote.constructor` | 22–34 |  |  |
+| `Vote.open` | 36–38 | 1 |  |
+| `Vote.vote` | 48–60 |  | `Vote.open` |
+| `Vote.tally` | 62–66 | 2 |  |
+| `Vote.winner` | 69–78 |  | `Vote.milder`, `Vote.tally` |
+| `Vote.milder` | 80–86 | 1 |  |
+| `Vote.snapshot` | 88–96 |  | `Vote.tally` |
+
+## modules/chaos-director/test/adapters.test.mjs · 248 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flush` | 11–11 |  |  |
+| `fakeSocketClass` | 14–35 |  | `FakeSocket.close`, `FakeSocket.receive`, `FakeSocket.send` |
+| `FakeSocket.constructor` | 17–22 |  |  |
+| `FakeSocket.send` | 23–25 | 1 |  |
+| `FakeSocket.close` | 26–29 | 1 |  |
+| `FakeSocket.receive` | 30–32 | 1 |  |
+| `fakeFetch` | 38–49 |  |  |
+| `fn` | 40–47 |  |  |
+| `twitchMsg` | 128–131 |  |  |
+| `ytItem` | 195–195 |  |  |
+| `fetch` | 226–230 | 13 |  |
+
+## modules/chaos-director/test/director.test.mjs · 405 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `paid` | 13–14 |  | `events.js:normalize` |
+| `chat` | 15–15 |  | `events.js:normalize` |
+| `run` | 18–29 |  | `risk` |
+| `risky` | 147–147 |  |  |
+| `risk` | 162–162 | 1 |  |
+| `go` | 278–295 |  |  |
+
+## modules/chaos-director/test/sandbox.test.mjs · 500 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `field` | 18–20 |  |  |
+| `standing` | 23–26 | 1 |  |
+| `tickBridge` | 29–34 |  |  |
+| `scene` | 37–45 |  |  |
+| `nemesisArgs` | 47–47 |  |  |
+| `mk` | 214–222 |  | `standing` |
+
+## modules/chaos-director/test/stream.test.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ev` | 8–8 |  |  |
+| `run` | 90–95 |  |  |
+
+## modules/character-engine/src/emotion.js · 231 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 47–47 | 4 |  |
+| `baseline` | 50–60 | 1 | `clamp01` |
+| `impulse` | 69–167 | 1 | `add`, `clamp01`, `tacticTopic` |
+| `add` | 71–71 | 1 |  |
+| `tacticTopic` | 169–173 | 1 |  |
+| `EmotionState.constructor` | 180–184 |  | `EmotionState.setTraits` |
+| `EmotionState.setTraits` | 187–190 | 1 | `baseline` |
+| `EmotionState.apply` | 193–196 |  | `clamp01`, `impulse` |
+| `EmotionState.decay` | 199–205 |  |  |
+| `EmotionState.values` | 207–211 |  |  |
+| `EmotionState.dominant` | 214–225 |  |  |
+| `EmotionState.restore` | 227–229 |  | `clamp01` |
+
+## modules/character-engine/src/engine.js · 574 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `CharacterEngine.constructor` | 86–114 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `lines.js:sanitizeName`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
+| `CharacterEngine.unregister` | 174–180 | 1 |  |
+| `CharacterEngine.has` | 182–184 |  |  |
+| `CharacterEngine.observe` | 187–192 | 1 |  |
+| `CharacterEngine.context` | 195–200 |  |  |
+| `CharacterEngine.rename` | 203–211 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.setPlayer` | 213–217 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.mutate` | 220–230 | 1 | `CharacterEngine.better`, `persona.js:mutateTraits` |
+| `CharacterEngine.update` | 235–247 |  | `CharacterEngine.step` |
+| `CharacterEngine.step` | 249–304 | 1 | `CharacterEngine.applyContext`, `CharacterEngine.better`, `CharacterEngine.emit`, `CharacterEngine.situationOf`, `CharacterEngine.speak`, `CharacterEngine.talk`, `CharacterEngine.wantsToSpeak`, `intent.js:chooseIntent`, `modulate.js:personaState` |
+| `CharacterEngine.applyContext` | 306–326 | 1 |  |
+| `CharacterEngine.situationOf` | 328–338 | 1 |  |
+| `CharacterEngine.talk` | 341–343 | 2 |  |
+| `CharacterEngine.wantsToSpeak` | 346–351 | 1 | `CharacterEngine.talk`, `rng.js:hashSeed` |
+| `CharacterEngine.better` | 353–356 | 2 |  |
+| `CharacterEngine.speak` | 360–435 | 1 | `CharacterEngine.emit`, `done`, `lines.js:fallbackLine`, `prompt.js:buildUserPrompt` |
+| `done` | 403–427 | 1 | `CharacterEngine.emit`, `prompt.js:parseReply` |
+| `CharacterEngine.emit` | 437–475 | 3 | `persona.js:toAppCharacterFields` |
+| `CharacterEngine.snapshot` | 480–482 |  |  |
+| `CharacterEngine.stateOf` | 485–487 |  |  |
+| `CharacterEngine.drainUpdates` | 490–494 |  |  |
+| `CharacterEngine.card` | 497–514 |  |  |
+| `CharacterEngine.stats` | 516–525 |  | `stats.js:percentile` |
+| `CharacterEngine.exportEntity` | 529–544 | 1 | `CharacterEngine.toJSON` |
+| `CharacterEngine.importEntity` | 547–560 | 1 | `CharacterEngine.fromJSON`, `CharacterEngine.mutate`, `CharacterEngine.register`, `CharacterEngine.unregister` |
+| `CharacterEngine.toJSON` | 562–564 | 1 | `CharacterEngine.exportEntity` |
+| `CharacterEngine.fromJSON` | 566–572 | 1 | `CharacterEngine.importEntity` |
+
+## modules/character-engine/src/index.js · 15 строк
+
+_нет функций_
+
+## modules/character-engine/src/intent.js · 61 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `chooseIntent` | 36–60 | 1 |  |
+
+## modules/character-engine/src/lines.js · 321 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fill` | 206–208 | 1 |  |
+| `capFirst` | 210–210 | 1 |  |
+| `baseOfLine` | 215–219 | 2 |  |
+| `pickNoRepeat` | 221–230 | 1 | `baseOfLine`, `render` |
+| `fallbackLine` | 247–272 | 3 | `clip`, `pickNoRepeat`, `rng.js:hashSeed` |
+| `render` | 263–263 | 1 | `capFirst`, `fill` |
+| `clip` | 274–279 | 2 |  |
+| `cc` | 283–283 |  |  |
+| `sanitizeText` | 297–303 | 4 | `clip` |
+| `isSafeText` | 306–309 | 5 |  |
+| `sanitizeName` | 315–320 | 7 | `isSafeText` |
+
+## modules/character-engine/src/llm.js · 374 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `trimSlash` | 27–27 | 1 |  |
+| `buildRequest` | 30–79 | 1 | `trimSlash` |
+| `parseResponse` | 82–100 | 1 |  |
+| `LlmClient.constructor` | 112–154 |  |  |
+| `LlmClient.enabled` | 157–159 |  |  |
+| `LlmClient.ready` | 162–168 |  | `LlmClient.windowCount` |
+| `LlmClient.complete` | 174–218 |  | `LlmClient.acquire`, `LlmClient.admit`, `LlmClient.cacheGet`, `LlmClient.cacheSet`, `LlmClient.onFailure`, `LlmClient.onSuccess`, `LlmClient.reject`, `LlmClient.release`, `LlmClient.send`, `LlmClient.windowCount` +1 |
+| `LlmClient.send` | 220–251 | 1 | `buildRequest`, `parseResponse` |
+| `LlmClient.admit` | 256–266 | 1 |  |
+| `LlmClient.onSuccess` | 268–273 | 1 |  |
+| `LlmClient.onFailure` | 275–284 | 1 | `LlmClient.open` |
+| `LlmClient.open` | 286–290 | 1 |  |
+| `LlmClient.acquire` | 294–302 | 1 |  |
+| `LlmClient.release` | 305–309 | 1 |  |
+| `LlmClient.windowCount` | 311–315 | 2 |  |
+| `LlmClient.cacheGet` | 317–327 | 1 |  |
+| `LlmClient.cacheSet` | 329–333 | 1 |  |
+| `LlmClient.reject` | 335–338 | 1 |  |
+| `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
+| `clientFromEnv` | 362–373 | 1 |  |
+
+## modules/character-engine/src/memory.js · 164 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 8–8 | 2 |  |
+| `GrudgeMemory.constructor` | 21–25 |  |  |
+| `GrudgeMemory.record` | 28–67 |  | `ensure` |
+| `ensure` | 33–39 | 1 | `GrudgeMemory.evict` |
+| `GrudgeMemory.seed` | 73–88 |  | `GrudgeMemory.evict`, `GrudgeMemory.level`, `clamp01` |
+| `GrudgeMemory.level` | 91–97 | 2 | `clamp01` |
+| `GrudgeMemory.top` | 100–111 |  | `GrudgeMemory.level` |
+| `GrudgeMemory.favoriteTactic` | 114–126 |  |  |
+| `GrudgeMemory.evict` | 129–141 | 3 |  |
+| `GrudgeMemory.toJSON` | 143–145 |  |  |
+| `GrudgeMemory.fromJSON` | 147–162 |  | `GrudgeMemory.evict` |
+
+## modules/character-engine/src/modulate.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp` | 11–11 | 2 |  |
+| `clamp01` | 12–12 | 1 | `clamp` |
+| `r4` | 13–13 | 1 |  |
+| `personaState` | 50–83 | 2 | `clamp`, `clamp01`, `r4` |
+
+## modules/character-engine/src/persona.js · 215 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp01` | 97–97 | 6 |  |
+| `archetypeOf` | 100–112 | 2 |  |
+| `makePersona` | 120–138 | 4 | `archetypeOf`, `clamp01`, `rng.js:hashSeed` |
+| `withTraits` | 145–150 | 1 | `archetypeOf`, `cleanTraits` |
+| `cleanTraits` | 153–161 | 2 | `clamp01` |
+| `mutateTraits` | 164–171 | 1 | `clamp01` |
+| `pct` | 173–173 | 1 | `clamp01` |
+| `toAppCharacterFields` | 179–194 | 1 | `pct` |
+| `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
+| `r` | 203–203 | 4 | `clamp01` |
+
+## modules/character-engine/src/prompt.js · 118 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `level` | 49–49 | 1 |  |
+| `buildUserPrompt` | 65–93 | 1 | `level` |
+| `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
+
+## modules/character-engine/test/engine.test.mjs · 291 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 14–31 |  |  |
+| `fakeLlm` | 108–118 |  | `complete` |
+| `complete` | 113–116 | 1 | `donation-host.test.mjs:reply` |
+| `flush` | 120–120 |  |  |
+| `complete` | 152–155 | 1 |  |
+
+## modules/character-engine/test/lines.test.mjs · 137 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `personasByArchetype` | 11–18 |  | `persona.js:makePersona` |
+| `byTactic` | 60–60 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
+
+## modules/character-engine/test/llm.test.mjs · 206 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clock` | 8–11 |  |  |
+| `mockFetch` | 14–22 |  |  |
+| `fn` | 16–19 |  | `api.js:handler` |
+| `jsonRes` | 24–24 | 1 |  |
+| `anthropicOk` | 25–25 |  | `jsonRes` |
+
+## modules/character-engine/test/persona.test.mjs · 172 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `mean` | 17–17 | 1 |  |
+| `sample` | 35–35 |  | `persona.js:makePersona` |
+| `avg` | 38–38 |  | `mean` |
+
+## modules/character-engine/test/state.test.mjs · 89 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `avgTraits` | 9–9 |  |  |
+| `calmEmotions` | 10–10 |  |  |
+| `walk` | 23–28 |  |  |
+| `at` | 36–36 |  | `modulate.js:personaState` |
+
+## modules/character-engine/test/viewer-nemesis.test.mjs · 87 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `near` | 7–7 |  |  |
+
+## modules/core/src/bus.js · 49 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `EventBus.constructor` | 6–11 |  |  |
+| `EventBus.on` | 13–18 |  |  |
+| `EventBus.publish` | 20–27 | 1 |  |
+| `EventBus.enqueue` | 30–36 |  |  |
+| `EventBus.flush` | 39–47 |  | `EventBus.publish` |
+
+## modules/core/src/clock.js · 35 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `FixedStepClock.constructor` | 6–12 |  |  |
+| `FixedStepClock.advance` | 18–33 |  |  |
+
+## modules/core/src/index.js · 19 строк
+
+_нет функций_
+
+## modules/core/src/pool.js · 42 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `ObjectPool.constructor` | 11–21 |  |  |
+| `ObjectPool.acquire` | 23–28 |  |  |
+| `ObjectPool.release` | 30–34 | 1 |  |
+| `ObjectPool.releaseAll` | 37–40 |  | `ObjectPool.release` |
+
+## modules/core/src/ring-buffer.js · 82 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `RingBuffer.constructor` | 6–13 |  |  |
+| `RingBuffer.push` | 15–21 |  |  |
+| `RingBuffer.at` | 24–27 |  |  |
+| `RingBuffer.last` | 29–31 |  | `at` |
+| `RingBuffer.clear` | 33–36 |  |  |
+| `RingBuffer.toArray` | 38–42 |  | `at` |
+| `NumberRing.constructor` | 51–58 |  |  |
+| `NumberRing.push` | 60–65 |  |  |
+| `NumberRing.at` | 67–69 |  |  |
+| `NumberRing.clear` | 71–74 |  |  |
+| `NumberRing.copyTo` | 77–80 |  | `at` |
+
+## modules/core/src/rng.js · 139 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hashSeed` | 8–30 | 7 |  |
+| `Rng.constructor` | 34–43 |  | `Rng.nextU32`, `hashSeed` |
+| `Rng.nextU32` | 45–54 | 3 |  |
+| `Rng.float` | 57–59 | 4 | `Rng.nextU32` |
+| `Rng.range` | 62–64 |  | `Rng.float` |
+| `Rng.int` | 67–75 | 3 | `Rng.nextU32` |
+| `Rng.chance` | 77–79 |  | `Rng.float` |
+| `Rng.pick` | 81–84 |  | `Rng.int` |
+| `Rng.weighted` | 87–98 |  | `Rng.float`, `Rng.int` |
+| `Rng.gaussian` | 101–113 |  | `Rng.float` |
+| `Rng.shuffle` | 115–123 |  | `Rng.int` |
+| `Rng.fork` | 126–128 |  | `hashSeed` |
+| `Rng.state` | 130–132 |  |  |
+| `rngFor` | 136–138 |  | `hashSeed` |
+
+## modules/core/src/stats.js · 211 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `percentile` | 7–16 | 10 | `isSorted` |
+| `isSorted` | 18–21 | 1 |  |
+| `summarize` | 23–42 | 4 | `percentile` |
+| `RunningStats.constructor` | 46–52 |  |  |
+| `RunningStats.push` | 54–61 |  |  |
+| `RunningStats.variance` | 63–65 |  |  |
+| `RunningStats.sd` | 67–69 |  |  |
+| `wilson` | 73–81 |  |  |
+| `gammaln` | 84–95 | 1 |  |
+| `gammaQ` | 98–132 | 1 | `gammaln` |
+| `chiSquarePValue` | 134–134 | 1 | `gammaQ` |
+| `chiSquareHomogeneity` | 140–157 |  | `chiSquarePValue` |
+| `ksTwoSample` | 160–178 |  | `kolmogorovQ` |
+| `kolmogorovQ` | 180–191 | 1 |  |
+| `Histogram.constructor` | 195–200 |  |  |
+| `Histogram.push` | 202–209 |  |  |
+
+## modules/core/src/vec3.js · 88 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `v3` | 6–6 |  |  |
+| `set` | 8–13 |  |  |
+| `copy` | 15–20 |  |  |
+| `add` | 22–27 |  |  |
+| `sub` | 29–34 |  |  |
+| `scale` | 36–41 | 1 |  |
+| `addScaled` | 44–49 |  |  |
+| `dot` | 51–51 |  |  |
+| `lenSq` | 52–52 | 1 |  |
+| `len` | 53–53 | 1 | `lenSq` |
+| `distSq` | 55–60 | 1 |  |
+| `dist` | 62–62 |  | `distSq` |
+| `hdist` | 65–69 |  |  |
+| `normalize` | 71–75 |  | `len`, `scale` |
+| `lerp` | 77–82 |  |  |
+| `yawTo` | 85–85 |  |  |
+| `clamp` | 87–87 |  |  |
+
+## modules/core/test/core.test.mjs · 156 строк
+
+_нет функций_
+
+## modules/donations/src/antispam.js · 90 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fold` | 24–24 | 2 |  |
+| `AntiSpam.constructor` | 28–34 |  |  |
+| `AntiSpam.no` | 36–39 | 1 |  |
+| `AntiSpam.gameplay` | 48–66 |  | `AntiSpam.no`, `fold` |
+| `AntiSpam.message` | 72–88 |  | `fold` |
+
+## modules/donations/src/da-live.js · 140 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationAlertsLive.constructor` | 31–49 |  |  |
+| `DonationAlertsLive.start` | 51–55 |  | `DonationAlertsLive.connect` |
+| `DonationAlertsLive.stop` | 57–65 |  | `DonationAlertsLive.setState` |
+| `DonationAlertsLive.setState` | 67–71 | 3 |  |
+| `DonationAlertsLive.connect` | 73–111 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.lost` | 114–127 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.status` | 129–138 |  |  |
+
+## modules/donations/src/emulator.js · 209 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `json` | 17–21 | 1 |  |
+| `readJson` | 23–40 | 1 |  |
+| `pad` | 42–42 | 1 |  |
+| `daTime` | 44–47 | 1 | `pad` |
+| `FakeDonationAlerts.constructor` | 57–76 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
+| `FakeDonationAlerts.start` | 78–84 |  |  |
+| `FakeDonationAlerts.close` | 86–88 | 1 |  |
+| `FakeDonationAlerts.failNext` | 91–93 |  |  |
+| `FakeDonationAlerts.request` | 95–126 | 1 | `json`, `readJson` |
+| `FakeDonationAlerts.connection` | 128–155 | 1 | `FakeDonationAlerts.close` |
+| `FakeDonationAlerts.donate` | 162–168 |  | `daTime` |
+| `FakeDonationAlerts.dropAll` | 171–174 |  |  |
+| `FakeDonationAlerts.subscribers` | 176–178 |  |  |
+| `sendWebhook` | 189–203 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
+| `emulatedId` | 206–208 | 1 |  |
+
+## modules/donations/src/filter.js · 67 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `squash` | 10–11 | 1 |  |
+| `parseBanwords` | 17–21 | 2 |  |
+| `TextFilter.constructor` | 29–33 |  | `parseBanwords` |
+| `TextFilter.banned` | 35–39 | 2 | `squash` |
+| `TextFilter.text` | 46–51 |  | `TextFilter.banned`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `TextFilter.nameOrNull` | 54–60 | 1 | `TextFilter.banned`, `lines.js:sanitizeName` |
+| `TextFilter.name` | 63–65 |  | `TextFilter.nameOrNull` |
+
+## modules/donations/src/index.js · 13 строк
+
+_нет функций_
+
+## modules/donations/src/webhook.js · 137 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `mac` | 37–39 | 2 |  |
+| `signWebhook` | 47–49 | 1 | `mac` |
+| `verifyWebhook` | 55–72 | 1 | `mac` |
+| `userOf` | 74–77 | 1 |  |
+| `tsOf` | 79–89 | 1 | `donationalerts.js:parseDaTime` |
+| `parseWebhookEvent` | 95–115 | 2 | `events.js:normalize`, `tsOf`, `userOf` |
+| `parseWebhook` | 123–136 | 2 | `parseWebhookEvent` |
+
+## modules/donations/test/donations.test.mjs · 291 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `until` | 14–21 |  |  |
+| `bad` | 84–84 |  | `webhook.js:parseWebhookEvent` |
+
+## modules/hardcore-governor/adapter/mineflayer.js · 930 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `truthy` | 93–93 | 3 |  |
+| `blockCode` | 99–113 | 2 | `truthy` |
+| `blockClass` | 116–116 | 1 | `blockCode` |
+| `isScaffold` | 148–148 | 2 |  |
+| `scaffoldRank` | 149–149 | 1 |  |
+| `component` | 155–157 | 1 |  |
+| `potionName` | 159–164 | 1 | `component` |
+| `govItem` | 171–179 | 6 | `isScaffold`, `potionName` |
+| `armorOf` | 194–211 | 1 |  |
+| `effectKey` | 214–214 | 1 |  |
+| `wrap` | 236–236 | 1 |  |
+| `keysToMove` | 239–248 | 2 |  |
+| `sameMove` | 250–250 | 1 |  |
+| `sameCell` | 251–251 | 2 |  |
+| `GovernorAdapter.constructor` | 264–318 |  | `GovernorAdapter.blockUpdate`, `GovernorAdapter.code`, `GovernorAdapter.digTicks`, `GovernorAdapter.tick` |
+| `GovernorAdapter.start` | 320–330 |  |  |
+| `GovernorAdapter.stop` | 332–347 |  | `GovernorAdapter.release` |
+| `GovernorAdapter.blockUpdate` | 351–356 | 1 |  |
+| `GovernorAdapter.code` | 359–373 | 6 | `GovernorAdapter.lookup` |
+| `GovernorAdapter.lookup` | 375–399 | 1 | `blockCode` |
+| `GovernorAdapter.bestTool` | 402–421 | 2 |  |
+| `GovernorAdapter.digTicks` | 424–431 | 1 | `GovernorAdapter.bestTool`, `GovernorAdapter.code` |
+| `GovernorAdapter.metaIndex` | 435–445 | 2 |  |
+| `GovernorAdapter.kindOf` | 448–455 | 1 | `GovernorAdapter.metaIndex`, `truthy` |
+| `GovernorAdapter.effects` | 458–474 | 1 | `effectKey` |
+| `GovernorAdapter.bodyFluid` | 477–489 | 1 | `GovernorAdapter.code` |
+| `GovernorAdapter.count` | 491–495 | 2 | `govItem` |
+| `GovernorAdapter.snapshot` | 498–600 | 1 | `GovernorAdapter.bodyFluid`, `GovernorAdapter.code`, `GovernorAdapter.count`, `GovernorAdapter.effects`, `GovernorAdapter.kindOf`, `GovernorAdapter.metaIndex`, `armorOf`, `govItem`, `terrain.js:clearLine`, `truthy` |
+| `GovernorAdapter.readControls` | 605–612 | 2 |  |
+| `GovernorAdapter.readIntent` | 615–629 | 1 | `GovernorAdapter.readControls`, `govItem`, `keysToMove` |
+| `GovernorAdapter.record` | 631–638 | 1 |  |
+| `GovernorAdapter.timing` | 644–650 |  | `q` |
+| `q` | 648–648 | 2 |  |
+| `GovernorAdapter.tick` | 653–688 | 1 | `GovernorAdapter.apply`, `GovernorAdapter.readIntent`, `GovernorAdapter.record`, `GovernorAdapter.release`, `GovernorAdapter.snapshot` |
+| `GovernorAdapter.apply` | 693–708 | 1 | `GovernorAdapter.applyAttack`, `GovernorAdapter.applyDig`, `GovernorAdapter.applyEat`, `GovernorAdapter.applyEquip`, `GovernorAdapter.applyMove`, `GovernorAdapter.applyPlace`, `GovernorAdapter.applyUse`, `GovernorAdapter.readControls`, `sameCell`, `sameMove` |
+| `GovernorAdapter.release` | 711–730 | 2 | `GovernorAdapter.look` |
+| `GovernorAdapter.look` | 733–736 | 3 | `wrap` |
+| `GovernorAdapter.applyMove` | 738–761 | 1 | `GovernorAdapter.look`, `mineflayer.js:moveKeys`, `mineflayer.js:yawAlong` |
+| `GovernorAdapter.hold` | 764–785 | 3 | `GovernorAdapter.equipHand`, `govItem`, `isScaffold`, `mineflayer.js:match`, `scaffoldRank` |
+| `GovernorAdapter.holdItem` | 788–796 | 1 | `GovernorAdapter.equipHand` |
+| `GovernorAdapter.equipHand` | 798–806 | 2 |  |
+| `done` | 801–803 |  |  |
+| `GovernorAdapter.applyEat` | 808–828 | 1 | `GovernorAdapter.count`, `GovernorAdapter.hold`, `govItem` |
+| `GovernorAdapter.applyUse` | 831–854 | 1 | `GovernorAdapter.hold`, `GovernorAdapter.look`, `terrain.js:bucketAim` |
+| `GovernorAdapter.applyPlace` | 857–877 | 1 | `GovernorAdapter.code`, `GovernorAdapter.hold` |
+| `GovernorAdapter.applyDig` | 880–898 | 1 | `GovernorAdapter.bestTool`, `GovernorAdapter.code`, `GovernorAdapter.holdItem`, `sameCell` |
+| `GovernorAdapter.applyAttack` | 901–916 | 1 |  |
+| `GovernorAdapter.applyEquip` | 918–928 | 1 | `govItem` |
+| `done` | 924–926 |  |  |
+
+## modules/hardcore-governor/adapter/simbot.js · 602 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeItem` | 126–130 | 1 |  |
+| `HazardSimBot.constructor` | 134–193 |  | `HazardSimBot.stateAt`, `HazardSimBot.sync`, `hazard.js:HazardWorld.setBlock`, `hazard.js:HazardWorld.setFluid` |
+| `HazardSimBot.health` | 195–197 |  |  |
+| `HazardSimBot.food` | 199–201 |  |  |
+| `HazardSimBot.foodSaturation` | 203–205 |  |  |
+| `HazardSimBot.heldItem` | 207–209 |  |  |
+| `HazardSimBot.stateAt` | 213–222 | 3 |  |
+| `HazardSimBot.makeBlock` | 224–245 | 2 | `mechanics.js:breakTicks` |
+| `HazardSimBot.blockAt` | 247–252 | 1 | `HazardSimBot.makeBlock`, `HazardSimBot.stateAt` |
+| `HazardSimBot.digTime` | 254–256 | 1 |  |
+| `HazardSimBot.setControlState` | 260–262 |  |  |
+| `HazardSimBot.clearControlStates` | 264–266 |  |  |
+| `HazardSimBot.look` | 268–273 |  |  |
+| `HazardSimBot.setQuickBarSlot` | 275–277 |  |  |
+| `HazardSimBot.equip` | 279–284 |  |  |
+| `HazardSimBot.attack` | 286–289 |  |  |
+| `HazardSimBot.activateItem` | 291–308 |  | `HazardSimBot.raycast` |
+| `HazardSimBot.deactivateItem` | 310–313 |  |  |
+| `HazardSimBot.dig` | 315–323 |  | `HazardSimBot.digTime`, `HazardSimBot.stopDigging` |
+| `HazardSimBot.stopDigging` | 325–331 | 1 |  |
+| `HazardSimBot._placeBlockWithOptions` | 333–343 |  |  |
+| `HazardSimBot.raycast` | 349–388 | 1 | `HazardSimBot.blockAt` |
+| `HazardSimBot.buildAction` | 393–415 | 1 |  |
+| `HazardSimBot.tick` | 418–428 | 1 | `HazardSimBot.after`, `HazardSimBot.buildAction` |
+| `HazardSimBot.after` | 430–469 | 1 | `HazardSimBot.makeBlock`, `HazardSimBot.stateAt`, `HazardSimBot.sync` |
+| `HazardSimBot.sync` | 472–547 | 3 | `makeItem` |
+| `runViaAdapter` | 560–601 |  | `HazardSimBot.sync`, `HazardSimBot.tick`, `scenarios.js:buildScenario` |
+
+## modules/hardcore-governor/sim/hazard.js · 704 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `HazardVoxels.constructor` | 64–67 |  |  |
+| `HazardVoxels.get` | 69–72 |  |  |
+| `HazardWorld.constructor` | 84–97 |  | `HazardWorld.blockAt` |
+| `HazardWorld.fluidAt` | 101–104 | 6 |  |
+| `HazardWorld.setFluid` | 106–111 | 3 |  |
+| `HazardWorld.setBlock` | 113–118 | 3 |  |
+| `HazardWorld.blockAt` | 121–131 | 2 |  |
+| `HazardWorld.fluidIn` | 134–147 | 2 | `HazardWorld.fluidAt` |
+| `HazardWorld.boxFree` | 150–161 | 1 | `HazardWorld.fluidAt` |
+| `HazardWorld.addPlayer` | 169–194 |  |  |
+| `HazardWorld.addMob` | 196–204 |  |  |
+| `HazardWorld.emit` | 206–208 | 8 |  |
+| `HazardWorld.hurtPlayer` | 211–231 | 3 | `HazardWorld.emit`, `HazardWorld.knockPlayer` |
+| `HazardWorld.knockPlayer` | 234–246 | 1 |  |
+| `HazardWorld.step` | 255–275 |  | `HazardWorld.emit`, `HazardWorld.stepFlows`, `HazardWorld.stepMobs`, `HazardWorld.stepPlayer` |
+| `HazardWorld.stepPlayer` | 277–377 | 1 | `HazardWorld.boxFree`, `HazardWorld.dig`, `HazardWorld.fluidIn`, `HazardWorld.hurtMob`, `HazardWorld.hurtPlayer`, `HazardWorld.inReach`, `HazardWorld.placeBlock`, `HazardWorld.useBucket` |
+| `HazardWorld.inReach` | 379–388 | 1 |  |
+| `HazardWorld.reachable` | 390–393 | 2 |  |
+| `HazardWorld.useBucket` | 400–419 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.setFluid`, `terrain.js:bucketAim` |
+| `HazardWorld.placeBlock` | 425–447 | 1 | `HazardWorld.reachable`, `HazardWorld.setBlock`, `inside` |
+| `inside` | 437–440 | 1 |  |
+| `HazardWorld.dig` | 449–480 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.reachable`, `HazardWorld.setBlock`, `mechanics.js:breakTicks` |
+| `HazardWorld.stepFlows` | 482–493 | 1 | `HazardWorld.emit`, `HazardWorld.fluidAt`, `HazardWorld.setFluid` |
+| `HazardWorld.hurtMob` | 495–512 | 1 | `HazardWorld.emit` |
+| `HazardWorld.mobSafe` | 517–530 | 1 | `HazardWorld.fluidAt` |
+| `HazardWorld.stepAhead` | 533–539 | 1 |  |
+| `HazardWorld.stepMobs` | 541–613 | 1 | `HazardWorld.emit`, `HazardWorld.explode`, `HazardWorld.fluidIn`, `HazardWorld.hurtPlayer`, `HazardWorld.mobSafe`, `HazardWorld.stepAhead` |
+| `HazardWorld.explode` | 616–639 | 1 | `HazardWorld.emit`, `HazardWorld.hurtPlayer` |
+| `HazardWorld.snapshot` | 644–700 |  | `HazardWorld.blockAt`, `mechanics.js:breakTicks` |
+
+## modules/hardcore-governor/sim/policy.js · 268 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `nearestThreat` | 9–18 | 3 |  |
+| `Base.constructor` | 22–36 |  |  |
+| `Base.heading` | 38–42 | 4 |  |
+| `Base.trackStuck` | 44–50 | 3 |  |
+| `Base.steer` | 56–68 | 1 | `Base.heading` |
+| `Base.learn` | 70–76 | 5 |  |
+| `Base.skipSet` | 78–82 | 3 |  |
+| `Base.maybeAttack` | 84–90 | 3 | `Base.skipSet`, `nearestThreat` |
+| `Walker.constructor` | 95–99 |  |  |
+| `Walker.act` | 101–112 |  | `Base.heading`, `Base.learn`, `Base.maybeAttack`, `Base.trackStuck` |
+| `Patroller.constructor` | 117–121 |  |  |
+| `Patroller.act` | 123–133 |  | `Base.heading`, `Base.learn`, `Base.maybeAttack`, `Base.trackStuck` |
+| `Fighter.constructor` | 138–141 |  |  |
+| `Fighter.act` | 143–164 |  | `Base.heading`, `Base.learn`, `Base.skipSet`, `Base.steer`, `Base.trackStuck`, `nearestThreat` |
+| `Digger.constructor` | 179–187 |  |  |
+| `Digger.vetoedDig` | 189–191 | 1 |  |
+| `Digger.vetoedMove` | 193–195 | 1 |  |
+| `Digger.act` | 197–236 |  | `Base.learn`, `Digger.vetoedDig`, `Digger.vetoedMove` |
+| `Miner.constructor` | 241–244 |  |  |
+| `Miner.act` | 246–266 |  | `Base.learn`, `Base.maybeAttack`, `Base.skipSet`, `nearestThreat` |
+
+## modules/hardcore-governor/sim/run.js · 72 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `runScenario` | 17–71 |  | `q`, `scenarios.js:buildScenario` |
+| `q` | 50–50 | 1 |  |
+
+## modules/hardcore-governor/sim/scenarios.js · 298 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `box` | 20–22 | 8 |  |
+| `lava` | 24–26 | 4 |  |
+| `standable` | 29–33 | 2 |  |
+| `spawnPoint` | 35–42 | 2 | `standable` |
+| `lava_field` | 47–87 |  | `box`, `lava`, `spawnPoint` |
+| `cliff_walk` | 89–119 |  | `box` |
+| `dig_down` | 121–155 |  | `box`, `lava`, `pocket` |
+| `pocket` | 141–143 | 1 | `lava` |
+| `night_siege` | 157–194 |  | `box` |
+| `edge` | 170–178 | 1 | `standable` |
+| `lava_lake_archers` | 196–217 |  | `box`, `lava` |
+| `starving` | 219–241 |  | `box`, `spawnPoint` |
+| `creeper_tunnel` | 243–260 |  | `box` |
+| `void_bridge` | 262–285 |  | `box` |
+| `buildScenario` | 291–297 | 2 |  |
+
+## modules/hardcore-governor/src/governor.js · 325 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `HardcoreGovernor.constructor` | 39–48 |  |  |
+| `HardcoreGovernor.risk` | 51–53 |  | `risk.js:assess` |
+| `HardcoreGovernor.rememberWater` | 55–57 | 1 |  |
+| `HardcoreGovernor.count` | 59–61 | 2 |  |
+| `HardcoreGovernor.review` | 68–165 |  | `HardcoreGovernor.count`, `HardcoreGovernor.rememberWater`, `HardcoreGovernor.vetoProposal`, `risk.js:assess`, `risk.js:fallBudget`, `veto.js:knockSources` |
+| `HardcoreGovernor.veto` | 167–170 | 2 | `HardcoreGovernor.count` |
+| `HardcoreGovernor.vetoProposal` | 173–285 | 1 | `HardcoreGovernor.crowdBelow`, `HardcoreGovernor.veto`, `HardcoreGovernor.vetoExposure`, `check`, `veto.js:attackVeto`, `veto.js:digVeto`, `veto.js:safeDirection` |
+| `check` | 222–226 | 1 | `HardcoreGovernor.crowdBelow`, `veto.js:probeMove` |
+| `HardcoreGovernor.vetoExposure` | 291–311 | 1 | `HardcoreGovernor.veto`, `seen`, `veto.js:probeMove` |
+| `seen` | 296–296 | 1 | `terrain.js:clearLine` |
+| `HardcoreGovernor.crowdBelow` | 317–323 | 2 |  |
+
+## modules/hardcore-governor/src/index.js · 38 строк
+
+_нет функций_
+
+## modules/hardcore-governor/src/rescue.js · 818 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `bestFood` | 17–20 | 2 |  |
+| `dist3` | 22–22 | 3 |  |
+| `meleeThreats` | 25–38 | 6 |  |
+| `archers` | 41–47 | 5 | `dist3` |
+| `awayFrom` | 50–62 | 4 |  |
+| `headroom` | 65–70 | 1 |  |
+| `predictFall` | 76–101 | 2 | `terrain.js:dropBelow`, `terrain.js:fallDamage` |
+| `clutch` | 106–117 |  | `predictFall`, `terrain.js:bucketAim` |
+| `escapeLava` | 124–149 |  |  |
+| `overlaps` | 151–151 | 2 |  |
+| `boxHits` | 154–154 | 2 |  |
+| `eyeOf` | 157–157 | 2 |  |
+| `placeable` | 172–177 | 1 |  |
+| `blockLineStep` | 187–235 | 3 | `boxHits`, `empty`, `eyeOf`, `inReach`, `occupied`, `placeable`, `terrain.js:walkLine` |
+| `occupied` | 196–196 | 1 | `boxHits` |
+| `inReach` | 197–197 | 1 |  |
+| `empty` | 198–201 | 1 |  |
+| `creeper` | 244–281 |  | `blockLineStep`, `canPillar`, `pillarPlan`, `stepPillar`, `veto.js:attackVeto`, `veto.js:safeDirection` |
+| `columnFree` | 290–292 | 2 | `overlaps` |
+| `pillarPlan` | 295–297 | 3 |  |
+| `canPillar` | 299–302 | 3 | `columnFree`, `headroom` |
+| `pillarExposed` | 308–318 | 2 | `eyeOf`, `terrain.js:clearLine` |
+| `stepPillar` | 325–347 | 4 | `columnFree`, `overlaps` |
+| `siege` | 350–352 | 1 | `archers`, `meleeThreats` |
+| `besieged` | 358–365 | 2 | `archers` |
+| `fortify` | 372–385 |  | `canPillar`, `meleeThreats`, `pillarExposed`, `pillarPlan`, `stepPillar` |
+| `retreat` | 393–415 |  | `awayFrom`, `canPillar`, `meleeThreats`, `pillarExposed`, `pillarPlan`, `siege`, `stepPillar`, `veto.js:safeDirection` |
+| `digTicksAt` | 447–450 | 1 |  |
+| `bunkerNeed` | 457–469 | 2 | `digTicksAt` |
+| `meleeEta` | 475–490 | 1 |  |
+| `bunkerInTime` | 496–500 | 3 | `bunkerNeed`, `meleeEta` |
+| `bunkerSite` | 503–513 | 2 |  |
+| `stepBunker` | 522–569 | 1 | `archers`, `blockLineStep`, `bunkerInTime`, `dist3`, `hold` |
+| `hold` | 572–575 | 1 |  |
+| `coverExtra` | 578–578 | 2 | `archers` |
+| `shelter` | 584–594 |  | `besieged`, `bunkerInTime`, `bunkerSite`, `coverExtra`, `stepBunker` |
+| `breakaway` | 601–618 |  | `awayFrom`, `besieged`, `bunkerInTime`, `bunkerNeed`, `bunkerSite`, `coverExtra`, `veto.js:safeDirection` |
+| `leaveShelter` | 624–634 |  | `stepUnbunker` |
+| `stepUnbunker` | 636–644 | 1 | `stepPillar` |
+| `perched` | 647–651 | 1 | `meleeThreats` |
+| `cover` | 658–679 |  | `archers`, `awayFrom`, `blockLineStep`, `dist3`, `leaveEdge`, `perched`, `veto.js:safeDirection` |
+| `airSteer` | 685–695 |  | `predictFall` |
+| `holdFort` | 701–708 |  |  |
+| `extinguish` | 711–727 |  |  |
+| `eatAirborne` | 734–734 | 2 |  |
+| `heal` | 737–754 |  | `awayFrom`, `bestFood`, `eatAirborne`, `meleeThreats`, `veto.js:safeDirection` |
+| `leaveEdge` | 760–782 | 1 | `veto.js:knockMargin`, `veto.js:probeMove` |
+| `routineEat` | 785–796 |  | `bestFood`, `eatAirborne`, `meleeThreats` |
+| `reclaim` | 799–810 |  | `terrain.js:bucketAim` |
+| `totem` | 813–817 |  |  |
+
+## modules/hardcore-governor/src/risk.js · 208 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `scaleHard` | 73–75 | 1 |  |
+| `afterArmor` | 78–82 | 1 |  |
+| `explosionDamage` | 85–91 | 1 |  |
+| `fallBudget` | 94–96 | 1 |  |
+| `levelOf` | 98–101 | 1 |  |
+| `predictLanding` | 104–113 | 1 | `terrain.js:dropBelow`, `terrain.js:fallDamage` |
+| `dist2` | 115–115 | 1 |  |
+| `dist3` | 116–116 | 1 |  |
+| `assess` | 122–207 | 4 | `add`, `afterArmor`, `dist2`, `dist3`, `explosionDamage`, `levelOf`, `predictLanding`, `scaleHard`, `terrain.js:nearestCell` |
+| `add` | 131–133 | 1 |  |
+
+## modules/hardcore-governor/src/terrain.js · 334 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fallDamage` | 12–14 | 4 |  |
+| `dropBelow` | 21–32 | 3 |  |
+| `supported` | 35–47 |  |  |
+| `nearestCell` | 50–68 | 1 |  |
+| `bodyIn` | 71–84 |  |  |
+| `walkLine` | 90–127 | 3 |  |
+| `clearLine` | 130–132 | 3 | `walkLine` |
+| `bucketAim` | 156–178 | 4 | `clear` |
+| `clear` | 157–157 | 1 | `walkLine` |
+| `LocalMap.constructor` | 198–227 |  | `LocalMap.finish`, `LocalMap.raw` |
+| `LocalMap.raw` | 230–252 | 1 | `dropBelow` |
+| `LocalMap.finish` | 255–269 | 1 | `fallDamage` |
+| `LocalMap.at` | 272–277 | 1 |  |
+| `LocalMap.hazardDist` | 280–289 |  |  |
+| `LocalMap.nearestHazard` | 292–301 |  |  |
+| `LocalMap.bodyAt` | 309–332 |  | `LocalMap.at` |
+
+## modules/hardcore-governor/src/veto.js · 237 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `turnOrder` | 19–24 | 1 |  |
+| `knockMargin` | 36–60 | 2 |  |
+| `probeMove` | 69–111 | 4 | `knockMargin` |
+| `safeDirection` | 117–131 | 6 | `probeMove`, `turnOrder` |
+| `knockSources` | 134–152 | 1 |  |
+| `underFeet` | 155–159 | 1 |  |
+| `digVeto` | 166–209 | 1 | `terrain.js:fallDamage`, `underFeet` |
+| `attackVeto` | 220–236 | 2 |  |
+
+## modules/hardcore-governor/test/adapter.test.mjs · 655 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 21–26 | 2 |  |
+| `driven` | 29–34 |  |  |
+| `run` | 36–41 |  |  |
+| `forwardOf` | 44–44 |  | `mineflayer.js:keysToMove` |
+| `angleBetween` | 45–45 |  |  |
+| `cls` | 48–48 | 1 | `mineflayer.js:blockClass` |
+| `potion` | 85–85 |  |  |
+| `set` | 92–98 |  |  |
+| `inLava` | 135–144 |  | `flat` |
+| `note` | 161–163 |  |  |
+| `ent` | 266–269 |  |  |
+| `moat` | 521–530 |  | `flat` |
+| `planner` | 533–542 |  |  |
+
+## modules/hardcore-governor/test/governor.test.mjs · 356 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `terrain` | 33–40 |  |  |
+| `snap` | 42–51 | 2 |  |
+| `mob` | 54–54 | 1 |  |
+| `world` | 57–62 |  |  |
+| `drive` | 65–74 |  |  |
+| `z` | 91–91 |  | `mob`, `snap` |
+| `ctx` | 169–169 |  | `snap` |
+| `q` | 352–352 |  |  |
+
+## modules/hardcore-governor/test/sandbox.test.mjs · 218 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 10–15 |  |  |
+| `run` | 17–19 |  | `simbot.js:SimBot.action` |
+| `shots` | 106–106 |  |  |
+
+## modules/hardcore-governor/test/scenarios.test.mjs · 55 строк
+
+_нет функций_
+
+## modules/show-service/src/api.js · 321 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `statusForAck` | 29–48 | 1 |  |
+| `send` | 50–60 | 4 |  |
+| `readRaw` | 63–76 | 2 |  |
+| `readBody` | 79–90 | 2 | `readRaw` |
+| `apiHandler` | 104–320 | 1 | `control`, `emulate`, `webhook` |
+| `corsFor` | 109–121 | 1 |  |
+| `auth` | 123–131 | 3 | `token.js:verifyToken` |
+| `allow` | 133–142 | 2 |  |
+| `health` | 145–154 | 1 |  |
+| `state` | 156–171 | 1 |  |
+| `control` | 173–202 | 2 | `allow`, `auth`, `readBody`, `send`, `statusForAck` |
+| `hookAllow` | 204–211 | 1 |  |
+| `webhook` | 214–244 | 2 | `hookAllow`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
+| `emulate` | 247–267 | 2 | `allow`, `auth`, `readBody`, `send`, `webhook.js:parseWebhook`, `withIds` |
+| `withIds` | 261–261 | 1 | `emulator.js:emulatedId` |
+| `handler` | 269–316 | 3 | `auth`, `control`, `corsFor`, `emulate`, `health`, `send`, `state`, `webhook` |
+
+## modules/show-service/src/config.js · 188 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `int` | 59–65 | 3 |  |
+| `flag` | 67–73 | 2 |  |
+| `list` | 75–82 | 1 |  |
+| `secretOk` | 84–86 | 2 |  |
+| `configFromEnv` | 92–114 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `secretOk` |
+| `ratesFromEnv` | 117–127 | 1 |  |
+| `donationsFromEnv` | 129–162 | 1 | `filter.js:parseBanwords`, `flag`, `int`, `ratesFromEnv`, `secretOk` |
+| `directorFromEnv` | 164–187 | 1 | `flag`, `int`, `llm.js:clientFromEnv` |
+
+## modules/show-service/src/director-host.js · 291 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `summary` | 31–34 | 1 | `stats.js:percentile` |
+| `push` | 36–39 | 3 |  |
+| `DirectorHost.constructor` | 52–79 |  | `DirectorHost.newLive` |
+| `DirectorHost.newLive` | 81–83 | 2 |  |
+| `DirectorHost.start` | 89–104 |  | `DirectorHost.personas`, `DirectorHost.state` |
+| `tick` | 93–100 |  | `DirectorHost.loop` |
+| `DirectorHost.stop` | 106–112 |  | `DirectorHost.deactivate` |
+| `DirectorHost.onUpstream` | 115–117 |  |  |
+| `DirectorHost.ready` | 119–121 | 1 |  |
+| `DirectorHost.activate` | 123–129 | 1 |  |
+| `DirectorHost.deactivate` | 131–139 | 2 | `DirectorHost.newLive`, `DirectorHost.state` |
+| `DirectorHost.loop` | 142–161 | 1 | `DirectorHost.activate`, `DirectorHost.deactivate`, `DirectorHost.ready`, `DirectorHost.requestTerrain`, `DirectorHost.sendFrame`, `push` |
+| `DirectorHost.requestTerrain` | 163–187 | 1 |  |
+| `DirectorHost.sendFrame` | 189–220 | 1 | `push` |
+| `DirectorHost.personas` | 226–261 | 1 | `push` |
+| `DirectorHost.state` | 263–266 | 3 |  |
+| `DirectorHost.status` | 269–289 |  | `DirectorHost.state`, `summary` |
+
+## modules/show-service/src/donation-host.js · 469 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `botRisk` | 61–75 | 1 |  |
+| `donationTitle` | 77–89 | 1 |  |
+| `bump` | 91–91 | 3 |  |
+| `intake` | 92–92 | 3 |  |
+| `DonationHost.constructor` | 108–145 |  | `DonationHost.accept`, `intake` |
+| `DonationHost.start` | 147–150 |  | `DonationHost.loop` |
+| `DonationHost.stop` | 152–156 |  |  |
+| `DonationHost.time` | 159–161 | 3 |  |
+| `DonationHost.pluginFlags` | 164–168 | 2 |  |
+| `DonationHost.gate` | 171–177 | 5 | `DonationHost.pluginFlags` |
+| `DonationHost.accept` | 187–209 | 1 | `DonationHost.drainBus`, `DonationHost.gate`, `DonationHost.loop`, `intake` |
+| `DonationHost.rejected` | 212–214 |  | `bump`, `intake` |
+| `DonationHost.drainBus` | 216–223 | 1 | `DonationHost.flushEvents`, `DonationHost.paid`, `DonationHost.time`, `events.js:isPaid` |
+| `DonationHost.paid` | 225–267 | 1 | `DonationHost.gate`, `DonationHost.publishDonation`, `bump` |
+| `DonationHost.loop` | 271–281 | 2 | `DonationHost.cancelAll`, `DonationHost.chaosAlive`, `DonationHost.flushEvents`, `DonationHost.gate`, `DonationHost.live`, `DonationHost.send`, `DonationHost.time`, `botRisk` |
+| `DonationHost.onMode` | 284–287 |  | `DonationHost.cancelAll`, `DonationHost.gate`, `DonationHost.live` |
+| `DonationHost.live` | 289–291 | 2 |  |
+| `DonationHost.cancelAll` | 293–297 | 2 | `DonationHost.flushEvents`, `DonationHost.time` |
+| `DonationHost.chaosAlive` | 299–305 | 1 |  |
+| `DonationHost.worldParams` | 308–324 | 1 |  |
+| `DonationHost.send` | 326–335 | 1 | `DonationHost.onAck`, `DonationHost.worldParams` |
+| `DonationHost.onAck` | 337–350 | 1 | `DonationHost.flushEvents`, `bump` |
+| `DonationHost.owns` | 353–357 |  |  |
+| `DonationHost.flushEvents` | 361–366 | 4 | `DonationHost.donationEvent`, `DonationHost.publishChaos`, `DonationHost.publishDonation` |
+| `DonationHost.donationEvent` | 368–386 | 1 | `donationTitle` |
+| `DonationHost.publishDonation` | 388–393 | 2 |  |
+| `DonationHost.publishChaos` | 395–431 | 1 |  |
+| `DonationHost.status` | 435–467 |  | `DonationHost.gate`, `DonationHost.pluginFlags` |
+
+## modules/show-service/src/env.js · 66 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseEnv` | 15–53 | 1 |  |
+| `loadEnv` | 60–65 | 1 | `parseEnv` |
+
+## modules/show-service/src/events.js · 35 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `EventLog.constructor` | 6–11 |  |  |
+| `EventLog.push` | 13–18 | 1 |  |
+| `EventLog.since` | 24–33 |  | `EventLog.push` |
+
+## modules/show-service/src/index.js · 13 строк
+
+_нет функций_
+
+## modules/show-service/src/service.js · 228 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startShowService` | 44–220 |  | `api.js:apiHandler`, `chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` +1 |
+| `flushSoon` | 72–76 | 2 |  |
+| `flush` | 77–85 | 1 |  |
+| `mirrorMode` | 87–95 | 1 |  |
+| `publish` | 133–137 |  | `flushSoon` |
+| `notFound` | 140–145 | 1 |  |
+| `extraState` | 146–146 |  |  |
+| `setExtraState` | 209–211 | 1 |  |
+| `close` | 212–218 | 1 |  |
+| `chaosForUpstream` | 223–227 | 1 |  |
+
+## modules/show-service/src/static.js · 85 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `resolveStatic` | 25–40 | 1 |  |
+| `staticHandler` | 46–66 | 1 | `resolveStatic`, `serve` |
+| `serve` | 68–84 | 1 |  |
+
+## modules/show-service/src/upstream.js · 121 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Upstream.constructor` | 24–54 |  | `Upstream.mint` |
+| `Upstream.mint` | 57–62 | 2 | `token.js:issueToken` |
+| `Upstream.start` | 64–75 |  |  |
+| `refresh` | 69–72 |  | `Upstream.mint` |
+| `Upstream.stop` | 77–81 |  |  |
+| `Upstream.state` | 83–85 |  |  |
+| `Upstream.world` | 87–89 |  |  |
+| `Upstream.open` | 91–93 |  |  |
+| `Upstream.control` | 100–105 |  |  |
+| `Upstream.status` | 108–119 |  |  |
+
+## modules/show-service/test/config.test.mjs · 136 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `err` | 52–52 |  |  |
+
+## modules/show-service/test/director-host.test.mjs · 325 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 15–15 | 1 |  |
+| `until` | 17–25 | 1 | `sleep` |
+| `b64` | 27–27 | 1 |  |
+| `slice` | 30–44 | 1 | `b64` |
+| `fakePaper` | 47–155 | 1 | `close`, `frame`, `server.js:startBridgeServer`, `slice` |
+| `frame` | 50–90 | 1 |  |
+| `close` | 150–153 | 2 |  |
+| `tokens` | 157–160 | 1 |  |
+| `startPair` | 162–200 |  | `adapters.test.mjs:fetch`, `close`, `fakePaper`, `tokens`, `until` |
+| `close` | 193–198 | 2 |  |
+
+## modules/show-service/test/donation-host.test.mjs · 406 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `don` | 13–13 |  | `events.js:normalize` |
+| `fakeUpstream` | 15–30 | 1 | `control`, `setReply` |
+| `reply` | 17–17 | 2 |  |
+| `setReply` | 22–24 | 1 |  |
+| `control` | 25–28 | 1 | `reply` |
+| `makeHost` | 32–56 |  | `fakeUpstream` |
+| `step` | 46–51 | 1 |  |
+| `run` | 52–54 |  | `step` |
+| `sleep` | 250–250 | 1 |  |
+| `until` | 251–259 |  | `sleep` |
+| `fakePlugin` | 261–295 |  | `close`, `server.js:startBridgeServer` |
+| `close` | 290–293 | 1 |  |
+| `post` | 316–316 |  | `adapters.test.mjs:fetch` |
+
+## modules/show-service/test/service.test.mjs · 293 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 11–11 | 1 |  |
+| `until` | 13–21 | 1 | `sleep` |
+| `fakePlugin` | 24–57 | 1 | `close`, `server.js:startBridgeServer` |
+| `close` | 52–55 | 1 |  |
+| `tokens` | 59–67 |  |  |
+| `startPair` | 69–75 |  | `fakePlugin`, `until` |
+| `get` | 77–77 |  | `adapters.test.mjs:fetch` |
+| `post` | 78–79 |  | `adapters.test.mjs:fetch` |
+
+## modules/stream-overlay/overlay-main.js · 225 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `num` | 27–30 |  |  |
+| `frame` | 117–138 |  |  |
+| `startBench` | 155–224 |  | `delta`, `sent` |
+| `sent` | 177–177 | 1 |  |
+| `delta` | 183–183 | 1 |  |
+
+## modules/stream-overlay/src/boards.js · 224 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `reasonTitle` | 29–29 | 1 |  |
+| `ChaosBoard.constructor` | 42–55 |  |  |
+| `ChaosBoard.lost` | 57–59 |  |  |
+| `ChaosBoard.apply` | 65–102 |  | `orderNumber` |
+| `ChaosBoard.applyPool` | 105–114 |  |  |
+| `ChaosBoard.syncPools` | 117–131 |  |  |
+| `ChaosBoard.update` | 134–138 |  |  |
+| `ChaosBoard.rows` | 141–144 |  |  |
+| `ChaosBoard.statusText` | 147–168 |  | `reasonTitle` |
+| `orderNumber` | 172–175 | 1 |  |
+| `VoteBoard.constructor` | 182–188 |  |  |
+| `VoteBoard.apply` | 191–208 |  |  |
+| `VoteBoard.update` | 210–215 |  |  |
+| `VoteBoard.left` | 218–222 |  |  |
+
+## modules/stream-overlay/src/bridge-feed.js · 302 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `str` | 62–66 | 5 |  |
+| `num` | 68–70 | 1 |  |
+| `isObj` | 72–72 | 3 |  |
+| `listText` | 75–78 | 1 | `str` |
+| `detail` | 81–93 | 1 | `isObj`, `str` |
+| `targetOf` | 95–98 | 1 | `isObj`, `str` |
+| `BridgeFeed.constructor` | 101–111 |  |  |
+| `BridgeFeed.apply` | 119–212 |  | `BridgeFeed.chaos`, `BridgeFeed.hudEvent`, `BridgeFeed.modeEvent`, `isObj`, `listText`, `num`, `str` |
+| `BridgeFeed.chaos` | 214–258 | 1 | `BridgeFeed.closeOrder`, `detail`, `str`, `targetOf` |
+| `BridgeFeed.closeOrder` | 260–263 | 1 |  |
+| `BridgeFeed.modeEvent` | 265–269 | 1 |  |
+| `BridgeFeed.hudEvent` | 271–274 | 1 |  |
+| `BridgeFeed.entities` | 281–300 |  |  |
+
+## modules/stream-overlay/src/live-worker.js · 76 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `start` | 32–58 |  | `stop` |
+| `stop` | 60–65 | 1 |  |
+| `step` | 67–75 |  | `pipeline.js:encodeSnapshot` |
+
+## modules/stream-overlay/src/overlay-renderer.js · 712 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeCanvas` | 50–56 | 4 |  |
+| `CachedLayer.constructor` | 60–65 |  | `makeCanvas` |
+| `CachedLayer.ensure` | 67–74 | 10 |  |
+| `roundRect` | 77–85 | 3 |  |
+| `panel` | 87–94 | 9 | `roundRect` |
+| `fit` | 97–97 | 8 | `widgets.js:fitText` |
+| `OverlayRenderer.constructor` | 106–145 |  | `OverlayRenderer.makeMobSprite`, `OverlayRenderer.setKinds`, `OverlayRenderer.warmFonts` |
+| `OverlayRenderer.warmFonts` | 148–158 | 1 | `makeCanvas` |
+| `OverlayRenderer.setKinds` | 161–164 | 1 | `OverlayRenderer.makeMobSprite` |
+| `OverlayRenderer.makeMobSprite` | 166–177 | 2 | `makeCanvas` |
+| `OverlayRenderer.applyEvent` | 184–233 |  |  |
+| `OverlayRenderer.render` | 240–256 |  | `OverlayRenderer.drawBoard`, `OverlayRenderer.drawCard`, `OverlayRenderer.drawCounter`, `OverlayRenderer.drawDonations`, `OverlayRenderer.drawHud`, `OverlayRenderer.drawLog`, `OverlayRenderer.drawMenace`, `OverlayRenderer.drawRadar`, `OverlayRenderer.drawTaunt`, `OverlayRenderer.drawThreat` +1 |
+| `OverlayRenderer.drawHud` | 258–290 | 1 | `CachedLayer.ensure`, `bar`, `fit`, `panel` |
+| `bar` | 265–275 | 1 |  |
+| `OverlayRenderer.drawMenace` | 292–312 | 1 | `CachedLayer.ensure`, `roundRect`, `widgets.js:menacePhase`, `widgets.js:smooth` |
+| `OverlayRenderer.drawThreat` | 315–345 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:smooth` |
+| `OverlayRenderer.drawBoard` | 348–438 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `used`, `widgets.js:formatMoney` |
+| `used` | 363–363 | 1 |  |
+| `OverlayRenderer.drawVote` | 441–484 | 1 | `CachedLayer.ensure`, `panel` |
+| `OverlayRenderer.drawTaunt` | 487–506 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawRadar` | 508–566 | 1 | `CachedLayer.ensure`, `OverlayRenderer.ring` |
+| `OverlayRenderer.ring` | 568–574 | 1 |  |
+| `OverlayRenderer.donationCard` | 576–614 | 1 | `fit`, `makeCanvas`, `panel`, `widgets.js:formatMoney` |
+| `OverlayRenderer.drawDonations` | 616–636 | 1 | `OverlayRenderer.donationCard`, `widgets.js:smooth` |
+| `OverlayRenderer.drawCard` | 638–662 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `widgets.js:wrapText` |
+| `OverlayRenderer.drawLog` | 664–679 | 1 | `CachedLayer.ensure`, `fit`, `panel` |
+| `OverlayRenderer.drawCounter` | 681–710 | 1 | `CachedLayer.ensure`, `fit`, `panel`, `roundRect` |
+
+## modules/stream-overlay/src/sandbox-feed.js · 335 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `donationTitle` | 62–76 | 1 |  |
+| `SandboxFeed.constructor` | 83–93 |  |  |
+| `SandboxFeed.tick` | 95–97 |  |  |
+| `SandboxFeed.done` | 99–101 |  |  |
+| `SandboxFeed.sync` | 108–114 |  |  |
+| `SandboxFeed.step` | 120–143 |  | `SandboxFeed.cards`, `SandboxFeed.chaosEvent`, `SandboxFeed.directorEvent`, `SandboxFeed.hud`, `SandboxFeed.threat` |
+| `SandboxFeed.chaosEvent` | 145–182 | 1 | `SandboxFeed.personaLine`, `donationTitle` |
+| `SandboxFeed.directorEvent` | 184–207 | 1 |  |
+| `SandboxFeed.personaLine` | 210–219 | 1 | `SandboxFeed.card` |
+| `SandboxFeed.cards` | 222–242 | 1 | `SandboxFeed.card`, `SandboxFeed.pickFocus` |
+| `SandboxFeed.pickFocus` | 245–253 | 1 |  |
+| `SandboxFeed.card` | 255–275 | 2 |  |
+| `SandboxFeed.hud` | 277–295 | 1 |  |
+| `SandboxFeed.threat` | 297–307 | 1 |  |
+| `SandboxFeed.entities` | 313–333 |  |  |
+
+## modules/stream-overlay/src/sim-worker.js · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `start` | 29–43 |  |  |
+| `step` | 45–77 |  | `pipeline.js:encodeSnapshot` |
+
+## modules/stream-overlay/src/stress-sim.js · 168 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `StressSim.constructor` | 35–46 |  | `StressSim.spawnMob` |
+| `StressSim.spawnMob` | 48–65 | 2 |  |
+| `StressSim.step` | 68–130 |  | `StressSim.makeDonation`, `StressSim.spawnMob`, `poisson` |
+| `StressSim.makeDonation` | 132–147 | 1 |  |
+| `StressSim.entities` | 150–154 |  |  |
+| `poisson` | 158–167 | 1 |  |
+
+## modules/stream-overlay/src/widgets.js · 175 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `DonationQueue.constructor` | 15–28 |  |  |
+| `DonationQueue.push` | 30–33 | 3 |  |
+| `DonationQueue.pendingCount` | 36–40 |  |  |
+| `DonationQueue.update` | 43–55 |  | `DonationQueue.aggregate`, `DonationQueue.dwell`, `DonationQueue.push` |
+| `DonationQueue.dwell` | 58–60 | 1 |  |
+| `DonationQueue.aggregate` | 63–78 | 1 | `DonationQueue.push`, `mergeIntoSummary` |
+| `DonationQueue.phase` | 81–86 |  | `easeOutCubic` |
+| `mergeIntoSummary` | 89–107 | 1 |  |
+| `formatMoney` | 112–115 | 2 |  |
+| `easeOutCubic` | 117–117 | 1 |  |
+| `wrapText` | 123–143 | 1 | `DonationQueue.push` |
+| `fitText` | 149–160 | 1 |  |
+| `smooth` | 163–166 | 3 |  |
+| `menacePhase` | 169–174 | 1 |  |
+
+## modules/stream-overlay/test/boards.test.mjs · 103 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `order` | 5–5 |  |  |
+
+## modules/stream-overlay/test/bridge-feed.test.mjs · 135 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `msg` | 7–7 |  |  |
+| `feed` | 40–42 |  |  |
+| `feed` | 113–115 |  |  |
+
+## modules/stream-overlay/test/overlay.test.mjs · 126 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `measure` | 91–91 |  |  |
+| `measure` | 111–114 |  |  |
+
+## modules/stream-overlay/test/sandbox-feed.test.mjs · 163 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `runFeed` | 11–43 |  |  |
+| `h` | 143–143 |  |  |
+
+## modules/telemetry/src/frame-profiler.js · 174 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `FrameProfiler.constructor` | 23–29 |  | `FrameProfiler.reset` |
+| `FrameProfiler.reset` | 31–48 | 1 |  |
+| `FrameProfiler.markGap` | 54–59 |  |  |
+| `FrameProfiler.beginFrame` | 62–77 |  |  |
+| `FrameProfiler.endFrame` | 80–90 |  |  |
+| `FrameProfiler.summary` | 93–111 |  | `pick`, `round`, `stats.js:summarize` |
+| `FrameProfiler.check` | 117–124 |  | `round`, `summary` |
+| `EventLoopMonitor.constructor` | 132–140 |  |  |
+| `EventLoopMonitor.start` | 142–154 |  |  |
+| `tick` | 145–152 |  |  |
+| `EventLoopMonitor.stop` | 156–159 |  |  |
+| `EventLoopMonitor.summary` | 161–164 |  | `round`, `stats.js:summarize` |
+| `pick` | 167–169 | 1 | `round` |
+| `round` | 171–173 | 4 |  |
+
+## modules/telemetry/src/index.js · 3 строк
+
+_нет функций_
+
+## modules/telemetry/src/pipeline.js · 207 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `RafBatcher.constructor` | 17–31 |  | `RafBatcher.flush` |
+| `RafBatcher.put` | 33–37 |  | `RafBatcher.arm` |
+| `RafBatcher.append` | 39–48 |  | `Interpolator.push`, `RafBatcher.arm` |
+| `RafBatcher.arm` | 50–54 | 2 |  |
+| `RafBatcher.flush` | 56–73 | 1 |  |
+| `encodeSnapshot` | 94–112 | 2 |  |
+| `decodeSnapshot` | 114–131 |  |  |
+| `Interpolator.constructor` | 138–147 |  |  |
+| `Interpolator.push` | 149–165 | 1 |  |
+| `Interpolator.reset` | 168–171 |  |  |
+| `Interpolator.sample` | 174–197 |  | `lerpAngle` |
+| `lerpAngle` | 201–206 | 1 |  |
+
+## modules/telemetry/test/telemetry.test.mjs · 178 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fakeClock` | 6–9 |  |  |
+| `run` | 51–58 |  |  |
+
+## modules/warden-killer/adapter/dig-fix.js · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `itemComponent` | 22–24 | 2 |  |
+| `fromComponentData` | 27–30 | 1 |  |
+| `enchantList` | 39–52 | 2 | `fromComponentData`, `itemComponent` |
+| `digTimeFixed` | 55–70 | 1 | `enchantList` |
+| `isDigTimeFixed` | 73–75 |  |  |
+| `fixDigTime` | 83–97 | 1 | `digTime` |
+| `digTime` | 87–89 | 1 |  |
+| `fixed` | 87–89 |  | `digTimeFixed` |
+
+## modules/warden-killer/adapter/mineflayer.js · 662 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `poseOf` | 40–46 | 3 |  |
+| `blockType` | 70–84 | 2 |  |
+| `simItem` | 91–98 | 2 | `dig-fix.js:itemComponent` |
+| `enchantLevel` | 104–107 | 2 | `dig-fix.js:enchantList` |
+| `countInventory` | 113–122 | 7 | `add` |
+| `add` | 115–118 | 1 | `simItem` |
+| `readLoadout` | 125–152 | 1 | `countInventory`, `enchantLevel` |
+| `yawAlong` | 155–157 | 2 |  |
+| `moveKeys` | 163–170 | 2 |  |
+| `WardenAdapter.constructor` | 194–227 |  | `WardenAdapter.blockUpdate`, `WardenAdapter.entityStatus`, `WardenAdapter.tick` |
+| `WardenAdapter.findWarden` | 229–237 | 1 |  |
+| `WardenAdapter.typeAt` | 240–251 | 1 | `blockType` |
+| `WardenAdapter.snapshot` | 254–308 | 1 | `WardenAdapter.typeAt` |
+| `WardenAdapter.start` | 311–326 |  | `WardenAdapter.findWarden`, `WardenAdapter.observe`, `WardenAdapter.snapshot`, `dig-fix.js:fixDigTime`, `readLoadout` |
+| `WardenAdapter.stop` | 328–340 |  |  |
+| `WardenAdapter.rebindWarden` | 346–350 |  |  |
+| `WardenAdapter.timing` | 356–370 |  | `q` |
+| `q` | 359–368 | 2 |  |
+| `WardenAdapter.entityStatus` | 372–376 | 1 |  |
+| `WardenAdapter.blockUpdate` | 378–389 | 1 | `blockType` |
+| `WardenAdapter.observe` | 391–447 | 2 | `countInventory`, `poseOf` |
+| `WardenAdapter.tick` | 450–478 | 1 | `WardenAdapter.apply`, `WardenAdapter.observe` |
+| `WardenAdapter.hold` | 481–494 | 4 | `match` |
+| `match` | 483–483 | 2 | `simItem` |
+| `WardenAdapter.apply` | 496–530 | 1 | `WardenAdapter.applyDig`, `WardenAdapter.applyUse`, `WardenAdapter.hold`, `WardenAdapter.place`, `countInventory`, `moveKeys`, `yawAlong` |
+| `WardenAdapter.applyUse` | 533–569 | 1 | `WardenAdapter.hold`, `countInventory` |
+| `WardenAdapter.place` | 572–590 | 1 | `WardenAdapter.hold` |
+| `WardenAdapter.canDig` | 596–604 | 1 | `voxel.js:blockTargetable`, `voxel.js:pointBlockDist` |
+| `WardenAdapter.applyDig` | 613–660 | 1 | `WardenAdapter.canDig`, `WardenAdapter.hold` |
+
+## modules/warden-killer/adapter/protocol-fix.js · 130 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `potionContentsFields` | 29–37 | 2 |  |
+| `patchPotionContents` | 40–47 | 1 | `potionContentsFields` |
+| `patchMinecraftData` | 55–63 | 1 | `patchPotionContents` |
+| `varint` | 65–74 |  |  |
+| `mappingKey` | 77–81 | 1 |  |
+| `potionSetSlotPacket` | 87–109 | 1 | `mappingKey` |
+| `potionWireCheck` | 116–129 | 1 | `potionSetSlotPacket` |
+
+## modules/warden-killer/adapter/simbot.js · 500 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Vec3.constructor` | 47–51 |  |  |
+| `Vec3.distanceTo` | 52–54 |  |  |
+| `Vec3.plus` | 55–57 | 1 |  |
+| `Vec3.offset` | 58–60 |  |  |
+| `Vec3.floored` | 61–63 |  |  |
+| `Vec3.equals` | 64–66 |  |  |
+| `Vec3.toString` | 67–69 |  |  |
+| `stateOf` | 88–92 | 1 |  |
+| `item` | 94–96 | 1 |  |
+| `enchants` | 98–98 | 2 |  |
+| `SimBot.constructor` | 110–157 |  | `SimBot.columnLoaded`, `SimBot.pushWarden`, `SimBot.showWarden`, `SimBot.stateAt`, `SimBot.syncInventory`, `SimBot.syncPlayer`, `body.js:Body.tickPlayer` |
+| `SimBot.heldItem` | 159–161 |  |  |
+| `SimBot.columnLoaded` | 164–170 | 2 |  |
+| `SimBot.stateAt` | 172–180 | 2 | `SimBot.columnLoaded`, `stateOf` |
+| `SimBot.blockAt` | 182–186 | 1 | `SimBot.stateAt` |
+| `SimBot.setControlState` | 189–191 |  |  |
+| `SimBot.clearControlStates` | 193–195 |  |  |
+| `SimBot.look` | 197–203 |  |  |
+| `SimBot.setQuickBarSlot` | 205–207 |  |  |
+| `SimBot.equip` | 209–213 |  |  |
+| `SimBot.activateItem` | 215–224 |  |  |
+| `SimBot.deactivateItem` | 226–229 |  |  |
+| `SimBot._placeBlockWithOptions` | 231–238 |  | `Vec3.plus` |
+| `SimBot.dig` | 240–249 |  | `SimBot.stopDigging` |
+| `SimBot.stopDigging` | 251–257 | 1 |  |
+| `SimBot.tick` | 261–277 | 1 | `SimBot.action`, `SimBot.afterStep`, `SimBot.showWarden`, `SimBot.tickEquips` |
+| `SimBot.tickEquips` | 281–296 | 1 | `SimBot.syncInventory` |
+| `SimBot.action` | 299–322 | 2 |  |
+| `SimBot.afterStep` | 324–360 | 1 | `SimBot.blockAt`, `SimBot.pushWarden`, `SimBot.showWarden`, `SimBot.syncInventory`, `SimBot.syncPlayer` |
+| `SimBot.syncPlayer` | 362–377 | 2 |  |
+| `SimBot.syncInventory` | 380–415 | 3 | `SimBot.make`, `SimBot.makeKind`, `enchants` |
+| `SimBot.makeKind` | 417–423 | 1 | `SimBot.make`, `enchants` |
+| `SimBot.make` | 425–429 | 2 | `item` |
+| `SimBot.pushWarden` | 432–449 | 2 |  |
+| `SimBot.showWarden` | 452–482 | 3 |  |
+| `runAdapterEpisode` | 489–499 |  | `SimBot.tick`, `sim.js:summarize` |
+
+## modules/warden-killer/src/arena.js · 342 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `smooth` | 17–19 | 1 |  |
+| `valueNoise` | 22–40 | 1 | `smooth` |
+| `fillBox` | 42–44 | 1 |  |
+| `generateArena` | 51–57 | 1 | `tryGenerate` |
+| `tryGenerate` | 59–316 | 1 | `col`, `fillBox`, `footprintFree`, `inside`, `mark`, `maxFloor`, `minCeil`, `scenarios.js:edge`, `spawnWarden`, `valueNoise` |
+| `col` | 82–82 | 6 |  |
+| `inside` | 99–99 | 2 | `col` |
+| `footprintFree` | 120–123 | 1 | `col`, `inside` |
+| `mark` | 124–126 | 1 | `col` |
+| `maxFloor` | 127–131 | 1 | `col` |
+| `minCeil` | 132–136 | 1 | `col` |
+| `spawnWarden` | 319–341 | 1 |  |
+
+## modules/warden-killer/src/ballistics.js · 131 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `yawTo` | 11–13 | 2 |  |
+| `heightAtRange` | 19–38 | 2 |  |
+| `solvePitch` | 45–62 | 2 | `f`, `heightAtRange` |
+| `f` | 48–51 | 1 | `heightAtRange` |
+| `traceShot` | 68–90 | 4 | `voxel.js:segmentBoxT` |
+| `aimAt` | 96–130 | 1 | `solvePitch`, `traceShot`, `yawTo` |
+
+## modules/warden-killer/src/body.js · 246 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Body.constructor` | 16–32 |  |  |
+| `Body.box` | 34–36 | 3 | `voxel.js:entityBox` |
+| `Body.supported` | 39–42 |  | `Body.box` |
+| `Body.collideMove` | 45–65 | 1 | `Body.box` |
+| `Body.move` | 71–122 | 1 | `Body.backOffFromEdge`, `Body.collideMove` |
+| `Body.backOffFromEdge` | 125–150 | 1 | `Body.box`, `noSupport` |
+| `noSupport` | 129–130 | 1 |  |
+| `Body.tickPlayer` | 158–198 | 2 | `Body.integrate` |
+| `Body.tickMob` | 204–223 |  | `Body.integrate` |
+| `Body.integrate` | 226–239 | 2 | `Body.move` |
+| `Body.tickPassive` | 242–244 |  | `Body.tickPlayer` |
+
+## modules/warden-killer/src/controller.js · 1332 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clampParams` | 54–63 | 3 |  |
+| `byScore` | 122–122 | 1 |  |
+| `throwVel` | 154–156 | 3 |  |
+| `dist3` | 158–160 | 2 |  |
+| `WardenController.constructor` | 167–219 |  |  |
+| `WardenController.planSummary` | 221–230 |  |  |
+| `WardenController.tick` | 233–276 |  | `WardenController.shouldTrip`, `WardenController.startTrip`, `WardenController.tickAnalyze`, `WardenController.tickEngage`, `WardenController.tickGoto`, `WardenController.tickPillar`, `WardenController.tickTrip`, `WardenController.tickTunnel`, `WardenController.tickVerify` |
+| `WardenController.wardenBusy` | 278–280 | 5 |  |
+| `WardenController.hears` | 283–285 | 5 | `dist3` |
+| `WardenController.needStealth` | 287–291 | 5 | `WardenController.hears`, `WardenController.wardenBusy` |
+| `WardenController.siteCenter` | 294–298 | 2 |  |
+| `WardenController.tickAnalyze` | 301–305 | 1 | `WardenController.needStealth`, `WardenController.startVerify` |
+| `WardenController.startVerify` | 312–318 | 1 | `WardenController.score` |
+| `WardenController.lineCheck` | 325–340 | 1 | `byScore` |
+| `WardenController.tickVerify` | 342–345 | 1 | `WardenController.needStealth`, `WardenController.tickVerifyChecks` |
+| `WardenController.tickVerifyChecks` | 352–403 | 1 | `WardenController.commit`, `WardenController.descentStep`, `WardenController.lineCheck`, `WardenController.scanBegin`, `WardenController.scanStep`, `WardenController.shootableFrom` |
+| `WardenController.scanBegin` | 410–421 | 2 |  |
+| `WardenController.scanStep` | 424–495 | 2 |  |
+| `WardenController.scanAll` | 498–502 | 2 | `WardenController.scanBegin`, `WardenController.scanStep` |
+| `WardenController.restNodes` | 505–507 | 1 | `WardenController.scanAll` |
+| `WardenController.descentStarts` | 510–512 |  | `WardenController.scanAll` |
+| `WardenController.descentStep` | 515–533 | 1 |  |
+| `WardenController.shootableFrom` | 536–546 | 1 | `shooting.js:arrowShot` |
+| `WardenController.commit` | 549–562 | 1 | `WardenController.restNodes` |
+| `WardenController.score` | 564–586 | 1 |  |
+| `WardenController.replan` | 588–594 | 1 |  |
+| `WardenController.tickGoto` | 597–607 | 1 | `WardenController.needStealth`, `WardenController.overlayPrep`, `WardenController.replan`, `WardenController.startBuild` |
+| `WardenController.startBuild` | 609–629 | 1 | `WardenController.startEngage` |
+| `WardenController.startEngage` | 631–634 | 3 |  |
+| `WardenController.blockItem` | 637–640 | 1 |  |
+| `WardenController.tickPillar` | 642–659 | 1 | `WardenController.blockItem`, `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
+| `WardenController.tickTunnel` | 661–685 | 1 | `WardenController.overlayPrep`, `WardenController.startEngage`, `motion.js:steer` |
+| `WardenController.overlayPrep` | 689–701 | 3 | `WardenController.siteCenter`, `WardenController.throwBeyond`, `WardenController.wardenBusy` |
+| `WardenController.throwBeyond` | 709–742 | 2 | `WardenController.hears`, `WardenController.siteCenter`, `dist3`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.shouldTrip` | 750–762 | 1 | `WardenController.wardenBusy` |
+| `WardenController.startTrip` | 764–779 | 1 | `WardenController.standCellNear` |
+| `WardenController.tripBack` | 782–791 | 1 |  |
+| `WardenController.tickTrip` | 793–847 | 1 | `WardenController.needStealth`, `WardenController.throwBeyond`, `WardenController.tripBack` |
+| `WardenController.tryHeal` | 851–875 | 2 |  |
+| `WardenController.wardenVel` | 882–887 | 1 |  |
+| `WardenController.shoot` | 889–903 | 3 | `WardenController.wardenVel`, `shooting.js:arrowShot` |
+| `WardenController.call` | 910–915 | 2 | `WardenController.callArrow`, `WardenController.callSnowball`, `WardenController.tickArrowCall` |
+| `WardenController.callSnowball` | 917–942 | 1 | `WardenController.hears`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.callArrow` | 949–968 | 1 | `WardenController.hears`, `WardenController.tickArrowCall`, `shooting.js:planThrow`, `shooting.js:wardenBox` |
+| `WardenController.tickArrowCall` | 970–985 | 4 |  |
+| `WardenController.tickEngage` | 987–999 | 1 | `WardenController.engagePillar`, `WardenController.engageTunnel`, `WardenController.shoot` |
+| `WardenController.engagePillar` | 1001–1039 | 1 | `WardenController.call`, `WardenController.callToRest`, `WardenController.shoot`, `WardenController.tickArrowCall`, `WardenController.tryHeal`, `WardenController.wardenBusy`, `motion.js:steer` |
+| `WardenController.callToRest` | 1046–1073 | 1 | `WardenController.hears`, `WardenController.tickArrowCall`, `shooting.js:planThrow`, `shooting.js:wardenBox`, `throwVel` |
+| `WardenController.standCellNear` | 1076–1085 | 3 |  |
+| `WardenController.truncatePath` | 1088–1101 | 2 |  |
+| `WardenController.startRetreat` | 1104–1115 | 1 |  |
+| `WardenController.extendLure` | 1121–1142 | 1 | `WardenController.truncatePath` |
+| `WardenController.holdHostile` | 1148–1164 | 1 | `WardenController.beginAdvance`, `WardenController.standCellNear` |
+| `WardenController.beginAdvance` | 1167–1187 | 1 |  |
+| `WardenController.engageTunnel` | 1194–1325 | 1 | `WardenController.call`, `WardenController.extendLure`, `WardenController.holdHostile`, `WardenController.needStealth`, `WardenController.shoot`, `WardenController.standCellNear`, `WardenController.startRetreat`, `WardenController.truncatePath`, `WardenController.tryHeal`, `WardenController.wardenBusy` +1 |
+| `controllerFactory` | 1329–1331 |  |  |
+
+## modules/warden-killer/src/evalpool.js · 122 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `EvalPool.constructor` | 22–34 |  | `EvalPool.spawn` |
+| `EvalPool.spawn` | 36–44 | 4 | `EvalPool.done`, `EvalPool.fail` |
+| `EvalPool.run` | 47–57 |  | `EvalPool.pump` |
+| `EvalPool.pump` | 59–69 | 4 | `EvalPool.expire` |
+| `EvalPool.done` | 71–85 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.expire` | 87–100 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.fail` | 102–114 | 1 | `EvalPool.pump`, `EvalPool.spawn` |
+| `EvalPool.close` | 116–120 |  |  |
+
+## modules/warden-killer/src/evalworker.js · 74 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `playEpisode` | 24–47 |  | `sim.js:summarize` |
+
+## modules/warden-killer/src/index.js · 17 строк
+
+_нет функций_
+
+## modules/warden-killer/src/learn.js · 216 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `episodeScore` | 25–38 | 2 |  |
+| `CEM.constructor` | 57–69 |  | `CEM.norm` |
+| `CEM.norm` | 71–74 | 2 |  |
+| `CEM.denorm` | 76–79 | 1 |  |
+| `CEM.toParams` | 81–85 | 2 | `CEM.denorm`, `controller.js:clampParams` |
+| `CEM.ask` | 88–100 | 1 | `CEM.toParams` |
+| `CEM.tell` | 103–120 | 1 | `CEM.norm` |
+| `CEM.params` | 122–124 | 1 | `CEM.toParams` |
+| `ReplayPool.constructor` | 129–132 |  |  |
+| `ReplayPool.add` | 134–137 | 1 |  |
+| `ReplayPool.record` | 139–144 | 1 |  |
+| `ReplayPool.take` | 146–148 | 1 |  |
+| `ReplayPool.size` | 150–152 |  |  |
+| `train` | 169–215 | 2 | `CEM.ask`, `CEM.params`, `CEM.tell`, `ReplayPool.add`, `ReplayPool.record`, `ReplayPool.take`, `episodeScore` |
+
+## modules/warden-killer/src/loadout.js · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeLoadout` | 13–77 | 1 |  |
+
+## modules/warden-killer/src/mechanics.js · 300 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `bowPower` | 168–171 | 1 |  |
+| `arrowDamage` | 174–179 | 1 |  |
+| `scaleByDifficulty` | 184–188 | 1 |  |
+| `damageAfterArmor` | 191–195 | 1 |  |
+| `damageAfterEnchantments` | 198–200 | 1 |  |
+| `damageAfterResistance` | 203–206 | 1 |  |
+| `fallDamage` | 209–211 | 1 |  |
+| `regenInterval` | 246–248 | 1 |  |
+| `breakTicks` | 264–273 | 5 |  |
+| `closerThan` | 276–281 | 3 |  |
+
+## modules/warden-killer/src/motion.js · 94 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `steer` | 11–18 | 5 |  |
+| `PathFollower.constructor` | 25–33 |  |  |
+| `PathFollower.goal` | 35–37 |  |  |
+| `PathFollower.near` | 40–45 | 1 |  |
+| `PathFollower.step` | 51–92 |  | `PathFollower.near`, `steer` |
+
+## modules/warden-killer/src/nav.js · 447 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `MinHeap.constructor` | 21–25 |  |  |
+| `MinHeap.clear` | 27–29 |  |  |
+| `MinHeap.grow` | 31–39 | 1 |  |
+| `MinHeap.push` | 41–55 | 6 | `MinHeap.grow` |
+| `MinHeap.pop` | 57–79 | 2 |  |
+| `NavGraph.constructor` | 91–105 |  |  |
+| `NavGraph.ensureSearch` | 111–118 | 1 |  |
+| `NavGraph.idx` | 120–122 | 2 |  |
+| `NavGraph.coords` | 124–130 | 1 |  |
+| `NavGraph.clear` | 133–137 |  |  |
+| `NavGraph.standable` | 139–141 | 2 | `clear` |
+| `NavGraph.expand` | 147–192 | 2 | `NavGraph.idx`, `NavGraph.standable`, `clear` |
+| `NavGraph.neighbors` | 195–200 | 2 | `NavGraph.expand` |
+| `NavGraph.nodeAt` | 203–213 |  | `NavGraph.idx`, `NavGraph.standable`, `clear` |
+| `NavGraph.reachable` | 216–234 |  | `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.path` | 242–247 |  |  |
+| `NavGraph.hdist` | 261–267 | 2 |  |
+| `NavGraph.searchBegin` | 273–312 |  | `MinHeap.push`, `NavGraph.ensureSearch`, `NavGraph.hdist`, `clear` |
+| `NavGraph.searchStep` | 318–339 |  | `MinHeap.pop`, `NavGraph.searchVisit` |
+| `NavGraph.searchVisit` | 342–378 | 1 | `MinHeap.push`, `NavGraph.expand`, `NavGraph.hdist` |
+| `NavGraph.searchEnd` | 381–389 |  | `MinHeap.push` |
+| `NavGraph.dijkstra` | 395–422 |  | `MinHeap.pop`, `MinHeap.push`, `NavGraph.neighbors` |
+| `NavGraph.pathFromParents` | 425–432 |  | `MinHeap.push` |
+| `NavGraph.pathLength` | 435–445 |  | `NavGraph.coords` |
+
+## modules/warden-killer/src/planner.js · 634 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `setCandCostDiv` | 31–33 |  |  |
+| `SiteAnalysis.constructor` | 48–90 |  | `allocDiskBuffers` |
+| `SiteAnalysis.step` | 96–106 | 1 |  |
+| `SiteAnalysis.finish` | 108–110 |  | `SiteAnalysis.step` |
+| `SiteAnalysis.col` | 112–114 | 2 |  |
+| `SiteAnalysis.safeAt` | 117–124 | 1 | `SiteAnalysis.col` |
+| `SiteAnalysis.safePillarTop` | 127–138 | 1 | `SiteAnalysis.col` |
+| `SiteAnalysis.isWardenCell` | 140–142 |  |  |
+| `SiteAnalysis.reachChunk` | 198–218 |  |  |
+| `SiteAnalysis.columnsChunk` | 221–244 |  |  |
+| `SiteAnalysis.tunnelInLine` | 265–287 |  |  |
+| `SiteAnalysis.candBegin` | 303–320 |  | `mechanics.js:breakTicks` |
+| `SiteAnalysis.candChunk` | 326–407 |  | `SiteAnalysis.safeAt`, `SiteAnalysis.safePillarTop` |
+| `SiteAnalysis.pathTo` | 410–412 |  |  |
+| `dijkstraGen` | 419–423 |  | `dijkstraBegin`, `dijkstraChunk` |
+| `dijkstraBegin` | 425–445 | 1 |  |
+| `dijkstraChunk` | 448–469 | 1 |  |
+| `unpackCoords` | 472–479 |  |  |
+| `diskSpans` | 487–502 | 2 |  |
+| `diskExtremaGen` | 510–538 | 1 | `allocDiskBuffers`, `diskAccumulate`, `diskFinish`, `diskInitMin`, `diskSpans`, `diskWiden` |
+| `diskInitMin` | 540–542 | 1 |  |
+| `diskWiden` | 545–563 | 1 |  |
+| `diskAccumulate` | 566–579 | 1 |  |
+| `diskFinish` | 581–583 | 1 |  |
+| `allocDiskBuffers` | 586–598 | 2 | `buf`, `diskSpans` |
+| `buf` | 590–590 | 1 |  |
+| `diskExtrema` | 601–606 |  | `diskExtremaGen` |
+| `diskExtremaBrute` | 609–633 |  |  |
+
+## modules/warden-killer/src/player.js · 244 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `PlayerState.constructor` | 61–78 |  |  |
+| `PlayerState.knockbackResistance` | 80–82 |  |  |
+| `PlayerState.hasEffect` | 84–86 | 1 |  |
+| `PlayerState.effectAmp` | 88–91 | 1 |  |
+| `PlayerState.addEffect` | 94–104 | 2 | `PlayerState.heal` |
+| `PlayerState.heal` | 106–111 | 2 |  |
+| `PlayerState.addExhaustion` | 113–115 | 2 |  |
+| `PlayerState.canEat` | 118–122 |  |  |
+| `PlayerState.consume` | 125–132 |  | `PlayerState.addEffect` |
+| `PlayerState.hurt` | 138–196 | 1 | `PlayerState.addEffect`, `PlayerState.addExhaustion`, `PlayerState.effectAmp`, `PlayerState.hasEffect`, `mechanics.js:damageAfterArmor`, `mechanics.js:damageAfterEnchantments`, `mechanics.js:damageAfterResistance`, `mechanics.js:scaleByDifficulty` |
+| `PlayerState.tick` | 199–242 |  | `PlayerState.addExhaustion`, `PlayerState.heal`, `PlayerState.hurt`, `mechanics.js:regenInterval` |
+
+## modules/warden-killer/src/projectiles.js · 131 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `triangle` | 13–15 | 1 |  |
+| `shootVelocity` | 18–22 | 2 | `triangle` |
+| `lookVector` | 25–29 | 5 |  |
+| `Projectile.constructor` | 38–55 |  |  |
+| `Projectile.step` | 62–123 |  | `voxel.js:segmentBoxT` |
+| `Projectile.damage` | 126–129 |  | `mechanics.js:arrowDamage` |
+
+## modules/warden-killer/src/shooting.js · 141 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `wardenBox` | 16–18 | 5 | `voxel.js:entityBox` |
+| `traceArrow` | 20–24 | 1 | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
+| `arrowShot` | 32–66 | 2 | `ballistics.js:aimAt`, `traceArrow`, `wardenBox` |
+| `planThrow` | 87–140 | 4 | `ballistics.js:yawTo`, `search`, `trace` |
+| `trace` | 94–104 | 2 | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
+| `tryPitch` | 107–112 | 1 | `trace` |
+| `search` | 113–119 | 1 | `tryPitch` |
+
+## modules/warden-killer/src/sim.js · 578 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Episode.constructor` | 38–117 |  | `Episode.box`, `Episode.targetable`, `Episode.x`, `Episode.y`, `Episode.z`, `arena.js:generateArena`, `eyeY`, `loadout.js:makeLoadout` |
+| `Episode.x` | 97–99 | 1 |  |
+| `Episode.y` | 100–102 | 1 |  |
+| `Episode.z` | 103–105 | 1 |  |
+| `Episode.eyeY` | 106–108 |  | `eyeY` |
+| `Episode.box` | 109–111 | 3 | `Episode.playerBox` |
+| `Episode.targetable` | 112–114 | 1 |  |
+| `Episode.eyeY` | 119–121 |  |  |
+| `Episode.playerBox` | 123–126 | 2 | `voxel.js:entityBox` |
+| `Episode.lineOfSight` | 129–131 |  |  |
+| `Episode.logEvent` | 133–137 | 4 |  |
+| `Episode.knockback` | 140–153 | 2 |  |
+| `Episode.wardenMelee` | 155–165 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenSonicBoom` | 167–178 |  | `Episode.knockback`, `Episode.logEvent` |
+| `Episode.wardenDarkness` | 180–187 |  |  |
+| `Episode.emit` | 190–197 | 5 | `eyeY` |
+| `Episode.canReach` | 200–202 | 2 | `eyeY`, `voxel.js:pointBlockDist` |
+| `Episode.canTargetBlock` | 205–207 | 1 | `eyeY`, `voxel.js:blockTargetable` |
+| `Episode.tryPlace` | 209–250 | 1 | `Episode.box`, `Episode.canReach`, `Episode.emit`, `Episode.playerBox`, `eyeY`, `voxel.js:boxesIntersect` |
+| `Episode.stepDig` | 252–290 | 1 | `Episode.canReach`, `Episode.canTargetBlock`, `Episode.emit`, `mechanics.js:breakTicks` |
+| `Episode.stepUse` | 292–345 | 1 | `Episode.emit`, `eyeY`, `mechanics.js:bowPower`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.throwSnowball` | 347–365 | 1 | `eyeY`, `projectiles.js:lookVector`, `projectiles.js:shootVelocity` |
+| `Episode.stepMovement` | 367–405 | 1 | `Episode.emit`, `Episode.logEvent`, `mechanics.js:fallDamage` |
+| `Episode.stepProjectiles` | 407–434 | 1 | `Episode.box`, `Episode.emit`, `Episode.logEvent`, `Episode.step` |
+| `Episode.observe` | 437–470 | 1 | `eyeY` |
+| `Episode.step` | 473–492 | 2 | `Episode.finish`, `Episode.stepDig`, `Episode.stepMovement`, `Episode.stepProjectiles`, `Episode.stepUse`, `Episode.throwSnowball`, `Episode.tryPlace` |
+| `Episode.finish` | 494–497 | 1 |  |
+| `runEpisode` | 504–520 |  | `Episode.observe`, `Episode.step`, `summarize` |
+| `total` | 522–522 | 1 |  |
+| `summarize` | 529–577 | 3 | `q`, `total` |
+| `q` | 541–541 | 1 |  |
+
+## modules/warden-killer/src/vibrations.js · 111 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `VibrationListener.constructor` | 34–41 |  |  |
+| `VibrationListener.offer` | 47–82 |  |  |
+| `VibrationListener.tick` | 88–103 |  |  |
+| `VibrationListener.clear` | 105–109 |  |  |
+
+## modules/warden-killer/src/voxel.js · 292 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `World.constructor` | 32–38 |  |  |
+| `World.idx` | 40–42 | 1 |  |
+| `World.inBounds` | 44–46 | 1 |  |
+| `World.get` | 49–52 |  |  |
+| `World.set` | 54–61 |  | `World.idx`, `World.inBounds` |
+| `World.solid` | 63–65 | 5 |  |
+| `World.boxCollides` | 68–77 |  | `World.solid` |
+| `World.clip` | 83–114 |  | `World.layerSolid` |
+| `World.layerSolid` | 116–124 | 1 | `World.solid` |
+| `World.traverse` | 130–171 | 3 |  |
+| `World.raycastSolid` | 174–176 | 1 | `World.solid`, `World.traverse` |
+| `World.lineOfSight` | 179–181 |  | `World.raycastSolid` |
+| `World.vibrationOccluded` | 187–205 |  | `World.traverse` |
+| `hit` | 194–194 |  |  |
+| `World.floorBelow` | 208–211 |  | `World.solid` |
+| `World.clone` | 213–218 |  |  |
+| `pointBlockDist` | 223–228 | 2 |  |
+| `blockTargetable` | 243–253 | 2 | `World.solid`, `World.traverse` |
+| `entityBox` | 255–264 | 4 |  |
+| `boxesIntersect` | 266–268 | 2 |  |
+| `segmentBoxT` | 271–291 | 2 |  |
+
+## modules/warden-killer/src/warden.js · 684 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `Warden.constructor` | 28–68 |  | `Warden.setMem` |
+| `Warden.setMem` | 71–74 | 13 |  |
+| `Warden.has` | 76–78 | 16 |  |
+| `Warden.get` | 80–82 |  |  |
+| `Warden.erase` | 84–87 | 8 |  |
+| `Warden.forget` | 89–96 | 1 |  |
+| `Warden.x` | 99–101 |  |  |
+| `Warden.y` | 103–105 |  |  |
+| `Warden.z` | 107–109 |  |  |
+| `Warden.eyeY` | 111–113 | 2 |  |
+| `Warden.box` | 115–117 | 1 |  |
+| `Warden.isDiggingOrEmerging` | 119–121 | 2 |  |
+| `Warden.isAngry` | 123–125 | 4 |  |
+| `Warden.canTarget` | 127–129 | 8 |  |
+| `Warden.hasTarget` | 131–133 | 1 | `Warden.has` |
+| `Warden.maxFallDistance` | 136–142 | 1 | `Warden.hasTarget` |
+| `Warden.inMeleeRange` | 145–150 | 1 | `Warden.box`, `voxel.js:boxesIntersect` |
+| `Warden.canSee` | 153–161 | 1 | `Warden.eyeY` |
+| `Warden.increaseAngerAt` | 164–171 | 4 | `Warden.canTarget`, `Warden.has`, `Warden.setMem` |
+| `Warden.tickAnger` | 173–177 | 1 | `Warden.canTarget` |
+| `Warden.setAttackTarget` | 179–185 | 2 | `Warden.erase`, `Warden.setMem` |
+| `Warden.setDisturbanceLocation` | 191–197 | 2 | `Warden.eraseWalk`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
+| `Warden.eraseWalk` | 199–203 | 5 |  |
+| `Warden.onReceiveVibration` | 207–235 | 1 | `Warden.canTarget`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.isAngry`, `Warden.setDisturbanceLocation`, `Warden.setMem` |
+| `Warden.hurt` | 241–276 |  | `Warden.has`, `Warden.increaseAngerAt`, `Warden.isDiggingOrEmerging`, `Warden.setAttackTarget` |
+| `Warden.tick` | 279–292 |  | `Warden.forget`, `Warden.navigate`, `Warden.onReceiveVibration`, `Warden.runBrain`, `Warden.sense`, `Warden.tickAnger`, `Warden.updateActivity` |
+| `Warden.sense` | 295–309 | 1 | `Warden.erase`, `Warden.setMem` |
+| `Warden.startBehavior` | 311–346 | 2 | `Warden.eraseWalk`, `Warden.increaseAngerAt`, `Warden.setMem` |
+| `Warden.stopBehavior` | 348–382 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.increaseAngerAt`, `Warden.setAttackTarget`, `Warden.setDisturbanceLocation`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.canStillUse` | 384–388 | 1 | `Warden.canTarget`, `Warden.has` |
+| `Warden.tickBehavior` | 390–407 | 1 | `Warden.canTarget`, `Warden.eyeY`, `Warden.has`, `Warden.setMem`, `mechanics.js:closerThan` |
+| `Warden.runBrain` | 409–445 | 1 | `Warden.canStillUse`, `Warden.fightBehaviors`, `Warden.goToDisturbance`, `Warden.has`, `Warden.idleRunOne`, `Warden.setRoarTarget`, `Warden.startBehavior`, `Warden.stopBehavior`, `Warden.tickBehavior`, `Warden.tryToSniff` |
+| `Warden.setRoarTarget` | 447–453 | 1 | `Warden.canTarget`, `Warden.erase`, `Warden.has`, `Warden.isAngry`, `Warden.setMem` |
+| `Warden.tryToSniff` | 455–463 | 1 | `Warden.eraseWalk`, `Warden.has`, `Warden.setMem` |
+| `Warden.idleRunOne` | 466–482 | 1 | `Warden.has`, `Warden.randomLandPos` |
+| `Warden.randomLandPos` | 485–504 | 1 |  |
+| `Warden.goToDisturbance` | 506–519 | 1 | `Warden.has` |
+| `Warden.fightBehaviors` | 521–557 | 1 | `Warden.canSee`, `Warden.canTarget`, `Warden.erase`, `Warden.eraseWalk`, `Warden.has`, `Warden.inMeleeRange`, `Warden.isAngry`, `Warden.setMem`, `Warden.startBehavior`, `mechanics.js:closerThan` |
+| `Warden.updateActivity` | 559–574 | 1 | `Warden.erase`, `Warden.has` |
+| `Warden.walkTargetBlock` | 577–579 | 3 |  |
+| `Warden.reachedWalk` | 581–585 | 1 | `Warden.walkTargetBlock` |
+| `Warden.computePath` | 587–609 | 1 | `Warden.erase`, `Warden.has`, `Warden.maxFallDistance`, `Warden.setMem`, `Warden.walkTargetBlock` |
+| `Warden.navDone` | 611–613 | 1 |  |
+| `Warden.navigate` | 615–664 | 1 | `Warden.computePath`, `Warden.erase`, `Warden.eraseWalk`, `Warden.isDiggingOrEmerging`, `Warden.navDone`, `Warden.reachedWalk`, `Warden.walkTargetBlock` |
+| `Warden.observe` | 667–682 |  |  |
+
+## modules/warden-killer/src/warmup.js · 31 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `warmup` | 18–30 | 1 |  |
+
+## modules/warden-killer/src/weights-format.js · 31 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseWeights` | 13–25 | 1 | `controller.js:clampParams` |
+| `makeWeights` | 28–30 |  | `controller.js:clampParams` |
+
+## modules/warden-killer/src/weights.js · 34 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `loadWeights` | 19–33 | 2 | `weights-format.js:parseWeights` |
+
+## modules/warden-killer/tactic/index.js · 18 строк
+
+_нет функций_
+
+## modules/warden-killer/tactic/tactic.js · 401 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `prepareTactic` | 52–75 | 1 | `warmup.js:warmup` |
+| `isPrepared` | 78–80 | 1 |  |
+| `findWarden` | 83–97 | 1 |  |
+| `checkLoadout` | 104–123 | 1 | `hasInfinity`, `mineflayer.js:countInventory`, `protocol-fix.js:potionWireCheck` |
+| `hasInfinity` | 125–127 | 1 | `mineflayer.js:enchantLevel` |
+| `WardenTactic.constructor` | 147–164 |  | `weights.js:loadWeights` |
+| `WardenTactic.prepare` | 167–169 | 1 | `prepareTactic` |
+| `WardenTactic.canEngage` | 176–189 | 1 | `checkLoadout`, `findWarden` |
+| `WardenTactic.engage` | 198–217 |  | `WardenTactic.begin`, `WardenTactic.canEngage`, `WardenTactic.prepare`, `isPrepared` |
+| `WardenTactic.abort` | 220–224 |  | `WardenTactic.finish` |
+| `WardenTactic.status` | 227–237 |  |  |
+| `WardenTactic.begin` | 240–305 | 1 | `WardenTactic.finish`, `WardenTactic.onTick`, `WardenTactic.pause`, `WardenTactic.resume`, `mineflayer.js:countInventory`, `mineflayer.js:poseOf`, `on` |
+| `on` | 277–280 | 1 |  |
+| `WardenTactic.onTick` | 307–334 | 1 | `WardenTactic.finish`, `mineflayer.js:poseOf` |
+| `WardenTactic.finish` | 336–384 | 3 | `WardenTactic.resume`, `mineflayer.js:countInventory` |
+| `WardenTactic.pause` | 386–394 | 1 |  |
+| `WardenTactic.resume` | 396–399 | 2 |  |
+
+## modules/warden-killer/tactic/testing.js · 16 строк
+
+_нет функций_
+
+## modules/warden-killer/test/adapter.test.mjs · 382 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `physicsDir` | 15–20 |  |  |
+| `angle` | 22–22 |  |  |
+| `scripted` | 25–32 |  |  |
+| `run` | 34–36 |  |  |
+| `toLocal` | 39–39 |  |  |
+| `placeCell` | 42–54 |  |  |
+| `potion` | 75–75 |  |  |
+| `enchants` | 99–101 |  |  |
+| `finish` | 145–148 |  |  |
+| `near` | 180–180 |  |  |
+
+## modules/warden-killer/test/controller.test.mjs · 118 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `shootable` | 66–66 |  |  |
+| `sum` | 95–95 |  |  |
+
+## modules/warden-killer/test/dig-fix.test.mjs · 281 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `componentItem` | 11–21 |  | `enchants` |
+| `enchants` | 17–19 | 1 |  |
+| `recordingBlock` | 24–35 |  | `digTime` |
+| `digTime` | 28–33 | 2 |  |
+| `stubBot` | 38–62 |  | `digTime` |
+| `digTime` | 49–60 | 2 |  |
+| `enchants` | 83–85 | 1 |  |
+| `theirs` | 157–157 |  |  |
+| `digTime` | 180–182 | 2 |  |
+| `mfDigTime` | 180–182 |  |  |
+
+## modules/warden-killer/test/evalpool.test.mjs · 34 строк
+
+_нет функций_
+
+## modules/warden-killer/test/learn.test.mjs · 84 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `f` | 10–10 |  |  |
+| `run` | 11–18 |  |  |
+| `win` | 37–37 |  | `learn.js:episodeScore` |
+| `evaluate` | 64–71 |  |  |
+
+## modules/warden-killer/test/physics.test.mjs · 160 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flat` | 7–11 |  |  |
+| `settle` | 13–15 | 1 |  |
+| `speedOver` | 17–22 |  |  |
+| `mk` | 26–30 |  | `settle` |
+
+## modules/warden-killer/test/planner.test.mjs · 167 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `analysis` | 10–14 |  |  |
+| `rInDisk` | 111–117 | 1 |  |
+| `safe` | 128–131 |  | `rInDisk` |
+
+## modules/warden-killer/test/protocol-fix.test.mjs · 133 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `protocolFixture` | 11–31 | 1 |  |
+| `names` | 32–32 |  | `protocol-fix.js:potionContentsFields` |
+| `mod` | 49–52 |  |  |
+| `parsePacketBuffer` | 85–88 |  |  |
+| `parsePacketBuffer` | 93–95 |  |  |
+| `mk` | 110–117 |  | `protocolFixture` |
+| `parsePacketBuffer` | 121–123 |  |  |
+
+## modules/warden-killer/test/tactic.test.mjs · 399 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `closure` | 19–38 |  |  |
+| `warm` | 42–45 |  |  |
+| `FakeBot.constructor` | 155–167 |  |  |
+| `FakeBot.clearControlStates` | 168–170 |  |  |
+| `it` | 173–175 | 1 |  |
+| `defaultItems` | 177–179 |  | `it` |
+| `StubAdapter.constructor` | 182–190 |  |  |
+| `StubAdapter.start` | 191–194 |  |  |
+| `StubAdapter.stop` | 195–197 |  |  |
+| `StubAdapter.timing` | 198–200 |  |  |
+| `stubTactic` | 203–216 |  |  |
+| `ticks` | 218–220 |  |  |
+| `start` | 314–316 |  |  |
+| `run` | 359–365 |  |  |
+
+## modules/warden-killer/test/warden.test.mjs · 87 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `flatWorld` | 10–14 | 1 |  |
+| `flatArena` | 16–18 |  | `flatWorld` |
+| `land` | 74–80 |  | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
+
+## scripts/bench/app-mock.js · 236 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `now` | 8–8 | 2 |  |
+| `emit` | 10–13 | 2 |  |
+| `live` | 40–62 | 1 |  |
+| `botStatus` | 63–70 | 1 | `live`, `now` |
+| `ok` | 86–86 |  |  |
+| `setLink` | 90–94 |  | `emit` |
+| `bridgeBatch` | 107–122 | 1 |  |
+| `on` | 155–160 |  |  |
+| `start` | 169–196 |  | `botStatus`, `bridgeBatch`, `emit`, `every`, `now`, `stop` |
+| `every` | 171–184 | 1 |  |
+| `stop` | 197–199 | 1 |  |
+| `begin` | 205–218 |  |  |
+| `loop` | 211–216 |  |  |
+| `end` | 219–222 |  |  |
+
+## scripts/bench/app-renderer-bench.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 26–29 |  |  |
+| `setup` | 44–48 | 1 |  |
+| `setup` | 55–62 | 1 |  |
+| `setup` | 68–72 | 1 |  |
+| `r2` | 76–76 | 2 |  |
+| `cdpMetrics` | 78–81 | 1 |  |
+| `runScenario` | 83–108 | 1 | `busy`, `cdpMetrics`, `r2`, `setup`, `stats.js:summarize` |
+| `busy` | 96–96 | 1 | `r2` |
+| `runBench` | 110–131 |  | `runScenario`, `serve.mjs:startStaticServer` |
+
+## scripts/bench/chaos-stream.mjs · 432 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha` | 58–58 |  |  |
+| `round` | 59–59 | 2 |  |
+| `sum` | 60–60 | 3 |  |
+| `mean` | 61–61 | 1 | `sum` |
+| `sorted` | 62–62 | 2 |  |
+| `q` | 63–63 | 2 |  |
+| `add` | 64–67 | 2 |  |
+| `binomTail` | 70–79 |  |  |
+| `digest` | 82–83 |  |  |
+| `summarize` | 123–170 |  | `add`, `sum` |
+| `opt` | 175–178 |  |  |
+| `pool` | 211–225 |  |  |
+| `totalsOf` | 243–295 |  | `add`, `mean`, `q`, `round`, `sorted`, `sum` |
+| `st` | 356–359 |  | `q`, `round`, `sorted` |
+
+## scripts/bench/character-engine.mjs · 228 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arg` | 29–32 | 2 |  |
+| `has` | 33–33 |  |  |
+| `scenario` | 40–61 | 1 |  |
+| `offline` | 63–160 |  | `arg`, `scenario` |
+| `live` | 162–210 |  | `arg` |
+
+## scripts/bench/director-hunter.mjs · 785 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha` | 74–74 | 3 |  |
+| `round` | 75–75 | 11 |  |
+| `mean` | 76–76 | 5 |  |
+| `sum` | 77–77 | 10 |  |
+| `workerMain` | 81–153 |  | `scenario`, `swap`, `timing` |
+| `systemB` | 84–84 | 1 |  |
+| `scenario` | 86–107 | 1 | `sha` |
+| `swap` | 108–118 | 1 | `h`, `run`, `slim` |
+| `run` | 109–109 | 1 | `hunter.js:runSession` |
+| `h` | 115–115 | 1 | `sha`, `systemB` |
+| `slim` | 116–116 | 1 |  |
+| `timing` | 119–142 | 1 | `hunter.js:runSession`, `round`, `sum` |
+| `Pool.constructor` | 159–169 |  | `Pool.spawn` |
+| `Pool.spawn` | 171–186 | 2 | `Pool.finish`, `Pool.pump` |
+| `Pool.run` | 188–196 | 1 | `Pool.pump` |
+| `Pool.pump` | 198–207 | 3 |  |
+| `Pool.finish` | 209–227 | 1 | `Pool.pump`, `Pool.spawn` |
+| `Pool.close` | 229–232 | 1 |  |
+| `erfc` | 238–245 | 1 |  |
+| `normalP` | 248–248 | 1 | `erfc` |
+| `signTest` | 251–263 | 2 | `sum` |
+| `ranks` | 265–275 | 1 |  |
+| `pearson` | 277–290 | 1 | `sum` |
+| `spearman` | 292–292 | 1 | `pearson`, `ranks` |
+| `fisherZ` | 294–294 | 1 |  |
+| `quantiles` | 296–299 | 1 | `q` |
+| `q` | 297–297 | 1 |  |
+| `share` | 303–306 | 1 | `sum` |
+| `armSummary` | 309–327 | 1 | `at`, `mean`, `round`, `sum` |
+| `at` | 310–310 | 1 | `f`, `mean`, `round` |
+| `pairedTests` | 330–375 |  | `late`, `mean`, `rew`, `round`, `signTest` |
+| `rew` | 331–331 | 1 |  |
+| `late` | 332–332 | 1 | `mean` |
+| `adaptation` | 377–414 | 1 | `armSummary`, `sum` |
+| `counterTable` | 417–461 | 1 | `cell`, `round`, `shareTop` |
+| `cell` | 418–418 | 1 |  |
+| `shareTop` | 445–448 | 1 | `round`, `sum` |
+| `matrixSummary` | 467–492 | 1 | `round`, `sum` |
+| `seedDifference` | 496–563 | 1 | `fisherZ`, `mean`, `normalP`, `round`, `share`, `signTest`, `spearman`, `sum` |
+| `timingStats` | 567–610 |  | `quantiles`, `r4`, `round`, `sum` |
+| `r4` | 584–584 | 1 | `round` |
+| `main` | 614–781 |  | `Pool.close`, `Pool.run`, `adaptation`, `counterTable`, `f`, `matrixSummary`, `opt`, `progress`, `round`, `seedDifference` +2 |
+| `opt` | 616–619 | 1 |  |
+| `progress` | 627–636 | 1 |  |
+| `slowSet` | 678–678 | 1 |  |
+| `f` | 746–746 | 2 |  |
+
+## scripts/bench/hardcore-governor.mjs · 404 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha` | 56–56 |  |  |
+| `round` | 57–57 | 3 |  |
+| `mean` | 58–58 | 2 |  |
+| `sorted` | 59–59 | 2 |  |
+| `q` | 60–60 | 2 |  |
+| `add` | 61–64 | 2 |  |
+| `digest` | 67–67 |  |  |
+| `strip` | 139–141 |  |  |
+| `opt` | 146–149 |  |  |
+| `flag` | 150–150 |  |  |
+| `pool` | 168–182 |  |  |
+| `key` | 198–198 |  |  |
+| `famStats` | 203–222 |  | `add`, `mean`, `q`, `round`, `sorted` |
+| `top` | 231–231 |  |  |
+| `total` | 239–256 |  | `add`, `round` |
+| `sum` | 322–333 |  | `mean`, `q`, `round`, `sorted` |
+| `pct` | 352–352 |  |  |
+
+## scripts/bench/linux-overlay.mjs · 381 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 40–43 |  |  |
+| `sleep` | 63–63 | 1 |  |
+| `secret` | 64–64 | 1 |  |
+| `pct` | 66–69 | 1 |  |
+| `cdpMetrics` | 71–74 | 2 |  |
+| `pluginEmulator` | 77–174 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
+| `chaosSent` | 160–162 | 1 |  |
+| `startEvents` | 163–165 | 2 |  |
+| `stopEvents` | 166–168 | 2 |  |
+| `close` | 169–172 | 3 |  |
+| `donationFeed` | 177–202 | 1 | `one`, `sent`, `stop` |
+| `one` | 181–184 | 1 |  |
+| `sent` | 195–197 | 1 |  |
+| `stop` | 198–200 | 2 |  |
+| `runLinuxOverlay` | 204–299 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
+| `busy` | 257–257 | 2 |  |
+| `redactUrl` | 302–306 | 1 |  |
+| `runExternal` | 309–340 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
+| `busy` | 328–328 | 2 |  |
+
+## scripts/bench/serve.mjs · 70 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startStaticServer` | 25–69 | 2 |  |
+
+## scripts/bench/stress-60fps.mjs · 146 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 35–38 |  |  |
+| `cdpMetrics` | 43–46 | 1 |  |
+| `overlayQuery` | 56–66 | 1 |  |
+| `runStress` | 68–109 |  | `busy`, `cdpMetrics`, `overlayQuery`, `serve.mjs:startStaticServer` |
+| `busy` | 86–86 | 1 |  |
+
+## scripts/bench/warden-adapter.mjs · 172 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 56–59 |  |  |
+| `q` | 97–97 |  |  |
+| `mean` | 98–98 |  |  |
+
+## scripts/bench/warden-train.mjs · 150 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 27–30 | 1 |  |
+| `summarizeRuns` | 33–55 | 1 | `mean`, `q` |
+| `q` | 38–38 | 1 |  |
+| `mean` | 39–39 | 1 |  |
+| `selectModel` | 58–60 | 1 |  |
+| `main` | 62–142 |  | `evaluate`, `learn.js:train`, `opt`, `selectModel`, `summarizeRuns` |
+| `evaluate` | 76–79 | 1 |  |
+
+## scripts/bench/warden-validate.mjs · 235 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 26–29 | 1 |  |
+| `quantiles` | 44–48 | 2 |  |
+| `round` | 50–50 | 3 |  |
+| `outcomeStats` | 53–105 | 2 | `mean`, `quantiles`, `round`, `sum`, `totals` |
+| `sum` | 64–64 | 2 |  |
+| `mean` | 65–65 | 1 | `sum` |
+| `totals` | 66–70 | 1 |  |
+| `groupBy` | 107–116 | 1 | `outcomeStats` |
+| `timingStats` | 119–154 |  | `quantiles`, `round` |
+| `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
+
+## scripts/bridge-token.mjs · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 20–23 |  |  |
+
+## scripts/check-invariants.mjs · 210 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rel` | 38–38 |  |  |
+| `git` | 39–39 |  |  |
+| `walk` | 41–50 |  |  |
+| `isCode` | 52–52 |  |  |
+| `stripCommentsAndStrings` | 55–60 |  |  |
+| `check` | 63–63 |  |  |
+| `runChecks` | 185–199 |  |  |
+
+## scripts/donation-emulator.mjs · 145 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `parseArgs` | 31–43 | 1 |  |
+| `rng` | 46–55 | 1 |  |
+| `need` | 57–61 | 1 |  |
+| `donation` | 63–74 | 1 |  |
+| `emulate` | 77–89 | 1 | `adapters.test.mjs:fetch` |
+| `report` | 91–96 | 1 |  |
+| `main` | 98–134 |  | `donation`, `emulate`, `env.js:loadEnv`, `need`, `parseArgs`, `persona.js:r`, `report`, `rng`, `token.js:issueToken` |
+
+## scripts/e2e/app-electron.mjs · 328 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `main` | 90–314 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `stats.js:summarize` |
+| `loop` | 126–136 |  |  |
+
+## scripts/e2e/app-paper.mjs · 248 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `healthMode` | 73–86 | 2 | `adapters.test.mjs:fetch`, `paper-it.mjs:sleep` |
+| `botView` | 89–97 | 1 |  |
+| `main` | 99–227 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:ui`, `healthMode`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until` +2 |
+| `switchMode` | 128–132 | 1 | `electron-harness.mjs:switchServerMode`, `healthMode` |
+
+## scripts/e2e/electron-harness.mjs · 223 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `electronBinary` | 24–29 | 2 |  |
+| `r2` | 31–31 | 1 |  |
+| `cliArgs` | 33–39 |  |  |
+| `opt` | 34–37 |  |  |
+| `assertBuilt` | 41–52 |  | `electronBinary` |
+| `makeChecks` | 55–63 |  |  |
+| `check` | 57–61 | 1 |  |
+| `launchApp` | 66–107 | 2 | `close`, `electronBinary`, `onConsole` |
+| `onConsole` | 78–80 | 1 |  |
+| `close` | 102–105 | 1 |  |
+| `ui` | 110–136 | 2 | `choose`, `field`, `shot` |
+| `esc` | 111–111 | 1 |  |
+| `field` | 112–112 | 2 | `esc` |
+| `choose` | 124–127 | 1 | `field` |
+| `shot` | 130–134 | 2 |  |
+| `connectLive` | 139–163 | 2 |  |
+| `sendChaos` | 166–176 | 1 |  |
+| `switchServerMode` | 183–192 | 2 | `serverModeShown` |
+| `serverModeShown` | 195–201 | 3 |  |
+| `finish` | 204–222 |  | `check` |
+
+## scripts/gen-code-map.mjs · 495 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `maskSource` | 35–121 | 1 | `blank`, `scanRegex` |
+| `blank` | 38–40 | 1 |  |
+| `scanRegex` | 123–140 | 1 |  |
+| `lineStarts` | 142–146 | 1 |  |
+| `lineOf` | 148–157 | 2 |  |
+| `matchClose` | 159–170 | 1 |  |
+| `expressionEnd` | 173–184 | 1 |  |
+| `skipSpaces` | 186–189 | 2 |  |
+| `bodyAfterParams` | 192–212 | 1 | `skipSpaces` |
+| `parseImports` | 214–238 | 1 |  |
+| `analyzeFile` | 241–346 | 1 | `add`, `bodyAfterParams`, `expressionEnd`, `lineOf`, `lineStarts`, `maskSource`, `matchClose`, `ownerAt`, `parseImports`, `skipSpaces` |
+| `add` | 247–261 | 1 | `lineOf` |
+| `ownerAt` | 269–273 | 1 |  |
+| `walk` | 348–357 | 1 |  |
+| `resolveSpec` | 359–365 | 1 |  |
+| `buildMap` | 367–428 | 1 | `analyzeFile`, `rel`, `resolveSpec`, `walk` |
+| `rel` | 386–386 | 1 |  |
+| `renderMarkdown` | 430–460 | 1 |  |
+| `main` | 462–490 |  | `buildMap`, `renderMarkdown` |
+
+## scripts/pack-warden-tactic.mjs · 187 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `posix` | 30–30 | 2 |  |
+| `packClosure` | 36–63 | 1 | `posix` |
+| `sha256` | 65–67 | 1 |  |
+| `sourceCommit` | 69–75 | 1 |  |
+| `readme` | 77–106 | 1 |  |
+| `pack` | 112–162 | 1 | `packClosure`, `posix`, `readme`, `sha256`, `sourceCommit` |
+| `main` | 164–184 |  | `opt`, `pack` |
+| `opt` | 166–169 | 1 |  |
+
+## scripts/serve-overlay.mjs · 30 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `stop` | 27–27 |  |  |
+
+## scripts/show-service.mjs · 50 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 19–22 |  |  |
+| `stamp` | 38–38 | 1 |  |
+| `stop` | 41–47 |  | `stamp` |
+
+## scripts/test/dig-fix-real.test.mjs · 124 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `setup` | 18–50 |  |  |
+| `ench` | 25–25 | 1 |  |
+| `item` | 26–27 |  | `ench` |
+| `block` | 28–32 |  |  |
+
+## scripts/test/donation-emulator.test.mjs · 78 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 14–18 |  |  |
+
+## scripts/test/gen-code-map.test.mjs · 64 строк
+
+_нет функций_
+
+## scripts/test/pack-warden-tactic.test.mjs · 88 строк
+
+_нет функций_
+
+## scripts/test/protocol-fix-wire.test.mjs · 72 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 53–53 |  |  |
+
+## server-pack/scripts/demo-director.mjs · 217 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `llmEnv` | 36–45 | 1 |  |
+| `st0` | 47–47 | 1 |  |
+| `sayer` | 48–48 | 1 |  |
+| `main` | 50–212 |  | `director-stress.mjs:bootServer`, `director-stress.mjs:botSees`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `llmEnv`, `opt`, `paper-it.mjs:paperBuild` +8 |
+| `opt` | 52–55 | 1 |  |
+| `stopFight` | 81–81 | 1 |  |
+| `stop` | 85–107 | 1 | `paper-it.mjs:until`, `stopFight` |
+
+## server-pack/scripts/director-stress.mjs · 734 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `vec3` | 48–48 | 1 |  |
+| `IMMORTAL` | 71–76 | 1 |  |
+| `r1` | 78–78 | 4 |  |
+| `r2` | 79–79 | 2 |  |
+| `stat` | 80–84 | 1 | `f`, `stats.js:percentile` |
+| `f` | 82–82 | 1 |  |
+| `spread` | 85–85 | 1 | `stats.js:percentile` |
+| `bootServer` | 90–110 | 2 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
+| `pluginStats` | 113–121 | 2 |  |
+| `locateBiome` | 124–129 | 1 |  |
+| `probe` | 138–155 | 1 | `at`, `floor`, `open`, `vec3` |
+| `at` | 140–140 | 1 |  |
+| `open` | 141–141 | 1 |  |
+| `floor` | 142–142 | 2 |  |
+| `flood` | 158–181 | 2 | `key` |
+| `key` | 159–159 | 1 |  |
+| `openest` | 184–197 | 1 |  |
+| `teleport` | 199–204 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
+| `pickSurface` | 207–237 | 1 | `flood` |
+| `placeStreamer` | 246–308 | 2 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
+| `botSees` | 313–321 | 2 |  |
+| `streamerFights` | 324–346 | 2 |  |
+| `streamerBot` | 349–367 | 2 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
+| `arm` | 351–353 | 1 | `IMMORTAL` |
+| `hangingLlm` | 372–390 | 1 | `close`, `requests` |
+| `requests` | 381–383 | 1 |  |
+| `close` | 384–388 | 3 |  |
+| `startDirectorService` | 393–458 | 2 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `close` | 452–456 | 3 |  |
+| `lastTel` | 462–462 | 1 |  |
+| `tickRate` | 465–470 | 2 |  |
+| `settle` | 473–486 | 1 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
+| `diffMap` | 488–495 | 1 |  |
+| `runScene` | 498–601 | 1 | `botSees`, `check`, `close`, `diffMap`, `hangingLlm`, `lastTel`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `placeStreamer`, `pluginStats` +9 |
+| `stopFight` | 512–512 | 1 |  |
+| `hostInfo` | 605–622 | 1 |  |
+| `main` | 624–728 |  | `bootServer`, `check`, `hostInfo`, `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:until`, `r1`, `scene`, `streamerBot` +2 |
+| `opt` | 626–629 | 1 |  |
+| `check` | 647–650 | 3 |  |
+| `scene` | 680–690 | 1 | `check`, `runScene` |
+
+## server-pack/scripts/donations-e2e.mjs · 558 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `stat` | 44–49 | 1 | `q` |
+| `q` | 47–47 | 1 |  |
+| `main` | 51–550 |  | `api`, `check`, `donationEv`, `hotbar`, `lat`, `opt`, `paper-it.mjs:connectBot`, `paper-it.mjs:freePort`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar` +10 |
+| `opt` | 53–56 | 1 |  |
+| `check` | 66–69 | 1 |  |
+| `lat` | 71–71 | 2 |  |
+| `api` | 168–173 | 3 | `adapters.test.mjs:fetch` |
+| `state` | 174–174 | 1 | `api` |
+| `waitFeed` | 175–175 | 2 | `paper-it.mjs:until` |
+| `donationEv` | 176–176 | 2 | `waitFeed` |
+| `timedEv` | 178–182 | 1 | `donationEv`, `lat` |
+| `pluginStats` | 183–190 | 1 |  |
+| `sumMap` | 191–191 | 1 |  |
+| `hotbar` | 214–214 | 1 |  |
+
+## server-pack/scripts/fetch-paper.mjs · 68 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fetchPaper` | 25–57 | 1 | `adapters.test.mjs:fetch`, `digest` |
+| `digest` | 40–40 | 1 |  |
+| `opt` | 61–64 |  |  |
+
+## server-pack/scripts/paper-it.mjs · 926 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 71–71 | 14 |  |
+| `until` | 74–82 | 15 | `sleep` |
+| `freePort` | 84–93 | 4 |  |
+| `hdist` | 95–95 | 1 |  |
+| `viewAngle` | 101–109 | 1 |  |
+| `percentile` | 111–117 | 1 |  |
+| `Paper.constructor` | 122–127 |  |  |
+| `Paper.start` | 129–156 | 1 | `persona.js:r` |
+| `onLine` | 143–147 |  |  |
+| `Paper.command` | 158–160 | 3 |  |
+| `Paper.waitLine` | 162–171 | 2 | `until` |
+| `Paper.query` | 174–178 | 1 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 180–187 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 190–196 | 5 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 198–203 | 5 |  |
+| `prepareServer` | 209–254 | 4 | `sub` |
+| `sub` | 245–248 | 1 |  |
+| `connectBot` | 258–286 | 5 | `fail`, `protocol-fix.js:patchMinecraftData` |
+| `fail` | 266–271 | 1 |  |
+| `item` | 288–291 | 2 |  |
+| `hotbar` | 292–292 | 1 | `item` |
+| `sameItems` | 293–293 | 1 |  |
+| `countOf` | 294–294 | 1 |  |
+| `main` | 298–917 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `adapters.test.mjs:fetch`, `check`, `cmd`, `conformance.mjs:runConformance`, `connectBot` +22 |
+| `opt` | 300–303 | 1 |  |
+| `check` | 312–315 | 1 |  |
+| `waitFeed` | 405–405 | 1 | `until` |
+| `cmd` | 425–432 | 1 | `sleep` |
+| `invSnap` | 443–443 | 1 |  |
+| `invIs` | 602–602 | 1 |  |
+| `dctl` | 720–720 | 2 |  |
+| `withFrames` | 722–731 | 1 | `dctl`, `until` |
+| `worst` | 856–856 | 1 |  |
+
+## server-pack/scripts/warden-live.mjs · 594 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `untilAsync` | 42–50 | 1 | `paper-it.mjs:sleep` |
+| `arenaCommands` | 74–126 | 1 | `I`, `same`, `wx`, `wy`, `wz` |
+| `I` | 80–80 | 2 |  |
+| `wx` | 91–91 | 1 |  |
+| `wy` | 92–92 | 1 |  |
+| `wz` | 93–93 | 1 |  |
+| `same` | 104–104 | 1 | `I` |
+| `buildArena` | 129–161 | 1 | `arenaCommands`, `untilAsync` |
+| `compareArena` | 164–200 | 1 |  |
+| `ench` | 209–212 | 1 |  |
+| `loadoutCommands` | 215–240 | 1 | `ench` |
+| `loadoutDiff` | 243–251 | 1 |  |
+| `r1` | 255–255 | 3 |  |
+| `toWorld` | 256–256 | 2 |  |
+| `heldName` | 259–259 | 2 |  |
+| `loggedAdapter` | 262–272 | 2 | `heldName` |
+| `logUses` | 275–293 | 2 | `heldName` |
+| `usesSummary` | 296–300 | 2 |  |
+| `simReference` | 302–343 | 1 | `logUses`, `loggedAdapter`, `toWorld`, `usesSummary` |
+| `onSimTick` | 310–313 |  |  |
+| `runLiveFight` | 354–512 | 2 | `buildArena`, `compareArena`, `loadoutCommands`, `loadoutDiff`, `logUses`, `loggedAdapter`, `paper-it.mjs:until`, `r1`, `simReference`, `toWorld` +1 |
+| `onTick` | 406–427 |  | `r1` |
+| `onStatus` | 428–432 |  |  |
+| `onSpawn` | 434–438 |  | `r1` |
+| `main` | 516–588 |  | `opt`, `paper-it.mjs:connectBot`, `paper-it.mjs:freePort`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:prepareServer`, `paper-it.mjs:sleep`, `runLiveFight`, `token.js:issueToken` |
+| `opt` | 518–521 | 1 |  |

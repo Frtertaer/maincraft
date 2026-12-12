@@ -1,0 +1,2226 @@
+{
+  "paper": "1.21.1-133",
+  "plugin": "MaincraftBridge-0.5.0.jar",
+  "pass": true,
+  "checks": 119,
+  "failed": [],
+  "metrics": {
+    "bootS": 9.7,
+    "paperDoneS": 9.254,
+    "nemesis": {
+      "dist": 18.36,
+      "viewAngleDeg": 60.6
+    },
+    "surge": [
+      {
+        "name": "husk",
+        "dist": 18.31,
+        "ang": 119.3
+      },
+      {
+        "name": "spider",
+        "dist": 18.38,
+        "ang": 67.5
+      },
+      {
+        "name": "husk",
+        "dist": 18.39,
+        "ang": 112.2
+      }
+    ],
+    "moreNemeses": [
+      {
+        "kind": "pillager",
+        "ok": true,
+        "reason": null,
+        "inSight": false,
+        "dist": 18.03,
+        "ang": 109.4
+      },
+      {
+        "kind": "spider",
+        "ok": true,
+        "reason": null,
+        "inSight": false,
+        "dist": 17.69,
+        "ang": 137.3
+      },
+      {
+        "kind": "enderman",
+        "ok": true,
+        "reason": null,
+        "inSight": false,
+        "dist": 17.72,
+        "ang": 163.6
+      }
+    ],
+    "lure": {
+      "fromBot": 14,
+      "fromWarden": 15.4,
+      "wardenToPointStart": 15.5,
+      "wardenToPointAfter": 11.4
+    },
+    "directorTerrain": {
+      "reached": 1024,
+      "chunks": 4,
+      "mainMs": 0.215,
+      "asyncMs": 0.684
+    },
+    "directorEngageMs": 6750,
+    "directorOrphanMs": 3003,
+    "directorPlugin": {
+      "alive": 0,
+      "spawned": 3,
+      "failed": {},
+      "frames": 28,
+      "orders": 2,
+      "paths": 1,
+      "labels": true,
+      "terrainJobs": 1,
+      "terrainMainMaxMs": 0.215,
+      "terrainAsyncLastMs": 0.684,
+      "tickP99Ms": 0.039,
+      "tickMaxMs": 0.082,
+      "frameP99Ms": 5.527,
+      "frameMaxMs": 6.867,
+      "orphaned": 1,
+      "droppedEvents": 0,
+      "errors": 0
+    },
+    "soak": {
+      "mobs": 40,
+      "seconds": 60,
+      "entities": 40,
+      "tps": 20,
+      "bridgeMs": {
+        "p50": 0.116,
+        "p95": 0.281,
+        "p99": 0.383,
+        "max": 0.404
+      },
+      "mspt": {
+        "p50": 1.104,
+        "p95": 1.706,
+        "p99": 1.95,
+        "max": 2.353
+      },
+      "bridgeP99Max30s": 0.434,
+      "msptP99Max30s": 2.633,
+      "worldDeltaPerSec": 20,
+      "worldDeltaKBps": 30.4
+    },
+    "telemetrySamples": 115,
+    "server": {
+      "tps": 20,
+      "mspt": {
+        "p50": 1.07,
+        "p95": 1.669,
+        "p99": 2.319,
+        "max": 10.061
+      },
+      "bridgeMs": {
+        "p50": 0.11,
+        "p95": 0.259,
+        "p99": 0.381,
+        "max": 0.383
+      },
+      "entities": 1,
+      "clients": 2
+    },
+    "controlRttMs": {
+      "p50": 33,
+      "max": 61,
+      "n": 20
+    },
+    "chaos": {
+      "executed": {
+        "nemesis": 4,
+        "boss_mutation": 2,
+        "taunt": 1,
+        "menace_surge": 1,
+        "inventory_curse": 4,
+        "warden_lure": 1
+      },
+      "failed": {
+        "conformance_probe_effect": 2
+      },
+      "errors": 0,
+      "execMaxMs": {
+        "nemesis": 10.822,
+        "boss_mutation": 1.517,
+        "taunt": 5.516,
+        "menace_surge": 6.754,
+        "inventory_curse": 2.074,
+        "warden_lure": 2.901
+      },
+      "execMs": {
+        "nemesis": [
+          10.822,
+          2.102,
+          1.719,
+          1.686
+        ],
+        "boss_mutation": [
+          1.517,
+          0.269
+        ],
+        "taunt": [
+          5.516
+        ],
+        "menace_surge": [
+          6.754
+        ],
+        "inventory_curse": [
+          2.074,
+          0.535,
+          0.849,
+          0.257
+        ],
+        "warden_lure": [
+          2.901
+        ]
+      },
+      "nemesisSpawned": 4,
+      "nemesisInSight": 0,
+      "mutations": 0,
+      "taunts": 0
+    },
+    "warmupMs": {
+      "hub": 11.3,
+      "frames": 4,
+      "effects": 230.9
+    },
+    "worstWindow": {
+      "bridge": {
+        "s": 13.9,
+        "bridgeP99": 6.292,
+        "msptP99": 14.523
+      },
+      "mspt": {
+        "s": 0.9,
+        "bridgeP99": 1.673,
+        "msptP99": 32.671
+      }
+    },
+    "series": [
+      {
+        "s": 0.9,
+        "bridgeP99": 1.673,
+        "msptP99": 32.671
+      },
+      {
+        "s": 1.9,
+        "bridgeP99": 1.673,
+        "msptP99": 31.406
+      },
+      {
+        "s": 2.9,
+        "bridgeP99": 1.653,
+        "msptP99": 28.894
+      },
+      {
+        "s": 3.9,
+        "bridgeP99": 1.632,
+        "msptP99": 26.243
+      },
+      {
+        "s": 4.9,
+        "bridgeP99": 1.611,
+        "msptP99": 23.592
+      },
+      {
+        "s": 5.9,
+        "bridgeP99": 1.59,
+        "msptP99": 20.941
+      },
+      {
+        "s": 6.9,
+        "bridgeP99": 1.569,
+        "msptP99": 18.29
+      },
+      {
+        "s": 7.9,
+        "bridgeP99": 1.679,
+        "msptP99": 18.157
+      },
+      {
+        "s": 8.9,
+        "bridgeP99": 1.679,
+        "msptP99": 18.157
+      },
+      {
+        "s": 9.9,
+        "bridgeP99": 2.224,
+        "msptP99": 18.157
+      },
+      {
+        "s": 10.9,
+        "bridgeP99": 2.224,
+        "msptP99": 14.523
+      },
+      {
+        "s": 11.9,
+        "bridgeP99": 2.224,
+        "msptP99": 14.523
+      },
+      {
+        "s": 12.9,
+        "bridgeP99": 2.224,
+        "msptP99": 14.523
+      },
+      {
+        "s": 13.9,
+        "bridgeP99": 6.292,
+        "msptP99": 14.523
+      },
+      {
+        "s": 14.9,
+        "bridgeP99": 6.292,
+        "msptP99": 14.523
+      },
+      {
+        "s": 15.9,
+        "bridgeP99": 6.292,
+        "msptP99": 14.523
+      },
+      {
+        "s": 16.9,
+        "bridgeP99": 6.292,
+        "msptP99": 14.523
+      },
+      {
+        "s": 17.9,
+        "bridgeP99": 5.073,
+        "msptP99": 11.141
+      },
+      {
+        "s": 18.9,
+        "bridgeP99": 5.073,
+        "msptP99": 10.164
+      },
+      {
+        "s": 19.9,
+        "bridgeP99": 2.71,
+        "msptP99": 9.279
+      },
+      {
+        "s": 20.9,
+        "bridgeP99": 2.71,
+        "msptP99": 9.279
+      },
+      {
+        "s": 21.9,
+        "bridgeP99": 2.834,
+        "msptP99": 11.141
+      },
+      {
+        "s": 22.9,
+        "bridgeP99": 2.834,
+        "msptP99": 11.141
+      },
+      {
+        "s": 23.9,
+        "bridgeP99": 2.68,
+        "msptP99": 11.141
+      },
+      {
+        "s": 24.9,
+        "bridgeP99": 2.68,
+        "msptP99": 5.233
+      },
+      {
+        "s": 25.9,
+        "bridgeP99": 2.68,
+        "msptP99": 5.102
+      },
+      {
+        "s": 26.9,
+        "bridgeP99": 2.68,
+        "msptP99": 5.834
+      },
+      {
+        "s": 27.9,
+        "bridgeP99": 2.68,
+        "msptP99": 15.113
+      },
+      {
+        "s": 28.9,
+        "bridgeP99": 2.189,
+        "msptP99": 15.113
+      },
+      {
+        "s": 29.9,
+        "bridgeP99": 1.205,
+        "msptP99": 15.113
+      },
+      {
+        "s": 30.9,
+        "bridgeP99": 1.205,
+        "msptP99": 15.113
+      },
+      {
+        "s": 31.9,
+        "bridgeP99": 1.171,
+        "msptP99": 9.222
+      },
+      {
+        "s": 32.9,
+        "bridgeP99": 1.171,
+        "msptP99": 9.222
+      },
+      {
+        "s": 33.9,
+        "bridgeP99": 1.171,
+        "msptP99": 9.222
+      },
+      {
+        "s": 34.9,
+        "bridgeP99": 1.292,
+        "msptP99": 22.391
+      },
+      {
+        "s": 35.9,
+        "bridgeP99": 1.477,
+        "msptP99": 22.391
+      },
+      {
+        "s": 36.9,
+        "bridgeP99": 1.477,
+        "msptP99": 10.806
+      },
+      {
+        "s": 37.9,
+        "bridgeP99": 1.292,
+        "msptP99": 7.663
+      },
+      {
+        "s": 38.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 39.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 40.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 41.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 42.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 43.9,
+        "bridgeP99": 3.576,
+        "msptP99": 8.181
+      },
+      {
+        "s": 44.9,
+        "bridgeP99": 3.576,
+        "msptP99": 6.995
+      },
+      {
+        "s": 45.9,
+        "bridgeP99": 1.213,
+        "msptP99": 5.454
+      },
+      {
+        "s": 46.9,
+        "bridgeP99": 1.213,
+        "msptP99": 5.454
+      },
+      {
+        "s": 47.9,
+        "bridgeP99": 1.213,
+        "msptP99": 2.96
+      },
+      {
+        "s": 48.9,
+        "bridgeP99": 0.71,
+        "msptP99": 2.115
+      },
+      {
+        "s": 49.9,
+        "bridgeP99": 0.71,
+        "msptP99": 2.201
+      },
+      {
+        "s": 50.9,
+        "bridgeP99": 0.71,
+        "msptP99": 2.201
+      },
+      {
+        "s": 51.9,
+        "bridgeP99": 0.71,
+        "msptP99": 2.201
+      },
+      {
+        "s": 52.9,
+        "bridgeP99": 0.91,
+        "msptP99": 3.304
+      },
+      {
+        "s": 53.9,
+        "bridgeP99": 0.91,
+        "msptP99": 4.438
+      },
+      {
+        "s": 54.9,
+        "bridgeP99": 0.99,
+        "msptP99": 6.219
+      },
+      {
+        "s": 55.9,
+        "bridgeP99": 1.859,
+        "msptP99": 6.491
+      },
+      {
+        "s": 56.9,
+        "bridgeP99": 1.859,
+        "msptP99": 6.491
+      },
+      {
+        "s": 57.9,
+        "bridgeP99": 1.859,
+        "msptP99": 7.753
+      },
+      {
+        "s": 58.9,
+        "bridgeP99": 1.859,
+        "msptP99": 7.753
+      },
+      {
+        "s": 59.9,
+        "bridgeP99": 0.99,
+        "msptP99": 7.753
+      },
+      {
+        "s": 60.9,
+        "bridgeP99": 0.99,
+        "msptP99": 7.753
+      },
+      {
+        "s": 61.9,
+        "bridgeP99": 0.99,
+        "msptP99": 7.753
+      },
+      {
+        "s": 62.9,
+        "bridgeP99": 0.948,
+        "msptP99": 7.753
+      },
+      {
+        "s": 63.9,
+        "bridgeP99": 0.948,
+        "msptP99": 6.465
+      },
+      {
+        "s": 64.9,
+        "bridgeP99": 0.8,
+        "msptP99": 5.614
+      },
+      {
+        "s": 65.9,
+        "bridgeP99": 0.636,
+        "msptP99": 4.593
+      },
+      {
+        "s": 66.9,
+        "bridgeP99": 0.636,
+        "msptP99": 4.773
+      },
+      {
+        "s": 67.9,
+        "bridgeP99": 0.629,
+        "msptP99": 4.585
+      },
+      {
+        "s": 68.9,
+        "bridgeP99": 0.629,
+        "msptP99": 4.398
+      },
+      {
+        "s": 69.9,
+        "bridgeP99": 0.622,
+        "msptP99": 4.398
+      },
+      {
+        "s": 70.9,
+        "bridgeP99": 0.596,
+        "msptP99": 4.398
+      },
+      {
+        "s": 71.9,
+        "bridgeP99": 0.59,
+        "msptP99": 4.398
+      },
+      {
+        "s": 72.9,
+        "bridgeP99": 0.561,
+        "msptP99": 4.398
+      },
+      {
+        "s": 73.9,
+        "bridgeP99": 0.561,
+        "msptP99": 4.291
+      },
+      {
+        "s": 74.9,
+        "bridgeP99": 0.538,
+        "msptP99": 3.857
+      },
+      {
+        "s": 75.9,
+        "bridgeP99": 0.59,
+        "msptP99": 4.013
+      },
+      {
+        "s": 76.9,
+        "bridgeP99": 0.524,
+        "msptP99": 4.22
+      },
+      {
+        "s": 77.9,
+        "bridgeP99": 0.525,
+        "msptP99": 4.22
+      },
+      {
+        "s": 78.9,
+        "bridgeP99": 0.525,
+        "msptP99": 4.22
+      },
+      {
+        "s": 79.9,
+        "bridgeP99": 0.525,
+        "msptP99": 4.22
+      },
+      {
+        "s": 80.9,
+        "bridgeP99": 0.525,
+        "msptP99": 4.22
+      },
+      {
+        "s": 81.9,
+        "bridgeP99": 0.525,
+        "msptP99": 4.22
+      },
+      {
+        "s": 82.9,
+        "bridgeP99": 0.621,
+        "msptP99": 4.22
+      },
+      {
+        "s": 83.9,
+        "bridgeP99": 0.621,
+        "msptP99": 4.22
+      },
+      {
+        "s": 84.9,
+        "bridgeP99": 0.621,
+        "msptP99": 4.22
+      },
+      {
+        "s": 85.9,
+        "bridgeP99": 0.491,
+        "msptP99": 3.716
+      },
+      {
+        "s": 86.9,
+        "bridgeP99": 0.485,
+        "msptP99": 2.848
+      },
+      {
+        "s": 87.9,
+        "bridgeP99": 0.484,
+        "msptP99": 2.848
+      },
+      {
+        "s": 88.9,
+        "bridgeP99": 0.474,
+        "msptP99": 2.73
+      },
+      {
+        "s": 89.9,
+        "bridgeP99": 0.474,
+        "msptP99": 2.73
+      },
+      {
+        "s": 90.9,
+        "bridgeP99": 0.429,
+        "msptP99": 2.73
+      },
+      {
+        "s": 91.9,
+        "bridgeP99": 0.429,
+        "msptP99": 2.692
+      },
+      {
+        "s": 92.9,
+        "bridgeP99": 0.428,
+        "msptP99": 2.633
+      },
+      {
+        "s": 93.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.633
+      },
+      {
+        "s": 94.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.633
+      },
+      {
+        "s": 95.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.633
+      },
+      {
+        "s": 96.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.397
+      },
+      {
+        "s": 97.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.474
+      },
+      {
+        "s": 98.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.474
+      },
+      {
+        "s": 99.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.474
+      },
+      {
+        "s": 100.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.474
+      },
+      {
+        "s": 101.9,
+        "bridgeP99": 0.434,
+        "msptP99": 2.45
+      },
+      {
+        "s": 102.9,
+        "bridgeP99": 0.407,
+        "msptP99": 2.45
+      },
+      {
+        "s": 103.9,
+        "bridgeP99": 0.407,
+        "msptP99": 2.45
+      },
+      {
+        "s": 104.9,
+        "bridgeP99": 0.404,
+        "msptP99": 2.45
+      },
+      {
+        "s": 105.9,
+        "bridgeP99": 0.404,
+        "msptP99": 2.45
+      },
+      {
+        "s": 106.9,
+        "bridgeP99": 0.404,
+        "msptP99": 2.182
+      },
+      {
+        "s": 107.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.144
+      },
+      {
+        "s": 108.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.143
+      },
+      {
+        "s": 109.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.143
+      },
+      {
+        "s": 110.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.143
+      },
+      {
+        "s": 111.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.143
+      },
+      {
+        "s": 112.9,
+        "bridgeP99": 0.383,
+        "msptP99": 2.094
+      },
+      {
+        "s": 113.9,
+        "bridgeP99": 0.383,
+        "msptP99": 1.95
+      },
+      {
+        "s": 114.9,
+        "bridgeP99": 0.381,
+        "msptP99": 2.319
+      }
+    ],
+    "totalS": 129.2
+  },
+  "all": [
+    {
+      "name": "сервер запустился, плагин слушает мост",
+      "ok": true,
+      "detail": "[06:55:19 INFO]: Time elapsed: 525 ms\n[06:55:19 INFO]: [MaincraftBridge] Enabling MaincraftBridge v0.5.0\n[06:55:20 INFO]: [MaincraftBridge] режим: CLEAN RUN (config)\n[06:55:20 INFO]: [MaincraftBridge] прогрев: хаб 11.3 мс (4 кадров), воздействия 230.9 мс, срез рельефа 2.9 мс\n[06:55:20 INFO]: [MaincraftBridge] мост слушает ws://127.0.0.1:38993/bridge (mc-bridge/1)\n[06:55:20 INFO]: [spark] Starting background profiler...\n[06:55:20 INFO]: Done preparing level \"world\" (2.059s)\n[06:55:20 INFO]: Running delayed init tasks\n[06:55:20 INFO]: Done (9.254s)! For help, type \"help\"\n[06:55:20 INFO]: *************************************************************************************\n[06:55:20 INFO]: This is the first time you're starting this server.\n[06:55:20 INFO]: It's recommended you read our 'Getting Started' documentation for guidance.\n[06:55:20 INFO]: View this and more helpful information here: https://docs.papermc.io/paper/next-steps\n[06:55:20 INFO]: *************************************************************************************\n[06:55:20 INFO]: Timings Reset"
+    },
+    {
+      "name": "Paper загрузил плагин той же версии, что сборка (0.5.0)",
+      "ok": true,
+      "detail": "в plugin.yml: 0.5.0"
+    },
+    {
+      "name": "conformance: чужой токен → закрытие 4401 без welcome",
+      "ok": true,
+      "detail": "{\"code\":4401,\"reason\":\"bad_signature\"}"
+    },
+    {
+      "name": "conformance: чужая версия протокола → 4400",
+      "ok": true,
+      "detail": "{\"code\":4400,\"reason\":\"bad_proto\"}"
+    },
+    {
+      "name": "conformance: роль в hello не совпадает с токеном → 4401",
+      "ok": true,
+      "detail": "{\"code\":4401,\"reason\":\"role_mismatch\"}"
+    },
+    {
+      "name": "conformance: overlay: welcome",
+      "ok": true,
+      "detail": "{\"sessionId\":\"mxk28sfs-1\",\"serverTime\":1797058520680,\"tickRate\":20,\"keyframeEvery\":100,\"role\":\"overlay\",\"mode\":\"clean\",\"channels\":[\"world\",\"bot\",\"warden\",\"director\",\"persona\",\"chaos\",\"mode\",\"donation\"],\"resumed\":false,\"missed\":[]}"
+    },
+    {
+      "name": "conformance: overlay: каналы только из разрешённых роли",
+      "ok": true,
+      "detail": "world,bot,warden,director,persona,chaos,mode,donation"
+    },
+    {
+      "name": "conformance: welcome: режим clean или show, оверлей читает канал mode",
+      "ok": true,
+      "detail": "{\"mode\":\"clean\",\"channels\":[\"world\",\"bot\",\"warden\",\"director\",\"persona\",\"chaos\",\"mode\",\"donation\"]}"
+    },
+    {
+      "name": "conformance: keyframe мира при входе",
+      "ok": true,
+      "detail": "{\"kf\":1,\"part\":0,\"parts\":1,\"entities\":[]}"
+    },
+    {
+      "name": "conformance: ping → pong с тем же id",
+      "ok": true
+    },
+    {
+      "name": "conformance: overlay не управляет: ack forbidden",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-ov-1\",\"ok\":false,\"reason\":\"forbidden\"}"
+    },
+    {
+      "name": "conformance: неизвестный тип → error, соединение живо",
+      "ok": true,
+      "detail": "{\"code\":\"unknown_type\"}"
+    },
+    {
+      "name": "conformance: app: welcome с каналом control",
+      "ok": true,
+      "detail": "world,bot,warden,director,persona,chaos,telemetry,mode,donation,control"
+    },
+    {
+      "name": "conformance: control.mode clean → ack ok",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-m-0\",\"ok\":true,\"reason\":null,\"data\":{\"mode\":\"clean\",\"label\":\"CLEAN RUN\",\"since\":1797058520057,\"source\":\"config\",\"changed\":false}}"
+    },
+    {
+      "name": "conformance: clean: control.chaos и control.director → clean_mode",
+      "ok": true,
+      "detail": "[{\"requestId\":\"conf-c-1\",\"ok\":false,\"reason\":\"clean_mode\"},{\"requestId\":\"conf-c-2\",\"ok\":false,\"reason\":\"clean_mode\"}]"
+    },
+    {
+      "name": "conformance: overlay не переключает режим: forbidden",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-ov-3\",\"ok\":false,\"reason\":\"forbidden\"}"
+    },
+    {
+      "name": "conformance: неизвестный режим → bad_mode",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-m-1\",\"ok\":false,\"reason\":\"bad_mode\"}"
+    },
+    {
+      "name": "conformance: control.mode show → ack и mode.state оверлею",
+      "ok": true,
+      "detail": "[{\"requestId\":\"conf-m-2\",\"ok\":true,\"reason\":null,\"data\":{\"mode\":\"show\",\"label\":\"SHOW MODE\",\"since\":1797058521130,\"source\":\"control\",\"changed\":true}},{\"mode\":\"show\",\"label\":\"SHOW MODE\",\"since\":1797058521130,\"source\":\"control\"}]"
+    },
+    {
+      "name": "conformance: неизвестное воздействие → ack ok:false unknown_effect",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-a-1\",\"ok\":false,\"reason\":\"unknown_effect\"}"
+    },
+    {
+      "name": "conformance: повтор requestId → тот же ack",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-a-1\",\"ok\":false,\"reason\":\"unknown_effect\"} | {\"requestId\":\"conf-a-1\",\"ok\":false,\"reason\":\"unknown_effect\"}"
+    },
+    {
+      "name": "conformance: третья команда подряд → rate_limited",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-a-4\",\"ok\":false,\"reason\":\"rate_limited\"}"
+    },
+    {
+      "name": "conformance: resume той же сессии: resumed true",
+      "ok": true,
+      "detail": "{\"sessionId\":\"mxk28sfs-2\",\"serverTime\":1797058522680,\"tickRate\":20,\"keyframeEvery\":100,\"role\":\"app\",\"mode\":\"show\",\"channels\":[\"world\",\"bot\",\"warden\",\"director\",\"persona\",\"chaos\",\"telemetry\",\"mode\",\"donation\",\"control\"],\"resumed\":true,\"missed\":[]}"
+    },
+    {
+      "name": "conformance: после resume только новые сообщения (seq > lastSeq)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "conformance: режим возвращён как был",
+      "ok": true,
+      "detail": "{\"requestId\":\"conf-m-3\",\"ok\":true,\"reason\":null,\"data\":{\"mode\":\"clean\",\"label\":\"CLEAN RUN\",\"since\":1797058523230,\"source\":\"control\",\"changed\":true}}"
+    },
+    {
+      "name": "conformance: tool: только запрошенный канал telemetry",
+      "ok": true,
+      "detail": "telemetry"
+    },
+    {
+      "name": "conformance: telemetry.server приходит (tps, mspt)",
+      "ok": true,
+      "detail": "{\"tps\":20.02,\"mspt\":{\"p50\":0.541,\"p95\":1.485,\"p99\":15.038,\"max\":18.02},\"msptLast\":[1.25,0.66,0.45,0.3,0.49,0.49,1.17,0.36,0.44,0.52,0.34,0.31,0.33,0.54,0.5,0.45,0.34,1.88,0.77,0.29],\"bridgeMs\":{\"p50\":"
+    },
+    {
+      "name": "conformance: конверт, seq/tick не убывают, кадр ≤ 64 KiB на всех соединениях",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "клиенты моста: tool и app открыты",
+      "ok": true,
+      "detail": {
+        "tool": "open",
+        "app": "open"
+      }
+    },
+    {
+      "name": "bot.status: ник, id, здоровье и позиция как у бота",
+      "ok": true,
+      "detail": {
+        "username": "MaincraftIT",
+        "entityId": 31,
+        "health": 20,
+        "maxHealth": 20,
+        "food": 20,
+        "saturation": 5,
+        "armor": 0,
+        "xpLevel": 0,
+        "position": {
+          "x": 1,
+          "y": -60,
+          "z": 1
+        },
+        "yaw": 0,
+        "dimension": "overworld",
+        "timeOfDay": 6000,
+        "isDay": true,
+        "gameMode": "survival",
+        "eating": false,
+        "inventory": [],
+        "players": [],
+        "curses": []
+      }
+    },
+    {
+      "name": "world.*: игрок-стример с тем же id и позицией (±0.3)",
+      "ok": true,
+      "detail": {
+        "me": {
+          "id": 31,
+          "type": "player",
+          "x": 0.5,
+          "y": -60,
+          "z": 0.5,
+          "yaw": 0,
+          "hp": 20,
+          "maxHp": 20,
+          "flags": 0
+        },
+        "bot": {
+          "x": 0.5,
+          "y": -60,
+          "z": 0.5
+        }
+      }
+    },
+    {
+      "name": "/health: 200, ok, протокол, клиенты",
+      "ok": true,
+      "detail": {
+        "status": 200,
+        "body": {
+          "ok": true,
+          "proto": "mc-bridge/1",
+          "clients": 2,
+          "seq": 13,
+          "tick": 100,
+          "tps": 20.02,
+          "mode": "clean"
+        }
+      }
+    },
+    {
+      "name": "режим при запуске: clean в welcome (app, tool), /health и telemetry.server",
+      "ok": true,
+      "detail": {
+        "app": "clean",
+        "tool": "clean",
+        "health": "clean",
+        "telemetry": "clean"
+      }
+    },
+    {
+      "name": "clean: все 6 воздействий → clean_mode",
+      "ok": true,
+      "detail": "nemesis:clean_mode, menace_surge:clean_mode, taunt:clean_mode, boss_mutation:clean_mode, inventory_curse:clean_mode, warden_lure:clean_mode"
+    },
+    {
+      "name": "clean: control.director → clean_mode",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk28yxs-7",
+        "ok": false,
+        "reason": "clean_mode"
+      }
+    },
+    {
+      "name": "clean: бот не видит новых сущностей, чат и инвентарь без изменений, chaos.event нет",
+      "ok": true,
+      "detail": {
+        "appeared": [],
+        "chat": [],
+        "inv": true
+      }
+    },
+    {
+      "name": "control.mode show: ack ok, mode.state всем (источник control)",
+      "ok": true,
+      "detail": {
+        "ack": {
+          "requestId": "app-mxk2904u-8",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "show",
+            "label": "SHOW MODE",
+            "since": 1797058530080,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "state": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797058530080,
+          "source": "control"
+        }
+      }
+    },
+    {
+      "name": "telemetry.server: mode show",
+      "ok": true,
+      "detail": {
+        "tps": 20.02,
+        "mspt": {
+          "p50": 1.768,
+          "p95": 4.546,
+          "p99": 18.29,
+          "max": 37.601
+        },
+        "msptLast": [
+          2.33,
+          1.61,
+          1.64,
+          1.7,
+          1.54,
+          1.65,
+          1.44,
+          1.7,
+          1.74,
+          1.61,
+          1.9,
+          1.43,
+          1.54,
+          1.36,
+          1.72,
+          1.2,
+          1.44,
+          1.43,
+          1.33,
+          1.57
+        ],
+        "bridgeMs": {
+          "p50": 0.17,
+          "p95": 0.829,
+          "p99": 1.569,
+          "max": 1.674
+        },
+        "players": 1,
+        "entities": 1,
+        "clients": 2,
+        "streamer": "MaincraftIT",
+        "mode": "show",
+        "director": 0
+      }
+    },
+    {
+      "name": "nemesis: ack ok, имя от донатера",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk290el-9",
+        "ok": true,
+        "reason": null,
+        "target": "IT_Donor",
+        "data": {
+          "id": 32,
+          "kind": "vindicator",
+          "x": 16.5,
+          "y": -60,
+          "z": 9.5,
+          "dist": 18.36,
+          "inSight": false,
+          "hp": 48
+        }
+      }
+    },
+    {
+      "name": "nemesis: в кольце 14–24 блока (по ack)",
+      "ok": true,
+      "detail": 18.36
+    },
+    {
+      "name": "nemesis: плагин считает вне взгляда",
+      "ok": true,
+      "detail": false
+    },
+    {
+      "name": "nemesis: здоровье ×2 (поборник 24 → 48)",
+      "ok": true,
+      "detail": 48
+    },
+    {
+      "name": "nemesis: бот видит поборника с тем же id",
+      "ok": true,
+      "detail": {
+        "at": 1797058530446,
+        "id": 32,
+        "name": "vindicator",
+        "uuid": "c2d7beaa-fd1c-4179-b1a1-3758c9e24f41",
+        "pos": {
+          "x": 16.5,
+          "y": -60,
+          "z": 9.5
+        },
+        "botPos": {
+          "x": 0.5,
+          "y": -60,
+          "z": 0.5
+        },
+        "botYaw": 3.141592653589793
+      }
+    },
+    {
+      "name": "nemesis: глазами бота — вне поля зрения (> 60° от взгляда)",
+      "ok": true,
+      "detail": {
+        "ang": 60.64224645720873,
+        "dist": 18.35755975068582
+      }
+    },
+    {
+      "name": "nemesis: глазами бота — в кольце 14–24",
+      "ok": true,
+      "detail": 18.35755975068582
+    },
+    {
+      "name": "nemesis: имя над мобом от донатера",
+      "ok": true,
+      "detail": {
+        "type": "compound",
+        "value": {
+          "color": {
+            "type": "string",
+            "value": "red"
+          },
+          "text": {
+            "type": "string",
+            "value": "IT_Donor"
+          }
+        }
+      }
+    },
+    {
+      "name": "nemesis: в world.* с флагами CHAOS|NEMESIS",
+      "ok": true,
+      "detail": {
+        "id": 32,
+        "type": "vindicator",
+        "x": -0.61,
+        "y": -60,
+        "z": 0.49,
+        "yaw": 209.3,
+        "hp": 48,
+        "maxHp": 48,
+        "flags": 15
+      }
+    },
+    {
+      "name": "nemesis: chaos.event executed (источник, зритель, цель)",
+      "ok": true,
+      "detail": {
+        "id": "app-mxk290el-9",
+        "source": "it",
+        "effect": "nemesis",
+        "amount": null,
+        "viewer": "IT_Donor",
+        "status": "executed",
+        "reason": null,
+        "target": "IT_Donor",
+        "kind": "vindicator"
+      }
+    },
+    {
+      "name": "boss_mutation: ack ok, мутирует немезида",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk290v9-10",
+        "ok": true,
+        "reason": null,
+        "target": "IT_Donor",
+        "data": {
+          "id": 32,
+          "kind": "vindicator",
+          "archetype": "berserker"
+        }
+      }
+    },
+    {
+      "name": "boss_mutation: бот видит свечение (флаг 0x40)",
+      "ok": true
+    },
+    {
+      "name": "boss_mutation: на сервере у моба strength, speed, glowing",
+      "ok": true,
+      "detail": "[{id: \"minecraft:speed\", duration: 397, show_icon: 1b}, {id: \"minecraft:strength\", duration: 397, show_icon: 1b}, {show_particles: 0b, id: \"minecraft:glowing\", duration: 397, show_icon: 0b}]"
+    },
+    {
+      "name": "boss_mutation: моб охотится на стримера (флаг HUNTING)",
+      "ok": true,
+      "detail": {
+        "id": 32,
+        "type": "vindicator",
+        "x": -0.61,
+        "y": -60,
+        "z": 0.49,
+        "yaw": 209.3,
+        "hp": 48,
+        "maxHp": 48,
+        "flags": 15
+      }
+    },
+    {
+      "name": "taunt: немезида подошла ближе 12 блоков",
+      "ok": true,
+      "detail": {
+        "x": 0.502685546875,
+        "y": -60,
+        "z": -1.298583984375
+      }
+    },
+    {
+      "name": "taunt: ack ok, говорит немезида",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk2923a-11",
+        "ok": true,
+        "reason": null,
+        "target": "IT_Donor",
+        "data": {
+          "id": 32,
+          "text": "Привет из интеграционного теста"
+        }
+      }
+    },
+    {
+      "name": "taunt: строка в чате у бота",
+      "ok": true,
+      "detail": "<IT_Donor> Привет из интеграционного теста"
+    },
+    {
+      "name": "taunt: над мобом надпись (text_display рядом с ним)",
+      "ok": true,
+      "detail": {
+        "at": 1797058532590,
+        "id": 33,
+        "name": "text_display",
+        "uuid": "793fed40-966d-45a1-8451-2c7e9b3d97c3",
+        "pos": {
+          "x": 10.900335373365953,
+          "y": -57.44999995231628,
+          "z": 3.900335373365958
+        },
+        "botPos": {
+          "x": 0.5,
+          "y": -60,
+          "z": 0.5
+        },
+        "botYaw": 3.141592653589793
+      }
+    },
+    {
+      "name": "taunt: надпись снята через ~4 с (80 тиков)",
+      "ok": true,
+      "detail": 3997
+    },
+    {
+      "name": "menace_surge: ack ok, spawned = kinds",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29578-12",
+        "ok": true,
+        "reason": null,
+        "target": "squad",
+        "data": {
+          "spawned": 3,
+          "wanted": 3,
+          "kinds": [
+            "husk",
+            "spider",
+            "husk"
+          ]
+        }
+      }
+    },
+    {
+      "name": "menace_surge: бот видит столько же новых мобов",
+      "ok": true,
+      "detail": [
+        "husk",
+        "spider",
+        "husk"
+      ]
+    },
+    {
+      "name": "menace_surge: все в кольце 14–28 и вне взгляда бота",
+      "ok": true,
+      "detail": [
+        {
+          "name": "husk",
+          "dist": 18.31,
+          "ang": 119.3
+        },
+        {
+          "name": "spider",
+          "dist": 18.38,
+          "ang": 67.5
+        },
+        {
+          "name": "husk",
+          "dist": 18.39,
+          "ang": 112.2
+        }
+      ]
+    },
+    {
+      "name": "menace_surge: chaos.event с amount",
+      "ok": true,
+      "detail": {
+        "id": "app-mxk29578-12",
+        "source": "it",
+        "effect": "menace_surge",
+        "amount": 0.3,
+        "viewer": null,
+        "status": "executed",
+        "reason": null,
+        "target": "squad"
+      }
+    },
+    {
+      "name": "boss_mutation: моб убит — событие ended",
+      "ok": true,
+      "detail": {
+        "id": null,
+        "source": "server",
+        "effect": "boss_mutation",
+        "variant": "berserker",
+        "viewer": null,
+        "status": "ended"
+      }
+    },
+    {
+      "name": "nemesis ×3 (pillager, spider, enderman): в кольце 14–24 и вне взгляда бота",
+      "ok": true,
+      "detail": [
+        {
+          "kind": "pillager",
+          "ok": true,
+          "reason": null,
+          "inSight": false,
+          "dist": 18.03,
+          "ang": 109.4
+        },
+        {
+          "kind": "spider",
+          "ok": true,
+          "reason": null,
+          "inSight": false,
+          "dist": 17.69,
+          "ang": 137.3
+        },
+        {
+          "kind": "enderman",
+          "ok": true,
+          "reason": null,
+          "inSight": false,
+          "dist": 17.72,
+          "ang": 163.6
+        }
+      ]
+    },
+    {
+      "name": "/bridge mode clean: mode.state CLEAN RUN, источник command",
+      "ok": true,
+      "detail": {
+        "mode": "clean",
+        "label": "CLEAN RUN",
+        "since": 1797058543582,
+        "source": "command"
+      }
+    },
+    {
+      "name": "переход в clean: бот видит, как исчезли все 3 немезиды",
+      "ok": true,
+      "detail": {
+        "mutation": true,
+        "alive": [
+          "pillager",
+          "spider",
+          "enderman"
+        ],
+        "gone": [
+          "pillager",
+          "spider",
+          "enderman"
+        ]
+      }
+    },
+    {
+      "name": "переход в clean: мутация снята, chaos.event ended с причиной clean_mode",
+      "ok": true,
+      "detail": {
+        "id": null,
+        "source": "server",
+        "effect": "boss_mutation",
+        "variant": "stalker",
+        "viewer": null,
+        "status": "ended",
+        "reason": "clean_mode"
+      }
+    },
+    {
+      "name": "после перехода в clean воздействие снова отклоняется",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29b11-17",
+        "ok": false,
+        "reason": "clean_mode"
+      }
+    },
+    {
+      "name": "обратно в show из приложения",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29b1w-18",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797058544230,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "inventory: предметы выданы",
+      "ok": true
+    },
+    {
+      "name": "rotten_food: ack ok, 3 слота",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29bjy-19",
+        "ok": true,
+        "reason": null,
+        "target": "rotten_food",
+        "data": {
+          "slots": 3,
+          "untilTick": 590
+        }
+      }
+    },
+    {
+      "name": "rotten_food: у бота гнилая плоть в тех же слотах (5+3+7)",
+      "ok": true,
+      "detail": [
+        {
+          "name": "rotten_flesh",
+          "count": 5,
+          "custom": "{\"type\":\"compound\",\"value\":{\"color\":{\"type\":\"string\",\"value\":\"dark_green\"},\"text\":{\"type\":\"string\",\"value\":\"Проклятая еда\"}}}"
+        },
+        {
+          "name": "rotten_flesh",
+          "count": 3,
+          "custom": "{\"type\":\"compound\",\"value\":{\"color\":{\"type\":\"string\",\"value\":\"dark_green\"},\"text\":{\"type\":\"string\",\"value\":\"Проклятая еда\"}}}"
+        },
+        {
+          "name": "golden_apple",
+          "count": 1,
+          "custom": null
+        }
+      ]
+    },
+    {
+      "name": "rotten_food: имя «Проклятая еда»",
+      "ok": true,
+      "detail": {
+        "name": "rotten_flesh",
+        "count": 5,
+        "custom": "{\"type\":\"compound\",\"value\":{\"color\":{\"type\":\"string\",\"value\":\"dark_green\"},\"text\":{\"type\":\"string\",\"value\":\"Проклятая еда\"}}}"
+      }
+    },
+    {
+      "name": "rotten_food: золотое яблоко (защищено) не тронуто",
+      "ok": true
+    },
+    {
+      "name": "rotten_food: bot.status показывает проклятие",
+      "ok": true
+    },
+    {
+      "name": "rotten_food: через 5 с событие ended",
+      "ok": true,
+      "detail": {
+        "id": null,
+        "source": "server",
+        "effect": "inventory_curse",
+        "variant": "rotten_food",
+        "viewer": null,
+        "status": "ended",
+        "player": "MaincraftIT"
+      }
+    },
+    {
+      "name": "rotten_food: еда вернулась в те же слоты и количества",
+      "ok": true,
+      "detail": [
+        {
+          "name": "bread",
+          "count": 5,
+          "custom": null
+        },
+        {
+          "name": "cooked_beef",
+          "count": 3,
+          "custom": null
+        },
+        {
+          "name": "apple",
+          "count": 7,
+          "custom": null
+        }
+      ]
+    },
+    {
+      "name": "inventory: только хлеб ×4",
+      "ok": true
+    },
+    {
+      "name": "rotten_food 60 с: наложено",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29fhv-20",
+        "ok": true,
+        "reason": null,
+        "target": "rotten_food",
+        "data": {
+          "slots": 1,
+          "untilTick": 1792
+        }
+      }
+    },
+    {
+      "name": "rotten_food: выход игрока снимает проклятие — после входа снова хлеб",
+      "ok": true,
+      "detail": {
+        "name": "bread",
+        "count": 4,
+        "custom": null
+      }
+    },
+    {
+      "name": "после входа: bot.status снова идёт, проклятий нет",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "переход в clean посреди проклятия: хлеб ×4 вернулся сразу, ended с причиной clean_mode",
+      "ok": true,
+      "detail": {
+        "rot3": {
+          "requestId": "app-mxk29g8g-21",
+          "ok": true,
+          "reason": null,
+          "target": "rotten_food",
+          "data": {
+            "slots": 1,
+            "untilTick": 1811
+          }
+        },
+        "cleanAck": {
+          "requestId": "app-mxk29gav-22",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797058551030,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "end": {
+          "id": null,
+          "source": "server",
+          "effect": "inventory_curse",
+          "variant": "rotten_food",
+          "viewer": null,
+          "status": "ended",
+          "player": "MaincraftIT",
+          "reason": "clean_mode"
+        }
+      }
+    },
+    {
+      "name": "и снова show",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29gdm-23",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797058551130,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "inventory: хотбар из 7 предметов",
+      "ok": true
+    },
+    {
+      "name": "shuffle_hotbar: ack ok",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29gp4-24",
+        "ok": true,
+        "reason": null,
+        "target": "shuffle_hotbar",
+        "data": {
+          "slots": 5,
+          "untilTick": 743
+        }
+      }
+    },
+    {
+      "name": "shuffle_hotbar: порядок у бота изменился",
+      "ok": true,
+      "detail": 59
+    },
+    {
+      "name": "shuffle_hotbar: булыжник (защищён) не сдвинулся",
+      "ok": true
+    },
+    {
+      "name": "shuffle_hotbar: через 6 с событие ended",
+      "ok": true
+    },
+    {
+      "name": "shuffle_hotbar: после конца порядок как был",
+      "ok": true,
+      "detail": {
+        "before": [
+          "stone_sword",
+          "bow",
+          "arrow",
+          "torch",
+          "oak_planks",
+          "bread",
+          "cobblestone",
+          null,
+          null
+        ],
+        "after": [
+          "stone_sword",
+          "bow",
+          "arrow",
+          "torch",
+          "oak_planks",
+          "bread",
+          "cobblestone",
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "name": "Варден: бот видит призванного Вардена",
+      "ok": true
+    },
+    {
+      "name": "warden.state: present, тот же id, dist ≈ 30",
+      "ok": true,
+      "detail": {
+        "present": true,
+        "id": 43,
+        "anger": 0,
+        "highestAnger": 0,
+        "angerLevel": "calm",
+        "angerTarget": null,
+        "pose": "idle",
+        "dist": 30,
+        "hunting": false,
+        "x": 30.5,
+        "y": -60,
+        "z": 0.5,
+        "boomCharge": null,
+        "darknessIn": null
+      }
+    },
+    {
+      "name": "warden_lure: ack ok, точка ≥ 8 от бота и ≤ 15 от Вардена",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29mel-25",
+        "ok": true,
+        "reason": null,
+        "target": "варден, 14 бл.",
+        "data": {
+          "wardenId": 43,
+          "x": 14.5,
+          "y": -60,
+          "z": 0.5,
+          "fromBot": 14,
+          "fromWarden": 15.4
+        }
+      }
+    },
+    {
+      "name": "warden_lure: точка лежит между ботом и Варденом (глазами бота)",
+      "ok": true,
+      "detail": {
+        "lure": {
+          "wardenId": 43,
+          "x": 14.5,
+          "y": -60,
+          "z": 0.5,
+          "fromBot": 14,
+          "fromWarden": 15.4
+        },
+        "bot": {
+          "x": 0.5,
+          "y": -60,
+          "z": 0.5
+        },
+        "warden": {
+          "x": 25.601318359375,
+          "y": -60,
+          "z": -0.4921875
+        }
+      }
+    },
+    {
+      "name": "warden_lure: Варден пошёл к точке (на ≥ 4 блока ближе за 10 с)",
+      "ok": true,
+      "detail": {
+        "fromBot": 14,
+        "fromWarden": 15.4,
+        "wardenToPointStart": 15.5,
+        "wardenToPointAfter": 11.4
+      }
+    },
+    {
+      "name": "warden.state: Варден исчез — present false",
+      "ok": true
+    },
+    {
+      "name": "director terrain: срез 32×32 плоского мира — весь пол, всё достижимо, высота пола как у ног бота",
+      "ok": true,
+      "detail": {
+        "reason": null,
+        "reached": 1024,
+        "chunks": 4,
+        "mainMs": 0.215,
+        "asyncMs": 0.684,
+        "y": -60
+      }
+    },
+    {
+      "name": "director frame: кадавр (husk, днём не горит) появился, id сущности в ack",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29owi-27",
+        "ok": true,
+        "reason": null,
+        "target": "director",
+        "data": {
+          "spawned": [
+            {
+              "did": 1,
+              "id": 45
+            }
+          ],
+          "failed": [],
+          "missing": [],
+          "alive": 1,
+          "events": [],
+          "dirty": false
+        }
+      }
+    },
+    {
+      "name": "director: бот видит моба Директора там, где просили (±1.5)",
+      "ok": true,
+      "detail": {
+        "x": 1.45947265625,
+        "y": -60,
+        "z": 0.6708984375
+      }
+    },
+    {
+      "name": "director: в world.* флаг 16 (моб Директора)",
+      "ok": true,
+      "detail": {
+        "id": 45,
+        "type": "husk",
+        "x": 12.5,
+        "y": -60,
+        "z": 7.21,
+        "yaw": 360,
+        "hp": 20,
+        "maxHp": 20,
+        "flags": 16
+      }
+    },
+    {
+      "name": "director frame: приказ move принят",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29ozi-28",
+        "ok": true,
+        "reason": null,
+        "target": "director",
+        "data": {
+          "spawned": [],
+          "failed": [],
+          "missing": [],
+          "alive": 1,
+          "events": [],
+          "dirty": false
+        }
+      }
+    },
+    {
+      "name": "director move: моб дошёл до точки приказа (глазами бота)",
+      "ok": true,
+      "detail": {
+        "x": 1.45947265625,
+        "y": -60,
+        "z": 0.6708984375
+      }
+    },
+    {
+      "name": "director: подпись над мобом видна боту",
+      "ok": true,
+      "detail": {
+        "type": "compound",
+        "value": {
+          "color": {
+            "type": "string",
+            "value": "gold"
+          },
+          "text": {
+            "type": "string",
+            "value": "husk · обход"
+          }
+        }
+      }
+    },
+    {
+      "name": "director engage: моб пошёл на стримера и ударил — bot_hurt от него в ack кадра",
+      "ok": true,
+      "detail": {
+        "hit": {
+          "type": "bot_hurt",
+          "by": 45,
+          "amount": 0,
+          "via": "melee"
+        },
+        "ms": 6750
+      }
+    },
+    {
+      "name": "director clear: моб убран, бот видит, как он исчез",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29x06-53",
+        "ok": true,
+        "reason": null,
+        "target": "director",
+        "data": {
+          "removed": 1
+        }
+      }
+    },
+    {
+      "name": "director: без кадров 3 с (orphan-seconds) моб Директора убран",
+      "ok": true,
+      "detail": {
+        "ms": 3003,
+        "frame": {
+          "requestId": "app-mxk29x2y-54",
+          "ok": true,
+          "reason": null,
+          "target": "director",
+          "data": {
+            "spawned": [
+              {
+                "did": 2,
+                "id": 46
+              }
+            ],
+            "failed": [],
+            "missing": [],
+            "alive": 1,
+            "events": [],
+            "dirty": false
+          }
+        }
+      }
+    },
+    {
+      "name": "director: переход в clean убирает моба Директора, следующий кадр — clean_mode",
+      "ok": true,
+      "detail": {
+        "cleanSwitch": {
+          "requestId": "app-mxk29zjw-56",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797058575980,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "refused": {
+          "requestId": "app-mxk29zmn-57",
+          "ok": false,
+          "reason": "clean_mode"
+        }
+      }
+    },
+    {
+      "name": "director: в /bridge счётчики Директора, ошибок нет",
+      "ok": true,
+      "detail": {
+        "alive": 0,
+        "spawned": 3,
+        "failed": {},
+        "frames": 28,
+        "orders": 2,
+        "paths": 1,
+        "labels": true,
+        "terrainJobs": 1,
+        "terrainMainMaxMs": 0.215,
+        "terrainAsyncLastMs": 0.684,
+        "tickP99Ms": 0.039,
+        "tickMaxMs": 0.082,
+        "frameP99Ms": 5.527,
+        "frameMaxMs": 6.867,
+        "orphaned": 1,
+        "droppedEvents": 0,
+        "errors": 0
+      }
+    },
+    {
+      "name": "director: обратно в show",
+      "ok": true,
+      "detail": {
+        "requestId": "app-mxk29zpo-58",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797058576180,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "нагрузка: в мире моста ≥ 30 сущностей рядом со стримером",
+      "ok": true,
+      "detail": {
+        "tps": 20.02,
+        "mspt": {
+          "p50": 1.092,
+          "p95": 2.855,
+          "p99": 4.438,
+          "max": 58.041
+        },
+        "msptLast": [
+          1.2,
+          0.81,
+          1.1,
+          0.84,
+          0.73,
+          0.86,
+          0.7,
+          58.04,
+          4.43,
+          2.67,
+          2.9,
+          2.54,
+          2.68,
+          3.1,
+          2.45,
+          3.11,
+          2.92,
+          2.85,
+          2.61,
+          2.33
+        ],
+        "bridgeMs": {
+          "p50": 0.125,
+          "p95": 0.47,
+          "p99": 0.91,
+          "max": 2.203
+        },
+        "players": 1,
+        "entities": 41,
+        "clients": 2,
+        "streamer": "MaincraftIT",
+        "mode": "show",
+        "director": 0
+      }
+    },
+    {
+      "name": "нагрузка: p99 моста < 2 мс в каждом из трёх последних окон по 10 с",
+      "ok": true,
+      "detail": {
+        "mobs": 40,
+        "seconds": 60,
+        "entities": 40,
+        "tps": 20,
+        "bridgeMs": {
+          "p50": 0.116,
+          "p95": 0.281,
+          "p99": 0.383,
+          "max": 0.404
+        },
+        "mspt": {
+          "p50": 1.104,
+          "p95": 1.706,
+          "p99": 1.95,
+          "max": 2.353
+        },
+        "bridgeP99Max30s": 0.434,
+        "msptP99Max30s": 2.633,
+        "worldDeltaPerSec": 20,
+        "worldDeltaKBps": 30.4
+      }
+    },
+    {
+      "name": "нагрузка: TPS ≥ 19, world.delta ~20/с",
+      "ok": true,
+      "detail": {
+        "mobs": 40,
+        "seconds": 60,
+        "entities": 40,
+        "tps": 20,
+        "bridgeMs": {
+          "p50": 0.116,
+          "p95": 0.281,
+          "p99": 0.383,
+          "max": 0.404
+        },
+        "mspt": {
+          "p50": 1.104,
+          "p95": 1.706,
+          "p99": 1.95,
+          "max": 2.353
+        },
+        "bridgeP99Max30s": 0.434,
+        "msptP99Max30s": 2.633,
+        "worldDeltaPerSec": 20,
+        "worldDeltaKBps": 30.4
+      }
+    },
+    {
+      "name": "telemetry.server: идёт раз в секунду, стример указан",
+      "ok": true,
+      "detail": {
+        "n": 115,
+        "last": {
+          "tps": 20,
+          "mspt": {
+            "p50": 1.07,
+            "p95": 1.669,
+            "p99": 2.319,
+            "max": 10.061
+          },
+          "msptLast": [
+            1.59,
+            10.06,
+            1.22,
+            1.6,
+            0.81,
+            1.18,
+            1.9,
+            0.98,
+            0.77,
+            0.89,
+            1.11,
+            2,
+            1.62,
+            0.86,
+            1.23,
+            1.17,
+            1.02,
+            1.07,
+            1.08,
+            0.67
+          ],
+          "bridgeMs": {
+            "p50": 0.11,
+            "p95": 0.259,
+            "p99": 0.381,
+            "max": 0.383
+          },
+          "players": 1,
+          "entities": 1,
+          "clients": 2,
+          "streamer": "MaincraftIT",
+          "mode": "show",
+          "director": 0
+        }
+      }
+    },
+    {
+      "name": "telemetry: TPS ≥ 19",
+      "ok": true,
+      "detail": 20
+    },
+    {
+      "name": "клиент моста: seq не убывал, ошибок протокола нет",
+      "ok": true,
+      "detail": {
+        "connects": 2,
+        "welcomes": 1,
+        "resumed": 0,
+        "reconnects": 2,
+        "messages": 2136,
+        "frames": 1804,
+        "keyframes": 24,
+        "deltas": 1710,
+        "seqBackwards": 0,
+        "errors": 0,
+        "rttMs": 37,
+        "acks": 0,
+        "resent": 0
+      }
+    },
+    {
+      "name": "/bridge в консоли: сводка моста, стример, хаос без ошибок",
+      "ok": true,
+      "detail": "[06:57:18 INFO]: {\"clients\":2,\"sessions\":2,\"seq\":2094,\"entities\":1,\"connections\":9,\"rejected\":3,\"published\":2094,\"frames\":3695,\"bytes\":4489617,\"keyframes\":50,\"skippedDeltas\":0,\"replayed\":1,\"resumes\":1,\"controls\":45,\"rateLimited\":2,\"duplicates\":1,\"timeouts\":0,\"errors\":1,\"mode\":\"show\",\"cleanRefused\":11,\"modeChanges\":9,\"url\":\"ws://127.0.0.1:38993/bridge\",\"streamer\":\"MaincraftIT\",\"bridgeMs\":{\"p50\":0.107,\"p95\":0.252,\"p99\":0.383,\"max\":0.401},\"chaos\":{\"executed\":{\"nemesis\":4,\"boss_mutation\":2,\"taunt\":1,\"menace_surge\":1,\"inventory_curse\":4,\"warden_lure\":1},\"failed\":{\"conformance_probe_effect\":2},\"errors\":0,\"execMaxMs\":{\"nemesis\":10.822,\"boss_mutation\":1.517,\"taunt\":5.516,\"menace_surge\":6.754,\"inventory_curse\":2.074,\"warden_lure\":2.901},\"execMs\":{\"nemesis\":[10.822,2.102,1.719,1.686],\"boss_mutation\":[1.517,0.269],\"taunt\":[5.516],\"menace_surge\":[6.754],\"inventory_curse\":[2.074,0.535,0.849,0.257],\"warden_lure\":[2.901]},\"nemesisSpawned\":4,\"nemesisInSight\":0,\"mutations\":0,\"taunts\":0},\"director\":{\"alive\":0,\"spawned\":3,\"failed\":{},\"frames\":28,\"orders\":2,\"paths\":1,\"labels\":true,\"terrainJobs\":1,\"terrainMainMaxMs\":0.215,\"terrainAsyncLastMs\":0.684,\"tickP99Ms\":0.039,\"tickMaxMs\":0.082,\"frameP99Ms\":5.527,\"frameMaxMs\":6.867,\"orphaned\":1,\"droppedEvents\":0,\"errors\":0}}"
+    },
+    {
+      "name": "прогрев при включении плагина прошёл (хаб отдал кадры)",
+      "ok": true,
+      "detail": {
+        "hub": 11.3,
+        "frames": 4,
+        "effects": 230.9
+      }
+    },
+    {
+      "name": "каждое исполнение воздействия ≤ 25 мс (половина тика), включая первое",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "в логе сервера нет предупреждений и исключений плагина",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "сервер остановился штатно (код 0)",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    },
+    {
+      "name": "при остановке клиенты получили 1001",
+      "ok": true,
+      "detail": [
+        1001,
+        1006
+      ]
+    },
+    {
+      "name": "плагин выгрузился",
+      "ok": true
+    }
+  ]
+}

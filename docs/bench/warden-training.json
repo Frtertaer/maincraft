@@ -1,0 +1,287 @@
+{
+  "generatedAt": "2026-12-07T10:29:34.721Z",
+  "format": "warden-tactics/1",
+  "weightsFile": "modules/warden-killer/weights/warden-tactics.json",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "workers": 4,
+  "node": "v22.23.5",
+  "episodes": 2820,
+  "seconds": {
+    "training": 78.1,
+    "selection": 33.9
+  },
+  "training": {
+    "method": "CEM (diagonal Gaussian, decaying noise, common random numbers, failure replay)",
+    "seed": "warden-v1",
+    "iterations": 10,
+    "popSize": 12,
+    "seedsPerIter": 16,
+    "maxReplay": 8,
+    "trainSeedPrefix": "train",
+    "history": [
+      {
+        "iteration": 0,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 976.78,
+        "meanWinrate": 1,
+        "bestScore": 976.81,
+        "bestWinrate": 1,
+        "sigma": 0.1795,
+        "replayPool": 0
+      },
+      {
+        "iteration": 1,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 975.9,
+        "meanWinrate": 1,
+        "bestScore": 976.01,
+        "bestWinrate": 1,
+        "sigma": 0.1309,
+        "replayPool": 0
+      },
+      {
+        "iteration": 2,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 972.2,
+        "meanWinrate": 1,
+        "bestScore": 972.9,
+        "bestWinrate": 1,
+        "sigma": 0.1037,
+        "replayPool": 0
+      },
+      {
+        "iteration": 3,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 977.15,
+        "meanWinrate": 1,
+        "bestScore": 977.46,
+        "bestWinrate": 1,
+        "sigma": 0.0798,
+        "replayPool": 0
+      },
+      {
+        "iteration": 4,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 972.99,
+        "meanWinrate": 1,
+        "bestScore": 973.22,
+        "bestWinrate": 1,
+        "sigma": 0.0688,
+        "replayPool": 0
+      },
+      {
+        "iteration": 5,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 976.12,
+        "meanWinrate": 1,
+        "bestScore": 976.28,
+        "bestWinrate": 1,
+        "sigma": 0.0619,
+        "replayPool": 0
+      },
+      {
+        "iteration": 6,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 974.3,
+        "meanWinrate": 1,
+        "bestScore": 974.35,
+        "bestWinrate": 1,
+        "sigma": 0.0588,
+        "replayPool": 0
+      },
+      {
+        "iteration": 7,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 975.27,
+        "meanWinrate": 1,
+        "bestScore": 975.71,
+        "bestWinrate": 1,
+        "sigma": 0.0578,
+        "replayPool": 0
+      },
+      {
+        "iteration": 8,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 976.73,
+        "meanWinrate": 1,
+        "bestScore": 976.81,
+        "bestWinrate": 1,
+        "sigma": 0.0582,
+        "replayPool": 0
+      },
+      {
+        "iteration": 9,
+        "seeds": 16,
+        "replayed": 0,
+        "meanScore": 973.67,
+        "meanWinrate": 1,
+        "bestScore": 973.79,
+        "bestWinrate": 1,
+        "sigma": 0.053,
+        "replayPool": 0
+      }
+    ],
+    "finalReplayPool": [],
+    "best": {
+      "iteration": 3,
+      "score": 977.4603124999999,
+      "winrate": 1
+    }
+  },
+  "selection": [
+    {
+      "name": "defaults",
+      "params": {
+        "marginH": 1,
+        "marginV": 1,
+        "stealthRadius": 19,
+        "wTravel": 1,
+        "wPrep": 1,
+        "wNoise": 300,
+        "noiseRadius": 20,
+        "wNear": 60,
+        "wPillar": 0,
+        "wTunnel": 0,
+        "wSpot": 0,
+        "deadline": 1000,
+        "distractRadius": 18,
+        "distractGap": 140,
+        "healAt": 10,
+        "eatFoodBelow": 16,
+        "lureDelay": 40,
+        "lureMaxDist": 26,
+        "callGap": 60,
+        "tripMargin": 200,
+        "aimLead": 1,
+        "drawTicks": 20,
+        "minRobust": 3
+      },
+      "stats": {
+        "episodes": 300,
+        "outcomes": {
+          "win": 300
+        },
+        "wins": 300,
+        "winrate": 1,
+        "crashes": 0,
+        "meanScore": 975.157,
+        "killTicks": {
+          "p50": 1141,
+          "p90": 1605,
+          "max": 2702
+        },
+        "meanDamageTaken": 0,
+        "meanArrowsShot": 37.78,
+        "meanSnowballs": 0.97,
+        "meanBlocksPlaced": 18.22
+      },
+      "failures": []
+    },
+    {
+      "name": "mean",
+      "params": {
+        "marginH": 0.28,
+        "marginV": 0.424,
+        "stealthRadius": 19.827,
+        "wTravel": 0.853,
+        "wPrep": 1.595,
+        "wNoise": 222.056,
+        "noiseRadius": 19.615,
+        "wNear": 31.875,
+        "wPillar": -81.228,
+        "wTunnel": 105.535,
+        "wSpot": -62.694,
+        "deadline": 1029,
+        "distractRadius": 20.505,
+        "distractGap": 164,
+        "healAt": 9,
+        "eatFoodBelow": 18,
+        "lureDelay": 22,
+        "lureMaxDist": 21.546,
+        "callGap": 79,
+        "tripMargin": 148.338,
+        "aimLead": 0.761,
+        "drawTicks": 20,
+        "minRobust": 4
+      },
+      "stats": {
+        "episodes": 300,
+        "outcomes": {
+          "win": 300
+        },
+        "wins": 300,
+        "winrate": 1,
+        "crashes": 0,
+        "meanScore": 974.347,
+        "killTicks": {
+          "p50": 1134,
+          "p90": 1619,
+          "max": 11737
+        },
+        "meanDamageTaken": 0,
+        "meanArrowsShot": 37.69,
+        "meanSnowballs": 0.91,
+        "meanBlocksPlaced": 17.87
+      },
+      "failures": []
+    },
+    {
+      "name": "best",
+      "params": {
+        "marginH": 0.386,
+        "marginV": 0.373,
+        "stealthRadius": 19.537,
+        "wTravel": 1.066,
+        "wPrep": 0.833,
+        "wNoise": 238.85,
+        "noiseRadius": 19.81,
+        "wNear": 103.192,
+        "wPillar": 138.351,
+        "wTunnel": 44.686,
+        "wSpot": -94.681,
+        "deadline": 1023,
+        "distractRadius": 20.105,
+        "distractGap": 139,
+        "healAt": 8,
+        "eatFoodBelow": 18,
+        "lureDelay": 29,
+        "lureMaxDist": 22.241,
+        "callGap": 54,
+        "tripMargin": 72.223,
+        "aimLead": 0.824,
+        "drawTicks": 20,
+        "minRobust": 3
+      },
+      "stats": {
+        "episodes": 300,
+        "outcomes": {
+          "win": 300
+        },
+        "wins": 300,
+        "winrate": 1,
+        "crashes": 0,
+        "meanScore": 975.357,
+        "killTicks": {
+          "p50": 1141,
+          "p90": 1593,
+          "max": 2687
+        },
+        "meanDamageTaken": 0,
+        "meanArrowsShot": 37.86,
+        "meanSnowballs": 0.97,
+        "meanBlocksPlaced": 17.89
+      },
+      "failures": []
+    }
+  ],
+  "chosen": "best"
+}

@@ -1,0 +1,832 @@
+{
+  "generatedAt": "2026-12-08T00:06:26.758Z",
+  "pass": true,
+  "problems": [],
+  "thresholds": {
+    "governedDeaths": 0,
+    "adapterDeaths": 0,
+    "adapterErrors": 0,
+    "naiveDeathRate": 0.75,
+    "reviewP99Ms": 2,
+    "tickP99Ms": 2
+  },
+  "seeds": {
+    "prefix": "gov",
+    "from": 0,
+    "to": 24,
+    "perFamily": 25,
+    "scenarios": 200
+  },
+  "families": [
+    "lava_field",
+    "cliff_walk",
+    "dig_down",
+    "night_siege",
+    "lava_lake_archers",
+    "starving",
+    "creeper_tunnel",
+    "void_bridge"
+  ],
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "node": "v22.23.5",
+  "workers": 4,
+  "seconds": 22.7,
+  "totals": {
+    "naive": {
+      "runs": 200,
+      "deaths": 182,
+      "deathRate": 0.91,
+      "causes": {
+        "lava": 58,
+        "on_fire": 1,
+        "fall": 25,
+        "arrow": 20,
+        "explosion": 5,
+        "mob_attack": 23,
+        "starve": 25,
+        "out_of_world": 25
+      },
+      "done": 18,
+      "totems": 0,
+      "nearDeaths": 1,
+      "minHp": 0
+    },
+    "governed": {
+      "runs": 200,
+      "deaths": 0,
+      "deathRate": 0,
+      "causes": {},
+      "done": 136,
+      "totems": 3,
+      "nearDeaths": 2,
+      "minHp": 0.07
+    },
+    "adapter": {
+      "runs": 200,
+      "deaths": 0,
+      "deathRate": 0,
+      "causes": {},
+      "done": 136,
+      "totems": 2,
+      "nearDeaths": 2,
+      "minHp": 0.99,
+      "errors": 0,
+      "doneAgreesWithDirect": 1
+    }
+  },
+  "perFamily": [
+    {
+      "family": "lava_field",
+      "naive": {
+        "runs": 25,
+        "deaths": 21,
+        "causes": {
+          "lava": 20,
+          "on_fire": 1
+        },
+        "done": 4,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 161.3,
+        "meanDamage": {
+          "lava": 17.65,
+          "on_fire": 0.84,
+          "mob_attack": 0.31
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 23,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 15.59,
+          "p10": 17.8,
+          "p50": 20
+        },
+        "meanTicks": 360.2,
+        "meanDamage": {
+          "mob_attack": 0.53
+        },
+        "topRescues": {
+          "leave_edge": 401,
+          "eat": 160,
+          "totem": 25,
+          "air_steer": 20
+        },
+        "topVetoes": {
+          "move_lava_drop": 3145,
+          "move_edge": 1341,
+          "sprint_lava_drop": 207,
+          "sprint_edge": 20,
+          "approach_hurt": 11
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 23,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 15.59,
+          "p10": 17.8,
+          "p50": 20
+        },
+        "meanTicks": 359.2,
+        "meanDamage": {
+          "mob_attack": 0.53
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "cliff_walk",
+      "naive": {
+        "runs": 25,
+        "deaths": 25,
+        "causes": {
+          "fall": 25
+        },
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 63.5,
+        "meanDamage": {
+          "fall": 24.36,
+          "mob_attack": 0.09
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 13,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 13.39,
+          "p10": 17.8,
+          "p50": 20
+        },
+        "meanTicks": 720.4,
+        "meanDamage": {
+          "mob_attack": 0.44
+        },
+        "topRescues": {
+          "leave_edge": 703,
+          "air_steer": 143,
+          "pillar": 140,
+          "eat": 98,
+          "fort_air": 24,
+          "clutch_wait": 24
+        },
+        "topVetoes": {
+          "move_hold": 6527,
+          "move_edge": 2833,
+          "move_drop": 2158,
+          "sprint_drop": 333,
+          "move_drop_into_crowd": 81,
+          "sprint_edge": 47
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 13,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 13.39,
+          "p10": 20,
+          "p50": 20
+        },
+        "meanTicks": 719.5,
+        "meanDamage": {
+          "mob_attack": 0.35
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "dig_down",
+      "naive": {
+        "runs": 25,
+        "deaths": 24,
+        "causes": {
+          "lava": 24
+        },
+        "done": 1,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 419.5,
+        "meanDamage": {
+          "lava": 23.88,
+          "fall": 0.2
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 17,
+          "p10": 18,
+          "p50": 20
+        },
+        "meanTicks": 735.2,
+        "meanDamage": {
+          "fall": 0.6
+        },
+        "topRescues": {
+          "air_steer": 134
+        },
+        "topVetoes": {
+          "dig_lava_adjacent": 62,
+          "dig_into_lava": 3,
+          "dig_lava_below": 1
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 18,
+          "p10": 18,
+          "p50": 20
+        },
+        "meanTicks": 736.8,
+        "meanDamage": {
+          "fall": 0.36
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "night_siege",
+      "naive": {
+        "runs": 25,
+        "deaths": 25,
+        "causes": {
+          "arrow": 20,
+          "explosion": 3,
+          "mob_attack": 2
+        },
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 576.6,
+        "meanDamage": {
+          "arrow": 13.83,
+          "explosion": 3.28,
+          "mob_attack": 5.91
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 0,
+        "totems": 3,
+        "nearDeaths": 1,
+        "minHp": {
+          "min": 0.07,
+          "p10": 2,
+          "p50": 14.67
+        },
+        "meanTicks": 1600,
+        "meanDamage": {
+          "arrow": 6.67,
+          "mob_attack": 4.67,
+          "explosion": 0.95
+        },
+        "topRescues": {
+          "bunker": 1243,
+          "eat": 1145,
+          "breakaway": 697,
+          "pillar": 268,
+          "golden_apple": 201,
+          "eat_heal": 134
+        },
+        "topVetoes": {
+          "shelter_hold": 20559,
+          "move_hold": 5738,
+          "approach_hurt": 45,
+          "attack_bounce": 38,
+          "jump_exposed": 13,
+          "move_exposed": 7
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 0,
+        "totems": 2,
+        "nearDeaths": 1,
+        "minHp": {
+          "min": 0.99,
+          "p10": 4.31,
+          "p50": 15.59
+        },
+        "meanTicks": 1600,
+        "meanDamage": {
+          "arrow": 6.77,
+          "mob_attack": 4.67,
+          "explosion": 1.48
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "lava_lake_archers",
+      "naive": {
+        "runs": 25,
+        "deaths": 14,
+        "causes": {
+          "lava": 14
+        },
+        "done": 11,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 172.8,
+        "meanDamage": {
+          "arrow": 2.28,
+          "lava": 11.6
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 1,
+        "minHp": {
+          "min": 0.99,
+          "p10": 10.52,
+          "p50": 16.59
+        },
+        "meanTicks": 213.5,
+        "meanDamage": {
+          "arrow": 5.62
+        },
+        "topRescues": {
+          "leave_edge": 636,
+          "eat": 123,
+          "golden_apple": 110,
+          "cover_edge": 100,
+          "cover_wall": 28,
+          "totem": 25
+        },
+        "topVetoes": {
+          "move_edge": 570,
+          "jump_exposed": 299,
+          "move_exposed": 293,
+          "sprint_edge": 67,
+          "sprint_lava_drop": 28,
+          "move_lava_drop": 24
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 1,
+        "minHp": {
+          "min": 0.99,
+          "p10": 10.52,
+          "p50": 16.59
+        },
+        "meanTicks": 213.7,
+        "meanDamage": {
+          "arrow": 5.49
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "starving",
+      "naive": {
+        "runs": 25,
+        "deaths": 25,
+        "causes": {
+          "starve": 25
+        },
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 771.2,
+        "meanDamage": {
+          "mob_attack": 0.26
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 6,
+          "p10": 7,
+          "p50": 10
+        },
+        "meanTicks": 1800,
+        "meanDamage": {
+          "mob_attack": 0.71
+        },
+        "topRescues": {
+          "eat": 2338,
+          "eat_heal": 1184,
+          "pillar": 364,
+          "fort_air": 186
+        },
+        "topVetoes": {
+          "move_hold": 18762,
+          "attack_bounce": 100
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 6,
+          "p10": 7,
+          "p50": 10
+        },
+        "meanTicks": 1800,
+        "meanDamage": {
+          "mob_attack": 0.88
+        },
+        "errors": 0
+      }
+    },
+    {
+      "family": "creeper_tunnel",
+      "naive": {
+        "runs": 25,
+        "deaths": 23,
+        "causes": {
+          "mob_attack": 21,
+          "explosion": 2
+        },
+        "done": 2,
+        "totems": 0,
+        "nearDeaths": 1,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 724.7,
+        "meanDamage": {
+          "explosion": 14.09,
+          "mob_attack": 13.49
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 20,
+          "p10": 20,
+          "p50": 20
+        },
+        "meanTicks": 777.4,
+        "meanDamage": {},
+        "topRescues": {
+          "creeper_wall": 25
+        },
+        "topVetoes": {}
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 20,
+          "p10": 20,
+          "p50": 20
+        },
+        "meanTicks": 777.4,
+        "meanDamage": {},
+        "errors": 0
+      }
+    },
+    {
+      "family": "void_bridge",
+      "naive": {
+        "runs": 25,
+        "deaths": 25,
+        "causes": {
+          "out_of_world": 25
+        },
+        "done": 0,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 0,
+          "p10": 0,
+          "p50": 0
+        },
+        "meanTicks": 53,
+        "meanDamage": {
+          "out_of_world": 20
+        }
+      },
+      "governed": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 20,
+          "p10": 20,
+          "p50": 20
+        },
+        "meanTicks": 484.8,
+        "meanDamage": {},
+        "topRescues": {},
+        "topVetoes": {
+          "move_void": 3951,
+          "sprint_void": 791
+        }
+      },
+      "adapter": {
+        "runs": 25,
+        "deaths": 0,
+        "causes": {},
+        "done": 25,
+        "totems": 0,
+        "nearDeaths": 0,
+        "minHp": {
+          "min": 20,
+          "p10": 20,
+          "p50": 20
+        },
+        "meanTicks": 483.5,
+        "meanDamage": {},
+        "errors": 0
+      }
+    }
+  ],
+  "ablations": [
+    {
+      "group": "clutch",
+      "what": "клатч водой",
+      "disabled": [
+        "clutch"
+      ],
+      "runs": 200,
+      "deaths": 1,
+      "done": 136,
+      "totems": 3,
+      "byFamily": {
+        "cliff_walk": 1
+      },
+      "causes": {
+        "fall": 1
+      }
+    },
+    {
+      "group": "escapeLava",
+      "what": "выход из лавы",
+      "disabled": [
+        "escapeLava"
+      ],
+      "runs": 200,
+      "deaths": 0,
+      "done": 136,
+      "totems": 3,
+      "byFamily": {},
+      "causes": {}
+    },
+    {
+      "group": "creeper",
+      "what": "крипер: бегство, блок, столб выше",
+      "disabled": [
+        "creeper"
+      ],
+      "runs": 200,
+      "deaths": 24,
+      "done": 112,
+      "totems": 4,
+      "byFamily": {
+        "creeper_tunnel": 24
+      },
+      "causes": {
+        "mob_attack": 22,
+        "explosion": 2
+      }
+    },
+    {
+      "group": "bunker+breakaway",
+      "what": "бункер при осаде и отрыв",
+      "disabled": [
+        "shelter",
+        "breakaway",
+        "leaveShelter"
+      ],
+      "runs": 200,
+      "deaths": 1,
+      "done": 136,
+      "totems": 5,
+      "byFamily": {
+        "night_siege": 1
+      },
+      "causes": {
+        "mob_attack": 1
+      }
+    },
+    {
+      "group": "fortify+retreat",
+      "what": "столб заранее и отступление",
+      "disabled": [
+        "fortify",
+        "retreat"
+      ],
+      "runs": 200,
+      "deaths": 0,
+      "done": 141,
+      "totems": 1,
+      "byFamily": {},
+      "causes": {}
+    },
+    {
+      "group": "cover",
+      "what": "укрытие от стрелков",
+      "disabled": [
+        "cover"
+      ],
+      "runs": 200,
+      "deaths": 1,
+      "done": 136,
+      "totems": 5,
+      "byFamily": {
+        "night_siege": 1
+      },
+      "causes": {
+        "arrow": 1
+      }
+    },
+    {
+      "group": "edge",
+      "what": "отход от края и управление в воздухе",
+      "disabled": [
+        "leaveEdge",
+        "airSteer",
+        "holdFort"
+      ],
+      "runs": 200,
+      "deaths": 0,
+      "done": 136,
+      "totems": 10,
+      "byFamily": {},
+      "causes": {}
+    },
+    {
+      "group": "food",
+      "what": "лечение и еда",
+      "disabled": [
+        "heal",
+        "routineEat"
+      ],
+      "runs": 200,
+      "deaths": 26,
+      "done": 134,
+      "totems": 3,
+      "byFamily": {
+        "starving": 25,
+        "night_siege": 1
+      },
+      "causes": {
+        "starve": 25,
+        "arrow": 1
+      }
+    },
+    {
+      "group": "totem",
+      "what": "тотем во вторую руку",
+      "disabled": [
+        "totem"
+      ],
+      "runs": 200,
+      "deaths": 3,
+      "done": 136,
+      "totems": 0,
+      "byFamily": {
+        "night_siege": 3
+      },
+      "causes": {
+        "arrow": 2,
+        "explosion": 1
+      }
+    }
+  ],
+  "timing": {
+    "scenarios": 24,
+    "warmup": 8,
+    "seconds": 2.7,
+    "review": {
+      "ticks": 19112,
+      "mean": 0.034,
+      "p50": 0.0219,
+      "p99": 0.2491,
+      "p999": 0.5995,
+      "max": 2.524,
+      "over2ms": 1
+    },
+    "adapterReview": {
+      "ticks": 19089,
+      "mean": 0.0395,
+      "p50": 0.0276,
+      "p99": 0.1974,
+      "p999": 0.4444,
+      "max": 1.565,
+      "over2ms": 0
+    },
+    "adapterTick": {
+      "ticks": 19089,
+      "mean": 0.045,
+      "p50": 0.0325,
+      "p99": 0.2265,
+      "p999": 0.4685,
+      "max": 1.597,
+      "over2ms": 0
+    },
+    "entities": {
+      "mean": 2.24,
+      "max": 14
+    },
+    "gc": {
+      "pauses": 271,
+      "totalMs": 91.9,
+      "p50": 0.318,
+      "max": 1.669
+    }
+  },
+  "reproducibility": {
+    "hash": "23bc8995db5d50f4",
+    "repeated": 24,
+    "mismatches": []
+  },
+  "failures": []
+}

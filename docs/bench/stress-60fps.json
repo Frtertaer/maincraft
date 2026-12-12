@@ -1,0 +1,468 @@
+{
+  "generatedAt": "2026-12-08T05:53:13.213Z",
+  "pass": true,
+  "runs": [
+    {
+      "scenario": "nominal",
+      "source": "stress",
+      "seconds": 20,
+      "mobs": 20,
+      "donationsPerSec": 4,
+      "speed": 1,
+      "skipped": {
+        "skipped": 0,
+        "skipMs": 0
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.535000000003,
+        "fps": 60.00239709326168,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.67,
+          "p95": 16.67,
+          "p99": 16.67,
+          "max": 16.67,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.17,
+          "p95": 0.54,
+          "p99": 0.81,
+          "max": 1.62,
+          "mean": 0.22
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.67,
+        "worstWorkMs": 1.62
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 384,
+        "p50": 1.59,
+        "p95": 6.18,
+        "p99": 6.57,
+        "max": 7.17
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 546,
+      "simTickMsMax": 0.145,
+      "feed": null,
+      "donations": {
+        "pushed": 131,
+        "accounted": 117,
+        "pending": 14,
+        "cards": 35,
+        "summaries": 8,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 0,
+        "finished": 0,
+        "active": 0,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 0,
+        "finishedInWindow": 0,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": null,
+          "received": 131,
+          "pushed": 131
+        },
+        "chaos": {
+          "sent": null,
+          "received": 0,
+          "applied": 0
+        }
+      },
+      "panels": {
+        "taunts": 0,
+        "cards": 7,
+        "threats": 0,
+        "scenes": 0
+      },
+      "layerRedraws": {
+        "hud": 82,
+        "menaceLabel": 23,
+        "threat": 0,
+        "board": 0,
+        "vote": 0,
+        "taunt": 0,
+        "card": 7,
+        "log": 7,
+        "counter": 10,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 235.52,
+        "script": 18.4,
+        "layout": 0,
+        "style": 0
+      },
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    },
+    {
+      "scenario": "heavy",
+      "source": "stress",
+      "seconds": 20,
+      "mobs": 100,
+      "donationsPerSec": 20,
+      "speed": 1,
+      "skipped": {
+        "skipped": 0,
+        "skipMs": 0
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.535,
+        "fps": 60.00239709326169,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.67,
+          "p95": 16.67,
+          "p99": 16.67,
+          "max": 16.67,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.28,
+          "p95": 0.86,
+          "p99": 1.2,
+          "max": 1.7,
+          "mean": 0.38
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.67,
+        "worstWorkMs": 1.7
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 382,
+        "p50": 0.63,
+        "p95": 6.97,
+        "p99": 11.54,
+        "max": 13.18
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 840,
+      "simTickMsMax": 0.2,
+      "feed": null,
+      "donations": {
+        "pushed": 421,
+        "accounted": 415,
+        "pending": 6,
+        "cards": 37,
+        "summaries": 36,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 0,
+        "finished": 0,
+        "active": 0,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 0,
+        "finishedInWindow": 0,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": null,
+          "received": 421,
+          "pushed": 421
+        },
+        "chaos": {
+          "sent": null,
+          "received": 0,
+          "applied": 0
+        }
+      },
+      "panels": {
+        "taunts": 0,
+        "cards": 7,
+        "threats": 0,
+        "scenes": 0
+      },
+      "layerRedraws": {
+        "hud": 254,
+        "menaceLabel": 17,
+        "threat": 0,
+        "board": 0,
+        "vote": 0,
+        "taunt": 0,
+        "card": 7,
+        "log": 7,
+        "counter": 45,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 313.74,
+        "script": 28.81,
+        "layout": 0,
+        "style": 0
+      },
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    },
+    {
+      "scenario": "sandbox",
+      "source": "sandbox",
+      "seconds": 20,
+      "mobs": null,
+      "donationsPerSec": null,
+      "speed": 1,
+      "skipped": {
+        "skipped": 23860,
+        "skipMs": 1544
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.530000000002,
+        "fps": 60.002412106975434,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.67,
+          "p95": 16.67,
+          "p99": 16.67,
+          "max": 16.67,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.15,
+          "p95": 0.41,
+          "p99": 1.08,
+          "max": 2.28,
+          "mean": 0.19
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.67,
+        "worstWorkMs": 2.28
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 385,
+        "p50": 0.48,
+        "p95": 6.15,
+        "p99": 7.34,
+        "max": 12.13
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 121,
+      "simTickMsMax": 1.22,
+      "feed": {
+        "donations": 7,
+        "chaos": 16,
+        "votes": 0,
+        "cards": 2,
+        "taunts": 1,
+        "adapt": 1,
+        "deaths": 0,
+        "scenes": 0
+      },
+      "donations": {
+        "pushed": 7,
+        "accounted": 7,
+        "pending": 0,
+        "cards": 7,
+        "summaries": 0,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 5,
+        "finished": 3,
+        "active": 2,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 4,
+        "finishedInWindow": 3,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": 7,
+          "received": 7,
+          "pushed": 7
+        },
+        "chaos": {
+          "sent": 17,
+          "received": 17,
+          "applied": 17
+        }
+      },
+      "panels": {
+        "taunts": 1,
+        "cards": 3,
+        "threats": 54,
+        "scenes": 1
+      },
+      "layerRedraws": {
+        "hud": 18,
+        "menaceLabel": 6,
+        "threat": 32,
+        "board": 13,
+        "vote": 0,
+        "taunt": 1,
+        "card": 3,
+        "log": 1,
+        "counter": 2,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 243.73,
+        "script": 17.83,
+        "layout": 0,
+        "style": 0
+      },
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    },
+    {
+      "scenario": "sandbox-x4",
+      "source": "sandbox",
+      "seconds": 20,
+      "mobs": null,
+      "donationsPerSec": null,
+      "speed": 4,
+      "skipped": {
+        "skipped": 6000,
+        "skipMs": 585
+      },
+      "frame": {
+        "frames": 1200,
+        "elapsedMs": 19982.535000000003,
+        "fps": 60.00239709326168,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.67,
+          "p95": 16.67,
+          "p99": 16.67,
+          "max": 16.67,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0.15,
+          "p95": 0.89,
+          "p99": 1.35,
+          "max": 3.68,
+          "mean": 0.23
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.67,
+        "worstWorkMs": 3.68
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 385,
+        "p50": 0.54,
+        "p95": 6.19,
+        "p99": 6.97,
+        "max": 8.62
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 400,
+      "simEvents": 698,
+      "simTickMsMax": 2.215,
+      "feed": {
+        "donations": 66,
+        "chaos": 230,
+        "votes": 1,
+        "cards": 10,
+        "taunts": 10,
+        "adapt": 3,
+        "deaths": 0,
+        "scenes": 1
+      },
+      "donations": {
+        "pushed": 67,
+        "accounted": 50,
+        "pending": 17,
+        "cards": 20,
+        "summaries": 3,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 59,
+        "finished": 16,
+        "active": 43,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 41,
+        "finishedInWindow": 16,
+        "votesInWindow": 1
+      },
+      "pipeline": {
+        "donations": {
+          "sent": 67,
+          "received": 67,
+          "pushed": 67
+        },
+        "chaos": {
+          "sent": 248,
+          "received": 248,
+          "applied": 248
+        }
+      },
+      "panels": {
+        "taunts": 10,
+        "cards": 13,
+        "threats": 258,
+        "scenes": 2
+      },
+      "layerRedraws": {
+        "hud": 37,
+        "menaceLabel": 10,
+        "threat": 82,
+        "board": 68,
+        "vote": 1,
+        "taunt": 10,
+        "card": 13,
+        "log": 3,
+        "counter": 3,
+        "radarBg": 1
+      },
+      "mainThreadMsPerSec": {
+        "task": 218.54,
+        "script": 19.77,
+        "layout": 0,
+        "style": 0
+      },
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    }
+  ]
+}

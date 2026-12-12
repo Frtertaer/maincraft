@@ -72,12 +72,43 @@ export const PixelFace = memo(function PixelFace({
     return grid
   }, [appearance, seed])
 
+  const url = useMemo(() => faceBitmap(cells), [cells])
+  if (url) {
+    // One <img> instead of 64 <rect> nodes: feeds show hundreds of faces at once.
+    return <img className="pixel-face pixelated" width={size} height={size} src={url} alt="" aria-hidden draggable={false} />
+  }
   return (
     <svg className="pixel-face pixelated" width={size} height={size} viewBox="0 0 8 8" aria-hidden>
       {cells.flatMap((row, y) => row.map((fill, x) => <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={fill} />))}
     </svg>
   )
 })
+
+const FACE_CACHE_LIMIT = 256
+const faceCache = new Map<string, string>()
+
+/** Renders an 8×8 face once into a PNG data URL; null where no canvas is available. */
+function faceBitmap(cells: string[][]): string | null {
+  const key = cells.map((row) => row.join(',')).join(';')
+  const hit = faceCache.get(key)
+  if (hit) return hit
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 8
+  canvas.height = 8
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  cells.forEach((row, y) =>
+    row.forEach((fill, x) => {
+      ctx.fillStyle = fill
+      ctx.fillRect(x, y, 1, 1)
+    })
+  )
+  const url = canvas.toDataURL('image/png')
+  if (faceCache.size >= FACE_CACHE_LIMIT) faceCache.delete(faceCache.keys().next().value as string)
+  faceCache.set(key, url)
+  return url
+}
 
 // ---- vitals ------------------------------------------------------------------------------
 

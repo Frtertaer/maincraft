@@ -17,3 +17,8 @@ server/plugins/.paper-remapped/remap-classpath/
 .env
 *.env
 opus4.8api.txt
+
+# server-pack: кеш Paper для сборки и интеграционного теста, сборка плагина
+server-pack/.cache/
+server-pack/paper-plugin/build/
+server-pack/paper-plugin/.gradle/

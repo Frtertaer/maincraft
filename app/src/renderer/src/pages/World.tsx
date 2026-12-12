@@ -4,19 +4,10 @@ import { Badge, Button, Field, Modal, Section, Segmented, Slider, StatusDot, Tex
 import { LogView } from '../components/LogView'
 import { api, attempt, SERVER_STATE_LABEL, useApp } from '../lib/store'
 import { formatBytes } from '../lib/format'
+import { useFrameBatchedLog } from '../lib/frame-batch'
 
 function useServerLogs(): LogLine[] {
-  const [lines, setLines] = useState<LogLine[]>([])
-  useEffect(() => {
-    let alive = true
-    void api.server.logs().then((l) => alive && setLines(l))
-    const off = api.on('server-log', (line) => setLines((prev) => [...prev.slice(-1999), line]))
-    return () => {
-      alive = false
-      off()
-    }
-  }, [])
-  return lines
+  return useFrameBatchedLog(() => api.server.logs(), (push) => api.on('server-log', push), [])
 }
 
 const QUICK: Array<{ label: string; command: string }> = [

@@ -1,0 +1,892 @@
+{
+  "paper": "1.21.1-133",
+  "plugin": "MaincraftBridge-0.6.0.jar",
+  "pass": true,
+  "checks": 51,
+  "failed": [],
+  "metrics": {
+    "latencyMs": {
+      "webhookToOverlay": {
+        "p50": 3,
+        "p95": 8,
+        "max": 8,
+        "n": 10
+      },
+      "webhookToWorldTaunt": {
+        "p50": 48,
+        "p95": 59,
+        "max": 59,
+        "n": 3
+      },
+      "webhookToOverlayExecuted": {
+        "p50": 47,
+        "p95": 54,
+        "max": 54,
+        "n": 3
+      },
+      "boostyNemesisToExecuted": {
+        "p50": 6247,
+        "p95": 6247,
+        "max": 6247,
+        "n": 1
+      },
+      "daToOverlay": {
+        "p50": 1,
+        "p95": 1,
+        "max": 1,
+        "n": 2
+      },
+      "cleanToCancelled": {
+        "p50": 39,
+        "p95": 39,
+        "max": 39,
+        "n": 1
+      }
+    },
+    "bootS": 10.7,
+    "burst": {
+      "401": 40,
+      "429": 20
+    },
+    "donations": {
+      "audit": {
+        "received": 20,
+        "final": 20,
+        "inFlight": 0,
+        "lost": 0,
+        "byState": {
+          "executed": 5,
+          "tribute": 6,
+          "cancelled": 3,
+          "overlay_only": 6
+        },
+        "value": 4800
+      },
+      "overlayOnly": {
+        "count": 6,
+        "value": 2170,
+        "byReason": {
+          "clean_mode": 4,
+          "rate_viewer": 1,
+          "donations_off": 1
+        }
+      },
+      "adapters": {
+        "webhook": {
+          "accepted": 15,
+          "duplicates": 1,
+          "invalid": 0,
+          "rejected": {
+            "bad_signature": 41,
+            "stale": 1,
+            "no_signature": 1,
+            "bad_id": 1,
+            "rate_limited": 20
+          }
+        },
+        "boosty": {
+          "accepted": 1,
+          "duplicates": 0,
+          "invalid": 0,
+          "rejected": {}
+        },
+        "emulator": {
+          "accepted": 2,
+          "duplicates": 0,
+          "invalid": 0,
+          "rejected": {}
+        },
+        "donationalerts": {
+          "accepted": 2,
+          "duplicates": 0,
+          "invalid": 0,
+          "rejected": {},
+          "state": "subscribed",
+          "reconnects": 1
+        }
+      },
+      "antispam": {
+        "allowed": 14,
+        "below_min": 0,
+        "queue_full": 0,
+        "rate_viewer": 1,
+        "rate_global": 0,
+        "text_below_min": 0,
+        "duplicate_text": 1
+      },
+      "filter": {
+        "ok": 21,
+        "empty": 0,
+        "unsafe": 1,
+        "banned": 0,
+        "names": 25,
+        "namesRejected": 0
+      },
+      "stats": {
+        "received": 20,
+        "gameplay": 14,
+        "sent": 5,
+        "executed": 5,
+        "failed": {},
+        "cancelled": 2,
+        "swallowed": 5,
+        "published": {
+          "donation": 20,
+          "chaos": 26
+        }
+      }
+    },
+    "overlayPage": {
+      "messages": 171,
+      "donations": 20,
+      "chaos": 28
+    },
+    "plugin": {
+      "executed": {
+        "taunt": 4,
+        "nemesis": 1,
+        "menace_surge": 1
+      },
+      "failed": {
+        "taunt": 1
+      },
+      "errors": 0,
+      "donations": {
+        "triggerGameplay": true,
+        "showTextInWorld": true
+      },
+      "execMaxMs": {
+        "taunt": 5.848,
+        "nemesis": 8.532,
+        "menace_surge": 4.613
+      }
+    },
+    "serviceLog": [
+      "донаты: очередь включена; в игру — да (только SHOW MODE), текст в мире — да; вебхук есть, DonationAlerts есть, эмулятор есть",
+      "DonationAlerts: подписка на донаты есть",
+      "донаты: отменено заказов 2 (CLEAN RUN)",
+      "DonationAlerts: подписка на донаты есть"
+    ],
+    "totalS": 50.4
+  },
+  "all": [
+    {
+      "name": "сервер запустился, плагин слушает мост",
+      "ok": true,
+      "detail": "[08:00:44 INFO]: [MaincraftBridge] Enabling MaincraftBridge v0.6.0\n[08:00:44 INFO]: [MaincraftBridge] донаты: в игру — да, текст в мире — да\n[08:00:45 INFO]: [MaincraftBridge] режим: CLEAN RUN (config)\n[08:00:45 INFO]: [MaincraftBridge] прогрев: хаб 19.2 мс (4 кадров), воздействия 322.4 мс, срез рельефа 4.4 мс\n[08:00:45 INFO]: [MaincraftBridge] мост слушает ws://127.0.0.1:36663/bridge (mc-bridge/1)\n[08:00:45 INFO]: [spark] Starting background profiler...\n[08:00:45 INFO]: Done preparing level \"world\" (2.304s)\n[08:00:45 INFO]: Running delayed init tasks\n[08:00:45 INFO]: Done (10.145s)! For help, type \"help\"\n[08:00:45 INFO]: *************************************************************************************\n[08:00:45 INFO]: This is the first time you're starting this server.\n[08:00:45 INFO]: It's recommended you read our 'Getting Started' documentation for guidance.\n[08:00:45 INFO]: View this and more helpful information here: https://docs.papermc.io/paper/next-steps\n[08:00:45 INFO]: *************************************************************************************\n[08:00:45 INFO]: Timings Reset"
+    },
+    {
+      "name": "плагин прочёл флаги из окружения: в игру — да, текст в мире — да",
+      "ok": true,
+      "detail": "[08:00:44 INFO]: [MaincraftBridge] донаты: в игру — да, текст в мире — да"
+    },
+    {
+      "name": "show-сервис связан с плагином, оверлей и прямой клиент открыты",
+      "ok": true,
+      "detail": {
+        "upstream": true,
+        "overlay": "open",
+        "direct": "open"
+      }
+    },
+    {
+      "name": "страница оверлея в Chromium подключилась к show-сервису (живой источник)",
+      "ok": true,
+      "detail": {
+        "state": "open",
+        "changes": [
+          {
+            "state": "connecting",
+            "code": null,
+            "at": 153
+          },
+          {
+            "state": "open",
+            "code": null,
+            "at": 154
+          }
+        ]
+      }
+    },
+    {
+      "name": "/state: CLEAN RUN, ворота clean_mode, флаги сервиса и плагина включены, DonationAlerts подписан",
+      "ok": true,
+      "detail": {
+        "mode": "clean",
+        "gate": "clean_mode",
+        "plugin": {
+          "triggerGameplay": true,
+          "showTextInWorld": true
+        },
+        "da": "subscribed"
+      }
+    },
+    {
+      "name": "CLEAN RUN: вебхук принят, оверлей получил донат overlay_only (clean_mode, «CLEAN RUN» в подписи)",
+      "ok": true,
+      "detail": {
+        "http": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "accepted": 1,
+            "duplicates": 0,
+            "invalid": 0,
+            "errors": []
+          }
+        },
+        "ev": {
+          "id": "webhook:e2e-clean-1",
+          "viewer": "Петя",
+          "amount": 600,
+          "currency": "RUB",
+          "value": 600,
+          "title": "поддержка стрима · CLEAN RUN",
+          "effect": null,
+          "message": "!немезида Гриша",
+          "status": "overlay_only",
+          "reason": "clean_mode",
+          "source": "webhook",
+          "type": "donation"
+        }
+      }
+    },
+    {
+      "name": "CLEAN RUN: донат эмулятора — тоже overlay_only",
+      "ok": true,
+      "detail": {
+        "http": 200,
+        "ev": {
+          "id": "sim:emu-mxk4kzit-1e067146",
+          "viewer": "Тест",
+          "amount": 300,
+          "currency": "RUB",
+          "value": 300,
+          "title": "поддержка стрима · CLEAN RUN",
+          "effect": null,
+          "message": "!проклятие хотбар",
+          "status": "overlay_only",
+          "reason": "clean_mode",
+          "source": "sim",
+          "type": "donation"
+        }
+      }
+    },
+    {
+      "name": "CLEAN RUN: бот ничего не видит, плагин не получил ни одной команды, chaos.event нет",
+      "ok": true,
+      "detail": {
+        "spawned": [],
+        "executed": {},
+        "failed": {}
+      }
+    },
+    {
+      "name": "POST /mode show: ack, mode.state у оверлея, ворота открыты",
+      "ok": true,
+      "detail": {
+        "http": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "reason": null,
+            "data": {
+              "mode": "show",
+              "label": "SHOW MODE",
+              "since": 1797062450465,
+              "source": "control",
+              "changed": true
+            }
+          }
+        },
+        "gate": null
+      }
+    },
+    {
+      "name": "говорящий моб (хаск без ИИ) рядом с ботом",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "вебхук → донат queued (насмешка) у оверлея",
+      "ok": true,
+      "detail": {
+        "id": "webhook:e2e-taunt-1",
+        "viewer": "Вася",
+        "amount": 100,
+        "currency": "RUB",
+        "value": 100,
+        "title": "Насмешка",
+        "effect": "taunt",
+        "message": "!насмешка Привет из вебхука",
+        "status": "queued",
+        "price": 50,
+        "chosenBy": null,
+        "source": "webhook",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "вебхук → насмешка в чате бота и надпись над мобом",
+      "ok": true,
+      "detail": {
+        "chat": "<husk> Привет из вебхука",
+        "display": true
+      }
+    },
+    {
+      "name": "вебхук → chaos.event executed у оверлея: id заказа очереди, текст из ack, зритель",
+      "ok": true,
+      "detail": {
+        "id": "d43670f-o1",
+        "source": "donation",
+        "effect": "taunt",
+        "status": "executed",
+        "viewer": "Вася",
+        "donors": 1,
+        "amount": 100,
+        "title": "Насмешка",
+        "danger": 0,
+        "reason": null,
+        "origin": "donation",
+        "target": "husk",
+        "text": "Привет из вебхука"
+      }
+    },
+    {
+      "name": "сырые chaos.event плагина на команды очереди вниз не идут",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "Boosty → донат queued (немезида), источник boosty",
+      "ok": true,
+      "detail": {
+        "id": "boosty:b-e2e-1",
+        "viewer": "Оля",
+        "amount": 600,
+        "currency": "RUB",
+        "value": 600,
+        "title": "Немезида",
+        "effect": "nemesis",
+        "message": "!немезида Гриша",
+        "status": "queued",
+        "price": 500,
+        "chosenBy": null,
+        "source": "boosty",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "Boosty → предупреждение (telegraph) раньше появления",
+      "ok": true,
+      "detail": {
+        "telegraph": {
+          "id": "d43670f-o2",
+          "source": "donation",
+          "effect": "nemesis",
+          "status": "telegraph",
+          "viewer": "Оля",
+          "donors": 1,
+          "amount": 600,
+          "title": "Немезида",
+          "danger": 3,
+          "reason": null,
+          "origin": "donation",
+          "inSec": 6,
+          "text": "Оля призывает немезиду «Гриша»…"
+        },
+        "executed": {
+          "id": "d43670f-o2",
+          "source": "donation",
+          "effect": "nemesis",
+          "status": "executed",
+          "viewer": "Оля",
+          "donors": 1,
+          "amount": 600,
+          "title": "Немезида",
+          "danger": 3,
+          "reason": null,
+          "origin": "donation",
+          "target": "Гриша",
+          "kind": "witch"
+        }
+      }
+    },
+    {
+      "name": "Boosty → бот видит немезиду с именем из доната «Гриша»",
+      "ok": true,
+      "detail": {
+        "kind": "witch",
+        "name": "{\"type\":\"compound\",\"value\":{\"color\":{\"type\":\"string\",\"value\":\"red\"},\"text\":{\"type\":\"string\",\"value\":\"Гриша\"}}}"
+      }
+    },
+    {
+      "name": "Boosty → в world.* сервиса флаги CHAOS|NEMESIS",
+      "ok": true,
+      "detail": {
+        "id": 38,
+        "type": "witch",
+        "x": 12.13,
+        "y": -60,
+        "z": 5.13,
+        "yaw": 112.1,
+        "hp": 39,
+        "maxHp": 39,
+        "flags": 14
+      }
+    },
+    {
+      "name": "DonationAlerts → донат queued (всплеск угрозы)",
+      "ok": true,
+      "detail": {
+        "id": "donationalerts:90000001",
+        "viewer": "Дима",
+        "amount": 200,
+        "currency": "RUB",
+        "value": 200,
+        "title": "Всплеск угрозы",
+        "effect": "menace_surge",
+        "message": "!угроза",
+        "status": "queued",
+        "price": 150,
+        "chosenBy": null,
+        "source": "donationalerts",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "DonationAlerts → бот видит столько новых мобов, сколько в ack",
+      "ok": true,
+      "detail": {
+        "spawned": 3,
+        "seen": [
+          "husk",
+          "spider",
+          "husk"
+        ]
+      }
+    },
+    {
+      "name": "эмулятор → благодарность (tribute), воздействия нет",
+      "ok": true,
+      "detail": {
+        "id": "sim:emu-mxk4l9gi-1b76111f",
+        "viewer": "Тест",
+        "amount": 30,
+        "currency": "RUB",
+        "value": 30,
+        "title": "поддержка стрима",
+        "effect": null,
+        "message": "спасибо за стрим",
+        "status": "tribute",
+        "price": null,
+        "chosenBy": null,
+        "source": "sim",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "эмулятор недоступен роли overlay (403)",
+      "ok": true,
+      "detail": {
+        "status": 403,
+        "body": {
+          "ok": false,
+          "reason": "forbidden"
+        }
+      }
+    },
+    {
+      "name": "фильтр: текст со ссылкой скрыт на оверлее (message пуст)",
+      "ok": true,
+      "detail": {
+        "id": "webhook:e2e-url-1",
+        "viewer": "Ссыльщик",
+        "amount": 100,
+        "currency": "RUB",
+        "value": 100,
+        "title": "Насмешка",
+        "effect": "taunt",
+        "message": "",
+        "status": "queued",
+        "price": 70,
+        "chosenBy": null,
+        "source": "webhook",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "фильтр: в мире нейтральная фраза с ником, ссылки нет ни в чате бота, ни в событиях",
+      "ok": true,
+      "detail": {
+        "chat": "<husk> Ссыльщик передаёт привет",
+        "ev": {
+          "id": "d43670f-o4",
+          "source": "donation",
+          "effect": "taunt",
+          "status": "executed",
+          "viewer": "Ссыльщик",
+          "donors": 1,
+          "amount": 100,
+          "title": "Насмешка",
+          "danger": 0,
+          "reason": null,
+          "origin": "donation",
+          "target": "husk",
+          "text": "Ссыльщик передаёт привет"
+        }
+      }
+    },
+    {
+      "name": "антиспам: 4-й донат зрителя за минуту — overlay_only (rate_viewer), первые три — благодарности",
+      "ok": true,
+      "detail": [
+        "tribute",
+        "tribute",
+        "tribute",
+        "overlay_only:rate_viewer"
+      ]
+    },
+    {
+      "name": "антиспам: тот же текст от того же зрителя — второй раз скрыт",
+      "ok": true,
+      "detail": [
+        "одинаковый текст",
+        ""
+      ]
+    },
+    {
+      "name": "повтор id вебхука: duplicates 1, второго доната нет",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "accepted": 0,
+        "duplicates": 1,
+        "invalid": 0,
+        "errors": []
+      }
+    },
+    {
+      "name": "чужая подпись → 401 bad_signature, просроченная → 401 stale, без подписи → 401, плохой id → 400",
+      "ok": true,
+      "detail": {
+        "foreign": {
+          "ok": false,
+          "reason": "bad_signature"
+        },
+        "stale": {
+          "ok": false,
+          "reason": "stale"
+        },
+        "unsigned": {
+          "ok": false,
+          "reason": "no_signature"
+        },
+        "badId": {
+          "ok": false,
+          "reason": "bad_request",
+          "errors": [
+            {
+              "index": 0,
+              "reason": "bad_id"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "отклонённые вебхуки не дошли до оверлея",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "/bridge donations text off: флаг в консоли и в telemetry.server",
+      "ok": true,
+      "detail": "[08:01:04 INFO]: донаты: {\"triggerGameplay\":true,\"showTextInWorld\":false}"
+    },
+    {
+      "name": "текст выключен в плагине: в чате бота «Зритель передаёт привет», ни текста, ни ника доната в мире",
+      "ok": true,
+      "detail": {
+        "chat": "<husk> Зритель передаёт привет",
+        "ev": {
+          "id": "d43670f-o5",
+          "source": "donation",
+          "effect": "taunt",
+          "status": "executed",
+          "viewer": "Секретник",
+          "donors": 1,
+          "amount": 100,
+          "title": "Насмешка",
+          "danger": 0,
+          "reason": null,
+          "origin": "donation",
+          "target": "husk",
+          "text": "Зритель передаёт привет"
+        }
+      }
+    },
+    {
+      "name": "/bridge donations gameplay off: ворота сервиса → donations_off",
+      "ok": true,
+      "detail": {
+        "line": "[08:01:07 INFO]: донаты: {\"triggerGameplay\":false,\"showTextInWorld\":true}",
+        "gate": "donations_off"
+      }
+    },
+    {
+      "name": "донаты выключены в плагине: донат — overlay_only (donations_off)",
+      "ok": true,
+      "detail": {
+        "id": "webhook:e2e-off-1",
+        "viewer": "Петя",
+        "amount": 600,
+        "currency": "RUB",
+        "value": 600,
+        "title": "поддержка стрима",
+        "effect": null,
+        "message": "!немезида Гриша второй",
+        "status": "overlay_only",
+        "reason": "donations_off",
+        "source": "webhook",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "плагин сам отклоняет control.chaos от зрителей (donations_off), команда владельца проходит",
+      "ok": true,
+      "detail": {
+        "viewer": {
+          "requestId": "app-mxk4lf6n-1",
+          "ok": false,
+          "reason": "donations_off"
+        },
+        "owner": true
+      }
+    },
+    {
+      "name": "донаты выключены: новой немезиды нет, «мимо сервиса» не прозвучало",
+      "ok": true,
+      "detail": [
+        "text_display"
+      ]
+    },
+    {
+      "name": "/bridge donations gameplay on: ворота снова открыты",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "перед переходом: проклятие в предупреждении, немезида в очереди, взнос в копилке",
+      "ok": true,
+      "detail": {
+        "queue": [
+          "inventory_curse:telegraph",
+          "nemesis:deferred"
+        ],
+        "pools": [
+          "boss_mutation"
+        ]
+      }
+    },
+    {
+      "name": "POST /mode clean: проклятие и немезида cancelled (clean_mode) у оверлея",
+      "ok": true,
+      "detail": [
+        {
+          "id": "d43670f-o6",
+          "source": "donation",
+          "effect": "inventory_curse",
+          "status": "cancelled",
+          "viewer": "Отменщик",
+          "donors": 1,
+          "amount": 300,
+          "title": "Проклятие инвентаря",
+          "danger": 2,
+          "reason": "clean_mode",
+          "origin": "donation"
+        },
+        {
+          "id": "d43670f-o7",
+          "source": "donation",
+          "effect": "nemesis",
+          "status": "cancelled",
+          "viewer": "Немезидник",
+          "donors": 1,
+          "amount": 1000,
+          "title": "Немезида",
+          "danger": 3,
+          "reason": "clean_mode",
+          "origin": "donation"
+        }
+      ]
+    },
+    {
+      "name": "после отмены: в мире ничего не появилось, хотбар тот же, плагин не исполнял ни проклятия, ни немезиды",
+      "ok": true,
+      "detail": {
+        "spawned": [],
+        "hotbar": true,
+        "executed": {
+          "taunt": 4,
+          "nemesis": 1,
+          "menace_surge": 1
+        }
+      }
+    },
+    {
+      "name": "после отмены: очередь и копилки пусты, донаты учтены как cancelled, потерь нет",
+      "ok": true,
+      "detail": {
+        "received": 18,
+        "final": 18,
+        "inFlight": 0,
+        "lost": 0,
+        "byState": {
+          "executed": 5,
+          "tribute": 6,
+          "cancelled": 3,
+          "overlay_only": 4
+        },
+        "value": 4150
+      }
+    },
+    {
+      "name": "CLEAN RUN после отмены: новый донат — overlay_only (clean_mode)",
+      "ok": true,
+      "detail": {
+        "id": "webhook:e2e-after-clean",
+        "viewer": "Петя",
+        "amount": 600,
+        "currency": "RUB",
+        "value": 600,
+        "title": "поддержка стрима · CLEAN RUN",
+        "effect": null,
+        "message": "!немезида",
+        "status": "overlay_only",
+        "reason": "clean_mode",
+        "source": "webhook",
+        "type": "donation"
+      }
+    },
+    {
+      "name": "DonationAlerts: обрыв сокета → переподключение → донат дошёл",
+      "ok": true,
+      "detail": {
+        "status": {
+          "state": "subscribed",
+          "reconnects": 1
+        },
+        "ev": "overlay_only"
+      }
+    },
+    {
+      "name": "поток 60 вебхуков разом: часть отсечена 429 (rate_limited), остальные 401",
+      "ok": true,
+      "detail": {
+        "401": 40,
+        "429": 20
+      }
+    },
+    {
+      "name": "итог очереди: всё учтено (final = received), в работе 0, потерь 0",
+      "ok": true,
+      "detail": {
+        "received": 20,
+        "final": 20,
+        "inFlight": 0,
+        "lost": 0,
+        "byState": {
+          "executed": 5,
+          "tribute": 6,
+          "cancelled": 3,
+          "overlay_only": 6
+        },
+        "value": 4800
+      }
+    },
+    {
+      "name": "журнал /api/v1/events: донаты для сайта",
+      "ok": true,
+      "detail": 20
+    },
+    {
+      "name": "страница оверлея получила донаты и заказы (живой источник, тот же поток)",
+      "ok": true,
+      "detail": {
+        "page": {
+          "messages": 171,
+          "donations": 20,
+          "chaos": 28
+        },
+        "client": 20
+      }
+    },
+    {
+      "name": "на странице оверлея нет ошибок",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "/bridge: ошибок хаоса нет, флаги донатов включены",
+      "ok": true,
+      "detail": {
+        "executed": {
+          "taunt": 4,
+          "nemesis": 1,
+          "menace_surge": 1
+        },
+        "failed": {
+          "taunt": 1
+        },
+        "errors": 0,
+        "execMaxMs": {
+          "taunt": 5.848,
+          "nemesis": 8.532,
+          "menace_surge": 4.613
+        },
+        "execMs": {
+          "taunt": [
+            5.848,
+            1.515,
+            1.252,
+            1.352
+          ],
+          "nemesis": [
+            8.532
+          ],
+          "menace_surge": [
+            4.613
+          ]
+        },
+        "nemesisSpawned": 1,
+        "nemesisInSight": 0,
+        "donations": {
+          "triggerGameplay": true,
+          "showTextInWorld": true
+        },
+        "mutations": 0,
+        "taunts": 0
+      }
+    },
+    {
+      "name": "в логе сервера нет предупреждений и исключений плагина",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "секреты (мост, API, вебхук, токен DonationAlerts) не попали ни в лог сервиса, ни в лог сервера",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "сервер остановился штатно (код 0)",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ]
+}

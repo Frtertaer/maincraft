@@ -1,0 +1,63 @@
+{
+  "format": "warden-tactics/1",
+  "createdBy": "scripts/bench/warden-train.mjs",
+  "generatedAt": "2026-12-07T10:29:34.721Z",
+  "model": "best",
+  "training": {
+    "method": "CEM (diagonal Gaussian, decaying noise, common random numbers, failure replay)",
+    "seed": "warden-v1",
+    "iterations": 10,
+    "popSize": 12,
+    "seedsPerIter": 16,
+    "maxReplay": 8,
+    "trainSeedPrefix": "train"
+  },
+  "selection": {
+    "seedPrefix": "select",
+    "episodes": 300,
+    "stats": {
+      "episodes": 300,
+      "outcomes": {
+        "win": 300
+      },
+      "wins": 300,
+      "winrate": 1,
+      "crashes": 0,
+      "meanScore": 975.357,
+      "killTicks": {
+        "p50": 1141,
+        "p90": 1593,
+        "max": 2687
+      },
+      "meanDamageTaken": 0,
+      "meanArrowsShot": 37.86,
+      "meanSnowballs": 0.97,
+      "meanBlocksPlaced": 17.89
+    }
+  },
+  "params": {
+    "marginH": 0.386,
+    "marginV": 0.373,
+    "stealthRadius": 19.537,
+    "wTravel": 1.066,
+    "wPrep": 0.833,
+    "wNoise": 238.85,
+    "noiseRadius": 19.81,
+    "wNear": 103.192,
+    "wPillar": 138.351,
+    "wTunnel": 44.686,
+    "wSpot": -94.681,
+    "deadline": 1023,
+    "distractRadius": 20.105,
+    "distractGap": 139,
+    "healAt": 8,
+    "eatFoodBelow": 18,
+    "lureDelay": 29,
+    "lureMaxDist": 22.241,
+    "callGap": 54,
+    "tripMargin": 72.223,
+    "aimLead": 0.824,
+    "drawTicks": 20,
+    "minRobust": 3
+  }
+}

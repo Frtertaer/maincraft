@@ -1,0 +1,122 @@
+{
+  "generatedAt": "2026-12-12T14:42:27.120Z",
+  "pass": true,
+  "problems": [],
+  "seeds": {
+    "prefix": "val",
+    "from": 0,
+    "to": 499
+  },
+  "weights": "modules/warden-killer/weights/warden-tactics.json",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "workers": 4,
+  "node": "v22.23.5",
+  "seconds": 150,
+  "lags": [
+    {
+      "lag": 0,
+      "pingMs": 0,
+      "episodes": 500,
+      "outcomes": {
+        "win": 500
+      },
+      "wins": 500,
+      "winrate": 1,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1181,
+        "p90": 1684,
+        "max": 2708
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1139
+      },
+      "killDeltaVsDirect": {
+        "p10": -15,
+        "p50": 31,
+        "p90": 81
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 45.36,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.01,
+        "equip": 0
+      },
+      "failures": []
+    },
+    {
+      "lag": 2,
+      "pingMs": 100,
+      "episodes": 500,
+      "outcomes": {
+        "win": 500
+      },
+      "wins": 500,
+      "winrate": 1,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1191,
+        "p90": 1674,
+        "max": 2707
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1139
+      },
+      "killDeltaVsDirect": {
+        "p10": -12,
+        "p50": 36,
+        "p90": 82
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 45.59,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.01,
+        "equip": 0
+      },
+      "failures": []
+    },
+    {
+      "lag": 4,
+      "pingMs": 200,
+      "episodes": 500,
+      "outcomes": {
+        "win": 500
+      },
+      "wins": 500,
+      "winrate": 1,
+      "adapterErrors": 0,
+      "extraPlaces": 0,
+      "killTicks": {
+        "p50": 1195,
+        "p90": 1705,
+        "max": 5958
+      },
+      "direct": {
+        "wins": 500,
+        "killP50": 1139
+      },
+      "killDeltaVsDirect": {
+        "p10": -7,
+        "p50": 38,
+        "p90": 95
+      },
+      "meanDamageTaken": 0,
+      "perEpisodeCalls": {
+        "activateItem": 45.77,
+        "placeBlock": 16.71,
+        "dig": 7.56,
+        "stopDigging": 0.01,
+        "equip": 0
+      },
+      "failures": []
+    }
+  ]
+}
