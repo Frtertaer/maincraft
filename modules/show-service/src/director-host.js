@@ -56,7 +56,7 @@ export class DirectorHost {
     this.log = log;
     this.now = now;
     this.timers = timers;
-    this.cfg = { seed: "show", stressMobs: 0, labels: true, maxAlive: 30, llm: null, llmDeadlineMs: 1500, ...cfg };
+    this.cfg = { seed: "show", stressMobs: 0, labels: false, maxAlive: 30, llm: null, llmDeadlineMs: 1500, ...cfg };
     this.engine = new CharacterEngine({ seed: `${this.cfg.seed}:personas`, llm: this.cfg.llm, now, llmDeadlineMs: this.cfg.llmDeadlineMs });
     this.live = this.newLive();
     this.active = false;

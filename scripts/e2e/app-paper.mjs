@@ -3,7 +3,8 @@
  * Приложение против настоящего сервера: Electron (app/out) → мост → плагин MaincraftBridge на Paper 1.21.1-133, бот
  * Mineflayer играет стримера. Сервер и бот — те же, что в server-pack/scripts/paper-it.mjs: offline-mode, только
  * 127.0.0.1 на случайных портах, плоский мир во временном каталоге, случайный секрет моста (только в окружении сервера
- * и в памяти теста). Токен роли app выпускается здесь же; адрес и токен вводятся через интерфейс, как у владельца.
+ * и в памяти теста). Токен роли operator (консоль владельца: команды и смена режима) выпускается здесь же; адрес
+ * и токен вводятся через интерфейс, как у владельца.
  *
  *   (cd app && npm run build) && xvfb-run -a node scripts/e2e/app-paper.mjs --accept-eula [--json out.json] [--shots dir] [--keep]
  *
@@ -132,7 +133,8 @@ async function main() {
   }
 
   // 1. подключение через интерфейс
-  const token = issueToken(secret, { role: "app", exp: Math.floor(Date.now() / 1000) + 3600 });
+  // консоль владельца: смена режима — только у роли operator (у токена сайта, app, её нет)
+  const token = issueToken(secret, { role: "operator", exp: Math.floor(Date.now() / 1000) + 3600 });
   const link = await connectLive(win, u, { url: listen.m[1], token });
   check("токен не возвращается в интерфейс", !link.tokenLeft);
   check("мост к настоящему плагину: соединение open", link.opened, link.meta);

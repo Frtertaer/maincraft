@@ -87,6 +87,9 @@ test(".env.example: все переменные из таблицы config.js, �
   assert.equal(filled.donations.enabled, false);
   assert.equal(filled.donations.triggerGameplay, false);
   assert.equal(filled.donations.showTextInWorld, false);
+  // дебаг-подписи над мобами видны в эфире: по умолчанию выключены (внешний критик, раунд 0)
+  assert.equal(filled.director.labels, false);
+  assert.equal(configFromEnv({ SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: example.SHOW_BRIDGE_URL, SHOW_DIRECTOR_LABELS: "1" }).director.labels, true);
 });
 
 test("статика: только файлы оверлея из modules/, без выхода за корень, тестов, скрытых файлов и чужих расширений", () => {

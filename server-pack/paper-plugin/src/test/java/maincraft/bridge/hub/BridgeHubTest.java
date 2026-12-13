@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Перенос modules/bridge/test/hub.test.mjs: те же сценарии и ожидания для хаба на Java. */
 class BridgeHubTest {
-    static final Map<String, String> TOKENS = Map.of("tok-app", "app", "tok-overlay", "overlay", "tok-tool", "tool");
+    static final Map<String, String> TOKENS = Map.of("tok-app", "app", "tok-operator", "operator", "tok-overlay", "overlay", "tok-tool", "tool");
 
     static Tokens.Result verify(String tok) {
         String role = tok == null ? null : TOKENS.get(tok);
@@ -559,8 +559,15 @@ class BridgeHubTest {
         assertEquals("welcome", w.get("t").getAsString());
         assertEquals("clean", w.getAsJsonObject("d").get("mode").getAsString());
         assertTrue(w.getAsJsonObject("d").getAsJsonArray("channels").contains(new com.google.gson.JsonPrimitive("mode")), "оверлей читает канал mode");
-        Conn app = connect(hub, "tok-app", "");
+        // консоль владельца: operator — то же, что app, и ещё смена режима
+        Conn app = connect(hub, "tok-operator", "");
         assertEquals("clean", app.conn.take().get(0).getAsJsonObject("d").get("mode").getAsString());
+        // токен сайта (app) управляет шоу, но режим не трогает
+        Conn site = connect(hub, "tok-app", "");
+        site.conn.take();
+        send(hub, site.client, "control.mode", "{\"requestId\":\"s1\",\"mode\":\"show\"}");
+        assertEquals(List.of("{\"requestId\":\"s1\",\"ok\":false,\"reason\":\"forbidden\"}"), acks(site.conn));
+        assertEquals("clean", hub.mode());
 
         // clean: до обработчиков не доходит ничего, повтор requestId — тот же ack
         send(hub, app.client, "control.chaos", "{\"requestId\":\"c1\",\"effect\":\"nemesis\"}");
@@ -574,7 +581,7 @@ class BridgeHubTest {
         assertEquals(2, hub.stats.cleanRefused);
         assertEquals(1, hub.stats.duplicates);
 
-        // переключать может только app; неизвестный режим — bad_mode
+        // переключать может только operator; неизвестный режим — bad_mode
         send(hub, ov.client, "control.mode", "{\"requestId\":\"o1\",\"mode\":\"show\"}");
         assertEquals(List.of("{\"requestId\":\"o1\",\"ok\":false,\"reason\":\"forbidden\"}"), acks(ov.conn));
         send(hub, app.client, "control.mode", "{\"requestId\":\"m0\",\"mode\":\"party\"}");

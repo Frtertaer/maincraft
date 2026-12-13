@@ -60,6 +60,12 @@ export interface TokenClaims {
   exp: number
 }
 
+/**
+ * Roles the app accepts: operator is the owner's console (show + clean ↔ show switching); app drives the show but
+ * cannot switch the server mode — that token is meant for a website backend, the app takes it for viewing and effects.
+ */
+export const APP_TOKEN_ROLES = ['operator', 'app'] as const
+
 /** Shape check and claims of a bridge token (base64url JSON {role, exp} + "." + HMAC). The signature is the server's to check. */
 export function parseBridgeToken(raw: unknown): TokenClaims {
   const text = String(raw ?? '').trim()
@@ -169,7 +175,9 @@ export class BridgeService extends EventEmitter {
     }
     const token = String(raw).trim()
     const c = parseBridgeToken(token)
-    if (c.role !== 'app') throw new Error(`Токен для роли ${c.role}: приложению нужен токен роли app`)
+    if (!(APP_TOKEN_ROLES as readonly string[]).includes(c.role)) {
+      throw new Error(`Токен для роли ${c.role}: приложению нужен токен роли operator (консоль владельца) или app (без смены режима)`)
+    }
     if (c.exp * 1000 <= this.now()) throw new Error('Срок токена уже истёк: выпусти новый')
     this.vault.set(token)
     return this.status()
@@ -189,7 +197,7 @@ export class BridgeService extends EventEmitter {
     const client = new BridgeClient({
       url,
       token,
-      role: 'app',
+      role: c.role,
       ...(this.opts.WebSocketImpl ? { WebSocketImpl: this.opts.WebSocketImpl } : {}),
       onMessage: (msg) => {
         if (this.client === client) this.onMessage(msg)
@@ -236,6 +244,10 @@ export class BridgeService extends EventEmitter {
     if (!client || this.state !== 'open') throw new Error('Мост не подключён')
     const name = String(mode ?? '')
     if (!SERVER_MODES.includes(name as ServerModeName)) throw new Error(`Режим: clean или show, а не «${name}»`)
+    // сервер всё равно ответит forbidden; здесь — понятная причина до отправки
+    if (this.claims()?.role !== 'operator') {
+      throw new Error('Режим clean ↔ show меняет только консоль владельца: нужен токен роли operator (node scripts/bridge-token.mjs --role operator)')
+    }
     const ack = await client.control('control.mode', { mode: name })
     const data = readServerMode(ack.data)
     if (ack.ok && data && this.client === client) {

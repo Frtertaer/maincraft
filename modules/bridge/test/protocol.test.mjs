@@ -65,7 +65,7 @@ test("utf8Length совпадает с Buffer.byteLength на случайных
   }
 });
 
-test("роли: overlay только читает и без telemetry; app пишет control.*; tool читает всё без control", () => {
+test("роли: overlay только читает и без telemetry; app пишет control.* без режима; operator ещё и режим; tool читает всё без control", () => {
   assert.deepEqual(grantedChannels("overlay"), ["world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"]);
   assert.deepEqual(grantedChannels("overlay", ["world", "telemetry", "control"]), ["world"]);
   assert.ok(grantedChannels("app").includes("control"));
@@ -76,7 +76,12 @@ test("роли: overlay только читает и без telemetry; app пи�
   assert.equal(canWrite("tool", "control.chaos"), false);
   assert.equal(canWrite("app", "control.chaos"), true);
   assert.equal(canWrite("app", "control.console"), false);
-  assert.equal(canWrite("app", "control.mode"), true);
+  // внешний критик, раунд 0: токен сайта (app) не должен включать SHOW MODE — это право консоли владельца
+  assert.equal(canWrite("app", "control.mode"), false);
+  assert.equal(canWrite("operator", "control.mode"), true);
+  for (const t of ["control.chaos", "control.director", "control.bot"]) assert.equal(canWrite("operator", t), canWrite("app", t), t);
+  assert.equal(canWrite("operator", "control.console"), false);
+  assert.deepEqual(grantedChannels("operator"), grantedChannels("app"));
   assert.equal(canWrite("overlay", "control.mode"), false);
   assert.equal(canWrite("tool", "control.mode"), false);
   assert.equal(channelOf("world.delta"), "world");

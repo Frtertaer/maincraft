@@ -135,21 +135,27 @@ export function ui(win, shotsDir = null) {
   };
 }
 
-/** Подключение к мосту через интерфейс «Стрим» → Live VPS: адрес, токен роли app, «Подключиться». */
-export async function connectLive(win, u, { url, token, timeoutMs = 15_000 }) {
+/** Подпись поля токена на странице «Стрим» → Live VPS (app/src/renderer/src/pages/Stream.tsx). */
+export const TOKEN_FIELD = "Токен моста (роль operator)";
+
+/**
+ * Подключение к мосту через интерфейс «Стрим» → Live VPS: адрес, токен, «Подключиться». role — роль токена: после
+ * сохранения подсказка поля показывает «· роль <role>», это и ждём (подсказка до сохранения роль не называет так).
+ */
+export async function connectLive(win, u, { url, token, role = "operator", timeoutMs = 15_000 }) {
   await u.nav("Стрим");
   await win.getByRole("radio", { name: "Live VPS" }).click();
   await u.field("Адрес моста").locator("input").fill(url);
   await u.field("Адрес моста").getByRole("button", { name: "Сохранить" }).click();
-  await u.field("Токен роли app").locator("input").fill(token);
-  await u.field("Токен роли app").getByRole("button", { name: "Сохранить" }).click();
-  await win.waitForFunction(() => [...document.querySelectorAll(".field-hint")].some((h) => h.textContent?.includes("роль app")), null, { timeout: 10_000 });
+  await u.field(TOKEN_FIELD).locator("input").fill(token);
+  await u.field(TOKEN_FIELD).getByRole("button", { name: "Сохранить" }).click();
+  await win.waitForFunction((r) => [...document.querySelectorAll(".field-hint")].some((h) => h.textContent?.includes(`· роль ${r}`)), role, { timeout: 10_000 });
   // поле токена очищается после сохранения; токен не должен остаться ни в разметке, ни в значениях полей
   await win
-    .waitForFunction(() => {
-      const f = [...document.querySelectorAll(".field")].find((x) => x.querySelector(".field-label")?.textContent === "Токен роли app");
+    .waitForFunction((label) => {
+      const f = [...document.querySelectorAll(".field")].find((x) => x.querySelector(".field-label")?.textContent === label);
       return f?.querySelector("input")?.value === "";
-    }, null, { timeout: 5_000 })
+    }, TOKEN_FIELD, { timeout: 5_000 })
     .catch(() => {});
   const tokenLeft = await win.evaluate((t) => document.documentElement.outerHTML.includes(t) || [...document.querySelectorAll("input, textarea")].some((el) => el.value.includes(t)), token);
   await win.getByRole("button", { name: "Подключиться" }).click();

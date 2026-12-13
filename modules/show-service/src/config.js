@@ -8,14 +8,14 @@
  * | SHOW_HTTP_PORT | 8790 | порт HTTP и WS |
  * | SHOW_API_SECRET | — | секрет токенов API и оверлея (≥ 32 байт); не тот же, что у моста |
  * | SHOW_BRIDGE_URL | — | мост плагина, ws://127.0.0.1:8766/bridge |
- * | SHOW_BRIDGE_TOKEN | — | готовый токен роли app для моста плагина… |
- * | MAINCRAFT_BRIDGE_SECRET | — | …или секрет моста: сервис сам выпускает токен app и обновляет его |
+ * | SHOW_BRIDGE_TOKEN | — | готовый токен роли operator для моста плагина (app — без смены режима)… |
+ * | MAINCRAFT_BRIDGE_SECRET | — | …или секрет моста: сервис сам выпускает токен operator и обновляет его |
  * | SHOW_CORS_ORIGINS | * | откуда сайт может звать REST (через запятую) |
  * | SHOW_WS_ORIGINS | (любые) | откуда браузеры могут открыть WS (через запятую) |
  * | SHOW_EVENTS_KEEP | 500 | сколько последних событий отдаёт /api/v1/events |
  * | SHOW_DIRECTOR | 0 | 1 — ИИ-Директор в сервисе (работает только в SHOW MODE) |
  * | SHOW_DIRECTOR_SEED | show | сид Директора и личностей мобов |
- * | SHOW_DIRECTOR_LABELS | 1 | подписи над мобами Директора: вид и действие (дебаг) |
+ * | SHOW_DIRECTOR_LABELS | 0 | подписи над мобами Директора: вид и действие (дебаг; для эфира выключены, демо включает) |
  * | SHOW_DIRECTOR_STRESS | 0 | стресс: держать на сцене столько мобов вне бюджета (0–64) |
  * | SHOW_DIRECTOR_MAX_ALIVE | 30 | предел живых мобов Директора (1–64) |
  * | CE_LLM_PROVIDER … | none | LLM для реплик мобов (character-engine/src/llm.js): anthropic, openai, ollama |
@@ -96,7 +96,7 @@ export function configFromEnv(env) {
   if (!url || !/^wss?:\/\/[^/\s]+\/\S*$/.test(url)) throw new ConfigError("SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8766/bridge");
   const token = env.SHOW_BRIDGE_TOKEN || null;
   const bridgeSecret = env.MAINCRAFT_BRIDGE_SECRET || null;
-  if (!token && !bridgeSecret) throw new ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли app) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)");
+  if (!token && !bridgeSecret) throw new ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли operator) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)");
   if (bridgeSecret && !secretOk(bridgeSecret)) throw new ConfigError(`MAINCRAFT_BRIDGE_SECRET: секрет от ${MIN_SECRET_BYTES} байт`);
   if (bridgeSecret && bridgeSecret === apiSecret) throw new ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина");
   return {
@@ -178,7 +178,8 @@ function directorFromEnv(env) {
   return {
     enabled,
     seed,
-    labels: flag(env, "SHOW_DIRECTOR_LABELS", true),
+    // дебаг-подписи видны в игре и в OBS: по умолчанию выключены, включает демо (scripts/demo-director.sh)
+    labels: flag(env, "SHOW_DIRECTOR_LABELS", false),
     stressMobs: int(env, "SHOW_DIRECTOR_STRESS", 0, 0, 64),
     maxAlive: int(env, "SHOW_DIRECTOR_MAX_ALIVE", 30, 1, 64),
     llmDeadlineMs: int(env, "SHOW_LLM_DEADLINE_MS", 1500, 100, 60_000),

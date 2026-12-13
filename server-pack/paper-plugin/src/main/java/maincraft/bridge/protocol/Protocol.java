@@ -60,9 +60,14 @@ public final class Protocol {
 
     public record Role(List<String> read, Set<String> write) {}
 
+    /**
+     * Роли. overlay только читает; app управляет шоу (воздействия, Директор, бот) — такой токен получает сайт;
+     * operator — то же и смена режима clean ↔ show (консоль владельца, show-сервис); tool читает всё и ничего не пишет.
+     */
     public static final Map<String, Role> ROLES = Map.of(
             "overlay", new Role(List.of("world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"), Set.of()),
-            "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot", "control.mode")),
+            "app", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot")),
+            "operator", new Role(CHANNELS, Set.of("control.chaos", "control.director", "control.bot", "control.mode")),
             "tool", new Role(CHANNELS, Set.of()));
 
     /** Канал сообщения сервера или null (сессия, batch). */

@@ -7,7 +7,8 @@
  *
  * Проверки: отказ по токену и протоколу кодами 4401/4400; welcome и каналы по ролям; keyframe при входе;
  * конверт каждого сообщения, seq и tick не убывают, кадр ≤ 64 KiB; ping → pong; overlay не управляет;
- * неизвестное воздействие и повтор requestId; ограничение частоты; resume после разрыва; телеметрия.
+ * app (токен сайта) не меняет режим, operator (консоль владельца) меняет; неизвестное воздействие и повтор requestId;
+ * ограничение частоты; resume после разрыва; телеметрия.
  */
 import { PROTO, LIMITS, CLOSE, ROLES, MODES, decode, unpack, utf8Length, WorldState } from "../src/protocol.js";
 
@@ -159,16 +160,16 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     const err = await ov.waitFor((m) => m.t === "error", 2000);
     check("неизвестный тип → error, соединение живо", err && !ov.closed, JSON.stringify(err?.d));
 
-    // 3. app: режимы clean | show, неизвестное воздействие, повтор requestId, частота
+    // 3. operator (консоль владельца): режимы clean | show, неизвестное воздействие, повтор requestId, частота
     const app = await probe();
-    app.hello(tokens.app, { role: "app" });
+    app.hello(tokens.operator, { role: "operator" });
     const aw = await app.waitFor((m) => m.t === "welcome");
-    check("app: welcome с каналом control", aw && aw.d.channels.includes("control"), aw?.d.channels);
+    check("operator: welcome с каналом control", aw && aw.d.channels.includes("control"), aw?.d.channels);
     const ackOf = (p, requestId, ms = 3000) => p.waitFor((m) => m.t === "control.ack" && m.d.requestId === requestId, ms);
     app.send("control.mode", { requestId: "conf-m-0", mode: "clean" });
     const m0 = await ackOf(app, "conf-m-0");
     check("control.mode clean → ack ok", m0 && m0.d.ok === true && m0.d.data?.mode === "clean" && m0.d.data?.label === "CLEAN RUN", JSON.stringify(m0?.d));
-    app.send("control.chaos", { requestId: "conf-c-1", effect: "taunt", params: { text: "conformance" } });
+    app.send("control.chaos", { requestId: "conf-c-1", effect: "taunt", params: { text: "conformance" }, source: "app" });
     app.send("control.director", { requestId: "conf-c-2", intents: [] });
     const c1 = await ackOf(app, "conf-c-1");
     const c2 = await ackOf(app, "conf-c-2");
@@ -176,6 +177,20 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     ov.send("control.mode", { requestId: "conf-ov-3", mode: "show" });
     const ovMode = await ackOf(ov, "conf-ov-3", 2000);
     check("overlay не переключает режим: forbidden", ovMode && ovMode.d.ok === false && ovMode.d.reason === "forbidden", JSON.stringify(ovMode?.d));
+    // токен сайта (app): шоу — да, режим — нет
+    const site = await probe();
+    site.hello(tokens.app, { role: "app" });
+    const sw = await site.waitFor((m) => m.t === "welcome");
+    site.send("control.mode", { requestId: "conf-s-1", mode: "show" });
+    site.send("control.chaos", { requestId: "conf-s-2", effect: "taunt", params: { text: "conformance" }, source: "site" });
+    const s1 = await ackOf(site, "conf-s-1", 2000);
+    const s2 = await ackOf(site, "conf-s-2", 2000);
+    check(
+      "app (токен сайта): control.mode → forbidden, control.chaos доступен (в clean → clean_mode)",
+      sw?.d.channels.includes("control") && s1?.d.ok === false && s1.d.reason === "forbidden" && s2?.d.reason === "clean_mode",
+      JSON.stringify([s1?.d, s2?.d]),
+    );
+    site.close();
     app.send("control.mode", { requestId: "conf-m-1", mode: "party" });
     const mBad = await ackOf(app, "conf-m-1");
     check("неизвестный режим → bad_mode", mBad && mBad.d.ok === false && mBad.d.reason === "bad_mode", JSON.stringify(mBad?.d));
@@ -183,15 +198,15 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     const m2 = await ackOf(app, "conf-m-2");
     const shown = await ov.waitFor((m) => m.t === "mode.state" && m.d.mode === "show", 3000);
     check("control.mode show → ack и mode.state оверлею", m2?.d.ok === true && m2.d.data?.mode === "show" && m2.d.data?.label === "SHOW MODE" && shown?.d.label === "SHOW MODE", JSON.stringify([m2?.d, shown?.d]));
-    app.send("control.chaos", { requestId: "conf-a-1", effect: probeEffect });
+    app.send("control.chaos", { requestId: "conf-a-1", effect: probeEffect, source: "app" });
     const a1 = await app.waitFor((m) => m.t === "control.ack" && m.d.requestId === "conf-a-1", 3000);
     check("неизвестное воздействие → ack ok:false unknown_effect", a1 && a1.d.ok === false && a1.d.reason === "unknown_effect", JSON.stringify(a1?.d));
-    app.send("control.chaos", { requestId: "conf-a-1", effect: probeEffect });
+    app.send("control.chaos", { requestId: "conf-a-1", effect: probeEffect, source: "app" });
     await sleep(300);
     const dupes = app.messages.filter((m) => m.t === "control.ack" && m.d.requestId === "conf-a-1");
     check("повтор requestId → тот же ack", dupes.length === 2 && JSON.stringify(dupes[0].d) === JSON.stringify(dupes[1].d), dupes.map((m) => JSON.stringify(m.d)).join(" | "));
     // жетонов не больше двух: из трёх команд подряд последняя упирается в предел при любой истории
-    for (const id of ["conf-a-2", "conf-a-3", "conf-a-4"]) app.send("control.chaos", { requestId: id, effect: probeEffect });
+    for (const id of ["conf-a-2", "conf-a-3", "conf-a-4"]) app.send("control.chaos", { requestId: id, effect: probeEffect, source: "app" });
     const a4 = await app.waitFor((m) => m.t === "control.ack" && m.d.requestId === "conf-a-4", 3000);
     check("третья команда подряд → rate_limited", a4 && a4.d.reason === "rate_limited", JSON.stringify(a4?.d));
 
@@ -203,7 +218,7 @@ export async function runConformance({ url, tokens, probeEffect = "conformance_p
     await app.waitClosed();
     await sleep(700);
     const back = await probe();
-    back.hello(tokens.app, { role: "app", resume: { sessionId, lastSeq } });
+    back.hello(tokens.operator, { role: "operator", resume: { sessionId, lastSeq } });
     const bw = await back.waitFor((m) => m.t === "welcome");
     check("resume той же сессии: resumed true", bw && bw.d.resumed === true && bw.d.sessionId === sessionId && bw.d.mode === "show", JSON.stringify(bw?.d));
     await sleep(500);
@@ -249,6 +264,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const exp = Math.floor(Date.now() / 1000) + 600;
   const tokens = {
     app: issueToken(secret, { role: "app", exp }),
+    operator: issueToken(secret, { role: "operator", exp }),
     overlay: issueToken(secret, { role: "overlay", exp }),
     tool: issueToken(secret, { role: "tool", exp }),
     foreign: issueToken("conformance-foreign-secret-0123456789abcdef", { role: "app", exp }),

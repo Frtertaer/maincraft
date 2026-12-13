@@ -1,10 +1,24 @@
 /**
- * Соединение show-сервиса с мостом плагина Paper: клиент роли app (одна сессия на весь сервис), мир, режим
- * сервера и команды наверх. Токен — готовый (SHOW_BRIDGE_TOKEN) или выпущенный здесь из секрета моста; выпущенный
- * обновляется заранее, до истечения, и уходит в следующее подключение или resume.
+ * Соединение show-сервиса с мостом плагина Paper: клиент роли operator (одна сессия на весь сервис), мир, режим
+ * сервера и команды наверх. operator — потому что через сервис режим переключает консоль владельца (её токен
+ * сервиса тоже роли operator; токен сайта роли app режим не меняет ни здесь, ни наверху).
+ * Токен — готовый (SHOW_BRIDGE_TOKEN) или выпущенный здесь из секрета моста; выпущенный обновляется заранее, до
+ * истечения, и уходит в следующее подключение или resume. У готового роль берётся из него самого: с токеном роли app
+ * сервис работает, но control.mode наверху получит forbidden.
  */
 import { BridgeClient } from "../../bridge/src/client.js";
 import { issueToken } from "../../bridge/src/token.js";
+import { ROLES } from "../../bridge/src/protocol.js";
+
+/** Роль из токена моста без проверки подписи (её проверяет плагин): base64url(JSON {role, …}) + "." + подпись. */
+export function tokenRole(token) {
+  try {
+    const role = JSON.parse(Buffer.from(String(token).split(".")[0], "base64url").toString("utf8"))?.role;
+    return typeof role === "string" && ROLES[role] ? role : null;
+  } catch {
+    return null;
+  }
+}
 
 const WANT = ["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode"];
 
@@ -12,7 +26,7 @@ export class Upstream {
   /**
    * @param {object} o
    * @param {string} o.url
-   * @param {string|null} [o.token] готовый токен роли app
+   * @param {string|null} [o.token] готовый токен (роль operator; app — без смены режима)
    * @param {string|null} [o.secret] секрет моста: выпускать токен самим
    * @param {number} [o.tokenTtlSec]
    * @param {(msg: object) => void} o.onMessage
@@ -33,10 +47,12 @@ export class Upstream {
     this.mode = null; // {mode, label, since, source} сервера наверху
     this.tokenExp = null;
     this.refreshTimer = null;
+    this.role = token ? tokenRole(token) : "operator";
+    if (!this.role) throw new Error("Upstream: токен моста испорчен или с незнакомой ролью");
     this.client = new BridgeClient({
       url,
       token: token ?? this.mint(),
-      role: "app",
+      role: this.role,
       want: WANT,
       now,
       timers,
@@ -53,12 +69,12 @@ export class Upstream {
     });
   }
 
-  /** Новый токен роли app из секрета моста; null, если сервис работает с готовым токеном. */
+  /** Новый токен роли operator из секрета моста; null, если сервис работает с готовым токеном. */
   mint() {
     if (!this.secret) return null;
     const nowSec = Math.floor(this.now() / 1000);
     this.tokenExp = nowSec + this.tokenTtlSec;
-    return issueToken(this.secret, { role: "app", exp: this.tokenExp, sub: "show-service" }, nowSec);
+    return issueToken(this.secret, { role: "operator", exp: this.tokenExp, sub: "show-service" }, nowSec);
   }
 
   start() {
@@ -109,6 +125,7 @@ export class Upstream {
     const s = this.client.stats;
     return {
       state: this.client.state,
+      role: this.role,
       since: this.since,
       rttMs: s.rttMs,
       reconnects: s.reconnects,

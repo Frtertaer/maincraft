@@ -151,7 +151,11 @@ function ServerModeBar() {
         {sm.mode === 'show' ? 'Директор, воздействия и донаты включены' : 'честный забег: сервер отклоняет всё, что меняет мир'}
         {sm.since ? ` · с ${new Date(sm.since).toLocaleTimeString('ru-RU')}` : ''}
       </span>
-      {confirm ? (
+      {link.tokenRole !== 'operator' ? (
+        <span className="muted" data-mode-locked="1">
+          смена режима — только с токеном роли operator (консоль владельца)
+        </span>
+      ) : confirm ? (
         <span className="server-mode-confirm">
           <Button size="sm" variant="primary" busy={busy} onClick={() => run(confirm)}>
             Подтвердить: {confirm === 'show' ? 'SHOW MODE' : 'CLEAN RUN'}
@@ -193,11 +197,11 @@ function LiveControls() {
         </div>
       </Field>
       <Field
-        label="Токен роли app"
+        label="Токен моста (роль operator)"
         hint={
           link.hasToken
             ? `Сохранён${link.tokenEncrypted ? ' в связке ключей системы' : ' (без связки ключей — только с правами пользователя)'} · роль ${link.tokenRole ?? '?'}${exp ? ` · ${expired ? 'истёк' : 'действует до'} ${exp.toLocaleString('ru-RU')}` : ''}`
-            : 'Выпускается на сервере: node scripts/bridge-token.mjs --role app. В интерфейс он больше не возвращается.'
+            : 'Выпускается на сервере: node scripts/bridge-token.mjs --role operator (роль app — без смены режима). В интерфейс он больше не возвращается.'
         }
       >
         <div className="inline-field">

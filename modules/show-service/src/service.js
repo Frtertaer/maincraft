@@ -26,13 +26,12 @@ import { apiHandler } from "./api.js";
 import { DirectorHost } from "./director-host.js";
 import { DonationHost } from "./donation-host.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
+import { chaosForUpstream } from "./chaos-source.js";
 
 /** Сообщения сверху, которые сервис пересылает вниз как есть. */
 const FORWARD = new Set(["bot.status", "warden.state", "director.state", "persona.update", "chaos.event", "telemetry.server"]);
 /** Что попадает в журнал событий для REST. */
 const LOGGED = new Set(["chaos.event", "persona.update"]);
-const CHAOS_SOURCES = new Set(["app", "site", "donation", "chat", "vote", "director"]);
-
 /**
  * @param {object} cfg конфиг (config.js)
  * @param {object} [o]
@@ -55,7 +54,11 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     tickRate: 20,
     controls: {
       "control.mode": (d) => (MODES.includes(d.mode) ? upstream.control("control.mode", { mode: d.mode }) : { ok: false, reason: "bad_mode" }),
-      "control.chaos": (d) => upstream.control("control.chaos", chaosForUpstream(d)),
+      // источник обязателен и только из списка (chaos-source.js): незнакомый — bad_source, не «site»
+      "control.chaos": (d) => {
+        const c = chaosForUpstream(d);
+        return c.ok ? upstream.control("control.chaos", c.d) : c;
+      },
       // со своим Директором (SHOW_DIRECTOR=1) сервис — единственный, кто командует мобами Директора
       "control.director": (d) => {
         if (director) return { ok: false, reason: "service_director" };
@@ -219,9 +222,4 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
   };
 }
 
-/** control.chaos снизу → наверх: только поля протокола, источник из белого списка (по умолчанию site). */
-export function chaosForUpstream(d) {
-  const out = { effect: d.effect, params: d.params && typeof d.params === "object" && !Array.isArray(d.params) ? d.params : {}, source: CHAOS_SOURCES.has(d.source) ? d.source : "site" };
-  if (typeof d.amount === "number" && Number.isFinite(d.amount) && d.amount >= 0) out.amount = d.amount;
-  return out;
-}
+export { chaosForUpstream };

@@ -63,9 +63,11 @@ describe('адрес и токен моста', () => {
     expect(() => normalizeBridgeUrl('не адрес')).toThrow()
   })
 
-  it('берёт только токен роли app с будущим сроком и не отдаёт его в статусе', () => {
+  it('берёт токены ролей operator и app с будущим сроком и не отдаёт их в статусе', () => {
     const svc = new BridgeService(new MemUrls(), new MemVault())
     const exp = nowSec() + 3600
+    const op = issueToken(SECRET, { role: 'operator', exp })
+    expect(svc.setToken(op).tokenRole).toBe('operator')
     const app = issueToken(SECRET, { role: 'app', exp })
     expect(parseBridgeToken(app)).toEqual({ role: 'app', exp })
     const st = svc.setToken(app)
@@ -131,7 +133,8 @@ describe('мост приложения против настоящего сер
     const urls = new MemUrls()
     const svc = new BridgeService(urls, new MemVault())
     svc.setUrl(srv.url)
-    svc.setToken(issueToken(SECRET, { role: 'app', exp: nowSec() + 600 }))
+    // консоль владельца: режим clean ↔ show меняет только роль operator
+    svc.setToken(issueToken(SECRET, { role: 'operator', exp: nowSec() + 600 }))
     const batches: Array<{ at: number; b: BridgeBatch }> = []
     svc.on('batch', (b: BridgeBatch) => batches.push({ at: Date.now(), b }))
     const opened = waitFor<BridgeStatus>(svc, 'state', (s) => s.state === 'open')
@@ -194,6 +197,31 @@ describe('мост приложения против настоящего сер
     const n = batches.length
     await new Promise((r) => setTimeout(r, 300))
     expect(batches.length).toBe(n)
+  })
+
+  it('токен роли app: воздействия — да, смену режима приложение не отправляет, и сервер её тоже отклонил бы', async () => {
+    const srv = await startBridgeServer({ secret: SECRET, controls: { 'control.chaos': () => ({ ok: true }) } })
+    const timer = setInterval(() => {
+      srv.hub.tick++
+      srv.hub.world([{ id: 1, type: 'player', x: 0, y: 64, z: 0, yaw: 0, hp: 20, maxHp: 20, flags: 0 }])
+      srv.hub.flush()
+      srv.hub.sweep()
+    }, 50)
+    stop = async () => {
+      clearInterval(timer)
+      await srv.close()
+    }
+    const svc = new BridgeService(new MemUrls(), new MemVault())
+    svc.setUrl(srv.url)
+    svc.setToken(issueToken(SECRET, { role: 'app', exp: nowSec() + 600 }))
+    const opened = waitFor<BridgeStatus>(svc, 'state', (s) => s.state === 'open')
+    svc.connect()
+    const st = await opened
+    expect(st.channels).toContain('control')
+    await expect(svc.setMode('show')).rejects.toThrow(/operator/)
+    expect(srv.hub.mode).toBe('clean')
+    expect(await svc.chaos('taunt', { text: 'x' })).toMatchObject({ ok: false, reason: 'clean_mode' })
+    svc.dispose()
   })
 
   it('чужой токен: сервер закрывает 4401, приложение не переподключается', async () => {

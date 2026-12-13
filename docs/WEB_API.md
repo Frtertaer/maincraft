@@ -9,7 +9,7 @@ Show-сервис — Node-процесс на Linux-сервере без GUI. 
 
 ```
 Paper 1.21.1 + MaincraftBridge ──ws://127.0.0.1:8765/bridge──► show-сервис (127.0.0.1:8790) ──► TLS-прокси (Caddy) ──► OBS, сайт, приложение
-            (секрет моста)                     (роль app, один клиент)      (секрет API)          https:// и wss://
+            (секрет моста)                (роль operator, один клиент)      (секрет API)          https:// и wss://
 ```
 
 Плагин видит одного клиента — сервис. Зрители, OBS и сайт подключаются к сервису, а не к плагину:
@@ -45,14 +45,14 @@ sudo scripts/deploy-staging-linux.sh --accept-eula --start
 | `SHOW_HTTP_PORT` | `8790` | порт HTTP и WS |
 | `SHOW_API_SECRET` | — | секрет токенов API и оверлея, не меньше 32 байт; обязателен |
 | `SHOW_BRIDGE_URL` | — | мост плагина, например `ws://127.0.0.1:8765/bridge`; обязателен |
-| `MAINCRAFT_BRIDGE_SECRET` | — | секрет моста: сервис сам выпускает себе токен `app` и обновляет его на половине срока |
-| `SHOW_BRIDGE_TOKEN` | — | вместо секрета моста — готовый токен роли `app` (сервис его не продлевает) |
+| `MAINCRAFT_BRIDGE_SECRET` | — | секрет моста: сервис сам выпускает себе токен `operator` и обновляет его на половине срока |
+| `SHOW_BRIDGE_TOKEN` | — | вместо секрета моста — готовый токен роли `operator` (сервис его не продлевает; с ролью `app` режим через сервис не переключить) |
 | `SHOW_CORS_ORIGINS` | `*` | с каких сайтов браузер может звать REST, через запятую |
 | `SHOW_WS_ORIGINS` | любые | с каких сайтов браузер может открыть WebSocket, через запятую |
 | `SHOW_EVENTS_KEEP` | `500` | сколько последних событий хранит `/api/v1/events` (10–10000) |
 | `SHOW_DIRECTOR` | `0` | `1` — ИИ-Директор в сервисе: в SHOW MODE ведёт мобов командами `control.director` (раздел 4.1) |
 | `SHOW_DIRECTOR_SEED` | `show` | сид Директора и личностей мобов, до 64 символов |
-| `SHOW_DIRECTOR_LABELS` | `1` | подписи над мобами (дебаг-метки): вид · действие · контрмера · ★ немезида |
+| `SHOW_DIRECTOR_LABELS` | `0` | подписи над мобами (дебаг-метки): вид · действие · контрмера · ★ немезида; видны в эфире, поэтому по умолчанию выключены, `scripts/demo-director.sh` включает |
 | `SHOW_DIRECTOR_STRESS` | `0` | стресс: держать столько мобов (0–64); `0` — сколько и кого звать, решает Директор |
 | `SHOW_DIRECTOR_MAX_ALIVE` | `30` | предел мобов Директора (1–64); у плагина свой — `director.max-alive` |
 | `CE_LLM_PROVIDER` | `none` | LLM для реплик мобов (Система A): `none`, `anthropic`, `openai`, `ollama` |
@@ -115,7 +115,12 @@ ssh -L 8790:127.0.0.1:8790 user@server
 |---|---|---|---|
 | `overlay` | чтение: `/state`, `/events` | каналы оверлея, без команд | OBS, публичные виджеты сайта |
 | `tool` | чтение | все каналы, без команд | мониторинг, отладка |
-| `app` | чтение и `POST /mode`, `POST /chaos` | все каналы и `control.*` | бэкенд сайта, приложение стримера |
+| `app` | чтение и `POST /chaos`, `POST /donations/emulate` | все каналы, `control.chaos`, `control.director`, `control.bot` | бэкенд сайта |
+| `operator` | всё, что `app`, и `POST /mode` | всё, что `app`, и `control.mode` | консоль владельца: приложение стримера, скрипты владельца |
+
+Режим clean ↔ show меняет только `operator`. Токен сайта (`app`) управляет шоу, но SHOW MODE не включает: утечка
+токена сайта не превращает честный забег в шоу. Так же разделены роли у моста плагина (`docs/CLOUD_ARCHITECTURE.md`
+§5.6). Сам сервис ходит к плагину с ролью `operator`: через него переключает режим консоль владельца.
 
 Выпуск на сервере:
 
@@ -126,11 +131,16 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 ```
 
 ```bash
-# токен управления для бэкенда сайта
+# токен управления шоу для бэкенда сайта (без смены режима)
 SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role app --ttl 24h --sub site
 ```
 
-Токен `app` держите на сервере сайта. В браузер зрителей он попадать не должен: страница зрителя обращается к своему
+```bash
+# консоль владельца: шоу и режим clean ↔ show
+SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role operator --ttl 12h --sub owner
+```
+
+Токены `app` и `operator` держите на своём сервере и в приложении. В браузер зрителей он попадать не должен: страница зрителя обращается к своему
 бэкенду, а бэкенд — к сервису. `sub` различает выданные токены: лимит частоты считается на пару роль+`sub`.
 
 ## 3. REST
@@ -247,7 +257,7 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 
 ### POST /api/v1/mode
 
-Роль `app`. Тело — `{"mode": "clean"}` или `{"mode": "show"}`. Команда уходит плагину (`control.mode`). Ответ —
+Роль `operator` (токен сайта `app` получает 403 `forbidden`). Тело — `{"mode": "clean"}` или `{"mode": "show"}`. Команда уходит плагину (`control.mode`). Ответ —
 его ack:
 
 ```json
@@ -259,7 +269,7 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 
 ### POST /api/v1/chaos
 
-Роль `app`, только в SHOW MODE. Воздействие на мир через плагин (`control.chaos`).
+Роль `app` или `operator`, только в SHOW MODE. Воздействие на мир через плагин (`control.chaos`).
 
 ```json
 { "effect": "nemesis", "params": { "donor": "Ann", "kind": "zombie" }, "amount": 300, "source": "site" }
@@ -270,7 +280,11 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 | `effect` | обязательно, см. таблицу ниже |
 | `params` | объект параметров воздействия; `donor` — ник зрителя для подписи |
 | `amount` | сумма доната (число ≥ 0), если воздействие оплачено; `menace_surge` берёт из неё силу волны |
-| `source` | `site` (по умолчанию), `app`, `donation`, `chat`, `vote`, `director`; иное заменяется на `site` |
+| `source` | обязательно, строго одно из: `app`, `site`, `director` (команды владельца), `donation`, `chat`, `vote` (от зрителей). Пустой, незнакомый или написанный иначе (`Donation`, `SITE`) — 400 `bad_source`, плагину ничего не уходит |
+
+Источник решает, применит ли плагин флаги донатов (раздел 9.1): командой владельца плагин считает только `app`,
+`site` и `director`, всё остальное — зрителями. Поэтому сервис источник не придумывает и не исправляет: ошибка
+интеграции видна сразу как 400, а не превращает донат в команду владельца.
 
 В CLEAN RUN сервис отвечает 409 `clean_mode` сам и команду плагину не передаёт.
 
@@ -292,10 +306,10 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 |---|---|---|
 | 200 | — | успешно; тело — данные или ack `{ok: true}` |
 | 204 | — | предзапрос CORS |
-| 400 | `bad_json`, `bad_request`, `bad_mode` | тело не JSON-объект, нет `effect`, неизвестный режим |
+| 400 | `bad_json`, `bad_request`, `bad_mode`, `bad_source` | тело не JSON-объект, нет `effect`, неизвестный режим, нет или незнакомый `source` |
 | 401 | `no_token`, `malformed`, `too_long`, `bad_signature`, `expired`, `bad_role` | нет токена, токен испорчен, подписан чужим секретом или просрочен |
 | 401 | `no_signature`, `bad_signature`, `stale` | вебхук донатов: нет подписи, подпись не сошлась или старше 300 с |
-| 403 | `forbidden` | команда не от роли `app` |
+| 403 | `forbidden` | роль токена не та: `POST /mode` — только `operator`; `POST /chaos` и эмулятор — `app` или `operator` |
 | 404 | `not_found`, `webhook_off`, `emulator_off` | нет такого пути; вебхук или эмулятор донатов выключен |
 | 409 | `clean_mode` | воздействие в CLEAN RUN |
 | 413 | `too_big` | тело больше 16 КБ |
@@ -341,7 +355,7 @@ setInterval(async () => {
 Токены — роли сервиса, подписанные `SHOW_API_SECRET`. Сервис проходит ту же проверку совместимости, что плагин и
 JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-service/test/service.test.mjs`).
 
-| Канал | Сообщения | Откуда | `overlay` | `app`, `tool` |
+| Канал | Сообщения | Откуда | `overlay` | `app`, `operator`, `tool` |
 |---|---|---|---|---|
 | `world` | `world.keyframe`, `world.delta` | мир плагина; сервис пересобирает его у себя | да | да |
 | `bot` | `bot.status` | плагин | да | да |
@@ -353,13 +367,14 @@ JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-
 | `donation` | `donation.event` | сам сервис | да | да |
 | `telemetry` | `telemetry.server` | плагин | — | да |
 
-Команды роли `app`:
-- `control.mode` уходит плагину, ack приходит от него;
-- `control.chaos` уходит плагину; в CLEAN RUN хаб сервиса отвечает `clean_mode` сам;
+Команды ролей `app` и `operator`:
+- `control.mode` — только `operator` (у `app` — `forbidden`); уходит плагину, ack приходит от него;
+- `control.chaos` уходит плагину; в CLEAN RUN хаб сервиса отвечает `clean_mode` сам; без верного `source` —
+  `bad_source`;
 - `control.director` уходит плагину; в CLEAN RUN отказ `clean_mode`. С Директором в сервисе
   (`SHOW_DIRECTOR=1`) — отказ `service_director`: мобами Директора командует только он.
 
-Источник воздействия проверяется по тому же белому списку, что в REST.
+Источник воздействия проверяется по тому же списку, что в REST: только из списка, как есть.
 
 Минимальный клиент в браузере без библиотек:
 
@@ -400,11 +415,12 @@ setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ v: 1, t: "ping
 | `persona.update` | все реплики; карточки без реплики не чаще 4/с | `entityId` (id сущности мира), `name`, `type`, `badge` (архетип), `emotion`, `emotionTitle`, `intent`, `intentTitle`, `traits`, `likes`, `hates`, `fears`, `thought`, `line`, `source` (`fallback`, `llm`, `card`) |
 
 Подписи над мобами (`SHOW_DIRECTOR_LABELS=1`) — «вид · действие · контрмера ★»: красным — в бою, золотым — идёт
-к точке, серым — стоит. Видны в игре и в OBS; для чистой картинки — `SHOW_DIRECTOR_LABELS=0`.
+к точке, серым — стоит. Видны в игре и в OBS, поэтому по умолчанию выключены: включайте для отладки и демо
+(`scripts/demo-director.sh` включает сам, `--no-labels` — без них).
 
 Плагин сам `director.state` и `persona.update` не публикует. Приложение (страницы «Директор» и «Стрим») видит
-живого Директора, если подключено не к плагину, а к сервису: адрес `wss://…/api/v1/bridge` и токен роли `app`,
-подписанный `SHOW_API_SECRET`. Мир, режим и воздействия идут через сервис так же.
+живого Директора, если подключено не к плагину, а к сервису: адрес `wss://…/api/v1/bridge` и токен роли
+`operator`, подписанный `SHOW_API_SECRET` (с ролью `app` — без смены режима). Мир, режим и воздействия идут через сервис так же.
 
 Демо одной командой (изолированный Paper, бот-стример, подписи): `scripts/demo-director.sh --accept-eula`.
 
@@ -479,7 +495,7 @@ scripts/bench-linux-overlay.sh --url "http://127.0.0.1:8790/overlay?token=…" -
 
 - Два секрета: мост плагина знает только сервис, токены сайта и OBS подписаны секретом API. Третий, свой, —
   у вебхука донатов (`SHOW_DONATIONS_WEBHOOK_SECRET`): сервис не стартует, если он совпадает с одним из первых двух.
-- Токен `overlay` в адресе OBS только читает. Команды — только `app`.
+- Токен `overlay` в адресе OBS только читает. Шоу — `app` и `operator`, режим clean ↔ show — только `operator`.
 - Вне localhost — только `https://` и `wss://` через TLS-прокси. Сам сервис TLS не делает.
 - Браузеры можно ограничить списком сайтов: `SHOW_WS_ORIGINS` для WebSocket, `SHOW_CORS_ORIGINS` для REST.
 - Лимиты:
@@ -511,7 +527,9 @@ scripts/bench-linux-overlay.sh --url "http://127.0.0.1:8790/overlay?token=…" -
 - кто слушает 25565: PID и каталог процесса;
 - свободны ли порты staging;
 - не пересекается ли каталог staging с боевым;
-- место на диске, память, Java 21+, Node 22+;
+- место на диске, Java 21+, Node 22+;
+- память: если `MemAvailable` меньше, чем нужно staging (куча + 768 МБ на JVM + 256 МБ на сервис), установка
+  отказывается — `--allow-low-memory` ставит всё равно;
 - SHA-256 сборки Paper 1.21.1-133.
 
 `--dry-run` выполняет только эти проверки и печатает план и файлы (без секретов).
@@ -520,7 +538,9 @@ scripts/bench-linux-overlay.sh --url "http://127.0.0.1:8790/overlay?token=…" -
 Если процесс сменился, код выхода 3.
 
 Службы staging работают с `ProtectSystem=strict` и `ReadWritePaths=/opt/show-staging`: писать вне своего каталога
-они не могут. Порт 25565 скрипт запрещает всегда. Каталог, который не пуст и не помечен как staging, не
+они не могут. Ресурсы они уступают боевому серверу: потолок памяти без свопа, `CPUQuota`, половинный вес CPU и
+диска, `Nice=10`, `OOMScoreAdjust=500` (без systemd — `nice`, `ionice` и `oom_score_adj`); таблица —
+`docs/SERVER_PACK.md`, раздел про staging. Порт 25565 скрипт запрещает всегда. Каталог, который не пуст и не помечен как staging, не
 перезаписывается.
 
 Обновление (повторный запуск) сохраняет мир и секреты, а в `/opt/show-staging/show.env` и
@@ -581,10 +601,14 @@ DonationAlerts ────────┼─► шина (дубли) ─► ф
 - копилки закрываются, их донаты учтены как `cancelled`;
 - жетоны опасности возвращаются, кулдауны остаются.
 
-Плагин проверяет флаги ещё раз. От источников `donation`, `chat` и `vote` при выключенном `triggerGameplay`
-приходит отказ `donations_off`. При выключенном `showTextInWorld` плагин снимает `text`, `name` и `donor`: насмешка
-звучит фразой «Зритель передаёт привет», немезида зовётся «Немезида». Команды владельца (`app`, `site`) и
-Директора это не трогает.
+Плагин применяет флаги ещё раз, сам. Откуда пришли деньги, он не знает — это знает сервис (поле `source`), поэтому
+плагин верит полю только в одну сторону: командой владельца считаются лишь `app`, `site` и `director` (точно, с
+учётом регистра), всё остальное — пустой, незнакомый, иначе написанный источник, `donation`, `chat`, `vote` —
+зрители. От зрителей при выключенном `triggerGameplay` приходит отказ `donations_off`. При выключенном
+`showTextInWorld` плагин снимает `text`, `name` и `donor`: насмешка звучит фразой «Зритель передаёт привет»,
+немезида зовётся «Немезида». Команды владельца (`app`, `site`) и Директора это не трогает. Выдать донат за команду
+владельца может только тот, у кого есть секрет моста (токен роли `app` или `operator`), — а он и без этого
+управляет сервером.
 
 ### 9.2 Вебхук
 
@@ -662,7 +686,7 @@ Boosty. Подписка — `type: "subscription"`.
 
 ### 9.5 Эмулятор
 
-С `SHOW_DONATIONS_EMULATOR=1` донаты без денег принимает `POST /api/v1/donations/emulate` (только роль `app`,
+С `SHOW_DONATIONS_EMULATOR=1` донаты без денег принимает `POST /api/v1/donations/emulate` (роль `app` или `operator`,
 2 запроса в секунду на токен). Тело — как у вебхука, `id` можно не давать. Ответ — тот же, плюс `ids` (`sim:<id>`).
 
 ```bash
