@@ -1,0 +1,14 @@
+# TLS для веб-панели, оверлея и API show-сервиса: https://{$SHOW_DOMAIN}/panel, /overlay, /api/v1/…, wss://…/api/v1/bridge.
+# Сертификат Let's Encrypt Caddy получает сам: домен должен указывать на VPS, порты 80 и 443 — открыты.
+# Мост плагина (порт 8765) наружу не выводится: приложение на ПК ходит к нему через SSH-туннель (stand/README.md).
+{$SHOW_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	# WebSocket (/api/v1/bridge) Caddy проксирует сам; X-Forwarded-For сервис не использует
+	reverse_proxy show:8792
+}

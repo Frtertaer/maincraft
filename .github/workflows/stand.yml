@@ -1,0 +1,160 @@
+name: Stand (docker compose)
+
+# Стенд stand/docker-compose.yml целиком на раннере GitHub: образы Paper 1.21.1-133 с плагином MaincraftBridge
+# (сборка плагина с JUnit — внутри образа) и Rust show-сервиса, запуск через stand.sh, сквозной тест
+# stand/e2e/stand-e2e.mjs с ботом Mineflayer, перезапуском Paper, архивом и восстановлением мира.
+# Отдельно — тот же тест с заменителем плагина на Node (без Minecraft) и shellcheck.
+#
+# Мир плоский и временный (том удаляется в конце), всё слушает только 127.0.0.1; 25565, 80 и 443 не заняты.
+# Шаг init передаёт --accept-eula: владелец репозитория согласен с Minecraft EULA (https://aka.ms/MinecraftEULA),
+# как и в linux-ci.yml. Секреты генерирует stand.sh init; секретов репозитория workflow не использует.
+
+on:
+  pull_request:
+    paths:
+      - 'stand/**'
+      - 'rust/**'
+      - 'server-pack/**'
+      - 'modules/bridge/**'
+      - 'modules/stream-overlay/**'
+      - 'modules/web-panel/**'
+      - '.github/workflows/stand.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stand-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fake:
+    name: Stand without Minecraft (Node stand-in for the plugin), shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: shellcheck stand.sh
+        run: shellcheck stand/stand.sh
+
+      - name: Settings (fresh secrets)
+        working-directory: stand
+        run: |
+          ./stand.sh init
+          sed -i 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' .env
+
+      - name: Up (show-service image + Node stand-in)
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml up -d --build --wait --wait-timeout 300 show paper
+
+      - name: End-to-end (fake plugin)
+        run: node stand/e2e/stand-e2e.mjs --fake --json "$RUNNER_TEMP/stand-fake.json"
+
+      - name: Logs on failure
+        if: failure()
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml logs --no-color --tail 300
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml down -v
+
+  paper:
+    name: Stand with live Paper 1.21.1 — plugin, Rust service, panel API, overlay, backup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot for the test)
+        working-directory: agent
+        run: npm ci
+
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot)
+        working-directory: stand
+        run: |
+          ./stand.sh init --accept-eula
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' .env
+
+      - name: Build images (Paper + plugin with JUnit, Rust service)
+        working-directory: stand
+        run: docker compose build
+
+      - name: Image sizes
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
+
+      - name: Flat test world (server.properties before the first start)
+        working-directory: stand
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint bash paper -c 'cat > /data/server.properties' <<'EOF'
+          server-port=25565
+          online-mode=false
+          enforce-secure-profile=false
+          difficulty=normal
+          max-players=4
+          view-distance=6
+          simulation-distance=6
+          level-type=minecraft\:flat
+          generate-structures=false
+          spawn-protection=0
+          motd=Maincraft stand CI
+          enable-rcon=false
+          enable-query=false
+          EOF
+
+      - name: Up (stand.sh up waits until the service sees the plugin)
+        working-directory: stand
+        run: ./stand.sh up
+
+      - name: Test world rules (no natural mobs, daytime)
+        working-directory: stand
+        run: |
+          ./stand.sh console "gamerule doMobSpawning false"
+          ./stand.sh console "gamerule doDaylightCycle false"
+          ./stand.sh console "time set day"
+
+      - name: End-to-end with live Paper
+        run: node stand/e2e/stand-e2e.mjs --json "$RUNNER_TEMP/stand-paper.json"
+
+      - name: Clean stop (Paper saves and exits with 0)
+        working-directory: stand
+        run: |
+          docker compose stop paper
+          docker compose logs --no-color paper | tail -n 5
+          code="$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq paper)")"
+          echo "paper exit code: $code"
+          test "$code" = 0
+
+      - name: Logs
+        if: always()
+        working-directory: stand
+        run: docker compose logs --no-color --tail 400 > "$RUNNER_TEMP/stand-logs.txt" 2>&1 || true
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-paper-report
+          path: |
+            ${{ runner.temp }}/stand-paper.json
+            ${{ runner.temp }}/stand-logs.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: docker compose down -v

@@ -1,0 +1,18 @@
+# Стенд без Minecraft: вместо Paper — заменитель плагина на Node (fake-plugin.mjs), остальное как в docker-compose.yml.
+# Для быстрой проверки сервиса, панели и оверлея там, где Paper не скачать или EULA не принят:
+#   docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml up -d paper show
+#   node e2e/stand-e2e.mjs --fake
+services:
+  paper:
+    build: !reset null
+    image: node:22-slim
+    working_dir: /repo
+    command: ["node", "stand/e2e/fake-plugin.mjs"]
+    environment:
+      EULA: "not-needed"
+    volumes: !override
+      - ../modules:/repo/modules:ro
+      - ./e2e:/repo/stand/e2e:ro
+    healthcheck:
+      disable: true
+    stop_grace_period: 5s
