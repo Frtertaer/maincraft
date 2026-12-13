@@ -33,7 +33,13 @@ pub struct Conn {
 impl Conn {
     pub fn new() -> (Conn, mpsc::UnboundedReceiver<Out>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Conn { tx, buffered: Arc::new(AtomicUsize::new(0)) }, rx)
+        (
+            Conn {
+                tx,
+                buffered: Arc::new(AtomicUsize::new(0)),
+            },
+            rx,
+        )
     }
     fn send(&self, text: String) -> bool {
         let n = text.len();
@@ -206,7 +212,11 @@ impl Hub {
             sessions: IndexMap::new(),
             session_seq: 0,
             stats: Stats::default(),
-            mode: ModeState { mode: "clean", since: t, source: "default".into() },
+            mode: ModeState {
+                mode: "clean",
+                since: t,
+                source: "default".into(),
+            },
             handled,
             mode_needs_operator: false,
         }
@@ -219,7 +229,11 @@ impl Hub {
     // ------------------------------------------------------------------ режим
 
     pub fn init_mode(&mut self, mode: &str, source: &str) {
-        self.mode = ModeState { mode: mode_static(mode), since: self.now(), source: source.into() };
+        self.mode = ModeState {
+            mode: mode_static(mode),
+            since: self.now(),
+            source: source.into(),
+        };
     }
 
     pub fn mode(&self) -> &'static str {
@@ -242,11 +256,18 @@ impl Hub {
     /// Сменить режим: публикует mode.state. Ответ как у JS-хаба: {ok, reason, data: {…, changed}}.
     pub fn set_mode(&mut self, mode: &str, source: &str) -> (Value, bool) {
         if !mode_ok(mode) {
-            return (serde_json::json!({"ok": false, "reason": "bad_mode"}), false);
+            return (
+                serde_json::json!({"ok": false, "reason": "bad_mode"}),
+                false,
+            );
         }
         let changed = mode != self.mode.mode;
         if changed {
-            self.mode = ModeState { mode: mode_static(mode), since: self.now(), source: source.into() };
+            self.mode = ModeState {
+                mode: mode_static(mode),
+                since: self.now(),
+                source: source.into(),
+            };
             self.stats.mode_changes += 1;
             let st = self.mode_state();
             let _ = self.publish("mode.state", &st);
@@ -313,8 +334,16 @@ impl Hub {
             self.hello(id, m);
             return vec![];
         }
-        let t = m.get("t").and_then(|t| t.as_str()).unwrap_or("").to_string();
-        let d = m.get("d").and_then(|d| d.as_object()).cloned().unwrap_or_default();
+        let t = m
+            .get("t")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        let d = m
+            .get("d")
+            .and_then(|d| d.as_object())
+            .cloned()
+            .unwrap_or_default();
         match t.as_str() {
             "ping" => {
                 let mut p = Map::new();
@@ -324,7 +353,9 @@ impl Hub {
                 self.direct(id, "pong", &Value::Object(p), None);
                 vec![]
             }
-            "control.chaos" | "control.director" | "control.bot" | "control.mode" => self.control(id, &t, d),
+            "control.chaos" | "control.director" | "control.bot" | "control.mode" => {
+                self.control(id, &t, d)
+            }
             "hello" => {
                 self.error(id, "already_hello");
                 vec![]
@@ -379,14 +410,28 @@ impl Hub {
         if m.get("t").and_then(|t| t.as_str()) != Some("hello") {
             return self.drop_client(id, close::PROTOCOL, "hello_expected");
         }
-        let d = m.get("d").and_then(|d| d.as_object()).cloned().unwrap_or_default();
+        let d = m
+            .get("d")
+            .and_then(|d| d.as_object())
+            .cloned()
+            .unwrap_or_default();
         if d.get("proto").and_then(|p| p.as_str()) != Some(PROTO) {
             return self.drop_client(id, close::PROTOCOL, "bad_proto");
         }
         let token = d.get("token").and_then(|t| t.as_str()).unwrap_or("");
         let role = match (self.verify)(token) {
             Ok(r) => r,
-            Err(reason) => return self.drop_client(id, close::UNAUTHORIZED, if token.is_empty() { "malformed" } else { reason }),
+            Err(reason) => {
+                return self.drop_client(
+                    id,
+                    close::UNAUTHORIZED,
+                    if token.is_empty() {
+                        "malformed"
+                    } else {
+                        reason
+                    },
+                )
+            }
         };
         match d.get("role") {
             None => {}
@@ -408,13 +453,23 @@ impl Hub {
         let mut resumed = false;
         if let Some(Value::Object(r)) = d.get("resume") {
             if let Some(sid) = r.get("sessionId").and_then(|s| s.as_str()) {
-                let last_seq = r.get("lastSeq").and_then(|v| v.as_f64()).filter(|v| v.fract() == 0.0 && *v >= 0.0 && (*v as u64) <= self.flushed_seq).map(|v| v as u64);
-                let ok = self.sessions.get(sid).is_some_and(|s| s.role == role) && last_seq.is_some();
+                let last_seq = r
+                    .get("lastSeq")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.fract() == 0.0 && *v >= 0.0 && (*v as u64) <= self.flushed_seq)
+                    .map(|v| v as u64);
+                let ok =
+                    self.sessions.get(sid).is_some_and(|s| s.role == role) && last_seq.is_some();
                 if ok {
-                    let old = self.sessions.get(sid).and_then(|s| s.client).filter(|&o| o != id);
+                    let old = self
+                        .sessions
+                        .get(sid)
+                        .and_then(|s| s.client)
+                        .filter(|&o| o != id);
                     if let Some(old) = old {
                         if let Some(oc) = self.clients.get(&old) {
-                            oc.conn.close(close::NORMAL, "сессия продолжена другим соединением");
+                            oc.conn
+                                .close(close::NORMAL, "сессия продолжена другим соединением");
                         }
                         self.closed(old);
                     }
@@ -483,7 +538,8 @@ impl Hub {
             }
             replay.sort_by_key(|it| it.seq);
         }
-        let need_kf = channels.contains(&Channel::World) && (!resumed || session_need_kf || !world_covered);
+        let need_kf =
+            channels.contains(&Channel::World) && (!resumed || session_need_kf || !world_covered);
         self.clients.get_mut(&id).unwrap().need_keyframe = need_kf;
         if need_kf {
             replay.retain(|it| it.ch != Channel::World);
@@ -496,13 +552,17 @@ impl Hub {
         w.insert("keyframeEvery".into(), LIMITS.keyframe_every_ticks.into());
         w.insert("role".into(), role.as_str().into());
         w.insert("mode".into(), self.mode.mode.into());
-        w.insert("channels".into(), Value::Array(channels.iter().map(|c| c.as_str().into()).collect()));
+        w.insert(
+            "channels".into(),
+            Value::Array(channels.iter().map(|c| c.as_str().into()).collect()),
+        );
         w.insert("resumed".into(), resumed.into());
         w.insert("missed".into(), Value::Array(missed));
         self.direct(id, "welcome", &Value::Object(w), Some(welcome_tick));
         if !replay.is_empty() {
             self.stats.replayed += replay.len() as u64;
-            let items: Vec<(u64, Arc<str>)> = replay.iter().map(|it| (it.seq, it.text.clone())).collect();
+            let items: Vec<(u64, Arc<str>)> =
+                replay.iter().map(|it| (it.seq, it.text.clone())).collect();
             self.send(id, &items);
         }
         if resumed {
@@ -571,8 +631,17 @@ impl Hub {
             return Err(ProtocolError("too_big"));
         }
         self.seq = seq;
-        let item = Item { seq, ch, t: t_static, text: text.into(), tick: self.tick };
-        let ring = self.rings.entry(ch).or_insert_with(|| Ring { items: VecDeque::with_capacity(64), evicted_max: 0 });
+        let item = Item {
+            seq,
+            ch,
+            t: t_static,
+            text: text.into(),
+            tick: self.tick,
+        };
+        let ring = self.rings.entry(ch).or_insert_with(|| Ring {
+            items: VecDeque::with_capacity(64),
+            evicted_max: 0,
+        });
         if ring.items.len() == LIMITS.resume_window {
             if let Some(old) = ring.items.pop_front() {
                 ring.evicted_max = old.seq;
@@ -585,7 +654,10 @@ impl Hub {
     }
 
     /// Полный список сущностей тика: delta относительно прошлого тика.
-    pub fn world<'a>(&mut self, list: impl Iterator<Item = &'a Map<String, Value>>) -> Option<Value> {
+    pub fn world<'a>(
+        &mut self,
+        list: impl Iterator<Item = &'a Map<String, Value>>,
+    ) -> Option<Value> {
         let delta = self.world.update(list);
         if let Some(d) = &delta {
             let _ = self.publish("world.delta", d);
@@ -602,7 +674,18 @@ impl Hub {
         split_keyframe(&list, self.kf, LIMITS.max_frame_bytes)
             .unwrap_or_default()
             .into_iter()
-            .map(|d| (seq, Arc::<str>::from(envelope_text("world.keyframe", &d.to_string(), seq, tick, now))))
+            .map(|d| {
+                (
+                    seq,
+                    Arc::<str>::from(envelope_text(
+                        "world.keyframe",
+                        &d.to_string(),
+                        seq,
+                        tick,
+                        now,
+                    )),
+                )
+            })
             .collect()
     }
 
@@ -621,7 +704,12 @@ impl Hub {
                     Some(c) if c.state == CState::Ready => c,
                     _ => continue,
                 };
-                (c.has(Channel::World), c.conn.buffered_amount() > LIMITS.backpressure_bytes, c.need_keyframe, c.lagging)
+                (
+                    c.has(Channel::World),
+                    c.conn.buffered_amount() > LIMITS.backpressure_bytes,
+                    c.need_keyframe,
+                    c.lagging,
+                )
             };
             if congested && wants_world {
                 need_kf = true;
@@ -681,7 +769,11 @@ impl Hub {
         for (seq, text) in items {
             let n = text.len() + 1;
             if !cur.is_empty() && size + n > limit {
-                frames.push(if cur.len() == 1 { cur[0].to_string() } else { encode_batch(&cur, top, tick, now) });
+                frames.push(if cur.len() == 1 {
+                    cur[0].to_string()
+                } else {
+                    encode_batch(&cur, top, tick, now)
+                });
                 cur.clear();
                 size = 0;
                 top = 0;
@@ -691,7 +783,11 @@ impl Hub {
             top = top.max(*seq);
         }
         if !cur.is_empty() {
-            frames.push(if cur.len() == 1 { cur[0].to_string() } else { encode_batch(&cur, top, tick, now) });
+            frames.push(if cur.len() == 1 {
+                cur[0].to_string()
+            } else {
+                encode_batch(&cur, top, tick, now)
+            });
         }
         for f in frames {
             self.write(id, f);
@@ -719,7 +815,11 @@ impl Hub {
 
     fn control(&mut self, id: u64, t: &str, d: Map<String, Value>) -> Vec<Forward> {
         let request_id = match d.get("requestId") {
-            Some(Value::String(r)) if !r.is_empty() && r.chars().count() <= LIMITS.request_id_max => r.clone(),
+            Some(Value::String(r))
+                if !r.is_empty() && r.chars().count() <= LIMITS.request_id_max =>
+            {
+                r.clone()
+            }
             _ => {
                 self.error(id, "bad_request");
                 return vec![];
@@ -730,10 +830,18 @@ impl Hub {
             None => return vec![],
         };
         if !self.can_write(role, t) {
-            self.ack(&sid, &request_id, &serde_json::json!({"ok": false, "reason": "forbidden"}));
+            self.ack(
+                &sid,
+                &request_id,
+                &serde_json::json!({"ok": false, "reason": "forbidden"}),
+            );
             return vec![];
         }
-        let prev = self.sessions.get(&sid).and_then(|s| s.recent.get(&request_id).map(|e| (e.done, e.result.clone())));
+        let prev = self.sessions.get(&sid).and_then(|s| {
+            s.recent
+                .get(&request_id)
+                .map(|e| (e.done, e.result.clone()))
+        });
         if let Some((done, result)) = prev {
             self.stats.duplicates += 1;
             if done {
@@ -742,41 +850,71 @@ impl Hub {
             return vec![];
         }
         if t == "control.mode" && !self.handled.contains(&"control.mode") {
-            let mode = d.get("mode").and_then(|m| m.as_str()).unwrap_or("").to_string();
+            let mode = d
+                .get("mode")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_string();
             let (res, _) = self.set_mode(&mode, "control");
             self.settle_now(&sid, &request_id, res);
             return vec![];
         }
         if (t == "control.chaos" || t == "control.director") && !self.is_show() {
             self.stats.clean_refused += 1;
-            self.settle_now(&sid, &request_id, serde_json::json!({"ok": false, "reason": "clean_mode"}));
+            self.settle_now(
+                &sid,
+                &request_id,
+                serde_json::json!({"ok": false, "reason": "clean_mode"}),
+            );
             return vec![];
         }
         if t == "control.chaos" {
             let now = self.now();
             let s = self.sessions.get_mut(&sid).unwrap();
-            s.tokens = (s.tokens + ((now - s.tokens_at) as f64 / 1000.0) * LIMITS.control_per_sec).min(LIMITS.control_per_sec);
+            s.tokens = (s.tokens + ((now - s.tokens_at) as f64 / 1000.0) * LIMITS.control_per_sec)
+                .min(LIMITS.control_per_sec);
             s.tokens_at = now;
             if s.tokens < 1.0 {
                 self.stats.rate_limited += 1;
-                self.ack(&sid, &request_id, &serde_json::json!({"ok": false, "reason": "rate_limited"}));
+                self.ack(
+                    &sid,
+                    &request_id,
+                    &serde_json::json!({"ok": false, "reason": "rate_limited"}),
+                );
                 return vec![];
             }
             s.tokens -= 1.0;
         }
         if !self.handled.contains(&t) {
-            self.ack(&sid, &request_id, &serde_json::json!({"ok": false, "reason": "unsupported"}));
+            self.ack(
+                &sid,
+                &request_id,
+                &serde_json::json!({"ok": false, "reason": "unsupported"}),
+            );
             return vec![];
         }
         self.remember(&sid, &request_id);
         self.stats.controls += 1;
-        vec![Forward { session: sid, request_id, t: t.to_string(), d, role }]
+        vec![Forward {
+            session: sid,
+            request_id,
+            t: t.to_string(),
+            d,
+            role,
+        }]
     }
 
     fn remember(&mut self, sid: &str, request_id: &str) {
         let now = self.now();
         if let Some(s) = self.sessions.get_mut(sid) {
-            s.recent.insert(request_id.to_string(), Entry { done: false, result: None, at: now });
+            s.recent.insert(
+                request_id.to_string(),
+                Entry {
+                    done: false,
+                    result: None,
+                    at: now,
+                },
+            );
             if s.recent.len() > LIMITS.recent_requests {
                 s.recent.shift_remove_index(0);
             }
@@ -786,7 +924,11 @@ impl Hub {
     fn settle_now(&mut self, sid: &str, request_id: &str, res: Value) {
         self.remember(sid, request_id);
         let r = normalize_result(&res);
-        if let Some(e) = self.sessions.get_mut(sid).and_then(|s| s.recent.get_mut(request_id)) {
+        if let Some(e) = self
+            .sessions
+            .get_mut(sid)
+            .and_then(|s| s.recent.get_mut(request_id))
+        {
             e.done = true;
             e.result = Some(r.clone());
         }
@@ -796,7 +938,11 @@ impl Hub {
     /// Итог команды, отданной хозяину. Поздний итог (после таймаута) не меняет ack.
     pub fn finish(&mut self, sid: &str, request_id: &str, res: &Value) {
         let r = normalize_result(res);
-        let fresh = match self.sessions.get_mut(sid).and_then(|s| s.recent.get_mut(request_id)) {
+        let fresh = match self
+            .sessions
+            .get_mut(sid)
+            .and_then(|s| s.recent.get_mut(request_id))
+        {
             Some(e) if !e.done => {
                 e.done = true;
                 e.result = Some(r.clone());
@@ -815,7 +961,11 @@ impl Hub {
             Some(c) => c,
             None => return,
         };
-        if self.clients.get(&client).is_none_or(|c| c.state != CState::Ready) {
+        if self
+            .clients
+            .get(&client)
+            .is_none_or(|c| c.state != CState::Ready)
+        {
             return;
         }
         let mut d = Map::new();
@@ -855,7 +1005,10 @@ impl Hub {
                     acks.push((sid.clone(), rid.clone(), r));
                 }
             }
-            if s.client.is_none() && s.closed_at.is_some_and(|c| now - c > LIMITS.timeout_ms as i64 * 4) {
+            if s.client.is_none()
+                && s.closed_at
+                    .is_some_and(|c| now - c > LIMITS.timeout_ms as i64 * 4)
+            {
                 dead.push(s.id.clone());
             }
         }
@@ -942,7 +1095,14 @@ mod tests {
             "operator" => Ok(Role::Operator),
             _ => Err("bad_signature"),
         });
-        (Hub::new(verify, Arc::new(move || c2.load(Ordering::Relaxed)), handled), clock)
+        (
+            Hub::new(
+                verify,
+                Arc::new(move || c2.load(Ordering::Relaxed)),
+                handled,
+            ),
+            clock,
+        )
     }
 
     fn drain(rx: &mut mpsc::UnboundedReceiver<Out>) -> Vec<Value> {
@@ -1008,23 +1168,40 @@ mod tests {
         assert_eq!(drain(&mut rx)[0]["d"]["reason"], "clean_mode");
         send(&mut h, "m1", "control.mode", json!({"mode": "show"}));
         let m = drain(&mut rx);
-        assert!(m.iter().any(|x| x["t"] == "control.ack" && x["d"]["data"]["mode"] == "show"));
+        assert!(m
+            .iter()
+            .any(|x| x["t"] == "control.ack" && x["d"]["data"]["mode"] == "show"));
         let f = send(&mut h, "c2", "control.chaos", json!({"effect": "x"}));
         assert_eq!(f.len(), 1);
-        assert!(send(&mut h, "c2", "control.chaos", json!({"effect": "x"})).is_empty(), "повтор не исполняется");
-        h.finish(&f[0].session, "c2", &json!({"ok": false, "reason": "unknown_effect", "requestId": "c2"}));
+        assert!(
+            send(&mut h, "c2", "control.chaos", json!({"effect": "x"})).is_empty(),
+            "повтор не исполняется"
+        );
+        h.finish(
+            &f[0].session,
+            "c2",
+            &json!({"ok": false, "reason": "unknown_effect", "requestId": "c2"}),
+        );
         send(&mut h, "c2", "control.chaos", json!({"effect": "x"}));
-        let acks: Vec<Value> = drain(&mut rx).into_iter().filter(|m| m["t"] == "control.ack").collect();
+        let acks: Vec<Value> = drain(&mut rx)
+            .into_iter()
+            .filter(|m| m["t"] == "control.ack")
+            .collect();
         assert_eq!(acks.len(), 2);
         assert_eq!(acks[0]["d"], acks[1]["d"]);
         assert_eq!(send(&mut h, "c3", "control.chaos", json!({})).len(), 1);
         assert!(send(&mut h, "c4", "control.chaos", json!({})).is_empty());
-        assert_eq!(drain(&mut rx).last().unwrap()["d"]["reason"], "rate_limited");
+        assert_eq!(
+            drain(&mut rx).last().unwrap()["d"]["reason"],
+            "rate_limited"
+        );
         clock.fetch_add(6000, Ordering::Relaxed);
         h.message(1, r#"{"v":1,"t":"ping","d":{"id":1}}"#);
         h.sweep();
         let m = drain(&mut rx);
-        assert!(m.iter().any(|x| x["d"]["requestId"] == "c3" && x["d"]["reason"] == "timeout"));
+        assert!(m
+            .iter()
+            .any(|x| x["d"]["requestId"] == "c3" && x["d"]["reason"] == "timeout"));
     }
 
     #[test]
@@ -1033,12 +1210,22 @@ mod tests {
         h.mode_needs_operator = true;
         let mut rx = hello(&mut h, 1, "app", json!({}));
         drain(&mut rx);
-        let f = h.message(1, r#"{"v":1,"t":"control.mode","d":{"requestId":"a","mode":"show"}}"#);
+        let f = h.message(
+            1,
+            r#"{"v":1,"t":"control.mode","d":{"requestId":"a","mode":"show"}}"#,
+        );
         assert!(f.is_empty());
         assert_eq!(drain(&mut rx)[0]["d"]["reason"], "forbidden");
         let mut rx2 = hello(&mut h, 2, "operator", json!({}));
         drain(&mut rx2);
-        assert_eq!(h.message(2, r#"{"v":1,"t":"control.mode","d":{"requestId":"a","mode":"show"}}"#).len(), 1);
+        assert_eq!(
+            h.message(
+                2,
+                r#"{"v":1,"t":"control.mode","d":{"requestId":"a","mode":"show"}}"#
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]
@@ -1054,7 +1241,12 @@ mod tests {
         h.closed(1);
         h.publish("bot.status", &json!({"n": 2})).unwrap();
         h.flush();
-        let mut rx = hello(&mut h, 2, "tool", json!({"want": ["bot"], "resume": {"sessionId": sid, "lastSeq": last}}));
+        let mut rx = hello(
+            &mut h,
+            2,
+            "tool",
+            json!({"want": ["bot"], "resume": {"sessionId": sid, "lastSeq": last}}),
+        );
         let m = drain(&mut rx);
         assert_eq!(m[0]["d"]["resumed"], true);
         assert_eq!(m.len(), 2);
@@ -1067,12 +1259,20 @@ mod tests {
         let (conn, mut rx) = Conn::new();
         let buffered = conn.buffered.clone();
         h.open(1, conn);
-        h.message(1, &json!({"v":1,"t":"hello","d":{"proto": PROTO, "token": "overlay"}}).to_string());
+        h.message(
+            1,
+            &json!({"v":1,"t":"hello","d":{"proto": PROTO, "token": "overlay"}}).to_string(),
+        );
         h.flush();
         drain(&mut rx);
         buffered.store(10 << 20, Ordering::Relaxed);
         h.tick = 1;
-        h.world([json!({"id": 1, "type": "zombie", "x": 1, "y": 2, "z": 3}).as_object().unwrap()].into_iter());
+        h.world(
+            [json!({"id": 1, "type": "zombie", "x": 1, "y": 2, "z": 3})
+                .as_object()
+                .unwrap()]
+            .into_iter(),
+        );
         h.flush();
         assert!(drain(&mut rx).iter().all(|m| m["t"] != "world.delta"));
         buffered.store(0, Ordering::Relaxed);

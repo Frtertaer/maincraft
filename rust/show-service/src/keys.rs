@@ -57,7 +57,14 @@ pub struct OverlayKeys {
 
 impl OverlayKeys {
     pub fn new(file: Option<PathBuf>) -> OverlayKeys {
-        let k = OverlayKeys { file, state: Mutex::new(State { by_hash: HashMap::new(), mtime: None, checked: None }) };
+        let k = OverlayKeys {
+            file,
+            state: Mutex::new(State {
+                by_hash: HashMap::new(),
+                mtime: None,
+                checked: None,
+            }),
+        };
         k.reload(true);
         k
     }
@@ -78,7 +85,9 @@ impl OverlayKeys {
         }
         st.mtime = mtime;
         // нет файла или не читается — ключей нет (все отозваны), сервис работает дальше
-        st.by_hash = std::fs::read_to_string(file).map(|t| parse_keys(&t)).unwrap_or_default();
+        st.by_hash = std::fs::read_to_string(file)
+            .map(|t| parse_keys(&t))
+            .unwrap_or_default();
     }
 
     /// Имя ключа, если ключ действует.

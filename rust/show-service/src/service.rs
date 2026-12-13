@@ -27,17 +27,39 @@ use crate::protocol::*;
 use crate::token::issue_token;
 
 /// Сообщения сверху, которые сервис пересылает вниз как есть.
-const FORWARD: [&str; 6] = ["bot.status", "warden.state", "director.state", "persona.update", "chaos.event", "telemetry.server"];
+const FORWARD: [&str; 6] = [
+    "bot.status",
+    "warden.state",
+    "director.state",
+    "persona.update",
+    "chaos.event",
+    "telemetry.server",
+];
 /// Что попадает в журнал событий для REST.
 const LOGGED: [&str; 2] = ["chaos.event", "persona.update"];
 pub const CHAOS_SOURCES: [&str; 6] = ["app", "site", "donation", "chat", "vote", "director"];
-const WANT: [&str; 8] = ["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode"];
+const WANT: [&str; 8] = [
+    "world",
+    "bot",
+    "warden",
+    "director",
+    "persona",
+    "chaos",
+    "telemetry",
+    "mode",
+];
 
 pub enum Query {
     Health,
     WsHealth,
-    State { world: bool },
-    Events { after: f64, limit: usize, types: Option<HashSet<String>> },
+    State {
+        world: bool,
+    },
+    Events {
+        after: f64,
+        limit: usize,
+        types: Option<HashSet<String>>,
+    },
 }
 
 pub enum RestControl {
@@ -46,15 +68,41 @@ pub enum RestControl {
 }
 
 pub enum Ev {
-    WsOpen { id: u64, conn: Conn },
-    WsText { id: u64, text: String },
-    WsClosed { id: u64 },
-    UpOpen { gen: u64, tx: mpsc::UnboundedSender<UpOut> },
-    UpText { gen: u64, text: String },
-    UpClosed { gen: u64, code: u16, reason: String },
-    Query { q: Query, reply: oneshot::Sender<Value> },
-    Control { c: RestControl, reply: oneshot::Sender<Value> },
-    Shutdown { reply: oneshot::Sender<()> },
+    WsOpen {
+        id: u64,
+        conn: Conn,
+    },
+    WsText {
+        id: u64,
+        text: String,
+    },
+    WsClosed {
+        id: u64,
+    },
+    UpOpen {
+        gen: u64,
+        tx: mpsc::UnboundedSender<UpOut>,
+    },
+    UpText {
+        gen: u64,
+        text: String,
+    },
+    UpClosed {
+        gen: u64,
+        code: u16,
+        reason: String,
+    },
+    Query {
+        q: Query,
+        reply: oneshot::Sender<Value>,
+    },
+    Control {
+        c: RestControl,
+        reply: oneshot::Sender<Value>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 pub enum UpOut {
@@ -131,18 +179,31 @@ pub struct Core {
 }
 
 pub fn wall_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// control.chaos снизу → наверх: только поля протокола, источник из белого списка (по умолчанию site).
 pub fn chaos_for_upstream(d: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
-    out.insert("effect".into(), d.get("effect").cloned().unwrap_or(Value::Null));
-    out.insert("params".into(), match d.get("params") {
-        Some(Value::Object(p)) => Value::Object(p.clone()),
-        _ => Value::Object(Map::new()),
-    });
-    let source = d.get("source").and_then(|s| s.as_str()).filter(|s| CHAOS_SOURCES.contains(s)).unwrap_or("site");
+    out.insert(
+        "effect".into(),
+        d.get("effect").cloned().unwrap_or(Value::Null),
+    );
+    out.insert(
+        "params".into(),
+        match d.get("params") {
+            Some(Value::Object(p)) => Value::Object(p.clone()),
+            _ => Value::Object(Map::new()),
+        },
+    );
+    let source = d
+        .get("source")
+        .and_then(|s| s.as_str())
+        .filter(|s| CHAOS_SOURCES.contains(s))
+        .unwrap_or("site");
     out.insert("source".into(), source.into());
     if let Some(a) = d.get("amount").and_then(|a| a.as_f64()) {
         if a.is_finite() && a >= 0.0 {
@@ -153,9 +214,18 @@ pub fn chaos_for_upstream(d: &Map<String, Value>) -> Map<String, Value> {
 }
 
 impl Core {
-    pub fn new(cfg: Arc<Config>, verify: crate::hub::Verify, ev_tx: mpsc::UnboundedSender<Ev>, log: Arc<dyn Fn(&str) + Send + Sync>) -> Core {
+    pub fn new(
+        cfg: Arc<Config>,
+        verify: crate::hub::Verify,
+        ev_tx: mpsc::UnboundedSender<Ev>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Core {
         let now: Now = Arc::new(wall_now);
-        let mut hub = Hub::new(verify, now.clone(), vec!["control.mode", "control.chaos", "control.director"]);
+        let mut hub = Hub::new(
+            verify,
+            now.clone(),
+            vec!["control.mode", "control.chaos", "control.director"],
+        );
         hub.mode_needs_operator = cfg.mode_role == Role::Operator;
         // пока плагин не ответил, сервис считает режим CLEAN RUN: ничего не уходит наверх до welcome
         hub.init_mode("clean", "startup");
@@ -254,7 +324,11 @@ impl Core {
                 }
             }
             Ev::UpClosed { gen, code, reason } => {
-                if gen == self.up.gen && (self.up.socket_open || self.up.tx.is_some() || self.up.connect_deadline.is_some()) {
+                if gen == self.up.gen
+                    && (self.up.socket_open
+                        || self.up.tx.is_some()
+                        || self.up.connect_deadline.is_some())
+                {
                     self.up.tx = None;
                     self.up.socket_open = false;
                     self.up_closed(code, &reason);
@@ -315,7 +389,10 @@ impl Core {
             let st = self.hub.mode_state();
             let at = self.now();
             self.events.push("mode.state", st.clone(), at);
-            self.log(&format!("режим плагина: {} ({source})", st["label"].as_str().unwrap_or("")));
+            self.log(&format!(
+                "режим плагина: {} ({source})",
+                st["label"].as_str().unwrap_or("")
+            ));
         }
     }
 
@@ -325,12 +402,22 @@ impl Core {
         let d = msg.get("d");
         match t {
             "welcome" => {
-                let m = d.and_then(|d| d.get("mode")).and_then(|m| m.as_str()).map(|s| s.to_string());
+                let m = d
+                    .and_then(|d| d.get("mode"))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string());
                 self.mirror_mode(m.as_deref(), "welcome");
             }
             "mode.state" => {
-                let m = d.and_then(|d| d.get("mode")).and_then(|m| m.as_str()).map(|s| s.to_string());
-                let src = d.and_then(|d| d.get("source")).and_then(|s| s.as_str()).unwrap_or("upstream").to_string();
+                let m = d
+                    .and_then(|d| d.get("mode"))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string());
+                let src = d
+                    .and_then(|d| d.get("source"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("upstream")
+                    .to_string();
                 self.mirror_mode(m.as_deref(), &src);
             }
             "world.keyframe" | "world.delta" => self.world_dirty = true,
@@ -355,7 +442,10 @@ impl Core {
 
     /// Команда от клиента хаба (WS) — наверх.
     fn dispatch(&mut self, f: Forward) {
-        let reply = Reply::Hub { session: f.session.clone(), request_id: f.request_id.clone() };
+        let reply = Reply::Hub {
+            session: f.session.clone(),
+            request_id: f.request_id.clone(),
+        };
         match f.t.as_str() {
             "control.mode" => {
                 let mode = f.d.get("mode").and_then(|m| m.as_str()).unwrap_or("");
@@ -364,7 +454,11 @@ impl Core {
                     d.insert("mode".into(), mode.into());
                     self.up_control("control.mode", d, reply);
                 } else {
-                    self.hub.finish(&f.session, &f.request_id, &json!({"ok": false, "reason": "bad_mode"}));
+                    self.hub.finish(
+                        &f.session,
+                        &f.request_id,
+                        &json!({"ok": false, "reason": "bad_mode"}),
+                    );
                 }
             }
             "control.chaos" => {
@@ -376,7 +470,11 @@ impl Core {
                 d.remove("requestId");
                 self.up_control("control.director", d, reply);
             }
-            _ => self.hub.finish(&f.session, &f.request_id, &json!({"ok": false, "reason": "unsupported"})),
+            _ => self.hub.finish(
+                &f.session,
+                &f.request_id,
+                &json!({"ok": false, "reason": "unsupported"}),
+            ),
         }
     }
 
@@ -409,7 +507,10 @@ impl Core {
             Reply::Rest(tx) => {
                 let _ = tx.send(ack);
             }
-            Reply::Hub { session, request_id } => {
+            Reply::Hub {
+                session,
+                request_id,
+            } => {
                 self.hub.finish(&session, &request_id, &ack);
                 self.flush_soon = true;
             }
@@ -452,7 +553,16 @@ impl Core {
                 "clients": self.hub.client_count(),
             }),
             Query::State { world } => {
-                let entities: Vec<Value> = if self.up.world.ready { self.up.world.entities.values().map(|e| Value::Object(e.clone())).collect() } else { vec![] };
+                let entities: Vec<Value> = if self.up.world.ready {
+                    self.up
+                        .world
+                        .entities
+                        .values()
+                        .map(|e| Value::Object(e.clone()))
+                        .collect()
+                } else {
+                    vec![]
+                };
                 let mut w = Map::new();
                 w.insert("ready".into(), self.up.world.ready.into());
                 w.insert("tick".into(), self.up.world.tick.into());
@@ -474,7 +584,11 @@ impl Core {
                     "donations": { "enabled": false },
                 })
             }
-            Query::Events { after, limit, types } => self.events.since(after, limit, types.as_ref()),
+            Query::Events {
+                after,
+                limit,
+                types,
+            } => self.events.since(after, limit, types.as_ref()),
         }
     }
 
@@ -484,7 +598,8 @@ impl Core {
         self.up.state = state;
         self.up.since = self.now();
         let at = self.now();
-        self.events.push("service.link", json!({ "state": state, "code": code }), at);
+        self.events
+            .push("service.link", json!({ "state": state, "code": code }), at);
         match code {
             Some(c) => self.log(&format!("мост плагина: {state} (код {c})")),
             None => self.log(&format!("мост плагина: {state}")),
@@ -500,7 +615,8 @@ impl Core {
         self.up.gen += 1;
         self.up.socket_open = false;
         self.up.tx = None;
-        self.up.connect_deadline = Some(Instant::now() + Duration::from_millis(LIMITS.connect_timeout_ms));
+        self.up.connect_deadline =
+            Some(Instant::now() + Duration::from_millis(LIMITS.connect_timeout_ms));
         let gen = self.up.gen;
         let url = self.up.url.clone();
         let ev = self.ev_tx.clone();
@@ -520,9 +636,15 @@ impl Core {
         hello.insert("proto".into(), PROTO.into());
         hello.insert("token".into(), self.up.token.clone().into());
         hello.insert("role".into(), "app".into());
-        hello.insert("want".into(), Value::Array(WANT.iter().map(|w| Value::from(*w)).collect()));
+        hello.insert(
+            "want".into(),
+            Value::Array(WANT.iter().map(|w| Value::from(*w)).collect()),
+        );
         if let Some(sid) = &self.up.session_id {
-            hello.insert("resume".into(), json!({ "sessionId": sid, "lastSeq": self.up.last_seq }));
+            hello.insert(
+                "resume".into(),
+                json!({ "sessionId": sid, "lastSeq": self.up.last_seq }),
+            );
         }
         self.raw("hello", Value::Object(hello));
         self.up.ping_at = Some(Instant::now() + Duration::from_millis(LIMITS.ping_every_ms));
@@ -555,7 +677,11 @@ impl Core {
 
     fn up_handle(&mut self, msg: Map<String, Value>) {
         self.up.stats.messages += 1;
-        let t = msg.get("t").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        let t = msg
+            .get("t")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
         let seq = msg.get("seq").and_then(|s| s.as_u64());
         if let Some(s) = seq {
             if s < self.up.last_seq && t != "welcome" {
@@ -567,7 +693,11 @@ impl Core {
         }
         let tick = msg.get("tick").and_then(|t| t.as_i64());
         let empty = Map::new();
-        let d = msg.get("d").and_then(|d| d.as_object()).unwrap_or(&empty).clone();
+        let d = msg
+            .get("d")
+            .and_then(|d| d.as_object())
+            .unwrap_or(&empty)
+            .clone();
         match t.as_str() {
             "welcome" => {
                 self.up.stats.welcomes += 1;
@@ -577,11 +707,19 @@ impl Core {
                     self.up.world = WorldState::default();
                     self.up.last_seq = seq.unwrap_or(0);
                 }
-                self.up.session_id = d.get("sessionId").and_then(|s| s.as_str()).map(|s| s.to_string());
+                self.up.session_id = d
+                    .get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.to_string());
                 self.up.backoff = LIMITS.backoff_min_ms;
                 self.set_up_state("open", None);
                 // неподтверждённые команды — снова, с тем же requestId
-                let resend: Vec<(String, String, Map<String, Value>)> = self.up.pending.iter().map(|(k, p)| (k.clone(), p.t.clone(), p.d.clone())).collect();
+                let resend: Vec<(String, String, Map<String, Value>)> = self
+                    .up
+                    .pending
+                    .iter()
+                    .map(|(k, p)| (k.clone(), p.t.clone(), p.d.clone()))
+                    .collect();
                 for (rid, pt, mut pd) in resend {
                     pd.insert("requestId".into(), rid.into());
                     if self.raw(&pt, Value::Object(pd)) {
@@ -596,7 +734,11 @@ impl Core {
                 self.up.world.apply_delta(&d, tick);
             }
             "control.ack" => {
-                let rid = d.get("requestId").and_then(|r| r.as_str()).unwrap_or("").to_string();
+                let rid = d
+                    .get("requestId")
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if let Some(p) = self.up.pending.shift_remove(&rid) {
                     self.up.stats.acks += 1;
                     let mut ack = d.clone();
@@ -624,12 +766,23 @@ impl Core {
         }
         if code == close::UNAUTHORIZED || code == close::PROTOCOL {
             self.up.stopped = true;
-            let why = if code == close::UNAUTHORIZED { "unauthorized" } else { "protocol" };
+            let why = if code == close::UNAUTHORIZED {
+                "unauthorized"
+            } else {
+                "protocol"
+            };
             let pend: Vec<PendingCtl> = self.up.pending.drain(..).map(|(_, p)| p).collect();
             for p in pend {
                 self.resolve(p.reply, json!({"ok": false, "reason": why}));
             }
-            self.set_up_state(if code == close::UNAUTHORIZED { "unauthorized" } else { "protocol_error" }, Some(code));
+            self.set_up_state(
+                if code == close::UNAUTHORIZED {
+                    "unauthorized"
+                } else {
+                    "protocol_error"
+                },
+                Some(code),
+            );
             let _ = reason;
             return;
         }
@@ -684,7 +837,13 @@ impl Core {
                 self.up.refresh_at = Some(now + Duration::from_secs(every));
             }
         }
-        let expired: Vec<String> = self.up.pending.iter().filter(|(_, p)| now >= p.deadline).map(|(k, _)| k.clone()).collect();
+        let expired: Vec<String> = self
+            .up
+            .pending
+            .iter()
+            .filter(|(_, p)| now >= p.deadline)
+            .map(|(k, _)| k.clone())
+            .collect();
         for rid in expired {
             if let Some(p) = self.up.pending.shift_remove(&rid) {
                 self.resolve(p.reply, json!({"ok": false, "reason": "timeout"}));
@@ -698,12 +857,21 @@ impl Core {
             return self.resolve(reply, json!({"ok": false, "reason": "upstream_down"}));
         }
         self.up.request_seq += 1;
-        let rid = format!("app-{}-{}", to_base36(self.now() as u64), self.up.request_seq);
+        let rid = format!(
+            "app-{}-{}",
+            to_base36(self.now() as u64),
+            self.up.request_seq
+        );
         let mut sent = d.clone();
         sent.insert("requestId".into(), rid.clone().into());
         self.up.pending.insert(
             rid,
-            PendingCtl { t: t.to_string(), d, reply, deadline: Instant::now() + Duration::from_millis(LIMITS.control_timeout_ms * 2) },
+            PendingCtl {
+                t: t.to_string(),
+                d,
+                reply,
+                deadline: Instant::now() + Duration::from_millis(LIMITS.control_timeout_ms * 2),
+            },
         );
         self.raw(t, Value::Object(sent));
     }
@@ -718,21 +886,29 @@ impl Core {
             self.resolve(p.reply, json!({"ok": false, "reason": "stopped"}));
         }
         self.up.state = "stopped";
-        self.hub.close_all(close::GOING_AWAY, "сервер останавливается");
+        self.hub
+            .close_all(close::GOING_AWAY, "сервер останавливается");
     }
 }
 
 /// Сокет к плагину: открыть, читать, писать; всё — событиями в ядро.
 async fn upstream_socket(gen: u64, url: String, ev: mpsc::UnboundedSender<Ev>) {
-    let cfg = WebSocketConfig::default().max_message_size(Some(4 << 20)).max_frame_size(Some(4 << 20));
-    let ws = match tokio_tungstenite::connect_async_with_config(url.as_str(), Some(cfg), true).await {
+    let cfg = WebSocketConfig::default()
+        .max_message_size(Some(4 << 20))
+        .max_frame_size(Some(4 << 20));
+    let ws = match tokio_tungstenite::connect_async_with_config(url.as_str(), Some(cfg), true).await
+    {
         Ok((ws, _)) => ws,
         Err(e) => {
             let reason = match &e {
                 tokio_tungstenite::tungstenite::Error::Http(r) => format!("http {}", r.status()),
                 other => other.to_string().chars().take(120).collect(),
             };
-            let _ = ev.send(Ev::UpClosed { gen, code: 1006, reason });
+            let _ = ev.send(Ev::UpClosed {
+                gen,
+                code: 1006,
+                reason,
+            });
             return;
         }
     };
@@ -750,7 +926,12 @@ async fn upstream_socket(gen: u64, url: String, ev: mpsc::UnboundedSender<Ev>) {
                     }
                 }
                 UpOut::Close(code, reason) => {
-                    let _ = sink.send(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }))).await;
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code: CloseCode::from(code),
+                            reason: reason.into(),
+                        })))
+                        .await;
                     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
                     break;
                 }
@@ -762,7 +943,13 @@ async fn upstream_socket(gen: u64, url: String, ev: mpsc::UnboundedSender<Ev>) {
     while let Some(m) = stream.next().await {
         match m {
             Ok(Message::Text(t)) => {
-                if ev.send(Ev::UpText { gen, text: t.to_string() }).is_err() {
+                if ev
+                    .send(Ev::UpText {
+                        gen,
+                        text: t.to_string(),
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }

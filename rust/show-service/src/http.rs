@@ -39,13 +39,27 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(cfg: Arc<Config>, ev: mpsc::UnboundedSender<Ev>, keys: Arc<OverlayKeys>) -> Arc<AppState> {
-        Arc::new(AppState { cfg, ev, keys, buckets: Mutex::new(HashMap::new()), next_id: AtomicU64::new(1) })
+    pub fn new(
+        cfg: Arc<Config>,
+        ev: mpsc::UnboundedSender<Ev>,
+        keys: Arc<OverlayKeys>,
+    ) -> Arc<AppState> {
+        Arc::new(AppState {
+            cfg,
+            ev,
+            keys,
+            buckets: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        })
     }
 }
 
 /// Проверка токена клиента: HMAC-токен на SHOW_API_SECRET или долгий ключ оверлея (только роль overlay).
-pub fn authenticate(cfg: &Config, keys: &OverlayKeys, token: &str) -> Result<(Role, String), &'static str> {
+pub fn authenticate(
+    cfg: &Config,
+    keys: &OverlayKeys,
+    token: &str,
+) -> Result<(Role, String), &'static str> {
     if token.starts_with(KEY_PREFIX) {
         return match keys.lookup(token) {
             Some(name) => Ok((Role::Overlay, format!("key:{name}"))),
@@ -60,7 +74,12 @@ pub fn router(st: Arc<AppState>) -> Router {
     Router::new().fallback(handle).with_state(st)
 }
 
-fn json_response(status: StatusCode, body: &Value, cors: &[(HeaderValueName, String)], head: bool) -> Response {
+fn json_response(
+    status: StatusCode,
+    body: &Value,
+    cors: &[(HeaderValueName, String)],
+    head: bool,
+) -> Response {
     let text = body.to_string();
     let mut b = Response::builder()
         .status(status)
@@ -71,7 +90,12 @@ fn json_response(status: StatusCode, body: &Value, cors: &[(HeaderValueName, Str
     for (k, v) in cors {
         b = b.header(*k, v.as_str());
     }
-    b.body(if head { Body::empty() } else { Body::from(text) }).unwrap()
+    b.body(if head {
+        Body::empty()
+    } else {
+        Body::from(text)
+    })
+    .unwrap()
 }
 
 type HeaderValueName = &'static str;
@@ -86,9 +110,18 @@ fn cors_for(cfg: &Config, headers: &HeaderMap) -> Vec<(HeaderValueName, String)>
         return vec![];
     }
     let mut v = vec![
-        ("access-control-allow-origin", if all { "*".to_string() } else { origin }),
-        ("access-control-allow-headers", "authorization, content-type, x-maincraft-signature".to_string()),
-        ("access-control-allow-methods", "GET, POST, OPTIONS".to_string()),
+        (
+            "access-control-allow-origin",
+            if all { "*".to_string() } else { origin },
+        ),
+        (
+            "access-control-allow-headers",
+            "authorization, content-type, x-maincraft-signature".to_string(),
+        ),
+        (
+            "access-control-allow-methods",
+            "GET, POST, OPTIONS".to_string(),
+        ),
         ("access-control-max-age", "600".to_string()),
     ];
     if !all {
@@ -114,7 +147,9 @@ pub fn status_for_ack(ack: &Value) -> StatusCode {
 
 /// Разбор строки запроса как URLSearchParams: первое значение каждого имени.
 fn query_get(q: Option<&str>, name: &str) -> Option<String> {
-    url::form_urlencoded::parse(q.unwrap_or("").as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+    url::form_urlencoded::parse(q.unwrap_or("").as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
 }
 
 /// Number(...) из JS для параметров запроса: пусто — 0, мусор — NaN.
@@ -124,12 +159,19 @@ fn js_number(s: &str) -> f64 {
         return 0.0;
     }
     if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return i64::from_str_radix(h, 16).map(|n| n as f64).unwrap_or(f64::NAN);
+        return i64::from_str_radix(h, 16)
+            .map(|n| n as f64)
+            .unwrap_or(f64::NAN);
     }
     match t {
         "Infinity" | "+Infinity" => f64::INFINITY,
         "-Infinity" => f64::NEG_INFINITY,
-        _ if t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')) => t.parse::<f64>().unwrap_or(f64::NAN),
+        _ if t
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')) =>
+        {
+            t.parse::<f64>().unwrap_or(f64::NAN)
+        }
         _ => f64::NAN,
     }
 }
@@ -139,7 +181,8 @@ async fn ask(st: &AppState, q: Query) -> Value {
     if st.ev.send(Ev::Query { q, reply: tx }).is_err() {
         return json!({"ok": false, "reason": "service_error"});
     }
-    rx.await.unwrap_or_else(|_| json!({"ok": false, "reason": "service_error"}))
+    rx.await
+        .unwrap_or_else(|_| json!({"ok": false, "reason": "service_error"}))
 }
 
 async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
@@ -174,7 +217,11 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .body(if head { Body::empty() } else { Body::from(r#"{"ok":false,"reason":"not_found"}"#) })
+            .body(if head {
+                Body::empty()
+            } else {
+                Body::from(r#"{"ok":false,"reason":"not_found"}"#)
+            })
             .unwrap();
     }
     if method == Method::GET && path == "/health" {
@@ -197,7 +244,12 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
 }
 
 fn plain(status: StatusCode, text: &str) -> Response {
-    Response::builder().status(status).header(header::CONTENT_TYPE, "text/plain").header(header::CONNECTION, "close").body(Body::from(format!("{text}\n"))).unwrap()
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain")
+        .header(header::CONNECTION, "close")
+        .body(Body::from(format!("{text}\n")))
+        .unwrap()
 }
 
 // ---------------------------------------------------------------------- REST
@@ -208,15 +260,24 @@ struct Auth {
 }
 
 fn auth(st: &AppState, headers: &HeaderMap) -> Result<Auth, (StatusCode, &'static str)> {
-    let h = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let h = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     let mut it = h.splitn(2, |c: char| c.is_whitespace());
     let scheme = it.next().unwrap_or("");
     let token = it.next().map(|s| s.trim_start()).unwrap_or("");
-    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() || token.chars().any(char::is_whitespace) {
+    if !scheme.eq_ignore_ascii_case("bearer")
+        || token.is_empty()
+        || token.chars().any(char::is_whitespace)
+    {
         return Err((StatusCode::UNAUTHORIZED, "no_token"));
     }
     match authenticate(&st.cfg, &st.keys, token) {
-        Ok((role, sub)) => Ok(Auth { role, key: format!("{}:{}", role.as_str(), sub) }),
+        Ok((role, sub)) => Ok(Auth {
+            role,
+            key: format!("{}:{}", role.as_str(), sub),
+        }),
         Err(r) => Err((StatusCode::UNAUTHORIZED, r)),
     }
 }
@@ -244,7 +305,9 @@ enum BodyErr {
 }
 
 async fn read_json(body: Body) -> Result<Map<String, Value>, BodyErr> {
-    let bytes: Bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| BodyErr::TooBig)?;
+    let bytes: Bytes = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .map_err(|_| BodyErr::TooBig)?;
     if bytes.is_empty() {
         return Ok(Map::new());
     }
@@ -284,23 +347,56 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         for (k, v) in &cors {
             b = b.header(*k, v.as_str());
         }
-        return b.body(if head { Body::empty() } else { Body::from(SPEC) }).unwrap();
+        return b
+            .body(if head {
+                Body::empty()
+            } else {
+                Body::from(SPEC)
+            })
+            .unwrap();
     }
     if method == Method::GET && (path == "/state" || path == "/events") {
         if let Err((s, r)) = auth(&st, &headers) {
             return json_response(s, &json!({"ok": false, "reason": r}), &cors, false);
         }
         let v = if path == "/state" {
-            ask(&st, Query::State { world: query_get(query.as_deref(), "world").as_deref() == Some("1") }).await
+            ask(
+                &st,
+                Query::State {
+                    world: query_get(query.as_deref(), "world").as_deref() == Some("1"),
+                },
+            )
+            .await
         } else {
-            let after = query_get(query.as_deref(), "after").map(|s| js_number(&s)).unwrap_or(0.0);
-            let limit_raw = query_get(query.as_deref(), "limit").map(|s| js_number(&s)).unwrap_or(100.0);
-            let limit_raw = if limit_raw.is_nan() || limit_raw == 0.0 { 100.0 } else { limit_raw };
+            let after = query_get(query.as_deref(), "after")
+                .map(|s| js_number(&s))
+                .unwrap_or(0.0);
+            let limit_raw = query_get(query.as_deref(), "limit")
+                .map(|s| js_number(&s))
+                .unwrap_or(100.0);
+            let limit_raw = if limit_raw.is_nan() || limit_raw == 0.0 {
+                100.0
+            } else {
+                limit_raw
+            };
             let limit = limit_raw.clamp(1.0, 200.0);
-            let types = query_get(query.as_deref(), "types").filter(|s| !s.is_empty()).map(|s| {
-                s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<HashSet<String>>()
-            });
-            ask(&st, Query::Events { after: if after.is_finite() { after } else { 0.0 }, limit: limit as usize, types }).await
+            let types = query_get(query.as_deref(), "types")
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect::<HashSet<String>>()
+                });
+            ask(
+                &st,
+                Query::Events {
+                    after: if after.is_finite() { after } else { 0.0 },
+                    limit: limit as usize,
+                    types,
+                },
+            )
+            .await
         };
         return json_response(StatusCode::OK, &v, &cors, false);
     }
@@ -308,7 +404,9 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         let kind = &path[1..];
         let a = match auth(&st, &headers) {
             Ok(a) => a,
-            Err((s, r)) => return json_response(s, &json!({"ok": false, "reason": r}), &cors, false),
+            Err((s, r)) => {
+                return json_response(s, &json!({"ok": false, "reason": r}), &cors, false)
+            }
         };
         // кто может: chaos — app или operator; mode — так же, а при SHOW_MODE_ROLE=operator — только operator
         let may = match (kind, a.role) {
@@ -318,32 +416,81 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
             _ => false,
         };
         if !may {
-            return json_response(StatusCode::FORBIDDEN, &json!({"ok": false, "reason": "forbidden"}), &cors, false);
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({"ok": false, "reason": "forbidden"}),
+                &cors,
+                false,
+            );
         }
         let b = match read_json(req.into_body()).await {
             Ok(b) => b,
-            Err(BodyErr::TooBig) => return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"ok": false, "reason": "too_big"}), &cors, false),
-            Err(BodyErr::BadJson) => return json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "reason": "bad_json"}), &cors, false),
+            Err(BodyErr::TooBig) => {
+                return json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &json!({"ok": false, "reason": "too_big"}),
+                    &cors,
+                    false,
+                )
+            }
+            Err(BodyErr::BadJson) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"ok": false, "reason": "bad_json"}),
+                    &cors,
+                    false,
+                )
+            }
         };
-        if kind == "chaos" && !b.get("effect").and_then(|e| e.as_str()).is_some_and(|e| !e.is_empty()) {
-            return json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "reason": "bad_request"}), &cors, false);
+        if kind == "chaos"
+            && !b
+                .get("effect")
+                .and_then(|e| e.as_str())
+                .is_some_and(|e| !e.is_empty())
+        {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "reason": "bad_request"}),
+                &cors,
+                false,
+            );
         }
         if !allow(&st, &a.key) {
-            return json_response(StatusCode::TOO_MANY_REQUESTS, &json!({"ok": false, "reason": "rate_limited"}), &cors, false);
+            return json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                &json!({"ok": false, "reason": "rate_limited"}),
+                &cors,
+                false,
+            );
         }
-        let c = if kind == "mode" { RestControl::Mode(b.get("mode").cloned().unwrap_or(Value::Null)) } else { RestControl::Chaos(b) };
+        let c = if kind == "mode" {
+            RestControl::Mode(b.get("mode").cloned().unwrap_or(Value::Null))
+        } else {
+            RestControl::Chaos(b)
+        };
         let (tx, rx) = oneshot::channel();
         let ack = if st.ev.send(Ev::Control { c, reply: tx }).is_ok() {
-            rx.await.unwrap_or_else(|_| json!({"ok": false, "reason": "service_error"}))
+            rx.await
+                .unwrap_or_else(|_| json!({"ok": false, "reason": "service_error"}))
         } else {
             json!({"ok": false, "reason": "service_error"})
         };
         return json_response(status_for_ack(&ack), &ack, &cors, false);
     }
     if method == Method::POST && path.starts_with("/donations/") {
-        return json_response(StatusCode::NOT_FOUND, &json!({"ok": false, "reason": "webhook_off"}), &cors, false);
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "reason": "webhook_off"}),
+            &cors,
+            false,
+        );
     }
-    json_response(StatusCode::NOT_FOUND, &json!({"ok": false, "reason": "not_found"}), &cors, head)
+    json_response(
+        StatusCode::NOT_FOUND,
+        &json!({"ok": false, "reason": "not_found"}),
+        &cors,
+        head,
+    )
 }
 
 // ---------------------------------------------------------------------- статика
@@ -368,11 +515,21 @@ pub fn resolve_static(root: &Path, pathname: &str) -> Option<PathBuf> {
     if !percent_ok(rel_enc) {
         return None;
     }
-    let rel = percent_encoding::percent_decode_str(rel_enc).decode_utf8().ok()?.into_owned();
+    let rel = percent_encoding::percent_decode_str(rel_enc)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
     if rel.is_empty() || rel.contains('\0') || rel.contains('\\') {
         return None;
     }
-    if rel.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.starts_with('.') || p == "test" || p == "node_modules") {
+    if rel.split('/').any(|p| {
+        p.is_empty()
+            || p == "."
+            || p == ".."
+            || p.starts_with('.')
+            || p == "test"
+            || p == "node_modules"
+    }) {
         return None;
     }
     let file = root.join(&rel);
@@ -401,11 +558,16 @@ fn percent_ok(s: &str) -> bool {
 }
 
 fn overlay_redirect(query: Option<&str>) -> Response {
-    let mut pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.unwrap_or("").as_bytes()).into_owned().collect();
+    let mut pairs: Vec<(String, String)> =
+        url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+            .into_owned()
+            .collect();
     if !pairs.iter().any(|(k, _)| k == "source") {
         pairs.push(("source".into(), "live".into()));
     }
-    let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
+    let q = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish();
     Response::builder()
         .status(StatusCode::FOUND)
         .header(header::LOCATION, format!("{OVERLAY_PAGE}?{q}"))
@@ -417,14 +579,32 @@ fn overlay_redirect(query: Option<&str>) -> Response {
 async fn serve_static(root: &Path, pathname: &str, head: bool) -> Response {
     let file = match resolve_static(root, pathname) {
         Some(f) => f,
-        None => return Response::builder().status(403).header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(Body::from("forbidden\n")).unwrap(),
+        None => {
+            return Response::builder()
+                .status(403)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Body::from("forbidden\n"))
+                .unwrap()
+        }
     };
-    let not_found = || Response::builder().status(404).header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(Body::from("not found\n")).unwrap();
+    let not_found = || {
+        Response::builder()
+            .status(404)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(Body::from("not found\n"))
+            .unwrap()
+    };
     match tokio::fs::metadata(&file).await {
         Ok(m) if m.is_file() => {}
         Ok(_) => return not_found(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return not_found(),
-        Err(_) => return Response::builder().status(500).header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(Body::from("error\n")).unwrap(),
+        Err(_) => {
+            return Response::builder()
+                .status(500)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Body::from("error\n"))
+                .unwrap()
+        }
     }
     // ссылка наружу корня не отдаётся
     match tokio::fs::canonicalize(&file).await {
@@ -434,11 +614,18 @@ async fn serve_static(root: &Path, pathname: &str, head: bool) -> Response {
     match tokio::fs::read(&file).await {
         Ok(body) => Response::builder()
             .status(200)
-            .header(header::CONTENT_TYPE, mime(&file).unwrap_or("application/octet-stream"))
+            .header(
+                header::CONTENT_TYPE,
+                mime(&file).unwrap_or("application/octet-stream"),
+            )
             .header(header::CONTENT_LENGTH, body.len())
             .header(header::CACHE_CONTROL, "no-cache")
             .header("x-content-type-options", "nosniff")
-            .body(if head { Body::empty() } else { Body::from(body) })
+            .body(if head {
+                Body::empty()
+            } else {
+                Body::from(body)
+            })
             .unwrap(),
         Err(_) => not_found(),
     }
@@ -453,12 +640,26 @@ async fn ws_upgrade(st: Arc<AppState>, req: Request) -> Response {
     if parts.method != Method::GET {
         return plain(StatusCode::BAD_REQUEST, "Bad Request");
     }
-    if parts.headers.get(header::SEC_WEBSOCKET_VERSION).map(|v| v.as_bytes()) != Some(b"13") {
+    if parts
+        .headers
+        .get(header::SEC_WEBSOCKET_VERSION)
+        .map(|v| v.as_bytes())
+        != Some(b"13")
+    {
         let mut r = plain(StatusCode::UPGRADE_REQUIRED, "Upgrade Required");
-        r.headers_mut().insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13"));
+        r.headers_mut().insert(
+            header::SEC_WEBSOCKET_VERSION,
+            HeaderValue::from_static("13"),
+        );
         return r;
     }
-    if let (Some(allow), Some(origin)) = (&st.cfg.ws_origins, parts.headers.get(header::ORIGIN).and_then(|o| o.to_str().ok())) {
+    if let (Some(allow), Some(origin)) = (
+        &st.cfg.ws_origins,
+        parts
+            .headers
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok()),
+    ) {
         if !allow.iter().any(|a| a == origin) {
             return plain(StatusCode::FORBIDDEN, "Forbidden");
         }
@@ -500,7 +701,12 @@ async fn client_socket(st: Arc<AppState>, id: u64, socket: WebSocket) {
                 }
                 Out::Close(code, reason) => {
                     let reason: String = truncate_reason(&reason);
-                    let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code,
+                            reason: reason.into(),
+                        })))
+                        .await;
                     // дождаться ответного кадра (или читателя) не дольше секунды
                     let _ = tokio::time::timeout(Duration::from_secs(1), &mut closed_rx).await;
                     let _ = sink.close().await;
@@ -513,7 +719,14 @@ async fn client_socket(st: Arc<AppState>, id: u64, socket: WebSocket) {
     while let Some(m) = stream.next().await {
         match m {
             Ok(Message::Text(t)) => {
-                if st.ev.send(Ev::WsText { id, text: t.to_string() }).is_err() {
+                if st
+                    .ev
+                    .send(Ev::WsText {
+                        id,
+                        text: t.to_string(),
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -526,7 +739,10 @@ async fn client_socket(st: Arc<AppState>, id: u64, socket: WebSocket) {
                 // слишком большое сообщение — 1009, как у Node
                 let s = e.to_string();
                 if s.contains("too long") || s.contains("Space limit") || s.contains("size") {
-                    let _ = self_tx.send(Out::Close(1009, format!("сообщение больше {} байт", LIMITS.max_frame_bytes)));
+                    let _ = self_tx.send(Out::Close(
+                        1009,
+                        format!("сообщение больше {} байт", LIMITS.max_frame_bytes),
+                    ));
                 }
                 break;
             }
@@ -554,9 +770,18 @@ fn truncate_reason(s: &str) -> String {
     out
 }
 
-pub async fn serve(listener: tokio::net::TcpListener, st: Arc<AppState>, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    st: Arc<AppState>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
     let app = router(st);
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown).await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
 }
 
 #[cfg(test)]
@@ -566,7 +791,10 @@ mod tests {
     #[test]
     fn static_paths() {
         let root = PathBuf::from("/srv/modules");
-        assert_eq!(resolve_static(&root, "/m/stream-overlay/overlay.html"), Some(root.join("stream-overlay/overlay.html")));
+        assert_eq!(
+            resolve_static(&root, "/m/stream-overlay/overlay.html"),
+            Some(root.join("stream-overlay/overlay.html"))
+        );
         for bad in [
             "/m/../secret.js",
             "/m/stream-overlay/%2e%2e/x.js",
@@ -587,18 +815,33 @@ mod tests {
     #[test]
     fn overlay_redirect_keeps_query() {
         let r = overlay_redirect(Some("token=a+b&stats=1"));
-        assert_eq!(r.headers()[header::LOCATION], "/m/stream-overlay/overlay.html?token=a+b&stats=1&source=live");
+        assert_eq!(
+            r.headers()[header::LOCATION],
+            "/m/stream-overlay/overlay.html?token=a+b&stats=1&source=live"
+        );
         let r = overlay_redirect(Some("source=demo"));
-        assert_eq!(r.headers()[header::LOCATION], "/m/stream-overlay/overlay.html?source=demo");
+        assert_eq!(
+            r.headers()[header::LOCATION],
+            "/m/stream-overlay/overlay.html?source=demo"
+        );
         let r = overlay_redirect(None);
-        assert_eq!(r.headers()[header::LOCATION], "/m/stream-overlay/overlay.html?source=live");
+        assert_eq!(
+            r.headers()[header::LOCATION],
+            "/m/stream-overlay/overlay.html?source=live"
+        );
     }
 
     #[test]
     fn ack_status() {
         assert_eq!(status_for_ack(&json!({"ok": true})), StatusCode::OK);
-        assert_eq!(status_for_ack(&json!({"ok": false, "reason": "clean_mode"})), StatusCode::CONFLICT);
-        assert_eq!(status_for_ack(&json!({"ok": false, "reason": "no_room"})), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status_for_ack(&json!({"ok": false, "reason": "clean_mode"})),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status_for_ack(&json!({"ok": false, "reason": "no_room"})),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 
     #[test]

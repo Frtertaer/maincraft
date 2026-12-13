@@ -33,9 +33,17 @@ pub fn secret_ok(s: &str) -> bool {
 }
 
 /// Выпуск токена. Ошибка — текст для человека.
-pub fn issue_token(secret: &str, role: Role, exp: i64, sub: Option<&str>, now_sec: i64) -> Result<String, String> {
+pub fn issue_token(
+    secret: &str,
+    role: Role,
+    exp: i64,
+    sub: Option<&str>,
+    now_sec: i64,
+) -> Result<String, String> {
     if !secret_ok(secret) {
-        return Err(format!("секрет должен быть строкой от {MIN_SECRET_BYTES} байт"));
+        return Err(format!(
+            "секрет должен быть строкой от {MIN_SECRET_BYTES} байт"
+        ));
     }
     if exp <= now_sec {
         return Err("exp должен быть целым и в будущем".into());
@@ -55,7 +63,9 @@ pub fn issue_token(secret: &str, role: Role, exp: i64, sub: Option<&str>, now_se
 }
 
 fn b64url_chars(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 /// Проверка: Ok(claims) или Err(reason): malformed, bad_signature, expired, too_long, bad_role.
@@ -74,14 +84,17 @@ pub fn verify_token(secret: &str, token: &str, now_sec: i64) -> Result<Claims, &
     }
     let want = sign(secret, payload);
     // как Buffer.from(…, "base64url") в Node: «=» в конце и хвостовые биты не мешают
-    let got = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(sig.trim_end_matches('=')) {
-        Ok(g) => g,
-        Err(_) => lenient_decode(sig),
-    };
+    let got =
+        match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(sig.trim_end_matches('=')) {
+            Ok(g) => g,
+            Err(_) => lenient_decode(sig),
+        };
     if got.len() != want.len() || !bool::from(subtle::ConstantTimeEq::ct_eq(&got[..], &want[..])) {
         return Err("bad_signature");
     }
-    let raw = B64.decode(payload).unwrap_or_else(|_| lenient_decode(payload));
+    let raw = B64
+        .decode(payload)
+        .unwrap_or_else(|_| lenient_decode(payload));
     let claims: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(_) => return Err("malformed"),
@@ -94,7 +107,11 @@ pub fn verify_token(secret: &str, token: &str, now_sec: i64) -> Result<Claims, &
         Some(e) if e.fract() == 0.0 && e.is_finite() => e as i64,
         _ => return Err("malformed"),
     };
-    let role = match obj.get("role").and_then(|r| r.as_str()).and_then(Role::parse) {
+    let role = match obj
+        .get("role")
+        .and_then(|r| r.as_str())
+        .and_then(Role::parse)
+    {
         Some(r) => r,
         None => return Err("bad_role"),
     };
@@ -142,7 +159,10 @@ mod tests {
         assert_eq!(c.role, Role::Overlay);
         assert_eq!(c.sub.as_deref(), Some("obs"));
         assert_eq!(verify_token(S, &t, now + 601), Err("expired"));
-        assert_eq!(verify_token("other-secret-0123456789-0123456789-xx", &t, now), Err("bad_signature"));
+        assert_eq!(
+            verify_token("other-secret-0123456789-0123456789-xx", &t, now),
+            Err("bad_signature")
+        );
         assert_eq!(verify_token(S, "abc", now), Err("malformed"));
         assert_eq!(verify_token(S, "a.b.c", now), Err("malformed"));
         assert!(issue_token(S, Role::App, now + 25 * 3600, None, now).is_err());
@@ -155,6 +175,12 @@ mod tests {
         let t = issue_token(S, Role::App, now + 600, Some("site-admin"), now).unwrap();
         let payload = t.split('.').next().unwrap();
         let json = String::from_utf8(B64.decode(payload).unwrap()).unwrap();
-        assert_eq!(json, format!("{{\"role\":\"app\",\"exp\":{},\"sub\":\"site-admin\"}}", now + 600));
+        assert_eq!(
+            json,
+            format!(
+                "{{\"role\":\"app\",\"exp\":{},\"sub\":\"site-admin\"}}",
+                now + 600
+            )
+        );
     }
 }

@@ -52,7 +52,12 @@ fn int(env: &Env, name: &str, def: i64, min: i64, max: i64) -> Result<i64, Confi
         None | Some("") => Ok(def),
         Some(raw) => {
             let t = raw.trim();
-            let n = t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64));
+            let n = t.parse::<i64>().ok().or_else(|| {
+                t.parse::<f64>()
+                    .ok()
+                    .filter(|f| f.fract() == 0.0 && f.abs() < 9e15)
+                    .map(|f| f as i64)
+            });
             match n {
                 Some(n) if n >= min && n <= max => Ok(n),
                 _ => Err(ConfigError(format!("{name}: целое от {min} до {max}"))),
@@ -73,7 +78,11 @@ pub fn flag(env: &Env, name: &str, def: bool) -> Result<bool, ConfigError> {
 }
 
 fn list(raw: Option<&String>) -> Option<Vec<String>> {
-    let items: Vec<String> = raw?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let items: Vec<String> = raw?
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     if items.is_empty() {
         None
     } else {
@@ -87,7 +96,10 @@ fn ws_url_ok(u: &str) -> bool {
         None => return false,
     };
     match rest.find('/') {
-        Some(p) if p > 0 => !rest[..p].chars().any(char::is_whitespace) && !rest[p..].chars().any(char::is_whitespace),
+        Some(p) if p > 0 => {
+            !rest[..p].chars().any(char::is_whitespace)
+                && !rest[p..].chars().any(char::is_whitespace)
+        }
         _ => false,
     }
 }
@@ -97,9 +109,13 @@ fn static_root(env: &Env) -> Result<PathBuf, ConfigError> {
     if let Some(p) = env.get("SHOW_STATIC_ROOT").filter(|s| !s.is_empty()) {
         let pb = PathBuf::from(p);
         if !pb.join("stream-overlay").is_dir() {
-            return Err(ConfigError("SHOW_STATIC_ROOT: каталог modules/ с stream-overlay/".into()));
+            return Err(ConfigError(
+                "SHOW_STATIC_ROOT: каталог modules/ с stream-overlay/".into(),
+            ));
         }
-        return pb.canonicalize().map_err(|_| ConfigError("SHOW_STATIC_ROOT: каталог не читается".into()));
+        return pb
+            .canonicalize()
+            .map_err(|_| ConfigError("SHOW_STATIC_ROOT: каталог не читается".into()));
     }
     let mut candidates = vec![PathBuf::from("modules")];
     if let Ok(exe) = std::env::current_exe() {
@@ -125,20 +141,32 @@ fn static_root(env: &Env) -> Result<PathBuf, ConfigError> {
 pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
     let api_secret = env.get("SHOW_API_SECRET").cloned().unwrap_or_default();
     if !secret_ok(&api_secret) {
-        return Err(ConfigError(format!("SHOW_API_SECRET: нужен секрет от {MIN_SECRET_BYTES} байт (maincraft-show gen-secret)")));
+        return Err(ConfigError(format!(
+            "SHOW_API_SECRET: нужен секрет от {MIN_SECRET_BYTES} байт (maincraft-show gen-secret)"
+        )));
     }
     let url = env.get("SHOW_BRIDGE_URL").cloned().unwrap_or_default();
     if !ws_url_ok(&url) {
-        return Err(ConfigError("SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8765/bridge".into()));
+        return Err(ConfigError(
+            "SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8765/bridge".into(),
+        ));
     }
-    let token = env.get("SHOW_BRIDGE_TOKEN").filter(|s| !s.is_empty()).cloned();
-    let bridge_secret = env.get("MAINCRAFT_BRIDGE_SECRET").filter(|s| !s.is_empty()).cloned();
+    let token = env
+        .get("SHOW_BRIDGE_TOKEN")
+        .filter(|s| !s.is_empty())
+        .cloned();
+    let bridge_secret = env
+        .get("MAINCRAFT_BRIDGE_SECRET")
+        .filter(|s| !s.is_empty())
+        .cloned();
     if token.is_none() && bridge_secret.is_none() {
         return Err(ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли app) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)".into()));
     }
     if let Some(bs) = &bridge_secret {
         if !secret_ok(bs) {
-            return Err(ConfigError(format!("MAINCRAFT_BRIDGE_SECRET: секрет от {MIN_SECRET_BYTES} байт")));
+            return Err(ConfigError(format!(
+                "MAINCRAFT_BRIDGE_SECRET: секрет от {MIN_SECRET_BYTES} байт"
+            )));
         }
         if *bs == api_secret {
             return Err(ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина".into()));
@@ -159,12 +187,24 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
         Some("operator") => Role::Operator,
         _ => return Err(ConfigError("SHOW_MODE_ROLE: app или operator".into())),
     };
-    let overlay_keys_file = env.get("SHOW_OVERLAY_KEYS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let overlay_keys_file = env
+        .get("SHOW_OVERLAY_KEYS_FILE")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     Ok(Config {
-        host: env.get("SHOW_HTTP_HOST").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "127.0.0.1".into()),
+        host: env
+            .get("SHOW_HTTP_HOST")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".into()),
         port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535)? as u16,
         api_secret,
-        upstream: UpstreamCfg { url, token, secret: bridge_secret, token_ttl_sec: 12 * 3600 },
+        upstream: UpstreamCfg {
+            url,
+            token,
+            secret: bridge_secret,
+            token_ttl_sec: 12 * 3600,
+        },
         cors: list(env.get("SHOW_CORS_ORIGINS")).unwrap_or_else(|| vec!["*".into()]),
         ws_origins: list(env.get("SHOW_WS_ORIGINS")),
         events_keep: int(env, "SHOW_EVENTS_KEEP", 500, 10, 10_000)? as usize,
@@ -182,7 +222,10 @@ mod tests {
     fn base() -> Env {
         let mut e = Env::new();
         e.insert("SHOW_API_SECRET".into(), "a".repeat(40));
-        e.insert("SHOW_BRIDGE_URL".into(), "ws://127.0.0.1:8765/bridge".into());
+        e.insert(
+            "SHOW_BRIDGE_URL".into(),
+            "ws://127.0.0.1:8765/bridge".into(),
+        );
         e.insert("MAINCRAFT_BRIDGE_SECRET".into(), "b".repeat(40));
         e
     }
@@ -200,7 +243,10 @@ mod tests {
         assert!(err.contains("различаться") && !err.contains(&"a".repeat(40)));
         let mut e = base();
         e.insert("SHOW_HTTP_PORT".into(), "99999".into());
-        assert!(config_from_env(&e).unwrap_err().0.starts_with("SHOW_HTTP_PORT"));
+        assert!(config_from_env(&e)
+            .unwrap_err()
+            .0
+            .starts_with("SHOW_HTTP_PORT"));
         let mut e = base();
         e.insert("SHOW_BRIDGE_URL".into(), "http://x/".into());
         assert!(config_from_env(&e).is_err());

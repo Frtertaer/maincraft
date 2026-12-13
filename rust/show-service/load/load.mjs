@@ -4,7 +4,7 @@
  * N клиентов-оверлеев по WebSocket (BridgeClient, как у OBS), параллельные GET REST и поток воздействий.
  *
  *   node rust/show-service/load/load.mjs [--clients 200] [--entities 100] [--seconds 30] [--http 32]
- *        [--rps 50] [--chaos 10] [--churn 100] [--docker maincraft-show:local] [--port 8793] [--settle 70] [--json out.json]
+ *        [--rps 50] [--chaos 10] [--churn 100] [--docker maincraft-show:local] [--port 8793] [--settle 70] [--json out.json] [--check]
  *
  * --docker IMAGE — сервис в контейнере: сеть хоста, read_only, cap_drop ALL, 128m, 0.5 CPU (как в compose).
  * Порт сервиса по умолчанию 8793; 25565, 80 и 443 прогон не трогает. Секреты — одноразовые, только на прогон.
@@ -321,9 +321,24 @@ const summary = {
 console.log(JSON.stringify(summary, null, 2));
 if (args.json) writeFileSync(args.json, JSON.stringify(summary, null, 2));
 
+// --check: код выхода 1, если сервис что-то потерял (для CI)
+const problems = [];
+if (args.check) {
+  const w = summary.ws;
+  if (w.openAtEnd !== N_CLIENTS) problems.push(`на связи ${w.openAtEnd} из ${N_CLIENTS} оверлеев`);
+  if (w.reconnects || w.errors || w.seqBackwards) problems.push(`обрывы ${w.reconnects}, ошибки ${w.errors}, seq назад ${w.seqBackwards}`);
+  if (w.worldDeltasPerClientPerSec.min < 0.9 * w.pluginTicksPerSec) problems.push(`кадров мира ${w.worldDeltasPerClientPerSec.min}/с при ${w.pluginTicksPerSec} тиках/с у моста`);
+  if (summary.churn.opened !== CHURN || summary.churn.clientsAfterAllStopped !== 0) problems.push(`churn: открыто ${summary.churn.opened} из ${CHURN}, осталось клиентов ${summary.churn.clientsAfterAllStopped}`);
+  for (const [k, v] of Object.entries(summary.rest)) if (Object.keys(v.codes).some((c) => c !== "200")) problems.push(`REST ${k}: ${JSON.stringify(v.codes)}`);
+  if (CHAOS_PER_SEC > 0 && summary.chaos.executedByPlugin !== (summary.chaos.codes[200] ?? 0)) problems.push(`воздействия: принято ${summary.chaos.codes[200] ?? 0}, дошло до моста ${summary.chaos.executedByPlugin}`);
+  if (summary.health.upstreamAtEnd !== "open") problems.push(`связь с мостом: ${summary.health.upstreamAtEnd}`);
+  for (const p of problems) console.error("FAIL:", p);
+  if (!problems.length) console.log("check: ok");
+}
+
 clearInterval(world);
 try {
   stopSvc();
 } catch {}
 await plugin.close();
-process.exit(0);
+process.exit(problems.length ? 1 : 0);
