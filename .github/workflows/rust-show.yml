@@ -34,7 +34,7 @@ jobs:
   rust:
     name: fmt, clippy, tests, compat
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -79,6 +79,30 @@ jobs:
 
       - name: Web panel unit tests
         run: node --test modules/web-panel/test/lib.test.mjs
+
+      - name: Web panel e2e (jsdom; Node and Rust services, Director block)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/panel-tools" jsdom@26
+          JSDOM_MODULE="$RUNNER_TEMP/panel-tools/node_modules/jsdom/lib/api.js" node --test modules/web-panel/test/panel.e2e.mjs
+
+      - name: Playwright with Chromium (web panel)
+        run: |
+          npm install -g "playwright@1.63.0"
+          playwright install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$(npm root -g)/playwright/index.mjs" >> "$GITHUB_ENV"
+
+      - name: Web panel in Chromium (CSP, Director block, phone layout)
+        env:
+          PANEL_SHOTS: ${{ runner.temp }}/panel-shots
+        run: node --test modules/web-panel/test/panel.browser.mjs
+
+      - name: Web panel screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-panel-screenshots
+          path: ${{ runner.temp }}/panel-shots
+          if-no-files-found: ignore
 
   docker:
     name: Docker image and load smoke

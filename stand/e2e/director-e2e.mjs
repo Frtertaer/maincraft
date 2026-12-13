@@ -465,6 +465,71 @@ async function main() {
   }, 30000, 500);
   check("мобы прошлого помощника убраны: у плагина не больше мобов, чем ведёт Директор", converge, { plugin: await pluginAlive(), director: (await dh())?.director });
 
+  // ------------------------------------------------------------------ 9b. настройки Директора из панели (REST)
+  {
+    const app = tok("app", "director-e2e-site");
+    const post = async (path, body) => {
+      const w = last + 650 - Date.now();
+      if (w > 0) await sleep(w);
+      last = Date.now();
+      return http(path, { token: operator, method: "POST", body });
+    };
+    const director = async () => (await http("/api/v1/director", { token: operator })).json;
+    const secrets = [secret, bridgeSecret, env.OPUS_API_KEY, env.OPENAI_API_KEY, process.env.OPUS_API_KEY, process.env.OPENAI_API_KEY, process.env.CE_LLM_BASE_URL, env.CE_LLM_BASE_URL].filter((v) => v && String(v).length >= 8);
+    const leaks = (text) => secrets.filter((v) => text.includes(String(v))).length;
+
+    const g = await http("/api/v1/director", { token: app });
+    check("GET /director токеном app → 200: помощник, настройки, последние действия", g.status === 200 && g.json?.enabled === true && g.json?.process?.state === "running" && g.json?.settings?.maxAlive > 0 && Array.isArray(g.json?.recent), { status: g.status, settings: g.json?.settings });
+    check("GET /director: ни секретов, ни ключа, ни адреса модели", leaks(g.text) === 0 && g.json?.llmProvider === "ollama", { leaks: leaks(g.text), llmProvider: g.json?.llmProvider });
+    check("GET /director токеном overlay → 403", (await http("/api/v1/director", { token: overlayTok })).status === 403, null);
+    const appPost = await http("/api/v1/director/settings", { token: app, method: "POST", body: { paused: true } });
+    check("настройки Директора токеном app → 403", appPost.status === 403, appPost.json);
+    const bad = await post("/api/v1/director/settings", { maxAlive: 0 });
+    check("неверное значение → 400 bad_value maxAlive", bad.status === 400 && bad.json?.reason === "bad_value" && bad.json?.field === "maxAlive", bad.json);
+
+    const pid0 = (await director())?.process?.pid;
+    const set = await post("/api/v1/director/settings", { maxAlive: 3, stressMobs: 3 });
+    check("настройки Директора токеном operator → 200 (maxAlive 3, stressMobs 3)", set.status === 200 && set.json?.ok === true && set.json?.data?.settings?.maxAlive === 3, set.json);
+    const fewer = await until(async () => {
+      const p = await pluginAlive();
+      const d = await director();
+      return d?.active && Number.isInteger(p) && p >= 1 && p <= 3 ? { plugin: p, alive: d.director?.alive } : null;
+    }, 45000, 500);
+    check("с новыми настройками у плагина 1–3 моба Директора, тот же помощник", fewer && (await director())?.process?.pid === pid0, { fewer, plugin: await pluginAlive(), pid0, pid: (await director())?.process?.pid });
+
+    const pause = await post("/api/v1/director/settings", { paused: true });
+    check("пауза Директора → 200", pause.status === 200 && pause.json?.data?.paused === true, pause.json);
+    check("пауза: плагин убрал мобов Директора (telemetry.director 0)", await until(async () => (await pluginAlive()) === 0, 15000, 500), await pluginAlive());
+    {
+      const n = await mobsOnServer();
+      check("пауза: на сервере мобов нет (консоль)", n === 0, { count: n });
+    }
+    const fp = (await dh())?.counts?.frames;
+    await sleep(3000);
+    check("пауза: кадры плагину не уходят", (await dh())?.counts?.frames === fp, { fp, now: (await dh())?.counts?.frames });
+    const rec = await director();
+    check("последние действия: настройки, пауза и ответ плагина", rec?.recent?.some((r) => /плагин убрал мобов/.test(r.text ?? "")) && rec?.recent?.some((r) => r.kind === "operator"), rec?.recent?.slice(0, 6));
+
+    const rs = await post("/api/v1/director/restart", {});
+    const re = await until(async () => {
+      const d = await director();
+      return d?.process?.state === "running" && d.process.pid !== pid0 ? d : null;
+    }, 20000, 300);
+    check("перезапуск помощника из панели: новый pid, пауза и настройки на месте", rs.status === 200 && re?.paused === true && re?.settings?.maxAlive === 3, { status: rs.status, paused: re?.paused, settings: re?.settings });
+    await sleep(2000);
+    check("после перезапуска на паузе мобов не вызывает", (await pluginAlive()) === 0, await pluginAlive());
+
+    const unp = await post("/api/v1/director/settings", { reset: true });
+    check("«как в конфиге» → пауза снята, настройки из окружения", unp.status === 200 && unp.json?.data?.paused === false && unp.json?.data?.settings?.maxAlive === MAX_ALIVE, unp.json?.data);
+    const resumed = await until(async () => {
+      const d = await director();
+      return d?.active && d.director?.alive >= 1 && (await pluginAlive()) >= 1 ? d : null;
+    }, 60000, 500);
+    check("после паузы Директор снова ведёт мобов", resumed, (await director())?.director);
+    const ev = await http("/api/v1/events?limit=200", { token: operator });
+    check("журнал событий: director.settings и director.restart", /director\.settings/.test(ev.text) && /director\.restart/.test(ev.text), ev.status);
+  }
+
   // ------------------------------------------------------------------ 10. перезапуск Paper
   if (RESTART) {
     const d1 = await dh();
