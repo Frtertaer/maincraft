@@ -76,3 +76,52 @@ test("overlayUrl и clip", () => {
   assert.equal(clip("a\nb"), "a b");
   assert.equal(clip("abcdef", 4), "abc…");
 });
+
+test("Директор: сведения из /director или из /state, строки статуса, последние действия", async () => {
+  const { directorInfo, directorRows, directorRecent } = await import("../lib.js");
+  assert.deepEqual(directorInfo({ ok: true, enabled: false }, null), { enabled: false, full: true, d: { ok: true, enabled: false } });
+  const fallback = directorInfo({ ok: false, reason: "not_found" }, { directorHost: { enabled: true, active: false } });
+  assert.deepEqual([fallback.enabled, fallback.full], [true, false]);
+  assert.deepEqual(directorInfo(null, {}), { enabled: false, full: false, d: null });
+  const d = {
+    ok: true,
+    enabled: true,
+    active: true,
+    paused: false,
+    director: { menace: 0.42, phase: "build", alive: 5 },
+    settings: { maxAlive: 12 },
+    process: { state: "running", pid: 77, starts: 3, lastExit: "сигнал 9" },
+    counts: { frames: 100, acked: 98, failed: { timeout: 2 }, errors: 0 },
+    llmProvider: "anthropic",
+    llm: { provider: "anthropic", breaker: "open" },
+    engine: { lines: 10, llmLines: 4, fallback: 6 },
+    recent: [{ at: 1, kind: "process", text: "помощник запущен" }, { at: 2, kind: "operator", text: "пауза", by: "owner" }],
+  };
+  const rows = Object.fromEntries(directorRows(d).map(([k, v, c]) => [k, [v, c]]));
+  assert.deepEqual(rows["Сцена"], ["идёт (SHOW MODE)", "good"]);
+  assert.deepEqual(rows["Помощник"], ["работает, pid 77", "good"]);
+  assert.deepEqual(rows["Перезапусков"], ["2", "warn"]);
+  assert.equal(rows["Последний выход"][0], "сигнал 9");
+  assert.equal(rows["Угроза"][0], "42%");
+  assert.equal(rows["Мобов"][0], "5 из 12");
+  assert.equal(rows["Кадров плагину"][0], "100, принято 98, отказов 2");
+  assert.match(rows["Реплики"][0], /^anthropic, предохранитель open, реплик 10/);
+  assert.equal(directorRows({ ...d, paused: true })[0][1], "на паузе");
+  const rec = directorRecent(d);
+  assert.deepEqual(rec.map((r) => r.text), ["пауза", "помощник запущен"], "новые сверху");
+  assert.equal(rec[0].by, "owner");
+});
+
+test("Директор: тело настроек — только изменённое, пределы как у сервиса", async () => {
+  const { directorPatch, eventSummary: ev } = await import("../lib.js");
+  const cur = { paused: false, labels: false, maxAlive: 30, stressMobs: 0, llmDeadlineMs: 1500, llmTimeoutMs: 4000 };
+  assert.deepEqual(directorPatch({ maxAlive: "30", labels: false }, cur), { ok: true, body: {}, changed: [] });
+  assert.deepEqual(directorPatch({ maxAlive: "12", labels: true, paused: false }, cur), { ok: true, body: { labels: true, maxAlive: 12 }, changed: ["labels", "maxAlive"] });
+  assert.deepEqual(directorPatch({ paused: true }, cur).body, { paused: true });
+  for (const bad of [{ maxAlive: "0" }, { maxAlive: "65" }, { maxAlive: "1.5" }, { maxAlive: "" }, { stressMobs: "-1" }, { llmDeadlineMs: "99" }, { llmTimeoutMs: "60001" }]) {
+    assert.equal(directorPatch(bad, cur).ok, false, JSON.stringify(bad));
+  }
+  assert.equal(ev({ t: "director.settings", d: { by: "owner", changed: ["paused"], paused: true } }).title, "Директор: пауза");
+  assert.equal(ev({ t: "director.settings", d: { by: "owner", changed: ["maxAlive"], paused: false } }).detail, "оператор owner · мобов");
+  assert.equal(ev({ t: "director.restart", d: { by: "owner" } }).title, "Директор: перезапуск помощника");
+});
