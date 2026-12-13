@@ -6,6 +6,7 @@ services:
   paper:
     build: !reset null
     image: node:22-slim
+    entrypoint: !reset null
     working_dir: /repo
     command: ["node", "stand/e2e/fake-plugin.mjs"]
     environment:

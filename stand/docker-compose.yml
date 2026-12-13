@@ -11,13 +11,20 @@
 # Образы собираются на этом же сервере и никуда не публикуются: в образе Paper есть сервер Mojang.
 name: ${STAND_PROJECT:-maincraft-stand}
 
+# Образ Paper собирают и paper, и backup (тот же тег): у сервиса только с image compose пытался бы скачать его из реестра
+x-paper-build: &paper-build
+  context: ../server-pack
+  dockerfile: docker/Dockerfile
+
 services:
   paper:
-    build:
-      context: ../server-pack
-      dockerfile: docker/Dockerfile
+    build: *paper-build
     image: maincraft/paper-bridge:${STAND_TAG:-local}
     restart: unless-stopped
+    # перед каждым запуском (и после падения — restart) проверка мира: если level.dat не читается, мир
+    # возвращается из последнего целого архива (AUTO_RESTORE=1), затем entrypoint образа
+    entrypoint: ["bash", "/opt/stand/world.sh", "start"]
+    command: ["run"]
     environment:
       EULA: ${EULA:-}
       MAINCRAFT_BRIDGE_SECRET: ${MAINCRAFT_BRIDGE_SECRET:?нужен MAINCRAFT_BRIDGE_SECRET в .env (./stand.sh init)}
@@ -28,6 +35,7 @@ services:
       MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD: ${MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD:-}
       MEMORY: ${MEMORY:-4G}
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      AUTO_RESTORE: ${AUTO_RESTORE:-1}
     ports:
       # Minecraft: по умолчанию только 127.0.0.1 (offline-mode нельзя открывать в интернет, см. README)
       - "${MC_BIND:-127.0.0.1}:${MC_PORT:-25566}:25565"
@@ -35,8 +43,40 @@ services:
       - "127.0.0.1:${BRIDGE_PORT:-8766}:8765"
     volumes:
       - paper-data:/data
+      - ./backup:/opt/stand:ro
     # на SIGTERM entrypoint пишет в консоль stop: миры сохраняются, выход с кодом 0
     stop_grace_period: 90s
+
+  # архивы мира по расписанию: save-off → save-all flush → архив → save-on через консоль Paper в общем томе,
+  # Paper не останавливается. Архивы — в томе (/data/backups), хранятся BACKUP_KEEP последних
+  backup:
+    build: *paper-build
+    image: maincraft/paper-bridge:${STAND_TAG:-local}
+    restart: unless-stopped
+    entrypoint: ["bash", "/opt/stand/world.sh", "schedule"]
+    environment:
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-6h}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      PAPER_HOST: paper
+      PAPER_BRIDGE_PORT: "8765"
+    volumes:
+      - paper-data:/data
+      - ./backup:/opt/stand:ro
+    # проверка здоровья образа спрашивает мост на 127.0.0.1 — здесь моста нет
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${BACKUP_MEM:-128m}
+    cpus: ${BACKUP_CPUS:-1}
+    pids_limit: 64
+    # если архив идёт, сервис дожидается его конца (save-on), прежде чем выйти
+    stop_grace_period: 150s
+    depends_on:
+      paper:
+        condition: service_started
 
   show:
     build:
