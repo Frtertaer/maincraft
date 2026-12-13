@@ -3,7 +3,8 @@
  * Node-сервиса с SHOW_DIRECTOR=1) и говорит с Rust-сервисом строками JSON через stdin/stdout.
  *
  * Сервис → помощник (по строке JSON на сообщение):
- *   {t:"init", cfg:{seed, labels, stressMobs, maxAlive, llmDeadlineMs, llmTimeoutMs}, mode, link, bot}
+ *   {t:"init", cfg:{seed, labels, stressMobs, maxAlive, llmDeadlineMs, llmTimeoutMs}, paused, mode, link, bot}
+ *   {t:"config", cfg, paused}   настройки из панели: без перезапуска процесса; матрица контрмер и немезиды остаются
  *   {t:"mode", mode}            зеркало режима плагина: clean | show
  *   {t:"link", open}            связь сервиса с плагином
  *   {t:"bot", d}                bot.status плагина (стример: entityId)
@@ -14,7 +15,7 @@
  *   {t:"ready"}                 init принят, Директор запущен
  *   {t:"control", id, d, timeoutMs}      control.director наверх (кадр или op terrain)
  *   {t:"publish", type, d, log}          director.state | persona.update вниз оверлеям
- *   {t:"status", d}             DirectorHost.status() раз в секунду, для /api/v1/state
+ *   {t:"status", d}             DirectorHost.status() + paused и settings раз в секунду, для /api/v1/state
  *   {t:"log", line}
  *
  * Секретов помощник не получает: токены моста и API остаются у сервиса, наверх ходит только сервис. В CLEAN RUN
@@ -30,6 +31,22 @@ export const SIDECAR = Object.freeze({
 });
 
 const MODES = new Set(["clean", "show"]);
+
+/** Настройки Директора от сервиса → настройки DirectorHost (что не так — значение по умолчанию). */
+export function hostSettings(cfg) {
+  const c = cfg && typeof cfg === "object" ? cfg : {};
+  return {
+    seed: typeof c.seed === "string" ? c.seed : "show",
+    labels: c.labels === true,
+    stressMobs: Number.isInteger(c.stressMobs) ? c.stressMobs : 0,
+    maxAlive: Number.isInteger(c.maxAlive) ? c.maxAlive : 30,
+    llmDeadlineMs: Number.isInteger(c.llmDeadlineMs) ? c.llmDeadlineMs : 1500,
+    llmTimeoutMs: Number.isInteger(c.llmTimeoutMs) ? c.llmTimeoutMs : 4000,
+  };
+}
+
+/** DirectorHost, который можно перенастроить на ходу (PR #8, M10). Иначе — пересоздание хоста. */
+const tunable = (h) => !!h && typeof h.deactivate === "function" && typeof h.newLive === "function" && !!h.cfg && !!h.engine;
 
 export class SidecarLink {
   /**
@@ -47,6 +64,8 @@ export class SidecarLink {
     this.timers = timers;
     this.mode = "clean";
     this.host = null;
+    this.settings = null;
+    this.paused = false;
     this.statusTimer = null;
     this.seq = 0;
     this.pending = new Map(); // id → {resolve, timer}
@@ -104,6 +123,8 @@ export class SidecarLink {
         return;
       case "ack":
         return this.ack(msg.id, msg.res);
+      case "config":
+        return this.configure(msg);
       case "stop":
         return this.stop();
       default:
@@ -113,34 +134,75 @@ export class SidecarLink {
 
   init(msg) {
     if (this.host) return; // повторный init — от того же сервиса, состояние уже идёт отдельными сообщениями
-    const cfg = msg.cfg && typeof msg.cfg === "object" ? msg.cfg : {};
+    this.settings = hostSettings(msg.cfg);
+    this.paused = msg.paused === true;
     if (MODES.has(msg.mode)) this.mode = msg.mode;
     this.upstream.open = msg.link === true;
-    const hostCfg = {
-      seed: typeof cfg.seed === "string" ? cfg.seed : "show",
-      labels: cfg.labels === true,
-      stressMobs: Number.isInteger(cfg.stressMobs) ? cfg.stressMobs : 0,
-      maxAlive: Number.isInteger(cfg.maxAlive) ? cfg.maxAlive : 30,
-      llmDeadlineMs: Number.isInteger(cfg.llmDeadlineMs) ? cfg.llmDeadlineMs : 1500,
-      llm: this.makeLlm(cfg),
-    };
-    this.host = this.makeHost({
-      upstream: this.upstream,
-      mode: () => this.mode,
-      publish: (type, d, o = {}) => this.write({ t: "publish", type, d, log: o.log !== false }),
-      cfg: hostCfg,
-      log: (line) => this.write({ t: "log", line: String(line) }),
-    });
+    this.host = this.newHost();
     if (msg.bot && typeof msg.bot === "object") this.host.onUpstream({ t: "bot.status", d: msg.bot });
-    this.host.start();
+    if (!this.paused) this.host.start();
     this.statusTimer = this.timers.setInterval(() => this.sendStatus(), SIDECAR.statusMs);
     this.write({ t: "ready" });
     this.sendStatus();
   }
 
+  newHost() {
+    const s = this.settings;
+    return this.makeHost({
+      upstream: this.upstream,
+      mode: () => this.mode,
+      publish: (type, d, o = {}) => this.write({ t: "publish", type, d, log: o.log !== false }),
+      cfg: { seed: s.seed, labels: s.labels, stressMobs: s.stressMobs, maxAlive: s.maxAlive, llmDeadlineMs: s.llmDeadlineMs, llm: this.makeLlm(s) },
+      log: (line) => this.write({ t: "log", line: String(line) }),
+    });
+  }
+
+  /**
+   * Настройки из панели оператора. Хост остаётся тем же: новая сцена собирается с новыми настройками (как после
+   * CLEAN RUN → SHOW MODE), матрица контрмер и немезиды переходят в неё. Мобы прошлой сцены новый Директор убирает
+   * сам (чужие мобы Директора). Пауза — хост остановлен, мобов плагину убирает сервис (op clear).
+   */
+  configure(msg) {
+    if (!this.host) {
+      this.counts.bad++;
+      return;
+    }
+    const prev = this.settings;
+    const next = { ...hostSettings({ ...prev, ...(msg.cfg && typeof msg.cfg === "object" ? msg.cfg : {}) }), seed: prev.seed };
+    const paused = typeof msg.paused === "boolean" ? msg.paused : this.paused;
+    const tuned = ["labels", "stressMobs", "maxAlive", "llmDeadlineMs", "llmTimeoutMs"].some((k) => next[k] !== prev[k]);
+    this.settings = next;
+    if (tuned) {
+      if (tunable(this.host)) {
+        const h = this.host;
+        const llm = next.llmTimeoutMs !== prev.llmTimeoutMs ? this.makeLlm(next) : h.cfg.llm;
+        h.cfg = { ...h.cfg, labels: next.labels, stressMobs: next.stressMobs, maxAlive: next.maxAlive, llmDeadlineMs: next.llmDeadlineMs, llm };
+        h.engine.llm = llm;
+        h.engine.llmDeadlineMs = next.llmDeadlineMs;
+        if (h.active) h.deactivate("новые настройки");
+        else h.live = h.newLive();
+      } else {
+        // другой DirectorHost (после переделки M16): пересоздать, матрица этого хоста не переживёт
+        const wasRunning = !this.paused;
+        this.host.stop();
+        this.host = this.newHost();
+        if (wasRunning && !paused) this.host.start();
+      }
+      this.write({ t: "log", line: `Директор: новые настройки (подписи ${next.labels ? "да" : "нет"}, мобов до ${next.maxAlive}, стресс ${next.stressMobs}, реплики ${next.llmDeadlineMs}/${next.llmTimeoutMs} мс)` });
+    }
+    if (paused !== this.paused) {
+      this.paused = paused;
+      if (paused) this.host.stop();
+      else this.host.start();
+      this.write({ t: "log", line: paused ? "Директор: пауза" : "Директор: снова работает" });
+    }
+    this.sendStatus();
+  }
+
   sendStatus() {
     if (!this.host) return;
-    this.write({ t: "status", d: { ...this.host.status(), sidecar: { ...this.counts, pending: this.pending.size } } });
+    const { seed, ...settings } = this.settings;
+    this.write({ t: "status", d: { ...this.host.status(), paused: this.paused, settings, sidecar: { ...this.counts, pending: this.pending.size } } });
   }
 
   /**

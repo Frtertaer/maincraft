@@ -104,6 +104,10 @@ export const REASONS = {
   unknown_key: "такого ключа нет",
   keys_io: "сервис не смог записать файл ключей",
   network: "сервис не отвечает",
+  director_off: "Директор в сервисе выключен (SHOW_DIRECTOR=0)",
+  director_paused: "Директор на паузе",
+  unknown_field: "сервис не меняет эту настройку",
+  bad_value: "значение вне допустимых пределов",
 };
 
 export function reasonText(reason) {
@@ -203,6 +207,7 @@ export const EVENT_KINDS = {
   "mode.state": "режим",
   "service.link": "связь",
   "persona.update": "мобы",
+  "director.settings": "Директор",
 };
 
 /**
@@ -232,6 +237,12 @@ export function eventSummary(e) {
       const parts = [d.title || "", st, d.reason ? reasonText(d.reason) : "", d.message ? `«${d.message}»` : ""].filter(Boolean);
       return { kind: e.t, title: `Донат ${fmtMoney(Number(d.amount), d.currency)} от ${d.viewer || "Аноним"}`, detail: parts.join(" · "), tone: "ok" };
     }
+    case "director.settings": {
+      const ch = Array.isArray(d.changed) ? d.changed.map((k) => DIRECTOR_FIELDS[k]?.short ?? k).join(", ") : "";
+      return { kind: e.t, title: d.paused === true && d.changed?.includes("paused") ? "Директор: пауза" : "Директор: новые настройки", detail: [d.by ? `оператор ${d.by}` : "", ch].filter(Boolean).join(" · "), tone: "info" };
+    }
+    case "director.restart":
+      return { kind: e.t, title: "Директор: перезапуск помощника", detail: d.by ? `оператор ${d.by}` : "", tone: "info" };
     case "persona.update": {
       const name = d.name || d.type || "моб";
       return { kind: e.t, title: `${name}${d.emotionTitle ? `: ${d.emotionTitle}` : ""}`, detail: d.line ? `«${d.line}»` : d.thought || "", tone: "info" };
@@ -325,4 +336,95 @@ export function overlayUrl(base, origin, path) {
 export function clip(s, limit = 200) {
   const t = String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
   return t.length > limit ? t.slice(0, limit - 1) + "…" : t;
+}
+
+// ------------------------------------------------------------------ ИИ-Директор
+
+/** Настройки Директора, которые оператор меняет из панели (POST /api/v1/director/settings). Пределы — как в сервисе. */
+export const DIRECTOR_FIELDS = {
+  paused: { title: "Пауза", short: "пауза", type: "bool" },
+  labels: { title: "Подписи над мобами", short: "подписи", type: "bool", hint: "видны в игре и в OBS" },
+  maxAlive: { title: "Мобов одновременно", short: "мобов", type: "int", min: 1, max: 64 },
+  stressMobs: { title: "Стресс-отряд", short: "стресс", type: "int", min: 0, max: 64, hint: "мобы вне бюджета угрозы; 0 — нет" },
+  llmDeadlineMs: { title: "Ждать реплику модели, мс", short: "ждать реплику", type: "int", min: 100, max: 60_000 },
+  llmTimeoutMs: { title: "Таймаут запроса к модели, мс", short: "таймаут модели", type: "int", min: 200, max: 60_000 },
+};
+
+export const PROCESS_TITLES = { running: "работает", starting: "запускается", restarting: "перезапускается" };
+
+/**
+ * Ответ GET /api/v1/director или, если сервис его не знает (Node, старый Rust), state.directorHost из /state.
+ * @returns {{enabled: boolean, full: boolean, d: object|null}}
+ */
+export function directorInfo(director, state) {
+  if (director && director.ok && typeof director.enabled === "boolean") return { enabled: director.enabled, full: true, d: director };
+  const h = state?.directorHost;
+  if (h && typeof h === "object") return { enabled: h.enabled !== false, full: false, d: h };
+  return { enabled: false, full: false, d: null };
+}
+
+/** Строки «ключ — значение» для блока Директора. Только числа и подписи сервиса: ни ключа, ни адреса модели тут нет. */
+export function directorRows(d) {
+  if (!d) return [];
+  const rows = [];
+  const p = d.process ?? {};
+  const scene = d.paused ? ["на паузе", "warn"] : d.active ? ["идёт (SHOW MODE)", "good"] : ["ждёт SHOW MODE и стримера", ""];
+  rows.push(["Сцена", scene[0], scene[1]]);
+  const st = PROCESS_TITLES[p.state] ?? p.state ?? "—";
+  rows.push(["Помощник", p.pid ? `${st}, pid ${p.pid}` : st, p.state === "running" ? "good" : "bad"]);
+  const restarts = Math.max(0, Number(p.starts ?? 0) - 1);
+  rows.push(["Перезапусков", String(restarts), restarts > 0 ? "warn" : ""]);
+  if (p.lastExit) rows.push(["Последний выход", clip(p.lastExit, 120), "warn"]);
+  if (p.spawnFailed) rows.push(["Не запустился", String(p.spawnFailed), "bad"]);
+  const live = d.director;
+  if (live && typeof live === "object") {
+    rows.push(["Угроза", `${fmtNum(Number(live.menace) * 100, 0)}%`]);
+    rows.push(["Фаза", String(live.phase ?? "—")]);
+    rows.push(["Мобов", `${live.alive ?? "—"}${d.settings?.maxAlive ? ` из ${d.settings.maxAlive}` : ""}`]);
+  }
+  const c = d.counts;
+  if (c) {
+    const failed = Object.values(c.failed ?? {}).reduce((a, b) => a + Number(b || 0), 0);
+    rows.push(["Кадров плагину", `${c.frames ?? 0}, принято ${c.acked ?? 0}${failed ? `, отказов ${failed}` : ""}`, failed ? "warn" : ""]);
+    if (c.errors) rows.push(["Ошибок в цикле", String(c.errors), "bad"]);
+  }
+  if (d.rttMs) rows.push(["Ответ плагина p50 / p99", `${fmtNum(d.rttMs.p50, 0)} / ${fmtNum(d.rttMs.p99, 0)} мс`]);
+  const provider = d.llmProvider ?? d.llm?.provider ?? "none";
+  const e = d.engine;
+  const lines = e ? `, реплик ${e.lines ?? 0} (от модели ${e.llmLines ?? 0}, запасных ${e.fallback ?? 0})` : "";
+  rows.push(["Реплики", provider === "none" ? `без модели${lines}` : `${provider}${d.llm?.breaker && d.llm.breaker !== "closed" ? `, предохранитель ${d.llm.breaker}` : ""}${lines}`]);
+  if (d.lastError) rows.push(["Последняя ошибка", clip(d.lastError, 160), "bad"]);
+  return rows;
+}
+
+/** Последние действия Директора, новые сверху. */
+export function directorRecent(d, limit = 12) {
+  const list = Array.isArray(d?.recent) ? d.recent : [];
+  return list
+    .slice(-limit)
+    .reverse()
+    .map((r) => ({ at: Number(r.at), text: clip(r.text, 200), by: r.by ? clip(r.by, 64) : "", kind: String(r.kind ?? "") }));
+}
+
+/**
+ * Тело POST /api/v1/director/settings из формы: только изменённые поля, с проверкой пределов.
+ * @param {object} form значения формы (строки или boolean)
+ * @param {object} cur текущие настройки (d.settings) и paused
+ * @returns {{ok: true, body: object, changed: string[]} | {ok: false, error: string}}
+ */
+export function directorPatch(form, cur = {}) {
+  const body = {};
+  for (const [k, f] of Object.entries(DIRECTOR_FIELDS)) {
+    if (!(k in form)) continue;
+    const v = form[k];
+    if (f.type === "bool") {
+      const b = v === true || v === "true" || v === "on";
+      if (b !== (cur[k] === true)) body[k] = b;
+      continue;
+    }
+    const n = Number(String(v ?? "").trim());
+    if (String(v ?? "").trim() === "" || !Number.isInteger(n) || n < f.min || n > f.max) return { ok: false, error: `${f.title}: целое от ${f.min} до ${f.max}` };
+    if (n !== cur[k]) body[k] = n;
+  }
+  return { ok: true, body, changed: Object.keys(body) };
 }

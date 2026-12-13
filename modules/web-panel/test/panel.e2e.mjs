@@ -4,6 +4,8 @@
  *   A. Rust-сервис (бинарник maincraft-show) + мост плагина на Node: вход, права app и operator, режим CLEAN ↔ SHOW,
  *      статус и телеметрия, воздействие, выдача и отзыв адреса оверлея, токен не в адресе и не на диске.
  *   B. Node-сервис с очередью донатов: история донатов, текст зрителей не исполняется как HTML.
+ *   D. Rust-сервис с ИИ-Директором: блок Директора, права app/operator, настройки, пауза, перезапуск, ключ модели не
+ *      попадает на страницу.
  *
  *   cd rust && cargo build --release && cd ..
  *   npm i --prefix /tmp/panel-tools jsdom@26
@@ -20,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { startBridgeServer, issueToken } from "../../bridge/src/server.js";
 import { startShowService, configFromEnv } from "../../show-service/src/index.js";
 import { spawnRust, runRust } from "../../../rust/show-service/compat/spawn.mjs";
+import { fakePaper } from "../../../rust/show-service/compat/fake-paper.mjs";
 
 const { JSDOM } = await import(process.env.JSDOM_MODULE ?? "jsdom");
 
@@ -334,6 +337,115 @@ test("B. Node-сервис с донатами: история донатов и
   } finally {
     page?.close();
     await service.close();
+    await plugin.close();
+  }
+});
+
+test("D. Rust-сервис с Директором: статус, настройки, пауза и перезапуск из панели; ключа модели на странице нет", { timeout: 120_000 }, async () => {
+  const LLM_KEY = "sk-panel-e2e-NEVER-ON-PAGE-0123456789";
+  const plugin = await fakePaper({ secret: BRIDGE_SECRET });
+  const svc = await spawnRust({
+    SHOW_API_SECRET: API_SECRET,
+    MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET,
+    SHOW_BRIDGE_URL: plugin.srv.url,
+    SHOW_DIRECTOR: "1",
+    SHOW_DIRECTOR_SEED: "panel-e2e",
+    SHOW_DIRECTOR_STRESS: "4",
+    SHOW_DIRECTOR_MAX_ALIVE: "12",
+    CE_LLM_PROVIDER: "ollama",
+    CE_LLM_MODEL: "panel-e2e",
+    CE_LLM_BASE_URL: "http://127.0.0.1:9",
+    CE_LLM_KEY_ENV: "PANEL_E2E_LLM_KEY",
+    PANEL_E2E_LLM_KEY: LLM_KEY,
+  });
+  const app = issueToken(API_SECRET, { role: "app", exp: exp(), sub: "site" });
+  const operator = issueToken(API_SECRET, { role: "operator", exp: exp(), sub: "panel" });
+  let page;
+  const input = (id, value) => {
+    page.$(id).value = value;
+    page.$(id).dispatchEvent(new page.w.Event("input", { bubbles: true }));
+  };
+  try {
+    await svc.ready(app);
+    page = await openPanel(svc.httpUrl + "/m/web-panel/index.html");
+
+    // app: состояние видно, настройки — нет
+    await page.login(app, { base: svc.httpUrl });
+    await until(() => page.shown("dir-on") && /работает, pid \d+/.test(page.text("dir-status")), 10_000, "блок Директора");
+    assert.match(page.text("dir-status"), /ждёт SHOW MODE/);
+    assert.match(page.text("dir-status"), /Реплики.*ollama/);
+    assert.ok(!page.shown("dir-form"), "app не видит настроек");
+    assert.match(page.text("dir-note"), /только токен владельца/);
+    await until(() => /помощник запущен/.test(page.text("dir-recent")), 5000, "последние действия");
+    page.$("logout").click();
+
+    // operator: форма с настройками из сервиса
+    await page.login(operator, { base: svc.httpUrl });
+    await until(() => page.shown("dir-form") && page.$("dir-maxAlive").value === "12", 10_000, "форма Директора");
+    assert.equal(page.$("dir-stressMobs").value, "4");
+    assert.equal(page.$("dir-labels").checked, false);
+    assert.equal(page.text("dir-changed"), "Как в конфиге сервиса.");
+    assert.ok(page.$("dir-reset").hidden, "нечего возвращать — кнопки нет");
+
+    // SHOW MODE: сцена идёт
+    page.click('.mode-btn[data-target="show"]');
+    page.$("mode-yes").click();
+    await until(() => /идёт \(SHOW MODE\)/.test(page.text("dir-status")), 15_000, "сцена в панели");
+    await until(() => plugin.st.spawned >= 4, 15_000, "мобы Директора");
+
+    // неверное значение — подсказка, запроса нет
+    input("dir-maxAlive", "0");
+    page.$("dir-apply").click();
+    await until(() => /Мобов одновременно: целое от 1 до 64/.test(page.text("toast")), 3000, "проверка формы");
+
+    // меньше мобов и подписи
+    input("dir-maxAlive", "3");
+    input("dir-stressMobs", "3");
+    page.$("dir-labels").checked = true;
+    page.$("dir-apply").click();
+    await until(() => /применены/.test(page.text("toast")), 5000, "настройки применены");
+    await until(() => /Отличается от конфига: подписи, стресс, мобов/.test(page.text("dir-changed")), 5000, "что изменено");
+    await until(() => /из 3/.test(page.text("dir-status")), 10_000, "мобов из 3");
+    await until(() => plugin.st.mobs.size > 0 && plugin.st.mobs.size <= 3, 15_000, `не больше 3 мобов (сейчас ${plugin.st.mobs.size})`);
+    assert.ok(!page.$("dir-reset").hidden);
+    await until(() => /оператор panel/.test(page.text("dir-recent")), 5000, "решение оператора в последних действиях");
+
+    // пауза — со вторым нажатием; мобы уходят
+    await sleep(600);
+    page.$("dir-pause").click();
+    assert.match(page.text("dir-pause"), /Точно\? Мобы Директора исчезнут/);
+    assert.equal(plugin.st.mobs.size > 0, true, "без подтверждения пауза не ставится");
+    page.$("dir-pause").click();
+    await until(() => /на паузе/.test(page.text("dir-status")), 8000, "пауза в панели");
+    await until(() => plugin.st.mobs.size === 0, 8000, "мобы убраны");
+    await until(() => page.text("dir-pause") === "Снять с паузы", 3000, "кнопка снятия паузы");
+
+    // перезапуск помощника
+    const starts = (await fetch(`${svc.httpUrl}/api/v1/director`, { headers: { authorization: `Bearer ${operator}` } }).then((r) => r.json())).process.starts;
+    await sleep(600);
+    page.$("dir-restart").click();
+    page.$("dir-restart").click();
+    await until(() => /перезапущен/.test(page.text("toast")), 5000, "перезапуск");
+    await until(() => new RegExp(`Перезапусков${starts}`).test(page.text("dir-status")), 10_000, "счётчик перезапусков");
+
+    // снять паузу и вернуть как в конфиге
+    await sleep(600);
+    page.$("dir-pause").click();
+    await until(() => /снова работает/.test(page.text("toast")), 5000, "снята пауза");
+    await sleep(600);
+    page.$("dir-reset").click();
+    page.$("dir-reset").click();
+    await until(() => page.text("dir-changed") === "Как в конфиге сервиса.", 8000, "как в конфиге");
+    await until(() => page.$("dir-maxAlive").value === "12", 5000, "форма обновилась");
+
+    // ключ и адрес модели не попали ни на страницу, ни в хранилище
+    const html = page.w.document.documentElement.outerHTML;
+    assert.ok(!html.includes(LLM_KEY) && !html.includes("PANEL_E2E_LLM_KEY") && !html.includes("127.0.0.1:9<"), "ключ модели на странице");
+    assert.ok(!JSON.stringify({ ...page.w.sessionStorage }).includes(LLM_KEY));
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page?.close();
+    await svc.close().catch(() => {});
     await plugin.close();
   }
 });

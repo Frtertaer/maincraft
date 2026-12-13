@@ -194,6 +194,74 @@ paths:
         "404": { $ref: "#/components/responses/Ack" }
         "429": { $ref: "#/components/responses/Ack" }
         "500": { $ref: "#/components/responses/Ack" }
+  /api/v1/director:
+    get:
+      summary: ИИ-Директор — работает ли, перезапуски помощника, последние действия и настройки (только Rust-сервис)
+      description: |
+        Роли tool, app и operator; overlay — 403. Без SHOW_DIRECTOR=1 — `{ok: true, enabled: false}`.
+        Ключ модели, её адрес, пути и окружение помощника в ответ не попадают никогда.
+      responses:
+        "200":
+          description: Состояние Директора
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Director" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+  /api/v1/director/settings:
+    post:
+      summary: Изменить настройки Директора без правки конфигов и без перезапуска (только operator)
+      description: |
+        Пределы — как у переменных SHOW_DIRECTOR_* и SHOW_LLM_*. Новые настройки действуют с новой сцены: в SHOW MODE
+        мобы пересоздаются, матрица контрмер и немезиды сохраняются. `paused: true` останавливает Директора; если
+        идёт SHOW MODE и плагин на связи, сервис просит плагин убрать мобов Директора (control.director op clear).
+        Изменения живут до перезапуска сервиса (после него — снова из окружения); `reset: true` возвращает их сразу.
+        Зерно, Node, провайдер и ключ модели здесь не меняются. Решение пишется в журнал событий (director.settings).
+        2 запроса в секунду на токен. Ошибки: bad_request/unknown_field/bad_value (с полем field) → 400,
+        forbidden → 403, director_off → 404, rate_limited → 429.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DirectorPatch" }
+      responses:
+        "200":
+          description: Применено
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      changed: { type: array, items: { type: string }, description: "изменившиеся поля; пусто — всё уже было так" }
+                      paused: { type: boolean }
+                      settings: { $ref: "#/components/schemas/DirectorSettings" }
+        "400":
+          description: Неверное тело
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Ack" }
+                  - type: object
+                    properties: { field: { type: string, description: "поле с ошибкой" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "404": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
+  /api/v1/director/restart:
+    post:
+      summary: Перезапустить помощника Директора сейчас (только operator)
+      description: Старый процесс закрывается, новый запускается сразу с текущими настройками; связь с плагином не рвётся. Журнал — director.restart.
+      responses:
+        "200": { $ref: "#/components/responses/Ack" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "404": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
   /api/v1/openapi.yaml:
     get:
       summary: Это описание (без токена)
@@ -261,7 +329,10 @@ components:
             chaos: { type: boolean }
             overlayKeys: { type: boolean }
             overlayKeysManage: { type: boolean }
+            director: { type: boolean, description: "читать /director (Директор включён, роль не overlay)" }
+            directorManage: { type: boolean, description: "менять настройки и перезапускать (operator)" }
         overlayKeys: { type: object, properties: { enabled: { type: boolean }, manage: { type: boolean } } }
+        director: { type: object, properties: { enabled: { type: boolean } } }
     Health:
       type: object
       properties:
@@ -302,6 +373,68 @@ components:
         events: { type: object, properties: { last: { type: integer } } }
         clients: { type: integer }
         donations: { type: object, properties: { enabled: { type: boolean } }, additionalProperties: true }
+        directorHost: { type: object, additionalProperties: true, description: "только при SHOW_DIRECTOR=1: status() Директора и process; подробнее — /api/v1/director" }
+    DirectorSettings:
+      type: object
+      properties:
+        seed: { type: string, description: "только чтение (SHOW_DIRECTOR_SEED)" }
+        labels: { type: boolean, description: подписи над мобами }
+        stressMobs: { type: integer, minimum: 0, maximum: 64 }
+        maxAlive: { type: integer, minimum: 1, maximum: 64 }
+        llmDeadlineMs: { type: integer, minimum: 100, maximum: 60000, description: сколько ждать реплику модели }
+        llmTimeoutMs: { type: integer, minimum: 200, maximum: 60000, description: таймаут запроса к модели }
+    DirectorPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        reset: { type: boolean, enum: [true], description: сначала вернуть значения из окружения }
+        paused: { type: boolean }
+        labels: { type: boolean }
+        stressMobs: { type: integer, minimum: 0, maximum: 64 }
+        maxAlive: { type: integer, minimum: 1, maximum: 64 }
+        llmDeadlineMs: { type: integer, minimum: 100, maximum: 60000 }
+        llmTimeoutMs: { type: integer, minimum: 200, maximum: 60000 }
+    Director:
+      type: object
+      description: |
+        Поля DirectorHost.status() (active, director, counts, engine, llm, lastError, …) плюс состояние помощника и
+        настройки. Без Директора — только ok и enabled: false.
+      additionalProperties: true
+      properties:
+        ok: { type: boolean }
+        enabled: { type: boolean }
+        active: { type: boolean, description: "сцена идёт: SHOW MODE, связь с плагином, стример на сервере" }
+        paused: { type: boolean }
+        director: { type: object, nullable: true, additionalProperties: true, description: "угроза, фаза, мобы (как director.state)" }
+        llmProvider: { type: string, enum: [none, anthropic, openai, ollama] }
+        settings: { $ref: "#/components/schemas/DirectorSettings" }
+        defaults: { $ref: "#/components/schemas/DirectorSettings" }
+        changed: { type: array, items: { type: string }, description: "что отличается от окружения" }
+        process:
+          type: object
+          properties:
+            state: { type: string, enum: [running, starting, restarting] }
+            pid: { type: integer, nullable: true }
+            starts: { type: integer }
+            exits: { type: integer }
+            spawnFailed: { type: integer }
+            lastExit: { type: string, nullable: true }
+            badLines: { type: integer }
+            controls: { type: integer }
+            cleanRefused: { type: integer }
+            pausedRefused: { type: integer }
+            published: { type: integer }
+        recent:
+          type: array
+          description: последние 30 действий, старые первыми
+          items:
+            type: object
+            properties:
+              at: { type: integer, description: мс Unix }
+              kind: { type: string, enum: [process, scene, operator, plugin] }
+              text: { type: string }
+              by: { type: string, description: "sub токена оператора" }
     Entity:
       type: object
       properties:

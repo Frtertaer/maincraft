@@ -31,12 +31,13 @@ test("whoami: роль, срок и права (режим — только oper
     assert.equal(r.status, 200);
     assert.deepEqual(r.body, {
       ok: true, role: "app", sub: "site", exp: r.body.exp, modeRole: "operator",
-      can: { mode: false, chaos: true, overlayKeys: false, overlayKeysManage: false },
+      can: { mode: false, chaos: true, overlayKeys: false, overlayKeysManage: false, director: false, directorManage: false },
       overlayKeys: { enabled: false, manage: false },
+      director: { enabled: false },
     });
     assert.ok(r.body.exp > Date.now() / 1000);
     const o = await call(`${svc.httpUrl}/api/v1/whoami`, issueToken(API_SECRET, { role: "overlay", exp: exp() }));
-    assert.deepEqual(o.body.can, { mode: false, chaos: false, overlayKeys: false, overlayKeysManage: false });
+    assert.deepEqual(o.body.can, { mode: false, chaos: false, overlayKeys: false, overlayKeysManage: false, director: false, directorManage: false });
     assert.equal(o.body.sub, null);
     assert.equal((await fetch(`${svc.httpUrl}/api/v1/whoami`)).status, 401);
     const p = await fetch(`${svc.httpUrl}/panel/`, { redirect: "manual" });

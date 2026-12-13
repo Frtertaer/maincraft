@@ -63,11 +63,22 @@ pub enum Query {
         limit: usize,
         types: Option<HashSet<String>>,
     },
+    /// GET /api/v1/director: состояние, настройки и последние действия Директора.
+    Director,
 }
 
 pub enum RestControl {
     Mode(Value),
     Chaos(Map<String, Value>),
+    /// POST /api/v1/director/settings (только operator), by — sub токена.
+    DirectorSettings {
+        patch: director::Patch,
+        by: String,
+    },
+    /// POST /api/v1/director/restart (только operator).
+    DirectorRestart {
+        by: String,
+    },
 }
 
 pub enum Ev {
@@ -126,6 +137,8 @@ enum Reply {
         gen: u64,
         id: String,
     },
+    /// op clear после паузы из панели: итог — в последние действия Директора.
+    DirectorClear,
 }
 
 struct PendingCtl {
@@ -542,7 +555,93 @@ impl Core {
                     }
                 }
             }
+            RestControl::DirectorSettings { patch, by } => {
+                let v = self.director_settings(&patch, &by);
+                let _ = reply.send(v);
+            }
+            RestControl::DirectorRestart { by } => {
+                let v = self.director_restart(&by);
+                let _ = reply.send(v);
+            }
         }
+    }
+
+    /// Настройки Директора из панели: помощнику — config (без перезапуска процесса); пауза в SHOW MODE —
+    /// плагину op clear, чтобы мобы без Директора не остались в мире.
+    fn director_settings(&mut self, patch: &director::Patch, by: &str) -> Value {
+        let at = self.now();
+        let show_link = self.hub.is_show() && self.up.state == "open";
+        let dir = match &mut self.director {
+            Some(d) => d,
+            None => return json!({"ok": false, "reason": "director_off"}),
+        };
+        let was_paused = dir.paused;
+        let changed = dir.apply(patch);
+        let data = json!({
+            "changed": changed,
+            "paused": dir.paused,
+            "settings": director::settings_json(&dir.cfg),
+        });
+        if changed.is_empty() {
+            return json!({"ok": true, "data": data});
+        }
+        dir.send(&dir.config_message());
+        let text = if patch.reset {
+            "настройки из окружения".to_string()
+        } else {
+            let s = &dir.cfg;
+            let mut parts = vec![];
+            for k in &changed {
+                parts.push(match *k {
+                    "paused" => (if dir.paused {
+                        "пауза"
+                    } else {
+                        "снова работает"
+                    })
+                    .to_string(),
+                    "labels" => format!("подписи: {}", if s.labels { "да" } else { "нет" }),
+                    "stressMobs" => format!("стресс-мобов {}", s.stress_mobs),
+                    "maxAlive" => format!("мобов до {}", s.max_alive),
+                    "llmDeadlineMs" => format!("ждать реплику {} мс", s.llm_deadline_ms),
+                    "llmTimeoutMs" => format!("таймаут модели {} мс", s.llm_timeout_ms),
+                    other => other.to_string(),
+                });
+            }
+            parts.join(", ")
+        };
+        dir.note(at, "operator", text.clone(), Some(by));
+        let paused_now = dir.paused && !was_paused;
+        self.events.push("director.settings", json!({ "by": by, "changed": changed, "paused": data["paused"], "settings": data["settings"] }), at);
+        self.log(&format!("Директор: оператор {by}: {text}"));
+        if paused_now && show_link {
+            let mut d = Map::new();
+            d.insert("op".into(), "clear".into());
+            self.up_control("control.director", d, Reply::DirectorClear);
+        }
+        json!({"ok": true, "data": data})
+    }
+
+    /// Перезапуск помощника по кнопке: старый процесс закрывается (stdin), новый — сразу, без паузы.
+    fn director_restart(&mut self, by: &str) -> Value {
+        let at = self.now();
+        let dir = match &mut self.director {
+            Some(d) => d,
+            None => return json!({"ok": false, "reason": "director_off"}),
+        };
+        dir.send(&json!({ "t": "stop" }));
+        dir.tx = None;
+        dir.pid = None;
+        dir.ready = false;
+        dir.status = None;
+        dir.last_active = None;
+        dir.backoff_ms = director::BACKOFF_MIN_MS;
+        dir.note(at, "operator", "перезапуск помощника".into(), Some(by));
+        self.events
+            .push("director.restart", json!({ "by": by }), at);
+        self.log(&format!("Директор: оператор {by}: перезапуск помощника"));
+        self.dir_spawn();
+        let starts = self.director.as_ref().map(|d| d.stats.starts).unwrap_or(0);
+        json!({"ok": true, "data": { "starts": starts }})
     }
 
     fn resolve(&mut self, reply: Reply, ack: Value) {
@@ -560,6 +659,27 @@ impl Core {
             Reply::Director { gen, id } => {
                 if self.director.as_ref().is_some_and(|d| d.gen == gen) {
                     self.dir_send(&json!({ "t": "ack", "id": id, "res": ack }));
+                }
+            }
+            Reply::DirectorClear => {
+                let at = self.now();
+                let text = if ack.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+                    match ack
+                        .get("data")
+                        .and_then(|d| d.get("removed"))
+                        .and_then(|r| r.as_i64())
+                    {
+                        Some(n) => format!("плагин убрал мобов Директора: {n}"),
+                        None => "плагин убрал мобов Директора".to_string(),
+                    }
+                } else {
+                    format!(
+                        "плагин не убрал мобов Директора: {}",
+                        ack.get("reason").and_then(|r| r.as_str()).unwrap_or("?")
+                    )
+                };
+                if let Some(dir) = &mut self.director {
+                    dir.note(at, "plugin", text, None);
                 }
             }
         }
@@ -637,6 +757,14 @@ impl Core {
                 }
                 st
             }
+            Query::Director => match &self.director {
+                Some(dir) => {
+                    let mut v = dir.report();
+                    v["ok"] = true.into();
+                    v
+                }
+                None => json!({"ok": true, "enabled": false}),
+            },
             Query::Events {
                 after,
                 limit,
@@ -963,8 +1091,24 @@ impl Core {
                 dir.pid = pid;
                 dir.started = Some(Instant::now());
                 dir.stats.starts += 1;
-                dir.send(&director::init_message(&dir.cfg, mode, link, bot.as_ref()));
+                dir.send(&director::init_message(
+                    &dir.cfg,
+                    dir.paused,
+                    mode,
+                    link,
+                    bot.as_ref(),
+                ));
                 let n = dir.stats.starts;
+                let at = (self.now)();
+                dir.note(
+                    at,
+                    "process",
+                    format!(
+                        "помощник запущен (запуск {n}{})",
+                        if dir.paused { ", на паузе" } else { "" }
+                    ),
+                    None,
+                );
                 self.log(&format!(
                     "Директор: помощник запущен (pid {}, запуск {n})",
                     pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
@@ -973,6 +1117,8 @@ impl Core {
             Err(e) => {
                 dir.stats.spawn_failed += 1;
                 dir.exited(format!("не запустился: {e}"));
+                let at = (self.now)();
+                dir.note(at, "process", format!("помощник не запустился: {e}"), None);
                 let wait = dir
                     .restart_at
                     .map(|a| a.saturating_duration_since(Instant::now()).as_millis())
@@ -990,6 +1136,9 @@ impl Core {
             _ => return,
         };
         dir.exited(how.clone());
+        dir.last_active = None;
+        let at = (self.now)();
+        dir.note(at, "process", format!("помощник вышел: {how}"), None);
         let wait = dir
             .restart_at
             .map(|a| a.saturating_duration_since(Instant::now()).as_millis())
@@ -1056,10 +1205,31 @@ impl Core {
                 dir.ready = true;
                 dir.world_dirty = true;
             }
-            FromSidecar::Status(v) => self.director.as_mut().unwrap().status = Some(v),
+            FromSidecar::Status(v) => {
+                let at = self.now();
+                let dir = self.director.as_mut().unwrap();
+                let active = v.get("active").and_then(|a| a.as_bool());
+                if active.is_some() && active != dir.last_active {
+                    if dir.last_active.is_some() || active == Some(true) {
+                        let text = if active == Some(true) {
+                            "сцена началась (SHOW MODE, стример на сервере)".to_string()
+                        } else {
+                            "сцена остановлена".to_string()
+                        };
+                        dir.note(at, "scene", text, None);
+                    }
+                    dir.last_active = active;
+                }
+                dir.status = Some(v);
+            }
             FromSidecar::Log(line) => self.log(&line),
             FromSidecar::Control { id, d } => {
                 let reply = Reply::Director { gen, id };
+                // пауза из панели: помощник мог ещё не получить config
+                if self.director.as_ref().unwrap().paused {
+                    self.director.as_mut().unwrap().stats.paused_refused += 1;
+                    return self.resolve(reply, json!({"ok": false, "reason": "director_paused"}));
+                }
                 // второй рубеж CLEAN RUN: помощник мог ещё не узнать о смене режима
                 if !self.hub.is_show() {
                     self.director.as_mut().unwrap().stats.clean_refused += 1;
@@ -1069,6 +1239,10 @@ impl Core {
                 self.up_control("control.director", d, reply);
             }
             FromSidecar::Publish { t, d, log } => {
+                if self.director.as_ref().unwrap().paused {
+                    self.director.as_mut().unwrap().stats.paused_dropped += 1;
+                    return;
+                }
                 if !self.hub.is_show() {
                     self.director.as_mut().unwrap().stats.clean_dropped += 1;
                     return;

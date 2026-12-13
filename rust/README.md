@@ -73,6 +73,19 @@ Show-сервис Maincraft на Rust: стоит между мостом пла
 | `SHOW_DIRECTOR_MAX_ALIVE` | `30` | мобов одновременно, 1–64 |
 | `SHOW_LLM_DEADLINE_MS`, `SHOW_LLM_TIMEOUT_MS` | `1500`, `4000` | сроки реплик через модель |
 | `CE_LLM_PROVIDER` | `none` | `none`, `anthropic`, `openai`, `ollama` |
+| `CE_LLM_MODEL` | — | имя модели; для `openai` и `ollama` обязательно, иначе код 2 |
+
+Пульт Директора без правки конфигов — блок «ИИ-Директор» в веб-панели и REST (`openapi-v1.yaml`):
+
+- `GET /api/v1/director` (app и operator): помощник (pid, перезапуски, последний выход), сцена, мобы, настройки,
+  что изменено против конфига, провайдер реплик (только имя) и последние 30 действий. Ключа и адреса модели нет;
+- `POST /api/v1/director/settings` (только operator): `labels`, `maxAlive`, `stressMobs`, `llmDeadlineMs`,
+  `llmTimeoutMs`, `paused`, `reset`. Зерно, провайдер и модель отсюда не меняются (`unknown_field`). Новая сцена
+  собирается с новыми настройками, помощник не перезапускается. Пауза в SHOW MODE убирает мобов Директора у плагина;
+- `POST /api/v1/director/restart` (только operator): перезапуск помощника, пауза и настройки сохраняются.
+
+Настройки живут до перезапуска сервиса; после него снова действует окружение. Каждое изменение пишется в журнал
+и в ленту событий (`director.settings`, `director.restart`).
 
 Docker: образ с Node — стадия `director` (`docker build -f rust/Dockerfile --target director …`, ~330 МБ против
 ~120 МБ без Node). На стенде: `SHOW_BUILD_TARGET=director`, `SHOW_DIRECTOR=1` и `SHOW_MEM=256m` в `stand/.env`.
@@ -132,9 +145,9 @@ Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rus
 ## Проверки
 
 ```sh
-cd rust && cargo test                                   # 25 модульных тестов
-cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 17 тестов совместимости
-node --test rust/director-sidecar/link.test.mjs          # 5 тестов протокола помощника Директора
+cd rust && cargo test                                   # 27 модульных тестов
+cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 19 тестов совместимости
+node --test rust/director-sidecar/link.test.mjs          # 9 тестов протокола помощника Директора
 ```
 
 `compat/service.compat.test.mjs` — те же 6 сценариев, что `modules/show-service/test/service.test.mjs`, но сервис
@@ -156,6 +169,8 @@ node --test rust/director-sidecar/link.test.mjs          # 5 тестов про
 `compat/director.compat.test.mjs` запускает сервис с Директором против заменителя плагина: в CLEAN RUN нет ни
 одного кадра, в SHOW MODE Директор строит рельеф и мобов, оверлей видит `director.state` и `persona.update`;
 окружение помощника без секретов; помощник убит → перезапуск без разрыва связи; неверные настройки → код 2.
+Там же пульт Директора: права ролей, настройки без перезапуска помощника, пауза убирает мобов, перезапуск
+сохраняет паузу, ни в одном ответе нет ключа и адреса модели.
 
 `compat/panel.compat.test.mjs` проверяет API веб-панели: `whoami`, выдачу и отзыв ключей, режим только чтения.
 DOM-тест самой панели против живого сервиса: `modules/web-panel/test/panel.e2e.mjs` (нужен jsdom, см. его README).

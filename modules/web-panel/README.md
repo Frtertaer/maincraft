@@ -77,12 +77,24 @@ server {
 `/m/web-panel/index.html`; там видны донаты и их история, но выдачи адресов оверлея нет — это API только
 Rust-сервиса. Можно и из панели на Rust: «Другой сервер» на экране входа → адрес Node-сервиса.
 
+## ИИ-Директор
+
+Блок «ИИ-Директор» виден, когда сервис запущен с `SHOW_DIRECTOR=1`. Токен app видит состояние: помощник (pid,
+перезапуски, последний выход), сцену, угрозу и мобов, провайдера реплик и последние действия. Токен operator
+ещё и меняет настройки без правки конфигов: подписи над мобами, мобов одновременно, стресс-отряд, сроки реплик
+модели. Есть кнопки «Пауза» (в SHOW MODE мобы Директора исчезают, нужно нажать дважды), «Как в конфиге» и
+«Перезапустить помощника». Зерно, провайдер и ключ модели из панели не меняются и не показываются. Настройки
+живут до перезапуска сервиса.
+
 ## API, которое добавлено для панели (Rust)
 
 - `GET /api/v1/whoami` — роль, `sub`, срок токена и что ему можно.
 - `GET /api/v1/overlay-keys` — список ключей (operator).
 - `POST /api/v1/overlay-keys` `{"name":"obs"}` — выдать (operator + `MANAGE`).
 - `POST /api/v1/overlay-keys/revoke` `{"name":"obs"}` — отозвать (operator + `MANAGE`).
+- `GET /api/v1/director` — состояние Директора (app, operator).
+- `POST /api/v1/director/settings` `{"maxAlive":6,"paused":false}` — настройки, пауза, `{"reset":true}` (operator).
+- `POST /api/v1/director/restart` — перезапуск помощника (operator).
 - `GET /panel` → 302 на `/m/web-panel/index.html`.
 
 Описание и коды ошибок — `rust/show-service/openapi-v1.yaml`.
@@ -90,13 +102,21 @@ Rust-сервиса. Можно и из панели на Rust: «Другой �
 ## Тесты
 
 ```sh
-cd modules && node --test web-panel/test/*.test.mjs          # 7 модульных, входят в npm test
+cd modules && node --test web-panel/test/*.test.mjs          # 9 модульных, входят в npm test
 cd rust && cargo build --release && cargo test && cd ..
-node --test rust/show-service/compat/*.test.mjs              # 15, в том числе API панели
+node --test rust/show-service/compat/*.test.mjs              # 19, в том числе API панели и Директора
 npm i --prefix /tmp/panel-tools jsdom@26
 JSDOM_MODULE=/tmp/panel-tools/node_modules/jsdom/lib/api.js node --test modules/web-panel/test/panel.e2e.mjs
 ```
 
 `panel.e2e.mjs` загружает настоящий `index.html` и `panel.js` в DOM jsdom и ходит настоящим `fetch` в живой
-Rust-сервис с мостом плагина, а затем в Node-сервис с эмулятором донатов. Браузерный движок, вёрстку и CSS он
-не проверяет.
+Rust-сервис с мостом плагина, Rust-сервис с Директором и заменителем плагина, а затем в Node-сервис с эмулятором
+донатов. Браузерный движок, вёрстку и CSS он не проверяет: это делает `panel.browser.mjs` в Chromium (CSP без
+ошибок, блок Директора, пауза убирает мобов, нет горизонтальной прокрутки на телефоне 390 px). Он идёт в CI
+(`rust-show.yml`), снимки экрана — артефакт `web-panel-screenshots`. Локально:
+
+```sh
+npm i --prefix /tmp/pw playwright@1.63.0 && npx --prefix /tmp/pw playwright install chromium
+PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright/index.mjs PANEL_SHOTS=/tmp/shots \
+  node --test modules/web-panel/test/panel.browser.mjs
+```

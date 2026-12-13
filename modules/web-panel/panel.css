@@ -126,3 +126,14 @@ td.num { white-space: nowrap; }
   .who { display: none; }
   .mode-big { font-size: 20px; }
 }
+
+/* ИИ-Директор */
+.dir-cols { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr); gap: 18px; }
+.dir-cols .events { max-height: 300px; }
+.dir-form { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 4px; }
+.dir-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px 16px; align-items: end; }
+.dir-fields .check { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .dir-cols { grid-template-columns: 1fr; }
+}
+.dir-form .row { flex-wrap: wrap; }

@@ -70,6 +70,40 @@
           <dl id="status-list" class="kv"></dl>
         </section>
 
+        <section class="card wide" id="card-director" aria-labelledby="h-dir">
+          <h2 id="h-dir">ИИ-Директор</h2>
+          <div id="dir-off" class="notice" hidden></div>
+          <div id="dir-on" hidden>
+            <div class="dir-cols">
+              <dl id="dir-status" class="kv"></dl>
+              <div>
+                <h3>Последние действия</h3>
+                <ol id="dir-recent" class="events"></ol>
+                <p id="dir-recent-empty" class="muted small">Пока ничего.</p>
+              </div>
+            </div>
+            <form id="dir-form" class="dir-form" hidden novalidate>
+              <h3>Настройки</h3>
+              <div class="dir-fields">
+                <label class="check"><input id="dir-labels" type="checkbox" /> Подписи над мобами <span class="muted small">(видны в игре и в OBS)</span></label>
+                <div class="field"><label for="dir-maxAlive">Мобов одновременно</label><input id="dir-maxAlive" type="number" min="1" max="64" step="1" required /></div>
+                <div class="field"><label for="dir-stressMobs">Стресс-отряд (0 — нет)</label><input id="dir-stressMobs" type="number" min="0" max="64" step="1" required /></div>
+                <div class="field"><label for="dir-llmDeadlineMs">Ждать реплику модели, мс</label><input id="dir-llmDeadlineMs" type="number" min="100" max="60000" step="100" required /></div>
+                <div class="field"><label for="dir-llmTimeoutMs">Таймаут запроса к модели, мс</label><input id="dir-llmTimeoutMs" type="number" min="200" max="60000" step="100" required /></div>
+              </div>
+              <p id="dir-changed" class="muted small"></p>
+              <div class="row">
+                <button type="submit" class="primary" id="dir-apply">Применить</button>
+                <button type="button" id="dir-pause">Пауза</button>
+                <button type="button" id="dir-reset" class="ghost">Как в конфиге</button>
+                <button type="button" id="dir-restart" class="ghost">Перезапустить помощника</button>
+              </div>
+              <p class="muted small">Новые настройки действуют с новой сцены: мобы пересоздаются, матрица контрмер и немезиды остаются. Пауза в SHOW MODE убирает мобов Директора из мира. Изменения живут до перезапуска сервиса. Зерно, провайдер и ключ модели задаются только на сервере.</p>
+            </form>
+            <p id="dir-note" class="muted small"></p>
+          </div>
+        </section>
+
         <section class="card wide" id="card-donations" aria-labelledby="h-don">
           <h2 id="h-don">Донаты</h2>
           <div id="don-off" class="notice" hidden></div>

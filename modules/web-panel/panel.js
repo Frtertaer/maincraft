@@ -22,6 +22,11 @@ import {
   buildChaosBody,
   overlayUrl,
   clip,
+  DIRECTOR_FIELDS,
+  directorInfo,
+  directorRows,
+  directorRecent,
+  directorPatch,
 } from "./lib.js";
 
 const STORE_KEY = "maincraft-panel";
@@ -42,6 +47,8 @@ const S = {
   failures: 0,
   timers: [],
   busy: new Set(),
+  director: null,
+  dirDirty: false,
 };
 
 // ------------------------------------------------------------------ хранение входа
@@ -131,6 +138,8 @@ function logout(message) {
   S.who = null;
   S.events = [];
   S.after = 0;
+  S.director = null;
+  S.dirDirty = false;
   $("app").hidden = true;
   $("login").hidden = false;
   $("login-token").value = "";
@@ -192,7 +201,17 @@ async function pollState() {
     renderStatus();
     renderDonations();
     renderChaos();
+    if (!S.caps.director) renderDirector();
   }
+}
+
+/** Директор: подробно — /director (Rust, роли tool/app/operator); иначе — кратко из /state. */
+async function pollDirector() {
+  if (!S.caps.director) return renderDirector();
+  const r = await api("/director");
+  if (unauthorized(r)) return;
+  S.director = r.status === 200 ? r.data : null;
+  renderDirector();
 }
 
 async function pollEvents() {
@@ -231,6 +250,7 @@ function start() {
   every(2000, pollState);
   every(1500, pollEvents);
   every(30_000, pollKeys);
+  every(2000, pollDirector);
 }
 
 // ------------------------------------------------------------------ отрисовка
@@ -488,6 +508,116 @@ function renderKeys(data) {
   }
 }
 
+
+const DIR_INPUTS = ["maxAlive", "stressMobs", "llmDeadlineMs", "llmTimeoutMs"];
+
+function renderDirector() {
+  const info = directorInfo(S.director, S.state);
+  const off = $("dir-off");
+  const on = $("dir-on");
+  if (!info.d || !info.enabled) {
+    on.hidden = true;
+    off.hidden = !S.state;
+    off.textContent = "Директор в сервисе выключен. Включается на сервере: SHOW_DIRECTOR=1 (на стенде — ещё SHOW_BUILD_TARGET=director в stand/.env).";
+    return;
+  }
+  off.hidden = true;
+  on.hidden = false;
+  const d = info.d;
+  kv($("dir-status"), directorRows(d));
+  const list = $("dir-recent");
+  list.replaceChildren();
+  const recent = directorRecent(d);
+  for (const r of recent) {
+    const li = el("li");
+    li.dataset.tone = r.kind === "process" && /вышел|не запустился/.test(r.text) ? "bad" : "info";
+    li.append(el("span", fmtTime(r.at), "t"), el("span", r.text, "ti"));
+    if (r.by) li.append(el("span", `оператор ${r.by}`, "d"));
+    list.append(li);
+  }
+  $("dir-recent-empty").hidden = recent.length > 0;
+  const manage = !!S.caps.directorManage && info.full;
+  const form = $("dir-form");
+  form.hidden = !manage;
+  let note = "";
+  if (!info.full) note = "Подробности и настройки Директора — в Rust-сервисе с /api/v1/director; здесь — краткое состояние из /state.";
+  else if (!manage) note = "Настройки Директора меняет только токен владельца (operator).";
+  $("dir-note").textContent = note;
+  if (!manage) return;
+  const cur = d.settings ?? {};
+  if (!S.dirDirty) {
+    $("dir-labels").checked = cur.labels === true;
+    for (const k of DIR_INPUTS) $(`dir-${k}`).value = cur[k] ?? "";
+  }
+  const changed = Array.isArray(d.changed) ? d.changed : [];
+  $("dir-changed").textContent = changed.length
+    ? `Отличается от конфига: ${changed.map((k) => DIRECTOR_FIELDS[k]?.short ?? k).join(", ")}.`
+    : "Как в конфиге сервиса.";
+  const busy = S.busy.has("director");
+  const pause = $("dir-pause");
+  if (pause.dataset.confirm !== "1") pause.textContent = d.paused ? "Снять с паузы" : "Пауза";
+  pause.classList.toggle("primary", !!d.paused && pause.dataset.confirm !== "1");
+  for (const id of ["dir-apply", "dir-pause", "dir-reset", "dir-restart"]) $(id).disabled = busy;
+  $("dir-reset").hidden = changed.length === 0 && !d.paused;
+}
+
+function dirForm() {
+  const f = { labels: $("dir-labels").checked };
+  for (const k of DIR_INPUTS) f[k] = $(`dir-${k}`).value;
+  return f;
+}
+
+async function sendDirector(path, body, okText) {
+  S.busy.add("director");
+  renderDirector();
+  const r = await api(path, { method: "POST", body });
+  S.busy.delete("director");
+  if (unauthorized(r)) return;
+  if (r.data.ok) {
+    toast(okText, "ok");
+    S.dirDirty = false;
+  } else {
+    const f = r.data.field ? ` (${DIRECTOR_FIELDS[r.data.field]?.title ?? r.data.field})` : "";
+    toast(`Директор: ${reasonText(r.data.reason)}${f}.`, "bad");
+  }
+  await pollDirector();
+}
+
+async function applyDirector(ev) {
+  ev.preventDefault();
+  const cur = S.director?.settings ?? {};
+  const p = directorPatch(dirForm(), cur);
+  if (!p.ok) return toast(p.error, "bad");
+  if (!p.changed.length) {
+    S.dirDirty = false;
+    return toast("Настройки и так такие.");
+  }
+  await sendDirector("/director/settings", p.body, "Настройки Директора применены: новая сцена соберётся с ними.");
+}
+
+/** Кнопка с подтверждением вторым нажатием (5 с), как отзыв адреса оверлея. */
+function confirmClick(btn, ask, fn) {
+  if (btn.dataset.confirm !== "1") {
+    btn.dataset.confirm = "1";
+    btn.dataset.label = btn.textContent;
+    btn.textContent = ask;
+    btn.classList.add("primary");
+    setTimeout(() => {
+      if (btn.isConnected && btn.dataset.confirm === "1") {
+        btn.dataset.confirm = "";
+        btn.textContent = btn.dataset.label;
+        btn.classList.remove("primary");
+        renderDirector();
+      }
+    }, 5000);
+    return;
+  }
+  btn.dataset.confirm = "";
+  btn.textContent = btn.dataset.label;
+  btn.classList.remove("primary");
+  fn();
+}
+
 // ------------------------------------------------------------------ действия
 
 async function switchMode(target) {
@@ -607,6 +737,22 @@ function wire() {
   $("chaos-effect").addEventListener("change", renderChaos);
   $("chaos-form").addEventListener("submit", sendChaos);
   $("ovl-form").addEventListener("submit", createKey);
+  $("dir-form").addEventListener("submit", applyDirector);
+  $("dir-form").addEventListener("input", () => (S.dirDirty = true));
+  $("dir-pause").addEventListener("click", (ev) => {
+    const paused = !!S.director?.paused;
+    if (paused) return sendDirector("/director/settings", { paused: false }, "Директор снова работает.");
+    const show = currentMode() === "show";
+    confirmClick(ev.currentTarget, show ? "Точно? Мобы Директора исчезнут" : "Точно поставить на паузу?", () =>
+      sendDirector("/director/settings", { paused: true }, "Директор на паузе."),
+    );
+  });
+  $("dir-reset").addEventListener("click", (ev) =>
+    confirmClick(ev.currentTarget, "Точно вернуть как в конфиге?", () => sendDirector("/director/settings", { reset: true }, "Настройки Директора — как в конфиге сервиса.")),
+  );
+  $("dir-restart").addEventListener("click", (ev) =>
+    confirmClick(ev.currentTarget, "Точно перезапустить?", () => sendDirector("/director/restart", {}, "Помощник Директора перезапущен.")),
+  );
   $("ovl-copy").addEventListener("click", copyUrl);
   $("ovl-hide").addEventListener("click", () => {
     $("ovl-url").value = "";

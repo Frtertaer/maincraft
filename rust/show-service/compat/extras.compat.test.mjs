@@ -178,7 +178,7 @@ test("описание API: /api/v1/openapi.yaml без токена", async () 
     assert.match(r.headers.get("content-type"), /yaml/);
     const text = await r.text();
     assert.match(text, /^openapi: 3\./);
-    for (const p of ["/api/v1/health:", "/api/v1/state:", "/api/v1/events:", "/api/v1/mode:", "/api/v1/chaos:"]) assert.ok(text.includes(p), p);
+    for (const p of ["/api/v1/health:", "/api/v1/state:", "/api/v1/events:", "/api/v1/mode:", "/api/v1/chaos:", "/api/v1/whoami:", "/api/v1/director:", "/api/v1/director/settings:", "/api/v1/director/restart:"]) assert.ok(text.includes(p), p);
   } finally {
     await svc.close();
   }
