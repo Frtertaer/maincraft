@@ -707,6 +707,15 @@ test("missing tunnel pickaxe is crafted from cobblestone and sticks without lega
     offhand: item("shield"),
     inventory: [item("bucket"), item("cooked_beef", 2), item("cobblestone", 20), item("birch_log", 5), item("stick", 3)],
   });
+  // m2k: the auto-chain now proves each intermediate craft landed and uses a
+  // real bench. Give this bot the world table the old flow implied.
+  const tablePos = new Vec3(1, 20, 0);
+  const tableBlock = () => ({ name: "crafting_table", boundingBox: "block", position: tablePos });
+  bot.findBlock = (opts = {}) => (!opts.matching || opts.matching(tableBlock()) ? tableBlock() : null);
+  bot.blockAt = (pos) =>
+    Math.floor(pos.x) === tablePos.x && Math.floor(pos.y) === tablePos.y && Math.floor(pos.z) === tablePos.z
+      ? tableBlock()
+      : { name: "stone", boundingBox: "block", position: pos };
   const control = new MotionControl({ generation: 1 });
   const token = control.acquire("test");
   const tracker = new FireResistanceTracker().attach(bot);
@@ -717,6 +726,12 @@ test("missing tunnel pickaxe is crafted from cobblestone and sticks without lega
     plannerCtx(bot, {}, control, token, tracker, {
       executeAction: async (_bot, action) => {
         actions.push(action);
+        if (action.type === "craft" && action.item === "birch_planks") {
+          const reps = Math.max(1, Number(action.count) || 1);
+          if (removeInventoryCount(bot, "birch_log", reps) !== reps) return { ok: false, message: "mock missing birch_log" };
+          addInventoryCount(bot, "birch_planks", 4 * reps);
+          return { ok: true, message: "mock planks" };
+        }
         if (action.type === "craft" && action.item === "stone_pickaxe") {
           if (removeInventoryCount(bot, "cobblestone", 3) !== 3 || removeInventoryCount(bot, "stick", 2) !== 2) {
             return { ok: false, message: "mock missing stone pick materials" };
@@ -1085,16 +1100,14 @@ test("iron band descent scans on the four-cell cadence and stops for visible iro
     [[0, 29, -1], [0, 28, -2], [0, 27, -3], [0, 26, -4]],
     "the four-cell ore scan interrupts descent on the next scan boundary"
   );
-  // m1u: the ore at 4.5,28.5,-1.5 is farther than 4.2m, so the guarded dig cuts
-  // a bounded 1x2 step tunnel with the stone pick and then takes one canDig=false
-  // step onto it; it never walks pathfinder into the solid carve cell.
-  assert.ok(descentMoves.length === 5, `one bounded approach step after the four descent steps: ${JSON.stringify(descentMoves)}`);
-  // m1w: the ore is +2 above the descent floor, so the bounded step now
-  // stair-climbs one cell toward it instead of walking flat under the vein.
-  assert.equal(descentMoves[4][1], 27, "the step carve stairs one cell toward the +2 ore");
+  // m2k: dig reach is measured from the eyes, so this ore (eye distance 3.6m)
+  // is already inside canDigBlock after the four descent steps; no bounded
+  // approach step is needed or taken.
+  assert.ok(descentMoves.length === 4, `the visible ore is cut straight from the descent end: ${JSON.stringify(descentMoves)}`);
+  const eye = new Vec3(bot.entity.position.x, bot.entity.position.y + 1.62, bot.entity.position.z);
   assert.ok(
-    bot.entity.position.distanceTo(new Vec3(2.5, 28.5, -1.5)) <= 4.2,
-    `the approach ends inside dig reach of the ore: ${bot.entity.position}`
+    eye.distanceTo(new Vec3(2.5, 28.5, -1.5)) <= 4.2,
+    `the descent end sits inside eye dig reach of the ore: ${bot.entity.position}`
   );
   assert.ok(run.actions.some((action) => action.type === "mine" && action.x === 2 && action.y === 28 && action.z === -2));
 });
@@ -3343,7 +3356,7 @@ test("3x3 furnace craft reclaims the self-placed crafting_table instead of leavi
   assert.equal(worldTable, null);
 });
 
-function smeltFuelBot({ coal = 0 } = {}) {
+function smeltFuelBot({ coal = 0, raw = 4 } = {}) {
   const furnacePos = new Vec3(1, 20, 0);
   const bot = makeBot({
     dimension: "minecraft:overworld",
@@ -3353,7 +3366,7 @@ function smeltFuelBot({ coal = 0 } = {}) {
       item("iron_pickaxe"),
       item("bucket"),
       item("cooked_beef", 2),
-      item("raw_iron", 4),
+      item("raw_iron", raw),
       item("oak_log", 1),
       item("cobblestone", 8),
       ...(coal ? [item("coal", coal)] : []),
@@ -3378,11 +3391,14 @@ function smeltFuelBot({ coal = 0 } = {}) {
 }
 
 test("iron smelt prefers coal and keeps the last log when no crafting_table is carried", async () => {
-  const { bot, executeAction } = smeltFuelBot({ coal: 2 });
+  // m2k: four ore against a 15-ingot gap is exactly the forbidden partial
+  // batch; a seven-ore load is the first legal piece batch.
+  const { bot, executeAction } = smeltFuelBot({ coal: 2, raw: 7 });
   const run = await runEquipmentWithActions(bot, {}, executeAction);
   assert.equal(run.result.reason, "smelt-iron");
   const smelt = run.actions.find((action) => action.type === "smelt");
   assert.equal(smelt?.fuel, "coal");
+  assert.equal(smelt?.count, 7, "the legal batch carries the next 7-ingot piece");
   assert.equal(countInventory(bot, "oak_log"), 1, "coal fuel must not spend the bench wood");
 });
 
@@ -4577,7 +4593,7 @@ test("m1s B2 a worn stone pick carves the 1x2 crafting niche without recursive r
   control.release(token);
 
   assert.equal(out.reason, "pick-recraft", `the worn pick must trigger one bounded recraft, got ${out.reason}:${out.message}`);
-  assert.equal(out.result?.status, "acted");
+  assert.equal(out.result?.status, "acted", `recraft ${out.result?.status}:${out.result?.reason}:${out.result?.message}`);
   assert.equal(crafts.length, 1, "exactly one fresh stone pick is crafted");
   assert.ok(tablePlaced, "the niche was opened and the crafting table placed");
   assert.ok(digs.length >= 2, `the 2-block niche was dug with the worn pick: ${JSON.stringify(digs)}`);
@@ -8121,12 +8137,18 @@ test("m2f run #12 mining: a wet stand is refused (5x cut, drifting drop), each b
   assert.equal(noDropResult.status, "acted", `${noDropResult.status}:${noDropResult.message}`);
   assert.equal(noDropResult.reason, "mine-iron-ore");
   assert.match(noDropResult.message, /raw_iron_pickups=0\/1/);
-  dryBot.entity.position = new Vec3(6, 20, 0);
-  const secondDryResult = await mineOreStep(dryBot, dryRun.ctx, { position: new Vec3(8, 20, 0) }, "iron-ore");
-  dryRun.control.release(dryRun.token);
+  // m2k: the dry-drop strike belongs to one cluster. A second block of the
+  // same vein (1,20,0 shares the four-block cell with 2,20,0) must be the
+  // second strike, while the unrelated 8,20,0 seam keeps a fresh counter.
+  dry.set(keyOf(1, 20, 0), "iron_ore");
+  const secondDryResult = await mineOreStep(dryBot, dryRun.ctx, { position: new Vec3(1, 20, 0) }, "iron-ore");
   assert.equal(secondDryResult.status, "blocked");
   assert.equal(secondDryResult.reason, "iron-ore-no-drop");
-  assert.equal(findSafeIronOre(dryBot, 32, dryState), null, "the two-strike vein is blacklisted instead of mined forever");
+  const unrelated = findSafeIronOre(dryBot, 32, dryState);
+  assert.equal(unrelated?.position?.x, 8, `the unrelated vein keeps its own fresh strike: ${JSON.stringify(unrelated?.position)}`);
+  const thirdDryResult = await mineOreStep(dryBot, dryRun.ctx, unrelated, "iron-ore");
+  dryRun.control.release(dryRun.token);
+  assert.equal(thirdDryResult.status, "acted", "a different cluster starts at strike one, not at the refused two");
 });
 
 test("m2f run #12 00:00..06:00: two banked coal are enough for the 15-ingot kit, so the surface coal hunt is skipped and the descent starts", async () => {

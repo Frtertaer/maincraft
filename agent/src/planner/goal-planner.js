@@ -1056,7 +1056,45 @@ export class UtilityGoalPlanner {
     this.log?.(`[planner] route cooldown ${key} after ${this._routeFailures.get(key)} refusals backoff=${cooldownMs}ms`);
   }
 
+  // m2k #5: an auxiliary bag-hygiene beat is not progress against the ore
+  // route. Run #17's carousel was exactly `unreachable -> drop-junk ->
+  // unreachable`: the acted toss cleared the equipment failure streak, so the
+  // same vein was retried forever. Only a real economic delta resets it.
+  _economyCounts(bot) {
+    const counts = {};
+    try {
+      for (const item of bot?.inventory?.items?.() || []) {
+        const name = String(item?.name || "").replace(/^minecraft:/, "");
+        if (!/^(raw_iron|iron_ingot|coal|charcoal|iron_chestplate|iron_leggings|stone_pickaxe|iron_pickaxe)$/.test(name)) continue;
+        counts[name] = (counts[name] || 0) + (Number(item.count) || 0);
+      }
+    } catch {
+      return null;
+    }
+    return counts;
+  }
+
+  _economyImproved(previous, next) {
+    if (!previous || !next) return true;
+    const before = (name) => Number(previous[name]) || 0;
+    const after = (name) => Number(next[name]) || 0;
+    if (after("raw_iron") > before("raw_iron")) return true;
+    if (after("iron_ingot") > before("iron_ingot")) return true;
+    if (after("coal") + after("charcoal") > before("coal") + before("charcoal")) return true;
+    if (after("iron_chestplate") + after("iron_leggings") > before("iron_chestplate") + before("iron_leggings")) return true;
+    if (after("stone_pickaxe") + after("iron_pickaxe") > before("stone_pickaxe") + before("iron_pickaxe")) return true;
+    return false;
+  }
+
+  _isAuxiliaryResult(result) {
+    const reason = String(result?.reason || "");
+    return reason === "drop-junk" || reason === "junk-drop" || /^drop-junk(?:-|$)/.test(reason);
+  }
+
   _noteResult(module, result, now, { alternativeCount = 0, state = null, bot = null } = {}) {
+    const economy = bot ? this._economyCounts(bot) : null;
+    const previousEconomy = this._economySeen || null;
+    if (economy) this._economySeen = economy;
     if (result?.status !== STAGE_STATUS.BLOCKED) {
       if (result?.status === STAGE_STATUS.WAITING && bot) {
         // m1t R3: a stage may declare a bounded hold (the 15s post-damage
@@ -1083,6 +1121,12 @@ export class UtilityGoalPlanner {
           if (n >= 2) this._armRouteCooldown(module, result, key, now, { alternativeCount, state });
           return;
         }
+      }
+      // m2k #5: keep the equipment streak across an auxiliary toss that did
+      // not move raw_iron / iron_ingot / coal / armor / picks. The toss is
+      // still logged and acted; it just is not evidence the route works.
+      if (this._isAuxiliaryResult(result) && bot && !this._economyImproved(previousEconomy, economy)) {
+        return;
       }
       for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
       return;
