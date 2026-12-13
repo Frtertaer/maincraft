@@ -313,6 +313,15 @@ async function main() {
       check("консоль Paper: поборник есть на сервере (execute if entity)", line && /Test passed, count: [1-9]/.test(line), line);
     }
   }
+  // насмешку говорит моб не дальше 16 блоков от стримера (TAUNT_RANGE плагина): немезида появляется в 14–24 и идёт к нему
+  if (bot && Number.isInteger(nd.id)) {
+    const near = await until(() => {
+      const e = bot.entities[nd.id];
+      return e && e.position.distanceTo(bot.entity.position) < 14 ? e.position.distanceTo(bot.entity.position) : null;
+    }, 30000, 200);
+    check("nemesis идёт к стримеру: ближе 14 блоков (бот видит)", near, bot.entities[nd.id]?.position.distanceTo(bot.entity.position));
+    if (near) metrics.nemesisNear = Math.round(near * 10) / 10;
+  }
   const text = `stand e2e ${Date.now() % 100000}`;
   const tTaunt = Date.now();
   const taunt = await chaos("taunt", { text });

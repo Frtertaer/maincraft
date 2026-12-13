@@ -124,7 +124,10 @@ cmd_restore() {
   local file="${1:-}"
   [[ -f "$file" ]] || die "нужен архив: ./stand.sh restore backups/maincraft-….tar.gz"
   file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
-  tar -tzf "$file" | grep -q '^world/' || die "в архиве нет world/ — это не архив ./stand.sh backup"
+  # список целиком, без grep -q в конвейере: с pipefail ранний выход grep обрывает tar (SIGPIPE) и проверка лжёт
+  local list
+  list="$(tar -tzf "$file")" || die "архив не читается: $file"
+  grep -q '^world/level.dat$' <<< "$list" || die "в архиве нет world/level.dat — это не архив ./stand.sh backup"
   log "останавливаю Paper и возвращаю мир из $file"
   compose stop paper
   compose run --rm --no-deps -T -v "$file:/restore.tar.gz:ro" --entrypoint bash paper -c \
@@ -184,7 +187,9 @@ case "${1:-}" in
   init) shift; cmd_init "$@" ;;
   up) cmd_up ;;
   down) compose down ;;
-  status) compose ps; curl -fsS --max-time 3 "$(show_url)/api/v1/health" && echo || log "show-сервис не отвечает" ;;
+  status)
+    compose ps
+    if curl -fsS --max-time 3 "$(show_url)/api/v1/health"; then echo; else log "show-сервис не отвечает"; fi ;;
   logs) shift; compose logs -f --tail 200 "$@" ;;
   token) shift; cmd_token "$@" ;;
   overlay-url)

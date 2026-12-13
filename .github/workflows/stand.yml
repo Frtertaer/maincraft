@@ -59,12 +59,12 @@ jobs:
       - name: Logs on failure
         if: failure()
         working-directory: stand
-        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml logs --no-color --tail 300
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml logs --no-color --tail 300 || true
 
       - name: Down
         if: always()
         working-directory: stand
-        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml down -v
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml down -v || true
 
   paper:
     name: Stand with live Paper 1.21.1 — plugin, Rust service, panel API, overlay, backup
@@ -157,4 +157,4 @@ jobs:
       - name: Down
         if: always()
         working-directory: stand
-        run: docker compose down -v
+        run: docker compose down -v || true
