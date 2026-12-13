@@ -180,7 +180,7 @@ pub struct Hub {
     mode: ModeState,
     /// Типы control.*, которые исполняет хозяин (у сервиса — плагин наверху).
     handled: Vec<&'static str>,
-    /// control.mode только от роли operator (SHOW_MODE_ROLE=operator).
+    /// control.mode только от роли operator (у сервиса всегда, как у моста плагина).
     pub mode_needs_operator: bool,
 }
 

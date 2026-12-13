@@ -112,10 +112,13 @@ test("долгий ключ оверлея: читает WS и REST, не упр
   }
 });
 
-test("SHOW_MODE_ROLE=operator: режим переключает только operator, хаос — по-прежнему app", async () => {
+test("режим переключает только operator (как Node-сервис и плагин), хаос — и app; SHOW_MODE_ROLE=app — ошибка настроек", async () => {
+  const legacy = await runRust(["serve"], { ...base, SHOW_BRIDGE_URL: "ws://127.0.0.1:9/bridge", SHOW_HTTP_PORT: "0", SHOW_MODE_ROLE: "app" });
+  assert.equal(legacy.code, 2, legacy.err);
+  assert.match(legacy.err, /operator/);
   const p = await plugin();
-  const svc = await spawnRust({ ...base, SHOW_BRIDGE_URL: p.srv.url, SHOW_MODE_ROLE: "operator" });
-  // роль operator знает только Rust-сервис: токен — его CLI
+  const svc = await spawnRust({ ...base, SHOW_BRIDGE_URL: p.srv.url });
+  // токен operator от CLI Rust; Node выпускает такой же (проверка ниже — по WS)
   const opTok = (await runRust(["token", "--role", "operator", "--sub", "owner", "--ttl", "10m"], { SHOW_API_SECRET: API_SECRET })).out.trim();
   let app;
   try {
@@ -132,9 +135,10 @@ test("SHOW_MODE_ROLE=operator: режим переключает только op
     assert.equal(p.srv.hub.mode, "show");
     assert.ok(await until(() => svc.mode().then((m) => m === "show")));
     await sleep(600);
-    const chaos = await app.control("control.chaos", { effect: "taunt", params: {} });
+    const chaos = await app.control("control.chaos", { effect: "taunt", params: {}, source: "site" });
     assert.equal(chaos.ok, true, JSON.stringify(chaos));
-    const opWs = new BridgeClient({ url: svc.url, token: opTok, role: "operator" });
+    assert.equal((await svc.health()).upstream, "open");
+    const opWs = new BridgeClient({ url: svc.url, token: tok("operator", API_SECRET, "owner-console"), role: "operator" });
     opWs.start();
     assert.ok(await until(() => opWs.state === "open"), `operator по WS: ${opWs.state}`);
     const back = await opWs.control("control.mode", { mode: "clean" });

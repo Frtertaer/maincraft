@@ -82,7 +82,6 @@ const env = {
   SHOW_BRIDGE_URL: plugin.url,
   SHOW_HTTP_HOST: "127.0.0.1",
   SHOW_HTTP_PORT: String(PORT),
-  SHOW_MODE_ROLE: "app",
 };
 // --rust-env K=V,K2=V2 — добавить переменные процессу сервиса (например, настройки malloc)
 for (const kv of args["rust-env"] && args["rust-env"] !== "1" ? args["rust-env"].split(",") : []) {
@@ -143,8 +142,8 @@ for (let i = 0; i < 100; i++) {
   if ((await svc.health()).upstream === "open") break;
   await sleep(50);
 }
-// воздействия идут только в SHOW MODE: переключаем режим токеном сайта, как владелец перед эфиром
-const modeRes = await fetch(svc.httpUrl + "/api/v1/mode", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok("app", "load-site")}` }, body: JSON.stringify({ mode: "show" }) }).then((r) => r.json());
+// воздействия идут только в SHOW MODE: режим переключает консоль владельца (роль operator), как перед эфиром
+const modeRes = await fetch(svc.httpUrl + "/api/v1/mode", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok("operator", "load-owner")}` }, body: JSON.stringify({ mode: "show" }) }).then((r) => r.json());
 for (let i = 0; i < 100 && (await svc.health()).mode?.mode !== "show"; i++) await sleep(50);
 const baseline = await svc.health();
 if (baseline.mode?.mode !== "show") console.log("режим не переключился:", JSON.stringify(modeRes));
@@ -223,7 +222,7 @@ async function chaosLoop() {
     const t = Date.now();
     let code;
     try {
-      const r = await fetch(svc.httpUrl + "/api/v1/chaos", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${appToken}` }, body: JSON.stringify({ effect: "taunt", params: { text: "load" } }) });
+      const r = await fetch(svc.httpUrl + "/api/v1/chaos", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${appToken}` }, body: JSON.stringify({ effect: "taunt", params: { text: "load" }, source: "site" }) });
       await r.arrayBuffer();
       code = r.status;
     } catch {

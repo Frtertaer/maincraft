@@ -143,8 +143,8 @@ pub fn mode_label(mode: &str) -> &'static str {
     }
 }
 
-/// Роли. `operator` — только у сервиса (Rust): всё, что app, плюс единственная роль, которой можно переключать
-/// режим, если `SHOW_MODE_ROLE=operator`. Плагин эту роль не знает и не должен: сервис ходит к нему ролью app.
+/// Роли, как ROLES в modules/bridge/src/protocol.js: overlay и tool читают; app (сайт) управляет шоу; operator
+/// (консоль владельца) — то же и смена режима clean ↔ show. Сервис ходит к плагину ролью operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     Overlay,

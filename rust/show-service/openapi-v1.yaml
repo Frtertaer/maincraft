@@ -10,8 +10,8 @@ info:
 
     Токены: `Authorization: Bearer <токен>`. Токен — HMAC-SHA256 на SHOW_API_SECRET, срок до 24 ч
     (`maincraft-show token`). Долгий ключ оверлея `ovk_…` (`maincraft-show overlay-key`) даёт только роль overlay.
-    Роли: overlay и tool читают; app читает и управляет; operator (только Rust-сервис) — как app, и только он
-    переключает режим при SHOW_MODE_ROLE=operator.
+    Роли: overlay и tool читают; app (сайт) управляет шоу; operator (консоль владельца) — как app, и только он
+    переключает режим clean ↔ show.
 servers:
   - url: http://127.0.0.1:8792
 security:
@@ -62,7 +62,7 @@ paths:
   /api/v1/mode:
     post:
       summary: Переключить режим сервера (CLEAN RUN / SHOW MODE) — команда уходит плагину
-      description: Роль app (или operator; при SHOW_MODE_ROLE=operator — только operator). 2 команды в секунду на токен.
+      description: Только роль operator (токен сайта app получает 403 forbidden). 2 команды в секунду на токен.
       requestBody:
         required: true
         content:
@@ -91,12 +91,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [effect]
+              required: [effect, source]
               properties:
                 effect: { type: string, example: taunt }
                 params: { type: object, additionalProperties: true }
                 amount: { type: number, minimum: 0 }
-                source: { type: string, enum: [app, site, donation, chat, vote, director], description: "иное — site" }
+                source: { type: string, enum: [app, site, director, donation, chat, vote], description: "обязательно, строго из списка (с учётом регистра); иное — 400 bad_source. app, site, director — команды владельца, остальное — зрители" }
       responses:
         "200": { $ref: "#/components/responses/Ack" }
         "400": { $ref: "#/components/responses/Ack" }

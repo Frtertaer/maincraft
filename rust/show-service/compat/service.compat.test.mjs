@@ -70,6 +70,7 @@ function tokens(secret = API_SECRET) {
   const exp = Math.floor(Date.now() / 1000) + 600;
   return {
     app: issueToken(secret, { role: "app", exp, sub: "site-admin" }),
+    operator: issueToken(secret, { role: "operator", exp, sub: "owner-console" }),
     overlay: issueToken(secret, { role: "overlay", exp }),
     tool: issueToken(secret, { role: "tool", exp }),
     foreign: issueToken("show-foreign-secret-0123456789-abcdefghijkl", { role: "app", exp }),
@@ -136,14 +137,18 @@ test("режим и воздействия через REST: clean отсекае
     await until(() => ov.state === "open" && ov.world.ready);
     assert.equal(ov.welcome.mode, "clean");
     assert.equal(ov.world.entities.size, 13, "мир плагина дошёл до оверлея через сервис");
-    const clean = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "привет", donor: "Ann" } });
+    const clean = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "привет", donor: "Ann" }, source: "site" });
     assert.equal(clean.status, 409);
     assert.deepEqual(clean.body, { ok: false, reason: "clean_mode" });
     assert.equal(plugin.executed.length, 0, "в CLEAN RUN команда не ушла наверх");
     assert.equal((await post(base, "/api/v1/mode", t.overlay, { mode: "show" })).status, 403);
-    assert.equal((await post(base, "/api/v1/mode", t.app, { mode: "party" })).status, 400);
+    // токен сайта (app) управляет шоу, но SHOW MODE не включает: это право консоли владельца (operator)
+    const siteMode = await post(base, "/api/v1/mode", t.app, { mode: "show" });
+    assert.deepEqual([siteMode.status, siteMode.body], [403, { ok: false, reason: "forbidden" }]);
+    assert.equal(plugin.srv.hub.mode, "clean");
+    assert.equal((await post(base, "/api/v1/mode", t.operator, { mode: "party" })).status, 400);
     await sleep(1100); // жетоны REST: 2 в секунду
-    const sw = await post(base, "/api/v1/mode", t.app, { mode: "show" });
+    const sw = await post(base, "/api/v1/mode", t.operator, { mode: "show" });
     assert.equal(sw.status, 200);
     assert.equal(sw.body.ok, true);
     assert.equal(sw.body.data.mode, "show");
@@ -151,21 +156,28 @@ test("режим и воздействия через REST: clean отсекае
     assert.ok(await until(() => service.mode().then((m) => m === "show")), "сервис зеркалит mode.state сверху");
     assert.ok(await until(() => seen.some((m) => m.t === "mode.state" && m.d.mode === "show")), "оверлей получил mode.state");
     await sleep(1100);
-    const ok = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "держись", donor: "Ann" }, amount: 150, source: "evil" });
+    // источник обязателен и только из списка, как есть: незнакомый, иначе написанный и пустой — 400 bad_source,
+    // наверх не уходит (раньше незнакомый молча становился «site» — командой владельца)
+    for (const source of ["evil", "Donation", "SITE", "", undefined]) {
+      const r = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "x", donor: "Ann" }, amount: 150, ...(source === undefined ? {} : { source }) });
+      assert.deepEqual([r.status, r.body], [400, { ok: false, reason: "bad_source" }], String(source));
+    }
+    assert.equal(plugin.executed.length, 0, "ни одна команда без верного источника не ушла плагину");
+    const ok = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "держись", donor: "Ann" }, amount: 150, source: "site" });
     assert.equal(ok.status, 200);
     assert.equal(ok.body.ok, true);
     const sent = plugin.executed.at(-1);
-    assert.equal(sent.source, "site", "источник не из белого списка заменён на site");
+    assert.equal(sent.source, "site");
     assert.equal(sent.amount, 150);
     assert.deepEqual(sent.params, { text: "держись", donor: "Ann" });
     assert.ok(await until(() => seen.some((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed")), "chaos.event дошёл до оверлея");
     const ev = await get(base, "/api/v1/events?types=chaos.event", t.overlay);
     assert.equal(ev.body.events.length, 1);
     assert.equal(ev.body.events[0].d.text, "держись");
-    const unknown = await post(base, "/api/v1/chaos", t.app, { effect: "meteor" });
+    const unknown = await post(base, "/api/v1/chaos", t.app, { effect: "meteor", source: "site" });
     assert.equal(unknown.status, 422);
     assert.equal(unknown.body.reason, "unknown_effect");
-    const flood = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "x" } });
+    const flood = await post(base, "/api/v1/chaos", t.app, { effect: "taunt", params: { text: "x" }, source: "site" });
     assert.equal(flood.status, 429, "третья команда за секунду — лимит REST");
     assert.equal((await post(base, "/api/v1/chaos", t.overlay, { effect: "taunt" })).status, 403);
     const bad = await fetch(base + "/api/v1/chaos", { method: "POST", headers: { authorization: `Bearer ${t.app}` }, body: "{не json" });
@@ -177,23 +189,32 @@ test("режим и воздействия через REST: clean отсекае
   }
 });
 
-test("WS сервиса: control.mode уходит плагину, токены моста и API не взаимозаменяемы", async () => {
+test("WS сервиса: control.mode только от operator и уходит плагину, источник воздействия обязателен, токены моста и API не взаимозаменяемы", async () => {
   const { plugin, service } = await startPair();
   const t = tokens();
   const app = new BridgeClient({ url: service.url, token: t.app, role: "app" });
+  const op = new BridgeClient({ url: service.url, token: t.operator, role: "operator" });
   app.start();
+  op.start();
   try {
-    await until(() => app.state === "open");
-    const c = await app.control("control.chaos", { effect: "taunt", params: { text: "a" } });
+    await until(() => app.state === "open" && op.state === "open");
+    const c = await app.control("control.chaos", { effect: "taunt", params: { text: "a" }, source: "site" });
     assert.deepEqual({ ok: c.ok, reason: c.reason }, { ok: false, reason: "clean_mode" });
-    const m = await app.control("control.mode", { mode: "show" });
+    const siteMode = await app.control("control.mode", { mode: "show" });
+    assert.deepEqual({ ok: siteMode.ok, reason: siteMode.reason }, { ok: false, reason: "forbidden" }, "токен сайта режим не меняет");
+    assert.equal(plugin.srv.hub.mode, "clean");
+    const m = await op.control("control.mode", { mode: "show" });
     assert.equal(m.ok, true);
     assert.equal(plugin.srv.hub.mode, "show");
     assert.ok(await until(() => service.mode().then((m) => m === "show")));
-    const c2 = await app.control("control.chaos", { effect: "nemesis", params: { donor: "Bob", kind: "zombie" } });
+    const noSource = await app.control("control.chaos", { effect: "nemesis", params: { donor: "Bob", kind: "zombie" } });
+    assert.deepEqual({ ok: noSource.ok, reason: noSource.reason }, { ok: false, reason: "bad_source" });
+    assert.equal(plugin.executed.length, 0);
+    await sleep(600); // жетоны WS: 2 в секунду на клиента
+    const c2 = await app.control("control.chaos", { effect: "nemesis", params: { donor: "Bob", kind: "zombie" }, source: "chat" });
     assert.equal(c2.ok, true);
-    assert.equal(plugin.executed.at(-1).source, "site");
-    const back = await app.control("control.mode", { mode: "clean" });
+    assert.equal(plugin.executed.at(-1).source, "chat", "источник доходит до плагина как есть: там он решает, от зрителей ли команда");
+    const back = await op.control("control.mode", { mode: "clean" });
     assert.equal(back.ok, true);
     assert.ok(await until(() => service.mode().then((m) => m === "clean")));
     // токен, подписанный секретом моста, сервис не принимает: 4401
@@ -203,6 +224,7 @@ test("WS сервиса: control.mode уходит плагину, токены 
     wrong.stop();
   } finally {
     app.stop();
+    op.stop();
     await service.close();
     await plugin.close();
   }
@@ -220,7 +242,7 @@ test("плагин недоступен: команды — 503 upstream_down с
     assert.ok(await until(async () => !(await service.upstreamOpen())), "сервис заметил разрыв");
     const h = await get(service.httpUrl, "/api/v1/health");
     assert.notEqual(h.body.upstream, "open");
-    const r = await post(service.httpUrl, "/api/v1/mode", t.app, { mode: "show" });
+    const r = await post(service.httpUrl, "/api/v1/mode", t.operator, { mode: "show" });
     assert.equal(r.status, 503);
     assert.equal(r.body.reason, "upstream_down");
     // плагин вернулся на том же порту (перезапуск сервера) — сервис переподключается сам

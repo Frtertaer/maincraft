@@ -135,7 +135,7 @@ pub fn status_for_ack(ack: &Value) -> StatusCode {
         return StatusCode::OK;
     }
     match ack.get("reason").and_then(|r| r.as_str()).unwrap_or("") {
-        "bad_mode" | "bad_request" => StatusCode::BAD_REQUEST,
+        "bad_mode" | "bad_request" | "bad_source" => StatusCode::BAD_REQUEST,
         "forbidden" => StatusCode::FORBIDDEN,
         "clean_mode" => StatusCode::CONFLICT,
         "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
@@ -408,13 +408,8 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
                 return json_response(s, &json!({"ok": false, "reason": r}), &cors, false)
             }
         };
-        // кто может: chaos — app или operator; mode — так же, а при SHOW_MODE_ROLE=operator — только operator
-        let may = match (kind, a.role) {
-            (_, Role::Operator) => true,
-            ("mode", Role::App) => st.cfg.mode_role == Role::App,
-            ("chaos", Role::App) => true,
-            _ => false,
-        };
+        // кто может: chaos — app или operator; режим clean ↔ show — только operator (консоль владельца)
+        let may = matches!((kind, a.role), (_, Role::Operator) | ("chaos", Role::App));
         if !may {
             return json_response(
                 StatusCode::FORBIDDEN,
@@ -454,6 +449,12 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
                 &cors,
                 false,
             );
+        }
+        // источник воздействия — до лимита частоты, как в Node: незнакомый — 400 bad_source, плагину ничего
+        if kind == "chaos" {
+            if let Err(ack) = crate::service::chaos_for_upstream(&b) {
+                return json_response(StatusCode::BAD_REQUEST, &ack, &cors, false);
+            }
         }
         if !allow(&st, &a.key) {
             return json_response(

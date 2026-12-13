@@ -28,6 +28,8 @@ pub struct UpstreamCfg {
     pub token: Option<String>,
     pub secret: Option<String>,
     pub token_ttl_sec: i64,
+    /// Роль у моста плагина: operator (выпущенный токен) или роль из готового SHOW_BRIDGE_TOKEN.
+    pub role: Role,
 }
 
 #[derive(Debug, Clone)]
@@ -160,8 +162,15 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
         .filter(|s| !s.is_empty())
         .cloned();
     if token.is_none() && bridge_secret.is_none() {
-        return Err(ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли app) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)".into()));
+        return Err(ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли operator) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)".into()));
     }
+    // с готовым токеном роль берётся из него (с app сервис работает, но control.mode наверху получит forbidden)
+    let up_role = match &token {
+        Some(t) => crate::token::token_role(t).ok_or_else(|| {
+            ConfigError("SHOW_BRIDGE_TOKEN: токен испорчен или с незнакомой ролью".into())
+        })?,
+        None => Role::Operator,
+    };
     if let Some(bs) = &bridge_secret {
         if !secret_ok(bs) {
             return Err(ConfigError(format!(
@@ -182,10 +191,12 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
             "SHOW_DONATIONS=1: очередь донатов в Rust-версии ещё не перенесена; запустите её Node-сервисом (scripts/show-service.mjs) или оставьте SHOW_DONATIONS=0".into(),
         ));
     }
+    // Режим clean ↔ show меняет только operator, как у Node-сервиса и моста плагина: токен сайта (app) SHOW MODE
+    // не включает. Переменная осталась для старых .env: допустимо только operator.
     let mode_role = match env.get("SHOW_MODE_ROLE").map(|s| s.as_str()) {
-        None | Some("") | Some("app") => Role::App,
-        Some("operator") => Role::Operator,
-        _ => return Err(ConfigError("SHOW_MODE_ROLE: app или operator".into())),
+        None | Some("") | Some("operator") => Role::Operator,
+        Some("app") => return Err(ConfigError("SHOW_MODE_ROLE=app больше не поддерживается: режим clean ↔ show меняет только токен operator (как у Node-сервиса и плагина); уберите переменную".into())),
+        _ => return Err(ConfigError("SHOW_MODE_ROLE: только operator".into())),
     };
     let overlay_keys_file = env
         .get("SHOW_OVERLAY_KEYS_FILE")
@@ -204,6 +215,7 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
             token,
             secret: bridge_secret,
             token_ttl_sec: 12 * 3600,
+            role: up_role,
         },
         cors: list(env.get("SHOW_CORS_ORIGINS")).unwrap_or_else(|| vec!["*".into()]),
         ws_origins: list(env.get("SHOW_WS_ORIGINS")),
@@ -236,7 +248,12 @@ mod tests {
         assert_eq!(c.port, 8790);
         assert_eq!(c.host, "127.0.0.1");
         assert_eq!(c.cors, vec!["*"]);
-        assert_eq!(c.mode_role, Role::App);
+        assert_eq!(c.mode_role, Role::Operator);
+        assert_eq!(
+            c.upstream.role,
+            Role::Operator,
+            "к плагину — ролью operator, как Node-сервис"
+        );
         let mut e = base();
         e.insert("MAINCRAFT_BRIDGE_SECRET".into(), "a".repeat(40));
         let err = config_from_env(&e).unwrap_err().0;
@@ -256,5 +273,18 @@ mod tests {
         let mut e = base();
         e.insert("SHOW_MODE_ROLE".into(), "operator".into());
         assert_eq!(config_from_env(&e).unwrap().mode_role, Role::Operator);
+        let mut e = base();
+        e.insert("SHOW_MODE_ROLE".into(), "app".into());
+        assert!(config_from_env(&e).unwrap_err().0.contains("operator"));
+        // готовый токен моста: роль из него; мусор — ошибка настроек
+        let mut e = base();
+        e.remove("MAINCRAFT_BRIDGE_SECRET");
+        let now = 1_800_000_000;
+        let t =
+            crate::token::issue_token(&"c".repeat(40), Role::App, now + 600, None, now).unwrap();
+        e.insert("SHOW_BRIDGE_TOKEN".into(), t);
+        assert_eq!(config_from_env(&e).unwrap().upstream.role, Role::App);
+        e.insert("SHOW_BRIDGE_TOKEN".into(), "мусор".into());
+        assert!(config_from_env(&e).is_err());
     }
 }

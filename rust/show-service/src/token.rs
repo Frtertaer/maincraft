@@ -28,6 +28,14 @@ pub struct Claims {
     pub sub: Option<String>,
 }
 
+/// Роль из токена моста без проверки подписи (её проверяет плагин), как tokenRole в upstream.js.
+pub fn token_role(token: &str) -> Option<Role> {
+    let payload = token.split('.').next()?;
+    let raw = B64.decode(payload.trim_end_matches('=')).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    Role::parse(v.get("role")?.as_str()?)
+}
+
 pub fn secret_ok(s: &str) -> bool {
     s.len() >= MIN_SECRET_BYTES
 }

@@ -37,7 +37,9 @@ const FORWARD: [&str; 6] = [
 ];
 /// Что попадает в журнал событий для REST.
 const LOGGED: [&str; 2] = ["chaos.event", "persona.update"];
-pub const CHAOS_SOURCES: [&str; 6] = ["app", "site", "donation", "chat", "vote", "director"];
+/// Источник воздействия (chaos-source.js): команды владельца app, site, director; зрители donation, chat, vote.
+/// Строго из списка, с учётом регистра: от него зависит, применит ли плагин флаги донатов.
+pub const CHAOS_SOURCES: [&str; 6] = ["app", "site", "director", "donation", "chat", "vote"];
 const WANT: [&str; 8] = [
     "world",
     "bot",
@@ -141,6 +143,7 @@ struct UpStats {
 struct Upstream {
     url: String,
     token: String,
+    role: Role,
     secret: Option<String>,
     ttl: i64,
     token_exp: Option<i64>,
@@ -185,8 +188,13 @@ pub fn wall_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// control.chaos снизу → наверх: только поля протокола, источник из белого списка (по умолчанию site).
-pub fn chaos_for_upstream(d: &Map<String, Value>) -> Map<String, Value> {
+/// control.chaos снизу → наверх: только поля протокола; источник обязателен и только из списка, иначе
+/// `bad_source` (как chaosForUpstream в chaos-source.js: сервис источник не придумывает).
+pub fn chaos_for_upstream(d: &Map<String, Value>) -> Result<Map<String, Value>, Value> {
+    let source = match d.get("source").and_then(|s| s.as_str()) {
+        Some(s) if CHAOS_SOURCES.contains(&s) => s,
+        _ => return Err(json!({"ok": false, "reason": "bad_source"})),
+    };
     let mut out = Map::new();
     out.insert(
         "effect".into(),
@@ -199,18 +207,13 @@ pub fn chaos_for_upstream(d: &Map<String, Value>) -> Map<String, Value> {
             _ => Value::Object(Map::new()),
         },
     );
-    let source = d
-        .get("source")
-        .and_then(|s| s.as_str())
-        .filter(|s| CHAOS_SOURCES.contains(s))
-        .unwrap_or("site");
     out.insert("source".into(), source.into());
     if let Some(a) = d.get("amount").and_then(|a| a.as_f64()) {
         if a.is_finite() && a >= 0.0 {
             out.insert("amount".into(), d.get("amount").unwrap().clone());
         }
     }
-    out
+    Ok(out)
 }
 
 impl Core {
@@ -233,6 +236,7 @@ impl Core {
         let mut up = Upstream {
             url: cfg.upstream.url.clone(),
             token: String::new(),
+            role: cfg.upstream.role,
             secret: cfg.upstream.secret.clone(),
             ttl: cfg.upstream.token_ttl_sec,
             token_exp: None,
@@ -282,7 +286,7 @@ impl Core {
         (self.now)()
     }
 
-    /// Новый токен роли app из секрета моста.
+    /// Новый токен роли operator из секрета моста (через сервис режим переключает консоль владельца).
     fn mint(&mut self) -> String {
         let secret = match &self.up.secret {
             Some(s) => s.clone(),
@@ -291,7 +295,7 @@ impl Core {
         let now_sec = self.now() / 1000;
         let exp = now_sec + self.up.ttl;
         self.up.token_exp = Some(exp);
-        issue_token(&secret, Role::App, exp, Some("show-service"), now_sec).unwrap_or_default()
+        issue_token(&secret, Role::Operator, exp, Some("show-service"), now_sec).unwrap_or_default()
     }
 
     pub fn start(&mut self) {
@@ -461,10 +465,10 @@ impl Core {
                     );
                 }
             }
-            "control.chaos" => {
-                let d = chaos_for_upstream(&f.d);
-                self.up_control("control.chaos", d, reply);
-            }
+            "control.chaos" => match chaos_for_upstream(&f.d) {
+                Ok(d) => self.up_control("control.chaos", d, reply),
+                Err(ack) => self.hub.finish(&f.session, &f.request_id, &ack),
+            },
             "control.director" => {
                 let mut d = f.d.clone();
                 d.remove("requestId");
@@ -495,8 +499,12 @@ impl Core {
                 if !self.hub.is_show() {
                     let _ = reply.send(json!({"ok": false, "reason": "clean_mode"}));
                 } else {
-                    let d = chaos_for_upstream(&b);
-                    self.up_control("control.chaos", d, Reply::Rest(reply));
+                    match chaos_for_upstream(&b) {
+                        Ok(d) => self.up_control("control.chaos", d, Reply::Rest(reply)),
+                        Err(ack) => {
+                            let _ = reply.send(ack);
+                        }
+                    }
                 }
             }
         }
@@ -522,6 +530,7 @@ impl Core {
     fn up_status(&self) -> Value {
         json!({
             "state": self.up.state,
+            "role": self.up.role.as_str(),
             "since": self.up.since,
             "rttMs": self.up.stats.rtt_ms,
             "reconnects": self.up.stats.reconnects,
@@ -635,7 +644,7 @@ impl Core {
         let mut hello = Map::new();
         hello.insert("proto".into(), PROTO.into());
         hello.insert("token".into(), self.up.token.clone().into());
-        hello.insert("role".into(), "app".into());
+        hello.insert("role".into(), self.up.role.as_str().into());
         hello.insert(
             "want".into(),
             Value::Array(WANT.iter().map(|w| Value::from(*w)).collect()),
