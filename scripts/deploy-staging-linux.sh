@@ -23,10 +23,19 @@
 #   --prod-dir DIR      каталог боевого сервера (иначе — по процессу на --prod-port): staging не может быть в нём
 #   --paper-jar FILE    готовый paper-1.21.1-133.jar (иначе — скачать с fill-data.papermc.io, сверить SHA-256)
 #   --plugin-jar FILE   MaincraftBridge-*.jar (иначе — server-pack/paper-plugin/build/libs, docs/SERVER_PACK.md)
-#   --memory SIZE       куча Java для Paper staging (2G)
+#   --memory SIZE       куча Java для Paper staging (2G, не меньше 512M)
+#   --cpu-quota PCT     потолок CPU для Paper staging в % одного ядра (половина ядер машины, не меньше 100)
+#   --allow-low-memory  ставить, даже если свободной памяти меньше, чем нужно staging (по умолчанию — отказ)
 #   --seed SEED         сид мира staging (пусто — случайный)
 #   --user NAME         пользователь служб (show-staging; создаётся при установке от root с systemd)
 #   --no-systemd        без systemd: start.sh и stop.sh в каталоге установки, процессы от текущего пользователя
+#
+# Ресурсы: staging уступает боевому серверу. Под systemd у служб жёсткий потолок памяти (Paper — куча плюс
+# запас на JVM, show-сервис — 512 МБ) без свопа, потолок CPU (CPUQuota), половинный вес CPU и диска,
+# nice 10, ввод-вывод best-effort 7, OOMScoreAdjust=500 (при нехватке памяти ядро снимает staging, а не
+# боевой сервер) и не больше трёх перезапусков Paper за 10 минут. Без systemd — nice 10, ionice -c2 -n7 и
+# oom_score_adj 500 (потолок памяти — только куча -Xmx). Если свободной памяти меньше, чем нужно staging,
+# установка отказывается (--allow-low-memory — поставить всё равно).
 #
 # Код выхода: 0 — готово; 1 — проверка не пройдена, ничего не менялось или установка прервана; 2 — неверные
 # параметры; 3 — процесс на порту боевого сервера сменился за время работы скрипта (staging его не трогал, но
@@ -53,6 +62,8 @@ PROD_DIR=""
 PAPER_JAR=""
 PLUGIN_JAR=""
 MEMORY=2G
+CPU_QUOTA=""
+ALLOW_LOW_MEM=0
 SEED=""
 SVC_USER=show-staging
 PUBLIC=0
@@ -89,6 +100,8 @@ while [ $# -gt 0 ]; do
     --paper-jar) val "$@"; PAPER_JAR="$2"; shift 2 ;;
     --plugin-jar) val "$@"; PLUGIN_JAR="$2"; shift 2 ;;
     --memory) val "$@"; MEMORY="$2"; shift 2 ;;
+    --cpu-quota) val "$@"; CPU_QUOTA="$2"; shift 2 ;;
+    --allow-low-memory) ALLOW_LOW_MEM=1; shift ;;
     --seed) val "$@"; SEED="$2"; shift 2 ;;
     --user) val "$@"; SVC_USER="$2"; shift 2 ;;
     -h | --help) usage; exit 0 ;;
@@ -220,7 +233,15 @@ for p in MC_PORT BRIDGE_PORT HTTP_PORT PROD_PORT; do is_port "${!p}" || bad "$p:
 [ "$MC_PORT" != 25565 ] || bad "--mc-port 25565 запрещён: это порт боевого сервера"
 for p in MC_PORT BRIDGE_PORT HTTP_PORT; do [ "${!p}" != "$PROD_PORT" ] || bad "$p совпадает с портом боевого сервера ($PROD_PORT)"; done
 [ "$MC_PORT" != "$BRIDGE_PORT" ] && [ "$MC_PORT" != "$HTTP_PORT" ] && [ "$BRIDGE_PORT" != "$HTTP_PORT" ] || bad "порты staging должны различаться"
-[[ "$MEMORY" =~ ^[0-9]+[MG]$ ]] || bad "--memory: например 2G или 1536M"
+[[ "$MEMORY" =~ ^[0-9]{1,6}[MG]$ ]] || bad "--memory: например 2G или 1536M"
+HEAP_MB=$(( 10#${MEMORY%[MG]} * $([ "${MEMORY: -1}" = G ] && echo 1024 || echo 1) ))
+[ "$HEAP_MB" -ge 512 ] || bad "--memory: не меньше 512M (Paper $PAPER_VERSION), получено $MEMORY"
+if [ -z "$CPU_QUOTA" ]; then
+  CPU_QUOTA=$(( $(nproc 2>/dev/null || echo 2) * 50 ))
+  [ "$CPU_QUOTA" -ge 100 ] || CPU_QUOTA=100
+fi
+[[ "$CPU_QUOTA" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$CPU_QUOTA))" -ge 50 ] && [ "$((10#$CPU_QUOTA))" -le 6400 ] || bad "--cpu-quota: проценты одного ядра, 50–6400, получено $CPU_QUOTA"
+CPU_QUOTA=$((10#$CPU_QUOTA))
 [[ "$SVC_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || bad "--user: имя пользователя Linux"
 [[ -z "$SEED" || "$SEED" =~ ^-?[0-9A-Za-z_]{1,40}$ ]] || bad "--seed: число или слово без пробелов"
 
@@ -285,8 +306,24 @@ while [ ! -d "$PARENT" ]; do PARENT=$(dirname "$PARENT"); done
 FREE_KB=$(df -Pk "$PARENT" | awk 'NR==2 {print $4}')
 [ "${FREE_KB:-0}" -ge $((2 * 1024 * 1024)) ] && ok "свободно $((FREE_KB / 1024 / 1024)) ГБ на $(df -P "$PARENT" | awk 'NR==2 {print $6}')" || fail "нужно ≥ 2 ГБ свободного места под $PARENT, есть $((${FREE_KB:-0} / 1024)) МБ"
 AVAIL_KB=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
-NEED_MB=$(( ${MEMORY%[MG]} * $([ "${MEMORY: -1}" = G ] && echo 1024 || echo 1) + 512 ))
-[ $((AVAIL_KB / 1024)) -ge "$NEED_MB" ] && ok "память: доступно $((AVAIL_KB / 1024)) МБ (Paper -Xmx$MEMORY и сервис ≈ $NEED_MB МБ)" || warn "память: доступно $((AVAIL_KB / 1024)) МБ, staging нужно ≈ $NEED_MB МБ — боевой сервер может пострадать; уменьшите --memory"
+# Paper: куча плюс память JVM вне кучи (метаданные классов, код, буферы сети, стеки потоков): с -Xmx1G сразу после
+# старта RSS ≈ 1,5 ГБ, под нагрузкой больше — потолок с запасом не меньше 1 ГБ сверх кучи; show-сервис — 512 МБ
+PAPER_MAX_MB=$(( HEAP_MB + (HEAP_MB / 2 > 1024 ? HEAP_MB / 2 : 1024) ))
+SHOW_MAX_MB=512
+NEED_MB=$(( HEAP_MB + 768 + 256 ))
+XMS_MB=$(( HEAP_MB < 1024 ? HEAP_MB : 1024 ))
+if [ $((AVAIL_KB / 1024)) -ge "$NEED_MB" ]; then
+  ok "память: доступно $((AVAIL_KB / 1024)) МБ, staging нужно ≈ $NEED_MB МБ (Paper -Xmx$MEMORY с JVM и show-сервис)"
+elif [ "$ALLOW_LOW_MEM" = 1 ]; then
+  warn "память: доступно $((AVAIL_KB / 1024)) МБ, staging нужно ≈ $NEED_MB МБ — ставим по --allow-low-memory; под systemd staging упрётся в свой потолок, а не в боевой сервер"
+else
+  fail "память: доступно $((AVAIL_KB / 1024)) МБ, staging нужно ≈ $NEED_MB МБ — боевой сервер может пострадать; уменьшите --memory (не меньше 512M) или поставьте с --allow-low-memory"
+fi
+if [ "$SYSTEMD" = 1 ]; then
+  ok "ресурсы staging: Paper ≤ ${PAPER_MAX_MB} МБ и ≤ ${CPU_QUOTA}% CPU, show-сервис ≤ ${SHOW_MAX_MB} МБ и ≤ 50% CPU; nice 10, вес CPU и диска 50, без свопа, OOMScoreAdjust=500"
+else
+  ok "ресурсы staging: nice 10, ionice best-effort 7, oom_score_adj 500; потолок памяти — куча -Xmx$MEMORY (без systemd cgroup-лимитов нет)"
+fi
 
 # --- 3. файлы
 if [ -n "$PLUGIN_JAR" ]; then
@@ -450,7 +487,7 @@ $SHOW_KEEP
 EOF
 unset BRIDGE_SECRET API_SECRET SHOW_KEEP PAPER_KEEP
 
-JAVA_ARGS="-Xms1G -Xmx$MEMORY -Dcom.mojang.eula.agree=true -DIReallyKnowWhatIAmDoingISwear=true -Dstdout.encoding=UTF-8 -jar $PAPER_NAME --nogui"
+JAVA_ARGS="-Xms${XMS_MB}M -Xmx$MEMORY -Dcom.mojang.eula.agree=true -DIReallyKnowWhatIAmDoingISwear=true -Dstdout.encoding=UTF-8 -jar $PAPER_NAME --nogui"
 if [ "$SYSTEMD" = 1 ]; then
   put "/etc/systemd/system/$UNIT_PAPER.service" 644 <<EOF
 # staging (scripts/deploy-staging-linux.sh): Paper $PAPER_VERSION-$PAPER_BUILD на порту $MC_PORT, мост $BRIDGE_PORT
@@ -458,6 +495,9 @@ if [ "$SYSTEMD" = 1 ]; then
 Description=maincraft staging: Paper $PAPER_VERSION (порт $MC_PORT)
 After=network-online.target
 Wants=network-online.target
+# не больше трёх запусков за 10 минут: падающий staging не грузит машину боевого сервера
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 User=$SVC_USER
@@ -469,6 +509,17 @@ ExecStart=$JAVA_BIN $JAVA_ARGS
 Restart=on-failure
 RestartSec=15
 TimeoutStopSec=120
+# staging уступает боевому серверу: потолки памяти и CPU, половинный вес CPU и диска, первым под OOM
+MemoryMax=${PAPER_MAX_MB}M
+MemorySwapMax=0
+CPUQuota=${CPU_QUOTA}%
+CPUWeight=50
+IOWeight=50
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+OOMScoreAdjust=500
+TasksMax=1024
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
@@ -484,6 +535,8 @@ EOF
 Description=maincraft staging: show-сервис (порт $HTTP_PORT)
 After=network-online.target $UNIT_PAPER.service
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 User=$SVC_USER
@@ -492,6 +545,16 @@ WorkingDirectory=$PREFIX/show
 ExecStart=$NODE_BIN $PREFIX/show/scripts/show-service.mjs --env $PREFIX/show.env
 Restart=on-failure
 RestartSec=5
+MemoryMax=${SHOW_MAX_MB}M
+MemorySwapMax=0
+CPUQuota=50%
+CPUWeight=50
+IOWeight=50
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+OOMScoreAdjust=500
+TasksMax=256
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
@@ -505,20 +568,25 @@ EOF
   run systemctl daemon-reload
   run systemctl enable "$UNIT_PAPER" "$UNIT_SHOW"
 else
+  # без systemd нет cgroup-потолков: staging уступает боевому серверу приоритетом CPU и диска и первым идёт под OOM
+  LOWER="nice -n 10"
+  command -v ionice >/dev/null 2>&1 && LOWER="$LOWER $(command -v ionice) -t -c 2 -n 7"
   put "$PREFIX/start.sh" 755 <<EOF
 #!/usr/bin/env bash
 # staging без systemd (scripts/deploy-staging-linux.sh): Paper $PAPER_VERSION на $MC_PORT и show-сервис на $HTTP_PORT
 set -euo pipefail
 P="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 alive() { [ -f "\$P/run/\$1.pid" ] && kill -0 "\$(cat "\$P/run/\$1.pid")" 2>/dev/null; }
+# staging уступает боевому серверу: nice 10, ввод-вывод best-effort 7, при нехватке памяти ядро снимает его первым
+lower() { echo 500 > /proc/self/oom_score_adj 2>/dev/null || true; }
 if alive paper; then echo "paper уже запущен (PID \$(cat "\$P/run/paper.pid"))"; else
   # -Dcom.mojang.eula.agree=true: владелец согласился с Minecraft EULA при установке (--accept-eula)
-  (cd "\$P/paper" && set -a && . "\$P/paper.env" && set +a && exec nohup $JAVA_BIN $JAVA_ARGS >> "\$P/logs/paper.log" 2>&1 < /dev/null) &
+  (cd "\$P/paper" && set -a && . "\$P/paper.env" && set +a && lower && exec $LOWER nohup $JAVA_BIN $JAVA_ARGS >> "\$P/logs/paper.log" 2>&1 < /dev/null) &
   echo \$! > "\$P/run/paper.pid"
   echo "paper: PID \$(cat "\$P/run/paper.pid"), лог \$P/logs/paper.log"
 fi
 if alive show; then echo "show уже запущен (PID \$(cat "\$P/run/show.pid"))"; else
-  (cd "\$P/show" && exec nohup $NODE_BIN "\$P/show/scripts/show-service.mjs" --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
+  (cd "\$P/show" && lower && exec $LOWER nohup $NODE_BIN "\$P/show/scripts/show-service.mjs" --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
   echo \$! > "\$P/run/show.pid"
   echo "show: PID \$(cat "\$P/run/show.pid"), лог \$P/logs/show.log"
 fi
@@ -559,6 +627,26 @@ port_open() { [ "$(port_info "$1" | cut -d' ' -f1)" = listening ]; }
 chain_ok() {
   node -e 'fetch(process.argv[1]).then((r) => r.json()).then((j) => process.exit(j.upstream === "open" ? 0 : 1)).catch(() => process.exit(1))' "http://127.0.0.1:$HTTP_PORT/api/v1/health"
 }
+# что ядро и systemd на самом деле применили к запущенным процессам staging
+limits_report() {
+  local unit name pid ni adj
+  if [ "$SYSTEMD" = 1 ]; then
+    for unit in "$UNIT_PAPER" "$UNIT_SHOW"; do
+      ok "$unit: $(systemctl show "$unit" -p MemoryMax -p MemorySwapMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust | tr '\n' ' ')"
+    done
+    return 0
+  fi
+  for name in paper show; do
+    pid=$(cat "$PREFIX/run/$name.pid" 2>/dev/null) || { warn "$name: нет PID в $PREFIX/run"; continue; }
+    ni=$(awk '{ sub(/^.*\) /, ""); print $17 }' "/proc/$pid/stat" 2>/dev/null)
+    adj=$(cat "/proc/$pid/oom_score_adj" 2>/dev/null)
+    if [ "$ni" = 10 ] && [ "$adj" = 500 ]; then
+      ok "$name (PID $pid): nice $ni, oom_score_adj $adj"
+    else
+      warn "$name (PID $pid): nice ${ni:-?}, oom_score_adj ${adj:-?} — ожидалось 10 и 500"
+    fi
+  done
+}
 if [ "$START" = 1 ]; then
   say "== запуск staging =="
   if [ "$SYSTEMD" = 1 ]; then run systemctl start "$UNIT_PAPER" "$UNIT_SHOW"; else run "$PREFIX/start.sh"; fi
@@ -566,6 +654,7 @@ if [ "$START" = 1 ]; then
     wait_for 420 "Paper staging слушает порт $MC_PORT" port_open "$MC_PORT" || die "Paper staging не открыл порт $MC_PORT за 420 с: лог $([ "$SYSTEMD" = 1 ] && echo "journalctl -u $UNIT_PAPER" || echo "$PREFIX/logs/paper.log")"
     wait_for 60 "мост плагина слушает порт $BRIDGE_PORT" port_open "$BRIDGE_PORT" || die "мост плагина не открыл порт $BRIDGE_PORT"
     wait_for 60 "show-сервис связан с мостом: /api/v1/health upstream=open" chain_ok || die "show-сервис не связался с мостом: лог $([ "$SYSTEMD" = 1 ] && echo "journalctl -u $UNIT_SHOW" || echo "$PREFIX/logs/show.log")"
+    limits_report
   fi
 fi
 

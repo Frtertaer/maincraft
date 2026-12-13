@@ -254,6 +254,23 @@ sudo scripts/deploy-staging-linux.sh --accept-eula --start
 Без systemd (`--no-systemd`) скрипт кладёт в каталог `start.sh` и `stop.sh`. Повторный запуск обновляет плагин и
 сервис; мир и секреты сохраняются. Полный список параметров — `scripts/deploy-staging-linux.sh --help`.
 
+**Staging уступает боевому серверу.** Ресурсы машины общие, поэтому у staging свои потолки:
+
+| | Под systemd | Без systemd |
+|---|---|---|
+| Память Paper | `MemoryMax` = куча + max(1 ГБ, ½ кучи), без свопа | только куча `-Xmx` |
+| Память show-сервиса | `MemoryMax=512M`, без свопа | — |
+| CPU | Paper — `CPUQuota` (по умолчанию половина ядер, `--cpu-quota`), show — 50 %; вес CPU 50 из 100 | — |
+| Приоритет | `Nice=10`, ввод-вывод best-effort 7, вес диска 50 | `nice -n 10`, `ionice -c2 -n7` |
+| Нехватка памяти | `OOMScoreAdjust=500`: ядро снимает staging раньше боевого сервера | `oom_score_adj` 500 |
+| Падения | не больше трёх запусков Paper за 10 минут | — |
+
+Если свободной памяти (`MemAvailable`) меньше, чем нужно staging (куча + 768 МБ на JVM + 256 МБ на сервис),
+установка отказывается. Уменьшите `--memory` (не меньше 512M) или поставьте с `--allow-low-memory`. После `--start`
+скрипт печатает, что применилось к процессам: под systemd — `systemctl show`, без него — nice и `oom_score_adj`.
+Для ориентира: в контейнере CI Paper с `-Xmx1G` сразу после старта занимал 1,5 ГБ RSS, show-сервис — 56 МБ.
+Проверки — `scripts/test/deploy-staging.test.mjs`: юниты из плана проходят `systemd-analyze verify`.
+
 ## 5. Развёртывание на VPS (Docker)
 
 Образ собирается в три стадии:

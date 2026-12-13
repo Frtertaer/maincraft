@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 295 · функций: 2945 · рёбер вызова: 3244
+Файлов: 296 · функций: 2950 · рёбер вызова: 3244
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4128,16 +4128,16 @@ _нет функций_
 | `main` | 91–315 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `stats.js:summarize` |
 | `loop` | 127–137 |  |  |
 
-## scripts/e2e/app-paper.mjs · 249 строк
+## scripts/e2e/app-paper.mjs · 250 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `healthMode` | 73–86 | 2 | `adapters.test.mjs:fetch`, `paper-it.mjs:sleep` |
-| `botView` | 89–97 | 1 |  |
-| `main` | 99–228 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:ui`, `healthMode`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until` +2 |
-| `switchMode` | 128–132 | 1 | `electron-harness.mjs:switchServerMode`, `healthMode` |
+| `healthMode` | 74–87 | 2 | `adapters.test.mjs:fetch`, `paper-it.mjs:sleep` |
+| `botView` | 90–98 | 1 |  |
+| `main` | 100–229 |  | `botView`, `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:sendChaos`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:ui`, `healthMode`, `paper-it.mjs:connectBot`, `paper-it.mjs:sleep`, `paper-it.mjs:until` +2 |
+| `switchMode` | 129–133 | 1 | `electron-harness.mjs:switchServerMode`, `healthMode` |
 
-## scripts/e2e/electron-harness.mjs · 223 строк
+## scripts/e2e/electron-harness.mjs · 229 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4156,11 +4156,11 @@ _нет функций_
 | `field` | 112–112 | 2 | `esc` |
 | `choose` | 124–127 | 1 | `field` |
 | `shot` | 130–134 | 2 |  |
-| `connectLive` | 139–163 | 2 |  |
-| `sendChaos` | 166–176 | 1 |  |
-| `switchServerMode` | 183–192 | 2 | `serverModeShown` |
-| `serverModeShown` | 195–201 | 3 |  |
-| `finish` | 204–222 |  | `check` |
+| `connectLive` | 145–169 | 2 |  |
+| `sendChaos` | 172–182 | 1 |  |
+| `switchServerMode` | 189–198 | 2 | `serverModeShown` |
+| `serverModeShown` | 201–207 | 3 |  |
+| `finish` | 210–228 |  | `check` |
 
 ## scripts/gen-code-map.mjs · 495 строк
 
@@ -4219,6 +4219,16 @@ _нет функций_
 |---|---|---|---|
 | `report` | 14–30 |  | `controller.js:WardenController.score` |
 | `run` | 93–97 |  |  |
+
+## scripts/test/deploy-staging.test.mjs · 163 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `staging` | 22–25 |  |  |
+| `tempPrefix` | 27–30 |  |  |
+| `planShown` | 33–39 |  |  |
+| `plannedFiles` | 42–56 |  |  |
+| `keys` | 139–139 |  |  |
 
 ## scripts/test/dig-fix-real.test.mjs · 124 строк
 
