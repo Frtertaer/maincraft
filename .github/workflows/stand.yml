@@ -95,9 +95,12 @@ jobs:
             -e 's/^BACKUP_INTERVAL=.*/BACKUP_INTERVAL=30s/' -e 's/^BACKUP_KEEP=.*/BACKUP_KEEP=4/' .env
           grep -E '^(BACKUP_INTERVAL|BACKUP_KEEP|AUTO_RESTORE)=' .env
 
+      # одна повторная попытка: Gradle и cargo качают зависимости из Maven Central и crates.io, и разовый ответ
+      # «не найдено» от зеркала роняет сборку (так было на 2230260 с org.jetbrains:annotations:24.1.0, при том что
+      # тот же образ в соседнем задании собрался). Ошибка сборки дважды подряд по-прежнему валит задание
       - name: Build images (Paper + plugin with JUnit, Rust service)
         working-directory: stand
-        run: docker compose build
+        run: docker compose build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; docker compose build; }
 
       - name: Image sizes
         run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
@@ -199,7 +202,7 @@ jobs:
 
       - name: Build images (Paper + plugin with JUnit, Rust service with Node for the Director)
         working-directory: stand
-        run: $DC build
+        run: $DC build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; $DC build; }
 
       - name: Image sizes
         run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
