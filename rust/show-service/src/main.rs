@@ -9,6 +9,7 @@
 //! Секреты в лог не пишутся. SIGINT/SIGTERM — штатная остановка: клиентам 1001, мост плагина закрывается.
 
 mod config;
+mod director;
 mod env;
 mod events;
 mod http;

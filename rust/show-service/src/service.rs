@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::config::{Config, SERVICE_NAME, SERVICE_VERSION};
+use crate::director::{self, FromSidecar, Sidecar, SidecarEvent};
 use crate::events::EventLog;
 use crate::hub::{to_base36, Conn, Forward, Hub, Now};
 use crate::protocol::*;
@@ -105,6 +106,8 @@ pub enum Ev {
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+    /// Строка или выход помощника Директора (director.rs).
+    Sidecar(SidecarEvent),
 }
 
 pub enum UpOut {
@@ -114,7 +117,15 @@ pub enum UpOut {
 
 enum Reply {
     Rest(oneshot::Sender<Value>),
-    Hub { session: String, request_id: String },
+    Hub {
+        session: String,
+        request_id: String,
+    },
+    /// Команда помощника Директора: ответ уходит ему, если это всё ещё тот же процесс (gen).
+    Director {
+        gen: u64,
+        id: String,
+    },
 }
 
 struct PendingCtl {
@@ -179,6 +190,8 @@ pub struct Core {
     flush_soon: bool,
     ev_tx: mpsc::UnboundedSender<Ev>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
+    /// ИИ-Директор (SHOW_DIRECTOR=1): Node-помощник, см. director.rs.
+    director: Option<Sidecar>,
 }
 
 pub fn wall_now() -> i64 {
@@ -275,6 +288,7 @@ impl Core {
             flush_soon: false,
             ev_tx,
             log,
+            director: cfg.director.clone().map(Sidecar::new),
         };
         if core.up.token.is_empty() {
             core.up.token = core.mint();
@@ -305,6 +319,9 @@ impl Core {
             self.up.refresh_at = Some(Instant::now() + Duration::from_secs(every));
         }
         self.connect();
+        if self.director.is_some() {
+            self.dir_spawn();
+        }
     }
 
     // ------------------------------------------------------------------ события
@@ -348,6 +365,8 @@ impl Core {
                 let _ = reply.send(());
                 return false;
             }
+            Ev::Sidecar(SidecarEvent::Line { gen, text }) => self.dir_line(gen, &text),
+            Ev::Sidecar(SidecarEvent::Exit { gen, how }) => self.dir_exit(gen, how),
         }
         if self.flush_soon {
             self.flush_soon = false;
@@ -359,6 +378,7 @@ impl Core {
     /// Таймер 50 мс: таймеры связи с плагином; каждый второй раз — sweep и flush хаба.
     pub fn on_tick(&mut self, pump: bool) {
         self.up_timers();
+        self.dir_timers();
         if pump {
             self.hub.sweep();
             self.flush();
@@ -390,6 +410,7 @@ impl Core {
         };
         let (_, changed) = self.hub.set_mode(&mode, source);
         if changed {
+            self.dir_send(&json!({ "t": "mode", "mode": self.hub.mode() }));
             let st = self.hub.mode_state();
             let at = self.now();
             self.events.push("mode.state", st.clone(), at);
@@ -424,11 +445,19 @@ impl Core {
                     .to_string();
                 self.mirror_mode(m.as_deref(), &src);
             }
-            "world.keyframe" | "world.delta" => self.world_dirty = true,
+            "world.keyframe" | "world.delta" => {
+                self.world_dirty = true;
+                if let Some(dir) = &mut self.director {
+                    dir.world_dirty = true;
+                }
+            }
             _ => {
                 if FORWARD.contains(&t) {
                     if let Some(Value::Object(obj)) = d {
                         let dv = Value::Object(obj.clone());
+                        if t == "bot.status" {
+                            self.dir_send(&json!({ "t": "bot", "d": dv }));
+                        }
                         self.last.insert(t.to_string(), dv.clone());
                         if let Err(e) = self.hub.publish(t, &dv) {
                             self.log(&format!("сообщение плагина {t} не переслано: {}", e.0));
@@ -469,6 +498,12 @@ impl Core {
                 Ok(d) => self.up_control("control.chaos", d, reply),
                 Err(ack) => self.hub.finish(&f.session, &f.request_id, &ack),
             },
+            // Директор сервиса ведёт мобов сам: чужие кадры перебили бы его сцену (как у Node-сервиса)
+            "control.director" if self.director.is_some() => self.hub.finish(
+                &f.session,
+                &f.request_id,
+                &json!({"ok": false, "reason": "service_director"}),
+            ),
             "control.director" => {
                 let mut d = f.d.clone();
                 d.remove("requestId");
@@ -521,6 +556,11 @@ impl Core {
             } => {
                 self.hub.finish(&session, &request_id, &ack);
                 self.flush_soon = true;
+            }
+            Reply::Director { gen, id } => {
+                if self.director.as_ref().is_some_and(|d| d.gen == gen) {
+                    self.dir_send(&json!({ "t": "ack", "id": id, "res": ack }));
+                }
             }
         }
     }
@@ -580,7 +620,7 @@ impl Core {
                     w.insert("entities".into(), Value::Array(entities));
                 }
                 let get = |k: &str| self.last.get(k).cloned().unwrap_or(Value::Null);
-                json!({
+                let mut st = json!({
                     "mode": self.hub.mode_state(),
                     "upstream": self.up_status(),
                     "bot": get("bot.status"),
@@ -591,7 +631,11 @@ impl Core {
                     "events": { "last": self.events.last() },
                     "clients": self.hub.client_count(),
                     "donations": { "enabled": false },
-                })
+                });
+                if let Some(dir) = &self.director {
+                    st["directorHost"] = dir.state();
+                }
+                st
             }
             Query::Events {
                 after,
@@ -606,6 +650,7 @@ impl Core {
     fn set_up_state(&mut self, state: &'static str, code: Option<u16>) {
         self.up.state = state;
         self.up.since = self.now();
+        self.dir_send(&json!({ "t": "link", "open": state == "open" }));
         let at = self.now();
         self.events
             .push("service.link", json!({ "state": state, "code": code }), at);
@@ -885,7 +930,177 @@ impl Core {
         self.raw(t, Value::Object(sent));
     }
 
+    // ------------------------------------------------------------------ помощник Директора
+
+    fn dir_send(&self, v: &Value) {
+        if let Some(dir) = &self.director {
+            dir.send(v);
+        }
+    }
+
+    fn dir_spawn(&mut self) {
+        let ev = self.ev_tx.clone();
+        let path = std::env::var("PATH").ok();
+        let mode = self.hub.mode();
+        let link = self.up.state == "open";
+        let bot = self.last.get("bot.status").cloned();
+        let dir = match &mut self.director {
+            Some(d) => d,
+            None => return,
+        };
+        dir.gen += 1;
+        dir.restart_at = None;
+        dir.ready = false;
+        dir.status = None;
+        dir.world_dirty = true;
+        let gen = dir.gen;
+        let res = director::spawn(&dir.cfg, gen, path.as_deref(), move |e| {
+            let _ = ev.send(Ev::Sidecar(e));
+        });
+        match res {
+            Ok((tx, pid)) => {
+                dir.tx = Some(tx);
+                dir.pid = pid;
+                dir.started = Some(Instant::now());
+                dir.stats.starts += 1;
+                dir.send(&director::init_message(&dir.cfg, mode, link, bot.as_ref()));
+                let n = dir.stats.starts;
+                self.log(&format!(
+                    "Директор: помощник запущен (pid {}, запуск {n})",
+                    pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())
+                ));
+            }
+            Err(e) => {
+                dir.stats.spawn_failed += 1;
+                dir.exited(format!("не запустился: {e}"));
+                let wait = dir
+                    .restart_at
+                    .map(|a| a.saturating_duration_since(Instant::now()).as_millis())
+                    .unwrap_or(0);
+                self.log(&format!(
+                    "Директор: помощник не запустился ({e}); повтор через {wait} мс"
+                ));
+            }
+        }
+    }
+
+    fn dir_exit(&mut self, gen: u64, how: String) {
+        let dir = match &mut self.director {
+            Some(d) if d.gen == gen => d,
+            _ => return,
+        };
+        dir.exited(how.clone());
+        let wait = dir
+            .restart_at
+            .map(|a| a.saturating_duration_since(Instant::now()).as_millis())
+            .unwrap_or(0);
+        self.log(&format!(
+            "Директор: помощник вышел ({how}); перезапуск через {wait} мс"
+        ));
+    }
+
+    fn dir_timers(&mut self) {
+        let (restart, send_world) = match &self.director {
+            Some(d) => (
+                d.restart_at.is_some_and(|a| Instant::now() >= a),
+                d.ready
+                    && d.world_dirty
+                    && d.world_sent
+                        .is_none_or(|t| t.elapsed() >= director::WORLD_EVERY),
+            ),
+            None => return,
+        };
+        if restart {
+            self.dir_spawn();
+            return;
+        }
+        if send_world {
+            let w = &self.up.world;
+            let entities: Vec<Value> = if w.ready {
+                w.entities
+                    .values()
+                    .map(|e| Value::Object(e.clone()))
+                    .collect()
+            } else {
+                vec![]
+            };
+            let msg =
+                json!({ "t": "world", "ready": w.ready, "tick": w.tick, "entities": entities });
+            if let Some(dir) = &mut self.director {
+                dir.world_dirty = false;
+                dir.world_sent = Some(Instant::now());
+                dir.send(&msg);
+            }
+        }
+    }
+
+    fn dir_line(&mut self, gen: u64, text: &str) {
+        match &self.director {
+            Some(d) if d.gen == gen => {}
+            _ => return,
+        }
+        let msg = match director::parse_line(text) {
+            Ok(m) => m,
+            Err(why) => {
+                let dir = self.director.as_mut().unwrap();
+                dir.stats.bad_lines += 1;
+                if dir.stats.bad_lines <= 3 {
+                    self.log(&format!("Директор: непонятная строка помощника ({why})"));
+                }
+                return;
+            }
+        };
+        match msg {
+            FromSidecar::Ready => {
+                let dir = self.director.as_mut().unwrap();
+                dir.ready = true;
+                dir.world_dirty = true;
+            }
+            FromSidecar::Status(v) => self.director.as_mut().unwrap().status = Some(v),
+            FromSidecar::Log(line) => self.log(&line),
+            FromSidecar::Control { id, d } => {
+                let reply = Reply::Director { gen, id };
+                // второй рубеж CLEAN RUN: помощник мог ещё не узнать о смене режима
+                if !self.hub.is_show() {
+                    self.director.as_mut().unwrap().stats.clean_refused += 1;
+                    return self.resolve(reply, json!({"ok": false, "reason": "clean_mode"}));
+                }
+                self.director.as_mut().unwrap().stats.controls += 1;
+                self.up_control("control.director", d, reply);
+            }
+            FromSidecar::Publish { t, d, log } => {
+                if !self.hub.is_show() {
+                    self.director.as_mut().unwrap().stats.clean_dropped += 1;
+                    return;
+                }
+                match self.hub.publish(t, &d) {
+                    Ok(_) => {
+                        self.director.as_mut().unwrap().stats.published += 1;
+                        if log {
+                            let at = self.now();
+                            self.events.push(t, d, at);
+                        }
+                        self.flush_soon = true;
+                    }
+                    Err(e) => {
+                        let dir = self.director.as_mut().unwrap();
+                        dir.stats.publish_failed += 1;
+                        if dir.stats.publish_failed <= 3 {
+                            self.log(&format!("Директор: {t} не отправлен ({})", e.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn stop(&mut self) {
+        if let Some(dir) = &mut self.director {
+            dir.send(&json!({ "t": "stop" }));
+            dir.tx = None; // stdin закрывается: помощник выходит сам, а при остановке рантайма — kill_on_drop
+            dir.restart_at = None;
+            dir.gen += 1; // его выход — уже не повод перезапускать
+        }
         self.up.stopped = true;
         if let Some(tx) = self.up.tx.take() {
             let _ = tx.send(UpOut::Close(close::NORMAL, "клиент закрыт".into()));

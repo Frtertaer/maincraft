@@ -42,6 +42,8 @@ services:
     build:
       context: ..
       dockerfile: rust/Dockerfile
+      # show — без Node; director — с Node для Директора (SHOW_DIRECTOR=1, см. README)
+      target: ${SHOW_BUILD_TARGET:-show}
     image: maincraft-show:${STAND_TAG:-local}
     restart: unless-stopped
     environment:
@@ -58,7 +60,8 @@ services:
       SHOW_OVERLAY_KEYS_FILE: /keys/overlay-keys
       SHOW_OVERLAY_KEYS_MANAGE: ${SHOW_OVERLAY_KEYS_MANAGE:-1}
       SHOW_DONATIONS: "0"
-      SHOW_DIRECTOR: "0"
+      SHOW_DIRECTOR: ${SHOW_DIRECTOR:-0}
+      SHOW_DIRECTOR_SEED: ${SHOW_DIRECTOR_SEED:-show}
     ports:
       - "127.0.0.1:${SHOW_PORT:-8792}:8792"
     volumes:
@@ -66,9 +69,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    cpus: 0.5
-    pids_limit: 64
+    mem_limit: ${SHOW_MEM:-128m}
+    cpus: ${SHOW_CPUS:-0.5}
+    pids_limit: ${SHOW_PIDS:-64}
     # плагин ещё грузит мир — сервис сам переподключается (0,5 → 8 с), ждать здоровья paper не нужно
     depends_on:
       show-keys-init:

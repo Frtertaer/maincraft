@@ -49,6 +49,133 @@ pub struct Config {
     pub overlay_keys_file: Option<PathBuf>,
     /// Выдача и отзыв ключей оверлея через REST (веб-панель, роль operator).
     pub overlay_keys_manage: bool,
+    /// ИИ-Директор (SHOW_DIRECTOR=1): Node-помощник с кодом Директора из modules/, см. director.rs.
+    pub director: Option<DirectorCfg>,
+}
+
+/// Настройки Директора и помощника. Секретов здесь нет: помощнику уходят только они и переменные LLM.
+#[derive(Debug, Clone)]
+pub struct DirectorCfg {
+    /// Программа Node (имя в PATH или путь).
+    pub node: PathBuf,
+    /// Скрипт помощника (rust/director-sidecar/sidecar.mjs).
+    pub script: PathBuf,
+    /// Каталог modules/ с кодом Директора (тот же, что раздаётся как статика).
+    pub modules: PathBuf,
+    pub seed: String,
+    pub labels: bool,
+    pub stress_mobs: i64,
+    pub max_alive: i64,
+    pub llm_deadline_ms: i64,
+    pub llm_timeout_ms: i64,
+    /// Окружение помощника: PATH, HOME, NODE_*-переменные не передаются; только CE_LLM_* и ключ, который они называют.
+    pub child_env: Vec<(String, String)>,
+}
+
+/// Переменные LLM, которые помощник читает сам (character-engine/src/llm.js, clientFromEnv).
+const LLM_VARS: [&str; 4] = [
+    "CE_LLM_PROVIDER",
+    "CE_LLM_BASE_URL",
+    "CE_LLM_MODEL",
+    "CE_LLM_KEY_ENV",
+];
+const LLM_PROVIDERS: [&str; 4] = ["none", "anthropic", "openai", "ollama"];
+
+fn find_in_path(name: &str, path: Option<&String>) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return p.is_file().then_some(p);
+    }
+    path?
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join(name))
+        .find(|p| p.is_file())
+}
+
+fn director_from_env(env: &Env, modules: &std::path::Path) -> Result<DirectorCfg, ConfigError> {
+    let seed = env
+        .get("SHOW_DIRECTOR_SEED")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "show".into());
+    if seed.chars().count() > 64 {
+        return Err(ConfigError(
+            "SHOW_DIRECTOR_SEED: не длиннее 64 символов".into(),
+        ));
+    }
+    if !modules.join("show-service/src/director-host.js").is_file() {
+        return Err(ConfigError("SHOW_DIRECTOR=1: в каталоге modules/ (SHOW_STATIC_ROOT) нет show-service/src/director-host.js — код Директора нужен помощнику".into()));
+    }
+    let script = match env.get("SHOW_DIRECTOR_SIDECAR").filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => modules
+            .parent()
+            .map(|r| r.join("rust/director-sidecar/sidecar.mjs"))
+            .unwrap_or_default(),
+    };
+    if !script.is_file() {
+        return Err(ConfigError("SHOW_DIRECTOR_SIDECAR: нет скрипта помощника Директора (rust/director-sidecar/sidecar.mjs)".into()));
+    }
+    let node_name = env
+        .get("SHOW_DIRECTOR_NODE")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "node".into());
+    let node = find_in_path(&node_name, env.get("PATH")).ok_or_else(|| {
+        ConfigError("SHOW_DIRECTOR=1: не найден Node.js (SHOW_DIRECTOR_NODE или node в PATH); Директор работает в помощнике на Node 22+".into())
+    })?;
+    let provider = env
+        .get("CE_LLM_PROVIDER")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.as_str())
+        .unwrap_or("none");
+    if !LLM_PROVIDERS.contains(&provider) {
+        return Err(ConfigError(
+            "CE_LLM_PROVIDER: none, anthropic, openai или ollama".into(),
+        ));
+    }
+    let mut child_env: Vec<(String, String)> = Vec::new();
+    if provider != "none" {
+        for k in LLM_VARS {
+            if let Some(v) = env.get(k).filter(|s| !s.is_empty()) {
+                child_env.push((k.to_string(), v.clone()));
+            }
+        }
+        let key_env = env
+            .get("CE_LLM_KEY_ENV")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                if provider == "openai" {
+                    "OPENAI_API_KEY".into()
+                } else {
+                    "OPUS_API_KEY".into()
+                }
+            });
+        // ключ LLM — не секрет сервиса: SHOW_API_SECRET и секрет моста помощнику не уходят никогда
+        if key_env.starts_with("SHOW_") || key_env.starts_with("MAINCRAFT_") {
+            return Err(ConfigError(
+                "CE_LLM_KEY_ENV: имя переменной с ключом LLM, не секрет сервиса".into(),
+            ));
+        }
+        if let Some(v) = env.get(&key_env).filter(|s| !s.is_empty()) {
+            child_env.push((key_env, v.clone()));
+        }
+    }
+    Ok(DirectorCfg {
+        node,
+        script,
+        modules: modules.to_path_buf(),
+        seed,
+        // дебаг-подписи видны в игре и в OBS: по умолчанию выключены, как у Node-сервиса
+        labels: flag(env, "SHOW_DIRECTOR_LABELS", false)?,
+        stress_mobs: int(env, "SHOW_DIRECTOR_STRESS", 0, 0, 64)?,
+        max_alive: int(env, "SHOW_DIRECTOR_MAX_ALIVE", 30, 1, 64)?,
+        llm_deadline_ms: int(env, "SHOW_LLM_DEADLINE_MS", 1500, 100, 60_000)?,
+        llm_timeout_ms: int(env, "SHOW_LLM_TIMEOUT_MS", 4000, 200, 60_000)?,
+        child_env,
+    })
 }
 
 fn int(env: &Env, name: &str, def: i64, min: i64, max: i64) -> Result<i64, ConfigError> {
@@ -183,11 +310,6 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
             return Err(ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина".into()));
         }
     }
-    if flag(env, "SHOW_DIRECTOR", false)? {
-        return Err(ConfigError(
-            "SHOW_DIRECTOR=1: ИИ-Директор сервиса в Rust-версии ещё не перенесён; запустите его Node-сервисом (scripts/show-service.mjs) или оставьте SHOW_DIRECTOR=0".into(),
-        ));
-    }
     if flag(env, "SHOW_DONATIONS", false)? {
         return Err(ConfigError(
             "SHOW_DONATIONS=1: очередь донатов в Rust-версии ещё не перенесена; запустите её Node-сервисом (scripts/show-service.mjs) или оставьте SHOW_DONATIONS=0".into(),
@@ -208,6 +330,12 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
     if overlay_keys_manage && overlay_keys_file.is_none() {
         return Err(ConfigError("SHOW_OVERLAY_KEYS_MANAGE=1: нужен SHOW_OVERLAY_KEYS_FILE (файл, который сервису можно писать)".into()));
     }
+    let static_root = static_root(env)?;
+    let director = if flag(env, "SHOW_DIRECTOR", false)? {
+        Some(director_from_env(env, &static_root)?)
+    } else {
+        None
+    };
     Ok(Config {
         host: env
             .get("SHOW_HTTP_HOST")
@@ -227,10 +355,11 @@ pub fn config_from_env(env: &Env) -> Result<Config, ConfigError> {
         ws_origins: list(env.get("SHOW_WS_ORIGINS")),
         events_keep: int(env, "SHOW_EVENTS_KEEP", 500, 10, 10_000)? as usize,
         rest_control_per_sec: 2.0,
-        static_root: static_root(env)?,
+        static_root,
         mode_role,
         overlay_keys_file,
         overlay_keys_manage,
+        director,
     })
 }
 
@@ -301,5 +430,43 @@ mod tests {
         assert_eq!(config_from_env(&e).unwrap().upstream.role, Role::App);
         e.insert("SHOW_BRIDGE_TOKEN".into(), "мусор".into());
         assert!(config_from_env(&e).is_err());
+    }
+
+    #[test]
+    fn director_sidecar() {
+        let mut e = base();
+        let modules = concat!(env!("CARGO_MANIFEST_DIR"), "/../../modules");
+        e.insert("SHOW_STATIC_ROOT".into(), modules.into());
+        assert!(
+            config_from_env(&e).unwrap().director.is_none(),
+            "по умолчанию выключен"
+        );
+        e.insert("SHOW_DIRECTOR".into(), "1".into());
+        // Node — любой исполняемый файл: config проверяет только, что он есть
+        e.insert("SHOW_DIRECTOR_NODE".into(), "/bin/sh".into());
+        let d = config_from_env(&e).unwrap().director.unwrap();
+        assert_eq!(d.seed, "show");
+        assert!(
+            !d.labels,
+            "подписи над мобами по умолчанию выключены (эфир)"
+        );
+        assert_eq!((d.stress_mobs, d.max_alive), (0, 30));
+        assert!(d.script.ends_with("rust/director-sidecar/sidecar.mjs"));
+        assert!(d.child_env.is_empty(), "без LLM помощнику не уходит ничего");
+        // LLM: только переменные CE_LLM_* и ключ, который они называют
+        e.insert("CE_LLM_PROVIDER".into(), "openai".into());
+        e.insert("OPENAI_API_KEY".into(), "k".into());
+        e.insert("OPUS_API_KEY".into(), "чужой".into());
+        let d = config_from_env(&e).unwrap().director.unwrap();
+        let keys: Vec<&str> = d.child_env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["CE_LLM_PROVIDER", "OPENAI_API_KEY"]);
+        e.insert("CE_LLM_KEY_ENV".into(), "MAINCRAFT_BRIDGE_SECRET".into());
+        assert!(config_from_env(&e)
+            .unwrap_err()
+            .0
+            .starts_with("CE_LLM_KEY_ENV"));
+        e.remove("CE_LLM_KEY_ENV");
+        e.insert("SHOW_DIRECTOR_NODE".into(), "/нет/node".into());
+        assert!(config_from_env(&e).unwrap_err().0.contains("Node.js"));
     }
 }
