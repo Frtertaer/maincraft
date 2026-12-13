@@ -12,6 +12,8 @@ class TokensTest {
     // тот же эталон, что в modules/bridge/test/token.test.mjs (подпись посчитана независимо: Python hmac/base64)
     static final String SECRET = "golden-secret-for-cross-language-tests-0001";
     static final String GOLDEN = "eyJyb2xlIjoib3ZlcmxheSIsImV4cCI6MTc5NjY0MzIwMH0.wjhSXAxKPhnGyXetBFy-FX4ykYXo8fnrx74VLP7QVQ4";
+    // тот же вектор с jti, что GOLDEN_JTI в token.test.mjs
+    static final String GOLDEN_JTI = "eyJyb2xlIjoib3ZlcmxheSIsImV4cCI6MTc5NjY0MzIwMCwianRpIjoiZ29sZGVuLWp0aS0wMDAxIn0.YXXKtxC7AJGBj-sK82JeduyQCBJvLjP42tSfftj2q8M";
     static final long NOW = 1796600000L;
 
     @Test
@@ -49,6 +51,19 @@ class TokensTest {
         Tokens.Result withSub = Tokens.verify(SECRET, sign("{\"role\":\"tool\",\"exp\":" + (NOW + 60) + ",\"sub\":\"bench\"}"), NOW);
         assertTrue(withSub.ok());
         assertEquals("bench", withSub.sub());
+    }
+
+    @Test
+    void jtiIsCheckedForFormatAndLongOverlayTokensStayWithTheService() {
+        Tokens.Result r = Tokens.verify(SECRET, GOLDEN_JTI, NOW);
+        assertTrue(r.ok(), r.reason());
+        assertEquals("overlay", r.role());
+        assertEquals(1796643200L, r.exp());
+        for (String bad : new String[] {"\"short\"", "\"" + "x".repeat(65) + "\"", "\"с-кириллицей-1\"", "\"has space 123\"", "12345678", "null", "\"\""}) {
+            assertEquals("malformed", Tokens.verify(SECRET, sign("{\"role\":\"overlay\",\"exp\":" + (NOW + 60) + ",\"jti\":" + bad + "}"), NOW).reason(), bad);
+        }
+        // долгий токен оверлея с jti принимает только show-сервис; мост плагина — нет
+        assertEquals("too_long", Tokens.verify(SECRET, sign("{\"role\":\"overlay\",\"exp\":" + (NOW + 30 * 86400) + ",\"jti\":\"obs-main-2026\"}"), NOW).reason());
     }
 
     @Test

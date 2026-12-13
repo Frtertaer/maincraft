@@ -27,6 +27,7 @@ import { DirectorHost } from "./director-host.js";
 import { DonationHost } from "./donation-host.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
 import { chaosForUpstream } from "./chaos-source.js";
+import { RevocationList } from "./revocation.js";
 
 /** Сообщения сверху, которые сервис пересылает вниз как есть. */
 const FORWARD = new Set(["bot.status", "warden.state", "director.state", "persona.update", "chaos.event", "telemetry.server"]);
@@ -48,8 +49,18 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
   let director = null;
   let donations = null;
 
+  // токены сервиса: оверлею можно жить дольше 24 ч (SHOW_OVERLAY_TOKEN_MAX_DAYS), любой токен с jti отзывается
+  const tokensCfg = cfg.tokens ?? { overlayMaxDays: 0, revoked: [], revokedFile: null, revokedPollMs: 2000 };
+  const revocation = new RevocationList({ ids: tokensCfg.revoked, file: tokensCfg.revokedFile, log });
+  revocation.refresh();
+  const verify = (token) =>
+    verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000), {
+      longTtlSec: tokensCfg.overlayMaxDays * 86400,
+      revoked: (jti) => revocation.has(jti),
+    });
+
   const hub = new BridgeHub({
-    verify: (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)),
+    verify,
     now,
     tickRate: 20,
     controls: {
@@ -159,7 +170,13 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     now,
     startedAt,
     donations,
-    extra: () => ({ ...(director ? { directorHost: director.status() } : {}), donations: donations ? donations.status() : { enabled: false }, ...extraState() }),
+    verify,
+    extra: () => ({
+      ...(director ? { directorHost: director.status() } : {}),
+      donations: donations ? donations.status() : { enabled: false },
+      tokens: { overlayMaxDays: tokensCfg.overlayMaxDays, revoked: revocation.status(), closedByRevocation: hub.stats.revoked ?? 0 },
+      ...extraState(),
+    }),
   });
   const statics = staticHandler(cfg.staticRoot);
   const ws = new WsServer({
@@ -184,6 +201,18 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     hub.sweep();
     flush();
   }, 100);
+  // файл отзыва: дописанный jti закрывает соединения с этим токеном без перезапуска сервиса
+  const revokePoll = tokensCfg.revokedFile
+    ? setInterval(() => {
+        const added = revocation.refresh();
+        if (!added.length) return;
+        const closed = hub.revoke(added);
+        events.push("service.tokens", { revoked: added.length, closed });
+        if (closed) log(`отзыв токенов: закрыто соединений ${closed}`);
+        flushSoon();
+      }, tokensCfg.revokedPollMs)
+    : null;
+  revokePoll?.unref?.();
   if (cfg.director?.enabled) {
     director = new DirectorHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.director, log, now });
     director.start();
@@ -214,6 +243,7 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     },
     async close() {
       clearInterval(pump);
+      if (revokePoll) clearInterval(revokePoll);
       director?.stop();
       donations?.stop();
       upstream.stop();

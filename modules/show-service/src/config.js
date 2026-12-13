@@ -7,6 +7,9 @@
  * | SHOW_HTTP_HOST | 127.0.0.1 | адрес HTTP и WS сервиса; наружу — через TLS-прокси (Caddy) |
  * | SHOW_HTTP_PORT | 8790 | порт HTTP и WS |
  * | SHOW_API_SECRET | — | секрет токенов API и оверлея (≥ 32 байт); не тот же, что у моста |
+ * | SHOW_OVERLAY_TOKEN_MAX_DAYS | 90 | сколько суток может жить токен оверлея с jti (0 — только 24 ч, как у плагина; до 366) |
+ * | SHOW_REVOKED_TOKENS | — | отозванные токены: jti через запятую |
+ * | SHOW_REVOKED_TOKENS_FILE | — | файл отзыва: jti по строке; сервис перечитывает его сам и закрывает такие соединения |
  * | SHOW_BRIDGE_URL | — | мост плагина, ws://127.0.0.1:8766/bridge |
  * | SHOW_BRIDGE_TOKEN | — | готовый токен роли operator для моста плагина (app — без смены режима)… |
  * | MAINCRAFT_BRIDGE_SECRET | — | …или секрет моста: сервис сам выпускает токен operator и обновляет его |
@@ -41,7 +44,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { MIN_SECRET_BYTES } from "../../bridge/src/token.js";
+import { MIN_SECRET_BYTES, isTokenId } from "../../bridge/src/token.js";
 import { clientFromEnv } from "../../character-engine/src/llm.js";
 import { RATES } from "../../chaos-director/src/events.js";
 import { DA_API, DA_SOCKET } from "../../chaos-director/src/adapters/donationalerts.js";
@@ -102,6 +105,7 @@ export function configFromEnv(env) {
   return {
     http: { host: env.SHOW_HTTP_HOST || "127.0.0.1", port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535) },
     apiSecret,
+    tokens: tokensFromEnv(env),
     upstream: { url, token, secret: bridgeSecret, tokenTtlSec: 12 * 3600 },
     cors: list(env.SHOW_CORS_ORIGINS) ?? ["*"],
     wsOrigins: list(env.SHOW_WS_ORIGINS),
@@ -110,6 +114,21 @@ export function configFromEnv(env) {
     staticRoot: MODULES_ROOT,
     director: directorFromEnv(env),
     donations: donationsFromEnv(env, apiSecret, bridgeSecret),
+  };
+}
+
+/** Долгие токены оверлея и отзыв по jti (token.js, revocation.js). */
+function tokensFromEnv(env) {
+  const revoked = list(env.SHOW_REVOKED_TOKENS) ?? [];
+  const bad = revoked.filter((id) => !isTokenId(id)).length;
+  if (bad) throw new ConfigError(`SHOW_REVOKED_TOKENS: ${bad} знач. не похожи на jti (8–64 символа A–Z, a–z, 0–9, _ и -)`);
+  const file = env.SHOW_REVOKED_TOKENS_FILE || null;
+  if (file && (file.length > 4096 || /[\0\n]/.test(file))) throw new ConfigError("SHOW_REVOKED_TOKENS_FILE: путь к файлу");
+  return {
+    overlayMaxDays: int(env, "SHOW_OVERLAY_TOKEN_MAX_DAYS", 90, 0, 366),
+    revoked,
+    revokedFile: file,
+    revokedPollMs: int(env, "SHOW_REVOKED_POLL_MS", 2000, 100, 60_000),
   };
 }
 

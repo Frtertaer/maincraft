@@ -345,7 +345,9 @@ Compose поднимает:
    MAINCRAFT_BRIDGE_SECRET=<секрет> node scripts/bridge-token.mjs --role overlay --ttl 12h
    ```
 
-   `app` — для приложения, `overlay` — для browser source в OBS. Оба подключаются к `wss://<домен>/bridge`.
+   `operator` — для приложения, `overlay` — для browser source в OBS. Оба подключаются к `wss://<домен>/bridge`.
+   Через show-сервис OBS может жить на долгом токене оверлея (`--ttl 90d`, с отзывом по номеру) —
+   `docs/WEB_API.md`, раздел 2.1; мост плагина принимает только токены до 24 ч.
 5. Проверка снаружи тем же набором, что в тестах:
 
    ```bash

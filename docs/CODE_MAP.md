@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 296 · функций: 2950 · рёбер вызова: 3244
+Файлов: 299 · функций: 2969 · рёбер вызова: 3257
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1575,7 +1575,7 @@ _нет функций_
 | `BridgeClient.closed` | 261–282 | 3 | `BridgeClient.clearTimers`, `BridgeClient.connect`, `BridgeClient.setState` |
 | `BridgeClient.control` | 288–297 |  | `BridgeClient.raw` |
 
-## modules/bridge/src/hub.js · 536 строк
+## modules/bridge/src/hub.js · 555 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1586,60 +1586,61 @@ _нет функций_
 | `BridgeHub.isShow` | 106–108 | 1 |  |
 | `BridgeHub.modeState` | 111–113 | 1 | `protocol.js:modeLabel` |
 | `BridgeHub.setMode` | 119–137 | 1 | `BridgeHub.modeState`, `BridgeHub.publish` |
-| `BridgeHub.open` | 142–159 |  |  |
-| `BridgeHub.message` | 162–186 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
-| `BridgeHub.closed` | 189–199 | 2 |  |
-| `BridgeHub.drop` | 201–205 | 4 | `BridgeHub.closed` |
-| `BridgeHub.hello` | 207–294 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
-| `BridgeHub.direct` | 299–302 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
-| `BridgeHub.error` | 304–309 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
-| `BridgeHub.publish` | 312–329 | 2 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
-| `BridgeHub.world` | 332–336 |  | `BridgeHub.publish` |
-| `BridgeHub.keyframeItems` | 339–346 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
-| `BridgeHub.flush` | 349–382 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
-| `BridgeHub.send` | 388–409 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
-| `out` | 394–400 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
-| `BridgeHub.write` | 411–415 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
-| `BridgeHub.control` | 419–468 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `BridgeHub.isShow`, `BridgeHub.remember`, `BridgeHub.setMode`, `BridgeHub.settleNow`, `api.js:handler`, `finish`, `protocol.js:canWrite` |
-| `finish` | 453–458 | 1 | `BridgeHub.ack`, `normalizeResult` |
-| `BridgeHub.remember` | 471–476 | 2 |  |
-| `BridgeHub.settleNow` | 479–484 | 1 | `BridgeHub.ack`, `BridgeHub.remember`, `normalizeResult` |
-| `BridgeHub.ack` | 487–491 | 4 | `BridgeHub.direct` |
-| `BridgeHub.sweep` | 496–514 |  | `BridgeHub.ack`, `BridgeHub.drop` |
-| `BridgeHub.summary` | 516–525 |  |  |
-| `normalizeResult` | 528–533 | 2 |  |
+| `BridgeHub.open` | 142–160 |  |  |
+| `BridgeHub.message` | 163–187 |  | `BridgeHub.control`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.error`, `BridgeHub.hello`, `protocol.js:decode` |
+| `BridgeHub.closed` | 190–200 | 2 |  |
+| `BridgeHub.drop` | 202–206 | 5 | `BridgeHub.closed` |
+| `BridgeHub.hello` | 208–296 | 1 | `BridgeHub.closed`, `BridgeHub.direct`, `BridgeHub.drop`, `BridgeHub.send`, `protocol.js:grantedChannels` |
+| `BridgeHub.direct` | 301–304 | 4 | `BridgeHub.send`, `protocol.js:encode`, `protocol.js:envelope` |
+| `BridgeHub.error` | 306–311 | 2 | `BridgeHub.direct`, `BridgeHub.drop` |
+| `BridgeHub.publish` | 314–331 | 2 | `protocol.js:channelOf`, `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:utf8Length` |
+| `BridgeHub.world` | 334–338 |  | `BridgeHub.publish` |
+| `BridgeHub.keyframeItems` | 341–348 | 1 | `protocol.js:encode`, `protocol.js:envelope`, `protocol.js:splitKeyframe` |
+| `BridgeHub.flush` | 351–384 |  | `BridgeHub.keyframeItems`, `BridgeHub.send` |
+| `BridgeHub.send` | 390–411 | 4 | `BridgeHub.write`, `out`, `protocol.js:utf8Length` |
+| `out` | 396–402 | 1 | `BridgeHub.write`, `protocol.js:encodeBatch` |
+| `BridgeHub.write` | 413–417 | 2 | `BridgeHub.send`, `protocol.js:utf8Length` |
+| `BridgeHub.control` | 421–470 | 1 | `BridgeHub.ack`, `BridgeHub.error`, `BridgeHub.isShow`, `BridgeHub.remember`, `BridgeHub.setMode`, `BridgeHub.settleNow`, `api.js:handler`, `finish`, `protocol.js:canWrite` |
+| `finish` | 455–460 | 1 | `BridgeHub.ack`, `normalizeResult` |
+| `BridgeHub.remember` | 473–478 | 2 |  |
+| `BridgeHub.settleNow` | 481–486 | 1 | `BridgeHub.ack`, `BridgeHub.remember`, `normalizeResult` |
+| `BridgeHub.ack` | 489–493 | 4 | `BridgeHub.direct` |
+| `BridgeHub.revoke` | 501–512 |  | `BridgeHub.drop` |
+| `BridgeHub.sweep` | 515–533 |  | `BridgeHub.ack`, `BridgeHub.drop` |
+| `BridgeHub.summary` | 535–544 |  |  |
+| `normalizeResult` | 547–552 | 2 |  |
 
 ## modules/bridge/src/index.js · 37 строк
 
 _нет функций_
 
-## modules/bridge/src/protocol.js · 321 строк
+## modules/bridge/src/protocol.js · 322 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `modeLabel` | 50–52 | 1 |  |
-| `ProtocolError.constructor` | 86–89 |  |  |
-| `channelOf` | 95–97 | 1 |  |
-| `grantedChannels` | 100–111 | 1 |  |
-| `canWrite` | 113–115 | 1 |  |
-| `envelope` | 118–120 | 3 |  |
-| `encode` | 122–124 | 3 |  |
-| `encodeBatch` | 127–129 | 1 |  |
-| `utf8Length` | 132–144 | 5 |  |
-| `decode` | 150–166 | 5 |  |
-| `unpack` | 169–171 | 3 |  |
-| `q2` | 181–181 | 1 |  |
-| `q1` | 182–182 | 1 |  |
-| `quantizeEntity` | 185–197 | 1 | `q1`, `q2` |
-| `entityDelta` | 200–210 | 1 |  |
-| `WorldTracker.constructor` | 217–219 |  |  |
-| `WorldTracker.update` | 222–239 |  | `entityDelta`, `quantizeEntity` |
-| `WorldTracker.list` | 241–243 |  |  |
-| `splitKeyframe` | 250–268 | 1 | `utf8Length` |
-| `WorldState.constructor` | 275–282 |  |  |
-| `WorldState.applyKeyframe` | 284–302 |  |  |
-| `WorldState.applyDelta` | 304–315 |  |  |
-| `WorldState.list` | 317–319 |  |  |
+| `modeLabel` | 51–53 | 1 |  |
+| `ProtocolError.constructor` | 87–90 |  |  |
+| `channelOf` | 96–98 | 1 |  |
+| `grantedChannels` | 101–112 | 1 |  |
+| `canWrite` | 114–116 | 1 |  |
+| `envelope` | 119–121 | 3 |  |
+| `encode` | 123–125 | 3 |  |
+| `encodeBatch` | 128–130 | 1 |  |
+| `utf8Length` | 133–145 | 5 |  |
+| `decode` | 151–167 | 5 |  |
+| `unpack` | 170–172 | 3 |  |
+| `q2` | 182–182 | 1 |  |
+| `q1` | 183–183 | 1 |  |
+| `quantizeEntity` | 186–198 | 1 | `q1`, `q2` |
+| `entityDelta` | 201–211 | 1 |  |
+| `WorldTracker.constructor` | 218–220 |  |  |
+| `WorldTracker.update` | 223–240 |  | `entityDelta`, `quantizeEntity` |
+| `WorldTracker.list` | 242–244 |  |  |
+| `splitKeyframe` | 251–269 | 1 | `utf8Length` |
+| `WorldState.constructor` | 276–283 |  |  |
+| `WorldState.applyKeyframe` | 285–303 |  |  |
+| `WorldState.applyDelta` | 305–316 |  |  |
+| `WorldState.list` | 318–320 |  |  |
 
 ## modules/bridge/src/server.js · 44 строк
 
@@ -1647,14 +1648,15 @@ _нет функций_
 |---|---|---|---|
 | `startBridgeServer` | 20–39 | 4 | `token.js:verifyToken` |
 
-## modules/bridge/src/token.js · 68 строк
+## modules/bridge/src/token.js · 100 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `checkSecret` | 16–20 | 2 |  |
-| `sign` | 22–24 | 2 |  |
-| `issueToken` | 31–39 | 9 | `checkSecret`, `sign` |
-| `verifyToken` | 45–67 | 3 | `checkSecret`, `sign` |
+| `isTokenId` | 25–25 | 4 |  |
+| `checkSecret` | 27–31 | 2 |  |
+| `sign` | 33–35 | 2 |  |
+| `issueToken` | 43–59 | 9 | `checkSecret`, `isTokenId`, `sign` |
+| `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 367 строк
 
@@ -1711,7 +1713,7 @@ _нет функций_
 
 _нет функций_
 
-## modules/bridge/test/hub.test.mjs · 490 строк
+## modules/bridge/test/hub.test.mjs · 528 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1731,6 +1733,7 @@ _нет функций_
 | `acks` | 368–368 |  | `FakeConn.take` |
 | `notWorld` | 369–369 |  | `FakeConn.take` |
 | `acks` | 464–464 |  | `FakeConn.take` |
+| `v` | 498–502 |  |  |
 
 ## modules/bridge/test/protocol.test.mjs · 191 строк
 
@@ -1739,9 +1742,12 @@ _нет функций_
 | `code` | 27–35 |  | `protocol.js:decode` |
 | `randomWorld` | 95–117 |  |  |
 
-## modules/bridge/test/token.test.mjs · 63 строк
+## modules/bridge/test/token.test.mjs · 122 строк
 
-_нет функций_
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `signed` | 34–37 |  |  |
+| `revoked` | 71–71 |  |  |
 
 ## modules/bridge/test/ws-server.test.mjs · 223 строк
 
@@ -2795,10 +2801,9 @@ _нет функций_
 | `send` | 56–66 | 4 |  |
 | `readRaw` | 69–82 | 2 |  |
 | `readBody` | 85–96 | 2 | `readRaw` |
-| `apiHandler` | 110–327 | 1 | `control`, `emulate`, `webhook` |
-| `verify` | 111–111 | 1 | `token.js:verifyToken` |
+| `apiHandler` | 111–327 | 1 | `control`, `emulate`, `webhook` |
 | `corsFor` | 116–128 | 1 |  |
-| `auth` | 131–139 | 3 | `verify` |
+| `auth` | 131–139 | 3 |  |
 | `allow` | 141–150 | 2 |  |
 | `health` | 153–162 | 1 |  |
 | `state` | 164–179 | 1 |  |
@@ -2816,18 +2821,19 @@ _нет функций_
 | `isChaosSource` | 18–20 | 1 |  |
 | `chaosForUpstream` | 27–32 | 2 | `isChaosSource` |
 
-## modules/show-service/src/config.js · 189 строк
+## modules/show-service/src/config.js · 208 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `int` | 59–65 | 3 |  |
-| `flag` | 67–73 | 2 |  |
-| `list` | 75–82 | 1 |  |
-| `secretOk` | 84–86 | 2 |  |
-| `configFromEnv` | 92–114 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `secretOk` |
-| `ratesFromEnv` | 117–127 | 1 |  |
-| `donationsFromEnv` | 129–162 | 1 | `filter.js:parseBanwords`, `flag`, `int`, `ratesFromEnv`, `secretOk` |
-| `directorFromEnv` | 164–188 | 1 | `flag`, `int`, `llm.js:clientFromEnv` |
+| `int` | 62–68 | 4 |  |
+| `flag` | 70–76 | 2 |  |
+| `list` | 78–85 | 2 |  |
+| `secretOk` | 87–89 | 2 |  |
+| `configFromEnv` | 95–118 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `secretOk`, `tokensFromEnv` |
+| `tokensFromEnv` | 121–133 | 1 | `int`, `list`, `token.js:isTokenId` |
+| `ratesFromEnv` | 136–146 | 1 |  |
+| `donationsFromEnv` | 148–181 | 1 | `filter.js:parseBanwords`, `flag`, `int`, `ratesFromEnv`, `secretOk` |
+| `directorFromEnv` | 183–207 | 1 | `flag`, `int`, `llm.js:clientFromEnv` |
 
 ## modules/show-service/src/director-host.js · 291 строк
 
@@ -2903,19 +2909,30 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/src/service.js · 226 строк
+## modules/show-service/src/revocation.js · 87 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 43–223 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` +1 |
-| `flushSoon` | 75–79 | 2 |  |
-| `flush` | 80–88 | 1 |  |
-| `mirrorMode` | 90–98 | 1 |  |
-| `publish` | 136–140 |  | `flushSoon` |
-| `notFound` | 143–148 | 1 |  |
-| `extraState` | 149–149 |  |  |
-| `setExtraState` | 212–214 | 1 |  |
-| `close` | 215–221 | 1 |  |
+| `parseRevoked` | 16–29 | 1 | `token.js:isTokenId` |
+| `RevocationList.constructor` | 39–48 |  |  |
+| `RevocationList.has` | 50–52 | 1 |  |
+| `RevocationList.refresh` | 55–81 |  | `RevocationList.has`, `parseRevoked` |
+| `RevocationList.status` | 83–85 |  |  |
+
+## modules/show-service/src/service.js · 256 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `startShowService` | 44–253 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
+| `verify` | 56–60 |  | `token.js:verifyToken` |
+| `flushSoon` | 86–90 | 2 |  |
+| `flush` | 91–99 | 1 |  |
+| `mirrorMode` | 101–109 | 1 |  |
+| `publish` | 147–151 |  | `flushSoon` |
+| `notFound` | 154–159 | 1 |  |
+| `extraState` | 160–160 |  |  |
+| `setExtraState` | 241–243 | 1 |  |
+| `close` | 244–251 | 1 |  |
 
 ## modules/show-service/src/static.js · 85 строк
 
@@ -2945,7 +2962,7 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/test/config.test.mjs · 139 строк
+## modules/show-service/test/config.test.mjs · 147 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2985,18 +3002,28 @@ _нет функций_
 | `close` | 290–293 | 1 |  |
 | `post` | 317–317 |  | `adapters.test.mjs:fetch` |
 
-## modules/show-service/test/service.test.mjs · 315 строк
+## modules/show-service/test/revocation.test.mjs · 70 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 11–11 | 1 |  |
-| `until` | 13–21 | 1 | `sleep` |
-| `fakePlugin` | 24–57 | 1 | `close`, `server.js:startBridgeServer` |
-| `close` | 52–55 | 1 |  |
-| `tokens` | 59–68 |  |  |
-| `startPair` | 70–76 |  | `fakePlugin`, `until` |
-| `get` | 78–78 |  | `adapters.test.mjs:fetch` |
-| `post` | 79–80 |  | `adapters.test.mjs:fetch` |
+| `fakeFs` | 12–33 |  | `readFileSync`, `remove`, `statSync`, `write` |
+| `write` | 16–18 | 1 |  |
+| `remove` | 19–21 | 1 |  |
+| `statSync` | 22–26 | 1 |  |
+| `readFileSync` | 27–31 | 1 |  |
+
+## modules/show-service/test/service.test.mjs · 378 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 14–14 | 1 |  |
+| `until` | 16–24 | 1 | `sleep` |
+| `fakePlugin` | 27–60 | 1 | `close`, `server.js:startBridgeServer` |
+| `close` | 55–58 | 1 |  |
+| `tokens` | 62–71 |  |  |
+| `startPair` | 73–79 |  | `fakePlugin`, `until` |
+| `get` | 81–81 |  | `adapters.test.mjs:fetch` |
+| `post` | 82–83 |  | `adapters.test.mjs:fetch` |
 
 ## modules/stream-overlay/overlay-main.js · 225 строк
 
@@ -4082,11 +4109,12 @@ _нет функций_
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
-## scripts/bridge-token.mjs · 61 строк
+## scripts/bridge-token.mjs · 87 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 21–24 |  |  |
+| `opt` | 28–31 |  |  |
+| `fail` | 48–51 |  |  |
 
 ## scripts/check-invariants.mjs · 210 строк
 
@@ -4212,6 +4240,13 @@ _нет функций_
 | `opt` | 19–22 |  |  |
 | `stamp` | 38–38 | 1 |  |
 | `stop` | 41–47 |  | `stamp` |
+
+## scripts/test/bridge-token.test.mjs · 82 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `cli` | 16–21 | 1 |  |
+| `show` | 22–22 |  | `cli` |
 
 ## scripts/test/critic-check.test.mjs · 112 строк
 

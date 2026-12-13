@@ -12,8 +12,10 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Токены моста: base64url(JSON {role, exp[, sub]}) + "." + base64url(HMAC-SHA256(секрет, первая часть)).
- * Тот же формат выпускает и проверяет modules/bridge/src/token.js; эталонный вектор — в TokensTest.
+ * Токены моста: base64url(JSON {role, exp[, sub][, jti]}) + "." + base64url(HMAC-SHA256(секрет, первая часть)).
+ * Тот же формат выпускает и проверяет modules/bridge/src/token.js; эталонные векторы — в TokensTest.
+ * jti (номер токена, 8–64 символа base64url) плагин только проверяет на формат: отзыв по нему и долгие токены
+ * оверлея — у show-сервиса. Плагин принимает токены не дольше 24 ч, долгий токен оверлея здесь — too_long.
  */
 public final class Tokens {
     private Tokens() {}
@@ -21,6 +23,7 @@ public final class Tokens {
     public static final int MIN_SECRET_BYTES = 32;
     private static final long SKEW_SEC = 60;
     private static final Pattern B64URL = Pattern.compile("^[A-Za-z0-9_-]+$");
+    private static final Pattern TOKEN_ID = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
 
     /** Итог проверки: ok и роль, либо причина отказа (malformed, bad_signature, expired, too_long, bad_role). */
     public record Result(boolean ok, String role, long exp, String sub, String reason) {
@@ -84,6 +87,10 @@ public final class Tokens {
         }
         Long exp = Json.integer(claims.get("exp"));
         if (exp == null) return Result.fail("malformed");
+        JsonElement jtiEl = claims.get("jti");
+        if (jtiEl != null && !(jtiEl.isJsonPrimitive() && jtiEl.getAsJsonPrimitive().isString() && TOKEN_ID.matcher(jtiEl.getAsString()).matches())) {
+            return Result.fail("malformed");
+        }
         JsonElement roleEl = claims.get("role");
         String role = roleEl != null && roleEl.isJsonPrimitive() && roleEl.getAsJsonPrimitive().isString() ? roleEl.getAsString() : null;
         if (role == null || !Protocol.ROLES.containsKey(role)) return Result.fail("bad_role");

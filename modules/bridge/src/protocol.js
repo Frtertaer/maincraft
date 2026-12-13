@@ -21,6 +21,7 @@ export const LIMITS = Object.freeze({
   backoffMinMs: 500,
   backoffMaxMs: 8000,
   tokenMaxTtlSec: 24 * 3600,
+  longTokenMaxTtlSec: 366 * 24 * 3600, // долгий токен оверлея show-сервиса (с jti, отзывается); плагин его не принимает
   controlPerSec: 2, // control.chaos от одного клиента
   controlTimeoutMs: 5000, // хост не ответил — ack {ok:false, reason:"timeout"}
   requestIdMax: 64,

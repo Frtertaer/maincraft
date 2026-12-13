@@ -487,3 +487,41 @@ test("прокси режима: control.mode с обработчиком ухо
   send(hub, app.client, "control.chaos", { requestId: "c2", effect: "taunt" });
   assert.deepEqual(acks(app.conn), [{ requestId: "c2", ok: false, reason: "clean_mode" }]);
 });
+
+test("отзыв токена: соединения с этим jti закрываются (unauthorized, revoked), остальные живут; resume — заново через hello", () => {
+  const revokedIds = new Set();
+  const byToken = {
+    "tok-obs-a": { ok: true, role: "overlay", jti: "obs-a-000001" },
+    "tok-obs-b": { ok: true, role: "overlay", jti: "obs-b-000002" },
+    "tok-app": { ok: true, role: "app", jti: null },
+  };
+  const v = (tok) => {
+    const r = byToken[tok];
+    if (!r) return { ok: false, reason: "bad_signature" };
+    return r.jti && revokedIds.has(r.jti) ? { ok: false, reason: "revoked" } : r;
+  };
+  const { hub } = makeHub({ verify: v });
+  const a1 = connect(hub, "tok-obs-a");
+  const a2 = connect(hub, "tok-obs-a");
+  const b = connect(hub, "tok-obs-b");
+  const app = connect(hub, "tok-app");
+  const [welcomeA] = a1.conn.take();
+  assert.equal(a1.client.jti, "obs-a-000001");
+  assert.equal(app.client.jti, null);
+
+  revokedIds.add("obs-a-000001");
+  assert.equal(hub.revoke(["obs-a-000001", "never-used-0003"]), 2);
+  assert.deepEqual(a1.conn.closedWith, { code: CLOSE.unauthorized, reason: "revoked" });
+  assert.deepEqual(a2.conn.closedWith, { code: CLOSE.unauthorized, reason: "revoked" });
+  assert.equal(b.conn.closedWith, null);
+  assert.equal(app.conn.closedWith, null);
+  assert.equal(hub.clients.size, 2);
+  assert.equal(hub.stats.revoked, 2);
+
+  // переподключиться и продолжить сессию с отозванным токеном нельзя: hello проверяет его заново
+  const again = connect(hub, "tok-obs-a", { resume: { sessionId: welcomeA.d.sessionId, lastSeq: 0 } });
+  assert.deepEqual(again.conn.closedWith, { code: CLOSE.unauthorized, reason: "revoked" });
+  assert.equal(again.conn.frames.length, 0);
+  // повторный отзыв того же jti — уже нечего закрывать
+  assert.equal(hub.revoke(["obs-a-000001"]), 0);
+});

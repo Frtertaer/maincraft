@@ -146,6 +146,7 @@ export class BridgeHub {
       openedAt: this.now(),
       lastHeard: this.now(),
       role: null,
+      jti: null, // номер токена, с которым вошёл клиент: по нему соединение закрывают при отзыве
       channels: new Set(),
       session: null,
       lastSeq: 0,
@@ -212,6 +213,7 @@ export class BridgeHub {
     if (!auth?.ok) return this.drop(client, CLOSE.unauthorized, auth?.reason ?? "unauthorized");
     if (d.role !== undefined && d.role !== auth.role) return this.drop(client, CLOSE.unauthorized, "role_mismatch");
     client.role = auth.role;
+    client.jti = typeof auth.jti === "string" ? auth.jti : null;
     client.channels = new Set(grantedChannels(auth.role, d.want));
     client.state = "ready";
 
@@ -491,6 +493,23 @@ export class BridgeHub {
   }
 
   // ------------------------------------------------------------------ время
+
+  /**
+   * Отзыв токенов: закрыть соединения, вошедшие с этими jti (код unauthorized, причина revoked). Продолжить их
+   * сессии нельзя: resume начинается с hello, а там токен проверяется заново. Возвращает число закрытых.
+   */
+  revoke(jtis) {
+    const ids = new Set(jtis);
+    let closed = 0;
+    for (const c of [...this.clients]) {
+      if (c.state === "ready" && c.jti !== null && ids.has(c.jti)) {
+        this.drop(c, CLOSE.unauthorized, "revoked");
+        closed++;
+      }
+    }
+    this.stats.revoked = (this.stats.revoked ?? 0) + closed;
+    return closed;
+  }
 
   /** Таймауты: hello, молчание клиента, исполнение команд; старые сессии. */
   sweep() {

@@ -90,6 +90,14 @@ test(".env.example: все переменные из таблицы config.js, �
   // дебаг-подписи над мобами видны в эфире: по умолчанию выключены (внешний критик, раунд 0)
   assert.equal(filled.director.labels, false);
   assert.equal(configFromEnv({ SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: example.SHOW_BRIDGE_URL, SHOW_DIRECTOR_LABELS: "1" }).director.labels, true);
+  // токены: долгий токен оверлея до 90 сут по умолчанию, отзыв — пустой список и без файла
+  assert.deepEqual(filled.tokens, { overlayMaxDays: 90, revoked: [], revokedFile: null, revokedPollMs: 2000 });
+  const base = { SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: example.SHOW_BRIDGE_URL };
+  assert.equal(configFromEnv({ ...base, SHOW_OVERLAY_TOKEN_MAX_DAYS: "0" }).tokens.overlayMaxDays, 0);
+  assert.throws(() => configFromEnv({ ...base, SHOW_OVERLAY_TOKEN_MAX_DAYS: "400" }), /SHOW_OVERLAY_TOKEN_MAX_DAYS: целое от 0 до 366/);
+  assert.deepEqual(configFromEnv({ ...base, SHOW_REVOKED_TOKENS: "obs-main-0001, leaked_02-xyz" }).tokens.revoked, ["obs-main-0001", "leaked_02-xyz"]);
+  assert.throws(() => configFromEnv({ ...base, SHOW_REVOKED_TOKENS: "obs-main-0001,short" }), (e) => /SHOW_REVOKED_TOKENS: 1 знач/.test(e.message) && !e.message.includes("obs-main"));
+  assert.equal(configFromEnv({ ...base, SHOW_REVOKED_TOKENS_FILE: "/opt/show-staging/revoked-tokens" }).tokens.revokedFile, "/opt/show-staging/revoked-tokens");
 });
 
 test("статика: только файлы оверлея из modules/, без выхода за корень, тестов, скрытых файлов и чужих расширений", () => {

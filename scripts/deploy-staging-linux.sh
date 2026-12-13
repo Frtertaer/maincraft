@@ -466,7 +466,7 @@ kept() { # kept ИМЯ_ФАЙЛА "строки"
   if [ "${n:-0}" -gt 0 ]; then note "$1: свои ключи сохранены ($n)"; fi
 }
 PAPER_KEEP=$(keep_lines "$PREFIX/paper.env" 'MAINCRAFT_BRIDGE_SECRET')
-SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT')
+SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT|SHOW_REVOKED_TOKENS_FILE')
 kept paper.env "$PAPER_KEEP"
 kept show.env "$SHOW_KEEP"
 put_secret "$PREFIX/paper.env" <<EOF
@@ -482,10 +482,18 @@ MAINCRAFT_BRIDGE_SECRET=$BRIDGE_SECRET
 SHOW_BRIDGE_URL=ws://127.0.0.1:$BRIDGE_PORT/bridge
 SHOW_HTTP_HOST=$HTTP_HOST
 SHOW_HTTP_PORT=$HTTP_PORT
+SHOW_REVOKED_TOKENS_FILE=$PREFIX/revoked-tokens
 # — свои настройки (донаты, DonationAlerts, Директор) ниже: обновление их не трогает
 $SHOW_KEEP
 EOF
 unset BRIDGE_SECRET API_SECRET SHOW_KEEP PAPER_KEEP
+# файл отзыва токенов: создаётся один раз, обновление его не трогает
+if [ ! -f "$PREFIX/revoked-tokens" ]; then
+  put "$PREFIX/revoked-tokens" 644 <<EOF
+# Отозванные токены show-сервиса: номер токена (jti) по одному в строке, после # — комментарий.
+# Сервис перечитывает файл сам и сразу закрывает соединения с этими токенами. Номер печатает bridge-token.mjs.
+EOF
+fi
 
 JAVA_ARGS="-Xms${XMS_MB}M -Xmx$MEMORY -Dcom.mojang.eula.agree=true -DIReallyKnowWhatIAmDoingISwear=true -Dstdout.encoding=UTF-8 -jar $PAPER_NAME --nogui"
 if [ "$SYSTEMD" = 1 ]; then
@@ -676,7 +684,8 @@ say "  каталог:      $PREFIX (мир world-staging, логи $([ "$SYSTEM
 say "  Minecraft:    ${MC_IP:-0.0.0.0}:$MC_PORT ($([ "$PUBLIC" = 1 ] && echo "online-mode и белый список: /whitelist add <ник> в консоли" || echo "только с этой машины"))"
 say "  мост плагина: ws://127.0.0.1:$BRIDGE_PORT/bridge (режим clean по умолчанию)"
 say "  show-сервис:  http://$HTTP_HOST:$HTTP_PORT (оверлей /overlay, REST /api/v1, WS /api/v1/bridge; docs/WEB_API.md)"
-say "  токен OBS:    sudo sh -c 'set -a; . $PREFIX/show.env; $NODE_BIN $PREFIX/show/scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 12h --overlay-url http://127.0.0.1:$HTTP_PORT'"
+say "  токен OBS:    sudo sh -c 'set -a; . $PREFIX/show.env; $NODE_BIN $PREFIX/show/scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 90d --overlay-url http://127.0.0.1:$HTTP_PORT'"
+say "  отзыв токена: номер (jti) строкой в $PREFIX/revoked-tokens — сервис закроет такие соединения сам"
 if [ "$SYSTEMD" = 1 ]; then
   say "  управление:   systemctl start|stop|status $UNIT_PAPER $UNIT_SHOW"
 else

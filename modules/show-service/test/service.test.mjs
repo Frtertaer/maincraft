@@ -4,6 +4,9 @@ import { startBridgeServer, issueToken } from "../../bridge/src/server.js";
 import { BridgeClient } from "../../bridge/src/client.js";
 import { runConformance } from "../../bridge/conformance/conformance.mjs";
 import { startShowService, configFromEnv } from "../src/index.js";
+import { mkdtempSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const BRIDGE_SECRET = "show-test-bridge-secret-0123456789-abcdefgh";
 const API_SECRET = "show-test-api-secret-0123456789-abcdefghijk";
@@ -214,6 +217,66 @@ test("WS сервиса: control.mode только от operator и уходит
     op.stop();
     await service.close();
     await plugin.close();
+  }
+});
+
+test("токены оверлея: долгий с jti работает в REST и WS, сверх SHOW_OVERLAY_TOKEN_MAX_DAYS — too_long; отзыв файлом закрывает соединение без перезапуска", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "show-revoke-"));
+  const file = join(dir, "revoked");
+  writeFileSync(file, "# отозванные токены\n");
+  const plugin = await fakePlugin();
+  const cfg = configFromEnv({
+    SHOW_API_SECRET: API_SECRET,
+    SHOW_BRIDGE_URL: plugin.srv.url,
+    MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET,
+    SHOW_HTTP_PORT: "0",
+    SHOW_OVERLAY_TOKEN_MAX_DAYS: "30",
+    SHOW_REVOKED_TOKENS: "env-revoked-0001",
+    SHOW_REVOKED_TOKENS_FILE: file,
+    SHOW_REVOKED_POLL_MS: "100",
+  });
+  const service = await startShowService(cfg);
+  const DAY = 86400;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const long = issueToken(API_SECRET, { role: "overlay", exp: nowSec + 20 * DAY, sub: "obs", jti: "obs-main-0001" }, nowSec, { maxTtlSec: 30 * DAY });
+  const tooLong = issueToken(API_SECRET, { role: "overlay", exp: nowSec + 40 * DAY, jti: "obs-long-0002" }, nowSec, { maxTtlSec: 60 * DAY });
+  const envRevoked = issueToken(API_SECRET, { role: "overlay", exp: nowSec + 600, jti: "env-revoked-0001" }, nowSec);
+  const plain = tokens().overlay;
+  const obs = new BridgeClient({ url: service.url, token: long, role: "overlay" });
+  const other = new BridgeClient({ url: service.url, token: plain, role: "overlay" });
+  const closes = [];
+  obs.onState = (state, info) => closes.push({ state, reason: info?.reason ?? null });
+  try {
+    await until(() => service.upstream.open);
+    const base = service.httpUrl;
+    const st = await get(base, "/api/v1/state", long);
+    assert.equal(st.status, 200);
+    assert.equal(st.body.tokens.overlayMaxDays, 30);
+    assert.deepEqual(st.body.tokens.revoked, { fromEnv: 1, file: "ok", fromFile: 0, invalid: 0 });
+    assert.deepEqual([(await get(base, "/api/v1/state", tooLong)).status, (await get(base, "/api/v1/state", tooLong)).body.reason], [401, "too_long"]);
+    assert.deepEqual((await get(base, "/api/v1/state", envRevoked)).body, { ok: false, reason: "revoked" });
+    assert.equal((await post(base, "/api/v1/mode", long, { mode: "show" })).status, 403, "долгий токен — только чтение");
+
+    obs.start();
+    other.start();
+    assert.ok(await until(() => obs.state === "open" && other.state === "open"), `состояния ${obs.state}, ${other.state}`);
+    // владелец дописал jti в файл — сервис сам перечитал его и закрыл соединение OBS, второй оверлей жив
+    appendFileSync(file, "obs-main-0001  # адрес утёк в эфир\n");
+    assert.ok(await until(() => obs.state === "unauthorized"), `состояние ${obs.state}`);
+    assert.ok(closes.some((c) => c.state === "unauthorized" && c.reason === "revoked"), JSON.stringify(closes));
+    assert.equal(other.state, "open");
+    assert.deepEqual((await get(base, "/api/v1/state", long)).body, { ok: false, reason: "revoked" });
+    const after = await get(base, "/api/v1/state", plain);
+    assert.equal(after.body.tokens.closedByRevocation, 1);
+    assert.equal(after.body.tokens.revoked.fromFile, 1);
+    const ev = await get(base, "/api/v1/events", plain);
+    assert.ok(ev.body.events.some((e) => e.t === "service.tokens" && e.d.closed === 1), "отзыв виден в журнале событий");
+  } finally {
+    obs.stop();
+    other.stop();
+    await service.close();
+    await plugin.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

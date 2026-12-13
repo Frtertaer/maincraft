@@ -106,9 +106,9 @@ async function readBody(req) {
  * @param {number} o.startedAt
  * @param {() => object} [o.extra] дополнительные поля /state (очередь донатов, Директор сервиса)
  * @param {import("./donation-host.js").DonationHost|null} [o.donations] очередь донатов (SHOW_DONATIONS=1)
+ * @param {(token: string) => object} [o.verify] проверка токена (сервис передаёт свою: долгие токены оверлея, отзыв)
  */
-export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null }) {
-  const verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000));
+export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null, verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)) }) {
   const buckets = new Map(); // токен (sub или роль) → {tokens, at}
   const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0 };
   const hook = { tokens: WEBHOOK_BURST, at: now() };
