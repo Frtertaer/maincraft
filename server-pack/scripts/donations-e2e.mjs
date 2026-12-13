@@ -155,6 +155,8 @@ async function main() {
     );
     const exp = Math.floor(Date.now() / 1000) + 3600;
     const appTok = issueToken(apiSecret, { role: "app", exp, sub: "donations-e2e" });
+    // консоль владельца: режим clean ↔ show меняет только роль operator
+    const opTok = issueToken(apiSecret, { role: "operator", exp, sub: "donations-e2e-console" });
     const overlayTok = issueToken(apiSecret, { role: "overlay", exp });
     overlay = new BridgeClient({ url: service.url, token: overlayTok, role: "overlay", onMessage: (m) => feed.push({ at: Date.now(), m }) });
     overlay.start();
@@ -249,7 +251,9 @@ async function main() {
 
     // ---------------------------------------------------------------- B. SHOW MODE
     let fromB = feed.length;
-    const toShow = await api("/mode", { method: "POST", body: { mode: "show" } });
+    const siteMode = await api("/mode", { method: "POST", body: { mode: "show" } });
+    check("токен сайта (app) не включает SHOW MODE: 403 forbidden, режим тот же", siteMode.status === 403 && siteMode.body?.reason === "forbidden" && service.hub.mode === "clean", siteMode);
+    const toShow = await api("/mode", { method: "POST", body: { mode: "show" }, token: opTok });
     const shown = await waitFeed((m) => m.t === "mode.state" && m.d.mode === "show", 3000, fromB);
     const gateOpen = await until(() => service.donations.gate() === null, 3000);
     check("POST /mode show: ack, mode.state у оверлея, ворота открыты", toShow.status === 200 && shown && gateOpen, { http: toShow, gate: service.donations.gate() });
@@ -404,9 +408,20 @@ async function main() {
     const viaPlugin = await direct.control("control.chaos", { effect: "taunt", params: { text: "мимо сервиса" }, source: "donation" });
     await sleep(600); // предел сервера — 2 команды в секунду от клиента
     const ownerCmd = await direct.control("control.chaos", { effect: "taunt", params: { text: "команда владельца" }, source: "app" });
+    // внешний критик, раунд 0: пустой и иначе написанный источник — тоже зрители (раньше проходили как владелец)
+    await sleep(600);
+    const noSource = await direct.control("control.chaos", { effect: "taunt", params: { text: "без источника" } });
+    await sleep(600);
+    const oddCase = await direct.control("control.chaos", { effect: "taunt", params: { text: "Donation с большой" }, source: "Donation" });
     await sleep(1500);
     check("донаты выключены в плагине: донат — overlay_only (donations_off)", dC2?.m.d.status === "overlay_only" && dC2.m.d.reason === "donations_off", dC2?.m.d);
     check("плагин сам отклоняет control.chaos от зрителей (donations_off), команда владельца проходит", viaPlugin.ok === false && viaPlugin.reason === "donations_off" && ownerCmd.ok === true, { viewer: viaPlugin, owner: ownerCmd.ok });
+    check(
+      "плагин: пустой источник и «Donation» — зрители (donations_off), в чат не попали",
+      noSource.ok === false && noSource.reason === "donations_off" && oddCase.ok === false && oddCase.reason === "donations_off" &&
+        !obs.chat.some((c) => c.at >= tC && (c.text.includes("без источника") || c.text.includes("с большой"))),
+      { noSource, oddCase },
+    );
     check(
       "донаты выключены: новой немезиды нет, «мимо сервиса» не прозвучало",
       !obs.spawns.some((s) => s.at >= tC && s.name !== "text_display") && !obs.chat.some((c) => c.at >= tC && c.text.includes("мимо сервиса")),
@@ -431,7 +446,7 @@ async function main() {
     const live = { queue: qD.queue.map((q) => `${q.effect}:${q.status}`), pools: Object.keys(qD.pools) };
     check("перед переходом: проклятие в предупреждении, немезида в очереди, взнос в копилке", curseTel && live.queue.length === 2 && dPool?.m.d.status === "pooled" && live.pools.includes("boss_mutation"), live);
     const tSwitch = Date.now();
-    const toClean = await api("/mode", { method: "POST", body: { mode: "clean" } });
+    const toClean = await api("/mode", { method: "POST", body: { mode: "clean" }, token: opTok });
     const cancelled = await until(() => {
       const c = feed.slice(fromD).filter((x) => x.m.t === "chaos.event" && x.m.d.status === "cancelled");
       return c.length >= 2 ? c : null;

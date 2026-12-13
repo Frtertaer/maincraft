@@ -132,7 +132,8 @@ async function main() {
   }
 
   // 1. подключение через интерфейс
-  const token = issueToken(secret, { role: "app", exp: Math.floor(Date.now() / 1000) + 3600 });
+  // консоль владельца: смена режима — только у роли operator (у токена сайта, app, её нет)
+  const token = issueToken(secret, { role: "operator", exp: Math.floor(Date.now() / 1000) + 3600 });
   const link = await connectLive(win, u, { url: listen.m[1], token });
   check("токен не возвращается в интерфейс", !link.tokenLeft);
   check("мост к настоящему плагину: соединение open", link.opened, link.meta);

@@ -18,7 +18,8 @@
  *      повтор requestId, resume, телеметрия, конверты);
  *   2. world.* и bot.status совпадают с тем, что видит бот; /health;
  *  2b. режим: сервер стартует в clean (welcome, /health, telemetry.server); в clean все 6 воздействий и
- *      control.director → clean_mode, бот не видит ничего нового; control.mode show → mode.state;
+ *      control.director → clean_mode, бот не видит ничего нового; control.mode show (роль operator) → mode.state;
+ *  2c. источник: незнакомый, пустой и иначе написанный source — зрители (donations_off при донатах из поставки);
  *   3. nemesis — в кольце 14–24 блока, вне взгляда бота, имя донатера, здоровье ×hpMul, флаги CHAOS|NEMESIS;
  *   4. boss_mutation — свечение видно боту, эффекты есть на сервере, моб охотится на стримера;
  *   5. taunt — строка в чате бота, надпись над мобом и её снятие через 4 с;
@@ -371,6 +372,7 @@ async function main() {
     const exp = Math.floor(Date.now() / 1000) + 3600;
     const tokens = {
       app: issueToken(secret, { role: "app", exp }),
+      operator: issueToken(secret, { role: "operator", exp }),
       overlay: issueToken(secret, { role: "overlay", exp }),
       tool: issueToken(secret, { role: "tool", exp }),
       foreign: issueToken(randomBytes(48).toString("base64url"), { role: "app", exp }),
@@ -390,7 +392,8 @@ async function main() {
         if (s === "reconnecting") closeCodes.push(info?.code);
       },
     });
-    app = new BridgeClient({ url, token: tokens.app, role: "app" });
+    // консоль владельца: воздействия и режим clean ↔ show (у токена сайта, app, смены режима нет — это conformance)
+    app = new BridgeClient({ url, token: tokens.operator, role: "operator" });
     tool.start();
     app.start();
     const opened = await until(() => tool.state === "open" && app.state === "open", 5000);
@@ -426,7 +429,7 @@ async function main() {
       const wait = lastCmd + 600 - Date.now();
       if (wait > 0) await sleep(wait);
       lastCmd = Date.now();
-      const a = await app.control("control.chaos", { effect, params, source: "it", ...extra });
+      const a = await app.control("control.chaos", { effect, params, source: "app", ...extra });
       rtt.push(Date.now() - lastCmd);
       return a;
     };
@@ -476,6 +479,22 @@ async function main() {
     const telShow = await waitFeed((m) => m.t === "telemetry.server" && m.d.mode === "show", 3000, fromClean);
     check("telemetry.server: mode show", telShow, telShow?.d);
 
+    // ---------------------------------------------------------------- 2c. источник: владелец — только app, site, director
+    // внешний критик, раунд 0: незнакомый, пустой и иначе написанный source проходил как команда владельца. Донаты в
+    // конфиге поставки выключены (donations.triggerGameplay: false) — такие команды плагин обязан отклонить сам.
+    const tSrc = Date.now();
+    const oddSources = [];
+    for (const source of ["it", undefined, "Donation", "APP"]) {
+      const a = await cmd("taunt", { text: `источник ${source ?? "пустой"}` }, { source });
+      oddSources.push(`${source ?? "∅"}:${a.ok ? "ok" : a.reason}`);
+    }
+    await sleep(800);
+    check(
+      "show: незнакомый, пустой и иначе написанный source — зрители: donations_off, в чат ничего",
+      oddSources.every((r) => r.endsWith(":donations_off")) && !obs.chat.some((c) => c.at >= tSrc && c.text.includes("источник")),
+      oddSources.join(", "),
+    );
+
     // ---------------------------------------------------------------- 3. nemesis
     let tCmd = Date.now();
     const nem = await cmd("nemesis", { kind: "vindicator", donor: "IT_Donor", hpMul: 2 });
@@ -500,7 +519,7 @@ async function main() {
     const nev = await waitFeed((m) => m.t === "chaos.event" && m.d.id === nem.requestId, 2000);
     check(
       "nemesis: chaos.event executed (источник, зритель, цель)",
-      nev && nev.d.status === "executed" && nev.d.effect === "nemesis" && nev.d.source === "it" && nev.d.viewer === "IT_Donor" && nev.d.target === "IT_Donor",
+      nev && nev.d.status === "executed" && nev.d.effect === "nemesis" && nev.d.source === "app" && nev.d.viewer === "IT_Donor" && nev.d.target === "IT_Donor",
       nev?.d,
     );
 

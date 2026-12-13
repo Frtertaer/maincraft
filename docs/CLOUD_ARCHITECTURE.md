@@ -131,14 +131,16 @@ cross-origin isolation), UI берёт два последних тика и и�
 
 ### 5.2 Рукопожатие и сессия
 
-1. Клиент → `hello` `{ proto: "mc-bridge/1", token, role: "app" | "overlay" | "tool", want: ["world","director",…], resume?: {sessionId, lastSeq} }`
+1. Клиент → `hello` `{ proto: "mc-bridge/1", token, role: "operator" | "app" | "overlay" | "tool", want: ["world","director",…], resume?: {sessionId, lastSeq} }`
 2. Сервер → `welcome` `{ sessionId, serverTime, tickRate: 20, channels, keyframeEvery: 100, mode }`, затем `world.keyframe`.
 3. Пинг: `ping`/`pong` каждые 5 с; нет ответа 15 с → разрыв, клиент переподключается с backoff 0.5 → 8 с и `resume`.
 4. Сервер хранит последние 2048 сообщений на канал; `resume` с `lastSeq` в окне → досылка; иначе свежий keyframe.
 
 Аутентификация: `token` — HMAC-SHA256 от `{role, exp}` общим секретом сервера (выдаётся владельцем),
-срок ≤ 24 ч. Роль `overlay` только читает. Роль `app` может отправлять команды из белого списка `control.*`.
-Сырые консольные команды через мост запрещены.
+срок ≤ 24 ч. Роль `overlay` только читает. Роль `app` может отправлять команды из белого списка `control.*`
+(`control.chaos`, `control.director`, `control.bot`), но не `control.mode`. Роль `operator` — то же и `control.mode`:
+режим clean ↔ show меняет только консоль владельца (приложение, show-сервис). Сырые консольные команды через мост
+запрещены.
 
 ### 5.3 Каналы и сообщения
 
@@ -172,7 +174,8 @@ cross-origin isolation), UI берёт два последних тика и и�
 
 - **Offline Sandbox**: тот же протокол, но «сервер» — локальный симулятор в Web Worker (`modules/*`).
   Позволяет тестировать всё без VPS.
-- **Live VPS Bridge**: URL `wss://…` + токен; приложение — клиент `role: "app"`.
+- **Live VPS Bridge**: URL `wss://…` + токен; приложение — клиент `role: "operator"` (с токеном `app` — без смены
+  режима).
 
 ### 5.6 Уточнения реализации (M4.4)
 
@@ -247,7 +250,7 @@ cross-origin isolation), UI берёт два последних тика и и�
 - `control.ack` уходит текущему соединению сессии: команда, начатая до разрыва, подтверждается после `resume`.
 - Хост не ответил за 5 с — `{ok: false, reason: "timeout"}`.
 - Ошибки:
-  - `forbidden` — роль не может управлять;
+  - `forbidden` — роль не может отправить эту команду (`overlay`, `tool` — ничего; `app` — `control.mode`);
   - `clean_mode` — сервер в CLEAN RUN;
   - `bad_mode` — `control.mode` с неизвестным режимом;
   - `rate_limited` — превышена частота;

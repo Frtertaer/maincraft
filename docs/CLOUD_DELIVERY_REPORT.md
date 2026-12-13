@@ -300,8 +300,8 @@ node server-pack/scripts/paper-it.mjs --accept-eula --json paper-it.json
    - домен для Caddy;
    - `docker compose up -d --build`;
    - дождаться `healthy`.
-5. Выпустить токены ролей: `MAINCRAFT_BRIDGE_SECRET=<секрет> node scripts/bridge-token.mjs --role app --ttl 12h`,
-   отдельно для `overlay`.
+5. Выпустить токены ролей: `MAINCRAFT_BRIDGE_SECRET=<секрет> node scripts/bridge-token.mjs --role operator --ttl 12h`
+   (приложение: шоу и режим), отдельно для `overlay`; бэкенду сайта — `app` (без смены режима).
 6. В приложении: «Стрим» → Live VPS → адрес `wss://<домен>/bridge` и токен → «Подключиться».
 7. OBS: browser source оверлея по `STREAM_60FPS_SETUP.md` и чек-лист приёмки на машине стримера (раздел 8 там же).
 8. По желанию — добавить в CI job для `modules/` (`npm test`) и `scripts/check-invariants.mjs`. Для I1 нужна

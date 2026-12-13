@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { BridgeHub } from "../src/hub.js";
 import { PROTO, CLOSE, decode, unpack, utf8Length, WorldState, LIMITS } from "../src/protocol.js";
 
-const TOKENS = { "tok-app": "app", "tok-overlay": "overlay", "tok-tool": "tool" };
+const TOKENS = { "tok-app": "app", "tok-operator": "operator", "tok-overlay": "overlay", "tok-tool": "tool" };
 const verify = (tok) => (TOKENS[tok] ? { ok: true, role: TOKENS[tok] } : { ok: false, reason: "bad_signature" });
 
 function makeHub(opts = {}) {
@@ -355,7 +355,7 @@ test("испорченные сообщения: ответ error, после 10
   assert.equal(hub.clients.size, 1);
 });
 
-test("режим: clean по умолчанию отсекает команды мира до обработчиков; смена — только app, рассылка mode.state", () => {
+test("режим: clean по умолчанию отсекает команды мира до обработчиков; смена — только operator, рассылка mode.state", () => {
   const calls = [];
   const { hub, clock } = makeHub({
     controls: {
@@ -373,8 +373,15 @@ test("режим: clean по умолчанию отсекает команды 
   assert.equal(w.t, "welcome");
   assert.equal(w.d.mode, "clean");
   assert.ok(w.d.channels.includes("mode"), "оверлей читает канал mode");
-  const app = connect(hub, "tok-app");
+  // консоль владельца: operator — app и ещё смена режима
+  const app = connect(hub, "tok-operator");
   assert.equal(app.conn.take()[0].d.mode, "clean");
+  // токен сайта (app) управляет шоу, но режим не трогает
+  const site = connect(hub, "tok-app");
+  assert.ok(site.conn.take()[0].d.channels.includes("control"));
+  send(hub, site.client, "control.mode", { requestId: "s1", mode: "show" });
+  assert.deepEqual(acks(site.conn), [{ requestId: "s1", ok: false, reason: "forbidden" }]);
+  assert.equal(hub.mode, "clean");
 
   send(hub, app.client, "control.chaos", { requestId: "c1", effect: "nemesis" });
   send(hub, app.client, "control.director", { requestId: "d1", intents: [] });
@@ -455,7 +462,7 @@ test("прокси режима: control.mode с обработчиком ухо
     },
   });
   const acks = (conn) => conn.take().filter((m) => m.t === "control.ack").map((m) => m.d);
-  const app = connect(hub, "tok-app");
+  const app = connect(hub, "tok-operator");
   app.conn.take();
   send(hub, app.client, "control.mode", { requestId: "p1", mode: "show" });
   assert.deepEqual(sent, ["show"], "команда ушла обработчику, а не в setMode");

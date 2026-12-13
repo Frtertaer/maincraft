@@ -22,15 +22,18 @@ class DonationPolicyTest {
     }
 
     @Test
-    void viewerSourcesOnly() {
+    void ownerWhitelistEverythingElseIsViewers() {
         assertTrue(DonationPolicy.fromViewers("donation"));
         assertTrue(DonationPolicy.fromViewers("chat"));
         assertTrue(DonationPolicy.fromViewers("vote"));
         assertFalse(DonationPolicy.fromViewers("app"));
         assertFalse(DonationPolicy.fromViewers("site"));
         assertFalse(DonationPolicy.fromViewers("director"));
-        assertFalse(DonationPolicy.fromViewers(null));
-        assertFalse(DonationPolicy.fromViewers("Donation"), "источник сравнивается как есть");
+        // внешний критик, раунд 0: пустой, незнакомый и иначе написанный источник проходили как команда владельца
+        for (String s : new String[] {null, "", " ", "Donation", "APP", "Site", "app ", " site", "director\u0000", "owner",
+                "admin", "console", "webhook", "unknown", "аpp" /* кириллическая «а» */}) {
+            assertTrue(DonationPolicy.fromViewers(s), "не владелец: " + s);
+        }
     }
 
     @Test
@@ -38,10 +41,15 @@ class DonationPolicyTest {
         DonationPolicy off = new DonationPolicy(false, false);
         assertEquals("donations_off", off.refuse("donation"));
         assertEquals("donations_off", off.refuse("chat"));
+        assertEquals("donations_off", off.refuse(null), "пустой источник — зрители");
+        assertEquals("donations_off", off.refuse("Donation"), "регистр не спасает");
+        assertEquals("donations_off", off.refuse("bogus"));
         assertNull(off.refuse("app"), "консоль владельца не трогается");
-        assertNull(off.refuse(null));
+        assertNull(off.refuse("site"));
+        assertNull(off.refuse("director"));
         DonationPolicy on = new DonationPolicy(true, false);
         assertNull(on.refuse("donation"));
+        assertNull(on.refuse(null));
         off.setTriggerGameplay(true);
         assertNull(off.refuse("donation"), "переключение командой");
     }
@@ -58,6 +66,8 @@ class DonationPolicyTest {
         assertEquals(1.5, world.get("hpMul").getAsDouble());
         assertTrue(in.has("text") && in.has("donor"), "исходные параметры целы: ник нужен оверлею");
         assertSame(in, p.worldParams("app", in), "команды владельца — как есть");
+        assertFalse(p.worldParams(null, in).has("donor"), "пустой источник — без ников зрителей");
+        assertFalse(p.worldParams("Site", in).has("text"), "иначе написанный источник — тоже");
         p.setShowTextInWorld(true);
         assertSame(in, p.worldParams("donation", in), "текст в мире разрешён");
     }

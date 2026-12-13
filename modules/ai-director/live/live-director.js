@@ -85,12 +85,12 @@ export class LiveDirector {
    * @param {number} [o.maxAlive]
    * @param {number} [o.stressMobs] стресс: держать на сцене столько мобов вне бюджета (forceSpawn отрядами по 5)
    * @param {import("../../character-engine/src/engine.js").CharacterEngine|null} [o.engine] Система A
-   * @param {boolean} [o.labels] подписи над мобами (дебаг)
+   * @param {boolean} [o.labels] подписи над мобами (дебаг; по умолчанию выключены — видны в эфире)
    * @param {() => number} [o.now] часы, мс
    * @param {object|null} [o.matrix] JSON матрицы контрмер (между сессиями)
    * @param {object|null} [o.nemesis] JSON памяти немезид
    */
-  constructor({ seed, maxAlive = DIRECTOR.maxAlive, stressMobs = 0, engine = null, labels = true, now = () => Date.now(), matrix = null, nemesis = null }) {
+  constructor({ seed, maxAlive = DIRECTOR.maxAlive, stressMobs = 0, engine = null, labels = false, now = () => Date.now(), matrix = null, nemesis = null }) {
     this.seed = String(seed);
     this.maxAlive = maxAlive;
     this.stressMobs = stressMobs;

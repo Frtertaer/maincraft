@@ -69,12 +69,16 @@ export const SESSION_TYPES = Object.freeze(["welcome", "pong", "error"]);
 export const CLIENT_TYPES = Object.freeze(["hello", "ping", "control.chaos", "control.director", "control.bot", "control.mode"]);
 
 /**
- * Роли: что можно читать и какие control.* отправлять. overlay только читает; app управляет;
- * tool читает всё (диагностика, бенчмарки), ничего не отправляет.
+ * Роли: что можно читать и какие control.* отправлять. overlay только читает; app управляет шоу (воздействия,
+ * Директор, бот) — такой токен получает сайт; operator — то же и смена режима clean ↔ show: только консоль владельца
+ * (приложение, show-сервис наверх к плагину). tool читает всё (диагностика, бенчмарки), ничего не отправляет.
+ * Токен сайта (app) не включает SHOW MODE: режим меняет только владелец.
  */
+const APP_WRITE = Object.freeze(["control.chaos", "control.director", "control.bot"]);
 export const ROLES = Object.freeze({
   overlay: Object.freeze({ read: Object.freeze(["world", "bot", "warden", "director", "persona", "chaos", "mode", "donation"]), write: Object.freeze([]) }),
-  app: Object.freeze({ read: CHANNELS, write: Object.freeze(["control.chaos", "control.director", "control.bot", "control.mode"]) }),
+  app: Object.freeze({ read: CHANNELS, write: APP_WRITE }),
+  operator: Object.freeze({ read: CHANNELS, write: Object.freeze([...APP_WRITE, "control.mode"]) }),
   tool: Object.freeze({ read: CHANNELS, write: Object.freeze([]) }),
 });
 

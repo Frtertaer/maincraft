@@ -310,6 +310,7 @@ test("сквозь сервис: подписанный вебхук → оче�
   const service = await startShowService(cfg);
   const exp = Math.floor(Date.now() / 1000) + 600;
   const app = issueToken(API_SECRET, { role: "app", exp, sub: "site" });
+  const operator = issueToken(API_SECRET, { role: "operator", exp, sub: "owner-console" });
   const overlayTok = issueToken(API_SECRET, { role: "overlay", exp });
   const seen = [];
   const overlay = new BridgeClient({ url: service.url, token: overlayTok, role: "overlay", want: ["chaos", "donation", "mode"], onMessage: (m) => seen.push(m) });
@@ -317,7 +318,8 @@ test("сквозь сервис: подписанный вебхук → оче�
   try {
     overlay.start();
     assert.ok(await until(() => service.upstream.open && overlay.state === "open"));
-    assert.equal((await post("/mode", { mode: "show" })).status, 200);
+    assert.equal((await post("/mode", { mode: "show" })).status, 403, "токен сайта (app) режим не меняет");
+    assert.equal((await post("/mode", { mode: "show" }, operator)).status, 200);
     assert.ok(await until(() => service.hub.mode === "show"));
     assert.ok(await until(() => service.donations.pluginFlags()?.triggerGameplay === true), "флаги плагина пришли в телеметрии");
 
@@ -358,7 +360,7 @@ test("сквозь сервис: подписанный вебхук → оче�
 
     // CLEAN RUN: донат виден на оверлее, в плагин не уходит ничего
     const before = plugin.executed.length;
-    assert.equal((await post("/mode", { mode: "clean" })).status, 200);
+    assert.equal((await post("/mode", { mode: "clean" }, operator)).status, 200);
     assert.ok(await until(() => service.hub.mode === "clean"));
     await sendWebhook(hook, HOOK_SECRET, { id: "h-9", user: "Петя", amount: 600, message: "!немезида Гриша" });
     assert.ok(await until(() => seen.some((m) => m.t === "donation.event" && m.d.id === "webhook:h-9")));

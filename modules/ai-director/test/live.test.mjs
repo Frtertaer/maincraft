@@ -8,6 +8,11 @@ import { LiveTerrain, decodeSlice, CELL } from "../live/terrain.js";
 import { SOLID, WATER } from "../src/grid.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
 
+// Пороги времени: жёсткие — только в замере (npm run test:perf, по одному файлу, MAINCRAFT_PERF=1); в общем
+// параллельном прогоне npm test — запас ×10, чтобы ловить поломку, а не соседей по ядрам (внешний критик, раунд 0).
+const PERF = process.env.MAINCRAFT_PERF === "1";
+const budget = (ms) => (PERF ? ms : ms * 10);
+
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 
 /** Срез как у TerrainSlice.toJson(): cls(x, z) → класс, floor(x, z) → абсолютный пол. */
@@ -227,7 +232,7 @@ test("стресс на поддельном Paper: сцена держит 20�
   }
   const st = live.state();
   assert.equal(st.alive, live.alive());
-  assert.ok(st.tickMs.p99 < 10, `тик Директора p99 ${st.tickMs.p99} мс`);
+  assert.ok(st.tickMs.p99 < budget(10), `тик Директора p99 ${st.tickMs.p99} мс`);
   assert.ok(st.stats.events > 0, "удары по стримеру дошли до Директора");
   assert.ok(["scout", "pressure", "peak", "relief"].includes(st.phase));
 });

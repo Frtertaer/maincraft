@@ -6,7 +6,8 @@
  *       новый общий секрет (48 случайных байт, base64url) — положить в окружение сервера
  *       MAINCRAFT_BRIDGE_SECRET (Paper-плагин читает его оттуда же) и никуда не коммитить
  *   MAINCRAFT_BRIDGE_SECRET=... node scripts/bridge-token.mjs --role overlay --ttl 12h [--sub obs]
- *       токен для роли: overlay (только чтение, для OBS), app (управление), tool (диагностика)
+ *       токен для роли: overlay (только чтение, для OBS), app (управление шоу — сайт), operator (то же и смена
+ *       режима clean ↔ show — консоль владельца, приложение), tool (диагностика)
  *   SHOW_API_SECRET=... node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 12h \
  *       --overlay-url http://127.0.0.1:8790
  *       токен show-сервиса (M9) — подписан его секретом; с --overlay-url печатается готовый адрес оверлея для OBS

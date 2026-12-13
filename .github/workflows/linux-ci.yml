@@ -53,6 +53,11 @@ jobs:
         working-directory: modules
         run: npm test
 
+      # пороги времени — отдельно и по одному файлу: в параллельном npm test у них запас ×10
+      - name: Modules — timing (sequential, strict thresholds)
+        working-directory: modules
+        run: npm run test:perf
+
       - name: Scripts — tests (real mineflayer/prismarine libraries)
         run: node --test scripts/test/*.test.mjs
 

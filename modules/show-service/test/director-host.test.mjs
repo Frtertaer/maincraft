@@ -10,6 +10,11 @@ import { BridgeClient } from "../../bridge/src/client.js";
 import { startShowService, configFromEnv } from "../src/index.js";
 import { CELL } from "../../ai-director/live/terrain.js";
 
+// Пороги времени: жёсткие — только в замере (npm run test:perf, по одному файлу, MAINCRAFT_PERF=1); в общем
+// параллельном прогоне npm test — запас ×10, чтобы ловить поломку, а не соседей по ядрам (внешний критик, раунд 0).
+const PERF = process.env.MAINCRAFT_PERF === "1";
+const budget = (ms) => (PERF ? ms : ms * 10);
+
 const BRIDGE_SECRET = "director-test-bridge-secret-0123456789-abcd";
 const API_SECRET = "director-test-api-secret-0123456789-abcdefgh";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -156,7 +161,7 @@ async function fakePaper() {
 
 function tokens() {
   const exp = Math.floor(Date.now() / 1000) + 600;
-  return { app: issueToken(API_SECRET, { role: "app", exp, sub: "site-admin" }), overlay: issueToken(API_SECRET, { role: "overlay", exp }) };
+  return { operator: issueToken(API_SECRET, { role: "operator", exp, sub: "owner-console" }), overlay: issueToken(API_SECRET, { role: "overlay", exp }) };
 }
 
 async function startPair(extraEnv = {}) {
@@ -170,6 +175,7 @@ async function startPair(extraEnv = {}) {
     SHOW_DIRECTOR: "1",
     SHOW_DIRECTOR_SEED: "svc-director-test",
     SHOW_DIRECTOR_STRESS: "12",
+    SHOW_DIRECTOR_LABELS: "1", // подписи проверяются ниже; по умолчанию они выключены (эфир)
     SHOW_DIRECTOR_MAX_ALIVE: "20",
     ...extraEnv,
   });
@@ -178,7 +184,8 @@ async function startPair(extraEnv = {}) {
   const t = tokens();
   const seen = [];
   const overlay = new BridgeClient({ url: service.url, token: t.overlay, role: "overlay", onMessage: (m) => seen.push(m) });
-  const app = new BridgeClient({ url: service.url, token: t.app, role: "app" });
+  // консоль владельца: режим clean ↔ show меняет только роль operator
+  const app = new BridgeClient({ url: service.url, token: t.operator, role: "operator" });
   overlay.start();
   app.start();
   await until(() => overlay.state === "open" && app.state === "open");
@@ -241,10 +248,10 @@ test("Директор сервиса: в CLEAN RUN молчит; SHOW MODE — 
     assert.ok((plugin.st.modes.engage ?? 0) > 0, "кто-то идёт в бой");
     assert.ok(plugin.st.labels.size >= 10 && [...plugin.st.labels.values()].every((l) => l.length <= 40 && l.includes("·")), "подписи над мобами");
     assert.ok(Object.keys(plugin.st.kinds).length >= 3, `виды: ${Object.keys(plugin.st.kinds)}`);
-    assert.ok(h.loopMs.p99 < 15, `цикл Директора p99 ${h.loopMs.p99} мс`);
-    assert.ok(h.lateMs.p99 < 40, `опоздание тика p99 ${h.lateMs.p99} мс`);
+    assert.ok(h.loopMs.p99 < budget(15), `цикл Директора p99 ${h.loopMs.p99} мс`);
+    assert.ok(h.lateMs.p99 < budget(40), `опоздание тика p99 ${h.lateMs.p99} мс`);
     if (process.env.DIRECTOR_TEST_VERBOSE) console.log("director-host", JSON.stringify({ loop: h.loopMs, late: h.lateMs, rtt: h.rttMs }));
-    assert.ok(h.rttMs.p50 < 50, `кадр туда-обратно p50 ${h.rttMs.p50} мс`);
+    assert.ok(h.rttMs.p50 < budget(50), `кадр туда-обратно p50 ${h.rttMs.p50} мс`);
     assert.ok(h.engine.entities >= 10, "личности у Системы A");
 
     // назад в CLEAN RUN: Директор выключается, мобов снимает плагин, кадры прекращаются
@@ -307,11 +314,13 @@ test("LLM висит: цикл Директора не ждёт, реплики 
     assert.ok(seen.some((m) => m.t === "persona.update" && m.d.source === "fallback" && m.d.line), "реплика фолбэка дошла до оверлея");
     // цикл: 20 Гц без провалов, пока запрос висит (дедлайн 300 мс, тайм-аут клиента 2 с — всё внутри окна замера)
     const hz = (loops / elapsed) * 1000;
-    assert.ok(hz > 17 && hz < 23, `частота цикла ${hz.toFixed(1)} Гц`);
-    assert.ok(s.lateMs.p99 < 40, `опоздание тика p99 ${s.lateMs.p99} мс`);
+    // 20 Гц ± 3 в замере; в общем прогоне — лишь «цикл не встал» (ниже 10 Гц он бы ждал LLM)
+    assert.ok(hz > (PERF ? 17 : 10) && hz < 23, `частота цикла ${hz.toFixed(1)} Гц`);
+    assert.ok(s.lateMs.p99 < budget(40), `опоздание тика p99 ${s.lateMs.p99} мс`);
     if (process.env.DIRECTOR_TEST_VERBOSE) console.log("director-host hung llm", JSON.stringify({ hz, loop: s.loopMs, late: s.lateMs }));
+    // не порог времени, а суть: цикл ни разу не ждал LLM (её дедлайн — 300 мс)
     assert.ok(s.lateMs.max < 280, `худшее опоздание ${s.lateMs.max} мс — меньше дедлайна LLM`);
-    assert.ok(s.loopMs.p99 < 15, `цикл p99 ${s.loopMs.p99} мс`);
+    assert.ok(s.loopMs.p99 < budget(15), `цикл p99 ${s.loopMs.p99} мс`);
     assert.equal(s.counts.errors, 0, `ошибок нет (${s.lastError})`);
     assert.ok(plugin.st.mobs.size >= 10, "сцена живёт, пока LLM молчит");
     assert.ok(s.llm && s.llm.provider === "ollama" && s.llm.timeouts >= 1, "статистика клиента LLM в /api/v1/state");
