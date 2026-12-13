@@ -134,3 +134,82 @@ test("мусор и незнакомое не ломают помощника; s
   send({ t: "mode", mode: "clean" });
   assert.equal(hosts[0].o.mode(), "show", "после stop строки не принимаются");
 });
+
+test("config: пауза и снова работа; init с paused не запускает Директора", () => {
+  const { out, hosts, send } = setup();
+  send({ t: "init", cfg: { seed: "p" }, paused: true, mode: "show", link: true });
+  const h = hosts[0];
+  assert.equal(h.started, 0, "init на паузе — хост не запущен");
+  assert.equal(out.find((m) => m.t === "status").d.paused, true);
+  send({ t: "config", paused: false });
+  assert.equal(h.started, 1);
+  send({ t: "config", paused: false });
+  assert.equal(h.started, 1, "повтор — второго запуска нет");
+  send({ t: "config", paused: true });
+  assert.equal(h.stopped, 1);
+  const st = out.filter((m) => m.t === "status").at(-1).d;
+  assert.equal(st.paused, true);
+  assert.equal(st.settings.maxAlive, 30);
+  assert.equal("seed" in st.settings, false, "зерно — только в status хоста");
+  assert.ok(out.some((m) => m.t === "log" && m.line === "Директор: пауза"));
+});
+
+test("config: хост без внутренностей DirectorHost пересоздаётся с новыми настройками, зерно не меняется", () => {
+  const { hosts, send } = setup();
+  send({ t: "init", cfg: { seed: "z", maxAlive: 10 }, mode: "show", link: true });
+  send({ t: "config", cfg: { seed: "чужое", maxAlive: 20, labels: true } });
+  assert.equal(hosts.length, 2);
+  assert.equal(hosts[0].stopped, 1);
+  assert.equal(hosts[1].started, 1);
+  assert.equal(hosts[1].o.cfg.maxAlive, 20);
+  assert.equal(hosts[1].o.cfg.labels, true);
+  assert.equal(hosts[1].o.cfg.seed, "z");
+  send({ t: "config", cfg: { maxAlive: 20, labels: true } });
+  assert.equal(hosts.length, 2, "те же настройки — хост не трогается");
+});
+
+test("config до init — мусор, не падение", () => {
+  const { send, link } = setup();
+  send({ t: "config", paused: true });
+  assert.equal(link.counts.bad, 1);
+});
+
+test("config с настоящим DirectorHost: новая сцена с новыми настройками, матрица и немезиды остаются", async () => {
+  const { DirectorHost } = await import("../../modules/show-service/src/director-host.js");
+  const timers = fakeTimers();
+  const out = [];
+  let host;
+  const link = new SidecarLink({
+    write: (m) => out.push(m),
+    timers,
+    makeLlm: () => null,
+    makeHost: (o) => (host = new DirectorHost({ ...o, timers, now: () => 0 })),
+  });
+  const send = (m) => link.onLine(JSON.stringify(m));
+  send({ t: "init", cfg: { seed: "real", maxAlive: 30, llmDeadlineMs: 1500 }, mode: "show", link: true });
+  // структура, на которую опирается перенастройка: если M16 её поменяет, этот тест покажет
+  assert.equal(typeof host.deactivate, "function");
+  assert.equal(typeof host.newLive, "function");
+  assert.equal(host.cfg.maxAlive, 30);
+  const live0 = host.live;
+  const matrix = live0.matrix;
+  host.active = true; // как будто сцена шла
+  send({ t: "config", cfg: { maxAlive: 12, labels: true, stressMobs: 4, llmDeadlineMs: 900 } });
+  assert.equal(host.cfg.maxAlive, 12);
+  assert.equal(host.cfg.labels, true);
+  assert.equal(host.cfg.stressMobs, 4);
+  assert.equal(host.engine.llmDeadlineMs, 900);
+  assert.equal(host.active, false, "сцена сброшена, в следующем тике соберётся заново");
+  assert.notEqual(host.live, live0);
+  assert.deepEqual(host.live.matrix.toJSON(), matrix.toJSON(), "матрица контрмер перешла в новую сцену");
+  const st = out.filter((m) => m.t === "status").at(-1).d;
+  assert.equal(st.enabled, true);
+  assert.equal(st.stress, 4);
+  assert.deepEqual(st.settings, { labels: true, stressMobs: 4, maxAlive: 12, llmDeadlineMs: 900, llmTimeoutMs: 4000 });
+  send({ t: "config", paused: true });
+  assert.equal(host.running, false);
+  send({ t: "config", paused: false });
+  assert.equal(host.running, true);
+  send({ t: "stop" });
+  assert.equal(host.running, false);
+});

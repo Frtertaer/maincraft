@@ -135,6 +135,14 @@ fn director_from_env(env: &Env, modules: &std::path::Path) -> Result<DirectorCfg
             "CE_LLM_PROVIDER: none, anthropic, openai или ollama".into(),
         ));
     }
+    // помощник падал бы при каждом запуске (LlmClient требует модель): лучше сказать сразу
+    if (provider == "openai" || provider == "ollama")
+        && env.get("CE_LLM_MODEL").is_none_or(|m| m.is_empty())
+    {
+        return Err(ConfigError(format!(
+            "CE_LLM_PROVIDER={provider}: нужна CE_LLM_MODEL (имя модели)"
+        )));
+    }
     let mut child_env: Vec<(String, String)> = Vec::new();
     if provider != "none" {
         for k in LLM_VARS {
@@ -455,11 +463,16 @@ mod tests {
         assert!(d.child_env.is_empty(), "без LLM помощнику не уходит ничего");
         // LLM: только переменные CE_LLM_* и ключ, который они называют
         e.insert("CE_LLM_PROVIDER".into(), "openai".into());
+        assert!(config_from_env(&e).unwrap_err().0.contains("CE_LLM_MODEL"));
+        e.insert("CE_LLM_MODEL".into(), "m".into());
         e.insert("OPENAI_API_KEY".into(), "k".into());
         e.insert("OPUS_API_KEY".into(), "чужой".into());
         let d = config_from_env(&e).unwrap().director.unwrap();
         let keys: Vec<&str> = d.child_env.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, vec!["CE_LLM_PROVIDER", "OPENAI_API_KEY"]);
+        assert_eq!(
+            keys,
+            vec!["CE_LLM_PROVIDER", "CE_LLM_MODEL", "OPENAI_API_KEY"]
+        );
         e.insert("CE_LLM_KEY_ENV".into(), "MAINCRAFT_BRIDGE_SECRET".into());
         assert!(config_from_env(&e)
             .unwrap_err()

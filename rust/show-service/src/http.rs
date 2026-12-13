@@ -514,16 +514,28 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         // режим переключает только operator (протокол моста), app — только воздействия
         let mode = a.role == Role::Operator;
         let keys_read = a.role == Role::Operator && st.keys.enabled();
+        let dir_on = st.cfg.director.is_some();
         let v = json!({
             "ok": true,
             "role": a.role.as_str(),
             "sub": if a.sub.is_empty() { Value::Null } else { Value::String(a.sub.clone()) },
             "exp": a.exp,
             "modeRole": st.cfg.mode_role.as_str(),
-            "can": { "mode": mode, "chaos": control, "overlayKeys": keys_read, "overlayKeysManage": keys_read && st.cfg.overlay_keys_manage },
+            "can": {
+                "mode": mode,
+                "chaos": control,
+                "overlayKeys": keys_read,
+                "overlayKeysManage": keys_read && st.cfg.overlay_keys_manage,
+                "director": dir_on && a.role != Role::Overlay,
+                "directorManage": dir_on && a.role == Role::Operator,
+            },
+            "director": { "enabled": dir_on },
             "overlayKeys": { "enabled": st.keys.enabled(), "manage": st.cfg.overlay_keys_manage },
         });
         return json_response(StatusCode::OK, &v, &cors, false);
+    }
+    if path == "/director" || path == "/director/settings" || path == "/director/restart" {
+        return director_api(&st, req, &path, &cors).await;
     }
     if path == "/overlay-keys" || path == "/overlay-keys/revoke" {
         return overlay_keys_api(&st, req, &path, &cors).await;
@@ -542,6 +554,123 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         &cors,
         head,
     )
+}
+
+// ---------------------------------------------------------------------- ИИ-Директор (веб-панель)
+
+/// GET /director — состояние, настройки и последние действия (роли tool, app, operator; не overlay: адрес оверлея
+/// лежит в OBS). POST /director/settings {paused, labels, stressMobs, maxAlive, llmDeadlineMs, llmTimeoutMs, reset} и
+/// POST /director/restart — только operator. Ключ модели, её адрес, пути и окружение помощника не отдаются.
+async fn director_api(
+    st: &AppState,
+    req: Request,
+    path: &str,
+    cors: &[(HeaderValueName, String)],
+) -> Response {
+    let headers = req.headers().clone();
+    let method = req.method().clone();
+    let a = match auth(st, &headers) {
+        Ok(a) => a,
+        Err((s, r)) => return json_response(s, &json!({"ok": false, "reason": r}), cors, false),
+    };
+    let write = match (&method, path) {
+        (&Method::GET, "/director") => false,
+        (&Method::POST, "/director/settings") | (&Method::POST, "/director/restart") => true,
+        _ => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"ok": false, "reason": "not_found"}),
+                cors,
+                false,
+            )
+        }
+    };
+    let allowed = if write {
+        a.role == Role::Operator
+    } else {
+        a.role != Role::Overlay
+    };
+    if !allowed {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "reason": "forbidden"}),
+            cors,
+            false,
+        );
+    }
+    if !write {
+        let v = ask(st, Query::Director).await;
+        return json_response(StatusCode::OK, &v, cors, false);
+    }
+    if st.cfg.director.is_none() {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "reason": "director_off"}),
+            cors,
+            false,
+        );
+    }
+    let b = match read_json(req.into_body()).await {
+        Ok(b) => b,
+        Err(BodyErr::TooBig) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"ok": false, "reason": "too_big"}),
+                cors,
+                false,
+            )
+        }
+        Err(BodyErr::BadJson) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "reason": "bad_json"}),
+                cors,
+                false,
+            )
+        }
+    };
+    let by = if a.sub.is_empty() {
+        "operator".to_string()
+    } else {
+        a.sub.clone()
+    };
+    let c = if path == "/director/settings" {
+        match crate::director::parse_patch(&b) {
+            Ok(patch) => RestControl::DirectorSettings { patch, by },
+            Err((reason, field)) => {
+                let mut v = json!({"ok": false, "reason": reason});
+                if !field.is_empty() {
+                    v["field"] = field.into();
+                }
+                return json_response(StatusCode::BAD_REQUEST, &v, cors, false);
+            }
+        }
+    } else {
+        RestControl::DirectorRestart { by }
+    };
+    if !allow(st, &a.key) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"ok": false, "reason": "rate_limited"}),
+            cors,
+            false,
+        );
+    }
+    let (tx, rx) = oneshot::channel();
+    let ack = if st.ev.send(Ev::Control { c, reply: tx }).is_ok() {
+        rx.await
+            .unwrap_or_else(|_| json!({"ok": false, "reason": "service_error"}))
+    } else {
+        json!({"ok": false, "reason": "service_error"})
+    };
+    let status = if ack.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+        StatusCode::OK
+    } else if ack.get("reason").and_then(|r| r.as_str()) == Some("director_off") {
+        StatusCode::NOT_FOUND
+    } else {
+        status_for_ack(&ack)
+    };
+    json_response(status, &ack, cors, false)
 }
 
 // ---------------------------------------------------------------------- ключи оверлея (веб-панель)
