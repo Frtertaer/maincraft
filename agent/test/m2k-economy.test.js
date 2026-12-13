@@ -297,6 +297,14 @@ function physicsTick(bot, mcData) {
   return physics;
 }
 
+// A jump-step goto lands mid-air: mineflayer's own tick keeps simulating, but
+// the test drives physics manually, so settle the last jump before the next
+// onGround-gated dig.
+function settleOnGround(bot, mcData, maxTicks = 60) {
+  for (let tick = 0; tick < maxTicks && bot.entity.onGround !== true; tick += 1) physicsTick(bot, mcData);
+  return bot.entity.onGround === true;
+}
+
 // Real movement: control.forward with a yaw toward the target, one physics
 // tick at a time. No position assignment.
 function walkTo(bot, mcData, target, { range = 0.75, maxTicks = 240, maxVertical = 1.2, ignoreY = false, trace = null, jump = false } = {}) {
@@ -1320,4 +1328,268 @@ test("m2k2 #4 a 300ms crafts slot update is a success and exits before the resyn
   const before = countInventory(bot, "stone_pickaxe");
   const gain = await awaitCraftSlotGain(bot, "stone_pickaxe", before, 120);
   assert.equal(gain, 0, "a missing slot is not invented");
+});
+
+// ---------------------------------------------------------------------------
+// m2k3 #1 — a nearby covered ore is exposed through 1-2 safe stone blockers
+// instead of `no visible face` (run #18B: 129,30,95 from 128,30,96)
+// ---------------------------------------------------------------------------
+test("m2k3 #1 a fully covered ore one block away is cut after 1-2 safe blockers", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  // Solid stone everywhere; only the bot's own 1x2 pocket is air. The ore at
+  // 129,30,95 is fully encased, exactly the #18B refusal cell.
+  world.fill(125, 133, 26, 35, 91, 100, "stone");
+  world.fill(128, 128, 30, 31, 96, 96, "air");
+  world.setBlock(129, 30, 95, "iron_ore");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [128.5, 30, 96.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+    ],
+  });
+  const server = installFakeServer(bot);
+  const ore = bot.blockAt(new Vec3(129, 30, 95));
+  assert.equal(ore?.name, "iron_ore");
+  assert.equal(findVisibleDigFace(bot, ore), null, "the encased ore has no open face at selection");
+  const found = findSafeIronOre(bot, 32, {});
+  assert.ok(found?.position, "the covered nearby ore is still a legal target");
+  assert.deepEqual([found.position.x, found.position.y, found.position.z], [129, 30, 95]);
+
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(129, 30, 95) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", `${result.reason}:${result.message}`);
+  assert.equal(result.reason, "mine-iron-ore", `no no-visible-face beat: ${result.reason}:${result.message}`);
+  assert.equal(bot.blockAt(new Vec3(129, 30, 95))?.name, "air", "the ore is really cut");
+  const oreStrikes = server.starts.filter((strike) => strike.pos.x === 129 && strike.pos.y === 30 && strike.pos.z === 95);
+  const blockerStrikes = server.starts.filter((strike) => !(strike.pos.x === 129 && strike.pos.y === 30 && strike.pos.z === 95));
+  assert.equal(oreStrikes.length, 1, `exactly one ore strike: ${JSON.stringify(server.starts.map((s) => s.pos))}`);
+  assert.ok(blockerStrikes.length >= 1 && blockerStrikes.length <= 2, `1-2 safe blockers: ${blockerStrikes.length}`);
+  assert.equal(server.starts.every((strike) => strike.onGround === true), true, "every blocker cut starts grounded");
+  assert.equal(server.starts.every((strike) => strike.held === "stone_pickaxe"), true, "the stone pick owns every cut");
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+});
+
+test("m2k3 #1 a Cheb=3 ore behind two stones is opened by a 1x2 approach cut", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(117, 127, 26, 35, 91, 101, "stone");
+  world.fill(120, 121, 30, 31, 96, 96, "air");
+  world.setBlock(123, 30, 96, "iron_ore");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [120.5, 30, 96.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 })],
+  });
+  const server = installFakeServer(bot);
+  const ore = bot.blockAt(new Vec3(123, 30, 96));
+  assert.equal(ore?.name, "iron_ore");
+  assert.equal(findVisibleDigFace(bot, ore), null, "two stones cover the ore");
+
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(123, 30, 96) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", `${result.reason}:${result.message}`);
+  assert.equal(result.reason, "mine-iron-ore", `${result.reason}:${result.message}`);
+  assert.equal(bot.blockAt(new Vec3(123, 30, 96))?.name, "air", "the ore behind the wall is cut");
+  assert.equal(bot.blockAt(new Vec3(122, 30, 96))?.name, "air", "the foot blocker is opened");
+  assert.ok(Number(server.starts.length) <= 4, `at most 3 blockers + the ore: ${server.starts.length}`);
+  assert.equal(server.starts.every((strike) => strike.held === "stone_pickaxe"), true, "the stone pick owns every cut");
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+});
+
+test("m2k3 #1 water/lava beside every in-reach blocker refuses the opening with zero cuts", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(117, 127, 26, 35, 91, 101, "stone");
+  world.fill(120, 121, 30, 31, 96, 96, "air");
+  world.setBlock(124, 30, 96, "iron_ore");
+  // The three in-reach blockers all have a fluid face: line (122,31,96) has
+  // water above, line (122,30,96) water below and the west face (123,30,96)
+  // lava below. The top face (124,31,96) has water to its east.
+  world.setBlock(122, 32, 96, "water");
+  world.setBlock(122, 29, 96, "water");
+  world.setBlock(123, 29, 96, "lava");
+  world.setBlock(125, 31, 96, "water");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [120.5, 30, 96.5],
+    inventory: [item(registry, "stone_pickaxe")],
+  });
+  const server = installFakeServer(bot);
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(124, 30, 96) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.status, "blocked", `${result.reason}:${result.message}`);
+  assert.match(String(result.message), /no visible face/, `${result.reason}:${result.message}`);
+  assert.equal(server.starts.length, 0, "no blocker and no ore is cut when a fluid covers the line");
+  assert.equal(bot.blockAt(new Vec3(124, 30, 96))?.name, "iron_ore", "the ore is untouched");
+});
+
+// ---------------------------------------------------------------------------
+// m2k3 #2 — dy=+5 ore is refused at target selection, not as no-visible-face
+// ---------------------------------------------------------------------------
+test("m2k3 #2 an ore at dy=+5 is rejected before selection while dy=+2 stays legal", () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(126, 135, 13, 25, 39, 48, "stone");
+  // 130,21,43 from feet 129,16,44 is the run #18B dy=+5 refusal.
+  world.setBlock(130, 21, 43, "iron_ore");
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [129.5, 16, 44.5],
+    inventory: [item(registry, "stone_pickaxe")],
+  });
+  assert.equal(findSafeIronOre(bot, 32, {}), null, "the dy=+5 ore is not selected and never reaches guardedDig");
+
+  // Control: the same stone with a dy=+2 ore still returns a target.
+  world.setBlock(131, 18, 44, "iron_ore");
+  const found = findSafeIronOre(bot, 32, {});
+  assert.ok(found?.position, "a dy=+2 ore remains a legal nearby target");
+  assert.equal(found.position.y, 18);
+  assert.equal(world.getBlock(130, 21, 43)?.name, "iron_ore", "the refused dy=+5 ore is untouched");
+});
+
+// ---------------------------------------------------------------------------
+// m2k3 #3 — one ascendIronBandStep call climbs 4+ stairs on the two-pick
+// reserve, stops on water, and never adds a spare craft
+// ---------------------------------------------------------------------------
+test("m2k3 #3 one ascent call climbs 4+ stairs with two whole stone picks and no extra craft", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(2, 14, 12, 27, 1, 10, "stone");
+  world.fill(5, 5, 16, 17, 5, 5, "air");
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [5.5, 16, 5.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "stone_pickaxe"),
+      item(registry, "cobblestone", 8),
+    ],
+  });
+  installFakeServer(bot);
+
+  const state = seedIronTunnelState([{ x: 5, y: 16, z: 5 }]);
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, {
+        range: action.range ?? 0.75,
+        maxTicks: 300,
+        jump: action.y > Math.floor(bot.entity.position.y),
+      });
+      if (walked.ok) settleOnGround(bot, mcData);
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ascendIronBandStep(bot, run.ctx, { x: 5, y: 16, z: 5 }, state.memory.ironTunnel, { targetY: 22 });
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", `${result.reason}:${result.message}`);
+  assert.equal(result.reason, "ascend-iron-band", `${result.reason}:${result.message}`);
+  assert.ok(bot.entity.position.y >= 20, `4+ stairs in one call: y=${bot.entity.position.y} (${result.message})`);
+  assert.equal(run.actions.filter((action) => action.type === "craft").length, 0, "262 pick uses need no pre-craft");
+});
+
+test("m2k3 #3 the batched ascent stops at water instead of cutting through it", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(2, 14, 12, 27, 1, 10, "stone");
+  world.fill(5, 5, 16, 17, 5, 5, "air");
+  world.fill(2, 14, 20, 20, 1, 10, "water");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [5.5, 16, 5.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "stone_pickaxe")],
+  });
+  installFakeServer(bot);
+  const state = seedIronTunnelState([{ x: 5, y: 16, z: 5 }]);
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, {
+        range: action.range ?? 0.75,
+        maxTicks: 300,
+        jump: action.y > Math.floor(bot.entity.position.y),
+      });
+      if (walked.ok) settleOnGround(bot, mcData);
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  await ascendIronBandStep(bot, run.ctx, { x: 5, y: 16, z: 5 }, state.memory.ironTunnel, { targetY: 22 });
+  run.control.release(run.token);
+
+  assert.ok(bot.entity.position.y < 20, `the ascent stops below the water plane: y=${bot.entity.position.y}`);
+  assert.equal(world.getBlock(5, 20, 5)?.name, "water", "the water plane is never cut");
+});
+
+// ---------------------------------------------------------------------------
+// m2k3 #4 — with two coal banked, the whole raw remainder is mined before the
+// first smelt instead of a 7-8 ore partial batch and a mid-trip craft
+// ---------------------------------------------------------------------------
+test("m2k3 #4 two coal plus a nearby vein mine the remaining ore before any smelt", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 6, 17, 24, -2, 6, "stone");
+  world.fill(0, 1, 20, 21, 0, 0, "air");
+  world.setBlock(2, 20, 0, "iron_ore");
+  world.setBlock(1, 20, 2, "furnace");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 20, 0.5],
+    offhand: item(registry, "shield"),
+    inventory: [
+      item(registry, "iron_ingot", 1),
+      item(registry, "raw_iron", 7),
+      item(registry, "coal", 2),
+      item(registry, "stone_pickaxe"),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  installFakeServer(bot);
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await equipmentStep(bot, run.ctx);
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", `${result.reason}:${result.message}`);
+  assert.equal(result.reason, "mine-iron-ore", `the partial batch is deferred: ${result.reason}:${result.message}`);
+  assert.equal(run.actions.some((action) => action.type === "smelt"), false, "no furnace batch starts before the full remainder");
+  assert.equal(bot.blockAt(new Vec3(2, 20, 0))?.name, "air", "the nearby ore is mined instead of smelted");
 });

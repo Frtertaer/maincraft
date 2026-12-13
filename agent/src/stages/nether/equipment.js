@@ -445,7 +445,7 @@ export function findSafeCoalOre(bot, maxDistance = 32, state = null) {
     COAL_ORE_RE,
     maxDistance,
     state,
-    (hit) => validSafeOre(bot, COAL_ORE_RE, hit) && safeOreCell(bot, hit),
+    (hit) => validSafeOre(bot, COAL_ORE_RE, hit) && safeOreCell(bot, hit) && oreHeightSelectable(bot, hit),
     exposedOreScore
   );
 }
@@ -577,6 +577,21 @@ const DROP_VACUUM_FAIL_MAX = 128;
 // canDig=false gotos into rock.
 const APPROACH_TUNNEL_MAX_STEPS = 3;
 const APPROACH_TUNNEL_REACH_SLACK = 2.2;
+// m2k3: run #18B filed 17 `no visible face` refusals on ore within four blocks
+// (129,30,95 from 128,30,96 was one block away). A nearby vein is exposed with
+// a bounded 1x2 cut of up to three safe stone/dirt blockers instead of being
+// blacklisted; water/lava/null beside any blocker still refuses the opening.
+const ORE_APPROACH_MAX_CHEB = 4;
+const ORE_APPROACH_MAX_DY = 2;
+const ORE_APPROACH_MAX_BLOCKERS = 3;
+const NEARBY_ORE_RE = /^(iron_ore|deepslate_iron_ore|coal_ore|deepslate_coal_ore)$/;
+// m2k3: settle the ascent pick reserve before the first stair. Run #18B paid a
+// 25s craft detour at y=53 because the pre-climb check only asked for "some
+// pick"; >= 180 uses is enough, below it exactly the two-pick reserve is made.
+const ASCENT_PICK_PRESTART_MAX_Y = 32;
+const ASCENT_PICK_RESERVE_MIN_USES = 180;
+const ASCENT_PICK_RESERVE_TARGET_USES = 200;
+const ASCENT_PICK_WHOLE_USES = 131;
 // m1u: reachable iron outranks the hunt for the five-coal reserve. m2a: one
 // coal is already a full batch (cap 8, IRON_SMELT_BATCH_MAX 8), so a single
 // banked coal must outrank another coal hunt instead of waiting for two —
@@ -592,6 +607,11 @@ const IRON_TUNNEL_STEP_RANGE = 0.75;
 const IRON_TUNNEL_STEP_TIMEOUT_MS = 3500;
 const IRON_TUNNEL_PICK_MIN_USES = 8;
 const IRON_SMELT_BATCH_MAX = 8;
+// m2k3: the two-piece kit is 15 raw iron. With both coal banked that whole
+// remainder is one trip; the furnace only starts early when no open vein is
+// selectable.
+const IRON_FULL_TRIP_MIN_COAL = 2;
+const IRON_FULL_TRIP_MAX_RAW = 15;
 const JUNK_DROP_COOLDOWN_MS = 15000;
 const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
@@ -771,6 +791,33 @@ function oreApproachReady(bot, block) {
   if (distance <= CAN_DIG_REACH) return true;
   if (distance > CAN_DIG_REACH + ORE_SHORT_PASS_BLOCKS) return false;
   return digStandCandidates(bot, cell).length > 0;
+}
+
+// m2k3: an ore more than two blocks above/below the bot's feet is not a
+// same-trip target. Run #18B kept selecting 130,21,43 (dy=+5) and then filed
+// it as `no visible face`; the height is now refused before a target is
+// chosen, unless an already-open dry stand inside dig reach proves a route.
+function oreHeightSelectable(bot, block) {
+  const p = block?.position;
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!p || !me) return false;
+  const dy = Math.abs(Math.floor(Number(p.y)) - me.y);
+  if (dy <= ORE_APPROACH_MAX_DY) return true;
+  const cell = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  if (![cell.x, cell.y, cell.z].every(Number.isFinite)) return false;
+  return cellCenterDistance(bot, cell) <= CAN_DIG_REACH && digStandCandidates(bot, cell).length > 0;
+}
+
+// The nearby-ore exposure only owns targets inside a short 1x2 pass: Chebyshev
+// <= 4 horizontally and |dy| <= 2 from the feet.
+function oreNearbyEnough(bot, block) {
+  const p = block?.position;
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!p || !me) return false;
+  const dx = Math.abs(Math.floor(Number(p.x)) - me.x);
+  const dy = Math.abs(Math.floor(Number(p.y)) - me.y);
+  const dz = Math.abs(Math.floor(Number(p.z)) - me.z);
+  return dx <= ORE_APPROACH_MAX_CHEB && dz <= ORE_APPROACH_MAX_CHEB && dy <= ORE_APPROACH_MAX_DY;
 }
 
 // m2k #6: a dry-drop strike belongs to one vein/cluster, not to the whole
@@ -1624,6 +1671,7 @@ export function findSafeIronOre(bot, maxDistance = 32, state = null) {
   const accept = (hit) => {
     if (!hit?.position) return false;
     if (memory && ironOreBlacklisted(memory, hit.position)) return false;
+    if (!oreHeightSelectable(bot, hit)) return false;
     if (!validSafeOre(bot, IRON_ORE_RE, hit)) return false;
     return ironOreDepthOk(bot, hit);
   };
@@ -3571,6 +3619,15 @@ function ascendHeadroomPlan(bot, cur) {
   return { ok: true, dig: 1, cell: overhead };
 }
 
+// m2k3: an opened head cell under full sky light is the surface — stop the
+// batch there instead of carving an unnecessary extra stair.
+function ascentSurfaceReached(bot, cur) {
+  const head = blockAt(bot, cur.x, cur.y + 1, cur.z);
+  if (!head || !isAirBlock(head)) return false;
+  const light = Number(head.skyLight);
+  return Number.isFinite(light) && light >= 15;
+}
+
 async function clearAscendHeadroom(bot, ctx, cur) {
   const plan = ascendHeadroomPlan(bot, cur);
   if (!plan.ok) return plan;
@@ -3694,6 +3751,13 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   const targetY = Number.isFinite(Number(options.targetY)) ? Number(options.targetY) : IRON_ASCEND_TARGET_Y;
   const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, targetY - me.y));
   if (shift < 1) return null;
+  // m2k3: the climb reserve is settled before the first stair, never in the
+  // middle of it (run #18B paid the craft detour at y=53). Two whole stone
+  // picks are enough; only a real shortfall crafts the missing count.
+  if (Number(me.y) <= ASCENT_PICK_PRESTART_MAX_Y) {
+    const reserve = await ensureAscentStonePickReserve(bot, ctx);
+    if (reserve) return reserve;
+  }
   const cur = { x: me.x, y: me.y, z: me.z };
   markIronTunnelVisited(memory, cur);
   noteIronTunnelTrail(memory, cur);
@@ -3702,6 +3766,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   let placed = 0;
   let lastFailure = null;
   let interruptedOre = null;
+  let surfaced = false;
   const failures = [];
 
   while (advanced < shift) {
@@ -3774,9 +3839,11 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
       markIronTunnelVisited(memory, foot, dir);
       noteIronTunnelTrail(memory, foot);
       movedStep = true;
+      if (ascentSurfaceReached(bot, cur)) surfaced = true;
       break;
     }
     if (!movedStep) break;
+    if (surfaced) break;
     interruptedOre = computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
     if (interruptedOre?.position) break;
     if (junkDropDue(bot, ctx)) break;
@@ -4246,6 +4313,25 @@ function stonePickTotalUses(bot) {
   );
 }
 
+function stonePickCount(bot) {
+  return inventoryItems(bot).filter(
+    (item) => normalizeName(item?.name) === "stone_pickaxe" && pickRemainingUses(item) > 0
+  ).length;
+}
+
+// m2k3: settle the ascent reserve before the first stair — two whole stone
+// picks are enough (>= 180 uses), and a shortfall crafts only the missing
+// picks, never a fresh pair on top of a working one (run #18B carried six).
+async function ensureAscentStonePickReserve(bot, ctx) {
+  const uses = stonePickTotalUses(bot);
+  if (uses >= ASCENT_PICK_RESERVE_MIN_USES) return null;
+  if (!stonePickCraftPossible(bot)) return null;
+  const held = Math.min(STONE_PICK_CRAFT_BATCH, stonePickCount(bot));
+  const exactCount = Math.max(1, STONE_PICK_CRAFT_BATCH - held);
+  const targetUses = Math.max(ASCENT_PICK_RESERVE_TARGET_USES, uses + exactCount * ASCENT_PICK_WHOLE_USES);
+  return await ensureStonePickaxeStep(bot, ctx, targetUses, { stoneOnly: true, exactCount });
+}
+
 const MINE_REACH = 4.2;
 
 // m2k2: mineflayer's `digFace === "raycast"` only probes the centre of the
@@ -4272,7 +4358,7 @@ const DIG_FACE_ENUM_VECTORS = new Map([
   [4, new Vec3(-1, 0, 0)],
   [5, new Vec3(1, 0, 0)],
 ]);
-const SAFE_DIG_BLOCKER_RE = /^(stone|granite|diorite|andesite|deepslate|tuff|calcite|netherrack|basalt|smooth_basalt|blackstone|cobblestone|cobbled_deepslate|dirt)$/;
+const SAFE_DIG_BLOCKER_RE = /^(stone|granite|diorite|andesite|deepslate|tuff|calcite|netherrack|basalt|smooth_basalt|blackstone|cobblestone|cobbled_deepslate|dirt|gravel)$/;
 
 function digEyeVector(bot) {
   const eye = eyePosition(bot);
@@ -4343,6 +4429,49 @@ function blockerNeighbourHazard(bot, block) {
     if (PROBE_UNSAFE_RE.test(normalizeName(neighbour.name))) return true;
   }
   return false;
+}
+
+// m2k3: the blocking cells between the eye and a nearby ore. Sight-line cells
+// come first (they are the actual obstruction), then the ore's own face
+// neighbours; every candidate is a loaded ordinary stone/dirt block, all six
+// of its neighbours are loaded and lava/water-free, and only an in-reach cell
+// qualifies. At most three of these are cut before the vein is refused.
+function nearbyOreBlockers(bot, oreBlock) {
+  const p = oreBlock?.position;
+  const eye = digEyeVector(bot);
+  if (!p || !eye) return [];
+  const target = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return [];
+  const end = new Vec3(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+  const seen = new Set();
+  const candidates = [];
+  const consider = (x, y, z, line) => {
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (x === target.x && y === target.y && z === target.z) return;
+    const block = blockAt(bot, x, y, z);
+    if (!block || isAirBlock(block)) return;
+    if (!SAFE_DIG_BLOCKER_RE.test(normalizeName(block.name))) return;
+    if (blockerNeighbourHazard(bot, block)) return;
+    const cell = { x, y, z };
+    const reach = cellCenterDistance(bot, cell);
+    if (!(reach <= MINE_REACH)) return;
+    candidates.push({ block, cell, line, reach });
+  };
+  const steps = Math.max(1, Math.ceil(eye.distanceTo(end) / 0.2));
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    consider(
+      Math.floor(eye.x + (end.x - eye.x) * t),
+      Math.floor(eye.y + (end.y - eye.y) * t),
+      Math.floor(eye.z + (end.z - eye.z) * t),
+      true
+    );
+  }
+  for (const [dx, dy, dz] of SIX_NEIGHBOR_DIRS) consider(target.x + dx, target.y + dy, target.z + dz, false);
+  candidates.sort((a, b) => Number(b.line) - Number(a.line) || a.reach - b.reach);
+  return candidates;
 }
 
 // The one solid block whose removal opens the first real sight line to the
@@ -4483,6 +4612,42 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
               await bot.lookAt?.(reopened.hitPos, true).catch(() => {});
               return await strike(refreshed, reopened.faceVec);
             }
+          }
+        }
+      }
+      // m2k3: a nearby vein whose face is covered by ordinary rock gets up to
+      // three sight-line/face blockers opened with the stone pick, each with
+      // its six neighbours re-proved loaded and water/lava-free. The first
+      // reopened face ends the exposure and the ore is cut immediately; a line
+      // that still needs rock cut after the budget stays refused.
+      if (options.clearBlocker !== false && NEARBY_ORE_RE.test(normalizeName(live.name)) && oreNearbyEnough(bot, live)) {
+        // The opening is stone-pick work only: without a usable stone pick the
+        // reserved iron pick must not touch this rock, so the ore stays refused.
+        const stone = bestStonePick(bot);
+        const attempted = new Set();
+        for (let cut = 0; stone && pickRemainingUses(stone) > 0 && cut < ORE_APPROACH_MAX_BLOCKERS; cut += 1) {
+          const candidates = nearbyOreBlockers(bot, live).filter(
+            (entry) => !attempted.has(`${entry.cell.x},${entry.cell.y},${entry.cell.z}`)
+          );
+          if (!candidates.length) break;
+          const next = candidates[0];
+          attempted.add(`${next.cell.x},${next.cell.y},${next.cell.z}`);
+          const blockerPick = await equipCheapestPickForBlock(bot, ctx, next.block.name);
+          if (!blockerPick) break;
+          const cleared = await digBlockDirect(bot, ctx, next.cell, next.block, {
+            ...options,
+            clearBlocker: false,
+            timeoutMs: Math.min(budget, 8000),
+          });
+          if (!cleared.ok && !isAirBlock(blockAt(bot, next.cell.x, next.cell.y, next.cell.z))) break;
+          const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
+          if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
+          const reopened = findVisibleDigFace(bot, refreshed);
+          if (reopened) {
+            const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
+            if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
+            await bot.lookAt?.(reopened.hitPos, true).catch(() => {});
+            return await strike(refreshed, reopened.faceVec);
           }
         }
       }
@@ -4975,7 +5140,7 @@ async function ensureFreeCraftSlot(bot, ctx) {
   return inventoryFreeSlots(bot) >= 1;
 }
 
-async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false, depth = 0 } = {}) {
+async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false, depth = 0, exactCount = null } = {}) {
   if (stoneOnly) {
     if (stonePickTotalUses(bot) >= minUses) return null;
   } else if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) {
@@ -4983,6 +5148,10 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   }
   if (!stonePickCraftPossible(bot)) return null;
   const craftOptions = { depth: Math.max(0, Number(depth) || 0) + 1 };
+  const wantedPicks = exactCount != null
+    ? Math.max(1, Math.min(STONE_PICK_CRAFT_BATCH, Math.floor(Number(exactCount)) || 1))
+    : null;
+  const sticksNeeded = wantedPicks != null ? Math.max(2, wantedPicks * 2) : 2;
   // m2k #7: the whole chain is walked in one beat — planks -> sticks -> table
   // (when the world has none) -> pickaxe — with a junk toss whenever the bag
   // has no free slot. Run #17 @21:38:51 held four logs, zero planks and zero
@@ -4992,7 +5161,7 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   const worldTable = findWorldCraftingTable(bot, 16);
   const needsTable = !worldTable?.position && countExact(bot, "crafting_table") < 1;
   let planks = countInventoryRegex(bot, /_planks$/);
-  if (countExact(bot, "stick") < 2) {
+  if (countExact(bot, "stick") < sticksNeeded) {
     const missingPlanks = Math.max(0, 2 - planks) + (needsTable ? 4 : 0);
     if (missingPlanks > 0) {
       const plankName = plankCraftFromLog(bot);
@@ -5018,7 +5187,7 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
       }
     }
   }
-  if (countExact(bot, "stick") < 2) return null;
+  if (countExact(bot, "stick") < sticksNeeded) return null;
   // The table step itself stays inside craftEquipmentItem: it first tries an
   // already-reachable bench, then ensureCraftingTable crafts/places/reclaims
   // one. What m2k fixes is the wood arithmetic before that call — the table's
@@ -5028,7 +5197,13 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   // bench trip on two picks when the bench can pay for them. Seven visits in
   // run #9 all came from honest 131-use wear, but each visit re-placed and
   // reclaimed the table; batching halves that overhead.
-  const batch = countAny(null, bot, COBBLE_INPUTS) >= 6 && countExact(bot, "stick") >= 4 ? STONE_PICK_CRAFT_BATCH : 1;
+  const cobble = countAny(null, bot, COBBLE_INPUTS);
+  const wantedBatch = wantedPicks != null
+    ? wantedPicks
+    : cobble >= 6 && countExact(bot, "stick") >= 4
+      ? STONE_PICK_CRAFT_BATCH
+      : 1;
+  const batch = Math.max(1, Math.min(wantedBatch, Math.max(1, Math.floor(cobble / 3))));
   if (!(await ensureFreeCraftSlot(bot, ctx))) {
     return blocked("no free inventory slot for the stone pickaxe", { reason: "craft-pickaxe-failed" });
   }
@@ -5129,11 +5304,23 @@ async function overworldIronArmorStep(bot, ctx) {
     }
   }
 
-  const smelt = await smeltIronIfPossible(bot, ctx, deficit, plan.nextPieceCost || 1, plan);
-  if (smelt && !smelt.unmet) return smelt;
-  if (smelt?.unmet === "fuel" && coalNeed > 0) {
-    const coal = findSafeCoalOre(bot, 32, ctx.state);
-    if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
+  // m2k3: in the iron band with two coal banked, the whole raw remainder is
+  // gathered before the first batch. Run #18B smelted a 7-8 ore partial load,
+  // crafted a piece mid-trip and had to re-open the tunnel for the rest; only
+  // a real shortage of a nearby/open vein may start the furnace early.
+  const fullTripGather =
+    plan.ironNeed > 0 &&
+    plan.coalsInBag >= IRON_FULL_TRIP_MIN_COAL &&
+    plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW &&
+    Math.floor(Number(bot?.entity?.position?.y)) <= IRON_TUNNEL_MAX_Y;
+  let ore = fullTripGather ? findSafeIronOre(bot, 32, ctx.state) : null;
+  if (!ore?.position) {
+    const smelt = await smeltIronIfPossible(bot, ctx, deficit, plan.nextPieceCost || 1, plan);
+    if (smelt && !smelt.unmet) return smelt;
+    if (smelt?.unmet === "fuel" && coalNeed > 0) {
+      const coal = findSafeCoalOre(bot, 32, ctx.state);
+      if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore");
+    }
   }
 
   const pickaxe = await ensureStonePickaxeStep(bot, ctx);
@@ -5142,7 +5329,7 @@ async function overworldIronArmorStep(bot, ctx) {
   // m2k #1/#5: the only iron that may be mined is the arithmetic gap. When
   // ironNeed is 0 this branch cannot even select a vein, and the 4m tunnel
   // scan below runs in pure coal mode instead.
-  let ore = plan.ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
+  if (!ore) ore = plan.ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (ore?.position) {
     const junkDrop = await dropJunkIfNeeded(bot, ctx);
     if (junkDrop) return junkDrop;
