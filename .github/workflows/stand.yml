@@ -2,7 +2,8 @@ name: Stand (docker compose)
 
 # Стенд stand/docker-compose.yml целиком на раннере GitHub: образы Paper 1.21.1-133 с плагином MaincraftBridge
 # (сборка плагина с JUnit — внутри образа) и Rust show-сервиса, запуск через stand.sh, сквозной тест
-# stand/e2e/stand-e2e.mjs с ботом Mineflayer, перезапуском Paper, архивом и восстановлением мира.
+# stand/e2e/stand-e2e.mjs с ботом Mineflayer, перезапуском Paper, архивом и восстановлением мира, затем
+# stand/e2e/backup-e2e.mjs: архивы по расписанию, хранение, падение Paper с испорченным миром и автовосстановление.
 # Отдельно — тот же тест с заменителем плагина на Node (без Minecraft) и shellcheck.
 #
 # Мир плоский и временный (том удаляется в конце), всё слушает только 127.0.0.1; 25565, 80 и 443 не заняты.
@@ -40,8 +41,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: shellcheck stand.sh
-        run: shellcheck stand/stand.sh
+      - name: shellcheck stand.sh, world.sh and its test
+        run: shellcheck stand/stand.sh stand/backup/world.sh stand/e2e/world-test.sh
+
+      - name: World backups and restore without Docker (stand/backup/world.sh)
+        run: bash stand/e2e/world-test.sh
 
       - name: Settings (fresh secrets)
         working-directory: stand
@@ -67,9 +71,9 @@ jobs:
         run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml down -v || true
 
   paper:
-    name: Stand with live Paper 1.21.1 — plugin, Rust service, panel API, overlay, backup
+    name: Stand with live Paper 1.21.1 — plugin, Rust service, panel API, overlay, scheduled backups and restore
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
@@ -83,15 +87,20 @@ jobs:
         working-directory: agent
         run: npm ci
 
-      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot)
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot, backups every 30 s, keep 4)
         working-directory: stand
         run: |
           ./stand.sh init --accept-eula
-          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' .env
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' \
+            -e 's/^BACKUP_INTERVAL=.*/BACKUP_INTERVAL=30s/' -e 's/^BACKUP_KEEP=.*/BACKUP_KEEP=4/' .env
+          grep -E '^(BACKUP_INTERVAL|BACKUP_KEEP|AUTO_RESTORE)=' .env
 
+      # одна повторная попытка: Gradle и cargo качают зависимости из Maven Central и crates.io, и разовый ответ
+      # «не найдено» от зеркала роняет сборку (так было на 2230260 с org.jetbrains:annotations:24.1.0, при том что
+      # тот же образ в соседнем задании собрался). Ошибка сборки дважды подряд по-прежнему валит задание
       - name: Build images (Paper + plugin with JUnit, Rust service)
         working-directory: stand
-        run: docker compose build
+        run: docker compose build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; docker compose build; }
 
       - name: Image sizes
         run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
@@ -129,14 +138,20 @@ jobs:
       - name: End-to-end with live Paper
         run: node stand/e2e/stand-e2e.mjs --json "$RUNNER_TEMP/stand-paper.json"
 
-      - name: Clean stop (Paper saves and exits with 0)
+      - name: World backups with live Paper (schedule, retention, crash with a broken level.dat, restore, rollback --world)
+        run: node stand/e2e/backup-e2e.mjs --json "$RUNNER_TEMP/stand-backup.json"
+
+      - name: Clean stop (backup service and Paper exit with 0, Paper saves)
         working-directory: stand
         run: |
-          docker compose stop paper
+          docker compose stop backup paper
           docker compose logs --no-color paper | tail -n 5
-          code="$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq paper)")"
-          echo "paper exit code: $code"
-          test "$code" = 0
+          docker compose logs --no-color backup | tail -n 5
+          for s in backup paper; do
+            code="$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$s")")"
+            echo "$s exit code: $code"
+            test "$code" = 0
+          done
 
       - name: Logs
         if: always()
@@ -150,6 +165,7 @@ jobs:
           name: stand-paper-report
           path: |
             ${{ runner.temp }}/stand-paper.json
+            ${{ runner.temp }}/stand-backup.json
             ${{ runner.temp }}/stand-logs.txt
           if-no-files-found: ignore
           retention-days: 14
@@ -186,7 +202,7 @@ jobs:
 
       - name: Build images (Paper + plugin with JUnit, Rust service with Node for the Director)
         working-directory: stand
-        run: $DC build
+        run: $DC build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; $DC build; }
 
       - name: Image sizes
         run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'

@@ -5,14 +5,17 @@
 #   ./stand.sh up                        собрать образы и запустить; ждать, пока show-сервис увидит плагин
 #   ./stand.sh down                      остановить (тома с миром и ключами остаются)
 #   ./stand.sh status                    контейнеры и /api/v1/health
-#   ./stand.sh logs [paper|show|caddy]   журнал (-f)
+#   ./stand.sh logs [paper|show|backup|caddy]   журнал (-f)
 #   ./stand.sh token <operator|app|overlay|tool> [ttl] [sub]    токен API (по умолчанию 12h)
 #   ./stand.sh overlay-url               адрес оверлея для OBS на 24 ч
 #   ./stand.sh console <команда>         команда в консоль Paper (ответ — в ./stand.sh logs paper)
-#   ./stand.sh backup                    архив мира в томе и копия в stand/backups/
-#   ./stand.sh restore <архив.tar.gz>    вернуть мир из архива (сервер останавливается на время)
+#   ./stand.sh backup                    архив мира сейчас: в томе и копия в stand/backups/
+#   ./stand.sh backups                   архивы в томе (и по расписанию) и в stand/backups/, итог последнего
+#   ./stand.sh pull-backups              скопировать архивы из тома в stand/backups/ (для копии на другую машину)
+#   ./stand.sh restore [latest|имя|файл] вернуть мир (Paper останавливается на время): latest или без аргумента —
+#                                        последний целый архив в томе; имя — архив из тома; файл — архив на хосте
 #   ./stand.sh update                    архив, git pull, сборка новой версии, запуск; прошлая версия остаётся
-#   ./stand.sh rollback                  вернуть образы прошлой версии (мир — ./stand.sh restore)
+#   ./stand.sh rollback [--world]        вернуть образы прошлой версии; --world — и мир из архива перед update
 #
 # Переменные: STAND_WAIT (сек, ожидание плагина в up/update, по умолчанию 300).
 set -euo pipefail
@@ -104,47 +107,81 @@ cmd_token() {
   compose exec -T show maincraft-show "${args[@]}"
 }
 
-cmd_backup() {
-  compose exec -T paper /opt/maincraft/entrypoint.sh backup
-  local last
-  last="$(compose exec -T paper sh -c 'ls -1 /data/backups/maincraft-*.tar.gz | tail -n 1')"
-  last="${last//$'\r'/}"
-  [[ -n "$last" ]] || die "архив не найден в /data/backups"
-  mkdir -p backups
-  compose cp "paper:$last" "backups/$(basename "$last")"
-  log "копия на хосте: stand/backups/$(basename "$last")"
-  # на хосте храним столько же архивов, сколько в томе
+world() { # stand/backup/world.sh в контейнере Paper: в работающем — exec, в остановленном — run
+  if compose ps --status running --services 2>/dev/null | grep -qx paper; then
+    compose exec -T paper bash /opt/stand/world.sh "$@"
+  else
+    compose run --rm --no-deps -T --entrypoint bash paper /opt/stand/world.sh "$@"
+  fi
+}
+
+host_keep() { # на хосте храним столько же архивов, сколько в томе
   local keep all
   keep="$(envget BACKUP_KEEP | grep . || echo 7)"
   mapfile -t all < <(ls -1 backups/maincraft-*.tar.gz 2>/dev/null)
   if ((${#all[@]} > keep)); then rm -f -- "${all[@]:0:${#all[@]}-keep}"; fi
 }
 
+LAST_BACKUP=""
+cmd_backup() {
+  local name
+  # под тем же замком, что и архивы по расписанию: два архива сразу не идут
+  name="$(compose exec -T paper bash /opt/stand/world.sh backup manual)"
+  name="${name//$'\r'/}"
+  [[ "$name" =~ ^maincraft-[0-9]{8}-[0-9]{6}\.tar\.gz$ ]] || die "архив не сделан: ./stand.sh logs paper"
+  mkdir -p backups
+  compose cp "paper:/data/backups/$name" "backups/$name"
+  log "архив: $name, копия на хосте: stand/backups/$name"
+  LAST_BACKUP="$name"
+  host_keep
+}
+
+cmd_backups() {
+  world list
+  echo "копии на хосте (stand/backups):"
+  local f
+  for f in backups/maincraft-*.tar.gz; do
+    if [[ -f "$f" ]]; then printf '  %s\n' "${f#backups/}"; fi
+  done
+}
+
+cmd_pull_backups() {
+  local names n copied=0
+  names="$(world list | sed -n 's/^  \(maincraft-[0-9]\{8\}-[0-9]\{6\}\.tar\.gz\) .*/\1/p')"
+  mkdir -p backups
+  for n in $names; do
+    [[ -f "backups/$n" ]] && continue
+    compose cp "paper:/data/backups/$n" "backups/$n"
+    copied=$((copied + 1))
+  done
+  host_keep
+  log "скопировано в stand/backups: $copied"
+}
+
 cmd_restore() {
-  local file="${1:-}"
-  [[ -f "$file" ]] || die "нужен архив: ./stand.sh restore backups/maincraft-….tar.gz"
-  file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
-  # список целиком, без grep -q в конвейере: с pipefail ранний выход grep обрывает tar (SIGPIPE) и проверка лжёт
-  local list
-  list="$(tar -tzf "$file")" || die "архив не читается: $file"
-  grep -q '^world/level.dat$' <<< "$list" || die "в архиве нет world/level.dat — это не архив ./stand.sh backup"
-  log "останавливаю Paper и возвращаю мир из $file"
-  compose stop paper
-  # архив идёт через stdin (файл на хосте закрыт для uid сервера в контейнере) и сначала распаковывается рядом:
-  # старый мир удаляется только после того, как новый целиком на диске
-  local rc=0
-  compose run --rm --no-deps -T --entrypoint bash paper -c '
-    set -euo pipefail
-    cd /data
-    rm -rf .restore && mkdir .restore
-    tar -xzf - -C .restore
-    test -f .restore/world/level.dat
-    rm -rf world world_nether world_the_end
-    cp -a .restore/. /data/
-    rm -rf .restore
-    ls -d world*' < "$file" || rc=$?
-  compose up -d paper
-  ((rc == 0)) || die "восстановление не удалось (код $rc), Paper запущен снова. Если ошибка случилась до замены мира, прежний мир не тронут"
+  local src="${1:-latest}" file="" rc=0 used=""
+  if [[ -f "$src" ]]; then
+    file="$(cd "$(dirname "$src")" && pwd)/$(basename "$src")"
+    # список целиком, без grep -q в конвейере: с pipefail ранний выход grep обрывает tar (SIGPIPE) и проверка лжёт
+    local list
+    list="$(tar -tzf "$file")" || die "архив не читается: $file"
+    grep -q '^world/level.dat$' <<< "$list" || die "в архиве нет world/level.dat — это не архив ./stand.sh backup"
+  elif [[ "$src" != latest && ! "$src" =~ ^maincraft-[0-9]{8}-[0-9]{6}\.tar\.gz$ ]]; then
+    die "нет файла $src. Архив: latest, имя из ./stand.sh backups или файл на хосте"
+  fi
+  log "останавливаю Paper и архивы по расписанию, возвращаю мир из ${file:-$src}"
+  compose stop backup paper
+  # проверка и распаковка — в stand/backup/world.sh: прежний мир заменяется только после того, как новый целиком
+  # на диске, и остаётся в /data/.pre-restore до следующего восстановления. Файл с хоста идёт через stdin
+  # (он закрыт для uid сервера в контейнере)
+  if [[ -n "$file" ]]; then
+    used="$(compose run --rm --no-deps -T --entrypoint bash paper /opt/stand/world.sh restore - < "$file")" || rc=$?
+  else
+    used="$(compose run --rm --no-deps -T --entrypoint bash paper /opt/stand/world.sh restore "$src")" || rc=$?
+  fi
+  compose up -d paper backup
+  ((rc == 0)) || die "восстановление не удалось (код $rc), Paper запущен снова с прежним миром"
+  log "мир возвращён из ${file:-${used//$'\r'/}}; прежний — в томе, /data/.pre-restore"
   wait_ready
 }
 
@@ -161,6 +198,7 @@ cmd_update() {
     log "архив мира перед обновлением"
     cmd_backup
   fi
+  local prev_backup="$LAST_BACKUP"
   git -C "$HERE" pull --ff-only
   new_rev="$(current_rev)"
   if [[ "$new_rev" == "$prev_rev" && "$prev_tag" != local ]]; then
@@ -169,30 +207,48 @@ cmd_update() {
   fi
   # сначала сборка, потом запись тега: если сборка упала, работает прежняя версия
   STAND_TAG="$new_rev" compose build
-  printf 'PREV_REV=%s\nPREV_TAG=%s\n' "$prev_rev" "$prev_tag" > "$STATE"
+  printf 'PREV_REV=%s\nPREV_TAG=%s\nPREV_BACKUP=%s\n' "$prev_rev" "$prev_tag" "$prev_backup" > "$STATE"
   envset STAND_TAG "$new_rev"
   compose up -d
   if ! wait_ready; then
-    log "новая версия $new_rev не поднялась. Вернуть прошлую: ./stand.sh rollback"
+    log "новая версия $new_rev не поднялась. Вернуть прошлую: ./stand.sh rollback (с миром: ./stand.sh rollback --world)"
     exit 1
   fi
   log "обновлено: $prev_rev → $new_rev. Откат: ./stand.sh rollback"
 }
 
 cmd_rollback() {
+  local world=0
+  case "${1:-}" in
+    --world) world=1 ;;
+    '') ;;
+    *) die "rollback [--world]" ;;
+  esac
   [[ -f "$STATE" ]] || die "нет $STATE: откатывать не на что (он пишется в ./stand.sh update)"
-  local PREV_REV="" PREV_TAG=""
+  local PREV_REV="" PREV_TAG="" PREV_BACKUP=""
   # shellcheck disable=SC1090
   source "$STATE"
   [[ -n "$PREV_TAG" ]] || die "в $STATE нет PREV_TAG"
   docker image inspect "maincraft-show:$PREV_TAG" "maincraft/paper-bridge:$PREV_TAG" >/dev/null 2>&1 ||
     die "образов версии $PREV_TAG нет (docker image prune?) — соберите её: git checkout $PREV_REV && ./stand.sh up"
+  if ((world)); then
+    [[ -n "$PREV_BACKUP" ]] || die "в $STATE нет архива перед обновлением (Paper тогда не работал): ./stand.sh restore <архив>"
+  fi
   envset STAND_TAG "$PREV_TAG"
   compose up -d --no-build
-  wait_ready || true
+  if ((world)); then
+    # копия на хосте переживает ротацию архивов в томе; если её нет — тот же архив из тома
+    if [[ -f "backups/$PREV_BACKUP" ]]; then cmd_restore "backups/$PREV_BACKUP"; else cmd_restore "$PREV_BACKUP"; fi
+  else
+    wait_ready || true
+  fi
   log "работают образы версии $PREV_TAG (коммит $PREV_REV). Файлы стенда в git — прежние;"
   log "если менялся docker-compose.yml: git checkout $PREV_REV && ./stand.sh up"
-  log "мир не откатывается сам: ./stand.sh restore stand/backups/<архив перед обновлением>"
+  if ((world)); then
+    log "мир — из архива перед обновлением: $PREV_BACKUP"
+  else
+    log "мир не откатывался. С миром: ./stand.sh rollback --world${PREV_BACKUP:+ (архив $PREV_BACKUP)}"
+  fi
 }
 
 case "${1:-}" in
@@ -201,7 +257,8 @@ case "${1:-}" in
   down) compose down ;;
   status)
     compose ps
-    if curl -fsS --max-time 3 "$(show_url)/api/v1/health"; then echo; else log "show-сервис не отвечает"; fi ;;
+    if curl -fsS --max-time 3 "$(show_url)/api/v1/health"; then echo; else log "show-сервис не отвечает"; fi
+    printf 'последний архив мира: %s\n' "$(world last 2>/dev/null | tr -d '\r' || echo неизвестно)" ;;
   logs) shift; compose logs -f --tail 200 "$@" ;;
   token) shift; cmd_token "$@" ;;
   overlay-url)
@@ -210,8 +267,10 @@ case "${1:-}" in
     compose exec -T show maincraft-show token --role overlay --ttl 24h --overlay-url "$base" ;;
   console) shift; [[ $# -gt 0 ]] || die "нужна команда"; compose exec -T paper /opt/maincraft/entrypoint.sh console "$@" ;;
   backup) cmd_backup ;;
+  backups) cmd_backups ;;
+  pull-backups) cmd_pull_backups ;;
   restore) shift; cmd_restore "$@" ;;
   update) cmd_update ;;
-  rollback) cmd_rollback ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  rollback) shift; cmd_rollback "$@" ;;
+  *) sed -n '2,20p' "$HERE/$(basename "$0")" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
