@@ -158,3 +158,93 @@ jobs:
         if: always()
         working-directory: stand
         run: docker compose down -v || true
+
+  director:
+    name: Stand with live Paper 1.21.1 and the AI Director (Rust service + Node sidecar, LLM stub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DC: docker compose -f docker-compose.yml -f e2e/compose.director.yml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot for the test)
+        working-directory: agent
+        run: npm ci
+
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot)
+        working-directory: stand
+        run: |
+          ./stand.sh init --accept-eula
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' .env
+
+      - name: Build images (Paper + plugin with JUnit, Rust service with Node for the Director)
+        working-directory: stand
+        run: $DC build
+
+      - name: Image sizes
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
+
+      - name: Flat test world (server.properties before the first start)
+        working-directory: stand
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint bash paper -c 'cat > /data/server.properties' <<'PROPS'
+          server-port=25565
+          online-mode=false
+          enforce-secure-profile=false
+          difficulty=normal
+          max-players=4
+          view-distance=6
+          simulation-distance=6
+          level-type=minecraft\:flat
+          generate-structures=false
+          spawn-protection=0
+          motd=Maincraft stand CI director
+          enable-rcon=false
+          enable-query=false
+          PROPS
+
+      - name: Up (Paper, show-service with SHOW_DIRECTOR=1, LLM stub)
+        working-directory: stand
+        run: $DC up -d
+
+      - name: Director end-to-end with live Paper
+        run: node stand/e2e/director-e2e.mjs --json "$RUNNER_TEMP/stand-director.json"
+
+      - name: Clean stop (show-service and its sidecar exit with 0, Paper saves and exits with 0)
+        working-directory: stand
+        run: |
+          $DC stop show paper
+          $DC logs --no-color show | tail -n 15
+          for s in show paper; do
+            code="$(docker inspect -f '{{.State.ExitCode}}' "$($DC ps -aq "$s")")"
+            echo "$s exit code: $code"
+            test "$code" = 0
+          done
+
+      - name: Logs
+        if: always()
+        working-directory: stand
+        run: $DC logs --no-color --tail 600 > "$RUNNER_TEMP/stand-director-logs.txt" 2>&1 || true
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-director-report
+          path: |
+            ${{ runner.temp }}/stand-director.json
+            ${{ runner.temp }}/stand-director-logs.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: $DC down -v || true

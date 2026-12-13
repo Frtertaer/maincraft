@@ -32,6 +32,11 @@ SHOW_MEM=256m                # сервис и помощник вместе
 
 Директор работает только в SHOW MODE; в CLEAN RUN сервис не пропускает ни одного его кадра (см. `rust/README.md`).
 
+Тонкая настройка (пусто — значения сервиса): `SHOW_DIRECTOR_SEED`, `SHOW_DIRECTOR_MAX_ALIVE`, `SHOW_DIRECTOR_STRESS`,
+`SHOW_DIRECTOR_LABELS`, `SHOW_LLM_DEADLINE_MS`, `SHOW_LLM_TIMEOUT_MS`. Реплики мобов через модель: `CE_LLM_PROVIDER`
+(`anthropic`, `openai` или `ollama`), `CE_LLM_MODEL`, при необходимости `CE_LLM_BASE_URL`, ключ — в `OPUS_API_KEY` или
+`OPENAI_API_KEY`. Ключ получает только помощник Директора; без провайдера мобы говорят заготовленными репликами.
+
 ## Требования к VPS
 
 - Ubuntu 22.04/24.04 или Debian 12, x86_64.
@@ -222,6 +227,15 @@ node stand/e2e/stand-e2e.mjs --json /tmp/stand-e2e.json
 ```sh
 docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml up -d --build show paper
 node e2e/stand-e2e.mjs --fake --no-restart
+```
+
+С ИИ-Директором — отдельный тест (`e2e/director-e2e.mjs`): Директор ведёт мобов на живом Paper, реагирует на
+изменённые блоки и смерти мобов, переживает падение помощника и перезапуск Paper. Модель реплик в нём — заглушка
+`e2e/llm-stub.mjs` (без ключа и сети), настоящую модель он не проверяет. В CI это задание `director`.
+
+```sh
+docker compose -f docker-compose.yml -f e2e/compose.director.yml up -d --build
+node e2e/director-e2e.mjs --json /tmp/director-e2e.json
 ```
 
 ## Частые проблемы

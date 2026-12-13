@@ -62,6 +62,20 @@ services:
       SHOW_DONATIONS: "0"
       SHOW_DIRECTOR: ${SHOW_DIRECTOR:-0}
       SHOW_DIRECTOR_SEED: ${SHOW_DIRECTOR_SEED:-show}
+      # пусто — значения по умолчанию сервиса (rust/README.md, «ИИ-Директор»)
+      SHOW_DIRECTOR_LABELS: ${SHOW_DIRECTOR_LABELS:-}
+      SHOW_DIRECTOR_STRESS: ${SHOW_DIRECTOR_STRESS:-}
+      SHOW_DIRECTOR_MAX_ALIVE: ${SHOW_DIRECTOR_MAX_ALIVE:-}
+      SHOW_LLM_DEADLINE_MS: ${SHOW_LLM_DEADLINE_MS:-}
+      SHOW_LLM_TIMEOUT_MS: ${SHOW_LLM_TIMEOUT_MS:-}
+      # реплики мобов через модель (пусто — без модели). Ключ помощник получает только из переменной, которую
+      # называет CE_LLM_KEY_ENV (по умолчанию OPUS_API_KEY или OPENAI_API_KEY); секреты сервиса — никогда
+      CE_LLM_PROVIDER: ${CE_LLM_PROVIDER:-}
+      CE_LLM_BASE_URL: ${CE_LLM_BASE_URL:-}
+      CE_LLM_MODEL: ${CE_LLM_MODEL:-}
+      CE_LLM_KEY_ENV: ${CE_LLM_KEY_ENV:-}
+      OPUS_API_KEY: ${OPUS_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     ports:
       - "127.0.0.1:${SHOW_PORT:-8792}:8792"
     volumes:
