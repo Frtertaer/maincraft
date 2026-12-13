@@ -4,6 +4,10 @@
 #   install -m 600 rust/show-service/.env.example /etc/maincraft/show-rust.env   # заполнить
 #   cp rust/deploy/maincraft-show.service /etc/systemd/system/ && systemctl daemon-reload
 #   systemctl enable --now maincraft-show
+# Веб-панель: http://127.0.0.1:8792/panel. Чтобы выдавать адреса оверлея из панели, в show-rust.env:
+#   SHOW_OVERLAY_KEYS_FILE=/var/lib/maincraft-show/overlay-keys
+#   SHOW_OVERLAY_KEYS_MANAGE=1
+# (каталог создаёт StateDirectory ниже; /etc/maincraft для службы только для чтения).
 # Слушает 127.0.0.1:8792 (SHOW_HTTP_PORT); Paper, его мир и порт 25565 не трогает.
 [Unit]
 Description=Maincraft show-service (Rust): bridge to Paper, REST + WS API v1, OBS overlay
@@ -44,6 +48,9 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
 ReadOnlyPaths=/opt/maincraft-show /etc/maincraft
+# /var/lib/maincraft-show, режим 0700: файл ключей оверлея, если им управляет панель
+StateDirectory=maincraft-show
+StateDirectoryMode=0700
 MemoryMax=128M
 CPUQuota=50%
 TasksMax=64

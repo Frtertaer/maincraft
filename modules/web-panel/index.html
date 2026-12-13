@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http: https:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Maincraft — панель управления</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <noscript>Панели нужен JavaScript.</noscript>
+
+    <!-- Вход: токен хранится только в памяти вкладки (или на устройстве, если владелец так выбрал), не в адресе -->
+    <main id="login" class="login" hidden>
+      <form id="login-form" class="card login-card" autocomplete="off">
+        <h1>Maincraft</h1>
+        <p class="muted">Панель управления show-сервисом</p>
+        <label for="login-token">Токен</label>
+        <input id="login-token" name="token" type="password" spellcheck="false" autocomplete="off" required placeholder="токен роли operator или app" />
+        <details id="login-more">
+          <summary>Другой сервер</summary>
+          <label for="login-base">Адрес сервиса</label>
+          <input id="login-base" name="base" type="url" spellcheck="false" placeholder="пусто — этот же сайт" />
+        </details>
+        <label class="check"><input id="login-remember" type="checkbox" /> Запомнить на этом устройстве</label>
+        <p id="login-error" class="error" role="alert"></p>
+        <button type="submit" class="primary" id="login-submit">Войти</button>
+        <p class="hint">Токен выпускается на сервере: <code>maincraft-show token --role operator --ttl 12h --sub panel</code></p>
+      </form>
+    </main>
+
+    <div id="app" hidden>
+      <header class="top">
+        <div class="brand">Maincraft</div>
+        <div id="mode-badge" class="mode-badge" data-mode="unknown">…</div>
+        <div id="link" class="link" data-state="connecting"><span class="dot"></span><span id="link-text">подключение…</span></div>
+        <div class="spacer"></div>
+        <div id="who" class="who"></div>
+        <button id="logout" type="button" class="ghost">Выйти</button>
+      </header>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <main class="grid">
+        <section class="card" id="card-mode" aria-labelledby="h-mode">
+          <h2 id="h-mode">Режим</h2>
+          <div class="mode-now">
+            <div id="mode-big" class="mode-big" data-mode="unknown">…</div>
+            <div id="mode-since" class="muted"></div>
+          </div>
+          <p class="muted small">CLEAN RUN — честное прохождение: Директор, донаты и воздействия выключены. SHOW MODE — шоу со зрителями.</p>
+          <div class="row" id="mode-buttons">
+            <button type="button" class="mode-btn" data-target="clean">CLEAN RUN</button>
+            <button type="button" class="mode-btn" data-target="show">SHOW MODE</button>
+          </div>
+          <div id="mode-confirm" class="confirm" hidden>
+            <span id="mode-confirm-text"></span>
+            <button type="button" id="mode-yes" class="primary">Переключить</button>
+            <button type="button" id="mode-no" class="ghost">Отмена</button>
+          </div>
+          <p id="mode-note" class="muted small"></p>
+        </section>
+
+        <section class="card" id="card-status" aria-labelledby="h-status">
+          <h2 id="h-status">Сервер</h2>
+          <dl id="status-list" class="kv"></dl>
+        </section>
+
+        <section class="card wide" id="card-donations" aria-labelledby="h-don">
+          <h2 id="h-don">Донаты</h2>
+          <div id="don-off" class="notice" hidden></div>
+          <div id="don-on" hidden>
+            <dl id="don-stats" class="kv kv-row"></dl>
+            <div id="don-queue"></div>
+          </div>
+          <h3>История</h3>
+          <div class="table-wrap">
+            <table id="don-table">
+              <thead>
+                <tr><th>Время</th><th>Зритель</th><th>Сумма</th><th>Что</th><th>Сообщение</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="don-empty" class="muted small">Донатов пока нет.</p>
+        </section>
+
+        <section class="card" id="card-overlay" aria-labelledby="h-ovl">
+          <h2 id="h-ovl">Адрес оверлея для OBS</h2>
+          <p id="ovl-note" class="muted small"></p>
+          <ul id="ovl-list" class="keys"></ul>
+          <form id="ovl-form" class="row" hidden>
+            <input id="ovl-name" type="text" spellcheck="false" placeholder="имя, например obs" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" required />
+            <button type="submit" class="primary">Выдать адрес</button>
+          </form>
+          <div id="ovl-new" class="newkey" hidden>
+            <p><strong>Новый адрес.</strong> Он показан один раз: вставьте его в OBS Browser Source (1920×1080, 60 FPS).</p>
+            <div class="row">
+              <input id="ovl-url" type="text" readonly spellcheck="false" />
+              <button type="button" id="ovl-copy">Копировать</button>
+              <button type="button" id="ovl-hide" class="ghost">Скрыть</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" id="card-chaos" aria-labelledby="h-chaos">
+          <h2 id="h-chaos">Воздействие</h2>
+          <form id="chaos-form">
+            <label for="chaos-effect">Что</label>
+            <select id="chaos-effect">
+              <option value="taunt">Насмешка</option>
+              <option value="nemesis">Немезида</option>
+              <option value="menace_surge">Волна угрозы</option>
+              <option value="warden_lure">Приманка Вардена</option>
+              <option value="inventory_curse">Проклятие инвентаря</option>
+              <option value="boss_mutation">Мутация босса</option>
+            </select>
+            <div class="field" data-field="text"><label for="chaos-text">Текст</label><input id="chaos-text" maxlength="120" /></div>
+            <div class="field" data-field="kind">
+              <label for="chaos-kind">Моб</label>
+              <select id="chaos-kind"><option>zombie</option><option>skeleton</option><option>spider</option><option>creeper</option><option>husk</option></select>
+            </div>
+            <div class="field" data-field="donor"><label for="chaos-donor">Подпись (ник)</label><input id="chaos-donor" maxlength="32" /></div>
+            <div class="field" data-field="amount"><label for="chaos-amount">Сила, ₽</label><input id="chaos-amount" type="number" min="0" step="1" value="300" /></div>
+            <div class="field" data-field="variant">
+              <label for="chaos-variant">Вариант</label>
+              <select id="chaos-variant"><option value="rotten_food">еда гниёт</option><option value="shuffle_hotbar">перемешать хотбар</option></select>
+            </div>
+            <div class="field" data-field="archetype">
+              <label for="chaos-archetype">Характер</label>
+              <select id="chaos-archetype"><option>berserker</option><option>stalker</option><option>food_hunter</option></select>
+            </div>
+            <div class="field" data-field="duration"><label for="chaos-duration">Длительность, с</label><input id="chaos-duration" type="number" min="1" max="600" value="30" /></div>
+            <p id="chaos-note" class="muted small"></p>
+            <button type="submit" class="primary" id="chaos-send">Отправить</button>
+          </form>
+        </section>
+
+        <section class="card wide" id="card-events" aria-labelledby="h-ev">
+          <h2 id="h-ev">События</h2>
+          <div id="ev-filters" class="chips"></div>
+          <ol id="ev-list" class="events"></ol>
+          <p id="ev-empty" class="muted small">Событий пока нет.</p>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./panel.js"></script>
+  </body>
+</html>

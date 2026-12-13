@@ -761,3 +761,10 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
   - CLEAN RUN: no-op.
   - Флаги плагина, отмена очереди при переходе в CLEAN RUN, антиспам, фильтр, подписи, 429, обрыв DonationAlerts.
   - Итоги — `docs/CLOUD_DELIVERY_REPORT.md` §10.5.
+
+## 10. Веб-панель
+
+`modules/web-panel/` — страница управления для владельца: режим CLEAN/SHOW, статус, донаты, лента событий,
+воздействия и адреса оверлея. Без сборки, без CDN, токен — только в заголовке. Rust-сервис раздаёт её по
+`/panel`; Node-сервис — по `/m/web-panel/index.html` (там видны донаты, но нет выдачи адресов оверлея).
+Запуск, nginx и что проверено — `modules/web-panel/README.md`.

@@ -65,6 +65,23 @@ SHOW_API_SECRET=… maincraft-show token --role app --ttl 12h --sub site
 SHOW_API_SECRET=… maincraft-show token --role operator --ttl 12h --sub owner
 ```
 
+## Веб-панель
+
+Сервис раздаёт панель управления: `http://127.0.0.1:8792/panel` (редирект на `/m/web-panel/index.html`).
+Панель — одна страница без сборки и без внешних CDN: режим CLEAN/SHOW, статус сервиса, плагина и шоу,
+лента событий, воздействия, адреса оверлея. Вход — токеном, он уходит только в заголовке `Authorization`.
+
+```sh
+# токен панели: смена режима, воздействия, адреса оверлея
+SHOW_API_SECRET=… maincraft-show token --role operator --ttl 12h --sub panel
+```
+
+Чтобы выдавать и отзывать постоянные адреса оверлея прямо из панели, нужны `SHOW_OVERLAY_KEYS_FILE`
+(файл, куда сервису можно писать) и `SHOW_OVERLAY_KEYS_MANAGE=1`. В файле лежат только хеши.
+API: `GET /api/v1/whoami`, `GET|POST /api/v1/overlay-keys`, `POST /api/v1/overlay-keys/revoke`
+(`openapi-v1.yaml`). Донатов в Rust-сервисе пока нет: панель говорит об этом и умеет смотреть их в Node-сервисе.
+Подробности — `modules/web-panel/README.md`.
+
 Служба systemd: `deploy/maincraft-show.service`. Порядок установки описан в начале файла. Там же:
 
 - лимиты MemoryMax=128M и CPUQuota=50%;
@@ -81,8 +98,8 @@ Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rus
 ## Проверки
 
 ```sh
-cd rust && cargo test                                   # 21 модульный тест
-cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 12 тестов совместимости
+cd rust && cargo test                                   # 22 модульных теста
+cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 15 тестов совместимости
 ```
 
 `compat/service.compat.test.mjs` — те же 6 сценариев, что `modules/show-service/test/service.test.mjs`, но сервис
@@ -100,6 +117,9 @@ cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mj
 - токены CLI, которые принимает Node;
 - SIGTERM: клиентам 1001, выход с кодом 0;
 - OpenAPI.
+
+`compat/panel.compat.test.mjs` проверяет API веб-панели: `whoami`, выдачу и отзыв ключей, режим только чтения.
+DOM-тест самой панели против живого сервиса: `modules/web-panel/test/panel.e2e.mjs` (нужен jsdom, см. его README).
 
 Нагрузка: `show-service/load/load.mjs` — мост 20 Гц, оверлеи, REST, воздействия и переподключения против бинарника или
 Docker-образа с лимитами compose. Результаты и найденные проблемы — `show-service/load/RESULTS.md`.

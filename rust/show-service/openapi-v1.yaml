@@ -108,12 +108,104 @@ paths:
         "429": { $ref: "#/components/responses/Ack" }
         "503": { $ref: "#/components/responses/Ack" }
         "504": { $ref: "#/components/responses/Ack" }
+  /api/v1/whoami:
+    get:
+      summary: Кто этот токен и что ему можно (только Rust-сервис; для веб-панели и сайта)
+      responses:
+        "200":
+          description: Роль, sub, срок и права
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WhoAmI" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/overlay-keys:
+    get:
+      summary: Долгие ключи оверлея — имя и первые 8 знаков хеша (только operator, только Rust-сервис)
+      description: Ключи не восстанавливаются, в файле только их SHA-256. 404 keys_off — не задан SHOW_OVERLAY_KEYS_FILE.
+      responses:
+        "200":
+          description: Список
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, manage, keys]
+                properties:
+                  ok: { type: boolean }
+                  manage: { type: boolean, description: "SHOW_OVERLAY_KEYS_MANAGE=1: можно выдавать и отзывать через API" }
+                  keys:
+                    type: array
+                    items: { type: object, properties: { name: { type: string }, fp: { type: string, example: 3fa2c19b } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "404": { $ref: "#/components/responses/Ack" }
+    post:
+      summary: Выдать долгий ключ оверлея (только operator и SHOW_OVERLAY_KEYS_MANAGE=1)
+      description: Ключ возвращается один раз; в файл пишется только хеш. 2 запроса в секунду на токен.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", example: obs }
+      responses:
+        "200":
+          description: Ключ и путь для OBS
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  name: { type: string }
+                  key: { type: string, example: ovk_… }
+                  path: { type: string, example: "/overlay?token=ovk_…" }
+        "400": { $ref: "#/components/responses/Ack" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "404": { $ref: "#/components/responses/Ack" }
+        "409": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
+        "500": { $ref: "#/components/responses/Ack" }
+  /api/v1/overlay-keys/revoke:
+    post:
+      summary: Отозвать ключ оверлея по имени (только operator и SHOW_OVERLAY_KEYS_MANAGE=1); действует сразу
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200":
+          description: Отозван
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean }, name: { type: string }, removed: { type: integer } } }
+        "400": { $ref: "#/components/responses/Ack" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "404": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
+        "500": { $ref: "#/components/responses/Ack" }
   /api/v1/openapi.yaml:
     get:
       summary: Это описание (без токена)
       security: []
       responses:
         "200": { description: OpenAPI 3.0, content: { application/yaml: {} } }
+  /panel:
+    get:
+      summary: Веб-панель управления — 302 на /m/web-panel/index.html (параметры не переносятся)
+      security: []
+      responses:
+        "302": { description: Редирект на страницу панели }
   /overlay:
     get:
       summary: Короткий адрес оверлея для OBS — 302 на /m/stream-overlay/overlay.html с теми же параметрами и source=live
@@ -135,6 +227,7 @@ components:
       description: |
         Ответ на команду. Код по reason: bad_mode/bad_request/bad_json → 400, forbidden → 403, clean_mode → 409,
         too_big → 413, rate_limited → 429, upstream_down → 503, timeout → 504, иной отказ плагина → 422.
+        Ключи оверлея: bad_name → 400, keys_readonly → 403, keys_off/unknown_key → 404, name_taken → 409, keys_io → 500.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Ack" }
@@ -153,6 +246,22 @@ components:
         label: { type: string, example: CLEAN RUN }
         since: { type: integer, description: мс Unix }
         source: { type: string }
+    WhoAmI:
+      type: object
+      properties:
+        ok: { type: boolean }
+        role: { type: string, enum: [overlay, tool, app, operator] }
+        sub: { type: string, nullable: true }
+        exp: { type: integer, nullable: true, description: "срок HMAC-токена, Unix с; у ключа ovk_… — null" }
+        modeRole: { type: string, enum: [app, operator] }
+        can:
+          type: object
+          properties:
+            mode: { type: boolean }
+            chaos: { type: boolean }
+            overlayKeys: { type: boolean }
+            overlayKeysManage: { type: boolean }
+        overlayKeys: { type: object, properties: { enabled: { type: boolean }, manage: { type: boolean } } }
     Health:
       type: object
       properties:

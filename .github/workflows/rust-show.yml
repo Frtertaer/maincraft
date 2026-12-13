@@ -3,7 +3,7 @@ name: Rust show-service
 # Проверки Rust show-сервиса (rust/): формат, clippy, модульные тесты, тесты совместимости с Node-мостом и
 # оверлеем, сборка Docker-образа и короткая нагрузка против него с лимитами compose (128 МиБ, 0,5 CPU).
 # Запускается только когда PR меняет rust/ или то, что Rust-сервис проверяет через Node (мост, show-сервис,
-# оверлей), — остальной CI (linux-ci.yml) не замедляет. Сервис слушает 127.0.0.1 на 8793; Minecraft не запускается.
+# оверлей, веб-панель), — остальной CI (linux-ci.yml) не замедляет. Сервис слушает 127.0.0.1 на 8793; Minecraft не запускается.
 # Секреты тесты генерируют сами; секретов репозитория workflow не использует.
 
 on:
@@ -13,6 +13,7 @@ on:
       - 'modules/bridge/**'
       - 'modules/show-service/**'
       - 'modules/stream-overlay/**'
+      - 'modules/web-panel/**'
       - '.github/workflows/rust-show.yml'
   workflow_dispatch:
 
@@ -69,6 +70,9 @@ jobs:
         run: |
           (cd rust && cargo build --locked --release)
           node --test rust/show-service/compat/*.test.mjs
+
+      - name: Web panel unit tests
+        run: node --test modules/web-panel/test/lib.test.mjs
 
   docker:
     name: Docker image and load smoke

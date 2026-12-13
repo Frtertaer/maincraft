@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::config::{Config, API_PREFIX, BRIDGE_PATH};
 use crate::hub::{Conn, Out};
-use crate::keys::{OverlayKeys, PREFIX as KEY_PREFIX};
+use crate::keys::{KeyErr, OverlayKeys, PREFIX as KEY_PREFIX};
 use crate::protocol::{Role, LIMITS};
 use crate::service::{wall_now, Ev, Query, RestControl};
 use crate::token::verify_token;
@@ -29,6 +29,8 @@ use crate::token::verify_token;
 const MAX_BODY: usize = 16 * 1024;
 pub const STATIC_PREFIX: &str = "/m/";
 pub const OVERLAY_PAGE: &str = "/m/stream-overlay/overlay.html";
+/// Веб-панель управления (modules/web-panel): короткий адрес /panel.
+pub const PANEL_PAGE: &str = "/m/web-panel/index.html";
 
 pub struct AppState {
     pub cfg: Arc<Config>,
@@ -209,6 +211,15 @@ async fn handle(State(st): State<Arc<AppState>>, req: Request) -> Response {
         if path == "/overlay" || path == "/overlay/" {
             return overlay_redirect(req.uri().query());
         }
+        if path == "/panel" || path == "/panel/" {
+            // без параметров: токен панели в адрес не попадает
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::LOCATION, PANEL_PAGE)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap();
+        }
         if path.starts_with(STATIC_PREFIX) {
             return serve_static(&st.cfg.static_root, &path, head).await;
         }
@@ -257,6 +268,9 @@ fn plain(status: StatusCode, text: &str) -> Response {
 struct Auth {
     role: Role,
     key: String,
+    sub: String,
+    /// Срок HMAC-токена (Unix, с); у долгого ключа оверлея — нет.
+    exp: Option<i64>,
 }
 
 fn auth(st: &AppState, headers: &HeaderMap) -> Result<Auth, (StatusCode, &'static str)> {
@@ -274,10 +288,21 @@ fn auth(st: &AppState, headers: &HeaderMap) -> Result<Auth, (StatusCode, &'stati
         return Err((StatusCode::UNAUTHORIZED, "no_token"));
     }
     match authenticate(&st.cfg, &st.keys, token) {
-        Ok((role, sub)) => Ok(Auth {
-            role,
-            key: format!("{}:{}", role.as_str(), sub),
-        }),
+        Ok((role, sub)) => {
+            let exp = if token.starts_with(KEY_PREFIX) {
+                None
+            } else {
+                verify_token(&st.cfg.api_secret, token, wall_now() / 1000)
+                    .ok()
+                    .map(|c| c.exp)
+            };
+            Ok(Auth {
+                role,
+                key: format!("{}:{}", role.as_str(), sub),
+                sub,
+                exp,
+            })
+        }
         Err(r) => Err((StatusCode::UNAUTHORIZED, r)),
     }
 }
@@ -478,6 +503,31 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         };
         return json_response(status_for_ack(&ack), &ack, &cors, false);
     }
+    if method == Method::GET && path == "/whoami" {
+        let a = match auth(&st, &headers) {
+            Ok(a) => a,
+            Err((s, r)) => {
+                return json_response(s, &json!({"ok": false, "reason": r}), &cors, false)
+            }
+        };
+        let control = matches!(a.role, Role::App | Role::Operator);
+        // режим переключает только operator (протокол моста), app — только воздействия
+        let mode = a.role == Role::Operator;
+        let keys_read = a.role == Role::Operator && st.keys.enabled();
+        let v = json!({
+            "ok": true,
+            "role": a.role.as_str(),
+            "sub": if a.sub.is_empty() { Value::Null } else { Value::String(a.sub.clone()) },
+            "exp": a.exp,
+            "modeRole": st.cfg.mode_role.as_str(),
+            "can": { "mode": mode, "chaos": control, "overlayKeys": keys_read, "overlayKeysManage": keys_read && st.cfg.overlay_keys_manage },
+            "overlayKeys": { "enabled": st.keys.enabled(), "manage": st.cfg.overlay_keys_manage },
+        });
+        return json_response(StatusCode::OK, &v, &cors, false);
+    }
+    if path == "/overlay-keys" || path == "/overlay-keys/revoke" {
+        return overlay_keys_api(&st, req, &path, &cors).await;
+    }
     if method == Method::POST && path.starts_with("/donations/") {
         return json_response(
             StatusCode::NOT_FOUND,
@@ -492,6 +542,167 @@ async fn api(st: Arc<AppState>, req: Request, path: String) -> Response {
         &cors,
         head,
     )
+}
+
+// ---------------------------------------------------------------------- ключи оверлея (веб-панель)
+
+fn key_err_status(e: &KeyErr) -> StatusCode {
+    match e {
+        KeyErr::Off | KeyErr::Unknown => StatusCode::NOT_FOUND,
+        KeyErr::BadName => StatusCode::BAD_REQUEST,
+        KeyErr::NameTaken => StatusCode::CONFLICT,
+        KeyErr::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// GET /overlay-keys — список; POST /overlay-keys {name} — новый ключ (один раз в ответе);
+/// POST /overlay-keys/revoke {name} — отзыв. Только роль operator; запись — только при SHOW_OVERLAY_KEYS_MANAGE=1.
+async fn overlay_keys_api(
+    st: &Arc<AppState>,
+    req: Request,
+    path: &str,
+    cors: &[(HeaderValueName, String)],
+) -> Response {
+    let headers = req.headers().clone();
+    let method = req.method().clone();
+    let a = match auth(st, &headers) {
+        Ok(a) => a,
+        Err((s, r)) => return json_response(s, &json!({"ok": false, "reason": r}), cors, false),
+    };
+    if a.role != Role::Operator {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "reason": "forbidden"}),
+            cors,
+            false,
+        );
+    }
+    if !st.keys.enabled() {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({"ok": false, "reason": "keys_off"}),
+            cors,
+            false,
+        );
+    }
+    let write = match (method.clone(), path) {
+        (Method::GET, "/overlay-keys") => false,
+        (Method::POST, _) => true,
+        _ => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"ok": false, "reason": "not_found"}),
+                cors,
+                false,
+            )
+        }
+    };
+    if !write {
+        return match st.keys.list() {
+            Ok(list) => {
+                let keys: Vec<Value> = list
+                    .into_iter()
+                    .map(|k| json!({"name": k.name, "fp": k.fp}))
+                    .collect();
+                json_response(
+                    StatusCode::OK,
+                    &json!({"ok": true, "manage": st.cfg.overlay_keys_manage, "keys": keys}),
+                    cors,
+                    false,
+                )
+            }
+            Err(e) => {
+                if let KeyErr::Io(m) = &e {
+                    eprintln!("ключи оверлея: файл не читается: {m}");
+                }
+                json_response(
+                    key_err_status(&e),
+                    &json!({"ok": false, "reason": e.reason()}),
+                    cors,
+                    false,
+                )
+            }
+        };
+    }
+    if !st.cfg.overlay_keys_manage {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "reason": "keys_readonly"}),
+            cors,
+            false,
+        );
+    }
+    let b = match read_json(req.into_body()).await {
+        Ok(b) => b,
+        Err(BodyErr::TooBig) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"ok": false, "reason": "too_big"}),
+                cors,
+                false,
+            )
+        }
+        Err(BodyErr::BadJson) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "reason": "bad_json"}),
+                cors,
+                false,
+            )
+        }
+    };
+    let name = b
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("")
+        .to_string();
+    // свой лимит, отдельный от команд режима и воздействий
+    if !allow(st, &format!("keys:{}", a.key)) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"ok": false, "reason": "rate_limited"}),
+            cors,
+            false,
+        );
+    }
+    let res = if path == "/overlay-keys" {
+        st.keys.add(&name).map(|key| {
+            let q = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("token", &key)
+                .finish();
+            json!({"ok": true, "name": name, "key": key, "path": format!("/overlay?{q}")})
+        })
+    } else {
+        st.keys
+            .revoke(&name)
+            .map(|n| json!({"ok": true, "name": name, "removed": n}))
+    };
+    match res {
+        Ok(v) => {
+            println!(
+                "{} ключ оверлея «{name}»: {} ({})",
+                chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"),
+                if path == "/overlay-keys" {
+                    "выдан"
+                } else {
+                    "отозван"
+                },
+                a.key
+            );
+            json_response(StatusCode::OK, &v, cors, false)
+        }
+        Err(e) => {
+            if let KeyErr::Io(m) = &e {
+                eprintln!("ключи оверлея: файл не записан: {m}");
+            }
+            json_response(
+                key_err_status(&e),
+                &json!({"ok": false, "reason": e.reason()}),
+                cors,
+                false,
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------- статика

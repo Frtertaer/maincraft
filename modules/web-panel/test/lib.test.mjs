@@ -1,0 +1,78 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { decodeToken, capsForRole, normalizeBase, reasonText, fmtDuration, fmtMoney, eventSummary, donationRows, buildChaosBody, overlayUrl, clip } from "../lib.js";
+import { issueToken } from "../../bridge/src/token.js";
+
+const SECRET = "panel-test-secret-0123456789-abcdefghijklmn";
+
+test("decodeToken: роль, срок и sub из токена сервиса; ключ ovk_ — overlay; мусор — null", () => {
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const t = issueToken(SECRET, { role: "app", exp, sub: "panel" });
+  assert.deepEqual(decodeToken(t), { role: "app", exp, sub: "panel", key: false });
+  assert.deepEqual(decodeToken("ovk_abc"), { role: "overlay", exp: null, sub: null, key: true });
+  for (const bad of ["", "x", "a.b.c", "!!.??", null, issueToken(SECRET, { role: "app", exp }).replace(/^[^.]+/, "eyJyb2xlIjoiZ29kIiwiZXhwIjoxfQ")]) assert.equal(decodeToken(bad), null);
+});
+
+test("capsForRole: управление только у app и operator, ключи оверлея — только через /whoami", () => {
+  assert.deepEqual(capsForRole("overlay"), { mode: false, chaos: false, overlayKeys: false, overlayKeysManage: false });
+  assert.equal(capsForRole("app").mode, false, "режим переключает только operator");
+  assert.equal(capsForRole("app").chaos, true);
+  assert.equal(capsForRole("operator").mode, true);
+  assert.equal(capsForRole("operator").chaos, true);
+});
+
+test("normalizeBase: пусто — этот сайт; только http(s), без логина; путь отбрасывается", () => {
+  assert.deepEqual(normalizeBase(""), { ok: true, base: "" });
+  assert.deepEqual(normalizeBase(" https://show.example.com/x/ "), { ok: true, base: "https://show.example.com" });
+  assert.deepEqual(normalizeBase("http://127.0.0.1:8792"), { ok: true, base: "http://127.0.0.1:8792" });
+  assert.equal(normalizeBase("javascript:alert(1)").ok, false);
+  assert.equal(normalizeBase("https://u:p@show.example.com").ok, false);
+  assert.equal(normalizeBase("не адрес").ok, false);
+});
+
+test("тексты: причины, длительность, деньги", () => {
+  assert.equal(reasonText("clean_mode"), "сервер в CLEAN RUN: воздействия выключены");
+  assert.equal(reasonText("weird"), "отказ: weird");
+  assert.equal(fmtDuration(42), "42 с");
+  assert.equal(fmtDuration(3725), "1 ч 2 мин");
+  assert.equal(fmtDuration(90000), "1 д 1 ч");
+  assert.match(fmtMoney(100, "RUB"), /^100 ₽$/);
+  assert.match(fmtMoney(5, "usd"), /USD/);
+});
+
+test("eventSummary и donationRows: события ленты и история донатов", () => {
+  const ev = [
+    { id: 1, at: 1, t: "mode.state", d: { mode: "show", source: "control" } },
+    { id: 2, at: 2, t: "donation.event", d: { id: "webhook:d-1", viewer: "Вася", amount: 100, currency: "RUB", title: "Насмешка", status: "queued", message: "<b>привет</b>" } },
+    { id: 3, at: 3, t: "chaos.event", d: { effect: "taunt", status: "cancelled", reason: "clean_mode", viewer: "Оля" } },
+    { id: 4, at: 4, t: "donation.event", d: { viewer: "", amount: 50, status: "overlay_only", reason: "clean_mode" } },
+  ];
+  assert.equal(eventSummary(ev[0]).title, "Режим: SHOW MODE");
+  assert.match(eventSummary(ev[2]).title, /Насмешка: отменено/);
+  assert.match(eventSummary(ev[2]).detail, /CLEAN RUN/);
+  assert.equal(eventSummary(ev[2]).tone, "bad");
+  const rows = donationRows(ev);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].viewer, "Аноним");
+  assert.equal(rows[0].status, "только оверлей");
+  assert.equal(rows[1].message, "<b>привет</b>", "текст как есть: экранирование делает textContent");
+  assert.equal(eventSummary({ t: "x" }).title, "x");
+});
+
+test("buildChaosBody: тело POST /chaos и проверки формы", () => {
+  assert.deepEqual(buildChaosBody("taunt", { text: " держись " }), { ok: true, body: { effect: "taunt", source: "site", params: { text: "держись" } } });
+  assert.equal(buildChaosBody("taunt", {}).ok, false);
+  assert.equal(buildChaosBody("menace_surge", { amount: "500" }).body.amount, 500);
+  assert.equal(buildChaosBody("menace_surge", { amount: "-1" }).ok, false);
+  assert.equal(buildChaosBody("boss_mutation", { archetype: "stalker", duration: "45" }).body.params.duration, 45);
+  assert.equal(buildChaosBody("boss_mutation", { duration: "9999" }).ok, false);
+  assert.equal(buildChaosBody("__proto__").ok, false);
+  assert.equal(buildChaosBody("warden_lure").ok, true);
+});
+
+test("overlayUrl и clip", () => {
+  assert.equal(overlayUrl("", "http://127.0.0.1:8792", "/overlay?token=ovk_x"), "http://127.0.0.1:8792/overlay?token=ovk_x");
+  assert.equal(overlayUrl("https://show.example.com", "http://other", "/overlay?token=ovk_x"), "https://show.example.com/overlay?token=ovk_x");
+  assert.equal(clip("a\nb"), "a b");
+  assert.equal(clip("abcdef", 4), "abc…");
+});
