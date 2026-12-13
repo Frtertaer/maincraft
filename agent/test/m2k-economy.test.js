@@ -23,11 +23,16 @@ const injectBlocks = requireFromTest("mineflayer/lib/plugins/blocks.js");
 const injectDigging = requireFromTest("mineflayer/lib/plugins/digging.js");
 
 import {
+  ascendIronBandStep,
+  awaitCraftSlotGain,
   computeIronAndFuelPlan,
+  craftEquipmentItem,
   ensurePickaxeMaterialSpeeds,
   equipmentStep,
   findSafeIronOre,
+  findVisibleDigFace,
   guardedDig,
+  ironTunnelBandStep,
   mineOreStep,
   pickaxeForBlock,
 } from "../src/stages/nether/equipment.js";
@@ -294,22 +299,28 @@ function physicsTick(bot, mcData) {
 
 // Real movement: control.forward with a yaw toward the target, one physics
 // tick at a time. No position assignment.
-function walkTo(bot, mcData, target, { range = 0.75, maxTicks = 240, maxVertical = 1.2, ignoreY = false, trace = null } = {}) {
+function walkTo(bot, mcData, target, { range = 0.75, maxTicks = 240, maxVertical = 1.2, ignoreY = false, trace = null, jump = false } = {}) {
+  // A one-block stair needs the real jump control: on ground, keep jumping
+  // until the feet really reach the target level (not just "within 1.2m").
+  const verticalTolerance = jump ? 0.35 : maxVertical;
   for (let tick = 1; tick <= maxTicks; tick += 1) {
     const p = bot.entity.position;
     const dx = Number(target.x) - p.x;
     const dz = Number(target.z) - p.z;
     const horizontal = Math.hypot(dx, dz);
     if (trace) trace(tick, p.x, p.y, p.z, bot.entity.onGround, horizontal);
-    if (horizontal <= range && (ignoreY || Math.abs(Number(target.y) - p.y) <= maxVertical)) {
+    if (horizontal <= range && (ignoreY || Math.abs(Number(target.y) - p.y) <= verticalTolerance)) {
       bot.entity.control.forward = false;
+      bot.entity.control.jump = false;
       return { ok: true, ticks: tick - 1 };
     }
     bot.entity.yaw = Math.atan2(-dx, -dz);
     bot.entity.control.forward = true;
+    if (jump) bot.entity.control.jump = bot.entity.onGround && Number(target.y) > p.y + 0.1;
     physicsTick(bot, mcData);
   }
   bot.entity.control.forward = false;
+  bot.entity.control.jump = false;
   return { ok: false, ticks: maxTicks };
 }
 
@@ -344,6 +355,56 @@ function equipAction(bot, action) {
   const wanted = action.item;
   bot.heldItem = bot.inventory.items().find((it) => it.name === wanted) || null;
   return true;
+}
+
+function captureDigs(bot) {
+  const calls = [];
+  const real = bot.dig.bind(bot);
+  bot.dig = async (block, forceLook, digFace) => {
+    calls.push({ block, forceLook, digFace });
+    return await real(block, forceLook, digFace);
+  };
+  return calls;
+}
+
+function makeStubPlannerBot() {
+  const bot = new EventEmitter();
+  bot.entity = { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), effects: {}, isValid: true };
+  bot.entities = {};
+  bot.game = { dimension: "minecraft:overworld" };
+  bot.health = 20;
+  bot.food = 20;
+  bot.oxygenLevel = 20;
+  bot.time = { timeOfDay: 6000, age: 1 };
+  bot.inventory = { slots: Array(46).fill(null), items() { return this.slots.filter((it, i) => it && ![5, 6, 7, 8, 45].includes(i)); } };
+  bot.blockAt = () => null;
+  bot.findBlock = () => null;
+  return bot;
+}
+
+function seedIronTunnelState(trail) {
+  const visited = {};
+  for (const point of trail) visited[`cell:${point.x},${point.y},${point.z}`] = 1;
+  return {
+    memory: {
+      ironTunnel: {
+        dirIndex: 1,
+        lastDirIndex: 1,
+        distance: trail.length,
+        rotations: 0,
+        trail: trail.map((point) => ({ ...point })),
+        visited,
+        caveBlocked: {},
+        visitedCaves: {},
+        caveCooldownUntil: Date.now() + 3600000,
+        hazardCells: {},
+        surfaceBans: {},
+        surfaceRelocateCooldownUntil: 0,
+        bypassCooldownUntil: 0,
+        moveFailures: {},
+      },
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -916,4 +977,347 @@ test("m2k #7 log=4, planks=0, sticks=0, table=0 crafts a stone pickaxe in one ch
   assert.ok(steps.some((s) => s === "craft:stick"), `sticks step: ${steps}`);
   assert.ok(steps.some((s) => s === "craft:crafting_table"), `table step: ${steps}`);
   assert.ok(steps.some((s) => s === "craft:stone_pickaxe"), `pickaxe step: ${steps}`);
+});
+
+// ---------------------------------------------------------------------------
+// m2k2 #1 — multi-face line of sight: the corner stone no longer throws
+// `Block not in view`, and one safe blocker is opened first when needed
+// ---------------------------------------------------------------------------
+test("m2k2 #1 a corner ore whose centre is blocked is cut through its open face", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  // 1x2 corridor at z=7; the ore sits in the z=8 wall at foot level. The
+  // stone at (9,65,8) and the stone at (10,64,7) cover the ore's west and
+  // south face centres, so mineflayer's centre-only raycast answers
+  // Block not in view even though the lower-west corner is open.
+  world.fill(5, 14, 60, 63, 5, 10, "stone");
+  world.fill(5, 14, 64, 65, 5, 10, "air");
+  world.fill(5, 14, 66, 68, 5, 10, "stone");
+  world.fill(5, 14, 64, 65, 8, 8, "stone");
+  world.setBlock(9, 64, 8, "air");
+  world.setBlock(10, 64, 8, "iron_ore");
+  world.setBlock(10, 64, 7, "stone");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [8.5, 64, 7.5],
+    inventory: [item(registry, "stone_pickaxe")],
+  });
+  const server = installFakeServer(bot);
+  const ore = bot.blockAt(new Vec3(10, 64, 8));
+  assert.equal(ore?.name, "iron_ore");
+  const visible = findVisibleDigFace(bot, ore);
+  assert.ok(visible, "a real ray hits the ore through the corner");
+  assert.equal(visible.faceVec.x, -1, `the visible face is west: ${JSON.stringify(visible.faceVec)}`);
+  const digs = captureDigs(bot);
+
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await guardedDig(bot, run.ctx, { x: 10, y: 64, z: 8 });
+  run.control.release(run.token);
+
+  assert.equal(result.ok, true, `${result.reason}:${result.message}`);
+  assert.equal(server.starts.length, 1, "exactly one strike");
+  assert.equal(digs.length, 1);
+  assert.notEqual(digs[0].digFace, "raycast", "the centre-only marshal is gone");
+  assert.ok(digs[0].digFace && typeof digs[0].digFace === "object", `a real face vector is passed: ${JSON.stringify(digs[0].digFace)}`);
+  assert.equal(bot.blockAt(new Vec3(10, 64, 8))?.name, "air", "the ore is really cut");
+});
+
+test("m2k2 #1 a fully covered ore opens exactly one safe stone blocker first", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(5, 14, 60, 63, 5, 10, "stone");
+  world.fill(5, 14, 64, 65, 5, 10, "air");
+  world.fill(5, 14, 66, 68, 5, 10, "stone");
+  // Ore at head level behind one stone at (9,65,7). All other five faces are
+  // solid, so only the blocker's removal opens a sight line.
+  world.fill(9, 10, 64, 65, 6, 8, "stone");
+  world.setBlock(10, 65, 7, "iron_ore");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [8.5, 64, 7.5],
+    inventory: [item(registry, "stone_pickaxe")],
+  });
+  const server = installFakeServer(bot);
+  const ore = bot.blockAt(new Vec3(10, 65, 7));
+  assert.equal(ore?.name, "iron_ore");
+  assert.equal(findVisibleDigFace(bot, ore), null, "the ore itself has no open face");
+  captureDigs(bot);
+
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await guardedDig(bot, run.ctx, { x: 10, y: 65, z: 7 });
+  run.control.release(run.token);
+
+  assert.equal(result.ok, true, `${result.reason}:${result.message}`);
+  assert.equal(server.starts.length, 2, `blocker then ore: ${JSON.stringify(server.starts.map((s) => s.pos))}`);
+  assert.deepEqual(
+    server.starts.map((strike) => [strike.pos.x, strike.pos.y, strike.pos.z]),
+    [[9, 65, 7], [10, 65, 7]],
+    "the safe blocker is cut first and the ore second"
+  );
+  assert.equal(bot.blockAt(new Vec3(9, 65, 7))?.name, "air");
+  assert.equal(bot.blockAt(new Vec3(10, 65, 7))?.name, "air");
+});
+
+// ---------------------------------------------------------------------------
+// m2k2 #2 — water-ban escape in the 1x2 tunnel and in the ascent stair
+// ---------------------------------------------------------------------------
+test("m2k2 #2 a wet 153,16,78 dead-end walks the dry corridor back instead of no-safe-iron-tunnel", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(135, 165, 10, 30, 70, 90, "stone");
+  world.fill(143, 153, 16, 17, 78, 78, "air");
+  world.setBlock(154, 16, 78, "water");
+  world.setBlock(153, 16, 79, "water");
+  world.setBlock(154, 15, 78, "water");
+  // N (153,16,77) is ordinary stone: the dig succeeds, the move fails once.
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [153.5, 16, 78.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "cooked_beef", 2)],
+  });
+  installFakeServer(bot);
+  const trail = [];
+  for (let x = 143; x <= 153; x += 1) trail.push({ x, y: 16, z: 78 });
+  const state = seedIronTunnelState(trail);
+
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      if (Math.floor(action.x) === 153 && Math.floor(action.z) === 77) return { ok: false, message: "no path" };
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 160 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ironTunnelBandStep(bot, run.ctx);
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", result.message);
+  assert.equal(result.reason, "relocate-iron-band", result.message);
+  assert.notEqual(result.reason, "no-safe-iron-tunnel");
+  assert.ok(bot.entity.position.x < 150, `the bot really walks back: x=${bot.entity.position.x}`);
+  const gotos = run.actions.filter((action) => action.type === "goto");
+  const retreatGotos = gotos.filter((action) => !(Math.floor(action.x) === 153 && Math.floor(action.z) === 77));
+  assert.ok(retreatGotos.length >= 6, `a 6+ cell dry retreat: ${retreatGotos.length}`);
+  assert.ok(retreatGotos.every((action) => action.z === 78), `no step into the water side cells: ${JSON.stringify(retreatGotos)}`);
+});
+
+test("m2k2 #2 all four water-blocked ascent stairs retreat to the dry trail and then climb", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(135, 165, 10, 30, 70, 90, "stone");
+  world.fill(143, 153, 16, 17, 78, 78, "air");
+  // Every +1 stair at 153,16,78 is wet: E/S/N have a water floor and W's foot
+  // (152,17,78) is water. The corridor itself stays dry.
+  world.setBlock(154, 16, 78, "water");
+  world.setBlock(154, 15, 78, "water");
+  world.setBlock(153, 16, 79, "water");
+  world.setBlock(153, 16, 77, "water");
+  world.setBlock(152, 17, 78, "water");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [153.5, 16, 78.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "cobblestone", 8),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  installFakeServer(bot);
+  const trail = [];
+  for (let x = 143; x <= 153; x += 1) trail.push({ x, y: 16, z: 78 });
+  const state = seedIronTunnelState(trail);
+
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, {
+        range: action.range ?? 0.75,
+        maxTicks: 260,
+        jump: action.y > Math.floor(bot.entity.position.y),
+      });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    if (action.type === "place") {
+      if (removeInventoryCount(bot, action.item, 1) !== 1) return { ok: false, message: "missing support" };
+      world.setBlock(action.x, action.y, action.z, action.item);
+      return { ok: true, message: "placed" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  const first = await ascendIronBandStep(bot, run.ctx, { x: 153, y: 16, z: 78 }, state.memory.ironTunnel);
+  assert.equal(first.status, "acted", first.message);
+  assert.equal(first.reason, "relocate-iron-band", first.message);
+  assert.ok(bot.entity.position.x < 150, `the bot leaves the wet column: x=${bot.entity.position.x}`);
+
+  const me = {
+    x: Math.floor(bot.entity.position.x),
+    y: Math.floor(bot.entity.position.y),
+    z: Math.floor(bot.entity.position.z),
+  };
+  const second = await ascendIronBandStep(bot, run.ctx, me, state.memory.ironTunnel);
+  run.control.release(run.token);
+  assert.equal(second.status, "acted", second.message);
+  assert.equal(second.reason, "ascend-iron-band", second.message);
+  assert.ok(bot.entity.position.y > 16, `the dry stair really climbs: y=${bot.entity.position.y}`);
+});
+
+test("m2k2 #3 the forced-relocate flag performs the dry retreat in the same beat", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(135, 165, 10, 30, 70, 90, "stone");
+  world.fill(143, 153, 16, 17, 78, 78, "air");
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [153.5, 16, 78.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "cooked_beef", 2)],
+  });
+  installFakeServer(bot);
+  const trail = [];
+  for (let x = 143; x <= 153; x += 1) trail.push({ x, y: 16, z: 78 });
+  const state = seedIronTunnelState(trail);
+  state._forceTunnelRelocate = true;
+  state.memory._forceTunnelRelocate = true;
+
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const mcData = minecraftDataFactory(VERSION);
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 160 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ironTunnelBandStep(bot, run.ctx);
+  run.control.release(run.token);
+
+  assert.equal(result.reason, "relocate-iron-band", result.message);
+  assert.ok(bot.entity.position.x < 150);
+  assert.equal(state._forceTunnelRelocate, undefined, "the state flag is consumed");
+  assert.equal(state.memory._forceTunnelRelocate, undefined, "the memory copy is consumed");
+  assert.ok(Number(state.memory.forcedTunnelRelocations) >= 1, "the relocation counter moves");
+});
+
+// ---------------------------------------------------------------------------
+// m2k2 #3 — the planner breaks the holding-migrated-scope paralysis after
+// three stationary holds and runs the recovery in the same beat
+// ---------------------------------------------------------------------------
+test("m2k2 #3 three stationary holding beats force the module to move the bot", async () => {
+  const bot = makeStubPlannerBot();
+  const state = { phase: "diamond" };
+  let clock = 20000;
+  const results = [];
+  let calls = 0;
+  const module = {
+    id: "nether.expedition",
+    goals: ["armor_shield_food"],
+    canRun: () => true,
+    isDone: () => false,
+    estimate: () => ({ deficit: 1, cost: 1, utility: 1, goal: "armor_shield_food" }),
+    step: async (stageBot, ctx) => {
+      calls += 1;
+      const forced = ctx.state?._forceTunnelRelocate === true || ctx.state?.memory?._forceTunnelRelocate === true;
+      if (!forced) {
+        return { status: "blocked", reason: "no-safe-iron-tunnel", message: "iron tunnel unavailable: hazard-banned tunnel cell" };
+      }
+      // This module consumes the same planner flag equipment.js reads; the real
+      // dry retreat and its movement are covered by the m2k2 #2/#3 equipment
+      // tests. Here the contract under test is the dispatcher: the forced beat
+      // runs the module immediately instead of yielding hold #4.
+      delete ctx.state._forceTunnelRelocate;
+      if (ctx.state.memory) delete ctx.state.memory._forceTunnelRelocate;
+      stageBot.entity.position = new Vec3(stageBot.entity.position.x - 6, stageBot.entity.position.y, stageBot.entity.position.z);
+      return { status: "acted", reason: "relocate-iron-band", message: "forced dry retreat back 6m" };
+    },
+  };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "diamond", message: "legacy must not run" }),
+    detectPhase: () => "diamond",
+    modules: [module],
+    now: () => clock,
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: {}, state, generation: 1 });
+  for (let i = 0; i < 12 && bot.entity.position.x === 0; i += 1) {
+    clock += 1000;
+    results.push(await planner.step());
+  }
+
+  const holds = results.filter((result) => /holding migrated scope/.test(String(result.message || "")));
+  assert.equal(bot.entity.position.x, -6, `the forced beat really moves the bot: ${JSON.stringify(results.map((r) => `${r.status}:${r.message}`))}`);
+  assert.ok(holds.length <= 3, `never 10+ idle holds: ${holds.length}`);
+  assert.ok(calls >= 3, `the module runs on the escalation beat: calls=${calls}`);
+  assert.ok(results.some((result) => result.reason === "relocate-iron-band"), "the same beat returns the relocation");
+  assert.equal(state._forceTunnelRelocate, undefined, "the flag is consumed by the step");
+  assert.ok(Number(state.memory?.forcedTunnelRelocateRequests) >= 1, "the escalation request is counted");
+});
+
+// ---------------------------------------------------------------------------
+// m2k2 #4 — a 300ms set_slot after the craft is a success, not a failure
+// ---------------------------------------------------------------------------
+test("m2k2 #4 a 300ms crafts slot update is a success and exits before the resync", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(0, 6, 60, 63, 0, 6, "stone");
+  world.fill(0, 6, 64, 66, 0, 6, "air");
+  world.setBlock(2, 64, 1, "crafting_table");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 64, 0.5],
+    inventory: [item(registry, "cobblestone", 8), item(registry, "stick", 4)],
+  });
+  bot.recipesFor = () => [{ result: { id: mcData.itemsByName.stone_pickaxe.id, count: 1 }, ingredients: [], inShape: [] }];
+  let crafts = 0;
+  bot.craft = async () => {
+    crafts += 1;
+    setTimeout(() => addInventoryCount(bot, "stone_pickaxe", 1), 300);
+    return true;
+  };
+  let openCalls = 0;
+  bot.openBlock = async () => {
+    openCalls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return { close() {} };
+  };
+
+  const run = makeCtx(bot, {}, async (action) => {
+    if (action.type === "craft" && action.item === "stone_pickaxe") return { ok: false, message: "no direct craft" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const started = Date.now();
+  const result = await craftEquipmentItem(bot, run.ctx, "stone_pickaxe", 1);
+  const elapsed = Date.now() - started;
+  run.control.release(run.token);
+
+  assert.equal(result.ok, true, result.message);
+  assert.equal(crafts, 1, "one craft, no false retry");
+  assert.equal(countInventory(bot, "stone_pickaxe"), 1);
+  assert.equal(openCalls, 0, "the slow table resync is not needed");
+  assert.ok(elapsed < 1500, `the slot delta exited the wait early: ${elapsed}ms`);
+
+  // The helper itself is bounded: no gain leaves after the 600ms budget.
+  const before = countInventory(bot, "stone_pickaxe");
+  const gain = await awaitCraftSlotGain(bot, "stone_pickaxe", before, 120);
+  assert.equal(gain, 0, "a missing slot is not invented");
 });

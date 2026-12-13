@@ -8,6 +8,11 @@ import { createOverworldPortalStage } from "../stages/overworld/portal.js";
 import { lavaEscape } from "../progression.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
+// m2k2 #3: run #18A emitted 92 `holding migrated scope` beats at 153,16,78
+// (relocations = 0) until STALL_DETECTED. Three stationary holds on the same
+// module are already a deadlock; the dispatcher must force a recovery step.
+const FORCED_TUNNEL_HOLD_LIMIT = 3;
+const FORCED_TUNNEL_PROGRESS_METERS = 3;
 const LOW_AIR_BUDGET_MS = 11000;
 const LOW_AIR_DIG_MS = 2200;
 const LOW_AIR_DIG_CANDIDATES = 3;
@@ -362,6 +367,9 @@ export class UtilityGoalPlanner {
     this._routeCooldowns = new Map();
     this._routeCooldownMeta = new Map();
     this._lastWait = null;
+    this._migratedHolds = 0;
+    this._migratedHoldAnchor = null;
+    this._forcedTunnelRelocations = 0;
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -1037,6 +1045,44 @@ export class UtilityGoalPlanner {
     return { x: Number(pos?.x) || 0, y: Number(pos?.y) || 0, z: Number(pos?.z) || 0, items };
   }
 
+  _trackMigratedHold(module, bot) {
+    const sig = this._waitSignature(bot);
+    const prev = this._migratedHoldAnchor;
+    const moved = prev ? Math.hypot(sig.x - prev.x, sig.y - prev.y, sig.z - prev.z) : Infinity;
+    if (!prev || prev.moduleId !== module.id || moved >= FORCED_TUNNEL_PROGRESS_METERS) {
+      this._migratedHolds = 1;
+      this._migratedHoldAnchor = { moduleId: module.id, x: sig.x, y: sig.y, z: sig.z };
+      return { count: this._migratedHolds, moved, x: sig.x, y: sig.y, z: sig.z };
+    }
+    this._migratedHolds += 1;
+    return { count: this._migratedHolds, moved, x: sig.x, y: sig.y, z: sig.z };
+  }
+
+  _forceMigratedRelocate(module, now, state, hold) {
+    // The module is runnable and only the short route cooldown is holding it.
+    // Drop that cooldown for this module so this very beat executes the forced
+    // dry retreat instead of emitting another idle hold.
+    for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
+      for (const key of [...map.keys()]) if (key.startsWith(`${module.id}:`)) map.delete(key);
+    }
+    for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
+    if (state && typeof state === "object") {
+      state._forceTunnelRelocate = true;
+      state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+      state.memory._forceTunnelRelocate = true;
+      state.memory._forceTunnelRelocateAt = now;
+      state.memory._forceTunnelRelocateModule = module.id;
+      state.memory.forcedTunnelRelocateRequests = (Number(state.memory.forcedTunnelRelocateRequests) || 0) + 1;
+    }
+    this._migratedHolds = 0;
+    this._migratedHoldAnchor = null;
+    this._lastWait = null;
+    this._forcedTunnelRelocations += 1;
+    this.log?.(
+      `[planner] forced tunnel relocation after ${hold.count} stationary holds at ${hold.x},${hold.y},${hold.z} (relocations=${this._forcedTunnelRelocations})`
+    );
+  }
+
   _armRouteCooldown(module, result, key, now, { alternativeCount = 0, state = null } = {}) {
     const soloBackoff = alternativeCount === 0;
     const cooldownMs = soloBackoff ? Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS) : this.cooldownMs;
@@ -1259,7 +1305,7 @@ export class UtilityGoalPlanner {
       candidates.push({ module, estimate: this._estimate(module, baseCtx) });
     }
 
-    const chosen = this._choose(candidates.filter((c) => c.estimate.utility > 0 || c.estimate.deficit > 0));
+    let chosen = this._choose(candidates.filter((c) => c.estimate.utility > 0 || c.estimate.deficit > 0));
     if (!chosen && coolingDown.length) {
       // A migrated module owns its goal even while one route is cooling down.
       // Cooling down must never reopen the old naked progression.js farm path.
@@ -1271,12 +1317,21 @@ export class UtilityGoalPlanner {
         const soloUntil = since + Math.min(this.cooldownMs, SOLO_ROUTE_BACKOFF_MS);
         if (until > soloUntil) this._routeCooldowns.set(first.key, soloUntil);
       }
-      const result = yielded(`${first.module.id} route cooldown — holding migrated scope`, { phase });
-      if (state) state.plannerModuleOwned = true;
-      this.lastModuleId = first.module.id;
-      this.lastModuleAt = now;
-      this._logPlannerTransition({ goal: "route-cooldown", stage: first.module.id, status: result.status, reason: "route-cooldown" }, now);
-      return toProgressionResult(result, phase);
+      const hold = this._trackMigratedHold(first.module, bot);
+      if (hold.count >= FORCED_TUNNEL_HOLD_LIMIT) {
+        // Three stationary holds on the same route is a deadlock, not a rest.
+        // Arm the forced dry-retreat flag, drop the short cooldown, and run the
+        // module now so the same beat can actually move the bot.
+        this._forceMigratedRelocate(first.module, now, state, hold);
+        chosen = { module: first.module, estimate: this._estimate(first.module, baseCtx) };
+      } else {
+        const result = yielded(`${first.module.id} route cooldown — holding migrated scope`, { phase });
+        if (state) state.plannerModuleOwned = true;
+        this.lastModuleId = first.module.id;
+        this.lastModuleAt = now;
+        this._logPlannerTransition({ goal: "route-cooldown", stage: first.module.id, status: result.status, reason: "route-cooldown" }, now);
+        return toProgressionResult(result, phase);
+      }
     }
     if (!chosen) {
       const legacy = await this._legacyStep(bot, mcData, state, log);

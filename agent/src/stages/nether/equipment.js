@@ -1243,6 +1243,21 @@ async function resyncCraftingTable(bot, table) {
   }
 }
 
+// m2k2 #4: Paper can deliver the crafted slot 100-400ms after bot.craft
+// resolves. Wait a bounded 600ms and leave the instant the count grows; the
+// longer 300ms+resync path below remains the fallback for a lost update.
+const CRAFT_SLOT_WAIT_MS = 600;
+const CRAFT_SLOT_POLL_MS = 40;
+export async function awaitCraftSlotGain(bot, itemName, before, timeoutMs = CRAFT_SLOT_WAIT_MS) {
+  const until = Date.now() + Math.max(CRAFT_SLOT_POLL_MS, Number(timeoutMs) || CRAFT_SLOT_WAIT_MS);
+  while (true) {
+    const after = countExact(bot, itemName);
+    if (after > before) return after - before;
+    if (Date.now() >= until) return 0;
+    await sleep(CRAFT_SLOT_POLL_MS);
+  }
+}
+
 async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock) {
   const table = tableBlock?.position ? blockAtPosition(bot, tableBlock.position) || tableBlock : null;
   const item = ctx.mcData?.itemsByName?.[itemName];
@@ -1269,6 +1284,10 @@ async function craftAtConfirmedTable(bot, ctx, itemName, countNeeded, tableBlock
     } catch (err) {
       return { error: err?.message || String(err), before, after: before };
     }
+    // Exit on the first real slot delta; only a missing update pays the longer
+    // resync path.
+    const immediateGain = await awaitCraftSlotGain(bot, itemName, before);
+    if (immediateGain > 0) return { before, after: before + immediateGain };
     // Let the final click settle, then force the server-authoritative resend
     // before the verdict; the old 15x100ms poll never recovered a lost slot.
     await sleep(300);
@@ -2696,7 +2715,7 @@ export async function digTunnelTarget(bot, ctx, foot, options = {}) {
     if (!mined.ok) {
       // m2k #2/#8: keep the stance/neighbour verdict so callers neither rotate
       // blindly nor blacklist a vein for a transient unloaded face.
-      const guardReason = /^(not-grounded|neighbor-unloaded|neighbor-lava)$/.test(String(mined.reason)) ? mined.reason : "dig-failed";
+      const guardReason = /^(not-grounded|neighbor-unloaded|neighbor-lava|no-visible-face)$/.test(String(mined.reason)) ? mined.reason : "dig-failed";
       return { ok: false, reason: guardReason, message: mined?.message || "tunnel dig failed" };
     }
     dug += mined.dug || 0;
@@ -2788,7 +2807,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (!dug.ok) {
     // Water/lava/gravel in the step is a direction problem, not a dead end:
     // rotate 90 degrees and look for a dry, non-collapsing bearing.
-    const rotate = ["water", "lava", "fire", "falling-block"].includes(dug.reason) || dug.reason === "no-dig";
+    const rotate = ["water", "lava", "fire", "falling-block", "no-visible-face"].includes(dug.reason) || dug.reason === "no-dig";
     return { ok: false, rotate, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, dug: dug.dug, foot };
   }
   if (vertical < 0) {
@@ -2996,6 +3015,19 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
       break;
     }
   }
+  // m2k2 #2: a wet pocket can drop the bot one cell below its recorded trail
+  // (153,16,78 -> 153,15,78). Exact-Y equality then loses the whole corridor
+  // and every escape returns null. A cell within one step of the trail is the
+  // same trail.
+  if (currentIndex < 0) {
+    for (let i = trail.length - 1; i >= 0; i -= 1) {
+      const point = trail[i];
+      if (Math.hypot(point.x - cur.x, point.y - cur.y, point.z - cur.z) <= 1.6) {
+        currentIndex = i;
+        break;
+      }
+    }
+  }
   if (currentIndex < 1) return null;
   // A retreat walks cells the bot already stood on, so the safe-band floor
   // must not trap it at y=13 (run 20261212_081042): never go below the current
@@ -3009,12 +3041,22 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
   const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : IRON_RELOCATE_MAX_Y;
   const maxSteps = Math.min(10, currentIndex);
   let moved = 0;
+  let skippedWet = 0;
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
     const target = trail[index];
     if (target.y < retreatFloorY || target.y > maxY) break;
-    if (!retreatCellSafe(bot, target)) break;
-    const step = await withoutPathDigging(bot, () =>
+    if (!retreatCellSafe(bot, target)) {
+      // m2k2 #2: one flooded cell between the bot and its dry corridor is a
+      // step to swim through, not a wall. Skip a bounded number of wet trail
+      // cells and aim at the next dry one; lava/void still stops the retreat.
+      if (floodedAt(bot, target) && skippedWet < 2) {
+        skippedWet += 1;
+        continue;
+      }
+      break;
+    }
+    const step = await withoutPathWater(bot, () =>
       runEquipmentAction(bot, ctx, { type: "goto", x: target.x, y: target.y, z: target.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS })
     );
     if (!step?.ok) break;
@@ -3400,6 +3442,22 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     if (flooded) return flooded;
   }
 
+  // m2k2 #2: run #18A @153,16,78 probed E/S water, N a safe-looking stone whose
+  // move failed, and stopped as "partially opened" without ever trying the dry
+  // corridor behind it. A beat with zero advancement plus any water/hazard
+  // failure is a wet dead-end: walk the already-carved dry trail back and turn
+  // into fresh stone instead of yielding no-safe-iron-tunnel.
+  const hazardDeadEnd =
+    advanced === 0 &&
+    Array.isArray(deadEndFailures) &&
+    deadEndFailures.some((failure) =>
+      ["water", "lava", "fire", "falling-block", "hazard-banned", "no-dig", "collapse", "no-visible-face"].includes(failure?.reason)
+    );
+  if (hazardDeadEnd && !options.corridorRetreatDone) {
+    const corridor = await relocateIronTunnelCorridor(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
+    if (corridor) return corridor;
+  }
+
   const rotationDeadEnd =
     advanced === 0 &&
     dug === 0 &&
@@ -3630,7 +3688,7 @@ async function openAscendCell(bot, ctx, foot) {
   return { ok: true, dug };
 }
 
-async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
+export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   const firstOre = computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (firstOre?.position) return await mineOreStep(bot, ctx, firstOre, "iron-ore");
   const targetY = Number.isFinite(Number(options.targetY)) ? Number(options.targetY) : IRON_ASCEND_TARGET_Y;
@@ -3744,6 +3802,12 @@ async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   );
   if (escapeReason && now >= (Number(memory.ascentEscapeUntil) || 0)) {
     memory.ascentEscapeUntil = now + ASCENT_ESCAPE_COOLDOWN_MS;
+    // m2k2 #2: when all four stairs at this cell are water (run #18A repeated
+    // `water in ascent cell 154,16,78` for 265s), the dry trail back is the
+    // first escape to try — not a vertical relocation that re-probes the same
+    // flooded column.
+    const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+    if (corridor) return corridor;
     const relocated = await relocateIronTunnelDeadEnd(bot, ctx, cur, memory);
     if (relocated) return relocated;
   }
@@ -3789,7 +3853,43 @@ async function seekOpenCaveStep(bot, ctx, memory) {
   });
 }
 
-async function ironTunnelBandStep(bot, ctx) {
+function forcedTunnelRelocateRequested(ctx) {
+  const state = ctx?.state;
+  if (!state || typeof state !== "object") return false;
+  return state._forceTunnelRelocate === true || state.memory?._forceTunnelRelocate === true;
+}
+
+function clearForcedTunnelRelocate(ctx) {
+  const state = ctx?.state;
+  if (!state || typeof state !== "object") return;
+  delete state._forceTunnelRelocate;
+  if (state.memory && typeof state.memory === "object") delete state.memory._forceTunnelRelocate;
+}
+
+// m2k2 #3: the planner escalates after three stationary route-cooldown holds.
+// The equipment side consumes that flag in the very same planner beat: turn
+// away from the stuck heading, forget the local visited set, and walk the dry
+// trail back before probing again.
+async function consumeForcedTunnelRelocate(bot, ctx, cur, memory) {
+  if (!forcedTunnelRelocateRequested(ctx)) return null;
+  clearForcedTunnelRelocate(ctx);
+  const state = ctx?.state;
+  if (state?.memory && typeof state.memory === "object") {
+    delete state.memory.routeStrategyHint;
+    state.memory.forcedTunnelRelocations = (Number(state.memory.forcedTunnelRelocations) || 0) + 1;
+    state.memory.lastForcedTunnelRelocate = { x: cur.x, y: cur.y, z: cur.z, at: equipmentNow(ctx) };
+  }
+  rotateIronTunnel(memory);
+  memory.moveFailures = {};
+  clearIronTunnelVisitedNear(memory, cur, 10);
+  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory);
+  if (corridor) return corridor;
+  return await relocateIronTunnelDeadEnd(bot, ctx, cur, memory, {
+    maxY: Math.floor(Number(cur.y)) + IRON_SURFACE_ESCAPE_CELLS,
+  });
+}
+
+export async function ironTunnelBandStep(bot, ctx) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
   // m2k #1: the band exists only to close an iron or fuel deficit. With both
@@ -3797,6 +3897,8 @@ async function ironTunnelBandStep(bot, ctx) {
   const plan = computeIronAndFuelPlan(bot);
   if (plan.ironNeed <= 0 && plan.coalNeed <= 0) return null;
   const memory = ironTunnelMemory(ctx.state || {});
+  const forced = await consumeForcedTunnelRelocate(bot, ctx, me, memory);
+  if (forced) return forced;
   if (me.y < IRON_TUNNEL_MIN_Y) {
     return await ascendIronBandStep(bot, ctx, me, memory);
   }
@@ -4146,6 +4248,137 @@ function stonePickTotalUses(bot) {
 
 const MINE_REACH = 4.2;
 
+// m2k2: mineflayer's `digFace === "raycast"` only probes the centre of the
+// axis-selected faces. In a 1x2 tunnel the bot is centred on the ore's side
+// (|delta| === 0.5 means that side is not even considered) and a stone corner
+// over the face centre makes the whole cut answer `Block not in view` even
+// though a corner of the face is open. The helpers below test every open face
+// with the real prismarine-world raycast, including points offset from the
+// face centre, and return a real hit on the target block.
+const EYE_DIG_RANGE = 4.5;
+const DIG_FACE_VECTORS = [
+  new Vec3(0, -1, 0),
+  new Vec3(0, 1, 0),
+  new Vec3(0, 0, -1),
+  new Vec3(0, 0, 1),
+  new Vec3(-1, 0, 0),
+  new Vec3(1, 0, 0),
+];
+const DIG_FACE_ENUM_VECTORS = new Map([
+  [0, new Vec3(0, -1, 0)],
+  [1, new Vec3(0, 1, 0)],
+  [2, new Vec3(0, 0, -1)],
+  [3, new Vec3(0, 0, 1)],
+  [4, new Vec3(-1, 0, 0)],
+  [5, new Vec3(1, 0, 0)],
+]);
+const SAFE_DIG_BLOCKER_RE = /^(stone|granite|diorite|andesite|deepslate|tuff|calcite|netherrack|basalt|smooth_basalt|blackstone|cobblestone|cobbled_deepslate|dirt)$/;
+
+function digEyeVector(bot) {
+  const eye = eyePosition(bot);
+  if (!eye || ![eye.x, eye.y, eye.z].every(Number.isFinite)) return null;
+  return new Vec3(eye.x, eye.y, eye.z);
+}
+
+function digFaceSampleOffsets() {
+  return [0, 0.33, -0.33];
+}
+
+// Returns { hitPos, faceVec } for the first real ray hit on `block`, or null
+// when the world cannot raycast (legacy doubles keep the old direct dig).
+export function findVisibleDigFace(bot, block) {
+  const p = block?.position;
+  const world = bot?.world;
+  if (!p || typeof world?.raycast !== "function") return null;
+  const eye = digEyeVector(bot);
+  if (!eye) return null;
+  const target = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return null;
+  const center = new Vec3(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+  for (const faceVec of DIG_FACE_VECTORS) {
+    // A face is only open when its neighbour is loaded and not a fluid; an
+    // unloaded neighbour is never assumed open.
+    const neighbour = blockAt(bot, target.x + faceVec.x, target.y + faceVec.y, target.z + faceVec.z);
+    if (!neighbour) continue;
+    const neighbourName = normalizeName(neighbour.name);
+    if (PROBE_UNSAFE_RE.test(neighbourName)) continue;
+    if (!isAirBlock(neighbour) && neighbour.boundingBox === "block") continue;
+    const faceCenter = center.clone().add(faceVec.clone().scale(0.5));
+    const u = faceVec.x ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
+    const v = faceVec.x ? new Vec3(0, 0, 1) : faceVec.y ? new Vec3(0, 0, 1) : new Vec3(0, 1, 0);
+    for (const su of digFaceSampleOffsets()) {
+      for (const sv of digFaceSampleOffsets()) {
+        const sample = faceCenter.clone().add(u.clone().scale(su)).add(v.clone().scale(sv));
+        const dir = sample.clone().subtract(eye);
+        const length = dir.norm();
+        if (!(length > 0) || length > EYE_DIG_RANGE) continue;
+        dir.normalize();
+        let hit = null;
+        try {
+          hit = world.raycast(eye, dir, Math.min(EYE_DIG_RANGE, length + 0.05));
+        } catch {
+          hit = null;
+        }
+        if (!hit?.position) continue;
+        if (Math.floor(hit.position.x) !== target.x || Math.floor(hit.position.y) !== target.y || Math.floor(hit.position.z) !== target.z) continue;
+        const hitPos = hit.intersect
+          ? new Vec3(Number(hit.intersect.x), Number(hit.intersect.y), Number(hit.intersect.z))
+          : sample;
+        const reach = eye.distanceTo(hitPos);
+        if (!Number.isFinite(reach) || reach > EYE_DIG_RANGE) continue;
+        const faceFromHit = DIG_FACE_ENUM_VECTORS.get(hit.face) || faceVec;
+        return { hitPos, faceVec: faceFromHit, face: hit.face, reach };
+      }
+    }
+  }
+  return null;
+}
+
+function blockerNeighbourHazard(bot, block) {
+  const p = block?.position;
+  if (!p) return true;
+  for (const [dx, dy, dz] of SIX_NEIGHBOR_DIRS) {
+    const neighbour = blockAt(bot, p.x + dx, p.y + dy, p.z + dz);
+    if (!neighbour) return true;
+    if (PROBE_UNSAFE_RE.test(normalizeName(neighbour.name))) return true;
+  }
+  return false;
+}
+
+// The one solid block whose removal opens the first real sight line to the
+// ore. Only a loaded, ordinary stone-like neighbour of the target is eligible;
+// anything else is left to the caller, which refuses the cut instead of
+// blind-digging into a corner (m2k2 #1).
+function findDigBlocker(bot, block) {
+  const p = block?.position;
+  const world = bot?.world;
+  if (!p || typeof world?.raycast !== "function") return null;
+  const eye = digEyeVector(bot);
+  if (!eye) return null;
+  const target = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  const center = new Vec3(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+  const dir = center.clone().subtract(eye);
+  const length = dir.norm();
+  if (!(length > 0) || length > EYE_DIG_RANGE) return null;
+  dir.normalize();
+  let hit = null;
+  try {
+    hit = world.raycast(eye, dir, EYE_DIG_RANGE);
+  } catch {
+    return null;
+  }
+  if (!hit?.position) return null;
+  const cell = { x: Math.floor(hit.position.x), y: Math.floor(hit.position.y), z: Math.floor(hit.position.z) };
+  if (cell.x === target.x && cell.y === target.y && cell.z === target.z) return null;
+  const adjacent = Math.abs(cell.x - target.x) + Math.abs(cell.y - target.y) + Math.abs(cell.z - target.z) === 1;
+  if (!adjacent) return null;
+  if (!SAFE_DIG_BLOCKER_RE.test(normalizeName(hit.name))) return null;
+  const blocker = blockAt(bot, cell.x, cell.y, cell.z);
+  if (!blocker) return null;
+  if (blockerNeighbourHazard(bot, blocker)) return null;
+  return blocker;
+}
+
 // m1t M1: actions.js starts its own goto(canDig=true) for any target farther
 // than 4.2m, and that pathfinder leg lets mineflayer-pathfinder equip the
 // reserved iron pick. A direct bot.dig with the already-seated stone pick
@@ -4193,27 +4426,75 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
     // or still be null (never dig into an unknown face).
     const neighborHazard = sixNeighborDigHazard(bot, live);
     if (neighborHazard) return { ok: false, reason: neighborHazard.reason, message: neighborHazard.message };
-    // m2k #5: the visibility check is the THIRD dig argument (digFace); the
-    // second one is forceLook and never raycasts.
-    const dig = Promise.resolve()
-      .then(() => bot.dig(live, true, "raycast"))
-      .then(() => "done")
-      .catch((err) => ({ error: err?.message || String(err) }));
-    const guard = new Promise((resolve) => {
-      timer = setTimeout(() => {
-        timedOut = true;
-        resolve("timeout");
-      }, budget);
-    });
-    let outcome;
-    try {
-      outcome = await Promise.race([dig, guard]);
-    } finally {
-      clearTimeout(timer);
+    // m2k2 #1: one strike helper shared by the target and its single safe
+    // blocker. A real face vector is the third dig argument (forceLook stays
+    // true); `forceLook === "ignore"` would silently reset the face to TOP.
+    const strike = async (targetBlock, faceVec = null) => {
+      const dig = Promise.resolve()
+        .then(() => (faceVec ? bot.dig(targetBlock, true, faceVec) : bot.dig(targetBlock, true)))
+        .then(() => "done")
+        .catch((err) => ({ error: err?.message || String(err) }));
+      const guard = new Promise((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve("timeout");
+        }, budget);
+      });
+      let outcome;
+      try {
+        outcome = await Promise.race([dig, guard]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (outcome === "done") return { ok: true, message: `dug ${normalizeName(targetBlock.name)}` };
+      if (outcome === "timeout") return { ok: false, message: `dig ${normalizeName(targetBlock.name)} timed out after ${budget}ms` };
+      return { ok: false, message: outcome?.error || "dig failed" };
+    };
+    const visible = findVisibleDigFace(bot, live);
+    if (visible) {
+      await bot.lookAt?.(visible.hitPos, true).catch(() => {});
+      return await strike(live, visible.faceVec);
     }
-    if (outcome === "done") return { ok: true, message: `dug ${normalizeName(live.name)}` };
-    if (outcome === "timeout") return { ok: false, message: `dig ${normalizeName(live.name)} timed out after ${budget}ms` };
-    return { ok: false, message: outcome?.error || "dig failed" };
+    if (typeof bot?.world?.raycast === "function") {
+      // No open face: when exactly one safe stone covers the sight line, open
+      // it with the stone pick first and retry the target once. An unsafe or
+      // unloaded blocker is never dug blind.
+      const blocker = options.clearBlocker === false ? null : findDigBlocker(bot, live);
+      if (blocker?.position) {
+        const blockerCell = {
+          x: Math.floor(Number(blocker.position.x)),
+          y: Math.floor(Number(blocker.position.y)),
+          z: Math.floor(Number(blocker.position.z)),
+        };
+        const blockerPick = await equipCheapestPickForBlock(bot, ctx, blocker.name);
+        if (blockerPick) {
+          const cleared = await digBlockDirect(bot, ctx, blockerCell, blocker, {
+            ...options,
+            clearBlocker: false,
+            timeoutMs: Math.min(budget, 8000),
+          });
+          if (cleared.ok) {
+            const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
+            if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
+            const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
+            if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
+            const reopened = findVisibleDigFace(bot, refreshed);
+            if (reopened) {
+              await bot.lookAt?.(reopened.hitPos, true).catch(() => {});
+              return await strike(refreshed, reopened.faceVec);
+            }
+          }
+        }
+      }
+      return {
+        ok: false,
+        reason: "no-visible-face",
+        message: `no visible face for ${normalizeName(live.name)} at ${cell.x},${cell.y},${cell.z}`,
+      };
+    }
+    // Test doubles without a world raycast cannot answer the visibility
+    // question; keep the pre-m2k2 direct dig rather than inventing a face.
+    return await strike(live, null);
   });
   const result = await run.catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (timedOut) {
