@@ -37,11 +37,45 @@ Show-сервис Maincraft на Rust: стоит между мостом пла
 ## Что пока на Node
 
 - **Очередь донатов** (`SHOW_DONATIONS=1`): вебхук, DonationAlerts, эмулятор, фильтр, антиспам, режиссёр хаоса.
-- **ИИ-Директор сервиса** (`SHOW_DIRECTOR=1`) и движок личностей.
 
-С этими флагами Rust-сервис не стартует (код 2) и подсказывает запустить Node-сервис. Он не включает их молча.
+С этим флагом Rust-сервис не стартует (код 2) и подсказывает запустить Node-сервис. Он не включает его молча.
 Фильтр донатов сейчас дорабатывает другая сессия, поэтому его перенос — следующий этап, после её правок.
 Правила фильтра переносятся без изменений.
+
+## ИИ-Директор (`SHOW_DIRECTOR=1`)
+
+Директор и движок личностей не переписаны на Rust: их код в `modules/` ещё меняется (PR #8, M16). Rust-сервис
+запускает его как есть в дочернем процессе — помощнике на Node 22+ (`director-sidecar/sidecar.mjs`, тот же
+`DirectorHost`, что в Node-сервисе). Связь — строки JSON по stdin/stdout:
+
+- сервис → помощник: `init` (настройки, режим, связь с плагином, бот), `mode`, `link`, `bot`, `world` (снимок мира не
+  чаще 20 Гц), `ack` (ответ плагина на кадр), `stop`;
+- помощник → сервис: `ready`, `control` (только `control.director`), `publish` (только `director.state` и
+  `persona.update`), `status` (раз в секунду, виден в `/api/v1/state` → `directorHost`), `log`.
+
+Безопасность и устойчивость:
+
+- окружение помощника очищено: только `PATH`, `HOME`, `MAINCRAFT_MODULES`, `NODE_ENV` и, если включены реплики
+  через модель, `CE_LLM_*` и ключ из переменной `CE_LLM_KEY_ENV`. Секреты сервиса и моста помощнику не передаются;
+- в CLEAN RUN сервис сам отказывает помощнику в кадрах и не публикует его сообщения, что бы тот ни прислал;
+- `control.director` от клиентов при включённом Директоре — отказ `service_director`, как в Node-сервисе;
+- помощник упал или завис с длинной строкой — сервис перезапускает его через 0,5 → 8 с; связь с плагином и клиенты
+  не рвутся. Строки длиннее 1 МиБ и мусор считаются и пишутся в журнал (первые три).
+
+| Переменная | По умолчанию | Что это |
+|---|---|---|
+| `SHOW_DIRECTOR` | `0` | `1` — включить Директора |
+| `SHOW_DIRECTOR_NODE` | `node` из `PATH` | путь к Node 22+ |
+| `SHOW_DIRECTOR_SIDECAR` | `rust/director-sidecar/sidecar.mjs` рядом со статикой | скрипт помощника |
+| `SHOW_DIRECTOR_SEED` | `show` | зерно (до 64 символов) |
+| `SHOW_DIRECTOR_LABELS` | `0` | подписи над мобами |
+| `SHOW_DIRECTOR_STRESS` | `0` | стресс-мобы, 0–64 |
+| `SHOW_DIRECTOR_MAX_ALIVE` | `30` | мобов одновременно, 1–64 |
+| `SHOW_LLM_DEADLINE_MS`, `SHOW_LLM_TIMEOUT_MS` | `1500`, `4000` | сроки реплик через модель |
+| `CE_LLM_PROVIDER` | `none` | `none`, `anthropic`, `openai`, `ollama` |
+
+Docker: образ с Node — стадия `director` (`docker build -f rust/Dockerfile --target director …`, ~330 МБ против
+~120 МБ без Node). На стенде: `SHOW_BUILD_TARGET=director`, `SHOW_DIRECTOR=1` и `SHOW_MEM=256m` в `stand/.env`.
 
 ## Запуск
 
@@ -98,8 +132,9 @@ Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rus
 ## Проверки
 
 ```sh
-cd rust && cargo test                                   # 22 модульных теста
-cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 15 тестов совместимости
+cd rust && cargo test                                   # 25 модульных тестов
+cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mjs   # 17 тестов совместимости
+node --test rust/director-sidecar/link.test.mjs          # 5 тестов протокола помощника Директора
 ```
 
 `compat/service.compat.test.mjs` — те же 6 сценариев, что `modules/show-service/test/service.test.mjs`, но сервис
@@ -117,6 +152,10 @@ cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mj
 - токены CLI, которые принимает Node;
 - SIGTERM: клиентам 1001, выход с кодом 0;
 - OpenAPI.
+
+`compat/director.compat.test.mjs` запускает сервис с Директором против заменителя плагина: в CLEAN RUN нет ни
+одного кадра, в SHOW MODE Директор строит рельеф и мобов, оверлей видит `director.state` и `persona.update`;
+окружение помощника без секретов; помощник убит → перезапуск без разрыва связи; неверные настройки → код 2.
 
 `compat/panel.compat.test.mjs` проверяет API веб-панели: `whoami`, выдачу и отзыв ключей, режим только чтения.
 DOM-тест самой панели против живого сервиса: `modules/web-panel/test/panel.e2e.mjs` (нужен jsdom, см. его README).

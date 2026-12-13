@@ -6,6 +6,9 @@
 !rust/show-service/openapi-v1.yaml
 !rust/show-service/src
 !modules
+!rust/director-sidecar
+rust/director-sidecar/*.test.*
+rust/director-sidecar/docker-smoke.mjs
 modules/**/node_modules
 modules/**/test
 modules/**/*.test.*

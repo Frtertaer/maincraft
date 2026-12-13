@@ -42,12 +42,13 @@ const tok = (role, secret = API_SECRET, sub) => issueToken(secret, { role, exp: 
 const post = (url, token, body) =>
   fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
 
-test("ошибки конфигурации: код 2, без значений секретов; неперенесённые донаты и Директор не включаются молча", async () => {
+test("ошибки конфигурации: код 2, без значений секретов; неперенесённые донаты не включаются молча", async () => {
   const short = await runRust(["serve"], { SHOW_API_SECRET: "коротко", SHOW_BRIDGE_URL: "ws://127.0.0.1:9/bridge", MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET });
   assert.equal(short.code, 2);
   assert.match(short.err, /SHOW_API_SECRET/);
   assert.ok(!short.err.includes(BRIDGE_SECRET));
-  for (const flag of ["SHOW_DONATIONS", "SHOW_DIRECTOR"]) {
+  // Директор (SHOW_DIRECTOR=1) теперь работает через Node-помощника: его проверки — в director.compat.test.mjs
+  for (const flag of ["SHOW_DONATIONS"]) {
     const r = await runRust(["serve"], { ...base, SHOW_BRIDGE_URL: "ws://127.0.0.1:9/bridge", [flag]: "1" });
     assert.equal(r.code, 2, flag);
     assert.match(r.err, new RegExp(`${flag}=1`));

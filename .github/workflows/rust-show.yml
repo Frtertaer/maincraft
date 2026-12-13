@@ -14,6 +14,9 @@ on:
       - 'modules/show-service/**'
       - 'modules/stream-overlay/**'
       - 'modules/web-panel/**'
+      - 'modules/ai-director/**'
+      - 'modules/character-engine/**'
+      - 'modules/core/**'
       - '.github/workflows/rust-show.yml'
   workflow_dispatch:
 
@@ -71,6 +74,9 @@ jobs:
           (cd rust && cargo build --locked --release)
           node --test rust/show-service/compat/*.test.mjs
 
+      - name: Director helper protocol tests
+        run: node --test rust/director-sidecar/link.test.mjs
+
       - name: Web panel unit tests
         run: node --test modules/web-panel/test/lib.test.mjs
 
@@ -88,8 +94,14 @@ jobs:
       - name: Build image
         run: docker build -f rust/Dockerfile -t maincraft-show:ci .
 
+      - name: Build image with Director (Node helper)
+        run: docker build -f rust/Dockerfile --target director -t maincraft-show:ci-director .
+
       - name: Image size
-        run: docker image ls maincraft-show:ci
+        run: docker image ls maincraft-show
+
+      - name: Director image smoke (helper starts, no secrets in its environment)
+        run: node rust/director-sidecar/docker-smoke.mjs maincraft-show:ci-director
 
       - name: Load smoke (100 overlays, 30 s, compose limits)
         run: >
