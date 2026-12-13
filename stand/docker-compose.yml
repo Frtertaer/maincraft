@@ -1,0 +1,112 @@
+# Стенд Maincraft: Paper 1.21.1 с плагином MaincraftBridge, Rust show-сервис с веб-панелью и оверлеем,
+# по желанию — Caddy с TLS. Инструкция по выкладке на VPS — stand/README.md.
+#
+#   cd stand
+#   ./stand.sh init                              # .env из .env.example со свежими секретами (chmod 600)
+#   ./stand.sh up                                # сборка образов и запуск; всё слушает только 127.0.0.1 хоста
+#   docker compose --profile tls up -d           # и Caddy на 80/443 (нужен SHOW_DOMAIN в .env)
+#
+# Порты хоста (из .env): Minecraft 127.0.0.1:25566, мост плагина 127.0.0.1:8766, show-сервис 127.0.0.1:8792.
+# 25565, 80 и 443 стенд без профиля tls не занимает: рядом может жить боевой сервер и веб-сервер.
+# Образы собираются на этом же сервере и никуда не публикуются: в образе Paper есть сервер Mojang.
+name: ${STAND_PROJECT:-maincraft-stand}
+
+services:
+  paper:
+    build:
+      context: ../server-pack
+      dockerfile: docker/Dockerfile
+    image: maincraft/paper-bridge:${STAND_TAG:-local}
+    restart: unless-stopped
+    environment:
+      EULA: ${EULA:-}
+      MAINCRAFT_BRIDGE_SECRET: ${MAINCRAFT_BRIDGE_SECRET:?нужен MAINCRAFT_BRIDGE_SECRET в .env (./stand.sh init)}
+      # мост слушает все адреса контейнера: к нему ходит show-сервис по внутренней сети compose
+      MAINCRAFT_BRIDGE_HOST: 0.0.0.0
+      MAINCRAFT_STREAMER: ${MAINCRAFT_STREAMER:-}
+      MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY: ${MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY:-}
+      MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD: ${MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD:-}
+      MEMORY: ${MEMORY:-4G}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    ports:
+      # Minecraft: по умолчанию только 127.0.0.1 (offline-mode нельзя открывать в интернет, см. README)
+      - "${MC_BIND:-127.0.0.1}:${MC_PORT:-25566}:25565"
+      # мост плагина — только 127.0.0.1: приложение на ПК ходит сюда через SSH-туннель
+      - "127.0.0.1:${BRIDGE_PORT:-8766}:8765"
+    volumes:
+      - paper-data:/data
+    # на SIGTERM entrypoint пишет в консоль stop: миры сохраняются, выход с кодом 0
+    stop_grace_period: 90s
+
+  show:
+    build:
+      context: ..
+      dockerfile: rust/Dockerfile
+    image: maincraft-show:${STAND_TAG:-local}
+    restart: unless-stopped
+    environment:
+      # внутри контейнера — все адреса, наружу порт опубликован только на 127.0.0.1 хоста (ports ниже)
+      SHOW_HTTP_HOST: 0.0.0.0
+      SHOW_HTTP_PORT: 8792
+      SHOW_API_SECRET: ${SHOW_API_SECRET:?нужен SHOW_API_SECRET в .env (./stand.sh init)}
+      SHOW_BRIDGE_URL: ws://paper:8765/bridge
+      MAINCRAFT_BRIDGE_SECRET: ${MAINCRAFT_BRIDGE_SECRET}
+      SHOW_CORS_ORIGINS: ${SHOW_CORS_ORIGINS:-*}
+      SHOW_WS_ORIGINS: ${SHOW_WS_ORIGINS:-}
+      SHOW_EVENTS_KEEP: ${SHOW_EVENTS_KEEP:-500}
+      # долгие ключи оверлея: файл в томе show-keys, выдача и отзыв из панели
+      SHOW_OVERLAY_KEYS_FILE: /keys/overlay-keys
+      SHOW_OVERLAY_KEYS_MANAGE: ${SHOW_OVERLAY_KEYS_MANAGE:-1}
+      SHOW_DONATIONS: "0"
+      SHOW_DIRECTOR: "0"
+    ports:
+      - "127.0.0.1:${SHOW_PORT:-8792}:8792"
+    volumes:
+      - show-keys:/keys
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    # плагин ещё грузит мир — сервис сам переподключается (0,5 → 8 с), ждать здоровья paper не нужно
+    depends_on:
+      show-keys-init:
+        condition: service_completed_successfully
+
+  # том ключей оверлея принадлежит root, а сервис работает от uid 10790 и без прав: один раз отдать ему каталог.
+  # Образ — база образа сервиса (после сборки show уже есть локально); свой образ сервиса здесь compose пытался бы скачать.
+  show-keys-init:
+    image: debian:bookworm-slim
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c", "touch /keys/overlay-keys && chown -R 10790 /keys && chmod 700 /keys && chmod 600 /keys/overlay-keys"]
+    volumes:
+      - show-keys:/keys
+    restart: "no"
+
+  caddy:
+    image: caddy:2
+    # только с --profile tls: занимает 80 и 443 хоста (на 80 Caddy получает сертификат Let's Encrypt)
+    profiles: ["tls"]
+    restart: unless-stopped
+    environment:
+      SHOW_DOMAIN: ${SHOW_DOMAIN:-}
+    command:
+      - sh
+      - -c
+      - 'test -n "$$SHOW_DOMAIN" || { echo "нужен SHOW_DOMAIN в .env (профиль tls)" >&2; exit 64; }; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - show
+
+volumes:
+  paper-data:
+  show-keys:
+  caddy-data:
+  caddy-config:

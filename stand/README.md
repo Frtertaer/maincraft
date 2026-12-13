@@ -1,0 +1,228 @@
+# Стенд Maincraft и выкладка на VPS
+
+Один `docker compose` поднимает всё шоу на одном сервере:
+
+```
+                         ┌────────────── VPS ───────────────────────────────────────────┐
+ OBS, браузер ── https ──▶ Caddy :443 ──▶ show (Rust) :8792 ──ws──▶ paper :8765 (мост)  │
+ (панель, оверлей)       │  (профиль tls)   /panel /overlay /api     Paper 1.21.1-133   │
+                         │                                           + MaincraftBridge  │
+ бот-стример ── 25566 ───▶───────────────────────────────────────────▶ :25565           │
+ приложение на ПК ── SSH-туннель ──▶ 127.0.0.1:8766 ─────────────────▶ мост :8765       │
+                         └──────────────────────────────────────────────────────────────┘
+```
+
+| Сервис | Что это | Порт на хосте |
+|---|---|---|
+| `paper` | Paper 1.21.1-133 и плагин MaincraftBridge, собранный из `server-pack/paper-plugin` при сборке образа (с JUnit) | Minecraft `127.0.0.1:25566`, мост `127.0.0.1:8766` |
+| `show` | Rust show-сервис: REST и WS API v1, веб-панель `/panel`, оверлей OBS `/overlay` | `127.0.0.1:8792` |
+| `caddy` | TLS (Let's Encrypt) для панели, оверлея и API; только с `--profile tls` | 80, 443 |
+
+Без профиля `tls` стенд не занимает 25565, 80 и 443 и слушает только `127.0.0.1`: рядом может работать
+боевой сервер и веб-сервер. Секреты лежат только в `stand/.env` (chmod 600, в git не попадает).
+
+Очередь донатов и ИИ-Директор сервиса в Rust пока не перенесены (`SHOW_DONATIONS=0`, `SHOW_DIRECTOR=0`).
+Донаты в мир по умолчанию выключены и в плагине.
+
+## Требования к VPS
+
+- Ubuntu 22.04/24.04 или Debian 12, x86_64.
+- 2 vCPU (лучше 4), 8 ГБ памяти при `MEMORY=4G`. На 4 ГБ ставьте `MEMORY=2G`: Paper берёт кучу целиком при старте,
+  show-сервис ограничен 128 МБ.
+- 20 ГБ диска: образы ~1,5 ГБ, мир и архивы растут со временем.
+- Для TLS — домен (например `show.example.ru`), A-запись которого указывает на VPS, и открытые 80 и 443.
+- Сборка образа Paper скачивает Paper с `fill-data.papermc.io` и сервер Mojang с `piston-data.mojang.com`:
+  у VPS должен быть доступ к ним.
+
+## 1. Docker
+
+Официальный репозиторий Docker (docs.docker.com/engine/install/ubuntu); для Debian замените `ubuntu` на `debian`:
+
+```sh
+sudo apt-get update && sudo apt-get install -y ca-certificates curl git openssl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"   # перелогиньтесь, чтобы группа применилась
+docker compose version            # нужен Compose v2.24+
+```
+
+Брандмауэр (ufw): SSH и, для профиля tls, 80 и 443. Порт Minecraft открывать не нужно, пока бот-стример
+работает на этом же сервере.
+
+```sh
+sudo ufw allow OpenSSH && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw enable
+```
+
+Docker публикует порты в обход ufw, поэтому в compose все порты, кроме 80 и 443, привязаны к `127.0.0.1`.
+
+## 2. Код и настройки
+
+```sh
+sudo mkdir -p /opt/maincraft && sudo chown "$USER" /opt/maincraft
+git clone https://github.com/Frtertaer/maincraft /opt/maincraft && cd /opt/maincraft/stand
+git checkout <ветка или тег релиза>
+./stand.sh init                     # stand/.env из .env.example со свежими секретами
+```
+
+Прочитайте Minecraft EULA (https://aka.ms/MinecraftEULA). Если согласны: `./stand.sh init --accept-eula`
+(пишет `EULA=TRUE` в `.env`). Затем откройте `stand/.env` и задайте:
+
+- `MAINCRAFT_STREAMER` — ник бота-стримера (воздействия бьют только по нему);
+- `MEMORY` — по памяти VPS;
+- `SHOW_DOMAIN` — домен панели, если включаете TLS через Caddy.
+
+## 3. Запуск
+
+```sh
+./stand.sh up        # первая сборка 5–10 минут: Paper, плагин с JUnit, Rust-сервис
+./stand.sh status
+```
+
+`up` ждёт, пока show-сервис подключится к плагину (до 5 минут: первый запуск генерирует мир).
+Контейнеры перезапускаются сами (`restart: unless-stopped`) и поднимаются после перезагрузки VPS вместе с Docker.
+
+Остановка: `./stand.sh down`. Мир, ключи оверлея и сертификаты остаются в томах Docker.
+
+## 4. TLS для панели и оверлея
+
+### Вариант А: Caddy из стенда
+
+Порты 80 и 443 свободны, `SHOW_DOMAIN` задан в `.env`:
+
+```sh
+docker compose --profile tls up -d
+```
+
+Caddy сам получит сертификат Let's Encrypt. Снаружи доступно `https://<домен>/panel`, `/overlay`, `/api/v1/…`
+и `wss://<домен>/api/v1/bridge`. Мост плагина наружу не выводится.
+
+### Вариант Б: уже есть nginx
+
+Если 80 и 443 занимает nginx (например, с другим сайтом), Caddy не запускайте, а добавьте сервер:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name show.example.ru;
+    ssl_certificate     /etc/letsencrypt/live/show.example.ru/fullchain.pem;   # certbot --nginx -d show.example.ru
+    ssl_certificate_key /etc/letsencrypt/live/show.example.ru/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8792;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;       # WebSocket /api/v1/bridge (панель и оверлей)
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+    }
+}
+# в блоке http, если ещё нет:
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+```
+
+### Без домена
+
+Панель открывается через SSH-туннель: `ssh -L 8792:127.0.0.1:8792 user@vps`, затем `http://127.0.0.1:8792/panel`.
+
+## 5. Панель, оверлей, приложение
+
+```sh
+./stand.sh token operator 12h owner   # вход в панель: режим CLEAN/SHOW, воздействия, адреса оверлея
+./stand.sh token app 12h site         # токен сайта: воздействия, режим — нет
+./stand.sh overlay-url                # адрес оверлея для OBS на 24 ч (https://<домен>/overlay?token=…)
+```
+
+Постоянный адрес оверлея (не меняется каждый день) выдаётся в панели, раздел адресов оверлея: ключ `ovk_…`
+показывается один раз, в томе `show-keys` хранится только его хеш; отзыв действует сразу.
+
+Приложение Maincraft на ПК подключается к мосту плагина через туннель:
+`ssh -N -L 8766:127.0.0.1:8766 user@vps`, адрес моста в приложении — `ws://127.0.0.1:8766/bridge`.
+
+Команды серверу: `./stand.sh console "say привет"`, ответ — в `./stand.sh logs paper`.
+
+## 6. Бэкапы мира
+
+```sh
+./stand.sh backup
+```
+
+Делает `save-off` → `save-all flush` → архив `world`, `world_nether`, `world_the_end`, настроек сервера и плагина →
+`save-on`. Сервер не останавливается. Архив остаётся в томе (`/data/backups`) и копируется в `stand/backups/`.
+Хранится `BACKUP_KEEP` последних (по умолчанию 7) в обоих местах.
+
+Каждую ночь (crontab -e):
+
+```cron
+30 4 * * * cd /opt/maincraft/stand && ./stand.sh backup >> backups/backup.log 2>&1
+```
+
+Копия на другую машину — обязательно, архив на том же диске не спасёт от потери VPS:
+
+```sh
+rsync -a user@vps:/opt/maincraft/stand/backups/ ./maincraft-backups/
+```
+
+Восстановление (Paper остановится на время распаковки):
+
+```sh
+./stand.sh restore backups/maincraft-20261213-043000.tar.gz
+```
+
+## 7. Обновление и откат
+
+```sh
+./stand.sh update
+```
+
+1. Если сервер работает — архив мира.
+2. `git pull --ff-only`.
+3. Сборка образов с тегом коммита. Если сборка упала, продолжает работать прежняя версия.
+4. Запуск и ожидание связи сервиса с плагином.
+
+Образы прошлой версии остаются, их тег записан в `stand/.stand-state`.
+
+```sh
+./stand.sh rollback                                           # образы прошлой версии
+./stand.sh restore backups/<архив, сделанный перед update>   # если нужен и прежний мир
+```
+
+Откат меняет только образы. Если в обновлении менялся сам `docker-compose.yml`, верните и файлы:
+`git checkout <PREV_REV из .stand-state> && ./stand.sh up`. Старые образы чистятся вручную:
+`docker image ls maincraft-show` и `docker image rm …`. Не запускайте `docker image prune -a` перед возможным откатом.
+
+## 8. Проверка стенда
+
+Сквозной тест идёт против запущенного стенда: бот Mineflayer заходит стримером, тест переключает режимы через API
+(как панель), шлёт воздействия как сайт и сверяет результат с тем, что видят бот, оверлей и консоль Paper.
+Затем перезапускает Paper, делает архив и восстанавливает его.
+
+```sh
+(cd agent && npm ci)                                     # Mineflayer, только для теста
+MAINCRAFT_STREAMER=StandBot в stand/.env, ./stand.sh up
+node stand/e2e/stand-e2e.mjs --json /tmp/stand-e2e.json
+```
+
+На боевом мире тест не запускайте: он вызывает мобов и делает архив с восстановлением. Для этого есть CI
+(`.github/workflows/stand.yml`): плоский мир во временном томе на раннере GitHub.
+
+Без Minecraft (нет EULA или доступа к PaperMC) — заменитель плагина на Node:
+
+```sh
+docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml up -d --build show paper
+node e2e/stand-e2e.mjs --fake --no-restart
+```
+
+## Частые проблемы
+
+| Симптом | Что делать |
+|---|---|
+| `up` ждёт 5 минут и падает | `./stand.sh logs paper`: нет `EULA=TRUE`, мало памяти (`MEMORY`), секрет короче 32 байт |
+| `/api/v1/health` — `upstream: unauthorized` | `MAINCRAFT_BRIDGE_SECRET` поменяли только для одного контейнера: `docker compose up -d` пересоздаст оба |
+| Caddy: `нужен SHOW_DOMAIN` | задайте домен в `.env` |
+| Caddy не получает сертификат | A-запись домена не на VPS или закрыт 80 |
+| Панель: 401 | токен истёк (по умолчанию 12 ч): `./stand.sh token operator` |
+| Сборка Paper: `curl: … 403` | VPS не достаёт `fill-data.papermc.io` или `piston-data.mojang.com` |
