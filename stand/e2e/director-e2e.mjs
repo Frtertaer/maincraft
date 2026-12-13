@@ -37,7 +37,8 @@ const VERSION = "1.21.1";
 const FLAG = { HUNTING: 8, DIRECTOR: 16 };
 const STUB_MARK = "Заглушка стенда"; // как в e2e/llm-stub.mjs
 const SIDECAR_ENV = new Set(["PATH", "HOME", "MAINCRAFT_MODULES", "NODE_ENV", "CE_LLM_PROVIDER", "CE_LLM_BASE_URL", "CE_LLM_MODEL", "CE_LLM_KEY_ENV", "OPUS_API_KEY", "OPENAI_API_KEY"]);
-const MOBS = "@e[type=!minecraft:player,type=!minecraft:item,type=!minecraft:experience_orb]";
+// мобы на сервере: всё, кроме игроков, выпавших предметов, опыта и снарядов (стрелы скелетов, зелья ведьм)
+const MOBS = "@e[type=!minecraft:player,type=!minecraft:item,type=!minecraft:experience_orb,type=!minecraft:arrow,type=!minecraft:spectral_arrow,type=!minecraft:potion]";
 
 const args = process.argv.slice(2);
 const opt = (n, d) => {
@@ -268,6 +269,8 @@ async function main() {
   const waitFeed = (pred, ms = 5000, from = 0) => until(() => feed.find((m) => m.at >= from && pred(m)), ms, 100);
 
   for (const c of ["gamerule doMobSpawning false", "gamerule doDaylightCycle false", "gamerule mobGriefing false", "time set midnight"]) compose(["exec", "-T", "paper", "/opt/maincraft/entrypoint.sh", "console", c]);
+  // плоский мир при генерации заселяет животных: убрать, чтобы на сервере считались только мобы Директора
+  await consoleAsk(`kill ${MOBS}`, /Killed |No entity was found/);
   let obs = { spawns: [], gone: [], deaths: [], minHealth: 20 };
   let bot;
   try {
@@ -287,7 +290,10 @@ async function main() {
   const dClean = await dh();
   check("CLEAN RUN: Директор не активен, кадров 0", dClean?.active === false && (dClean?.counts?.frames ?? 0) === 0, { active: dClean?.active, frames: dClean?.counts?.frames });
   check("CLEAN RUN: у плагина мобов Директора нет (telemetry.director 0)", (await pluginAlive()) === 0, await pluginAlive());
-  check("CLEAN RUN: на сервере мобов нет (консоль)", (await mobsOnServer()) === 0, null);
+  {
+    const n = await mobsOnServer();
+    check("CLEAN RUN: на сервере мобов нет (консоль)", n === 0, { count: n });
+  }
   check("CLEAN RUN: помощнику не отказано ни разу (он сам молчит)", dClean?.process?.cleanRefused === 0, dClean?.process);
 
   // ------------------------------------------------------------------ 4. SHOW MODE
@@ -345,21 +351,24 @@ async function main() {
 
   // ------------------------------------------------------------------ 6. события игры
   // 6а. рельеф: ждём свежий плановый срез, ставим блок — Директор перечитывает срез раньше следующего планового (10 с)
-  const tc0 = (await dh())?.counts?.terrain ?? 0;
-  const fresh = await until(async () => {
-    const n = (await dh())?.counts?.terrain ?? 0;
-    return n > tc0 ? n : null;
-  }, 15000, 100);
-  const touch = await touchTerrain(bot);
+  const terrainCount = async () => (await dh())?.counts?.terrain ?? 0;
+  const nextTerrain = async (after, ms) => until(async () => ((await terrainCount()) > after ? terrainCount() : null), ms, 100);
+  // плановый срез: два подряд без изменений блоков — интервал около 10 с (LIVE.refreshMs)
+  const p1 = await nextTerrain(await terrainCount(), 15000);
+  const tP1 = Date.now();
+  const p2 = p1 ? await nextTerrain(p1, 15000) : null;
+  const planMs = p2 ? Date.now() - tP1 : null;
+  metrics.terrainPlanMs = planMs;
+  check("срез рельефа без изменений перечитывается по плану (~10 с)", planMs && planMs >= 7000, { p1, p2, planMs });
+  // сразу после планового среза бот меняет блок: Директор перечитывает срез раньше следующего планового
   const tTouch = Date.now();
+  const touch = await touchTerrain(bot);
   check("бот меняет блок рядом с собой (ставит или ломает)", touch.how, touch);
-  if (fresh && touch.how) {
-    const reread = await until(async () => {
-      const n = (await dh())?.counts?.terrain ?? 0;
-      return n > fresh ? n : null;
-    }, 7000, 100);
-    if (reread) metrics.dirtyToTerrainMs = Date.now() - tTouch;
-    check("блок изменён → срез перечитан раньше планового (< 7 с, план — 10 с)", reread, { fresh, now: (await dh())?.counts?.terrain });
+  if (p2 && touch.how) {
+    const reread = await nextTerrain(p2, 7000);
+    const ms = Date.now() - tTouch;
+    if (reread) metrics.dirtyToTerrainMs = ms;
+    check("блок изменён → срез перечитан раньше планового (< 7 с от изменения)", reread && ms < 7000, { p2, now: await terrainCount(), ms });
   }
   // 6б. смерти: убить всех мобов командой — Директор видит mob_died и вызывает новых
   const s0 = (await dh())?.director?.stats ?? {};
@@ -478,7 +487,10 @@ async function main() {
   const mClean = await mode("clean");
   check("CLEAN RUN токеном operator → 200", mClean.status === 200 && mClean.json?.ok === true, mClean);
   check("CLEAN RUN: плагин убрал мобов Директора (telemetry.director 0)", await until(async () => (await pluginAlive()) === 0, 10000, 500), await pluginAlive());
-  check("CLEAN RUN: на сервере мобов нет (консоль)", (await mobsOnServer()) === 0, null);
+  {
+    const n = await mobsOnServer();
+    check("CLEAN RUN: на сервере мобов нет (консоль)", n === 0, { count: n });
+  }
   check("CLEAN RUN: Директор не активен", await until(async () => (await dh())?.active === false, 5000, 300), null);
   await sleep(1000);
   const fz = (await dh())?.counts?.frames;
