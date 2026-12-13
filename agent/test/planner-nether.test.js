@@ -11261,7 +11261,9 @@ test("m2j7 castPortalLavaMold and enterLitPortal share the two-goto stage budget
       target._phaseMove = goal;
       target.pathfinder.setGoal(goal);
       target._phaseMove = null;
-      world.setBlock(11, 64, 10, "nether_portal");
+      // m2m: a lit frame is verified by all six interior cells, so the fixture
+      // must produce the complete 2x3 portal rather than one marker block.
+      for (let x = 11; x <= 12; x += 1) for (let y = 64; y <= 66; y += 1) world.setBlock(x, y, 10, "nether_portal");
       return { ok: true, lit: { x: 11, y: 64, z: 10 }, message: "lit" };
     },
   });
@@ -11443,7 +11445,9 @@ test("m2j6 chooseMoldPad spends at most two gotos when every pad candidate is re
     return { ok: false, message: "no path" };
   };
   const state = { _lavaMold: { i: 0, ox: 2, oy: 64, oz: 0, tries: 0, wet: 0, pit: 0 } };
-  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+  // m2m: the production default is lava-mold.js:executeLavaMoldStep. This test
+  // targets the legacy chooseMoldPad goto cap, so it keeps the legacy cast hook.
+  const result = await runPortalStageStep(createOverworldPortalStage({ castPortalLavaMold: async () => ({ ok: true, message: "working" }) }), bot, state, executeAction);
   assert.equal(gotos.length, 2, `the re-site walk caps at the shared two-goto budget: ${JSON.stringify(gotos)} result=${result?.status}:${result?.message} mold=${JSON.stringify(state._lavaMold)}`);
   assert.match(result.message || "", /no dry pad/, `the refused candidates close the beat honestly: ${result.message}`);
   assert.equal(state._lavaMold, undefined, "the unsuitable site is handed back to the mould scanner");

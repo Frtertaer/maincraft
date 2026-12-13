@@ -1,6 +1,6 @@
 import { Vec3 } from "vec3";
 import { executeAction, isLavaSource, isWaterSource } from "../../actions.js";
-import { castPortalLavaMold as progressionCastPortalLavaMold, fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCells, portalScaffoldName, siteRecord } from "../../progression.js";
+import { fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCells, portalScaffoldName, siteRecord } from "../../progression.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
@@ -10,6 +10,7 @@ import { isHostileMobName } from "../../world.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
 import {
   banMoldSite,
+  executeLavaMoldStep,
   findAccessibleLavaPools,
   installMoldScaffoldGuard,
   LAVA_LAKE_MIN_SOURCES,
@@ -1063,7 +1064,10 @@ function findWaterSource(bot, maxDistance = 24) {
 export function castKitStatus(bot) {
   const missing = [];
   if (exactCount(bot, "water_bucket") < 1) missing.push("water_bucket");
-  if (exactCount(bot, "bucket") < 1) missing.push("bucket");
+  // A held lava_bucket is the dipper's other half: water_bucket + lava_bucket
+  // is a complete kit even when no empty bucket is left in the bag (m2m
+  // interruption after the first lava scoop).
+  if (exactCount(bot, "bucket") < 1 && exactCount(bot, "lava_bucket") < 1) missing.push("bucket");
   if (!lighterName(bot)) missing.push("flint_and_steel");
   if (countAny(bot, COBBLE_RE) < CAST_KIT_COBBLE) missing.push("cobblestone");
   if (inventoryPickUses(bot) <= 0) missing.push("pickaxe");
@@ -1331,15 +1335,20 @@ function isolateMoldState(state) {
     },
   };
 }
-async function castWithinBudget(bot, ctx) {
+async function castWithinBudget(bot, ctx, { pool = null } = {}) {
   if (!controlHeld(ctx)) return { ok: false, cancelled: true, message: "lava mold cancelled: control ownership changed" };
-  const cast = ctx.castPortalLavaMold || progressionCastPortalLavaMold;
+  // An explicitly injected cast (tests and legacy callers) keeps the old
+  // draft-isolation contract. The production path is m2m's own engine, which
+  // writes every world/inventory change atomically and therefore must see the
+  // real state object.
+  const injected = typeof ctx.castPortalLavaMold === "function" ? ctx.castPortalLavaMold : null;
   const budgetMs = Math.max(250, Math.min(Number(ctx?.moldCastBudgetMs) || MOLD_CAST_BUDGET_MS, MOLD_CAST_BUDGET_MS));
   let timer = null;
   let hurt = false;
   const hpAtStart = Number(bot?.health ?? 20);
   const scaffoldGuard = installMoldScaffoldGuard(bot);
-  const moldIsolation = isolateMoldState(ctx.state);
+  const moldIsolation = injected ? isolateMoldState(ctx.state) : null;
+  const castState = moldIsolation ? moldIsolation.state : ctx.state || {};
   // m2j7: the mould's own executeAction goto (the final park on the recorded
   // anchor, progression.js:24906) must draw from the same stage-wide budget as
   // enterLitPortal. progression.js is frozen, so the interception sits on
@@ -1374,7 +1383,11 @@ async function castWithinBudget(bot, ctx) {
     }
   }, 200);
   const run = Promise.resolve()
-    .then(() => cast(bot, ctx.mcData, moldIsolation.state, ctx.log))
+    .then(() => (
+      injected
+        ? injected(bot, ctx.mcData, castState, ctx.log)
+        : executeLavaMoldStep(bot, { ...ctx, state: castState }, { pool })
+    ))
     .catch((err) => ({ ok: false, message: err?.message || String(err) }));
   const timeout = new Promise((resolve) => {
     timer = setTimeout(
@@ -1401,8 +1414,10 @@ async function castWithinBudget(bot, ctx) {
   }
   if (hurt) result = { ...(result || {}), ok: false, hurt: true, message: result?.message || "lava mold interrupted by damage" };
   const live = !result?.timeout && !result?.cancelled && !hurt && controlHeld(ctx);
-  if (live) moldIsolation.commit();
-  else moldIsolation.discard();
+  if (moldIsolation) {
+    if (live) moldIsolation.commit();
+    else moldIsolation.discard();
+  }
   if (result?.timeout || result?.cancelled || hurt || !controlHeld(ctx)) {
     try {
       bot.pathfinder?.setGoal?.(null);
@@ -1665,7 +1680,8 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     afterWet !== beforeWet ||
     afterPit !== beforePit ||
     moved ||
-    (!!moldBefore && !afterMold);
+    (!!moldBefore && !afterMold) ||
+    (!moldBefore && !!afterMold);
   if (progressed) {
     state._lavaMoldDeclines = 0;
     state._moldScaffoldFail = null;
@@ -2623,12 +2639,14 @@ function activeMold(state) {
 // without them a portal lit inside this very frame read as unverified.
 export function moldSnapshot(mold) {
   if (!mold || typeof mold !== "object") return null;
+  const wet = Array.isArray(mold.wet) ? mold.wet.length : Number(mold.wet);
+  const pit = Array.isArray(mold.pit) ? mold.pit.length : Number(mold.pit);
   return {
     ...mold,
     i: Number(mold.i) || 0,
     tries: Number(mold.tries) || 0,
-    wet: Number(mold.wet) || 0,
-    pit: Number(mold.pit) || 0,
+    wet: Number.isFinite(wet) ? wet : 0,
+    pit: Number.isFinite(pit) ? pit : 0,
   };
 }
 async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null } = {}) {
@@ -2683,11 +2701,11 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         pauseUntil: pausedUntil,
       });
     }
-    const pad = await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool);
+    const pad = typeof ctx.castPortalLavaMold === "function" ? await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool) : null;
     if (pad) return pad;
     const beforeMold = moldSnapshot(activeMold(ctx.state));
     const beforePos = posOf(bot?.entity?.position);
-    const cast = await castWithinBudget(bot, ctx);
+    const cast = await castWithinBudget(bot, ctx, { pool });
     return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: true, pool, beforePos });
   }
   const prep = await prepareCastKit(bot, ctx);
@@ -2732,11 +2750,11 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   }
   const contract = castKitStatus(bot);
   if (!contract.ready) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
-  const pad = await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool);
+  const pad = typeof ctx.castPortalLavaMold === "function" ? await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool) : null;
   if (pad) return pad;
   const beforeMold = moldSnapshot(activeMold(ctx.state));
   const beforePos = posOf(bot?.entity?.position);
-  const cast = await castWithinBudget(bot, ctx);
+  const cast = await castWithinBudget(bot, ctx, { pool });
   return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: false, pool, beforePos });
 }
 async function tryLavaCast(bot, ctx, pool) {
@@ -5725,7 +5743,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
 }
 /** Direct overworld Nether-entry stage: reuse, relight/build, or lava-cast a portal. */
 export function createOverworldPortalStage(deps = {}) {
-  const castPortal = deps.castPortalLavaMold || progressionCastPortalLavaMold;
+  // m2m: the production path is lava-mold.js:executeLavaMoldStep. An injected
+  // cast is a test/legacy hook only; progression.js:castPortalLavaMold is not
+  // referenced by this module any more.
+  const castPortal = typeof deps.castPortalLavaMold === "function" ? deps.castPortalLavaMold : null;
   return defineStage({
     id: "overworld.portal",
     goals: ["enter_nether"],
