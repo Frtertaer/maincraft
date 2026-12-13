@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 290 · функций: 2932 · рёбер вызова: 3235
+Файлов: 292 · функций: 2938 · рёбер вызова: 3239
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3369,7 +3369,7 @@ _нет функций_
 | `WardenController.descentStep` | 515–533 | 1 |  |
 | `WardenController.shootableFrom` | 536–546 | 1 | `shooting.js:arrowShot` |
 | `WardenController.commit` | 549–562 | 1 | `WardenController.restNodes` |
-| `WardenController.score` | 564–586 | 1 |  |
+| `WardenController.score` | 564–586 | 2 |  |
 | `WardenController.replan` | 588–594 | 1 |  |
 | `WardenController.tickGoto` | 597–607 | 1 | `WardenController.needStealth`, `WardenController.overlayPrep`, `WardenController.replan`, `WardenController.startBuild` |
 | `WardenController.startBuild` | 609–629 | 1 | `WardenController.startEngage` |
@@ -4080,6 +4080,15 @@ _нет функций_
 | `check` | 63–63 |  |  |
 | `runChecks` | 185–199 |  |  |
 
+## scripts/critic/check-scores.mjs · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `validateReport` | 22–56 | 1 |  |
+| `summarize` | 59–64 | 1 |  |
+| `main` | 66–95 |  | `opt`, `summarize`, `validateReport` |
+| `opt` | 67–70 | 1 |  |
+
 ## scripts/donation-emulator.mjs · 145 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4183,6 +4192,13 @@ _нет функций_
 | `opt` | 19–22 |  |  |
 | `stamp` | 38–38 | 1 |  |
 | `stop` | 41–47 |  | `stamp` |
+
+## scripts/test/critic-check.test.mjs · 112 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `report` | 14–30 |  | `controller.js:WardenController.score` |
+| `run` | 93–97 |  |  |
 
 ## scripts/test/dig-fix-real.test.mjs · 124 строк
 
