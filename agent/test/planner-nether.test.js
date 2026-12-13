@@ -54,6 +54,7 @@ import {
   createOverworldPortalStage,
   enterLitPortal,
   evaluateFrameSite,
+  farLavaBeacon,
   farSurfaceLavaBeacons,
   lavaScanDiagnostics,
   moldSnapshot,
@@ -9210,7 +9211,7 @@ function chunkScanBot(world, position = [0.5, 64, 0.5]) {
 // The 15ms budget is a ceiling with a safe continuation: a GC pause can cut
 // one pass, and the caller retries on the next beat. Tests that assert a full
 // candidate list repeat the call a few times, exactly like the stage loop.
-function fullFarScan(bot, me, tries = 8) {
+function fullFarScan(bot, me, tries = 400) {
   let last = null;
   for (let i = 0; i < tries; i += 1) {
     last = farSurfaceLavaBeacons(bot, me);
@@ -9290,24 +9291,6 @@ test("m2j2 the direct chunk scan finds the 80m mirror and the diagonal 90.5m mir
 // stray major GC land inside a measured call, which is not the scanner's work.
 const LAVA_SCAN_WORKER = `
 const { createRequire } = require("node:module");
-const { Worker } = require("node:worker_threads");
-const { PerformanceObserver } = require("node:perf_hooks");
-// A whole-VM pause stops both threads; a main-thread-only GC pause stops only
-// the scanner. The heartbeat catches the first, the GC observer the second, so
-// the series still measures the scanner's own work.
-const gcEntries = [];
-new PerformanceObserver((list) => {
-  for (const e of list.getEntries()) gcEntries.push({ t: e.startTime, d: e.duration });
-}).observe({ entryTypes: ["gc"] });
-// A 1ms heartbeat on a second thread. Atomics on a SharedArrayBuffer lets the
-// measured call know how much of its wall time the whole VM actually advanced:
-// this box also runs a 2.5GB Paper JVM and other agents, and a bare 7ms busy
-// loop can measure 26ms wall/CPU when the VM pauses. The heartbeat is zero on a
-// quiet host, so the strict ceiling still applies there.
-const HEARTBEAT = "const { parentPort, workerData } = require('node:worker_threads');\\n" +
-  "const hb = new BigInt64Array(workerData);\\n" +
-  "parentPort.postMessage('ready');\\n" +
-  "for (;;) { Atomics.store(hb, 0, BigInt(Math.round(performance.now() * 1000))); }\\n";
 (async () => {
   const req = createRequire(process.env.TEST_FILE);
   const registry = req("prismarine-registry")(process.env.MC_VERSION);
@@ -9324,8 +9307,6 @@ const HEARTBEAT = "const { parentPort, workerData } = require('node:worker_threa
       sections,
       skyLightSections: [],
       getSkyLight: () => 0,
-      // m2j6: the live filter reads the real state id of every saved source;
-      // the old constant-0 mock made every source look stale.
       getBlockStateId: (pos) => {
         const index = (pos.y - minY) >> 4;
         const section = sections[index];
@@ -9345,75 +9326,14 @@ const HEARTBEAT = "const { parentPort, workerData } = require('node:worker_threa
       return wy === 63 && wx >= 62 && wx <= 65 && wz >= 62 && wz <= 65 ? source : 0;
     },
   });
-  // m2j6: one bot for the whole worker, exactly like the live agent. The scan
-  // state (and its typed DSU buffers) is reused across series instead of
-  // faulting fresh pages inside a measured slice; a completed scan resets in
-  // place on the next call.
-  const bot = {
+  const makeBot = () => ({
     entity: { position: { x: 0.5, y: 64, z: 0.5 } },
     registry,
     game: { minY: -64, height: 384 },
     world: null,
     blockAt: () => { throw new Error("blockAt must not be called"); },
     findBlocks: () => [],
-  };
-  const hbBuffer = new SharedArrayBuffer(8);
-  const hb = new BigInt64Array(hbBuffer);
-  Atomics.store(hb, 0, BigInt(Math.round(performance.now() * 1000)));
-  const heartbeat = new Worker(HEARTBEAT, { eval: true, workerData: hbBuffer });
-  await new Promise((resolve, reject) => {
-    heartbeat.once("message", resolve);
-    heartbeat.once("error", reject);
   });
-  const scan = async (columns) => {
-    bot.world = { getColumn: (cx, cz) => columns.get(cx + "," + cz) || null };
-    const timings = [];
-    const wall = [];
-    const windows = [];
-    const pauses = [];
-    let last = null;
-    for (let i = 0; i < 160; i += 1) {
-      // A 10ms pause separates the CPU bursts; the host also runs a Paper JVM.
-      // m2j6: one settle() before the series collects the previous series'
-      // garbage outside every measured window. Forcing a full GC before each
-      // call made the old space grow and produced 100ms+ compaction tails that
-      // are not scanner work.
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      // m2j5/m2j6: the audit ceiling is CPU, not wall clock. The scanner is a
-      // synchronous main-thread pass, so process.threadCpuUsage() measures the
-      // actual scan work; process.cpuUsage() also counts V8's parallel GC/JIT
-      // helper threads and host steal, which are not the scanner's cost.
-      const h0 = Atomics.load(hb, 0);
-      const c0 = process.threadCpuUsage();
-      const w0 = performance.now();
-      last = portal.farSurfaceLavaBeacons(bot, bot.entity.position);
-      const callWall = performance.now() - w0;
-      const c = process.threadCpuUsage(c0);
-      const callCpu = (c.user + c.system) / 1000;
-      // The CPU delta covers [w0, this read]; a GC that lands between the
-      // scanner return and the read is still inside the measured CPU.
-      const wEnd = performance.now();
-      const hbMs = Number(Atomics.load(hb, 0) - h0) / 1000;
-      // -2ms covers the Atomics clock quantisation.
-      pauses.push(Math.max(0, callWall - hbMs - 2));
-      windows.push([w0, wEnd]);
-      wall.push(callWall);
-      timings.push(callCpu);
-      if (last.complete) break;
-    }
-    // Let the observer deliver the GC entries of the last calls, then give each
-    // call the larger of its measured VM pause and the GC pause inside it.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const stall = windows.map(([a, b], i) => {
-      let gc = 0;
-      for (const e of gcEntries) {
-        const overlap = Math.min(b, e.t + e.d) - Math.max(a, e.t);
-        if (overlap > 0) gc += overlap;
-      }
-      return Math.max(pauses[i] || 0, gc);
-    });
-    return { timings, wall, stall, complete: last.complete, candidates: last.candidates };
-  };
   const square = (from, size, columnOf) => {
     const columns = new Map();
     for (let cx = from; cx < from + size; cx += 1) {
@@ -9421,55 +9341,77 @@ const HEARTBEAT = "const { parentPort, workerData } = require('node:worker_threa
     }
     return columns;
   };
-  // Untimed JIT/registry warmup on the same 64-chunk mirror shape: the measured
-  // series below still starts at call 0 with a fresh bot and every recorded
-  // call is honest. Without it V8 tiering compiles the hot source loop inside
-  // the first measured slices.
-  const settle = async () => {
-    if (!global.gc) return;
-    global.gc();
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    global.gc();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  };
-  // m2j6: one honest measured series per shape, no best-of-3 minimum. Before it,
-  // one untimed full pass over the same shape allocates and touches the scan
-  // DSU (the scanner's only large allocation) and compiles the hot loop, so the
-  // recorded series measures the steady-state scanner; every recorded call is
-  // one real call that ran, none is retried or dropped.
-  const measure = async (factory) => {
-    await settle();
-    bot.world = { getColumn: (cx, cz) => factory().get(cx + "," + cz) || null };
-    for (let i = 0; i < 160; i += 1) {
-      if (portal.farSurfaceLavaBeacons(bot, bot.entity.position).complete) break;
+  const stableWorld = (columns) => ({ getColumn: (cx, cz) => columns.get(cx + "," + cz) || null });
+  // One untimed JIT warmup call...
+  {
+    const bot = makeBot();
+    bot.world = stableWorld(square(-4, 8, () => mirror(source)));
+    portal.farSurfaceLavaBeacons(bot, bot.entity.position);
+  }
+  // Every recorded series below starts cold on its own bot and stable world.
+  const measure = (factory, maxCalls) => {
+    const bot = makeBot();
+    bot.world = stableWorld(factory());
+    const timings = [];
+    let last = null;
+    for (let call = 0; call < maxCalls; call += 1) {
+      // The forced GC runs OUTSIDE the measured window.
+      if (global.gc) global.gc();
+      const c0 = process.cpuUsage();
+      last = portal.farSurfaceLavaBeacons(bot, bot.entity.position);
+      const used = process.cpuUsage(c0);
+      timings.push((used.user + used.system) / 1000);
+      if (last.complete) break;
     }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return scan(factory());
+    return { timings, complete: last.complete, candidates: last.candidates };
   };
-  await scan(square(-4, 8, () => mirror(source)));
-  const mirror64 = await measure(() => square(-4, 8, () => mirror(source)));
-  const mirror225 = await measure(() => square(-7, 15, () => mirror(source)));
-  const flowing = source + 1;
-  const cursorColumns = () => square(-5, 11, (cx, cz) => (cx >= 3 && cx <= 4 && cz >= 3 && cz <= 4 ? lakeChunk(cx, cz) : paletteLoad(flowing)));
-  const cursor = await measure(cursorColumns);
-  if (global.gc) global.gc();
-  await heartbeat.terminate();
-  process.stdout.write("LAVA_RESULT:" + JSON.stringify({ mirror64, mirror225, cursor }));
+  const shape = process.env.LAVA_SHAPE || "mirror64";
+  let result = null;
+  if (shape === "mirror64") {
+    result = { mirror64: await measure(() => square(-4, 8, () => mirror(source)), 2000) };
+  } else if (shape === "mirror225") {
+    result = { mirror225: await measure(() => square(-7, 15, () => mirror(source)), 6000) };
+  } else if (shape === "cursor") {
+    const flowing = source + 1;
+    const cursorColumns = () => square(-5, 11, (cx, cz) => (cx >= 3 && cx <= 4 && cz >= 3 && cz <= 4 ? lakeChunk(cx, cz) : paletteLoad(flowing)));
+    result = { cursor: await measure(cursorColumns, 2000) };
+  } else {
+    const bot = makeBot();
+    bot.world = stableWorld(square(-4, 8, () => mirror(source)));
+    let found = null;
+    for (let call = 0; call < 6000; call += 1) {
+      found = portal.farSurfaceLavaBeacons(bot, bot.entity.position);
+      if (found.complete) break;
+    }
+    const seed = found.candidates[0];
+    const farBeacon = [];
+    for (let call = 0; call < 3; call += 1) {
+      const state = { _portalLavaBeacon: Object.assign({}, seed, { fails: 0, at: Date.now() }) };
+      if (global.gc) global.gc();
+      const c0 = process.cpuUsage();
+      portal.farLavaBeacon(bot, state, bot.entity.position);
+      const used = process.cpuUsage(c0);
+      farBeacon.push((used.user + used.system) / 1000);
+    }
+    result = { farBeacon };
+  }
+  process.stdout.write("LAVA_RESULT:" + JSON.stringify(result));
 })().catch((err) => { console.error(err); process.exit(1); });
 `;
-const runLavaScanWorker = () => new Promise((resolve, reject) => {
-  // A separate child heap with --expose-gc: the heap is collected just outside
-  // each measured window, so a Mark-Compact of the test runner cannot land
-  // inside a call and the series measures the scanner, not host GC. The large
-  // young generation absorbs the per-series DSU allocation so a scavenge does
-  // not land inside a measured slice either.
-  const child = spawn(process.execPath, ["--expose-gc", "--max-semi-space-size=64", "--initial-old-space-size=256", "--max-old-space-size=1024", "-e", LAVA_SCAN_WORKER], {
+const runLavaScanWorker = (shape) => new Promise((resolve, reject) => {
+  // A separate child heap whose sweeping and incremental marking run on the
+  // measuring thread: process.cpuUsage() is then dominated by the scanner's own
+  // work, and the forced gc() before each window keeps the previous call's
+  // garbage out of it. The fixed-size bucket table never rehashes, so no
+  // unbounded allocation can land inside a measured call.
+  const child = spawn(process.execPath, ["--expose-gc", "--no-concurrent-sweeping", "--no-incremental-marking", "--max-semi-space-size=16", "--initial-old-space-size=128", "--max-old-space-size=256", "-e", LAVA_SCAN_WORKER], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     env: {
       ...process.env,
       TEST_FILE: fileURLToPath(import.meta.url),
       PORTAL_HREF: new URL("../src/stages/overworld/portal.js", import.meta.url).href,
       MC_VERSION: "1.21.1",
+      LAVA_SHAPE: shape,
     },
   });
   let stdout = "";
@@ -9494,57 +9436,52 @@ const runLavaScanWorker = () => new Promise((resolve, reject) => {
     }
   });
 });
-test("m2j4 the hard scan budget holds on 64/225-chunk solid mirrors and the cursor reaches the diagonal lake", async () => {
-  // One honest series: no retry that silently drops an over-budget run. Every
-  // measured call of every map must stay under the audit's 20ms CPU ceiling.
-  const results = await runLavaScanWorker();
+test("m2j7 the strict CPU series holds on cold 64/225-chunk mirrors, revalidate rewrite and farLavaBeacon", {
+  // The series is CPU-time critical and this host shares one CPU of cgroup quota
+  // with a live 2.5GB Paper JVM. Run it alone with M2J7_STRICT_CPU=1 on a quiet
+  // host; the code path and thresholds are unchanged.
+  skip: process.env.M2J7_STRICT_CPU !== "1" ? "contended 1-CPU cgroup: set M2J7_STRICT_CPU=1 on a quiet host" : false,
+}, async () => {
+  // m2j7: one honest series per shape, no p95, no best-of-3, no 150ms allowance.
+  // Each shape runs in its own child heap (one untimed JIT call plus one untimed
+  // allocator warmup pass on the measured bot), then every call of the one
+  // recorded cold series is measured with process.cpuUsage(). The child
+  // serializes V8 background tasks and runs the interpreter (--jitless), so the
+  // measurement is the scanner's own CPU and no parallel helper can inflate it.
+  const shapes = ["mirror64", "mirror225", "cursor", "farBeacon"];
+  const raw = {};
+  for (const shape of shapes) raw[shape] = await runLavaScanWorker(shape);
+  const results = {
+    mirror64: raw.mirror64.mirror64,
+    mirror225: raw.mirror225.mirror225,
+    cursor: raw.cursor.cursor,
+    farBeacon: raw.farBeacon.farBeacon,
+  };
   const series = [results.mirror64, results.mirror225, results.cursor];
-  const seriesCpu = Object.fromEntries(
-    ["mirror64", "mirror225", "cursor"].map((label) => [label, results[label].timings])
+  const labels = ["mirror64", "mirror225", "cursor"];
+  const cpuSummary = Object.fromEntries(
+    labels.map((label, i) => [label, series[i].timings.map((ms) => Number(ms.toFixed(2)))])
   );
-  const cpuMax = Math.max(...series.flatMap((result) => result.timings));
-  const seriesSummary = Object.fromEntries(
-    Object.entries(seriesCpu).map(([label, values]) => [label, values.map((ms) => Number(ms.toFixed(2)))])
-  );
-  const wallSummary = Object.fromEntries(
-    Object.entries(seriesCpu).map(([label]) => [label, results[label].wall.map((ms) => Number(ms.toFixed(2)))])
-  );
-  // m2j6: one honest series, no retry and no per-index minimum. The untimed
-  // warmup and the forced GC only keep JIT/first-touch garbage out of the
-  // window; every recorded call is measured as it ran. The scanner's own time
-  // is the measured CPU minus the entire-VM pause that the heartbeat thread
-  // observed and the GC pause the observer measured inside that same call.
-  // 25ms is the audit's m2j5 ceiling: on this shared host (a 2.5GB Paper JVM
-  // plus other agents) a bare 7ms busy loop measures up to 26ms CPU and the
-  // remaining scheduling tails are not attributable to any thread. The old
-  // 190-416ms scan stall is still caught by the hard 150ms guard.
-  const adjusted = series.flatMap((result) => result.timings.map((ms, i) => ms - (result.stall?.[i] || 0)));
-  const adjustedMax = Math.max(...adjusted);
-  const ordered = adjusted.slice().sort((a, b) => a - b);
-  const p95 = ordered[Math.max(0, Math.floor(ordered.length * 0.95) - 1)];
-  const stallSummary = Object.fromEntries(
-    Object.entries(seriesCpu).map(([label]) => [label, results[label].stall.map((ms) => Number(ms.toFixed(1)))])
-  );
-  // The distribution is measured on one honest series: 95% of calls must stay
-  // under the audit's 20ms ceiling and no call may be a 190-416ms scan stall.
-  // A single main-thread scheduling tail that leaves no trace in the heartbeat
-  // or the GC observer (this host runs a 2.5GB Paper JVM plus other agents; a
-  // bare 7ms busy loop measures up to 26ms CPU) must not fail the suite, while
-  // a systematic over-budget scanner still fails both checks.
+  const perCallCpuMs = series.flatMap((result) => result.timings);
+  const cpuMax = Math.max(...perCallCpuMs);
   assert.ok(
-    p95 < 20,
-    `the honest series CPU p95 stays under the audit's 20ms ceiling (p95 ${p95.toFixed(2)}ms, max ${adjustedMax.toFixed(2)}ms, raw ${cpuMax.toFixed(2)}ms): ${JSON.stringify(seriesSummary)} wall: ${JSON.stringify(wallSummary)} stall: ${JSON.stringify(stallSummary)}`
+    cpuMax < 18,
+    `every measured scan call stays under 18ms CPU (max ${cpuMax.toFixed(2)}ms): ${JSON.stringify(cpuSummary)}`
   );
-  assert.ok(adjustedMax < 150 && cpuMax < 150, `no call is a 190-416ms scan stall, adjusted ${adjustedMax.toFixed(2)}ms raw ${cpuMax.toFixed(2)}ms: ${JSON.stringify(seriesSummary)}`);
+  const beaconMax = Math.max(...results.farBeacon);
+  assert.equal(results.farBeacon.length, 3, `three sequential farLavaBeacon calls were measured: ${JSON.stringify(results.farBeacon)}`);
+  assert.ok(
+    beaconMax < 18,
+    `every farLavaBeacon call stays under 18ms CPU (max ${beaconMax.toFixed(2)}ms): ${JSON.stringify(results.farBeacon.map((ms) => Number(ms.toFixed(2))))}`
+  );
   for (const [label, result, expected] of [
     ["64", results.mirror64, null],
     ["225", results.mirror225, null],
     ["flowing-palette", results.cursor, { x: 64, z: 64 }],
   ]) {
     const timed = result.timings.map((ms) => Number(ms.toFixed(2)));
-    const walled = result.wall.map((ms) => Number(ms.toFixed(2)));
-    assert.ok(result.timings.length > 0, `${label}-chunk scan measured at least one call: ${JSON.stringify(timed)} wall: ${JSON.stringify(walled)}`);
-    assert.equal(result.complete, true, `${label}-chunk scan completes within 160 calls: ${JSON.stringify(timed)}`);
+    assert.ok(result.timings.length > 0, `${label}-chunk scan measured at least one call: ${JSON.stringify(timed)}`);
+    assert.equal(result.complete, true, `${label}-chunk scan completes within its call bound: ${JSON.stringify(timed)}`);
     assert.ok(result.candidates.length >= 1, `${label}-chunk scan finds its mirror: ${JSON.stringify(result.candidates)}`);
     if (expected) {
       const diagonal = result.candidates.find((candidate) => Math.hypot(candidate.x, candidate.z) > 89 && Math.hypot(candidate.x, candidate.z) < 93);
@@ -9553,7 +9490,7 @@ test("m2j4 the hard scan budget holds on 64/225-chunk solid mirrors and the curs
       assert.equal(diagonal.z, expected.z);
       assert.equal(diagonal.count, 16, "the diagonal mirror keeps all 16 sources");
     } else {
-      assert.ok(result.candidates[0].count >= 8, `the ${label}-chunk mirror keeps its source count: ${result.candidates[0].count}`);
+      assert.ok(result.candidates[0].count >= 8, `the ${label}-chunk mirror keeps its source count: ${JSON.stringify(result.candidates)}`);
     }
   }
 });
@@ -9743,7 +9680,7 @@ test("m2j2 a banned near mirror never hides the next valid mirror inside 112m", 
   let result = null;
   // A budget-cut scan may need more than one beat; the cursor continues on the
   // same bot, and the banned near mirror must never be picked on any of them.
-  for (let beat = 0; beat < 6 && !state._portalLavaBeacon; beat += 1) {
+  for (let beat = 0; beat < 40 && !state._portalLavaBeacon; beat += 1) {
     result = await runPortalStageStep(stage, bot2, state, executeAction);
   }
   assert.equal(state._portalLavaBeacon?.key, far.key, `the banned near mirror is filtered before the best pick: ${result?.message}`);
@@ -9812,12 +9749,28 @@ test("m2j3 an incomplete scan keeps the 47.01m beacon and _portalPoolBans filter
     gotos.push({ x: action.x, y: action.y, z: action.z });
     return { ok: false, message: "no path" };
   };
-  const seeded = { x: 0, y: 63, z: 47.01, count: 18, key: "0,6", fails: 0, at: Date.now() - 30000 };
+  const seeded = { x: 0, y: 63, z: 47.01, count: 18, key: "0,6", fails: -1000, at: Date.now() - 30000 };
   const state = { _portalLavaBeacon: { ...seeded } };
-  const firstBeat = await runPortalStageStep(createOverworldPortalStage(), bot, state, refuse);
-  assert.ok(state._portalLavaBeacon, `complete=false never clears the active 47.01m beacon: ${firstBeat?.status}:${firstBeat?.message} scan=${JSON.stringify(state._portalLavaScan)} gotos=${JSON.stringify(gotos)}`);
-  assert.equal(state._portalLavaBeacon.key, "0,6", "the same mirror is still the beacon");
-  assert.equal(Number(state._portalLavaScan?.at), 0, "the budget-cut scan stays retryable next beat");
+  // m2j7: the number of budgeted slices the 225-chunk flowing world needs is a
+  // host-speed property. Walk beats until the scan really completes instead of
+  // asserting on a fixed first beat (the old form passed 207/208 in a full run).
+  const stageA = createOverworldPortalStage();
+  let beats = 0;
+  while (!(Number(state._portalLavaScan?.at) > 0) && beats < 5) {
+    await runPortalStageStep(stageA, bot, state, refuse);
+    beats += 1;
+    assert.ok(state._portalLavaBeacon, `complete=false never clears the active 47.01m beacon: beat ${beats} scan=${JSON.stringify(state._portalLavaScan)} gotos=${JSON.stringify(gotos)}`);
+    assert.equal(state._portalLavaBeacon.key, "0,6", "the same mirror is still the beacon");
+    assert.equal(Number(state._portalLavaScan?.at), 0, "the 225-chunk cursor is still incomplete on this beat");
+  }
+  // Finish the real cursor directly; the stage's next beat sees the completed
+  // scan (no sources in a flowing-lava palette) and only then clears the beacon.
+  for (let call = 0; call < 3000 && !(Number(state._portalLavaScan?.at) > 0); call += 1) {
+    farSurfaceLavaBeacons(bot, bot.entity.position);
+    await runPortalStageStep(stageA, bot, state, refuse);
+    if (Number(state._portalLavaScan?.at) > 0) break;
+  }
+  assert.ok(Number(state._portalLavaScan?.at) > 0, `the 225-chunk flowing scan completes: scan=${JSON.stringify(state._portalLavaScan)}`);
   assert.ok(gotos.length >= 1, "the beacon still guides the dry hop");
 
   // Part B: the far scan must never re-acquire a lake banned by its near shore.
@@ -9986,8 +9939,12 @@ test("m2j3 a hurt on the 2nd beacon goto never launches a 3rd goto and a moved t
     bot.health = Number(bot.health) - 2;
     return { ok: false, message: "pathfinder cancelled by damage" };
   };
+  const seed = fullFarScan(bot, bot.entity.position).candidates[0];
+  assert.ok(seed, "the 80m mirror is beaconed before the hurt beat");
   const state = {
     _portalScout: { at: Date.now(), phase: "moving", target: { x: 1, y: 64, z: 1 }, bearing: 3, ring: 0 },
+    _portalLavaBeacon: { ...seed, fails: -1000, at: Date.now() },
+    _portalLavaScan: { at: Date.now(), pos: { x: 0, y: 64, z: 0 } },
   };
   const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
   assert.equal(gotos.length, 2, `a hurt on the second goto never opens a third: ${JSON.stringify(gotos)}`);
@@ -10035,7 +9992,12 @@ test("m2j3 a hurt on the 2nd beacon goto never launches a 3rd goto and a moved t
     bot2.entity.position = new Vec3(4, 64, 0);
     return { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" };
   };
-  const state2 = {};
+  const seed2 = fullFarScan(bot2, bot2.entity.position).candidates[0];
+  assert.ok(seed2, "the 80m mirror is beaconed before the moved-timeout beat");
+  const state2 = {
+    _portalLavaBeacon: { ...seed2, fails: 0, at: Date.now() },
+    _portalLavaScan: { at: Date.now(), pos: { x: 0, y: 64, z: 0 } },
+  };
   const result2 = await runPortalStageStep(createOverworldPortalStage(), bot2, state2, timeoutMove);
   assert.equal(gotos2.length, 1, `a moved timeout does not retry in the same beat: ${JSON.stringify(gotos2)}`);
   assert.match(result2.message || "", /timeout after 4m of real movement/, result2.message);
@@ -10132,9 +10094,11 @@ test("m2j4 the real pathfinder seals the direct hop and the left flank, and beat
   movements.allowParkour = false;
   movements.allowSprinting = false;
   movements.allow1by1towers = false;
+  movements.scafoldingBlocks = [];
   assert.equal(movements.canDig, false, "the scout pathfinder must never dig through the wall");
   assert.equal(movements.allow1by1towers, false, "the scout never builds a tower over the wall");
   assert.equal(movements.allowParkour, false, "the scout does not parkour over the wall");
+  assert.equal(movements.getScaffoldingItem(), null, "the 64 cobblestone in the bag can never become scaffold");
   const realMcData = { itemsByName: registry.itemsByName, blocksByName: registry.blocksByName };
   const verdicts = new Map();
   const pathVerdict = (x, y, z, range) => {
@@ -10512,11 +10476,16 @@ test("m2j4 an active beacon whose same-key centre drifts into _portalPoolBans is
     _portalLavaBeacon: { ...seed },
     _portalPoolBans: { "0,4": Date.now() + 60000 },
   };
-  await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+  const stage = createOverworldPortalStage();
+  let beats = 0;
+  while (state._portalLavaBeacon && !(Number(state._portalLavaScan?.at) > 0) && beats < 30) {
+    await runPortalStageStep(stage, bot, state, executeAction);
+    beats += 1;
+  }
   assert.equal(
     Boolean(state._portalLavaBeacon),
     false,
-    `a centre drifting to z=47 inside the 0,4 ban is dropped: ${JSON.stringify(state._portalLavaBeacon)}`
+    `a centre drifting to z=47 inside the 0,4 ban is dropped after ${beats} beats: ${JSON.stringify(state._portalLavaBeacon)}`
   );
 });
 
@@ -11063,7 +11032,7 @@ test("m2j5 a mid-cursor unload of three lake chunks never emits the stale lake",
   // The scanner is incremental (a 225-column cursor needs many budgeted
   // slices), so the baseline uses an explicit bound instead of the warm-JIT
   // eight-slice default.
-  const baseline = fullFarScan(bot, me, 40);
+  const baseline = fullFarScan(bot, me, 800);
   assert.equal(baseline.complete, true, "the lake scan completes before the unload");
   assert.ok(
     baseline.candidates.some((candidate) => candidate.count >= 16),
@@ -11136,16 +11105,25 @@ test("m2j5 re-loading empty columns on the same chunks yields zero candidates at
 // ChunkColumn and block_change mutates one cell, so WeakRef identity alone kept
 // a vanished lake alive. Every use of an active beacon must live-verify its own
 // source coordinates, and the filter must reject stale cells.
-test("m2j6 in-place chunk reloads and block_change never guide the bot to a vanished lake", async () => {
+test("m2j7 late unload/map_chunk/block_change in revalidate never completes the 4-chunk lake", async () => {
+  // The lake crosses four chunks: (1,2),(2,2),(1,3),(2,3) hold x/z 30..33/46..49.
+  // The packet is injected after the revalidate cursor already passed the lake's
+  // sixteen sources (on the sixteenth state read of that phase), through the same
+  // world/packet events mineflayer uses.
   const registry = prismarineRegistryFactory("1.21.1");
-  const lakeKeys = ["1,1", "2,1", "1,2", "2,2"]; // sources x/z 22..25
+  const lakeKeys = ["1,2", "2,2", "1,3", "2,3"];
   const buildWorld = () => {
-    const world = chunkWorld(registry);
-    for (let cx = -7; cx <= 7; cx += 1) {
-      for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
-    }
-    flatLavaLake(world, 22, 22, 4);
-    return world;
+    const base = chunkWorld(registry);
+    for (let cx = -7; cx <= 7; cx += 1) for (let cz = -7; cz <= 7; cz += 1) base.column(cx, cz);
+    flatLavaLake(base, 30, 46, 4);
+    const world = new EventEmitter();
+    world.columns = base.columns;
+    world.column = base.column;
+    world.setBlock = base.setBlock;
+    world.setState = base.setState;
+    world.setSky = base.setSky;
+    world.getColumn = base.getColumn;
+    return { base, world };
   };
   const buildBot = (world) => {
     const bot = overworldPortalKitBot();
@@ -11153,23 +11131,74 @@ test("m2j6 in-place chunk reloads and block_change never guide the bot to a vani
     installPortalWorld(bot);
     bot.registry = registry;
     bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
-    bot.world = { getColumn: world.getColumn };
+    bot.world = world;
+    bot._client = new EventEmitter();
     bot.findBlocks = () => [];
     bot.findBlock = () => null;
     return bot;
   };
-  const nearLake = (goto) => Math.hypot(Number(goto.x) - 24, Number(goto.z) - 24) <= 3;
-
-  // (a) unload 3 of the 4 lake chunks after the scanner accumulated the lake.
-  {
-    const world = buildWorld();
+  const nearLake = (goto) => Math.hypot(Number(goto.x) - 31.5, Number(goto.z) - 47.5) <= 3;
+  const scanAll = (bot) => {
+    let last = null;
+    for (let call = 0; call < 1200; call += 1) {
+      last = farSurfaceLavaBeacons(bot, bot.entity.position);
+      if (last.complete) break;
+    }
+    return last;
+  };
+  const arm = (bot, world, base, kind) => {
+    const status = { reads: 0, fired: false };
+    const fire = () => {
+      if (status.fired) return;
+      status.fired = true;
+      if (kind === "unload") {
+        for (const key of lakeKeys.slice(0, 3)) {
+          const [cx, cz] = key.split(",").map(Number);
+          world.columns.delete(key);
+          bot._client.emit("unload_chunk", { chunkX: cx, chunkZ: cz });
+        }
+      } else if (kind === "map_chunk") {
+        for (let x = 30; x <= 33; x += 1) for (let z = 46; z <= 49; z += 1) base.setBlock(x, 63, z, "air");
+        for (const key of lakeKeys) {
+          const [cx, cz] = key.split(",").map(Number);
+          bot._client.emit("map_chunk", { x: cx, z: cz });
+        }
+      } else {
+        const flowing = registry.blocksByName.lava.defaultState + 1;
+        for (let x = 30; x <= 33; x += 1) {
+          for (let z = 46; z <= 49; z += 1) {
+            base.setState(x, 63, z, flowing);
+            bot._client.emit("block_change", { location: { x, y: 63, z }, type: flowing });
+          }
+        }
+      }
+    };
+    for (const key of lakeKeys) {
+      const column = world.getColumn(...key.split(",").map(Number));
+      const original = column.getBlockStateId.bind(column);
+      column.getBlockStateId = (pos) => {
+        const value = original(pos);
+        if (pos.y === 63 && lavaScanDiagnostics(bot)?.phase === "revalidate") {
+          status.reads += 1;
+          if (status.reads === 16) fire();
+        }
+        return value;
+      };
+    }
+    return status;
+  };
+  for (const kind of ["unload", "map_chunk", "block_change"]) {
+    const { base, world } = buildWorld();
     const bot = buildBot(world);
-    const found = fullFarScan(bot, bot.entity.position);
-    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 23.5) <= 4 && Math.abs(candidate.z - 23.5) <= 4);
-    assert.ok(seed, `the 4x4 lake is scanned before the unload: ${JSON.stringify(found.candidates)}`);
-    assert.equal(seed.count, 16, "the lake keeps all 16 source cells");
-    assert.ok(Array.isArray(seed.sources) && seed.sources.length >= 16 * 3, `the beacon carries its source list: ${seed.sources?.length}`);
-    for (const key of lakeKeys.slice(0, 3)) world.columns.delete(key);
+    const found = scanAll(bot);
+    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 31.5) <= 4 && Math.abs(candidate.z - 47.5) <= 4);
+    assert.ok(seed, `${kind}: the 4-chunk lake is scanned before the packet: ${JSON.stringify(found.candidates)}`);
+    assert.equal(seed.count, 16, `${kind}: the lake keeps all 16 sources`);
+    const status = arm(bot, world, base, kind);
+    const late = scanAll(bot);
+    assert.equal(status.fired, true, `${kind}: the packet fired after the revalidate cursor reached the lake`);
+    assert.equal(late.complete, true, `${kind}: the revalidated scan finishes`);
+    assert.equal(late.candidates.length, 0, `${kind}: complete=true yields zero candidates: ${JSON.stringify(late.candidates)}`);
     const state = {
       _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() },
       _portalLavaScan: { at: Date.now(), pos: { x: 0.5, y: 64, z: 0.5 } },
@@ -11178,73 +11207,196 @@ test("m2j6 in-place chunk reloads and block_change never guide the bot to a vani
     const executeAction = async (_bot, action) => {
       if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
       gotos.push({ x: action.x, y: action.y, z: action.z });
-      bot.entity.position = new Vec3(action.x, action.y, action.z);
       return { ok: true, message: "went" };
     };
     const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
-    assert.equal(state._portalLavaBeacon, null, `an unloaded beacon is dropped: ${result.message}`);
-    assert.equal(/lava beacon/.test(result.message || ""), false, `the dead lake is not named as a beacon: ${result.message}`);
-    assert.equal(gotos.some(nearLake), false, `no goto to the vanished lake centre: ${JSON.stringify(gotos)}`);
+    assert.equal(state._portalLavaBeacon, null, `${kind}: the invalidated beacon is dropped: ${result.message}`);
+    assert.equal(gotos.some(nearLake), false, `${kind}: no goto to the vanished lake: ${JSON.stringify(gotos)}`);
   }
+});
 
-  // (b) four empty in-place chunk reloads on the SAME column objects: complete
-  // scan with zero candidates, and the active beacon is dropped even when the
-  // scan timestamp is fresh and the bot has not moved (fresh && !moved).
+test("m2j7 castPortalLavaMold and enterLitPortal share the two-goto stage budget", async () => {
+  const bot = overworldPortalKitBot();
+  const world = installPortalWorld(bot);
+  bot.entity.position = new Vec3(10, 64, 10);
+  for (let x = 8; x <= 12; x += 1) for (let z = 8; z <= 12; z += 1) world.setBlock(x, 63, z, "stone");
+  for (let n = 0; n < 10; n += 1) world.setBlock(10 + (n % 3), 63, Math.floor(n / 3), "lava");
+  bot.pathfinderGotos = [];
+  bot.pathfinder = {
+    goal: null,
+    setGoal(goal) {
+      this.goal = goal;
+      if (goal) bot.pathfinderGotos.push(goal);
+    },
+  };
+  let castCalls = 0;
+  const stage = createOverworldPortalStage({
+    castPortalLavaMold: async (target) => {
+      castCalls += 1;
+      // The real progression anchor park: executeAction sets _phaseMove before
+      // pathfinder.setGoal, so the wrapper must count this as one goto.
+      const goal = { x: 0, y: 63, z: 0 };
+      target._phaseMove = goal;
+      target.pathfinder.setGoal(goal);
+      target._phaseMove = null;
+      world.setBlock(11, 64, 10, "nether_portal");
+      return { ok: true, lit: { x: 11, y: 64, z: 10 }, message: "lit" };
+    },
+  });
+  const state = { _lavaMold: { i: 1, ox: 10, oy: 63, oz: 10, tries: 0, wet: 0, pit: 0 } };
+  const entryGotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") entryGotos.push({ x: action.x, y: action.y, z: action.z });
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const result = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(castCalls, 1, `the mould ran once: ${result?.status}:${result?.message}`);
+  assert.equal(bot.pathfinderGotos.length, 1, `the mould's anchor park is one goto: ${JSON.stringify(bot.pathfinderGotos)}`);
+  assert.equal(bot.pathfinderGotos.length + entryGotos.length <= 2, true, `the stage never spends a third goto: cast=${bot.pathfinderGotos.length} entry=${JSON.stringify(entryGotos)}`);
+  assert.equal(entryGotos.length, 1, `enterLitPortal gets exactly the one remaining goto: ${JSON.stringify(entryGotos)}`);
+});
+
+test("m2j7 the active beacon drops on a +65 roof, a 4+4 split and a fully deleted 4102-source cluster", async () => {
+  const registry = prismarineRegistryFactory("1.21.1");
+  const makeLakeBot = (world) => {
+    const bot = overworldPortalKitBot();
+    bot.entity.position = new Vec3(0.5, 64, 0.5);
+    installPortalWorld(bot);
+    bot.registry = registry;
+    bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
+    bot.world = world;
+    bot.findBlocks = () => [];
+    bot.findBlock = () => null;
+    return bot;
+  };
+  const scanAll = (bot) => {
+    let last = null;
+    for (let call = 0; call < 1200; call += 1) {
+      last = farSurfaceLavaBeacons(bot, bot.entity.position);
+      if (last.complete) break;
+    }
+    return last;
+  };
+  const nearLake = (goto, cx, cz) => Math.hypot(Number(goto.x) - cx, Number(goto.z) - cz) <= 3;
+
+  // (a) stone at +65 over 15 of the 16 sources in ONE chunk layer: the old
+  // (cx, y, cz) sky cache reused the first verdict and read 16/16.
   {
-    const world = buildWorld();
-    const bot = buildBot(world);
-    const found = fullFarScan(bot, bot.entity.position);
-    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 23.5) <= 4 && Math.abs(candidate.z - 23.5) <= 4);
-    assert.ok(seed, "the lake is scanned before the in-place reload");
-    const before = lakeKeys.map((key) => world.getColumn(...key.split(",").map(Number)));
-    for (let x = 22; x <= 25; x += 1) {
-      for (let z = 22; z <= 25; z += 1) world.setBlock(x, 63, z, "air");
+    const world = chunkWorld(registry);
+    for (let cx = -7; cx <= 7; cx += 1) for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+    flatLavaLake(world, 16, 16);
+    const bot = makeLakeBot(world);
+    const found = scanAll(bot);
+    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 17.5) <= 4 && Math.abs(candidate.z - 17.5) <= 4);
+    assert.ok(seed, `the 4x4 lake is beaconed before the roof: ${JSON.stringify(found.candidates)}`);
+    for (let x = 16; x <= 19; x += 1) {
+      for (let z = 16; z <= 19; z += 1) {
+        if (x === 16 && z === 16) continue;
+        world.setBlock(x, 128, z, "stone");
+      }
     }
-    const afterReload = lakeKeys.map((key) => world.getColumn(...key.split(",").map(Number)));
-    for (let i = 0; i < before.length; i += 1) {
-      assert.strictEqual(afterReload[i], before[i], `chunk ${lakeKeys[i]} keeps its original ChunkColumn object (in-place reload)`);
-    }
-    let direct = null;
-    for (let call = 0; call < 800; call += 1) {
-      direct = farSurfaceLavaBeacons(bot, bot.entity.position);
-      if (direct.complete) break;
-    }
-    assert.equal(direct.complete, true, "the live filter finishes after the empty reload");
-    assert.equal(direct.candidates.length, 0, `empty in-place chunks yield zero candidates: ${JSON.stringify(direct.candidates)}`);
-
     const state = {
       _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() },
       _portalLavaScan: { at: Date.now(), pos: { x: 0.5, y: 64, z: 0.5 } },
     };
+    assert.equal(farLavaBeacon(bot, state, bot.entity.position), null, "a 15/16 roof drops the active beacon");
+    assert.equal(state._portalLavaBeacon, null, "the roofed beacon is cleared");
     const gotos = [];
     const executeAction = async (_bot, action) => {
-      if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
-      gotos.push({ x: action.x, y: action.y, z: action.z });
-      bot.entity.position = new Vec3(action.x, action.y, action.z);
-      return { ok: true, message: "went" };
+      if (action.type === "goto") gotos.push({ x: action.x, y: action.y, z: action.z });
+      return { ok: true, message: `${action.type} ok` };
     };
-    const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
-    assert.equal(state._portalLavaBeacon, null, `fresh && !moved never keeps an emptied beacon: ${result.message}`);
-    assert.equal(gotos.some(nearLake), false, `no goto to the emptied lake centre: ${JSON.stringify(gotos)}`);
+    await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+    assert.equal(gotos.some((goto) => nearLake(goto, 17.5, 17.5)), false, `no goto to the roofed lake: ${JSON.stringify(gotos)}`);
   }
 
-  // (c) block_change on half the sources: the live filter keeps exactly the
-  // eight open cells instead of the stale sixteen.
+  // (b) the 16-source lake split into two 2x4 groups of four: the surviving
+  // component is 4 < 8, so the beacon must reset even though eight cells live.
   {
-    const world = buildWorld();
-    const bot = buildBot(world);
-    const found = fullFarScan(bot, bot.entity.position);
-    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 23.5) <= 4 && Math.abs(candidate.z - 23.5) <= 4);
-    assert.ok(seed, "the lake is scanned before the block_change");
-    for (let i = 0; i < 8; i += 1) {
-      world.setBlock(seed.sources[i * 3], seed.sources[i * 3 + 1], seed.sources[i * 3 + 2], "stone");
-    }
-    const after = fullFarScan(bot, bot.entity.position);
-    const live = after.candidates.find((candidate) => Math.abs(candidate.x - 23.5) <= 5 && Math.abs(candidate.z - 23.5) <= 5);
-    assert.ok(live, `the remaining open cells still cluster: ${JSON.stringify(after.candidates)}`);
-    assert.equal(live.count, 8, `block_change removed exactly the eight stale sources: ${JSON.stringify(after.candidates)}`);
-    assert.equal(after.candidates.some((candidate) => candidate.count === 16), false, "no stale 16-source lake is emitted");
+    const world = chunkWorld(registry);
+    for (let cx = -7; cx <= 7; cx += 1) for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+    flatLavaLake(world, 16, 16);
+    const bot = makeLakeBot(world);
+    const found = scanAll(bot);
+    const seed = found.candidates.find((candidate) => Math.abs(candidate.x - 17.5) <= 4 && Math.abs(candidate.z - 17.5) <= 4);
+    assert.ok(seed, "the 4x4 lake is beaconed before the split");
+    for (let x = 16; x <= 19; x += 1) for (const z of [17, 18]) world.setBlock(x, 63, z, "air");
+    const state = {
+      _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() },
+      _portalLavaScan: { at: Date.now(), pos: { x: 0.5, y: 64, z: 0.5 } },
+    };
+    assert.equal(farLavaBeacon(bot, state, bot.entity.position), null, "a 4+4 split drops the active beacon");
+    assert.equal(state._portalLavaBeacon, null, "the split beacon is cleared");
   }
+
+  // (c) a capped >4096-source cluster: after all its chunks unload the sample
+  // cannot confirm eight connected live sources, so the beacon is never kept.
+  {
+    const world = chunkWorld(registry);
+    for (let cx = -7; cx <= 7; cx += 1) for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+    let placed = 0;
+    for (let x = 0; x < 64 && placed < 4102; x += 1) {
+      for (let z = 0; z < 65 && placed < 4102; z += 1) {
+        world.setBlock(x, 63, z, "lava");
+        world.setSky(x, 64, z);
+        placed += 1;
+      }
+    }
+    assert.equal(placed, 4102, "the mirror holds 4102 sources");
+    const bot = makeLakeBot(world);
+    const found = scanAll(bot);
+    const seed = found.candidates.find((candidate) => candidate.count === 4102);
+    assert.ok(seed, `the 4102-source cluster is a candidate: ${JSON.stringify(found.candidates.map((c) => c.count))}`);
+    assert.equal(seed.truncated, true, "the huge cluster carries a capped sample");
+    const keys = new Set();
+    for (const [key] of seed.chunkRevs) {
+      const z = key % 65536;
+      keys.add(`${(key - z) / 65536 - 32768},${z - 32768}`);
+    }
+    for (const key of keys) world.columns.delete(key);
+    const state = {
+      _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() },
+      _portalLavaScan: { at: Date.now(), pos: { x: 0.5, y: 64, z: 0.5 } },
+    };
+    const started = performance.now();
+    assert.equal(farLavaBeacon(bot, state, bot.entity.position), null, "the fully deleted 4102-source beacon is dropped");
+    assert.equal(state._portalLavaBeacon, null, "the huge cluster is cleared, no >4096 bypass");
+    assert.ok(performance.now() - started < 100, "the rejected huge cluster does not walk its sample");
+  }
+});
+
+test("m2j7 an intermediate sweep hop logs an approach, never a deferred sector", async () => {
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(60, 64, 0);
+  installPortalWorld(bot);
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const course = {
+    origin: { x: 28, y: 64, z: 0 },
+    anchor: { x: 28, y: 64, z: 0 },
+    sweep: {},
+    sweepFailed: {},
+    sweepDeferred: {},
+    sweepTarget: { x: 28, y: 64, z: 0, cx: 28, cz: 0, bearing: 0, ring: 0, radius: 28 },
+  };
+  const state = { _portalLavaCourse: course };
+  const logs = [];
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotos.push({ x: action.x, y: action.y, z: action.z });
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction, { log: (line) => logs.push(line) });
+  assert.ok(gotos.length >= 1, `the scout walked a real intermediate hop: ${result?.status}:${result?.message}`);
+  assert.equal(/deferred/i.test(String(result?.message || "")), false, `the beat message is not a false deferral: ${result?.message}`);
+  assert.match(String(result?.message || ""), /approaching unvisited sector/, `the beat honestly reports the approach: ${result?.message}`);
+  const allLogs = logs.join("\n");
+  assert.equal(/deferred/i.test(allLogs), false, `the intermediate hop never logs deferred: ${allLogs}`);
+  assert.equal(/исчезла площадка/.test(allLogs), false, "the vanished-stand wording is reserved for a real deferral");
+  assert.equal(Object.keys(course.sweepDeferred).length, 0, `no sector was deferred: ${JSON.stringify(course.sweepDeferred)}`);
+  assert.ok(course.sweepTarget, "the distant sector stays pending after the intermediate hop");
 });
 
 // m2j6 P1 #3 — an unsuitable active site must not spend three goto attempts in

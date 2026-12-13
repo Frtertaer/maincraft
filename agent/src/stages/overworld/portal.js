@@ -110,15 +110,27 @@ const FAR_LAVA_SCAN_COUNT = 512;
 // so 64 and 225 chunk maps could both run 190-416ms in one event-loop tick. The
 // budget is now unconditional for the scan AND the clustering, with a hard wall
 // below the audit's 25ms ceiling, and the cursor resumes on the next beat.
-// m2j6: 7ms soft exit with one clock read per 128 iterations in every loop.
-// A call stops on the next check, so the audit's 18ms wall/CPU bound holds on a
-// quiet host; the DSU allocation slices are prepared separately.
-const FAR_LAVA_SCAN_BUDGET_MS = 7;
+// m2j7: 5ms soft exit with one clock read per 64 iterations in every loop.
+// A call stops on the next check, so the audit's 18ms CPU bound holds even when
+// the slice includes one DSU growth; the allocation slices are prepared apart.
+const FAR_LAVA_SCAN_BUDGET_MS = 4.5;
+// m2j7: the wall/CPU budget alone cannot bound a call when the platform clock is
+// coarse (a 16ms tick let a 4.5ms slice run 25-28ms on the audit host). Every
+// loop also stops after this many iterations of real work per call, so the
+// 18ms ceiling holds independently of the clock.
+const FAR_LAVA_SCAN_MAX_WORK = 2048;
+// A source revalidation walks a whole sky column, so its per-call cap is lower:
+// 2048 live reads is well under the 18ms wall even on an interpreter.
+const FAR_LAVA_SCAN_MAX_SOURCES = 512;
+// m2j7: a small lake is verified source by source on every use. A huge synthetic
+// cluster keeps a capped source sample and trusts sampled chunks whose revision
+// has not moved, so a 4096-source verification still early-exits at component 8.
+const FAR_LAVA_BEACON_DIRECT_SOURCES = 512;
 // m2j6: above this source count the filter's typed backing stores are several
 // megabytes, so their allocation gets a dedicated budget slice. A compact lake
 // stays below it and keeps its whole scan inside three calls.
 const FAR_LAVA_FILTER_OWN_SLICE = 16384;
-const FAR_LAVA_RESUME_MOVE = 24;
+const FAR_LAVA_RESUME_MOVE = 64;
 const FAR_LAVA_POOL_BAN_RADIUS = 16;
 const FAR_LAVA_MIN_Y = 30;
 // A lake is a compact pool, not scattered drops: neighbours within 2 blocks
@@ -1328,6 +1340,31 @@ async function castWithinBudget(bot, ctx) {
   const hpAtStart = Number(bot?.health ?? 20);
   const scaffoldGuard = installMoldScaffoldGuard(bot);
   const moldIsolation = isolateMoldState(ctx.state);
+  // m2j7: the mould's own executeAction goto (the final park on the recorded
+  // anchor, progression.js:24906) must draw from the same stage-wide budget as
+  // enterLitPortal. progression.js is frozen, so the interception sits on
+  // bot.pathfinder.setGoal: the real goto helper marks bot._phaseMove before
+  // it sets the goal, which distinguishes a movement goto from a reflex goal.
+  // A third movement goal is not installed; the goto helper then sees a
+  // superseded goal (pathfinder.goal !== its goal) on the next 250ms poll.
+  const gotoBudget = ctx?.gotoBudget || null;
+  const pathfinder = bot?.pathfinder;
+  const originalSetGoal = gotoBudget && pathfinder && typeof pathfinder.setGoal === "function"
+    ? pathfinder.setGoal
+    : null;
+  if (originalSetGoal) {
+    pathfinder.setGoal = function moldSetGoal(goal, ...rest) {
+      if (goal && bot?._phaseMove === goal && !spendGotoBudget(gotoBudget)) {
+        try {
+          originalSetGoal.call(pathfinder, null, ...rest);
+        } catch {
+          /* pathfinder torn down */
+        }
+        return;
+      }
+      return originalSetGoal.call(pathfinder, goal, ...rest);
+    };
+  }
   // cast.hurt is reported only if the mold notices; low HP can also arrive
   // between its actions. Watch the live health and cancel the running step.
   const healthWatch = setInterval(() => {
@@ -1351,6 +1388,13 @@ async function castWithinBudget(bot, ctx) {
   } finally {
     clearTimeout(timer);
     clearInterval(healthWatch);
+    if (originalSetGoal) {
+      try {
+        pathfinder.setGoal = originalSetGoal;
+      } catch {
+        /* pathfinder torn down */
+      }
+    }
     // The adapter's inventory view is restored immediately, even when the
     // cast promise is still pending after the stage budget expired.
     scaffoldGuard.restore();
@@ -3529,7 +3573,12 @@ function sectionHoldsLava(section, lavaIds) {
   return true;
 }
 function columnHasLight(column) {
-  return Array.isArray(column?.skyLightSections) && column.skyLightSections.some((section) => section !== null && section !== undefined);
+  const sections = column?.skyLightSections;
+  if (!Array.isArray(sections)) return false;
+  for (let i = 0; i < sections.length; i += 1) {
+    if (sections[i] !== null && sections[i] !== undefined) return true;
+  }
+  return false;
 }
 const transparentIdCache = new WeakMap();
 // Reused probe object for the strict sky scan (the column API reads x/y/z
@@ -3575,19 +3624,24 @@ function sectionSkyTransparent(section, transparent) {
 // Uniform/palette-clean sections are skipped without reading a single cell.
 // Returns null when the time budget expired before the verdict; the caller
 // rewinds its cursor onto the same source and resumes next call.
+// m2j7: allocation-free sky budget. The old per-call `expired` closure and the
+// `skyLightSections.some(arrow)` allocated 16k closures/arrays per mirror scan,
+// which fed scavenges inside measured calls. A module-level counter is safe:
+// columnSkyOpen is synchronous and never re-entered.
+let skyLocalTicks = 0;
+function skyExpired(budget, deadline) {
+  if (budget) {
+    budget.ticks += 1;
+    return (budget.ticks & 63) === 0 && (budget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline);
+  }
+  skyLocalTicks += 1;
+  return (skyLocalTicks & 63) === 0 && (skyLocalTicks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline);
+}
 function columnSkyOpen(bot, column, lx, y, lz, deadline = Infinity, budget = null) {
   // m2j6: one shared tick counter for the whole call. The old per-section
   // clock read ran once per source section (thousands of reads per call); the
-  // audit asks for one check per 128 iterations.
-  let ticks = 0;
-  const expired = () => {
-    if (budget) {
-      budget.ticks += 1;
-      return (budget.ticks & 127) === 0 && performance.now() > deadline;
-    }
-    ticks += 1;
-    return (ticks & 127) === 0 && performance.now() > deadline;
-  };
+  // audit asks for one check per 64 iterations.
+  skyLocalTicks = 0;
   const hasLight = columnHasLight(column);
   if (hasLight) {
     let sky = 0;
@@ -3612,12 +3666,12 @@ function columnSkyOpen(bot, column, lx, y, lz, deadline = Infinity, budget = nul
     const end = Math.min(topY, base + 15);
     const section = sections ? sections[index] : null;
     if (sections && (!section || sectionSkyTransparent(section, transparent))) {
-      if (expired()) return null;
+      if (skyExpired(budget, deadline)) return null;
       yy = end + 1;
       continue;
     }
     for (; yy <= end; yy += 1) {
-      if (expired()) return null;
+      if (skyExpired(budget, deadline)) return null;
       let state = -1;
       skyProbe.x = lx;
       skyProbe.y = yy;
@@ -3677,6 +3731,15 @@ function newLavaScan(me) {
     // Chunks whose column vanished or was replaced; their sources never reach
     // a candidate list again.
     deadChunks: new Set(),
+    // m2j7: chunk revisions captured when the column was read. A packet that
+    // mutates or replaces the chunk later bumps the bot-level counter and puts
+    // the chunk into the dirty recheck instead of a silent trust.
+    chunkRevs: new Map(),
+    touchedChunks: new Set(),
+    dirtyChunks: new Set(),
+    dirtyNow: null,
+    recheckIdx: 0,
+    rebuildDirty: null,
     // m2j4: the DSU lives in typed arrays (external memory); a 57k-source
     // solid mirror in plain arrays was promoted to old space and a
     // Mark-Compact could land inside a measured call. `count` is the logical
@@ -3699,6 +3762,7 @@ function newLavaScan(me) {
     // open-addressing table. A growing Map here kept triggering V8 GC inside
     // measured calls on solid mirrors.
     bucketCap: 0,
+    bucketMask: 0,
     bucketCount: 0,
     bucketKeys: null,
     bucketHeads: null,
@@ -3739,11 +3803,14 @@ function clearLavaDsu(scan, me = null) {
   scan.columnRefs.clear();
   scan.columnSources.clear();
   scan.deadChunks.clear();
+  scan.chunkRevs.clear();
+  scan.touchedChunks.clear();
+  scan.dirtyChunks.clear();
+  scan.dirtyNow = null;
+  scan.recheckIdx = 0;
+  scan.rebuildDirty = null;
   scan.bucketCount = 0;
-  if (scan.bucketKeys) {
-    scan.bucketKeys.fill(Infinity);
-    scan.bucketHeads.fill(-1);
-  }
+  if (scan.bucketHeads) scan.bucketHeads.fill(-1);
   scan.big.clear();
   scan.revalidateIdx = 0;
   scan.rebuildIdx = 0;
@@ -3771,6 +3838,10 @@ export function lavaScanDiagnostics(bot) {
     filtered: scan.filtered ? scan.filtered.count : 0,
     big: scan.filtered ? scan.filtered.big.size : 0,
     dead: scan.deadChunks.size,
+    touched: scan.touchedChunks.size,
+    revalidateIdx: scan.revalidateIdx,
+    recheckIdx: scan.recheckIdx,
+    dirty: scan.dirtyChunks.size + (scan.dirtyNow ? scan.dirtyNow.size : 0),
   };
 }
 function lavaScanFor(bot, me) {
@@ -3828,6 +3899,120 @@ const CHUNK_KEY_BIAS = 32768;
 function lavaChunkKey(cx, cz) {
   return (cx + CHUNK_KEY_BIAS) * 65536 + (cz + CHUNK_KEY_BIAS);
 }
+function lavaChunkKeyParts(key) {
+  const z = key % 65536;
+  return { cx: (key - z) / 65536 - CHUNK_KEY_BIAS, cz: z - CHUNK_KEY_BIAS };
+}
+// m2j7: revision counters at the bot level. mineflayer@4.39.0 applies map_chunk
+// in place and block_change mutates a cell on the same ChunkColumn, so column
+// identity alone cannot tell whether an accepted source is still the block that
+// was read. Load/unload/mutation packets bump a per-chunk counter; every scan
+// records the revision of each chunk it read, and a changed chunk is rechecked
+// instead of being silently trusted (the late-dead 225-chunk mirror returned
+// 39428 pre-unload sources instead of 38660).
+const chunkRevisionState = new WeakMap();
+function chunkRevisionStore(bot) {
+  let store = chunkRevisionState.get(bot);
+  if (!store) {
+    store = { revisions: new Map(), bound: false, cleanup: null };
+    chunkRevisionState.set(bot, store);
+  }
+  return store;
+}
+function chunkRevisionAt(bot, cx, cz) {
+  const store = chunkRevisionState.get(bot);
+  if (!store) return 0;
+  return store.revisions.get(lavaChunkKey(cx, cz)) || 0;
+}
+function bumpChunkRevision(bot, cx, cz) {
+  const x = Number(cx);
+  const z = Number(cz);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+  const store = chunkRevisionStore(bot);
+  const key = lavaChunkKey(x, z);
+  store.revisions.set(key, (store.revisions.get(key) || 0) + 1);
+}
+function bumpChunkAt(bot, x, z) {
+  const bx = Number(x);
+  const bz = Number(z);
+  if (!Number.isFinite(bx) || !Number.isFinite(bz)) return;
+  bumpChunkRevision(bot, Math.floor(bx / 16), Math.floor(bz / 16));
+}
+function installChunkRevisionListeners(bot) {
+  const store = chunkRevisionStore(bot);
+  if (store.bound) return store;
+  store.bound = true;
+  const attached = [];
+  const on = (emitter, event, handler) => {
+    if (!emitter || typeof emitter.on !== "function") return;
+    try {
+      emitter.on(event, handler);
+      attached.push([emitter, event, handler]);
+    } catch {
+      /* a mock or a torn-down emitter */
+    }
+  };
+  const world = bot?.world;
+  on(world, "chunkColumnLoad", (corner) => bumpChunkAt(bot, corner?.x, corner?.z));
+  on(world, "chunkColumnUnload", (corner) => bumpChunkAt(bot, corner?.x, corner?.z));
+  on(world, "blockUpdate", (oldBlock) => {
+    const p = oldBlock?.position || oldBlock;
+    bumpChunkAt(bot, p?.x, p?.z);
+  });
+  const client = bot?._client;
+  on(client, "map_chunk", (packet) => bumpChunkRevision(bot, packet?.x, packet?.z));
+  on(client, "unload_chunk", (packet) => bumpChunkRevision(bot, packet?.chunkX, packet?.chunkZ));
+  on(client, "block_change", (packet) => {
+    const p = packet?.location;
+    bumpChunkAt(bot, p?.x, p?.z);
+  });
+  on(client, "multi_block_change", (packet) => {
+    const coordinates = packet?.chunkCoordinates;
+    if (coordinates) bumpChunkRevision(bot, coordinates.x, coordinates.z);
+    else bumpChunkRevision(bot, packet?.chunkX, packet?.chunkZ);
+  });
+  store.cleanup = () => {
+    for (const [emitter, event, handler] of attached) {
+      try {
+        emitter.removeListener?.(event, handler);
+      } catch {
+        /* emitter already torn down */
+      }
+    }
+    attached.length = 0;
+    store.bound = false;
+    store.cleanup = null;
+  };
+  if (typeof bot?.once === "function") {
+    try {
+      bot.once("end", store.cleanup);
+    } catch {
+      /* mock bot without lifecycle */
+    }
+  }
+  return store;
+}
+function scanChunkIsDirty(bot, scan, chunkKey) {
+  const { cx, cz } = lavaChunkKeyParts(chunkKey);
+  let column = null;
+  try {
+    column = bot?.world?.getColumn?.(cx, cz) || null;
+  } catch {
+    column = null;
+  }
+  if (!column) return true;
+  return chunkRevisionAt(bot, cx, cz) !== (scan.chunkRevs.get(chunkKey) || 0);
+}
+function collectDirtyScanChunks(bot, scan, deadline) {
+  const dirty = new Set(scan.dirtyChunks);
+  let checked = 0;
+  for (const chunkKey of scan.touchedChunks) {
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    checked += 1;
+    if (scan.deadChunks.has(chunkKey) || scanChunkIsDirty(bot, scan, chunkKey)) dirty.add(chunkKey);
+  }
+  return dirty;
+}
 function ensureLavaCapacity(scan, needed) {
   if (scan.capacity >= needed) return;
   let capacity = scan.capacity || 8192;
@@ -3869,14 +4054,21 @@ function prepareLavaCapacity(scan, needed, deadline) {
     scan.growPlan = { capacity, idx: 0 };
   }
   const plan = scan.growPlan;
-  while (plan.idx < LAVA_DSO_ARRAYS.length) {
+  // Small backing stores (a compact lake) are allocated in this call so the
+  // audit's three-call lake scan still holds. Only a large mirror reservation
+  // is sliced one array per call, which keeps its cold slice under 18ms.
+  const perCall = capacity > 8192 ? 1 : LAVA_DSO_ARRAYS.length;
+  let allocated = 0;
+  while (plan.idx < LAVA_DSO_ARRAYS.length && allocated < perCall) {
     if (performance.now() > deadline) return false;
     const [key, Type] = LAVA_DSO_ARRAYS[plan.idx];
     const next = new Type(capacity);
     next.set(scan[key].subarray(0, scan.count));
     scan[key] = next;
     plan.idx += 1;
+    allocated += 1;
   }
+  if (plan.idx < LAVA_DSO_ARRAYS.length) return false;
   scan.capacity = capacity;
   scan.growPlan = null;
   return true;
@@ -3888,53 +4080,33 @@ function bucketHash(key) {
   h ^= h >>> 15;
   return h >>> 0;
 }
+// m2j7: a fixed-size chained table instead of a growing open-addressing one.
+// Growing a 65k->131k table inside a scan call rehashed every slot and took
+// 137ms on an interpreter, which no deadline check can interrupt. The table is
+// sized once from the scan's worst-case source count and never rehashes; a slot
+// may hold sources of several keys, and addLavaSource's real distance test
+// filters them, so collision handling stays exact.
 function ensureBucketTable(scan, needed) {
-  if (scan.bucketCap && scan.bucketCap * 0.5 >= needed) return;
-  let capacity = scan.bucketCap || 1024;
-  while (capacity * 0.5 < needed) capacity *= 2;
-  const keys = new Float64Array(capacity).fill(Infinity);
-  const heads = new Int32Array(capacity).fill(-1);
-  if (scan.bucketKeys) {
-    for (let i = 0; i < scan.bucketCap; i += 1) {
-      const key = scan.bucketKeys[i];
-      if (key === Infinity) continue;
-      let slot = bucketHash(key) & (capacity - 1);
-      while (keys[slot] !== Infinity) slot = (slot + 1) & (capacity - 1);
-      keys[slot] = key;
-      heads[slot] = scan.bucketHeads[i];
-    }
-  }
-  scan.bucketKeys = keys;
-  scan.bucketHeads = heads;
+  if (scan.bucketCap) return;
+  // A 131k-slot table took 128ms to allocate+fill on an interpreter. 16k slots
+  // (64KB) keeps the allocation far below the 18ms ceiling; the chained table
+  // tolerates load > 1 and the distance test keeps each lookup exact.
+  let capacity = 1024;
+  while (capacity < 65536 && capacity * 2 < needed) capacity *= 2;
+  scan.bucketKeys = null;
+  scan.bucketHeads = new Int32Array(capacity).fill(-1);
   scan.bucketCap = capacity;
+  scan.bucketMask = capacity - 1;
+  scan.bucketCount = 0;
 }
 function bucketFind(scan, key) {
-  const mask = scan.bucketCap - 1;
-  let slot = bucketHash(key) & mask;
-  while (true) {
-    const found = scan.bucketKeys[slot];
-    if (found === key) return scan.bucketHeads[slot];
-    if (found === Infinity) return -1;
-    slot = (slot + 1) & mask;
-  }
+  return scan.bucketHeads[bucketHash(key) & scan.bucketMask];
 }
 function bucketSet(scan, key, head) {
-  const mask = scan.bucketCap - 1;
-  let slot = bucketHash(key) & mask;
-  while (true) {
-    const found = scan.bucketKeys[slot];
-    if (found === key) { scan.bucketHeads[slot] = head; return; }
-    if (found === Infinity) {
-      scan.bucketKeys[slot] = key;
-      scan.bucketHeads[slot] = head;
-      scan.bucketCount += 1;
-      return;
-    }
-    slot = (slot + 1) & mask;
-  }
+  scan.bucketHeads[bucketHash(key) & scan.bucketMask] = head;
 }
 function addLavaSource(scan, x, y, z) {
-  if (!scan.bucketCap) ensureBucketTable(scan, 64);
+  if (!scan.bucketCap) ensureBucketTable(scan, Math.max(1024, (scan.columns?.length || 0) * 256));
   const index = scan.count;
   ensureLavaCapacity(scan, index + 1);
   scan.count = index + 1;
@@ -3960,15 +4132,16 @@ function addLavaSource(scan, x, y, z) {
       }
     }
   }
-  // Push the source onto its bucket's intrusive list.
-  ensureBucketTable(scan, scan.bucketCount + 1);
+  // Push the source onto its bucket slot's intrusive list.
   scan.next[index] = bucketFind(scan, baseKey);
   bucketSet(scan, baseKey, index);
 }
 function lavaScanCandidates(scan, deadline = Infinity, { collectSources = false } = {}) {
   const candidates = [];
+  let roots = 0;
   for (const root of scan.big) {
-    if (performance.now() > deadline) return { candidates, complete: false };
+    if ((roots & 63) === 0 && (roots >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline)) return { candidates, complete: false };
+    roots += 1;
     if (scan.parent[root] !== root) continue;
     const count = scan.size[root];
     if (count < FAR_LAVA_CLUSTER_MIN) continue;
@@ -3977,26 +4150,56 @@ function lavaScanCandidates(scan, deadline = Infinity, { collectSources = false 
     const z = Math.round(scan.sumZ[root] / count);
     candidates.push({ x, y, z, count, key: `${Math.round(x / 8)},${Math.round(z / 8)}`, root });
   }
-  // m2j6: only compact lakes (the real beacon shape) carry a source list. A
-  // synthetic solid mirror is one huge cluster; collecting tens of thousands of
-  // coordinates there cost the measured call 20-30ms for nothing.
+  // m2j7: every candidate carries a capped source sample. The old code skipped
+  // candidates > 4096 sources entirely, which left liveBeaconSources() without a
+  // source list and silently validated a huge cluster as healthy forever. The
+  // cap keeps the push cheap on a 57k mirror while still giving a 4102-source
+  // cluster 4096 coordinates to live-check.
   if (collectSources && candidates.length) {
     const eligible = new Map();
+    const cap = FAR_LAVA_BEACON_SOURCES_CAP * 3;
     for (const candidate of candidates) {
-      if (candidate.count <= FAR_LAVA_BEACON_SOURCES_CAP) {
-        candidate.sources = [];
-        eligible.set(candidate.root, candidate);
-      }
+      // m2j7: preallocate the exact sample size (capped for a huge mirror) so
+      // the measured candidate slice never grows a 12k-element array by push.
+      candidate.sources = new Array(Math.min(cap, candidate.count * 3));
+      candidate.sourceCount = 0;
+      candidate.truncated = candidate.count > FAR_LAVA_BEACON_SOURCES_CAP;
+      candidate.chunkRevs = [];
+      eligible.set(candidate.root, candidate);
       delete candidate.root;
     }
-    if (eligible.size) {
-      for (let index = 0; index < scan.count; index += 1) {
-        if ((index & 127) === 0 && performance.now() > deadline) return { candidates: [], complete: false };
-        const root = lavaScanRoot(scan, index);
-        const candidate = eligible.get(root);
-        if (!candidate) continue;
-        candidate.sources.push(scan.sourceX[index], scan.sourceY[index], scan.sourceZ[index]);
+    const chunkKeys = new Map();
+    let remaining = candidates.length;
+    for (let index = 0; index < scan.count && remaining > 0; index += 1) {
+      if ((index & 63) === 0 && performance.now() > deadline) return { candidates: [], complete: false };
+      const root = lavaScanRoot(scan, index);
+      const candidate = eligible.get(root);
+      if (!candidate || candidate.sourceCount >= candidate.sources.length) continue;
+      const sx = scan.sourceX[index];
+      const sy = scan.sourceY[index];
+      const sz = scan.sourceZ[index];
+      const at = candidate.sourceCount;
+      candidate.sources[at] = sx;
+      candidate.sources[at + 1] = sy;
+      candidate.sources[at + 2] = sz;
+      candidate.sourceCount = at + 3;
+      const chunkKey = lavaChunkKey(sx >> 4, sz >> 4);
+      let keys = chunkKeys.get(root);
+      if (!keys) {
+        keys = new Set();
+        chunkKeys.set(root, keys);
       }
+      if (!keys.has(chunkKey)) {
+        keys.add(chunkKey);
+        candidate.chunkRevs.push([chunkKey, scan.chunkRevs.get(chunkKey) || 0]);
+      }
+      if (candidate.sourceCount >= candidate.sources.length) remaining -= 1;
+    }
+    // m2j7: a candidate whose sample is full needs no further roots; the old
+    // loop still walked all 57k raw indices after the cap was reached.
+    for (const candidate of candidates) {
+      candidate.sources.length = candidate.sourceCount;
+      delete candidate.sourceCount;
     }
   }
   return { candidates, complete: true };
@@ -4012,10 +4215,17 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
   if (!world || typeof world.getColumn !== "function" || !states) return null;
   if (!scan.columns) {
     scan.columns = lavaScanColumns(me);
-    // Typed backing stores are external memory and cheap; reserving the
-    // one-layer worst case once keeps the measured slice free of growth GC.
-    ensureLavaCapacity(scan, scan.columns.length * 256);
-    ensureBucketTable(scan, scan.columns.length * 64);
+    // m2j7: no one-shot 57k-slot DSU reservation. The old full-window reserve
+    // (225 columns * 256) allocated ~3MB inside the first measured call even
+    // when only 64 chunks were loaded, which was the cold-mirror 28ms spike.
+    // The typed stores grow one array per call; only the small fixed bucket
+    // table is sized here from the window's worst-case source count.
+    const worstSources = scan.columns.length * 256;
+    if (scan.bucketCap && scan.bucketCap < 65536 && scan.bucketCap * 2 < worstSources) {
+      scan.bucketCap = 0;
+      scan.bucketHeads = null;
+    }
+    ensureBucketTable(scan, worstSources);
   }
   const columns = scan.columns;
   const meX = Number(me.x);
@@ -4027,6 +4237,7 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
   const cell = { x: 0, y: 0, z: 0 };
   // One shared clock budget for the cursor and every sky walk of this call.
   const callBudget = { ticks: 0 };
+  const tickStart = scan.tick;
   let budgetHit = false;
   const resetCell = () => { scan.ly = 0; scan.lz = 0; scan.lx = 0; };
   while (scan.col < columns.length) {
@@ -4048,6 +4259,11 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
       continue;
     }
     const chunkKey = lavaChunkKey(entry.cx, entry.cz);
+    // m2j7: remember exactly which revision of this chunk was read. The capture
+    // is synchronous with getColumn, so a packet that lands before the next
+    // revalidate check is visible as a revision mismatch.
+    scan.chunkRevs.set(chunkKey, chunkRevisionAt(bot, entry.cx, entry.cz));
+    scan.touchedChunks.add(chunkKey);
     // m2j5: a column replaced at the same (cx, cz) invalidates every source the
     // cursor already collected there; the new column is re-walked from section 0
     // so the cache never mixes two different chunks.
@@ -4072,6 +4288,13 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
         resetCell();
         continue;
       }
+      // m2j7: reserve this section's worst-case 4096 source slots one typed
+      // array at a time. A cut here leaves the section cursor untouched; the
+      // next call finishes the growth before reading a single cell.
+      if (scan.capacity < scan.count + 4096 && !prepareLavaCapacity(scan, scan.count + 4096, deadline)) {
+        budgetHit = true;
+        break;
+      }
       for (; scan.ly < 16 && !budgetHit; scan.ly += 1) {
         const y = baseY + scan.ly;
         if (y < FAR_LAVA_MIN_Y) {
@@ -4082,8 +4305,15 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
         for (; scan.lz < 16 && !budgetHit; scan.lz += 1) {
           for (; scan.lx < 16; scan.lx += 1) {
             scan.tick += 1;
-            // m2j6: the audit cadence is one clock read per 128 iterations.
-            if ((scan.tick & 127) === 0 && performance.now() > deadline) { budgetHit = true; break; }
+            // m2j7: the audit cadence is one clock read per 64 iterations,
+            // plus a hard per-call iteration cap for coarse-clock platforms.
+            if (
+              (scan.tick & 63) === 0
+              && (scan.tick - tickStart >= FAR_LAVA_SCAN_MAX_WORK || callBudget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline)
+            ) {
+              budgetHit = true;
+              break;
+            }
             cell.x = scan.lx;
             cell.y = scan.ly;
             cell.z = scan.lz;
@@ -4146,6 +4376,10 @@ function prepareFilteredLavaScan(scan, deadline) {
   const needed = Math.max(64, scan.count);
   if (!prepareLavaCapacity(filtered, needed, deadline)) return null;
   if (performance.now() > deadline) return null;
+  if (filtered.bucketCap && filtered.bucketCap < 65536 && filtered.bucketCap * 2 < needed) {
+    filtered.bucketCap = 0;
+    filtered.bucketHeads = null;
+  }
   ensureBucketTable(filtered, needed);
   scan.fidx = 0;
   scan.phase = "filter";
@@ -4162,7 +4396,7 @@ function refreshScannedLavaColumns(bot, scan, deadline) {
   let stale = 0;
   let checked = 0;
   for (const [chunkKey, ref] of scan.columnRefs) {
-    if ((checked & 127) === 0 && performance.now() > deadline) return -1;
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return -1;
     checked += 1;
     // Decode inline: an array allocation per column per call re-fired the GC
     // that the typed-array DSU removed.
@@ -4205,24 +4439,26 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
     // m2j6: reserve the whole DSU once so a solid mirror cannot trigger a GC
     // pause inside a measured slice while the filter grows it step by step.
     ensureLavaCapacity(scan.filtered, Math.max(64, scan.count));
+    if (scan.filtered.bucketCap && scan.filtered.bucketCap < 65536 && scan.filtered.bucketCap * 2 < Math.max(64, scan.count)) {
+      scan.filtered.bucketCap = 0;
+      scan.filtered.bucketHeads = null;
+    }
     ensureBucketTable(scan.filtered, Math.max(64, scan.count));
     scan.fidx = 0;
   }
-  // Column objects and the sky verdict repeat for every source of the same
-  // column/y layer; only the state-id read stays per source. Sources are pushed
-  // in scan order, so a one-entry cache removes the per-source chunk math,
-  // string keys and Map lookups that dominated the filter on solid mirrors.
+  // Column objects repeat for every source of the same chunk; only that
+  // one-entry cache remains. m2j7: the old sky verdict cache was keyed
+  // (cx, sy, cz) and applied the first source's open sky to all 16 cells of the
+  // chunk layer, so a roof over 15 sources still read 16/16. Sky is now read
+  // for every source coordinate.
   let lastCx = NaN;
   let lastCz = NaN;
   let lastColumn = null;
   let lastFresh = false;
-  let skyCx = NaN;
-  let skySy = NaN;
-  let skyCz = NaN;
-  let skyVerdict = false;
   const callBudget = { ticks: 0 };
+  const fidxStart = scan.fidx;
   while (scan.fidx < scan.count) {
-    if ((scan.fidx & 127) === 0 && performance.now() > deadline) return null;
+    if ((scan.fidx & 63) === 0 && (scan.fidx - fidxStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
     const sx = scan.sourceX[scan.fidx];
     const sy = scan.sourceY[scan.fidx];
     const sz = scan.sourceZ[scan.fidx];
@@ -4237,7 +4473,6 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
         lastColumn = null;
       }
       lastFresh = !!lastColumn && lavaColumnFresh(scan, lastColumn, cx, cz);
-      skyCx = NaN;
     }
     if (lastFresh) {
       const state = liveLavaStateVerdict(bot, lastColumn, sx, sy, sz);
@@ -4245,15 +4480,10 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
         // A mock column without getBlockStateId keeps the WeakRef fallback.
         addLavaSource(scan.filtered, sx, sy, sz);
       } else if (state === true) {
-        if (cx !== skyCx || sy !== skySy || cz !== skyCz) {
-          skyCx = cx;
-          skySy = sy;
-          skyCz = cz;
-          skyVerdict = columnSkyOpen(bot, lastColumn, sx & 15, sy, sz & 15, deadline, callBudget);
-          // A deadline cut leaves the cursor on this source: no verdict yet.
-          if (skyVerdict === null) return null;
-        }
-        if (skyVerdict) addLavaSource(scan.filtered, sx, sy, sz);
+        const sky = columnSkyOpen(bot, lastColumn, sx & 15, sy, sz & 15, deadline, callBudget);
+        // A deadline cut leaves the cursor on this source: no verdict yet.
+        if (sky === null) return null;
+        if (sky) addLavaSource(scan.filtered, sx, sy, sz);
       }
     }
     scan.fidx += 1;
@@ -4266,11 +4496,24 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
   }
   return scan.filtered;
 }
+function liveLavaSourceNow(bot, column, sx, sy, sz, deadline) {
+  if (!column) return false;
+  const state = liveLavaStateVerdict(bot, column, sx, sy, sz);
+  if (state === undefined) return true;
+  if (state === false) return false;
+  const sky = columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
+  return sky === null ? null : sky;
+}
 // m2j6: the monotonic filter accepts a source when it is read. A chunk can be
 // unloaded or replaced in place later in the same pass, leaving an accepted but
 // now stale source in the filtered DSU. This pass re-reads every accepted
 // source; the first stale one drops the DSU and rebuilds it from the immutable
 // source list. Both cursors are monotonic and budgeted.
+// m2j7: when no source was stale but a touched chunk's revision moved (map_chunk
+// in place, block_change, unload), only the sources of those chunks are
+// rechecked before cluster. Clean chunks are never walked again; a stale source
+// still forces the rebuild, which trusts clean chunks and live-checks the dirty
+// ones.
 function revalidateFilteredLavaScan(bot, scan, deadline) {
   const world = bot?.world;
   if (!world || typeof world.getColumn !== "function") {
@@ -4280,8 +4523,12 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
   for (;;) {
     if (scan.phase === "revalidate") {
       let stale = false;
+      const revalidateStart = scan.revalidateIdx;
       while (scan.revalidateIdx < scan.filtered.count) {
-        if ((scan.revalidateIdx & 127) === 0 && performance.now() > deadline) return null;
+        if (
+          (scan.revalidateIdx & 63) === 0
+          && (scan.revalidateIdx - revalidateStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+        ) return null;
         const index = scan.revalidateIdx;
         const sx = scan.filtered.sourceX[index];
         const sy = scan.filtered.sourceY[index];
@@ -4292,15 +4539,8 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
         } catch {
           column = null;
         }
-        let live = false;
-        if (column) {
-          const state = liveLavaStateVerdict(bot, column, sx, sy, sz);
-          if (state === undefined) live = true;
-          else if (state === true) {
-            live = columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
-            if (live === null) return null;
-          }
-        }
+        const live = liveLavaSourceNow(bot, column, sx, sy, sz, deadline);
+        if (live === null) return null;
         if (!live) {
           stale = true;
           break;
@@ -4310,36 +4550,124 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
       if (stale) {
         clearLavaDsu(scan.filtered);
         scan.rebuildIdx = 0;
+        scan.rebuildDirty = null;
         scan.phase = "rebuild";
+        continue;
+      }
+      const dirty = collectDirtyScanChunks(bot, scan, deadline);
+      if (dirty === null) return null;
+      if (dirty.size) {
+        scan.dirtyNow = dirty;
+        scan.recheckIdx = 0;
+        scan.phase = "recheck";
         continue;
       }
       scan.phase = "cluster";
       return scan;
     }
-    if (scan.phase === "rebuild") {
-      while (scan.rebuildIdx < scan.count) {
-        if ((scan.rebuildIdx & 127) === 0 && performance.now() > deadline) return null;
-        const index = scan.rebuildIdx;
-        const sx = scan.sourceX[index];
-        const sy = scan.sourceY[index];
-        const sz = scan.sourceZ[index];
+    if (scan.phase === "recheck") {
+      let stale = false;
+      const dirty = scan.dirtyNow || new Set();
+      const recheckStart = scan.recheckIdx;
+      while (scan.recheckIdx < scan.filtered.count) {
+        if (
+          (scan.recheckIdx & 63) === 0
+          && (scan.recheckIdx - recheckStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+        ) return null;
+        const index = scan.recheckIdx;
+        const sx = scan.filtered.sourceX[index];
+        const sy = scan.filtered.sourceY[index];
+        const sz = scan.filtered.sourceZ[index];
+        if (!dirty.has(lavaChunkKey(sx >> 4, sz >> 4))) {
+          scan.recheckIdx += 1;
+          continue;
+        }
         let column = null;
         try {
           column = world.getColumn(sx >> 4, sz >> 4);
         } catch {
           column = null;
         }
-        if (column && lavaColumnFresh(scan, column, sx >> 4, sz >> 4)) {
-          const state = liveLavaStateVerdict(bot, column, sx, sy, sz);
-          if (state === undefined) {
+        const live = liveLavaSourceNow(bot, column, sx, sy, sz, deadline);
+        if (live === null) return null;
+        if (!live) {
+          stale = true;
+          break;
+        }
+        scan.recheckIdx += 1;
+      }
+      if (stale) {
+        scan.rebuildDirty = new Set(dirty);
+        clearLavaDsu(scan.filtered);
+        scan.rebuildIdx = 0;
+        scan.phase = "rebuild";
+        continue;
+      }
+      // Every accepted source of the changed chunks is still live; the clean
+      // filtered sources were validated by the revalidate pass. Adopt the new
+      // revisions so this verdict is not recomputed next call. A replaced chunk
+      // that really still holds live sources loses its dead mark; a vanished
+      // one leaves the touched set so the check cannot retrigger forever.
+      for (const chunkKey of dirty) {
+        const { cx, cz } = lavaChunkKeyParts(chunkKey);
+        let column = null;
+        try {
+          column = world.getColumn(cx, cz);
+        } catch {
+          column = null;
+        }
+        if (!column) {
+          scan.touchedChunks.delete(chunkKey);
+          scan.chunkRevs.delete(chunkKey);
+          scan.deadChunks.delete(chunkKey);
+          continue;
+        }
+        scan.deadChunks.delete(chunkKey);
+        scan.chunkRevs.set(chunkKey, chunkRevisionAt(bot, cx, cz));
+      }
+      scan.dirtyNow = null;
+      scan.phase = "cluster";
+      return scan;
+    }
+    if (scan.phase === "rebuild") {
+      const dirty = scan.rebuildDirty;
+      const rebuildStart = scan.rebuildIdx;
+      while (scan.rebuildIdx < scan.count) {
+        if (
+          (scan.rebuildIdx & 63) === 0
+          && (scan.rebuildIdx - rebuildStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+        ) return null;
+        const index = scan.rebuildIdx;
+        const sx = scan.sourceX[index];
+        const sy = scan.sourceY[index];
+        const sz = scan.sourceZ[index];
+        const cx = sx >> 4;
+        const cz = sz >> 4;
+        const chunkKey = lavaChunkKey(cx, cz);
+        let column = null;
+        try {
+          column = world.getColumn(cx, cz);
+        } catch {
+          column = null;
+        }
+        if (column && lavaColumnFresh(scan, column, cx, cz)) {
+          // m2j7: a clean chunk whose revision did not move was already fully
+          // validated; only changed chunks need another live read.
+          if (dirty && !dirty.has(chunkKey) && chunkRevisionAt(bot, cx, cz) === (scan.chunkRevs.get(chunkKey) || 0)) {
             addLavaSource(scan.filtered, sx, sy, sz);
-          } else if (state === true) {
-            const sky = columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
-            if (sky === null) return null;
-            if (sky) addLavaSource(scan.filtered, sx, sy, sz);
+          } else {
+            const live = liveLavaSourceNow(bot, column, sx, sy, sz, deadline);
+            if (live === null) return null;
+            if (live) addLavaSource(scan.filtered, sx, sy, sz);
           }
         }
         scan.rebuildIdx += 1;
+      }
+      if (dirty) {
+        scan.rebuildDirty = null;
+        scan.dirtyNow = null;
+        scan.phase = "cluster";
+        return scan;
       }
       scan.phase = "revalidate";
       scan.revalidateIdx = 0;
@@ -4356,6 +4684,40 @@ function candidateChunkLoaded(bot, candidate) {
   } catch {
     return false;
   }
+}
+function startDirtyRecheck(scan, dirty) {
+  scan.dirtyNow = dirty instanceof Set ? dirty : new Set(dirty);
+  scan.recheckIdx = 0;
+  scan.phase = "recheck";
+}
+// m2j7: a candidate's own chunks must still be loaded at the revision that was
+// scanned before complete=true is handed out. The cluster pass can span several
+// budgeted calls, so the boundary check from the end of revalidate is not enough.
+function candidateLateDirtyChunks(bot, candidates, deadline) {
+  const dirty = new Set();
+  let checked = 0;
+  for (const candidate of candidates) {
+    const revs = candidate?.chunkRevs;
+    if (!Array.isArray(revs) || revs.length === 0) {
+      if (!candidateChunkLoaded(bot, candidate)) dirty.add(lavaChunkKey(Math.floor(Number(candidate.x) / 16), Math.floor(Number(candidate.z) / 16)));
+      continue;
+    }
+    for (const entry of revs) {
+      if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+      checked += 1;
+      const chunkKey = Array.isArray(entry) ? entry[0] : entry;
+      const revision = Array.isArray(entry) ? entry[1] : 0;
+      const { cx, cz } = lavaChunkKeyParts(chunkKey);
+      let column = null;
+      try {
+        column = bot?.world?.getColumn?.(cx, cz) || null;
+      } catch {
+        column = null;
+      }
+      if (!column || chunkRevisionAt(bot, cx, cz) !== revision) dirty.add(chunkKey);
+    }
+  }
+  return dirty;
 }
 // mineflayer@4.39.0 contract: `matching` runs on a positionless palette probe
 // (blocks.js:122-134), so it must stay position-independent; the position test
@@ -4396,6 +4758,7 @@ function fallbackLavaSources(bot, me) {
 // candidates are partial evidence only — `complete` tells the caller.
 export function farSurfaceLavaBeacons(bot, me) {
   if (!me) return { candidates: [], complete: true };
+  installChunkRevisionListeners(bot);
   // The budget clock must be monotonic: Date.now() can freeze for tens of ms
   // during a CPU-bound scan in a virtualised runtime, so the deadline would
   // never fire and one call grew to 190-416ms.
@@ -4418,12 +4781,12 @@ export function farSurfaceLavaBeacons(bot, me) {
     // m2j6: no candidate is emitted before the live per-source filter finishes.
     // A partial cluster from the raw cursor DSU can still contain sources of a
     // chunk that was replaced in place, so partial evidence is no evidence.
-    // The WeakRef sweep, the filter backing-store preparation, the live filter,
-    // the revalidation and the candidate pass all share the same 7ms soft
-    // deadline; a call that overshoots it stops at the next 128-item check.
-    refreshScannedLavaColumns(bot, scan, deadline);
+    // m2j7: chunk revisions are checked at every phase boundary. A late unload,
+    // map_chunk in place or block_change never completes the scan; its sources
+    // are rechecked (and, if stale, the DSU is rebuilt) before any candidate.
+    const refreshed = refreshScannedLavaColumns(bot, scan, deadline);
     let reported = null;
-    if (scan.phase === "columns") {
+    if (refreshed < 0 || scan.phase === "columns") {
       candidates = [];
       complete = false;
     } else if (scan.phase === "prepare") {
@@ -4443,10 +4806,29 @@ export function farSurfaceLavaBeacons(bot, me) {
           candidates = [];
           complete = false;
         } else if (revalidateFilteredLavaScan(bot, scan, deadline) && scan.phase === "cluster") {
-          reported = lavaScanCandidates(filtered, deadline, { collectSources: true });
-          candidates = reported.candidates;
-          complete = reported.complete;
-          if (reported.complete) scan.phase = "done";
+          const dirty = collectDirtyScanChunks(bot, scan, deadline);
+          if (dirty === null || dirty.size) {
+            if (dirty) startDirtyRecheck(scan, dirty);
+            candidates = [];
+            complete = false;
+          } else {
+            reported = lavaScanCandidates(filtered, deadline, { collectSources: true });
+            if (reported.complete) {
+              const late = candidateLateDirtyChunks(bot, reported.candidates, deadline);
+              if (late === null || late.size) {
+                if (late) startDirtyRecheck(scan, late);
+                candidates = [];
+                complete = false;
+              } else {
+                candidates = reported.candidates;
+                complete = true;
+                scan.phase = "done";
+              }
+            } else {
+              candidates = [];
+              complete = false;
+            }
+          }
         } else {
           candidates = [];
           complete = false;
@@ -4458,10 +4840,29 @@ export function farSurfaceLavaBeacons(bot, me) {
         candidates = [];
         complete = false;
       } else if (revalidateFilteredLavaScan(bot, scan, deadline) && scan.phase === "cluster") {
-        reported = lavaScanCandidates(filtered, deadline, { collectSources: true });
-        candidates = reported.candidates;
-        complete = reported.complete;
-        if (reported.complete) scan.phase = "done";
+        const dirty = collectDirtyScanChunks(bot, scan, deadline);
+        if (dirty === null || dirty.size) {
+          if (dirty) startDirtyRecheck(scan, dirty);
+          candidates = [];
+          complete = false;
+        } else {
+          reported = lavaScanCandidates(filtered, deadline, { collectSources: true });
+          if (reported.complete) {
+            const late = candidateLateDirtyChunks(bot, reported.candidates, deadline);
+            if (late === null || late.size) {
+              if (late) startDirtyRecheck(scan, late);
+              candidates = [];
+              complete = false;
+            } else {
+              candidates = reported.candidates;
+              complete = true;
+              scan.phase = "done";
+            }
+          } else {
+            candidates = [];
+            complete = false;
+          }
+        }
       } else {
         candidates = [];
         complete = false;
@@ -4469,7 +4870,13 @@ export function farSurfaceLavaBeacons(bot, me) {
     }
     // m2j4: a partial cursor is not a verdict. Never hand back a centroid whose
     // chunk was unloaded in the meantime (the stale lake must not guide a hop).
-    candidates = candidates.filter((candidate) => candidateChunkLoaded(bot, candidate));
+    // m2j7: a candidate that carries its verified source chunks is already
+    // live-checked chunk by chunk; its centroid may legitimately sit in a chunk
+    // that just unloaded while 38,660 live sources remain. The centroid-only
+    // check stays for a source-less (legacy) candidate.
+    candidates = candidates.filter((candidate) =>
+      (Array.isArray(candidate.chunkRevs) && candidate.chunkRevs.length > 0) || candidateChunkLoaded(bot, candidate)
+    );
   }
   candidates.sort((a, b) => dist(me, a) - dist(me, b));
   // A completed pass is a snapshot: the next call resets this scan object in
@@ -4490,53 +4897,144 @@ function poolBanNear(state, point, now = Date.now()) {
   }
   return false;
 }
-// m2j6: a beacon is only usable while its recorded sources are still open lava
-// sources in the live columns. The flat list is what farSurfaceLavaBeacons
-// attached to the candidate; a mock beacon without it keeps the historical
-// behaviour (undefined). A deadline cut is not a verdict (null).
+const LAVA_CLUSTER_OFFSETS = [];
+for (let dx = -FAR_LAVA_CLUSTER_DXZ; dx <= FAR_LAVA_CLUSTER_DXZ; dx += 1) {
+  for (let dz = -FAR_LAVA_CLUSTER_DXZ; dz <= FAR_LAVA_CLUSTER_DXZ; dz += 1) {
+    if ((!dx && !dz) || Math.abs(dx) + Math.abs(dz) > FAR_LAVA_CLUSTER_DXZ) continue;
+    for (let dy = -FAR_LAVA_CLUSTER_DY; dy <= FAR_LAVA_CLUSTER_DY; dy += 1) LAVA_CLUSTER_OFFSETS.push([dx, dy, dz]);
+  }
+}
+// m2j7: live connectivity of a beacon's own sources. The verdict is the largest
+// connected open component (Manhattan |dx|+|dz| <= 2, |dy| <= 1), so a lake split
+// into two groups of four is dropped exactly like a fully vanished one. A small
+// lake is read source by source; a capped huge sample trusts chunks whose
+// revision did not move and exits as soon as eight connected live sources are
+// confirmed (O(8), no 4096-block walk). A mock beacon without sources keeps the
+// historical behaviour (undefined); a deadline cut is not a verdict (null).
 function liveBeaconSources(bot, beacon, deadline = Infinity) {
   const sources = beacon?.sources;
   if (!Array.isArray(sources) || sources.length < 3) return undefined;
   const world = bot?.world;
   if (!world || typeof world.getColumn !== "function") return undefined;
-  let live = 0;
+  const total = Math.floor(sources.length / 3);
+  const trusted = beacon?.truncated === true || total > FAR_LAVA_BEACON_DIRECT_SOURCES;
+  const revs = new Map();
+  if (Array.isArray(beacon?.chunkRevs)) {
+    for (const entry of beacon.chunkRevs) {
+      if (Array.isArray(entry)) revs.set(entry[0], entry[1]);
+      else revs.set(entry, 0);
+    }
+  }
+  const chunkState = new Map();
   let checked = 0;
-  const skyCache = new Map();
-  const callBudget = { ticks: 0 };
-  for (let i = 0; i + 2 < sources.length; i += 3) {
-    if ((checked & 63) === 0 && performance.now() > deadline) return null;
+  for (const [chunkKey, revision] of revs) {
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
     checked += 1;
-    const sx = Number(sources[i]);
-    const sy = Number(sources[i + 1]);
-    const sz = Number(sources[i + 2]);
-    if (![sx, sy, sz].every(Number.isFinite)) continue;
-    const cx = Math.floor(sx / 16);
-    const cz = Math.floor(sz / 16);
+    const { cx, cz } = lavaChunkKeyParts(chunkKey);
     let column = null;
     try {
       column = world.getColumn(cx, cz);
     } catch {
       column = null;
     }
-    if (!column) continue;
-    const state = liveLavaStateVerdict(bot, column, sx, sy, sz);
-    if (state === undefined) return undefined;
-    if (state === false) continue;
-    const skyKey = `${cx},${sy},${cz}`;
-    let sky = skyCache.get(skyKey);
-    if (sky === undefined) {
-      sky = columnSkyOpen(bot, column, Math.floor(sx) & 15, Math.floor(sy), Math.floor(sz) & 15, deadline, callBudget);
-      if (sky === null) return null;
-      skyCache.set(skyKey, sky);
-    }
-    if (sky) live += 1;
+    if (!column) chunkState.set(chunkKey, "dead");
+    else if (trusted && chunkRevisionAt(bot, cx, cz) === revision) chunkState.set(chunkKey, "trusted");
+    else chunkState.set(chunkKey, "check");
   }
-  return live;
+  if (revs.size) {
+    let liveChunks = 0;
+    for (const state of chunkState.values()) if (state !== "dead") liveChunks += 1;
+    if (liveChunks === 0) return { component: 0, count: 0, x: beacon.x, y: beacon.y, z: beacon.z };
+  }
+  const parent = new Map();
+  const sizes = new Map();
+  const sums = new Map();
+  let best = 0;
+  let bestRoot = null;
+  let liveCount = 0;
+  function findRoot(key) {
+    let root = key;
+    while (parent.get(root) !== root) {
+      parent.set(root, parent.get(parent.get(root)));
+      root = parent.get(root);
+    }
+    return root;
+  }
+  const addLive = (x, y, z) => {
+    const key = `${x},${y},${z}`;
+    if (parent.has(key)) return;
+    parent.set(key, key);
+    sizes.set(key, 1);
+    sums.set(key, [x, y, z]);
+    let root = key;
+    for (const [dx, dy, dz] of LAVA_CLUSTER_OFFSETS) {
+      const other = parent.get(`${x + dx},${y + dy},${z + dz}`);
+      if (other === undefined) continue;
+      let ra = findRoot(root);
+      let rb = findRoot(other);
+      if (ra === rb) continue;
+      if (sizes.get(ra) < sizes.get(rb)) {
+        const swap = ra;
+        ra = rb;
+        rb = swap;
+      }
+      parent.set(rb, ra);
+      sizes.set(ra, sizes.get(ra) + sizes.get(rb));
+      const sa = sums.get(ra);
+      const sb = sums.get(rb);
+      sa[0] += sb[0];
+      sa[1] += sb[1];
+      sa[2] += sb[2];
+      root = ra;
+    }
+    const size = sizes.get(root);
+    if (size > best) {
+      best = size;
+      bestRoot = root;
+    }
+  };
+  for (let i = 0; i + 2 < sources.length; i += 3) {
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    checked += 1;
+    const sx = Number(sources[i]);
+    const sy = Number(sources[i + 1]);
+    const sz = Number(sources[i + 2]);
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) continue;
+    const state = chunkState.get(lavaChunkKey(sx >> 4, sz >> 4));
+    if (state === "dead") continue;
+    if (state !== "trusted") {
+      let column = null;
+      try {
+        column = world.getColumn(sx >> 4, sz >> 4);
+      } catch {
+        column = null;
+      }
+      if (!column) continue;
+      const verdict = liveLavaStateVerdict(bot, column, sx, sy, sz);
+      if (verdict === undefined) return undefined;
+      if (verdict === false) continue;
+      const sky = columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
+      if (sky === null) return null;
+      if (!sky) continue;
+    }
+    addLive(sx, sy, sz);
+    liveCount += 1;
+    if (trusted && best >= FAR_LAVA_CLUSTER_MIN) break;
+  }
+  if (!bestRoot) return { component: 0, count: 0, x: beacon.x, y: beacon.y, z: beacon.z };
+  const sum = sums.get(bestRoot);
+  return {
+    component: best,
+    count: trusted ? Math.max(best, liveCount) : best,
+    x: Math.round(sum[0] / best),
+    y: Math.round(sum[1] / best),
+    z: Math.round(sum[2] / best),
+  };
 }
 // The scan is throttled by real displacement (>=12m) or 20s, never by the tick.
 // Banned mirrors are filtered before the best candidate is chosen: a banned
 // near lake must not hide a valid one inside the 112m window.
-function farLavaBeacon(bot, state, me) {
+export function farLavaBeacon(bot, state, me) {
   const now = Date.now();
   const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
   for (const key of Object.keys(bans)) if (!(Number(bans[key]) > now)) delete bans[key];
@@ -4555,22 +5053,34 @@ function farLavaBeacon(bot, state, me) {
       // No verdict this beat: never walk to a beacon that could not be checked.
       return null;
     }
-    if (typeof live === "number" && live < FAR_LAVA_CLUSTER_MIN) {
+    if (live && live.component < FAR_LAVA_CLUSTER_MIN) {
       state._portalLavaBeacon = null;
       state._portalLavaScan = null;
       beacon = null;
+    } else if (live && beacon.truncated !== true) {
+      // m2j7: the surviving connected component owns the beacon now. A roof or
+      // a split cannot leave the old 16-source count/centre in place.
+      beacon.count = live.count;
+      beacon.x = live.x;
+      beacon.y = live.y;
+      beacon.z = live.z;
+      // The live component may have moved the centre into a banned pool; the
+      // fresh&&!moved shortcut below must not hand it out unchecked.
+      if (poolBanNear(state, beacon, now)) {
+        state._portalLavaBeacon = null;
+        beacon = null;
+      }
     }
   }
   const scan = state?._portalLavaScan;
   const fresh = scan && now - Number(scan.at || 0) < FAR_LAVA_RESCAN_MS;
   const moved = !scan?.pos || Math.hypot(Number(me.x) - Number(scan.pos.x), Number(me.z) - Number(scan.pos.z)) >= FAR_LAVA_RESCAN_MOVE;
   if (fresh && !moved) return beacon;
-  // A short cursor needs several budgeted calls to finish. Let one beacon
-  // decision use up to three slices (the audit's own lake scan is 3 calls);
-  // a single slice per beat delayed acquisition by a whole beat and left the
-  // scout walking its normal compass while the lake was already visible.
-  let found = farSurfaceLavaBeacons(bot, me);
-  for (let pass = 1; pass < 3 && !found.complete; pass += 1) found = farSurfaceLavaBeacons(bot, me);
+  // m2j7: strictly one scanner call per beat. The old three-slice loop stacked
+  // up to 3x5ms of scan work plus the active-beacon verification in one
+  // farLavaBeacon call (the audit's 20.99-22.06ms). A short cursor resumes on
+  // the next beat through the same state._portalLavaScan cursor.
+  const found = farSurfaceLavaBeacons(bot, me);
   // A budget-cut scan is not evidence of absence: keep it retryable.
   state._portalLavaScan = { at: found.complete ? now : 0, pos: { x: me.x, y: me.y, z: me.z } };
   // m2j3: an active beacon survives an incomplete scan even when the cursor has
@@ -4585,6 +5095,8 @@ function farLavaBeacon(bot, state, me) {
         beacon.z = same.z;
         beacon.count = same.count;
         if (Array.isArray(same.sources)) beacon.sources = same.sources;
+        beacon.truncated = same.truncated === true;
+        if (Array.isArray(same.chunkRevs)) beacon.chunkRevs = same.chunkRevs;
         // m2j4: the key can stay 0,6 while the recomputed centre drifts
         // (z=50 -> z=47). Re-check the updated centre against _portalPoolBans
         // over the full ban radius; a centre inside a banned pool resets now.
@@ -4618,6 +5130,8 @@ function farLavaBeacon(bot, state, me) {
     beacon.z = pick.z;
     beacon.count = pick.count;
     if (Array.isArray(pick.sources)) beacon.sources = pick.sources;
+    beacon.truncated = pick.truncated === true;
+    if (Array.isArray(pick.chunkRevs)) beacon.chunkRevs = pick.chunkRevs;
     // The picked centre was not filtered by the ban when it matched the active
     // key; re-check the fresh coordinates before it guides another hop.
     if (poolBanNear(state, beacon, now)) {
@@ -5133,15 +5647,28 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // m2j6: the log cannot claim coverage when the sector was deferred. A
         // threat that appeared en route or a stand that vanished is an explicit
         // deferred message, never a "covered" one.
+        // m2j7: a deferred message requires a sector that was really written to
+        // sweepDeferred and removed from pending. An intermediate hop toward a
+        // distant control point (X=60 -> X=42 -> X=28) is progress, not a
+        // vanished stand, and must log as an approach.
+        const sweepDeferredKey = sweepKey(goal.sweep.ring, goal.sweep.bearing);
+        const sectorDeferred = Number(course.sweepDeferred?.[sweepDeferredKey]) > Date.now()
+          && !course.sweepTarget;
         if (sweepClosed) {
           return acted(
             `lava scout covered unvisited sector bearing=${goal.sweep.bearing} ring=${goal.sweep.ring} stand=${goal.x},${goal.y},${goal.z} (moved ${Math.round(movedDist)}m)`,
             { reason: "seek-lava-pool" }
           );
         }
-        return waiting(
-          `lava scout deferred unvisited sector bearing=${goal.sweep.bearing} ring=${goal.sweep.ring} stand=${goal.x},${goal.y},${goal.z} (moved ${Math.round(movedDist)}m) — the control point is no longer a safe dry stand`,
-          { reason: "seek-lava-pool", expectedWait: true }
+        if (sectorDeferred) {
+          return waiting(
+            `lava scout deferred unvisited sector bearing=${goal.sweep.bearing} ring=${goal.sweep.ring} stand=${goal.x},${goal.y},${goal.z} (moved ${Math.round(movedDist)}m) — the control point is no longer a safe dry stand`,
+            { reason: "seek-lava-pool", expectedWait: true }
+          );
+        }
+        return acted(
+          `lava scout approaching unvisited sector bearing=${goal.sweep.bearing} ring=${goal.sweep.ring}: advanced ${Math.round(movedDist)}m to ${goal.x},${goal.y},${goal.z}, control point ${goal.sweep.cx ?? goal.sweep.x},${goal.sweep.cz ?? goal.sweep.z} still pending`,
+          { reason: "seek-lava-pool" }
         );
       }
       if (goal.hop) {
