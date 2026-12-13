@@ -361,14 +361,26 @@ async function main() {
   metrics.terrainPlanMs = planMs;
   check("срез рельефа без изменений перечитывается по плану (~10 с)", planMs && planMs >= 7000, { p1, p2, planMs });
   // сразу после планового среза бот меняет блок: Директор перечитывает срез раньше следующего планового
+  const c0 = (await dh())?.counts ?? {};
   const tTouch = Date.now();
   const touch = await touchTerrain(bot);
+  touch.ms = Date.now() - tTouch;
+  metrics.touch = touch;
   check("бот меняет блок рядом с собой (ставит или ломает)", touch.how, touch);
+  if (touch.how) {
+    const [x, y, z] = touch.at.replace(/[()\s]/g, "").split(",").map(Number);
+    const want = touch.how === "place" ? "minecraft:stone" : "minecraft:air";
+    const line = await consoleAsk(`execute if block ${x} ${y} ${z} ${want}`, /Test passed|Test failed/);
+    check(`консоль Paper: блок ${touch.how === "place" ? "поставлен" : "сломан"} на сервере`, line && /Test passed/.test(line), { line, at: touch.at });
+  }
   if (p2 && touch.how) {
     const reread = await nextTerrain(p2, 7000);
     const ms = Date.now() - tTouch;
+    const c1 = (await dh())?.counts ?? {};
+    const diag = { p2, now: await terrainCount(), ms, frames: (c1.frames ?? 0) - (c0.frames ?? 0), acked: (c1.acked ?? 0) - (c0.acked ?? 0) };
+    metrics.dirty = diag;
     if (reread) metrics.dirtyToTerrainMs = ms;
-    check("блок изменён → срез перечитан раньше планового (< 7 с от изменения)", reread && ms < 7000, { p2, now: await terrainCount(), ms });
+    check("блок изменён → срез перечитан раньше планового (< 7 с от изменения)", reread && ms < 7000, diag);
   }
   // 6б. смерти: убить всех мобов командой — Директор видит mob_died и вызывает новых
   const s0 = (await dh())?.director?.stats ?? {};
