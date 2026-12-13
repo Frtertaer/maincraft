@@ -69,7 +69,8 @@ SHOW_API_SECRET=… maincraft-show token --role app --ttl 12h --sub site
 - ProtectSystem=strict;
 - код 2 (ошибка настроек) не перезапускается.
 
-Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rust/show.env`).
+Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rust/show.env`). Образ около 30 МБ;
+в контекст сборки идут только `rust/` и `modules/` (`rust/Dockerfile.dockerignore`).
 
 Порт по умолчанию в примере — **8792**: 8791 занят Node-сервисом staging (`scripts/deploy-staging-linux.sh`),
 а 25565, 80 и 443 сервис не трогает. На VPS с боевым Paper запускайте только на свободном локальном порту.
@@ -97,3 +98,7 @@ cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mj
 - токены CLI, которые принимает Node;
 - SIGTERM: клиентам 1001, выход с кодом 0;
 - OpenAPI.
+
+Нагрузка: `show-service/load/load.mjs` — мост 20 Гц, оверлеи, REST, воздействия и переподключения против бинарника или
+Docker-образа с лимитами compose. Результаты и найденные проблемы — `show-service/load/RESULTS.md`.
+В контейнере 128 МиБ / 0,5 CPU: 500 оверлеев — 20 кадров/с у каждого, 34 МиБ памяти, 0 обрывов.

@@ -446,6 +446,8 @@ async fn serve_static(root: &Path, pathname: &str, head: bool) -> Response {
 
 // ---------------------------------------------------------------------- WebSocket
 
+const WS_READ_BUFFER: usize = 4096;
+
 async fn ws_upgrade(st: Arc<AppState>, req: Request) -> Response {
     let (mut parts, _body) = req.into_parts();
     if parts.method != Method::GET {
@@ -466,7 +468,12 @@ async fn ws_upgrade(st: Arc<AppState>, req: Request) -> Response {
         Err(_) => return plain(StatusCode::BAD_REQUEST, "Bad Request"),
     };
     let id = st.next_id.fetch_add(1, Ordering::Relaxed);
-    up.max_message_size(LIMITS.max_frame_bytes)
+    // Входящие от клиентов — hello, ping и команды (сотни байт), поэтому буфер чтения маленький: по умолчанию
+    // 128 КиБ выделяются на каждое соединение, и 500 оверлеев съедали 64 МиБ из лимита контейнера в 128 МиБ.
+    // Кадр до 64 КиБ всё равно читается целиком (буфер растёт по необходимости).
+    up.read_buffer_size(WS_READ_BUFFER)
+        .write_buffer_size(0)
+        .max_message_size(LIMITS.max_frame_bytes)
         .max_frame_size(LIMITS.max_frame_bytes)
         .on_upgrade(move |socket| client_socket(st, id, socket))
 }
@@ -529,6 +536,9 @@ async fn client_socket(st: Arc<AppState>, id: u64, socket: WebSocket) {
         let _ = c.send(());
     }
     let _ = st.ev.send(Ev::WsClosed { id });
+    // Писатель ждёт, пока закроются все отправители. Свой отпускаем сразу: иначе каждое закрытое клиентом
+    // соединение (с буферами) висело ещё 2 с, и при частых переподключениях память росла до сотен МиБ.
+    drop(self_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
