@@ -626,7 +626,52 @@ const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|fl
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
 // A descent step carved under gravel/sand is a burial: the column above the
 // new void drops straight onto the bot (death @140,38,103).
-const FALLING_BLOCK_RE = /^(gravel|sand|red_sand|suspicious_gravel|suspicious_sand|concrete_powder)$/;
+// m2k4: one gravity table for every caller. The old regex missed anvils,
+// dripstone and the coloured concrete powders; a falling block is never a
+// legal tunnel face, a legal m2k3 blocker, or a legal support to stand under.
+const GRAVITY_BLOCK_RE = /^(gravel|sand|red_sand|suspicious_sand|suspicious_gravel|anvil|chipped_anvil|damaged_anvil|pointed_dripstone|[a-z_]+_concrete_powder)$/;
+const FALLING_BLOCK_RE = GRAVITY_BLOCK_RE;
+const SUFFOCATION_HAZARD_TTL_MS = 180000;
+const SUFFOCATION_HAZARD_MAX = 128;
+const GRAVITY_ENTITY_RADIUS = 2.5;
+
+export function isGravityBlock(block) {
+  const name = normalizeName(typeof block === "string" ? block : block?.name);
+  return !!name && GRAVITY_BLOCK_RE.test(name);
+}
+
+function fallingBlockEntityNear(bot, x, y, z, ceilingDepth = 3) {
+  const cx = Math.floor(Number(x)) + 0.5;
+  const cz = Math.floor(Number(z)) + 0.5;
+  const low = Number(y) - 0.5;
+  const high = Number(y) + Math.max(1, Number(ceilingDepth) || 3) + 3;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity || entity === bot?.entity) continue;
+    const name = normalizeName(entity.name || entity.displayName || entity.type);
+    if (name !== "falling_block") continue;
+    const pos = entity.position;
+    if (!pos) continue;
+    const px = Number(pos.x);
+    const py = Number(pos.y);
+    const pz = Number(pos.z);
+    if (![px, py, pz].every(Number.isFinite)) continue;
+    if (Math.hypot(px - cx, pz - cz) > GRAVITY_ENTITY_RADIUS) continue;
+    if (py >= low && py <= high) return true;
+  }
+  return false;
+}
+
+// True when the column above (x,y,z) carries a gravity block or a live
+// falling_block entity. Tunnels, ascents and ore blockers must never remove a
+// support under such a column.
+export function hasGravityOverhead(bot, x, y, z, ceilingDepth = 3) {
+  const depth = Math.max(1, Math.floor(Number(ceilingDepth) || 3));
+  for (let dy = 1; dy <= depth; dy += 1) {
+    const block = blockAt(bot, x, y + dy, z);
+    if (isGravityBlock(block)) return true;
+  }
+  return fallingBlockEntityNear(bot, x, y, z, depth);
+}
 // m2k: dig reach is what mineflayer's canDigBlock measures — from the eyes to
 // the block centre (<= 5.1), not from the feet. Keeping the gates on the eye
 // ray is what makes "visible from here" and "can cut from here" one number.
@@ -2392,9 +2437,74 @@ function banIronTunnelHazardCell(memory, foot, now) {
 function noteIronTunnelHazardFailures(memory, failures, now) {
   for (const failure of failures || []) {
     if (!failure?.foot) continue;
-    if (!["water", "lava", "fire", "falling-block", "no-dig", "collapse"].includes(failure.reason)) continue;
+    if (!["water", "lava", "fire", "falling-block", "gravity-banned", "no-dig", "collapse"].includes(failure.reason)) continue;
     banIronTunnelHazardCell(memory, failure.foot, now);
   }
+}
+
+// m2k4: a suffocation collapse bans the whole column, not one foot cell. The
+// planner records every column it had to escape in state._suffocationHazardCols
+// (TTL 180s); equipment re-reads that table before a dig or a tunnel step so
+// the miner can never climb back into the column that buried it.
+function suffocationHazardColumnKey(x, z) {
+  const cx = Math.floor(Number(x));
+  const cz = Math.floor(Number(z));
+  return [cx, cz].every(Number.isFinite) ? `${cx},${cz}` : null;
+}
+
+function suffocationHazardTable(state) {
+  if (!state || typeof state !== "object") return null;
+  if (!state._suffocationHazardCols || typeof state._suffocationHazardCols !== "object" || Array.isArray(state._suffocationHazardCols)) {
+    state._suffocationHazardCols = {};
+  }
+  return state._suffocationHazardCols;
+}
+
+function suffocationHazardBanned(ctx, x, z, now = equipmentNow(ctx)) {
+  const key = suffocationHazardColumnKey(x, z);
+  if (!key) return false;
+  const table = ctx?.state?._suffocationHazardCols;
+  if (!table || typeof table !== "object" || Array.isArray(table)) return false;
+  const at = Number(table[key]) || 0;
+  if (!at) return false;
+  if (now - at < SUFFOCATION_HAZARD_TTL_MS) return true;
+  delete table[key];
+  return false;
+}
+
+function banSuffocationHazardColumn(ctx, x, z, options = {}) {
+  const state = ctx?.state;
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : equipmentNow(ctx);
+  const key = suffocationHazardColumnKey(x, z);
+  let banned = 0;
+  if (key) {
+    const table = suffocationHazardTable(state);
+    if (table) {
+      table[key] = now;
+      banned = 1;
+    }
+    if (options.memory && Number.isFinite(Number(options.y))) {
+      banIronTunnelHazardCell(options.memory, { x: Math.floor(Number(x)), y: Math.floor(Number(options.y)), z: Math.floor(Number(z)) }, now);
+    }
+  }
+  if (state && typeof state === "object") {
+    state._forceTunnelRelocate = true;
+    state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+    state.memory._forceTunnelRelocate = true;
+    state.memory._gravityHazardAt = { x: Math.floor(Number(x)), z: Math.floor(Number(z)), at: now };
+    state.memory.suffocationHazardBans = (Number(state.memory.suffocationHazardBans) || 0) + banned;
+  }
+  const table = suffocationHazardTable(state);
+  if (table) {
+    const entries = Object.entries(table);
+    for (const [key, at] of entries) if (now - (Number(at) || 0) >= SUFFOCATION_HAZARD_TTL_MS) delete table[key];
+    const live = Object.entries(table);
+    if (live.length > SUFFOCATION_HAZARD_MAX) {
+      live.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+      live.slice(0, live.length - SUFFOCATION_HAZARD_MAX).forEach(([oldKey]) => delete table[oldKey]);
+    }
+  }
+  return banned;
 }
 
 function tunnelCellVisitKey(pos) {
@@ -2641,6 +2751,16 @@ function tunnelCellCheck(bot, foot) {
       return { safe: false, reason, message: `${reason} in tunnel cell ${cell.x},${cell.y},${cell.z}` };
     }
   }
+  // m2k4: gravel/sand in the tunnel face is not a diggable cell. Removing it
+  // (or the stone under it) drops the whole column onto the bot.
+  for (const [key, cell] of [["foot", foot], ["head", head]]) {
+    if (isGravityBlock(blocks[key])) {
+      return { safe: false, reason: "falling-block", gravityKind: "self", message: `gravity block in tunnel cell ${cell.x},${cell.y},${cell.z}` };
+    }
+  }
+  if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2)) {
+    return { safe: false, reason: "falling-block", gravityKind: "overhead", message: `gravity column above tunnel cell ${foot.x},${foot.y},${foot.z}` };
+  }
   if (isAirBlock(blocks.floor)) {
     return { safe: false, reason: "open-drop", message: `open drop ahead at ${foot.x},${foot.y},${foot.z}` };
   }
@@ -2650,6 +2770,9 @@ function tunnelCellCheck(bot, foot) {
   if (PROBE_UNSAFE_RE.test(ceilingName)) {
     const reason = tunnelHazardReason(ceilingName);
     return { safe: false, reason, message: `${reason} above tunnel cell ${foot.x},${foot.y},${foot.z}` };
+  }
+  if (isGravityBlock(ceiling)) {
+    return { safe: false, reason: "falling-block", gravityKind: "overhead", message: `${ceilingName} ceiling above tunnel cell ${foot.x},${foot.y},${foot.z}` };
   }
   for (const [key, cell] of [["foot", foot], ["head", head]]) {
     const block = blocks[key];
@@ -2752,6 +2875,14 @@ export async function digTunnelTarget(bot, ctx, foot, options = {}) {
     if (PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) {
       return { ok: false, reason: "no-dig", message: `cannot dig ${name} at ${cell.x},${cell.y},${cell.z}` };
     }
+    // m2k4: never cut a gravity block or the support under one. The head cell's
+    // +1 is the tunnel ceiling; the foot cell needs both the head and ceiling.
+    if (isGravityBlock(block)) {
+      return { ok: false, reason: "falling-block", gravityKind: "self", message: `cannot dig gravity block ${name} at ${cell.x},${cell.y},${cell.z}` };
+    }
+    if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, cell.y === foot.y ? 2 : 1)) {
+      return { ok: false, reason: "falling-block", gravityKind: "overhead", message: `gravity column above ${cell.x},${cell.y},${cell.z}` };
+    }
     // m2k #1: a blind tunnel face may hit iron_ore. With the iron deficit at
     // zero that block is not a legal tunnel cell; report no-dig so the driver
     // rotates instead of silently mining the ore it is not allowed to cut.
@@ -2792,6 +2923,13 @@ function descentStepRefilled(bot, foot) {
 }
 
 async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
+  const now = equipmentNow(ctx);
+  if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) {
+    return { ok: false, reason: "gravity-banned", message: `suffocation-banned tunnel column ${foot.x},${foot.z}` };
+  }
+  if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2)) {
+    return { ok: false, reason: "falling-block", message: `gravity column above tunnel cell ${foot.x},${foot.y},${foot.z}` };
+  }
   const directFlatStep = vertical === 0 && bot?._client && typeof bot.setControlState === "function" && typeof bot.look === "function";
   if (directFlatStep) {
     const centerX = foot.x + 0.5;
@@ -2846,28 +2984,54 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
     return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}`, foot };
   }
-  if (ironTunnelCellBanned(memory, foot, equipmentNow(ctx))) {
+  const now = equipmentNow(ctx);
+  if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) {
+    return { ok: false, rotate: true, reason: "gravity-banned", message: `suffocation-banned tunnel column ${foot.x},${foot.z}`, foot };
+  }
+  if (ironTunnelCellBanned(memory, foot, now)) {
     return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
   }
+  // A gravity cell met on a vertical descent/step is just a bad step: ban that
+  // foot cell and rotate, exactly like the m1v/m2d descents. Banning the whole
+  // column there would also ban the legal bypass one layer above the gravel.
+  const banTunnelGravity = (gravityKind) => {
+    if (gravityKind === "overhead" || (gravityKind === "self" && vertical === 0)) {
+      banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
+    } else {
+      banIronTunnelHazardCell(memory, foot, now);
+    }
+  };
   const check = tunnelCellCheck(bot, foot);
-  if (!check.safe) return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, message: check.message, foot };
+  if (!check.safe) {
+    if (check.reason === "falling-block") banTunnelGravity(check.gravityKind);
+    return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, gravityKind: check.gravityKind, message: check.message, foot };
+  }
   const dug = await digTunnelTarget(bot, ctx, foot, { vertical, from: cur });
   if (!dug.ok) {
     // Water/lava/gravel in the step is a direction problem, not a dead end:
     // rotate 90 degrees and look for a dry, non-collapsing bearing.
-    const rotate = ["water", "lava", "fire", "falling-block", "no-visible-face"].includes(dug.reason) || dug.reason === "no-dig";
-    return { ok: false, rotate, reason: dug.reason || "dig-failed", message: dug.message || "tunnel dig failed", result: dug.result, dug: dug.dug, foot };
+    if (dug.reason === "falling-block") banTunnelGravity(dug.gravityKind);
+    else if (dug.reason === "collapse") banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
+    const rotate = ["water", "lava", "fire", "falling-block", "gravity-banned", "collapse", "no-visible-face"].includes(dug.reason) || dug.reason === "no-dig";
+    return { ok: false, rotate, reason: dug.reason || "dig-failed", gravityKind: dug.gravityKind, message: dug.message || "tunnel dig failed", result: dug.result, dug: dug.dug, foot };
   }
-  if (vertical < 0) {
-    // A stepped-in falling block can land between the dig and the move; never
-    // walk into a cell that is no longer open.
-    const refilled = descentStepRefilled(bot, foot);
-    if (refilled) {
-      return { ok: false, rotate: true, reason: "collapse", message: `${refilled} collapsed into descent step ${foot.x},${foot.y},${foot.z}`, dug: dug.dug, foot };
-    }
+  // A stepped-in/refilled falling block can land between the dig and the move;
+  // never walk into a cell that is no longer open under a gravity column.
+  const refilled = descentStepRefilled(bot, foot);
+  if (refilled) {
+    banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
+    return { ok: false, rotate: true, reason: "collapse", message: `${refilled} collapsed into tunnel cell ${foot.x},${foot.y},${foot.z}`, dug: dug.dug, foot };
+  }
+  if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2)) {
+    banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
+    return { ok: false, rotate: true, reason: "falling-block", gravityKind: "overhead", message: `gravity column above tunnel cell ${foot.x},${foot.y},${foot.z}`, dug: dug.dug, foot };
   }
   const moved = await moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical);
   if (!moved?.ok) {
+    if (moved?.reason === "gravity-banned" || moved?.reason === "falling-block") {
+      if (moved.reason === "falling-block") banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
+      return { ok: false, rotate: true, reason: moved.reason, gravityKind: moved.reason === "falling-block" ? "overhead" : undefined, message: moved.message, dug: dug.dug, foot };
+    }
     // A move that fails twice along the same bearing is a blocked tunnel, not
     // a bad tick: rotate instead of returning rotate:false and waiting forever
     // on the identical cell.
@@ -2997,13 +3161,14 @@ function columnDescentPlanSafe(bot, cur, shift) {
     if (!block) return false;
     const name = normalizeName(block.name);
     if (isAirBlock(block) || PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name)) return false;
+    if (isGravityBlock(block) || hasGravityOverhead(bot, x, cy, z, 1)) return false;
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const side = blockAt(bot, x + dx, cy, z + dz);
-      if (!side || PROBE_UNSAFE_RE.test(normalizeName(side.name))) return false;
+      if (!side || PROBE_UNSAFE_RE.test(normalizeName(side.name)) || isGravityBlock(side)) return false;
     }
   }
   const floor = blockAt(bot, x, y - shift - 1, z);
-  if (!floor || isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  if (!floor || isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name)) || isGravityBlock(floor)) return false;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const side = blockAt(bot, x + dx, y - shift - 1, z + dz);
     if (!side || PROBE_UNSAFE_RE.test(normalizeName(side.name))) return false;
@@ -3051,7 +3216,138 @@ function retreatCellSafe(bot, pos) {
   const floor = blockAt(bot, pos.x, pos.y - 1, pos.z);
   if (!foot || !head || !floor) return false;
   if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name)) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  if (isGravityBlock(foot) || isGravityBlock(head) || isGravityBlock(floor)) return false;
+  if (hasGravityOverhead(bot, pos.x, pos.y, pos.z, 2)) return false;
   return !isAirBlock(floor);
+}
+
+// m2k4: an open dry 1x2 stand whose ceiling and the cells above it are free of
+// gravity blocks/falling entities. Used by the collapse evacuation, never as a
+// relaxation of the tunnel checks.
+function gravitySafeStand(bot, ctx, cell, now = equipmentNow(ctx)) {
+  const foot = blockAt(bot, cell.x, cell.y, cell.z);
+  const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
+  const floor = blockAt(bot, cell.x, cell.y - 1, cell.z);
+  if (!foot || !head || !floor) return false;
+  if (!isAirBlock(foot) || !isAirBlock(head)) return false;
+  if (isAirBlock(floor) || isGravityBlock(floor)) return false;
+  if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name)) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return false;
+  if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 3)) return false;
+  if (suffocationHazardBanned(ctx, cell.x, cell.z, now)) return false;
+  return true;
+}
+
+function gravityNichePlan(bot, ctx, feet, now = equipmentNow(ctx)) {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+    const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+    const ceilingCell = { x: foot.x, y: foot.y + 2, z: foot.z };
+    const floor = blockAt(bot, foot.x, foot.y - 1, foot.z);
+    const footBlock = blockAt(bot, foot.x, foot.y, foot.z);
+    const headBlock = blockAt(bot, head.x, head.y, head.z);
+    const ceiling = blockAt(bot, ceilingCell.x, ceilingCell.y, ceilingCell.z);
+    if (!floor || !footBlock || !headBlock || !ceiling) continue;
+    if (isGravityBlock(floor) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(ceiling)) continue;
+    if (isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) continue;
+    if (PROBE_UNSAFE_RE.test(normalizeName(ceiling.name))) continue;
+    if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) continue;
+    if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) continue;
+    let diggable = true;
+    for (const [cell, block] of [[foot, footBlock], [head, headBlock]]) {
+      if (isAirBlock(block)) continue;
+      if (block.boundingBox !== "block" || PROBE_NO_DIG_RE.test(normalizeName(block.name))) {
+        diggable = false;
+        break;
+      }
+      for (const [ddx, ddy, ddz] of SIX_NEIGHBOR_DIRS) {
+        const side = blockAt(bot, cell.x + ddx, cell.y + ddy, cell.z + ddz);
+        if (!side) {
+          diggable = false;
+          break;
+        }
+        const sideName = normalizeName(side.name);
+        if (PROBE_UNSAFE_RE.test(sideName)) {
+          diggable = false;
+          break;
+        }
+      }
+      if (!diggable) break;
+    }
+    if (!diggable) continue;
+    return { foot, head };
+  }
+  return null;
+}
+
+async function evacuateGravityColumn(bot, ctx, cur, memory) {
+  const now = equipmentNow(ctx);
+  if (suffocationHazardBanned(ctx, cur.x, cur.z, now) || hasGravityOverhead(bot, cur.x, cur.y, cur.z, 3)) {
+    banSuffocationHazardColumn(ctx, cur.x, cur.z, { memory, y: cur.y, now });
+  }
+  rotateIronTunnel(memory);
+  memory.moveFailures = {};
+  clearIronTunnelVisitedNear(memory, cur, 4);
+  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory, { maxSteps: 6 });
+  if (corridor) return corridor;
+  const stands = [];
+  for (let dx = -3; dx <= 3; dx += 1) {
+    for (let dz = -3; dz <= 3; dz += 1) {
+      if (!dx && !dz) continue;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 3.05) continue;
+      const cell = { x: cur.x + dx, y: cur.y, z: cur.z + dz };
+      if (!gravitySafeStand(bot, ctx, cell, now)) continue;
+      stands.push({ ...cell, distance });
+    }
+  }
+  stands.sort((a, b) => a.distance - b.distance);
+  for (const target of stands.slice(0, 4)) {
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto", x: target.x, y: target.y, z: target.z,
+        range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+      })
+    );
+    if (!moved?.ok) continue;
+    const at = flooredEntityPosition(bot?.entity?.position) || target;
+    if (hasGravityOverhead(bot, at.x, at.y, at.z, 3) || suffocationHazardBanned(ctx, at.x, at.z, equipmentNow(ctx))) continue;
+    noteIronTunnelTrail(memory, at);
+    clearIronTunnelVisitedNear(memory, at, 2);
+    return acted(`evacuated gravity column to ${at.x},${at.y},${at.z}`, {
+      phase: "nether_prep",
+      reason: "relocate-iron-band",
+    });
+  }
+  const niche = gravityNichePlan(bot, ctx, cur, now);
+  if (niche) {
+    let failed = false;
+    for (const cell of [niche.head, niche.foot]) {
+      if (isAirBlock(blockAt(bot, cell.x, cell.y, cell.z))) continue;
+      const dug = await guardedDig(bot, ctx, cell, { timeoutMs: 8000, skipApproach: true, noApproach: true, action: "dig" });
+      if (!dug.ok && !isAirBlock(blockAt(bot, cell.x, cell.y, cell.z))) {
+        failed = true;
+        break;
+      }
+    }
+    if (!failed) {
+      const moved = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, {
+          type: "goto", x: niche.foot.x, y: niche.foot.y, z: niche.foot.z,
+          range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+        })
+      );
+      if (moved?.ok) {
+        const at = flooredEntityPosition(bot?.entity?.position) || niche.foot;
+        noteIronTunnelTrail(memory, at);
+        clearIronTunnelVisitedNear(memory, at, 2);
+        return acted(`carved a gravity niche at ${at.x},${at.y},${at.z}`, {
+          phase: "nether_prep",
+          reason: "relocate-iron-band",
+        });
+      }
+    }
+  }
+  return null;
 }
 
 async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
@@ -3087,7 +3383,8 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
   // descent at y=55 could not walk back up its own dry trail. A wet escape
   // passes a local maxY instead of relaxing the band invariant globally.
   const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : IRON_RELOCATE_MAX_Y;
-  const maxSteps = Math.min(10, currentIndex);
+  const requestedSteps = Number(options.maxSteps);
+  const maxSteps = Math.min(Number.isFinite(requestedSteps) ? Math.max(1, Math.floor(requestedSteps)) : 10, currentIndex);
   let moved = 0;
   let skippedWet = 0;
   let endIndex = currentIndex;
@@ -3408,6 +3705,18 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   const cur = { x: me.x, y: me.y, z: me.z };
   markIronTunnelVisited(memory, cur);
   noteIronTunnelTrail(memory, cur);
+  // m2k4: never start a tunnel beat while the bot itself stands in a banned
+  // column or under a gravity ceiling/falling block. The escape is the first
+  // action of the beat; no dig is attempted on the spot.
+  const startNow = equipmentNow(ctx);
+  if (suffocationHazardBanned(ctx, cur.x, cur.z, startNow) || hasGravityOverhead(bot, cur.x, cur.y, cur.z, 3)) {
+    const escaped = await evacuateGravityColumn(bot, ctx, cur, memory);
+    if (escaped) return escaped;
+    return waiting(`gravity column overhead at ${cur.x},${cur.y},${cur.z}; no safe evacuation cell yet`, {
+      phase: "nether_prep",
+      reason: "gravity-collapse",
+    });
+  }
   let advanced = 0;
   let dug = 0;
   let rotations = 0;
@@ -3416,6 +3725,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   let deadEndFailures = null;
   let interruptedOre = null;
   let interruptedCoal = null;
+  let gravityHazardDetected = false;
 
   // m2c: a due drop is handled once here, inside the bit, instead of breaking
   // the tunnel for a separate planner beat (run #9: 16 drop-junk bits, four
@@ -3452,6 +3762,19 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       lastFailure = trial;
       if (trial.result) lastToolResult = trial.result;
       failures.push({ ...trial, dirIndex, dir });
+      // m2k4: gravity overhead, a refilled cell, or a flat tunnel face of
+      // gravel is not a bearing to keep carving on the spot. The column is
+      // banned and the beat immediately walks the dry trail backwards. A
+      // vertical descent/step that merely probes a gravel column still rotates
+      // to the next bearing, as the m1v/m2d descents already did.
+      const retreatGravity =
+        trial.reason === "collapse" ||
+        trial.gravityKind === "overhead" ||
+        (trial.gravityKind === "self" && vertical === 0);
+      if (retreatGravity) {
+        gravityHazardDetected = true;
+        break;
+      }
       if (trial.result || !trial.rotate) break;
       rotateIronTunnel(memory);
       rotations += 1;
@@ -3460,6 +3783,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       deadEndFailures = failures;
       break;
     }
+    if (gravityHazardDetected) break;
     if (advanced % IRON_ORE_SCAN_CELLS === 0) {
       // m2k #1: the 4m scan reads the shared arithmetic first. With no iron
       // deficit left it never selects iron_ore; if fuel is still owed, the
@@ -3473,6 +3797,19 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
         if (interruptedCoal?.position) break;
       }
     }
+  }
+
+  if (gravityHazardDetected) {
+    const now = equipmentNow(ctx);
+    if (Array.isArray(deadEndFailures) && deadEndFailures.length) {
+      noteIronTunnelHazardFailures(memory, deadEndFailures, now);
+    }
+    const escaped = await evacuateGravityColumn(bot, ctx, cur, memory);
+    if (escaped) return escaped;
+    return waiting(`gravity collapse ahead of ${cur.x},${cur.y},${cur.z}; no dry retreat yet`, {
+      phase: "nether_prep",
+      reason: "gravity-collapse",
+    });
   }
 
   if (lastToolResult) return lastToolResult;
@@ -3499,7 +3836,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     advanced === 0 &&
     Array.isArray(deadEndFailures) &&
     deadEndFailures.some((failure) =>
-      ["water", "lava", "fire", "falling-block", "hazard-banned", "no-dig", "collapse", "no-visible-face"].includes(failure?.reason)
+      ["water", "lava", "fire", "falling-block", "gravity-banned", "hazard-banned", "no-dig", "collapse", "no-visible-face"].includes(failure?.reason)
     );
   if (hazardDeadEnd && !options.corridorRetreatDone) {
     const corridor = await relocateIronTunnelCorridor(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
@@ -3685,6 +4022,9 @@ function ascendCellPlan(bot, foot, supportItem) {
       const reason = tunnelHazardReason(name);
       return { ok: false, reason, message: `${reason} in ascent cell ${cell.x},${cell.y},${cell.z}` };
     }
+    if (isGravityBlock(block)) {
+      return { ok: false, reason: "falling-block", message: `${name} would collapse in ascent cell ${cell.x},${cell.y},${cell.z}` };
+    }
     if (!isAirBlock(block)) {
       if (PROBE_NO_DIG_RE.test(name)) return { ok: false, reason: "no-dig", message: `impassable ${name} at ${cell.x},${cell.y},${cell.z}` };
       dig += 1;
@@ -3709,6 +4049,9 @@ function ascendCellPlan(bot, foot, supportItem) {
   if (PROBE_UNSAFE_RE.test(ceilingName)) {
     const reason = tunnelHazardReason(ceilingName);
     return { ok: false, reason, message: `${reason} above ascent cell ${foot.x},${foot.y + 2},${foot.z}` };
+  }
+  if (isGravityBlock(ceiling) || hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) {
+    return { ok: false, reason: "falling-block", message: `gravity column above ascent cell ${foot.x},${foot.y + 2},${foot.z}` };
   }
   for (const base of [foot, head]) {
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -4358,7 +4701,9 @@ const DIG_FACE_ENUM_VECTORS = new Map([
   [4, new Vec3(-1, 0, 0)],
   [5, new Vec3(1, 0, 0)],
 ]);
-const SAFE_DIG_BLOCKER_RE = /^(stone|granite|diorite|andesite|deepslate|tuff|calcite|netherrack|basalt|smooth_basalt|blackstone|cobblestone|cobbled_deepslate|dirt|gravel)$/;
+// m2k4: gravel/sand are never safe blockers; digging one, or the stone under
+// one, drops the column on the bot (#18C at 90,15,166).
+const SAFE_DIG_BLOCKER_RE = /^(stone|granite|diorite|andesite|deepslate|tuff|calcite|netherrack|basalt|smooth_basalt|blackstone|cobblestone|cobbled_deepslate|dirt)$/;
 
 function digEyeVector(bot) {
   const eye = eyePosition(bot);
@@ -4453,6 +4798,9 @@ function nearbyOreBlockers(bot, oreBlock) {
     const block = blockAt(bot, x, y, z);
     if (!block || isAirBlock(block)) return;
     if (!SAFE_DIG_BLOCKER_RE.test(normalizeName(block.name))) return;
+    if (isGravityBlock(block)) return;
+    // The blocker itself must not be the support under a gravel/sand column.
+    if (hasGravityOverhead(bot, x, y, z, 1)) return;
     if (blockerNeighbourHazard(bot, block)) return;
     const cell = { x, y, z };
     const reach = cellCenterDistance(bot, cell);
@@ -4504,6 +4852,8 @@ function findDigBlocker(bot, block) {
   if (!SAFE_DIG_BLOCKER_RE.test(normalizeName(hit.name))) return null;
   const blocker = blockAt(bot, cell.x, cell.y, cell.z);
   if (!blocker) return null;
+  if (isGravityBlock(blocker)) return null;
+  if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 1)) return null;
   if (blockerNeighbourHazard(bot, blocker)) return null;
   return blocker;
 }
@@ -4884,6 +5234,19 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   let block = blockAt(bot, cell.x, cell.y, cell.z);
   if (!block) return { ok: false, reason: "unloaded", dug: 0, message: "unloaded dig cell" };
   const name = normalizeName(block.name);
+  // m2k4: the one gate every dig passes through. A gravity block, the support
+  // under one, or any cell in a collapsed column is never cut — emergency
+  // body digs use bot.dig directly, so a trapped bot can still free its head.
+  const hazardNow = equipmentNow(ctx);
+  if (suffocationHazardBanned(ctx, cell.x, cell.z, hazardNow)) {
+    return { ok: false, reason: "gravity-banned", dug: 0, message: `suffocation-banned column ${cell.x},${cell.z} is never re-entered` };
+  }
+  if (isGravityBlock(block)) {
+    return { ok: false, reason: "falling-block", dug: 0, message: `refusing to dig gravity block ${name} at ${cell.x},${cell.y},${cell.z}` };
+  }
+  if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 1)) {
+    return { ok: false, reason: "falling-block", dug: 0, message: `gravity column above dig cell ${cell.x},${cell.y},${cell.z}` };
+  }
   // m1t M1: never hand actions.js a target that would trigger its internal
   // goto(canDig=true) (that leg equips the reserved iron pick). The reach is
   // measured against the block centre here, even under skipApproach, and the

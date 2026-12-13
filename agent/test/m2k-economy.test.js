@@ -289,6 +289,52 @@ function installFakeServer(bot) {
   return server;
 }
 
+// m2k4: real falling-block physics for the test world. After every break the
+// broken column and its four neighbours settle: a gravity block with air/water
+// below moves down until supported. `collapses()` counts columns that moved, so
+// a test can prove a tunnel never undercut a gravel ceiling.
+function installGravitySettler(world, bot) {
+  const gravityRe = /^(gravel|sand|red_sand|suspicious_sand|suspicious_gravel|anvil|chipped_anvil|damaged_anvil|pointed_dripstone|[a-z_]+_concrete_powder)$/;
+  const passable = /^(air|cave_air|void_air|water)$/;
+  let collapses = 0;
+  const settleColumn = (x, z) => {
+    const bx = Math.floor(x);
+    const bz = Math.floor(z);
+    let moved = 0;
+    for (let pass = 0; pass < 96; pass += 1) {
+      let changed = false;
+      for (let y = -63; y <= 200; y += 1) {
+        const block = world.getBlock(bx, y, bz);
+        if (!block || !gravityRe.test(block.name)) continue;
+        const below = world.getBlock(bx, y - 1, bz);
+        if (!below || !passable.test(below.name)) continue;
+        world.setBlock(bx, y - 1, bz, block.name);
+        world.setBlock(bx, y, bz, "air");
+        changed = true;
+        moved += 1;
+      }
+      if (!changed) break;
+    }
+    if (moved > 0) collapses += 1;
+    return moved;
+  };
+  // Settle after mineflayer has finished its own block-state update for the
+  // broken cell. Settling inside the server write would be overwritten by
+  // digging.js's final air update.
+  const realDig = bot.dig.bind(bot);
+  bot.dig = async (block, ...args) => {
+    const result = await realDig(block, ...args);
+    const pos = block?.position;
+    if (pos) {
+      for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        settleColumn(Math.floor(pos.x) + dx, Math.floor(pos.z) + dz);
+      }
+    }
+    return result;
+  };
+  return { settle: settleColumn, collapses: () => collapses };
+}
+
 function physicsTick(bot, mcData) {
   const physics = Physics(mcData, { getBlock: (pos) => bot.blockAt(pos, false) });
   const state = new PlayerState(bot, bot.entity.control);
@@ -1592,4 +1638,246 @@ test("m2k3 #4 two coal plus a nearby vein mine the remaining ore before any smel
   assert.equal(result.reason, "mine-iron-ore", `the partial batch is deferred: ${result.reason}:${result.message}`);
   assert.equal(run.actions.some((action) => action.type === "smelt"), false, "no furnace batch starts before the full remainder");
   assert.equal(bot.blockAt(new Vec3(2, 20, 0))?.name, "air", "the nearby ore is mined instead of smelted");
+});
+
+// ---------------------------------------------------------------------------
+// m2k4 #1 — exact #18C replay: a 4-block gravel column buries the bot at
+// 153,15..16,78, the emergency breaks the body and MUST leave the column.
+// The test world really settles gravel after every break, and the next three
+// equipment beats must not return to 153,*,78 or cut the collapsed column.
+// ---------------------------------------------------------------------------
+test("m2k4 #1 #18C burial: early coverage at hp=20, lateral evacuation, and a 3-beat no-return ban", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(140, 160, 10, 22, 70, 86, "stone");
+  // Dry room X=150..152 at Y=15..16 with a stone ceiling at Y=17; the 3-beat
+  // no-return contract runs through open air instead of spending 20s cutting
+  // 16 stone cells.
+  world.fill(140, 152, 15, 16, 72, 84, "air");
+  // #18C column: feet/head plus two more gravel blocks above.
+  world.fill(153, 153, 15, 18, 78, 78, "gravel");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [153.5, 15, 78.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "cooked_beef", 2)],
+  });
+  const server = installFakeServer(bot);
+  const gravity = installGravitySettler(world, bot);
+  assert.equal(bot.health, 20);
+  assert.equal(bot.blockAt(new Vec3(153, 15, 78))?.name, "gravel", "feet are inside the collapsed column");
+  assert.equal(bot.blockAt(new Vec3(153, 16, 78))?.name, "gravel", "head is inside the collapsed column");
+  assert.equal(bot.blockAt(new Vec3(153, 17, 78))?.name, "gravel", "two more gravel blocks overhead");
+
+  const trail = [];
+  for (let x = 143; x <= 153; x += 1) trail.push({ x, y: 15, z: 78 });
+  const state = seedIronTunnelState(trail);
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, message: "legacy must not run" }),
+    modules: [],
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: { itemsByName: mcData.itemsByName, blocksByName: mcData.blocksByName }, state, generation: 1 });
+
+  // Drive prismarine-physics only once the emergency starts steering, so the
+  // burial stays intact through the two body digs.
+  let physicsOn = false;
+  const realSetControlState = bot.setControlState;
+  bot.setControlState = (key, value) => {
+    if (key === "forward" && value === true) physicsOn = true;
+    return realSetControlState(key, value);
+  };
+  const timer = setInterval(() => {
+    if (!physicsOn) return;
+    try {
+      physicsTick(bot, mcData);
+    } catch {
+      /* the escape loop keeps its own budget */
+    }
+  }, 15);
+  const t0 = Date.now();
+  let out;
+  try {
+    out = await planner.step();
+  } finally {
+    clearInterval(timer);
+    bot.setControlState = realSetControlState;
+  }
+  assert.equal(out.status, "acted", `${out.reason}: ${out.message}`);
+  assert.equal(out.reason, "suffocating-escape", `${out.reason}: ${out.message}`);
+  assert.equal(bot.health, 20, "the burial was detected at full hp, before any damage tick");
+  const evacuatedX = Math.floor(bot.entity.position.x);
+  const evacuatedY = Math.floor(bot.entity.position.y);
+  assert.ok(evacuatedX <= 152, `the bot really leaves 153,*,78: x=${bot.entity.position.x} (${out.message})`);
+  assert.equal(Number(bot.entity.position.z) >= 78 && Number(bot.entity.position.z) < 79, true, `same dry corridor z=78: ${bot.entity.position.z}`);
+  assert.equal(world.getBlock(evacuatedX, evacuatedY + 2, 78)?.name, "stone", "evacuated under a stone ceiling");
+  assert.ok(server.starts.length >= 2, `the head and feet body blocks were broken: ${JSON.stringify(server.starts.map((s) => s.pos))}`);
+  assert.ok(gravity.collapses() >= 1, "the test world really collapsed the column");
+  assert.ok(Number(state._suffocationHazardCols?.["153,78"]) >= t0, `the collapsed column is banned: ${JSON.stringify(state._suffocationHazardCols)}`);
+  assert.equal(state._forceTunnelRelocate, true, "the miner is told to relocate on its next beat");
+
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 160 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const baseline = server.starts.length;
+  const steps = [];
+  const savedSetControlState = bot.setControlState;
+  bot.setControlState = undefined;
+  for (let i = 0; i < 3; i += 1) {
+    const step = await ironTunnelBandStep(bot, run.ctx);
+    steps.push(step);
+    assert.ok(step, `equipment beat ${i + 1} runs: ${JSON.stringify(step)}`);
+    const at = { x: Math.floor(bot.entity.position.x), z: Math.floor(bot.entity.position.z) };
+    assert.notEqual(`${at.x},${at.z}`, "153,78", `beat ${i + 1} must not return to the collapsed column: ${JSON.stringify(at)} ${step?.message}`);
+    const newStrikes = server.starts.slice(baseline);
+    assert.equal(
+      newStrikes.some((strike) => Math.floor(strike.pos.x) === 153 && Math.floor(strike.pos.z) === 78),
+      false,
+      `beat ${i + 1} must not cut the collapsed gravel column: ${JSON.stringify(newStrikes.map((s) => s.pos))}`
+    );
+  }
+  bot.setControlState = savedSetControlState;
+  run.control.release(run.token);
+  assert.equal(steps.every((step) => step.status === "acted" || step.status === "waiting" || step.status === "blocked"), true);
+});
+
+// ---------------------------------------------------------------------------
+// m2k4 #2 — preventive tunnel guard: gravel in the wall or in the y+2 ceiling
+// is never cut; the beat bans the column, retreats 2..6+ dry cells and turns.
+// ---------------------------------------------------------------------------
+async function runTunnelGravityCase(placement) {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(140, 160, 10, 22, 70, 86, "stone");
+  world.fill(143, 153, 15, 16, 78, 78, "air");
+  if (placement === "ceiling") {
+    world.setBlock(154, 17, 78, "gravel");
+    world.setBlock(154, 18, 78, "gravel");
+  } else {
+    world.setBlock(154, 16, 78, "gravel");
+    world.setBlock(154, 17, 78, "gravel");
+  }
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [153.5, 15, 78.5],
+    inventory: [item(registry, "stone_pickaxe"), item(registry, "cooked_beef", 2)],
+  });
+  const server = installFakeServer(bot);
+  const gravity = installGravitySettler(world, bot);
+  const trail = [];
+  for (let x = 143; x <= 153; x += 1) trail.push({ x, y: 15, z: 78 });
+  const state = seedIronTunnelState(trail);
+  const t0 = Date.now();
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 160 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ironTunnelBandStep(bot, run.ctx);
+  run.control.release(run.token);
+  return { result, bot, server, gravity, state, t0 };
+}
+
+test("m2k4 #2 a gravel ceiling or wall ahead never gets cut; the tunnel retreats and bans it", async () => {
+  for (const placement of ["ceiling", "wall"]) {
+    const { result, bot, server, gravity, state, t0 } = await runTunnelGravityCase(placement);
+    assert.equal(result.status, "acted", `${placement}: ${result.reason}: ${result.message}`);
+    assert.equal(result.reason, "relocate-iron-band", `${placement}: ${result.reason}: ${result.message}`);
+    assert.ok(Math.floor(bot.entity.position.x) <= 152, `${placement}: retreats behind the hazard: x=${bot.entity.position.x}`);
+    assert.equal(server.starts.length, 0, `${placement}: zero strikes before the retreat: ${JSON.stringify(server.starts.map((s) => s.pos))}`);
+    assert.equal(gravity.collapses(), 0, `${placement}: the tunnel never undercut the gravel column`);
+    assert.ok(Number(state._suffocationHazardCols?.["154,78"]) >= t0, `${placement}: column 154,78 is banned: ${JSON.stringify(state._suffocationHazardCols)}`);
+    assert.ok(Number(state.memory?.ironTunnel?.hazardCells?.["154,15,78"]) > 0, `${placement}: the tunnel hazard table also carries 154,15,78`);
+    assert.equal(worldBlockName(bot, 154, 15, 78), "stone", `${placement}: the support under the gravel is untouched`);
+    assert.equal(worldBlockName(bot, 154, 16, 78), placement === "wall" ? "gravel" : "stone", `${placement}: the wall/head cell is untouched`);
+    assert.equal(worldBlockName(bot, 154, 17, 78), "gravel", `${placement}: the gravel ceiling is untouched`);
+  }
+});
+
+function worldBlockName(bot, x, y, z) {
+  return bot.blockAt(new Vec3(x, y, z))?.name || null;
+}
+
+// ---------------------------------------------------------------------------
+// m2k4 #3 — m2k3 blocker gravity guard: gravel blocker and a stone blocker
+// under gravel both refuse the opening with zero strikes; a clean stone
+// blocker still opens the ore.
+// ---------------------------------------------------------------------------
+function makeBlockerGravityBot(mode) {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(124, 134, 26, 35, 90, 102, "stone");
+  world.fill(127, 128, 30, 31, 96, 96, "air");
+  world.setBlock(130, 30, 96, "iron_ore");
+  // The ore has exactly one non-bedrock face: the west blocker at 129,30,96.
+  world.setBlock(131, 30, 96, "bedrock");
+  world.setBlock(130, 29, 96, "bedrock");
+  world.setBlock(130, 31, 96, "bedrock");
+  world.setBlock(130, 30, 95, "bedrock");
+  world.setBlock(130, 30, 97, "bedrock");
+  if (mode === "gravel-blocker") {
+    world.setBlock(129, 30, 96, "gravel");
+    world.setBlock(129, 31, 96, "gravel");
+  } else if (mode === "gravel-overhead") {
+    world.setBlock(129, 30, 96, "stone");
+    world.setBlock(129, 31, 96, "gravel");
+  } else {
+    world.setBlock(129, 30, 96, "stone");
+    world.setBlock(129, 31, 96, "stone");
+  }
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [128.5, 30, 96.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+    ],
+  });
+  const server = installFakeServer(bot);
+  return { registry, world, bot, server };
+}
+
+test("m2k4 #3 m2k3 blockers never dig gravel or the stone under gravel; a clean stone blocker still works", async () => {
+  for (const mode of ["gravel-blocker", "gravel-overhead"]) {
+    const { registry, bot, server } = makeBlockerGravityBot(mode);
+    const run = makeCtx(bot, {}, async (action) => {
+      if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+      return { ok: true, message: `${action.type} ok` };
+    });
+    const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(130, 30, 96) }, "iron-ore");
+    run.control.release(run.token);
+    assert.equal(result.status, "blocked", `${mode}: ${result.reason}: ${result.message}`);
+    assert.equal(server.starts.length, 0, `${mode}: zero strikes: ${JSON.stringify(server.starts.map((s) => [s.pos.x, s.pos.y, s.pos.z]))}`);
+    assert.equal(bot.blockAt(new Vec3(130, 30, 96))?.name, "iron_ore", `${mode}: the ore is untouched`);
+    const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, `${mode}: iron_pickaxe wear stays 0`);
+  }
+
+  const { bot, server } = makeBlockerGravityBot("control");
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(130, 30, 96) }, "iron-ore");
+  run.control.release(run.token);
+  assert.equal(result.status, "acted", `control: ${result.reason}: ${result.message}`);
+  assert.equal(result.reason, "mine-iron-ore", `control: ${result.reason}: ${result.message}`);
+  assert.equal(bot.blockAt(new Vec3(130, 30, 96))?.name, "air", "control: the ore behind the clean stone blocker is cut");
+  assert.ok(server.starts.length >= 2, `control: 1-2 blockers then the ore: ${JSON.stringify(server.starts.map((s) => [s.pos.x, s.pos.y, s.pos.z]))}`);
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "control: iron_pickaxe wear stays 0");
 });

@@ -5,6 +5,7 @@ import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
 import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, acted, yielded } from "./stage.js";
 import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
 import { createOverworldPortalStage } from "../stages/overworld/portal.js";
+import { hasGravityOverhead, isGravityBlock } from "../stages/nether/equipment.js";
 import { lavaEscape } from "../progression.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
@@ -36,6 +37,14 @@ const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
 const SUFFOCATION_SAFE_RE = /glass|leaves|ice|slime_block|honey_block|scaffolding|^(barrier|light(_[0-9]+)?|air|cave_air|void_air|water|bubble_column|kelp|seagrass|fire|soul_fire)$/;
 const SEAL_BLOCK_RE = /^(cobblestone|cobbled_deepslate|blackstone|andesite|diorite|granite|stone|dirt)$/;
 const EMERGENCY_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|obsidian|infested_[a-z0-9_]+)$/;
+// m2k4 #18C: a collapsed column must stay banned for the miner as well as the
+// planner (equipment.js reads this same table before any dig or tunnel step).
+const SUFFOCATION_HAZARD_TTL_MS = 180000;
+const SUFFOCATION_HAZARD_MAX_COLUMNS = 128;
+const GRAVITY_EVAC_TTL_MS = 60000;
+const GRAVITY_EVAC_RADIUS = 3;
+const GRAVITY_EVAC_STEP_MS = 900;
+const EMERGENCY_FLUID_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 
 function emergencySleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,6 +64,17 @@ function emergencyBlockAt(bot, x, y, z) {
   } catch {
     return null;
   }
+}
+
+// A block object whose position does not identify the queried cell is a stale
+// read (an old mock returning the same stone for every cell), not evidence of
+// a real burial. Real prismarine blocks always carry their own position.
+function emergencyBlockMatchesCell(block, x, y, z) {
+  const pos = block?.position;
+  if (!pos) return false;
+  return Math.floor(Number(pos.x)) === Math.floor(x)
+    && Math.floor(Number(pos.y)) === Math.floor(y)
+    && Math.floor(Number(pos.z)) === Math.floor(z);
 }
 
 function emergencyWater(block) {
@@ -438,16 +458,280 @@ export class UtilityGoalPlanner {
   }
 
   _suffocating(bot = this.bot) {
-    const feet = emergencyFloorPoint(bot?.entity?.position);
+    const pos = bot?.entity?.position;
+    const feet = emergencyFloorPoint(pos);
     if (!feet) return false;
-    const block = emergencyBlockAt(bot, feet.x, feet.y + 1, feet.z);
-    if (!emergencySuffocatingBlock(block)) return false;
-    // A fresh gravel/sand head is never legitimate; anything else must be
-    // corroborated by the health bar moving, so a stale world read at full hp
-    // (or a mock that fills every cell with stone) cannot fake a burial.
-    if (FALLING_HEAD_RE.test(String(block.name || "").replace(/^minecraft:/, ""))) return true;
-    const hp = Number(bot?.health);
-    return Number.isFinite(hp) && hp < 20;
+    const eyeY = Number(pos.y) + Number(bot?.entity?.eyeHeight ?? 1.62);
+    const eyeCellY = Number.isFinite(eyeY) ? Math.floor(eyeY) : feet.y + 1;
+    const eyeBlock = emergencyBlockAt(bot, feet.x, eyeCellY, feet.z);
+    const headBlock = emergencyBlockAt(bot, feet.x, feet.y + 1, feet.z);
+    // m2k4 #18C: a solid opaque block at the actual eye height is suffocation
+    // at any hp, including hp === 20. The old hp<20 gate waited for the first
+    // damage tick after a fresh gravel head had already sealed the eyes.
+    // A live client is the freshness proof for ordinary stone: an old mock
+    // that fills every cell with a fixed stone block is not a burial.
+    const liveWorld = !!bot?._client;
+    const solidAtEye = (block, y) => {
+      if (!emergencySuffocatingBlock(block) || !emergencyBlockMatchesCell(block, feet.x, y, feet.z)) return false;
+      const name = String(block.name || "").replace(/^minecraft:/, "");
+      return liveWorld || FALLING_HEAD_RE.test(name);
+    };
+    if (solidAtEye(eyeBlock, eyeCellY) || solidAtEye(headBlock, feet.y + 1)) return true;
+    // After a burial the column above can still be collapsing even though the
+    // head cell was just cleared. Keep the emergency alive until the bot stands
+    // under a ceiling that is really free of gravity blocks/falling entities.
+    if (this._gravityEvacActive()) return hasGravityOverhead(bot, feet.x, feet.y, feet.z, 3);
+    return false;
+  }
+
+  _gravityEvacActive() {
+    const evac = this._gravityEvac;
+    if (!evac || typeof evac !== "object") return false;
+    if (this.now() > Number(evac.until) || 0) {
+      this._gravityEvac = null;
+      return false;
+    }
+    return true;
+  }
+
+  _suffocationHazardBannedColumn(cell, now = this.now()) {
+    const table = this.state?._suffocationHazardCols;
+    if (!table || typeof table !== "object" || !cell) return false;
+    const key = `${Math.floor(Number(cell.x))},${Math.floor(Number(cell.z))}`;
+    const at = Number(table[key]) || 0;
+    return !!at && now - at < SUFFOCATION_HAZARD_TTL_MS;
+  }
+
+  _recordSuffocationHazard(bot, feet, now = this.now()) {
+    const state = this.state;
+    if (!state || typeof state !== "object") return 0;
+    if (!state._suffocationHazardCols || typeof state._suffocationHazardCols !== "object" || Array.isArray(state._suffocationHazardCols)) {
+      state._suffocationHazardCols = {};
+    }
+    const table = state._suffocationHazardCols;
+    const banned = [];
+    const ban = (x, z) => {
+      const key = `${Math.floor(Number(x))},${Math.floor(Number(z))}`;
+      table[key] = now;
+      if (!banned.includes(key)) banned.push(key);
+    };
+    ban(feet.x, feet.z);
+    // Only adjacent columns that themselves carry gravity above the same y;
+    // banning every neighbouring column would also ban the dry escape cell.
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        if (!dx && !dz) continue;
+        for (let dy = 1; dy <= 3; dy += 1) {
+          if (isGravityBlock(emergencyBlockAt(bot, feet.x + dx, feet.y + dy, feet.z + dz))) {
+            ban(feet.x + dx, feet.z + dz);
+            break;
+          }
+        }
+      }
+    }
+    for (const [key, at] of Object.entries(table)) {
+      if (now - (Number(at) || 0) >= SUFFOCATION_HAZARD_TTL_MS) delete table[key];
+    }
+    const live = Object.entries(table);
+    if (live.length > SUFFOCATION_HAZARD_MAX_COLUMNS) {
+      live.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+      live.slice(0, live.length - SUFFOCATION_HAZARD_MAX_COLUMNS).forEach(([oldKey]) => delete table[oldKey]);
+    }
+    state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+    const tunnel = state.memory.ironTunnel && typeof state.memory.ironTunnel === "object" ? state.memory.ironTunnel : {};
+    tunnel.hazardCells = tunnel.hazardCells && typeof tunnel.hazardCells === "object" && !Array.isArray(tunnel.hazardCells) ? tunnel.hazardCells : {};
+    for (const key of banned) {
+      const [x, z] = key.split(",").map(Number);
+      tunnel.hazardCells[`${x},${feet.y},${z}`] = now;
+    }
+    state.memory.ironTunnel = tunnel;
+    state._forceTunnelRelocate = true;
+    state.memory._forceTunnelRelocate = true;
+    state.memory._gravityHazardAt = { x: feet.x, z: feet.z, at: now };
+    state._suffocationHazardAt = { x: feet.x, y: feet.y, z: feet.z, at: now };
+    state.memory.suffocationHazardBans = (Number(state.memory.suffocationHazardBans) || 0) + banned.length;
+    this._gravityEvac = {
+      x: feet.x,
+      y: feet.y,
+      z: feet.z,
+      until: now + GRAVITY_EVAC_TTL_MS,
+    };
+    return banned.length;
+  }
+
+  _gravityStandSafe(bot, cell, now = this.now()) {
+    const foot = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+    const head = emergencyBlockAt(bot, cell.x, cell.y + 1, cell.z);
+    const floor = emergencyBlockAt(bot, cell.x, cell.y - 1, cell.z);
+    const ceiling = emergencyBlockAt(bot, cell.x, cell.y + 2, cell.z);
+    if (!foot || !head || !floor || !ceiling) return false;
+    if (!emergencyAir(foot) || !emergencyAir(head)) return false;
+    if (emergencyAir(floor) || emergencyWater(floor)) return false;
+    const floorName = String(floor.name || "").replace(/^minecraft:/, "");
+    const ceilingName = String(ceiling.name || "").replace(/^minecraft:/, "");
+    if (EMERGENCY_FLUID_RE.test(floorName) || EMERGENCY_FLUID_RE.test(ceilingName)) return false;
+    if (isGravityBlock(foot) || isGravityBlock(head) || isGravityBlock(floor) || isGravityBlock(ceiling)) return false;
+    if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 3)) return false;
+    if (this._suffocationHazardBannedColumn(cell, now)) return false;
+    return true;
+  }
+
+  _gravityEvacCandidates(bot, feet, now = this.now()) {
+    const candidates = [];
+    const seen = new Set();
+    const consider = (x, y, z, source) => {
+      const cell = { x: Math.floor(Number(x)), y: Math.floor(Number(y)), z: Math.floor(Number(z)) };
+      if (![cell.x, cell.y, cell.z].every(Number.isFinite)) return;
+      if (cell.x === feet.x && cell.y === feet.y && cell.z === feet.z) return;
+      const distance = Math.hypot(cell.x - feet.x, cell.z - feet.z);
+      if (distance > GRAVITY_EVAC_RADIUS + 0.01) return;
+      if (!this._gravityStandSafe(bot, cell, now)) return;
+      const key = `${cell.x},${cell.y},${cell.z}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ ...cell, distance, source });
+    };
+    const trail = this.state?.memory?.ironTunnel?.trail;
+    for (const point of Array.isArray(trail) ? trail : []) {
+      if (Math.abs(Number(point?.y) - feet.y) > 1) continue;
+      const distance = Math.hypot(Number(point?.x) - feet.x, Number(point?.z) - feet.z);
+      if (distance < 1 || distance > GRAVITY_EVAC_RADIUS) continue;
+      consider(point.x, point.y, point.z, "trail");
+    }
+    for (let dx = -GRAVITY_EVAC_RADIUS; dx <= GRAVITY_EVAC_RADIUS; dx += 1) {
+      for (let dz = -GRAVITY_EVAC_RADIUS; dz <= GRAVITY_EVAC_RADIUS; dz += 1) {
+        if (!dx && !dz) continue;
+        const distance = Math.hypot(dx, dz);
+        if (distance > GRAVITY_EVAC_RADIUS) continue;
+        for (const dy of [0, 1, -1]) consider(feet.x + dx, feet.y + dy, feet.z + dz, "ring");
+      }
+    }
+    candidates.sort((a, b) => (a.source === b.source ? 0 : a.source === "trail" ? -1 : 1) || a.distance - b.distance);
+    return candidates;
+  }
+
+  async _steerGravityEvacuation(bot, token, target, ms = GRAVITY_EVAC_STEP_MS) {
+    const pos = bot?.entity?.position;
+    if (!pos || !target) return false;
+    const centerX = Number(target.x) + 0.5;
+    const centerZ = Number(target.z) + 0.5;
+    const closeEnough = () => {
+      const now = bot?.entity?.position;
+      return !!now && Math.hypot(now.x - centerX, now.z - centerZ) <= 0.85 && Math.abs(now.y - Number(target.y)) <= 1.35;
+    };
+    if (!closeEnough()) {
+      const yaw = Math.atan2(-(centerX - Number(pos.x)), -(centerZ - Number(pos.z)));
+      try {
+        await bot.look?.(yaw, 0, false);
+      } catch {
+        /* best-effort steering */
+      }
+      try {
+        bot.setControlState?.("forward", true);
+        bot.setControlState?.("sprint", true);
+        const end = Date.now() + ms;
+        while (!closeEnough() && Date.now() < end) {
+          this.control.assertOwner(token);
+          await emergencySleep(60);
+        }
+      } finally {
+        try {
+          bot.setControlState?.("forward", false);
+          bot.setControlState?.("sprint", false);
+        } catch {
+          /* controls may be absent in a mock */
+        }
+      }
+    }
+    this.control.assertOwner(token);
+    return closeEnough();
+  }
+
+  _gravityNichePlan(bot, feet, now = this.now()) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+      const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+      const ceiling = emergencyBlockAt(bot, foot.x, foot.y + 2, foot.z);
+      const floor = emergencyBlockAt(bot, foot.x, foot.y - 1, foot.z);
+      const footBlock = emergencyBlockAt(bot, foot.x, foot.y, foot.z);
+      const headBlock = emergencyBlockAt(bot, head.x, head.y, head.z);
+      if (!ceiling || !floor || !footBlock || !headBlock) continue;
+      if (isGravityBlock(ceiling) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(floor)) continue;
+      if (emergencyAir(floor) || emergencyWater(floor)) continue;
+      const floorName = String(floor.name || "").replace(/^minecraft:/, "");
+      const ceilingName = String(ceiling.name || "").replace(/^minecraft:/, "");
+      if (EMERGENCY_FLUID_RE.test(floorName) || EMERGENCY_FLUID_RE.test(ceilingName)) continue;
+      if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) continue;
+      if (this._suffocationHazardBannedColumn(foot, now)) continue;
+      let diggable = true;
+      for (const [cell, block] of [[foot, footBlock], [head, headBlock]]) {
+        if (emergencyAir(block)) continue;
+        if (block.boundingBox !== "block" || !emergencyDiggable(block)) {
+          diggable = false;
+          break;
+        }
+        for (const [ddx, ddy, ddz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const side = emergencyBlockAt(bot, cell.x + ddx, cell.y + ddy, cell.z + ddz);
+          if (!side) {
+            diggable = false;
+            break;
+          }
+          const sideName = String(side.name || "").replace(/^minecraft:/, "");
+          if (EMERGENCY_FLUID_RE.test(sideName)) {
+            diggable = false;
+            break;
+          }
+        }
+        if (!diggable) break;
+      }
+      if (!diggable) continue;
+      return { foot, head };
+    }
+    return null;
+  }
+
+  async _evacuateGravityColumn(bot, token, feet, now = this.now()) {
+    const candidates = this._gravityEvacCandidates(bot, feet, now);
+    for (const target of candidates.slice(0, 4)) {
+      const reached = await this._steerGravityEvacuation(bot, token, target);
+      if (!reached) continue;
+      const at = emergencyFloorPoint(bot?.entity?.position) || target;
+      if (this._suffocationHazardBannedColumn(at, now)) continue;
+      if (hasGravityOverhead(bot, at.x, at.y, at.z, 3)) continue;
+      this._gravityEvac = null;
+      return { ok: true, ...at, carved: false };
+    }
+    const niche = this._gravityNichePlan(bot, feet, now);
+    if (niche) {
+      for (const cell of [niche.head, niche.foot]) {
+        const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+        if (emergencyAir(block)) continue;
+        if (!emergencyDiggable(block) || isGravityBlock(block)) return null;
+        this.control.assertOwner(token);
+        try {
+          await equipEmergencyDigTool(bot, block);
+          await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
+          await boundedEmergencyPromise(bot.dig(block, true), 2600, "emergency gravity niche dig timeout");
+        } catch {
+          return null;
+        } finally {
+          try {
+            bot.stopDigging?.();
+          } catch {
+            /* no dig in flight */
+          }
+        }
+      }
+      const reached = await this._steerGravityEvacuation(bot, token, niche.foot);
+      if (reached) {
+        const at = emergencyFloorPoint(bot?.entity?.position) || niche.foot;
+        if (!hasGravityOverhead(bot, at.x, at.y, at.z, 3)) {
+          this._gravityEvac = null;
+          return { ok: true, ...at, carved: true };
+        }
+      }
+    }
+    return null;
   }
 
   _noteDryFoot(bot = this.bot) {
@@ -945,21 +1229,45 @@ export class UtilityGoalPlanner {
     }
   }
 
-  // Buried in a falling-block collapse: the only way out is to break the block
-  // the head sits in. Pathfinder cannot help (a body inside a solid cell has
-  // "no path"), and neither damage-taken nor critical-hp ever dug.
+  // Buried in a falling-block collapse: break the blocks the body/eye sit in,
+  // then physically leave the collapsing column. Breaking alone was the #18C
+  // bug: the next gravel layer refilled the freed cell while the bot stood in
+  // it. Pathfinder cannot help from inside a solid cell, so the escape walks a
+  // dry trail cell or carves a 1x2 niche.
   async _suffocatingEscape(bot, token) {
-    const feet = emergencyFloorPoint(bot?.entity?.position);
+    const pos = bot?.entity?.position;
+    const feet = emergencyFloorPoint(pos);
     if (!feet) return acted("emergency suffocating — no feet position", { reason: "suffocating-escape" });
+    const now = this.now();
+    const hazardColumns = this._recordSuffocationHazard(bot, feet, now);
+    const eyeY = Number(pos.y) + Number(bot?.entity?.eyeHeight ?? 1.62);
+    const eyeCellY = Number.isFinite(eyeY) ? Math.floor(eyeY) : feet.y + 1;
     const cleared = [];
-    for (const y of [feet.y + 1, feet.y]) {
+    for (const y of [...new Set([eyeCellY, feet.y + 1, feet.y])]) {
       const cell = { x: feet.x, y, z: feet.z };
       if (!emergencySuffocatingBlock(emergencyBlockAt(bot, cell.x, cell.y, cell.z))) continue;
       if (await this._breakBodyBlock(bot, token, cell)) cleared.push(`${cell.x},${cell.y},${cell.z}`);
     }
-    const stuck = this._suffocating(bot);
+    const danger = hasGravityOverhead(bot, feet.x, feet.y, feet.z, 3);
     const where = cleared.length ? ` at ${cleared.join(" + ")}` : "";
-    return acted(`emergency suffocating — broke ${cleared.length} body block(s)${where}${stuck ? " — head still solid" : ""}`, {
+    const banText = hazardColumns ? `; banned ${hazardColumns} collapse column(s)` : "";
+    if (!danger) {
+      this._gravityEvac = null;
+      return acted(`emergency suffocating — broke ${cleared.length} body block(s)${where}${banText}`, {
+        reason: "suffocating-escape",
+      });
+    }
+    this.control.assertOwner(token);
+    const evacuated = await this._evacuateGravityColumn(bot, token, feet, now);
+    if (evacuated?.ok) {
+      return acted(
+        `emergency suffocating — broke ${cleared.length} body block(s)${where}; evacuated to ${evacuated.x},${evacuated.y},${evacuated.z}${evacuated.carved ? " (carved niche)" : ""}${banText}`,
+        { reason: "suffocating-escape" }
+      );
+    }
+    // Never report this rescue as finished while the bot is still under the
+    // collapsing column: _gravityEvac keeps the suffocation emergency armed.
+    return acted(`emergency suffocating — broke ${cleared.length} body block(s)${where}; gravity column still overhead, evacuation blocked${banText}`, {
       reason: "suffocating-escape",
     });
   }
