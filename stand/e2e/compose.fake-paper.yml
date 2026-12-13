@@ -14,5 +14,8 @@ services:
       - ../modules:/repo/modules:ro
       - ./e2e:/repo/stand/e2e:ro
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     stop_grace_period: 5s

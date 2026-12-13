@@ -130,9 +130,21 @@ cmd_restore() {
   grep -q '^world/level.dat$' <<< "$list" || die "в архиве нет world/level.dat — это не архив ./stand.sh backup"
   log "останавливаю Paper и возвращаю мир из $file"
   compose stop paper
-  compose run --rm --no-deps -T -v "$file:/restore.tar.gz:ro" --entrypoint bash paper -c \
-    'set -e; cd /data; rm -rf world world_nether world_the_end; tar -xzf /restore.tar.gz; ls -d world*'
+  # архив идёт через stdin (файл на хосте закрыт для uid сервера в контейнере) и сначала распаковывается рядом:
+  # старый мир удаляется только после того, как новый целиком на диске
+  local rc=0
+  compose run --rm --no-deps -T --entrypoint bash paper -c '
+    set -euo pipefail
+    cd /data
+    rm -rf .restore && mkdir .restore
+    tar -xzf - -C .restore
+    test -f .restore/world/level.dat
+    rm -rf world world_nether world_the_end
+    cp -a .restore/. /data/
+    rm -rf .restore
+    ls -d world*' < "$file" || rc=$?
   compose up -d paper
+  ((rc == 0)) || die "восстановление не удалось (код $rc), Paper запущен снова. Если ошибка случилась до замены мира, прежний мир не тронут"
   wait_ready
 }
 
