@@ -121,7 +121,12 @@ pub fn channel_of(t: &str) -> Option<Channel> {
     })
 }
 
-pub const CONTROL_TYPES: [&str; 4] = ["control.chaos", "control.director", "control.bot", "control.mode"];
+pub const CONTROL_TYPES: [&str; 4] = [
+    "control.chaos",
+    "control.director",
+    "control.bot",
+    "control.mode",
+];
 
 /// Режимы сервера: clean — честный забег, show — шоу.
 pub const MODES: [&str; 2] = ["clean", "show"];
@@ -138,8 +143,8 @@ pub fn mode_label(mode: &str) -> &'static str {
     }
 }
 
-/// Роли. `operator` — только у сервиса (Rust): всё, что app, плюс единственная роль, которой можно переключать
-/// режим, если `SHOW_MODE_ROLE=operator`. Плагин эту роль не знает и не должен: сервис ходит к нему ролью app.
+/// Роли, как ROLES в modules/bridge/src/protocol.js: overlay и tool читают; app (сайт) управляет шоу; operator
+/// (консоль владельца) — то же и смена режима clean ↔ show. Сервис ходит к плагину ролью operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     Overlay,
@@ -184,7 +189,9 @@ impl Role {
 /// Каналы клиента: пересечение want с правом роли (control — только тем, кто пишет), в порядке CHANNELS.
 pub fn granted_channels(role: Role, want: Option<&Value>) -> Vec<Channel> {
     let asked: Option<Vec<&str>> = match want {
-        Some(Value::Array(a)) if !a.is_empty() => Some(a.iter().filter_map(|v| v.as_str()).collect()),
+        Some(Value::Array(a)) if !a.is_empty() => {
+            Some(a.iter().filter_map(|v| v.as_str()).collect())
+        }
         _ => None,
     };
     CHANNELS
@@ -205,7 +212,8 @@ pub fn envelope_text(t: &str, d_json: &str, seq: u64, tick: i64, ts: i64) -> Str
 }
 
 pub fn encode_batch(encoded: &[&str], seq: u64, tick: i64, ts: i64) -> String {
-    let mut s = format!("{{\"v\":1,\"t\":\"batch\",\"seq\":{seq},\"tick\":{tick},\"ts\":{ts},\"d\":[");
+    let mut s =
+        format!("{{\"v\":1,\"t\":\"batch\",\"seq\":{seq},\"tick\":{tick},\"ts\":{ts},\"d\":[");
     for (i, e) in encoded.iter().enumerate() {
         if i > 0 {
             s.push(',');
@@ -389,7 +397,10 @@ pub struct WorldTracker {
 }
 
 impl WorldTracker {
-    pub fn update<'a>(&mut self, list: impl Iterator<Item = &'a Map<String, Value>>) -> Option<Value> {
+    pub fn update<'a>(
+        &mut self,
+        list: impl Iterator<Item = &'a Map<String, Value>>,
+    ) -> Option<Value> {
         let mut seen = std::collections::HashSet::new();
         let mut changed = Vec::new();
         for raw in list {
@@ -403,7 +414,12 @@ impl WorldTracker {
             }
             self.entities.insert(e.id, e);
         }
-        let gone: Vec<i64> = self.entities.keys().copied().filter(|id| !seen.contains(id)).collect();
+        let gone: Vec<i64> = self
+            .entities
+            .keys()
+            .copied()
+            .filter(|id| !seen.contains(id))
+            .collect();
         for id in &gone {
             self.entities.shift_remove(id);
         }
@@ -412,13 +428,20 @@ impl WorldTracker {
         }
         let mut m = Map::new();
         m.insert("entities".into(), Value::Array(changed));
-        m.insert("gone".into(), Value::Array(gone.into_iter().map(Value::from).collect()));
+        m.insert(
+            "gone".into(),
+            Value::Array(gone.into_iter().map(Value::from).collect()),
+        );
         Some(Value::Object(m))
     }
 }
 
 /// keyframe → части, каждая с конвертом не больше max_bytes.
-pub fn split_keyframe(entities: &[Value], kf: u64, max_bytes: usize) -> Result<Vec<Value>, ProtocolError> {
+pub fn split_keyframe(
+    entities: &[Value],
+    kf: u64,
+    max_bytes: usize,
+) -> Result<Vec<Value>, ProtocolError> {
     let budget = max_bytes.saturating_sub(256);
     let mut parts: Vec<Vec<Value>> = Vec::new();
     let mut cur: Vec<Value> = Vec::new();
@@ -451,12 +474,16 @@ pub fn split_keyframe(entities: &[Value], kf: u64, max_bytes: usize) -> Result<V
         .collect())
 }
 
+/// Сущности мира по id: объекты как пришли (порядок вставки).
+pub type Entities = IndexMap<i64, Map<String, Value>>;
+
 /// Мир у клиента: keyframe по частям, затем delta. Сущности — объекты как пришли (порядок вставки).
 #[derive(Default)]
 pub struct WorldState {
-    pub entities: IndexMap<i64, Map<String, Value>>,
+    pub entities: Entities,
     pub tick: i64,
-    pending: Option<(i64, IndexMap<i64, Map<String, Value>>, i64)>,
+    /// (номер keyframe, собранные части, сколько частей пришло)
+    pending: Option<(i64, Entities, i64)>,
     pub keyframes: u64,
     pub deltas: u64,
     pub ready: bool,
@@ -548,10 +575,22 @@ mod tests {
     fn decode_rules() {
         assert!(decode("{").is_err());
         assert_eq!(decode("[]").unwrap_err(), ProtocolError("bad_envelope"));
-        assert_eq!(decode(r#"{"v":2,"t":"ping","d":{}}"#).unwrap_err(), ProtocolError("bad_version"));
-        assert_eq!(decode(r#"{"v":1,"t":"Ping","d":{}}"#).unwrap_err(), ProtocolError("bad_type"));
-        assert_eq!(decode(r#"{"v":1,"t":"control.console.x","d":{}}"#).unwrap_err(), ProtocolError("bad_type"));
-        assert_eq!(decode(r#"{"v":1,"t":"ping","d":[]}"#).unwrap_err(), ProtocolError("bad_envelope"));
+        assert_eq!(
+            decode(r#"{"v":2,"t":"ping","d":{}}"#).unwrap_err(),
+            ProtocolError("bad_version")
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"t":"Ping","d":{}}"#).unwrap_err(),
+            ProtocolError("bad_type")
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"t":"control.console.x","d":{}}"#).unwrap_err(),
+            ProtocolError("bad_type")
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"t":"ping","d":[]}"#).unwrap_err(),
+            ProtocolError("bad_envelope")
+        );
         assert!(decode(r#"{"v":1,"t":"batch","d":[]}"#).is_ok());
         assert!(decode(r#"{"v":1,"t":"control.console","d":{}}"#).is_ok());
     }
@@ -561,7 +600,10 @@ mod tests {
         assert_eq!(js_round(-2.5), -2.0);
         assert_eq!(js_round(2.5), 3.0);
         let e = Entity::quantize(json!({"id": 1, "type": "zombie", "x": 1.005, "y": -0.004, "z": 3.333333, "yaw": 90.04}).as_object().unwrap()).unwrap();
-        assert_eq!(e.to_json().to_string(), r#"{"id":1,"type":"zombie","x":1,"y":0,"z":3.33,"yaw":90,"hp":0,"maxHp":0,"flags":0}"#);
+        assert_eq!(
+            e.to_json().to_string(),
+            r#"{"id":1,"type":"zombie","x":1,"y":0,"z":3.33,"yaw":90,"hp":0,"maxHp":0,"flags":0}"#
+        );
     }
 
     #[test]
@@ -569,17 +611,29 @@ mod tests {
         let mut t = WorldTracker::default();
         let a = json!({"id": 7, "type": "player", "x": 0, "y": 64, "z": 0});
         let b = json!({"id": 8, "type": "zombie", "x": 1, "y": 64, "z": 0});
-        let d = t.update([a.as_object().unwrap(), b.as_object().unwrap()].into_iter()).unwrap();
+        let d = t
+            .update([a.as_object().unwrap(), b.as_object().unwrap()].into_iter())
+            .unwrap();
         assert_eq!(d["entities"].as_array().unwrap().len(), 2);
-        assert!(t.update([a.as_object().unwrap(), b.as_object().unwrap()].into_iter()).is_none());
+        assert!(t
+            .update([a.as_object().unwrap(), b.as_object().unwrap()].into_iter())
+            .is_none());
         let a2 = json!({"id": 7, "type": "player", "x": 0.5, "y": 64, "z": 0});
         let d = t.update([a2.as_object().unwrap()].into_iter()).unwrap();
-        assert_eq!(d.to_string(), r#"{"entities":[{"id":7,"x":0.5}],"gone":[8]}"#);
+        assert_eq!(
+            d.to_string(),
+            r#"{"entities":[{"id":7,"x":0.5}],"gone":[8]}"#
+        );
         let list: Vec<Value> = t.entities.values().map(|e| e.to_json()).collect();
         let parts = split_keyframe(&list, 1, LIMITS.max_frame_bytes).unwrap();
         let mut ws = WorldState::default();
         assert!(ws.apply_keyframe(parts[0].as_object().unwrap(), Some(5)));
-        assert!(ws.apply_delta(json!({"entities": [{"id": 9, "type": "x"}], "gone": [7]}).as_object().unwrap(), Some(6)));
+        assert!(ws.apply_delta(
+            json!({"entities": [{"id": 9, "type": "x"}], "gone": [7]})
+                .as_object()
+                .unwrap(),
+            Some(6)
+        ));
         assert_eq!(ws.entities.keys().copied().collect::<Vec<_>>(), vec![9]);
     }
 
@@ -589,7 +643,10 @@ mod tests {
         let parts = split_keyframe(&list, 3, LIMITS.max_frame_bytes).unwrap();
         assert!(parts.len() > 1);
         for p in &parts {
-            assert!(envelope_text("world.keyframe", &p.to_string(), 1, 1, 1).len() <= LIMITS.max_frame_bytes);
+            assert!(
+                envelope_text("world.keyframe", &p.to_string(), 1, 1, 1).len()
+                    <= LIMITS.max_frame_bytes
+            );
         }
     }
 

@@ -78,7 +78,14 @@ class JsonTest {
         assertTrue(Protocol.canWrite("app", "control.chaos"));
         assertFalse(Protocol.canWrite("overlay", "control.chaos"));
         assertFalse(Protocol.canWrite("tool", "control.bot"));
-        assertTrue(Protocol.canWrite("app", "control.mode"));
+        // внешний критик, раунд 0: токен сайта (app) не включает SHOW MODE — это право консоли владельца (operator)
+        assertFalse(Protocol.canWrite("app", "control.mode"));
+        assertTrue(Protocol.canWrite("operator", "control.mode"));
+        for (String t : List.of("control.chaos", "control.director", "control.bot")) {
+            assertEquals(Protocol.canWrite("app", t), Protocol.canWrite("operator", t), t);
+        }
+        assertFalse(Protocol.canWrite("operator", "control.console"));
+        assertEquals(Protocol.grantedChannels("app", null), Protocol.grantedChannels("operator", null));
         assertFalse(Protocol.canWrite("overlay", "control.mode"));
         assertFalse(Protocol.canWrite("tool", "control.mode"));
         assertEquals("mode", Protocol.channelOf("mode.state"));

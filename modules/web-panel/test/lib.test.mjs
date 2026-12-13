@@ -15,7 +15,9 @@ test("decodeToken: роль, срок и sub из токена сервиса; �
 
 test("capsForRole: управление только у app и operator, ключи оверлея — только через /whoami", () => {
   assert.deepEqual(capsForRole("overlay"), { mode: false, chaos: false, overlayKeys: false, overlayKeysManage: false });
-  assert.equal(capsForRole("app").mode, true);
+  assert.equal(capsForRole("app").mode, false, "режим переключает только operator");
+  assert.equal(capsForRole("app").chaos, true);
+  assert.equal(capsForRole("operator").mode, true);
   assert.equal(capsForRole("operator").chaos, true);
 });
 

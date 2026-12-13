@@ -169,7 +169,7 @@ public final class DirectorHost implements Listener {
     private TerrainJob job;
     private int[] area; // x0, z0, x1, z1 последнего среза: блоки в ней поменялись — dirty
     private boolean dirty;
-    private boolean labels = true;
+    private boolean labels = false; // дебаг-подписи видны в эфире: включает только кадр с labels: true (демо)
     private long lastFrameAt;
     private int spawned;
     private int frames;

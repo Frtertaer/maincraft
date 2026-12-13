@@ -2,28 +2,33 @@
  * REST API show-сервиса (/api/v1/…), полное описание — docs/WEB_API.md.
  *
  * Токены — те же HMAC-токены, что у моста, но подписанные SHOW_API_SECRET: роль overlay или tool читает, app
- * управляет. Заголовок `Authorization: Bearer <токен>`; cookie не используются, поэтому CORS открыт по умолчанию
- * (чужой сайт не получит токен сам). Тело — JSON до 16 КБ.
+ * (сайт) управляет шоу, operator (консоль владельца) — то же и режим clean ↔ show. Заголовок
+ * `Authorization: Bearer <токен>`; cookie не используются, поэтому CORS открыт по умолчанию (чужой сайт не получит
+ * токен сам). Тело — JSON до 16 КБ.
  *
  *   GET  /api/v1/health            без токена: жив ли сервис, мост плагина, режим
  *   GET  /api/v1/state[?world=1]    режим, HUD стримера, Варден, Директор, телеметрия, сущности
  *   GET  /api/v1/events?after=&limit=&types=   последние события (хаос, донаты, режим, личности, связь)
- *   POST /api/v1/mode   {mode}                       → ack сервера
- *   POST /api/v1/chaos  {effect, params, amount?}    → ack сервера (только в SHOW MODE)
+ *   POST /api/v1/mode   {mode}                       роль operator → ack сервера
+ *   POST /api/v1/chaos  {effect, params, source, amount?}  роль app или operator → ack сервера (только в SHOW MODE)
  *   POST /api/v1/donations/webhook[/boosty]          подпись X-Maincraft-Signature вместо токена: донат(ы) в очередь
- *   POST /api/v1/donations/emulate {user, amount, …} роль app, только с SHOW_DONATIONS_EMULATOR=1: донат без денег
+ *   POST /api/v1/donations/emulate {user, amount, …} роль app или operator, только с SHOW_DONATIONS_EMULATOR=1: донат без денег
  */
 import { verifyToken } from "../../bridge/src/token.js";
 import { MODES } from "../../bridge/src/protocol.js";
 import { verifyWebhook, parseWebhook, SIGNATURE_HEADER } from "../../donations/src/webhook.js";
 import { emulatedId } from "../../donations/src/emulator.js";
 import { API_PREFIX, SERVICE_NAME, SERVICE_VERSION } from "./config.js";
+import { chaosForUpstream } from "./chaos-source.js";
 
 const MAX_BODY = 16 * 1024;
-const CHAOS_SOURCES = new Set(["app", "site", "donation", "chat", "vote", "director"]);
 /** Вебхук донатов: общее ведро запросов (сервис за прокси — адрес клиента у всех один). */
 const WEBHOOK_PER_SEC = 20;
 const WEBHOOK_BURST = 40;
+/** Кто меняет режим: только консоль владельца. */
+const MODE_ROLES = Object.freeze(["operator"]);
+/** Кто управляет шоу (воздействия, эмулятор донатов): сайт и консоль владельца. */
+const CONTROL_ROLES = Object.freeze(["app", "operator"]);
 
 /** Отказ команды → HTTP-статус: тело всегда ack как есть. */
 export function statusForAck(ack) {
@@ -31,6 +36,7 @@ export function statusForAck(ack) {
   switch (ack.reason) {
     case "bad_mode":
     case "bad_request":
+    case "bad_source":
       return 400;
     case "forbidden":
       return 403;
@@ -102,6 +108,7 @@ async function readBody(req) {
  * @param {import("./donation-host.js").DonationHost|null} [o.donations] очередь донатов (SHOW_DONATIONS=1)
  */
 export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null }) {
+  const verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000));
   const buckets = new Map(); // токен (sub или роль) → {tokens, at}
   const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0 };
   const hook = { tokens: WEBHOOK_BURST, at: now() };
@@ -120,13 +127,14 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     };
   };
 
-  const auth = (req, wantApp) => {
+  /** Токен из Authorization: Bearer; roles — какие роли пускать (null — любая с верной подписью). */
+  const auth = (req, roles) => {
     const h = req.headers.authorization ?? "";
     const m = /^Bearer\s+(\S+)$/i.exec(h);
     if (!m) return { ok: false, status: 401, reason: "no_token" };
-    const v = verifyToken(cfg.apiSecret, m[1], Math.floor(now() / 1000));
+    const v = verify(m[1]);
     if (!v.ok) return { ok: false, status: 401, reason: v.reason };
-    if (wantApp && v.role !== "app") return { ok: false, status: 403, reason: "forbidden" };
+    if (roles && !roles.includes(v.role)) return { ok: false, status: 403, reason: "forbidden" };
     return { ok: true, role: v.role, key: `${v.role}:${v.sub ?? ""}` };
   };
 
@@ -171,7 +179,8 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
   };
 
   async function control(req, res, cors, kind) {
-    const a = auth(req, true);
+    // режим меняет только консоль владельца (operator); воздействия — и сайт (app)
+    const a = auth(req, kind === "mode" ? MODE_ROLES : CONTROL_ROLES);
     if (!a.ok) {
       stats.unauthorized++;
       return send(res, a.status, { ok: false, reason: a.reason }, cors);
@@ -180,6 +189,8 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
     const b = body.value;
     if (kind === "chaos" && (typeof b.effect !== "string" || !b.effect)) return send(res, 400, { ok: false, reason: "bad_request" }, cors);
+    const chaos = kind === "chaos" ? chaosForUpstream(b) : null;
+    if (chaos && !chaos.ok) return send(res, 400, chaos, cors);
     if (!allow(a.key)) {
       stats.rateLimited++;
       return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
@@ -191,11 +202,7 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     } else {
       // режим проверяется и здесь: в CLEAN RUN команда мира не уходит наверх вовсе
       if (!hub.isShow()) ack = { ok: false, reason: "clean_mode" };
-      else {
-        const d = { effect: b.effect, params: b.params && typeof b.params === "object" && !Array.isArray(b.params) ? b.params : {}, source: CHAOS_SOURCES.has(b.source) ? b.source : "site" };
-        if (typeof b.amount === "number" && Number.isFinite(b.amount) && b.amount >= 0) d.amount = b.amount;
-        ack = await upstream.control("control.chaos", d);
-      }
+      else ack = await upstream.control("control.chaos", chaos.d);
     }
     stats.controls++;
     send(res, statusForAck(ack), ack, cors);
@@ -243,10 +250,10 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     send(res, 200, { ok: true, ...r, errors }, cors);
   }
 
-  /** Эмулятор: донат без денег от владельца (роль app). id можно не давать. */
+  /** Эмулятор: донат без денег от владельца (роль app или operator). id можно не давать. */
   async function emulate(req, res, cors) {
     if (!donations?.cfg.emulator) return send(res, 404, { ok: false, reason: "emulator_off" }, cors);
-    const a = auth(req, true);
+    const a = auth(req, CONTROL_ROLES);
     if (!a.ok) {
       stats.unauthorized++;
       return send(res, a.status, { ok: false, reason: a.reason }, cors);
@@ -282,7 +289,7 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
       return true;
     }
     if (req.method === "GET" && (path === "/state" || path === "/events")) {
-      const a = auth(req, false);
+      const a = auth(req, null);
       if (!a.ok) {
         stats.unauthorized++;
         send(res, a.status, { ok: false, reason: a.reason }, cors);

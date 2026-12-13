@@ -41,10 +41,10 @@ export function decodeToken(token) {
   }
 }
 
-/** Права по роли, если сервис не умеет /whoami (Node): режим и воздействия — app; ключи оверлея — нет. */
+/** Права по роли, если сервис не умеет /whoami (Node): воздействия — app и operator, режим — только operator; ключи оверлея — нет. */
 export function capsForRole(role) {
   const control = role === "app" || role === "operator";
-  return { mode: control, chaos: control, overlayKeys: false, overlayKeysManage: false };
+  return { mode: role === "operator", chaos: control, overlayKeys: false, overlayKeysManage: false };
 }
 
 /**

@@ -53,6 +53,11 @@ jobs:
         working-directory: modules
         run: npm test
 
+      # пороги времени — отдельно и по одному файлу: в параллельном npm test у них запас ×10
+      - name: Modules — timing (sequential, strict thresholds)
+        working-directory: modules
+        run: npm run test:perf
+
       - name: Scripts — tests (real mineflayer/prismarine libraries)
         run: node --test scripts/test/*.test.mjs
 
@@ -389,15 +394,27 @@ jobs:
           echo $! > "$RUNNER_TEMP/prod-standin.pid"
           for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null && break; sleep 0.1; done
 
+      - name: Staging script checks (input, low-memory refusal, priorities, systemd units via systemd-analyze)
+        env:
+          MAINCRAFT_STAGING_UNITS: "1"
+        run: node --test scripts/test/deploy-staging.test.mjs
+
       - name: Dry run (checks and plan only)
         run: scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix "$RUNNER_TEMP/show-staging" --memory 1G
 
       - name: Install and start (Paper on 25566, bridge, show service)
         run: scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
 
-      - name: Chain is up and 25565 is the same process
+      - name: Chain is up, staging yields to production, 25565 is the same process
         run: |
           node -e 'fetch("http://127.0.0.1:8791/api/v1/health").then((r) => r.json()).then((j) => { console.log(j); process.exit(j.upstream === "open" ? 0 : 1); })'
+          for name in paper show; do
+            pid=$(cat "$RUNNER_TEMP/show-staging/run/$name.pid")
+            ni=$(awk '{ sub(/^.*\) /, ""); print $17 }' "/proc/$pid/stat")
+            adj=$(cat "/proc/$pid/oom_score_adj")
+            echo "$name: PID $pid, nice $ni, oom_score_adj $adj"
+            [ "$ni" = 10 ] && [ "$adj" = 500 ]
+          done
           kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
 
       - name: Stop staging

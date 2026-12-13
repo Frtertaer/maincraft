@@ -22,7 +22,7 @@ async function operatorToken() {
   return r.out.trim();
 }
 
-test("whoami: роль, срок и права по SHOW_MODE_ROLE; без токена — 401", async () => {
+test("whoami: роль, срок и права (режим — только operator); без токена — 401", async () => {
   const srv = await startBridgeServer({ secret: BRIDGE_SECRET });
   const svc = await spawnRust({ ...base, SHOW_BRIDGE_URL: srv.url });
   try {
@@ -30,8 +30,8 @@ test("whoami: роль, срок и права по SHOW_MODE_ROLE; без то�
     const r = await call(`${svc.httpUrl}/api/v1/whoami`, app);
     assert.equal(r.status, 200);
     assert.deepEqual(r.body, {
-      ok: true, role: "app", sub: "site", exp: r.body.exp, modeRole: "app",
-      can: { mode: true, chaos: true, overlayKeys: false, overlayKeysManage: false },
+      ok: true, role: "app", sub: "site", exp: r.body.exp, modeRole: "operator",
+      can: { mode: false, chaos: true, overlayKeys: false, overlayKeysManage: false },
       overlayKeys: { enabled: false, manage: false },
     });
     assert.ok(r.body.exp > Date.now() / 1000);
@@ -55,12 +55,12 @@ test("ключи оверлея из API: только operator; выдача, �
   const dir = mkdtempSync(join(tmpdir(), "mc-panel-keys-"));
   const file = join(dir, "overlay-keys");
   const srv = await startBridgeServer({ secret: BRIDGE_SECRET });
-  const svc = await spawnRust({ ...base, SHOW_BRIDGE_URL: srv.url, SHOW_MODE_ROLE: "operator", SHOW_OVERLAY_KEYS_FILE: file, SHOW_OVERLAY_KEYS_MANAGE: "1" });
+  const svc = await spawnRust({ ...base, SHOW_BRIDGE_URL: srv.url, SHOW_OVERLAY_KEYS_FILE: file, SHOW_OVERLAY_KEYS_MANAGE: "1" });
   const api = `${svc.httpUrl}/api/v1`;
   try {
     const op = await operatorToken();
     const app = issueToken(API_SECRET, { role: "app", exp: exp(), sub: "site" });
-    assert.equal((await call(`${api}/whoami`, app)).body.can.mode, false, "при SHOW_MODE_ROLE=operator токен app режим не меняет");
+    assert.equal((await call(`${api}/whoami`, app)).body.can.mode, false, "токен app режим не меняет");
     assert.equal((await call(`${api}/overlay-keys`, app)).status, 403);
     assert.equal((await call(`${api}/overlay-keys`, app, { name: "x" })).status, 403);
     assert.deepEqual((await call(`${api}/overlay-keys`, op)).body, { ok: true, manage: true, keys: [] });

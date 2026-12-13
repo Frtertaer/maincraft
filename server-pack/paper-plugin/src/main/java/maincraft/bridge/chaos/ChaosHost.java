@@ -164,7 +164,8 @@ public final class ChaosHost {
         JsonObject ev = new JsonObject();
         ev.addProperty("id", requestId);
         String source = Json.string(d.get("source"));
-        ev.addProperty("source", source != null ? Names.clean(source, 16) : "app");
+        // пустой источник — не владелец (DonationPolicy.fromViewers): на оверлей уходит как есть, «unknown»
+        ev.addProperty("source", source != null ? Names.clean(source, 16) : "unknown");
         ev.addProperty("effect", effect);
         JsonElement amount = d.get("amount");
         ev.add("amount", Json.isNumber(amount) ? Json.num(Json.number(amount, 0)) : null);

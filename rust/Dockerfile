@@ -5,7 +5,11 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/show-service ./show-service
-RUN cargo build --release --locked && strip target/release/maincraft-show
+# Необязательный CA для сборки за TLS-прокси: --secret id=extra_ca,src=ca.crt (на обычном сервере не нужен).
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=secret,id=extra_ca,required=false \
+    if [ -s /run/secrets/extra_ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/extra_ca; fi; \
+    cargo build --release --locked && strip target/release/maincraft-show
 
 FROM debian:bookworm-slim
 RUN useradd --system --no-create-home --uid 10790 maincraft

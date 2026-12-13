@@ -44,13 +44,19 @@ pub fn parse_env(text: &str) -> Result<Env, EnvError> {
         };
         let key = line[..eq].trim();
         if !key_ok(key) {
-            return Err(EnvError(format!(".env, строка {n}: недопустимое имя переменной")));
+            return Err(EnvError(format!(
+                ".env, строка {n}: недопустимое имя переменной"
+            )));
         }
         let raw = line[eq + 1..].trim();
         let value = if let Some(rest) = raw.strip_prefix('\'') {
             match rest.find('\'') {
                 Some(end) => rest[..end].to_string(),
-                None => return Err(EnvError(format!(".env, строка {n}: нет закрывающей кавычки у {key}"))),
+                None => {
+                    return Err(EnvError(format!(
+                        ".env, строка {n}: нет закрывающей кавычки у {key}"
+                    )))
+                }
             }
         } else if let Some(rest) = raw.strip_prefix('"') {
             let mut v = String::new();
@@ -75,7 +81,9 @@ pub fn parse_env(text: &str) -> Result<Env, EnvError> {
                 }
             }
             if !closed {
-                return Err(EnvError(format!(".env, строка {n}: нет закрывающей кавычки у {key}")));
+                return Err(EnvError(format!(
+                    ".env, строка {n}: нет закрывающей кавычки у {key}"
+                )));
             }
             v
         } else {
@@ -99,7 +107,8 @@ pub fn parse_env(text: &str) -> Result<Env, EnvError> {
 pub fn load_env(file: Option<&str>) -> Result<Env, EnvError> {
     let mut out = match file {
         Some(path) => {
-            let text = std::fs::read_to_string(path).map_err(|e| EnvError(format!("{path}: {e}")))?;
+            let text =
+                std::fs::read_to_string(path).map_err(|e| EnvError(format!("{path}: {e}")))?;
             parse_env(&text)?
         }
         None => Env::new(),
@@ -116,7 +125,10 @@ mod tests {
 
     #[test]
     fn formats() {
-        let e = parse_env("# c\n\nexport A=1\nB = two # comment\nC='x # y'\nD=\"a\\nb\\\"c\"\nE=\nF=a#b\n").unwrap();
+        let e = parse_env(
+            "# c\n\nexport A=1\nB = two # comment\nC='x # y'\nD=\"a\\nb\\\"c\"\nE=\nF=a#b\n",
+        )
+        .unwrap();
         assert_eq!(e["A"], "1");
         assert_eq!(e["B"], "two");
         assert_eq!(e["C"], "x # y");

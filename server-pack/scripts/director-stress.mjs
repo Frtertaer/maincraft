@@ -414,7 +414,8 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
     },
   });
   const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
-  const tokens = { app: issueToken(apiSecret, { role: "app", exp, sub: "director-stress" }), overlay: issueToken(apiSecret, { role: "overlay", exp }) };
+  // консоль владельца (operator): режим clean ↔ show меняет только она
+  const tokens = { operator: issueToken(apiSecret, { role: "operator", exp, sub: "director-stress" }), overlay: issueToken(apiSecret, { role: "overlay", exp }) };
   const seen = { persona: 0, lines: 0, fallbackLines: 0, llmLines: 0, state: 0, lastState: null, recent: [] };
   const overlay = new BridgeClient({
     url: service.url,
@@ -437,7 +438,7 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
       }
     },
   });
-  const app = new BridgeClient({ url: service.url, token: tokens.app, role: "app" });
+  const app = new BridgeClient({ url: service.url, token: tokens.operator, role: "operator" });
   overlay.start();
   app.start();
   const ready = await until(() => service.upstream.open && service.upstream.world.ready && overlay.state === "open" && app.state === "open", 20_000, 50);

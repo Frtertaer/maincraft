@@ -76,7 +76,8 @@ const liveTimer = setInterval(() => {
   srv.hub.flush();
   srv.hub.sweep();
 }, 50);
-const appToken = issueToken(SECRET, { role: "app", exp: Math.floor(Date.now() / 1000) + 3600 });
+// консоль владельца: смена режима — только у роли operator
+const appToken = issueToken(SECRET, { role: "operator", exp: Math.floor(Date.now() / 1000) + 3600 });
 
 // ---------- эталон боя для шага 3 ----------
 const shippedParams = parseWeights(JSON.parse(readFileSync(join(ROOT, "modules", "warden-killer", "weights", "warden-tactics.json"), "utf8"))).params;

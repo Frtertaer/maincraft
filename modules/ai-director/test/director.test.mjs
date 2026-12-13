@@ -9,6 +9,11 @@ import { makeArena } from "../sim/arenas.js";
 import { makePolicy, STRATEGIES } from "../sim/bot.js";
 import { runSession, runScenario } from "../sim/hunter.js";
 
+// Пороги времени: жёсткие — только в замере (npm run test:perf, по одному файлу, MAINCRAFT_PERF=1); в общем
+// параллельном прогоне npm test — запас ×10, чтобы ловить поломку, а не соседей по ядрам (внешний критик, раунд 0).
+const PERF = process.env.MAINCRAFT_PERF === "1";
+const budget = (ms) => (PERF ? ms : ms * 10);
+
 const strip = (r) => {
   const { tickMs, tickAt, engineMs, ...rest } = r;
   return JSON.stringify(rest);
@@ -126,8 +131,8 @@ test("Тик Директора с 30 мобами укладывается в �
   const t = r.tickMs.slice().sort((x, y) => x - y);
   const p99 = t[Math.floor(t.length * 0.99)];
   const mean = t.reduce((s, v) => s + v, 0) / t.length;
-  assert.ok(mean < 1, `среднее ${mean.toFixed(3)} мс`);
-  assert.ok(p99 < 5, `P99 ${p99.toFixed(3)} мс (цель < 2 мс проверяет бенчмарк без конкуренции за ядра)`);
+  assert.ok(mean < budget(1), `среднее ${mean.toFixed(3)} мс`);
+  assert.ok(p99 < budget(5), `P99 ${p99.toFixed(3)} мс (цель < 2 мс проверяет бенчмарк без конкуренции за ядра)`);
 });
 
 test("Матрица может прийти извне (сохранённая между стримами)", () => {

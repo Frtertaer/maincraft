@@ -14,13 +14,20 @@ pub struct EventLog {
 
 impl EventLog {
     pub fn new(keep: usize) -> EventLog {
-        EventLog { keep, items: VecDeque::new(), ids: VecDeque::new(), types: VecDeque::new(), next_id: 1 }
+        EventLog {
+            keep,
+            items: VecDeque::new(),
+            ids: VecDeque::new(),
+            types: VecDeque::new(),
+            next_id: 1,
+        }
     }
 
     pub fn push(&mut self, t: &str, d: Value, at: i64) {
         let id = self.next_id;
         self.next_id += 1;
-        self.items.push_back(json!({ "id": id, "at": at, "t": t, "d": d }));
+        self.items
+            .push_back(json!({ "id": id, "at": at, "t": t, "d": d }));
         self.ids.push_back(id);
         self.types.push_back(t.to_string());
         if self.items.len() > self.keep {
@@ -70,7 +77,15 @@ mod tests {
         assert_eq!(r["events"].as_array().unwrap().len(), 10);
         let only: HashSet<String> = ["b".to_string()].into();
         let r = l.since(12.0, 100, Some(&only));
-        assert_eq!(r["events"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect::<Vec<_>>(), vec![14]);
+        assert_eq!(
+            r["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![14]
+        );
         assert_eq!(EventLog::new(10).since(0.0, 5, None)["oldest"], Value::Null);
     }
 }

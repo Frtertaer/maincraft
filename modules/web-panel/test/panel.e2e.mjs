@@ -124,7 +124,6 @@ test("A. Rust-сервис: режим, статус, воздействие, а
     SHOW_API_SECRET: API_SECRET,
     MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET,
     SHOW_BRIDGE_URL: plugin.srv.url,
-    SHOW_MODE_ROLE: "operator",
     SHOW_OVERLAY_KEYS_FILE: keysFile,
     SHOW_OVERLAY_KEYS_MANAGE: "1",
   });
@@ -310,9 +309,11 @@ test("B. Node-сервис с донатами: история донатов и
   let page;
   try {
     const app = issueToken(API_SECRET, { role: "app", exp: exp(), sub: "panel" });
-    const post = (path, body) => fetch(`${service.httpUrl}/api/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${app}`, "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+    const op = issueToken(API_SECRET, { role: "operator", exp: exp(), sub: "owner" });
+    const post = (path, body, token = app) => fetch(`${service.httpUrl}/api/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
     await until(() => service.upstream.open, 5000, "связь Node-сервиса с плагином");
-    assert.equal((await post("/mode", { mode: "show" })).ok, true);
+    assert.equal((await post("/mode", { mode: "show" })).ok, false, "app режим не меняет");
+    assert.equal((await post("/mode", { mode: "show" }, op)).ok, true);
     await until(() => service.donations.pluginFlags()?.triggerGameplay === true, 5000, "флаги плагина");
     assert.equal((await post("/donations/emulate", { user: "Вася", amount: 100, message: "!насмешка привет" })).ok, true);
     await sleep(600);

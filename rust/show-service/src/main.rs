@@ -28,7 +28,9 @@ use crate::config::{config_from_env, Config};
 use crate::protocol::{Role, LIMITS};
 
 fn stamp() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 fn log_line(line: &str) {
@@ -59,9 +61,8 @@ fn fail(msg: &str) -> ! {
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, rest) = match all.first().map(|s| s.as_str()) {
-        Some("serve") | Some("token") | Some("gen-secret") | Some("overlay-key") | Some("help") | Some("--help") | Some("-h") => {
-            (all[0].clone(), all[1..].to_vec())
-        }
+        Some("serve") | Some("token") | Some("gen-secret") | Some("overlay-key") | Some("help")
+        | Some("--help") | Some("-h") => (all[0].clone(), all[1..].to_vec()),
         _ => ("serve".to_string(), all),
     };
     let args = Args(rest);
@@ -78,13 +79,18 @@ fn main() {
 
 fn parse_ttl(s: &str) -> Option<i64> {
     let (num, unit) = s.split_at(s.len().checked_sub(1)?);
-    let n: i64 = num.parse().ok().filter(|_| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))?;
-    Some(n * match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        _ => return None,
-    })
+    let n: i64 = num
+        .parse()
+        .ok()
+        .filter(|_| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))?;
+    Some(
+        n * match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            _ => return None,
+        },
+    )
 }
 
 fn overlay_url(base: &str, param: &str, value: &str) -> String {
@@ -98,18 +104,36 @@ fn overlay_url(base: &str, param: &str, value: &str) -> String {
 }
 
 fn cmd_token(args: &Args) {
-    let secret_env = args.opt("secret-env").unwrap_or_else(|| "SHOW_API_SECRET".into());
-    if secret_env.is_empty() || !secret_env.bytes().enumerate().all(|(i, b)| b == b'_' || b.is_ascii_uppercase() || (i > 0 && b.is_ascii_digit())) {
+    let secret_env = args
+        .opt("secret-env")
+        .unwrap_or_else(|| "SHOW_API_SECRET".into());
+    if secret_env.is_empty()
+        || !secret_env
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_uppercase() || (i > 0 && b.is_ascii_digit()))
+    {
         fail("--secret-env: имя переменной окружения, например SHOW_API_SECRET");
     }
     let env = env::load_env(args.opt("env").as_deref()).unwrap_or_else(|e| fail(&e.to_string()));
-    let secret = env.get(&secret_env).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| fail(&format!("нужен {secret_env} в окружении (новый: maincraft-show gen-secret)")));
+    let secret = env
+        .get(&secret_env)
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            fail(&format!(
+                "нужен {secret_env} в окружении (новый: maincraft-show gen-secret)"
+            ))
+        });
     let role_s = args.opt("role").unwrap_or_else(|| "overlay".into());
-    let role = Role::parse(&role_s).unwrap_or_else(|| fail("--role: overlay, app, tool или operator"));
-    let ttl = parse_ttl(&args.opt("ttl").unwrap_or_else(|| "12h".into())).unwrap_or_else(|| fail("--ttl: число и единица s, m или h, например 12h"));
+    let role =
+        Role::parse(&role_s).unwrap_or_else(|| fail("--role: overlay, app, tool или operator"));
+    let ttl = parse_ttl(&args.opt("ttl").unwrap_or_else(|| "12h".into()))
+        .unwrap_or_else(|| fail("--ttl: число и единица s, m или h, например 12h"));
     let now = service::wall_now() / 1000;
     let sub = args.opt("sub");
-    let tok = token::issue_token(&secret, role, now + ttl, sub.as_deref(), now).unwrap_or_else(|e| fail(&e));
+    let tok = token::issue_token(&secret, role, now + ttl, sub.as_deref(), now)
+        .unwrap_or_else(|e| fail(&e));
     match args.opt("overlay-url") {
         Some(base) => println!("{}", overlay_url(&base, "token", &tok)),
         None => println!("{tok}"),
@@ -117,8 +141,15 @@ fn cmd_token(args: &Args) {
 }
 
 fn cmd_overlay_key(args: &Args) {
-    let name = args.opt("name").unwrap_or_else(|| fail("--name: имя ключа, например obs (буквы, цифры, - и _)"));
-    if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    let name = args
+        .opt("name")
+        .unwrap_or_else(|| fail("--name: имя ключа, например obs (буквы, цифры, - и _)"));
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         fail("--name: имя ключа, например obs (буквы, цифры, - и _)");
     }
     let key = keys::new_key();
@@ -144,7 +175,8 @@ fn cmd_overlay_key(args: &Args) {
 }
 
 fn load_config(args: &Args) -> Config {
-    let mut env = env::load_env(args.opt("env").as_deref()).unwrap_or_else(|e| fail(&format!("show-сервис не запущен: {e}")));
+    let mut env = env::load_env(args.opt("env").as_deref())
+        .unwrap_or_else(|e| fail(&format!("show-сервис не запущен: {e}")));
     if let Some(h) = args.opt("host") {
         env.insert("SHOW_HTTP_HOST".into(), h);
     }
@@ -160,7 +192,11 @@ fn cmd_serve(args: &Args) {
         return;
     }
     let cfg = Arc::new(load_config(args));
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio");
     let code = rt.block_on(run(cfg));
     rt.shutdown_timeout(Duration::from_secs(1));
     std::process::exit(code);
@@ -181,13 +217,18 @@ async fn run(cfg: Arc<Config>) -> i32 {
     let verify = {
         let cfg = cfg.clone();
         let keys = keys.clone();
-        Box::new(move |tok: &str| http::authenticate(&cfg, &keys, tok).map(|(r, _)| r)) as hub::Verify
+        Box::new(move |tok: &str| http::authenticate(&cfg, &keys, tok).map(|(r, _)| r))
+            as hub::Verify
     };
     let core = service::Core::new(cfg.clone(), verify, ev_tx.clone(), log.clone());
     let core_task = tokio::spawn(service::run_core(core, ev_rx));
     let st = http::AppState::new(cfg.clone(), ev_tx.clone(), keys.clone());
 
-    let host = if addr.ip().is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() };
+    let host = if addr.ip().is_ipv6() {
+        format!("[{}]", addr.ip())
+    } else {
+        addr.ip().to_string()
+    };
     let http_url = format!("http://{host}:{}", addr.port());
     log(&format!("show-сервис (rust): {http_url} (оверлей: {http_url}/overlay?token=…, REST: {http_url}/api/v1/health)"));
     if keys.enabled() {

@@ -31,7 +31,7 @@ Show-сервис Maincraft на Rust: стоит между мостом пла
 |---|---|
 | Нет OpenAPI | `GET /api/v1/openapi.yaml` (файл `show-service/openapi-v1.yaml`) |
 | Токен живёт ≤ 24 ч, адрес оверлея в OBS меняется каждый день | Долгие ключи оверлея `ovk_…`: только чтение, в файле хранится лишь хеш. Отзыв — удалить строку, перезапуск не нужен |
-| Режим переключает тот же токен app, что шлёт хаос | `SHOW_MODE_ROLE=operator`: режим меняет только отдельный токен владельца |
+| Режим переключает тот же токен app, что шлёт хаос | Режим меняет только токен `operator` (консоль владельца), как теперь и у Node-сервиса и плагина; к плагину сервис ходит ролью operator. `SHOW_MODE_ROLE=app` — ошибка настроек |
 | docker-compose занимает 25565/80/443 | Свой compose только для сервиса: сеть хоста, слушает `127.0.0.1:8792`, лимиты памяти и CPU |
 
 ## Что пока на Node
@@ -59,8 +59,10 @@ cp show-service/.env.example show.env && chmod 600 show.env   # заполнит
 SHOW_API_SECRET=… maincraft-show token --role overlay --ttl 24h --overlay-url http://127.0.0.1:8792
 # постоянный адрес для OBS: ключ печатается один раз, в файле — только хеш
 maincraft-show overlay-key --name obs --file /etc/maincraft/overlay-keys --overlay-url http://127.0.0.1:8792
-# токен сайта: воздействия; при SHOW_MODE_ROLE=operator режим — только токеном --role operator
+# токен сайта: воздействия (source обязателен), режим — нет
 SHOW_API_SECRET=… maincraft-show token --role app --ttl 12h --sub site
+# консоль владельца: воздействия и режим clean ↔ show
+SHOW_API_SECRET=… maincraft-show token --role operator --ttl 12h --sub owner
 ```
 
 ## Веб-панель
@@ -86,7 +88,8 @@ API: `GET /api/v1/whoami`, `GET|POST /api/v1/overlay-keys`, `POST /api/v1/overla
 - ProtectSystem=strict;
 - код 2 (ошибка настроек) не перезапускается.
 
-Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rust/show.env`).
+Docker: `docker compose -f rust/docker-compose.yml up -d --build` (файл `rust/show.env`). Образ около 30 МБ;
+в контекст сборки идут только `rust/` и `modules/` (`rust/Dockerfile.dockerignore`).
 
 Порт по умолчанию в примере — **8792**: 8791 занят Node-сервисом staging (`scripts/deploy-staging-linux.sh`),
 а 25565, 80 и 443 сервис не трогает. На VPS с боевым Paper запускайте только на свободном локальном порту.
@@ -117,3 +120,7 @@ cargo build --release && cd .. && node --test rust/show-service/compat/*.test.mj
 
 `compat/panel.compat.test.mjs` проверяет API веб-панели: `whoami`, выдачу и отзыв ключей, режим только чтения.
 DOM-тест самой панели против живого сервиса: `modules/web-panel/test/panel.e2e.mjs` (нужен jsdom, см. его README).
+
+Нагрузка: `show-service/load/load.mjs` — мост 20 Гц, оверлеи, REST, воздействия и переподключения против бинарника или
+Docker-образа с лимитами compose. Результаты и найденные проблемы — `show-service/load/RESULTS.md`.
+В контейнере 128 МиБ / 0,5 CPU: 500 оверлеев — 20 кадров/с у каждого, 34 МиБ памяти, 0 обрывов.

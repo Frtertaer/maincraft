@@ -29,6 +29,11 @@ import {
 import { HazardWorld, DEEPSLATE, FLUID } from "../sim/hazard.js";
 import { runScenario } from "../sim/run.js";
 
+// Пороги времени: жёсткие — только в замере (npm run test:perf, по одному файлу, MAINCRAFT_PERF=1); в общем
+// параллельном прогоне npm test — запас ×10, чтобы ловить поломку, а не соседей по ядрам (внешний критик, раунд 0).
+const PERF = process.env.MAINCRAFT_PERF === "1";
+const budget = (ms) => (PERF ? ms : ms * 10);
+
 /** Местность: твёрдое ниже top, отдельные клетки — из cells ("x,y,z" → вид). */
 function terrain(top = 5, cells = {}, extra = {}) {
   return {
@@ -350,6 +355,6 @@ test("время review: медиана < 1 мс, p99 < 4 мс на снимке
   }
   times.sort((x, y) => x - y);
   const q = (f) => times[Math.floor(f * (times.length - 1))];
-  assert.ok(q(0.5) < 1, `медиана ${q(0.5)}`);
-  assert.ok(q(0.99) < 4, `p99 ${q(0.99)}`);
+  assert.ok(q(0.5) < budget(1), `медиана ${q(0.5)}`);
+  assert.ok(q(0.99) < budget(4), `p99 ${q(0.99)}`);
 });

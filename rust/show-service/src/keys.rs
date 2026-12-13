@@ -50,7 +50,11 @@ pub fn parse_keys(text: &str) -> HashMap<String, String> {
 
 /// Имя ключа: как у CLI `overlay-key --name`.
 pub fn name_ok(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Ключ для списка: имя и первые 8 знаков хеша (по ним владелец сверяет строку файла, сам ключ не восстановить).
@@ -91,7 +95,10 @@ fn list_lines(text: &str) -> Vec<KeyInfo> {
         let mut it = line.split_whitespace();
         if let (Some(name), Some(hash)) = (it.next(), it.next()) {
             if hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-                out.push(KeyInfo { name: name.to_string(), fp: hash[..8].to_ascii_lowercase() });
+                out.push(KeyInfo {
+                    name: name.to_string(),
+                    fp: hash[..8].to_ascii_lowercase(),
+                });
             }
         }
     }
@@ -113,7 +120,15 @@ pub struct OverlayKeys {
 
 impl OverlayKeys {
     pub fn new(file: Option<PathBuf>) -> OverlayKeys {
-        let k = OverlayKeys { file, state: Mutex::new(State { by_hash: HashMap::new(), mtime: None, checked: None }), write: Mutex::new(()) };
+        let k = OverlayKeys {
+            file,
+            state: Mutex::new(State {
+                by_hash: HashMap::new(),
+                mtime: None,
+                checked: None,
+            }),
+            write: Mutex::new(()),
+        };
         k.reload(true);
         k
     }
@@ -134,7 +149,9 @@ impl OverlayKeys {
         }
         st.mtime = mtime;
         // нет файла или не читается — ключей нет (все отозваны), сервис работает дальше
-        st.by_hash = std::fs::read_to_string(file).map(|t| parse_keys(&t)).unwrap_or_default();
+        st.by_hash = std::fs::read_to_string(file)
+            .map(|t| parse_keys(&t))
+            .unwrap_or_default();
     }
 
     /// Имя ключа, если ключ действует.
@@ -179,8 +196,17 @@ impl OverlayKeys {
             return Err(KeyErr::NameTaken);
         }
         let key = new_key();
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(file).map_err(|e| KeyErr::Io(e.to_string()))?;
-        let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(file)
+            .map_err(|e| KeyErr::Io(e.to_string()))?;
+        let sep = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
         writeln!(f, "{sep}{name} {}", hash_key(&key)).map_err(|e| KeyErr::Io(e.to_string()))?;
         f.sync_all().map_err(|e| KeyErr::Io(e.to_string()))?;
         drop(f);
@@ -213,11 +239,23 @@ impl OverlayKeys {
         if removed == 0 {
             return Err(KeyErr::Unknown);
         }
-        let dir = file.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-        let base = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "overlay-keys".into());
+        let dir = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "overlay-keys".into());
         let tmp = dir.join(format!(".{base}.{}.tmp", std::process::id()));
         let res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
             f.write_all(kept.as_bytes())?;
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             f.sync_all()?;
@@ -257,7 +295,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ovk-manage-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("keys");
-        std::fs::write(&f, "# мои ключи\nold 0000000000000000000000000000000000000000000000000000000000000000").unwrap();
+        std::fs::write(
+            &f,
+            "# мои ключи\nold 0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap();
         let k = OverlayKeys::new(Some(f.clone()));
         let key = k.add("obs").unwrap();
         assert_eq!(k.lookup(&key).as_deref(), Some("obs"));
@@ -272,7 +314,10 @@ mod tests {
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with("# мои ключи\nold "));
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(OverlayKeys::new(None).add("x"), Err(KeyErr::Off));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -24,6 +24,7 @@ test("сервер моста на Node проходит проверку сов
     const exp = Math.floor(Date.now() / 1000) + 600;
     const tokens = {
       app: issueToken(SECRET, { role: "app", exp }),
+      operator: issueToken(SECRET, { role: "operator", exp }),
       overlay: issueToken(SECRET, { role: "overlay", exp }),
       tool: issueToken(SECRET, { role: "tool", exp }),
       foreign: issueToken("conformance-foreign-secret-0123456789abcdef", { role: "app", exp }),
