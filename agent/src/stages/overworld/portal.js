@@ -279,19 +279,17 @@ function scanLoadedPortalPositions(bot, maxDistance = 48) {
               const dz = z - me.z;
               if (dx * dx + dy * dy + dz * dz > maxSq) continue;
               out.push({ x, y, z });
-              if (out.length >= PORTAL_SCAN_COUNT) break;
             }
-            if (out.length >= PORTAL_SCAN_COUNT) break;
           }
-          if (out.length >= PORTAL_SCAN_COUNT) break;
         }
       }
-      if (out.length >= PORTAL_SCAN_COUNT) break;
     }
-    if (out.length >= PORTAL_SCAN_COUNT) break;
   }
+  // m2j5: every lit portal is built before the 32 cap is applied. Cutting the
+  // unsorted scan first kept whichever frame the chunk walk met first (a 6x6
+  // frame at X=-30.5 shadowed the near 2x3 gate at X=2.5).
   out.sort((a, b) => dist(me, a) - dist(me, b));
-  return out;
+  return out.slice(0, PORTAL_SCAN_COUNT);
 }
 // After a frame is lit or the bot crossed, the fresh portal must be found. The
 // palette pass is authoritative when the world exposes sections; mock worlds
@@ -1953,6 +1951,7 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
   const plan = chooseEscape(bot, ctx.state, feet, dir, opts);
   if (!plan) return { moved: 0, cleared: 0, message: "no dry horizontal escape" };
   const hasPick = opts.hasPick !== false;
+  const budget = opts.budget || null;
   const read = ascentRead(bot);
   const signature = ascentInventorySignature(bot);
   let moved = 0;
@@ -1986,6 +1985,7 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     if (!within()) break;
     const target = { x: cell.x, y: cell.y, z: cell.z };
     if (reverseEdgeBlocked(ctx.state, from, target, signature)) break;
+    if (!spendGotoBudget(budget)) break;
     guard();
     const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
       type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
@@ -2068,7 +2068,7 @@ async function swimUpOpenWater(bot, ctx, feet, guard, within) {
   const rise = after ? Math.max(0, Math.floor(after.y) - Math.floor(feet.y)) : 0;
   return { rise, message: rise > 0 ? `swam ${rise}m up the open water column` : "swim-up refused" };
 }
-async function hopSideways(bot, ctx, feet, guard, within, dir) {
+async function hopSideways(bot, ctx, feet, guard, within, dir, budget = null) {
   const read = ascentRead(bot);
   for (let turn = 0; turn < 8; turn += 1) {
     const d = (dir + turn) % 4;
@@ -2084,6 +2084,7 @@ async function hopSideways(bot, ctx, feet, guard, within, dir) {
       if (isAscentFluid(foot.name) || isAscentFluid(head.name)) continue;
       if (foot.solid || head.solid) continue;
       if (!floor.solid || ascentClass(floor.name) === "hard") continue;
+      if (!spendGotoBudget(budget)) return { moved: 0, message: "hop goto budget spent" };
       guard();
       await withoutPathDigging(bot, () => runAction(bot, ctx, {
         type: "goto", x: cx + 0.5, y: feet.y, z: cz + 0.5, range: 2, timeoutMs: 6000,
@@ -2100,7 +2101,7 @@ async function hopSideways(bot, ctx, feet, guard, within, dir) {
 }
 // Walk one already-open cell toward the verified exit column. This never digs:
 // the column plan owns the vertical cut, the staircase owns new terrain.
-async function walkColumnBase(bot, ctx, feet, column, guard, within) {
+async function walkColumnBase(bot, ctx, feet, column, guard, within, budget = null) {
   if (!column) return { moved: 0, columnProgress: 0, message: "no exit column" };
   const bx = Math.floor(feet.x);
   const bz = Math.floor(feet.z);
@@ -2133,6 +2134,7 @@ async function walkColumnBase(bot, ctx, feet, column, guard, within) {
   const signature = ascentInventorySignature(bot);
   const target = { x: nx, y: feet.y, z: nz };
   if (reverseEdgeBlocked(ctx.state, feet, target, signature)) return { moved: 0, columnProgress: 0, message: "column approach reverse edge" };
+  if (!spendGotoBudget(budget)) return { moved: 0, columnProgress: 0, message: "column approach goto budget spent" };
   guard();
   const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
     type: "goto", x: nx + 0.5, y: feet.y, z: nz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
@@ -2347,6 +2349,12 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         continue;
       }
       guard();
+      // m2j5: a ready staircase climbs at most two pathfinder steps per beat;
+      // the remaining rise continues on the next beat with the same plan.
+      if (!spendGotoBudget(gotoBudget)) {
+        last = "ascent goto budget spent";
+        break;
+      }
       const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
         type: "goto", x: cx + 0.5, y: feet.y + 1, z: cz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
       }));
@@ -2362,6 +2370,13 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       moved = true;
     }
     if (moved) continue;
+    // The recovery ladder owns more pathfinder calls: once the shared budget is
+    // spent, the beat ends with the progress made instead of opening a third
+    // goto from an escape/pillar/hop branch.
+    if (gotoBudget && Number(gotoBudget.count ?? gotoBudget.used ?? 0) >= gotoBudget.max) {
+      last = "ascent goto budget spent";
+      break;
+    }
     const toolRecovery = ctx.state?._portalToolRecovery;
     if (toolRecovery) {
       delete ctx.state._portalToolRecovery;
@@ -2390,7 +2405,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
           continue;
         }
       } else {
-        const columnStep = await walkColumnBase(bot, ctx, feet, column, guard, within);
+        const columnStep = await walkColumnBase(bot, ctx, feet, column, guard, within, gotoBudget);
         last = columnStep.message || last;
         if (columnStep.moved > 0) {
           columnProgress += columnStep.columnProgress || 0;
@@ -2400,7 +2415,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     }
     if (!usedEscape) {
       usedEscape = true;
-      const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick });
+      const escape = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick, budget: gotoBudget });
       last = escape.message;
       cleared += escape.cleared || 0;
       if (escape.moved > 0) { escaped += escape.moved; continue; }
@@ -2425,6 +2440,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         hasPick,
         minLen: ASCENT_ESCAPE_RETRY_MIN,
         maxLen: ASCENT_ESCAPE_MAX,
+        budget: gotoBudget,
       });
       last = escape.message || last;
       cleared += escape.cleared || 0;
@@ -2434,7 +2450,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     }
     if (!hopped) {
       hopped = true;
-      const hop = await hopSideways(bot, ctx, feet, guard, within, dir);
+      const hop = await hopSideways(bot, ctx, feet, guard, within, dir, gotoBudget);
       last = hop.message || last;
       if (hop.moved > 0) { escaped += hop.moved; continue; }
     }
@@ -2554,7 +2570,7 @@ export function moldSnapshot(mold) {
     pit: Number(mold.pit) || 0,
   };
 }
-async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
+async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null } = {}) {
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava casting", { reason: "no-position" });
   const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: skyExit(bot, me), minUses: 1 });
@@ -2569,7 +2585,7 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
       const stone = absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
       if (stone) return stone;
     }
-    const up = await ascendToSurface(bot, ctx, ASCENT_BATCH);
+    const up = await ascendToSurface(bot, ctx, ASCENT_BATCH, { gotoBudget });
     if (up.recovery) return up.recovery;
     const afterPos = posOf(bot?.entity?.position);
     const after = Math.floor(afterPos?.y ?? me.y);
@@ -2625,7 +2641,10 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
     // ban the pool only after repeated real no-progress beats.
     if (before > SCOUT_APPROACH_MAX) {
       const hop = approachHopTarget(bot, nowPos, goal);
-      if (hop) {
+      // m2j5: the shore approach draws from the stage-wide two-goto budget; the
+      // following seekLavaStep sees the remaining allowance, so a refused
+      // approach plus a hurt on the beacon cannot add a third goto.
+      if (hop && spendGotoBudget(gotoBudget)) {
         await equipCheapestPickaxe(bot, ctx);
         await withoutPathDigging(bot, () => runAction(bot, ctx, {
           type: "goto", x: hop.x, y: hop.y, z: hop.z, range: 2, timeoutMs: SCOUT_TIMEOUT_MS,
@@ -2645,9 +2664,9 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
       ctx.log?.(
         `[pool] approach ${failure.key} failed ${failure.fails}/${SCOUT_POOL_APPROACH_FAILS}${failure.ban ? " — banned" : " — rotating"}`
       );
-      // The approach hop above already spent one goto; keep this stage beat at
-      // two real pathfinder attempts total.
-      return await seekLavaStep(bot, ctx, { maxAttempts: 1 });
+      // The approach hop above already spent one goto; the same budget object
+      // carries the remaining allowance into the seek step.
+      return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
     }
   }
   const contract = castKitStatus(bot);
@@ -2660,7 +2679,7 @@ async function runLavaMold(bot, ctx, pool, { active = false } = {}) {
   return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: false, pool, beforePos });
 }
 async function tryLavaCast(bot, ctx, pool) {
-  return await runLavaMold(bot, ctx, pool, { active: false });
+  return await runLavaMold(bot, ctx, pool, { active: false, gotoBudget: ctx.gotoBudget || null });
 }
 async function continueActiveMold(bot, ctx) {
   const state = ctx.state || {};
@@ -2674,7 +2693,7 @@ async function continueActiveMold(bot, ctx) {
     remainingCasts: remaining,
     pool: pool ? { x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.count, accessible: pool.accessible } : null,
   };
-  return await runLavaMold(bot, ctx, pool, { active: true });
+  return await runLavaMold(bot, ctx, pool, { active: true, gotoBudget: ctx.gotoBudget || null });
 }
 function portalCourse(state, me) {
   state._portalLavaCourse = state._portalLavaCourse && typeof state._portalLavaCourse === "object"
@@ -3126,14 +3145,17 @@ function pruneBeaconRayBans(course, now = Date.now()) {
   course.beaconRays = rays.filter((ray) => Number(ray?.until) > now);
   return course.beaconRays;
 }
-function noteBeaconRayBan(course, me, deg, now = Date.now()) {
+function noteBeaconRayBan(course, me, deg, beaconKey = null, now = Date.now()) {
   if (!course || !me) return;
   const x = Math.round(Number(me.x));
   const z = Math.round(Number(me.z));
   const d = Number(deg) || 0;
   const rays = pruneBeaconRayBans(course, now);
   const same = rays.find(
-    (ray) => Math.abs(Number(ray.deg) - d) < 1 && Math.hypot(Number(ray.x) - x, Number(ray.z) - z) <= 1
+    (ray) =>
+      Math.abs(Number(ray.deg) - d) < 1 &&
+      Math.hypot(Number(ray.x) - x, Number(ray.z) - z) <= 1 &&
+      String(ray.key ?? "") === String(beaconKey ?? "")
   );
   if (same) {
     same.x = x;
@@ -3142,13 +3164,17 @@ function noteBeaconRayBan(course, me, deg, now = Date.now()) {
     same.until = now + BEACON_RAY_TTL_MS;
     return;
   }
-  rays.push({ x, z, deg: d, until: now + BEACON_RAY_TTL_MS });
+  rays.push({ x, z, deg: d, key: beaconKey ?? null, until: now + BEACON_RAY_TTL_MS });
   while (rays.length > 16) rays.shift();
 }
-function beaconRayBanned(course, me, deg, now = Date.now()) {
+function beaconRayBanned(course, me, deg, beaconKey = null, now = Date.now()) {
   const rays = Array.isArray(course?.beaconRays) ? course.beaconRays : [];
   for (const ban of rays) {
     if (!(Number(ban?.until) > now)) continue;
+    // m2j5: a ray banned on the northern lake never fences the direct approach
+    // to the eastern one. Legacy untagged rays only apply without a beacon.
+    if (ban?.key != null && String(ban.key) !== String(beaconKey ?? "")) continue;
+    if (ban?.key == null && beaconKey != null) continue;
     if (Math.hypot(Number(me.x) - Number(ban.x), Number(me.z) - Number(ban.z)) > BEACON_RAY_BAN_RANGE) continue;
     if (Math.abs(Number(deg) - Number(ban.deg)) < BEACON_RAY_BAN_DEG) return true;
   }
@@ -3233,8 +3259,12 @@ async function scoutDisengageStep(bot, ctx, threat, { aborted = false, budget = 
 }
 function spendGotoBudget(budget) {
   if (!budget) return true;
-  if (budget.used >= budget.max) return false;
-  budget.used += 1;
+  // m2j5: the audit's budget object is {count, max}; `used` is kept as the same
+  // counter so existing ascent/trail callers share one object without drift.
+  const used = Number(budget.count ?? budget.used ?? 0);
+  if (used >= budget.max) return false;
+  budget.count = used + 1;
+  budget.used = used + 1;
   return true;
 }
 async function handleScoutDefense(bot, ctx, target, { aborted = false, banBearing = true, budget = null, hop = null } = {}) {
@@ -3371,7 +3401,7 @@ function beaconHop(bot, course, me, beacon) {
   for (const deg of BEACON_FLANK_DEG) {
     // The ray that just refused is banned from this stance: only a real
     // lateral fan (+-30/60/90) may answer a refused direct hop.
-    if (beaconRayBanned(course, me, deg)) continue;
+    if (beaconRayBanned(course, me, deg, beacon.key)) continue;
     const angle = base + (deg * Math.PI) / 180;
     for (const step of BEACON_STEPS) {
       const use = Math.min(step, span);
@@ -3574,7 +3604,18 @@ function newLavaScan(me) {
     lz: 0,
     lx: 0,
     tick: 0,
-    done: false,
+    // m2j5: explicit finalization phases instead of the overloaded `done` flag.
+    // fidx resets only on the first columns -> filter transition; an interrupted
+    // filter resumes monotonically (the 225-chunk mirror never restarts at 0).
+    phase: "columns",
+    // WeakRefs of every scanned column, keyed by chunk. A chunk unloaded or
+    // replaced in place invalidates its cached sources without pinning the old
+    // column in memory (a strong ref would keep an unloaded 4MB chunk alive).
+    columnRefs: new Map(),
+    columnSources: new Map(),
+    // Chunks whose column vanished or was replaced; their sources never reach
+    // a candidate list again.
+    deadChunks: new Set(),
     // m2j4: the DSU lives in typed arrays (external memory); a 57k-source
     // solid mirror in plain arrays was promoted to old space and a
     // Mark-Compact could land inside a measured call. `count` is the logical
@@ -3602,7 +3643,6 @@ function newLavaScan(me) {
     bucketHeads: null,
     next: new Int32Array(0),
     big: new Set(),
-    filtering: false,
     filtered: null,
     fidx: 0,
   };
@@ -3618,16 +3658,18 @@ function resetLavaScan(scan, me) {
   scan.lz = 0;
   scan.lx = 0;
   scan.tick = 0;
-  scan.done = false;
+  scan.phase = "columns";
   scan.count = 0;
   scan.chunks.clear();
+  scan.columnRefs.clear();
+  scan.columnSources.clear();
+  scan.deadChunks.clear();
   scan.bucketCount = 0;
   if (scan.bucketKeys) {
     scan.bucketKeys.fill(Infinity);
     scan.bucketHeads.fill(-1);
   }
   scan.big.clear();
-  scan.filtering = false;
   scan.filtered = null;
   scan.fidx = 0;
   return scan;
@@ -3640,9 +3682,10 @@ function lavaScanFor(bot, me) {
     lavaScans.set(bot, fresh);
     return fresh;
   }
-  // Reuse the arrays and buckets in place: a completed scan or a 24m move
-  // starts over without allocating a fresh multi-megabyte DSU.
-  if (scan.done || Math.hypot(Number(me.x) - scan.pos.x, Number(me.z) - scan.pos.z) >= FAR_LAVA_RESUME_MOVE) {
+  // Reuse the arrays and buckets in place: a scan whose candidates were fully
+  // emitted (phase done) or a 24m move starts over without allocating a fresh
+  // multi-megabyte DSU. An unfinished filter is never thrown away here.
+  if (scan.phase === "done" || Math.hypot(Number(me.x) - scan.pos.x, Number(me.z) - scan.pos.z) >= FAR_LAVA_RESUME_MOVE) {
     return resetLavaScan(scan, me);
   }
   return scan;
@@ -3854,6 +3897,18 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
       continue;
     }
     const chunkKey = lavaChunkKey(entry.cx, entry.cz);
+    // m2j5: a column replaced at the same (cx, cz) invalidates every source the
+    // cursor already collected there; the new column is re-walked from section 0
+    // so the cache never mixes two different chunks.
+    const previous = scan.columnRefs.get(chunkKey);
+    if (previous && previous.deref() !== column) {
+      scan.deadChunks.add(chunkKey);
+      scan.sec = 0;
+      resetCell();
+    }
+    if (!previous) scan.columnRefs.set(chunkKey, new WeakRef(column));
+    else if (previous.deref() !== column) scan.columnRefs.set(chunkKey, new WeakRef(column));
+    const columnStart = scan.count;
     let columnSourceAdded = false;
     const minY = Number(column.minY ?? bot?.game?.minY ?? -64);
     while (scan.sec < column.sections.length) {
@@ -3917,34 +3972,84 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
     scan.ly = 0;
     scan.lz = 0;
     scan.lx = 0;
+    scan.columnSources.set(chunkKey, (scan.columnSources.get(chunkKey) || 0) + (scan.count - columnStart));
     scan.col += 1;
   }
-  if (!budgetHit && scan.col >= columns.length) scan.done = true;
-  return { complete: scan.done && !budgetHit };
+  const cursorDone = !budgetHit && scan.col >= columns.length;
+  if (cursorDone && scan.phase === "columns") {
+    // The one and only fidx reset: first entry from the cursor phase into the
+    // finalize filter. A resumed filter keeps its index.
+    scan.phase = "filter";
+    scan.filtered = newLavaScan(scan.pos);
+    scan.fidx = 0;
+  }
+  return { complete: cursorDone };
+}
+// m2j5: re-check every scanned column against its WeakRef before any candidate
+// is emitted. A chunk unloaded or replaced at the same (cx, cz) invalidates its
+// cached sources immediately; they can never reach a partial or complete list.
+// Returns -1 when the ref sweep itself hit the deadline (the caller then reports
+// no candidates instead of risking a stale one).
+function refreshScannedLavaColumns(bot, scan, deadline) {
+  const world = bot?.world;
+  if (!world || typeof world.getColumn !== "function" || scan.columnRefs.size === 0) return 0;
+  let stale = 0;
+  let checked = 0;
+  for (const [chunkKey, ref] of scan.columnRefs) {
+    if ((checked & 15) === 0 && performance.now() > deadline) return -1;
+    checked += 1;
+    // Decode inline: an array allocation per column per call re-fired the GC
+    // that the typed-array DSU removed.
+    const z = chunkKey % 65536;
+    const cx = (chunkKey - z) / 65536 - CHUNK_KEY_BIAS;
+    const cz = z - CHUNK_KEY_BIAS;
+    let column = null;
+    try {
+      column = world.getColumn(cx, cz);
+    } catch {
+      column = null;
+    }
+    if (column && ref.deref() === column) continue;
+    scan.deadChunks.add(chunkKey);
+    scan.columnRefs.delete(chunkKey);
+    scan.columnSources.delete(chunkKey);
+    stale += 1;
+  }
+  return stale;
+}
+function lavaColumnFresh(scan, column, cx, cz) {
+  const chunkKey = lavaChunkKey(cx, cz);
+  if (scan.deadChunks.has(chunkKey)) return false;
+  const ref = scan.columnRefs.get(chunkKey);
+  return !ref || ref.deref() === column;
 }
 // m2j4: the cursor may finish after chunks were unloaded. Before any candidate
 // is emitted, rebuild the DSU from sources whose chunk is still held. The pass
 // is incremental (and budgeted), so a 57k-source mirror cannot blow the wall.
+// m2j5: fidx is owned by the phase machine and never reset here; the caller
+// initializes `filtered` exactly once on the columns -> filter transition.
 function finalizeLoadedLavaScan(bot, scan, deadline) {
   const world = bot?.world;
   if (!world || typeof world.getColumn !== "function") return scan;
-  if (!scan.filtering) {
-    scan.filtering = true;
+  if (!scan.filtered) {
     scan.filtered = newLavaScan(scan.pos);
     scan.fidx = 0;
   }
   while (scan.fidx < scan.count) {
-    if ((scan.fidx & 63) === 0 && performance.now() > deadline) return null;
+    if ((scan.fidx & 31) === 0 && performance.now() > deadline) return null;
     const sx = scan.sourceX[scan.fidx];
+    const sy = scan.sourceY[scan.fidx];
     const sz = scan.sourceZ[scan.fidx];
+    const cx = Math.floor(sx / 16);
+    const cz = Math.floor(sz / 16);
     let column = null;
     try {
-      column = world.getColumn(Math.floor(sx / 16), Math.floor(sz / 16));
+      column = world.getColumn(cx, cz);
     } catch {
       column = null;
     }
-    if (column) {
-      addLavaSource(scan.filtered, sx, scan.sourceY[scan.fidx], sz);
+    if (column && lavaColumnFresh(scan, column, cx, cz)) {
+      addLavaSource(scan.filtered, sx, sy, sz);
     }
     scan.fidx += 1;
   }
@@ -3955,6 +4060,7 @@ function allLavaChunksLoaded(bot, scan) {
   if (!world || typeof world.getColumn !== "function") return true;
   if (!scan.chunks || scan.chunks.size === 0) return true;
   for (const chunkKey of scan.chunks) {
+    if (scan.deadChunks.has(chunkKey)) return false;
     const [cx, cz] = lavaChunkCoords(chunkKey);
     let column = null;
     try {
@@ -3962,7 +4068,7 @@ function allLavaChunksLoaded(bot, scan) {
     } catch {
       column = null;
     }
-    if (!column) return false;
+    if (!column || !lavaColumnFresh(scan, column, cx, cz)) return false;
   }
   return true;
 }
@@ -4033,11 +4139,37 @@ export function farSurfaceLavaBeacons(bot, me) {
     candidates = lavaScanCandidates(temp).candidates;
     complete = true;
   } else {
-    // The candidate list and the loaded-chunk finalize share the same hard
-    // 25ms ceiling.
-    const hardBy = callStart + FAR_LAVA_SCAN_HARD_MS - 3;
-    let reported;
-    if (result.complete) {
+    // m2j5: every emission — partial or complete — is preceded by the WeakRef
+    // revalidation. The candidate list, the filter and the loaded-chunk check
+    // share one hard ceiling below the audit's 20ms wall.
+    const hardBy = callStart + FAR_LAVA_SCAN_HARD_MS - 8;
+    const stale = refreshScannedLavaColumns(bot, scan, hardBy);
+    let reported = null;
+    if (stale < 0) {
+      // The revalidation itself could not finish: no verdict this call.
+      candidates = [];
+      complete = false;
+    } else if (scan.phase === "columns") {
+      // The primary DSU still clusters the invalidated sources (the cursor
+      // collected them before the chunk vanished), so a partial list is not
+      // evidence until the live filter runs.
+      if (stale > 0 || scan.deadChunks.size > 0) {
+        candidates = [];
+        complete = false;
+      } else {
+        reported = lavaScanCandidates(scan, Math.min(hardBy, performance.now() + 5));
+        candidates = reported.candidates;
+        complete = false;
+      }
+    } else {
+      if (stale > 0) {
+        // An invalidated chunk poisons the already filtered DSU: rebuild it.
+        // This reset is invalidation-driven, never a restart of a resumed
+        // uninterrupted filter.
+        scan.phase = "filter";
+        scan.filtered = null;
+        scan.fidx = 0;
+      }
       // m2j4: nothing unloaded is the normal case. Skip the whole DSU rebuild
       // (and its GC pressure) when every source chunk is still held.
       const filtered = allLavaChunksLoaded(bot, scan) ? scan : finalizeLoadedLavaScan(bot, scan, hardBy);
@@ -4045,14 +4177,12 @@ export function farSurfaceLavaBeacons(bot, me) {
         candidates = [];
         complete = false;
       } else {
+        if (scan.phase === "filter") scan.phase = "cluster";
         reported = lavaScanCandidates(filtered, hardBy);
         candidates = reported.candidates;
         complete = reported.complete;
+        if (reported.complete) scan.phase = "done";
       }
-    } else {
-      reported = lavaScanCandidates(scan, Math.min(hardBy, performance.now() + 5));
-      candidates = reported.candidates;
-      complete = false;
     }
     // m2j4: a partial cursor is not a verdict. Never hand back a centroid whose
     // chunk was unloaded in the meantime (the stale lake must not guide a hop).
@@ -4147,7 +4277,19 @@ function farLavaBeacon(bot, state, me) {
     }
     return beacon;
   }
-  state._portalLavaBeacon = { ...pick, fails: 0, at: now };
+  // m2j5: switching the active mirror drops the previous lake's approach rays.
+  // A 0-degree ban measured against the northern lake must not fence the
+  // straight line to the eastern one.
+  if (!beacon || beacon.key !== pick.key) {
+    const course = state?._portalLavaCourse;
+    if (course) {
+      course.beaconRays = (Array.isArray(course.beaconRays) ? course.beaconRays : []).filter(
+        (ray) => ray?.key == null || String(ray.key) === String(pick.key)
+      );
+      course.beaconKey = pick.key ?? null;
+    }
+  }
+  state._portalLavaBeacon = { ...pick, fails: 0, lateralStreak: 0, at: now };
   return state._portalLavaBeacon;
 }
 // A ban needs three real no-progress approaches, never a single timeout.
@@ -4227,12 +4369,19 @@ function sweepTargetFor(bot, course, me) {
       // that unloaded after selection, a drowned pod or a threat zone that
       // appeared in the meantime defers it for 60s — the bot never walks into
       // it and the sector is never counted as visited.
+      // m2j5: a stand farther than the 6m arrival window from the control point
+      // cannot close the sector either; the audit's 9.62m/20.11m cases are
+      // deferred, never walked as coverage.
       const loaded = y != null;
       const wet = drownedNear(bot, { x: pending.x, y: pending.y ?? hint, z: pending.z });
       const hot = scoutThreatBanned(course, { x: pending.x, z: pending.z }, now);
+      const shifted = Math.hypot(
+        Number(pending.x) - Number(pending.cx ?? pending.x),
+        Number(pending.z) - Number(pending.cz ?? pending.z)
+      ) > COVER_ARRIVE;
       const standable = loaded && surfaceStandable(bot, pending.x, y, pending.z) && safeSurfaceScoutCell(bot, pending.x, y, pending.z);
-      if (standable && !wet && !hot) return pending;
-      if (!loaded || wet || hot) course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
+      if (standable && !wet && !hot && !shifted) return pending;
+      if (!loaded || wet || hot || shifted) course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
       course.sweepTarget = null;
     }
   }
@@ -4248,33 +4397,69 @@ function sweepTargetFor(bot, course, me) {
       const bx = Math.round(Number(course.origin.x) + Math.cos(angle) * radius);
       const bz = Math.round(Number(course.origin.z) + Math.sin(angle) * radius);
       const stand = sweepStand(bot, course, bx, bz, hint);
-      if (!stand) {
-        if (ring === 0) course.sweep[key] = now;
+      // m2j5: a sector with no safe stand is temporary unavailability, never
+      // coverage. The old base-ring shortcut marked every such bearing visited
+      // for good (a water/cliff bearing was never re-checked).
+      if (!stand || stand.deferred) {
+        course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
         continue;
       }
-      if (stand.deferred) {
+      // m2j5: the stand must belong to this sector. A stand shifted farther
+      // than the arrival window from the control point cannot close it.
+      if (Math.hypot(Number(stand.x) - bx, Number(stand.z) - bz) > COVER_ARRIVE) {
         course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
         continue;
       }
       // m2j4: a 24m cover cell is not a stand. The sector closes only when the
-      // bot really stood within COVER_ARRIVE metres of its control point.
-      if (Math.hypot(Number(me.x) - Number(stand.x), Number(me.z) - Number(stand.z)) <= COVER_ARRIVE) {
+      // bot really stood within COVER_ARRIVE metres of its control point, and
+      // only after the control point itself passed the safety checks.
+      if (Math.hypot(Number(me.x) - bx, Number(me.z) - bz) <= COVER_ARRIVE) {
+        if (sweepControlPointBlocked(bot, course, { x: bx, y: hint, z: bz }, now)) {
+          course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
+          continue;
+        }
         course.sweep[key] = now;
         continue;
       }
-      const target = { ...stand, bearing, ring, radius };
+      const target = { ...stand, cx: bx, cz: bz, bearing, ring, radius };
       course.sweepTarget = target;
       return target;
     }
   }
   return null;
 }
-function noteSweepArrived(course, me) {
+// m2j5: loaded chunk + no drowned pod + no live threat zone at the sector's
+// control point. Shared by target selection and by the arrival check, which
+// must run before noteSweepArrived can count anything.
+function sweepControlPointBlocked(bot, course, point, now = Date.now()) {
+  if (!point) return true;
+  let y = null;
+  try {
+    y = projectSurfaceStand(bot, Number(point.x), Number(point.z), Number(point.y));
+  } catch {
+    y = null;
+  }
+  if (y == null) return true;
+  if (drownedNear(bot, { x: point.x, y, z: point.z })) return true;
+  return scoutThreatBanned(course, { x: point.x, z: point.z }, now);
+}
+function deferSweepTarget(course, pending, now = Date.now()) {
+  if (!course || !pending) return;
+  course.sweepDeferred[sweepKey(pending.ring, pending.bearing)] = now + SWEEP_DEFER_MS;
+  course.sweepTarget = null;
+}
+function noteSweepArrived(course, me, bot = null) {
   const pending = course?.sweepTarget;
   if (!pending || !me) return false;
-  const near = Math.hypot(Number(me.x) - Number(pending.x), Number(me.z) - Number(pending.z)) <= COVER_ARRIVE
+  const cx = Number(pending.cx ?? pending.x);
+  const cz = Number(pending.cz ?? pending.z);
+  const near = Math.hypot(Number(me.x) - cx, Number(me.z) - cz) <= COVER_ARRIVE
     && Math.abs(Number(me.y) - Number(pending.y)) <= 2;
   if (!near) return false;
+  if (bot && sweepControlPointBlocked(bot, course, { x: cx, y: pending.y, z: cz })) {
+    deferSweepTarget(course, pending);
+    return false;
+  }
   course.sweep[sweepKey(pending.ring, pending.bearing)] = Date.now();
   course.sweepTarget = null;
   return true;
@@ -4288,10 +4473,11 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   const state = ctx.state || {};
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava scouting", { reason: "no-position" });
-  // m2j3: two real goto calls per seekLavaStep call, shared by the beacon hop,
-  // the scout hop and the hurt retreat. A third goto in the same beat is
-  // exactly the carousel the audit measured.
-  const gotoBudget = { used: 0, max: 2 };
+  // m2j5: one shared goto budget for the whole portal stage beat. runLavaMold
+  // hands its shore approach into this same object, so refusal #1 + beacon hurt
+  // #2 can never launch a third disengage goto. A bare seekLavaStep call keeps
+  // the historical two-goto cap.
+  const gotoBudget = opts.gotoBudget || { used: 0, max: 2 };
   // moldBlockedUnderground trusts y>=50, but the cave at @135,49..54 has no
   // sky. Gate the scout on a real sky exit or the bot pathfinds inside rock.
   if (needsSurfaceAscent(bot, me)) {
@@ -4331,7 +4517,17 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   if (pick) return pick;
   const course = portalCourse(state, me);
   noteCover(course, me.x, me.z);
-  noteSweepArrived(course, me);
+  // m2j5: the pending sector's control point is validated BEFORE the arrival
+  // check. A bot at (23,64,0) within 5m of a control point at (28,64,0) whose
+  // bubble holds a threat or a drowned pod defers the sector instead of
+  // recording it as visited.
+  if (course.sweepTarget) {
+    const target = course.sweepTarget;
+    const point = { x: target.cx ?? target.x, y: target.y, z: target.cz ?? target.z };
+    const shifted = Math.hypot(Number(target.x) - point.x, Number(target.z) - point.z) > COVER_ARRIVE;
+    if (shifted || sweepControlPointBlocked(bot, course, point)) deferSweepTarget(course, target);
+    else noteSweepArrived(course, me, bot);
+  }
   holdNightWork(ctx);
   // Never start a walking beat while tridents are in the air: the shield
   // owns the bot until the thrower is dead or out of range.
@@ -4383,14 +4579,14 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         } catch (err) {
           if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
             noteScoutHopArea(course, hop);
-            noteBeaconRayBan(course, at, hop.deg);
+            noteBeaconRayBan(course, at, hop.deg, beacon.key);
             return await handleScoutDefense(bot, ctx, beaconRouteTarget(at, beacon), { aborted: true, banBearing: false, budget: gotoBudget, hop });
           }
           throw err;
         }
         if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
           noteScoutHopArea(course, hop);
-          noteBeaconRayBan(course, at, hop.deg);
+          noteBeaconRayBan(course, at, hop.deg, beacon.key);
           return await handleScoutDefense(bot, ctx, beaconRouteTarget(at, beacon), { banBearing: false, budget: gotoBudget, hop });
         }
         const after = posOf(bot?.entity?.position) || at;
@@ -4414,7 +4610,11 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           );
         }
         if (before - left >= 2) {
+          // m2j5: a hop that really closed the lake distance breaks the useless
+          // lateral streak. Three flanks followed by a 15.93m approach and one
+          // more flank must leave fails at zero.
           beacon.fails = 0;
+          beacon.lateralStreak = 0;
           return acted(
             `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: dry hop to ${hop.x},${hop.y},${hop.z} (${Math.round(left)}m left)${result?.ok ? "" : ` route=${result?.message || "no route"}`}`,
             { reason: "seek-lava-pool" }
@@ -4438,14 +4638,23 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const movedEnough = movedFromAt >= 3;
         if (lateral && movedEnough) {
           beacon.lateralStreak = (Number(beacon.lateralStreak) || 0) + 1;
-          let failure = { fails: Number(beacon.fails) || 0, ban: false };
+          const failsBefore = Number(beacon.fails) || 0;
+          let failure = { fails: failsBefore, ban: false };
           if (beacon.lateralStreak >= BEACON_LATERAL_FAIL_LIMIT) {
             beacon.lateralStreak = 0;
             failure = noteBeaconFails(state, beacon);
           }
-          ctx.log?.(`[pool] far beacon ${beacon.key} lateral flank ${hop.deg}° moved ${Math.round(movedFromAt)}m without closing the lake — ${failure.ban ? "banned" : `no fail (${failure.fails}/${FAR_LAVA_FAIL_LIMIT})`}`);
+          // m2j5: the log text and the counter cannot disagree. When the streak
+          // limit really counted a fail, the message says so.
+          const counted = failure.fails > failsBefore;
+          const outcome = failure.ban
+            ? "banned"
+            : counted
+              ? `fail counted (${failure.fails}/${FAR_LAVA_FAIL_LIMIT})`
+              : `no fail (${failure.fails}/${FAR_LAVA_FAIL_LIMIT})`;
+          ctx.log?.(`[pool] far beacon ${beacon.key} lateral flank ${hop.deg}° moved ${Math.round(movedFromAt)}m without closing the lake — ${outcome}`);
           return acted(
-            `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: lateral flank to ${hop.x},${hop.y},${hop.z} moved ${Math.round(movedFromAt)}m (${Math.round(left)}m left)${failure.ban ? " — mirror banned after a useless flank streak" : " — no fail counted"}`,
+            `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: lateral flank to ${hop.x},${hop.y},${hop.z} moved ${Math.round(movedFromAt)}m (${Math.round(left)}m left)${failure.ban ? " — mirror banned after a useless flank streak" : counted ? ` — fail counted (${failure.fails}/${FAR_LAVA_FAIL_LIMIT})` : " — no fail counted"}`,
             { reason: "seek-lava-pool" }
           );
         }
@@ -4454,7 +4663,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // never a ±1m nudge on the same blocked line.
         beacon.lateralStreak = 0;
         noteScoutHopArea(course, hop);
-        noteBeaconRayBan(course, at, hop.deg);
+        noteBeaconRayBan(course, at, hop.deg, beacon.key);
         const failure = noteBeaconFails(state, beacon);
         ctx.log?.(`[pool] far beacon ${beacon.key} hop ${hop.x},${hop.y},${hop.z} failed (${result?.message || "no route"}) ${failure.fails}/${FAR_LAVA_FAIL_LIMIT}${failure.ban ? " — banned" : " — flanking"}`);
         lastMessage = `lava beacon hop ${hop.x},${hop.y},${hop.z} blocked: ${result?.message || "no route"}`;
@@ -4546,7 +4755,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     if (reached) {
       noteScoutReached(course, goal);
       noteCover(course, afterScout.x, afterScout.z);
-      noteSweepArrived(course, afterScout);
+      noteSweepArrived(course, afterScout, bot);
       state._portalScoutStuck = 0;
       turnScoutHeading(course, { failed: false });
       state._portalScout = {
@@ -4581,7 +4790,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     const timedOutWithMove = result?.reason === "pathfinder_timeout" && movedDist >= 2;
     if (movedDist >= SCOUT_PROGRESS_MIN || timedOutWithMove) {
       noteCover(course, afterScout.x, afterScout.z);
-      noteSweepArrived(course, afterScout);
+      noteSweepArrived(course, afterScout, bot);
       state._portalScoutStuck = 0;
       turnScoutHeading(course, { failed: false });
       state._portalScout = {
@@ -4647,7 +4856,9 @@ export function createOverworldPortalStage(deps = {}) {
     },
     async step(bot, ctx) {
       if (isNetherDimension(bot)) return done("already in the_nether", { phase: "nether", milestone: "PORTAL" });
-      const stepCtx = { ...ctx, castPortalLavaMold: castPortal };
+      // m2j5: one budget object per portal stage beat, threaded through the
+      // mold approach, the ascent, the seek hop and any hurt retreat.
+      const stepCtx = { ...ctx, castPortalLavaMold: castPortal, gotoBudget: { count: 0, max: 2 } };
       // m2j3: one 48m nether_portal scan per step. Its positions are handed to
       // enterLitPortal so the entry does not repeat the same blockAt walk.
       const litPortals = portalPositions(bot, 48);
@@ -4719,13 +4930,13 @@ export function createOverworldPortalStage(deps = {}) {
       const meSurface = posOf(bot?.entity?.position);
       // The kit is a surface contract. Underground the ascent owns the beat;
       // gathering/crafting here would spend the climb budget in the cave.
-      if (needsSurfaceAscent(bot, meSurface)) return await seekLavaStep(bot, stepCtx);
+      if (needsSurfaceAscent(bot, meSurface)) return await seekLavaStep(bot, stepCtx, { gotoBudget: stepCtx.gotoBudget });
       const pick = await ensurePortalPickaxe(bot, stepCtx, { onSurface: skyExit(bot, meSurface) });
       if (pick) return pick;
       const prep = await prepareCastKit(bot, stepCtx);
       if (prep.result) return prep.result;
       if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
-      return await seekLavaStep(bot, stepCtx);
+      return await seekLavaStep(bot, stepCtx, { gotoBudget: stepCtx.gotoBudget });
     },
   });
 }
