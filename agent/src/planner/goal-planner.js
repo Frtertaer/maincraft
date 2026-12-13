@@ -1356,14 +1356,25 @@ export class UtilityGoalPlanner {
   _trackMigratedHold(module, bot) {
     const sig = this._waitSignature(bot);
     const prev = this._migratedHoldAnchor;
-    const moved = prev ? Math.hypot(sig.x - prev.x, sig.y - prev.y, sig.z - prev.z) : Infinity;
-    if (!prev || prev.moduleId !== module.id || moved >= FORCED_TUNNEL_PROGRESS_METERS) {
+    const episode = prev && prev.moduleId === module.id ? prev : null;
+    // m2k5: a fall is not progress. Run #18D climbed to y=58, slid back to
+    // y=55 inside the same stair and the 3m "move" reset the counter every
+    // time, so the third stationary hold never arrived and the forced
+    // relocation could never fire. Only a new high-water mark counts as
+    // ascent progress, and a lateral move only counts at that altitude.
+    const climbed = !episode || sig.y > Number(episode.maxY) + 1;
+    const levelMove =
+      !!episode &&
+      sig.y >= Number(episode.maxY) - 1 &&
+      Math.hypot(sig.x - episode.x, sig.z - episode.z) >= FORCED_TUNNEL_PROGRESS_METERS;
+    if (climbed || levelMove) {
       this._migratedHolds = 1;
-      this._migratedHoldAnchor = { moduleId: module.id, x: sig.x, y: sig.y, z: sig.z };
-      return { count: this._migratedHolds, moved, x: sig.x, y: sig.y, z: sig.z };
+      this._migratedHoldAnchor = { moduleId: module.id, x: sig.x, y: sig.y, z: sig.z, maxY: sig.y };
+      return { count: this._migratedHolds, moved: climbed ? Infinity : 0, x: sig.x, y: sig.y, z: sig.z };
     }
+    episode.maxY = Math.max(Number(episode.maxY) || sig.y, sig.y);
     this._migratedHolds += 1;
-    return { count: this._migratedHolds, moved, x: sig.x, y: sig.y, z: sig.z };
+    return { count: this._migratedHolds, moved: 0, x: sig.x, y: sig.y, z: sig.z };
   }
 
   _forceMigratedRelocate(module, now, state, hold) {

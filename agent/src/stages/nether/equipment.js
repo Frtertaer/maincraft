@@ -2,7 +2,7 @@ import { Vec3 } from "vec3";
 import { executeAction, isWaterSource } from "../../actions.js";
 import { armorPoints, ironFuelPick } from "../../insurance.js";
 import { controlled } from "../../planner/control.js";
-import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
+import { acted, blocked, done, waiting, yielded, STAGE_STATUS } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid } from "../overworld/ascent.js";
 
@@ -41,6 +41,14 @@ export const PORTAL_SUPPLY_MIN = Object.freeze({
   buckets: 1,
   coal: 5,
 });
+// m2k5: once the ready kit is already in the bag one log (4 planks) pays for
+// the bench and the sticks. Run #18D held exactly that and still treated the
+// missing 1.5 plank-equivalents as a reason to stop climbing at y=58.
+export const PORTAL_SUPPLY_READY_WOOD_UNITS = 4;
+// m2k5: two whole stone picks (>= 180 uses) carry the climb and the nether
+// entry; a third pick is never worth a log. Run #18D crafted twelve of them.
+export const STONE_PICK_HARD_CAP = 3;
+export const STONE_PICK_HARD_CAP_USES = 180;
 export const STONE_PICK_NETHER_USES = PORTAL_SUPPLY_MIN.stonePickNetherUses;
 export const STONE_PICK_ASCENT_USES = PORTAL_SUPPLY_MIN.stonePickAscentUses;
 export const IRON_PICK_RESERVE_USES = PORTAL_SUPPLY_MIN.ironPickUses;
@@ -215,7 +223,19 @@ export function portalSupplyDeficits(bot, snapshot) {
   if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
   if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickNetherUses) missing.push("stone_pickaxe");
   else if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickAscentUses) ascentMissing.push("stone_pickaxe_reserve");
-  if (woodEquiv < PORTAL_SUPPLY_MIN.woodUnits) missing.push("wood");
+  // m2k5: the wood floor follows the kit. With a bench, the full armor, a
+  // shield, the iron pick and the lighter already carried, one log is a real
+  // reserve — demanding two logs turned the #18D surface exit into a phantom
+  // 1.5-plank deficit that outranked the climb.
+  const kitReady =
+    craftingTables >= PORTAL_SUPPLY_MIN.craftingTables &&
+    armor >= PORTAL_SUPPLY_MIN.armor &&
+    strongPieces >= PORTAL_SUPPLY_MIN.strongArmorPieces &&
+    shield &&
+    ironPickUses >= PORTAL_SUPPLY_MIN.ironPickUses &&
+    lighter;
+  const woodFloor = kitReady ? PORTAL_SUPPLY_READY_WOOD_UNITS : PORTAL_SUPPLY_MIN.woodUnits;
+  if (woodEquiv < woodFloor) missing.push("wood");
   if (sticks < PORTAL_SUPPLY_MIN.sticks) missing.push("sticks");
   if (craftingTables < PORTAL_SUPPLY_MIN.craftingTables) missing.push("crafting_table");
   if (cobble < PORTAL_SUPPLY_MIN.cobblestone) missing.push("cobblestone");
@@ -238,6 +258,8 @@ export function portalSupplyDeficits(bot, snapshot) {
     planks,
     woodUnits,
     woodEquiv,
+    woodFloor,
+    kitReady,
     sticks,
     craftingTables,
     cobble,
@@ -5509,6 +5531,16 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   } else if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) {
     return null;
   }
+  // m2k5: the reserve is a floor, never a recipe. Two whole stone picks
+  // (>= 180 uses) or any third working pick already carry the climb, so the
+  // shortage can no longer eat the last log: #18D crafted twelve picks on five
+  // separate beats, each pair costing the wood the exit was waiting for.
+  const stonePicks = inventoryItems(bot).filter(
+    (entry) => normalizeName(entry?.name) === "stone_pickaxe" && pickRemainingUses(entry) > 0
+  );
+  if (stonePicks.length >= STONE_PICK_HARD_CAP) return null;
+  const stoneUses = stonePicks.reduce((sum, entry) => sum + pickRemainingUses(entry), 0);
+  if (stonePicks.length >= 2 && stoneUses >= STONE_PICK_HARD_CAP_USES) return null;
   if (!stonePickCraftPossible(bot)) return null;
   const craftOptions = { depth: Math.max(0, Number(depth) || 0) + 1 };
   const wantedPicks = exactCount != null
@@ -5893,27 +5925,88 @@ export async function supplyStairClimb(bot, ctx, maxLifts = SUPPLY_CLIMB_LIFTS) 
 // when it makes no progress at a cell (the Run #7 pocket), the local stair
 // owns the next beat and the cell is remembered so the same dead end is not
 // asked again and again.
-async function ascendForSupply(bot, ctx) {
-  let ascendToSurface = null;
+let portalAscentApi = null;
+async function portalAscentModule() {
+  if (portalAscentApi) return portalAscentApi;
   try {
-    ({ ascendToSurface } = await import("../overworld/portal.js"));
+    portalAscentApi = await import("../overworld/portal.js");
   } catch {
-    return null;
+    portalAscentApi = {};
   }
-  if (typeof ascendToSurface !== "function") return null;
+  return portalAscentApi;
+}
+
+// m2k5: `y >= 55` is not the surface. Run #18D stood in a water pocket at
+// 127,58,153 under a stone lid, counted itself "on the surface", scouted wood it
+// could never reach and never climbed the last five blocks. Only the portal
+// stage's dry open-sky read may answer this question.
+export async function supplySkyOpen(bot) {
+  const feet = bot?.entity?.position;
+  if (!feet) return false;
+  const api = await portalAscentModule();
+  if (typeof api.skyExit !== "function") return false;
+  try {
+    return api.skyExit(bot, feet) === true;
+  } catch {
+    return false;
+  }
+}
+
+// m2k5: a stationary supply oscillation is the same deadlock as a stationary
+// tunnel. Turning the stair, dropping the 10-minute cell bans and rebuilding
+// the portal ascent plan is what lets the beat try a different heading instead
+// of repeating the refused column forever.
+function rotateSupplyClimb(state) {
+  if (!state || typeof state !== "object") return;
+  state._supplyClimbDir = ((Number(state._supplyClimbDir) || 0) + 1) % ASCENT_DIRS.length;
+  const blocked = supplyClimbBlockedCells(state);
+  for (const key of Object.keys(blocked)) delete blocked[key];
+  // Plan 0 is "trail": the dry corridor is right after an aquifer retreat and
+  // wrong for a stuck ascent, so the rotation starts the column/stair plans.
+  const mem = state._portalAscentMemory;
+  if (mem && typeof mem === "object") {
+    mem.planIndex = 1;
+    mem.plan = "column";
+    mem.noProgress = 0;
+    mem.exhausted = false;
+    mem.visitedEdges = {};
+    mem.lastEdge = null;
+  }
+  delete state._portalAscentColumn;
+  delete state._portalAscentVisited;
+  state._supplyAscentStall = 0;
+}
+
+function noteSupplyAscentStall(state, result) {
+  if (!state || typeof state !== "object") return 0;
+  const rose = Number(result?.rise) || 0;
+  state._supplyAscentStall = rose > 0 ? 0 : Math.max(0, Number(state._supplyAscentStall) || 0) + 1;
+  return state._supplyAscentStall;
+}
+
+async function ascendForSupply(bot, ctx) {
+  const api = await portalAscentModule();
+  if (typeof api.ascendToSurface !== "function") return null;
   const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  // The planner forces a relocation for any stationary module, not only the
+  // iron tunnel; a supply beat consumes it by choosing a new way up.
+  if (forcedTunnelRelocateRequested(ctx)) {
+    clearForcedTunnelRelocate(ctx);
+    rotateSupplyClimb(state);
+  }
   const blocked = supplyClimbBlockedCells(state);
   const key = supplyClimbKey(flooredEntityPosition(bot?.entity?.position));
 
   // A blocked cell skips the portal ascent's 20s column/stair/pillar cycle:
   // that cycle is exactly the 35-repeat loop, and the stair below already
   // proved the heading cannot bridge out.
-  const up = key && blocked[key] ? null : await ascendToSurface(bot, ctx, 8);
+  const up = key && blocked[key] ? null : await api.ascendToSurface(bot, ctx, 8);
   if (up?.recovery) return up.recovery;
   if (/^surface/.test(String(up?.message || ""))) {
     return acted(`surfaced for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
   }
   if (up?.ok) {
+    noteSupplyAscentStall(state, up);
     return acted(`surfacing for the portal supply: ${up.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
   }
 
@@ -5922,9 +6015,13 @@ async function ascendForSupply(bot, ctx) {
     return acted(`surfaced for the portal supply: ${climb.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
   }
   if (climb.rise > 0) {
+    noteSupplyAscentStall(state, climb);
     return acted(`surfacing for the portal supply: ${climb.message}`, { phase: "nether_prep", reason: "supply-surface-ascent" });
   }
   if (key) blocked[key] = Date.now() + SUPPLY_CLIMB_BLOCKED_MS;
+  // Two empty ascents mean the heading is wrong, not that the wood will
+  // appear: turn the stair and forget the poisoned plan before the next beat.
+  if (noteSupplyAscentStall(state, climb) >= 2) rotateSupplyClimb(state);
   return waiting(`surface ascent for the portal supply blocked: ${climb.message}${up?.message ? `; ${up.message}` : ""}`, {
     phase: "nether_prep",
     reason: "supply-ascent-blocked",
@@ -5964,7 +6061,10 @@ async function shiftForSupplyScout(bot, ctx, label) {
 async function portalSupplyRecoveryStep(bot, ctx, supply) {
   if (!supply || supply.ready) return null;
   const snapshot = ctx.snapshot;
-  const onSurface = Number(bot?.entity?.position?.y) >= 55;
+  // m2k5: the surface is a real open-sky column, not a Y threshold. #18D stood
+  // five blocks under the lid at y=58, counted itself "on the surface" and
+  // scouted wood it could never reach while the exit stayed shut.
+  const onSurface = await supplySkyOpen(bot);
 
   if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
     const ingots = count(snapshot, bot, "iron_ingot");
@@ -6013,19 +6113,29 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
   }
 
   const woodEquiv = Number.isFinite(Number(supply.woodEquiv)) ? Number(supply.woodEquiv) : supply.woodUnits;
-  if (woodEquiv < PORTAL_SUPPLY_MIN.woodUnits) {
+  const woodFloor = Number.isFinite(Number(supply.woodFloor)) ? Number(supply.woodFloor) : PORTAL_SUPPLY_MIN.woodUnits;
+  if (woodEquiv < woodFloor) {
     if (onSurface) {
       const gathered = await gatherSurfaceLogs(bot, ctx, 3);
       if (gathered) return gathered;
       const shifted = await shiftForSupplyScout(bot, ctx, "wood");
       if (shifted) return shifted;
-    } else {
-      const up = await ascendForSupply(bot, ctx);
-      if (up) return up;
+      return waiting(`wood reserve ${woodEquiv}/${woodFloor} planks-equivalent`, {
+        phase: "nether_prep",
+        reason: "supply-wood",
+      });
     }
-    return waiting(`wood reserve ${woodEquiv}/${PORTAL_SUPPLY_MIN.woodUnits} planks-equivalent`, {
+    // Underground there is no tree to fetch: every beat must add height or at
+    // least leave the cell the ascent refuses. Reporting `waiting` here is the
+    // #18D paralysis that armed the same route cooldown 27 times.
+    const up = await ascendForSupply(bot, ctx);
+    if (up && up.status !== STAGE_STATUS.WAITING) return up;
+    const shifted = await shiftForSupplyScout(bot, ctx, "wood");
+    if (shifted) return shifted;
+    if (up) return up;
+    return blocked("underground wood reserve and the ascent out is blocked", {
       phase: "nether_prep",
-      reason: "supply-wood",
+      reason: "supply-ascent-blocked",
     });
   }
 
