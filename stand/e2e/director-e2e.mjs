@@ -360,27 +360,40 @@ async function main() {
   const planMs = p2 ? Date.now() - tP1 : null;
   metrics.terrainPlanMs = planMs;
   check("срез рельефа без изменений перечитывается по плану (~10 с)", planMs && planMs >= 7000, { p1, p2, planMs });
-  // сразу после планового среза бот меняет блок: Директор перечитывает срез раньше следующего планового
-  const c0 = (await dh())?.counts ?? {};
-  const tTouch = Date.now();
-  const touch = await touchTerrain(bot);
-  touch.ms = Date.now() - tTouch;
-  metrics.touch = touch;
-  check("бот меняет блок рядом с собой (ставит или ломает)", touch.how, touch);
-  if (touch.how) {
+  // сразу после планового среза бот меняет блок: Директор перечитывает срез раньше следующего планового.
+  // Время — от изменения блока (placeBlock ждёт ответа сервера и может занять секунды, если мешает моб);
+  // если изменение заняло так долго, что плановый срез уже близко, попытка повторяется после него.
+  let after = p2;
+  for (let attempt = 1; after && attempt <= 3; attempt++) {
+    const tP = Date.now();
+    const c0 = (await dh())?.counts ?? {};
+    const touch = await touchTerrain(bot);
+    const tPlaced = Date.now();
+    touch.ms = tPlaced - tP;
+    touch.attempt = attempt;
+    metrics.touch = touch;
+    if (!touch.how) {
+      check("бот меняет блок рядом с собой (ставит или ломает)", false, touch);
+      break;
+    }
+    if (tPlaced - tP > 6500 && attempt < 3) {
+      after = await nextTerrain(await terrainCount(), 15000);
+      continue;
+    }
+    check("бот меняет блок рядом с собой (ставит или ломает)", true);
     const [x, y, z] = touch.at.replace(/[()\s]/g, "").split(",").map(Number);
     const want = touch.how === "place" ? "minecraft:stone" : "minecraft:air";
     const line = await consoleAsk(`execute if block ${x} ${y} ${z} ${want}`, /Test passed|Test failed/);
     check(`консоль Paper: блок ${touch.how === "place" ? "поставлен" : "сломан"} на сервере`, line && /Test passed/.test(line), { line, at: touch.at });
-  }
-  if (p2 && touch.how) {
-    const reread = await nextTerrain(p2, 7000);
-    const ms = Date.now() - tTouch;
+    // плановый срез придёт через 10 с после прошлого; реакция на блок — раньше, за ~1,5–2 с
+    const budget = Math.min(4000, tP + 9000 - Date.now());
+    const reread = await nextTerrain(after, Math.max(0, budget));
     const c1 = (await dh())?.counts ?? {};
-    const diag = { p2, now: await terrainCount(), ms, frames: (c1.frames ?? 0) - (c0.frames ?? 0), acked: (c1.acked ?? 0) - (c0.acked ?? 0) };
+    const diag = { after, now: await terrainCount(), fromChangeMs: Date.now() - tPlaced, fromPlanMs: Date.now() - tP, budget, frames: (c1.frames ?? 0) - (c0.frames ?? 0) };
     metrics.dirty = diag;
-    if (reread) metrics.dirtyToTerrainMs = ms;
-    check("блок изменён → срез перечитан раньше планового (< 7 с от изменения)", reread && ms < 7000, diag);
+    if (reread) metrics.dirtyToTerrainMs = diag.fromChangeMs;
+    check("блок изменён → срез перечитан раньше планового (до 4 с после изменения, план — 10 с)", reread, diag);
+    break;
   }
   // 6б. смерти: убить всех мобов командой — Директор видит mob_died и вызывает новых
   const s0 = (await dh())?.director?.stats ?? {};
