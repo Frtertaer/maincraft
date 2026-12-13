@@ -2297,7 +2297,7 @@ function overworldPortalKitBot(extraInventory = []) {
     armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
     offhand: item("shield"),
     inventory: [
-      item("iron_pickaxe"),
+      item("iron_pickaxe", 1, { durabilityUsed: 0 }),
       item("stone_pickaxe"),
       item("bucket"),
       item("water_bucket"),
@@ -8916,7 +8916,8 @@ test("m2j a loaded 80m surface lava mirror is found by the far beacon and walked
   assert.ok(state._portalPoolChoice, "the near 48m pool scan accepts the same loaded lake");
   const iron = bot.inventory.items().find((it) => it.name === "iron_pickaxe");
   assert.ok(iron, "the reserved iron pickaxe is still in the bag");
-  assert.equal(Number(iron.durabilityUsed) || 0, 0, "the reserved iron pickaxe keeps zero wear");
+  assert.strictEqual(typeof iron.durabilityUsed, "number", "the fixture really carries a durability counter");
+  assert.strictEqual(iron.durabilityUsed, 0, "the reserved iron pickaxe keeps zero wear");
 });
 
 // m2j regression 2 — m1z must hold on the far scan too: a cave mirror 80m out
@@ -9199,6 +9200,12 @@ test("m2j2 the direct chunk scan finds the 80m mirror and the diagonal 90.5m mir
   flatLavaLake(world, 62, 62); // diagonal 4x4 centred on 64,64: ~90.5m
   const { bot, blockAtCalls } = chunkScanBot(world);
   const me = bot.entity.position;
+  // Untimed JIT warmup on a separate bot: the measured bot below still starts
+  // its own scan at call 0, and no measured call is dropped.
+  const warm = chunkScanBot(world).bot;
+  fullFarScan(warm, warm.entity.position);
+  const warm2 = chunkScanBot(world).bot;
+  fullFarScan(warm2, warm2.entity.position);
 
   const timings = [];
   for (let i = 0; i < 3; i += 1) {
@@ -9269,7 +9276,7 @@ const { createRequire } = require("node:module");
     };
     const timings = [];
     let last = null;
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 160; i += 1) {
       // A 10ms pause separates the CPU bursts; the host also runs a Paper JVM.
       await new Promise((resolve) => setTimeout(resolve, 10));
       const t0 = performance.now();
@@ -9286,6 +9293,11 @@ const { createRequire } = require("node:module");
     }
     return columns;
   };
+  // Untimed JIT/registry warmup on the same 64-chunk mirror shape: the measured
+  // series below still starts at call 0 with a fresh bot and every recorded
+  // call is honest. Without it V8 tiering compiles the hot source loop inside
+  // the first measured slices.
+  await scan(square(-4, 8, () => mirror(source)));
   const mirror64 = await scan(square(-4, 8, () => mirror(source)));
   const mirror225 = await scan(square(-7, 15, () => mirror(source)));
   const flowing = source + 1;
@@ -9309,18 +9321,17 @@ const runLavaScanWorker = () => new Promise((resolve, reject) => {
     if (code !== 0) reject(new Error(`lava scan worker exited with ${code}`));
   });
 });
-test("m2j3 the hard scan budget holds on 64/225-chunk solid mirrors and the cursor reaches the diagonal lake", async () => {
-  // The host shares 8 cores with a Paper JVM and other sessions, so a measured
-  // call can be descheduled mid-scan. An algorithmic overrun (the old
-  // 190-416ms pass) would reproduce on every attempt; a scheduling hit does
-  // not, so the measurement is retried a bounded number of times.
-  let results = null;
-  let lastMax = Infinity;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    results = await runLavaScanWorker();
-    lastMax = Math.max(...[results.mirror64, results.mirror225, results.cursor].flatMap((result) => result.timings));
-    if (lastMax < 25) break;
-  }
+test("m2j4 the hard scan budget holds on 64/225-chunk solid mirrors and the cursor reaches the diagonal lake", async () => {
+  // One honest series: no retry that silently drops an over-budget run. Every
+  // measured call of every map must stay under the audit's 25ms ceiling.
+  const results = await runLavaScanWorker();
+  const seriesMax = Math.max(
+    ...[results.mirror64, results.mirror225, results.cursor].flatMap((result) => result.timings)
+  );
+  const seriesSummary = Object.fromEntries(
+    Object.entries(results).map(([label, result]) => [label, result.timings.map((ms) => Number(ms.toFixed(2)))])
+  );
+  assert.ok(seriesMax < 25, `the honest series max stays under 25ms, got ${seriesMax.toFixed(2)}ms: ${JSON.stringify(seriesSummary)}`);
   for (const [label, result, expected] of [
     ["64", results.mirror64, null],
     ["225", results.mirror225, null],
@@ -9328,7 +9339,7 @@ test("m2j3 the hard scan budget holds on 64/225-chunk solid mirrors and the curs
   ]) {
     const timed = result.timings.map((ms) => ms.toFixed(2));
     assert.ok(result.timings.every((ms) => ms < 25), `${label}-chunk scan: every call stays under 25ms: ${timed}`);
-    assert.equal(result.complete, true, `${label}-chunk scan completes within 40 calls: ${timed}`);
+    assert.equal(result.complete, true, `${label}-chunk scan completes within 160 calls: ${timed}`);
     assert.ok(result.candidates.length >= 1, `${label}-chunk scan finds its mirror: ${JSON.stringify(result.candidates)}`);
     if (expected) {
       const diagonal = result.candidates.find((candidate) => Math.hypot(candidate.x, candidate.z) > 89 && Math.hypot(candidate.x, candidate.z) < 93);
@@ -9365,15 +9376,28 @@ test("m2j2 the far scan rejects a y=29 open pool and a 10-source chain at 6m spa
 test("m2j3 log/stone/+65 roofs reject every source and a (2,2) chain never clusters", () => {
   const registry = prismarineRegistryFactory("1.21.1");
   const world = chunkWorld(registry);
-  // Roof A: oak_log + stone over the mirror, direct skyLight 0.
+  // Roof A: oak_log + stone over the mirror, direct skyLight 0. prismarine-chunk
+  // keeps a zero-only light buffer null (`setSkyLight(...,0)` on a null section
+  // returns early), so first materialize the section with a lit cell at y=70,
+  // then write the real 0 above the roof. The assertions below prove the
+  // strict-sky branch is exercised on a non-empty real light buffer, not on a
+  // missing section.
   for (let x = 0; x <= 3; x += 1) {
     for (let z = 40; z <= 43; z += 1) {
       world.setBlock(x, 63, z, "lava");
       world.setBlock(x, 64, z, "oak_log");
       world.setBlock(x, 65, z, "stone");
+      world.setSky(x, 70, z, 15);
       world.setSky(x, 64, z, 0);
     }
   }
+  const roofColumn = world.getColumn(0, 2);
+  assert.ok(roofColumn?.skyLightSections?.[9], "the roof column really holds a skyLight section");
+  assert.strictEqual(
+    roofColumn.getSkyLight(new Vec3(0, 64, 40 - 2 * 16)),
+    0,
+    "the prismarine-chunk buffer really stores skyLight 0 above the source"
+  );
   // Roof B: the same log+stone roof with no light data at all.
   for (let x = 20; x <= 23; x += 1) {
     for (let z = 40; z <= 43; z += 1) {
@@ -9632,7 +9656,9 @@ test("m2j2 a refused beacon hop is remembered and the next attempt flanks instea
     gotos.push({ x: action.x, y: action.y, z: action.z });
     return { ok: false, message: "no path" }; // the seam at (0,64,18)
   };
-  const state = {};
+  const seed = fullFarScan(bot, bot.entity.position).candidates[0];
+  assert.ok(seed, "the 80m mirror is beaconed before the refusal beats");
+  const state = { _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() } };
   const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction, { log: (line) => logs.push(line) });
   assert.equal(gotos.length <= 2, true, `at most two goto attempts per beat: ${JSON.stringify(gotos)}`);
   assert.equal(gotos.length, 2, `the refused hop is retried once as a flank: ${JSON.stringify(gotos)}`);
@@ -9701,7 +9727,12 @@ test("m2j2 m2i on the beacon route: damage with no visible attacker bans no bear
     bot.health = Number(bot.health) - 1.5;
     return { ok: false, message: "pathfinder cancelled by damage" };
   };
-  const state = {};
+  // Seed the beacon from a completed scan: this test owns the m2i damage
+  // handling on the beacon route, while the cursor pick itself is covered by
+  // the scan tests above.
+  const seed = fullFarScan(bot, bot.entity.position).candidates[0];
+  assert.ok(seed, "the 80m mirror is beaconed before the damage beats");
+  const state = { _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() } };
   const stage = createOverworldPortalStage();
   const messages = [];
   for (let beat = 0; beat < 3; beat += 1) {
@@ -9777,7 +9808,11 @@ test("m2j3 a hurt on the 2nd beacon goto never launches a 3rd goto and a moved t
     state._portalLavaCourse?.hopAreas?.some((area) => area.x === interrupted.x && area.z === interrupted.z),
     `the hurt hop bans its whole bubble: ${JSON.stringify(state._portalLavaCourse?.hopAreas)}`
   );
-  assert.ok(Number(state._portalLavaCourse?.beaconRay?.until) > Date.now(), "the direct approach ray is banned");
+  const beaconRays = state._portalLavaCourse?.beaconRays || [];
+  assert.ok(
+    beaconRays.some((ray) => Math.abs(Number(ray.deg)) < 1 && Number(ray.until) > Date.now()),
+    `the direct approach ray is banned: ${JSON.stringify(beaconRays)}`
+  );
 
   // Part B: a pathfinder timeout that moved the body 4m sideways is progress,
   // not a retry trigger — exactly one goto in the beat.
@@ -9803,27 +9838,45 @@ test("m2j3 a hurt on the 2nd beacon goto never launches a 3rd goto and a moved t
   assert.ok(state2._portalLavaBeacon, "the timeout does not ban the beacon");
 });
 
-// m2j3 P1 #4 offline proof on the real mineflayer-pathfinder (canDig=false):
-// a sealed wall around the direct hop makes (0,64,18) AND its ±1 nudges noPath,
-// while the ±9 flanks are real pathfielder successes. The stage must not walk
-// the blocked ray twice: the first goto is the direct cell, the second is the
-// real flank, and the mirror is never banned.
-test("m2j3 the real mineflayer-pathfinder rejects the direct hop and its ±1 nudges, and the stage takes the flank", async () => {
+// m2j4 P1 #4 offline proof on the real mineflayer-pathfinder (canDig=false):
+// an asymmetric wall — the direct hop (0,64,18), its ±1 nudges and the left
+// flank (-9,64,16) are noPath, while the right flank (9,61,16), three blocks
+// lower in a pit, is a real success. Beat 1 accumulates BOTH banned rays (0°
+// and the left flank); beat 2 must go straight to the right flank, never
+// re-walk 0°, and the mirror must never be banned.
+test("m2j4 the real pathfinder seals the direct hop and the left flank, and beat 2 takes the right flank", async () => {
   const registry = prismarineRegistryFactory("1.21.1");
   const pathWorld = chunkWorld(registry);
   for (let x = -14; x <= 14; x += 1) {
     for (let z = -6; z <= 26; z += 1) pathWorld.setBlock(x, 63, z, "stone");
   }
   // A sealed 7x7 wall box around (0,64,18): the direct cell and both ±1 nudges
-  // are inside it, the ±9 flanks are outside on open ground.
+  // are inside it.
   for (let x = -3; x <= 3; x += 1) {
     for (let z = 15; z <= 21; z += 1) {
       if (Math.abs(x) !== 3 && Math.abs(z - 18) !== 3) continue;
       for (let y = 64; y <= 66; y += 1) pathWorld.setBlock(x, y, z, "stone");
     }
   }
+  // The left flank (-9,64,16) is sealed by the same style of wall box.
+  for (let x = -12; x <= -6; x += 1) {
+    for (let z = 13; z <= 19; z += 1) {
+      if (Math.abs(x + 9) !== 3 && Math.abs(z - 16) !== 3) continue;
+      for (let y = 64; y <= 66; y += 1) pathWorld.setBlock(x, y, z, "stone");
+    }
+  }
+  // The right flank (9,61,16) is a 3-block drop into a dry pit: floor y=60.
+  // The pit extends to z=10 so the shortened 14m hop lands in the same drop
+  // and the 18m flank stays the best approach.
+  for (let x = 7; x <= 11; x += 1) {
+    for (let z = 10; z <= 18; z += 1) {
+      for (let y = 61; y <= 63; y += 1) pathWorld.setBlock(x, y, z, "air");
+      pathWorld.setBlock(x, 60, z, "stone");
+    }
+  }
   const lakeWorld = chunkWorld(registry);
-  flatLavaLake(lakeWorld, 0, 80);
+  // Centroid (-0.5 -> 0, 82): the -30° flank lands on (9,61,16) exactly.
+  flatLavaLake(lakeWorld, -2, 80);
   const bot = overworldPortalKitBot();
   bot.entity.position = new Vec3(0, 64, 0);
   bot.entity.width = 0.6;
@@ -9836,6 +9889,20 @@ test("m2j3 the real mineflayer-pathfinder rejects the direct hop and its ±1 nud
   bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
   bot.world = { getColumn: lakeWorld.getColumn };
   bot.findBlocks = () => [];
+  // The stage's stand projection must see the pit: air at 61..63, floor at 60.
+  const inPit = (x, z) => x >= 7 && x <= 11 && z >= 10 && z <= 18;
+  const flatBlockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const z = Math.floor(p.z);
+    if (inPit(x, z)) {
+      return y <= 60
+        ? { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 }
+        : { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+    }
+    return flatBlockAt(p);
+  };
   const stageBlockAt = bot.blockAt;
   const realBlockAt = (p) => {
     const cx = Math.floor(p.x / 16);
@@ -9850,6 +9917,7 @@ test("m2j3 the real mineflayer-pathfinder rejects the direct hop and its ±1 nud
   // the far-scan pick itself is covered by the beacon tests above.
   const seed = fullFarScan(bot, bot.entity.position).candidates[0];
   assert.ok(seed, "the 80m mirror is scanned before the flank test");
+  assert.equal(seed.key, "0,10", `the seed key is the 8m mirror cell: ${JSON.stringify(seed)}`);
   pathfinder(bot);
   const movements = new Movements(bot);
   movements.canDig = false;
@@ -9878,7 +9946,8 @@ test("m2j3 the real mineflayer-pathfinder rejects the direct hop and its ±1 nud
   assert.equal(pathVerdict(0, 64, 18, 2.5)?.status, "noPath", "the direct hop is sealed off");
   assert.equal(pathVerdict(1, 64, 18, 2.5)?.status, "noPath", "the +1 nudge is sealed off too");
   assert.equal(pathVerdict(-1, 64, 18, 2.5)?.status, "noPath", "the -1 nudge is sealed off too");
-  assert.equal(pathVerdict(9, 64, 16, 2.5)?.status, "success", "the +9 flank has a real canDig=false path");
+  assert.equal(pathVerdict(-9, 64, 16, 2.5)?.status, "noPath", "the left flank is sealed off");
+  assert.equal(pathVerdict(9, 61, 16, 2.5)?.status, "success", "the right flank, three blocks lower, has a real path");
   const gotos = [];
   const executeAction = async (_bot, action) => {
     if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
@@ -9889,15 +9958,42 @@ test("m2j3 the real mineflayer-pathfinder rejects the direct hop and its ±1 nud
     return { ok: true, message: "went" };
   };
   const state = { _portalLavaBeacon: { ...seed, fails: 0, at: Date.now() } };
-  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
-  assert.equal(gotos.length, 2, `the real pathfinder verdicts still cap the beat at two gotos: ${JSON.stringify(gotos)}`);
-  assert.equal(gotos[0].status, "noPath", `the direct ray is refused by the real pathfinder: ${JSON.stringify(gotos[0])}`);
-  assert.equal(gotos[1].status, "success", `the second hop is a real flank path: ${JSON.stringify(gotos[1])}`);
-  const span = Math.hypot(2, 82);
-  const lateral = Math.abs(gotos[1].x * 82 - gotos[1].z * 2) / span;
-  assert.ok(lateral >= 5, `the real flank clears the blocked lane: ${lateral.toFixed(1)}m ${JSON.stringify(gotos[1])}`);
-  assert.ok(state._portalLavaBeacon, "the accepted flank never bans the mirror");
-  assert.match(result.message || "", /lava beacon .*dry hop/, result.message);
+  const stage = createOverworldPortalStage();
+  const first = await runPortalStageStep(stage, bot, state, executeAction);
+  assert.equal(gotos.length, 2, `beat 1 caps at two real gotos: ${JSON.stringify(gotos)}`);
+  assert.deepEqual(
+    gotos.map((goto) => [goto.x, goto.y, goto.z]),
+    [[0, 64, 18], [-9, 64, 16]],
+    `beat 1 walks the direct ray and the left flank: ${JSON.stringify(gotos)}`
+  );
+  assert.equal(gotos.every((goto) => goto.status === "noPath"), true, `both are real noPath verdicts: ${JSON.stringify(gotos)}`);
+  const rays = state._portalLavaCourse?.beaconRays || [];
+  assert.ok(rays.some((ray) => Math.abs(ray.deg) < 1), `the 0° ray is banned: ${JSON.stringify(rays)}`);
+  assert.ok(rays.some((ray) => Math.abs(ray.deg - 30) < 1), `the left-flank ray is banned too: ${JSON.stringify(rays)}`);
+  assert.ok(state._portalLavaBeacon, "two refused hops do not ban the mirror");
+  assert.equal(Number(state._portalLavaBeacon.fails), 2, "both refusals are counted as real fails");
+
+  const gotos2 = [];
+  const execute2 = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    const verdict = pathVerdict(action.x, action.y, action.z, action.range ?? 1);
+    gotos2.push({ x: action.x, y: action.y, z: action.z, status: verdict?.status || "none" });
+    if (verdict?.status !== "success") return { ok: false, message: "no path" };
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  const second = await runPortalStageStep(stage, bot, state, execute2);
+  assert.equal(gotos2.length, 1, `beat 2 goes straight to the remaining flank: ${JSON.stringify(gotos2)}`);
+  assert.deepEqual(
+    [gotos2[0].x, gotos2[0].y, gotos2[0].z, gotos2[0].status],
+    [9, 61, 16, "success"],
+    `beat 2 takes the open right flank: ${JSON.stringify(gotos2)}`
+  );
+  assert.equal(gotos2.some((goto) => goto.x === 0 && goto.z === 18), false, "the 0° cell is not re-walked");
+  assert.ok(state._portalLavaBeacon, "the accepted right flank never bans the mirror");
+  assert.equal(Number(state._portalLavaBeacon.fails), 0, "the accepted flank resets the fail counter");
+  assert.match(second.message || "", /lava beacon .*dry hop/, second.message);
+  assert.ok(first.message, "beat 1 reports its refusal");
 });
 
 test("m2j2 the base 8 sectors are swept before one-way drift, and a threat-banned sector is deferred", async () => {
@@ -10009,25 +10105,28 @@ test("m2j3 base sectors close only on a real <=6m stand, and unloaded/drowned se
     },
   };
   const stage = createOverworldPortalStage();
-  const honest = new Map();
-  for (let beat = 0; beat < 24; beat += 1) {
-    const before = new Set(Object.keys(state._portalLavaCourse.sweep || {}));
+  // m2j4: no 24m-cell credit. Track the actual minimum distance the bot ever
+  // came to each of the eight 28m control points; every one must be <= 6m.
+  const closest = new Map();
+  for (let beat = 0; beat < 48; beat += 1) {
     await runPortalStageStep(stage, bot, state, executeAction);
     const pos = bot.entity.position;
     for (const key of Object.keys(state._portalLavaCourse.sweep || {})) {
-      if (before.has(key) || !key.startsWith("0:")) continue;
+      if (!key.startsWith("0:")) continue;
       const bearing = Number(key.slice(2));
       const angle = bearing * (Math.PI / 4);
       const cx = Math.round(Math.cos(angle) * 28);
       const cz = Math.round(Math.sin(angle) * 28);
-      const nearStand = Math.hypot(pos.x - cx, pos.z - cz) <= 6;
-      const inCell = Math.floor(pos.x / 24) === Math.floor(cx / 24) && Math.floor(pos.z / 24) === Math.floor(cz / 24);
-      honest.set(key, nearStand || inCell);
+      const d = Math.hypot(pos.x - cx, pos.z - cz);
+      closest.set(key, Math.min(closest.get(key) ?? Infinity, d));
     }
     if (Object.keys(state._portalLavaCourse.sweep).filter((key) => key.startsWith("0:")).length >= 8) break;
   }
-  assert.equal(honest.size >= 8, true, `all eight base sectors were marked: ${JSON.stringify([...honest.keys()])}`);
-  assert.equal([...honest.values()].every(Boolean), true, `every base sector was really reached: ${JSON.stringify([...honest])}`);
+  assert.equal(closest.size >= 8, true, `all eight base sectors were marked: ${JSON.stringify([...closest.keys()])}`);
+  const distances = Object.fromEntries([...closest].map(([key, d]) => [key, Number(d.toFixed(2))]));
+  for (const [key, d] of closest) {
+    assert.ok(d <= 6.0 + 1e-6, `base sector ${key} is closed only on a real <=6m stand: ${JSON.stringify(distances)}`);
+  }
 
   // Part B: bearing 1 sits on an unloaded column window, bearing 2 next to a
   // drowned pod. Both are deferred with a TTL and stay out of sweep.
@@ -10065,4 +10164,279 @@ test("m2j3 base sectors close only on a real <=6m stand, and unloaded/drowned se
   assert.equal(Number(course2.sweep["0:1"] || 0), 0, "an unloaded sector is never marked covered");
   assert.ok(Number(course2.sweepDeferred["0:2"]) > Date.now(), `the drowned sector is deferred: ${JSON.stringify(course2.sweepDeferred)}`);
   assert.equal(Number(course2.sweep["0:2"] || 0), 0, "a drowned sector is never marked covered");
+});
+
+test("m2j4 a threat that appears after a sector was selected defers it without a walk or a visit", async () => {
+  const flat = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    return y <= 63
+      ? { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 }
+      : { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+  };
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.blockAt = flat;
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const state = {
+    _portalLavaCourse: {
+      origin: { x: 0, y: 64, z: 0 },
+      anchor: { x: 0, y: 64, z: 0 },
+      ring: 0,
+      slot: 0,
+      heading: 0,
+      stretch: 0,
+      visited: {},
+      failed: {},
+      sectors: {},
+      sweepTarget: { x: 28, y: 64, z: 0, bearing: 0, ring: 0, radius: 28 },
+      threats: { "28,0": { x: 28, z: 0, until: Date.now() + 60000, banned: [] } },
+    },
+  };
+  await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+  const course = state._portalLavaCourse;
+  assert.ok(
+    Number(course.sweepDeferred["0:0"]) > Date.now(),
+    `the pending sector whose threat zone appeared is deferred: ${JSON.stringify(course.sweepDeferred)}`
+  );
+  assert.equal(Number(course.sweep["0:0"] || 0), 0, "the deferred pending sector is never marked visited");
+  assert.equal(
+    gotos.some((goto) => Math.floor(goto.x) === 28 && Math.floor(goto.z) === 0),
+    false,
+    `the bot never steps into the hot pending sector: ${JSON.stringify(gotos)}`
+  );
+  assert.equal(
+    course.sweepTarget === null || course.sweepTarget.bearing !== 0,
+    true,
+    `the hot pending target is dropped: ${JSON.stringify(course.sweepTarget)}`
+  );
+});
+
+test("m2j4 an active beacon whose same-key centre drifts into _portalPoolBans is dropped", async () => {
+  const registry = prismarineRegistryFactory("1.21.1");
+  const world = chunkWorld(registry);
+  // 4x4 lake, centroid (1.5 -> 2, 46.5 -> 47): key 0,6. The ban key 0,4 has
+  // its 8m-grid centre at (0,32); z=47 is inside its 16m radius, z=50 is not.
+  flatLavaLake(world, 0, 45);
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  installPortalWorld(bot);
+  bot.registry = registry;
+  bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
+  bot.world = { getColumn: world.getColumn };
+  bot.findBlocks = () => [];
+  const scanned = fullFarScan(bot, bot.entity.position).candidates[0];
+  assert.ok(scanned, "the lake is scanned before the drift test");
+  assert.equal(scanned.key, "0,6", `the lake key is the same before and after the drift: ${JSON.stringify(scanned)}`);
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+  const seed = { x: scanned.x, y: scanned.y, z: 50, count: scanned.count, key: "0,6", fails: 0, at: Date.now() - 30000 };
+  const state = {
+    _portalLavaBeacon: { ...seed },
+    _portalPoolBans: { "0,4": Date.now() + 60000 },
+  };
+  await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+  assert.equal(
+    Boolean(state._portalLavaBeacon),
+    false,
+    `a centre drifting to z=47 inside the 0,4 ban is dropped: ${JSON.stringify(state._portalLavaBeacon)}`
+  );
+});
+
+test("m2j4 unloading the four lake chunks mid-cursor yields no stale lake at complete=true", () => {
+  const registry = prismarineRegistryFactory("1.21.1");
+  const world = chunkWorld(registry);
+  for (let cx = -7; cx <= 7; cx += 1) {
+    for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+  }
+  const flowing = registry.blocksByName.lava.defaultState + 1;
+  // A flowing-lava palette in every column makes the cursor span many calls.
+  for (let cx = -7; cx <= 7; cx += 1) {
+    for (let cz = -7; cz <= 7; cz += 1) world.setState(cx * 16 + 8, 63, cz * 16 + 8, flowing);
+  }
+  // The lake spans chunks (3,3), (4,3), (3,4), (4,4): 4x4 open sources.
+  for (let x = 62; x <= 65; x += 1) {
+    for (let z = 62; z <= 65; z += 1) {
+      world.setBlock(x, 63, z, "lava");
+      world.setSky(x, 64, z, 15);
+    }
+  }
+  const { bot } = chunkScanBot(world);
+  const me = bot.entity.position;
+  let sawLake = false;
+  for (let call = 0; call < 400; call += 1) {
+    const partial = farSurfaceLavaBeacons(bot, me);
+    if (partial.candidates.some((candidate) => candidate.count >= 8)) {
+      sawLake = true;
+      break;
+    }
+    if (partial.complete) break;
+  }
+  assert.equal(sawLake, true, "the lake sources are accumulated before the chunks unload");
+  for (const key of ["3,3", "4,3", "3,4", "4,4"]) world.columns.delete(key);
+  let final = null;
+  for (let call = 0; call < 800; call += 1) {
+    final = farSurfaceLavaBeacons(bot, me);
+    if (final.complete) break;
+  }
+  assert.equal(final.complete, true, "the cursor really finishes after the unload");
+  assert.equal(final.candidates.length, 0, `no stale lake is emitted after the unload: ${JSON.stringify(final.candidates)}`);
+});
+
+test("m2j4 the portal search is one palette pass with no findBlock and no repeated findBlocks", async () => {
+  const registry = prismarineRegistryFactory("1.21.1");
+  const world = chunkWorld(registry);
+  for (let cx = -7; cx <= 7; cx += 1) {
+    for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+  }
+  const flat = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    return y <= 63
+      ? { name: "stone", boundingBox: "block", position: new Vec3(x, y, z), skyLight: 0 }
+      : { name: "air", boundingBox: "empty", position: new Vec3(x, y, z), skyLight: 15 };
+  };
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  installPortalWorld(bot);
+  bot.registry = registry;
+  bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
+  bot.world = { getColumn: world.getColumn };
+  bot.blockAt = flat;
+  let palettePortalSearches = 0;
+  let paletteFindBlockCalls = 0;
+  bot.findBlocks = (opts = {}) => {
+    if (typeof opts.matching === "function" && opts.matching({ name: "nether_portal", position: null }) === true) {
+      palettePortalSearches += 1;
+    }
+    return [];
+  };
+  bot.findBlock = () => {
+    paletteFindBlockCalls += 1;
+    return null;
+  };
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+  await runPortalStageStep(createOverworldPortalStage(), bot, {}, executeAction);
+  assert.equal(palettePortalSearches, 0, "a section-backed world never calls findBlocks for nether_portal");
+  assert.equal(paletteFindBlockCalls, 0, "findPortalBlock is not used by the step's portal search");
+
+  // Mock worlds without prismarine-chunk: exactly one findBlocks pass, never a
+  // findBlock -> findBlocks chain (the old 606k -> 798k blockAt regression).
+  const mock = overworldPortalKitBot();
+  installPortalWorld(mock);
+  let mockPortalSearches = 0;
+  let mockFindBlockCalls = 0;
+  const mockScan = mock.findBlocks;
+  mock.findBlocks = (opts = {}) => {
+    if (typeof opts.matching === "function" && opts.matching({ name: "nether_portal", position: null }) === true) {
+      mockPortalSearches += 1;
+    }
+    return mockScan(opts);
+  };
+  mock.findBlock = () => {
+    mockFindBlockCalls += 1;
+    return null;
+  };
+  await runPortalStageStep(createOverworldPortalStage(), mock, {}, executeAction);
+  assert.equal(mockPortalSearches, 1, `the fallback scans nether_portal once, got ${mockPortalSearches}`);
+  assert.equal(mockFindBlockCalls, 0, "the fallback never chains findBlock after findBlocks");
+});
+
+test("m2j4 the palette portal scan finds a lit portal on real prismarine-chunk sections with zero findBlocks", async () => {
+  const registry = prismarineRegistryFactory("1.21.1");
+  const world = chunkWorld(registry);
+  for (let cx = -7; cx <= 7; cx += 1) {
+    for (let cz = -7; cz <= 7; cz += 1) world.column(cx, cz);
+  }
+  world.setBlock(0, 64, 0, "nether_portal");
+  world.setBlock(0, 65, 0, "nether_portal");
+  const bot = overworldPortalKitBot();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entity.width = 0.6;
+  bot.entity.height = 1.8;
+  installPortalWorld(bot);
+  bot.registry = registry;
+  bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
+  bot.world = { getColumn: world.getColumn };
+  bot.blockAt = (p) => {
+    const cx = Math.floor(p.x / 16);
+    const cz = Math.floor(p.z / 16);
+    const column = world.getColumn(cx, cz);
+    if (!column) return null;
+    const block = column.getBlock(new Vec3(p.x - cx * 16, p.y, p.z - cz * 16));
+    if (block) block.position = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+    return block;
+  };
+  let portalScans = 0;
+  bot.findBlocks = (opts = {}) => {
+    if (typeof opts.matching === "function" && opts.matching({ name: "nether_portal", position: null }) === true) portalScans += 1;
+    return [];
+  };
+  bot.findBlock = () => {
+    throw new Error("findBlock must not be called when chunk sections are available");
+  };
+  const executeAction = async (_bot, action) => ({ ok: true, message: `${action.type} ok` });
+  const stage = createOverworldPortalStage();
+  setTimeout(() => {
+    bot.game.dimension = "minecraft:the_nether";
+  }, 180);
+  const result = await runPortalStageStep(stage, bot, {}, executeAction, {
+    portalLandingSafe: async () => ({ ok: true, message: "landed" }),
+  });
+  assert.equal(portalScans, 0, "the real section palette finds the portal without findBlocks");
+  assert.equal(bot.game.dimension, "minecraft:the_nether", "the palette hit really fed enterLitPortal");
+  assert.match(result.message || "", /portal crossed/, `the lit portal was entered through the palette hit: ${result.message}`);
+});
+
+test("m2j4 the underground trail branch shares the two-goto budget of one seekLavaStep call", async () => {
+  const keyOf = (x, y, z) => `${x},${y},${z}`;
+  const corridor = new Set();
+  for (let z = 0; z <= 8; z += 1) {
+    corridor.add(keyOf(0, 30, z));
+    corridor.add(keyOf(0, 31, z));
+  }
+  const makeBlock = (name, x, y, z, skyLight = 0) => ({
+    name,
+    boundingBox: name === "air" ? "empty" : "block",
+    position: new Vec3(x, y, z),
+    skyLight,
+  });
+  const bot = makeBot({
+    dimension: "minecraft:overworld",
+    position: [0, 30, 8],
+    inventory: [item("stone_pickaxe"), item("cobblestone", 32), item("cooked_beef", 2)],
+  });
+  bot.blockAt = (pos) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    return corridor.has(keyOf(x, y, z)) ? makeBlock("air", x, y, z) : makeBlock("stone", x, y, z);
+  };
+  bot.findBlocks = () => [];
+  bot.findBlock = () => null;
+  const gotos = [];
+  const executeAction = async (_bot, action) => {
+    if (action.type === "goto") {
+      gotos.push({ x: action.x, y: action.y, z: action.z });
+      bot.entity.position = new Vec3(action.x, action.y, action.z);
+    }
+    return { ok: true, message: `${action.type} ok` };
+  };
+  const trail = [];
+  for (let z = 0; z <= 8; z += 1) trail.push({ x: 0, y: 30, z });
+  const state = { memory: { ironTunnel: { trail } } };
+  const result = await runPortalStageStep(createOverworldPortalStage(), bot, state, executeAction);
+  assert.equal(gotos.length <= 2, true, `the trail walk spends at most two gotos in one beat: ${JSON.stringify(gotos)}`);
+  assert.ok(gotos.length >= 1, `the trail walk really moves the body: ${JSON.stringify(gotos)}`);
+  assert.equal(result.reason, "surface-for-lava-cast", `the trail return closes the beat: ${result.message}`);
 });
