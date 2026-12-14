@@ -185,6 +185,29 @@ function countInventory(bot, name) {
   return total;
 }
 
+// m2k7: the server-side magnet. A real Paper server banks an item only when the
+// player stands inside its pickup box; the test applies the same rule after a
+// real physics walk, never on a bare goto success.
+function pickupNearbyDrops(bot, maxDistance = 1.15) {
+  const feet = bot.entity.position;
+  let picked = 0;
+  for (const [id, entity] of Object.entries(bot.entities || {})) {
+    if (!entity || entity.isValid === false || !entity.position) continue;
+    const distance = Math.hypot(
+      entity.position.x - feet.x,
+      entity.position.y - feet.y,
+      entity.position.z - feet.z
+    );
+    if (distance > maxDistance) continue;
+    const dropped = typeof entity.getDroppedItem === "function" ? entity.getDroppedItem() : null;
+    if (!dropped?.name) continue;
+    addInventoryCount(bot, dropped.name, Number(dropped.count) || 1);
+    delete bot.entities[id];
+    picked += 1;
+  }
+  return picked;
+}
+
 function makeRealBot({ registry, world, position = [0.5, 64, 0.5], inventory = [], armor = {}, offhand = null, dimension = "minecraft:overworld" }) {
   const bot = new EventEmitter();
   const slots = Array(46).fill(null);
@@ -2442,4 +2465,265 @@ test("m2k6 #4 a full bag with three worn picks drops the sub-15-use one and craf
     .items()
     .filter((entry) => entry.name === "stone_pickaxe" && (Number(entry.durabilityUsed) || 0) === 0);
   assert.equal(fresh.length, 1, "the crafted pick is pristine");
+});
+
+// ---------------------------------------------------------------------------
+// m2k7 #1 — live drops inside 1x1 wall alcoves: open the safe ceiling, stand
+// on the drop cell, and bank every raw_iron. One alcove is under gravel: its
+// ceiling is refused, but the neighbouring open alcove is a legal 1.2m magnet.
+// ---------------------------------------------------------------------------
+test("m2k7 #1 a 3-ore wall vein in 1x1 alcoves banks 3/3 raw_iron with zero iron-pick wear", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(116, 130, 26, 34, 90, 101, "stone");
+  world.fill(121, 122, 30, 31, 95, 97, "air");
+  for (const z of [95, 96, 97]) world.setBlock(123, 30, z, "iron_ore");
+  world.setBlock(123, 32, 95, "gravel"); // gravity ceiling over the z=95 alcove head
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [122.5, 30, 96.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  const server = installFakeServer(bot);
+  const strikes = [];
+  server.onBreak = (pos, oldBlock) => {
+    strikes.push(oldBlock?.name);
+    if (oldBlock?.name !== "iron_ore") return;
+    // The drop entity is born inside the freshly opened 1x1 alcove.
+    bot.entities[`m2k7:${pos.x},${pos.y},${pos.z}`] = {
+      name: "item",
+      type: "object",
+      isValid: true,
+      position: new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5),
+      getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+    };
+  };
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.5, maxTicks: 90 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(123, 30, 96) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.reason, "mine-iron-ore", `${result.status}:${result.reason}:${result.message}`);
+  assert.equal(countInventory(bot, "raw_iron"), 3, `all three alcove drops are banked: ${result.message}`);
+  assert.match(result.message, /raw_iron_pickups=3\/3/, result.message);
+  for (const z of [95, 96, 97]) assert.equal(bot.blockAt(new Vec3(123, 30, z))?.name, "air", `ore ${z} is really cut`);
+  assert.equal(bot.blockAt(new Vec3(123, 31, 96))?.name, "air", "the safe 1x1 alcove ceiling is opened");
+  assert.equal(bot.blockAt(new Vec3(123, 31, 95))?.name, "stone", "the gravel-capped alcove head is never undercut");
+  assert.equal(bot.blockAt(new Vec3(123, 32, 95))?.name, "gravel", "the gravity block above it stays in place");
+  assert.equal(strikes.includes("gravel"), false, "no gravity block was cut");
+  assert.equal(server.starts.every((strike) => strike.held === "stone_pickaxe"), true, "the stone pick owns every cut");
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+});
+
+// ---------------------------------------------------------------------------
+// m2k7 #2 — 36/36 bag before the first ore: junk must leave the bag before the
+// strike, never after the drop is already on the floor.
+// ---------------------------------------------------------------------------
+test("m2k7 #2 a full 36/36 bag frees slots before the ore cut and then banks raw_iron", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(116, 130, 26, 34, 90, 101, "stone");
+  world.fill(121, 122, 30, 31, 94, 98, "air");
+  world.setBlock(123, 30, 96, "iron_ore");
+
+  const filler = Array.from({ length: 34 }, () => item(registry, "dirt", 1));
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [122.5, 30, 96.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      ...filler,
+    ],
+  });
+  assert.equal(bot.inventory.slots.filter((entry, idx) => idx >= 9 && idx < 45).every(Boolean), true, "all 36 slots are occupied");
+  const order = [];
+  bot.tossStack = async (stack) => {
+    order.push(`drop:${stack.name}`);
+    bot.inventory.slots[stack.slot] = null;
+  };
+  const server = installFakeServer(bot);
+  server.onBreak = (pos, oldBlock) => {
+    order.push(`break:${oldBlock?.name}`);
+    if (oldBlock?.name !== "iron_ore") return;
+    bot.entities[`m2k7:${pos.x},${pos.y},${pos.z}`] = {
+      name: "item",
+      type: "object",
+      isValid: true,
+      position: new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5),
+      getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+    };
+  };
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.5, maxTicks: 90 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(123, 30, 96) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.reason, "mine-iron-ore", `${result.status}:${result.reason}:${result.message}`);
+  assert.equal(countInventory(bot, "raw_iron"), 1, `the drop is banked after the junk toss: ${result.message}`);
+  const firstDrop = order.findIndex((entry) => entry.startsWith("drop:"));
+  const firstOreBreak = order.findIndex((entry) => entry === "break:iron_ore");
+  assert.ok(firstDrop >= 0, `junk really left the bag: ${order.join(",")}`);
+  assert.ok(firstOreBreak >= 0 && firstDrop < firstOreBreak, `slots are freed before the strike: ${order.join(",")}`);
+  assert.equal(bot.blockAt(new Vec3(123, 30, 96))?.name, "air", "the ore is really cut");
+  assert.equal(server.starts.filter((strike) => strike.held === "stone_pickaxe").length, 2, "one head cut + one ore cut, both stone");
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+});
+
+// ---------------------------------------------------------------------------
+// m2k7 #3 — seed-agnostic heading: the loaded dry vein west of the bot must win
+// the initial bearing over the blind north default.
+// ---------------------------------------------------------------------------
+test("m2k7 #3 the initial tunnel heading follows the loaded dry vein to the west, not blind north", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-34, 34, 0, 33, -18, 18, "stone");
+  world.fill(0, 0, 16, 17, 0, 0, "air");
+  world.setBlock(-20, 16, 0, "iron_ore");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 16, 0.5],
+    inventory: [item(registry, "stone_pickaxe", 1), item(registry, "stone_pickaxe", 1), item(registry, "cooked_beef", 2)],
+  });
+  const server = installFakeServer(bot);
+  server.onBreak = (pos, oldBlock) => {
+    if (oldBlock?.name !== "iron_ore") return;
+    bot.entities[`m2k7:${pos.x},${pos.y},${pos.z}`] = {
+      name: "item",
+      type: "object",
+      isValid: true,
+      position: new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5),
+      getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+    };
+  };
+  const state = {};
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 120 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const timer = setInterval(() => {
+    try {
+      physicsTick(bot, mcData);
+    } catch {
+      /* one tick may race a block update */
+    }
+  }, 20);
+  let result;
+  try {
+    result = await ironTunnelBandStep(bot, run.ctx);
+  } finally {
+    clearInterval(timer);
+  }
+  run.control.release(run.token);
+
+  const memory = state.memory.ironTunnel;
+  assert.equal(memory.dirIndex, 3, `the west vein wins the bearing: ${JSON.stringify({ dir: memory.dirIndex, source: memory.headingSource, msg: result?.message })}`);
+  assert.equal(memory.headingSource, "loaded-veins", "the bearing came from the loaded-vein scan");
+  assert.ok(bot.entity.position.x < -10, `the bot really tunnels west: x=${bot.entity.position.x} (${result?.message})`);
+  assert.ok(bot.entity.position.z > -1 && bot.entity.position.z < 1, `no blind north leg: z=${bot.entity.position.z}`);
+  // After 16 west cells the loaded vein is in the beat's 32m scan; cutting or
+  // refusing its fully encased face is an ore-action detail, not a bearing one.
+  assert.ok(
+    ["tunnel-iron-band", "mine-iron-ore", "iron-ore-unreachable"].includes(result?.reason),
+    `${result?.reason}:${result?.message}`
+  );
+});
+
+// ---------------------------------------------------------------------------
+// m2k7 #4 — compact branch mining: a capped straight leg turns 90 degrees,
+// shifts 4-5 cells and arms the fresh parallel return leg inside the anchor.
+// ---------------------------------------------------------------------------
+test("m2k7 #4 a capped straight leg shifts sideways and turns back instead of running 577 blocks", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-20, 20, 0, 33, -20, 20, "stone");
+  world.fill(0, 0, 16, 17, 0, 0, "air");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 16, 0.5],
+    inventory: [item(registry, "stone_pickaxe", 1), item(registry, "stone_pickaxe", 1), item(registry, "cooked_beef", 2)],
+  });
+  installFakeServer(bot);
+  const state = seedIronTunnelState([{ x: 0, y: 16, z: 0 }]);
+  const memory = state.memory.ironTunnel;
+  memory.dirIndex = 0; // blind default is north; the bound must still fire
+  memory.lastDirIndex = 0;
+  memory.anchor = { x: 0, y: 16, z: 0 };
+  memory.legCells = 50;
+  memory.legDirIndex = 0;
+  memory.legStart = { x: 0, y: 16, z: 0 };
+
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 120 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const timer = setInterval(() => {
+    try {
+      physicsTick(bot, mcData);
+    } catch {
+      /* one tick may race a block update */
+    }
+  }, 20);
+  let result;
+  try {
+    result = await ironTunnelBandStep(bot, run.ctx);
+  } finally {
+    clearInterval(timer);
+  }
+  run.control.release(run.token);
+
+  assert.equal(result?.reason, "branch-iron-band", `${result?.status}:${result?.reason}:${result?.message}`);
+  assert.match(result.message, /shift E \+5m/, result.message);
+  assert.equal(memory.branches, 1, "one branch was executed");
+  assert.equal(memory.legCells, 0, "the capped leg counter is reset");
+  assert.equal(memory.dirIndex, 2, `the fresh branch is armed 180 degrees from north: ${memory.dirIndex}`);
+  assert.ok(bot.entity.position.x > 3.5, `the shift really moved 4-5 cells sideways: x=${bot.entity.position.x}`);
+  assert.ok(Math.abs(bot.entity.position.z + 1.5) <= 1, `only the 2-cell capped leg ran north: z=${bot.entity.position.z}`);
+  assert.ok(
+    Math.hypot(bot.entity.position.x - memory.anchor.x, bot.entity.position.z - memory.anchor.z) < 96,
+    "the branch stays inside the 96-block anchor radius"
+  );
 });

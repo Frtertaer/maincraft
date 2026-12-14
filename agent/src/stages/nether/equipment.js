@@ -676,6 +676,32 @@ const IRON_DROP_VACUUM_RADIUS = 8;
 const DROP_VACUUM_MAX_ATTEMPTS = 4;
 const DROP_VACUUM_FAIL_TTL_MS = 120000;
 const DROP_VACUUM_FAIL_MAX = 128;
+// m2k7: run #18H dug 19 iron_ore and banked only 7 because every drop inside a
+// 1x1 alcove had a stone ceiling and the goto could never stand on its cell.
+// The vein vacuum now walks the live item entities around every dug cell,
+// opens the alcove ceiling with the stone pick and waits one slot window.
+const ORE_DROP_ENTITY_RADIUS = 6;
+const ORE_DROP_REACH = 0.5;
+const ORE_DROP_SLOT_WAIT_MS = 750;
+const ORE_BAG_MIN_FREE_SLOTS = 2;
+const ORE_TARGET_DROP = {
+  iron_ore: "raw_iron",
+  deepslate_iron_ore: "raw_iron",
+  coal_ore: "coal",
+  deepslate_coal_ore: "coal",
+  nether_gold_ore: "raw_gold",
+};
+// m2k7: the #18H tunnel walked a cumulative 577 blocks in 23 minutes, mostly
+// straight legs 40+ cells long with no new raw iron. A straight leg is capped
+// and the driver shifts sideways then returns on a fresh parallel branch.
+const IRON_TUNNEL_LEG_MAX_CELLS = 52;
+const IRON_TUNNEL_ANCHOR_RADIUS = 96;
+const IRON_BRANCH_SHIFT_CELLS = 5;
+const IRON_BRANCH_GRACE_CELLS = 16;
+const IRON_HEADING_SCAN_RADIUS = 32;
+const IRON_HEADING_MIN_Y = 12;
+const IRON_HEADING_MAX_Y = 24;
+const IRON_HEADING_MIN_DISTANCE = 3;
 // m1u: a coal vein one or two blocks behind rock is reached by a short 1x2 step
 // tunnel; anything farther belongs to the iron-band tunnel, never to a loop of
 // canDig=false gotos into rock.
@@ -1901,22 +1927,48 @@ function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_
   return vein;
 }
 
-function dropTargets(bot, origin, itemRe, maxDistance = IRON_DROP_VACUUM_RADIUS) {
+// m2k7: a live item entity is enough to claim a drop even before Paper fills in
+// getDroppedItem; an `object` entity only counts when the metadata names the
+// item, so a boat/minecart in the tunnel is never walked to as raw iron.
+function liveDropEntityItem(entity) {
+  if (!entity || entity.isValid === false) return { item: false, name: null };
+  let dropped = null;
+  try {
+    dropped = typeof entity.getDroppedItem === "function" ? entity.getDroppedItem() : null;
+  } catch {
+    return { item: false, name: null };
+  }
+  const entityName = normalizeName(entity.name || entity.displayName);
+  const typeName = normalizeName(entity.type);
+  const namedItem = entityName === "item" || typeName === "item";
+  // getDroppedItem itself is proof of an item entity (real mineflayer, and the
+  // action-double drops used by the existing planner contracts); name/type are
+  // only needed when Paper has not sent the item metadata yet.
+  if (!namedItem && !dropped) return { item: false, name: null };
+  return { item: true, name: normalizeName(dropped?.name) || null };
+}
+
+// m2k7: the #18H veins were cut from one stand while their drops sat in other
+// 1x1 cells, so a single broken-cell scan missed every one. Origins are now the
+// whole dug vein (or any cell list) and every live drop within six metres of any
+// of them is a target.
+function dropTargetsNear(bot, origin, itemRe, maxDistance = IRON_DROP_VACUUM_RADIUS) {
   const me = bot?.entity?.position;
+  const cells = (Array.isArray(origin) ? origin : [origin]).filter((cell) => cell && [cell.x, cell.y, cell.z].every((v) => Number.isFinite(Number(v))));
+  if (!cells.length) return [];
   const out = [];
   const seen = new Set();
   for (const entity of Object.values(bot?.entities || {})) {
-    if (!entity || entity === bot?.entity || entity.isValid === false || typeof entity.getDroppedItem !== "function") continue;
-    let dropped = null;
-    try {
-      dropped = entity.getDroppedItem();
-    } catch {
-      continue;
-    }
-    if (!itemRe.test(normalizeName(dropped?.name))) continue;
+    if (!entity || entity === bot?.entity || entity.isValid === false) continue;
+    const { item, name } = liveDropEntityItem(entity);
+    if (!item) continue;
+    if (name && !itemRe.test(name)) continue;
     const pos = flooredEntityPosition(entity.position);
     if (!pos) continue;
-    if (origin && Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) > maxDistance) continue;
+    const near = cells.some((cell) =>
+      Math.hypot(pos.x - Math.floor(Number(cell.x)), pos.y - Math.floor(Number(cell.y)), pos.z - Math.floor(Number(cell.z))) <= maxDistance
+    );
+    if (!near) continue;
     const key = caveTargetKey(pos);
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -1926,6 +1978,100 @@ function dropTargets(bot, origin, itemRe, maxDistance = IRON_DROP_VACUUM_RADIUS)
   return out.sort((a, b) => a.distance - b.distance).slice(0, IRON_VEIN_MAX_BLOCKS);
 }
 
+function dropTargets(bot, origin, itemRe, maxDistance = IRON_DROP_VACUUM_RADIUS) {
+  return dropTargetsNear(bot, origin, itemRe, maxDistance);
+}
+
+// m2k7: a drop cell is only walkable after its 1x1 alcove ceiling is opened.
+// The head must be ordinary safe rock, all six neighbours loaded and dry, and
+// no gravity block/falling entity above it. Anything else stays untouched.
+function dropAlcovePlan(bot, cell) {
+  const target = { x: Math.floor(Number(cell?.x)), y: Math.floor(Number(cell?.y)), z: Math.floor(Number(cell?.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return null;
+  if (digStandCellOpen(bot, target)) return { ready: true, cell: target };
+  const foot = blockAt(bot, target.x, target.y, target.z);
+  const head = blockAt(bot, target.x, target.y + 1, target.z);
+  const floor = blockAt(bot, target.x, target.y - 1, target.z);
+  if (!foot || !head || !floor) return null;
+  if (foot.boundingBox === "block" || PROBE_UNSAFE_RE.test(normalizeName(foot.name))) return null;
+  if (floor.boundingBox !== "block" || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) return null;
+  if (!isAirBlock(head)) {
+    if (head.boundingBox !== "block") return null;
+    const name = normalizeName(head.name);
+    if (!SAFE_DIG_BLOCKER_RE.test(name)) return null;
+    if (isGravityBlock(head)) return null;
+    if (hasGravityOverhead(bot, target.x, target.y + 1, target.z, 2)) return null;
+    if (blockerNeighbourHazard(bot, head)) return null;
+    const headCell = { x: target.x, y: target.y + 1, z: target.z };
+    if (cellCenterDistance(bot, headCell) > MINE_REACH) return null;
+    return { ready: false, cell: target, headCell, headBlock: head };
+  }
+  return null;
+}
+
+function dropStandCandidates(bot, drop) {
+  const out = [];
+  const center = { x: Math.floor(Number(drop?.x)), y: Math.floor(Number(drop?.y)), z: Math.floor(Number(drop?.z)) };
+  if (![center.x, center.y, center.z].every(Number.isFinite)) return out;
+  for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const dy of [0, 1, -1]) {
+      const cell = { x: center.x + dx, y: center.y + dy, z: center.z + dz };
+      if (!digStandCellOpen(bot, cell)) continue;
+      const magnet = Math.hypot(cell.x + 0.5 - (center.x + 0.5), cell.y - center.y, cell.z + 0.5 - (center.z + 0.5));
+      if (magnet > 1.2) continue;
+      out.push({ ...cell, magnet });
+    }
+  }
+  // m2k7: the exact drop cell is preferred; an adjacent 2-high stand within the
+  // 1.2m magnet is the fallback for a ledge whose own ceiling cannot be cut.
+  out.sort((a, b) => (a.x === center.x && a.z === center.z ? -1 : 0) - (b.x === center.x && b.z === center.z ? -1 : 0) || a.magnet - b.magnet);
+  return out;
+}
+
+async function awaitBlockAir(bot, cell, timeoutMs = 500) {
+  const until = Date.now() + Math.max(50, Number(timeoutMs) || 500);
+  while (true) {
+    if (isAirBlock(blockAt(bot, cell.x, cell.y, cell.z))) return true;
+    if (Date.now() >= until) return false;
+    await sleep(50);
+  }
+}
+
+// m2k7: do not trust the dig promise alone. A Paper write can land while the
+// client promise times out; the block read is the honest verdict. A block that
+// is still solid after ok=true gets exactly one calibrated retry.
+async function verifiedOreDig(bot, ctx, cell, options = {}) {
+  // Action doubles without bot.dig have no world write to read back; their
+  // executor's ok is the only available proof. Real digs always verify.
+  const canVerify = typeof bot?.dig === "function";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const dug = await guardedDig(bot, ctx, cell, options);
+    if (dug.result) return dug;
+    if (!canVerify) return dug;
+    if (dug.ok) {
+      if (await awaitBlockAir(bot, cell)) return dug;
+      if (attempt === 0) continue;
+      return { ...dug, ok: false, dug: 0, reason: "dig-rollback", message: `block ${cell.x},${cell.y},${cell.z} stayed solid after the dig` };
+    }
+    if (await awaitBlockAir(bot, cell, 200)) return { ...dug, ok: true, dug: 1, verified: true };
+    return dug;
+  }
+  return { ok: false, dug: 0, reason: "dig-rollback", message: `block ${cell.x},${cell.y},${cell.z} stayed solid after the dig` };
+}
+
+async function openDropAlcove(bot, ctx, cell) {
+  const plan = dropAlcovePlan(bot, cell);
+  if (!plan) return { ok: false, reason: "no-alcove-plan" };
+  if (plan.ready) return { ok: true, ready: true };
+  const stone = bestStonePick(bot);
+  if (!stone || pickRemainingUses(stone) <= 0) return { ok: false, reason: "stone-pick-missing" };
+  const dug = await guardedDig(bot, ctx, plan.headCell, { timeoutMs: 8000, noApproach: true, action: "dig" });
+  if (dug.result) return { ok: false, result: dug.result, message: dug.message };
+  if (dug.ok && (await awaitBlockAir(bot, plan.headCell))) return { ok: true, opened: true };
+  if (await awaitBlockAir(bot, plan.headCell, 200)) return { ok: true, opened: true, verified: true };
+  return { ok: false, reason: dug.reason || "alcove-dig-failed", message: dug.message };
+}
+
 function dropItemCount(bot, itemRe) {
   return inventoryItems(bot).reduce(
     (sum, item) => sum + (itemRe.test(normalizeName(item?.name)) ? Number(item.count) || 0 : 0),
@@ -1933,19 +2079,48 @@ function dropItemCount(bot, itemRe) {
   );
 }
 
+// m2k7: a broken ore whose drop has nowhere to land is a deleted block, not
+// progress. Before the first cut (and before every later one) the bag must have
+// a free slot or a partial stack of the target drop; a full bag is emptied of
+// junk first, exactly like run #18H should have done at 36/36.
+function dropStackRoom(bot, dropName, minFree = 1) {
+  const stackSize = Number(bot?.registry?.itemsByName?.[dropName]?.stackSize) || 64;
+  const free = inventoryFreeSlots(bot);
+  const partial = inventoryItems(bot).some(
+    (entry) => normalizeName(entry?.name) === dropName && (Number(entry?.count) || 0) < stackSize
+  );
+  return { free, partial, ok: free >= minFree || partial };
+}
+
+async function ensureOreDropSpace(bot, ctx, oreName) {
+  const dropName = ORE_TARGET_DROP[normalizeName(oreName)];
+  if (!dropName) return { ok: true, free: inventoryFreeSlots(bot), partial: true };
+  const before = dropStackRoom(bot, dropName);
+  if (before.ok) return { ok: true, ...before };
+  const dropped = await dropJunkInline(bot, ctx).catch(() => false);
+  const after = dropStackRoom(bot, dropName, ORE_BAG_MIN_FREE_SLOTS);
+  if (after.ok) return { ok: true, dropped, ...after };
+  return {
+    ok: false,
+    dropped,
+    free: after.free,
+    message: `bag full: no free slot and no partial ${dropName} stack`,
+  };
+}
+
 // m1t M2: Paper may spawn the drop a tick (or a few events) after the dig
 // promise resolves. Reading the entity list once declared drops=0 while the
 // coal/gold nugget was still being created. Wait up to ~0.6s for either an
 // inventory gain or a nearby drop entity, then vacuum.
-const DROP_SPAWN_WAIT_MS = 550;
+const DROP_SPAWN_WAIT_MS = 700;
 const DROP_SPAWN_POLL_MS = 50;
-async function awaitDropSpawn(bot, origin, itemRe, before) {
+async function awaitDropSpawn(bot, origin, itemRe, before, maxDistance = IRON_DROP_VACUUM_RADIUS) {
   const until = Date.now() + DROP_SPAWN_WAIT_MS;
-  let targets = dropTargets(bot, origin, itemRe);
+  let targets = dropTargetsNear(bot, origin, itemRe, maxDistance);
   while (!targets.length && Date.now() < until) {
     await sleep(DROP_SPAWN_POLL_MS);
     if (dropItemCount(bot, itemRe) > before) return [];
-    targets = dropTargets(bot, origin, itemRe);
+    targets = dropTargetsNear(bot, origin, itemRe, maxDistance);
   }
   return targets;
 }
@@ -2051,41 +2226,62 @@ function oreWet(bot, block) {
 // proved no lava under or beside the ore — and read the bag delta before the
 // next target is even considered. `before` is the count from before the cut,
 // so an automatic pickup counts as banked instead of as a miss.
-async function vacuumBrokenOreCell(bot, ctx, cell, itemRe, before) {
-  const target = { x: Math.floor(Number(cell?.x)), y: Math.floor(Number(cell?.y)), z: Math.floor(Number(cell?.z)) };
-  if (![target.x, target.y, target.z].every(Number.isFinite)) return { gained: 0, reached: 0 };
-  const banked = () => Math.max(0, dropItemCount(bot, itemRe) - before);
-  const near = (await awaitDropSpawn(bot, cell, itemRe, before)).filter(
-    (drop) => Math.hypot(drop.x - target.x, drop.y - target.y, drop.z - target.z) <= 4
-  );
-  if (banked() > 0) return { gained: banked(), reached: 0 };
-  if (!near.length || dropCellBlocked(bot, target)) return { gained: 0, reached: 0 };
-  if (digStandCellOpen(bot, target)) {
-    // m2k #6: stand on the centre of the freshly opened dry cell (range 0.5),
-    // then give Paper's inventory slot one bounded window to update.
-    const moved = await withoutPathDigging(bot, () =>
-      runEquipmentAction(bot, ctx, { type: "goto", x: target.x + 0.5, y: target.y, z: target.z + 0.5, range: 0.5, timeoutMs: 4000 })
-    );
-    if (moved?.ok !== false) {
-      await awaitInventoryGain(bot, itemRe, before);
-      if (banked() > 0) return { gained: banked(), reached: 1 };
-    }
-  }
+// m2k7: the vein vacuum walks every live drop around every dug cell, opens the
+// 1x1 alcove ceiling when the drop cell cannot be entered, then stands on the
+// exact centre with range 0.5 and waits one bounded slot window. One banked
+// item never ends the vein: the remaining drops still get their walk.
+async function collectDropTargets(bot, ctx, origins, itemRe, before) {
+  const cells = (Array.isArray(origins) ? origins : [origins]).filter(Boolean);
+  if (!cells.length) return { gained: 0, reached: 0, attempts: 0 };
+  const base = before == null ? dropItemCount(bot, itemRe) : before;
+  const banked = () => Math.max(0, dropItemCount(bot, itemRe) - base);
+  const targets = await awaitDropSpawn(bot, cells, itemRe, base, ORE_DROP_ENTITY_RADIUS);
   let reached = 0;
-  for (const drop of near.slice(0, DROP_VACUUM_MAX_ATTEMPTS)) {
-    if (dropCellBlocked(bot, drop)) continue;
-    const moved = await withoutPathDigging(bot, () =>
-      runEquipmentAction(bot, ctx, { type: "goto", x: drop.x, y: drop.y, z: drop.z, range: 0.5, timeoutMs: 4000 })
-    );
-    if (moved?.ok === false) {
-      noteFailedDropCell(bot, drop);
+  let attempts = 0;
+  for (const target of targets) {
+    if (attempts >= IRON_VEIN_MAX_BLOCKS) break;
+    if (dropCellBlocked(bot, target)) continue;
+    // m2k7: the drop's own cell is the contract (range <= 0.5). A neighbouring
+    // tunnel stand is only the fallback for a 1x1 alcove whose ceiling is
+    // unsafe (gravity column); it is never the first choice.
+    const exactStand = { x: target.x, y: target.y, z: target.z };
+    if (!digStandCellOpen(bot, exactStand)) await openDropAlcove(bot, ctx, target);
+    const stands = dropStandCandidates(bot, target);
+    if (!stands.length) continue;
+    attempts += 1;
+    const atStart = dropItemCount(bot, itemRe);
+    let walked = false;
+    for (const stand of stands.slice(0, 2)) {
+      const moved = await withoutPathDigging(bot, () =>
+        runEquipmentAction(bot, ctx, {
+          type: "goto",
+          x: stand.x + 0.5,
+          y: stand.y,
+          z: stand.z + 0.5,
+          range: ORE_DROP_REACH,
+          timeoutMs: 4000,
+        })
+      );
+      if (moved?.ok === false) continue;
+      walked = true;
+      const at = flooredEntityPosition(bot?.entity?.position);
+      if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+      await awaitInventoryGain(bot, itemRe, atStart, ORE_DROP_SLOT_WAIT_MS);
+      if (dropItemCount(bot, itemRe) > atStart) break;
+    }
+    if (!walked) {
+      noteFailedDropCell(bot, target);
       break;
     }
     reached += 1;
-    if ((await awaitInventoryGain(bot, itemRe, before)) > 0) break;
-    if (banked() > 0) break;
   }
-  return { gained: banked(), reached };
+  return { gained: banked(), reached, attempts };
+}
+
+async function vacuumBrokenOreCell(bot, ctx, cell, itemRe, before) {
+  const target = { x: Math.floor(Number(cell?.x)), y: Math.floor(Number(cell?.y)), z: Math.floor(Number(cell?.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return { gained: 0, reached: 0 };
+  return await collectDropTargets(bot, ctx, [target], itemRe, before);
 }
 
 const COAL_DROP_RE = /^coal$/;
@@ -2142,10 +2338,15 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   if (openingPlan.ironNeed <= 0) {
     return acted("iron deficit already covered; no iron_ore is cut", { phase: "nether_prep", reason: "iron-deficit-covered" });
   }
+  const openingSpace = await ensureOreDropSpace(bot, ctx, "iron_ore");
+  if (!openingSpace.ok) {
+    return waiting(`iron-ore dig deferred — ${openingSpace.message}`, { phase: "nether_prep", reason: "iron-ore-bag-full" });
+  }
   const vein = findIronOreVein(bot, ore);
   const targets = (vein.length ? vein : [ore]).filter((block) => block?.position).slice(0, IRON_VEIN_MAX_BLOCKS);
   const clusterKey = oreClusterKey("iron-ore", ore?.position);
   const veinBefore = dropItemCount(bot, IRON_DROP_RE);
+  const dugCells = [];
   let mined = 0;
   let banked = 0;
   let wetRefusal = null;
@@ -2163,8 +2364,13 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     if (threat) {
       return yielded(`iron-ore vein mining aborted — ${threat}`, { phase: "nether_prep", reason: "vein-mining-aborted" });
     }
+    const space = await ensureOreDropSpace(bot, ctx, "iron_ore");
+    if (!space.ok) {
+      failure = space.message;
+      break;
+    }
     const beforeCut = dropItemCount(bot, IRON_DROP_RE);
-    const dug = await guardedDig(
+    const dug = await verifiedOreDig(
       bot,
       ctx,
       { x: target.position.x, y: target.position.y, z: target.position.z },
@@ -2191,12 +2397,20 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
       break;
     }
     mined += 1;
+    dugCells.push({ x: target.position.x, y: target.position.y, z: target.position.z });
     const at = flooredEntityPosition(bot?.entity?.position);
     if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
     // m2f: bank this block's drop before the next target is considered.
     const pickups = await vacuumBrokenOreCell(bot, ctx, target.position, IRON_DROP_RE, beforeCut);
     banked += pickups.gained;
+    // m2k7: a real raw_iron pickup resets the straight-leg counter.
+    if (pickups.gained > 0) resetIronTunnelLeg(ironTunnelMemory(ctx.state || {}));
   }
+  // m2k7: the per-cell pass can miss drops that landed in a neighbouring
+  // alcove; one vein-wide pass over every dug cell collects the remainder.
+  const finalVacuum = dugCells.length ? await collectDropTargets(bot, ctx, dugCells, IRON_DROP_RE, veinBefore) : null;
+  if (finalVacuum) banked = Math.max(banked, Number(finalVacuum.gained) || 0);
+  if (finalVacuum?.gained > 0) resetIronTunnelLeg(ironTunnelMemory(ctx.state || {}));
   // A wet stand is the same 5x dig the tunnel already refuses to enter: drop
   // the vein for the blacklist TTL and let the dry tunnel find another one.
   if (wetRefusal) {
@@ -2265,11 +2479,19 @@ export async function mineOreStep(bot, ctx, ore, label) {
   const reason = label === "iron-ore" ? "mine-iron-ore" : label === "coal-ore" ? "mine-coal-ore" : `mine-${label}`;
   const oreRe = label === "coal-ore" ? COAL_ORE_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_ORE_RE : null;
   const dropRe = label === "coal-ore" ? COAL_DROP_RE : label === "nether_gold_ore" || label === "gold-ore" ? GOLD_DROP_RE : null;
+  // m2k7: empty a full bag before the cut, never after the drop is already on
+  // the floor. Coal and nether gold use the same pre-dig contract as iron.
+  const oreSourceName = normalizeName(ore?.name) ||
+    (label === "coal-ore" ? "coal_ore" : label === "gold-ore" || label === "nether_gold_ore" ? "nether_gold_ore" : "");
+  const space = await ensureOreDropSpace(bot, ctx, oreSourceName);
+  if (!space.ok) {
+    return waiting(`${label} dig deferred — ${space.message}`, { phase: "nether_prep", reason: `${label}-bag-full` });
+  }
   // m2k #6: sample the bag strictly before the strike. Sampling after the dig
   // promise loses an auto-pickup that already happened and turns a banked drop
   // into a false no-drop strike.
   const beforeCut = dropRe ? dropItemCount(bot, dropRe) : 0;
-  const dug = await guardedDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
+  const dug = await verifiedOreDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
   if (dug.result) return dug.result;
   if (dug?.ok) {
     const at = flooredEntityPosition(bot?.entity?.position);
@@ -2489,7 +2711,50 @@ function ironTunnelMemory(state) {
   tunnel.surfaceBans = tunnel.surfaceBans && typeof tunnel.surfaceBans === "object" && !Array.isArray(tunnel.surfaceBans) ? tunnel.surfaceBans : {};
   tunnel.surfaceRelocateCooldownUntil = Math.max(0, Number(tunnel.surfaceRelocateCooldownUntil) || 0);
   tunnel.bypassCooldownUntil = Math.max(0, Number(tunnel.bypassCooldownUntil) || 0);
+  // m2k7: the branch-mining anchor and the straight-leg counter survive beats
+  // in state.memory; a malformed value never disables the bound.
+  const anchor = tunnel.anchor;
+  tunnel.anchor = anchor && [anchor.x, anchor.z].every((v) => Number.isFinite(Number(v)))
+    ? { x: Math.floor(Number(anchor.x)), y: Math.floor(Number(anchor.y)) || 0, z: Math.floor(Number(anchor.z)) }
+    : null;
+  tunnel.legCells = Math.max(0, Number(tunnel.legCells) || 0);
+  const rawLegDir = Number(tunnel.legDirIndex);
+  tunnel.legDirIndex = Number.isFinite(rawLegDir)
+    ? ((Math.floor(rawLegDir) % IRON_TUNNEL_DIRECTIONS.length) + IRON_TUNNEL_DIRECTIONS.length) % IRON_TUNNEL_DIRECTIONS.length
+    : null;
+  tunnel.branches = Math.max(0, Number(tunnel.branches) || 0);
+  tunnel.branchGrace = Math.max(0, Number(tunnel.branchGrace) || 0);
+  tunnel.headingBiased = tunnel.headingBiased === true;
   return tunnel;
+}
+
+// m2k7: one straight leg is 52 cells. A raw_iron pickup, a turn or a completed
+// branch starts a fresh leg; the anchor radius is the hard outer bound.
+function resetIronTunnelLeg(memory) {
+  if (!memory || typeof memory !== "object") return;
+  memory.legCells = 0;
+  memory.legDirIndex = null;
+  memory.legStart = null;
+}
+
+function noteIronTunnelLegStep(memory, dirIndex, from) {
+  if (!memory || typeof memory !== "object") return;
+  if (memory.legDirIndex !== dirIndex) {
+    memory.legCells = 0;
+    memory.legDirIndex = dirIndex;
+    memory.legStart = from ? { x: from.x, y: from.y, z: from.z } : null;
+  }
+  memory.legCells = (Number(memory.legCells) || 0) + 1;
+  memory.branchGrace = Math.max(0, (Number(memory.branchGrace) || 0) - 1);
+}
+
+function ironTunnelBranchReason(memory, cur) {
+  if (!memory?.anchor) return null;
+  if ((Number(memory.branchGrace) || 0) > 0) return null;
+  const anchorDistance = Math.hypot(cur.x - memory.anchor.x, cur.z - memory.anchor.z, cur.y - (Number(memory.anchor.y) || cur.y));
+  if (anchorDistance >= IRON_TUNNEL_ANCHOR_RADIUS) return "anchor-radius";
+  if ((Number(memory.legCells) || 0) >= IRON_TUNNEL_LEG_MAX_CELLS) return "leg-limit";
+  return null;
 }
 
 function rotateIronTunnel(tunnel) {
@@ -3801,6 +4066,149 @@ async function escapeFloodedTrail(bot, ctx, cur, memory) {
   return climbed;
 }
 
+// m2k7: #18H never turned toward the veins it had already loaded; it drove the
+// default north bearing and the distance counter did the rest. The initial
+// heading is now scored by the dry loaded ore in the four orthogonal sectors.
+function ironHeadingSectorDry(bot, me, dir) {
+  for (let step = 1; step <= 3; step += 1) {
+    for (const dy of [0, 1]) {
+      const block = blockAt(bot, me.x + dir.dx * step, me.y + dy, me.z + dir.dz * step);
+      if (!block) return false;
+      if (PROBE_UNSAFE_RE.test(normalizeName(block.name))) return false;
+    }
+  }
+  return true;
+}
+
+function chooseLoadedOreHeading(bot, ctx, me, plan) {
+  if (typeof bot?.findBlocks !== "function") return null;
+  const my = Number(me?.y);
+  if (!Number.isFinite(my) || my < IRON_TUNNEL_MIN_Y || my > IRON_TUNNEL_MAX_Y) return null;
+  const re = plan.ironNeed > 0 ? IRON_ORE_RE : plan.coalNeed > 0 ? COAL_ORE_RE : null;
+  if (!re) return null;
+  const memory = ctx?.state ? pruneUnreachableIronOres(unreachableIronOreMemory(ctx.state)) : null;
+  let hits = [];
+  try {
+    hits = bot.findBlocks({
+      matching: (block) => re.test(normalizeName(block?.name)),
+      maxDistance: IRON_HEADING_SCAN_RADIUS,
+      count: 96,
+      ...(memory ? { useExtraInfo: (hit) => !!hit?.position && !ironOreBlacklisted(memory, hit.position) } : {}),
+    }) || [];
+  } catch {
+    return null;
+  }
+  const scores = IRON_TUNNEL_DIRECTIONS.map(() => 0);
+  for (const hit of hits) {
+    const p = hit?.position || hit;
+    if (!p) continue;
+    const block = blockAt(bot, p.x, p.y, p.z);
+    if (!block || !re.test(normalizeName(block.name))) continue;
+    const y = Math.floor(Number(p.y));
+    if (y < IRON_HEADING_MIN_Y || y > IRON_HEADING_MAX_Y) continue;
+    if (!safeOreCell(bot, block)) continue;
+    if (memory && ironOreBlacklisted(memory, p)) continue;
+    const dx = Math.floor(Number(p.x)) - me.x;
+    const dz = Math.floor(Number(p.z)) - me.z;
+    const horizontal = Math.hypot(dx, dz);
+    if (horizontal < IRON_HEADING_MIN_DISTANCE || horizontal > IRON_HEADING_SCAN_RADIUS) continue;
+    const dirIndex = Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 1 : 3) : (dz > 0 ? 2 : 0);
+    if (!ironHeadingSectorDry(bot, me, IRON_TUNNEL_DIRECTIONS[dirIndex])) continue;
+    const vertical = Math.abs(y - me.y);
+    scores[dirIndex] += 1 / Math.max(1, Math.hypot(horizontal, vertical));
+  }
+  let best = -1;
+  for (let i = 0; i < scores.length; i += 1) {
+    if (best < 0 || scores[i] > scores[best] + 1e-9) best = i;
+  }
+  if (best < 0 || scores[best] <= 0) return null;
+  return { dirIndex: best, score: scores[best] };
+}
+
+function biasIronTunnelHeading(bot, ctx, me, memory, plan) {
+  if (memory.headingBiased === true) return;
+  const heading = chooseLoadedOreHeading(bot, ctx, me, plan);
+  if (heading) {
+    memory.dirIndex = heading.dirIndex;
+    memory.lastDirIndex = null;
+    memory.headingSource = "loaded-veins";
+    // Only a real vein bias may open a fresh bearing; the default keeps the
+    // already-proved dry corridor/visited set untouched.
+    clearIronTunnelVisitedNear(memory, me, 2);
+    ctx.log?.(`[tunnel] heading biased ${IRON_TUNNEL_DIRECTIONS[heading.dirIndex].name} score=${heading.score.toFixed(3)}`);
+  } else {
+    memory.headingSource = "dry-default";
+  }
+  memory.headingBiased = true;
+}
+
+// m2k7: after a capped leg, cut 4-5 dry cells sideways and turn 180 degrees so
+// the next leg is a fresh parallel corridor. A blocked side picks the other
+// perpendicular or the opposite unexplored quadrant instead of continuing the
+// dead-straight 150+ block line.
+function ironBranchLaneClear(bot, memory, cur, dir) {
+  let cell = { x: cur.x, y: cur.y, z: cur.z };
+  for (let step = 0; step < IRON_BRANCH_SHIFT_CELLS; step += 1) {
+    const foot = { x: cell.x + dir.dx, y: cell.y, z: cell.z + dir.dz };
+    if (ironTunnelCellVisited(memory, foot)) return false;
+    if (!tunnelCellCheck(bot, foot).safe) return false;
+    cell = foot;
+  }
+  return true;
+}
+
+async function driveIronTunnelBranch(bot, ctx, cur, memory, baseDirIndex) {
+  const base = Number.isFinite(baseDirIndex) ? baseDirIndex : memory.dirIndex;
+  const perpendicular = [(base + 1) % IRON_TUNNEL_DIRECTIONS.length, (base + 3) % IRON_TUNNEL_DIRECTIONS.length];
+  const ordered = perpendicular.slice().sort(
+    (a, b) => Number(ironBranchLaneClear(bot, memory, cur, IRON_TUNNEL_DIRECTIONS[b])) -
+      Number(ironBranchLaneClear(bot, memory, cur, IRON_TUNNEL_DIRECTIONS[a]))
+  );
+  for (const sideIndex of ordered) {
+    const dir = IRON_TUNNEL_DIRECTIONS[sideIndex];
+    let cell = { x: cur.x, y: cur.y, z: cur.z };
+    let moved = 0;
+    let dug = 0;
+    for (let step = 0; step < IRON_BRANCH_SHIFT_CELLS; step += 1) {
+      const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory);
+      if (!trial.ok) break;
+      cell = { x: trial.foot.x, y: trial.foot.y, z: trial.foot.z };
+      moved += 1;
+      dug += trial.dug || 0;
+      memory.distance = (Number(memory.distance) || 0) + 1;
+      markIronTunnelVisited(memory, trial.foot, dir);
+      noteIronTunnelTrail(memory, trial.foot);
+    }
+    if (!moved) continue;
+    const reverseIndex = (base + 2) % IRON_TUNNEL_DIRECTIONS.length;
+    let turnIndex = reverseIndex;
+    // When the leg was inbound, 180 degrees points away from the anchor; the
+    // outward fallback then turns back toward it along the fresh parallel lane.
+    const anchor = memory.anchor;
+    if (anchor) {
+      const reverse = IRON_TUNNEL_DIRECTIONS[reverseIndex];
+      const before = Math.hypot(cell.x - anchor.x, cell.z - anchor.z);
+      const after = Math.hypot(cell.x + reverse.dx - anchor.x, cell.z + reverse.dz - anchor.z);
+      if (after > before + 0.25 && ironBranchLaneClear(bot, memory, cell, IRON_TUNNEL_DIRECTIONS[base])) {
+        turnIndex = base;
+      }
+    }
+    memory.dirIndex = turnIndex;
+    memory.lastDirIndex = sideIndex;
+    memory.legDirIndex = null;
+    memory.legCells = 0;
+    memory.legStart = null;
+    memory.branchGrace = IRON_BRANCH_GRACE_CELLS;
+    memory.branches = (Number(memory.branches) || 0) + 1;
+    memory.moveFailures = {};
+    return acted(
+      `branch-mining: leg ${IRON_TUNNEL_DIRECTIONS[base].name} capped at ${IRON_TUNNEL_LEG_MAX_CELLS}, shift ${dir.name} +${moved}m to ${cell.x},${cell.y},${cell.z}, turn ${IRON_TUNNEL_DIRECTIONS[turnIndex].name} dug=${dug}`,
+      { phase: "nether_prep", reason: "branch-iron-band" }
+    );
+  }
+  return null;
+}
+
 async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   const memory = ironTunnelMemory(ctx.state || {});
   const vertical = Number.isFinite(Number(options.vertical)) ? Math.sign(Number(options.vertical)) : descending ? -1 : 0;
@@ -3857,6 +4265,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
         dug += trial.dug || 0;
         memory.distance = (memory.distance || 0) + 1;
         memory.lastDirIndex = dirIndex;
+        noteIronTunnelLegStep(memory, dirIndex, trial.foot);
         markIronTunnelVisited(memory, trial.foot, dir);
         noteIronTunnelTrail(memory, trial.foot);
         cellAdvanced = true;
@@ -3888,6 +4297,16 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       break;
     }
     if (gravityHazardDetected) break;
+    // m2k7: flat iron-band legs are bounded. The branch shifts sideways and
+    // turns before the next cell, so the run never becomes a 577-block line.
+    if (vertical === 0 && advanced > 0) {
+      const branchReason = ironTunnelBranchReason(memory, cur);
+      if (branchReason) {
+        ctx.log?.(`[tunnel] branch due (${branchReason}) leg=${memory.legCells} anchor=${memory.anchor ? `${memory.anchor.x},${memory.anchor.z}` : "none"}`);
+        const branched = await driveIronTunnelBranch(bot, ctx, cur, memory, memory.lastDirIndex);
+        if (branched) return branched;
+      }
+    }
     if (advanced % IRON_ORE_SCAN_CELLS === 0) {
       // m2k #1: the 4m scan reads the shared arithmetic first. With no iron
       // deficit left it never selects iron_ore; if fuel is still owed, the
@@ -4443,6 +4862,10 @@ export async function ironTunnelBandStep(bot, ctx) {
   if (me.y > IRON_TUNNEL_MAX_Y) memory.descending = true;
   if (me.y <= IRON_TUNNEL_DESCENT_DONE_Y) memory.descending = false;
   if (memory.descending !== true) {
+    // m2k7: the iron-layer entry is the branch-mining anchor and the one place
+    // the initial bearing is chosen from the dry loaded veins, not blind N.
+    if (!memory.anchor) memory.anchor = { x: me.x, y: me.y, z: me.z };
+    biasIronTunnelHeading(bot, ctx, me, memory, plan);
     const cave = await seekOpenCaveStep(bot, ctx, memory);
     if (cave) return cave;
   }
