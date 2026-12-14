@@ -1,0 +1,716 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import minecraftData from "minecraft-data";
+import { Vec3 } from "vec3";
+import WorldSync from "prismarine-world/src/worldsync.js";
+import makeBlock from "prismarine-block";
+import { countItem, planNext, detectPhase, progressionStep } from "./progression.js";
+import { observeRun, verifiedClear } from "./hardcore-evidence.js";
+import { tunnel, station } from "./hardcore-overworld.js";
+import { framePlan, phasePortal } from "./hardcore-portal.js";
+import { phaseEyes } from "./hardcore-nether.js";
+import { visible, mine } from "./hardcore-primitives.js";
+
+const data=minecraftData("1.21.1"),Block=makeBlock(data);
+function fixture(items={},dimension="overworld") {
+  const b=new EventEmitter(), terrain=new Map(),digs=[],writes=[];
+  const set=(p,name)=>terrain.set(p.floored().toString(),name);
+  const at=p=>{
+    const pt=p.floored();
+    const name=terrain.get(pt.toString())??(pt.y===63?"grass_block":pt.y<63?"dirt":"air");
+    const block=Block.fromStateId(data.blocksByName[name].defaultState,0);
+    block.position=pt;
+    return block;
+  };
+  Object.assign(b,{
+    _client:Object.assign(new EventEmitter(),{write:(name,payload)=>writes.push({name,payload})}),
+    username:"OpusBot",entity:{position:new Vec3(0.5,64,0.5),eyeHeight:1.62},entities:{},
+    game:{dimension,gameMode:"survival"},inventory:{items:()=>Object.entries(items)
+      .filter(([,n])=>n>0).map(([name,count])=>({name,count,type:data.itemsByName[name]?.id}))},
+    health:20,food:20,world:new WorldSync(),blockAt:at,
+    findBlocks:({matching})=>[...terrain].flatMap(([key,name])=>{
+      if (!matching.includes(data.blocksByName[name].id)) return [];
+      const [x,y,z]=key.slice(1,-1).split(", ").map(Number);
+      return [new Vec3(x,y,z)];
+    }),
+    tool:{equipForBlock:async()=>{}},dig:async block=>{digs.push(block);set(block.position,"air");},
+    equip:async item=>{b.heldItem=item;},
+    placeBlock:async (ref,dir)=>{
+      if (!items[b.heldItem.name]) throw Error("placing unavailable item");
+      set(ref.position.plus(dir),b.heldItem.name);
+      items[b.heldItem.name]--;
+    },
+    activateBlock:async ref=>{for(const z of [0,1]) for(const y of [1,2,3]) set(ref.position.offset(0,y,z),"nether_portal");},
+    pathfinder:{setGoal(g){
+      if (!g) return;
+      b.entity.position=new Vec3(g.x+0.5,g.y,g.z+0.5);
+      queueMicrotask(()=>b.emit("goal_reached"));
+    }}
+  });
+  b.world.getBlock=at;
+  return {b,items,digs,writes,set};
+}
+
+function liveEvidence() {
+  const {b,writes}=fixture();
+  const proof=observeRun(b);
+  b._client.emit("login",{isHardcore:true,worldState:{gamemode:"survival"}});
+  b._client.emit("difficulty",{difficulty:3});
+  b.game.dimension="the_end";b.emit("game");
+  return {b,writes,proof};
+}
+const kill=({b},reset=false)=>b._client.emit("advancements",{
+  reset,progressMapping:[{key:"minecraft:end/kill_dragon",value:[{criterionIdentifier:"killed_dragon",criterionProgress:BigInt(Date.now())}]}]});
+const credits=({b})=>b._client.emit("game_state_change",{reason:4,gameMode:1});
+
+test("no dragon loaded is not a win; require live kill and subsequent credits",()=>{
+  const t=liveEvidence();
+  assert.equal(detectPhase(t.b,{proof:t.proof}),"dragon");
+  assert.equal(verifiedClear(t.proof),false);
+  kill(t);
+  assert.equal(verifiedClear(t.proof),false);
+  assert.equal(planNext(t.b,{proof:t.proof}).need,"return portal");
+  credits(t);
+  assert.equal(verifiedClear(t.proof),true);
+  assert.equal(detectPhase(t.b,{proof:t.proof}),"clear");
+});
+
+test("isolated credits, existing advancement, death or another player disqualify",()=>{
+  for (const event of [credits,t=>kill(t,true),t=>t.b.emit("death"),t=>t.b.emit("playerJoined",{username:"not_bot"})]) {
+    const t=liveEvidence();
+    event(t);kill(t);credits(t);
+    assert.ok(t.proof.invalid);
+    assert.equal(verifiedClear(t.proof),false);
+  }
+});
+
+test("fresh vanilla criterion, one login, matching identity and no death are mandatory",()=>{
+  for (const bad of [
+    t=>t.b._client.emit("login",{isHardcore:true,worldState:{gamemode:"survival"}}),
+    t=>{ t.b._client.uuid="self";t.b.emit("playerJoined",{username:t.b.username,uuid:"other"}); },
+    t=>t.b._client.emit("update_health",{health:0}),
+    t=>{ t.b.entity.id=5;t.b._client.emit("death_combat_event",{playerId:5}); },
+    ...[{criterionIdentifier:"other"},{criterionProgress:1n}].map(edit=>t=>
+      t.b._client.emit("advancements",{reset:false,progressMapping:[{key:"minecraft:end/kill_dragon",
+        value:[{criterionIdentifier:"killed_dragon",criterionProgress:BigInt(Date.now()),...edit}]}]}))
+  ]) {
+    const t=liveEvidence();
+    bad(t);kill(t);credits(t);
+    assert.ok(t.proof.invalid);
+    assert.equal(verifiedClear(t.proof),false);
+  }
+  const t=liveEvidence();
+  t.b.entity.id=5;
+  t.b._client.emit("death_combat_event",{playerId:5});
+  t.b._client.emit("update_health",{health:0});
+  t.b.emit("death");
+  assert.equal(t.proof.deaths,1);
+});
+
+test("non-hardcore or non-hard difficulty cannot clear",()=>{
+  const t=liveEvidence();
+  t.b._client.emit("login",{isHardcore:false,worldState:{gamemode:"creative"}});
+  t.b._client.emit("difficulty",{difficulty:2});kill(t);credits(t);
+  assert.equal(verifiedClear(t.proof),false);
+});
+
+test("no command packet reaches the server, normal walking passes",()=>{
+  const t=liveEvidence();
+  t.b._client.write("position",{});
+  for (const name of ["chat","chat_message","chat_command","chat_command_signed","update_command_block"])
+    t.b._client.write(name,{});
+  assert.deepEqual(t.writes,[{name:"position",payload:{}}]);
+  assert.equal(t.proof.commandsBlocked,5);
+  assert.ok(t.proof.invalid);
+});
+
+test("exact item IDs and observation-driven transitions",()=>{
+  const {b,items}=fixture({crying_obsidian:10,flint_and_steel:1,diamond_sword:1});
+  assert.equal(countItem(b,"obsidian"),0);assert.equal(countItem(b,"flint"),0);
+  assert.equal(countItem(b,"diamond"),0);assert.equal(detectPhase(b),"wood");
+  items.wooden_pickaxe=1;assert.equal(detectPhase(b),"stone");
+  items.stone_pickaxe=1;assert.equal(detectPhase(b),"iron");
+  items.iron_pickaxe=1;items.diamond=3;assert.equal(detectPhase(b),"diamond");
+  items.diamond_pickaxe=1;assert.equal(detectPhase(b),"portal");
+  items.obsidian=10;assert.equal(detectPhase(b),"portal");
+  b.game.dimension="the_nether";items.blaze_powder=7;
+  assert.equal(planNext(b).amount,5);assert.equal(detectPhase(b),"blaze");
+  items.blaze_rod=5;assert.equal(detectPhase(b),"nether");
+  b.game.dimension="overworld";assert.equal(detectPhase(b),"pearls");
+  items.ender_pearl=16;assert.equal(detectPhase(b),"eyes");
+  items.ender_eye=16;assert.equal(detectPhase(b),"stronghold");
+  items.ender_eye=10;assert.equal(detectPhase(b,{tracking:true}),"stronghold");
+  assert.equal(detectPhase(b,{tracking:false,eyesNeeded:12}),"eyes");
+});
+
+test("the first emergency preempts every task, including crafting",async()=>{
+  const {b}=fixture();
+  const r=await progressionStep(b,data,{guard:{status:()=>({emergency:"lava"})}});
+  assert.equal(r.phase,"interrupt");
+});
+
+test("real raycast reaches the adjacent floor; a staircase never digs its support",async()=>{
+  const {b,digs}=fixture();
+  assert.equal(visible(b,b.blockAt(new Vec3(1,63,0))),true);
+  assert.equal(visible(b,b.blockAt(new Vec3(1,62,0))),false);
+  assert.equal((await mine(b,data,b.blockAt(new Vec3(0,63,0)))).ok,false);
+  const state={};
+  for (let i=0;i<2;i++) assert.equal((await tunnel(b,data,state,16)).ok,true);
+  assert.equal(b.entity.position.y,62);
+  assert.equal(digs.length,3);
+  assert.ok(digs.every(x=>x.position.x>0));
+});
+
+test("no adjacent landing over liquid is dug",async()=>{
+  const {b,set,digs}=fixture();
+  for (const [x,z] of [[1,0],[-1,0],[0,1],[0,-1]]) set(new Vec3(x,62,z),"lava");
+  assert.equal((await tunnel(b,data,{},16)).ok,false);
+  assert.equal(digs.length,0);
+});
+
+test("station placement verifies a real support and a visible table",async()=>{
+  const {b}=fixture({crafting_table:1});
+  const r=await station(b,data,"crafting_table");
+  assert.equal(r.ok,true);
+  assert.equal(r.block.name,"crafting_table");
+  assert.equal(visible(b,r.block),true);
+});
+
+test("portal: ten obsidian, three ordinary supports, no imaginary transition",async()=>{
+  const {b,items}=fixture({obsidian:10,cobblestone:3,flint_and_steel:1});
+  const state={};
+  assert.equal(framePlan().filter(x=>x.item==="obsidian").length,10);
+  const r=await phasePortal(b,data,state);
+  assert.equal(r.ok,true,r.message);
+  assert.equal(items.obsidian,0);
+  assert.equal(items.cobblestone,0);
+  assert.equal(b.blockAt(state.portal).name,"nether_portal");
+  assert.equal(detectPhase(b,state),"portal");
+});
+
+test("remaining rods become real powder before eyes; no stale material loop",async()=>{
+  const {b,items}=fixture({blaze_rod:1,ender_pearl:2,ender_eye:14});
+  b.recipesFor=(id)=>[{result:{id,count:id===data.itemsByName.blaze_powder.id?2:1}}];
+  b.craft=async(recipe,reps)=>{
+    const name=data.items[recipe.result.id].name;
+    if (name==="blaze_powder") items.blaze_rod-=reps;
+    else {items.blaze_powder-=reps;items.ender_pearl-=reps;}
+    items[name]=(items[name]||0)+recipe.result.count*reps;
+  };
+  assert.equal((await phaseEyes(b,data,{})).ok,true);
+  assert.equal(items.blaze_powder,2);assert.equal(items.blaze_rod,0);
+  assert.equal((await phaseEyes(b,data,{})).ok,true);
+  assert.equal(items.ender_eye,16);assert.equal(items.ender_pearl,0);
+});
+
+test("visible mob telemetry is passive, sampled once and excludes walls and rear view",async()=>{
+  const {observeEncounters}=await import("./hardcore-evidence.js");
+  const {b,set,writes}=fixture();
+  b.entity.yaw=b.entity.pitch=0;
+  b.entities={1:{name:"cow",position:new Vec3(0.5,64,-4)},2:{name:"zombie",position:new Vec3(0.5,64,3)}};
+  const seen=observeEncounters(b,data);
+  set(new Vec3(0,65,-2),"stone");
+  seen.sample();assert.equal(Object.keys(seen.counts).length,0);
+  set(new Vec3(0,65,-2),"air");
+  seen.sample();seen.sample();
+  assert.deepEqual({...seen.counts},{"overworld:cow":1});
+  assert.equal(writes.length,0);
+  seen.stop();assert.equal(b.listenerCount("physicsTick"),0);
+});
+
+test("broken pick reuses stone and surviving tools without returning to wood",async()=>{
+  const {stoneBudget}=await import("./hardcore-overworld.js");
+  const {b,items}=fixture({cobblestone:3,stick:2,stone_axe:1,stone_sword:1,furnace:1});
+  assert.equal(detectPhase(b),"stone");
+  assert.deepEqual(stoneBudget(b),{rocks:3,handles:2,extras:[]});
+  items.cobblestone=0;assert.equal(detectPhase(b),"wood");
+});
+
+test("two closed crafting menus with zero actual items relocate the same table, not a third retry",async()=>{
+  const {craft,tableRejected}=await import("./hardcore-primitives.js");
+  const {b,items,set}=fixture({crafting_table:1,stick:2,cobblestone:3});
+  const oldSite=new Vec3(1,65,0);
+  set(oldSite.offset(0,-1,0),"stone");
+  const first=await station(b,data,"crafting_table");
+  assert.ok(first.block.position.equals(oldSite));
+  const history=[],events=[];
+  const dig=b.dig;
+  b.dig=async block=>{
+    assert.equal(block.name,"crafting_table");
+    await dig(block);
+    items.crafting_table++;
+  };
+  b.on("hardcoreCraft",event=>events.push(event));
+  b.recipesFor=(id,metadata,count,table)=>table?[{result:{id,count:1}}]:[];
+  b.craft=async(recipe,reps,table)=>{
+    history.push(table.position);
+    b.currentWindow={type:"minecraft:crafting",id:history.length};
+    b.emit("windowOpen",b.currentWindow);
+    // Simulate even a positive slot notification not surviving inventory sync.
+    b._client.emit("set_slot",{windowId:history.length,slot:0,item:{itemId:recipe.result.id}});
+    b.currentWindow=null;
+    if (!table.position.equals(oldSite)) items.stone_pickaxe=1;
+  };
+  for (let i=0;i<2;i++) {
+    assert.equal((await craft(b,data,"stone_pickaxe")).ok,false);
+    assert.equal(tableRejected(b,oldSite),i===1);
+  }
+  const replacement=await station(b,data,"crafting_table");
+  assert.equal(replacement.ok,true);
+  assert.notDeepEqual(replacement.block.position,oldSite);
+  assert.equal(b.blockAt(oldSite).name,"air");
+  assert.equal((await craft(b,data,"stone_pickaxe")).ok,true);
+  assert.deepEqual(history,[oldSite,oldSite,replacement.block.position]);
+  assert.deepEqual(events.map(x=>x.changeStation),[false,true,false]);
+  assert.equal(items.crafting_table,0);
+  assert.equal(b.listenerCount("windowOpen"),0);
+  assert.equal(b._client.listenerCount("set_slot"),0);
+  assert.equal(tableRejected(fixture().b,oldSite),false);
+});
+
+test("iron survey turns after 16 dry advances, alternates sides and never walks its own loop",async()=>{
+  const {phaseIron}=await import("./hardcore-overworld.js");
+  const {b,set,items}=fixture({stone_pickaxe:1});
+  b.entity.position=new Vec3(0.5,16,0.5);
+  set(new Vec3(0,16,0),"air");set(new Vec3(0,17,0),"air");
+  const state={},visited=new Set(["(0, 16, 0)"]),turns=[];
+  for (let step=1;step<=81;step++) {
+    if (step===12) {items.coal=3;items.cobblestone=100;}
+    const r=await phaseIron(b,data,state);
+    assert.ok(r.ok,r.message);
+    const pos=b.entity.position.floored().toString();
+    assert.equal(visited.has(pos),false,pos);
+    visited.add(pos);
+    if (r.message.includes("branch=")) turns.push([step,state.tunnelDir]);
+    assert.equal(state.ironSurvey.dry,step);
+  }
+  assert.deepEqual(turns,[[17,1],[33,0],[49,1],[65,0],[81,1]]);
+  assert.ok(state.ironSurvey.recent.length<=64);
+});
+
+test("unsafe branch and failed travel do not earn iron; confirmed iron stock resets the counter",async()=>{
+  const {phaseIron}=await import("./hardcore-overworld.js");
+  const {b,set,items}=fixture({stone_pickaxe:1});
+  b.entity.position=new Vec3(0.5,16,0.5);
+  set(new Vec3(0,16,0),"air");set(new Vec3(0,17,0),"air");
+  const state={};
+  for(let i=0;i<16;i++) await phaseIron(b,data,state);
+  for(const [x,z] of [[1,0],[0,1],[0,-1]]) set(new Vec3(16+x,15,z),"lava");
+  assert.equal((await phaseIron(b,data,state)).ok,false);
+  assert.equal(state.ironSurvey.dry,16);
+  set(new Vec3(16,15,-1),"dirt");
+  const move=b.pathfinder.setGoal;
+  b.pathfinder.setGoal=g=>{if(g)queueMicrotask(()=>b.emit("goal_reached"));};
+  assert.equal((await phaseIron(b,data,state)).ok,false);
+  assert.equal(state.ironSurvey.dry,16);
+  b.pathfinder.setGoal=move;
+  await phaseIron(b,data,state);
+  assert.equal(state.tunnelDir,3);
+  assert.equal(state.ironSurvey.dry,17);
+  items.raw_iron=1;
+  await phaseIron(b,data,state);
+  assert.equal(state.ironSurvey.dry,1);
+  assert.equal(state.ironSurvey.best,1);
+  items.raw_iron=0;await phaseIron(b,data,state);
+  items.raw_iron=1;await phaseIron(b,data,state);
+  assert.equal(state.ironSurvey.dry,3);
+});
+
+// Real phase dispatcher and smelt action, simulated player inventory and
+// furnace. The fixture records only items actually transferred by the bot.
+function ironTrial(overrides={}) {
+  const trial=fixture({raw_iron:5,coal:4,stick:3,jungle_planks:1,crafting_table:1,furnace:1,...overrides});
+  const {b,items}=trial;
+  const transfers=[];
+  let output=null;
+  b.openFurnace=async block=>{
+    assert.equal(block.name,"furnace");
+    return {
+      inputItem:()=>null,fuelItem:()=>null,outputItem:()=>output,close(){},
+      putFuel:async(type,metadata,count)=>{
+        const name=data.items[type].name;
+        assert.ok(items[name]>=count);
+        items[name]-=count;transfers.push([name,count]);
+      },
+      putInput:async(type,metadata,count)=>{
+        const name=data.items[type].name;
+        assert.ok(items[name]>=count);
+        items[name]-=count;transfers.push([name,count]);
+        output={name:"iron_ingot",count};
+      },
+      takeOutput:async()=>{
+        const ready=output;output=null;
+        items.iron_ingot=(items.iron_ingot||0)+ready.count;
+        return ready;
+      }
+    };
+  };
+  b.recipesFor=(id,metadata,count,table)=>table?[{result:{id,count:1}}]:[];
+  b.craft=async(recipe,reps,table)=>{
+    assert.equal(table.name,"crafting_table");
+    const name=data.items[recipe.result.id].name;
+    assert.equal(name,"iron_pickaxe");
+    assert.ok(items.iron_ingot>=3 && items.stick>=2);
+    items.iron_ingot-=3;items.stick-=2;items.iron_pickaxe=1;
+    transfers.push([name,1]);
+  };
+  b.tool.equipForBlock=async()=>{b.heldItem=b.inventory.items().find(i=>i.name==="iron_pickaxe");};
+  const dig=b.dig;
+  b.dig=async block=>{await dig(block);items[block.name]=(items[block.name]||0)+1;};
+  return {...trial,transfers};
+}
+
+test("five raw iron, broken stone pick and three sticks: smelt three, upgrade, defer bucket",async()=>{
+  const {b,items,transfers}=ironTrial();
+  const state={};
+  assert.equal(detectPhase(b,state),"iron");
+  const smelt=await progressionStep(b,data,state);
+  assert.equal(smelt.milestone,"IRON_SMELT",smelt.message);
+  assert.deepEqual(transfers,[["coal",1],["raw_iron",3]]);
+  assert.equal(items.raw_iron,2);
+  const upgrade=await progressionStep(b,data,state);
+  assert.equal(upgrade.milestone,"IRON_GEAR",upgrade.message);
+  assert.equal(items.iron_pickaxe,1);
+  assert.equal(items.bucket,undefined);assert.equal(items.stick,1);
+  assert.equal(items.crafting_table,1);assert.equal(items.furnace,1);
+  assert.equal(detectPhase(b,state),"diamond");
+});
+
+test("one ingot and two raw outrank replacement stone tools; smelt only the shortfall",async()=>{
+  const {b,items,transfers}=ironTrial({raw_iron:2,iron_ingot:1,stone_pickaxe:1});
+  assert.equal((await progressionStep(b,data,{})).milestone,"IRON_SMELT");
+  assert.deepEqual(transfers,[["coal",1],["raw_iron",2]]);
+  assert.equal(items.iron_ingot,3);
+});
+
+test("with no safe fuel, preserve sticks and ore rather than claiming a smelt",async()=>{
+  const {b,items,transfers}=ironTrial({raw_iron:3,stick:6,coal:0,jungle_planks:0});
+  const r=await progressionStep(b,data,{});
+  assert.notEqual(r.milestone,"IRON_SMELT");
+  assert.deepEqual(transfers,[]);
+  assert.equal(items.raw_iron,3);
+  assert.equal(items.stick,6);
+});
+
+// No live server: actual client guard, dispatcher, 1.21.1 geometry and
+// pathfinder A* over stairs dug by the skill. Only final movement is mocked.
+async function emptyMine(setup=()=>{}) {
+  const {HardcoreSurvival}=await import("./hardcore-survival.js");
+  const {default:{Movements}}=await import("mineflayer-pathfinder");
+  const {default:AStar}=await import("mineflayer-pathfinder/lib/astar.js");
+  const {default:Move}=await import("mineflayer-pathfinder/lib/move.js");
+  const t=fixture({stone_pickaxe:1,cobblestone:10,furnace:1,stone_axe:1,stone_sword:1});
+  setup(t);
+  const {b}=t;
+  b.registry=data;b.inventory.slots=[];b.entity.yaw=0;b.game.minY=-64;
+  const m=b.pathfinder.movements=new Movements(b);
+  let now=100;
+  const guard=new HardcoreSurvival({bot:b,memoryPath:null,now:()=>now});
+  const state={guard};
+  guard.start();
+  for(let i=0;i<18;i++) {
+    assert.equal(await guard.beforeStep(detectPhase(b,state)),false);
+    const r=await progressionStep(b,data,state);
+    guard.afterStep(detectPhase(b,state),r);
+    assert.ok(r.ok,r.message);
+  }
+  assert.equal(b.entity.position.y,46);
+  const legs=[];
+  b.pathfinder.setGoal=g=>{
+    if (!g) return;
+    const here=b.entity.position.floored();
+    const start=new Move(here.x,here.y,here.z,m.countScaffoldingItems(),0);
+    const plan=new AStar(start,m,g,1000,1000,24).compute();
+    legs.push({sprint:m.allowSprinting,dig:m.canDig,blocks:start.remainingBlocks,
+      route:plan.path,goal:new Vec3(g.x,g.y,g.z),status:plan.status});
+    if (plan.status==="success") {
+      b.entity.position=new Vec3(g.x+0.5,g.y,g.z+0.5);
+      queueMicrotask(()=>b.emit("goal_reached"));
+    } else queueMicrotask(()=>b.emit("path_update",plan));
+  };
+  return {...t,state,guard,m,legs,tick:ms=>{now+=ms;}};
+}
+
+test("no food at 16/20 preempts tunnelling and walks the recorded staircase without digging or sprinting",async()=>{
+  const {b,state,guard,digs,m,legs,items,tick}=await emptyMine();
+  const before=digs.length;
+  b.food=16;
+  for(let i=0;i<3;i++) {
+    assert.equal(await guard.beforeStep("iron"),false);
+    const step=await progressionStep(b,data,state);
+    assert.ok(step.ok,step.message);
+    assert.match(step.message,/mine return for food/);
+    guard.afterStep("iron",step);
+    tick(3500);
+    assert.equal(m.canDig,true);
+    assert.equal(m.allowSprinting,true);
+    assert.equal(m.countScaffoldingItems(),10);
+  }
+  assert.equal(digs.length,before);
+  assert.deepEqual(legs.map(l=>l.goal.y),[54,62,64]);
+  for(const leg of legs) {
+    assert.equal(leg.sprint,false);assert.equal(leg.dig,false);assert.equal(leg.blocks,0);
+    assert.ok(leg.route.every(x=>!x.toBreak.length && !x.toPlace.length && !x.parkour));
+  }
+  assert.equal((await progressionStep(b,data,state)).message.startsWith("search for visible food:"),true);
+  assert.equal(digs.length,before);
+  items.bread=1;b.consume=async()=>{b.food=20;items.bread=0;};
+  assert.equal(await guard.beforeStep("iron"),true);
+  assert.equal(guard.stats().meals,1);
+  assert.equal(guard.status().needsFood,false);
+  guard.stop();
+});
+
+test("broken pick with no sticks at food 17 returns for trees, not a tunnel sprint",async()=>{
+  const {b,state,guard,items,digs,legs}=await emptyMine();
+  b.food=17;
+  items.stone_pickaxe=0;
+  const before=digs.length;
+  const r=await progressionStep(b,data,state);
+  assert.equal(r.phase,"stone");assert.ok(r.ok,r.message);
+  assert.match(r.message,/mine return for trees/);
+  assert.equal(legs[0].sprint,false);
+  assert.equal(b.entity.position.y,54);
+  assert.equal(digs.length,before);
+  guard.stop();
+});
+
+test("blocked return never consumes a breadcrumb or targets lava; movement restrictions are restored",async()=>{
+  const {b,state,guard,digs,set,m,legs}=await emptyMine();
+  b.food=0;
+  const before=digs.length, trail=state.mineTrail.slice();
+  set(trail.at(-8).offset(0,-1,0),"lava");
+  set(trail.at(-1).offset(0,1,0),"stone");
+  const first=await progressionStep(b,data,state);
+  assert.equal(first.ok,false);assert.equal(legs[0].status,"noPath");
+  assert.notDeepEqual(legs[0].goal,trail.at(-8));
+  assert.deepEqual(state.mineTrail,trail);
+  assert.equal(m.allowSprinting,true);
+  assert.equal(m.canDig,true);
+  assert.equal((await progressionStep(b,data,state)).ok,false);
+  assert.notDeepEqual(legs[0].goal,legs[1].goal);
+  assert.deepEqual(state.mineTrail,trail);
+  assert.equal(digs.length,before);
+  guard.stop();
+});
+
+
+// In-memory 1.21.1 geometry, production guard, goal dispatcher and A*.
+// The water interaction, inventory delta and final movement are simulated.
+async function waterTrip(setup=()=>{},accepted=true) {
+  const pos=new Vec3(-1,63,0);
+  const t=await emptyMine(({set,b})=>{set(pos,"water");setup(set,b);});
+  const {b,items}=t;
+  b.pathfinder.bestHarvestTool=()=>null;b.entity.effects={};
+  Object.assign(items,{diamond_pickaxe:1,iron_ingot:1,bucket:1});
+  const actions=[];
+  b.lookAt=async p=>{actions.push(["look",p]);};
+  b.activateItem=()=>{
+    actions.push(["use",b.heldItem?.name,b.entity.position.floored()]);
+    if(accepted) {items.bucket--;items.water_bucket=1;}
+  };
+  b.deactivateItem=()=>actions.push(["release"]);
+  const step=async()=>{
+    assert.equal(await t.guard.beforeStep(detectPhase(b,t.state)),false);
+    const result=await progressionStep(b,data,t.state);
+    t.guard.afterStep(detectPhase(b,t.state),result);
+    return result;
+  };
+  return {...t,pos,actions,step};
+}
+
+test("portal: retrace a walked staircase to an observed water source, fill, and resume the original depth",async()=>{
+  const {b,state,guard,digs,legs,items,actions,pos,step}=await waterTrip();
+  try {
+    const start=digs.length, trail=state.mineTrail.slice();
+    const reports=[];
+    for (let i=0;i<7;i++) {
+      const r=await step();
+      assert.equal(guard.status().stalledSteps,0);
+      reports.push(r);
+      assert.ok(r.ok,r.message);
+      assert.equal(r.phase,"portal");
+      assert.equal(digs.length,start,"do not deepen the shaft when the bucket can be filled");
+    }
+    assert.deepEqual(legs.map(l=>l.goal.y),[54,62,64,56,48,46]);
+    assert.ok(legs.every(l=>l.status==="success" && !l.dig && !l.sprint && !l.blocks &&
+      l.route.every(m=>!m.toBreak.length && !m.toPlace.length && !m.parkour)));
+    assert.deepEqual(actions,[["look",pos.offset(0.5,0.5,0.5)],["use","bucket",new Vec3(0,64,0)],["release"]]);
+    assert.deepEqual(reports.map(r=>r.milestone).filter(Boolean),["WATER_BUCKET"]);
+    assert.equal(items.water_bucket,1);assert.equal(items.bucket,0);
+    assert.deepEqual(state.mineTrail,trail);
+    assert.equal(b.entity.position.y,46);
+    assert.equal(state.waterTrip,undefined);
+    assert.equal(state.portal,undefined);
+  } finally {guard.stop();}
+});
+
+test("portal: hidden and flowing water never become a remembered source",async()=>{
+  for (const setup of [
+    set=>set(new Vec3(-1,64,0),"stone"),
+    (_,b)=>{
+      const at=b.world.getBlock;
+      b.world.getBlock=p=>{
+        const block=at(p);
+        if(block.name==="water") block.getProperties=()=>({level:"3"});
+        return block;
+      };
+    }
+  ]) {
+    const {guard,state,actions}=await waterTrip(setup);
+    try {assert.equal(state.waterSource,undefined);assert.deepEqual(actions,[]);}
+    finally {guard.stop();}
+  }
+});
+
+test("portal: a stale waypoint, a changed ray, or an unacknowledged use cannot earn a bucket",async()=>{
+  for(const kind of ["stale","blocked during look","no transfer"]) {
+    const {b,guard,state,actions,items,set,pos,step}=await waterTrip(undefined,kind!=="no transfer");
+    try {
+      assert.ok(state.waterSource);
+      for(let i=0;i<3;i++) assert.equal((await step()).ok,true);
+      if(kind==="stale") set(pos,"lava");
+      if(kind==="blocked during look") {
+        const look=b.lookAt;
+        b.lookAt=async p=>{await look(p);set(pos.offset(0,1,0),"stone");};
+      }
+      const r=await step();
+      assert.equal(r.ok,false);assert.equal(r.milestone,undefined);
+      assert.equal(items.water_bucket,undefined);
+      assert.equal(actions.filter(([a])=>a==="use").length,kind==="no transfer"?1:0);
+      for(let i=0;i<3;i++) assert.equal((await step()).ok,true);
+      assert.equal(b.entity.position.y,46);assert.equal(state.waterTrip,undefined);
+      assert.equal(state.waterSource,undefined);
+    } finally {guard.stop();}
+  }
+});
+
+test("portal: hunger interrupts the water trip and takes the ordinary food retreat",async()=>{
+  const {b,state,guard,step,actions}=await waterTrip();
+  try {
+    assert.equal((await step()).ok,true);assert.ok(state.waterTrip);
+    b.food=16;
+    const r=await step();
+    assert.match(r.message,/mine return for food/);
+    assert.equal(state.waterTrip,undefined);assert.deepEqual(actions,[]);
+    assert.equal(b.entity.position.y,62);
+  } finally {guard.stop();}
+});
+
+test("portal: three blocked legs still count as stalled, give up the detour and preserve the route",async()=>{
+  const {b,state,guard,step,legs,set,actions}=await waterTrip();
+  try {
+    const original=state.mineTrail.slice();
+    set(original.at(-1).offset(0,1,0),"stone");
+    for(let i=1;i<=3;i++) {
+      const r=await step();
+      assert.equal(r.ok,false);
+      assert.equal(guard.status().stalledSteps,i);
+    }
+    assert.equal(state.waterTrip,undefined);assert.equal(b.entity.position.y,46);
+    assert.deepEqual(state.mineTrail,original);assert.deepEqual(actions,[]);
+    assert.ok(legs.every(l=>l.status==="noPath"));
+  } finally {guard.stop();}
+});
+
+// Offline regression: descend through the public phase dispatcher, exhausting
+// the optional reserve survey. Fake the gear handoff; the approach and return
+// use the real 1.21.1 A* over client block shapes. Movement is simulated.
+async function depletedAtDepth() {
+  const t=await emptyMine();
+  const {b,guard,state,items,legs,digs}=t;
+  b.entity.effects={};b.entity.onGround=true;
+  b.pathfinder.bestHarvestTool=()=>null;
+  Object.assign(items,{iron_pickaxe:1,iron_ingot:1,flint_and_steel:1,coal:3});
+  const step=async()=>{
+    assert.equal(await guard.beforeStep(detectPhase(b,state)),false);
+    const r=await progressionStep(b,data,state);
+    guard.afterStep(detectPhase(b,state),r);
+    return r;
+  };
+  assert.equal(detectPhase(b,state),"diamond");
+  for(let n=0;b.entity.position.y>-53 && n<120;n++) {
+    const r=await step();
+    assert.ok(r.ok,r.message);
+  }
+  assert.equal(b.entity.position.y,-53);
+  assert.equal(state.portalReserveAttempts,16);
+  assert.ok(state.mineTrail.some(p=>p.y===16));
+  items.diamond_pickaxe=1;
+  assert.equal(detectPhase(b,state),"portal");
+  legs.length=0;digs.length=0;
+  return {...t,step};
+}
+
+test("iron retreat: portal shortage after diamond descent reuses stairs to Y16 before seeking ore",async()=>{
+  const {b,guard,state,items,legs,digs,step,set}=await depletedAtDepth();
+  try {
+    const trail=state.mineTrail.slice(), stock={...items}, results=[];
+    for(let i=0;i<9 && b.entity.position.y<16;i++) results.push(await step());
+    const levels=legs.map(l=>l.goal.y);
+    console.log("offline iron retreat",JSON.stringify({levels,digs:digs.length,first:results[0]?.message}));
+    assert.deepEqual(levels,[-45,-37,-29,-21,-13,-5,3,11,16]);
+    assert.equal(guard.status().stalledSteps,0);
+    assert.ok(results.every(r=>r.phase==="portal" && r.ok && !r.milestone &&
+      r.trailStep?.left<r.trailStep?.before));
+    assert.deepEqual(items,stock);
+    assert.deepEqual(digs,[]);
+    assert.deepEqual(state.mineTrail,trail.slice(0,trail.findLastIndex(p=>p.y===16)));
+    assert.ok(legs.every(l=>l.status==="success" && !l.dig && !l.sprint && !l.blocks &&
+      l.route.every(n=>!n.toBreak.length && !n.toPlace.length && !n.parkour)));
+    // No ore existed on the way up. Only now expose one and simulate its drop.
+    const ore=b.entity.position.floored().offset(0,1,1);
+    set(ore,"iron_ore");
+    assert.ok(visible(b,b.blockAt(ore)));
+    b.tool.equipForBlock=async()=>{b.heldItem=b.inventory.items().find(i=>i.name==="diamond_pickaxe");};
+    const dig=b.dig;
+    b.dig=async block=>{await dig(block);if(block.name==="iron_ore") items.raw_iron=1;};
+    const result=await step();
+    assert.equal(result.milestone,"IRON_ORE",result.message);
+    assert.equal(items.raw_iron,1);assert.equal(items.bucket,undefined);
+  } finally {guard.stop();}
+});
+
+test("iron retreat: absent or obstructed stairs never spend the actual trail, dig sideways or claim arrival",async()=>{
+  for(const reason of ["absent","blocked","false goal","landing changed"]) {
+    const {b,guard,state,items,legs,digs,m,set}=await depletedAtDepth();
+    try {
+      if(reason==="absent") state.mineTrail=state.mineTrail.filter(p=>p.y<16);
+      if(reason==="blocked") set(state.mineTrail.at(-1).offset(0,1,0),"stone");
+      if(reason==="false goal") b.pathfinder.setGoal=g=>{
+        if(g) {legs.push({});queueMicrotask(()=>b.emit("goal_reached",g));}
+      };
+      if(reason==="landing changed") {
+        const move=b.pathfinder.setGoal;
+        b.pathfinder.setGoal=g=>{move(g);if(g)set(new Vec3(g.x,g.y-1,g.z),"lava");};
+      }
+      const original=state.mineTrail.slice(), stock={...items};
+      // Isolate this skill from the guard's separate third-stall recovery.
+      for(let i=0;i<(reason==="landing changed"?1:6);i++) {
+        const r=await progressionStep(b,data,state);
+        assert.equal(r.ok,false,reason+": "+r.message);
+        assert.equal(r.milestone,undefined);assert.ok(!r.trailStep);
+      }
+      assert.equal(legs.length,reason==="absent"?0:reason==="landing changed"?1:3,reason);
+      if(reason==="blocked") assert.ok(legs.every(l=>l.status==="noPath"));
+      assert.deepEqual(state.mineTrail,original);
+      assert.deepEqual(items,stock);assert.deepEqual(digs,[]);
+      assert.equal(m.canDig,true);assert.equal(m.allowSprinting,true);
+    } finally {guard.stop();}
+  }
+});
+
+test("iron retreat: the igniter alone can require iron, while hunger still preempts it",async()=>{
+  const {b,guard,state,items,digs,step}=await depletedAtDepth();
+  try {
+    Object.assign(items,{bucket:1,iron_ingot:0,flint_and_steel:0});
+    b.food=16;
+    assert.match((await step()).message,/mine return for food/);
+    b.food=20;
+    const r=await step();
+    assert.ok(r.ok,r.message);assert.match(r.message,/mine return for iron/);
+    assert.equal(b.entity.position.y,-37);
+    assert.equal(r.milestone,undefined);assert.deepEqual(digs,[]);
+  } finally {guard.stop();}
+});
