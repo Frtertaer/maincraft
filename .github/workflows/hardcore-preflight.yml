@@ -1,0 +1,58 @@
+name: Hardcore v3 preflight
+run-name: V3 isolated preflight (no gameplay)
+
+'on':
+  push:
+    branches:
+      - 'ci/hardcore-preflight-8f640a33cbcf32'
+    paths:
+      - '.github/workflows/hardcore-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: >-
+      github.ref == 'refs/heads/ci/hardcore-preflight-8f640a33cbcf32' &&
+      github.run_attempt == '1' && github.event.created == false &&
+      github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Fetch the approved source subset
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          show-progress: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Maincraft-Hardcore-v3/
+            /ci/preflight.py
+      - name: Select Node.js 24
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the locked client, journal and official server digest
+        shell: bash
+        run: |
+          set +x
+          # Exit status is the sole channel from the helper. No captured content is printed.
+          rc=0
+          { timeout -k 5s 310s python3 -I -B ci/preflight.py; } >/dev/null 2>&1 || rc=$?
+          case "$rc" in
+            0)  report='PASS client=106/106 runner_journal=32/32 paper=verified' ;;
+            10) report='FAIL stage=source' ;;
+            11) report='FAIL stage=runtime' ;;
+            12) report='FAIL stage=dependencies' ;;
+            13) report='FAIL stage=client' ;;
+            14) report='FAIL stage=runner_journal client=106/106' ;;
+            15) report='FAIL client=106/106 runner_journal=32/32 paper=unavailable' ;;
+            16) report='FAIL client=106/106 runner_journal=32/32 paper=mismatch' ;;
+            124|137) report='FAIL stage=timeout' ;;
+            *) report='FAIL stage=internal' ;;
+          esac
+          printf '%s\n' "$report gameplay=not_run scoring=off" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" -eq 0
