@@ -1,0 +1,449 @@
+import { Vec3 } from "vec3";
+import { controlled } from "../../planner/control.js";
+
+const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
+const WATER_RE = /^(water|flowing_water|bubble_column)$/;
+const AIR_RE = /^(air|cave_air|void_air)$/;
+const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
+const LEAF_RE = /^.*_leaves$/;
+const BRIDGE_ORDER = ["cobblestone", "cobbled_deepslate", "blackstone", "granite", "diorite", "andesite", "stone", "dirt"];
+const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
+
+// m2j8: the far beacon is confirmed but the ±25° direct ray is real water. The
+// scout locks one bank (Bug2) and walks the shoreline in 10-18m dry hops; only
+// a flank that stalls for 48m hands the crossing to the dry causeway. The hop
+// ceiling stays 18m because the frozen scout contract caps every dry leg.
+export const SHORELINE_FLANK_DEG = [30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 105, -105, 120, -120];
+export const SHORELINE_FLANK_STEPS = [18, 16, 14, 12, 10];
+export const SHORELINE_PACE_STEPS = [20, 19, 18];
+export const SHORELINE_FLANK_BUDGET_M = 48;
+export const SHORELINE_WATER_TTL_MS = 5 * 60 * 1000;
+export const SHORELINE_SECTOR_FAIL_LIMIT = 2;
+export const SHORELINE_BRIDGE_MIN_COBBLE = 32;
+export const SHORELINE_BRIDGE_MAX_WIDTH = 28;
+export const SHORELINE_SECTOR_OFFSETS = [
+  [0, 0], [2, 0], [-2, 0], [0, 2], [0, -2], [4, 0], [-4, 0], [0, 4], [0, -4],
+];
+const BUCKET_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+function normalizeName(name) {
+  return String(name || "").replace(/^minecraft:/, "");
+}
+function posOf(value) {
+  if (!value) return null;
+  const raw = value.position || value.pos || value;
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const z = Number(raw.z);
+  return [x, y, z].every(Number.isFinite) ? { x, y, z } : null;
+}
+function blockAt(bot, x, y, z) {
+  try { return bot?.blockAt?.(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) || null; } catch { return null; }
+}
+function dist(a, b) {
+  if (!a || !b) return Infinity;
+  return Math.hypot(Number(a.x) - Number(b.x), Number(a.z) - Number(b.z));
+}
+function inventoryItems(bot) {
+  try { return bot?.inventory?.items?.() || []; } catch { return []; }
+}
+function countOf(bot, re) {
+  return inventoryItems(bot).reduce((sum, it) => sum + (re.test(normalizeName(it?.name)) ? Number(it.count) || 0 : 0), 0);
+}
+function waterName(name) {
+  return WATER_RE.test(normalizeName(name));
+}
+function fluidName(name) {
+  return FLUID_RE.test(normalizeName(name));
+}
+
+export function countBridgeMaterial(bot) {
+  return countOf(bot, COBBLE_RE);
+}
+export function feetInWater(bot) {
+  const me = posOf(bot?.entity?.position);
+  if (!me) return false;
+  return waterName(blockAt(bot, me.x, me.y, me.z)?.name);
+}
+
+/**
+ * The topmost solid/fluid block of a column. Leaves are canopy, not ground.
+ * Returns null for an unloaded column (a missing chunk is never water).
+ */
+export function surfaceColumn(bot, x, z, hintY) {
+  const hint = Number.isFinite(Number(hintY)) ? Math.floor(Number(hintY)) : 64;
+  const top = Math.min(200, Math.max(96, hint + 48));
+  const bottom = Math.max(-32, hint - 32);
+  for (let y = top; y >= bottom; y -= 1) {
+    const block = blockAt(bot, x, y, z);
+    if (!block) return null;
+    const name = normalizeName(block.name);
+    if (AIR_RE.test(name) || LEAF_RE.test(name)) continue;
+    return { x: Math.floor(x), y, z: Math.floor(z), name, water: WATER_RE.test(name), fluid: FLUID_RE.test(name), block };
+  }
+  return null;
+}
+
+/**
+ * The direct beacon ray (±25° is the caller's fan) hits real water. Sampling
+ * every two metres keeps the per-beat cost at ~30 column reads on an 60m lake.
+ */
+export function directRayBlocked(bot, from, to, opts = {}) {
+  const a = posOf(from);
+  const b = posOf(to);
+  if (!a || !b) return { blocked: false, samples: 0 };
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const span = Math.hypot(dx, dz);
+  if (!Number.isFinite(span) || span <= 2) return { blocked: false, samples: 0 };
+  const step = Math.max(1, Number(opts.sampleStep) || 2);
+  const hint = Math.max(Number(a.y) || 64, Number(b.y) || 64);
+  let samples = 0;
+  for (let d = step; d <= span - 1; d += step) {
+    const t = d / span;
+    const x = Math.round(a.x + dx * t);
+    const z = Math.round(a.z + dz * t);
+    const column = surfaceColumn(bot, x, z, hint);
+    samples += 1;
+    if (column?.water) return { blocked: true, at: { x: column.x, y: column.y, z: column.z }, samples };
+  }
+  return { blocked: false, samples };
+}
+
+/**
+ * A whole ring sector is water: the control point itself is water and at least
+ * 7 of the 9 stand probes are water too. One wet dip or an unloaded edge is not
+ * enough — those keep the existing 60s defer.
+ */
+export function sectorWaterCovered(bot, x, z, hintY, opts = {}) {
+  const offsets = Array.isArray(opts.offsets) ? opts.offsets : SHORELINE_SECTOR_OFFSETS;
+  let wet = 0;
+  let dry = 0;
+  let unknown = 0;
+  for (const [ox, oz] of offsets) {
+    const column = surfaceColumn(bot, x + ox, z + oz, hintY);
+    if (!column) { unknown += 1; continue; }
+    if (column.water) wet += 1;
+    else dry += 1;
+  }
+  const center = surfaceColumn(bot, x, z, hintY);
+  const centerWater = !!center?.water;
+  return {
+    covered: centerWater && wet >= Math.max(1, offsets.length - 2),
+    wet,
+    dry,
+    unknown,
+    centerWater,
+  };
+}
+
+export function waterState(course, key) {
+  if (!course) return { key, side: 0, locked: false, flankMeters: 0, bestDist: null, steps: 0, bridge: null, stuck: 0 };
+  const prev = course.beaconWater && typeof course.beaconWater === "object" ? course.beaconWater : null;
+  if (prev && String(prev.key) === String(key)) {
+    prev.side = Number(prev.side) || 0;
+    prev.flankMeters = Number(prev.flankMeters) || 0;
+    prev.steps = Number(prev.steps) || 0;
+    prev.stuck = Number(prev.stuck) || 0;
+    return prev;
+  }
+  const fresh = { key, side: 0, locked: false, flankMeters: 0, bestDist: null, steps: 0, bridge: null, stuck: 0 };
+  course.beaconWater = fresh;
+  return fresh;
+}
+
+/**
+ * The direct line is dry again: the shore detour/bridge memory is dropped so
+ * the next hop goes straight at the lake.
+ */
+export function clearWaterRoute(course, key = null) {
+  const prev = course?.beaconWater;
+  if (!prev || typeof prev !== "object") return false;
+  if (key != null && String(prev.key) !== String(key)) return false;
+  course.beaconWater = null;
+  return true;
+}
+
+function rayBanned(course, me, deg, key, now) {
+  const rays = Array.isArray(course?.beaconRays) ? course.beaconRays : [];
+  for (const ban of rays) {
+    if (!(Number(ban?.until) > now)) continue;
+    if (ban?.key != null && String(ban.key) !== String(key ?? "")) continue;
+    if (ban?.key == null && key != null) continue;
+    if (Math.hypot(Number(me.x) - Number(ban.x), Number(me.z) - Number(ban.z)) > 12) continue;
+    if (Math.abs(Number(deg) - Number(ban.deg)) < 20) return true;
+  }
+  return false;
+}
+
+/**
+ * Bug2 shoreline flank. One side is locked for the whole water obstacle; the
+ * bot only switches when the locked bank has no dry hop at all. A candidate
+ * that moves backwards along the beacon line (the eastern return) is refused.
+ */
+export function flankHop(bot, course, me, beacon, opts = {}) {
+  const dryCell = typeof opts.dryCell === "function" ? opts.dryCell : null;
+  const from = posOf(me);
+  const goal = posOf(beacon);
+  if (!dryCell || !from || !goal) return null;
+  const dx = goal.x - from.x;
+  const dz = goal.z - from.z;
+  const span = Math.hypot(dx, dz);
+  if (!Number.isFinite(span) || span <= 1) return null;
+  const ux = dx / span;
+  const uz = dz / span;
+  const hint = Math.max(Number(from.y) || 64, Number(goal.y) || 64);
+  const base = Math.atan2(dz, dx);
+  const now = Date.now();
+  const banned = typeof opts.rayBanned === "function"
+    ? opts.rayBanned
+    : (deg) => rayBanned(course, from, deg, beacon.key, now);
+  const water = waterState(course, beacon.key);
+  const collect = (strictSide) => {
+    const out = [];
+    for (const deg of SHORELINE_FLANK_DEG) {
+      const sign = deg > 0 ? 1 : -1;
+      if (strictSide && water.side && sign !== water.side) continue;
+      if (banned(deg)) continue;
+      const angle = base + (deg * Math.PI) / 180;
+      for (const step of SHORELINE_FLANK_STEPS) {
+        const use = Math.min(step, Math.max(0, span - 1));
+        if (use < 6) continue;
+        const x = Math.round(from.x + Math.cos(angle) * use);
+        const z = Math.round(from.z + Math.sin(angle) * use);
+        const cell = dryCell(x, z, hint);
+        if (!cell) continue;
+        const along = (Number(cell.x) - from.x) * ux + (Number(cell.z) - from.z) * uz;
+        if (along < -0.5) continue;
+        const d = dist(cell, goal);
+        const score = d + (water.side && sign !== water.side ? 6 : 0) + (along <= 0 ? 8 : 0);
+        out.push({ ...cell, step: use, deg, sign, d, along, score });
+      }
+    }
+    out.sort((a, b) => a.score - b.score);
+    return out[0] || null;
+  };
+  let best = collect(true);
+  if (!best && water.side) {
+    // The locked bank is exhausted: only a second empty evaluation opens the
+    // other side, so the scout does not dither across the line on one refusal.
+    water.stuck = (Number(water.stuck) || 0) + 1;
+    if (water.stuck >= 2) {
+      best = collect(false);
+      if (best) water.locked = false;
+    }
+  }
+  if (!best) return null;
+  const previousBest = Number(water.bestDist);
+  if (!Number.isFinite(previousBest) || best.d < previousBest - 1) {
+    water.bestDist = best.d;
+    water.flankMeters = 0;
+  }
+  water.key = beacon.key;
+  water.side = best.sign;
+  water.locked = true;
+  water.flankMeters = (Number(water.flankMeters) || 0) + best.step;
+  water.steps = (Number(water.steps) || 0) + 1;
+  water.stuck = 0;
+  water.last = { x: best.x, y: best.y, z: best.z };
+  const stalled = water.flankMeters >= SHORELINE_FLANK_BUDGET_M && span >= best.d - 2;
+  water.stalled = stalled;
+  return { ...best, side: best.sign, stalled };
+}
+
+/**
+ * A clear 18-20m straight leg on open dry ground. Only used when the beacon
+ * ray is fully dry and level: the target stays >20m away, so two pure hops per
+ * beat hold the 2 m/s scout pace instead of a chain of 8-12m micro-steps.
+ */
+export function paceHop(bot, course, me, beacon, opts = {}) {
+  const dryCell = typeof opts.dryCell === "function" ? opts.dryCell : null;
+  const from = posOf(me);
+  const goal = posOf(beacon);
+  if (!dryCell || !from || !goal) return null;
+  const dx = goal.x - from.x;
+  const dz = goal.z - from.z;
+  const span = Math.hypot(dx, dz);
+  if (!Number.isFinite(span) || span <= 20) return null;
+  if (typeof opts.rayBanned === "function" && opts.rayBanned(0)) return null;
+  const ux = dx / span;
+  const uz = dz / span;
+  const hint = Math.max(Number(from.y) || 64, Number(goal.y) || 64);
+  const reach = Math.min(20, span - 1);
+  for (let d = 1; d <= reach; d += 1) {
+    const column = surfaceColumn(bot, Math.round(from.x + ux * d), Math.round(from.z + uz * d), hint);
+    if (!column || column.water || column.fluid || HOT_RE.test(column.name)) return null;
+    if (Math.abs(Number(column.y) - Number(from.y)) > 1.5) return null;
+  }
+  for (const step of SHORELINE_PACE_STEPS) {
+    const use = Math.min(step, span - 1);
+    if (use < 18) continue;
+    const x = Math.round(from.x + ux * use);
+    const z = Math.round(from.z + uz * use);
+    const cell = dryCell(x, z, hint);
+    if (!cell) continue;
+    return { ...cell, step: use, deg: 0, pace: true };
+  }
+  return null;
+}
+
+function bankStandable(bot, x, z, hint) {
+  const column = surfaceColumn(bot, x, z, hint);
+  if (!column || column.water || column.fluid) return null;
+  const floor = column.block;
+  if (floor?.boundingBox !== "block") return null;
+  const foot = blockAt(bot, x, column.y + 1, z);
+  const head = blockAt(bot, x, column.y + 2, z);
+  if (!foot || !head) return null;
+  if (fluidName(foot.name) || fluidName(head.name)) return null;
+  if (foot.boundingBox === "block" || head.boundingBox === "block") return null;
+  return { x, y: column.y + 1, z };
+}
+
+function bridgeItem(bot) {
+  const items = inventoryItems(bot);
+  for (const name of BRIDGE_ORDER) {
+    const stack = items.find((it) => normalizeName(it?.name) === name && (Number(it.count) || 0) > 0);
+    if (stack) return stack;
+  }
+  return null;
+}
+
+function findBridgeLine(bot, me, beacon, opts = {}) {
+  const maxWidth = Math.max(1, Math.min(SHORELINE_BRIDGE_MAX_WIDTH, Number(opts.maxWidth) || SHORELINE_BRIDGE_MAX_WIDTH));
+  const from = posOf(me);
+  const goal = posOf(beacon);
+  if (!from || !goal) return null;
+  const feet = { x: Math.floor(from.x), y: Math.floor(from.y), z: Math.floor(from.z) };
+  const dx = goal.x - from.x;
+  const dz = goal.z - from.z;
+  const span = Math.hypot(dx, dz);
+  if (!Number.isFinite(span) || span <= 1) return null;
+  const ux = dx / span;
+  const uz = dz / span;
+  const hint = Math.max(Number(from.y) || 64, Number(goal.y) || 64);
+  let best = null;
+  const prefer = Array.isArray(opts.preferDir) ? opts.preferDir : null;
+  for (const [sx, sz] of BUCKET_DIRS) {
+    const align = sx * ux + sz * uz;
+    // The causeway must head at the beacon, never across the bay's narrowest
+    // perpendicular arm: a 60-degree cone is the widest useful crossing.
+    if (align < 0.5) continue;
+    const first = surfaceColumn(bot, feet.x + sx, feet.z + sz, hint);
+    if (!first?.water) continue;
+    const waterY = first.y;
+    let width = 0;
+    let x = feet.x + sx;
+    let z = feet.z + sz;
+    let far = null;
+    for (let i = 0; i <= maxWidth; i += 1) {
+      const column = surfaceColumn(bot, x, z, hint);
+      if (!column) { width = -1; break; }
+      if (column.water && column.y === waterY) {
+        width += 1;
+        x += sx;
+        z += sz;
+        continue;
+      }
+      if (width > 0) far = { x, z, y: column.y };
+      break;
+    }
+    if (!far || width <= 0 || width > maxWidth) continue;
+    const farBank = bankStandable(bot, far.x, far.z, hint);
+    if (!farBank) continue;
+    const locked = prefer && prefer[0] === sx && prefer[1] === sz;
+    const score = (1 - align) * 100 + width + (locked ? -50 : 0);
+    if (!best || score < best.score) {
+      best = {
+        score,
+        waterY,
+        width,
+        dir: [sx, sz],
+        bank: { x: feet.x, z: feet.z },
+        far: farBank,
+      };
+    }
+  }
+  return best;
+}
+
+/**
+ * One causeway block at the water-surface level, placed against the verified
+ * horizontal face of the current dry reference block. The caller may only walk
+ * after this returns a confirmed solid (boundingBox === "block") under the next
+ * cell — never step into the water.
+ */
+export async function bridgeStep(bot, ctx, course, me, beacon, opts = {}) {
+  if (!bot || !course || !beacon) return null;
+  const from = posOf(me);
+  if (!from) return null;
+  const minCobble = Number.isFinite(Number(opts.minCobble)) ? Number(opts.minCobble) : SHORELINE_BRIDGE_MIN_COBBLE;
+  const water = waterState(course, beacon.key);
+  const started = !!(water.bridge && Number(water.bridge.placed) > 0);
+  if (!started && countBridgeMaterial(bot) < minCobble) return { ok: false, reason: "cobble-short", need: minCobble };
+  if (started && !bridgeItem(bot)) return { ok: false, reason: "no-bridge-material" };
+  const hint = Math.max(Number(from.y) || 64, Number(beacon.y) || 64);
+  const feet = { x: Math.floor(from.x), y: Math.floor(from.y), z: Math.floor(from.z) };
+  const plan = findBridgeLine(bot, from, beacon, {
+    ...opts,
+    preferDir: water.bridge && Array.isArray(water.bridge.dir) ? water.bridge.dir : null,
+  });
+  if (!plan) {
+    // Only the cell(s) ahead, toward the beacon, can prove the far bank. A dry
+    // neighbour behind the bot is the causeway it already walked.
+    const forward = Array.isArray(water.bridge?.dir)
+      ? [water.bridge.dir]
+      : BUCKET_DIRS.filter(([sx, sz]) => sx * (Number(beacon.x) - from.x) + sz * (Number(beacon.z) - from.z) > 0);
+    const aheadDry = forward.some(([sx, sz]) => {
+      const v = surfaceColumn(bot, feet.x + sx, feet.z + sz, hint);
+      return !!v && !v.water && !v.fluid;
+    });
+    if (aheadDry && water.bridge) {
+      water.bridge = null;
+      return { ok: true, done: true, reason: "far-bank" };
+    }
+    return { ok: false, reason: "no-narrow-strip" };
+  }
+  const [sx, sz] = plan.dir;
+  const target = { x: feet.x + sx, y: plan.waterY, z: feet.z + sz };
+  if (Math.hypot(target.x - from.x, target.z - from.z) > 4.2) return { ok: false, reason: "out-of-reach" };
+  const ref = blockAt(bot, target.x - sx, plan.waterY, target.z - sz);
+  if (!ref || ref.boundingBox !== "block" || fluidName(ref.name) || HOT_RE.test(normalizeName(ref.name))) {
+    return { ok: false, reason: "no-reference-face" };
+  }
+  const column = surfaceColumn(bot, target.x, target.z, hint);
+  if (!column?.water || column.y !== plan.waterY) return { ok: false, reason: "target-not-water" };
+  const above = blockAt(bot, target.x, plan.waterY + 1, target.z);
+  if (!above || (above.boundingBox === "block" && !fluidName(above.name))) return { ok: false, reason: "target-roofed" };
+  const item = bridgeItem(bot);
+  if (!item) return { ok: false, reason: "no-bridge-material" };
+  const face = new Vec3(sx, 0, sz);
+  try {
+    await controlled(ctx?.control, ctx?.token, async () => {
+      await bot.equip?.(item, "hand");
+      await bot.lookAt?.(new Vec3(target.x + 0.5, plan.waterY + 0.5, target.z + 0.5), true).catch(() => {});
+      await bot.placeBlock?.(ref, face);
+    });
+  } catch (err) {
+    return { ok: false, reason: "place-failed", message: err?.message || String(err) };
+  }
+  const placed = blockAt(bot, target.x, plan.waterY, target.z);
+  if (!placed || placed.boundingBox !== "block" || fluidName(placed.name)) {
+    return { ok: false, reason: "place-unconfirmed" };
+  }
+  water.bridge = water.bridge && typeof water.bridge === "object" ? water.bridge : { key: beacon.key };
+  water.bridge.key = beacon.key;
+  water.bridge.placed = (Number(water.bridge.placed) || 0) + 1;
+  water.bridge.waterY = plan.waterY;
+  water.bridge.dir = plan.dir;
+  return {
+    ok: true,
+    placed: true,
+    hop: { x: target.x, y: plan.waterY + 1, z: target.z },
+    waterY: plan.waterY,
+    dir: plan.dir,
+    reference: { x: ref.position?.x ?? target.x - sx, y: plan.waterY, z: ref.position?.z ?? target.z - sz },
+    face: { x: sx, y: 0, z: sz },
+    remaining: Math.max(0, plan.width - 1),
+  };
+}

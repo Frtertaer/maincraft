@@ -26,6 +26,19 @@ import {
   surfaceStandable,
 } from "./lava-mold.js";
 import { cancelSteps } from "../../stepctl.js";
+import {
+  bridgeStep as shorelineBridgeStep,
+  clearWaterRoute,
+  directRayBlocked,
+  feetInWater,
+  flankHop as shorelineFlankHop,
+  paceHop as shorelinePaceHop,
+  sectorWaterCovered,
+  SHORELINE_BRIDGE_MIN_COBBLE,
+  SHORELINE_SECTOR_FAIL_LIMIT,
+  SHORELINE_WATER_TTL_MS,
+  waterState,
+} from "./shoreline.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -115,6 +128,13 @@ const FAR_LAVA_SCAN_COUNT = 512;
 // A call stops on the next check, so the audit's 18ms CPU bound holds even when
 // the slice includes one DSU growth; the allocation slices are prepared apart.
 const FAR_LAVA_SCAN_BUDGET_MS = 4.5;
+// m2j8: one beat used to run exactly one 4.5ms slice, so a loaded 225-chunk
+// window needed 14 beats to reach the lake. Up to three light 4ms slices share
+// a hard 12ms step wall; each slice keeps its own unconditional budget, so the
+// per-call CPU audit (<18ms) still holds.
+const FAR_LAVA_SCAN_SLICES = 3;
+const FAR_LAVA_SCAN_SLICE_BUDGET_MS = 4;
+const FAR_LAVA_SCAN_STEP_BUDGET_MS = 12;
 // m2j7: the wall/CPU budget alone cannot bound a call when the platform clock is
 // coarse (a 16ms tick let a 4.5ms slice run 25-28ms on the audit host). Every
 // loop also stops after this many iterations of real work per call, so the
@@ -2719,7 +2739,27 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
     // pathfinder-timeout source (run #11). Approach in short dry hops and
     // ban the pool only after repeated real no-progress beats.
     if (before > SCOUT_APPROACH_MAX) {
+      // m2j8: the far beacon already owns this exact mirror from >20m and its
+      // straight ray is real water. A 20m approach hop toward a shore across
+      // the bay is water, not a dead pool; counting it banned the lake and
+      // killed the half-built causeway. A dry ray keeps the m2e retry/ban.
+      const farBeacon = ctx.state?._portalLavaBeacon;
+      if (
+        farBeacon
+        && pool?.key != null
+        && String(farBeacon.key) === String(pool.key)
+        && directRayBlocked(bot, nowPos, farBeacon).blocked
+      ) {
+        return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
+      }
       const hop = approachHopTarget(bot, nowPos, goal);
+      // m2j8: no dry 20m hop toward the shore is water (or a cliff), not a dead
+      // pool. Counting it would ban the mirror and silently drop the far beacon
+      // that is still driving the dry shoreline route. The seek step below owns
+      // the water obstacle via the flank/bridge.
+      if (!hop) {
+        return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
+      }
       // m2j5: the shore approach draws from the stage-wide two-goto budget; the
       // following seekLavaStep sees the remaining allowance, so a refused
       // approach plus a hurt on the beacon cannot add a third goto.
@@ -2787,6 +2827,9 @@ function portalCourse(state, me) {
   course.sweep = course.sweep && typeof course.sweep === "object" ? course.sweep : Object.create(null);
   course.sweepFailed = course.sweepFailed && typeof course.sweepFailed === "object" ? course.sweepFailed : Object.create(null);
   course.sweepDeferred = course.sweepDeferred && typeof course.sweepDeferred === "object" ? course.sweepDeferred : Object.create(null);
+  course.sweepWater = course.sweepWater && typeof course.sweepWater === "object" ? course.sweepWater : Object.create(null);
+  course.sweepWaterFails = course.sweepWaterFails && typeof course.sweepWaterFails === "object" ? course.sweepWaterFails : Object.create(null);
+  course.beaconWater = course.beaconWater && typeof course.beaconWater === "object" ? course.beaconWater : null;
   course.hopAreas = Array.isArray(course.hopAreas) ? course.hopAreas : [];
   course.sweepTarget = course.sweepTarget && typeof course.sweepTarget === "object" ? course.sweepTarget : null;
   course.sweepLock = course.sweepLock === true;
@@ -2798,6 +2841,9 @@ function portalCourse(state, me) {
     course.sweep = Object.create(null);
     course.sweepFailed = Object.create(null);
     course.sweepDeferred = Object.create(null);
+    course.sweepWater = Object.create(null);
+    course.sweepWaterFails = Object.create(null);
+    course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
   }
@@ -4774,14 +4820,15 @@ function fallbackLavaSources(bot, me) {
 // pool of >=8 sources at y >= 30; every cluster is returned so a banned mirror
 // can never shadow another valid one. When the scan is still incomplete the
 // candidates are partial evidence only — `complete` tells the caller.
-export function farSurfaceLavaBeacons(bot, me) {
+export function farSurfaceLavaBeacons(bot, me, opts = {}) {
   if (!me) return { candidates: [], complete: true };
   installChunkRevisionListeners(bot);
   // The budget clock must be monotonic: Date.now() can freeze for tens of ms
   // during a CPU-bound scan in a virtualised runtime, so the deadline would
   // never fire and one call grew to 190-416ms.
   const callStart = performance.now();
-  const deadline = callStart + FAR_LAVA_SCAN_BUDGET_MS;
+  const budgetMs = Math.max(1, Math.min(Number(opts?.budgetMs) || FAR_LAVA_SCAN_BUDGET_MS, FAR_LAVA_SCAN_BUDGET_MS));
+  const deadline = callStart + budgetMs;
   const scan = lavaScanFor(bot, me);
   const result = scanLoadedLavaSources(bot, me, deadline, scan);
   let candidates;
@@ -5052,12 +5099,16 @@ function liveBeaconSources(bot, beacon, deadline = Infinity) {
 // The scan is throttled by real displacement (>=12m) or 20s, never by the tick.
 // Banned mirrors are filtered before the best candidate is chosen: a banned
 // near lake must not hide a valid one inside the 112m window.
-export function farLavaBeacon(bot, state, me) {
+export function farLavaBeacon(bot, state, me, log = null) {
   const now = Date.now();
+  const note = (line) => { try { log?.(line); } catch { /* logging is best-effort */ } };
   const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
   for (const key of Object.keys(bans)) if (!(Number(bans[key]) > now)) delete bans[key];
   let beacon = state?._portalLavaBeacon && typeof state._portalLavaBeacon === "object" ? state._portalLavaBeacon : null;
+  const previousKey = beacon?.key ?? null;
   if (beacon && (Number(bans[beacon.key]) > now || poolBanNear(state, beacon, now) || dist(me, beacon) <= FAR_LAVA_ARRIVE_RANGE)) {
+    const why = Number(bans[beacon.key]) > now ? "banned" : poolBanNear(state, beacon, now) ? "pool banned" : "inside the 20m near-pool window";
+    note(`[pool] far beacon ${beacon.key} dropped (${why}) at ${Math.round(dist(me, beacon))}m`);
     state._portalLavaBeacon = null;
     beacon = null;
   }
@@ -5072,6 +5123,7 @@ export function farLavaBeacon(bot, state, me) {
       return null;
     }
     if (live && live.component < FAR_LAVA_CLUSTER_MIN) {
+      note(`[pool] far beacon ${beacon.key} dropped (live component ${live.component} < ${FAR_LAVA_CLUSTER_MIN})`);
       state._portalLavaBeacon = null;
       state._portalLavaScan = null;
       beacon = null;
@@ -5085,6 +5137,7 @@ export function farLavaBeacon(bot, state, me) {
       // The live component may have moved the centre into a banned pool; the
       // fresh&&!moved shortcut below must not hand it out unchecked.
       if (poolBanNear(state, beacon, now)) {
+        note(`[pool] far beacon ${beacon.key} dropped (live component centre moved into a banned pool)`);
         state._portalLavaBeacon = null;
         beacon = null;
       }
@@ -5098,7 +5151,17 @@ export function farLavaBeacon(bot, state, me) {
   // up to 3x5ms of scan work plus the active-beacon verification in one
   // farLavaBeacon call (the audit's 20.99-22.06ms). A short cursor resumes on
   // the next beat through the same state._portalLavaScan cursor.
-  const found = farSurfaceLavaBeacons(bot, me);
+  // m2j8: up to three light 4ms slices per beat under a hard 12ms step wall.
+  // The cursor still resumes across beats, but a loaded 225-chunk window now
+  // reaches its lake in <=6 beats instead of 14; the per-slice work stays
+  // bounded, so no single measured call can stack three full 4.5ms slices.
+  const scanStart = performance.now();
+  let found = farSurfaceLavaBeacons(bot, me, { budgetMs: FAR_LAVA_SCAN_SLICE_BUDGET_MS });
+  let slices = 1;
+  while (!found.complete && slices < FAR_LAVA_SCAN_SLICES && performance.now() - scanStart < FAR_LAVA_SCAN_STEP_BUDGET_MS) {
+    found = farSurfaceLavaBeacons(bot, me, { budgetMs: FAR_LAVA_SCAN_SLICE_BUDGET_MS });
+    slices += 1;
+  }
   // A budget-cut scan is not evidence of absence: keep it retryable.
   state._portalLavaScan = { at: found.complete ? now : 0, pos: { x: me.x, y: me.y, z: me.z } };
   // m2j3: an active beacon survives an incomplete scan even when the cursor has
@@ -5119,6 +5182,7 @@ export function farLavaBeacon(bot, state, me) {
         // (z=50 -> z=47). Re-check the updated centre against _portalPoolBans
         // over the full ban radius; a centre inside a banned pool resets now.
         if (poolBanNear(state, beacon, now)) {
+          note(`[pool] far beacon ${beacon.key} dropped (rescanned centre moved into a banned pool)`);
           state._portalLavaBeacon = null;
           return null;
         }
@@ -5139,6 +5203,7 @@ export function farLavaBeacon(bot, state, me) {
     );
   if (!pick) {
     // A complete pass that no longer holds the active mirror is real evidence.
+    if (beacon) note(`[pool] far beacon ${beacon.key} dropped (complete rescan no longer holds it)`);
     state._portalLavaBeacon = null;
     return null;
   }
@@ -5153,6 +5218,7 @@ export function farLavaBeacon(bot, state, me) {
     // The picked centre was not filtered by the ban when it matched the active
     // key; re-check the fresh coordinates before it guides another hop.
     if (poolBanNear(state, beacon, now)) {
+      note(`[pool] far beacon ${beacon.key} dropped (picked centre moved into a banned pool)`);
       state._portalLavaBeacon = null;
       return null;
     }
@@ -5171,6 +5237,10 @@ export function farLavaBeacon(bot, state, me) {
     }
   }
   state._portalLavaBeacon = { ...pick, fails: 0, lateralStreak: 0, at: now };
+  if (previousKey !== pick.key) {
+    const was = previousKey ? ` (was ${previousKey})` : "";
+    note(`[pool] far beacon ${pick.key} pos=${pick.x},${pick.y},${pick.z} n=${pick.count} dist=${Math.round(dist(me, pick))}m${was}`);
+  }
   return state._portalLavaBeacon;
 }
 // A ban needs three real no-progress approaches, never a single timeout.
@@ -5220,12 +5290,18 @@ function sweepStand(bot, course, x, z, hint) {
 // hemisphere of the 28m ring stays unvisited. The guard sits at the 56m ring
 // so normal outward progress is not fenced inside the base ring.
 const SWEEP_BASE_GUARD = COVER_RING_RADII[1];
-function baseSweepPending(course, now = Date.now()) {
+function sweepWaterBlocked(course, key, now = Date.now()) {
+  return Number(course?.sweepWater?.[key]) > now;
+}
+export function baseSweepPending(course, now = Date.now()) {
   for (let bearing = 0; bearing < 8; bearing += 1) {
     const key = sweepKey(0, bearing);
     if (Number(course?.sweep?.[key]) > 0) continue;
     if (Number(course?.sweepFailed?.[key]) > now) continue;
     if (Number(course?.sweepDeferred?.[key]) > now) continue;
+    // m2j8: a water-covered sector is excluded, not deferred forever: the base
+    // ring must be able to finish so the sweeping lock releases.
+    if (sweepWaterBlocked(course, key, now)) continue;
     return true;
   }
   return false;
@@ -5236,13 +5312,14 @@ function baseSweepPending(course, now = Date.now()) {
 // unloaded column, a drowned pod or a threat-banned bearing is only deferred so
 // it returns to the sweep when the obstruction lapses. A sector is closed by
 // noteSweepArrived only after the bot really stood within COVER_ARRIVE metres.
-function sweepTargetFor(bot, course, me) {
+export function sweepTargetFor(bot, course, me, log = null) {
   if (!course?.origin) return null;
   const now = Date.now();
   const pending = course.sweepTarget;
   if (pending) {
     const key = sweepKey(pending.ring, pending.bearing);
     if (Number(course.sweep[key]) > 0) course.sweepTarget = null;
+    else if (sweepWaterBlocked(course, key, now)) course.sweepTarget = null;
     else {
       const hint = Math.max(Number(pending.y) || 64, Number(me.y) || 64);
       const y = projectSurfaceStand(bot, pending.x, pending.z, hint);
@@ -5274,6 +5351,7 @@ function sweepTargetFor(bot, course, me) {
       if (Number(course.sweep[key]) > 0) continue;
       if (Number(course.sweepFailed[key]) > now) continue;
       if (Number(course.sweepDeferred[key]) > now) continue;
+      if (sweepWaterBlocked(course, key, now)) continue;
       const angle = bearing * (Math.PI / 4);
       const bx = Math.round(Number(course.origin.x) + Math.cos(angle) * radius);
       const bz = Math.round(Number(course.origin.z) + Math.sin(angle) * radius);
@@ -5282,6 +5360,31 @@ function sweepTargetFor(bot, course, me) {
       // coverage. The old base-ring shortcut marked every such bearing visited
       // for good (a water/cliff bearing was never re-checked).
       if (!stand || stand.deferred) {
+        // m2j8: water at the control point is a permanent verdict for this
+        // course, not a 60s defer that re-arms the base lock and boomerangs
+        // east. A water column also reads as `deferred` because no surface
+        // stand projects through the water sheet. Two dry-less evaluations
+        // waive a non-water sector too.
+        const water = sectorWaterCovered(bot, bx, bz, hint);
+        if (water.covered) {
+          course.sweepWater[key] = now + SHORELINE_WATER_TTL_MS;
+          course.sweepWaterFails[key] = (Number(course.sweepWaterFails[key]) || 0) + 1;
+          try {
+            log?.(`[scout] sector bearing=${bearing} ring=${ring} water_blocked (control point is water) — excluded from baseSweepPending`);
+          } catch { /* logging is best-effort */ }
+          continue;
+        }
+        if (!stand) {
+          const fails = (Number(course.sweepWaterFails[key]) || 0) + 1;
+          course.sweepWaterFails[key] = fails;
+          if (fails >= SHORELINE_SECTOR_FAIL_LIMIT) {
+            course.sweepWater[key] = now + SHORELINE_WATER_TTL_MS;
+            try {
+              log?.(`[scout] sector bearing=${bearing} ring=${ring} water_blocked (${fails} dry-less evaluations) — excluded from baseSweepPending`);
+            } catch { /* logging is best-effort */ }
+            continue;
+          }
+        }
         course.sweepDeferred[key] = now + SWEEP_DEFER_MS;
         continue;
       }
@@ -5456,10 +5559,112 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // m2j: a loaded surface mirror beyond the 48m findBlocks window is the real
     // goal. One 14-18m dry hop per beat, bending ±30/±60/±90 and shortening to
     // 8-12m around banks; the near pool scan hands the shore over at 20m.
-    const beacon = farLavaBeacon(bot, state, at);
+    const beacon = farLavaBeacon(bot, state, at, ctx.log);
     if (beacon) {
-      const hop = beaconHop(bot, course, at, beacon);
+      const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint);
+      const ray = directRayBlocked(bot, at, beacon);
+      let hop = null;
+      let waterMode = false;
+      let crossed = false;
+      if (ray.blocked) {
+        // m2j8: the confirmed beacon's straight ray is real water. Lock one
+        // bank (Bug2), walk it in dry hops, and only a stalled flank hands the
+        // crossing to the dry cobble causeway. No silent beaconHop=null.
+        waterMode = true;
+        const water = waterState(course, beacon.key);
+        hop = shorelineFlankHop(bot, course, at, beacon, {
+          dryCell,
+          rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
+        });
+        if (hop) {
+          ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked at ${ray.at.x},${ray.at.z} -> flank ${hop.deg}° at ${Math.round(hop.step)}m (shore side ${hop.side > 0 ? "left" : "right"}${water.locked ? ", locked" : ""}${hop.stalled ? ", bridge next" : ""})`);
+        }
+        const bridgeActive = !!(water.bridge && typeof water.bridge === "object" && Number(water.bridge.placed) > 0);
+        if (bridgeActive || !hop || hop.stalled) {
+          const bridged = await shorelineBridgeStep(bot, ctx, course, at, beacon, {
+            minCobble: SHORELINE_BRIDGE_MIN_COBBLE,
+            maxWidth: 28,
+          });
+          if (bridged?.done) {
+            clearWaterRoute(course, beacon.key);
+            ctx.log?.(`[pool] far beacon ${beacon.key} water-blocked -> causeway reached the far bank, resuming the direct route`);
+            crossed = true;
+          } else if (bridged?.hop) {
+            ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked -> bridge waterY=${bridged.waterY} step ${bridged.hop.x},${bridged.hop.y},${bridged.hop.z} face=${bridged.face.x},${bridged.face.z} (${countAny(bot, COBBLE_RE)} cobble)`);
+            if (!spendGotoBudget(gotoBudget)) {
+              return blocked(`lava beacon bridge hop budget spent (${gotoBudget.used}/${gotoBudget.max} gotos)`, { reason: "seek-lava-pool" });
+            }
+            await equipCheapestPickaxe(bot, ctx);
+            const before = dist(at, beacon);
+            const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+              type: "goto", x: bridged.hop.x, y: bridged.hop.y, z: bridged.hop.z, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS),
+            }));
+            const after = posOf(bot?.entity?.position) || at;
+            const landed = Math.abs(Number(after.y) - Number(bridged.hop.y)) <= 1.2
+              && Math.hypot(Number(after.x) - Number(bridged.hop.x), Number(after.z) - Number(bridged.hop.z)) <= 1.2;
+            if (!landed || feetInWater(bot)) {
+              noteScoutHopArea(course, bridged.hop);
+              const failure = noteBeaconFails(state, beacon);
+              ctx.log?.(`[pool] far beacon ${beacon.key} bridge step ${bridged.hop.x},${bridged.hop.y},${bridged.hop.z} failed (${walked?.message || "not on the causeway"}) ${failure.fails}/${FAR_LAVA_FAIL_LIMIT}${failure.ban ? " — banned" : " — retrying"}`);
+              lastMessage = `lava beacon bridge step ${bridged.hop.x},${bridged.hop.y},${bridged.hop.z} failed: ${walked?.message || "not on the causeway"}`;
+              continue;
+            }
+            beacon.fails = 0;
+            beacon.lateralStreak = 0;
+            noteCover(course, after.x, after.z);
+            state._portalScout = {
+              at: Date.now(),
+              phase: "beacon",
+              target: { x: beacon.x, y: beacon.y, z: beacon.z },
+              bearing: scoutBearingTowards(at, beacon),
+              position: { x: after.x, y: after.y, z: after.z },
+              moved: Math.round(before - dist(after, beacon)),
+              until: Date.now() + NIGHT_WORK_MS,
+            };
+            const leftBridge = dist(after, beacon);
+            if (leftBridge <= FAR_LAVA_ARRIVE_RANGE) {
+              state._portalLavaBeacon = null;
+              clearWaterRoute(course, beacon.key);
+              return acted(
+                `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(leftBridge)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
+                { reason: "seek-lava-pool" }
+              );
+            }
+            return acted(
+              `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: dry causeway block at ${bridged.hop.x},${bridged.hop.y},${bridged.hop.z} (${Math.round(leftBridge)}m left, ${bridged.remaining} water cells ahead)`,
+              { reason: "seek-lava-pool" }
+            );
+          } else if (bridged) {
+            ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked -> ${hop ? "bridge not ready, keeping the shore flank" : "no dry flank and no bridge"} (${bridged.reason}${bridged.need ? `, need ${bridged.need} cobble` : ""})`);
+          }
+        }
+      } else {
+        if (clearWaterRoute(course, beacon.key)) {
+          ctx.log?.(`[pool] far beacon ${beacon.key} water cleared -> direct hop`);
+        }
+        // m2j8: on open dry ground the >20m target is walked in one clean
+        // 18-20m hop; the frozen scout contract caps every dry leg at 21m.
+        // A pace hop is allowed only after one real direct hop already worked
+        // and never on a ray the scout just banned.
+        const paceReady = !!course.beaconPace
+          && String(course.beaconPace.key) === String(beacon.key)
+          && Number(course.beaconPace.n) >= 2;
+        const pace = paceReady
+          ? shorelinePaceHop(bot, course, at, beacon, {
+            dryCell,
+            rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
+          })
+          : null;
+        hop = pace || beaconHop(bot, course, at, beacon);
+      }
+      if (crossed) {
+        return acted(
+          `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: dry causeway crossed the water, direct route resumes`,
+          { reason: "seek-lava-pool" }
+        );
+      }
       if (hop) {
+        ctx.log?.(`[pool] far beacon ${beacon.key} hop=${hop.x},${hop.y},${hop.z} deg=${hop.deg} step=${Math.round(hop.step)} dist=${Math.round(dist(at, beacon))}m`);
         if (!spendGotoBudget(gotoBudget)) {
           return blocked(`lava beacon hop budget spent (${gotoBudget.used}/${gotoBudget.max} gotos)`, { reason: "seek-lava-pool" });
         }
@@ -5510,6 +5715,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           // more flank must leave fails at zero.
           beacon.fails = 0;
           beacon.lateralStreak = 0;
+          if (!waterMode && Math.abs(Number(hop.deg) || 0) < 30) {
+            const same = course.beaconPace && String(course.beaconPace.key) === String(beacon.key);
+            course.beaconPace = { key: beacon.key, n: (same ? Number(course.beaconPace.n) || 0 : 0) + 1, at: Date.now() };
+          }
           return acted(
             `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: dry hop to ${hop.x},${hop.y},${hop.z} (${Math.round(left)}m left)${result?.ok ? "" : ` route=${result?.message || "no route"}`}`,
             { reason: "seek-lava-pool" }
@@ -5532,6 +5741,16 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const lateral = Math.abs(Number(hop.deg) || 0) >= 30;
         const movedEnough = movedFromAt >= 3;
         if (lateral && movedEnough) {
+          if (waterMode) {
+            // m2j8: a locked shoreline detour is the route, not a useless
+            // flank. Only a hop with no real movement may count as a fail.
+            beacon.fails = 0;
+            beacon.lateralStreak = 0;
+            return acted(
+              `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: shoreline flank ${hop.deg}° to ${hop.x},${hop.y},${hop.z} moved ${Math.round(movedFromAt)}m (${Math.round(left)}m left, water still blocks the direct ray)`,
+              { reason: "seek-lava-pool" }
+            );
+          }
           beacon.lateralStreak = (Number(beacon.lateralStreak) || 0) + 1;
           const failsBefore = Number(beacon.fails) || 0;
           let failure = { fails: failsBefore, ban: false };
@@ -5586,7 +5805,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       || !!course.sweepTarget
       || course.sweepLock;
     if (sweepDue) {
-      const sweep = sweepTargetFor(bot, course, at);
+      const sweep = sweepTargetFor(bot, course, at, ctx.log);
       if (sweep) {
         const hop = fanHop(bot, course, at, sweep, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
         if (hop) {
