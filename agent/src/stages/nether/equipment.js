@@ -745,8 +745,20 @@ const IRON_FULL_TRIP_MAX_RAW = 15;
 const JUNK_DROP_COOLDOWN_MS = 15000;
 const JUNK_DROP_MIN_DISTANCE = 4;
 const JUNK_DROP_SLOT_THRESHOLD = 26;
+// m2k8: #18I spent 42 planner bits on drop-junk in 26 minutes. One call now
+// tosses every junk group and the cobble above the two-stack reserve, and a
+// repeat without 3 newly occupied slots stays on cooldown for a minute.
+const JUNK_DROP_REGROWTH_SLOTS = 3;
+const JUNK_DROP_REGROWTH_MS = 60000;
+// m2k8: planks burn 1.5 smelts each. The expedition wood floor is 4 planks
+// (one log): the fallback may only burn what leaves that reserve untouched.
+const SMELT_PLANKS_CAPACITY = 1.5;
+const SMELT_WOOD_RESERVE_PLANKS = 4;
 const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
-const COBBLESTONE_KEEP = 96;
+// m2k8: #18I tossed a 32-cobble stack almost every 30s (the 96 reserve left the
+// bag re-crossing the junk threshold after one dig leg). The ascent reserve is
+// two stacks, the same 128 the inline pass already keeps.
+const COBBLESTONE_KEEP = 128;
 // m2c: the inline pass keeps the coarser 128 reserve; it runs inside the mine
 // beat and must not spend a planner bit or the loop pace on a drop.
 const INLINE_COBBLESTONE_KEEP = 128;
@@ -1667,6 +1679,60 @@ export function directIronFuel(bot, ctx) {
   return ironFuelPick(items, { planks: 0, sticks: 0 });
 }
 
+// m2k8: #18I lost 19 minutes between the two batches to coal-ore-unreachable
+// while 6 raw iron waited in the bag. Coal/charcoal still wins, but with no
+// coal at all a planks batch may run as long as it leaves the 4-plank
+// expedition reserve (one log) untouched for the portal supply.
+function woodFuelPool(bot) {
+  const planks = [];
+  const logs = [];
+  for (const item of inventoryItems(bot)) {
+    const name = normalizeName(item?.name);
+    if (/_planks$/.test(name)) planks.push({ ...item, name });
+    else if (/(?:_log|_wood)$/.test(name)) logs.push({ ...item, name });
+  }
+  const plankCount = planks.reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+  const logCount = logs.reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+  return { planks, logs, plankCount, logCount, woodEquiv: plankCount + logCount * 4 };
+}
+
+function planksFuelPlan(bot, batch) {
+  const smelts = Math.max(1, Math.floor(Number(batch) || 0));
+  const need = Math.ceil(smelts / SMELT_PLANKS_CAPACITY - 1e-9);
+  const pool = woodFuelPool(bot);
+  if (pool.woodEquiv - need < SMELT_WOOD_RESERVE_PLANKS) return null;
+  const perName = new Map();
+  for (const entry of pool.planks) perName.set(entry.name, (perName.get(entry.name) || 0) + (Number(entry.count) || 0));
+  for (const entry of pool.logs) {
+    const plank = entry.name.replace(/_(log|wood)$/, "_planks");
+    perName.set(plank, (perName.get(plank) || 0) + 4 * (Number(entry.count) || 0));
+  }
+  // smeltItems burns the FIRST stack of the chosen name, so the plan may only
+  // pick a name whose single stack really covers the batch (like ironFuelPick).
+  for (const [name, total] of perName) {
+    if (total < need) continue;
+    const carried = pool.planks
+      .filter((entry) => entry.name === name)
+      .reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+    const matchingLogs = pool.logs
+      .filter((entry) => entry.name.replace(/_(log|wood)$/, "_planks") === name)
+      .reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+    const missing = need - carried;
+    const craftReps = missing > 0 ? Math.ceil(missing / 4) : 0;
+    if (craftReps > matchingLogs) continue;
+    return { name, need, craftReps, reserveAfter: pool.woodEquiv - need };
+  }
+  return null;
+}
+
+function woodFuelFallback(bot, ctx, plan) {
+  if (!plan || plan.coalsInBag > 0 || plan.minStart < 1) return false;
+  const input = rawIronInput(ctx?.snapshot, bot);
+  if (input.total < plan.minStart) return false;
+  const batch = Math.max(1, Math.min(input.count, plan.rawNeeded, IRON_SMELT_BATCH_MAX));
+  return !!planksFuelPlan(bot, batch);
+}
+
 function oreOpenFaces(bot, block) {
   const p = block?.position;
   if (!p) return 0;
@@ -2096,7 +2162,11 @@ async function ensureOreDropSpace(bot, ctx, oreName) {
   const dropName = ORE_TARGET_DROP[normalizeName(oreName)];
   if (!dropName) return { ok: true, free: inventoryFreeSlots(bot), partial: true };
   const before = dropStackRoom(bot, dropName);
-  if (before.ok) return { ok: true, ...before };
+  // m2k8: a partial target stack or two free slots already receive the drop;
+  // the pre-dig bag check must never spend the beat on a junk toss then.
+  if (before.ok || inventoryFreeSlots(bot) >= ORE_BAG_MIN_FREE_SLOTS) {
+    return { ok: true, free: inventoryFreeSlots(bot), partial: before.partial };
+  }
   const dropped = await dropJunkInline(bot, ctx).catch(() => false);
   const after = dropStackRoom(bot, dropName, ORE_BAG_MIN_FREE_SLOTS);
   if (after.ok) return { ok: true, dropped, ...after };
@@ -2110,17 +2180,24 @@ async function ensureOreDropSpace(bot, ctx, oreName) {
 
 // m1t M2: Paper may spawn the drop a tick (or a few events) after the dig
 // promise resolves. Reading the entity list once declared drops=0 while the
-// coal/gold nugget was still being created. Wait up to ~0.6s for either an
+// coal/gold nugget was still being created. Wait up to ~1s for either an
 // inventory gain or a nearby drop entity, then vacuum.
-const DROP_SPAWN_WAIT_MS = 700;
+// m2k8: #18I banked 0 of 8 drops from the 146,17,112 vein although the stone
+// pick cut every block: Paper names the item entity a few ticks after the
+// break, so the entity is invisible to liveDropEntityItem until then. The
+// window gets the extra 250ms, and a pickup no longer discards the live
+// targets that are already on the floor.
+const DROP_SPAWN_WAIT_MS = 950;
 const DROP_SPAWN_POLL_MS = 50;
 async function awaitDropSpawn(bot, origin, itemRe, before, maxDistance = IRON_DROP_VACUUM_RADIUS) {
   const until = Date.now() + DROP_SPAWN_WAIT_MS;
   let targets = dropTargetsNear(bot, origin, itemRe, maxDistance);
   while (!targets.length && Date.now() < until) {
     await sleep(DROP_SPAWN_POLL_MS);
-    if (dropItemCount(bot, itemRe) > before) return [];
     targets = dropTargetsNear(bot, origin, itemRe, maxDistance);
+    // A banked item proves this cut's drop arrived, but any other live drop
+    // around the origin is still a target: end the wait without dropping it.
+    if (dropItemCount(bot, itemRe) > before) break;
   }
   return targets;
 }
@@ -2230,12 +2307,45 @@ function oreWet(bot, block) {
 // 1x1 alcove ceiling when the drop cell cannot be entered, then stands on the
 // exact centre with range 0.5 and waits one bounded slot window. One banked
 // item never ends the vein: the remaining drops still get their walk.
-async function collectDropTargets(bot, ctx, origins, itemRe, before) {
+// m2k8: a drop cell whose own 1x1 ceiling is unsafe (water/gravity/out of
+// reach) used to end the walk: dropStandCandidates only sees stands that are
+// already open. The four horizontal neighbours are opened as safe 1x1 alcoves,
+// so a stand on the drop's own level exists without touching the unsafe cell.
+function dropAlcoveCells(target) {
+  const cells = [target];
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    cells.push({ x: target.x + dx, y: target.y, z: target.z + dz });
+  }
+  return cells;
+}
+
+async function walkToDropStand(bot, ctx, stand, itemRe) {
+  const atStart = dropItemCount(bot, itemRe);
+  const moved = await withoutPathDigging(bot, () =>
+    runEquipmentAction(bot, ctx, {
+      type: "goto",
+      x: stand.x + 0.5,
+      y: stand.y,
+      z: stand.z + 0.5,
+      range: ORE_DROP_REACH,
+      timeoutMs: 4000,
+    })
+  );
+  if (moved?.ok === false) return { walked: false, gained: 0 };
+  const at = flooredEntityPosition(bot?.entity?.position);
+  if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
+  await awaitInventoryGain(bot, itemRe, atStart, ORE_DROP_SLOT_WAIT_MS);
+  return { walked: true, gained: Math.max(0, dropItemCount(bot, itemRe) - atStart) };
+}
+
+async function collectDropTargets(bot, ctx, origins, itemRe, before, options = {}) {
   const cells = (Array.isArray(origins) ? origins : [origins]).filter(Boolean);
   if (!cells.length) return { gained: 0, reached: 0, attempts: 0 };
   const base = before == null ? dropItemCount(bot, itemRe) : before;
   const banked = () => Math.max(0, dropItemCount(bot, itemRe) - base);
+  const expected = Math.max(0, Number(options.expected) || 0);
   const targets = await awaitDropSpawn(bot, cells, itemRe, base, ORE_DROP_ENTITY_RADIUS);
+  const tried = new Set();
   let reached = 0;
   let attempts = 0;
   for (const target of targets) {
@@ -2246,36 +2356,80 @@ async function collectDropTargets(bot, ctx, origins, itemRe, before) {
     // unsafe (gravity column); it is never the first choice.
     const exactStand = { x: target.x, y: target.y, z: target.z };
     if (!digStandCellOpen(bot, exactStand)) await openDropAlcove(bot, ctx, target);
-    const stands = dropStandCandidates(bot, target);
-    if (!stands.length) continue;
-    attempts += 1;
-    const atStart = dropItemCount(bot, itemRe);
-    let walked = false;
-    for (const stand of stands.slice(0, 2)) {
-      const moved = await withoutPathDigging(bot, () =>
-        runEquipmentAction(bot, ctx, {
-          type: "goto",
-          x: stand.x + 0.5,
-          y: stand.y,
-          z: stand.z + 0.5,
-          range: ORE_DROP_REACH,
-          timeoutMs: 4000,
-        })
-      );
-      if (moved?.ok === false) continue;
-      walked = true;
-      const at = flooredEntityPosition(bot?.entity?.position);
-      if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
-      await awaitInventoryGain(bot, itemRe, atStart, ORE_DROP_SLOT_WAIT_MS);
-      if (dropItemCount(bot, itemRe) > atStart) break;
+    let targetWalked = false;
+    let bankedHere = false;
+    for (let round = 0; round < 2 && !bankedHere; round += 1) {
+      if (round === 1) {
+        for (const cell of dropAlcoveCells(target)) await openDropAlcove(bot, ctx, cell).catch(() => ({ ok: false }));
+      }
+      const stands = dropStandCandidates(bot, target).filter((stand) => !tried.has(`${stand.x},${stand.y},${stand.z}`));
+      if (!stands.length) continue;
+      for (const stand of stands.slice(0, 2)) {
+        if (attempts >= IRON_VEIN_MAX_BLOCKS) break;
+        tried.add(`${stand.x},${stand.y},${stand.z}`);
+        attempts += 1;
+        const walk = await walkToDropStand(bot, ctx, stand, itemRe);
+        if (!walk.walked) continue;
+        targetWalked = true;
+        if (walk.gained > 0) {
+          bankedHere = true;
+          break;
+        }
+      }
     }
-    if (!walked) {
+    if (!targetWalked) {
+      // m2k8: never abandon a drop silently. The log makes the next forensics
+      // possible; the cell is not banned, because an unnamed Paper entity is
+      // still a real drop on the floor.
+      ctx.log?.(`[vacuum] no reachable stand for drop at ${target.x},${target.y},${target.z}`);
       noteFailedDropCell(bot, target);
       break;
     }
     reached += 1;
   }
+  // m2k8: #18I banked 0/8 because Paper had not named the item entities yet, so
+  // liveDropEntityItem saw no target. The server magnet does not need that
+  // metadata: walking the dug vein cells (and the dy=+-1 origins) banks a drop
+  // that an entity target could not see.
+  if (options.sweepCells === true && expected > banked()) {
+    const swept = new Set();
+    for (const cell of cells) {
+      if (banked() >= expected || attempts >= IRON_VEIN_MAX_BLOCKS * 2) break;
+      if (!isAirBlock(blockAt(bot, cell.x, cell.y, cell.z))) continue;
+      for (const stand of dropStandCandidates(bot, cell).slice(0, 2)) {
+        if (banked() >= expected || attempts >= IRON_VEIN_MAX_BLOCKS * 2) break;
+        const key = `${stand.x},${stand.y},${stand.z}`;
+        if (swept.has(key) || tried.has(key)) continue;
+        swept.add(key);
+        attempts += 1;
+        const walk = await walkToDropStand(bot, ctx, stand, itemRe);
+        if (walk.walked) reached += 1;
+      }
+    }
+  }
   return { gained: banked(), reached, attempts };
+}
+
+// m2k8: a drop can land one cell above or below the cut (a 2-3 block pocket).
+// The vein-wide pass feeds every dug cell plus its dy=+-1 neighbours to the
+// sweep; only air cells become walk targets.
+function oreDropSweepOrigins(cells) {
+  const out = [];
+  const seen = new Set();
+  for (const cell of Array.isArray(cells) ? cells : [cells]) {
+    if (!cell) continue;
+    const x = Math.floor(Number(cell.x));
+    const y = Math.floor(Number(cell.y));
+    const z = Math.floor(Number(cell.z));
+    if (![x, y, z].every(Number.isFinite)) continue;
+    for (const dy of [0, -1, 1]) {
+      const key = `${x},${y + dy},${z}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ x, y: y + dy, z });
+    }
+  }
+  return out;
 }
 
 async function vacuumBrokenOreCell(bot, ctx, cell, itemRe, before) {
@@ -2408,7 +2562,14 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   }
   // m2k7: the per-cell pass can miss drops that landed in a neighbouring
   // alcove; one vein-wide pass over every dug cell collects the remainder.
-  const finalVacuum = dugCells.length ? await collectDropTargets(bot, ctx, dugCells, IRON_DROP_RE, veinBefore) : null;
+  // m2k8: the pass walks the dug cells themselves (dy=+-1 included), so a drop
+  // whose Paper entity has no name yet is still banked by the server magnet.
+  const finalVacuum = dugCells.length
+    ? await collectDropTargets(bot, ctx, oreDropSweepOrigins(dugCells), IRON_DROP_RE, veinBefore, {
+        expected: mined,
+        sweepCells: true,
+      })
+    : null;
   if (finalVacuum) banked = Math.max(banked, Number(finalVacuum.gained) || 0);
   if (finalVacuum?.gained > 0) resetIronTunnelLeg(ironTunnelMemory(ctx.state || {}));
   // A wet stand is the same 5x dig the tunnel already refuses to enter: drop
@@ -2453,7 +2614,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   }
   if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
   const veinText = targets.length > 1 ? ` vein=${mined}/${targets.length}` : "";
-  const pickupText = ` raw_iron_pickups=${banked}/${mined}`;
+  const pickupText = ` raw_iron_pickups=${Math.max(banked, veinGained)}/${mined}`;
   const coveredText = covered ? "; iron deficit covered" : "";
   const failureText = failure ? `; remaining vein blocked: ${failure}` : "";
   return acted(`mining iron-ore at ${ore.position.x},${ore.position.y},${ore.position.z}${veinText}${pickupText}${coveredText}${failureText}`, {
@@ -2590,7 +2751,28 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   if (input.total < startNeed) {
     return { unmet: "batch", message: `waiting for a ${startNeed}-ore batch (${input.total}/${rawNeeded})` };
   }
-  const fuel = directIronFuel(bot, ctx);
+  let fuel = directIronFuel(bot, ctx);
+  let woodReserve = null;
+  if (!fuel) {
+    // m2k8: no coal in the bag and enough raw iron for the planned piece is
+    // exactly the #18I 19-minute stall. Burn planks only when the 4-plank
+    // reserve survives; a single log cannot pay for a 6-ore batch.
+    const candidate = Math.max(1, Math.min(input.count, rawNeeded, IRON_SMELT_BATCH_MAX));
+    const wood = planksFuelPlan(bot, candidate);
+    if (wood) {
+      if (wood.craftReps > 0) {
+        const crafted = await craftEquipmentItem(bot, ctx, wood.name, wood.craftReps);
+        if (!crafted?.ok) return { unmet: "fuel" };
+      }
+      const carriedPlanks = inventoryItems(bot)
+        .filter((item) => normalizeName(item?.name) === wood.name)
+        .reduce((sum, item) => sum + (Number(item?.count) || 0), 0);
+      if (carriedPlanks >= wood.need) {
+        fuel = { name: wood.name, count: wood.need, cap: SMELT_PLANKS_CAPACITY };
+        woodReserve = wood.reserveAfter;
+      }
+    }
+  }
   if (!fuel) return { unmet: "fuel" };
   const furnace = await ensureFurnace(bot, ctx);
   if (!furnace.ok) {
@@ -2618,7 +2800,7 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
     timeoutMs: batch * 11000 + 15000,
   };
   if (pos) Object.assign(action, { x: pos.x, y: pos.y, z: pos.z });
-  ctx.log?.(`[fuel] ${fuel.name} fuelSmelts=${fuelSmelts} batch=${batch} iron=${input.name}`);
+  ctx.log?.(`[fuel] ${fuel.name} fuelSmelts=${fuelSmelts} batch=${batch} iron=${input.name}${woodReserve != null ? ` woodReserve=${woodReserve}` : ""}`);
   const smelted = await runEquipmentAction(bot, ctx, action);
   let reclaimed = false;
   const temporary = ctx.state?._plannerTemporaryFurnace;
@@ -4917,6 +5099,9 @@ function junkDropPlan(bot) {
   for (const entry of [excessEntry("cobblestone", COBBLESTONE_KEEP), excessEntry("flint", FLINT_KEEP)]) {
     if (entry) plan.push(entry);
   }
+  // m2k8: worn picks keep their single owner, ensureStonePickaxeSupply, which
+  // sacrifices exactly one and crafts the replacement (m2k6 #4). The junk toss
+  // must not disarm the tunnel or race that step.
   return plan;
 }
 
@@ -4927,7 +5112,14 @@ function junkDropNow(ctx) {
 function junkDropCooldownActive(bot, memory, now) {
   const last = memory?.junkDrop;
   if (!last || !Number.isFinite(Number(last.at))) return false;
-  if (now - Number(last.at) >= JUNK_DROP_COOLDOWN_MS) return false;
+  const elapsed = now - Number(last.at);
+  const occupiedAfter = Number(last.occupiedAfter);
+  const regrew = Number.isFinite(occupiedAfter) && occupiedInventorySlots(bot) >= occupiedAfter + JUNK_DROP_REGROWTH_SLOTS;
+  // m2k8: a 4m walk used to clear the cooldown while the bag held exactly the
+  // same stacks, so the #18I tunnel re-tossed the same copper every 30s. A
+  // repeat without real slot growth now waits a full minute.
+  if (!regrew && elapsed < JUNK_DROP_REGROWTH_MS) return true;
+  if (elapsed >= JUNK_DROP_COOLDOWN_MS) return false;
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return true;
   const separation = Math.hypot(me.x - (Number(last.x) || 0), me.y - (Number(last.y) || 0), me.z - (Number(last.z) || 0));
@@ -5017,7 +5209,7 @@ async function tossJunkEntry(bot, ctx, entry) {
   return { ok: false, message: errors.filter(Boolean).join("; ") || "drop failed" };
 }
 
-async function dropJunkIfNeeded(bot, ctx) {
+export async function dropJunkIfNeeded(bot, ctx) {
   const plan = junkDropPlan(bot);
   if (!plan.length) return null;
   const memory = ironTunnelMemory(ctx.state || {});
@@ -5036,7 +5228,7 @@ async function dropJunkIfNeeded(bot, ctx) {
     else failed.push(`${entry.item}:${result?.message || "drop failed"}`);
   }
   if (!dropped.length) return blocked(`junk drop failed: ${failed.join("; ") || "no result"}`, { reason: "drop-junk-failed" });
-  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z };
+  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z, occupiedAfter: occupiedInventorySlots(bot) };
   return acted(`dropped tunnel junk ${dropped.join("+")} toward ${thrownToward.name}${failed.length ? `; failed ${failed.join(";")}` : ""}`, {
     phase: "nether_prep",
     reason: "drop-junk",
@@ -5074,7 +5266,7 @@ async function dropJunkInline(bot, ctx) {
     if (result?.ok) groups += 1;
   }
   if (!groups) return false;
-  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z };
+  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z, occupiedAfter: occupiedInventorySlots(bot) };
   ctx.log?.(`[junk] inline drop groups=${groups} toward=${thrownToward.name}`);
   return true;
 }
@@ -6245,7 +6437,9 @@ async function overworldIronArmorStep(bot, ctx) {
       plan.ironNeed > 0 &&
       plan.coalsInBag >= COAL_IRON_PREFERENCE_MIN &&
       !!findSafeIronOre(bot, 32, ctx.state)?.position;
-    if (!ironFirst) {
+    // m2k8: a ready planks batch outranks a coal hunt when the bag has no coal
+    // at all but does have the raw iron and the protected wood reserve.
+    if (!ironFirst && !woodFuelFallback(bot, ctx, plan)) {
       const coalOre = findSafeCoalOre(bot, 32, ctx.state);
       if (coalOre?.position) return await mineOreStep(bot, ctx, coalOre, "coal-ore");
     }

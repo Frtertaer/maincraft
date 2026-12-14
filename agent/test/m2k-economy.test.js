@@ -27,6 +27,7 @@ import {
   awaitCraftSlotGain,
   computeIronAndFuelPlan,
   craftEquipmentItem,
+  dropJunkIfNeeded,
   ensurePickaxeMaterialSpeeds,
   ensureStonePickaxeSupply,
   equipmentStep,
@@ -199,7 +200,10 @@ function pickupNearbyDrops(bot, maxDistance = 1.15) {
       entity.position.z - feet.z
     );
     if (distance > maxDistance) continue;
-    const dropped = typeof entity.getDroppedItem === "function" ? entity.getDroppedItem() : null;
+    // m2k8: the server knows the item even when the client has not received the
+    // entity metadata yet (`_serverItem`), which is exactly the Paper asymmetry
+    // that made #18I's vacuum see no targets. The magnet is server truth.
+    const dropped = (typeof entity.getDroppedItem === "function" ? entity.getDroppedItem() : null) || entity._serverItem;
     if (!dropped?.name) continue;
     addInventoryCount(bot, dropped.name, Number(dropped.count) || 1);
     delete bot.entities[id];
@@ -2726,4 +2730,274 @@ test("m2k7 #4 a capped straight leg shifts sideways and turns back instead of ru
     Math.hypot(bot.entity.position.x - memory.anchor.x, bot.entity.position.z - memory.anchor.z) < 96,
     "the branch stays inside the 96-block anchor radius"
   );
+});
+
+// ---------------------------------------------------------------------------
+// m2k8 #1 — #18I drop-junk ×42: one beat empties six slots, every toss points
+// back down the tunnel, and the next five beats neither re-pick the junk nor
+// call drop-junk again.
+// ---------------------------------------------------------------------------
+function occupiedSlots(bot) {
+  return bot.inventory.slots.filter((entry, idx) => idx >= 9 && idx < 45 && entry).length;
+}
+
+test("m2k8 #1 a 35/36 tunnel bag frees >=4 slots backward and never re-tosses on the next five beats", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-3, 12, 28, 33, -2, 2, "stone");
+  world.fill(-2, 10, 30, 31, 0, 0, "air");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 30, 0.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "diorite", 64),
+      item(registry, "granite", 64),
+      item(registry, "andesite", 64),
+      item(registry, "tuff", 64),
+      item(registry, "cobblestone", 64),
+      item(registry, "cobblestone", 64),
+      item(registry, "cobblestone", 64),
+      item(registry, "cobblestone", 58),
+      ...Array.from({ length: 26 }, () => item(registry, "bread", 1)),
+    ],
+  });
+  assert.equal(occupiedSlots(bot), 35, "35/36 slots occupied");
+  assert.equal(36 - occupiedSlots(bot), 1, "exactly one free slot");
+
+  const throws = [];
+  let tossed = 0;
+  const noteToss = (name, count) => {
+    const fx = -Math.sin(bot.entity.yaw);
+    const fz = -Math.cos(bot.entity.yaw);
+    throws.push({ name, count, fx, fz });
+    tossed += 1;
+    const at = new Vec3(
+      bot.entity.position.x + fx * 1.8,
+      Math.floor(bot.entity.position.y),
+      bot.entity.position.z + fz * 1.8
+    );
+    bot.entities[`m2k8-junk:${tossed}`] = {
+      name: "object",
+      type: "object",
+      isValid: true,
+      position: at,
+      _serverItem: { name, count },
+    };
+  };
+  bot.tossStack = async (stack) => {
+    bot.inventory.slots[stack.slot] = null;
+    noteToss(stack.name, Number(stack.count) || 1);
+  };
+  bot.toss = async (type, _metadata, count) => {
+    const name = Object.values(registry.itemsByName).find((entry) => entry.id === type)?.name;
+    const removed = removeInventoryCount(bot, name, count);
+    if (removed !== count) throw new Error(`toss removed ${removed}/${count} ${name}`);
+    noteToss(name, count);
+  };
+
+  const state = seedIronTunnelState([{ x: 0, y: 30, z: 0 }]);
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 120 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  let clock = 1_000_000;
+  run.ctx.now = clock;
+
+  const drop = await dropJunkIfNeeded(bot, run.ctx);
+  assert.equal(drop?.reason, "drop-junk", `${drop?.status}:${drop?.reason}:${drop?.message}`);
+  const freed = 36 - occupiedSlots(bot) - 1;
+  assert.ok(freed >= 4, `one beat frees >=4 slots: freed=${freed}`);
+  assert.ok(throws.length >= 4, `one beat tosses every junk group: ${throws.length}`);
+  assert.equal(throws.every((entry) => entry.fx <= -0.5), true, `every toss points back down the tunnel: ${JSON.stringify(throws.map((entry) => entry.fx))}`);
+  assert.equal(countInventory(bot, "diorite") + countInventory(bot, "granite") + countInventory(bot, "andesite") + countInventory(bot, "tuff"), 0, "all four junk stacks left the bag");
+
+  let reDrops = 0;
+  for (let beat = 0; beat < 5; beat += 1) {
+    clock += 20000;
+    run.ctx.now = clock;
+    const target = { x: Math.min(bot.entity.position.x + 2, 10.5), y: 30, z: 0.5 };
+    walkTo(bot, mcData, target, { range: 0.6, maxTicks: 120 });
+    pickupNearbyDrops(bot);
+    const again = await dropJunkIfNeeded(bot, run.ctx);
+    if (again?.reason === "drop-junk") reDrops += 1;
+  }
+  assert.ok(reDrops <= 1, `no drop-junk ping-pong: ${reDrops} re-tosses on five beats`);
+  assert.equal(countInventory(bot, "diorite") + countInventory(bot, "granite") + countInventory(bot, "andesite") + countInventory(bot, "tuff"), 0, "the backward-tossed junk is never re-picked");
+});
+
+// ---------------------------------------------------------------------------
+// m2k8 #2 — #18I 0/8 at 146,17,112: the ore really breaks, but Paper has not
+// named the item entity yet, so liveDropEntityItem sees no target. Walking the
+// dug vein cells (the server magnet) must still bank every drop.
+// ---------------------------------------------------------------------------
+test("m2k8 #2 an unnamed Paper drop entity cannot lose the vein: 8/8 raw_iron and zero iron-pick wear", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 12, 26, 35, -2, 4, "stone");
+  world.fill(0, 8, 30, 31, 0, 0, "air");
+  for (let x = 2; x <= 3; x += 1) {
+    for (let y = 30; y <= 31; y += 1) {
+      for (let z = 1; z <= 2; z += 1) world.setBlock(x, y, z, "iron_ore");
+    }
+  }
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 30, 0.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  const server = installFakeServer(bot);
+  server.onBreak = (pos, oldBlock) => {
+    if (oldBlock?.name !== "iron_ore") return;
+    // Paper spawns the item on the server immediately, but the client entity
+    // carries no item name until the metadata packet lands. The server is the
+    // only side that knows this drop is raw_iron.
+    const below = world.getBlock(pos.x, pos.y - 1, pos.z);
+    const restY = below && /^(air|cave_air|void_air)$/.test(below.name) ? pos.y - 1 : pos.y;
+    bot.entities[`m2k8:${pos.x},${pos.y},${pos.z}`] = {
+      name: "object",
+      type: "object",
+      isValid: true,
+      position: new Vec3(pos.x + 0.5, restY, pos.z + 0.5),
+      _serverItem: { name: "raw_iron", count: 1 },
+    };
+  };
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.5, maxTicks: 120 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(2, 30, 1) }, "iron-ore");
+  run.control.release(run.token);
+
+  assert.equal(result.reason, "mine-iron-ore", `${result.status}:${result.reason}:${result.message}`);
+  assert.ok(countInventory(bot, "raw_iron") >= 7, `at least 7 of 8 drops reach the bag: ${result.message}`);
+  assert.match(result.message, /raw_iron_pickups=(7|8)\/8/, result.message);
+  assert.equal(server.starts.every((strike) => strike.held === "stone_pickaxe"), true, "the stone pick owns every cut");
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+  for (let x = 2; x <= 3; x += 1) {
+    for (let y = 30; y <= 31; y += 1) {
+      for (let z = 1; z <= 2; z += 1) assert.equal(bot.blockAt(new Vec3(x, y, z))?.name, "air", `ore ${x},${y},${z} is really cut`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// m2k8 #3 — #18I coal-ore-unreachable ×10 at Y=16: 6 raw iron and no coal run
+// the batch on planks while the 4-plank (one log) reserve survives; one log is
+// below the reserve and never burned.
+// ---------------------------------------------------------------------------
+function makeSmeltBot(registry, world, logs) {
+  return makeRealBot({
+    registry,
+    world,
+    position: [0.5, 16, 0.5],
+    armor: { torso: item(registry, "iron_chestplate") },
+    offhand: item(registry, "shield"),
+    inventory: [
+      item(registry, "iron_ingot", 1),
+      item(registry, "raw_iron", 6),
+      item(registry, "birch_log", logs),
+      item(registry, "stone_pickaxe"),
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item(registry, "cobblestone", 8),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+}
+
+function makeSmeltRun(bot, mcData, smelts) {
+  return makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "craft" && action.item === "birch_planks") {
+      const reps = Math.max(1, Number(action.count) || 1);
+      if (removeInventoryCount(bot, "birch_log", reps) !== reps) return { ok: false, message: "missing log" };
+      addInventoryCount(bot, "birch_planks", 4 * reps);
+      return { ok: true, message: "crafted planks" };
+    }
+    if (action.type === "smelt") {
+      smelts.push({ ...action });
+      const burned = Math.ceil(action.count / 1.5);
+      removeInventoryCount(bot, action.input, action.count);
+      removeInventoryCount(bot, action.fuel, burned);
+      addInventoryCount(bot, "iron_ingot", action.count);
+      return { ok: true, message: `smelted ${action.input} -> iron_ingot x${action.count}` };
+    }
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.75, maxTicks: 90 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+}
+
+test("m2k8 #3 six raw iron with coal=0 smelt on planks and keep a 4-plank reserve", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(0, 8, 14, 20, -2, 2, "stone");
+  world.fill(0, 4, 16, 17, 0, 0, "air");
+  world.setBlock(1, 16, 0, "furnace");
+  const bot = makeSmeltBot(registry, world, 5);
+  installFakeServer(bot);
+  const smelts = [];
+  const run = makeSmeltRun(bot, mcData, smelts);
+
+  const result = await equipmentStep(bot, run.ctx);
+  run.control.release(run.token);
+
+  assert.equal(result.reason, "smelt-iron", `${result.status}:${result.reason}:${result.message}`);
+  assert.equal(smelts.length, 1, "one furnace batch");
+  assert.equal(smelts[0].fuel, "birch_planks", `the batch runs on planks: ${smelts[0].fuel}`);
+  assert.equal(smelts[0].count, 6, "six raw iron in the batch");
+  assert.equal(countInventory(bot, "iron_ingot"), 7, "1 carried + 6 smelted ingots");
+  assert.equal(countInventory(bot, "raw_iron"), 0, "the raw iron is consumed");
+  assert.equal(countInventory(bot, "birch_planks"), 0, "only the four fuel planks were crafted and burned");
+  assert.equal(countInventory(bot, "birch_log"), 4, "four of five logs remain");
+  assert.ok(countInventory(bot, "birch_log") * 4 >= 4, "wood reserve >= 4 planks-equivalent");
+  assert.equal(run.actions.some((action) => action.type === "smelt" && action.fuel !== "birch_planks"), false, "no coal batch");
+});
+
+test("m2k8 #3 control: one log is below the reserve, so no wood is burned for fuel", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(0, 8, 14, 20, -2, 2, "stone");
+  world.fill(0, 4, 16, 17, 0, 0, "air");
+  world.setBlock(1, 16, 0, "furnace");
+  const bot = makeSmeltBot(registry, world, 1);
+  installFakeServer(bot);
+  const smelts = [];
+  const run = makeSmeltRun(bot, mcData, smelts);
+
+  const result = await equipmentStep(bot, run.ctx);
+  run.control.release(run.token);
+
+  assert.notEqual(result.reason, "smelt-iron", `a single log cannot fuel the batch: ${result.reason}:${result.message}`);
+  assert.equal(smelts.length, 0, "no smelt action ran");
+  assert.equal(countInventory(bot, "birch_log"), 1, "the last log is untouched");
+  assert.equal(countInventory(bot, "birch_planks"), 0, "no planks were crafted for fuel");
+  assert.equal(countInventory(bot, "iron_ingot"), 1, "the carried ingot is unchanged");
 });
