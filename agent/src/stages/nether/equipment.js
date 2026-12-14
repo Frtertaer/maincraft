@@ -652,6 +652,14 @@ const IRON_SURFACE_LIQUID_COST = 1000;
 const IRON_TUNNEL_BYPASS_CELLS = 4;
 const IRON_TUNNEL_HAZARD_TTL_MS = 120000;
 const IRON_TUNNEL_HAZARD_MAX = 64;
+// m2k9: the planner records a flooded column/breach in state._waterHazardCols
+// (180s) exactly like m2k4's collapse columns. The miner must never probe that
+// face again, and a wet start retreats along the dry corridor before tunneling.
+const WATER_HAZARD_TTL_MS = 180000;
+const WATER_HAZARD_MAX = 128;
+const WATER_RETREAT_MIN_M = 4;
+const WATER_RETREAT_MAX_M = 8;
+const WATER_RETREAT_STEP_MS = 4200;
 // m1y: run 20261212_081042 retried the same unreachable upward step for 26
 // beats. Two failed canDig=false gotos quarantine that stair for a minute; if
 // every upward stair is a hazard, the ascent retreats along the trail instead
@@ -3058,6 +3066,65 @@ function banSuffocationHazardColumn(ctx, x, z, options = {}) {
   return banned;
 }
 
+// m2k9: water-hazard table shared with the planner. Columns are keyed x,z and
+// expire after 180s; a cell-level entry also lands in memory.ironTunnel so the
+// existing ironTunnelCellBanned rotation skips the exact wet foot cell.
+function waterHazardTable(state) {
+  if (!state || typeof state !== "object") return null;
+  if (!state._waterHazardCols || typeof state._waterHazardCols !== "object" || Array.isArray(state._waterHazardCols)) {
+    state._waterHazardCols = {};
+  }
+  return state._waterHazardCols;
+}
+
+function waterHazardColumnBanned(ctx, x, z, now = equipmentNow(ctx)) {
+  const key = suffocationHazardColumnKey(x, z);
+  if (!key) return false;
+  const table = ctx?.state?._waterHazardCols;
+  if (!table || typeof table !== "object" || Array.isArray(table)) return false;
+  const at = Number(table[key]) || 0;
+  if (!at) return false;
+  if (now - at < WATER_HAZARD_TTL_MS) return true;
+  delete table[key];
+  return false;
+}
+
+function banWaterHazardColumn(ctx, x, z, options = {}) {
+  const state = ctx?.state;
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : equipmentNow(ctx);
+  const key = suffocationHazardColumnKey(x, z);
+  let banned = 0;
+  if (key) {
+    const table = waterHazardTable(state);
+    if (table) {
+      table[key] = now;
+      banned = 1;
+    }
+    if (options.memory && Number.isFinite(Number(options.y))) {
+      banIronTunnelHazardCell(options.memory, { x: Math.floor(Number(x)), y: Math.floor(Number(options.y)), z: Math.floor(Number(z)) }, now);
+    }
+  }
+  if (state && typeof state === "object") {
+    state._forceTunnelRelocate = true;
+    state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+    state.memory._forceTunnelRelocate = true;
+    state.memory._waterHazardAt = { x: Math.floor(Number(x)), z: Math.floor(Number(z)), at: now };
+    state.memory.waterHazardBans = (Number(state.memory.waterHazardBans) || 0) + banned;
+  }
+  const table = waterHazardTable(state);
+  if (table) {
+    for (const [entryKey, at] of Object.entries(table)) {
+      if (now - (Number(at) || 0) >= WATER_HAZARD_TTL_MS) delete table[entryKey];
+    }
+    const live = Object.entries(table);
+    if (live.length > WATER_HAZARD_MAX) {
+      live.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+      live.slice(0, live.length - WATER_HAZARD_MAX).forEach(([oldKey]) => delete table[oldKey]);
+    }
+  }
+  return banned;
+}
+
 function tunnelCellVisitKey(pos) {
   const x = Math.floor(Number(pos?.x));
   const y = Math.floor(Number(pos?.y));
@@ -3478,6 +3545,9 @@ async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
   if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) {
     return { ok: false, reason: "gravity-banned", message: `suffocation-banned tunnel column ${foot.x},${foot.z}` };
   }
+  if (waterHazardColumnBanned(ctx, foot.x, foot.z, now)) {
+    return { ok: false, reason: "water-banned", message: `water-banned tunnel column ${foot.x},${foot.z}` };
+  }
   if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2)) {
     return { ok: false, reason: "falling-block", message: `gravity column above tunnel cell ${foot.x},${foot.y},${foot.z}` };
   }
@@ -3538,6 +3608,9 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   const now = equipmentNow(ctx);
   if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) {
     return { ok: false, rotate: true, reason: "gravity-banned", message: `suffocation-banned tunnel column ${foot.x},${foot.z}`, foot };
+  }
+  if (waterHazardColumnBanned(ctx, foot.x, foot.z, now)) {
+    return { ok: false, rotate: true, reason: "water-banned", message: `water-banned tunnel column ${foot.x},${foot.z}`, foot };
   }
   if (ironTunnelCellBanned(memory, foot, now)) {
     return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
@@ -4215,6 +4288,146 @@ async function sealFloodedTrailBehind(bot, ctx, from) {
   });
 }
 
+// m2k9: a dry 1x2 stand behind the wet front. The trail the bot already dug is
+// preferred (0 penalty), then the bearing opposite the last tunnel heading.
+function findWaterRetreatStand(bot, ctx, cur, memory, now = equipmentNow(ctx)) {
+  const trail = Array.isArray(memory?.trail) ? memory.trail : [];
+  const trailKeys = new Set(trail.map((point) => caveTargetKey(point)).filter(Boolean));
+  const forward = memory?.lastDirIndex != null
+    ? IRON_TUNNEL_DIRECTIONS[memory.lastDirIndex]
+    : IRON_TUNNEL_DIRECTIONS[memory?.dirIndex || 0];
+  const candidates = [];
+  const limit = WATER_RETREAT_MAX_M;
+  for (let dx = -limit; dx <= limit; dx += 1) {
+    for (let dz = -limit; dz <= limit; dz += 1) {
+      const horizontal = Math.hypot(dx, dz);
+      if (horizontal < WATER_RETREAT_MIN_M || horizontal > WATER_RETREAT_MAX_M) continue;
+      for (const dy of [0, 1, -1, 2]) {
+        const cell = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz };
+        if (waterHazardColumnBanned(ctx, cell.x, cell.z, now)) continue;
+        if (floodedAt(bot, cell)) continue;
+        if (!retreatCellSafe(bot, cell)) continue;
+        const key = caveTargetKey(cell);
+        const onTrail = key && trailKeys.has(key);
+        const behind = forward ? -(dx * forward.dx + dz * forward.dz) : 0;
+        candidates.push({ ...cell, score: horizontal + Math.abs(dy) * 0.6 + (onTrail ? 0 : 2.5) + (behind > 0 ? 0 : 1.5) });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates[0] || null;
+}
+
+// Direct bounded steering (<= 4.2s) for the 1..8m dry retreat. When the
+// pathfinder refuses a liquidCost=1000 start, this still moves the body; every
+// control and the pathfinder goal are cleared in the finally block.
+async function directWaterRetreatWalk(bot, ctx, target, ms = WATER_RETREAT_STEP_MS) {
+  if (!target || typeof bot?.setControlState !== "function" || typeof bot?.look !== "function") return { ok: false, moved: 0 };
+  return await controlled(ctx.control, ctx.token, async () => {
+    const pos = bot?.entity?.position;
+    if (!pos) return { ok: false, moved: 0 };
+    const start = { x: pos.x, y: pos.y, z: pos.z };
+    const center = { x: Number(target.x) + 0.5, y: Number(target.y), z: Number(target.z) + 0.5 };
+    const closeEnough = () => {
+      const now = bot?.entity?.position;
+      return !!now && Math.hypot(now.x - center.x, now.z - center.z) <= 0.35 && Math.abs(now.y - center.y) <= 1.2;
+    };
+    const budget = Math.max(300, Math.min(Number(ms) || WATER_RETREAT_STEP_MS, WATER_RETREAT_STEP_MS));
+    try {
+      bot.pathfinder?.setGoal?.(null);
+    } catch {
+      /* pathfinder may not be ready */
+    }
+    try {
+      const dx = center.x - pos.x;
+      const dz = center.z - pos.z;
+      await bot.look(Math.atan2(-dx, -dz), 0, false);
+      bot.setControlState("jump", true);
+      bot.setControlState("forward", true);
+      const end = Date.now() + budget;
+      while (!closeEnough() && Date.now() < end) await sleep(50);
+    } catch {
+      return { ok: false, moved: 0 };
+    } finally {
+      try {
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+      } catch {
+        /* controls may be absent in a mock */
+      }
+      try {
+        bot.pathfinder?.setGoal?.(null);
+      } catch {
+        /* pathfinder may not be ready */
+      }
+    }
+    const endPos = bot?.entity?.position;
+    const moved = endPos ? Math.hypot(endPos.x - start.x, endPos.y - start.y, endPos.z - start.z) : 0;
+    return { ok: closeEnough() || moved >= 2, moved };
+  });
+}
+
+// m2k9: the wet alternative to the gravel escape. It works even when the start
+// cell itself is wet and the recorded trail is stale: ban the flooded column,
+// walk 4..8m back to a dry stand (direct steering first), plug behind and turn
+// into a fresh bearing instead of yielding no-safe-iron-tunnel.
+async function retreatFromWaterStep(bot, ctx, cur, memory) {
+  if (!cur || !memory) return null;
+  if (!floodedAt(bot, cur)) return null;
+  const now = equipmentNow(ctx);
+  banWaterHazardColumn(ctx, cur.x, cur.z, { memory, y: cur.y, now });
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const side = { x: cur.x + dx, y: cur.y, z: cur.z + dz };
+    if (!floodedAt(bot, side)) continue;
+    banWaterHazardColumn(ctx, side.x, side.z, { memory, y: side.y, now });
+  }
+  memory.moveFailures = {};
+  // A water retreat is a clean course change: drop every local escape cooldown
+  // so the next beat can probe the newly chosen dry bearing immediately.
+  memory.surfaceRelocateCooldownUntil = 0;
+  memory.bypassCooldownUntil = 0;
+  memory.floodEscapeCooldownUntil = 0;
+  memory.ascentEscapeUntil = 0;
+  if (ctx.state?.memory && typeof ctx.state.memory === "object") delete ctx.state.memory.routeStrategyHint;
+
+  const target = findWaterRetreatStand(bot, ctx, cur, memory, now);
+  let moved = target ? await directWaterRetreatWalk(bot, ctx, target, WATER_RETREAT_STEP_MS) : null;
+  if (!moved?.ok && target) {
+    const goto = await withoutPathWater(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto", x: target.x, y: target.y, z: target.z,
+        range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+      })
+    );
+    if (goto?.ok) moved = { ok: true, moved: 0 };
+  }
+  if (!moved?.ok) {
+    // No reachable dry stand: still abandon the flooded face and turn. Returning
+    // an acted retreat prevents the 34x no-safe-iron-tunnel loop of #18M.
+    rotateIronTunnel(memory);
+    clearIronTunnelVisitedNear(memory, cur, 4);
+    return acted(`retreating from flooded tunnel cell ${cur.x},${cur.y},${cur.z}; no dry stand within ${WATER_RETREAT_MAX_M}m`, {
+      phase: "nether_prep",
+      reason: "water-retreat",
+    });
+  }
+  await sealFloodedTrailBehind(bot, ctx, cur).catch(() => null);
+  const at = flooredEntityPosition(bot?.entity?.position) || target || cur;
+  const distance = Math.hypot(at.x - cur.x, at.z - cur.z);
+  rotateIronTunnel(memory);
+  clearIronTunnelVisitedNear(memory, at, 4);
+  noteIronTunnelTrail(memory, at);
+  const base = memory.lastDirIndex != null ? memory.lastDirIndex : memory.dirIndex;
+  memory.dirIndex = (base + 1) % IRON_TUNNEL_DIRECTIONS.length;
+  memory.waterRetreats = (Number(memory.waterRetreats) || 0) + 1;
+  memory.lastWaterRetreat = { x: at.x, y: at.y, z: at.z, at: now };
+  return acted(`retreated from water to ${at.x},${at.y},${at.z} (${distance.toFixed(1)}m); banned flooded direction; turned ${IRON_TUNNEL_DIRECTIONS[memory.dirIndex].name}`, {
+    phase: "nether_prep",
+    reason: "water-retreat",
+  });
+}
+
 // m2g: run #13 @142,55,100 stood in a waterfall at y=55. All four tunnel
 // bearings were water/hazard-banned, surface relocation starts at y=56, and
 // the corridor retreat was capped at the Y=14..32 band, so every escape
@@ -4541,7 +4754,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     advanced === 0 &&
     Array.isArray(deadEndFailures) &&
     deadEndFailures.some((failure) =>
-      ["water", "lava", "fire", "falling-block", "gravity-banned", "hazard-banned", "no-dig", "collapse", "no-visible-face"].includes(failure?.reason)
+      ["water", "lava", "fire", "falling-block", "gravity-banned", "hazard-banned", "water-banned", "no-dig", "collapse", "no-visible-face"].includes(failure?.reason)
     );
   if (hazardDeadEnd && !options.corridorRetreatDone) {
     const corridor = await relocateIronTunnelCorridor(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
@@ -4556,7 +4769,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     deadEndFailures.every((failure) => failure.rotate);
   if (rotationDeadEnd) {
     const physicalDeadEnd = deadEndFailures.some((failure) =>
-      ["water", "lava", "fire", "falling-block", "no-dig", "collapse", "hazard-banned"].includes(failure?.reason)
+      ["water", "lava", "fire", "falling-block", "no-dig", "collapse", "hazard-banned", "water-banned"].includes(failure?.reason)
     );
     if (physicalDeadEnd && !options.surfaceRelocateDone) {
       const surface = await relocateIronSurfaceDryLand(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
@@ -4809,6 +5022,12 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   const cur = { x: me.x, y: me.y, z: me.z };
   markIronTunnelVisited(memory, cur);
   noteIronTunnelTrail(memory, cur);
+  // m2k9: a wet ascent start retreats to a dry stand before probing stairs.
+  // escapeFloodedTrail passes an explicit reason to keep its upward carve.
+  if (!options.reason) {
+    const wetRetreat = await retreatFromWaterStep(bot, ctx, cur, memory);
+    if (wetRetreat) return wetRetreat;
+  }
   let advanced = 0;
   let dug = 0;
   let placed = 0;
@@ -4835,6 +5054,11 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
       const foot = ironTunnelFoot(dir, cur, 1);
       if (ascentCellQuarantined(memory, foot, now)) {
         quarantined += 1;
+        continue;
+      }
+      if (waterHazardColumnBanned(ctx, foot.x, foot.z, now)) {
+        lastFailure = { reason: "water-banned", message: `water-banned ascent column ${foot.x},${foot.z}` };
+        failures.push({ reason: "water-banned", message: lastFailure.message, rotate: true });
         continue;
       }
       const plan = ascendCellPlan(bot, foot, ascendSupportItem(bot));
@@ -4913,7 +5137,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   // the next beat look for a dry stair from the retreat cell.
   const now = equipmentNow(ctx);
   const escapeReason = failures.some((failure) =>
-    ["water", "lava", "fire", "falling-block", "no-dig", "move-failed"].includes(failure?.reason)
+    ["water", "lava", "fire", "falling-block", "no-dig", "move-failed", "water-banned"].includes(failure?.reason)
   );
   if (escapeReason && now >= (Number(memory.ascentEscapeUntil) || 0)) {
     memory.ascentEscapeUntil = now + ASCENT_ESCAPE_COOLDOWN_MS;

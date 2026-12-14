@@ -52,6 +52,15 @@ const GRAVITY_EVAC_TTL_MS = 60000;
 const GRAVITY_EVAC_RADIUS = 3;
 const GRAVITY_EVAC_STEP_MS = 900;
 const EMERGENCY_FLUID_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
+// m2k9 #18M: a flooded 1x2 tunnel under a stone cap bobs forever on a blind
+// swim-up (run #18M: 150 swim bits, 264s at 164,15,107). The flooded column is
+// banned for the miner like an m2k4 collapse column and every lateral step is
+// hard-bounded so the reflex never has to cancel a stale step.
+const WATER_HAZARD_TTL_MS = 180000;
+const WATER_HAZARD_MAX_COLUMNS = 128;
+const WATER_ESCAPE_BUDGET_MS = 5000;
+const WATER_ESCAPE_STEP_MS = 600;
+const WATER_LATERAL_RADIUS = 6;
 
 function emergencySleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -251,6 +260,40 @@ function openSkyColumn(bot) {
     if (!block) return false;
     if (emergencyWater(block) || emergencyAir(block)) continue;
     return false;
+  }
+  return true;
+}
+
+// m2k9: only a true 1x2 tunnel under a solid cap reads as an "unswimmable"
+// water column: the head cell is wet and the cap sits directly above it
+// (feet.y+2), or one water cell of headroom precedes that cap. An air gap
+// above the water (m2g pond/shaft, m2h overhang) is left to the existing
+// swim/dry-stair/overhang ladder.
+function waterTunnelCapped(bot, feet) {
+  if (!feet) return false;
+  if (!emergencyWater(emergencyBlockAt(bot, feet.x, feet.y + 1, feet.z))) return false;
+  const above = emergencyBlockAt(bot, feet.x, feet.y + 2, feet.z);
+  const above2 = emergencyBlockAt(bot, feet.x, feet.y + 3, feet.z);
+  if (!above || !above2) return false;
+  if (emergencyWater(above) && emergencySolid(above2)) return true;
+  return emergencySolid(above) && !emergencyWater(above);
+}
+
+// A dry 1x2 stand reachable laterally from a flooded tunnel: feet and head are
+// real air, the floor is solid and dry, and the cell above the head is a dry
+// cap (solid or air) — never another water cell that would drip back in.
+function waterDryStand(bot, cell) {
+  const foot = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+  const head = emergencyBlockAt(bot, cell.x, cell.y + 1, cell.z);
+  const floor = emergencyBlockAt(bot, cell.x, cell.y - 1, cell.z);
+  const ceiling = emergencyBlockAt(bot, cell.x, cell.y + 2, cell.z);
+  if (!foot || !head || !floor || !ceiling) return false;
+  if (!emergencyAir(foot) || !emergencyAir(head)) return false;
+  if (!emergencySolid(floor) || emergencyWater(floor)) return false;
+  if (emergencyWater(ceiling)) return false;
+  if (!emergencySolid(ceiling) && !emergencyAir(ceiling)) return false;
+  for (let dy = 3; dy <= 4; dy += 1) {
+    if (emergencyWater(emergencyBlockAt(bot, cell.x, cell.y + dy, cell.z))) return false;
   }
   return true;
 }
@@ -1106,6 +1149,266 @@ export class UtilityGoalPlanner {
     return { ok: true, placed, headDry: !this._headSubmerged(bot), ...first };
   }
 
+  _waterHazardBannedColumn(cell, now = this.now()) {
+    if (!cell) return false;
+    const table = this.state?._waterHazardCols;
+    if (!table || typeof table !== "object" || Array.isArray(table)) return false;
+    const key = `${Math.floor(Number(cell.x))},${Math.floor(Number(cell.z))}`;
+    const at = Number(table[key]) || 0;
+    return !!at && now - at < WATER_HAZARD_TTL_MS;
+  }
+
+  // m2k9: hand the flooded column to the miner exactly like an m2k4 collapse
+  // column — state._waterHazardCols for the planner search, and
+  // memory.ironTunnel.hazardCells so equipment never digs back into the breach.
+  _recordWaterHazard(bot, feet, now = this.now()) {
+    const state = this.state;
+    if (!state || typeof state !== "object" || !feet) return 0;
+    if (!state._waterHazardCols || typeof state._waterHazardCols !== "object" || Array.isArray(state._waterHazardCols)) {
+      state._waterHazardCols = {};
+    }
+    const table = state._waterHazardCols;
+    const banned = [];
+    const ban = (x, z) => {
+      const key = `${Math.floor(Number(x))},${Math.floor(Number(z))}`;
+      table[key] = now;
+      if (!banned.includes(key)) banned.push(key);
+    };
+    ban(feet.x, feet.z);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        if (!dx && !dz) continue;
+        for (let dy = 0; dy <= 2; dy += 1) {
+          if (emergencyWater(emergencyBlockAt(bot, feet.x + dx, feet.y + dy, feet.z + dz))) {
+            ban(feet.x + dx, feet.z + dz);
+            break;
+          }
+        }
+      }
+    }
+    for (const [key, at] of Object.entries(table)) {
+      if (now - (Number(at) || 0) >= WATER_HAZARD_TTL_MS) delete table[key];
+    }
+    const live = Object.entries(table);
+    if (live.length > WATER_HAZARD_MAX_COLUMNS) {
+      live.sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0));
+      live.slice(0, live.length - WATER_HAZARD_MAX_COLUMNS).forEach(([oldKey]) => delete table[oldKey]);
+    }
+    state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+    const tunnel = state.memory.ironTunnel && typeof state.memory.ironTunnel === "object" ? state.memory.ironTunnel : {};
+    tunnel.hazardCells = tunnel.hazardCells && typeof tunnel.hazardCells === "object" && !Array.isArray(tunnel.hazardCells) ? tunnel.hazardCells : {};
+    for (const key of banned) {
+      const [x, z] = key.split(",").map(Number);
+      tunnel.hazardCells[`${x},${feet.y},${z}`] = now;
+    }
+    state.memory.ironTunnel = tunnel;
+    state._forceTunnelRelocate = true;
+    state.memory._forceTunnelRelocate = true;
+    state.memory.waterHazardAt = { x: feet.x, y: feet.y, z: feet.z, at: now };
+    state.memory.waterHazardBans = (Number(state.memory.waterHazardBans) || 0) + banned.length;
+    return banned.length;
+  }
+
+  // Nearest dry 1x2 stand in a 1..6m lateral ring. Only same-level and +1/-1
+  // already-reachable stands are considered: an unreachable +2 cell behind a
+  // lip belongs to the m2h retreat/overhang ladder (it steers once then bans).
+  _waterDryCellPlan(bot, feet, now = this.now()) {
+    if (!feet) return null;
+    const trail = this.state?.memory?.ironTunnel?.trail;
+    const candidates = [];
+    for (let radius = 1; radius <= WATER_LATERAL_RADIUS; radius += 1) {
+      for (let dx = -radius; dx <= radius; dx += 1) {
+        for (let dz = -radius; dz <= radius; dz += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          for (const dy of [0, 1, -1]) {
+            const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+            if (this._waterHazardBannedColumn(cell, now)) continue;
+            if (this._wetTargetBanned(cell)) continue;
+            if (!waterDryStand(bot, cell)) continue;
+            let score = Math.hypot(dx, dz) + Math.abs(dy) * 0.9 - dy * 0.1;
+            if (Array.isArray(trail) && trail.some((point) => Math.hypot(Number(point?.x) - cell.x, Number(point?.z) - cell.z) < 1.6)) {
+              score -= 0.6;
+            }
+            candidates.push({ ...cell, score });
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score);
+    return candidates[0] || null;
+  }
+
+  // Bounded manual steering for a 1..4m water exit. Never a goto: a liquidCost
+  // pathfinder hangs under water, so this drives look+forward+jump itself and
+  // hard-stops at the budget with every control released in finally.
+  async _steerWaterLateral(bot, token, target, budgetMs = WATER_ESCAPE_BUDGET_MS) {
+    const startPos = bot?.entity?.position;
+    const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
+    if (!start || !target) return { moved: 0, close: false, dry: false };
+    const centerX = target.x + 0.5;
+    const centerZ = target.z + 0.5;
+    const closeEnough = () => {
+      const now = bot?.entity?.position;
+      return !!now && Math.hypot(now.x - centerX, now.z - centerZ) <= 0.9 && Math.abs(now.y - Number(target.y)) <= 1.2;
+    };
+    const deadline = Date.now() + budgetMs;
+    try {
+      while (!closeEnough() && Date.now() < deadline) {
+        this.control.assertOwner(token);
+        const pos = bot?.entity?.position;
+        if (!pos) break;
+        const dx = centerX - Number(pos.x);
+        const dz = centerZ - Number(pos.z);
+        if (Math.hypot(dx, dz) > 0.9) {
+          const yaw = Math.atan2(-dx, -dz);
+          try {
+            await bot.look?.(yaw, 0, false);
+          } catch {
+            /* best-effort steering */
+          }
+        }
+        bot.setControlState?.("jump", Number(target.y) - Math.floor(Number(pos.y)) > 0);
+        bot.setControlState?.("forward", true);
+        bot.setControlState?.("sprint", true);
+        await emergencySleep(Math.min(WATER_ESCAPE_STEP_MS, Math.max(60, deadline - Date.now())));
+      }
+      this.control.assertOwner(token);
+      const endPos = bot?.entity?.position;
+      return { moved: pointDistance(start, endPos), close: closeEnough(), dry: !this._headSubmerged(bot) };
+    } finally {
+      try {
+        bot.setControlState?.("forward", false);
+        bot.setControlState?.("sprint", false);
+        bot.setControlState?.("jump", false);
+      } catch {
+        /* controls may be absent in a mock */
+      }
+      try {
+        bot.pathfinder?.setGoal?.(null);
+      } catch {
+        /* pathfinder may not be ready */
+      }
+    }
+  }
+
+  _waterWallSides(bot, feet) {
+    if (!feet) return 0;
+    let wet = 0;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (emergencyWater(emergencyBlockAt(bot, feet.x + dx, feet.y, feet.z + dz))) wet += 1;
+    }
+    return wet;
+  }
+
+  // Carve a 1x2 dry niche in a non-gravity stone wall. The face toward the
+  // bot's own wet column may be water; every other neighbour must be loaded and
+  // free of water/lava, so the cut can never breach the aquifer. Stone pick/hand
+  // only — the reserved iron pickaxe is never spent.
+  _waterNichePlan(bot, feet, now = this.now()) {
+    if (!feet) return null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+      const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+      const ceiling = emergencyBlockAt(bot, foot.x, foot.y + 2, foot.z);
+      const floor = emergencyBlockAt(bot, foot.x, foot.y - 1, foot.z);
+      const footBlock = emergencyBlockAt(bot, foot.x, foot.y, foot.z);
+      const headBlock = emergencyBlockAt(bot, head.x, head.y, head.z);
+      if (!ceiling || !floor || !footBlock || !headBlock) continue;
+      if (!emergencySolid(floor) || emergencyWater(floor)) continue;
+      if (!emergencySolid(ceiling) || emergencyWater(ceiling)) continue;
+      if (isGravityBlock(floor) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(ceiling)) continue;
+      if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) continue;
+      if (this._waterHazardBannedColumn(foot, now)) continue;
+      if (!emergencyAir(footBlock) && (!emergencyDiggable(footBlock) || footBlock.boundingBox !== "block")) continue;
+      if (!emergencyAir(headBlock) && (!emergencyDiggable(headBlock) || headBlock.boundingBox !== "block")) continue;
+      let safe = true;
+      for (const cell of [foot, head]) {
+        for (const [ddx, ddy, ddz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const side = emergencyBlockAt(bot, cell.x + ddx, cell.y + ddy, cell.z + ddz);
+          if (!side) {
+            safe = false;
+            break;
+          }
+          if (cell.x + ddx === feet.x && cell.z + ddz === feet.z) continue;
+          if (EMERGENCY_FLUID_RE.test(String(side.name || "").replace(/^minecraft:/, ""))) {
+            safe = false;
+            break;
+          }
+        }
+        if (!safe) break;
+      }
+      if (!safe) continue;
+      return { foot, head };
+    }
+    return null;
+  }
+
+  // m2k9 #18M: instead of a bare swim-up under a stone cap, exit laterally to
+  // the nearest dry stand, or carve a dry niche in a fully walled pocket. When
+  // the existing seal/dig/overhang ladder is the right tool this returns null
+  // so that ladder (and its bans/steers) runs untouched.
+  async _waterEscape(bot, token) {
+    const feet = emergencyFloorPoint(bot?.entity?.position);
+    if (!feet) return null;
+    if (!waterTunnelCapped(bot, feet)) return null;
+    const now = this.now();
+    const target = this._waterDryCellPlan(bot, feet, now);
+    const niche = target ? null : (this._waterWallSides(bot, feet) >= 3 ? this._waterNichePlan(bot, feet, now) : null);
+    if (!target && !niche) return null;
+    const banned = this._recordWaterHazard(bot, feet, now);
+    try {
+      if (target) {
+        const res = await this._steerWaterLateral(bot, token, target, WATER_ESCAPE_BUDGET_MS);
+        if (res.dry || !this._headSubmerged(bot)) {
+          return { ok: true, shifted: res.moved, message: `lateral dry exit ${target.x},${target.y},${target.z} moved=${res.moved.toFixed(1)}; drowned ${banned} cell(s) banned` };
+        }
+        this._banWetTarget(target);
+      }
+      if (niche) {
+        let carved = 0;
+        for (const cell of [niche.head, niche.foot]) {
+          const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+          if (!block) return null;
+          if (emergencyAir(block)) continue;
+          if (!emergencyDiggable(block) || isGravityBlock(block)) return null;
+          this.control.assertOwner(token);
+          try {
+            await equipEmergencyDigTool(bot, block);
+            await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
+            await boundedEmergencyPromise(bot.dig(block, true), 2600, "water niche dig timeout");
+            carved += 1;
+          } catch {
+            return null;
+          } finally {
+            try {
+              bot.stopDigging?.();
+            } catch {
+              /* no dig in flight */
+            }
+          }
+        }
+        const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2600, WATER_ESCAPE_BUDGET_MS));
+        if (res.dry || !this._headSubmerged(bot)) {
+          return { ok: true, shifted: res.moved, message: `carved dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} dug=${carved} moved=${res.moved.toFixed(1)}; drowned ${banned} cell(s) banned` };
+        }
+      }
+      return { ok: false, shifted: 0, message: `water escape blocked; drowned ${banned} cell(s) banned` };
+    } finally {
+      try {
+        bot.setControlState?.("forward", false);
+        bot.setControlState?.("sprint", false);
+        bot.setControlState?.("jump", false);
+      } catch {
+        /* controls may be absent in a mock */
+      }
+      try {
+        bot.pathfinder?.setGoal?.(null);
+      } catch {
+        /* pathfinder may not be ready */
+      }
+    }
+  }
+
   async _activeLowAirEscape(bot, token) {
     const t0 = Date.now();
     const startPos = bot?.entity?.position;
@@ -1193,13 +1496,23 @@ export class UtilityGoalPlanner {
     // m2h: when the dry trail is unreachable, open the cap above the head and
     // put a block under the feet inside the same emergency budget.
     const stalledVertical = (Number(this._lowAirNoRise) || 0) >= 2;
-    const order = stalledVertical
+    // m2k9 #18M: under a true stone-capped flooded tunnel a vertical swim is a
+    // loop. The lateral dry exit / dry niche is attempted first so it can ban
+    // the flooded column; when it has no exit it returns null and the untouched
+    // m2g/m2h seal/dig/overhang ladder below takes the beat.
+    const waterEvac = async () => {
+      const escape = await this._waterEscape(bot, token);
+      return escape?.ok ? done(escape.message) : null;
+    };
+    const capped = waterTunnelCapped(bot, emergencyFloorPoint(bot?.entity?.position));
+    const baseOrder = stalledVertical
       ? [retreat, digCeiling, dig, pillar, seal, swimOpen, swimForce]
       : openWaterColumn(bot)
         ? [swimOpen, retreat, digCeiling, dig, pillar, seal, swimForce]
         : repeats > 0
           ? [seal, digCeiling, dig, retreat, pillar, swimOpen, swimForce]
           : [retreat, seal, digCeiling, dig, pillar, swimOpen, swimForce];
+    const order = capped ? [waterEvac, ...baseOrder] : baseOrder;
     for (const strategy of order) {
       if (this._remainingLowAirMs(t0) < 400) break;
       const result = await strategy();
