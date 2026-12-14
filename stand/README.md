@@ -287,6 +287,24 @@ docker compose -f docker-compose.yml -f e2e/compose.director.yml up -d --build
 node e2e/director-e2e.mjs --json /tmp/director-e2e.json
 ```
 
+### Оверлей рядом с Paper
+
+Бенч `e2e/overlay-bench.mjs` открывает оверлей так же, как OBS (`/overlay?token=…`, 1920×1080), в Chromium без окна
+на той же машине, что Paper и show-сервис, и отвечает, держит ли оверлей 60 кадров рядом с живым сервером.
+Бот заходит стримером и ходит по кругу, рядом 20, затем 100 мобов, сайт шлёт воздействия каждые 2 с. Сначала
+30 с без оверлея, потом 60 с с ним; в обеих фазах меряются TPS и длительности тиков Paper (телеметрия плагина),
+CPU и память контейнеров `paper` и `show`; с оверлеем ещё его кадры (FPS, работа кадра, long tasks) и CPU и память
+всех процессов Chromium. Пороги: FPS ≥ 58, P99 работы кадра ≤ 16,67 мс, TPS Paper ≥ 19 и не ниже, чем без оверлея,
+больше чем на 0,5. Нужен Playwright с Chromium (`npm i -g playwright && playwright install --with-deps chromium`).
+
+```sh
+BACKUP_INTERVAL=0 в stand/.env (архив посреди замера исказит TPS), ./stand.sh up
+PLAYWRIGHT_MODULE="$(npm root -g)/playwright/index.mjs" node e2e/overlay-bench.mjs --json /tmp/overlay.json --md /tmp/overlay.md
+```
+
+В CI это задание `overlay`, таблица с цифрами — в итогах прогона. OBS с кодировщиком x264 и GPU бенч не заменяет:
+Chromium рисует оверлей программно, как на VPS без видеокарты.
+
 ## Частые проблемы
 
 | Симптом | Что делать |
