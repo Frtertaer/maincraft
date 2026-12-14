@@ -1,5 +1,5 @@
 import { Vec3 } from "vec3";
-import { isLavaSource } from "../../actions.js";
+import { executeAction as liveExecuteAction, isLavaSource } from "../../actions.js";
 
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -1085,6 +1085,33 @@ function moldStanceCurrent(bot, stance) {
   return Math.abs(Number(p.y) - stance.y) <= 0.7 && Math.hypot(Number(p.x) - stance.x, Number(p.z) - stance.z) <= 0.8;
 }
 
+// The face stance can see the pour face yet miss the fluid source centre behind
+// the frame lip. Pick a stance whose eye has the same bucket ray the live click
+// uses, so a blocked scoop ray repositions instead of burning the beat on an
+// aim retry.
+async function moldFluidScoopStance(bot, mold, cell) {
+  const me = bot?.entity?.position;
+  const ordered = moldStanceCandidates(mold, { planned: false, bot })
+    .filter((s) => s.kind === "stair" || s.kind === "ground")
+    .sort((a, b) => {
+      const da = me ? Math.hypot(Number(me.x) - a.x, Number(me.z) - a.z) : 0;
+      const db = me ? Math.hypot(Number(me.x) - b.x, Number(me.z) - b.z) : 0;
+      return da - db;
+    });
+  for (const stance of ordered) {
+    const distance = moldCenter(cell).distanceTo(stance.eye);
+    if (!(distance <= MOLD_SCOOP_REACH + 0.001)) continue;
+    if (moldStanceCurrent(bot, stance)) {
+      if ((await moldAimFluidSource(bot, cell, { reach: MOLD_SCOOP_REACH, aim: false })).ok) return stance;
+      continue;
+    }
+    if (!(await moldRayClearToCell(bot, stance.eye, cell))) continue;
+    if (!moldFluidRayReaches(bot, stance.eye, cell, distance)) continue;
+    return stance;
+  }
+  return null;
+}
+
 function moldSpendGoto(ctx) {
   const budget = ctx?.gotoBudget || null;
   if (!budget) return true;
@@ -1098,16 +1125,16 @@ function moldSpendGoto(ctx) {
 async function moldGoto(bot, ctx, stance, move) {
   if (moldStanceCurrent(bot, stance)) return { ok: true, moved: false };
   if (move.moved) return { ok: false, deferred: true, why: "already moved this beat" };
-  // The adapter is a hard contract: spend no budget on a move that cannot be
-  // issued, and say which dependency is missing instead of blooming into a
-  // silent "no progress" beat.
-  const action = ctx?.executeAction;
-  if (typeof action !== "function") {
-    return { ok: false, deferred: true, reason: "no-goto-adapter", why: "no goto action: ctx.executeAction is missing" };
-  }
+  // m2m4: move with the same live primitive the portal stage uses
+  // (actions.js:executeAction -> pathfinder GoalNear). The planner ctx
+  // (goal-planner.js:baseCtx) carries no executeAction, so it can only be an
+  // optional override for tests — never a hard requirement. Requiring it here
+  // turned every approach beat into "no goto action: ctx.executeAction is
+  // missing" on the live server.
+  const action = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction;
   if (!moldSpendGoto(ctx)) return { ok: false, deferred: true, reason: "goto-budget", why: "goto budget spent" };
   move.moved = true;
-  const result = await action(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 5000 }).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  const result = await action(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 5000 }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) return { ok: false, blocked: true, why: result.message || "goto refused" };
   if (!moldStanceCurrent(bot, stance)) return { ok: false, blocked: true, why: "goto did not land on the stance" };
   return { ok: true, moved: true };
@@ -1762,7 +1789,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
   if (mold.sub === 2) {
     if (normalizeName(blockAt(bot, ring.x, ring.y, ring.z)?.name) === "obsidian") {
       // The lava converted; scoop the cap back so the doorway/corner is dry.
-      const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false });
+      const stance = await moldFluidScoopStance(bot, mold, coolCell);
       if (!stance) return { ok: false, fail: `no verified water-scoop stance for ${cool.u},${cool.v}` };
       if (!moldStanceCurrent(bot, stance)) {
         const moved = await moldGoto(bot, ctx, stance, move);

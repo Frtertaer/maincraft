@@ -1248,3 +1248,184 @@ test("m2m3 live runtime ctx: portal.js drives the mold with the actions.js goto 
     `Phase A clears the real terrain with the stone pickaxe: ${JSON.stringify(env.events.dig.slice(0, 8))}`
   );
 });
+
+// ---------------------------------------------------------------------------
+// m2m4: clear-run.js -> goal-planner.js:baseCtx -> portal.js -> lava-mold.js.
+// The live planner ctx carries no executeAction / goto / castPortalLavaMold
+// key. lava-mold.js must walk with its own live primitive
+// (actions.js:executeAction -> pathfinder GoalNear), so both the direct engine
+// and the real portal stage cast from the #18L position (110,69,174).
+// Re-adding the "ctx.executeAction is required" contract must fail here.
+// ---------------------------------------------------------------------------
+const CLEAR_RUN_MC_DATA = {
+  version: { minecraftVersion: "1.21.1" },
+  blocksByName: registry.blocksByName,
+  itemsByName: registry.itemsByName,
+};
+// Exactly the keys goal-planner.js:baseCtx hands to a module step (plus the
+// token/module/estimate it adds). clear-run.js itself passes none of these
+// adapters, so a stage must never require them.
+const CLEAR_RUN_CTX_KEYS = [
+  "bot", "combat", "control", "fireTracker", "legacyAdapter", "log", "mcData",
+  "now", "phase", "planner", "refreshSnapshot", "snapshot", "state",
+];
+
+function clearRunCtx(bot, state, { control, fireTracker } = {}) {
+  const ctx = {
+    planner: { id: "goal-planner" },
+    bot,
+    control,
+    fireTracker,
+    legacyAdapter: null,
+    combat: undefined,
+    mcData: CLEAR_RUN_MC_DATA,
+    state,
+    log: () => {},
+    phase: "diamond",
+    snapshot: collectSnapshot(bot, state, { fireTracker }),
+    refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker }),
+    now: Date.now(),
+  };
+  assert.deepEqual(Object.keys(ctx).sort(), CLEAR_RUN_CTX_KEYS, "the ctx mirrors goal-planner.js:baseCtx exactly");
+  assert.equal("executeAction" in ctx, false, "the live planner ctx has no executeAction key");
+  assert.equal("goto" in ctx, false, "the live planner ctx has no goto helper");
+  assert.equal("castPortalLavaMold" in ctx, false, "no progression.js cast hook is passed");
+  return ctx;
+}
+
+// #18L final position from the live log: dry shore 14m from the 107,61,188 lake.
+function placeAt18L(bot) {
+  bot.entity.position.set(110, 69, 174);
+  return bot.entity.position;
+}
+
+test("m2m4 real clear-run ctx (no executeAction): lava-mold binds its own live goto to 10/10 + 6/6 via the direct engine and portal.js", async () => {
+  // ---- Phase 1: the lava-mold boundary itself, with the plain planner ctx ----
+  const world1 = await buildCheckpointWorld({ light: true });
+  const env1 = makeRuntimeHarness(world1);
+  const { bot: bot1 } = env1;
+  const state1 = {};
+  bot1.state = state1;
+  placeAt18L(bot1);
+  const control1 = new MotionControl({ generation: 1 });
+  const tracker1 = new FireResistanceTracker().attach(bot1);
+  const directCtx = clearRunCtx(bot1, state1, { control: control1, fireTracker: tracker1 });
+
+  const pools1 = findAccessibleLavaPools(bot1, { maxDistance: 48, minSources: 10 });
+  assert.ok(pools1.length >= 1, "the checkpoint must hold the accessible #18L lava lake");
+  const pool1 = pools1.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools1[0];
+  assert.ok(Math.hypot(Number(pool1.pos.x) - 107, Number(pool1.pos.z) - 188) <= 8, `#18L lake near 107,188: ${JSON.stringify(pool1.pos)}`);
+
+  let final1 = null;
+  let noGoto1 = 0;
+  let idle1 = 0;
+  const logs1 = [];
+  try {
+    for (let beat = 0; beat < 800; beat += 1) {
+      env1.events.goto.length = 0;
+      // portal.js:step hands its own two-goto budget into the cast; the planner
+      // ctx has none, so the budget is a stage input, never a ctx requirement.
+      directCtx.gotoBudget = { count: 0, max: 2 };
+      directCtx.log = (line) => logs1.push(line);
+      const call = await executeLavaMoldStep(bot1, directCtx, runOptions(pool1));
+      assert.notEqual(call?.ok, false, `direct engine failed at beat ${beat}: ${call?.message}`);
+      const message = String(call?.message || "");
+      if (/no goto action|ctx\.executeAction is missing/.test(message)) noGoto1 += 1;
+      if (call?.reason === "cast-lava-portal-idle") idle1 += 1;
+      assert.ok(directCtx.gotoBudget.count <= 2, `direct beat spent ${directCtx.gotoBudget.count} gotos`);
+      assert.ok(env1.events.goto.length <= 2, `direct beat issued ${env1.events.goto.length} gotos`);
+      if (call?.lit) {
+        final1 = { mold: call.mold, wet: call.wet, pit: call.pit, scooped: call.scooped };
+        break;
+      }
+    }
+  } finally {
+    tracker1.detach();
+  }
+  assert.equal(noGoto1, 0, `no beat may report "no goto action" (saw ${noGoto1})`);
+  assert.equal(idle1, 0, `no cast beat may be reported as cast-lava-portal-idle (saw ${idle1})`);
+  assert.equal(logs1.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics: ${logs1.join(" | ")}`);
+  assert.ok(final1?.mold, "the direct engine must light its frame with the plain planner ctx");
+  assert.equal(Number(final1.wet), 10, "10 water caps");
+  assert.equal(Number(final1.pit), 10, "10 real lava scoops");
+  assert.equal(final1.scooped.length, 10, "10 distinct source cells");
+  verifyFullFrame({ world: world1, bot: bot1, events: env1.events }, final1.mold);
+  assert.equal(bot1.health, 20, "no damage or death on the direct cast");
+  assert.equal(env1.events.ironUses, 0, "the iron pickaxe was never used");
+  const iron1 = bot1.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron1?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+
+  // ---- Phase 2: the same live ctx through the real portal stage ----
+  const world2 = await buildCheckpointWorld({ light: true });
+  const env2 = makeRuntimeHarness(world2);
+  const { bot: bot2 } = env2;
+  const state2 = {};
+  bot2.state = state2;
+  placeAt18L(bot2);
+  const stage = createOverworldPortalStage();
+  const control2 = new MotionControl({ generation: 1 });
+  const tracker2 = new FireResistanceTracker().attach(bot2);
+  let final2 = null;
+  let lastMold2 = null;
+  let noGoto2 = 0;
+  let idle2 = 0;
+  const idle2Details = [];
+  const logs2 = [];
+  try {
+    for (let beat = 0; beat < 120; beat += 1) {
+      const token = control2.acquire("planner:overworld.portal");
+      env2.events.goto.length = 0;
+      try {
+        const ctx = {
+          ...clearRunCtx(bot2, state2, { control: control2, fireTracker: tracker2 }),
+          log: (line) => logs2.push(line),
+          token,
+          module: stage,
+          estimate: { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" },
+        };
+        assert.equal("executeAction" in ctx, false, "the live planner ctx has no executeAction key");
+        const result = await stage.step(bot2, ctx);
+        const message = String(result?.message || "");
+        if (/no goto action|ctx\.executeAction is missing/.test(message)) noGoto2 += 1;
+        if (result?.reason === "cast-lava-portal-idle") {
+          idle2 += 1;
+          idle2Details.push({
+            beat,
+            message,
+            pos: [Math.floor(bot2.entity.position.x), Math.floor(bot2.entity.position.y), Math.floor(bot2.entity.position.z)],
+            i: state2._lavaMold?.i,
+            sub: state2._lavaMold?.sub,
+            wet: state2._lavaMold?.wet,
+            pit: state2._lavaMold?.pit,
+            gotos: env2.events.goto.length,
+          });
+        }
+        assert.ok(env2.events.goto.length <= 2, `portal beat issued ${env2.events.goto.length} gotos`);
+        if (state2._lavaMold) {
+          lastMold2 = {
+            ox: state2._lavaMold.ox, oy: state2._lavaMold.oy, oz: state2._lavaMold.oz,
+            axis: state2._lavaMold.axis, front: state2._lavaMold.front,
+            wet: state2._lavaMold.wet, pit: state2._lavaMold.pit, scooped: [...(state2._lavaMold.scooped || [])],
+          };
+        }
+        if (lastMold2 && moldPortalInsideFrame(bot2, lastMold2)) {
+          final2 = { mold: lastMold2, wet: lastMold2.wet, pit: lastMold2.pit, scooped: lastMold2.scooped };
+          break;
+        }
+      } finally {
+        control2.release(token);
+      }
+    }
+  } finally {
+    tracker2.detach();
+  }
+  assert.equal(noGoto2, 0, `portal path may not report "no goto action" (saw ${noGoto2})`);
+  assert.equal(idle2, 0, `portal path may not report cast-lava-portal-idle (saw ${idle2}): ${JSON.stringify(idle2Details)} | ${logs2.join(" | ")}`);
+  assert.equal(logs2.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics through portal.js: ${logs2.join(" | ")}`);
+  assert.ok(final2?.mold, "portal.js must cast end to end with the plain planner ctx");
+  assert.equal(Number(final2.wet), 10, "10 water caps through portal.js");
+  assert.equal(Number(final2.pit), 10, "10 real lava scoops through portal.js");
+  verifyFullFrame({ world: world2, bot: bot2, events: env2.events }, final2.mold);
+  assert.equal(bot2.health, 20, "no damage or death through portal.js");
+  assert.equal(env2.events.ironUses, 0, "the iron pickaxe was never used through portal.js");
+});
