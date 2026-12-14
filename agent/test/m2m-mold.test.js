@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import zlib from "node:zlib";
@@ -26,7 +27,9 @@ import {
   MOLD_SITE_MAX_DIST,
   MOLD_TERRACE_MAX,
 } from "../src/stages/overworld/lava-mold.js";
-import { castKitStatus } from "../src/stages/overworld/portal.js";
+import { castKitStatus, createOverworldPortalStage } from "../src/stages/overworld/portal.js";
+import { MotionControl } from "../src/planner/control.js";
+import { collectSnapshot, FireResistanceTracker } from "../src/planner/snapshot.js";
 
 const registry = prismarineRegistryFactory("1.21.1");
 const Chunk = prismarineChunkFactory(registry);
@@ -621,7 +624,7 @@ function realStateIdFor(entry) {
   return def.defaultState;
 }
 
-async function buildCheckpointWorld() {
+async function buildCheckpointWorld({ light = false } = {}) {
   assert.ok(fs.existsSync(CHECKPOINT_REGION), `missing real checkpoint region ${CHECKPOINT_REGION}`);
   const nbt = prismarineNbtFactory;
   const buf = fs.readFileSync(CHECKPOINT_REGION);
@@ -650,6 +653,16 @@ async function buildCheckpointWorld() {
     if (json.xPos < 3 || json.xPos > 10 || json.zPos < 8 || json.zPos > 15) continue;
     const chunk = new Chunk({ minY: -64, worldHeight: 384 });
     for (const section of json.sections || []) {
+      // The runtime shape needs the real sky: portal.js:skyExit reads
+      // block.skyLight on the air column above the feet, and a chunk without
+      // light data would send the stage into the surface ascent instead.
+      if (light && section.SkyLight) {
+        try {
+          chunk._loadSkyLightNibbles(Number(section.Y), Buffer.from(section.SkyLight));
+        } catch {
+          /* a section without light data stays dark; the sky test decides */
+        }
+      }
       const states = section.block_states;
       if (!states || !Array.isArray(states.palette)) continue;
       const ids = states.palette.map(realStateIdFor);
@@ -859,4 +872,379 @@ test("m2m2 water-locked lake: three failed searches ban the portal pool, no blin
   assert.equal(fourth.banned, true, "a banned lake is not searched again");
   assert.match(fourth.message, /is banned — scouting another shore/);
   assert.equal(state._lavaMoldLastNoSite.fails, 3, "the banned lake is never retried");
+});
+
+// ---------------------------------------------------------------------------
+// m2m3: the honest runtime shape. goal-planner.js:baseCtx carries NO
+// executeAction (or goto) key, so portal.js itself must hand lava-mold.js the
+// live helper (actions.js:executeAction through runAction). The test drives the
+// real portal stage with that exact ctx from the #18K end point (114,67,172)
+// on the split3 checkpoint chunks and lets the real goto land the body.
+// ---------------------------------------------------------------------------
+const START_18K = { x: 114.5, y: 67, z: 172.5 };
+const KIT_18K = {
+  water_bucket: 1,
+  bucket: 1,
+  flint_and_steel: 1,
+  cobblestone: 256,
+  stone_pickaxe: 1,
+  iron_pickaxe: 1,
+  stone_axe: 1,
+  oak_log: 5,
+};
+
+function runtimeFluidCells(world) {
+  const lava = [];
+  const water = [];
+  const raw = world.getColumns?.() || [];
+  const columns = Array.isArray(raw)
+    ? raw.map((entry) => ({ cx: Number(entry.chunkX), cz: Number(entry.chunkZ), column: entry.column }))
+    : Object.entries(raw).map(([key, column]) => {
+      const [cx, cz] = String(key).split(",").map(Number);
+      return { cx, cz, column };
+    });
+  const lavaState = registry.blocksByName.lava.defaultState;
+  const waterState = registry.blocksByName.water.defaultState;
+  for (const { cx, cz, column } of columns) {
+    if (!column?.sections) continue;
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+    for (const [sy, section] of column.sections.entries()) {
+      if (!section || typeof section.get !== "function") continue;
+      const baseY = -64 + sy * 16;
+      if (baseY < 30 || baseY > 96) continue;
+      const palette = Array.isArray(section.palette) ? section.palette : [];
+      if (!palette.includes(lavaState) && !palette.includes(waterState)) continue;
+      for (let ly = 0; ly < 16; ly += 1) {
+        for (let lz = 0; lz < 16; lz += 1) {
+          for (let lx = 0; lx < 16; lx += 1) {
+            const state = section.get({ x: lx, y: ly, z: lz });
+            if (state !== lavaState && state !== waterState) continue;
+            const cell = { x: cx * 16 + lx, y: baseY + ly, z: cz * 16 + lz };
+            if (state === lavaState) lava.push(cell);
+            else water.push(cell);
+          }
+        }
+      }
+    }
+  }
+  return { lava, water };
+}
+
+function itemStack(name, count) {
+  return { name, count, type: registry.itemsByName[name]?.id ?? 0, metadata: 0, nbt: null, slot: -1, durabilityUsed: 0 };
+}
+
+function makeRuntimeHarness(world) {
+  const counts = new Map(Object.entries(KIT_18K));
+  const fluids = runtimeFluidCells(world);
+  const events = { goto: [], place: [], dig: [], activate: [], ironUses: 0 };
+  const bot = new EventEmitter();
+  bot.username = "m2m3";
+  bot.entity = {
+    id: 0,
+    position: new Vec3(START_18K.x, START_18K.y, START_18K.z),
+    velocity: new Vec3(0, 0, 0),
+    effects: {},
+    isValid: true,
+    eyeHeight: 1.62,
+    height: 1.8,
+  };
+  bot.entities = {};
+  bot.players = {};
+  bot.game = { dimension: "minecraft:overworld", minY: -64, height: 384 };
+  bot.registry = registry;
+  bot.world = world;
+  bot.health = 20;
+  bot.food = 20;
+  bot.oxygenLevel = 20;
+  bot.time = { timeOfDay: 6000, age: 1 };
+  bot.held = null;
+  bot.lookDir = new Vec3(0, 0, 1);
+  bot.inventory = {
+    slots: [],
+    items() {
+      return [...counts.entries()].filter(([, n]) => n > 0).map(([name]) => itemStack(name, counts.get(name)));
+    },
+    count(name) {
+      return counts.get(name) || 0;
+    },
+    remove(name, n) {
+      const have = counts.get(name) || 0;
+      const take = Math.min(have, n);
+      counts.set(name, have - take);
+      return take;
+    },
+  };
+  Object.defineProperty(bot, "heldItem", {
+    get() {
+      return bot.held && (counts.get(bot.held) || 0) > 0 ? itemStack(bot.held, counts.get(bot.held)) : null;
+    },
+  });
+  bot.blockAt = (pos) => world.getBlock(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)));
+  bot.equip = async (item) => {
+    if ((counts.get(item.name) || 0) <= 0) throw new Error(`missing ${item.name}`);
+    bot.held = item.name;
+  };
+  const eye = () => new Vec3(bot.entity.position.x, bot.entity.position.y + 1.62, bot.entity.position.z);
+  bot.lookAt = async (point) => {
+    const from = eye();
+    const dir = new Vec3(Number(point.x) - from.x, Number(point.y) - from.y, Number(point.z) - from.z);
+    if (dir.norm() < 1e-6) return;
+    bot.lookDir = dir.normalize();
+  };
+  bot.findBlocks = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    const out = [];
+    for (const cell of [...fluids.lava, ...fluids.water]) {
+      const pos = new Vec3(cell.x, cell.y, cell.z);
+      if (pos.distanceTo(me) > maxDistance) continue;
+      const block = bot.blockAt(pos);
+      if (!block) continue;
+      if (opts.matching && !opts.matching(block)) continue;
+      out.push(pos);
+      if (out.length >= (opts.count || 64)) break;
+    }
+    return out;
+  };
+  bot.findBlock = (opts = {}) => bot.findBlocks({ ...opts, count: 1 })[0] || null;
+  bot.placeBlock = async (ref, faceVec) => {
+    const target = ref.position.plus(faceVec).floored();
+    const existing = bot.blockAt(target);
+    if (existing && !/^(air|cave_air|void_air|short_grass|tall_grass|fern)$/.test(existing.name)) {
+      throw new Error(`placement target occupied by ${existing.name}`);
+    }
+    if (eye().distanceTo(new Vec3(target.x + 0.5, target.y + 0.5, target.z + 0.5)) > 5) throw new Error("placement out of reach");
+    const held = bot.held;
+    world.setBlockStateId(target, registry.blocksByName[held].defaultState);
+    counts.set(held, (counts.get(held) || 0) - 1);
+    if (counts.get(held) <= 0) bot.held = null;
+    events.place.push({ x: target.x, y: target.y, z: target.z, item: held });
+  };
+  bot.dig = async (block) => {
+    if (bot.held === "iron_pickaxe") events.ironUses += 1;
+    events.dig.push({ x: block.position.x, y: block.position.y, z: block.position.z, name: block.name, held: bot.held });
+    world.setBlockStateId(block.position, 0);
+  };
+  const raycastSource = (from, dir, range) => {
+    const iter = new RaycastIterator(from, dir, range);
+    let pos = from;
+    while (pos) {
+      const cell = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+      const block = world.getBlock(cell);
+      if (block) {
+        const level = Number(block.getProperties?.().level ?? block.stateProperties?.level ?? 0);
+        if ((block.name === "lava" || block.name === "water") && level === 0) return block;
+        if (block.boundingBox === "block" && block.name !== "nether_portal") return null;
+      }
+      pos = iter.next();
+    }
+    return null;
+  };
+  bot.activateItem = async () => {
+    const held = bot.held;
+    if (!held) return;
+    const from = eye();
+    const dir = bot.lookDir;
+    events.activate.push({ item: held });
+    if (held === "bucket") {
+      const source = raycastSource(from, dir, 4.5);
+      if (!source) return;
+      world.setBlockStateId(source.position, 0);
+      counts.set("bucket", (counts.get("bucket") || 0) - 1);
+      const next = source.name === "lava" ? "lava_bucket" : "water_bucket";
+      counts.set(next, (counts.get(next) || 0) + 1);
+      bot.held = next;
+      return;
+    }
+    if (held === "lava_bucket" || held === "water_bucket") {
+      const hit = world.raycast(from, dir, 4.5);
+      if (!hit) return;
+      const normal = faceVector(hit.face);
+      const cell = hit.position.plus(normal).floored();
+      const existing = bot.blockAt(cell);
+      if (existing && !/^(air|cave_air|void_air|short_grass|tall_grass|fern)$/.test(existing.name)) return;
+      world.setBlockStateId(cell, registry.blocksByName[held === "lava_bucket" ? "lava" : "water"].defaultState);
+      counts.set(held, (counts.get(held) || 0) - 1);
+      counts.set("bucket", (counts.get("bucket") || 0) + 1);
+      bot.held = "bucket";
+      if (held === "water_bucket") {
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const neighbour = bot.blockAt({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz });
+          if (neighbour?.name === "lava") {
+            world.setBlockStateId(new Vec3(cell.x + dx, cell.y + dy, cell.z + dz), OBSIDIAN);
+          }
+        }
+      }
+      return;
+    }
+    if (held === "flint_and_steel") {
+      const hit = world.raycast(from, dir, 4.5);
+      if (!hit || hit.name !== "obsidian" || hit.face !== 1) return;
+      const mold = bot.state?._lavaMold;
+      if (!mold) return;
+      const target = hit.position.plus(new Vec3(0, 1, 0));
+      const axisX = mold.axis !== "z";
+      const u = axisX ? Math.floor(target.x) - mold.ox : Math.floor(target.z) - mold.oz;
+      const v = Math.floor(target.y) - mold.oy;
+      if (!(v === 1 && (u === 1 || u === 2))) return;
+      const stateId = portalState(mold.axis);
+      for (const [cu, cv] of MOLD_INTERIOR_UV) {
+        const cell = axisX
+          ? new Vec3(mold.ox + cu, mold.oy + cv, mold.oz)
+          : new Vec3(mold.ox, mold.oy + cv, mold.oz + cu);
+        world.setBlockStateId(cell, stateId);
+      }
+    }
+  };
+  // mineflayer-pathfinder GoalNear floors the target and ends the walk in the
+  // goal node, so the body settles at that cell's center. The fake lands the
+  // entity exactly there and reports goal_reached, which is what actions.js
+  // awaits on the live server.
+  bot.pathfinder = {
+    goal: null,
+    movements: { _ours: true, canDig: true, scafoldingBlocks: [] },
+    setGoal(goal) {
+      this.goal = goal;
+      if (!goal) return;
+      events.goto.push({ x: goal.x, y: goal.y, z: goal.z });
+      setImmediate(() => {
+        bot.entity.position.set(goal.x + 0.5, goal.y, goal.z + 0.5);
+        bot.emit("goal_reached", goal);
+      });
+    },
+    goto() {
+      return Promise.resolve();
+    },
+    stop() {
+      this.goal = null;
+    },
+    isBuilding() {
+      return false;
+    },
+  };
+  bot.recipesFor = () => [];
+  bot.setControlState = () => {};
+  bot.clearControlStates = () => {};
+  return { bot, world, counts, events, fluids };
+}
+
+test("m2m3 live runtime ctx: portal.js drives the mold with the actions.js goto from #18K to 10/10 + 6/6", async () => {
+  // A fresh world per test: the #18G tests above mutate the shared copy.
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  // The #18K stance is real dry surface with open sky; a missing light layer
+  // would hand the beat to the surface ascent.
+  assert.equal(["air", "short_grass", "grass"].includes(bot.blockAt(new Vec3(114, 68, 172))?.name ?? "air"), true);
+  assert.equal([15, 16].includes(Number(bot.blockAt(new Vec3(114, 69, 172))?.skyLight)), true, "the start column has real sky");
+
+  const stage = createOverworldPortalStage();
+  const state = {};
+  bot.state = state;
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const mcData = { version: { minecraftVersion: "1.21.1" }, blocksByName: registry.blocksByName, itemsByName: registry.itemsByName };
+  let lastMold = null;
+  let sawMoldV2 = false;
+  let sawMoldSite = false;
+  let noGotoAction = 0;
+  let idleBeats = 0;
+  let maxBeatGotos = 0;
+  let lit = false;
+  let beats = 0;
+  try {
+    for (beats = 0; beats < 120; beats += 1) {
+      const token = control.acquire("planner:overworld.portal");
+      env.events.goto.length = 0;
+      let result;
+      try {
+        // Exactly goal-planner.js:baseCtx plus the module/token/estimate the
+        // planner adds before stage.step. No executeAction, no castPortalLavaMold.
+        const ctx = {
+          planner: { id: "goal-planner" },
+          bot,
+          control,
+          fireTracker: tracker,
+          legacyAdapter: null,
+          combat: undefined,
+          mcData,
+          state,
+          log: (line) => logs.push(line),
+          phase: "diamond",
+          snapshot: collectSnapshot(bot, state, { fireTracker: tracker }),
+          refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: tracker }),
+          now: Date.now(),
+          token,
+          module: stage,
+          estimate: { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" },
+        };
+        assert.equal("executeAction" in ctx, false, "the live planner ctx has no executeAction key");
+        assert.equal("goto" in ctx, false, "the live planner ctx has no goto helper");
+        assert.equal("castPortalLavaMold" in ctx, false, "no progression.js cast hook is passed");
+        result = await stage.step(bot, ctx);
+      } finally {
+        control.release(token);
+      }
+      assert.ok(result && typeof result === "object", `stage step ${beats} returned nothing`);
+      if (state._lavaMold) {
+        lastMold = {
+          ox: state._lavaMold.ox, oy: state._lavaMold.oy, oz: state._lavaMold.oz,
+          axis: state._lavaMold.axis, front: state._lavaMold.front,
+          i: state._lavaMold.i, wet: state._lavaMold.wet, pit: state._lavaMold.pit,
+          scooped: [...(state._lavaMold.scooped || [])],
+          built: state._lavaMold.built, dug: state._lavaMold.dug,
+        };
+        sawMoldV2 = sawMoldV2 || state._lavaMold.v === 2;
+      }
+      const message = String(result?.message || "");
+      sawMoldSite = sawMoldSite || /lava mold: site \d+,\d+,\d+/.test(message);
+      if (/no goto action/.test(message)) noGotoAction += 1;
+      if (result?.reason === "cast-lava-portal-idle") idleBeats += 1;
+      maxBeatGotos = Math.max(maxBeatGotos, env.events.goto.length);
+      if (lastMold && moldPortalInsideFrame(bot, lastMold)) {
+        lit = true;
+        break;
+      }
+    }
+  } finally {
+    tracker.detach();
+  }
+
+  // Check the contract failures first: a reverted goto wiring must fail here
+  // with the exact live evidence, not only on the missing portal.
+  assert.equal(noGotoAction, 0, `no beat may report "no goto action" (saw ${noGotoAction})`);
+  assert.equal(idleBeats, 0, `no cast beat may be reported as cast-lava-portal-idle (saw ${idleBeats})`);
+  assert.equal(lit, true, `the runtime cast must light 6/6 inside its own frame in ${beats + 1} beats`);
+  assert.equal(logs.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics: ${logs.join(" | ")}`);
+  assert.equal(sawMoldV2, true, "lava-mold.js:executeLavaMoldStep owns the cast");
+  assert.equal(sawMoldSite, true, "the engine selected its own site from the real lake");
+  assert.equal(maxBeatGotos <= 2, true, `gotoBudget stays <=2 per stage step, saw ${maxBeatGotos}`);
+
+  assert.ok(lastMold, "the final mold geometry is known");
+  assert.equal(Number(lastMold.wet), 10, "10 water caps");
+  assert.equal(Number(lastMold.pit), 10, "10 real lava scoops");
+  assert.equal(lastMold.scooped.length, 10, "10 distinct source cells");
+  verifyFullFrame({ world, bot, events: env.events }, lastMold);
+
+  // The site must belong to the real #18K lake, not to a hardcoded pad.
+  const frameCenter = lastMold.axis === "x"
+    ? { x: lastMold.ox + 1.5, z: lastMold.oz + 0.5 }
+    : { x: lastMold.ox + 0.5, z: lastMold.oz + 1.5 };
+  assert.ok(
+    Math.hypot(frameCenter.x - 107, frameCenter.z - 188) <= MOLD_SITE_MAX_DIST,
+    `the frame stands by the real lake: ${JSON.stringify(frameCenter)}`
+  );
+
+  assert.equal(bot.health, 20, "no damage or death during the cast");
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  assert.equal(env.events.activate.filter((event) => event.item === "flint_and_steel").length, 1, "one ignition click");
+  assert.equal(
+    env.events.dig.some((dig) => dig.held === "stone_pickaxe" && /^(grass_block|dirt|short_grass|stone)$/.test(dig.name)),
+    true,
+    `Phase A clears the real terrain with the stone pickaxe: ${JSON.stringify(env.events.dig.slice(0, 8))}`
+  );
 });

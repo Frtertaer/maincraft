@@ -614,6 +614,10 @@ export const MOLD_GRADE_MAX_BLOCKS = 32;
 export const MOLD_SITE_MAX_DIST = 20;
 export const MOLD_NO_SITE_LIMIT = 3;
 export const MOLD_POOL_BAN_MS = 5 * 60 * 1000;
+// m2m3: three consecutive beats that could not move the body from the same
+// spot are a dead approach, not a rest. The site is banned and the next beat
+// picks a different pad instead of feeding the planner the same idle route.
+export const MOLD_IDLE_ESCALATE = 3;
 const MOLD_SHORE_SCOOP_REACH = 4.2;
 const MOLD_PREP_RADIUS = 5;
 const MOLD_GRADE_CLEAR_RE = /^(dirt|coarse_dirt|rooted_dirt|podzol|grass_block|stone|cobblestone|granite|diorite|andesite|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
@@ -1094,10 +1098,15 @@ function moldSpendGoto(ctx) {
 async function moldGoto(bot, ctx, stance, move) {
   if (moldStanceCurrent(bot, stance)) return { ok: true, moved: false };
   if (move.moved) return { ok: false, deferred: true, why: "already moved this beat" };
-  if (!moldSpendGoto(ctx)) return { ok: false, deferred: true, why: "goto budget spent" };
-  move.moved = true;
+  // The adapter is a hard contract: spend no budget on a move that cannot be
+  // issued, and say which dependency is missing instead of blooming into a
+  // silent "no progress" beat.
   const action = ctx?.executeAction;
-  if (typeof action !== "function") return { ok: false, deferred: true, why: "no goto action" };
+  if (typeof action !== "function") {
+    return { ok: false, deferred: true, reason: "no-goto-adapter", why: "no goto action: ctx.executeAction is missing" };
+  }
+  if (!moldSpendGoto(ctx)) return { ok: false, deferred: true, reason: "goto-budget", why: "goto budget spent" };
+  move.moved = true;
   const result = await action(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 5000 }).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) return { ok: false, blocked: true, why: result.message || "goto refused" };
   if (!moldStanceCurrent(bot, stance)) return { ok: false, blocked: true, why: "goto did not land on the stance" };
@@ -1223,6 +1232,29 @@ function moldRefusal(ctx, mold, why, options = {}) {
     return { ok: false, message: `lava mold: site ${key} failed ${n}x (${why}) — banned`, banned: true, i: Number(mold.i) || 0 };
   }
   return { ok: true, message: `lava mold: ${why} at ${key} (retry ${n}/2)`, retry: true, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 };
+}
+
+// A beat that neither moved nor changed the mold is the only kind that may
+// strike. The counter is per site, so a new pad starts clean.
+function moldNoteIdle(ctx, mold, detail, reason) {
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  if (!state) return { key: null, n: 0 };
+  const key = moldSiteKey(mold);
+  const prev = state._lavaMoldIdle && typeof state._lavaMoldIdle === "object" ? state._lavaMoldIdle : null;
+  const n = prev && prev.key === key ? (Number(prev.n) || 0) + 1 : 1;
+  state._lavaMoldIdle = {
+    key,
+    n,
+    reason: String(reason || "reposition"),
+    detail: String(detail || "").slice(0, 160),
+    at: Date.now(),
+  };
+  return state._lavaMoldIdle;
+}
+
+function moldResetIdle(ctx) {
+  const state = ctx?.state;
+  if (state && typeof state === "object" && state._lavaMoldIdle) delete state._lavaMoldIdle;
 }
 
 function moldWorkStance(bot, mold, options = {}, { allowFrame = false } = {}) {
@@ -1450,6 +1482,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     }
     moldCommit(ctx, mold);
     if (!dug.ok) return { ok: false, fail: dug.why || `grading cell ${target.x},${target.y},${target.z} would not clear` };
+    mold.dug = (Number(mold.dug) || 0) + 1;
     actions += 1;
     if (actions >= batch) return { ok: true, deferred: true, message: "grading the mold site" };
   }
@@ -1482,6 +1515,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     const item = moldScaffoldItem(bot);
     if (!item) return { ok: false, fail: "no cobblestone for the terrain support" };
     const placed = await moldPlaceSolid(bot, target, item);
+    if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
     if (!placed.ok) {
       return { ok: false, fail: `support fill at ${target.x},${target.y},${target.z} from ${stance.x},${stance.y},${stance.z}: ${placed.why}` };
@@ -1545,6 +1579,7 @@ async function moldBuildStair(bot, ctx, mold, options, move) {
     const cell = moldCellAt(geom, u, phase.v, 2);
     if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
     const placed = await moldPlaceSolid(bot, cell, item);
+    if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
     if (!placed.ok) return { ok: false, fail: `stair at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
   }
@@ -1587,6 +1622,7 @@ async function moldBuildWall(bot, ctx, mold, options, move) {
       return { ok: false, fail: `back wall cell ${cell.x},${cell.y},${cell.z} holds ${normalizeName(b.name)}` };
     }
     const placed = await moldPlaceSolid(bot, cell, item);
+    if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
     if (!placed.ok) return { ok: false, fail: `back wall at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
   }
@@ -1611,6 +1647,7 @@ async function moldBuildWall(bot, ctx, mold, options, move) {
     const cell = moldCellAt(geom, u, 0, 0);
     if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
     const placed = await moldPlaceSolid(bot, cell, item);
+    if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
     if (!placed.ok) return { ok: false, fail: `bottom corner at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
   }
@@ -1634,6 +1671,7 @@ async function moldEnsureSupportBlock(bot, ctx, mold, u, v, options, move) {
   const item = moldScaffoldItem(bot);
   if (!item) return { ok: false, fail: "no cobblestone for the temporary support" };
   const placed = await moldPlaceSolid(bot, cell, item);
+  if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
   moldCommit(ctx, mold);
   if (!placed.ok) return { ok: false, fail: `temporary support at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
   return { ok: true, done: true, message: "temporary support is in place" };
@@ -1670,7 +1708,7 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
   const verified = await moldVerifyStanceFace(bot, mold, stance, pour.u, pour.v);
   if (!verified.ok) return { ok: false, fail: `pour face ${pour.u},${pour.v}: ${verified.why}` };
   const aim = await moldAimBackFace(bot, mold, pour.u, pour.v, { reach: MOLD_REACH });
-  if (!aim.ok) return { ok: false, fail: `lava pour face: ${aim.why}` };
+  if (!aim.ok) return { ok: false, fail: `lava pour face ${pour.u},${pour.v}: ${aim.why}` };
   if (!(await moldEquip(bot, "lava_bucket"))) return { ok: false, fail: "lava bucket missing for the pour" };
   if (!(await moldActivate(bot))) return { ok: false, fail: "lava pour activate failed" };
   await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
@@ -2528,6 +2566,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     if (noSite) delete state._lavaMoldNoSite;
     mold = createMoldState(site, pool || site.pool);
     moldCommit(ctx, mold);
+    moldResetIdle(ctx);
     return {
       ok: true,
       message: `lava mold: site ${mold.ox},${mold.oy},${mold.oz} axis=${mold.axis} front=${mold.front} (${site.reachable} sources in reach, grade ${mold.grade?.cost ?? 0})`,
@@ -2596,9 +2635,39 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   if (!result) result = { ok: false, fail: "step produced no result" };
   if (result.ok === false && result.fail) return moldRefusal(ctx, mold, result.fail, options);
   if (result.ok === false && result.deferred) {
-    return { ok: true, message: result.why || "lava mold repositioning", i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
+    const detail = String(result.why || "lava mold repositioning");
+    if (move.moved) {
+      // The body really moved: this beat made progress even though the step
+      // did not finish.
+      moldResetIdle(ctx);
+      return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
+    }
+    const idle = moldNoteIdle(ctx, mold, detail, result.reason);
+    try {
+      ctx?.log?.(`[mold] idle reason=${result.reason || "reposition"} detail=${detail} strike=${idle.n}/${MOLD_IDLE_ESCALATE} site=${idle.key}`);
+    } catch {
+      /* diagnostics must never break the cast */
+    }
+    if (idle.n >= MOLD_IDLE_ESCALATE) {
+      // Same spot, same refusal, three beats: the pad is dead. Ban it and let
+      // the next beat pick another approach instead of repeating the idle
+      // route until the planner's five-second cooldown looks like a stall.
+      const key = banMoldSite(state, mold);
+      delete state._lavaMold;
+      delete state._lavaMoldIdle;
+      return {
+        ok: true,
+        escalated: true,
+        message: `lava mold: ${MOLD_IDLE_ESCALATE} idle beats at site ${key} (${detail}) — site banned, re-siting`,
+        i: Number(mold.i) || 0,
+        wet: Number(mold.wet) || 0,
+        pit: Number(mold.pit) || 0,
+      };
+    }
+    return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
   }
   if (result.ok === false) return result;
+  moldResetIdle(ctx);
   if (result.done) {
     mold.i += 1;
     mold.sub = 0;

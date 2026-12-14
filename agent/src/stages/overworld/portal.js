@@ -1414,11 +1414,22 @@ async function castWithinBudget(bot, ctx, { pool = null } = {}) {
       cancelSteps(bot);
     }
   }, 200);
+  // m2m3: the mold engine moves with the stage's own live helper. The planner
+  // ctx (goal-planner.js:baseCtx) carries no executeAction key, so spreading
+  // it into lava-mold.js left moldGoto without an adapter and every approach
+  // beat became "no goto action". runAction is the exact goto the rest of this
+  // stage uses: actions.js:executeAction (GoalNear + timeout) under the step's
+  // control token, with the same gotoBudget the m2j7 setGoal interceptor reads.
+  const moldCtx = {
+    ...ctx,
+    state: castState,
+    executeAction: (targetBot, action) => runAction(targetBot, ctx, action),
+  };
   const run = Promise.resolve()
     .then(() => (
       injected
         ? injected(bot, ctx.mcData, castState, ctx.log)
-        : executeLavaMoldStep(bot, { ...ctx, state: castState }, { pool })
+        : executeLavaMoldStep(bot, moldCtx, { pool })
     ))
     .catch((err) => ({ ok: false, message: err?.message || String(err) }));
   const timeout = new Promise((resolve) => {
@@ -1722,12 +1733,30 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
   const afterWet = Number(afterMold?.wet) || 0;
   const beforePit = Number(moldBefore?.pit) || 0;
   const afterPit = Number(afterMold?.pit) || 0;
+  // A placed frame/stair cube or a scooped source is world progress even when
+  // the body did not move and the step index did not advance: the mold writes
+  // those lists under the same state lock as the block change.
+  const beforePlaced = Array.isArray(moldBefore?.placed) ? moldBefore.placed.length : 0;
+  const afterPlaced = Array.isArray(afterMold?.placed) ? afterMold.placed.length : 0;
+  const beforeScooped = Array.isArray(moldBefore?.scooped) ? moldBefore.scooped.length : 0;
+  const afterScooped = Array.isArray(afterMold?.scooped) ? afterMold.scooped.length : 0;
+  // Scaffold cubes and grading digs are the non-indexed work: a stair layer can
+  // place four blocks without advancing i or moving the body, and that is
+  // construction, not an idle beat.
+  const beforeBuilt = Number(moldBefore?.built) || 0;
+  const afterBuilt = Number(afterMold?.built) || 0;
+  const beforeDug = Number(moldBefore?.dug) || 0;
+  const afterDug = Number(afterMold?.dug) || 0;
   const afterPos = posOf(bot?.entity?.position);
   const moved = !!(beforePos && afterPos && dist(beforePos, afterPos) >= 0.5);
   const progressed =
     afterI > beforeI ||
     afterWet !== beforeWet ||
     afterPit !== beforePit ||
+    afterPlaced !== beforePlaced ||
+    afterScooped !== beforeScooped ||
+    afterBuilt > beforeBuilt ||
+    afterDug > beforeDug ||
     moved ||
     (!!moldBefore && !afterMold) ||
     (!moldBefore && !!afterMold);
