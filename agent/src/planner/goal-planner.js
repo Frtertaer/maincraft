@@ -14,6 +14,13 @@ const SOLO_ROUTE_BACKOFF_MS = 5000;
 // module are already a deadlock; the dispatcher must force a recovery step.
 const FORCED_TUNNEL_HOLD_LIMIT = 3;
 const FORCED_TUNNEL_PROGRESS_METERS = 3;
+// m2k6: `portal supply incomplete: stone_pickaxe` sat at 122,19,23 for 135
+// beats. Three stationary repeats of the same supply wait are a deadlock, not
+// a rest; raise one bounded supply-resolution request and drop the cooldown so
+// the module can drop junk / craft / climb in that same cycle.
+const SUPPLY_HOLD_STREAK_LIMIT = 3;
+const SUPPLY_HOLD_MOVE_METERS = 2;
+const SUPPLY_ROUTE_RE = /:(?:portal-supply|supply-stone-pickaxe)(?:$|\+)/;
 const LOW_AIR_BUDGET_MS = 11000;
 const LOW_AIR_DIG_MS = 2200;
 const LOW_AIR_DIG_CANDIDATES = 3;
@@ -390,6 +397,7 @@ export class UtilityGoalPlanner {
     this._migratedHolds = 0;
     this._migratedHoldAnchor = null;
     this._forcedTunnelRelocations = 0;
+    this._supplyHold = null;
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -1377,6 +1385,35 @@ export class UtilityGoalPlanner {
     return { count: this._migratedHolds, moved: 0, x: sig.x, y: sig.y, z: sig.z };
   }
 
+  _isSupplyRouteKey(key) {
+    return SUPPLY_ROUTE_RE.test(String(key || ""));
+  }
+
+  _isSupplyWait(result) {
+    return (
+      this._isSupplyRouteKey(`:${String(result?.reason || "")}`) ||
+      /portal supply incomplete/i.test(String(result?.message || ""))
+    );
+  }
+
+  _forceSupplyResolve(module, key, state, now, count) {
+    // The module is runnable; only the short route cooldown is hiding it. Drop
+    // that cooldown and ask the supply beat for one clean resolution pass.
+    for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
+      for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
+    }
+    for (const stale of [...this._routeFailures.keys()]) if (stale.startsWith(`${module.id}:`)) this._routeFailures.delete(stale);
+    this._lastWait = null;
+    this._supplyHold = null;
+    if (state && typeof state === "object") {
+      state._forceSupplyResolve = true;
+      state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+      state.memory._forceSupplyResolve = { at: now, module: module.id, route: key, count };
+      state.memory.forcedSupplyResolveRequests = (Number(state.memory.forcedSupplyResolveRequests) || 0) + 1;
+    }
+    this.log?.(`[planner] forced supply resolve after ${count} stationary supply waits (${key})`);
+  }
+
   _forceMigratedRelocate(module, now, state, hold) {
     // The module is runnable and only the short route cooldown is holding it.
     // Drop that cooldown for this module so this very beat executes the forced
@@ -1476,6 +1513,25 @@ export class UtilityGoalPlanner {
         // the same backoff) instead of clearing it every tick.
         const key = this._routeKey(module, result);
         const sig = this._waitSignature(bot);
+        // m2k6: track a supply deadlock independently of the short route
+        // cooldown. The 2-refusal backoff stops the module after two waits, so
+        // the same `portal supply incomplete` repeats forever as 2 waits + 3
+        // holds. Three stationary supply signatures across that cycle raise one
+        // bounded resolution request and drop the cooldown.
+        if (this._isSupplyWait(result)) {
+          const supplyPrev = this._supplyHold;
+          const sameSupply =
+            !!supplyPrev &&
+            supplyPrev.key === key &&
+            Math.hypot(sig.x - supplyPrev.x, sig.y - supplyPrev.y, sig.z - supplyPrev.z) < SUPPLY_HOLD_MOVE_METERS &&
+            sig.items === supplyPrev.items;
+          const streak = sameSupply ? Number(supplyPrev.streak) + 1 : 1;
+          this._supplyHold = { key, ...sig, streak };
+          if (streak >= SUPPLY_HOLD_STREAK_LIMIT) {
+            this._forceSupplyResolve(module, key, state, now, streak);
+            return;
+          }
+        }
         const prev = this._lastWait;
         this._lastWait = { key, ...sig };
         const sameRoute = !!prev && prev.key === key;
@@ -1494,6 +1550,7 @@ export class UtilityGoalPlanner {
         return;
       }
       for (const key of [...this._routeFailures.keys()]) if (key.startsWith(`${module.id}:`)) this._routeFailures.delete(key);
+      if (result?.status !== STAGE_STATUS.WAITING) this._supplyHold = null;
       return;
     }
     const key = this._routeKey(module, result);
@@ -1642,6 +1699,11 @@ export class UtilityGoalPlanner {
         // Arm the forced dry-retreat flag, drop the short cooldown, and run the
         // module now so the same beat can actually move the bot.
         this._forceMigratedRelocate(first.module, now, state, hold);
+        // m2k6: a supply route also gets one bounded resolution request, so the
+        // same beat drops junk / crafts / climbs instead of repeating the wait.
+        if (this._isSupplyRouteKey(first.key)) {
+          this._forceSupplyResolve(first.module, first.key, state, now, hold.count);
+        }
         chosen = { module: first.module, estimate: this._estimate(first.module, baseCtx) };
       } else {
         const result = yielded(`${first.module.id} route cooldown — holding migrated scope`, { phase });

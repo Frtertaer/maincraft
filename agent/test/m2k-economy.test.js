@@ -32,8 +32,11 @@ import {
   equipmentStep,
   findSafeIronOre,
   findVisibleDigFace,
+  getStonePickaxeRequirement,
   guardedDig,
+  hasSufficientStonePickaxes,
   ironTunnelBandStep,
+  isOnOpenSurface,
   mineOreStep,
   pickaxeForBlock,
   portalSupplyDeficits,
@@ -2057,13 +2060,15 @@ test("m2k5 #2 two whole stone picks cap the craft and never spend the last log",
   assert.equal(countInventory(capped, "oak_log"), 1, "the last log is never spent");
   assert.equal(countInventory(capped, "stone_pickaxe"), 2);
 
-  // Three worn picks are the hard count cap even far below the use floor.
+  // m2k6 supersedes the old bare count cap: three worn picks (60 uses) cannot
+  // satisfy a 300-use target, so exactly one fresh pick must be allowed.
   const three = makeBot([111, 111, 111]);
   const threeRun = runSupply(three, 300);
   const threeResult = await ensureStonePickaxeSupply(three, threeRun.run.ctx, 300);
   threeRun.run.control.release(threeRun.run.token);
-  assert.equal(threeResult, null, "a third pick is the hard cap");
-  assert.equal(threeRun.crafted.length, 0, "no craft on top of three picks");
+  assert.match(String(threeResult?.reason || ""), /craft-pickaxe/, `three worn picks still craft: ${threeResult?.reason}:${threeResult?.message}`);
+  assert.equal(threeRun.crafted.filter((action) => action.item === "stone_pickaxe").length, 1, "exactly one pick is crafted");
+  assert.equal(countInventory(three, "stone_pickaxe"), 4, "the fresh pick joins the three worn ones");
 
   // Control: one worn pick still crafts, so the cap is not a blanket refusal.
   const worn = makeBot([111]);
@@ -2142,4 +2147,299 @@ test("m2k5 #3 a climb that slides back never resets the stationary hold counter"
   assert.ok(Number(state.memory?.forcedTunnelRelocateRequests) >= 2, "the escalation request repeats after each dead cycle");
   assert.equal(state._forceTunnelRelocate, undefined, "the module consumed the flag");
   assert.ok(Number(state._supplyClimbDir) >= 1, "the forced relocation turned the climb heading");
+});
+
+// ---------------------------------------------------------------------------
+// m2k6 — #18E portal-supply ↔ stone_pickaxe deadlock (surgical contract)
+// ---------------------------------------------------------------------------
+
+test("m2k6 #1 #18E deadlock: three worn picks (45 uses) at y=19 craft exactly one, then zero", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(0, 6, 15, 30, 20, 26, "stone");
+  world.fill(2, 2, 19, 20, 23, 23, "air");
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [2.5, 19, 23.5],
+    inventory: [
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 119 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 117 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 112 }),
+      item(registry, "stick", 4),
+      item(registry, "cobblestone", 64),
+      item(registry, "crafting_table"),
+    ],
+  });
+
+  const before = portalSupplyDeficits(bot, collectSnapshot(bot, {}));
+  assert.equal(before.stonePickUses, 45, "12 + 14 + 19 uses, exactly the #18E bag");
+  assert.equal(isOnOpenSurface(bot), false, "the bot is under a stone lid at y=19");
+  assert.ok(before.missing.includes("stone_pickaxe"), `the portal reports the pick deficit: ${before.missing}`);
+
+  const crafts = [];
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "craft") {
+      crafts.push(action);
+      const n = Number(action.count) || 1;
+      if (action.item === "stone_pickaxe") {
+        for (let i = 0; i < n; i += 1) {
+          const slot = bot.inventory.slots.findIndex((entry, idx) => idx >= 9 && idx < 45 && !entry);
+          bot.inventory.slots[slot] = item(registry, action.item, 1, { slot });
+        }
+      } else {
+        addInventoryCount(bot, action.item, n);
+      }
+      return { ok: true, message: `crafted ${action.item}` };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ensureStonePickaxeSupply(bot, run.ctx, 160);
+  run.control.release(run.token);
+
+  assert.equal(result?.reason, "craft-pickaxe", `${result?.status}:${result?.reason}:${result?.message}`);
+  assert.equal(crafts.filter((action) => action.item === "stone_pickaxe").length, 1, "exactly one pick per beat");
+  assert.equal(crafts.find((action) => action.item === "stone_pickaxe")?.count, 1, "the craft request is exactly one pick");
+  assert.equal(countInventory(bot, "stone_pickaxe"), 4, "the fresh pick joined the three worn ones");
+
+  const after = portalSupplyDeficits(bot, collectSnapshot(bot, {}));
+  assert.equal(after.stonePickUses, 176, "45 + 131 reaches the 160 ascent floor");
+  assert.equal(after.missing.includes("stone_pickaxe"), false, `no stone_pickaxe deficit remains: ${after.missing}`);
+  assert.ok(after.missing.includes("wood"), "the next deficit is wood, whose underground answer is the ascent");
+
+  const againCrafts = [];
+  const againRun = makeCtx(bot, {}, async (action) => {
+    if (action.type === "craft") againCrafts.push(action);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const again = await ensureStonePickaxeSupply(bot, againRun.ctx, 160);
+  againRun.control.release(againRun.token);
+  assert.equal(again, null, "at >= 160 uses the craft is strictly zero");
+  assert.equal(againCrafts.filter((action) => action.item === "stone_pickaxe").length, 0, "no over-production");
+  assert.equal(countInventory(bot, "stone_pickaxe"), 4, "the bag is unchanged");
+});
+
+test("m2k6 #1b the beat after the fifth craft climbs instead of repeating portal-supply", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-4, 12, 30, 59, -4, 12, "stone");
+  world.fill(-4, 12, 60, 92, -4, 12, "air");
+  world.fill(2, 2, 50, 51, 2, 2, "air");
+  setSky(world, -4, 12, 60, 92, -4, 12);
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [2.5, 50, 2.5],
+    armor: {
+      head: item(registry, "golden_helmet"),
+      torso: item(registry, "iron_chestplate"),
+      legs: item(registry, "iron_leggings"),
+    },
+    offhand: item(registry, "shield"),
+    inventory: [
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 119 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 117 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 112 }),
+      item(registry, "iron_pickaxe"),
+      item(registry, "flint_and_steel"),
+      item(registry, "cobblestone", 64),
+      item(registry, "bucket"),
+      item(registry, "water_bucket"),
+      item(registry, "stick", 4),
+      item(registry, "crafting_table"),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  const server = installFakeServer(bot);
+  const crafts = [];
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, {
+        range: action.range ?? 0.75,
+        maxTicks: 300,
+        jump: action.y > Math.floor(bot.entity.position.y),
+      });
+      if (walked.ok) settleOnGround(bot, mcData);
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    if (action.type === "craft") {
+      crafts.push(action);
+      const n = Number(action.count) || 1;
+      if (action.item === "stone_pickaxe") {
+        for (let i = 0; i < n; i += 1) {
+          const slot = bot.inventory.slots.findIndex((entry, idx) => idx >= 9 && idx < 45 && !entry);
+          bot.inventory.slots[slot] = item(registry, action.item, 1, { slot });
+        }
+      } else {
+        addInventoryCount(bot, action.item, n);
+      }
+      return { ok: true, message: `crafted ${action.item}` };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  const results = [];
+  for (let beat = 0; beat < 24 && !(await supplySkyOpen(bot)); beat += 1) {
+    results.push(await equipmentStep(bot, run.ctx));
+    run.ctx.snapshot = collectSnapshot(bot, {}, { mcData });
+  }
+  run.control.release(run.token);
+
+  const reasons = results.map((result) => result.reason);
+  assert.equal(crafts.filter((action) => action.item === "stone_pickaxe").length, 1, `one fresh pick before the climb: ${JSON.stringify(crafts)}`);
+  assert.equal(crafts.find((action) => action.item === "stone_pickaxe")?.count, 1, "the climb beat asks for exactly one pick");
+  assert.equal(reasons.includes("supply-stone-pickaxe"), false, `never a stone-pickaxe wait: ${reasons}`);
+  assert.equal(results.some((result) => /portal supply incomplete: stone_pickaxe/.test(String(result.message || ""))), false, "the #18E message never returns");
+  assert.ok(results.some((result) => result.reason === "supply-surface-ascent"), `the ascent owns the beats: ${reasons}`);
+  assert.equal(await supplySkyOpen(bot), true, `the bot reached open sky: y=${bot.entity.position.y}`);
+  assert.ok(server.starts.length >= 8, `the stair really cut the rock: ${server.starts.length} strikes`);
+});
+
+test("m2k6 #2 open sky: one 55-use pick satisfies the 40-use floor and crafts nothing", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 2, 60, 63, -2, 2, "stone");
+  world.fill(-2, 2, 64, 80, -2, 2, "air");
+  setSky(world, -2, 2, 64, 80, -2, 2);
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 64, 0.5],
+    inventory: [item(registry, "stone_pickaxe", 1, { durabilityUsed: 76 })],
+  });
+
+  assert.equal(isOnOpenSurface(bot), true, "the bot stands under a real open-sky column");
+  const requirement = getStonePickaxeRequirement(bot);
+  assert.equal(requirement.onSurface, true);
+  assert.equal(requirement.targetUses, 40, "surface target is 40 uses");
+
+  const supply = portalSupplyDeficits(bot, collectSnapshot(bot, {}));
+  assert.equal(supply.stonePickUses, 55);
+  assert.equal(supply.onSurface, true);
+  assert.equal(supply.missing.includes("stone_pickaxe"), false, `55 >= 40 is sufficient: ${supply.missing}`);
+  assert.equal(hasSufficientStonePickaxes(bot, { targetUses: 40 }), true);
+
+  const crafts = [];
+  const run = makeCtx(bot, {}, async (action) => {
+    if (action.type === "craft") crafts.push(action);
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ensureStonePickaxeSupply(bot, run.ctx, 40);
+  run.control.release(run.token);
+  assert.equal(result, null, "the surface floor is already met");
+  assert.equal(crafts.length, 0, `zero crafts on the surface: ${JSON.stringify(crafts)}`);
+});
+
+test("m2k6 #3 three stationary portal-supply refusals escalate to a supply resolve and an ascent", async () => {
+  const bot = makeStubPlannerBot();
+  bot.entity.position = new Vec3(122.5, 19, 23.5);
+  const state = { phase: "diamond" };
+  let clock = 20000;
+  let moduleRuns = 0;
+  let escalations = 0;
+  const results = [];
+  const module = {
+    id: "nether.expedition",
+    goals: ["armor_shield_food"],
+    canRun: () => true,
+    isDone: () => false,
+    estimate: () => ({ deficit: 1, cost: 1, utility: 1, goal: "armor_shield_food" }),
+    step: async (stageBot, ctx) => {
+      moduleRuns += 1;
+      const forced = ctx.state?._forceSupplyResolve === true || ctx.state?.memory?._forceSupplyResolve != null;
+      if (!forced) {
+        return { status: "waiting", reason: "portal-supply", message: "portal supply incomplete: stone_pickaxe" };
+      }
+      escalations += 1;
+      delete ctx.state._forceSupplyResolve;
+      if (ctx.state.memory) delete ctx.state.memory._forceSupplyResolve;
+      stageBot.entity.position = new Vec3(stageBot.entity.position.x, stageBot.entity.position.y + 2, stageBot.entity.position.z);
+      return { status: "acted", reason: "supply-surface-ascent", message: "surfacing for the portal supply: climbed 2m" };
+    },
+  };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "diamond", message: "legacy must not run" }),
+    detectPhase: () => "diamond",
+    modules: [module],
+    now: () => clock,
+    log: () => {},
+  });
+  planner.attach({ bot, mcData: {}, state, generation: 1 });
+
+  for (let step = 0; step < 14; step += 1) {
+    clock += 1000;
+    results.push(await planner.step());
+  }
+
+  const holds = results.filter((result) => /holding migrated scope/.test(String(result.message || "")));
+  let run = 0;
+  let longest = 0;
+  for (const result of results) {
+    if (/holding migrated scope/.test(String(result.message || ""))) {
+      run += 1;
+      longest = Math.max(longest, run);
+    } else {
+      run = 0;
+    }
+  }
+  assert.ok(escalations >= 1, `a stationary supply wait escalates: ${escalations} escalations, ${moduleRuns} module runs`);
+  assert.ok(results.some((result) => result.reason === "supply-surface-ascent"), "the escalation beat really climbs");
+  assert.ok(longest <= 3, `never more than three consecutive holds: ${longest} (total ${holds.length} of ${results.length})`);
+  assert.ok(Number(state.memory?.forcedSupplyResolveRequests) >= 1, "the bounded supply resolve was requested");
+  assert.equal(state._forceSupplyResolve, undefined, "the module consumed the request");
+  assert.ok(bot.entity.position.y > 19, `the bot left the dead cell: y=${bot.entity.position.y}`);
+});
+
+test("m2k6 #4 a full bag with three worn picks drops the sub-15-use one and crafts a fresh pick", async () => {
+  const registry = freshRegistry();
+  const world = makeChunkWorld(registry);
+  world.fill(0, 6, 15, 30, 20, 26, "stone");
+  world.fill(2, 2, 19, 20, 23, 23, "air");
+  const filler = Array.from({ length: 30 }, () => item(registry, "bread", 1));
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [2.5, 19, 23.5],
+    inventory: [
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 119 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 111 }),
+      item(registry, "stone_pickaxe", 1, { durabilityUsed: 118 }),
+      item(registry, "stick", 4),
+      item(registry, "cobblestone", 64),
+      item(registry, "crafting_table"),
+      ...filler,
+    ],
+  });
+  assert.equal(bot.inventory.slots.filter((entry, idx) => idx >= 9 && idx < 45).every(Boolean), true, "all 36 slots are occupied");
+  const dropped = [];
+  bot.tossStack = async (stack) => {
+    dropped.push(stack.name);
+    bot.inventory.slots[stack.slot] = null;
+  };
+
+  const crafts = [];
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "craft") {
+      crafts.push(action);
+      const slot = bot.inventory.slots.findIndex((entry, idx) => idx >= 9 && idx < 45 && !entry);
+      bot.inventory.slots[slot] = item(registry, action.item, 1, { slot });
+      return { ok: true, message: `crafted ${action.item}` };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const result = await ensureStonePickaxeSupply(bot, run.ctx, 160);
+  run.control.release(run.token);
+
+  assert.equal(result?.reason, "craft-pickaxe", `${result?.status}:${result?.reason}:${result?.message}`);
+  assert.ok(dropped.includes("stone_pickaxe"), `the sub-15-use pick was sacrificed: ${dropped}`);
+  assert.equal(crafts.filter((action) => action.item === "stone_pickaxe").length, 1, "one fresh pick is crafted");
+  assert.equal(countInventory(bot, "stone_pickaxe"), 3, "two worn picks + the fresh one");
+  const fresh = bot.inventory
+    .items()
+    .filter((entry) => entry.name === "stone_pickaxe" && (Number(entry.durabilityUsed) || 0) === 0);
+  assert.equal(fresh.length, 1, "the crafted pick is pristine");
 });

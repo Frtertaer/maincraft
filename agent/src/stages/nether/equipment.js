@@ -47,10 +47,14 @@ export const PORTAL_SUPPLY_MIN = Object.freeze({
 export const PORTAL_SUPPLY_READY_WOOD_UNITS = 4;
 // m2k5: two whole stone picks (>= 180 uses) carry the climb and the nether
 // entry; a third pick is never worth a log. Run #18D crafted twelve of them.
-export const STONE_PICK_HARD_CAP = 3;
+// m2k6: this is a use floor, never a count cap — three nearly broken picks must
+// still be allowed to craft.
 export const STONE_PICK_HARD_CAP_USES = 180;
-export const STONE_PICK_NETHER_USES = PORTAL_SUPPLY_MIN.stonePickNetherUses;
 export const STONE_PICK_ASCENT_USES = PORTAL_SUPPLY_MIN.stonePickAscentUses;
+// m2k6: on open sky the only stone-pick work left is the m2m clean-up, so 40
+// uses are enough. Underground the same bot still owes the climb and the
+// nether entry, which is the 160-use ascent reserve below.
+export const STONE_PICK_SURFACE_USES = 40;
 export const IRON_PICK_RESERVE_USES = PORTAL_SUPPLY_MIN.ironPickUses;
 
 const ARMOR_SLOT = { helmet: "head", chestplate: "torso", leggings: "legs", boots: "feet" };
@@ -169,6 +173,77 @@ function supplyStonePickUses(items) {
   );
 }
 
+const SKY_AIR_RE = /^(air|cave_air|void_air)$/;
+const SKY_FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
+const SKY_CANOPY_RE = /^(.*_leaves|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
+const SKY_SCAN_MAX = 160;
+
+// m2k6: portalSupplyDeficits() is synchronous (planner estimates and the
+// snapshot-only canRun contract), so it cannot await supplySkyOpen(). This is
+// the same dry, loaded, skyLight-15 column test as portal.js skyExit, read
+// directly from bot.blockAt. A missing chunk is still not sky.
+export function isOnOpenSurface(bot) {
+  const feet = bot?.entity?.position;
+  if (!feet || typeof bot?.blockAt !== "function") return false;
+  const x = Math.floor(Number(feet.x));
+  const y = Math.floor(Number(feet.y));
+  const z = Math.floor(Number(feet.z));
+  if (![x, y, z].every(Number.isFinite)) return false;
+  let foot;
+  let head;
+  try {
+    foot = bot.blockAt(new Vec3(x, y, z));
+    head = bot.blockAt(new Vec3(x, y + 1, z));
+  } catch {
+    return false;
+  }
+  if (!foot || !head) return false;
+  if (foot.boundingBox === "block" || head.boundingBox === "block") return false;
+  if (SKY_FLUID_RE.test(normalizeName(foot?.name))) return false;
+  if (SKY_FLUID_RE.test(normalizeName(head?.name))) return false;
+  for (let dy = 2; dy <= SKY_SCAN_MAX; dy += 1) {
+    let block;
+    try {
+      block = bot.blockAt(new Vec3(x, y + dy, z));
+    } catch {
+      return false;
+    }
+    if (!block) return false;
+    const name = normalizeName(block.name);
+    if (SKY_FLUID_RE.test(name)) return false;
+    if (SKY_AIR_RE.test(name)) {
+      if (Number(block.skyLight) >= 15) return true;
+      continue;
+    }
+    if (SKY_CANOPY_RE.test(name)) continue;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * m2k6: the single stone-pickaxe requirement used by both the portal supply
+ * contract and the crafting step. `entryUses` gates the nether entry (the
+ * historical 96-use floor underground), `targetUses` is the reserve the
+ * recovery ladder must reach (160 underground, 40 on open sky).
+ */
+export function getStonePickaxeRequirement(bot, { onSurface = null } = {}) {
+  const surface = onSurface == null ? isOnOpenSurface(bot) : onSurface === true;
+  return {
+    onSurface: surface,
+    entryUses: surface ? STONE_PICK_SURFACE_USES : PORTAL_SUPPLY_MIN.stonePickNetherUses,
+    targetUses: surface ? STONE_PICK_SURFACE_USES : PORTAL_SUPPLY_MIN.stonePickAscentUses,
+    ascentUses: PORTAL_SUPPLY_MIN.stonePickAscentUses,
+  };
+}
+
+export function hasSufficientStonePickaxes(botOrItems, { onSurface = null, targetUses = null } = {}) {
+  const uses = Array.isArray(botOrItems) ? supplyStonePickUses(botOrItems) : stonePickTotalUses(botOrItems);
+  const target =
+    targetUses != null ? Number(targetUses) : getStonePickaxeRequirement(null, { onSurface }).targetUses;
+  return uses >= target;
+}
+
 function lighterUsable(item) {
   const name = normalizeName(item?.name);
   if (name === "fire_charge") return true;
@@ -185,9 +260,10 @@ function lighterUsable(item) {
  * (live bot) use the same numbers. `ready` gates portal entry; `ascentReady`
  * additionally demands the reserve stone pick for the climb.
  */
-export function portalSupplyDeficits(bot, snapshot) {
+export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
   const snap = snapshot || {};
   const items = supplyItems(bot, snap);
+  const stoneRequirement = getStonePickaxeRequirement(bot, { onSurface });
   const armor = Number(snap?.armor?.points) || 0;
   const strongPieces = strongArmorPiecesWorn(snap);
   const foodPoints = Number(snap?.inventory?.foodPoints) || 0;
@@ -221,8 +297,11 @@ export function portalSupplyDeficits(bot, snapshot) {
   if (foodPoints < PORTAL_SUPPLY_MIN.food) missing.push("food");
   if (hp < PORTAL_SUPPLY_MIN.hp) missing.push("hp");
   if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
-  if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickNetherUses) missing.push("stone_pickaxe");
-  else if (stonePickUses < PORTAL_SUPPLY_MIN.stonePickAscentUses) ascentMissing.push("stone_pickaxe_reserve");
+  // m2k6: one predicate for the entry floor and the ascent reserve. The
+  // surface floor is 40 uses (m2m clean-up only); underground the entry still
+  // needs 96 and the climb needs the full 160.
+  if (stonePickUses < stoneRequirement.entryUses) missing.push("stone_pickaxe");
+  else if (stonePickUses < stoneRequirement.ascentUses) ascentMissing.push("stone_pickaxe_reserve");
   // m2k5: the wood floor follows the kit. With a bench, the full armor, a
   // shield, the iron pick and the lighter already carried, one log is a real
   // reserve — demanding two logs turned the #18D surface exit into a phantom
@@ -254,6 +333,9 @@ export function portalSupplyDeficits(bot, snapshot) {
     hp,
     ironPickUses,
     stonePickUses,
+    stonePickTarget: stoneRequirement.targetUses,
+    stonePickEntryUses: stoneRequirement.entryUses,
+    onSurface: stoneRequirement.onSurface,
     logs,
     planks,
     woodUnits,
@@ -4298,6 +4380,22 @@ function clearForcedTunnelRelocate(ctx) {
   if (state.memory && typeof state.memory === "object") delete state.memory._forceTunnelRelocate;
 }
 
+// m2k6: the planner raises this after three stationary portal-supply waits.
+// The supply beat consumes it once: drop junk / a sub-15-use pick, make one
+// clean craft attempt, then climb if the craft is still impossible.
+function forcedSupplyResolveRequested(ctx) {
+  const state = ctx?.state;
+  if (!state || typeof state !== "object") return false;
+  return state._forceSupplyResolve === true || state.memory?._forceSupplyResolve != null;
+}
+
+function clearForcedSupplyResolve(ctx) {
+  const state = ctx?.state;
+  if (!state || typeof state !== "object") return;
+  delete state._forceSupplyResolve;
+  if (state.memory && typeof state.memory === "object") delete state.memory._forceSupplyResolve;
+}
+
 // m2k2 #3: the planner escalates after three stationary route-cooldown holds.
 // The equipment side consumes that flag in the very same planner beat: turn
 // away from the stuck heading, forget the local visited set, and walk the dry
@@ -5519,34 +5617,66 @@ export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require
   return null;
 }
 
+// m2k6: a bag full of non-junk still has one honest sacrifice. A stone pick
+// below 15 uses is worth less than the fresh 131-use pick the craft adds, and
+// dropping it frees the slot that refused the craft in #18E-style bags.
+async function dropWornStonePicks(bot, ctx, limit = 1) {
+  const worn = inventoryItems(bot)
+    .filter((entry) => normalizeName(entry?.name) === "stone_pickaxe" && pickRemainingUses(entry) < 15)
+    .sort((a, b) => pickRemainingUses(a) - pickRemainingUses(b));
+  let dropped = 0;
+  for (const pick of worn.slice(0, Math.max(0, Number(limit) || 0))) {
+    const result = await tossJunkEntry(bot, ctx, {
+      type: "drop",
+      item: "stone_pickaxe",
+      count: 1,
+      itemType: pick.type,
+      stacks: [pick],
+      excessOnly: false,
+    });
+    if (result?.ok) dropped += 1;
+  }
+  return dropped > 0;
+}
+
 async function ensureFreeCraftSlot(bot, ctx) {
   if (inventoryFreeSlots(bot) >= 1) return true;
   await dropJunkInline(bot, ctx);
+  if (inventoryFreeSlots(bot) >= 1) return true;
+  await dropWornStonePicks(bot, ctx);
   return inventoryFreeSlots(bot) >= 1;
 }
 
-async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false, depth = 0, exactCount = null } = {}) {
+async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_USES, { stoneOnly = false, depth = 0, exactCount = null, batch = null } = {}) {
   if (stoneOnly) {
-    if (stonePickTotalUses(bot) >= minUses) return null;
+    if (hasSufficientStonePickaxes(bot, { targetUses: minUses })) return null;
   } else if (hasIronTunnelPick(bot) && bestTunnelPickUses(bot) >= minUses) {
     return null;
   }
   // m2k5: the reserve is a floor, never a recipe. Two whole stone picks
-  // (>= 180 uses) or any third working pick already carry the climb, so the
-  // shortage can no longer eat the last log: #18D crafted twelve picks on five
-  // separate beats, each pair costing the wood the exit was waiting for.
+  // (>= 180 uses) already carry the climb, so the shortage can no longer eat
+  // the last log: #18D crafted twelve picks on five separate beats.
+  // m2k6: the old `length >= 3` count cap is gone. Three or four nearly broken
+  // picks summed 45 uses in #18E, while the portal demanded 160 and this step
+  // refused on the bare count — an unsatisfiable pair. The only stop that
+  // remains is the use-based one below, and 160 < 180 guarantees it can never
+  // contradict a real portal stone_pickaxe deficit.
   const stonePicks = inventoryItems(bot).filter(
     (entry) => normalizeName(entry?.name) === "stone_pickaxe" && pickRemainingUses(entry) > 0
   );
-  if (stonePicks.length >= STONE_PICK_HARD_CAP) return null;
   const stoneUses = stonePicks.reduce((sum, entry) => sum + pickRemainingUses(entry), 0);
   if (stonePicks.length >= 2 && stoneUses >= STONE_PICK_HARD_CAP_USES) return null;
   if (!stonePickCraftPossible(bot)) return null;
   const craftOptions = { depth: Math.max(0, Number(depth) || 0) + 1 };
-  const wantedPicks = exactCount != null
+  // m2k6: the portal ladder requests exactly one pick per beat (batch: 1).
+  // The iron-tunnel callers keep their m2c auto batch of two when the bench
+  // can pay for it; the ascent reserve keeps its explicit exactCount.
+  const fixedBatch = exactCount != null
     ? Math.max(1, Math.min(STONE_PICK_CRAFT_BATCH, Math.floor(Number(exactCount)) || 1))
-    : null;
-  const sticksNeeded = wantedPicks != null ? Math.max(2, wantedPicks * 2) : 2;
+    : batch != null
+      ? Math.max(1, Math.min(STONE_PICK_CRAFT_BATCH, Math.floor(Number(batch)) || 1))
+      : null;
+  const sticksNeeded = fixedBatch != null ? Math.max(2, fixedBatch * 2) : 2;
   // m2k #7: the whole chain is walked in one beat — planks -> sticks -> table
   // (when the world has none) -> pickaxe — with a junk toss whenever the bag
   // has no free slot. Run #17 @21:38:51 held four logs, zero planks and zero
@@ -5588,17 +5718,16 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
   // one. What m2k fixes is the wood arithmetic before that call — the table's
   // four planks are reserved above, so the served recipe can never come up
   // short after the sticks were cut.
-  // m2c: a 0..12-use remainder already forced this visit, so spend the same
-  // bench trip on two picks when the bench can pay for them. Seven visits in
-  // run #9 all came from honest 131-use wear, but each visit re-placed and
-  // reclaimed the table; batching halves that overhead.
+  // m2c: a 0..12-use remainder already forced this visit, so the generic
+  // tunnel callers spend the same bench trip on two picks when the bench can
+  // pay for them. m2k6 pins the portal ladder to one via fixedBatch.
   const cobble = countAny(null, bot, COBBLE_INPUTS);
-  const wantedBatch = wantedPicks != null
-    ? wantedPicks
+  const wantedBatch = fixedBatch != null
+    ? fixedBatch
     : cobble >= 6 && countExact(bot, "stick") >= 4
       ? STONE_PICK_CRAFT_BATCH
       : 1;
-  const batch = Math.max(1, Math.min(wantedBatch, Math.max(1, Math.floor(cobble / 3))));
+  const batchCount = Math.max(1, Math.min(wantedBatch, Math.max(1, Math.floor(cobble / 3))));
   if (!(await ensureFreeCraftSlot(bot, ctx))) {
     return blocked("no free inventory slot for the stone pickaxe", { reason: "craft-pickaxe-failed" });
   }
@@ -5608,10 +5737,10 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
       0
     );
   const beforePicks = countStonePicks();
-  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batch, craftOptions);
+  const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batchCount, craftOptions);
   const afterPicks = countStonePicks();
   if (crafted?.ok && afterPicks > beforePicks) {
-    return acted(`crafted stone_pickaxe${batch > 1 ? ` x${batch}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
+    return acted(`crafted stone_pickaxe${batchCount > 1 ? ` x${batchCount}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
   }
   if (crafted?.ok) {
     return blocked("stone_pickaxe craft reported success but no pick entered the bag", { reason: "craft-pickaxe-failed" });
@@ -5622,7 +5751,7 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
 /** Craft only stone picks up to a reserve. Used by the shared supply contract
  * before any ascent; an iron pick alone never satisfies the stone reserve. */
 export async function ensureStonePickaxeSupply(bot, ctx, minUses = STONE_PICK_ASCENT_USES) {
-  return await ensureStonePickaxeStep(bot, ctx, minUses, { stoneOnly: true });
+  return await ensureStonePickaxeStep(bot, ctx, minUses, { stoneOnly: true, batch: 1 });
 }
 
 export function stonePickCraftMaterials(bot) {
@@ -6065,6 +6194,8 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
   // five blocks under the lid at y=58, counted itself "on the surface" and
   // scouted wood it could never reach while the exit stayed shut.
   const onSurface = await supplySkyOpen(bot);
+  const forcedResolve = forcedSupplyResolveRequested(ctx);
+  if (forcedResolve) clearForcedSupplyResolve(ctx);
 
   if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
     const ingots = count(snapshot, bot, "iron_ingot");
@@ -6097,19 +6228,38 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
     });
   }
 
-  if (supply.stonePickUses < STONE_PICK_ASCENT_USES) {
-    const crafted = await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES);
-    if (crafted) return crafted;
-    if (!stonePickCraftPossible(bot) && !onSurface) {
+  const stoneRequirement = getStonePickaxeRequirement(bot, { onSurface });
+
+  if (!hasSufficientStonePickaxes(bot, { targetUses: stoneRequirement.targetUses })) {
+    if (forcedResolve) {
+      // #18E: the bag was not refusing for lack of room, but the capped craft
+      // never ran. One clean resolution pass: toss junk, sacrifice a sub-15-use
+      // pick, then retry the craft exactly once.
+      await dropJunkInline(bot, ctx).catch(() => false);
+      await dropWornStonePicks(bot, ctx, 1).catch(() => false);
+    }
+    const crafted = await ensureStonePickaxeSupply(bot, ctx, stoneRequirement.targetUses);
+    const craftBlocked =
+      crafted?.status === STAGE_STATUS.BLOCKED && /^craft-pickaxe/.test(String(crafted?.reason || ""));
+    if (crafted && !craftBlocked) {
+      if (forcedResolve) clearForcedTunnelRelocate(ctx);
+      return crafted;
+    }
+    // m2k6: if the pick cannot be produced here, underground is the wrong
+    // place to keep asking. Climb for wood/cobble instead of emitting the same
+    // `portal supply incomplete: stone_pickaxe` until TIMEBOX.
+    if (!onSurface) {
       const up = await ascendForSupply(bot, ctx);
       if (up) return up;
     }
-    if (supply.stonePickUses < STONE_PICK_NETHER_USES && !stonePickCraftPossible(bot)) {
-      return waiting(`stone pick supply ${supply.stonePickUses}/${STONE_PICK_ASCENT_USES} — no wood/cobble`, {
+    if (!stonePickCraftPossible(bot)) {
+      if (crafted) return crafted;
+      return waiting(`stone pick supply ${stonePickTotalUses(bot)}/${stoneRequirement.targetUses} — no wood/cobble`, {
         phase: "nether_prep",
         reason: "supply-stone-pickaxe",
       });
     }
+    if (crafted) return crafted;
   }
 
   const woodEquiv = Number.isFinite(Number(supply.woodEquiv)) ? Number(supply.woodEquiv) : supply.woodUnits;
@@ -6158,6 +6308,12 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
   // A missing bench is craftable from logs even when the stick count is already
   // satisfied: planks first, then the 3x3 crafting_table.
   if (supply.craftingTables < PORTAL_SUPPLY_MIN.craftingTables) {
+    // m2k6: the bench that the armor craft placed is usually still beside the
+    // bot. Dig it back up before paying four planks for a duplicate.
+    const nearbyTable = findWorldCraftingTable(bot, 6);
+    if (nearbyTable?.position && (await reclaimCraftingTable(bot, ctx, nearbyTable).catch(() => false))) {
+      return acted("reclaimed the nearby crafting_table for the nether", { phase: "nether_prep", reason: "supply-table-reclaim" });
+    }
     let planks = countInventoryRegex(bot, /_planks$/);
     if (planks < 4) {
       const plankName = plankCraftFromLog(bot);
