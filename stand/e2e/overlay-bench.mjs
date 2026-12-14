@@ -586,7 +586,7 @@ async function main() {
 
 function markdown() {
   const L = [];
-  L.push(`### Оверлей рядом с ${FAKE ? "заменителем плагина" : "живым Paper 1.21.1"}: ${report.ok ? "прошёл" : "есть ошибки"}`);
+  L.push(`### Оверлей рядом с ${FAKE ? "заменителем плагина" : "живым Paper 1.21.1"}: ${failed === 0 && !crash ? "прошёл" : "есть ошибки"}`);
   L.push("");
   L.push(`Раннер: ${report.runner.cpus} vCPU (${report.runner.cpuModel}), ${report.runner.memGiB} ГиБ; Chromium ${report.chromium ?? "—"} без окна, 1920×1080; окно замера ${SECONDS} с, без оверлея ${BASE} с.`);
   L.push("");
@@ -596,7 +596,7 @@ function markdown() {
     const o = s.overlay;
     const a = s.baseline;
     const b = s.withOverlay;
-    L.push(`| ${s.name}${s.mobs ? ` (${s.mobs} мобов)` : ""} | ${o.fps} | ${o.workMs.p99} | ${o.overFreeze + o.freezes} | ${b.chromium.cpuPct} | ${b.chromium.pssMiB.avg} / ${b.chromium.pssMiB.max} | ${a.tps.avg} → ${b.tps.avg} (${b.tps.min}) | ${a.msptMs.p99} → ${b.msptMs.p99} | ${a.paper.cpuPct} → ${b.paper.cpuPct} | ${a.show.cpuPct} → ${b.show.cpuPct} |`);
+    L.push(`| ${s.name}${s.mobs ? ` (${s.mobs} мобов)` : ""} | ${o.fps} | ${o.workMs.p99} | ${o.overFreeze + o.freezes} | ${b.chromium.cpuPct} | ${b.chromium.pssMiB.avg} / ${b.chromium.pssMiB.max} | ${a.tps.tps.avg} → ${b.tps.tps.avg} (${b.tps.tps.min}) | ${a.tps.msptMs.p99} → ${b.tps.msptMs.p99} | ${a.paper.cpuPct} → ${b.paper.cpuPct} | ${a.show.cpuPct} → ${b.show.cpuPct} |`);
   }
   L.push("");
   L.push(`Проверок: ${results.length - failed}/${results.length}.`);
@@ -611,11 +611,16 @@ try {
   crash = e;
   check("бенч дошёл до конца", false, String(e?.stack ?? e));
 }
+let md = "";
+try {
+  md = markdown();
+} catch (e) {
+  check("сводка для итогов прогона собрана", false, String(e?.stack ?? e));
+}
 report.ok = failed === 0 && !crash;
 report.passed = results.length - failed;
 report.failed = failed;
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify(report, null, 2) + "\n");
-const md = markdown();
 if (mdOut) writeFileSync(mdOut, md);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
 console.log(`\n${report.ok ? "ВСЁ ПРОШЛО" : "ЕСТЬ ОШИБКИ"}: ${report.passed}/${results.length}`);
