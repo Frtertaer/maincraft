@@ -1553,6 +1553,20 @@ export class UtilityGoalPlanner {
       if (result?.status !== STAGE_STATUS.WAITING) this._supplyHold = null;
       return;
     }
+    // m2j9: an underground ascent dead-end is not a dead route while the
+    // ascent still owns step-back / lateral-tunnel / restart maneuvers. Only an
+    // exhausted ascent may count the refusal and arm the 5s cooldown; a forced
+    // escalation also drops a cooldown that already pinned this route.
+    if (result?.reason === "surface-ascent-blocked") {
+      if (result?.ascentEscalated === true || result?.ascentManeuver) {
+        for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
+          for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
+        }
+        for (const stale of [...this._routeFailures.keys()]) if (stale.startsWith(`${module.id}:`)) this._routeFailures.delete(stale);
+        this._lastWait = null;
+      }
+      if (result?.ascentExhausted !== true) return;
+    }
     const key = this._routeKey(module, result);
     const n = (this._routeFailures.get(key) || 0) + 1;
     this._routeFailures.set(key, n);

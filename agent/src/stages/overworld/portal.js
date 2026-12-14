@@ -62,6 +62,18 @@ const ASCENT_PILLAR_MIN = 4;
 const ASCENT_PILLAR_MAX = 8;
 const ASCENT_PILLAR_COBBLE = 8;
 const ASCENT_JUMP_MS = 240;
+// m2j9: a dry staircase can dead-end under a water/gravel cap. Instead of
+// parking on "no lateral retreat", step back down the dug shaft, cut a guarded
+// 1x2 tunnel until the cap is behind, then restart the shaft at the new column.
+const ASCENT_STEPBACK_MIN = 2;
+const ASCENT_STEPBACK_MAX = 6;
+const ASCENT_TUNNEL_MIN = 8;
+const ASCENT_TUNNEL_MAX = 16;
+const ASCENT_TUNNEL_RADIUS = 24;
+const ASCENT_TUNNEL_BAN_MS = 60000;
+const ASCENT_BLOCKED_RADIUS = 4;
+const ASCENT_DIR_NAMES = ["east", "south", "west", "north"];
+const ASCENT_SIX_DIRS = [[0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
 const SCOUT_STEP_MIN = 14;
 const SCOUT_STEP_MAX = 18;
 // Expanding search rings around the lava-course anchor. The old scout clamped
@@ -1790,6 +1802,9 @@ function ascentMemory(state) {
   mem.lastEdge = mem.lastEdge && typeof mem.lastEdge === "object" ? mem.lastEdge : null;
   mem.targetColumn = mem.targetColumn || null;
   mem.returnPathIndex = Number.isInteger(mem.returnPathIndex) ? mem.returnPathIndex : null;
+  mem.blockedStreak = Math.max(0, Number(mem.blockedStreak) || 0);
+  mem.blockedAt = mem.blockedAt && typeof mem.blockedAt === "object" ? mem.blockedAt : null;
+  mem.tunnelBans = Array.isArray(mem.tunnelBans) ? mem.tunnelBans : [];
   return mem;
 }
 function travelKey(pos) {
@@ -1833,7 +1848,7 @@ function noteConfirmedY(state, feet) {
   if (mem.maxY == null || feet.y > mem.maxY) mem.maxY = feet.y;
 }
 function ascendProgressed(result) {
-  return !!result && (result.rise > 0 || result.escaped > 0 || result.trailProgress > 0 || result.columnProgress > 0 || result.cleared > 0 || !!result.recovery);
+  return !!result && (result.rise > 0 || result.escaped > 0 || result.trailProgress > 0 || result.columnProgress > 0 || result.cleared > 0 || !!result.recovery || !!result.maneuver);
 }
 function advanceAscentPlan(state) {
   const mem = ascentMemory(state);
@@ -2213,6 +2228,384 @@ async function hopSideways(bot, ctx, feet, guard, within, dir, budget = null) {
   }
   return { moved: 0, message: "no lateral retreat" };
 }
+// m2j9: classify a cell for the ascent escape. Water/lava/gravity/void/banned
+// are the five reasons the old ladder collapsed into "no lateral retreat".
+function ascentHazardClass(name) {
+  const n = String(name || "").replace(/^minecraft:/, "");
+  if (!n) return "void";
+  if (isAscentFluid(n)) return /lava/.test(n) ? "lava" : "water";
+  if (ascentClass(n) === "falling") return "gravity";
+  if (ascentClass(n) === "hard") return "banned";
+  return null;
+}
+// A 1x2 body is tunnelable only while every one of the six neighbours of both
+// cells is loaded and dry, the floor is solid and the cell above the head is
+// neither fluid nor a gravity block. This is the guard the bare canDig=false
+// hop never had: it is what keeps the new shaft from breaking into the aquifer
+// that capped the old one.
+function ascentBodyHazard(read, x, y, z, hasPick = true, opts = {}) {
+  const bx = Math.floor(x);
+  const by = Math.floor(y);
+  const bz = Math.floor(z);
+  const foot = read(bx, by, bz);
+  const head = read(bx, by + 1, bz);
+  const floor = read(bx, by - 1, bz);
+  const lid = read(bx, by + 2, bz);
+  if (!foot.name || !head.name || !floor.name || !lid.name) return "void";
+  const body = ascentHazardClass(foot.name) || ascentHazardClass(head.name);
+  if (body) return body;
+  const ceiling = ascentHazardClass(lid.name);
+  if (ceiling) return ceiling;
+  // A tunnel body stands on the cell below it; a step-back down an already-dug
+  // 1x2 shaft may have an open cell below (the stair itself). Only the tunnel
+  // caller requires the solid floor.
+  if (!opts.allowAirFloor && !floor.solid) return "void";
+  if (ascentClass(floor.name) === "hard") return "banned";
+  if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) return "pick";
+  for (const [cx, cy, cz] of [[bx, by, bz], [bx, by + 1, bz]]) {
+    for (const [dx, dy, dz] of ASCENT_SIX_DIRS) {
+      const neighbor = read(cx + dx, cy + dy, cz + dz);
+      if (!neighbor.name) return "void";
+      const hazard = ascentHazardClass(neighbor.name);
+      if (hazard === "water" || hazard === "lava" || hazard === "banned") return hazard;
+      if (dy !== -1 && hazard === "gravity") return hazard;
+    }
+  }
+  return null;
+}
+function planAscentTunnel(read, start, dir, opts = {}) {
+  const hasPick = opts.hasPick !== false;
+  const minLen = Number.isFinite(Number(opts.minLen)) ? Number(opts.minLen) : ASCENT_TUNNEL_MIN;
+  const maxLen = Number.isFinite(Number(opts.maxLen)) ? Number(opts.maxLen) : ASCENT_TUNNEL_MAX;
+  const [dx, dz] = ASCENT_DIRS[((dir % 4) + 4) % 4];
+  const x0 = Math.floor(start.x);
+  const y = Math.floor(start.y);
+  const z0 = Math.floor(start.z);
+  const cells = [];
+  for (let i = 1; i <= maxLen; i += 1) {
+    const x = x0 + dx * i;
+    const z = z0 + dz * i;
+    if (ascentBodyHazard(read, x, y, z, hasPick)) break;
+    cells.push({ x, y, z });
+  }
+  return cells.length >= minLen ? cells : null;
+}
+// The top of a loaded column is a dry sky exit when the first sky-lit air cell
+// has a solid non-fluid top with no falling block. This is a read-only look at
+// the already loaded chunks; it never assumes a fixed seed or shore.
+function ascentDrySkyColumn(read, x, z, fromY) {
+  let lastSolid = null;
+  const top = Math.floor(fromY) + 96;
+  for (let y = Math.floor(fromY) + 1; y <= top; y += 1) {
+    const cell = read(x, y, z);
+    if (!cell.name) return null;
+    if (!AIR_RE.test(cell.name)) {
+      lastSolid = { y, name: cell.name };
+      continue;
+    }
+    const light = Number(cell.block?.skyLight);
+    if (!Number.isFinite(light) || light < 15) continue;
+    if (!lastSolid) return null;
+    if (isAscentFluid(lastSolid.name) || ascentClass(lastSolid.name) === "falling") return null;
+    if (ascentClass(lastSolid.name) === "hard") return null;
+    return { x, z, y: lastSolid.y + 1, surface: lastSolid.y };
+  }
+  return null;
+}
+function scanAscentDryEdge(read, start) {
+  const sx = Math.floor(start.x);
+  const sz = Math.floor(start.z);
+  const sy = Math.floor(start.y);
+  // Four cardinal exit points first (the cheap direction test), then the
+  // nearest loaded dry edge ring by ring so a diagonal shore still wins.
+  for (const [dx, dz] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+    for (const distance of [12, 16, 20, 24]) {
+      const col = ascentDrySkyColumn(read, sx + dx * distance, sz + dz * distance, sy);
+      if (col) return { ...col, dist: distance, dx: dx * distance, dz: dz * distance };
+    }
+  }
+  for (let r = 2; r <= ASCENT_TUNNEL_RADIUS; r += 1) {
+    const step = r <= 10 ? 1 : 2;
+    for (let dx = -r; dx <= r; dx += step) {
+      for (let dz = -r; dz <= r; dz += step) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const col = ascentDrySkyColumn(read, sx + dx, sz + dz, sy);
+        if (col) return { ...col, dist: Math.hypot(dx, dz), dx, dz };
+      }
+    }
+  }
+  return null;
+}
+function nearestAscentDryEdge(read, feet, state) {
+  const now = Date.now();
+  const fx = Math.floor(feet.x);
+  const fz = Math.floor(feet.z);
+  const cached = state?._portalAscentDryEdge;
+  if (cached && now - Number(cached.at) < 20000 && Math.hypot(Number(cached.x) - fx, Number(cached.z) - fz) <= 8) {
+    return cached.target ? { ...cached.target } : null;
+  }
+  const target = scanAscentDryEdge(read, feet);
+  if (state && typeof state === "object") state._portalAscentDryEdge = { at: now, x: fx, z: fz, target: target || null };
+  return target;
+}
+function ascentDirToward(feet, edge) {
+  if (!edge) return null;
+  const dx = Number(edge.x) - Math.floor(feet.x);
+  const dz = Number(edge.z) - Math.floor(feet.z);
+  if (Math.abs(dx) >= Math.abs(dz) && dx !== 0) return dx > 0 ? 0 : 2;
+  if (dz !== 0) return dz > 0 ? 1 : 3;
+  return null;
+}
+function ascentTunnelBanned(state, x, z, dir) {
+  const mem = ascentMemory(state);
+  const now = Date.now();
+  mem.tunnelBans = (mem.tunnelBans || []).filter((ban) => Number(ban?.until) > now);
+  return mem.tunnelBans.some((ban) => Number(ban?.dir) === dir && Math.hypot(Number(ban.x) - x, Number(ban.z) - z) <= 6);
+}
+function noteAscentTunnelBan(state, x, z, dir) {
+  if (!state || typeof state !== "object") return;
+  const mem = ascentMemory(state);
+  mem.tunnelBans = (mem.tunnelBans || []).filter((ban) => Number(ban?.until) > Date.now()).slice(-31);
+  mem.tunnelBans.push({ x: Math.floor(x), z: Math.floor(z), dir: ((Number(dir) % 4) + 4) % 4, until: Date.now() + ASCENT_TUNNEL_BAN_MS });
+}
+function chooseAscentTunnel(read, start, state, opts = {}) {
+  const hasPick = opts.hasPick !== false;
+  const edge = nearestAscentDryEdge(read, start, state);
+  const order = [];
+  const primary = ascentDirToward(start, edge);
+  if (primary != null) {
+    order.push(primary);
+    const [pdx] = ASCENT_DIRS[primary];
+    const secondary = pdx !== 0
+      ? (Number(edge.z) >= Math.floor(start.z) ? 1 : 3)
+      : (Number(edge.x) >= Math.floor(start.x) ? 0 : 2);
+    order.push(secondary);
+  }
+  const dir = Number.isInteger(opts.dir) ? opts.dir : 0;
+  for (let turn = 0; turn < 4; turn += 1) order.push((dir + turn) % 4);
+  const seen = new Set();
+  for (const d of order) {
+    if (seen.has(d)) continue;
+    seen.add(d);
+    if (ascentTunnelBanned(state, Math.floor(start.x), Math.floor(start.z), d)) continue;
+    // Stop at the loaded dry edge when it lies on this axis; otherwise the
+    // minimum 8-block cut is enough to clear a 12x12 cap and lets the stair
+    // resume a beat earlier (the old 16-block plan overshot the bank).
+    let maxLen = ASCENT_TUNNEL_MIN;
+    if (edge && d === primary) {
+      const delta = d === 0 || d === 2
+        ? Number(edge.x) - Math.floor(start.x)
+        : Number(edge.z) - Math.floor(start.z);
+      maxLen = Math.min(ASCENT_TUNNEL_MAX, Math.max(ASCENT_TUNNEL_MIN, Math.ceil(Math.abs(delta))));
+    }
+    const cells = planAscentTunnel(read, start, d, { hasPick, maxLen });
+    if (cells) return { dir: d, cells, edge };
+  }
+  return null;
+}
+function ascentColumnBackOpen(read, x, y, z, targetY) {
+  for (let cy = Math.floor(y) - 1; cy >= targetY; cy -= 1) {
+    const foot = read(x, cy, z);
+    const head = read(x, cy + 1, z);
+    if (!foot.name || !head.name) return false;
+    // The step-back walks the cell the bot already stood in: both cells must
+    // be open air, not diggable rock. Solid stone below is not a shaft.
+    if (!AIR_RE.test(foot.name) || !AIR_RE.test(head.name)) return false;
+    if (isAscentFluid(foot.name) || isAscentFluid(head.name)) return false;
+    if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") return false;
+  }
+  return true;
+}
+function ascentBodyOpen(read, x, y, z) {
+  const foot = read(x, y, z);
+  const head = read(x, y + 1, z);
+  return AIR_RE.test(foot.name) && AIR_RE.test(head.name);
+}
+function ascentStepBackCandidates(read, feet, state, hasPick) {
+  const fx = Math.floor(feet.x);
+  const fy = Math.floor(feet.y);
+  const fz = Math.floor(feet.z);
+  const out = [];
+  for (let dy = ASCENT_STEPBACK_MIN; dy <= ASCENT_STEPBACK_MAX; dy += 1) {
+    const y = fy - dy;
+    if (ascentBodyOpen(read, fx, y, fz) && !ascentBodyHazard(read, fx, y, fz, hasPick, { allowAirFloor: true }) && ascentColumnBackOpen(read, fx, fy, fz, y)) {
+      out.push({ x: fx, y, z: fz, dy, dist: 0 });
+    }
+    const visited = state?._portalAscentVisited;
+    if (visited && typeof visited === "object") {
+      for (const key of Object.keys(visited)) {
+        const [vx, vy, vz] = key.split(",").map(Number);
+        if (![vx, vy, vz].every(Number.isFinite) || vy !== y) continue;
+        if (vx === fx && vz === fz) continue;
+        if (Math.abs(vx - fx) > 6 || Math.abs(vz - fz) > 6) continue;
+        if (!ascentBodyOpen(read, vx, y, vz)) continue;
+        if (ascentBodyHazard(read, vx, y, vz, hasPick, { allowAirFloor: true })) continue;
+        out.push({ x: vx, y, z: vz, dy, dist: Math.hypot(vx - fx, vz - fz) });
+      }
+    }
+  }
+  out.sort((a, b) => a.dy - b.dy || a.dist - b.dist);
+  return out;
+}
+async function runAscentTunnelStep(bot, ctx, guard, within, opts = {}) {
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const tunnel = state._portalAscentTunnel;
+  if (!tunnel || !Array.isArray(tunnel.cells)) return { moved: false, message: "no ascent tunnel" };
+  const read = ascentRead(bot);
+  const hasPick = opts.hasPick !== false;
+  const budget = opts.budget || null;
+  let moved = 0;
+  let cleared = 0;
+  let hazard = null;
+  let budgetSpent = false;
+  while (tunnel.index < tunnel.cells.length && within()) {
+    const cell = tunnel.cells[tunnel.index];
+    if (!within()) break;
+    const bad = ascentBodyHazard(read, cell.x, cell.y, cell.z, hasPick);
+    if (bad) { hazard = bad; break; }
+    if (!spendGotoBudget(budget)) { budgetSpent = true; break; }
+    let dugOk = true;
+    for (const dy of [0, 1]) {
+      const body = read(cell.x, cell.y + dy, cell.z);
+      if (open(body.block)) continue;
+      if (!hasPick && ascentDigNeedsPick(body.name)) { hazard = "pick"; dugOk = false; break; }
+      const result = await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within);
+      cleared += result.dug || 0;
+      if (!result.ok) { hazard = "dig"; dugOk = false; break; }
+    }
+    if (!dugOk) break;
+    const foot2 = read(cell.x, cell.y, cell.z);
+    const head2 = read(cell.x, cell.y + 1, cell.z);
+    if (!AIR_RE.test(foot2.name) || !AIR_RE.test(head2.name)) { hazard = "seep"; break; }
+    guard();
+    const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
+    }));
+    const after = posOf(bot?.entity?.position);
+    const reached = after && Math.abs(after.y - cell.y) <= 1.2 && Math.hypot(after.x - (cell.x + 0.5), after.z - (cell.z + 0.5)) <= 1.2;
+    if (walked?.ok === false || !reached) { hazard = "move"; break; }
+    moved += 1;
+    tunnel.index += 1;
+    noteAscentVisited(state, cell.x, cell.y, cell.z);
+    noteConfirmedY(state, after);
+  }
+  if (hazard) {
+    noteAscentTunnelBan(state, tunnel.x0, tunnel.z0, tunnel.dir);
+    delete state._portalAscentTunnel;
+    return {
+      moved: moved > 0,
+      escaped: moved,
+      cleared,
+      maneuver: moved > 0 ? "lateral-tunnel" : null,
+      blockedBy: hazard,
+      message: `ascent lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} stopped by ${hazard} after ${moved}m`,
+    };
+  }
+  if (tunnel.index >= tunnel.cells.length) {
+    const end = posOf(bot?.entity?.position) || { x: tunnel.x0, y: tunnel.y0, z: tunnel.z0 };
+    delete state._portalAscentTunnel;
+    delete state._portalAscentColumn;
+    const mem = ascentMemory(state);
+    mem.noProgress = 0;
+    mem.exhausted = false;
+    mem.blockedStreak = 0;
+    mem.blockedAt = null;
+    mem.planIndex = Math.max(0, ASCENT_PLAN_ORDER.indexOf("stair"));
+    mem.plan = "stair";
+    state._portalAscentRestart = { at: Date.now(), x: end.x, y: end.y, z: end.z };
+    const nextDir = ascentDirToward(end, nearestAscentDryEdge(read, end, state));
+    if (nextDir != null) state._portalAscentDir = nextDir;
+    const at = `${Math.floor(end.x)},${Math.floor(end.y)},${Math.floor(end.z)}`;
+    ctx.log?.(`[ascent] restart-shaft @${at} after lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${tunnel.planned}`);
+    return {
+      moved: true,
+      escaped: moved,
+      cleared,
+      maneuver: "restart-shaft",
+      message: `ascent restart-shaft @${at} after lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${tunnel.planned}`,
+    };
+  }
+  return {
+    moved: moved > 0,
+    escaped: moved,
+    cleared,
+    maneuver: moved > 0 ? "lateral-tunnel" : null,
+    budgetSpent,
+    message: moved > 0
+      ? `ascent lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} ${tunnel.index}/${tunnel.planned}`
+      : `ascent lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} budget spent`,
+  };
+}
+function ascentBlockersText(counts) {
+  return Object.entries(counts || {})
+    .filter(([, value]) => Number(value) > 0)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(" ");
+}
+// The maneuver ladder the old "no lateral retreat" skipped: pick a dry level
+// 2-6 blocks back in the dug shaft (below the cap), cut a guarded 1x2 tunnel
+// 8-16 blocks toward the loaded dry edge, and restart the shaft at the new
+// column. A tunnel that hits water/gravel bans its direction and the next beat
+// takes a different orthogonal course.
+async function ascentDeadEndEscape(bot, ctx, feet, guard, within, opts = {}) {
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const read = ascentRead(bot);
+  const hasPick = opts.hasPick !== false;
+  const budget = opts.budget || null;
+  const blockedBy = opts.blockedBy || null;
+  if (state._portalAscentTunnel) return await runAscentTunnelStep(bot, ctx, guard, within, { hasPick, budget });
+  let last = "ascent dead-end";
+  for (const candidate of ascentStepBackCandidates(read, feet, state, hasPick)) {
+    if (!within()) return { moved: false, exhausted: false, blockedBy, message: "ascent step-back budget spent" };
+    const tunnel = chooseAscentTunnel(read, { x: candidate.x + 0.5, y: candidate.y, z: candidate.z + 0.5 }, state, { dir: opts.dir, hasPick });
+    if (!tunnel) continue;
+    if (!spendGotoBudget(budget)) return { moved: false, exhausted: false, blockedBy, message: "ascent step-back goto budget spent" };
+    guard();
+    const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+      type: "goto", x: candidate.x + 0.5, y: candidate.y, z: candidate.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
+    }));
+    const after = posOf(bot?.entity?.position);
+    const reached = after && Math.abs(after.y - candidate.y) <= 1.2 && Math.hypot(after.x - (candidate.x + 0.5), after.z - (candidate.z + 0.5)) <= 1.2;
+    if (walked?.ok === false || !reached) { last = "ascent step-back blocked"; continue; }
+    noteAscentVisited(state, candidate.x, candidate.y, candidate.z);
+    noteConfirmedY(state, after);
+    const planned = tunnel.cells.length;
+    state._portalAscentTunnel = {
+      x0: candidate.x, y0: candidate.y, z0: candidate.z,
+      dir: tunnel.dir, cells: tunnel.cells, index: 0, planned, phase: "lateral-tunnel", startedAt: Date.now(),
+    };
+    ctx.log?.(`[ascent] step-back ${candidate.dy}m to ${candidate.x},${candidate.y},${candidate.z}${blockedBy ? ` (blocked: ${blockedBy})` : ""}`);
+    ctx.log?.(`[ascent] lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${planned} at ${candidate.x},${candidate.y},${candidate.z}`);
+    const step = await runAscentTunnelStep(bot, ctx, guard, within, { hasPick, budget });
+    if (step.moved) return { ...step, escaped: step.escaped || 0, cleared: step.cleared || 0, blockedBy: step.blockedBy || blockedBy, message: `ascent step-back ${candidate.dy}m to y=${candidate.y}; ${step.message}` };
+    return {
+      moved: true, escaped: 0, cleared: 0, maneuver: "step-back", blockedBy,
+      message: `ascent step-back ${candidate.dy}m to y=${candidate.y}; lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${planned}`,
+    };
+  }
+  const tunnel = chooseAscentTunnel(read, feet, state, { dir: opts.dir, hasPick });
+  if (!tunnel) {
+    return {
+      moved: false,
+      exhausted: true,
+      blockedBy: blockedBy || "no-dry-tunnel",
+      message: `ascent dead-end: no dry step-back or safe tunnel${blockedBy ? ` (blocked: ${blockedBy})` : ""}`,
+    };
+  }
+  state._portalAscentTunnel = {
+    x0: Math.floor(feet.x), y0: Math.floor(feet.y), z0: Math.floor(feet.z),
+    dir: tunnel.dir, cells: tunnel.cells, index: 0, planned: tunnel.cells.length, phase: "lateral-tunnel", startedAt: Date.now(),
+  };
+  ctx.log?.(`[ascent] lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${tunnel.cells.length} at ${Math.floor(feet.x)},${Math.floor(feet.y)},${Math.floor(feet.z)}${blockedBy ? ` (blocked: ${blockedBy})` : ""}`);
+  const step = await runAscentTunnelStep(bot, ctx, guard, within, { hasPick, budget });
+  return {
+    ...step,
+    maneuver: step.maneuver || (step.moved ? "lateral-tunnel" : null),
+    exhausted: step.moved ? false : step.budgetSpent !== true && !!step.blockedBy,
+    blockedBy: step.blockedBy || blockedBy,
+    message: step.message || last,
+  };
+}
 // Walk one already-open cell toward the verified exit column. This never digs:
 // the column plan owns the vertical cut, the staircase owns new terrain.
 async function walkColumnBase(bot, ctx, feet, column, guard, within, budget = null) {
@@ -2231,9 +2624,15 @@ async function walkColumnBase(bot, ctx, feet, column, guard, within, budget = nu
   const foot = read(nx, feet.y, nz);
   const head = read(nx, feet.y + 1, nz);
   const floor = read(nx, feet.y - 1, nz);
-  if (!foot.name || !head.name || !floor.name) return { moved: 0, columnProgress: 0, message: "column approach unloaded" };
+  const ceiling = read(nx, feet.y + 2, nz);
+  if (!foot.name || !head.name || !floor.name || !ceiling.name) return { moved: 0, columnProgress: 0, message: "column approach unloaded" };
   if (isAscentFluid(foot.name) || isAscentFluid(head.name)) return { moved: 0, columnProgress: 0, message: "column approach wet" };
   if (!floor.solid) return { moved: 0, columnProgress: 0, message: "column approach has no floor" };
+  // m2j9: an approach cut under a gravel lid or a water pocket pulls the cap
+  // into the newly opened 1x2. Refuse the cut; the step-back/tunnel owns it.
+  if (isAscentFluid(ceiling.name) || ascentClass(ceiling.name) === "falling") {
+    return { moved: 0, columnProgress: 0, message: "column approach ceiling hazard" };
+  }
   // The planner picked this column; a rocky approach is a 1x2 cut, not a
   // reason to abandon the route. The cut runs through guardedDig (stone pick).
   if (foot.solid || head.solid) {
@@ -2333,6 +2732,8 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
   let usedWater = false;
   let widened = false;
   let hopped = false;
+  let maneuversExhausted = false;
+  let blockedBy = null;
   for (let step = 0; step < maxSteps && within(); step += 1) {
     guard();
     hasPick = inventoryPickUses(bot) > 0;
@@ -2342,11 +2743,26 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       if (ctx.state) ctx.state._portalAscentDir = dir % 4;
       return { ok: true, rise, escaped, cleared, trailProgress, columnProgress, moved: true, plan: mem.plan, exhausted: false, message: `surface y=${Math.floor(feet.y)}` };
     }
+    // m2j9: a pending lateral tunnel owns the beat. Resume it before any new
+    // staircase work so the capped column is never re-entered.
+    if (ctx.state?._portalAscentTunnel) {
+      const tunnel = await runAscentTunnelStep(bot, ctx, guard, within, { hasPick, budget: gotoBudget });
+      escaped += tunnel.escaped || 0;
+      cleared += tunnel.cleared || 0;
+      last = tunnel.message || last;
+      if (tunnel.moved) continue;
+      if (tunnel.budgetSpent) break;
+    }
+    // Two blocked beats inside the same 4m cell escalate without another stair
+    // attempt: the tunnel must take a new orthogonal course.
+    const escalated = mem.blockedStreak >= 2;
+    const blockers = { water: 0, lava: 0, gravity: 0, void: 0, banned: 0, dig: 0, pick: 0, move: 0 };
+    const block = (kind) => { blockers[kind] = (blockers[kind] || 0) + 1; };
     const bx = Math.floor(feet.x);
     const bz = Math.floor(feet.z);
     const signature = ascentInventorySignature(bot);
     let moved = false;
-    for (let turn = 0; turn < 4 && !moved && within(); turn += 1) {
+    for (let turn = 0; turn < 4 && !moved && !escalated && within(); turn += 1) {
       const [dx, dz] = ASCENT_DIRS[dir % 4];
       const cx = bx + dx;
       const cz = bz + dz;
@@ -2355,13 +2771,15 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       const head = cell(2);
       const above = cell(3);
       const turnAway = () => { dir += 1; };
-      if (floodedFaceAt(ctx.state, bx, feet.y, bz, dir)) { turnAway(); continue; }
+      if (!foot.name || !head.name || !above.name || !cell(0).name) { block("void"); turnAway(); continue; }
+      if (floodedFaceAt(ctx.state, bx, feet.y, bz, dir)) { block("banned"); turnAway(); continue; }
       // A dry face can still be the last wall in front of a side aquifer:
       // breaking it floods the whole 1x2 stair, so refuse the direction and
       // remember it for the next beat instead of re-opening the same pocket.
       if (ascentLateralFluid(read, cx, feet.y + 1, cz, { x: bx, z: bz })) {
         noteFloodedFace(ctx.state, bx, feet.y, bz, dir);
         last = "lateral aquifer behind the stair face";
+        block("water");
         turnAway();
         continue;
       }
@@ -2372,16 +2790,19 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       if (!open(currentAbove.block)) {
         if (ascentClass(currentAbove.name) === "hard" || isAscentFluid(currentAbove.name)) {
           last = "current head ceiling blocked";
+          block(isAscentFluid(currentAbove.name) ? (/lava/.test(currentAbove.name) ? "lava" : "water") : "banned");
           turnAway();
           continue;
         }
         if (ascentClass(currentAbove.name) === "falling") {
           last = "current head ceiling is falling";
+          block("gravity");
           turnAway();
           continue;
         }
         if (!hasPick && ascentDigNeedsPick(currentAbove.name)) {
           last = "current head ceiling needs a pick";
+          block("pick");
           turnAway();
           continue;
         }
@@ -2389,17 +2810,25 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         cleared += lid.dug || 0;
         if (!lid.ok) {
           last = "current head ceiling dig failed";
+          block("dig");
           turnAway();
           continue;
         }
       }
       const hardCell = [foot, head, above, cell(0)].some((b) => ascentClass(b.name) === "hard");
-      if (hardCell || ascentClass(above.name) === "falling") { turnAway(); continue; }
+      if (hardCell) {
+        const fluid = [foot, head, above, cell(0)].find((b) => isAscentFluid(b.name));
+        block(fluid ? (/lava/.test(fluid.name) ? "lava" : "water") : "banned");
+        turnAway();
+        continue;
+      }
+      if (ascentClass(above.name) === "falling") { block("gravity"); turnAway(); continue; }
       // A pickless bot never spends the 4s budget on a stone face. Dirt,
       // sand and gravel still count as progress; stone requires retreating to
       // an open cave or a water route.
       if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) {
         last = "stair face needs a pick";
+        block("pick");
         turnAway();
         continue;
       }
@@ -2413,11 +2842,11 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
           cleared += result.dug || 0;
           if (!result.ok) { fallingDug = false; break; }
         }
-        if (!fallingDug) { turnAway(); continue; }
+        if (!fallingDug) { block("gravity"); turnAway(); continue; }
         await sleep(ASCENT_FALL_PAUSE_MS);
         const foot2 = cell(1);
         const head2 = cell(2);
-        if (ascentClass(foot2.name) !== "plain" || ascentClass(head2.name) !== "plain") { turnAway(); continue; }
+        if (ascentClass(foot2.name) !== "plain" || ascentClass(head2.name) !== "plain") { block("gravity"); turnAway(); continue; }
       }
       let opened = true;
       // Clear the full 1x2 passage plus the third cell above the current head:
@@ -2427,11 +2856,11 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         if (!within()) { opened = false; break; }
         const b = cell(dy);
         if (open(b.block)) continue;
-        if (ascentClass(b.name) === "hard") { opened = false; break; }
-        if (!hasPick && ascentDigNeedsPick(b.name)) { opened = false; last = "stair face needs a pick"; break; }
+        if (ascentClass(b.name) === "hard") { block("banned"); opened = false; break; }
+        if (!hasPick && ascentDigNeedsPick(b.name)) { opened = false; last = "stair face needs a pick"; block("pick"); break; }
         const result = await digAscentCell(bot, ctx, { x: cx, y: feet.y + dy, z: cz }, guard, within);
         cleared += result.dug || 0;
-        if (!result.ok) { opened = false; break; }
+        if (!result.ok) { block("dig"); opened = false; break; }
       }
       if (!opened) { turnAway(); continue; }
       const breached = ascentClass(cell(1).name) === "hard" || ascentClass(cell(2).name) === "hard";
@@ -2442,6 +2871,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
           await sealBreachCell(bot, ctx, { x: cx, y: feet.y + 1, z: cz }, guard, within);
         }
         last = "opened a lateral water pocket — sealed and turned away";
+        block("water");
         turnAway();
         continue;
       }
@@ -2449,16 +2879,17 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       const under = cell(-1);
       if (open(floor.block)) {
         const item = scaffold || (countAny(bot, COBBLE_RE) > 0 ? "cobblestone" : null);
-        if (!item || open(under.block) || FLUID_RE.test(under.name)) { turnAway(); continue; }
+        if (!item || open(under.block) || FLUID_RE.test(under.name)) { block("void"); turnAway(); continue; }
         if (!within()) break;
         guard();
         const placed = await runAction(bot, ctx, { type: "place", item, x: cx, y: feet.y, z: cz, face: "top" });
-        if (!placed?.ok && open(blockAt(bot, cx, feet.y, cz))) { turnAway(); continue; }
+        if (!placed?.ok && open(blockAt(bot, cx, feet.y, cz))) { block("void"); turnAway(); continue; }
       }
       if (!within()) break;
       const target = { x: cx, y: feet.y + 1, z: cz };
       if (reverseEdgeBlocked(ctx.state, feet, target, signature)) {
         last = "reverse A->B->A edge blocked";
+        block("banned");
         turnAway();
         continue;
       }
@@ -2477,13 +2908,16 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         after &&
         after.y >= feet.y + 0.8 &&
         Math.hypot(after.x - (cx + 0.5), after.z - (cz + 0.5)) <= 1.2;
-      if (walked?.ok === false || !reached) { last = walked?.message || "stair move failed"; turnAway(); continue; }
+      if (walked?.ok === false || !reached) { last = walked?.message || "stair move failed"; block("move"); turnAway(); continue; }
       rise += 1;
       noteConfirmedY(ctx.state, after);
+      // m2j9: the cells the staircase really walked are the step-back trail.
+      noteAscentVisited(ctx.state, cx, feet.y + 1, cz);
       noteAscentEdge(ctx.state, feet, after, signature);
       moved = true;
     }
     if (moved) continue;
+    if (!escalated && Object.values(blockers).some((value) => value > 0)) blockedBy = ascentBlockersText(blockers);
     // The recovery ladder owns more pathfinder calls: once the shared budget is
     // spent, the beat ends with the progress made instead of opening a third
     // goto from an escape/pillar/hop branch.
@@ -2508,6 +2942,18 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         message: toolRecovery.message || "tool recovery owns the ascent",
       };
     }
+    // m2j9: before the legacy ladder parks on "no lateral retreat", step back
+    // 2-6 blocks down the dug shaft and cut a guarded 1x2 tunnel toward the
+    // loaded dry edge. This is the only branch allowed to spend the second
+    // goto of the beat after a capped stair.
+    const deadEnd = await ascentDeadEndEscape(bot, ctx, feet, guard, within, {
+      dir, hasPick, budget: gotoBudget, blockedBy,
+    });
+    escaped += deadEnd.escaped || 0;
+    cleared += deadEnd.cleared || 0;
+    last = deadEnd.message || last;
+    if (deadEnd.moved) continue;
+    if (deadEnd.exhausted) maneuversExhausted = true;
     if (column) {
       if (Math.floor(feet.x) === column.x && Math.floor(feet.z) === column.z) {
         const pillar = await pillarUp(bot, ctx, feet, guard, within);
@@ -2577,8 +3023,17 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
   if (progressed) {
     mem.noProgress = 0;
     mem.exhausted = false;
+    mem.blockedStreak = 0;
+    mem.blockedAt = null;
   } else {
     mem.noProgress += 1;
+    // m2j9: two blocked beats inside the same 4m cell force the next beat into
+    // the lateral tunnel instead of repeating the same stair face.
+    const near = mem.blockedAt
+      && Math.hypot(end.x - Number(mem.blockedAt.x), end.z - Number(mem.blockedAt.z)) < ASCENT_BLOCKED_RADIUS
+      && Math.abs(end.y - Number(mem.blockedAt.y)) < ASCENT_BLOCKED_RADIUS;
+    mem.blockedStreak = near ? mem.blockedStreak + 1 : 1;
+    mem.blockedAt = { x: end.x, y: end.y, z: end.z, at: Date.now() };
     // Two stalled beats mean the current plan is wrong (blind stair, wrong
     // column, blocked trail). Switch plan; only an exhausted plan list is a
     // hard stop — never a fake "acted".
@@ -2587,6 +3042,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       last = `${last}; switching ascent plan to ${mem.plan}`;
     }
   }
+  const blockerNote = !progressed && blockedBy ? ` (blocked: ${blockedBy})` : "";
   const message = rise > 0
     ? `climbed ${rise}m to y=${y}`
     : columnProgress > 0
@@ -2595,7 +3051,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         ? `trail return progress ${trailProgress} at y=${y}`
         : escaped > 0
           ? `escaped ${escaped}m horizontally at y=${y}`
-          : last;
+          : `${last}${blockerNote}`;
   return {
     ok: progressed,
     rise,
@@ -2606,6 +3062,9 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     moved: progressed,
     plan: mem.plan,
     exhausted: mem.exhausted,
+    maneuversExhausted: !progressed && maneuversExhausted,
+    escalated: !progressed && mem.blockedStreak >= 2,
+    blockedBy: progressed ? null : blockedBy,
     message,
   };
 }
@@ -2714,7 +3173,13 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
           reason: "surface-ascent-tool-shortage",
         });
       }
-      return blocked(`surface ascent exhausted at y=${Math.floor(me.y)}: ${up.message}`, { reason: "surface-ascent-blocked" });
+      return blocked(`surface ascent exhausted at y=${Math.floor(me.y)}: ${up.message}`, {
+        reason: "surface-ascent-blocked",
+        ascentExhausted: up.maneuversExhausted === true,
+        ascentEscalated: up.escalated === true,
+        ascentBlockedBy: up.blockedBy || null,
+        ascentManeuver: up.maneuver || null,
+      });
     }
     return acted(`surfacing for lava cast y=${Math.floor(me.y)}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
@@ -5524,7 +5989,13 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           reason: "surface-ascent-tool-shortage",
         });
       }
-      return blocked(`surface ascent exhausted at y=${before}: ${up.message}`, { reason: "surface-ascent-blocked" });
+      return blocked(`surface ascent exhausted at y=${before}: ${up.message}`, {
+        reason: "surface-ascent-blocked",
+        ascentExhausted: up.maneuversExhausted === true,
+        ascentEscalated: up.escalated === true,
+        ascentBlockedBy: up.blockedBy || null,
+        ascentManeuver: up.maneuver || null,
+      });
     }
     return acted(`surfacing for lava reconnaissance y=${before}->${after}: ${up.message}`, { reason: "surface-for-lava-cast" });
   }
