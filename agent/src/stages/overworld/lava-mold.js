@@ -606,6 +606,19 @@ export const MOLD_REACH = 4.2;
 export const MOLD_SCOOP_REACH = 4.5;
 const MOLD_CAST_BLOCKS = 10;
 const MOLD_PICK_ORDER = ["stone_pickaxe", "wooden_pickaxe", "golden_pickaxe", "copper_pickaxe", "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe"];
+// m2m2: a real shoreline is a slope, not a flat test pad. A chosen plane may be
+// graded with a bounded amount of terrain work and may stand on a terrace up to
+// six blocks above the lake surface.
+export const MOLD_TERRACE_MAX = 6;
+export const MOLD_GRADE_MAX_BLOCKS = 32;
+export const MOLD_SITE_MAX_DIST = 20;
+export const MOLD_NO_SITE_LIMIT = 3;
+export const MOLD_POOL_BAN_MS = 5 * 60 * 1000;
+const MOLD_SHORE_SCOOP_REACH = 4.2;
+const MOLD_PREP_RADIUS = 5;
+const MOLD_GRADE_CLEAR_RE = /^(dirt|coarse_dirt|rooted_dirt|podzol|grass_block|stone|cobblestone|granite|diorite|andesite|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
+const MOLD_NATURAL_WALL_RE = /^(stone|dirt|grass_block|cobblestone|andesite|diorite|granite)$/;
+const MOLD_GRAVITY_RE = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|.*_concrete_powder|anvil|chipped_anvil|damaged_anvil)$/;
 
 function moldAir(block) {
   return !block || MOLD_AIR_RE.test(normalizeName(block.name));
@@ -766,6 +779,44 @@ async function moldAimBackFace(bot, mold, u, v, options = {}) {
   return { ok: true, cell, distance: faceDistance, hit, facePoint };
 }
 
+function moldSourceKind(block) {
+  if (!block) return null;
+  const name = normalizeName(block.name);
+  if (name === "lava" && isLavaSource(block)) return "lava";
+  if (name === "water") {
+    let level = 0;
+    try {
+      level = Number(block.getProperties?.().level ?? block.stateProperties?.level ?? 0);
+    } catch {
+      level = 0;
+    }
+    if (level === 0) return "water";
+  }
+  return null;
+}
+
+// A bucket click picks the first fluid source along its ray, not the cell the
+// engine happened to aim at. The real lake has adjacent sources, so an
+// occlusion check must use the same fluid hit order as the click.
+function moldFluidRayReaches(bot, eye, cell, distance) {
+  const target = cellKey(cell);
+  const steps = Math.max(2, Math.ceil(distance * 8));
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = Number(eye.x) + (Number(cell.x) + 0.5 - Number(eye.x)) * t;
+    const y = Number(eye.y) + (Number(cell.y) + 0.5 - Number(eye.y)) * t;
+    const z = Number(eye.z) + (Number(cell.z) + 0.5 - Number(eye.z)) * t;
+    const px = Math.floor(x);
+    const py = Math.floor(y);
+    const pz = Math.floor(z);
+    if (`${px},${py},${pz}` === target) return true;
+    const b = blockAt(bot, px, py, pz);
+    if (!b) return false;
+    if (moldSourceKind(b)) return false;
+  }
+  return false;
+}
+
 async function moldAimFluidSource(bot, cell, options = {}) {
   const eye = moldEye(bot);
   if (!eye) return { ok: false, why: "no eye" };
@@ -778,6 +829,9 @@ async function moldAimFluidSource(bot, cell, options = {}) {
   const blockHit = await moldWorldRaycast(bot, eye, dir, Math.max(0.05, distance - 0.05));
   if (blockHit && moldCellIsSolid(blockHit)) {
     return { ok: false, why: "source ray blocked", hit: moldOwnerCell(blockHit) };
+  }
+  if (!moldFluidRayReaches(bot, eye, cell, distance)) {
+    return { ok: false, why: "another fluid source blocks the scoop ray" };
   }
   if (options.aim !== false) {
     try {
@@ -822,19 +876,29 @@ async function moldPlaceSolid(bot, cell, item) {
     [[-1, 0, 0], MOLD_FACE_EAST, new Vec3(1, 0, 0)],
     [[1, 0, 0], MOLD_FACE_WEST, new Vec3(-1, 0, 0)],
   ];
+  let lastWhy = "no solid reference face";
   for (const [[dx, dy, dz], face, faceVec] of dirs) {
     const refPos = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
     const ref = blockAt(bot, refPos.x, refPos.y, refPos.z);
     if (!moldCellIsSolid(ref)) continue;
     const facePoint = new Vec3(refPos.x + 0.5, refPos.y + 0.5, refPos.z + 0.5).add(faceVec.clone().scale(0.5));
     const distance = facePoint.distanceTo(eye);
-    if (!(distance <= 4.2 + 0.001)) continue;
+    if (!(distance <= 4.2 + 0.001)) {
+      lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} at ${distance.toFixed(2)}m out of reach`;
+      continue;
+    }
     const delta = facePoint.clone().subtract(eye);
     const len = delta.norm();
     const hit = await moldWorldRaycast(bot, eye, delta.scale(1 / len), len + 0.5);
     const hitPos = hit ? moldOwnerCell(hit) : null;
-    if (!hitPos || hitPos.x !== refPos.x || hitPos.y !== refPos.y || hitPos.z !== refPos.z) continue;
-    if (Number(hit.face) !== face) continue;
+    if (!hitPos || hitPos.x !== refPos.x || hitPos.y !== refPos.y || hitPos.z !== refPos.z) {
+      lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} ray hit ${hitPos ? `${hitPos.x},${hitPos.y},${hitPos.z}` : "nothing"}`;
+      continue;
+    }
+    if (Number(hit.face) !== face) {
+      lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} hit face ${hit.face}, want ${face}`;
+      continue;
+    }
     if (!(await moldEquip(bot, item))) return { ok: false, why: `no ${item}` };
     try {
       await bot.placeBlock(ref, faceVec);
@@ -844,7 +908,10 @@ async function moldPlaceSolid(bot, cell, item) {
     const after = blockAt(bot, cell.x, cell.y, cell.z);
     return moldCellIsSolid(after) ? { ok: true } : { ok: false, why: "placement did not verify" };
   }
-  return { ok: false, why: "no reachable reference face" };
+  return {
+    ok: false,
+    why: `no reachable reference face (${lastWhy}) from ${eye.x.toFixed(1)},${eye.y.toFixed(1)},${eye.z.toFixed(1)}`,
+  };
 }
 
 async function moldDigSoft(bot, cell) {
@@ -1037,6 +1104,35 @@ async function moldGoto(bot, ctx, stance, move) {
   return { ok: true, moved: true };
 }
 
+// A terrace mold cannot always see the lake. The scoop may be made from any dry
+// shore stance within 4.2m of a live source; the pour returns to the stair on
+// the next beat.
+async function moldShoreScoopChoice(bot, mold, used) {
+  const sources = Array.isArray(mold?.pool?.sources) ? mold.pool.sources : [];
+  const stances = moldShoreStances(bot, mold.pool);
+  if (!stances.length) return null;
+  const me = bot?.entity?.position;
+  const ordered = [...stances].sort((a, b) => {
+    const da = me ? Math.hypot(Number(me.x) - (a.x + 0.5), Number(me.z) - (a.z + 0.5)) : a.d;
+    const db = me ? Math.hypot(Number(me.x) - (b.x + 0.5), Number(me.z) - (b.z + 0.5)) : b.d;
+    return da - db;
+  });
+  for (const shore of ordered.slice(0, 40)) {
+    const eye = new Vec3(shore.x + 0.5, shore.y + MOLD_EYE_HEIGHT, shore.z + 0.5);
+    for (const source of sources) {
+      const p = posOf(source);
+      if (!p || used.has(moldCellKeyOf(p))) continue;
+      if (!isLavaSource(blockAt(bot, p.x, p.y, p.z))) continue;
+      const d = moldCenter(p).distanceTo(eye);
+      if (!(d <= MOLD_SHORE_SCOOP_REACH + 0.001)) continue;
+      if (!(await moldRayClearToCell(bot, eye, p))) continue;
+      if (!moldFluidRayReaches(bot, eye, p, d)) continue;
+      return { p, shore };
+    }
+  }
+  return null;
+}
+
 async function moldScoopSource(bot, ctx, mold, options, move) {
   const sources = Array.isArray(mold?.pool?.sources) ? mold.pool.sources : [];
   const used = new Set(Array.isArray(mold.scooped) ? mold.scooped : []);
@@ -1051,6 +1147,7 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
     const d = moldCenter(p).distanceTo(eye);
     if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
     if (!(await moldRayClearToCell(bot, eye, p))) continue;
+    if (!moldFluidRayReaches(bot, eye, p, d)) continue;
     if (!best || d < best.distance) best = { p, distance: d };
   }
   if (!best) {
@@ -1070,6 +1167,17 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
         if (!choice || score < choice.score) choice = { p, stance, score };
       }
     }
+    if (!choice) {
+      // No frame stance sees the lake; scoop from the dry shore instead.
+      const shore = await moldShoreScoopChoice(bot, mold, used);
+      if (shore) {
+        choice = {
+          p: shore.p,
+          stance: { x: shore.shore.x + 0.5, y: shore.shore.y, z: shore.shore.z + 0.5 },
+          score: 0,
+        };
+      }
+    }
     if (!choice) return { ok: false, fail: "no reachable lava source left in the chosen pool" };
     const moved = await moldGoto(bot, ctx, choice.stance, move);
     if (!moved.ok) return { ok: false, deferred: true, why: moved.why || "scoop stance" };
@@ -1083,7 +1191,9 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
   if (!(await moldActivate(bot))) return { ok: false, fail: "lava scoop activate failed" };
   await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
   const still = blockAt(bot, best.p.x, best.p.y, best.p.z);
-  if (isLavaSource(still)) return { ok: false, fail: "lava source did not leave the lake" };
+  if (isLavaSource(still)) {
+    return { ok: false, fail: `lava source did not leave the lake at ${best.p.x},${best.p.y},${best.p.z}` };
+  }
   mold.scooped = [...used, moldCellKeyOf(best.p)];
   mold.pit = (Number(mold.pit) || 0) + 1;
   mold.sub = 0;
@@ -1137,43 +1247,253 @@ function moldAlignedWorkStance(bot, mold, u) {
   return pick || null;
 }
 
-async function moldPrepare(bot, ctx, mold, options, move) {
-  const stance = moldWorkStance(bot, mold, options, { allowFrame: true });
-  if (!stance) return { ok: false, fail: "no standable prep stance beside the frame" };
-  if (!moldStanceCurrent(bot, stance)) {
-    const moved = await moldGoto(bot, ctx, stance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved to the mold prep stance" : null } : { ok: false, deferred: true, why: moved.why };
-  }
+// A surface stance is any dry cell whose floor is not one of the pending grade
+// cells. It lets Phase A work from the slope above the frame instead of
+// requiring the raw corridor to be walkable before anything has been dug.
+function moldPrepStances(bot, mold) {
   const geom = moldGeometry(mold);
-  // Clear soft plants/snow/leaves in the whole working volume first: a plant
-  // is not a support, and placeBlock refuses an occupied target.
-  for (let w = -1; w <= 2; w += 1) {
-    for (let v = -1; v <= 4; v += 1) {
-      for (let u = 0; u <= 3; u += 1) {
-        const cell = moldCellAt(geom, u, v, w);
-        const b = blockAt(bot, cell.x, cell.y, cell.z);
-        if (moldSoft(b)) {
-          const dug = await moldDigSoft(bot, cell);
-          moldCommit(ctx, mold);
-          if (!dug) return { ok: false, fail: `soft block at ${cell.x},${cell.y},${cell.z} would not clear` };
-        } else if (b && !moldAir(b) && !moldCellIsSolid(b)) {
-          return { ok: false, fail: `non-solid obstacle ${normalizeName(b.name)} at ${cell.x},${cell.y},${cell.z}` };
-        }
+  if (!geom) return [];
+  const blockedFloors = new Set();
+  const grade = mold.grade && mold.grade.v === 1 ? mold.grade : null;
+  if (grade) {
+    for (const d of grade.digs || []) blockedFloors.add(`${d.x},${d.y},${d.z}`);
+    for (const f of grade.fills || []) {
+      const live = blockAt(bot, f.x, f.y, f.z);
+      if (!moldCellIsSolid(live)) blockedFloors.add(`${f.x},${f.y},${f.z}`);
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  const add = (cell, kind) => {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (seen.has(key)) return;
+    const foot = blockAt(bot, cell.x, cell.y, cell.z);
+    const head = blockAt(bot, cell.x, cell.y + 1, cell.z);
+    const floor = blockAt(bot, cell.x, cell.y - 1, cell.z);
+    if (!moldCellIsSolid(floor)) return;
+    if (!moldAir(foot) && !moldSoft(foot)) return;
+    if (!moldAir(head) && !moldSoft(head)) return;
+    if (moldFluid(foot) || moldHot(foot) || moldHot(head)) return;
+    if (blockedFloors.has(`${cell.x},${cell.y - 1},${cell.z}`)) return;
+    seen.add(key);
+    out.push({
+      id: `${kind}:${key}`,
+      kind,
+      x: cell.x + 0.5,
+      y: cell.y,
+      z: cell.z + 0.5,
+      eye: new Vec3(cell.x + 0.5, cell.y + MOLD_EYE_HEIGHT, cell.z + 0.5),
+    });
+  };
+  for (const stance of moldStanceCandidates(mold, { planned: false, bot })) {
+    add({ x: Math.floor(stance.cell.x), y: Math.floor(stance.cell.y), z: Math.floor(stance.cell.z) }, stance.kind);
+  }
+  const cx = geom.axis === "x" ? geom.ox + 1.5 : geom.ox + 0.5;
+  const cz = geom.axis === "x" ? geom.oz + 0.5 : geom.oz + 1.5;
+  for (let x = Math.floor(cx) - MOLD_PREP_RADIUS; x <= Math.ceil(cx) + MOLD_PREP_RADIUS; x += 1) {
+    for (let z = Math.floor(cz) - MOLD_PREP_RADIUS; z <= Math.ceil(cz) + MOLD_PREP_RADIUS; z += 1) {
+      for (let y = geom.oy - 2; y <= geom.oy + MOLD_TERRACE_MAX - 1; y += 1) {
+        add({ x, y, z }, "surface");
       }
     }
   }
-  const item = moldScaffoldItem(bot);
-  if (!item) return { ok: false, fail: "no cobblestone for the mold pad" };
-  for (let w = -1; w <= 2; w += 1) {
-    for (let u = 0; u <= 3; u += 1) {
-      const cell = moldCellAt(geom, u, -1, w);
-      if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
-      const placed = await moldPlaceSolid(bot, cell, item);
-      moldCommit(ctx, mold);
-      if (!placed.ok) return { ok: false, fail: `pad support at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
-    }
+  const me = bot?.entity?.position;
+  out.sort((a, b) => {
+    const da = me ? Math.hypot(Number(me.x) - a.x, Number(me.z) - a.z) : 0;
+    const db = me ? Math.hypot(Number(me.x) - b.x, Number(me.z) - b.z) : 0;
+    return da - db;
+  });
+  return out;
+}
+
+function moldPrepStanceFor(bot, stances, target) {
+  const center = moldCenter(target);
+  let best = null;
+  for (const stance of stances) {
+    const current = moldStanceCurrent(bot, stance);
+    // A live stance may be up to 0.8m off its nominal centre; reach must be
+    // measured from the real eye or the dig/place contract lies.
+    const eye = current ? moldEye(bot) || stance.eye : stance.eye;
+    const d = center.distanceTo(eye);
+    if (!(d <= MOLD_REACH - 0.12)) continue;
+    const score = d - (current ? 5 : 0);
+    if (!best || score < best.score) best = { ...stance, eye, reach: d, score };
   }
-  return { ok: true, done: true, message: "mold pad and supports are solid" };
+  return best;
+}
+
+// A support fill needs a solid reference face that is visible from the chosen
+// eye. A stance two blocks above the fill can be close enough yet see only the
+// top of the neighbouring grass; the east stance by the same notch sees the
+// west face. This is the same six-face/raycast contract moldPlaceSolid uses.
+async function moldPlacementFace(bot, cell, eye) {
+  if (!eye) return false;
+  const dirs = [
+    [[0, -1, 0], MOLD_FACE_TOP, new Vec3(0, 1, 0)],
+    [[0, 1, 0], MOLD_FACE_BOTTOM, new Vec3(0, -1, 0)],
+    [[0, 0, -1], MOLD_FACE_SOUTH, new Vec3(0, 0, 1)],
+    [[0, 0, 1], MOLD_FACE_NORTH, new Vec3(0, 0, -1)],
+    [[-1, 0, 0], MOLD_FACE_EAST, new Vec3(1, 0, 0)],
+    [[1, 0, 0], MOLD_FACE_WEST, new Vec3(-1, 0, 0)],
+  ];
+  for (const [[dx, dy, dz], face, faceVec] of dirs) {
+    const refPos = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
+    const ref = blockAt(bot, refPos.x, refPos.y, refPos.z);
+    if (!moldCellIsSolid(ref)) continue;
+    const facePoint = new Vec3(refPos.x + 0.5, refPos.y + 0.5, refPos.z + 0.5).add(faceVec.clone().scale(0.5));
+    const distance = facePoint.distanceTo(eye);
+    if (!(distance <= MOLD_REACH + 0.001)) continue;
+    const delta = facePoint.clone().subtract(eye);
+    const len = delta.norm();
+    const hit = await moldWorldRaycast(bot, eye, delta.scale(1 / len), len + 0.5);
+    const hitPos = hit ? moldOwnerCell(hit) : null;
+    if (!hitPos || hitPos.x !== refPos.x || hitPos.y !== refPos.y || hitPos.z !== refPos.z) continue;
+    if (Number(hit.face) !== face) continue;
+    return true;
+  }
+  return false;
+}
+
+async function moldPrepFillStance(bot, stances, target) {
+  const center = moldCenter(target);
+  let best = null;
+  for (const stance of stances) {
+    const current = moldStanceCurrent(bot, stance);
+    const eye = current ? moldEye(bot) || stance.eye : stance.eye;
+    const d = center.distanceTo(eye);
+    if (!(d <= MOLD_REACH - 0.12)) continue;
+    if (!(await moldPlacementFace(bot, target, eye))) continue;
+    const score = d - (current ? 5 : 0);
+    if (!best || score < best.score) best = { ...stance, eye, reach: d, score };
+  }
+  return best;
+}
+
+function moldGradeToolNames(name) {
+  return /_(log|wood|stem|hyphae)$/.test(normalizeName(name))
+    ? ["stone_axe", "wooden_axe", "golden_axe", "copper_axe"]
+    : ["stone_pickaxe", "wooden_pickaxe", "golden_pickaxe", "copper_pickaxe"];
+}
+
+async function moldEquipGradeTool(bot, name) {
+  for (const tool of moldGradeToolNames(name)) {
+    if (moldCount(bot, tool) > 0 && (await moldEquip(bot, tool))) return tool;
+  }
+  return null;
+}
+
+async function moldDigGrade(bot, cell) {
+  const live = blockAt(bot, cell.x, cell.y, cell.z);
+  if (moldAir(live)) return { ok: true, already: true };
+  const name = normalizeName(live?.name);
+  if (!moldCellIsSolid(live) || !MOLD_GRADE_CLEAR_RE.test(name)) {
+    return { ok: false, why: `grading target changed to ${name || "unknown"}` };
+  }
+  const unsafe = moldGradeShellUnsafe(bot, cell);
+  if (unsafe) return { ok: false, why: unsafe };
+  if (!(await moldEquipGradeTool(bot, name))) return { ok: false, why: `no stone/wood tool for ${name}` };
+  try {
+    await bot.lookAt?.(moldCenter(cell), true);
+  } catch {
+    /* dig still attempted */
+  }
+  try {
+    if (typeof bot.dig !== "function") return { ok: false, why: "bot cannot dig" };
+    await bot.dig(live, true);
+  } catch (err) {
+    return { ok: false, why: err?.message || "grading dig threw" };
+  }
+  return moldAir(blockAt(bot, cell.x, cell.y, cell.z))
+    ? { ok: true }
+    : { ok: false, why: `grading dig did not clear ${name}` };
+}
+
+async function moldPrepare(bot, ctx, mold, options, move) {
+  const geom = moldGeometry(mold);
+  if (!geom) return { ok: false, fail: "no mould geometry for the terrain grading" };
+  if (!mold.grade || mold.grade.v !== 1) {
+    const plan = moldGradePlan(bot, geom, mold.pool || options.pool || ctx.pool || null);
+    if (!plan.ok) return { ok: false, fail: `site grading plan failed: ${plan.why}` };
+    mold.grade = { v: 1, digs: plan.digs, fills: plan.fills, cost: plan.cost, naturalWall: plan.naturalWall };
+    moldCommit(ctx, mold);
+  }
+  const plan = mold.grade;
+  const stances = moldPrepStances(bot, mold);
+  if (!stances.length) return { ok: false, fail: "no dry prep stance beside the graded site" };
+  const batch = Math.max(1, Math.min(12, Number(options.gradeBatch) || 8));
+  let actions = 0;
+  // Clear from the top down; a falling sand/gravel column is rejected in the
+  // plan, and every live dig re-checks the six neighbours before touching it.
+  const digs = [...plan.digs].sort((a, b) => b.y - a.y || a.x - b.x || a.z - b.z);
+  for (const target of digs) {
+    const live = blockAt(bot, target.x, target.y, target.z);
+    if (moldAir(live)) continue;
+    const stance = moldPrepStanceFor(bot, stances, target);
+    if (!stance) return { ok: false, fail: `no prep stance reaches grading cell ${target.x},${target.y},${target.z}` };
+    if (!moldStanceCurrent(bot, stance)) {
+      const moved = await moldGoto(bot, ctx, stance, move);
+      return moved.ok
+        ? { ok: true, deferred: true, message: moved.moved ? "moved to a terrain grading stance" : null }
+        : { ok: false, deferred: true, why: moved.why };
+    }
+    let dug;
+    if (moldSoft(live)) {
+      try {
+        await bot.lookAt?.(moldCenter(target), true);
+      } catch {
+        /* dig still attempted */
+      }
+      dug = { ok: await moldDigSoft(bot, target) };
+      if (!dug.ok) dug.why = `soft grading cell ${target.x},${target.y},${target.z} would not clear`;
+    } else {
+      dug = await moldDigGrade(bot, target);
+    }
+    moldCommit(ctx, mold);
+    if (!dug.ok) return { ok: false, fail: dug.why || `grading cell ${target.x},${target.y},${target.z} would not clear` };
+    actions += 1;
+    if (actions >= batch) return { ok: true, deferred: true, message: "grading the mold site" };
+  }
+  // Ground the v=-1 row from the bottom up; the fill never enters a source or a
+  // fluid cell, and a fill under the frame/stair keeps the later placeBlock
+  // references valid on a slope.
+  const fills = [...plan.fills].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
+  for (const target of fills) {
+    const live = blockAt(bot, target.x, target.y, target.z);
+    if (moldCellIsSolid(live)) continue;
+    if (live && (moldFluid(live) || moldHot(live))) {
+      return { ok: false, fail: `support fill cell ${target.x},${target.y},${target.z} holds ${normalizeName(live.name)}` };
+    }
+    if (poolSourceAt(mold.pool, target.x, target.y, target.z)) {
+      return { ok: false, fail: `support fill cell ${target.x},${target.y},${target.z} is a lake source` };
+    }
+    const stance = await moldPrepFillStance(bot, stances, target);
+    if (!stance) return { ok: false, fail: `no prep stance reaches support fill ${target.x},${target.y},${target.z}` };
+    if (!moldStanceCurrent(bot, stance)) {
+      try {
+        ctx?.log?.(`[mold] fill ${target.x},${target.y},${target.z} from stance ${stance.x},${stance.y},${stance.z}`);
+      } catch {
+        /* diagnostics only */
+      }
+      const moved = await moldGoto(bot, ctx, stance, move);
+      return moved.ok
+        ? { ok: true, deferred: true, message: moved.moved ? "moved to a support fill stance" : null }
+        : { ok: false, deferred: true, why: moved.why };
+    }
+    const item = moldScaffoldItem(bot);
+    if (!item) return { ok: false, fail: "no cobblestone for the terrain support" };
+    const placed = await moldPlaceSolid(bot, target, item);
+    moldCommit(ctx, mold);
+    if (!placed.ok) {
+      return { ok: false, fail: `support fill at ${target.x},${target.y},${target.z} from ${stance.x},${stance.y},${stance.z}: ${placed.why}` };
+    }
+    actions += 1;
+    if (actions >= batch) return { ok: true, deferred: true, message: "grading the mold site" };
+  }
+  return {
+    ok: true,
+    done: true,
+    message: `terrain graded (${plan.digs.length} digs, ${plan.fills.length} fills)`,
+  };
 }
 
 function moldRowBuildStance(bot, mold, v) {
@@ -1558,46 +1878,202 @@ async function moldRayClearToCell(bot, eye, cell) {
   return !hit || !moldCellIsSolid(hit);
 }
 
-async function moldSiteGeometry(bot, geom, pool, options = {}) {
-  const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean) : [];
-  const sourceKeys = new Set(sources.map(moldCellKeyOf));
-  const lakeLevel = sources.length ? Math.min(...sources.map((s) => s.y)) : null;
-  const notes = [];
+function moldGradeShellUnsafe(bot, cell) {
+  for (const [dx, dy, dz] of NEIGHBOUR_FACES) {
+    const b = blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz);
+    if (!b) return "unloaded neighbour";
+    if (moldFluid(b) || moldHot(b)) return `fluid neighbour ${normalizeName(b.name)}`;
+  }
+  for (let up = 1; up <= 3; up += 1) {
+    const b = blockAt(bot, cell.x, cell.y + up, cell.z);
+    if (!b) return "unloaded column";
+    if (MOLD_GRAVITY_RE.test(normalizeName(b.name))) return `gravity block above ${normalizeName(b.name)}`;
+  }
+  return null;
+}
+
+function moldNaturalBackboardUnsafe(bot, cell) {
+  for (const [dx, dy, dz] of NEIGHBOUR_FACES) {
+    const b = blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz);
+    if (!b) return "unloaded neighbour";
+    if (moldFluid(b) || moldHot(b)) return `fluid next to the natural backboard (${normalizeName(b.name)})`;
+  }
+  return null;
+}
+
+// Phase A is bounded: at most 32 safe terrain blocks may be cleared and the
+// v=-1 row may be grounded up to three blocks down. The plan is computed from
+// the live world for every candidate, so a plane is judged by the shape Phase A
+// will produce, never by the raw slope/tree that will be removed. A natural
+// stone/dirt/grass/cobble/andesite/diorite/granite cell at w=-1 is a ready
+// backboard and does not have to be rebuilt.
+export function moldGradePlan(bot, geom, pool) {
+  const sourceKeys = poolSourceKeys(pool);
   const footprint = moldSiteFootprint(geom);
+  const digs = [];
+  const fills = [];
+  let naturalWall = 0;
   for (const cell of footprint) {
     const b = blockAt(bot, cell.x, cell.y, cell.z);
     if (!b) return { ok: false, why: `unloaded footprint ${cell.x},${cell.y},${cell.z}` };
     if (sourceKeys.has(`${cell.x},${cell.y},${cell.z}`)) {
       return { ok: false, why: `footprint covers source ${cell.x},${cell.y},${cell.z}` };
     }
-    if (cell.v === -1) {
-      if (b && (moldFluid(b) || moldHot(b) || moldUnbreakable(b))) return { ok: false, why: `pad support blocked by ${normalizeName(b.name)}` };
-      if (!moldCellIsSolid(b)) {
-        const hasRef = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) =>
-          moldCellIsSolid(blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz))
-        );
-        if (!hasRef) return { ok: false, why: `pad support has no reference at ${cell.x},${cell.y},${cell.z}` };
+    if (cell.v >= 0 && cell.v <= 4) {
+      const name = normalizeName(b.name);
+      if (cell.w === -1) {
+        if (moldAir(b) || moldSoft(b)) continue;
+        if (moldCellIsSolid(b) && MOLD_NATURAL_WALL_RE.test(name)) {
+          const unsafe = moldNaturalBackboardUnsafe(bot, cell);
+          if (unsafe) return { ok: false, why: `${unsafe} at ${cell.x},${cell.y},${cell.z}` };
+          naturalWall += 1;
+          continue;
+        }
+        return { ok: false, why: `back board blocked by ${name || "unknown"} at ${cell.x},${cell.y},${cell.z}` };
       }
-      continue;
+      if (moldAir(b)) continue;
+      if (moldSoft(b)) {
+        const unsafe = moldGradeShellUnsafe(bot, cell);
+        if (unsafe) return { ok: false, why: `${unsafe} at ${cell.x},${cell.y},${cell.z}` };
+        digs.push({ ...cell, stage: "soft", name });
+        continue;
+      }
+      if (moldCellIsSolid(b) && MOLD_GRADE_CLEAR_RE.test(name)) {
+        const unsafe = moldGradeShellUnsafe(bot, cell);
+        if (unsafe) return { ok: false, why: `${unsafe} at ${cell.x},${cell.y},${cell.z}` };
+        digs.push({ ...cell, stage: "solid", name });
+        continue;
+      }
+      if (cell.w === 0 && name === "obsidian" && MOLD_RING_UV.some(([ru, rv]) => ru === cell.u && rv === cell.v)) continue;
+      return { ok: false, why: `working volume blocked by ${name || "unknown"} at ${cell.x},${cell.y},${cell.z}` };
     }
-    if (cell.w === 2) {
-      if (b && (moldFluid(b) || moldHot(b))) return { ok: false, why: `stair cell is fluid at ${cell.x},${cell.y},${cell.z}` };
-      continue;
+    if (moldCellIsSolid(b)) continue;
+    if (moldFluid(b) || moldHot(b)) {
+      return { ok: false, why: `pad support holds ${normalizeName(b.name)} at ${cell.x},${cell.y},${cell.z}` };
     }
-    if (lakeLavaAt(bot, pool, cell.x, cell.y, cell.z, lakeLevel)) {
-      return { ok: false, why: `lake lava inside the frame buffer at ${cell.x},${cell.y},${cell.z}` };
+    let base = null;
+    for (let down = 1; down <= 3; down += 1) {
+      const below = blockAt(bot, cell.x, cell.y - down, cell.z);
+      if (!below) return { ok: false, why: `unloaded support column ${cell.x},${cell.y - down},${cell.z}` };
+      if (moldCellIsSolid(below)) {
+        base = cell.y - down;
+        break;
+      }
+      if (moldFluid(below) || moldHot(below)) {
+        return { ok: false, why: `pad support column holds ${normalizeName(below.name)} at ${cell.x},${cell.y - down},${cell.z}` };
+      }
     }
-    if (cell.w === -1 || cell.w === 1) {
-      if (b && !moldAir(b) && !moldSoft(b)) return { ok: false, why: `working volume blocked by ${normalizeName(b.name)}` };
-      if (b && moldFluid(b)) return { ok: false, why: "working volume holds fluid" };
-      continue;
-    }
-    if (cell.w === 0) {
-      const isRing = MOLD_RING_UV.some(([ru, rv]) => ru === cell.u && rv === cell.v);
-      if (normalizeName(b?.name) === "obsidian" && isRing) continue;
-      if (b && !moldAir(b) && !moldSoft(b)) return { ok: false, why: `frame plane blocked by ${normalizeName(b.name)}` };
+    if (base == null) return { ok: false, why: `pad support has no solid base within 3 at ${cell.x},${cell.y},${cell.z}` };
+    for (let y = base + 1; y <= cell.y; y += 1) {
+      const fill = blockAt(bot, cell.x, y, cell.z);
+      if (!fill) return { ok: false, why: `unloaded support fill ${cell.x},${y},${cell.z}` };
+      if (sourceKeys.has(`${cell.x},${y},${cell.z}`) || moldFluid(fill) || moldHot(fill)) {
+        return { ok: false, why: `support fill would touch lake fluid at ${cell.x},${y},${cell.z}` };
+      }
+      fills.push({ x: cell.x, y, z: cell.z });
     }
   }
+  if (digs.length + fills.length > MOLD_GRADE_MAX_BLOCKS) {
+    return { ok: false, why: `grading cost ${digs.length + fills.length} > ${MOLD_GRADE_MAX_BLOCKS}` };
+  }
+  return { ok: true, digs, fills, cost: digs.length + fills.length, naturalWall };
+}
+
+function moldShoreStances(bot, pool) {
+  const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean) : [];
+  const seen = new Set();
+  const out = [];
+  for (const source of sources) {
+    for (let dx = -SHORE_SEARCH_RADIUS; dx <= SHORE_SEARCH_RADIUS; dx += 1) {
+      for (let dz = -SHORE_SEARCH_RADIUS; dz <= SHORE_SEARCH_RADIUS; dz += 1) {
+        if (Math.hypot(dx, dz) > SHORE_SEARCH_RADIUS) continue;
+        for (const dy of [1, 0, 2, -1]) {
+          const cell = { x: source.x + dx, y: source.y + dy, z: source.z + dz };
+          const key = cellKey(cell);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!surfaceStandable(bot, cell.x, cell.y, cell.z)) continue;
+          if (!surfaceCliffFree(bot, cell.x, cell.y, cell.z)) continue;
+          out.push({ ...cell, d: Math.hypot(dx, dz) + Math.abs(dy) });
+        }
+      }
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+// Scooping and pouring do not have to happen from the same cell. The frame may
+// stand on a terrace; the lava has to be visible from some dry shoreline stance
+// within 4.2m with a free Fluid.SOURCE_ONLY ray.
+async function moldShorePlan(bot, pool, options = {}) {
+  const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean) : [];
+  const wanted = Math.min(MOLD_CAST_BLOCKS, sources.length);
+  if (!wanted) return { ok: false, reachable: 0, wanted, stances: [] };
+  const stances = moldShoreStances(bot, pool);
+  if (!stances.length) return { ok: false, reachable: 0, wanted, stances };
+  const center = posOf(pool?.shore) || posOf(pool?.pos) || sources[0];
+  const ordered = [...stances].sort(
+    (a, b) => Math.hypot(a.x - center.x, a.z - center.z) - Math.hypot(b.x - center.x, b.z - center.z)
+  );
+  const probeLimit = Math.max(12, Math.min(64, Number(options.shoreProbeLimit) || 64));
+  let best = 0;
+  let stance = null;
+  for (const shore of ordered.slice(0, probeLimit)) {
+    const eye = new Vec3(shore.x + 0.5, shore.y + MOLD_EYE_HEIGHT, shore.z + 0.5);
+    let visible = 0;
+    for (const source of sources) {
+      if (!isLavaSource(blockAt(bot, source.x, source.y, source.z))) continue;
+      const d = moldCenter(source).distanceTo(eye);
+      if (!(d <= MOLD_SHORE_SCOOP_REACH + 0.001)) continue;
+      if (!(await moldRayClearToCell(bot, eye, source))) continue;
+      if (!moldFluidRayReaches(bot, eye, source, d)) continue;
+      visible += 1;
+      if (visible >= wanted) break;
+    }
+    if (visible > best) {
+      best = visible;
+      stance = shore;
+    }
+    if (best >= wanted) break;
+  }
+  return { ok: best >= wanted, reachable: best, wanted, stance, stances };
+}
+
+// The old site check: how many live lake sources the planned frame stances can
+// actually see. Kept as a score preference so a frame that can scoop from its
+// own stair outranks a terrace, while a terrace remains valid via the shore
+// plan when this is zero.
+async function moldFrameSourceReach(bot, geom, sources) {
+  const wanted = Math.min(MOLD_CAST_BLOCKS, sources.length);
+  if (!wanted) return 0;
+  const stances = moldStanceCandidates(geom, { planned: true }).filter((s) => s.kind === "stair" || s.kind === "ground");
+  if (!stances.length) return 0;
+  let reachable = 0;
+  for (const source of sources) {
+    let seen = false;
+    for (const stance of stances) {
+      const d = moldCenter(source).distanceTo(stance.eye);
+      if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
+      if (!(await moldRayClearToCell(bot, stance.eye, source))) continue;
+      if (!moldFluidRayReaches(bot, stance.eye, source, d)) continue;
+      seen = true;
+      break;
+    }
+    if (seen) reachable += 1;
+    if (reachable >= wanted) break;
+  }
+  return reachable;
+}
+
+async function moldSiteGeometry(bot, geom, pool, options = {}, shorePlan = null) {
+  const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean) : [];
+  const footprint = moldSiteFootprint(geom);
+  // The raw-world test is the bounded Phase A plan: clearable terrain inside the
+  // working volume is judged by its post-prep shape, natural w=-1 solids are a
+  // ready backboard, and v=-1 may be grounded up to three blocks down.
+  const grade = moldGradePlan(bot, geom, pool);
+  if (!grade.ok) return grade;
   // Buffer: the frame, back wall and corridor stay at least one cell away from
   // every source. The stair may stand on the shore but not on the source.
   for (const cell of footprint) {
@@ -1614,28 +2090,30 @@ async function moldSiteGeometry(bot, geom, pool, options = {}) {
     const ok = plannedStances.some((stance) => moldStanceFaceReach(bot, geom, stance, u, v, { verify: false }).ok);
     if (!ok) return { ok: false, why: `ring cell ${u},${v} has no pour stance` };
   }
-  // The ten sources must be reachable from the planned stances. A pool with a
-  // far source that no stance sees (rock over the lake, a source behind a rim)
-  // is not a valid casting shore.
-  let reachable = 0;
-  const stanceEyes = plannedStances.map((s) => s.eye);
-  for (const source of sources) {
-    let seen = false;
-    for (const eye of stanceEyes) {
-      const center = moldCenter(source);
-      const d = center.distanceTo(eye);
-      if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
-      if (!(await moldRayClearToCell(bot, eye, source))) continue;
-      seen = true;
-      break;
-    }
-    if (seen) reachable += 1;
+  // Scooping is decoupled from the frame: ten live sources must be visible from
+  // a dry shore stance with a free Fluid.SOURCE_ONLY ray. The frame itself may
+  // stand on a terrace several blocks away.
+  if (!shorePlan?.ok) {
+    return {
+      ok: false,
+      why: `only ${shorePlan?.reachable || 0}/${shorePlan?.wanted || MOLD_CAST_BLOCKS} lake sources reach a dry shore`,
+    };
   }
-  if (reachable < Math.min(MOLD_CAST_BLOCKS, sources.length)) {
-    return { ok: false, why: `only ${reachable}/${sources.length} lake sources reach the stair` };
-  }
-  const fills = footprint.filter((cell) => cell.v === -1 && cell.w >= -1 && cell.w <= 2).length;
-  return { ok: true, reachable, fills, notes, lakeLevel };
+  return { ok: true, reachable: shorePlan.reachable, fills: grade.fills.length, grade };
+}
+
+function moldPoolKeyFor(pool, sources) {
+  if (pool?.key != null) return String(pool.key);
+  const p = posOf(pool?.pos) || (Array.isArray(sources) ? sources[0] : null);
+  return p ? `${Math.round(p.x / 8)},${Math.round(p.z / 8)}` : "unknown";
+}
+
+function moldReasonKey(why) {
+  return String(why || "unknown")
+    .replace(/ at -?\d+,-?\d+,-?\d+$/, "")
+    .replace(/-?\d+,-?\d+,-?\d+/g, "cell")
+    .replace(/\b\d+\/\d+\b/g, "N/M")
+    .replace(/\b\d+\b/g, "N");
 }
 
 export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
@@ -1644,9 +2122,99 @@ export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
   const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean) : [];
   if (!sources.length) return null;
   const state = ctx?.state || {};
-  const radius = Math.max(1, Math.min(8, Number(options.radius) || 4));
+  const log = typeof options.log === "function" ? options.log : typeof ctx?.log === "function" ? ctx.log : null;
+  const diagnostics = options.diagnostics && typeof options.diagnostics === "object" ? options.diagnostics : null;
+  const reasons = {};
+  let tested = 0;
+  const reject = (why) => {
+    const key = moldReasonKey(why);
+    reasons[key] = (Number(reasons[key]) || 0) + 1;
+  };
+  const logNoSite = () => {
+    if (diagnostics) {
+      diagnostics.tested = tested;
+      diagnostics.reasons = { ...reasons };
+    }
+    try {
+      log?.(`[mold] no site: tested=${tested} reasons=${JSON.stringify(reasons)}`);
+    } catch {
+      /* diagnostics must never break the cast */
+    }
+  };
+  const shorePlan = await moldShorePlan(bot, pool, options);
+  if (!shorePlan.ok) {
+    reject(`only ${shorePlan.reachable}/${shorePlan.wanted} lake sources reach a dry shore`);
+    logNoSite();
+    return null;
+  }
+  const poolY = Math.max(...sources.map((s) => s.y));
+  const centroid = {
+    x: sources.reduce((sum, s) => sum + s.x, 0) / sources.length,
+    z: sources.reduce((sum, s) => sum + s.z, 0) / sources.length,
+  };
   const candidates = [];
   const seen = new Set();
+  const consider = async (origin, meta = {}) => {
+    const geom = moldGeometry(origin);
+    if (!geom) return;
+    if (geom.oy < poolY || geom.oy > poolY + MOLD_TERRACE_MAX) {
+      reject(`oy ${geom.oy} outside ${poolY}..${poolY + MOLD_TERRACE_MAX}`);
+      return;
+    }
+    const centerX = geom.axis === "x" ? geom.ox + 1.5 : geom.ox + 0.5;
+    const centerZ = geom.axis === "x" ? geom.oz + 0.5 : geom.oz + 1.5;
+    const dcent = Math.hypot(centerX - centroid.x, centerZ - centroid.z);
+    if (dcent > MOLD_SITE_MAX_DIST) {
+      reject(`distance ${Math.round(dcent)}m > ${MOLD_SITE_MAX_DIST}`);
+      return;
+    }
+    const key = `${geom.ox},${geom.oy},${geom.oz},${geom.axis},${geom.front}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    tested += 1;
+    if (moldSiteBanned(state, geom)) {
+      reject("banned plane");
+      return;
+    }
+    const geometry = await moldSiteGeometry(bot, geom, pool, options, shorePlan);
+    if (!geometry.ok) {
+      reject(geometry.why);
+      return;
+    }
+    const stances = moldStanceCandidates(geom, { planned: true }).filter((s) => s.kind === "stair" || s.kind === "ground");
+    let nearest = Infinity;
+    for (const stance of stances) {
+      const d = Math.hypot(Number(feet.fx) - stance.x, Number(feet.fz) - stance.z);
+      if (d < nearest) nearest = d;
+    }
+    // A frame that still sees the lake is a cheaper, safer cast than a terrace
+    // that has to walk to the shore for every scoop. It is a preference, never a
+    // requirement: the terrace sites are validated by the shore plan instead.
+    const frameReach = meta.local && options.frameReach !== false
+      ? await moldFrameSourceReach(bot, geom, sources)
+      : 0;
+    const score =
+      shorePlan.reachable * 50 +
+      frameReach * 6 -
+      geometry.grade.cost * 4 +
+      geometry.grade.naturalWall * 2 -
+      nearest * 3 -
+      dist(feet, posOf(pool.pos) || sources[0]) * 0.2 -
+      dcent * 0.2 -
+      (meta.local && Number(meta.dy) !== 0 ? 12 : 0) -
+      Math.abs(Number(meta.uOff) || 0) * 0.6 -
+      (meta.local ? 0 : dcent * 0.3);
+    candidates.push({
+      ...geom,
+      score,
+      reachable: shorePlan.reachable,
+      frameReach,
+      fills: geometry.fills,
+      grade: geometry.grade,
+      pool: { key: moldPoolKeyFor(pool, sources), sources, count: sources.length },
+    });
+  };
+  const radius = Math.max(1, Math.min(8, Number(options.radius) || 4));
   for (const axis of ["x", "z"]) {
     for (const front of [1, -1]) {
       for (let uOff = -1; uOff <= 4; uOff += 1) {
@@ -1654,28 +2222,54 @@ export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
           const origin = axis === "x"
             ? { ox: feet.x - uOff, oy: feet.y + dy, oz: feet.z - 2 * front, axis, front }
             : { ox: feet.x - 2 * front, oy: feet.y + dy, oz: feet.z - uOff, axis, front };
-          const geom = moldGeometry(origin);
-          if (!geom) continue;
-          if (Math.abs(geom.ox - feet.x) > radius + 4 || Math.abs(geom.oz - feet.z) > radius + 4) continue;
-          const key = `${geom.ox},${geom.oy},${geom.oz},${geom.axis},${geom.front}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          if (moldSiteBanned(state, geom)) continue;
-          const geometry = await moldSiteGeometry(bot, geom, pool, options);
-          if (!geometry.ok) continue;
-          const stances = moldStanceCandidates(geom, { planned: true }).filter((s) => s.kind === "stair" || s.kind === "ground");
-          const nearest = stances.reduce((best, s) => {
-            const d = Math.hypot(Number(feet.fx) - s.x, Number(feet.fz) - s.z);
-            return !best || d < best ? d : best;
-          }, Infinity);
-          const score = geometry.reachable * 50 - geometry.fills * 2 - nearest * 3 - dist(feet, pool.pos || sources[0]) * 0.2 - (dy === 0 ? 0 : 12) - Math.abs(uOff) * 0.6;
-          candidates.push({ ...geom, score, reachable: geometry.reachable, fills: geometry.fills, pool: { key: pool.key || null, sources, count: sources.length } });
+          if (Math.abs(origin.ox - feet.x) > radius + 4 || Math.abs(origin.oz - feet.z) > radius + 4) continue;
+          await consider(origin, { local: true, uOff, dy });
         }
       }
     }
   }
+  // A shore that has no acceptable plane beside the bot still has terraces
+  // around the lake. Scan the pool ring only when the local planes all failed.
+  if (!candidates.length && options.extended !== false) {
+    const span = MOLD_SITE_MAX_DIST;
+    const step = 2;
+    const maxTests = Math.max(1, Math.min(6000, Number(options.maxSiteTests) || 4000));
+    const baseX = Math.round(centroid.x);
+    const baseZ = Math.round(centroid.z);
+    const origins = [];
+    for (let ox = baseX - span; ox <= baseX + span; ox += step) {
+      for (let oz = baseZ - span; oz <= baseZ + span; oz += step) {
+        for (const axis of ["x", "z"]) {
+          for (const front of [1, -1]) {
+            const centerX = axis === "x" ? ox + 1.5 : ox + 0.5;
+            const centerZ = axis === "x" ? oz + 0.5 : oz + 1.5;
+            const d = Math.hypot(centerX - centroid.x, centerZ - centroid.z);
+            if (d < 4 || d > MOLD_SITE_MAX_DIST) continue;
+            origins.push({ ox, oz, axis, front, d });
+          }
+        }
+      }
+    }
+    origins.sort((a, b) => a.d - b.d);
+    let scanned = 0;
+    for (const origin of origins) {
+      for (let oy = poolY; oy <= poolY + MOLD_TERRACE_MAX; oy += 1) {
+        if (scanned >= maxTests) break;
+        scanned += 1;
+        await consider({ ox: origin.ox, oy, oz: origin.oz, axis: origin.axis, front: origin.front }, { local: false });
+      }
+      if (scanned >= maxTests) break;
+    }
+  }
   candidates.sort((a, b) => b.score - a.score || a.ox - b.ox || a.oz - b.oz);
-  return candidates[0] || null;
+  const best = candidates[0] || null;
+  if (!best) logNoSite();
+  else if (diagnostics) {
+    diagnostics.tested = tested;
+    diagnostics.reasons = { ...reasons };
+    diagnostics.site = `${best.ox},${best.oy},${best.oz}`;
+  }
+  return best;
 }
 
 export function createMoldState(site, pool) {
@@ -1703,10 +2297,22 @@ export function createMoldState(site, pool) {
   steps.push({ t: "ready" });
   steps.push({ t: "light" });
   const sources = Array.isArray(pool?.sources) ? pool.sources.map(posOf).filter(Boolean).map((s) => ({ x: s.x, y: s.y, z: s.z })) : [];
+  const grade = site?.grade
+    ? {
+        v: 1,
+        digs: (site.grade.digs || []).map((d) => ({
+          u: d.u, v: d.v, w: d.w, x: d.x, y: d.y, z: d.z, stage: d.stage, name: d.name,
+        })),
+        fills: (site.grade.fills || []).map((f) => ({ x: f.x, y: f.y, z: f.z })),
+        cost: Number(site.grade.cost) || 0,
+        naturalWall: Number(site.grade.naturalWall) || 0,
+      }
+    : null;
   return {
     v: 2,
     ...geom,
     pool: { key: pool?.key || null, sources, count: sources.length },
+    grade,
     steps,
     i: 0,
     sub: 0,
@@ -1787,6 +2393,50 @@ export function reconstructLavaMold(bot, mold) {
   return mold;
 }
 
+function moldNoSiteState(state, key) {
+  if (!state || typeof state !== "object") return null;
+  const current = state._lavaMoldNoSite;
+  if (current && current.key === key) return current;
+  const fresh = { key, fails: 0, approach: false };
+  state._lavaMoldNoSite = fresh;
+  return fresh;
+}
+
+function moldBanPool(state, key, ms = MOLD_POOL_BAN_MS) {
+  if (!state || typeof state !== "object" || !key) return null;
+  state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
+  state._portalPoolBans[key] = Date.now() + Math.max(1000, Number(ms) || MOLD_POOL_BAN_MS);
+  return key;
+}
+
+function moldDryApproachCell(bot, pool, sources) {
+  const usable = Array.isArray(sources) ? sources.map(posOf).filter(Boolean) : [];
+  if (!usable.length) return null;
+  const cx = usable.reduce((sum, p) => sum + p.x, 0) / usable.length;
+  const cz = usable.reduce((sum, p) => sum + p.z, 0) / usable.length;
+  const poolY = Math.max(...usable.map((s) => s.y));
+  const me = posOf(bot?.entity?.position);
+  const cells = [];
+  for (let dx = -9; dx <= 9; dx += 1) {
+    for (let dz = -9; dz <= 9; dz += 1) {
+      const flat = Math.hypot(dx, dz);
+      if (flat < 5 || flat > 9) continue;
+      const x = Math.round(cx) + dx;
+      const z = Math.round(cz) + dz;
+      for (let y = poolY + 4; y >= poolY - 3; y -= 1) {
+        if (!surfaceStandable(bot, x, y, z)) continue;
+        if (!surfaceCliffFree(bot, x, y, z)) continue;
+        const d = me ? Math.hypot(Number(me.x) - (x + 0.5), Number(me.z) - (z + 0.5)) : flat;
+        if (d < 2) break;
+        cells.push({ x, y, z, d });
+        break;
+      }
+    }
+  }
+  cells.sort((a, b) => a.d - b.d);
+  return cells[0] || null;
+}
+
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : {};
   const move = { moved: false };
@@ -1800,13 +2450,87 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   }
   if (!mold) {
     const pool = options.pool || ctx.pool || null;
-    const site = await chooseLavaMoldSite(bot, ctx, pool, options);
-    if (!site) return { ok: true, declined: true, message: "lava mold: no valid raycast-proven site near the chosen pool", i: 0, wet: 0, pit: 0 };
+    const sources = Array.isArray(pool?.sources) ? pool.sources : [];
+    const poolKey = moldPoolKeyFor(pool, sources);
+    if (pool && Number(state._portalPoolBans?.[poolKey]) > Date.now()) {
+      return {
+        ok: true,
+        declined: true,
+        banned: true,
+        message: `lava mold: lake ${poolKey} is banned — scouting another shore`,
+        i: 0,
+        wet: 0,
+        pit: 0,
+      };
+    }
+    const diagnostics = {};
+    let site = await chooseLavaMoldSite(bot, ctx, pool, { ...options, diagnostics });
+    let noSite = null;
+    if (!site) {
+      noSite = moldNoSiteState(state, poolKey);
+      if (noSite && !noSite.approach) {
+        noSite.approach = true;
+        const target = moldDryApproachCell(bot, pool, sources);
+        if (target) {
+          const moved = await moldGoto(bot, ctx, { x: target.x + 0.5, y: target.y, z: target.z + 0.5 }, move);
+          if (moved.ok && moved.moved) {
+            // One dry approach, then an extended search around pool.center.
+            site = await chooseLavaMoldSite(bot, ctx, pool, { ...options, diagnostics, extended: true });
+            if (!site) {
+              return {
+                ok: true,
+                deferred: true,
+                moved: true,
+                message: `lava mold: no valid raycast-proven site yet — dry approach to ${target.x},${target.y},${target.z} (tested=${diagnostics.tested || 0})`,
+                i: 0,
+                wet: 0,
+                pit: 0,
+              };
+            }
+          }
+        }
+      }
+      if (!site) {
+        const fails = (Number(noSite?.fails) || 0) + 1;
+        if (noSite) noSite.fails = fails;
+        const summary = `tested=${diagnostics.tested || 0} reasons=${JSON.stringify(diagnostics.reasons || {})}`;
+        state._lavaMoldLastNoSite = {
+          at: Date.now(),
+          pool: poolKey,
+          fails,
+          tested: diagnostics.tested || 0,
+          reasons: { ...(diagnostics.reasons || {}) },
+        };
+        if (fails >= MOLD_NO_SITE_LIMIT) {
+          moldBanPool(state, poolKey);
+          delete state._lavaMoldNoSite;
+          return {
+            ok: true,
+            declined: true,
+            banned: true,
+            banMs: MOLD_POOL_BAN_MS,
+            message: `lava mold: no valid raycast-proven site near the chosen pool — lake ${poolKey} banned after ${fails} searches (${summary})`,
+            i: 0,
+            wet: 0,
+            pit: 0,
+          };
+        }
+        return {
+          ok: true,
+          declined: true,
+          message: `lava mold: no valid raycast-proven site near the chosen pool (${summary}; search ${fails}/${MOLD_NO_SITE_LIMIT})`,
+          i: 0,
+          wet: 0,
+          pit: 0,
+        };
+      }
+    }
+    if (noSite) delete state._lavaMoldNoSite;
     mold = createMoldState(site, pool || site.pool);
     moldCommit(ctx, mold);
     return {
       ok: true,
-      message: `lava mold: site ${mold.ox},${mold.oy},${mold.oz} axis=${mold.axis} front=${mold.front} (${site.reachable} sources in reach)`,
+      message: `lava mold: site ${mold.ox},${mold.oy},${mold.oz} axis=${mold.axis} front=${mold.front} (${site.reachable} sources in reach, grade ${mold.grade?.cost ?? 0})`,
       i: 0,
       wet: 0,
       pit: 0,

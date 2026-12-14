@@ -1,22 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import fs from "node:fs";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
 import { Vec3 } from "vec3";
 
 const requireFromTest = createRequire(import.meta.url);
 const prismarineWorldFactory = requireFromTest("prismarine-world");
 const prismarineChunkFactory = requireFromTest("prismarine-chunk");
 const prismarineRegistryFactory = requireFromTest("prismarine-registry");
+const prismarineNbtFactory = requireFromTest("prismarine-nbt");
 const { RaycastIterator } = prismarineWorldFactory.iterators;
 
 import {
   chooseLavaMoldSite,
   createMoldState,
   executeLavaMoldStep,
+  findAccessibleLavaPools,
   moldCellIsSolid,
   moldPadPlan,
   moldPortalInsideFrame,
+  MOLD_GRADE_MAX_BLOCKS,
   MOLD_INTERIOR_UV,
+  MOLD_SITE_MAX_DIST,
+  MOLD_TERRACE_MAX,
 } from "../src/stages/overworld/lava-mold.js";
 import { castKitStatus } from "../src/stages/overworld/portal.js";
 
@@ -584,4 +592,271 @@ test("m2m interruption after the first lava scoop: kit valid and the cast resume
   assert.equal(ringObsidian(env.world, finalMold), 10);
   assert.equal(second.last.pit, 10, "9 lake sources + the held bucket = 10");
   verifyFullFrame({ world: env.world, bot: resumedBot.bot, events: resumedBot.events }, finalMold);
+});
+
+// ---------------------------------------------------------------------------
+// m2m2: the real split3 checkpoint around the #18G lake (107,61,188). The
+// hostile terrain is a wild slope with grass/dirt/short_grass, six natural
+// backboard cells and a v=-1 row one block below the terrace. The site must be
+// graded, never rejected for the raw slope, and every scoop must come from the
+// real lake.
+// ---------------------------------------------------------------------------
+
+const CHECKPOINT_REGION = fileURLToPath(
+  new URL("../../checkpoints/split3_surface_ready/speedrun1/region/r.0.0.mca", import.meta.url)
+);
+
+function realStateIdFor(entry) {
+  const name = String(entry?.Name || "").replace(/^minecraft:/, "");
+  const def = registry.blocksByName[name];
+  if (!def) return 0;
+  const props = entry?.Properties || {};
+  if (name === "lava" || name === "water") return def.minStateId + Number(props.level || 0);
+  if (name === "nether_portal") return def.minStateId + (props.axis === "z" ? 1 : 0);
+  if (name === "grass_block") return def.minStateId + (props.snowy === "true" ? 1 : 0);
+  if (/_(log|wood|stem|hyphae)$/.test(name) && props.axis) {
+    const ix = { x: 0, y: 1, z: 2 }[props.axis] ?? 1;
+    if (def.maxStateId - def.minStateId === 2) return def.minStateId + ix;
+  }
+  return def.defaultState;
+}
+
+async function buildCheckpointWorld() {
+  assert.ok(fs.existsSync(CHECKPOINT_REGION), `missing real checkpoint region ${CHECKPOINT_REGION}`);
+  const nbt = prismarineNbtFactory;
+  const buf = fs.readFileSync(CHECKPOINT_REGION);
+  const sectors = Math.floor(buf.length / 4096);
+  const asyncWorld = new World(null, null);
+  for (let sec = 2; sec < sectors; sec += 1) {
+    const off = sec * 4096;
+    const len = buf.readUInt32BE(off);
+    const comp = buf[off + 4];
+    if (len <= 0 || off + 4 + len > buf.length || (comp !== 1 && comp !== 2)) continue;
+    let raw;
+    try {
+      raw = comp === 2
+        ? zlib.inflateSync(buf.subarray(off + 5, off + 4 + len))
+        : zlib.gunzipSync(buf.subarray(off + 5, off + 4 + len));
+    } catch {
+      continue;
+    }
+    let json;
+    try {
+      json = nbt.simplify((await nbt.parse(raw)).parsed);
+    } catch {
+      continue;
+    }
+    if (!Number.isFinite(json.xPos) || !Number.isFinite(json.zPos) || json.Status !== "minecraft:full") continue;
+    if (json.xPos < 3 || json.xPos > 10 || json.zPos < 8 || json.zPos > 15) continue;
+    const chunk = new Chunk({ minY: -64, worldHeight: 384 });
+    for (const section of json.sections || []) {
+      const states = section.block_states;
+      if (!states || !Array.isArray(states.palette)) continue;
+      const ids = states.palette.map(realStateIdFor);
+      if (!states.data) {
+        const sid = ids[0] ?? 0;
+        if (sid !== 0) {
+          for (let y = 0; y < 16; y += 1) for (let z = 0; z < 16; z += 1) for (let x = 0; x < 16; x += 1) {
+            chunk.setBlockStateId({ x, y: Number(section.Y) * 16 + y, z }, sid);
+          }
+        }
+        continue;
+      }
+      const bits = Math.max(4, Math.ceil(Math.log2(Math.max(1, states.palette.length))));
+      const perLong = Math.floor(64 / bits);
+      const mask = (1n << BigInt(bits)) - 1n;
+      const y0 = Number(section.Y) * 16;
+      let idx = 0;
+      for (let y = 0; y < 16; y += 1) for (let z = 0; z < 16; z += 1) for (let x = 0; x < 16; x += 1) {
+        const li = Math.floor(idx / perLong);
+        const shift = BigInt((idx % perLong) * bits);
+        const word = states.data[li];
+        const packed = (BigInt(word[0] >>> 0) << 32n) | BigInt(word[1] >>> 0);
+        const sid = ids[Number((packed >> shift) & mask)] ?? 0;
+        if (sid !== 0) chunk.setBlockStateId({ x, y: y0 + y, z }, sid);
+        idx += 1;
+      }
+    }
+    asyncWorld.setLoadedColumn(json.xPos, json.zPos, chunk);
+  }
+  return asyncWorld.sync;
+}
+
+let checkpointWorldPromise = null;
+function loadCheckpointWorld() {
+  if (!checkpointWorldPromise) checkpointWorldPromise = buildCheckpointWorld();
+  return checkpointWorldPromise;
+}
+
+function installWideFindBlocks(bot) {
+  bot.findBlocks = (opts = {}) => {
+    const me = bot.entity.position;
+    const maxDistance = Number(opts.maxDistance ?? 16);
+    const radius = Math.min(56, Math.ceil(maxDistance));
+    const out = [];
+    for (let x = Math.floor(me.x) - radius; x <= Math.floor(me.x) + radius; x += 1) {
+      for (let z = Math.floor(me.z) - radius; z <= Math.floor(me.z) + radius; z += 1) {
+        for (let y = Math.floor(me.y) - 12; y <= Math.floor(me.y) + 8; y += 1) {
+          const block = bot.blockAt(new Vec3(x, y, z));
+          if (!block) continue;
+          if (block.position.distanceTo(me) > maxDistance) continue;
+          if (opts.matching && !opts.matching(block)) continue;
+          out.push(block.position);
+          if (out.length >= (opts.count || 64)) return out;
+        }
+      }
+    }
+    return out;
+  };
+}
+
+const KIT_18G = {
+  water_bucket: 1,
+  bucket: 1,
+  flint_and_steel: 1,
+  cobblestone: 256,
+  stone_pickaxe: 1,
+  iron_pickaxe: 1,
+  stone_axe: 1,
+};
+
+test("m2m2 run #18G real split3 terrain: graded terrace, 10/10 obsidian, 6/6 portal, 10 lake scoops", async () => {
+  const realWorld = await loadCheckpointWorld();
+  const env = makeHarness({ position: [114, 66, 177], inventory: KIT_18G, world: realWorld });
+  installWideFindBlocks(env.bot);
+  const state = {};
+  env.bot.state = state;
+  const logs = [];
+  const ctx = {
+    state,
+    mcData: { version: { minecraftVersion: "1.21.1" }, blocksByName: registry.blocksByName },
+    log: (line) => logs.push(line),
+    executeAction: env.executeAction,
+    gotoBudget: { count: 0, max: 2 },
+  };
+  env.ctx = ctx;
+  const pools = findAccessibleLavaPools(env.bot, { maxDistance: 48, minSources: 10 });
+  assert.ok(pools.length >= 1, "the checkpoint must hold the accessible #18G lava lake");
+  const pool = pools[0];
+  assert.ok(
+    Math.hypot(Number(pool.pos.x) - 107, Number(pool.pos.z) - 188) <= 8,
+    `the #18G lake must be found near 107,61,188: ${JSON.stringify(pool.pos)}`
+  );
+  assert.ok(pool.sources.length >= 10, `the real lake has enough sources: ${pool.sources.length}`);
+  env.pool = pool;
+  ctx.gotoBudget = { count: 0, max: 2 };
+  const first = await executeLavaMoldStep(env.bot, ctx, runOptions(pool));
+  assert.ok(first.selected, `the engine must select a real terrace site: ${first.message}`);
+  assert.equal(first.declined, undefined, `the real lake must not decline: ${first.message}`);
+  assert.ok(ctx.gotoBudget.count <= 2, `site selection spent ${ctx.gotoBudget.count} gotos`);
+  const selected = JSON.parse(JSON.stringify(state._lavaMold));
+  assert.ok(selected && selected.grade, "the selected mold carries its Phase A grade plan");
+  assert.ok(selected.grade.cost <= MOLD_GRADE_MAX_BLOCKS, `bounded grading: ${selected.grade.cost} blocks`);
+  assert.equal(
+    selected.grade.digs.length + selected.grade.fills.length,
+    selected.grade.cost,
+    "the grade plan is exactly its digs and fills"
+  );
+  const poolY = Math.max(...pool.sources.map((source) => Number(source.y)));
+  assert.ok(selected.oy >= poolY && selected.oy <= poolY + MOLD_TERRACE_MAX, `terrace oy ${selected.oy} in ${poolY}..${poolY + MOLD_TERRACE_MAX}`);
+  const centroid = {
+    x: pool.sources.reduce((sum, source) => sum + Number(source.x), 0) / pool.sources.length,
+    z: pool.sources.reduce((sum, source) => sum + Number(source.z), 0) / pool.sources.length,
+  };
+  const frameCenter = {
+    x: selected.axis === "x" ? selected.ox + 1.5 : selected.ox + 0.5,
+    z: selected.axis === "x" ? selected.oz + 0.5 : selected.oz + 1.5,
+  };
+  const lakeDistance = Math.hypot(frameCenter.x - centroid.x, frameCenter.z - centroid.z);
+  assert.ok(lakeDistance >= 4 && lakeDistance <= MOLD_SITE_MAX_DIST, `site ${lakeDistance.toFixed(1)}m from the lake in 4..${MOLD_SITE_MAX_DIST}`);
+  assert.equal(logs.some((line) => /\[mold\] no site/.test(line)), false, `the real lake must not log no-site: ${logs.join(" | ")}`);
+
+  const rest = await drive(env, { maxCalls: 800 });
+  const calls = [first, ...rest.calls];
+  assert.ok(rest.last.lit, `the real cast must light the frame: ${JSON.stringify(rest.last)}`);
+  assert.equal(calls.some((call) => call.declined), false, "no no-site declines on the real terrain");
+  assert.equal(rest.last.pit, 10, "10 lava sources were scooped from the real lake");
+  assert.equal(rest.last.wet, 10, "10 water caps were placed");
+  assert.equal(rest.last.scooped.length, 10, "the scoop log has 10 real source cells");
+  const finalMold = rest.last.mold;
+  assert.ok(finalMold, "the final call exposes the mold geometry");
+  verifyFullFrame(env, finalMold);
+
+  const lavaPours = env.events.activate.filter((event) => event.item === "lava_bucket");
+  const waterPours = env.events.activate.filter((event) => event.item === "water_bucket");
+  const emptyScoops = env.events.activate.filter((event) => event.item === "bucket");
+  assert.equal(lavaPours.length, 10, "10 lava bucket clicks");
+  assert.equal(waterPours.length, 10, "10 water bucket clicks");
+  assert.equal(emptyScoops.length, 20, "10 lava scoops + 10 water-cap scoops");
+  assert.equal(env.events.activate.filter((event) => event.item === "flint_and_steel").length, 1, "one ignition click");
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never worn");
+  for (const dig of env.events.dig) {
+    assert.notEqual(dig.held, "iron_pickaxe", `iron pickaxe dug ${dig.x},${dig.y},${dig.z}`);
+  }
+  assert.ok(
+    env.events.dig.some((dig) => /^(grass_block|dirt|stone)$/.test(dig.name) && dig.held === "stone_pickaxe"),
+    `Phase A must clear real terrain with the stone pickaxe: ${JSON.stringify(env.events.dig)}`
+  );
+
+  const sourceKeys = new Set(pool.sources.map((source) => `${source.x},${source.y},${source.z}`));
+  for (const place of env.events.place) {
+    assert.ok(!sourceKeys.has(`${place.x},${place.y},${place.z}`), `a block was placed into source ${place.x},${place.y},${place.z}`);
+  }
+  const scoopedKeys = new Set(rest.last.scooped);
+  for (const source of pool.sources) {
+    const key = `${source.x},${source.y},${source.z}`;
+    const block = env.bot.blockAt(new Vec3(source.x, source.y, source.z));
+    if (scoopedKeys.has(key)) assert.notEqual(block?.name, "lava", `scooped source ${key} must be gone`);
+    else assert.equal(block?.name, "lava", `untouched source ${key} must remain lava`);
+  }
+  assert.equal(env.bot.health, 20, "no damage or death on the real terrain");
+  assert.equal(typeof ctx.castPortalLavaMold, "undefined", "progression.js:castPortalLavaMold is never used");
+});
+
+test("m2m2 water-locked lake: three failed searches ban the portal pool, no blind retry loop", async () => {
+  const harness = makeHarness({ position: [0, 64, 60], inventory: KIT_18G, groundY: 63, min: -48, max: 80 });
+  const sources = [];
+  for (let x = -9; x <= 13; x += 1) {
+    for (let z = 11; z <= 33; z += 1) setBlock(harness.world, x, 63, z, WATER);
+  }
+  for (let x = 0; x < 5; x += 1) {
+    for (let z = 20; z < 25; z += 1) {
+      setBlock(harness.world, x, 63, z, LAVA);
+      sources.push({ x, y: 63, z });
+    }
+  }
+  const pool = { key: "0,3", pos: { x: 2, y: 63, z: 22 }, count: sources.length, sources };
+  const state = {};
+  harness.bot.state = state;
+  const logs = [];
+  const ctx = {
+    state,
+    mcData: { version: { minecraftVersion: "1.21.1" }, blocksByName: registry.blocksByName },
+    log: (line) => logs.push(line),
+    executeAction: harness.executeAction,
+    gotoBudget: { count: 0, max: 2 },
+  };
+  const results = [];
+  for (let i = 0; i < 3; i += 1) {
+    ctx.gotoBudget = { count: 0, max: 2 };
+    results.push(await executeLavaMoldStep(harness.bot, ctx, runOptions(pool)));
+  }
+  assert.equal(results[0].banned, undefined, `first search must be a plain decline: ${results[0].message}`);
+  assert.equal(results[1].banned, undefined, `second search must still decline: ${results[1].message}`);
+  assert.equal(results[2].banned, true, `the third failed search must ban the lake: ${results[2].message}`);
+  assert.equal(results[2].declined, true);
+  // _portalPoolBans is the map lavaPoolNear/tryLavaCast filter, so the portal
+  // skips this lake and seekLavaStep owns the next beat.
+  assert.ok(Number(state._portalPoolBans?.["0,3"]) > Date.now(), "the lake is banned in the portal pool map");
+  assert.equal(state._lavaMold, undefined, "no mold may be created on a water-locked lake");
+  assert.equal(harness.events.goto.length, 0, "no dry approach target exists, so no goto is spent");
+  assert.equal(state._lavaMoldLastNoSite.fails, 3, "exactly three failed searches");
+  assert.ok(logs.filter((line) => /\[mold\] no site/.test(line)).length >= 3, `each failed search is diagnosed: ${logs.join(" | ")}`);
+  assert.match(results[2].message, /banned after 3 searches/);
+
+  ctx.gotoBudget = { count: 0, max: 2 };
+  const fourth = await executeLavaMoldStep(harness.bot, ctx, runOptions(pool));
+  assert.equal(fourth.banned, true, "a banned lake is not searched again");
+  assert.match(fourth.message, /is banned — scouting another shore/);
+  assert.equal(state._lavaMoldLastNoSite.fails, 3, "the banned lake is never retried");
 });

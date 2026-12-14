@@ -1642,6 +1642,23 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     }
     return waiting(`lava mold declined: ${why}`, { phase: "portal", reason: "cast-lava-portal-declined" });
   }
+  // m2m2: the mold's own site search exhausted this shore. Three failed searches
+  // ban the lake in the shared _portalPoolBans map, so lavaPoolNear skips it and
+  // seekLavaStep owns the next beat instead of a blind 36-beat retry loop.
+  if (cast.declined) {
+    const why = cast.message || "no valid raycast-proven site";
+    if (cast.banned) {
+      banPool(state, pool, Number(cast.banMs) || 60000);
+      return acted(`lava portal cast: ${why} — rotating the casting pool`, {
+        phase: "portal",
+        reason: "cast-lava-portal-resite",
+      });
+    }
+    return waiting(`lava portal cast declined: ${why}`, {
+      phase: "portal",
+      reason: "cast-lava-portal-declined",
+    });
+  }
   if (cast.hurt) {
     state._lavaMoldPausedUntil = Date.now() + 15000;
     return blocked(`lava mold interrupted by damage: ${cast.message || "hurt"}`, {
