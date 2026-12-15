@@ -1,0 +1,530 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Vec3 } from "vec3";
+import minecraftData from "minecraft-data";
+import pkgPathfinder from "mineflayer-pathfinder";
+import pkgCollect from "mineflayer-collectblock";
+import WorldSync from "prismarine-world/src/worldsync.js";
+import makeBlock from "prismarine-block";
+import { HardcoreSurvival, chooseFood, RecoveryMemory } from "./hardcore-survival.js";
+import { CombatReflex } from "./combat-reflex.js";
+
+function fixture(options={}) {
+  const b = new EventEmitter(), terrain = new Map(), items = [], controls = {};
+  let time = 100;
+  const logs = [];
+  const registry = minecraftData("1.21.1");
+  const place = (x,y,z,name)=>terrain.set(new Vec3(x,y,z).toString(), name);
+  Object.assign(b,{
+    game:{dimension:"overworld"},health:20,food:20,oxygenLevel:20,registry,
+    entity:{position:new Vec3(0.5,64,0.5)},entities:{},tool:{},
+    inventory:{items:()=>items,slots:[]},
+    collectBlock:{movements:{original:true}},
+    pathfinder:{
+      movements:{blocksToAvoid:new Set([7]),maxDropDown:4,allowParkour:true},
+      setGoal(goal){this.goal=goal;},
+      async goto(g) {this.goal=g;b.entity.position = new Vec3(g.x+0.5,g.y,g.z+0.5);}
+    },
+    blockAt(p) {
+      const key = p.toString();
+      const name = terrain.has(key) ? terrain.get(key) : p.y < 64 ? "stone" : "air";
+      if (!name) return null;
+      return {name,position:p,biome:registry.biomesByName.plains,boundingBox:registry.blocksByName[name].boundingBox};
+    },
+    setControlState(k,v) {assert.equal(typeof v,"boolean"); controls[k]=v;},
+    clearControlStates() {for (const k in controls) controls[k]=false;},
+    async look(yaw){this.entity.yaw=yaw;},
+    async dig(target){return target.name;},
+    async equip(item,dest) {
+      if(dest==="hand") b.heldItem=item;
+      else b.inventory.slots[{head:5,torso:6,legs:7,feet:8,"off-hand":45}[dest]]=item;
+    },
+    async consume(){b.food=20;},
+  });
+  const combat = new CombatReflex({bot:b,cfg:{combat:{hardcoreGuard:true}},log:()=>{}});
+  const guard = new HardcoreSurvival({bot:b,combat,now:()=>time,memoryPath:null,log:s=>logs.push(s),...options});
+  const tick = (ms=150)=>{time+=ms;b.emit("physicsTick");};
+  return {b,guard,items,controls,tick,logs,place,combat};
+}
+
+test("real 1.21.1 collectblock cannot replace the safe navigation profile",async()=>{
+  const {b,guard,place}=fixture();
+  const movements = b.pathfinder.movements = new pkgPathfinder.Movements(b);
+  b.collectBlock = new pkgCollect.CollectBlock(b);
+  const old = b.collectBlock.movements, original = b.dig;
+  guard.start();
+  await b.collectBlock.collect([]);
+  assert.equal(movements.maxDropDown,2);
+  assert.equal(movements.allowParkour,false);
+  assert.equal(movements.dontMineUnderFallingBlock,true);
+  assert.equal(movements.dontCreateFlow,true);
+  assert.equal(movements.infiniteLiquidDropdownDistance,false);
+  place(1,63,0,"magma_block");
+  assert.ok(movements.exclusionStep(b.blockAt(new Vec3(1,64,0)))>=100);
+  assert.ok(movements.blocksToAvoid.has(b.registry.blocksByName.powder_snow.id));
+  guard.stop();
+  assert.equal(movements.maxDropDown,4);
+  assert.equal(movements.exclusionAreasStep.length,0);
+  assert.equal(b.collectBlock.movements,old);
+  assert.equal(b.dig,original);
+});
+
+test("digs are blocked over void, unloaded floor, lava and falling gravel but not on a safe stair",async()=>{
+  const {b,guard,place}=fixture();
+  guard.start();
+  const below=b.blockAt(new Vec3(0,63,0));
+  assert.equal(await b.dig(below),"stone");
+  for (const n of ["air",null,"lava","magma_block"]) {
+    place(0,62,0,n);
+    await assert.rejects(b.dig(below),/unsafe dig/);
+  }
+  const adjacent=b.blockAt(new Vec3(1,63,0));
+  place(2,63,0,"lava");
+  await assert.rejects(b.dig(adjacent),/unsafe dig/);
+  place(2,63,0,"stone");
+  place(1,64,0,"gravel");
+  await assert.rejects(b.dig(adjacent),/unsafe dig/);
+  assert.equal(guard.stats().vetoes,6);
+  guard.stop();
+});
+
+test("low air stops path and combat, surfaces, then relinquishes controls",async()=>{
+  const {b,guard,place,tick,controls,combat}=fixture();
+  guard.start(); b.pathfinder.goal={};
+  b.entity.isInWater=true; b.oxygenLevel=12;
+  place(0,65,0,"water");tick();
+  assert.equal(b.pathfinder.goal,null);
+  assert.equal(controls.jump,true);
+  assert.equal(combat.survivalOverride,true);
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.status().emergency,"air");
+  place(0,65,0,"air");tick();
+  assert.equal(controls.jump,false);
+  assert.equal(combat.survivalOverride,false);
+  assert.equal(await guard.beforeStep("wood"),false);
+  assert.equal(guard.stats().rescues,1);
+  guard.stop();
+});
+
+test("visible creeper triggers only a supported route, never toward an unloaded edge",()=>{
+  const {b,guard,tick,controls,place}=fixture();
+  const mob={name:"creeper",position:new Vec3(-2,64,0.5)};
+  guard.start();b.entities={mob};
+  let rayLength;
+  b.world={raycast:(_from,_dir,distance)=>{rayLength=distance;return {name:"stone"};}};
+  tick();
+  assert.ok(rayLength>2.5);
+  assert.equal(guard.status().emergency,null);
+  b.world.raycast=()=>null;
+  for (const y of [62,63,64]) place(1,y,0,null);
+  tick();
+  assert.ok(!controls.forward || Math.abs(b.entity.yaw+Math.PI/2)>0.1);
+  for (const y of [62,63,64]) place(1,y,0,y===64?"air":"stone");
+  tick();
+  assert.equal(controls.forward,true);
+  assert.equal(b.entity.yaw,-Math.PI/2);
+  b.entities={};tick();
+  assert.equal(controls.forward,false);
+  guard.stop();
+});
+
+test("critical lava contact finds the closest loaded exit shore",()=>{
+  const {b,guard,tick,controls,place}=fixture();guard.start();
+  for(let x=-3;x<=3;x++)for(let z=-3;z<=3;z++){
+    place(x,64,z,"lava");place(x,63,z,"lava");
+  }
+  place(0,64,-2,"air"); place(0,63,-2,"stone");
+  b.entity.isInLava=true;
+  tick();
+  assert.equal(guard.status().emergency,"lava");
+  assert.equal(controls.forward,true);
+  assert.equal(controls.jump,true);
+  assert.equal(Math.abs(b.entity.yaw),0);
+  guard.stop();
+});
+
+test("stalled paths are interrupted without interrupting an active dig",()=>{
+  const {b,guard,tick}=fixture();guard.start();
+  const goal = b.pathfinder.goal={};
+  tick();b.targetDigBlock={};tick(10000);assert.equal(b.pathfinder.goal,goal);
+  b.targetDigBlock=null;tick();tick(9010);
+  assert.equal(guard.stats().stalls,1);
+  assert.equal(b.pathfinder.goal,null);
+  guard.stop();
+});
+
+test("API success is not a reward: adapt to failures and reward actual resources",async()=>{
+  const {b,guard,items}=fixture();guard.start();
+  async function fakeSuccess() {
+    assert.equal(await guard.beforeStep("wood"),false);
+    items.push({name:"dirt",count:1});
+    guard.afterStep("wood",{ok:true});
+  }
+  for (let i=0;i<3;i++) await fakeSuccess();
+  assert.equal(guard.status().stalledSteps,3);
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.status().pendingRecovery,"sidestep");
+  await fakeSuccess();
+  assert.deepEqual(guard.stats().experience["wood:sidestep:overworld:plains:open"],{trials:1,wins:0});
+  await fakeSuccess();await fakeSuccess();
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.status().pendingRecovery,"explore");
+  assert.equal(await guard.beforeStep("wood"),false);
+  items.push({name:"spruce_log",count:1});
+  guard.afterStep("wood",{ok:false});
+  assert.deepEqual(guard.stats().experience["wood:explore:overworld:plains:open"],{trials:1,wins:1});
+  assert.equal(guard.status().stalledSteps,0);
+  assert.equal(guard.stats().improvements,1);
+  guard.stop();
+});
+
+test("empty noPath success and bounded navigation timeout do not become progress",async()=>{
+  const {b,guard}=fixture();guard.start();
+  b.pathfinder.goto=async()=>{};
+  assert.equal(await guard.navigate(new Vec3(9,64,0),1),false);
+  b.pathfinder.goto=g=>{b.pathfinder.goal=g;return new Promise(()=>{});};
+  assert.equal(await guard.navigate(new Vec3(9,64,0),1,10),false);
+  assert.equal(b.pathfinder.goal,null);
+  guard.stop();
+});
+
+test("corrupt memory is ignored; useful experience persists without coordinates",t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"recovery-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,"experience.json");
+  fs.writeFileSync(file,"{broken");
+  const m=new RecoveryMemory(file);
+  assert.equal(m.counts.size,0);
+  m.observe("wood","explore",true);
+  m.observe("wood","sidestep",false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,"utf8")),{
+    "wood:explore:unknown:unknown:unknown":{trials:1,wins:1},"wood:sidestep:unknown:unknown:unknown":{trials:1,wins:0}
+  });
+  const reread=new RecoveryMemory(file);
+  assert.ok(reread.score("wood","explore")>reread.score("wood","sidestep"));
+  assert.equal(reread.score("iron","explore"),reread.score("iron","sidestep"));
+});
+
+test("unsafe food is never selected; ordinary meals preserve golden apples and gear is not downgraded",async()=>{
+  const {b,guard,items}=fixture();guard.start();
+  items.push(...["chicken","pufferfish","rotten_flesh","poisonous_potato","spider_eye"].map(name=>({name,count:1})));
+  assert.equal(chooseFood(items,1,7),null);
+  items.push({name:"golden_apple",count:1},{name:"bread",count:1});
+  assert.equal(chooseFood(items,16,15).name,"bread");
+  assert.equal(chooseFood(items,20,4).name,"golden_apple");
+  assert.equal(chooseFood(items,20,19),null);
+  b.food=14;
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.stats().meals,1);
+  items.push({name:"iron_helmet",count:1},{name:"leather_boots",count:1},{name:"shield",count:1});
+  b.inventory.slots[8]={name:"diamond_boots",count:1};
+  assert.equal(await guard.beforeStep("wood"),false);
+  assert.equal(b.inventory.slots[5].name,"iron_helmet");
+  assert.equal(b.inventory.slots[8].name,"diamond_boots");
+  assert.equal(b.inventory.slots[45].name,"shield");
+  guard.stop();
+});
+
+test("death is terminal, no leaked listeners or reactivation on later spawn",async()=>{
+  const {b,guard,tick}=fixture();guard.start();guard.start();
+  assert.equal(b.listenerCount("physicsTick"),1);
+  b.emit("death");b.emit("spawn");guard.start();tick();
+  assert.equal(guard.status().active,false);
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(b.listenerCount("physicsTick"),0);
+  assert.equal(b.listenerCount("death"),0);
+  assert.equal(b.listenerCount("end"),0);
+});
+
+test("long stronghold travel and legitimate use of an eye do not trigger recovery; oscillation does",async()=>{
+  const {b,guard,items}=fixture();guard.start();
+  items.push({name:"ender_eye",count:14});
+  for (let i=0;i<8;i++) {
+    assert.equal(await guard.beforeStep("stronghold"),false);
+    b.entity.position.x+=20;
+    guard.afterStep("stronghold",{ok:true});
+  }
+  assert.equal(guard.status().stalledSteps,0);
+  assert.equal(await guard.beforeStep("stronghold"),false);
+  items[0].count--;
+  guard.afterStep("stronghold",{ok:true});
+  assert.equal(guard.status().stalledSteps,0);
+  for (let i=0;i<3;i++) {
+    assert.equal(await guard.beforeStep("stronghold"),false);
+    b.entity.position.x+=i%2===0 ? -20 : 20;
+    guard.afterStep("stronghold",{ok:true});
+  }
+  assert.equal(guard.status().stalledSteps,3);
+  assert.equal(await guard.beforeStep("stronghold"),true);
+  guard.stop();
+});
+
+test("enclosed shaft opens a safe horizontal pocket without excavating its support",async()=>{
+  const {b,guard,items,place}=fixture();
+  const originalBlockAt=b.blockAt;
+  b.blockAt=p=>({...originalBlockAt(p),diggable:true,canHarvest:()=>true});
+  b.canSeeBlock=b.canDigBlock=()=>true;
+  b.tool.equipForBlock=async()=>{};
+  b.dig=async ({position:p})=>{
+    assert.ok(p.y>=64);
+    place(p.x,p.y,p.z,"air");
+    items.push({name:"cobblestone",count:1});
+  };
+  for (const [x,z] of [[1,0],[0,1],[-1,0],[0,-1]]) {
+    place(x,64,z,"stone");place(x,65,z,"stone");
+  }
+  place(2,64,0,"lava"); // first direction is dangerous
+  guard.start();
+  assert.equal(await guard.recover("stone"),true);
+  assert.equal(b.entity.position.floored().toString(),"(0, 64, 1)");
+  assert.deepEqual(guard.stats().experience["stone:pocket:overworld:plains:confined"],{trials:1,wins:1});
+  assert.equal(items.length,2);
+  guard.stop();
+});
+
+test("a failed pickup that changed height does not earn credit or immediately retry the same item",async()=>{
+  const {b,guard}=fixture();guard.start();
+  b.entities[41]={name:"item",id:41,position:new Vec3(3.2,63,0.2),getDroppedItem:()=>({name:"cobblestone"})};
+  b.pathfinder.goto=async()=>{b.entity.position.y-=1;};
+  await guard.recover("stone");
+  assert.deepEqual(guard.stats().experience["stone:pickup:overworld:plains:open"],{trials:1,wins:0});
+  assert.ok(!guard.options("stone").some(o=>o.action==="pickup"));
+  guard.stop();
+});
+
+test("transfer is opt-in and limited to valid aggregate counts for an exact matching context",t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"hardcore-learning-"));
+  const old=process.env.HARDCORE_MEMORY_DIR;
+  t.after(()=>{
+    if (old===undefined) delete process.env.HARDCORE_MEMORY_DIR;
+    else process.env.HARDCORE_MEMORY_DIR=old;
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const ctx="overworld:plains:open";
+  delete process.env.HARDCORE_MEMORY_DIR;
+  const cold=new RecoveryMemory();
+  cold.observe("wood","explore",true,ctx);
+  assert.equal(new RecoveryMemory().counts.size,0);
+
+  process.env.HARDCORE_MEMORY_DIR=dir;
+  fs.writeFileSync(path.join(dir,"hardcore-recovery.json"),JSON.stringify({"wood:sidestep":{trials:99,wins:99}}));
+  const memory=new RecoveryMemory();
+  assert.equal(memory.counts.size,0);
+  memory.observe("wood","explore",true,ctx);
+  memory.observe("wood","sidestep",false,ctx);
+  memory.observe("wood","sidestep",true,"overworld:plains:35,64,15");
+  memory.observe("wood","sidestep",true,"overworld:server_secret:open");
+  const file=path.join(dir,"hardcore-recovery-v2.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,"utf8")),{
+    "wood:explore:overworld:plains:open":{trials:1,wins:1},
+    "wood:sidestep:overworld:plains:open":{trials:1,wins:0}
+  });
+  const {b,guard}=fixture({memoryPath:undefined});
+  guard.start();
+  assert.equal(guard.stats().transfer,true);
+  assert.equal(guard.options("wood")[0].action,"explore");
+  b.game.dimension="the_nether";
+  assert.equal(guard.options("wood")[0].action,"sidestep");
+  b.game.dimension="overworld"; b.food=6;
+  assert.equal(guard.options("wood")[0].action,"sidestep");
+  b.food=20;
+  const blockAt=b.blockAt;
+  b.blockAt=p=>({...blockAt(p),biome:b.registry.biomesByName.desert});
+  assert.equal(guard.options("wood")[0].action,"sidestep");
+  guard.stop();
+
+  delete process.env.HARDCORE_MEMORY_DIR;
+  const isolated=fixture({memoryPath:undefined}).guard;
+  assert.equal(isolated.stats().transfer,false);
+  assert.deepEqual(isolated.stats().experience,{});
+});
+
+test("an interrupted attempt is censored, but a death records failed recovery",async()=>{
+  for (const reason of ["death","end"]) {
+    const {b,guard}=fixture();guard.start();
+    await guard.recover("wood");
+    assert.equal(guard.status().pendingRecovery,"sidestep");
+    b.emit(reason);
+    const outcome=guard.stats().experience["wood:sidestep:overworld:plains:open"];
+    assert.deepEqual(outcome,reason==="death" ? {trials:1,wins:0} : undefined);
+  }
+});
+
+test("food recovery measures the edible pickup in inventory rather than the navigation callback", async()=>{
+  const {b,guard,items}=fixture();guard.start();
+  b.entities[32]={name:"item",id:32,position:new Vec3(1,64,0),getDroppedItem:()=>({name:"bread"})};
+  const go=b.pathfinder.goto.bind(b.pathfinder);
+  b.pathfinder.goto=async g=>{
+    await go(g);
+    items.push({name:"bread",count:3});
+    delete b.entities[32];
+  };
+  assert.equal(await guard.beforeStep("stone"),true);
+  assert.equal(guard.stats().forages,1);
+  assert.equal(guard.stats().foodGained,15);
+  assert.equal(await guard.beforeStep("stone"),false);
+  guard.stop();
+});
+
+test("real raycast rejects hidden hostiles and disengages when they pass behind terrain",async()=>{
+  const {b,guard,place,combat}=fixture();guard.start();
+  const Block=makeBlock(b.registry);
+  b.world=new WorldSync();
+  b.world.getBlock=p=>{
+    const point=p.floored();
+    const name=b.blockAt(point).name;
+    const block=Block.fromStateId(b.registry.blocksByName[name].defaultState,0);
+    block.position=point;
+    return block;
+  };
+  const enemy={id:6,name:"zombie",kind:"Hostile mobs",height:1.9,position:new Vec3(4.5,64,0.5)};
+  b.entities[6]=enemy;
+  place(3,65,0,"stone");
+  assert.equal(combat.engage(),false);
+  place(3,65,0,"air");
+  assert.equal(combat.engage(),true);
+  b.pathfinder.goal={entity:enemy};
+  place(3,65,0,"stone");
+  await combat._tick();
+  assert.equal(combat.getStats().lockedId,null);
+  assert.equal(b.pathfinder.goal,null);
+  guard.stop();
+});
+
+test("full hunger bar is not a food supply: collect visible provisions while gathering wood",async()=>{
+  const {b,guard,items,tick}=fixture();guard.start();
+  const drop=(id,name)=>({name:"item",id,position:new Vec3(1.5,64,0.5),getDroppedItem:()=>({name})});
+  b.entities[32]=drop(32,"bread");
+  assert.equal(b.food,20);
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.stats().forages,1);
+  assert.equal(guard.stats().successfulForages,0);
+  assert.equal(guard.status().foodPoints,0);
+  // The previous item is still visible but on cooldown. Try a new item.
+  tick(3100);
+  b.entities[33]=drop(33,"beef");
+  const go=b.pathfinder.goto.bind(b.pathfinder);
+  b.pathfinder.goto=async goal=>{
+    await go(goal);
+    items.push({name:"beef",count:4});
+    delete b.entities[33];
+  };
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(guard.stats().successfulForages,1);
+  assert.equal(guard.status().foodPoints,12);
+  assert.equal(guard.stats().foodGained,12);
+  assert.equal(await guard.beforeStep("wood"),false);
+  guard.stop();
+});
+
+test("run06 hunger regression: no edible stock at 16 points requests supply, not a cheap unsafe meal",async()=>{
+  const {b,guard,items}=fixture();guard.start();
+  items.push({name:"rotten_flesh",count:16},{name:"chicken",count:6});
+  b.food=16;
+  assert.equal(await guard.beforeStep("iron"),false);
+  assert.equal(guard.status().needsFood,true);
+  assert.equal(guard.stats().meals,0);
+  items.push({name:"bread",count:2});
+  assert.equal(await guard.beforeStep("iron"),true);
+  assert.equal(guard.stats().meals,1);
+  assert.equal(guard.status().needsFood,false);
+  guard.stop();
+});
+
+test("request a reserve only before committing a portal; do not abandon a partial frame or interfere with water collection",async()=>{
+  const state={};
+  const {b,guard,items}=fixture({state});guard.start();
+  items.push({name:"diamond_pickaxe",count:1},{name:"flint_and_steel",count:1},
+    {name:"obsidian",count:9},{name:"rotten_flesh",count:20});
+  assert.equal(await guard.beforeStep("portal"),false);
+  assert.equal(guard.status().needsFood,false);
+  items.push({name:"obsidian",count:1});
+  assert.equal(guard.status().needsFood,true);
+  assert.equal(guard.status().needsProvisions,true);
+  state.frame={};
+  assert.equal(guard.status().needsFood,false);
+  delete state.frame;
+  state.portal=new Vec3(4,64,1);
+  assert.equal(guard.status().needsFood,false);
+  delete state.portal;
+  b.game.dimension="the_nether";
+  assert.equal(guard.status().needsFood,false);
+  b.game.dimension="overworld";
+  items.push({name:"bread",count:3});
+  assert.equal(guard.status().foodPoints,15);
+  assert.equal(guard.status().needsFood,false);
+  guard.stop();
+});
+
+test("a stale crop target is rechecked after approach, not broken as a different block",async()=>{
+  const {b,guard,place}=fixture();
+  const p=new Vec3(2,64,1);
+  const at=b.blockAt;
+  let digs=0;
+  place(2,64,1,"carrots");
+  b.findBlocks=()=>[p];
+  b.canSeeBlock=b.canDigBlock=()=>true;
+  b.blockAt=q=>({...at(q),getProperties:()=>({age:7})});
+  b.dig=async()=>{digs++;};
+  b.pathfinder.goto=async goal=>{
+    b.entity.position=p.clone();
+    place(2,64,1,"crafting_table");
+  };
+  guard.start();
+  assert.equal(await guard.beforeStep("wood"),true);
+  assert.equal(digs,0);
+  assert.equal(guard.stats().successfulForages,0);
+  guard.stop();
+});
+
+test("a creeper outranks an earlier zombie but the escape still avoids running into that zombie",()=>{
+  const {b,guard,controls,tick}=fixture();guard.start();
+  b.health=10;
+  b.entities={
+    a:{name:"zombie",position:new Vec3(2.5,64,0.5)},
+    b:{name:"creeper",position:new Vec3(-2,64,0.5)}
+  };
+  tick();
+  assert.equal(guard.status().emergency,"creeper");
+  assert.equal(controls.forward,true);
+  assert.ok(Math.abs(Math.sin(b.entity.yaw))<0.0001);
+  delete b.entities.b;
+  b.entities.a.name="piglin_brute";
+  tick();
+  assert.equal(guard.status().emergency,"piglin_brute");
+  assert.equal(b.entity.yaw,Math.PI/2);
+  b.entities={};
+  tick();
+  assert.equal(controls.forward,false);
+  guard.stop();
+});
+
+test("trapped by a visible creeper: stop digging, face it, hold the offhand shield once, release on clearance",()=>{
+  const {b,guard,place,tick,controls,combat}=fixture();guard.start();
+  for (const [x,z] of [[1,0],[0,1],[0,-1]]) for(const y of [64,65]) place(x,y,z,"stone");
+  const operations=[];
+  b.inventory.slots[45]={name:"shield"};
+  b.activateItem=off=>operations.push(["shield",off]);
+  b.deactivateItem=()=>operations.push(["release"]);
+  b.targetDigBlock={};
+  b.stopDigging=()=>{b.targetDigBlock=null;};
+  b.pathfinder.goal={};
+  b.entities={c:{name:"creeper",position:new Vec3(-1.5,64,0.5)}};
+  tick();tick();
+  assert.equal(guard.status().emergency,"creeper");
+  assert.equal(b.pathfinder.goal,null);
+  assert.equal(b.targetDigBlock,null);
+  assert.equal(b.entity.yaw,Math.PI/2);
+  assert.equal(combat.survivalOverride,true);
+  assert.ok(!controls.forward);
+  assert.equal(guard.stats().shieldHolds,1);
+  b.entities={};
+  tick();
+  assert.deepEqual(operations,[["shield",true],["release"]]);
+  assert.equal(combat.survivalOverride,false);
+  guard.stop();
+});
