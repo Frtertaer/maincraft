@@ -2202,3 +2202,225 @@ test("m2m6 pathfinder timeout: stair local fallback and alternate shore stand co
   assert.equal(logs.some((line) => /expected=undefined/.test(line)), false, `expected=undefined must never be logged: ${logs.join(" | ")}`);
   assert.ok(maxGotos <= 2 && maxBudget <= 2, `goto budget stayed <=2 per beat (events=${maxGotos}, budget=${maxBudget})`);
 });
+
+// ---------------------------------------------------------------------------
+// m2m8: run #18V forensics — two crafted obsidians then an endless
+// "repositioned for a lava scoop" at (107,62,189). Scooping must select the
+// live source + dry shore pair dynamically, ban a stationary pair within two
+// beats, and never scoop the flowing-lava / brow-blocked decoys.
+// ---------------------------------------------------------------------------
+
+const LAVA_FLOW_STATE = registry.blocksByName.lava.minStateId + 1;
+
+function liveLakeSources(world) {
+  const out = [];
+  for (let x = 96; x <= 114; x += 1) {
+    for (let z = 178; z <= 196; z += 1) {
+      for (let y = 58; y <= 63; y += 1) {
+        const b = world.getBlock(new Vec3(x, y, z));
+        if (!b) continue;
+        const level = Number(b.getProperties?.().level ?? b.metadata ?? 1);
+        if (b.name === "lava" && level === 0) out.push({ x, y, z });
+      }
+    }
+  }
+  return out;
+}
+
+test("m2m8 #18V: two nearest sources at 107,62,189 gone/flowing — no stationary scoop loop, switches dry shore, 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  // #18V staging: dry stand cell (107,62,189) with the floor surfaced,
+  // the two nearest sources gone (air) / flowing lava (metadata > 0), and
+  // the depleted shore converted to flowing lava so only live sources out of
+  // direct reach remain near the stuck spot.
+  setBlock(world, 107, 61, 189, registry.blocksByName.stone.defaultState);
+  setAir(world, 106, 61, 189);
+  setBlock(world, 107, 61, 188, LAVA_FLOW_STATE);
+  const stuckEye = new Vec3(107.92, 63.62, 189.92);
+  for (const s of liveLakeSources(world)) {
+    const d = new Vec3(s.x + 0.5, s.y + 0.5, s.z + 0.5).distanceTo(stuckEye);
+    if (d <= 4.01) setBlock(world, s.x, s.y, s.z, LAVA_FLOW_STATE);
+  }
+  setBlock(world, 105, 61, 187, LAVA);
+  assert.equal(blockName(world, 106, 61, 189), "air", "first nearest source is gone");
+  assert.equal(blockProps(world, 107, 61, 188).level, "1", "second nearest source is flowing lava (metadata > 0)");
+  const live = liveLakeSources(world);
+  assert.ok(live.length >= 25, `the real lake still has live sources: ${live.length}`);
+  const pool = { key: "13,24", pos: { x: 107, y: 61, z: 188 }, count: live.length, sources: live };
+  const site = { ox: 108, oy: 67, oz: 178, axis: "z", front: 1 };
+  state._lavaMold = createMoldState(site, pool);
+  assert.ok(state._lavaMold, "the #18V platform state exists");
+
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  let staged = false;
+  let repositions = 0;
+  let consecutive = 0;
+  let maxConsecutive = 0;
+  let finalMold = null;
+  try {
+    const { last } = await driveRealChunkMold(env, ctx, pool, {
+      onCall: (call) => {
+        const message = String(call?.message || "");
+        if (/repositioned for a lava scoop/.test(message)) {
+          repositions += 1;
+          consecutive += 1;
+          maxConsecutive = Math.max(maxConsecutive, consecutive);
+        } else if (/scooped lava/.test(message)) {
+          consecutive = 0;
+        }
+        if (!staged && state._lavaMold?.i === 3 && (state._lavaMold?.pit || 0) === 0) {
+          staged = true;
+          bot.entity.position.set(107.92, 62, 189.92);
+        }
+        if (call?.lit) finalMold = call.mold;
+      },
+    });
+    assert.ok(staged, "the cast reached the first scoop with the #18V trap armed at 107,62,189");
+    assert.ok(last?.lit, `the #18V cast must finish: ${last?.message}`);
+    assert.ok(repositions >= 1, "the engine repositioned for a lava scoop along the dry shore");
+    assert.ok(maxConsecutive <= 2, `no more than 2 consecutive 'repositioned' steps: saw ${maxConsecutive}`);
+    assert.ok(
+      Object.keys(state._lavaScoopBan || {}).some((k) => k === "stand:107,62,189" || k.endsWith(">107,62,189")),
+      `the stationary stand at 107,62,189 was banned: ${JSON.stringify(state._lavaScoopBan || {})}`
+    );
+    assert.equal(Number(finalMold?.wet), 10, "10 water caps");
+    assert.equal(Number(finalMold?.pit), 10, "10 real lava scoops");
+    assert.ok(finalMold?.scooped?.length === 10, "10 distinct source cells scooped");
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+    assert.equal(bot.health, 20, "no damage or death on the real terrain");
+    assert.equal(blockName(world, 107, 61, 188), "lava", "the flowing decoy stays");
+    assert.equal(blockProps(world, 107, 61, 188).level, "1", "the flowing decoy is still metadata > 0");
+    verifyFullFrame(env, finalMold);
+    assert.equal(logs.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics: ${logs.join(" | ")}`);
+  } finally {
+    tracker.detach();
+  }
+});
+
+test("m2m8 brow-blocked shore + flowing decoy + missed lava_bucket: ban within 2 attempts, switch shore, cast obsidian, 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  // Real west shore cells: A=(100,62,185) is brow-blocked, B=(100,62,184)
+  // is the good stand, START=(100,62,186). A solid brow at (101,62,185) blocks
+  // the ray from A/START to S1=(101,61,184); B still sees S1 and S2.
+  // D=(100,61,183) is flowing lava (metadata > 0) and must never be scooped.
+  const A = { x: 100, y: 62, z: 185 };
+  const B = { x: 100, y: 62, z: 184 };
+  const START = { x: 100, y: 62, z: 186 };
+  const S1 = "101,61,184";
+  const S2 = "102,61,182";
+  const D = "100,61,183";
+  setBlock(world, 101, 62, 185, registry.blocksByName.stone.defaultState);
+  setBlock(world, 100, 61, 183, LAVA_FLOW_STATE);
+  const eyes = [A, B, START].map((c) => new Vec3(c.x + 0.5, c.y + 1.62, c.z + 0.5));
+  for (const s of liveLakeSources(world)) {
+    const key = `${s.x},${s.y},${s.z}`;
+    if (key === S1 || key === S2) continue;
+    const c = new Vec3(s.x + 0.5, s.y + 0.5, s.z + 0.5);
+    if (eyes.some((eye) => eye.distanceTo(c) <= 4.2)) setBlock(world, s.x, s.y, s.z, LAVA_FLOW_STATE);
+  }
+  assert.equal(blockName(world, 101, 61, 184), "lava", "S1 is a real live source");
+  assert.equal(blockProps(world, 101, 61, 184).level, "0", "S1 metadata is 0");
+  assert.equal(blockName(world, 102, 61, 182), "lava", "S2 is a real live source");
+  assert.equal(blockProps(world, 102, 61, 182).level, "0", "S2 metadata is 0");
+  assert.equal(blockName(world, 100, 61, 183), "lava", "decoy is lava");
+  assert.equal(blockProps(world, 100, 61, 183).level, "1", "decoy metadata > 0");
+  const live = liveLakeSources(world);
+  const pool = { key: "13,23", pos: { x: 105, y: 61, z: 184 }, count: live.length, sources: live };
+  const site = { ox: 108, oy: 67, oz: 178, axis: "z", front: 1 };
+  state._lavaMold = createMoldState(site, pool);
+
+  const looks = [];
+  const origLook = bot.lookAt;
+  bot.lookAt = async (point, force) => {
+    looks.push({ x: Number(point.x), y: Number(point.y), z: Number(point.z) });
+    return origLook(point, force);
+  };
+  let aimedDecoy = 0;
+  let badSourceAttempts = 0;
+  const origActivate = bot.activateItem;
+  bot.activateItem = async () => {
+    if (bot.held === "bucket") {
+      const last = looks[looks.length - 1];
+      if (last) {
+        const cx = Math.floor(last.x), cy = Math.floor(last.y), cz = Math.floor(last.z);
+        if (`${cx},${cy},${cz}` === D) aimedDecoy += 1;
+        if (`${cx},${cy},${cz}` === S1) {
+          badSourceAttempts += 1;
+          return; // Paper window update lost: no lava_bucket, no block change
+        }
+      }
+    }
+    return origActivate();
+  };
+
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  let staged = false;
+  let finalMold = null;
+  let finalScooped = [];
+  try {
+    const { last } = await driveRealChunkMold(env, ctx, pool, {
+      onCall: (call) => {
+        if (!staged && state._lavaMold?.i === 3 && (state._lavaMold?.pit || 0) === 0) {
+          staged = true;
+          bot.entity.position.set(START.x + 0.5, START.y, START.z + 0.5);
+        }
+        if (call?.lit) {
+          finalMold = call.mold;
+          finalScooped = [...(call.scooped || [])];
+        }
+      },
+    });
+    assert.ok(staged, "the cast reached the first scoop on the west shore");
+    assert.ok(last?.lit, `the hostile-shore cast must finish: ${last?.message}`);
+    assert.ok(badSourceAttempts >= 1 && badSourceAttempts <= 2, `bad source activate attempts stayed within 2: ${badSourceAttempts}`);
+    assert.equal(blockName(world, 101, 61, 184), "lava", "S1 was never scooped");
+    assert.equal(blockProps(world, 101, 61, 184).level, "0", "S1 remains a live source");
+    assert.equal(finalScooped.includes(S1), false, "S1 is not in the scoop log");
+    assert.ok(finalScooped.includes(S2), `the engine switched to S2 and got lava_bucket: ${JSON.stringify(finalScooped)}`);
+    assert.equal(aimedDecoy, 0, "the flowing-lava decoy (metadata > 0) was never aimed");
+    assert.equal(blockName(world, 100, 61, 183), "lava", "decoy block untouched");
+    assert.equal(blockProps(world, 100, 61, 183).level, "1", "decoy stays metadata > 0");
+    assert.equal(
+      env.events.goto.some((g) => Number(g.x) === A.x && Number(g.y) === A.y && Number(g.z) === A.z),
+      false,
+      `the brow-blocked stand A was never targeted: ${JSON.stringify(env.events.goto.filter((g) => Number(g.y) === A.y))}`
+    );
+    assert.equal(
+      Object.keys(state._lavaScoopBan || {}).some((k) => k.includes("100,62,185")),
+      false,
+      `no ban was needed for the brow-blocked stand A: ${JSON.stringify(state._lavaScoopBan || {})}`
+    );
+    assert.ok(
+      Number(state._lavaScoopBan?.[`src:${S1}`]) > Date.now() || Object.keys(state._lavaScoopBan || {}).some((k) => k.startsWith(`pair:${S1}>`)),
+      `S1 was banned after the missed lava_bucket: ${JSON.stringify(state._lavaScoopBan || {})}`
+    );
+    assert.equal(Number(finalMold?.wet), 10, "10 water caps");
+    assert.equal(Number(finalMold?.pit), 10, "10 real lava scoops");
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+    assert.equal(bot.health, 20, "no damage or death on the real terrain");
+    verifyFullFrame(env, finalMold);
+    assert.equal(logs.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics: ${logs.join(" | ")}`);
+  } finally {
+    tracker.detach();
+  }
+});

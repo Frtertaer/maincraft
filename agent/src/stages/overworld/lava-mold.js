@@ -630,6 +630,9 @@ export const MOLD_POOL_BAN_MS = 5 * 60 * 1000;
 // picks a different pad instead of feeding the planner the same idle route.
 export const MOLD_IDLE_ESCALATE = 3;
 const MOLD_SHORE_SCOOP_REACH = 4.2;
+const MOLD_SCOOP_STAND_REACH = 4.0;
+const MOLD_SCOOP_VERIFY_REACH = 4.0;
+const MOLD_SCOOP_BAN_MS = 120 * 1000;
 const MOLD_PREP_RADIUS = 5;
 const MOLD_GRADE_CLEAR_RE = /^(dirt|coarse_dirt|rooted_dirt|podzol|grass_block|stone|cobblestone|granite|diorite|andesite|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
 const MOLD_NATURAL_WALL_RE = /^(stone|dirt|grass_block|cobblestone|andesite|diorite|granite)$/;
@@ -934,10 +937,19 @@ function moldWaterSource(block) {
   return normalizeName(block?.name) === "water" && moldWaterLevel(block) === 0;
 }
 
+function moldLavaSource(block) {
+  if (!block || normalizeName(block.name) !== "lava") return false;
+  if (block.metadata != null && Number.isFinite(Number(block.metadata)) && Number(block.metadata) !== 0) return false;
+  const props = block.stateProperties || (typeof block.getProperties === "function" ? block.getProperties() : null);
+  if (props && props.level != null) return Number(props.level) === 0;
+  if (block.metadata != null && Number.isFinite(Number(block.metadata))) return Number(block.metadata) === 0;
+  return isLavaSource(block);
+}
+
 function moldSourceKind(block) {
   if (!block) return null;
   const name = normalizeName(block.name);
-  if (name === "lava" && isLavaSource(block)) return "lava";
+  if (moldLavaSource(block)) return "lava";
   if (name === "water" && moldWaterLevel(block) === 0) return "water";
   return null;
 }
@@ -1608,43 +1620,46 @@ function moldSpendGoto(ctx) {
   return true;
 }
 
-function moldShoreKey(cell) {
-  return `${Math.floor(Number(cell?.x))},${Math.floor(Number(cell?.y))},${Math.floor(Number(cell?.z))}`;
+function moldScoopBans(state) {
+  if (!state || typeof state !== "object") return {};
+  if (!state._lavaScoopBan || typeof state._lavaScoopBan !== "object") state._lavaScoopBan = {};
+  const bans = state._lavaScoopBan;
+  const now = Date.now();
+  for (const [key, until] of Object.entries(bans)) {
+    if (!(Number(until) > now)) delete bans[key];
+  }
+  return bans;
 }
-function moldShoreCache(mold) {
-  if (!mold || typeof mold !== "object") return { stand: null, entry: null, fails: {} };
-  if (!mold.shoreCache || typeof mold.shoreCache !== "object") mold.shoreCache = { stand: null, entry: null, fails: {} };
-  if (!mold.shoreCache.fails || typeof mold.shoreCache.fails !== "object") mold.shoreCache.fails = {};
-  return mold.shoreCache;
+function moldScoopBanned(state, srcKey, standKey) {
+  const bans = moldScoopBans(state);
+  const now = Date.now();
+  if (srcKey && Number(bans[`src:${srcKey}`]) > now) return true;
+  if (standKey && Number(bans[`stand:${standKey}`]) > now) return true;
+  return !!(srcKey && standKey && Number(bans[`pair:${srcKey}>${standKey}`]) > now);
 }
-function moldShoreFailed(mold, cell) {
-  const cache = moldShoreCache(mold);
-  return (Number(cache.fails[moldShoreKey(cell)]) || 0) >= 2;
+function moldBanLavaScoop(state, srcKey, standKey, { sourceToo = false, standToo = false, ttl = MOLD_SCOOP_BAN_MS } = {}) {
+  const bans = moldScoopBans(state);
+  const until = Date.now() + Math.max(1000, Number(ttl) || MOLD_SCOOP_BAN_MS);
+  if (srcKey && standKey) bans[`pair:${srcKey}>${standKey}`] = until;
+  if (standToo && standKey) bans[`stand:${standKey}`] = until;
+  if (sourceToo && srcKey) bans[`src:${srcKey}`] = until;
+  return until;
 }
-function moldNoteShoreFailure(mold, cell) {
-  if (!mold || !cell) return;
-  const cache = moldShoreCache(mold);
-  const key = moldShoreKey(cell);
-  cache.fails[key] = (Number(cache.fails[key]) || 0) + 1;
-  if (cache.stand && moldShoreKey(cache.stand) === key) cache.stand = null;
-}
-function moldNoteShoreSuccess(mold, cell) {
-  if (!mold || !cell) return;
-  const cache = moldShoreCache(mold);
-  const key = moldShoreKey(cell);
-  delete cache.fails[key];
-  cache.stand = { x: Math.floor(Number(cell.x)), y: Math.floor(Number(cell.y)), z: Math.floor(Number(cell.z)) };
+function moldNoteScoopFail(mold, key) {
+  if (!mold || typeof mold !== "object") return 0;
+  if (!mold.scoopFails || typeof mold.scoopFails !== "object") mold.scoopFails = {};
+  mold.scoopFails[key] = (Number(mold.scoopFails[key]) || 0) + 1;
+  return mold.scoopFails[key];
 }
 
 function moldStairEntry(bot, mold) {
   if (!mold) return null;
-  const cache = moldShoreCache(mold);
-  if (cache.entry && moldLocalDestSafe(bot, cache.entry)) return cache.entry;
-  cache.entry = null;
+  if (mold.entry && moldLocalDestSafe(bot, mold.entry)) return mold.entry;
+  mold.entry = null;
   const stances = moldStanceCandidates(mold, { planned: false, bot }).filter((s) => s.kind === "ground" || s.kind === "stair");
   if (!stances.length) return null;
   const pick = stances.find((s) => s.kind === "ground") || stances.find((s) => s.u === 0) || stances[0];
-  cache.entry = {
+  mold.entry = {
     x: pick.x,
     y: pick.y,
     z: pick.z,
@@ -1653,7 +1668,7 @@ function moldStairEntry(bot, mold) {
     range: 1.0,
     tol: 1.0,
   };
-  return cache.entry;
+  return mold.entry;
 }
 
 function moldLocalDestSafe(bot, stance) {
@@ -1755,127 +1770,285 @@ async function moldGoto(bot, ctx, stance, move) {
   return { ok: true, moved: true };
 }
 
-// A terrace mold cannot always see the lake. The scoop may be made from any dry
-// shore stance within 4.2m of a live source; the pour returns to the stair on
-// the next beat. A verified stand is cached, and a stand that produced two
-// failed gos is skipped for the next dry cell around the same lake.
-async function moldShoreScoopChoice(bot, mold, used) {
-  const sources = Array.isArray(mold?.pool?.sources) ? mold.pool.sources : [];
-  const stances = moldShoreStances(bot, mold.pool);
-  if (!stances.length) return null;
-  const me = bot?.entity?.position;
-  const cache = moldShoreCache(mold);
-  const ordered = [...stances]
-    .filter((shore) => !moldShoreFailed(mold, shore))
-    .sort((a, b) => {
-      const da = me ? Math.hypot(Number(me.x) - (a.x + 0.5), Number(me.z) - (a.z + 0.5)) : a.d;
-      const db = me ? Math.hypot(Number(me.x) - (b.x + 0.5), Number(me.z) - (b.z + 0.5)) : b.d;
-      return da - db;
-    });
-  if (cache.stand && !moldShoreFailed(mold, cache.stand)) {
-    const key = moldShoreKey(cache.stand);
-    const idx = ordered.findIndex((s) => moldShoreKey(s) === key);
-    if (idx > 0) ordered.unshift(ordered.splice(idx, 1)[0]);
-    else if (idx < 0 && surfaceStandable(bot, cache.stand.x, cache.stand.y, cache.stand.z) && surfaceCliffFree(bot, cache.stand.x, cache.stand.y, cache.stand.z)) {
-      ordered.unshift({ x: cache.stand.x, y: cache.stand.y, z: cache.stand.z, d: 1 });
+// Scooping is chosen dynamically from the live lava state: every remaining
+// source (lava + metadata/level 0) is paired with any dry, safe stand on the
+// lake perimeter whose 3D eye ray reaches it within 4.0m without a solid brow
+// in the way. Bad pairs are banned for 120s instead of pinning one shore cell.
+function moldLiveLavaSources(bot, mold) {
+  const base = (Array.isArray(mold?.pool?.sources) ? mold.pool.sources : []).map(posOf).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const p of base) {
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        if (Math.hypot(dx, dz) > 2.5) continue;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          const x = p.x + dx, y = p.y + dy, z = p.z + dz;
+          const key = `${x},${y},${z}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!moldLavaSource(blockAt(bot, x, y, z))) continue;
+          out.push({ x, y, z, key });
+        }
+      }
     }
   }
-  for (const shore of ordered.slice(0, 40)) {
-    const eye = new Vec3(shore.x + 0.5, shore.y + MOLD_EYE_HEIGHT, shore.z + 0.5);
-    for (const source of sources) {
-      const p = posOf(source);
-      if (!p || used.has(moldCellKeyOf(p))) continue;
-      if (!isLavaSource(blockAt(bot, p.x, p.y, p.z))) continue;
-      const d = moldCenter(p).distanceTo(eye);
-      if (!(d <= MOLD_SHORE_SCOOP_REACH + 0.001)) continue;
-      if (!(await moldRayClearToCell(bot, eye, p))) continue;
-      if (!moldFluidRayReaches(bot, eye, p, d)) continue;
-      const stance = {
-        x: shore.x + 0.5,
-        y: shore.y,
-        z: shore.z + 0.5,
-        kind: "shore",
-        shoreKey: moldShoreKey(shore),
-        range: 1.2,
-        tol: 1.35,
-      };
-      return { p, shore, stance };
+  return out;
+}
+
+function moldDryShoreStands(bot, poolSources) {
+  const seen = new Set();
+  const out = [];
+  for (const s of poolSources) {
+    for (let dx = -SHORE_SEARCH_RADIUS; dx <= SHORE_SEARCH_RADIUS; dx += 1) {
+      for (let dz = -SHORE_SEARCH_RADIUS; dz <= SHORE_SEARCH_RADIUS; dz += 1) {
+        if (Math.hypot(dx, dz) > SHORE_SEARCH_RADIUS + 0.5) continue;
+        for (const dy of [-1, 0, 1, 2, 3]) {
+          const x = s.x + dx, y = s.y + dy, z = s.z + dz;
+          const key = `${x},${y},${z}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!moldLocalDestSafe(bot, { x, y, z })) continue;
+          out.push({ x, y, z, key, eye: new Vec3(x + 0.5, y + MOLD_EYE_HEIGHT, z + 0.5) });
+        }
+      }
     }
   }
-  return null;
+  return out;
+}
+
+function moldLavaRayBlocked(bot, eye, src) {
+  const dx = src.x + 0.5 - eye.x, dy = src.y + 0.5 - eye.y, dz = src.z + 0.5 - eye.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (!(len > 0.05)) return true;
+  const steps = Math.max(4, Math.ceil(len * 10));
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const x = Math.floor(eye.x + dx * t), y = Math.floor(eye.y + dy * t), z = Math.floor(eye.z + dz * t);
+    if (x === src.x && y === src.y && z === src.z) return false;
+    const b = blockAt(bot, x, y, z);
+    if (!b || moldCellIsSolid(b)) return true;
+  }
+  return false;
+}
+
+async function moldLavaAimOk(bot, eye, src, maxDist) {
+  const center = moldCenter(src);
+  const distance = center.distanceTo(eye);
+  if (!(distance <= maxDist + 0.001)) return { ok: false, distance };
+  if (moldLavaRayBlocked(bot, eye, src)) return { ok: false, distance, why: "brow" };
+  const hit = await moldWorldRaycast(bot, eye, center.clone().subtract(eye).scale(1 / distance), Math.max(0.05, distance - 0.05));
+  if (hit && moldCellIsSolid(hit)) return { ok: false, distance, why: "solid ray" };
+  if (!moldFluidRayReaches(bot, eye, src, distance)) return { ok: false, distance, why: "fluid order" };
+  return { ok: true, distance };
+}
+
+function moldSourceHasStand(state, src, stands) {
+  return stands.some((s) => !moldScoopBanned(state, src.key, s.key)
+    && moldCenter(src).distanceTo(s.eye) <= MOLD_SCOOP_STAND_REACH + 0.001);
+}
+
+async function moldScoopLavaOnce(bot, ctx, options, cell) {
+  const equip = await ensureMoldItemEquipped(bot, new Set(["bucket"]), ["bucket"], { ctx, options });
+  if (!equip.ok || equip.held !== "bucket") return { ok: false, why: "empty bucket missing for the lava scoop" };
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    if (moldCount(bot, "bucket") <= 0) {
+      const again = await ensureMoldItemEquipped(bot, new Set(["bucket"]), ["bucket"], { ctx, options });
+      if (!again.ok || again.held !== "bucket") return { ok: false, why: "empty bucket missing for the lava scoop" };
+    }
+    const aim = await moldAimFluidSource(bot, cell, { reach: MOLD_SCOOP_REACH });
+    if (!aim.ok) return { ok: false, aim: true, why: `lava scoop aim: ${aim.why}` };
+    await moldSleep(ctx, options, Number(options?.aimSettleMs) || 90);
+    if (!(await moldActivate(bot))) return { ok: false, aim: true, why: "lava scoop activate failed" };
+    const got = await moldAwaitItem(bot, "lava_bucket", ctx, options, 350, 50);
+    if (got && moldCount(bot, "lava_bucket") > 0) return { ok: true };
+  }
+  return { ok: false, noItem: true, why: "lava_bucket not confirmed after scoop" };
+}
+
+function moldScaffoldScoopSpots(bot, live, used) {
+  const out = [];
+  for (const src of live) {
+    if (used.has(src.key)) continue;
+    for (let dx = -4; dx <= 4; dx += 1) {
+      for (let dz = -4; dz <= 4; dz += 1) {
+        if (Math.hypot(dx, dz) > 4.5) continue;
+        for (let dy = 0; dy <= 3; dy += 1) {
+          const c = { x: src.x + dx, y: src.y + dy, z: src.z + dz };
+          const b = blockAt(bot, c.x, c.y, c.z);
+          if (!b || (!moldAir(b) && !moldSoft(b)) || moldFluid(b) || moldHot(b)) continue;
+          const foot = blockAt(bot, c.x, c.y + 1, c.z);
+          const head = blockAt(bot, c.x, c.y + 2, c.z);
+          if (!foot || !head || foot.boundingBox === "block" || head.boundingBox === "block") continue;
+          if (moldFluid(foot) || moldHot(foot) || moldFluid(head) || moldHot(head)) continue;
+          if (!NEIGHBOUR_FACES.some(([fx, fy, fz]) => moldCellIsSolid(blockAt(bot, c.x + fx, c.y + fy, c.z + fz)))) continue;
+          const eye = new Vec3(c.x + 0.5, c.y + 1 + MOLD_EYE_HEIGHT, c.z + 0.5);
+          const d = moldCenter(src).distanceTo(eye);
+          if (!(d <= MOLD_SCOOP_STAND_REACH + 0.001)) continue;
+          if (moldLavaRayBlocked(bot, eye, src)) continue;
+          if (!moldFluidRayReaches(bot, eye, src, d)) continue;
+          out.push({ cell: c, src, d });
+        }
+      }
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+async function moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used, stands) {
+  const placed = Array.isArray(mold.scoopScaffold) ? mold.scoopScaffold : (mold.scoopScaffold = []);
+  if (placed.length >= 2) return { state: "none" };
+  for (const spot of moldScaffoldScoopSpots(bot, live, used).slice(0, 8)) {
+    const key = `${spot.cell.x},${spot.cell.y},${spot.cell.z}`;
+    if (placed.includes(key)) continue;
+    let stance = null;
+    const curEye = moldEye(bot);
+    if (curEye && (await moldVisiblePlacementFace(bot, spot.cell, curEye))) stance = { current: true };
+    if (!stance) {
+      for (const sh of stands) {
+        if (moldCenter(spot.cell).distanceTo(sh.eye) > MOLD_REACH + 0.001) continue;
+        if (!(await moldVisiblePlacementFace(bot, spot.cell, sh.eye))) continue;
+        stance = { x: sh.x + 0.5, y: sh.y, z: sh.z + 0.5, range: 0.5, tol: 0.6 };
+        break;
+      }
+    }
+    if (!stance) continue;
+    if (!stance.current && !moldStanceCurrent(bot, stance)) {
+      const moved = await moldGoto(bot, ctx, stance, move);
+      if (!moved.ok) return { state: moved.reason === "goto-budget" ? "budget" : "blocked", why: moved.why };
+      return { state: "moved" };
+    }
+    const item = moldScaffoldItem(bot);
+    if (!item) return { state: "none" };
+    const res = await moldPlaceSolid(bot, spot.cell, item, ctx, options, move);
+    if (res.ok) {
+      placed.push(key);
+      mold.built = (Number(mold.built) || 0) + 1;
+      moldCommit(ctx, mold);
+      return { state: "placed" };
+    }
+  }
+  return { state: "none" };
 }
 
 async function moldScoopSource(bot, ctx, mold, options, move) {
-  const sources = Array.isArray(mold?.pool?.sources) ? mold.pool.sources : [];
+  const state = ctx?.state || {};
   const used = new Set(Array.isArray(mold.scooped) ? mold.scooped : []);
   const eye = moldEye(bot);
   if (!eye) return { ok: false, fail: "no eye" };
-  let best = null;
-  for (const source of sources) {
-    const p = posOf(source);
-    if (!p || used.has(moldCellKeyOf(p))) continue;
-    const b = blockAt(bot, p.x, p.y, p.z);
-    if (!isLavaSource(b)) continue;
-    const d = moldCenter(p).distanceTo(eye);
-    if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
-    if (!(await moldRayClearToCell(bot, eye, p))) continue;
-    if (!moldFluidRayReaches(bot, eye, p, d)) continue;
-    if (!best || d < best.distance) best = { p, distance: d };
+  const live = moldLiveLavaSources(bot, mold);
+  const poolSources = (mold?.pool?.sources || []).map(posOf).filter(Boolean);
+  const direct = [];
+  for (const src of live) {
+    if (used.has(src.key) || moldScoopBanned(state, src.key, null)) continue;
+    const d = moldCenter(src).distanceTo(eye);
+    if (!(d <= MOLD_SCOOP_VERIFY_REACH + 0.001)) continue;
+    direct.push({ src, d });
   }
-  if (!best) {
-    // The current stance cannot see a source; move to a planned scoop stance
-    // that has a verified clear ray before declaring a site failure.
-    const candidates = moldStanceCandidates(mold, { planned: false, bot }).filter((s) => s.kind === "stair" || s.kind === "ground");
-    let choice = null;
-    for (const source of sources) {
-      const p = posOf(source);
-      if (!p || used.has(moldCellKeyOf(p))) continue;
-      if (!isLavaSource(blockAt(bot, p.x, p.y, p.z))) continue;
-      for (const stance of candidates) {
-        const d = moldCenter(p).distanceTo(stance.eye);
-        if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
-        if (!(await moldRayClearToCell(bot, stance.eye, p))) continue;
-        const score = d + (stance.kind === "stair" ? 0 : 0.1);
-        if (!choice || score < choice.score) choice = { p, stance, score };
+  direct.sort((a, b) => a.d - b.d);
+  for (const cand of direct) {
+    if (!(await moldLavaAimOk(bot, eye, cand.src, MOLD_SCOOP_VERIFY_REACH)).ok) continue;
+    const res = await moldScoopLavaOnce(bot, ctx, options, cand.src);
+    if (res.ok) {
+      mold.scooped = [...used, cand.src.key];
+      mold.pit = (Number(mold.pit) || 0) + 1;
+      mold.sub = 0;
+      mold.scoopFails = {};
+      mold.scoopRepos = null;
+      return { ok: true, scooped: cand.src, message: `scooped lava at ${cand.src.x},${cand.src.y},${cand.src.z}` };
+    }
+    if (res.noItem) {
+      moldBanLavaScoop(state, cand.src.key, null, { sourceToo: true });
+    } else if (moldNoteScoopFail(mold, `direct:${cand.src.key}`) >= 2) {
+      const stands = moldDryShoreStands(bot, poolSources);
+      moldBanLavaScoop(state, cand.src.key, null, { sourceToo: !moldSourceHasStand(state, cand.src, stands) });
+    }
+    moldCommit(ctx, mold);
+  }
+  const stands = moldDryShoreStands(bot, poolSources);
+  for (let tries = 0; tries < 6; tries += 1) {
+    const prev = mold.scoopRepos;
+    const minFrom = prev && Number(prev.n) >= 1 ? { x: prev.x, z: prev.z, dist: 1.5 } : null;
+    const sources = live.filter((s) => !used.has(s.key) && !moldScoopBanned(state, s.key, null));
+    const me = bot?.entity?.position;
+    const cand = [];
+    for (const src of sources) {
+      for (const stand of stands) {
+        if (moldScoopBanned(state, src.key, stand.key)) continue;
+        if (minFrom && Math.hypot(stand.x - minFrom.x, stand.z - minFrom.z) < minFrom.dist) continue;
+        const d = moldCenter(src).distanceTo(stand.eye);
+        if (!(d <= MOLD_SCOOP_STAND_REACH + 0.001)) continue;
+        const near = me ? Math.hypot(Number(me.x) - (stand.x + 0.5), Number(me.z) - (stand.z + 0.5)) : d;
+        cand.push({ src, stand, d, near });
       }
+    }
+    cand.sort((a, b) => a.near - b.near || a.d - b.d);
+    let choice = null;
+    for (const c of cand.slice(0, 120)) {
+      if (!(await moldLavaAimOk(bot, c.stand.eye, c.src, MOLD_SCOOP_STAND_REACH)).ok) continue;
+      choice = c;
+      break;
     }
     if (!choice) {
-      // No frame stance sees the lake; scoop from the dry shore instead.
-      const shore = await moldShoreScoopChoice(bot, mold, used);
-      if (shore) {
-        choice = {
-          p: shore.p,
-          stance: shore.stance,
-          score: 0,
-        };
-      }
+      const scaf = await moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used, stands);
+      if (scaf.state === "placed") return { ok: false, deferred: true, why: "placed a dry scoop scaffold at the lake edge" };
+      if (scaf.state === "moved") return { ok: false, deferred: true, why: "moved to place a dry scoop scaffold" };
+      if (scaf.state === "blocked") return { ok: false, deferred: true, why: scaf.why || "scoop scaffold blocked" };
+      if (scaf.state === "budget") return { ok: false, deferred: true, why: "goto budget spent" };
+      break;
     }
-    if (!choice) return { ok: false, fail: "no reachable lava source left in the chosen pool" };
-    const moved = await moldGoto(bot, ctx, choice.stance, move);
+    const stance = {
+      x: choice.stand.x + 0.5, y: choice.stand.y, z: choice.stand.z + 0.5,
+      kind: "shore", shoreKey: choice.stand.key, srcKey: choice.src.key,
+      range: 0.5, tol: 0.6,
+    };
+    const before = bot?.entity?.position;
+    const p0 = before ? { x: Number(before.x), y: Number(before.y), z: Number(before.z) } : null;
+    const moved = await moldGoto(bot, ctx, stance, move);
     if (!moved.ok) {
-      if (choice.stance?.shoreKey && moved.reason !== "goto-budget") {
-        moldNoteShoreFailure(mold, choice.stance);
+      if (moved.reason !== "goto-budget") {
+        const n = moldNoteScoopFail(mold, `goto:${choice.stand.key}`);
+        if (n >= 2) {
+          moldBanLavaScoop(state, choice.src.key, choice.stand.key, {
+            standToo: true,
+            sourceToo: !moldSourceHasStand(state, choice.src, stands),
+          });
+          delete mold.scoopFails[`goto:${choice.stand.key}`];
+        }
+        moldCommit(ctx, mold);
       }
       return { ok: false, deferred: true, why: moved.why || "scoop stance" };
     }
-    if (choice.stance?.shoreKey) moldNoteShoreSuccess(mold, choice.stance);
-    return { ok: true, moved: moved.moved, message: "repositioned for a lava scoop" };
+    const after = bot?.entity?.position;
+    const disp = p0 && after ? Math.hypot(Number(after.x) - p0.x, Number(after.y) - p0.y, Number(after.z) - p0.z) : 0;
+    if (disp < 0.6) {
+      moldBanLavaScoop(state, choice.src.key, choice.stand.key, {
+        standToo: true,
+        sourceToo: !moldSourceHasStand(state, choice.src, stands),
+      });
+      mold.scoopFails = {};
+      moldCommit(ctx, mold);
+      if (move.moved) return { ok: false, deferred: true, why: `lava scoop stance stalled at ${stance.shoreKey} — switching shore` };
+      continue;
+    }
+    const sameNear = prev && Math.hypot(choice.stand.x - Number(prev.x), choice.stand.z - Number(prev.z)) < 1.5;
+    const n = sameNear ? (Number(prev.n) || 0) + 1 : 1;
+    if (n > 2) {
+      moldBanLavaScoop(state, choice.src.key, choice.stand.key, {
+        standToo: true,
+        sourceToo: !moldSourceHasStand(state, choice.src, stands),
+      });
+      mold.scoopRepos = { x: choice.stand.x, z: choice.stand.z, n: 0 };
+      moldCommit(ctx, mold);
+      if (move.moved) return { ok: false, deferred: true, why: "lava scoop reposition stalled — switching shore" };
+      continue;
+    }
+    mold.scoopRepos = { x: choice.stand.x, z: choice.stand.z, n };
+    moldCommit(ctx, mold);
+    return { ok: true, moved: true, message: "repositioned for a lava scoop" };
   }
-  if (!(await moldEquip(bot, "bucket", ctx, options))) {
-    return { ok: false, fail: "empty bucket missing for the lava scoop" };
-  }
-  const aim = await moldAimFluidSource(bot, best.p, { reach: MOLD_SCOOP_REACH });
-  if (!aim.ok) return { ok: false, fail: `lava scoop aim: ${aim.why}` };
-  if (!(await moldActivate(bot))) return { ok: false, fail: "lava scoop activate failed" };
-  await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
-  const still = blockAt(bot, best.p.x, best.p.y, best.p.z);
-  if (isLavaSource(still)) {
-    return { ok: false, fail: `lava source did not leave the lake at ${best.p.x},${best.p.y},${best.p.z}` };
-  }
-  mold.scooped = [...used, moldCellKeyOf(best.p)];
-  mold.pit = (Number(mold.pit) || 0) + 1;
-  mold.sub = 0;
-  return { ok: true, scooped: best.p, message: `scooped lava at ${best.p.x},${best.p.y},${best.p.z}` };
+  return { ok: false, fail: "no reachable lava source left in the chosen pool" };
 }
 
 function moldCommit(ctx, mold) {
@@ -3312,7 +3485,6 @@ export function createMoldState(site, pool) {
     placed: [],
     fireTries: 0,
     lit: false,
-    shoreCache: { stand: null, entry: null, fails: {} },
   };
 }
 
@@ -3532,9 +3704,6 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   if (!mold.pool || !Array.isArray(mold.pool.sources) || !mold.pool.sources.length) {
     const pool = options.pool || ctx.pool || null;
     if (pool?.sources?.length) mold.pool = { key: pool.key || null, sources: pool.sources.map(posOf).filter(Boolean), count: pool.sources.length };
-  }
-  if (!mold.shoreCache || typeof mold.shoreCache !== "object") {
-    mold.shoreCache = { stand: null, entry: null, fails: {} };
   }
   reconstructLavaMold(bot, mold);
   moldCommit(ctx, mold);
