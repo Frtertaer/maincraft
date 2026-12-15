@@ -57,6 +57,40 @@ export const STONE_PICK_ASCENT_USES = PORTAL_SUPPLY_MIN.stonePickAscentUses;
 export const STONE_PICK_SURFACE_USES = 40;
 export const IRON_PICK_RESERVE_USES = PORTAL_SUPPLY_MIN.ironPickUses;
 
+// m2k10: natural HP regeneration needs food >= 18 and fast saturation regen
+// needs a full bar (20). While portal supply still reports `hp`, any carried
+// safe ration must be eaten actively instead of sitting in a passive wait.
+export const HP_REGEN_FOOD_MIN = 18;
+export const HP_REGEN_FOOD_FULL = 20;
+export const PORTAL_HP_BYPASS_MIN = 14;
+const PORTAL_HP_HOLD_CYCLES = 3;
+const PORTAL_HP_HOLD_MS = 25000;
+const PORTAL_HP_HOLD_MOVE_M = 2;
+const PORTAL_HP_BYPASS_TTL_MS = 60000;
+const SAFE_RATION_PRIORITY = [
+  "cooked_beef",
+  "cooked_porkchop",
+  "cooked_mutton",
+  "cooked_chicken",
+  "cooked_rabbit",
+  "cooked_cod",
+  "cooked_salmon",
+  "bread",
+  "baked_potato",
+  "golden_carrot",
+  "golden_apple",
+  "apple",
+  "carrot",
+  "potato",
+  "beetroot",
+  "melon_slice",
+  "sweet_berries",
+  "dried_kelp",
+];
+const SAFE_RATION_RE = new RegExp(`^(?:${SAFE_RATION_PRIORITY.join("|")})$`);
+const HOSTILE_MOB_RE =
+  /^(zombie|husk|drowned|skeleton|stray|bogged|creeper|spider|cave_spider|enderman|witch|pillager|vindicator|ravager|slime|magma_cube|phantom|zoglin|piglin_brute|wither_skeleton|blaze|ghast)$/;
+
 const ARMOR_SLOT = { helmet: "head", chestplate: "torso", leggings: "legs", boots: "feet" };
 const ARMOR_COST = { chestplate: 8, leggings: 7, boots: 4, helmet: 5 };
 const MATERIAL_TIER = { leather: 1, golden: 2, chainmail: 3, iron: 4, diamond: 5, netherite: 6 };
@@ -292,10 +326,16 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
 
   const missing = [];
   const ascentMissing = [];
+  const hpBypassUntil = Math.max(
+    Number(bot?._portalHpBypassUntil) || 0,
+    Number(snap?._portalHpBypassUntil) || 0
+  );
+  const hpBypassed =
+    hp < PORTAL_SUPPLY_MIN.hp && hp >= PORTAL_HP_BYPASS_MIN && hpBypassUntil > Date.now();
   if (armor < PORTAL_SUPPLY_MIN.armor || strongPieces < PORTAL_SUPPLY_MIN.strongArmorPieces) missing.push("armor");
   if (!shield) missing.push("shield");
   if (foodPoints < PORTAL_SUPPLY_MIN.food) missing.push("food");
-  if (hp < PORTAL_SUPPLY_MIN.hp) missing.push("hp");
+  if (hp < PORTAL_SUPPLY_MIN.hp && !hpBypassed) missing.push("hp");
   if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
   // m2k6: one predicate for the entry floor and the ascent reserve. The
   // surface floor is 40 uses (m2m clean-up only); underground the entry still
@@ -331,6 +371,7 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
     strongPieces,
     foodPoints,
     hp,
+    hpBypassed,
     ironPickUses,
     stonePickUses,
     stonePickTarget: stoneRequirement.targetUses,
@@ -352,12 +393,102 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
   };
 }
 
-/**
- * equipAllArmor's tier ordering is correct in the overworld but disastrous in
- * the Nether: an iron helmet in the bag replaces the one golden piece that
- * keeps piglins calm. This variant keeps a worn golden helmet pinned and
- * deliberately prefers the golden helmet over an equal-points iron helmet.
- */
+function botFoodLevel(bot, snapshot) {
+  const botFood = Number(bot?.food);
+  if (Number.isFinite(botFood)) return botFood;
+  const snapFood = Number(snapshot?.food);
+  return Number.isFinite(snapFood) ? snapFood : 0;
+}
+
+export function pickSafePortalRation(bot, snapshot) {
+  const items = supplyItems(bot, snapshot || {});
+  const have = new Set();
+  for (const it of items) {
+    const name = normalizeName(it?.name);
+    if ((Number(it?.count) || 0) > 0 && SAFE_RATION_RE.test(name)) have.add(name);
+  }
+  for (const name of SAFE_RATION_PRIORITY) if (have.has(name)) return name;
+  return null;
+}
+
+export function portalHpRegenPlan(bot, snapshot, supply = null) {
+  const snap = snapshot || {};
+  const hpRaw = snap.hp != null ? Number(snap.hp) : Number(bot?.health);
+  const hp = Number.isFinite(hpRaw) ? hpRaw : 0;
+  const food = botFoodLevel(bot, snap);
+  const hpDeficit =
+    (Array.isArray(supply?.missing) && supply.missing.includes("hp")) ||
+    hp < PORTAL_SUPPLY_MIN.hp;
+  const foodName = pickSafePortalRation(bot, snap);
+  return {
+    hp,
+    hpTarget: PORTAL_SUPPLY_MIN.hp,
+    food,
+    hpDeficit,
+    foodName,
+    shouldEat: hpDeficit && food < HP_REGEN_FOOD_FULL && !!foodName,
+    canRegen: food >= HP_REGEN_FOOD_MIN,
+  };
+}
+
+function nearbyHostileThreat(bot, maxDistance = 8) {
+  try {
+    const me = bot?.entity?.position;
+    if (!me) return false;
+    for (const entity of Object.values(bot?.entities || {})) {
+      if (!entity || entity === bot.entity || entity.isValid === false) continue;
+      const name = normalizeName(entity.name || entity.username || "");
+      if (!HOSTILE_MOB_RE.test(name)) continue;
+      const pos = entity.position;
+      if (!pos) continue;
+      if (Math.hypot(pos.x - me.x, pos.y - me.y, pos.z - me.z) <= maxDistance) return true;
+    }
+  } catch {
+    /* threat scan is best-effort */
+  }
+  return false;
+}
+
+function trackSupplyHpHold(memory, bot, hp, nowMs) {
+  const pos = bot?.entity?.position;
+  const x = Number(pos?.x) || 0;
+  const y = Number(pos?.y) || 0;
+  const z = Number(pos?.z) || 0;
+  const prev = memory.supplyHpHold && typeof memory.supplyHpHold === "object" ? memory.supplyHpHold : null;
+  const stationary =
+    !!prev &&
+    Math.hypot(x - Number(prev.x), y - Number(prev.y), z - Number(prev.z)) < PORTAL_HP_HOLD_MOVE_M;
+  const hpRose = !!prev && hp > Number(prev.hp) + 0.05;
+  const hold =
+    !stationary || hpRose
+      ? { x, y, z, hp, cycles: 1, firstAt: nowMs, lastAt: nowMs }
+      : {
+          x: Number(prev.x) || 0,
+          y: Number(prev.y) || 0,
+          z: Number(prev.z) || 0,
+          hp: Number(prev.hp) || hp,
+          cycles: (Number(prev.cycles) || 0) + 1,
+          firstAt: Number(prev.firstAt) || nowMs,
+          lastAt: nowMs,
+        };
+  memory.supplyHpHold = hold;
+  const stalled = hold.cycles >= PORTAL_HP_HOLD_CYCLES || nowMs - hold.firstAt >= PORTAL_HP_HOLD_MS;
+  return { hold, stalled };
+}
+
+async function consumePortalRation(bot, ctx, foodName) {
+  const beforeFood = botFoodLevel(bot, ctx.snapshot);
+  const result = await runEquipmentAction(bot, ctx, {
+    type: "eat",
+    item: foodName,
+    timeoutMs: 8000,
+  }).catch(() => ({ ok: false }));
+  const afterFood = botFoodLevel(bot, ctx.snapshot);
+  const foodRose = afterFood > beforeFood;
+  const ok = result?.ok === true && (foodRose || /^ate\b/.test(String(result?.message || "")));
+  return { ok, foodRose, foodBefore: beforeFood, foodAfter: afterFood, result };
+}
+
 export async function equipArmorPreservingGold(bot, control = null, token = null) {
   const equipped = [];
   const slots = bot?.inventory?.slots || [];
@@ -7028,7 +7159,7 @@ async function shiftForSupplyScout(bot, ctx, label) {
  * tunneling/smelting for iron, a surface climb for wood, gravel digging for
  * flint, and independent bucket/table crafts.
  */
-async function portalSupplyRecoveryStep(bot, ctx, supply) {
+async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false } = {}) {
   if (!supply || supply.ready) return null;
   const snapshot = ctx.snapshot;
   // m2k5: the surface is a real open-sky column, not a Y threshold. #18D stood
@@ -7037,6 +7168,83 @@ async function portalSupplyRecoveryStep(bot, ctx, supply) {
   const onSurface = await supplySkyOpen(bot);
   const forcedResolve = forcedSupplyResolveRequested(ctx);
   if (forcedResolve) clearForcedSupplyResolve(ctx);
+
+  const ctxState = ctx.state && typeof ctx.state === "object" ? ctx.state : (ctx.state = {});
+  const memory = ctxState.memory && typeof ctxState.memory === "object" ? ctxState.memory : (ctxState.memory = {});
+  const supplyLog = ctx.log || (() => {});
+  const forcedBypass = ctxState._forceSupplyBypass === true || memory._forceSupplyBypass != null;
+  if (forcedBypass) {
+    delete ctxState._forceSupplyBypass;
+    if (memory._forceSupplyBypass != null) delete memory._forceSupplyBypass;
+    ctxState.supplyHpForceBypassConsumed = (Number(ctxState.supplyHpForceBypassConsumed) || 0) + 1;
+  }
+
+  const hpPlan = portalHpRegenPlan(bot, snapshot, supply);
+  const hpGateActive = hpPlan.hpDeficit && supply?.hpBypassed !== true;
+  if (!hpGateActive) {
+    if (!hpPlan.hpDeficit) {
+      if (ctxState._portalHpBypassUntil) ctxState._portalHpBypassUntil = 0;
+      if (bot?._portalHpBypassUntil) bot._portalHpBypassUntil = 0;
+      if (memory.portalHpBypass) memory.portalHpBypass = null;
+    }
+    if (memory.supplyHpHold) memory.supplyHpHold = null;
+  } else {
+    if (hpPlan.shouldEat && !hpEatTried) {
+      if (!bot._eating) {
+        bot._eatBusyUntil = 0;
+        bot._eatingUntil = 0;
+      }
+      const ate = await consumePortalRation(bot, ctx, hpPlan.foodName);
+      if (ate.ok) {
+        memory.supplyHpHold = {
+          x: Number(bot?.entity?.position?.x) || 0,
+          y: Number(bot?.entity?.position?.y) || 0,
+          z: Number(bot?.entity?.position?.z) || 0,
+          hp: hpPlan.hp,
+          cycles: 1,
+          firstAt: Date.now(),
+          lastAt: Date.now(),
+        };
+        supplyLog(
+          `[supply-hp] hp=${hpPlan.hp.toFixed(1)} food=${ate.foodBefore}->${ate.foodAfter} ate=${hpPlan.foodName}`
+        );
+        return acted(`ate ${hpPlan.foodName} for hp regen (hp=${hpPlan.hp.toFixed(1)} food=${ate.foodAfter})`, {
+          phase: "nether_prep",
+          reason: "supply-hp-eat",
+        });
+      }
+      supplyLog(
+        `[supply-hp] hp=${hpPlan.hp.toFixed(1)} food=${hpPlan.food} eat-failed ${ate.result?.message || "food-did-not-rise"}`
+      );
+    }
+    const nowMs = Date.now();
+    const tracked = trackSupplyHpHold(memory, bot, hpPlan.hp, nowMs);
+    supplyLog(
+      `[supply-hp] hp=${hpPlan.hp.toFixed(1)}/${hpPlan.hpTarget} food=${hpPlan.food} cycles=${tracked.hold.cycles}` +
+        `${hpPlan.foodName ? ` ration=${hpPlan.foodName}` : ""}`
+    );
+    const unrecoverable = !hpPlan.foodName || hpPlan.food < HP_REGEN_FOOD_MIN;
+    const safeToBypass =
+      hpPlan.hp >= PORTAL_HP_BYPASS_MIN && !nearbyHostileThreat(bot);
+    if (unrecoverable && safeToBypass && (tracked.stalled || forcedBypass)) {
+      const until = nowMs + PORTAL_HP_BYPASS_TTL_MS;
+      bot._portalHpBypassUntil = until;
+      ctxState._portalHpBypassUntil = until;
+      memory.portalHpBypass = { until, hp: hpPlan.hp, food: hpPlan.food, at: nowMs };
+      memory.supplyHpHold = null;
+      supplyLog(
+        `[supply-hp] hp=${hpPlan.hp.toFixed(1)} food=${hpPlan.food} bypass=${Math.round(PORTAL_HP_BYPASS_TTL_MS / 1000)}s unrecoverable(food<${HP_REGEN_FOOD_MIN})`
+      );
+      return acted(
+        `bypassed hp supply gate at hp=${hpPlan.hp.toFixed(1)} food=${hpPlan.food} (no ration reaches food>=${HP_REGEN_FOOD_MIN})`,
+        { phase: "nether_prep", reason: "supply-hp-bypass" }
+      );
+    }
+    return waiting(`portal supply hp recovery hp=${hpPlan.hp.toFixed(1)}/${hpPlan.hpTarget} food=${hpPlan.food}`, {
+      phase: "nether_prep",
+      reason: "portal-supply",
+    });
+  }
 
   if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
     const ingots = count(snapshot, bot, "iron_ingot");
@@ -7304,11 +7512,30 @@ export async function equipmentStep(bot, ctx) {
   }
 
   const foodMissing = before.foodPoints < EXPEDITION_MIN_FOOD_POINTS;
-  if (foodMissing && (bot.food ?? 20) < 18 && count(snapshot, bot, "cooked_beef") + count(snapshot, bot, "cooked_porkchop") + count(snapshot, bot, "bread") > 0) {
-    const ate = await controlled(control, token, async () =>
-      executeAction(bot, { type: "eat", timeoutMs: 8000 }, mcData).catch(() => ({ ok: false }))
-    );
-    if (ate?.ok) return acted("ate expedition ration", { phase: "nether_prep", reason: "eat-ration" });
+  const hpPlan = portalHpRegenPlan(bot, snapshot, supply);
+  const hpGateActive = hpPlan.hpDeficit && supply?.hpBypassed !== true;
+  let hpEatTried = false;
+  const rationNeeded =
+    ((hpGateActive && hpPlan.shouldEat) || (foodMissing && hpPlan.food < HP_REGEN_FOOD_MIN && !!hpPlan.foodName)) &&
+    hpPlan.food < HP_REGEN_FOOD_FULL;
+  if (rationNeeded) {
+    if (!bot._eating) {
+      bot._eatBusyUntil = 0;
+      bot._eatingUntil = 0;
+    }
+    if (hpGateActive) hpEatTried = true;
+    const ate = await consumePortalRation(bot, ctx, hpPlan.foodName);
+    if (ate.ok) {
+      ctx.log?.(`[supply-hp] hp=${hpPlan.hp.toFixed(1)} food=${ate.foodBefore}->${ate.foodAfter} ate=${hpPlan.foodName}`);
+      const hpTag = hpGateActive ? "supply-hp-eat" : "eat-ration";
+      const message = hpGateActive
+        ? `ate ${hpPlan.foodName} for hp regen (hp=${hpPlan.hp.toFixed(1)} food=${ate.foodAfter})`
+        : "ate expedition ration";
+      return acted(message, { phase: "nether_prep", reason: hpTag });
+    }
+    if (hpGateActive) {
+      ctx.log?.(`[supply-hp] hp=${hpPlan.hp.toFixed(1)} food=${hpPlan.food} eat-failed ${ate.result?.message || "food-did-not-rise"}`);
+    }
   }
 
   const inNether = isNetherDimension(snapshot?.dimension);
@@ -7333,7 +7560,7 @@ export async function equipmentStep(bot, ctx) {
   const ironSupply = await overworldIronArmorStep(bot, ctx);
   if (ironSupply) return ironSupply;
 
-  const supplyRecovery = await portalSupplyRecoveryStep(bot, ctx, supply);
+  const supplyRecovery = await portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried });
   if (supplyRecovery) return supplyRecovery;
 
   if (!before.coreReady) {

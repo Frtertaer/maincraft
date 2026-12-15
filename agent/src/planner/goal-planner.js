@@ -20,6 +20,7 @@ const FORCED_TUNNEL_PROGRESS_METERS = 3;
 // the module can drop junk / craft / climb in that same cycle.
 const SUPPLY_HOLD_STREAK_LIMIT = 3;
 const SUPPLY_HOLD_MOVE_METERS = 2;
+const SUPPLY_RESOLVE_STREAK_LIMIT = 2;
 const SUPPLY_ROUTE_RE = /:(?:portal-supply|supply-stone-pickaxe)(?:$|\+)/;
 const LOW_AIR_BUDGET_MS = 11000;
 const LOW_AIR_DIG_MS = 2200;
@@ -441,6 +442,7 @@ export class UtilityGoalPlanner {
     this._migratedHoldAnchor = null;
     this._forcedTunnelRelocations = 0;
     this._supplyHold = null;
+    this._supplyResolveHold = null;
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -1709,9 +1711,25 @@ export class UtilityGoalPlanner {
     );
   }
 
-  _forceSupplyResolve(module, key, state, now, count) {
+  _forceSupplyResolve(module, key, state, now, count, sig = null) {
     // The module is runnable; only the short route cooldown is hiding it. Drop
     // that cooldown and ask the supply beat for one clean resolution pass.
+    const prevResolve = this._supplyResolveHold;
+    const sameResolve =
+      !!prevResolve &&
+      !!sig &&
+      prevResolve.key === key &&
+      prevResolve.sig.items === sig.items &&
+      Math.hypot(sig.x - prevResolve.sig.x, sig.y - prevResolve.sig.y, sig.z - prevResolve.sig.z) < SUPPLY_HOLD_MOVE_METERS;
+    const resolveCount = sameResolve ? Number(prevResolve.count) + 1 : 1;
+    if (sig) {
+      this._supplyResolveHold = {
+        key,
+        sig: { ...sig },
+        count: resolveCount,
+        firstAt: sameResolve ? prevResolve.firstAt : now,
+      };
+    }
     for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
       for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
     }
@@ -1725,6 +1743,16 @@ export class UtilityGoalPlanner {
       state.memory.forcedSupplyResolveRequests = (Number(state.memory.forcedSupplyResolveRequests) || 0) + 1;
     }
     this.log?.(`[planner] forced supply resolve after ${count} stationary supply waits (${key})`);
+    if (resolveCount >= SUPPLY_RESOLVE_STREAK_LIMIT) {
+      if (state && typeof state === "object") {
+        state._forceSupplyBypass = true;
+        state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+        state.memory._forceSupplyBypass = { at: now, module: module.id, route: key, count: resolveCount };
+        state.memory.supplyBypassRequests = (Number(state.memory.supplyBypassRequests) || 0) + 1;
+      }
+      this._supplyResolveHold = null;
+      this.log?.(`[planner] supply resolve exhausted after ${resolveCount} stationary cycles — requesting bounded bypass (${key})`);
+    }
   }
 
   _forceMigratedRelocate(module, now, state, hold) {
@@ -1810,6 +1838,7 @@ export class UtilityGoalPlanner {
     const economy = bot ? this._economyCounts(bot) : null;
     const previousEconomy = this._economySeen || null;
     if (economy) this._economySeen = economy;
+    if (!this._isSupplyWait(result)) this._supplyResolveHold = null;
     if (result?.status !== STAGE_STATUS.BLOCKED) {
       if (result?.status === STAGE_STATUS.WAITING && bot) {
         // m1t R3: a stage may declare a bounded hold (the 15s post-damage
@@ -1841,7 +1870,7 @@ export class UtilityGoalPlanner {
           const streak = sameSupply ? Number(supplyPrev.streak) + 1 : 1;
           this._supplyHold = { key, ...sig, streak };
           if (streak >= SUPPLY_HOLD_STREAK_LIMIT) {
-            this._forceSupplyResolve(module, key, state, now, streak);
+            this._forceSupplyResolve(module, key, state, now, streak, sig);
             return;
           }
         }
@@ -1963,6 +1992,12 @@ export class UtilityGoalPlanner {
     }
     const phase = this._phase(bot, state);
     const snapshot = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
+    // m2k10: propagate the equipment-owned bounded hp-supply bypass into the
+    // snapshot so snapshot-only admission checks (portalSupplyDeficits(null, ...))
+    // see the same gate the live recovery beat sees.
+    const hpBypassUntil = Number(state?.memory?.portalHpBypass?.until) || 0;
+    const hpBypassActive = hpBypassUntil > Date.now();
+    if (hpBypassActive && snapshot) snapshot._portalHpBypassUntil = hpBypassUntil;
     const baseCtx = {
       planner: this,
       bot,
@@ -1975,7 +2010,11 @@ export class UtilityGoalPlanner {
       log,
       phase,
       snapshot,
-      refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData }),
+      refreshSnapshot: () => {
+        const next = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
+        if (hpBypassActive && next) next._portalHpBypassUntil = hpBypassUntil;
+        return next;
+      },
       now: this.now(),
     };
 
@@ -2029,7 +2068,7 @@ export class UtilityGoalPlanner {
         // m2k6: a supply route also gets one bounded resolution request, so the
         // same beat drops junk / crafts / climbs instead of repeating the wait.
         if (this._isSupplyRouteKey(first.key)) {
-          this._forceSupplyResolve(first.module, first.key, state, now, hold.count);
+          this._forceSupplyResolve(first.module, first.key, state, now, hold.count, this._waitSignature(bot));
         }
         chosen = { module: first.module, estimate: this._estimate(first.module, baseCtx) };
       } else {

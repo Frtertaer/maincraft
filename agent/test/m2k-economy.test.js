@@ -3001,3 +3001,137 @@ test("m2k8 #3 control: one log is below the reserve, so no wood is burned for fu
   assert.equal(countInventory(bot, "birch_planks"), 0, "no planks were crafted for fuel");
   assert.equal(countInventory(bot, "iron_ingot"), 1, "the carried ingot is unchanged");
 });
+
+// ---------------------------------------------------------------------------
+// m2k10 — #18O portal-supply hp deadlock: active ration + bounded hp bypass
+// ---------------------------------------------------------------------------
+
+function installRealEat(bot, registry) {
+  const eaten = [];
+  const baseEquip = bot.equip.bind(bot);
+  bot.equip = async (entry, dest) => {
+    if (dest === "hand") {
+      bot.heldItem = entry;
+      return true;
+    }
+    return await baseEquip(entry, dest);
+  };
+  bot.consume = async () => {
+    const held = bot.heldItem || bot.inventory.items().find((it) => it?.name === "cooked_porkchop");
+    if (!held) throw new Error("no held food");
+    const points = Number(registry.foodsByName?.[held.name]?.foodPoints) || 0;
+    if (points <= 0) throw new Error(`not real food: ${held.name}`);
+    bot.food = Math.min(20, Number(bot.food || 0) + points);
+    removeInventoryCount(bot, held.name, 1);
+    eaten.push(held.name);
+    return true;
+  };
+  bot.deactivateItem = () => {};
+  return eaten;
+}
+
+test("m2k10 #1 #18O deadlock: hp=15.6 food=17 with cooked_porkchop actively eats, then hp deficit clears", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 2, 60, 63, -2, 2, "stone");
+  world.fill(-2, 2, 64, 80, -2, 2, "air");
+  setSky(world, -2, 2, 64, 80, -2, 2);
+
+  const bot = makeSupplyKitBot(registry, world, { logs: 1, position: [0.5, 64, 0.5] });
+  removeInventoryCount(bot, "cooked_beef", 2);
+  addInventoryCount(bot, "cooked_porkchop", 18);
+  bot.health = 15.6;
+  bot.food = 17;
+  const eaten = installRealEat(bot, registry);
+
+  const run = makeCtx(bot, {}, null);
+  delete run.ctx.executeAction;
+  const logs = [];
+  run.ctx.log = (line) => logs.push(String(line));
+
+  const beforeSupply = portalSupplyDeficits(bot, collectSnapshot(bot, {}, { mcData }));
+  assert.equal(beforeSupply.ready, false);
+  assert.ok(beforeSupply.missing.includes("hp"), `hp deficit reported: ${beforeSupply.missing}`);
+  assert.equal(beforeSupply.missing.includes("food"), false, `144 food points cover the bank floor: ${beforeSupply.missing}`);
+
+  const result = await equipmentStep(bot, run.ctx);
+  run.ctx.snapshot = collectSnapshot(bot, {}, { mcData });
+
+  assert.equal(result.status, "acted", `${result.reason}:${result.message}`);
+  assert.equal(result.reason, "supply-hp-eat", `${result.reason}:${result.message}`);
+  assert.equal(bot.food, 20, "one cooked_porkchop raises food 17 -> 20");
+  assert.equal(countInventory(bot, "cooked_porkchop"), 17, "exactly one ration is consumed");
+  assert.deepEqual(eaten, ["cooked_porkchop"], `the real consume ran once: ${eaten}`);
+  assert.ok(logs.some((line) => /\[supply-hp\].*food=17->20/.test(line)), logs.join("\n"));
+  assert.equal(/portal supply incomplete: hp/.test(String(result.message || "")), false, "no passive waiting with food in the bag");
+
+  // Natural regeneration crosses the target: the hp deficit clears and the
+  // equipment stage finishes so the portal stage owns the next beat.
+  bot.health = 16.4;
+  run.ctx.snapshot = collectSnapshot(bot, {}, { mcData });
+  const afterSupply = portalSupplyDeficits(bot, collectSnapshot(bot, {}, { mcData }));
+  assert.equal(afterSupply.missing.includes("hp"), false, `hp deficit cleared: ${afterSupply.missing}`);
+  assert.equal(afterSupply.ready, true, `the portal supply is ready: ${afterSupply.missing}`);
+  const next = await equipmentStep(bot, run.ctx);
+  run.control.release(run.token);
+  assert.equal(next.status, "done", `${next.reason}:${next.message}`);
+  assert.equal(next.reason, "equipment-ready");
+});
+
+test("m2k10 #2 unrecoverable hp without food bypasses the gate within 4 stationary cycles", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 2, 60, 63, -2, 2, "stone");
+  world.fill(-2, 2, 64, 80, -2, 2, "air");
+  setSky(world, -2, 2, 64, 80, -2, 2);
+
+  const bot = makeSupplyKitBot(registry, world, { logs: 1, position: [0.5, 64, 0.5] });
+  removeInventoryCount(bot, "cooked_beef", 2);
+  bot.health = 15.6;
+  bot.food = 17;
+  assert.equal(countInventory(bot, "cooked_porkchop"), 0, "zero food in the bag");
+
+  const state = { phase: "diamond", memory: {} };
+  const logs = [];
+  const results = [];
+  const module = {
+    id: "nether.expedition",
+    goals: ["armor_shield_food"],
+    canRun: () => true,
+    isDone: () => false,
+    estimate: () => ({ deficit: 1, cost: 1, utility: 1, goal: "armor_shield_food" }),
+    step: async (stageBot, ctx) => await equipmentStep(stageBot, ctx),
+  };
+  const planner = createUtilityPlanner({
+    progressionStep: async () => ({ ok: true, phase: "diamond", message: "legacy must not run" }),
+    detectPhase: () => "diamond",
+    modules: [module],
+    log: (line) => logs.push(String(line)),
+  });
+  planner.attach({ bot, mcData, state, generation: 1 });
+
+  let bypassBeat = -1;
+  for (let beat = 0; beat < 4; beat += 1) {
+    results.push(await planner.step(bot, mcData, state, (line) => logs.push(String(line))));
+    if (results.at(-1)?.reason === "supply-hp-bypass") {
+      bypassBeat = beat + 1;
+      break;
+    }
+  }
+
+  assert.ok(bypassBeat >= 1 && bypassBeat <= 4, `bypass within 4 stationary cycles: beat=${bypassBeat} results=${results.map((r) => r.reason).join(",")}`);
+  assert.equal(results.some((r) => /portal supply incomplete: hp/.test(String(r.message || ""))), false, "never spins 49x on portal supply incomplete: hp");
+  const bypass = state.memory.portalHpBypass;
+  assert.ok(bypass && Number(bypass.until) > Date.now(), `bounded bypass TTL: ${JSON.stringify(bypass)}`);
+  assert.ok(Number(bot._portalHpBypassUntil) > Date.now(), "bot carries the bounded bypass");
+  assert.ok(logs.some((line) => /\[supply-hp\].*hp=15\.6.*food=17/.test(line)), logs.filter((l) => /supply-hp/.test(l)).join("\n"));
+
+  const supply = portalSupplyDeficits(bot, collectSnapshot(bot, {}, { mcData }));
+  assert.equal(supply.missing.includes("hp"), false, `hp gate lifted: ${supply.missing}`);
+  assert.equal(supply.hpBypassed, true);
+
+  const next = await planner.step(bot, mcData, state, (line) => logs.push(String(line)));
+  assert.equal(/portal supply incomplete: hp/.test(String(next.message || "")), false, "hp gate stays lifted for the TTL");
+});
