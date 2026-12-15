@@ -65,12 +65,16 @@ const ASCENT_JUMP_MS = 240;
 // m2j9: a dry staircase can dead-end under a water/gravel cap. Instead of
 // parking on "no lateral retreat", step back down the dug shaft, cut a guarded
 // 1x2 tunnel until the cap is behind, then restart the shaft at the new column.
-const ASCENT_STEPBACK_MIN = 2;
-const ASCENT_STEPBACK_MAX = 6;
-const ASCENT_TUNNEL_MIN = 8;
-const ASCENT_TUNNEL_MAX = 16;
+const ASCENT_STEPBACK_MIN = 4;
+const ASCENT_STEPBACK_MAX = 8;
+const ASCENT_TUNNEL_MIN = 12;
+const ASCENT_TUNNEL_MAX = 20;
+const ASCENT_DIRECT_TUNNEL_MIN = 8;
 const ASCENT_TUNNEL_RADIUS = 24;
 const ASCENT_TUNNEL_BAN_MS = 60000;
+const ASCENT_TRAJECTORY_DISTANCES = [8, 16, 24, 32, 40];
+const ASCENT_TRAJECTORY_MIN_Y = 58;
+const ASCENT_TRAJECTORY_MAX_Y = 85;
 const ASCENT_BLOCKED_RADIUS = 4;
 const ASCENT_DIR_NAMES = ["east", "south", "west", "north"];
 const ASCENT_SIX_DIRS = [[0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
@@ -1878,7 +1882,29 @@ function ascentMemory(state) {
   mem.blockedStreak = Math.max(0, Number(mem.blockedStreak) || 0);
   mem.blockedAt = mem.blockedAt && typeof mem.blockedAt === "object" ? mem.blockedAt : null;
   mem.tunnelBans = Array.isArray(mem.tunnelBans) ? mem.tunnelBans : [];
+  mem.ladderDir = Number.isInteger(mem.ladderDir) ? mem.ladderDir : null;
+  mem.ladderTop = mem.ladderTop && [mem.ladderTop.x, mem.ladderTop.y, mem.ladderTop.z].every((v) => Number.isFinite(Number(v)))
+    ? { x: Math.floor(Number(mem.ladderTop.x)), y: Math.floor(Number(mem.ladderTop.y)), z: Math.floor(Number(mem.ladderTop.z)) }
+    : null;
+  mem.ladderCells = Array.isArray(mem.ladderCells)
+    ? mem.ladderCells.filter((p) => p && [p.x, p.y, p.z].every((v) => Number.isFinite(Number(v))))
+    : [];
   return mem;
+}
+// m2j11: a dry staircase interruption must not restart the climb from the
+// bottom in a new direction. Keep the achieved top, the heading and the dry
+// cells that were already walked so the next beat resumes from that ladder.
+function noteAscentLadder(state, feet, dir = null) {
+  if (!state || typeof state !== "object" || !feet) return;
+  const mem = ascentMemory(state);
+  const cell = { x: Math.floor(Number(feet.x)), y: Math.floor(Number(feet.y)), z: Math.floor(Number(feet.z)) };
+  if (![cell.x, cell.y, cell.z].every(Number.isFinite)) return;
+  if (Number.isInteger(dir)) mem.ladderDir = ((dir % 4) + 4) % 4;
+  if (!mem.ladderTop || cell.y >= Number(mem.ladderTop.y)) mem.ladderTop = { ...cell, at: Date.now() };
+  if (!mem.ladderCells.some((p) => Math.floor(p.x) === cell.x && Math.floor(p.y) === cell.y && Math.floor(p.z) === cell.z)) {
+    mem.ladderCells.push(cell);
+    if (mem.ladderCells.length > 256) mem.ladderCells.splice(0, mem.ladderCells.length - 256);
+  }
 }
 function travelKey(pos) {
   return `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
@@ -2055,6 +2081,14 @@ function inventoryPickUses(bot) {
     return 0;
   }
 }
+// m2j11: an active dry ladder with a working pick owns the climb. A mid-ascent
+// sufficiency craft used to walk the bot back to the base table (y=33->21) and
+// restart a second staircase in the opposite direction.
+function ascentOwnsWorkingPick(state, bot) {
+  if (inventoryPickUses(bot) <= 0) return false;
+  const mem = state?._portalAscentMemory;
+  return !!(state?._portalAscentColumn || mem?.ladderTop);
+}
 // mineflayer-pathfinder canDig tunnelled through the y=50 rock while the bot
 // was only scouting for lava and silently spent both picks. Scout/ascent gotos
 // are pre-dug, so the pathfinder never needs to break another block.
@@ -2091,6 +2125,24 @@ function noteFloodedFace(state, x, y, z, dir) {
 function floodedFaceAt(state, x, y, z, dir) {
   const hit = state?._portalAscentFlooded?.[ascentVisitedKey(x, y, z)];
   return !!hit && Number(hit.dir) === (((dir % 4) + 4) % 4);
+}
+async function sealAscentBreachNear(bot, ctx, feet, guard, within) {
+  const read = ascentRead(bot);
+  const fx = Math.floor(feet.x);
+  const fy = Math.floor(feet.y);
+  const fz = Math.floor(feet.z);
+  if (!isAscentFluid(read(fx, fy, fz).name) && !isAscentFluid(read(fx, fy + 1, fz).name) && !isAscentFluid(read(fx, fy + 2, fz).name)) return 0;
+  let sealed = 0;
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1]]) {
+    if (sealed >= 2) break;
+    const x = fx + dx;
+    const y = fy + dy;
+    const z = fz + dz;
+    if (x === fx && z === fz) continue;
+    if (!isAscentFluid(read(x, y, z).name)) continue;
+    if (await sealBreachCell(bot, ctx, { x, y, z }, guard, within)) sealed += 1;
+  }
+  return sealed;
 }
 async function sealBreachCell(bot, ctx, cell, guard, within) {
   if (typeof bot?.placeBlock !== "function") return false;
@@ -2363,6 +2415,62 @@ function planAscentTunnel(read, start, dir, opts = {}) {
   }
   return cells.length >= minLen ? cells : null;
 }
+// Read one loaded surface sample inside the y=58..85 band: a sky-light exit
+// whose top block is dry solid ground is a good landing; a water top is a
+// bay/lake sample that must be penalised. Unloaded columns return null.
+function ascentTrajectorySample(read, x, z) {
+  let last = null;
+  for (let y = ASCENT_TRAJECTORY_MIN_Y; y <= ASCENT_TRAJECTORY_MAX_Y + 1; y += 1) {
+    const cell = read(x, y, z);
+    if (!cell.name) return null;
+    if (!AIR_RE.test(cell.name)) {
+      last = { y, name: cell.name };
+      continue;
+    }
+    const light = Number(cell.block?.skyLight);
+    if (!Number.isFinite(light) || light < 15) continue;
+    if (!last || last.y < ASCENT_TRAJECTORY_MIN_Y - 1 || last.y > ASCENT_TRAJECTORY_MAX_Y) return null;
+    const wet = isAscentFluid(last.name) || ascentClass(last.name) === "hard";
+    const falling = ascentClass(last.name) === "falling";
+    return { x, z, surfaceY: last.y, top: last.y + 1, wet: wet || falling };
+  }
+  return null;
+}
+
+// Score all four ascent vectors over the full 8..40m trajectory instead of a
+// single point: a bearing under the bay water is heavily penalised and a dry
+// open-sky bank wins. Ties keep the historical east/south/west/north order.
+function chooseAscentTrajectoryDir(read, start) {
+  if (!start) return null;
+  const sx = Math.floor(Number(start.x));
+  const sz = Math.floor(Number(start.z));
+  let best = null;
+  for (let d = 0; d < 4; d += 1) {
+    const [dx, dz] = ASCENT_DIRS[d];
+    let dry = 0;
+    let wet = 0;
+    let nearestDry = null;
+    for (const distance of ASCENT_TRAJECTORY_DISTANCES) {
+      const sample = ascentTrajectorySample(read, sx + dx * distance, sz + dz * distance);
+      if (!sample) continue;
+      if (sample.wet) {
+        wet += 1;
+      } else {
+        dry += 1;
+        if (nearestDry == null) nearestDry = distance;
+      }
+    }
+    if (!dry && !wet) continue;
+    // A bearing whose whole loaded trajectory sits under water has no dry
+    // landing (-100). Otherwise the nearest dry open-sky surface wins and
+    // every water sample on the way is a heavy penalty.
+    const score = (nearestDry != null ? -nearestDry : -100) - wet * 8;
+    const candidate = { dir: d, score, dry, wet, nearestDry };
+    if (!best || candidate.score > best.score) best = candidate;
+  }
+  return best;
+}
+
 // The top of a loaded column is a dry sky exit when the first sky-lit air cell
 // has a solid non-fluid top with no falling block. This is a read-only look at
 // the already loaded chunks; it never assumes a fixed seed or shore.
@@ -2381,7 +2489,8 @@ function ascentDrySkyColumn(read, x, z, fromY) {
     if (!lastSolid) return null;
     if (isAscentFluid(lastSolid.name) || ascentClass(lastSolid.name) === "falling") return null;
     if (ascentClass(lastSolid.name) === "hard") return null;
-    return { x, z, y: lastSolid.y + 1, surface: lastSolid.y };
+    if (lastSolid.y < ASCENT_TRAJECTORY_MIN_Y - 1 || lastSolid.y > ASCENT_TRAJECTORY_MAX_Y) return null;
+    return { x, z, y: lastSolid.y + 1, surface: lastSolid.y, surfaceY: lastSolid.y };
   }
   return null;
 }
@@ -2443,16 +2552,21 @@ function noteAscentTunnelBan(state, x, z, dir) {
 }
 function chooseAscentTunnel(read, start, state, opts = {}) {
   const hasPick = opts.hasPick !== false;
+  const minLen = Number.isFinite(Number(opts.minLen)) ? Math.max(1, Math.floor(Number(opts.minLen))) : ASCENT_TUNNEL_MIN;
   const edge = nearestAscentDryEdge(read, start, state);
+  const trajectory = chooseAscentTrajectoryDir(read, start);
   const order = [];
   const primary = ascentDirToward(start, edge);
   if (primary != null) {
     order.push(primary);
+    if (trajectory && trajectory.dir !== primary && trajectory.nearestDry != null) order.push(trajectory.dir);
     const [pdx] = ASCENT_DIRS[primary];
     const secondary = pdx !== 0
       ? (Number(edge.z) >= Math.floor(start.z) ? 1 : 3)
       : (Number(edge.x) >= Math.floor(start.x) ? 0 : 2);
     order.push(secondary);
+  } else if (trajectory && trajectory.nearestDry != null) {
+    order.push(trajectory.dir);
   }
   const dir = Number.isInteger(opts.dir) ? opts.dir : 0;
   for (let turn = 0; turn < 4; turn += 1) order.push((dir + turn) % 4);
@@ -2462,16 +2576,15 @@ function chooseAscentTunnel(read, start, state, opts = {}) {
     seen.add(d);
     if (ascentTunnelBanned(state, Math.floor(start.x), Math.floor(start.z), d)) continue;
     // Stop at the loaded dry edge when it lies on this axis; otherwise the
-    // minimum 8-block cut is enough to clear a 12x12 cap and lets the stair
-    // resume a beat earlier (the old 16-block plan overshot the bank).
-    let maxLen = ASCENT_TUNNEL_MIN;
+    // requested minimum cut is enough to clear a cap and lets the stair resume.
+    let maxLen = minLen;
     if (edge && d === primary) {
       const delta = d === 0 || d === 2
         ? Number(edge.x) - Math.floor(start.x)
         : Number(edge.z) - Math.floor(start.z);
-      maxLen = Math.min(ASCENT_TUNNEL_MAX, Math.max(ASCENT_TUNNEL_MIN, Math.ceil(Math.abs(delta))));
+      maxLen = Math.min(ASCENT_TUNNEL_MAX, Math.max(minLen, Math.ceil(Math.abs(delta))));
     }
-    const cells = planAscentTunnel(read, start, d, { hasPick, maxLen });
+    const cells = planAscentTunnel(read, start, d, { hasPick, minLen, maxLen });
     if (cells) return { dir: d, cells, edge };
   }
   return null;
@@ -2516,6 +2629,21 @@ function ascentStepBackCandidates(read, feet, state, hasPick) {
         out.push({ x: vx, y, z: vz, dy, dist: Math.hypot(vx - fx, vz - fz) });
       }
     }
+    // m2j11: the staircase trail survives clearAscentVisitedNear, so a wet top
+    // can always step back onto its own dry ladder 4..8 blocks below the cap.
+    const ladder = state?._portalAscentMemory?.ladderCells;
+    if (Array.isArray(ladder)) {
+      for (const point of ladder) {
+        const vx = Math.floor(Number(point?.x));
+        const vy = Math.floor(Number(point?.y));
+        const vz = Math.floor(Number(point?.z));
+        if (![vx, vy, vz].every(Number.isFinite) || vy !== y) continue;
+        if (Math.abs(vx - fx) > 8 || Math.abs(vz - fz) > 8) continue;
+        if (!ascentBodyOpen(read, vx, y, vz)) continue;
+        if (ascentBodyHazard(read, vx, y, vz, hasPick, { allowAirFloor: true })) continue;
+        out.push({ x: vx, y, z: vz, dy, dist: Math.hypot(vx - fx, vz - fz) });
+      }
+    }
   }
   out.sort((a, b) => a.dy - b.dy || a.dist - b.dist);
   return out;
@@ -2549,7 +2677,15 @@ async function runAscentTunnelStep(bot, ctx, guard, within, opts = {}) {
     if (!dugOk) break;
     const foot2 = read(cell.x, cell.y, cell.z);
     const head2 = read(cell.x, cell.y + 1, cell.z);
-    if (!AIR_RE.test(foot2.name) || !AIR_RE.test(head2.name)) { hazard = "seep"; break; }
+    if (!AIR_RE.test(foot2.name) || !AIR_RE.test(head2.name)) {
+      hazard = "seep";
+      for (const dy of [0, 1]) {
+        const body = read(cell.x, cell.y + dy, cell.z);
+        if (!isAscentFluid(body.name)) continue;
+        await sealBreachCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within);
+      }
+      break;
+    }
     guard();
     const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
       type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS,
@@ -2588,6 +2724,7 @@ async function runAscentTunnelStep(bot, ctx, guard, within, opts = {}) {
     state._portalAscentRestart = { at: Date.now(), x: end.x, y: end.y, z: end.z };
     const nextDir = ascentDirToward(end, nearestAscentDryEdge(read, end, state));
     if (nextDir != null) state._portalAscentDir = nextDir;
+    noteAscentLadder(state, end, nextDir != null ? nextDir : tunnel.dir);
     const at = `${Math.floor(end.x)},${Math.floor(end.y)},${Math.floor(end.z)}`;
     ctx.log?.(`[ascent] restart-shaft @${at} after lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${tunnel.planned}`);
     return {
@@ -2627,6 +2764,7 @@ async function ascentDeadEndEscape(bot, ctx, feet, guard, within, opts = {}) {
   const budget = opts.budget || null;
   const blockedBy = opts.blockedBy || null;
   if (state._portalAscentTunnel) return await runAscentTunnelStep(bot, ctx, guard, within, { hasPick, budget });
+  await sealAscentBreachNear(bot, ctx, feet, guard, within);
   let last = "ascent dead-end";
   for (const candidate of ascentStepBackCandidates(read, feet, state, hasPick)) {
     if (!within()) return { moved: false, exhausted: false, blockedBy, message: "ascent step-back budget spent" };
@@ -2656,7 +2794,7 @@ async function ascentDeadEndEscape(bot, ctx, feet, guard, within, opts = {}) {
       message: `ascent step-back ${candidate.dy}m to y=${candidate.y}; lateral-tunnel dir=${ASCENT_DIR_NAMES[tunnel.dir]} dist=${planned}`,
     };
   }
-  const tunnel = chooseAscentTunnel(read, feet, state, { dir: opts.dir, hasPick });
+  const tunnel = chooseAscentTunnel(read, feet, state, { dir: opts.dir, hasPick, minLen: ASCENT_DIRECT_TUNNEL_MIN });
   if (!tunnel) {
     return {
       moved: false,
@@ -2779,8 +2917,16 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       };
     }
   }
+  const trajectory = chooseAscentTrajectoryDir(read, start);
+  const ladderResume = !!(mem.ladderTop && start.y < Number(mem.ladderTop.y) - 0.5);
   let column = ctx.state?._portalAscentColumn;
-  if (!column || Math.hypot(column.x - start.x, column.z - start.z) > 24) {
+  if (ladderResume) {
+    column = { x: mem.ladderTop.x, y: Math.floor(start.y), z: mem.ladderTop.z };
+    if (ctx.state) {
+      ctx.state._portalAscentColumn = column;
+      mem.targetColumn = `${column.x},${column.y},${column.z}`;
+    }
+  } else if (!column || Math.hypot(column.x - start.x, column.z - start.z) > 24) {
     column = surfaceColumnPlan(read, start, { radius: 8 });
     if (ctx.state) {
       ctx.state._portalAscentColumn = column;
@@ -2788,9 +2934,15 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     }
   }
   let dir = Math.max(0, Number(ctx.state?._portalAscentDir) || 0);
-  // Bias the staircase toward the verified dry exit column instead of digging
-  // blindly into the nearest ceiling.
-  if (column) {
+  // m2j11: an interrupted dry ladder resumes its own heading/top; a fresh
+  // ascent scores the whole 8..40m trajectory instead of one point.
+  if (mem.ladderDir != null && (ladderResume || (mem.ladderTop && Math.abs(Number(mem.ladderTop.y) - start.y) <= 1))) {
+    dir = mem.ladderDir;
+  } else if (trajectory && (trajectory.dry > 0 || trajectory.wet > 0)) {
+    dir = trajectory.dir;
+  } else if (column) {
+    // Bias the staircase toward the verified dry exit column instead of digging
+    // blindly into the nearest ceiling.
     const dx = Number(column.x) - Math.floor(start.x);
     const dz = Number(column.z) - Math.floor(start.z);
     if (Math.abs(dx) >= Math.abs(dz) && dx !== 0) dir = dx > 0 ? 0 : 2;
@@ -2986,6 +3138,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       noteConfirmedY(ctx.state, after);
       // m2j9: the cells the staircase really walked are the step-back trail.
       noteAscentVisited(ctx.state, cx, feet.y + 1, cz);
+      noteAscentLadder(ctx.state, after, dir);
       noteAscentEdge(ctx.state, feet, after, signature);
       moved = true;
     }
@@ -3229,7 +3382,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   // surface-for-lava-cast ascent forever.
   if (!active && needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
-    if (!ctx.state._portalAscentColumn) {
+    if (!ascentOwnsWorkingPick(ctx.state, bot)) {
       const stone = absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
       if (stone) return stone;
     }
@@ -6099,7 +6252,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // a 3x3 pick craft at y=60 with no sticks/planks/table and returned
     // craft-pickaxe-failed, blocking enter_nether. Mirror runLavaMold's gate:
     // an active ascent column with any working pick does not re-craft supply.
-    const stone = ctx.state?._portalAscentColumn && inventoryPickUses(bot) > 0
+    const stone = ascentOwnsWorkingPick(ctx.state, bot)
       ? null
       : absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
     if (stone) return stone;

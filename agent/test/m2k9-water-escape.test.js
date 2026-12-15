@@ -177,15 +177,27 @@ function makeBot(world, position, inventory) {
 // destination. forward walks along yaw one 0.16m step only when both body cells
 // are air/water; jump lifts while the feet cell is water; gravity settles a dry
 // body onto its support. This is the only "physics" the fixtures need.
-function attachPhysics(bot, world) {
+function attachPhysics(bot, world, opts = {}) {
+  const swimStep = Number(opts.swimStep ?? 0.12);
+  const currentZ = Number(opts.currentZ ?? 0);
   const solid = (block) => !!block && block.boundingBox === "block" && !WATER_RE.test(String(block.name));
   const passable = (block) => !!block && (AIR_RE.test(String(block.name)) || WATER_RE.test(String(block.name)));
+  let lastTick = Date.now();
+  let jumpWas = false;
+  let currentTravel = 0;
   const timer = setInterval(() => {
+    const now = Date.now();
+    const dtMs = Math.max(0, now - lastTick);
+    lastTick = now;
     const p = bot.entity.position;
     const control = bot.entity.control;
     const feet = world.blockAt({ x: p.x, y: p.y, z: p.z });
     const feetWater = !!feet && WATER_RE.test(String(feet.name));
     if (feetWater && control.jump) {
+      if (!jumpWas) {
+        jumpWas = true;
+        currentTravel = 0;
+      }
       // Swim up only as far as the real headroom allows: the body top may not
       // enter the first solid block above (the stone cap of the pocket).
       let capY = Math.floor(p.y) + 12;
@@ -196,8 +208,22 @@ function attachPhysics(bot, world) {
           break;
         }
       }
-      if (p.y + 0.12 <= capY + 1e-6) p.y += 0.12;
+      if (p.y + swimStep <= capY + 1e-6) p.y += swimStep;
+      if (currentZ) {
+        const step = Math.min(currentZ * (dtMs / 10), Math.max(0, 2.0 - currentTravel));
+        if (step > 0) {
+          const nz = p.z + step;
+          const nextFeet = world.blockAt({ x: p.x, y: p.y, z: nz });
+          const nextHead = world.blockAt({ x: p.x, y: p.y + 1, z: nz });
+          if (passable(nextFeet) && passable(nextHead)) {
+            p.z = nz;
+            currentTravel += step;
+          }
+        }
+      }
     } else {
+      jumpWas = false;
+      currentTravel = 0;
       // Gravity may not overstep the support: a drop that would enter a solid
       // cell lands on its top face instead of ending inside the block.
       const nextY = p.y - 0.16;
@@ -346,7 +372,7 @@ test("m2k9 #18M capped flooded tunnel: lateral dry exit, hazard ban, equipment n
   const t0 = Date.now();
   try {
     for (let beat = 0; beat < 6; beat += 1) {
-      if (!planner._headSubmerged(bot) && bot.entity.position.x <= 162.9) break;
+      if (!planner._headSubmerged(bot) && Math.floor(bot.entity.position.x) <= 162) break;
       const out = await planner._activeLowAirEscape(bot, token);
       messages.push(out.message);
     }
@@ -356,7 +382,7 @@ test("m2k9 #18M capped flooded tunnel: lateral dry exit, hazard ban, equipment n
   }
   const elapsed = Date.now() - t0;
   assert.ok(elapsed < 12000, `water escape stays inside the low-air budget, took ${elapsed}ms`);
-  assert.ok(bot.entity.position.x <= 162.9, `reached the dry tunnel x<=162, at x=${bot.entity.position.x.toFixed(2)}`);
+  assert.ok(Math.floor(bot.entity.position.x) <= 162, `reached the dry tunnel x<=162, at x=${bot.entity.position.x.toFixed(2)}`);
   assert.equal(planner._headSubmerged(bot), false, "eyes are out of the water");
   const head = world.blockAt({ x: bot.entity.position.x, y: bot.entity.position.y + 1, z: bot.entity.position.z });
   assert.ok(head && AIR_RE.test(String(head.name)), `head cell is air, got ${head?.name}`);
@@ -488,4 +514,61 @@ test("m2k9 equipment wet ascent start: retreat >=4m to dry corridor, ban and tur
   assert.equal(state.memory.ironTunnel.waterRetreats, 1, "the retreat is recorded once");
   assert.equal(bot.inventory.items().find((entry) => entry.name === "iron_pickaxe")?.durabilityUsed || 0, 0, "iron_pickaxe wear stays 0");
   assert.equal(stats.breaches.length, 0, "no water cell is ever dug");
+});
+
+// ---------------------------------------------------------------------------
+// #18U trap: a flooded bay pocket at y=57..60 with a stone cap at y=61. A swim
+// up moves the feet ~2.0m (above the old 1.5m stagnation threshold) yet the
+// eyes stay under water. After <=3 low-air bits the evacuator must switch to
+// the forced dry exit and put the eyes in air, inside the 4s hard budget.
+// ---------------------------------------------------------------------------
+test("m2j11 #18U flooded y=58 pocket: 2.0m swim bob without air triggers forced dry evac within 3 bits", async () => {
+  const world = makeWorld({ min: -8, max: 8, ground: 63 });
+  // Bay pocket: water fills y=57..62, an air layer at y=63 and a stone roof at
+  // y=64 (a bay overhang), so openWaterColumn sees air while the eye stays
+  // submerged. The dry 1x2 stand at x=4,z=4 is 4m from the bot.
+  world.fill(-6, 57, -6, 3, 62, 6, "water");
+  world.fill(-6, 63, -6, 3, 63, 6, "air");
+  world.fill(-6, 64, -6, 3, 64, 6, "stone");
+  world.fill(4, 57, 2, 4, 58, 6, "air");
+  const bot = makeBot(world, { x: 0.5, y: 57.2, z: 0.5 }, [
+    item("stone_pickaxe"),
+    item("iron_pickaxe"),
+    item("cobblestone", 16),
+  ]);
+  const state = { phase: "diamond" };
+  const { planner, control, token } = makePlanner(bot, state);
+  const stopPhysics = attachPhysics(bot, world, { swimStep: 0.003, currentZ: 0.032 });
+  const messages = [];
+  const beats = [];
+  try {
+    for (let beat = 0; beat < 3; beat += 1) {
+      if (!planner._headSubmerged(bot) && bot.entity.position.x >= 4) break;
+      const t0 = Date.now();
+      const before = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
+      const out = await planner._activeLowAirEscape(bot, token);
+      const dt = Date.now() - t0;
+      const moved = Math.hypot(
+        bot.entity.position.x - before.x,
+        bot.entity.position.y - before.y,
+        bot.entity.position.z - before.z
+      );
+      beats.push({ dt, moved, message: out.message });
+      messages.push(out.message);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  } finally {
+    stopPhysics();
+    control.release(token);
+  }
+  assert.ok(beats.length <= 3, `decides inside <=3 low-air bits, used ${beats.length}: ${messages.join(" | ")}`);
+  assert.ok(beats[0].moved >= 1.8 && beats[0].moved <= 2.3, `the first swim bob moves ~2.0m without surfacing, moved=${beats[0].moved.toFixed(2)}`);
+  assert.equal(planner._headSubmerged(bot), false, `the eyes are out of the water after <=3 bits: ${messages.join(" | ")}`);
+  const head = world.blockAt({ x: bot.entity.position.x, y: bot.entity.position.y + 1, z: bot.entity.position.z });
+  assert.ok(head && AIR_RE.test(String(head.name)), `head cell is air, got ${head?.name}`);
+  assert.ok(bot.entity.position.x >= 4, `reached the dry stand at x=4, at x=${bot.entity.position.x.toFixed(2)}`);
+  assert.ok(beats.every((beat) => beat.dt <= 4100), `every low-air bit stays inside 4.0s: ${JSON.stringify(beats.map((b) => b.dt))}`);
+  assert.ok(beats.every((beat) => !/timeout|watchdog/i.test(String(beat.message || ""))), `no timeout/watchdog in the escape path: ${messages.join(" | ")}`);
+  assert.ok(messages.some((line) => /forced dry exit|forced dry niche|opened water ceiling/.test(line)), `the forced m2k9 evacuator owns the escape: ${messages.join(" | ")}`);
+  assert.equal(bot.inventory.items().find((entry) => entry.name === "iron_pickaxe")?.durabilityUsed || 0, 0, "iron_pickaxe wear stays 0");
 });

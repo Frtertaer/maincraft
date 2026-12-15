@@ -208,17 +208,67 @@ function makeExecutor(bot, world, stats) {
       return { ok: true, message: "dug" };
     }
     if (action.type === "goto") {
-      const feet = world.blockAt({ x: action.x, y: action.y, z: action.z });
-      const head = world.blockAt({ x: action.x, y: action.y + 1, z: action.z });
+      let tx = Number(action.x);
+      let ty = Number(action.y);
+      let tz = Number(action.z);
+      const targetFeet = world.blockAt({ x: tx, y: ty, z: tz });
+      const targetHead = world.blockAt({ x: tx, y: ty + 1, z: tz });
+      // mineflayer's GoalNear(range) stops on the nearest standable cell inside
+      // the range; a crafting-table centre is itself solid, so allow a nearby
+      // open 1x2 stand within action.range (no teleport through rock).
+      if (!AIR_RE.test(String(targetFeet?.name || "")) || !AIR_RE.test(String(targetHead?.name || ""))) {
+        const range = Number(action.range ?? 0.75);
+        let best = null;
+        for (let dx = -2; dx <= 2; dx += 1) {
+          for (let dz = -2; dz <= 2; dz += 1) {
+            for (const dy of [0, -1, 1]) {
+              const sx = Math.floor(tx) + dx;
+              const sy = Math.floor(ty) + dy;
+              const sz = Math.floor(tz) + dz;
+              if (Math.hypot(sx + 0.5 - tx, sy - ty, sz + 0.5 - tz) > range) continue;
+              const feet = world.blockAt({ x: sx, y: sy, z: sz });
+              const head = world.blockAt({ x: sx, y: sy + 1, z: sz });
+              const floor = world.blockAt({ x: sx, y: sy - 1, z: sz });
+              if (!feet || !head || !floor) continue;
+              if (!AIR_RE.test(String(feet.name)) || !AIR_RE.test(String(head.name))) continue;
+              if (!floor || floor.boundingBox !== "block") continue;
+              const d = Math.hypot(sx + 0.5 - tx, sy + 0.5 - ty - 0.5, sz + 0.5 - tz);
+              if (!best || d < best.d) best = { x: sx, y: sy, z: sz, d };
+            }
+          }
+        }
+        if (best) {
+          tx = best.x + 0.5;
+          ty = best.y;
+          tz = best.z + 0.5;
+        }
+      }
+      const feet = world.blockAt({ x: tx, y: ty, z: tz });
+      const head = world.blockAt({ x: tx, y: ty + 1, z: tz });
       if (!feet || !head) return { ok: false, message: "goto outside the loaded world" };
       if (!AIR_RE.test(feet.name) || !AIR_RE.test(head.name)) {
-        stats.blockedMoves.push({ x: action.x, y: action.y, z: action.z, feet: feet.name, head: head.name });
+        stats.blockedMoves.push({ x: tx, y: ty, z: tz, feet: feet.name, head: head.name });
         return { ok: false, message: "goto body is solid" };
       }
-      stats.gotos.push({ x: action.x, y: action.y, z: action.z });
+      stats.gotos.push({ x: tx, y: ty, z: tz });
       stats.beatGotos += 1;
-      bot.entity.position = new Vec3(action.x, action.y, action.z);
+      bot.entity.position = new Vec3(tx, ty, tz);
       return { ok: true, message: "went" };
+    }
+    if (action.type === "craft") {
+      let tableNear = false;
+      const p = bot.entity.position;
+      for (let dx = -4; dx <= 4 && !tableNear; dx += 1) {
+        for (let dz = -4; dz <= 4 && !tableNear; dz += 1) {
+          const table = world.blockAt({ x: p.x + dx, y: p.y, z: p.z + dz });
+          if (table && /^crafting_table$/.test(String(table.name || ""))) tableNear = true;
+        }
+      }
+      if (!tableNear) return { ok: false, message: "no crafting_table in reach" };
+      stats.crafts += 1;
+      const free = bot.inventory.slots.findIndex((entry, index) => index >= 9 && index < 45 && !entry);
+      if (free >= 0) bot.inventory.slots[free] = item(action.item || "stone_pickaxe", Number(action.count) || 1);
+      return { ok: true, message: "crafted" };
     }
     if (action.type === "place") {
       world.set(action.x, action.y, action.z, action.item || "cobblestone");
@@ -271,7 +321,7 @@ function ascentKit() {
 }
 
 function newStats() {
-  return { gotos: [], beatGotos: 0, digs: [], equips: [], breaches: [], collapses: [], blockedMoves: [], ironDigs: 0 };
+  return { gotos: [], beatGotos: 0, digs: [], equips: [], breaches: [], collapses: [], blockedMoves: [], ironDigs: 0, crafts: 0 };
 }
 
 function assertSafety(stats, bot) {
@@ -494,5 +544,132 @@ test("m2j9 real split3 (8,3): the #18J shaft at 133,37,50 reaches dry open sky o
   assert.equal(skyExit(bot, bot.entity.position), true, `the real chunk ascent reaches dry open sky at ${JSON.stringify(bot.entity.position)}`);
   const feet = feetBlock(world, bot);
   assert.equal(WATER_RE.test(feet?.name || ""), false, `the real landing cell is dry, got ${feet?.name}`);
+  assertSafety(stats, bot);
+});
+
+// ---------------------------------------------------------------------------
+// #18U wet top at y=59: blocked water=3 banned=1 over the bay floor. The dry
+// ladder must step back 4..8m, plug any seep, cut a 12..20m guarded 1x2 tunnel
+// east to the loaded dry bank 16m away and climb to dry open sky.
+// ---------------------------------------------------------------------------
+test("m2j11 #18U y=59 blocked water=3 banned=1: dry step-back 4-8m, guarded east tunnel 12-20m, dry sky", async () => {
+  const world = makeSyntheticWorld({ min: -40, max: 40, groundY: 63 });
+  // Bay floor: water y=57..62 across the loaded map centre, open sky at 63+,
+  // dry loaded banks start 16m away on every side.
+  world.fill(-16, 57, -16, 15, 62, 15, "water");
+  world.fill(-16, 63, -16, 15, 64, 15, "air", { sky: true });
+  // The already-dug dry ladder below the water cap (y=52..56 at x=0,z=0).
+  world.fill(0, 52, 0, 0, 56, 0, "air");
+  const bot = makeBot(world, { x: 0.5, y: 59, z: 0.5 }, ascentKit());
+  const stage = createOverworldPortalStage();
+  const state = {
+    _portalAscentDir: 0,
+    _portalAscentFlooded: { "0,59,0": { dir: 0, at: Date.now() } },
+    _portalAscentMemory: {
+      ladderDir: 0,
+      ladderTop: { x: 0, y: 59, z: 0 },
+      ladderCells: [51, 52, 53, 54, 55, 56, 57, 58, 59].map((y) => ({ x: 0, y, z: 0 })),
+    },
+  };
+  const stats = newStats();
+  const executeAction = makeExecutor(bot, world, stats);
+  const logLines = [];
+  let maxBlockedStreak = 0;
+  let blockedStreak = 0;
+  for (let beat = 0; beat < 40; beat += 1) {
+    stats.beatGotos = 0;
+    const { result, logs } = await runBeat(stage, bot, state, executeAction);
+    logLines.push(...logs);
+    assert.ok(stats.beatGotos <= 2, `gotoBudget <= 2 per stage beat, beat ${beat + 1} used ${stats.beatGotos}`);
+    const blocked = result.status === "blocked" && result.reason === "surface-ascent-blocked";
+    blockedStreak = blocked ? blockedStreak + 1 : 0;
+    maxBlockedStreak = Math.max(maxBlockedStreak, blockedStreak);
+    if (skyExit(bot, bot.entity.position)) break;
+  }
+  assert.equal(maxBlockedStreak < 3, true, `never three consecutive surface-ascent-blocked beats (max ${maxBlockedStreak})`);
+  assert.equal(skyExit(bot, bot.entity.position), true, `the wet-top ascent reaches dry open sky at ${JSON.stringify(bot.entity.position)}`);
+  const feet = feetBlock(world, bot);
+  assert.equal(WATER_RE.test(feet?.name || ""), false, `the landing cell is dry, got ${feet?.name}`);
+  assert.ok(bot.entity.position.x >= 16, `exits over the east dry bank x>=16, at ${JSON.stringify(bot.entity.position)}`);
+  const ascentLogs = logLines.filter((line) => /\[ascent\]/.test(line));
+  const stepBack = ascentLogs.find((line) => /\[ascent\] step-back (\d+)m .*\(blocked: water=3 banned=1\)/.test(line));
+  assert.ok(stepBack, `step-back carries the exact water=3 banned=1 block: ${JSON.stringify(ascentLogs)}`);
+  const dy = Number(stepBack.match(/step-back (\d+)m/)[1]);
+  assert.ok(dy >= 4 && dy <= 8, `step-back is 4..8 blocks down the dry ladder, got ${dy}`);
+  const tunnel = ascentLogs.find((line) => /\[ascent\] lateral-tunnel dir=east dist=(\d+)/.test(line));
+  assert.ok(tunnel, `the guarded tunnel runs east to the dry bank: ${JSON.stringify(ascentLogs)}`);
+  const dist = Number(tunnel.match(/dist=(\d+)/)[1]);
+  assert.ok(dist >= 12 && dist <= 20, `tunnel length is 12..20 blocks, got ${dist}`);
+  assert.ok(ascentLogs.some((line) => /\[ascent\] restart-shaft @/.test(line)), "the shaft restarts over the dry bank");
+  assertSafety(stats, bot);
+});
+
+// ---------------------------------------------------------------------------
+// #18U restart y=33->21: a mid-ascent pickaxe sufficiency craft walked the bot
+// back to the base crafting table at y=21 and the next beat built a second
+// ladder in the opposite direction. The achieved ladder top and heading must
+// survive an interruption and resume east/up, never reset to the bottom.
+// ---------------------------------------------------------------------------
+test("m2j11 #18U y=33->21 restart: interrupted dry ladder keeps its top and heading", async () => {
+  const world = makeSyntheticWorld({ min: -24, max: 24, groundY: 63 });
+  world.fill(0, 21, 0, 0, 33, 0, "air");
+  world.fill(1, 21, 0, 1, 22, 0, "air");
+  world.set(2, 21, 0, "crafting_table");
+  const kit = [
+    item("stone_pickaxe", 1, { durabilityUsed: 56 }),
+    item("stone_pickaxe", 1, { durabilityUsed: 91 }),
+    item("iron_pickaxe"),
+    item("cobblestone", 64),
+    item("stick", 8),
+    item("cooked_beef", 4),
+    item("bucket"),
+    item("water_bucket"),
+    item("flint_and_steel"),
+  ];
+  const bot = makeBot(world, { x: 0.5, y: 33, z: 0.5 }, kit);
+  bot.findBlock = ({ matching }) =>
+    matching && matching({ name: "crafting_table", position: new Vec3(2, 21, 0) })
+      ? { name: "crafting_table", position: new Vec3(2, 21, 0) }
+      : null;
+  const stage = createOverworldPortalStage();
+  const state = {
+    _portalAscentDir: 0,
+    _portalAscentMemory: {
+      ladderDir: 0,
+      ladderTop: { x: 0, y: 33, z: 0 },
+      ladderCells: [{ x: 0, y: 33, z: 0 }],
+    },
+  };
+  const stats = newStats();
+  const executeAction = makeExecutor(bot, world, stats);
+  const first = await runBeat(stage, bot, state, executeAction);
+  assert.equal(stats.beatGotos <= 2, true, `gotoBudget <= 2 on the first beat, used ${stats.beatGotos}`);
+  assert.notEqual(first.result.reason, "craft-pickaxe", `the ladder beat never detours to craft supply: ${JSON.stringify(first.result)}`);
+  assert.equal(stats.crafts, 0, "no pickaxe craft at the bottom table during an active dry ladder");
+  assert.ok(stats.gotos.every((g) => g.y >= 32), `the bot never walked back down to y=21: ${JSON.stringify(stats.gotos)}`);
+  assert.ok(bot.entity.position.y >= 33, `the bot stays at the ladder top or higher, at ${JSON.stringify(bot.entity.position)}`);
+  const mem = state._portalAscentMemory;
+  assert.ok(mem.ladderTop.y >= 34, `the achieved ladder top advances above y=33: ${JSON.stringify(mem.ladderTop)}`);
+  assert.equal(mem.ladderDir, 0, "the east heading of the dry ladder is preserved");
+  assert.ok(mem.ladderCells.some((p) => p.y === 33), `the old y=33 ladder cell stays recorded: ${JSON.stringify(mem.ladderCells)}`);
+  assert.equal(state._portalAscentDir, 0, "the persisted ascent direction stays east");
+
+  // Simulate the #18U interruption: the body is back at the bottom (y=21) with
+  // the saved ladder untouched. The next beat must resume the same east ladder
+  // toward its y=33+ top instead of building a reverse shaft from scratch.
+  const topBefore = { ...mem.ladderTop };
+  const cellsBefore = mem.ladderCells.length;
+  bot.entity.position = new Vec3(0.5, 21, 0.5);
+  delete state._portalAscentColumn;
+  stats.beatGotos = 0;
+  const second = await runBeat(stage, bot, state, executeAction);
+  assert.equal(stats.beatGotos <= 2, true, `gotoBudget <= 2 on the resumed beat, used ${stats.beatGotos}`);
+  assert.notEqual(second.result.reason, "craft-pickaxe", "the resumed beat does not restart the craft detour");
+  assert.equal(stats.crafts, 0, "still no bottom crafting relocation during resume");
+  assert.equal(mem.ladderDir, 0, "resume keeps the east heading instead of reversing");
+  assert.equal(state._portalAscentDir, 0, "resumed ascent stays east");
+  assert.ok(mem.ladderTop.y >= topBefore.y, `resume never resets the achieved top (${mem.ladderTop.y} >= ${topBefore.y})`);
+  assert.ok(mem.ladderCells.length >= cellsBefore, "resume keeps the recorded dry ladder cells");
+  assert.ok(stats.digs.every((d) => d.x >= 0), `resume digs east/up, never a reverse shaft west: ${JSON.stringify(stats.digs)}`);
   assertSafety(stats, bot);
 });
