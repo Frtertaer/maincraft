@@ -1381,6 +1381,11 @@ async function castWithinBudget(bot, ctx, { pool = null } = {}) {
   const scaffoldGuard = installMoldScaffoldGuard(bot);
   const moldIsolation = injected ? isolateMoldState(ctx.state) : null;
   const castState = moldIsolation ? moldIsolation.state : ctx.state || {};
+  const liveState = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  const moldBeforeHurt = !moldIsolation && liveState?._lavaMold ? cloneMoldDraft(liveState._lavaMold) : null;
+  const moldKeyBeforeHurt = moldBeforeHurt ? moldSiteKey(moldBeforeHurt) : null;
+  const stepFailsBeforeHurt = moldKeyBeforeHurt && liveState?._moldStepFails ? liveState._moldStepFails[moldKeyBeforeHurt] : undefined;
+  const siteBanBeforeHurt = moldKeyBeforeHurt && liveState?._moldSiteBans ? liveState._moldSiteBans[moldKeyBeforeHurt] : undefined;
   // m2j7: the mould's own executeAction goto (the final park on the recorded
   // anchor, progression.js:24906) must draw from the same stage-wide budget as
   // enterLitPortal. progression.js is frozen, so the interception sits on
@@ -1456,6 +1461,22 @@ async function castWithinBudget(bot, ctx, { pool = null } = {}) {
     scaffoldGuard.restore();
   }
   if (hurt) result = { ...(result || {}), ok: false, hurt: true, message: result?.message || "lava mold interrupted by damage" };
+  if (hurt && liveState && moldBeforeHurt) {
+    if (!liveState._lavaMold || typeof liveState._lavaMold !== "object") {
+      liveState._lavaMold = cloneMoldDraft(moldBeforeHurt);
+    }
+    if (moldKeyBeforeHurt) {
+      if (liveState._moldSiteBans && typeof liveState._moldSiteBans === "object") {
+        if (siteBanBeforeHurt === undefined) delete liveState._moldSiteBans[moldKeyBeforeHurt];
+        else liveState._moldSiteBans[moldKeyBeforeHurt] = siteBanBeforeHurt;
+      }
+      if (liveState._moldStepFails && typeof liveState._moldStepFails === "object") {
+        if (stepFailsBeforeHurt === undefined) delete liveState._moldStepFails[moldKeyBeforeHurt];
+        else liveState._moldStepFails[moldKeyBeforeHurt] = stepFailsBeforeHurt;
+      }
+      delete liveState._lavaMoldIdle;
+    }
+  }
   const live = !result?.timeout && !result?.cancelled && !hurt && controlHeld(ctx);
   if (moldIsolation) {
     if (live) moldIsolation.commit();

@@ -24,6 +24,7 @@ import {
   moldPortalInsideFrame,
   MOLD_GRADE_MAX_BLOCKS,
   MOLD_INTERIOR_UV,
+  MOLD_SCAFFOLD_BLOCKS,
   MOLD_SITE_MAX_DIST,
   MOLD_TERRACE_MAX,
 } from "../src/stages/overworld/lava-mold.js";
@@ -1428,4 +1429,197 @@ test("m2m4 real clear-run ctx (no executeAction): lava-mold binds its own live g
   verifyFullFrame({ world: world2, bot: bot2, events: env2.events }, final2.mold);
   assert.equal(bot2.health, 20, "no damage or death through portal.js");
   assert.equal(env2.events.ironUses, 0, "the iron pickaxe was never used through portal.js");
+});
+
+test("m2m5 hand-swap guard: iron_sword in hand at Phase B and mid-stair swap re-equips cobblestone, 0 bad placements, 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  env.counts.set("iron_sword", 1);
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+  const allowed = new Set(MOLD_SCAFFOLD_BLOCKS);
+  const badPlacements = [];
+  let phaseBArmed = false;
+  let forcedSwap = false;
+  let maxGotos = 0;
+  let maxBudget = 0;
+  let finalMold = null;
+  const origPlace = bot.placeBlock;
+  bot.placeBlock = async (ref, faceVec) => {
+    if (!allowed.has(bot.held)) badPlacements.push(bot.held || "empty");
+    return origPlace(ref, faceVec);
+  };
+  const origEquip = bot.equip;
+  bot.equip = async (item) => {
+    await origEquip(item);
+    if (!forcedSwap && state._lavaMold?.i === 1 && item?.name === "cobblestone") {
+      forcedSwap = true;
+      bot.held = "iron_sword";
+    }
+  };
+  try {
+    for (let beat = 0; beat < 800; beat += 1) {
+      if (!phaseBArmed && state._lavaMold?.i === 1) {
+        phaseBArmed = true;
+        bot.held = "iron_sword";
+      }
+      ctx.gotoBudget = { count: 0, max: 2 };
+      env.events.goto.length = 0;
+      const call = await executeLavaMoldStep(bot, ctx, runOptions(pool));
+      assert.notEqual(call?.ok, false, `beat ${beat} failed: ${call?.message}`);
+      maxGotos = Math.max(maxGotos, env.events.goto.length);
+      maxBudget = Math.max(maxBudget, ctx.gotoBudget.count);
+      assert.ok(ctx.gotoBudget.count <= 2, `beat ${beat} spent ${ctx.gotoBudget.count} gotos`);
+      if (call?.lit) {
+        finalMold = call.mold;
+        break;
+      }
+    }
+  } finally {
+    tracker.detach();
+  }
+  assert.equal(phaseBArmed, true, "the run reached Phase B with iron_sword in hand");
+  assert.equal(forcedSwap, true, "the one-time mid-stair hand swap fired");
+  assert.equal(badPlacements.length, 0, `placeBlock was attempted with a non-scaffold item: ${JSON.stringify(badPlacements)}`);
+  assert.ok(maxGotos <= 2 && maxBudget <= 2, `goto budget stayed <=2 per beat (events=${maxGotos}, budget=${maxBudget})`);
+  assert.ok(finalMold, "the guard must not prevent the cast from finishing");
+  assert.equal(Number(finalMold.wet), 10, "10 water caps");
+  assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+  verifyFullFrame({ world, bot, events: env.events }, finalMold);
+  assert.equal(bot.health, 20, "no damage or death");
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+});
+
+test("m2m5 damage interruption at Phase B keeps the graded site and resumes on the same ox,oy,oz to 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  const stage = createOverworldPortalStage();
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  let siteAfterGrade = null;
+  let hurtInjected = false;
+  let hurtSeen = false;
+  let selectionAfterHurt = 0;
+  let lastMold = null;
+  let lit = false;
+  const origPlace = bot.placeBlock;
+  bot.placeBlock = async (ref, faceVec) => {
+    if (!hurtInjected && state._lavaMold?.i === 1) {
+      hurtInjected = true;
+      bot.health = Math.max(1, Number(bot.health) - 1);
+      await new Promise((resolve) => setTimeout(resolve, 320));
+      throw new Error("lava mold interrupted by damage (test)");
+    }
+    return origPlace(ref, faceVec);
+  };
+  try {
+    for (let beat = 0; beat < 160; beat += 1) {
+      const token = control.acquire("planner:overworld.portal");
+      env.events.goto.length = 0;
+      let result;
+      try {
+        const ctx = {
+          planner: { id: "goal-planner" },
+          bot,
+          control,
+          fireTracker: tracker,
+          legacyAdapter: null,
+          combat: undefined,
+          mcData: CLEAR_RUN_MC_DATA,
+          state,
+          log: (line) => {
+            logs.push(line);
+            if (hurtSeen && /lava mold: site \d+,\d+,\d+/.test(line)) selectionAfterHurt += 1;
+          },
+          phase: "diamond",
+          snapshot: collectSnapshot(bot, state, { fireTracker: tracker }),
+          refreshSnapshot: () => collectSnapshot(bot, state, { fireTracker: tracker }),
+          now: Date.now(),
+          token,
+          module: stage,
+          estimate: { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" },
+        };
+        result = await stage.step(bot, ctx);
+      } finally {
+        control.release(token);
+      }
+      const message = String(result?.message || "");
+      if (state._lavaMold) {
+        lastMold = {
+          ox: state._lavaMold.ox, oy: state._lavaMold.oy, oz: state._lavaMold.oz,
+          axis: state._lavaMold.axis, front: state._lavaMold.front,
+          i: state._lavaMold.i, grade: state._lavaMold.grade,
+          wet: state._lavaMold.wet, pit: state._lavaMold.pit,
+        };
+        if (!siteAfterGrade && state._lavaMold.i === 1 && state._lavaMold.grade) {
+          siteAfterGrade = {
+            ox: lastMold.ox, oy: lastMold.oy, oz: lastMold.oz,
+            axis: lastMold.axis, front: lastMold.front,
+          };
+        }
+        if (hurtSeen && siteAfterGrade) {
+          assert.deepEqual(
+            { ox: lastMold.ox, oy: lastMold.oy, oz: lastMold.oz, axis: lastMold.axis, front: lastMold.front },
+            siteAfterGrade,
+            `the resumed mold changed site after damage: ${JSON.stringify(lastMold)}`
+          );
+        }
+      }
+      if (!hurtSeen && result?.reason === "cast-lava-portal-hurt") {
+        hurtSeen = true;
+        assert.match(message, /interrupted by damage/, `damage interruption message: ${message}`);
+        assert.ok(siteAfterGrade, "Phase A was completed before the damage interruption");
+        assert.ok(state._lavaMold, "the graded site must survive the damage interruption");
+        assert.deepEqual(
+          {
+            ox: state._lavaMold.ox, oy: state._lavaMold.oy, oz: state._lavaMold.oz,
+            axis: state._lavaMold.axis, front: state._lavaMold.front,
+          },
+          siteAfterGrade,
+          "the mold keeps the same graded site coordinates/axis after hurt"
+        );
+        assert.equal(state._moldSiteBans?.[`${siteAfterGrade.ox},${siteAfterGrade.oy},${siteAfterGrade.oz}`], undefined, "the interruption did not ban the site");
+        bot.health = 20;
+        state._lavaMoldPausedUntil = 0;
+      } else if (hurtSeen && /lava mold: site \d+,\d+,\d+/.test(message)) {
+        selectionAfterHurt += 1;
+      }
+      if (siteAfterGrade && moldPortalInsideFrame(bot, siteAfterGrade)) {
+        lit = true;
+        break;
+      }
+    }
+  } finally {
+    tracker.detach();
+  }
+  assert.equal(hurtInjected, true, "damage interruption fired at the start of Phase B");
+  assert.equal(hurtSeen, true, "portal.js reported the damage interruption");
+  assert.equal(selectionAfterHurt, 0, "no new site was selected after the interruption");
+  assert.equal(lit, true, "the cast resumed on the preserved site and lit the portal");
+  assert.ok(siteAfterGrade && lastMold, "the preserved geometry is known");
+  assert.deepEqual(
+    { ox: lastMold.ox, oy: lastMold.oy, oz: lastMold.oz, axis: lastMold.axis, front: lastMold.front },
+    siteAfterGrade,
+    "the final frame sits on the same graded site"
+  );
+  assert.equal(ringObsidian(env.world, siteAfterGrade), 10, "10/10 ring obsidian");
+  verifyFullFrame({ world, bot, events: env.events }, siteAfterGrade);
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
 });

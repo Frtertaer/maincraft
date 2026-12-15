@@ -5,6 +5,17 @@ const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 const STONE_SCAFFOLD_RE = /^(cobblestone|cobbled_deepslate|blackstone|stone|deepslate|andesite|diorite|granite|tuff)$/;
 const WOOD_SCAFFOLD_RE = /^(.*_planks|.*_log|.*_wood|.*_stem|.*_hyphae)$/;
+export const MOLD_SCAFFOLD_BLOCKS = Object.freeze([
+  "cobblestone",
+  "cobbled_deepslate",
+  "stone",
+  "andesite",
+  "diorite",
+  "granite",
+  "dirt",
+  "netherrack",
+]);
+const MOLD_SCAFFOLD_SET = new Set(MOLD_SCAFFOLD_BLOCKS);
 
 export const LAVA_SCOOP_REACH = 5;
 export const LAVA_LAKE_MIN_SOURCES = 10;
@@ -678,10 +689,14 @@ function moldOwnerCell(block) {
   return p || null;
 }
 function moldScaffoldItem(bot) {
-  for (const name of ["cobblestone", "cobbled_deepslate", "blackstone", "stone"]) {
+  for (const name of MOLD_SCAFFOLD_BLOCKS) {
     if (moldCount(bot, name) > 0) return name;
   }
   return null;
+}
+function moldScaffoldValid(name) {
+  const wanted = normalizeName(name);
+  return !!wanted && MOLD_SCAFFOLD_SET.has(wanted);
 }
 function moldSleep(ctx, options, ms) {
   const fn = options?.sleep || ctx?.moldSleep;
@@ -689,6 +704,74 @@ function moldSleep(ctx, options, ms) {
   if (!(ms > 0)) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+async function moldEquipScaffold(bot, item, ctx = null, options = null) {
+  let wanted = moldScaffoldValid(item) ? normalizeName(item) : moldScaffoldItem(bot);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!wanted || moldCount(bot, wanted) <= 0) wanted = moldScaffoldItem(bot);
+    if (!wanted) return { ok: false, held: moldHeldName(bot) || "empty", expected: String(item || "scaffold") };
+    const found = moldFindItem(bot, wanted);
+    if (found && typeof bot?.equip === "function") {
+      try {
+        await bot.equip(found, "hand");
+      } catch {
+        /* the heldItem guard below decides whether placement may proceed */
+      }
+    }
+    const held = moldHeldName(bot);
+    if (moldScaffoldValid(held)) return { ok: true, item: wanted, held };
+    if (attempt < 2) await moldSleep(ctx, options, 60);
+  }
+  return { ok: false, held: moldHeldName(bot) || "empty", expected: wanted || String(item || "scaffold") };
+}
+
+function moldHitboxOverlapsCell(bot, cell) {
+  const p = bot?.entity?.position;
+  if (!p) return false;
+  const half = Number(bot?.width ?? bot?.entity?.width ?? 0.6) / 2 || 0.3;
+  const height = Number(bot?.height ?? bot?.entity?.height ?? 1.8) || 1.8;
+  const minX = Number(p.x) - half;
+  const maxX = Number(p.x) + half;
+  const minY = Number(p.y);
+  const maxY = Number(p.y) + height;
+  const minZ = Number(p.z) - half;
+  const maxZ = Number(p.z) + half;
+  const tx = Math.floor(Number(cell.x));
+  const ty = Math.floor(Number(cell.y));
+  const tz = Math.floor(Number(cell.z));
+  return maxX > tx && minX < tx + 1 && maxY > ty && minY < ty + 1 && maxZ > tz && minZ < tz + 1;
+}
+
+function moldRetreatPoint(bot, cell) {
+  const p = bot?.entity?.position;
+  if (!p) return null;
+  const px = Number(p.x);
+  const py = Number(p.y);
+  const pz = Number(p.z);
+  const dx = px - (Math.floor(Number(cell.x)) + 0.5);
+  const dz = pz - (Math.floor(Number(cell.z)) + 0.5);
+  const len = Math.hypot(dx, dz);
+  const dirs = [];
+  if (len > 0.05) dirs.push([dx / len, dz / len]);
+  for (const [ux, uz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) dirs.push([ux, uz]);
+  for (const [ux, uz] of dirs) {
+    const x = px + ux * 0.9;
+    const z = pz + uz * 0.9;
+    if (moldHitboxOverlapsCell({ entity: { position: { x, y: py, z }, width: bot?.width, height: bot?.height }, width: bot?.width, height: bot?.height }, cell)) continue;
+    const bx = Math.floor(x);
+    const by = Math.floor(py);
+    const bz = Math.floor(z);
+    const floor = blockAt(bot, bx, by - 1, bz);
+    const feet = blockAt(bot, bx, by, bz);
+    const head = blockAt(bot, bx, by + 1, bz);
+    if (!moldCellIsSolid(floor)) continue;
+    if (!moldAir(feet) && !moldSoft(feet)) continue;
+    if (!moldAir(head) && !moldSoft(head)) continue;
+    if (moldFluid(feet) || moldHot(feet) || moldHot(head)) continue;
+    return { x, y: py, z };
+  }
+  return null;
+}
+
 async function moldEquip(bot, name) {
   const item = moldFindItem(bot, name);
   if (!item || typeof bot?.equip !== "function") return false;
@@ -860,7 +943,9 @@ async function moldActivate(bot) {
 // A cube is placed through the real placeBlock primitive against a verified
 // reference face. This keeps the engine free of the action layer's implicit
 // goto while the test can still assert the exact face and held item.
-async function moldPlaceSolid(bot, cell, item) {
+async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move = null) {
+  const scaffold = moldScaffoldValid(item) ? normalizeName(item) : moldScaffoldItem(bot);
+  if (!scaffold) return { ok: false, why: "no whitelisted scaffold block" };
   const existing = blockAt(bot, cell.x, cell.y, cell.z);
   if (moldCellIsSolid(existing)) return { ok: true, already: true };
   if (existing && !moldAir(existing) && !moldSoft(existing)) {
@@ -869,6 +954,16 @@ async function moldPlaceSolid(bot, cell, item) {
   if (existing && moldSoft(existing)) {
     const dug = await moldDigSoft(bot, cell);
     if (!dug) return { ok: false, why: "soft target would not clear" };
+  }
+  if (moldHitboxOverlapsCell(bot, cell)) {
+    const retreat = moldRetreatPoint(bot, cell);
+    if (!retreat || !ctx || !move) {
+      return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}` };
+    }
+    const moved = await moldGoto(bot, ctx, retreat, move);
+    if (!moved.ok || moldHitboxOverlapsCell(bot, cell)) {
+      return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}${moved.why ? ` (${moved.why})` : ""}` };
+    }
   }
   const eye = moldEye(bot);
   if (!eye) return { ok: false, why: "no eye" };
@@ -903,10 +998,42 @@ async function moldPlaceSolid(bot, cell, item) {
       lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} hit face ${hit.face}, want ${face}`;
       continue;
     }
-    if (!(await moldEquip(bot, item))) return { ok: false, why: `no ${item}` };
+    const equip = await moldEquipScaffold(bot, scaffold, ctx, options);
+    if (!equip.ok) {
+      const why = `equip-guard: held=${equip.held} expected=${equip.expected}`;
+      try {
+        ctx?.log?.(`[mold] ${why}`);
+      } catch {
+        /* diagnostics only */
+      }
+      return { ok: false, retry: true, why };
+    }
+    const heldName = moldHeldName(bot);
+    if (!moldScaffoldValid(heldName)) {
+      const why = `equip-guard: held=${heldName || "empty"} expected=${equip.expected}`;
+      try {
+        ctx?.log?.(`[mold] ${why}`);
+      } catch {
+        /* diagnostics only */
+      }
+      return { ok: false, retry: true, why };
+    }
+    if (moldHitboxOverlapsCell(bot, cell)) {
+      return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}` };
+    }
     try {
       await bot.placeBlock(ref, faceVec);
     } catch (err) {
+      const heldNow = moldHeldName(bot);
+      if (!moldScaffoldValid(heldNow)) {
+        const why = `equip-guard: held=${heldNow || "empty"} expected=${equip.expected} (${err?.message || "refused"})`;
+        try {
+          ctx?.log?.(`[mold] ${why}`);
+        } catch {
+          /* diagnostics only */
+        }
+        return { ok: false, retry: true, why };
+      }
       return { ok: false, why: err?.message || "placeBlock threw" };
     }
     const after = blockAt(bot, cell.x, cell.y, cell.z);
@@ -1251,14 +1378,20 @@ function moldRefusal(ctx, mold, why, options = {}) {
   const state = ctx?.state || {};
   const key = moldSiteKey(mold);
   if (!state._moldStepFails || typeof state._moldStepFails !== "object") state._moldStepFails = {};
+  const limit = Math.max(4, Number(options?.failureLimit) || 4);
   const n = (Number(state._moldStepFails[key]) || 0) + 1;
   state._moldStepFails[key] = n;
-  if (n >= Number(options?.failureLimit || 2)) {
+  if (n >= limit) {
     banMoldSite(state, mold);
     delete state._lavaMold;
     return { ok: false, message: `lava mold: site ${key} failed ${n}x (${why}) — banned`, banned: true, i: Number(mold.i) || 0 };
   }
-  return { ok: true, message: `lava mold: ${why} at ${key} (retry ${n}/2)`, retry: true, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 };
+  return { ok: true, message: `lava mold: ${why} at ${key} (retry ${n}/${limit})`, retry: true, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 };
+}
+function moldResetStepFails(ctx, mold) {
+  const state = ctx?.state;
+  const key = moldSiteKey(mold);
+  if (state && typeof state === "object" && state._moldStepFails && key) delete state._moldStepFails[key];
 }
 
 // A beat that neither moved nor changed the mold is the only kind that may
@@ -1541,11 +1674,12 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     }
     const item = moldScaffoldItem(bot);
     if (!item) return { ok: false, fail: "no cobblestone for the terrain support" };
-    const placed = await moldPlaceSolid(bot, target, item);
+    const placed = await moldPlaceSolid(bot, target, item, ctx, options, move);
     if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
     if (!placed.ok) {
-      return { ok: false, fail: `support fill at ${target.x},${target.y},${target.z} from ${stance.x},${stance.y},${stance.z}: ${placed.why}` };
+      const detail = `support fill at ${target.x},${target.y},${target.z} from ${stance.x},${stance.y},${stance.z}: ${placed.why}`;
+      return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
     }
     actions += 1;
     if (actions >= batch) return { ok: true, deferred: true, message: "grading the mold site" };
@@ -1605,10 +1739,13 @@ async function moldBuildStair(bot, ctx, mold, options, move) {
   for (const u of order) {
     const cell = moldCellAt(geom, u, phase.v, 2);
     if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
-    const placed = await moldPlaceSolid(bot, cell, item);
+    const placed = await moldPlaceSolid(bot, cell, item, ctx, options, move);
     if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
-    if (!placed.ok) return { ok: false, fail: `stair at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
+    if (!placed.ok) {
+      const detail = `stair at ${cell.x},${cell.y},${cell.z}: ${placed.why}`;
+      return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
+    }
   }
   const all = [0, 1, 2, 3, 1, 2, 3, 2, 3];
   const built = all.every((u, idx) => {
@@ -1648,10 +1785,13 @@ async function moldBuildWall(bot, ctx, mold, options, move) {
     if (b && (moldFluid(b) || moldHot(b) || moldUnbreakable(b))) {
       return { ok: false, fail: `back wall cell ${cell.x},${cell.y},${cell.z} holds ${normalizeName(b.name)}` };
     }
-    const placed = await moldPlaceSolid(bot, cell, item);
+    const placed = await moldPlaceSolid(bot, cell, item, ctx, options, move);
     if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
-    if (!placed.ok) return { ok: false, fail: `back wall at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
+    if (!placed.ok) {
+      const detail = `back wall at ${cell.x},${cell.y},${cell.z}: ${placed.why}`;
+      return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
+    }
   }
   let left = false;
   for (let v = 0; v <= 4 && !left; v += 1) {
@@ -1673,10 +1813,13 @@ async function moldBuildWall(bot, ctx, mold, options, move) {
   for (const u of [0, 3]) {
     const cell = moldCellAt(geom, u, 0, 0);
     if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
-    const placed = await moldPlaceSolid(bot, cell, item);
+    const placed = await moldPlaceSolid(bot, cell, item, ctx, options, move);
     if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
-    if (!placed.ok) return { ok: false, fail: `bottom corner at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
+    if (!placed.ok) {
+      const detail = `bottom corner at ${cell.x},${cell.y},${cell.z}: ${placed.why}`;
+      return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
+    }
   }
   return { ok: true, done: true, message: "4x5 back wall is solid" };
 }
@@ -1697,10 +1840,13 @@ async function moldEnsureSupportBlock(bot, ctx, mold, u, v, options, move) {
   }
   const item = moldScaffoldItem(bot);
   if (!item) return { ok: false, fail: "no cobblestone for the temporary support" };
-  const placed = await moldPlaceSolid(bot, cell, item);
+  const placed = await moldPlaceSolid(bot, cell, item, ctx, options, move);
   if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
   moldCommit(ctx, mold);
-  if (!placed.ok) return { ok: false, fail: `temporary support at ${cell.x},${cell.y},${cell.z}: ${placed.why}` };
+  if (!placed.ok) {
+    const detail = `temporary support at ${cell.x},${cell.y},${cell.z}: ${placed.why}`;
+    return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
+  }
   return { ok: true, done: true, message: "temporary support is in place" };
 }
 
@@ -2619,6 +2765,11 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     return { ok: true, lit: { position: new Vec3(litCell.x, litCell.y, litCell.z) }, mold: summaryMold, message: "lava mold complete", i: mold.steps.length, wet: mold.wet, pit: mold.pit, scooped: mold.scooped };
   }
   const step = mold.steps[mold.i];
+  const progressMark = () => `${Number(mold.i) || 0}:${Number(mold.built) || 0}:${Number(mold.dug) || 0}:${Number(mold.wet) || 0}:${Number(mold.pit) || 0}:${(mold.placed || []).length}:${(mold.scooped || []).length}`;
+  const progressBefore = progressMark();
+  const noteProgress = () => {
+    if (progressMark() !== progressBefore) moldResetStepFails(ctx, mold);
+  };
   let result;
   try {
     if (step.t === "prep") result = await moldPrepare(bot, ctx, mold, options, move);
@@ -2630,6 +2781,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         if (!support.ok) result = support;
         else if (!support.done) {
           moldCommit(ctx, mold);
+          noteProgress();
           return { ok: true, message: support.message || "temporary support pending", i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
         }
       }
@@ -2646,6 +2798,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
           else {
             moldCommit(ctx, mold);
             if (lava.deferred || mold.sub === 0) {
+              noteProgress();
               return { ok: true, message: lava.message || "lava pour pending", i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
             }
             result = await moldCoolAndScoop(bot, ctx, mold, step, options, move);
@@ -2660,6 +2813,17 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     result = { ok: false, fail: err?.message || String(err) };
   }
   if (!result) result = { ok: false, fail: "step produced no result" };
+  noteProgress();
+  if (result.ok === false && result.retry) {
+    return {
+      ok: true,
+      retry: true,
+      message: `lava mold: ${result.why || "safe retry"}`,
+      i: Number(mold.i) || 0,
+      wet: Number(mold.wet) || 0,
+      pit: Number(mold.pit) || 0,
+    };
+  }
   if (result.ok === false && result.fail) return moldRefusal(ctx, mold, result.fail, options);
   if (result.ok === false && result.deferred) {
     const detail = String(result.why || "lava mold repositioning");
@@ -2667,6 +2831,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       // The body really moved: this beat made progress even though the step
       // did not finish.
       moldResetIdle(ctx);
+      moldResetStepFails(ctx, mold);
       return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
     }
     const idle = moldNoteIdle(ctx, mold, detail, result.reason);
@@ -2699,10 +2864,13 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     mold.i += 1;
     mold.sub = 0;
     moldCommit(ctx, mold);
+    moldResetStepFails(ctx, mold);
   } else if (move.moved) {
     moldCommit(ctx, mold);
+    moldResetStepFails(ctx, mold);
   } else {
     moldCommit(ctx, mold);
+    moldResetStepFails(ctx, mold);
   }
   if (mold.i >= mold.steps.length && mold.lit) {
     const geom = moldGeometry(mold);
