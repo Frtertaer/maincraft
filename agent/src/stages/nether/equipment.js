@@ -629,6 +629,7 @@ function safeOreWithBlacklist(bot, re, maxDistance, state, accept, score = null)
   const take = (hit) => {
     if (!hit?.position) return null;
     if (memory && ironOreBlacklisted(memory, hit.position)) return null;
+    if (oreFailBanned(bot, state, hit.position)) return null;
     return accept(hit) ? hit : null;
   };
   const candidates = [];
@@ -637,7 +638,10 @@ function safeOreWithBlacklist(bot, re, maxDistance, state, accept, score = null)
   // matcher with positionless palette probes, so a position test there would
   // hide whole sections. Filtering before the count is what stops 32 banned
   // cells from hiding the 33rd available block.
-  const extraInfo = memory ? (hit) => !!hit?.position && !ironOreBlacklisted(memory, hit.position) : undefined;
+  const failBan = state && typeof state === "object" ? state._oreFailBan : bot?._oreFailBan;
+  const extraInfo = memory || failBan
+    ? (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, state, hit.position)
+    : undefined;
   try {
     if (typeof bot?.findBlocks === "function") {
       const positions = bot.findBlocks({ matching: matcher, maxDistance, count: 32, ...(extraInfo ? { useExtraInfo: extraInfo } : {}) }) || [];
@@ -854,6 +858,19 @@ const ORE_APPROACH_MAX_CHEB = 4;
 const ORE_APPROACH_MAX_DY = 2;
 const ORE_APPROACH_MAX_BLOCKERS = 3;
 const NEARBY_ORE_RE = /^(iron_ore|deepslate_iron_ore|coal_ore|deepslate_coal_ore)$/;
+// m2k11: #18R stopped at vein=1/8 after the first ore because the follow-up
+// cells had no visible face behind the aperture corner. The corner-peel is now
+// bounded per ore cell and per vein, the ore dig timeout is sized for the
+// vanilla ~1.15s iron cut instead of 12s, and a failed coordinate is banned
+// briefly so the same blocked cell is never retried in a loop.
+const ORE_CORNER_PEEL_PER_ORE_MAX = 2;
+const ORE_CORNER_PEEL_PER_VEIN_MAX = 6;
+const ORE_FAIL_BAN_TTL_MS = 170000;
+const ORE_FAIL_BAN_MAX = 256;
+const ORE_DIG_TIMEOUT_MS = 4400;
+const ORE_STEP_IN_MIN_DISTANCE = 3.6;
+const ORE_NICHE_STEP_MAX_M = 2.5;
+const ORE_DIG_TARGET_RE = /^(?:(?:deepslate_)?(?:iron|coal|copper|gold|redstone|lapis|diamond|emerald)_ore|nether_gold_ore|nether_quartz_ore)$/;
 // m2k3: settle the ascent pick reserve before the first stair. Run #18B paid a
 // 25s craft detour at y=53 because the pre-climb check only asked for "some
 // pick"; >= 180 uses is enough, below it exactly the two-pick reserve is made.
@@ -1923,6 +1940,57 @@ function ironOreBlacklisted(memory, position) {
   return false;
 }
 
+function oreFailBanMemory(bot, state = null) {
+  if (state && typeof state === "object") {
+    let memory = state._oreFailBan;
+    if (!memory || typeof memory !== "object" || Array.isArray(memory)) {
+      memory = {};
+      state._oreFailBan = memory;
+    }
+    return memory;
+  }
+  const holder = bot && typeof bot === "object" ? bot : null;
+  let memory = holder?._oreFailBan;
+  if (!memory || typeof memory !== "object" || Array.isArray(memory)) {
+    memory = {};
+    if (holder) holder._oreFailBan = memory;
+  }
+  return memory;
+}
+
+function pruneOreFailBan(memory, now = Date.now()) {
+  for (const key of Object.keys(memory)) {
+    if (!(Number(memory[key]) > now)) delete memory[key];
+  }
+  return memory;
+}
+
+function oreFailBanned(bot, state, position) {
+  const key = caveTargetKey(position);
+  if (!key) return false;
+  const memory = state && typeof state === "object" ? state._oreFailBan : bot?._oreFailBan;
+  if (!memory || typeof memory !== "object") return false;
+  const until = Number(memory[key]) || 0;
+  if (until > Date.now()) return true;
+  if (key in memory) delete memory[key];
+  return false;
+}
+
+function banOreFailCell(bot, state, position) {
+  const key = caveTargetKey(position);
+  if (!key) return false;
+  const memory = oreFailBanMemory(bot, state);
+  const now = Date.now();
+  memory[key] = now + ORE_FAIL_BAN_TTL_MS;
+  pruneOreFailBan(memory, now);
+  const keys = Object.keys(memory);
+  if (keys.length > ORE_FAIL_BAN_MAX) {
+    keys.sort((a, b) => (Number(memory[a]) || 0) - (Number(memory[b]) || 0));
+    for (const stale of keys.slice(0, keys.length - ORE_FAIL_BAN_MAX)) delete memory[stale];
+  }
+  return true;
+}
+
 function collectOreVeinCells(bot, ore, re = IRON_ORE_RE, radius = IRON_ORE_BLACKLIST_RADIUS) {
   const origin = {
     x: Math.floor(Number(ore?.position?.x)),
@@ -2051,6 +2119,7 @@ export function findSafeIronOre(bot, maxDistance = 32, state = null) {
   const accept = (hit) => {
     if (!hit?.position) return false;
     if (memory && ironOreBlacklisted(memory, hit.position)) return false;
+    if (oreFailBanned(bot, state, hit.position)) return false;
     if (!oreHeightSelectable(bot, hit)) return false;
     if (!validSafeOre(bot, IRON_ORE_RE, hit)) return false;
     return ironOreDepthOk(bot, hit);
@@ -2096,7 +2165,7 @@ export function findSafeIronOre(bot, maxDistance = 32, state = null) {
   return null;
 }
 
-function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_MAX_BLOCKS) {
+function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_MAX_BLOCKS, state = null) {
   const origin = {
     x: Math.floor(Number(ore?.position?.x)),
     y: Math.floor(Number(ore?.position?.y)),
@@ -2112,7 +2181,7 @@ function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_
     if (Math.hypot(cur.x - origin.x, cur.y - origin.y, cur.z - origin.z) > radius + 0.001) continue;
     const block = blockAt(bot, cur.x, cur.y, cur.z);
     if (!block || !IRON_ORE_RE.test(normalizeName(block.name))) continue;
-    if (safeOreCell(bot, block)) vein.push(block);
+    if (safeOreCell(bot, block) && !oreFailBanned(bot, state, cur)) vein.push(block);
     for (let dx = -1; dx <= 1; dx += 1) {
       for (let dy = -1; dy <= 1; dy += 1) {
         for (let dz = -1; dz <= 1; dz += 1) {
@@ -2635,8 +2704,9 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   if (!openingSpace.ok) {
     return waiting(`iron-ore dig deferred — ${openingSpace.message}`, { phase: "nether_prep", reason: "iron-ore-bag-full" });
   }
-  const vein = findIronOreVein(bot, ore);
+  const vein = findIronOreVein(bot, ore, IRON_VEIN_RADIUS, IRON_VEIN_MAX_BLOCKS, ctx?.state);
   const targets = (vein.length ? vein : [ore]).filter((block) => block?.position).slice(0, IRON_VEIN_MAX_BLOCKS);
+  const totalTargets = targets.length;
   const clusterKey = oreClusterKey("iron-ore", ore?.position);
   const veinBefore = dropItemCount(bot, IRON_DROP_RE);
   const dugCells = [];
@@ -2647,8 +2717,35 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   let lavaRefusal = null;
   let failure = null;
   let covered = false;
+  let bannedAny = false;
+  const peelBudget = { remaining: ORE_CORNER_PEEL_PER_VEIN_MAX, byCell: {} };
   const hpAtStart = Number(bot?.health ?? 20);
-  for (const target of targets) {
+  const remaining = targets.slice();
+  while (remaining.length) {
+    const liveRemaining = remaining.filter((block) => {
+      const p = block?.position;
+      if (!p) return false;
+      const live = blockAt(bot, p.x, p.y, p.z);
+      if (!live || isAirBlock(live)) return false;
+      if (oreFailBanned(bot, ctx?.state, p)) return false;
+      return true;
+    });
+    if (!liveRemaining.length) break;
+    remaining.length = 0;
+    remaining.push(...liveRemaining);
+    // m2k11: front-to-back order — visible open faces first, then nearest —
+    // so cutting the front layer naturally opens the deeper cells.
+    const ranked = remaining
+      .map((block) => {
+        const p = block.position;
+        const live = blockAt(bot, p.x, p.y, p.z) || block;
+        const visible = IRON_ORE_RE.test(normalizeName(live?.name)) && findVisibleDigFace(bot, live) ? 0 : 1;
+        const dist = cellCenterDistance(bot, { x: p.x, y: p.y, z: p.z });
+        return { block, visible, dist };
+      })
+      .sort((a, b) => a.visible - b.visible || a.dist - b.dist);
+    const target = ranked[0].block;
+    remaining.splice(remaining.indexOf(target), 1);
     if (computeIronAndFuelPlan(bot).ironNeed <= 0) {
       covered = true;
       break;
@@ -2662,14 +2759,41 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
       failure = space.message;
       break;
     }
+    const targetCell = {
+      x: Math.floor(Number(target.position.x)),
+      y: Math.floor(Number(target.position.y)),
+      z: Math.floor(Number(target.position.z)),
+    };
+    if (cellCenterDistance(bot, targetCell) > ORE_STEP_IN_MIN_DISTANCE) {
+      await stepIntoOreNiche(bot, ctx, targetCell).catch(() => ({ ok: false }));
+    }
     const beforeCut = dropItemCount(bot, IRON_DROP_RE);
-    const dug = await verifiedOreDig(
-      bot,
-      ctx,
-      { x: target.position.x, y: target.position.y, z: target.position.z },
-      { timeoutMs: 12000, requireDryStand: true }
-    );
+    let dug = await verifiedOreDig(bot, ctx, targetCell, {
+      timeoutMs: ORE_DIG_TIMEOUT_MS,
+      requireDryStand: true,
+      orePeelBudget: peelBudget,
+    });
     if (dug.result) return dug.result;
+    if (
+      !dug.ok &&
+      dug.reason !== "wet-stand" &&
+      dug.reason !== "neighbor-lava" &&
+      dug.reason !== "not-grounded" &&
+      dug.reason !== "neighbor-unloaded"
+    ) {
+      // m2k11: after the aperture opened, one short 1-2 block safe step into
+      // the 2-high niche closes the acute angle / distance gap before giving
+      // up on the cell.
+      const stepped = await stepIntoOreNiche(bot, ctx, targetCell).catch(() => ({ ok: false }));
+      if (stepped.ok) {
+        dug = await verifiedOreDig(bot, ctx, targetCell, {
+          timeoutMs: ORE_DIG_TIMEOUT_MS,
+          requireDryStand: true,
+          orePeelBudget: peelBudget,
+        });
+        if (dug.result) return dug.result;
+      }
+    }
     if (!dug.ok) {
       if (dug.reason === "wet-stand") {
         wetRefusal = dug.message;
@@ -2686,11 +2810,15 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
         lavaRefusal = dug.message;
         break;
       }
+      // m2k11: one failed/timeout/blocked ore cell is banned immediately and
+      // the vein moves to the next unbanned cell instead of retrying it.
+      banOreFailCell(bot, ctx?.state, targetCell);
+      bannedAny = true;
       failure = dug?.message || "no route";
-      break;
+      continue;
     }
     mined += 1;
-    dugCells.push({ x: target.position.x, y: target.position.y, z: target.position.z });
+    dugCells.push(targetCell);
     const at = flooredEntityPosition(bot?.entity?.position);
     if (at) noteIronTunnelTrail(ironTunnelMemory(ctx.state || {}), at);
     // m2f: bank this block's drop before the next target is considered.
@@ -2752,7 +2880,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     delete misses[clusterKey];
   }
   if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
-  const veinText = targets.length > 1 ? ` vein=${mined}/${targets.length}` : "";
+  const veinText = totalTargets > 1 ? ` vein=${mined}/${totalTargets}` : "";
   const pickupText = ` raw_iron_pickups=${Math.max(banked, veinGained)}/${mined}`;
   const coveredText = covered ? "; iron deficit covered" : "";
   const failureText = failure ? `; remaining vein blocked: ${failure}` : "";
@@ -2791,7 +2919,7 @@ export async function mineOreStep(bot, ctx, ore, label) {
   // promise loses an auto-pickup that already happened and turns a banked drop
   // into a false no-drop strike.
   const beforeCut = dropRe ? dropItemCount(bot, dropRe) : 0;
-  const dug = await verifiedOreDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: 12000 });
+  const dug = await verifiedOreDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: ORE_DIG_TIMEOUT_MS });
   if (dug.result) return dug.result;
   if (dug?.ok) {
     const at = flooredEntityPosition(bot?.entity?.position);
@@ -2823,6 +2951,7 @@ export async function mineOreStep(bot, ctx, ore, label) {
     });
   }
   if (oreRe) blacklistOreVein(bot, ctx?.state, ore, oreRe);
+  banOreFailCell(bot, ctx?.state, ore.position);
   return blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
@@ -4613,13 +4742,16 @@ function chooseLoadedOreHeading(bot, ctx, me, plan) {
   const re = plan.ironNeed > 0 ? IRON_ORE_RE : plan.coalNeed > 0 ? COAL_ORE_RE : null;
   if (!re) return null;
   const memory = ctx?.state ? pruneUnreachableIronOres(unreachableIronOreMemory(ctx.state)) : null;
+  const failBan = ctx?.state && typeof ctx.state === "object" ? ctx.state._oreFailBan || null : bot?._oreFailBan || null;
   let hits = [];
   try {
     hits = bot.findBlocks({
       matching: (block) => re.test(normalizeName(block?.name)),
       maxDistance: IRON_HEADING_SCAN_RADIUS,
       count: 96,
-      ...(memory ? { useExtraInfo: (hit) => !!hit?.position && !ironOreBlacklisted(memory, hit.position) } : {}),
+      ...(memory || failBan
+        ? { useExtraInfo: (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, ctx?.state, hit.position) }
+        : {}),
     }) || [];
   } catch {
     return null;
@@ -4634,6 +4766,7 @@ function chooseLoadedOreHeading(bot, ctx, me, plan) {
     if (y < IRON_HEADING_MIN_Y || y > IRON_HEADING_MAX_Y) continue;
     if (!safeOreCell(bot, block)) continue;
     if (memory && ironOreBlacklisted(memory, p)) continue;
+    if (oreFailBanned(bot, ctx?.state, p)) continue;
     const dx = Math.floor(Number(p.x)) - me.x;
     const dz = Math.floor(Number(p.z)) - me.z;
     const horizontal = Math.hypot(dx, dz);
@@ -5948,12 +6081,153 @@ function findDigBlocker(bot, block) {
   return blocker;
 }
 
+// m2k11: the bounded 3D-raycast corner-peel. The first real hit along the eye
+// ray is by definition an occluder the player can see; it is only cut when all
+// six neighbours are loaded and water/lava-free, its column carries no gravity
+// block, and the cell is inside the 4.2m dig reach. Strictly stone-pick work.
+function orePeelBlockerSafe(bot, block) {
+  const p = block?.position;
+  if (!p) return false;
+  const name = normalizeName(block.name);
+  if (!SAFE_DIG_BLOCKER_RE.test(name)) return false;
+  if (isGravityBlock(block)) return false;
+  const cell = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  if (![cell.x, cell.y, cell.z].every(Number.isFinite)) return false;
+  if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 3)) return false;
+  if (blockerNeighbourHazard(bot, block)) return false;
+  if (cellCenterDistance(bot, cell) > MINE_REACH) return false;
+  return true;
+}
+
+function oreRaycastHit(bot, targetPoint) {
+  const world = bot?.world;
+  if (!world || typeof world.raycast !== "function") return null;
+  const eye = digEyeVector(bot);
+  if (!eye) return null;
+  const dir = targetPoint.clone().subtract(eye);
+  const length = dir.norm();
+  if (!(length > 0.01)) return null;
+  dir.normalize();
+  let hit = null;
+  try {
+    hit = world.raycast(eye, dir, Math.min(EYE_DIG_RANGE, length + 0.05));
+  } catch {
+    hit = null;
+  }
+  if (!hit?.position) return null;
+  const cell = {
+    x: Math.floor(Number(hit.position.x)),
+    y: Math.floor(Number(hit.position.y)),
+    z: Math.floor(Number(hit.position.z)),
+  };
+  if (![cell.x, cell.y, cell.z].every(Number.isFinite)) return null;
+  return { hit, cell, dir };
+}
+
+function oreFaceVecFromHit(hit, dir) {
+  if (hit && DIG_FACE_ENUM_VECTORS.has(hit.face)) return DIG_FACE_ENUM_VECTORS.get(hit.face);
+  if (!dir) return null;
+  const ax = Math.abs(dir.x);
+  const ay = Math.abs(dir.y);
+  const az = Math.abs(dir.z);
+  if (ax >= ay && ax >= az) return new Vec3(dir.x > 0 ? -1 : 1, 0, 0);
+  if (ay >= ax && ay >= az) return new Vec3(0, dir.y > 0 ? -1 : 1, 0);
+  return new Vec3(0, 0, dir.z > 0 ? -1 : 1);
+}
+
+function findOreCornerBlocker(bot, block) {
+  const p = block?.position;
+  const world = bot?.world;
+  if (!p || typeof world?.raycast !== "function") return null;
+  const eye = digEyeVector(bot);
+  if (!eye) return null;
+  const target = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) };
+  if (![target.x, target.y, target.z].every(Number.isFinite)) return null;
+  const cx = target.x + 0.5;
+  const cy = target.y + 0.5;
+  const cz = target.z + 0.5;
+  const points = [new Vec3(cx, cy, cz)];
+  const o = 0.42;
+  for (const dx of [-o, 0, o]) {
+    for (const dy of [-o, 0, o]) {
+      for (const dz of [-o, 0, o]) {
+        if (!dx && !dy && !dz) continue;
+        points.push(new Vec3(cx + dx, cy + dy, cz + dz));
+      }
+    }
+  }
+  const found = [];
+  const seen = new Set();
+  for (const point of points) {
+    const info = oreRaycastHit(bot, point);
+    if (!info) continue;
+    const { hit, cell, dir } = info;
+    if (cell.x === target.x && cell.y === target.y && cell.z === target.z) continue;
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (seen.has(key)) continue;
+    const blocker = blockAt(bot, cell.x, cell.y, cell.z);
+    if (!blocker) continue;
+    if (!orePeelBlockerSafe(bot, blocker)) continue;
+    seen.add(key);
+    const hitPos = hit.intersect
+      ? new Vec3(Number(hit.intersect.x), Number(hit.intersect.y), Number(hit.intersect.z))
+      : point;
+    const faceVec = oreFaceVecFromHit(hit, dir);
+    const toOre = Math.hypot(cell.x - target.x, cell.y - target.y, cell.z - target.z);
+    found.push({ blocker, cell, hitPos, faceVec, toOre, reach: cellCenterDistance(bot, cell) });
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => a.toOre - b.toOre || a.reach - b.reach);
+  return found[0];
+}
+
+// m2k11: after the aperture opens into a 2-high niche, a 1-2 block safe step
+// inside brings the deeper vein cells inside the 4.2m reach and out of the
+// acute corner angle. Only already-open dry 2-high stands are entered.
+async function stepIntoOreNiche(bot, ctx, target) {
+  const beforeCell = { x: Math.floor(Number(target?.x)), y: Math.floor(Number(target?.y)), z: Math.floor(Number(target?.z)) };
+  if (![beforeCell.x, beforeCell.y, beforeCell.z].every(Number.isFinite)) return { ok: false };
+  const before = cellCenterDistance(bot, beforeCell);
+  if (!(before > ORE_STEP_IN_MIN_DISTANCE)) return { ok: false, moved: 0 };
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return { ok: false, moved: 0 };
+  const stands = digStandCandidates(bot, beforeCell)
+    .filter((stand) => {
+      const step = Math.hypot(stand.x - me.x, stand.z - me.z);
+      if (step > ORE_NICHE_STEP_MAX_M || step < 0.5) return false;
+      if (hasGravityOverhead(bot, stand.x, stand.y + 1, stand.z, 2)) return false;
+      return cellCenterDistance(bot, stand) < before - 0.25;
+    });
+  if (!stands.length) return { ok: false, moved: 0 };
+  for (const stand of stands.slice(0, 2)) {
+    const moved = await withoutPathDigging(bot, () =>
+      runEquipmentAction(bot, ctx, {
+        type: "goto",
+        x: stand.x + 0.5,
+        y: stand.y,
+        z: stand.z + 0.5,
+        range: 0.7,
+        timeoutMs: 3200,
+      })
+    );
+    if (moved?.ok === false) continue;
+    const after = cellCenterDistance(bot, beforeCell);
+    if (after < before - 0.25) return { ok: true, stand, moved: stand.distanceTo(me), before, after };
+  }
+  return { ok: false, moved: 0 };
+}
+
 // m1t M1: actions.js starts its own goto(canDig=true) for any target farther
 // than 4.2m, and that pathfinder leg lets mineflayer-pathfinder equip the
 // reserved iron pick. A direct bot.dig with the already-seated stone pick
 // never enters that prologue, so the pickaxe lock really holds.
 async function digBlockDirect(bot, ctx, cell, block, options = {}) {
-  const budget = Math.max(500, Number(options.timeoutMs) || 12000);
+  const initialBlock = blockAt(bot, cell.x, cell.y, cell.z) || block;
+  const initialName = normalizeName(initialBlock?.name);
+  const requestedBudget = Math.max(500, Number(options.timeoutMs) || 12000);
+  const budget = ORE_DIG_TARGET_RE.test(initialName)
+    ? Math.min(requestedBudget, ORE_DIG_TIMEOUT_MS)
+    : requestedBudget;
   let timedOut = false;
   let timer = null;
   const run = controlled(ctx.control, ctx.token, async () => {
@@ -6016,78 +6290,132 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
         clearTimeout(timer);
       }
       if (outcome === "done") return { ok: true, message: `dug ${normalizeName(targetBlock.name)}` };
-      if (outcome === "timeout") return { ok: false, message: `dig ${normalizeName(targetBlock.name)} timed out after ${budget}ms` };
+      if (outcome === "timeout") {
+        try {
+          bot.stopDigging?.();
+        } catch {
+          /* the watchdog already ended the dig */
+        }
+        try {
+          bot.clearControlStates?.();
+        } catch {
+          /* controls may be absent in a mock */
+        }
+        return { ok: false, message: `dig ${normalizeName(targetBlock.name)} timed out after ${budget}ms` };
+      }
       return { ok: false, message: outcome?.error || "dig failed" };
     };
-    const visible = findVisibleDigFace(bot, live);
-    if (visible) {
+    // m2k11: a clean raycast + reach + grounded stance + confirmed stone pick
+    // in hand are re-checked immediately before the ore strike. Any one miss
+    // refuses the packet instead of hanging Paper for the whole timeout.
+    const strikeOreChecked = async (targetBlock, visible) => {
+      const tname = normalizeName(targetBlock?.name);
+      if (ORE_DIG_TARGET_RE.test(tname)) {
+        if (cellCenterDistance(bot, cell) > MINE_REACH) {
+          return { ok: false, reason: "out-of-reach", message: `${tname} out of reach at ${cell.x},${cell.y},${cell.z}` };
+        }
+        if (botGroundKnown(bot) && bot.entity.onGround !== true) {
+          const grounded = await waitForGroundedDigReady(bot, targetBlock, 450);
+          if (!grounded.ready) {
+            return { ok: false, reason: "not-grounded", message: `${tname} dig deferred: stance not stable` };
+          }
+        }
+        const stone = bestStonePick(bot);
+        if (stone && pickRemainingUses(stone) > 0 && normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") {
+          return {
+            ok: false,
+            reason: "pick-not-in-hand",
+            message: `${tname} needs the stone_pickaxe in hand (held ${normalizeName(bot?.heldItem?.name) || "empty"})`,
+          };
+        }
+      }
       await bot.lookAt?.(visible.hitPos, true).catch(() => {});
-      return await strike(live, visible.faceVec);
-    }
+      return await strike(targetBlock, visible.faceVec);
+    };
+    const forced = options.forcedFace && options.forcedFace.faceVec
+      ? { hitPos: options.forcedFace.hitPos || digEyeVector(bot), faceVec: options.forcedFace.faceVec, reach: cellCenterDistance(bot, cell) }
+      : null;
+    const visible = findVisibleDigFace(bot, live) || forced;
+    if (visible) return await strikeOreChecked(live, visible);
     if (typeof bot?.world?.raycast === "function") {
-      // No open face: when exactly one safe stone covers the sight line, open
-      // it with the stone pick first and retry the target once. An unsafe or
-      // unloaded blocker is never dug blind.
-      const blocker = options.clearBlocker === false ? null : findDigBlocker(bot, live);
-      if (blocker?.position) {
-        const blockerCell = {
-          x: Math.floor(Number(blocker.position.x)),
-          y: Math.floor(Number(blocker.position.y)),
-          z: Math.floor(Number(blocker.position.z)),
-        };
-        const blockerPick = await equipCheapestPickForBlock(bot, ctx, blocker.name);
-        if (blockerPick) {
-          const cleared = await digBlockDirect(bot, ctx, blockerCell, blocker, {
-            ...options,
-            clearBlocker: false,
-            timeoutMs: Math.min(budget, 8000),
-          });
-          if (cleared.ok) {
-            const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
-            if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
-            const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
-            if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
-            const reopened = findVisibleDigFace(bot, refreshed);
-            if (reopened) {
-              await bot.lookAt?.(reopened.hitPos, true).catch(() => {});
-              return await strike(refreshed, reopened.faceVec);
+      const liveName = normalizeName(live.name);
+      const isOre = NEARBY_ORE_RE.test(liveName);
+      // Non-ore blocks keep the previous single-blocker behaviour.
+      if (!isOre && options.clearBlocker !== false) {
+        const blocker = findDigBlocker(bot, live);
+        if (blocker?.position) {
+          const blockerCell = {
+            x: Math.floor(Number(blocker.position.x)),
+            y: Math.floor(Number(blocker.position.y)),
+            z: Math.floor(Number(blocker.position.z)),
+          };
+          const blockerPick = await equipCheapestPickForBlock(bot, ctx, blocker.name);
+          if (blockerPick) {
+            const cleared = await digBlockDirect(bot, ctx, blockerCell, blocker, {
+              ...options,
+              clearBlocker: false,
+              timeoutMs: Math.min(budget, ORE_DIG_TIMEOUT_MS),
+            });
+            if (cleared.ok) {
+              const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
+              if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
+              const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
+              if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
+              const reopened = findVisibleDigFace(bot, refreshed);
+              if (reopened) return await strikeOreChecked(refreshed, reopened);
             }
           }
         }
       }
-      // m2k3: a nearby vein whose face is covered by ordinary rock gets up to
-      // three sight-line/face blockers opened with the stone pick, each with
-      // its six neighbours re-proved loaded and water/lava-free. The first
-      // reopened face ends the exposure and the ore is cut immediately; a line
-      // that still needs rock cut after the budget stays refused.
-      if (options.clearBlocker !== false && NEARBY_ORE_RE.test(normalizeName(live.name)) && oreNearbyEnough(bot, live)) {
-        // The opening is stone-pick work only: without a usable stone pick the
-        // reserved iron pick must not touch this rock, so the ore stays refused.
-        const stone = bestStonePick(bot);
+      // m2k11: bounded 3D-raycast corner-peel for each ore block of the vein.
+      // At most 2 expose rocks per ore cell and 6 per vein, strictly stone pick.
+      if (isOre && options.clearBlocker !== false && options.noCornerPeel !== true) {
+        const shared = options.orePeelBudget && typeof options.orePeelBudget === "object" ? options.orePeelBudget : null;
+        const budgetRef = shared || { remaining: ORE_CORNER_PEEL_PER_VEIN_MAX, byCell: {} };
+        if (!budgetRef.byCell || typeof budgetRef.byCell !== "object") budgetRef.byCell = {};
+        const oreKey = caveTargetKey(cell);
         const attempted = new Set();
-        for (let cut = 0; stone && pickRemainingUses(stone) > 0 && cut < ORE_APPROACH_MAX_BLOCKERS; cut += 1) {
-          const candidates = nearbyOreBlockers(bot, live).filter(
-            (entry) => !attempted.has(`${entry.cell.x},${entry.cell.y},${entry.cell.z}`)
-          );
-          if (!candidates.length) break;
-          const next = candidates[0];
-          attempted.add(`${next.cell.x},${next.cell.y},${next.cell.z}`);
-          const blockerPick = await equipCheapestPickForBlock(bot, ctx, next.block.name);
+        for (let cut = 0; cut < ORE_CORNER_PEEL_PER_ORE_MAX; cut += 1) {
+          const used = Number(budgetRef.byCell[oreKey]) || 0;
+          if (used >= ORE_CORNER_PEEL_PER_ORE_MAX) break;
+          if ((Number(budgetRef.remaining) || 0) <= 0) break;
+          const stone = bestStonePick(bot);
+          if (!stone || pickRemainingUses(stone) <= 0) break;
+          const found = findOreCornerBlocker(bot, live);
+          if (!found?.blocker?.position) break;
+          const bkey = `${found.cell.x},${found.cell.y},${found.cell.z}`;
+          if (attempted.has(bkey)) break;
+          attempted.add(bkey);
+          const blockerPick = await equipCheapestPickForBlock(bot, ctx, found.blocker.name);
           if (!blockerPick) break;
-          const cleared = await digBlockDirect(bot, ctx, next.cell, next.block, {
+          if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") {
+            try {
+              await controlled(ctx.control, ctx.token, async () => {
+                await bot.equip(stone, "hand");
+              });
+            } catch {
+              /* the equip attempt itself is the confirmation below */
+            }
+          }
+          if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") break;
+          const cleared = await digBlockDirect(bot, ctx, found.cell, found.blocker, {
             ...options,
             clearBlocker: false,
-            timeoutMs: Math.min(budget, 8000),
+            noCornerPeel: true,
+            timeoutMs: ORE_DIG_TIMEOUT_MS,
+            forcedFace: found.faceVec ? { hitPos: found.hitPos, faceVec: found.faceVec } : null,
           });
-          if (!cleared.ok && !isAirBlock(blockAt(bot, next.cell.x, next.cell.y, next.cell.z))) break;
+          const blockerCellNow = blockAt(bot, found.cell.x, found.cell.y, found.cell.z);
+          if (!cleared.ok && blockerCellNow && !isAirBlock(blockerCellNow)) break;
+          budgetRef.byCell[oreKey] = used + 1;
+          budgetRef.remaining = Math.max(0, (Number(budgetRef.remaining) || 0) - 1);
           const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
           if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
           const reopened = findVisibleDigFace(bot, refreshed);
           if (reopened) {
             const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
             if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
-            await bot.lookAt?.(reopened.hitPos, true).catch(() => {});
-            return await strike(refreshed, reopened.faceVec);
+            return await strikeOreChecked(refreshed, reopened);
           }
         }
       }
@@ -6101,17 +6429,21 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
     // question; keep the pre-m2k2 direct dig rather than inventing a face.
     return await strike(live, null);
   });
-  const result = await run.catch((err) => ({ ok: false, message: err?.message || String(err) }));
-  if (timedOut) {
-    try {
-      bot.stopDigging?.();
-    } catch {
-      /* the watchdog already ended the dig */
-    }
-    try {
-      bot.clearControlStates?.();
-    } catch {
-      /* controls may be absent in a mock */
+  let result;
+  try {
+    result = await run.catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  } finally {
+    if (timedOut) {
+      try {
+        bot.stopDigging?.();
+      } catch {
+        /* the watchdog already ended the dig */
+      }
+      try {
+        bot.clearControlStates?.();
+      } catch {
+        /* controls may be absent in a mock */
+      }
     }
   }
   return result;
@@ -6464,6 +6796,9 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   const metrics = ctx?.state && typeof ctx.state === "object"
     ? (ctx.state.plannerMetrics = ctx.state.plannerMetrics || {})
     : null;
+  const digTimeout = ORE_DIG_TARGET_RE.test(name)
+    ? Math.min(Number(options.timeoutMs) || ORE_DIG_TIMEOUT_MS, ORE_DIG_TIMEOUT_MS)
+    : Number(options.timeoutMs) || 12000;
   const hadLock = !!bot._toolLock;
   bot._toolLock = true;
   try {
@@ -6475,7 +6810,7 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
       if (!seated || normalizeName(seated.name) !== normalizeName(pick.name)) {
         result = { ok: false, message: `equip failed: ${pick.name} is not in hand` };
       } else {
-        result = await digBlockDirect(bot, ctx, cell, block, { timeoutMs: options.timeoutMs || 12000 });
+        result = await digBlockDirect(bot, ctx, cell, block, { ...options, timeoutMs: digTimeout });
       }
     } else {
       // Test doubles without a bot.dig fall back to the action executor; the
@@ -6491,7 +6826,7 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
           x: cell.x,
           y: cell.y,
           z: cell.z,
-          timeoutMs: options.timeoutMs || 12000,
+          timeoutMs: digTimeout,
           noVacuum: options.noVacuum !== false,
         });
       }

@@ -416,6 +416,90 @@ function walkTo(bot, mcData, target, { range = 0.75, maxTicks = 240, maxVertical
   return { ok: false, ticks: maxTicks };
 }
 
+// m2k11: real physics walking around a corner (doorway -> chamber). The
+// straight walkTo helper cannot turn a corner, so BFS only chooses the open
+// 1x2 cells and every segment still runs through prismarine-physics.
+function walkOpenPath(bot, mcData, world, target, { range = 0.5, maxTicks = 200 } = {}) {
+  const start = {
+    x: Math.floor(bot.entity.position.x),
+    y: Math.floor(bot.entity.position.y),
+    z: Math.floor(bot.entity.position.z),
+  };
+  const goal = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+  const key = (x, y, z) => `${x},${y},${z}`;
+  const open = (x, y, z) => {
+    const foot = world.getBlock(x, y, z);
+    const head = world.getBlock(x, y + 1, z);
+    const floor = world.getBlock(x, y - 1, z);
+    if (!foot || !head || !floor) return false;
+    if (foot.boundingBox === "block" || head.boundingBox === "block") return false;
+    if (floor.boundingBox !== "block" && floor.name !== "stone") return false;
+    return true;
+  };
+  const queue = [start];
+  const parent = new Map([[key(start.x, start.y, start.z), null]]);
+  let found = false;
+  let explored = 0;
+  while (queue.length && explored < 600) {
+    const cur = queue.shift();
+    explored += 1;
+    if (cur.x === goal.x && cur.y === goal.y && cur.z === goal.z) {
+      found = true;
+      break;
+    }
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const nz = cur.z + dz;
+      if (Math.abs(nx - start.x) > 12 || Math.abs(nz - start.z) > 12 || Math.abs(ny - start.y) > 2) continue;
+      const k = key(nx, ny, nz);
+      if (parent.has(k)) continue;
+      if (nx !== goal.x || ny !== goal.y || nz !== goal.z) {
+        if (!open(nx, ny, nz)) continue;
+      } else if (!open(nx, ny, nz)) {
+        continue;
+      }
+      parent.set(k, cur);
+      queue.push({ x: nx, y: ny, z: nz });
+    }
+  }
+  const points = [];
+  if (found) {
+    let cur = goal;
+    while (cur && !(cur.x === start.x && cur.y === start.y && cur.z === start.z)) {
+      points.unshift(cur);
+      cur = parent.get(key(cur.x, cur.y, cur.z));
+    }
+  }
+  if (!points.length) {
+    const direct = walkTo(bot, mcData, target, { range, maxTicks });
+    pickupNearbyDrops(bot);
+    return direct;
+  }
+  let ok = true;
+  for (let i = 0; i < points.length; i += 1) {
+    const point = points[i];
+    const last = i === points.length - 1;
+    const walked = walkTo(
+      bot,
+      mcData,
+      { x: point.x + 0.5, y: point.y, z: point.z + 0.5 },
+      {
+        range: last ? range : 0.35,
+        maxTicks: Math.min(maxTicks, 140),
+        jump: point.y > Math.floor(bot.entity.position.y),
+      }
+    );
+    if (!walked.ok) {
+      ok = false;
+      break;
+    }
+    pickupNearbyDrops(bot);
+  }
+  pickupNearbyDrops(bot);
+  return { ok, ticks: 0 };
+}
+
 function makeCtx(bot, state = {}, executeAction = null) {
   const control = new MotionControl({ generation: 1 });
   const token = control.acquire("m2k-test");
@@ -3134,4 +3218,250 @@ test("m2k10 #2 unrecoverable hp without food bypasses the gate within 4 stationa
 
   const next = await planner.step(bot, mcData, state, (line) => logs.push(String(line)));
   assert.equal(/portal supply incomplete: hp/.test(String(next.message || "")), false, "hp gate stays lifted for the TTL");
+});
+
+// ---------------------------------------------------------------------------
+// m2k11 #1 — #18R vein=1/8: no visible face behind an angular corner.
+// O1 is directly visible through the doorway; the other 7 vein cells sit behind
+// the z=1 corner wall (3,31,1 / 2,31,1) with no visible face until the bounded
+// 3D-raycast corner-peel cuts <=2 safe stones (stone pick only) and the bot
+// steps into the opened 2-high passage. All 8 ore cells and drops must finish
+// with zero iron-pick wear.
+// ---------------------------------------------------------------------------
+test("m2k11 #1 an 8-ore vein hidden behind angular corner stones is peeled with stone pick and zero iron wear", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 8, 27, 35, -3, 5, "stone");
+  // Bot tunnel x=-1..1 with a 2-high doorway at x=2,z=0. O1 sits at head level
+  // directly visible through the doorway; its room below is open so the drop
+  // lands in a 2-high stand. The hidden vein lives behind the z=1 side wall
+  // whose two angular stones 3,30,1 / 3,31,1 block every sight line.
+  world.fill(-1, 1, 30, 31, 0, 0, "air");
+  world.fill(2, 2, 30, 31, 0, 0, "air");
+  world.fill(3, 3, 30, 30, 0, 0, "air");
+  world.fill(3, 4, 30, 30, 1, 1, "air");
+  world.fill(2, 4, 31, 31, 2, 3, "air");
+  const veinCells = [
+    [3, 31, 0],
+    [4, 31, 1],
+    [2, 30, 2],
+    [3, 30, 2],
+    [4, 30, 2],
+    [2, 30, 3],
+    [3, 30, 3],
+    [4, 30, 3],
+  ];
+  for (const [x, y, z] of veinCells) world.setBlock(x, y, z, "iron_ore");
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 30, 0.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  const server = installFakeServer(bot);
+  const stoneBreaks = [];
+  const oreBreaks = [];
+  server.onBreak = (pos, oldBlock) => {
+    // Simulate the real durability packet for whichever pick was in hand.
+    const held = bot.heldItem;
+    if (held && /_pickaxe$/.test(String(held.name || ""))) held.durabilityUsed = Number(held.durabilityUsed || 0) + 1;
+    if (oldBlock?.name === "iron_ore") {
+      oreBreaks.push([pos.x, pos.y, pos.z]);
+      let restY = pos.y;
+      while (restY > pos.y - 3 && world.getBlock(pos.x, restY - 1, pos.z)?.name === "air") restY -= 1;
+      bot.entities[`m2k11:${pos.x},${pos.y},${pos.z}`] = {
+        name: "item",
+        type: "object",
+        isValid: true,
+        position: new Vec3(pos.x + 0.5, restY, pos.z + 0.5),
+        getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+      };
+      return;
+    }
+    if (oldBlock?.name === "stone") stoneBreaks.push([pos.x, pos.y, pos.z]);
+  };
+  const run = makeCtx(bot, {}, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkOpenPath(bot, mcData, world, { x: action.x, y: action.y, z: action.z }, { range: Math.min(action.range ?? 0.5, 0.1), maxTicks: 200 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  const started = Date.now();
+  const result = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(3, 31, 0) }, "iron-ore");
+  const elapsed = Date.now() - started;
+  run.control.release(run.token);
+
+  assert.equal(result.status, "acted", `${result.reason}: ${result.message}`);
+  assert.equal(result.reason, "mine-iron-ore", `${result.reason}: ${result.message}`);
+  assert.match(result.message, /vein=8\/8/, result.message);
+  assert.ok(countInventory(bot, "raw_iron") >= 6, `>=6/8 drops banked via vacuum: ${countInventory(bot, "raw_iron")} (${result.message})`);
+  assert.equal(countInventory(bot, "raw_iron"), 8, `goal 8/8 drops banked: ${result.message}`);
+  for (const [x, y, z] of veinCells) {
+    assert.equal(bot.blockAt(new Vec3(x, y, z))?.name, "air", `ore ${x},${y},${z} is really cut`);
+  }
+  assert.equal(oreBreaks.length, 8, `all 8 ore cells were struck: ${JSON.stringify(oreBreaks)}`);
+  assert.ok(stoneBreaks.length >= 1 && stoneBreaks.length <= 2, `1-2 bounded corner stones, not a tunnel: ${JSON.stringify(stoneBreaks)}`);
+  const ironPick = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(ironPick?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+  assert.equal(server.starts.every((strike) => strike.held === "stone_pickaxe"), true, "the stone pick owns every cut");
+  assert.equal(server.starts.every((strike) => strike.onGround === true), true, "every strike starts grounded");
+  assert.ok(elapsed < 30000, `no 12s dig stalls: ${elapsed}ms`);
+});
+
+// ---------------------------------------------------------------------------
+// m2k11 #2 — a hung/blocked ore cell A is banned fast, never retried, and the
+// nearby clean ore B is mined; a stone wall touching water is never peeled.
+// ---------------------------------------------------------------------------
+test("m2k11 #2 hung ore dig times out <=4.5s, bans A in _oreFailBan, and mines clean B without peeling a water wall", async () => {
+  const registry = freshRegistry();
+  const mcData = minecraftDataFactory(VERSION);
+  const world = makeChunkWorld(registry);
+  world.fill(-2, 8, 27, 35, -3, 3, "stone");
+  world.fill(0, 3, 30, 31, 0, 0, "air");
+  world.setBlock(2, 30, 0, "iron_ore"); // A (exposed east, dig hangs)
+  world.setBlock(-1, 30, 0, "iron_ore"); // B (clean west, 3m from A, reachable around the bot)
+
+  const bot = makeRealBot({
+    registry,
+    world,
+    position: [0.5, 30, 0.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+      item(registry, "cooked_beef", 2),
+    ],
+  });
+  const server = installFakeServer(bot);
+  server.onBreak = (pos, oldBlock) => {
+    const held = bot.heldItem;
+    if (held && /_pickaxe$/.test(String(held.name || ""))) held.durabilityUsed = Number(held.durabilityUsed || 0) + 1;
+    if (oldBlock?.name !== "iron_ore") return;
+    bot.entities[`m2k11b:${pos.x},${pos.y},${pos.z}`] = {
+      name: "item",
+      type: "object",
+      isValid: true,
+      position: new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5),
+      getDroppedItem: () => ({ name: "raw_iron", count: 1 }),
+    };
+  };
+  const attempts = { A: 0, B: 0 };
+  const realDig = bot.dig.bind(bot);
+  bot.dig = async (block, forceLook, digFace) => {
+    const pos = block?.position;
+    if (pos && Math.floor(pos.x) === 2 && Math.floor(pos.y) === 30 && Math.floor(pos.z) === 0) {
+      attempts.A += 1;
+      return new Promise(() => {});
+    }
+    if (pos && Math.floor(pos.x) === -1 && Math.floor(pos.y) === 30 && Math.floor(pos.z) === 0) {
+      attempts.B += 1;
+    }
+    return await realDig(block, forceLook, digFace);
+  };
+  const stopCalls = [];
+  const realStop = bot.stopDigging?.bind(bot);
+  bot.stopDigging = () => {
+    stopCalls.push(Date.now());
+    try {
+      realStop?.();
+    } catch {
+      /* optional stop hook */
+    }
+  };
+  const state = {};
+  const run = makeCtx(bot, state, async (action) => {
+    if (equipAction(bot, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.5, maxTicks: 200 });
+      if (!walked.ok) return { ok: false, message: "no path" };
+      pickupNearbyDrops(bot);
+      return { ok: true, message: "went" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+
+  const oreA = bot.blockAt(new Vec3(2, 30, 0));
+  const oreB = bot.blockAt(new Vec3(-1, 30, 0));
+  assert.equal(oreA?.name, "iron_ore");
+  assert.equal(oreB?.name, "iron_ore");
+  assert.ok(findVisibleDigFace(bot, oreA), "A is directly visible");
+
+  const t0 = Date.now();
+  const failedA = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(2, 30, 0) }, "iron-ore");
+  const elapsedA = Date.now() - t0;
+  assert.equal(failedA.status, "blocked", `${failedA.reason}: ${failedA.message}`);
+  assert.match(String(failedA.message), /timed out after 4[2-5]00ms/, failedA.message);
+  assert.ok(elapsedA < 5500, `no 12s stall: ${elapsedA}ms`);
+  assert.ok(stopCalls.length >= 1, "bot.stopDigging() ran in the timeout finally");
+  assert.equal(attempts.A, 1, "A attempted exactly once");
+  const bannedUntil = Number(state._oreFailBan?.["2,30,0"]) || 0;
+  const ttl = bannedUntil - Date.now();
+  assert.ok(ttl > 140000 && ttl <= 180000, `_oreFailBan TTL 150-180s: ${ttl}`);
+  assert.equal(bot.blockAt(new Vec3(2, 30, 0))?.name, "iron_ore", "A stays untouched");
+
+  const found = findSafeIronOre(bot, 32, state);
+  assert.ok(found?.position, "a fresh rail is selectable after the ban");
+  assert.deepEqual([found.position.x, found.position.y, found.position.z], [-1, 30, 0], "the scan skips banned A and picks clean B");
+
+  const repeatA = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(2, 30, 0) }, "iron-ore");
+  assert.equal(repeatA.status, "blocked", `${repeatA.reason}: ${repeatA.message}`);
+  assert.equal(attempts.A, 1, "A is never retried on the next step");
+
+  const minedB = await mineOreStep(bot, run.ctx, { name: "iron_ore", position: new Vec3(-1, 30, 0) }, "iron-ore");
+  assert.equal(minedB.reason, "mine-iron-ore", `${minedB.status}:${minedB.reason}:${minedB.message}`);
+  assert.equal(attempts.B, 1, "clean B was dug once");
+  assert.equal(bot.blockAt(new Vec3(-1, 30, 0))?.name, "air", "B is really cut");
+  assert.ok(countInventory(bot, "raw_iron") >= 1, `B's raw_iron is banked: ${minedB.message}`);
+  assert.equal(Number(bot.inventory.items().find((e) => e.name === "iron_pickaxe")?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+
+  // Part 2: a stone blocker touching water is never peeled (0 cuts) and the
+  // blocked cell is banned immediately instead of looping.
+  const world2 = makeChunkWorld(registry);
+  world2.fill(-2, 8, 27, 35, -3, 3, "stone");
+  world2.fill(-1, 1, 30, 31, 0, 0, "air");
+  world2.setBlock(3, 30, 0, "iron_ore"); // fully encased behind the water-corner wall
+  world2.setBlock(2, 30, 1, "water");
+  world2.setBlock(2, 31, 1, "water");
+  const bot2 = makeRealBot({
+    registry,
+    world: world2,
+    position: [0.5, 30, 0.5],
+    inventory: [
+      item(registry, "stone_pickaxe"),
+      item(registry, "iron_pickaxe", 1, { durabilityUsed: 0 }),
+    ],
+  });
+  const server2 = installFakeServer(bot2);
+  const state2 = {};
+  const run2 = makeCtx(bot2, state2, async (action) => {
+    if (equipAction(bot2, action)) return { ok: true, message: "equipped" };
+    if (action.type === "goto") {
+      const walked = walkTo(bot2, mcData, { x: action.x, y: action.y, z: action.z }, { range: action.range ?? 0.5, maxTicks: 120 });
+      return walked.ok ? { ok: true, message: "went" } : { ok: false, message: "no path" };
+    }
+    return { ok: true, message: `${action.type} ok` };
+  });
+  const wallStarted = Date.now();
+  const wallResult = await mineOreStep(bot2, run2.ctx, { name: "iron_ore", position: new Vec3(3, 30, 0) }, "iron-ore");
+  const wallElapsed = Date.now() - wallStarted;
+  run.control.release(run.token);
+  run2.control.release(run2.token);
+
+  assert.equal(wallResult.status, "blocked", `${wallResult.reason}: ${wallResult.message}`);
+  assert.match(String(wallResult.message), /no visible face/, wallResult.message);
+  assert.equal(server2.starts.length, 0, `no strike into the water-adjacent wall: ${JSON.stringify(server2.starts.map((s) => s.pos))}`);
+  assert.equal(bot2.blockAt(new Vec3(3, 30, 0))?.name, "iron_ore", "the water-blocked ore is untouched");
+  assert.equal(Number(bot2.inventory.items().find((e) => e.name === "iron_pickaxe")?.durabilityUsed) || 0, 0, "iron_pickaxe wear stays 0");
+  assert.ok(Number(state2._oreFailBan?.["3,30,0"]) > Date.now(), "the blocked cell is banned in _oreFailBan");
+  assert.ok(wallElapsed < 2000, `peel refusal is immediate: ${wallElapsed}ms`);
 });
