@@ -1,0 +1,114 @@
+name: Isolated Hardcore diagnostic 8
+run-name: Hardcore diagnostic 8 (non-scoring)
+
+'on':
+  push:
+    branches:
+      - 'ci/hardcore-preflight-8f640a33cbcf32'
+    paths:
+      - '.github/workflows/hardcore-diagnostic-8.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    # Only a normal update from the exact reviewed parent. Never a rerun.
+    if: >-
+      github.repository == 'Frtertaer/maincraft' &&
+      github.ref == 'refs/heads/ci/hardcore-preflight-8f640a33cbcf32' &&
+      github.event.before == 'a2392b14ee7e5ccb3883dd229387e0806099cb74' &&
+      github.run_attempt == '1' && github.event.created == false &&
+      github.event.deleted == false && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch only the reviewed files
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          show-progress: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Maincraft-Hardcore-d8/
+            /ci/hardcore_diagnostic_8.py
+      - name: Select Node.js 24
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: One local survival trial (non-scoring)
+        shell: bash
+        env:
+          MC_EULA_ONCE: 'accepted-once'
+        run: |
+          set +x
+          set +e
+          set +m
+          shopt -s lastpipe
+          diag='DIAG=unknown'
+          rows=0
+          fatal='FATAL=unknown'
+          deaths=0
+          # Never forward stdout, stderr or arbitrary helper messages, even on failure.
+          { timeout -k 20s 1650s python3 -I -B ci/hardcore_diagnostic_8.py; } 3>&1 >/dev/null 2>&1 |
+          while IFS= read -r item; do
+            case "$item" in
+              READY|SERVER|CLIENT|LOGIN_CLEAN|LOGIN_FAILED|SPAWN|WOOD_TOOLS|STONE_TOOLS|IRON_ORE|IRON_SMELT|IRON_GEAR|DIAMOND_GEAR|WATER_BUCKET|OBSIDIAN|PORTAL|NETHER|FORTRESS|BLAZE_ROD|PEARL|EYES_CRAFT|RETURN_OVERWORLD|END_ENTER)
+                printf 'snapshot=%s scoring=off\n' "$item" ;;
+              FATAL=*)
+                deaths=$((deaths+1))
+                if [[ "$item" =~ ^FATAL=attack,guard,none,(emergency|recovery|unknown)$ ]]; then
+                  printf -v fatal 'FATAL=cause:attack,last:guard,pending:none,guard:%s' "${BASH_REMATCH[1]}"
+                elif [[ "$item" =~ ^FATAL=(fall|fire|lava|drown|starve|void|attack|projectile|blast|crush|unknown),(survey|mine|move|smelt|craft|food|guard|other|unknown),(survey|mine|move|smelt|craft|food|guard|other|none|unknown)$ ]]; then
+                  printf -v fatal 'FATAL=cause:%s,last:%s,pending:%s' "${BASH_REMATCH[@]:1:3}"
+                fi ;;
+              DIAG=*)
+                rows=$((rows+1))
+                if [[ "$item" =~ ^DIAG=(unsearched|scan_empty|seen|gained),(not_tried|no_gain|gain),(none|moved|blocked|mixed),(none|recover|danger|mixed),(none|needed|gained|mixed),craft,16_plus,(ignite|metal|station|vessel|mixed|unknown),(pre|call|flat|delta|some_delta|mixed|unknown)$ ]]; then
+                  printf -v diag 'DIAG=ore:%s,smelt:%s,nav:%s,guard:%s,food:%s,action:craft,repeat:16_plus,branch:%s,craft:%s' "${BASH_REMATCH[@]:1:7}"
+                elif [[ "$item" =~ ^DIAG=(unsearched|scan_empty|seen|gained),(not_tried|no_gain|gain),(none|moved|blocked|mixed),(none|recover|danger|mixed),(none|needed|gained|mixed),(survey|mine|move|smelt|craft|food|guard|other),(short|4_15|16_plus)$ ]]; then
+                  printf -v diag 'DIAG=ore:%s,smelt:%s,nav:%s,guard:%s,food:%s,action:%s,repeat:%s' "${BASH_REMATCH[@]:1:7}"
+                fi ;;
+              FAULT=*)
+                if [[ "$item" =~ ^FAULT=(refused|reset|transport_timeout|kicked|ended|spawn_timeout|client_exception|run_exception|chunk_wait|setup_exception|unknown),(seen|not_seen|unknown),(seen|not_seen|unknown),(unseen|clean|failed|unknown),(under_10s|10_29s|30_59s|60s_plus|unknown)$ ]]; then
+                  printf 'failure=%s play_login=%s spawn_event=%s login_check=%s age=%s scoring=off\n' "${BASH_REMATCH[@]:1:5}"
+                fi ;;
+            esac
+          done
+          status=("${PIPESTATUS[@]}")
+          set -e
+          rc="${status[0]}"
+          if [[ "${status[1]}" != 0 ]]; then rc=99; fi
+          if [[ "$rc" == 20 ]]; then
+            if [[ "$deaths" != 1 ]]; then fatal='FATAL=unknown'; fi
+            printf '%s scoring=off\n' "$fatal" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$rc" == 21 ]]; then
+            if [[ "$rows" != 1 ]]; then diag='DIAG=unknown'; fi
+            printf '%s scoring=off\n' "$diag"
+          fi
+          case "$rc" in
+            0)  report='completed outcome=verified_credits' ;;
+            20) report='completed outcome=death' ;;
+            21) report='completed outcome=time_budget' ;;
+            10) report='not_started stage=approval' ;;
+            11) report='not_started stage=source' ;;
+            12) report='not_started stage=runtime' ;;
+            13) report='not_started stage=dependencies' ;;
+            14) report='not_started stage=paper' ;;
+            15) report='not_started stage=mojang' ;;
+            16) report='not_started stage=preparation' ;;
+            17) report='incomplete stage=supervision' ;;
+            18) report='incomplete stage=recovery' ;;
+            22) report='incomplete outcome=invalid' ;;
+            23) report='incomplete outcome=interrupted' ;;
+            24) report='incomplete outcome=infrastructure_error' ;;
+            25) report='incomplete outcome=unknown' ;;
+            26) report='incomplete outcome=client_error' ;;
+            124|137) report='incomplete stage=hard_timeout' ;;
+            *) report='incomplete stage=internal' ;;
+          esac
+          printf '%s\n' "$report scoring=off" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$rc" == 0 || "$rc" == 20 || "$rc" == 21 ]]
