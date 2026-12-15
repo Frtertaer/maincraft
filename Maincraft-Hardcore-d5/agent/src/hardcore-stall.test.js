@@ -1,0 +1,156 @@
+/** Synthetic clients only. Exercise production skill sites, never a socket. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { Vec3 } from "vec3";
+import dataFor from "minecraft-data";
+import { observeTurns, markTurn, stallFields } from "./hardcore-stall.js";
+import { HardcoreSurvival } from "./hardcore-survival.js";
+import { available, seen, go, craft } from "./hardcore-primitives.js";
+import { digResource } from "./hardcore-mining.js";
+import { phaseIron } from "./hardcore-overworld.js";
+const data=dataFor("1.21.1");
+const at=x=>new Vec3(x,16,0);
+const names=["iron_ore","deepslate_iron_ore"];
+function base() {
+  const stock={},blocks=new Map(),b=new EventEmitter();
+  function place(x,name) {
+    const d=data.blocksByName[name], position=at(x);
+    const block={name,type:d.id,stateId:d.defaultState,position};
+    blocks.set(x,block);
+    return block;
+  }
+  Object.assign(b,{version:"1.21.1",_client:new EventEmitter(),health:20,food:20,
+    game:{dimension:"overworld"},entity:{position:at(0).offset(.5,0,.5)},
+    blockAt:p=>blocks.get(p.x),digTime:()=>50,
+    findBlocks:({matching})=>[...blocks.values()].filter(b=>matching.includes(b.type)).map(b=>b.position),
+    world:{raycast:(_,dir)=>blocks.get(dir.x>0?1:-1)},
+    inventory:{items:()=>Object.entries(stock).map(([name,count])=>({name,count}))}});
+  const g=new HardcoreSurvival({bot:b,memoryPath:null});
+  g.stale=1;
+  const t=observeTurns(b,g);
+  const pad=n=>{for(let i=0;i<n;i++){t.begin();t.complete(false);}};
+  return {b,g,t,pad,stock,place};
+}
+const blank={ore:"unsearched",smelt:"not_tried",nav:"none",guard:"none",food:"none",
+  action:"other",repeat:"16_plus"};
+
+test("D3 strict typed keys: missing, nested, unknown, extra and free-text values never serialize",()=>{
+  assert.deepEqual(stallFields(blank),blank);
+  for(const key of Object.keys(blank)) {
+    const absent={...blank};delete absent[key];
+    for(const bad of [absent,...[null,1,[blank[key]],"unknown",blank[key]+"\nPRIVATE"].map(v=>({...blank,[key]:v}))])
+      assert.equal(stallFields(bad),undefined);
+  }
+  for(const bad of [null,[],{...blank,extra:"PRIVATE"},Object.create(blank)])
+    assert.equal(stallFields(bad),undefined);
+});
+
+test("D3 no partial windows or borrowed client state; a read failure never escapes into gameplay",()=>{
+  const a=base(),b=base();
+  a.pad(31);b.pad(32);
+  a.t.begin();markTurn(a.b,"smelt");markTurn(a.b,"blocked");
+  assert.equal(a.t.summary(),undefined);
+  assert.deepEqual(b.t.summary(),blank);
+  a.t.complete(false);
+  assert.equal(a.t.summary().smelt,"no_gain");
+  b.g.status=()=>{throw Error("PRIVATE");};
+  b.pad(1);assert.equal(b.t.summary(),undefined);
+});
+
+test("D3 real scan distinguishes visibility before cooldown from empty; no inference from inventory or stage",()=>{
+  const {b,t,stock,pad,place}=base();pad(32);
+  t.begin();stock.raw_iron=3;stock.iron_ingot=3;
+  seen(b,data,["diamond_ore"]);t.complete(false);
+  assert.deepEqual(t.summary(),blank);
+  t.begin();assert.deepEqual(seen(b,data,names),[]);t.complete(false);
+  assert.equal(t.summary().ore,"scan_empty");
+  place(1,"deepslate_iron_ore");
+  const s={skip:new Map([[at(1).toString(),Date.now()+10000]])};
+  t.begin();assert.equal(seen(b,data,names).find(x=>available(s,x)),undefined);t.complete(false);
+  assert.equal(t.summary().ore,"seen");assert.equal(t.summary().action,"survey");
+  pad(33);assert.equal(t.summary().ore,"seen");
+});
+
+test("D3 real dig needs matching server air and a new raw drop after the dig began",async()=>{
+  for(const mode of ["packet","prediction","different","prior","both"]) {
+    const {b,t,stock,pad,place}=base();pad(31);
+    const ore=place(1,"iron_ore");
+    b.dig=async()=>{
+      place(1,"air");
+      if (mode!=="prediction") b._client.emit("block_change",{location:at(mode==="different"?2:1),type:0});
+      if (mode!=="packet"&&mode!=="prior") stock.raw_iron=1;
+    };
+    t.begin();seen(b,data,names);
+    if(mode==="prior") stock.raw_iron=1;
+    assert.equal((await digResource(b,data,ore)).ok,true);
+    t.complete(false);
+    assert.equal(t.summary().ore,mode==="both"?"gained":"seen",mode);
+    assert.equal(b._client.listenerCount("block_change"),0);
+  }
+});
+
+test("D3 real phaseIron counts a completed smelt call, not the furnace API's assertion alone",async()=>{
+  for(const gains of [false,true]) {
+    const {b,t,stock,pad,place}=base();pad(31);
+    Object.assign(stock,{stone_pickaxe:1,stick:2,coal:2,raw_iron:3});
+    place(1,"crafting_table");place(-1,"furnace");
+    const result={name:"iron_ingot",count:3};
+    b.openFurnace=async()=>({outputItem:()=>result,close(){},takeOutput:async()=>{
+      if(gains) stock.iron_ingot=3;
+      return result;
+    }});
+    t.begin();const step=await phaseIron(b,data,{});t.complete(false);
+    assert.ok(step.ok,step.message);
+    assert.equal(t.summary().ore,"unsearched");
+    assert.equal(t.summary().smelt,gains?"gain":"no_gain");
+    assert.equal(t.summary().action,"smelt");
+    pad(40);assert.equal(t.summary().smelt,gains?"gain":"no_gain");
+  }
+});
+
+test("D3 actual go checks displacement and measured goal; blocked plus moved expires after 32 completed turns",async()=>{
+  const {b,t,pad}=base();pad(31);
+  b.pathfinder={setGoal(){queueMicrotask(()=>b.emit("goal_reached"));}};
+  t.begin();assert.equal((await go(b,data,at(5),.5)).ok,false);t.complete(false);
+  assert.equal(t.summary().nav,"blocked");
+  b.pathfinder.setGoal=()=>{b.entity.position=at(5);queueMicrotask(()=>b.emit("goal_reached"));};
+  t.begin();assert.equal((await go(b,data,at(5),.5)).ok,true);t.complete(false);
+  assert.equal(t.summary().nav,"mixed");assert.equal(t.summary().action,"move");
+  pad(30);assert.equal(t.summary().nav,"mixed");
+  pad(1);assert.equal(t.summary().nav,"moved");
+  pad(1);assert.equal(t.summary().nav,"none");
+});
+
+test("D3 guard-only turns, danger, provisions and mixed windows; timeout does not commit a partial turn",async()=>{
+  const {b,g,t,stock,pad}=base();pad(31);
+  g.running=true;g.emergency="PRIVATE_HAZARD";b.food=12;
+  t.begin();assert.equal(await g.beforeStep("iron"),true);t.complete(true);
+  assert.equal(t.summary().guard,"danger");
+  assert.equal(t.summary().food,"needed");
+  g.emergency=null;
+  t.begin();g.data.recoveries++;t.complete(true);
+  assert.equal(t.summary().guard,"mixed");assert.equal(t.summary().action,"guard");
+  t.begin();stock.bread=1;g.data.forages++;t.complete(true);
+  assert.equal(t.summary().food,"mixed");assert.equal(t.summary().action,"food");
+  pad(31);
+  assert.equal(t.summary().guard,"none");assert.equal(t.summary().food,"mixed");
+  pad(1);assert.deepEqual(t.summary(),blank);
+  t.begin();markTurn(b,"smelt");g.data.recoveries++;
+  assert.deepEqual(t.summary(),blank);
+});
+
+test("D3 trailing same action/goal: 3, 4, 15, 16, retarget and confirmed guard progress",async()=>{
+  const {b,t,g,pad}=base();pad(32);
+  for(let n=1;n<=16;n++) {
+    t.begin();await craft(b,data,"PRIVATE_TARGET");t.complete(false);
+    assert.equal(t.summary().action,"craft");
+    assert.equal(t.summary().repeat,n<4?"short":n<16?"4_15":"16_plus");
+    assert.ok(!JSON.stringify(t.summary()).includes("PRIVATE"));
+  }
+  t.begin();await craft(b,data,"PRIVATE_NEW");t.complete(false);assert.equal(t.summary().repeat,"short");
+  for(let n=1;n<=5;n++) {
+    t.begin();await craft(b,data,"PRIVATE_NEW");g.stale=n===4?0:1;t.complete(false);
+    if(n>=3) assert.equal(t.summary().repeat,n===3?"4_15":"short");
+  }
+});
