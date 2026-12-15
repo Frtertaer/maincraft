@@ -1,0 +1,5 @@
+world-run-*/
+.hardcore-running.lock
+*.jar
+eula*.txt
+node_modules/
